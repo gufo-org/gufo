@@ -1,0 +1,1912 @@
+{
+ "cases": [
+  {
+   "name": "single_user",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Hello!"
+    }
+   ],
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hello![/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "empty_conversation",
+   "messages": [],
+   "expected": "<s>",
+   "tokenize": true
+  },
+  {
+   "name": "system_user",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are terse."
+    },
+    {
+     "role": "user",
+     "content": "Hi"
+    }
+   ],
+   "expected": "<s>[SYSTEM_PROMPT]You are terse.[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Hi[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "two_systems",
+   "messages": [
+    {
+     "role": "system",
+     "content": "Rule one."
+    },
+    {
+     "role": "system",
+     "content": "Rule two."
+    },
+    {
+     "role": "user",
+     "content": "Go"
+    }
+   ],
+   "expected": "<s>[SYSTEM_PROMPT]Rule one.[/SYSTEM_PROMPT][SYSTEM_PROMPT]Rule two.[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Go[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "system_mid",
+   "messages": [
+    {
+     "role": "system",
+     "content": "a"
+    },
+    {
+     "role": "user",
+     "content": "b"
+    },
+    {
+     "role": "assistant",
+     "content": "c"
+    },
+    {
+     "role": "system",
+     "content": "late system"
+    },
+    {
+     "role": "user",
+     "content": "d"
+    }
+   ],
+   "expected": "<s>[SYSTEM_PROMPT]a[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]b[/INST]c</s>[SYSTEM_PROMPT]late system[/SYSTEM_PROMPT][INST]d[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "system_only",
+   "messages": [
+    {
+     "role": "system",
+     "content": "only a system prompt"
+    }
+   ],
+   "expected": "<s>[SYSTEM_PROMPT]only a system prompt[/SYSTEM_PROMPT]",
+   "tokenize": true
+  },
+  {
+   "name": "consecutive_users",
+   "messages": [
+    {
+     "role": "user",
+     "content": "first"
+    },
+    {
+     "role": "user",
+     "content": "second"
+    },
+    {
+     "role": "user",
+     "content": ""
+    },
+    {
+     "role": "user",
+     "content": "third"
+    }
+   ],
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]first\n\nsecond\n\nthird[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "empty_user",
+   "messages": [
+    {
+     "role": "user",
+     "content": ""
+    }
+   ],
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST][/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "assistant_turn",
+   "messages": [
+    {
+     "role": "user",
+     "content": "2+2?"
+    },
+    {
+     "role": "assistant",
+     "content": "4"
+    },
+    {
+     "role": "user",
+     "content": "and 3+3?"
+    }
+   ],
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]2+2?[/INST]4</s>[INST]and 3+3?[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "assistant_trailing_spaces",
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    },
+    {
+     "role": "assistant",
+     "content": "answer   "
+    },
+    {
+     "role": "user",
+     "content": "next"
+    }
+   ],
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]q[/INST]answer</s>[INST]next[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "assistant_trailing_newline",
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    },
+    {
+     "role": "assistant",
+     "content": "answer \n "
+    },
+    {
+     "role": "user",
+     "content": "next"
+    }
+   ],
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]q[/INST]answer \n</s>[INST]next[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "assistant_reasoning_no_strip",
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    },
+    {
+     "role": "assistant",
+     "content": "answer  ",
+     "reasoning_content": "think hard "
+    },
+    {
+     "role": "user",
+     "content": "next"
+    }
+   ],
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]q[/INST][THINK]think hard [/THINK]answer  </s>[INST]next[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "assistant_reasoning_field",
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    },
+    {
+     "role": "assistant",
+     "content": "ok",
+     "reasoning": "via reasoning key"
+    }
+   ],
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]q[/INST][THINK]via reasoning key[/THINK]ok</s>",
+   "tokenize": true
+  },
+  {
+   "name": "consecutive_assistants",
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    },
+    {
+     "role": "assistant",
+     "content": "part one  "
+    },
+    {
+     "role": "assistant",
+     "content": "part two  "
+    },
+    {
+     "role": "user",
+     "content": "next"
+    }
+   ],
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]q[/INST]part one  \n\npart two</s>[INST]next[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "consecutive_assistants_reasoning",
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    },
+    {
+     "role": "assistant",
+     "content": "one",
+     "reasoning_content": "r1"
+    },
+    {
+     "role": "assistant",
+     "content": "two",
+     "reasoning_content": "r2"
+    }
+   ],
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]q[/INST][THINK]r1[/THINK]one[THINK]r2[/THINK]two</s>",
+   "tokenize": true
+  },
+  {
+   "name": "assistant_last_eos",
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    },
+    {
+     "role": "assistant",
+     "content": "final"
+    }
+   ],
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]q[/INST]final</s>",
+   "tokenize": true
+  },
+  {
+   "name": "assistant_prefix",
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    },
+    {
+     "role": "assistant",
+     "content": "Sure, here",
+     "prefix": true
+    }
+   ],
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]q[/INST]Sure, here",
+   "tokenize": true
+  },
+  {
+   "name": "assistant_empty",
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    },
+    {
+     "role": "assistant",
+     "content": ""
+    },
+    {
+     "role": "user",
+     "content": "again"
+    }
+   ],
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]q[/INST]</s>[INST]again[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "assistant_none_content",
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    },
+    {
+     "role": "assistant",
+     "content": null
+    },
+    {
+     "role": "user",
+     "content": "again"
+    }
+   ],
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]q[/INST]</s>[INST]again[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "unicode",
+   "messages": [
+    {
+     "role": "system",
+     "content": "Système: réponds en français 🙂"
+    },
+    {
+     "role": "user",
+     "content": "こんにちは、世界！ Привет   tab\tend"
+    }
+   ],
+   "expected": "<s>[SYSTEM_PROMPT]Système: réponds en français 🙂[/SYSTEM_PROMPT][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]こんにちは、世界！ Привет   tab\tend[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "control_spellings_in_text",
+   "messages": [
+    {
+     "role": "user",
+     "content": "literal [INST] and [/INST] and </s> and [THINK]"
+    }
+   ],
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]literal [INST] and [/INST] and </s> and [THINK][/INST]",
+   "tokenize": false
+  },
+  {
+   "name": "newlines",
+   "messages": [
+    {
+     "role": "user",
+     "content": "\n\nleading\n\n"
+    },
+    {
+     "role": "assistant",
+     "content": "\n"
+    },
+    {
+     "role": "user",
+     "content": "x\r\ny"
+    }
+   ],
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]\n\nleading\n\n[/INST]\n</s>[INST]x\r\ny[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "tools_basic",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Weather in Zürich?"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "Current weather for a city.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string",
+         "description": "City name, e.g. Zürich"
+        },
+        "unit": {
+         "type": "string",
+         "enum": [
+          "c",
+          "f"
+         ]
+        },
+        "days": {
+         "type": "integer",
+         "minimum": 1,
+         "maximum": 14,
+         "default": 1
+        },
+        "threshold": {
+         "type": "number",
+         "default": 0.5,
+         "multipleOf": 1e-05
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     }
+    }
+   ],
+   "expected": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Current weather for a city.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"City name, e.g. Zürich\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"c\", \"f\"]}, \"days\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 14, \"default\": 1}, \"threshold\": {\"type\": \"number\", \"default\": 0.5, \"multipleOf\": 1e-05}}, \"required\": [\"city\"]}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Weather in Zürich?[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "tools_many",
+   "messages": [
+    {
+     "role": "system",
+     "content": "sys"
+    },
+    {
+     "role": "user",
+     "content": "Find things"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "Current weather for a city.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string",
+         "description": "City name, e.g. Zürich"
+        },
+        "unit": {
+         "type": "string",
+         "enum": [
+          "c",
+          "f"
+         ]
+        },
+        "days": {
+         "type": "integer",
+         "minimum": 1,
+         "maximum": 14,
+         "default": 1
+        },
+        "threshold": {
+         "type": "number",
+         "default": 0.5,
+         "multipleOf": 1e-05
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "search",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "q": {
+         "type": "string"
+        },
+        "limit": {
+         "type": "integer",
+         "maximum": 12345678901234567890
+        }
+       }
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "ping"
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "now",
+      "description": "",
+      "parameters": {}
+     }
+    }
+   ],
+   "expected": "<s>[SYSTEM_PROMPT]sys[/SYSTEM_PROMPT][AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Current weather for a city.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"City name, e.g. Zürich\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"c\", \"f\"]}, \"days\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 14, \"default\": 1}, \"threshold\": {\"type\": \"number\", \"default\": 0.5, \"multipleOf\": 1e-05}}, \"required\": [\"city\"]}}}, {\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}, \"limit\": {\"type\": \"integer\", \"maximum\": 12345678901234567890}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"ping\", \"description\": \"\", \"parameters\": {}}}, {\"type\": \"function\", \"function\": {\"name\": \"now\", \"description\": \"\", \"parameters\": {}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Find things[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "tools_empty_list",
+   "messages": [
+    {
+     "role": "user",
+     "content": "hi"
+    }
+   ],
+   "tools": [],
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]hi[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "tools_no_user",
+   "messages": [
+    {
+     "role": "system",
+     "content": "sys only"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "Current weather for a city.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string",
+         "description": "City name, e.g. Zürich"
+        },
+        "unit": {
+         "type": "string",
+         "enum": [
+          "c",
+          "f"
+         ]
+        },
+        "days": {
+         "type": "integer",
+         "minimum": 1,
+         "maximum": 14,
+         "default": 1
+        },
+        "threshold": {
+         "type": "number",
+         "default": 0.5,
+         "multipleOf": 1e-05
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     }
+    }
+   ],
+   "expected": "<s>[SYSTEM_PROMPT]sys only[/SYSTEM_PROMPT]",
+   "tokenize": true
+  },
+  {
+   "name": "tool_call_dict",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Weather?"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "arguments": {
+         "city": "Paris",
+         "days": 3,
+         "threshold": 0.25
+        }
+       },
+       "id": "c1"
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "content": "{\"temp\": 21}",
+     "tool_call_id": "c1"
+    },
+    {
+     "role": "user",
+     "content": "thanks"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "Current weather for a city.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string",
+         "description": "City name, e.g. Zürich"
+        },
+        "unit": {
+         "type": "string",
+         "enum": [
+          "c",
+          "f"
+         ]
+        },
+        "days": {
+         "type": "integer",
+         "minimum": 1,
+         "maximum": 14,
+         "default": 1
+        },
+        "threshold": {
+         "type": "number",
+         "default": 0.5,
+         "multipleOf": 1e-05
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     }
+    }
+   ],
+   "expected": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Current weather for a city.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"City name, e.g. Zürich\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"c\", \"f\"]}, \"days\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 14, \"default\": 1}, \"threshold\": {\"type\": \"number\", \"default\": 0.5, \"multipleOf\": 1e-05}}, \"required\": [\"city\"]}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Weather?[/INST][TOOL_CALLS]get_weather[ARGS]{\"city\": \"Paris\", \"days\": 3, \"threshold\": 0.25}</s>[TOOL_RESULTS]{\"temp\": 21}[/TOOL_RESULTS][INST]thanks[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "tool_call_string_args",
+   "messages": [
+    {
+     "role": "user",
+     "content": "w"
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "arguments": "{\"city\":\"Rome\"}"
+       },
+       "id": "x"
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "content": "sunny",
+     "tool_call_id": "x"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "Current weather for a city.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string",
+         "description": "City name, e.g. Zürich"
+        },
+        "unit": {
+         "type": "string",
+         "enum": [
+          "c",
+          "f"
+         ]
+        },
+        "days": {
+         "type": "integer",
+         "minimum": 1,
+         "maximum": 14,
+         "default": 1
+        },
+        "threshold": {
+         "type": "number",
+         "default": 0.5,
+         "multipleOf": 1e-05
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     }
+    }
+   ],
+   "expected": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Current weather for a city.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"City name, e.g. Zürich\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"c\", \"f\"]}, \"days\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 14, \"default\": 1}, \"threshold\": {\"type\": \"number\", \"default\": 0.5, \"multipleOf\": 1e-05}}, \"required\": [\"city\"]}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]w[/INST][TOOL_CALLS]get_weather[ARGS]{\"city\": \"Rome\"}</s>[TOOL_RESULTS]sunny[/TOOL_RESULTS]",
+   "tokenize": true
+  },
+  {
+   "name": "tool_call_string_args_respelled",
+   "messages": [
+    {
+     "role": "user",
+     "content": "w"
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "arguments": "{\"days\":2,\"threshold\":1E-5,\"city\":\"Z\\u00fcrich\"}"
+       },
+       "id": "x"
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "content": "sunny",
+     "tool_call_id": "x"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "Current weather for a city.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string",
+         "description": "City name, e.g. Zürich"
+        },
+        "unit": {
+         "type": "string",
+         "enum": [
+          "c",
+          "f"
+         ]
+        },
+        "days": {
+         "type": "integer",
+         "minimum": 1,
+         "maximum": 14,
+         "default": 1
+        },
+        "threshold": {
+         "type": "number",
+         "default": 0.5,
+         "multipleOf": 1e-05
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     }
+    }
+   ],
+   "expected": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Current weather for a city.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"City name, e.g. Zürich\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"c\", \"f\"]}, \"days\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 14, \"default\": 1}, \"threshold\": {\"type\": \"number\", \"default\": 0.5, \"multipleOf\": 1e-05}}, \"required\": [\"city\"]}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]w[/INST][TOOL_CALLS]get_weather[ARGS]{\"days\": 2, \"threshold\": 1e-05, \"city\": \"Zürich\"}</s>[TOOL_RESULTS]sunny[/TOOL_RESULTS]",
+   "tokenize": true
+  },
+  {
+   "name": "tool_call_string_args_not_json",
+   "messages": [
+    {
+     "role": "user",
+     "content": "w"
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "arguments": "city=Rome"
+       },
+       "id": "x"
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "content": "sunny",
+     "tool_call_id": "x"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "Current weather for a city.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string",
+         "description": "City name, e.g. Zürich"
+        },
+        "unit": {
+         "type": "string",
+         "enum": [
+          "c",
+          "f"
+         ]
+        },
+        "days": {
+         "type": "integer",
+         "minimum": 1,
+         "maximum": 14,
+         "default": 1
+        },
+        "threshold": {
+         "type": "number",
+         "default": 0.5,
+         "multipleOf": 1e-05
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     }
+    }
+   ],
+   "expected": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Current weather for a city.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"City name, e.g. Zürich\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"c\", \"f\"]}, \"days\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 14, \"default\": 1}, \"threshold\": {\"type\": \"number\", \"default\": 0.5, \"multipleOf\": 1e-05}}, \"required\": [\"city\"]}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]w[/INST][TOOL_CALLS]get_weather[ARGS]\"city=Rome\"</s>[TOOL_RESULTS]sunny[/TOOL_RESULTS]",
+   "tokenize": true
+  },
+  {
+   "name": "tool_call_empty_args",
+   "messages": [
+    {
+     "role": "user",
+     "content": "p"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "type": "function",
+       "function": {
+        "name": "ping",
+        "arguments": {}
+       },
+       "id": "p1"
+      },
+      {
+       "type": "function",
+       "function": {
+        "name": "ping",
+        "arguments": ""
+       },
+       "id": "p2"
+      },
+      {
+       "type": "function",
+       "function": {
+        "name": "ping",
+        "arguments": null
+       },
+       "id": "p3"
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "content": "pong1",
+     "tool_call_id": "p1"
+    },
+    {
+     "role": "tool",
+     "content": "pong2",
+     "tool_call_id": "p2"
+    },
+    {
+     "role": "tool",
+     "content": "pong3",
+     "tool_call_id": "p3"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "ping"
+     }
+    }
+   ],
+   "expected": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"ping\", \"description\": \"\", \"parameters\": {}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]p[/INST][TOOL_CALLS]ping[ARGS]{}[TOOL_CALLS]ping[ARGS]{}[TOOL_CALLS]ping[ARGS]{}</s>[TOOL_RESULTS]pong1[/TOOL_RESULTS][TOOL_RESULTS]pong2[/TOOL_RESULTS][TOOL_RESULTS]pong3[/TOOL_RESULTS]",
+   "tokenize": true
+  },
+  {
+   "name": "tool_calls_parallel",
+   "messages": [
+    {
+     "role": "user",
+     "content": "both"
+    },
+    {
+     "role": "assistant",
+     "content": "Calling both.",
+     "reasoning_content": "Two calls needed.",
+     "tool_calls": [
+      {
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "arguments": {
+         "city": "Oslo"
+        }
+       },
+       "id": "a"
+      },
+      {
+       "type": "function",
+       "function": {
+        "name": "search",
+        "arguments": {
+         "q": "Oslo news",
+         "limit": 5
+        }
+       },
+       "id": "b"
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "content": "result b",
+     "tool_call_id": "b"
+    },
+    {
+     "role": "tool",
+     "content": "result a",
+     "tool_call_id": "a"
+    },
+    {
+     "role": "user",
+     "content": "summarize"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "Current weather for a city.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string",
+         "description": "City name, e.g. Zürich"
+        },
+        "unit": {
+         "type": "string",
+         "enum": [
+          "c",
+          "f"
+         ]
+        },
+        "days": {
+         "type": "integer",
+         "minimum": 1,
+         "maximum": 14,
+         "default": 1
+        },
+        "threshold": {
+         "type": "number",
+         "default": 0.5,
+         "multipleOf": 1e-05
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "search",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "q": {
+         "type": "string"
+        },
+        "limit": {
+         "type": "integer",
+         "maximum": 12345678901234567890
+        }
+       }
+      }
+     }
+    }
+   ],
+   "expected": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Current weather for a city.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"City name, e.g. Zürich\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"c\", \"f\"]}, \"days\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 14, \"default\": 1}, \"threshold\": {\"type\": \"number\", \"default\": 0.5, \"multipleOf\": 1e-05}}, \"required\": [\"city\"]}}}, {\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}, \"limit\": {\"type\": \"integer\", \"maximum\": 12345678901234567890}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]both[/INST][THINK]Two calls needed.[/THINK]Calling both.[TOOL_CALLS]get_weather[ARGS]{\"city\": \"Oslo\"}[TOOL_CALLS]search[ARGS]{\"q\": \"Oslo news\", \"limit\": 5}</s>[TOOL_RESULTS]result a[/TOOL_RESULTS][TOOL_RESULTS]result b[/TOOL_RESULTS][INST]summarize[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "tool_results_unmatched",
+   "messages": [
+    {
+     "role": "user",
+     "content": "u"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "type": "function",
+       "function": {
+        "name": "search",
+        "arguments": {
+         "q": "x"
+        }
+       },
+       "id": "id1"
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "content": "no id"
+    },
+    {
+     "role": "tool",
+     "content": "other id",
+     "tool_call_id": "zzz"
+    },
+    {
+     "role": "tool",
+     "content": "matched",
+     "tool_call_id": "id1"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "search",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "q": {
+         "type": "string"
+        },
+        "limit": {
+         "type": "integer",
+         "maximum": 12345678901234567890
+        }
+       }
+      }
+     }
+    }
+   ],
+   "expected": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}, \"limit\": {\"type\": \"integer\", \"maximum\": 12345678901234567890}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]u[/INST][TOOL_CALLS]search[ARGS]{\"q\": \"x\"}</s>[TOOL_RESULTS]matched[/TOOL_RESULTS][TOOL_RESULTS]no id[/TOOL_RESULTS][TOOL_RESULTS]other id[/TOOL_RESULTS]",
+   "tokenize": true
+  },
+  {
+   "name": "tool_results_no_calls",
+   "messages": [
+    {
+     "role": "user",
+     "content": "u"
+    },
+    {
+     "role": "tool",
+     "content": "orphan result"
+    },
+    {
+     "role": "user",
+     "content": "again"
+    }
+   ],
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]u[/INST][TOOL_RESULTS]orphan result[/TOOL_RESULTS][INST]again[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "tool_calls_split_assistants",
+   "messages": [
+    {
+     "role": "user",
+     "content": "u"
+    },
+    {
+     "role": "assistant",
+     "content": "first",
+     "tool_calls": [
+      {
+       "type": "function",
+       "function": {
+        "name": "search",
+        "arguments": {
+         "q": "1"
+        }
+       },
+       "id": "s1"
+      }
+     ]
+    },
+    {
+     "role": "assistant",
+     "content": "second",
+     "tool_calls": [
+      {
+       "type": "function",
+       "function": {
+        "name": "search",
+        "arguments": {
+         "q": "2"
+        }
+       },
+       "id": "s2"
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "content": "r2",
+     "tool_call_id": "s2"
+    },
+    {
+     "role": "tool",
+     "content": "r1",
+     "tool_call_id": "s1"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "search",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "q": {
+         "type": "string"
+        },
+        "limit": {
+         "type": "integer",
+         "maximum": 12345678901234567890
+        }
+       }
+      }
+     }
+    }
+   ],
+   "expected": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}, \"limit\": {\"type\": \"integer\", \"maximum\": 12345678901234567890}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]u[/INST]first\n\nsecond[TOOL_CALLS]search[ARGS]{\"q\": \"1\"}[TOOL_CALLS]search[ARGS]{\"q\": \"2\"}</s>[TOOL_RESULTS]r1[/TOOL_RESULTS][TOOL_RESULTS]r2[/TOOL_RESULTS]",
+   "tokenize": true
+  },
+  {
+   "name": "tool_call_nested_args",
+   "messages": [
+    {
+     "role": "user",
+     "content": "n"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "type": "function",
+       "function": {
+        "name": "search",
+        "arguments": {
+         "q": "naïve \"quoted\" \\ back",
+         "filters": {
+          "a": [
+           1,
+           2.5,
+           null,
+           true
+          ],
+          "b": {}
+         },
+         "big": 1180591620717411303424,
+         "neg": -0.0,
+         "exp": 1e+20
+        }
+       },
+       "id": "n1"
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "content": "ok",
+     "tool_call_id": "n1"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "search",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "q": {
+         "type": "string"
+        },
+        "limit": {
+         "type": "integer",
+         "maximum": 12345678901234567890
+        }
+       }
+      }
+     }
+    }
+   ],
+   "expected": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}, \"limit\": {\"type\": \"integer\", \"maximum\": 12345678901234567890}}}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]n[/INST][TOOL_CALLS]search[ARGS]{\"q\": \"naïve \\\"quoted\\\" \\\\ back\", \"filters\": {\"a\": [1, 2.5, null, true], \"b\": {}}, \"big\": 1180591620717411303424, \"neg\": -0.0, \"exp\": 1e+20}</s>[TOOL_RESULTS]ok[/TOOL_RESULTS]",
+   "tokenize": true
+  },
+  {
+   "name": "agent_loop",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are a coding agent."
+    },
+    {
+     "role": "user",
+     "content": "Fix the bug."
+    },
+    {
+     "role": "assistant",
+     "content": "Let me look.",
+     "reasoning_content": "Read the file first.",
+     "tool_calls": [
+      {
+       "type": "function",
+       "function": {
+        "name": "search",
+        "arguments": {
+         "q": "bug"
+        }
+       },
+       "id": "t1"
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "content": "found in main.c",
+     "tool_call_id": "t1"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "reasoning_content": "Now patch.",
+     "tool_calls": [
+      {
+       "type": "function",
+       "function": {
+        "name": "search",
+        "arguments": {
+         "q": "patch"
+        }
+       },
+       "id": "t2"
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "content": "patched",
+     "tool_call_id": "t2"
+    },
+    {
+     "role": "assistant",
+     "content": "Done.",
+     "reasoning_content": "Verify."
+    },
+    {
+     "role": "user",
+     "content": "Thanks!"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "search",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "q": {
+         "type": "string"
+        },
+        "limit": {
+         "type": "integer",
+         "maximum": 12345678901234567890
+        }
+       }
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "Current weather for a city.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string",
+         "description": "City name, e.g. Zürich"
+        },
+        "unit": {
+         "type": "string",
+         "enum": [
+          "c",
+          "f"
+         ]
+        },
+        "days": {
+         "type": "integer",
+         "minimum": 1,
+         "maximum": 14,
+         "default": 1
+        },
+        "threshold": {
+         "type": "number",
+         "default": 0.5,
+         "multipleOf": 1e-05
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     }
+    }
+   ],
+   "expected": "<s>[SYSTEM_PROMPT]You are a coding agent.[/SYSTEM_PROMPT][AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"search\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {\"q\": {\"type\": \"string\"}, \"limit\": {\"type\": \"integer\", \"maximum\": 12345678901234567890}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Current weather for a city.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"City name, e.g. Zürich\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"c\", \"f\"]}, \"days\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 14, \"default\": 1}, \"threshold\": {\"type\": \"number\", \"default\": 0.5, \"multipleOf\": 1e-05}}, \"required\": [\"city\"]}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]Fix the bug.[/INST][THINK]Read the file first.[/THINK]Let me look.[TOOL_CALLS]search[ARGS]{\"q\": \"bug\"}</s>[TOOL_RESULTS]found in main.c[/TOOL_RESULTS][THINK]Now patch.[/THINK][TOOL_CALLS]search[ARGS]{\"q\": \"patch\"}</s>[TOOL_RESULTS]patched[/TOOL_RESULTS][THINK]Verify.[/THINK]Done.</s>[INST]Thanks![/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "effort_low",
+   "messages": [
+    {
+     "role": "user",
+     "content": "think"
+    }
+   ],
+   "reasoning_effort": "low",
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS][INST]think[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "effort_high",
+   "messages": [
+    {
+     "role": "user",
+     "content": "think"
+    }
+   ],
+   "reasoning_effort": "high",
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]think[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "effort_max",
+   "messages": [
+    {
+     "role": "user",
+     "content": "think"
+    }
+   ],
+   "reasoning_effort": "max",
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"max\"}[/MODEL_SETTINGS][INST]think[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "effort_",
+   "messages": [
+    {
+     "role": "user",
+     "content": "think"
+    }
+   ],
+   "reasoning_effort": "",
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]think[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "effort_unset",
+   "messages": [
+    {
+     "role": "user",
+     "content": "think"
+    }
+   ],
+   "reasoning_effort": null,
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]think[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "effort_medium_error",
+   "messages": [
+    {
+     "role": "user",
+     "content": "think"
+    }
+   ],
+   "reasoning_effort": "medium",
+   "error": "reasoning_effort must be low, high or max",
+   "tokenize": true
+  },
+  {
+   "name": "effort_after_assistant_first",
+   "messages": [
+    {
+     "role": "assistant",
+     "content": "I start"
+    },
+    {
+     "role": "user",
+     "content": "then user"
+    }
+   ],
+   "reasoning_effort": "max",
+   "expected": "<s>I start</s>[MODEL_SETTINGS]{\"reasoning_effort\": \"max\"}[/MODEL_SETTINGS][INST]then user[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "response_format_schema",
+   "messages": [
+    {
+     "role": "user",
+     "content": "json please"
+    }
+   ],
+   "response_format": {
+    "type": "json_schema",
+    "json_schema": {
+     "name": "out",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "answer": {
+        "type": "string"
+       },
+       "score": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "answer"
+      ]
+     },
+     "strict": true
+    }
+   },
+   "expected": "<s>[MODEL_SETTINGS]{\"json_schema\": {\"type\": \"object\", \"properties\": {\"answer\": {\"type\": \"string\"}, \"score\": {\"type\": \"number\"}}, \"required\": [\"answer\"]}, \"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]json please[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "response_format_schema_tools",
+   "messages": [
+    {
+     "role": "user",
+     "content": "json please"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "Current weather for a city.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "city": {
+         "type": "string",
+         "description": "City name, e.g. Zürich"
+        },
+        "unit": {
+         "type": "string",
+         "enum": [
+          "c",
+          "f"
+         ]
+        },
+        "days": {
+         "type": "integer",
+         "minimum": 1,
+         "maximum": 14,
+         "default": 1
+        },
+        "threshold": {
+         "type": "number",
+         "default": 0.5,
+         "multipleOf": 1e-05
+        }
+       },
+       "required": [
+        "city"
+       ]
+      }
+     }
+    }
+   ],
+   "reasoning_effort": "low",
+   "response_format": {
+    "type": "json_schema",
+    "json_schema": {
+     "name": "out",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "answer": {
+        "type": "string"
+       },
+       "score": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "answer"
+      ]
+     }
+    }
+   },
+   "expected": "<s>[AVAILABLE_TOOLS][{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Current weather for a city.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"City name, e.g. Zürich\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"c\", \"f\"]}, \"days\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 14, \"default\": 1}, \"threshold\": {\"type\": \"number\", \"default\": 0.5, \"multipleOf\": 1e-05}}, \"required\": [\"city\"]}}}][/AVAILABLE_TOOLS][MODEL_SETTINGS]{\"json_schema\": {\"type\": \"object\", \"properties\": {\"answer\": {\"type\": \"string\"}, \"score\": {\"type\": \"number\"}}, \"required\": [\"answer\"]}, \"reasoning_effort\": \"low\"}[/MODEL_SETTINGS][INST]json please[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "response_format_object",
+   "messages": [
+    {
+     "role": "user",
+     "content": "json"
+    }
+   ],
+   "response_format": {
+    "type": "json_object"
+   },
+   "expected": "<s>[MODEL_SETTINGS]{\"json_schema\": {\"anyOf\": [{\"type\": \"object\"}, {\"type\": \"array\"}]}, \"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]json[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "response_format_text",
+   "messages": [
+    {
+     "role": "user",
+     "content": "plain"
+    }
+   ],
+   "response_format": {
+    "type": "text"
+   },
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]plain[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "response_format_null_schema",
+   "messages": [
+    {
+     "role": "user",
+     "content": "x"
+    }
+   ],
+   "response_format": {
+    "type": "json_schema",
+    "json_schema": {
+     "name": "n",
+     "schema": null
+    }
+   },
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]x[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "response_format_missing_schema",
+   "messages": [
+    {
+     "role": "user",
+     "content": "x"
+    }
+   ],
+   "response_format": {
+    "type": "json_schema",
+    "json_schema": {
+     "name": "n"
+    }
+   },
+   "error": "undefined: Object of type Undefined is not JSON serializable",
+   "tokenize": true
+  },
+  {
+   "name": "response_format_null",
+   "messages": [
+    {
+     "role": "user",
+     "content": "x"
+    }
+   ],
+   "response_format": null,
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]x[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "list_content_user",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "part one "
+      },
+      {
+       "type": "text",
+       "text": ""
+      },
+      {
+       "type": "text",
+       "text": "part two"
+      }
+     ]
+    }
+   ],
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]part one part two[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "list_content_assistant_strip",
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "text",
+       "text": "a  "
+      },
+      {
+       "type": "text",
+       "text": "b  "
+      },
+      {
+       "type": "text",
+       "text": ""
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": "n"
+    }
+   ],
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]q[/INST]a  b</s>[INST]n[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "list_content_thinking",
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "thinking",
+       "thinking": "plan  "
+      },
+      {
+       "type": "text",
+       "text": "answer  "
+      },
+      {
+       "type": "thinking",
+       "thinking": "again",
+       "closed": true
+      },
+      {
+       "type": "text",
+       "text": "more  "
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": "n"
+    }
+   ],
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]q[/INST][THINK]plan  [/THINK]answer  [THINK]again[/THINK]more  </s>[INST]n[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "list_content_thinking_open",
+   "messages": [
+    {
+     "role": "user",
+     "content": "q"
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "thinking",
+       "thinking": "unfinished",
+       "closed": false
+      }
+     ]
+    }
+   ],
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]q[/INST][THINK]unfinished</s>",
+   "tokenize": true
+  },
+  {
+   "name": "list_then_string_users",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "x"
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": "y"
+    }
+   ],
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]x\n\ny[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "thinking_in_user_error",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "thinking",
+       "thinking": "no"
+      }
+     ]
+    }
+   ],
+   "error": "Unsupported content for user",
+   "tokenize": true
+  },
+  {
+   "name": "unknown_part_error",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "audio",
+       "text": "no"
+      }
+     ]
+    }
+   ],
+   "error": "Unsupported content for user",
+   "tokenize": true
+  },
+  {
+   "name": "unsupported_role",
+   "messages": [
+    {
+     "role": "user",
+     "content": "x"
+    },
+    {
+     "role": "critic",
+     "content": "y"
+    }
+   ],
+   "error": "Unsupported role: critic",
+   "tokenize": true
+  },
+  {
+   "name": "media_marker_only",
+   "messages": [
+    {
+     "role": "user",
+     "content": "<__media_0__>"
+    }
+   ],
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]<__media_0__>[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "media_marker_trailing",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Describe this <__media_0__>"
+    }
+   ],
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]<__media_0__>Describe this [/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "media_marker_leading",
+   "messages": [
+    {
+     "role": "user",
+     "content": "<__media_0__> and text"
+    }
+   ],
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]<__media_0__> and text[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "media_marker_two",
+   "messages": [
+    {
+     "role": "user",
+     "content": "a <__media_0__> b <__media_1__>"
+    }
+   ],
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]a <__media_0__> b <__media_1__>[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "media_marker_users",
+   "messages": [
+    {
+     "role": "user",
+     "content": "<__media_0__>"
+    },
+    {
+     "role": "user",
+     "content": "what is it?"
+    }
+   ],
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]<__media_0__>what is it?[/INST]",
+   "tokenize": true
+  },
+  {
+   "name": "media_marker_tool",
+   "messages": [
+    {
+     "role": "user",
+     "content": "u"
+    },
+    {
+     "role": "tool",
+     "content": "<__media_0__> tool text"
+    }
+   ],
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]u[/INST][TOOL_RESULTS]<__media_0__> tool text[/TOOL_RESULTS]",
+   "tokenize": true
+  },
+  {
+   "name": "media_marker_assistant",
+   "messages": [
+    {
+     "role": "user",
+     "content": "u"
+    },
+    {
+     "role": "assistant",
+     "content": "<__media_0__>  "
+    }
+   ],
+   "expected": "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"high\"}[/MODEL_SETTINGS][INST]u[/INST]<__media_0__></s>",
+   "tokenize": true
+  }
+ ]
+}

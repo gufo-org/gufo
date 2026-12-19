@@ -1,0 +1,1075 @@
+// Gufo text runner for NemoChonk Nano 95B-A7B: chat template, tool dialect,
+// component cache and one-token autoregressive decoding on the engine.
+//
+// Concurrency: engine calls are not thread-safe. Every one runs under
+// EngineAccess::mutex (released while a prefill yields to the host's decode
+// round); the cache adapter takes it for region work. MutationGuard calls
+// (Slot::BeforeWrite) happen before the lock, since the cache may wait on
+// captures that read the engine stream.
+#include "src/models/nemochonk_nano/nemochonk_runner.hpp"
+
+#include <hip/hip_runtime.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <exception>
+#include <gufo/ext/component_cache_resources.hpp>
+#include <gufo/ext/experimental/admission_query.hpp>
+#include <gufo/ext/experimental/device_error.hpp>
+#include <gufo/ext/gguf_identity.hpp>
+#include <gufo/ext/gguf_reader.hpp>
+#include <gufo/ext/host.hpp>
+#include <gufo/ext/host_budget.hpp>
+#include <gufo/ext/sampling.hpp>
+#include <gufo/ext/sha256.hpp>
+#include <gufo/ext/transfer_pool.hpp>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "src/models/nemochonk_nano/nemochonk_cache_adapter.hpp"
+#include "src/models/nemochonk_nano/nemochonk_engine.hpp"
+#include "src/models/nemochonk_nano/nemochonk_speculative.hpp"
+#include "src/models/nemochonk_nano/nemochonk_state_layout.hpp"
+#include "src/models/nemochonk_nano/text/nemochonk_chat_template.hpp"
+#include "src/models/nemochonk_nano/text/nemochonk_gguf_meta.hpp"
+#include "src/models/nemochonk_nano/text/nemochonk_gufo_adapter.hpp"
+#include "src/models/nemochonk_nano/text/nemochonk_tokenizer.hpp"
+#include "src/models/nemochonk_nano/text/nemochonk_tool_dialect.hpp"
+
+namespace gufo::models::nemochonk {
+namespace {
+
+namespace g = ::gufo::ext;
+namespace nt = ::nemochonk::text;
+namespace ga = ::nemochonk::text::gufo_adapter;
+namespace dialect = ::nemochonk::text::dialect;
+
+constexpr std::string_view kModelId = "nemochonk-nano-95b-a7b-q4";
+constexpr std::string_view kStateAbi = "nemochonk-hip-v1";
+/// Layer groups a pass may be split into (40 trunk blocks).
+constexpr std::size_t kMaxLayerGroups = 8;
+/// Prompt tokens of a pass while another request could join or decodes: an
+/// arrival waits for at most one such pass (about 0.9 s). Prefill runs as fast
+/// in these passes as in Engine::kPassRows ones (2,346 against 2,341 tok/s on
+/// a 30,000-token prompt).
+constexpr std::size_t kSharedPassTokens = 2048;
+/// Most sessions of one batched decode step that draft (DecodeBatch).
+constexpr std::size_t kDraftBatchSessions = 2;
+
+void HipCheck(hipError_t e, const char* what) {
+  if (e != hipSuccess) {
+    (void)hipGetLastError();
+    throw gufo::hip::DeviceError(
+        std::string("nemochonk: ") + what + ": " + hipGetErrorString(e),
+        gufo::hip::IsDeviceLoss(e));
+  }
+}
+
+class NemoChonkState final : public g::TextRunnerState {
+public:
+  NemoChonkState(NemoChonkSlot& slot, NemoChonkCacheAdapter& adapter)
+      : slot_(&slot), adapter_(&adapter) {}
+  void SetCancellationCheck(const CancellationCheck& check) override {
+    cancelled = check;
+  }
+  /// The request's cancellation check (prompt passes poll it per block).
+  CancellationCheck cancelled;
+  void Invalidate() noexcept override {
+    pending.reset();
+    (void)adapter_->Invalidate(*slot_);
+  }
+  [[nodiscard]] NemoChonkSlot& slot() const { return *slot_; }
+  [[nodiscard]] NemoChonkCacheAdapter& adapter() const { return *adapter_; }
+  [[nodiscard]] Session& session() const { return slot_->session(); }
+  [[nodiscard]] std::shared_ptr<mem::StateAccount> state_account()
+      const override {
+    return session().account();
+  }
+  [[nodiscard]] g::TextRunnerMeasuredResources MeasuredResources()
+      const noexcept override {
+    return {.per_request_state_bytes = session().allocated_bytes(),
+            .temporary_scratch_bytes = 0};
+  }
+  /// Host copy of the logits for the host sampler (one vocabulary row).
+  std::vector<float> host_logits;
+  /// A token an MTP step selected from its last verified row but did not
+  /// run: the next step's first token (its draw is already spent).
+  std::optional<g::TextDecodeSelection> pending;
+  /// The core speculative verifier over this session (engine with MTP).
+  std::unique_ptr<speculative::SpeculativeVerifier> verifier;
+  /// The verifier's target (owned by it).
+  NemoChonkTargetExecutor* executor{nullptr};
+
+private:
+  NemoChonkSlot* slot_;
+  NemoChonkCacheAdapter* adapter_;
+};
+
+/// The screen margin of a sampled verification under `sampler`: with
+/// penalties, a grammar, a forced token, top-p, min_keep or logprobs every
+/// logit can matter (none); otherwise min-p keeps only tokens within
+/// T ln(min_p) of the maximum (the sampler's threshold, in f64), with slack
+/// for its rounding.
+std::optional<float> NemoChonkSampledScreen(
+    const sampling::SamplerState& sampler) {
+  const auto& c = sampler.config();
+  if (c.temperature <= 0.0F || c.logprobs || c.min_p <= 0.0F ||
+      c.top_p < 1.0F || c.min_keep > 1 || c.penalties_enabled() ||
+      c.constraint != nullptr || sampler.ForcedToken())
+    return std::nullopt;
+  const float d = c.temperature * std::log(c.min_p);
+  if (!std::isfinite(d))
+    return std::nullopt;
+  return d - 1e-3F * (1.0F + std::fabs(d));
+}
+
+NemoChonkState& Require(g::TextRunnerState& s) {
+  auto* st = dynamic_cast<NemoChonkState*>(&s);
+  if (st == nullptr)
+    throw std::invalid_argument("state belongs to another runner");
+  return *st;
+}
+const NemoChonkState& Require(const g::TextRunnerState& s) {
+  return Require(const_cast<g::TextRunnerState&>(s));
+}
+
+class NemoChonkRunner final : public g::HipTextModelRunner {
+public:
+  NemoChonkRunner(std::shared_ptr<EngineAccess> access,
+                  std::unique_ptr<nt::Tokenizer> tok, std::uint32_t max_context,
+                  cache::Identity identity, bool durable,
+                  speculative::SpeculativeOptions spec_options)
+      : access_(std::move(access)),
+        tok_(std::move(tok)),
+        max_context_(max_context),
+        identity_(std::move(identity)),
+        durable_(durable),
+        spec_options_(spec_options) {
+    HipCheck(hipMalloc(&argmax_dev_, sizeof(std::int32_t)), "argmax buffer");
+    if (access_->engine->has_mtp())
+      spec_ = std::make_unique<NemoChonkVerifyShared>(*access_->engine, *tok_);
+  }
+  ~NemoChonkRunner() override {
+    if (argmax_dev_ != nullptr)
+      (void)hipFree(argmax_dev_);
+  }
+
+  // ---- descriptor, claim, plans ----
+  [[nodiscard]] g::TextRunnerDescriptor Descriptor() const override {
+    g::TextRunnerDescriptor d;
+    d.model_id = std::string(kModelId);
+    d.state_abi = std::string(kStateAbi);
+    d.max_context = max_context_;
+    auto& c = d.capabilities;
+    c.incremental_prefill = true;
+    c.final_token_advance_required = false;
+    // MTP: several verified tokens per DecodeStep.
+    c.multi_token_decode = access_->engine->has_mtp();
+    // Several MTP sessions decode one token each in one pass (DecodeBatch).
+    c.batched_multi_token_decode = c.multi_token_decode;
+    c.batched_multi_token_decode_max_width =
+        static_cast<std::size_t>(Engine::kMaxDecodeBatch);
+    // The streamed pieces are the text (PieceOf()), Decode() included.
+    c.incremental_text_is_exact = true;
+    c.prefix_reuse = true;
+    // Checkpoints inside a pass are captured in place (PrefillThrough), so
+    // prompt passes keep Engine::kPassRows rows.
+    c.in_pass_checkpoint = true;
+    c.max_in_pass_checkpoints =
+        static_cast<std::size_t>(Engine::kMaxPassCheckpoints);
+    c.prefill_alignment = 1;
+    // Model card (and the GGUF's general.sampling.*): temperature 1, top-p 1,
+    // min-p 0.005, no top-k, whatever the reasoning effort.
+    sampling::TextSamplingValues v;
+    v.temperature = 1.0F;
+    v.top_k = 0;
+    v.top_p = 1.0F;
+    v.min_p = 0.005F;
+    d.sampling_defaults = sampling::TextSamplingDefaults{v, v, v};
+    // Shared passes of kSharedPassTokens, split by blocks so another
+    // session's decode step can run between groups (serial: one session a
+    // step).
+    d.scheduling = g::TextSchedulingProfile{
+        .pass_tokens = kSharedPassTokens,
+        .max_layer_groups = kMaxLayerGroups,
+        .max_yield_decode_width =
+            static_cast<std::size_t>(Engine::kMaxDecodeBatch)};
+    return d;
+  }
+  [[nodiscard]] g::TextRunnerResourceClaim ResourceClaim() const override {
+    const Engine& e = engine();
+    g::TextRunnerResourceClaim c;
+    // The trunk's and the MTP head's (zero without the sidecar).
+    c.resident_weights_bytes = e.weight_bytes() + e.mtp_weight_bytes();
+    // Per session: its K/V/indexer rows (demand-mapped over max_context),
+    // recurrent state, conv histories and logits. Scratch is the engine's.
+    c.per_request_state_bytes = e.session_bytes();
+    c.temporary_scratch_bytes = 0;
+    if (const auto memory = gufo::hip::QueryAdmissionMemory())
+      c.state_capacity_bytes = memory->free_bytes;
+    c.retained_snapshot_capacity_bytes = g::HostSnapshotBudgetBytes();
+    c.retained_snapshot_ceiling_bytes = g::HostSnapshotCeilingBytes();
+    c.requires_device_runtime_lock = true;
+    c.demand_mapped_state_bytes = e.demand_mapped_bytes();
+    return c;
+  }
+  [[nodiscard]] std::vector<g::TextExecutionPlan> SupportedPlans()
+      const override {
+    std::vector<g::TextExecutionPlan> plans{
+        {.kind = g::TextExecutionPlanKind::kSerial, .physical_width = 1}};
+    // Several sessions' tokens run in one pass (AdvanceBatch, DecodeBatch).
+    for (int w = 2; w <= Engine::kMaxDecodeBatch; ++w)
+      plans.push_back({.kind = g::TextExecutionPlanKind::kBatched,
+                       .physical_width = static_cast<std::size_t>(w)});
+    return plans;
+  }
+
+  // ---- text front-end ----
+  [[nodiscard]] std::shared_ptr<const sampling::ConstraintVocabulary>
+  BuildConstraintVocabulary() const override {
+    return std::make_shared<const sampling::ConstraintVocabulary>(
+        static_cast<std::uint32_t>(tok_->VocabSize()),
+        [this](std::uint32_t id) {
+          const bool stop = tok_->IsStop(id);
+          return sampling::ConstraintVocabulary::Piece{
+              stop ? std::string{} : PieceOf(id), stop};
+        });
+  }
+  [[nodiscard]] std::string ToolDialectId() const override {
+    return std::string(dialect::kId);
+  }
+  /// [THINK] and [/THINK] are single control tokens (ids 34, 35).
+  [[nodiscard]] ReasoningTags ReasoningBudgetTags() const override {
+    return {dialect::kThinkOpen, dialect::kThinkClose, {dialect::kThinkClose}};
+  }
+  /// The model may think again after text (the template renders assistant
+  /// content as alternating [THINK] blocks and text).
+  [[nodiscard]] ReasoningMarkup ReasoningDelimiters() const override {
+    return {std::string(dialect::kThinkOpen), std::string(dialect::kThinkClose),
+            /*repeats=*/true};
+  }
+  [[nodiscard]] std::uint32_t VocabularySize() const override {
+    return static_cast<std::uint32_t>(tok_->VocabSize());
+  }
+  [[nodiscard]] std::vector<g::TextRunnerToken> Tokenize(
+      std::string_view text) const override {
+    // Plain text: spellings of control tokens stay text (stop sequences,
+    // counts).
+    const auto ids = tok_->Encode(text, false);
+    return {ids.begin(), ids.end()};
+  }
+  /// Control-token spellings (the reasoning budget's tags) become tokens.
+  [[nodiscard]] std::vector<g::TextRunnerToken> TokenizeControl(
+      std::string_view text) const override {
+    const auto ids = tok_->Encode(text, true);
+    return {ids.begin(), ids.end()};
+  }
+  [[nodiscard]] std::optional<std::vector<g::TextRunnerToken>>
+  RenderAndTokenize(const g::ChatRequest& request) const override {
+    auto prompt = PreparePrompt(request);
+    if (!prompt)
+      return std::nullopt;
+    return std::move(prompt->tokens);
+  }
+  [[nodiscard]] std::optional<g::TextPreparedPrompt> PreparePrompt(
+      const g::ChatRequest& request) const override {
+    // The template writes <s> itself; nothing is added around it.
+    const nt::Rendered rendered = ga::Render(request);
+    nt::PromptTokens pt;
+    std::string err;
+    if (!nt::Tokenize(*tok_, rendered, &pt, &err))
+      throw std::invalid_argument("NemoChonk prompt: " + err);
+    g::TextPreparedPrompt p;
+    p.tokens.assign(pt.ids.begin(), pt.ids.end());
+    // System prompts and tools: the prefix other conversations share.
+    p.shared_prefix_tokens = pt.shared_prefix_tokens;
+    // The last user turn is mutable framing: a following user turn joins it.
+    p.cache_prefix_tokens = pt.stable_prefix_tokens;
+    return p;
+  }
+  [[nodiscard]] std::optional<std::size_t> CountPromptTokens(
+      const g::ChatRequest& request) const override {
+    const auto p = PreparePrompt(request);
+    return p ? std::optional<std::size_t>(p->tokens.size()) : std::nullopt;
+  }
+  [[nodiscard]] std::optional<std::string> RenderPrompt(
+      const g::ChatRequest& request) const override {
+    return ga::Render(request).Text();
+  }
+  [[nodiscard]] g::InitialOutputState InitialOutputState(
+      const g::ChatRequest&) const override {
+    // The model opens with [THINK] or answers directly; no effort turns
+    // thinking off.
+    return g::InitialOutputState::kAuto;
+  }
+  [[nodiscard]] std::string Decode(
+      std::span<const g::TextRunnerToken> tokens) const override {
+    std::string out;
+    for (const auto t : tokens)
+      out += PieceOf(t);
+    return out;
+  }
+
+  // ---- state ----
+  [[nodiscard]] std::unique_ptr<g::ComponentCacheResources>
+  CreateComponentCacheResources(cache::ResourceLedger& ledger,
+                                std::size_t) const override {
+    return MakeResources(ledger, std::nullopt);
+  }
+  [[nodiscard]] std::unique_ptr<g::ComponentCacheResources>
+  CreateComponentCacheResourcesForSessions(
+      cache::ResourceLedger& ledger, std::size_t,
+      std::size_t sessions) const override {
+    return MakeResources(ledger, gufo::hip::PlanComponentTransfers(sessions));
+  }
+  [[nodiscard]] std::unique_ptr<g::TextRunnerState> BindComponentState(
+      cache::Adapter& adapter, cache::Slot& slot) const override {
+    auto& a = dynamic_cast<NemoChonkCacheAdapter&>(adapter);
+    auto& s = a.AsSlot(slot);
+    auto state = std::make_unique<NemoChonkState>(s, a);
+    if (spec_) {
+      auto target = std::make_unique<NemoChonkTargetExecutor>(*spec_, s);
+      state->executor = target.get();
+      state->verifier = std::make_unique<speculative::SpeculativeVerifier>(
+          std::move(target),
+          std::make_unique<NemoChonkMtpDraftBackend>(*spec_, s), spec_options_);
+    }
+    return state;
+  }
+  void ReconcileComponentState(g::TextRunnerState& state,
+                               std::size_t position) const override {
+    // Validate set the frontier; check that it agrees with the cache.
+    if (Require(state).session().position() != position)
+      throw std::logic_error(
+          "NemoChonk restored position does not match the cache frontier");
+  }
+  [[nodiscard]] bool HasDecodeFrontier(
+      const g::TextRunnerState& state) const override {
+    return Require(state).slot().has_logits;
+  }
+  [[nodiscard]] std::size_t CheckpointPosition(
+      const g::TextRunnerState& state) const override {
+    return Require(state).session().position();
+  }
+
+  /// The first token streams before the prompt snapshot: it is selected
+  /// (its draw spent) and kept as the pending selection, so decoding starts
+  /// from exactly this token.
+  [[nodiscard]] std::optional<g::TextDecodeSelection> PreviewFirstToken(
+      g::TextRunnerState& state,
+      sampling::SamplerState& sampler) const override {
+    auto& st = Require(state);
+    auto selection = SelectNext(st, sampler);
+    if (!selection.stop)
+      st.pending = selection;
+    return selection;
+  }
+  /// A new request on a reused prefix: a selection the last request made
+  /// (with its own sampler) is not this one's, and the draft policy starts
+  /// over.
+  void PreparePrefixReuse(
+      g::TextRunnerState& state,
+      std::span<const g::TextRunnerToken> /*prefix*/) const override {
+    auto& st = Require(state);
+    st.pending.reset();
+    if (st.verifier)
+      st.verifier->BeginRequest();
+  }
+
+  /// Nothing runs: the wide prefill scratch gives its pages back until the
+  /// next long prompt.
+  void Idle() const override {
+    const std::lock_guard lock(access_->mutex);
+    (void)hipStreamSynchronize(access_->engine->stream());
+    access_->engine->ReleasePrefillScratch();
+  }
+
+  // ---- execution ----
+  /// One engine pass (at most Engine::kPassRows tokens and
+  /// `max_input_tokens`) from the session's position. Logits only for the
+  /// prompt's last token. Cancellation takes effect between calls, so within
+  /// one pass.
+  [[nodiscard]] g::TextPrefillStep Prefill(
+      g::TextRunnerState& state, std::span<const g::TextRunnerToken> prompt,
+      std::size_t offset, std::size_t max_input_tokens) const override {
+    return RunPrefill(state, prompt, offset, max_input_tokens, {}, {});
+  }
+
+  [[nodiscard]] std::optional<std::size_t> PrefillCheckpointBytes(
+      const g::TextRunnerState& state,
+      std::span<const g::TextRunnerToken> prompt, std::size_t offset,
+      std::size_t max_input_tokens, std::size_t boundary) const override {
+    const auto& st = Require(state);
+    if (offset != st.session().position() || offset >= prompt.size())
+      return std::nullopt;
+    const Engine& e = engine();
+    const std::size_t n = PassTokens(prompt, offset, max_input_tokens);
+    // A capture needs the whole pass at once (its wide scratch mapped).
+    if (!e.CanCaptureInPass(offset, n, boundary) || !e.CanPrefillPassRows(n))
+      return std::nullopt;
+    return e.PrefillCheckpointScratchBytes();
+  }
+
+  /// Prefill, capturing the `boundaries` inside the pass in place.
+  [[nodiscard]] g::TextPrefillStep PrefillThrough(
+      g::TextRunnerState& state, std::span<const g::TextRunnerToken> prompt,
+      std::size_t offset, std::size_t max_input_tokens,
+      std::span<const std::size_t> boundaries,
+      const InPassConsumer& consume) const override {
+    if (!consume || boundaries.empty())
+      throw std::logic_error("invalid NemoChonk in-pass checkpoint request");
+    return RunPrefill(state, prompt, offset, max_input_tokens, boundaries,
+                      consume);
+  }
+
+  [[nodiscard]] g::TextDecodeSelection SelectNext(
+      g::TextRunnerState& state,
+      sampling::SamplerState& sampler) const override {
+    auto& st = Require(state);
+    if (st.pending) {
+      auto sel = std::move(*st.pending);
+      st.pending.reset();
+      return sel;
+    }
+    if (st.session().position() >= max_context_)
+      return {.stop = true, .piece = {}, .logprobs = {}};
+    if (!st.slot().has_logits)
+      throw std::runtime_error("NemoChonk token selection has no logits");
+    const std::lock_guard lock(access_->mutex);
+    return SelectRow(st, sampler, st.session().logits(), nullptr);
+  }
+
+  void Advance(g::TextRunnerState& state,
+               g::TextRunnerToken token) const override {
+    auto& st = Require(state);
+    auto& session = st.session();
+    const std::size_t pos = session.position();
+    if (pos >= max_context_)
+      throw std::runtime_error("NemoChonk context is full");
+    const std::int32_t id = static_cast<std::int32_t>(token);
+    st.slot().BeforeWrite(pos, pos + 1);
+    st.slot().has_logits = false;
+    try {
+      const std::lock_guard lock(access_->mutex);
+      auto& e = *access_->engine;
+      e.Decode(session, std::span<const std::int32_t>(&id, 1), nullptr);
+      HipCheck(hipStreamSynchronize(e.stream()), "decode");
+    } catch (...) {
+      st.Invalidate();
+      throw;
+    }
+    st.slot().has_logits = true;
+  }
+
+  /// One token for each session in one engine pass (Engine::DecodeBatch);
+  /// each session's logits are those Advance would leave.
+  void AdvanceBatch(
+      std::span<const g::TextRunnerAdvance> advances) const override {
+    auto& e = *access_->engine;
+    if (advances.size() < 2 ||
+        advances.size() > static_cast<std::size_t>(Engine::kMaxDecodeBatch)) {
+      g::TextModelRunner::AdvanceBatch(advances);
+      return;
+    }
+    std::vector<NemoChonkState*> states;
+    std::vector<Session*> sessions;
+    std::vector<std::int32_t> ids;
+    std::vector<std::exception_ptr*> failures;
+    const auto fail = [](const g::TextRunnerAdvance& a) {
+      if (a.failure == nullptr)
+        throw;
+      *a.failure = std::current_exception();
+    };
+    for (const auto& a : advances) {
+      try {
+        auto& st = Require(a.state.get());
+        Session& session = st.session();
+        const std::size_t pos = session.position();
+        if (pos >= max_context_)
+          throw std::runtime_error("NemoChonk context is full");
+        st.slot().BeforeWrite(pos, pos + 1);
+        st.slot().has_logits = false;
+        states.push_back(&st);
+        sessions.push_back(&session);
+        ids.push_back(static_cast<std::int32_t>(a.token));
+        failures.push_back(a.failure);
+      } catch (...) {
+        fail(a);
+      }
+    }
+    if (sessions.empty())
+      return;
+    try {
+      const std::lock_guard lock(access_->mutex);
+      e.DecodeBatch(sessions, ids);
+      HipCheck(hipStreamSynchronize(e.stream()), "batched decode");
+    } catch (...) {
+      for (std::size_t i = 0; i < states.size(); ++i) {
+        states[i]->Invalidate();
+        if (failures[i] == nullptr)
+          throw;
+        *failures[i] = std::current_exception();
+      }
+      return;
+    }
+    for (auto* st : states)
+      st->slot().has_logits = true;
+  }
+
+  /// Several MTP sessions at once: each step is DecodeStep's, and the
+  /// sessions' verifications run together (SpeculativeVerifier::VerifyBatch:
+  /// up to Engine::kMaxVerifyBatch sessions and Engine::kMaxBatchRows rows a
+  /// pass).
+  [[nodiscard]] std::vector<g::TextDecodeStep> DecodeBatch(
+      std::span<const g::TextRunnerDecode> decodes) const override {
+    if (!spec_ || decodes.size() < 2)
+      return g::TextModelRunner::DecodeBatch(decodes);
+    const std::size_t n = decodes.size();
+    std::vector<g::TextDecodeStep> steps(n);
+    std::vector<std::exception_ptr> failures(n);
+    std::vector<sampling::SamplerState> working;
+    working.reserve(n);
+    std::vector<std::array<sampling::TokenId, 1>> current(n);
+    std::vector<std::size_t> spec;
+    std::vector<std::uint32_t> budgets(n, 0);
+    for (std::size_t i = 0; i < n; ++i) {
+      const auto& d = decodes[i];
+      working.emplace_back(d.sampler.get());
+      if (d.max_tokens == 0)
+        continue;
+      try {
+        auto& st = Require(d.state.get());
+        if (!Anchor(st, working[i], steps[i]))
+          continue;
+        const std::size_t budget = Budget(st, d.max_tokens);
+        if (budget == 0) {
+          Advance(st, steps[i].selections.front().token);
+          continue;
+        }
+        budgets[i] = static_cast<std::uint32_t>(budget);
+        current[i][0] =
+            static_cast<sampling::TokenId>(steps[i].selections.front().token);
+        spec.push_back(i);
+      } catch (...) {
+        steps[i].failure = std::current_exception();
+      }
+    }
+    const auto group_width = static_cast<std::size_t>(Engine::kMaxVerifyBatch);
+    for (std::size_t g0 = 0; g0 < spec.size(); g0 += group_width) {
+      const auto group =
+          std::span(spec).subspan(g0, std::min(group_width, spec.size() - g0));
+      // One verification pass for the group. Up to kDraftBatchSessions
+      // sessions draft, their rows sharing kMaxBatchRows; a wider group
+      // verifies each session's token alone, which batched decoding runs
+      // faster than drafts (HTTP, 2048-token prompts, aggregate tok/s: C2
+      // 67.5 drafting vs 62.2, C3 72.9 vs 82.7, C8 102.1 vs 130.7).
+      const auto lane_rows = static_cast<std::uint32_t>(
+          group.size() <= kDraftBatchSessions
+              ? static_cast<std::size_t>(Engine::kMaxBatchRows) / group.size()
+              : 1);
+      std::vector<speculative::SpeculativeVerifier::StepRequest> requests;
+      for (const std::size_t i : group) {
+        auto& st = Require(decodes[i].state.get());
+        st.executor->SetSampledScreen(NemoChonkSampledScreen(working[i]));
+        requests.push_back({*st.verifier, current[i],
+                            static_cast<std::uint32_t>(st.session().position()),
+                            current[i][0], tok_->eos_id(),
+                            std::min(budgets[i], lane_rows), working[i],
+                            &failures[i]});
+      }
+      std::vector<speculative::SpeculativeVerifier::StepResult> results;
+      try {
+        const std::lock_guard lock(access_->mutex);
+        results = speculative::SpeculativeVerifier::VerifyBatch(requests);
+        spec_->SettleAll();
+      } catch (...) {
+        spec_->Abandon();
+        for (const std::size_t i : group) {
+          auto& st = Require(decodes[i].state.get());
+          st.pending.reset();
+          st.Invalidate();
+          steps[i].failure = std::current_exception();
+        }
+        continue;
+      }
+      for (std::size_t k = 0; k < group.size(); ++k) {
+        const std::size_t i = group[k];
+        auto& st = Require(decodes[i].state.get());
+        if (failures[i]) {
+          st.pending.reset();
+          st.Invalidate();
+          steps[i].failure = failures[i];
+          continue;
+        }
+        Finish(st, std::move(results[k]), working[i], steps[i]);
+      }
+    }
+    for (std::size_t i = 0; i < n; ++i)
+      decodes[i].sampler.get().CopyDrawStateFrom(working[i]);
+    return steps;
+  }
+
+  /// MTP decoding through the core speculative verifier: the step's first
+  /// token (a pending selection, or one selected from the session's logits)
+  /// is the verifier's current token; the MTP head drafts after it
+  /// (NemoChonkMtpDraftBackend) and one Verify runs them all. The accepted
+  /// drafts follow the first token; the verifier's correction is the next
+  /// step's first token (selected, its draw spent, not yet run). Greedy
+  /// verification rows have the arithmetic of one-token decodes, so greedy
+  /// output is that of plain decoding.
+  [[nodiscard]] g::TextDecodeStep DecodeStep(
+      g::TextRunnerState& state, std::size_t max_tokens,
+      sampling::SamplerState& sampler) const override {
+    if (!spec_ || max_tokens < 2)
+      return g::TextModelRunner::DecodeStep(state, max_tokens, sampler);
+    auto& st = Require(state);
+    g::TextDecodeStep step;
+    sampling::SamplerState working(sampler);
+    if (Anchor(st, working, step)) {
+      const std::size_t budget = Budget(st, max_tokens);
+      if (budget == 0) {
+        Advance(st, step.selections.front().token);
+      } else {
+        const std::array<sampling::TokenId, 1> current{
+            static_cast<sampling::TokenId>(step.selections.front().token)};
+        speculative::SpeculativeVerifier::StepResult result;
+        try {
+          const std::lock_guard lock(access_->mutex);
+          st.executor->SetSampledScreen(NemoChonkSampledScreen(working));
+          result = st.verifier->VerifyStep(
+              current, static_cast<std::uint32_t>(st.session().position()),
+              current[0], tok_->eos_id(), static_cast<std::uint32_t>(budget),
+              working);
+          spec_->SettleAll();
+        } catch (...) {
+          spec_->Abandon();
+          st.pending.reset();
+          st.Invalidate();
+          throw;
+        }
+        Finish(st, std::move(result), working, step);
+      }
+    }
+    sampler.CopyDrawStateFrom(working);
+    return step;
+  }
+
+private:
+  [[nodiscard]] const Engine& engine() const { return *access_->engine; }
+
+  /// The step's first token (SelectNext's), published. False at a stop.
+  [[nodiscard]] bool Anchor(NemoChonkState& st, sampling::SamplerState& working,
+                            g::TextDecodeStep& step) const {
+    g::TextDecodeSelection anchor = SelectNext(st, working);
+    if (anchor.stop) {
+      step.stop = true;
+      step.terminal_logprobs = std::move(anchor.logprobs);
+      return false;
+    }
+    working.Accept(anchor.token);
+    step.selections.push_back(std::move(anchor));
+    return true;
+  }
+
+  /// Tokens the verifier may emit after the first token: the step's
+  /// remaining budget, with every verified row and the correction inside
+  /// the context. Zero: the step only runs its first token.
+  [[nodiscard]] std::size_t Budget(const NemoChonkState& st,
+                                   std::size_t max_tokens) const {
+    const std::size_t pos = st.session().position();
+    if (pos + 1 >= max_context_)
+      return 0;
+    return std::min<std::size_t>({max_tokens - 1, max_context_ - pos - 1,
+                                  std::numeric_limits<std::uint32_t>::max()});
+  }
+
+  /// Publishes the verifier's accepted drafts; its correction becomes the
+  /// pending first token of the next step (or this step's stop).
+  void Finish(NemoChonkState& st,
+              speculative::SpeculativeVerifier::StepResult result,
+              sampling::SamplerState& working, g::TextDecodeStep& step) const {
+    const auto& emitted = result.emitted_tokens;
+    for (std::size_t i = 0; i < emitted.size(); ++i) {
+      auto logprobs = i < result.logprobs.size()
+                          ? std::optional(std::move(result.logprobs[i]))
+                          : std::nullopt;
+      auto sel = Selection(st, static_cast<g::TextRunnerToken>(emitted[i]),
+                           std::move(logprobs));
+      if (sel.stop) {
+        step.stop = true;
+        step.terminal_logprobs = std::move(sel.logprobs);
+        break;
+      }
+      if (i + 1 == emitted.size()) {
+        st.pending = std::move(sel);
+        break;
+      }
+      working.Accept(sel.token);
+      step.selections.push_back(std::move(sel));
+    }
+    step.draft_rounds = result.draft_count > 0 ? 1 : 0;
+    step.draft_tokens = result.draft_count;
+    step.draft_accepted_tokens = result.accepted_count;
+    step.execution_plan = {.kind = result.physical_width > 1
+                                       ? g::TextExecutionPlanKind::kBatched
+                                       : g::TextExecutionPlanKind::kSerial,
+                           .physical_width = result.physical_width};
+  }
+
+  /// The tokens one engine pass from `offset` runs (at most
+  /// Engine::kPassRows and `max_input_tokens`).
+  [[nodiscard]] static std::size_t PassTokens(
+      std::span<const g::TextRunnerToken> prompt, std::size_t offset,
+      std::size_t max_input_tokens) {
+    return std::min<std::size_t>({prompt.size() - offset,
+                                  std::max<std::size_t>(max_input_tokens, 1),
+                                  static_cast<std::size_t>(Engine::kPassRows)});
+  }
+
+  /// One engine pass from the session's position. Logits only for the
+  /// prompt's last token. With `boundaries`, captures them in place
+  /// (PrefillThrough). Cancellation takes effect between calls, so within
+  /// one pass.
+  [[nodiscard]] g::TextPrefillStep RunPrefill(
+      g::TextRunnerState& state, std::span<const g::TextRunnerToken> prompt,
+      std::size_t offset, std::size_t max_input_tokens,
+      std::span<const std::size_t> boundaries,
+      const InPassConsumer& consume) const {
+    auto& st = Require(state);
+    auto& session = st.session();
+    if (offset != session.position())
+      throw std::logic_error(
+          "NemoChonk prefill offset does not match the session position");
+    if (offset >= prompt.size())
+      throw std::logic_error("NemoChonk prefill has no input");
+    const std::size_t n = PassTokens(prompt, offset, max_input_tokens);
+    if (offset + n > max_context_)
+      throw std::runtime_error("NemoChonk prompt exceeds the context");
+    const auto& e0 = engine();
+    for (std::size_t i = 0; i < boundaries.size(); ++i)
+      if (boundaries.size() >
+              static_cast<std::size_t>(Engine::kMaxPassCheckpoints) ||
+          (i > 0 && boundaries[i] <= boundaries[i - 1]) ||
+          !e0.CanCaptureInPass(offset, n, boundaries[i]))
+        throw std::logic_error("invalid NemoChonk in-pass checkpoint boundary");
+    const bool last = offset + n == prompt.size();
+    // The prompt up to this pass is the session's context (draft lookups).
+    if (session.history().size() != offset) {
+      std::vector<std::int32_t> known(prompt.begin(), prompt.begin() + offset);
+      session.SetHistory(known);
+    }
+    st.pending.reset();
+    const std::vector<std::int32_t> ids(prompt.begin() + offset,
+                                        prompt.begin() + offset + n);
+    st.slot().BeforeWrite(offset, offset + n);
+    st.slot().has_logits = false;
+    std::unique_lock lock(access_->mutex);
+    // Layered prefill: the host's decode round runs between block groups
+    // without the engine lock (the engine waits for its pass before
+    // yielding, and decode uses its own scratch).
+    const PrefillYield yield{static_cast<int>(st.prefill_yield_groups()),
+                             [&] {
+                               lock.unlock();
+                               try {
+                                 st.YieldPrefill();
+                               } catch (...) {
+                                 lock.lock();
+                                 throw;
+                               }
+                               lock.lock();
+                             },
+                             st.cancelled};
+    const PrefillYield* y =
+        yield.groups >= 2 || yield.cancelled ? &yield : nullptr;
+    try {
+      if (boundaries.empty())
+        access_->engine->Prefill(session, ids, last, y);
+      else
+        // The captures read the slot (not the engine) under the engine
+        // lock, as after a pass.
+        st.adapter().PrefillThrough(st.slot(), ids, last, boundaries, consume,
+                                    y);
+    } catch (...) {
+      if (lock.owns_lock())
+        lock.unlock();
+      st.Invalidate();
+      throw;
+    }
+    st.slot().has_logits = last;
+    return {.consumed_tokens = n, .decode_ready = last};
+  }
+
+  /// SelectNext's selection from a device logits row (the engine lock
+  /// held). `argmax`: the row's argmax when already known (greedy).
+  [[nodiscard]] g::TextDecodeSelection SelectRow(
+      NemoChonkState& st, sampling::SamplerState& sampler, const float* logits,
+      const std::int32_t* argmax) const {
+    auto& e = *access_->engine;
+    // Greedy without logprobs: the device argmax, when the sampler (grammar,
+    // penalties, a forced budget end) accepts it.
+    if (sampler.config().temperature == 0.0F && !sampler.config().logprobs) {
+      std::int32_t id = argmax != nullptr ? *argmax : -1;
+      if (argmax == nullptr) {
+        e.Argmax(logits, 1, argmax_dev_);
+        HipCheck(hipMemcpyAsync(&id, argmax_dev_, sizeof id,
+                                hipMemcpyDeviceToHost, e.stream()),
+                 "argmax copy");
+        HipCheck(hipStreamSynchronize(e.stream()), "argmax");
+      }
+      float value = 0.0F;
+      if (id >= 0 && static_cast<std::uint32_t>(id) < Config::kVocab) {
+        HipCheck(hipMemcpyAsync(&value, logits + id, sizeof value,
+                                hipMemcpyDeviceToHost, e.stream()),
+                 "argmax logit");
+        HipCheck(hipStreamSynchronize(e.stream()), "argmax logit");
+      }
+      if (id >= 0 && static_cast<std::size_t>(id) < tok_->VocabSize() &&
+          std::isfinite(value) &&
+          sampler.CanSelectArgmax(static_cast<sampling::TokenId>(id)))
+        return Selection(st, static_cast<g::TextRunnerToken>(id), {});
+    }
+    // Screened session logits (greedy verification) hold only the rows that
+    // can be the maximum: the sampler reads whole ones.
+    if (logits == st.session().logits())
+      e.FullLogits(st.session());
+    const auto host = HostLogits(st, logits);
+    const auto token = static_cast<g::TextRunnerToken>(sampler.Sample(host));
+    return Selection(
+        st, token,
+        sampling::CollectLogprobs(host, token, sampler.config().logprobs));
+  }
+
+  /// A token's streamed text: its bytes, with the tool-call controls spelled
+  /// as the dialect's markers.
+  [[nodiscard]] std::string PieceOf(g::TextRunnerToken t) const {
+    const auto bytes = tok_->TokenBytes(t);
+    if (!bytes.empty() && bytes.front() == '[')
+      return std::string(dialect::StreamSpelling(bytes));
+    return std::string(bytes);
+  }
+
+  [[nodiscard]] g::TextDecodeSelection Selection(
+      NemoChonkState& st, g::TextRunnerToken token,
+      std::optional<sampling::TokenLogprobs> logprobs) const {
+    const bool stop = st.stop_at_eos() && tok_->IsStop(token);
+    return {.stop = stop,
+            .token = token,
+            .piece = stop ? std::string{} : PieceOf(token),
+            .logprobs = std::move(logprobs)};
+  }
+
+  /// A device logits row to the host (the engine lock held).
+  [[nodiscard]] std::span<const float> HostLogits(NemoChonkState& st,
+                                                  const float* logits) const {
+    st.host_logits.resize(Config::kVocab);
+    auto& e = *access_->engine;
+    HipCheck(hipMemcpyAsync(st.host_logits.data(), logits,
+                            st.host_logits.size() * sizeof(float),
+                            hipMemcpyDeviceToHost, e.stream()),
+             "logits copy");
+    HipCheck(hipStreamSynchronize(e.stream()), "logits copy");
+    // Ids past the tokenizer's vocabulary (padding rows) are never sampled.
+    return std::span<const float>(st.host_logits)
+        .first(std::min<std::size_t>(st.host_logits.size(), tok_->VocabSize()));
+  }
+
+  [[nodiscard]] std::unique_ptr<g::ComponentCacheResources> MakeResources(
+      cache::ResourceLedger& ledger,
+      std::optional<gufo::hip::ComponentTransferPlan> transfers) const {
+    gufo::hip::ComponentCacheHooks hooks;
+    hooks.host_ceiling = [] { return g::HostSnapshotCeilingBytes(); };
+    hooks.warn = [](std::string_view m) {
+      server::Logger::Warn("nemochonk cache", m);
+    };
+    hooks.info = [](std::string_view m) {
+      server::Logger::Info("nemochonk cache", m);
+    };
+    if (transfers) {
+      hooks.transfer_streams = transfers->native_streams;
+      hooks.transfer_leases = transfers->leases;
+    }
+    return gufo::hip::CreateHipComponentCacheResources(
+        std::make_unique<NemoChonkCacheAdapter>(access_, identity_, durable_),
+        ledger, std::move(hooks));
+  }
+
+  std::shared_ptr<EngineAccess> access_;
+  std::unique_ptr<nt::Tokenizer> tok_;
+  std::uint32_t max_context_;
+  cache::Identity identity_;
+  bool durable_;
+  std::int32_t* argmax_dev_{nullptr};
+  std::unique_ptr<NemoChonkVerifyShared> spec_;  // engine with MTP
+  speculative::SpeculativeOptions spec_options_;
+};
+
+/// Canonical compatibility identity: everything that changes what a restored
+/// checkpoint means (layout after Gufo's in-tree continuation identities).
+/// With an artifact fingerprint it is stable across processes; otherwise it
+/// names this process's engine, so a RAM-only cache never crosses loads.
+cache::Identity BuildIdentity(const g::TextRunnerOptions& options,
+                              const core::GgufReader& reader,
+                              const Engine& engine,
+                              const std::string& fingerprint,
+                              std::string* error) {
+  nt::TokenizerData tokenizer;
+  std::string why;
+  if (!nt::ReadTokenizerData(reader, &tokenizer, &why)) {
+    if (error)
+      *error = "nemochonk: tokenizer metadata: " + why;
+    return {};
+  }
+  crypto::Sha256Hasher hasher;
+  const auto feed = [&](std::string_view text) {
+    const std::uint64_t n = text.size();
+    hasher.Update({reinterpret_cast<const std::uint8_t*>(&n), sizeof n});
+    hasher.Update(
+        {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()});
+  };
+  feed(tokenizer.model);
+  feed(tokenizer.pre);
+  for (const auto& t : tokenizer.tokens)
+    feed(t);
+  for (const auto t : tokenizer.token_types)
+    feed(std::to_string(t));
+  for (const auto& m : tokenizer.merges)
+    feed(m);
+  feed(tokenizer.chat_template);
+  const StateLayout layout(engine.config(), engine.has_mtp());
+  // The MTP head's rows are cached state: name the sidecar like the trunk.
+  std::string speculative = "none";
+  if (const auto* mtp = engine.mtp_reader()) {
+    std::string mtp_id = options.disk_cache.draft_model_artifact_fingerprint;
+    if (mtp_id.empty() && !fingerprint.empty())
+      mtp_id = core::GgufIdentityHex(*mtp);
+    speculative =
+        mtp_id.empty()
+            ? "mtp:process:" + options.speculative.draft_model_path
+            : "mtp:" + std::string(core::kGgufIdentityScheme) + ':' + mtp_id;
+  }
+  std::ostringstream id;
+  id << "schema=nemochonk-component-cache-v1\n";
+  if (!fingerprint.empty())
+    id << "artifact_id=" << core::kGgufIdentityScheme << ':' << fingerprint
+       << '\n';
+  else
+    id << "artifact_id=process:" << options.model_path << ':'
+       << static_cast<const void*>(&engine) << '\n';
+  id << "tokenizer_template_sha256=" << hasher.FinishHex() << '\n'
+     << "template_impl=nemochonk-cpp-renderer-v1\n"
+     << "state_abi=" << kStateAbi << '\n'
+     << "layout_version=" << kStateLayoutVersion << '\n'
+     << "kv_dtype=f16\nindexer_dtype=f16\ngdp_state_dtype=f32\n"
+     << "conv_dtype=f32\nlogits_dtype=f32\nlogits_vocab=" << Config::kVocab
+     << '\n'
+     << "blocks=" << engine.config().blocks.size()
+     << " mqa:" << layout.mqa_blocks() << " gdp:" << layout.gdp_blocks()
+     << " chunk_rows:" << kRowsPerChunk << '\n'
+     << "max_context=" << engine.max_context() << '\n'
+     << "pass_rows=" << Engine::kPassRows << '\n'
+     << "speculative=" << speculative << "\nadapters=none\n";
+  const auto text = id.str();
+  return {text.begin(), text.end()};
+}
+
+std::uint32_t NativeContext(const core::GgufReader& reader) {
+  const auto arch =
+      reader.GetMetadataString("general.architecture").value_or("nemochonk");
+  return reader.GetMetadataUint32(std::string(arch) + ".context_length")
+      .value_or(1048576);
+}
+
+}  // namespace
+
+std::shared_ptr<ext::TextModelRunner> CreateNemoChonkTextRunner(
+    const ext::TextRunnerOptions& options, std::string* error) {
+  try {
+    const auto backend = options.speculative.backend;
+    if (backend != ext::TextSpeculativeBackend::kDisabled &&
+        backend != ext::TextSpeculativeBackend::kMtp) {
+      if (error)
+        *error = "nemochonk: the speculative backend is mtp";
+      return nullptr;
+    }
+    std::string mtp_path;
+    if (backend == ext::TextSpeculativeBackend::kMtp) {
+      mtp_path = options.speculative.draft_model_path;
+      if (mtp_path.empty()) {
+        if (error)
+          *error = "nemochonk: MTP needs the sidecar GGUF (--mtp-model)";
+        return nullptr;
+      }
+    }
+    std::string why;
+    // The context: the command line's, else the model's (1,048,576).
+    std::uint32_t max_context = options.max_context;
+    if (max_context == 0) {
+      if (options.reader) {
+        max_context = NativeContext(*options.reader);
+      } else {
+        core::GgufOpenOptions open;
+        open.allow_unsized_tensors = true;
+        const auto reader =
+            core::GgufReader::OpenFile(options.model_path, &why, open);
+        if (!reader) {
+          if (error)
+            *error =
+                "nemochonk: cannot open " + options.model_path + ": " + why;
+          return nullptr;
+        }
+        max_context = NativeContext(*reader);
+      }
+    }
+    auto access = std::make_shared<EngineAccess>();
+    access->engine = Engine::Load(options.model_path, max_context, &why,
+                                  mtp_path, options.reader);
+    if (!access->engine) {
+      if (error)
+        *error = "nemochonk: " + why;
+      return nullptr;
+    }
+    const core::GgufReader& reader = access->engine->reader();
+    auto tok = nt::Tokenizer::CreateFromGguf(reader, &why);
+    if (!tok) {
+      if (error)
+        *error = "nemochonk: tokenizer: " + why;
+      return nullptr;
+    }
+    // A disk cache needs an identity that outlives the process: the hash of
+    // the whole artifact (Gufo caches it by inode/size/mtime).
+    std::string fingerprint = options.disk_cache.model_artifact_fingerprint;
+    if (!options.disk_cache.directory.empty() && fingerprint.empty())
+      fingerprint = core::GgufIdentityHex(reader);
+    auto identity =
+        BuildIdentity(options, reader, *access->engine, fingerprint, &why);
+    if (identity.empty()) {
+      if (error)
+        *error = why;
+      return nullptr;
+    }
+    // The engine clamps the context to the GGUF's trained length: the
+    // runner advertises that, so requests stop at the length limit.
+    const auto context =
+        static_cast<std::uint32_t>(access->engine->max_context());
+    return std::make_shared<NemoChonkRunner>(
+        std::move(access), std::move(tok), context, std::move(identity),
+        !fingerprint.empty(),
+        NemoChonkSpeculativeOptions(options.speculative.max_draft_tokens,
+                                    options.speculative.min_draft_tokens));
+  } catch (const std::exception& e) {
+    if (error)
+      *error = std::string("nemochonk: ") + e.what();
+    return nullptr;
+  }
+}
+
+}  // namespace gufo::models::nemochonk

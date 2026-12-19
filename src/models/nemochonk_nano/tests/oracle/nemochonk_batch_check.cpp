@@ -1,0 +1,343 @@
+// Batched decode check for the NemoChonk engine.
+//
+//   nemochonk_nano_batch_check --model GGUF --ids IDS [--mtp MTP_GGUF]
+//                              [--batch B] [--gen G] [--lengths L1,L2,...]
+//
+// Prefills B sessions with prompts of different lengths (prefixes of IDS),
+// then generates G greedy tokens for each twice: one Decode per session and
+// token, and one DecodeBatch of all B sessions per step. Every session's
+// logits must be bit-identical at every step. The default lengths put
+// sessions on both sides of the indexer's top-k threshold (2048 keys) and
+// one across it during generation. With --mtp, each session's MTP rows and
+// h_last must also match: its next draft (token and probability) after the
+// last step is compared, and the first Engine::kMaxVerifyBatch sessions then
+// run G speculative steps (greedy MTP drafts, as the runner drafts) twice:
+// Verify and Accept per session, and one VerifyBatch and an Accept of each
+// of them per step (accepted in reverse order); tokens and frontier logits must
+// match. Prints the rates.
+#include <hip/hip_runtime.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <memory>
+#include <span>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "src/models/nemochonk_nano/nemochonk_engine.hpp"
+
+namespace {
+
+using namespace gufo::models::nemochonk;
+constexpr std::size_t kV = Config::kVocab;
+
+std::uint64_t Hash(const float* p, std::size_t n) {
+  std::uint64_t h = 1469598103934665603ull;
+  const auto* b = reinterpret_cast<const unsigned char*>(p);
+  for (std::size_t i = 0; i < n * 4; ++i)
+    h = (h ^ b[i]) * 1099511628211ull;
+  return h;
+}
+
+using Trace = std::vector<std::vector<std::uint64_t>>;  // [session][step]
+
+std::vector<std::unique_ptr<Session>> Prefilled(
+    Engine& e, std::span<const std::int32_t> ids,
+    const std::vector<std::size_t>& lengths) {
+  std::vector<std::unique_ptr<Session>> out;
+  for (std::size_t n : lengths) {
+    auto s = e.NewSession();
+    e.Prefill(*s, ids.first(n), true);
+    out.push_back(std::move(s));
+  }
+  (void)hipStreamSynchronize(e.stream());
+  return out;
+}
+
+std::uint64_t HashLogits(Engine& e, const Session& s, std::vector<float>& h) {
+  (void)hipStreamSynchronize(e.stream());
+  (void)hipMemcpy(h.data(), s.logits(), kV * 4, hipMemcpyDeviceToHost);
+  return Hash(h.data(), kV);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  std::string model, ids_path, mtp;
+  std::size_t gen = 32;
+  int batch = Engine::kMaxDecodeBatch;
+  std::vector<std::size_t> lengths{300, 2040, 2047, 2100,
+                                   777, 3000, 1500, 4096};
+  for (int i = 1; i + 1 < argc; i += 2) {
+    const std::string a = argv[i], v = argv[i + 1];
+    if (a == "--model") {
+      model = v;
+    } else if (a == "--mtp") {
+      mtp = v;
+    } else if (a == "--ids") {
+      ids_path = v;
+    } else if (a == "--gen") {
+      gen = std::strtoull(v.c_str(), nullptr, 10);
+    } else if (a == "--batch") {
+      batch = std::atoi(v.c_str());
+    } else if (a == "--lengths") {
+      lengths.clear();
+      std::stringstream ss(v);
+      for (std::string t; std::getline(ss, t, ',');)
+        lengths.push_back(std::strtoull(t.c_str(), nullptr, 10));
+    } else {
+      std::fprintf(stderr, "unknown option %s\n", a.c_str());
+      return 2;
+    }
+  }
+  if (batch < 1 || batch > Engine::kMaxDecodeBatch ||
+      static_cast<std::size_t>(batch) > lengths.size()) {
+    std::fprintf(stderr, "--batch must be 1..%d and at most the lengths\n",
+                 Engine::kMaxDecodeBatch);
+    return 2;
+  }
+  lengths.resize(static_cast<std::size_t>(batch));
+  std::vector<std::int32_t> ids;
+  {
+    std::ifstream g(ids_path, std::ios::binary);
+    g.seekg(0, std::ios::end);
+    ids.resize(static_cast<std::size_t>(g.tellg()) / 4);
+    g.seekg(0);
+    g.read(reinterpret_cast<char*>(ids.data()), ids.size() * 4);
+  }
+  const std::size_t longest = *std::max_element(lengths.begin(), lengths.end());
+  if (longest > ids.size()) {
+    std::fprintf(stderr, "ids hold %zu tokens, a prompt needs %zu\n",
+                 ids.size(), longest);
+    return 2;
+  }
+  std::string err;
+  // The speculative phase advances up to kMaxVerifyRows a step.
+  auto e = Engine::Load(
+      model, longest + gen * (Engine::kMaxVerifyRows + 1) + 16, &err, mtp);
+  if (!e) {
+    std::fprintf(stderr, "load: %s\n", err.c_str());
+    return 1;
+  }
+  const std::span<const std::int32_t> all_ids(ids);
+  std::vector<float> host(kV);
+  const auto b = static_cast<std::size_t>(batch);
+
+  // One Decode per session and token.
+  Trace serial(b), batched(b);
+  // With MTP: each session's next draft after the last step, as bits.
+  std::vector<std::uint64_t> serial_draft(b), batched_draft(b);
+  const auto draft = [&](Session& s) -> std::uint64_t {
+    if (!e->has_mtp())
+      return 0;
+    std::int32_t t = 0;
+    e->ArgmaxHost(s.logits(), 1, &t);
+    const auto pick = e->MtpDraftGreedy(s, t, 0);
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &pick.prob, sizeof bits);
+    return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(pick.token))
+            << 32) |
+           bits;
+  };
+  std::vector<std::vector<std::int32_t>> toks(b);
+  double serial_s = 0;
+  {
+    auto ss = Prefilled(*e, all_ids, lengths);
+    for (std::size_t i = 0; i < b; ++i) {
+      const auto t0 = std::chrono::steady_clock::now();
+      for (std::size_t k = 0; k < gen; ++k) {
+        serial[i].push_back(HashLogits(*e, *ss[i], host));
+        std::int32_t t = 0;
+        e->ArgmaxHost(ss[i]->logits(), 1, &t);
+        toks[i].push_back(t);
+        const std::int32_t one[1] = {t};
+        e->Decode(*ss[i], one, nullptr);
+      }
+      (void)hipStreamSynchronize(e->stream());
+      serial_s +=
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
+              .count();
+      serial_draft[i] = draft(*ss[i]);
+    }
+  }
+  // One DecodeBatch of all sessions per step.
+  double batch_s = 0;
+  bool same_tokens = true;
+  {
+    auto ss = Prefilled(*e, all_ids, lengths);
+    std::vector<Session*> ptrs;
+    for (auto& s : ss)
+      ptrs.push_back(s.get());
+    std::vector<std::int32_t> step(b);
+    for (std::size_t k = 0; k < gen; ++k) {
+      for (std::size_t i = 0; i < b; ++i) {
+        batched[i].push_back(HashLogits(*e, *ss[i], host));
+        e->ArgmaxHost(ss[i]->logits(), 1, &step[i]);
+        same_tokens = same_tokens && step[i] == toks[i][k];
+      }
+      const auto t0 = std::chrono::steady_clock::now();
+      e->DecodeBatch(ptrs, step);
+      (void)hipStreamSynchronize(e->stream());
+      batch_s +=
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
+              .count();
+    }
+    for (std::size_t i = 0; i < b; ++i)
+      batched_draft[i] = draft(*ss[i]);
+  }
+  std::size_t mismatches = 0;
+  for (std::size_t i = 0; i < b; ++i) {
+    std::size_t first = gen;
+    for (std::size_t k = 0; k < gen; ++k)
+      if (serial[i][k] != batched[i][k]) {
+        first = std::min(first, k);
+        ++mismatches;
+      }
+    if (serial_draft[i] != batched_draft[i])
+      ++mismatches;
+    std::printf(
+        "session %zu (prompt %zu): %s%s", i, lengths[i],
+        first == gen ? "identical" : "DIFFERS",
+        serial_draft[i] != batched_draft[i] ? ", MTP draft DIFFERS" : "");
+    if (first != gen)
+      std::printf(" from step %zu", first);
+    std::printf("\n");
+  }
+  const double n = static_cast<double>(b * gen);
+  std::printf("serial %.1f tok/s, batched %.1f tok/s aggregate (x%.2f)\n",
+              n / serial_s, n / batch_s, serial_s / batch_s);
+  if (e->has_mtp()) {
+    const std::size_t vb = std::min<std::size_t>(
+        b, static_cast<std::size_t>(Engine::kMaxVerifyBatch));
+    const std::vector<std::size_t> vlen(
+        lengths.begin(), lengths.begin() + static_cast<long>(vb));
+    float* vl = nullptr;
+    if (hipMalloc(&vl, std::size_t{Engine::kMaxBatchRows} * kV * 4) !=
+        hipSuccess)
+      return 1;
+    struct Spec {
+      std::vector<std::int32_t> tokens;
+      std::vector<std::uint64_t> hashes;  // frontier logits after each step
+      std::size_t tokens_out = 0;
+    };
+    // The runner's drafting: greedy, depth kDraftDepth, gated.
+    const auto drafts = [&](Session& s) {
+      std::int32_t t = 0;
+      e->ArgmaxHost(s.logits(), 1, &t);
+      std::vector<std::int32_t> rows{t};
+      // As the runner: every session's rows fit one pass of kMaxBatchRows.
+      const int depth =
+          std::min<int>(Engine::kDraftDepth,
+                        Engine::kMaxBatchRows / static_cast<int>(vb) - 1);
+      for (int d = 0; d < depth; ++d) {
+        const auto pick = e->MtpDraftGreedy(s, rows.back(), d);
+        rows.push_back(pick.token);
+        if (pick.prob < Engine::kDraftGate)
+          break;
+      }
+      return rows;
+    };
+    const auto keep_of = [&](const std::vector<std::int32_t>& rows,
+                             const std::int32_t* best) {
+      int keep = 1;
+      while (keep < static_cast<int>(rows.size()) &&
+             best[keep - 1] == rows[keep])
+        ++keep;
+      return keep;
+    };
+    const auto frontier = [&](Session& s, const float* row) {
+      (void)hipMemcpy(s.logits(), row, kV * 4, hipMemcpyDeviceToDevice);
+      return HashLogits(*e, s, host);
+    };
+    std::vector<Spec> one(vb), all(vb);
+    double one_s = 0, all_s = 0;
+    {
+      auto ss = Prefilled(*e, all_ids, vlen);
+      for (std::size_t i = 0; i < vb; ++i) {
+        const auto t0 = std::chrono::steady_clock::now();
+        for (std::size_t k = 0; k < gen; ++k) {
+          const auto rows = drafts(*ss[i]);
+          e->Verify(*ss[i], rows, vl);
+          std::int32_t best[Engine::kMaxVerifyRows];
+          e->ArgmaxHost(vl, static_cast<int>(rows.size()), best);
+          const int keep = keep_of(rows, best);
+          e->Accept(*ss[i], keep);
+          one[i].tokens.insert(one[i].tokens.end(), rows.begin(),
+                               rows.begin() + keep);
+          one[i].hashes.push_back(
+              frontier(*ss[i], vl + static_cast<std::size_t>(keep - 1) * kV));
+        }
+        one_s +=
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
+                .count();
+      }
+    }
+    {
+      auto ss = Prefilled(*e, all_ids, vlen);
+      std::vector<Session*> ptrs;
+      for (auto& s : ss)
+        ptrs.push_back(s.get());
+      const auto t0 = std::chrono::steady_clock::now();
+      for (std::size_t k = 0; k < gen; ++k) {
+        std::vector<std::vector<std::int32_t>> rows;
+        std::vector<std::span<const std::int32_t>> spans;
+        for (auto* s : ptrs)
+          rows.push_back(drafts(*s));
+        std::size_t total = 0;
+        for (auto& r : rows) {
+          spans.emplace_back(r);
+          total += r.size();
+        }
+        e->VerifyBatch(ptrs, spans, vl);
+        std::vector<std::int32_t> best(total);
+        e->ArgmaxHost(vl, static_cast<int>(total), best.data());
+        std::vector<int> keeps;
+        std::size_t row0 = 0;
+        for (auto& r : rows) {
+          keeps.push_back(keep_of(r, best.data() + row0));
+          row0 += r.size();
+        }
+        // Accepted last session first: the order must not matter.
+        for (std::size_t i = vb; i-- > 0;)
+          e->Accept(*ptrs[i], keeps[i]);
+        row0 = 0;
+        for (std::size_t i = 0; i < vb; ++i) {
+          all[i].tokens.insert(all[i].tokens.end(), rows[i].begin(),
+                               rows[i].begin() + keeps[i]);
+          all[i].hashes.push_back(frontier(
+              *ptrs[i],
+              vl + (row0 + static_cast<std::size_t>(keeps[i] - 1)) * kV));
+          row0 += rows[i].size();
+        }
+      }
+      all_s =
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
+              .count();
+    }
+    std::size_t out = 0;
+    for (std::size_t i = 0; i < vb; ++i) {
+      const bool same =
+          one[i].tokens == all[i].tokens && one[i].hashes == all[i].hashes;
+      if (!same)
+        ++mismatches;
+      out += one[i].tokens.size();
+      std::printf("spec session %zu (prompt %zu): %zu tokens, %s\n", i, vlen[i],
+                  one[i].tokens.size(), same ? "identical" : "DIFFERS");
+    }
+    std::printf(
+        "spec: one Verify per session %.1f tok/s, VerifyBatch %.1f tok/s "
+        "aggregate (x%.2f)\n",
+        static_cast<double>(out) / one_s, static_cast<double>(out) / all_s,
+        one_s / all_s);
+    (void)hipFree(vl);
+  }
+  const bool ok = mismatches == 0 && same_tokens;
+  std::printf("batched == serial: %s\n", ok ? "yes" : "NO");
+  return ok ? 0 : 1;
+}

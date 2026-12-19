@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "name": "nemochonk_nano",
+  "target": "gufo_nemochonk_nano",
+  "kind": "static",
+  "purpose": "NemoChonk Nano host tier (configuration, weight table, probe, tokenizer, chat template and tool dialect) under its ROCm runtime gufo_nemochonk_nano_hip.",
+  "consumers": []
+}
