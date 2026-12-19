@@ -348,6 +348,7 @@ struct VideoJobService::Impl {
           .parameters = job.parameters,
           .first_frame_path = PathOf(generation->first_frame_path),
           .last_frame_path = PathOf(generation->last_frame_path),
+          .loras = impl.options.loras,
       };
       WipeString(&job.prompt);
       ext::VideoTelemetry telemetry;

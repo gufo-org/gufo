@@ -33,9 +33,10 @@ pub(crate) struct Request {
     pub report: Vec<u8>,
     pub profile: bool,
     pub prompt: Vec<u8>,
+    pub loras: Vec<Vec<u8>>,
 }
 
-fn parser() -> (Parser, [usize; 24]) {
+fn parser() -> (Parser, [usize; 25]) {
     let mut parser = Parser::new(
         b"gufo video",
         b"Generate MiniMax H3 text-to-video on an AMD RDNA 3.5 GPU.\n\
@@ -53,7 +54,7 @@ fn parser() -> (Parser, [usize; 24]) {
             b"",
             b"--preset",
             b"NAME",
-            b"exact, exact-1344x768, fast, aggressive, or dev (default: exact)",
+            b"exact, exact-1344x768, fast, aggressive, turbo, turbo-544, turbo-fullres, or dev (default: exact)",
             output_group,
             Kind::Bytes,
         ),
@@ -212,6 +213,14 @@ fn parser() -> (Parser, [usize; 24]) {
             b"General",
             Kind::Flag,
         ),
+        add(
+            b"",
+            b"--lora",
+            b"PATH[:SCALE]",
+            b"Fold a MiniMax H3 LoRA safetensors adapter into transformer weights (repeatable)",
+            output_group,
+            Kind::Custom,
+        ),
     ];
     parser.positionals(b"PROMPT", b"Prompt words, joined with spaces");
     (parser, indices)
@@ -249,8 +258,19 @@ pub(crate) fn run(host: &impl Host, args: &[&[u8]]) -> i32 {
         parameters,
         report,
         profile,
+        lora,
     ] = indices;
-    let parsed = match parser.parse(args, &|text| host.parse_float(text)) {
+    let mut loras: Vec<Vec<u8>> = Vec::new();
+    let parsed = match parser.parse_with(
+        args,
+        &|text| host.parse_float(text),
+        &mut |index, _, value| {
+            if index == lora {
+                loras.push(value.to_vec());
+            }
+            Ok(())
+        },
+    ) {
         Err(message) => {
             error(&[&message]);
             return 2;
@@ -287,6 +307,7 @@ pub(crate) fn run(host: &impl Host, args: &[&[u8]]) -> i32 {
         report: parsed.bytes(report).unwrap_or_default(),
         profile: parsed.flag(profile),
         prompt: parsed.joined_positionals(),
+        loras,
     };
     let (code, print_usage) = host.video(&request);
     if print_usage {

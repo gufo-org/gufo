@@ -10,6 +10,7 @@ gufo_extension_target(
     generation.cpp
     image_processor.cpp
     json.cpp
+    lora.cpp
     media.cpp
     prompt_encoder.cpp
     runtime.cpp
@@ -50,6 +51,7 @@ if(TARGET gufo_minimax_h3_hip)
       denoiser.hip
       dit.hip
       dense.hip
+      lora_hip.hip
       prompt_encoder.hip
       sampling.hip
       video_vae.hip

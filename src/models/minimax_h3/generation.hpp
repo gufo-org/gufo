@@ -11,6 +11,7 @@
 
 #include "src/models/minimax_h3/audio_vae.hpp"
 #include "src/models/minimax_h3/denoiser.hpp"
+#include "src/models/minimax_h3/lora.hpp"
 #include "src/models/minimax_h3/media.hpp"
 #include "src/models/minimax_h3/prompt_encoder.hpp"
 #include "src/models/minimax_h3/runtime.hpp"
@@ -86,6 +87,7 @@ struct GenerationRequest {
   // rounding, and a follower is cover-cropped (the released index rule).
   std::filesystem::path first_frame_path;
   std::filesystem::path last_frame_path;
+  std::vector<LoraSpec> loras;
 };
 
 struct GenerationTelemetry {

@@ -44,6 +44,7 @@ std::optional<ServeResult> LaunchVideoServer(ServeLaunchContext& context,
             // Video's canonical names select presets, so every supplied
             // name is an accepted alias of the root minimax-h3 (#957).
             .model_aliases = config.served_model_names,
+            .loras = config.loras,
             .validate_model_inventory = true,
             .id_factory = {},
             .now = {},
@@ -59,7 +60,8 @@ std::optional<ServeResult> LaunchVideoServer(ServeLaunchContext& context,
               << context.services().video_jobs->initialization_error() << '\n';
     return ServeResult{.exit_code = 1};
   }
-  load_log.Complete("model=minimax-h3 sessions=1 queue_capacity=1 weights=lazy",
+  load_log.Complete("model=minimax-h3 sessions=1 queue_capacity=1 weights=lazy"
+                    " loras=" + std::to_string(config.loras.size()),
                     false);
   return std::nullopt;
 }

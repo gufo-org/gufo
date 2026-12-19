@@ -557,6 +557,108 @@ inline void LaunchUnpackRgb(const float* projected, const std::int32_t* frames,
                      frame_count, tile_height, tile_width, output_frames);
 }
 
+__device__ __forceinline__ float DeviceBf16ToFloat(std::uint16_t bits) {
+  return __uint_as_float(static_cast<std::uint32_t>(bits) << 16U);
+}
+
+__device__ __forceinline__ std::uint16_t DeviceFloatToBf16(float value) {
+  const std::uint32_t bits = __float_as_uint(value);
+  if ((bits & 0x7fffffffU) > 0x7f800000U) {
+    return 0x7fc0U;
+  }
+  const std::uint32_t rounded = bits + 0x7fffU + ((bits >> 16U) & 1U);
+  return static_cast<std::uint16_t>(rounded >> 16U);
+}
+
+static __global__ void F32ToBf16PaddedKernel(const float* src,
+                                             std::uint16_t* dst,
+                                             std::uint32_t rows,
+                                             std::uint32_t padded_rows,
+                                             std::uint32_t width) {
+  const std::size_t total = static_cast<std::size_t>(padded_rows) * width;
+  const std::size_t index =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (index >= total) {
+    return;
+  }
+  const std::size_t active = static_cast<std::size_t>(rows) * width;
+  dst[index] = index < active ? DeviceFloatToBf16(src[index]) : 0U;
+}
+
+inline void LaunchF32ToBf16Padded(const float* src, std::uint16_t* dst,
+                                  std::uint32_t rows, std::uint32_t padded_rows,
+                                  std::uint32_t width, hipStream_t stream) {
+  const std::size_t total = static_cast<std::size_t>(padded_rows) * width;
+  constexpr std::uint32_t kThreads = 256;
+  hipLaunchKernelGGL(F32ToBf16PaddedKernel,
+                     dim3(static_cast<std::uint32_t>(
+                         (total + kThreads - 1U) / kThreads)),
+                     dim3(kThreads), 0, stream, src, dst, rows, padded_rows,
+                     width);
+}
+
+static __global__ void Bf16ToF32Kernel(const std::uint16_t* src, float* dst,
+                                       std::size_t elements) {
+  const std::size_t index =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (index < elements) {
+    dst[index] = DeviceBf16ToFloat(src[index]);
+  }
+}
+
+inline void LaunchBf16ToF32(const std::uint16_t* src, float* dst,
+                             std::size_t elements, hipStream_t stream) {
+  constexpr std::uint32_t kThreads = 256;
+  hipLaunchKernelGGL(Bf16ToF32Kernel,
+                     dim3(static_cast<std::uint32_t>(
+                         (elements + kThreads - 1U) / kThreads)),
+                     dim3(kThreads), 0, stream, src, dst, elements);
+}
+
+static __global__ void SoftmaxScoresBf16InPlaceKernel(std::uint16_t* scores,
+                                                      std::uint32_t rows,
+                                                      std::uint32_t heads) {
+  constexpr std::uint32_t kRowsPerBlock = 8;
+  const std::uint32_t lane = threadIdx.x & 31U;
+  const std::uint32_t wave = threadIdx.x >> 5U;
+  const std::uint32_t query_row = blockIdx.x * kRowsPerBlock + wave;
+  const std::uint32_t head = blockIdx.y;
+  if (query_row >= rows || head >= heads) {
+    return;
+  }
+  const std::size_t base =
+      (static_cast<std::size_t>(head) * rows + query_row) * rows;
+  float local_maximum = -INFINITY;
+  for (std::uint32_t key_row = lane; key_row < rows; key_row += 32U) {
+    local_maximum =
+        fmaxf(local_maximum, DeviceBf16ToFloat(scores[base + key_row]));
+  }
+  const float maximum = SoftmaxWaveMaximum(local_maximum);
+  float local_sum = 0.0F;
+  for (std::uint32_t key_row = lane; key_row < rows; key_row += 32U) {
+    const float probability =
+        expf(DeviceBf16ToFloat(scores[base + key_row]) - maximum);
+    scores[base + key_row] = DeviceFloatToBf16(probability);
+    local_sum += probability;
+  }
+  const float inverse_sum = 1.0F / SoftmaxWaveSum(local_sum);
+  for (std::uint32_t key_row = lane; key_row < rows; key_row += 32U) {
+    scores[base + key_row] =
+        DeviceFloatToBf16(DeviceBf16ToFloat(scores[base + key_row]) *
+                          inverse_sum);
+  }
+}
+
+inline void LaunchSoftmaxScoresBf16InPlace(std::uint16_t* scores,
+                                           std::uint32_t rows,
+                                           std::uint32_t heads,
+                                           hipStream_t stream) {
+  constexpr std::uint32_t kRowsPerBlock = 8;
+  hipLaunchKernelGGL(SoftmaxScoresBf16InPlaceKernel,
+                     dim3((rows + kRowsPerBlock - 1U) / kRowsPerBlock, heads),
+                     dim3(256), 0, stream, scores, rows, heads);
+}
+
 }  // namespace gufo::minimax_h3::video_vae_ops
 
 #endif  // GUFO_MODELS_MINIMAX_H3_VIDEO_VAE_OPS_HIP_HPP_

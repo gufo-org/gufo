@@ -51,6 +51,9 @@ struct VideoRequest {
   /// silently ignore these anchors.
   std::filesystem::path first_frame_path;
   std::filesystem::path last_frame_path;
+  /// Optional LoRA specs (`PATH` or `PATH:SCALE`), folded into transformer
+  /// weights when loading each block.
+  std::vector<std::string> loras;
 };
 
 struct VideoTelemetry {

@@ -131,6 +131,7 @@ struct VideoDecoder {
   int duration_frames{0};
   std::optional<int> frames{};
   std::optional<int> selected_frame{};
+  std::optional<int> steps{};
   std::int32_t first_source{GUFO_VIDEO_KEYFRAME_NONE};
   std::int32_t last_source{GUFO_VIDEO_KEYFRAME_NONE};
   std::string first_url{};
@@ -197,6 +198,8 @@ constexpr GufoVideoHost kVideoHost{
               decoder.frames = accepted->frames;
             if (accepted->selected_frame >= 0)
               decoder.selected_frame = accepted->selected_frame;
+            if (accepted->steps >= 0)
+              decoder.steps = accepted->steps;
             // Uploads are copied once, into the request; data URLs load later.
             const auto keyframe = [](std::uint8_t source, GufoVideoText bytes,
                                      std::vector<std::uint8_t>* upload,
@@ -465,6 +468,9 @@ std::variant<VideoJobRequest, HttpResponse> DecodeVideoRequest(
     return Error(400, "Bad Request", preset_error, "invalid_preset");
   }
   parameters->frames = decoder.frames.value_or(decoder.duration_frames);
+  if (decoder.steps.has_value()) {
+    parameters->evaluations = *decoder.steps;
+  }
   if (job.output_format == "ppm") {
     if (parameters->preset != "development-256" || job.size != "256x256") {
       return Error(400, "Bad Request",

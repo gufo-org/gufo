@@ -20,6 +20,7 @@ struct VideoServeConfig {
   std::filesystem::path manifest;
   std::uint64_t ttl_seconds = 3600;
   std::vector<std::string> served_model_names;
+  std::vector<std::string> loras;
 };
 
 class ServeLaunchContext;

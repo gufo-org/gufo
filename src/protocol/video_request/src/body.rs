@@ -37,12 +37,15 @@ fn keyframe(item: Option<Item<'_>>) -> (u8, GufoVideoText) {
     }
 }
 
-const MODEL_PRESETS: [(&[u8], &[u8]); 5] = [
+const MODEL_PRESETS: [(&[u8], &[u8]); 8] = [
     (b"minimax-h3-exact", b"exact"),
     (b"minimax-h3-fast", b"fast"),
     (b"minimax-h3-aggressive", b"aggressive"),
     (b"minimax-h3-dev", b"dev"),
     (b"minimax-h3-fullres", b"exact-1344x768"),
+    (b"minimax-h3-turbo", b"turbo-512"),
+    (b"minimax-h3-turbo-544", b"turbo-960x544"),
+    (b"minimax-h3-turbo-fullres", b"turbo-1344x768"),
 ];
 
 pub fn decode(fields: Fields<'_>, host: &mut impl Host) -> Outcome<()> {
@@ -82,6 +85,7 @@ pub fn decode(fields: Fields<'_>, host: &mut impl Host) -> Outcome<()> {
     }
     let preset: &[u8] = match size {
         b"1344x768" => b"exact-1344x768",
+        b"960x544" => b"turbo-960x544",
         _ => b"exact",
     };
     let first = keyframe(fields.find("first_frame"));
@@ -99,6 +103,7 @@ pub fn decode(fields: Fields<'_>, host: &mut impl Host) -> Outcome<()> {
         duration_frames,
         frames: -1,
         selected_frame: -1,
+        steps: -1,
         first_frame_source: first.0,
         last_frame_source: last.0,
     };

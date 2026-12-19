@@ -137,6 +137,8 @@ pub struct GufoCliVideoRequest {
     pub report: GufoCliBytes,
     pub profile: bool,
     pub prompt: GufoCliBytes,
+    pub loras: *const GufoCliBytes,
+    pub lora_count: usize,
 }
 
 pub type GufoCliDecideFn = Option<
@@ -539,6 +541,7 @@ impl Host for CheckedHost<'_> {
         };
         let (has_selected_frames, selected_frames) = optional(&request.selected_frames);
         let (has_manifest, manifest) = optional(&request.manifest);
+        let loras: Vec<GufoCliBytes> = request.loras.iter().map(|l| text(l)).collect();
         let request = GufoCliVideoRequest {
             model: text(&request.model),
             output: text(&request.output),
@@ -567,6 +570,8 @@ impl Host for CheckedHost<'_> {
             report: text(&request.report),
             profile: request.profile,
             prompt: text(&request.prompt),
+            loras: loras.as_ptr(),
+            lora_count: loras.len(),
         };
         flush();
         let run = self.host.video.expect("checked by gufo_cli_main");

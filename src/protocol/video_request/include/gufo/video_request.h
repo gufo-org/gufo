@@ -54,6 +54,7 @@ typedef struct GufoVideoAccepted {
   int32_t duration_frames; /* from duration_frames */
   int32_t frames;          /* gufo.frames, or -1 */
   int32_t selected_frame;  /* gufo.selected_frame, or -1 */
+  int32_t steps;           /* gufo.steps, or -1 */
   uint8_t first_frame_source, last_frame_source; /* GufoVideoKeyframe */
 } GufoVideoAccepted;
 

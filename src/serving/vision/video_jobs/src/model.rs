@@ -19,6 +19,9 @@ pub fn is_h3_model(model: &str) -> bool {
             | "minimax-h3-aggressive"
             | "minimax-h3-dev"
             | "minimax-h3-fullres"
+            | "minimax-h3-turbo"
+            | "minimax-h3-turbo-544"
+            | "minimax-h3-turbo-fullres"
     )
 }
 
@@ -32,6 +35,9 @@ fn model_matches_preset(model: &str, preset: &str) -> bool {
                 | ("minimax-h3-aggressive", "aggressive-320")
                 | ("minimax-h3-dev", "development-256")
                 | ("minimax-h3-fullres", "exact-1344x768")
+                | ("minimax-h3-turbo", "turbo-512")
+                | ("minimax-h3-turbo-544", "turbo-960x544")
+                | ("minimax-h3-turbo-fullres", "turbo-1344x768")
         )
 }
 
@@ -78,12 +84,19 @@ pub fn matches_output_contract(output: &Output, frames: Option<i32>) -> bool {
             let square = size == "512x512"
                 && p.output_width == 512
                 && p.output_height == 512
-                && matches!(p.preset.as_str(), "exact-512" | "fast-384" | "aggressive-320");
+                && matches!(
+                    p.preset.as_str(),
+                    "exact-512" | "fast-384" | "aggressive-320" | "turbo-512"
+                );
+            let fast_wide = size == "960x544"
+                && p.preset == "turbo-960x544"
+                && (p.internal_width, p.internal_height) == (960, 544)
+                && (p.output_width, p.output_height) == (960, 544);
             let released_full_resolution = size == "1344x768"
-                && p.preset == "exact-1344x768"
+                && matches!(p.preset.as_str(), "exact-1344x768" | "turbo-1344x768")
                 && (p.internal_width, p.internal_height) == (1344, 768)
                 && (p.output_width, p.output_height) == (1344, 768);
-            (square || released_full_resolution)
+            (square || fast_wide || released_full_resolution)
                 && p.mux
                 && p.decode_audio
                 && p.selected_frames == 0
@@ -104,7 +117,10 @@ pub fn matches_output_contract(output: &Output, frames: Option<i32>) -> bool {
 /// Whether the sizes and format are a released output, as a recovered job
 /// must name one.
 pub fn is_released_output(output_format: &str, size: &str) -> bool {
-    matches!((output_format, size), ("mp4", "512x512" | "1344x768") | ("ppm", "256x256"))
+    matches!(
+        (output_format, size),
+        ("mp4", "512x512" | "960x544" | "1344x768") | ("ppm", "256x256")
+    )
 }
 
 /// A job ID: `video_` and 24 lowercase hex digits.
