@@ -16,8 +16,9 @@ separate test, run at each depth. Also:
 
 - `--repetitions N`: measure each combination N times, 1 by default.
 - `--concurrency n,n,...`: simultaneous requests, 1 to 8. Prefill speed is
-  the total, decode speed is per request. Of the built-in models, DeepSeek
-  V4.1 Flash supports values above 1.
+  the total, decode speed is per request. Of the built-in models, only
+  DeepSeek V4.1 Flash supports values above 1; the others refuse them, so
+  measure their concurrent requests with the serving benchmark.
 - `--validate-prefill N`: also prefill the first N prompt tokens in one batch
   and one token at a time, compare the logits, and fail when they disagree.
 - `--verbose`: print timings in detail, with the latency breakdown.

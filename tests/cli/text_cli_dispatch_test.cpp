@@ -197,6 +197,7 @@ void gufo::ext::RegisterBuiltExtensions(gufo::ext::Registry& registry) {
               std::chrono::steady_clock::time_point) {
             return Dispatch("chat", reader, options);
           },
+      .bench_concurrency = true,
   });
   // Has no drivers: the commands load its runner through the server backend.
   registry.AddTextProvider({
@@ -1159,6 +1160,30 @@ bool CheckChatImageErrors() {
                     "exiting before the first turn must not read images");
 }
 
+// `--concurrency` above 1 reaches only a driver whose provider declares
+// `bench_concurrency`; other drivers and the shared runner refuse it before
+// loading weights, and a list of ones runs as before.
+bool CheckBenchConcurrency(const std::string& model, const std::string& other,
+                           const std::vector<std::string>& runners) {
+  if (Run("bench", model, {"--concurrency", "1,1"}) != 42 ||
+      dispatched != "bench:test-text")
+    return Fail("bench", "--concurrency 1 must reach any driver");
+  if (Run("bench", model, {"--concurrency", "1,2"}) != 2 || !dispatched.empty())
+    return Fail("bench", "a driver without bench_concurrency must refuse C>1");
+  if (Run("bench", other, {"--concurrency", "1,4"}) != 42 ||
+      dispatched != "bench:other-text")
+    return Fail("bench", "bench_concurrency must deliver C>1 to the driver");
+  for (const auto& runner : runners) {
+    runner_created = 0;
+    if (Run("bench", runner, {"--concurrency", "2"}) != 2 ||
+        runner_created != 0)
+      return Fail("bench", "the shared runner must refuse C>1 before loading");
+    if (Run("bench", runner, {"--concurrency", "1"}) == 2)
+      return Fail("bench", "the shared runner must accept --concurrency 1");
+  }
+  return true;
+}
+
 bool CheckBenchSession() {
   const struct {
     std::vector<std::size_t> prompts, generations, lengths, limits;
@@ -1280,7 +1305,10 @@ int main(int argc, char** argv) {
       CheckUnsizedTensors(command) &&
       (command != "prompt" || CheckPromptSession()) &&
       (command != "chat" || (CheckChatSession() && CheckChatImageErrors())) &&
-      (command != "bench" || CheckBenchSession());
+      (command != "bench" ||
+       (CheckBenchSession() &&
+        CheckBenchConcurrency(model, other_path.string(),
+                              {runner_path.string(), runner_dir.string()})));
   std::filesystem::remove(path);
   std::filesystem::remove(other_path);
   std::filesystem::remove(runner_path);
