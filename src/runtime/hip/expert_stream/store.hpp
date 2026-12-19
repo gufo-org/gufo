@@ -80,7 +80,9 @@ struct Policy {
   /* Uses decay with this half-life, in tokens of the layer's clock; a
    * Prepare counts at most use_cap uses per expert and advances the clock by
    * at most clock_rows tokens. The victim is the slot with the largest
-   * age / 2^class, class = floor(log2(uses)) up to max_class. */
+   * age / 2^class, class = floor(log2(uses)) up to max_class. While a pass
+   * prepares layer l, the experts of later layers count as used one clock
+   * step of the pass later: they are the pass's next work. */
   double use_half_life = 2048.0;
   uint32_t use_cap = 4;
   double max_class = 7.0;

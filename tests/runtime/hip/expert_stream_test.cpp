@@ -485,6 +485,10 @@ void EvictionFollowsBatch(int32_t* routes) {
     hot = run.Run(1, {3, 3}) && hot;
   Check(hot && hits() == before + 16,
         "eviction-batch prompt admits into the larger class");
+  // One more step on layer 1's clock: the prompt's expert stays older than
+  // layer 0's own once the cycle shift (layer 1 is the pass's next work)
+  // takes a step off its age.
+  Check(run.Run(1, {-1, -1}), "eviction-batch ageing the prompt's expert");
   Check(run.Run(0, {0, 0}), "eviction-batch decode miss");
   before = hits();
   Check(run.Run(0, {1, 1}) && hits() == before + 2,
@@ -535,6 +539,46 @@ void EvictionWeighsBytes(int32_t* routes) {
   before = hits();
   Check(run.Run(0, {1, 1}) && hits() == before,
         "eviction-bytes decode evicts the class's colder expert");
+}
+
+void CycleShiftKeepsLaterLayer(int32_t* routes) {
+  // Two layers in one size class and two slots, each holding one layer's
+  // expert 0, equally used. Layer 1's expert is one clock step older, so
+  // plain ClassLRU would evict it for layer 0's miss. A two-row pass on
+  // layer 0 counts layer 1's experts two steps younger (the pass reaches
+  // layer 1 next): layer 0's own expert goes instead.
+  Model m(16, 2, {{2048}, {2048}});
+  Check(m.ok, "cycle-shift fixture");
+  if (!m.ok)
+    return;
+  Policy policy;
+  policy.cache_limit_bytes = 2 * m.Slot(0);
+  policy.log_tag = "expert_stream_test";
+  policy.ranking_source = "test ranking";
+  policy.ranking = {{0, 0, 1}, {1, 0, 1}};
+  auto store = Store::Create(m.layout, policy);
+  Check(store != nullptr, "cycle-shift create");
+  if (!store)
+    return;
+  Runner run{m, *store, routes};
+  const uint64_t stage = uint64_t{2048} * policy.prefetch_stage_rows;
+  Check(store->Fit(stage + policy.cache_limit_bytes) &&
+            store->GetStats().cache_bytes == policy.cache_limit_bytes,
+        "cycle-shift fit fills the class");
+  const auto hits = [&] { return store->GetStats().hits; };
+  uint64_t before = hits();
+  Check(run.Run(0, {0, 0, 0, 0}) && run.Run(1, {0, 0, 0, 0}) &&
+            hits() == before + 8,
+        "cycle-shift seeded experts hit");
+  // A dropped row advances layer 1's clock alone: its expert is older.
+  Check(run.Run(1, {-1, -1}), "cycle-shift ageing layer 1's expert");
+  Check(run.Run(0, {1, 1, 1, 1}), "cycle-shift miss");
+  before = hits();
+  Check(run.Run(1, {0, 0, 0, 0}) && hits() == before + 4,
+        "cycle-shift keeps the later layer's expert");
+  before = hits();
+  Check(run.Run(0, {0, 0, 0, 0}) && hits() == before,
+        "cycle-shift evicts the earlier layer's expert");
 }
 
 void CallerStream(int32_t* routes) {
@@ -886,6 +930,7 @@ int main() {
   EvictionKeepsClass(routes);
   EvictionFollowsBatch(routes);
   EvictionWeighsBytes(routes);
+  CycleShiftKeepsLaterLayer(routes);
   CallerStream(routes);
   FailedPrepareCachesNothing(routes);
   PrefetchWindowWraps(routes);

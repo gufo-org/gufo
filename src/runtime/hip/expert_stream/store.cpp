@@ -759,11 +759,19 @@ struct Store::Impl {
     return entry_table[uint64_t{l} * n_expert + x];
   }
   /* How much an expert deserves its slot: −age / protect; the lowest is
-   * evicted first. */
+   * evicted first. While a pass prepares layer prepare_layer, the experts of
+   * later layers are the pass's next work: they count as used one clock step
+   * of the pass later (cycle shift). */
   double keep(uint32_t l, uint32_t x) const {
     const Entry& e = entry(l, x);
-    return -static_cast<double>(clock[l] - e.used_at) / e.protect;
+    uint64_t age = clock[l] - e.used_at;
+    if (l > prepare_layer)
+      age -= std::min<uint64_t>(
+          age, std::min<uint64_t>(prepare_rows, policy.clock_rows));
+    return -static_cast<double>(age) / e.protect;
   }
+  uint32_t prepare_layer = 0;  // the layer Prepare is on, and its pass's rows
+  uint32_t prepare_rows = 0;
   /* Prepare's per-expert working sets, sized once (Prepare calls are
    * serialized; Prefetch runs on another thread and keeps its own). */
   std::vector<uint32_t> counts, recent, stage_row;
@@ -890,8 +898,9 @@ struct Store::Impl {
   struct VictimList {
     std::vector<Victim> entries;
     size_t next = 0;
-    uint64_t built = 0;       // tick of the build; 0 never built
-    bool class_bound = true;  // the rule it was built with
+    uint64_t built = 0;        // tick of the build; 0 never built
+    bool class_bound = true;   // the rule it was built with
+    uint32_t built_layer = 0;  // the layer Prepare was on at the build
   };
   std::vector<VictimList> victims;  // per class, indexed like free_slots
   /* Whether evictions keep to the own class (above). A prompt batch, of
@@ -1166,6 +1175,7 @@ struct Store::Impl {
   void rebuild_victims(uint32_t own) {
     VictimList& list = victims[own];
     list.class_bound = class_bound;
+    list.built_layer = prepare_layer;
     list.entries.clear();
     list.next = 0;
     list.built = tick;
@@ -1243,6 +1253,8 @@ struct Store::Impl {
       VictimList& list = victims[own];
       if (!rebuilt && (list.built == 0 || tick - list.built >= kVictimsTicks ||
                        list.class_bound != class_bound ||
+                       (prepare_rows > policy.recent_rows &&
+                        list.built_layer != prepare_layer) ||
                        list.next >= list.entries.size())) {
         rebuild_victims(own);
         rebuilt = true;
@@ -2298,6 +2310,8 @@ bool prepare(Store::Impl* store, uint32_t layer, const int32_t* routes,
     store->trace_started = true;
   }
   const size_t n_routes = static_cast<size_t>(n_tokens) * top_k;
+  store->prepare_layer = layer;
+  store->prepare_rows = n_tokens;
   if (n_tokens <= policy.recent_rows) {
     std::lock_guard lock(store->warm_mutex);
     store->warm_until = start + kWarmWindow;
