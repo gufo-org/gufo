@@ -494,6 +494,16 @@ __device__ __forceinline__ void ConvEpilogue(const GemmArgs& g,
   const int col = r0 + wave * 16 + ln;
   const float4 cw = *reinterpret_cast<const float4*>(g.cw + 4 * col);
   const bool norm = r0 < g.cnorm;
+  // Stores from the tile's uniform row-0 bases with 32-bit lane offsets
+  // (scalar-base stores, no 64-bit address math per element).
+  float* const ybase = g.y + static_cast<std::size_t>(t0) * g.ldy;
+  float* const obase = g.cout + static_cast<std::size_t>(t0) * g.cch;
+  const auto yat = [&](int tl) -> float& {
+    return ybase[static_cast<unsigned>(tl * g.ldy + col)];
+  };
+  const auto oat = [&](int tl) -> float& {
+    return obase[static_cast<unsigned>(tl * g.cch + col)];
+  };
   const auto swap = [](float v) {
     return __builtin_bit_cast(float, __builtin_amdgcn_permlanex16(
                                          0, __builtin_bit_cast(int, v),
@@ -516,31 +526,33 @@ __device__ __forceinline__ void ConvEpilogue(const GemmArgs& g,
     constexpr int q = decltype(qc)::value;
     const int tl = 2 * q + hi;
     if (tl < count && (all || tl < 3 || tl >= count - 3))
-      g.y[static_cast<std::size_t>(t0 + tl) * g.ldy + col] =
-          acc[q / 8][0][q % 8];
+      yat(tl) = acc[q / 8][0][q % 8];
   });
   // Row 2 q + hi from rows 2 q + hi - 1..3 (all lanes run every swap; rows
   // 0..2 come out unused).
-  // Rows one after another: each row's inputs pass an opaque step that
-  // depends on the previous row's result, so the swaps of all rows are not
-  // hoisted together (registers).
-  float chain = 0.0f;
+  // Rows in kChains interleaved chains: each row's inputs pass an opaque
+  // step that depends on the result kChains rows back, so the swaps of all
+  // rows are not hoisted together (registers), while kChains rows' latency
+  // overlaps (one chain of 8 NA rows serialized the epilogue).
+  constexpr int kChains = 4;
+  float chain[kChains] = {};
   const auto conv = [&](auto qc) -> float {
     constexpr int q = decltype(qc)::value;
     constexpr int q1 = q > 0 ? q - 1 : 0, q2 = q > 1 ? q - 2 : 0;
     float x0 = acc[q / 8][0][q % 8];
     float own1 = acc[q1 / 8][0][q1 % 8];
     float own2 = acc[q2 / 8][0][q2 % 8];
-    asm volatile("" : "+v"(x0), "+v"(own1), "+v"(own2) : "v"(chain));
+    asm volatile(""
+                 : "+v"(x0), "+v"(own1), "+v"(own2)
+                 : "v"(chain[q % kChains]));
     const float p0 = swap(x0), p1 = swap(own1), p2 = swap(own2);
     const float x1 = hi ? p0 : p1;  // row t - 1
     const float x2 = own1;          // row t - 2
     const float x3 = hi ? p1 : p2;  // row t - 3
     const float v = Silu(ConvTaps(x3, x2, x1, x0, cw));
-    chain = v;
+    chain[q % kChains] = v;
     return v;
   };
-  float* out = g.cout;
   if (norm) {
     // Each row's v replaces its raw value once no later row needs that
     // (two rows on), so pass 2 rescales without recomputing.
@@ -570,24 +582,31 @@ __device__ __forceinline__ void ConvEpilogue(const GemmArgs& g,
     acc[(kQ - 2) / 8][0][(kQ - 2) % 8] = pend0;
     acc[(kQ - 1) / 8][0][(kQ - 1) % 8] = pend1;
     LdsBarrier();
+    // Each (row, 128-channel group) scale once a block (thread i: row i / 2,
+    // group i % 2), not once per wave: the same sum order and expression.
+    float* scl = red + kBm * NW;
+    static_assert(2 * kBm <= NW * kWave, "one scale a thread");
+    {
+      const int i = threadIdx.x;
+      if (i < 2 * kBm) {
+        const float* rp = red + (i / 2) * NW + (i % 2) * 8;
+        float ss = rp[0];
+#pragma unroll
+        for (int w = 1; w < 8; ++w)
+          ss = ss + rp[w];
+        scl[i] = 1.0f / sqrtf(ss / 128 + 1e-6f / 128);
+      }
+    }
+    LdsBarrier();
     const float inv = 1.0f / sqrtf(static_cast<float>(128));
-    const int g0 = wave / 8 * 8;
+    const int grp = wave / 8;
     each([&](auto qc) {
       constexpr int q = decltype(qc)::value;
       const int tl = 2 * q + hi;
       const float v = acc[q / 8][0][q % 8];
       if (tl >= 3 && tl < count) {
-        const float4* rp = reinterpret_cast<const float4*>(red + tl * NW + g0);
-        const float4 r0v = rp[0], r1v = rp[1];
-        const float r[8] = {r0v.x, r0v.y, r0v.z, r0v.w,
-                            r1v.x, r1v.y, r1v.z, r1v.w};
-        float ss = r[0];
-#pragma unroll
-        for (int w = 1; w < 8; ++w)
-          ss = ss + r[w];
-        const float scale = 1.0f / sqrtf(ss / 128 + 1e-6f / 128);
-        out[static_cast<std::size_t>(t0 + tl) * g.cch + col] =
-            (v * scale) * inv;
+        const float scale = scl[tl * 2 + grp];
+        oat(tl) = (v * scale) * inv;
       }
     });
   } else {
@@ -596,7 +615,7 @@ __device__ __forceinline__ void ConvEpilogue(const GemmArgs& g,
       const int tl = 2 * q + hi;
       const float v = conv(qc);
       if (tl >= 3 && tl < count)
-        out[static_cast<std::size_t>(t0 + tl) * g.cch + col] = v;
+        oat(tl) = v;
     });
   }
 }
