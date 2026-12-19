@@ -423,7 +423,11 @@ Prompt DecodePrompt(std::span<const std::uint8_t> bytes,
     // tokens at the image's own rendered position, after the previous image.
     const std::uint64_t end = std::uint64_t{image.offset} + grid.Tokens();
     const bool grid_valid =
+        // Bounded first, so the products below cannot wrap: an image of
+        // kMaxImageTokens has at most that many rows or columns of tokens.
         grid.vit_width != 0 && grid.vit_height != 0 &&
+        grid.vit_width <= kMaxImageTokens * kDownsample &&
+        grid.vit_height <= kMaxImageTokens * kDownsample &&
         grid.width == grid.vit_width * kPatchSize &&
         grid.height == grid.vit_height * kPatchSize &&
         grid.llm_width == (grid.vit_width + kDownsample - 1) / kDownsample &&
