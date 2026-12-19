@@ -8188,6 +8188,70 @@ void RamBudgetBelowContextWarns() {
         std::to_string(per_token) + " needed_bytes=" + std::to_string(needed)));
   }
 }
+// A limit from outside the host (a TP2 rank 1's ceiling) bounds an automatic
+// RAM size once the slots exist: the cache commits within it and logs it. It
+// is not asked for an explicit size, and a limit that leaves no grant refuses
+// the load naming the peer, not the host reserve.
+void AutomaticRamLimitBoundsTheGrant() {
+  class CommitRunner final : public Runner {
+  public:
+    mutable std::size_t committed{};
+    std::unique_ptr<ComponentCacheResources> CreateComponentCacheResources(
+        cache::ResourceLedger& ledger, std::size_t ram) const override {
+      auto resources = Runner::CreateComponentCacheResources(ledger, ram);
+      resources->commit_backing = [this](std::size_t bytes) {
+        committed = bytes;
+      };
+      return resources;
+    }
+  };
+  constexpr std::size_t kAutomatic = 1 << 22, kLimit = 3 << 20;
+  {
+    auto runner = std::make_shared<CommitRunner>();
+    std::size_t asked = 0;
+    std::size_t budget = 0;
+    const auto log = CaptureCacheLog([&] {
+      ComponentTextCache cache(runner, 1, kAutomatic, std::nullopt, true,
+                               kAutomatic, true, {}, [&] {
+                                 ++asked;
+                                 return kLimit;
+                               });
+      budget = cache.ram_budget();
+    });
+    Expect(asked == 1, "an automatic size asks the limit once");
+    Expect(budget != 0 && budget <= kLimit && runner->committed == budget,
+           "the automatic grant stays within the limit");
+    Expect(
+        LogLines(log, "event=ram_cache_limited").size() == 1 &&
+            LogLines(log, " limit_bytes=" + std::to_string(kLimit)).size() == 1,
+        "the bound is logged");
+  }
+  {
+    auto runner = std::make_shared<CommitRunner>();
+    std::size_t asked = 0;
+    ComponentTextCache cache(runner, 1, kAutomatic, std::nullopt, false,
+                             kAutomatic, true, {}, [&] {
+                               ++asked;
+                               return std::size_t{1};
+                             });
+    Expect(asked == 0 && cache.ram_budget() > kLimit,
+           "an explicit size does not ask the limit");
+  }
+  {
+    auto runner = std::make_shared<CommitRunner>();
+    std::string message;
+    try {
+      ComponentTextCache cache(runner, 1, kAutomatic, std::nullopt, true,
+                               kAutomatic, true, {},
+                               [] { return std::size_t{0}; });
+    } catch (const std::runtime_error& error) {
+      message = error.what();
+    }
+    Expect(message.starts_with("the TP peer can hold 0 bytes") &&
+               message.find("host reserve") == std::string::npos,
+           "a limit with no room refuses the load naming the peer: " + message);
+  }
+}
 // Continuing a live frontier that already holds over half of the shared state
 // cap reserves only the incremental growth, pins that slot against reclaim and
 // cold assignment until Acquire takes it, releases the pin if cancelled before
@@ -8613,6 +8677,7 @@ int main() {
   ForeignWriteWaitsAsAnotherConversation();
   UnjoinedWriteStaysUntracked();
   RamBudgetBelowContextWarns();
+  AutomaticRamLimitBoundsTheGrant();
   RamCacheOffCommitsNoBackingAndKeepsLiveFrontiers();
   RetokenizedAnswerContinuesTheLiveFrontier();
   RetokenizedAnswerMovesLaterImages();
