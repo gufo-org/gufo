@@ -80,6 +80,14 @@ struct Prompt {
     std::span<const std::shared_ptr<const std::vector<std::uint8_t>>> images,
     std::string_view encoder_identity, std::uint32_t max_context);
 
+/// An expanded prompt as bytes, for a TP2 peer to rebuild with DecodePrompt:
+/// its tokens, identities and padded pixels, not its embeddings.
+[[nodiscard]] std::vector<std::uint8_t> EncodePrompt(const Prompt& prompt);
+/// EncodePrompt's bytes back; throws std::invalid_argument on bytes that do
+/// not describe an expanded prompt within `max_context`.
+[[nodiscard]] Prompt DecodePrompt(std::span<const std::uint8_t> bytes,
+                                  std::uint32_t max_context);
+
 }  // namespace gufo::models::deepseek_v41_flash::vision
 
 #endif  // GUFO_MODELS_DEEPSEEK_V41_FLASH_VISION_PROMPT_HPP_
