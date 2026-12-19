@@ -1565,7 +1565,133 @@ __global__ __launch_bounds__(kMoeUpWaves* kWave) void MoeUpGroupKernel(
           Relu2(v[p]);
 }
 
-/// MoeDownKernel over the entries grouped by expert: grid (768 / 32,
+/// grid (4096 / 32, 10, rows), kMoeUpWaves waves.
+__global__ __launch_bounds__(kMoeUpWaves* kWave) void MoeUpKernel(
+    const std::uint8_t* __restrict__ qs, const std::uint8_t* __restrict__ ex,
+    const float* __restrict__ latent, const std::int32_t* __restrict__ ids,
+    float* __restrict__ h) {
+  const int t = blockIdx.z, slot = blockIdx.y;
+  const int e = ids[t * kUsed + slot];
+  const int row0 = blockIdx.x * kWave;
+  const float v = MoeRowDot<kExpertFf, kLatent, kMoeUpWaves>(
+      qs, ex, e, row0, latent + static_cast<std::size_t>(t) * kLatent);
+  if (threadIdx.x < kWave)
+    h[(static_cast<std::size_t>(t) * kUsed + slot) * kExpertFf + row0 +
+      threadIdx.x] = Relu2(v);
+}
+
+/// Rows of a decode down block: 4 per lane, read as one word per pair plane.
+constexpr int kMoeDownRows = 4 * kWave;
+
+/// The down GEMV over paired experts (Mxfp4PairIndex) for the `m` (<= M)
+/// inputs x[p] of expert e: lane l of each of kMoeDownWaves waves takes
+/// rows row0 + 4 l .. + 3, and wave w the chunks w, w + kMoeDownWaves, ...
+/// A block's pair planes are read only when some input of the pair is not
+/// zero; the planes left out hold zeros, whose products the FMA chain adds
+/// exactly (x is zero there), so every output keeps MoeRowDot's arithmetic
+/// (Mxfp4Dot's FMA order, the same chunk and wave sums) with a quarter of
+/// the weight bytes on ReLU^2 inputs.
+template<int M>
+__device__ inline void MoeDownPairsDot(const std::uint8_t* __restrict__ qs,
+                                       const std::uint8_t* __restrict__ ex,
+                                       int e, int row0, const float* const* x,
+                                       int m, float (*v)[4]) {
+  constexpr int kN = kLatent, kb = kExpertFf / 32, nc = kb / 4;
+  constexpr int kW = kMoeDownWaves;
+  static_assert(nc % kW == 0, "chunks split evenly across waves");
+  __shared__ float part[kW][4][kWave];
+  const int lane = threadIdx.x % kWave;
+  const int wave = __builtin_amdgcn_readfirstlane(threadIdx.x / kWave);
+  const int r = row0 + 4 * lane;
+  float acc[M][4] = {};
+  for (int c = wave; c < nc; c += kW) {
+    // Rows r .. r + 3, the chunk's 4 exponents each.
+    const uint4 sc4 = *reinterpret_cast<const uint4*>(
+        ex + Mxfp4PairScale(e, r, 4 * c, kN, kb));
+    const unsigned scw[4] = {sc4.x, sc4.y, sc4.z, sc4.w};
+#pragma unroll
+    for (int jb = 0; jb < 4; ++jb) {
+      const int b = 4 * c + jb;
+      unsigned any = 0;
+#pragma unroll
+      for (int p = 0; p < M; ++p)
+        if (p < m)
+          any |= __builtin_amdgcn_ballot_w32(x[p][b * 32 + lane] != 0.0f);
+      if (any == 0)
+        continue;  // every product of the block is an exact zero
+      const unsigned pm = (any | any >> 16) & 0xFFFFu;
+      const std::uint8_t* base = qs + Mxfp4PairIndex(e, r, b, 0, kN, kb);
+      unsigned w[16];
+#pragma unroll
+      for (int j = 0; j < 16; ++j)
+        w[j] = (pm >> j) & 1u
+                   ? *reinterpret_cast<const unsigned*>(base + j * kN)
+                   : 0u;
+
+#pragma unroll
+      for (int i = 0; i < 4; ++i) {
+        float wv[32];
+#pragma unroll
+        for (int t = 0; t < 16; ++t) {
+          const std::uint32_t byte = (w[t] >> (8 * i)) & 0xFFu;
+          wv[t] = Fp4(byte & 15u);
+          wv[16 + t] = Fp4(byte >> 4);
+        }
+        const float scale = E8m0Half((scw[i] >> (8 * jb)) & 0xFFu);
+#pragma unroll
+        for (int p = 0; p < M; ++p) {
+          if (p >= m)
+            break;
+          const float* xp = x[p] + b * 32;
+          float sum = 0.0f;
+#pragma unroll
+          for (int t = 0; t < 32; ++t)
+            sum = fmaf(wv[t], xp[t], sum);
+          acc[p][i] += sum * scale;
+        }
+      }
+    }
+  }
+#pragma unroll
+  for (int p = 0; p < M; ++p) {
+    if (p >= m)
+      break;
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+      part[wave][i][lane] = acc[p][i];
+    __syncthreads();
+    if (threadIdx.x < kWave)
+#pragma unroll
+      for (int i = 0; i < 4; ++i) {
+        float s = part[0][i][lane];
+#pragma unroll
+        for (int w = 1; w < kW; ++w)
+          s += part[w][i][lane];
+        v[p][i] = s;
+      }
+    __syncthreads();
+  }
+}
+
+/// grid (768 / 128, 10, rows), kMoeDownWaves waves.
+__global__ __launch_bounds__(kMoeDownWaves* kWave) void MoeDownKernel(
+    const std::uint8_t* __restrict__ qs, const std::uint8_t* __restrict__ ex,
+    const float* __restrict__ h, const std::int32_t* __restrict__ ids,
+    float* __restrict__ yslot) {
+  const int t = blockIdx.z, slot = blockIdx.y;
+  const int e = ids[t * kUsed + slot];
+  const int row0 = blockIdx.x * kMoeDownRows;
+  const std::size_t entry = static_cast<std::size_t>(t) * kUsed + slot;
+  const float* x[1] = {h + entry * kExpertFf};
+  float v[1][4];
+  MoeDownPairsDot<1>(qs, ex, e, row0, x, 1, v);
+  if (threadIdx.x < kWave)
+    *reinterpret_cast<float4*>(yslot + entry * kLatent + row0 +
+                               4 * threadIdx.x) =
+        float4{v[0][0], v[0][1], v[0][2], v[0][3]};
+}
+
+/// MoeDownKernel over the entries grouped by expert: grid (768 / 128,
 /// rows * 10).
 __global__ __launch_bounds__(kMoeDownWaves* kWave) void MoeDownGroupKernel(
     const std::uint8_t* __restrict__ qs, const std::uint8_t* __restrict__ ex,
@@ -1582,45 +1708,15 @@ __global__ __launch_bounds__(kMoeDownWaves* kWave) void MoeDownGroupKernel(
     x[p] = h + static_cast<std::size_t>(
                    __builtin_amdgcn_readfirstlane(entry[p < m ? p : 0])) *
                    kExpertFf;
-  const int row0 = blockIdx.x * kWave;
-  float v[kMoeGroup];
-  MoeRowDotGroup<kLatent, kExpertFf, kMoeDownWaves>(qs, ex, ids[blockIdx.y],
-                                                    row0, x, m, v);
+  const int row0 = blockIdx.x * kMoeDownRows;
+  float v[kMoeGroup][4];
+  MoeDownPairsDot<kMoeGroup>(qs, ex, ids[blockIdx.y], row0, x, m, v);
   if (threadIdx.x < kWave)
     for (int p = 0; p < m; ++p)
-      yslot[static_cast<std::size_t>(entry[p]) * kLatent + row0 +
-            threadIdx.x] = v[p];
-}
-
-/// grid (4096 / 32, 10, rows), kMoeUpWaves waves.
-__global__ __launch_bounds__(kMoeUpWaves* kWave) void MoeUpKernel(
-    const std::uint8_t* __restrict__ qs, const std::uint8_t* __restrict__ ex,
-    const float* __restrict__ latent, const std::int32_t* __restrict__ ids,
-    float* __restrict__ h) {
-  const int t = blockIdx.z, slot = blockIdx.y;
-  const int e = ids[t * kUsed + slot];
-  const int row0 = blockIdx.x * kWave;
-  const float v = MoeRowDot<kExpertFf, kLatent, kMoeUpWaves>(
-      qs, ex, e, row0, latent + static_cast<std::size_t>(t) * kLatent);
-  if (threadIdx.x < kWave)
-    h[(static_cast<std::size_t>(t) * kUsed + slot) * kExpertFf + row0 +
-      threadIdx.x] = Relu2(v);
-}
-
-/// grid (768 / 32, 10, rows), kMoeDownWaves waves.
-__global__ __launch_bounds__(kMoeDownWaves* kWave) void MoeDownKernel(
-    const std::uint8_t* __restrict__ qs, const std::uint8_t* __restrict__ ex,
-    const float* __restrict__ h, const std::int32_t* __restrict__ ids,
-    float* __restrict__ yslot) {
-  const int t = blockIdx.z, slot = blockIdx.y;
-  const int e = ids[t * kUsed + slot];
-  const int row0 = blockIdx.x * kWave;
-  const float v = MoeRowDot<kLatent, kExpertFf, kMoeDownWaves>(
-      qs, ex, e, row0,
-      h + (static_cast<std::size_t>(t) * kUsed + slot) * kExpertFf);
-  if (threadIdx.x < kWave)
-    yslot[(static_cast<std::size_t>(t) * kUsed + slot) * kLatent + row0 +
-          threadIdx.x] = v;
+      *reinterpret_cast<float4*>(yslot +
+                                 static_cast<std::size_t>(entry[p]) * kLatent +
+                                 row0 + 4 * threadIdx.x) =
+          float4{v[p][0], v[p][1], v[p][2], v[p][3]};
 }
 
 /// grid (rows), 256 threads: row t's combine (explicit FMAs, the order the
@@ -1929,6 +2025,23 @@ __global__ void RepackMxfp4Kernel(const std::uint8_t* __restrict__ raw,
     qs[o * 16 + i] = src[1 + i];
 }
 
+/// GGUF order (expert, row, block) to Mxfp4PairIndex order.
+__global__ void RepackMxfp4PairsKernel(const std::uint8_t* __restrict__ raw,
+                                       std::uint8_t* __restrict__ qs,
+                                       std::uint8_t* __restrict__ e,
+                                       std::size_t blocks, int n, int kb) {
+  const std::size_t b =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (b >= blocks)
+    return;
+  // b along the planes (expert, block, row): coalesced stores.
+  const std::size_t row = b % n, blk = b / n % kb, ex = b / n / kb;
+  const std::uint8_t* src = raw + ((ex * n + row) * kb + blk) * 17;
+  e[Mxfp4PairScale(ex, row, blk, n, kb)] = src[0];
+  for (int j = 0; j < 16; ++j)
+    qs[Mxfp4PairIndex(ex, row, blk, j, n, kb)] = src[1 + j];
+}
+
 __global__ void ToBf16Kernel(const float* __restrict__ x,
                              std::uint16_t* __restrict__ y, std::size_t n,
                              int* __restrict__ inexact) {
@@ -2220,11 +2333,14 @@ void MoeDown(hipStream_t s, const Mxfp4Experts& down, const float* h,
              const float* norm_w, float* latn, int ldo, float eps, int rows) {
   if (rows <= 0)
     return;
+  if (!down.pairs)
+    throw std::logic_error("nemochonk: decode down experts must be paired");
   if (rows == 1)
-    MoeDownKernel<<<dim3(kLatent / kWave, kUsed, rows), kMoeDownWaves * kWave,
+    MoeDownKernel<<<dim3(kLatent / kMoeDownRows, kUsed, rows),
+                    kMoeDownWaves * kWave,
                     0, s>>>(down.qs, down.e, h, ids, yslot);
   else
-    MoeDownGroupKernel<<<dim3(kLatent / kWave, kUsed * rows),
+    MoeDownGroupKernel<<<dim3(kLatent / kMoeDownRows, kUsed * rows),
                          kMoeDownWaves * kWave, 0, s>>>(
         down.qs, down.e, h, ids, kUsed * rows, yslot);
   MoeCombineNormKernel<<<rows, 256, 0, s>>>(yslot, weights, norm_w, latn, ldo,
@@ -2258,6 +2374,15 @@ void RepackMxfp4(hipStream_t s, const void* raw, std::uint8_t* qs,
     throw std::logic_error("nemochonk: MXFP4 rows are whole 128-value chunks");
   if (blocks > 0)
     RepackMxfp4Kernel<<<Blocks(blocks, 256), 256, 0, s>>>(
+        static_cast<const std::uint8_t*>(raw), qs, e, blocks, n, k / 32);
+}
+
+void RepackMxfp4Pairs(hipStream_t s, const void* raw, std::uint8_t* qs,
+                      std::uint8_t* e, std::size_t blocks, int n, int k) {
+  if (k % 128 != 0 || n % 128 != 0)
+    throw std::logic_error("nemochonk: paired MXFP4 needs 128-multiple shapes");
+  if (blocks > 0)
+    RepackMxfp4PairsKernel<<<Blocks(blocks, 256), 256, 0, s>>>(
         static_cast<const std::uint8_t*>(raw), qs, e, blocks, n, k / 32);
 }
 

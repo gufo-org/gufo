@@ -164,7 +164,8 @@ DevFp4 MakeFp4(int n, int k, int ebase, std::uint64_t seed) {
   for (auto& e : h)
     e = static_cast<std::uint8_t>(ebase + static_cast<int>(r.Next() % 4));
   HIPC(hipMemcpy(f.e, h.data(), blocks, hipMemcpyHostToDevice));
-  f.m = {f.qs, f.e, n, k};
+  // Down experts are paired (random bytes: any order is a valid layout).
+  f.m = {f.qs, f.e, n, k, k == kFf};
   return f;
 }
 
@@ -230,9 +231,9 @@ constexpr int kMoeTokens = hipk::kMoePassTokens;
 const int kMoeBatches[] = {1, 7, 64, 333, 512, 2048, 4096};
 const hipk::ActPrecision kModes[] = {hipk::ActPrecision::kF16,
                                      hipk::ActPrecision::kF16x2};
-// The MoE GEMMs also have the scale-folding mode.
+// The MoE GEMMs also have the scale-folding mode; F16x2 does not read
+// paired down experts.
 const hipk::ActPrecision kMoeModes[] = {hipk::ActPrecision::kF16,
-                                        hipk::ActPrecision::kF16x2,
                                         hipk::ActPrecision::kF16Fold};
 const char* ModeName(hipk::ActPrecision p) {
   return p == hipk::ActPrecision::kF16     ? "f16"

@@ -79,7 +79,10 @@ std::size_t Q8Bytes(std::size_t n, std::size_t k) {
 /// The device layout of the weights: sizes first (to place them once with
 /// hip::WeightAllocator), then the upload that fills them.
 /// Blocks a repacked MXFP4 tensor (k, n, experts) occupies (Mxfp4Blocks).
-std::size_t Mxfp4Stored(Tensor t) {
+/// Blocks a repack of `t` stores (paired: exactly its blocks).
+std::size_t Mxfp4Stored(Tensor t, bool pairs) {
+  if (pairs)
+    return t->size_bytes / 17;
   const std::size_t kb = t->dimensions[0] / 32, n = t->dimensions[1];
   return hipk::Mxfp4Blocks(t->size_bytes / 17 / (n * kb), n, kb);
 }
@@ -143,18 +146,22 @@ public:
     AddQ8Rows(m, 0, t);
     return m;
   }
-  hipk::Mxfp4Experts Mxfp4(Tensor t) {
+  hipk::Mxfp4Experts Mxfp4(Tensor t, bool pairs) {
     hipk::Mxfp4Experts m;
     m.k = static_cast<int>(t->dimensions[0]);
     m.n = static_cast<int>(t->dimensions[1]);
+    m.pairs = pairs;
     const std::size_t blocks = t->size_bytes / 17;
-    const std::size_t stored = Mxfp4Stored(t);
+    const std::size_t stored = Mxfp4Stored(t, pairs);
     auto* qs = static_cast<std::uint8_t*>(Take(stored * 16));
     auto* e = static_cast<std::uint8_t*>(Take(stored));
     m.qs = qs;
     m.e = e;
     Stage(t, [=, this](const void* raw) {
-      hipk::RepackMxfp4(s_, raw, qs, e, blocks, m.n, m.k);
+      if (pairs)
+        hipk::RepackMxfp4Pairs(s_, raw, qs, e, blocks, m.n, m.k);
+      else
+        hipk::RepackMxfp4(s_, raw, qs, e, blocks, m.n, m.k);
     });
     return m;
   }
@@ -313,14 +320,15 @@ void LoadBlock(WeightLoader& L, const BlockWeights& w, bool plan,
     }
     return m;
   };
-  auto mx = [&](Tensor t) -> hipk::Mxfp4Experts {
+  // Down experts paired: decode reads only the pairs of nonzero inputs.
+  auto mx = [&](Tensor t, bool pairs) -> hipk::Mxfp4Experts {
     if (plan) {
-      const std::size_t stored = Mxfp4Stored(t);
+      const std::size_t stored = Mxfp4Stored(t, pairs);
       L.PlanBytes(stored * 16);
       L.PlanBytes(stored);
       return {};
     }
-    return L.Mxfp4(t);
+    return L.Mxfp4(t, pairs);
   };
   auto dense = [&](Tensor t) -> hipk::DenseMatrix {
     if (plan) {
@@ -373,8 +381,8 @@ void LoadBlock(WeightLoader& L, const BlockWeights& w, bool plan,
   d.latent_down = q8(m.latent_down);
   d.latent_up = q8(m.latent_up);
   d.routed_norm = f32(m.routed_norm);
-  d.up_exps = mx(m.up_exps);
-  d.down_exps = mx(m.down_exps);
+  d.up_exps = mx(m.up_exps, false);
+  d.down_exps = mx(m.down_exps, true);
   d.up_shexp = q8(m.up_shexp);
   d.down_shexp = q8(m.down_shexp);
 }

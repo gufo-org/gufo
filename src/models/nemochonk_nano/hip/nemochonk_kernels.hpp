@@ -53,11 +53,30 @@ inline constexpr std::size_t kMxfp4PlanePad = 16;
   return experts * (kb / 4) * (n * 4 + kMxfp4PlanePad);
 }
 
+/// Paired MXFP4 experts (the down projections) are stored by nibble pair:
+/// byte j of block b (values j and j + 16) of every row of an expert is one
+/// plane of n contiguous bytes, Mxfp4PairIndex(e, row, b, j, n, kb); the
+/// exponents of a row's 128-value chunk are one word, Mxfp4PairScale (as
+/// in Mxfp4Index, without the plane padding). A decode GEMV
+/// then reads only the pairs whose inputs are not both zero (ReLU^2 leaves
+/// about three quarters of the pairs of an input zero).
+[[nodiscard]] __host__ __device__ constexpr std::size_t Mxfp4PairIndex(
+    std::size_t e, std::size_t row, std::size_t b, std::size_t j, std::size_t n,
+    std::size_t kb) {
+  return ((e * kb + b) * 16 + j) * n + row;
+}
+[[nodiscard]] __host__ __device__ constexpr std::size_t Mxfp4PairScale(
+    std::size_t e, std::size_t row, std::size_t b, std::size_t n,
+    std::size_t kb) {
+  return ((e * (kb / 4) + b / 4) * n + row) * 4 + b % 4;
+}
+
 struct Mxfp4Experts {
   const std::uint8_t* qs{nullptr};
   const std::uint8_t* e{nullptr};
-  int n{0};  // rows per expert
-  int k{0};  // columns, a multiple of 32
+  int n{0};           // rows per expert
+  int k{0};           // columns, a multiple of 32
+  bool pairs{false};  // Mxfp4PairIndex order (else Mxfp4Index)
 };
 
 /// A dense float matrix (F32 or BF16 storage) of n rows of k.
@@ -282,6 +301,10 @@ void RepackQ8(hipStream_t s, const void* raw, std::int8_t* qs, __half* d,
 /// Repacks raw MXFP4 blocks (17 bytes: E8M0, 16 nibble bytes) into SoA.
 void RepackMxfp4(hipStream_t s, const void* raw, std::uint8_t* qs,
                  std::uint8_t* e, std::size_t blocks, int n, int k);
+/// Repacks raw MXFP4 blocks into the paired order (Mxfp4PairIndex):
+/// qs holds blocks * 16 bytes, e blocks bytes.
+void RepackMxfp4Pairs(hipStream_t s, const void* raw, std::uint8_t* qs,
+                      std::uint8_t* e, std::size_t blocks, int n, int k);
 /// F32 -> BF16 (round to nearest even); sets *inexact when any value changes.
 void ToBf16(hipStream_t s, const float* x, std::uint16_t* y, std::size_t n,
             int* inexact);

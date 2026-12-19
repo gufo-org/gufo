@@ -245,8 +245,12 @@ int main(int argc, char** argv) {
         std::printf("  verify %d rows: %d x %.2f ms\n", r, g_verify_n[r],
                     g_verify_ms[r] / g_verify_n[r]);
   }
-  std::printf("AR   %zu tokens %.2f s = %.1f tok/s\n", gen, ar.seconds,
-              gen / ar.seconds);
+  std::uint64_t ar_hash = 1469598103934665603ULL;
+  for (const std::uint64_t h : ar.hashes)
+    ar_hash = (ar_hash ^ h) * 1099511628211ULL;
+  std::printf("AR   %zu tokens %.2f s = %.1f tok/s, logits %016llx\n", gen,
+              ar.seconds, gen / ar.seconds,
+              static_cast<unsigned long long>(ar_hash));
   std::printf(
       "MTP%d %zu tokens %.2f s = %.1f tok/s, %zu steps, accepted "
       "%.1f%% of drafts, %.2f tokens/step\n",
