@@ -447,7 +447,8 @@ bool Tokenize(const Tokenizer& tokenizer, const Rendered& rendered,
   if (rendered.shared_prefix_items == rendered.items.size())
     out->shared_prefix_tokens = out->ids.size();
   if (!rendered.items.empty() && rendered.items.back().control &&
-      rendered.items.back().text == "[/INST]")
+      rendered.items.back().text == "[/INST]" &&
+      out->ids.size() - last_inst <= kShortUserTurnTokens)
     out->stable_prefix_tokens = last_inst;
   return true;
 }

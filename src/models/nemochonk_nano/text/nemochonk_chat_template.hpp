@@ -115,14 +115,20 @@ struct Rendered {
                               const RenderOptions& options, Rendered* out,
                               std::string* error);
 
+/// The longest trailing user turn (from [INST] to [/INST]) the prompt cache
+/// prefills again on its next turn instead of snapshotting it.
+inline constexpr std::size_t kShortUserTurnTokens = 64;
+
 struct PromptTokens {
   std::vector<TokenId> ids;
   /// Tokens of Rendered::shared_prefix_items.
   std::size_t shared_prefix_tokens{0};
   /// Tokens before the last [INST] when the prompt ends with that user turn's
-  /// [/INST], else 0. A following user turn merges into the same block (as
-  /// mistral-common joins consecutive user messages), so only the tokens
-  /// before it are a prefix of the next prompt.
+  /// [/INST] and the turn spans at most kShortUserTurnTokens, else 0. A
+  /// following user turn merges into the same block (as mistral-common joins
+  /// consecutive user messages), so only the tokens before it are a prefix of
+  /// the next prompt. A longer turn keeps the whole prompt as the snapshot:
+  /// prefilling it again would cost more than the merge saves.
   std::size_t stable_prefix_tokens{0};
 };
 /// Control items as their tokens, text items as plain text.
