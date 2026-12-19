@@ -5,6 +5,7 @@
     "name": "NemoChonk Nano 95B-A7B",
     "short": "NemoChonk Nano",
     "category": "llm",
+    "class": "large-moe",
     "summary": "NemoChonk Nano 95B-A7B served by Gufo with its MTP drafter, against llama.cpp on the same weights. Not measured yet: every cell is TODO.",
     "format": "Unsloth UD-Q4_K_XL GGUF, Q8_0 MTP sidecar",
     "max_context": 1048576,

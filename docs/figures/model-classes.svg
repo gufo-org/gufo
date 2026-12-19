@@ -67,9 +67,9 @@
 <circle cx="146" cy="248" r="4" class="fig-box fig-muted"/>
 <rect x="264" y="200" width="232" height="64" rx="8" class="fig-box fig-amber"/>
 <text x="380" y="221" class="fig-title" text-anchor="middle">Large MoE</text>
-<text x="380" y="236" class="fig-sub" text-anchor="middle">Qwen3.8 Flash-Next</text>
+<text x="380" y="236" class="fig-sub" text-anchor="middle">Qwen3.8 Flash-Next · NemoChonk Nano</text>
 <circle cx="374" cy="248" r="4" class="fig-arrowhead"/>
-<circle cx="386" cy="248" r="4" class="fig-box fig-muted"/>
+<circle cx="386" cy="248" r="4" class="fig-arrowhead"/>
 <rect x="504" y="200" width="232" height="64" rx="8" class="fig-box fig-blue"/>
 <text x="620" y="221" class="fig-title" text-anchor="middle">Medium dense</text>
 <text x="620" y="236" class="fig-sub" text-anchor="middle">Qwen3.8 27B</text>

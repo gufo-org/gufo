@@ -35,7 +35,7 @@ second that does the job differently.
 | Class | Slot | Models | Beside it on a 128 GiB machine |
 | --- | --- | --- | --- |
 | Frontier | Text | DeepSeek V4.1 Flash | Nothing: it fills the machine |
-| Large MoE | Text | Qwen3.8 Flash-Next | Companions |
+| Large MoE | Text | Qwen3.8 Flash-Next, NemoChonk Nano 95B-A7B | Companions |
 | Medium dense | Text | Qwen3.8 27B | A second medium or small model, and companions |
 | Medium MoE | Text | Inkling 2 Mini, Qwen4 35B-A3B (full) | A second medium or small model, and companions |
 | Small | Text | Work in progress, dense or MoE; see [extensions](../extensions.md) | Several more instances |
