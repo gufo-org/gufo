@@ -95,6 +95,16 @@ def launcher(directory, name, loader, libraries, environment, depth=1):
     script.chmod(0o755)
 
 
+def server_alias(directory, loader, libraries, environment):
+    """directory/gufo-server, Gufo's legacy name that serves every argument.
+
+    Gufo reads the name from argv[0], which the bundled loader sets to the
+    program it runs: the alias runs libexec/gufo-server, a link to Gufo.
+    """
+    (directory / 'libexec/gufo-server').symlink_to('gufo')
+    launcher(directory, 'gufo-server', loader, libraries, environment)
+
+
 def pack(package, revision, destination):
     package = package.resolve(strict=True)
     version = output(str(package / 'bin/gufo'), '--version')
@@ -185,7 +195,7 @@ def pack(package, revision, destination):
     if (destination / 'share/gufo/npu').is_dir():
         environment['GUFO_NPU_DESIGNS'] = destination.relative_to(root).as_posix() + '/share/gufo/npu'
     launcher(destination, 'gufo', loader, libraries, environment)
-    (destination / 'gufo-server').symlink_to('gufo')
+    server_alias(destination, loader, libraries, environment)
     checksums = {}
     if tests:
         # tests/<name> runs tests/libexec/<name> with Gufo's runtime environment.
