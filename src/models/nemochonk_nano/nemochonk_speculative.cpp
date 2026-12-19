@@ -437,8 +437,9 @@ speculative::DraftProposal NemoChonkMtpDraftBackend::Run(
   if (sampled)
     proposal.candidates_per_token = kSampledCandidates;
   auto last = static_cast<std::int32_t>(prompt_tokens.back());
-  // A context lookup hit drafts without the MTP head (greedy).
-  if (!sampled) {
+  // A context lookup hit drafts without the MTP head. Sampled, each draft
+  // is a certain proposal (probability 1), so verification stays exact.
+  {
     // The session's known context and the current token.
     const auto hist = s.history();
     std::vector<sampling::TokenId> hit;
@@ -449,6 +450,14 @@ speculative::DraftProposal NemoChonkMtpDraftBackend::Run(
     }
     if (!hit.empty()) {
       proposal.tokens = hit;
+      if (sampled)
+        for (const sampling::TokenId t : hit)
+          // The token, then distinct ids of probability 0.
+          for (std::size_t i = 0; i < kSampledCandidates; ++i) {
+            proposal.candidate_ids.push_back(
+                static_cast<sampling::TokenId>((t + i) % vocab));
+            proposal.candidate_probabilities.push_back(i == 0 ? 1.0F : 0.0F);
+          }
       return proposal;
     }
   }
