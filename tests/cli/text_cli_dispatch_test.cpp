@@ -859,7 +859,9 @@ public:
 
   std::string model_id() const override { return "chat-fixture"; }
   bool ready() const override { return true; }
+  mutable std::size_t token_counts = 0;
   std::size_t count_tokens(std::string_view text) const override {
+    ++token_counts;
     return text.size();
   }
   std::shared_ptr<GenerationRequest> start_complete(
@@ -1146,6 +1148,25 @@ bool CheckBenchSession() {
         (rows.find("| tg") != std::string::npos) != !generations.empty())
       return Fail("bench", "runner must print only requested timing rows");
   }
+
+  // The byte-count backend makes the reference prefix unambiguous. Bound
+  // tokenizer calls instead of measuring wall time on the test machine.
+  ChatBackend backend;
+  gufo::ext::TextBenchOptions options;
+  options.n_prompts = {32768};
+  options.n_gens = {1};
+  options.repetitions = 1;
+  std::ostringstream out;
+  gufo::cli::RunBenchSession(backend, options, out);
+  std::string expected;
+  while (expected.size() < 32768)
+    expected += " the quick brown fox jumps over the lazy dog";
+  expected.resize(32768);
+  if (backend.raw_prompts.size() != 1 || backend.raw_prompts[0] != expected ||
+      backend.token_counts > 80)
+    return Fail(
+        "bench",
+        "long prompts need the same prefix with bounded tokenizer calls");
   return true;
 }
 
