@@ -47,6 +47,10 @@ struct State {
   // packages' readers do.
   bool withhold_calls{false};
   std::string call_marker{"<tool_call>"};
+  // What the package's parser returns for the withheld calls: their JSON
+  // array, or, when tools_error is nonempty, a failure with that error.
+  std::string tools_json;
+  std::string tools_error;
   // Nonempty: a decode epoch fails with this error, as Loom formats it.
   std::string decode_error;
   // Opening with fewer epoch spans fails as Loom's compiler rejects a

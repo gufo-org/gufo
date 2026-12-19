@@ -101,6 +101,10 @@ int loom_text_embed_row_prefill_request(loom_text_embed_t* embed, uint32_t row,
 // and closes reasoning. tools then parses the withheld tool calls into a JSON
 // array of {"id","type":"function","function":{"name","arguments"}}
 // (truncated: the output hit its token limit; an unfinished call is dropped).
+// The parse runs once: when *out_size exceeds capacity nothing was copied,
+// and a call with room returns the same array. A parse the package's program
+// rejects fails (the error says why) and returns no calls; withheld then
+// returns the text the output reader kept back, as its own size query.
 int loom_text_embed_output_feed(loom_text_embed_request_t* request,
                                 const char* text, size_t text_size, int final,
                                 char* out, size_t capacity, size_t* out_size);
@@ -113,6 +117,9 @@ int loom_text_embed_output_close(loom_text_embed_request_t* request, char* out,
 int loom_text_embed_output_tools(loom_text_embed_request_t* request,
                                  int truncated, char* json, size_t capacity,
                                  size_t* out_size);
+int loom_text_embed_output_withheld(loom_text_embed_request_t* request,
+                                    char* out, size_t capacity,
+                                    size_t* out_size);
 
 // Tokenizes raw text; special-token spellings become special tokens when
 // match_special is nonzero. Tokens may be NULL to count only.

@@ -1927,16 +1927,56 @@ private:
       return;
     }
     std::string tail = OutputLocked(loom, {}, true);
-    std::string json(kTextBuffer, '\0');
-    std::size_t size = 0;
-    if (loom_text_embed_output_tools(loom.context->request, eos ? 0 : 1,
-                                     json.data(), json.size(), &size) == 0) {
-      json.resize(size);
+    auto* request = loom.context->request;
+    std::string json;
+    const bool parsed =
+        Sized(json, [&](char* out, std::size_t capacity, std::size_t* size) {
+          return loom_text_embed_output_tools(request, eos ? 0 : 1, out,
+                                              capacity, size);
+        });
+    if (parsed && !json.empty()) {
       tail += scanned_syntax_ ? WriteCalls(*scanned_syntax_, json)
                               : ToolMarkup(json, qwen_calls_);
+    } else if (!parsed || eos) {
+      // The package's reader withheld call syntax its parser rejected or
+      // found no call in (a marker spelled in prose, a malformed call): the
+      // text stays content, as Gufo's own parsers keep an unparsable block.
+      // A call cut by the token limit is dropped, as the package drops it.
+      const std::string why =
+          parsed ? "no tool call" : loom_text_embed_error(model_->embed());
+      std::string withheld;
+      if (Sized(withheld,
+                [&](char* out, std::size_t capacity, std::size_t* size) {
+                  return loom_text_embed_output_withheld(request, out, capacity,
+                                                         size);
+                }) &&
+          !withheld.empty()) {
+        ext::Host{}.Log(ext::LogLevel::kWarn, "loom",
+                        "withheld tool syntax did not parse (" + why +
+                            "); returned as content");
+        tail += withheld;
+      }
     }
     loom.flushed = true;
     step.selections.back().piece += tail;
+  }
+
+  // Reads a size-query call's text into `text`: `call(out, capacity, size)`
+  // reports the full size and copies only when it fits. False when the call
+  // failed.
+  template<class Call>
+  static bool Sized(std::string& text, Call&& call) {
+    std::size_t size = 0;
+    text.assign(kTextBuffer, '\0');
+    if (call(text.data(), text.size(), &size) != 0)
+      return false;
+    if (size > text.size()) {
+      text.assign(size, '\0');
+      if (call(text.data(), text.size(), &size) != 0 || size > text.size())
+        return false;
+    }
+    text.resize(size);
+    return true;
   }
 
   // Grows the row's reservation before a step that consumes `step` tokens.
