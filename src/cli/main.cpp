@@ -53,11 +53,12 @@ constexpr std::string_view kEvalInstalledData = GUFO_EVAL_INSTALLED_DATA;
 
 // The installed suite beside the running executable, so a relocated install
 // (the portable Linux archive) finds it; else the configured install prefix.
+// The dispatcher reads the path as UTF-8, also on Windows.
 std::string EvalInstalledData() {
   try {
     if (auto installed = gufo::platform::InstalledData(
             gufo::platform::ExecutablePath(), "eval/antirez-ds4.json"))
-      return installed->string();
+      return gufo::ext::extension_host::PathBytes(*installed);
   } catch (const std::runtime_error&) {
   }
   return std::string(kEvalInstalledData);
