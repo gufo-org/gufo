@@ -15,7 +15,8 @@ add_executable(platform_fs_test
 add_test(NAME platform_fs_test COMMAND platform_fs_test)
 set_tests_properties(platform_fs_test PROPERTIES LABELS "cpu;platform")
 add_executable(platform_executable_path_test
-  tests/platform/os/platform_executable_path_test.cpp src/platform/os/os_info.cpp)
+  tests/platform/os/platform_executable_path_test.cpp src/platform/os/os_info.cpp
+  src/platform/os/program_path.cpp)
 target_link_libraries(platform_executable_path_test PRIVATE
   "$<$<PLATFORM_ID:Windows>:bcrypt;psapi>")
 add_test(NAME platform_executable_path_test COMMAND platform_executable_path_test)

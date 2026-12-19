@@ -7,6 +7,7 @@
 #include <string_view>
 
 #include "src/platform/os/os_info.hpp"
+#include "src/platform/os/program_path.hpp"
 
 #if defined(__linux__) && defined(__GLIBC__)
 #include <elf.h>

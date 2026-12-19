@@ -26,6 +26,7 @@
 #include "src/cli/video/video.hpp"
 #include "src/ext/extension_host/extension_host.hpp"
 #include "src/platform/os/os_info.hpp"
+#include "src/platform/os/program_path.hpp"
 #include "src/serving/launch/serve_launch.hpp"
 
 #ifndef GUFO_RELEASE_VERSION

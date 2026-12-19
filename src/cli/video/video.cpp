@@ -21,6 +21,7 @@
 #include "src/ext/video.hpp"
 #include "src/platform/crypto/sha256.hpp"
 #include "src/platform/os/os_info.hpp"
+#include "src/platform/os/program_path.hpp"
 #include "src/platform/os/shutdown_signal.hpp"
 
 #ifndef GUFO_H3_SOURCE_MANIFEST
