@@ -278,11 +278,64 @@ void RegisterLedgerToolDialect() {
 }
 
 // A tagged dialect whose values carry no type, as MiniMax-M3.1's
-// `<days>3</days>`: <<tag:NAME>><KEY>VALUE</KEY>...<</tag>>. Its scanner
-// guesses as such an extension does: a value that parses whole as JSON is
-// JSON, anything else a string. The declared schema then decides.
+// `<days>3</days>`: <<tag:NAME>><KEY>VALUE</KEY>...<</tag>>, with nested
+// values as elements (`<item>`). Its scanner guesses as such an extension
+// does: nested elements and a value that parses whole as JSON are JSON,
+// anything else a string. The declared schema then decides.
 constexpr std::string_view kTagOpen = "<<tag:";
 constexpr std::string_view kTagClose = "<</tag>>";
+
+bool ParsesAsJson(std::string_view text) {
+  try {
+    (void)gufo::json::parse(std::string(text));
+    return true;
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+
+// Nested elements, `<KEY>VALUE</KEY>` separated by whitespace, read back as
+// JSON: `<item>` children are an array, others an object's members, and a
+// leaf is JSON when it parses as JSON. Repeated tags of one name do not nest.
+bool ReadTaggedElements(std::string_view text, gufo::json::Value* out) {
+  const auto skip = [&](std::size_t at) {
+    while (at < text.size() &&
+           std::string_view(" \t\r\n").find(text[at]) != std::string_view::npos)
+      ++at;
+    return at;
+  };
+  std::vector<std::pair<std::string, gufo::json::Value>> elements;
+  for (auto at = skip(0); at < text.size(); at = skip(at)) {
+    const auto key_end = text.find('>', at);
+    if (text[at] != '<' || key_end == std::string_view::npos ||
+        text[at + 1] == '/')
+      return false;
+    const auto key = std::string(text.substr(at + 1, key_end - at - 1));
+    const auto closer = "</" + key + ">";
+    const auto end = text.find(closer, key_end + 1);
+    if (end == std::string_view::npos)
+      return false;
+    const auto inner = text.substr(key_end + 1, end - key_end - 1);
+    gufo::json::Value value;
+    if (!ReadTaggedElements(inner, &value))
+      value = ParsesAsJson(inner) ? gufo::json::parse(std::string(inner))
+                                  : gufo::json::Value(std::string(inner));
+    elements.emplace_back(key, std::move(value));
+    at = end + closer.size();
+  }
+  if (elements.empty())
+    return false;
+  const bool items = std::ranges::all_of(
+      elements, [](const auto& element) { return element.first == "item"; });
+  *out = items ? gufo::json::Value::array() : gufo::json::Value::object();
+  for (auto& [key, value] : elements) {
+    if (items)
+      out->push_back(std::move(value));
+    else
+      out->append_member(key, std::move(value));
+  }
+  return true;
+}
 
 void ScanTaggedToolCalls(
     std::string_view text, std::span<const std::string_view> markers,
@@ -291,14 +344,13 @@ void ScanTaggedToolCalls(
   Expect(markers.size() == 1 && markers.front() == kTagOpen,
          "the scanner receives its own markers");
   const auto guess = [](std::string name, std::string value) {
-    bool json = true;
-    try {
-      (void)gufo::json::parse(value);
-    } catch (const std::exception&) {
-      json = false;
-    }
-    return gufo::ext::ScannedToolArgument{
-        .name = std::move(name), .value = std::move(value), .is_string = !json};
+    gufo::json::Value nested;
+    if (ReadTaggedElements(value, &nested))
+      return gufo::ext::ScannedToolArgument{
+          .name = std::move(name), .value = nested.dump(), .is_string = false};
+    return gufo::ext::ScannedToolArgument{.name = std::move(name),
+                                          .value = value,
+                                          .is_string = !ParsesAsJson(value)};
   };
   std::size_t cursor = 0;
   while ((cursor = text.find(kTagOpen, cursor)) != std::string_view::npos) {
@@ -368,6 +420,7 @@ void RegisterTaggedToolDialect() {
                       .typed_value_open = ">",
                       .value_close_prefix = "</",
                       .value_close_suffix = ">",
+                      .xml_item = "item",
                   },
           },
   });

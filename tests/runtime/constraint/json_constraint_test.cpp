@@ -3293,6 +3293,117 @@ void TestProviderKeyedCloserSyntax() {
   }
 }
 
+// #2178: with xml_item, nested values are spelled as MiniMax-M3.1's to_xml
+// writes them, as llama.cpp's MiniMax-M3 grammar admits them
+// (common/parsers/minimax-m3.cpp at 1579b025).
+void TestProviderXmlNestedValues() {
+  const std::string ns = "]<]minimax[>[";
+  const JsonConstraint::ToolSyntax minimax{
+      .open = ns + "<tool_call>",
+      .name_prefix = "\n" + ns + "<invoke name=\"",
+      .name_suffix = "\">",
+      .close = ns + "</invoke>",
+      .block_close = "\n" + ns + "</tool_call>",
+      .tagged =
+          JsonConstraint::TaggedArguments{
+              .parameter_open = ns + "<",
+              .raw_value_open = ">",
+              .typed_value_open = ">",
+              .value_close_prefix = ns + "</",
+              .value_close_suffix = ">",
+              .xml_item = "item",
+          },
+  };
+  const auto event = parse(R"({"type":"object","properties":{
+    "title":{"type":"string"},
+    "attendees":{"type":"array","items":{"type":"object","properties":{
+      "name":{"type":"string"},"email":{"type":"string"},
+      "note":{"type":"string"}},"required":["name","email"]}},
+    "options":{"type":"object","properties":{
+      "duration_minutes":{"type":"integer"},
+      "reminders":{"type":"array","items":{"type":"integer"}},
+      "online":{"type":"boolean"}},
+      "required":["duration_minutes","reminders","online"]},
+    "label":{"type":["object","string"]},
+    "room":{"type":["object","null"],"properties":{"floor":{"type":"integer"}}},
+    "extra":{}},
+    "required":["title","attendees","options"]})");
+  const auto grammar = JsonConstraint::WithTools(
+      nullptr,
+      {{"create_event", JsonConstraint::ToolParameters(event, false, minimax)}},
+      true, false, minimax);
+  const auto tag = [&](const std::string& key, const std::string& value) {
+    return ns + "<" + key + ">" + value + ns + "</" + key + ">";
+  };
+  const auto call = [&](const std::string& attendees,
+                        const std::string& options,
+                        const std::string& rest = "") {
+    return ns + "<tool_call>\n" + ns + "<invoke name=\"create_event\">" +
+           tag("title", "Design review") + tag("attendees", attendees) +
+           tag("options", options) + rest + ns + "</invoke>\n" + ns +
+           "</tool_call>";
+  };
+  const auto ana =
+      tag("item", tag("name", "Ana") + tag("email", "ana@example.com"));
+  const auto bruno =
+      tag("item", tag("name", "Bruno") + tag("email", "bruno@example.com"));
+  const auto options = tag("duration_minutes", "45") +
+                       tag("reminders", tag("item", "10") + tag("item", "5")) +
+                       tag("online", "true");
+  assert(Accepts(*grammar, call(ana + bruno, options)));
+  // SPACE_RULE separates elements and may end a container.
+  assert(
+      Accepts(*grammar, call("\n  " + ana + "\n  " + bruno + "\n", options)));
+  assert(!Accepts(*grammar, call("\n\n\n" + ana, options)));
+  // Optional members follow the required ones, in any order.
+  assert(Accepts(*grammar,
+                 call(tag("item", tag("name", "Ana") + tag("email", "a@x") +
+                                      tag("note", "chair")),
+                      options)));
+  assert(!Accepts(
+      *grammar,
+      call(tag("item", tag("email", "a@x") + tag("name", "Ana")), options)));
+  // An item that misses a required key is refused, as is the JSON spelling
+  // the model fell back to.
+  assert(!Accepts(*grammar, call(tag("item", tag("name", "Ana")), options)));
+  assert(!Accepts(*grammar, call("[]", options)));
+  assert(!Accepts(*grammar,
+                  call(ana, R"({"duration_minutes": 45, "reminders": [10, 5], )"
+                            R"("online": true})")));
+  assert(Accepts(*grammar, call("", options)));
+  // Scalars inside are JSON of their schema.
+  assert(!Accepts(*grammar,
+                  call(ana, tag("duration_minutes", "soon") +
+                                tag("reminders", "") + tag("online", "true"))));
+  // A union admitting a string is text; one that does not is one of its
+  // alternatives; an unconstrained value is JSON.
+  assert(Accepts(*grammar, call(ana, options, tag("label", "{\"a\": 1}"))));
+  assert(Accepts(*grammar, call(ana, options, tag("room", tag("floor", "2")))));
+  assert(Accepts(*grammar, call(ana, options, tag("room", "null"))));
+  assert(!Accepts(*grammar, call(ana, options, tag("room", "lobby"))));
+  assert(!Accepts(*grammar, call(ana, options, tag("room", "{\"floor\": 2}"))));
+  assert(Accepts(*grammar, call(ana, options, tag("extra", "[1, 2]"))));
+  assert(!Accepts(*grammar, call(ana, options, tag("extra", "plain"))));
+  // Nested elements need per-key closers and untyped openers.
+  for (const bool keyed : {false, true}) {
+    auto invalid = minimax;
+    if (keyed) {
+      invalid.tagged->typed_value_open = "> ";
+    } else {
+      invalid.tagged->value_close = ns + "</v>";
+      invalid.tagged->value_close_prefix.clear();
+      invalid.tagged->value_close_suffix.clear();
+    }
+    bool rejected = false;
+    try {
+      (void)JsonConstraint::OpenToolParameters(invalid);
+    } catch (const std::invalid_argument&) {
+      rejected = true;
+    }
+    assert(rejected);
+  }
+}
+
 // #1096: after a canonical header the frame newline does not also begin the
 // closer, as in llama.cpp's grammar. "<parameter=v>\n</parameter>\n" therefore
 // starts a value, and the single-call grammar ends at the value's real closer,
@@ -4109,6 +4220,7 @@ int main(int argc, char** argv) {
   TestProviderReasoningMarkup();
   TestProviderTaggedSyntax();
   TestProviderKeyedCloserSyntax();
+  TestProviderXmlNestedValues();
   TestProviderCallListAndKeywordSyntax();
   TestForcedPrefixAndTrieTokenization();
   std::cout << "JSON constraints: language, schema, Unicode and sampler checks "
