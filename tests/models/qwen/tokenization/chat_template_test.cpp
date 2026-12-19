@@ -283,6 +283,37 @@ void TestGgufTemplateExtraction() {
              gufo::tokenization::QwenChatTemplate::OfficialTemplateSha256(),
          "Pinned upstream template hash is recognized exactly");
 
+  // Qwen's 2026-11-07 official template (gufo #2179) adds only
+  // `{% generation %}` markers; it selects the same compiled formatter.
+  std::string generation =
+      ReadText(GUFO_QWEN38_GENERATION_CHAT_TEMPLATE_REFERENCE);
+  if (generation.ends_with('\n')) {
+    generation.pop_back();
+  }
+  Expect(Sha256(generation) == gufo::tokenization::QwenChatTemplate::
+                                   OfficialGenerationTemplateSha256(),
+         "Generation-marker template fixture matches its pinned hash");
+  GgufTemplateBuilder generation_builder;
+  generation_builder.AddMetadataString("general.name", "Qwen3.8-27B");
+  generation_builder.AddMetadataString("tokenizer.chat_template", generation);
+  const auto generation_binary = generation_builder.Build();
+  auto generation_reader = gufo::core::GgufReader::OpenMemory(
+      generation_binary.data(), generation_binary.size(), &err);
+  Expect(generation_reader != nullptr, "Generation-marker GGUF opens");
+  auto generation_tpl = gufo::tokenization::QwenChatTemplate::CreateFromGguf(
+      *generation_reader, &err);
+  Expect(generation_tpl != nullptr,
+         "Qwen's generation-marker template is accepted");
+  Expect(generation_tpl->GetProfile() ==
+             gufo::tokenization::QwenChatTemplate::Profile::kQwen38Reasoning,
+         "Generation-marker template uses the Qwen3.8 profile");
+  Expect(generation_tpl->GetTemplateId() == "qwen38-reasoning-compiled-v3",
+         "Generation-marker template keeps the compiled template id");
+  Expect(gufo::tokenization::QwenChatTemplate::CreateDefault(generation)
+                 ->GetProfile() ==
+             gufo::tokenization::QwenChatTemplate::Profile::kQwen38Reasoning,
+         "Generation-marker raw template uses the Qwen3.8 profile");
+
   GgufTemplateBuilder lookalike_builder;
   lookalike_builder.AddMetadataString("general.name", "Qwen3.8-27B");
   lookalike_builder.AddMetadataString(

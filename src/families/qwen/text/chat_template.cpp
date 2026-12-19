@@ -96,6 +96,7 @@ std::string TemplateSha256(std::string_view value) {
 bool IsQwen38ReasoningTemplate(std::string_view value) {
   const std::string hash = TemplateSha256(value);
   return hash == QwenChatTemplate::OfficialTemplateSha256() ||
+         hash == QwenChatTemplate::OfficialGenerationTemplateSha256() ||
          hash == QwenChatTemplate::UnslothArtifactTemplateSha256();
 }
 
