@@ -6,6 +6,7 @@ import importlib.util
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -82,6 +83,39 @@ class ArtifactTest(unittest.TestCase):
         self.assertIn('root=$(CDPATH= cd -- "$here/../.." && pwd -P)', text)
         self.assertIn('exec "$root/runtime/ld.so" --library-path "$root/runtime/lib" '
                       '"$here/libexec/ds41_quality_test" "$@"', text)
+
+    def test_launcher_runs_through_symbolic_links(self):
+        # A fake loader prints what the launcher hands it; the launcher is
+        # reached through a chain of relative and absolute links, a renamed
+        # link and a directory link, as a PATH entry or service would use it.
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            root = base / 'gufo-vX/bundle'
+            (root / 'bin/libexec').mkdir(parents=True)
+            (root / 'runtime').mkdir()
+            loader = root / 'runtime/ld.so'
+            loader.write_text('#!/bin/sh\nprintf "%s\\n" "$GUFO_FFMPEG" "$@"\n')
+            loader.chmod(0o755)
+            artifact.launcher(root / 'bin', 'gufo', 'runtime/ld.so', ['runtime/lib'],
+                              {'GUFO_FFMPEG': 'bin/ffmpeg'})
+            links = base / 'links'
+            links.mkdir()
+            (links / 'absolute').symlink_to(root / 'bin/gufo')
+            (links / 'gufo').symlink_to('absolute')
+            (links / 'relative').symlink_to('../gufo-vX/bundle/bin/gufo')
+            (base / 'dir').symlink_to(root / 'bin')
+            resolved = root.resolve()
+            expected = [f'{resolved}/bin/ffmpeg', '--library-path', f'{resolved}/runtime/lib',
+                        f'{resolved}/bin/libexec/gufo', 'diagnose', 'two words']
+            for start in (root / 'bin/gufo', links / 'gufo', links / 'relative', base / 'dir/gufo'):
+                with self.subTest(start=start.relative_to(base)):
+                    run = subprocess.run(['/bin/sh', '-c', '"$0" diagnose "two words"', str(start)],
+                                         check=True, capture_output=True, text=True)
+                    self.assertEqual(run.stdout.splitlines(), expected)
+            # Run as `sh gufo` from bin/, $0 has no directory.
+            run = subprocess.run(['/bin/sh', 'gufo', 'x'], cwd=root / 'bin', check=True,
+                                 capture_output=True, text=True)
+            self.assertEqual(run.stdout.splitlines()[-1], 'x')
 
     def test_missing_library_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
