@@ -2666,6 +2666,69 @@ void TestSteeringSharesLoraSelection() {
   }
 }
 
+// Each registered adapter logs one line naming what the server loaded; a
+// server without adapters logs none.
+void TestRegistrationLog() {
+  using namespace gufo;
+  using Kind = ext::TextAdapterKind;
+  auto control = std::make_shared<FakeControl>();
+  auto runner = std::make_shared<AdapterRunner>(control);
+  // Registration lines, plus whether the registry refused the options.
+  bool refused = false;
+  const auto logged = [&](const ext::TextLoraOptions& options) {
+    std::ostringstream captured;
+    auto* previous = std::clog.rdbuf(captured.rdbuf());
+    refused = false;
+    try {
+      server::TextLoraRegistry registry(*runner, options);
+    } catch (const std::invalid_argument&) {
+      refused = true;
+    }
+    std::clog.rdbuf(previous);
+    std::vector<std::string> lines;
+    std::istringstream stream(captured.str());
+    for (std::string line; std::getline(stream, line);)
+      if (line.find("event=adapter_registered") != std::string::npos)
+        lines.push_back(line.substr(line.find("[lora] ")));
+    return lines;
+  };
+  Expect(logged({}).empty(), "a server without adapters logs none");
+  const auto lines = logged({{{"a", 1},
+                              {"b", 0.5F},
+                              {"s", 2, Kind::kSteeringAblation},
+                              {"s", 1, Kind::kSteeringAddition}},
+                             false});
+  const std::string a(64, 'a'), b(64, 'b'), c(64, 'c');
+  Expect(lines.size() == 4 &&
+             lines[0] ==
+                 "[lora] event=adapter_registered id=0 path=a "
+                 "kind=lora fingerprint=" +
+                     a + " ranks=2-16 alpha=4 scale=1 task=a" &&
+             lines[1] ==
+                 "[lora] event=adapter_registered id=1 path=b "
+                 "kind=lora fingerprint=" +
+                     b + " ranks=2-16 alpha=4 scale=0.5 task=b" &&
+             lines[2] ==
+                 "[lora] event=adapter_registered id=2 path=s "
+                 "kind=steering steering=ablation fingerprint=" +
+                     c + " ranks= alpha=0 scale=2 task=" &&
+             lines[3] ==
+                 "[lora] event=adapter_registered id=3 path=s "
+                 "kind=steering steering=addition fingerprint=" +
+                     c + " ranks= alpha=0 scale=1 task=",
+         "each adapter logs its id, path, kind, fingerprint, ranks, alpha, "
+         "initial scale and task");
+  Expect(
+      logged({{{"a", 1}, {"b", std::numeric_limits<float>::infinity()}}, false})
+              .empty() &&
+          refused,
+      "a refused initial scale logs no adapter as registered");
+  const auto unapplied = logged({{{"a", 1}}, true});
+  Expect(unapplied.size() == 1 &&
+             unapplied[0].find(" scale=0 task=a") != std::string::npos,
+         "--lora-init-without-apply logs the initial scale of zero");
+}
+
 // A caller without an adapter snapshot runs stock on a slot an adapted
 // request used before.
 void TestRequestWithoutSnapshotClearsSelection() {
@@ -6174,6 +6237,7 @@ void TestPromptAdmissionRollsBackFailedEnqueue() {
 
 int main() {
   TestLoraHttp();
+  TestRegistrationLog();
   TestAdapterCapacityFinalization();
   TestSharedBenchWithAndWithoutAdapters();
   TestOrdinaryAdapterRound();

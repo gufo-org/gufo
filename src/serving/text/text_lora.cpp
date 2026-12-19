@@ -1,7 +1,9 @@
 #include "src/serving/text/text_lora.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
+#include <sstream>
 
 #include "src/platform/crypto/sha256.hpp"
 #include "src/runtime/logging/logging.hpp"
@@ -52,6 +54,24 @@ TextLoraRegistry::TextLoraRegistry(ext::TextModelRunner& runner,
     entries_.push_back({file.path, std::move(registered)});
   }
   defaults_ = Resolve(scales);
+  // Log only once every initial scale is accepted.
+  for (const auto& [id, scale] : scales) {
+    const auto& [path, reg] = entries_[id];
+    std::ostringstream line;
+    line << "event=adapter_registered id=" << id << " path=" << path << " kind="
+         << (reg.kind == ext::TextAdapterKind::kLora ? "lora"
+             : reg.kind == ext::TextAdapterKind::kSteeringAblation
+                 ? "steering steering=ablation"
+                 : "steering steering=addition")
+         << " fingerprint=" << reg.fingerprint << " ranks=";
+    if (!reg.ranks.empty()) {
+      const auto [low, high] = std::ranges::minmax(reg.ranks);
+      line << low << '-' << high;
+    }
+    line << " alpha=" << reg.alpha << " scale=" << scale
+         << " task=" << reg.task_name;
+    Logger::Info("lora", line.str());
+  }
 }
 
 LoraSnapshot TextLoraRegistry::Resolve(
