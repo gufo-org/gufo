@@ -9,6 +9,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "src/platform/os/mapped_file.hpp"
@@ -257,9 +258,30 @@ void RunBenchSession(server::TextGenerationBackend& backend,
                      const ext::TextBenchOptions& opt, std::ostream& out) {
   // A prompt of exactly `tokens` tokens, from repeated text.
   const auto prompt_of = [&](std::size_t tokens) {
-    std::string text;
-    while (backend.count_tokens(text) < tokens)
-      text += " the quick brown fox jumps over the lazy dog";
+    if (backend.count_tokens({}) >= tokens)
+      return std::string{};
+    // Each count re-tokenizes the entire prefix. Bracket the number of
+    // complete phrases by doubling, then trim just the last phrase as
+    // before. A tokenizer can merge tokens as a word grows, so search at
+    // phrase boundaries, not at arbitrary byte offsets.
+    constexpr std::string_view phrase =
+        " the quick brown fox jumps over the lazy dog";
+    std::string text(phrase);
+    std::size_t low = 0, high = 1;
+    while (backend.count_tokens(text) < tokens) {
+      low = high;
+      text += text;
+      high *= 2;
+    }
+    while (high - low > 1) {
+      const auto mid = low + (high - low) / 2;
+      if (backend.count_tokens(
+              std::string_view(text).substr(0, mid * phrase.size())) < tokens)
+        low = mid;
+      else
+        high = mid;
+    }
+    text.resize(high * phrase.size());
     while (!text.empty() && backend.count_tokens(text) > tokens)
       text.pop_back();
     return text;
