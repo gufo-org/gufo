@@ -320,6 +320,24 @@ logit rows before token 14,208 and the 64 before token 28,416 are bit-equal
 between 14,208-row passes, the widest a served prompt takes, and 1,776-row
 passes (`qwen4_35b_a3b_gpu_probe --batch <rows> --logit-rows 64 --dump`).
 
+Recall over a long prompt is the same before and after. A 153,593-token
+prompt holds 40 lines of the form "the access code for vault NAME is NNNNNN"
+at even spacing in filler text. Four turns ask for ten codes each, the later
+three on the live context (served, MTP drafts, thinking off, greedy, December
+19, power-saver profile, one run per cell). Codes returned exactly, of 40:
+
+| File | `57214ea` | `dc3c2c8` |
+| --- | ---: | ---: |
+| UD-IQ2_XXS | 40 | 40 |
+| Swift IQ2_XXS | 40 | 40 |
+| Swift Q2_K_XL | 40 | 40 |
+
+Swift Q2_K_XL on `dc3c2c8` is at a 158,720-token context, the other cells at
+163,840. At 163,840 it answered the first turn (10 of 10) and the server
+refused the second with `insufficient_memory` at 2,025 MiB of free host
+memory. Asked last for a one-sentence summary, every run described the filler
+text.
+
 Not measured: KL against the int8 route on windows longer than 2,048 tokens.
 On one 152,735-token filler prompt (greedy, up to 128 tokens out) the two
 routes' answers differ in wording for all three 2-bit files. For two of them
