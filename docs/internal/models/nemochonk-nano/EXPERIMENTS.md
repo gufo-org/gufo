@@ -13,6 +13,12 @@ on gfx1151; every retained change keeps the chunk-invariance dump identical.
 | GDP conv fused into the projection epilogue | **Retained.** Its norm scale is computed once per row group. |
 | Four scale copies so the dense GEMM's block-scale FMAs dual-issue | **Retained.** 128 → 45 dual + 39 single FMACs per 32 WMMAs. |
 | GDP recurrence with all four state dots in one row sum and hoisted key dots | Rejected: recurrence −3%, but the key-dots kernel costs more. The recurrence is bound by input-load latency, not its arithmetic chain. |
+| Lower register pressure in the fused GDP projection epilogue (six variants) | Rejected: the K loop is identical; the conv only costs VOPD pairing (38 vs 51 dual FMACs), which moves 37–57 with unrelated epilogue changes. Splitting the conv out would bring back the costs the fusion removed. |
+| Weight panels sized in F16 bytes for F16-input GEMM tiles | Rejected: neutral except dense down (−4% at panel 4, about 0.1% of a pass). |
+| MXFP4 decode without the −0 to +0 fix | Rejected: not byte-identical. About 6,000 of 84M F16 h values move by one ulp: gfx1151 WMMA sums are not blind to the sign of a zero term. |
+| MXFP4 decode with one fewer VALU op per 4 weights (+0 kept) | Rejected: exact but within noise (up −0.5%, down ±1%); the MoE loops wait on LDS and WMMA, not VALU issue. |
+| MoE tail classes on a second stream beside the 96-token tiles | Rejected: co-resident but no throughput gain; the 96-token kernel saturates SIMD issue. Up +1–4%, down +11–18%. |
+| Two MoE 96-token blocks per WGP (192-VGPR budget) | Rejected: exact, but spills; MoE per layer +7% at 2K, +11.5% at 16K. At one block per WGP the loop runs at about 51% of WMMA and 53% of LDS peak. |
 | MoE tiles of 128 tokens (8 fragments) | Rejected: spills; 8K −0.4%, 16K +0.8%. |
 | HC write that stores the next FFN read's stream combination | Rejected: about 0.6%, and it changes rounding; HC kernels already run at 185–200 GB/s. |
 | Balanced MoE token split | Rejected: 0 to +2.7% slower. |

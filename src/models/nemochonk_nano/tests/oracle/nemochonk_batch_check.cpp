@@ -1,0 +1,185 @@
+// Batched decode check for the NemoChonk engine.
+//
+//   nemochonk_nano_batch_check --model GGUF --ids IDS [--batch B] [--gen G]
+//                              [--lengths L1,L2,...]
+//
+// Prefills B sessions with prompts of different lengths (prefixes of IDS),
+// then generates G greedy tokens for each twice: one Decode per session and
+// token, and one DecodeBatch of all B sessions per step. Every session's
+// logits must be bit-identical at every step. The default lengths put
+// sessions on both sides of the indexer's top-k threshold (2048 keys) and
+// one across it during generation. Prints both decode rates.
+#include <hip/hip_runtime.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <memory>
+#include <span>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "src/models/nemochonk_nano/nemochonk_engine.hpp"
+
+namespace {
+
+using namespace gufo::models::nemochonk;
+constexpr std::size_t kV = Config::kVocab;
+
+std::uint64_t Hash(const float* p, std::size_t n) {
+  std::uint64_t h = 1469598103934665603ull;
+  const auto* b = reinterpret_cast<const unsigned char*>(p);
+  for (std::size_t i = 0; i < n * 4; ++i)
+    h = (h ^ b[i]) * 1099511628211ull;
+  return h;
+}
+
+using Trace = std::vector<std::vector<std::uint64_t>>;  // [session][step]
+
+std::vector<std::unique_ptr<Session>> Prefilled(
+    Engine& e, std::span<const std::int32_t> ids,
+    const std::vector<std::size_t>& lengths) {
+  std::vector<std::unique_ptr<Session>> out;
+  for (std::size_t n : lengths) {
+    auto s = e.NewSession();
+    e.Prefill(*s, ids.first(n), true);
+    out.push_back(std::move(s));
+  }
+  (void)hipStreamSynchronize(e.stream());
+  return out;
+}
+
+std::uint64_t HashLogits(Engine& e, const Session& s, std::vector<float>& h) {
+  (void)hipStreamSynchronize(e.stream());
+  (void)hipMemcpy(h.data(), s.logits(), kV * 4, hipMemcpyDeviceToHost);
+  return Hash(h.data(), kV);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  std::string model, ids_path;
+  std::size_t gen = 32;
+  int batch = Engine::kMaxDecodeBatch;
+  std::vector<std::size_t> lengths{300, 2040, 2047, 2100,
+                                   777, 3000, 1500, 4096};
+  for (int i = 1; i + 1 < argc; i += 2) {
+    const std::string a = argv[i], v = argv[i + 1];
+    if (a == "--model") {
+      model = v;
+    } else if (a == "--ids") {
+      ids_path = v;
+    } else if (a == "--gen") {
+      gen = std::strtoull(v.c_str(), nullptr, 10);
+    } else if (a == "--batch") {
+      batch = std::atoi(v.c_str());
+    } else if (a == "--lengths") {
+      lengths.clear();
+      std::stringstream ss(v);
+      for (std::string t; std::getline(ss, t, ',');)
+        lengths.push_back(std::strtoull(t.c_str(), nullptr, 10));
+    } else {
+      std::fprintf(stderr, "unknown option %s\n", a.c_str());
+      return 2;
+    }
+  }
+  if (batch < 1 || batch > Engine::kMaxDecodeBatch ||
+      static_cast<std::size_t>(batch) > lengths.size()) {
+    std::fprintf(stderr, "--batch must be 1..%d and at most the lengths\n",
+                 Engine::kMaxDecodeBatch);
+    return 2;
+  }
+  lengths.resize(static_cast<std::size_t>(batch));
+  std::vector<std::int32_t> ids;
+  {
+    std::ifstream g(ids_path, std::ios::binary);
+    g.seekg(0, std::ios::end);
+    ids.resize(static_cast<std::size_t>(g.tellg()) / 4);
+    g.seekg(0);
+    g.read(reinterpret_cast<char*>(ids.data()), ids.size() * 4);
+  }
+  const std::size_t longest = *std::max_element(lengths.begin(), lengths.end());
+  if (longest > ids.size()) {
+    std::fprintf(stderr, "ids hold %zu tokens, a prompt needs %zu\n",
+                 ids.size(), longest);
+    return 2;
+  }
+  std::string err;
+  auto e = Engine::Load(model, longest + gen + 16, &err);
+  if (!e) {
+    std::fprintf(stderr, "load: %s\n", err.c_str());
+    return 1;
+  }
+  const std::span<const std::int32_t> all(ids);
+  std::vector<float> host(kV);
+  const auto b = static_cast<std::size_t>(batch);
+
+  // One Decode per session and token.
+  Trace serial(b), batched(b);
+  std::vector<std::vector<std::int32_t>> toks(b);
+  double serial_s = 0;
+  {
+    auto ss = Prefilled(*e, all, lengths);
+    for (std::size_t i = 0; i < b; ++i) {
+      const auto t0 = std::chrono::steady_clock::now();
+      for (std::size_t k = 0; k < gen; ++k) {
+        serial[i].push_back(HashLogits(*e, *ss[i], host));
+        std::int32_t t = 0;
+        e->ArgmaxHost(ss[i]->logits(), 1, &t);
+        toks[i].push_back(t);
+        const std::int32_t one[1] = {t};
+        e->Decode(*ss[i], one, nullptr);
+      }
+      (void)hipStreamSynchronize(e->stream());
+      serial_s +=
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
+              .count();
+    }
+  }
+  // One DecodeBatch of all sessions per step.
+  double batch_s = 0;
+  bool same_tokens = true;
+  {
+    auto ss = Prefilled(*e, all, lengths);
+    std::vector<Session*> ptrs;
+    for (auto& s : ss)
+      ptrs.push_back(s.get());
+    std::vector<std::int32_t> step(b);
+    for (std::size_t k = 0; k < gen; ++k) {
+      for (std::size_t i = 0; i < b; ++i) {
+        batched[i].push_back(HashLogits(*e, *ss[i], host));
+        e->ArgmaxHost(ss[i]->logits(), 1, &step[i]);
+        same_tokens = same_tokens && step[i] == toks[i][k];
+      }
+      const auto t0 = std::chrono::steady_clock::now();
+      e->DecodeBatch(ptrs, step);
+      (void)hipStreamSynchronize(e->stream());
+      batch_s +=
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
+              .count();
+    }
+  }
+  std::size_t mismatches = 0;
+  for (std::size_t i = 0; i < b; ++i) {
+    std::size_t first = gen;
+    for (std::size_t k = 0; k < gen; ++k)
+      if (serial[i][k] != batched[i][k]) {
+        first = std::min(first, k);
+        ++mismatches;
+      }
+    std::printf("session %zu (prompt %zu): %s", i, lengths[i],
+                first == gen ? "identical\n" : "DIFFERS");
+    if (first != gen)
+      std::printf(" from step %zu\n", first);
+  }
+  const double n = static_cast<double>(b * gen);
+  std::printf("serial %.1f tok/s, batched %.1f tok/s aggregate (x%.2f)\n",
+              n / serial_s, n / batch_s, serial_s / batch_s);
+  const bool ok = mismatches == 0 && same_tokens;
+  std::printf("batched == serial: %s\n", ok ? "yes" : "NO");
+  return ok ? 0 : 1;
+}

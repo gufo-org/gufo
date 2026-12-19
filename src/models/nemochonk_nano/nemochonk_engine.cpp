@@ -412,6 +412,8 @@ struct Engine::Scratch {
   float* mx{};             // MTP eh_proj output [rows][kLdU]
   float* mres{};           // MTP residual [rows][kLdU]
   bool snap{false};        // record GDP states (Verify)
+  // DecodeBatch: row r is the next token of batch[r] (null: one session).
+  Session* const* batch{nullptr};
   // In-pass checkpoints (PrefillThrough): the pass-relative last row of each
   // boundary, ascending.
   int captures{0};
@@ -570,7 +572,8 @@ Engine::~Engine() {
         static_cast<void*>(mtp_logits_), static_cast<void*>(mtp_hidden_),
         static_cast<void*>(snap_), static_cast<void*>(cp_state_),
         static_cast<void*>(cp_conv_), static_cast<void*>(cp_logits_),
-        static_cast<void*>(cp_h_last_), mtp_arena_})
+        static_cast<void*>(cp_h_last_), static_cast<void*>(batch_logits_),
+        mtp_arena_})
     if (p != nullptr)
       (void)hipFree(p);
   if (arena_ != nullptr)
@@ -678,6 +681,9 @@ std::unique_ptr<Engine> Engine::Load(const std::string& model,
     }
     e->pick_ids_ = Alloc<std::int32_t>(kMaxVerifyRows, "argmax");
     e->pick_prob_ = Alloc<float>(kMaxVerifyRows, "argmax");
+    e->batch_logits_ =
+        Alloc<float>(static_cast<std::size_t>(kMaxDecodeBatch) * Config::kVocab,
+                     "batch logits");
     // Verification snapshots (MTP or any other drafts).
     e->snap_ = Alloc<float>(static_cast<std::size_t>(kMaxVerifyRows - 1) *
                                 gdp_blocks * kGdpSnapFloats,
@@ -895,6 +901,61 @@ void Engine::MqaMixer(const DeviceBlock& b, Session::Mqa& m, Scratch& sc,
   Mm(sc, b.mqa_out, sc.o, kLdQ, sc.upd, kLdU, rows, hipk::Epilogue::kStore);
 }
 
+void Engine::BatchMixer(const DeviceBlock& b, int il, Scratch& sc, int rows) {
+  using C = Config;
+  const hipStream_t st = stream_;
+  // Row r stands at its session's position; every call on one row is the
+  // call a one-row MqaMixer of that session makes, so its bytes are equal.
+  const auto row = [](auto* base, int r, std::size_t ld) {
+    return base + static_cast<std::size_t>(r) * ld;
+  };
+  Mm(sc, b.mqa_proj, sc.xa, kLdE, sc.proj, Fused::kMqaRows, rows,
+     hipk::Epilogue::kStore);
+  hipk::LayerNorm(st, sc.proj + Fused::kMqaIdxK, Fused::kMqaRows, b.idx_k_norm,
+                  b.idx_k_norm_b, sc.idxk, C::kIdxDim, C::kIdxDim, rows,
+                  config_.ln_eps);
+  bool any_sparse = false;
+  for (int r = 0; r < rows; ++r) {
+    Session::Mqa& m = sc.batch[r]->mqa[il];
+    const int p = static_cast<int>(sc.batch[r]->pos_);
+    const float* pr = row(sc.proj, r, Fused::kMqaRows);
+    hipk::StoreF16Rows(st, pr + Fused::kMqaK, Fused::kMqaRows, m.k, C::kHeadDim,
+                       p, 1);
+    hipk::StoreF16Rows(st, pr + Fused::kMqaV, Fused::kMqaRows, m.v, C::kHeadDim,
+                       p, 1);
+    hipk::StoreF16Rows(st, row(sc.idxk, r, C::kIdxDim), C::kIdxDim, m.idx,
+                       C::kIdxDim, p, 1);
+    any_sparse = any_sparse || sc.batch[r]->pos_ + 1 > C::kIdxTopK;
+  }
+  if (any_sparse) {
+    hipk::LayerNorm(st, sc.xa, kLdE, b.idx_q_norm, b.idx_q_norm_b, sc.xq,
+                    C::kEmbd, C::kEmbd, rows, config_.ln_eps);
+    Mm(sc, b.idx_q_b, sc.xq, C::kEmbd, sc.iq, C::kIdxDim * C::kIdxHeads, rows,
+       hipk::Epilogue::kStore);
+    hipk::GemvDense(st, b.idx_proj, sc.xa, kLdE, sc.iw, C::kIdxHeads, rows);
+  }
+  const float w_scale =
+      1.0f / std::sqrt(static_cast<float>(C::kIdxDim * C::kIdxHeads));
+  for (int r = 0; r < rows; ++r) {
+    Session::Mqa& m = sc.batch[r]->mqa[il];
+    const int p = static_cast<int>(sc.batch[r]->pos_);
+    const int n_kv = p + 1;
+    const bool sparse = static_cast<std::size_t>(n_kv) > C::kIdxTopK;
+    std::int32_t* sel = row(sc.sel, r, C::kIdxTopK);
+    std::int32_t* count = sc.count + r;
+    if (sparse) {
+      hipk::IndexerScores(st, row(sc.iq, r, C::kIdxDim * C::kIdxHeads),
+                          row(sc.iw, r, C::kIdxHeads), w_scale, m.idx, n_kv, p,
+                          1, sc.score, n_kv);
+      hipk::TopK(st, sc.score, n_kv, p, 1, C::kIdxTopK, sel, count, nullptr);
+    }
+    hipk::Attention(st, row(sc.proj, r, Fused::kMqaRows), Fused::kMqaRows, m.k,
+                    m.v, p, 1, sparse ? sel : nullptr, sparse ? count : nullptr,
+                    C::kIdxTopK, row(sc.o, r, kLdQ), kLdQ);
+  }
+  Mm(sc, b.mqa_out, sc.o, kLdQ, sc.upd, kLdU, rows, hipk::Epilogue::kStore);
+}
+
 void Engine::MoeFfn(const DeviceBlock& b, Scratch& sc, int rows,
                     const float* xf, bool xf_f16, const float* xs) {
   using C = Config;
@@ -1005,6 +1066,16 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
                           b.gdp_conv, g.conv, sc.conv, C::kGdpChannels,
                           C::kGdpQ + C::kGdpK, rows,
                           sc.captures > 0 ? &cap : nullptr);
+    } else if (sc.batch != nullptr) {
+      // Each row's conv on its own session's history, as a one-row Decode.
+      Mm(sc, b.gdp_proj, sc.xa, kLdE, sc.proj, Fused::kGdpRows, rows,
+         hipk::Epilogue::kStore);
+      for (int r = 0; r < rows; ++r) {
+        const auto t = static_cast<std::size_t>(r);
+        hipk::GdpConv(st, sc.proj + t * Fused::kGdpRows, Fused::kGdpRows,
+                      sc.batch[r]->gdp[il].conv, b.gdp_conv,
+                      sc.conv + t * C::kGdpChannels, C::kGdpChannels, 1);
+      }
     } else {
       Mm(sc, b.gdp_proj, sc.xa, kLdE, sc.proj, Fused::kGdpRows, rows,
          hipk::Epilogue::kStore);
@@ -1022,8 +1093,18 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
       cap.dst[k] = cp_state_ + (k * gdp + ord) * kGdpStateFloats;
     hipk::GdpPrep(st, sc.proj, Fused::kGdpRows, Fused::kGdpAlpha,
                   Fused::kGdpBeta, b.gdp_a, b.gdp_dt_bias, sc.beta, sc.g, rows);
-    hipk::GdpRecur(st, g.state, sc.conv, sc.beta, sc.g, sc.o, rows, snap,
-                   kLdGdp, sc.captures > 0 ? &cap : nullptr);
+    if (sc.batch != nullptr) {
+      for (int r = 0; r < rows; ++r) {
+        const auto t = static_cast<std::size_t>(r);
+        hipk::GdpRecur(st, sc.batch[r]->gdp[il].state,
+                       sc.conv + t * C::kGdpChannels, sc.beta + t * C::kGdpBeta,
+                       sc.g + t * C::kGdpHeads, sc.o + t * kLdGdp, 1, nullptr,
+                       kLdGdp, nullptr);
+      }
+    } else {
+      hipk::GdpRecur(st, g.state, sc.conv, sc.beta, sc.g, sc.o, rows, snap,
+                     kLdGdp, sc.captures > 0 ? &cap : nullptr);
+    }
     // In prompt passes the gated norm goes to xf as F16 (xf is free until
     // the FFN read): only gdp_out reads it, which rounds it to F16 anyway.
     float* o16 = f16_reads ? sc.xf : nullptr;
@@ -1032,6 +1113,8 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
                       reinterpret_cast<_Float16*>(o16));
     MmRead(sc, b.gdp_out, o16 != nullptr ? o16 : sc.o, o16 != nullptr, kLdGdp,
            sc.upd, kLdU, rows, hipk::Epilogue::kStore);
+  } else if (sc.batch != nullptr) {
+    BatchMixer(b, il, sc, rows);
   } else {
     MqaMixer(b, s.mqa[il], sc, rows, pos0, sc.xa);
   }
@@ -1291,6 +1374,50 @@ void Engine::Decode(Session& s, std::span<const std::int32_t> tokens,
     throw std::runtime_error("nemochonk: decode batch too wide");
   Pass(s, *decode_scratch_, tokens.data(), rows, rows,
        logits_out != nullptr ? logits_out : s.logits_, nullptr, true);
+}
+
+void Engine::DecodeBatch(std::span<Session* const> sessions,
+                         std::span<const std::int32_t> tokens) {
+  using C = Config;
+  const int rows = static_cast<int>(sessions.size());
+  if (rows < 1 || rows > kMaxDecodeBatch || tokens.size() != sessions.size())
+    throw std::logic_error("nemochonk: decode batch size");
+  if (mtp_loaded_)
+    throw std::logic_error("nemochonk: batched decode with an MTP head");
+  for (int r = 0; r < rows; ++r) {
+    for (int q = 0; q < r; ++q)
+      if (sessions[q] == sessions[r])
+        throw std::logic_error("nemochonk: a session twice in one batch");
+    if (sessions[r]->pos_ + 1 > max_context_)
+      throw std::runtime_error("nemochonk: context full");
+  }
+  for (Session* s : sessions)
+    s->BackRows(s->pos_, s->pos_ + 1);
+  Scratch& sc = *decode_scratch_;
+  sc.batch = sessions.data();
+  try {
+    sc.CopyTokens(stream_, tokens.data(), rows);
+    hipk::EmbedQ8(stream_, token_embd_, sc.tokens, rows, sc.streams);
+    sc.hc_read_ready = false;
+    for (int il = 0; il < static_cast<int>(blocks_.size()); ++il)
+      Block(*sessions[0], sc, il, rows, 0);
+    hipk::HcRead(stream_, sc.streams, rows, hc_head_read_, output_norm_, sc.xh,
+                 nullptr, nullptr, nullptr, config_.rms_eps);
+    Mm(sc, output_, sc.xh, C::kEmbd, batch_logits_, C::kVocab, rows,
+       hipk::Epilogue::kStore);
+    for (int r = 0; r < rows; ++r)
+      Check(hipMemcpyAsync(
+                sessions[r]->logits_,
+                batch_logits_ + static_cast<std::size_t>(r) * C::kVocab,
+                C::kVocab * sizeof(float), hipMemcpyDeviceToDevice, stream_),
+            "batch logits");
+  } catch (...) {
+    sc.batch = nullptr;
+    throw;
+  }
+  sc.batch = nullptr;
+  for (Session* s : sessions)
+    ++s->pos_;
 }
 
 const float* Engine::MtpDraft(Session& s, std::int32_t token, int step,

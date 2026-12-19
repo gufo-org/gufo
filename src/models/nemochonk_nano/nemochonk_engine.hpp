@@ -230,6 +230,15 @@ public:
   /// (device).
   void Decode(Session& s, std::span<const std::int32_t> tokens,
               float* logits_out);
+  /// Most sessions one DecodeBatch runs.
+  static constexpr int kMaxDecodeBatch = 8;
+  /// One token for each of `sessions` (distinct, at most kMaxDecodeBatch) in
+  /// one pass: row r is token r of session r, and its logits go to that
+  /// session's logits(). The weights are read once for all rows; each row's
+  /// bytes are those of a Decode of that session alone. Not with an MTP
+  /// head loaded (its rows follow one session's pass).
+  void DecodeBatch(std::span<Session* const> sessions,
+                   std::span<const std::int32_t> tokens);
   /// One MTP draft step (not synchronized). Step 0 runs MTP row
   /// position() - 1 from h_last and `token`, the next token the session
   /// will run; that row is exact and stays. Step i > 0 runs row
@@ -289,6 +298,9 @@ private:
   /// them after; with `with_q`, the queries too).
   void MqaStoreKv(const DeviceBlock& b, Session::Mqa& kv, Scratch& sc, int rows,
                   std::size_t pos0, const float* xa, bool with_q);
+  /// The mixer of block `il` for a DecodeBatch (sc.batch): the projections
+  /// for every row at once, each row's cache work on its own session.
+  void BatchMixer(const DeviceBlock& b, int il, Scratch& sc, int rows);
   /// Sets b.fold_up / b.fold_down from the expert scale ranges (load time).
   void CheckMoeFold(DeviceBlock& b) const;
   /// y = W x: the prefill GEMM in prompt passes, else the decode GEMV.
@@ -342,6 +354,7 @@ private:
   float* mtp_hidden_{};       // [kMaxVerifyRows][3072]
   std::int32_t* pick_ids_{};  // [kMaxVerifyRows] device argmax results
   float* pick_prob_{};        // [kMaxVerifyRows]
+  float* batch_logits_{};     // [kMaxDecodeBatch][vocab]
   // Verification: recurrent state after each of the first rows - 1 rows,
   // per GDP block ordinal.
   std::vector<int> gdp_ordinal_;  // per block, -1 for MQA

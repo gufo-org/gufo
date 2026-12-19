@@ -122,6 +122,13 @@
       ],
       "role": "test"
     },
+    "nemochonk_nano_batch_check": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
     "nemochonk_nano_cache_test": {
       "requires": [
         "hip",

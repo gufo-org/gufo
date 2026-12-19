@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <exception>
 #include <gufo/ext/component_cache_resources.hpp>
 #include <gufo/ext/experimental/admission_query.hpp>
 #include <gufo/ext/gguf_identity.hpp>
@@ -180,8 +181,15 @@ public:
   }
   [[nodiscard]] std::vector<g::TextExecutionPlan> SupportedPlans()
       const override {
-    // The runner decodes one session per pass (no batched decode yet).
-    return {{.kind = g::TextExecutionPlanKind::kSerial, .physical_width = 1}};
+    std::vector<g::TextExecutionPlan> plans{
+        {.kind = g::TextExecutionPlanKind::kSerial, .physical_width = 1}};
+    // Plain decoding runs several sessions' tokens in one pass (AdvanceBatch);
+    // MTP steps run one session at a time.
+    if (!access_->engine->has_mtp())
+      for (int w = 2; w <= Engine::kMaxDecodeBatch; ++w)
+        plans.push_back({.kind = g::TextExecutionPlanKind::kBatched,
+                         .physical_width = static_cast<std::size_t>(w)});
+    return plans;
   }
 
   // ---- text front-end ----
@@ -367,6 +375,61 @@ public:
       throw;
     }
     st.slot().has_logits = true;
+  }
+
+  /// One token for each session in one engine pass (Engine::DecodeBatch);
+  /// each session's logits are those Advance would leave.
+  void AdvanceBatch(
+      std::span<const g::TextRunnerAdvance> advances) const override {
+    auto& e = *access_->engine;
+    if (advances.size() < 2 || e.has_mtp() ||
+        advances.size() > static_cast<std::size_t>(Engine::kMaxDecodeBatch)) {
+      g::TextModelRunner::AdvanceBatch(advances);
+      return;
+    }
+    std::vector<NemoChonkState*> states;
+    std::vector<Session*> sessions;
+    std::vector<std::int32_t> ids;
+    std::vector<std::exception_ptr*> failures;
+    const auto fail = [](const g::TextRunnerAdvance& a) {
+      if (a.failure == nullptr)
+        throw;
+      *a.failure = std::current_exception();
+    };
+    for (const auto& a : advances) {
+      try {
+        auto& st = Require(a.state.get());
+        Session& session = st.session();
+        const std::size_t pos = session.position();
+        if (pos >= max_context_)
+          throw std::runtime_error("NemoChonk context is full");
+        st.slot().BeforeWrite(pos, pos + 1);
+        st.slot().has_logits = false;
+        states.push_back(&st);
+        sessions.push_back(&session);
+        ids.push_back(static_cast<std::int32_t>(a.token));
+        failures.push_back(a.failure);
+      } catch (...) {
+        fail(a);
+      }
+    }
+    if (sessions.empty())
+      return;
+    try {
+      const std::lock_guard lock(access_->mutex);
+      e.DecodeBatch(sessions, ids);
+      HipCheck(hipStreamSynchronize(e.stream()), "batched decode");
+    } catch (...) {
+      for (std::size_t i = 0; i < states.size(); ++i) {
+        states[i]->Invalidate();
+        if (failures[i] == nullptr)
+          throw;
+        *failures[i] = std::current_exception();
+      }
+      return;
+    }
+    for (auto* st : states)
+      st->slot().has_logits = true;
   }
 
   /// MTP decoding: the step's first token (a pending selection, or one
