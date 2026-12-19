@@ -1064,7 +1064,7 @@ fn bulk_frames_round_trip_and_refuse_malformed_payloads() {
         invalid(bulk::decode(&out.0[..len]), "truncated");
     }
     invalid(bulk::decode(&out.0[..out.0.len() - 1]), "invalid");
-    for (at, value) in [(0usize, 2u32), (0, 9), (12, 2)] {
+    for (at, value) in [(0usize, 2u32), (0, 10), (12, 2)] {
         let mut bytes = out.0.clone();
         bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
         invalid(bulk::decode(&bytes), "invalid");
@@ -1077,6 +1077,11 @@ fn bulk_frames_round_trip_and_refuse_malformed_payloads() {
     let mut sealed = Writer(Vec::new());
     bulk::encode(&budget, b"", &mut sealed).unwrap();
     assert_eq!(bulk::decode(&sealed.0).unwrap(), (budget, &b""[..]));
+    // Rank 1's cache ceiling: a header without a payload too.
+    let ceiling = GufoTpBulkHeader { kind: 9, first: 1 << 29, ..Default::default() };
+    let mut sealed = Writer(Vec::new());
+    bulk::encode(&ceiling, b"", &mut sealed).unwrap();
+    assert_eq!(bulk::decode(&sealed.0).unwrap(), (ceiling, &b""[..]));
 }
 
 #[test]

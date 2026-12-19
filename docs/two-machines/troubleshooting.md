@@ -20,5 +20,6 @@ Fix a USB4 link that stops, slows down or fails to pair.
   get a different device name on each machine. Match the devices by their
   node GUID (`/sys/class/infiniband/<device>/node_guid`) and pass each
   machine its own name in `--tp-rdma-device`.
-- **Rank 1 refuses the prompt cache size.** Set the same, smaller
-  `--cache-ram-bytes` on both (see [Memory](README.md#memory)).
+- **Rank 1 refuses the prompt cache size.** Rank 0 has a `--cache-ram-bytes`
+  larger than rank 1 can hold: lower it, or remove it from both (see
+  [Memory](README.md#memory)).

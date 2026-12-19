@@ -161,6 +161,9 @@ struct ToyOptions {
   /// Commit cache backing as a production runner does, recording the size:
   /// rank 0's cache then sizes its backing, and rank 1 its store from it.
   bool commit_backing{false};
+  /// The retained snapshot capacity this rank reports, which is also its
+  /// cache ceiling: ranks on hosts with different free memory differ.
+  std::size_t retained_bytes{std::size_t{1} << 25};
 };
 
 /// A toy "image": it shifts every logit of the sequence that sees it, and its
@@ -298,7 +301,7 @@ public:
             .state_capacity_bytes = 8 * 64,
             .per_request_state_bytes = 64,
             .temporary_scratch_bytes = 0,
-            .retained_snapshot_capacity_bytes = std::size_t{1} << 25,
+            .retained_snapshot_capacity_bytes = options_.retained_bytes,
             .requires_device_runtime_lock = true};
   }
   [[nodiscard]] std::vector<TextExecutionPlan> SupportedPlans() const override {
@@ -754,8 +757,17 @@ public:
       disk_options = gufo::server::TextRunnerDiskCacheOptions{
           .directory = disk, .capacity_bytes = disk_bytes};
     }
-    pool_ = std::make_shared<TextRunnerPool>(mirrored_, sessions,
-                                             std::move(disk_options));
+    // As serving does, rank 0's automatic cache size stays within what rank
+    // 1's store can hold.
+    std::function<std::size_t()> limit;
+    if (peer_budget) {
+      limit = [mirrored = mirrored_, timeout = options.load_timeout] {
+        return mirrored->PeerCacheCeiling(timeout);
+      };
+    }
+    pool_ = std::make_shared<TextRunnerPool>(
+        mirrored_, sessions, std::move(disk_options),
+        gufo::server::TextRunnerRamCacheOptions{}, std::move(limit));
     if (peer_budget) {
       mirrored_->SendCacheBudget();
       executor_load.join();
@@ -2963,6 +2975,28 @@ int main(int argc, char** argv) {
       pair.RequireSameCalls(what + " restore");
     }
     std::filesystem::remove_all(root);
+  }
+
+  // Rank 1 on a host with less free memory: rank 0's automatic cache sizes
+  // within rank 1's ceiling, so the pair starts without a hand-set size, and
+  // rank 1's store holds what rank 0 committed.
+  {
+    const std::string what = "smaller rank 1";
+    const ToyOptions rank0{.cache = true, .commit_backing = true};
+    ToyOptions rank1 = rank0;
+    // Above the 16 MiB the toy's sessions and metadata already charge.
+    rank1.retained_bytes = std::size_t{3} << 23;
+    Pair pair(rank0, rank1, 1, {}, 1U << 22, true);
+    Require(pair.Rank0Backing() > 0 &&
+                pair.Rank0Backing() <= rank1.retained_bytes &&
+                pair.Rank1Backing() == pair.Rank0Backing(),
+            what + ": rank 0 commits " + std::to_string(pair.Rank0Backing()) +
+                " bytes within rank 1's " +
+                std::to_string(rank1.retained_bytes) + ", rank 1 " +
+                std::to_string(pair.Rank1Backing()));
+    const auto run = pair.Run(prompt, 6, {}, {}, {}, true);
+    Require(run.worker_error.empty(), what + ": " + run.worker_error);
+    pair.RequireSameCalls(what);
   }
 
   // Rank 0's disk tier may drop a file it already announced while it opens,

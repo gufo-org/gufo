@@ -144,6 +144,8 @@ setup is in [ROCM.md](ROCM.md#tp2-pair).
 | Decode | The shared expert's gate and up split 1,152 + 1,152 rows (was 1,280 + 1,024): rank 0's larger share made it ~12 us late at every gate/up exchange (shared GEMV 66.8 against 54.4 us). The dense FP16 kernel runs the ranks' 1,152 prefill rows with a 128-row last block, whose other waves store nothing | Hashes unchanged (12 AR and DSpark replies, long greedy replies equal one host's). Alternated, 12 prompts: AR 26.82 / 26.70 / 26.86 → 27.03 / 26.95 / 27.04 tok/s (medians, +0.6%); DSpark 44.54 → 44.65 (+1.1% per prompt); warm prefill unchanged |
 | Link | Each rank moves its process, at communicator setup, off the CPUs that take its verbs devices' interrupts (`effective_affinity_list` of the PCI function's `msi_irqs`) and their SMT siblings: a Gufo thread on such a CPU delayed the driver's completion work by a scheduler slice, a 1-3 ms stall | AR median 24.12 → 26.27, DSpark 39.24 → 41.43 tok/s (12 prompts each, identical hashes), prefill unchanged in 4 alternated servers; sends over 1 ms 1.4 → 0.5 per token, `tx_wr` p99 2.05 → 0.48 ms. The worker thread alone: 24.41, no gain. An outside `taskset` to the same CPUs: 25.13 |
 
+| Cache | Rank 1 sends its cache ceiling once its sessions exist, and rank 0's automatic RAM cache stays within it, so the pair starts without `--cache-ram-bytes` | December 19: rank 0's automatic size 10.85 GB → rank 1's 4.98 GB (plain), 8.05-8.06 → 5.46-5.71 GB (DSpark, drafter on rank 0); greedy hashes equal `main` with `--cache-ram-bytes 4294967296` |
+
 Rejected or not taken:
 
 - **Exchange-free floors** (exchanges skipped, output wrong, timing only):

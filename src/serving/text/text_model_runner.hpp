@@ -168,10 +168,14 @@ public:
     std::unique_ptr<Impl> impl_;
   };
 
+  /// `automatic_ram_limit`: with an automatic RAM cache size, called once the
+  /// slots exist; the cache commits at most what it returns (a TP2 rank 0
+  /// waits there for rank 1's ceiling). It may throw to refuse the load.
   TextRunnerPool(
       std::shared_ptr<TextModelRunner> runner, std::size_t state_count,
       std::optional<TextRunnerDiskCacheOptions> disk_cache = std::nullopt,
-      TextRunnerRamCacheOptions ram_cache = {});
+      TextRunnerRamCacheOptions ram_cache = {},
+      std::function<std::size_t()> automatic_ram_limit = {});
   ~TextRunnerPool();
 
   TextRunnerPool(const TextRunnerPool&) = delete;

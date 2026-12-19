@@ -10,7 +10,7 @@ pub const MAX_PAYLOAD_BYTES: usize = 64 << 20;
 
 /// `TpBulkKind`; 2 and 3 answered transfers before protocol 24.
 fn known_kind(kind: u32) -> bool {
-    matches!(kind, 1 | 4 | 5 | 6 | 7 | 8)
+    matches!(kind, 1 | 4 | 5 | 6 | 7 | 8 | 9)
 }
 
 pub fn encode(header: &GufoTpBulkHeader, payload: &[u8], out: &mut Writer) -> Result<()> {

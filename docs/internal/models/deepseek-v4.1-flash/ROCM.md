@@ -196,10 +196,11 @@ parts' transfers.
 **Memory per rank.** Each rank uploads about 93 GiB at load (43 s from a warm
 page cache) and has about 106-108 GiB of device memory in use after loading.
 With the 8,192-row passes, rank 1 keeps about 10 GiB of host memory free and
-rank 0 about 19 GiB; the Engram table stays on disk on both. The pair runs
-with `--cache-ram-bytes 4294967296`: rank 1 holds half of each of rank 0's
-checkpoints, and rank 0's automatic prompt cache (13 GB) exceeds what rank 1
-can hold, which refuses the pair at startup.
+rank 0 about 19 GiB; the Engram table stays on disk on both. Rank 1 holds
+half of each of rank 0's checkpoints, so it sends rank 0 its cache ceiling
+once its sessions exist, and rank 0's automatic prompt cache stays within it:
+on December 19, 2026 rank 0's own automatic size of 10.85 GB became rank 1's
+4.98 GB.
 
 **Drafter.** With `--speculative dspark` the ranks exchange their free memory
 at load, and the drafter (4.72 GiB resident, plus a copy of the full head for
@@ -210,9 +211,11 @@ rank the outcome (32 bytes, one more transfer per sampled cycle that drafts),
 so the pair gives one host's tokens ([exactness](QUALITY.md#tp2-exactness)).
 The drafter pass, 4.9-5.8 ms per cycle, is the only work the other rank waits
 for. Verification takes the rest: 51.9 ms with one draft and 79.2 ms with
-five, against 39.5 ms for a plain step. When rank 1 holds the drafter it
-keeps about 4 GiB of host memory free and backs at most 3 GB of prompt cache:
-run the pair with `--cache-ram-bytes 2147483648`.
+five, against 39.5 ms for a plain step. With the drafter on rank 0 (the
+rank with more free memory on this pair), rank 0's automatic 8.05 GB became
+rank 1's 5.46-5.71 GB. When rank 1 holds the drafter it keeps about 4 GiB of
+host memory free and backs at most 3 GB of prompt cache, which rank 0 then
+takes as its limit.
 
 **Sampled DSpark speed.** December 16, 2026, drafter on rank 0, the request
 set of the [exactness](QUALITY.md#tp2-exactness) runs, tokens over decode
