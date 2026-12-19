@@ -50,12 +50,18 @@ public:
   }
   /// [Engine::kMaxBatchRows][vocab]: the rows of the last verification pass.
   [[nodiscard]] float* verify_logits() const { return verify_logits_; }
+  /// Copies `rows` (at most Engine::kMaxVerifyRows) device rows of the
+  /// verification logits' layout into pinned host memory and waits; valid
+  /// until the next call.
+  [[nodiscard]] const float* CopyRowsToHost(const float* device_rows,
+                                            std::size_t rows);
 
 private:
   friend class NemoChonkTargetExecutor;
   Engine* engine_;
   const ::nemochonk::text::Tokenizer* tok_;
   float* verify_logits_{nullptr};
+  float* host_rows_{nullptr};  // pinned [Engine::kMaxVerifyRows][kVocabRow]
   std::vector<NemoChonkTargetExecutor*> pending_;
 };
 

@@ -35,11 +35,29 @@ NemoChonkVerifyShared::NemoChonkVerifyShared(
   Hip(hipMalloc(&verify_logits_,
                 std::size_t{Engine::kMaxBatchRows} * kVocabRow * sizeof(float)),
       "verification logits");
+  Hip(hipHostMalloc(
+          reinterpret_cast<void**>(&host_rows_),
+          std::size_t{Engine::kMaxVerifyRows} * kVocabRow * sizeof(float),
+          hipHostMallocDefault),
+      "verification logits");
 }
 
 NemoChonkVerifyShared::~NemoChonkVerifyShared() {
   if (verify_logits_ != nullptr)
     (void)hipFree(verify_logits_);
+  if (host_rows_ != nullptr)
+    (void)hipHostFree(host_rows_);
+}
+
+const float* NemoChonkVerifyShared::CopyRowsToHost(const float* device_rows,
+                                                   std::size_t rows) {
+  if (rows > static_cast<std::size_t>(Engine::kMaxVerifyRows))
+    throw std::logic_error("NemoChonk host rows out of range");
+  Hip(hipMemcpyAsync(host_rows_, device_rows, rows * kVocabRow * sizeof(float),
+                     hipMemcpyDeviceToHost, engine_->stream()),
+      "logits copy");
+  Hip(hipStreamSynchronize(engine_->stream()), "logits copy");
+  return host_rows_;
 }
 
 void NemoChonkVerifyShared::SettleAll() {
@@ -196,9 +214,16 @@ NemoChonkTargetExecutor::ForwardVerificationChunk(
       Predictions(shared_->verify_logits(), static_cast<int>(rows));
   if (capture_logits) {
     result.vocab_size = VocabularySize();
+    // One copy of every row into pinned memory (one wait), then the
+    // tokenizer's ids of each row: the values CopyVerificationLogits returns.
+    const float* host = shared_->CopyRowsToHost(
+        shared_->verify_logits() +
+            static_cast<std::size_t>(last_row0_) * kVocabRow,
+        rows);
+    result.logits.reserve(rows * result.vocab_size);
     for (std::size_t r = 0; r < rows; ++r) {
-      const auto row = CopyVerificationLogits(r);
-      result.logits.insert(result.logits.end(), row.begin(), row.end());
+      const float* row = host + r * kVocabRow;
+      result.logits.insert(result.logits.end(), row, row + result.vocab_size);
     }
   }
   return result;
