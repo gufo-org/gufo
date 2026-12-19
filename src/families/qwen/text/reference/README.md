@@ -16,6 +16,16 @@ effort instruction and closes the generation prompt's thinking block.
   `514d5304fcac63bda60e6faf860d5657010cf43cbc4c633c8bf678ee184e7a37`
 - Official `tokenizer.json` SHA-256:
   `0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3`
+- Official `chat_template.jinja` from `Qwen/Qwen3.8-27B` revision
+  `37561816e66b5b9153b1b64c10968c18c1e6f4a0` and `Qwen/Qwen3.8-Flash-Next`
+  revision `812d96e1` SHA-256:
+  `af16f654968d47d09a6c604e00370b12dbc21f76456f59c9e98b82e84d9f6375`
+  (copy with its terminating LF: `chat_template-37561816.jinja`,
+  `739638b373b709cce8bff1b6df20636c6424a5384636711fcefa857df80f5a02`).
+  It only adds `{% generation %}` markers and hoists the assistant role
+  prefix out of the reasoning branch; with the transformers `generation`
+  extension it renders the same bytes as the template above, so it selects
+  the same compiled formatter.
 - Recognized Unsloth Qwen3.8 GGUF template SHA-256:
   `12827f24b742ea4e80cdc12dbcf9622227056b9f797252a3149263d4f9aaadce`
 
