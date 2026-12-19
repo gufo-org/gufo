@@ -211,8 +211,13 @@ Extension models use the same driver from the extension's repository:
 `--bench-dir <dir>` names the directory holding `BENCHMARKS.md`, `bench.json`
 (directly or under `artifacts/`) and `benchmarks.json`, and
 `--extension NAME=VERSION@REVISION` records the release on every Gufo run and
-drops `model.sources`. The extension registry is designed to read the file at
-the release revision; that reader is added separately.
+drops `model.sources`, for LLM and companion models alike. A file describes
+one model in one category, so an extension that serves several (LFM3 text,
+LFM3-Audio recognition and synthesis) keeps one `--bench-dir` per model and
+category and lists every file in its registry release. A new file starts with
+`model` and every suite its category requires, as `todo` results; each table
+run then replaces its rows. A recognition model captions its own sample;
+other models need `--asr` for Qwen3-ASR.
 The template mirrors
 the Qwen3.8-Flash-Next card, including which prose belongs next to each
 table.
