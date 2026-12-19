@@ -143,6 +143,15 @@ void ChecksOptions() {
   }
   {
     auto config = Pair(1);
+    config.tp_rdma_device.clear();
+    Require(CheckTpOptions(config).empty(),
+            "a pair without --tp-rdma-device chooses its devices by cable");
+    config.tp_transport = "rdma";
+    RequireRefused(config, "--tp-transport rdma requires --tp-rdma-device",
+                   "the RDMA control transport without a device");
+  }
+  {
+    auto config = Pair(1);
     config.lora.init_without_apply = true;
     RequireRefused(config, "LoRA", "LoRA options with TP");
   }

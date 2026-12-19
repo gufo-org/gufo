@@ -57,7 +57,8 @@ sudo modprobe thunderbolt_ibverbs roce_netdev=tbv0
 gufo diagnose --section rdma   # usb4_rdma0, ...; GID 1 is the IPv4-mapped one
 ```
 
-Then pass `--tp-rdma-device usb4_rdma0 --tp-gid-index 1`. To keep the setup
+Then pass `--tp-gid-index 1`; the ranks pick their devices by cable, so
+`--tp-rdma-device` is optional. To keep the setup
 across reboots, put `blacklist thunderbolt_net` and the driver's options in
 `/etc/modprobe.d/`. Exclude `usb4_rdma*` from any `rdma-persistent-naming`
 udev rule: renaming the devices breaks them. Run each rank with unlimited locked memory:

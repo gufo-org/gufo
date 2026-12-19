@@ -222,6 +222,8 @@ GUFO_SAME_VALUE(kCompletionReceive, IBV_WC_RECV);
 GUFO_SAME_VALUE(kCompletionReceiveWriteWithImmediate,
                 IBV_WC_RECV_RDMA_WITH_IMM);
 GUFO_SAME_VALUE(kCompletionWithImmediate, IBV_WC_WITH_IMM);
+GUFO_SAME_VALUE(kStatusWorkRequestFlushed, IBV_WC_WR_FLUSH_ERR);
+GUFO_SAME_VALUE(kStatusRetryExceeded, IBV_WC_RETRY_EXC_ERR);
 GUFO_SAME_VALUE(kSendSignaled, IBV_SEND_SIGNALED);
 GUFO_SAME_VALUE(kAccessLocalWrite, IBV_ACCESS_LOCAL_WRITE);
 GUFO_SAME_VALUE(kAccessRemoteWrite, IBV_ACCESS_REMOTE_WRITE);

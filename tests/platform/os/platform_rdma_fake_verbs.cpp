@@ -6,8 +6,8 @@
 // GIDs, fake1 that cannot be opened), completion queues whose channels signal
 // an eventfd once armed, queue pairs whose sends complete at once, and an
 // asynchronous event pipe. Control hooks (gufo_fake_*) let the test queue
-// events and completions. Built with GUFO_FAKE_VERBS_OLD it lacks the verbs
-// rdma-core added in 32 and 34, as an old host's library does.
+// events, completions and failed posts. Built with GUFO_FAKE_VERBS_OLD it lacks
+// the verbs rdma-core added in 32 and 34, as an old host's library does.
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -83,6 +83,7 @@ std::vector<FakeQp*> g_qps;
 int g_cq_serial = 0;
 std::uint32_t g_next_qp_num = 100;
 int g_fail_next_send = 0;
+int g_fail_next_post = 0;
 abi::ibv_send_wr g_last_send{};
 // Queue pairs and completion queues destroyed with events unacknowledged,
 // where libibverbs would hang.
@@ -122,6 +123,10 @@ int ReqNotifyCq(abi::ibv_cq* cq, int /*solicited_only*/) {
 
 int PostSend(abi::ibv_qp* qp, abi::ibv_send_wr* wr, abi::ibv_send_wr** bad) {
   std::lock_guard lock(g_mutex);
+  if (const int code = std::exchange(g_fail_next_post, 0); code != 0) {
+    *bad = wr;
+    return code;
+  }
   *bad = nullptr;
   g_last_send = *wr;
   abi::ibv_wc wc{};
@@ -218,6 +223,12 @@ int gufo_fake_complete_receive(std::uint32_t qp_num, int opcode,
 void gufo_fake_fail_next_send(int status) {
   std::lock_guard lock(g_mutex);
   g_fail_next_send = status;
+}
+
+/// The next post_send fails with errno `code` and posts nothing.
+void gufo_fake_fail_next_post(int code) {
+  std::lock_guard lock(g_mutex);
+  g_fail_next_post = code;
 }
 
 /// Queue pairs and completion queues destroyed with events unacknowledged.

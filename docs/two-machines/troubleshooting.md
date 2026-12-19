@@ -2,9 +2,10 @@
 
 Fix a USB4 link that stops, slows down or fails to pair.
 
-- **The pair stops with `Work Request Flushed Error`, and new pairs fail
-  with `Transport endpoint is not connected` while the ports still show
-  `active`.** The driver stopped the link after a failed transfer. Stop
+- **The pair stops with `the RDMA link on <device> stopped`.** A transfer
+  failed (`Work Request Flushed Error`, `retry counter exceeded` or
+  `Transport endpoint is not connected`), and the driver stopped the link:
+  new pairs fail the same way while the ports still show `active`. Stop
   both ranks, then run `gufo-usb4-reset` on both machines. Without the NixOS
   module, reload the driver by hand:
   `sudo rmmod thunderbolt_ibverbs && sudo modprobe thunderbolt_ibverbs roce_netdev=tbv0`.
@@ -16,9 +17,10 @@ Fix a USB4 link that stops, slows down or fails to pair.
   back through `linkKick`; otherwise reboot either machine or replug it. Don't
   unload or unbind the thunderbolt driver by hand: on Linux 7.3 that leaves
   the cable down until a reboot.
-- **The pair fails to connect after a driver reload.** The same cable can
-  get a different device name on each machine. Match the devices by their
-  node GUID (`/sys/class/infiniband/<device>/node_guid`) and pass each
-  machine its own name in `--tp-rdma-device`.
+- **The pair fails with `no RDMA device pair shares a cable`.** No device on
+  one machine has a partner on the other whose port is active. The error
+  lists both machines' devices; check the cables with `gufo-usb4-status`.
+  Devices of other drivers have no cable in `node_desc`: name each machine's
+  device with `--tp-rdma-device`.
 - **Rank 1 refuses the prompt cache size.** Set the same, smaller
   `--cache-ram-bytes` on both (see [Memory](README.md#memory)).

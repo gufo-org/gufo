@@ -13,7 +13,7 @@ namespace gufo::distributed {
 /// current HIP device: it sets up over the pair's bootstrap with the pair's
 /// transport settings. The returned pointer owns the bootstrap too, which
 /// the communicator watches and which outlives it. Null with `*error` when
-/// the pair is not two ranks with an RDMA device, or the transport fails.
+/// the pair is not two ranks, or the transport fails.
 [[nodiscard]] std::shared_ptr<TpCommunicator> CreatePairCommunicator(
     const ext::experimental::TpPair& pair, std::string* error);
 

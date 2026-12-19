@@ -341,8 +341,10 @@ std::string CheckTpOptions(const TextServeConfig& config,
     return "TP=2 requires --tp-token-file";
   if (config.tp_transport != "tcp" && config.tp_transport != "rdma")
     return "--tp-transport must be tcp or rdma";
-  if (config.tp_rdma_device.empty())
-    return "TP=2 requires --tp-rdma-device";
+  // Without a device the ranks choose a pair on one cable; the RDMA control
+  // transport opens its device before they can.
+  if (config.tp_transport == "rdma" && config.tp_rdma_device.empty())
+    return "--tp-transport rdma requires --tp-rdma-device";
   if (config.tp_rdma_port == 0 || config.tp_rdma_port > 255)
     return "--tp-rdma-port must be between 1 and 255";
   if (config.tp_gid_index.has_value() && *config.tp_gid_index > 255)
