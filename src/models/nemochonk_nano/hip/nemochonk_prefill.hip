@@ -1843,12 +1843,22 @@ void LaunchQ8RegW(hipStream_t s, const GemmArgs& g) {
     LaunchQ8RegWX<TMW, TN, NW, false>(s, g);
 }
 
-/// kF16: the Reg-W kernel (another tile would give the same values; 128 x
-/// 256 measured best at 2048 rows).
+/// kF16: 192 tokens a tile read each weight block for 1.5x the tokens; that
+/// wins for long K (k >= 4096: -3..-10% on n 3072) and for n 4736 at >= 8192
+/// rows (-17%), else 128 tokens (n 12288 / 18528 or k 1536 lose 2..12%).
+/// Every tile gives the same values (the block sequence per output is fixed).
+inline bool RegW192(const GemmArgs& g) {
+  if (g.xh)
+    return false;
+  return g.k >= 4096 || (g.rows >= 8192 && g.n < 8192 && g.n % 256 != 0);
+}
+
 template<bool Split>
 void DispatchQ8(hipStream_t s, const GemmArgs& g) {
   if constexpr (Split)
     LaunchQ8<true, 2, 2, 2, 32, 8>(s, g);
+  else if (RegW192(g))
+    LaunchQ8RegWX<12, 1, 16>(s, g);  // 192 tokens x 256 rows, 16 waves
   else
     LaunchQ8RegW<8, 1, 16>(s, g);  // 128 tokens x 256 rows, 16 waves
 }
