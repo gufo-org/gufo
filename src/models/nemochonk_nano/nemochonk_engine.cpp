@@ -423,7 +423,8 @@ struct Engine::Scratch {
     Check(hipEventRecord(copied, s), "token staging");
   }
 
-  Scratch(int r, std::size_t max_context) : rows(r) {
+  Scratch(int r, std::size_t max_context, bool prefill_pass)
+      : rows(r), prefill(prefill_pass) {
     using C = Config;
     const std::size_t R = static_cast<std::size_t>(r);
     tokens = Alloc<std::int32_t>(R, "scratch");
@@ -459,7 +460,12 @@ struct Engine::Scratch {
     ids = Alloc<std::int32_t>(R * C::kExpertsUsed, "scratch");
     wts = Alloc<float>(R * C::kExpertsUsed, "scratch");
     lat = Alloc<float>(R * C::kLatent, "scratch");
-    h = Alloc<float>(R * C::kExpertsUsed * C::kExpertFf, "scratch");
+    // Prefill MoE at kF16 keeps h as F16: half the F32 size.
+    const std::size_t h_floats = R * C::kExpertsUsed * C::kExpertFf;
+    h = Alloc<float>(prefill && kPrefillPrecision != hipk::ActPrecision::kF16x2
+                         ? h_floats / 2
+                         : h_floats,
+                     "scratch");
     yslot = Alloc<float>(R * C::kExpertsUsed * C::kLatent, "scratch");
     hid = Alloc<float>(R * kLdHid, "scratch");
     latn = Alloc<float>(R * kLdLat, "scratch");
@@ -657,12 +663,12 @@ std::unique_ptr<Engine> Engine::Load(const std::string& model,
       e->cp_h_last_ = Alloc<float>(cps * Config::kEmbd, "checkpoint h_last");
     }
 
-    e->prefill_scratch_ = std::make_unique<Scratch>(kPassRows, e->max_context_);
-    e->prefill_scratch_->prefill = true;
+    e->prefill_scratch_ =
+        std::make_unique<Scratch>(kPassRows, e->max_context_, true);
     Check(hipMalloc(&e->prefill_scratch_->moe_scratch,
                     hipk::MoeGemmScratchBytes()),
           "MoE scratch");
-    e->decode_scratch_ = std::make_unique<Scratch>(16, e->max_context_);
+    e->decode_scratch_ = std::make_unique<Scratch>(16, e->max_context_, false);
     return e;
   } catch (const std::exception& ex) {
     if (error != nullptr)

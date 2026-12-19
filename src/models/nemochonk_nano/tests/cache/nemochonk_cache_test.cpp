@@ -27,7 +27,8 @@
 //    restore guards the whole context while the old rows are still readable,
 //    a restoring slot refuses execution, Invalidate and slot destruction
 //    release.
-// 4. In-pass checkpoints (`--inpass M`, default 5200; 0 skips): passes over
+// 4. In-pass checkpoints (`--inpass M`, default kPassRows + 1104; 0 skips):
+// passes over
 //    the first M tokens through Engine::PrefillThrough, one from position 0
 //    and a full kPassRows pass from a later position, with boundaries near
 //    each pass start (conv history from before the pass), around 2048 (the
@@ -447,7 +448,8 @@ std::string StateDiff(const nc::NemoChonkCacheAdapter& a, const Checkpoint& x,
 
 int main(int argc, char** argv) {
   std::string model, mtp, idsf;
-  std::size_t n = 2600, tail = 32, gen = 24, inpass = 5200;
+  std::size_t n = 2600, tail = 32, gen = 24,
+              inpass = nc::Engine::kPassRows + 1104;
   for (int i = 1; i < argc; ++i) {
     const std::string k = argv[i];
     auto next = [&] {
