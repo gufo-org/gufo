@@ -82,6 +82,8 @@ void TestParse() {
   Require(!ParseRdmaCable("mlx5_0 HCA-1").has_value(),
           "another driver's node_desc is no cable");
   Require(!ParseRdmaCable("tbv l=a").has_value(), "a cable needs both ends");
+  Require(!ParseRdmaCable("tbv peer=1 rail=0").has_value(),
+          "the driver's description before it knows the cable is no cable");
   Require(!ParseRdmaCable("tbv l=a r=b lane=x").has_value(),
           "a malformed lane is refused");
 }
