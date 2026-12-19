@@ -32,6 +32,7 @@ class GenerateInfrastructureTest(unittest.TestCase):
             "inkling2",
             "loom",
             "minimax_h3",
+            "nemochonk_nano",
             "qwen",
             "qwen38_flash_next",
             "qwen3_asr",

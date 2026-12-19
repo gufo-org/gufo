@@ -68,6 +68,16 @@
       "mode": "off",
       "vision": true
     },
+    "nemochonk-nano/mtp": {
+      "model": "nemochonk-nano",
+      "mode": "mtp",
+      "vision": false
+    },
+    "nemochonk-nano/off": {
+      "model": "nemochonk-nano",
+      "mode": "off",
+      "vision": false
+    },
     "qwen4-35b-a3b-q4/dflash2": {
       "model": "qwen4-35b-a3b-q4",
       "mode": "dflash2",
@@ -1347,6 +1357,8 @@
         "flash-next-q4/dflash2",
         "inkling-2-mini/off",
         "inkling-2-mini/dflash2",
+        "nemochonk-nano/off",
+        "nemochonk-nano/mtp",
         "qwen4-35b-a3b-q4/off",
         "qwen4-35b-a3b-q4/dflash2",
         "deepseek41/off",
@@ -1377,6 +1389,8 @@
         "flash-next-q4/dflash2",
         "inkling-2-mini/off",
         "inkling-2-mini/dflash2",
+        "nemochonk-nano/off",
+        "nemochonk-nano/mtp",
         "qwen4-35b-a3b-q4/off",
         "qwen4-35b-a3b-q4/dflash2",
         "deepseek41/off",
@@ -1410,6 +1424,8 @@
         "flash-next-q4/dflash2",
         "inkling-2-mini/off",
         "inkling-2-mini/dflash2",
+        "nemochonk-nano/off",
+        "nemochonk-nano/mtp",
         "qwen4-35b-a3b-q4/off",
         "qwen4-35b-a3b-q4/dflash2",
         "deepseek41/off",
@@ -1565,6 +1581,8 @@
         "flash-next-q4/dflash2",
         "inkling-2-mini/off",
         "inkling-2-mini/dflash2",
+        "nemochonk-nano/off",
+        "nemochonk-nano/mtp",
         "qwen4-35b-a3b-q4/off",
         "qwen4-35b-a3b-q4/dflash2",
         "deepseek41/off",
@@ -1592,6 +1610,8 @@
         "flash-next-q4/dflash2",
         "inkling-2-mini/off",
         "inkling-2-mini/dflash2",
+        "nemochonk-nano/off",
+        "nemochonk-nano/mtp",
         "qwen4-35b-a3b-q4/off",
         "qwen4-35b-a3b-q4/dflash2",
         "deepseek41/off",
@@ -1622,6 +1642,8 @@
         "flash-next-q4/dflash2",
         "inkling-2-mini/off",
         "inkling-2-mini/dflash2",
+        "nemochonk-nano/off",
+        "nemochonk-nano/mtp",
         "qwen4-35b-a3b-q4/off",
         "qwen4-35b-a3b-q4/dflash2",
         "deepseek41/off",
@@ -1650,6 +1672,8 @@
         "flash-next-q4/dflash2",
         "inkling-2-mini/off",
         "inkling-2-mini/dflash2",
+        "nemochonk-nano/off",
+        "nemochonk-nano/mtp",
         "qwen4-35b-a3b-q4/off",
         "qwen4-35b-a3b-q4/dflash2",
         "deepseek41/off",
@@ -1713,6 +1737,22 @@
       "ignored": false
     },
     {
+      "id": "nemochonk-nano-runtime",
+      "paths": [
+        "src/models/nemochonk_nano/**"
+      ],
+      "priority": 10,
+      "profiles": [
+        "nemochonk-nano/off",
+        "nemochonk-nano/mtp"
+      ],
+      "affects": [
+        "*"
+      ],
+      "obligations": [],
+      "ignored": false
+    },
+    {
       "id": "qwen4-35b-a3b-continuation",
       "paths": [
         "src/models/qwen4_35b_a3b/continuation_*",
@@ -1765,6 +1805,8 @@
       "flash-next-q4/dflash2",
       "inkling-2-mini/off",
       "inkling-2-mini/dflash2",
+      "nemochonk-nano/off",
+      "nemochonk-nano/mtp",
       "qwen4-35b-a3b-q4/off",
       "qwen4-35b-a3b-q4/dflash2",
       "deepseek41/off",
