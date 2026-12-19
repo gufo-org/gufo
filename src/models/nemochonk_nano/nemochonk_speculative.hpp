@@ -1,0 +1,171 @@
+// NemoChonk bindings of the core speculative verifier: the engine as an
+// ISpeculativeTargetExecutor (Verify/Accept, VerifyBatch across sessions) and
+// its MTP head as an IDraftBackend.
+
+#ifndef GUFO_MODELS_NEMOCHONK_NANO_NEMOCHONK_SPECULATIVE_HPP_
+#define GUFO_MODELS_NEMOCHONK_NANO_NEMOCHONK_SPECULATIVE_HPP_
+
+#include <cstddef>
+#include <cstdint>
+#include <gufo/ext/draft_backend.hpp>
+#include <gufo/ext/speculative_verifier.hpp>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string_view>
+#include <vector>
+
+#include "src/models/nemochonk_nano/nemochonk_engine.hpp"
+
+namespace nemochonk::text {
+class Tokenizer;
+}
+
+namespace gufo::models::nemochonk {
+
+class NemoChonkSlot;
+class NemoChonkTargetExecutor;
+
+/// What every session's executor of one engine shares: the verification
+/// logits and the executors whose verification is not yet accepted. Callers
+/// hold the engine lock across every call.
+class NemoChonkVerifyShared {
+public:
+  NemoChonkVerifyShared(Engine& engine,
+                        const ::nemochonk::text::Tokenizer& tok);
+  ~NemoChonkVerifyShared();
+  NemoChonkVerifyShared(const NemoChonkVerifyShared&) = delete;
+  NemoChonkVerifyShared& operator=(const NemoChonkVerifyShared&) = delete;
+
+  /// Accepts every pending verification (each keeps the rows its verifier
+  /// committed, or all of them) and waits for the device.
+  void SettleAll();
+  /// Drops pending verifications after a failure (their sessions are then
+  /// invalid).
+  void Abandon() noexcept;
+
+  [[nodiscard]] Engine& engine() const { return *engine_; }
+  [[nodiscard]] const ::nemochonk::text::Tokenizer& tokenizer() const {
+    return *tok_;
+  }
+  /// [Engine::kMaxBatchRows][vocab]: the rows of the last verification pass.
+  [[nodiscard]] float* verify_logits() const { return verify_logits_; }
+
+private:
+  friend class NemoChonkTargetExecutor;
+  Engine* engine_;
+  const ::nemochonk::text::Tokenizer* tok_;
+  float* verify_logits_{nullptr};
+  std::vector<NemoChonkTargetExecutor*> pending_;
+};
+
+/// One session's target. Verification is accepted lazily: the core verifier
+/// reads the rows' logits after FinishVerification and only then names the
+/// rows it keeps (RestoreState + CommitVerificationChunk), so the engine's
+/// Accept runs when that is known (Settle, SettleAll, or this executor's
+/// next pass).
+class NemoChonkTargetExecutor final
+    : public speculative::ISpeculativeTargetExecutor {
+public:
+  NemoChonkTargetExecutor(NemoChonkVerifyShared& shared, NemoChonkSlot& slot);
+  ~NemoChonkTargetExecutor() override;
+
+  void Reset() noexcept override {}
+  [[nodiscard]] sampling::TokenId ForwardPromptBatch(
+      std::span<const sampling::TokenId> prompt_tokens) override;
+  [[nodiscard]] sampling::TokenId ForwardToken(sampling::TokenId token_id,
+                                               std::uint32_t pos,
+                                               bool compute_logits) override;
+  void SaveState(std::uint32_t valid_context) override;
+  void RestoreState() override;
+  [[nodiscard]] std::span<const float> CopyLastLogits() override;
+  [[nodiscard]] std::span<const float> CopyVerificationLogits(
+      std::size_t row) override;
+  [[nodiscard]] std::size_t VocabularySize() const noexcept override;
+  [[nodiscard]] speculative::VerificationChunkResult ForwardVerificationChunk(
+      std::span<const sampling::TokenId> candidate_tokens,
+      std::uint32_t start_pos, bool capture_hidden,
+      bool capture_logits) override;
+  [[nodiscard]] speculative::TargetVerificationBatch ForwardVerificationBatch(
+      std::span<const speculative::TargetVerificationItem> items) override;
+  void CommitVerificationChunk(
+      std::span<const sampling::TokenId> committed_tokens,
+      std::uint32_t start_pos) override;
+  [[nodiscard]] sampling::TokenId GetEosTokenId() const noexcept override;
+  [[nodiscard]] bool IsStopToken(
+      sampling::TokenId token) const noexcept override;
+  [[nodiscard]] std::string_view DecodeToken(
+      sampling::TokenId token_id) const noexcept override;
+
+  /// Accepts this session's pending verification (no device wait).
+  void Settle();
+
+private:
+  friend class NemoChonkVerifyShared;
+  struct Pending {
+    std::size_t pos0{0};
+    int rows{0};
+    int row0{0};  // first row in the shared verification logits
+    int keep{0};  // rows to keep (0: all)
+  };
+  [[nodiscard]] Session& session() const;
+  /// Starts a verification pass of `rows` rows from the session's position.
+  void BeginPass(std::uint32_t start_pos, std::size_t rows);
+  /// Argmax of `rows` device logits rows (the tokenizer's ids), each checked
+  /// finite.
+  [[nodiscard]] std::vector<sampling::TokenId> Predictions(const float* logits,
+                                                           int rows);
+  [[nodiscard]] std::span<const float> HostRow(const float* device_row);
+
+  NemoChonkVerifyShared* shared_;
+  NemoChonkSlot* slot_;
+  std::optional<Pending> pending_;
+  int last_row0_{0};  // the last pass's first row (CopyVerificationLogits)
+  std::vector<float> host_;
+};
+
+/// Up to Engine::kDraftDepth MTP drafts, a further one only after one the
+/// head gives at least Engine::kDraftGate probability. Sampled requests
+/// sample each draft from the head's tempered distribution over its
+/// kSampledCandidates most likely tokens, the exact sparse rows lossless
+/// rejection sampling needs.
+class NemoChonkMtpDraftBackend final : public speculative::IDraftBackend {
+public:
+  static constexpr std::size_t kSampledCandidates = 32;
+  NemoChonkMtpDraftBackend(NemoChonkVerifyShared& shared, NemoChonkSlot& slot);
+
+  [[nodiscard]] std::string_view Name() const noexcept override {
+    return "nemochonk-mtp";
+  }
+  /// `prompt_tokens` ends with the request's current token: the one the
+  /// verification runs first, at `current_pos`.
+  [[nodiscard]] speculative::DraftProposal Propose(
+      std::span<const sampling::TokenId> prompt_tokens,
+      std::uint32_t current_pos, std::uint32_t max_tokens) override;
+  [[nodiscard]] speculative::DraftProposal ProposeSampled(
+      std::span<const sampling::TokenId> prompt_tokens,
+      std::uint32_t current_pos, std::uint32_t max_tokens, float temperature,
+      std::uint64_t* rng_state) override;
+  [[nodiscard]] bool SupportsSampledProposals() const noexcept override {
+    return true;
+  }
+
+private:
+  [[nodiscard]] speculative::DraftProposal Run(
+      std::span<const sampling::TokenId> prompt_tokens,
+      std::uint32_t current_pos, std::uint32_t max_tokens, float temperature,
+      std::uint64_t* rng_state);
+
+  NemoChonkVerifyShared* shared_;
+  NemoChonkSlot* slot_;
+  std::vector<float> host_;
+};
+
+/// The verifier options of the MTP policy: a fixed depth of `max_drafts`
+/// (clamped to 1..Engine::kDraftDepth), gated in Propose.
+[[nodiscard]] speculative::SpeculativeOptions NemoChonkSpeculativeOptions(
+    std::uint32_t max_drafts, std::uint32_t min_drafts);
+
+}  // namespace gufo::models::nemochonk
+
+#endif  // GUFO_MODELS_NEMOCHONK_NANO_NEMOCHONK_SPECULATIVE_HPP_

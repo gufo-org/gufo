@@ -1,0 +1,451 @@
+#include "src/models/nemochonk_nano/nemochonk_speculative.hpp"
+
+#include <hip/hip_runtime.h>
+
+#include <algorithm>
+#include <cmath>
+#include <gufo/ext/experimental/device_error.hpp>
+#include <numeric>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+#include "src/models/nemochonk_nano/nemochonk_cache_adapter.hpp"
+#include "src/models/nemochonk_nano/text/nemochonk_tokenizer.hpp"
+
+namespace gufo::models::nemochonk {
+namespace {
+
+void Hip(hipError_t e, const char* what) {
+  if (e != hipSuccess)
+    throw hip::DeviceError(std::string("nemochonk speculative: ") + what +
+                               ": " + hipGetErrorString(e),
+                           hip::IsDeviceLoss(e));
+}
+
+constexpr std::size_t kVocabRow = Config::kVocab;
+
+}  // namespace
+
+// ---- shared ----
+
+NemoChonkVerifyShared::NemoChonkVerifyShared(
+    Engine& engine, const ::nemochonk::text::Tokenizer& tok)
+    : engine_(&engine), tok_(&tok) {
+  Hip(hipMalloc(&verify_logits_,
+                std::size_t{Engine::kMaxBatchRows} * kVocabRow * sizeof(float)),
+      "verification logits");
+}
+
+NemoChonkVerifyShared::~NemoChonkVerifyShared() {
+  if (verify_logits_ != nullptr)
+    (void)hipFree(verify_logits_);
+}
+
+void NemoChonkVerifyShared::SettleAll() {
+  // Settle removes the executor from pending_.
+  while (!pending_.empty())
+    pending_.back()->Settle();
+  Hip(hipStreamSynchronize(engine_->stream()), "accept");
+}
+
+void NemoChonkVerifyShared::Abandon() noexcept {
+  engine_->AbandonVerify();
+  for (auto* executor : pending_)
+    executor->pending_.reset();
+  pending_.clear();
+}
+
+// ---- target ----
+
+NemoChonkTargetExecutor::NemoChonkTargetExecutor(NemoChonkVerifyShared& shared,
+                                                 NemoChonkSlot& slot)
+    : shared_(&shared), slot_(&slot) {}
+
+NemoChonkTargetExecutor::~NemoChonkTargetExecutor() {
+  if (pending_)
+    shared_->Abandon();
+}
+
+Session& NemoChonkTargetExecutor::session() const {
+  return slot_->session();
+}
+
+sampling::TokenId NemoChonkTargetExecutor::ForwardPromptBatch(
+    std::span<const sampling::TokenId>) {
+  throw std::logic_error("NemoChonk prompts run through the runner's prefill");
+}
+
+void NemoChonkTargetExecutor::BeginPass(std::uint32_t start_pos,
+                                        std::size_t rows) {
+  // A pass reuses the verification snapshots and rows: every verification
+  // still pending keeps what its verifier committed first.
+  shared_->SettleAll();
+  Session& s = session();
+  if (start_pos != s.position())
+    throw std::logic_error("NemoChonk verification position mismatch");
+  if (s.position() + rows > shared_->engine().max_context())
+    throw std::runtime_error("NemoChonk context is full");
+  slot_->BeforeWrite(s.position(), s.position() + rows);
+  slot_->has_logits = false;
+}
+
+std::span<const float> NemoChonkTargetExecutor::HostRow(
+    const float* device_row) {
+  host_.resize(VocabularySize());
+  auto& e = shared_->engine();
+  Hip(hipMemcpyAsync(host_.data(), device_row, host_.size() * sizeof(float),
+                     hipMemcpyDeviceToHost, e.stream()),
+      "logits copy");
+  Hip(hipStreamSynchronize(e.stream()), "logits copy");
+  return host_;
+}
+
+std::vector<sampling::TokenId> NemoChonkTargetExecutor::Predictions(
+    const float* logits, int rows) {
+  auto& e = shared_->engine();
+  std::int32_t ids[Engine::kMaxBatchRows];
+  float values[Engine::kMaxBatchRows];
+  e.ArgmaxHost(logits, rows, ids);
+  for (int r = 0; r < rows; ++r) {
+    const std::size_t id = static_cast<std::size_t>(
+        std::clamp<std::int32_t>(ids[r], 0, 0x7fffffff));
+    Hip(hipMemcpyAsync(&values[r],
+                       logits + static_cast<std::size_t>(r) * kVocabRow +
+                           std::min(id, kVocabRow - 1),
+                       sizeof(float), hipMemcpyDeviceToHost, e.stream()),
+        "argmax logit");
+  }
+  Hip(hipStreamSynchronize(e.stream()), "argmax logit");
+  std::vector<sampling::TokenId> out(static_cast<std::size_t>(rows));
+  const std::size_t vocab = VocabularySize();
+  for (int r = 0; r < rows; ++r) {
+    if (!std::isfinite(values[r]))
+      throw sampling::NonfiniteLogits("NemoChonk logits are not finite");
+    if (ids[r] >= 0 && static_cast<std::size_t>(ids[r]) < vocab) {
+      out[static_cast<std::size_t>(r)] = static_cast<sampling::TokenId>(ids[r]);
+      continue;
+    }
+    // The winner is a padding row: the argmax among the tokenizer's ids.
+    const auto row = HostRow(logits + static_cast<std::size_t>(r) * kVocabRow);
+    out[static_cast<std::size_t>(r)] = static_cast<sampling::TokenId>(
+        std::max_element(row.begin(), row.end()) - row.begin());
+  }
+  return out;
+}
+
+sampling::TokenId NemoChonkTargetExecutor::ForwardToken(
+    sampling::TokenId token_id, std::uint32_t pos, bool compute_logits) {
+  BeginPass(pos, 1);
+  Session& s = session();
+  auto& e = shared_->engine();
+  const auto id = static_cast<std::int32_t>(token_id);
+  e.Decode(s, std::span<const std::int32_t>(&id, 1), nullptr);
+  slot_->has_logits = true;
+  if (!compute_logits) {
+    Hip(hipStreamSynchronize(e.stream()), "decode");
+    return 0;
+  }
+  return Predictions(s.logits(), 1).front();
+}
+
+void NemoChonkTargetExecutor::SaveState(std::uint32_t) {
+  // Verification records every row's recurrent state itself (Engine::Verify).
+}
+
+void NemoChonkTargetExecutor::RestoreState() {
+  if (!pending_)
+    throw std::logic_error("NemoChonk restore without a verification");
+}
+
+std::span<const float> NemoChonkTargetExecutor::CopyLastLogits() {
+  Settle();
+  return HostRow(session().logits());
+}
+
+std::span<const float> NemoChonkTargetExecutor::CopyVerificationLogits(
+    std::size_t row) {
+  return HostRow(shared_->verify_logits() +
+                 (static_cast<std::size_t>(last_row0_) + row) * kVocabRow);
+}
+
+std::size_t NemoChonkTargetExecutor::VocabularySize() const noexcept {
+  return std::min<std::size_t>(shared_->tokenizer().VocabSize(), kVocabRow);
+}
+
+speculative::VerificationChunkResult
+NemoChonkTargetExecutor::ForwardVerificationChunk(
+    std::span<const sampling::TokenId> candidate_tokens,
+    std::uint32_t start_pos, bool capture_hidden, bool capture_logits) {
+  if (capture_hidden)
+    throw std::logic_error("NemoChonk MTP needs no verification hidden states");
+  const auto rows = candidate_tokens.size();
+  if (rows < 1 || rows > static_cast<std::size_t>(Engine::kMaxVerifyRows))
+    throw std::logic_error("NemoChonk verification rows out of range");
+  BeginPass(start_pos, rows);
+  std::vector<std::int32_t> ids(candidate_tokens.begin(),
+                                candidate_tokens.end());
+  auto& e = shared_->engine();
+  e.Verify(session(), ids, shared_->verify_logits());
+  pending_ = Pending{
+      .pos0 = start_pos, .rows = static_cast<int>(rows), .row0 = 0, .keep = 0};
+  shared_->pending_.push_back(this);
+  last_row0_ = 0;
+  speculative::VerificationChunkResult result;
+  result.predictions =
+      Predictions(shared_->verify_logits(), static_cast<int>(rows));
+  if (capture_logits) {
+    result.vocab_size = VocabularySize();
+    for (std::size_t r = 0; r < rows; ++r) {
+      const auto row = CopyVerificationLogits(r);
+      result.logits.insert(result.logits.end(), row.begin(), row.end());
+    }
+  }
+  return result;
+}
+
+speculative::TargetVerificationBatch
+NemoChonkTargetExecutor::ForwardVerificationBatch(
+    std::span<const speculative::TargetVerificationItem> items) {
+  if (items.size() < 2)
+    return ISpeculativeTargetExecutor::ForwardVerificationBatch(items);
+  std::vector<NemoChonkTargetExecutor*> executors;
+  std::size_t rows = 0;
+  for (const auto& item : items) {
+    auto* executor = dynamic_cast<NemoChonkTargetExecutor*>(item.executor);
+    if (executor == nullptr || executor->shared_ != shared_)
+      throw std::logic_error("NemoChonk verification batch mixes engines");
+    if (item.capture_hidden)
+      throw std::logic_error(
+          "NemoChonk MTP needs no verification hidden states");
+    if (item.tokens.empty() ||
+        item.tokens.size() > static_cast<std::size_t>(Engine::kMaxVerifyRows))
+      throw std::logic_error("NemoChonk verification rows out of range");
+    executors.push_back(executor);
+    rows += item.tokens.size();
+  }
+  if (items.size() > static_cast<std::size_t>(Engine::kMaxVerifyBatch) ||
+      rows > static_cast<std::size_t>(Engine::kMaxBatchRows))
+    throw std::logic_error("NemoChonk verification batch too wide");
+  shared_->SettleAll();
+  std::vector<Session*> sessions;
+  std::vector<std::vector<std::int32_t>> ids;
+  std::vector<std::span<const std::int32_t>> spans;
+  for (std::size_t i = 0; i < items.size(); ++i) {
+    auto* x = executors[i];
+    Session& s = x->session();
+    if (items[i].position != s.position())
+      throw std::logic_error("NemoChonk verification position mismatch");
+    x->slot_->BeforeWrite(s.position(), s.position() + items[i].tokens.size());
+    x->slot_->has_logits = false;
+    sessions.push_back(&s);
+    ids.emplace_back(items[i].tokens.begin(), items[i].tokens.end());
+  }
+  for (const auto& v : ids)
+    spans.emplace_back(v);
+  shared_->engine().VerifyBatch(sessions, spans, shared_->verify_logits());
+  speculative::TargetVerificationBatch result;
+  result.physical_width = items.size();
+  int row0 = 0;
+  for (std::size_t i = 0; i < items.size(); ++i) {
+    auto* x = executors[i];
+    const int n = static_cast<int>(items[i].tokens.size());
+    x->pending_ =
+        Pending{.pos0 = items[i].position, .rows = n, .row0 = row0, .keep = 0};
+    x->last_row0_ = row0;
+    shared_->pending_.push_back(x);
+    auto& chunk = result.chunks.emplace_back();
+    try {
+      chunk.predictions = x->Predictions(
+          shared_->verify_logits() + static_cast<std::size_t>(row0) * kVocabRow,
+          n);
+      if (items[i].capture_logits) {
+        chunk.vocab_size = x->VocabularySize();
+        for (int r = 0; r < n; ++r) {
+          const auto row =
+              x->CopyVerificationLogits(static_cast<std::size_t>(r));
+          chunk.logits.insert(chunk.logits.end(), row.begin(), row.end());
+        }
+      }
+    } catch (const sampling::NonfiniteLogits&) {
+      if (items[i].failure == nullptr)
+        throw;
+      *items[i].failure = std::current_exception();
+      chunk = {};
+    }
+    row0 += n;
+  }
+  return result;
+}
+
+void NemoChonkTargetExecutor::CommitVerificationChunk(
+    std::span<const sampling::TokenId> committed_tokens,
+    std::uint32_t start_pos) {
+  if (!pending_)
+    throw std::logic_error("NemoChonk commit without a verification");
+  const std::size_t end = start_pos + committed_tokens.size();
+  if (end <= pending_->pos0 ||
+      end > pending_->pos0 + static_cast<std::size_t>(pending_->rows))
+    throw std::logic_error("NemoChonk commit outside its verification");
+  pending_->keep = static_cast<int>(end - pending_->pos0);
+  Settle();
+}
+
+void NemoChonkTargetExecutor::Settle() {
+  if (!pending_)
+    return;
+  const Pending p = *pending_;
+  pending_.reset();
+  auto& list = shared_->pending_;
+  list.erase(std::remove(list.begin(), list.end(), this), list.end());
+  const int keep = p.keep > 0 ? p.keep : p.rows;
+  auto& e = shared_->engine();
+  Session& s = session();
+  e.Accept(s, keep);
+  // The frontier's logits: SelectNext's and the cache's.
+  Hip(hipMemcpyAsync(
+          s.logits(),
+          shared_->verify_logits() +
+              static_cast<std::size_t>(p.row0 + keep - 1) * kVocabRow,
+          kVocabRow * sizeof(float), hipMemcpyDeviceToDevice, e.stream()),
+      "frontier logits");
+  slot_->has_logits = true;
+}
+
+sampling::TokenId NemoChonkTargetExecutor::GetEosTokenId() const noexcept {
+  return shared_->tokenizer().eos_id();
+}
+
+bool NemoChonkTargetExecutor::IsStopToken(
+    sampling::TokenId token) const noexcept {
+  return shared_->tokenizer().IsStop(token);
+}
+
+std::string_view NemoChonkTargetExecutor::DecodeToken(
+    sampling::TokenId token_id) const noexcept {
+  if (token_id >= shared_->tokenizer().VocabSize())
+    return {};
+  return shared_->tokenizer().TokenBytes(token_id);
+}
+
+// ---- MTP draft ----
+
+NemoChonkMtpDraftBackend::NemoChonkMtpDraftBackend(
+    NemoChonkVerifyShared& shared, NemoChonkSlot& slot)
+    : shared_(&shared), slot_(&slot) {}
+
+speculative::DraftProposal NemoChonkMtpDraftBackend::Propose(
+    std::span<const sampling::TokenId> prompt_tokens, std::uint32_t current_pos,
+    std::uint32_t max_tokens) {
+  return Run(prompt_tokens, current_pos, max_tokens, 0.0F, nullptr);
+}
+
+speculative::DraftProposal NemoChonkMtpDraftBackend::ProposeSampled(
+    std::span<const sampling::TokenId> prompt_tokens, std::uint32_t current_pos,
+    std::uint32_t max_tokens, float temperature, std::uint64_t* rng_state) {
+  if (!std::isfinite(temperature) || temperature <= 0.0F ||
+      rng_state == nullptr)
+    throw std::invalid_argument("invalid NemoChonk sampled draft request");
+  return Run(prompt_tokens, current_pos, max_tokens, temperature, rng_state);
+}
+
+speculative::DraftProposal NemoChonkMtpDraftBackend::Run(
+    std::span<const sampling::TokenId> prompt_tokens, std::uint32_t current_pos,
+    std::uint32_t max_tokens, float temperature, std::uint64_t* rng_state) {
+  speculative::DraftProposal proposal;
+  proposal.start_pos = current_pos;
+  auto& e = shared_->engine();
+  Session& s = slot_->session();
+  // MTP row position - 1 needs the session's exact rows below it.
+  if (prompt_tokens.empty() || current_pos == 0 ||
+      current_pos != s.position() || s.mtp_rows() + 1 != current_pos)
+    return proposal;
+  // Rows [current_pos, current_pos + 1 + drafts) must fit the context.
+  const std::size_t room = e.max_context() - current_pos - 1;
+  const int depth = static_cast<int>(std::min<std::size_t>(
+      {static_cast<std::size_t>(Engine::kDraftDepth), max_tokens, room}));
+  const std::size_t vocab = shared_->tokenizer().VocabSize();
+  const bool sampled = temperature > 0.0F;
+  if (sampled)
+    proposal.candidates_per_token = kSampledCandidates;
+  auto last = static_cast<std::int32_t>(prompt_tokens.back());
+  for (int d = 0; d < depth; ++d) {
+    std::int32_t token = -1;
+    float prob = 0.0F;
+    if (!sampled) {
+      const auto pick = e.MtpDraftGreedy(s, last, d);
+      token = pick.token;
+      prob = pick.prob;
+      if (token < 0 || static_cast<std::size_t>(token) >= vocab)
+        break;
+    } else {
+      const float* logits = e.MtpDraft(s, last, d, Engine::kDraftVocab);
+      const std::size_t n = std::min<std::size_t>(Engine::kDraftVocab, vocab);
+      host_.resize(n);
+      Hip(hipMemcpyAsync(host_.data(), logits, n * sizeof(float),
+                         hipMemcpyDeviceToHost, e.stream()),
+          "draft logits");
+      Hip(hipStreamSynchronize(e.stream()), "draft logits");
+      std::vector<std::uint32_t> top(n);
+      std::iota(top.begin(), top.end(), 0U);
+      const auto k = std::min<std::size_t>(kSampledCandidates, n);
+      std::partial_sort(
+          top.begin(), top.begin() + static_cast<std::ptrdiff_t>(k), top.end(),
+          [&](std::uint32_t a, std::uint32_t b) {
+            return host_[a] > host_[b] || (host_[a] == host_[b] && a < b);
+          });
+      const float best = host_[top[0]];
+      if (!std::isfinite(best) || k < kSampledCandidates)
+        break;
+      double weights[kSampledCandidates];
+      double total = 0.0;
+      for (std::size_t i = 0; i < k; ++i) {
+        const float v = host_[top[i]];
+        weights[i] = std::isfinite(v)
+                         ? std::exp(static_cast<double>(v - best) / temperature)
+                         : 0.0;
+        total += weights[i];
+      }
+      const double u = sampling::Uniform(rng_state) * total;
+      double acc = 0.0;
+      std::size_t chosen = 0;
+      for (std::size_t i = 0; i < k; ++i) {
+        acc += weights[i];
+        if (u < acc) {
+          chosen = i;
+          break;
+        }
+        chosen = i;
+      }
+      token = static_cast<std::int32_t>(top[chosen]);
+      prob = static_cast<float>(weights[chosen] / total);
+      for (std::size_t i = 0; i < k; ++i) {
+        proposal.candidate_ids.push_back(top[i]);
+        proposal.candidate_probabilities.push_back(
+            static_cast<float>(weights[i] / total));
+      }
+    }
+    proposal.tokens.push_back(static_cast<sampling::TokenId>(token));
+    last = token;
+    if (prob < Engine::kDraftGate)
+      break;
+  }
+  return proposal;
+}
+
+speculative::SpeculativeOptions NemoChonkSpeculativeOptions(
+    std::uint32_t max_drafts, std::uint32_t min_drafts) {
+  const auto depth = static_cast<std::uint32_t>(Engine::kDraftDepth);
+  speculative::SpeculativeOptions o;
+  o.max_draft_tokens = std::clamp<std::uint32_t>(max_drafts, 1, depth);
+  o.min_draft_tokens =
+      std::clamp<std::uint32_t>(min_drafts, 1, o.max_draft_tokens);
+  o.initial_draft_tokens = o.max_draft_tokens;
+  o.enable_adaptive_draft_length = false;
+  // Verification is one pass of the token and its drafts (Engine::Verify).
+  o.use_batched_verification = true;
+  o.retain_frontier_logits = false;
+  return o;
+}
+
+}  // namespace gufo::models::nemochonk

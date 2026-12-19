@@ -70,6 +70,7 @@ gufo_extension_target(
     nemochonk_engine.cpp
     nemochonk_provider.cpp
     nemochonk_runner.cpp
+    nemochonk_speculative.cpp
     nemochonk_state_layout.cpp
   LINK_LIBRARIES
     gufo_nemochonk_nano

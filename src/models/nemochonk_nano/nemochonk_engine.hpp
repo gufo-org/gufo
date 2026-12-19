@@ -14,6 +14,7 @@
 #include <gufo/ext/state.hpp>
 #include <memory>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -84,6 +85,14 @@ struct Fused {
 struct PrefillYield {
   int groups{1};
   std::function<void()> yield;
+  /// The request's cancellation check, polled after every block; a
+  /// cancelled pass stops there (PrefillCancelled, the session invalid).
+  std::function<bool()> cancelled;
+};
+
+/// Thrown by a prompt pass whose request was cancelled.
+struct PrefillCancelled : std::runtime_error {
+  PrefillCancelled() : std::runtime_error("generation cancelled") {}
 };
 
 class Session {
@@ -143,6 +152,9 @@ class Engine {
 public:
   /// Most rows one prefill pass runs; longer prompts take several passes.
   static constexpr int kPassRows = 32768;
+  /// Prompt passes up to this many rows use resident scratch; wider ones a
+  /// transient ScratchArena set (PrefillPassRows).
+  static constexpr int kNarrowPassRows = 4096;
   /// Most rows one Verify runs (the token plus its drafts).
   static constexpr int kMaxVerifyRows = 4;
   /// Draft head rows: the 131072 most frequent tokens (merge-rank order).
@@ -178,10 +190,12 @@ public:
   /// Opens the trunk GGUF (first shard), uploads and repacks its weights;
   /// with `mtp_model`, also the MTP head of that sidecar GGUF (its
   /// token_embd and output are byte-identical to the trunk's and are not
-  /// loaded twice).
+  /// loaded twice). `reader`: the trunk GGUF already open (the host's),
+  /// else it is opened here.
   [[nodiscard]] static std::unique_ptr<Engine> Load(
       const std::string& model, std::size_t max_context, std::string* error,
-      const std::string& mtp_model = {});
+      const std::string& mtp_model = {},
+      std::shared_ptr<const core::GgufReader> reader = {});
 
   [[nodiscard]] const Config& config() const { return config_; }
   [[nodiscard]] std::size_t max_context() const { return max_context_; }
@@ -212,6 +226,15 @@ public:
   /// Device bytes one in-pass checkpoint holds (preallocated for
   /// kMaxPassCheckpoints).
   [[nodiscard]] std::size_t PrefillCheckpointScratchBytes() const;
+  /// Rows the next prompt pass may run (at most `wanted` and kPassRows):
+  /// maps the wide scratch when the pass needs it and memory allows, else
+  /// kNarrowPassRows. The mapping stays for the next wide passes until
+  /// ReleasePrefillScratch (the runner's Idle) or a failed pass.
+  [[nodiscard]] std::size_t PrefillPassRows(std::size_t wanted);
+  /// Whether a pass of `rows` rows could run now (no mapping).
+  [[nodiscard]] bool CanPrefillPassRows(std::size_t rows) const;
+  /// Unmaps the wide prefill scratch (no pass may be running).
+  void ReleasePrefillScratch() noexcept;
   /// Prefill of one pass (at most kPassRows tokens) that also captures the
   /// ascending `boundaries` inside it (CanCaptureInPass each, at most
   /// kMaxPassCheckpoints): after the pass, `consume(i, checkpoint)` runs for
@@ -239,6 +262,20 @@ public:
   /// included.
   void DecodeBatch(std::span<Session* const> sessions,
                    std::span<const std::int32_t> tokens);
+  /// Most sessions one VerifyBatch runs, and most rows of any batch.
+  static constexpr int kMaxVerifyBatch = 8;
+  static constexpr int kMaxBatchRows = 16;
+  /// Verify of several sessions in one pass: session l runs `tokens[l]`
+  /// (1..kMaxVerifyRows), its rows after those of the sessions before it;
+  /// the logits of every row go to `logits_out` [rows][vocab] in that order.
+  /// Each session's rows have the bytes of its own Verify. Accept of each
+  /// session must follow, in any order, before any other pass.
+  void VerifyBatch(std::span<Session* const> sessions,
+                   std::span<const std::span<const std::int32_t>> tokens,
+                   float* logits_out);
+  /// Drops the verifications not yet accepted (their sessions are then
+  /// invalid).
+  void AbandonVerify() noexcept;
   /// One MTP draft step (not synchronized). Step 0 runs MTP row
   /// position() - 1 from h_last and `token`, the next token the session
   /// will run; that row is exact and stays. Step i > 0 runs row
@@ -287,6 +324,12 @@ private:
     mem::StateBufferId mtp_k{}, mtp_v{}, mtp_idx{}, h_last{};
   };
   [[nodiscard]] StateLayout DeclareState() const;
+  [[nodiscard]] Scratch& PrefillScratch(int rows);
+  [[nodiscard]] bool WideFits() const;
+  /// Address space of the wide prefill scratch, and the memory a wide pass
+  /// needs beyond it.
+  static constexpr std::size_t kWideArenaBytes = std::size_t{24} << 30;
+  static constexpr std::size_t kWideSpare = std::size_t{512} << 20;
   /// One pass of `rows` tokens at `pos0`: the layer loop. Writes logits for
   /// the rows [rows - logit_rows, rows) to `logits_out`.
   /// With `follow`, the MTP rows catch up with the pass (MtpFollow).
@@ -301,6 +344,26 @@ private:
   /// The mixer of block `il` for a DecodeBatch (sc.batch): the projections
   /// for every row at once, each row's cache work on its own session.
   void BatchMixer(const DeviceBlock& b, int il, Scratch& sc, int rows);
+  /// Rows [row0, row0 + rows) of a batched pass: one session's tokens from
+  /// pos0. `snap`: the lane's verification snapshots (Verify's layout).
+  struct Lane {
+    Session* s;
+    int row0;
+    int rows;
+    std::size_t pos0;
+    float* snap;
+  };
+  /// The layer loop and head over the lanes' rows (logits [rows][vocab]).
+  void LanesPass(std::span<const Lane> lanes,
+                 std::span<const std::int32_t> tokens, float* logits);
+  /// MtpFollow for a lane of the last batched pass that keeps `keep` rows.
+  void LaneFollow(const Lane& lane, int keep);
+  /// The lane's snapshots of GDP block `il` (null: none recorded).
+  [[nodiscard]] float* LaneSnap(const Lane& lane, int il) const;
+  /// Restores the GDP states after verification row keep - 1 from `snap`.
+  void Rollback(Session& s, const float* snap, int keep);
+  /// Floats of one lane's verification snapshots.
+  [[nodiscard]] std::size_t LaneSnapFloats() const;
   /// Sets b.fold_up / b.fold_down from the expert scale ranges (load time).
   void CheckMoeFold(DeviceBlock& b) const;
   /// y = W x: the prefill GEMM in prompt passes, else the decode GEMV.
@@ -329,7 +392,7 @@ private:
 
   Config config_;
   std::size_t max_context_{0};
-  std::unique_ptr<core::GgufReader> reader_;
+  std::shared_ptr<const core::GgufReader> reader_;
   std::vector<DeviceBlock> blocks_;
   hipk::Q8Matrix token_embd_{}, output_{};
   const float* output_norm_{};
@@ -337,7 +400,11 @@ private:
   void* arena_{nullptr};
   std::size_t weight_bytes_{0};
   hipStream_t stream_{};
-  std::unique_ptr<Scratch> prefill_scratch_;
+  std::unique_ptr<Scratch> prefill_scratch_;  // kNarrowPassRows, resident
+  std::unique_ptr<mem::ScratchArena> prefill_arena_;  // wide_scratch_'s rows
+  std::unique_ptr<Scratch> wide_scratch_;             // kPassRows
+  std::size_t wide_set_{0};                           // its ScratchArena set
+  hipEvent_t cancel_ev_[2]{};  // pacing of the cancellation points
   std::unique_ptr<Scratch> decode_scratch_;
 
   // MTP head (sidecar).
@@ -354,7 +421,10 @@ private:
   float* mtp_hidden_{};       // [kMaxVerifyRows][3072]
   std::int32_t* pick_ids_{};  // [kMaxVerifyRows] device argmax results
   float* pick_prob_{};        // [kMaxVerifyRows]
-  float* batch_logits_{};     // [kMaxDecodeBatch][vocab]
+  float* batch_logits_{};     // [kMaxBatchRows][vocab]
+  float* batch_snap_{};       // lanes 1.. of VerifyBatch (lane 0: snap_)
+  float* lane_h_{};           // [kMaxVerifyRows][3072]: a lane's xh_all
+  std::vector<Lane> verify_lanes_;
   // Verification: recurrent state after each of the first rows - 1 rows,
   // per GDP block ordinal.
   std::vector<int> gdp_ordinal_;  // per block, -1 for MQA

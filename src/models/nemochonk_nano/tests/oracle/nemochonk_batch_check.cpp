@@ -10,7 +10,11 @@
 // sessions on both sides of the indexer's top-k threshold (2048 keys) and
 // one across it during generation. With --mtp, each session's MTP rows and
 // h_last must also match: its next draft (token and probability) after the
-// last step is compared. Prints both decode rates.
+// last step is compared, and the first Engine::kMaxVerifyBatch sessions then
+// run G speculative steps (greedy MTP drafts, as the runner drafts) twice:
+// Verify and Accept per session, and one VerifyBatch and an Accept of each
+// of them per step (accepted in reverse order); tokens and frontier logits must
+// match. Prints the rates.
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
@@ -114,12 +118,14 @@ int main(int argc, char** argv) {
     return 2;
   }
   std::string err;
-  auto e = Engine::Load(model, longest + gen + 16, &err, mtp);
+  // The speculative phase advances up to kMaxVerifyRows a step.
+  auto e = Engine::Load(
+      model, longest + gen * (Engine::kMaxVerifyRows + 1) + 16, &err, mtp);
   if (!e) {
     std::fprintf(stderr, "load: %s\n", err.c_str());
     return 1;
   }
-  const std::span<const std::int32_t> all(ids);
+  const std::span<const std::int32_t> all_ids(ids);
   std::vector<float> host(kV);
   const auto b = static_cast<std::size_t>(batch);
 
@@ -142,7 +148,7 @@ int main(int argc, char** argv) {
   std::vector<std::vector<std::int32_t>> toks(b);
   double serial_s = 0;
   {
-    auto ss = Prefilled(*e, all, lengths);
+    auto ss = Prefilled(*e, all_ids, lengths);
     for (std::size_t i = 0; i < b; ++i) {
       const auto t0 = std::chrono::steady_clock::now();
       for (std::size_t k = 0; k < gen; ++k) {
@@ -164,7 +170,7 @@ int main(int argc, char** argv) {
   double batch_s = 0;
   bool same_tokens = true;
   {
-    auto ss = Prefilled(*e, all, lengths);
+    auto ss = Prefilled(*e, all_ids, lengths);
     std::vector<Session*> ptrs;
     for (auto& s : ss)
       ptrs.push_back(s.get());
@@ -206,6 +212,131 @@ int main(int argc, char** argv) {
   const double n = static_cast<double>(b * gen);
   std::printf("serial %.1f tok/s, batched %.1f tok/s aggregate (x%.2f)\n",
               n / serial_s, n / batch_s, serial_s / batch_s);
+  if (e->has_mtp()) {
+    const std::size_t vb = std::min<std::size_t>(
+        b, static_cast<std::size_t>(Engine::kMaxVerifyBatch));
+    const std::vector<std::size_t> vlen(
+        lengths.begin(), lengths.begin() + static_cast<long>(vb));
+    float* vl = nullptr;
+    if (hipMalloc(&vl, std::size_t{Engine::kMaxBatchRows} * kV * 4) !=
+        hipSuccess)
+      return 1;
+    struct Spec {
+      std::vector<std::int32_t> tokens;
+      std::vector<std::uint64_t> hashes;  // frontier logits after each step
+      std::size_t tokens_out = 0;
+    };
+    // The runner's drafting: greedy, depth kDraftDepth, gated.
+    const auto drafts = [&](Session& s) {
+      std::int32_t t = 0;
+      e->ArgmaxHost(s.logits(), 1, &t);
+      std::vector<std::int32_t> rows{t};
+      // As the runner: every session's rows fit one pass of kMaxBatchRows.
+      const int depth =
+          std::min<int>(Engine::kDraftDepth,
+                        Engine::kMaxBatchRows / static_cast<int>(vb) - 1);
+      for (int d = 0; d < depth; ++d) {
+        const auto pick = e->MtpDraftGreedy(s, rows.back(), d);
+        rows.push_back(pick.token);
+        if (pick.prob < Engine::kDraftGate)
+          break;
+      }
+      return rows;
+    };
+    const auto keep_of = [&](const std::vector<std::int32_t>& rows,
+                             const std::int32_t* best) {
+      int keep = 1;
+      while (keep < static_cast<int>(rows.size()) &&
+             best[keep - 1] == rows[keep])
+        ++keep;
+      return keep;
+    };
+    const auto frontier = [&](Session& s, const float* row) {
+      (void)hipMemcpy(s.logits(), row, kV * 4, hipMemcpyDeviceToDevice);
+      return HashLogits(*e, s, host);
+    };
+    std::vector<Spec> one(vb), all(vb);
+    double one_s = 0, all_s = 0;
+    {
+      auto ss = Prefilled(*e, all_ids, vlen);
+      for (std::size_t i = 0; i < vb; ++i) {
+        const auto t0 = std::chrono::steady_clock::now();
+        for (std::size_t k = 0; k < gen; ++k) {
+          const auto rows = drafts(*ss[i]);
+          e->Verify(*ss[i], rows, vl);
+          std::int32_t best[Engine::kMaxVerifyRows];
+          e->ArgmaxHost(vl, static_cast<int>(rows.size()), best);
+          const int keep = keep_of(rows, best);
+          e->Accept(*ss[i], keep);
+          one[i].tokens.insert(one[i].tokens.end(), rows.begin(),
+                               rows.begin() + keep);
+          one[i].hashes.push_back(
+              frontier(*ss[i], vl + static_cast<std::size_t>(keep - 1) * kV));
+        }
+        one_s +=
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
+                .count();
+      }
+    }
+    {
+      auto ss = Prefilled(*e, all_ids, vlen);
+      std::vector<Session*> ptrs;
+      for (auto& s : ss)
+        ptrs.push_back(s.get());
+      const auto t0 = std::chrono::steady_clock::now();
+      for (std::size_t k = 0; k < gen; ++k) {
+        std::vector<std::vector<std::int32_t>> rows;
+        std::vector<std::span<const std::int32_t>> spans;
+        for (auto* s : ptrs)
+          rows.push_back(drafts(*s));
+        std::size_t total = 0;
+        for (auto& r : rows) {
+          spans.emplace_back(r);
+          total += r.size();
+        }
+        e->VerifyBatch(ptrs, spans, vl);
+        std::vector<std::int32_t> best(total);
+        e->ArgmaxHost(vl, static_cast<int>(total), best.data());
+        std::vector<int> keeps;
+        std::size_t row0 = 0;
+        for (auto& r : rows) {
+          keeps.push_back(keep_of(r, best.data() + row0));
+          row0 += r.size();
+        }
+        // Accepted last session first: the order must not matter.
+        for (std::size_t i = vb; i-- > 0;)
+          e->Accept(*ptrs[i], keeps[i]);
+        row0 = 0;
+        for (std::size_t i = 0; i < vb; ++i) {
+          all[i].tokens.insert(all[i].tokens.end(), rows[i].begin(),
+                               rows[i].begin() + keeps[i]);
+          all[i].hashes.push_back(frontier(
+              *ptrs[i],
+              vl + (row0 + static_cast<std::size_t>(keeps[i] - 1)) * kV));
+          row0 += rows[i].size();
+        }
+      }
+      all_s =
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
+              .count();
+    }
+    std::size_t out = 0;
+    for (std::size_t i = 0; i < vb; ++i) {
+      const bool same =
+          one[i].tokens == all[i].tokens && one[i].hashes == all[i].hashes;
+      if (!same)
+        ++mismatches;
+      out += one[i].tokens.size();
+      std::printf("spec session %zu (prompt %zu): %zu tokens, %s\n", i, vlen[i],
+                  one[i].tokens.size(), same ? "identical" : "DIFFERS");
+    }
+    std::printf(
+        "spec: one Verify per session %.1f tok/s, VerifyBatch %.1f tok/s "
+        "aggregate (x%.2f)\n",
+        static_cast<double>(out) / one_s, static_cast<double>(out) / all_s,
+        one_s / all_s);
+    (void)hipFree(vl);
+  }
   const bool ok = mismatches == 0 && same_tokens;
   std::printf("batched == serial: %s\n", ok ? "yes" : "NO");
   return ok ? 0 : 1;

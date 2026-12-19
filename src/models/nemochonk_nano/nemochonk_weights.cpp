@@ -104,7 +104,7 @@ void BindGdp(Binder& b, std::uint32_t il, GdpWeights* g) {
   g->norm = b.Get(N(il, "ssm_norm.weight"), kF32, {C::kGdpInner});
 }
 
-void BindMoe(Binder& b, std::uint32_t il, bool mtp, MoeWeights* m) {
+void BindMoe(Binder& b, std::uint32_t il, bool /*mtp*/, MoeWeights* m) {
   m->router =
       b.Get(N(il, "ffn_gate_inp.weight"), kF32, {C::kEmbd, C::kExperts});
   m->router_bias = b.Get(N(il, "exp_probs_b.bias"), kF32, {C::kExperts});
@@ -113,8 +113,9 @@ void BindMoe(Binder& b, std::uint32_t il, bool mtp, MoeWeights* m) {
   m->latent_up =
       b.Get(N(il, "ffn_latent_up.weight"), kQ8, {C::kLatent, C::kEmbd});
   m->routed_norm = b.Get(N(il, "ffn_routed_norm.weight"), kF32, {C::kLatent});
-  m->pre_exp_norm =
-      b.Get(N(il, "ffn_pre_exp_norm.weight"), kF32, {C::kEmbd}, mtp);
+  // The MTP head's routed experts read it too (Engine::MtpRows): required
+  // in the sidecar as in the trunk.
+  m->pre_exp_norm = b.Get(N(il, "ffn_pre_exp_norm.weight"), kF32, {C::kEmbd});
   m->up_exps = b.Get(N(il, "ffn_up_exps.weight"), kMx,
                      {C::kLatent, C::kExpertFf, C::kExperts});
   m->down_exps = b.Get(N(il, "ffn_down_exps.weight"), kMx,

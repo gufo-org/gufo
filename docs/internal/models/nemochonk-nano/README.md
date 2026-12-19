@@ -36,6 +36,31 @@ output value, so the result never depends on how a prompt is split. The GEMMs
 take F16 activations, rounded once from F32; HC streams and the recurrence
 stay F32. Checkpoints inside a pass are captured in place.
 
+## Decoding
+
+- Speculative decoding runs through the core `SpeculativeVerifier`
+  (`nemochonk_speculative.*`): the engine is its target executor
+  (`Engine::Verify` / `Accept`, and `Engine::VerifyBatch` for several
+  sessions in one pass) and the MTP head its draft backend. Up to three
+  drafts a step, a further one only after one the head gives at least 0.7.
+  Sampled requests draft from the head's tempered top-32 and verify by
+  rejection sampling.
+- Several sessions decode in one pass (`AdvanceBatch`, `DecodeBatch`; up to
+  8). With MTP, a step of at most two sessions drafts, sharing 16 verify
+  rows; wider steps verify each session's token alone, which is faster.
+- Every per-session kernel sees the rows of its own session only, so batched
+  results equal serial ones byte for byte (`nemochonk_nano_batch_check`).
+
+## Memory
+
+- Session state is a `mem::StateDeclaration`: K/V and indexer rows are
+  demand-mapped as they are written; GDP and conv states and logits are
+  fixed.
+- Prompt passes up to 4,096 rows use a resident scratch. Wider passes (up to
+  32,768 rows) use a `mem::ScratchArena` set that is mapped while they run
+  and released when the runner goes idle. When the device or host cannot
+  hold the set, the prompt runs in 4,096-row passes, with the same result.
+
 ## Measurement
 
 See [BENCHMARKS.md](BENCHMARKS.md), [QUALITY.md](QUALITY.md) and

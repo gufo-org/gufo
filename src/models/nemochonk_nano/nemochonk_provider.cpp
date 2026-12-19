@@ -14,10 +14,11 @@ void nemochonk_nano_provider_register(gufo::ext::Registry& registry) {
       .probe = &gufo::models::nemochonk::ProbeNemoChonk,
       .probe_gguf = &gufo::models::nemochonk::ProbeNemoChonkGguf,
       .create = &gufo::models::nemochonk::CreateNemoChonkTextRunner,
-      // The MTP layer was trained for three steps; two drafts per round is
-      // the measured default (see docs/internal/models/nemochonk-nano).
+      // The MTP layer was trained for three steps: up to three drafts a
+      // round, each after one the head gives >= Engine::kDraftGate (the
+      // measured policy, Engine::kDraftDepth).
       .speculative_defaults = {{.backend = "mtp",
-                                .max_draft_tokens = 2,
+                                .max_draft_tokens = 3,
                                 .min_draft_tokens = 1,
                                 .draft_policy = {},
                                 .draft_policies = {}}},

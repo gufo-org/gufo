@@ -5,6 +5,8 @@ on gfx1151; every retained change keeps the chunk-invariance dump identical.
 
 | Change | Outcome |
 | --- | --- |
+| Decode GEMVs reading the weights once for up to 8 rows; attention with 4 keys (QK) and 16 values (PV) in flight | **Retained.** Batched decode B=8 75.7 → 99.8 tok/s aggregate; one-session decode 32.6 → 34.5 tok/s. Same per-output arithmetic. |
+| Batched MTP steps (HTTP, 2048-token prompts, aggregate tok/s, drafting vs one token per session) | **Retained for at most two sessions.** C2 67.5 vs 62.2; C3 72.9 vs 82.7; C8 102.1 vs 130.7 (one 16-row pass) and 76.2 in two 4-session passes. |
 | Prompt passes of 32,768 rows instead of 16,384 | **Retained.** 30K engine 2,295 → 2,340 tok/s; HTTP 27.8K 2,185 → 2,267. More tokens per expert in the MoE GEMMs. |
 | F16 HC reads, gated GDP norm, MoE latents and FFN hidden rows when only matrix-core GEMMs read them | **Retained.** The GEMMs round their inputs to F16 anyway, so values are unchanged; 8K 2,244 → 2,276 tok/s. |
 | 192-token GEMM tiles for long-K projections on F16 input | **Retained.** Dense down −6.5%, shared down −1%. Loses 2–11% on gdp_proj, up projections and gdp_out, which keep 128. |
