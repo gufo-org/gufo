@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "src/families/qwen/control_tokens/control_tokens.hpp"
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
 #include "src/families/qwen/qwen4exp_engine/runner.hpp"
 #include "tests/models/qwen38_flash_next/flash_next_options.hpp"
@@ -100,6 +101,27 @@ int main(int argc, char** argv) {
     const auto with_mtp =
         qfn::CreateQwen4expTextRunner(model, kContext, speculative);
     bool passed = true;
+    // The real shared runner publishes its tokenizer's special-token table;
+    // the transport gates emitted spellings against it. Non-empty, carrying
+    // the reasoning-close delimiter, and the eager raw-prompt door maps that
+    // spelling to exactly the published id.
+    {
+      const auto vocabulary = ar->SpecialTokenVocabulary();
+      gufo::tokenization::TokenId delimiter = 0;
+      bool published = false;
+      for (const auto& [spelling, id] : vocabulary) {
+        if (spelling == gufo::tokenization::kImEnd) {
+          published = true;
+          delimiter = id;
+        }
+      }
+      const auto door = ar->Tokenize(gufo::tokenization::kImEnd);
+      const bool ok = !vocabulary.empty() && published && door.size() == 1 &&
+                      door.front() == delimiter;
+      std::cout << "vocab," << (ok ? "PASS" : "FAIL") << '\n';
+      if (!ok)
+        passed = false;
+    }
     // Three decoders batched in every round, as the profile lets the host
     // run them: batched AR and batched MTP chains inside the hook.
     {

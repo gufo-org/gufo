@@ -819,6 +819,13 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
       Logger::Info("loader",
                    "event=runner_capability "
                    "constrained_multi_token_decode=on");
+    // Structure detection trusts the ids in this table; a runner that
+    // publishes none leaves spelled control tokens unpoliced. Serving stays
+    // permissive, so say so once, at the moment the runner is adopted.
+    if (runner->SpecialTokenVocabulary().empty()) {
+      Logger::Warn("loader", "event=special_token_vocabulary_empty model=" +
+                                 desc.model_id + " posture=permissive");
+    }
     auto runner_pool = std::make_shared<TextRunnerPool>(
         std::move(runner), session_count, std::move(runner_disk_cache),
         ram_cache_config);
@@ -1507,6 +1514,19 @@ std::optional<std::vector<std::uint32_t>> InferenceBackend::tokenize(
     return std::nullopt;
   }
   return state->scheduler->runner().Tokenize(text);
+}
+
+std::vector<std::pair<std::string, std::uint32_t>>
+InferenceBackend::SpecialTokenVocabulary() const {
+#if defined(ENGINE_ENABLE_HIP)
+  const auto state = impl_->Snapshot();
+  if (state == nullptr) {
+    return {};
+  }
+  return state->scheduler->runner().SpecialTokenVocabulary();
+#else
+  return {};
+#endif
 }
 
 }  // namespace gufo::server

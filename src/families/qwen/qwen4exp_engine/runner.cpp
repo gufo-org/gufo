@@ -472,6 +472,12 @@ public:
     return static_cast<std::uint32_t>(model_->tokenizer().GetVocabSize());
   }
 
+  [[nodiscard]] std::vector<std::pair<std::string, std::uint32_t>>
+  SpecialTokenVocabulary() const override {
+    const auto& specials = model_->tokenizer().SpecialTokens();
+    return {specials.begin(), specials.end()};
+  }
+
   // llama.cpp's Qwen3-Coder format forces "\n</think>" and also ends
   // reasoning at a tool call. Qwen4 think blocks are tight.
   [[nodiscard]] ReasoningTags ReasoningBudgetTags() const override {
@@ -480,6 +486,11 @@ public:
     return {"<think>", "\n</think>", {"</think>", "<tool_call>"}};
   }
 
+  // Raw prompt text: a spelling here is the token the caller asked for, so it
+  // maps to its single id. Client-authored message content never reaches this
+  // door; QwenChatTemplate::EncodeRendered encodes each content span with
+  // parse_special_tokens = false, which is where a spelled control token stays
+  // ordinary BPE pieces.
   [[nodiscard]] std::vector<TextRunnerToken> Tokenize(
       std::string_view text) const override {
     return model_->tokenizer().Encode(text);

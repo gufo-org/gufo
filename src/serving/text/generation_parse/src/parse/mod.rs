@@ -60,6 +60,24 @@ pub(crate) fn set_text(
     Ok(())
 }
 
+/// The recorded spans of a response at or after `from`, re-addressed to
+/// start at `from`, for a parser that has consumed the bytes before it. A
+/// span straddling `from` is dropped, so those bytes read as prose.
+/// `None` stays `None`: a backend that reports no token identities keeps the
+/// legacy detection.
+pub(crate) fn spans_at(
+    spans: Option<&[(usize, usize)]>,
+    from: usize,
+) -> Option<Vec<(usize, usize)>> {
+    spans.map(|spans| {
+        spans
+            .iter()
+            .filter(|&&(begin, _)| begin >= from)
+            .map(|&(begin, end)| (begin - from, end - from))
+            .collect()
+    })
+}
+
 pub(crate) fn rebase(parsed: &mut Parsed, offset: usize) {
     for span in &mut parsed.spans {
         span.begin += offset;
@@ -76,9 +94,16 @@ pub(crate) fn copy(bytes: &[u8]) -> Result<Vec<u8>, Error> {
 /// Parses the response `raw` (decoded UTF-8) as the mode of `config` does
 /// (`StreamingGeneration`). `partial` admits an unfinished trailing call
 /// when the dialect is native.
+// The `spans` door is the 8th argument; restructuring into a params struct
+// is deferred.
+#[allow(clippy::too_many_arguments)]
 pub fn parse(
     raw: &[u8],
     config: &Config,
+    // Byte ranges of `raw` the runner emitted as single control tokens; a
+    // delimiter spelling is structural only inside one of them. None means
+    // the backend reports no token identities (legacy detection).
+    spans: Option<&[(usize, usize)]>,
     enforce_required: bool,
     partial: bool,
     track: bool,
@@ -95,6 +120,7 @@ pub fn parse(
                 raw,
                 config.initial,
                 config,
+                spans,
                 enforce_required,
                 quotes,
                 partial,
@@ -111,6 +137,7 @@ pub fn parse(
                 raw,
                 config.initial,
                 config,
+                spans,
                 enforce_required,
                 config.mode == Mode::ToolOnly,
                 quotes,

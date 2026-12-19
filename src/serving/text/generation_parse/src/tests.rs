@@ -6,6 +6,8 @@ use crate::config::{
     Reasoning, ScannedArgument, ScannedCall, Tool, ToolChoice, Unsatisfied,
 };
 use crate::events::Event;
+use crate::parse::Parsed;
+use crate::quote::QuoteTracker;
 use crate::stream::Stream;
 use crate::text::{NPOS, find};
 
@@ -206,7 +208,7 @@ fn run_with(
     };
     let mut result = Ok(());
     for piece in pieces {
-        result = stream.feed(piece, host, &mut sink);
+        result = stream.feed(piece, -1, host, &mut sink);
         if result.is_err() {
             break;
         }
@@ -633,11 +635,11 @@ fn a_held_envelope_rest_is_searched_once() {
             let mut sink = |_: Event<'_>| true;
             let head = r#"See <invoke name="weather"><parameter name="city">"#;
             let rest = "a <b> `c` ".repeat(10_000);
-            filter.push(head.as_bytes(), false, config, &mut sink).unwrap();
-            filter.push(rest.as_bytes(), false, config, &mut sink).unwrap();
+            filter.push(head.as_bytes(), false, -1, config, &mut sink).unwrap();
+            filter.push(rest.as_bytes(), false, -1, config, &mut sink).unwrap();
             let searched = filter.searched();
             for _ in 0..1000 {
-                filter.push(piece, false, config, &mut sink).unwrap();
+                filter.push(piece, false, -1, config, &mut sink).unwrap();
             }
             // A few searches per piece, each over the piece and at most a
             // pattern's length before it.
@@ -697,7 +699,7 @@ fn streamed_content_spans_follow_decoded_offsets_across_pieces() {
         true
     };
     for bytes in [b"a\xe2".as_slice(), b"\x82", b"\xacb\xf0", b"c", b"\xe2"] {
-        stream.feed(bytes, &mut Stub, &mut sink).unwrap();
+        stream.feed(bytes, -1, &mut Stub, &mut sink).unwrap();
     }
     stream.finish(false, false, &mut Stub, &mut sink).unwrap();
     assert_eq!(offset, expected.len());
@@ -709,15 +711,15 @@ fn a_long_closing_fence_keeps_its_provisional_hold() {
     let config = config(Initial::Content, ToolChoice::Auto, false);
     let mut filter = Filter::new(&config);
     let mut sink = |_: Event<'_>| true;
-    filter.push(b"```js\na<b;\n```", false, &config, &mut sink).unwrap();
+    filter.push(b"```js\na<b;\n```", false, -1, &config, &mut sink).unwrap();
     // Move the possible tag out of the suffix a split marker could occupy.
-    filter.push(&[b'`'; 64], false, &config, &mut sink).unwrap();
+    filter.push(&[b'`'; 64], false, -1, &config, &mut sink).unwrap();
     let passes = filter.passes();
     for _ in 0..8 {
-        filter.push(&[b'`'; 64], false, &config, &mut sink).unwrap();
+        filter.push(&[b'`'; 64], false, -1, &config, &mut sink).unwrap();
     }
     assert_eq!(filter.passes(), passes);
-    filter.push(b"\n", true, &config, &mut sink).unwrap();
+    filter.push(b"\n", true, -1, &config, &mut sink).unwrap();
 }
 
 // Spaces or tabs after a closing fence keep its span undecided. They wait
@@ -748,14 +750,14 @@ fn blanks_after_a_closing_fence_wait_without_another_pass() {
             let body = format!("{lead}{fence}\n{}{call}\n{fence}", "<a>".repeat(1000));
             let mut filter = Filter::new(config);
             let mut sink = |_: Event<'_>| true;
-            filter.push(body.as_bytes(), false, config, &mut sink).unwrap();
+            filter.push(body.as_bytes(), false, -1, config, &mut sink).unwrap();
             let passes = filter.passes();
             for _ in 0..100 {
-                filter.push(b" ", false, config, &mut sink).unwrap();
-                filter.push(b"\t", false, config, &mut sink).unwrap();
+                filter.push(b" ", false, -1, config, &mut sink).unwrap();
+                filter.push(b"\t", false, -1, config, &mut sink).unwrap();
             }
             assert_eq!(filter.passes(), passes, "{lead:?}{fence}{end:?}");
-            filter.push(end.as_bytes(), false, config, &mut sink).unwrap();
+            filter.push(end.as_bytes(), false, -1, config, &mut sink).unwrap();
             assert!(filter.passes() > passes, "{lead:?}{fence}{end:?}");
 
             let blanks = " \t".repeat(100);
@@ -772,9 +774,9 @@ fn blanks_after_a_closing_fence_wait_without_another_pass() {
         // After an inline span the next byte decides, a blank too.
         let mut filter = Filter::new(config);
         let mut sink = |_: Event<'_>| true;
-        filter.push(format!("x `{call}`").as_bytes(), false, config, &mut sink).unwrap();
+        filter.push(format!("x `{call}`").as_bytes(), false, -1, config, &mut sink).unwrap();
         let passes = filter.passes();
-        filter.push(b" ", false, config, &mut sink).unwrap();
+        filter.push(b" ", false, -1, config, &mut sink).unwrap();
         assert!(filter.passes() > passes);
     }
 
@@ -783,9 +785,9 @@ fn blanks_after_a_closing_fence_wait_without_another_pass() {
     config.reasoning.close = b"</think> ".to_vec();
     let mut filter = Filter::new(&config);
     let mut sink = |_: Event<'_>| true;
-    filter.push(format!("```\n{call}\n```").as_bytes(), false, &config, &mut sink).unwrap();
+    filter.push(format!("```\n{call}\n```").as_bytes(), false, -1, &config, &mut sink).unwrap();
     let passes = filter.passes();
-    filter.push(b" ", false, &config, &mut sink).unwrap();
+    filter.push(b" ", false, -1, &config, &mut sink).unwrap();
     assert!(filter.passes() > passes);
 }
 
@@ -870,7 +872,7 @@ fn a_retracted_streamed_call_ends_the_stream_unsafely() {
 fn a_stopping_sink_stops_the_stream() {
     let mut stream = Stream::new(config(Initial::Content, ToolChoice::None, false));
     let mut sink = |_: Event<'_>| false;
-    assert_eq!(stream.feed(b"text", &mut Stub, &mut sink), Err(Error::Stopped));
+    assert_eq!(stream.feed(b"text", -1, &mut Stub, &mut sink), Err(Error::Stopped));
     assert_eq!(stream.finish(true, false, &mut Stub, &mut sink), Err(Error::Internal));
 }
 
@@ -901,10 +903,10 @@ fn a_panic_inside_feed_leaves_the_stream_refusing_input() {
     let mut stream = Stream::new(config);
     let mut sink = |_: Event<'_>| true;
     let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        stream.feed(b"<tool_call>{", &mut Panicking, &mut sink)
+        stream.feed(b"<tool_call>{", -1, &mut Panicking, &mut sink)
     }));
     assert!(panicked.is_err());
-    assert_eq!(stream.feed(b"x", &mut Stub, &mut sink), Err(Error::Internal));
+    assert_eq!(stream.feed(b"x", -1, &mut Stub, &mut sink), Err(Error::Internal));
     assert_eq!(stream.finish(true, false, &mut Stub, &mut sink), Err(Error::Internal));
 }
 
@@ -1029,4 +1031,102 @@ fn a_typed_dialect_keeps_its_string_flags() {
         assert_eq!(error.is_none(), complete, "{text}");
         assert_eq!(whole[2], format!(r#"tools [("t", "{arguments}", {complete})]"#), "{text}");
     }
+}
+
+// The whole-response parse (`crate::parse::parse`) under a response format
+// or the tool grammar gates the reasoning delimiters on the recorded spans
+// of emitted control tokens, exactly like the plain path: a delimiter
+// spelled in ordinary text is prose, and only an emitted token moves the
+// phase.
+
+/// The whole-response parse of `raw` under `config`, with `spans` as the
+/// byte ranges the runner emitted as single control tokens.
+fn parse_whole(
+    config: &Config,
+    raw: &[u8],
+    spans: Option<&[(usize, usize)]>,
+) -> Result<Parsed, Error> {
+    let mut quotes = QuoteTracker::default();
+    crate::parse::parse(
+        raw,
+        config,
+        spans,
+        true,  // enforce_required
+        false, // partial
+        false, // track
+        &mut quotes,
+        &mut Stub,
+    )
+}
+
+/// Assembles a raw response from `parts` and returns it with the byte
+/// ranges of the parts listed in `emitted` (0-based indices into `parts`).
+fn response_with_spans(parts: &[&[u8]], emitted: &[usize]) -> (Vec<u8>, Vec<(usize, usize)>) {
+    let mut raw = Vec::new();
+    let mut spans = Vec::new();
+    for (index, part) in parts.iter().enumerate() {
+        if emitted.contains(&index) {
+            spans.push((raw.len(), raw.len() + part.len()));
+        }
+        raw.extend_from_slice(part);
+    }
+    (raw, spans)
+}
+
+#[test]
+fn a_spelled_reasoning_close_is_prose_in_structured_mode() {
+    let mut config = config(Initial::Auto, ToolChoice::None, false);
+    config.mode = Mode::Structured;
+    let open = &config.reasoning.open;
+    let close = &config.reasoning.close;
+    let separator = &config.markup.reasoning_separator;
+    // The model writes the close once inside prose and once as an emitted
+    // token; only the emitted one ends the phase.
+    let prose = b"Think about </think> and then answer.".to_vec();
+    let (raw, spans) =
+        response_with_spans(&[open, &prose, close, separator, b"The answer."], &[0, 2]);
+
+    let parsed = parse_whole(&config, &raw, Some(&spans)).unwrap();
+    assert_eq!(parsed.reasoning, prose);
+    assert_eq!(parsed.text, b"The answer.");
+
+    // A backend reporting no token identities keeps the legacy detection:
+    // the first spelling ends the phase.
+    let legacy = parse_whole(&config, &raw, None).unwrap();
+    assert_eq!(legacy.reasoning, b"Think about ");
+    assert_eq!(legacy.text, b" and then answer.</think>\r\nThe answer.");
+}
+
+#[test]
+fn a_spelled_reasoning_close_is_prose_in_tool_only_mode() {
+    let mut config = config(Initial::Auto, ToolChoice::Auto, false);
+    config.mode = Mode::ToolOnly;
+    let open = &config.reasoning.open;
+    let close = &config.reasoning.close;
+    let separator = &config.markup.reasoning_separator;
+    // A close quoted inside the reasoning prose is data; the phase ends at
+    // the emitted token.
+    let (raw, spans) = response_with_spans(
+        &[open, b"Plan. ", close, b" more ", close, separator, b"Answer."],
+        &[0, 4],
+    );
+
+    let parsed = parse_whole(&config, &raw, Some(&spans)).unwrap();
+    assert_eq!(parsed.reasoning, b"Plan. </think> more ");
+    assert_eq!(parsed.text, b"Answer.");
+}
+
+#[test]
+fn a_spelled_reasoning_opener_is_prose_in_structured_mode() {
+    let mut config = config(Initial::Auto, ToolChoice::None, false);
+    config.mode = Mode::Structured;
+    let open = &config.reasoning.open;
+    let close = &config.reasoning.close;
+    // The backend reports token identities, but none of them covers the
+    // opener: the spelled markup is prose and no phase opens.
+    let raw = [open.as_slice(), b" prose ".as_slice(), close.as_slice()].concat();
+
+    let parsed = parse_whole(&config, &raw, Some(&[])).unwrap();
+    assert_eq!(parsed.reasoning, b"");
+    assert_eq!(parsed.text, raw.as_slice());
 }
