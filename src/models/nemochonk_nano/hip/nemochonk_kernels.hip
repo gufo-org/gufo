@@ -699,6 +699,19 @@ __global__ __launch_bounds__(kRecurThreads) void GdpRecurKernel(
   const int h = blockIdx.x;
   const int j = blockIdx.y * kRecurRowsPerBlock + threadIdx.x / kRecurLanes;
   const int sub = threadIdx.x % kRecurLanes;
+  // A row's sum over its eight lanes is one LDS round trip (each lane writes
+  // its partial, then reads the row's eight back) instead of three serial
+  // shuffles. The adds follow the xor 4, 2, 1 butterfly's order, so every
+  // lane gets the same bits. One wave a block: LDS is in order, no barrier.
+  static_assert(kRecurThreads == 32 && kRecurLanes == 8, "one-wave row sum");
+  __shared__ __attribute__((aligned(16))) float red[kRecurThreads];
+  using f4 = float __attribute__((ext_vector_type(4)));
+  const auto row_sum = [&](float v) __attribute__((always_inline)) {
+    red[threadIdx.x] = v;
+    const f4* r = reinterpret_cast<const f4*>(red + (threadIdx.x & ~7));
+    const f4 a = r[0], c = r[1];
+    return ((a.x + c.x) + (a.z + c.z)) + ((a.y + c.y) + (a.w + c.w));
+  };
   float* st = state + (static_cast<std::size_t>(h) * kGdpValue + j) * kGdpKey +
               sub * kRecurKeys;
   float s[kRecurKeys];
@@ -767,7 +780,7 @@ __global__ __launch_bounds__(kRecurThreads) void GdpRecurKernel(
 #pragma unroll
           for (int i = 0; i < kRecurKeys; ++i)
             dot = fmaf(s[i], cur.k[step][i], dot);
-          dot = GroupSum<kRecurLanes>(dot);
+          dot = row_sum(dot);
           const float delta = (cur.v[step] - dot) * cur.b[step];
 #pragma unroll
           for (int i = 0; i < kRecurKeys; ++i)
@@ -777,7 +790,7 @@ __global__ __launch_bounds__(kRecurThreads) void GdpRecurKernel(
 #pragma unroll
         for (int i = 0; i < kRecurKeys; ++i)
           o = fmaf(s[i], cur.q[i], o);
-        o = GroupSum<kRecurLanes>(o);
+        o = row_sum(o);
         if (sub == 0)
           out[static_cast<std::size_t>(t) * ldo + h * kGdpValue + j] =
               o * qscale;
