@@ -64,6 +64,17 @@ turn still reuses everything up to it.
 
 ## RAM
 
+A conversation's state lives in up to three places. The session that answered
+the last turn holds it in GPU memory, and the next turn continues there
+without restoring anything. Checkpoints are captured into host RAM, which a
+restart clears, and with `--cache-disk` they're also written to disk while the
+server is idle. A request that doesn't continue a session restores the longest
+matching checkpoint from RAM or disk into a free session.
+
+![A conversation's state lives in a GPU session, is captured into RAM checkpoints and written to disk when idle, and is restored from either tier into a session.](figures/cache-tiers.svg)
+
+*Figure 2. State moves down from the GPU to RAM and disk, and is restored from whichever tier holds it.*
+
 The cache lives in host RAM. By default it takes half of the RAM available
 when the model loads, up to 32 GiB, and always leaves 4 GiB for the system.
 
@@ -73,8 +84,7 @@ gufo serve llm --model "$MODEL" --cache-ram-bytes 17179869184   # 16 GiB
 
 `--cache-ram-bytes` takes a byte count; `0` means automatic and `off` turns the
 RAM cache off. When the cache is full, Gufo drops the checkpoints it ranks as
-least useful; the [cache reference](internal/cache.md#what-gets-retained)
-describes the order. More RAM keeps more conversations warm; the startup log
+least useful first. More RAM keeps more conversations warm; the startup log
 reports the budget it settled on.
 
 To let the cache use all free RAM except what you keep for the system, set
@@ -146,7 +156,26 @@ Each response reports how much was reused: `timings.cache_n` tokens came from
 the cache and `timings.prompt_n` were processed. In Prometheus,
 `llamacpp:prompt_tokens_cached_total` adds them up.
 
-When `cache_n` is lower than you expect, start the server with
-`--log-level debug`: each skipped checkpoint is logged with the reason it
-didn't match. The [cache reference](internal/cache.md) explains every log line
-and the design behind the cache.
+Chat Completions responses also carry `usage.gufo`, and the request log the
+same fields:
+
+- `cache_hit`, and on a miss `cache_miss_reason`: `no_checkpoint`,
+  `prefix_changed`, `input_changed`, `no_compatible_boundary` or `disabled`;
+- `cache_common_prefix_tokens`, the longest prefix any stored prompt shares,
+  and `cache_checkpoint_tokens`, the deepest checkpoint that could be restored;
+- `cache_disk_hit` when the prefix came from disk, with `cache_restore_bytes`
+  and `cache_restore_ms`;
+- `shared_prefix_wait_ms`, the time spent waiting for a concurrent request
+  that was prefilling the same prefix.
+
+Read them across turns:
+
+- `cache_n` grows each turn while `prompt_n` stays small: healthy reuse.
+- `cache_n` stays at the same value while `prompt_n` grows: the checkpoint
+  stopped advancing, often because the client rewrites earlier messages.
+- A large `cache_common_prefix_tokens` on a miss: a long prefix matched but
+  couldn't be resumed, after an edit in the middle of the history or an
+  evicted checkpoint.
+
+With `--log-level debug`, each skipped checkpoint is logged with the reason it
+didn't match.

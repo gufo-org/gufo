@@ -7,7 +7,7 @@ short, consistent and readable by people and agents alike.
 
 | Path | Audience | Published |
 | --- | --- | --- |
-| `docs/*.md`, `docs/<section>/*.md` (`models/`, `install/`) | People using or extending Gufo | Website, one copy per release |
+| `docs/*.md`, `docs/<section>/*.md` (`models/`, `install/`, `cli/`, `server/`, `two-machines/`) | People using or extending Gufo | Website, one copy per release |
 | `docs/figures/` | Figures for public pages | Website, with the pages |
 | `docs/internal/` | Contributors and agents working on Gufo | Repository only |
 | `docs/internal/models/<model>/` | Implementation notes (`README.md`), benchmarks, quality and experiment evidence | Repository only |

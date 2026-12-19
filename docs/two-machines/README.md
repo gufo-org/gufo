@@ -12,6 +12,10 @@ Flash the machines swap whole rows, so they use one machine's arithmetic and
 replies are identical to one machine's. With Qwen3.8-Flash-Next they add their
 partial sums, so a reply can differ slightly from one machine's.
 
+![Rank 0 serves HTTP and holds half of each weight; rank 1 holds the other half; they combine results over two USB4 cables and pair over the ordinary network.](../figures/two-machines-pair.svg)
+
+*Figure 1. Clients reach rank 0 only; the halves meet over USB4, the control messages over the network.*
+
 As of December 17, 2026, with DeepSeek V4.1 Flash `UD-Q2_K_XL` (186 GiB),
 greedy, one user, both machines at the same power limits:
 
@@ -25,15 +29,15 @@ greedy, one user, both machines at the same power limits:
 One machine streams most of this model's experts from its SSD. The pair keeps
 all of them in memory. Qwen3.8-Flash-Next fits one machine; on a pair, as of the same date, one user
 decodes 36 tokens/s against 31 with AR and 61 against 45 with MTP, and prompts
-prefill at 1,823 against 1,514 tokens/s after 32,768 tokens of context
-([benchmarks](internal/models/qwen3.8-flash-next/BENCHMARKS.md#two-hosts-over-rdma)).
-The [full benchmarks](internal/models/deepseek-v4.1-flash/BENCHMARKS.md#tp2-pair)
-list the settings and raw results.
+prefill at 1,823 against 1,514 tokens/s after 32,768 tokens of context.
+The benchmarks of [DeepSeek V4.1 Flash](https://gufo.blog/benchmarks/deepseek-v4-1-flash)
+and [Flash-Next](https://gufo.blog/benchmarks/qwen3-8-flash-next) list the
+settings and every pair result.
 
 ## Supported models
 
-- [DeepSeek V4.1 Flash](models/deepseek-v4.1-flash.md), AR and DSpark.
-- [Qwen3.8-Flash-Next](models/qwen3.8-flash-next.md), AR and MTP; a DFlash2 drafter is refused.
+- [DeepSeek V4.1 Flash](../models/deepseek-v4.1-flash.md), AR and DSpark.
+- [Qwen3.8-Flash-Next](../models/qwen3.8-flash-next.md), AR and MTP; a DFlash2 drafter is refused.
 
 Other models refuse `--tp-world-size 2` when they load.
 
@@ -60,67 +64,19 @@ and 1000: as of December 17, 2026, other values gave the pair the same decode
 speed within 1%. Each rank keeps its own threads off the CPUs that take the
 link's interrupts, so don't pin a rank to those CPUs.
 
-Check each machine with:
+Set the machines up in this order:
 
-```sh
-gufo diagnose --section rdma
-```
+1. [Set up the USB4 link](link.md): the RDMA driver on NixOS or by hand, and
+   the check that both machines see the link.
+2. [USB4 H2H Enhancement](h2h.md): the firmware setting that doubles the
+   link's speed, on NixOS or by hand. Optional, and the pair results above
+   were measured with it.
+3. [Start a pair](#start-a-pair), below.
 
-The `rdma` check must pass and list the link's device as `active` with RoCE v2
-GIDs. Note the device name and the GID index of the link's address; the pair
-needs both.
+When something goes wrong:
 
-## Set up the link on NixOS
-
-Gufo's flake has a NixOS module for the USB4 link. It builds the driver for
-your kernel, creates the dummy network device whose address fills the RoCE
-GIDs, and installs three tools. On other systems, follow the
-[manual setup](internal/server.md#link).
-
-```nix
-{
-  imports = [ gufo.nixosModules.usb4-rdma ];
-  hardware.gufo-usb4-rdma = {
-    enable = true;
-    address = "192.168.240.1/24"; # 192.168.240.2/24 on the other machine
-    tools.groups = [ "wheel" ]; # may run gufo-usb4-tune and gufo-usb4-reset
-    firewall.interfaces = [ "eth0" ];
-    firewall.ports = [ 29600 29601 29602 ]; # rank 0's --tp-bind port and the next two
-  };
-}
-```
-
-By default (`ringfix.enable = true`) the module applies fixes for the kernel's
-thunderbolt driver as kernel patches. Your kernel then differs from the one in
-the NixOS binary cache, so the first switch builds it locally; reboot after
-it. `ringfix.enable = false` keeps the cached kernel, without the fixes for
-ring stalls of about 75 ms, an XDomain use-after-free and stale XDomains after
-the thunderbolt driver unloads with a peer connected. Driver parameters set in the module also apply at the next
-boot. The driver comes from Gufo's `donnerkeule` flake input.
-
-- `gufo-usb4-status` shows each cable's partner, speed and lanes, without
-  touching the link.
-- `gufo-usb4-reset` reloads the RDMA driver on this machine.
-- `gufo-usb4-tune show` lists the driver's run-time parameters;
-  `gufo-usb4-tune` sets them.
-
-Set `linkKick = true` on one machine, not both: it resets that machine's USB4
-router when a cable stays down for minutes after both rebooted together.
-
-`h2h.enable = true` applies AMD's **USB4 H2H Enhancement** at each boot, which
-lifts a cap of about 10 Gb/s per USB4 DMA path; the pair results above were
-measured with it. It runs only on the board and BIOS versions listed in
-`h2h.verifiedBoards` (by default a Framework Desktop and a GMKtec EVO-X2, each
-at one BIOS version) and skips H2H elsewhere.
-
-> **Warning:** H2H writes to the SMU through the BIOS mailbox, and a wrong
-> message can hang the machine until its watchdog resets it. The next boot
-> then skips H2H. To retry, delete the file at `h2h.markerPath` and reboot. If
-> a boot still hangs, add `systemd.mask=gufo-usb4-h2h.service` to the kernel
-> command line.
-
-The [server reference](internal/server.md#nixos-module) describes each part
-of the module.
+- [Troubleshooting](troubleshooting.md): a link that stops, slows down or
+  fails to pair.
 
 ## Start a pair
 
@@ -190,28 +146,11 @@ on neither.
   and exits. Run both under a supervisor that restarts them together; a
   restarted rank pairs again.
 
-The [server reference](internal/server.md#tp2-across-two-hosts) covers
-pairing timeouts, shutdown and the disk tier in detail.
+- Rank 0 waits up to 12 minutes for rank 1 to pair, then each waits up to
+  60 minutes for the other to load. The first start hashes the model files;
+  later starts reuse the digest.
+- A graceful stop can take up to 10 minutes on each rank while the cache
+  finishes its disk writes. Give both supervisors stop timeouts that long
+  (`TimeoutStopSec`, `docker stop -t`), and restart rank 1 whenever rank 0
+  restarts, because rank 1 exits with status 0 after a graceful stop.
 
-## Troubleshooting
-
-- **The pair stops with `Work Request Flushed Error`, and new pairs fail
-  with `Transport endpoint is not connected` while the ports still show
-  `active`.** The driver stopped the link after a failed transfer. Stop
-  both ranks, then run `gufo-usb4-reset` on both machines. Without the NixOS
-  module, reload the driver by hand:
-  `sudo rmmod thunderbolt_ibverbs && sudo modprobe thunderbolt_ibverbs roce_netdev=tbv0`.
-  If `gufo diagnose --section rdma` doesn't list the devices as `active`
-  again, reboot both machines.
-- **A cable is missing or slow in `gufo-usb4-status`.** `STALE XDomain`
-  needs a reboot of that machine. `10.0 Gb/s x2` instead of `20.0 Gb/s x2`
-  needs that cable unplugged and plugged back in. A cable with no entry comes
-  back through `linkKick`; otherwise reboot either machine or replug it. Don't
-  unload or unbind the thunderbolt driver by hand: on Linux 7.3 that leaves
-  the cable down until a reboot.
-- **The pair fails to connect after a driver reload.** The same cable can
-  get a different device name on each machine. Match the devices by their
-  node GUID (`/sys/class/infiniband/<device>/node_guid`) and pass each
-  machine its own name in `--tp-rdma-device`.
-- **Rank 1 refuses the prompt cache size.** Set the same, smaller
-  `--cache-ram-bytes` on both (see [Memory](#memory)).

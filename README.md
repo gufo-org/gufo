@@ -19,15 +19,16 @@
 
 Gufo is an open-source inference engine for AMD Ryzen AI machines with
 unified memory: Strix Halo, Gorgon Halo, Strix Point and Gorgon Point, from
-32 GiB to 192 GiB. It serves text, embedding, speech, image, video and music
-models over OpenAI-compatible APIs, from a single binary with kernels tuned
+32 GiB to 192 GiB. It serves language and vision, embedding, reranking, speech
+recognition, speech synthesis, image, video and music models over
+OpenAI-compatible APIs, from a single binary with kernels tuned
 for RDNA 3.5. It runs on Linux, where releases are built and tested, and
 natively on Windows.
 
 Gufo supports at most two models per slot of each class, the best that fit,
 and checks each one against the original before optimizing it. Its cache is built for coding agents that
 resend long conversations, and extensions let you bring your own model. Large
-models can also run across [two machines](docs/two-machines.md) joined by USB4.
+models can also run across [two machines](docs/two-machines/README.md) joined by USB4.
 
 ## Choose a model
 
@@ -143,7 +144,7 @@ The documentation is on [gufo.blog/docs](https://gufo.blog/docs), one version
 per release, and in [`docs/`](docs/README.md) for the development version.
 
 - **Get started:** [install](docs/install/README.md), [models](docs/models/README.md),
-  [command line](docs/cli.md), [server API](docs/server.md).
+  [command line](docs/cli/README.md), [server API](docs/server/README.md).
 - **Run it well:** [cache](docs/cache.md),
   [troubleshooting](docs/troubleshooting.md), [benchmarks](docs/benchmarks.md),
   [versions](docs/versions.md).

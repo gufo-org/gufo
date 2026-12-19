@@ -1,16 +1,17 @@
 # Benchmarks
 
-The speeds on the model pages and on [gufo.blog](https://gufo.blog/benchmarks)
-come from one method. This page explains what the numbers mean and how to
-measure your own.
+Every model's measured speed, against its reference project, is on the
+[benchmarks page](https://gufo.blog/benchmarks). This page explains what the
+numbers mean and how to measure your own.
 
 ## What is measured
 
 Every number comes from a release-mode build on an AMD Strix Halo with 128 GiB
 of memory, unless its table names another machine, and each one carries the
-date it was measured. Every model keeps
-its results in one file, and the tables on its benchmark page are generated
-from that file.
+date it was measured. Each model has
+its own page there, such as
+[Qwen3.8 Flash-Next](https://gufo.blog/benchmarks/qwen3-8-flash-next),
+generated from the results file the model keeps.
 
 - **Prefill** (pp) is how fast Gufo reads the prompt, in tokens per second.
   Text models use a 2,048-token prompt.

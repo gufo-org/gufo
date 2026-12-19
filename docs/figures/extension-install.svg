@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="292" viewBox="0 0 760 292" role="img" aria-labelledby="extension-install-title">
+<title id="extension-install-title">gufo extension install resolves a registry release, fetches its pinned revision, checks the digest and conflicts, builds and verifies a module, stores it, and later gufo commands such as gufo serve load it.</title>
+<style>
+/* Canonical figure style. Every SVG under docs/ embeds this block verbatim
+   inside its style element; tools/ci/check-docs.py compares it. Colors match the
+   website (gufo.blog) tokens and the blog figure palette. Fonts read the
+   site's variables when the SVG is inlined there and fall back to system
+   fonts inside a GitHub image. */
+.fig-bg { fill: #eceee6; stroke: #c0c5b8; stroke-width: 1; }
+.fig-panel { fill: #f7f8f3; stroke: #c0c5b8; stroke-width: 1; }
+.fig-head { font: 10.5px var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); letter-spacing: 0.06em; text-transform: uppercase; fill: #737a72; }
+.fig-title { font: 11px var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); fill: #141714; }
+.fig-sub { font: italic 10.5px var(--font-sans, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif); fill: #545a54; }
+.fig-note { font: italic 11px var(--font-sans, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif); fill: #3a3f3a; }
+.fig-flow { fill: none; stroke: #545a54; stroke-width: 1.2; stroke-opacity: 0.6; }
+.fig-dash { fill: none; stroke: #545a54; stroke-width: 1.2; stroke-dasharray: 5 3; }
+.fig-arrowhead { fill: #545a54; }
+.fig-box { stroke-width: 1.4; }
+.fig-green { fill: #e8efea; stroke: #3f7a4f; }
+.fig-blue { fill: #eaf0f6; stroke: #4f86b8; }
+.fig-teal { fill: #e8f1f1; stroke: #3d8a8a; }
+.fig-amber { fill: #f8efe6; stroke: #c27a2c; }
+.fig-plum { fill: #f3ebf1; stroke: #9a5c8a; }
+.fig-rose { fill: #f6e7ed; stroke: #b8336a; }
+.fig-muted { fill: #e2e5db; stroke: #c0c5b8; }
+</style>
+<defs>
+  <marker id="extension-install-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+    <path d="M0 0 L8 4 L0 8 z" class="fig-arrowhead"/>
+  </marker>
+</defs>
+<rect x="0.5" y="0.5" width="759" height="291" rx="10" class="fig-bg"/>
+
+<text x="24" y="30" class="fig-head">gufo extension install</text>
+<rect x="24" y="42" width="156" height="68" rx="8" class="fig-box fig-plum"/>
+<text x="102" y="64" class="fig-title" text-anchor="middle">registry release</text>
+<text x="102" y="82" class="fig-sub" text-anchor="middle">source URL, revision,</text>
+<text x="102" y="97" class="fig-sub" text-anchor="middle">tree digest</text>
+<path d="M182 76 L206 76" class="fig-flow" marker-end="url(#extension-install-arrow)"/>
+<rect x="208" y="42" width="156" height="68" rx="8" class="fig-box fig-blue"/>
+<text x="286" y="64" class="fig-title" text-anchor="middle">fetch</text>
+<text x="286" y="82" class="fig-sub" text-anchor="middle">clone, check out</text>
+<text x="286" y="97" class="fig-sub" text-anchor="middle">the pinned revision</text>
+<path d="M366 76 L390 76" class="fig-flow" marker-end="url(#extension-install-arrow)"/>
+<rect x="392" y="42" width="156" height="68" rx="8" class="fig-box fig-blue"/>
+<text x="470" y="64" class="fig-title" text-anchor="middle">digest check</text>
+<text x="470" y="82" class="fig-sub" text-anchor="middle">tree SHA-256 must</text>
+<text x="470" y="97" class="fig-sub" text-anchor="middle">match the registry</text>
+<path d="M550 76 L574 76" class="fig-flow" marker-end="url(#extension-install-arrow)"/>
+<rect x="576" y="42" width="156" height="68" rx="8" class="fig-box fig-blue"/>
+<text x="654" y="64" class="fig-title" text-anchor="middle">conflict checks</text>
+<text x="654" y="82" class="fig-sub" text-anchor="middle">names, providers,</text>
+<text x="654" y="97" class="fig-sub" text-anchor="middle">files, dependencies</text>
+<path d="M654 112 L654 131 L102 131 L102 150" class="fig-flow" marker-end="url(#extension-install-arrow)"/>
+<rect x="24" y="152" width="156" height="68" rx="8" class="fig-box fig-blue"/>
+<text x="102" y="174" class="fig-title" text-anchor="middle">build module</text>
+<text x="102" y="192" class="fig-sub" text-anchor="middle">with the SDK against</text>
+<text x="102" y="207" class="fig-sub" text-anchor="middle">the extension API</text>
+<path d="M182 186 L206 186" class="fig-flow" marker-end="url(#extension-install-arrow)"/>
+<rect x="208" y="152" width="156" height="68" rx="8" class="fig-box fig-blue"/>
+<text x="286" y="174" class="fig-title" text-anchor="middle">verify</text>
+<text x="286" y="192" class="fig-sub" text-anchor="middle">load it, register</text>
+<text x="286" y="207" class="fig-sub" text-anchor="middle">its providers once</text>
+<path d="M366 186 L390 186" class="fig-flow" marker-end="url(#extension-install-arrow)"/>
+<rect x="392" y="152" width="156" height="68" rx="8" class="fig-box fig-green"/>
+<text x="470" y="174" class="fig-title" text-anchor="middle">store</text>
+<text x="470" y="192" class="fig-sub" text-anchor="middle">&lt;store&gt;/&lt;name&gt;/</text>
+<text x="470" y="207" class="fig-sub" text-anchor="middle">source and module</text>
+<path d="M550 186 L574 186" class="fig-dash" marker-end="url(#extension-install-arrow)"/>
+<rect x="576" y="152" width="156" height="68" rx="8" class="fig-box fig-teal"/>
+<text x="654" y="174" class="fig-title" text-anchor="middle">gufo serve</text>
+<text x="654" y="192" class="fig-sub" text-anchor="middle">loads the module,</text>
+<text x="654" y="207" class="fig-sub" text-anchor="middle">registers providers</text>
+
+<text x="24" y="250" class="fig-note">A directory or Git URL has no reviewed digest: install warns and asks for confirmation instead.</text>
+<text x="24" y="268" class="fig-note">Modules are named by build ID; after a Gufo upgrade the module is skipped until gufo extension update.</text>
+</svg>

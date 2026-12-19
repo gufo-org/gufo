@@ -420,7 +420,7 @@ bandwidth rather than helping.
 
 Use `low_rank_bench --factors f16` (the default) or `--factors f32` to compare dense and indexed launches at the two factor widths.
 
-On December 12, 2026, a scan of these F32 files compared two rules for rounding to F16. The strict rule keeps a whole tensor in FP32 if any nonzero value rounds to zero. The [registration rule](../cli.md#text-models) allows that rounding up to 2^-11 of the tensor’s largest magnitude. Both reject overflow. In these files each affected tensor switches to F16, and the largest value rounded to zero was at most 1.32e-6 of its tensor’s peak. A uniformly tiny tensor stays FP32.
+On December 12, 2026, a scan of these F32 files compared two rules for rounding to F16. The strict rule keeps a whole tensor in FP32 if any nonzero value rounds to zero. The [registration rule](../cli/text.md) allows that rounding up to 2^-11 of the tensor’s largest magnitude. Both reject overflow. In these files each affected tensor switches to F16, and the largest value rounded to zero was at most 1.32e-6 of its tensor’s peak. A uniformly tiny tensor stays FP32.
 
 | Adapter | Tensors stored as F16 | Tensors with values rounded to zero | Values rounded to zero | Resident bytes, strict → relative cutoff |
 | --- | ---: | ---: | ---: | ---: |

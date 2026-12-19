@@ -2,7 +2,7 @@
 
 The complete contract of `gufo serve`: execution and queues, every endpoint and
 field, errors, lifecycle, metrics and logs. The user-facing guide is
-[server](../server.md); this page holds the detail behind it. Supported fields
+[server](../server/README.md); this page holds the detail behind it. Supported fields
 behave as documented here, and unsupported ones return explicit errors. Gufo
 doesn't reproduce OpenAI-hosted storage, billing, organization or account
 behavior.
@@ -55,7 +55,7 @@ Python may serve development tools and conformance tests, never requests.
 One `gufo` executable holds every built model graph, tokenizer and HIP kernel;
 `chat` and `prompt` drive the same scheduler without HTTP, `video` runs the H3
 route the video worker uses, and `transcribe` the ASR route. Commands and
-options are in the [command line](../cli.md).
+options are in the [command line](../cli/README.md).
 
 ## Model execution
 
@@ -1664,7 +1664,7 @@ gufo serve llm --model flash-next-q4 --speculative mtp --mtp-model "$MTP" \
 ### Link
 
 Each host needs an RDMA device on a link the two hosts share; check it as
-[two machines](../two-machines.md#hardware) shows.
+[two machines](../two-machines/README.md#hardware) shows.
 
 - **InfiniBand** cards with a direct cable need no further options.
 - **RoCE v2** needs the GID index of the address the hosts reach each other
@@ -1735,7 +1735,7 @@ over this link are in the model's
 
 `gufo.nixosModules.usb4-rdma` (`.devops/nix/usb4-rdma/`) imports the
 donnerkeule NixOS module from Gufo's `donnerkeule` flake input and sets
-`hardware.gufo-usb4-rdma`. [Two machines](../two-machines.md#set-up-the-link-on-nixos)
+`hardware.gufo-usb4-rdma`. [Two machines](../two-machines/link.md#on-nixos)
 shows the user-facing setup; the option descriptions in `module.nix` are the
 reference. What it configures, and why:
 
@@ -1875,7 +1875,7 @@ apply to the submitted history, including base64 images.
 The HTTP transport bounds connection count and request-body size. The scheduler
 bounds admission and output buffering and propagates client cancellation to
 model runners. An in-flight GPU operation may finish before its request retires.
-See the [command line](../cli.md) for supported configuration flags.
+See the [command line](../cli/README.md) for supported configuration flags.
 
 Admission groups text requests by client IP address across chat and
 compatibility endpoints. The client is the socket peer, except that a loopback

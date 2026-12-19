@@ -111,7 +111,7 @@ hidden rows. Seeded sampled requests and batched cycles keep the ordinary
 width, so their proposals and random draws do not depend on scheduling.
 
 The official template defaults to thinking on, `xhigh` effort and preserving
-prior reasoning. Use the [reasoning controls](../../../server.md#reasoning-controls)
+prior reasoning. Use the [reasoning controls](../../../server/text.md#reasoning)
 for explicit effort/thinking overrides. Native context is 262144. A larger
 context needs YaRN and `--enable-yarn`: `gufo serve llm` refuses to
 start with `--context` above 262144 without it, and `gufo bench` refuses a

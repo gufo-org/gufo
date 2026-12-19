@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="240" viewBox="0 0 760 240" role="img" aria-labelledby="speculative-decoding-title">
+<title id="speculative-decoding-title">The drafter proposes four tokens; the model checks them in one pass, keeps the first two, replaces the third with its own token and drops the rest.</title>
+<style>
+/* Canonical figure style. Every SVG under docs/ embeds this block verbatim
+   inside its style element; tools/ci/check-docs.py compares it. Colors match the
+   website (gufo.blog) tokens and the blog figure palette. Fonts read the
+   site's variables when the SVG is inlined there and fall back to system
+   fonts inside a GitHub image. */
+.fig-bg { fill: #eceee6; stroke: #c0c5b8; stroke-width: 1; }
+.fig-panel { fill: #f7f8f3; stroke: #c0c5b8; stroke-width: 1; }
+.fig-head { font: 10.5px var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); letter-spacing: 0.06em; text-transform: uppercase; fill: #737a72; }
+.fig-title { font: 11px var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); fill: #141714; }
+.fig-sub { font: italic 10.5px var(--font-sans, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif); fill: #545a54; }
+.fig-note { font: italic 11px var(--font-sans, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif); fill: #3a3f3a; }
+.fig-flow { fill: none; stroke: #545a54; stroke-width: 1.2; stroke-opacity: 0.6; }
+.fig-dash { fill: none; stroke: #545a54; stroke-width: 1.2; stroke-dasharray: 5 3; }
+.fig-arrowhead { fill: #545a54; }
+.fig-box { stroke-width: 1.4; }
+.fig-green { fill: #e8efea; stroke: #3f7a4f; }
+.fig-blue { fill: #eaf0f6; stroke: #4f86b8; }
+.fig-teal { fill: #e8f1f1; stroke: #3d8a8a; }
+.fig-amber { fill: #f8efe6; stroke: #c27a2c; }
+.fig-plum { fill: #f3ebf1; stroke: #9a5c8a; }
+.fig-rose { fill: #f6e7ed; stroke: #b8336a; }
+.fig-muted { fill: #e2e5db; stroke: #c0c5b8; }
+</style>
+<defs>
+  <marker id="speculative-decoding-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+    <path d="M0 0 L8 4 L0 8 z" class="fig-arrowhead"/>
+  </marker>
+</defs>
+<rect x="0.5" y="0.5" width="759" height="239" rx="10" class="fig-bg"/>
+<text x="24" y="32" class="fig-head">Drafter guesses</text>
+<rect x="24" y="44" width="170" height="44" rx="8" class="fig-box fig-muted"/>
+<text x="109" y="63" class="fig-title" text-anchor="middle">the cat sat</text>
+<text x="109" y="79" class="fig-sub" text-anchor="middle">context so far</text>
+<rect x="214" y="44" width="96" height="44" rx="8" class="fig-box fig-amber"/>
+<text x="262" y="63" class="fig-title" text-anchor="middle">on</text>
+<text x="262" y="79" class="fig-sub" text-anchor="middle">guess</text>
+<rect x="324" y="44" width="96" height="44" rx="8" class="fig-box fig-amber"/>
+<text x="372" y="63" class="fig-title" text-anchor="middle">the</text>
+<text x="372" y="79" class="fig-sub" text-anchor="middle">guess</text>
+<rect x="434" y="44" width="96" height="44" rx="8" class="fig-box fig-amber"/>
+<text x="482" y="63" class="fig-title" text-anchor="middle">red</text>
+<text x="482" y="79" class="fig-sub" text-anchor="middle">guess</text>
+<rect x="544" y="44" width="96" height="44" rx="8" class="fig-box fig-amber"/>
+<text x="592" y="63" class="fig-title" text-anchor="middle">mat</text>
+<text x="592" y="79" class="fig-sub" text-anchor="middle">guess</text>
+<path d="M380 94 L380 134" class="fig-flow" marker-end="url(#speculative-decoding-arrow)"/>
+<text x="392" y="119" class="fig-note">the model checks all four in one pass</text>
+<text x="24" y="134" class="fig-head">Model keeps</text>
+<rect x="24" y="146" width="170" height="44" rx="8" class="fig-box fig-muted"/>
+<text x="109" y="165" class="fig-title" text-anchor="middle">the cat sat</text>
+<text x="109" y="181" class="fig-sub" text-anchor="middle">context so far</text>
+<rect x="214" y="146" width="96" height="44" rx="8" class="fig-box fig-green"/>
+<text x="262" y="165" class="fig-title" text-anchor="middle">on</text>
+<text x="262" y="181" class="fig-sub" text-anchor="middle">kept</text>
+<rect x="324" y="146" width="96" height="44" rx="8" class="fig-box fig-green"/>
+<text x="372" y="165" class="fig-title" text-anchor="middle">the</text>
+<text x="372" y="181" class="fig-sub" text-anchor="middle">kept</text>
+<rect x="434" y="146" width="96" height="44" rx="8" class="fig-box fig-blue"/>
+<text x="482" y="165" class="fig-title" text-anchor="middle">big</text>
+<text x="482" y="181" class="fig-sub" text-anchor="middle">its own token</text>
+<rect x="544" y="146" width="96" height="44" rx="8" class="fig-box fig-muted"/>
+<text x="592" y="165" class="fig-title" text-anchor="middle">mat</text>
+<text x="592" y="181" class="fig-sub" text-anchor="middle">dropped</text>
+<text x="24" y="218" class="fig-note">Three tokens from one step: two kept guesses, then the model's own token where it disagreed.</text>
+</svg>
