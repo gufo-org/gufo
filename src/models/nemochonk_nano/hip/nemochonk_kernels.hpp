@@ -89,6 +89,16 @@ void GemvQ8(hipStream_t s, const Q8Matrix& w, const float* x, int ldx, float* y,
             int ldy, int rows, Epilogue ep);
 
 /// Same for a dense (F32 or BF16) matrix.
+/// Copies of float4-aligned regions, all in one launch.
+struct CopyList {
+  static constexpr int kMax = 128;
+  const float* src[kMax];
+  float* dst[kMax];
+  unsigned floats[kMax];  // multiples of 4
+  int n{0};
+};
+void CopyRegions(hipStream_t s, const CopyList& list);
+
 /// One-row y[r] = sum w[r] x over the 4-bit copy.
 void GemvQ4(hipStream_t s, const Q4Matrix& w, const float* x, float* y);
 /// The 4-bit copy of rows [0, w.n) of `src` (its k).
@@ -259,9 +269,11 @@ void MoeUp(hipStream_t s, const Mxfp4Experts& up, const float* latent,
 
 /// y[t][j][m] = W_down[ids[t][j]] h[t][j]; then out[t] = sum_j w[t][j] y[t][j]
 /// (slot order), in `out` [rows][768].
+/// MoeDown, then RmsNorm of each combined row into `latn` (ld ldo): the
+/// combine and the norm in one kernel, each with its separate arithmetic.
 void MoeDown(hipStream_t s, const Mxfp4Experts& down, const float* h,
              const std::int32_t* ids, const float* weights, float* yslot,
-             float* out, int rows);
+             const float* norm_w, float* latn, int ldo, float eps, int rows);
 
 /// Index of the largest value of each row (lowest index on ties).
 /// With non-null `prob`, also the softmax probability of each argmax over

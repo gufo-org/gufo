@@ -205,6 +205,17 @@ __global__ __launch_bounds__(256) void GemvQ4Kernel(
   }
 }
 
+/// grid (blocks, regions): region blockIdx.y, float4s strided by the grid.
+__global__ __launch_bounds__(256) void CopyRegionsKernel(CopyList list) {
+  const int r = blockIdx.y;
+  const float4* src = reinterpret_cast<const float4*>(list.src[r]);
+  float4* dst = reinterpret_cast<float4*>(list.dst[r]);
+  const unsigned n = list.floats[r] / 4;
+  for (unsigned i = blockIdx.x * 256 + threadIdx.x; i < n;
+       i += gridDim.x * 256)
+    dst[i] = src[i];
+}
+
 /// One thread per 32-value block: q4 = round(q8 * 7 / max|q8|).
 __global__ void RequantQ4Kernel(const std::int8_t* __restrict__ q8,
                                 const __half* __restrict__ d8, int k, int ldq,
@@ -1546,22 +1557,39 @@ __global__ __launch_bounds__(kMoeDownWaves* kWave) void MoeDownKernel(
           threadIdx.x] = v;
 }
 
-__global__ __launch_bounds__(256) void MoeCombineKernel(
+/// grid (rows), 256 threads: row t's combine (explicit FMAs, the order the
+/// prefill combine shares: independent of the compiler's contraction
+/// choices), then RmsNormKernel's arithmetic on it.
+__global__ __launch_bounds__(256) void MoeCombineNormKernel(
     const float* __restrict__ yslot, const float* __restrict__ weights,
-    float* __restrict__ out, int total) {
-  const int idx = blockIdx.x * blockDim.x + threadIdx.x;
-  if (idx >= total)
-    return;
-  const int t = idx / kLatent, m = idx % kLatent;
-  const float* y = yslot + static_cast<std::size_t>(t) * kUsed * kLatent + m;
-  // Explicit FMAs (the order the prefill combine shares): independent of
-  // the compiler's contraction choices.
+    const float* __restrict__ norm_w, float* __restrict__ latn, int ldo,
+    float eps) {
+  static_assert(kLatent % 256 == 0, "whole values per thread");
+  constexpr int kPer = kLatent / 256;
+  __shared__ float red[32];
+  const int t = blockIdx.x;
   const float* w = weights + t * kUsed;
-  float v = w[1] * y[kLatent];
-  v = __builtin_fmaf(w[0], y[0], v);
-  for (int j = 2; j < kUsed; ++j)
-    v = __builtin_fmaf(w[j], y[j * kLatent], v);
-  out[idx] = v;
+  float v[kPer];
+  float ss = 0.0f;
+#pragma unroll
+  for (int j = 0; j < kPer; ++j) {
+    const int m = threadIdx.x + 256 * j;
+    const float* y = yslot + static_cast<std::size_t>(t) * kUsed * kLatent + m;
+    float c = w[1] * y[kLatent];
+    c = __builtin_fmaf(w[0], y[0], c);
+    for (int i = 2; i < kUsed; ++i)
+      c = __builtin_fmaf(w[i], y[i * kLatent], c);
+    v[j] = c;
+    ss = fmaf(c, c, ss);
+  }
+  ss = BlockSum(ss, red);
+  const float scale = 1.0f / sqrtf(ss / kLatent + eps);
+  float* o = latn + static_cast<std::size_t>(t) * ldo;
+#pragma unroll
+  for (int j = 0; j < kPer; ++j) {
+    const int m = threadIdx.x + 256 * j;
+    o[m] = (v[j] * scale) * norm_w[m];
+  }
 }
 
 // ---- misc ----------------------------------------------------------------
@@ -1705,6 +1733,11 @@ unsigned Blocks(std::size_t n, unsigned per) {
 }
 
 }  // namespace
+
+void CopyRegions(hipStream_t s, const CopyList& list) {
+  if (list.n > 0)
+    CopyRegionsKernel<<<dim3(16, list.n), 256, 0, s>>>(list);
+}
 
 void GemvQ4(hipStream_t s, const Q4Matrix& w, const float* x, float* y) {
   GemvQ4Kernel<<<Blocks(w.n, kGemvWaves * 2), 256, 0, s>>>(w.qs, w.d, w.n, w.k,
@@ -1976,15 +2009,14 @@ void MoeUp(hipStream_t s, const Mxfp4Experts& up, const float* latent,
 
 void MoeDown(hipStream_t s, const Mxfp4Experts& down, const float* h,
              const std::int32_t* ids, const float* weights, float* yslot,
-             float* out, int rows) {
+             const float* norm_w, float* latn, int ldo, float eps, int rows) {
   if (rows <= 0)
     return;
   MoeDownKernel<<<dim3(kLatent / kWave, kUsed, rows),
                   kMoeDownWaves * kWave, 0, s>>>(down.qs, down.e,
                                                                h, ids, yslot);
-  const int total = rows * kLatent;
-  MoeCombineKernel<<<Blocks(total, 256), 256, 0, s>>>(yslot, weights, out,
-                                                      total);
+  MoeCombineNormKernel<<<rows, 256, 0, s>>>(yslot, weights, norm_w, latn, ldo,
+                                             eps);
 }
 
 void ArgmaxRows(hipStream_t s, const float* x, int ld, int n, int rows,

@@ -1113,14 +1113,15 @@ void Engine::MoeFfn(const DeviceBlock& b, Scratch& sc, int rows,
     Mm(sc, b.latent_down, xs, kLdE, sc.lat, C::kLatent, rows,
        hipk::Epilogue::kStore);
     hipk::MoeUp(st, b.up_exps, sc.lat, sc.ids, sc.h, rows);
-    hipk::MoeDown(st, b.down_exps, sc.h, sc.ids, sc.wts, sc.yslot, sc.lat,
-                  rows);
+    hipk::MoeDown(st, b.down_exps, sc.h, sc.ids, sc.wts, sc.yslot,
+                  b.routed_norm, sc.latn, kLdLat, eps, rows);
   }
   // The normed latent only feeds latent_up: F16 in prompt passes.
   const bool latn_f16 =
       sc.prefill && kPrefillPrecision == hipk::ActPrecision::kF16;
-  hipk::RmsNorm(st, sc.lat, C::kLatent, b.routed_norm, sc.latn, kLdLat,
-                C::kLatent, rows, eps, latn_f16);
+  if (sc.prefill)
+    hipk::RmsNorm(st, sc.lat, C::kLatent, b.routed_norm, sc.latn, kLdLat,
+                  C::kLatent, rows, eps, latn_f16);
   if (xf_f16) {
     UpDownF16(st, b.up_shexp, b.down_shexp, xf, sc.hid, sc.upd, rows);
   } else {
@@ -1807,23 +1808,27 @@ void Engine::Accept(Session& s, int keep) {
 }
 
 void Engine::Rollback(Session& s, const float* snap, int keep) {
+  // Every GDP block's state and conv history back to row keep - 1, in one
+  // launch.
+  static_assert(kGdpStateFloats % 4 == 0 && kGdpConvFloats % 4 == 0);
   const std::size_t k = static_cast<std::size_t>(keep - 1);
+  hipk::CopyList list;
   for (std::size_t il = 0; il < blocks_.size(); ++il) {
     if (gdp_ordinal_[il] < 0)
       continue;
+    if (list.n + 2 > hipk::CopyList::kMax)
+      throw std::logic_error("nemochonk: rollback copy list full");
     const float* base = snap + static_cast<std::size_t>(gdp_ordinal_[il]) *
                                    (kMaxVerifyRows - 1) * kGdpSnapFloats;
-    Check(hipMemcpyAsync(s.gdp[il].state, base + k * kGdpStateFloats,
-                         kGdpStateFloats * sizeof(float),
-                         hipMemcpyDeviceToDevice, stream_),
-          "rollback");
-    Check(
-        hipMemcpyAsync(
-            s.gdp[il].conv,
-            base + (kMaxVerifyRows - 1) * kGdpStateFloats + k * kGdpConvFloats,
-            kGdpConvFloats * sizeof(float), hipMemcpyDeviceToDevice, stream_),
-        "rollback");
+    list.src[list.n] = base + k * kGdpStateFloats;
+    list.dst[list.n] = s.gdp[il].state;
+    list.floats[list.n++] = kGdpStateFloats;
+    list.src[list.n] =
+        base + (kMaxVerifyRows - 1) * kGdpStateFloats + k * kGdpConvFloats;
+    list.dst[list.n] = s.gdp[il].conv;
+    list.floats[list.n++] = kGdpConvFloats;
   }
+  hipk::CopyRegions(stream_, list);
 }
 
 std::size_t Engine::LaneSnapFloats() const {
