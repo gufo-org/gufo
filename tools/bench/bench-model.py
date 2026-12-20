@@ -47,6 +47,9 @@ WEIGHTS = {
     "inkling-2-mini": {"default": {
         "gguf": "inkling-2-mini/Inkling-2-Mini-UD-Q4_K_XL.gguf",
         "draft": "inkling-2-mini/*DFlash2*.gguf"}},
+    "nemochonk-nano": {"default": {
+        "gguf": "nemochonk-nano-95b-a7b-q4/UD-Q4_K_XL/*-00001-of-*.gguf",
+        "mtp": "nemochonk-nano-95b-a7b-q4/mtp-*.gguf"}},
     "qwen3.8-flash-next": {"default": {
         "gguf": "flash-next-q4/UD-Q4_K_XL/*-00001-of-*.gguf",
         "mtp": "flash-next-q4/MTP/mtp-*.gguf",
