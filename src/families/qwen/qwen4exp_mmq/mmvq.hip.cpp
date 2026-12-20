@@ -2107,18 +2107,22 @@ constexpr int kSketchWaves = 16;
 // Approximate logits of one row from the two-bit sketch (SketchQ4K): each
 // lane holds its groups' Q8_1 inputs, and the block's largest logit goes to
 // *max_word as sketch_order bits.
-__launch_bounds__(32 * kSketchWaves) static __global__ void mul_mat_vec_sketch2(
+template<int waves, int fixed_groups = 0>
+__launch_bounds__(32 * waves) static __global__ void mul_mat_vec_sketch2(
     const uint2* __restrict__ codes, const uint8_t* __restrict__ scales,
     const float* __restrict__ row_scales, const block_q8_1* __restrict__ input,
-    float* __restrict__ output, uint32_t* __restrict__ max_word, int groups,
+    float* __restrict__ output, uint32_t* __restrict__ max_word, int group_count,
     int rows) {
-  __shared__ float block_max[kSketchWaves];
+  constexpr int steps = fixed_groups ? fixed_groups / 32 : kSketchGroups;
+  static_assert(fixed_groups % 32 == 0);
+  const int groups = fixed_groups ? fixed_groups : group_count;
+  __shared__ float block_max[waves];
   const int lane = threadIdx.x % 32;
   const int wave = threadIdx.x / 32;
-  int xq[kSketchGroups][8];
-  float xd[kSketchGroups], xs[kSketchGroups];
+  int xq[steps][8];
+  float xd[steps], xs[steps];
 #pragma unroll
-  for (int g = 0; g < kSketchGroups; ++g) {
+  for (int g = 0; g < steps; ++g) {
     const int gi = lane + 32 * g;
     const block_q8_1& x = input[gi < groups ? gi : 0];
     __builtin_memcpy(xq[g], x.qs, sizeof(xq[g]));
@@ -2126,7 +2130,7 @@ __launch_bounds__(32 * kSketchWaves) static __global__ void mul_mat_vec_sketch2(
     xs[g] = __high2float(x.ds);
   }
   float best = -INFINITY;
-  const int row0 = (blockIdx.x * kSketchWaves + wave) * kSketchRowsPerWave;
+  const int row0 = (blockIdx.x * waves + wave) * kSketchRowsPerWave;
 #pragma unroll
   for (int r = 0; r < kSketchRowsPerWave; ++r) {
     const int row = row0 + r;
@@ -2135,7 +2139,7 @@ __launch_bounds__(32 * kSketchWaves) static __global__ void mul_mat_vec_sketch2(
     float acc = 0.0f;
     const float row_scale = row_scales[row];
 #pragma unroll
-    for (int g = 0; g < kSketchGroups; ++g) {
+    for (int g = 0; g < steps; ++g) {
       const int gi = lane + 32 * g;
       if (gi < groups) {
         const uint2 c = codes[static_cast<size_t>(row) * groups + gi];
@@ -2165,7 +2169,7 @@ __launch_bounds__(32 * kSketchWaves) static __global__ void mul_mat_vec_sketch2(
   __syncthreads();
   if (threadIdx.x == 0) {
     float m = block_max[0];
-    for (int w = 1; w < kSketchWaves; ++w)
+    for (int w = 1; w < waves; ++w)
       m = fmaxf(m, block_max[w]);
     if (m > -INFINITY)
       atomicMax(max_word, sketch_order(m));
@@ -2401,11 +2405,21 @@ void mul_mat_vec_q4k_sketch_dispatch(const void* codes, const void* scales,
                                      float margin, hipStream_t stream) {
   const int groups = k / 32;
   GGML_ASSERT(k % QK_K == 0 && groups <= 32 * kSketchGroups);
-  constexpr int rows_per_block = kSketchRowsPerWave * kSketchWaves;
-  mul_mat_vec_sketch2<<<(rows + rows_per_block - 1) / rows_per_block,
-                        32 * kSketchWaves, 0, stream>>>(
-      static_cast<const uint2*>(codes), static_cast<const uint8_t*>(scales),
-      row_scales, input, output, counters, groups, rows);
+  const auto* words = static_cast<const uint2*>(codes);
+  const auto* bytes = static_cast<const uint8_t*>(scales);
+  // Two full groups per lane: no third input load or partial-group checks.
+  if (groups == 64 && is_gfx1151_wave32()) {
+    constexpr int waves = 8;
+    constexpr int block_rows = kSketchRowsPerWave * waves;
+    mul_mat_vec_sketch2<waves, 64><<<(rows + block_rows - 1) / block_rows,
+                                      32 * waves, 0, stream>>>(
+        words, bytes, row_scales, input, output, counters, groups, rows);
+  } else {
+    constexpr int block_rows = kSketchRowsPerWave * kSketchWaves;
+    mul_mat_vec_sketch2<kSketchWaves>
+        <<<(rows + block_rows - 1) / block_rows, 32 * kSketchWaves, 0, stream>>>(
+            words, bytes, row_scales, input, output, counters, groups, rows);
+  }
   mul_mat_vec_q4k_rescore<<<(rows + 31) / 32, 32, 0, stream>>>(
       weights, input, output, counters, counters + 1, k, rows, margin);
 }

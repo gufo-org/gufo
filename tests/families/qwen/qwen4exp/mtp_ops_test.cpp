@@ -803,9 +803,10 @@ void CheckQ4KSketchRows() {
 // The greedy draft head's sketch route: every row within the margin of the
 // largest sketch logit gets the dense kernel's logit bit for bit, every other
 // row its sketch logit, the counters return to zero, and the argmax matches.
-void CheckQ4KSketch() {
-  // Not a multiple of the sketch kernel's 32 rows per block.
-  constexpr std::uint32_t kRows = 4133, kCols = 2560, kBlocks = kCols / 32;
+void CheckQ4KSketch(std::uint32_t kCols) {
+  // Not a multiple of either sketch kernel's rows per block.
+  constexpr std::uint32_t kRows = 4133;
+  const std::uint32_t kBlocks = kCols / 32;
   std::uint32_t state = 0x9E3779B9U;
   const auto next = [&] {
     state = state * 1664525U + 1013904223U;
@@ -943,7 +944,8 @@ void CheckQ4KSketch() {
 int main() {
   try {
     CheckQ4KDraftHead();
-    CheckQ4KSketch();
+    CheckQ4KSketch(2048);
+    CheckQ4KSketch(2560);
     CheckQ4KSketchRows();
     CheckRemapDraftIds();
     CheckPenaltyArgmax(257);
