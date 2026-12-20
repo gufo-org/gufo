@@ -1214,17 +1214,19 @@ bool Executor::Rollback(Session& session, std::uint32_t keep,
         std::min(session.blocks_, end / c.compress_ratio), session.blocks_);
   }
   session.spec_tokens_ = 0;
-  float* staging = logits != nullptr ? StagingRow(logits, error_msg) : nullptr;
-  if (logits != nullptr && staging == nullptr)
-    return false;
-  if (logits != nullptr &&
-      !Check(hipMemcpyAsync(
-                 staging,
-                 VerificationLogits() +
-                     static_cast<std::size_t>(keep - 1) * c.vocab_size,
-                 c.vocab_size * sizeof(float), hipMemcpyDeviceToHost, stream_),
-             "frontier download", error_msg)) {
-    return false;
+  const bool direct =
+      logits != nullptr && logits == session.pinned_frontier_ && !defer_rows_;
+  const auto download = [&](float* destination) {
+    const auto offset = static_cast<std::size_t>(keep - 1) * c.vocab_size;
+    return Check(hipMemcpyAsync(destination, VerificationLogits() + offset,
+                                c.vocab_size * sizeof(float),
+                                hipMemcpyDeviceToHost, stream_),
+                 "frontier download", error_msg);
+  };
+  if (logits != nullptr && !direct) {
+    float* staging = StagingRow(logits, error_msg);
+    if (staging == nullptr || !download(staging))
+      return false;
   }
   if (keep == n && logits == nullptr) {
     return true;
@@ -1354,10 +1356,14 @@ bool Executor::Rollback(Session& session, std::uint32_t keep,
   // A deferred frontier row is copied by FlushDeferredRows.
   if (defer_rows_)
     return true;
+  // A session-owned transfer cannot outlive an early rollback failure.
+  // Start it only once the remaining operation is the stream drain.
+  if (direct && !download(logits))
+    return false;
   if (!Check(hipStreamSynchronize(stream_), "rollback", error_msg)) {
     return false;
   }
-  if (logits != nullptr) {
+  if (logits != nullptr && !direct) {
     std::copy_n(logits_host_, c.vocab_size, logits);
   }
   return true;

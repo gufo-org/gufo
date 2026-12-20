@@ -1468,12 +1468,18 @@ std::unique_ptr<Session> Executor::CreateSession(core::SessionMode mode,
   // backs past the frontier. Pooled keys are regions backed whole, so
   // checkpoints share their pages like the K/V's.
   const SessionStateLayout layout = DeclareSessionState(mode, max_context);
+  if (layout.frontier_bytes &&
+      !Check(s->frontier_storage_.Allocate(&s->pinned_frontier_,
+                                           layout.frontier_bytes),
+             "pinned session logits", error_msg)) {
+    return nullptr;
+  }
   s->state_ = gufo::mem::SessionState::Create(layout.state, error_msg);
   if (!s->state_)
     return nullptr;
   const auto& state = *s->state_;
   s->account_ = state.account();
-  s->allocated_bytes_ = state.allocated_bytes();
+  s->allocated_bytes_ = state.allocated_bytes() + layout.frontier_bytes;
   for (std::uint32_t il = 0; il < c.num_layers; ++il) {
     const auto& ids = layout.layers[il];
     if (c.IsLinearLayer(il)) {
@@ -2016,6 +2022,11 @@ Executor::SessionStateLayout Executor::DeclareSessionState(
   if (options_.text_lora)
     layout.lora_scratch = state.Fixed(hip::kLoraScratchBytes);
   if (mode == core::SessionMode::kSpeculative) {
+    if (halo_mtp_ && default_stages_ && has_mtp() &&
+        model_->tp_world_size() == 1 && c.hidden_size == 2048 &&
+        c.vocab_size == 248320) {
+      layout.frontier_bytes = c.vocab_size * sizeof(float);
+    }
     // Wide copy verification keeps every verified trunk hidden row for the
     // draft catch-up (target_hidden); h is the draft block's own row.
     layout.mtp_target_hidden = state.Fixed(
@@ -2068,7 +2079,8 @@ std::size_t Executor::SessionBytes(core::SessionMode mode,
                                    std::uint32_t rollback_depth) const {
   const auto count = gufo::mem::DemandMapped() ? gufo::mem::StateBytes::kPages
                                                : gufo::mem::StateBytes::kSize;
-  return DeclareSessionState(mode, max_context).state.Bytes(count) +
+  const auto layout = DeclareSessionState(mode, max_context);
+  return layout.state.Bytes(count) + layout.frontier_bytes +
          RollbackBytes(rollback_depth);
 }
 

@@ -634,7 +634,18 @@ Session::Session(std::shared_ptr<Model> model,
               Dflash2Calibration{model_->traits().dflash2_policy(), false},
               Dflash2Calibration{Dflash2ChainPrior()},
               Dflash2Rate{d2_costs_}})) {
-  logits_.resize(model_->VocabSize());
+  if (!session_->pinned_frontier_)
+    host_logits_.resize(model_->VocabSize());
+  (void)MutableLogits();
+}
+
+float* Session::MutableLogits() noexcept {
+  logits_screened_ = 0;
+  auto* row = session_->pinned_frontier_;
+  if (!row)
+    row = host_logits_.data();
+  logits_ = {row, model_->VocabSize()};
+  return row;
 }
 
 bool Session::SyncDraftVocab(std::string* error_msg) {
@@ -956,9 +967,8 @@ bool Session::Feed(std::span<const std::int32_t> tokens, std::string* error_msg,
         rest.size()));
     if (D2Enabled())
       exec.ClearDflashFeatures(prefill);
-    logits_screened_ = 0;
-    if (!exec.Forward(*session_, chunk_rows, 1, logits_.data(), mode, error_msg,
-                      views, next)) {
+    if (!exec.Forward(*session_, chunk_rows, 1, MutableLogits(), mode,
+                      error_msg, views, next)) {
       return false;
     }
     for (auto* view : views)
@@ -2338,7 +2348,7 @@ bool Session::FinishDecode(const DecodeRequest& request,
   D2Commit(false, base, keep, pending.batch_offset);
   if (!exec.Rollback(
           *session_, keep, error_msg,
-          gpu_verification && !cpu_rows ? logits_.data() : nullptr)) {
+          gpu_verification && !cpu_rows ? MutableLogits() : nullptr)) {
     return false;
   }
   if (pending.d2) {
@@ -2363,7 +2373,7 @@ bool Session::FinishDecode(const DecodeRequest& request,
   }
   if (!gpu_verification || cpu_rows) {
     std::copy_n(verify_logits_.data() + (keep - 1) * vocab, vocab,
-                logits_.begin());
+                MutableLogits());
   }
   if (cpu_rows) {
     // ReadVerificationRows returns full rows.
@@ -2485,7 +2495,7 @@ bool Session::DecodeStep(std::size_t max_tokens,
   }
   if (pending.lookup != 0 || pending.grammar_draft != 0)
     BatchPolicy().SkipCycle();
-  float* logits = !pending.speculative       ? logits_.data()
+  float* logits = !pending.speculative       ? MutableLogits()
                   : pending.gpu_verification ? nullptr
                                              : verify_logits_.data();
   auto& exec = *model_->executor_;
@@ -2735,7 +2745,7 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
       r.outcome->completed = true;
       continue;
     }
-    float* logits = !p.speculative       ? session.logits_.data()
+    float* logits = !p.speculative       ? session.MutableLogits()
                     : p.gpu_verification ? nullptr
                                          : session.verify_logits_.data();
     if (!predictions.empty() && batch_greedy(p, r))
@@ -2801,9 +2811,9 @@ bool Session::EvaluateBatchImpl(std::span<const AdvanceRequest> requests,
       continue;
     }
     try {
-      if (!exec.SelectBatchLogits(i, 1, session.logits_.data(), &outcome.error))
+      if (!exec.SelectBatchLogits(i, 1, session.MutableLogits(),
+                                  &outcome.error))
         continue;
-      session.logits_screened_ = 0;
       session.D2Commit(false, session.tokens_.size(), 1,
                        static_cast<std::uint32_t>(i));
       session.hidden_base_ = static_cast<std::uint32_t>(session.tokens_.size());

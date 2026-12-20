@@ -240,6 +240,10 @@ private:
   qwen::vision::DeviceInput vision_input_;
   std::uint32_t max_context_{0};
   bool mtp_enabled_{false};
+  // The verifier can download straight to its session's persistent row.
+  // Never reuse the executor's shared staging area as session storage.
+  hip::HostAllocations frontier_storage_;
+  float* pinned_frontier_{nullptr};
   std::uint32_t index_capacity_{0};  ///< power-of-two raw indexer ring rows
   std::uint32_t position_{0};
   /// Dynamic YaRN: the factor this session's cached keys are rotated with,
@@ -927,6 +931,8 @@ private:
     explicit SessionStateLayout(std::size_t margin_tokens)
         : state(margin_tokens) {}
     gufo::mem::StateDeclaration state;
+    // Fixed host storage, not a demand-mapped device region.
+    std::size_t frontier_bytes{0};
     std::vector<Layer> layers;
     std::optional<gufo::mem::StateBufferId> ple_history, lora_scratch;
     gufo::mem::StateBufferId control{0};
