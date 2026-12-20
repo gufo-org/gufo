@@ -589,6 +589,52 @@ void CycleShiftKeepsLaterLayer(int32_t* routes) {
         "cycle-shift evicts the earlier layer's expert");
 }
 
+void CycleShiftRebuildsPerLayer(int32_t* routes) {
+  // Three layers in one size class and three slots, each holding its layer's
+  // expert 0, equally used. Prompt passes (more than recent_rows tokens) on
+  // layer 0, then layer 1, each miss. Layer 0's pass shifts layers 1 and 2
+  // and evicts its own expert. On layer 1, layer 1's expert is no longer
+  // next work: it is the oldest and goes. A victim list kept from layer 0's
+  // pass still scores it as shifted and would evict layer 2's expert.
+  Model m(16, 2, {{2048}, {2048}, {2048}});
+  Check(m.ok, "cycle-rebuild fixture");
+  if (!m.ok)
+    return;
+  Policy policy;
+  policy.cache_limit_bytes = 3 * m.Slot(0);
+  policy.recent_rows = 1;
+  policy.log_tag = "expert_stream_test";
+  policy.ranking_source = "test ranking";
+  policy.ranking = {{0, 0, 1}, {1, 0, 1}, {2, 0, 1}};
+  auto store = Store::Create(m.layout, policy);
+  Check(store != nullptr, "cycle-rebuild create");
+  if (!store)
+    return;
+  Runner run{m, *store, routes};
+  const uint64_t stage = uint64_t{2048} * policy.prefetch_stage_rows;
+  Check(store->Fit(stage + policy.cache_limit_bytes) &&
+            store->GetStats().cache_bytes == policy.cache_limit_bytes,
+        "cycle-rebuild fit fills the class");
+  const auto hits = [&] { return store->GetStats().hits; };
+  uint64_t before = hits();
+  Check(run.Run(0, {0, 0, 0, 0}) && run.Run(1, {0, 0, 0, 0}) &&
+            run.Run(2, {0, 0, 0, 0}) && hits() == before + 12,
+        "cycle-rebuild seeded experts hit");
+  // Dropped one-row passes age the experts: layer 0's by 3 clock steps,
+  // layer 2's by 2 and layer 1's by 1.
+  bool aged = run.Run(1, {-1, -1});
+  for (int i = 0; i < 2; ++i)
+    aged = run.Run(2, {-1, -1}) && aged;
+  for (int i = 0; i < 3; ++i)
+    aged = run.Run(0, {-1, -1}) && aged;
+  Check(aged, "cycle-rebuild ageing");
+  Check(run.Run(0, {1, 1, 1, 1}) && run.Run(1, {1, 1, 1, 1}),
+        "cycle-rebuild prompt misses");
+  before = hits();
+  Check(run.Run(2, {0, 0, 0, 0}) && hits() == before + 4,
+        "cycle-rebuild keeps the next layer's expert");
+}
+
 void RankedExpertSurvives(int32_t* routes) {
   // One layer, two slots holding experts 0 and 1, equally used; expert 1 was
   // used last, so plain ClassLRU would evict expert 0 for a miss. A decode
@@ -1050,6 +1096,7 @@ int main() {
   EvictionFollowsBatch(routes);
   EvictionWeighsBytes(routes);
   CycleShiftKeepsLaterLayer(routes);
+  CycleShiftRebuildsPerLayer(routes);
   RankedExpertSurvives(routes);
   RouteWidthZeroUnchanged(routes);
   CallerStream(routes);
