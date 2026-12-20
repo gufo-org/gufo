@@ -232,11 +232,11 @@ bool RouterFusedCase(uint32_t n, std::mt19937& rng) {
                               kDim, m) == 0;
   }
   ok = ok &&
-       ds41_v41_route(want_l, d_bias, want_i, want_w, kExperts, kTop, scale,
-                      n) == 0 &&
+       ds41_v41_route(want_l, d_bias, want_i, want_w, kExperts, kTop, scale, n,
+                      nullptr, 0) == 0 &&
        ds41_v41_router_bf16_route(d_w, d_x, got_l, d_bias, got_i, got_w,
-                                  kExperts, kDim, kTop, scale, n,
-                                  nullptr) == 0 &&
+                                  kExperts, kDim, kTop, scale, n, nullptr,
+                                  nullptr, 0) == 0 &&
        hipDeviceSynchronize() == hipSuccess;
   std::vector<int32_t> wi((std::size_t)n * kTop), gi((std::size_t)n * kTop);
   (void)hipMemcpy(wi.data(), want_i, wi.size() * sizeof(int32_t),
@@ -247,7 +247,7 @@ bool RouterFusedCase(uint32_t n, std::mt19937& rng) {
              gl = Host(got_l, (std::size_t)n * kExperts);
   const auto ww = Host(want_w, (std::size_t)n * kTop),
              gw = Host(got_w, (std::size_t)n * kTop);
-  const bool same =
+  bool same =
       ok && std::memcmp(wl.data(), gl.data(), wl.size() * sizeof(float)) == 0 &&
       wi == gi &&
       std::memcmp(ww.data(), gw.data(), ww.size() * sizeof(float)) == 0;
@@ -255,6 +255,60 @@ bool RouterFusedCase(uint32_t n, std::mt19937& rng) {
               !ok    ? "launch failed"
               : same ? "identical"
                      : "FAIL");
+  // Ranked rows (the store's route_width): both routers again with ranks
+  // 7..12 written beside the routes. Routes and weights stay bit-identical;
+  // each row's first kTop ranks are its ids and the rest distinct experts.
+  constexpr uint32_t kRanks = 12;
+  auto* rw_w = Device(std::vector<float>((std::size_t)n * kTop));
+  auto* rg_w = Device(std::vector<float>((std::size_t)n * kTop));
+  int32_t *rw_i = nullptr, *rg_i = nullptr, *rw_r = nullptr, *rg_r = nullptr;
+  (void)hipMalloc(&rw_i, (std::size_t)n * kTop * sizeof(int32_t));
+  (void)hipMalloc(&rg_i, (std::size_t)n * kTop * sizeof(int32_t));
+  (void)hipMalloc(&rw_r, (std::size_t)n * kRanks * sizeof(int32_t));
+  (void)hipMalloc(&rg_r, (std::size_t)n * kRanks * sizeof(int32_t));
+  const bool rok = ok &&
+                   ds41_v41_route(want_l, d_bias, rw_i, rw_w, kExperts, kTop,
+                                  scale, n, rw_r, kRanks) == 0 &&
+                   ds41_v41_router_bf16_route(d_w, d_x, got_l, d_bias, rg_i,
+                                              rg_w, kExperts, kDim, kTop, scale,
+                                              n, nullptr, rg_r, kRanks) == 0 &&
+                   hipDeviceSynchronize() == hipSuccess;
+  std::vector<int32_t> ri((std::size_t)n * kTop), gri((std::size_t)n * kTop),
+      rr((std::size_t)n * kRanks), grr((std::size_t)n * kRanks);
+  (void)hipMemcpy(ri.data(), rw_i, ri.size() * sizeof(int32_t),
+                  hipMemcpyDeviceToHost);
+  (void)hipMemcpy(gri.data(), rg_i, gri.size() * sizeof(int32_t),
+                  hipMemcpyDeviceToHost);
+  (void)hipMemcpy(rr.data(), rw_r, rr.size() * sizeof(int32_t),
+                  hipMemcpyDeviceToHost);
+  (void)hipMemcpy(grr.data(), rg_r, grr.size() * sizeof(int32_t),
+                  hipMemcpyDeviceToHost);
+  const auto rww = Host(rw_w, (std::size_t)n * kTop),
+             rgw = Host(rg_w, (std::size_t)n * kTop);
+  bool ranks_ok =
+      rok && ri == wi && gri == wi && rr == grr &&
+      std::memcmp(rww.data(), ww.data(), ww.size() * sizeof(float)) == 0 &&
+      std::memcmp(rgw.data(), ww.data(), ww.size() * sizeof(float)) == 0;
+  for (uint32_t t = 0; t < n && ranks_ok; ++t) {
+    const int32_t* row = rr.data() + (std::size_t)t * kRanks;
+    for (uint32_t j = 0; j < kRanks && ranks_ok; ++j) {
+      ranks_ok = row[j] >= 0 && row[j] < (int32_t)kExperts &&
+                 (j >= kTop || row[j] == wi[(std::size_t)t * kTop + j]);
+      for (uint32_t i = 0; i < j && ranks_ok; ++i)
+        ranks_ok = row[i] != row[j];
+    }
+  }
+  std::printf("router ranked rows n=%u: %s\n", n,
+              !rok       ? "launch failed"
+              : ranks_ok ? "identical routes, ranks ok"
+                         : "FAIL");
+  (void)hipFree(rw_i);
+  (void)hipFree(rg_i);
+  (void)hipFree(rw_r);
+  (void)hipFree(rg_r);
+  (void)hipFree(rw_w);
+  (void)hipFree(rg_w);
+  same = same && ranks_ok;
   (void)hipFree(d_w);
   (void)hipFree(want_i);
   (void)hipFree(got_i);

@@ -436,7 +436,8 @@ bool moe(const ds41_dspark_stage& st, ds41_dspark_scratch& s, uint32_t n) {
       expert_block_bytes(st.down_exps.type) != 0;
   if (!lin_rows(st.gate_inp, s.xn, s.router, n) ||
       ds41_v41_route(s.router, f32(st.probs_b), s.route_ids, s.route_w,
-                     DS41_DSPARK_EXPERTS, kRouted, DS41_EXPERT_WEIGHT_SCALE, n))
+                     DS41_DSPARK_EXPERTS, kRouted, DS41_EXPERT_WEIGHT_SCALE, n,
+                     nullptr, 0))
     return false;
   /* For concurrent DSpark batches wider than the 16-row GEMV plan (C4=20,
    * C8=40), run the full routed MoE in one FP16 WMMA pass instead of 2-3

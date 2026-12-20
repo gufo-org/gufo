@@ -253,6 +253,17 @@ void TopK(hipStream_t s, const float* score, int ld, int pos0, int rows, int k,
 /// Bytes of TopK scratch for `rows` rows of up to `n_kv` keys.
 std::size_t TopKScratchBytes(int rows, int n_kv);
 
+/// Exact sampled-threshold filtered IndexerScoresMma + TopK for long-context
+/// prefill (pos0 >= 32768, k = 2048). Returns true if every row succeeded
+/// within `scratch_floats` without overflowing the candidate buffer; returns
+/// false on overflow so the caller can fall back to dense IndexerScoresMma +
+/// TopK. Output `sel` and `count` are bit-identical to the dense path.
+bool IndexerTopKFiltered(hipStream_t s, const float* q, const float* w,
+                         float w_scale, const __half* keys, int n_kv, int pos0,
+                         int rows, int k, float* scratch,
+                         std::size_t scratch_floats, std::int32_t* sel,
+                         std::int32_t* count);
+
 /// MQA attention of `rows` query tokens at positions pos0 + t over the F16
 /// cache (one KV head, 16 query heads of 256, scale 1/16). With `sel`
 /// non-null, token t attends to keys sel[t][0..count[t]); otherwise to keys

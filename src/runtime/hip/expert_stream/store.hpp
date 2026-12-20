@@ -80,7 +80,9 @@ struct Policy {
   /* Uses decay with this half-life, in tokens of the layer's clock; a
    * Prepare counts at most use_cap uses per expert and advances the clock by
    * at most clock_rows tokens. The victim is the slot with the largest
-   * age / 2^class, class = floor(log2(uses)) up to max_class. */
+   * age / 2^class, class = floor(log2(uses)) up to max_class. While a pass
+   * prepares layer l, the experts of later layers count as used one clock
+   * step of the pass later: they are the pass's next work. */
   double use_half_life = 2048.0;
   uint32_t use_cap = 4;
   double max_class = 7.0;
@@ -213,7 +215,12 @@ public:
    * (gufo::ext::HostAvailableBytes). */
   uint64_t AvailableBytes() const;
 
-  /* Routes are device [n_tokens][top_k]; -1 marks a dropped row. On success
+  /* Routes are device [n_tokens][route_width] (0 means top_k): the first
+   * top_k of each row are its experts, -1 marking a dropped slot; any more
+   * are the router's next ranks, best first, -1 for none. Those only restart
+   * their experts' eviction age (with the use count decayed to now), in
+   * passes of at most Policy::recent_rows tokens; they are never read. False
+   * when route_width is below top_k or a rank is out of range. On success
    * tables[0..pieces) hold the layer's device tables, valid until the next
    * call. Calls are serialized.
    *
@@ -230,7 +237,8 @@ public:
                const void** tables,
                bool (*overlap)(void*, const Overlap*) = nullptr,
                void* overlap_context = nullptr,
-               hipEvent_t routes_ready = nullptr, hipStream_t stream = nullptr);
+               hipEvent_t routes_ready = nullptr, hipStream_t stream = nullptr,
+               uint32_t route_width = 0);
 
   /* Queue a background read of the given uncached experts of `layer` into
    * the stage set the layer's next Prepare consumes, without displacing

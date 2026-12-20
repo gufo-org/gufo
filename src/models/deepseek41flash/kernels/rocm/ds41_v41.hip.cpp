@@ -3806,13 +3806,19 @@ constexpr uint32_t kRouteMaxExperts = 512, kRouteMaxK = 16,
 __global__ void __launch_bounds__(kRouteMaxExperts)
     route_kernel(const float* all_logits, const float* bias, int32_t* all_ids,
                  float* all_weights, uint32_t n_experts, uint32_t k,
-                 float route_scale) {
+                 float route_scale, int32_t* all_ranked = nullptr,
+                 uint32_t ranks = 0) {
   __shared__ float cand_v[kRouteWaves][kRouteMaxK];
   __shared__ float cand_s[kRouteWaves][kRouteMaxK];
   __shared__ uint32_t cand_i[kRouteWaves][kRouteMaxK];
   const float* logits = all_logits + (uint64_t)blockIdx.x * n_experts;
   int32_t* ids = all_ids + (uint64_t)blockIdx.x * k;
   float* weights = all_weights + (uint64_t)blockIdx.x * k;
+  /* With all_ranked, rows of `ranks` (> k) more picks in the same order: the
+   * first k picks, and so ids and weights, are unchanged. */
+  const uint32_t picks = all_ranked ? ranks : k;
+  int32_t* ranked =
+      all_ranked ? all_ranked + (uint64_t)blockIdx.x * ranks : nullptr;
   const uint32_t e = threadIdx.x, lane = e % warpSize, wave = e / warpSize,
                  waves = blockDim.x / warpSize;
   float score = 0.0f, choice = -INFINITY;
@@ -3824,7 +3830,7 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
     choice = score + bias[e];
     idx = e;
   }
-  for (uint32_t s = 0; s < k; s++) {
+  for (uint32_t s = 0; s < picks; s++) {
     float v = choice;
     uint32_t at = idx;
     for (int o = warpSize / 2; o > 0; o >>= 1) {
@@ -3850,7 +3856,7 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
   if (wave != 0)
     return;
   constexpr uint32_t kPer = kRouteWaves * kRouteMaxK / 32;
-  const uint32_t n_cand = waves * k;
+  const uint32_t n_cand = waves * picks;
   float cv[kPer], cs[kPer];
   uint32_t ci[kPer];
 #pragma unroll
@@ -3860,13 +3866,13 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
     ci[j] = 0xffffffffu;
     cs[j] = 0.0f;
     if (q < n_cand) {
-      cv[j] = cand_v[q / k][q % k];
-      ci[j] = cand_i[q / k][q % k];
-      cs[j] = cand_s[q / k][q % k];
+      cv[j] = cand_v[q / picks][q % picks];
+      ci[j] = cand_i[q / picks][q % picks];
+      cs[j] = cand_s[q / picks][q % picks];
     }
   }
   float picked[kRouteMaxK];
-  for (uint32_t s = 0; s < k; s++) {
+  for (uint32_t s = 0; s < picks; s++) {
     float v = -INFINITY, sc = 0.0f;
     uint32_t at = 0xffffffffu;
 #pragma unroll
@@ -3892,6 +3898,10 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
         cv[j] = -INFINITY;
         ci[j] = 0xffffffffu;
       }
+    if (lane == 0 && ranked)
+      ranked[s] = at < n_experts ? (int32_t)at : -1;
+    if (s >= k)
+      continue;
     picked[s] = sc;
     if (lane == 0)
       ids[s] = (int32_t)at;
@@ -4598,12 +4608,13 @@ extern "C" int ds41_v41_attention_qrope(
 
 extern "C" int ds41_v41_route(const float* logits, const float* bias,
                               int32_t* ids, float* weights, uint32_t n_experts,
-                              uint32_t k, float route_scale, uint32_t n) {
+                              uint32_t k, float route_scale, uint32_t n,
+                              int32_t* ranked, uint32_t ranks) {
   if (n_experts == 0 || n_experts > kRouteMaxExperts || k == 0 ||
-      k > kRouteMaxK)
+      k > kRouteMaxK || (ranked && (ranks <= k || ranks > kRouteMaxK)))
     return 1;
-  route_kernel<<<n, (n_experts + 31) / 32 * 32>>>(logits, bias, ids, weights,
-                                                  n_experts, k, route_scale);
+  route_kernel<<<n, (n_experts + 31) / 32 * 32>>>(
+      logits, bias, ids, weights, n_experts, k, route_scale, ranked, ranks);
   return launch_ok("route");
 }
 
@@ -4846,12 +4857,10 @@ __device__ uint32_t g_router_done[1];
  * launches 96 blocks across all 40 CUs (instead of 32 blocks at 384 threads),
  * with nontemporal weight loads; the last block runs exact top-k over all
  * experts (4 experts/thread max for kRouteMaxExperts=512). */
-__global__ void __launch_bounds__(128)
-    router_bf16_route_single_kernel(const uint16_t* w, const float* x,
-                                    float* logits, const float* bias,
-                                    int32_t* ids, float* weights,
-                                    uint32_t n_experts, uint32_t dim,
-                                    uint32_t k, float route_scale) {
+__global__ void __launch_bounds__(128) router_bf16_route_single_kernel(
+    const uint16_t* w, const float* x, float* logits, const float* bias,
+    int32_t* ids, float* weights, uint32_t n_experts, uint32_t dim, uint32_t k,
+    float route_scale, int32_t* ranked, uint32_t ranks) {
   constexpr uint32_t kThreads = 128;
   constexpr uint32_t kWaves = kThreads / 32;
   constexpr uint32_t kPerT = (kRouteMaxExperts + kThreads - 1u) / kThreads;
@@ -4914,7 +4923,10 @@ __global__ void __launch_bounds__(128)
   __shared__ float cand_v[kWaves][kRouteMaxK];
   __shared__ float cand_s[kWaves][kRouteMaxK];
   __shared__ uint32_t cand_i[kWaves][kRouteMaxK];
-  for (uint32_t s = 0; s < k; s++) {
+  /* With ranked, `ranks` (> k) picks in the same order: the first k, and so
+   * ids and weights, are unchanged. */
+  const uint32_t picks = ranked ? ranks : k;
+  for (uint32_t s = 0; s < picks; s++) {
     float v = -INFINITY, sc = 0.0f;
     uint32_t at = 0xffffffffu;
 #pragma unroll
@@ -4950,7 +4962,7 @@ __global__ void __launch_bounds__(128)
   if (wave != 0)
     return;
   constexpr uint32_t kPer = (kWaves * kRouteMaxK + 31u) / 32u;
-  const uint32_t n_cand = kWaves * k;
+  const uint32_t n_cand = kWaves * picks;
   float cv[kPer], cs[kPer];
   uint32_t ci[kPer];
 #pragma unroll
@@ -4960,13 +4972,13 @@ __global__ void __launch_bounds__(128)
     ci[j] = 0xffffffffu;
     cs[j] = 0.0f;
     if (q < n_cand) {
-      cv[j] = cand_v[q / k][q % k];
-      ci[j] = cand_i[q / k][q % k];
-      cs[j] = cand_s[q / k][q % k];
+      cv[j] = cand_v[q / picks][q % picks];
+      ci[j] = cand_i[q / picks][q % picks];
+      cs[j] = cand_s[q / picks][q % picks];
     }
   }
   float picked[kRouteMaxK];
-  for (uint32_t s = 0; s < k; s++) {
+  for (uint32_t s = 0; s < picks; s++) {
     float v = -INFINITY, sc = 0.0f;
     uint32_t at = 0xffffffffu;
 #pragma unroll
@@ -4992,6 +5004,10 @@ __global__ void __launch_bounds__(128)
         cv[j] = -INFINITY;
         ci[j] = 0xffffffffu;
       }
+    if (lane == 0 && ranked)
+      ranked[s] = at < n_experts ? (int32_t)at : -1;
+    if (s >= k)
+      continue;
     picked[s] = sc;
     if (lane == 0)
       ids[s] = (int32_t)at;
@@ -5113,17 +5129,19 @@ extern "C" int ds41_v41_router_bf16_route(const uint16_t* w, const float* x,
                                           int32_t* ids, float* weights,
                                           uint32_t n_experts, uint32_t dim,
                                           uint32_t k, float route_scale,
-                                          uint32_t n, hipStream_t stream) {
+                                          uint32_t n, hipStream_t stream,
+                                          int32_t* ranked, uint32_t ranks) {
   if (n == 0)
     return 0;
   if (n > DS41_V41_ROUTER_FUSED_MAX_TOKENS || n_experts == 0 ||
       n_experts > kRouteMaxExperts || k == 0 || k > kRouteMaxK ||
-      (dim % 8) != 0)
+      (dim % 8) != 0 || (ranked && (ranks <= k || ranks > kRouteMaxK)))
     return 1;
   if (n == 1) {
     const uint32_t gx = (n_experts + 3u) / 4u;
     router_bf16_route_single_kernel<<<gx, 128, 0, stream>>>(
-        w, x, logits, bias, ids, weights, n_experts, dim, k, route_scale);
+        w, x, logits, bias, ids, weights, n_experts, dim, k, route_scale,
+        ranked, ranks);
     return launch_ok("router bf16 route");
   }
   const uint32_t threads = (n_experts + 31u) / 32u * 32u;
@@ -5137,6 +5155,6 @@ extern "C" int ds41_v41_router_bf16_route(const uint16_t* w, const float* x,
         <<<dim3(gx, (n + 7u) / 8u), threads, 0, stream>>>(w, x, logits,
                                                           n_experts, dim, n);
   route_kernel<<<n, threads, 0, stream>>>(logits, bias, ids, weights, n_experts,
-                                          k, route_scale);
+                                          k, route_scale, ranked, ranks);
   return launch_ok("router bf16 route");
 }

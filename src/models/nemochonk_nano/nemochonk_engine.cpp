@@ -1058,33 +1058,51 @@ void Engine::MqaMixer(const DeviceBlock& b, Session::Mqa& m, Scratch& sc,
     hipk::GemvDense(st, b.idx_proj, xa, kLdE, sc.iw, C::kIdxHeads, rows);
     const float w_scale =
         1.0f / std::sqrt(static_cast<float>(C::kIdxDim * C::kIdxHeads));
-    // Score rows of the pass's longest key range (not the context's), as
-    // many as the buffer holds: a few large launches instead of many small.
-    const std::size_t ld = (n_kv + 3u) & ~std::size_t{3};
-    const int chunk = static_cast<int>(std::clamp<std::size_t>(
-        sc.score_floats / ld, 1, static_cast<std::size_t>(rows)));
-    for (int r0 = 0; r0 < rows; r0 += chunk) {
-      const int nr = std::min(chunk, rows - r0);
-      const int kv = p0 + r0 + nr;
-      const float* iq =
-          sc.iq + static_cast<std::size_t>(r0) * C::kIdxDim * C::kIdxHeads;
-      if (sc.prefill)
-        hipk::IndexerScoresMma(st, iq, sc.iw + r0 * C::kIdxHeads, w_scale,
-                               m.idx, kv, p0 + r0, nr, sc.score,
-                               static_cast<int>(ld));
-      else
-        hipk::IndexerScores(st, iq, sc.iw + r0 * C::kIdxHeads, w_scale, m.idx,
-                            kv, p0 + r0, nr, sc.score, static_cast<int>(ld));
-      const std::size_t used =
-          (static_cast<std::size_t>(nr) * ld + 3u) & ~std::size_t{3};
-      const std::size_t need =
-          (hipk::TopKScratchBytes(nr, kv) + sizeof(float) - 1) / sizeof(float);
-      void* topk_scratch = (nr <= 8 && used + need <= sc.score_floats)
-                               ? static_cast<void*>(sc.score + used)
-                               : nullptr;
-      hipk::TopK(st, sc.score, static_cast<int>(ld), p0 + r0, nr, C::kIdxTopK,
-                 sc.sel + static_cast<std::size_t>(r0) * C::kIdxTopK,
-                 sc.count + r0, topk_scratch);
+    const auto run_dense = [&](int r_begin, int r_end) {
+      const std::size_t ld = (n_kv + 3u) & ~std::size_t{3};
+      const int chunk = static_cast<int>(std::clamp<std::size_t>(
+          sc.score_floats / ld, 1, static_cast<std::size_t>(r_end - r_begin)));
+      for (int r0 = r_begin; r0 < r_end; r0 += chunk) {
+        const int nr = std::min(chunk, r_end - r0);
+        const int kv = p0 + r0 + nr;
+        const float* iq =
+            sc.iq + static_cast<std::size_t>(r0) * C::kIdxDim * C::kIdxHeads;
+        if (sc.prefill)
+          hipk::IndexerScoresMma(st, iq, sc.iw + r0 * C::kIdxHeads, w_scale,
+                                 m.idx, kv, p0 + r0, nr, sc.score,
+                                 static_cast<int>(ld));
+        else
+          hipk::IndexerScores(st, iq, sc.iw + r0 * C::kIdxHeads, w_scale, m.idx,
+                              kv, p0 + r0, nr, sc.score, static_cast<int>(ld));
+        const std::size_t used =
+            (static_cast<std::size_t>(nr) * ld + 3u) & ~std::size_t{3};
+        const std::size_t need =
+            (hipk::TopKScratchBytes(nr, kv) + sizeof(float) - 1) /
+            sizeof(float);
+        void* topk_scratch = (nr <= 8 && used + need <= sc.score_floats)
+                                 ? static_cast<void*>(sc.score + used)
+                                 : nullptr;
+        hipk::TopK(st, sc.score, static_cast<int>(ld), p0 + r0, nr, C::kIdxTopK,
+                   sc.sel + static_cast<std::size_t>(r0) * C::kIdxTopK,
+                   sc.count + r0, topk_scratch);
+      }
+    };
+    if (sc.prefill && p0 >= 65536) {
+      const int fchunk = p0 >= 393216 ? 256 : 512;
+      for (int r0 = 0; r0 < rows; r0 += fchunk) {
+        const int nr = std::min(fchunk, rows - r0);
+        const int kv = p0 + r0 + nr;
+        const float* iq =
+            sc.iq + static_cast<std::size_t>(r0) * C::kIdxDim * C::kIdxHeads;
+        if (!hipk::IndexerTopKFiltered(
+                st, iq, sc.iw + r0 * C::kIdxHeads, w_scale, m.idx, kv, p0 + r0,
+                nr, C::kIdxTopK, sc.score, sc.score_floats,
+                sc.sel + static_cast<std::size_t>(r0) * C::kIdxTopK,
+                sc.count + r0))
+          run_dense(r0, r0 + nr);
+      }
+    } else {
+      run_dense(0, rows);
     }
   }
   if (sc.prefill)
