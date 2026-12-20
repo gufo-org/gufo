@@ -656,7 +656,8 @@ if(NOT WIN32)
   target_sources(gufo_serving PRIVATE src/serving/text/tp_executor.cpp
     src/serving/text/tp_executor_worker.cpp
     src/serving/text/tp_serve.cpp)
-  target_link_libraries(gufo_serving PUBLIC gufo_tp_control gufo_tp_peer_store)
+  target_link_libraries(gufo_serving PUBLIC gufo_tp_control gufo_tp_peer_store
+    gufo_distributed_host)
   # `gufo serve llm --tp-world-size 2` (inference_backend.cpp,
   # text_serve_launch.cpp).
   target_compile_definitions(gufo_serving PUBLIC GUFO_HAS_TP2=1)
@@ -1157,7 +1158,8 @@ endfunction()
   add_test(NAME tp_control_test COMMAND tp_control_test)
   set_tests_properties(tp_control_test PROPERTIES LABELS "cpu;tp2" TIMEOUT 30)
 
-  # `gufo serve llm --tp-*` usage errors, before anything pairs.
+  # `gufo serve llm --tp-*` usage errors, and the transport the ranks choose
+  # while they pair over loopback.
   add_executable(tp_serve_options_test
     tests/serving/text/tp_serve_options_test.cpp)
   target_link_libraries(tp_serve_options_test PRIVATE gufo_serve_launch)

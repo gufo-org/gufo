@@ -1,16 +1,21 @@
-// `gufo serve llm --tp-*` usage checks: what CheckTpOptions refuses before
+// `gufo serve llm --tp-*` checks: what CheckTpOptions refuses before
 // anything pairs or loads, how SplitTpAddress reads an address, and which
-// token files ReadTpTokenFile accepts.
+// token files ReadTpTokenFile accepts; also which transport rank 0 chooses
+// (DecideTpTransport) and announces while the ranks pair over loopback.
 
 #include <unistd.h>
 
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 
 #include "src/serving/text/text_serve_launch.hpp"
 #include "src/serving/text/tp_serve.hpp"
@@ -18,9 +23,18 @@
 namespace {
 
 using gufo::server::CheckTpOptions;
+using gufo::server::DecideTpTransport;
+using gufo::server::PairTpRanks;
 using gufo::server::ReadTpTokenFile;
 using gufo::server::SplitTpAddress;
 using gufo::server::TextServeConfig;
+using gufo::server::TpBind;
+using gufo::server::TpLinkOptions;
+using gufo::server::TpServeOptions;
+using gufo::server::TpServePair;
+using gufo::server::TpTransport;
+using gufo::server::TpTransportDecision;
+using gufo::server::TpTransportOffer;
 
 void Require(bool condition, std::string_view message) {
   if (!condition) {
@@ -137,18 +151,8 @@ void ChecksOptions() {
             "the highest port with room for PORT+2 passes");
   }
   {
-    // RDMA when a device is given, TCP without one; --tp-transport wins.
-    Require(TpTransportName(Pair(0)) == "rdma",
-            "a pair with a device defaults to RDMA frames");
-    auto bare = Pair(0);
-    bare.tp_rdma_device.clear();
-    Require(TpTransportName(bare) == "tcp",
-            "a pair without a device defaults to TCP frames");
-    bare.tp_transport = "rdma";
-    Require(TpTransportName(bare) == "rdma", "--tp-transport rdma wins");
     auto config = Pair(1);
     config.tp_transport = "tcp";
-    Require(TpTransportName(config) == "tcp", "--tp-transport tcp wins");
     Require(CheckTpOptions(config).empty(), "a pair may choose TCP frames");
     TextServeConfig single;
     single.tp_transport = "tcp";
@@ -166,8 +170,8 @@ void ChecksOptions() {
     Require(CheckTpOptions(config).empty(),
             "a pair without --tp-rdma-device chooses its devices by cable");
     config.tp_transport = "rdma";
-    RequireRefused(config, "--tp-transport rdma requires --tp-rdma-device",
-                   "the RDMA control transport without a device");
+    Require(CheckTpOptions(config).empty(),
+            "--tp-transport rdma chooses its devices by cable too");
   }
   {
     auto config = Pair(1);
@@ -178,6 +182,176 @@ void ChecksOptions() {
     auto config = Pair(1);
     config.lora.files.push_back({});
     RequireRefused(config, "LoRA", "a LoRA adapter with TP");
+  }
+}
+
+// Two hosts on one USB4 cable: each host's device names the other's host
+// router. Rank 0 also has a device on a cable to a third host.
+TpTransportOffer Host0() {
+  return {.devices = {
+              {"usb4_rdma0", "tbv l=aaaa r=cccc lane=0", true},
+              {"usb4_rdma1", "tbv l=aaaa r=bbbb lane=0", true},
+          }};
+}
+TpTransportOffer Host1() {
+  return {.devices = {{"usb4_rdma3", "tbv l=bbbb r=aaaa lane=0", true}}};
+}
+
+void RequireRdma(const TpTransportDecision& decision, bool by_cable,
+                 std::string_view what) {
+  Require(decision.error.empty(), std::string(what) + ": " + decision.error);
+  Require(decision.transport == TpTransport::kRdma &&
+              decision.rdma_device[0] == "usb4_rdma1" &&
+              decision.rdma_device[1] == "usb4_rdma3" &&
+              decision.by_cable == by_cable,
+          std::string(what) + ": RDMA on the shared cable");
+}
+
+void RequireTcp(const TpTransportDecision& decision, std::string_view reason,
+                std::string_view what) {
+  Require(decision.error.empty(), std::string(what) + ": " + decision.error);
+  Require(decision.transport == TpTransport::kTcp &&
+              decision.reason.find(reason) != std::string::npos,
+          std::string(what) + ": TCP, got reason '" + decision.reason + "'");
+}
+
+void RequireFailed(const TpTransportDecision& decision,
+                   std::string_view expected, std::string_view what) {
+  Require(decision.error.find(expected) != std::string::npos,
+          std::string(what) + ": got '" + decision.error + "'");
+}
+
+/// Rank 0's transport choice for every combination of the ranks' options.
+void DecidesTransport() {
+  auto rank0 = Host0();
+  auto rank1 = Host1();
+  RequireRdma(DecideTpTransport(rank0, rank1), true, "no device named");
+  rank0.rdma_device = "usb4_rdma1";
+  RequireRdma(DecideTpTransport(rank0, rank1), true, "rank 0 names one");
+  rank1.rdma_device = "usb4_rdma3";
+  RequireRdma(DecideTpTransport(rank0, rank1), false, "both name one");
+  rank0.rdma_device.clear();
+  RequireRdma(DecideTpTransport(rank0, rank1), true, "rank 1 names one");
+  rank0.rdma_device = "usb4_rdma0";
+  RequireRdma(DecideTpTransport(rank0, rank1), true,
+              "named devices on different cables");
+
+  for (const std::uint32_t rank : {0U, 1U}) {
+    for (const bool named : {false, true}) {
+      rank0 = Host0();
+      rank1 = Host1();
+      if (named) {
+        rank0.rdma_device = "usb4_rdma1";
+        rank1.rdma_device = "usb4_rdma3";
+      }
+      (rank == 0 ? rank0 : rank1).transport = TpTransport::kTcp;
+      RequireTcp(DecideTpTransport(rank0, rank1), "--tp-transport tcp",
+                 "--tp-transport tcp on rank " + std::to_string(rank));
+      (rank == 0 ? rank1 : rank0).transport = TpTransport::kTcp;
+      RequireTcp(DecideTpTransport(rank0, rank1), "--tp-transport tcp",
+                 "--tp-transport tcp on both ranks");
+      (rank == 0 ? rank1 : rank0).transport = TpTransport::kRdma;
+      RequireFailed(DecideTpTransport(rank0, rank1),
+                    "give both ranks the same one",
+                    "tcp on one rank, rdma on the other");
+    }
+  }
+  rank0 = Host0();
+  rank1 = Host1();
+  rank1.transport = TpTransport::kRdma;
+  RequireRdma(DecideTpTransport(rank0, rank1), true,
+              "--tp-transport rdma without a device");
+
+  // No shared cable: TCP, unless rdma was asked for.
+  rank0 = Host0();
+  rank1 = TpTransportOffer{.devices_error = "libibverbs is not installed"};
+  RequireTcp(DecideTpTransport(rank0, rank1), "libibverbs is not installed",
+             "a rank without RDMA");
+  rank1 = Host1();
+  rank1.devices[0].active = false;
+  RequireTcp(DecideTpTransport(rank0, rank1), "no RDMA device pair",
+             "the shared cable is down");
+  rank0.transport = TpTransport::kRdma;
+  RequireFailed(DecideTpTransport(rank0, rank1),
+                "--tp-transport rdma found no RDMA device pair",
+                "rdma asked for without a pair");
+}
+
+/// Three free loopback ports in a row, as rank 0 listens on PORT to PORT+2.
+std::uint16_t FreePorts() {
+  for (std::uint32_t at = 0;; ++at) {
+    const auto port =
+        static_cast<std::uint16_t>(20000 + (getpid() * 7 + at * 101) % 40000);
+    TpLinkOptions link;
+    link.bind_address = "127.0.0.1";
+    link.token = std::string(32, 't');
+    std::array<gufo::net::Socket, 3> sockets{};
+    std::size_t bound = 0;
+    std::string error;
+    for (; bound < 3; ++bound) {
+      link.port = static_cast<std::uint16_t>(port + bound);
+      sockets[bound] = TpBind(link, &error);
+      if (sockets[bound] == gufo::net::kInvalidSocket) {
+        break;
+      }
+    }
+    for (std::size_t close = 0; close < bound; ++close) {
+      gufo::net::CloseSocket(sockets[close]);
+    }
+    if (bound == 3) {
+      return port;
+    }
+    Require(at < 64, "no free loopback ports: " + error);
+  }
+}
+
+/// Pairs two ranks over loopback with each `--tp-transport`; the error of
+/// each rank, empty when it paired, and the transport each paired on.
+std::array<std::string, 2> PairOverLoopback(
+    std::optional<TpTransport> transport0,
+    std::optional<TpTransport> transport1, std::array<TpTransport, 2>* paired) {
+  const std::string address = "127.0.0.1:" + std::to_string(FreePorts());
+  TpServeOptions options;
+  options.token = std::string(32, 't');
+  std::array<std::string, 2> errors;
+  std::array<std::unique_ptr<TpServePair>, 2> pairs;
+  std::thread rank1([&] {
+    auto mine = options;
+    mine.rank = 1;
+    mine.peer = address;
+    mine.transport = transport1;
+    pairs[1] = PairTpRanks(mine, &errors[1]);
+  });
+  auto mine = options;
+  mine.bind = address;
+  mine.transport = transport0;
+  pairs[0] = PairTpRanks(mine, &errors[0]);
+  rank1.join();
+  for (std::size_t rank = 0; rank < 2; ++rank) {
+    if (pairs[rank] != nullptr) {
+      (*paired)[rank] = pairs[rank]->link.transport;
+    }
+  }
+  return errors;
+}
+
+/// The decision crosses the control connection: rank 1 follows rank 0, and a
+/// conflict fails both ranks with rank 0's message.
+void AnnouncesTransport() {
+  std::array<TpTransport, 2> paired{TpTransport::kRdma, TpTransport::kRdma};
+  auto errors = PairOverLoopback(std::nullopt, TpTransport::kTcp, &paired);
+  Require(errors[0].empty() && errors[1].empty(),
+          "rank 1's tcp pairs: " + errors[0] + " / " + errors[1]);
+  Require(paired[0] == TpTransport::kTcp && paired[1] == TpTransport::kTcp,
+          "rank 0 follows rank 1's --tp-transport tcp");
+  errors = PairOverLoopback(TpTransport::kTcp, std::nullopt, &paired);
+  Require(errors[0].empty() && errors[1].empty(),
+          "rank 0's tcp pairs: " + errors[0] + " / " + errors[1]);
+  errors = PairOverLoopback(TpTransport::kRdma, TpTransport::kTcp, &paired);
+  for (const auto& error : errors) {
+    Require(
+        error.find("give both ranks the same one") != std::string::npos,
+        "a conflict fails both ranks with rank 0's message: '" + error + "'");
   }
 }
 
@@ -231,6 +405,8 @@ void ReadsTokenFiles() {
 int main() {
   SplitsAddresses();
   ChecksOptions();
+  DecidesTransport();
+  AnnouncesTransport();
   ReadsTokenFiles();
   std::cout << "PASS: TP serve options are checked before pairing\n";
   return 0;
