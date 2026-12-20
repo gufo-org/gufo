@@ -628,7 +628,27 @@ double Compare(std::uint32_t n_tokens, std::uint32_t start_pos, bool masked,
     q::Attention(d_q.get(), d_k.get(), d_v.get(), mask_ptr, mask_words,
                  d_split.get(), d_partials.get(), kSplits, n_tokens,
                  d_pos.get(), kHeads, kKvHeads, kDim, kRatio, nullptr);
-    q::SigmoidMul(d_split.get(), d_gate.get(), q_count, nullptr);
+    if (!masked && n_tokens <= 8) {
+      // A chain can contain both a single-tile row and a split merge.
+      // Compare both outputs against the separate gate on the same queries.
+      const auto bytes = q_count / 32 * 36;
+      HipBuffer<std::uint8_t> expected(bytes);
+      HipBuffer<std::uint8_t> actual(bytes);
+      if (!q::SigmoidMulQ8_1(d_split.get(), d_gate.get(), q_count,
+                             expected.get(), nullptr))
+        throw std::runtime_error("dense attention gate rejected aligned rows");
+      q::Attention(d_q.get(), d_k.get(), d_v.get(), nullptr, mask_words,
+                   d_wmma.get(), d_partials.get(), kSplits, n_tokens,
+                   d_pos.get(), kHeads, kKvHeads, kDim, kRatio, nullptr,
+                   nullptr, nullptr, 0, 0, false, d_gate.get(), actual.get());
+      const auto fused = Download(&d_wmma, q_count);
+      const auto separate = Download(&d_split, q_count);
+      if (std::memcmp(fused.data(), separate.data(), q_count * sizeof(float)) ||
+          Download(&actual, bytes) != Download(&expected, bytes))
+        throw std::runtime_error("dense gate changed context or Q8_1");
+    } else {
+      q::SigmoidMul(d_split.get(), d_gate.get(), q_count, nullptr);
+    }
     CheckHip(hipDeviceSynchronize(), "split attention");
     const auto a = Download(&d_ref, q_count);
     const auto b = Download(&d_split, q_count);
@@ -1422,6 +1442,7 @@ int main() {
       bool bounded{false};
     };
     const Case cases[] = {
+        {2, 255, false, false},       {4, 254, false, false},
         {4, 4096, false, false},      {3, 9000, true, true},
         {100, 0, false, false},       {64, 37, false, false},
         {100, 0, true, false},        {77, 51, true, false},

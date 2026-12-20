@@ -348,7 +348,7 @@ __global__ void CompactSelectionKernel(
 /// budget) sweeps them densely even with a mask: the sparse walk attends the
 /// incomplete tail block in a tile of its own, so the same position would
 /// round differently alone and in a chain that crosses the budget.
-template<std::uint32_t kGroup, bool kRows = false>
+template<std::uint32_t kGroup, bool kRows = false, bool kDirectGate = false>
 __global__ void AttentionKernel(
     const float* q, const __half* k_cache, const __half* v_cache,
     const std::uint32_t* mask, std::uint32_t mask_words, float* out,
@@ -356,7 +356,8 @@ __global__ void AttentionKernel(
     std::uint32_t kv_heads, std::uint32_t d, std::uint32_t ratio,
     const std::uint32_t* lists, const std::uint32_t* counts,
     std::uint32_t capacity, std::uint32_t dense_extent,
-    [[maybe_unused]] AttentionBatchTable table = {}) {
+    [[maybe_unused]] AttentionBatchTable table, const float* gate,
+    void* gated_q8) {
   constexpr std::uint32_t kTile = 256;
   constexpr std::uint32_t kWindow = 1024;  // blocks compacted per pass
   const std::uint32_t split = blockIdx.z;
@@ -385,6 +386,11 @@ __global__ void AttentionKernel(
   }
   const std::uint32_t kvh = h0 / (heads / kv_heads);
   const std::uint32_t n_kv = pos + 1;
+  // A replay can straddle the first tile boundary. Only split zero
+  // produces these dense rows; the merge skips the same device positions.
+  const bool direct = kDirectGate && n_kv <= kTile;
+  if (direct && split != 0)
+    return;
   const std::uint32_t tail_start = (n_kv / ratio) * ratio;
   const std::uint32_t* words =
       mask == nullptr || n_kv <= dense_extent
@@ -733,7 +739,18 @@ __global__ void AttentionKernel(
     for (std::uint32_t w = 0; w < 8; ++w) {
       total += red[w][i];
     }
-    if (splits == 1) {
+    if (direct) {
+      // Preserve the single live partial's rounding and log-sum-exp
+      // scaling before applying the gate. All other partials add zero.
+      const auto at = (static_cast<std::size_t>(t) * heads + h) * d + i;
+      const float scale =
+          m[g] == -INFINITY ? 0.0f : __expf(m[g] - fmaxf(-INFINITY, m[g]));
+      const float sum = __builtin_fmaf(Materialize(total), scale, 0.0f);
+      const float weight = __builtin_fmaf(Materialize(l[g]), scale, 0.0f);
+      const float v = Materialize(sum / weight) * SigmoidF(gate[at]);
+      out[at] = v;
+      QuantizeQ8_1Lane(v, gated_q8, at);
+    } else if (splits == 1) {
       if (i < d) {
         out[(static_cast<std::size_t>(t) * heads + h) * d + i] = total / l[g];
       }
@@ -760,7 +777,10 @@ template<bool kGated>
 __global__ void AttentionMergeKernel(const float* partials, float* out,
                                      std::uint32_t heads, std::uint32_t d,
                                      std::uint32_t splits, const float* gate,
-                                     void* gated_q8) {
+                                     void* gated_q8,
+                                     const std::uint32_t* direct_pos) {
+  if (direct_pos && *direct_pos + blockIdx.y < 256)
+    return;
   const std::uint32_t h = blockIdx.x;
   const std::uint32_t t = blockIdx.y;
   const std::uint32_t i = threadIdx.x;
@@ -1768,14 +1788,21 @@ void Attention(const float* q, const __half* k_cache, const __half* v_cache,
   if ((heads / kv_heads) % 4 != 0) {
     return;
   }
+  const bool direct =
+      !mask && z > 1 && heads == 16 && n_tokens <= 8 && gate && gated_q8;
   const auto launch = [&](auto kernel, std::uint32_t group) {
     hipLaunchKernelGGL(kernel, dim3(heads / group, n_tokens, z), dim3(kThreads),
                        0, stream, q, k_cache, v_cache, mask, mask_words, out,
                        partials, start_pos, heads, kv_heads, d, ratio, lists,
                        counts, list_capacity, dense_extent,
-                       AttentionBatchTable{});
+                       AttentionBatchTable{}, gate, gated_q8);
   };
-  if (n_tokens <= 2) {
+  if (direct) {
+    if (n_tokens <= 2)
+      launch(AttentionKernel<2, false, true>, 2);
+    else
+      launch(AttentionKernel<4, false, true>, 4);
+  } else if (n_tokens <= 2) {
     launch(AttentionKernel<2>, 2);
   } else {
     launch(AttentionKernel<4>, 4);
@@ -1784,7 +1811,8 @@ void Attention(const float* q, const __half* k_cache, const __half* v_cache,
     const auto merge = gate && gated_q8 ? AttentionMergeKernel<true>
                                         : AttentionMergeKernel<false>;
     hipLaunchKernelGGL(merge, dim3(heads, n_tokens), dim3(kThreads), 0, stream,
-                       partials, out, heads, d, z, gate, gated_q8);
+                       partials, out, heads, d, z, gate, gated_q8,
+                       direct ? start_pos : nullptr);
   }
 }
 
@@ -1953,11 +1981,12 @@ void AttentionBatch(const float* q, const std::uint32_t* mask,
   hipLaunchKernelGGL((AttentionKernel<4, true>), dim3(heads / 4, n_rows, z),
                      dim3(kThreads), 0, stream, q, nullptr, nullptr, mask,
                      mask_words, out, partials, nullptr, heads, kv_heads, d,
-                     ratio, lists, counts, list_capacity, dense_extent, table);
+                     ratio, lists, counts, list_capacity, dense_extent, table,
+                     nullptr, nullptr);
   if (z > 1) {
     hipLaunchKernelGGL(AttentionMergeKernel<false>, dim3(heads, n_rows),
                        dim3(kThreads), 0, stream, partials, out, heads, d, z,
-                       nullptr, nullptr);
+                       nullptr, nullptr, nullptr);
   }
 }
 
