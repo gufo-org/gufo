@@ -1,7 +1,7 @@
 #ifndef GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_ROCM_KERNELS_ROUTED_Q8_HIP_HPP_
 #define GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_ROCM_KERNELS_ROUTED_Q8_HIP_HPP_
 
-// The Q8_0 routed gate/up pair that kernels_gemm.hip.cpp launches
+// The Q8_0 routed gate/up pair that kernels_routed_gemm.hip.cpp launches
 // (RoutedGatedF16Gemm). Private to that unit, like kernels_common.hip.hpp.
 
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels_common.hip.hpp"
