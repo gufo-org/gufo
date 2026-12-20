@@ -2351,7 +2351,7 @@ __global__ __launch_bounds__(kTopKThreads) void TopKThresholdKernel(
   }
 }
 
-constexpr int kFilterSplits = 8;
+constexpr int kFilterSplits = 16;
 constexpr int kDecodeFilterSplits = 64;
 
 /// Stage 2: exact WMMA indexer scoring over all [0..n_kv) keys with zero
@@ -2404,97 +2404,120 @@ __global__ __launch_bounds__(256, 3) void IndexerScoreMmaFilterKernel(
   const int n_kblocks =
       (min(n_kv, last_key + 1) + kIdxTileKeys - 1) / kIdxTileKeys;
   const int n_tiles_per_wave = kIdxTileKeys / 16 / 8;  // 4
-  const auto load_b = [&](int k0, v16h (&b)[kIdxDim / 16]) {
-    const __half* kr =
-        keys + static_cast<std::size_t>(min(k0 + ln, n_kv - 1)) * kIdxDim;
+  const auto load_b2 = [&](int k0a, v16h (&b0)[kIdxDim / 16],
+                           v16h (&b1)[kIdxDim / 16]) {
+    const __half* kra =
+        keys + static_cast<std::size_t>(min(k0a + ln, n_kv - 1)) * kIdxDim;
+    const __half* krb =
+        keys + static_cast<std::size_t>(min(k0a + 16 + ln, n_kv - 1)) * kIdxDim;
 #pragma unroll
-    for (int st = 0; st < kIdxDim / 16; ++st)
-      b[st] = *reinterpret_cast<const v16h*>(kr + st * 16);
+    for (int st = 0; st < kIdxDim / 16; ++st) {
+      b0[st] = *reinterpret_cast<const v16h*>(kra + st * 16);
+      b1[st] = *reinterpret_cast<const v16h*>(krb + st * 16);
+    }
   };
   if (split < n_kblocks) {
-    int k0 = split * kIdxTileKeys + wave * 4 * 16;
-    v16h b[kIdxDim / 16];
-    if (k0 < n_kv && k0 <= last_key)
-      load_b(k0, b);
+    v16h b0[kIdxDim / 16], b1[kIdxDim / 16];
+    const int first_k0 = split * kIdxTileKeys + wave * 4 * 16;
+    if (first_k0 < n_kv && first_k0 <= last_key)
+      load_b2(first_k0, b0, b1);
     for (int kb = split; kb < n_kblocks; kb += kFilterSplits) {
-      k0 = kb * kIdxTileKeys + wave * 4 * 16;
+      const int k0 = kb * kIdxTileKeys + wave * 4 * 16;
       if (k0 >= n_kv || k0 > last_key)
         break;
-      for (int tile = 0; tile < n_tiles_per_wave; ++tile) {
-        if (k0 >= n_kv || k0 > last_key)
+      for (int pair = 0; pair < n_tiles_per_wave / 2; ++pair) {
+        const int k0a = k0 + pair * 32;
+        if (k0a >= n_kv || k0a > last_key)
           break;
-        float total0[8] = {}, total1[8] = {};
+        const int k0b = k0a + 16;
+        const bool has_b = (k0b < n_kv) && (k0b <= last_key);
+        float t0a[8] = {}, t1a[8] = {};
+        float t0b[8] = {}, t1b[8] = {};
 #pragma nounroll
         for (int h = 0; h < kIdxHeads; ++h) {
-          v8f acc0 = {}, acc1 = {};
+          v8f acc0a = {}, acc1a = {}, acc0b = {}, acc1b = {};
 #pragma unroll
           for (int st = 0; st < kIdxDim / 16; ++st) {
             const v16h a0 =
                 *reinterpret_cast<const v16h*>(&qs[ln][h * kIdxDim + st * 16]);
             const v16h a1 = *reinterpret_cast<const v16h*>(
                 &qs[16 + ln][h * kIdxDim + st * 16]);
-            acc0 = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a0, b[st], acc0);
-            acc1 = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a1, b[st], acc1);
+            __builtin_amdgcn_sched_barrier(0);
+            acc0a = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a0, b0[st],
+                                                               acc0a);
+            acc0b = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a0, b1[st],
+                                                               acc0b);
+            acc1a = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a1, b0[st],
+                                                               acc1a);
+            acc1b = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a1, b1[st],
+                                                               acc1b);
+            __builtin_amdgcn_sched_barrier(0);
           }
 #pragma unroll
           for (int e = 0; e < 8; ++e) {
             const float w0 = ws[2 * e + hi][h];
             const float w1 = ws[16 + 2 * e + hi][h];
-            total0[e] = fmaf(fmaxf(acc0[e], 0.0f), w0, total0[e]);
-            total1[e] = fmaf(fmaxf(acc1[e], 0.0f), w1, total1[e]);
+            t0a[e] = fmaf(fmaxf(acc0a[e], 0.0f), w0, t0a[e]);
+            t1a[e] = fmaf(fmaxf(acc1a[e], 0.0f), w1, t1a[e]);
+            t0b[e] = fmaf(fmaxf(acc0b[e], 0.0f), w0, t0b[e]);
+            t1b[e] = fmaf(fmaxf(acc1b[e], 0.0f), w1, t1b[e]);
           }
         }
-        const int key = k0 + ln;
-        const int next_k0 = (tile + 1 < n_tiles_per_wave)
-                                ? (k0 + 16)
-                                : ((kb + kFilterSplits) * kIdxTileKeys +
-                                   wave * 4 * 16);
-        // Overlap next tile's (or next kb's) key loads with emit() while b is
-        // dead.
-        if (next_k0 < n_kv && next_k0 <= last_key)
-          load_b(next_k0, b);
-        bool any0 = false, any1 = false;
+        const int next_k0a =
+            (pair + 1 < n_tiles_per_wave / 2)
+                ? (k0a + 32)
+                : ((kb + kFilterSplits) * kIdxTileKeys + wave * 4 * 16);
+        if (next_k0a < n_kv && next_k0a <= last_key)
+          load_b2(next_k0a, b0, b1);
+        const auto emit_tile = [&](int key, const float (&total0)[8],
+                                   const float (&total1)[8]) {
+          bool any0 = false, any1 = false;
 #pragma unroll
-        for (int e = 0; e < 8; ++e) {
-          any0 = any0 || (total0[e] >= lbf[2 * e + hi]);
-          any1 = any1 || (total1[e] >= lbf[16 + 2 * e + hi]);
-        }
-        const auto emit = [&](int t_local, float val) {
-          const int t = t0 + t_local;
-          const bool ok = (key < n_kv) && (t < rows) && (key <= pos0 + t);
-          const std::uint32_t k_ord = ok ? OrderedKey(val) : 0u;
-          const bool pass = ok && (k_ord >= lbs[t_local]);
-          const std::uint32_t mask = static_cast<std::uint32_t>(__ballot(pass));
-          const std::uint32_t hm = hi ? (mask >> 16) : (mask & 0xFFFFu);
-          if (hm != 0u) {
-            std::uint32_t base = 0u;
-            if (ln == 0)
-              base = atomicAdd(&lds_cnt[t_local],
-                               static_cast<std::uint32_t>(__popc(hm)));
-            base = __shfl(base, hi * 16, kWave);
-            if (pass) {
-              const std::uint32_t pos =
-                  base + static_cast<std::uint32_t>(__popc(hm & below16));
-              if (pos < static_cast<std::uint32_t>(per_split))
-                cand[(static_cast<std::size_t>(t) * kFilterSplits + split) *
-                         per_split +
-                     pos] = make_uint2(k_ord, static_cast<std::uint32_t>(key));
-              else
-                *overflow = 1u;
+          for (int e = 0; e < 8; ++e) {
+            any0 = any0 || (total0[e] >= lbf[2 * e + hi]);
+            any1 = any1 || (total1[e] >= lbf[16 + 2 * e + hi]);
+          }
+          const auto emit = [&](int t_local, float val) {
+            const int t = t0 + t_local;
+            const bool ok = (key < n_kv) && (t < rows) && (key <= pos0 + t);
+            const std::uint32_t k_ord = ok ? OrderedKey(val) : 0u;
+            const bool pass = ok && (k_ord >= lbs[t_local]);
+            const std::uint32_t mask =
+                static_cast<std::uint32_t>(__ballot(pass));
+            const std::uint32_t hm = hi ? (mask >> 16) : (mask & 0xFFFFu);
+            if (hm != 0u) {
+              std::uint32_t base = 0u;
+              if (ln == 0)
+                base = atomicAdd(&lds_cnt[t_local],
+                                 static_cast<std::uint32_t>(__popc(hm)));
+              base = __shfl(base, hi * 16, kWave);
+              if (pass) {
+                const std::uint32_t pos =
+                    base + static_cast<std::uint32_t>(__popc(hm & below16));
+                if (pos < static_cast<std::uint32_t>(per_split))
+                  cand[(static_cast<std::size_t>(t) * kFilterSplits + split) *
+                           per_split +
+                       pos] =
+                      make_uint2(k_ord, static_cast<std::uint32_t>(key));
+                else
+                  *overflow = 1u;
+              }
             }
+          };
+          if (__ballot(any0) != 0u) {
+#pragma nounroll
+            for (int e = 0; e < 8; ++e)
+              emit(2 * e + hi, total0[e]);
+          }
+          if (__ballot(any1) != 0u) {
+#pragma nounroll
+            for (int e = 0; e < 8; ++e)
+              emit(16 + 2 * e + hi, total1[e]);
           }
         };
-        if (__ballot(any0) != 0u) {
-#pragma nounroll
-          for (int e = 0; e < 8; ++e)
-            emit(2 * e + hi, total0[e]);
-        }
-        if (__ballot(any1) != 0u) {
-#pragma nounroll
-          for (int e = 0; e < 8; ++e)
-            emit(16 + 2 * e + hi, total1[e]);
-        }
-        k0 = next_k0;
+        emit_tile(k0a + ln, t0a, t1a);
+        if (has_b)
+          emit_tile(k0b + ln, t0b, t1b);
       }
     }
   }
@@ -4467,6 +4490,7 @@ bool IndexerTopKFiltered(hipStream_t s, const float* q, const float* w,
   // lb[1024], split_count[1024 * kFilterSplits], overflow[1].
   constexpr std::size_t kHdr = 16384;
   if (rows > 1024 ||
+      static_cast<std::size_t>(rows) * kFilterSplits > kHdr - 1025 ||
       scratch_floats <= kHdr + static_cast<std::size_t>(rows) * 4096)
     return false;
   const int p0_tiles = (pos0 & ~15) / 16;
