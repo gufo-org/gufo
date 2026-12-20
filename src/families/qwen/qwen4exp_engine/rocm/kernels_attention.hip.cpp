@@ -320,85 +320,14 @@ __global__ void RerotateKeysKernel(
     y[i] = x[i];
 }
 
-/// grid n_tokens rows, block 256. Writes row t's selected complete blocks, in
-/// ascending order, to lists[t * capacity ..] and their number to counts[t].
-/// AttentionKernel would otherwise rebuild this list in every (head, split)
-/// block, walking all of the row's mask words each time.
-/// Invariant: a row has at most `capacity` selected blocks. SelectMarkKernel
-/// marks at most budget = indexer_top_k / compress_ratio blocks per row and
-/// the executor passes that budget as `capacity`, so the guards below never
-/// trigger; they only keep a broken invariant from writing out of bounds.
 template<bool kRows = false>
 __global__ void CompactSelectionKernel(
     const std::uint32_t* mask, std::uint32_t mask_words,
     const std::uint32_t* start_pos, std::uint32_t ratio, std::uint32_t* lists,
-    std::uint32_t* counts, std::uint32_t capacity,
-    [[maybe_unused]] AttentionBatchTable table = {}) {
-  // Each thread owns kWords consecutive mask words, so one pass covers
-  // 256 * kWords * 32 blocks (131,072 tokens at ratio 4) and the loads are
-  // issued together instead of one dependent window at a time.
-  constexpr std::uint32_t kWords = 4;
-  constexpr std::uint32_t kChunk = 256 * kWords;  // words per pass
-  __shared__ std::uint32_t wave_total[8];
-  const std::uint32_t t = blockIdx.x;
-  const std::uint32_t i = threadIdx.x;
-  const std::uint32_t lane = i & 31u;
-  const std::uint32_t wave = i >> 5u;
-  const std::uint32_t n_kv = BatchPosition<kRows>(table, start_pos, t) + 1;
-  const std::uint32_t n_complete = n_kv / ratio;  // tail_start / ratio
-  // The position comes from the device, the row size from the host: blocks
-  // past mask_words have no mask bits and are not selected.
-  const std::uint32_t n_words = min((n_complete + 31) / 32, mask_words);
-  const std::uint32_t* words = mask + static_cast<std::size_t>(t) * mask_words;
-  std::uint32_t* out = lists + static_cast<std::size_t>(t) * capacity;
-  std::uint32_t written = 0;  // selected blocks of the earlier passes
-  for (std::uint32_t c0 = 0; c0 < n_words; c0 += kChunk) {
-    std::uint32_t bits[kWords];
-    std::uint32_t count = 0;
-#pragma unroll
-    for (std::uint32_t j = 0; j < kWords; ++j) {
-      const std::uint32_t w = c0 + (i * kWords) + j;
-      bits[j] = w < n_words ? words[w] : 0u;
-      // Only complete blocks are listed.
-      if ((w + 1) * 32 > n_complete) {
-        bits[j] &= w * 32 >= n_complete ? 0u : (1u << (n_complete % 32)) - 1u;
-      }
-      count += __popc(bits[j]);
-    }
-    std::uint32_t incl = count;
-    for (std::uint32_t off = 1; off < 32; off <<= 1) {
-      const std::uint32_t v = __shfl_up(incl, off);
-      incl += lane >= off ? v : 0u;
-    }
-    if (lane == 31) {
-      wave_total[wave] = incl;
-    }
-    __syncthreads();
-    std::uint32_t base = 0;
-    for (std::uint32_t w = 0; w < wave; ++w) {
-      base += wave_total[w];
-    }
-    std::uint32_t total = 0;
-    for (std::uint32_t w = 0; w < 8; ++w) {
-      total += wave_total[w];
-    }
-    std::uint32_t slot = written + base + incl - count;
-#pragma unroll
-    for (std::uint32_t j = 0; j < kWords; ++j) {
-      const std::uint32_t w = c0 + (i * kWords) + j;
-      for (std::uint32_t b = bits[j]; b != 0; b &= b - 1) {
-        if (slot < capacity) {
-          out[slot] = (w * 32) + static_cast<std::uint32_t>(__builtin_ctz(b));
-        }
-        ++slot;
-      }
-    }
-    written += total;
-    __syncthreads();  // wave_total is rewritten by the next pass
-  }
-  if (i == 0) {
-    counts[t] = min(written, capacity);
-  }
+    std::uint32_t* counts, std::uint32_t capacity, AttentionBatchTable table) {
+  const auto n_kv = BatchPosition<kRows>(table, start_pos, blockIdx.x) + 1;
+  CompactSelection<kThreads, 4>(mask, mask_words, n_kv / ratio, lists, counts,
+                                capacity);
 }
 
 /// grid (heads, queries), block 256 = head dim. Keys stream in tiles of 256
@@ -1804,7 +1733,8 @@ void Attention(const float* q, const __half* k_cache, const __half* v_cache,
                const std::uint32_t* start_pos, std::uint32_t heads,
                std::uint32_t kv_heads, std::uint32_t d, std::uint32_t ratio,
                hipStream_t stream, std::uint32_t* lists, std::uint32_t* counts,
-               std::uint32_t list_capacity, std::uint32_t dense_extent) {
+               std::uint32_t list_capacity, std::uint32_t dense_extent,
+               bool lists_ready) {
   if (d != 256) {
     return;  // the kernel is written for the model's 256-wide heads
   }
@@ -1815,7 +1745,7 @@ void Attention(const float* q, const __half* k_cache, const __half* v_cache,
     counts = nullptr;
     list_capacity = 0;
   }
-  if (lists != nullptr) {
+  if (lists != nullptr && !lists_ready) {
     // Compact each row's selection once; the attention blocks of every head
     // and split then read the list. Both launches read *start_pos on device.
     hipLaunchKernelGGL(CompactSelectionKernel<>, dim3(n_tokens), dim3(kThreads),

@@ -784,6 +784,8 @@ inline constexpr std::size_t kSelectScoreExtraFloats = 128;
 /// `deep_rows`, when not null, holds SelectBlocksDeep's row states for these
 /// queries: only the rows it handed back are scored and marked, against its
 /// key magnitudes (the launch then needs no key_max of its own).
+/// For a narrow pass (at most eight rows), optional `lists` and `counts`
+/// receive the selected blocks in ascending order, with stride `budget`.
 struct SelectDeepRow;
 void SelectBlocks(const float* q, const __half* blocks, std::uint32_t* mask,
                   float* scores, std::uint32_t n_tokens,
@@ -793,7 +795,9 @@ void SelectBlocks(const float* q, const __half* blocks, std::uint32_t* mask,
                   std::uint32_t max_blocks, hipStream_t stream,
                   std::uint32_t live_blocks = 0,
                   const SelectDeepRow* deep_rows = nullptr,
-                  const std::uint32_t* deep_key_max = nullptr);
+                  const std::uint32_t* deep_key_max = nullptr,
+                  std::uint32_t* lists = nullptr,
+                  std::uint32_t* counts = nullptr);
 
 /// Prompt selection at depth without a score matrix. Per query, a strided
 /// sample of exact scores places a threshold; one matrix-core sweep over
@@ -841,6 +845,7 @@ void SelectBlocksDeep(const float* q, const __half* blocks, std::uint32_t* mask,
 /// mask at ratio 4, each row's selected blocks are first compacted once into
 /// `lists`; `list_capacity` is the selection budget (blocks per row). The
 /// output is bitwise identical to the mask walk. Null lists use the mask walk.
+/// Set `lists_ready` only for lists already filled by SelectBlocks.
 /// Complete blocks past a row's `mask_words` * 32 bits are not selected,
 /// whatever the device position; keys up to the position must exist.
 /// Rows seeing at most `dense_extent` keys ignore the mask and sweep densely,
@@ -853,7 +858,7 @@ void Attention(const float* q, const __half* k_cache, const __half* v_cache,
                std::uint32_t kv_heads, std::uint32_t d, std::uint32_t ratio,
                hipStream_t stream, std::uint32_t* lists = nullptr,
                std::uint32_t* counts = nullptr, std::uint32_t list_capacity = 0,
-               std::uint32_t dense_extent = 0);
+               std::uint32_t dense_extent = 0, bool lists_ready = false);
 
 /// One row of a decode batch's sparse attention: the session it belongs to
 /// and its index among that session's rows, so row `local` of the session is

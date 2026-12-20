@@ -523,19 +523,12 @@ __device__ void FindHistogramThreshold(const std::uint32_t* histogram,
 /// ties) reproduces SelectScoreKernel's selection bit for bit. Band scores are
 /// written back, so the stored scores rank to the returned mask.
 template<std::uint32_t kBlock, bool kRepair = false, bool kRows = false>
-__launch_bounds__(kBlock) __global__
-    void SelectMarkKernel(std::uint32_t* mask, float* scores,
-                          const std::uint32_t* start_pos,
-                          std::uint32_t first_token, std::uint32_t ratio,
-                          std::uint32_t budget, std::uint32_t mask_words,
-                          std::uint32_t max_blocks, const float* q = nullptr,
-                          const __half* blocks = nullptr,
-                          const std::uint32_t* key_max = nullptr,
-                          [[maybe_unused]] AttentionBatchTable table = {},
-                          const SelectDeepRow* deep_rows = nullptr) {
-  // Rows SelectBlocksDeep finished keep its mask.
-  if (deep_rows != nullptr && deep_rows[blockIdx.x].handed == 0)
-    return;
+__device__ __forceinline__ void MarkBlocks(
+    std::uint32_t* mask, float* scores, const std::uint32_t* start_pos,
+    std::uint32_t first_token, std::uint32_t ratio, std::uint32_t budget,
+    std::uint32_t mask_words, std::uint32_t max_blocks, const float* q,
+    const __half* blocks, const std::uint32_t* key_max,
+    AttentionBatchTable table) {
   __shared__ std::uint32_t candidates[4096];
   __shared__ std::uint32_t hist[256];
   __shared__ std::uint32_t candidate_count;
@@ -750,6 +743,43 @@ __launch_bounds__(kBlock) __global__
     ties_before += chunk_ties;
     __syncthreads();
   }
+}
+
+template<std::uint32_t kBlock, bool kRepair = false, bool kRows = false>
+__launch_bounds__(kBlock) __global__
+    void SelectMarkKernel(std::uint32_t* mask, float* scores,
+                          const std::uint32_t* start_pos,
+                          std::uint32_t first_token, std::uint32_t ratio,
+                          std::uint32_t budget, std::uint32_t mask_words,
+                          std::uint32_t max_blocks, const float* q = nullptr,
+                          const __half* blocks = nullptr,
+                          const std::uint32_t* key_max = nullptr,
+                          [[maybe_unused]] AttentionBatchTable table = {},
+                          const SelectDeepRow* deep_rows = nullptr) {
+  // Rows SelectBlocksDeep finished keep its mask.
+  if (deep_rows != nullptr && deep_rows[blockIdx.x].handed == 0)
+    return;
+  MarkBlocks<kBlock, kRepair, kRows>(mask, scores, start_pos, first_token,
+                                     ratio, budget, mask_words, max_blocks, q,
+                                     blocks, key_max, table);
+}
+
+template<std::uint32_t kBlock>
+__launch_bounds__(kBlock) __global__
+    void SelectListKernel(std::uint32_t* mask, float* scores,
+                          const std::uint32_t* start_pos,
+                          std::uint32_t first_token, std::uint32_t ratio,
+                          std::uint32_t budget, std::uint32_t mask_words,
+                          std::uint32_t max_blocks, std::uint32_t* lists,
+                          std::uint32_t* counts) {
+  MarkBlocks<kBlock>(mask, scores, start_pos, first_token, ratio, budget,
+                     mask_words, max_blocks, nullptr, nullptr, nullptr, {});
+  // Each workgroup produced its entire row, including any atomic tie bits.
+  __threadfence_block();
+  __syncthreads();
+  const auto n_kv = *start_pos + first_token + blockIdx.x + 1;
+  CompactSelection<kBlock, 1>(mask, mask_words, min(n_kv / ratio, max_blocks),
+                              lists, counts, budget);
 }
 
 // ---- Prompt selection at depth (SelectBlocksDeep) ----
@@ -1048,7 +1078,8 @@ void SelectBlocks(const float* q, const __half* blocks, std::uint32_t* mask,
                   std::uint32_t budget, std::uint32_t mask_words,
                   std::uint32_t max_blocks, hipStream_t stream,
                   std::uint32_t live_blocks, const SelectDeepRow* deep_rows,
-                  const std::uint32_t* deep_key_max) {
+                  const std::uint32_t* deep_key_max, std::uint32_t* lists,
+                  std::uint32_t* counts) {
   if (heads != kSelectHeads || dim != kSelectDim) {
     return;
   }
@@ -1089,6 +1120,15 @@ void SelectBlocks(const float* q, const __half* blocks, std::uint32_t* mask,
                        AttentionBatchTable{});
   }
   constexpr std::uint32_t kNarrowMarkThreads = 1024;
+  if (lists && counts) {
+    const auto select = n_tokens <= 4 ? SelectListKernel<kNarrowMarkThreads>
+                                      : SelectListKernel<kThreads>;
+    hipLaunchKernelGGL(select, dim3(n_tokens),
+                       dim3(n_tokens <= 4 ? kNarrowMarkThreads : kThreads), 0,
+                       stream, mask, scores, start_pos, first_token, ratio,
+                       budget, mask_words, max_blocks, lists, counts);
+    return;
+  }
   const auto mark = n_tokens <= 4 ? SelectMarkKernel<kNarrowMarkThreads>
                                   : SelectMarkKernel<kThreads>;
   hipLaunchKernelGGL(

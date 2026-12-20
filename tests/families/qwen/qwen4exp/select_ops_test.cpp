@@ -128,8 +128,31 @@ bool Run(std::uint32_t n_tokens, std::uint32_t start_pos, std::uint32_t seed,
       Download(d_mask, static_cast<std::size_t>(n_tokens) * mask_words);
   const auto scores =
       Download(d_scores, static_cast<std::size_t>(n_tokens) * max_blocks);
+  const auto list_size = std::size_t{n_tokens} * kBudget;
+  auto* lists = wmma ? nullptr : Upload(std::vector<unsigned>(list_size, ~0U));
+  auto* counts = wmma ? nullptr : Upload(std::vector<unsigned>(n_tokens, ~0U));
   q::SelectBlocks(d_q, d_blocks, d_mask, d_scores, n_tokens, d_pos, 0, kHeads,
-                  kDim, kRatio, kBudget, mask_words, max_blocks, nullptr);
+                  kDim, kRatio, kBudget, mask_words, max_blocks, nullptr, 0,
+                  nullptr, nullptr, lists, counts);
+  if (!wmma) {
+    const auto ids = Download(lists, list_size);
+    const auto lengths = Download(counts, n_tokens);
+    for (unsigned t = 0; t < n_tokens; ++t) {
+      const auto complete = (start_pos + t + 1) / kRatio;
+      unsigned count = 0;
+      for (unsigned b = 0; b < complete; ++b) {
+        if ((mask[t * mask_words + b / 32] & (1U << (b % 32))) != 0) {
+          if (count >= kBudget || ids[t * kBudget + count] != b)
+            throw std::runtime_error("compacted block order differs from mask");
+          ++count;
+        }
+      }
+      if (count != lengths[t])
+        throw std::runtime_error("compacted block count differs from mask");
+    }
+    CheckHip(hipFree(lists), "free lists");
+    CheckHip(hipFree(counts), "free counts");
+  }
   if (Download(d_mask, mask.size()) != mask) {
     throw std::runtime_error("selection replay changed the mask");
   }
@@ -551,6 +574,7 @@ int main() {
     ok = Run(129, 131069, 0, true, 0, true) && ok;  // deep, partial word
     ok = Run(1, 9001, 0x0BADF00DU) && ok;           // decode
     ok = Run(40, 2040, 0xDEADBEEFU) && ok;          // straddles the budget
+    ok = Run(8, 2045, 0xC0FFEE03U) && ok;           // lists across the budget
     ok = Run(3, 6000, 0x5EED5EEDU, true) && ok;     // all scores tie at zero
     // A threshold tie group that fits exactly, then one that needs the
     // lowest-index prefix. Both must produce the same CPU-sorted mask.

@@ -1644,6 +1644,7 @@ bool Executor::DefaultAttention(
                         c.rms_eps, index_capacity, stream_, s.rope, yarn_);
   }
   const std::uint32_t* mask = nullptr;
+  bool lists_ready = false;
   if (sparse) {
     if (!indexed) {
       if (!Dense(l.indexer_q, x, s_.iq, n_tokens, error_msg)) {
@@ -1675,6 +1676,13 @@ bool Executor::DefaultAttention(
     // Catch-up consumes only the final attention tile. Cover its masks even
     // when the dense/sparse boundary shifts the four-query sparse groups.
     const auto first_query = last_only && n_tokens > 16 ? n_tokens - 16 : 0U;
+    // Only a single narrow selection covers exactly the rows consumed by
+    // split attention. A short tail of a deep sweep is not a narrow pass.
+    lists_ready = n_tokens <= 8 && n_tokens <= select_chunk && halo_mtp_ &&
+                  default_stages_ && !MatrixRows(n_tokens) &&
+                  checkpoints.count == 0 && c.indexer_heads == 4 &&
+                  c.indexer_head_dim == 128 && c.compress_ratio == 4 &&
+                  c.indexer_top_k == 2048 && s_.attn_lists && s_.attn_counts;
     const auto select = [&](std::uint32_t first, std::uint32_t rows,
                             const SelectDeepScratch* deep) {
       for (std::uint32_t t0 = first; t0 < first + rows; t0 += select_chunk) {
@@ -1692,7 +1700,9 @@ bool Executor::DefaultAttention(
                      c.compress_ratio, c.indexer_top_k / c.compress_ratio,
                      mask_words_, max_blocks, stream_, live,
                      deep != nullptr ? deep->rows + (t0 - first) : nullptr,
-                     deep != nullptr ? deep->key_max : nullptr);
+                     deep != nullptr ? deep->key_max : nullptr,
+                     lists_ready ? s_.attn_lists : nullptr,
+                     lists_ready ? s_.attn_counts : nullptr);
       }
     };
     // Deep prompt rows select without the score matrix, a sweep over the
@@ -1808,7 +1818,7 @@ bool Executor::DefaultAttention(
                   c.compress_ratio, stream_, split ? s_.attn_lists : nullptr,
                   split ? s_.attn_counts : nullptr,
                   c.compress_ratio > 0 ? c.indexer_top_k / c.compress_ratio : 0,
-                  c.indexer_top_k);
+                  c.indexer_top_k, lists_ready);
   const std::uint32_t q_dim = heads.AttentionQDim();
   const std::size_t ctx_count = static_cast<std::size_t>(n_tokens) * q_dim;
   // A decode batch's output projection reads the gate's Q8_1 rows.
