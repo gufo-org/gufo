@@ -1142,7 +1142,7 @@ static __global__ void group_moe_slots(const int32_t* ids, int32_t* groups,
 constexpr int kVoteTokens = 3;
 
 template<ggml_type type, int tokens, bool single_request = false,
-         bool reuse = false>
+         bool reuse = false, bool coupled = false>
 __launch_bounds__(64) static __global__
     void mul_mat_vec_moe_grouped(const void* __restrict__ gate,
                                  const void* __restrict__ up,
@@ -1160,6 +1160,12 @@ __launch_bounds__(64) static __global__
   const int lane = tid % 32;
   const bool is_up = tid >= 32;
   const int row0 = blockIdx.x * 2;
+  if constexpr (coupled) {
+    static_assert(reuse && !single_request);
+    k = 2048;
+    rows = 512;
+    experts_used = 8;
+  }
   constexpr bool vote = reuse && tokens <= kVoteTokens;
   const int listed = list != nullptr ? list[0] : static_cast<int>(gridDim.y);
   for (int entry = blockIdx.y; entry < listed; entry += gridDim.y) {
@@ -1214,11 +1220,15 @@ __launch_bounds__(64) static __global__
       // both rows once, outside the per-token branches, even for Q5_K.
       using Fragment = std::conditional_t<type == GGML_TYPE_Q4_K,
                                           Q4MoeFragment, Q5MoeFragment>;
-      const Fragment w0(
-          weights, (expert * rows + row0) * blocks_per_row + kb, kqs);
-      const Fragment w1(
-          weights, (expert * rows + min(row0 + 1, rows - 1)) * blocks_per_row + kb,
-          kqs);
+      // Normally each wave takes two adjacent rows of one projection. At
+      // 512 x 2048 it takes both projections of one row instead: Accumulate
+      // fixes both FMA chains, so they can share the input without LDS.
+      const int first = coupled ? row0 + tid / 32 : row0;
+      const int second = coupled ? first : min(row0 + 1, rows - 1);
+      const Fragment w0(coupled ? gate : weights,
+                        (expert * rows + first) * blocks_per_row + kb, kqs);
+      const Fragment w1(coupled ? up : weights,
+                        (expert * rows + second) * blocks_per_row + kb, kqs);
 #pragma unroll
       for (int t = 0; t < columns; ++t) {
         if (slots[t] == 0)
@@ -1302,8 +1312,28 @@ __launch_bounds__(64) static __global__
     }
   }
 
-  // Gate and up stay in separate waves to retain the scalar projection's
-  // sum order, including the treatment of nonfinite quantization scales.
+  if constexpr (coupled) {
+    // One entry per block (the list can only shorten the anchor grid).
+    const int row = row0 + tid / 32;
+#pragma unroll
+    for (int t = 0; t < columns; ++t) {
+      if (slots[t] == 0)
+        continue;
+      const float gate_sum = warp_reduce_sum<32>(sum[t][0]);
+      const float up_sum = warp_reduce_sum<32>(sum[t][1]);
+      if (lane == 0) {
+        const float g = isfinite(gate_sum) ? gate_sum : 0.0f;
+        const float u = isfinite(up_sum) ? up_sum : 0.0f;
+        const float value = (g * (1.0f / (1.0f + __expf(-g)))) * u;
+        for (uint32_t bits = slots[t]; bits; bits &= bits - 1) {
+          const int slot = __ffs(static_cast<int>(bits)) - 1;
+          output[(t * experts_used + slot) * rows + row] = value;
+        }
+      }
+    }
+    return;
+  }
+  // Other shapes keep the two projections in separate waves.
   __shared__ float values[columns][2][2];
 #pragma unroll
   for (int t = 0; t < columns; ++t) {
@@ -1366,9 +1396,15 @@ static void launch_moe_grouped(const void* gate, const void* up,
         const dim3 grid((rows + 1) / 2, anchors);
         const auto* list = tokens <= kVoteTokens ? nullptr
                                                  : groups + anchors * (tokens + 1);
-        mul_mat_vec_moe_grouped<type, tokens, false, true>
-            <<<grid, 64, 0, stream>>>(gate, up, input, groups, list, output, k,
-                                      rows, experts_used, input_stride);
+        if (k == 2048 && rows == 512 && experts_used == 8) {
+          mul_mat_vec_moe_grouped<type, tokens, false, true, true>
+              <<<grid, 64, 0, stream>>>(gate, up, input, groups, list, output,
+                                        k, rows, experts_used, input_stride);
+        } else {
+          mul_mat_vec_moe_grouped<type, tokens, false, true>
+              <<<grid, 64, 0, stream>>>(gate, up, input, groups, list, output,
+                                        k, rows, experts_used, input_stride);
+        }
         return;
       }
     }
