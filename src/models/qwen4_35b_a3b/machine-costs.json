@@ -1,0 +1,16 @@
+{
+  "note": "Qwen4-35B-A3B's built-in DFlash2 cycle costs in milliseconds (RadixArk's DFlash2 drafter, Q4_K_M, gfx1151, UD-Q4_K_XL target), measured 2026-12-05 with HTTP decode at short context: 6 prompts x 256 tokens at fixed widths 0..7, each twice (0..7, then 7..0), the client's decode window over the verification steps: 19.32, 22.26, 25.17, 27.90, 30.54, 32.99, 35.91 and 39.79 ms for 1..8 rows, against 17.52 ms per AR token: the drafter's pass takes 1.80 ms and each further row about 2.9 ms. Several sessions' passes were not measured on Qwen4: base and slope are Flash-Next's scaled by the one-row ratio 17.52 / 31.6 (the drafter's by the drafter's). Maintainers update this file; a user override goes in <data>/gufo/machine-costs/qwen4-35b-a3b.json (dflash2_cost_file.hpp).",
+  "format": 1,
+  "model": "qwen4-35b-a3b",
+  "architectures": {
+    "default": {
+      "dflash2": {
+        "one": [0, 17.52, 20.46, 23.37, 26.1, 28.74, 31.19, 34.11, 37.99],
+        "base": [0, 17.52, 25.947341772151894, 29.60658227848101, 36.0379746835443, 42.524810126582274, 47.45924050632911, 52.393670886075945, 52.94810126582278],
+        "slope": [2.66126582278481, 2.4949367088607595, 2.300886075949367],
+        "draft": 1.8,
+        "draft_per_session": 0.49
+      }
+    }
+  }
+}

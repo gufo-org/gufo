@@ -65,11 +65,13 @@ struct MtpCostTable {
   float sampled_subset[3][8];
 };
 
-/// A model's DFlash2 cycle costs on gfx1151, in milliseconds, and its
-/// drafter's acceptance priors (dflash2_policy.hpp chooses verification
-/// widths with them). Fixed, never request timings: a seeded sampled request
+/// A model's DFlash2 cycle costs, in milliseconds: what verification and
+/// drafting cost on the machine (dflash2_policy.hpp chooses verification
+/// widths with them). They are data: the model's machine costs file
+/// (ModelTraits::dflash2_machine_costs, dflash2_cost_file.hpp), or a user's
+/// override of it. Fixed, never request timings: a seeded sampled request
 /// replays the same widths.
-struct Dflash2PolicyTable {
+struct Dflash2CostTable {
   /// One session's verification pass over 1..8 rows ([0] unused).
   std::array<double, 9> one;
   /// Passes of several sessions: `s` sessions of one row each ([s], s =
@@ -81,6 +83,11 @@ struct Dflash2PolicyTable {
   /// session's.
   double draft;
   double draft_per_session;
+};
+
+/// A model's DFlash2 acceptance priors and width rule: properties of the
+/// model and its drafter, not of the machine.
+struct Dflash2Priors {
   /// P(accepted | the drafter's top probability) per calibration bin (tenths
   /// below 0.9, then up to 0.95, 0.98, 0.99, 0.998 and above), measured with
   /// every draft verified: greedy, and at the model's sampling defaults.
@@ -133,9 +140,13 @@ public:
   /// This model's measured MTP cycle costs (mtp_policy.hpp prices drafts
   /// with them).
   [[nodiscard]] virtual const MtpCostTable& mtp_costs() const noexcept = 0;
-  /// This model's DFlash2 costs and priors (dflash2_policy.hpp), used when a
-  /// drafter is attached.
-  [[nodiscard]] virtual const Dflash2PolicyTable& dflash2_policy()
+  /// This model's built-in machine costs file: JSON in the
+  /// dflash2_cost_file.hpp format, embedded at build time from the model's
+  /// machine-costs.json. It carries the DFlash2 costs (dflash2_policy.hpp).
+  [[nodiscard]] virtual std::string_view dflash2_machine_costs()
+      const noexcept = 0;
+  /// This model's DFlash2 acceptance priors and width rule.
+  [[nodiscard]] virtual const Dflash2Priors& dflash2_priors()
       const noexcept = 0;
   /// Whether wide prefill passes keep the hyper-connection residual as BF16
   /// between their combines (half the combine traffic; Loom's layout), a

@@ -14,6 +14,7 @@
 #include <type_traits>
 
 #include "src/families/qwen/draft_vocab/draft_vocab.hpp"
+#include "src/families/qwen/qwen4exp_engine/dflash2_cost_file.hpp"
 #include "src/families/qwen/qwen4exp_engine/distributed/tp_partition.hpp"
 #include "src/families/qwen/qwen4exp_engine/mtp_sampling.hpp"
 #include "src/families/qwen/qwen4exp_engine/qwen4exp_continuation_hooks.hpp"
@@ -181,6 +182,10 @@ std::shared_ptr<Model> Model::Load(
     return nullptr;
   }
   m->options_ = options;
+  if (!m->options_.dflash2_costs &&
+      !(m->options_.dflash2_costs =
+            BuiltinDflash2Costs(*options.traits, error_msg)))
+    return nullptr;
   const bool custom_weights = weights != nullptr;
   m->builtin_traversal_ = !custom_weights && !stages;
   m->source_ = weights ? std::move(weights)
@@ -648,7 +653,7 @@ Session::Session(std::shared_ptr<Model> model,
       draft_vocab_(speculative::kDraftVocabExtraRows - model_->draft_specials_),
       d2_adapted_(
           std::make_unique<hip::SelectionFeedback<D2Estimates>>(D2Estimates{
-              Dflash2Calibration{model_->traits().dflash2_policy(), false},
+              Dflash2Calibration{model_->traits().dflash2_priors(), false},
               Dflash2Calibration{Dflash2ChainPrior()},
               Dflash2Rate{d2_costs_}})) {
   logits_.resize(model_->VocabSize());

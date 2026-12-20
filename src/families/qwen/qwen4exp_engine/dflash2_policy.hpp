@@ -5,11 +5,12 @@
 // them in one target pass whose cost grows with W. The width maximises the
 // expected emitted tokens per cost (ChooseDflash2Width), or the session's
 // long-run rate (ChooseDflash2WidthAtRate; the model's choice,
-// Dflash2PolicyTable::long_run_rate): the drafter's probability of its top
+// Dflash2Priors::long_run_rate): the drafter's probability of its top
 // candidate at each position, mapped through an acceptance calibration that
 // keeps learning from the outcomes, gives the chance that a prefix survives.
-// The costs are the model's fixed table (ModelTraits::dflash2_policy), never
-// request timings, so a seeded sampled request replays the same widths
+// The costs are a fixed table (the model's machine costs file or a user's
+// override of it, dflash2_cost_file.hpp), never request timings, so a seeded
+// sampled request replays the same widths
 // (MtpLengthController's rule). None of this
 // changes a greedy token: verification is exact. A sampled width must also
 // leave the distribution exact: whether a draft is verified may depend only
@@ -36,11 +37,11 @@ namespace gufo::models::qwen4exp {
 class Dflash2Calibration {
 public:
   static constexpr std::size_t kBins = 14;
-  /// The model's measured priors (Dflash2PolicyTable): greedy or sampled.
+  /// The model's measured priors (Dflash2Priors): greedy or sampled.
   /// Sampled positions are binned by their top candidate's probability.
-  Dflash2Calibration(const Dflash2PolicyTable& table, bool sampled)
-      : Dflash2Calibration(sampled ? table.sampled_prior : table.greedy_prior) {
-  }
+  Dflash2Calibration(const Dflash2Priors& priors, bool sampled)
+      : Dflash2Calibration(sampled ? priors.sampled_prior
+                                   : priors.greedy_prior) {}
   explicit Dflash2Calibration(const std::array<double, kBins>& prior) {
     for (std::size_t b = 0; b < kBins; ++b) {
       seen_[b] = kPriorWeight;
@@ -102,7 +103,7 @@ private:
   double observed_{1.0}, estimated_{1.0};
 };
 
-/// Cycle costs in milliseconds: the model's table (Dflash2PolicyTable), a
+/// Cycle costs in milliseconds: the machine's table (Dflash2CostTable), a
 /// verification pass over `rows` rows of `sessions` sessions and the
 /// drafter's pass over the sessions' blocks. Context costs little (GDN layers
 /// and sparse attention): at 30K tokens one session's pass takes about 1 ms
@@ -111,7 +112,9 @@ private:
 class Dflash2Costs {
 public:
   static constexpr int kMaxRows = 64;
-  explicit Dflash2Costs(const Dflash2PolicyTable& table) : t_(&table) {}
+  /// `long_run_rate` is the model's width rule (Dflash2Priors).
+  Dflash2Costs(const Dflash2CostTable& table, bool long_run_rate)
+      : t_(&table), long_run_rate_(long_run_rate) {}
   [[nodiscard]] double Verify(int rows, std::uint32_t context = 0,
                               int sessions = 1) const {
     sessions = std::clamp(sessions, 1, 8);
@@ -132,10 +135,11 @@ public:
     return t_->draft + t_->draft_per_session * (std::max(sessions, 1) - 1);
   }
   /// Whether a session's width maximises its long-run rate.
-  [[nodiscard]] bool long_run_rate() const { return t_->long_run_rate; }
+  [[nodiscard]] bool long_run_rate() const { return long_run_rate_; }
 
 private:
-  const Dflash2PolicyTable* t_;
+  const Dflash2CostTable* t_;
+  bool long_run_rate_;
 };
 
 /// The number of drafts (0 .. n) to verify after drafting n, given each

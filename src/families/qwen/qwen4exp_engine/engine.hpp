@@ -89,6 +89,10 @@ struct ModelOptions {
   /// The model this engine runs (required): its geometry, names and the
   /// shared defaults it overrides (model_traits.hpp). Outlives the Model.
   const ModelTraits* traits = nullptr;
+  /// DFlash2 cycle costs (dflash2_cost_file.hpp): a user's override.
+  /// Empty reads the model's built-in machine costs file
+  /// (ModelTraits::dflash2_machine_costs) at load.
+  std::optional<Dflash2CostTable> dflash2_costs{};
   /// The model's per-launch operator table (required; rocm/qwen4exp_ops.hpp
   /// in qwen4exp_kernels). Outlives the Model.
   const rocm::Qwen4expOps* ops = nullptr;
@@ -123,6 +127,10 @@ public:
   /// The model this engine runs (ModelOptions::traits).
   [[nodiscard]] const ModelTraits& traits() const noexcept {
     return *options_.traits;
+  }
+  /// The DFlash2 cycle costs this model prices widths with.
+  [[nodiscard]] const Dflash2CostTable& dflash2_costs() const noexcept {
+    return *options_.dflash2_costs;
   }
   /// The TP communicator (ModelOptions::tp_communicator); null on one host.
   [[nodiscard]] const std::shared_ptr<gufo::distributed::TpCommunicator>&
@@ -658,9 +666,10 @@ private:
   /// requests; sampled per request, so a seeded request replays the same
   /// widths).
   Dflash2::State d2_{};
-  Dflash2Costs d2_costs_{model_->traits().dflash2_policy()};
-  Dflash2Calibration d2_cal_{model_->traits().dflash2_policy(), false};
-  Dflash2Calibration d2_cal_sampled_{model_->traits().dflash2_policy(), true};
+  Dflash2Costs d2_costs_{model_->dflash2_costs(),
+                         model_->traits().dflash2_priors().long_run_rate};
+  Dflash2Calibration d2_cal_{model_->traits().dflash2_priors(), false};
+  Dflash2Calibration d2_cal_sampled_{model_->traits().dflash2_priors(), true};
   Dflash2Rate d2_rate_{d2_costs_};
   Dflash2Rate d2_rate_sampled_{d2_costs_};
   /// P(every DFlash2 draft survives | its calibrated estimate), observed on
@@ -683,7 +692,7 @@ private:
   /// Sampled widths learn within the request only.
   void ResetSampledDraftPolicy() {
     d2_cal_sampled_ =
-        Dflash2Calibration{model_->traits().dflash2_policy(), true};
+        Dflash2Calibration{model_->traits().dflash2_priors(), true};
     d2_rate_sampled_ = Dflash2Rate{d2_costs_};
     d2_chain_cal_sampled_ = Dflash2Calibration{Dflash2ChainPrior()};
     d2_free_sampled_ = Dflash2ChainRatio{};

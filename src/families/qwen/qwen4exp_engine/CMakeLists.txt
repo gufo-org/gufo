@@ -7,6 +7,7 @@ add_library(gufo_qwen_qwen4exp_engine_host STATIC EXCLUDE_FROM_ALL
   bench_yarn.cpp
   continuation_identity.cpp
   continuation_layout.cpp
+  dflash2_cost_file.cpp
   dflash2_metadata.cpp
   distributed/tp_partition.cpp
   image_context.cpp

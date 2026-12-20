@@ -2,11 +2,14 @@
 
 #if defined(ENGINE_ENABLE_HIP)
 
+#include <hip/hip_runtime.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <filesystem>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -24,11 +27,13 @@
 #include "gufo/ext/gguf_identity.hpp"
 #include "gufo/ext/host.hpp"
 #include "gufo/ext/host_budget.hpp"
+#include "gufo/ext/platform/fs.hpp"
 #include "gufo/ext/sha256.hpp"
 #include "src/ext/text_tp.hpp"
 #include "src/families/qwen/control_tokens/control_tokens.hpp"
 #include "src/families/qwen/qwen4exp_engine/continuation_adapter.hpp"
 #include "src/families/qwen/qwen4exp_engine/continuation_identity.hpp"
+#include "src/families/qwen/qwen4exp_engine/dflash2_cost_file.hpp"
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
 #include "src/families/qwen/qwen4exp_engine/image_context.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
@@ -92,6 +97,40 @@ bool EndsTurn(const State& state, const Tokens& tokens, int token) {
       [] { return ext::HostSnapshotCeilingBytes(); },
       [](std::string_view message) { server::Logger::Warn("cache", message); },
       [](std::string_view message) { server::Logger::Info("cache", message); }};
+}
+
+/// The GPU's architecture ("gfx1151"), without feature suffixes; empty when
+/// HIP cannot say.
+std::string GpuArchitecture() {
+  int device = 0;
+  hipDeviceProp_t properties{};
+  if (hipGetDevice(&device) != hipSuccess ||
+      hipGetDeviceProperties(&properties, device) != hipSuccess)
+    return {};
+  const std::string_view name = properties.gcnArchName;
+  return std::string(name.substr(0, name.find(':')));
+}
+
+/// The DFlash2 costs: the model's entry in the user's override file in the
+/// data directory when it has one that reads, else the model's built-in file
+/// (dflash2_cost_file.hpp). Empty when the built-in file does not read.
+std::optional<Dflash2CostTable> MachineDflash2Costs(const ModelTraits& traits,
+                                                    std::string* error) {
+  const std::filesystem::path data = platform::UserDataDirectory();
+  const std::string_view model = traits.continuation_tags().model_kind;
+  auto result = LoadDflash2Costs(
+      traits.dflash2_machine_costs(),
+      data.empty() ? std::filesystem::path{} : Dflash2CostOverridePath(data),
+      model, GpuArchitecture());
+  if (!result.costs) {
+    if (error)
+      *error = std::string(traits.display_name()) + ": " + result.message;
+  } else if (result.warning) {
+    server::Logger::Warn("dflash2", result.message);
+  } else if (!result.message.empty()) {
+    server::Logger::Info("dflash2", result.message);
+  }
+  return result.costs;
 }
 
 tokenization::ChatTemplateOptions QwenChatOptions(
@@ -1147,6 +1186,9 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
           " MTP decoding requires --mtp-model or a GGUF with its MTP block";
     return nullptr;
   }
+  std::optional<Dflash2CostTable> dflash2_costs;
+  if (use_dflash && !(dflash2_costs = MachineDflash2Costs(traits, error)))
+    return nullptr;
   std::string load_error;
   auto model = Model::Load(
       options.model_path,
@@ -1160,6 +1202,7 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
               DecodeConcurrencyForSessions(options.session_count),
           .rope_scaling = rope_scaling,
           .traits = &traits,
+          .dflash2_costs = dflash2_costs,
           .ops = &ops,
           .tp_communicator = std::move(tp_communicator),
       },

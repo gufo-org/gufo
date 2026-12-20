@@ -2,11 +2,18 @@
 # (src/families/qwen/qwen4exp_engine) bound to this model's ModelTraits
 # (traits.cpp) and operator table (kernels/rocm/model_ops.hip.cpp).
 
+# The built-in DFlash2 machine costs (machine-costs.json), embedded as data.
+include("${PROJECT_SOURCE_DIR}/cmake/GufoEmbedText.cmake")
+gufo_embed_text("${CMAKE_BINARY_DIR}/generated/qwen4_35b_a3b/qwen4_35b_a3b_machine_costs.cpp"
+  "${CMAKE_CURRENT_LIST_DIR}/machine-costs.json"
+  gufo::models::qwen4_35b_a3b MachineCostsJson)
+
 gufo_extension_target(
   NAME gufo_qwen4_35b_a3b
   SOURCES
     probe.cpp
     traits.cpp
+    ${CMAKE_BINARY_DIR}/generated/qwen4_35b_a3b/qwen4_35b_a3b_machine_costs.cpp
     extension.cpp
   LINK_LIBRARIES
     gufo_ext_runtime

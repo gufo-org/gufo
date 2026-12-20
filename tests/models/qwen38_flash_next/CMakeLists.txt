@@ -1,9 +1,16 @@
+# traits.cpp returns the embedded machine costs file.
+include("${PROJECT_SOURCE_DIR}/cmake/GufoEmbedText.cmake")
+gufo_embed_text("${CMAKE_BINARY_DIR}/generated/qwen38_flash_next/qwen38_flash_next_machine_costs.cpp"
+  "${PROJECT_SOURCE_DIR}/src/models/qwen38_flash_next/machine-costs.json"
+  gufo::models::qwen38_flash_next MachineCostsJson)
+
 # Pre-migration serialization check needs neither HIP nor model weights:
 # it compiles continuation_identity.cpp itself for its own fixture path and
 # a HIP-free compile, instead of linking gufo_serving.
 add_executable(qwen38_flash_next_continuation_identity_test continuation_identity_test.cpp
   ${PROJECT_SOURCE_DIR}/src/families/qwen/qwen4exp_engine/continuation_identity.cpp
-  ${PROJECT_SOURCE_DIR}/src/models/qwen38_flash_next/traits.cpp)
+  ${PROJECT_SOURCE_DIR}/src/models/qwen38_flash_next/traits.cpp
+  ${CMAKE_BINARY_DIR}/generated/qwen38_flash_next/qwen38_flash_next_machine_costs.cpp)
 target_include_directories(qwen38_flash_next_continuation_identity_test PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(qwen38_flash_next_continuation_identity_test PRIVATE
   gufo_qwen_qwen4exp_model)
