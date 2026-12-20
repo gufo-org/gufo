@@ -3513,10 +3513,12 @@ __global__ __launch_bounds__(256) void AttentionCombineKernel(
 
 constexpr int kExperts = 512, kUsed = 10, kLatent = 768, kExpertFf = 4096;
 
-/// One wave per token: lane l holds experts l + 32 j. Ten rounds of a wave
-/// argmax (ties to the lower expert) pick the experts in order.
+/// RouterSelectKernel's selection for prompt passes, one wave per token:
+/// lane l holds experts l + 32 j, and ten rounds of a wave argmax (ties to
+/// the lower expert) pick the experts in order.
 constexpr int kRouterPerLane = kExperts / kWave;
-__global__ __launch_bounds__(256) void RouterSelectKernel(
+constexpr int kRouterRankRows = 64;  // RouterSelect's rank-kernel widths
+__global__ __launch_bounds__(256) void RouterSelectWaveKernel(
     const float* __restrict__ logits, const float* __restrict__ bias,
     float scale, std::int32_t* __restrict__ ids, float* __restrict__ weights,
     int rows) {
@@ -3566,6 +3568,49 @@ __global__ __launch_bounds__(256) void RouterSelectKernel(
     }
   }
   if (lane == 0) {
+    float sum = 0.0f;
+    for (int r = 0; r < kUsed; ++r)
+      sum += sp[r];
+    sum = fmaxf(sum, 6.103515625e-5f);
+    for (int r = 0; r < kUsed; ++r) {
+      ids[t * kUsed + r] = sel[r];
+      weights[t * kUsed + r] = (sp[r] / sum) * scale;
+    }
+  }
+}
+
+/// Router selection of token t (block t): thread e holds expert e (sigmoid
+/// score p, key p + bias); its rank is the count of experts ahead of it
+/// (larger key, or the same key and a lower index), and the kUsed first
+/// ranks are the selection in order, their weights p / sum(p) * scale with
+/// the sum taken in rank order.
+__global__ __launch_bounds__(kExperts) void RouterSelectKernel(
+    const float* __restrict__ logits, const float* __restrict__ bias,
+    float scale, std::int32_t* __restrict__ ids, float* __restrict__ weights) {
+  __shared__ float4 skey[kExperts / 4];
+  __shared__ int sel[kUsed];
+  __shared__ float sp[kUsed];
+  const int t = blockIdx.x, e = threadIdx.x;
+  const float p =
+      1.0f / (1.0f + expf(-logits[static_cast<std::size_t>(t) * kExperts + e]));
+  const float key = p + bias[e];
+  reinterpret_cast<float*>(skey)[e] = key;
+  __syncthreads();
+  int rank = 0;
+#pragma unroll 8
+  for (int j = 0; j < kExperts / 4; ++j) {
+    const float4 k4 = skey[j];
+    rank += (k4.x > key || (k4.x == key && 4 * j + 0 < e)) ? 1 : 0;
+    rank += (k4.y > key || (k4.y == key && 4 * j + 1 < e)) ? 1 : 0;
+    rank += (k4.z > key || (k4.z == key && 4 * j + 2 < e)) ? 1 : 0;
+    rank += (k4.w > key || (k4.w == key && 4 * j + 3 < e)) ? 1 : 0;
+  }
+  if (rank < kUsed) {
+    sel[rank] = e;
+    sp[rank] = p;
+  }
+  __syncthreads();
+  if (e == 0) {
     float sum = 0.0f;
     for (int r = 0; r < kUsed; ++r)
       sum += sp[r];
@@ -4890,8 +4935,14 @@ void Attention(hipStream_t s, const float* q, int ldq, const __half* k_cache,
 
 void RouterSelect(hipStream_t s, const float* logits, const float* bias,
                   float scale, std::int32_t* ids, float* weights, int rows) {
-  if (rows > 0)
-    RouterSelectKernel<<<Blocks(rows, 256 / kWave), 256, 0, s>>>(
+  // Decode widths: one block per token ranks all experts at once (the wave
+  // kernel's ten dependent rounds are its latency); prompt passes keep the
+  // wave kernel, eight tokens a block. Both select and weigh identically.
+  if (rows > 0 && rows <= kRouterRankRows)
+    RouterSelectKernel<<<rows, kExperts, 0, s>>>(logits, bias, scale, ids,
+                                                weights);
+  else if (rows > 0)
+    RouterSelectWaveKernel<<<Blocks(rows, 256 / kWave), 256, 0, s>>>(
         logits, bias, scale, ids, weights, rows);
 }
 
