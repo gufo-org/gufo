@@ -566,6 +566,7 @@ void Session::Reset(bool reuse_scratch) {
   mtp_.position = 0;
   mtp_.residual_valid = false;
   mtp_.blocks = 0;
+  projection_epoch_ = 0;
   const Config& c = owner_->config();
   const auto zero = [&](void* pointer, std::size_t bytes) {
     const auto result = hipMemsetAsync(pointer, 0, bytes, owner_->stream());
@@ -1081,6 +1082,18 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
                  "mapped greedy predictions", error_msg))
         return nullptr;
       e->greedy_mapped_ = static_cast<ArgmaxCandidate*>(mapped);
+    }
+    if (e->halo_mtp_ && e->default_stages_ && model.has_mtp() &&
+        model.tp_world_size() == 1 && c.hidden_size == 2048 &&
+        c.hc_count == 4 && model.token_embd().type == GgmlType::kQ8_0 &&
+        !model.token_embd().format_state) {
+      const auto& fc = model.mtp().nextn_fc_embedding;
+      if (fc.type == GgmlType::kQ8_0 && !fc.format_state && fc.rows == hidden &&
+          fc.cols == hidden) {
+        e->mtp_embeddings_ = f32(e->mtp_embedding_ids_.size() * hidden);
+        if (!e->mtp_embeddings_)
+          return nullptr;
+      }
     }
     e->stage_impl_.executor = e.get();
     const auto& layers = model.layers();

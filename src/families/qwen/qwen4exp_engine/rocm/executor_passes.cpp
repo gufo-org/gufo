@@ -2490,22 +2490,43 @@ bool Executor::MtpForward(Session& session,
       (std::uint64_t{output.candidates != nullptr} << 43) |
       (std::uint64_t{sparse} << 44) | (std::uint64_t{output.kv_only} << 45) |
       (std::uint64_t{subset} << 46) | (std::uint64_t{extension} << 48);
-  const auto body = [&] {
-    return MtpBody(session, n, pos, output.token != nullptr,
-                   output.candidates != nullptr, error_msg,
-                   graph ? graph_pool : pool, hidden_source, output.trace,
-                   output.kv_only, subset);
-  };
   // One predictor layer per token. On Halo, recording a separate graph
   // for every catch-up width, head and extension costs more than issuing
   // these short passes directly, even with repeated recursive drafts.
   const bool direct_token = halo_mtp_ && default_stages_ && !session.lora_ &&
                             c.hidden_size == 2048 && output.token &&
                             !output.candidates;
+  // Only eager, single-row drafts may bind a token-specific address. Never
+  // capture a hit, or reuse a row across session changes or resets.
+  float* embedding = s_.mtp_eproj;
+  std::int32_t* tag = nullptr;
+  bool reuse = false;
+  if (direct_token && mtp_embeddings_ && n == 1 && !prefill_phase &&
+      !pass_lora_ && !hidden_source && !output.trace) {
+    if (!session.projection_epoch_ ||
+        session.projection_epoch_ != projection_epoch_) {
+      mtp_embedding_ids_.fill(-1);
+      session.projection_epoch_ = ++projection_epoch_;
+    }
+    const auto slot = tokens.front() % mtp_embedding_ids_.size();
+    embedding = mtp_embeddings_ + slot * c.hidden_size;
+    tag = &mtp_embedding_ids_[slot];
+    reuse = *tag == tokens.front();
+    if (!reuse)
+      *tag = -1;  // A failed pass may already have overwritten this slot.
+  }
+  const auto body = [&] {
+    return MtpBody(session, n, pos, output.token != nullptr,
+                   output.candidates != nullptr, error_msg,
+                   graph ? graph_pool : pool, hidden_source, output.trace,
+                   output.kv_only, subset, embedding, reuse);
+  };
   if (!Run(session, key, graph && !direct_token, body, error_msg, true,
            !direct_token)) {
     return false;
   }
+  if (tag && !reuse)
+    *tag = tokens.front();
   if (output.token != nullptr) {
     *output.token = mtp_token_host_[0];
     if (output.confidence != nullptr)
@@ -2523,7 +2544,8 @@ bool Executor::MtpForward(Session& session,
 bool Executor::MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
                        bool token, bool candidates, std::string* error_msg,
                        std::uint32_t pool_grid, const float* hidden_source,
-                       MtpTrace* trace, bool kv_only, bool draft_subset) const {
+                       MtpTrace* trace, bool kv_only, bool draft_subset,
+                       float* embedding, bool reuse_embedding) const {
   UseYarn(session);
   const Config& c = config();
   const DeviceLayer& l = model_->mtp();
@@ -2546,12 +2568,14 @@ bool Executor::MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
              "token upload", error_msg)) {
     return false;
   }
-  EmbedTokens(model_->token_embd().data, SmallType(model_->token_embd().type),
-              s_.tokens, s_.mtp_embd, n, c.hidden_size, 1, stream_);
-  // MTP embeds shifted token IDs. Visual information arrives in the trunk
-  // hidden stream; image embeddings belong only to the target input.
-  RmsNormRows(s_.mtp_embd, l.nextn_enorm.f32(), s_.mtp_embd, n, c.hidden_size,
-              1, c.rms_eps, stream_);
+  if (!reuse_embedding) {
+    // MTP embeds shifted token IDs. Visual information arrives in the trunk
+    // hidden stream; image embeddings belong only to the target input.
+    EmbedTokens(model_->token_embd().data, SmallType(model_->token_embd().type),
+                s_.tokens, s_.mtp_embd, n, c.hidden_size, 1, stream_);
+    RmsNormRows(s_.mtp_embd, l.nextn_enorm.f32(), s_.mtp_embd, n, c.hidden_size,
+                1, c.rms_eps, stream_);
+  }
   // The hidden input: kept trunk rows from `hidden_row`, or the block's
   // own carried residual.
   // Unlike the HC mixers, this norm spans the complete HC * H row. A graph
@@ -2580,14 +2604,13 @@ bool Executor::MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
   // These projections determine persistent draft KV. Use the same row-wise
   // activation quantization and reduction for prompt chunks and decode;
   // changing between F16 GEMM and Q8 GEMV changes sampled replay after reuse.
-  if (!DenseBatch(l.nextn_fc_embedding, s_.mtp_embd, s_.mtp_eproj, n,
-                  error_msg) ||
+  if ((!reuse_embedding && !DenseBatch(l.nextn_fc_embedding, s_.mtp_embd,
+                                       embedding, n, error_msg)) ||
       !DenseBatch(l.nextn_fc_hidden, s_.mtp_h, s_.mtp_res, n * c.hc_count,
                   error_msg)) {
     return false;
   }
-  MtpAddEmbedding(s_.mtp_eproj, s_.mtp_res, n, c.hidden_size, c.hc_count,
-                  stream_);
+  MtpAddEmbedding(embedding, s_.mtp_res, n, c.hidden_size, c.hc_count, stream_);
   if (trace && !copy_trace(s_.mtp_res + final_row, trace->fused))
     return false;
   Session::AttentionState attn;

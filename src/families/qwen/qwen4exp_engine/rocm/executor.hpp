@@ -240,6 +240,8 @@ private:
   qwen::vision::DeviceInput vision_input_;
   std::uint32_t max_context_{0};
   bool mtp_enabled_{false};
+  /// Last claim on the executor's projected embedding rows (zero after reset).
+  std::uint64_t projection_epoch_{0};
   // The verifier can download straight to its session's persistent row.
   // Never reuse the executor's shared staging area as session storage.
   hip::HostAllocations frontier_storage_;
@@ -1249,7 +1251,7 @@ private:
   bool MtpBody(Session& session, std::uint32_t n, std::uint32_t pos, bool token,
                bool candidates, std::string* error_msg, std::uint32_t pool_grid,
                const float* hidden_source, MtpTrace* trace, bool kv_only,
-               bool draft_subset) const;
+               bool draft_subset, float* embedding, bool reuse_embedding) const;
   /// Runs `body` eagerly, or as the session's captured graph for `key`
   /// when `graph` is set. A prefix may leave its work queued so the host
   /// can wait for disk reads while the GPU computes it.
@@ -1832,6 +1834,11 @@ private:
   [[nodiscard]] bool WaitDeferredRows(std::string* error_msg) const;
   std::int32_t* mtp_token_host_{nullptr};
   MtpCandidateLogits* mtp_candidates_host_{nullptr};
+  // The first half of the split predictor projection depends only on the
+  // token and immutable weights. Keep its FP32 rows outside pass scratch.
+  float* mtp_embeddings_{nullptr};
+  mutable std::array<std::int32_t, 256> mtp_embedding_ids_{};
+  mutable std::uint64_t projection_epoch_{0};
   /// Host and device views of one coherent greedy verification result.
   ArgmaxCandidate* greedy_host_{nullptr};
   ArgmaxCandidate* greedy_mapped_{nullptr};
