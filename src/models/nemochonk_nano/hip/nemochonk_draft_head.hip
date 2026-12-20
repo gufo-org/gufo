@@ -1,0 +1,415 @@
+#include "src/models/nemochonk_nano/hip/nemochonk_draft_head.hpp"
+
+#include <hip/hip_fp16.h>
+#include <hip/hip_runtime.h>
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+
+namespace gufo::models::nemochonk::hipk {
+
+namespace {
+
+constexpr int kWave = 32;
+
+__device__ inline float WaveSum(float v) {
+#pragma unroll
+  for (int off = kWave / 2; off > 0; off /= 2)
+    v += __shfl_xor(v, off, kWave);
+  return v;
+}
+
+/// One wave per row: lane l takes the row's words l, l + 32, ...
+__global__ __launch_bounds__(256) void BuildSignKernel(
+    const std::int8_t* __restrict__ qs, const __half* __restrict__ d, int n,
+    int k, int ldq, std::uint32_t* __restrict__ bits,
+    float* __restrict__ scale) {
+  const int lane = threadIdx.x % kWave;
+  const int row = blockIdx.x * (blockDim.x / kWave) + threadIdx.x / kWave;
+  if (row >= n)
+    return;
+  const int words = k / 32;
+  float sum = 0.0f;
+  for (int w = lane; w < words; w += kWave) {
+    const std::int8_t* q = qs + static_cast<std::size_t>(row) * ldq + w * 32;
+    const float dv = __half2float(d[static_cast<std::size_t>(row) * words + w]);
+    std::uint32_t word = 0;
+    float a = 0.0f;
+    for (int i = 0; i < 32; ++i) {
+      const float v = static_cast<float>(q[i]) * dv;
+      word |= (v >= 0.0f ? 1u : 0u) << i;
+      a += fabsf(v);
+    }
+    bits[static_cast<std::size_t>(w) * n + row] = word;
+    sum += a;
+  }
+  sum = WaveSum(sum);
+  if (lane == 0)
+    scale[row] = sum / static_cast<float>(k);
+}
+
+constexpr int kSignThreads = 1024;
+constexpr int kSignGroups = 3072 / 4;  // 4-input groups of a 3072-wide row
+
+/// One thread per row. The block first tabulates, for every group of 4
+/// inputs, the signed sum of each of the 16 sign patterns; a row is then
+/// the sum of its groups' entries in group order.
+__global__ __launch_bounds__(kSignThreads) void SignScoresKernel(
+    const std::uint32_t* __restrict__ bits, const float* __restrict__ scale,
+    int n, const float* __restrict__ x, float* __restrict__ score) {
+  __shared__ float lut[kSignGroups * 16];
+  for (int e = threadIdx.x; e < kSignGroups * 16; e += kSignThreads) {
+    const int g = e / 16, v = e % 16;
+    const float* xp = x + 4 * g;
+    float t = (v & 1) ? xp[0] : -xp[0];
+    t += (v & 2) ? xp[1] : -xp[1];
+    t += (v & 4) ? xp[2] : -xp[2];
+    t += (v & 8) ? xp[3] : -xp[3];
+    lut[e] = t;
+  }
+  __syncthreads();
+  const int row = blockIdx.x * kSignThreads + threadIdx.x;
+  if (row >= n)
+    return;
+  float acc = 0.0f;
+#pragma unroll 4
+  for (int w = 0; w < kSignGroups / 8; ++w) {
+    const std::uint32_t word = bits[static_cast<std::size_t>(w) * n + row];
+    const float* l = lut + w * 8 * 16;
+#pragma unroll
+    for (int j = 0; j < 8; ++j)
+      acc += l[j * 16 + ((word >> (4 * j)) & 15u)];
+  }
+  score[row] = scale[row] * acc;
+}
+
+constexpr int kChunkThreads = 256;
+constexpr int kChunkPer = 8;  // values per thread
+
+/// One block per chunk of kChunkThreads * kChunkPer scores: its `k` best
+/// (larger score, then lower index), best first, to ids[chunk * k ...].
+__global__ __launch_bounds__(kChunkThreads) void ChunkTopKernel(
+    const float* __restrict__ score, int n, int k,
+    std::int32_t* __restrict__ ids) {
+  __shared__ float s_v[kChunkThreads / kWave];
+  __shared__ int s_i[kChunkThreads / kWave];
+  const int lane = threadIdx.x % kWave, wave = threadIdx.x / kWave;
+  const int base = blockIdx.x * kChunkThreads * kChunkPer;
+  float v[kChunkPer];
+#pragma unroll
+  for (int j = 0; j < kChunkPer; ++j) {
+    const int i = base + j * kChunkThreads + threadIdx.x;
+    v[j] = i < n ? score[i] : -INFINITY;
+    if (v[j] != v[j])
+      v[j] = -INFINITY;
+  }
+  for (int r = 0; r < k; ++r) {
+    float bv = -INFINITY;
+    int bi = 0x7fffffff;
+#pragma unroll
+    for (int j = 0; j < kChunkPer; ++j) {
+      const int i = base + j * kChunkThreads + threadIdx.x;
+      if (v[j] > bv || (v[j] == bv && i < bi)) {
+        bv = v[j];
+        bi = i;
+      }
+    }
+#pragma unroll
+    for (int off = kWave / 2; off > 0; off /= 2) {
+      const float ov = __shfl_xor(bv, off, kWave);
+      const int oi = __shfl_xor(bi, off, kWave);
+      if (ov > bv || (ov == bv && oi < bi)) {
+        bv = ov;
+        bi = oi;
+      }
+    }
+    if (lane == 0) {
+      s_v[wave] = bv;
+      s_i[wave] = bi;
+    }
+    __syncthreads();
+    bv = s_v[0];
+    bi = s_i[0];
+#pragma unroll
+    for (int w = 1; w < kChunkThreads / kWave; ++w)
+      if (s_v[w] > bv || (s_v[w] == bv && s_i[w] < bi)) {
+        bv = s_v[w];
+        bi = s_i[w];
+      }
+    __syncthreads();
+    const int pick = bi < n ? bi : base;
+    if (threadIdx.x == 0)
+      ids[blockIdx.x * k + r] = pick;
+    if ((pick - base) % kChunkThreads == static_cast<int>(threadIdx.x)) {
+      const int jj = (pick - base) / kChunkThreads;
+#pragma unroll
+      for (int j = 0; j < kChunkPer; ++j)
+        if (j == jj)
+          v[j] = -INFINITY;
+    }
+  }
+}
+
+/// Persistent fused SignScores + ChunkTop (chunk size 2048, k 3072).
+/// Builds the 48 KiB sign LUT once per block and keeps scores in registers.
+__global__ __launch_bounds__(kSignThreads, 1) void SignScoresChunkTopKernel(
+    const std::uint32_t* __restrict__ bits, const float* __restrict__ scale,
+    int n, const float* __restrict__ x, int k, std::int32_t* __restrict__ ids) {
+  __shared__ float lut[kSignGroups * 16];
+  __shared__ float s_v[kSignThreads / kWave];
+  __shared__ int s_i[kSignThreads / kWave];
+  __shared__ int s_pick;
+  for (int e = threadIdx.x; e < kSignGroups * 16; e += kSignThreads) {
+    const int g = e / 16, v = e % 16;
+    const float* xp = x + 4 * g;
+    float t = (v & 1) ? xp[0] : -xp[0];
+    t += (v & 2) ? xp[1] : -xp[1];
+    t += (v & 4) ? xp[2] : -xp[2];
+    t += (v & 8) ? xp[3] : -xp[3];
+    lut[e] = t;
+  }
+  __syncthreads();
+  const int tid = threadIdx.x;
+  const int lane = tid % kWave, wave = tid / kWave;
+  const int num_chunks = (n + 2 * kSignThreads - 1) / (2 * kSignThreads);
+  for (int chunk = blockIdx.x; chunk < num_chunks; chunk += gridDim.x) {
+    const int base = chunk * (2 * kSignThreads);
+    const int r0 = base + tid;
+    const int r1 = base + kSignThreads + tid;
+    const bool valid0 = r0 < n;
+    const bool valid1 = r1 < n;
+    float acc0 = 0.0f;
+    float acc1 = 0.0f;
+#pragma unroll 4
+    for (int w = 0; w < kSignGroups / 8; ++w) {
+      const std::size_t woff = static_cast<std::size_t>(w) * n;
+      const std::uint32_t word0 = valid0 ? bits[woff + r0] : 0u;
+      const std::uint32_t word1 = valid1 ? bits[woff + r1] : 0u;
+      const float* l = lut + w * 8 * 16;
+#pragma unroll
+      for (int j = 0; j < 8; ++j)
+        acc0 += l[j * 16 + ((word0 >> (4 * j)) & 15u)];
+#pragma unroll
+      for (int j = 0; j < 8; ++j)
+        acc1 += l[j * 16 + ((word1 >> (4 * j)) & 15u)];
+    }
+    float v0 = valid0 ? scale[r0] * acc0 : -INFINITY;
+    float v1 = valid1 ? scale[r1] * acc1 : -INFINITY;
+    if (v0 != v0)
+      v0 = -INFINITY;
+    if (v1 != v1)
+      v1 = -INFINITY;
+    for (int r = 0; r < k; ++r) {
+      float bv = v0;
+      int bi = r0;
+      if (v1 > bv || (v1 == bv && r1 < bi)) {
+        bv = v1;
+        bi = r1;
+      }
+#pragma unroll
+      for (int off = kWave / 2; off > 0; off /= 2) {
+        const float ov = __shfl_xor(bv, off, kWave);
+        const int oi = __shfl_xor(bi, off, kWave);
+        if (ov > bv || (ov == bv && oi < bi)) {
+          bv = ov;
+          bi = oi;
+        }
+      }
+      if (lane == 0) {
+        s_v[wave] = bv;
+        s_i[wave] = bi;
+      }
+      __syncthreads();
+      if (wave == 0) {
+        bv = s_v[lane];
+        bi = s_i[lane];
+#pragma unroll
+        for (int off = kWave / 2; off > 0; off /= 2) {
+          const float ov = __shfl_xor(bv, off, kWave);
+          const int oi = __shfl_xor(bi, off, kWave);
+          if (ov > bv || (ov == bv && oi < bi)) {
+            bv = ov;
+            bi = oi;
+          }
+        }
+        if (lane == 0) {
+          const int pick = bi < n ? bi : base;
+          ids[chunk * k + r] = pick;
+          s_pick = pick;
+        }
+      }
+      __syncthreads();
+      const int pick = s_pick;
+      if (r0 == pick)
+        v0 = -INFINITY;
+      if (r1 == pick)
+        v1 = -INFINITY;
+    }
+  }
+}
+
+/// One wave per gathered row.
+__global__ __launch_bounds__(256) void GatherGemvQ8Kernel(
+    const std::int8_t* __restrict__ qs, const __half* __restrict__ d, int k,
+    int ldq, const std::int32_t* __restrict__ rows, int m,
+    const float* __restrict__ x, float* __restrict__ y) {
+  const int lane = threadIdx.x % kWave;
+  const int j = blockIdx.x * (blockDim.x / kWave) + threadIdx.x / kWave;
+  if (j >= m)
+    return;
+  const int row = rows[j];
+  const int blocks = k / 32;
+  float acc = 0.0f;
+  for (int b = lane; b < blocks; b += kWave) {
+    const int4* q = reinterpret_cast<const int4*>(
+        qs + static_cast<std::size_t>(row) * ldq + b * 32);
+    const float dv = __half2float(d[static_cast<std::size_t>(row) * blocks + b]);
+    const float4* xp = reinterpret_cast<const float4*>(x + b * 32);
+    float s = 0.0f;
+#pragma unroll
+    for (int h = 0; h < 2; ++h) {
+      const int4 v = q[h];
+      const int words[4] = {v.x, v.y, v.z, v.w};
+#pragma unroll
+      for (int wi = 0; wi < 4; ++wi) {
+        const float4 xv = xp[h * 4 + wi];
+        const int word = words[wi];
+        s = fmaf(static_cast<float>(static_cast<std::int8_t>(word)), xv.x, s);
+        s = fmaf(static_cast<float>(static_cast<std::int8_t>(word >> 8)), xv.y,
+                 s);
+        s = fmaf(static_cast<float>(static_cast<std::int8_t>(word >> 16)),
+                 xv.z, s);
+        s = fmaf(static_cast<float>(static_cast<std::int8_t>(word >> 24)),
+                 xv.w, s);
+      }
+    }
+    acc = fmaf(dv, s, acc);
+  }
+  acc = WaveSum(acc);
+  if (lane == 0)
+    y[j] = acc;
+}
+
+constexpr int kPickThreads = 1024;
+
+/// One block: the argmax (lowest index on ties) and its softmax probability.
+__global__ __launch_bounds__(kPickThreads) void ShortlistPickKernel(
+    const float* __restrict__ logits, const std::int32_t* __restrict__ ids,
+    int m, std::int32_t* __restrict__ token, float* __restrict__ prob) {
+  __shared__ float s_v[kPickThreads / kWave];
+  __shared__ int s_i[kPickThreads / kWave];
+  __shared__ float s_sum[kPickThreads / kWave];
+  const int lane = threadIdx.x % kWave, wave = threadIdx.x / kWave;
+  float bv = -INFINITY;
+  int bi = 0x7fffffff;
+  for (int i = threadIdx.x; i < m; i += kPickThreads) {
+    const float v = logits[i];
+    if (v > bv) {
+      bv = v;
+      bi = i;
+    }
+  }
+#pragma unroll
+  for (int off = kWave / 2; off > 0; off /= 2) {
+    const float ov = __shfl_xor(bv, off, kWave);
+    const int oi = __shfl_xor(bi, off, kWave);
+    if (ov > bv || (ov == bv && oi < bi)) {
+      bv = ov;
+      bi = oi;
+    }
+  }
+  if (lane == 0) {
+    s_v[wave] = bv;
+    s_i[wave] = bi;
+  }
+  __syncthreads();
+  bv = s_v[0];
+  bi = s_i[0];
+  for (int w = 1; w < kPickThreads / kWave; ++w)
+    if (s_v[w] > bv || (s_v[w] == bv && s_i[w] < bi)) {
+      bv = s_v[w];
+      bi = s_i[w];
+    }
+  float sum = 0.0f;
+  for (int i = threadIdx.x; i < m; i += kPickThreads)
+    sum += expf(logits[i] - bv);
+  sum = WaveSum(sum);
+  if (lane == 0)
+    s_sum[wave] = sum;
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    float total = 0.0f;
+    for (int w = 0; w < kPickThreads / kWave; ++w)
+      total += s_sum[w];
+    *token = bi < m ? ids[bi] : -1;
+    *prob = 1.0f / total;
+  }
+}
+
+__global__ void MapIdsKernel(const std::int32_t* __restrict__ table,
+                             std::int32_t* __restrict__ idx, int k) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < k)
+    idx[i] = table[idx[i]];
+}
+
+unsigned Blocks(std::size_t n, unsigned per) {
+  return static_cast<unsigned>((n + per - 1) / per);
+}
+
+}  // namespace
+
+void BuildSignMatrix(hipStream_t s, const Q8Matrix& src, std::uint32_t* bits,
+                     float* scale) {
+  BuildSignKernel<<<Blocks(src.n, 256 / kWave), 256, 0, s>>>(
+      src.qs, src.d, src.n, src.k, src.ldq, bits, scale);
+}
+
+void SignScores(hipStream_t s, const SignMatrix& w, const float* x,
+                float* score) {
+  if (w.k != 3072)
+    return;
+  SignScoresKernel<<<Blocks(w.n, kSignThreads), kSignThreads, 0, s>>>(
+      w.bits, w.scale, w.n, x, score);
+}
+
+int ChunkCount(int n) {
+  return static_cast<int>(Blocks(n, kChunkThreads * kChunkPer));
+}
+
+void ChunkTop(hipStream_t s, const float* score, int n, int k,
+              std::int32_t* ids) {
+  ChunkTopKernel<<<ChunkCount(n), kChunkThreads, 0, s>>>(score, n, k, ids);
+}
+
+void SignScoresChunkTop(hipStream_t s, const SignMatrix& w, const float* x,
+                        int k, std::int32_t* ids) {
+  if (w.k != 3072 || w.n <= 0 || k <= 0)
+    return;
+  const unsigned chunks = Blocks(w.n, 2 * kSignThreads);
+  const unsigned grid = chunks < 40u ? chunks : 40u;
+  SignScoresChunkTopKernel<<<grid, kSignThreads, 0, s>>>(w.bits, w.scale, w.n,
+                                                         x, k, ids);
+}
+
+void GatherGemvQ8(hipStream_t s, const Q8Matrix& w, const std::int32_t* rows,
+                  int m, const float* x, float* y) {
+  if (m > 0)
+    GatherGemvQ8Kernel<<<Blocks(m, 256 / kWave), 256, 0, s>>>(
+        w.qs, w.d, w.k, w.ldq, rows, m, x, y);
+}
+
+void ShortlistPick(hipStream_t s, const float* logits,
+                   const std::int32_t* ids, int m, std::int32_t* token,
+                   float* prob) {
+  ShortlistPickKernel<<<1, kPickThreads, 0, s>>>(logits, ids, m, token, prob);
+}
+
+void MapIds(hipStream_t s, const std::int32_t* table, std::int32_t* idx,
+            int k) {
+  if (k > 0)
+    MapIdsKernel<<<Blocks(k, 64), 64, 0, s>>>(table, idx, k);
+}
+
+}  // namespace gufo::models::nemochonk::hipk

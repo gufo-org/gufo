@@ -6,7 +6,7 @@ import threading
 
 from progress import ProgressTrace
 from stream_start import cold_prompt
-from thinking import answer_room
+from thinking import answer_room, reasons_when_off
 
 
 def check_prefill_scheduling(client, model, checks, chat_result, width, context):
@@ -44,7 +44,10 @@ def check_prefill_scheduling(client, model, checks, chat_result, width, context)
 
     def short_progress(chunk):
         nonlocal at_output
-        if any(choice.delta.content for choice in chunk.choices):
+        # A model that still thinks with thinking off starts its output with
+        # the thought: its first token, not the answer's, shows the overlap.
+        if any(choice.delta.content or (reasons_when_off() and getattr(
+                choice.delta, "reasoning_content", None)) for choice in chunk.choices):
             with lock:
                 if at_output is None:
                     at_output = dict(trace.updates[-1])

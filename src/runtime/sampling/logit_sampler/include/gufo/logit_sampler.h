@@ -141,9 +141,10 @@ GufoSamplingStatus gufo_sampling_sample_row(
     const GufoSamplingPenalty* penalties, size_t penalty_count,
     uint64_t* rng_state, uint32_t* token);
 
-/* Appends the whole-row softmax weights (temperature and min-p only) of
-   every finite logit, in token order, and writes their sum to *total;
-   normalize them with gufo_sampling_normalize_total. */
+/* Appends the nonzero whole-row softmax weights (temperature and min-p
+   only) of the finite logits, in token order, and writes their sum to
+   *total; normalize them with gufo_sampling_normalize_total, which drops
+   zero quotients, so leaving out zero weights changes nothing there. */
 GufoSamplingStatus gufo_sampling_linear_weights(
     const GufoSamplingConfig* config, const float* logits, size_t len,
     const GufoSamplingPenalty* penalties, size_t penalty_count,

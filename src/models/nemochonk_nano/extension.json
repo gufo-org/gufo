@@ -1,0 +1,188 @@
+{
+  "schema": 1,
+  "name": "nemochonk_nano",
+  "version": "0.1.0",
+  "api_version": ">= 0.3.90",
+  "entry": "nemochonk_nano_register",
+  "registration_target": "gufo_nemochonk_nano",
+  "depends": [],
+  "platforms": [
+    "linux"
+  ],
+  "providers": [
+    {
+      "id": "nemochonk-nano",
+      "capability": "text_generation",
+      "keys": [
+        "gguf:nemochonk"
+      ],
+      "model_ids": [
+        "nemochonk-nano-95b-a7b-q4"
+      ],
+      "speculative": [
+        "mtp"
+      ],
+      "target": "gufo_nemochonk_nano_hip",
+      "entry": "nemochonk_nano_provider_register",
+      "serving": {
+        "draft_options": {
+          "mtp": "--mtp-model"
+        }
+      }
+    }
+  ],
+  "models": [
+    {
+      "id": "nemochonk-nano-95b-a7b-q4",
+      "provider": "nemochonk-nano",
+      "license": "other",
+      "description": "NemoChonk Nano 95B-A7B Preview, Unsloth UD-Q4_K_XL GGUF with its MTP layer",
+      "components": [
+        {
+          "role": "weights",
+          "option": "--model",
+          "install": "required",
+          "source": {
+            "hf": "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+            "revision": "25d0e9572ce7fec24a70273d1b1e745f5f052290"
+          },
+          "include": [
+            "UD-Q4_K_XL/*"
+          ],
+          "entry": "UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf"
+        },
+        {
+          "role": "mtp",
+          "option": "--mtp-model",
+          "install": "default",
+          "source": {
+            "hf": "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+            "revision": "25d0e9572ce7fec24a70273d1b1e745f5f052290"
+          },
+          "include": [
+            "mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf"
+          ]
+        }
+      ]
+    }
+  ],
+  "options": [
+    {
+      "name": "--mtp-model",
+      "type": "path",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt"
+      ],
+      "providers": [
+        "nemochonk-nano"
+      ],
+      "help": "NemoChonk MTP layer GGUF for speculative decoding"
+    }
+  ],
+  "targets": {
+    "gufo_nemochonk_nano": {
+      "requires": []
+    },
+    "gufo_nemochonk_nano_hip": {
+      "requires": [
+        "hip"
+      ]
+    },
+    "nemochonk_nano_probe_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "nemochonk_nano_text_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "nemochonk_nano_tokenize": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "nemochonk_nano_oracle": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
+    "nemochonk_nano_spec_check": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
+    "nemochonk_nano_batch_check": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
+    "nemochonk_nano_cache_test": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
+    "nemochonk_nano_gemv_bench": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
+    "nemochonk_nano_prefill_bench": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    }
+  },
+  "production_paths": {
+    "include": [
+      "**/*.cpp",
+      "**/*.h",
+      "**/*.hpp",
+      "**/*.hip",
+      "extension.*"
+    ],
+    "exclude": [
+      "tests/",
+      "tools/"
+    ]
+  },
+  "vendored_paths": [],
+  "docs": {
+    "title": "NemoChonk Nano 95B-A7B",
+    "inputs": "Sharded UD-Q4_K_XL GGUF + MTP Q8_0 sidecar; text",
+    "guide": "docs/models/nemochonk-nano.md"
+  },
+  "tests": [
+    {
+      "target": "nemochonk_nano_probe_test",
+      "ctest": "nemochonk_nano\\.probe",
+      "check_pr": true
+    },
+    {
+      "target": "nemochonk_nano_text_test",
+      "ctest": "nemochonk_nano\\.text",
+      "check_pr": true
+    }
+  ],
+  "test_labels": [
+    "nemochonk_nano"
+  ]
+}

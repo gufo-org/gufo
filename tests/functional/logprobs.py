@@ -3,6 +3,8 @@
 import json
 import math
 
+from thinking import reasons_when_off
+
 # The server's default text byte limit that 20 candidates per token once exceeded.
 LIMIT_BYTES = 1 << 20
 
@@ -89,7 +91,10 @@ def check_logprobs(client, model, checks, completion_frame):
     assert content == plain["choices"][0]["message"]["content"], result
     tokens = choice["logprobs"]["content"]
     assert len(tokens) >= result["usage"]["completion_tokens"], result
-    assert "".join(token["token"] for token in tokens).startswith(content), result
+    # A model that still thinks with thinking off reports its thought's
+    # tokens first (as llama.cpp and vLLM do); the answer's follow them.
+    joined = "".join(token["token"] for token in tokens)
+    assert (content in joined if reasons_when_off() else joined.startswith(content)), result
     for token in tokens:
         assert math.isfinite(token["logprob"]) and -9999 <= token["logprob"] <= 0
         assert len(token["top_logprobs"]) == 2

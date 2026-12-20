@@ -2804,6 +2804,59 @@ JsonConstraint::ToolSyntax LedgerSyntax() {
   };
 }
 
+// any_order_root: a closed root object's members in any order, each once,
+// with its required members; nested objects keep schema order. Narrow (subset
+// rules) and wide (argument sets, more than 10 members) objects.
+void TestAnyOrderRootArguments() {
+  JsonConstraint::ToolSyntax syntax{
+      .open = "[TOOL_CALLS]", .name_suffix = "[ARGS]", .name_delimiters = "<"};
+  syntax.values.any_order_root = true;
+  const auto narrow = parse(R"({"type":"object","properties":{
+    "action":{"type":"string","enum":["update"]},
+    "status":{"type":"string","enum":["pending","completed"]},
+    "id":{"type":"integer"},
+    "meta":{"type":"object","properties":{"a":{"type":"integer"},
+      "b":{"type":"integer"}},"additionalProperties":false}},
+    "required":["action","id"],"additionalProperties":false})");
+  const auto p = JsonConstraint::ToolParameters(narrow, false, syntax);
+  assert(Accepts(*p, R"({"action": "update", "id": 1})"));
+  assert(Accepts(*p, R"({"id": 1, "action": "update"})"));
+  assert(
+      Accepts(*p, R"({"action": "update", "id": 1, "status": "completed"})"));
+  assert(Accepts(*p, R"({"status": "pending", "id": 2, "action": "update"})"));
+  assert(Accepts(*p,
+                 R"({"meta": {"a": 1, "b": 2}, "id": 1, "action": "update"})"));
+  assert(!Accepts(
+      *p, R"({"meta": {"b": 2, "a": 1}, "id": 1, "action": "update"})"));
+  assert(!Accepts(*p, R"({"action": "update"})"));
+  assert(!Accepts(*p, R"({"action": "update", "id": 1, "id": 2})"));
+  assert(!Accepts(*p, R"({"action": "update", "id": 1,})"));
+  assert(!Accepts(*p, R"({, "action": "update", "id": 1})"));
+  assert(!Accepts(*p, R"({"action": "update", "id": 1, "x": 0})"));
+  // 12 members (as #641's todo tool): argument sets.
+  auto wide = parse(R"({"type":"object","properties":{},
+    "required":["action"],"additionalProperties":false})");
+  for (const char* name :
+       {"action", "subject", "description", "activeForm", "status", "blockedBy",
+        "addBlockedBy", "removeBlockedBy", "owner", "metadata", "id",
+        "includeDeleted"})
+    wide["properties"][name] = parse(R"({"type":"integer"})");
+  const auto w = JsonConstraint::ToolParameters(wide, false, syntax);
+  assert(Accepts(*w, R"({"action": 1, "id": 1, "status": 2})"));
+  assert(Accepts(*w, R"({"status": 2, "action": 1})"));
+  assert(Accepts(*w, R"({"includeDeleted": 0, "subject": 3, "action": 1})"));
+  assert(!Accepts(*w, R"({"id": 1, "status": 2})"));
+  assert(!Accepts(*w, R"({"action": 1, "id": 1, "id": 1})"));
+  assert(!Accepts(*w, R"({})"));
+  // Without the flag, optional members in schema order, as before: id
+  // (declared after status) cannot precede it.
+  JsonConstraint::ToolSyntax ordered = syntax;
+  ordered.values.any_order_root = false;
+  const auto o = JsonConstraint::ToolParameters(wide, false, ordered);
+  assert(Accepts(*o, R"({"action": 1, "status": 2, "id": 1})"));
+  assert(!Accepts(*o, R"({"action": 1, "id": 1, "status": 2})"));
+}
+
 void TestProviderToolSyntax() {
   const auto syntax = LedgerSyntax();
   const auto schema = parse(R"({"type":"object","properties":{
@@ -4217,6 +4270,7 @@ int main(int argc, char** argv) {
   TestLlamaCppToolGrammarGoldens();
   TestQwenFrameNewlineIsNotACloser();
   TestProviderToolSyntax();
+  TestAnyOrderRootArguments();
   TestProviderReasoningMarkup();
   TestProviderTaggedSyntax();
   TestProviderKeyedCloserSyntax();

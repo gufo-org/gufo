@@ -1,0 +1,32 @@
+{
+  "profiles": {
+    "nemochonk-nano/off": {
+      "model": "nemochonk-nano",
+      "mode": "off",
+      "vision": false
+    },
+    "nemochonk-nano/mtp": {
+      "model": "nemochonk-nano",
+      "mode": "mtp",
+      "vision": false
+    }
+  },
+  "rules": [
+    {
+      "id": "nemochonk-nano-runtime",
+      "paths": [
+        "src/models/nemochonk_nano/**"
+      ],
+      "priority": 10,
+      "profiles": [
+        "nemochonk-nano/off",
+        "nemochonk-nano/mtp"
+      ],
+      "affects": [
+        "*"
+      ],
+      "obligations": [],
+      "ignored": false
+    }
+  ]
+}

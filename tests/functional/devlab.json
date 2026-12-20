@@ -258,6 +258,19 @@
         "mmproj-F16.gguf"
       ]
     },
+    "nemochonk-nano": {
+      "repo": "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+      "revision": "25d0e9572ce7fec24a70273d1b1e745f5f052290",
+      "patterns": [
+        "UD-Q4_K_XL/*.gguf",
+        "mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf"
+      ],
+      "required": [
+        "UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf",
+        "UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf",
+        "mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf"
+      ]
+    },
     "qwen4-35b-a3b": {
       "repo": "unsloth/Qwen4-35B-A3B-GGUF",
       "revision": "400b9113d44de8dfb8541a690aebbeaf8f597d3b",
@@ -537,6 +550,46 @@
       "category": "loom",
       "asset": "loom-qwen35-2b",
       "checkpoint_asset": "loom-qwen35-2b-gguf"
+    },
+    "nemochonk-nano": {
+      "title": "NemoChonk Nano",
+      "category": "llm",
+      "asset": "nemochonk-nano",
+      "target": "UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf",
+      "draft_asset": "nemochonk-nano",
+      "draft": "mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf",
+      "draft_option": "--mtp-model",
+      "mode": "mtp",
+      "sampling": "provider",
+      "thinking_off_reasons": true,
+      "settings": {
+        "cache-pressure": {
+          "cache_ram_bytes": 1073741824
+        }
+      },
+      "suites": [
+        "logprobs",
+        "discovery",
+        "responses",
+        "stops",
+        "structured",
+        "tool-history",
+        "messages-tools",
+        "tool-choice-cache",
+        "tool-type-unions",
+        "tool-schema-edges",
+        "tool-parameter-order",
+        "tool-agent",
+        "sampling-defaults",
+        "state-edges",
+        "prefill-scheduling",
+        "long-context",
+        "cache-edits",
+        "cache-depth",
+        "cache-concurrency",
+        "cache-bridge",
+        "cache"
+      ]
     },
     "qwen3-reranker-0.6b": {
       "title": "Qwen3-Reranker-0.6B",
@@ -986,6 +1039,16 @@
       ],
       "owners": [
         "inkling-2-mini"
+      ]
+    },
+    {
+      "id": "private-nemochonk-nano",
+      "priority": 20,
+      "paths": [
+        "src/models/nemochonk_nano/**"
+      ],
+      "owners": [
+        "nemochonk-nano"
       ]
     },
     {
