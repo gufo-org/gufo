@@ -1204,9 +1204,8 @@ struct GdnFusedState {
   unsigned done[3];  ///< convolution, norm and recurrence blocks finished
   unsigned exited;   ///< epilogue blocks finished
   unsigned ab_done;  ///< alpha/beta projection blocks finished
-  /// Decay and beta [t][2][head] of the pass's rollback rows, which the
-  /// epilogue blocks store once every recurrence block has read the last
-  /// rollback's rows.
+  /// Decay and beta [t][2][head]. The projection produces these once per
+  /// head. Without a projection the recurrence stages only rollback gates.
   float gates[8 * 2 * kGdnFusedMaxHeads];
 };
 
@@ -1294,6 +1293,19 @@ __launch_bounds__(kThreads) __global__ void GdnDecodeFusedKernel(
       if (row < 2 * v_heads) {
         SmallGemmRow<ab_type, ab_tokens, true>(
             ab_w, ab_x, ab_out, 2 * v_heads, ab_k, row, threadIdx.x % warpSize);
+      }
+      // This block owns kWaves projection rows across all tokens. Publish
+      // their gates with the raw projection, before the recurrence fans out
+      // over the value columns. Keep the FP32 store/load boundary.
+      __syncthreads();
+      const unsigned col = block * kWaves + threadIdx.x % kWaves;
+      const unsigned t = threadIdx.x / kWaves;
+      if (t < ab_tokens && col < 2 * v_heads) {
+        const bool beta = col >= v_heads;
+        const unsigned h = beta ? col - v_heads : col;
+        const float x = ab_out[t * 2 * v_heads + col];
+        st->gates[(2 * t + beta) * kGdnFusedMaxHeads + h] =
+            beta ? SigmoidF(x) : __expf(a[h] * SoftplusF(x + dt[h]));
       }
       FusedDone(&st->ab_done);
       return;
@@ -1471,10 +1483,17 @@ __launch_bounds__(kThreads) __global__ void GdnDecodeFusedKernel(
           kn + (static_cast<std::size_t>(t) * k_heads + kh) * d + i0;
       const float vv = conv_out[static_cast<std::size_t>(t) * channels +
                                 2 * k_heads * d + h * d + j];
-      const float alpha = alpha_beta[t * 2 * v_heads + h + ab_lane];
-      const float beta = alpha_beta[t * 2 * v_heads + v_heads + h + ab_lane];
-      const float decay = __expf(a_h * SoftplusF(alpha + dt_h));
-      const float b = SigmoidF(beta);
+      float decay;
+      float b;
+      if constexpr (ab_tokens != 0) {
+        decay = st->gates[(2 * t) * kGdnFusedMaxHeads + h + ab_lane];
+        b = st->gates[(2 * t + 1) * kGdnFusedMaxHeads + h + ab_lane];
+      } else {
+        const float alpha = alpha_beta[t * 2 * v_heads + h];
+        const float beta = alpha_beta[t * 2 * v_heads + v_heads + h];
+        decay = __expf(a_h * SoftplusF(alpha + dt_h));
+        b = SigmoidF(beta);
+      }
       float kr[slice];
       float u = 0.0f;
       const float last = row[slice - 1];
@@ -1532,7 +1551,7 @@ __launch_bounds__(kThreads) __global__ void GdnDecodeFusedKernel(
         } else {
           // Keys, decays and betas follow in the epilogue blocks.
           if (lane == 0) {
-            if (j == 0) {
+            if (ab_tokens == 0 && j == 0) {
               st->gates[(t * 2) * kGdnFusedMaxHeads + h] = decay;
               st->gates[(t * 2 + 1) * kGdnFusedMaxHeads + h] = b;
             }
