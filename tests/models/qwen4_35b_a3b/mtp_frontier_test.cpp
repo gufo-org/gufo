@@ -73,6 +73,45 @@ sampling::SamplerState Greedy(const q::Session& session) {
       config, std::vector<sampling::TokenId>(ids.begin(), ids.end()));
 }
 
+// Planning explicitly keeps the original MTP widths. At a YaRN transition
+// even an accepted draft can see a different rotation if it moves to the
+// previous step. Exercise the boundary without a 262k-token fixture.
+void CheckYarnBoundary(const std::shared_ptr<q::Model>& model) {
+  const auto mode = gufo::core::SessionMode::kSpeculative;
+  std::string error;
+  auto live = model->CreateSession(mode, kContext, &error);
+  auto planned = model->CreateSession(mode, kContext, &error);
+  Require(live && planned, error);
+  // Three first-draft misses, followed by a match on UD-Q4_K_XL. A two-row
+  // pass at position 107 ends at level one; the next step uses level two.
+  const auto prompt = model->Tokenize(
+      "Continue the sequence. Use only numbers, no explanation:\n"
+      "153, 560, 254, 202, 404, 860, 603, 600, 851, 389, 181, 227, 527, "
+      "114, 922, 50, 399, 35, 892, 69, 467, 152, 91");
+  Require(prompt.size() >= 104, "short boundary fixture");
+  const auto prefix = std::span(prompt).first(104);
+  Require(live->Sync(prefix, &error) && planned->Sync(prefix, &error), error);
+  auto sampler = Greedy(*live);
+  auto reference = Greedy(*planned);
+  while (live->Position() < 112) {
+    q::Session::DecodeResult step;
+    Require(live->DecodeStep(2, sampler, &step, &error, false), error);
+    Require(!step.tokens.empty(), "empty boundary step");
+    while (planned->Position() < live->Position()) {
+      const auto drafts = planned->PlanDecode(2, reference);
+      q::Session::DecodeResult control;
+      Require(drafts && planned->DecodeStep(2, reference, &control, &error,
+                                            false, 1, drafts),
+              error);
+      Require(!control.tokens.empty(), "empty planned step");
+    }
+    Require(std::ranges::equal(live->Tokens(), planned->Tokens()) &&
+                std::ranges::equal(std::as_bytes(live->Logits()),
+                                   std::as_bytes(planned->Logits())),
+            "solo MTP changed the target row across a YaRN boundary");
+  }
+}
+
 void Check(const std::shared_ptr<q::Model>& model) {
   const auto mode = gufo::core::SessionMode::kSpeculative;
   q::ContinuationAdapter adapter(model, mode, kContext, {'m', 't', 'p'});
@@ -184,6 +223,12 @@ int main() {
     auto model = q::Model::Load(path, options, &error);
     Require(bool(model), error);
     Check(model);
+    model.reset();
+    options.rope_scaling =
+        q::RopeScaling{.factor = 2.0F, .original_context = 110};
+    model = q::Model::Load(path, options, &error);
+    Require(bool(model), error);
+    CheckYarnBoundary(model);
     std::cout << "MTP frontier capture and restore: PASS\n";
     return 0;
   } catch (const std::exception& e) {
