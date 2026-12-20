@@ -471,8 +471,8 @@ void TpMirroredRunner::ForgetProducer(std::uint32_t state) const noexcept {
 }
 
 /// Rank 0's end of the bulk connection: rank 1's descriptors when it opens,
-/// rank 0's releases after that. Rank 1 sends nothing more, so its end closing
-/// means the peer is gone.
+/// then its cache ceiling once its slots exist, and rank 0's releases after
+/// that. Rank 1 sends nothing more, so its end closing means the peer is gone.
 class TpMirroredRunner::Bulk {
 public:
   Bulk(const TpMirroredRunner* owner, std::shared_ptr<TpBulkSocket> socket)
@@ -559,13 +559,45 @@ public:
     return socket_;
   }
 
+  /// Rank 1's cache ceiling (`TpBulkKind::kCeiling`), within `timeout`.
+  [[nodiscard]] std::size_t Ceiling(std::chrono::milliseconds timeout) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    if (!ceiling_arrived_.wait_for(lock, timeout,
+                                   [&] { return ceiling_ || ended_; })) {
+      throw std::runtime_error(
+          "rank 1's TP cache ceiling did not arrive within " +
+          std::to_string(timeout.count()) + " ms (it may still be loading)");
+    }
+    if (!ceiling_) {
+      throw std::runtime_error(
+          "the TP bulk connection ended before rank 1's cache ceiling");
+    }
+    return *ceiling_;
+  }
+
 private:
   void Read() noexcept {
     TpBulkHeader header;
     std::string error;
-    if (socket_->ReceiveHeader(&header, &error)) {
-      error = "unexpected frame";
+    bool ceiling = false;
+    while (socket_->ReceiveHeader(&header, &error)) {
+      // One ceiling, without a payload; anything else breaks the protocol.
+      if (ceiling || header.kind != TpBulkKind::kCeiling || header.bytes != 0) {
+        error = "unexpected frame";
+        break;
+      }
+      ceiling = true;
+      {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        ceiling_ = static_cast<std::size_t>(header.first);
+      }
+      ceiling_arrived_.notify_all();
     }
+    {
+      const std::lock_guard<std::mutex> lock(mutex_);
+      ended_ = true;
+    }
+    ceiling_arrived_.notify_all();
     if (!stopping_.load()) {
       owner_->Fail("TP bulk connection lost: " + error);
     }
@@ -574,6 +606,10 @@ private:
   const TpMirroredRunner* owner_;
   std::shared_ptr<TpBulkSocket> socket_;
   std::atomic<bool> stopping_{false};
+  std::mutex mutex_;
+  std::condition_variable ceiling_arrived_;
+  std::optional<std::size_t> ceiling_;
+  bool ended_{false};
   std::thread reader_;
 };
 
@@ -1359,6 +1395,11 @@ void TpMirroredRunner::SendCacheBudget() const {
   sender_->Post({.kind = TpBulkKind::kBudget,
                  .first = committed_backing_.load(std::memory_order_acquire)},
                 {});
+}
+
+std::size_t TpMirroredRunner::PeerCacheCeiling(
+    std::chrono::milliseconds timeout) const {
+  return bulk_->Ceiling(timeout);
 }
 
 bool TpMirroredRunner::HasDecodeFrontier(const TextRunnerState& state) const {
