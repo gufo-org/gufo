@@ -46,18 +46,34 @@ __global__ __launch_bounds__(kColThreads) void ColGemvPartialKernel(
   for (int off = slot * 16; off < k; off += 16 * kSlots) {
     float s[kT][kRowsPerThread] = {};
     // The half's inputs; the columns some token needs (the same for the
-    // whole block) load first, so their reads overlap.
+    // whole block) load first via float4, so their reads overlap.
     float xv[16][kT];
     unsigned need = 0;
+#pragma unroll
+    for (int t = 0; t < kT; ++t) {
+      if (t < rows) {
+        const float4* xp = reinterpret_cast<const float4*>(
+            x + static_cast<std::size_t>(t) * ldx + off);
+#pragma unroll
+        for (int q = 0; q < 4; ++q) {
+          const float4 v = xp[q];
+          xv[4 * q + 0][t] = v.x;
+          xv[4 * q + 1][t] = v.y;
+          xv[4 * q + 2][t] = v.z;
+          xv[4 * q + 3][t] = v.w;
+        }
+      } else {
+#pragma unroll
+        for (int i = 0; i < 16; ++i)
+          xv[i][t] = 0.0f;
+      }
+    }
 #pragma unroll
     for (int i = 0; i < 16; ++i) {
       bool any = false;
 #pragma unroll
-      for (int t = 0; t < kT; ++t) {
-        xv[i][t] =
-            t < rows ? x[static_cast<std::size_t>(t) * ldx + off + i] : 0.0f;
+      for (int t = 0; t < kT; ++t)
         any |= xv[i][t] != 0.0f;
-      }
       need |= any ? 1u << i : 0u;
     }
     if (need == 0 || !live)
@@ -159,6 +175,9 @@ void ColGemvQ8(hipStream_t s, const ColQ8Matrix& w, const float* x, int ldx,
                                                          x, ldx, rows, scratch);
   else if (rows == 2)
     ColGemvPartialKernel<2><<<grid, kColThreads, 0, s>>>(w.qs, w.d, w.n, w.k,
+                                                         x, ldx, rows, scratch);
+  else if (rows == 3)
+    ColGemvPartialKernel<3><<<grid, kColThreads, 0, s>>>(w.qs, w.d, w.n, w.k,
                                                          x, ldx, rows, scratch);
   else
     ColGemvPartialKernel<4><<<grid, kColThreads, 0, s>>>(w.qs, w.d, w.n, w.k,
