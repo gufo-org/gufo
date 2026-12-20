@@ -298,6 +298,25 @@ bool RouterFusedCase(uint32_t n, std::mt19937& rng) {
         ranks_ok = row[i] != row[j];
     }
   }
+  // CPU reference: the ranks are the row's best 12 by the routing choice
+  // sqrt(softplus(logit)) + bias, best first. The tolerance covers only
+  // last-bit differences between the device and host math.
+  const auto bias = Host(d_bias, kExperts);
+  constexpr float kTol = 1e-5f;
+  for (uint32_t t = 0; t < n && ranks_ok; ++t) {
+    const float* lt = wl.data() + (std::size_t)t * kExperts;
+    const auto choice = [&](int32_t e) {
+      const float x = lt[e];
+      return std::sqrt(x > 20.0f ? x : std::log1p(std::exp(x))) + bias[e];
+    };
+    const int32_t* row = rr.data() + (std::size_t)t * kRanks;
+    for (uint32_t j = 1; j < kRanks && ranks_ok; ++j)
+      ranks_ok = choice(row[j]) <= choice(row[j - 1]) + kTol;
+    const float last = choice(row[kRanks - 1]);
+    for (int32_t e = 0; e < (int32_t)kExperts && ranks_ok; ++e)
+      ranks_ok = std::find(row, row + kRanks, e) != row + kRanks ||
+                 choice(e) <= last + kTol;
+  }
   std::printf("router ranked rows n=%u: %s\n", n,
               !rok       ? "launch failed"
               : ranks_ok ? "identical routes, ranks ok"
