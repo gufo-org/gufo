@@ -10,6 +10,7 @@
 #include <functional>
 #include <iostream>
 #include <numbers>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -136,6 +137,27 @@ void CheckPreparation(std::uint32_t n, std::uint32_t start,
   Upload(&q_gamma, qg);
   Upload(&k_gamma, kg);
 
+  // The 16-head decode cases also project raw indexer keys. Compare every
+  // ring slot, including untouched rows and both sides of a wrap on replay.
+  constexpr unsigned width = 128, hidden = 2048, capacity = 16;
+  struct Indexer {
+    HipBuffer<std::uint16_t> weights{width * hidden};
+    HipBuffer<float> rows{8 * width};
+    HipBuffer<float> expected{capacity * width};
+    HipBuffer<float> actual{capacity * width};
+  };
+  std::optional<Indexer> index;
+  q::RawIndexerKeys keys{};
+  if (kHeads == 16 && n <= 8) {
+    index.emplace();
+    const auto values = MakeValues(width * hidden, 71, 0.125F);
+    std::vector<std::uint16_t> weights(values.size());
+    for (std::size_t i = 0; i < values.size(); ++i)
+      weights[i] = std::bit_cast<std::uint32_t>(values[i]) >> 16;
+    Upload(&index->weights, weights);
+    keys = {index->weights.get(), packed.get(), index->actual.get(), capacity};
+  }
+
   struct Capture {
     hipStream_t stream{nullptr};
     hipGraph_t graph{nullptr};
@@ -190,6 +212,12 @@ void CheckPreparation(std::uint32_t n, std::uint32_t start,
             nullptr, yarn);
     q::StoreKv(k.get(), k_ref.get(), n, kKvWidth, pos.get(), nullptr);
     q::StoreKv(v.get(), v_ref.get(), n, kKvWidth, pos.get(), nullptr);
+    if (index) {
+      q::SmallGemm(keys.weights, q::WeightType::kBF16, keys.input,
+                   index->rows.get(), n, width, hidden, nullptr);
+      q::StoreRows(index->rows.get(), index->expected.get(), n, width,
+                   pos.get(), capacity, nullptr);
+    }
     CheckHip(hipDeviceSynchronize(), "preparation reference ready");
     if (replay == 0) {
       CheckHip(
@@ -198,7 +226,8 @@ void CheckPreparation(std::uint32_t n, std::uint32_t start,
       const bool supported = q::PrepareAttention(
           packed.get(), stride, q_gamma.get(), k_gamma.get(), q_out.get(),
           gate_out.get(), k_out.get(), v_out.get(), n, kHeads, kKvHeads, kDim,
-          rotary, pos.get(), 1e7F, 1e-6F, capture.stream, nullptr, false, yarn);
+          rotary, pos.get(), 1e7F, 1e-6F, capture.stream, nullptr, false, yarn,
+          keys);
       CheckHip(hipStreamEndCapture(capture.stream, &capture.graph),
                "preparation capture end");
       if (!supported)
@@ -212,6 +241,9 @@ void CheckPreparation(std::uint32_t n, std::uint32_t start,
     CheckHip(hipStreamSynchronize(capture.stream), "preparation ready");
     same(q_ref.get(), q_out.get(), count, "queries", replay);
     same(gate_ref.get(), gate_out.get(), count, "gates", replay);
+    if (index)
+      same(index->expected.get(), keys.ring, capacity * width, "raw keys",
+           replay);
     // Include the neighboring cache rows and replay at a new device position.
     const std::size_t first = start == 0 ? 0 : start - 1;
     const std::size_t window = (cache_rows - first) * kKvWidth;
@@ -1455,6 +1487,11 @@ int main() {
     for (const std::uint32_t heads : {24U, 16U}) {
       kHeads = heads;
       kQWidth = heads * kDim;
+      if (heads == 16) {
+        for (unsigned n = 1; n <= 8; ++n)
+          CheckPreparation(n, 2046, 64);
+        CheckPreparation(8, 2047, 64, Yarn(1.5625F));
+      }
       for (const Case& c : cases) {
         const double worst = Compare(c.n_tokens, c.start_pos, c.masked, seed++,
                                      c.sparse, c.bounded);

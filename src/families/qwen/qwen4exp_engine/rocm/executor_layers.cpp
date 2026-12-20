@@ -1640,6 +1640,7 @@ bool Executor::DefaultAttention(
     if (!Check(side.Finish(), "indexer completion", error_msg))
       return false;
   }
+  RawIndexerKeys raw_keys{};
   bool prepared = false;
   if (!l.attn_qkv.empty()) {
     const bool fused_projection =
@@ -1667,11 +1668,26 @@ bool Executor::DefaultAttention(
           return false;
         AddMixerInputs(l, x, n_tokens, LoraRegime(n_tokens));
       }
+      // Before sparse selection begins, produce raw keys in the QKV grid.
+      // The dense pass still pools every completed block below.
+      const auto& key = l.indexer_k;
+      if (!sparse && s.index_k && halo_mtp_ && default_stages_ && !pass_lora_ &&
+          !projections_ready && !prefill_phase && checkpoints.count == 0 &&
+          n_tokens <= 8 && !MatrixRows(n_tokens) &&
+          key.type == GgmlType::kBF16 && !key.format_state && !key.c12 &&
+          key.rows == 128 && key.cols == 2048 && c.indexer_head_dim == 128 &&
+          heads.attn == 16 && heads.attn_kv == 2 && heads.attn_dim == 256 &&
+          c.rotary_dim == 64 && l.attn_qkv.rows == 9216 &&
+          (reinterpret_cast<std::uintptr_t>(key.data) |
+           reinterpret_cast<std::uintptr_t>(x)) %
+                  16 ==
+              0)
+        raw_keys = {key.data, x, s.index_k, index_capacity};
       prepared = PrepareAttention(
           s_.qg, l.attn_qkv.rows, l.attn_q_norm.f32(), l.attn_k_norm.f32(),
           s_.q, s_.attn_gate, s.k_cache, s.v_cache, n_tokens, heads.attn,
           heads.attn_kv, heads.attn_dim, c.rotary_dim, pos, c.rope_theta,
-          c.rms_eps, stream_, s.rope, prefill_phase, yarn_);
+          c.rms_eps, stream_, s.rope, prefill_phase, yarn_, raw_keys);
       if (!prepared) {
         UnpackQGate(s_.qg, l.attn_qkv.rows, s_.q, s_.attn_gate, s_.k, s_.v,
                     n_tokens, heads.attn, heads.attn_dim, kv_row, stream_);
@@ -1729,13 +1745,15 @@ bool Executor::DefaultAttention(
   // completes, so between passes the ring holds at most one incomplete block
   // (and, after a snapshot written before eager pooling, its backlog).
   if (s.index_k != nullptr && !indexed) {
-    if (!(projections_ready
-              ? DenseBatch(l.indexer_k, x, s_.ik, n_tokens, error_msg)
-              : Dense(l.indexer_k, x, s_.ik, n_tokens, error_msg))) {
-      return false;
+    if (!(prepared && raw_keys.ring)) {
+      if (!(projections_ready
+                ? DenseBatch(l.indexer_k, x, s_.ik, n_tokens, error_msg)
+                : Dense(l.indexer_k, x, s_.ik, n_tokens, error_msg))) {
+        return false;
+      }
+      StoreRows(s_.ik, s.index_k, n_tokens, c.indexer_head_dim, pos,
+                index_capacity, stream_);
     }
-    StoreRows(s_.ik, s.index_k, n_tokens, c.indexer_head_dim, pos,
-              index_capacity, stream_);
     // Before the budget nothing reads the pooled keys yet; pooling them now
     // gives the arithmetic of the deferred pool (same rows, same kernel).
     if (!sparse)

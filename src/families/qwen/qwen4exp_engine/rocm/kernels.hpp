@@ -722,8 +722,18 @@ void UnpackQGate(const float* qg, std::uint32_t qg_stride, float* q,
                  std::uint32_t heads, std::uint32_t d, std::uint32_t kv_width,
                  hipStream_t stream);
 
+/// Optional BF16 [128, 2048] projection of the FP32 mixer input into a
+/// power-of-two ring of 128-wide FP32 rows. Both inputs are 16-byte aligned.
+struct RawIndexerKeys {
+  const void* weights{};
+  const float* input{};
+  float* ring{};
+  std::uint32_t capacity{};
+};
+
 /// Unpacks a stacked Q/gate/K/V projection, normalizes and rotates Q/K,
-/// and writes the F16 caches. Returns false for heads wider than 256.
+/// and writes the F16 caches. With keys.ring, also stores the raw indexer
+/// keys (one to eight decode rows). Returns false for unsupported shapes.
 /// With zero query heads, packed contains only K/V and q/gate may be null.
 /// With yarn enabled, applies YaRN with its constants (see rope_scaling.hpp).
 bool PrepareAttention(const float* packed, std::uint32_t stride,
@@ -734,7 +744,8 @@ bool PrepareAttention(const float* packed, std::uint32_t stride,
                       std::uint32_t rotary_dim, const std::uint32_t* start_pos,
                       float theta, float eps, hipStream_t stream,
                       const qwen::vision::DeviceRope* rope = nullptr,
-                      bool prefill = false, const YarnRope& yarn = {});
+                      bool prefill = false, const YarnRope& yarn = {},
+                      RawIndexerKeys keys = {});
 
 /// NEOX partial rotary on x [t][heads][d] at positions start_pos + t.
 /// Positions are read from device memory (`start_pos` points at the

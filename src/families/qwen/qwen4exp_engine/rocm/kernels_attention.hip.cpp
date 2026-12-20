@@ -34,7 +34,8 @@ __global__ void UnpackQGateKernel(const float* qg, std::uint32_t qg_stride,
 
 // Keep each head's original eight-wave reduction. Heads in a block share
 // rotary angles; normalization statistics remain independent.
-template<std::uint32_t kHeadsPerBlock, bool kYarn, bool kRows = false>
+template<std::uint32_t kHeadsPerBlock, bool kYarn, bool kRows = false,
+         bool kKeys = false>
 __global__ void PrepareAttentionKernel(
     const float* __restrict__ packed, std::uint32_t stride,
     const float* __restrict__ q_gamma, const float* __restrict__ k_gamma,
@@ -44,17 +45,37 @@ __global__ void PrepareAttentionKernel(
     std::uint32_t rotary, const std::uint32_t* start_pos, float theta,
     float eps, const qwen::vision::DeviceRope* rope,
     [[maybe_unused]] YarnRope yarn,
-    [[maybe_unused]] AttentionBatchTable table = {}) {
+    [[maybe_unused]] std::conditional_t<kKeys, RawIndexerKeys,
+                                        AttentionBatchTable>
+        table) {
   __shared__ float partial[kHeadsPerBlock][8];
   __shared__ float norm[kHeadsPerBlock][256];
-  const std::uint32_t t = blockIdx.x, first = blockIdx.y * kHeadsPerBlock,
-                      tid = threadIdx.x;
-  const std::uint32_t pos = BatchPosition<kRows>(table, start_pos, t);
+  const std::uint32_t t = blockIdx.x, tid = threadIdx.x;
+  std::uint32_t first = blockIdx.y * kHeadsPerBlock;
+  std::uint32_t pos;
   if constexpr (kRows) {
+    pos = BatchPosition<true>(table, start_pos, t);
     const AttentionBatchSession& session =
         table.sessions[table.rows[t].session];
     k_cache = session.k_cache;
     v_cache = session.v_cache;
+  } else {
+    pos = *start_pos + t;
+  }
+  if constexpr (kKeys) {
+    // Independent of the Q/K norm. One wave owns one key component and
+    // uses SmallGemm's whole-pass FMA chain, including its wave reduction.
+    static_assert(!kRows && kHeadsPerBlock == 1);
+    constexpr unsigned kWaves = kThreads / 32;
+    if (first < 128 / kWaves) {
+      const auto slot = pos & (table.capacity - 1);
+      SmallGemmRow<WeightType::kBF16, 1, true>(
+          table.weights, table.input + t * 2048,
+          table.ring + std::size_t{slot} * 128, 128, 2048,
+          first * kWaves + tid / 32, tid % 32);
+      return;
+    }
+    first -= 128 / kWaves;
   }
   const std::uint32_t lane = tid % 32, wave = tid / 32;
   const std::uint32_t live = min(kHeadsPerBlock, heads + kv_heads - first);
@@ -1638,7 +1659,7 @@ bool PrepareAttention(const float* packed, std::uint32_t stride,
                       std::uint32_t rotary_dim, const std::uint32_t* start_pos,
                       float theta, float eps, hipStream_t stream,
                       const qwen::vision::DeviceRope* rope, bool prefill,
-                      const YarnRope& yarn) {
+                      const YarnRope& yarn, RawIndexerKeys keys) {
   if (d == 0 || d > 256 || rotary_dim == 0 || rotary_dim > d ||
       rotary_dim % 2 != 0 || kv_heads == 0 ||
       stride < static_cast<std::size_t>(2) * (heads + kv_heads) * d) {
@@ -1646,6 +1667,24 @@ bool PrepareAttention(const float* packed, std::uint32_t stride,
   }
   if (n_tokens == 0)
     return true;
+  if (keys.ring) {
+    if (prefill || n_tokens > 8 || keys.capacity < n_tokens ||
+        (keys.capacity & (keys.capacity - 1)) != 0)
+      return false;
+    const auto launch = [&]<bool kYarn>() {
+      hipLaunchKernelGGL(
+          (PrepareAttentionKernel<1, kYarn, false, true>),
+          dim3(n_tokens, 128 / (kThreads / 32) + heads + kv_heads),
+          dim3(kThreads), 0, stream, packed, stride, q_gamma, k_gamma, q, gate,
+          k_cache, v_cache, heads, kv_heads, d, rotary_dim, start_pos, theta,
+          eps, rope, yarn, keys);
+    };
+    if (yarn.enabled)
+      launch.template operator()<true>();
+    else
+      launch.template operator()<false>();
+    return true;
+  }
   if (yarn.enabled != 0) {
     if (!prefill && n_tokens < 32) {
       hipLaunchKernelGGL(
