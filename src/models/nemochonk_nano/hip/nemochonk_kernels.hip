@@ -969,80 +969,96 @@ __global__ __launch_bounds__(256) void IndexerScoreKernel(
 }
 
 using v16h = _Float16 __attribute__((ext_vector_type(16)));
-constexpr int kIdxTileKeys = 512;  // keys a block scores (8 waves x 4 tiles)
-constexpr int kIdxLoScale = 2048;  // q's lo part rides at 2^11
+constexpr int kIdxTileKeys = 512;   // keys a block scores (8 waves x 4 tiles)
+constexpr int kIdxTileTokens = 32;  // tokens a block scores (2 x 16)
+constexpr int kIdxQStride = kIdxHeads * kIdxDim + 8;  // halves (bank-free)
 
-/// grid (ceil(n_kv / 512), ceil(rows / 16)), 8 waves. The block's 16 tokens'
-/// q (hi, lo) sit in LDS; each wave scores 4 tiles of 16 keys with A = keys,
-/// B = tokens: output element e of lane l is key 2e + l / 16, token l % 16.
-__global__ __launch_bounds__(256) void IndexerScoreMmaKernel(
+/// grid (ceil(rows / 32), ceil(n_kv / 512)), 8 waves. The block's 32 tokens'
+/// F16 q and weights sit in LDS; each wave scores 4 tiles of 16 keys against
+/// both 16-token tiles with A = tokens, B = keys so output element e of lane l
+/// is token 2e + l / 16, key l % 16 (coalesced 16-float stores per half-wave).
+__global__ __launch_bounds__(256, 3) void IndexerScoreMmaKernel(
     const float* __restrict__ q, const float* __restrict__ w, float w_scale,
     const __half* __restrict__ keys, int n_kv, int pos0, int rows,
     float* __restrict__ score, int ld) {
   __shared__
-      __attribute__((aligned(16))) _Float16 qs[2][16][kIdxHeads * kIdxDim + 8];
+      __attribute__((aligned(16))) _Float16 qs[kIdxTileTokens][kIdxQStride];
+  __shared__ float ws[kIdxTileTokens][kIdxHeads];
   const int tid = threadIdx.x, lane = tid % kWave, wave = tid / kWave;
   const int ln = lane & 15, hi = lane >> 4;
-  const int t0 = blockIdx.y * 16;
-  const int last_key = pos0 + min(t0 + 15, rows - 1);
-  if (static_cast<int>(blockIdx.x) * kIdxTileKeys > last_key)
+  const int t0 = blockIdx.x * kIdxTileTokens;
+  const int last_key = pos0 + min(t0 + kIdxTileTokens - 1, rows - 1);
+  if (static_cast<int>(blockIdx.y) * kIdxTileKeys > last_key)
     return;
-  for (int i = tid; i < 16 * kIdxHeads * kIdxDim; i += 256) {
-    const int tt = i / (kIdxHeads * kIdxDim), d = i % (kIdxHeads * kIdxDim);
-    const float v = q[static_cast<std::size_t>(min(t0 + tt, rows - 1)) *
-                          kIdxHeads * kIdxDim +
-                      d];
-    const _Float16 h0 = static_cast<_Float16>(v);
-    qs[0][tt][d] = h0;
-    qs[1][tt][d] = static_cast<_Float16>((v - static_cast<float>(h0)) *
-                                         static_cast<float>(kIdxLoScale));
+  for (int i = tid; i < kIdxTileTokens * (kIdxHeads * kIdxDim / 4); i += 256) {
+    const int tt = i >> 7;
+    const int d = (i & 127) * 4;
+    const float4 v = *reinterpret_cast<const float4*>(
+        q + static_cast<std::size_t>(min(t0 + tt, rows - 1)) * kIdxHeads *
+                kIdxDim +
+        d);
+    qs[tt][d + 0] = static_cast<_Float16>(v.x);
+    qs[tt][d + 1] = static_cast<_Float16>(v.y);
+    qs[tt][d + 2] = static_cast<_Float16>(v.z);
+    qs[tt][d + 3] = static_cast<_Float16>(v.w);
+  }
+  if (tid < kIdxTileTokens * kIdxHeads) {
+    const int tt = tid / kIdxHeads, h = tid % kIdxHeads;
+    ws[tt][h] = w[min(t0 + tt, rows - 1) * kIdxHeads + h] * w_scale;
   }
   __syncthreads();
-  const int t = t0 + ln;
-  float wt[kIdxHeads];
-#pragma unroll
-  for (int h = 0; h < kIdxHeads; ++h)
-    wt[h] = w[min(t, rows - 1) * kIdxHeads + h] * w_scale;
+  const int row_base = t0 + hi;
+  const std::size_t step2 = static_cast<std::size_t>(ld) * 2;
   for (int tile = 0; tile < kIdxTileKeys / 16 / 8; ++tile) {
-    const int k0 = blockIdx.x * kIdxTileKeys + (tile * 8 + wave) * 16;
+    const int k0 = blockIdx.y * kIdxTileKeys + (tile * 8 + wave) * 16;
     // Keys after the block's last token are never read (TopK reads key
     // < pos0 + t + 1): tiles wholly past it are skipped.
     if (k0 >= n_kv || k0 > last_key)
       break;
     const __half* kr =
         keys + static_cast<std::size_t>(min(k0 + ln, n_kv - 1)) * kIdxDim;
-    v16h a[kIdxDim / 16];
+    v16h b[kIdxDim / 16];
 #pragma unroll
     for (int st = 0; st < kIdxDim / 16; ++st)
-      a[st] = *reinterpret_cast<const v16h*>(kr + st * 16);
-    float total[8] = {};
-#pragma unroll
+      b[st] = *reinterpret_cast<const v16h*>(kr + st * 16);
+    float total0[8] = {}, total1[8] = {};
+#pragma nounroll
     for (int h = 0; h < kIdxHeads; ++h) {
-      v8f acc_hi = {}, acc_lo = {};
+      v8f acc0 = {}, acc1 = {};
 #pragma unroll
       for (int st = 0; st < kIdxDim / 16; ++st) {
-        const v16h bh =
-            *reinterpret_cast<const v16h*>(&qs[0][ln][h * kIdxDim + st * 16]);
-        const v16h bl =
-            *reinterpret_cast<const v16h*>(&qs[1][ln][h * kIdxDim + st * 16]);
-        acc_hi = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a[st], bh, acc_hi);
-        acc_lo = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a[st], bl, acc_lo);
+        const v16h a0 =
+            *reinterpret_cast<const v16h*>(&qs[ln][h * kIdxDim + st * 16]);
+        const v16h a1 =
+            *reinterpret_cast<const v16h*>(&qs[16 + ln][h * kIdxDim + st * 16]);
+        acc0 = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a0, b[st], acc0);
+        acc1 = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a1, b[st], acc1);
       }
 #pragma unroll
       for (int e = 0; e < 8; ++e) {
-        const float dot =
-            acc_hi[e] + acc_lo[e] * (1.0f / static_cast<float>(kIdxLoScale));
-        total[e] = fmaf(fmaxf(dot, 0.0f), wt[h], total[e]);
+        const float w0 = ws[2 * e + hi][h];
+        const float w1 = ws[16 + 2 * e + hi][h];
+        total0[e] = fmaf(fmaxf(acc0[e], 0.0f), w0, total0[e]);
+        total1[e] = fmaf(fmaxf(acc1[e], 0.0f), w1, total1[e]);
       }
     }
-    if (t >= rows)
+    const int key = k0 + ln;
+    if (key >= n_kv)
       continue;
+    float* sp = score + static_cast<std::size_t>(row_base) * ld + key;
 #pragma unroll
     for (int e = 0; e < 8; ++e) {
-      const int key = k0 + 2 * e + hi;
-      if (key < n_kv)
-        score[static_cast<std::size_t>(t) * ld + key] =
-            key > pos0 + t ? -INFINITY : total[e];
+      const int t = row_base + 2 * e;
+      if (t < rows)
+        *sp = key > pos0 + t ? -INFINITY : total0[e];
+      sp += step2;
+    }
+#pragma unroll
+    for (int e = 0; e < 8; ++e) {
+      const int t = row_base + 16 + 2 * e;
+      if (t < rows)
+        *sp = key > pos0 + t ? -INFINITY : total1[e];
+      sp += step2;
     }
   }
 }
@@ -2884,9 +2900,9 @@ void IndexerScoresMma(hipStream_t s, const float* q, const float* w,
                       float w_scale, const __half* keys, int n_kv, int pos0,
                       int rows, float* score, int ld) {
   if (rows > 0 && n_kv > 0)
-    IndexerScoreMmaKernel<<<dim3(Blocks(n_kv, kIdxTileKeys), Blocks(rows, 16)),
-                            256, 0, s>>>(q, w, w_scale, keys, n_kv, pos0, rows,
-                                         score, ld);
+    IndexerScoreMmaKernel<<<
+        dim3(Blocks(rows, kIdxTileTokens), Blocks(n_kv, kIdxTileKeys)), 256, 0,
+        s>>>(q, w, w_scale, keys, n_kv, pos0, rows, score, ld);
 }
 
 void TopK(hipStream_t s, const float* score, int ld, int pos0, int rows, int k,
