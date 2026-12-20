@@ -77,7 +77,7 @@ __global__ void RmsNormCachedKernel(const float* x, const float* gamma,
   for (unsigned j = 0; j < kPer; ++j) {
     ss = Materialize(__builtin_fmaf(v[j], v[j], ss));
   }
-  ss = BlockSum(ss, shared);
+  ss = BlockSum<true>(ss, shared);
   const float scale = rsqrtf(ss / static_cast<float>(group_dim) + eps);
 #pragma unroll
   for (unsigned j = 0; j < kPer; ++j) {
