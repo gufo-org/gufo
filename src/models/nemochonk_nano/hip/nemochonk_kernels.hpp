@@ -266,6 +266,16 @@ bool IndexerTopKFiltered(hipStream_t s, const float* q, const float* w,
                          std::size_t scratch_floats, std::int32_t* sel,
                          std::int32_t* count);
 
+/// Exact sampled-threshold filtered IndexerScores + TopK for long-context
+/// decode/verify (rows <= 8, pos0 >= 32768, k = 2048). Eliminates FP32 score
+/// DRAM writes and reads; runs asynchronously with zero host sync when the
+/// per-split candidate capacity exceeds the maximum keys per split.
+bool IndexerTopKDecodeFiltered(hipStream_t s, const float* q, const float* w,
+                               float w_scale, const __half* keys, int n_kv,
+                               int pos0, int rows, int k, float* scratch,
+                               std::size_t scratch_floats, std::int32_t* sel,
+                               std::int32_t* count);
+
 /// MQA attention of `rows` query tokens at positions pos0 + t over the F16
 /// cache (one KV head, 16 query heads of 256, scale 1/16). With `sel`
 /// non-null, token t attends to keys sel[t][0..count[t]); otherwise to keys
