@@ -374,27 +374,6 @@ std::string_view NemoChonkTargetExecutor::DecodeToken(
   return shared_->tokenizer().TokenBytes(token_id);
 }
 
-// ---- MTP draft ----
-
-NemoChonkMtpDraftBackend::NemoChonkMtpDraftBackend(
-    NemoChonkVerifyShared& shared, NemoChonkSlot& slot)
-    : shared_(&shared), slot_(&slot) {}
-
-speculative::DraftProposal NemoChonkMtpDraftBackend::Propose(
-    std::span<const sampling::TokenId> prompt_tokens, std::uint32_t current_pos,
-    std::uint32_t max_tokens) {
-  return Run(prompt_tokens, current_pos, max_tokens, 0.0F, nullptr);
-}
-
-speculative::DraftProposal NemoChonkMtpDraftBackend::ProposeSampled(
-    std::span<const sampling::TokenId> prompt_tokens, std::uint32_t current_pos,
-    std::uint32_t max_tokens, float temperature, std::uint64_t* rng_state) {
-  if (!std::isfinite(temperature) || temperature <= 0.0F ||
-      rng_state == nullptr)
-    throw std::invalid_argument("invalid NemoChonk sampled draft request");
-  return Run(prompt_tokens, current_pos, max_tokens, temperature, rng_state);
-}
-
 namespace {
 
 /// Context lookup: the shortest and longest suffix of the context that a
@@ -444,6 +423,122 @@ std::vector<sampling::TokenId> LookupDrafts(
 }
 
 }  // namespace
+
+std::optional<speculative::SpeculativeVerifier::StepResult>
+NemoChonkTargetExecutor::TryVerifyGreedyTree(sampling::TokenId current_token,
+                                             std::uint32_t budget) {
+  auto& e = shared_->engine();
+  Session& s = session();
+  const std::size_t pos0 = s.position();
+  if (budget < 4 || pos0 == 0 || s.mtp_rows() + 1 != pos0 ||
+      pos0 + 4 > e.max_context())
+    return std::nullopt;
+  // Defer to the wider lookup=7 chain when context lookup matches.
+  {
+    const auto hist = s.history();
+    if (hist.size() == pos0) {
+      std::vector<sampling::TokenId> ctx(hist.begin(), hist.end());
+      ctx.push_back(current_token);
+      if (!LookupDrafts(ctx, Engine::kDraftDepth, Engine::kLookupDepth).empty())
+        return std::nullopt;
+    }
+  }
+  const auto top2_probs = [](const float* lg, int k, float& p1, float& p2) {
+    float mx = lg[0];
+    for (int i = 1; i < k; ++i)
+      mx = std::max(mx, lg[i]);
+    double sum = 0.0;
+    for (int i = 0; i < k; ++i)
+      sum += std::exp(static_cast<double>(lg[i] - mx));
+    p1 = static_cast<float>(std::exp(static_cast<double>(lg[0] - mx)) / sum);
+    p2 = static_cast<float>(std::exp(static_cast<double>(lg[1] - mx)) / sum);
+  };
+  const auto cur = static_cast<std::int32_t>(current_token);
+  std::int32_t ids0[8], ids1[8];
+  float lg0[8], lg1[8];
+  e.MtpDraftTop(s, cur, 0, 8, ids0, lg0);
+  float p1_0 = 0.0f, p2_0 = 0.0f;
+  top2_probs(lg0, 8, p1_0, p2_0);
+  e.MtpDraftTop(s, ids0[0], 1, 8, ids1, lg1);
+  float p1_1 = 0.0f, p2_1 = 0.0f;
+  top2_probs(lg1, 8, p1_1, p2_1);
+  const float ev1 = p2_0;
+  const float ev2 = p1_0 * p2_1;
+  const float ev0 = p1_0 * p1_1 * 0.45f;
+  int mode = 0;
+  if (ev1 >= ev2 && ev1 >= ev0)
+    mode = 1;
+  else if (ev2 >= ev0)
+    mode = 2;
+  std::int32_t row3 = 0;
+  if (mode == 0)
+    row3 = e.MtpDraftGreedy(s, ids1[0], 2).token;
+  else if (mode == 1)
+    row3 = ids0[1];
+  else
+    row3 = ids1[1];
+  const std::int32_t rows[4] = {cur, ids0[0], ids1[0], row3};
+  BeginPass(static_cast<std::uint32_t>(pos0), 4);
+  e.Verify(s, rows, shared_->verify_logits(), 0.0F, mode);
+  const auto best = Predictions(shared_->verify_logits(), 4);
+  speculative::SpeculativeVerifier::StepResult result;
+  result.draft_count = mode == 0 ? 3 : 2;
+  result.physical_width = 1;
+  int accept_row = 0;
+  const auto match = [&](std::size_t row, std::int32_t tok) {
+    return best[row] == static_cast<sampling::TokenId>(tok) &&
+           !IsStopToken(best[row]);
+  };
+  if (match(0, rows[1])) {
+    result.emitted_tokens.push_back(best[0]);
+    accept_row = 1;
+    if (match(1, rows[2])) {
+      result.emitted_tokens.push_back(best[1]);
+      accept_row = 2;
+      if (mode == 0 && match(2, rows[3])) {
+        result.emitted_tokens.push_back(best[2]);
+        accept_row = 3;
+      }
+    } else if (mode == 2 && match(1, rows[3])) {
+      result.emitted_tokens.push_back(best[1]);
+      accept_row = 3;
+    }
+  } else if (mode == 1 && match(0, rows[3])) {
+    result.emitted_tokens.push_back(best[0]);
+    accept_row = 3;
+  }
+  result.accepted_count = result.emitted_tokens.size();
+  result.emitted_tokens.push_back(best[static_cast<std::size_t>(accept_row)]);
+  e.AcceptTree(s, accept_row);
+  e.SetFrontierLogits(s,
+                      shared_->verify_logits() +
+                          static_cast<std::size_t>(accept_row) * kVocabRow,
+                      true);
+  slot_->has_logits = true;
+  Hip(hipStreamSynchronize(e.stream()), "tree accept");
+  return result;
+}
+
+// ---- MTP draft ----
+
+NemoChonkMtpDraftBackend::NemoChonkMtpDraftBackend(
+    NemoChonkVerifyShared& shared, NemoChonkSlot& slot)
+    : shared_(&shared), slot_(&slot) {}
+
+speculative::DraftProposal NemoChonkMtpDraftBackend::Propose(
+    std::span<const sampling::TokenId> prompt_tokens, std::uint32_t current_pos,
+    std::uint32_t max_tokens) {
+  return Run(prompt_tokens, current_pos, max_tokens, 0.0F, nullptr);
+}
+
+speculative::DraftProposal NemoChonkMtpDraftBackend::ProposeSampled(
+    std::span<const sampling::TokenId> prompt_tokens, std::uint32_t current_pos,
+    std::uint32_t max_tokens, float temperature, std::uint64_t* rng_state) {
+  if (!std::isfinite(temperature) || temperature <= 0.0F ||
+      rng_state == nullptr)
+    throw std::invalid_argument("invalid NemoChonk sampled draft request");
+  return Run(prompt_tokens, current_pos, max_tokens, temperature, rng_state);
+}
 
 speculative::DraftProposal NemoChonkMtpDraftBackend::Run(
     std::span<const sampling::TokenId> prompt_tokens, std::uint32_t current_pos,

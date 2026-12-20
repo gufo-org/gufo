@@ -838,12 +838,21 @@ public:
         speculative::SpeculativeVerifier::StepResult result;
         try {
           const std::lock_guard lock(access_->mutex);
-          st.executor->SetSampledScreen(NemoChonkSampledScreen(working));
-          result = st.verifier->VerifyStep(
-              current, static_cast<std::uint32_t>(st.session().position()),
-              current[0], tok_->eos_id(), static_cast<std::uint32_t>(budget),
-              working);
-          spec_->SettleAll();
+          std::optional<speculative::SpeculativeVerifier::StepResult> tree;
+          if (working.config().can_use_unmodified_argmax() &&
+              !working.config().logprobs)
+            tree = st.executor->TryVerifyGreedyTree(
+                current[0], static_cast<std::uint32_t>(budget));
+          if (tree.has_value()) {
+            result = std::move(*tree);
+          } else {
+            st.executor->SetSampledScreen(NemoChonkSampledScreen(working));
+            result = st.verifier->VerifyStep(
+                current, static_cast<std::uint32_t>(st.session().position()),
+                current[0], tok_->eos_id(), static_cast<std::uint32_t>(budget),
+                working);
+            spec_->SettleAll();
+          }
         } catch (...) {
           spec_->Abandon();
           st.pending.reset();

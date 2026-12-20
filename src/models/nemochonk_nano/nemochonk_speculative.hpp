@@ -112,6 +112,13 @@ public:
   /// Accepts this session's pending verification (no device wait).
   void Settle();
 
+  /// Dynamic 4-row greedy speculative tree verification ([a, d0, d1, d2],
+  /// [a, d0, d1, d0_alt], or [a, d0, d1, d1_alt]). Returns std::nullopt when
+  /// context lookup hits (so the caller uses the wider lookup=7 chain) or when
+  /// tree verification does not apply.
+  [[nodiscard]] std::optional<speculative::SpeculativeVerifier::StepResult>
+  TryVerifyGreedyTree(sampling::TokenId current_token, std::uint32_t budget);
+
 private:
   friend class NemoChonkVerifyShared;
   struct Pending {
