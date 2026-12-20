@@ -1075,9 +1075,16 @@ void Engine::MqaMixer(const DeviceBlock& b, Session::Mqa& m, Scratch& sc,
       else
         hipk::IndexerScores(st, iq, sc.iw + r0 * C::kIdxHeads, w_scale, m.idx,
                             kv, p0 + r0, nr, sc.score, static_cast<int>(ld));
+      const std::size_t used =
+          (static_cast<std::size_t>(nr) * ld + 3u) & ~std::size_t{3};
+      const std::size_t need =
+          (hipk::TopKScratchBytes(nr, kv) + sizeof(float) - 1) / sizeof(float);
+      void* topk_scratch = (nr <= 4 && used + need <= sc.score_floats)
+                               ? static_cast<void*>(sc.score + used)
+                               : nullptr;
       hipk::TopK(st, sc.score, static_cast<int>(ld), p0 + r0, nr, C::kIdxTopK,
                  sc.sel + static_cast<std::size_t>(r0) * C::kIdxTopK,
-                 sc.count + r0, nullptr);
+                 sc.count + r0, topk_scratch);
     }
   }
   if (sc.prefill)
@@ -1146,8 +1153,16 @@ void Engine::BatchMixer(const DeviceBlock& b, int il, Scratch& sc, int rows) {
                             row(sc.iw, r, C::kIdxHeads), w_scale, m.idx,
                             p0 + r0 + nr, p0 + r0, nr, sc.score,
                             static_cast<int>(ld));
+        const std::size_t used =
+            (static_cast<std::size_t>(nr) * ld + 3u) & ~std::size_t{3};
+        const std::size_t need =
+            (hipk::TopKScratchBytes(nr, p0 + r0 + nr) + sizeof(float) - 1) /
+            sizeof(float);
+        void* topk_scratch = (nr <= 4 && used + need <= sc.score_floats)
+                                 ? static_cast<void*>(sc.score + used)
+                                 : nullptr;
         hipk::TopK(st, sc.score, static_cast<int>(ld), p0 + r0, nr, C::kIdxTopK,
-                   row(sc.sel, r, C::kIdxTopK), sc.count + r, nullptr);
+                   row(sc.sel, r, C::kIdxTopK), sc.count + r, topk_scratch);
       }
     }
     hipk::Attention(st, row(sc.proj, L.row0, Fused::kMqaRows), Fused::kMqaRows,
