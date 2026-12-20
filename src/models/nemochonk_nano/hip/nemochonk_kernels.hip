@@ -708,16 +708,17 @@ __device__ inline bool TreeMasked(int tree_mode, int t, int pos0, int key) {
                         : (key == pos0 + 2);
 }
 
-__global__ __launch_bounds__(kWave* kConvWaves) void GdpConvKernel(
-    const float* __restrict__ x, int ldx, float* __restrict__ hist,
-    const float* __restrict__ w, float* __restrict__ out, int channels,
-    int rows, float* __restrict__ snap, int tree_mode) {
-  const int lane = threadIdx.x % kWave;
-  const int group = blockIdx.x * kConvWaves + threadIdx.x / kWave;
+/// One wave's part of GdpConvKernel: channel group `group`, row chunk
+/// `chunk`; `move_hist` when the chunk is the only one.
+__device__ __forceinline__ void GdpConvWave(
+    int group, int chunk, int lane, bool move_hist, const float* __restrict__ x,
+    int ldx, float* __restrict__ hist, const float* __restrict__ w,
+    float* __restrict__ out, int channels, int rows, float* __restrict__ snap,
+    int tree_mode) {
   if (group * kConvGroup >= channels)
     return;
   const bool norm = (group + 1) * kConvGroup <= kGdpVOff;
-  const int t0 = blockIdx.y * kConvRows;
+  const int t0 = chunk * kConvRows;
   const int t1 = min(rows, t0 + kConvRows);
   int c[4];
   float4 wc[4];
@@ -784,7 +785,7 @@ __global__ __launch_bounds__(kWave* kConvWaves) void GdpConvKernel(
       }
     }
   }
-  if (gridDim.y == 1) {
+  if (move_hist) {
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
       hist[c[j]] = h0[j];
@@ -792,6 +793,17 @@ __global__ __launch_bounds__(kWave* kConvWaves) void GdpConvKernel(
       hist[2 * channels + c[j]] = h2[j];
     }
   }
+}
+
+__global__ __launch_bounds__(kWave* kConvWaves) void GdpConvKernel(
+    const float* __restrict__ x, int ldx, float* __restrict__ hist,
+    const float* __restrict__ w, float* __restrict__ out, int channels,
+    int rows, float* __restrict__ snap, int tree_mode) {
+  GdpConvWave(static_cast<int>(blockIdx.x) * kConvWaves +
+                  static_cast<int>(threadIdx.x) / kWave,
+              static_cast<int>(blockIdx.y),
+              static_cast<int>(threadIdx.x) % kWave, gridDim.y == 1, x, ldx,
+              hist, w, out, channels, rows, snap, tree_mode);
 }
 
 /// The history after `rows` >= 3 inputs: their last three.
@@ -829,11 +841,11 @@ __global__ __launch_bounds__(256) void GdpConvCaptureKernel(
 
 /// grid (96 + 1, rows): waves 0..95 normalize q (24) and k (72) rows; the
 /// last block computes beta and g.
-__global__ __launch_bounds__(32) void GdpPrepKernel(
-    const float* __restrict__ proj, int ld_proj, int alpha_off, int beta_off,
-    const float* __restrict__ a, const float* __restrict__ dt_bias,
-    float* __restrict__ beta, float* __restrict__ g) {
-  const int t = blockIdx.x, lane = threadIdx.x;
+__device__ __forceinline__ void GdpPrepRow(
+    int t, int lane, const float* __restrict__ proj, int ld_proj, int alpha_off,
+    int beta_off, const float* __restrict__ a,
+    const float* __restrict__ dt_bias, float* __restrict__ beta,
+    float* __restrict__ g) {
   const float* p = proj + static_cast<std::size_t>(t) * ld_proj;
   for (int i = lane; i < kGdpSteps * kGdpHeads; i += 32)
     beta[t * kGdpSteps * kGdpHeads + i] =
@@ -845,6 +857,14 @@ __global__ __launch_bounds__(32) void GdpPrepKernel(
   }
 }
 
+__global__ __launch_bounds__(32) void GdpPrepKernel(
+    const float* __restrict__ proj, int ld_proj, int alpha_off, int beta_off,
+    const float* __restrict__ a, const float* __restrict__ dt_bias,
+    float* __restrict__ beta, float* __restrict__ g) {
+  GdpPrepRow(static_cast<int>(blockIdx.x), static_cast<int>(threadIdx.x), proj,
+             ld_proj, alpha_off, beta_off, a, dt_bias, beta, g);
+}
+
 constexpr int kRecurLanes = 8;                     // lanes per value row
 constexpr int kRecurKeys = kGdpKey / kRecurLanes;  // 16 keys per lane
 constexpr int kRecurThreads = 32;  // 4 value rows a block: 384 blocks
@@ -854,25 +874,26 @@ constexpr int kRecurRowsPerBlock = kRecurThreads / kRecurLanes;
 /// grid (heads, 64 / 32). Each value row j of a head carries S[:, j] across
 /// the tokens, eight lanes of 16 keys each.
 /// kSnap: the state after every row but the last to `snap` (verification).
+/// Block (h, by) of GdpRecurKernel; `red` is its kRecurThreads floats of
+/// 16-byte aligned LDS.
 template<bool kSnap>
-__global__ __launch_bounds__(kRecurThreads) void GdpRecurKernel(
-    float* __restrict__ state, const float* __restrict__ conv,
-    const float* __restrict__ beta, const float* __restrict__ g,
-    float* __restrict__ out, int ldo, int rows, float* __restrict__ snap,
-    int tree_mode) {
-  const int h = blockIdx.x;
-  const int j = blockIdx.y * kRecurRowsPerBlock + threadIdx.x / kRecurLanes;
-  const int sub = threadIdx.x % kRecurLanes;
+__device__ __forceinline__ void GdpRecurBlock(
+    int h, int by, int tid, float* red, float* __restrict__ state,
+    const float* __restrict__ conv, const float* __restrict__ beta,
+    const float* __restrict__ g, float* __restrict__ out, int ldo, int rows,
+    float* __restrict__ snap, int tree_mode) {
+  const int j = by * kRecurRowsPerBlock + tid / kRecurLanes;
+  const int sub = tid % kRecurLanes;
+  const unsigned threadIdx_x = static_cast<unsigned>(tid);
   // A row's sum over its eight lanes is one LDS round trip (each lane writes
   // its partial, then reads the row's eight back) instead of three serial
   // shuffles. The adds follow the xor 4, 2, 1 butterfly's order, so every
   // lane gets the same bits. One wave a block: LDS is in order, no barrier.
   static_assert(kRecurThreads == 32 && kRecurLanes == 8, "one-wave row sum");
-  __shared__ __attribute__((aligned(16))) float red[kRecurThreads];
   using f4 = float __attribute__((ext_vector_type(4)));
   const auto row_sum = [&](float v) __attribute__((always_inline)) {
-    red[threadIdx.x] = v;
-    const f4* r = reinterpret_cast<const f4*>(red + (threadIdx.x & ~7));
+    red[threadIdx_x] = v;
+    const f4* r = reinterpret_cast<const f4*>(red + (threadIdx_x & ~7u));
     const f4 a = r[0], c = r[1];
     return ((a.x + c.x) + (a.z + c.z)) + ((a.y + c.y) + (a.w + c.w));
   };
@@ -991,11 +1012,24 @@ __global__ __launch_bounds__(kRecurThreads) void GdpRecurKernel(
     st[i] = s[i];
 }
 
-/// grid (heads, rows), one wave: o * silu(gate), per-head rmsnorm, * norm.
-__global__ __launch_bounds__(32) void GdpGateNormKernel(
-    float* __restrict__ o, int ldo, const float* __restrict__ gate, int ld_gate,
-    const float* __restrict__ norm, float eps, _Float16* __restrict__ out16) {
-  const int h = blockIdx.x, t = blockIdx.y, lane = threadIdx.x;
+template<bool kSnap>
+__global__ __launch_bounds__(kRecurThreads) void GdpRecurKernel(
+    float* __restrict__ state, const float* __restrict__ conv,
+    const float* __restrict__ beta, const float* __restrict__ g,
+    float* __restrict__ out, int ldo, int rows, float* __restrict__ snap,
+    int tree_mode) {
+  __shared__ __attribute__((aligned(16))) float red[kRecurThreads];
+  GdpRecurBlock<kSnap>(static_cast<int>(blockIdx.x),
+                       static_cast<int>(blockIdx.y),
+                       static_cast<int>(threadIdx.x), red, state, conv, beta, g,
+                       out, ldo, rows, snap, tree_mode);
+}
+
+/// Head h of row t, one wave: o * silu(gate), per-head rmsnorm, * norm.
+__device__ __forceinline__ void GdpGateNormHead(
+    int h, int t, int lane, float* __restrict__ o, int ldo,
+    const float* __restrict__ gate, int ld_gate, const float* __restrict__ norm,
+    float eps, _Float16* __restrict__ out16) {
   float* row = o + static_cast<std::size_t>(t) * ldo + h * kGdpValue;
   const float* gr =
       gate + static_cast<std::size_t>(t) * ld_gate + h * kGdpValue;
@@ -1019,6 +1053,87 @@ __global__ __launch_bounds__(32) void GdpGateNormKernel(
       row16[lane + 32 * j] = static_cast<_Float16>(y);
     else
       row[lane + 32 * j] = y;
+  }
+}
+
+/// grid (heads, rows), one wave: GdpGateNormHead.
+__global__ __launch_bounds__(32) void GdpGateNormKernel(
+    float* __restrict__ o, int ldo, const float* __restrict__ gate, int ld_gate,
+    const float* __restrict__ norm, float eps, _Float16* __restrict__ out16) {
+  GdpGateNormHead(static_cast<int>(blockIdx.x), static_cast<int>(blockIdx.y),
+                  static_cast<int>(threadIdx.x), o, ldo, gate, ld_gate, norm,
+                  eps, out16);
+}
+
+constexpr int kRecurBlocksPerHead = kGdpValue / kRecurRowsPerBlock;  // 16
+constexpr int kGdpSyncWords = 2 + kGdpHeads;
+
+/// Decode and verification GDP after the projection in one launch of
+/// one-wave blocks (GdpConv, GdpPrep, GdpRecur and GdpGateNorm in order):
+/// blocks [0, nconv) are GdpConvKernel's waves, the next `rows` GdpPrep's
+/// rows; they count themselves into sync[0]. The recurrence blocks (h, by)
+/// wait for all of them, then each head's last block to finish (counted in
+/// sync[2 + h]) normalizes the head's rows. Every value is the one the
+/// separate kernels compute: the same per-wave code on the same inputs.
+/// The last recurrence block resets the counters for the next launch.
+template<bool kSnap>
+__global__ __launch_bounds__(kWave) void GdpDecodeFusedKernel(
+    const float* __restrict__ proj, int ld_proj, float* __restrict__ hist,
+    const float* __restrict__ w, float* __restrict__ conv, int channels,
+    int rows, float* __restrict__ conv_snap, int tree_mode, int alpha_off,
+    int beta_off, const float* __restrict__ a,
+    const float* __restrict__ dt_bias, float* __restrict__ beta,
+    float* __restrict__ g, float* __restrict__ state, float* __restrict__ out,
+    int ldo, float* __restrict__ state_snap, const float* __restrict__ gate,
+    int ld_gate, const float* __restrict__ norm, float eps,
+    unsigned* __restrict__ sync) {
+  __shared__ __attribute__((aligned(16))) float red[kRecurThreads];
+  const int nconv = (channels + kConvGroup - 1) / kConvGroup;
+  const int b = static_cast<int>(blockIdx.x);
+  const int lane = static_cast<int>(threadIdx.x);
+  const auto signal = [&](unsigned* word) {
+    __threadfence();
+    unsigned old = 0;
+    if (lane == 0)
+      old = __hip_atomic_fetch_add(word, 1u, __ATOMIC_ACQ_REL,
+                                   __HIP_MEMORY_SCOPE_AGENT);
+    return __shfl(old, 0);
+  };
+  if (b < nconv) {
+    GdpConvWave(b, 0, lane, true, proj, ld_proj, hist, w, conv, channels, rows,
+                conv_snap, tree_mode);
+    (void)signal(sync);
+    return;
+  }
+  if (b < nconv + rows) {
+    GdpPrepRow(b - nconv, lane, proj, ld_proj, alpha_off, beta_off, a, dt_bias,
+               beta, g);
+    (void)signal(sync);
+    return;
+  }
+  const int r = b - nconv - rows;
+  const int h = r / kRecurBlocksPerHead, by = r % kRecurBlocksPerHead;
+  const unsigned producers = static_cast<unsigned>(nconv + rows);
+  if (lane == 0)
+    while (__hip_atomic_load(sync, __ATOMIC_ACQUIRE, __HIP_MEMORY_SCOPE_AGENT) <
+           producers)
+      __builtin_amdgcn_s_sleep(1);
+  __syncthreads();
+  __atomic_thread_fence(__ATOMIC_ACQUIRE);
+  GdpRecurBlock<kSnap>(h, by, lane, red, state, conv, beta, g, out, ldo, rows,
+                       state_snap, tree_mode);
+  if (signal(sync + 2 + h) == kRecurBlocksPerHead - 1) {
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    for (int t = 0; t < rows; ++t)
+      GdpGateNormHead(h, t, lane, out, ldo, gate, ld_gate, norm, eps, nullptr);
+    if (lane == 0)
+      sync[2 + h] = 0;
+  }
+  if (signal(sync + 1) ==
+          static_cast<unsigned>(kGdpHeads * kRecurBlocksPerHead) - 1 &&
+      lane == 0) {
+    sync[0] = 0;
+    sync[1] = 0;
   }
 }
 
@@ -4540,6 +4655,35 @@ void GdpRecur(hipStream_t s, float* state, const float* conv_out,
       (void)hipMemcpyAsync(cap->dst[c], state, kStateBytes,
                            hipMemcpyDeviceToDevice, s);
   }
+}
+
+bool GdpDecodeFused(hipStream_t s, const float* proj, int ld_proj, float* hist,
+                    const float* w, float* conv, int channels, int rows,
+                    float* conv_snap, int tree_mode, int alpha_off,
+                    int beta_off, const float* a, const float* dt_bias,
+                    float* beta, float* g, float* state, float* out, int ldo,
+                    float* state_snap, const float* gate, int ld_gate,
+                    const float* norm, float eps, unsigned* sync) {
+  if (rows <= 0 || rows > kConvRows || sync == nullptr)
+    return false;
+  const int nconv = static_cast<int>(Blocks(channels, kConvGroup));
+  const unsigned blocks =
+      static_cast<unsigned>(nconv + rows + kGdpHeads * kRecurBlocksPerHead);
+  if (state_snap != nullptr)
+    GdpDecodeFusedKernel<true><<<blocks, kWave, 0, s>>>(
+        proj, ld_proj, hist, w, conv, channels, rows, conv_snap, tree_mode,
+        alpha_off, beta_off, a, dt_bias, beta, g, state, out, ldo, state_snap,
+        gate, ld_gate, norm, eps, sync);
+  else
+    GdpDecodeFusedKernel<false><<<blocks, kWave, 0, s>>>(
+        proj, ld_proj, hist, w, conv, channels, rows, conv_snap, tree_mode,
+        alpha_off, beta_off, a, dt_bias, beta, g, state, out, ldo, nullptr,
+        gate, ld_gate, norm, eps, sync);
+  return true;
+}
+
+std::size_t GdpDecodeSyncBytes() {
+  return kGdpSyncWords * sizeof(unsigned);
 }
 
 void GdpGateNorm(hipStream_t s, float* o, const float* gate, int ld_gate,

@@ -542,6 +542,12 @@ private:
   void* arena_{nullptr};
   std::size_t weight_bytes_{0};
   hipStream_t stream_{};
+  // Decode and verification run the latent down and the shared expert here,
+  // beside the routed experts on stream_: fork_ev_ hands over the FFN reads,
+  // lat_ev_ returns the latent, join_ev_ the shared expert's update.
+  hipStream_t side_{};
+  hipEvent_t fork_ev_{}, lat_ev_{}, join_ev_{};
+  unsigned* gdp_sync_{nullptr};  // hipk::GdpDecodeFused counters (stream_)
   std::unique_ptr<Scratch> prefill_scratch_;  // kNarrowPassRows, resident
   std::unique_ptr<mem::ScratchArena> prefill_arena_;  // wide_scratch_'s rows
   std::unique_ptr<Scratch> wide_scratch_;             // kPassRows
@@ -574,9 +580,9 @@ private:
   /// Device buffers of derived weights (screen head, column copies).
   std::vector<void*> owned_;
   /// The down projection of a relu2 FFN: decode's column GEMV (zero inputs
-  /// skipped) when it applies, else Mm.
+  /// skipped) when it applies, else Mm; on `st` (null: stream_).
   void Down(Scratch& sc, const DeviceBlock& b, const hipk::Q8Matrix& w,
-            int rows);
+            int rows, hipStream_t st = nullptr);
   float* sl_scores_{};        // [kVocab]
   std::int32_t* sl_ids_{};    // [kShortlist]
   float* sl_logits_{};        // [kShortlist]

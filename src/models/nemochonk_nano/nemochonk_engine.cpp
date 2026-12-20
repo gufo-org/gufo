@@ -663,13 +663,7 @@ void Session::BackMtpRows(std::size_t first, std::size_t end) {
 }
 
 Engine::~Engine() {
-  // The store's reads use the reader's files; its tables, the stream.
-  if (stream_ != nullptr)
-    (void)hipStreamSynchronize(stream_);
-  expert_store_.reset();
-  if (route_ev_ != nullptr)
-    (void)hipEventDestroy(route_ev_);
-  for (auto ev : cancel_ev_)
+  for (auto ev : {cancel_ev_[0], cancel_ev_[1], fork_ev_, lat_ev_, join_ev_})
     if (ev != nullptr)
       (void)hipEventDestroy(ev);
   ReleasePrefillScratch();
@@ -696,6 +690,8 @@ Engine::~Engine() {
     (void)hipFree(p);
   if (arena_ != nullptr)
     (void)hipFree(arena_);
+  if (side_ != nullptr)
+    (void)hipStreamDestroy(side_);
   if (stream_ != nullptr)
     (void)hipStreamDestroy(stream_);
 }
@@ -956,6 +952,15 @@ std::unique_ptr<Engine> Engine::Load(
     for (auto& ev : e->cancel_ev_)
       Check(hipEventCreateWithFlags(&ev, hipEventDisableTiming),
             "cancel events");
+    Check(hipStreamCreateWithFlags(&e->side_, hipStreamNonBlocking),
+          "side stream");
+    for (auto* ev : {&e->fork_ev_, &e->lat_ev_, &e->join_ev_})
+      Check(hipEventCreateWithFlags(ev, hipEventDisableTiming), "side events");
+    e->gdp_sync_ = Alloc<unsigned>(
+        hipk::GdpDecodeSyncBytes() / sizeof(unsigned), "GDP decode counters");
+    e->owned_.push_back(e->gdp_sync_);
+    Check(hipMemset(e->gdp_sync_, 0, hipk::GdpDecodeSyncBytes()),
+          "GDP decode counters");
     return e;
   } catch (const std::exception& ex) {
     if (error != nullptr)
@@ -1118,14 +1123,21 @@ void Engine::Mm(Scratch& sc, const hipk::Q8Matrix& w, const float* x, int ldx,
 }
 
 void Engine::Down(Scratch& sc, const DeviceBlock& b, const hipk::Q8Matrix& w,
-                  int rows) {
+                  int rows, hipStream_t st) {
+  if (st == nullptr)
+    st = stream_;
   if (!sc.prefill && b.down_col.qs != nullptr && rows <= hipk::kColGemvTokens &&
       b.down_col.n == w.n) {
-    hipk::ColGemvQ8(stream_, b.down_col, sc.hid, kLdHid, sc.upd, kLdU, rows,
+    hipk::ColGemvQ8(st, b.down_col, sc.hid, kLdHid, sc.upd, kLdU, rows,
                     col_scratch_);
     return;
   }
-  Mm(sc, w, sc.hid, kLdHid, sc.upd, kLdU, rows, hipk::Epilogue::kStore);
+  if (sc.prefill)
+    hipk::GemmQ8(st, w, sc.hid, kLdHid, sc.upd, kLdU, rows,
+                 hipk::Epilogue::kStore, kPrefillPrecision);
+  else
+    hipk::GemvQ8(st, w, sc.hid, kLdHid, sc.upd, kLdU, rows,
+                 hipk::Epilogue::kStore);
 }
 
 void Engine::Head(Scratch& sc, const float* x, float* logits, int rows,
@@ -1362,6 +1374,23 @@ void Engine::Route(const DeviceBlock& b, Scratch& sc, int rows,
                    const float* xs) {
   using C = Config;
   const hipStream_t st = stream_;
+  const float eps = config_.rms_eps;
+  // Decode and verification: the latent down (lat) and the shared expert
+  // (hid, then upd) run on side_ while stream_ routes; the router and the
+  // selection's small grids leave most of the device idle.
+  // Each output is the one the serial order computes.
+  const bool side = !sc.prefill && !xf_f16 && side_ != nullptr;
+  if (side) {
+    Check(hipEventRecord(fork_ev_, st), "shared expert fork");
+    Check(hipStreamWaitEvent(side_, fork_ev_, 0), "shared expert fork");
+    hipk::GemvQ8(side_, b.latent_down, xs, kLdE, sc.lat, C::kLatent, rows,
+                 hipk::Epilogue::kStore);
+    Check(hipEventRecord(lat_ev_, side_), "latent down");
+    hipk::GemvQ8(side_, b.up_shexp, xf, kLdE, sc.hid, kLdHid, rows,
+                 hipk::Epilogue::kRelu2);
+    Down(sc, b, b.down_shexp, rows, side_);
+    Check(hipEventRecord(join_ev_, side_), "shared expert join");
+  }
   if (sc.prefill)
     hipk::GemmBf16Split(st, b.router, xs, kLdE, sc.rlogits, C::kExperts, rows);
   else
@@ -1423,11 +1452,14 @@ void Engine::MoeFfn(const DeviceBlock& b, Scratch& sc, int rows,
     hipk::MoeDownGemm(st, down_exps, sc.h, sc.ids, sc.wts, sc.yslot, sc.lat,
                       rows, sc.moe_scratch, fold(b.fold_down));
   } else {
-    Mm(sc, b.latent_down, xs, kLdE, sc.lat, C::kLatent, rows,
-       hipk::Epilogue::kStore);
-    hipk::MoeUp(st, up_exps, sc.lat, sc.ids, sc.h, rows);
-    hipk::MoeDown(st, down_exps, sc.h, sc.ids, sc.wts, sc.yslot, b.routed_norm,
-                  sc.latn, kLdLat, eps, rows);
+    if (side)
+      Check(hipStreamWaitEvent(st, lat_ev_, 0), "latent down");
+    else
+      Mm(sc, b.latent_down, xs, kLdE, sc.lat, C::kLatent, rows,
+         hipk::Epilogue::kStore);
+    hipk::MoeUp(st, b.up_exps, sc.lat, sc.ids, sc.h, rows);
+    hipk::MoeDown(st, b.down_exps, sc.h, sc.ids, sc.wts, sc.yslot,
+                  b.routed_norm, sc.latn, kLdLat, eps, rows);
   }
   // The normed latent only feeds latent_up: F16 in prompt passes.
   const bool latn_f16 =
@@ -1435,7 +1467,9 @@ void Engine::MoeFfn(const DeviceBlock& b, Scratch& sc, int rows,
   if (sc.prefill)
     hipk::RmsNorm(st, sc.lat, C::kLatent, b.routed_norm, sc.latn, kLdLat,
                   C::kLatent, rows, eps, latn_f16);
-  if (xf_f16) {
+  if (side) {
+    Check(hipStreamWaitEvent(st, join_ev_, 0), "shared expert join");
+  } else if (xf_f16) {
     UpDownF16(st, b.up_shexp, b.down_shexp, xf, sc.hid, sc.upd, rows);
   } else {
     MmRead(sc, b.up_shexp, xf, xf_f16, kLdE, sc.hid, kLdHid, rows,
@@ -1500,6 +1534,7 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
       cap.rows[k] = sc.capture_rows[k];
       cap.dst[k] = cp_conv_ + (k * gdp + ord) * kGdpConvFloats;
     }
+    bool fused = false;  // GdpDecodeFused ran prep, recurrence and norm
     if (xa_f16(b)) {
       // The projection with the conv in its epilogue.
       hipk::GemmQ8GdpConv(st, b.gdp_proj,
@@ -1528,6 +1563,28 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
                           ? lsnap + (kMaxVerifyRows - 1) * kGdpStateFloats
                           : nullptr);
       }
+    } else if (!sc.prefill && sc.captures == 0 && gdp_sync_ != nullptr) {
+      // Decode and verification: the projection, then conv, prep,
+      // recurrence and gated norm in one launch.
+      Mm(sc, b.gdp_proj, sc.xa, kLdE, sc.proj, Fused::kGdpRows, rows,
+         hipk::Epilogue::kStore);
+      if (hipk::GdpDecodeFused(
+              st, sc.proj, Fused::kGdpRows, g.conv, b.gdp_conv, sc.conv,
+              C::kGdpChannels, rows,
+              snap != nullptr ? snap + (kMaxVerifyRows - 1) * kGdpStateFloats
+                              : nullptr,
+              sc.tree_mode, Fused::kGdpAlpha, Fused::kGdpBeta, b.gdp_a,
+              b.gdp_dt_bias, sc.beta, sc.g, g.state, sc.o, kLdGdp, snap,
+              sc.proj + Fused::kGdpGate, Fused::kGdpRows, b.gdp_norm, eps,
+              gdp_sync_))
+        fused = true;
+      else
+        hipk::GdpConv(st, sc.proj, Fused::kGdpRows, g.conv, b.gdp_conv, sc.conv,
+                      C::kGdpChannels, rows,
+                      snap != nullptr
+                          ? snap + (kMaxVerifyRows - 1) * kGdpStateFloats
+                          : nullptr,
+                      sc.tree_mode);
     } else {
       Mm(sc, b.gdp_proj, sc.xa, kLdE, sc.proj, Fused::kGdpRows, rows,
          hipk::Epilogue::kStore);
@@ -1544,9 +1601,13 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
     }
     for (int k = 0; k < sc.captures; ++k)
       cap.dst[k] = cp_state_ + (k * gdp + ord) * kGdpStateFloats;
-    hipk::GdpPrep(st, sc.proj, Fused::kGdpRows, Fused::kGdpAlpha,
-                  Fused::kGdpBeta, b.gdp_a, b.gdp_dt_bias, sc.beta, sc.g, rows);
-    if (sc.lanes != nullptr) {
+    if (!fused)
+      hipk::GdpPrep(st, sc.proj, Fused::kGdpRows, Fused::kGdpAlpha,
+                    Fused::kGdpBeta, b.gdp_a, b.gdp_dt_bias, sc.beta, sc.g,
+                    rows);
+    if (fused) {
+      // Done in GdpDecodeFused.
+    } else if (sc.lanes != nullptr) {
       for (int l = 0; l < sc.nlanes; ++l) {
         const Lane& L = sc.lanes[l];
         const auto t = static_cast<std::size_t>(L.row0);
@@ -1562,9 +1623,10 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
     // In prompt passes the gated norm goes to xf as F16 (xf is free until
     // the FFN read): only gdp_out reads it, which rounds it to F16 anyway.
     float* o16 = f16_reads ? sc.xf : nullptr;
-    hipk::GdpGateNorm(st, sc.o, sc.proj + Fused::kGdpGate, Fused::kGdpRows,
-                      b.gdp_norm, rows, eps, kLdGdp,
-                      reinterpret_cast<_Float16*>(o16));
+    if (!fused)
+      hipk::GdpGateNorm(st, sc.o, sc.proj + Fused::kGdpGate, Fused::kGdpRows,
+                        b.gdp_norm, rows, eps, kLdGdp,
+                        reinterpret_cast<_Float16*>(o16));
     MmRead(sc, b.gdp_out, o16 != nullptr ? o16 : sc.o, o16 != nullptr, kLdGdp,
            sc.upd, kLdU, rows, hipk::Epilogue::kStore);
   } else if (sc.lanes != nullptr) {

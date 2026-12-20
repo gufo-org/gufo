@@ -228,6 +228,20 @@ void Add(hipStream_t s, const float* a, const float* b, float* out,
 
 /// out = rmsnorm_per_head64(o * silu(gate)) * norm, in place on o; or, with
 /// out16, into out16 as F16 (rounded once, rows of ldo halves; o is only read).
+/// GdpConv (one chunk: rows <= 64), GdpPrep, GdpRecur and GdpGateNorm (F32
+/// output) of decode or verification rows in one launch, with the same
+/// values. `sync` is GdpDecodeSyncBytes() of zeroed device memory, which the
+/// launch leaves zeroed; launches sharing it must not overlap. False (and
+/// nothing queued) when the rows do not fit.
+bool GdpDecodeFused(hipStream_t s, const float* proj, int ld_proj, float* hist,
+                    const float* w, float* conv, int channels, int rows,
+                    float* conv_snap, int tree_mode, int alpha_off,
+                    int beta_off, const float* a, const float* dt_bias,
+                    float* beta, float* g, float* state, float* out, int ldo,
+                    float* state_snap, const float* gate, int ld_gate,
+                    const float* norm, float eps, unsigned* sync);
+std::size_t GdpDecodeSyncBytes();
+
 void GdpGateNorm(hipStream_t s, float* o, const float* gate, int ld_gate,
                  const float* norm, int rows, float eps, int ldo = 1536,
                  _Float16* out16 = nullptr);
