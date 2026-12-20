@@ -3051,6 +3051,39 @@ void CheckDflash2(q::Model& m, const Selection& selected) {
              "adapted DFlash2 history changed a stock request");
   }
   {
+    // Identical greedy requests decoding in one batch keep one width,
+    // whatever their slots learned before (#2170): here one slot's
+    // calibration expects every draft to fail.
+    auto fresh = m.CreateSession(Mode::kSpeculative, 2048, &error);
+    auto used = m.CreateSession(Mode::kSpeculative, 2048, &error);
+    Require(fresh && used, error);
+    Require(fresh->Sync(prefix, &error) && used->Sync(prefix, &error), error);
+    q::LoraTestAccess::DistrustAdaptedDrafts(*used);
+    sampling::SamplingConfig config;
+    config.temperature = 0;
+    config.seed = 31;
+    sampling::SamplerState sa(config), sb(config);
+    for (std::size_t done = 0; done < 32;) {
+      const auto before_a = fresh->Statistics(), before_b = used->Statistics();
+      q::Session::DecodeResult ra, rb;
+      std::vector<q::Session::DecodeRequest> requests{
+          {fresh.get(), 32 - done, &sa, &ra},
+          {used.get(), 32 - done, &sb, &rb}};
+      Require(q::Session::DecodeBatch(requests, &error), error);
+      Require(!ra.tokens.empty() && ra.tokens == rb.tokens &&
+                  fresh->Statistics().drafted - before_a.drafted ==
+                      used->Statistics().drafted - before_b.drafted &&
+                  fresh->Statistics().accepted - before_a.accepted ==
+                      used->Statistics().accepted - before_b.accepted,
+              "identical batched DFlash2 requests took different widths");
+      done += ra.tokens.size();
+    }
+    Require(fresh->Statistics().drafted > 0,
+            "identical batched DFlash2 requests never drafted");
+    std::cout << "identical batched DFlash2 requests on differently trained "
+                 "slots in lockstep\n";
+  }
+  {
     // Adapted cycles, including AR fallbacks after a DFlash2 proposal (#1836),
     // feed only the adapted long-run rate. An adapted calibration that
     // expects every draft to fail makes each cycle such a fallback.
