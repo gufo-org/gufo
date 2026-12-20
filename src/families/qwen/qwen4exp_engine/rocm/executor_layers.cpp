@@ -1,5 +1,3 @@
-#include <cstdio>
-
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
 
@@ -1672,21 +1670,48 @@ bool Executor::DefaultAttention(
     // Catch-up consumes only the final attention tile. Cover its masks even
     // when the dense/sparse boundary shifts the four-query sparse groups.
     const auto first_query = last_only && n_tokens > 16 ? n_tokens - 16 : 0U;
-    for (std::uint32_t t0 = first_query; t0 < n_tokens; t0 += select_chunk) {
-      const std::uint32_t n = std::min(select_chunk, n_tokens - t0);
-      // Batches wider than kVecBatch are never captured, so the host
-      // position bounds the scored range (a replayed graph must cover
-      // max_blocks).
-      const std::uint32_t live =
-          n_tokens > kVecBatch ? (start_pos + t0 + n) / c.compress_ratio : 0;
-      SelectBlocks(s_.iq + static_cast<std::size_t>(t0) * c.indexer_heads *
-                               c.indexer_head_dim,
-                   s.block_k,
-                   s_.mask + static_cast<std::size_t>(t0) * mask_words_,
-                   s_.scores, n, pos, t0, c.indexer_heads, c.indexer_head_dim,
-                   c.compress_ratio, c.indexer_top_k / c.compress_ratio,
-                   mask_words_, max_blocks, stream_, live);
+    const auto select = [&](std::uint32_t first, std::uint32_t rows,
+                            const SelectDeepScratch* deep) {
+      for (std::uint32_t t0 = first; t0 < first + rows; t0 += select_chunk) {
+        const std::uint32_t n = std::min(select_chunk, first + rows - t0);
+        // Batches wider than kVecBatch are never captured, so the host
+        // position bounds the scored range (a replayed graph must cover
+        // max_blocks).
+        const std::uint32_t live =
+            n_tokens > kVecBatch ? (start_pos + t0 + n) / c.compress_ratio : 0;
+        SelectBlocks(s_.iq + static_cast<std::size_t>(t0) * c.indexer_heads *
+                                 c.indexer_head_dim,
+                     s.block_k,
+                     s_.mask + static_cast<std::size_t>(t0) * mask_words_,
+                     s_.scores, n, pos, t0, c.indexer_heads, c.indexer_head_dim,
+                     c.compress_ratio, c.indexer_top_k / c.compress_ratio,
+                     mask_words_, max_blocks, stream_, live,
+                     deep != nullptr ? deep->rows + (t0 - first) : nullptr,
+                     deep != nullptr ? deep->key_max : nullptr);
+      }
+    };
+    // Deep prompt rows select without the score matrix, a sweep over the
+    // keys per kSelectDeepRows rows instead of per score-scratch chunk;
+    // the rows it hands back finish on the ordinary path.
+    const bool deep =
+        s_.select_deep != nullptr && n_tokens > kVecBatch &&
+        (start_pos + n_tokens) / c.compress_ratio >= kSelectDeepMinBlocks &&
+        c.indexer_heads == 4 && c.indexer_head_dim == 128;
+    for (std::uint32_t d0 = first_query; deep && d0 < n_tokens;
+         d0 += kSelectDeepRows) {
+      const std::uint32_t rows = std::min(kSelectDeepRows, n_tokens - d0);
+      const SelectDeepScratch scratch = SelectDeepLayout(s_.select_deep, rows);
+      SelectBlocksDeep(
+          s_.iq + static_cast<std::size_t>(d0) * c.indexer_heads *
+                      c.indexer_head_dim,
+          s.block_k, s_.mask + static_cast<std::size_t>(d0) * mask_words_,
+          scratch, rows, pos, d0, c.compress_ratio,
+          c.indexer_top_k / c.compress_ratio, mask_words_, max_blocks,
+          (start_pos + d0 + rows) / c.compress_ratio, stream_);
+      select(d0, rows, &scratch);
     }
+    if (!deep)
+      select(first_query, n_tokens - first_query, nullptr);
     mask = s_.mask;
   }
   // Wide batches run the fused WMMA kernel (never inside a graph: the kv

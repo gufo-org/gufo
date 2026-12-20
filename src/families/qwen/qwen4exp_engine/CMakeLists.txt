@@ -32,6 +32,7 @@ set(QWEN4EXP_ENGINE_HIP_SOURCES
   rocm/draft_head.hip.cpp
   rocm/kernels.hip.cpp
   rocm/kernels_attention.hip.cpp
+  rocm/kernels_select.hip.cpp
   rocm/kernels_gdn.hip.cpp
   rocm/kernels_gemm.hip.cpp
   rocm/kernels_small_gemm.hip.cpp

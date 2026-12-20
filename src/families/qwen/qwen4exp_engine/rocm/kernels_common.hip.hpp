@@ -793,6 +793,31 @@ __device__ __forceinline__ uint4 C12Decode8(std::uint32_t m0, std::uint32_t m1,
                     pair(m1, c_hi, 2));
 }
 
+/// Row t of a batch launch: its session's position and local row index.
+/// Single-session launches (kRows false) keep their own arguments.
+template<bool kRows>
+__device__ __forceinline__ std::uint32_t BatchPosition(
+    AttentionBatchTable table, const std::uint32_t* start_pos,
+    std::uint32_t t) {
+  if constexpr (kRows) {
+    const AttentionBatchRow row = table.rows[t];
+    return *row.start_pos + row.local;
+  } else {
+    return *start_pos + t;
+  }
+}
+
+// F16 WMMA fragments, shared by the selection and attention kernels.
+__device__ __forceinline__ v16h LoadFrag(const __half* p) {
+  union {
+    v16h f;
+    uint4 u[2];
+  } cvt;
+  cvt.u[0] = *reinterpret_cast<const uint4*>(p);
+  cvt.u[1] = *reinterpret_cast<const uint4*>(p + 8);
+  return cvt.f;
+}
+
 }  // namespace
 }  // namespace gufo::models::qwen4exp::rocm
 

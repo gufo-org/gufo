@@ -361,3 +361,23 @@ The runs used built-in MTP and the gufo-org Q4_K_M DFlash2 drafter on UD-Q4_K_XL
 | AntiSlop whole | 208.4 (−0.1%) | 598.3 (+1.7%) | 1180.9 (+2.5%) | 17.93 (+0.62) | 9.74 (−0.02) | 82/90 (91.1%) | 7.09 (+0.11) | 100/102 (98.0%) |
 
 Paired in each leg, whole minus stripped Elia was +3.3% and +3.1% of prefill at 4,096 tokens, +0.84 and +0.87 ms/token in AR, +0.23 in MTP in both legs and +0.23 and +0.17 in DFlash2. For AntiSlop it was +2.1% and +1.7%, +0.38 and +0.49, −0.10 and −0.03, and +0.05 and +0.09. Each selection returned the same choices, top-5 logprobs included, in both legs and all three modes. AntiSlop kept stock's greedy tokens on this prompt and changed the top-5 logprobs.
+
+## Deep prompt-row selection, December 20, 2026
+
+`gufo bench -m UD-Q8_K_XL -p 2048 -n 32 -d <depth> -r 1` (tg8 at 128K and
+256K), release builds of main `c36468e50` and the candidate, mixer (Strix Halo
+128 GB), one model process, candidate then main in the same session. Greedy
+output hashes are identical to main at 256K, 512K and 1M (128K was compared
+at different generation lengths).
+
+| Depth | main pp2048 | deep selection pp2048 | Change | main tg32 | deep tg32 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 128K | 2,975 | 2,994 | +0.6% | 43.43 | 43.39 |
+| 256K | 2,700 | 2,749 | +1.8% | n/a | n/a |
+| 512K | 2,210 | 2,496 | +12.9% | 41.60 | 41.12 |
+| 1M (1,044,480) | 1,557 | 2,061 | +32.4% | 38.94 | 38.81 |
+
+Decode is unchanged by this path (it only runs for prompt passes wider than
+eight rows). Single runs; the 512K and 1M gains are well above the run-to-run
+spread seen on main (128K 2,975–3,100).
+

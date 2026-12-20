@@ -1471,6 +1471,9 @@ private:
     float* ik;
     std::uint32_t* mask;
     float* scores;
+    /// SelectBlocksDeep scratch for kSelectDeepRows prompt rows (null when
+    /// the context stays shallower than kSelectDeepMinBlocks).
+    void* select_deep;
     float* ctx;
     float* attn_partials;        ///< split-key partials of a narrow batch
     std::uint32_t* attn_lists;   ///< [row][selection budget] compacted blocks

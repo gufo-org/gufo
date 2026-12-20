@@ -855,6 +855,11 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
       std::max(kVecBatch * score_stride,
                std::min(std::size_t{5 * 1024 * 1024}, 512 * score_stride));
   s.scores = f32(e->select_score_floats_ + kSelectScoreExtraFloats);
+  s.select_deep = nullptr;
+  if (c.compress_ratio != 0 &&
+      e->context_capacity_ / c.compress_ratio >= kSelectDeepMinBlocks)
+    s.select_deep = Alloc<std::uint8_t>(
+        a, SelectDeepScratchBytes(kSelectDeepRows), error_msg);
   s.attn_partials = f32(static_cast<std::size_t>(kVecBatch) * c.num_heads *
                         kAttnSplits * (c.head_dim + 2));
   s.attn_lists = Alloc<std::uint32_t>(
