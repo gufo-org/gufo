@@ -1037,6 +1037,52 @@ void CheckGatedDecodeShape() {
   }
 }
 
+// Wide Q8_0 uses per-slot masks, even when RouterBatch has already written
+// split groups for the same ids. Check both ends of its 9..16-row range.
+void CheckWideQ8Routing() {
+  constexpr int used = 8, rows = 64, cols = 512, tokens = 16;
+  constexpr int slots = tokens * used;
+  constexpr int type = static_cast<int>(q::WeightType::kQ8_0);
+  auto* gate = Upload(MakeQ8_0(used, rows, cols, 101).packed);
+  auto* up = Upload(MakeQ8_0(used, rows, cols, 202).packed);
+  std::vector<float> x(tokens * cols);
+  std::uint32_t seed = 77;
+  for (auto& v : x)
+    v = Uniform(&seed, 0.05F);
+  auto* dx = Upload(x);
+  // Every token uses all eight experts. The split records occupy only the
+  // start of each list, not the grouped kernel's anchor count.
+  auto* router = Upload(std::vector<float>(used * cols));
+  auto* logits = Upload(std::vector<float>(slots));
+  auto* weights = Upload(std::vector<float>(slots));
+  auto* ids = Upload(std::vector<std::int32_t>(slots));
+  auto* groups = Upload(std::vector<std::int32_t>(2 + 2 * slots * 18));
+  auto* order = Upload(std::vector<std::int32_t>(3 * slots + 1));
+  auto* state = Upload(std::vector<std::uint8_t>(q::RouterBatchStateBytes()));
+  auto* reference = Upload(std::vector<float>(slots * rows));
+  auto* routed = Upload(std::vector<float>(slots * rows));
+  for (int n : {9, tokens}) {
+    const auto count = n * used * rows;
+    CheckHip(hipMemset(routed, 0xff, count * sizeof(float)), "clear routed");
+    if (!q::RouterBatch(router, q::WeightType::kF32, dx, logits, ids, weights,
+                        n, used, cols, used, used, state, groups, order,
+                        nullptr) ||
+        qwen4exp_mmq_moe_gated_vec(type, gate, up, dx, ids, reference, rows,
+                                   cols, n, used, used, nullptr) ||
+        qwen4exp_mmq_moe_gated_vec_routed(type, gate, up, dx, nullptr, ids,
+                                          groups, routed, rows, cols, n, used,
+                                          used, nullptr))
+      throw std::runtime_error("wide routed Q8_0 launch failed");
+    if (std::memcmp(Download(reference, count).data(),
+                    Download(routed, count).data(), count * sizeof(float)))
+      throw std::runtime_error("wide routed Q8_0 changed the gated output");
+  }
+  for (void* p :
+       std::array<void*, 12>{gate, up, dx, router, logits, weights, ids, groups,
+                             order, state, reference, routed})
+    CheckHip(hipFree(p), "wide Q8_0 free");
+}
+
 /// Check both sides of the grouped and split-route dispatch boundaries.
 /// A row's gate/up output must equal its single-token
 /// launch bit for bit, whatever batch it shares, or the text of a request
@@ -1867,6 +1913,7 @@ int main() {
     CheckQ6KHeadWidths();
     CheckQ6KHeadWmma();
     CheckGatedWideShape();
+    CheckWideQ8Routing();
     bool routes = true;
     for (const auto gate : {q::WeightType::kQ4_K, q::WeightType::kQ5_K})
       for (const auto down : {q::WeightType::kQ5_1, q::WeightType::kQ8_0})

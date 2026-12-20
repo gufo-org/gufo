@@ -2746,7 +2746,8 @@ void mul_mat_vec_moe_gated(const void* gate, const void* up, ggml_type type,
         is_gfx1151_wave32();
     const bool vote = reuse && tokens <= kVoteTokens;
     const int32_t* routing = vote ? ids : groups;
-    if (!vote)
+    // RouterBatch supplies split records, not the slot masks used by wide Q8_0.
+    if (!vote && (!groups_ready || q8_wide))
       group_moe_slots<<<1, (anchors + 31) / 32 * 32, 0, stream>>>(
           ids, groups, tokens, experts_used,
           type == GGML_TYPE_Q4_K && tokens >= 3 && !reuse);

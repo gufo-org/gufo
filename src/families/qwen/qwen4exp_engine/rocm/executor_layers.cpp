@@ -490,7 +490,14 @@ bool Executor::GatedExperts(const DeviceTensor& a, const DeviceTensor& b,
        a.type == GgmlType::kQ6_K || a.type == GgmlType::kQ8_0)) {
     // The shared expert quantized the same rows (or their producer did).
     const void* ready = ReadyQ8(x, n_tokens, a.cols);
-    if ((ready != nullptr
+    if ((gate_groups_ != nullptr
+             ? qwen4exp_mmq_moe_gated_vec_routed(
+                   static_cast<int>(a.type), a.data, b.data, x, ready, ids,
+                   gate_groups_, out, static_cast<int>(a.rows),
+                   static_cast<int>(a.cols), static_cast<int>(n_tokens),
+                   static_cast<int>(a.experts), static_cast<int>(n_used),
+                   stream_)
+         : ready != nullptr
              ? qwen4exp_mmq_moe_gated_vec_preq(
                    static_cast<int>(a.type), a.data, b.data, ready, ids, out,
                    static_cast<int>(a.rows), static_cast<int>(a.cols),
@@ -1980,6 +1987,15 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
                    bool last_only) const {
   const Config& c = config();
   const std::uint32_t used = c.num_experts_used;
+  // A grouped gate/up writes SwiGLU directly. Its unused up scratch holds
+  // one record per slot (expert and token masks), plus one anchor list.
+  const auto& gate = l.ffn_gate_exps;
+  const bool group =
+      halo_mtp_ && default_stages_ && !last_only && n_tokens >= 4 &&
+      n_tokens <= 8 && used == 8 && c.num_experts == 256 && gate.rows == 512 &&
+      gate.cols == 2048 &&
+      (gate.type == GgmlType::kQ4_K || gate.type == GgmlType::kQ5_K);
+  auto* groups = group ? reinterpret_cast<std::int32_t*>(s_.up_e) : nullptr;
   // Router logits and the shared-expert gate come out of one GEMM.
   // A decode pass projects and selects in one launch (see RouterFusedKernel).
   const bool fused =
@@ -1990,7 +2006,7 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
       RouterFused(l.router.data, SmallType(l.router.type), x, s_.router, s_.ids,
                   s_.weights, n_tokens, l.router.rows, l.router.cols,
                   c.num_experts, used, router_fused_state_, stream_,
-                  s_.expert_counts);
+                  s_.expert_counts, groups);
   if (!fused) {
     if (!Dense(l.router, x, s_.router, n_tokens, error_msg)) {
       return false;
@@ -2045,10 +2061,14 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
   {
     struct JoinGuard {
       const Executor* executor;
-      ~JoinGuard() { (void)executor->JoinSide(nullptr); }
+      ~JoinGuard() {
+        executor->gate_groups_ = nullptr;
+        (void)executor->JoinSide(nullptr);
+      }
     } join_guard{this};
     moe_lora_mask_ = 0;
     moe_lora_rows_ = n_tokens;
+    gate_groups_ = fused ? groups : nullptr;
     if (!stages_->MoeFfn(StageCtx(&l, n_tokens, error_msg), routing, x, out))
       return false;
   }

@@ -677,7 +677,16 @@ extern "C" int qwen4exp_mmq_moe_gated_vec_routed(
     int weight_type, const void* gate, const void* up, const float* x,
     const void* x_q8, const int32_t* ids, int32_t* groups, float* out, int m,
     int k, int tokens, int experts, int experts_used, hipStream_t stream) {
-  if (!groups || tokens <= MMVQ_MAX_BATCH_SIZE) {
+  const bool narrow = tokens >= 4 && tokens <= MMVQ_MAX_BATCH_SIZE &&
+                      m == 512 && k == 2048 && experts_used == 8 &&
+                      (weight_type == GGML_TYPE_Q4_K ||
+                       weight_type == GGML_TYPE_Q5_K);
+  if (narrow) {
+    const auto& device = ggml_hip_info().devices[ggml_hip_get_device()];
+    if (device.cc != GGML_HIP_CC_OFFSET_AMD + 0x1151 || device.warp_size != 32)
+      return -1;
+  }
+  if (!groups || (tokens <= MMVQ_MAX_BATCH_SIZE && !narrow)) {
     fprintf(stderr, "qwen4exp_mmq_moe_gated_vec_routed: bad arguments\n");
     return -1;
   }

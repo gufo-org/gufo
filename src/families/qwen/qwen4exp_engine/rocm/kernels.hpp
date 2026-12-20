@@ -1032,12 +1032,15 @@ std::size_t RouterFusedStateBytes();
 /// SmallGemm of the router rows (logits [t][m], rows `m` apart) and RouterTopK
 /// over their first `n_experts` columns in one launch, with the same values.
 /// A non-null `counts` also receives ExpertCounts of the chosen ids.
+/// For 4..8 rows, 256 experts and top-8 on wave32, `groups` can receive
+/// the narrow gated projection's slot records and one anchor list.
 /// Returns false without launching for a shape it does not cover.
 bool RouterFused(const void* w, WeightType type, const float* x, float* logits,
                  std::int32_t* ids, float* weights, std::uint32_t n_tokens,
                  std::uint32_t m, std::uint32_t k, std::uint32_t n_experts,
                  std::uint32_t top_k, void* state, hipStream_t stream,
-                 std::uint32_t* counts = nullptr);
+                 std::uint32_t* counts = nullptr,
+                 std::int32_t* groups = nullptr);
 
 /// out[t][i] = sum_s weights[t][s] * expert_out[t*k + s][i]
 ///           + sigmoid(gate[t * gate_stride]) * shared[t][i].
