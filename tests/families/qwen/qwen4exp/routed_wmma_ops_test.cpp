@@ -1202,7 +1202,9 @@ void CheckQ6KHeadWmma() {
                                std::to_string(old[i]));
     worst = std::max(worst, diff);
   }
-  for (const int n : {2, 7, 8, 9, 15, 16, 17, 20, 24, 31, 32}) {
+  for (const int n : {2,  3,  4,  5,  6,  7,  8,  9,  10, 11,
+                      12, 13, 14, 15, 16, 17, 20, 24, 31, 32}) {
+    CheckHip(hipMemset(batch, 0xff, count * sizeof(float)), "hipMemset");
     if (qwen4exp_mmq_q6_K_head_wmma_preq(dw, dq, batch, rows, n, cols, nullptr))
       throw std::runtime_error("multi-input WMMA head launch failed");
     const auto out = Download(batch, count);

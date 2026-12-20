@@ -1777,6 +1777,70 @@ __launch_bounds__(64 * groups) static __global__
   }
 }
 
+// A single wave owns 16 output rows and up to 16 inputs. Both half-waves
+// read the same packed rows directly, avoiding the LDS tile and barriers.
+// Keep the original WMMA operands and one ordered FMA per 16 weights.
+__launch_bounds__(32) static __global__
+    void mul_mat_q6k_head_wave(const void* __restrict__ weights,
+                               const block_q8_1* __restrict__ input,
+                               float* __restrict__ output, int k, int rows,
+                               int input_stride, int tokens) {
+  using Int4 = __attribute__((ext_vector_type(4))) int;
+  using Int8 = __attribute__((ext_vector_type(8))) int;
+  using UInt4 = __attribute__((ext_vector_type(4))) unsigned;
+  const int sub = threadIdx.x % 16;
+  const int half = threadIdx.x / 16;
+  const int row = blockIdx.x * 16 + sub;
+  const auto* w = static_cast<const uint8_t*>(weights) +
+                  static_cast<std::size_t>(min(row, rows - 1)) * (k / QK_K) *
+                      sizeof(block_q6_K);
+  const auto* x = input + min(sub, tokens - 1) * input_stride;
+  float acc[8] = {};
+#pragma unroll 1
+  for (int b = 0; b < k / QK_K; ++b) {
+    const auto* block = w + b * sizeof(block_q6_K);
+    __half dh;
+    __builtin_memcpy(&dh, block + 208, sizeof(dh));
+    const float d = __half2float(dh);
+#pragma unroll
+    for (int h = 0; h < 2; ++h) {
+      const uint2 scales = head_load8(block + 192 + h * 8);
+      UInt4 low[4], high[2];
+#pragma unroll
+      for (int i = 0; i < 4; ++i)
+        __builtin_memcpy(&low[i], block + h * 64 + i * 16, 16);
+#pragma unroll
+      for (int i = 0; i < 2; ++i)
+        __builtin_memcpy(&high[i], block + 128 + h * 32 + i * 16, 16);
+#pragma unroll
+      for (int g = 0; g < 8; ++g) {
+        const UInt4 lo = (low[g % 4] >> (4 * (g / 4))) & 0x0f0f0f0fu;
+        const UInt4 hi = (high[g % 2] >> (2 * (g / 2))) & 0x03030303u;
+        const UInt4 codes = q6_signed_codes(lo | (hi << 4));
+        const auto& y = x[b * 8 + h * 4 + g / 2];
+        Int4 a;
+        __builtin_memcpy(&a, y.qs + (g % 2) * 16, 16);
+        const auto sc = (g < 4 ? scales.x : scales.y) >> (8 * (g % 4));
+        const float ds = d * static_cast<int8_t>(sc);
+        const float d8 = __low2float(y.ds);
+        const Int8 dot = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(
+            true, a, true, __builtin_bit_cast(Int4, codes), Int8{}, false);
+#pragma unroll
+        for (int p = 0; p < 8; ++p) {
+          const float prod = __fmul_rn(__shfl(d8, 2 * p + half, 32), ds);
+          acc[p] = __fmaf_rn(static_cast<float>(dot[p]), prod, acc[p]);
+        }
+      }
+    }
+  }
+#pragma unroll
+  for (int p = 0; p < 8; ++p) {
+    const int token = 2 * p + half;
+    if (row < rows && token < tokens)
+      output[static_cast<std::size_t>(token) * rows + row] = acc[p];
+  }
+}
+
 // mul_mat_q6k_head_wmma for one or two inputs (AR decode and the
 // narrowest verification) at the dp4a head's rate; wider launches keep the
 // tiled kernel, which the per-input registers here would outgrow. A workgroup of eight waves owns
@@ -1920,6 +1984,9 @@ void mul_mat_q6k_head_wmma_dispatch(const void* weights,
     chain(std::integral_constant<int, 1>{});
   else if (k == kHeadChainK && tokens == 2)
     chain(std::integral_constant<int, 2>{});
+  else if (tokens <= 16 && k == kHeadChainK && is_gfx1151_wave32())
+    mul_mat_q6k_head_wave<<<(rows + 15) / 16, 32, 0, stream>>>(
+        weights, input, output, k, rows, input_stride, tokens);
   else if (tokens <= 16)
     mul_mat_q6k_head_wmma<1><<<grid, 64, 0, stream>>>(
         weights, input, output, k, rows, input_stride, tokens);
