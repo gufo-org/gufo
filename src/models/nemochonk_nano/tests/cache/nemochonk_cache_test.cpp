@@ -508,6 +508,14 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "load: %s\n", err.c_str());
     return 1;
   }
+  // Streamed experts limit passes to kNarrowPassRows: the in-pass section
+  // needs kPassRows ones.
+  if (access->engine->expert_store()) {
+    std::fprintf(stderr,
+                 "the model does not fit the free memory and streams its "
+                 "experts; this test needs them resident\n");
+    return 1;
+  }
   nc::Engine& eng = *access->engine;
   std::fprintf(stderr, "loaded in %.1f s (MTP %s)\n", Seconds(t_load),
                eng.has_mtp() ? "yes" : "no");

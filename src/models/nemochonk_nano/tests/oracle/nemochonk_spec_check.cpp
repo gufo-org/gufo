@@ -335,6 +335,10 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "load: %s\n", err.c_str());
     return 1;
   }
+  if (e->expert_store())  // unfolded experts: other numbers than resident
+    std::fprintf(stderr,
+                 "streaming routed experts (the whole model does not "
+                 "fit the free memory)\n");
   float* vl = nullptr;
   if (hipMalloc(&vl, kV * 4 * Engine::kMaxVerifyRows) != hipSuccess)
     return 1;

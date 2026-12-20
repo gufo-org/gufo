@@ -79,6 +79,10 @@ struct Mxfp4Experts {
   int n{0};                  // rows per expert
   int k{0};                  // columns, a multiple of 32
   bool pairs{false};         // Mxfp4PairIndex order (else Mxfp4Index)
+  /// Streamed experts: device [experts] addresses of each expert in its GGUF
+  /// layout (nemochonk_mxfp4_raw.hpp), from expert_stream::Store::Prepare;
+  /// qs, e and e2 are then unused. Null for resident (repacked) experts.
+  const void* const* table{nullptr};
 };
 
 /// A dense float matrix (F32 or BF16 storage) of n rows of k.
