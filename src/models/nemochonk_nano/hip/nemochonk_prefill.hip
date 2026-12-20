@@ -1975,14 +1975,17 @@ constexpr int kMoeMaxTiles = kGroupTokens * kUsed / 16 + kExperts;
 // ---- attention -------------------------------------------------------------
 
 constexpr int kHeads = 16, kHeadDim = 256;
-constexpr int kKeyBlock = 64;            // keys per online-softmax step
-constexpr int kQStride = kHeadDim + 8;   // halves
-constexpr int kVStride = kKeyBlock + 8;  // halves (16-byte rows)
+constexpr int kKeyBlock = 64;           // keys per online-softmax step
+constexpr int kQStride = kHeadDim + 8;  // halves
 constexpr int kPStride = kKeyBlock + 8;
 
-struct AttnLds {
+template<bool Split>
+struct AttnLds;
+
+template<>
+struct AttnLds<true> {
   _Float16 qh[kHeads][kQStride], ql[kHeads][kQStride];
-  _Float16 vt[kHeadDim][kVStride];  // V block transposed: [dim][key]
+  _Float16 vt[kHeadDim][kKeyBlock];  // V^T [dim][key], 8-half chunk XOR-swizzled
   union {
     float s[2][kHeads][kKeyBlock];  // score halves (dims 0..127, 128..255)
     struct {
@@ -1992,7 +1995,21 @@ struct AttnLds {
   float corr[kHeads];
   float l[kHeads];
 };
-static_assert(sizeof(AttnLds) <= 65536, "LDS");
+
+template<>
+struct AttnLds<false> {
+  _Float16 qh[kHeads][kQStride];
+  union {
+    float s[2][kHeads][kKeyBlock];     // score halves (dims 0..127, 128..255)
+    _Float16 vt[kHeadDim][kKeyBlock];  // V^T [dim][key], 8-half XOR-swizzled
+  } u;
+  _Float16 ph[kHeads][kPStride];
+  float corr[kHeads];
+  float l[kHeads];
+};
+
+static_assert(sizeof(AttnLds<true>) <= 65536, "LDS");
+static_assert(sizeof(AttnLds<false>) * 3 <= 131072, "3 blocks/WGP LDS");
 
 /// One query token per block of 8 waves; its 16 heads are the M rows of
 /// every WMMA (one shared K/V head). Keys are taken in blocks of 64 by their
@@ -2014,7 +2031,7 @@ __global__ __launch_bounds__(256) void AttentionPrefillKernel(
     const std::int32_t* __restrict__ sel,
     const std::int32_t* __restrict__ count, int sel_ld, float* __restrict__ out,
     int ldo) {
-  __shared__ __attribute__((aligned(16))) AttnLds L;
+  __shared__ __attribute__((aligned(16))) AttnLds<Split> L;
   const int t = blockIdx.x;
   const int tid = threadIdx.x, lane = tid % kWave, wave = tid / kWave;
   const int ln = lane & 15, hi = lane >> 4;
@@ -2052,6 +2069,13 @@ __global__ __launch_bounds__(256) void AttentionPrefillKernel(
   float m_run = -INFINITY, l_run = 0.0f;
   // S role.
   const int kt = wave & 3, dh = wave >> 2;
+  // V load role: 8 consecutive lanes (vdc = lane & 7) read 128 B (64 halves)
+  // contiguously from the same key pair vkp = tid >> 3 (0..31); 4 passes cover
+  // all 256 dims.
+  const int vdc = lane & 7;
+  const int vkp = tid >> 3;  // 0..31 (wave * 4 + (lane >> 3))
+  const int vc_base = vkp >> 2;  // 8-half key chunk (0..7)
+  const int vsub = (vkp & 3) * 2;
   // PV role: dim tiles 2 wave, 2 wave + 1.
   // O = o + ol / 2048: P's low halves are scaled by 2^11 into their own
   // accumulator (unscaled they would be F16 subnormals for small p).
@@ -2063,23 +2087,18 @@ __global__ __launch_bounds__(256) void AttentionPrefillKernel(
 
   for (int b = 0; b < nb; ++b) {
     const int j0 = b * kKeyBlock;
-    // V block loads: items (key pair, 16-dim chunk), two per thread.
-    uint4 va[2][2][2];
-    int vkp[2], vdc[2];
+    // Coalesced V block loads: 8 lanes read 64 contiguous halves (128 B) of
+    // key 2*vkp + r across 4 chunks of 64 dims.
+    const std::size_t vk0 =
+        static_cast<std::size_t>(key_of(j0 + 2 * vkp + 0)) * kHeadDim;
+    const std::size_t vk1 =
+        static_cast<std::size_t>(key_of(j0 + 2 * vkp + 1)) * kHeadDim;
+    uint4 va[4][2];
 #pragma unroll
-    for (int it = 0; it < 2; ++it) {
-      const int item = tid + it * 256;
-      vkp[it] = item % (kKeyBlock / 2);
-      vdc[it] = item / (kKeyBlock / 2);
-#pragma unroll
-      for (int r = 0; r < 2; ++r) {
-        const uint4* src = reinterpret_cast<const uint4*>(
-            vh +
-            static_cast<std::size_t>(key_of(j0 + 2 * vkp[it] + r)) * kHeadDim +
-            vdc[it] * 16);
-        va[it][r][0] = src[0];
-        va[it][r][1] = src[1];
-      }
+    for (int ch = 0; ch < 4; ++ch) {
+      const int d0 = ch * 64 + vdc * 8;
+      va[ch][0] = *reinterpret_cast<const uint4*>(vh + vk0 + d0);
+      va[ch][1] = *reinterpret_cast<const uint4*>(vh + vk1 + d0);
     }
     // S partial of key tile kt over dims dh*128..+128.
     {
@@ -2106,24 +2125,6 @@ __global__ __launch_bounds__(256) void AttentionPrefillKernel(
         L.u.s[dh][2 * e + hi][kt * 16 + ln] =
             Split ? acc[e] + accl[e] * (1.0f / 2048.0f) : acc[e];
     }
-    // V^T store (the previous block's PV finished at the last barrier).
-#pragma unroll
-    for (int it = 0; it < 2; ++it) {
-      const v16h v0 = __builtin_bit_cast(
-          v16h, (v8u{va[it][0][0].x, va[it][0][0].y, va[it][0][0].z,
-                     va[it][0][0].w, va[it][0][1].x, va[it][0][1].y,
-                     va[it][0][1].z, va[it][0][1].w}));
-      const v16h v1 = __builtin_bit_cast(
-          v16h, (v8u{va[it][1][0].x, va[it][1][0].y, va[it][1][0].z,
-                     va[it][1][0].w, va[it][1][1].x, va[it][1][1].y,
-                     va[it][1][1].z, va[it][1][1].w}));
-#pragma unroll
-      for (int i = 0; i < 16; ++i) {
-        using h2 = _Float16 __attribute__((ext_vector_type(2)));
-        *reinterpret_cast<h2*>(&L.vt[vdc[it] * 16 + i][2 * vkp[it]]) =
-            h2{v0[i], v1[i]};
-      }
-    }
     LdsBarrier();
     // Online softmax.
     float sv[4];
@@ -2149,17 +2150,46 @@ __global__ __launch_bounds__(256) void AttentionPrefillKernel(
       bs = bs + __shfl_xor(bs, x, kWave);
     l_run = l_run * corr + bs;
     m_run = m_new;
-    LdsBarrier();  // scores read: P overwrites them
+    LdsBarrier();  // scores read: P and (for !Split) V^T overwrite u.s
+    auto& vt_arr = [&]() -> _Float16 (&)[kHeadDim][kKeyBlock] {
+      if constexpr (Split)
+        return L.vt;
+      else
+        return L.u.vt;
+    }();
+    auto& ph_arr = [&]() -> _Float16 (&)[kHeads][kPStride] {
+      if constexpr (Split)
+        return L.u.p.ph;
+      else
+        return L.ph;
+    }();
 #pragma unroll
     for (int c = 0; c < 4; ++c) {
       const _Float16 x = static_cast<_Float16>(pv[c]);
-      L.u.p.ph[sh][sk * 4 + c] = x;
+      ph_arr[sh][sk * 4 + c] = x;
       if constexpr (Split)
         L.u.p.pl[sh][sk * 4 + c] =
             static_cast<_Float16>((pv[c] - static_cast<float>(x)) * 2048.0f);
     }
     if (sk == 0)
       L.corr[sh] = corr;
+    // V^T store with bank-conflict-free 8-half chunk XOR swizzle:
+    // chunk c = k >> 3 stored at c ^ (d & 7) ^ ((d >> 3) & 7).
+#pragma unroll
+    for (int ch = 0; ch < 4; ++ch) {
+      using v8h = _Float16 __attribute__((ext_vector_type(8)));
+      using h2 = _Float16 __attribute__((ext_vector_type(2)));
+      const v8h v0 = __builtin_bit_cast(v8h, va[ch][0]);
+      const v8h v1 = __builtin_bit_cast(v8h, va[ch][1]);
+      const int d0 = ch * 64 + vdc * 8;
+      const int sw_base = vc_base ^ vdc;
+#pragma unroll
+      for (int i = 0; i < 8; ++i) {
+        const int sw = sw_base ^ i;
+        *reinterpret_cast<h2*>(&vt_arr[d0 + i][sw * 8 + vsub]) =
+            h2{v0[i], v1[i]};
+      }
+    }
     LdsBarrier();
     // O = O c + P V.
 #pragma unroll
@@ -2174,11 +2204,17 @@ __global__ __launch_bounds__(256) void AttentionPrefillKernel(
     }
 #pragma unroll
     for (int ks = 0; ks < kKeyBlock / 16; ++ks) {
-      const v16h a = *reinterpret_cast<const v16h_a16*>(&L.u.p.ph[ln][ks * 16]);
+      const v16h a = *reinterpret_cast<const v16h_a16*>(&ph_arr[ln][ks * 16]);
 #pragma unroll
       for (int jt = 0; jt < 2; ++jt) {
         const int d = (2 * wave + jt) * 16 + ln;
-        const v16h bv = *reinterpret_cast<const v16h_a16*>(&L.vt[d][ks * 16]);
+        const int dsw = (d & 7) ^ ((d >> 3) & 7);
+        const uint4 lo =
+            *reinterpret_cast<const uint4*>(&vt_arr[d][((2 * ks) ^ dsw) * 8]);
+        const uint4 hi4 = *reinterpret_cast<const uint4*>(
+            &vt_arr[d][((2 * ks + 1) ^ dsw) * 8]);
+        const v16h bv = __builtin_bit_cast(
+            v16h, (v8u{lo.x, lo.y, lo.z, lo.w, hi4.x, hi4.y, hi4.z, hi4.w}));
         o[jt] = Wmma(a, bv, o[jt]);
         if constexpr (Split) {
           const v16h al =
