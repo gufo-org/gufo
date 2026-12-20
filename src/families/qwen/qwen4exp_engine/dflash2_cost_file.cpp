@@ -123,13 +123,13 @@ std::optional<Dflash2CostTable> BuiltinDflash2Costs(const ModelTraits& traits,
   return costs;
 }
 
-std::filesystem::path Dflash2CostOverridePath(
+std::filesystem::path Dflash2CostConfigPath(
     const std::filesystem::path& data_directory) {
   return data_directory / "gufo" / "machine-costs.json";
 }
 
 Dflash2CostsResult LoadDflash2Costs(std::string_view builtin,
-                                    const std::filesystem::path& override_file,
+                                    const std::filesystem::path& config_file,
                                     std::string_view model,
                                     std::string_view architecture) {
   Dflash2CostsResult result;
@@ -140,15 +140,15 @@ Dflash2CostsResult LoadDflash2Costs(std::string_view builtin,
     return result;
   }
   std::error_code ec;
-  if (override_file.empty() || !std::filesystem::exists(override_file, ec))
+  if (config_file.empty() || !std::filesystem::exists(config_file, ec))
     return result;
   const auto ignored = [&](const std::string& why) {
-    result.message = override_file.string() + ": " + why + "; using " +
+    result.message = config_file.string() + ": " + why + "; using " +
                      std::string(model) + "'s built-in DFlash2 costs";
     result.warning = true;
     return result;
   };
-  std::ifstream in(override_file, std::ios::binary);
+  std::ifstream in(config_file, std::ios::binary);
   std::ostringstream text;
   text << in.rdbuf();
   if (!in)
@@ -167,7 +167,7 @@ Dflash2CostsResult LoadDflash2Costs(std::string_view builtin,
     return ignored(error);
   result.costs = costs;
   result.message = "using " + std::string(model) + "'s DFlash2 costs in " +
-                   override_file.string();
+                   config_file.string();
   return result;
 }
 

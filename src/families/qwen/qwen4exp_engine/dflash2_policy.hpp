@@ -8,8 +8,8 @@
 // Dflash2Priors::long_run_rate): the drafter's probability of its top
 // candidate at each position, mapped through an acceptance calibration that
 // keeps learning from the outcomes, gives the chance that a prefix survives.
-// The costs are a fixed table (the model's machine costs file or a user's
-// override of it, dflash2_cost_file.hpp), never request timings, so a seeded
+// The costs are a fixed table (the model's machine costs file or the user's
+// config file, dflash2_cost_file.hpp), never request timings, so a seeded
 // sampled request replays the same widths
 // (MtpLengthController's rule). None of this
 // changes a greedy token: verification is exact. A sampled width must also

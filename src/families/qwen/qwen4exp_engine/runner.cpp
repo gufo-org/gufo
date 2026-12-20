@@ -111,7 +111,7 @@ std::string GpuArchitecture() {
   return std::string(name.substr(0, name.find(':')));
 }
 
-/// The DFlash2 costs: the model's entry in the user's override file in the
+/// The DFlash2 costs: the model's entry in the user's config file in the
 /// data directory when it has one that reads, else the model's built-in file
 /// (dflash2_cost_file.hpp). Empty when the built-in file does not read.
 std::optional<Dflash2CostTable> MachineDflash2Costs(const ModelTraits& traits,
@@ -120,7 +120,7 @@ std::optional<Dflash2CostTable> MachineDflash2Costs(const ModelTraits& traits,
   const std::string_view model = traits.continuation_tags().model_kind;
   auto result = LoadDflash2Costs(
       traits.dflash2_machine_costs(),
-      data.empty() ? std::filesystem::path{} : Dflash2CostOverridePath(data),
+      data.empty() ? std::filesystem::path{} : Dflash2CostConfigPath(data),
       model, GpuArchitecture());
   if (!result.costs) {
     if (error)

@@ -181,7 +181,7 @@ in one launch, radix top-k, the candidate-path selector).
   maximises expected tokens per cost with a fixed measured table of
   verification costs by rows, sessions and context (this model's machine
   costs file, `src/models/qwen38_flash_next/machine-costs.json`, embedded at
-  build time; a user's entry in `<data>/gufo/machine-costs.json` overrides it,
+  build time; a user's entry in the config file `<data>/gufo/machine-costs.json` takes its place,
   `dflash2_cost_file.hpp`) (never timings, so seeded sampled requests replay). Context costs little here: at 30K tokens a
   session's verification pass takes about 1 ms more at any width. Batched steps add rows one at a time to the
   session most likely to keep them, with at most 32 / sessions drafts each.

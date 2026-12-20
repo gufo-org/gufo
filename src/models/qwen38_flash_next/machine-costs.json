@@ -1,5 +1,5 @@
 {
-  "note": "Qwen3.8-Flash-Next's built-in DFlash2 cycle costs in milliseconds (incoai's DFlash2 drafter, gfx1151, Q4 target), measured with HTTP decode at short context (2026-12-01): a verification pass over `rows` rows of `sessions` sessions, and the drafter's pass over the sessions' blocks. A session's one-row step is an ordinary decode; each further row adds the experts it routes to (fewer new ones as the union fills). Maintainers update this file; a user override goes in <data>/gufo/machine-costs/qwen38-flash-next.json (dflash2_cost_file.hpp).",
+  "note": "Qwen3.8-Flash-Next's built-in DFlash2 cycle costs in milliseconds (incoai's DFlash2 drafter, gfx1151, Q4 target), measured with HTTP decode at short context (2026-12-01): a verification pass over `rows` rows of `sessions` sessions, and the drafter's pass over the sessions' blocks. A session's one-row step is an ordinary decode; each further row adds the experts it routes to (fewer new ones as the union fills). Maintainers update this file; a user's own costs go in the config file <data>/gufo/machine-costs.json, under \"models\": {\"qwen38-flash-next\": ...} (dflash2_cost_file.hpp).",
   "format": 1,
   "model": "qwen38-flash-next",
   "architectures": {

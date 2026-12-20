@@ -89,7 +89,7 @@ struct ModelOptions {
   /// The model this engine runs (required): its geometry, names and the
   /// shared defaults it overrides (model_traits.hpp). Outlives the Model.
   const ModelTraits* traits = nullptr;
-  /// DFlash2 cycle costs (dflash2_cost_file.hpp): a user's override.
+  /// DFlash2 cycle costs (dflash2_cost_file.hpp): the user's config entry.
   /// Empty reads the model's built-in machine costs file
   /// (ModelTraits::dflash2_machine_costs) at load.
   std::optional<Dflash2CostTable> dflash2_costs{};

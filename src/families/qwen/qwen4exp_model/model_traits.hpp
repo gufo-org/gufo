@@ -68,8 +68,8 @@ struct MtpCostTable {
 /// A model's DFlash2 cycle costs, in milliseconds: what verification and
 /// drafting cost on the machine (dflash2_policy.hpp chooses verification
 /// widths with them). They are data: the model's machine costs file
-/// (ModelTraits::dflash2_machine_costs, dflash2_cost_file.hpp), or a user's
-/// override of it. Fixed, never request timings: a seeded sampled request
+/// (ModelTraits::dflash2_machine_costs, dflash2_cost_file.hpp), or the user's
+/// config file. Fixed, never request timings: a seeded sampled request
 /// replays the same widths.
 struct Dflash2CostTable {
   /// One session's verification pass over 1..8 rows ([0] unused).

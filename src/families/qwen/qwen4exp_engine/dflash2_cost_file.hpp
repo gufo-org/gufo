@@ -16,8 +16,8 @@
 // "architectures" maps a GPU architecture ("gfx1150") to its costs; a GPU
 // without its own entry uses "default", which every file needs.
 //
-// A user overrides them in one file for every model,
-// `<data>/gufo/machine-costs.json` (Dflash2CostOverridePath), which gufo
+// A user can replace them in one config file for every model,
+// `<data>/gufo/machine-costs.json` (Dflash2CostConfigPath), which gufo
 // reads but never writes. A user's file describes their own machine, so each
 // "models" entry holds the costs directly, without architectures:
 //
@@ -53,7 +53,7 @@ inline constexpr int kMachineCostsFormat = 1;
     const ModelTraits& traits, std::string* error);
 
 /// `<data_directory>/gufo/machine-costs.json`.
-[[nodiscard]] std::filesystem::path Dflash2CostOverridePath(
+[[nodiscard]] std::filesystem::path Dflash2CostConfigPath(
     const std::filesystem::path& data_directory);
 
 /// The costs to use and what to log about them.
@@ -62,14 +62,14 @@ struct Dflash2CostsResult {
   std::optional<Dflash2CostTable> costs;
   /// One line for the log; empty when the built-in costs apply as usual.
   std::string message;
-  /// Whether `message` is a warning (an override entry that does not read).
+  /// Whether `message` is a warning (a config entry that does not read).
   bool warning = false;
 };
 
-/// `model`'s entry in the override file when the file has one that reads,
+/// `model`'s entry in the config file when the file has one that reads,
 /// else the built-in file's costs.
 [[nodiscard]] Dflash2CostsResult LoadDflash2Costs(
-    std::string_view builtin, const std::filesystem::path& override_file,
+    std::string_view builtin, const std::filesystem::path& config_file,
     std::string_view model, std::string_view architecture);
 
 }  // namespace gufo::models::qwen4exp
