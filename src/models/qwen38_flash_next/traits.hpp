@@ -9,6 +9,9 @@ namespace gufo::models::qwen38_flash_next {
 /// family defaults.
 [[nodiscard]] const qwen4exp::ModelTraits& Traits() noexcept;
 
+/// The built-in DFlash2 cycle costs (qwen38_flash_next_machine_costs.cpp).
+[[nodiscard]] const qwen4exp::Dflash2CostTable& Dflash2DefaultCosts() noexcept;
+
 }  // namespace gufo::models::qwen38_flash_next
 
 #endif  // GUFO_MODELS_QWEN38_FLASH_NEXT_TRAITS_HPP_

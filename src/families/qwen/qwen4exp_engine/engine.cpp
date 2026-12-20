@@ -648,7 +648,7 @@ Session::Session(std::shared_ptr<Model> model,
       draft_vocab_(speculative::kDraftVocabExtraRows - model_->draft_specials_),
       d2_adapted_(
           std::make_unique<hip::SelectionFeedback<D2Estimates>>(D2Estimates{
-              Dflash2Calibration{model_->traits().dflash2_policy(), false},
+              Dflash2Calibration{model_->traits().dflash2_priors(), false},
               Dflash2Calibration{Dflash2ChainPrior()},
               Dflash2Rate{d2_costs_}})) {
   logits_.resize(model_->VocabSize());

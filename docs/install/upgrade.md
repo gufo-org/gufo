@@ -45,7 +45,7 @@ you no longer want:
 | --- | --- |
 | `~/.local/share/gufo/models`, or `$GUFO_MODELS_DIR` | Model files; usually the largest. [`gufo model clean`](../cli/models.md#cleaning-model-files) removes only what no model needs |
 | `~/.local/share/gufo/extensions`, or `$GUFO_EXTENSIONS_DIR` | Installed extension modules and their source |
-| `~/.cache/gufo` | Caches, such as model file digests |
+| `~/.cache/gufo` | Caches, such as model file digests and DFlash2 cost tables |
 | The `--cache-disk` directories | Saved conversations of the [disk cache](../cache.md#disk) |
 
 On Windows the first three live under `%LOCALAPPDATA%\gufo`.

@@ -7,6 +7,7 @@ gufo_extension_target(
   SOURCES
     probe.cpp
     traits.cpp
+    qwen38_flash_next_machine_costs.cpp
     extension.cpp
   LINK_LIBRARIES
     gufo_ext_runtime

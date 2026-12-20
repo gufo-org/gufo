@@ -9,6 +9,9 @@ namespace gufo::models::qwen4_35b_a3b {
 /// family defaults.
 [[nodiscard]] const qwen4exp::ModelTraits& Traits() noexcept;
 
+/// The built-in DFlash2 cycle costs (qwen4_35b_a3b_machine_costs.cpp).
+[[nodiscard]] const qwen4exp::Dflash2CostTable& Dflash2DefaultCosts() noexcept;
+
 }  // namespace gufo::models::qwen4_35b_a3b
 
 #endif  // GUFO_MODELS_QWEN4_35B_A3B_TRAITS_HPP_

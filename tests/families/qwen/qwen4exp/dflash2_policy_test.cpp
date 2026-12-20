@@ -85,13 +85,16 @@ qfn::Dflash2::Request Block(int n, bool sampled, float u = 0.5f) {
 }
 }  // namespace
 
-// A model's table (ModelTraits::dflash2_policy): Flash-Next's.
-constexpr qfn::Dflash2PolicyTable kTable{
+// A model's costs and priors (ModelTraits::dflash2_default_costs and
+// dflash2_priors): Flash-Next's.
+constexpr qfn::Dflash2CostTable kTable{
     .one = {0.0, 31.6, 37.0, 41.7, 45.9, 50.0, 53.5, 58.3, 63.0},
     .base = {0.0, 31.6, 46.8, 53.4, 65.0, 76.7, 85.6, 94.5, 95.5},
     .slope = {4.8, 4.5, 4.15},
     .draft = 2.2,
     .draft_per_session = 0.6,
+};
+constexpr qfn::Dflash2Priors kPriors{
     .greedy_prior = {0.10, 0.34, 0.19, 0.30, 0.39, 0.50, 0.54, 0.62, 0.71, 0.85,
                      0.89, 0.93, 0.96, 0.99},
     .sampled_prior = {0.26, 0.26, 0.38, 0.43, 0.47, 0.49, 0.55, 0.60, 0.64,
@@ -99,7 +102,7 @@ constexpr qfn::Dflash2PolicyTable kTable{
 };
 
 int main() {
-  const qfn::Dflash2Costs costs(kTable);
+  const qfn::Dflash2Costs costs(kTable, kPriors.long_run_rate);
   // costs grow with rows, sessions and context
   for (int s = 1; s <= 8; ++s)
     for (int r = s; r < qfn::Dflash2Costs::kMaxRows; ++r) {
@@ -112,7 +115,7 @@ int main() {
   REQUIRE(std::fabs(costs.Verify(10, 0, 2) - (46.8 + 4.8 * 8)) < 1e-9);
 
   // calibration: the prior, then the observations take over
-  qfn::Dflash2Calibration cal(kTable, false);
+  qfn::Dflash2Calibration cal(kPriors, false);
   const double prior = cal.Estimate(0.995f);
   REQUIRE(prior > 0.9);
   for (int i = 0; i < 2000; ++i)
@@ -140,7 +143,7 @@ int main() {
   REQUIRE(ratio.Ratio() > 1.2 && ratio.Ratio() <= 1.5);
 
   // confident drafts are verified, hopeless ones are not
-  qfn::Dflash2Calibration fresh(kTable, false);
+  qfn::Dflash2Calibration fresh(kPriors, false);
   const float sure[7] = {0.999f, 0.999f, 0.999f, 0.999f,
                          0.999f, 0.999f, 0.999f};
   const float none[7] = {0.05f, 0.05f, 0.05f, 0.05f, 0.05f, 0.05f, 0.05f};
@@ -198,9 +201,7 @@ int main() {
   }
   // a session's width takes the model's rule
   {
-    qfn::Dflash2PolicyTable by_rate = kTable;
-    by_rate.long_run_rate = true;
-    const qfn::Dflash2Costs rate_costs(by_rate);
+    const qfn::Dflash2Costs rate_costs(kTable, true);
     const qfn::Dflash2Rate fixed_rate(rate_costs);
     for (const float* q : {sure, none, mixed, fall}) {
       REQUIRE(
@@ -274,7 +275,7 @@ int main() {
   // kept drafts would depend on later draws and bias the sampled tokens).
   std::mt19937 rng(7);
   std::uniform_real_distribution<float> unit(0.f, 1.f);
-  qfn::Dflash2Calibration sampled(kTable, true);
+  qfn::Dflash2Calibration sampled(kPriors, true);
   // often a single candidate, as at the default top-p
   const auto draw = [&] { return unit(rng) < 0.4f ? 1.f : unit(rng); };
   for (int trial = 0; trial < 20000; ++trial) {

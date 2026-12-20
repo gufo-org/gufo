@@ -7,6 +7,7 @@ add_library(gufo_qwen_qwen4exp_engine_host STATIC EXCLUDE_FROM_ALL
   bench_yarn.cpp
   continuation_identity.cpp
   continuation_layout.cpp
+  dflash2_cost_file.cpp
   dflash2_metadata.cpp
   distributed/tp_partition.cpp
   image_context.cpp
@@ -98,3 +99,8 @@ target_link_libraries(gufo_qwen_qwen4exp_engine PUBLIC
   hip::host
   roc::hipblas
   roc::hipblaslt)
+
+# The machine costs file records the release that wrote it
+# (dflash2_cost_file.hpp).
+set_property(SOURCE runner.cpp APPEND PROPERTY
+  COMPILE_DEFINITIONS GUFO_RELEASE_VERSION="${GUFO_RELEASE_VERSION}")

@@ -2,11 +2,14 @@
 
 #if defined(ENGINE_ENABLE_HIP)
 
+#include <hip/hip_runtime.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <filesystem>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -24,11 +27,13 @@
 #include "gufo/ext/gguf_identity.hpp"
 #include "gufo/ext/host.hpp"
 #include "gufo/ext/host_budget.hpp"
+#include "gufo/ext/platform/fs.hpp"
 #include "gufo/ext/sha256.hpp"
 #include "src/ext/text_tp.hpp"
 #include "src/families/qwen/control_tokens/control_tokens.hpp"
 #include "src/families/qwen/qwen4exp_engine/continuation_adapter.hpp"
 #include "src/families/qwen/qwen4exp_engine/continuation_identity.hpp"
+#include "src/families/qwen/qwen4exp_engine/dflash2_cost_file.hpp"
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
 #include "src/families/qwen/qwen4exp_engine/image_context.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
@@ -47,6 +52,10 @@
 #include "src/runtime/constraint/constraint_error.hpp"
 #include "src/runtime/distributed/pair_communicator.hpp"
 #include "src/runtime/distributed/tp_communicator.hpp"
+
+#ifndef GUFO_RELEASE_VERSION
+#define GUFO_RELEASE_VERSION "development"
+#endif
 
 namespace gufo::models::qwen4exp {
 namespace {
@@ -92,6 +101,45 @@ bool EndsTurn(const State& state, const Tokens& tokens, int token) {
       [] { return ext::HostSnapshotCeilingBytes(); },
       [](std::string_view message) { server::Logger::Warn("cache", message); },
       [](std::string_view message) { server::Logger::Info("cache", message); }};
+}
+
+/// The GPU's architecture ("gfx1151"), without feature suffixes; empty when
+/// HIP cannot say.
+std::string GpuArchitecture() {
+  int device = 0;
+  hipDeviceProp_t properties{};
+  if (hipGetDevice(&device) != hipSuccess ||
+      hipGetDeviceProperties(&properties, device) != hipSuccess)
+    return {};
+  const std::string_view name = properties.gcnArchName;
+  return std::string(name.substr(0, name.find(':')));
+}
+
+/// The DFlash2 costs from the machine costs file in the user's cache
+/// (dflash2_cost_file.hpp). A TP=2 pair keeps the built-in table: both ranks
+/// must choose the same widths, and their files could differ.
+Dflash2CostTable MachineDflash2Costs(const ModelTraits& traits, bool tp) {
+  const Dflash2CostTable& defaults = traits.dflash2_default_costs();
+  if (tp)
+    return defaults;
+  const std::filesystem::path user = platform::UserCacheDirectory();
+  if (user.empty()) {
+    server::Logger::Warn("dflash2",
+                         "no user cache directory; using the built-in "
+                         "DFlash2 costs");
+    return defaults;
+  }
+  const std::string_view model = traits.continuation_tags().model_kind;
+  auto result =
+      LoadDflash2CostFile(Dflash2CostFilePath(user / "gufo", model), model,
+                          GUFO_RELEASE_VERSION, GpuArchitecture(), defaults);
+  if (!result.message.empty()) {
+    if (result.warning)
+      server::Logger::Warn("dflash2", result.message);
+    else
+      server::Logger::Info("dflash2", result.message);
+  }
+  return result.costs;
 }
 
 tokenization::ChatTemplateOptions QwenChatOptions(
@@ -1160,6 +1208,9 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
               DecodeConcurrencyForSessions(options.session_count),
           .rope_scaling = rope_scaling,
           .traits = &traits,
+          .dflash2_costs = use_dflash ? std::optional(MachineDflash2Costs(
+                                            traits, tp_communicator != nullptr))
+                                      : std::nullopt,
           .ops = &ops,
           .tp_communicator = std::move(tp_communicator),
       },

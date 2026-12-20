@@ -179,9 +179,10 @@ in one launch, radix top-k, the candidate-path selector).
   through a per-session acceptance calibration (priors measured on this
   drafter with every draft verified, updated by every observed draft), gives each prefix's survival; the width
   maximises expected tokens per cost with a fixed measured table of
-  verification costs by rows, sessions and context (this model's
-  `ModelTraits::dflash2_policy`, `src/models/qwen38_flash_next/traits.cpp`) (never timings, so seeded
-  sampled requests replay). Context costs little here: at 30K tokens a
+  verification costs by rows, sessions and context (the machine costs file,
+  `dflash2_cost_file.hpp`, whose default is this model's
+  `src/models/qwen38_flash_next/qwen38_flash_next_machine_costs.cpp`) (never
+  timings, so seeded sampled requests replay). Context costs little here: at 30K tokens a
   session's verification pass takes about 1 ms more at any width. Batched steps add rows one at a time to the
   session most likely to keep them, with at most 32 / sessions drafts each.
 - **Cache.** DFlash2 sessions use the autoregressive continuation components
