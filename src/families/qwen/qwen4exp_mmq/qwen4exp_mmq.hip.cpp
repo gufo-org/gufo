@@ -453,10 +453,11 @@ static int moe_vector_projection(int weight_type, const void* W,
                 : nullptr;
   int32_t* const slot_of_rank = by_expert ? sorted_ids + n_tokens : nullptr;
   int32_t* const down_runs = by_expert ? slot_of_rank + n_tokens : nullptr;
-  // Small Q6_K down projections can form the runs alongside quantization.
+  // Both K-quant down kernels use the same slot order and run boundaries.
   // Leave caller-provided routes and forced benchmark paths untouched.
   const bool fuse_runs =
-      by_expert && !routes && type == GGML_TYPE_Q6_K && K == 512 &&
+      by_expert && !routes &&
+      (type == GGML_TYPE_Q5_K || type == GGML_TYPE_Q6_K) && K == 512 &&
       M == 2048 && n_tokens >= 16 && n_tokens <= 64 && g_moe_down_route == -1 &&
       ggml_hip_info().devices[dev].cc == GGML_HIP_CC_OFFSET_AMD + 0x1151 &&
       ggml_hip_info().devices[dev].warp_size == 32;
