@@ -1102,6 +1102,11 @@ void Engine::MqaMixer(const DeviceBlock& b, Session::Mqa& m, Scratch& sc,
                 sc.count + r0))
           run_dense(r0, r0 + nr);
       }
+    } else if (!sc.prefill && p0 >= 65536 && rows <= 8 &&
+               hipk::IndexerTopKDecodeFiltered(
+                   st, sc.iq, sc.iw, w_scale, m.idx, static_cast<int>(n_kv), p0,
+                   rows, C::kIdxTopK, sc.score, sc.score_floats, sc.sel,
+                   sc.count)) {
     } else {
       run_dense(0, rows);
     }
@@ -1162,26 +1167,36 @@ void Engine::BatchMixer(const DeviceBlock& b, int il, Scratch& sc, int rows) {
     const std::size_t n_kv = L.pos0 + static_cast<std::size_t>(L.rows);
     const bool sparse = n_kv > C::kIdxTopK;
     if (sparse) {
-      const std::size_t ld = (n_kv + 3u) & ~std::size_t{3};
-      const int chunk = static_cast<int>(std::clamp<std::size_t>(
-          sc.score_floats / ld, 1, static_cast<std::size_t>(L.rows)));
-      for (int r0 = 0; r0 < L.rows; r0 += chunk) {
-        const int nr = std::min(chunk, L.rows - r0);
-        const int r = L.row0 + r0;
-        hipk::IndexerScores(st, row(sc.iq, r, C::kIdxDim * C::kIdxHeads),
-                            row(sc.iw, r, C::kIdxHeads), w_scale, m.idx,
-                            p0 + r0 + nr, p0 + r0, nr, sc.score,
-                            static_cast<int>(ld));
-        const std::size_t used =
-            (static_cast<std::size_t>(nr) * ld + 3u) & ~std::size_t{3};
-        const std::size_t need =
-            (hipk::TopKScratchBytes(nr, p0 + r0 + nr) + sizeof(float) - 1) /
-            sizeof(float);
-        void* topk_scratch = (nr <= 8 && used + need <= sc.score_floats)
-                                 ? static_cast<void*>(sc.score + used)
-                                 : nullptr;
-        hipk::TopK(st, sc.score, static_cast<int>(ld), p0 + r0, nr, C::kIdxTopK,
-                   row(sc.sel, r, C::kIdxTopK), sc.count + r, topk_scratch);
+      if (p0 >= 65536 && L.rows <= 8 &&
+          hipk::IndexerTopKDecodeFiltered(
+              st, row(sc.iq, L.row0, C::kIdxDim * C::kIdxHeads),
+              row(sc.iw, L.row0, C::kIdxHeads), w_scale, m.idx,
+              static_cast<int>(n_kv), p0, L.rows, C::kIdxTopK, sc.score,
+              sc.score_floats, row(sc.sel, L.row0, C::kIdxTopK),
+              sc.count + L.row0)) {
+      } else {
+        const std::size_t ld = (n_kv + 3u) & ~std::size_t{3};
+        const int chunk = static_cast<int>(std::clamp<std::size_t>(
+            sc.score_floats / ld, 1, static_cast<std::size_t>(L.rows)));
+        for (int r0 = 0; r0 < L.rows; r0 += chunk) {
+          const int nr = std::min(chunk, L.rows - r0);
+          const int r = L.row0 + r0;
+          hipk::IndexerScores(st, row(sc.iq, r, C::kIdxDim * C::kIdxHeads),
+                              row(sc.iw, r, C::kIdxHeads), w_scale, m.idx,
+                              p0 + r0 + nr, p0 + r0, nr, sc.score,
+                              static_cast<int>(ld));
+          const std::size_t used =
+              (static_cast<std::size_t>(nr) * ld + 3u) & ~std::size_t{3};
+          const std::size_t need =
+              (hipk::TopKScratchBytes(nr, p0 + r0 + nr) + sizeof(float) - 1) /
+              sizeof(float);
+          void* topk_scratch = (nr <= 8 && used + need <= sc.score_floats)
+                                   ? static_cast<void*>(sc.score + used)
+                                   : nullptr;
+          hipk::TopK(st, sc.score, static_cast<int>(ld), p0 + r0, nr,
+                     C::kIdxTopK, row(sc.sel, r, C::kIdxTopK), sc.count + r,
+                     topk_scratch);
+        }
       }
     }
     hipk::Attention(st, row(sc.proj, L.row0, Fused::kMqaRows), Fused::kMqaRows,
