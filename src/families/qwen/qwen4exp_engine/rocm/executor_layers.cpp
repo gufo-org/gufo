@@ -1372,6 +1372,12 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
                         c.ssm_head_dim == 128 &&
                         l.ssm_out.type == GgmlType::kQ8_0 &&
                         l.ssm_out.cols == value_dim && UnpaddedQ8(value_dim);
+  // At most eight rows of 32 heads warm 2 MiB of the 8.5 MiB matrix.
+  const bool warm_output =
+      out_q8_1 && halo_mtp_ && default_stages_ && n_tokens <= 8 &&
+      value_dim == 4096 && l.ssm_out.rows == 2048 &&
+      l.ssm_out.format_state == nullptr &&
+      reinterpret_cast<std::uintptr_t>(l.ssm_out.data) % 16 == 0;
   if (!GatedDeltaNet(
           qkv, qkv_stride, z, z_stride, s_.alpha_beta, l.ssm_conv1d.f32(),
           l.ssm_a.f32(), l.ssm_dt.f32(), l.ssm_norm.f32(), s.conv_state,
@@ -1383,7 +1389,7 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
           MatrixRows(n_tokens) && !speculative, convolved, c.rms_eps, stream_,
           out_half, checkpoint, half_stride, out_q8_1 ? s_.gdn_q8_1 : nullptr,
           z_ready, n_tokens <= kVecBatch ? gdn_fused_state_ : nullptr,
-          alpha_beta, PendingFor(s))) {
+          alpha_beta, PendingFor(s), warm_output ? l.ssm_out.data : nullptr)) {
     AssignError(error_msg, "DeltaNet launch failed");
     return false;
   }

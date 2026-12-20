@@ -1242,7 +1242,7 @@ __launch_bounds__(kThreads) __global__ void GdnDecodeFusedKernel(
     void* out_q8_1, RollbackRows state_snapshots, RollbackRows conv_snapshots,
     std::uint32_t n_tokens, std::uint32_t k_heads, std::uint32_t v_heads,
     float eps, GdnFusedState* st, GdnPending pending, const GdnBatchItem* items,
-    std::uint32_t active, const float* out_base) {
+    std::uint32_t active, const float* out_base, const uint4* next_weights) {
   constexpr std::uint32_t d = kGdnDim;
   constexpr std::uint32_t kWaves = kThreads / 32;
   // Uniform per launch: the host writes it before the pass.
@@ -1573,6 +1573,23 @@ __launch_bounds__(kThreads) __global__ void GdnDecodeFusedKernel(
   }
   block -= gdn_blocks;
 
+  // While the recurrence is still running, the waiting epilogue blocks
+  // can bring the first rows of the output projection into cache.
+  if constexpr (!kBatch) {
+    if (next_weights != nullptr) {
+      constexpr unsigned loads = 16;
+      const uint4* start =
+          next_weights + block * (loads * kThreads) + threadIdx.x;
+      unsigned acc = 0;
+#pragma unroll 4
+      for (unsigned i = 0; i < loads; ++i) {
+        const uint4 v = start[i * kThreads];
+        acc ^= v.x ^ v.y ^ v.z ^ v.w;
+      }
+      asm volatile("" : : "v"(acc));  // keeps the loads
+    }
+  }
+
   // GdnEpilogueKernel<false>, F32 rows (and their Q8_1 rows).
   FusedWait(&st->done[2], gdn_blocks);
   // The rollback rows' keys (the normalized keys of each row), decays and
@@ -1729,7 +1746,8 @@ bool GatedDeltaNet(const float* qkv, std::uint32_t qkv_stride, const float* z,
                    __half* out_half, GdnCheckpoint checkpoint,
                    std::uint32_t out_half_stride, void* out_q8_1,
                    hipEvent_t z_ready, void* fused_state,
-                   GdnAlphaBeta projection, GdnPending pending) {
+                   GdnAlphaBeta projection, GdnPending pending,
+                   const void* next_output_weights) {
   const std::uint32_t channels = 2 * k_heads * d + v_heads * d;
   const std::size_t count = static_cast<std::size_t>(n_tokens) * channels;
   const bool saved_history = !convolved && kernel == kSsmConvTaps &&
@@ -1876,7 +1894,7 @@ bool GatedDeltaNet(const float* qkv, std::uint32_t qkv_stride, const float* z,
           dt, norm_w, conv_state, conv_scratch, qn, kn, raw, state, out,
           out_q8_1_rows, state_snapshots, conv_snapshots, n_tokens, k_heads,
           v_heads, eps, static_cast<GdnFusedState*>(fused_state), pending,
-          nullptr, 0, nullptr);
+          nullptr, 0, nullptr, static_cast<const uint4*>(next_output_weights));
     };
     const auto launch_type = [&]<WeightType type>() {
       switch (n_tokens) {
@@ -1957,7 +1975,7 @@ bool GatedDeltaNetBatch(const GdnBatchItem* items, std::uint32_t count,
         nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, out_q8_1,
         RollbackRows{}, RollbackRows{}, max_tokens, k_heads, v_heads, eps,
         static_cast<GdnFusedState*>(fused_state), GdnPending{}, items, active,
-        out_base);
+        out_base, nullptr);
     return hipGetLastError() == hipSuccess;
   }
   hipLaunchKernelGGL((SsmConv4Kernel<true, true>),
