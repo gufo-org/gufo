@@ -4,6 +4,123 @@ Notable user-facing changes are recorded here. Gufo follows
 [Semantic Versioning](https://semver.org/) under the compatibility policy in
 [the release guide](docs/internal/releasing.md).
 
+## [0.44.0](https://github.com/gufo-org/gufo/compare/v0.43.0...v0.44.0) (2026-12-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* **tp:** send TP control frames over RDMA by default ([#2214](https://github.com/gufo-org/gufo/issues/2214))
+* **bench:** make benchmarks comparable within each category (gufo-benchmarks/2) ([#2158](https://github.com/gufo-org/gufo/issues/2158))
+
+### Features
+
+* **asr:** support timestamp selection and speaker-attributed transcription responses ([#2124](https://github.com/gufo-org/gufo/issues/2124)) ([f9380a2](https://github.com/gufo-org/gufo/commit/f9380a2ff3d07069861285c44fc4c6bbbcc14b38))
+* **bench:** make benchmarks comparable within each category (gufo-benchmarks/2) ([#2158](https://github.com/gufo-org/gufo/issues/2158)) ([0fd1108](https://github.com/gufo-org/gufo/commit/0fd1108322a8fd6af674df6620760a394abf7dec))
+* **bench:** measure companion models with model-bench and publish samples ([#2201](https://github.com/gufo-org/gufo/issues/2201)) ([5ada6d9](https://github.com/gufo-org/gufo/commit/5ada6d94ec4abe3564115d7010fa2c665a3e2471))
+* **bench:** measure every table of a model on one host with one command ([#2164](https://github.com/gufo-org/gufo/issues/2164)) ([eef8f48](https://github.com/gufo-org/gufo/commit/eef8f485ce70567d151054c1b8d25f9eafed10cc))
+* **bench:** record extension releases and self-captions in companion model-bench runs ([#2204](https://github.com/gufo-org/gufo/issues/2204)) ([c2d4eef](https://github.com/gufo-org/gufo/commit/c2d4eefbd6b388346fd697feba2698cbaa9c3793))
+* **bench:** run extension models and other weight sets with bench-model, sort numeric table rows ([#2175](https://github.com/gufo-org/gufo/issues/2175)) ([8cfa860](https://github.com/gufo-org/gufo/commit/8cfa8604d756e9534deb9d75520ab0e606d0fd34))
+* **bench:** unify benchmark results across model categories ([#2149](https://github.com/gufo-org/gufo/issues/2149)) ([04e41f8](https://github.com/gufo-org/gufo/commit/04e41f8a19711afbdd72d73dd238cd007fe07e8c))
+* **bench:** warm up every depth and concurrency level before timing ([#2161](https://github.com/gufo-org/gufo/issues/2161)) ([9de35a5](https://github.com/gufo-org/gufo/commit/9de35a5d28de7afaf759dd55bfad247cfe97efb3))
+* **deepseek41flash:** accept image input on a TP=2 pair ([#2218](https://github.com/gufo-org/gufo/issues/2218)) ([7167698](https://github.com/gufo-org/gufo/commit/71676985b9586a0cda561419871a5c17c7b87943))
+* **expert_stream:** ClassLRU cycle shift and near-miss recency from routes ranked past top_k (DeepSeek ranks 7..12) ([#2230](https://github.com/gufo-org/gufo/issues/2230)) ([f62f7ed](https://github.com/gufo-org/gufo/commit/f62f7edc2f4b83c4d96ccc53fb1179b1da8fc7a4))
+* **ext:** expose Qwen4-35B-A3B traits and HIP operators in an experimental header ([#2122](https://github.com/gufo-org/gufo/issues/2122)) ([8ab3bbb](https://github.com/gufo-org/gufo/commit/8ab3bbb903f932a109a71670997ead76c43b132a))
+* **lora:** log each text adapter at registration, as the image service does ([#2182](https://github.com/gufo-org/gufo/issues/2182)) ([73b3d46](https://github.com/gufo-org/gufo/commit/73b3d4690697ca548009be157b86fa135399320a))
+* **metrics:** report submitted rows per ordinary decode call ([#2129](https://github.com/gufo-org/gufo/issues/2129)) ([1f4e049](https://github.com/gufo-org/gufo/commit/1f4e0498de8ebefd371ecdc8daf69e67d474db8b))
+* **nemochonk:** add native NemoChonk-Nano-95B-A7B extension ([#2176](https://github.com/gufo-org/gufo/issues/2176)) ([288e8b3](https://github.com/gufo-org/gufo/commit/288e8b3e99f8fb731e13c15f934f29c69ca309e4))
+* **nemochonk:** read images with the Pixtral vision encoder ([#2242](https://github.com/gufo-org/gufo/issues/2242)) ([7adee3d](https://github.com/gufo-org/gufo/commit/7adee3d1d13f70c3eedc25b1f87383e3519aab9e))
+* **nix:** add a NixOS module for the USB4 RDMA link ([#2142](https://github.com/gufo-org/gufo/issues/2142)) ([36e0ae5](https://github.com/gufo-org/gufo/commit/36e0ae5cf9ec886e467cc5f22190e338e34c108a))
+* **qwen4exp:** apply text adapters at the output head ([#2213](https://github.com/gufo-org/gufo/issues/2213)) ([8ba2948](https://github.com/gufo-org/gufo/commit/8ba2948ba0a86f087ca32362c5b832dc8286c289))
+* **server:** let clients choose a media job's ID ([#2134](https://github.com/gufo-org/gufo/issues/2134)) ([5e7903a](https://github.com/gufo-org/gufo/commit/5e7903a417e8b2f6c875daccf461b6581f769058))
+* **server:** report live draft acceptance per slot in /slots ([#2203](https://github.com/gufo-org/gufo/issues/2203)) ([97717a4](https://github.com/gufo-org/gufo/commit/97717a4817799356676efb88e67ac66e47851a75))
+* **tp:** default the control transport to RDMA whenever pairing finds a device pair ([#2232](https://github.com/gufo-org/gufo/issues/2232)) ([70e2cb7](https://github.com/gufo-org/gufo/commit/70e2cb7042b0b7bf264f9a05a104fcdcad134248))
+* **tp:** pair USB4 RDMA devices by cable and fail clearly when the link stops ([#2210](https://github.com/gufo-org/gufo/issues/2210)) ([583dbd9](https://github.com/gufo-org/gufo/commit/583dbd9b4cfbff061fc2ef3640de044a3b3d29b8))
+* **tp:** send TP control frames over RDMA by default ([#2214](https://github.com/gufo-org/gufo/issues/2214)) ([934c7d7](https://github.com/gufo-org/gufo/commit/934c7d786a8ddb1335f1f0017648d48bb50dffa9))
+* **tp:** size rank 0's automatic prompt cache within rank 1's ceiling ([#2212](https://github.com/gufo-org/gufo/issues/2212)) ([5392624](https://github.com/gufo-org/gufo/commit/5392624916633183fd6c0af5411284e000836403))
+
+
+### Bug Fixes
+
+* **asr:** identify the requested provider in errors and correct the upload limit ([#2123](https://github.com/gufo-org/gufo/issues/2123)) ([d3e8912](https://github.com/gufo-org/gufo/commit/d3e8912801c7c21a99820755416a1b22fe3ee3a7))
+* **asr:** return 400 for provider-rejected transcription requests ([#2147](https://github.com/gufo-org/gufo/issues/2147)) ([0c66c41](https://github.com/gufo-org/gufo/commit/0c66c415ca5ab916934fa5f5eaa027bfe18f8220))
+* **bench:** end the LLM depth grid at 1,000,000 tokens ([#2166](https://github.com/gufo-org/gufo/issues/2166)) ([f39fc25](https://github.com/gufo-org/gufo/commit/f39fc259d063d32dd882741ed5826e8db9c09f57))
+* **build:** ship NemoChonk Nano in extensions.lock and enable it on Windows ([#2245](https://github.com/gufo-org/gufo/issues/2245)) ([5a4b4d8](https://github.com/gufo-org/gufo/commit/5a4b4d8670a5c3e82401b9e9985a41491ab79a55))
+* **cache:** stop bounding host-memory caches by free GTT on a small GPU heap ([#2165](https://github.com/gufo-org/gufo/issues/2165)) ([14f0789](https://github.com/gufo-org/gufo/commit/14f0789ab5adfd37913e4f3c99576a15a379729b))
+* **ci:** give the tests check the README the infrastructure generator fills ([#2200](https://github.com/gufo-org/gufo/issues/2200)) ([65d2a76](https://github.com/gufo-org/gufo/commit/65d2a7688e2476cd8280167a229696872fe07ae6))
+* **ci:** let the portable Linux launcher run through symbolic links ([#2216](https://github.com/gufo-org/gufo/issues/2216)) ([fc094bf](https://github.com/gufo-org/gufo/commit/fc094bf559d42afe682a6594eaeb34338c9d6539))
+* **ci:** load the benchmarks library beside the infrastructure generator ([#2199](https://github.com/gufo-org/gufo/issues/2199)) ([1d8b640](https://github.com/gufo-org/gufo/commit/1d8b64065f9d68a0c8a440fd1bbbcdf34db884bf))
+* **ci:** start the portable archive gufo-server alias as serve ([#2222](https://github.com/gufo-org/gufo/issues/2222)) ([5c312fd](https://github.com/gufo-org/gufo/commit/5c312fd8f27557a1a8d1f380992b8ef9516dbb3b))
+* **cli:** find eval and video default data beside the executable, also under an ELF loader ([#2215](https://github.com/gufo-org/gufo/issues/2215)) ([6a56542](https://github.com/gufo-org/gufo/commit/6a56542bc9d73c9df98d82e30075240077728f76))
+* **cli:** forward reasoning settings to Muse Glimmer and other shared runners ([#2190](https://github.com/gufo-org/gufo/issues/2190)) ([81b098c](https://github.com/gufo-org/gufo/commit/81b098c077adc97acc8545a26933ccf4691b2b30))
+* **cli:** honor explicit speculative off for Muse Glimmer and other shared runners ([#2191](https://github.com/gufo-org/gufo/issues/2191)) ([e9410e0](https://github.com/gufo-org/gufo/commit/e9410e0c75839786e7c9e194cc5f345b473b94ec))
+* **cli:** refuse bench --concurrency above 1 for models that ignore it ([#2224](https://github.com/gufo-org/gufo/issues/2224)) ([a90a650](https://github.com/gufo-org/gufo/commit/a90a6502ff726c7ecf6ea6714eff0cf2d80eb74c))
+* **cmake:** scope CMP0218 to snapshots of extension variables ([#2125](https://github.com/gufo-org/gufo/issues/2125)) ([e6b52e2](https://github.com/gufo-org/gufo/commit/e6b52e26aac12da58ad34e04e515fe1829f100eb))
+* **deepseek41flash:** pre-tokenize like tokenizer.json, and run Devlab on the 1214 weights ([#2228](https://github.com/gufo-org/gufo/issues/2228)) ([a999e63](https://github.com/gufo-org/gufo/commit/a999e639b4c570d5e89399a1908f23ca6a54f1ed))
+* **diagnose:** name Gorgon Halo and Gorgon Point from the CPU model or GPU name, not the GPU target alone ([#2226](https://github.com/gufo-org/gufo/issues/2226)) ([e1527d1](https://github.com/gufo-org/gufo/commit/e1527d1e48bffad0d29a6f2bed82496e1c7b7e06))
+* **expert-stream:** keep the expert cache in the GPU's dedicated memory on Windows ([#2187](https://github.com/gufo-org/gufo/issues/2187)) ([c6d1a65](https://github.com/gufo-org/gufo/commit/c6d1a650bab5d3271134e3dec549a3b6e17c0774))
+* **ext:** accept tool dialects whose JSON arguments end the call ([#2141](https://github.com/gufo-org/gufo/issues/2141)) ([cea9eab](https://github.com/gufo-org/gufo/commit/cea9eab706a3dd91188ad43cfa803ae804f945f7))
+* **ext:** probe the device with a copy, not a memset ([#2131](https://github.com/gufo-org/gufo/issues/2131)) ([f3ed148](https://github.com/gufo-org/gufo/commit/f3ed1488037064e961a484f3bed72d3aa7d779d5))
+* **loom:** keep withheld tool syntax that does not parse, and calls of any size ([#2208](https://github.com/gufo-org/gufo/issues/2208)) ([b1273f5](https://github.com/gufo-org/gufo/commit/b1273f51be0f07ef7f732950096e5c21382a4d28))
+* **qwen4exp:** preserve reduction order across ROCm SDKs ([#2237](https://github.com/gufo-org/gufo/issues/2237)) ([65aebb5](https://github.com/gufo-org/gufo/commit/65aebb596e7cc28e0f8b80a9cc0a63c52b7b2264))
+* **qwen:** accept Qwen's 2026-11-07 official Qwen3.8 chat template so GGUFs converted from the official repos load ([#2183](https://github.com/gufo-org/gufo/issues/2183)) ([96fe7e3](https://github.com/gufo-org/gufo/commit/96fe7e386ca04adb0ccfa3f14b4923002385e428))
+* **qwen:** end reasoning at a runner's compact tool call header ([#2184](https://github.com/gufo-org/gufo/issues/2184)) ([9574a38](https://github.com/gufo-org/gufo/commit/9574a38dd866eafcde83cabf7cf5bb3ff2db21cc))
+* **serve:** let the schema type untyped tagged dialect values as llama.cpp's MiniMax-M3 parser does ([#2185](https://github.com/gufo-org/gufo/issues/2185)) ([cf78175](https://github.com/gufo-org/gufo/commit/cf7817596813de7c2e56d99425ed2d23a176a3ed))
+* **serving:** write a shared prompt target to disk as a learned branch point ([#2238](https://github.com/gufo-org/gufo/issues/2238)) ([08bb9b1](https://github.com/gufo-org/gufo/commit/08bb9b1143b289dd797fe846565aad5194bbe5fc))
+* **tp2:** accept batch-capable engines (DFlash2/DSpark) in the TP control handshake ([#2154](https://github.com/gufo-org/gufo/issues/2154)) ([abac3f6](https://github.com/gufo-org/gufo/commit/abac3f605d10312d66243877a878d84a7f4a97d9))
+
+
+### Performance
+
+* **bench:** accept warm-ups as they come and build Gufo once per revision ([#2171](https://github.com/gufo-org/gufo/issues/2171)) ([f87cc9d](https://github.com/gufo-org/gufo/commit/f87cc9d221487bfa3d10c136e46f82ad083e2450))
+* **bench:** measure multi-user AR levels on one server ([#2169](https://github.com/gufo-org/gufo/issues/2169)) ([5423ef9](https://github.com/gufo-org/gufo/commit/5423ef932d1c675dc4baa200545d8556428cd976))
+* **bench:** reduce long prompt tokenization for Muse Glimmer and other shared runners ([#2195](https://github.com/gufo-org/gufo/issues/2195)) ([50b217a](https://github.com/gufo-org/gufo/commit/50b217aad04d09668fc715ea2924caaa426885cd))
+* **bench:** reuse one server and one cached prefix across single-user depths and workloads ([#2167](https://github.com/gufo-org/gufo/issues/2167)) ([bc4bd24](https://github.com/gufo-org/gufo/commit/bc4bd241c301a651b084cc2d67e467c6ba4847b0))
+* **bench:** size prefixes with /tokenize, measure drafter AR controls and order tables in bench-model ([#2168](https://github.com/gufo-org/gufo/issues/2168)) ([06c8267](https://github.com/gufo-org/gufo/commit/06c8267a1fbb01bec94b5c5fb1a3e6e798615cdc))
+* **deepseek41flash:** chain decode launches for the attention output and shared expert, bit-identical ([#2137](https://github.com/gufo-org/gufo/issues/2137)) ([c8c2f01](https://github.com/gufo-org/gufo/commit/c8c2f019ec623f620eb878747bc0044701374ede))
+* **deepseek41flash:** permute LDS activation chunks instead of padding rows ([#2138](https://github.com/gufo-org/gufo/issues/2138)) ([481dc4a](https://github.com/gufo-org/gufo/commit/481dc4ab911f164f8d677ba730011ed95a2228a8))
+* **deepseek41flash:** split the shared expert evenly between TP ranks ([#2139](https://github.com/gufo-org/gufo/issues/2139)) ([c543aa5](https://github.com/gufo-org/gufo/commit/c543aa5245a3a2a04f725e34dc98f5685c793cc0))
+* **nemochonk:** 2x2 WMMA with prefetched keys and 16 splits in IndexerScoreMmaFilterKernel ([#2246](https://github.com/gufo-org/gufo/issues/2246)) ([e90ba17](https://github.com/gufo-org/gufo/commit/e90ba178bf640f1a37ea0bbf38120289fcaa2fd1))
+* **nemochonk:** add 0-VRAM dynamic 4-row speculative verification tree ([#2248](https://github.com/gufo-org/gufo/issues/2248)) ([65ab5df](https://github.com/gufo-org/gufo/commit/65ab5df7641abee7b740a0c0695ce36d6a46a216))
+* **nemochonk:** add exact sampled-threshold filtered long-context prefill indexer and TopK ([#2240](https://github.com/gufo-org/gufo/issues/2240)) ([54f1722](https://github.com/gufo-org/gufo/commit/54f17225571fa99a210d8d96d8ac35254edd42e4))
+* **nemochonk:** add zero-sync filtered decode indexer for 64k-1M context ([#2244](https://github.com/gufo-org/gufo/issues/2244)) ([164df39](https://github.com/gufo-org/gufo/commit/164df39a662c891edbd80b152147a883e1969bd3))
+* **nemochonk:** optimize long-context indexer, decode TopK, and prefill attention ([#2234](https://github.com/gufo-org/gufo/issues/2234)) ([c36468e](https://github.com/gufo-org/gufo/commit/c36468e50bd4d6a394d759b1330a6efe743b2318))
+* **nemochonk:** optimize long-context MTP verify indexer/TopK and contiguous IndexerScoreMma tiles ([#2235](https://github.com/gufo-org/gufo/issues/2235)) ([55faa09](https://github.com/gufo-org/gufo/commit/55faa095c4a6cd528fe0b09d097e5113e86bf588))
+* **nemochonk:** pack 2-bit ffn_up_exps scales, LDS-stage GemvDense, and prefetch filtered indexer ([#2243](https://github.com/gufo-org/gufo/issues/2243)) ([2225385](https://github.com/gufo-org/gufo/commit/2225385853eadaaf33fadc4b9d3ed2e788028ce0))
+* **nemochonk:** stage x in LDS and hoist weight unpack in multi-token ScreenKernel and GemvQ8Kernel ([#2236](https://github.com/gufo-org/gufo/issues/2236)) ([10307d9](https://github.com/gufo-org/gufo/commit/10307d9984da91fefc41a2ca74c550dfaceea78d))
+* **qwen4exp:** copy numbered prompt lines without their numbers and verify full-vocabulary sampled rows in linear time ([#2140](https://github.com/gufo-org/gufo/issues/2140)) ([6cbe6cd](https://github.com/gufo-org/gufo/commit/6cbe6cda92f08b2e35480ae1c6ad668449bc6553))
+* **qwen4exp:** keep dense WMMA activation staging in registers ([#2227](https://github.com/gufo-org/gufo/issues/2227)) ([e409c3f](https://github.com/gufo-org/gufo/commit/e409c3f98611a47d7564d33bb1e70a24c41fdb1e))
+* **qwen4exp:** keep identical batched greedy DFlash2 requests in lockstep ([#2229](https://github.com/gufo-org/gufo/issues/2229)) ([a4999f7](https://github.com/gufo-org/gufo/commit/a4999f7bd05a6e6b5f11d123d3e1941d2c115d06))
+* **qwen4exp:** pool indexer blocks every pass to shrink cached checkpoints ([#2151](https://github.com/gufo-org/gufo/issues/2151)) ([346fa10](https://github.com/gufo-org/gufo/commit/346fa10ece067289a66e2b17c697ef23a4fc2adc))
+* **qwen4exp:** select deep prompt rows without the score matrix ([#2250](https://github.com/gufo-org/gufo/issues/2250)) ([c9d91a3](https://github.com/gufo-org/gufo/commit/c9d91a3370e215e697fea520c4d524da8a73928e))
+
+
+### Documentation
+
+* add quickstart, CLI, server, speculative, service and upgrade pages with figures ([#2211](https://github.com/gufo-org/gufo/issues/2211)) ([e38e49e](https://github.com/gufo-org/gufo/commit/e38e49e5c845e4b352dd9312bbd960185fcb56c9))
+* **bench:** migrate the Strix Point table and document benchmark host rules ([#2152](https://github.com/gufo-org/gufo/issues/2152)) ([3d8c00c](https://github.com/gufo-org/gufo/commit/3d8c00cc0516759e852f24f6e348c86103879b64))
+* **deepseek-v4.1:** add TP2 pair benchmarks to 1M with UD-Q2_K_XL ([#2193](https://github.com/gufo-org/gufo/issues/2193)) ([ad4b485](https://github.com/gufo-org/gufo/commit/ad4b485e542c6da31b68afa6160def7b4c51c31e))
+* **deepseek-v4.1:** re-measure benchmarks on Strix Halo and Gorgon Halo ([#2189](https://github.com/gufo-org/gufo/issues/2189)) ([b992018](https://github.com/gufo-org/gufo/commit/b992018ba7686f31448c81757486a42f0d1f7976))
+* **deepseek41flash:** explain the TP2 slowdowns after long prompts and decode requests ([#2219](https://github.com/gufo-org/gufo/issues/2219)) ([70668c1](https://github.com/gufo-org/gufo/commit/70668c167fef648d81cb4e6cc24d198317c53a3f))
+* **deepseek41flash:** record the rejected TP2 Engram read split ([#2233](https://github.com/gufo-org/gufo/issues/2233)) ([fe1d106](https://github.com/gufo-org/gufo/commit/fe1d10632fdddfbf259c02066dbc06d144b2674b))
+* **flash-next:** re-measure benchmarks on Strix Halo and Gorgon Halo ([#2174](https://github.com/gufo-org/gufo/issues/2174)) ([6636485](https://github.com/gufo-org/gufo/commit/66364852c450f8b4a0bcfc0865063fad5dfa8750))
+* **inkling:** re-measure benchmarks on Strix Halo and Gorgon Halo ([#2186](https://github.com/gufo-org/gufo/issues/2186)) ([b7b64f3](https://github.com/gufo-org/gufo/commit/b7b64f3ea08d540726395ec6d6e5951d21cf3463))
+* **inkling:** re-measure Strix Halo and add Gorgon Halo benchmarks ([#2156](https://github.com/gufo-org/gufo/issues/2156)) ([07a8984](https://github.com/gufo-org/gufo/commit/07a8984f7a3aba759cd43575a5b9411311d073ff))
+* **install:** list the relocatable Linux release archive ([#2207](https://github.com/gufo-org/gufo/issues/2207)) ([bfdb1c6](https://github.com/gufo-org/gufo/commit/bfdb1c6e2620f9fe582b9f38c054962ae613e25f))
+* **nemochonk:** add Gorgon Halo HTTP benchmarks ([#2252](https://github.com/gufo-org/gufo/issues/2252)) ([5078404](https://github.com/gufo-org/gufo/commit/50784044ee42774cd74ecb2787d95120132f74f5))
+* present models by machine, class and memory ([#2197](https://github.com/gufo-org/gufo/issues/2197)) ([c7f01ee](https://github.com/gufo-org/gufo/commit/c7f01ee06f8688aa28f96613800f1b0bc1dbfba4))
+* **qwen27:** re-measure Q4 benchmarks on Strix Halo and Gorgon Halo ([#2173](https://github.com/gufo-org/gufo/issues/2173)) ([d864196](https://github.com/gufo-org/gufo/commit/d864196e60ce7bc08a16c37fb68b69a3fd641565))
+* **qwen27:** re-measure Strix Halo and add Gorgon Halo benchmarks ([#2155](https://github.com/gufo-org/gufo/issues/2155)) ([50f23c7](https://github.com/gufo-org/gufo/commit/50f23c7eaa07f32f7e875a3999651db9791a6579))
+* **qwen4:** re-measure benchmarks on Strix Halo and Gorgon Halo ([#2172](https://github.com/gufo-org/gufo/issues/2172)) ([59699ad](https://github.com/gufo-org/gufo/commit/59699ad02f733decbef02badcf1620835b6186cb))
+* **qwen4:** refresh UD-Q8_K_XL long-context AR benchmarks ([#2253](https://github.com/gufo-org/gufo/issues/2253)) ([0bd137a](https://github.com/gufo-org/gufo/commit/0bd137a38504e80b604c97a0a152fbf25cfc3e6a))
+* **readme:** install the quickstart model with gufo model install ([#2239](https://github.com/gufo-org/gufo/issues/2239)) ([565e6ca](https://github.com/gufo-org/gufo/commit/565e6ca7d3aae1e7bd1b83124d34bd19f5b75fbf))
+* use the gufo-org/donnerkeule driver fork for USB4 pairs ([#2133](https://github.com/gufo-org/gufo/issues/2133)) ([4b866ba](https://github.com/gufo-org/gufo/commit/4b866ba6c57a04895e23dd10a449fb7618edc2fb))
+
+
+### Code Refactoring
+
+* **bench:** keep raw benchmark evidence out of the repository ([#2157](https://github.com/gufo-org/gufo/issues/2157)) ([a591c3f](https://github.com/gufo-org/gufo/commit/a591c3fe640833fa2c373d264c159bfdb602449a))
+* **expert_stream:** share the model-neutral store setup from DeepSeek's wrapper ([#2225](https://github.com/gufo-org/gufo/issues/2225)) ([39fcb35](https://github.com/gufo-org/gufo/commit/39fcb35516339ac5e27a52df6176d1be03db41e1))
+
 ## [0.43.0](https://github.com/gufo-org/gufo/compare/v0.42.0...v0.43.0) (2026-12-17)
 
 
