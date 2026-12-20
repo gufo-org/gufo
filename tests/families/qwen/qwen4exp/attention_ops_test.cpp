@@ -526,8 +526,10 @@ std::vector<double> Fp64Attention(
     const std::vector<float>& qv, const std::vector<float>& gate,
     const std::vector<__half>& kh, const std::vector<__half>& vh,
     const std::uint32_t* mask, std::uint32_t mask_words, std::uint32_t n_tokens,
-    std::uint32_t start_pos, std::uint32_t ratio = kRatio) {
-  std::vector<double> out(static_cast<std::size_t>(n_tokens) * kQWidth);
+    std::uint32_t start_pos, std::uint32_t ratio = kRatio,
+    std::uint32_t heads = kHeads, std::uint32_t kv_heads = kKvHeads) {
+  const std::size_t kv_width = kv_heads * kDim;
+  std::vector<double> out(static_cast<std::size_t>(n_tokens) * heads * kDim);
   const double scale = 1.0 / std::sqrt(static_cast<double>(kDim));
   std::vector<std::uint32_t> keys;
   std::vector<double> scores;
@@ -544,13 +546,13 @@ std::vector<double> Fp64Attention(
         keys.push_back(j);
       }
     }
-    for (std::uint32_t h = 0; h < kHeads; ++h) {
-      const std::size_t row = (static_cast<std::size_t>(t) * kHeads + h) * kDim;
-      const std::size_t kv_head = (h / (kHeads / kKvHeads)) * kDim;
+    for (std::uint32_t h = 0; h < heads; ++h) {
+      const std::size_t row = (static_cast<std::size_t>(t) * heads + h) * kDim;
+      const std::size_t kv_head = (h / (heads / kv_heads)) * kDim;
       scores.assign(keys.size(), 0.0);
       double maximum = -INFINITY;
       for (std::size_t k = 0; k < keys.size(); ++k) {
-        const std::size_t base = keys[k] * std::size_t{kKvWidth} + kv_head;
+        const std::size_t base = keys[k] * kv_width + kv_head;
         double dot = 0.0;
         for (std::uint32_t d = 0; d < kDim; ++d) {
           dot += static_cast<double>(qv[row + d]) *
@@ -567,9 +569,8 @@ std::vector<double> Fp64Attention(
       for (std::uint32_t d = 0; d < kDim; ++d) {
         double acc = 0.0;
         for (std::size_t k = 0; k < keys.size(); ++k) {
-          acc += scores[k] *
-                 static_cast<double>(__half2float(
-                     vh[keys[k] * std::size_t{kKvWidth} + kv_head + d]));
+          acc += scores[k] * static_cast<double>(__half2float(
+                                 vh[keys[k] * kv_width + kv_head + d]));
         }
         const double g = static_cast<double>(gate[row + d]);
         out[row + d] = acc / sum / (1.0 + std::exp(-g));
@@ -982,13 +983,14 @@ void CheckRankSlices(std::uint32_t n_tokens, std::uint32_t start_pos,
 /// the outputs must match bit for bit, single-block and split eight ways, and
 /// stay within the FP64 limit.
 void CheckLists(std::uint32_t n_tokens, std::uint32_t start_pos,
-                std::uint32_t seed) {
+                std::uint32_t seed, std::uint32_t heads = kHeads,
+                std::uint32_t kv_heads = kKvHeads) {
   constexpr std::uint32_t kBudget = 512;
   const std::uint32_t n_kv = start_pos + n_tokens;
   const std::uint32_t max_blocks = (n_kv + kRatio - 1) / kRatio;
   const std::uint32_t mask_words = (max_blocks + 31) / 32;
-  const std::size_t q_count = static_cast<std::size_t>(n_tokens) * kQWidth;
-  const std::size_t kv_count = static_cast<std::size_t>(n_kv) * kKvWidth;
+  const std::size_t q_count = static_cast<std::size_t>(n_tokens) * heads * kDim;
+  const std::size_t kv_count = static_cast<std::size_t>(n_kv) * kv_heads * kDim;
   const auto qv = MakeValues(q_count, seed, 4.0F);
   const auto gate = MakeValues(q_count, seed ^ 0x5555U, 3.0F);
   std::vector<__half> kh(kv_count);
@@ -1023,8 +1025,9 @@ void CheckLists(std::uint32_t n_tokens, std::uint32_t start_pos,
       }
     }
   }
-  const auto exact = Fp64Attention(qv, gate, kh, vh, mask.data(), mask_words,
-                                   n_tokens, start_pos);
+  const auto exact =
+      Fp64Attention(qv, gate, kh, vh, mask.data(), mask_words, n_tokens,
+                    start_pos, kRatio, heads, kv_heads);
 
   HipBuffer<float> d_q(q_count);
   HipBuffer<float> d_gate(q_count);
@@ -1041,20 +1044,21 @@ void CheckLists(std::uint32_t n_tokens, std::uint32_t start_pos,
   Upload(&d_v, vh);
   Upload(&d_mask, mask);
   Upload(&d_pos, std::vector<std::uint32_t>{start_pos});
-  std::cout << "lists n=" << n_tokens << " start=" << start_pos;
+  std::cout << "lists " << heads << "/" << kv_heads << " n=" << n_tokens
+            << " start=" << start_pos;
   for (const std::uint32_t splits : {0U, 8U}) {
     const std::uint32_t z = std::max(splits, 1U);
-    HipBuffer<float> d_partials(static_cast<std::size_t>(n_tokens) * kHeads *
-                                z * (kDim + 2));
+    HipBuffer<float> d_partials(static_cast<std::size_t>(n_tokens) * heads * z *
+                                (kDim + 2));
     HipBuffer<float> d_walk(q_count);
     HipBuffer<float> d_list(q_count);
     float* partials = splits == 0 ? nullptr : d_partials.get();
     q::Attention(d_q.get(), d_k.get(), d_v.get(), d_mask.get(), mask_words,
-                 d_walk.get(), partials, splits, n_tokens, d_pos.get(), kHeads,
-                 kKvHeads, kDim, kRatio, nullptr);
+                 d_walk.get(), partials, splits, n_tokens, d_pos.get(), heads,
+                 kv_heads, kDim, kRatio, nullptr);
     q::Attention(d_q.get(), d_k.get(), d_v.get(), d_mask.get(), mask_words,
-                 d_list.get(), partials, splits, n_tokens, d_pos.get(), kHeads,
-                 kKvHeads, kDim, kRatio, nullptr, d_lists.get(), d_counts.get(),
+                 d_list.get(), partials, splits, n_tokens, d_pos.get(), heads,
+                 kv_heads, kDim, kRatio, nullptr, d_lists.get(), d_counts.get(),
                  kBudget);
     q::SigmoidMul(d_walk.get(), d_gate.get(), q_count, nullptr);
     q::SigmoidMul(d_list.get(), d_gate.get(), q_count, nullptr);
@@ -1071,15 +1075,15 @@ void CheckLists(std::uint32_t n_tokens, std::uint32_t start_pos,
       HipBuffer<std::uint8_t> d_expected(bytes);
       HipBuffer<std::uint8_t> d_actual(bytes);
       q::Attention(d_q.get(), d_k.get(), d_v.get(), d_mask.get(), mask_words,
-                   d_walk.get(), partials, splits, n_tokens, d_pos.get(),
-                   kHeads, kKvHeads, kDim, kRatio, nullptr, d_lists.get(),
+                   d_walk.get(), partials, splits, n_tokens, d_pos.get(), heads,
+                   kv_heads, kDim, kRatio, nullptr, d_lists.get(),
                    d_counts.get(), kBudget, 0, true);
       if (!q::SigmoidMulQ8_1(d_walk.get(), d_gate.get(), q_count,
                              d_expected.get(), nullptr))
         throw std::runtime_error("attention gate rejected aligned rows");
       q::Attention(d_q.get(), d_k.get(), d_v.get(), d_mask.get(), mask_words,
-                   d_list.get(), partials, splits, n_tokens, d_pos.get(),
-                   kHeads, kKvHeads, kDim, kRatio, nullptr, d_lists.get(),
+                   d_list.get(), partials, splits, n_tokens, d_pos.get(), heads,
+                   kv_heads, kDim, kRatio, nullptr, d_lists.get(),
                    d_counts.get(), kBudget, 0, true, d_gate.get(),
                    d_actual.get());
       const auto fused = Download(&d_list, q_count);
@@ -1444,6 +1448,10 @@ int main() {
         CheckLists(n, depth, list_seed++);
       }
     }
+    // A single AR row uses the same gated merge for Qwen4 and each
+    // Flash-Next rank. Exercise a mask past the 512-block budget.
+    CheckLists(1, 4096, list_seed++, 16, 2);
+    CheckLists(1, 4096, list_seed++, 12, 1);
     std::uint32_t structured_seed = 0x5EED0000U;
     for (const Structured& c : structured) {
       for (const std::uint32_t n : {1U, 3U}) {
@@ -1474,6 +1482,7 @@ int main() {
       bool bounded{false};
     };
     const Case cases[] = {
+        {1, 255, false, false},       {1, 256, false, false},
         {2, 255, false, false},       {4, 254, false, false},
         {4, 4096, false, false},      {3, 9000, true, true},
         {100, 0, false, false},       {64, 37, false, false},

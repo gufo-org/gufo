@@ -698,14 +698,13 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
     AssignError(error_msg, "quantized GEMM tier initialization failed");
     return nullptr;
   }
-  if (e->speculative()) {
-    int device;
-    hipDeviceProp_t properties;
-    e->halo_mtp_ = hipGetDevice(&device) == hipSuccess &&
-                   hipGetDeviceProperties(&properties, device) == hipSuccess &&
-                   properties.warpSize == 32 &&
-                   gufo::hip::IsStrixHalo(properties.gcnArchName);
-  }
+  int device;
+  hipDeviceProp_t properties;
+  e->halo_wave32_ = hipGetDevice(&device) == hipSuccess &&
+                    hipGetDeviceProperties(&properties, device) == hipSuccess &&
+                    properties.warpSize == 32 &&
+                    gufo::hip::IsStrixHalo(properties.gcnArchName);
+  e->halo_mtp_ = e->halo_wave32_ && e->speculative();
   if (!Check(PrepareW8A8GemmWave64(), "wide Q8 GEMM preparation", error_msg))
     return nullptr;
   // The first greedy verification otherwise resolves the shared argmax

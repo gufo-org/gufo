@@ -1937,8 +1937,11 @@ bool Executor::DefaultAttention(
   const bool gate_q8 = project_output && split &&
                        l.attn_out.type == GgmlType::kQ8_0 &&
                        l.attn_out.cols == q_dim && UnpaddedQ8(q_dim);
-  const bool merge_gate = gate_q8 && halo_mtp_ && default_stages_ &&
-                          kAttnSplits > 1 && s_.attn_partials != nullptr;
+  // A single decode row uses the same split and Q8_1 layout with or
+  // without a drafter. Keep wider non-speculative passes on their old path.
+  const bool merge_gate = gate_q8 && default_stages_ && kAttnSplits > 1 &&
+                          s_.attn_partials != nullptr &&
+                          (halo_mtp_ || (halo_wave32_ && n_tokens == 1));
   rocm::Attention(
       s_.q, s.k_cache, s.v_cache, mask, mask_words_, s_.ctx,
       split ? s_.attn_partials : nullptr, kAttnSplits, n_tokens, pos,

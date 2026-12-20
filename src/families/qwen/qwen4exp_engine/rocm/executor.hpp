@@ -1314,6 +1314,7 @@ private:
                                            std::string* error_msg) const;
   bool allow_decode_graphs_{true};
   bool allow_decode_overlap_{true};
+  bool halo_wave32_{false};
   bool halo_mtp_{false};
   bool reduce_output_hook_{false};
   /// Rollbacks of a verification leave the recurrent state for the next
