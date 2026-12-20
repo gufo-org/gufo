@@ -95,46 +95,46 @@ license.
 
 ## Quickstart
 
-Download Qwen3.8 Flash-Next and its DFlash2 draft model:
+This is the short form of the [quickstart](docs/quickstart.md): it runs Gufo in
+its container and serves Qwen4 35B-A3B, which needs about 40 GiB of free memory.
+
+Define `gufo` to run in the container, with the GPU and a writable models folder:
 
 ```sh
-hf download unsloth/Qwen3.8-Flash-Next-GGUF \
-  --revision d96201194f103c906994f283f504209dc8d2a10c \
-  --include "UD-Q4_K_XL/*" \
-  --local-dir models/flash-next
-hf download incoai/Qwen3.8-Flash-Next-DFlash2-GGUF \
-  --revision 4f5a39be8f0a9e9a573ac9824251830a8f4096d9 \
-  --include "Qwen3.8-Flash-Next-DFlash2-Q4_K_M.gguf" \
-  --local-dir models/flash-next
-```
-
-Define `gufo` to run in the container, with the GPU and the models folder:
-
-```sh
+mkdir -p models
 gufo() {
   podman run --rm -it --network host \
     --userns=keep-id:uid=1000,gid=1000 --group-add keep-groups \
     --device /dev/kfd --device /dev/dri --device /dev/accel/accel0 \
     --ulimit memlock=-1 \
-    -v ./models:/models:ro \
+    -e GUFO_MODELS_DIR=/models -v ./models:/models \
     -v gufo-extensions:/home/gufo/.local/share/gufo/extensions \
     ghcr.io/gufo-org/toolboxes/gufo-runtime:latest gufo "$@"
 }
 ```
 
+Download the model and its DFlash2 draft model, about 37 GB; Gufo checks every
+file:
+
+```sh
+gufo model install qwen4-35b-a3b-q4
+```
+
 Serve the model, then ask it something from another terminal:
 
 ```sh
-gufo serve llm --served-model-name flash-next \
-  --model /models/flash-next/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf \
-  --speculative dflash2 --dflash-model /models/flash-next/Qwen3.8-Flash-Next-DFlash2-Q4_K_M.gguf
+gufo serve llm --model qwen4-35b-a3b-q4 --served-model-name qwen \
+  --speculative dflash2 \
+  --dflash-model /models/qwen4-35b-a3b-q4/Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf
 
 curl http://localhost:8080/v1/chat/completions -H "Content-Type: application/json" \
-  -d '{"model": "flash-next", "messages": [{"role": "user", "content": "Say something"}]}'
+  -d '{"model": "qwen", "messages": [{"role": "user", "content": "Say something"}]}'
 ```
 
 Any OpenAI client works with the base URL `http://localhost:8080/v1`: Open
-WebUI, the OpenAI SDKs, Codex and other agents. If the GPU isn't found, see
+WebUI, the OpenAI SDKs, Codex and other agents. With less than 64 GiB of
+memory, pick a model that fits from [models](docs/models/README.md#memory). If
+the GPU isn't found, run `gufo diagnose` and see
 [troubleshooting](docs/troubleshooting.md#the-gpu-isnt-found). For the Debian
 or Arch Linux package, Nix, a source build or Windows, see
 [install](docs/install/README.md).
