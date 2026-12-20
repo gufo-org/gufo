@@ -403,8 +403,15 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
       return ForwardBody(session, n, 0, false, speculative, sparse, start_pos,
                          graph_pool_grid, 0, first_layer, error_msg);
     };
+    // A single layer before PLE is cheaper to enqueue directly on Halo.
+    // Keep the split and pool grid: the long suffix still replays and
+    // must see the same scratch layout after the prefix.
+    const bool direct_prefix = halo_mtp_ && default_stages_ && !plan &&
+                               session.mtp_enabled_ && speculative &&
+                               first_layer == 1 && c.hidden_size == 2048;
     constexpr std::uint64_t kPrefixKey = std::uint64_t{1} << 35;
-    if (!Run(session, key | kPrefixKey, graph, prefix, error_msg, false)) {
+    if (!Run(session, key | kPrefixKey, !direct_prefix, prefix, error_msg,
+             false, !direct_prefix)) {
       return false;
     }
   }
@@ -2464,7 +2471,14 @@ bool Executor::MtpForward(Session& session,
                    graph ? graph_pool : pool, hidden_source, output.trace,
                    output.kv_only, subset);
   };
-  if (!Run(session, key, graph, body, error_msg)) {
+  // One predictor layer per token. On Halo, recording a separate graph
+  // for every catch-up width, head and extension costs more than issuing
+  // these short passes directly, even with repeated recursive drafts.
+  const bool direct_token = halo_mtp_ && default_stages_ && !session.lora_ &&
+                            c.hidden_size == 2048 && output.token &&
+                            !output.candidates;
+  if (!Run(session, key, graph && !direct_token, body, error_msg, true,
+           !direct_token)) {
     return false;
   }
   if (output.token != nullptr) {
