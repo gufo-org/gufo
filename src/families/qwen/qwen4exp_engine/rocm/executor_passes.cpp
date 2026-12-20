@@ -2515,21 +2515,27 @@ bool Executor::MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
               1, c.rms_eps, stream_);
   // The hidden input: kept trunk rows from `hidden_row`, or the block's
   // own carried residual.
-  const float* hidden = s_.mtp_h;
-  if (hidden_source && control_host_->hidden_row >= 0) {
-    // Eager catch-up can normalize the trunk rows directly. Graphs use the
-    // device-selected source below because their hidden-row index can change
-    // on replay. Neither path modifies the trunk residual.
-    hidden = hidden_source +
-             static_cast<std::size_t>(control_host_->hidden_row) * hc_dim;
+  // Unlike the HC mixers, this norm spans the complete HC * H row. A graph
+  // must read the device index on every replay, not freeze the capture index.
+  if (halo_mtp_ && hc_dim == kMtpHiddenNormDim && !hidden_source &&
+      n <= kVecBatch) {
+    MtpHiddenNorm(session.mtp_.target_hidden, session.mtp_.h,
+                  &session.control_->hidden_row, l.nextn_hnorm.f32(), s_.mtp_h,
+                  n, c.rms_eps, stream_);
   } else {
-    MtpHidden(hidden_source ? hidden_source : session.mtp_.target_hidden,
-              session.mtp_.h, &session.control_->hidden_row, s_.mtp_h, n,
-              hc_dim, stream_);
+    const float* hidden = s_.mtp_h;
+    if (hidden_source && control_host_->hidden_row >= 0) {
+      // Eager catch-up can normalize the trunk rows directly.
+      hidden = hidden_source +
+               static_cast<std::size_t>(control_host_->hidden_row) * hc_dim;
+    } else {
+      MtpHidden(hidden_source ? hidden_source : session.mtp_.target_hidden,
+                session.mtp_.h, &session.control_->hidden_row, s_.mtp_h, n,
+                hc_dim, stream_);
+    }
+    RmsNormRows(hidden, l.nextn_hnorm.f32(), s_.mtp_h, n, hc_dim, 1, c.rms_eps,
+                stream_);
   }
-  // Unlike the HC mixers, this normalization spans the complete HC * H row.
-  RmsNormRows(hidden, l.nextn_hnorm.f32(), s_.mtp_h, n, hc_dim, 1, c.rms_eps,
-              stream_);
   if (trace && !copy_trace(s_.mtp_h + final_row, trace->normalized_hidden))
     return false;
   // These projections determine persistent draft KV. Use the same row-wise

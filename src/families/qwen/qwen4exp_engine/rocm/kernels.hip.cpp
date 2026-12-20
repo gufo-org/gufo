@@ -53,15 +53,11 @@ __global__ void RmsNormKernel(const float* x, const float* gamma, float* out,
 /// registers. Each thread keeps its elements and its fma chain in the same
 /// order, so the sums and the outputs are bit for bit those of the loop.
 template<unsigned kPer>
-__global__ void RmsNormCachedKernel(const float* x, const float* gamma,
-                                    float* out, std::uint32_t group_dim,
-                                    std::uint32_t groups, float eps) {
+__device__ __forceinline__ void RmsNormCachedRow(const float* src,
+                                                 const float* g, float* dst,
+                                                 std::uint32_t group_dim,
+                                                 float eps) {
   __shared__ float shared[32];
-  const std::size_t row = blockIdx.x;
-  const float* src = x + row * group_dim;
-  float* dst = out + row * group_dim;
-  const float* g =
-      gamma == nullptr ? nullptr : gamma + (row % groups) * group_dim;
   float v[kPer];
   float gv[kPer];
 #pragma unroll
@@ -83,6 +79,28 @@ __global__ void RmsNormCachedKernel(const float* x, const float* gamma,
   for (unsigned j = 0; j < kPer; ++j) {
     dst[threadIdx.x + j * kThreads] = Materialize(v[j] * scale) * gv[j];
   }
+}
+
+template<unsigned kPer>
+__global__ void RmsNormCachedKernel(const float* x, const float* gamma,
+                                    float* out, std::uint32_t group_dim,
+                                    std::uint32_t groups, float eps) {
+  const std::size_t row = blockIdx.x;
+  const float* g =
+      gamma == nullptr ? nullptr : gamma + (row % groups) * group_dim;
+  RmsNormCachedRow<kPer>(x + row * group_dim, g, out + row * group_dim,
+                         group_dim, eps);
+}
+
+__global__ void MtpHiddenNormKernel(const float* base, const float* alt,
+                                    const std::int32_t* index,
+                                    const float* gamma, float* dst, float eps) {
+  constexpr auto dim = kMtpHiddenNormDim;
+  static_assert(dim % kThreads == 0);
+  const std::size_t row = blockIdx.x;
+  const auto start = *index;
+  const float* src = start < 0 ? alt : base + (start + row) * dim;
+  RmsNormCachedRow<dim / kThreads>(src, gamma, dst + row * dim, dim, eps);
 }
 
 /// grid (hidden chunks of kThreads, tokens): the stream loop stays inside
@@ -1336,6 +1354,13 @@ void EmbedTokens(const void* table, WeightType type, const std::int32_t* tokens,
                  std::uint32_t streams, hipStream_t stream) {
   hipLaunchKernelGGL(EmbedKernel, dim3(n_tokens), dim3(kThreads), 0, stream,
                      table, type, tokens, res, hidden, streams);
+}
+
+void MtpHiddenNorm(const float* base, const float* alt, const std::int32_t* row,
+                   const float* gamma, float* dst, std::uint32_t n_tokens,
+                   float eps, hipStream_t stream) {
+  hipLaunchKernelGGL(MtpHiddenNormKernel, dim3(n_tokens), dim3(kThreads), 0,
+                     stream, base, alt, row, gamma, dst, eps);
 }
 
 void RmsNormRows(const float* x, const float* gamma, float* out,

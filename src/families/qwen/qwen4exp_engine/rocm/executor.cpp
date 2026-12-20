@@ -2,6 +2,7 @@
 
 #include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
 #include "src/platform/os/module.hpp"
+#include "src/runtime/hip/arch.hpp"
 
 namespace gufo::models::qwen4exp::rocm {
 
@@ -695,6 +696,14 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
   if (qwen4exp_mmq_init(0) != 0) {
     AssignError(error_msg, "quantized GEMM tier initialization failed");
     return nullptr;
+  }
+  if (e->speculative()) {
+    int device;
+    hipDeviceProp_t properties;
+    e->halo_mtp_ = hipGetDevice(&device) == hipSuccess &&
+                   hipGetDeviceProperties(&properties, device) == hipSuccess &&
+                   properties.warpSize == 32 &&
+                   gufo::hip::IsStrixHalo(properties.gcnArchName);
   }
   if (!Check(PrepareW8A8GemmWave64(), "wide Q8 GEMM preparation", error_msg))
     return nullptr;

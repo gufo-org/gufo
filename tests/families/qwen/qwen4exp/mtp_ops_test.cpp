@@ -40,6 +40,48 @@ auto Allocate(std::size_t count) {
   return std::unique_ptr<T, DeviceDelete>(pointer);
 }
 
+void CheckSelectedHiddenNorm() {
+  constexpr auto dim = q::kMtpHiddenNormDim;
+  std::vector<float> rows(10 * dim);
+  std::uint32_t state = 17;
+  for (auto& v : rows) {
+    state = state * 1664525U + 1013904223U;
+    v = static_cast<float>(static_cast<int>(state >> 16) - 32768) / 8192.0F;
+  }
+  auto src = Allocate<float>(rows.size());
+  auto dst = Allocate<float>(8 * dim);
+  auto index = Allocate<std::int32_t>(1);
+  CheckHip(hipMemcpy(src.get(), rows.data(), rows.size() * sizeof(float),
+                     hipMemcpyHostToDevice),
+           "hidden rows");
+  const auto* carry = src.get() + 8 * dim;
+  const auto* gamma = carry + dim;
+  for (int n = 1; n <= 8; ++n) {
+    std::vector<float> expected(n * dim), actual(n * dim);
+    const auto bytes = expected.size() * sizeof(float);
+    for (int start = n == 1 ? -1 : 0; start + n <= 8; ++start) {
+      CheckHip(
+          hipMemcpy(index.get(), &start, sizeof(start), hipMemcpyHostToDevice),
+          "hidden index");
+      q::MtpHidden(src.get(), carry, index.get(), dst.get(), n, dim, nullptr);
+      q::RmsNormRows(dst.get(), gamma, dst.get(), n, dim, 1, 1e-6F, nullptr);
+      CheckHip(
+          hipMemcpy(expected.data(), dst.get(), bytes, hipMemcpyDeviceToHost),
+          "separate hidden norm");
+      CheckHip(hipMemset(dst.get(), 0xff, bytes), "clear hidden norm");
+      q::MtpHiddenNorm(src.get(), carry, index.get(), gamma, dst.get(), n,
+                       1e-6F, nullptr);
+      CheckHip(
+          hipMemcpy(actual.data(), dst.get(), bytes, hipMemcpyDeviceToHost),
+          "selected hidden norm");
+      if (std::memcmp(expected.data(), actual.data(), bytes) != 0)
+        throw std::runtime_error("MTP hidden norm differs at " +
+                                 std::to_string(start) + " width " +
+                                 std::to_string(n));
+    }
+  }
+}
+
 void CheckPenaltyArgmax(std::uint32_t vocab) {
   namespace sampling = gufo::sampling;
   // Ragged vocabularies end at the allocation boundary, with every MTP width.
@@ -943,6 +985,7 @@ void CheckQ4KSketch(std::uint32_t kCols) {
 
 int main() {
   try {
+    CheckSelectedHiddenNorm();
     CheckQ4KDraftHead();
     CheckQ4KSketch(2048);
     CheckQ4KSketch(2560);

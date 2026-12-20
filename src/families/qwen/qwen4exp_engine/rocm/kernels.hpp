@@ -1056,6 +1056,13 @@ void MtpHidden(const float* base, const float* alt, const std::int32_t* row,
                float* dst, std::uint32_t n_tokens, std::uint32_t width,
                hipStream_t stream);
 
+/// MtpHidden followed by one RMS norm over the full residual. A negative
+/// device index selects the single carried row, not a trunk checkpoint.
+inline constexpr std::uint32_t kMtpHiddenNormDim = 8192;
+void MtpHiddenNorm(const float* base, const float* alt, const std::int32_t* row,
+                   const float* gamma, float* dst, std::uint32_t n_tokens,
+                   float eps, hipStream_t stream);
+
 /// Add the projected embedding once to each projected hidden branch.
 void MtpAddEmbedding(const float* embedding, float* residual,
                      std::uint32_t n_tokens, std::uint32_t hidden,
