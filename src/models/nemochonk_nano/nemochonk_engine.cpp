@@ -962,6 +962,7 @@ void Engine::CheckMoeFold(DeviceBlock& b) const {
     return;
   const int experts = static_cast<int>(Config::kExperts);
   b.fold_up = hipk::Mxfp4ScaleRange(stream_, b.up_exps, experts).FoldExact();
+  (void)hipk::TryPackMxfp4E2(stream_, b.up_exps, experts);
   b.fold_down =
       hipk::Mxfp4ScaleRange(stream_, b.down_exps, experts).FoldExact();
 }

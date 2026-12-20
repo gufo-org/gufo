@@ -164,6 +164,7 @@ __device__ __forceinline__ v16h Fp4ToHalfFold(uint4 q, int shift, uint2 t) {
 struct GemmArgs {
   const std::uint8_t* wq;  // Q8 int8 rows, or MXFP4 nibbles [e][n][k/32][16]
   const std::uint8_t* ws;  // Q8 F16 scales [n][k/32], or E8M0 [e][n][k/32]
+  const uint2* we2;        // optional 2-bit delta-packed E8M0 [e][n] (k == 768)
   int n, k, ldq;           // ldq: Q8 bytes between rows
   const float* x;
   int ldx;
@@ -946,13 +947,31 @@ struct SlotW {
 // i), so down reads contiguous rows of half the bytes without a gather.
 enum HMode : int { kHF32 = 0, kHWriteF16 = 1, kHReadF16 = 2 };
 
+/// Unpack 2 or 4 consecutive E8M0 exponents starting at block `blk` (multiple
+/// of 2 or 4) from a 2-bit delta-packed uint2 (k == 768, kb == 24).
+template<int kCount>
+__device__ inline unsigned UnpackE2(uint2 pk, int blk) {
+  static_assert(kCount == 2 || kCount == 4, "kCount must be 2 or 4");
+  const unsigned base = pk.x & 0xFFu;
+  const unsigned d = (blk < 12) ? (pk.x >> (8 + 2 * blk))
+                                : (pk.y >> (2 * (blk - 12)));
+  if constexpr (kCount == 2) {
+    return (base + (d & 3u)) | ((base + ((d >> 2) & 3u)) << 8);
+  } else {
+    const unsigned spread = (d & 3u) | ((d & 0xCu) << 6) | ((d & 0x30u) << 12) |
+                            ((d & 0xC0u) << 18);
+    return base * 0x01010101u + spread;
+  }
+}
+
 template<bool Split, int TM, int TQ, int KS, int U, int QB, bool Whole, int HB,
          bool Fold, int NA>
 __device__ __forceinline__ void MoeUnit(const GemmArgs& g,
                                         const std::uint8_t* __restrict__ wq,
                                         const std::uint8_t* __restrict__ ws,
-                                        int row0, int rows, int start,
-                                        int count, _Float16* lds) {
+                                        const uint2* __restrict__ we2, int row0,
+                                        int rows, int start, int count,
+                                        _Float16* lds) {
   using C = MoeCfg<Split, TM, TQ, KS, U, QB, Whole>;
   static_assert(HB == kHF32 || !Split, "f16 h only without the split");
   static_assert(!Fold || (!Split && C::kSlot % 2 == 0),
@@ -1042,13 +1061,17 @@ __device__ __forceinline__ void MoeUnit(const GemmArgs& g,
       for (int i = 0; i < QB; ++i)
         ring[u][q].q[i] = wp[i];
       if constexpr (kSlot == 2)
-        ring[u][q].e[0] = *reinterpret_cast<const unsigned short*>(
-            ws + Mxfp4Index(0, r, blk, g.n, kb));
+        ring[u][q].e[0] =
+            we2 ? UnpackE2<2>(we2[r], blk)
+                : static_cast<unsigned>(*reinterpret_cast<const unsigned short*>(
+                      ws + Mxfp4Index(0, r, blk, g.n, kb)));
       else
 #pragma unroll
         for (int i = 0; i < kSlot / 4; ++i)
-          ring[u][q].e[i] = *reinterpret_cast<const unsigned*>(
-              ws + Mxfp4Index(0, r, blk + 4 * i, g.n, kb));
+          ring[u][q].e[i] = we2 ? UnpackE2<4>(we2[r], blk + 4 * i)
+                                : *reinterpret_cast<const unsigned*>(
+                                      ws + Mxfp4Index(0, r, blk + 4 * i, g.n,
+                                                      kb));
     }
   };
   const auto swap_halves = [](unsigned v) {
@@ -1244,7 +1267,7 @@ __device__ inline uint4 Transpose4(uint4 v, const Transpose4Sel& t) {
 constexpr int kMoeRegWNa = 6;  // fragments of the largest tile (96 tokens)
 
 template<int NA, bool Up, int NW, int KC, bool Pair, bool Fold = false,
-         bool Mixed = false, bool XH = false>
+         bool Mixed = false, bool XH = false, bool E2 = false>
 __global__ __launch_bounds__(NW* kWave) void MoeRegWKernel(GemmArgs g) {
   // XH: up's latent already F16 (the values staging rounds F32 to).
   constexpr int kThreads = NW * kWave, kUnitRows = 16 * NW;
@@ -1315,6 +1338,8 @@ __global__ __launch_bounds__(NW* kWave) void MoeRegWKernel(GemmArgs g) {
       const unsigned e = row / g.n, r = row - e * g.n;
       return *reinterpret_cast<const unsigned*>(
           g.ws + Mxfp4PairScale(e, r, c * kCb, g.n, kb));
+    } else if constexpr (E2) {
+      return UnpackE2<kCb>(g.we2[row], c * kCb);
     } else {
       const std::uint8_t* p = g.ws + at(row, c);
       if constexpr (kCb == 4)
@@ -1653,21 +1678,22 @@ __global__ __launch_bounds__(256) void MoeStreamKernel(GemmArgs g,
     const std::size_t e = static_cast<std::size_t>(td.x);
     const std::uint8_t* wq = g.wq + e * g.n * kb * 16;
     const std::uint8_t* ws = g.ws + e * g.n * kb;
+    const uint2* we2 = g.we2 ? g.we2 + e * g.n : nullptr;
     const int row0 = part * rows_per_unit;
     if (TM == 1 || td.z <= 16)
       MoeUnit<Split, TM, TQ, KS, U, QB, Whole, HB, Fold, 1>(
-          g, wq, ws, row0, rows_per_unit, td.y, td.z, lds);
+          g, wq, ws, we2, row0, rows_per_unit, td.y, td.z, lds);
     else if (TM == 2 || td.z <= 32) {
       if constexpr (TM >= 2)
         MoeUnit<Split, TM, TQ, KS, U, QB, Whole, HB, Fold, 2>(
-            g, wq, ws, row0, rows_per_unit, td.y, td.z, lds);
+            g, wq, ws, we2, row0, rows_per_unit, td.y, td.z, lds);
     } else if (TM == 3 || td.z <= 48) {
       if constexpr (TM >= 3)
         MoeUnit<Split, TM, TQ, KS, U, QB, Whole, HB, Fold, 3>(
-            g, wq, ws, row0, rows_per_unit, td.y, td.z, lds);
+            g, wq, ws, we2, row0, rows_per_unit, td.y, td.z, lds);
     } else if constexpr (TM >= 4) {
       MoeUnit<Split, TM, TQ, KS, U, QB, Whole, HB, Fold, 4>(
-          g, wq, ws, row0, rows_per_unit, td.y, td.z, lds);
+          g, wq, ws, we2, row0, rows_per_unit, td.y, td.z, lds);
     }
     static_assert(TM <= 4, "fragment-count dispatch");
   }
@@ -2287,16 +2313,17 @@ void LaunchMoe(hipStream_t s, const GemmArgs& g) {
 }
 
 /// kF16: one Reg-W launch per tile class, the largest tiles first.
-template<bool Up, bool Fold = false, bool XH = false, int NA = kMoeRegWNa>
+template<bool Up, bool Fold = false, bool XH = false, bool E2 = false,
+         int NA = kMoeRegWNa>
 void LaunchMoeRegW(hipStream_t s, const GemmArgs& g) {
   if constexpr (NA > 0) {
     constexpr int kNw = 16, kKc = 128;
     // Down rows are 2 KiB long: whole lines per load (Pair).
     constexpr auto kernel =
-        MoeRegWKernel<NA, Up, kNw, kKc, !Up, Fold, false, XH>;
+        MoeRegWKernel<NA, Up, kNw, kKc, !Up, Fold, false, XH, E2>;
     static const int grid = PersistentGrid(kernel, kNw * kWave);
     kernel<<<grid, kNw * kWave, 0, s>>>(g);
-    LaunchMoeRegW<Up, Fold, XH, NA - 1>(s, g);
+    LaunchMoeRegW<Up, Fold, XH, E2, NA - 1>(s, g);
   }
 }
 
@@ -2316,6 +2343,7 @@ void MoeGemm(hipStream_t s, const Mxfp4Experts& w, const float* x, int ldx,
   GemmArgs g{};
   g.wq = w.qs;
   g.ws = w.e;
+  g.we2 = w.e2;
   g.n = w.n;
   g.k = w.k;
   g.x = x;
@@ -2337,11 +2365,22 @@ void MoeGemm(hipStream_t s, const Mxfp4Experts& w, const float* x, int ldx,
     LaunchMoe<true, true>(s, g);
   } else if (up) {
     // xh: x holds F16 (kF16 / kF16Fold only).
-    if (p == ActPrecision::kF16Fold)
-      xh ? LaunchMoeRegW<true, true, true>(s, g)
-         : LaunchMoeRegW<true, true>(s, g);
-    else
-      xh ? LaunchMoeRegW<true, false, true>(s, g) : LaunchMoeRegW<true>(s, g);
+    const bool e2 = w.e2 != nullptr;
+    if (p == ActPrecision::kF16Fold) {
+      if (e2)
+        xh ? LaunchMoeRegW<true, true, true, true>(s, g)
+           : LaunchMoeRegW<true, true, false, true>(s, g);
+      else
+        xh ? LaunchMoeRegW<true, true, true, false>(s, g)
+           : LaunchMoeRegW<true, true, false, false>(s, g);
+    } else {
+      if (e2)
+        xh ? LaunchMoeRegW<true, false, true, true>(s, g)
+           : LaunchMoeRegW<true, false, false, true>(s, g);
+      else
+        xh ? LaunchMoeRegW<true, false, true, false>(s, g)
+           : LaunchMoeRegW<true, false, false, false>(s, g);
+    }
   } else {
     // Down: all classes in one launch (the tail classes' short launches
     // under-fill the device; measured -1 ms per layer on real routing).
