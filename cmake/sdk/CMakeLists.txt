@@ -143,8 +143,36 @@ endif()
 set(GUFO_SURFACE_DIGESTS "${CMAKE_CURRENT_LIST_DIR}/surface-digests.txt")
 gufo_extension_build_id(build_id)
 if(NOT build_id STREQUAL GUFO_SDK_BUILD_ID)
+  # Name the entries that differ, such as a compiler version, so the reader
+  # sees what to install without comparing the two files.
+  # Values such as CMAKE_HIP_ARCHITECTURES hold ";": shown as "," so each
+  # line stays one list element.
+  foreach(side here sdk)
+    if(side STREQUAL here)
+      file(READ "${CMAKE_BINARY_DIR}/extension-build-id.txt" text)
+    else()
+      file(READ "${CMAKE_CURRENT_LIST_DIR}/extension-build-id.txt" text)
+    endif()
+    string(REPLACE ";" "," text "${text}")
+    string(REPLACE "\n" ";" ${side}_lines "${text}")
+  endforeach()
+  set(differences "")
+  foreach(line IN LISTS sdk_lines)
+    if(line MATCHES "^([^=]+)=(.*)$" AND NOT line IN_LIST here_lines)
+      set(key "${CMAKE_MATCH_1}")
+      set(sdk_value "${CMAKE_MATCH_2}")
+      set(here_value "(unset)")
+      foreach(other IN LISTS here_lines)
+        if(other MATCHES "^([^=]+)=(.*)$" AND CMAKE_MATCH_1 STREQUAL key)
+          set(here_value "${CMAKE_MATCH_2}")
+        endif()
+      endforeach()
+      string(APPEND differences "\n  ${key}: gufo ${sdk_value}, here ${here_value}")
+    endif()
+  endforeach()
   message(FATAL_ERROR "this toolchain does not match the gufo build that "
-    "installed this SDK: build identity ${build_id}, gufo ${GUFO_SDK_BUILD_ID}. "
+    "installed this SDK: build identity ${build_id}, gufo ${GUFO_SDK_BUILD_ID}."
+    "${differences}\n"
     "Compare ${CMAKE_BINARY_DIR}/extension-build-id.txt with "
     "${CMAKE_CURRENT_LIST_DIR}/extension-build-id.txt.")
 endif()
