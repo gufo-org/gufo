@@ -4285,6 +4285,55 @@ void NearTailDiskBranchSurvivesRestart() {
   }
   std::filesystem::remove_all(directory);
 }
+// A branch diverging at its own stable boundary shares the prompt target
+// itself. Within the disk step of an earlier checkpoint, that learned branch
+// point is still written, so a later branch restores it after a restart.
+void SharedStableTargetIsWrittenDespiteDiskStep() {
+  for (const bool in_pass : {false, true}) {
+    const TemporaryDirectory temp("gufo-component-shared-target-test");
+    const std::filesystem::path directory = temp.path();
+    const TextRunnerDiskCacheOptions disk{.directory = directory.string(),
+                                          .capacity_bytes = 1 << 24,
+                                          .staging_capacity_bytes = 7,
+                                          .min_checkpoint_step_tokens = 2048};
+    std::vector<TextRunnerToken> seed(3200);
+    std::iota(seed.begin(), seed.end(), 10);
+    constexpr std::size_t kStable = 1600;
+    const auto branch = [&](TextRunnerToken tail) {
+      auto prompt =
+          std::vector<TextRunnerToken>(seed.begin(), seed.begin() + kStable);
+      prompt.resize(kStable + 100, tail);
+      return prompt;
+    };
+    {
+      auto runner = std::make_shared<Runner>();
+      runner->in_pass = in_pass;
+      runner->max_in_pass_tail = std::numeric_limits<std::size_t>::max();
+      TextRunnerPool pool(runner, 1, disk);
+      auto first = pool.Acquire({seed.begin(), seed.begin() + 1000});
+      Prefill(first);
+      (void)Generate(first);
+      (void)first.Commit();
+      auto whole = pool.Acquire(seed);
+      Prefill(whole);
+      (void)Generate(whole);
+      (void)whole.Commit();
+      auto fork = pool.Acquire(branch(9999), sampling::SamplingConfig{}, {}, {},
+                               true, kStable);
+      assert(fork.cached_prompt_tokens() == 1000);
+      Prefill(fork);
+      (void)Generate(fork);
+      (void)fork.Commit();
+    }
+    auto runner = std::make_shared<Runner>();
+    TextRunnerPool pool(runner, 1, disk);
+    auto restored = pool.Acquire(branch(8888));
+    assert(restored.cache_disk_hit());
+    assert(restored.cached_prompt_tokens() == kStable &&
+           "the shared stable boundary was refused by the disk step");
+    restored.Invalidate();
+  }
+}
 void UnbackedDeepRowsSurviveDiskRestart() {
   struct Gate {
     std::atomic<bool> entered{false};
@@ -8655,6 +8704,7 @@ int main() {
   DiskDirectoryHasOneOwner();
   GridDoesNotSuppressFirstDiskPrompt();
   NearTailDiskBranchSurvivesRestart();
+  SharedStableTargetIsWrittenDespiteDiskStep();
   UnbackedDeepRowsSurviveDiskRestart();
   // Without private state is the shape of a model with only attention.
   for (const bool private_state : {true, false}) {

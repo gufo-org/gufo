@@ -857,7 +857,7 @@ struct TextRunnerPool::Request::Impl {
                               snapshot_tokens.size() == prompt.size()),
           retain_fallback && snapshot_tokens.size() == prompt.size()
               ? SnapshotPurpose::kRetry
-              : SnapshotPurpose::kContinuation,
+              : PromptPurpose(snapshot_tokens.size()),
           snapshot_tokens);
     } catch (...) {
       return;
@@ -983,6 +983,15 @@ struct TextRunnerPool::Request::Impl {
         std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - started)
             .count();
+  }
+
+  /// A prompt target other requests share is a learned branch point; disk
+  /// spacing must not skip it.
+  SnapshotPurpose PromptPurpose(std::size_t position) const noexcept {
+    return std::ranges::find(shared_checkpoints, position) !=
+                   shared_checkpoints.end()
+               ? SnapshotPurpose::kBranchPoint
+               : SnapshotPurpose::kContinuation;
   }
 
   /// Retains an intermediate checkpoint at `position` while the runner
@@ -1237,9 +1246,9 @@ std::size_t TextRunnerPool::Request::ShareCheckpoint(
                                                                  : target;
   if (position == target && !std::ranges::binary_search(checkpoints, target))
     checkpoints.insert(std::ranges::upper_bound(checkpoints, target), target);
-  // Prompt snapshots are retained as continuation boundaries already.
-  if (std::ranges::binary_search(checkpoints, position))
-    impl_->shared_checkpoints.push_back(position);
+  // A prompt target is retained as a continuation either way. Recording it
+  // too keeps it a learned branch point, written despite disk spacing.
+  impl_->shared_checkpoints.push_back(position);
   return position;
 }
 
@@ -1368,7 +1377,8 @@ TextPrefillStep TextRunnerPool::Request::Prefill(std::size_t max_input_tokens,
             impl_->lease->TryReserveSnapshot(
                 *bytes, snapshot_position,
                 impl_->retain_fallback && impl_->fallback_position == 0,
-                SnapshotPurpose::kContinuation, impl_->snapshot_tokens)) {
+                impl_->PromptPurpose(snapshot_position),
+                impl_->snapshot_tokens)) {
           impl_->snapshot_bytes = *bytes;
           impl_->retain_snapshot = true;
           impl_->prompt_snapshot_attempted = true;
@@ -1441,7 +1451,7 @@ TextPrefillStep TextRunnerPool::Request::Prefill(std::size_t max_input_tokens,
                               .first(capture.position);
       taken.refused = !impl_->lease->TryReserveSnapshot(
           taken.bytes, capture.position, taken.preserve,
-          SnapshotPurpose::kContinuation, tokens);
+          impl_->PromptPurpose(capture.position), tokens);
       if (!taken.refused)
         taken.snapshot = impl_->lease->Capture();
     } catch (...) {
@@ -1545,12 +1555,12 @@ TextPrefillStep TextRunnerPool::Request::Prefill(std::size_t max_input_tokens,
     impl_->snapshot_bytes = taken.bytes;
     // Checkpoints captured after it in the pass reserved for themselves.
     // Publication admits under the lease's reservation, so restore this
-    // target's continuation purpose first. A step whose later pass was
+    // target's own purpose first. A step whose later pass was
     // cancelled may stop at the target itself; its capture stays valid.
     const bool reserved =
         taken.snapshot && impl_->lease->TryReserveSnapshot(
                               taken.bytes, taken.position, taken.preserve,
-                              SnapshotPurpose::kContinuation,
+                              impl_->PromptPurpose(taken.position),
                               std::span<const TextRunnerToken>(impl_->prompt)
                                   .first(taken.position));
     if (!reserved || impl_->prefill_offset < taken.position ||
