@@ -47,7 +47,7 @@ void CheckBatchBackoffRecovery() {
   Require(ordinary.Restore(state) && recovered.Restore(state),
           "captured acceptance/backoff state was rejected");
   ordinary.Observe(1, 1, 150, 0);
-  recovered.Observe(1, 1, 150, 0, false, true);
+  recovered.Observe(1, 1, 150, 0, false, qfn::MtpBackoff::kPlannedGreedy);
   const auto a = ordinary.State(), b = recovered.State();
   Require(a.retry_tokens == 13 && b.retry_tokens == 0,
           "profitable batch evidence did not supersede stale backoff");
@@ -66,13 +66,13 @@ void CheckBatchBackoffRecovery() {
             "recovery changed restored or budget-limited choices");
 
   Require(recovered.Restore(state), "backoff fixture restore failed");
-  recovered.Observe(0, 0, 150, 0, false, true);
+  recovered.Observe(0, 0, 150, 0, false, qfn::MtpBackoff::kPlannedGreedy);
   Require(recovered.State().retry_tokens == 13,
           "an empty observation cleared the AR interval");
   state.successes.fill(0.001F);
   state.failures.fill(1.0F);
   Require(recovered.Restore(state), "poor acceptance state was rejected");
-  recovered.Observe(0, 1, 150, 0, false, true);
+  recovered.Observe(0, 1, 150, 0, false, qfn::MtpBackoff::kPlannedGreedy);
   Require(
       recovered.State().retry_tokens == 16 && recovered.Choose(7, 150, 1) == 0,
       "unprofitable batch evidence incorrectly bypassed backoff");

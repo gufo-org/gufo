@@ -47,7 +47,7 @@ void CheckBatchBackoffRecovery() {
   Require(ordinary.Restore(state) && recovered.Restore(state),
           "captured acceptance/backoff state was rejected");
   ordinary.Observe(1, 1, 150, 0);
-  recovered.Observe(1, 1, 150, 0, false, true);
+  recovered.Observe(1, 1, 150, 0, false, qfn::MtpBackoff::kPlannedGreedy);
   const auto a = ordinary.State(), b = recovered.State();
   Require(a.retry_tokens == 13 && b.retry_tokens == 0,
           "profitable batch evidence did not supersede stale backoff");
@@ -66,16 +66,38 @@ void CheckBatchBackoffRecovery() {
             "recovery changed restored or budget-limited choices");
 
   Require(recovered.Restore(state), "backoff fixture restore failed");
-  recovered.Observe(0, 0, 150, 0, false, true);
+  recovered.Observe(0, 0, 150, 0, false, qfn::MtpBackoff::kPlannedGreedy);
   Require(recovered.State().retry_tokens == 13,
           "an empty observation cleared the AR interval");
   state.successes.fill(0.001F);
   state.failures.fill(1.0F);
   Require(recovered.Restore(state), "poor acceptance state was rejected");
-  recovered.Observe(0, 1, 150, 0, false, true);
+  recovered.Observe(0, 1, 150, 0, false, qfn::MtpBackoff::kPlannedGreedy);
   Require(
       recovered.State().retry_tokens == 16 && recovered.Choose(7, 150, 1) == 0,
       "unprofitable batch evidence incorrectly bypassed backoff");
+}
+
+void CheckSoloGreedyRecovery() {
+  qfn::MtpLengthController solo(kCosts, 7), sampled(kCosts, 7);
+  constexpr auto mode = qfn::MtpBackoff::kSoloGreedy;
+  // A brief run of missed anchors makes the EWMA dip below break-even.
+  for (int i = 0; i < 3; ++i) {
+    solo.Observe(0, 1, 150, 1, false, mode);
+    sampled.Observe(0, 1, 150, 1);
+  }
+  Require(solo.Choose(1, 150) == 1 && sampled.Choose(1, 150) == 0,
+          "solo greedy paused too soon or changed seeded sampling");
+  qfn::MtpLengthController resumed(kCosts, 7);
+  Require(resumed.Restore(solo.State()), "solo probe restore failed");
+  resumed.Observe(3, 3, 151, 1, false, mode);
+  Require(resumed.Choose(7, 154) > 1, "accepted probe did not recover");
+  for (int i = 0; i < 2; ++i)
+    solo.Observe(0, 1, 151 + i, 1, false, mode);
+  Require(solo.Choose(7, 153) == 0, "persistent misses never backed off");
+  for (int i = 0; i < 16; ++i)
+    solo.ObserveArToken();
+  Require(solo.Choose(1, 169) == 1, "solo backoff did not expire");
 }
 
 void CheckLengthController() {
@@ -638,6 +660,7 @@ int main() {
     CheckVerificationBoundaries();
     CheckLengthController();
     CheckBatchBackoffRecovery();
+    CheckSoloGreedyRecovery();
     CheckOccupancyOverride();
     CheckPolicyConcurrency();
     CheckCalibratedCosts();
