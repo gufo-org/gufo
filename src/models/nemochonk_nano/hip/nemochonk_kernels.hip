@@ -96,47 +96,97 @@ __global__ __launch_bounds__(kWaves* kWave) void GemvQ8Kernel(
   const int t0 = blockIdx.y * kTokens;
   const int nt = kExact ? kTokens : min(kTokens, rows - t0);
   const int kb = k / 32;
+  __shared__ float4 sx[kTokens >= 3 ? kTokens : 1][4][kWave];
   float acc[kRows][kTokens] = {};
-  for (int off = lane * 16; off < k; off += 512) {
-    int4 q[kRows];
-    float sc[kRows];
+  for (int off0 = 0; off0 < k; off0 += 512) {
+    const int off = off0 + lane * 16;
+    if constexpr (kTokens >= 3) {
+      if (wave < kTokens && (kExact || wave < nt) && off < k) {
+        const float4* xp = reinterpret_cast<const float4*>(
+            x + static_cast<std::size_t>(t0 + wave) * ldx + off);
 #pragma unroll
-    for (int r = 0; r < kRows; ++r) {
-      const int row = min(row0 + r, n - 1);
-      q[r] = *reinterpret_cast<const int4*>(
-          qs + static_cast<std::size_t>(row) * ldq + off);
-      sc[r] = __half2float(d[static_cast<std::size_t>(row) * kb + off / 32]);
+        for (int i = 0; i < 4; ++i)
+          sx[wave][i][lane] = xp[i];
+      }
+      __syncthreads();
     }
-#pragma unroll
-    for (int tt = 0; tt < kTokens; ++tt) {
-      if constexpr (!kExact) {
-        if (tt >= nt)
-          break;
-      }
-      const float4* xp = reinterpret_cast<const float4*>(
-          x + static_cast<std::size_t>(t0 + tt) * ldx + off);
-      float xv[16];
-#pragma unroll
-      for (int i = 0; i < 4; ++i) {
-        const float4 v = xp[i];
-        xv[4 * i] = v.x;
-        xv[4 * i + 1] = v.y;
-        xv[4 * i + 2] = v.z;
-        xv[4 * i + 3] = v.w;
-      }
+    if (off < k) {
+      int4 q[kRows];
+      float sc[kRows];
 #pragma unroll
       for (int r = 0; r < kRows; ++r) {
-        const int w4[4] = {q[r].x, q[r].y, q[r].z, q[r].w};
-        float s = 0.0f;
+        const int row = min(row0 + r, n - 1);
+        q[r] = *reinterpret_cast<const int4*>(
+            qs + static_cast<std::size_t>(row) * ldq + off);
+        sc[r] = __half2float(d[static_cast<std::size_t>(row) * kb + off / 32]);
+      }
+      if constexpr (kTokens >= 3) {
+        float qw[kRows][16];
 #pragma unroll
-        for (int i = 0; i < 16; ++i) {
-          const float qv = static_cast<float>(
-              static_cast<std::int8_t>(w4[i / 4] >> (8 * (i % 4))));
-          s = fmaf(qv, xv[i], s);
+        for (int r = 0; r < kRows; ++r) {
+          const int w4[4] = {q[r].x, q[r].y, q[r].z, q[r].w};
+#pragma unroll
+          for (int i = 0; i < 16; ++i)
+            qw[r][i] = static_cast<float>(
+                static_cast<std::int8_t>(w4[i / 4] >> (8 * (i % 4))));
         }
-        acc[r][tt] = fmaf(sc[r], s, acc[r][tt]);
+#pragma unroll
+        for (int tt = 0; tt < kTokens; ++tt) {
+          if constexpr (!kExact) {
+            if (tt >= nt)
+              break;
+          }
+          float s[kRows] = {};
+#pragma unroll
+          for (int i = 0; i < 4; ++i) {
+            const float4 v = sx[tt][i][lane];
+#pragma unroll
+            for (int r = 0; r < kRows; ++r) {
+              s[r] = fmaf(qw[r][4 * i + 0], v.x, s[r]);
+              s[r] = fmaf(qw[r][4 * i + 1], v.y, s[r]);
+              s[r] = fmaf(qw[r][4 * i + 2], v.z, s[r]);
+              s[r] = fmaf(qw[r][4 * i + 3], v.w, s[r]);
+            }
+          }
+#pragma unroll
+          for (int r = 0; r < kRows; ++r)
+            acc[r][tt] = fmaf(sc[r], s[r], acc[r][tt]);
+        }
+      } else {
+#pragma unroll
+        for (int tt = 0; tt < kTokens; ++tt) {
+          if constexpr (!kExact) {
+            if (tt >= nt)
+              break;
+          }
+          const float4* xp = reinterpret_cast<const float4*>(
+              x + static_cast<std::size_t>(t0 + tt) * ldx + off);
+          float xv[16];
+#pragma unroll
+          for (int i = 0; i < 4; ++i) {
+            const float4 v = xp[i];
+            xv[4 * i] = v.x;
+            xv[4 * i + 1] = v.y;
+            xv[4 * i + 2] = v.z;
+            xv[4 * i + 3] = v.w;
+          }
+#pragma unroll
+          for (int r = 0; r < kRows; ++r) {
+            const int w4[4] = {q[r].x, q[r].y, q[r].z, q[r].w};
+            float s = 0.0f;
+#pragma unroll
+            for (int i = 0; i < 16; ++i) {
+              const float qv = static_cast<float>(
+                  static_cast<std::int8_t>(w4[i / 4] >> (8 * (i % 4))));
+              s = fmaf(qv, xv[i], s);
+            }
+            acc[r][tt] = fmaf(sc[r], s, acc[r][tt]);
+          }
+        }
       }
     }
+    if constexpr (kTokens >= 3)
+      __syncthreads();
   }
 #pragma unroll
   for (int r = 0; r < kRows; ++r) {
@@ -3149,8 +3199,20 @@ void GemvQ8(hipStream_t s, const Q8Matrix& w, const float* x, int ldx, float* y,
     case 4:
       dispatch_small.template operator()<4, true>();
       break;
+    case 5:
+      run.template operator()<5, 2, 8, true>();
+      break;
+    case 6:
+      run.template operator()<6, 2, 8, true>();
+      break;
+    case 7:
+      run.template operator()<7, 2, 8, true>();
+      break;
     default:
-      run.template operator()<8, 2, 8, false>();
+      if (rows % 8 == 0)
+        run.template operator()<8, 2, 8, true>();
+      else
+        run.template operator()<8, 2, 8, false>();
       break;
   }
 }
