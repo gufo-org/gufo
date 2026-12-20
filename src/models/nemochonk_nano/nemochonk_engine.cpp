@@ -1060,7 +1060,7 @@ void Engine::MqaMixer(const DeviceBlock& b, Session::Mqa& m, Scratch& sc,
         1.0f / std::sqrt(static_cast<float>(C::kIdxDim * C::kIdxHeads));
     // Score rows of the pass's longest key range (not the context's), as
     // many as the buffer holds: a few large launches instead of many small.
-    const std::size_t ld = n_kv;
+    const std::size_t ld = (n_kv + 3u) & ~std::size_t{3};
     const int chunk = static_cast<int>(std::clamp<std::size_t>(
         sc.score_floats / ld, 1, static_cast<std::size_t>(rows)));
     for (int r0 = 0; r0 < rows; r0 += chunk) {
@@ -1079,7 +1079,7 @@ void Engine::MqaMixer(const DeviceBlock& b, Session::Mqa& m, Scratch& sc,
           (static_cast<std::size_t>(nr) * ld + 3u) & ~std::size_t{3};
       const std::size_t need =
           (hipk::TopKScratchBytes(nr, kv) + sizeof(float) - 1) / sizeof(float);
-      void* topk_scratch = (nr <= 4 && used + need <= sc.score_floats)
+      void* topk_scratch = (nr <= 8 && used + need <= sc.score_floats)
                                ? static_cast<void*>(sc.score + used)
                                : nullptr;
       hipk::TopK(st, sc.score, static_cast<int>(ld), p0 + r0, nr, C::kIdxTopK,
@@ -1143,7 +1143,7 @@ void Engine::BatchMixer(const DeviceBlock& b, int il, Scratch& sc, int rows) {
     const std::size_t n_kv = L.pos0 + static_cast<std::size_t>(L.rows);
     const bool sparse = n_kv > C::kIdxTopK;
     if (sparse) {
-      const std::size_t ld = n_kv;
+      const std::size_t ld = (n_kv + 3u) & ~std::size_t{3};
       const int chunk = static_cast<int>(std::clamp<std::size_t>(
           sc.score_floats / ld, 1, static_cast<std::size_t>(L.rows)));
       for (int r0 = 0; r0 < L.rows; r0 += chunk) {
@@ -1158,7 +1158,7 @@ void Engine::BatchMixer(const DeviceBlock& b, int il, Scratch& sc, int rows) {
         const std::size_t need =
             (hipk::TopKScratchBytes(nr, p0 + r0 + nr) + sizeof(float) - 1) /
             sizeof(float);
-        void* topk_scratch = (nr <= 4 && used + need <= sc.score_floats)
+        void* topk_scratch = (nr <= 8 && used + need <= sc.score_floats)
                                  ? static_cast<void*>(sc.score + used)
                                  : nullptr;
         hipk::TopK(st, sc.score, static_cast<int>(ld), p0 + r0, nr, C::kIdxTopK,
