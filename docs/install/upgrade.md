@@ -32,7 +32,7 @@ Then:
 | Install | Remove |
 | --- | --- |
 | Container | `podman rmi ghcr.io/gufo-org/toolboxes/gufo-runtime:latest`, and the Quadlet unit if you added one |
-| Debian | `sudo apt remove gufo gufo-archive-keyring` |
+| Debian | `sudo apt remove gufo gufo-extension-sdk gufo-archive-keyring` |
 | Arch Linux | `paru -R gufo` |
 | Nix | `nix profile list` to find its name, then `nix profile remove <name>` |
 | Linux archive, Windows | Delete the extracted directory |
