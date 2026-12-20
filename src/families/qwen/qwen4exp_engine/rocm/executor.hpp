@@ -1830,6 +1830,9 @@ private:
   [[nodiscard]] bool WaitDeferredRows(std::string* error_msg) const;
   std::int32_t* mtp_token_host_{nullptr};
   MtpCandidateLogits* mtp_candidates_host_{nullptr};
+  /// Host and device views of one coherent greedy verification result.
+  ArgmaxCandidate* greedy_host_{nullptr};
+  ArgmaxCandidate* greedy_mapped_{nullptr};
   /// The model geometry allows the wide mixer route (see Combine).
   bool wide_mixer_{false};
   /// Set by Moe when its epilogue is left for the combine that follows.

@@ -1069,6 +1069,19 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
     e->default_stages_ = options.stages == nullptr ||
                          typeid(*options.stages) == typeid(fn::Stages);
     e->lazy_rollback_ = e->default_stages_;
+    if (e->halo_mtp_ && e->default_stages_ && model.has_mtp() &&
+        c.hidden_size == 2048 && c.vocab_size == 248320) {
+      // GreedyMtpPredictions handles at most seven drafts per call.
+      void* mapped = nullptr;
+      if (!Check(e->host_allocations_.Allocate(
+                     &e->greedy_host_, 7 * sizeof(ArgmaxCandidate),
+                     hipHostMallocMapped | hipHostMallocCoherent),
+                 "pinned greedy predictions", error_msg) ||
+          !Check(hipHostGetDevicePointer(&mapped, e->greedy_host_, 0),
+                 "mapped greedy predictions", error_msg))
+        return nullptr;
+      e->greedy_mapped_ = static_cast<ArgmaxCandidate*>(mapped);
+    }
     e->stage_impl_.executor = e.get();
     const auto& layers = model.layers();
     e->stage_layers_.reserve(layers.size());

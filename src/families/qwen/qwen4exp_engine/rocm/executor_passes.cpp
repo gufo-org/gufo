@@ -2237,8 +2237,18 @@ bool Executor::GreedyMtpPredictions(std::span<ArgmaxCandidate> predictions,
         {reinterpret_cast<float*>(s_.mtp_scratch_ids),
          MtpCandidateWorkspaceSize(vocab)},
         stream_);
-    GatherArgmaxCandidates(VerificationLogits(), s_.mtp_ids, s_.mtp_argmax,
+    // On unified memory the gather can publish the winners directly. The
+    // stream drain makes the shared result visible before its next reuse.
+    const bool direct = greedy_mapped_ != nullptr && !capturing_;
+    GatherArgmaxCandidates(VerificationLogits(), s_.mtp_ids,
+                           direct ? greedy_mapped_ : s_.mtp_argmax,
                            static_cast<std::uint32_t>(rows), vocab, stream_);
+    if (direct) {
+      if (!Drained("greedy MTP verification", error_msg))
+        return false;
+      std::copy_n(greedy_host_, rows, predictions.data());
+      return true;
+    }
   }
   const bool copied = Check(
       hipMemcpyAsync(predictions.data(), s_.mtp_argmax,
