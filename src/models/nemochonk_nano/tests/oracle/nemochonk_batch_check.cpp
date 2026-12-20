@@ -191,6 +191,31 @@ int main(int argc, char** argv) {
     for (std::size_t i = 0; i < b; ++i)
       batched_draft[i] = draft(*ss[i]);
   }
+  // The same batched steps with greedy-screened logits: the same tokens (and
+  // MTP drafts), with the output head read through its Q4 screen.
+  double screened_s = 0;
+  bool screened_same = true;
+  {
+    auto ss = Prefilled(*e, all_ids, lengths);
+    std::vector<Session*> ptrs;
+    for (auto& s : ss)
+      ptrs.push_back(s.get());
+    std::vector<std::int32_t> step(b);
+    for (std::size_t k = 0; k < gen; ++k) {
+      for (std::size_t i = 0; i < b; ++i) {
+        e->ArgmaxHost(ss[i]->logits(), 1, &step[i]);
+        screened_same = screened_same && step[i] == toks[i][k];
+      }
+      const auto t0 = std::chrono::steady_clock::now();
+      e->DecodeBatch(ptrs, step, 0.0F);
+      (void)hipStreamSynchronize(e->stream());
+      screened_s +=
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
+              .count();
+    }
+    for (std::size_t i = 0; i < b; ++i)
+      screened_same = screened_same && draft(*ss[i]) == serial_draft[i];
+  }
   std::size_t mismatches = 0;
   for (std::size_t i = 0; i < b; ++i) {
     std::size_t first = gen;
@@ -212,6 +237,10 @@ int main(int argc, char** argv) {
   const double n = static_cast<double>(b * gen);
   std::printf("serial %.1f tok/s, batched %.1f tok/s aggregate (x%.2f)\n",
               n / serial_s, n / batch_s, serial_s / batch_s);
+  std::printf("screened batched %.1f tok/s aggregate, tokens == serial: %s\n",
+              n / screened_s, screened_same ? "yes" : "NO");
+  if (!screened_same)
+    ++mismatches;
   if (e->has_mtp()) {
     const std::size_t vb = std::min<std::size_t>(
         b, static_cast<std::size_t>(Engine::kMaxVerifyBatch));

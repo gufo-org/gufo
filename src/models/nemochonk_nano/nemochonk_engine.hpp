@@ -13,6 +13,7 @@
 #include <gufo/ext/experimental/state_memory.hpp>
 #include <gufo/ext/state.hpp>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -120,6 +121,9 @@ public:
   /// values (the others are -inf): Engine::FullLogits recomputes the row.
   [[nodiscard]] float* logits() const { return logits_; }
   [[nodiscard]] bool logits_screened() const { return logits_screened_; }
+  /// The margin of screened logits: every row within it of the row's
+  /// maximum holds its value (0: the rows that can be the maximum).
+  [[nodiscard]] float logits_margin() const { return logits_margin_; }
 
   struct Mqa {
     __half* k{};
@@ -189,10 +193,18 @@ private:
   /// while contiguous).
   void Record(std::size_t pos0, const std::int32_t* tokens, int rows);
   float* h_last_{};
+  // Without MTP, the head input of screened logits (FullLogits' input; with
+  // MTP that is h_last_). Not session state: screened logits are made whole
+  // before a capture, and a restore writes whole ones.
+  std::shared_ptr<float> screen_x_;
+  [[nodiscard]] float* head_input() const {
+    return h_last_ != nullptr ? h_last_ : screen_x_.get();
+  }
   std::size_t bytes_{0};
   std::size_t pos_{0};
   float* logits_{};
   bool logits_screened_{false};
+  float logits_margin_{0.0f};
 };
 
 /// How the trunk's routed experts are held.
@@ -336,8 +348,10 @@ public:
   /// One token per row for a decode/verification batch of `rows` rows of the
   /// same session: logits of every row to `logits_out` [rows][vocab]
   /// (device).
+  /// With `screen` (and no `logits_out`), the session's logits are screened
+  /// with that margin (Session::logits_margin()).
   void Decode(Session& s, std::span<const std::int32_t> tokens,
-              float* logits_out);
+              float* logits_out, std::optional<float> screen = std::nullopt);
   /// Most sessions one DecodeBatch runs.
   static constexpr int kMaxDecodeBatch = 8;
   /// One token for each of `sessions` (distinct, at most kMaxDecodeBatch) in
@@ -345,8 +359,10 @@ public:
   /// session's logits(). The weights are read once for all rows; each row's
   /// bytes are those of a Decode of that session alone, MTP rows and h_last
   /// included.
+  /// With `screen`, every session's logits are screened with that margin.
   void DecodeBatch(std::span<Session* const> sessions,
-                   std::span<const std::int32_t> tokens);
+                   std::span<const std::int32_t> tokens,
+                   std::optional<float> screen = std::nullopt);
   /// Most sessions one VerifyBatch runs, and most rows of any batch.
   static constexpr int kMaxVerifyBatch = 8;
   static constexpr int kMaxBatchRows = 16;

@@ -99,6 +99,9 @@ public:
   }
   /// The request's cancellation check (prompt passes poll it per block).
   CancellationCheck cancelled;
+  /// The screen margin of the request's next decode logits, from its last
+  /// token selection (NemoChonkDecodeScreen); none: whole logits.
+  std::optional<float> decode_screen;
   void Invalidate() noexcept override {
     pending.reset();
     (void)adapter_->Invalidate(*slot_);
@@ -148,6 +151,20 @@ std::optional<float> NemoChonkSampledScreen(
   if (!std::isfinite(d))
     return std::nullopt;
   return d - 1e-3F * (1.0F + std::fabs(d));
+}
+
+/// The screen margin a decode's logits can have for `sampler`: greedy
+/// without logprobs, a grammar, penalties or a forced token reads only the
+/// maximum (0); sampling as NemoChonkSampledScreen.
+std::optional<float> NemoChonkDecodeScreen(
+    const sampling::SamplerState& sampler) {
+  const auto& c = sampler.config();
+  if (c.temperature == 0.0F)
+    return c.logprobs || c.penalties_enabled() || c.constraint != nullptr ||
+                   sampler.ForcedToken()
+               ? std::nullopt
+               : std::optional<float>(0.0F);
+  return NemoChonkSampledScreen(sampler);
 }
 
 NemoChonkState& Require(g::TextRunnerState& s) {
@@ -672,7 +689,8 @@ public:
     try {
       const std::lock_guard lock(access_->mutex);
       auto& e = *access_->engine;
-      e.Decode(session, std::span<const std::int32_t>(&id, 1), nullptr);
+      e.Decode(session, std::span<const std::int32_t>(&id, 1), nullptr,
+               st.decode_screen);
       HipCheck(hipStreamSynchronize(e.stream()), "decode");
     } catch (...) {
       st.Invalidate();
@@ -695,6 +713,8 @@ public:
     std::vector<Session*> sessions;
     std::vector<std::int32_t> ids;
     std::vector<std::exception_ptr*> failures;
+    // One margin for the pass: the widest the sessions need.
+    std::optional<float> screen = 0.0F;
     const auto fail = [](const g::TextRunnerAdvance& a) {
       if (a.failure == nullptr)
         throw;
@@ -713,6 +733,10 @@ public:
         sessions.push_back(&session);
         ids.push_back(static_cast<std::int32_t>(a.token));
         failures.push_back(a.failure);
+        screen =
+            screen && st.decode_screen
+                ? std::optional<float>(std::min(*screen, *st.decode_screen))
+                : std::nullopt;
       } catch (...) {
         fail(a);
       }
@@ -721,7 +745,7 @@ public:
       return;
     try {
       const std::lock_guard lock(access_->mutex);
-      e.DecodeBatch(sessions, ids);
+      e.DecodeBatch(sessions, ids, screen);
       HipCheck(hipStreamSynchronize(e.stream()), "batched decode");
     } catch (...) {
       for (std::size_t i = 0; i < states.size(); ++i) {
@@ -1048,6 +1072,7 @@ private:
       NemoChonkState& st, sampling::SamplerState& sampler, const float* logits,
       const std::int32_t* argmax) const {
     auto& e = *access_->engine;
+    st.decode_screen = NemoChonkDecodeScreen(sampler);
     // Greedy without logprobs: the device argmax, when the sampler (grammar,
     // penalties, a forced budget end) accepts it.
     if (sampler.config().temperature == 0.0F && !sampler.config().logprobs) {
@@ -1071,10 +1096,13 @@ private:
           sampler.CanSelectArgmax(static_cast<sampling::TokenId>(id)))
         return Selection(st, static_cast<g::TextRunnerToken>(id), {});
     }
-    // Screened session logits (greedy verification) hold only the rows that
-    // can be the maximum: the sampler reads whole ones.
-    if (logits == st.session().logits())
-      e.FullLogits(st.session());
+    // Screened session logits hold only the rows within their margin of the
+    // maximum: whole ones unless the sampler's filters keep no others.
+    if (logits == st.session().logits() && st.session().logits_screened()) {
+      const auto need = NemoChonkSampledScreen(sampler);
+      if (!need || st.session().logits_margin() > *need)
+        e.FullLogits(st.session());
+    }
     const auto host = HostLogits(st, logits);
     const auto token = static_cast<g::TextRunnerToken>(sampler.Sample(host));
     return Selection(

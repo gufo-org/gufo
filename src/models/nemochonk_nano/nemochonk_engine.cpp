@@ -838,24 +838,25 @@ std::unique_ptr<Engine> Engine::Load(
       e->sl_logits_ = Alloc<float>(kShortlist, "shortlist");
       Check(hipStreamSynchronize(e->stream_), "sign head");
       e->mtp_bytes_ += sign_words * 4 + C::kVocab * 8 + kShortlist * 8;
-      // Greedy verification screens the head with its Q4 copy.
-      {
-        const int n = static_cast<int>(C::kVocab),
-                  k = static_cast<int>(C::kEmbd);
-        const std::size_t q4 = static_cast<std::size_t>(n) * (k / 2);
-        const std::size_t d4 = static_cast<std::size_t>(n) * (k / 32);
-        auto* qs = Alloc<std::uint8_t>(q4, "screen head");
-        auto* d = Alloc<__half>(d4, "screen head");
-        auto* c = Alloc<float>(C::kVocab, "screen head");
-        hipk::BuildScreen(e->stream_, e->output_, qs, d, c);
-        e->screen_head_ = {qs, d, c, n, k};
-        const std::size_t scratch = hipk::ScreenScratchBytes(n, kMaxVerifyRows);
-        e->screen_scratch_ = Alloc<std::byte>(scratch, "screen scratch");
-        e->owned_.insert(e->owned_.end(), {qs, d, c, e->screen_scratch_});
-        Check(hipStreamSynchronize(e->stream_), "screen head");
-        e->mtp_bytes_ += hipk::ScreenBytes(n, k) + scratch;
-      }
       e->mtp_loaded_ = true;
+    }
+    // Greedy and min-p rows (decode, batched decode, verification) screen
+    // the head with its Q4 copy.
+    {
+      using C = Config;
+      const int n = static_cast<int>(C::kVocab), k = static_cast<int>(C::kEmbd);
+      const std::size_t q4 = static_cast<std::size_t>(n) * (k / 2);
+      const std::size_t d4 = static_cast<std::size_t>(n) * (k / 32);
+      auto* qs = Alloc<std::uint8_t>(q4, "screen head");
+      auto* d = Alloc<__half>(d4, "screen head");
+      auto* c = Alloc<float>(C::kVocab, "screen head");
+      hipk::BuildScreen(e->stream_, e->output_, qs, d, c);
+      e->screen_head_ = {qs, d, c, n, k};
+      const std::size_t scratch = hipk::ScreenScratchBytes(n, kMaxVerifyRows);
+      e->screen_scratch_ = Alloc<std::byte>(scratch, "screen scratch");
+      e->owned_.insert(e->owned_.end(), {qs, d, c, e->screen_scratch_});
+      Check(hipStreamSynchronize(e->stream_), "screen head");
+      e->weight_bytes_ += hipk::ScreenBytes(n, k) + scratch;
     }
     e->pick_ids_ = Alloc<std::int32_t>(kMaxBatchRows, "argmax");
     e->pick_prob_ = Alloc<float>(kMaxVerifyRows, "argmax");
@@ -1045,6 +1046,10 @@ std::unique_ptr<Session> Engine::NewSession() {
     s->mtp_regions_ = {st.region(layout.mtp_k), st.region(layout.mtp_v),
                        st.region(layout.mtp_idx)};
     s->h_last_ = st.data<float>(layout.h_last);
+  } else {
+    float* x = Alloc<float>(Config::kEmbd, "screen head input");
+    s->screen_x_ =
+        std::shared_ptr<float>(x, [](float* p) { (void)hipFree(p); });
   }
   return s;
 }
@@ -2020,15 +2025,34 @@ void Engine::PrefillThrough(Session& s, std::span<const std::int32_t> tokens,
 }
 
 void Engine::Decode(Session& s, std::span<const std::int32_t> tokens,
-                    float* logits_out) {
+                    float* logits_out, std::optional<float> screen) {
   const int rows = static_cast<int>(tokens.size());
   if (rows > decode_scratch_->rows)
     throw std::runtime_error("nemochonk: decode batch too wide");
+  Scratch& sc = *decode_scratch_;
+  // Only the session's own row is screened: other callers read every logit.
+  sc.screen = logits_out == nullptr ? screen : std::nullopt;
   // Without `logits_out`, only the last row's logits (the session's one
   // row).
-  Pass(s, *decode_scratch_, tokens.data(), rows,
-       logits_out != nullptr ? rows : 1,
-       logits_out != nullptr ? logits_out : s.logits_, nullptr, true);
+  try {
+    Pass(s, sc, tokens.data(), rows, logits_out != nullptr ? rows : 1,
+         logits_out != nullptr ? logits_out : s.logits_, nullptr, true);
+  } catch (...) {
+    sc.screen.reset();
+    throw;
+  }
+  if (sc.screen && screen_head_.qs != nullptr) {
+    s.logits_screened_ = true;
+    s.logits_margin_ = *sc.screen;
+    if (!mtp_loaded_)  // with MTP, MtpFollow keeps it in h_last_
+      Check(
+          hipMemcpyAsync(
+              s.screen_x_.get(),
+              sc.xh + static_cast<std::size_t>(rows - 1) * Config::kEmbd,
+              Config::kEmbd * sizeof(float), hipMemcpyDeviceToDevice, stream_),
+          "screen head input");
+  }
+  sc.screen.reset();
 }
 
 void Engine::LanesPass(std::span<const Lane> lanes,
@@ -2113,7 +2137,8 @@ void Engine::LaneFollow(const Lane& L, int keep) {
 }
 
 void Engine::DecodeBatch(std::span<Session* const> sessions,
-                         std::span<const std::int32_t> tokens) {
+                         std::span<const std::int32_t> tokens,
+                         std::optional<float> screen) {
   using C = Config;
   const int rows = static_cast<int>(sessions.size());
   if (rows < 1 || rows > kMaxDecodeBatch || tokens.size() != sessions.size())
@@ -2121,14 +2146,30 @@ void Engine::DecodeBatch(std::span<Session* const> sessions,
   std::vector<Lane> lanes;
   for (int r = 0; r < rows; ++r)
     lanes.push_back({sessions[r], r, 1, sessions[r]->pos_, nullptr});
-  LanesPass(lanes, tokens, batch_logits_);
+  Scratch& sc = *decode_scratch_;
+  sc.screen = screen;
+  try {
+    LanesPass(lanes, tokens, batch_logits_);
+  } catch (...) {
+    sc.screen.reset();
+    throw;
+  }
+  const bool screened = sc.screen && screen_head_.qs != nullptr;
+  sc.screen.reset();
   for (const Lane& L : lanes) {
     Check(hipMemcpyAsync(
               L.s->logits_,
               batch_logits_ + static_cast<std::size_t>(L.row0) * C::kVocab,
               C::kVocab * sizeof(float), hipMemcpyDeviceToDevice, stream_),
           "batch logits");
-    L.s->logits_screened_ = false;
+    L.s->logits_screened_ = screened;
+    L.s->logits_margin_ = screened ? *screen : 0.0f;
+    if (screened && !mtp_loaded_)  // with MTP, LaneFollow keeps h_last_
+      Check(hipMemcpyAsync(L.s->screen_x_.get(),
+                           sc.xh + static_cast<std::size_t>(L.row0) * C::kEmbd,
+                           C::kEmbd * sizeof(float), hipMemcpyDeviceToDevice,
+                           stream_),
+            "screen head input");
     // As after a one-row Decode (MtpFollow with keep 1).
     if (mtp_loaded_)
       LaneFollow(L, 1);
@@ -2218,13 +2259,14 @@ void Engine::SetFrontierLogits(Session& s, const float* row, bool screened) {
                        hipMemcpyDeviceToDevice, stream_),
         "frontier logits");
   s.logits_screened_ = screened && screen_head_.qs != nullptr;
+  s.logits_margin_ = 0.0f;
 }
 
 void Engine::FullLogits(Session& s) {
   if (!s.logits_screened_)
     return;
   // A screened row's head input is the frontier's trunk hidden (h_last).
-  hipk::GemvQ8(stream_, output_, s.h_last_, Config::kEmbd, s.logits_,
+  hipk::GemvQ8(stream_, output_, s.head_input(), Config::kEmbd, s.logits_,
                Config::kVocab, 1, hipk::Epilogue::kStore);
   s.logits_screened_ = false;
 }

@@ -66,7 +66,12 @@ double g_verify_ms[Engine::kMaxVerifyRows + 1] = {};
 int g_verify_n[Engine::kMaxVerifyRows + 1] =
     {};  // --joint 1: gate on the product of the draft probabilities
 
-Run Ar(Engine& e, std::span<const std::int32_t> prompt, std::size_t gen) {
+/// Greedy AR. With `screen`, screened decode logits: `check` compares each
+/// step's screened row with the whole row FullLogits then makes (every row
+/// within the margin of the maximum, and every finite one, bit-identical;
+/// the counts of mismatches and of finite rows go to r.candidates/r.rows).
+Run Ar(Engine& e, std::span<const std::int32_t> prompt, std::size_t gen,
+       std::optional<float> screen = std::nullopt, bool check = false) {
   Run r;
   auto s = e.NewSession();
   const auto p0 = std::chrono::steady_clock::now();
@@ -82,12 +87,31 @@ Run Ar(Engine& e, std::span<const std::int32_t> prompt, std::size_t gen) {
     std::int32_t t = 0;
     e.ArgmaxHost(s->logits(), 1, &t);
     r.tokens.push_back(t);
+    if (check && s->logits_screened()) {
+      std::vector<float> scr(kV);
+      (void)hipMemcpy(scr.data(), s->logits(), kV * 4, hipMemcpyDeviceToHost);
+      e.FullLogits(*s);
+      (void)hipMemcpy(host.data(), s->logits(), kV * 4, hipMemcpyDeviceToHost);
+      const float mx = *std::max_element(host.begin(), host.end());
+      for (std::size_t j = 0; j < kV; ++j) {
+        const bool fin = std::isfinite(scr[j]);
+        r.rows += fin ? 1 : 0;
+        if ((fin || host[j] >= mx + *screen) &&
+            std::memcmp(&scr[j], &host[j], 4) != 0)
+          ++r.candidates;
+      }
+    }
     if (g_hash) {
       (void)hipMemcpy(host.data(), s->logits(), kV * 4, hipMemcpyDeviceToHost);
       r.hashes.push_back(Hash(host.data(), kV));
     }
+    if (g_values) {
+      float v = 0.0f;
+      (void)hipMemcpy(&v, s->logits() + t, 4, hipMemcpyDeviceToHost);
+      r.values.push_back(v);
+    }
     const std::int32_t one[1] = {t};
-    e.Decode(*s, one, nullptr);
+    e.Decode(*s, one, nullptr, screen);
   }
   (void)hipStreamSynchronize(e.stream());
   r.seconds =
@@ -343,6 +367,25 @@ int main(int argc, char** argv) {
   if (hipMalloc(&vl, kV * 4 * Engine::kMaxVerifyRows) != hipSuccess)
     return 1;
   const Run ar = Ar(*e, p, gen);
+  {
+    const bool saved = g_hash;
+    g_hash = false;
+    const Run ar_fast = Ar(*e, p, gen);
+    const Run ar_scr = Ar(*e, p, gen, 0.0F);
+    const Run ar_minp = Ar(*e, p, gen, -4.61F, true);
+    g_hash = saved;
+    const bool same = ar_scr.tokens == ar.tokens &&
+                      ar_scr.values.size() == ar.values.size() &&
+                      std::memcmp(ar_scr.values.data(), ar.values.data(),
+                                  ar.values.size() * sizeof(float)) == 0;
+    std::printf(
+        "AR screened head: %.1f tok/s (full %.1f), tokens and chosen logits "
+        "== full: %s; margin -4.61: %.1f finite rows a step, %zu differ from "
+        "FullLogits, tokens == full: %s\n",
+        gen / ar_scr.seconds, gen / ar_fast.seconds, same ? "yes" : "NO",
+        static_cast<double>(ar_minp.rows) / gen, ar_minp.candidates,
+        ar_minp.tokens == ar.tokens ? "yes" : "NO");
+  }
   const Run sp = Spec(*e, p, gen, depth, Engine::kPassRows, vl, gate);
   const Run sc = Spec(*e, p, gen, depth, chunk, vl, gate);
   const bool saved_hash = g_hash;
