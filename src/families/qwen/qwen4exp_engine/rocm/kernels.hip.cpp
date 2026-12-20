@@ -37,7 +37,8 @@ __global__ void RmsNormKernel(const float* x, const float* gamma, float* out,
   for (std::uint32_t i = threadIdx.x; i < group_dim; i += blockDim.x) {
     ss += src[i] * src[i];
   }
-  ss = BlockSum(ss, shared);
+  // Keep the cross-wave sum in source order across HIP compiler versions.
+  ss = BlockSum<true>(ss, shared);
   const float scale = rsqrtf(ss / static_cast<float>(group_dim) + eps);
   // A grouped norm shares one gamma row across the groups of a token.
   const float* g =

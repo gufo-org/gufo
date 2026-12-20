@@ -24,7 +24,7 @@ __global__ void PleGateKernel(const float* key_n, const float* query_n,
   for (std::uint32_t i = threadIdx.x; i < hidden; i += blockDim.x) {
     dot += key_n[base + i] * query_n[base + i];
   }
-  dot = BlockSum(dot, shared);
+  dot = BlockSum<true>(dot, shared);
   const float sc = dot * rsqrtf(static_cast<float>(hidden));
   const float mag = sqrtf(fmaxf(fabsf(sc), 1e-6f));
   const float sign = sc < 0.0f ? -1.0f : (sc > 0.0f ? 1.0f : 0.0f);
