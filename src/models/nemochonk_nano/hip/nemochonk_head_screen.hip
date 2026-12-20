@@ -185,11 +185,23 @@ __global__ __launch_bounds__(256) void ScreenKernel(
     int2* __restrict__ best) {
   __shared__ float bv[kScreenWaves][kT];
   __shared__ int bi[kScreenWaves][kT];
+  __shared__ float4 sx[kT >= 3 ? kT : 1][4][kWave];
   const int lane = threadIdx.x % kWave, wave = threadIdx.x / kWave;
   const int row0 = (blockIdx.x * kScreenWaves + wave) * kScreenRowsPerWave;
   const int groups = k / 32;
   float acc[kScreenRowsPerWave][kT] = {};
-  for (int off = lane * 16; off < k; off += 512) {
+  for (int off0 = 0; off0 < k; off0 += 512) {
+    const int off = off0 + lane * 16;
+    if constexpr (kT >= 3) {
+      if (wave < kT) {
+        const float4* xp = reinterpret_cast<const float4*>(
+            x + static_cast<std::size_t>(wave) * ldx + off);
+#pragma unroll
+        for (int i = 0; i < 4; ++i)
+          sx[wave][i][lane] = xp[i];
+      }
+      __syncthreads();
+    }
     uint2 q[kScreenRowsPerWave];
     float ds[kScreenRowsPerWave];
 #pragma unroll
@@ -199,39 +211,79 @@ __global__ __launch_bounds__(256) void ScreenKernel(
           qs + static_cast<std::size_t>(row) * (k / 2) + off / 2);
       ds[r] = __half2float(d[static_cast<std::size_t>(row) * groups + off / 32]);
     }
-#pragma unroll
-    for (int tt = 0; tt < kT; ++tt) {
-      if (tt >= rows)
-        break;
-      const float4* xp = reinterpret_cast<const float4*>(
-          x + static_cast<std::size_t>(tt) * ldx + off);
-      float xv[16];
-#pragma unroll
-      for (int i = 0; i < 4; ++i) {
-        const float4 v = xp[i];
-        xv[4 * i] = v.x;
-        xv[4 * i + 1] = v.y;
-        xv[4 * i + 2] = v.z;
-        xv[4 * i + 3] = v.w;
-      }
-      const float hs = sc->hsum[tt][off / 16];
+    if constexpr (kT >= 3) {
+      float qw[kScreenRowsPerWave][16];
 #pragma unroll
       for (int r = 0; r < kScreenRowsPerWave; ++r) {
         const std::uint32_t w2[2] = {q[r].x, q[r].y};
-        float s = -8.0f * hs;
 #pragma unroll
         for (int h = 0; h < 2; ++h) {
           const std::uint32_t lo = w2[h] & 0x0F0F0F0Fu;
           const std::uint32_t hi = (w2[h] >> 4) & 0x0F0F0F0Fu;
 #pragma unroll
           for (int j = 0; j < 4; ++j) {
-            s = fmaf(static_cast<float>((lo >> (8 * j)) & 0xFFu),
-                     xv[8 * h + 2 * j], s);
-            s = fmaf(static_cast<float>((hi >> (8 * j)) & 0xFFu),
-                     xv[8 * h + 2 * j + 1], s);
+            qw[r][8 * h + 2 * j] = static_cast<float>((lo >> (8 * j)) & 0xFFu);
+            qw[r][8 * h + 2 * j + 1] =
+                static_cast<float>((hi >> (8 * j)) & 0xFFu);
           }
         }
-        acc[r][tt] = fmaf(ds[r], s, acc[r][tt]);
+      }
+#pragma unroll
+      for (int tt = 0; tt < kT; ++tt) {
+        const float hs = sc->hsum[tt][off / 16];
+        float s[kScreenRowsPerWave];
+#pragma unroll
+        for (int r = 0; r < kScreenRowsPerWave; ++r)
+          s[r] = -8.0f * hs;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+          const float4 v = sx[tt][i][lane];
+#pragma unroll
+          for (int r = 0; r < kScreenRowsPerWave; ++r) {
+            s[r] = fmaf(qw[r][4 * i + 0], v.x, s[r]);
+            s[r] = fmaf(qw[r][4 * i + 1], v.y, s[r]);
+            s[r] = fmaf(qw[r][4 * i + 2], v.z, s[r]);
+            s[r] = fmaf(qw[r][4 * i + 3], v.w, s[r]);
+          }
+        }
+#pragma unroll
+        for (int r = 0; r < kScreenRowsPerWave; ++r)
+          acc[r][tt] = fmaf(ds[r], s[r], acc[r][tt]);
+      }
+      __syncthreads();
+    } else {
+#pragma unroll
+      for (int tt = 0; tt < kT; ++tt) {
+        const float4* xp = reinterpret_cast<const float4*>(
+            x + static_cast<std::size_t>(tt) * ldx + off);
+        float xv[16];
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+          const float4 v = xp[i];
+          xv[4 * i] = v.x;
+          xv[4 * i + 1] = v.y;
+          xv[4 * i + 2] = v.z;
+          xv[4 * i + 3] = v.w;
+        }
+        const float hs = sc->hsum[tt][off / 16];
+#pragma unroll
+        for (int r = 0; r < kScreenRowsPerWave; ++r) {
+          const std::uint32_t w2[2] = {q[r].x, q[r].y};
+          float s = -8.0f * hs;
+#pragma unroll
+          for (int h = 0; h < 2; ++h) {
+            const std::uint32_t lo = w2[h] & 0x0F0F0F0Fu;
+            const std::uint32_t hi = (w2[h] >> 4) & 0x0F0F0F0Fu;
+#pragma unroll
+            for (int j = 0; j < 4; ++j) {
+              s = fmaf(static_cast<float>((lo >> (8 * j)) & 0xFFu),
+                       xv[8 * h + 2 * j], s);
+              s = fmaf(static_cast<float>((hi >> (8 * j)) & 0xFFu),
+                       xv[8 * h + 2 * j + 1], s);
+            }
+          }
+          acc[r][tt] = fmaf(ds[r], s, acc[r][tt]);
+        }
       }
     }
   }
@@ -399,6 +451,18 @@ void ScreenHead(hipStream_t s, const Q8Matrix& w, const ScreenMatrix& screen,
       break;
     case 4:
       ScreenKernel<4><<<blocks, 256, 0, s>>>(screen.qs, screen.d, w.n, w.k, x,
+                                             ldx, logits, ldy, rows, sc, best);
+      break;
+    case 5:
+      ScreenKernel<5><<<blocks, 256, 0, s>>>(screen.qs, screen.d, w.n, w.k, x,
+                                             ldx, logits, ldy, rows, sc, best);
+      break;
+    case 6:
+      ScreenKernel<6><<<blocks, 256, 0, s>>>(screen.qs, screen.d, w.n, w.k, x,
+                                             ldx, logits, ldy, rows, sc, best);
+      break;
+    case 7:
+      ScreenKernel<7><<<blocks, 256, 0, s>>>(screen.qs, screen.d, w.n, w.k, x,
                                              ldx, logits, ldy, rows, sc, best);
       break;
     default:
