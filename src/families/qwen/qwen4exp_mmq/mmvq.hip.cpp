@@ -1091,7 +1091,12 @@ static __global__ void group_moe_slots(const int32_t* ids, int32_t* groups,
 }
 
 
-template<ggml_type type, int tokens, bool single_request = false>
+// At most 3 * 10 slots on the tuned shapes, one ballot per wave.
+// Wider batches amortize a separate grouping launch.
+constexpr int kVoteTokens = 3;
+
+template<ggml_type type, int tokens, bool single_request = false,
+         bool reuse = false>
 __launch_bounds__(64) static __global__
     void mul_mat_vec_moe_grouped(const void* __restrict__ gate,
                                  const void* __restrict__ up,
@@ -1109,18 +1114,20 @@ __launch_bounds__(64) static __global__
   const int lane = tid % 32;
   const bool is_up = tid >= 32;
   const int row0 = blockIdx.x * 2;
+  constexpr bool vote = reuse && tokens <= kVoteTokens;
   const int listed = list != nullptr ? list[0] : static_cast<int>(gridDim.y);
   for (int entry = blockIdx.y; entry < listed; entry += gridDim.y) {
   const int anchor = list != nullptr ? list[1 + entry] : entry;
-  const int32_t* group = groups + anchor * (tokens + 1);
+  // The vote path receives raw IDs, not the precomputed group records.
+  const int32_t* group = groups + anchor * (vote ? 1 : tokens + 1);
   const int expert = group[0];
   if (expert < 0) {
-    if (!single_request && expert == -2 && tid < 2 && row0 + tid < rows)
+    if (!single_request && (vote || expert == -2) && tid < 2 && row0 + tid < rows)
       output[anchor * rows + row0 + tid] = 0.0f;
     continue;
   }
 
-  constexpr bool split = type == GGML_TYPE_Q4_K && tokens >= 3;
+  constexpr bool split = type == GGML_TYPE_Q4_K && tokens >= 3 && !reuse;
   constexpr int columns = single_request ? 1 : tokens;
   int token = 0;
   if constexpr (split) {
@@ -1138,16 +1145,32 @@ __launch_bounds__(64) static __global__
   const void* weights = is_up ? up : gate;
   const int blocks_per_row = k / qk;
   uint32_t slots[columns];
+  if constexpr (vote) {
+    const int count = tokens * experts_used;
+    const int id = groups[min(lane, count - 1)];
+    const uint32_t matches = __ballot(lane < count && id == expert);
+    // Only the first occurrence owns the output, including duplicate slots.
+    if (__ffs(matches) != anchor + 1)
+      return;
 #pragma unroll
-  for (int t = 0; t < columns; ++t)
-    slots[t] = static_cast<uint32_t>(group[(single_request ? token : t) + 1]);
+    for (int t = 0; t < tokens; ++t)
+      slots[t] = (matches >> (t * experts_used)) & ((1u << experts_used) - 1);
+  } else {
+#pragma unroll
+    for (int t = 0; t < columns; ++t)
+      slots[t] = static_cast<uint32_t>(group[(single_request ? token : t) + 1]);
+  }
   float sum[columns][2] = {};
   for (int kb = lane / (qi / vdr); kb < blocks_per_row; kb += blocks_per_iter) {
     const int kqs = vdr * (lane % (qi / vdr));
-    if constexpr (split && !single_request) {
-      const Q4MoeFragment w0(
+    if constexpr (reuse || (split && !single_request)) {
+      // The unsplit list includes experts used by just one token. Load
+      // both rows once, outside the per-token branches, even for Q5_K.
+      using Fragment = std::conditional_t<type == GGML_TYPE_Q4_K,
+                                          Q4MoeFragment, Q5MoeFragment>;
+      const Fragment w0(
           weights, (expert * rows + row0) * blocks_per_row + kb, kqs);
-      const Q4MoeFragment w1(
+      const Fragment w1(
           weights, (expert * rows + min(row0 + 1, rows - 1)) * blocks_per_row + kb,
           kqs);
 #pragma unroll
@@ -1155,8 +1178,13 @@ __launch_bounds__(64) static __global__
         if (slots[t] == 0)
           continue;
         const auto* x = input + t * input_stride + kb * (qk / QK8_1);
-        sum[t][0] += w0.Dot(x, kqs);
-        sum[t][1] += w1.Dot(x, kqs);
+        if constexpr (reuse) {
+          sum[t][0] = w0.Accumulate(sum[t][0], x, kqs);
+          sum[t][1] = w1.Accumulate(sum[t][1], x, kqs);
+        } else {
+          sum[t][0] += w0.Dot(x, kqs);
+          sum[t][1] += w1.Dot(x, kqs);
+        }
       }
     } else if constexpr (type == GGML_TYPE_Q5_K && !single_request) {
       // Each row's fragment is decoded once for every token of the group.
@@ -1284,8 +1312,20 @@ static void launch_moe_grouped(const void* gate, const void* up,
                                const block_q8_1* input, const int32_t* groups,
                                float* output, int k, int rows, int n_tokens,
                                int experts_used, int input_stride,
-                               hipStream_t stream) {
+                               hipStream_t stream, bool reuse = false) {
   if (n_tokens == tokens) {
+    const int anchors = tokens * experts_used;
+    if constexpr (type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K) {
+      if (reuse) {
+        const dim3 grid((rows + 1) / 2, anchors);
+        const auto* list = tokens <= kVoteTokens ? nullptr
+                                                 : groups + anchors * (tokens + 1);
+        mul_mat_vec_moe_grouped<type, tokens, false, true>
+            <<<grid, 64, 0, stream>>>(gate, up, input, groups, list, output, k,
+                                      rows, experts_used, input_stride);
+        return;
+      }
+    }
     // Q4_K splits groups across two launches from three tokens on, so most
     // of a block row per slot would only read a group header and exit. Block
     // rows walk each launch's anchor list instead: forty, since each walks its
@@ -1296,7 +1336,6 @@ static void launch_moe_grouped(const void* gate, const void* up,
     // most anchors of a wide batch repeat an expert and would only exit.
     constexpr bool listed = split || (type == GGML_TYPE_Q8_0 && tokens >= 3);
     constexpr int kListRows = 40;
-    const int anchors = tokens * experts_used;
     const int32_t* lists = listed ? groups + anchors * (tokens + 1) : nullptr;
     const dim3 grid((rows + 1) / 2,
                     listed ? std::min(kListRows, anchors) : anchors);
@@ -1313,7 +1352,7 @@ static void launch_moe_grouped(const void* gate, const void* up,
                                      : MMVQ_MAX_BATCH_SIZE)) {
     launch_moe_grouped<type, tokens + 1>(gate, up, input, groups, output, k,
                                          rows, n_tokens, experts_used,
-                                         input_stride, stream);
+                                         input_stride, stream, reuse);
   } else {
     GGML_ABORT("invalid gated vector batch width");
   }
@@ -2605,13 +2644,22 @@ void mul_mat_vec_moe_gated(const void* gate, const void* up, ggml_type type,
     GGML_ASSERT(groups && experts_used <= 32);
     const int anchors = tokens * experts_used;
     GGML_ASSERT(anchors <= kMoeGroupAnchors);
-    group_moe_slots<<<1, (anchors + 31) / 32 * 32, 0, stream>>>(
-        ids, groups, tokens, experts_used,
-        type == GGML_TYPE_Q4_K && tokens >= 3);
+    const bool reuse =
+        (((type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K) &&
+          k == 2048 && rows == 512 && experts_used == 8) ||
+         (type == GGML_TYPE_Q4_K && k == 2560 && rows == 640 &&
+          experts_used == 10 && tokens >= 3)) &&
+        is_gfx1151_wave32();
+    const bool vote = reuse && tokens <= kVoteTokens;
+    const int32_t* routing = vote ? ids : groups;
+    if (!vote)
+      group_moe_slots<<<1, (anchors + 31) / 32 * 32, 0, stream>>>(
+          ids, groups, tokens, experts_used,
+          type == GGML_TYPE_Q4_K && tokens >= 3 && !reuse);
     if (type == GGML_TYPE_Q4_K) {
-      launch_moe_grouped<GGML_TYPE_Q4_K>(gate, up, input, groups, output, k,
+      launch_moe_grouped<GGML_TYPE_Q4_K>(gate, up, input, routing, output, k,
                                          rows, tokens, experts_used,
-                                         input_stride, stream);
+                                         input_stride, stream, reuse);
     } else if (type == GGML_TYPE_Q8_0) {
       launch_moe_grouped<GGML_TYPE_Q8_0>(gate, up, input, groups, output, k,
                                          rows, tokens, experts_used,
@@ -2622,9 +2670,9 @@ void mul_mat_vec_moe_gated(const void* gate, const void* up, ggml_type type,
                                          input_stride, stream);
     } else {
       GGML_ASSERT(type == GGML_TYPE_Q5_K);
-      launch_moe_grouped<GGML_TYPE_Q5_K>(gate, up, input, groups, output, k,
+      launch_moe_grouped<GGML_TYPE_Q5_K>(gate, up, input, routing, output, k,
                                          rows, tokens, experts_used,
-                                         input_stride, stream);
+                                         input_stride, stream, reuse);
     }
     return;
   }

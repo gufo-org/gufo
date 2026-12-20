@@ -729,17 +729,22 @@ void ReportVectorAccuracy() {
   }
 }
 
-void CheckVectorGrouping(bool down = false) {
+enum class VectorShape { kGate, kDown, kNarrowGate };
+
+void CheckVectorGrouping(VectorShape shape) {
   constexpr int experts = 8;
-  const int cols = down ? 640 : 2560;
-  const int tokens = down ? 640 : 64;
-  const int used = down ? 1 : 3;
+  const bool down = shape == VectorShape::kDown;
+  const bool narrow = shape == VectorShape::kNarrowGate;
+  const int cols = down ? 640 : narrow ? 2048 : 2560;
+  const int tokens = down ? 640 : narrow ? 8 : 64;
+  const int used = down ? 1 : narrow ? 8 : 3;
   constexpr std::size_t guard = 16;
   constexpr float poison = -1234567.0F;
   const std::vector<q::WeightType> formats =
-      down ? std::vector{q::WeightType::kQ5_1, q::WeightType::kQ8_0}
-           : std::vector{q::WeightType::kQ4_K, q::WeightType::kQ5_K,
-                         q::WeightType::kQ5_1, q::WeightType::kQ8_0};
+      down     ? std::vector{q::WeightType::kQ5_1, q::WeightType::kQ8_0}
+      : narrow ? std::vector{q::WeightType::kQ4_K, q::WeightType::kQ5_K}
+               : std::vector{q::WeightType::kQ4_K, q::WeightType::kQ5_K,
+                             q::WeightType::kQ5_1, q::WeightType::kQ8_0};
   std::vector<float> x(tokens * cols);
   std::uint32_t seed = 37;
   // Mix ordinary and small activations: saturated SwiGLU alone misses
@@ -759,7 +764,9 @@ void CheckVectorGrouping(bool down = false) {
   }
   auto* dx = Upload(x);
   auto* di = Upload(ids);
-  for (int rows : {down ? 2560 : 64, down ? 2561 : 65}) {
+  const int first_rows = down ? 2560 : narrow ? 512 : 64;
+  const int last_rows = narrow ? first_rows : first_rows + 1;
+  for (int rows = first_rows; rows <= last_rows; ++rows) {
     std::vector<Experts> weights, paired_weights;
     if (down) {
       weights = {MakeQ5_1(experts, rows, cols, 17),
@@ -767,12 +774,16 @@ void CheckVectorGrouping(bool down = false) {
       paired_weights = {MakeQ5_1(experts, rows, cols, 79),
                         MakeQ8_0(experts, rows, cols, 83)};
     } else {
-      weights = {
-          MakeQ4K(experts, rows, cols, 11), MakeQ5K(experts, rows, cols, 13),
-          MakeQ5_1(experts, rows, cols, 17), MakeQ8_0(experts, rows, cols, 23)};
-      paired_weights = {
-          MakeQ4K(experts, rows, cols, 71), MakeQ5K(experts, rows, cols, 73),
-          MakeQ5_1(experts, rows, cols, 79), MakeQ8_0(experts, rows, cols, 83)};
+      weights = {MakeQ4K(experts, rows, cols, 11),
+                 MakeQ5K(experts, rows, cols, 13)};
+      paired_weights = {MakeQ4K(experts, rows, cols, 71),
+                        MakeQ5K(experts, rows, cols, 73)};
+      if (!narrow) {
+        weights.push_back(MakeQ5_1(experts, rows, cols, 17));
+        weights.push_back(MakeQ8_0(experts, rows, cols, 23));
+        paired_weights.push_back(MakeQ5_1(experts, rows, cols, 79));
+        paired_weights.push_back(MakeQ8_0(experts, rows, cols, 83));
+      }
     }
     const std::size_t count = tokens * used * rows;
     const std::vector<float> dirty(count + 2 * guard, poison);
@@ -830,6 +841,8 @@ void CheckVectorGrouping(bool down = false) {
                              30, 40, 79, 80, 160, 319, 640}
                : std::vector{2, 3, 4, 7, 8, 9, 16, 31, 32, 33, 64};
       for (int n : widths) {
+        if (n > tokens)
+          break;
         CheckHip(hipMemcpy(batch, dirty.data(), dirty.size() * sizeof(float),
                            hipMemcpyHostToDevice),
                  "poison batched output");
@@ -872,7 +885,7 @@ void CheckVectorGrouping(bool down = false) {
         q::Swiglu(scalar + guard, paired_scalar + guard, count, nullptr);
         const auto gated_reference = Download(scalar, dirty.size());
         const auto gated_widths =
-            !down && formats[f] == q::WeightType::kQ4_K
+            !down && !narrow && formats[f] == q::WeightType::kQ4_K
                 ? std::vector{1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 31, 32, 33, 64}
                 : std::vector{1, 2, 3, 4, 5, 6, 7, 8};
         for (int n : gated_widths) {
@@ -979,6 +992,8 @@ void CheckGatedDecodeShape() {
     for (int t = 0; t < tokens; ++t)
       for (int j = 0; j < used; ++j)
         ids[t * used + j] = (t * 3 + j * 7) % experts;
+    ids[1] = -1;
+    ids[2] = ids[0];
     auto* wa = Upload(a.packed);
     auto* wb = Upload(b.packed);
     auto* dx = Upload(x);
@@ -994,6 +1009,7 @@ void CheckGatedDecodeShape() {
         throw std::runtime_error("single-token gated launch failed");
     const auto reference = Download(single, count);
     for (int n = 2; n <= tokens; ++n) {
+      CheckHip(hipMemset(batch, 0xff, count * sizeof(float)), "hipMemset");
       if (qwen4exp_mmq_moe_gated_vec(static_cast<int>(type), wa, wb, dx, di,
                                      batch, rows, cols, n, experts, used,
                                      nullptr))
@@ -1021,8 +1037,8 @@ void CheckGatedDecodeShape() {
   }
 }
 
-/// Verification batches past eight rows (Qwen4's 512 x 2048 gate/up, top-8)
-/// take the split routes: a row's gate/up output must equal its single-token
+/// Check both sides of the grouped and split-route dispatch boundaries.
+/// A row's gate/up output must equal its single-token
 /// launch bit for bit, whatever batch it shares, or the text of a request
 /// would depend on its neighbours and on its own draft lengths.
 void CheckGatedWideShape() {
@@ -1044,6 +1060,8 @@ void CheckGatedWideShape() {
     for (int t = 0; t < tokens; ++t)
       for (int j = 0; j < used; ++j)
         ids[t * used + j] = (t % 4 == 0 ? j * 3 : t * 5 + j * 11) % experts;
+    ids[1] = -1;
+    ids[2] = ids[0];
     auto* wa = Upload(a.packed);
     auto* wb = Upload(b.packed);
     auto* dx = Upload(x);
@@ -1058,7 +1076,8 @@ void CheckGatedWideShape() {
               experts, used, nullptr))
         throw std::runtime_error("single-token gated launch failed");
     const auto reference = Download(single, count);
-    for (const int n : {9, 12, 16, 24, 32}) {
+    for (const int n : {2, 3, 4, 5, 6, 7, 8, 9, 12, 16, 24, 32}) {
+      CheckHip(hipMemset(batch, 0xff, count * sizeof(float)), "hipMemset");
       if (qwen4exp_mmq_moe_gated_vec(static_cast<int>(type), wa, wb, dx, di,
                                      batch, rows, cols, n, experts, used,
                                      nullptr))
@@ -1078,7 +1097,7 @@ void CheckGatedWideShape() {
       }
     }
     std::cout << TypeName(type)
-              << " gated 512x2048 top-8: 9..32 tokens equal per-token "
+              << " gated 512x2048 top-8: 2..32 tokens equal per-token "
                  "launches\n";
     for (void* p : {static_cast<void*>(wa), static_cast<void*>(wb),
                     static_cast<void*>(dx), static_cast<void*>(di),
@@ -1835,8 +1854,9 @@ int main() {
       throw std::runtime_error(
           "fused down input differs from separate launches");
     ReportVectorAccuracy();
-    CheckVectorGrouping();
-    CheckVectorGrouping(true);
+    CheckVectorGrouping(VectorShape::kGate);
+    CheckVectorGrouping(VectorShape::kNarrowGate);
+    CheckVectorGrouping(VectorShape::kDown);
     CheckPairedMmq();
     bool ok = true;
     // Gate/up view: 64 experts, top-10, 640 x 2560 Q4_K.
