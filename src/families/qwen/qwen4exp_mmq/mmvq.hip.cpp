@@ -205,6 +205,52 @@ __launch_bounds__(32, 1) static __global__
     output[row] = sum;
 }
 
+// Two waves per shared-expert row: independent gate and up loads can run
+// alongside the routed projection. Only the reduced gate crosses LDS.
+template<int tokens>
+__launch_bounds__(128, 1) static __global__
+    void mul_mat_q8_gate_pair(const void* __restrict__ up,
+                              const void* __restrict__ gate,
+                              const block_q8_1* __restrict__ input,
+                              float* __restrict__ output) {
+  constexpr int rows = 512;
+  constexpr int blocks = 2048 / QK8_0;
+  const int pair = threadIdx.x / 64;
+  const int lane = threadIdx.x % 32;
+  const int row = blockIdx.x * 2 + pair;
+  const bool gating = (threadIdx.x & 32) != 0;
+  const auto* w = static_cast<const block_q8_0*>(gating ? gate : up) + row * blocks;
+  float sums[tokens] = {};
+#pragma unroll 1
+  for (int i = lane / 4; i < blocks; i += 8) {
+    const int p = 2 * (lane % 4);
+    const int a = get_int_b2(w[i].qs, p);
+    const int b = get_int_b2(w[i].qs, p + 1);
+    const float d = __half2float(w[i].d);
+#pragma unroll
+    for (int j = 0; j < tokens; ++j) {
+      const auto* x = input + j * blocks + i;
+      const int dot = ggml_hip_dp4a(b, get_int_b4(x->qs, p + 1),
+                                     ggml_hip_dp4a(a, get_int_b4(x->qs, p), 0));
+      const float scale = __low2float(x->ds);
+      // The gated vector kernel rounds the gate's input scale first,
+      // but the up projection's weight scale first. Keep both FMA chains.
+      const float prod = Q8Materialize((gating ? scale : d) * float(dot));
+      sums[j] = Q8Materialize(__builtin_fmaf(prod, gating ? d : scale, sums[j]));
+    }
+  }
+  constexpr int shift = 5 - ScatterLevels(tokens);
+  __shared__ float gates[2][tokens];
+  const float value = scatter_reduce_sum(sums, lane);
+  const int token = lane >> shift;
+  const bool store = (lane & ((1 << shift) - 1)) == 0 && token < tokens;
+  if (gating && store)
+    gates[pair][token] = value;
+  __syncthreads();
+  if (!gating && store)
+    output[token * rows + row] = value * ggml_hip_op_silu_single(gates[pair][token]);
+}
+
 // Integer matrix products reuse each Q8 weight across up to 48 inputs.
 // Keep four separate K8 sums per wave: merging them into a K32 integer sum
 // would change the scalar kernel's rounded products, FMA chain and reduction.
@@ -1390,6 +1436,14 @@ static void launch_q8(const void* weights, const void* gate, const block_q8_1* i
                                       input_stride);
       }
       return;
+    }
+    if constexpr (tokens == 2 || tokens == 3) {
+        if (gate && k == 2048 && rows == 512 && input_stride == 64 &&
+            is_gfx1151_wave32()) {
+            mul_mat_q8_gate_pair<tokens><<<rows / 2, 128, 0, stream>>>(
+                weights, gate, input, output);
+            return;
+        }
     }
     if (gate && tokens > 1) {
         mul_mat_vec_q8<tokens, true, 1, false, true><<<rows, 32, 0, stream>>>(
