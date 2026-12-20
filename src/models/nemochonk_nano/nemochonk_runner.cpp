@@ -17,6 +17,7 @@
 #include <gufo/ext/component_cache_resources.hpp>
 #include <gufo/ext/experimental/admission_query.hpp>
 #include <gufo/ext/experimental/device_error.hpp>
+#include <gufo/ext/experimental/managed_alloc.hpp>
 #include <gufo/ext/gguf_identity.hpp>
 #include <gufo/ext/gguf_reader.hpp>
 #include <gufo/ext/host.hpp>
@@ -44,6 +45,9 @@
 #include "src/models/nemochonk_nano/text/nemochonk_gufo_adapter.hpp"
 #include "src/models/nemochonk_nano/text/nemochonk_tokenizer.hpp"
 #include "src/models/nemochonk_nano/text/nemochonk_tool_dialect.hpp"
+#include "src/models/nemochonk_nano/vision/nemochonk_vision_cache.hpp"
+#include "src/models/nemochonk_nano/vision/nemochonk_vision_encoder.hpp"
+#include "src/models/nemochonk_nano/vision/nemochonk_vision_image.hpp"
 
 namespace gufo::models::nemochonk {
 namespace {
@@ -52,6 +56,7 @@ namespace g = ::gufo::ext;
 namespace nt = ::nemochonk::text;
 namespace ga = ::nemochonk::text::gufo_adapter;
 namespace dialect = ::nemochonk::text::dialect;
+namespace v = ::gufo::models::nemochonk::vision;
 
 constexpr std::string_view kModelId = "nemochonk-nano-95b-a7b-q4";
 constexpr std::string_view kStateAbi = "nemochonk-hip-v1";
@@ -73,6 +78,8 @@ void HipCheck(hipError_t e, const char* what) {
         gufo::hip::IsDeviceLoss(e));
   }
 }
+
+struct NemoChonkPromptContext;
 
 class NemoChonkState final : public g::TextRunnerState {
 public:
@@ -108,6 +115,8 @@ public:
   std::unique_ptr<speculative::SpeculativeVerifier> verifier;
   /// The verifier's target (owned by it).
   NemoChonkTargetExecutor* executor{nullptr};
+  /// The request's images (SetPromptContext; null for a text-only prompt).
+  std::shared_ptr<const NemoChonkPromptContext> prompt;
 
 private:
   NemoChonkSlot* slot_;
@@ -142,25 +151,153 @@ const NemoChonkState& Require(const g::TextRunnerState& s) {
   return Require(const_cast<g::TextRunnerState&>(s));
 }
 
+/// One image of a request: its decoded pixels and, once a prefill needs
+/// them, its encoder rows (both shared through the runner's ImageCache).
+struct ImageEntry {
+  std::shared_ptr<const v::DecodedImage> image;
+  std::size_t first{0};  // prompt index of the image's first token
+  std::mutex mutex;
+  std::shared_ptr<const v::ImageRows> rows;  // under `mutex`
+  [[nodiscard]] std::size_t tokens() const { return image->grid.tokens(); }
+};
+
+/// The image tokens ImageEncoder writes: [IMG], [IMG_BREAK], [IMG_END].
+struct ImageTokenIds {
+  g::TextRunnerToken img{0}, brk{0}, end{0};
+};
+
+/// Whether `tokens` holds the tokens of a `grid` image at `at`.
+bool ImageAt(std::span<const g::TextRunnerToken> tokens, std::size_t at,
+             const v::ImageGrid& grid, const ImageTokenIds& ids) {
+  const std::size_t cols = static_cast<std::size_t>(grid.cols);
+  if (at + grid.tokens() > tokens.size())
+    return false;
+  for (int r = 0; r < grid.rows; ++r) {
+    const auto row = tokens.subspan(at + r * (cols + 1), cols + 1);
+    for (std::size_t c = 0; c < cols; ++c)
+      if (row[c] != ids.img)
+        return false;
+    if (row[cols] != (r + 1 == grid.rows ? ids.end : ids.brk))
+      return false;
+  }
+  return true;
+}
+
+/// What a request tells the runner beyond its tokens: its images.
+struct NemoChonkPromptContext final : g::TextPromptContext {
+  std::vector<std::unique_ptr<ImageEntry>> images;
+  /// The encoder identity the image cache identity starts with.
+  std::string vision_identity;
+  ImageTokenIds ids;
+  /// Image rows sit at token positions.
+  [[nodiscard]] bool TokenizationIndependent() const override {
+    return images.empty();
+  }
+  /// Cache identity: SHA-256 over the encoder identity and, per image, its
+  /// position, grid and bytes' digest. The tokens are a separate key, so a
+  /// prefix reuses state only when its images are the same at the same
+  /// positions. A boundary at or before image k's first token keeps the
+  /// identity of the images before it (see PrefixInputIdentity).
+  void IdentifyImages() {
+    cache_prefixes.clear();
+    crypto::Sha256Hasher running;
+    const auto feed = [&](const void* p, std::size_t n) {
+      running.Update({static_cast<const std::uint8_t*>(p), n});
+    };
+    feed(vision_identity.data(), vision_identity.size());
+    for (const auto& e : images) {
+      const auto before = running.Digest();
+      cache_prefixes.push_back(
+          {e->first, e == images.front() ? std::vector<std::uint8_t>{}
+                                         : std::vector<std::uint8_t>(
+                                               before.begin(), before.end())});
+      const std::uint64_t pos[3] = {
+          e->first, static_cast<std::uint64_t>(e->image->grid.cols),
+          static_cast<std::uint64_t>(e->image->grid.rows)};
+      feed(pos, sizeof pos);
+      feed(e->image->digest.data(), e->image->digest.size());
+    }
+    const auto full = running.Finish();
+    cache_identity.assign(full.begin(), full.end());
+  }
+  /// Images move with the text after the seam; their rows do not depend on
+  /// position.
+  [[nodiscard]] std::shared_ptr<const g::TextPromptContext> Realigned(
+      std::span<const g::TextRunnerToken> aligned, std::size_t common,
+      std::size_t seam, std::size_t aligned_seam) const override {
+    auto out = std::make_shared<NemoChonkPromptContext>();
+    out->vision_identity = vision_identity;
+    out->ids = ids;
+    // Where the next moved image's tokens may begin.
+    std::size_t from = common;
+    for (const auto& e : images) {
+      auto moved = std::make_unique<ImageEntry>();
+      moved->image = e->image;
+      const std::size_t n = e->tokens();
+      if (e->first + n <= common) {
+        moved->first = e->first;
+      } else if (e->first >= seam) {
+        moved->first = e->first - seam + aligned_seam;
+      } else if (e->first >= common && e->first + n <= seam) {
+        const auto head = aligned.first(std::min(aligned_seam, aligned.size()));
+        std::size_t at = from;
+        while (at + n <= head.size() && !ImageAt(head, at, e->image->grid, ids))
+          ++at;
+        if (at + n > head.size())
+          return nullptr;
+        moved->first = at;
+        from = at + n;
+      } else {
+        return nullptr;
+      }
+      {
+        const std::lock_guard lock(e->mutex);
+        moved->rows = e->rows;
+      }
+      out->images.push_back(std::move(moved));
+    }
+    if (!out->images.empty())
+      out->IdentifyImages();
+    return out;
+  }
+};
+
 class NemoChonkRunner final : public g::HipTextModelRunner {
 public:
   NemoChonkRunner(std::shared_ptr<EngineAccess> access,
                   std::unique_ptr<nt::Tokenizer> tok, std::uint32_t max_context,
                   cache::Identity identity, bool durable,
-                  speculative::SpeculativeOptions spec_options)
+                  speculative::SpeculativeOptions spec_options,
+                  std::unique_ptr<v::VisionEncoder> vision)
       : access_(std::move(access)),
         tok_(std::move(tok)),
         max_context_(max_context),
         identity_(std::move(identity)),
         durable_(durable),
-        spec_options_(spec_options) {
+        spec_options_(spec_options),
+        vision_(std::move(vision)) {
     HipCheck(hipMalloc(&argmax_dev_, sizeof(std::int32_t)), "argmax buffer");
     if (access_->engine->has_mtp())
       spec_ = std::make_unique<NemoChonkVerifyShared>(*access_->engine, *tok_);
+    if (vision_) {
+      vision_identity_ = "nemochonk-vision-v1:" + vision_->identity();
+      const auto img = tok_->FindSpecial(nt::control::kImg);
+      const auto brk = tok_->FindSpecial(nt::control::kImgBreak);
+      const auto end = tok_->FindSpecial(nt::control::kImgEnd);
+      if (!img || !brk || !end)
+        throw std::runtime_error("vocabulary has no image tokens");
+      image_ids_ = {static_cast<g::TextRunnerToken>(*img),
+                    static_cast<g::TextRunnerToken>(*brk),
+                    static_cast<g::TextRunnerToken>(*end)};
+      HipCheck(hipStreamCreateWithFlags(&vision_stream_, hipStreamNonBlocking),
+               "vision stream");
+    }
   }
   ~NemoChonkRunner() override {
     if (argmax_dev_ != nullptr)
       (void)hipFree(argmax_dev_);
+    if (vision_stream_ != nullptr)
+      (void)hipStreamDestroy(vision_stream_);
   }
 
   // ---- descriptor, claim, plans ----
@@ -181,6 +318,8 @@ public:
     // The streamed pieces are the text (PieceOf()), Decode() included.
     c.incremental_text_is_exact = true;
     c.prefix_reuse = true;
+    // With the mmproj (--mmproj): images in user and tool messages.
+    c.supports_vision = vision_ != nullptr;
     // Checkpoints inside a pass are captured in place (PrefillThrough), so
     // prompt passes keep Engine::kPassRows rows.
     c.in_pass_checkpoint = true;
@@ -213,7 +352,17 @@ public:
     // Per session: its K/V/indexer rows (demand-mapped over max_context),
     // recurrent state, conv histories and logits. Scratch is the engine's.
     c.per_request_state_bytes = e.session_bytes();
+    // The encoder's: its weights and image row cache stay, its scratch lives
+    // for one image (the largest grid's). The trunk's scratch is the
+    // engine's.
     c.temporary_scratch_bytes = 0;
+    if (vision_) {
+      c.resident_weights_bytes = c.resident_weights_bytes.value_or(0) +
+                                 vision_->weight_bytes() +
+                                 v::ImageCache::kRowsBytes;
+      c.temporary_scratch_bytes =
+          v::VisionEncoder::ScratchBytes({v::kMaxGridSide, v::kMaxGridSide});
+    }
     if (const auto memory = gufo::hip::QueryAdmissionMemory())
       c.state_capacity_bytes = memory->free_bytes;
     c.retained_snapshot_capacity_bytes = g::HostSnapshotBudgetBytes();
@@ -282,20 +431,55 @@ public:
   }
   [[nodiscard]] std::optional<g::TextPreparedPrompt> PreparePrompt(
       const g::ChatRequest& request) const override {
+    // Images: decoded first (each one's grid sets its tokens), in the order
+    // the adapter numbers them.
+    std::vector<std::unique_ptr<ImageEntry>> images;
+    std::vector<nt::ImageTokens> grids;
+    for (const auto* part : ga::Images(request)) {
+      if (!vision_)
+        throw std::invalid_argument(
+            "image input requires the model's mmproj (--mmproj)");
+      if (!part->bytes || part->bytes->empty())
+        throw std::invalid_argument("empty image");
+      // detail is ignored, as by the official server: every image is read
+      // at its own size up to 1540 pixels a side.
+      auto entry = std::make_unique<ImageEntry>();
+      entry->image = Decoded(*part->bytes);
+      grids.push_back({entry->image->grid.cols, entry->image->grid.rows});
+      images.push_back(std::move(entry));
+    }
     // The template writes <s> itself; nothing is added around it.
     const nt::Rendered rendered = ga::Render(request);
     nt::PromptTokens pt;
     std::string err;
-    if (!nt::Tokenize(*tok_, rendered, &pt, &err))
+    if (!nt::Tokenize(*tok_, rendered, grids, &pt, &err))
       throw std::invalid_argument("NemoChonk prompt: " + err);
     g::TextPreparedPrompt p;
     p.tokens.assign(pt.ids.begin(), pt.ids.end());
+    if (!images.empty()) {
+      if (pt.images.size() != images.size())
+        throw std::logic_error("NemoChonk prompt lost an image");
+      for (const auto& span : pt.images)
+        images.at(static_cast<std::size_t>(span.image))->first = span.first;
+      // Prompt order (the template may move an image first in its turn).
+      std::stable_sort(
+          images.begin(), images.end(),
+          [](const auto& a, const auto& b) { return a->first < b->first; });
+      auto context = std::make_shared<NemoChonkPromptContext>();
+      context->images = std::move(images);
+      context->vision_identity = vision_identity_;
+      context->ids = image_ids_;
+      context->IdentifyImages();
+      p.context = std::move(context);
+    }
     // System prompts and tools: the prefix other conversations share.
     p.shared_prefix_tokens = pt.shared_prefix_tokens;
     // The last user turn is mutable framing: a following user turn joins it.
     p.cache_prefix_tokens = pt.stable_prefix_tokens;
     return p;
   }
+  /// Counts without GPU work: images are decoded for their grids, never
+  /// encoded.
   [[nodiscard]] std::optional<std::size_t> CountPromptTokens(
       const g::ChatRequest& request) const override {
     const auto p = PreparePrompt(request);
@@ -304,6 +488,16 @@ public:
   [[nodiscard]] std::optional<std::string> RenderPrompt(
       const g::ChatRequest& request) const override {
     return ga::Render(request).Text();
+  }
+  void SetPromptContext(
+      g::TextRunnerState& state,
+      std::shared_ptr<const g::TextPromptContext> context) const override {
+    auto& st = Require(state);
+    auto prompt =
+        std::dynamic_pointer_cast<const NemoChonkPromptContext>(context);
+    if (context != nullptr && prompt == nullptr)
+      throw std::invalid_argument("model does not support this prompt context");
+    st.prompt = std::move(prompt);
   }
   [[nodiscard]] g::InitialOutputState InitialOutputState(
       const g::ChatRequest&) const override {
@@ -770,9 +964,17 @@ private:
     st.pending.reset();
     const std::vector<std::int32_t> ids(prompt.begin() + offset,
                                         prompt.begin() + offset + n);
+    // Image rows inside this pass replace their [IMG] tokens' embeddings
+    // (encoded on first use, outside the engine lock).
+    const auto input_rows = ImageInputRows(st, offset, n);
     st.slot().BeforeWrite(offset, offset + n);
     st.slot().has_logits = false;
     std::unique_lock lock(access_->mutex);
+    session.SetInputRows(input_rows);
+    struct ClearRows {
+      Session& s;
+      ~ClearRows() { s.SetInputRows({}); }
+    } clear_rows{session};
     // Layered prefill: the host's decode round runs between block groups
     // without the engine lock (the engine waits for its pass before
     // yielding, and decode uses its own scratch).
@@ -902,6 +1104,74 @@ private:
         ledger, std::move(hooks));
   }
 
+  /// The decoded image of `bytes`, from the cache or decoded here.
+  [[nodiscard]] std::shared_ptr<const v::DecodedImage> Decoded(
+      std::span<const std::uint8_t> bytes) const {
+    crypto::Sha256Hasher h;
+    h.Update(bytes);
+    const v::ImageDigest digest = h.Finish();
+    return image_cache_.Decoded(digest, [&] {
+      auto out = std::make_shared<v::DecodedImage>();
+      out->digest = digest;
+      try {
+        out->image = v::DecodeImage(bytes);
+      } catch (const std::exception& e) {
+        throw std::invalid_argument(std::string("image decode failed: ") +
+                                    e.what());
+      }
+      out->grid = v::PlanGrid(out->image.width, out->image.height);
+      return std::shared_ptr<const v::DecodedImage>(std::move(out));
+    });
+  }
+
+  /// The image's encoder rows: from the image cache, or encoded once (one
+  /// image at a time) into rows of their own.
+  void EnsureRows(ImageEntry& e) const {
+    const std::lock_guard entry_lock(e.mutex);
+    if (e.rows != nullptr)
+      return;
+    const v::ImageGrid& grid = e.image->grid;
+    if ((e.rows = image_cache_.FindRows(e.image->digest)) != nullptr) {
+      if (e.rows->count != grid.embeddings())
+        throw std::logic_error("nemochonk: cached image rows do not match");
+      return;
+    }
+    const std::lock_guard lock(vision_mutex_);
+    const auto& img = e.image->image;
+    const std::vector<float> pixels =
+        v::Preprocess(img.rgb, img.width, img.height, grid);
+    auto rows = std::make_shared<v::ImageRows>();
+    rows->count = grid.embeddings();
+    HipCheck(gufo::hip::AllocateDevice(reinterpret_cast<void**>(&rows->device),
+                                       rows->bytes()),
+             "image rows");
+    vision_->Encode(pixels, grid, rows->device, vision_stream_);
+    image_cache_.PutRows(e.image->digest, rows);
+    e.rows = std::move(rows);
+  }
+
+  /// The input rows of the images a pass of `n` tokens from `offset`
+  /// reaches: one span per image row (its [IMG] tokens; the [IMG_BREAK] and
+  /// [IMG_END] after them stay tokens).
+  [[nodiscard]] std::vector<Session::InputRows> ImageInputRows(
+      NemoChonkState& st, std::size_t offset, std::size_t n) const {
+    std::vector<Session::InputRows> out;
+    if (!st.prompt)
+      return out;
+    for (const auto& e : st.prompt->images) {
+      if (e->first >= offset + n || e->first + e->tokens() <= offset)
+        continue;
+      EnsureRows(*e);
+      const auto cols = static_cast<std::size_t>(e->image->grid.cols);
+      for (int r = 0; r < e->image->grid.rows; ++r) {
+        const auto row = static_cast<std::size_t>(r);
+        out.push_back({e->first + row * (cols + 1), cols,
+                       e->rows->device + row * cols * v::kOutputWidth});
+      }
+    }
+    return out;
+  }
+
   std::shared_ptr<EngineAccess> access_;
   std::unique_ptr<nt::Tokenizer> tok_;
   std::uint32_t max_context_;
@@ -910,6 +1180,12 @@ private:
   std::int32_t* argmax_dev_{nullptr};
   std::unique_ptr<NemoChonkVerifyShared> spec_;  // engine with MTP
   speculative::SpeculativeOptions spec_options_;
+  std::unique_ptr<v::VisionEncoder> vision_;  // with --mmproj
+  std::string vision_identity_;
+  ImageTokenIds image_ids_;
+  mutable v::ImageCache image_cache_;
+  mutable std::mutex vision_mutex_;
+  hipStream_t vision_stream_{nullptr};
 };
 
 /// Canonical compatibility identity: everything that changes what a restored
@@ -1056,6 +1332,18 @@ std::shared_ptr<ext::TextModelRunner> CreateNemoChonkTextRunner(
         *error = why;
       return nullptr;
     }
+    // The vision projector (--mmproj): validated, then uploaded with the
+    // trunk so its weights are resident from the start.
+    std::unique_ptr<v::VisionEncoder> vision;
+    if (!options.vision_model_path.empty()) {
+      vision = v::VisionEncoder::Open(options.vision_model_path, &why);
+      if (!vision) {
+        if (error)
+          *error = "nemochonk: mmproj: " + why;
+        return nullptr;
+      }
+      vision->Upload();
+    }
     // The engine clamps the context to the GGUF's trained length: the
     // runner advertises that, so requests stop at the length limit.
     const auto context =
@@ -1064,7 +1352,8 @@ std::shared_ptr<ext::TextModelRunner> CreateNemoChonkTextRunner(
         std::move(access), std::move(tok), context, std::move(identity),
         !fingerprint.empty(),
         NemoChonkSpeculativeOptions(options.speculative.max_draft_tokens,
-                                    options.speculative.min_draft_tokens));
+                                    options.speculative.min_draft_tokens),
+        std::move(vision));
   } catch (const std::exception& e) {
     if (error)
       *error = std::string("nemochonk: ") + e.what();

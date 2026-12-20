@@ -36,7 +36,7 @@
       "id": "nemochonk-nano-95b-a7b-q4",
       "provider": "nemochonk-nano",
       "license": "other",
-      "description": "NemoChonk Nano 95B-A7B Preview, Unsloth UD-Q4_K_XL GGUF with its MTP layer",
+      "description": "NemoChonk Nano 95B-A7B Preview, Unsloth UD-Q4_K_XL GGUF with its MTP layer and vision projector",
       "components": [
         {
           "role": "weights",
@@ -61,6 +61,18 @@
           },
           "include": [
             "mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf"
+          ]
+        },
+        {
+          "role": "mmproj",
+          "option": "--mmproj",
+          "install": "default",
+          "source": {
+            "hf": "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+            "revision": "25d0e9572ce7fec24a70273d1b1e745f5f052290"
+          },
+          "include": [
+            "mmproj-BF16.gguf"
           ]
         }
       ]
@@ -136,6 +148,13 @@
       ],
       "role": "test"
     },
+    "nemochonk_nano_vision_check": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
     "nemochonk_nano_gemv_bench": {
       "requires": [
         "hip",
@@ -167,7 +186,7 @@
   "vendored_paths": [],
   "docs": {
     "title": "NemoChonk Nano 95B-A7B",
-    "inputs": "Sharded UD-Q4_K_XL GGUF + MTP Q8_0 sidecar; text",
+    "inputs": "Sharded UD-Q4_K_XL GGUF + MTP Q8_0 sidecar + BF16 mmproj; text/images",
     "guide": "docs/models/nemochonk-nano.md"
   },
   "tests": [

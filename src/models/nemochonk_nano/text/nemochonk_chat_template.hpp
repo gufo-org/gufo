@@ -6,12 +6,16 @@
 // (tests/text/goldens/render_cases.json, tests/text/tools/gen_goldens.py).
 //
 // The template has no generation prompt: the prompt ends with [/INST] (or
-// [/TOOL_RESULTS]) and the model writes [THINK] or its answer itself. Images
-// are not supported: an image part is an error.
+// [/TOOL_RESULTS]) and the model writes [THINK] or its answer itself. An
+// image part of a user or tool message renders as one image item, which
+// Tokenize expands to the image's tokens as mistral-common's ImageEncoder
+// writes them; a user turn's single trailing image moves to the front of the
+// turn (mistral-common's _maybe_put_image_first).
 #pragma once
 
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -40,6 +44,9 @@ inline constexpr std::string_view kThink = "[THINK]";
 inline constexpr std::string_view kThinkEnd = "[/THINK]";
 inline constexpr std::string_view kSettings = "[MODEL_SETTINGS]";
 inline constexpr std::string_view kSettingsEnd = "[/MODEL_SETTINGS]";
+inline constexpr std::string_view kImg = "[IMG]";
+inline constexpr std::string_view kImgBreak = "[IMG_BREAK]";
+inline constexpr std::string_view kImgEnd = "[IMG_END]";
 }  // namespace control
 
 struct ToolCall {
@@ -56,6 +63,7 @@ struct ContentPart {
   Kind kind{Kind::kText};
   std::string text;   // kText: text; kThinking: the thought; kOther: its type
   bool closed{true};  // kThinking: [/THINK] follows
+  int image{-1};      // kImage: the request's image index (Tokenize's grids)
 };
 
 struct Message {
@@ -97,12 +105,17 @@ struct Rendered {
   struct Item {
     bool control{false};  // true: a control-token spelling
     std::string text;
+    /// >= 0: the tokens of that image (text is its [IMG] placeholder).
+    int image{-1};
   };
   std::vector<Item> items;
   /// Items of the prefix new conversations are expected to repeat: through
   /// [/AVAILABLE_TOOLS] when tools are declared, else through the leading
   /// system prompts; 0 for none.
   std::size_t shared_prefix_items{0};
+  /// The last run of user messages wrote its trailing image first
+  /// (_maybe_put_image_first); a following user message moves it back.
+  bool last_image_moved{false};
   /// Concatenation, equal to the jinja2 output.
   [[nodiscard]] std::string Text() const;
 };
@@ -119,21 +132,43 @@ struct Rendered {
 /// prefills again on its next turn instead of snapshotting it.
 inline constexpr std::size_t kShortUserTurnTokens = 64;
 
+/// An image's token grid: `cols` [IMG] per row and `rows` rows.
+struct ImageTokens {
+  int cols{0};
+  int rows{0};
+};
+
+/// Where an image's tokens are: `first` the prompt index of its first token,
+/// which spans (cols + 1) * rows tokens ([IMG_BREAK] after each row but the
+/// last, [IMG_END] after it).
+struct ImageSpan {
+  int image{-1};
+  std::size_t first{0};
+  ImageTokens grid;
+};
+
 struct PromptTokens {
   std::vector<TokenId> ids;
+  /// The images in prompt order.
+  std::vector<ImageSpan> images;
   /// Tokens of Rendered::shared_prefix_items.
   std::size_t shared_prefix_tokens{0};
-  /// Tokens before the last [INST] when the prompt ends with that user turn's
-  /// [/INST] and the turn spans at most kShortUserTurnTokens, else 0. A
-  /// following user turn merges into the same block (as mistral-common joins
-  /// consecutive user messages), so only the tokens before it are a prefix of
-  /// the next prompt. A longer turn keeps the whole prompt as the snapshot:
-  /// prefilling it again would cost more than the merge saves.
+  /// When the prompt ends with a user turn's [/INST]: the tokens before the
+  /// last [INST], or through the turn's last image when it has one the
+  /// template did not move, provided at most kShortUserTurnTokens follow;
+  /// else 0. A following user turn merges into the same block (as
+  /// mistral-common joins consecutive user messages), so only the tokens
+  /// before its text are a prefix of the next prompt; an image ends with
+  /// [IMG_END], a control token, so the text after it tokenizes alone. A
+  /// longer tail keeps the whole prompt as the snapshot: prefilling it again
+  /// would cost more than the merge saves.
   std::size_t stable_prefix_tokens{0};
 };
-/// Control items as their tokens, text items as plain text.
+/// Control items as their tokens, text items as plain text, image item k as
+/// the tokens of grids[k]; each image at most once.
 [[nodiscard]] bool Tokenize(const Tokenizer& tokenizer,
-                            const Rendered& rendered, PromptTokens* out,
-                            std::string* error);
+                            const Rendered& rendered,
+                            std::span<const ImageTokens> grids,
+                            PromptTokens* out, std::string* error);
 
 }  // namespace nemochonk::text

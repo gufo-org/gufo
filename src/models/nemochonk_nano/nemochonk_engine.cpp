@@ -1404,8 +1404,9 @@ void Engine::MtpRows(Session& s, Scratch& sc, const std::int32_t* tokens,
   const float eps = config_.rms_eps;
   const DeviceBlock& b = mtp_block_;
   s.BackMtpRows(mpos0, mpos0 + static_cast<std::size_t>(rows));
-  // x = eh_proj [enorm(embed) | hnorm(h)].
+  // x = eh_proj [enorm(embed) | hnorm(h)]; MTP row p embeds token p + 1.
   hipk::EmbedQ8(st, token_embd_, tokens, rows, sc.xf, 1);
+  ApplyInputRows(s, sc.xf, 1, mpos0 + 1, rows);
   hipk::RmsNorm(st, sc.xf, C::kEmbd, mtp_enorm_, sc.hid, kLdHid, C::kEmbd, rows,
                 eps);
   hipk::RmsNorm(st, h, C::kEmbd, mtp_hnorm_, sc.hid + C::kEmbd, kLdHid,
@@ -1433,6 +1434,26 @@ void Engine::MtpRows(Session& s, Scratch& sc, const std::int32_t* tokens,
   const float* last = sc.mres + static_cast<std::size_t>(rows - 1) * kLdU;
   hipk::RmsNorm(st, last, C::kEmbd, mtp_head_norm_, hidden_out, C::kEmbd,
                 C::kEmbd, 1, eps);
+}
+
+void Engine::ApplyInputRows(const Session& s, float* dst, int copies,
+                            std::size_t pos0, int rows) {
+  using C = Config;
+  const std::size_t end = pos0 + static_cast<std::size_t>(rows);
+  constexpr std::size_t kRow = C::kEmbd * sizeof(float);
+  for (const Session::InputRows& in : s.input_rows_) {
+    const std::size_t a = std::max(in.first, pos0);
+    const std::size_t b = std::min(in.first + in.count, end);
+    if (a >= b)
+      continue;
+    const float* src = in.rows + (a - in.first) * C::kEmbd;
+    float* row = dst + (a - pos0) * static_cast<std::size_t>(copies) * C::kEmbd;
+    for (int c = 0; c < copies; ++c)
+      Check(hipMemcpy2DAsync(row + static_cast<std::size_t>(c) * C::kEmbd,
+                             kRow * static_cast<std::size_t>(copies), src, kRow,
+                             kRow, b - a, hipMemcpyDeviceToDevice, stream_),
+            "input rows");
+  }
 }
 
 void Engine::MtpFollow(Session& s, Scratch& sc, std::size_t pos0, int keep) {
@@ -1465,6 +1486,7 @@ void Engine::Pass(Session& s, Scratch& sc, const std::int32_t* tokens_host,
   s.Record(pos0, tokens_host, rows);
   sc.CopyTokens(stream_, tokens_host, rows);
   hipk::EmbedQ8(stream_, token_embd_, sc.tokens, rows, sc.streams);
+  ApplyInputRows(s, sc.streams, 3, pos0, rows);
   sc.hc_read_ready = false;
   const int n = static_cast<int>(blocks_.size());
   const int groups = yield != nullptr ? std::clamp(yield->groups, 1, n) : 1;

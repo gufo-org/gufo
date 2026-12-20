@@ -1,8 +1,8 @@
 # NemoChonk Nano 95B-A7B
 
-NemoChonk Nano 95B-A7B Preview is a mixture-of-experts model that reads and
-writes text. Gufo runs Unsloth's Q4 GGUF and speeds up generation with the
-model's own multi-token prediction (MTP) layer.
+NemoChonk Nano 95B-A7B Preview is a mixture-of-experts model that reads text
+and images and writes text. Gufo runs Unsloth's Q4 GGUF and speeds up
+generation with the model's own multi-token prediction (MTP) layer.
 
 ## Install
 
@@ -10,8 +10,8 @@ model's own multi-token prediction (MTP) layer.
 gufo model install nemochonk-nano-95b-a7b-q4
 ```
 
-This downloads the model (about 54 GB) and its MTP layer, and prints their
-paths.
+This downloads the model (about 54 GB), its MTP layer and its vision
+projector (3.4 GB), and prints their paths.
 
 To download the files yourself:
 
@@ -19,6 +19,7 @@ To download the files yourself:
 | --- | --- | --- |
 | `UD-Q4_K_XL/*` (two files) | [unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF/tree/main/UD-Q4_K_XL) | The model |
 | `mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf` | [unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF) | MTP |
+| `mmproj-BF16.gguf` | [unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF) | Images |
 
 Pass the first of the two model files to `--model`; Gufo finds the other.
 
@@ -26,7 +27,8 @@ Pass the first of the two model files to `--model`; Gufo finds the other.
 
 ```sh
 gufo serve llm --model nemochonk-nano-95b-a7b-q4 \
-  --speculative mtp --mtp-model <MTP path printed by install>
+  --speculative mtp --mtp-model <MTP path printed by install> \
+  --mmproj <mmproj path printed by install>
 ```
 
 With **MTP**, the model's extra layer guesses the next tokens and the model
@@ -36,6 +38,19 @@ the same seed gives different text with and without MTP. When more than two
 requests decode at once, Gufo checks no guesses and runs their tokens
 together, which is faster for that many users. Leave out `--speculative mtp`
 to generate one token at a time.
+
+## Images
+
+With `--mmproj`, user messages and tool results can hold PNG, JPEG or WebP
+images (`image_url` parts). Each image is read at its own size, scaled down
+to fit 1,540 × 1,540 pixels, and costs one token per 28 × 28 pixels plus one
+per row: a 1,540 × 1,000 image takes 2,016 tokens. `detail` is ignored.
+Transparent PNG pixels are read over white. Images in system or assistant
+messages are refused.
+
+Encoding an image takes about 0.3 s for 540 tokens and 1.4 s for the largest
+size, once per image: a conversation that repeats an image reuses its cached
+prompt.
 
 ## Thinking
 

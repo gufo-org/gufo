@@ -19,6 +19,7 @@ gufo_extension_target(
     text/nemochonk_tool_dialect.cpp
     text/nemochonk_unicode.cpp
     text/nemochonk_unicode_tables.cpp
+    vision/nemochonk_vision_image.cpp
   LINK_LIBRARIES
     gufo_ext_runtime
     gufo_ext_core
@@ -26,6 +27,14 @@ gufo_extension_target(
 if(TARGET gufo_nemochonk_nano)
   target_include_directories(gufo_nemochonk_nano PUBLIC
     "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}>")
+  # cv2.resize and NumPy round each product and sum: no fused multiply-adds,
+  # or the preprocessed pixels lose their last bit (-march=native has FMA).
+  if(NOT MSVC)
+    set_source_files_properties(
+      "${CMAKE_CURRENT_LIST_DIR}/vision/nemochonk_vision_image.cpp"
+      TARGET_DIRECTORY gufo_nemochonk_nano
+      PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+  endif()
 endif()
 
 gufo_extension_target(
@@ -79,6 +88,7 @@ gufo_extension_target(
     gufo_ext_cache
     gufo_ext_hip
     hip::host
+    roc::hipblaslt
     Threads::Threads
 )
 if(TARGET gufo_nemochonk_nano_hip)
@@ -91,6 +101,7 @@ if(TARGET gufo_nemochonk_nano_hip)
       hip/nemochonk_kernels.hip
       hip/nemochonk_prefill.hip
       hip/nemochonk_sparse_gemv.hip
+      vision/nemochonk_vision_encoder.hip
   )
   target_compile_options(gufo_nemochonk_nano_hip PRIVATE
     $<$<COMPILE_LANGUAGE:HIP>:${GUFO_CLANG_OPTION}-O3;-Wno-unused-command-line-argument>)
@@ -127,6 +138,15 @@ gufo_extension_target(
 gufo_extension_target(
   NAME nemochonk_nano_cache_test
   SOURCES tests/cache/nemochonk_cache_test.cpp
+  LINK_LIBRARIES gufo_nemochonk_nano_hip hip::host
+)
+
+# GPU tool: the vision path (decode, preprocessing, encoder) against the CPU
+# reference tests/oracle/nemochonk_vision_reference.py (official checkpoint,
+# mistral-common), and the encoder's speed. Needs the mmproj, so not a ctest.
+gufo_extension_target(
+  NAME nemochonk_nano_vision_check
+  SOURCES tests/oracle/nemochonk_vision_check.cpp
   LINK_LIBRARIES gufo_nemochonk_nano_hip hip::host
 )
 
