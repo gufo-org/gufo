@@ -1505,6 +1505,58 @@ bool Executor::Attention(const DeviceLayer& l, Session::AttentionState& s,
   return true;
 }
 
+// The fork and join must both be in the captured graph. Finish restores
+// the main stream for independent work; JoinSide waits at the first consumer.
+// Early returns and exceptions must not let either stream outlive its scratch.
+struct Executor::SideLaunch {
+  const Executor& e;
+  hipStream_t main{e.stream_};
+  bool active{false};
+  bool finished{false};
+
+  bool Start(std::string* error_msg) {
+    if (!Check(hipEventRecord(e.side_start_, main), "side stream fork",
+               error_msg) ||
+        !Check(hipStreamWaitEvent(e.side_stream_, e.side_start_, 0),
+               "side stream wait", error_msg))
+      return false;
+    if (e.capturing_) {
+      hipStreamCaptureStatus status = hipStreamCaptureStatusNone;
+      if (!Check(hipStreamIsCapturing(e.side_stream_, &status),
+                 "side stream capture query", error_msg) ||
+          status != hipStreamCaptureStatusActive) {
+        AssignError(error_msg, "side stream did not join the graph capture");
+        return false;
+      }
+    }
+    active = true;
+    e.stream_ = e.side_stream_;
+    return true;
+  }
+
+  hipError_t Finish() noexcept {
+    if (!active || finished)
+      return hipSuccess;
+    e.stream_ = main;
+    finished = true;
+    const auto status = hipEventRecord(e.side_done_, e.side_stream_);
+    if (status == hipSuccess)
+      e.side_pending_ = true;
+    else if (!e.capturing_)
+      // Capture cleanup discards recorded work; eager work needs a host
+      // wait when no completion event could be recorded.
+      (void)hipStreamSynchronize(e.side_stream_);
+    return status;
+  }
+
+  ~SideLaunch() {
+    if (active) {
+      (void)Finish();
+      (void)e.JoinSide(nullptr);
+    }
+  }
+};
+
 bool Executor::DefaultAttention(
     const DeviceLayer& l, Session::AttentionState& s, const float* x,
     float* out, std::uint32_t n_tokens, const std::uint32_t* pos,
@@ -1562,27 +1614,31 @@ bool Executor::DefaultAttention(
                                .state = indexer_fused_state_},
                               stream);
   };
-  // The fused indexer reads only the layer input and writes only indexer
-  // state (s_.ik, s_.iq, the raw key ring and the pooled blocks), none of
-  // which the attention projections touch. It is a short latency-bound
-  // launch, so where the decode overlap pays (decode_overlap_) it runs on
-  // the side stream beside the projections, joined before the selection.
-  // Rows projected beforehand have nothing for it to overlap.
+  // Usually the fused indexer runs beside the projections. On Halo, put
+  // QKV on the side instead so it also overlaps selection and compaction.
+  // Projected rows still use fusion, but have no projection to overlap.
+  const bool overlap =
+      fused_indexer && !projections_ready && decode_overlap_ && !side_pending_;
+  // Require producer-written Q8_1 rows so neither branch stages x. Honor
+  // the same graph/runtime exclusions as shared-expert overlap.
+  const bool side_qkv =
+      overlap && !prefill_phase && halo_mtp_ && default_stages_ &&
+      !pass_lora_ && checkpoints.count == 0 && !l.attn_qkv.empty() &&
+      l.attn_qkv.type == GgmlType::kQ8_0 && !l.attn_qkv.format_state &&
+      l.attn_qkv.rows == 9216 && l.attn_qkv.cols == 2048 && heads.attn == 16 &&
+      heads.attn_kv == 2 && heads.attn_dim == 256 && c.rotary_dim == 64 &&
+      c.compress_ratio == 4 && c.indexer_heads == 4 &&
+      c.indexer_head_dim == 128 && c.indexer_top_k == 2048 &&
+      ReadyQ8(x, n_tokens, l.attn_qkv.cols);
+  const bool indexer_side = overlap && !side_qkv;
+  SideLaunch side{*this};
+  if (overlap && !side.Start(error_msg))
+    return false;
   bool indexed = false;
-  bool indexer_side = false;
-  if (fused_indexer && decode_overlap_ && !projections_ready) {
-    if (!Check(hipEventRecord(side_start_, stream_), "indexer fork",
-               error_msg) ||
-        !Check(hipStreamWaitEvent(side_stream_, side_start_, 0),
-               "indexer fork wait", error_msg))
+  if (indexer_side) {
+    indexed = launch_indexer(stream_);
+    if (!Check(side.Finish(), "indexer completion", error_msg))
       return false;
-    indexed = launch_indexer(side_stream_);
-    if (!Check(hipEventRecord(side_done_, side_stream_), "indexer join",
-               error_msg)) {
-      (void)hipStreamSynchronize(side_stream_);
-      return false;
-    }
-    indexer_side = true;
   }
   bool prepared = false;
   if (!l.attn_qkv.empty()) {
@@ -1662,15 +1718,13 @@ bool Executor::DefaultAttention(
     StoreKv(s_.k, s.k_cache, n_tokens, kv_row, pos, stream_);
     StoreKv(s_.v, s.v_cache, n_tokens, kv_row, pos, stream_);
   }
+  if (side_qkv && !Check(side.Finish(), "QKV completion", error_msg))
+    return false;
 
   if (fused_indexer && !indexer_side)
     indexed = launch_indexer(stream_);
-  if (indexer_side && !Check(hipStreamWaitEvent(stream_, side_done_, 0),
-                             "indexer join wait", error_msg)) {
-    if (!capturing_)
-      (void)hipStreamSynchronize(side_stream_);
+  if (indexer_side && !JoinSide(error_msg))
     return false;
-  }
   // Raw keys survive only until pooling: every pass pools the blocks it
   // completes, so between passes the ring holds at most one incomplete block
   // (and, after a snapshot written before eager pooling, its backlog).
@@ -1776,6 +1830,8 @@ bool Executor::DefaultAttention(
       select(first_query, n_tokens - first_query, nullptr);
     mask = s_.mask;
   }
+  if (side_qkv && !JoinSide(error_msg))
+    return false;
   // Wide batches run the fused WMMA kernel (never inside a graph: the kv
   // extent is a host value), output gate included, skipping the key tiles
   // no query of a block selected; the per-token kernel covers the rest.
@@ -2275,68 +2331,16 @@ bool Executor::DefaultMoeFfn(const DeviceLayer& l,
   // intermediate 9-32-row route keeps its previous serial dispatch until it
   // is separately qualified. Rows are the total token rows, not sessions.
   const bool overlap = routing.overlap;
-  const hipStream_t main = stream_;
   if (overlap && MatrixRows(n_tokens)) {
     // The F16 rows both streams read (see SharedExpertOverlaps), narrowed
     // on the main stream unless the router left them in s_.x_half.
     PrepareHalfInput(x, n_tokens, c.hidden_size);
   }
-  if (overlap) {
-    if (!Check(hipEventRecord(side_start_, main), "side stream fork",
-               error_msg) ||
-        !Check(hipStreamWaitEvent(side_stream_, side_start_, 0),
-               "side stream wait", error_msg)) {
-      return false;
-    }
-    // Waiting on an event recorded inside the capture is what makes the side
-    // stream part of it. This checks the fork, not the replayed arithmetic:
-    // exact eager/replay comparisons must also cover the side-stream writes.
-    if (capturing_) {
-      hipStreamCaptureStatus side_status = hipStreamCaptureStatusNone;
-      if (!Check(hipStreamIsCapturing(side_stream_, &side_status),
-                 "side stream capture query", error_msg) ||
-          side_status != hipStreamCaptureStatusActive) {
-        AssignError(error_msg,
-                    "shared-expert overlap did not join the graph capture");
-        return false;
-      }
-    }
-  }
-  // Restore the launch stream and publish any queued side work even when a
-  // shared-expert launch throws. The join guard runs after this scope unwinds.
-  struct JoinGuard {
-    const Executor* executor;
-    ~JoinGuard() { (void)executor->JoinSide(nullptr); }
-  } join_guard{this};
-  struct SharedScope {
-    const Executor* executor;
-    hipStream_t main;
-    bool overlap;
-    bool finished{false};
-    hipError_t Finish() noexcept {
-      executor->stream_ = main;
-      if (finished)
-        return hipSuccess;
-      finished = true;
-      if (!overlap)
-        return hipSuccess;
-      const auto status =
-          hipEventRecord(executor->side_done_, executor->side_stream_);
-      if (status == hipSuccess) {
-        executor->side_pending_ = true;
-      } else if (!executor->capturing_) {
-        // Capture cleanup discards recorded work; only eager work needs a
-        // host wait when no completion event could be recorded.
-        (void)hipStreamSynchronize(executor->side_stream_);
-      }
-      return status;
-    }
-    ~SharedScope() { (void)Finish(); }
-  } shared_scope{this, main, overlap};
-  if (overlap)
-    stream_ = side_stream_;
+  SideLaunch shared{*this};
+  if (overlap && !shared.Start(error_msg))
+    return false;
   const bool shared_ok = SharedExpertRows(l, x, n_tokens, error_msg);
-  if (!Check(shared_scope.Finish(), "side stream join", error_msg))
+  if (!Check(shared.Finish(), "side stream join", error_msg))
     return false;
   if (!shared_ok) {
     return false;

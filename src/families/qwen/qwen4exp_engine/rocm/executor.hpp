@@ -1135,6 +1135,8 @@ private:
   void JoinPrefetch() const;
   /// Expands a live BF16 residual (`rows` rows of s_) back to s_.res.
   void EnsureRes32(std::uint32_t rows) const;
+  /// Forks a side launch, publishes its writes and joins on early exits.
+  struct SideLaunch;
   /// Orders the main stream after the work queued on side_stream_.
   bool JoinSide(std::string* error_msg) const;
   /// Routing, then the MoeFfn stage (stages_).
