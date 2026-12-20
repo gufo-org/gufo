@@ -1448,7 +1448,7 @@ __global__ __launch_bounds__(NW* kWave) void MoeRegWKernel(GemmArgs g) {
       asm volatile("" : "+v"(acc[m].v));
     asm volatile("" : "+v"(q.x), "+v"(q.y), "+v"(q.z), "+v"(q.w), "+v"(aofs));
     const uint2 t = FoldTablesBias((ex >> (8 * bb)) & 0xFFu, fb);
-    if constexpr (Pair && NA == 6) {
+    if constexpr ((Pair && NA == 6) || (Up && NA == 4)) {
       Frag b0;
       b0.v = Fp4ToHalfFold(q, 0, t);
 #pragma unroll
