@@ -66,7 +66,9 @@ output.
 ## UD-Q8_K_XL
 
 Gufo AR rows as of December 18, 2026, measured the same way as UD-Q4_K_XL
-above; llama.cpp is `llama-bench -fa 1` at `59b71652` on the same file. The
+above, except depths 65,536–1,000,000, measured December 20 with the build of
+[#2250](https://github.com/gufo-org/gufo/pull/2250) (`6d0a01ad`, deep prompt-row
+selection); llama.cpp is `llama-bench -fa 1` at `59b71652` on the same file. The
 MTP table below is from December 6 (`gufo bench`, the model file's own head).
 
 <!-- bench:single-ar-q8 -->
@@ -78,11 +80,11 @@ MTP table below is from December 6 (`gufo bench`, the model file's own head).
 | 12,288 | 2,994.55 | TODO | TODO | 45.06 | TODO | TODO |
 | 16,384 | 3,039.78 | TODO | TODO | 45.26 | TODO | TODO |
 | 32,768 | 3,054.24 | 705 | +333.2% | 44.96 | 24.3 | +85.0% |
-| 65,536 | 2,798.46 | TODO | TODO | 44.96 | TODO | TODO |
-| 131,072 | 2,745.85 | TODO | TODO | 44.36 | TODO | TODO |
-| 262,144 | 2,438.07 | TODO | TODO | 43.57 | TODO | TODO |
-| 524,288 | 1,961.13 | TODO | TODO | 42.13 | TODO | TODO |
-| 1,000,000 | 1,425.79 | TODO | TODO | 39.68 | TODO | TODO |
+| 65,536 | 2,801.76 | TODO | TODO | 44.96 | TODO | TODO |
+| 131,072 | 2,678.24 | TODO | TODO | 44.48 | TODO | TODO |
+| 262,144 | 2,392.55 | TODO | TODO | 43.12 | TODO | TODO |
+| 524,288 | 2,193.05 | TODO | TODO | 42.13 | TODO | TODO |
+| 1,000,000 | 1,729.15 | TODO | TODO | 39.63 | TODO | TODO |
 <!-- /bench -->
 
 Gufo with the built-in MTP head:
