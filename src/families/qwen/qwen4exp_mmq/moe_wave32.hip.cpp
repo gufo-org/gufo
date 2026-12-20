@@ -166,7 +166,7 @@ template<> struct SplitFragment<GGML_TYPE_Q4_K> {
   static constexpr int vdr = VDR_Q4_K_Q8_1_MMVQ;
 };
 template<> struct SplitFragment<GGML_TYPE_Q5_K> {
-  using type = Q5MoeFragment;
+  using type = Q5MoeFragment<false>;
   static constexpr int qi = QI5_K;
   static constexpr int vdr = VDR_Q5_K_Q8_1_MMVQ;
 };

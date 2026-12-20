@@ -1219,7 +1219,7 @@ __launch_bounds__(64) static __global__
       // The unsplit list includes experts used by just one token. Load
       // both rows once, outside the per-token branches, even for Q5_K.
       using Fragment = std::conditional_t<type == GGML_TYPE_Q4_K,
-                                          Q4MoeFragment, Q5MoeFragment>;
+                                          Q4MoeFragment, Q5MoeFragment<coupled>>;
       // Normally each wave takes two adjacent rows of one projection. At
       // 512 x 2048 it takes both projections of one row instead: Accumulate
       // fixes both FMA chains, so they can share the input without LDS.
@@ -1244,9 +1244,9 @@ __launch_bounds__(64) static __global__
       }
     } else if constexpr (type == GGML_TYPE_Q5_K && !single_request) {
       // Each row's fragment is decoded once for every token of the group.
-      const Q5MoeFragment w0(
+      const Q5MoeFragment<false> w0(
           weights, (expert * rows + row0) * blocks_per_row + kb, kqs);
-      const Q5MoeFragment w1(
+      const Q5MoeFragment<false> w1(
           weights, (expert * rows + min(row0 + 1, rows - 1)) * blocks_per_row + kb,
           kqs);
 #pragma unroll
