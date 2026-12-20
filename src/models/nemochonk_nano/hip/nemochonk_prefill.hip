@@ -1335,22 +1335,31 @@ __global__ __launch_bounds__(NW* kWave) void MoeRegWKernel(GemmArgs g) {
 
   constexpr bool kXf32 = Up && !XH;  // x in F32, rounded at staging
   using Elem = std::conditional_t<kXf32, float4, v4h>;
-  int src[kPf];
+  int src[Up ? kPf : 1];
+  int cur_start = 0, cur_count = 0;
   Elem av[kPf];
   const auto set_src = [&](const Unit& un) {
+    if constexpr (Up) {
 #pragma unroll
-    for (int p = 0; p < kPf; ++p) {
-      const int i =
-          un.start + min((tid + p * kThreads) / (kKc / 4), un.count - 1);
-      // (32-bit offsets below: rows * ldx < 2^31)
-      src[p] = Up ? g.bucket[i] / g.in_div : i;
+      for (int p = 0; p < kPf; ++p) {
+        const int i =
+            un.start + min((tid + p * kThreads) / (kKc / 4), un.count - 1);
+        // (32-bit offsets below: rows * ldx < 2^31)
+        src[p] = g.bucket[i] / g.in_div;
+      }
+    } else {
+      cur_start = un.start;
+      cur_count = un.count;
     }
   };
   const auto load_a = [&](int c) {
     c = min(c, nc - 1);
 #pragma unroll
     for (int p = 0; p < kPf; ++p) {
-      const unsigned at = static_cast<unsigned>(src[p] * g.ldx) +
+      const int row_idx =
+          Up ? src[p]
+             : cur_start + min((tid + p * kThreads) / (kKc / 4), cur_count - 1);
+      const unsigned at = static_cast<unsigned>(row_idx * g.ldx) +
                           ((tid + p * kThreads) % (kKc / 4)) * 4 + c * kKc;
       if constexpr (kXf32)
         av[p] = *reinterpret_cast<const float4*>(g.x + at);
@@ -1439,6 +1448,34 @@ __global__ __launch_bounds__(NW* kWave) void MoeRegWKernel(GemmArgs g) {
       asm volatile("" : "+v"(acc[m].v));
     asm volatile("" : "+v"(q.x), "+v"(q.y), "+v"(q.z), "+v"(q.w), "+v"(aofs));
     const uint2 t = FoldTablesBias((ex >> (8 * bb)) & 0xFFu, fb);
+    if constexpr (Pair && NA == 6) {
+      Frag b0;
+      b0.v = Fp4ToHalfFold(q, 0, t);
+#pragma unroll
+      for (int m = 0; m < NA; ++m) {
+        if (Mixed && m >= nf)
+          break;
+        const _Float16* ap = reinterpret_cast<const _Float16*>(
+            reinterpret_cast<const char*>(&lds[buf][m * 16 * kStride]) + aofs);
+        const Frag a0 = {*reinterpret_cast<const v16h_a16*>(ap)};
+        acc[m].v = Wmma(a0.v, b0.v, acc[m].v);
+      }
+#pragma unroll
+      for (int m = 0; m < NA; ++m)
+        asm volatile("" : "+v"(acc[m].v));
+      Frag b1;
+      b1.v = Fp4ToHalfFold(q, 4, t);
+#pragma unroll
+      for (int m = 0; m < NA; ++m) {
+        if (Mixed && m >= nf)
+          break;
+        const _Float16* ap = reinterpret_cast<const _Float16*>(
+            reinterpret_cast<const char*>(&lds[buf][m * 16 * kStride]) + aofs);
+        const Frag a1 = {*reinterpret_cast<const v16h_a16*>(ap + 16)};
+        acc[m].v = Wmma(a1.v, b1.v, acc[m].v);
+      }
+      return;
+    }
     Frag b0, b1;
     b0.v = Fp4ToHalfFold(q, 0, t);
     b1.v = Fp4ToHalfFold(q, 4, t);
