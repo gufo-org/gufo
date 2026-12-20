@@ -761,7 +761,9 @@ struct Store::Impl {
   /* How much an expert deserves its slot: −age / protect; the lowest is
    * evicted first. While a pass prepares layer prepare_layer, the experts of
    * later layers are the pass's next work: they count as used one clock step
-   * of the pass later (cycle shift). */
+   * of the pass later (cycle shift). Callers outside Prepare (Fit's
+   * compaction) see the last pass's prepare_layer and prepare_rows, so experts
+   * of the layers after it keep their shift of at most one clock step. */
   double keep(uint32_t l, uint32_t x) const {
     const Entry& e = entry(l, x);
     uint64_t age = clock[l] - e.used_at;
