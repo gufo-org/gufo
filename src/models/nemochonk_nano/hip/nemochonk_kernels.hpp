@@ -74,9 +74,11 @@ inline constexpr std::size_t kMxfp4PlanePad = 16;
 struct Mxfp4Experts {
   const std::uint8_t* qs{nullptr};
   const std::uint8_t* e{nullptr};
-  int n{0};           // rows per expert
-  int k{0};           // columns, a multiple of 32
-  bool pairs{false};  // Mxfp4PairIndex order (else Mxfp4Index)
+  const uint2* e2{nullptr};  // optional lossless 2-bit delta-packed E8M0 [e][n]
+                             // (k == 768, in-place in `e`)
+  int n{0};                  // rows per expert
+  int k{0};                  // columns, a multiple of 32
+  bool pairs{false};         // Mxfp4PairIndex order (else Mxfp4Index)
 };
 
 /// A dense float matrix (F32 or BF16 storage) of n rows of k.
@@ -316,6 +318,13 @@ void RepackMxfp4(hipStream_t s, const void* raw, std::uint8_t* qs,
 /// qs holds blocks * 16 bytes, e blocks bytes.
 void RepackMxfp4Pairs(hipStream_t s, const void* raw, std::uint8_t* qs,
                       std::uint8_t* e, std::size_t blocks, int n, int k);
+
+/// Lossless in-place 2-bit delta packing of E8M0 scales for k == 768
+/// chunk-major MXFP4 experts (up_exps): when every (expert, row) has all
+/// nonzero blocks (and blocks 0..1 for FoldRowBias) within a span of 3
+/// exponents, packs base (8b) + 24 x 2-bit deltas into one uint2 per row at
+/// the front of w.e and sets w.e2. Returns true if packed.
+bool TryPackMxfp4E2(hipStream_t s, Mxfp4Experts& w, int experts);
 /// F32 -> BF16 (round to nearest even); sets *inexact when any value changes.
 void ToBf16(hipStream_t s, const float* x, std::uint16_t* y, std::size_t n,
             int* inexact);
