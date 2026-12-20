@@ -766,6 +766,25 @@ template<> struct MoeDownFragment<GGML_TYPE_Q6_K> {
   }
 };
 
+// One lane's Q8_1 operands for all weight rows of a Q5_K down tile.
+struct MoeDownQ5Input {
+  half2 ds[QR5_K];
+  int u0[QR5_K];
+  int u1[QR5_K];
+
+  __device__ __forceinline__ void load(const block_q8_1* row, int iqs) {
+    const int offset = QR5_K * ((iqs / 2) / (QI8_1 / 2));
+#pragma unroll
+    for (int i = 0; i < QR5_K; ++i) {
+      const block_q8_1* block = row + offset + i;
+      ds[i] = block->ds;
+      const int* q8 = (const int*)block->qs + ((iqs / 2) % 4);
+      u0[i] = q8[0];
+      u1[i] = q8[4];
+    }
+  }
+};
+
 template<> struct MoeDownFragment<GGML_TYPE_Q5_K> {
   static constexpr int qi = QI5_K;
   static constexpr int vdr = VDR_Q5_K_Q8_1_MMVQ;
@@ -800,9 +819,8 @@ template<> struct MoeDownFragment<GGML_TYPE_Q5_K> {
   // tmp + (dm.x * sumf_d - dm.y * sumf_m) as mul_mat_vec_q_moe<Q5_K>
   // compiles it: each sum's first product rounded and the second fused,
   // then dm.x * sumf_d and -dm.y * sumf_m fused into the running sum in turn.
-  __device__ __forceinline__ float accumulate(
-      float tmp, const block_q8_1* __restrict__ bq8_1, int iqs) const {
-    const int bq8_offset = QR5_K * ((iqs / 2) / (QI8_1 / 2));
+  __device__ __forceinline__ float accumulate(float tmp,
+                                              const MoeDownQ5Input& x) const {
     const uint8_t* sc = (const uint8_t*)aux;
     const uint8_t* m = sc + 2;
     float pd[QR5_K];
@@ -810,11 +828,9 @@ template<> struct MoeDownFragment<GGML_TYPE_Q5_K> {
     float d8[QR5_K];
 #pragma unroll
     for (int i = 0; i < QR5_K; ++i) {
-      const block_q8_1* bq8i = bq8_1 + bq8_offset + i;
-      d8[i] = __low2float(bq8i->ds);
-      const int* q8 = (const int*)bq8i->qs + ((iqs / 2) % 4);
-      const int u0 = q8[0];
-      const int u1 = q8[4];
+      d8[i] = __low2float(x.ds[i]);
+      const int u0 = x.u0[i];
+      const int u1 = x.u1[i];
       const int vl0i = (vl[0] >> (4 * i)) & 0x0F0F0F0F;
       const int vl1i = (vl[1] >> (4 * i)) & 0x0F0F0F0F;
       const int vh0i = ((vh[0] >> i) << 4) & 0x10101010;
@@ -841,7 +857,8 @@ template<> struct MoeDownFragment<GGML_TYPE_Q5_K> {
 // slot keeps mul_mat_vec_q_moe's arithmetic: the lane's vec_dot partials in
 // kbx order from zero, one 32-lane reduction, nonfinite sums stored as zero.
 // Inactive slots (negative expert ids, ranked first) are stored as zero.
-template<ggml_type type, int wave_rows, int iters, int stage = 0>
+template<ggml_type type, int wave_rows, int iters, int stage = 0,
+         bool pipeline_q5 = false>
 __launch_bounds__(256) static __global__
     void mul_mat_vec_moe_down_runs(const void* __restrict__ weights,
                                    const block_q8_1* __restrict__ input,
@@ -883,6 +900,15 @@ __launch_bounds__(256) static __global__
           dst[slot_of_rank[rank0 + s] * rows + row0 + lane] = 0.0f;
       }
       continue;
+    }
+    // Overlap the first slot's input reads with staging the weights. Only
+    // the one-iteration tile has all its K operands in this one fragment.
+    MoeDownQ5Input x;
+    if constexpr (pipeline_q5) {
+      static_assert(type == GGML_TYPE_Q5_K && iters == 1 && stage);
+      const int kby = lane / (qi / vdr) * (qk / QK8_1);
+      x.load(input + rank0 * input_stride + kby, kqs);
+      __builtin_amdgcn_sched_barrier(0);
     }
     Fragment w[iters][wave_rows];
     if constexpr (stage) {
@@ -945,9 +971,15 @@ __launch_bounds__(256) static __global__
       for (int it = 0; it < iters; ++it) {
         const int kbx = lane / (qi / vdr) + it * blocks_per_iter;
         const int kby = kbx * (qk / QK8_1);
+        if constexpr (type == GGML_TYPE_Q5_K) {
+          if (!pipeline_q5 || s != 0)
+            x.load(&y[kby], kqs);
+        }
 #pragma unroll
         for (int r = 0; r < wave_rows; ++r) {
-          if constexpr (type == GGML_TYPE_Q6_K && wave_rows == 8 && !stage)
+          if constexpr (type == GGML_TYPE_Q5_K)
+            tmp[r] = w[it][r].accumulate(tmp[r], x);
+          else if constexpr (wave_rows == 8 && !stage)
             tmp[r] = w[it][r].template accumulate<true>(tmp[r], &y[kby], kqs);
           else
             tmp[r] = w[it][r].accumulate(tmp[r], &y[kby], kqs);
@@ -1022,6 +1054,17 @@ bool mul_mat_vec_moe_down_runs_dispatch(
     // amortize the input loads without staging the weights.
     if (slots < 16)
       return false;
+    if (type == GGML_TYPE_Q5_K && runs_ready && rows == 2048 && slots <= 64 &&
+        input_stride == 512 / QK8_1 && is_gfx1151_wave32()) {
+      constexpr int wave_rows = 4;
+      constexpr int waves = 2;
+      const dim3 grid(rows / (wave_rows * waves), slots);
+      mul_mat_vec_moe_down_runs<GGML_TYPE_Q5_K, wave_rows, 1, waves, true>
+          <<<grid, dim3(32, waves), 0, stream>>>(weights, input, sorted_ids,
+                                                 slot_of_rank, runs, output, k,
+                                                 rows, input_stride);
+      return true;
+    }
     if (type == GGML_TYPE_Q5_K)
       route = (1 << 12) | (4 << 8) | (2 << 4);
     else if (rows == 2048 && slots <= 64 && is_gfx1151_wave32())
