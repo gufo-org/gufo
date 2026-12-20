@@ -202,11 +202,87 @@ void TestExpand() {
 
 }  // namespace
 
+/// A TP2 peer rebuilds the expanded prompt from its bytes exactly, and
+/// refuses bytes that do not describe one.
+void TestPromptContext() {
+  const int image = vision::kImageToken;
+  const std::vector<int> rendered{1, image, 2, 3, image, 4};
+  const std::vector images{SolidPng(60, 20, {1, 2, 3}),
+                           SolidPng(600, 40, {4, 5, 6})};
+  const auto prompt = vision::Expand(rendered, images, "encoder", 1 << 20);
+  const auto bytes = vision::EncodePrompt(prompt);
+  const auto back = vision::DecodePrompt(bytes, 1 << 20);
+  Expect(back.tokens == prompt.tokens &&
+             back.cache_identity == prompt.cache_identity &&
+             back.images.size() == prompt.images.size(),
+         "context round trip");
+  for (std::size_t i = 0; i < prompt.images.size(); ++i) {
+    const auto& a = prompt.images[i];
+    const auto& b = back.images[i];
+    Expect(a.grid == b.grid && a.offset == b.offset &&
+               a.rendered_offset == b.rendered_offset &&
+               a.prefix_identity == b.prefix_identity &&
+               a.pixels->width == b.pixels->width &&
+               a.pixels->height == b.pixels->height &&
+               a.pixels->pixels == b.pixels->pixels,
+           "context image round trip");
+  }
+  Expect(vision::EncodePrompt(back) == bytes, "context re-encodes the same");
+  const auto refused = [](std::vector<std::uint8_t> value,
+                          std::uint32_t max_context = 1 << 20) {
+    try {
+      (void)vision::DecodePrompt(value, max_context);
+    } catch (const std::invalid_argument&) {
+      return true;
+    }
+    return false;
+  };
+  Expect(refused({bytes.begin(), bytes.end() - 1}), "truncated context");
+  auto trailing = bytes;
+  trailing.push_back(0);
+  Expect(refused(trailing), "trailing context bytes");
+  auto format = bytes;
+  format[0] = 2;
+  Expect(refused(format), "unknown context format");
+  Expect(refused(bytes, static_cast<std::uint32_t>(prompt.tokens.size())),
+         "context beyond the context limit");
+  // The first image's offset: format, identity length and bytes, token count
+  // and tokens, image count.
+  const std::size_t first = 4 + 4 + 32 + 4 + prompt.tokens.size() * 4 + 4;
+  auto moved = bytes;
+  moved[first] = 0;  // the span would start on a text token
+  Expect(refused(moved), "image span over text tokens");
+  auto grid = bytes;
+  grid[first + 8] ^= 1;  // the padded width no longer matches its patches
+  Expect(refused(grid), "inconsistent image grid");
+  // A grid whose 32-bit products wrap: 2^31 patches wide is 0 pixels wide,
+  // and its token count wraps to 10, so only bounds refuse it.
+  vision::Prompt wrapped;
+  wrapped.tokens.assign(12, image);
+  wrapped.tokens.front() = 1;
+  wrapped.tokens.back() = 2;
+  wrapped.cache_identity.assign(32, 7);
+  auto empty = std::make_shared<gufo::core::Image>();
+  empty->height = 18 * vision::kPatchSize;
+  wrapped.images.push_back({.pixels = std::move(empty),
+                            .grid = {.width = 0,
+                                     .height = 18 * vision::kPatchSize,
+                                     .vit_width = 1U << 31,
+                                     .vit_height = 18,
+                                     .llm_width = ((1U << 31) + 2) / 3,
+                                     .llm_height = 6},
+                            .offset = 1,
+                            .rendered_offset = 1});
+  Expect(wrapped.images[0].grid.Tokens() == 10, "wrapped grid fixture");
+  Expect(refused(vision::EncodePrompt(wrapped)), "grid whose sizes wrap");
+}
+
 int main() {
   try {
     TestGrids();
     TestPad();
     TestExpand();
+    TestPromptContext();
   } catch (const std::exception& error) {
     std::fprintf(stderr, "FAIL: %s\n", error.what());
     return 1;
