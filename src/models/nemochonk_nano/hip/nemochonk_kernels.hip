@@ -981,65 +981,86 @@ __global__ __launch_bounds__(256) void StoreF16Kernel(
       __float2half_rn(x[static_cast<std::size_t>(t) * ldx + i]);
 }
 
-/// grid (ceil(n_kv / 8), grid_y): one wave per key, sharing the key load
-/// across `kT` consecutive query tokens (1..4) so multi-token verification
-/// reads the F16 indexer key cache once instead of `rows` times.
-template<int kT>
-__global__ __launch_bounds__(256) void IndexerScoreKernel(
-    const float* __restrict__ q, const float* __restrict__ w, float w_scale,
-    const __half* __restrict__ keys, int n_kv, int pos0,
-    float* __restrict__ score, int ld) {
-  const int lane = threadIdx.x % kWave;
-  const int key = blockIdx.x * 8 + threadIdx.x / kWave;
-  const int t0 = static_cast<int>(blockIdx.y) * kT;
-  if (key >= n_kv)
-    return;
-  if (key > pos0 + t0 + kT - 1) {
-    if (lane == 0) {
-#pragma unroll
-      for (int tt = 0; tt < kT; ++tt)
-        score[static_cast<std::size_t>(t0 + tt) * ld + key] = -INFINITY;
-    }
-    return;
-  }
-  const uint2 raw = *reinterpret_cast<const uint2*>(
-      keys + static_cast<std::size_t>(key) * kIdxDim + lane * 4);
-  const __half2 h01 = __builtin_bit_cast(__half2, raw.x);
-  const __half2 h23 = __builtin_bit_cast(__half2, raw.y);
-  const float kv[4] = {__low2float(h01), __high2float(h01), __low2float(h23),
-                       __high2float(h23)};
-#pragma unroll
-  for (int tt = 0; tt < kT; ++tt) {
-    const int t = t0 + tt;
-    float* out = score + static_cast<std::size_t>(t) * ld + key;
-    if (key > pos0 + t) {
-      if (lane == 0)
-        *out = -INFINITY;
-      continue;
-    }
-    float total = 0.0f;
-#pragma unroll
-    for (int h = 0; h < kIdxHeads; ++h) {
-      const float4 qv = *reinterpret_cast<const float4*>(
-          q + (static_cast<std::size_t>(t) * kIdxHeads + h) * kIdxDim +
-          lane * 4);
-      float dot = 0.0f;
-      dot = fmaf(qv.x, kv[0], dot);
-      dot = fmaf(qv.y, kv[1], dot);
-      dot = fmaf(qv.z, kv[2], dot);
-      dot = fmaf(qv.w, kv[3], dot);
-      dot = WaveSum(dot);
-      total = fmaf(fmaxf(dot, 0.0f), w[t * kIdxHeads + h] * w_scale, total);
-    }
-    if (lane == 0)
-      *out = total;
-  }
-}
-
 using v16h = _Float16 __attribute__((ext_vector_type(16)));
 constexpr int kIdxTileKeys = 512;   // keys a block scores (8 waves x 4 tiles)
 constexpr int kIdxTileTokens = 32;  // tokens a block scores (2 x 16)
 constexpr int kIdxQStride = kIdxHeads * kIdxDim + 8;  // halves (bank-free)
+
+/// grid (ceil(rows / 8), ceil(n_kv / 512)), 8 waves: single-tile F16 WMMA
+/// decode/verify indexer scoring (16.8 KiB LDS). Each wave scores 4 contiguous
+/// 16-key tiles against up to 8 query tokens in one 16x16x16 WMMA per 16-dim
+/// step, emitting coalesced 16-float score stores per half-wave. Bit-identical
+/// across rows = 1..8 and to prefill IndexerScoreMmaKernel.
+__global__ __launch_bounds__(256, 4) void IndexerScoreDecodeMmaKernel(
+    const float* __restrict__ q, const float* __restrict__ w, float w_scale,
+    const __half* __restrict__ keys, int n_kv, int pos0, int rows,
+    float* __restrict__ score, int ld) {
+  __shared__ __attribute__((aligned(16))) _Float16 qs[8][kIdxQStride];
+  __shared__ float ws[8][kIdxHeads];
+  const int tid = threadIdx.x, lane = tid % kWave, wave = tid / kWave;
+  const int ln = lane & 15, hi = lane >> 4;
+  const int t0 = blockIdx.x * 8;
+  const int last_key = pos0 + min(t0 + 7, rows - 1);
+  if (static_cast<int>(blockIdx.y) * kIdxTileKeys > last_key)
+    return;
+  for (int i = tid; i < 8 * (kIdxHeads * kIdxDim / 4); i += 256) {
+    const int tt = i >> 7;
+    const int d = (i & 127) * 4;
+    const float4 v = *reinterpret_cast<const float4*>(
+        q + static_cast<std::size_t>(min(t0 + tt, rows - 1)) * kIdxHeads *
+                kIdxDim +
+        d);
+    qs[tt][d + 0] = static_cast<_Float16>(v.x);
+    qs[tt][d + 1] = static_cast<_Float16>(v.y);
+    qs[tt][d + 2] = static_cast<_Float16>(v.z);
+    qs[tt][d + 3] = static_cast<_Float16>(v.w);
+  }
+  if (tid < 8 * kIdxHeads) {
+    const int tt = tid / kIdxHeads, h = tid % kIdxHeads;
+    ws[tt][h] = w[min(t0 + tt, rows - 1) * kIdxHeads + h] * w_scale;
+  }
+  __syncthreads();
+  const int row_base = t0 + hi;
+  const std::size_t step2 = static_cast<std::size_t>(ld) * 2;
+  for (int tile = 0; tile < kIdxTileKeys / 16 / 8; ++tile) {
+    const int k0 = blockIdx.y * kIdxTileKeys + (wave * 4 + tile) * 16;
+    if (k0 >= n_kv || k0 > last_key)
+      break;
+    const __half* kr =
+        keys + static_cast<std::size_t>(min(k0 + ln, n_kv - 1)) * kIdxDim;
+    v16h b[kIdxDim / 16];
+#pragma unroll
+    for (int st = 0; st < kIdxDim / 16; ++st)
+      b[st] = *reinterpret_cast<const v16h*>(kr + st * 16);
+    float total[4] = {};
+#pragma nounroll
+    for (int h = 0; h < kIdxHeads; ++h) {
+      v8f acc = {};
+#pragma unroll
+      for (int st = 0; st < kIdxDim / 16; ++st) {
+        const v16h a =
+            *reinterpret_cast<const v16h*>(&qs[ln & 7][h * kIdxDim + st * 16]);
+        acc = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b[st], acc);
+      }
+#pragma unroll
+      for (int e = 0; e < 4; ++e) {
+        const float w0 = ws[2 * e + hi][h];
+        total[e] = fmaf(fmaxf(acc[e], 0.0f), w0, total[e]);
+      }
+    }
+    const int key = k0 + ln;
+    if (key >= n_kv)
+      continue;
+    float* sp = score + static_cast<std::size_t>(row_base) * ld + key;
+#pragma unroll
+    for (int e = 0; e < 4; ++e) {
+      const int t = row_base + 2 * e;
+      if (t < rows)
+        *sp = key > pos0 + t ? -INFINITY : total[e];
+      sp += step2;
+    }
+  }
+}
 
 /// grid (ceil(rows / 32), ceil(n_kv / 512)), 8 waves. The block's 32 tokens'
 /// F16 q and weights sit in LDS; each wave scores 4 tiles of 16 keys against
@@ -4088,45 +4109,9 @@ void IndexerScores(hipStream_t s, const float* q, const float* w, float w_scale,
                    float* score, int ld) {
   if (rows <= 0 || n_kv <= 0)
     return;
-  const int bx = Blocks(n_kv, 8);
-  switch (rows) {
-    case 1:
-      IndexerScoreKernel<1><<<dim3(bx, 1), 256, 0, s>>>(
-          q, w, w_scale, keys, n_kv, pos0, score, ld);
-      return;
-    case 2:
-      IndexerScoreKernel<2><<<dim3(bx, 1), 256, 0, s>>>(
-          q, w, w_scale, keys, n_kv, pos0, score, ld);
-      return;
-    case 3:
-      IndexerScoreKernel<3><<<dim3(bx, 1), 256, 0, s>>>(
-          q, w, w_scale, keys, n_kv, pos0, score, ld);
-      return;
-    case 4:
-      IndexerScoreKernel<4><<<dim3(bx, 1), 256, 0, s>>>(
-          q, w, w_scale, keys, n_kv, pos0, score, ld);
-      return;
-    case 5:
-      IndexerScoreKernel<5><<<dim3(bx, 1), 256, 0, s>>>(
-          q, w, w_scale, keys, n_kv, pos0, score, ld);
-      return;
-    case 6:
-      IndexerScoreKernel<6><<<dim3(bx, 1), 256, 0, s>>>(
-          q, w, w_scale, keys, n_kv, pos0, score, ld);
-      return;
-    case 7:
-      IndexerScoreKernel<7><<<dim3(bx, 1), 256, 0, s>>>(
-          q, w, w_scale, keys, n_kv, pos0, score, ld);
-      return;
-    case 8:
-      IndexerScoreKernel<8><<<dim3(bx, 1), 256, 0, s>>>(
-          q, w, w_scale, keys, n_kv, pos0, score, ld);
-      return;
-    default:
-      IndexerScoreKernel<1><<<dim3(bx, rows), 256, 0, s>>>(
-          q, w, w_scale, keys, n_kv, pos0, score, ld);
-      return;
-  }
+  IndexerScoreDecodeMmaKernel<<<
+      dim3(Blocks(rows, 8), Blocks(n_kv, kIdxTileKeys)), 256, 0, s>>>(
+      q, w, w_scale, keys, n_kv, pos0, rows, score, ld);
 }
 
 void IndexerScoresMma(hipStream_t s, const float* q, const float* w,
