@@ -2297,7 +2297,8 @@ void GemvQ8(hipStream_t s, const Q8Matrix& w, const float* x, int ldx, float* y,
     GemvQ8Kernel<kTokens, kRows, kWaves, kExact><<<grid, kWaves * kWave, 0, s>>>(
         w.qs, w.d, w.n, w.k, w.ldq, x, ldx, y, ldy, rows, static_cast<int>(ep));
   };
-  const bool one_row = w.n >= 3072 && w.n <= 4736;
+  const bool one_row =
+      (w.n >= 3072 && w.n <= 4736) && (rows == 1 || w.k <= 4096);
   const auto dispatch_small = [&]<int kTokens, bool kExact>() {
     if (one_row)
       run.template operator()<kTokens, 1, 8, kExact>();
