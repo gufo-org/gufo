@@ -598,6 +598,9 @@ private:
   // native session's pinned frontier when available, otherwise by this row.
   std::vector<float> host_logits_;
   std::span<float> logits_;
+  // The unpenalized winner belongs to this row, not to the sampler.
+  // Replacing the row, including on restore, invalidates it.
+  std::optional<std::int32_t> frontier_argmax_;
   [[nodiscard]] float* MutableLogits() noexcept;
 
   /// A decode step may leave the frontier's logits screened

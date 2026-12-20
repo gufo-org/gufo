@@ -641,6 +641,7 @@ Session::Session(std::shared_ptr<Model> model,
 
 float* Session::MutableLogits() noexcept {
   logits_screened_ = 0;
+  frontier_argmax_.reset();
   auto* row = session_->pinned_frontier_;
   if (!row)
     row = host_logits_.data();
@@ -716,6 +717,8 @@ void Session::ResetImpl(bool reuse_scratch) {
     continuation_hooks_->BeforeReset();
   valid_ = false;
   session_->Reset(reuse_scratch);
+  logits_screened_ = 0;
+  frontier_argmax_.reset();
   tokens_.clear();
   ForgetDraftVocab();
   lookup_.Clear();
@@ -1950,7 +1953,12 @@ bool Session::PrepareDecode(const DecodeRequest& request,
   if (logits_screened_ != 0 && !ScreenedLogitsServe(sampler) &&
       !CompleteLogits(error_msg))
     return false;
-  const auto anchor = static_cast<std::int32_t>(sampler.Sample(logits_));
+  const bool reuse = frontier_argmax_ &&
+                     sampler.config().can_use_unmodified_argmax() &&
+                     !sampler.SaveDrawState().pending;
+  const auto anchor = reuse
+                          ? *frontier_argmax_
+                          : static_cast<std::int32_t>(sampler.Sample(logits_));
   auto anchor_logprobs =
       sampling::CollectLogprobs(logits_, anchor, sampler.config().logprobs);
   if (is_stop(anchor)) {
@@ -2358,6 +2366,12 @@ bool Session::FinishDecode(const DecodeRequest& request,
           gpu_verification && !cpu_rows ? MutableLogits() : nullptr)) {
     return false;
   }
+  // On a mismatch the verifier already selected the next anchor from the
+  // kept row. Both greedy paths choose the first finite maximum.
+  if (session_->pinned_frontier_ && gpu_greedy && !cpu_rows && keep < k &&
+      !result->stop && sampler.config().can_use_unmodified_argmax() &&
+      std::isfinite(greedy[keep - 1].value))
+    frontier_argmax_ = greedy[keep - 1].index;
   if (pending.d2) {
     // Calibrate on the observed drafts: those kept and the first rejected.
     auto& cal = sampled ? d2_cal_sampled_ : D2Calibration();
