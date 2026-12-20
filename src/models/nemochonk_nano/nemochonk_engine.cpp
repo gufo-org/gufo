@@ -1079,7 +1079,7 @@ void Engine::MqaMixer(const DeviceBlock& b, Session::Mqa& m, Scratch& sc,
           (static_cast<std::size_t>(nr) * ld + 3u) & ~std::size_t{3};
       const std::size_t need =
           (hipk::TopKScratchBytes(nr, kv) + sizeof(float) - 1) / sizeof(float);
-      void* topk_scratch = (nr <= 4 && used + need <= sc.score_floats)
+      void* topk_scratch = (nr <= 8 && used + need <= sc.score_floats)
                                ? static_cast<void*>(sc.score + used)
                                : nullptr;
       hipk::TopK(st, sc.score, static_cast<int>(ld), p0 + r0, nr, C::kIdxTopK,
@@ -1158,7 +1158,7 @@ void Engine::BatchMixer(const DeviceBlock& b, int il, Scratch& sc, int rows) {
         const std::size_t need =
             (hipk::TopKScratchBytes(nr, p0 + r0 + nr) + sizeof(float) - 1) /
             sizeof(float);
-        void* topk_scratch = (nr <= 4 && used + need <= sc.score_floats)
+        void* topk_scratch = (nr <= 8 && used + need <= sc.score_floats)
                                  ? static_cast<void*>(sc.score + used)
                                  : nullptr;
         hipk::TopK(st, sc.score, static_cast<int>(ld), p0 + r0, nr, C::kIdxTopK,
