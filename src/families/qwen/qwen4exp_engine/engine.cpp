@@ -2125,6 +2125,18 @@ bool Session::PrepareDecode(const DecodeRequest& request,
   pending->draft = draft_token_;
   pending->draft_confidence = draft_confidence_;
   if (!defer_head) {
+    // After keeping only the anchor, probe once before extending a
+    // moderately confident chain again. Use the saved hidden-row count,
+    // not the transient argmax hint, so checkpoint replay prices it alike.
+    // Sparse verification still benefits from longer chains.
+    const bool dense_solo =
+        pending->backoff_mode == MtpBackoff::kSoloGreedy &&
+        base + pending->width <= model_->config().indexer_top_k;
+    if (dense_solo && pending->width > 2 &&
+        pending->draft_confidence >= pending->gate &&
+        pending->draft_confidence < 0.90F && KeptHiddenRows() == 1 &&
+        draft_length_.State().explored_depth != 0)
+      pending->width = 2;
     while (pending->chain.size() < pending->width) {
       if (!sampled && sampler.HasConstraint()) {
         auto tentative = sampler;
