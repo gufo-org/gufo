@@ -2008,7 +2008,8 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
   // DefaultMoeFfn).
   const bool overlap = (ExpertMatrixRows(n_tokens) ||
                         (decode_overlap_ && n_tokens <= kVecBatch)) &&
-                       !last_only && SharedExpertOverlaps(l, n_tokens);
+                       (!last_only || n_tokens == 2) &&
+                       SharedExpertOverlaps(l, n_tokens);
   const ext::qwen::qwen4exp::MoeRouting routing{
       s_.ids,
       s_.weights,
@@ -2264,6 +2265,29 @@ bool Executor::DefaultMoeFfn(const DeviceLayer& l,
     return false;
   if (!shared_ok) {
     return false;
+  }
+  if (last_only && n_tokens == 2 && l.ffn_gate_exps.type == GgmlType::kQ5_K) {
+    // MtpBody's short catch-up: shift the routing, shared output and
+    // expert workspaces together. RowScratch leaves activation staging
+    // at its base, so slice the mixer's Q8_1 view separately.
+    struct RestoreTail {
+      const Executor* executor;
+      Scratch scratch;
+      ReadyRows mixed;
+      ~RestoreTail() {
+        executor->UseScratch(scratch);
+        executor->mixed_q8_ready_ = mixed;
+      }
+    } restore{this, s_, mixed_q8_ready_};
+    const auto* ready =
+        static_cast<const std::uint8_t*>(ReadyQ8(x, n_tokens, c.hidden_size));
+    UseScratch(RowScratch(restore.scratch, 1));
+    x += c.hidden_size;
+    if (ready) {
+      const auto stride = qwen4exp_mmq_q8_1_bytes(1, c.hidden_size);
+      mixed_q8_ready_ = {x, ready + stride, 1, c.hidden_size};
+    }
+    return MoeExperts(l, x, out + c.hidden_size, 1, error_msg);
   }
   if (last_only && l.ffn_gate_exps.type == GgmlType::kQ8_0 &&
       l.ffn_up_exps.type == GgmlType::kQ8_0 &&

@@ -1812,6 +1812,42 @@ bool CheckFusedDownInput() {
                   << (same_d ? "same" : "differs") << ", counters "
                   << (cleared ? "zero" : "left set") << '\n';
       ok = same_g && same_d && cleared && ok;
+      // Catch-up keeps the second of two rows. Its Q5_K experts must also
+      // match the grouped route, whether the other row shares them or not.
+      if (gate_type == q::WeightType::kQ5_K &&
+          down_type == q::WeightType::kQ5_K) {
+        auto pair = x;
+        pair.insert(pair.begin(), hidden, 0.0F);
+        auto* inputs = Upload(pair);
+        auto* gates = Upload(std::vector<float>(2 * used * ff));
+        auto* outputs = Upload(std::vector<float>(2 * used * hidden));
+        for (const int offset : {0, 1, 16}) {
+          auto slots = ids;
+          for (auto& id : slots)
+            id = (id + offset) % experts;
+          slots.insert(slots.end(), ids.begin(), ids.end());
+          auto* routes = Upload(slots);
+          if (qwen4exp_mmq_moe_gated_vec(static_cast<int>(gate_type), dg, du,
+                                         inputs, routes, gates, ff, hidden, 2,
+                                         experts, used, nullptr) ||
+              qwen4exp_mmq_moe_vec(static_cast<int>(down_type), dd, gates,
+                                   routes, outputs, hidden, ff, 2 * used,
+                                   experts, 1, nullptr))
+            throw std::runtime_error("two-row routed launch failed");
+          const auto g = Download(gates + used * ff, used * ff);
+          const auto d = Download(outputs + used * hidden, used * hidden);
+          if (std::memcmp(g.data(), Download(g_fused, g.size()).data(),
+                          g.size() * sizeof(float)) ||
+              std::memcmp(d.data(), Download(d_fused, d.size()).data(),
+                          d.size() * sizeof(float)))
+            throw std::runtime_error(
+                "catch-up changed the retained expert row");
+          CheckHip(hipFree(routes), "pair routes free");
+        }
+        CheckHip(hipFree(inputs), "pair inputs free");
+        CheckHip(hipFree(gates), "pair gates free");
+        CheckHip(hipFree(outputs), "pair outputs free");
+      }
       for (void* p : {static_cast<void*>(dg), static_cast<void*>(du),
                       static_cast<void*>(dd), static_cast<void*>(dx),
                       static_cast<void*>(di), xq, static_cast<void*>(counters),

@@ -2664,7 +2664,16 @@ bool Executor::MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
                             trace->ffn_input))) {
     return false;
   }
-  if (skipped != 0 && tail_rows == 2 &&
+  // Only the last row feeds the predictor. Keep both rows for the router
+  // and shared expert; the Q5_K routed projection rounds identically on
+  // one row. Other formats still use the two-row padding below.
+  const bool final_experts =
+      halo_mtp_ && default_stages_ && token && !hidden_source && !trace &&
+      n <= kVecBatch && tail_rows == 2 && c.hidden_size == 2048 &&
+      c.num_experts_used == 8 && l.ffn_gate_exps.rows == 512 &&
+      l.ffn_gate_exps.type == GgmlType::kQ5_K &&
+      l.ffn_down_exps.type == GgmlType::kQ5_K && FusedDownInput(l);
+  if (!final_experts && skipped != 0 && tail_rows == 2 &&
       !Check(hipMemcpyAsync(s_.mixed, s_.mixed + c.hidden_size,
                             c.hidden_size * sizeof(float),
                             hipMemcpyDeviceToDevice, stream_),
@@ -2673,7 +2682,8 @@ bool Executor::MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
   }
   // The discarded padding row shares the final row's routed experts, so
   // preserving multi-row arithmetic does not reread another expert set.
-  if (!Moe(l, s_.mixed, s_.block_out, tail_rows, error_msg, last_only)) {
+  if (!Moe(l, s_.mixed, s_.block_out, tail_rows, error_msg,
+           last_only || final_experts)) {
     return false;
   }
   Combine(s_.mtp_res, nullptr, tail_rows);
