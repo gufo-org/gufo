@@ -256,11 +256,11 @@ __global__ void PoolBlocksKernel(
   if (i < dim) {
     for (std::uint32_t r = 0; r < ratio; ++r) {
       const std::uint32_t row = (b * ratio + r) & (capacity - 1);
-      mean += raw[static_cast<std::size_t>(row) * dim + i];
+      mean = Materialize(mean + raw[static_cast<std::size_t>(row) * dim + i]);
     }
     mean /= static_cast<float>(ratio);
   }
-  const float ss = BlockSum(i < dim ? mean * mean : 0.0f, shared);
+  const float ss = BlockSum<true>(i < dim ? mean * mean : 0.0f, shared);
   const float scale = rsqrtf(ss / static_cast<float>(dim) + eps);
   if (i < dim) {
     v[i] = mean * scale * gamma[i];
