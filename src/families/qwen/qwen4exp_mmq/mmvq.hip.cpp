@@ -919,7 +919,23 @@ __launch_bounds__(256) static __global__
                           (size_t)(expert * rows + row0) * blocks_per_row *
                               sizeof(Block);
         const int bytes = valid * kStageBlocks * (int)sizeof(Block);
-        if constexpr (kStageWords == 16) {
+        if constexpr (pipeline_q5) {
+          // Only full tiles use this path. Issue all 88 vectors before
+          // waiting on any of them; the last 24 never cross the tile.
+          static_assert(kStageBytes == 88 * sizeof(int4));
+          const auto* from = reinterpret_cast<const int4*>(src);
+          auto* to = reinterpret_cast<int4*>(buf);
+          const int4 a = from[lane];
+          const int4 b = from[lane + 32];
+          int4 c;
+          if (lane < 24)
+            c = from[lane + 64];
+          __builtin_amdgcn_sched_barrier(0);
+          to[lane] = a;
+          to[lane + 32] = b;
+          if (lane < 24)
+            to[lane + 64] = c;
+        } else if constexpr (kStageWords == 16) {
           for (int o = lane * 16; o < bytes; o += 32 * 16)
             *reinterpret_cast<int4*>(buf + o) =
                 *reinterpret_cast<const int4*>(src + o);
