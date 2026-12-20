@@ -388,7 +388,12 @@ void SignScoresChunkTop(hipStream_t s, const SignMatrix& w, const float* x,
   if (w.k != 3072 || w.n <= 0 || k <= 0)
     return;
   const unsigned chunks = Blocks(w.n, 2 * kSignThreads);
-  const unsigned grid = chunks < 40u ? chunks : 40u;
+  // At most one block a WGP (40), each taking the same number of chunks: a
+  // block with one chunk more than the others is the kernel's tail (128
+  // chunks: 32 blocks of 4 beat 40 blocks of 3 or 4).
+  constexpr unsigned kWgps = 40;
+  const unsigned per = (chunks + kWgps - 1) / kWgps;
+  const unsigned grid = (chunks + per - 1) / per;
   SignScoresChunkTopKernel<<<grid, kSignThreads, 0, s>>>(w.bits, w.scale, w.n,
                                                          x, k, ids);
 }
