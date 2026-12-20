@@ -97,6 +97,8 @@ the loader narrows back exactly).
   32,768 rows) use a `mem::ScratchArena` set that is mapped while they run
   and released when the runner goes idle. When the device or host cannot
   hold the set, the prompt runs in 4,096-row passes, with the same result.
+  Without demand mapping (Windows) the set is one device allocation, made by
+  the first wide pass that fits and then kept.
 
 ## Measurement
 

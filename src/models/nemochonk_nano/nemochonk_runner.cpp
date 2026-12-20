@@ -605,10 +605,11 @@ public:
     const auto& st = Require(state);
     if (offset != st.session().position() || offset >= prompt.size())
       return std::nullopt;
-    const Engine& e = engine();
     const std::size_t n = PassTokens(prompt, offset, max_input_tokens);
     // A capture needs the whole pass at once (its wide scratch mapped).
-    if (!e.CanCaptureInPass(offset, n, boundary) || !e.CanPrefillPassRows(n))
+    const std::lock_guard lock(access_->mutex);
+    Engine& e = *access_->engine;
+    if (!e.CanCaptureInPass(offset, n, boundary) || !e.PreparePassRows(n))
       return std::nullopt;
     return e.PrefillCheckpointScratchBytes();
   }

@@ -636,6 +636,8 @@ Engine::~Engine() {
       (void)hipEventDestroy(ev);
   ReleasePrefillScratch();
   wide_scratch_.reset();
+  if (wide_block_ != nullptr)
+    (void)hipFree(wide_block_);
   prefill_arena_.reset();
   prefill_scratch_.reset();
   decode_scratch_.reset();
@@ -817,7 +819,9 @@ std::unique_ptr<Engine> Engine::Load(
 
     // Prompt passes up to kNarrowPassRows rows use a resident scratch. Wider
     // ones (up to kPassRows) use a ScratchArena set mapped only while they
-    // run (PrefillPassRows); without demand mapping it is allocated whole.
+    // run (PrefillPassRows); without demand mapping, one allocation made for
+    // the first wide pass that fits, then kept (Windows: the runtime keeps a
+    // freed block for the process anyway).
     e->prefill_scratch_ = std::make_unique<Scratch>(
         std::min(kNarrowPassRows, kPassRows), e->max_context_, true);
     Check(hipMalloc(&e->prefill_scratch_->moe_scratch,
@@ -826,19 +830,29 @@ std::unique_ptr<Engine> Engine::Load(
     if (kNarrowPassRows < kPassRows) {
       std::string why;
       e->prefill_arena_ = mem::ScratchArena::Reserve(kWideArenaBytes, &why);
-      Scratch::Carve carve;
       if (e->prefill_arena_) {
         e->wide_set_ = e->prefill_arena_->StartSet();
-        carve = [&e](std::size_t bytes) {
+        const Scratch::Carve carve = [&e](std::size_t bytes) {
           std::string err;
           void* p = e->prefill_arena_->Take(bytes, 0, &err);
           if (p == nullptr)
             throw std::runtime_error("nemochonk: wide prefill scratch: " + err);
           return p;
         };
+        e->wide_scratch_ = std::make_unique<Scratch>(
+            kPassRows, e->max_context_, true, carve, e->prefill_scratch_.get());
+      } else {
+        // Sized by a carve that only counts (its addresses are never read).
+        std::size_t bytes = 0;
+        const Scratch::Carve count = [&bytes](std::size_t n) {
+          void* const p = reinterpret_cast<void*>(kWideAlign + bytes);
+          bytes += (n + kWideAlign - 1) / kWideAlign * kWideAlign;
+          return p;
+        };
+        (void)Scratch(kPassRows, e->max_context_, true, count,
+                      e->prefill_scratch_.get());
+        e->wide_bytes_ = bytes;
       }
-      e->wide_scratch_ = std::make_unique<Scratch>(
-          kPassRows, e->max_context_, true, carve, e->prefill_scratch_.get());
     }
     e->decode_scratch_ =
         std::make_unique<Scratch>(kMaxBatchRows, e->max_context_, false);
@@ -1624,27 +1638,58 @@ void Engine::Prefill(Session& s, std::span<const std::int32_t> tokens,
 }
 
 bool Engine::WideFits() const {
-  if (!prefill_arena_ || prefill_arena_->transient_mapped())
+  if (prefill_arena_ ? prefill_arena_->transient_mapped()
+                     : wide_scratch_ != nullptr)
     return true;
+  if (!prefill_arena_ && wide_bytes_ == 0)
+    return false;
   // The set plus room for what the pass maps itself (its K/V rows) must fit
-  // the device heap after the state promised to sessions, and leave the
-  // host its free floor.
+  // the device heap after the state promised to sessions, and, where device
+  // pages are host RAM (demand mapping), leave the host its free floor.
   const std::size_t bytes =
-      prefill_arena_->transient_bytes(wide_set_) + kWideSpare;
+      (prefill_arena_ ? prefill_arena_->transient_bytes(wide_set_)
+                      : wide_bytes_) +
+      kWideSpare;
   std::size_t free_bytes = 0, total_bytes = 0;
   if (mem::MemGetInfo(&free_bytes, &total_bytes) != hipSuccess) {
     (void)hipGetLastError();
     return false;
   }
   return free_bytes >= bytes &&
-         mem::HostAvailableBytes() >= mem::HostFreeFloorBytes() + bytes;
+         (!prefill_arena_ ||
+          mem::HostAvailableBytes() >= mem::HostFreeFloorBytes() + bytes);
+}
+
+bool Engine::AllocateWideScratch() {
+  if (hipMalloc(&wide_block_, wide_bytes_) != hipSuccess) {
+    (void)hipGetLastError();
+    wide_block_ = nullptr;
+    return false;
+  }
+  std::size_t used = 0;
+  const Scratch::Carve carve = [this, &used](std::size_t bytes) {
+    void* const p = static_cast<std::byte*>(wide_block_) + used;
+    used += (bytes + kWideAlign - 1) / kWideAlign * kWideAlign;
+    return p;
+  };
+  try {
+    wide_scratch_ = std::make_unique<Scratch>(kPassRows, max_context_, true,
+                                              carve, prefill_scratch_.get());
+  } catch (...) {
+    (void)hipFree(wide_block_);
+    wide_block_ = nullptr;
+    return false;
+  }
+  return true;
 }
 
 std::size_t Engine::PrefillPassRows(std::size_t wanted) {
   const auto narrow = static_cast<std::size_t>(prefill_scratch_->rows);
   wanted = std::min<std::size_t>(wanted, kPassRows);
-  if (wanted <= narrow || !prefill_arena_)
+  if (wanted <= narrow)
     return wanted;
+  if (!prefill_arena_)
+    return PreparePassRows(wanted) ? wanted : narrow;
   if (prefill_arena_->transient_mapped())
     return wanted;
   prefill_arena_->FinishRelease();
@@ -1653,9 +1698,16 @@ std::size_t Engine::PrefillPassRows(std::size_t wanted) {
   return narrow;
 }
 
-bool Engine::CanPrefillPassRows(std::size_t rows) const {
-  return rows <= static_cast<std::size_t>(prefill_scratch_->rows) ||
-         (rows <= static_cast<std::size_t>(kPassRows) && WideFits());
+bool Engine::PreparePassRows(std::size_t rows) {
+  if (rows <= static_cast<std::size_t>(prefill_scratch_->rows))
+    return true;
+  if (rows > static_cast<std::size_t>(kPassRows))
+    return false;
+  if (prefill_arena_)
+    return WideFits();
+  // The device can refuse what WideFits() admits (on Windows its free
+  // memory leaves out other processes'): only an allocated scratch counts.
+  return wide_scratch_ != nullptr || (WideFits() && AllocateWideScratch());
 }
 
 void Engine::ReleasePrefillScratch() noexcept {
