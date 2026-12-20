@@ -79,7 +79,6 @@ constexpr int kGemvRowsPerWave = 2;
 /// Tokens per block: 4, or 8 when more rows would make a second token
 /// block re-read the weights. Each (row, token) result is computed the same
 /// way at either width.
-constexpr int kGemvTokens = 4;
 constexpr int kGemvTokensWide = 8;
 
 /// One wave computes kGemvRowsPerWave rows for up to kGemvTokens tokens.
@@ -171,14 +170,14 @@ __global__ __launch_bounds__(256) void CopyRegionsKernel(CopyList list) {
 
 /// Dense rows (F32 or BF16, exact BF16 copies give the same bytes): lane l
 /// reads 8 consecutive values of each 256-value stripe.
-template<bool kBf16, int kTokens>
+template<bool kBf16, int kTokens, bool kExact = false>
 __global__ __launch_bounds__(256) void GemvDenseKernel(
     const void* __restrict__ w, int n, int k, const float* __restrict__ x,
     int ldx, float* __restrict__ y, int ldy, int rows) {
   const int lane = threadIdx.x % kWave, wave = threadIdx.x / kWave;
   const int row = blockIdx.x * kGemvWaves + wave;
   const int t0 = blockIdx.y * kTokens;
-  const int nt = min(kTokens, rows - t0);
+  const int nt = kExact ? kTokens : min(kTokens, rows - t0);
   const int rr = min(row, n - 1);
   float acc[kTokens] = {};
   for (int off = lane * 8; off < k; off += 256) {
@@ -209,8 +208,10 @@ __global__ __launch_bounds__(256) void GemvDenseKernel(
     }
 #pragma unroll
     for (int tt = 0; tt < kTokens; ++tt) {
-      if (tt >= nt)
-        break;
+      if constexpr (!kExact) {
+        if (tt >= nt)
+          break;
+      }
       const float4* xp = reinterpret_cast<const float4*>(
           x + static_cast<std::size_t>(t0 + tt) * ldx + off);
       const float4 a = xp[0], b = xp[1];
@@ -225,7 +226,7 @@ __global__ __launch_bounds__(256) void GemvDenseKernel(
 #pragma unroll
   for (int tt = 0; tt < kTokens; ++tt) {
     const float v = WaveSum(acc[tt]);
-    if (lane == 0 && row < n && tt < nt)
+    if (lane == 0 && row < n && (kExact || tt < nt))
       y[static_cast<std::size_t>(t0 + tt) * ldy + row] = v;
   }
 }
@@ -1665,7 +1666,7 @@ __device__ inline float MoeRowDot(const std::uint8_t* __restrict__ qs,
   return v;
 }
 
-constexpr int kMoeUpWaves = 2, kMoeDownWaves = 16;
+constexpr int kMoeUpWaves = 2, kMoeUpGroupWaves = 1, kMoeDownWaves = 16;
 
 /// Most (row, slot) entries of one expert a grouped MoE block runs.
 constexpr int kMoeGroup = 8;
@@ -1675,7 +1676,7 @@ constexpr int kMoeGroup = 8;
 /// of its expert, and then takes that occurrence and the next ones of the
 /// expert (at most kMoeGroup, ascending). Returns their count, 0 when y
 /// does not lead (uniform across the block).
-template<int M>
+template<int M, bool kOneWave = false>
 __device__ inline int MoeGroupEntries(const std::int32_t* __restrict__ ids,
                                       int n, int y, int* entry, int* count) {
   if (threadIdx.x == 0) {
@@ -1690,7 +1691,10 @@ __device__ inline int MoeGroupEntries(const std::int32_t* __restrict__ ids,
           entry[m++] = j;
     *count = m;
   }
-  __syncthreads();
+  if constexpr (kOneWave)
+    __syncwarp();
+  else
+    __syncthreads();
   return *count;
 }
 
@@ -1700,72 +1704,114 @@ __device__ inline int MoeGroupEntries(const std::int32_t* __restrict__ ids,
 template<int kRows, int kK, int kWaves, int M = kMoeGroup>
 __device__ inline void MoeRowDotGroup(const std::uint8_t* __restrict__ qs,
                                       const std::uint8_t* __restrict__ ex,
-                                      int e, int row0,
-                                      const float* const* x, int m,
-                                      float* v) {
+                                      int e, int row0, const float* const* x,
+                                      int m, float* v) {
   constexpr int kb = kK / 32, nc = kb / 4;
   static_assert(nc % kWaves == 0, "chunks split evenly across waves");
-  __shared__ float part[kWaves][M][kWave];
   const int lane = threadIdx.x % kWave;
   const int wave = __builtin_amdgcn_readfirstlane(threadIdx.x / kWave);
   const int row = row0 + lane;
-  float acc[M] = {};
-  for (int c = wave; c < nc; c += kWaves) {
-    const std::size_t i = Mxfp4Index(e, row, 4 * c, kRows, kb);
-    const uint4* q = reinterpret_cast<const uint4*>(qs + i * 16);
-    const unsigned eb = *reinterpret_cast<const unsigned*>(ex + i);
-    uint4 qv[4];
+  if constexpr (kWaves == 1) {
+    static_assert(nc % 2 == 0, "even chunks");
+    float acc0[M] = {};
+    float acc1[M] = {};
+    for (int c = 0; c < nc; ++c) {
+      const std::size_t i = Mxfp4Index(e, row, 4 * c, kRows, kb);
+      const uint4* q = reinterpret_cast<const uint4*>(qs + i * 16);
+      const unsigned eb = *reinterpret_cast<const unsigned*>(ex + i);
+      uint4 qv[4];
 #pragma unroll
-    for (int j = 0; j < 4; ++j)
-      qv[j] = q[j];
+      for (int j = 0; j < 4; ++j)
+        qv[j] = q[j];
+      float* dst = (c & 1) ? acc1 : acc0;
 #pragma unroll
-    for (int j = 0; j < 4; ++j) {
-      const std::uint32_t w4[4] = {qv[j].x, qv[j].y, qv[j].z, qv[j].w};
-      float wv[32];
+      for (int j = 0; j < 4; ++j) {
+        const std::uint32_t w4[4] = {qv[j].x, qv[j].y, qv[j].z, qv[j].w};
+        float wv[32];
 #pragma unroll
-      for (int t = 0; t < 16; ++t) {
-        const std::uint32_t byte = (w4[t / 4] >> (8 * (t % 4))) & 0xFFu;
-        wv[t] = Fp4(byte & 15u);
-        wv[16 + t] = Fp4(byte >> 4);
-      }
-      const float scale = E8m0Half((eb >> (8 * j)) & 0xFFu);
+        for (int t = 0; t < 16; ++t) {
+          const std::uint32_t byte = (w4[t / 4] >> (8 * (t % 4))) & 0xFFu;
+          wv[t] = Fp4(byte & 15u);
+          wv[16 + t] = Fp4(byte >> 4);
+        }
+        const float scale = E8m0Half((eb >> (8 * j)) & 0xFFu);
 #pragma unroll
-      for (int p = 0; p < M; ++p) {
-        if (p >= m)
-          break;
-        const float* xp = x[p] + (4 * c + j) * 32;
-        float sum = 0.0f;
+        for (int p = 0; p < M; ++p) {
+          if (p >= m)
+            break;
+          const float* xp = x[p] + (4 * c + j) * 32;
+          float sum = 0.0f;
 #pragma unroll
-        for (int t = 0; t < 32; ++t)
-          sum = fmaf(wv[t], xp[t], sum);
-        acc[p] += sum * scale;
+          for (int t = 0; t < 32; ++t)
+            sum = fmaf(wv[t], xp[t], sum);
+          dst[p] += sum * scale;
+        }
       }
     }
-  }
 #pragma unroll
-  for (int p = 0; p < M; ++p)
-    part[wave][p][lane] = acc[p];
-  __syncthreads();
+    for (int p = 0; p < M; ++p)
+      v[p] = acc0[p] + acc1[p];
+  } else {
+    __shared__ float part[kWaves][M][kWave];
+    float acc[M] = {};
+    for (int c = wave; c < nc; c += kWaves) {
+      const std::size_t i = Mxfp4Index(e, row, 4 * c, kRows, kb);
+      const uint4* q = reinterpret_cast<const uint4*>(qs + i * 16);
+      const unsigned eb = *reinterpret_cast<const unsigned*>(ex + i);
+      uint4 qv[4];
 #pragma unroll
-  for (int p = 0; p < M; ++p) {
-    float s = part[0][p][lane];
+      for (int j = 0; j < 4; ++j)
+        qv[j] = q[j];
 #pragma unroll
-    for (int w = 1; w < kWaves; ++w)
-      s += part[w][p][lane];
-    v[p] = s;
+      for (int j = 0; j < 4; ++j) {
+        const std::uint32_t w4[4] = {qv[j].x, qv[j].y, qv[j].z, qv[j].w};
+        float wv[32];
+#pragma unroll
+        for (int t = 0; t < 16; ++t) {
+          const std::uint32_t byte = (w4[t / 4] >> (8 * (t % 4))) & 0xFFu;
+          wv[t] = Fp4(byte & 15u);
+          wv[16 + t] = Fp4(byte >> 4);
+        }
+        const float scale = E8m0Half((eb >> (8 * j)) & 0xFFu);
+#pragma unroll
+        for (int p = 0; p < M; ++p) {
+          if (p >= m)
+            break;
+          const float* xp = x[p] + (4 * c + j) * 32;
+          float sum = 0.0f;
+#pragma unroll
+          for (int t = 0; t < 32; ++t)
+            sum = fmaf(wv[t], xp[t], sum);
+          acc[p] += sum * scale;
+        }
+      }
+    }
+#pragma unroll
+    for (int p = 0; p < M; ++p)
+      part[wave][p][lane] = acc[p];
+    __syncthreads();
+#pragma unroll
+    for (int p = 0; p < M; ++p) {
+      float s = part[0][p][lane];
+#pragma unroll
+      for (int w = 1; w < kWaves; ++w)
+        s += part[w][p][lane];
+      v[p] = s;
+    }
   }
 }
 
 /// MoeUpKernel over the entries grouped by expert: grid (4096 / 32,
 /// rows * 10), block y the group MoeGroupEntries gives it.
 template<int M = kMoeGroup>
-__global__ __launch_bounds__(kMoeUpWaves* kWave) void MoeUpGroupKernel(
+__global__ __launch_bounds__(kMoeUpGroupWaves* kWave) void MoeUpGroupKernel(
     const std::uint8_t* __restrict__ qs, const std::uint8_t* __restrict__ ex,
     const float* __restrict__ latent, const std::int32_t* __restrict__ ids,
     int n, float* __restrict__ h) {
   __shared__ int entry[M];
   __shared__ int count;
-  const int m = MoeGroupEntries<M>(ids, n, blockIdx.y, entry, &count);
+  const int m = MoeGroupEntries<M, kMoeUpGroupWaves == 1>(ids, n, blockIdx.y,
+                                                          entry, &count);
   if (m == 0)
     return;
   const float* x[M];
@@ -1776,8 +1822,8 @@ __global__ __launch_bounds__(kMoeUpWaves* kWave) void MoeUpGroupKernel(
                         kLatent;
   const int row0 = blockIdx.x * kWave;
   float v[M];
-  MoeRowDotGroup<kExpertFf, kLatent, kMoeUpWaves, M>(qs, ex, ids[blockIdx.y],
-                                                     row0, x, m, v);
+  MoeRowDotGroup<kExpertFf, kLatent, kMoeUpGroupWaves, M>(
+      qs, ex, ids[blockIdx.y], row0, x, m, v);
   if (threadIdx.x < kWave)
     for (int p = 0; p < m; ++p)
       h[static_cast<std::size_t>(entry[p]) * kExpertFf + row0 + threadIdx.x] =
@@ -2346,19 +2392,32 @@ void GemvDense(hipStream_t s, const DenseMatrix& w, const float* x, int ldx,
                float* y, int ldy, int rows) {
   if (rows <= 0)
     return;
-  const auto run = [&]<int kTokens>() {
+  const auto run = [&]<int kTokens, bool kExact>() {
     const dim3 grid(Blocks(w.n, kGemvWaves), Blocks(rows, kTokens));
     if (w.bf16)
-      GemvDenseKernel<true, kTokens>
+      GemvDenseKernel<true, kTokens, kExact>
           <<<grid, 256, 0, s>>>(w.data, w.n, w.k, x, ldx, y, ldy, rows);
     else
-      GemvDenseKernel<false, kTokens>
+      GemvDenseKernel<false, kTokens, kExact>
           <<<grid, 256, 0, s>>>(w.data, w.n, w.k, x, ldx, y, ldy, rows);
   };
-  if (rows <= kGemvTokens)
-    run.template operator()<kGemvTokens>();
-  else
-    run.template operator()<kGemvTokensWide>();
+  switch (rows) {
+    case 1:
+      run.template operator()<1, true>();
+      break;
+    case 2:
+      run.template operator()<2, true>();
+      break;
+    case 3:
+      run.template operator()<3, true>();
+      break;
+    case 4:
+      run.template operator()<4, true>();
+      break;
+    default:
+      run.template operator()<kGemvTokensWide, false>();
+      break;
+  }
 }
 
 void EmbedQ8(hipStream_t s, const Q8Matrix& w, const std::int32_t* ids,
@@ -2575,8 +2634,8 @@ void MoeUp(hipStream_t s, const Mxfp4Experts& up, const float* latent,
            const std::int32_t* ids, float* h, int rows) {
   const auto grp = [&]<int M>() {
     MoeUpGroupKernel<M><<<dim3(kExpertFf / kWave, kUsed * rows),
-                          kMoeUpWaves * kWave, 0, s>>>(up.qs, up.e, latent, ids,
-                                                       kUsed * rows, h);
+                          kMoeUpGroupWaves * kWave, 0, s>>>(
+        up.qs, up.e, latent, ids, kUsed * rows, h);
   };
   switch (rows) {
     case 0:
