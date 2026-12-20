@@ -142,7 +142,8 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
   if (mode == ForwardMode::kPrefill) {
     prefetch_next_ = next;
   }
-  const bool speculative = mode == ForwardMode::kVerify;
+  const bool speculative =
+      mode == ForwardMode::kVerify || mode == ForwardMode::kVerifyShared;
   PrefillPhase phase(mode == ForwardMode::kPrefill);
   selected_logits_ = nullptr;
   wide_rows_ = 0;
@@ -380,13 +381,20 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
       return false;
     screen_mask_set_ = !screen_exact.empty();
   }
+  // Bit 39 distinguishes the session's mapped Q6_K output address from
+  // ordinary verification, which must preserve the host frontier.
+  const bool shared = mode == ForwardMode::kVerifyShared &&
+                      session.mapped_frontier_ && !plan && !defer_rows_ &&
+                      !logits && n_logits == n && n >= 2 && n <= kVecBatch &&
+                      n <= max_speculative();
   const std::uint64_t key =
       static_cast<std::uint64_t>(n) |
       (static_cast<std::uint64_t>(n_logits) << 16) |
       (static_cast<std::uint64_t>(speculative) << 32) |
       (static_cast<std::uint64_t>(sparse) << 33) |
       (std::uint64_t{logits != nullptr} << 34) | (std::uint64_t{chain} << 36) |
-      (std::uint64_t{fused_steer} << 37) | (std::uint64_t{screen} << 38);
+      (std::uint64_t{fused_steer} << 37) | (std::uint64_t{screen} << 38) |
+      (std::uint64_t{shared} << 39);
   if (fused_steer &&
       session.steer_graph_identity_ != plan->SteeringGraphIdentity()) {
     for (auto it = session.graphs_.begin(); it != session.graphs_.end();) {
@@ -427,8 +435,8 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
   const auto body = [&] {
     return ForwardBody(session, n, n_logits, logits != nullptr, speculative,
                        sparse, start_pos, graph ? graph_pool_grid : pool_grid,
-                       first_layer, c.num_layers, error_msg, checkpoints,
-                       graph) &&
+                       first_layer, c.num_layers, error_msg, checkpoints, graph,
+                       shared ? session.mapped_frontier_ : nullptr) &&
            (plan == nullptr || n_logits == 0 ||
             ReadLoraStatus(s_.logits, n_logits, error_msg));
   };
@@ -461,6 +469,8 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
     screened_rows_ = n_logits;
     screened_inputs_ = session.screen_inputs_;
   }
+  if (shared)
+    selected_logits_ = session.mapped_frontier_;
   if (chain) {
     if (flush) {
       session.chain_start_ =
@@ -715,9 +725,10 @@ void Executor::CaptureDflash(
   dflash_last_[wide ? 1 : 0] = f;
 }
 
-bool Executor::TargetHead(std::uint32_t rows, bool packed,
-                          std::string* error) const {
-  auto* logits = packed ? batch_logits_ : s_.logits;
+bool Executor::TargetHead(std::uint32_t rows, bool packed, std::string* error,
+                          float* logits) const {
+  if (logits == nullptr)
+    logits = packed ? batch_logits_ : s_.logits;
   const auto& head = model_->output();
   if (screen_inputs_ != nullptr && !packed) {
     // The screened head (Forward's screen_top) of the vector route Dense
@@ -764,7 +775,7 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
                            std::uint32_t first_layer, std::uint32_t end_layer,
                            std::string* error_msg,
                            std::span<PrefillCheckpoint* const> checkpoints,
-                           bool embeddings_ready) const {
+                           bool embeddings_ready, float* shared_logits) const {
   UseYarn(session);
   const Config& c = config();
   if (first_layer == 0) {
@@ -1021,7 +1032,7 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
     const auto rows =
         static_cast<std::uint32_t>(batched_heads ? head_rows : n_logits);
     if (!HcMix(head, head_in, false, s_.mixed, nullptr, rows, error_msg) ||
-        !TargetHead(rows, false, error_msg)) {
+        !TargetHead(rows, false, error_msg, shared_logits)) {
       return false;
     }
     for (std::size_t i = 0; batched_heads && i < checkpoints.size(); ++i) {
@@ -2163,8 +2174,14 @@ bool Executor::ReadVerificationRows(std::uint32_t row, std::span<float> logits,
 bool Executor::GreedyMtpPredictions(std::span<ArgmaxCandidate> predictions,
                                     const sampling::SamplerState& sampler,
                                     std::span<const std::int32_t> drafts,
-                                    std::string* error_msg) const {
+                                    std::string* error_msg,
+                                    bool next_anchor) const {
   const auto rows = predictions.size();
+  if (next_anchor &&
+      (rows > 3 || !sampler.config().can_use_unmodified_argmax())) {
+    AssignError(error_msg, "invalid greedy frontier selection");
+    return false;
+  }
   if (rows > 7 && rows < wide_rows_ && drafts.size() == rows &&
       selected_logits_ != nullptr) {
     // A wide copy verification: rows of at most seven at a time, each with
@@ -2184,7 +2201,7 @@ bool Executor::GreedyMtpPredictions(std::span<ArgmaxCandidate> predictions,
     return ok;
   }
   if (rows == 0 || rows > options_.max_logit_rows || rows > 7 ||
-      drafts.size() != rows || s_.mtp_ids == nullptr) {
+      drafts.size() + next_anchor != rows || s_.mtp_ids == nullptr) {
     AssignError(error_msg, "invalid greedy MTP verification request");
     return false;
   }

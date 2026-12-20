@@ -2240,11 +2240,14 @@ bool Session::FinishDecode(const DecodeRequest& request,
   }
   sampler.Accept(static_cast<sampling::TokenId>(anchor));
   std::array<rocm::ArgmaxCandidate, rocm::Executor::kWideRows - 1> greedy{};
+  const bool shared = exec.SharedVerification(*session_);
+  const bool next = shared && k <= 3;
   if (gpu_greedy && pending.batch_predictions != nullptr) {
     std::copy_n(pending.batch_predictions, k - 1, greedy.begin());
-  } else if (gpu_greedy && !exec.GreedyMtpPredictions(
-                               std::span(greedy).first(k - 1), sampler,
-                               std::span(chain).subspan(1), error_msg)) {
+  } else if (gpu_greedy &&
+             !exec.GreedyMtpPredictions(
+                 std::span(greedy).first(next ? k : k - 1), sampler,
+                 std::span(chain).subspan(1), error_msg, next)) {
     return false;
   }
   std::uint32_t keep = 1;
@@ -2383,15 +2386,14 @@ bool Session::FinishDecode(const DecodeRequest& request,
           *stop_token, sampler.config().logprobs);
   }
   D2Commit(false, base, keep, pending.batch_offset);
-  if (!exec.Rollback(
-          *session_, keep, error_msg,
-          gpu_verification && !cpu_rows ? MutableLogits() : nullptr)) {
+  float* row = gpu_verification && !cpu_rows ? MutableLogits() : nullptr;
+  if (!exec.Rollback(*session_, keep, error_msg, shared ? nullptr : row))
     return false;
-  }
-  // On a mismatch the verifier already selected the next anchor from the
-  // kept row. Both greedy paths choose the first finite maximum.
-  if (session_->pinned_frontier_ && gpu_greedy && !cpu_rows && keep < k &&
-      !result->stop && sampler.config().can_use_unmodified_argmax() &&
+  if (shared && row)
+    logits_ = {row + (keep - 1) * vocab, vocab};
+  // Both greedy paths choose the first finite maximum.
+  if (session_->pinned_frontier_ && gpu_greedy && !cpu_rows && !result->stop &&
+      (keep < k || next) && sampler.config().can_use_unmodified_argmax() &&
       std::isfinite(greedy[keep - 1].value))
     frontier_argmax_ = greedy[keep - 1].index;
   if (pending.d2) {
@@ -2555,16 +2557,19 @@ bool Session::DecodeStep(std::size_t max_tokens,
             pending.gpu_verification ? nullptr : verify_logits_.data(),
             error_msg))
       return false;
-  } else if (pending.screened_top = ScreenTop(sampler),
-             pending.screened_exact = ScreenExact(sampler, pending.chain),
-             !exec.Forward(
-                 *session_, pending.chain, pending.chain.size(), logits,
-                 pending.speculative ? rocm::Executor::ForwardMode::kVerify
-                                     : rocm::Executor::ForwardMode::kDecode,
-                 error_msg, {}, {}, pending.screened_top,
-                 pending.screened_exact)) {
-    return false;
   } else {
+    using Mode = rocm::Executor::ForwardMode;
+    auto mode = pending.speculative ? Mode::kVerify : Mode::kDecode;
+    if (pending.speculative && pending.alone && !pending.d2 &&
+        !sampler.config().logprobs && !sampler.SaveDrawState().pending &&
+        sampler.config().can_use_unmodified_argmax())
+      mode = Mode::kVerifyShared;
+    pending.screened_top = ScreenTop(sampler);
+    pending.screened_exact = ScreenExact(sampler, pending.chain);
+    if (!exec.Forward(*session_, pending.chain, pending.chain.size(), logits,
+                      mode, error_msg, {}, {}, pending.screened_top,
+                      pending.screened_exact))
+      return false;
     pending.screened_pass = exec.ScreenedPass();
   }
   const bool ok = FinishDecode(request, pending, error_msg);

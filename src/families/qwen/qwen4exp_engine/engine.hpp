@@ -594,8 +594,8 @@ private:
   std::shared_ptr<Model> model_;
   std::unique_ptr<rocm::Session> session_;
   std::vector<std::int32_t> tokens_;
-  // Fixed for the session lifetime, including restores. Backed by the
-  // native session's pinned frontier when available, otherwise by this row.
+  // The storage lives with the session. The view selects a retained row of
+  // the native pinned frontier, or this fallback row when not pinned.
   std::vector<float> host_logits_;
   std::span<float> logits_;
   // The unpenalized winner belongs to this row, not to the sampler.

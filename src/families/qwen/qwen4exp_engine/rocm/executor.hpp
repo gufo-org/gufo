@@ -242,10 +242,11 @@ private:
   bool mtp_enabled_{false};
   /// Last claim on the executor's projected embedding rows (zero after reset).
   std::uint64_t projection_epoch_{0};
-  // The verifier can download straight to its session's persistent row.
-  // Never reuse the executor's shared staging area as session storage.
+  // Row zero is the usual download target. A narrow solo verification can
+  // write all rows here and expose a kept row until the next session mutation.
   hip::HostAllocations frontier_storage_;
   float* pinned_frontier_{nullptr};
+  float* mapped_frontier_{nullptr};  ///< device address of the same rows
   std::uint32_t index_capacity_{0};  ///< power-of-two raw indexer ring rows
   std::uint32_t position_{0};
   /// Dynamic YaRN: the factor this session's cached keys are rotated with,
@@ -524,7 +525,12 @@ public:
                                std::uint32_t kept_block,
                                std::string* error) const;
 
-  enum class ForwardMode { kDecode, kVerify, kPrefill };
+  enum class ForwardMode { kDecode, kVerify, kPrefill, kVerifyShared };
+  /// True between a successful shared verification and the next target pass.
+  [[nodiscard]] bool SharedVerification(const Session& session) const noexcept {
+    return session.mapped_frontier_ &&
+           selected_logits_ == session.mapped_frontier_;
+  }
   /// Commits checkpoint slot 0 on first use. False when the device lacks
   /// headroom for it; the caller then captures at a pass boundary.
   [[nodiscard]] bool ReservePrefillCheckpoint(const Session& session) const;
@@ -549,7 +555,9 @@ public:
   /// floats, host memory). A null `logits` keeps the rows on the GPU for
   /// verification. The final wide residual of those tokens stays on
   /// the device for MtpForward. kVerify permits Rollback (at most
-  /// max_speculative rows). kPrefill uses consistent prompt arithmetic at
+  /// max_speculative rows). kVerifyShared additionally permits writing all
+  /// verification rows into the session's own GPU-visible frontier storage.
+  /// kPrefill uses consistent prompt arithmetic at
   /// every chunk width. A kPrefill call may name the `next` chunk of the same
   /// prompt: once its own n-gram rows have arrived it starts reading the
   /// next chunk's, so that read overlaps this chunk's layers. The rows are
@@ -795,10 +803,12 @@ public:
                                      std::string* error_msg) const;
 
   /// Greedy verification keeps full logit rows on the GPU, including penalties.
+  /// With next_anchor, also select from the last, unpenalized verifier row.
   [[nodiscard]] bool GreedyMtpPredictions(
       std::span<ArgmaxCandidate> predictions,
       const sampling::SamplerState& sampler,
-      std::span<const std::int32_t> drafts, std::string* error_msg) const;
+      std::span<const std::int32_t> drafts, std::string* error_msg,
+      bool next_anchor = false) const;
   [[nodiscard]] static bool CanCompactMtpVerification(
       const sampling::SamplerState& sampler);
   /// Candidate spans remain valid until this executor next verifies a
@@ -979,7 +989,8 @@ private:
              std::uint32_t n_tokens, std::string* error_msg) const;
   /// Drafts also call Dense with the output weight while pass_lora_ is set.
   /// Only the target projects through this entry point.
-  bool TargetHead(std::uint32_t rows, bool packed, std::string* error) const;
+  bool TargetHead(std::uint32_t rows, bool packed, std::string* error,
+                  float* logits = nullptr) const;
   /// `w` is the output head in its planar layout (DeviceModel::head_planar):
   /// its projections take the planar routes. Copies of the head tensor (the
   /// draft tables) are Q8_0 rows.
@@ -1215,7 +1226,8 @@ private:
                    std::uint32_t first_layer, std::uint32_t end_layer,
                    std::string* error_msg,
                    std::span<PrefillCheckpoint* const> checkpoints = {},
-                   bool embeddings_ready = false) const;
+                   bool embeddings_ready = false,
+                   float* shared_logits = nullptr) const;
   /// Trunk layer `il`'s mixer input: the residual mixed into s_.mixed.
   bool MixerInput(const DeviceLayer& l, std::uint32_t il, std::uint32_t rows,
                   bool normed, std::string* error_msg) const;

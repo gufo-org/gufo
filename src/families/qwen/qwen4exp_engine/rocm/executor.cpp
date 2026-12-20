@@ -1494,11 +1494,19 @@ std::unique_ptr<Session> Executor::CreateSession(core::SessionMode mode,
   // backs past the frontier. Pooled keys are regions backed whole, so
   // checkpoints share their pages like the K/V's.
   const SessionStateLayout layout = DeclareSessionState(mode, max_context);
-  if (layout.frontier_bytes &&
-      !Check(s->frontier_storage_.Allocate(&s->pinned_frontier_,
-                                           layout.frontier_bytes),
-             "pinned session logits", error_msg)) {
-    return nullptr;
+  if (layout.frontier_bytes) {
+    if (!Check(s->frontier_storage_.Allocate(
+                   &s->pinned_frontier_, layout.frontier_bytes,
+                   hipHostMallocMapped | hipHostMallocCoherent),
+               "pinned session logits", error_msg))
+      return nullptr;
+    if (layout.frontier_bytes > c.vocab_size * sizeof(float)) {
+      void* mapped = nullptr;
+      if (!Check(hipHostGetDevicePointer(&mapped, s->pinned_frontier_, 0),
+                 "mapped session logits", error_msg))
+        return nullptr;
+      s->mapped_frontier_ = static_cast<float*>(mapped);
+    }
   }
   s->state_ = gufo::mem::SessionState::Create(layout.state, error_msg);
   if (!s->state_)
@@ -2051,7 +2059,12 @@ Executor::SessionStateLayout Executor::DeclareSessionState(
     if (halo_mtp_ && default_stages_ && has_mtp() &&
         model_->tp_world_size() == 1 && c.hidden_size == 2048 &&
         c.vocab_size == 248320) {
-      layout.frontier_bytes = c.vocab_size * sizeof(float);
+      const auto& head = model_->output_q6k();
+      const bool direct = !head.empty() && head.cols == c.hidden_size &&
+                          head.rows == c.vocab_size &&
+                          !model_->output().format_state;
+      const auto rows = direct ? std::min(kVecBatch, max_speculative()) : 1u;
+      layout.frontier_bytes = rows * c.vocab_size * sizeof(float);
     }
     // Wide copy verification keeps every verified trunk hidden row for the
     // draft catch-up (target_hidden); h is the draft block's own row.
