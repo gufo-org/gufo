@@ -427,6 +427,112 @@ void CheckPooling(unsigned start, unsigned capacity, float factor = 1.0F) {
 
 }  // namespace
 
+// SelectBlocksDeep, with SelectBlocks finishing the rows it hands back, must
+// give SelectBlocks' own mask bit for bit. `mode` 1: every query ties at zero
+// (all rows handed back); 2: kBudget + 7 tied high blocks (a tie group that
+// needs the lowest-index prefix); 3: a few rows with a doubled query (wider
+// sweep bound); 0: random.
+void CheckDeep(std::uint32_t n_tokens, std::uint32_t start_pos,
+               std::uint32_t seed, int mode = 0) {
+  const std::uint32_t max_context = start_pos + n_tokens + 64;
+  const std::uint32_t max_blocks =
+      ((max_context + kRatio - 1) / kRatio + 31) / 32 * 32;
+  const std::uint32_t mask_words = max_blocks / 32;
+  const std::size_t q_count =
+      static_cast<std::size_t>(n_tokens) * kHeads * kDim;
+  auto qv = mode == 1 ? std::vector<float>(q_count, 0.0F)
+                      : MakeValues(q_count, seed, 1.0F);
+  auto blocks = MakeValues(static_cast<std::size_t>(max_blocks) * kDim,
+                           seed ^ 0x7777U, 1.0F);
+  if (mode == 2) {
+    // Every head scores 4 relu(k0): a dense low background, 500 blocks at 8
+    // and 30 at 4, so the budget takes the lowest-index 12 of the 30 ties.
+    std::fill(qv.begin(), qv.end(), 0.0F);
+    for (std::size_t i = 0; i < qv.size(); i += kDim)
+      qv[i] = 1.0F;
+    for (std::size_t b = 0; b < max_blocks; ++b)
+      blocks[b * kDim] /= 64.0F;
+    std::uint32_t state = seed;
+    for (std::uint32_t i = 0; i < 530; ++i) {
+      const std::size_t b = NextRandom(&state) % (start_pos / kRatio);
+      if (blocks[b * kDim] >= 1.0F) {
+        --i;
+        continue;
+      }
+      blocks[b * kDim] = i < 500 ? 2.0F : 1.0F;
+    }
+  }
+  if (mode == 3) {
+    for (std::size_t i = 0; i < q_count; i += 5 * kHeads * kDim)
+      for (std::size_t j = 0; j < kHeads * kDim; ++j)
+        qv[i + j] *= 2.0F;
+  }
+  std::vector<__half> blocks_half(blocks.size());
+  std::transform(blocks.begin(), blocks.end(), blocks_half.begin(),
+                 [](float value) { return __float2half_rn(value); });
+  float* d_q = Upload(qv);
+  __half* d_blocks = Upload(blocks_half);
+  std::uint32_t* d_pos = Upload(std::vector<std::uint32_t>{start_pos});
+  const std::size_t mask_count =
+      static_cast<std::size_t>(n_tokens) * mask_words;
+  std::uint32_t* d_want =
+      Upload(std::vector<std::uint32_t>(mask_count, 0xA5A5A5A5U));
+  std::uint32_t* d_got =
+      Upload(std::vector<std::uint32_t>(mask_count, 0x5A5A5A5AU));
+  float* d_scores = Upload(
+      std::vector<float>(static_cast<std::size_t>(n_tokens) * max_blocks +
+                             q::kSelectScoreExtraFloats,
+                         -1.0F));
+  const std::uint32_t live = (start_pos + n_tokens) / kRatio;
+  q::SelectBlocks(d_q, d_blocks, d_want, d_scores, n_tokens, d_pos, 0, kHeads,
+                  kDim, kRatio, kBudget, mask_words, max_blocks, nullptr, live);
+  void* d_deep = nullptr;
+  CheckHip(hipMalloc(&d_deep, q::SelectDeepScratchBytes(n_tokens)),
+           "deep scratch");
+  const auto deep = q::SelectDeepLayout(d_deep, n_tokens);
+  q::SelectBlocksDeep(d_q, d_blocks, d_got, deep, n_tokens, d_pos, 0, kRatio,
+                      kBudget, mask_words, max_blocks, live, nullptr);
+  // The ordinary path finishes handed-back rows in score-scratch chunks.
+  constexpr std::uint32_t chunk = 23;
+  for (std::uint32_t first = 0; first < n_tokens; first += chunk) {
+    const auto count = std::min(chunk, n_tokens - first);
+    q::SelectBlocks(d_q + std::size_t{first} * kHeads * kDim, d_blocks,
+                    d_got + std::size_t{first} * mask_words, d_scores, count,
+                    d_pos, first, kHeads, kDim, kRatio, kBudget, mask_words,
+                    max_blocks, nullptr, (start_pos + first + count) / kRatio,
+                    deep.rows + first, deep.key_max);
+  }
+  CheckHip(hipDeviceSynchronize(), "deep selection");
+  const auto want = Download(d_want, mask_count);
+  const auto got = Download(d_got, mask_count);
+  const auto rows = Download(deep.rows, n_tokens);
+  std::size_t handed = 0, kept = 0;
+  for (const auto& row : rows) {
+    handed += row.handed != 0 ? 1 : 0;
+    kept += row.handed == 0 ? row.count : 0;
+  }
+  std::size_t mismatches = 0;
+  for (std::size_t i = 0; i < mask_count; ++i)
+    mismatches += want[i] == got[i] ? 0 : 1;
+  std::cout << "deep selection n=" << n_tokens << " start=" << start_pos
+            << " mode=" << mode << ": " << handed << " rows handed back, "
+            << (n_tokens > handed ? kept / (n_tokens - handed) : 0)
+            << " kept blocks per row, mask mismatches " << mismatches << '\n';
+  for (void* p :
+       {static_cast<void*>(d_q), static_cast<void*>(d_blocks),
+        static_cast<void*>(d_pos), static_cast<void*>(d_want),
+        static_cast<void*>(d_got), static_cast<void*>(d_scores), d_deep})
+    CheckHip(hipFree(p), "free deep selection");
+  if (mismatches != 0)
+    throw std::runtime_error("deep selection changed the mask");
+  if (mode == 1 && handed != n_tokens)
+    throw std::runtime_error("tied rows were not handed back");
+  if (mode == 2 && handed != 0)
+    throw std::runtime_error("the tie-group rows were handed back");
+  if (mode == 0 && handed != 0 && start_pos >= 4 * q::kSelectDeepMinBlocks)
+    throw std::runtime_error("random deep rows were handed back");
+}
+
 int main() {
   try {
     CheckQueryPrecisionBoundary();
@@ -460,6 +566,12 @@ int main() {
     ok = Run(1, 20000, 0, false, kBudget + 128, false, ScoreLayout::kAligned,
              TiedBlocks::kSuffix) &&
          ok;
+    CheckDeep(100, 70000, 0x0DEE0001U);
+    CheckDeep(97, 65480, 0x0DEE0002U);  // the shallow rows are handed back
+    CheckDeep(64, 260013, 0x0DEE0003U, 3);
+    CheckDeep(33, 200000, 0x0DEE0004U, 1);
+    CheckDeep(40, 300000, 0x0DEE0005U, 2);
+    CheckDeep(48, 1046000, 0x0DEE0006U);
     // 409,600-token capacity: 3,200 mask words per row (YaRN 1.5625).
     ok = Run(3, 409533, 0x40960000U, false, 0, true, ScoreLayout::kAligned) &&
          ok;

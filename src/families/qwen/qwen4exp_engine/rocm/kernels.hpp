@@ -776,13 +776,58 @@ void RerotateKeys(const __half* source, __half* destination,
 /// `live_blocks`, when nonzero, bounds the complete blocks of the last
 /// query (eager launches only: a captured graph must cover max_blocks).
 inline constexpr std::size_t kSelectScoreExtraFloats = 128;
+/// `deep_rows`, when not null, holds SelectBlocksDeep's row states for these
+/// queries: only the rows it handed back are scored and marked, against its
+/// key magnitudes (the launch then needs no key_max of its own).
+struct SelectDeepRow;
 void SelectBlocks(const float* q, const __half* blocks, std::uint32_t* mask,
                   float* scores, std::uint32_t n_tokens,
                   const std::uint32_t* start_pos, std::uint32_t first_token,
                   std::uint32_t heads, std::uint32_t dim, std::uint32_t ratio,
                   std::uint32_t budget, std::uint32_t mask_words,
                   std::uint32_t max_blocks, hipStream_t stream,
-                  std::uint32_t live_blocks = 0);
+                  std::uint32_t live_blocks = 0,
+                  const SelectDeepRow* deep_rows = nullptr,
+                  const std::uint32_t* deep_key_max = nullptr);
+
+/// Prompt selection at depth without a score matrix. Per query, a strided
+/// sample of exact scores places a threshold; one matrix-core sweep over
+/// every key keeps the blocks whose score may reach it (within the sweep's
+/// error bound, see SelectScoreWmmaKernel); the kept blocks are rescored
+/// exactly and ranked. The mask equals SelectBlocks' bit for bit. A row
+/// whose sample misjudges the threshold (fewer than `budget` exact scores
+/// reach it, or more than kSelectDeepCandidates blocks are kept), or that
+/// is shallower than kSelectDeepMinBlocks, is handed back in its row state:
+/// pass `rows` and key_max to SelectBlocks for the same queries to finish
+/// it. Eager launches only (`live_blocks` bounds every query's blocks).
+/// `scratch` holds SelectDeepScratchBytes(n_tokens) bytes.
+inline constexpr std::uint32_t kSelectDeepMinBlocks = 16384;
+inline constexpr std::uint32_t kSelectDeepCandidates = 4096;
+/// Most key blocks SelectBlocksDeep samples per launch to place thresholds.
+inline constexpr std::uint32_t kSelectDeepSamples = 4096;
+struct SelectDeepRow {
+  float floor;           ///< sweep scores at or above it are kept
+  float threshold;       ///< the sample's threshold, exact score units
+  std::uint32_t count;   ///< blocks the sweep kept
+  std::uint32_t handed;  ///< nonzero: SelectBlocks finishes the row
+};
+[[nodiscard]] std::size_t SelectDeepScratchBytes(std::uint32_t n_tokens);
+struct SelectDeepScratch {
+  SelectDeepRow* rows;        ///< [n_tokens]
+  std::uint32_t* candidates;  ///< [n_tokens][kSelectDeepCandidates]
+  std::uint32_t* key_max;     ///< [kSelectDim] F16 magnitude bits
+  std::uint32_t* sample_pos;  ///< [kSelectDeepSamples] sampled blocks
+  __half* sample_keys;        ///< [kSelectDeepSamples][kSelectDim]
+  float* sample_scores;       ///< [n_tokens][kSelectDeepSamples]
+};
+[[nodiscard]] SelectDeepScratch SelectDeepLayout(void* scratch,
+                                                 std::uint32_t n_tokens);
+void SelectBlocksDeep(const float* q, const __half* blocks, std::uint32_t* mask,
+                      SelectDeepScratch scratch, std::uint32_t n_tokens,
+                      const std::uint32_t* start_pos, std::uint32_t first_token,
+                      std::uint32_t ratio, std::uint32_t budget,
+                      std::uint32_t mask_words, std::uint32_t max_blocks,
+                      std::uint32_t live_blocks, hipStream_t stream);
 
 /// Per-token attention (decode and narrow batches). With `partials`
 /// (n_tokens * heads * splits * (d + 2) floats) the key tiles are split
