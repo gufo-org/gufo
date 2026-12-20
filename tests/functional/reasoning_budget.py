@@ -23,8 +23,9 @@ PROMPT = ("Is 1001 a prime number? Think it through step by step, then reply wit
 # Uncapped reasoning ran 86 (Flash-Next) to 148 (DeepSeek) tokens.
 MAX_TOKENS = 256
 BUDGETS = (0, 1, 4, 16, 64)
-# DeepSeek V4.1 reasons about 60-65 tokens here, too close to the largest cap.
-PRESET_BUDGETS = {"deepseek41": (0, 1, 4, 16, 32)}
+# DeepSeek V4.1 1214 reasons only 32 (Linux) to 48 (Windows) tokens here, so a
+# 32-token cap may never bind (#2064).
+PRESET_BUDGETS = {"deepseek41": (0, 1, 4, 16)}
 
 
 def same(result, expected):

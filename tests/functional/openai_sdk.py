@@ -2989,7 +2989,7 @@ def main():
                 client, args.model, checks, args.context),
             "messages-image-counts": lambda: check_messages_image_counts(
                 client, args.model, checks, args.context, image_content,
-                args.expected_input_modalities.split(",")),
+                args.expected_input_modalities.split(","), args.sampling_preset),
             "discovery": lambda: check_discovery(
                 client, args.model, checks, args.context,
                 args.expected_input_modalities.split(",")),

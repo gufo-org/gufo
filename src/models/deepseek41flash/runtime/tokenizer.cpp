@@ -10,6 +10,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include <unicode/uchar.h>
+
 #include "native_internal.h"
 
 using token_vec = ds41_tokens;
@@ -347,206 +349,206 @@ static void bpe_emit_piece(const ds41_vocab *vocab,
     free(encoded);
 }
 
-static uint64_t next_utf8_char(const char *s, uint64_t len, uint64_t pos) {
-    int n = utf8_len_from_first_byte((uint8_t)s[pos]);
-    if (pos + (uint64_t)n > len) n = 1;
-    return pos + (uint64_t)n;
-}
-
-static bool ascii_alpha(uint8_t c) {
-    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
-}
-
-static bool ascii_digit(uint8_t c) {
-    return c >= '0' && c <= '9';
-}
-
-static bool ascii_space(uint8_t c) {
-    return c == ' ' || c == '\t' || c == '\n' || c == '\r' ||
-           c == '\v' || c == '\f';
-}
-
-static bool ascii_newline(uint8_t c) {
-    return c == '\n' || c == '\r';
-}
-
-static bool joyai_ascii_punct_symbol(uint8_t c) {
-    return (c >= '!' && c <= '/') ||
-           (c >= ':' && c <= '@') ||
-           (c >= '[' && c <= '`') ||
-           (c >= '{' && c <= '~');
-}
-
-static bool utf8_is_cjk_hira_kata(uint32_t cp) {
-    return (cp >= 0x4e00 && cp <= 0x9fa5) ||
-           (cp >= 0x3040 && cp <= 0x309f) ||
-           (cp >= 0x30a0 && cp <= 0x30ff);
-}
-
-static uint32_t utf8_peek_one(const char *s, uint64_t len, uint64_t pos, uint64_t *next) {
-    const uint8_t c0 = (uint8_t)s[pos];
-    int n = utf8_len_from_first_byte(c0);
-    if (pos + (uint64_t)n > len) n = 1;
-    *next = pos + (uint64_t)n;
-
-    if (n == 1) return c0;
-    if (n == 2) {
-        return ((uint32_t)(c0 & 0x1f) << 6) |
-               ((uint32_t)((uint8_t)s[pos + 1] & 0x3f));
-    }
-    if (n == 3) {
-        return ((uint32_t)(c0 & 0x0f) << 12) |
-               ((uint32_t)((uint8_t)s[pos + 1] & 0x3f) << 6) |
-               ((uint32_t)((uint8_t)s[pos + 2] & 0x3f));
-    }
-    return ((uint32_t)(c0 & 0x07) << 18) |
-           ((uint32_t)((uint8_t)s[pos + 1] & 0x3f) << 12) |
-           ((uint32_t)((uint8_t)s[pos + 2] & 0x3f) << 6) |
-           ((uint32_t)((uint8_t)s[pos + 3] & 0x3f));
-}
-
-static bool joyai_letter_like_at(const char *s, uint64_t len, uint64_t pos) {
-    (void)len;
-    uint8_t c = (uint8_t)s[pos];
-    if (c < 128) return ascii_alpha(c);
-
-    /*
-     * The JoyAI tokenizer maps Unicode letters into a collapsed regex alphabet before
-     * applying the JoyAI pre-tokenizer.  The prompts we care about are mostly
-     * ASCII, but treating non-ASCII non-control bytes as letters preserves the
-     * useful behavior for ordinary UTF-8 text such as Italian accents.  CJK and
-     * kana are isolated by the JoyAI pre-tokenizer before the generic letter
-     * rule, below.
-     */
-    return true;
-}
-
-static uint64_t joyai_consume_letters(const char *s, uint64_t len, uint64_t pos) {
-    while (pos < len && joyai_letter_like_at(s, len, pos)) {
-        pos = next_utf8_char(s, len, pos);
-    }
-    return pos;
-}
-
-static bool joyai_cjk_at(const char *s, uint64_t len, uint64_t pos) {
-    if ((uint8_t)s[pos] < 128) return false;
-    uint64_t next = pos;
-    uint32_t cp = utf8_peek_one(s, len, pos, &next);
-    return utf8_is_cjk_hira_kata(cp);
-}
-
 /*
- * DeepSeek V4 Flash declares tokenizer.ggml.pre = "joyai-llm".  The split
- * below mirrors the JoyAI BPE pre-tokenizer for the cases this model
- * uses in normal text and source-code prompts:
+ * DeepSeek's pre-tokenizer (tokenizer.json): a Sequence of three Split
+ * pre-tokenizers with "Isolated" behavior, each applied to every piece the
+ * previous one produced, then ByteLevel without its own regex:
  *
- *   \p{N}{1,3}
- *   [CJK/Hiragana/Katakana]+
- *   [P/S][A-Za-z]+
- *   [^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+
- *    ?[\p{P}\p{S}]+[\r\n]*
- *   \s*[\r\n]+
- *   \s+(?!\S)
- *   \s+
+ *   1. \p{N}{1,3}
+ *   2. [一-龥぀-ゟ゠-ヿ]+
+ *   3. [!"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~][A-Za-z]+
+ *      | [^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+
+ *      |  ?[\p{P}\p{S}]+[\r\n]*
+ *      | \s*[\r\n]+
+ *      | \s+(?!\S)
+ *      | \s+
  *
- * The punctuation rule intentionally keeps trailing newlines in the same BPE
- * word (for example ">;\n").  Splitting those newlines separately changes the
- * token stream for code prompts and produces wrong long-context logits.
+ * A Split keeps the text between matches as pieces too. The alternatives are
+ * tried in order (Oniguruma takes the first that matches), \s is the
+ * White_Space property, and the classes are Unicode general categories. The
+ * split shape matters: different pieces lead to different BPE merges even
+ * when the final text bytes are identical, e.g. " 🦉\n\n" (a symbol run keeps
+ * its newlines) or ">;\n" in code.
  */
-/* JoyAI/DeepSeek pre-tokenization.  The split shape matters: different pieces
- * lead to different BPE merges even when the final text bytes are identical. */
-/* The end of the piece starting at `pos`. */
-static uint64_t piece_end(const char *text, uint64_t len, uint64_t pos) {
-    const uint64_t start = pos;
-    uint8_t c = (uint8_t)text[pos];
+enum : uint8_t {
+    kCharLetter = 1 << 0,
+    kCharMark = 1 << 1,
+    kCharNumber = 1 << 2,
+    kCharPunctSymbol = 1 << 3,
+    kCharSpace = 1 << 4,
+    kCharNewline = 1 << 5, /* \r or \n */
+    kCharCjk = 1 << 6,     /* the second split's ranges */
+    kCharAsciiPunct = 1 << 7,
+};
 
-    if (ascii_digit(c)) {
-        int ndigits = 0;
-        while (pos < len && ascii_digit((uint8_t)text[pos]) && ndigits < 3) {
-            pos++;
-            ndigits++;
-        }
-    } else if (joyai_cjk_at(text, len, pos)) {
-        do {
-            pos = next_utf8_char(text, len, pos);
-        } while (pos < len && joyai_cjk_at(text, len, pos));
-    } else if (joyai_ascii_punct_symbol(c) &&
-               pos + 1 < len &&
-               ascii_alpha((uint8_t)text[pos + 1])) {
-        pos++;
-        while (pos < len && ascii_alpha((uint8_t)text[pos])) pos++;
-    } else if (joyai_letter_like_at(text, len, pos)) {
-        pos = joyai_consume_letters(text, len, pos);
-    } else if (!ascii_newline(c) &&
-               !joyai_ascii_punct_symbol(c) &&
-               pos + 1 < len &&
-               joyai_letter_like_at(text, len, pos + 1)) {
-        pos++;
-        pos = joyai_consume_letters(text, len, pos);
-    } else if (c == ' ' &&
-               pos + 1 < len &&
-               joyai_ascii_punct_symbol((uint8_t)text[pos + 1])) {
-        pos++;
-        while (pos < len && joyai_ascii_punct_symbol((uint8_t)text[pos])) pos++;
-        while (pos < len && ascii_newline((uint8_t)text[pos])) pos++;
-    } else if (joyai_ascii_punct_symbol(c)) {
-        while (pos < len && joyai_ascii_punct_symbol((uint8_t)text[pos])) pos++;
-        while (pos < len && ascii_newline((uint8_t)text[pos])) pos++;
-    } else if (ascii_space(c)) {
-        uint64_t p = pos;
-        uint64_t last_newline_end = 0;
-        while (p < len && ascii_space((uint8_t)text[p])) {
-            uint8_t sc = (uint8_t)text[p++];
-            if (ascii_newline(sc)) last_newline_end = p;
-        }
-        if (last_newline_end) {
-            pos = last_newline_end;
-        } else if (p < len && p > pos + 1 &&
-                   (joyai_letter_like_at(text, len, p) ||
-                    joyai_ascii_punct_symbol((uint8_t)text[p]))) {
-            /*
-             * JoyAI lets a single leading space join the following word or
-             * punctuation run.  For "    int", the pre-tokenizer therefore emits
-             * "   " then " int", not "    " then "int".
-             */
-            pos = p - 1;
-        } else {
-            pos = p;
-        }
-    } else {
-        pos = next_utf8_char(text, len, pos);
+struct text_char {
+    uint32_t offset; /* byte offset into the text */
+    uint8_t cls;
+    bool ascii_letter;
+    bool ascii_space; /* U+0020, the optional prefix of a punctuation run */
+};
+
+/* One UTF-8 character at `pos`, or one byte of no class when the bytes are
+ * not valid UTF-8 (request text is; a rendered prompt keeps that). */
+static uint32_t decode_char(const char *s, uint64_t len, uint64_t pos, UChar32 *cp) {
+    const uint8_t c = (uint8_t)s[pos];
+    const int n = utf8_len_from_first_byte(c);
+    *cp = -1;
+    if (n == 1) {
+        if (c < 0x80) *cp = c;
+        return 1;
     }
-    if (pos == start) pos = next_utf8_char(text, len, pos);
-    return pos;
+    if (pos + (uint64_t)n > len) return 1;
+    UChar32 value = c & (0x7f >> n);
+    for (int i = 1; i < n; i++) {
+        const uint8_t b = (uint8_t)s[pos + i];
+        if ((b & 0xc0) != 0x80) return 1;
+        value = (value << 6) | (b & 0x3f);
+    }
+    static const UChar32 kMin[] = {0, 0, 0x80, 0x800, 0x10000};
+    if (value < kMin[n] || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff))
+        return 1;
+    *cp = value;
+    return (uint32_t)n;
+}
+
+static uint8_t char_class(UChar32 cp) {
+    if (cp < 0) return 0;
+    if (cp < 0x80) {
+        if ((cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z')) return kCharLetter;
+        if (cp >= '0' && cp <= '9') return kCharNumber;
+        if (cp == '\r' || cp == '\n') return kCharSpace | kCharNewline;
+        if (cp == ' ' || (cp >= '\t' && cp <= '\f')) return kCharSpace;
+        if (cp > ' ' && cp < 0x7f) return kCharPunctSymbol | kCharAsciiPunct;
+        return 0;
+    }
+    const uint32_t gc = U_GET_GC_MASK(cp);
+    uint8_t cls = 0;
+    if (gc & U_GC_L_MASK) cls |= kCharLetter;
+    if (gc & U_GC_M_MASK) cls |= kCharMark;
+    if (gc & U_GC_N_MASK) cls |= kCharNumber;
+    if (gc & (U_GC_P_MASK | U_GC_S_MASK)) cls |= kCharPunctSymbol;
+    if (u_isUWhiteSpace(cp)) cls |= kCharSpace;
+    if ((cp >= 0x4e00 && cp <= 0x9fa5) || (cp >= 0x3040 && cp <= 0x30ff))
+        cls |= kCharCjk;
+    return cls;
+}
+
+/* The text's characters, then an end marker at offset `len`. */
+static std::vector<text_char> decode_text(const char *text, uint64_t len) {
+    if (len > UINT32_MAX) tokenizer_die("request text is too long to tokenize");
+    std::vector<text_char> chars;
+    chars.reserve((size_t)len + 1);
+    for (uint64_t pos = 0; pos < len;) {
+        UChar32 cp;
+        const uint32_t n = decode_char(text, len, pos, &cp);
+        chars.push_back({(uint32_t)pos, char_class(cp),
+                         (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z'),
+                         cp == ' '});
+        pos += n;
+    }
+    chars.push_back({(uint32_t)len, 0, false, false});
+    return chars;
+}
+
+/* The end of the third split's match at chars[i] within [i, end), or i
+ * without one. */
+static size_t main_match_end(const std::vector<text_char> &c, size_t i, size_t end) {
+    const auto has = [&](size_t k, uint8_t cls) { return k < end && (c[k].cls & cls); };
+    const auto run = [&](size_t k, uint8_t cls) {
+        while (has(k, cls)) k++;
+        return k;
+    };
+    /* [ASCII punctuation][A-Za-z]+ */
+    if (has(i, kCharAsciiPunct) && i + 1 < end && c[i + 1].ascii_letter) {
+        size_t k = i + 1;
+        while (k < end && c[k].ascii_letter) k++;
+        return k;
+    }
+    /* [^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+ */
+    if (!has(i, kCharNewline | kCharLetter | kCharPunctSymbol) &&
+        has(i + 1, kCharLetter | kCharMark))
+        return run(i + 1, kCharLetter | kCharMark);
+    if (has(i, kCharLetter | kCharMark)) return run(i, kCharLetter | kCharMark);
+    /*  ?[\p{P}\p{S}]+[\r\n]* */
+    const size_t symbols = c[i].ascii_space && has(i + 1, kCharPunctSymbol) ? i + 1 : i;
+    if (has(symbols, kCharPunctSymbol))
+        return run(run(symbols, kCharPunctSymbol), kCharNewline);
+    if (!has(i, kCharSpace)) return i;
+    const size_t spaces = run(i, kCharSpace);
+    /* \s*[\r\n]+ ends after the run's last newline. */
+    for (size_t k = spaces; k > i; k--)
+        if (c[k - 1].cls & kCharNewline) return k;
+    /* \s+(?!\S), then \s+ */
+    if (spaces == end || spaces - i == 1) return spaces;
+    return spaces - 1;
+}
+
+/* Emits the pieces of chars [begin, end) for split `stage` (0-2) and the
+ * splits after it, as byte ranges. */
+template <typename Emit>
+static void split_pieces(const std::vector<text_char> &c, size_t begin, size_t end,
+                         int stage, Emit &emit) {
+    const auto piece = [&](size_t from, size_t to) {
+        if (from == to) return;
+        if (stage == 2)
+            emit((uint64_t)c[from].offset, (uint64_t)c[to].offset);
+        else
+            split_pieces(c, from, to, stage + 1, emit);
+    };
+    size_t gap = begin;
+    for (size_t i = begin; i < end;) {
+        size_t next = i;
+        if (stage == 0) {
+            while (next < end && next - i < 3 && (c[next].cls & kCharNumber)) next++;
+        } else if (stage == 1) {
+            while (next < end && (c[next].cls & kCharCjk)) next++;
+        } else {
+            next = main_match_end(c, i, end);
+        }
+        if (next == i) {
+            i++;
+            continue;
+        }
+        piece(gap, i);
+        piece(i, next);
+        i = gap = next;
+    }
+    piece(gap, end);
+}
+
+/* Calls emit(begin, end) with each piece's byte range, in order. */
+template <typename Emit>
+static void pre_tokenize(const char *text, uint64_t len, Emit &&emit) {
+    if (len == 0) return;
+    const std::vector<text_char> chars = decode_text(text, len);
+    split_pieces(chars, 0, chars.size() - 1, 0, emit);
 }
 
 /* `text` is `len` bytes, NUL included: request text may carry U+0000. */
 static void bpe_tokenize_text(const ds41_vocab *vocab, const char *text,
                               uint64_t len, token_vec *out) {
-    uint64_t pos = 0;
     // Borrow keys only for this immutable text span. Token IDs depend on the
     // vocabulary, so the memo never outlives the call or crosses model reloads.
     std::unordered_map<std::string_view, std::vector<int>> pieces;
     constexpr size_t kMemoPieces = 512;
     if (len >= 1024) pieces.reserve(kMemoPieces);
 
-    while (pos < len) {
-        const uint64_t start = pos;
-        pos = piece_end(text, len, pos);
-        const std::string_view piece(text + start, pos - start);
+    pre_tokenize(text, len, [&](uint64_t start, uint64_t end) {
+        const std::string_view piece(text + start, end - start);
         const bool memoize = len >= 1024 && piece.size() > 1 && piece.size() <= 64;
         if (memoize) {
             const auto found = pieces.find(piece);
             if (found != pieces.end()) {
                 for (int token : found->second) token_vec_push(out, token);
-                continue;
+                return;
             }
         }
         const int first = out->len;
         bpe_emit_piece(vocab, ds41_string_view{piece.data(), piece.size()}, out);
         if (memoize && pieces.size() < kMemoPieces && out->len > first)
             pieces.emplace(piece, std::vector<int>(out->v + first, out->v + out->len));
-    }
+    });
 }
 
 static int vocab_lookup(const ds41_vocab *vocab, const char *text) {
@@ -635,11 +637,8 @@ void ds41_vocab_tokenize(const ds41_vocab *vocab,
 }
 
 size_t ds41_last_piece_start(const char *text, size_t len) {
-    uint64_t pos = 0, start = 0;
-    while (pos < len) {
-        start = pos;
-        pos = piece_end(text, len, pos);
-    }
+    uint64_t start = 0;
+    pre_tokenize(text, len, [&](uint64_t begin, uint64_t) { start = begin; });
     return (size_t)start;
 }
 

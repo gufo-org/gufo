@@ -200,6 +200,20 @@ Unsloth's 1017 template matches all 15 cases but fails the
 efforts (`medium` renders 62, `minimal` and `xhigh` raise), so it stays
 unpinned and renders as 1017 with a warning.
 
+## Tokenizer
+
+Request text goes through the official pre-tokenizer of `tokenizer.json`: three
+`Split` stages (`\p{N}{1,3}`, the CJK and kana ranges, then the main pattern),
+each over the previous stage's pieces, with ICU's general categories and
+`White_Space` for `\s`. Until #2064 every non-ASCII character outside the CJK
+ranges counted as a letter, so a symbol or punctuation run such as `🦉` or `。`
+lost its trailing newlines to the next piece and took different merges. Over
+158,393 strings (the repository's text in 6,000-character chunks and random
+mixtures of 21 Unicode classes; 19.6M tokens) the token IDs and the start of
+the last piece match the official pre-tokenizer and BPE model on every string;
+the earlier split differed on 20,737 of them, all but two (DEL control
+characters) holding non-ASCII text.
+
 ## Vision
 
 `vision_reference.py` runs the official preprocessing, ViT and aligner on the
@@ -213,6 +227,18 @@ official BF16 forward itself is 5.66% from its FP32 forward, and the GPU span
 
 Image positions route with the gates' image bias (`exp_probs_b_vl`), which
 the Unsloth GGUF carries, and take no Engram term.
+
+`reference.py run --image START=span.npy` takes `vision_reference.py` spans
+and follows the official `Transformer.forward` for them: the span overwrites
+its embeddings, routes with the image bias and gets no Engram contribution.
+On the 1214 `UD-IQ2_XXS` it explains `messages-image-counts` (#2064). Asked
+for the last of a blue and a red swatch after "café 東京 🦉", the oracle names
+blue (log-probability −0.49 against red's −0.96) on the official encoder's
+399 tokens. On Windows Gufo named blue with the one extra token of the old
+pre-tokenizer and names red (−0.34 against −1.24) with the same 399 tokens,
+so the answer is within precision of a tie; the 1017 projector answered red.
+For the last of red, blue the oracle gives blue by 8.1 nats and Gufo by 5.8,
+so the suite asks DeepSeek in that order.
 
 ## Benchmark method
 

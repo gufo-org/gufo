@@ -8,7 +8,10 @@ forward does: prefill at position 0, then single-token decode steps. Routed
 experts are dequantized on demand, so a short prompt only touches the experts it
 routes to. Activations stay fp32; the official FP8 window KV, FP4 compressed KV
 and FP4 indexer quantization are reproduced because they change attention
-inputs materially. Vision, DSpark and tensor parallelism are out of scope.
+inputs materially. Image spans come in as precomputed rows (``vision_reference.py``
+writes them) and follow ``Transformer.forward``: they overwrite the span's
+embeddings, route with the gates' image bias and take no part in an Engram
+n-gram. DSpark and tensor parallelism are out of scope.
 
 Subcommands:
   verify-engram   Rebuild the Engram layout (primes, offsets, multipliers and
@@ -40,6 +43,7 @@ from gguf_model import Model  # noqa: E402
 from quants import TORCH_DEQUANT  # noqa: E402
 
 DEAD = -1
+IMAGE_TOKEN = 129264  # official image_token_id: every position of an image span carries it
 GATING_SQRTSOFTPLUS = 4  # llama.cpp expert_gating_func
 ENGRAM_VOCAB = 16_000_000  # official config engram_vocab_size: the bucket primes start above it
 
@@ -333,10 +337,10 @@ class EngramHash:
         self.pad = int(self.token_map[cfg.engram_pad_id])
         self.history: list[int] = []
 
-    def __call__(self, tokens: list[int]) -> torch.Tensor:
-        """Hash ids [s, n_engram_layers, cols] for the new tokens."""
+    def __call__(self, tokens: list[int], dead: list[bool] | None = None) -> torch.Tensor:
+        """Hash ids [s, n_engram_layers, cols] for the new tokens; ``dead`` marks image positions."""
         start = len(self.history)
-        self.history.extend(int(self.token_map[t]) for t in tokens)
+        self.history.extend(DEAD if dead and dead[i] else int(self.token_map[t]) for i, t in enumerate(tokens))
         cache = torch.tensor(self.history, dtype=torch.int64)
         pos = torch.arange(start, len(self.history))
         blocked = torch.zeros_like(pos, dtype=torch.bool)
@@ -534,10 +538,12 @@ class Layer:
             h = weight * h
         return linear(h, down_w)
 
-    def moe(self, x: torch.Tensor, routes: list):
+    def moe(self, x: torch.Tensor, routes: list, image_mask: torch.Tensor | None = None):
         cfg = self.cfg
         scores = F.softplus(linear(x, self.t("ffn_gate_inp"))).sqrt()
         bias = self.w.f(self.p + "exp_probs_b.bias")
+        if image_mask is not None:
+            bias = torch.where(image_mask.unsqueeze(-1), self.w.f(self.p + "exp_probs_b_vl.bias"), bias)
         indices = (scores + bias).topk(cfg.n_active, dim=-1)[1]
         weights = scores.gather(1, indices)
         weights = weights / (weights.sum(dim=-1, keepdim=True) + 1e-20) * cfg.route_scale
@@ -576,7 +582,7 @@ class Layer:
         return hc_split_sinkhorn(mixes, self.t(f"hc_{kind}_scale"), self.t(f"hc_{kind}_base"), cfg.hc_mult,
                                  cfg.hc_iters, cfg.hc_eps)
 
-    def forward(self, h, start_pos, pre_mix, shared: Shared, routes: list):
+    def forward(self, h, start_pos, pre_mix, shared: Shared, routes: list, image_mask=None):
         cfg = self.cfg
         residual = h
         attn_pre, attn_post, attn_comb = self.mixes(h, "attn")
@@ -589,7 +595,7 @@ class Layer:
         ffn_pre, ffn_post, ffn_comb = self.mixes(h, "ffn")
         x = (attn_pre.unsqueeze(-1) * h).sum(1)
         x = rms_norm(x, self.t("ffn_norm"), cfg.norm_eps)
-        x = self.moe(x, routes)
+        x = self.moe(x, routes, image_mask)
         h = ffn_post.unsqueeze(-1) * x.unsqueeze(-2) + (ffn_comb.unsqueeze(-1) * residual.unsqueeze(-2)).sum(1)
         return h, ffn_pre
 
@@ -603,22 +609,35 @@ class Transformer:
         self.shared = Shared()
         self.pos = 0
 
-    def forward(self, tokens: list[int], dump=None, score=False):
+    def forward(self, tokens: list[int], dump=None, score=False, images=None):
         """Returns last-position logits and per-layer routes; ``dump(layer, h)`` sees each block output.
-        With ``score``, also returns per-position (argmax, NLL of the next prompt token)."""
+        With ``score``, also returns per-position (argmax, NLL of the next prompt token). ``images``
+        lists (start, rows) image spans of this forward, as merge_image_embeddings writes them."""
         cfg, w = self.cfg, self.w
         start_pos = self.pos
-        hashes = self.engram_hash(tokens) if self.engram_hash else None
+        image_mask = None
+        if images:
+            image_mask = torch.zeros(len(tokens), dtype=torch.bool)
+            for start, rows in images:
+                image_mask[start:start + len(rows)] = True
+        dead = None if image_mask is None else image_mask.tolist()
+        hashes = self.engram_hash(tokens, dead) if self.engram_hash else None
         h = w.rows("token_embd.weight", tokens)
+        for start, rows in images or ():
+            h[start:start + len(rows)] = torch.from_numpy(rows).to(h)
         h = h.unsqueeze(1).repeat(1, cfg.hc_mult, 1)
+        if image_mask is not None:
+            image_mask = image_mask.to(h.device)
         pre_mix = torch.zeros(len(tokens), cfg.hc_mult, device=h.device)
         pre_mix[:, 0] = 1.0
         routes: list = []
         t_start = time.time()
         for i, layer in enumerate(self.layers):
             if layer.has_engram:
-                h = layer.engram(h, hashes[:, cfg.engram_layers.index(i)].to(h.device))
-            h, pre_mix = layer.forward(h, start_pos, pre_mix, self.shared, routes)
+                engrammed = layer.engram(h, hashes[:, cfg.engram_layers.index(i)].to(h.device))
+                # image positions get no Engram contribution
+                h = engrammed if image_mask is None else torch.where(image_mask[:, None, None], h, engrammed)
+            h, pre_mix = layer.forward(h, start_pos, pre_mix, self.shared, routes, image_mask)
             if dump is not None:
                 dump(i, h)
             if len(tokens) > 1:
@@ -741,6 +760,12 @@ def run(args) -> int:
     device = torch.device(args.device)
     model = Model(args.model)
     tokens = encode(args)
+    images = []
+    for spec in args.image:
+        start, path = spec.split("=", 1)
+        rows = np.load(path).astype(np.float32)
+        assert all(t == IMAGE_TOKEN for t in tokens[int(start):int(start) + len(rows)]), spec
+        images.append((int(start), rows))
     max_seq = len(tokens) + args.decode + 1
     net = Transformer(model, device, getattr(torch, args.weight_dtype), args.threads, max_seq)
     out = Path(args.output)
@@ -758,7 +783,7 @@ def run(args) -> int:
 
     t0 = time.time()
     if args.score:
-        logits, routes, (argmax, nll) = net.forward(tokens, dump, score=True)
+        logits, routes, (argmax, nll) = net.forward(tokens, dump, score=True, images=images)
         targets = np.array(tokens[1:])
         np.savez_compressed(out / "score.npz", argmax=argmax, nll=nll, targets=targets)
         score_report = {"positions": int(targets.size), "top1": float((argmax == targets).mean()),
@@ -770,7 +795,7 @@ def run(args) -> int:
                 score_report[f"nll_{lo}"] = float(nll[part].mean())
         print(json.dumps(score_report))
     else:
-        logits, routes = net.forward(tokens, dump)
+        logits, routes = net.forward(tokens, dump, images=images)
     timings = [time.time() - t0]
     all_logits = [logits.cpu().numpy()]
     all_routes = [routes]
@@ -833,6 +858,8 @@ def main() -> int:
     r.add_argument("--max-tokens", type=int, help="truncate the encoded prompt")
     r.add_argument("--dump-layers", action="store_true", help="save every block output per step")
     r.add_argument("--dump-positions", type=int, nargs="*", help="prefill positions to keep (negative ok)")
+    r.add_argument("--image", action="append", default=[], metavar="START=SPAN.npy",
+                   help="an image span at prompt position START (vision_reference.py span.npy); repeatable")
     args = parser.parse_args()
     return verify_engram(args) if args.command == "verify-engram" else run(args)
 
