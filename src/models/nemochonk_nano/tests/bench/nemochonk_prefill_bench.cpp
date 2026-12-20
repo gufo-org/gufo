@@ -165,7 +165,7 @@ DevFp4 MakeFp4(int n, int k, int ebase, std::uint64_t seed) {
     e = static_cast<std::uint8_t>(ebase + static_cast<int>(r.Next() % 4));
   HIPC(hipMemcpy(f.e, h.data(), blocks, hipMemcpyHostToDevice));
   // Down experts are paired (random bytes: any order is a valid layout).
-  f.m = {f.qs, f.e, n, k, k == kFf};
+  f.m = {.qs = f.qs, .e = f.e, .n = n, .k = k, .pairs = k == kFf};
   return f;
 }
 
@@ -480,15 +480,30 @@ void HInput(float* dst, const std::vector<float>& h,
   HIPC(hipMemcpy(dst, raw.data(), nh * 4, hipMemcpyHostToDevice));
 }
 
-/// The decode down GEMV into b.ysr, its fused combine and norm into b.outr.
-void DecodeMoeDown(const DevFp4& down, MoeBufs& b, int tokens) {
+/// Rows of one decode MoE call: the decode GEMVs group a pass's rows by
+/// expert with a per-block scan of its ids (quadratic in the rows), so the
+/// reference runs passes of the most rows a decode step has. Each row's
+/// result does not depend on the pass it is in (batched == serial).
+constexpr int kDecodeRows = 8;
+
+/// The decode up GEMV into b.hr, the down GEMV into b.ysr and its fused
+/// combine and norm into b.outr.
+void DecodeMoe(const DevFp4& up, const DevFp4& down, MoeBufs& b, int tokens) {
   static float* ones = [] {
     float* d = DevAlloc<float>(kLatent);
     Up(d, std::vector<float>(kLatent, 1.0f));
     return d;
   }();
-  hipk::MoeDown(nullptr, down.m, b.hr, b.ids, b.wts, b.ysr, ones, b.outr,
-                kLatent, 1e-5f, tokens);
+  for (int t0 = 0; t0 < tokens; t0 += kDecodeRows) {
+    const int n = std::min(kDecodeRows, tokens - t0);
+    const std::size_t e0 = static_cast<std::size_t>(t0) * kUsed;
+    hipk::MoeUp(nullptr, up.m, b.lat + static_cast<std::size_t>(t0) * kLatent,
+                b.ids + e0, b.hr + e0 * kFf, n);
+    hipk::MoeDown(nullptr, down.m, b.hr + e0 * kFf, b.ids + e0, b.wts + e0,
+                  b.ysr + e0 * kLatent, ones,
+                  b.outr + static_cast<std::size_t>(t0) * kLatent, kLatent,
+                  1e-5f, n);
+  }
 }
 
 void CheckMoe(const DevFp4& up, const DevFp4& down, MoeBufs& b, bool skewed) {
@@ -499,8 +514,7 @@ void CheckMoe(const DevFp4& up, const DevFp4& down, MoeBufs& b, bool skewed) {
   Up(b.lat, Activations(tokens, kLatent, Dist::kNormal, 7));
   const std::size_t nh = static_cast<std::size_t>(tokens) * kUsed * kFf;
   const std::size_t no = static_cast<std::size_t>(tokens) * kLatent;
-  hipk::MoeUp(nullptr, up.m, b.lat, b.ids, b.hr, tokens);
-  DecodeMoeDown(down, b, tokens);
+  DecodeMoe(up, down, b, tokens);
   // MoeDown fuses the combine with the next norm, so the reference rows are
   // the decode slots combined in slot order.
   hipk::MoeCombine(nullptr, b.ysr, b.wts, b.outr, tokens);
@@ -747,12 +761,8 @@ void BenchMoe(const DevFp4& up, const DevFp4& down, MoeBufs& b) {
                                 tokens, b.scratch, p);
             },
             iters);
-        const double tdec = TimeUs(
-            [&](int) {
-              hipk::MoeUp(nullptr, up.m, b.lat, b.ids, b.hr, tokens);
-              DecodeMoeDown(down, b, tokens);
-            },
-            3);
+        const double tdec =
+            TimeUs([&](int) { DecodeMoe(up, down, b, tokens); }, 3);
         const double flop = 2.0 * 2.0 * tokens * kUsed * kFf * kLatent;
         const double wbytes =
             2.0 * nexp * static_cast<double>(kFf) * kLatent * 17.0 / 32.0;
