@@ -756,9 +756,11 @@ __global__ void AttentionKernel(
 
 /// grid (heads, queries): merges the split partials of one row with the
 /// usual log-sum-exp rescaling.
+template<bool kGated>
 __global__ void AttentionMergeKernel(const float* partials, float* out,
                                      std::uint32_t heads, std::uint32_t d,
-                                     std::uint32_t splits) {
+                                     std::uint32_t splits, const float* gate,
+                                     void* gated_q8) {
   const std::uint32_t h = blockIdx.x;
   const std::uint32_t t = blockIdx.y;
   const std::uint32_t i = threadIdx.x;
@@ -780,7 +782,15 @@ __global__ void AttentionMergeKernel(const float* partials, float* out,
     }
   }
   if (i < d) {
-    out[(static_cast<std::size_t>(t) * heads + h) * d + i] = acc / l;
+    const auto at = (static_cast<std::size_t>(t) * heads + h) * d + i;
+    if constexpr (kGated) {
+      // Keep the FP32 rounding boundary of the separate gate launch.
+      const float v = Materialize(acc / l) * SigmoidF(gate[at]);
+      out[at] = v;
+      QuantizeQ8_1Lane(v, gated_q8, at);
+    } else {
+      out[at] = acc / l;
+    }
   }
 }
 
@@ -1734,7 +1744,7 @@ void Attention(const float* q, const __half* k_cache, const __half* v_cache,
                std::uint32_t kv_heads, std::uint32_t d, std::uint32_t ratio,
                hipStream_t stream, std::uint32_t* lists, std::uint32_t* counts,
                std::uint32_t list_capacity, std::uint32_t dense_extent,
-               bool lists_ready) {
+               bool lists_ready, const float* gate, void* gated_q8) {
   if (d != 256) {
     return;  // the kernel is written for the model's 256-wide heads
   }
@@ -1771,8 +1781,10 @@ void Attention(const float* q, const __half* k_cache, const __half* v_cache,
     launch(AttentionKernel<4>, 4);
   }
   if (z > 1) {
-    hipLaunchKernelGGL(AttentionMergeKernel, dim3(heads, n_tokens),
-                       dim3(kThreads), 0, stream, partials, out, heads, d, z);
+    const auto merge = gate && gated_q8 ? AttentionMergeKernel<true>
+                                        : AttentionMergeKernel<false>;
+    hipLaunchKernelGGL(merge, dim3(heads, n_tokens), dim3(kThreads), 0, stream,
+                       partials, out, heads, d, z, gate, gated_q8);
   }
 }
 
@@ -1943,8 +1955,9 @@ void AttentionBatch(const float* q, const std::uint32_t* mask,
                      mask_words, out, partials, nullptr, heads, kv_heads, d,
                      ratio, lists, counts, list_capacity, dense_extent, table);
   if (z > 1) {
-    hipLaunchKernelGGL(AttentionMergeKernel, dim3(heads, n_rows),
-                       dim3(kThreads), 0, stream, partials, out, heads, d, z);
+    hipLaunchKernelGGL(AttentionMergeKernel<false>, dim3(heads, n_rows),
+                       dim3(kThreads), 0, stream, partials, out, heads, d, z,
+                       nullptr, nullptr);
   }
 }
 

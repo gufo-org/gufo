@@ -1812,19 +1812,24 @@ bool Executor::DefaultAttention(
   // Narrow batches split each row's key tiles over kAttnSplits blocks so a
   // decode step at depth fills the device.
   const bool split = !MatrixRows(n_tokens);
-  rocm::Attention(s_.q, s.k_cache, s.v_cache, mask, mask_words_, s_.ctx,
-                  split ? s_.attn_partials : nullptr, kAttnSplits, n_tokens,
-                  pos, heads.attn, heads.attn_kv, heads.attn_dim,
-                  c.compress_ratio, stream_, split ? s_.attn_lists : nullptr,
-                  split ? s_.attn_counts : nullptr,
-                  c.compress_ratio > 0 ? c.indexer_top_k / c.compress_ratio : 0,
-                  c.indexer_top_k, lists_ready);
   const std::uint32_t q_dim = heads.AttentionQDim();
+  const bool gate_q8 = project_output && split &&
+                       l.attn_out.type == GgmlType::kQ8_0 &&
+                       l.attn_out.cols == q_dim && UnpaddedQ8(q_dim);
+  const bool merge_gate = gate_q8 && halo_mtp_ && default_stages_ &&
+                          kAttnSplits > 1 && s_.attn_partials != nullptr;
+  rocm::Attention(
+      s_.q, s.k_cache, s.v_cache, mask, mask_words_, s_.ctx,
+      split ? s_.attn_partials : nullptr, kAttnSplits, n_tokens, pos,
+      heads.attn, heads.attn_kv, heads.attn_dim, c.compress_ratio, stream_,
+      split ? s_.attn_lists : nullptr, split ? s_.attn_counts : nullptr,
+      c.compress_ratio > 0 ? c.indexer_top_k / c.compress_ratio : 0,
+      c.indexer_top_k, lists_ready, merge_gate ? s_.attn_gate : nullptr,
+      merge_gate ? s_.ctx_q8_1 : nullptr);
   const std::size_t ctx_count = static_cast<std::size_t>(n_tokens) * q_dim;
   // A decode batch's output projection reads the gate's Q8_1 rows.
-  if (project_output && split && l.attn_out.type == GgmlType::kQ8_0 &&
-      l.attn_out.cols == q_dim && UnpaddedQ8(q_dim) &&
-      SigmoidMulQ8_1(s_.ctx, s_.attn_gate, ctx_count, s_.ctx_q8_1, stream_)) {
+  if (merge_gate || (gate_q8 && SigmoidMulQ8_1(s_.ctx, s_.attn_gate, ctx_count,
+                                               s_.ctx_q8_1, stream_))) {
     return Dense(l.attn_out, Q8Input{s_.ctx, s_.ctx_q8_1, n_tokens, q_dim}, out,
                  error_msg);
   }

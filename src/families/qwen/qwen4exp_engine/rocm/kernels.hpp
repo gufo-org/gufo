@@ -841,6 +841,8 @@ void SelectBlocksDeep(const float* q, const __half* blocks, std::uint32_t* mask,
 /// Per-token attention (decode and narrow batches). With `partials`
 /// (n_tokens * heads * splits * (d + 2) floats) the key tiles are split
 /// across `splits` blocks per row and merged in a second launch.
+/// For a split merge, passing both `gate` and `gated_q8` applies the sigmoid
+/// gate to `out` and also emits its unpadded Q8_1 rows.
 /// With `lists` (n_tokens * list_capacity entries), `counts` (n_tokens) and a
 /// mask at ratio 4, each row's selected blocks are first compacted once into
 /// `lists`; `list_capacity` is the selection budget (blocks per row). The
@@ -858,7 +860,8 @@ void Attention(const float* q, const __half* k_cache, const __half* v_cache,
                std::uint32_t kv_heads, std::uint32_t d, std::uint32_t ratio,
                hipStream_t stream, std::uint32_t* lists = nullptr,
                std::uint32_t* counts = nullptr, std::uint32_t list_capacity = 0,
-               std::uint32_t dense_extent = 0, bool lists_ready = false);
+               std::uint32_t dense_extent = 0, bool lists_ready = false,
+               const float* gate = nullptr, void* gated_q8 = nullptr);
 
 /// One row of a decode batch's sparse attention: the session it belongs to
 /// and its index among that session's rows, so row `local` of the session is

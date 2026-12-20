@@ -104,8 +104,9 @@ void Upload(HipBuffer<T>* destination, const std::vector<T>& source) {
            "upload");
 }
 
-std::vector<float> Download(HipBuffer<float>* source, std::size_t count) {
-  std::vector<float> values(count);
+template<typename T>
+std::vector<T> Download(HipBuffer<T>* source, std::size_t count) {
+  std::vector<T> values(count);
   CheckHip(hipMemcpy(values.data(), source->get(), source->bytes(),
                      hipMemcpyDeviceToHost),
            "download");
@@ -1010,6 +1011,29 @@ void CheckLists(std::uint32_t n_tokens, std::uint32_t start_pos,
     const auto list = Download(&d_list, q_count);
     if (std::memcmp(walk.data(), list.data(), q_count * sizeof(float)) != 0) {
       throw std::runtime_error("list attention differs from the mask walk");
+    }
+    if (splits == 8) {
+      // Reuse the same lists. Both the gated row and every Q8_1 byte
+      // (two half scales and 32 codes per block) must survive the fusion.
+      const auto bytes = q_count / 32 * 36;
+      HipBuffer<std::uint8_t> d_expected(bytes);
+      HipBuffer<std::uint8_t> d_actual(bytes);
+      q::Attention(d_q.get(), d_k.get(), d_v.get(), d_mask.get(), mask_words,
+                   d_walk.get(), partials, splits, n_tokens, d_pos.get(),
+                   kHeads, kKvHeads, kDim, kRatio, nullptr, d_lists.get(),
+                   d_counts.get(), kBudget, 0, true);
+      if (!q::SigmoidMulQ8_1(d_walk.get(), d_gate.get(), q_count,
+                             d_expected.get(), nullptr))
+        throw std::runtime_error("attention gate rejected aligned rows");
+      q::Attention(d_q.get(), d_k.get(), d_v.get(), d_mask.get(), mask_words,
+                   d_list.get(), partials, splits, n_tokens, d_pos.get(),
+                   kHeads, kKvHeads, kDim, kRatio, nullptr, d_lists.get(),
+                   d_counts.get(), kBudget, 0, true, d_gate.get(),
+                   d_actual.get());
+      const auto fused = Download(&d_list, q_count);
+      if (std::memcmp(fused.data(), list.data(), q_count * sizeof(float)) ||
+          Download(&d_expected, bytes) != Download(&d_actual, bytes))
+        throw std::runtime_error("split merge changed gated rows or Q8_1");
     }
     double error = 0.0;
     for (std::size_t i = 0; i < q_count; ++i) {
