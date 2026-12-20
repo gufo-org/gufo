@@ -215,6 +215,25 @@ Rejected or not taken:
   `ROC_ACTIVE_WAIT_TIMEOUT`, `SCHED_IDLE`, sleeping spins and blocking-sync
   events did not fix the waits the device flag fixes. Moot with resident
   experts.
+- **Engram reads split across the ranks** (December 20, 2026, the same
+  Strix Halo pair, `583dbd9b`, `--cache-ram-bytes` 4 GiB). In prompt passes of
+  64 tokens or more, each row id belongs to one rank, chosen by a hash. That
+  rank reads the row and sends its raw 176 bytes to the peer. The layer-1
+  rows are exchanged at the start of the pass and the layer-14 rows once the
+  stream drains at layer 14. The output is exact: greedy, long-prompt and 15
+  seeded sampled hashes equal main and one host. Each rank reads half the
+  bytes, and so needs half the page cache for the table. With rank 1's
+  Engram pages dropped: 8K 816-852 → 407-419 MiB, 32K 3,161 → 1,562 MiB.
+  With both ranks' pages dropped: 815-867 → 404-427 and 3,161 → 1,561-1,564
+  MiB per rank. Cold prefill speed did not change (8K 1,889 against
+  1,870-1,893 tok/s, 32K 1,982-2,017 against 1,980-1,989), although the
+  reads finish sooner (0.8 against 1.4 s at 8K). Warm prefill was 0-3%
+  slower (32K 2,057-2,100 against 2,085-2,118 tok/s), alternated
+  main/candidate. Most of that cost is the drain before the layer-14
+  exchange: per pass, 2-11 ms of exchange plus 3-5 ms to dequantize with the
+  GPU idle. Decode is not split and did not change (26.2-26.6 tok/s).
+  Exchanging both layers at the start of the pass instead was ~5% slower
+  cold: the layer-14 reads no longer overlapped layers 1-13. Not taken.
 - **DSpark draft ahead of the next cycle**: a cycle's only rank-0-only work
   is the drafter pass, 4.9-5.8 ms of ~76 ms; the host time between cycles is
   ~0, so there is nothing to hide it behind. Sharing the block device to
@@ -242,14 +261,8 @@ request, and the grid stops that split a 28.5K prompt into six chunks (two with
 the cache off) leave it within 2% once the Engram pages are warm (2,083-2,138
 against 2,124-2,166 tok/s).
 
-Exact options not taken, pending a decision:
+Exact options not taken:
 
-- **Engram reads split across the ranks**: each rank reads half of a pass's
-  distinct rows and the pair exchanges the raw rows (176 bytes, about 35 per
-  token, ~6 KB per token, ~170 MB for a 28.5K prompt). The bytes stay the
-  same, so the output does too; it halves each rank's SSD reads when both
-  are cold and removes the asymmetric case above. Multi-day: the reads run on
-  host threads ahead of the GPU, outside the communicator's exchanges.
 - **Indexer split by positions**: each rank scores half of the compressed rows
   and the pair merges per-rank top-512 lists. It saves at most ~0.3 ms per
   token at 26K and adds 8 exchanges per token (~0.25 ms): below noise.
