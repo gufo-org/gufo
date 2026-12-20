@@ -2916,6 +2916,8 @@ void CheckDflash2Batches(q::Model& m, const Selection& selection) {
     Require(s->Sync(prompt, &error), error);
     return s;
   };
+  // Seeded lanes decode a fixed count past stop tokens: the adapted head can
+  // sample one first, and the lane's reference would then be empty.
   constexpr std::size_t count = 40;
   for (const bool sampled : {false, true}) {
     std::array<sampling::SamplingConfig, 2> configs;
@@ -2940,7 +2942,8 @@ void CheckDflash2Batches(q::Model& m, const Selection& selection) {
       std::vector<std::int32_t> ids;
       while (ids.size() < count) {
         q::Session::DecodeResult result;
-        Require(s.DecodeStep(count - ids.size(), sampler, &result, &error),
+        Require(s.DecodeStep(count - ids.size(), sampler, &result, &error,
+                             !sampled),
                 error);
         ids.insert(ids.end(), result.tokens.begin(), result.tokens.end());
         if (result.stop)
@@ -2973,7 +2976,7 @@ void CheckDflash2Batches(q::Model& m, const Selection& selection) {
       for (std::size_t lane = 0; lane < sessions.size(); ++lane)
         if (!done[lane])
           requests.push_back({sessions[lane].get(), count - ids[lane].size(),
-                              &samplers[lane], &results[lane]});
+                              &samplers[lane], &results[lane], !sampled});
       paired += requests.size() == 2;
       Require(q::Session::DecodeBatch(requests, &error), error);
       for (std::size_t lane = 0; lane < sessions.size(); ++lane) {
