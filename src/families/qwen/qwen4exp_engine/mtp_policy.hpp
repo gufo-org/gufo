@@ -27,6 +27,27 @@ inline constexpr float kMtpAloneGateProbability = 0.75F;
 /// expected accepted token returns.
 inline constexpr float kMtpBatchDropProbability = 0.6F;
 
+// After two unverified drafts, a different continuation of their pair
+// from every occurrence in the prompt can signal a stray branch. Ignore
+// ambiguous pairs and the answer itself: fields in repeated records vary.
+[[nodiscard]] inline bool MtpPromptConflict(
+    std::span<const std::int32_t> prompt,
+    std::span<const std::int32_t> chain) noexcept {
+  if (chain.size() < 4)  // anchor, two drafts and their continuation
+    return false;
+  prompt = prompt.last(std::min<std::size_t>(prompt.size(), 512));
+  const auto tail = chain.last<3>();
+  std::int32_t expected = -1;
+  for (std::size_t i = 2; i < prompt.size(); ++i) {
+    if (prompt[i - 2] != tail[0] || prompt[i - 1] != tail[1])
+      continue;
+    if (expected >= 0 && expected != prompt[i])
+      return false;
+    expected = prompt[i];
+  }
+  return expected >= 0 && expected != tail[2];
+}
+
 /// The occupancy an unplanned draft cycle is priced at, or 0 for the
 /// configured session count. Greedy output does not depend on the width, and
 /// an unseeded sampled request has nothing to replay, so both price at the

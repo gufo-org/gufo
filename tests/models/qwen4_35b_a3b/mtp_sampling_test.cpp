@@ -25,6 +25,28 @@ void Require(bool condition, const char* message) {
     throw std::runtime_error(message);
 }
 
+void CheckPromptConflict() {
+  constexpr std::array<std::int32_t, 4> chain{7, 11, 12, 13};
+  constexpr std::array<std::int32_t, 6> prompt{11, 12, 10, 11, 12, 10};
+  Require(qfn::MtpPromptConflict(prompt, chain),
+          "unanimous conflicting continuations were ignored");
+  Require(!qfn::MtpPromptConflict(prompt, std::span(chain).last(3)),
+          "prompt conflict used the verified anchor as a draft");
+  auto changed = prompt;
+  changed.back() = 14;
+  Require(!qfn::MtpPromptConflict(changed, chain),
+          "ambiguous continuations shortened the chain");
+  changed[2] = changed[5] = 13;
+  Require(!qfn::MtpPromptConflict(changed, chain),
+          "a matching continuation shortened the chain");
+  Require(!qfn::MtpPromptConflict(std::span(prompt).first(2), chain),
+          "an incomplete prompt match crossed into the answer");
+  std::array<std::int32_t, 513> history{11, 12, 10};
+  Require(qfn::MtpPromptConflict(std::span(history).first(512), chain) &&
+              !qfn::MtpPromptConflict(history, chain),
+          "conflict search did not respect the prompt tail");
+}
+
 void CheckBatchBackoffRecovery() {
   // Captured at the first solo decision after a greedy TP2 batch. Its
   // acceptance estimates favor drafting, but the old retry interval is 13.
@@ -659,6 +681,7 @@ int main() {
   try {
     CheckVerificationBoundaries();
     CheckLengthController();
+    CheckPromptConflict();
     CheckBatchBackoffRecovery();
     CheckSoloGreedyRecovery();
     CheckOccupancyOverride();

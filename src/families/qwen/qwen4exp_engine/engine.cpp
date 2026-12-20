@@ -2137,6 +2137,7 @@ bool Session::PrepareDecode(const DecodeRequest& request,
         pending->draft_confidence < 0.90F && KeptHiddenRows() == 1 &&
         draft_length_.State().explored_depth != 0)
       pending->width = 2;
+    const auto prompt_end = lookup_.Save().request_start;
     while (pending->chain.size() < pending->width) {
       if (!sampled && sampler.HasConstraint()) {
         auto tentative = sampler;
@@ -2174,6 +2175,15 @@ bool Session::PrepareDecode(const DecodeRequest& request,
           pending->chain.pop_back();
         if (sampler.HasConstraint())
           (void)AppendGrammarDraft(*pending, sampler, stop_at_eos, 1);
+        pending->width = pending->chain.size();
+        break;
+      }
+      // Still verify the conflicting proposal. Only skip the recursive
+      // predictions beyond it; strong drafts retain their normal width.
+      if (dense_solo && pending->chain.size() < pending->width &&
+          pending->draft_confidence < 0.95F && prompt_end <= base &&
+          MtpPromptConflict(std::span(tokens_).first(prompt_end),
+                            pending->chain)) {
         pending->width = pending->chain.size();
         break;
       }
