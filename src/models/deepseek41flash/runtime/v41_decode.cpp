@@ -74,6 +74,11 @@ constexpr uint32_t kPrefillPredictTokens = 1024;
  * 1/kPredictMissShare of its route rows. */
 constexpr uint32_t kPredictMissShare = 64;
 constexpr uint32_t kTraceK = 12;
+/* Decode-sized passes (at most the store's Policy::recent_rows, 16) hand the
+ * expert store each row's 6 routed experts and the router's next 6 ranks
+ * (route_width 12): the next ranks only refresh their eviction ages. */
+constexpr uint32_t kRankedRows = 16;
+constexpr uint32_t kRankedWidth = 2 * DS41_N_EXPERT_USED;
 /* Trace mode records router predictions up to kTraceLeads layers ahead for
  * batches of up to kTraceRows rows (decode, verification, short turns and
  * the prompt's decoder replay), and for the replayed rows of a prompt's last
@@ -831,8 +836,9 @@ struct ds41_decoder : Activations {
    * evaluated one layer early on this layer's FFN input, and the store's
    * thread submits a background read when each prediction's ids land. The
    * per-layer pinned rows and events keep concurrent predictions valid. */
-  int32_t* pred_ids = nullptr;  // device [capacity][DS41_N_EXPERT_USED]
-  float* pred_w = nullptr;      // device [capacity][DS41_N_EXPERT_USED]
+  int32_t* pred_ids = nullptr;       // device [capacity][DS41_N_EXPERT_USED]
+  float* pred_w = nullptr;           // device [capacity][DS41_N_EXPERT_USED]
+  int32_t* ranked_routes = nullptr;  // device [kRankedRows][kRankedWidth]
   int32_t* pred_pinned =
       nullptr;  // pinned [DS41_N_LAYER][capacity][DS41_N_EXPERT_USED]
   hipEvent_t pred_events[DS41_N_LAYER] = {};
@@ -2141,7 +2147,7 @@ bool trace_predict(ds41_decoder* d, uint32_t il, uint32_t n,
     if (!router_logits(d, tl, n, x) ||
         ds41_v41_route(d->router, f32(d, nl->ffn_exp_probs_b), dev_ids,
                        d->trace_w + (lead - 1) * span, n_expert(d), kTraceK,
-                       DS41_EXPERT_WEIGHT_SCALE, n) ||
+                       DS41_EXPERT_WEIGHT_SCALE, n, nullptr, 0) ||
         hipMemcpyAsync(host, dev_ids, (size_t)n * kTraceK * sizeof(int32_t),
                        hipMemcpyDeviceToHost, nullptr) != hipSuccess)
       return false;
@@ -2157,10 +2163,11 @@ void predict_layer(ds41_decoder* d, uint32_t target, uint32_t n) {
   const uint32_t used = DS41_N_EXPERT_USED;
   const uint64_t rows = (uint64_t)d->capacity * DS41_N_EXPERT_USED;
   int32_t* ids = d->pred_pinned + (size_t)target * rows;
-  const bool routed = router_logits(d, target, n) &&
-                      ds41_v41_route(d->router, f32(d, nl->ffn_exp_probs_b),
-                                     d->pred_ids, d->pred_w, n_expert(d), used,
-                                     DS41_EXPERT_WEIGHT_SCALE, n) == 0;
+  const bool routed =
+      router_logits(d, target, n) &&
+      ds41_v41_route(d->router, f32(d, nl->ffn_exp_probs_b), d->pred_ids,
+                     d->pred_w, n_expert(d), used, DS41_EXPERT_WEIGHT_SCALE, n,
+                     nullptr, 0) == 0;
   if (!routed ||
       hipMemcpyAsync(ids, d->pred_ids, (size_t)n * used * sizeof(int32_t),
                      hipMemcpyDeviceToHost, nullptr) != hipSuccess ||
@@ -2246,6 +2253,16 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n,
                            d->routes_ready && d->engine->expert_store &&
                            small && !tp && !d->tracing &&
                            !(il + 1 == DS41_N_LAYER && d->last_ffn_rows < n);
+  /* Ranked rows for the store, written beside the routes by the same kernel
+   * (routes and weights unchanged); not when image rows reroute or the last
+   * layer drops rows after routing, which the ranked rows would not see. */
+  int32_t* const ranked =
+      d->engine->expert_store && d->ranked_routes && n <= kRankedRows &&
+              d->image_runs.empty() &&
+              !(il + 1 == DS41_N_LAYER && d->last_ffn_rows < n)
+          ? d->ranked_routes
+          : nullptr;
+  const uint32_t ranks = ranked ? kRankedWidth : 0;
   if (fused_router) {
     hipStream_t stream = side_router ? d->router_stream : nullptr;
     hipEvent_t start = input_ready ? input_ready : d->router_start;
@@ -2256,15 +2273,15 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n,
     if (ds41_v41_router_bf16_route(
             w->router_bf16 + (uint64_t)il * n_expert(d) * DS41_N_EMBD, d->xn,
             d->router, f32(d, l->ffn_exp_probs_b), d->route_ids, d->route_w,
-            n_expert(d), DS41_N_EMBD, used, DS41_EXPERT_WEIGHT_SCALE, n,
-            stream) ||
+            n_expert(d), DS41_N_EMBD, used, DS41_EXPERT_WEIGHT_SCALE, n, stream,
+            ranked, ranks) ||
         (side_router && hipEventRecord(d->routes_ready, stream) != hipSuccess))
       return false;
   } else {
     if (!router_logits(d, il, n) ||
         ds41_v41_route(d->router, f32(d, l->ffn_exp_probs_b), d->route_ids,
                        d->route_w, n_expert(d), used, DS41_EXPERT_WEIGHT_SCALE,
-                       n))
+                       n, ranked, ranks))
       return false;
   }
   /* Image positions select with the image bias (the gate's bias_vl). */
@@ -2277,7 +2294,8 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n,
     if (ds41_v41_route(d->router + r * n_expert(d),
                        d->engine->image_bias + (uint64_t)il * n_expert(d),
                        d->route_ids + r * used, d->route_w + r * used,
-                       n_expert(d), used, DS41_EXPERT_WEIGHT_SCALE, hi - lo))
+                       n_expert(d), used, DS41_EXPERT_WEIGHT_SCALE, hi - lo,
+                       nullptr, 0))
       return false;
   }
   /* Rows whose last-layer output nothing reads skip their routed experts:
@@ -2462,9 +2480,9 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n,
       work.shared_done = true;
     }
     if (!ds41_expert_store_prepare(
-            d->engine->expert_store, il, d->route_ids, n, &gate, &up, &down,
-            streamed_overlap, &work,
-            work.shared_done ? d->routes_ready : nullptr))
+            d->engine->expert_store, il, ranked ? ranked : d->route_ids, n,
+            &gate, &up, &down, streamed_overlap, &work,
+            work.shared_done ? d->routes_ready : nullptr, ranks))
       return false;
     for (uint32_t lead = 1; d->tracing && lead <= kTraceLeads; ++lead) {
       uint32_t& rows_pred = d->trace_rows[il][lead - 1];
@@ -3336,6 +3354,9 @@ ds41_decoder* ds41_decoder_create(ds41_engine* engine, uint32_t context) {
            hipSuccess;
     // Without its buffers the decoder runs without route prediction.
     d->pred_ok = ok;
+    // Without it, the store sees the routed experts alone (route_width 0).
+    d->ranked_routes =
+        alloc<int32_t>(d->allocations, (uint64_t)kRankedRows * kRankedWidth);
     if (hipEventCreateWithFlags(&d->routes_ready, hipEventDisableTiming) !=
         hipSuccess)
       d->routes_ready = nullptr;

@@ -485,19 +485,24 @@ int ds41_v41_attention_qrope(
     const float* inv_freq, uint32_t rope_dim, float* rope_scratch);
 
 /* Routing per token: scores = sqrt(softplus(logits)); top-k of scores + bias;
- * weights normalized and multiplied by route_scale. ids/weights are [n, k]. */
+ * weights normalized and multiplied by route_scale. ids/weights are [n, k].
+ * ranked (may be NULL): [n, ranks] rows (k < ranks <= 16) of the top `ranks`
+ * picks in order, -1 for none: the ids, then the next ranks; ids and weights
+ * are the same as without it. */
 int ds41_v41_route(const float* logits, const float* bias, int32_t* ids,
                    float* weights, uint32_t n_experts, uint32_t k,
-                   float route_scale, uint32_t n);
+                   float route_scale, uint32_t n, int32_t* ranked,
+                   uint32_t ranks);
 /* Decode BF16 router matvec + top-k route for n <= 32 tokens and
  * n_experts <= 512. Writes logits as matmul_bf16_vec8 and selects ids/weights
- * bit-identically to ds41_v41_route. Runs on `stream`. */
+ * (and ranked) bit-identically to ds41_v41_route. Runs on `stream`. */
 #define DS41_V41_ROUTER_FUSED_MAX_TOKENS 32
 int ds41_v41_router_bf16_route(const uint16_t* w, const float* x, float* logits,
                                const float* bias, int32_t* ids, float* weights,
                                uint32_t n_experts, uint32_t dim, uint32_t k,
                                float route_scale, uint32_t n,
-                               hipStream_t stream);
+                               hipStream_t stream, int32_t* ranked,
+                               uint32_t ranks);
 
 /* out[s, i] = weight[s] * silu(min(gate, limit)) * clamp(up, -limit, limit);
  * weight may be NULL. */

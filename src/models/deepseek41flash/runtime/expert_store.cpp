@@ -185,12 +185,13 @@ bool ds41_expert_store_prepare(
     ds41_expert_store* store, uint32_t layer, const int32_t* routes,
     uint32_t n_tokens, const void** gate, const void** up, const void** down,
     bool (*overlap)(void*, const ds41_expert_overlap*), void* overlap_context,
-    hipEvent_t routes_ready) {
+    hipEvent_t routes_ready, uint32_t route_width) {
   if (!store || !gate || !up || !down)
     return false;
   const void* tables[3] = {};
   if (!store->store->Prepare(layer, routes, n_tokens, tables, overlap,
-                             overlap_context, routes_ready))
+                             overlap_context, routes_ready, nullptr,
+                             route_width))
     return false;
   *gate = tables[0];
   *up = tables[1];

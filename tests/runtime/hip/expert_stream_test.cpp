@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -146,17 +147,24 @@ struct Runner {
   int32_t* routes = nullptr;
   const void* tables[gufo::expert_stream::kMaxPieces] = {};
   hipStream_t stream = nullptr;
+  uint32_t width = 0;  // Prepare's route_width; 0 = top_k
 
-  bool Run(uint32_t layer, const std::vector<int32_t>& ids,
+  bool Run(uint32_t layer, const std::vector<int32_t>& rows,
            bool (*overlap)(void*, const Overlap*) = nullptr,
            void* context = nullptr) {
-    if (ids.empty() || ids.size() % m.layout.top_k ||
-        hipMemcpyAsync(routes, ids.data(), ids.size() * sizeof(int32_t),
+    const uint32_t top_k = m.layout.top_k;
+    const uint32_t row = width ? width : top_k;
+    if (rows.empty() || rows.size() % row ||
+        hipMemcpyAsync(routes, rows.data(), rows.size() * sizeof(int32_t),
                        hipMemcpyHostToDevice, stream) != hipSuccess ||
-        !store.Prepare(layer, routes,
-                       static_cast<uint32_t>(ids.size() / m.layout.top_k),
-                       tables, overlap, context, nullptr, stream))
+        !store.Prepare(layer, routes, static_cast<uint32_t>(rows.size() / row),
+                       tables, overlap, context, nullptr, stream, width))
       return false;
+    // Only the first top_k of each row are routed and have table rows.
+    std::vector<int32_t> ids;
+    for (size_t i = 0; i < rows.size(); ++i)
+      if (i % row < top_k)
+        ids.push_back(rows[i]);
     if (!stream)
       return CheckTables(m, layer, ids, tables);
     // Read the tables back on the caller's stream, ordered after Prepare's
@@ -485,6 +493,10 @@ void EvictionFollowsBatch(int32_t* routes) {
     hot = run.Run(1, {3, 3}) && hot;
   Check(hot && hits() == before + 16,
         "eviction-batch prompt admits into the larger class");
+  // One more step on layer 1's clock: the prompt's expert stays older than
+  // layer 0's own once the cycle shift (layer 1 is the pass's next work)
+  // takes a step off its age.
+  Check(run.Run(1, {-1, -1}), "eviction-batch ageing the prompt's expert");
   Check(run.Run(0, {0, 0}), "eviction-batch decode miss");
   before = hits();
   Check(run.Run(0, {1, 1}) && hits() == before + 2,
@@ -535,6 +547,203 @@ void EvictionWeighsBytes(int32_t* routes) {
   before = hits();
   Check(run.Run(0, {1, 1}) && hits() == before,
         "eviction-bytes decode evicts the class's colder expert");
+}
+
+void CycleShiftKeepsLaterLayer(int32_t* routes) {
+  // Two layers in one size class and two slots, each holding one layer's
+  // expert 0, equally used. Layer 1's expert is one clock step older, so
+  // plain ClassLRU would evict it for layer 0's miss. A two-row pass on
+  // layer 0 counts layer 1's experts two steps younger (the pass reaches
+  // layer 1 next): layer 0's own expert goes instead.
+  Model m(16, 2, {{2048}, {2048}});
+  Check(m.ok, "cycle-shift fixture");
+  if (!m.ok)
+    return;
+  Policy policy;
+  policy.cache_limit_bytes = 2 * m.Slot(0);
+  policy.log_tag = "expert_stream_test";
+  policy.ranking_source = "test ranking";
+  policy.ranking = {{0, 0, 1}, {1, 0, 1}};
+  auto store = Store::Create(m.layout, policy);
+  Check(store != nullptr, "cycle-shift create");
+  if (!store)
+    return;
+  Runner run{m, *store, routes};
+  const uint64_t stage = uint64_t{2048} * policy.prefetch_stage_rows;
+  Check(store->Fit(stage + policy.cache_limit_bytes) &&
+            store->GetStats().cache_bytes == policy.cache_limit_bytes,
+        "cycle-shift fit fills the class");
+  const auto hits = [&] { return store->GetStats().hits; };
+  uint64_t before = hits();
+  Check(run.Run(0, {0, 0, 0, 0}) && run.Run(1, {0, 0, 0, 0}) &&
+            hits() == before + 8,
+        "cycle-shift seeded experts hit");
+  // A dropped row advances layer 1's clock alone: its expert is older.
+  Check(run.Run(1, {-1, -1}), "cycle-shift ageing layer 1's expert");
+  Check(run.Run(0, {1, 1, 1, 1}), "cycle-shift miss");
+  before = hits();
+  Check(run.Run(1, {0, 0, 0, 0}) && hits() == before + 4,
+        "cycle-shift keeps the later layer's expert");
+  before = hits();
+  Check(run.Run(0, {0, 0, 0, 0}) && hits() == before,
+        "cycle-shift evicts the earlier layer's expert");
+}
+
+void CycleShiftRebuildsPerLayer(int32_t* routes) {
+  // Three layers in one size class and three slots, each holding its layer's
+  // expert 0, equally used. Prompt passes (more than recent_rows tokens) on
+  // layer 0, then layer 1, each miss. Layer 0's pass shifts layers 1 and 2
+  // and evicts its own expert. On layer 1, layer 1's expert is no longer
+  // next work: it is the oldest and goes. A victim list kept from layer 0's
+  // pass still scores it as shifted and would evict layer 2's expert.
+  Model m(16, 2, {{2048}, {2048}, {2048}});
+  Check(m.ok, "cycle-rebuild fixture");
+  if (!m.ok)
+    return;
+  Policy policy;
+  policy.cache_limit_bytes = 3 * m.Slot(0);
+  policy.recent_rows = 1;
+  policy.log_tag = "expert_stream_test";
+  policy.ranking_source = "test ranking";
+  policy.ranking = {{0, 0, 1}, {1, 0, 1}, {2, 0, 1}};
+  auto store = Store::Create(m.layout, policy);
+  Check(store != nullptr, "cycle-rebuild create");
+  if (!store)
+    return;
+  Runner run{m, *store, routes};
+  const uint64_t stage = uint64_t{2048} * policy.prefetch_stage_rows;
+  Check(store->Fit(stage + policy.cache_limit_bytes) &&
+            store->GetStats().cache_bytes == policy.cache_limit_bytes,
+        "cycle-rebuild fit fills the class");
+  const auto hits = [&] { return store->GetStats().hits; };
+  uint64_t before = hits();
+  Check(run.Run(0, {0, 0, 0, 0}) && run.Run(1, {0, 0, 0, 0}) &&
+            run.Run(2, {0, 0, 0, 0}) && hits() == before + 12,
+        "cycle-rebuild seeded experts hit");
+  // Dropped one-row passes age the experts: layer 0's by 3 clock steps,
+  // layer 2's by 2 and layer 1's by 1.
+  bool aged = run.Run(1, {-1, -1});
+  for (int i = 0; i < 2; ++i)
+    aged = run.Run(2, {-1, -1}) && aged;
+  for (int i = 0; i < 3; ++i)
+    aged = run.Run(0, {-1, -1}) && aged;
+  Check(aged, "cycle-rebuild ageing");
+  Check(run.Run(0, {1, 1, 1, 1}) && run.Run(1, {1, 1, 1, 1}),
+        "cycle-rebuild prompt misses");
+  before = hits();
+  Check(run.Run(2, {0, 0, 0, 0}) && hits() == before + 4,
+        "cycle-rebuild keeps the next layer's expert");
+}
+
+void RankedExpertSurvives(int32_t* routes) {
+  // One layer, two slots holding experts 0 and 1, equally used; expert 1 was
+  // used last, so plain ClassLRU would evict expert 0 for a miss. A decode
+  // pass that ranks expert 0 just below its routes (route_width 4, top 2)
+  // restarts its age: the miss takes expert 1 instead.
+  Model m(16, 2, {{2048}});
+  Check(m.ok, "ranked fixture");
+  if (!m.ok)
+    return;
+  Policy policy;
+  policy.cache_limit_bytes = 2 * m.Slot(0);
+  policy.log_tag = "expert_stream_test";
+  policy.ranking_source = "test ranking";
+  policy.ranking = {{0, 0, 1}, {0, 1, 1}};
+  auto store = Store::Create(m.layout, policy);
+  Check(store != nullptr, "ranked create");
+  if (!store)
+    return;
+  Runner run{m, *store, routes};
+  const uint64_t stage = uint64_t{2048} * policy.prefetch_stage_rows;
+  Check(store->Fit(stage + policy.cache_limit_bytes) &&
+            store->GetStats().cache_bytes == policy.cache_limit_bytes,
+        "ranked fit fills the class");
+  const auto hits = [&] { return store->GetStats().hits; };
+  uint64_t before = hits();
+  Check(run.Run(0, {0, 0}) && run.Run(0, {1, 1}) && hits() == before + 4,
+        "ranked seeded experts hit");
+  run.width = 4;
+  before = hits();
+  Check(run.Run(0, {-1, -1, 0, -1}) && hits() == before,
+        "ranked expert is not routed");
+  run.width = 0;
+  Check(run.Run(0, {2, 2}), "ranked miss");
+  before = hits();
+  Check(run.Run(0, {0, 0}) && hits() == before + 2,
+        "ranked expert survives the eviction");
+  before = hits();
+  Check(run.Run(0, {1, 1}) && hits() == before,
+        "ranked eviction takes the older routed expert");
+  // A rank below -1 or past the experts fails the call; so does a width
+  // below top_k.
+  run.width = 3;
+  Check(!run.Run(0, {0, 1, 16}) && !run.Run(0, {0, 1, -2}),
+        "ranked out-of-range rank fails");
+  const void* tables[gufo::expert_stream::kMaxPieces] = {};
+  Check(!store->Prepare(0, routes, 1, tables, nullptr, nullptr, nullptr,
+                        nullptr, 1),
+        "ranked width below top_k fails");
+}
+
+void RouteWidthZeroUnchanged(int32_t* routes) {
+  // The same pseudo-random passes through three stores: routes top_k wide
+  // (route_width 0), route_width == top_k, and route_width top_k + 2 whose
+  // extra ranks are -1 in decode passes and real experts in prompt passes
+  // (more than recent_rows tokens, where ranks are ignored). Every pass hits
+  // the same experts in all three.
+  Model m(16, 2, {{2048, 1024}, {2048, 1024}, {2048, 1024}});
+  Check(m.ok, "route-width fixture");
+  if (!m.ok)
+    return;
+  Policy policy;
+  policy.cache_limit_bytes = 6 * m.Slot(0);
+  policy.recent_rows = 2;
+  policy.log_tag = "expert_stream_test";
+  std::unique_ptr<Store> stores[3];
+  for (auto& store : stores) {
+    store = Store::Create(m.layout, policy);
+    Check(store != nullptr && FitEmpty(*store), "route-width create");
+    if (!store)
+      return;
+  }
+  uint32_t state = 12345;
+  const auto next = [&] {
+    state = state * 1103515245u + 12345u;
+    return (state >> 16) % 16;
+  };
+  bool same = true, ran = true;
+  for (uint32_t step = 0; step < 96 && ran; ++step) {
+    const uint32_t layer = step % 3;
+    const uint32_t tokens = step % 7 == 6 ? 4 : 1;
+    std::vector<int32_t> narrow, wide;
+    for (uint32_t t = 0; t < tokens; ++t) {
+      const int32_t a = static_cast<int32_t>(next());
+      const int32_t b = static_cast<int32_t>((a + 1 + next() % 15) % 16);
+      const int32_t c = static_cast<int32_t>(next());
+      narrow.insert(narrow.end(), {a, b});
+      const bool prompt = tokens > policy.recent_rows;
+      wide.insert(wide.end(),
+                  {a, b, prompt ? c : -1, prompt ? (c + 1) % 16 : -1});
+    }
+    uint64_t gained[3];
+    for (uint32_t s = 0; s < 3; ++s) {
+      Runner run{m, *stores[s], routes};
+      run.width = s == 0 ? 0 : s == 1 ? 2 : 4;
+      const uint64_t before = stores[s]->GetStats().hits;
+      ran = run.Run(layer, s == 2 ? wide : narrow) && ran;
+      gained[s] = stores[s]->GetStats().hits - before;
+    }
+    same = same && gained[0] == gained[1] && gained[0] == gained[2];
+  }
+  Check(ran, "route-width passes");
+  Check(same, "route-width hits match route_width 0");
+  const auto a = stores[0]->GetStats();
+  for (uint32_t s = 1; s < 3; ++s) {
+    const auto b = stores[s]->GetStats();
+    Check(a.uses == b.uses && a.hits == b.hits && a.tokens == b.tokens &&
+              a.cache_bytes == b.cache_bytes,
+          "route-width totals match route_width 0");
+  }
 }
 
 void CallerStream(int32_t* routes) {
@@ -886,6 +1095,10 @@ int main() {
   EvictionKeepsClass(routes);
   EvictionFollowsBatch(routes);
   EvictionWeighsBytes(routes);
+  CycleShiftKeepsLaterLayer(routes);
+  CycleShiftRebuildsPerLayer(routes);
+  RankedExpertSurvives(routes);
+  RouteWidthZeroUnchanged(routes);
   CallerStream(routes);
   FailedPrepareCachesNothing(routes);
   PrefetchWindowWraps(routes);

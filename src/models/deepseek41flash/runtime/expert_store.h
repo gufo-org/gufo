@@ -51,8 +51,11 @@ gufo::expert_stream::Store* ds41_expert_store_handle(ds41_expert_store* store);
  * (gufo prompt, gufo bench, probes), right after load. */
 bool ds41_expert_store_fit_available(ds41_expert_store* store);
 
-/* Routes are device [n_tokens][6]. The returned gate, up and down tables map
- * each expert index to its device weights and stay valid until the next call.
+/* Routes are device [n_tokens][route_width] (0: 6): each row's 6 routed
+ * experts, then any further router ranks, best first (-1 none), which only
+ * refresh their eviction ages (Store::Prepare). The returned gate, up and
+ * down tables map each expert index to its device weights and stay valid
+ * until the next call.
  * Engine evaluations are serialized, including joint verification. With
  * routes_ready, an event recorded on the null stream once the routes are
  * written, the routes are read without waiting for work queued after it;
@@ -61,7 +64,8 @@ bool ds41_expert_store_prepare(
     ds41_expert_store* store, uint32_t layer, const int32_t* routes,
     uint32_t n_tokens, const void** gate, const void** up, const void** down,
     bool (*overlap)(void*, const ds41_expert_overlap*) = nullptr,
-    void* overlap_context = nullptr, hipEvent_t routes_ready = nullptr);
+    void* overlap_context = nullptr, hipEvent_t routes_ready = nullptr,
+    uint32_t route_width = 0);
 
 /* Queue a background read of the given uncached experts of `layer` into the
  * stage set the layer's next prepare consumes, without displacing anything.
