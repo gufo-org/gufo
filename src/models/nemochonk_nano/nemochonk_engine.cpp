@@ -1946,9 +1946,8 @@ void Engine::MtpDraft(Session& s, std::int32_t token, int step) {
   MtpRows(s, sc, sc.tokens, h, 1, mpos, hid);
   if (step == 0)
     s.mtp_rows_ = s.pos_;
-  hipk::SignScores(stream_, sign_head_, hid, sl_scores_);
-  hipk::ChunkTop(stream_, sl_scores_, C::kVocab,
-                 kShortlist / hipk::ChunkCount(C::kVocab), sl_ids_);
+  hipk::SignScoresChunkTop(stream_, sign_head_, hid,
+                           kShortlist / hipk::ChunkCount(C::kVocab), sl_ids_);
   hipk::GatherGemvQ8(stream_, output_, sl_ids_, kShortlist, hid, sl_logits_);
 }
 

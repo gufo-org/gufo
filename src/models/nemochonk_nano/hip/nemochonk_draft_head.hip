@@ -151,6 +151,104 @@ __global__ __launch_bounds__(kChunkThreads) void ChunkTopKernel(
   }
 }
 
+/// Persistent fused SignScores + ChunkTop (chunk size 2048, k 3072).
+/// Builds the 48 KiB sign LUT once per block and keeps scores in registers.
+__global__ __launch_bounds__(kSignThreads, 1) void SignScoresChunkTopKernel(
+    const std::uint32_t* __restrict__ bits, const float* __restrict__ scale,
+    int n, const float* __restrict__ x, int k, std::int32_t* __restrict__ ids) {
+  __shared__ float lut[kSignGroups * 16];
+  __shared__ float s_v[kSignThreads / kWave];
+  __shared__ int s_i[kSignThreads / kWave];
+  __shared__ int s_pick;
+  for (int e = threadIdx.x; e < kSignGroups * 16; e += kSignThreads) {
+    const int g = e / 16, v = e % 16;
+    const float* xp = x + 4 * g;
+    float t = (v & 1) ? xp[0] : -xp[0];
+    t += (v & 2) ? xp[1] : -xp[1];
+    t += (v & 4) ? xp[2] : -xp[2];
+    t += (v & 8) ? xp[3] : -xp[3];
+    lut[e] = t;
+  }
+  __syncthreads();
+  const int tid = threadIdx.x;
+  const int lane = tid % kWave, wave = tid / kWave;
+  const int num_chunks = (n + 2 * kSignThreads - 1) / (2 * kSignThreads);
+  for (int chunk = blockIdx.x; chunk < num_chunks; chunk += gridDim.x) {
+    const int base = chunk * (2 * kSignThreads);
+    const int r0 = base + tid;
+    const int r1 = base + kSignThreads + tid;
+    const bool valid0 = r0 < n;
+    const bool valid1 = r1 < n;
+    float acc0 = 0.0f;
+    float acc1 = 0.0f;
+#pragma unroll 4
+    for (int w = 0; w < kSignGroups / 8; ++w) {
+      const std::size_t woff = static_cast<std::size_t>(w) * n;
+      const std::uint32_t word0 = valid0 ? bits[woff + r0] : 0u;
+      const std::uint32_t word1 = valid1 ? bits[woff + r1] : 0u;
+      const float* l = lut + w * 8 * 16;
+#pragma unroll
+      for (int j = 0; j < 8; ++j)
+        acc0 += l[j * 16 + ((word0 >> (4 * j)) & 15u)];
+#pragma unroll
+      for (int j = 0; j < 8; ++j)
+        acc1 += l[j * 16 + ((word1 >> (4 * j)) & 15u)];
+    }
+    float v0 = valid0 ? scale[r0] * acc0 : -INFINITY;
+    float v1 = valid1 ? scale[r1] * acc1 : -INFINITY;
+    if (v0 != v0)
+      v0 = -INFINITY;
+    if (v1 != v1)
+      v1 = -INFINITY;
+    for (int r = 0; r < k; ++r) {
+      float bv = v0;
+      int bi = r0;
+      if (v1 > bv || (v1 == bv && r1 < bi)) {
+        bv = v1;
+        bi = r1;
+      }
+#pragma unroll
+      for (int off = kWave / 2; off > 0; off /= 2) {
+        const float ov = __shfl_xor(bv, off, kWave);
+        const int oi = __shfl_xor(bi, off, kWave);
+        if (ov > bv || (ov == bv && oi < bi)) {
+          bv = ov;
+          bi = oi;
+        }
+      }
+      if (lane == 0) {
+        s_v[wave] = bv;
+        s_i[wave] = bi;
+      }
+      __syncthreads();
+      if (wave == 0) {
+        bv = s_v[lane];
+        bi = s_i[lane];
+#pragma unroll
+        for (int off = kWave / 2; off > 0; off /= 2) {
+          const float ov = __shfl_xor(bv, off, kWave);
+          const int oi = __shfl_xor(bi, off, kWave);
+          if (ov > bv || (ov == bv && oi < bi)) {
+            bv = ov;
+            bi = oi;
+          }
+        }
+        if (lane == 0) {
+          const int pick = bi < n ? bi : base;
+          ids[chunk * k + r] = pick;
+          s_pick = pick;
+        }
+      }
+      __syncthreads();
+      const int pick = s_pick;
+      if (r0 == pick)
+        v0 = -INFINITY;
+      if (r1 == pick)
+        v1 = -INFINITY;
+    }
+  }
+}
+
 /// One wave per gathered row.
 __global__ __launch_bounds__(256) void GatherGemvQ8Kernel(
     const std::int8_t* __restrict__ qs, const __half* __restrict__ d, int k,
@@ -283,6 +381,16 @@ int ChunkCount(int n) {
 void ChunkTop(hipStream_t s, const float* score, int n, int k,
               std::int32_t* ids) {
   ChunkTopKernel<<<ChunkCount(n), kChunkThreads, 0, s>>>(score, n, k, ids);
+}
+
+void SignScoresChunkTop(hipStream_t s, const SignMatrix& w, const float* x,
+                        int k, std::int32_t* ids) {
+  if (w.k != 3072 || w.n <= 0 || k <= 0)
+    return;
+  const unsigned chunks = Blocks(w.n, 2 * kSignThreads);
+  const unsigned grid = chunks < 40u ? chunks : 40u;
+  SignScoresChunkTopKernel<<<grid, kSignThreads, 0, s>>>(w.bits, w.scale, w.n,
+                                                         x, k, ids);
 }
 
 void GatherGemvQ8(hipStream_t s, const Q8Matrix& w, const std::int32_t* rows,

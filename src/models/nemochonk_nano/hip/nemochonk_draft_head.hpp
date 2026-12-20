@@ -39,6 +39,11 @@ int ChunkCount(int n);
 void ChunkTop(hipStream_t s, const float* score, int n, int k,
               std::int32_t* ids);
 
+/// Fused SignScores + ChunkTop (k 3072): keeps scores in registers and
+/// builds the 48 KiB sign LUT once per persistent block.
+void SignScoresChunkTop(hipStream_t s, const SignMatrix& w, const float* x,
+                        int k, std::int32_t* ids);
+
 /// y[j] = row rows[j] of the Q8 matrix dotted with x, for j < m.
 void GatherGemvQ8(hipStream_t s, const Q8Matrix& w, const std::int32_t* rows,
                   int m, const float* x, float* y);
