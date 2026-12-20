@@ -2105,12 +2105,16 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
   const Config& c = config();
   const std::uint32_t used = c.num_experts_used;
   // A grouped gate/up writes SwiGLU directly. Its unused up scratch holds
-  // one record per slot (expert and token masks), plus one anchor list.
+  // the gate's records and anchor list, followed by packed down masks.
   const auto& gate = l.ffn_gate_exps;
+  const auto& up = l.ffn_up_exps;
   const bool group =
       halo_mtp_ && default_stages_ && !last_only && n_tokens >= 4 &&
       n_tokens <= 8 && used == 8 && c.num_experts == 256 && gate.rows == 512 &&
-      gate.cols == 2048 &&
+      gate.cols == 2048 && gate.format_state == nullptr &&
+      up.format_state == nullptr && up.type == gate.type &&
+      up.rows == gate.rows && up.cols == gate.cols &&
+      up.experts == gate.experts &&
       (gate.type == GgmlType::kQ4_K || gate.type == GgmlType::kQ5_K);
   auto* groups = group ? reinterpret_cast<std::int32_t*>(s_.up_e) : nullptr;
   // Router logits and the shared-expert gate come out of one GEMM.
@@ -2663,9 +2667,21 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
                       n_tokens, used, error_msg)) {
       return false;
     }
-    // The down projection sees one (token, slot) row per expert id.
-    if (!down_ready_ && !Experts(l.ffn_down_exps, s_.gate_e, s_.ids, s_.down_e,
-                                 slots, 1, n_tokens, error_msg)) {
+    // The routed gate left its masks at the start of up_e. The second
+    // half has 1024 bytes per slot, enough for a 576-byte Q8_1 row.
+    const auto& down = l.ffn_down_exps;
+    if (!down_ready_ && !gated_ready_ && gate_groups_ &&
+        down.format_state == nullptr && down.cols == 512 && down.rows == 2048 &&
+        (down.type == GgmlType::kQ5_K || down.type == GgmlType::kQ6_K)) {
+      if (qwen4exp_mmq_moe_down_vec_masks(
+              static_cast<int>(down.type), down.data, s_.gate_e,
+              s_.up_e + slots * 256, gate_groups_ + slots * kRouterDownOffset,
+              s_.down_e, slots, stream_) != 0) {
+        AssignError(error_msg, "grouped down projection failed");
+        return false;
+      }
+    } else if (!down_ready_ && !Experts(down, s_.gate_e, s_.ids, s_.down_e,
+                                        slots, 1, n_tokens, error_msg)) {
       return false;
     }
     if (lora)

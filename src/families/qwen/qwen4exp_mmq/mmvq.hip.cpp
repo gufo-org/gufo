@@ -1,5 +1,6 @@
 #include "qwen4exp_mmq_prelude.h"
 namespace qwen4exp_mmq {
+#include "qwen4exp_mmq.h"
 #include "mmvq.hpp"
 #include "unary.hpp"
 #include "vecdotq.hpp"
@@ -858,7 +859,7 @@ template<> struct MoeDownFragment<GGML_TYPE_Q5_K> {
 // kbx order from zero, one 32-lane reduction, nonfinite sums stored as zero.
 // Inactive slots (negative expert ids, ranked first) are stored as zero.
 template<ggml_type type, int wave_rows, int iters, int stage = 0,
-         bool pipeline_q5 = false>
+         bool pipeline_q5 = false, bool masks = false>
 __launch_bounds__(256) static __global__
     void mul_mat_vec_moe_down_runs(const void* __restrict__ weights,
                                    const block_q8_1* __restrict__ input,
@@ -890,14 +891,24 @@ __launch_bounds__(256) static __global__
   const int kqs = vdr * (lane % (qi / vdr));
   const int count = runs[0];
   for (int entry = blockIdx.y; entry < count; entry += gridDim.y) {
-    const int packed = runs[1 + entry];
-    const int rank0 = packed & 0xFFFF;
-    const int length = packed >> 16;
-    const int32_t expert = sorted_ids[rank0];
+    int rank0, length, expert;
+    unsigned long long remaining = 0;
+    if constexpr (masks) {
+      const int4 rec = reinterpret_cast<const int4*>(runs)[1 + entry];
+      expert = rec.x;
+      rank0 = rec.y;
+      remaining = uint32_t(rec.z) | (uint64_t(uint32_t(rec.w)) << 32);
+      length = expert < 0 ? 1 : __popcll(remaining);
+    } else {
+      const int packed = runs[1 + entry];
+      rank0 = packed & 0xFFFF;
+      length = packed >> 16;
+      expert = sorted_ids[rank0];
+    }
     if (expert < 0) {
       for (int s = 0; s < length; ++s) {
         if (lane < wave_rows && row0 + lane < rows)
-          dst[slot_of_rank[rank0 + s] * rows + row0 + lane] = 0.0f;
+          dst[(masks ? rank0 : slot_of_rank[rank0 + s]) * rows + row0 + lane] = 0.0f;
       }
       continue;
     }
@@ -976,7 +987,9 @@ __launch_bounds__(256) static __global__
       }
     }
     for (int s = 0; s < length; ++s) {
-      const int rank = rank0 + s;
+      const int rank = masks ? __ffsll(remaining) - 1 : rank0 + s;
+      if constexpr (masks)
+        remaining &= remaining - 1;
       const block_q8_1* y = input + rank * input_stride;
       // The per-slot kernel's first step fuses into a literal +0.0f.
       float tmp[wave_rows];
@@ -1006,7 +1019,7 @@ __launch_bounds__(256) static __global__
         tmp[r] = warp_reduce_sum<32>(tmp[r]);
       if (lane < wave_rows && row0 + lane < rows) {
         const float value = tmp[lane];
-        dst[slot_of_rank[rank] * rows + row0 + lane] =
+        dst[(masks ? rank : slot_of_rank[rank]) * rows + row0 + lane] =
             isfinite(value) ? value : 0.0f;
       }
     }
@@ -1115,6 +1128,28 @@ bool mul_mat_vec_moe_down_runs_dispatch(
   MOE_DOWN_RUNS(GGML_TYPE_Q5_K, 8, 2)
 #undef MOE_DOWN_RUNS
   GGML_ABORT("unsupported down run route");
+}
+
+// Keep activations in slot order and walk the masks RouterFused already
+// computed. Each wave reuses its weight fragments for all matching slots.
+extern "C" int qwen4exp_mmq_moe_down_vec_masks(
+    int type, const void* w, const float* x, void* scratch, const int32_t* groups,
+    float* out, int slots, hipStream_t stream) {
+  if ((type != GGML_TYPE_Q5_K && type != GGML_TYPE_Q6_K) || slots < 32 ||
+      slots > 64 || slots % 8 != 0 || !is_gfx1151_wave32())
+    return -1;
+  if (qwen4exp_mmq_quantize_q8_1(x, scratch, slots, 512, stream) != 0)
+    return -2;
+  const auto* q = static_cast<const block_q8_1*>(scratch);
+  if (type == GGML_TYPE_Q5_K)
+    mul_mat_vec_moe_down_runs<GGML_TYPE_Q5_K, 4, 1, 2, true, true>
+        <<<dim3(256, slots), dim3(32, 2), 0, stream>>>(
+            w, q, nullptr, nullptr, groups, out, 512, 2048, 512 / QK8_1);
+  else
+    mul_mat_vec_moe_down_runs<GGML_TYPE_Q6_K, 8, 2, 0, false, true>
+        <<<dim3(128, slots), dim3(32, 2), 0, stream>>>(
+            w, q, nullptr, nullptr, groups, out, 512, 2048, 512 / QK8_1);
+  return hipGetLastError() == hipSuccess ? 0 : -3;
 }
 
 // Keep one anchor per expert and a slot mask for each token. Duplicate

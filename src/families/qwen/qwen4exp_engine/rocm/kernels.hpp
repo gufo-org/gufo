@@ -1056,11 +1056,15 @@ bool RouterBatch(const void* w, WeightType type, const float* x, float* logits,
 /// Bytes of the zeroed device state RouterFused takes.
 std::size_t RouterFusedStateBytes();
 
+/// Offset in 32-bit words per slot, past the gate records and anchor list.
+inline constexpr std::size_t kRouterDownOffset = 12;
+
 /// SmallGemm of the router rows (logits [t][m], rows `m` apart) and RouterTopK
 /// over their first `n_experts` columns in one launch, with the same values.
 /// A non-null `counts` also receives ExpertCounts of the chosen ids.
 /// For 4..8 rows, 256 experts and top-8 on wave32, `groups` can receive
-/// the narrow gated projection's slot records and one anchor list.
+/// the narrow gated projection's slot records, anchor list and down masks.
+/// Reserve kRouterDownOffset * slots + 4 * (slots + 1) aligned words.
 /// Returns false without launching for a shape it does not cover.
 bool RouterFused(const void* w, WeightType type, const float* x, float* logits,
                  std::int32_t* ids, float* weights, std::uint32_t n_tokens,

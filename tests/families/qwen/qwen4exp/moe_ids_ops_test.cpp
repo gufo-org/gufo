@@ -324,7 +324,8 @@ void CheckRouterFused(gufo::models::qwen4exp::rocm::WeightType type,
   CheckHip(hipMalloc(&state, q::RouterFusedStateBytes()), "router state");
   CheckHip(hipMemset(state, 0, q::RouterFusedStateBytes()), "router state");
   std::int32_t* groups = nullptr;
-  const auto group_words = slot_count * (tokens + 2) + 1;
+  const auto group_words =
+      slot_count * q::kRouterDownOffset + 4 * (slot_count + 1);
   if constexpr (grouped)
     CheckHip(hipMalloc(&groups, group_words * sizeof(*groups)), "groups");
   for (int route = 0; route < 2; ++route) {
@@ -378,6 +379,7 @@ void CheckRouterFused(gufo::models::qwen4exp::rocm::WeightType type,
                          hipMemcpyDeviceToHost),
                "group records");
       const auto* list = records.data() + slot_count * (tokens + 1);
+      const auto* down = records.data() + slot_count * q::kRouterDownOffset;
       int leaders = 0;
       for (std::size_t a = 0; a < slot_count; ++a) {
         const auto* record = records.data() + a * (tokens + 1);
@@ -389,6 +391,16 @@ void CheckRouterFused(gufo::models::qwen4exp::rocm::WeightType type,
           continue;
         if (list[++leaders] != static_cast<int>(a))
           throw std::runtime_error("incorrect router anchor order");
+        const auto* desc = down + 4 * leaders;
+        std::uint64_t slots = 0;
+        for (std::size_t j = 0; j < slot_count; ++j)
+          if (ids[j] == ids[a])
+            slots |= std::uint64_t{1} << j;
+        if (desc[0] != ids[a] || desc[1] != static_cast<int>(a) ||
+            static_cast<std::uint32_t>(desc[2]) !=
+                static_cast<std::uint32_t>(slots) ||
+            static_cast<std::uint32_t>(desc[3]) != slots >> 32)
+          throw std::runtime_error("incorrect router down slots");
         for (std::uint32_t t = 0; t < tokens; ++t) {
           int mask = 0;
           for (std::uint32_t j = 0; j < kTop; ++j)
@@ -398,7 +410,7 @@ void CheckRouterFused(gufo::models::qwen4exp::rocm::WeightType type,
             throw std::runtime_error("incorrect router slot mask");
         }
       }
-      if (list[0] != leaders)
+      if (list[0] != leaders || down[0] != leaders)
         throw std::runtime_error("incorrect router anchor count");
     }
   }

@@ -729,12 +729,16 @@ __device__ __forceinline__ void RouterGroups(const std::int32_t* ids,
   }
   __syncthreads();
   auto* list = groups + slots * (tokens + 1);
+  auto* down = groups + slots * kRouterDownOffset;
   if (a == 0)
-    list[0] = totals[0] + totals[1];
+    list[0] = down[0] = totals[0] + totals[1];
   if (owner) {
     const unsigned rank =
         __popc(members & ((1u << (a % 32)) - 1)) + (a >= 32 ? totals[0] : 0);
     list[rank + 1] = a;
+    reinterpret_cast<int4*>(down)[rank + 1] =
+        make_int4(expert, static_cast<int>(a), static_cast<int>(lo),
+                  static_cast<int>(hi));
   }
 }
 

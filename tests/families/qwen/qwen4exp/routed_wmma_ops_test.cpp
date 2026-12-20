@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
+#include "src/runtime/hip/arch.hpp"
 
 namespace q = gufo::models::qwen4exp::rocm;
 namespace {
@@ -1790,6 +1791,64 @@ bool CheckQ6KGateUp() {
   return ok;
 }
 
+/// Compare the slot masks with the per-slot kernel, including a run across
+/// bit 31, an expert only in the upper half, and a dropped slot.
+void CheckMaskedDown() {
+  hipDeviceProp_t prop;
+  int device;
+  CheckHip(hipGetDevice(&device), "device");
+  CheckHip(hipGetDeviceProperties(&prop, device), "device properties");
+  if (!gufo::hip::IsStrixHalo(prop.gcnArchName) || prop.warpSize != 32)
+    return;
+  constexpr int slots = 64, rows = 2048, cols = 512, experts = 3;
+  std::vector<std::int32_t> ids(slots, 0);
+  ids[2] = -1;
+  ids[31] = ids[32] = 1;
+  ids[40] = ids[63] = 2;
+  std::vector<std::int32_t> groups{4, 0, 0, 0};
+  for (int first : {0, 2, 31, 40}) {
+    const int id = ids[first];
+    std::uint64_t mask = 0;
+    for (int j = 0; j < slots; ++j)
+      if (id >= 0 && ids[j] == id)
+        mask |= std::uint64_t{1} << j;
+    groups.insert(groups.end(), {id, first, static_cast<std::int32_t>(mask),
+                                 static_cast<std::int32_t>(mask >> 32)});
+  }
+  std::uint32_t seed = 0xD04510U;
+  std::vector<float> x(slots * cols);
+  for (auto& v : x)
+    v = Uniform(&seed, 2.0F);
+  auto* di = Upload(ids);
+  auto* dg = Upload(groups);
+  auto* dx = Upload(x);
+  auto* dq =
+      Upload(std::vector<std::uint8_t>(qwen4exp_mmq_q8_1_bytes(slots, cols)));
+  for (auto type : {q::WeightType::kQ5_K, q::WeightType::kQ6_K}) {
+    const int t = static_cast<int>(type);
+    auto* dw = Upload(MakePacked(type, experts, rows, cols, seed));
+    auto* ref = Upload(std::vector<float>(slots * rows, -1.0F));
+    auto* out = Upload(std::vector<float>(slots * rows, 1.0F));
+    if (qwen4exp_mmq_moe_down_vec_route(t, dw, dx, di, ref, rows, cols, slots,
+                                        experts, 0, nullptr) != 0 ||
+        qwen4exp_mmq_moe_down_vec_masks(t, dw, dx, dq, dg, out, slots,
+                                        nullptr) != 0)
+      throw std::runtime_error("masked down launch failed");
+    const auto expected = Download(ref, slots * rows);
+    const auto actual = Download(out, slots * rows);
+    if (std::memcmp(expected.data(), actual.data(),
+                    actual.size() * sizeof(float)))
+      throw std::runtime_error("masked down differs from per-slot projection");
+    (void)hipFree(dw);
+    (void)hipFree(ref);
+    (void)hipFree(out);
+  }
+  (void)hipFree(dq);
+  (void)hipFree(dx);
+  (void)hipFree(dg);
+  (void)hipFree(di);
+}
+
 /// One token's gate/up launch that also quantizes the down input
 /// (qwen4exp_mmq_moe_gated_down_vec) against the separate gate/up and down
 /// launches, bit for bit, at Qwen4-35B-A3B's shapes for every down format.
@@ -1933,6 +1992,7 @@ int main() {
       throw std::runtime_error("Q6_K vector rows drifted from the reference");
     if (!CheckQ6KGateUp())
       throw std::runtime_error("Q6_K gate/up vector routes failed");
+    CheckMaskedDown();
     if (!CheckFusedDownInput())
       throw std::runtime_error(
           "fused down input differs from separate launches");

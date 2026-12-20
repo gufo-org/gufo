@@ -141,6 +141,14 @@ int qwen4exp_mmq_moe_gated_vec_routed(int weight_type, const void* gate,
                                       int32_t* groups, float* out, int m,
                                       int k, int tokens, int experts,
                                       int experts_used, hipStream_t stream);
+// gfx1151 Wave32, 4..8 tokens with 8 slots each, Q5_K/Q6_K 512 -> 2048.
+// scratch: 576 bytes per slot. groups: aligned int4 array, count in x of
+// record zero, then (expert, first slot, low slot mask, high slot mask).
+int qwen4exp_mmq_moe_down_vec_masks(int weight_type, const void* W,
+                                    const float* x, void* scratch,
+                                    const int32_t* groups, float* out,
+                                    int slots, hipStream_t stream);
+
 // The down projection of `slots` one-expert rows (qwen4exp_mmq_moe_vec with
 // one expert per row) with the slot order and runs the caller already wrote
 // from ids: order holds sorted_ids[slots], slot_of_rank[slots], runs.
