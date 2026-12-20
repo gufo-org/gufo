@@ -16,8 +16,14 @@ namespace nemochonk::text::gufo_adapter {
 /// least thinking the model was trained for, and the model may still think.
 [[nodiscard]] std::string EffortName(const gufo::ReasoningOptions& reasoning);
 
-/// The request's messages. Throws std::invalid_argument for image input.
+/// The request's messages. A user or tool message with images becomes text
+/// and image parts in content order; image k of the request (message order,
+/// then offset order) is part image k. Throws std::invalid_argument for
+/// images in system or assistant messages (mistral-common refuses them).
 [[nodiscard]] std::vector<Message> ToMessages(
+    const gufo::ext::ChatRequest& request);
+/// The request's images in the order ToMessages numbers them.
+[[nodiscard]] std::vector<const gufo::ext::ChatMessage::ImagePart*> Images(
     const gufo::ext::ChatRequest& request);
 /// The declared tools as OpenAI tool objects; none with tool_choice none.
 [[nodiscard]] std::vector<json::Value> ToTools(

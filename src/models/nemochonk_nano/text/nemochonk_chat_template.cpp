@@ -85,8 +85,12 @@ public:
         }
         if (first) {
           Control(control::kInst);
-          if (ns_.img_first)
-            Text(img_);
+          if (ns_.img_first) {
+            if (img_index_ >= 0)
+              Image(img_index_);
+            else
+              Text(img_);
+          }
         }
         Content(message, ns_, false);
         if (last)
@@ -163,10 +167,14 @@ private:
   void Text(std::string_view text) {
     if (text.empty())
       return;
-    if (!out_->items.empty() && !out_->items.back().control)
+    if (!out_->items.empty() && !out_->items.back().control &&
+        out_->items.back().image < 0)
       out_->items.back().text.append(text);
     else
       out_->items.push_back({false, std::string(text)});
+  }
+  void Image(int index) {
+    out_->items.push_back({false, std::string(control::kImg), index});
   }
 
   /// The run of consecutive messages with the role of messages_[idx]: whether
@@ -177,6 +185,7 @@ private:
     int n_img = 0, n_text = 0;
     bool last_img = false;
     std::string img;
+    int img_index = -1;
     long strip_idx = -1;
     for (std::size_t mi = idx;
          mi < messages_.size() && messages_[mi].role == role; ++mi) {
@@ -198,6 +207,7 @@ private:
           n_img += static_cast<int>(pieces.size()) - 1;
           img = m.content.substr(m.content.size() - pieces.back().size() -
                                  kMedia.size());
+          img_index = -1;
           last_img = EndsWith(m.content, "__>");
         } else if (!m.content.empty()) {
           last_img = false;
@@ -216,6 +226,7 @@ private:
               ++n_img;
               last_img = true;
               img = "[IMG]";
+              img_index = part.image;
               break;
             case ContentPart::Kind::kThinking:
               think = true;
@@ -227,7 +238,10 @@ private:
       }
     }
     ns_.img_first = role == "user" && n_img == 1 && last_img && n_text > 0;
+    if (role == "user")
+      out_->last_image_moved = ns_.img_first;
     img_ = img;
+    img_index_ = img_index;
     strip_idx_ = role == "assistant" && !think ? strip_idx : -1;
   }
 
@@ -280,9 +294,18 @@ private:
           }
           break;
         case ContentPart::Kind::kImage:
-          if (role == "user" || role == "tool")
-            throw Failure{"NemoChonk does not support image input"};
-          throw Failure{"Unsupported content for " + role};
+          if (role != "user" && role != "tool")
+            throw Failure{"Unsupported content for " + role};
+          // The run's single trailing image was written after [INST].
+          if (!state.img_first) {
+            if (part.image >= 0)
+              Image(part.image);
+            else
+              Text(control::kImg);
+            state.sep.clear();
+            state.text = false;
+          }
+          break;
         case ContentPart::Kind::kThinking:
           if (role != "assistant")
             throw Failure{"Unsupported content for " + role};
@@ -391,6 +414,7 @@ private:
   bool tools_rendered_{false};
   long strip_idx_{-1};
   std::string img_;
+  int img_index_{-1};
   std::vector<const ToolCall*> calls_;
   std::vector<const Message*> results_;
 };
@@ -421,17 +445,53 @@ bool RenderChat(const std::vector<Message>& messages,
 }
 
 bool Tokenize(const Tokenizer& tokenizer, const Rendered& rendered,
-              PromptTokens* out, std::string* error) {
+              std::span<const ImageTokens> grids, PromptTokens* out,
+              std::string* error) {
+  const auto fail = [&](std::string why) {
+    if (error != nullptr)
+      *error = std::move(why);
+    return false;
+  };
+  std::optional<TokenId> img, img_break, img_end;
   out->ids.clear();
+  out->images.clear();
+  std::vector<bool> seen(grids.size(), false);
   out->shared_prefix_tokens = 0;
   out->stable_prefix_tokens = 0;
   std::size_t last_inst = 0;
+  std::size_t last_image_end = 0;
   for (std::size_t i = 0; i < rendered.items.size(); ++i) {
     if (i == rendered.shared_prefix_items)
       out->shared_prefix_tokens = out->ids.size();
     const auto& it = rendered.items[i];
     if (it.control && it.text == "[INST]")
       last_inst = out->ids.size();
+    if (it.image >= 0) {
+      const auto k = static_cast<std::size_t>(it.image);
+      if (k >= grids.size() || seen[k])
+        return fail("image " + std::to_string(it.image) +
+                    " has no token grid or appears twice");
+      seen[k] = true;
+      const ImageTokens g = grids[k];
+      if (g.cols <= 0 || g.rows <= 0)
+        return fail("empty image token grid");
+      if (!img) {
+        img = tokenizer.FindSpecial(control::kImg);
+        img_break = tokenizer.FindSpecial(control::kImgBreak);
+        img_end = tokenizer.FindSpecial(control::kImgEnd);
+        if (!img || !img_break || !img_end)
+          return fail("vocabulary has no [IMG], [IMG_BREAK] or [IMG_END]");
+      }
+      // ImageEncoder: ([IMG] * cols + [IMG_BREAK]) * rows, the last token
+      // [IMG_END].
+      out->images.push_back({it.image, out->ids.size(), g});
+      for (int r = 0; r < g.rows; ++r) {
+        out->ids.insert(out->ids.end(), static_cast<std::size_t>(g.cols), *img);
+        out->ids.push_back(r + 1 == g.rows ? *img_end : *img_break);
+      }
+      last_image_end = out->ids.size();
+      continue;
+    }
     if (it.control) {
       const auto id = tokenizer.FindSpecial(it.text);
       if (!id) {
@@ -446,10 +506,15 @@ bool Tokenize(const Tokenizer& tokenizer, const Rendered& rendered,
   }
   if (rendered.shared_prefix_items == rendered.items.size())
     out->shared_prefix_tokens = out->ids.size();
+  // Through the last turn's last image (one the template did not move), else
+  // before its [INST].
+  const std::size_t stable =
+      last_image_end > last_inst && !rendered.last_image_moved ? last_image_end
+                                                               : last_inst;
   if (!rendered.items.empty() && rendered.items.back().control &&
       rendered.items.back().text == "[/INST]" &&
-      out->ids.size() - last_inst <= kShortUserTurnTokens)
-    out->stable_prefix_tokens = last_inst;
+      out->ids.size() - stable <= kShortUserTurnTokens)
+    out->stable_prefix_tokens = stable;
   return true;
 }
 

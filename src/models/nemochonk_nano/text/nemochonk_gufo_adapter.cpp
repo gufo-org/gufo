@@ -1,5 +1,6 @@
 #include "src/models/nemochonk_nano/text/nemochonk_gufo_adapter.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 #include <utility>
 
@@ -81,6 +82,37 @@ json::Value Arguments(const g::ChatMessage::ToolCall& call) {
   return obj;
 }
 
+/// The message's images in content order (ties keep the client's order).
+std::vector<std::size_t> ImageOrder(const g::ChatMessage& m) {
+  std::vector<std::size_t> order(m.images.size());
+  for (std::size_t i = 0; i < order.size(); ++i)
+    order[i] = i;
+  std::stable_sort(order.begin(), order.end(), [&](auto a, auto b) {
+    return m.images[a].offset < m.images[b].offset;
+  });
+  return order;
+}
+
+/// A user or tool message's text and images as parts in content order.
+void ImageParts(const g::ChatMessage& m, int* next_image, Message* r) {
+  const auto order = ImageOrder(m);
+  r->content_kind = Message::Content::kParts;
+  const std::string content = m.content + m.framing_suffix;
+  std::size_t at = 0;
+  for (const std::size_t i : order) {
+    const std::size_t offset = std::min(m.images[i].offset, m.content.size());
+    if (offset > at)
+      r->parts.push_back(
+          {ContentPart::Kind::kText, content.substr(at, offset - at)});
+    at = std::max(at, offset);
+    ContentPart image{ContentPart::Kind::kImage, {}};
+    image.image = (*next_image)++;
+    r->parts.push_back(std::move(image));
+  }
+  if (at < content.size())
+    r->parts.push_back({ContentPart::Kind::kText, content.substr(at)});
+}
+
 }  // namespace
 
 std::string EffortName(const gufo::ReasoningOptions& reasoning) {
@@ -105,14 +137,18 @@ std::string EffortName(const gufo::ReasoningOptions& reasoning) {
 std::vector<Message> ToMessages(const g::ChatRequest& request) {
   std::vector<Message> out;
   out.reserve(request.messages.size());
+  int next_image = 0;
   for (const auto& m : request.messages) {
-    if (!m.images.empty())
-      throw std::invalid_argument("NemoChonk does not support image input");
     Message r;
     r.role = RoleName(m.role);
     const bool assistant = m.role == g::ChatRole::kAssistant;
     const bool ordered = assistant && !m.parts.empty() && PartsCover(m);
-    if (ordered) {
+    if (!m.images.empty()) {
+      if (r.role != "user" && r.role != "tool")
+        throw std::invalid_argument(
+            "NemoChonk takes images only in user and tool messages");
+      ImageParts(m, &next_image, &r);
+    } else if (ordered) {
       OrderedParts(m, &r);
     } else {
       r.content_kind = Message::Content::kString;
@@ -125,6 +161,15 @@ std::vector<Message> ToMessages(const g::ChatRequest& request) {
       r.tool_calls.push_back({c.id, c.name, Arguments(c)});
     out.push_back(std::move(r));
   }
+  return out;
+}
+
+std::vector<const g::ChatMessage::ImagePart*> Images(
+    const g::ChatRequest& request) {
+  std::vector<const g::ChatMessage::ImagePart*> out;
+  for (const auto& m : request.messages)
+    for (const std::size_t i : ImageOrder(m))
+      out.push_back(&m.images[i]);
   return out;
 }
 

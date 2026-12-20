@@ -21,6 +21,31 @@ agreement against llama.cpp CPU on 256 Wikipedia tokens.
 
 The tokenizer matches `llama-tokenize` on a 4,447-token mixed document.
 
+## Vision against the official checkpoint
+
+As of December 20, 2026, `nemochonk_nano_vision_check` compares the
+encoder's rows with `tests/oracle/nemochonk_vision_reference.py`, the fork's
+graph in PyTorch on the CPU over the official `consolidated` tensors
+(mistralai revision `8b1fcd46`) and mistral-common's preprocessing. The
+encoder reads the reference's pixels; Gufo's own PNG pixels are bit-exact.
+
+| Image | Rows | Gufo vs F32: mean cosine, rel L2 | Torch BF16 vs F32: rel L2 |
+| --- | ---: | --- | ---: |
+| Pattern 420 × 300 | 165 | 0.99724, 6.7% | 11.0% |
+| Transparent PNG 420 × 300 | 165 | 0.99500, 13.0% | 7.7% |
+| Checker 1,900 × 1,200 | 1,925 | 0.99388, 12.2% | 11.7% |
+| Shapes 800 × 500 | 522 | 0.98602, 15.5% | 16.6% |
+
+Gufo is as close to F32 as BF16 itself is: 11.8% mean rel L2 over the four
+images, against 11.75% for Torch BF16. Which image lands closer moves with
+any change of rounding. The hipblasGemmEx encoder measured 5.4, 8.8, 11.7
+and 16.4%, and the 32-key attention alone 6.2, 7.7, 11.2 and 14.0%. Each
+GEMM rounds as well with hipBLASLt as with hipblasGemmEx: 99.9% of outputs
+are the correctly rounded BF16 of an FP64 product. A JPEG decoded by Gufo instead of
+Pillow moves the rows of a 420 × 300 pattern by 10% rel L2. Over HTTP, the
+model reads shapes, colors and text in the test images; greedy answers are
+the same with and without MTP, and a second turn reuses the image prefix.
+
 ## Invariants
 
 These hold for every change and are rechecked before each commit:
@@ -45,4 +70,9 @@ $B/nemochonk_nano_oracle --model <Q4 shard 1> --ids ids.bin --n 3200 \
 $B/nemochonk_nano_spec_check --model <Q4 shard 1> --mtp <MTP> \
   --ids long.bin --prompt 30000 --gen 16 --depth 3 --chunk 32768 --fast 1
 $B/nemochonk_nano_cache_test --model <Q4 shard 1> --mtp <MTP> --ids long.bin
+python3 -I src/models/nemochonk_nano/tests/oracle/nemochonk_vision_reference.py \
+  --weights <official vision safetensors> --image img.png --out ref \
+  --dtype f32 --dtype bf16
+$B/nemochonk_nano_vision_check --mmproj <mmproj-BF16.gguf> --image img.png \
+  --ref ref --repeat 3
 ```

@@ -97,7 +97,7 @@ On Gorgon Halo, DeepSeek V4.1 Flash `UD-Q2_K_XL` peaks at 156 GiB. The
 | Model | Class | Weights / supported inputs | Guide |
 | --- | --- | --- | --- |
 | DeepSeek V4.1 Flash | Frontier | Flash 1214 UD-IQ2_XXS or UD-Q2_K_XL GGUF, streamed experts; text and images | [Usage](deepseek-v4.1-flash.md) |
-| NemoChonk Nano 95B-A7B | Large MoE | Sharded UD-Q4_K_XL GGUF + MTP Q8_0 sidecar; text | [Usage](nemochonk-nano.md) |
+| NemoChonk Nano 95B-A7B | Large MoE | Sharded UD-Q4_K_XL GGUF + MTP Q8_0 sidecar + BF16 mmproj; text/images | [Usage](nemochonk-nano.md) |
 | Qwen3.8 Flash-Next | Large MoE | Sharded Q4 GGUF; text/images | [Usage and modes](qwen3.8-flash-next.md) |
 | Qwen3.8 27B | Medium dense | Q4/Q8 GGUF; text/images | [Usage and modes](qwen3.8-27b.md) |
 | Inkling 2 Mini | Medium MoE | Unsloth UD-Q4_K_XL GGUF; text/images | [Usage](inkling-2-mini.md) |

@@ -1,8 +1,8 @@
 # NemoChonk-Nano-95B-A7B implementation
 
 The `nemochonk_nano` extension (`src/models/nemochonk_nano/`) runs Unsloth's
-UD-Q4_K_XL GGUF of NemoChonk-Nano-95B-A7B-Preview and its MTP Q8_0 sidecar
-on gfx1151. It uses only core modules: nothing from `src/families/` or other
+UD-Q4_K_XL GGUF of NemoChonk-Nano-95B-A7B-Preview, its MTP Q8_0 sidecar and
+its BF16 vision projector (`mmproj-BF16.gguf`) on gfx1151. It uses only core modules: nothing from `src/families/` or other
 models.
 
 ## Model
@@ -30,6 +30,7 @@ models.
 | `hip/nemochonk_kernels.*` | HC, norms, GDP recurrence, indexer, TopK, router, decode GEMVs |
 | `nemochonk_runner.cpp`, `nemochonk_cache_adapter.*` | Text runner, sampling defaults, prompt snapshots and in-pass checkpoints |
 | `text/` | Tokenizer, chat template, tool dialect |
+| `vision/` | Image decode and preprocessing, Pixtral encoder, image caches |
 
 ## Prompt passes
 
@@ -55,6 +56,37 @@ stay F32. Checkpoints inside a pass are captured in place.
   rows; wider steps verify each session's token alone, which is faster.
 - Every per-session kernel sees the rows of its own session only, so batched
   results equal serial ones byte for byte (`nemochonk_nano_batch_check`).
+
+## Images
+
+The reference is Mistral's vLLM fork (`pixtral.py`, `VisionTransformer` with
+`PatchMerger` and a tanh-GELU `VisionLanguageAdapter`) and the
+mistral-common 2.0.0rc1 it pins; Unsloth's mmproj holds the same BF16 values
+as the official checkpoint (its patch conv and merger widened to F32, which
+the loader narrows back exactly).
+
+- Preprocessing (`vision/nemochonk_vision_image.*`) follows ImageEncoder:
+  scale to fit 1,540 (Python rounding), a grid of 28-pixel cells,
+  `cv2.resize` INTER_AREA on F32 transcribed (built with
+  `-ffp-contract=off`), CLIP mean and std. Pixels are bit-exact with
+  mistral-common for PNG. JPEG decodes through Gufo's shared decoder, not
+  libjpeg-turbo, so pixels differ by a few levels. Transparent PNGs are
+  composited over white with Pillow's arithmetic.
+- The encoder (`vision/nemochonk_vision_encoder.hip`) runs vLLM's BF16 graph:
+  hipBLASLt BF16 GEMMs with F32 accumulation and BF16 outputs (each shape
+  takes the heuristic's first workspace-free algorithm, so rows do not
+  depend on timing), vLLM's RMSNorm rounding with the residual add fused in,
+  interleaved 2D RoPE (rows on the first 32 pairs, columns on the rest), and
+  a WMMA online-softmax attention over the whole image in 32-key tiles (F32
+  exp2 softmax, BF16 probabilities).
+- Prompts: `([IMG] * cols + [IMG_BREAK]) * rows` with the last token
+  `[IMG_END]`; a user turn's single trailing image after text moves first
+  (`_maybe_put_image_first`). Embeddings replace the `[IMG]` rows only,
+  in the three HC streams and in the MTP head's embedding
+  (`Session::SetInputRows`), so prompt passes may split an image.
+- The cache identity covers each image's position, grid and bytes' SHA-256
+  after the mmproj's GGUF identity. Encoder rows are cached by digest
+  (256 MiB) and encoded outside the engine lock on their own stream.
 
 ## Memory
 

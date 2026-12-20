@@ -156,7 +156,7 @@ void TestRender(const nt::Tokenizer* tok, const std::string& goldens) {
     if (tok == nullptr || !c.Find("tokenize")->Truthy())
       continue;
     nt::PromptTokens pt;
-    CHECK(nt::Tokenize(*tok, rendered, &pt, &error));
+    CHECK(nt::Tokenize(*tok, rendered, {}, &pt, &error));
     const auto want = tok->Encode(expected, true);
     const bool ids = pt.ids == want;
     CHECK(ids);
@@ -170,6 +170,74 @@ void TestRender(const nt::Tokenizer* tok, const std::string& goldens) {
 
 nt::Rendered RenderRequest(const g::ChatRequest& r) {
   return nt::gufo_adapter::Render(r);
+}
+
+/// Image items expand as mistral-common's ImageEncoder writes them.
+void TestImageTokens(const nt::Tokenizer& tok) {
+  g::ChatRequest r;
+  g::ChatMessage m(g::ChatRole::kUser, "ab");
+  m.images.push_back({1, nullptr, {}});
+  m.images.push_back({2, nullptr, {}});
+  r.messages.push_back(m);
+  const nt::Rendered rendered = RenderRequest(r);
+  const std::vector<nt::ImageTokens> grids{{3, 2}, {1, 1}};
+  nt::PromptTokens pt;
+  std::string error;
+  CHECK(nt::Tokenize(tok, rendered, grids, &pt, &error));
+  const auto id = [&](std::string_view s) { return *tok.FindSpecial(s); };
+  const nt::TokenId img = id("[IMG]"), brk = id("[IMG_BREAK]"),
+                    end = id("[IMG_END]");
+  CHECK(img == 10 && brk == 12 && end == 13);
+  CHECK(pt.images.size() == 2);
+  if (pt.images.size() != 2)
+    return;
+  const auto at = [&](std::size_t i) {
+    return std::vector<nt::TokenId>(pt.ids.begin() + i, pt.ids.begin() + i + 8);
+  };
+  CHECK(pt.images[0].image == 0 && pt.images[1].image == 1);
+  CHECK((at(pt.images[0].first) ==
+         std::vector<nt::TokenId>{img, img, img, brk, img, img, img, end}));
+  CHECK(pt.images[1].first == pt.images[0].first + 8 + 1);  // "b" between
+  CHECK(pt.ids[pt.images[1].first] == img &&
+        pt.ids[pt.images[1].first + 1] == end);
+  // The same prompt as text with each grid spelled out.
+  std::string text = rendered.Text();
+  const std::string one = "[IMG][IMG][IMG][IMG_BREAK][IMG][IMG][IMG][IMG_END]";
+  text.replace(text.find("[IMG]"), 5, one);
+  text.replace(text.find("[IMG]", text.find(one) + one.size()), 5,
+               "[IMG][IMG_END]");
+  CHECK(pt.ids == tok.Encode(text, true));
+  // The snapshot before a following user message: through the turn's last
+  // image when the template left it in place (a merged message keeps it
+  // there), before the turn's [INST] when it moved it first (the merge moves
+  // it back), and the whole prompt when more than 64 tokens follow.
+  const auto stable = [&](std::string text, std::size_t offset,
+                          nt::ImageTokens grid) {
+    g::ChatRequest q;
+    g::ChatMessage u(g::ChatRole::kUser, std::move(text));
+    u.images.push_back({offset, nullptr, {}});
+    q.messages.push_back(u);
+    nt::PromptTokens out;
+    std::string why;
+    const std::vector<nt::ImageTokens> one{grid};
+    CHECK(nt::Tokenize(tok, RenderRequest(q), one, &out, &why));
+    return std::pair{out, out.images.empty() ? 0 : out.images[0].first};
+  };
+  {
+    const auto [kept, first] = stable("look", 0, {2, 2});
+    CHECK(kept.stable_prefix_tokens == first + 6);
+    const auto [moved, at] = stable("look", 4, {2, 2});
+    CHECK(moved.stable_prefix_tokens == at - 1 &&
+          moved.ids[at - 1] == id("[INST]"));
+    std::string words;
+    for (int w = 0; w < 100; ++w)
+      words += " word" + std::to_string(w);
+    const auto [long_tail, f2] = stable(words, 0, {2, 2});
+    CHECK(long_tail.stable_prefix_tokens == 0 && f2 > 0);
+  }
+  // Every image needs its grid, once.
+  CHECK(!nt::Tokenize(tok, rendered, std::vector<nt::ImageTokens>{{1, 1}}, &pt,
+                      &error));
 }
 
 void TestAdapter() {
@@ -236,18 +304,65 @@ void TestAdapter() {
   CHECK(RenderRequest(p).Text().ends_with(
       "[INST]q[/INST]A[THINK]T[/THINK]B</s>"));
 
-  // Images are refused.
-  g::ChatRequest img;
-  g::ChatMessage u(g::ChatRole::kUser, "look");
-  u.images.push_back({0, nullptr, {}});
-  img.messages.push_back(u);
-  bool refused = false;
-  try {
-    (void)RenderRequest(img);
-  } catch (const std::invalid_argument&) {
-    refused = true;
+  // Images (the GGUF template's and mistral-common's placement): a user
+  // turn's single trailing image after text moves first; images stay in
+  // place otherwise; tool results keep theirs; other roles refuse them.
+  const auto with_images = [](g::ChatRole role, std::string text,
+                              std::vector<std::size_t> offsets) {
+    g::ChatMessage m(role, std::move(text));
+    for (const auto o : offsets)
+      m.images.push_back({o, nullptr, {}});
+    return m;
+  };
+  const auto user_images = [&](std::string text,
+                               std::vector<std::size_t> offsets) {
+    g::ChatRequest r;
+    r.messages.push_back(
+        with_images(g::ChatRole::kUser, std::move(text), std::move(offsets)));
+    return RenderRequest(r).Text();
+  };
+  CHECK(user_images("look", {0}).ends_with("[INST][IMG]look[/INST]"));
+  CHECK(user_images("look", {4}).ends_with("[INST][IMG]look[/INST]"));
+  CHECK(user_images("ab", {1, 2}).ends_with("[INST]a[IMG]b[IMG][/INST]"));
+  CHECK(user_images("ab", {1}).ends_with("[INST]a[IMG]b[/INST]"));
+  CHECK(user_images("", {0}).ends_with("[INST][IMG][/INST]"));
+  {
+    // Image k of the request is the k-th in message, then offset, order.
+    g::ChatRequest r;
+    r.messages.push_back(with_images(g::ChatRole::kUser, "ab", {2, 1}));
+    const auto rendered = RenderRequest(r);
+    std::vector<int> order;
+    for (const auto& it : rendered.items)
+      if (it.image >= 0)
+        order.push_back(it.image);
+    CHECK((order == std::vector<int>{0, 1}));
+    CHECK(nt::gufo_adapter::Images(r).size() == 2);
+    CHECK(nt::gufo_adapter::Images(r)[0] == &r.messages[0].images[1]);
   }
-  CHECK(refused);
+  {
+    g::ChatRequest r;
+    r.messages.emplace_back(g::ChatRole::kUser, "q");
+    g::ChatMessage call(g::ChatRole::kAssistant, "");
+    call.tool_calls.push_back({"abcdefghi", "f", {}, std::nullopt});
+    r.messages.push_back(call);
+    g::ChatMessage result = with_images(g::ChatRole::kTool, "r", {1});
+    result.tool_call_id = "abcdefghi";
+    r.messages.push_back(result);
+    CHECK(RenderRequest(r).Text().ends_with(
+        "[TOOL_CALLS]f[ARGS]{}</s>[TOOL_RESULTS]r[IMG][/TOOL_RESULTS]"));
+  }
+  for (const auto role : {g::ChatRole::kSystem, g::ChatRole::kAssistant}) {
+    g::ChatRequest r;
+    r.messages.emplace_back(g::ChatRole::kUser, "q");
+    r.messages.push_back(with_images(role, "x", {0}));
+    bool refused = false;
+    try {
+      (void)RenderRequest(r);
+    } catch (const std::invalid_argument&) {
+      refused = true;
+    }
+    CHECK(refused);
+  }
 
   // Response formats: OpenAI's and the Responses API's.
   g::ChatRequest f;
@@ -420,6 +535,8 @@ int main(int argc, char** argv) {
     TestRender(tok.get(), std::string(NEMOCHONK_TEXT_GOLDENS_DIR) +
                               "/nemochonk_render_cases.json");
     TestAdapter();
+    if (tok)
+      TestImageTokens(*tok);
     TestDialect();
   } catch (const std::exception& e) {
     std::fprintf(stderr, "error: %s\n", e.what());

@@ -139,6 +139,21 @@ public:
   void SetHistory(std::span<const std::int32_t> tokens) {
     history_.assign(tokens.begin(), tokens.end());
   }
+  /// Input rows that replace the token embeddings of positions [first,
+  /// first + count): `rows` [count][3072] F32 on the device (image
+  /// embeddings), in the trunk's three streams and the MTP head's embedding.
+  struct InputRows {
+    std::size_t first{0};
+    std::size_t count{0};
+    const float* rows{};
+  };
+  /// The input rows of this session's prompt passes that follow (Prefill,
+  /// PrefillThrough, PrefillRows) until cleared with an empty span; the rows
+  /// must stay valid until then. Positions outside every span embed their
+  /// tokens.
+  void SetInputRows(std::span<const InputRows> rows) {
+    input_rows_.assign(rows.begin(), rows.end());
+  }
   void set_mtp_rows(std::size_t rows) { mtp_rows_ = rows; }
   /// Device trunk hidden of position position() - 1 [3072].
   [[nodiscard]] float* h_last() const { return h_last_; }
@@ -160,6 +175,7 @@ private:
   std::vector<std::shared_ptr<mem::Region>> regions_;
   std::vector<std::shared_ptr<mem::Region>> mtp_regions_;
   std::size_t mtp_rows_{0};
+  std::vector<InputRows> input_rows_;
   std::vector<std::int32_t> history_;
   /// Records `rows` tokens run from position pos0 (history known only
   /// while contiguous).
@@ -430,6 +446,11 @@ private:
   /// After a pass of sc rows at `pos0` that keeps `keep` rows: runs the MTP
   /// rows up to position pos0 + keep - 2 and saves h_last.
   void MtpFollow(Session& s, Scratch& sc, std::size_t pos0, int keep);
+  /// Overwrites the embedded rows of positions [pos0, pos0 + rows) that the
+  /// session's input rows cover: row t at dst + t * copies * kEmbd, `copies`
+  /// times.
+  void ApplyInputRows(const Session& s, float* dst, int copies,
+                      std::size_t pos0, int rows);
 
   Config config_;
   std::size_t max_context_{0};

@@ -263,12 +263,14 @@
       "revision": "25d0e9572ce7fec24a70273d1b1e745f5f052290",
       "patterns": [
         "UD-Q4_K_XL/*.gguf",
-        "mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf"
+        "mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf",
+        "mmproj-BF16.gguf"
       ],
       "required": [
         "UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf",
         "UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf",
-        "mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf"
+        "mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf",
+        "mmproj-BF16.gguf"
       ]
     },
     "qwen4-35b-a3b": {
@@ -556,6 +558,7 @@
       "category": "llm",
       "asset": "nemochonk-nano",
       "target": "UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf",
+      "projector": "mmproj-BF16.gguf",
       "draft_asset": "nemochonk-nano",
       "draft": "mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf",
       "draft_option": "--mtp-model",
@@ -570,6 +573,7 @@
       "suites": [
         "logprobs",
         "discovery",
+        "messages-image-counts",
         "responses",
         "stops",
         "structured",
