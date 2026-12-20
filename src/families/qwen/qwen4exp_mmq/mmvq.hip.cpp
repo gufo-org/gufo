@@ -650,6 +650,18 @@ static __global__ void group_moe_down_runs(const int32_t* __restrict__ sorted_id
   runs[1 + index] = rank | (length << 16);
 }
 
+static bool is_gfx1151_wave32() {
+  const auto& device = ggml_hip_info().devices[ggml_hip_get_device()];
+  return device.cc == GGML_HIP_CC_OFFSET_AMD + 0x1151 && device.warp_size == 32;
+}
+
+// Four packed bytes per word. q + 96 is in [96,159], so no carry;
+// flipping each sign bit then gives the signed byte q - 32.
+template<class T>
+__device__ __forceinline__ T q6_signed_codes(T codes) {
+  return (codes + 0x60606060u) ^ 0x80808080u;
+}
+
 // One Q5_K or Q6_K weight row's share of a lane in vec_dot_*_q8_1, decoded
 // once for every input of a run. accumulate() loads the input as
 // vec_dot_*_q8_1 does and spells out the rounding sequence that
@@ -684,6 +696,7 @@ template<> struct MoeDownFragment<GGML_TYPE_Q6_K> {
   // tmp + d * (d8[0] * p0 + d8[1] * p1) as mul_mat_vec_q_moe<Q6_K>
   // compiles it: d8[0] * p0 rounded, the second product fused, then the
   // scale fused into the running sum.
+  template<bool packed = false>
   __device__ __forceinline__ float accumulate(
       float tmp, const block_q8_1* __restrict__ bq8_1, int iqs) const {
     const int bq8_offset =
@@ -696,7 +709,9 @@ template<> struct MoeDownFragment<GGML_TYPE_Q6_K> {
       d8[i] = __low2float(bq8_1[bq8_offset + 2 * i].ds);
       const int vil = (vl >> (4 * i)) & 0x0F0F0F0F;
       const int vih = ((vh >> (4 * i)) << 4) & 0x30303030;
-      const int vi = __vsubss4((vil | vih), 0x20202020);
+      const int vi = packed ? static_cast<int>(q6_signed_codes(
+                                  static_cast<unsigned>(vil | vih)))
+                            : __vsubss4((vil | vih), 0x20202020);
       p[i] = static_cast<float>(ggml_hip_dp4a(vi, u, 0) * scales[4 * i]);
     }
     float sumf = __fmul_rn(d8[0], p[0]);
@@ -885,8 +900,12 @@ __launch_bounds__(256) static __global__
         const int kbx = lane / (qi / vdr) + it * blocks_per_iter;
         const int kby = kbx * (qk / QK8_1);
 #pragma unroll
-        for (int r = 0; r < wave_rows; ++r)
-          tmp[r] = w[it][r].accumulate(tmp[r], &y[kby], kqs);
+        for (int r = 0; r < wave_rows; ++r) {
+          if constexpr (type == GGML_TYPE_Q6_K && wave_rows == 8 && !stage)
+            tmp[r] = w[it][r].template accumulate<true>(tmp[r], &y[kby], kqs);
+          else
+            tmp[r] = w[it][r].accumulate(tmp[r], &y[kby], kqs);
+        }
       }
 #pragma unroll
       for (int r = 0; r < wave_rows; ++r)
@@ -952,15 +971,17 @@ bool mul_mat_vec_moe_down_runs_dispatch(
   if (route == 0)
     return false;
   if (route < 0) {
-    // Below 16 slots the per-slot kernel is as fast. Measured on gfx1151
-    // (routed_vec_ops_test --bench): Q6_K rows read fastest with eight
-    // waves of four rows; Q5_K reads fastest staged through LDS in two waves
-    // of four rows (176 slots / 88 experts: 339 -> 323 us), staging slows
-    // Q6_K.
+    // Below 16 slots the per-slot kernel is as fast. Q5_K benefits from
+    // staging through LDS. For short Q6_K runs, two waves of eight rows
+    // amortize the input loads without staging the weights.
     if (slots < 16)
       return false;
-    route = type == GGML_TYPE_Q6_K ? (4 << 8) | (8 << 4)
-                                   : (1 << 12) | (4 << 8) | (2 << 4);
+    if (type == GGML_TYPE_Q5_K)
+      route = (1 << 12) | (4 << 8) | (2 << 4);
+    else if (rows == 2048 && slots <= 64 && is_gfx1151_wave32())
+      route = (8 << 8) | (2 << 4);
+    else
+      route = (4 << 8) | (8 << 4);
   }
   const bool staged = (route >> 12) & 1;
   const int wave_rows = (route >> 8) & 0xF;
