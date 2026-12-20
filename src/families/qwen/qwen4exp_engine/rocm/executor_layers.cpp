@@ -1252,6 +1252,7 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
   const float* z = s_.z;
   std::uint32_t qkv_stride = channels;
   std::uint32_t z_stride = heads.SsmValueDim();
+  GdnZTail tail;
   bool convolved = false;
   hipEvent_t z_ready = nullptr;
   // Until GatedDeltaNet queues its wait for the Z rows, every exit orders
@@ -1299,13 +1300,45 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
         z_join.event = side_done_;
       }
     }
-    if (!projections_ready && !convolved &&
-        !Dense(l.ssm_in, x, s_.qkvz, n_tokens, error_msg)) {
-      return false;
+    const auto& w = l.ssm_in;
+    qkv_stride = z_stride = w.rows;
+    if (!projections_ready && !convolved) {
+      // Only the epilogue needs Z. Keep a compact [QKV | Z prefix]
+      // matrix, then project the remaining gates beside the recurrence.
+      // No intervening stage may update either the input or the gates.
+      const auto& ab = l.ssm_alpha_beta;
+      const bool split =
+          halo_mtp_ && default_stages_ && n_tokens >= 2 && n_tokens <= 8 &&
+          !MatrixRows(n_tokens) && gdn_fused_state_ && !checkpoint.count &&
+          c.ssm_conv_kernel == 4 && heads.ssm_k == 16 && heads.ssm_v == 32 &&
+          heads.ssm_dim == 128 && w.rows == channels + heads.SsmValueDim() &&
+          w.cols == GdnZTail::kCols && w.type == GgmlType::kQ8_0 &&
+          !w.format_state && !HasMixerInputLora(l) && !ab.format_state &&
+          ab.type == GgmlType::kF16 && ab.rows == 2 * heads.ssm_v &&
+          ab.cols == w.cols &&
+          (reinterpret_cast<std::uintptr_t>(ab.data) |
+           reinterpret_cast<std::uintptr_t>(x)) %
+                  16 ==
+              0;
+      const auto* input = split ? ReadyQ8(x, n_tokens, w.cols) : nullptr;
+      if (input) {
+        const auto prefix = w.rows - GdnZTail::kRows;
+        if (qwen4exp_mmq_q8_0_dense_vec_preq(w.data, nullptr, input, s_.qkvz,
+                                             prefix, n_tokens, w.cols,
+                                             stream_)) {
+          AssignError(error_msg, "Q8_0 QKV/Z prefix projection failed");
+          return false;
+        }
+        qkv_stride = z_stride = prefix;
+        tail = {static_cast<const std::byte*>(w.data) +
+                    prefix * core::QuantizedRowBytes(w.type, w.cols),
+                input, s_.qkvz + n_tokens * prefix};
+      } else if (!Dense(w, x, s_.qkvz, n_tokens, error_msg)) {
+        return false;
+      }
     }
     qkv = s_.qkvz;
     z = s_.qkvz + channels;
-    qkv_stride = z_stride = l.ssm_in.rows;
   } else if (!projections_ready) {
     if (l.ssm_qkv.format_state != nullptr || l.ssm_gate.format_state != nullptr)
         [[unlikely]] {
@@ -1389,7 +1422,8 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
           MatrixRows(n_tokens) && !speculative, convolved, c.rms_eps, stream_,
           out_half, checkpoint, half_stride, out_q8_1 ? s_.gdn_q8_1 : nullptr,
           z_ready, n_tokens <= kVecBatch ? gdn_fused_state_ : nullptr,
-          alpha_beta, PendingFor(s), warm_output ? l.ssm_out.data : nullptr)) {
+          alpha_beta, PendingFor(s), warm_output ? l.ssm_out.data : nullptr,
+          tail)) {
     AssignError(error_msg, "DeltaNet launch failed");
     return false;
   }

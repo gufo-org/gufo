@@ -592,6 +592,16 @@ struct GdnAlphaBeta {
   std::uint32_t k{0};
 };
 
+/// The last kRows gates of a stacked QKV/Z projection. Fused decode can
+/// project them beside the recurrence into the unused end of that buffer.
+struct GdnZTail {
+  static constexpr std::uint32_t kRows = 1024;
+  static constexpr std::uint32_t kCols = 2048;
+  const void* weights{nullptr};  ///< row-major [kRows][kCols], Q8_0
+  const void* input{nullptr};    ///< [n_tokens][kCols], unpadded Q8_1
+  float* out{nullptr};           ///< [n_tokens][kRows]
+};
+
 /// A verification rollback that the next decode pass applies itself
 /// (Executor::Rollback): when `*keep` is nonzero at run time, the layer's
 /// recurrent state and convolution history are the ones after the first
@@ -638,6 +648,8 @@ struct GdnPending {
 /// speculative snapshots. Fused decode can prefetch `next_output_weights`.
 /// The weights must be 16-byte aligned, with 8192 readable bytes
 /// per token/head pair (round the total pair count up to a multiple of 8).
+/// With `tail.weights` the last GdnZTail::kRows are absent from each `z`
+/// row. This requires fused decode with 2..8 tokens and F16 alpha/beta.
 bool GatedDeltaNet(const float* qkv, std::uint32_t qkv_stride, const float* z,
                    std::uint32_t z_stride, const float* alpha_beta,
                    const float* conv_w, const float* a, const float* dt,
@@ -652,7 +664,8 @@ bool GatedDeltaNet(const float* qkv, std::uint32_t qkv_stride, const float* z,
                    std::uint32_t out_half_stride = 0, void* out_q8_1 = nullptr,
                    hipEvent_t z_ready = nullptr, void* fused_state = nullptr,
                    GdnAlphaBeta projection = {}, GdnPending pending = {},
-                   const void* next_output_weights = nullptr);
+                   const void* next_output_weights = nullptr,
+                   GdnZTail tail = {});
 
 /// Bytes of the zeroed device state GatedDeltaNet's `fused_state` points to.
 /// With it, a pass of one to eight rows that keeps its convolution history
