@@ -236,14 +236,18 @@ private:
 /// sessions share the pass (each counted as one emitted token). Without
 /// `lookahead` (a sampled session takes part) the first row that does not
 /// raise the rate ends the search, as in ChooseDflash2Width.
-inline void ChooseDflash2BatchWidths(int sessions, const float* const* p,
-                                     const int* n,
-                                     const Dflash2Calibration* const* cal,
-                                     const Dflash2Costs& costs,
-                                     std::uint32_t context, double draft_ms,
-                                     bool lookahead, int* w, int fixed_rows = 0,
-                                     int fixed_sessions = 0) {
-  const int all = sessions + fixed_sessions;
+/// `copies[i]` (default 1) sessions share session i's history and drafts
+/// (identical requests arriving together): each of its drafts takes that many
+/// rows, so the copies keep one width and stay in lockstep.
+inline void ChooseDflash2BatchWidths(
+    int sessions, const float* const* p, const int* n,
+    const Dflash2Calibration* const* cal, const Dflash2Costs& costs,
+    std::uint32_t context, double draft_ms, bool lookahead, int* w,
+    int fixed_rows = 0, int fixed_sessions = 0, const int* copies = nullptr) {
+  const auto copy = [&](int i) { return copies ? copies[i] : 1; };
+  int all = fixed_sessions;
+  for (int i = 0; i < sessions; ++i)
+    all += copy(i);
   std::array<double, 8> survive{};
   std::array<int, 8> at{};
   std::array<int, Dflash2Costs::kMaxRows + 1> order{};
@@ -251,15 +255,15 @@ inline void ChooseDflash2BatchWidths(int sessions, const float* const* p,
     survive[i] = 1;
     w[i] = 0;
   }
-  int rows = sessions + fixed_rows;
-  double expect = sessions + fixed_rows;
+  int rows = all - fixed_sessions + fixed_rows;
+  double expect = rows;
   double best_rate = expect / (draft_ms + costs.Verify(rows, context, all));
-  int best_rows = rows;
-  while (rows < Dflash2Costs::kMaxRows) {
+  int steps = 0, best_steps = 0;
+  for (;;) {
     int pick = -1;
     double gain = 0;
     for (int i = 0; i < sessions; ++i) {
-      if (at[i] >= n[i])
+      if (at[i] >= n[i] || rows + copy(i) > Dflash2Costs::kMaxRows)
         continue;
       const double g = survive[i] * cal[i]->Estimate(p[i][at[i]]);
       if (pick < 0 || g > gain) {
@@ -271,19 +275,50 @@ inline void ChooseDflash2BatchWidths(int sessions, const float* const* p,
       break;
     survive[pick] *= cal[pick]->Estimate(p[pick][at[pick]]);
     ++at[pick];
-    order[rows] = pick;
-    ++rows;
-    expect += gain;
+    order[steps++] = pick;
+    rows += copy(pick);
+    expect += gain * copy(pick);
     const double rate = expect / (draft_ms + costs.Verify(rows, context, all));
     if (rate > best_rate) {
       best_rate = rate;
-      best_rows = rows;
+      best_steps = steps;
     } else if (!lookahead) {
       break;
     }
   }
-  for (int r = sessions + fixed_rows; r < best_rows; ++r)
-    ++w[order[r]];
+  for (int s = 0; s < best_steps; ++s)
+    ++w[order[s]];
+}
+
+/// Groups `items` into classes of duplicates (`same(a, b)`), in order of
+/// first appearance: slot[i] is item i's class, leader[k] the first member of
+/// class k and copies[k] its size. Returns the number of classes.
+template<typename Same>
+int GroupDflash2Copies(int items, Same&& same, int* leader, int* slot,
+                       int* copies) {
+  int classes = 0;
+  for (int i = 0; i < items; ++i) {
+    int k = 0;
+    while (k < classes && !same(leader[k], i))
+      ++k;
+    slot[i] = k;
+    if (k < classes) {
+      ++copies[k];
+      continue;
+    }
+    leader[classes] = i;
+    copies[classes++] = 1;
+  }
+  return classes;
+}
+
+/// Whether two proposals drafted the same block after the same anchor.
+[[nodiscard]] inline bool SameDflash2Drafts(const Dflash2::Request& x,
+                                            const Dflash2::Request& y) {
+  return x.anchor == y.anchor && x.n == y.n &&
+         std::equal(x.tokens.begin(), x.tokens.begin() + x.n,
+                    y.tokens.begin()) &&
+         std::equal(x.top.begin(), x.top.begin() + x.n, y.top.begin());
 }
 
 /// Fits a DFlash2 block to a grammar (tool calls, JSON): the target only

@@ -2,6 +2,7 @@
 // the long-run rate, and single and batched width choices.
 #include "src/families/qwen/qwen4exp_engine/dflash2_policy.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <random>
@@ -228,6 +229,45 @@ int main() {
   qfn::ChooseDflash2BatchWidths(3, p, n, c, costs, 0, costs.Draft(3), true,
                                 fixed, 20, 5);
   REQUIRE(fixed[0] <= widths[0]);
+  // GroupDflash2Copies: classes in order of first appearance.
+  {
+    const int key[6] = {7, 3, 7, 7, 5, 3};
+    int leader[6] = {}, slot[6] = {}, copies[6] = {};
+    const int classes = qfn::GroupDflash2Copies(
+        6, [&](int a, int b) { return key[a] == key[b]; }, leader, slot,
+        copies);
+    REQUIRE(classes == 3);
+    REQUIRE(leader[0] == 0 && leader[1] == 1 && leader[2] == 4);
+    REQUIRE(copies[0] == 3 && copies[1] == 2 && copies[2] == 1);
+    REQUIRE(slot[2] == 0 && slot[3] == 0 && slot[5] == 1 && slot[4] == 2);
+  }
+  // Copies (#2170): one copy each plans as before; a planned session with k
+  // copies pays k rows per draft, and the pass stays within the table.
+  {
+    const int ones[3] = {1, 1, 1};
+    int same[3] = {};
+    qfn::ChooseDflash2BatchWidths(3, p, n, c, costs, 0, costs.Draft(3), true,
+                                  same, 0, 0, ones);
+    REQUIRE(std::equal(same, same + 3, widths));
+    for (const int k : {2, 4, 8}) {
+      const int copies[1] = {k};
+      int many[1] = {};
+      qfn::ChooseDflash2BatchWidths(1, p, n, c, costs, 0, costs.Draft(k), true,
+                                    many, 0, 0, copies);
+      REQUIRE(many[0] > 0);
+      REQUIRE(k * (1 + many[0]) <= qfn::Dflash2Costs::kMaxRows);
+    }
+    // Two copies of the confident session beside a mixed one: the copies'
+    // rows count twice toward the table, never past it.
+    const float* pc[2] = {sure, mixed};
+    const int nc[2] = {7, 7};
+    const qfn::Dflash2Calibration* cc2[2] = {&fresh, &fresh};
+    const int copies[2] = {7, 1};
+    int w[2] = {};
+    qfn::ChooseDflash2BatchWidths(2, pc, nc, cc2, costs, 0, costs.Draft(8),
+                                  true, w, 0, 0, copies);
+    REQUIRE(7 * (1 + w[0]) + 1 + w[1] <= qfn::Dflash2Costs::kMaxRows);
+  }
 
   // Sampled widths are stopping rules: draft W + 1 is dropped by p[0..W]
   // alone, so the probabilities after it never change the width (else the

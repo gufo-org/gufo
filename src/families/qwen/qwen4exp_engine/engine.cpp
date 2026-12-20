@@ -2017,23 +2017,42 @@ void Session::D2ProposeBatch(std::span<const DecodeRequest> requests,
     ++fixed_sessions;
   }
   if (joint != 0) {
+    // Greedy sessions with the same adapter, history and drafts (identical
+    // requests arriving together) are planned as one, at the calibration of
+    // the first: copies on slots with different histories would otherwise
+    // take different widths and stop sharing their work (#2170).
     std::array<const float*, Dflash2::kMaxSessions> conf{};
-    std::array<int, Dflash2::kMaxSessions> count{}, joint_widths{};
+    std::array<int, Dflash2::kMaxSessions> count{}, joint_widths{}, copies{},
+        leader{}, slot{};
     std::array<const Dflash2Calibration*, Dflash2::kMaxSessions> cal{};
+    const auto session_of = [&](int j) -> const Session& {
+      return *requests[who[greedy[j]]].session;
+    };
+    const int planned = GroupDflash2Copies(
+        joint,
+        [&](int a, int b) {
+          const auto &x = session_of(a), &y = session_of(b);
+          return SameDflash2Drafts(rq[greedy[a]], rq[greedy[b]]) &&
+                 std::ranges::equal(x.LoraIdentity(), y.LoraIdentity()) &&
+                 std::ranges::equal(x.tokens_, y.tokens_);
+        },
+        leader.data(), slot.data(), copies.data());
     std::uint32_t context = 0;
-    for (int j = 0; j < joint; ++j) {
-      const int g = greedy[j];
-      conf[j] = rq[g].top.data();
-      count[j] = rq[g].n;
-      cal[j] = &requests[who[g]].session->D2Calibration();
-      context = std::max<std::uint32_t>(context, pending[who[g]].base);
+    for (int j = 0; j < joint; ++j)
+      context = std::max<std::uint32_t>(context, pending[who[greedy[j]]].base);
+    for (int k = 0; k < planned; ++k) {
+      const int g = greedy[leader[k]];
+      conf[k] = rq[g].top.data();
+      count[k] = rq[g].n;
+      cal[k] = &requests[who[g]].session->D2Calibration();
     }
     const Dflash2Costs& costs = requests[who[greedy[0]]].session->d2_costs_;
-    ChooseDflash2BatchWidths(joint, conf.data(), count.data(), cal.data(),
+    ChooseDflash2BatchWidths(planned, conf.data(), count.data(), cal.data(),
                              costs, context, costs.Draft(n), true,
-                             joint_widths.data(), fixed_rows, fixed_sessions);
+                             joint_widths.data(), fixed_rows, fixed_sessions,
+                             copies.data());
     for (int j = 0; j < joint; ++j)
-      widths[greedy[j]] = joint_widths[j];
+      widths[greedy[j]] = joint_widths[slot[j]];
   }
   for (int g = 0; g < n; ++g) {
     auto& session = *requests[who[g]].session;
