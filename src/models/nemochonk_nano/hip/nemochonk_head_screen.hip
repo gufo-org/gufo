@@ -384,12 +384,28 @@ void ScreenHead(hipStream_t s, const Q8Matrix& w, const ScreenMatrix& screen,
                                                   kScreenTokens);
   const int blocks = Blocks(w.n, kScreenBlockRows);
   ScreenNormKernel<<<rows, 256, 0, s>>>(x, ldx, w.k, sc);
-  if (rows <= 4)
-    ScreenKernel<4><<<blocks, 256, 0, s>>>(screen.qs, screen.d, w.n, w.k, x,
-                                           ldx, logits, ldy, rows, sc, best);
-  else
-    ScreenKernel<8><<<blocks, 256, 0, s>>>(screen.qs, screen.d, w.n, w.k, x,
-                                           ldx, logits, ldy, rows, sc, best);
+  switch (rows) {
+    case 1:
+      ScreenKernel<1><<<blocks, 256, 0, s>>>(screen.qs, screen.d, w.n, w.k, x,
+                                             ldx, logits, ldy, rows, sc, best);
+      break;
+    case 2:
+      ScreenKernel<2><<<blocks, 256, 0, s>>>(screen.qs, screen.d, w.n, w.k, x,
+                                             ldx, logits, ldy, rows, sc, best);
+      break;
+    case 3:
+      ScreenKernel<3><<<blocks, 256, 0, s>>>(screen.qs, screen.d, w.n, w.k, x,
+                                             ldx, logits, ldy, rows, sc, best);
+      break;
+    case 4:
+      ScreenKernel<4><<<blocks, 256, 0, s>>>(screen.qs, screen.d, w.n, w.k, x,
+                                             ldx, logits, ldy, rows, sc, best);
+      break;
+    default:
+      ScreenKernel<8><<<blocks, 256, 0, s>>>(screen.qs, screen.d, w.n, w.k, x,
+                                             ldx, logits, ldy, rows, sc, best);
+      break;
+  }
   const int shards = Blocks(blocks, kShardBlocks);
   ScreenPeakKernel<<<dim3(Blocks(shards, 256 / kWave), rows), 256, 0, s>>>(
       w.qs, w.d, w.k, w.ldq, x, ldx, best, blocks, sc);
