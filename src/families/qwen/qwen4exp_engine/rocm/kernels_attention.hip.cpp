@@ -101,7 +101,7 @@ __global__ void PrepareAttentionKernel(
     const std::uint32_t head = query ? h : h - heads;
     float total = 0.0f;
     for (int w = 0; w < static_cast<int>(blockDim.x / warpSize); ++w)
-      total += partial[j][w];
+      total = Materialize(total + partial[j][w]);
     const float scale = rsqrtf(total / static_cast<float>(d) + eps);
     const float* gamma = query ? q_gamma : k_gamma;
     if (tid < d) {
@@ -256,11 +256,11 @@ __global__ void PoolBlocksKernel(
   if (i < dim) {
     for (std::uint32_t r = 0; r < ratio; ++r) {
       const std::uint32_t row = (b * ratio + r) & (capacity - 1);
-      mean += raw[static_cast<std::size_t>(row) * dim + i];
+      mean = Materialize(mean + raw[static_cast<std::size_t>(row) * dim + i]);
     }
     mean /= static_cast<float>(ratio);
   }
-  const float ss = BlockSum(i < dim ? mean * mean : 0.0f, shared);
+  const float ss = BlockSum<true>(i < dim ? mean * mean : 0.0f, shared);
   const float scale = rsqrtf(ss / static_cast<float>(dim) + eps);
   if (i < dim) {
     v[i] = mean * scale * gamma[i];

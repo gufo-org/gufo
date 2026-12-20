@@ -220,6 +220,7 @@ __device__ __forceinline__ float WaveSum(float v) {
 }
 
 /// Block-wide sum over kThreads threads; every thread receives the total.
+template<bool kOrdered = false>
 __device__ float BlockSum(float v, float* shared) {
 #pragma unroll
   for (int offset = 16; offset > 0; offset >>= 1) {
@@ -235,6 +236,8 @@ __device__ float BlockSum(float v, float* shared) {
   float total = 0.0f;
   for (int w = 0; w < static_cast<int>(blockDim.x / warpSize); ++w) {
     total += shared[w];
+    if constexpr (kOrdered)
+      total = Materialize(total);
   }
   return total;
 }

@@ -135,7 +135,7 @@ __device__ inline float BlockSum(float v, float* shared) {
   __syncthreads();
   float total = 0.0f;
   for (int w = 0; w < static_cast<int>(blockDim.x / warpSize); ++w) {
-    total += shared[w];
+    total = Materialize(total + shared[w]);
   }
   return total;
 }

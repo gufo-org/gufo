@@ -47,7 +47,7 @@ __device__ __forceinline__ void RouterTopKToken(
     probs[e] = __expf(src[e] - max_logit);
     local_sum += probs[e];
   }
-  const float denom = BlockSum(local_sum, shared);
+  const float denom = BlockSum<true>(local_sum, shared);
   for (std::uint32_t e = threadIdx.x; e < n_experts; e += blockDim.x) {
     probs[e] /= denom;
   }
@@ -95,7 +95,7 @@ __device__ __forceinline__ void RouterTopKToken(
   if (threadIdx.x == 0) {
     float sum = 0.0f;
     for (std::uint32_t slot = 0; slot < k; ++slot) {
-      sum += chosen_p[slot];
+      sum = Materialize(sum + chosen_p[slot]);
     }
     sum = fmaxf(sum, 6.103515625e-5f);
     for (std::uint32_t slot = 0; slot < k; ++slot) {
