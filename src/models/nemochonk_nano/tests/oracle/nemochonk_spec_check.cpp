@@ -178,6 +178,109 @@ Run Spec(Engine& e, std::span<const std::int32_t> prompt, std::size_t gen,
   return r;
 }
 
+Run SpecTree(Engine& e, std::span<const std::int32_t> prompt, std::size_t gen,
+             std::size_t chunk, float* verify_logits, bool screen,
+             int mode_counts[3], int alt_wins[2]) {
+  Run r;
+  auto s = e.NewSession();
+  Prefill(e, *s, prompt, chunk);
+  std::vector<float> host(kV * Engine::kMaxVerifyRows);
+  const float* frontier = s->logits();
+  std::int32_t t = 0;
+  e.ArgmaxHost(frontier, 1, &t);
+  std::uint64_t ht = 0;
+  if (g_hash) {
+    (void)hipMemcpy(host.data(), frontier, kV * 4, hipMemcpyDeviceToHost);
+    ht = Hash(host.data(), kV);
+  }
+  const auto top2_probs = [](const float* lg, int k, float& p1, float& p2) {
+    float mx = lg[0];
+    for (int i = 1; i < k; ++i)
+      mx = std::max(mx, lg[i]);
+    double sum = 0.0;
+    for (int i = 0; i < k; ++i)
+      sum += std::exp(static_cast<double>(lg[i] - mx));
+    p1 = static_cast<float>(std::exp(static_cast<double>(lg[0] - mx)) / sum);
+    p2 = static_cast<float>(std::exp(static_cast<double>(lg[1] - mx)) / sum);
+  };
+  const auto t0 = std::chrono::steady_clock::now();
+  while (r.tokens.size() < gen) {
+    std::int32_t ids0[8], ids1[8];
+    float lg0[8], lg1[8];
+    e.MtpDraftTop(*s, t, 0, 8, ids0, lg0);
+    float p1_0 = 0.0f, p2_0 = 0.0f;
+    top2_probs(lg0, 8, p1_0, p2_0);
+    e.MtpDraftTop(*s, ids0[0], 1, 8, ids1, lg1);
+    float p1_1 = 0.0f, p2_1 = 0.0f;
+    top2_probs(lg1, 8, p1_1, p2_1);
+    const float ev1 = p2_0;
+    const float ev2 = p1_0 * p2_1;
+    const float ev0 = p1_0 * p1_1 * 0.45f;
+    int mode = 0;
+    if (ev1 >= ev2 && ev1 >= ev0)
+      mode = 1;
+    else if (ev2 >= ev0)
+      mode = 2;
+    std::int32_t row3 = 0;
+    if (mode == 0)
+      row3 = e.MtpDraftGreedy(*s, ids1[0], 2).token;
+    else if (mode == 1)
+      row3 = ids0[1];
+    else
+      row3 = ids1[1];
+    ++mode_counts[mode];
+    const std::int32_t rows[4] = {t, ids0[0], ids1[0], row3};
+    e.Verify(*s, rows, verify_logits,
+             screen ? std::optional<float>(0.0F) : std::nullopt, mode);
+    std::int32_t best[4];
+    e.ArgmaxHost(verify_logits, 4, best);
+    if (g_hash && !screen)
+      (void)hipMemcpy(host.data(), verify_logits, 4 * kV * 4,
+                      hipMemcpyDeviceToHost);
+    int accept_row = 0;
+    r.tokens.push_back(t);
+    r.hashes.push_back(ht);
+    if (best[0] == rows[1]) {
+      r.tokens.push_back(rows[1]);
+      r.hashes.push_back(g_hash ? Hash(host.data() + 0 * kV, kV) : 0);
+      accept_row = 1;
+      if (best[1] == rows[2]) {
+        r.tokens.push_back(rows[2]);
+        r.hashes.push_back(g_hash ? Hash(host.data() + 1 * kV, kV) : 0);
+        accept_row = 2;
+        if (mode == 0 && best[2] == rows[3]) {
+          r.tokens.push_back(rows[3]);
+          r.hashes.push_back(g_hash ? Hash(host.data() + 2 * kV, kV) : 0);
+          accept_row = 3;
+        }
+      } else if (mode == 2 && best[1] == rows[3]) {
+        r.tokens.push_back(rows[3]);
+        r.hashes.push_back(g_hash ? Hash(host.data() + 1 * kV, kV) : 0);
+        accept_row = 3;
+        ++alt_wins[1];
+      }
+    } else if (mode == 1 && best[0] == rows[3]) {
+      r.tokens.push_back(rows[3]);
+      r.hashes.push_back(g_hash ? Hash(host.data() + 0 * kV, kV) : 0);
+      accept_row = 3;
+      ++alt_wins[0];
+    }
+    e.AcceptTree(*s, accept_row);
+    (void)hipStreamSynchronize(e.stream());
+    ++r.steps;
+    t = best[accept_row];
+    ht = g_hash
+             ? Hash(host.data() + static_cast<std::size_t>(accept_row) * kV, kV)
+             : 0;
+  }
+  r.seconds =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
+          .count();
+  r.tokens.resize(gen);
+  r.hashes.resize(gen);
+  return r;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -295,6 +398,35 @@ int main(int argc, char** argv) {
       static_cast<double>(gen) / sp.steps);
   std::printf("spec == AR: %s; chunk %zu drafts == chunk 512: %s\n",
               bad == 0 ? "yes" : "NO", chunk, same_drafts ? "yes" : "NO");
+  int mode_counts[3] = {}, alt_wins[2] = {};
+  const Run tr =
+      SpecTree(*e, p, gen, Engine::kPassRows, vl, false, mode_counts, alt_wins);
+  int t_bad = 0;
+  for (std::size_t i = 0; i < gen; ++i)
+    if (ar.tokens[i] != tr.tokens[i] ||
+        (g_hash && ar.hashes[i] != tr.hashes[i])) {
+      std::fprintf(stderr, "TREE MISMATCH at %zu: AR %d tree %d (logits %s)\n",
+                   i, ar.tokens[i], tr.tokens[i],
+                   !g_hash || ar.hashes[i] == tr.hashes[i] ? "same" : "differ");
+      if (++t_bad > 5)
+        break;
+    }
+  int sm_counts[3] = {}, sa_wins[2] = {};
+  g_hash = false;
+  const Run tr_scr =
+      SpecTree(*e, p, gen, Engine::kPassRows, vl, true, sm_counts, sa_wins);
+  g_hash = saved_hash;
+  const bool tree_scr_same = tr_scr.tokens == ar.tokens;
+  std::printf(
+      "Tree4 %zu tokens %.2f s = %.1f tok/s (screened %.1f tok/s), %zu steps, "
+      "%.2f tokens/step, modes [%d/%d/%d], alt_wins [%d/%d], tree == AR: %s "
+      "(screened %s)\n",
+      gen, tr.seconds, gen / tr.seconds, gen / tr_scr.seconds, tr.steps,
+      static_cast<double>(gen) / tr.steps, mode_counts[0], mode_counts[1],
+      mode_counts[2], alt_wins[0], alt_wins[1], t_bad == 0 ? "yes" : "NO",
+      tree_scr_same ? "yes" : "NO");
   (void)hipFree(vl);
-  return bad == 0 && same_drafts && screened_same ? 0 : 1;
+  return bad == 0 && same_drafts && screened_same && t_bad == 0 && tree_scr_same
+             ? 0
+             : 1;
 }

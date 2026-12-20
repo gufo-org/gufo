@@ -328,8 +328,13 @@ public:
   /// (hipk::ScreenHead with that margin): the values of every row that can
   /// come within it of the row's maximum are the full head's, the others
   /// -inf (0: greedy verification, the argmax).
+  /// tree_mode (when rows == 4):
+  ///   0: linear chain [a, d0, d1, d2], parents [-1, 0, 1, 2]
+  ///   1: branch at 0  [a, d0, d1, d0_alt], parents [-1, 0, 1, 0]
+  ///   2: branch at 1  [a, d0, d1, d1_alt], parents [-1, 0, 1, 1]
   void Verify(Session& s, std::span<const std::int32_t> tokens,
-              float* logits_out, std::optional<float> screen = {});
+              float* logits_out, std::optional<float> screen = {},
+              int tree_mode = 0);
   /// Makes `row` (logits of the session's frontier, as Verify left them) the
   /// session's logits; `screened` as Verify's `screen`.
   void SetFrontierLogits(Session& s, const float* row, bool screened);
@@ -339,6 +344,10 @@ public:
   /// Keeps the first `keep` (1..rows) rows of the last Verify: the session
   /// stands after them, as if Decode had run just those tokens.
   void Accept(Session& s, int keep);
+  /// Commits the verified path ending at row `accept_row` (0..rows-1) of a
+  /// Verify(..., tree_mode) pass, copying row 3's MQA KV/idx into the branch
+  /// slot when tree_mode != 0 and accept_row == 3.
+  void AcceptTree(Session& s, int accept_row);
 
   /// One pass of up to kPassRows tokens with the logits of every row in
   /// `logits_dev` [rows][vocab] (the oracle's teacher forcing).
@@ -518,6 +527,8 @@ private:
   float* snap_{};
   std::size_t verify_pos0_{0};
   int verify_rows_{0};
+  int verify_tree_mode_{0};
+  std::int32_t verify_row3_token_{0};
   const Session* verify_session_{nullptr};
 };
 

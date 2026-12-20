@@ -444,6 +444,7 @@ struct Engine::Scratch {
   int captures{0};
   int capture_rows[kMaxPassCheckpoints]{};
   bool hc_read_ready{false};  // the previous block made this block's reads
+  int tree_mode{0};  // 0: linear, 1: [a,d0,d1,d0_alt], 2: [a,d0,d1,d1_alt]
   // Prompt passes run the matrix-core kernels (nemochonk_prefill.hip) for
   // every row count, decode and verification the GEMVs.
   bool prefill{false};
@@ -1074,7 +1075,8 @@ void Engine::MqaMixer(const DeviceBlock& b, Session::Mqa& m, Scratch& sc,
                                  static_cast<int>(ld));
         else
           hipk::IndexerScores(st, iq, sc.iw + r0 * C::kIdxHeads, w_scale, m.idx,
-                              kv, p0 + r0, nr, sc.score, static_cast<int>(ld));
+                              kv, p0 + r0, nr, sc.score, static_cast<int>(ld),
+                              sc.tree_mode);
         const std::size_t used =
             (static_cast<std::size_t>(nr) * ld + 3u) & ~std::size_t{3};
         const std::size_t need =
@@ -1106,7 +1108,7 @@ void Engine::MqaMixer(const DeviceBlock& b, Session::Mqa& m, Scratch& sc,
                hipk::IndexerTopKDecodeFiltered(
                    st, sc.iq, sc.iw, w_scale, m.idx, static_cast<int>(n_kv), p0,
                    rows, C::kIdxTopK, sc.score, sc.score_floats, sc.sel,
-                   sc.count)) {
+                   sc.count, sc.tree_mode)) {
     } else {
       run_dense(0, rows);
     }
@@ -1119,7 +1121,7 @@ void Engine::MqaMixer(const DeviceBlock& b, Session::Mqa& m, Scratch& sc,
   else
     hipk::Attention(st, sc.proj, Fused::kMqaRows, m.k, m.v, p0, rows,
                     sparse ? sc.sel : nullptr, sparse ? sc.count : nullptr,
-                    C::kIdxTopK, sc.o, kLdQ, sc.score);
+                    C::kIdxTopK, sc.o, kLdQ, sc.score, sc.tree_mode);
   Mm(sc, b.mqa_out, sc.o, kLdQ, sc.upd, kLdU, rows, hipk::Epilogue::kStore);
 }
 
@@ -1352,7 +1354,8 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
                     C::kGdpChannels, rows,
                     snap != nullptr
                         ? snap + (kMaxVerifyRows - 1) * kGdpStateFloats
-                        : nullptr);
+                        : nullptr,
+                    sc.tree_mode);
     }
     for (int k = 0; k < sc.captures; ++k)
       cap.dst[k] = cp_state_ + (k * gdp + ord) * kGdpStateFloats;
@@ -1369,7 +1372,7 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
       }
     } else {
       hipk::GdpRecur(st, g.state, sc.conv, sc.beta, sc.g, sc.o, rows, snap,
-                     kLdGdp, sc.captures > 0 ? &cap : nullptr);
+                     kLdGdp, sc.captures > 0 ? &cap : nullptr, sc.tree_mode);
     }
     // In prompt passes the gated norm goes to xf as F16 (xf is free until
     // the FFN read): only gdp_out reads it, which rounds it to F16 anyway.
@@ -1888,28 +1891,37 @@ void Engine::AbandonVerify() noexcept {
 }
 
 void Engine::Verify(Session& s, std::span<const std::int32_t> tokens,
-                    float* logits_out, std::optional<float> screen) {
+                    float* logits_out, std::optional<float> screen,
+                    int tree_mode) {
   const int rows = static_cast<int>(tokens.size());
   if (rows < 1 || rows > kMaxVerifyRows)
     throw std::logic_error("nemochonk: verify rows out of range");
   if (!verify_lanes_.empty() || verify_session_ != nullptr)
     throw std::logic_error("nemochonk: Verify before the last Accept");
+  if (tree_mode < 0 || tree_mode > 2 || (tree_mode != 0 && rows != 4))
+    throw std::logic_error("nemochonk: invalid tree_mode");
   Scratch& sc = *decode_scratch_;
   verify_pos0_ = s.pos_;
   verify_rows_ = rows;
+  verify_tree_mode_ = tree_mode;
+  verify_row3_token_ = rows == 4 ? tokens[3] : 0;
   verify_session_ = &s;
   sc.snap = snap_ != nullptr;
   sc.screen = screen;
+  sc.tree_mode = tree_mode;
   try {
     Pass(s, sc, tokens.data(), rows, rows, logits_out, nullptr, false);
   } catch (...) {
     sc.snap = false;
     sc.screen.reset();
+    sc.tree_mode = 0;
+    verify_tree_mode_ = 0;
     verify_session_ = nullptr;
     throw;
   }
   sc.snap = false;
   sc.screen.reset();
+  sc.tree_mode = 0;
 }
 
 void Engine::SetFrontierLogits(Session& s, const float* row, bool screened) {
@@ -1948,6 +1960,7 @@ void Engine::Accept(Session& s, int keep) {
   if (verify_session_ != &s || keep < 1 || keep > verify_rows_)
     throw std::logic_error("nemochonk: Accept without its Verify");
   verify_session_ = nullptr;
+  verify_tree_mode_ = 0;
   if (keep < verify_rows_)
     Rollback(s, snap_, keep);
   s.pos_ = verify_pos0_ + static_cast<std::size_t>(keep);
@@ -1955,6 +1968,65 @@ void Engine::Accept(Session& s, int keep) {
     s.history_.resize(s.pos_);
   if (mtp_loaded_)
     MtpFollow(s, *decode_scratch_, verify_pos0_, keep);
+}
+
+void Engine::AcceptTree(Session& s, int accept_row) {
+  if (verify_session_ != &s || accept_row < 0 || accept_row >= verify_rows_)
+    throw std::logic_error("nemochonk: AcceptTree without its Verify");
+  const int mode = verify_tree_mode_;
+  if (mode == 0 || accept_row < 3) {
+    Accept(s, accept_row + 1);
+    return;
+  }
+  // Row 3 won (mode 1: [a, d0_alt], mode 2: [a, d0, d1_alt]).
+  // GDP state and conv history are already exact because row 3 ran last from
+  // snap[mode - 1]. Copy row 3's MQA K/V/idx into slot dst_slot and fix up
+  // sc.tokens / sc.xh_all for MtpFollow.
+  using C = Config;
+  verify_session_ = nullptr;
+  verify_tree_mode_ = 0;
+  const int dst_slot = mode == 1 ? 1 : 2;
+  const int keep = dst_slot + 1;
+  const std::size_t src_pos = verify_pos0_ + 3;
+  const std::size_t dst_pos = verify_pos0_ + static_cast<std::size_t>(dst_slot);
+  hipk::CopyList list;
+  for (std::size_t il = 0; il < blocks_.size(); ++il) {
+    if (blocks_[il].kind.mixer != Mixer::kMqa)
+      continue;
+    Session::Mqa& m = s.mqa[il];
+    list.src[list.n] =
+        reinterpret_cast<const float*>(m.k + src_pos * C::kHeadDim);
+    list.dst[list.n] = reinterpret_cast<float*>(m.k + dst_pos * C::kHeadDim);
+    list.floats[list.n++] = static_cast<unsigned>(C::kHeadDim / 2);
+    list.src[list.n] =
+        reinterpret_cast<const float*>(m.v + src_pos * C::kHeadDim);
+    list.dst[list.n] = reinterpret_cast<float*>(m.v + dst_pos * C::kHeadDim);
+    list.floats[list.n++] = static_cast<unsigned>(C::kHeadDim / 2);
+    list.src[list.n] =
+        reinterpret_cast<const float*>(m.idx + src_pos * C::kIdxDim);
+    list.dst[list.n] = reinterpret_cast<float*>(m.idx + dst_pos * C::kIdxDim);
+    list.floats[list.n++] = static_cast<unsigned>(C::kIdxDim / 2);
+  }
+  Scratch& sc = *decode_scratch_;
+  if (mtp_loaded_) {
+    // Move row 3's hidden (xh_all[4]) into xh_all[keep] for MtpFollow's h_last.
+    list.src[list.n] = sc.xh_all + std::size_t{4} * C::kEmbd;
+    list.dst[list.n] = sc.xh_all + static_cast<std::size_t>(keep) * C::kEmbd;
+    list.floats[list.n++] = static_cast<unsigned>(C::kEmbd);
+  }
+  hipk::CopyRegions(stream_, list);
+  s.pos_ = verify_pos0_ + static_cast<std::size_t>(keep);
+  if (s.history_.size() > dst_pos)
+    s.history_[dst_pos] = verify_row3_token_;
+  if (s.history_.size() > s.pos_)
+    s.history_.resize(s.pos_);
+  if (mtp_loaded_) {
+    Check(
+        hipMemcpyAsync(sc.tokens + dst_slot, sc.tokens + 3,
+                       sizeof(std::int32_t), hipMemcpyDeviceToDevice, stream_),
+        "tree token fixup");
+    MtpFollow(s, sc, verify_pos0_, keep);
+  }
 }
 
 void Engine::Rollback(Session& s, const float* snap, int keep) {

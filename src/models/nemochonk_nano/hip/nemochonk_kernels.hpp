@@ -183,7 +183,7 @@ void LayerNorm(hipStream_t s, const float* x, int ldx, const float* w,
 /// channels (verification rollback).
 void GdpConv(hipStream_t s, const float* x, int ldx, float* hist,
              const float* w, float* out, int channels, int rows,
-             float* snap = nullptr);
+             float* snap = nullptr, int tree_mode = 0);
 
 /// Per-row captures of a prompt pass (in-pass checkpoints): after row
 /// rows[i] (pass-relative, ascending), the value goes to dst[i].
@@ -216,7 +216,7 @@ void GdpPrep(hipStream_t s, const float* proj, int ld_proj, int alpha_off,
 void GdpRecur(hipStream_t s, float* state, const float* conv_out,
               const float* beta, const float* g, float* out, int rows,
               float* snap = nullptr, int ldo = 1536,
-              const RowCaptures* cap = nullptr);
+              const RowCaptures* cap = nullptr, int tree_mode = 0);
 
 /// out = a + b over n floats.
 void Add(hipStream_t s, const float* a, const float* b, float* out,
@@ -237,7 +237,7 @@ void StoreF16Rows(hipStream_t s, const float* x, int ldx, __half* cache,
 /// [rows][4], keys F16 [n_kv][128]. score row stride ld.
 void IndexerScores(hipStream_t s, const float* q, const float* w, float w_scale,
                    const __half* keys, int n_kv, int pos0, int rows,
-                   float* score, int ld);
+                   float* score, int ld, int tree_mode = 0);
 
 /// IndexerScores on the matrix cores, for prompt passes: keys are exact in
 /// F16 and q splits into F16 hi + lo, so the dots keep F32 accuracy (they
@@ -274,7 +274,7 @@ bool IndexerTopKDecodeFiltered(hipStream_t s, const float* q, const float* w,
                                float w_scale, const __half* keys, int n_kv,
                                int pos0, int rows, int k, float* scratch,
                                std::size_t scratch_floats, std::int32_t* sel,
-                               std::int32_t* count);
+                               std::int32_t* count, int tree_mode = 0);
 
 /// MQA attention of `rows` query tokens at positions pos0 + t over the F16
 /// cache (one KV head, 16 query heads of 256, scale 1/16). With `sel`
@@ -283,7 +283,8 @@ bool IndexerTopKDecodeFiltered(hipStream_t s, const float* q, const float* w,
 void Attention(hipStream_t s, const float* q, int ldq, const __half* k_cache,
                const __half* v_cache, int pos0, int rows,
                const std::int32_t* sel, const std::int32_t* count, int sel_ld,
-               float* out, int ldo = 4096, float* scratch = nullptr);
+               float* out, int ldo = 4096, float* scratch = nullptr,
+               int tree_mode = 0);
 
 /// Router: p = sigmoid(logits); the top 10 of p + bias (ties: lower id);
 /// weights = p / max(sum p, 6.1035e-5) * scale. ids/weights [rows][10].
