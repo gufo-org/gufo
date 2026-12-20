@@ -1477,12 +1477,12 @@ private:
   [[nodiscard]] bool MaterializeGdnOn(const Session& session,
                                       std::string* error_msg, bool chain,
                                       hipStream_t stream) const;
-  /// Set with decode_overlap_ (Create): both depend on cheap cross-stream
-  /// dependencies inside decode graphs.
-  bool decode_prefetch_{false};
-  /// Whether 1-8-row decode passes run the shared expert on side_stream_.
-  /// Their graphs then fork and join once per MoE layer, and what those two
-  /// cross-stream dependencies cost depends on the runtime. On Linux/ROCm
+  /// Enabled with decode_overlap_ at creation; Run can suppress weight
+  /// prefetch for one pass without serializing the shared expert.
+  mutable bool decode_prefetch_{false};
+  /// Whether 1-8-row decode passes overlap the shared expert and, for
+  /// eligible sparse layers, QKV with the indexer. The cost of the two
+  /// cross-stream dependencies per fork depends on the runtime. On Linux/ROCm
   /// 10.1 they are cheap and the overlap speeds decode up about 1.5%. On
   /// Windows/TheRock 10.0 they cost about 50 us per layer, more than the
   /// whole shared expert takes (issue #1107). Create measures both layouts
