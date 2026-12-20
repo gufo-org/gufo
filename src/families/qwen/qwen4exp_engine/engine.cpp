@@ -2019,48 +2019,32 @@ void Session::D2ProposeBatch(std::span<const DecodeRequest> requests,
   if (joint != 0) {
     // Greedy sessions with the same adapter, history and drafts (identical
     // requests arriving together) are planned as one, at the calibration of
-    // the first: sessions whose earlier requests differed would otherwise
-    // take different widths, and the copies would stop sharing their work
-    // (#2170).
-    const auto duplicate = [&](int a, int b) {
-      const auto& x = rq[a];
-      const auto& y = rq[b];
-      const auto& sx = *requests[who[a]].session;
-      const auto& sy = *requests[who[b]].session;
-      return x.anchor == y.anchor && x.n == y.n &&
-             std::equal(x.tokens.begin(), x.tokens.begin() + x.n,
-                        y.tokens.begin()) &&
-             std::equal(x.top.begin(), x.top.begin() + x.n, y.top.begin()) &&
-             std::ranges::equal(sx.LoraIdentity(), sy.LoraIdentity()) &&
-             sx.tokens_.size() == sy.tokens_.size() &&
-             std::equal(sx.tokens_.rbegin(), sx.tokens_.rend(),
-                        sy.tokens_.rbegin());
-    };
+    // the first: copies on slots with different histories would otherwise
+    // take different widths and stop sharing their work (#2170).
     std::array<const float*, Dflash2::kMaxSessions> conf{};
-    // leader[k]: the first member of planned session k; slot[j]: the planned
-    // session of greedy session j.
     std::array<int, Dflash2::kMaxSessions> count{}, joint_widths{}, copies{},
         leader{}, slot{};
     std::array<const Dflash2Calibration*, Dflash2::kMaxSessions> cal{};
+    const auto session_of = [&](int j) -> const Session& {
+      return *requests[who[greedy[j]]].session;
+    };
+    const int planned = GroupDflash2Copies(
+        joint,
+        [&](int a, int b) {
+          const auto &x = session_of(a), &y = session_of(b);
+          return SameDflash2Drafts(rq[greedy[a]], rq[greedy[b]]) &&
+                 std::ranges::equal(x.LoraIdentity(), y.LoraIdentity()) &&
+                 std::ranges::equal(x.tokens_, y.tokens_);
+        },
+        leader.data(), slot.data(), copies.data());
     std::uint32_t context = 0;
-    int planned = 0;
-    for (int j = 0; j < joint; ++j) {
-      const int g = greedy[j];
-      context = std::max<std::uint32_t>(context, pending[who[g]].base);
-      int k = 0;
-      while (k < planned && !duplicate(greedy[leader[k]], g))
-        ++k;
-      slot[j] = k;
-      if (k < planned) {
-        ++copies[k];
-        continue;
-      }
-      leader[planned] = j;
-      conf[planned] = rq[g].top.data();
-      count[planned] = rq[g].n;
-      cal[planned] = &requests[who[g]].session->D2Calibration();
-      copies[planned] = 1;
-      ++planned;
+    for (int j = 0; j < joint; ++j)
+      context = std::max<std::uint32_t>(context, pending[who[greedy[j]]].base);
+    for (int k = 0; k < planned; ++k) {
+      const int g = greedy[leader[k]];
+      conf[k] = rq[g].top.data();
+      count[k] = rq[g].n;
+      cal[k] = &requests[who[g]].session->D2Calibration();
     }
     const Dflash2Costs& costs = requests[who[greedy[0]]].session->d2_costs_;
     ChooseDflash2BatchWidths(planned, conf.data(), count.data(), cal.data(),

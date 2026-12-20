@@ -229,6 +229,18 @@ int main() {
   qfn::ChooseDflash2BatchWidths(3, p, n, c, costs, 0, costs.Draft(3), true,
                                 fixed, 20, 5);
   REQUIRE(fixed[0] <= widths[0]);
+  // GroupDflash2Copies: classes in order of first appearance.
+  {
+    const int key[6] = {7, 3, 7, 7, 5, 3};
+    int leader[6] = {}, slot[6] = {}, copies[6] = {};
+    const int classes = qfn::GroupDflash2Copies(
+        6, [&](int a, int b) { return key[a] == key[b]; }, leader, slot,
+        copies);
+    REQUIRE(classes == 3);
+    REQUIRE(leader[0] == 0 && leader[1] == 1 && leader[2] == 4);
+    REQUIRE(copies[0] == 3 && copies[1] == 2 && copies[2] == 1);
+    REQUIRE(slot[2] == 0 && slot[3] == 0 && slot[5] == 1 && slot[4] == 2);
+  }
   // Copies (#2170): one copy each plans as before; a planned session with k
   // copies pays k rows per draft, and the pass stays within the table.
   {

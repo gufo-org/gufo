@@ -290,6 +290,37 @@ inline void ChooseDflash2BatchWidths(
     ++w[order[s]];
 }
 
+/// Groups `items` into classes of duplicates (`same(a, b)`), in order of
+/// first appearance: slot[i] is item i's class, leader[k] the first member of
+/// class k and copies[k] its size. Returns the number of classes.
+template<typename Same>
+int GroupDflash2Copies(int items, Same&& same, int* leader, int* slot,
+                       int* copies) {
+  int classes = 0;
+  for (int i = 0; i < items; ++i) {
+    int k = 0;
+    while (k < classes && !same(leader[k], i))
+      ++k;
+    slot[i] = k;
+    if (k < classes) {
+      ++copies[k];
+      continue;
+    }
+    leader[classes] = i;
+    copies[classes++] = 1;
+  }
+  return classes;
+}
+
+/// Whether two proposals drafted the same block after the same anchor.
+[[nodiscard]] inline bool SameDflash2Drafts(const Dflash2::Request& x,
+                                            const Dflash2::Request& y) {
+  return x.anchor == y.anchor && x.n == y.n &&
+         std::equal(x.tokens.begin(), x.tokens.begin() + x.n,
+                    y.tokens.begin()) &&
+         std::equal(x.top.begin(), x.top.begin() + x.n, y.top.begin());
+}
+
 /// Fits a DFlash2 block to a grammar (tool calls, JSON): the target only
 /// emits tokens the grammar admits, so a refused draft is a certain
 /// rejection. `grammar` (Allows(token), Accept(token)) is in its state after
