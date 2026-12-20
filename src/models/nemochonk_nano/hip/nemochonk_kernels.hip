@@ -1010,7 +1010,7 @@ __global__ __launch_bounds__(256, 3) void IndexerScoreMmaKernel(
   const int row_base = t0 + hi;
   const std::size_t step2 = static_cast<std::size_t>(ld) * 2;
   for (int tile = 0; tile < kIdxTileKeys / 16 / 8; ++tile) {
-    const int k0 = blockIdx.y * kIdxTileKeys + (tile * 8 + wave) * 16;
+    const int k0 = blockIdx.y * kIdxTileKeys + (wave * 4 + tile) * 16;
     // Keys after the block's last token are never read (TopK reads key
     // < pos0 + t + 1): tiles wholly past it are skipped.
     if (k0 >= n_kv || k0 > last_key)
