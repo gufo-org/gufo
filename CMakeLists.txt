@@ -2577,6 +2577,10 @@ endfunction()
     target_include_directories(qwen3_tts_npu_encoders_hip_test PRIVATE ${PROJECT_SOURCE_DIR})
     target_link_libraries(qwen3_tts_npu_encoders_hip_test PRIVATE
       gufo_qwen3_tts gufo_qwen3_tts_hip hip::host)
+    # Its encoders open the bfpgemm design; build it with the test.
+    if (TARGET npu_design_bfpgemm)
+      add_dependencies(qwen3_tts_npu_encoders_hip_test npu_design_bfpgemm)
+    endif()
     add_test(NAME qwen3_tts_npu_encoders_hip_test
       COMMAND qwen3_tts_npu_encoders_hip_test
         ${PROJECT_SOURCE_DIR}/tests/functional/fixtures/audio/clear-english-voice.wav)
