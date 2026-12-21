@@ -411,7 +411,7 @@
               pkgsSys.libwebp
               pkgsSys.libopus
               rustToolchain
-              pkgsSys.ffmpeg-headless
+              gufoPackages.${system}.ffmpeg
               pkgsSys.openssl
             ];
             src = staticAnalysisSource;
@@ -546,7 +546,7 @@
               pkgsSys.libwebp
               pkgsSys.libopus
               rustToolchain
-              pkgsSys.ffmpeg-headless
+              gufoPackages.${system}.ffmpeg
               pkgsSys.openssl
               # Headers for platform_rdma_abi_test, which checks the RDMA
               # leaf's transcribed libibverbs ABI; nothing links it.
@@ -923,6 +923,8 @@
           iron = gufoPackages.${system}.iron;
           # The Loom runtime the loom extension loads.
           loom-runtime = gufoPackages.${system}.loom-runtime;
+          # The FFmpeg the Gufo package runs (.devops/nix/ffmpeg.nix).
+          ffmpeg = gufoPackages.${system}.ffmpeg;
         }
       );
 

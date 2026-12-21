@@ -1514,6 +1514,20 @@ endfunction()
   set_tests_properties(media_video_test PROPERTIES
     LABELS "cpu;server;correctness" TIMEOUT 60 SKIP_RETURN_CODE 77)
 
+  # The decoders, formats, filters and H.264 + AAC encode Gufo runs FFmpeg
+  # for; the Nix FFmpeg runs the same script as its install check.
+  find_program(GUFO_FFMPEG_CHECK_PROGRAM NAMES "${GUFO_FFMPEG_EXECUTABLE}")
+  find_program(GUFO_FFPROBE_CHECK_PROGRAM NAMES "${GUFO_FFPROBE_EXECUTABLE}")
+  if (GUFO_FFMPEG_CHECK_PROGRAM AND GUFO_FFPROBE_CHECK_PROGRAM)
+    add_test(NAME ffmpeg_capabilities_test COMMAND "${CMAKE_COMMAND}"
+      "-DFFMPEG=${GUFO_FFMPEG_CHECK_PROGRAM}"
+      "-DFFPROBE=${GUFO_FFPROBE_CHECK_PROGRAM}"
+      "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/ffmpeg_capabilities_test"
+      -P "${PROJECT_SOURCE_DIR}/cmake/check_ffmpeg.cmake")
+    set_tests_properties(ffmpeg_capabilities_test PROPERTIES
+      LABELS "cpu;ffmpeg;correctness" TIMEOUT 60)
+  endif()
+
   add_executable(rerank_api_test tests/serving/api/rerank_api_test.cpp)
   target_link_libraries(rerank_api_test PRIVATE gufo_http)
   add_test(NAME rerank_api_test COMMAND rerank_api_test)

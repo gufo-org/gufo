@@ -16,8 +16,11 @@ lib.makeScope newScope (self: {
   iron = self.callPackage ./iron { };
   # libloom_text_embed for the loom extension (src/models/loom).
   loom-runtime = self.callPackage ./hrx/loom-runtime.nix { };
+  # FFmpeg without the encoders, protocols and devices Gufo never uses.
+  ffmpeg = self.callPackage ./ffmpeg.nix { };
   gufo = self.callPackage ./package.nix {
     inherit releaseVersion revision rocmPackages rustToolchain gpuTargets;
+    ffmpeg-headless = self.ffmpeg;
     xrt = self.xrt-amdxdna;
     inherit (self) iron;
     loomRuntime = self.loom-runtime;
