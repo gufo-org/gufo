@@ -407,7 +407,7 @@
               pkgsSys.pkg-config
               pkgsSys.python3
               pkgsSys.findutils
-              pkgsSys.icu
+              gufoPackages.${system}.icu
               pkgsSys.libwebp
               pkgsSys.libopus
               rustToolchain
@@ -542,7 +542,7 @@
               # Registry installs in the extension module CLI test.
               pkgsSys.git
               (pkgsSys.python3.withPackages (ps: [ ps.jsonschema ps.numpy ]))
-              pkgsSys.icu
+              gufoPackages.${system}.icu
               pkgsSys.libwebp
               pkgsSys.libopus
               rustToolchain
