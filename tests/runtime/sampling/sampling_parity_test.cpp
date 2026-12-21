@@ -1,16 +1,17 @@
-// Differential test of the Rust token sampler (src/runtime/sampling/
-// logit_sampler) against a frozen copy of the C++ it replaced
-// (sampling_reference.hpp): a seeded grid of logit rows, deterministic
-// mutations, configurations and seeds runs through the public sampling API
-// and through the reference, and every token, probability bit pattern, RNG
-// state, exception type and message must match.
+// The Rust token sampler (src/runtime/sampling/logit_sampler) through the
+// public sampling API, with recorded bit patterns: a seeded grid of logit
+// rows, deterministic mutations, configurations and seeds, plus whole rows,
+// temperature edges, grammar allocation failures and concurrent rows. Each
+// API's outcomes (every token, probability bit pattern, RNG state,
+// exception type and message) fold, in order, into a count and a 64-bit
+// FNV-1a digest per API, which must equal one table in
+// sampling_parity_expected.inc for this platform. The digests were recorded
+// when every outcome matched the frozen copy of the C++ sampler the Rust one
+// replaced, before that copy was retired.
 //
-// The reference's numeric functions are frozen; the SamplerState dispatch
-// that picks one of them (Distribution, Sample, CompactDistribution,
-// TryFromCandidates below) is rewritten here over the live SamplerState's
-// public state, following the replaced C++ branch for branch, because that
-// request state stayed in C++.
-
+// --record prints the counts and digests to pin instead of checking them;
+// --dump FILE writes every outcome, so that two builds can be diffed to find
+// the first one that changed.
 #include <algorithm>
 #include <atomic>
 #include <bit>
@@ -18,25 +19,27 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <memory>
 #include <new>
 #include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include "src/runtime/constraint/json_constraint.hpp"
 #include "src/runtime/sampling/sampling.hpp"
-#include "tests/runtime/sampling/sampling_reference.hpp"
 
 namespace {
 
 namespace live = gufo::sampling;
-namespace ref = gufo::sampling::reference;
 using live::ConstraintVocabulary;
 using live::JsonConstraint;
 using live::LogitCandidate;
@@ -90,10 +93,6 @@ std::string Text(const live::SamplingDistribution& distribution) {
   return Text(distribution.entries());
 }
 
-std::string Text(const std::vector<Probability>& entries) {
-  return Text(std::span<const Probability>(entries));
-}
-
 std::string Text(TokenId token) {
   return "token " + std::to_string(token);
 }
@@ -127,160 +126,32 @@ std::string Outcome(F&& body) {
   }
 }
 
-template<typename Live, typename Reference>
-void Same(const char* what, Live&& actual, Reference&& expected) {
-  const std::string want = Outcome(std::forward<Reference>(expected));
-  const std::string got = Outcome(std::forward<Live>(actual));
+// Each API's count of outcomes and their digest, in order.
+struct Digest {
+  std::size_t count = 0;
+  std::uint64_t hash = 0xcbf29ce484222325ULL;
+};
+std::map<std::string, Digest> digests;
+std::ofstream dump;
+
+void Fold(const char* what, const std::string& outcome) {
+  auto& digest = digests[what];
+  ++digest.count;
+  for (const char c : outcome) {
+    digest.hash ^= static_cast<unsigned char>(c);
+    digest.hash *= 0x100000001b3ULL;
+  }
+  // A separator, so that outcomes cannot run together.
+  digest.hash ^= 0xFF;
+  digest.hash *= 0x100000001b3ULL;
   ++compared;
-  if (got != want) {
-    std::fprintf(stderr, "FAILED: %s differs from the C++ reference\n", what);
-    std::fprintf(stderr, "  reference: %.400s\n  rust:      %.400s\n",
-                 want.c_str(), got.c_str());
-    std::exit(1);
-  }
+  if (dump.is_open())
+    dump << what << '\t' << outcome << '\n';
 }
 
-// --- The frozen SamplerState dispatch over the live request state. -------
-
-std::vector<std::uint8_t> Mask(const SamplerState& state, std::size_t size) {
-  std::vector<std::uint8_t> mask(size);
-  for (std::size_t token = 0; token < size; ++token)
-    mask[token] = state.AllowsToken(static_cast<TokenId>(token)) ? 1 : 0;
-  return mask;
-}
-
-std::vector<Probability> Single(TokenId token) {
-  return ref::NormalizeTotal({{token, 1.0}}, 1.0);
-}
-
-std::vector<Probability> UnconstrainedDistribution(
-    const SamplingConfig& config, std::span<const TokenPenalty> penalties,
-    std::span<const float> logits) {
-  config.Validate();
-  if (logits.empty() || logits.size() > std::numeric_limits<TokenId>::max())
-    throw std::invalid_argument("invalid sampling vocabulary size");
-  if (config.temperature == 0)
-    return Single(ref::SampleGreedy(logits, config, penalties));
-  const bool needs_floor = config.min_p > 0 && config.min_keep > 1;
-  if (config.top_k == 0 && config.top_p == 1 && !needs_floor)
-    return ref::LinearDistribution(logits, config, penalties);
-  return ref::SelectedDistribution(logits, config, penalties);
-}
-
-std::vector<Probability> Distribution(const SamplerState& state,
-                                      std::span<const float> logits) {
-  const auto& config = state.config();
-  const auto penalties = state.penalties();
-  if (config.constraint) {
-    const std::size_t vocabulary = config.constraint->vocabulary->size();
-    if (config.temperature == 0.0F) {
-      config.Validate();
-      const auto mask = Mask(state, vocabulary);
-      if (logits.size() != mask.size())
-        throw std::invalid_argument(
-            "JSON constraint vocabulary differs from logits");
-      return Single(
-          ref::SampleConstrainedGreedy(logits, mask, config, penalties));
-    }
-    if (config.top_k > 0) {
-      config.Validate();
-      if (logits.empty() || logits.size() > std::numeric_limits<TokenId>::max())
-        throw std::invalid_argument("invalid sampling vocabulary size");
-      if (logits.size() != vocabulary)
-        throw std::invalid_argument(
-            "JSON constraint vocabulary differs from logits");
-      return ref::DistributionConstrainedTopK(
-          logits, [&](TokenId token) { return state.AllowsToken(token); },
-          config, penalties);
-    }
-  }
-  if (state.NeedsConstraintMask()) {
-    const auto mask = Mask(state, config.constraint->vocabulary->size());
-    if (logits.size() != mask.size())
-      throw std::invalid_argument(
-          "JSON constraint vocabulary differs from logits");
-    const auto masked = ref::ConstrainedLogits(logits, {}, mask);
-    return UnconstrainedDistribution(config, penalties, masked);
-  }
-  return UnconstrainedDistribution(config, penalties, logits);
-}
-
-TokenId Sample(const SamplerState& state, std::span<const float> logits,
-               std::uint64_t* rng) {
-  const auto& config = state.config();
-  config.Validate();
-  if (logits.empty())
-    throw std::invalid_argument("cannot sample an empty logit distribution");
-  if (config.constraint) {
-    const auto distribution = Distribution(state, logits);
-    return config.temperature == 0 ? distribution.front().token
-                                   : ref::Sample(distribution, rng);
-  }
-  if (config.temperature == 0.0F)
-    return ref::SampleGreedy(logits, config, state.penalties());
-  const bool needs_floor = config.min_p > 0 && config.min_keep > 1;
-  if (config.top_k == 0 && config.top_p == 1 && !needs_floor)
-    return ref::SampleLinearRow(logits, config, state.penalties(), rng);
-  return ref::Sample(Distribution(state, logits), rng);
-}
-
-std::vector<Probability> CompactDistribution(const SamplerState& state,
-                                             std::span<const float> logits,
-                                             std::span<const TokenId> ids) {
-  if (state.NeedsConstraintMask()) {
-    const auto mask =
-        Mask(state, state.config().constraint->vocabulary->size());
-    if (ids.size() != logits.size())
-      throw std::invalid_argument(
-          "JSON constraint vocabulary differs from logits");
-    const auto masked = ref::ConstrainedLogits(logits, ids, mask);
-    auto unconstrained = state.WithoutConstraint();
-    return CompactDistribution(unconstrained, masked, ids);
-  }
-  if (logits.size() != ids.size())
-    throw std::invalid_argument("compact logits and token IDs differ in size");
-  std::vector<TokenPenalty> penalties;
-  for (std::size_t i = 0; i < ids.size(); ++i) {
-    for (const auto& penalty : state.penalties()) {
-      if (penalty.token == ids[i]) {
-        auto remapped = penalty;
-        remapped.token = static_cast<TokenId>(i);
-        penalties.push_back(remapped);
-      }
-    }
-  }
-  return ref::DistributionWithPenalties(logits, state.config(), penalties);
-}
-
-std::vector<Probability> FromCandidates(const SamplerState& state,
-                                        std::span<const LogitCandidate> c) {
-  const auto& config = state.config();
-  config.Validate();
-  if (config.temperature <= 0 || config.top_k <= 0 ||
-      state.NeedsConstraintMask())
-    throw std::invalid_argument("compact target requires unconstrained top-k");
-  return ref::DistributionFromCandidates(c, config, state.penalties());
-}
-
-std::optional<std::vector<Probability>> TryFromCandidates(
-    const SamplerState& state, std::span<const LogitCandidate> c,
-    std::size_t unpenalized_count) {
-  const auto& config = state.config();
-  config.Validate();
-  if (config.temperature <= 0.0F || config.top_k <= 0)
-    return std::nullopt;
-  if (!config.constraint)
-    return FromCandidates(state, c);
-  if (unpenalized_count == 0 || c.size() < unpenalized_count)
-    return std::nullopt;
-  return ref::ConstrainedCandidates(
-      c, unpenalized_count, config.constraint->vocabulary->size(),
-      [&](TokenId token) { return state.AllowsToken(token); }, config,
-      state.penalties());
-}
-
-std::string Text(const std::optional<std::vector<Probability>>& entries) {
-  return entries ? Text(*entries) : "none";
+template<typename Live>
+void Pin(const char* what, Live&& actual) {
+  Fold(what, Outcome(std::forward<Live>(actual)));
 }
 
 std::string Text(const std::optional<live::SamplingDistribution>& d) {
@@ -420,50 +291,26 @@ void Draft(std::size_t vocab, std::vector<TokenId>* ids,
 /// the sampled token.
 void Step(SamplerState& state, std::vector<float>& row) {
   const std::size_t vocab = row.size();
-  Same(
-      "Distribution", [&] { return Text(state.Distribution(row)); },
-      [&] { return Text(Distribution(state, row)); });
-  std::uint64_t rng = state.rng_state();
-  const std::string expected = Outcome([&] {
-    const auto token = Sample(state, row, &rng);
-    return Text(token) + " " + Hex(rng);
-  });
+  Pin("Distribution", [&] { return Text(state.Distribution(row)); });
   std::optional<TokenId> sampled;
-  Same(
-      "Sample",
-      [&] {
-        sampled = state.Sample(row);
-        return Text(*sampled) + " " + Hex(state.rng_state());
-      },
-      [&] { return expected; });
+  Pin("Sample", [&] {
+    sampled = state.Sample(row);
+    return Text(*sampled) + " " + Hex(state.rng_state());
+  });
   if (sampled && state.config().logprobs) {
-    Same(
-        "CollectLogprobs",
-        [&] {
-          return Text(
-              live::CollectLogprobs(row, *sampled, state.config().logprobs));
-        },
-        [&] {
-          return Text(
-              ref::CollectLogprobs(row, *sampled, state.config().logprobs));
-        });
+    Pin("CollectLogprobs", [&] {
+      return Text(
+          live::CollectLogprobs(row, *sampled, state.config().logprobs));
+    });
   }
   std::vector<TokenId> ids;
   std::vector<float> probabilities;
   Draft(vocab, &ids, &probabilities);
-  Same(
-      "SampleResidual",
-      [&] {
-        auto copy = state;
-        const auto token = copy.SampleResidual(row, ids, probabilities);
-        return Text(token) + " " + Hex(copy.rng_state());
-      },
-      [&] {
-        std::uint64_t r = state.rng_state();
-        const auto token = ref::SampleResidual(Distribution(state, row), ids,
-                                               probabilities, &r);
-        return Text(token) + " " + Hex(r);
-      });
+  Pin("SampleResidual", [&] {
+    auto copy = state;
+    const auto token = copy.SampleResidual(row, ids, probabilities);
+    return Text(token) + " " + Hex(copy.rng_state());
+  });
   std::vector<float> compact;
   std::vector<TokenId> compact_ids;
   const std::size_t wanted = 1 + Below(50);
@@ -474,27 +321,18 @@ void Step(SamplerState& state, std::vector<float>& row) {
     compact_ids.push_back(id);
     compact.push_back(row[id]);
   }
-  Same(
-      "Distribution(token_ids)",
-      [&] { return Text(state.Distribution(compact, compact_ids)); },
-      [&] { return Text(CompactDistribution(state, compact, compact_ids)); });
+  Pin("Distribution(token_ids)",
+      [&] { return Text(state.Distribution(compact, compact_ids)); });
   std::vector<LogitCandidate> candidates;
   for (std::size_t i = 0; i < compact.size(); ++i)
     candidates.push_back({compact_ids[i], compact[i]});
   if (!state.config().constraint) {
-    Same(
-        "DistributionFromCandidates",
-        [&] { return Text(state.DistributionFromCandidates(candidates)); },
-        [&] { return Text(FromCandidates(state, candidates)); });
-    Same(
-        "TryDistributionFromCandidates",
-        [&] {
-          return Text(state.TryDistributionFromCandidates(candidates,
-                                                          candidates.size()));
-        },
-        [&] {
-          return Text(TryFromCandidates(state, candidates, candidates.size()));
-        });
+    Pin("DistributionFromCandidates",
+        [&] { return Text(state.DistributionFromCandidates(candidates)); });
+    Pin("TryDistributionFromCandidates", [&] {
+      return Text(
+          state.TryDistributionFromCandidates(candidates, candidates.size()));
+    });
   }
   if (sampled)
     state.Accept(*sampled);
@@ -513,14 +351,9 @@ void Unconstrained(std::size_t vocab, int kind,
     Step(state, row);
   const std::vector<TokenId> generated(state.history().begin(),
                                        state.history().end());
-  Same(
-      "BuildDistribution",
-      [&] {
-        return Text(live::BuildDistribution(row, config, prompt, generated));
-      },
-      [&] {
-        return Text(ref::BuildDistribution(row, config, prompt, generated));
-      });
+  Pin("BuildDistribution", [&] {
+    return Text(live::BuildDistribution(row, config, prompt, generated));
+  });
 }
 
 void FreeFunctions(std::size_t vocab) {
@@ -528,48 +361,26 @@ void FreeFunctions(std::size_t vocab) {
   const float temperature =
       Below(3) == 0 ? 0.0F : static_cast<float>(0.1 + Unit() * 2);
   const std::uint64_t seed = Next();
-  Same(
-      "SampleLogits",
-      [&] {
-        std::uint64_t rng = seed;
-        const auto token = live::SampleLogits(row, temperature, &rng);
-        return Text(token) + " " + Hex(rng);
-      },
-      [&] {
-        SamplingConfig config;
-        config.temperature = temperature;
-        config.seed = 0;
-        const SamplerState sampler(config);
-        std::uint64_t rng = seed;
-        const auto token = Sample(sampler, row, &rng);
-        return Text(token) + " " + Hex(rng);
-      });
+  Pin("SampleLogits", [&] {
+    std::uint64_t rng = seed;
+    const auto token = live::SampleLogits(row, temperature, &rng);
+    return Text(token) + " " + Hex(rng);
+  });
   SamplingConfig plain;
   plain.temperature = temperature;
   std::vector<TokenId> ids;
   std::vector<float> probabilities;
   Draft(vocab, &ids, &probabilities);
-  Same(
-      "SampleResidual(free)",
-      [&] {
-        std::uint64_t rng = seed;
-        const auto token =
-            live::SampleResidual(row, temperature, ids, probabilities, &rng);
-        return Text(token) + " " + Hex(rng);
-      },
-      [&] {
-        std::uint64_t rng = seed;
-        const auto token =
-            ref::SampleResidual(ref::BuildDistribution(row, plain, {}, {}), ids,
-                                probabilities, &rng);
-        return Text(token) + " " + Hex(rng);
-      });
+  Pin("SampleResidual(free)", [&] {
+    std::uint64_t rng = seed;
+    const auto token =
+        live::SampleResidual(row, temperature, ids, probabilities, &rng);
+    return Text(token) + " " + Hex(rng);
+  });
   const auto selected = static_cast<TokenId>(Below(vocab + 1));
   const auto count = static_cast<std::uint32_t>(Below(22));
-  Same(
-      "CollectLogprobs(free)",
-      [&] { return Text(live::CollectLogprobs(row, selected, count)); },
-      [&] { return Text(ref::CollectLogprobs(row, selected, count)); });
+  Pin("CollectLogprobs(free)",
+      [&] { return Text(live::CollectLogprobs(row, selected, count)); });
   // SamplingDistribution's public constructor, Sample and SampleResidual.
   std::vector<Probability> entries;
   const std::size_t n = Below(6);
@@ -582,43 +393,23 @@ void FreeFunctions(std::size_t vocab) {
   const std::vector<TokenId> draft_ids{
       entries.empty() ? TokenId{0} : entries[0].token, 3, 3};
   const std::vector<float> draft{0.3F, 0.2F, 0.1F};
-  Same(
-      "SamplingDistribution",
-      [&] {
-        const live::SamplingDistribution d(entries);
-        std::uint64_t r = draw;
-        const auto first = d.Sample(&r);
-        const auto second = d.SampleResidual(draft_ids, draft, &r);
-        return Text(d) + " " + Text(first) + " " + Text(second) + " " + Hex(r);
-      },
-      [&] {
-        const auto d = ref::Normalize(entries);
-        std::uint64_t r = draw;
-        const auto first = ref::Sample(d, &r);
-        const auto second = ref::SampleResidual(d, draft_ids, draft, &r);
-        return Text(d) + " " + Text(first) + " " + Text(second) + " " + Hex(r);
-      });
-  Same(
-      "SamplingDistribution(no rng)",
-      [&] {
-        const live::SamplingDistribution d(entries);
-        return Text(d.Sample(nullptr));
-      },
-      [&] { return Text(ref::Sample(ref::Normalize(entries), nullptr)); });
-  Same(
-      "NextRandom/Uniform",
-      [&] {
-        std::uint64_t s = draw;
-        const auto a = live::NextRandom(&s);
-        const auto u = live::Uniform(&s);
-        return Hex(a) + " " + Bits(u) + " " + Hex(s);
-      },
-      [&] {
-        std::uint64_t s = draw;
-        const auto a = ref::NextRandom(&s);
-        const auto u = ref::Uniform(&s);
-        return Hex(a) + " " + Bits(u) + " " + Hex(s);
-      });
+  Pin("SamplingDistribution", [&] {
+    const live::SamplingDistribution d(entries);
+    std::uint64_t r = draw;
+    const auto first = d.Sample(&r);
+    const auto second = d.SampleResidual(draft_ids, draft, &r);
+    return Text(d) + " " + Text(first) + " " + Text(second) + " " + Hex(r);
+  });
+  Pin("SamplingDistribution(no rng)", [&] {
+    const live::SamplingDistribution d(entries);
+    return Text(d.Sample(nullptr));
+  });
+  Pin("NextRandom/Uniform", [&] {
+    std::uint64_t s = draw;
+    const auto a = live::NextRandom(&s);
+    const auto u = live::Uniform(&s);
+    return Hex(a) + " " + Bits(u) + " " + Hex(s);
+  });
 }
 
 void Constrained(int trial) {
@@ -668,12 +459,9 @@ void Constrained(int trial) {
                                : LogitCandidate{UINT32_MAX, -kInf});
     for (const auto& penalty : state.penalties())
       candidates.push_back({penalty.token, row[penalty.token]});
-    Same(
-        "TryDistributionFromCandidates(grammar)",
-        [&] {
-          return Text(state.TryDistributionFromCandidates(candidates, 64));
-        },
-        [&] { return Text(TryFromCandidates(state, candidates, 64)); });
+    Pin("TryDistributionFromCandidates(grammar)", [&] {
+      return Text(state.TryDistributionFromCandidates(candidates, 64));
+    });
   }
 }
 
@@ -796,7 +584,6 @@ void Injected(const char* what, const std::string& clean, std::size_t entries,
     std::fprintf(stderr, "FAILED: %s differs after injected failures\n", what);
     std::exit(1);
   }
-  ++compared;
 }
 
 void GrammarFailures() {
@@ -811,13 +598,11 @@ void GrammarFailures() {
   wide.seed = 5;
   wide.constraint = constraint;
   const SamplerState state(wide);
-  Same(
-      "Distribution(lazy grammar)",
-      [&] { return Text(state.Distribution(row)); },
-      [&] { return Text(Distribution(state, row)); });
-  const auto expected = Distribution(state, row);
-  Injected("Distribution(lazy grammar)", Text(expected), expected.size(),
-           [&] { return state.Distribution(row); });
+  Pin("Distribution(lazy grammar)",
+      [&] { return Text(state.Distribution(row)); });
+  const auto expected = state.Distribution(row);
+  Injected("Distribution(lazy grammar)", Text(expected),
+           expected.entries().size(), [&] { return state.Distribution(row); });
   // The GPU candidate layout: the 64 best logits; top-k 5 proves the
   // full-row top-k from them.
   SamplingConfig narrow = wide;
@@ -829,19 +614,16 @@ void GrammarFailures() {
   std::stable_sort(pool.begin(), pool.end(),
                    [](auto a, auto b) { return a.value > b.value; });
   const std::vector<LogitCandidate> candidates(pool.begin(), pool.begin() + 64);
-  const auto clean = TryFromCandidates(proven, candidates, 64);
+  const auto clean = proven.TryDistributionFromCandidates(candidates, 64);
   if (!clean) {
     std::fprintf(stderr, "FAILED: the grammar candidate case is not proven\n");
     std::exit(1);
   }
-  Same(
-      "TryDistributionFromCandidates(lazy grammar)",
-      [&] {
-        return Text(proven.TryDistributionFromCandidates(candidates, 64));
-      },
-      [&] { return Text(clean); });
+  Pin("TryDistributionFromCandidates(lazy grammar)", [&] {
+    return Text(proven.TryDistributionFromCandidates(candidates, 64));
+  });
   Injected("TryDistributionFromCandidates(lazy grammar)", Text(*clean),
-           clean->size(), [&] {
+           clean->entries().size(), [&] {
              auto result = proven.TryDistributionFromCandidates(candidates, 64);
              return std::move(result).value();
            });
@@ -870,40 +652,27 @@ void CompactTokens() {
     std::fprintf(stderr, "FAILED: out-of-vocabulary IDs were not rejected\n");
     std::exit(1);
   }
-  Same(
-      "Distribution(token_ids, out of vocabulary)",
-      [&] { return Text(state.Distribution(compact, ids)); },
-      [&] { return Text(CompactDistribution(state, compact, ids)); });
+  Pin("Distribution(token_ids, out of vocabulary)",
+      [&] { return Text(state.Distribution(compact, ids)); });
   std::vector<LogitCandidate> candidates;
   for (TokenId t = 0; t < 64; ++t)
     candidates.push_back({t, row[t]});
   candidates.push_back({kVocab + 1, 0.5F});
-  Same(
-      "TryDistributionFromCandidates(out of vocabulary)",
-      [&] { return Text(state.TryDistributionFromCandidates(candidates, 64)); },
-      [&] { return Text(TryFromCandidates(state, candidates, 64)); });
+  Pin("TryDistributionFromCandidates(out of vocabulary)", [&] {
+    return Text(state.TryDistributionFromCandidates(candidates, 64));
+  });
 }
 
 /// Two threads sample whole rows at the same time. Each pass runs on the
 /// worker pool or, when the other thread holds it (or the machine has too
 /// few cores for workers), alone; which one depends on timing, and both
-/// must match the reference either way.
+/// must give the recorded outcomes either way.
 void ConcurrentWholeRows() {
   SamplingConfig config;
   config.temperature = 0.9F;
   config.seed = 11;
   const auto first = Row(151936, 0);
   const auto second = Row(151936, 5);
-  std::string expected[2];
-  for (int side = 0; side < 2; ++side) {
-    SamplerState state(config);
-    std::uint64_t rng = state.rng_state();
-    const auto& row = side == 0 ? first : second;
-    for (int step = 0; step < 8; ++step) {
-      const auto token = Sample(state, row, &rng);
-      expected[side] += Text(token) + " " + Hex(rng) + "\n";
-    }
-  }
   std::string got[2];
   const auto run = [&](int side) {
     SamplerState state(config);
@@ -917,14 +686,56 @@ void ConcurrentWholeRows() {
   run(0);
   other.join();
   for (int side = 0; side < 2; ++side)
-    Same(
-        "Sample(concurrent whole rows)", [&] { return got[side]; },
-        [&] { return expected[side]; });
+    Pin("Sample(concurrent whole rows)", [&] { return got[side]; });
+}
+
+// One recorded API's outcome count and digest.
+using Recorded = std::tuple<const char*, std::size_t, std::uint64_t>;
+// The digests with one implementation of exp and log.
+struct RecordedTable {
+  const char* name;
+  std::span<const Recorded> digests;
+};
+
+// The tables for this platform's C runtime, which CMake selects: exp and log
+// differ between glibc and the MSVC CRT, and glibc picks an FMA or a baseline
+// implementation from the CPU's features.
+#include "sampling_parity_expected.inc"
+
+// The digests that differ from a table, one line each.
+std::vector<std::string> Mismatches(const RecordedTable& table) {
+  std::vector<std::string> lines;
+  std::map<std::string, Digest> expected;
+  for (const auto& [what, count, hash] : table.digests)
+    expected[what] = {count, hash};
+  char line[512];
+  for (const auto& [what, digest] : digests) {
+    const auto found = expected.find(what);
+    if (found != expected.end() && found->second.count == digest.count &&
+        found->second.hash == digest.hash)
+      continue;
+    std::snprintf(line, sizeof(line),
+                  "FAILED: %s: %zu outcomes with digest %016llx, expected "
+                  "%zu with %016llx",
+                  what.c_str(), digest.count,
+                  static_cast<unsigned long long>(digest.hash),
+                  found == expected.end() ? 0 : found->second.count,
+                  static_cast<unsigned long long>(
+                      found == expected.end() ? 0 : found->second.hash));
+    lines.emplace_back(line);
+  }
+  for (const auto& [what, digest] : expected)
+    if (!digests.contains(what))
+      lines.push_back("FAILED: " + what + ": no outcomes");
+  return lines;
 }
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  const bool record = argc > 1 && std::string_view(argv[1]) == "--record";
+  if (argc > 2 && std::string_view(argv[1]) == "--dump")
+    dump.open(argv[2], std::ios::binary);
   const std::size_t vocabs[] = {1,   2,    7,    63,   64,   65,
                                 129, 1000, 1024, 1025, 3000, 5000};
   for (int i = 0; i < 1500; ++i)
@@ -940,8 +751,35 @@ int main() {
   GrammarFailures();
   CompactTokens();
   ConcurrentWholeRows();
-  std::printf("sampling parity: %zu comparisons\n", compared);
-  return 0;
+  dump.close();
+  if (record) {
+    for (const auto& [what, digest] : digests)
+      std::printf("    {\"%s\", %zu, 0x%016llxULL},\n", what.c_str(),
+                  digest.count, static_cast<unsigned long long>(digest.hash));
+    return 0;
+  }
+  // The outcomes must match one table entirely; on failure, report against
+  // the closest one.
+  const RecordedTable* closest = nullptr;
+  std::vector<std::string> failures;
+  for (const auto& table : kTables) {
+    auto lines = Mismatches(table);
+    if (lines.empty()) {
+      std::printf("sampling parity: %zu outcomes (%s)\n", compared, table.name);
+      return 0;
+    }
+    if (closest == nullptr || lines.size() < failures.size()) {
+      closest = &table;
+      failures = std::move(lines);
+    }
+  }
+  std::fprintf(stderr, "Closest recorded table: %s\n", closest->name);
+  for (const auto& line : failures)
+    std::fprintf(stderr, "%s\n", line.c_str());
+  std::fprintf(stderr,
+               "Diff the --dump output of this build and of one that passes "
+               "to find the first changed outcome.\n");
+  return 1;
 }
 
 // Counts allocations down to an injected failure; see GrammarFailures.

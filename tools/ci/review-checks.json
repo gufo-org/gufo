@@ -26,7 +26,7 @@
     {"paths": ["src/runtime/hip/**", "**/*.hip", "src/families/*/kernels/**"],
      "check": "GPU code: follow `.agents/skills/optimize-kernel/SKILL.md`; check numerical quality against a reference and matched timings on gfx1151."},
     {"paths": ["src/runtime/sampling/**", "src/runtime/constraint/**"],
-     "check": "Sampling and grammars: structured-output and tool-call suites pass; compare JSON schema results with `tests/runtime/constraint/json_schema_oracle.py`. Sampling is bit-exact against the frozen C++ in `tests/runtime/sampling/sampling_reference*`: `sampling_parity_test` must pass, and an intentional numeric change re-freezes that reference with evidence in the PR, until it is retired for expected-result tests as `src/platform/ffi/rust_bundle/AGENTS.md` describes."},
+     "check": "Sampling and grammars: structured-output and tool-call suites pass; compare JSON schema results with `tests/runtime/constraint/json_schema_oracle.py`. Sampling is bit-exact against the outcome digests recorded from the retired C++ sampler: `sampling_parity_test` must pass, and an intentional numeric change records them again (`sampling_parity_test --record`) with evidence in the PR; `--dump` on both builds finds the changed outcomes."},
     {"paths": ["src/runtime/speculative/**"],
      "check": "Speculative decoding: run the affected draft modes (`dflash2`, `mtp`, `dspark`); output matches the target alone and the acceptance rate does not drop."},
     {"paths": ["src/runtime/lora/**"],

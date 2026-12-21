@@ -11,7 +11,7 @@
 //! between them), and nothing is contracted into FMA (Rust never contracts;
 //! the code uses no `mul_add`).
 //! `tests/runtime/sampling/sampling_parity_test.cpp` checks the results
-//! against a frozen copy of the C++ sampler this crate replaced.
+//! against bit patterns recorded from the C++ sampler this crate replaced.
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 // `!(a > b)` deliberately treats NaN as a failure.

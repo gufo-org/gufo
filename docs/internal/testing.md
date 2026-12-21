@@ -203,6 +203,25 @@ caller. It runs in `check-pr`; the crate's Rust tests cover the integer fast
 path, the string scan, the switch to a key set, long mantissas that offset
 large exponents, failed allocations and the C ABI.
 
+`sampling_parity_test` runs the Rust token sampler
+(`src/runtime/sampling/logit_sampler`) through the public sampling API on a
+seeded grid of logit rows, deterministic mutations, configurations and seeds,
+plus whole 151,936-token rows, temperature edges, grammar allocation failures
+and two threads sampling at once. Each API's outcomes (every token,
+probability bit pattern, RNG state, exception type and message) fold in order
+into a count and an FNV-1a digest: 20 digests over 48,276 outcomes. `exp`
+and `log` differ between glibc and the MSVC CRT, so CMake picks
+`tests/runtime/sampling/glibc/` or `msvc/sampling_parity_expected.inc`.
+glibc also picks an FMA or a baseline `exp` and `log` from the CPU, which
+round some results differently, so the glibc file holds a table for each and
+the outcomes must match one of them entirely. The digests were recorded while
+every outcome still matched the frozen copy of the C++ sampler the crate
+replaced, before that copy was retired. An intended numeric change records
+them again with `--record`, and the baseline glibc table with
+`GLIBC_TUNABLES=glibc.cpu.hwcaps=-AVX2,-FMA`; `--dump FILE` writes every
+outcome, so diffing the dumps of two builds finds the first change. It runs
+in `check-pr`.
+
 `json_schema_test` checks expected results of the Rust JSON Schema compiler
 through its C++ callers: `JsonSchemaRegex` with ICU's sets, the string and
 number lexemes, `IntersectMultipleOf` and `Format`. Patterns must accept, keep
