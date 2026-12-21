@@ -170,7 +170,6 @@ void UsableBorrow() {
   const auto previous_lending = ledger.LendingEnabled();
   const auto previous_grant = ledger.LenderGrantBytes();
   const auto base = ledger.OutstandingBytes();
-  const auto before_available = gufo::mem::HostAvailableBytes();
   const auto before_floor = gufo::mem::HostFreeFloorBytes();
   {
     gufo::mem::HostBudgetTesting outer(123, 45);
@@ -184,7 +183,8 @@ void UsableBorrow() {
     assert(gufo::mem::HostAvailableBytes() == 123);
     assert(gufo::mem::HostFreeFloorBytes() == 45);
   }
-  assert(gufo::mem::HostAvailableBytes() == before_available);
+  // MemAvailable moves between two reads; only check the override is gone.
+  assert(gufo::mem::HostAvailableBytes() != 123);
   assert(gufo::mem::HostFreeFloorBytes() == before_floor);
 
   struct ReservedRestore {
