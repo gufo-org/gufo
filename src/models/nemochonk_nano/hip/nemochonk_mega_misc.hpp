@@ -112,13 +112,13 @@ struct TopKLanes {
 unsigned TopKSmallLanes(hipStream_t s, const TopKLanes& lanes, int k,
                         std::int32_t* sel, std::int32_t* count);
 
-/// AttentionSplitKernel + AttentionCombineKernel at 32 splits of at most 64
-/// keys a token (at most 2,048 keys: sparse selections, or dense rows up to
-/// position 2,047) in one launch: 512-thread split blocks load their keys and
-/// values at once and spread the dots, softmax and value sums over all their
-/// threads; each token's combine blocks wait for its splits on a device
-/// counter (left at zero by every launch). `part` is the split kernel's
-/// scratch. Returns false (launching nothing) outside that range.
+/// Attention's online softmax over 32 splits of at most 64 keys a token (at
+/// most 2,048 keys: sparse selections, or dense rows up to position 2,047) in
+/// one launch: 512-thread split blocks load their keys and values at once and
+/// spread the dots, softmax and value sums over all their threads; each token's
+/// combine blocks wait for its splits on a device counter (left at zero by
+/// every launch). `part` is scratch
+/// ([32][rows][16][258]). Returns false (launching nothing) outside that range.
 bool AttentionSplitCombine(hipStream_t s, const float* q, int ldq,
                            const __half* k_cache, const __half* v_cache,
                            int pos0, int rows, const std::int32_t* sel,
@@ -144,8 +144,7 @@ struct AttnLanes {
 /// AttentionSplitCombine of every lane in one launch (all lanes' splits
 /// first, then the combine blocks): each lane's values are the ones its own
 /// AttentionSplitCombine computes. False (launching nothing) unless every
-/// lane is in that kernel's range and Attention would pick it (pos0 + rows
-/// >= 256), and the rows total at most 16.
+/// lane is in that kernel's range and the rows total at most 16.
 bool AttentionSplitCombineLanes(hipStream_t s, const float* q, int ldq,
                                 const AttnLanes& lanes, const std::int32_t* sel,
                                 const std::int32_t* count, int sel_ld,

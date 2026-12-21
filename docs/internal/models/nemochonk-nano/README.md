@@ -72,14 +72,15 @@ stay F32. Checkpoints inside a pass are captured in place.
   Other sampled requests draft from the head's tempered top-32 and verify by
   rejection sampling.
 - Several sessions decode in one pass (`AdvanceBatch`, `DecodeBatch`; up to
-  8). With MTP, a step of at most two sessions drafts, sharing 16 verify
-  rows; wider steps verify each session's token alone, which is faster.
+  8). With MTP every step drafts, its sessions sharing 16 verify rows.
 - Every per-session kernel sees the rows of its own session only, so batched
   results equal serial ones byte for byte (`nemochonk_nano_batch_check`).
 - A verification leaves the recurrent state as before its rows and logs each
   row; the session's next pass applies the accepted ones
   (`nemochonk_nano_rollback_check` compares every accept length and tree
-  outcome with one-token decoding).
+  outcome with one-token decoding, across positions 256 and 2,048 too).
+- A row's bits depend on its own keys only, never on the rows it runs with:
+  no decode kernel may be chosen by the pass's row count or last position.
 
 ## Images
 

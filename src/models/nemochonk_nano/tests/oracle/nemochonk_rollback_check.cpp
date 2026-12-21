@@ -18,6 +18,11 @@
 //    reads, prompt passes on both sides of a verification, verifications
 //    abandoned before their Accept, and sessions destroyed with kept rows
 //    pending.
+// 3. Every width of a chain at each of the first positions, and accepted
+//    tree branches from each of three offsets.
+// Without --prompt the check runs from each of kPrompts: its tokens then
+// cross position 256 and 2,048 (where the indexer starts to select keys) and
+// run past both.
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
@@ -28,6 +33,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <random>
@@ -67,6 +73,7 @@ struct Check {
   // Prompt passes inside the reference: [first, end) offsets.
   static constexpr std::size_t kSpans[2][2] = {{150, 157}, {260, 300}};
   static constexpr std::size_t kLength = 420;
+  static constexpr std::size_t kSpare = 16;
 
   [[nodiscard]] std::size_t Boundary(std::size_t at) const {
     for (const auto& s : kSpans)
@@ -155,11 +162,11 @@ struct Check {
     Expect(State(s) == state[At(s)], "state after " + what, At(s));
     ++count["state read"];
   }
-  void Verify(Session& s, int rows, int keep) {
+  void Verify(Session& s, int rows, int keep, bool all = false) {
     const std::size_t at = At(s);
     e.Verify(s, Tokens(at, rows), rows_dev);
     const auto h = Rows(rows_dev, rows);
-    for (int i = 0; i < keep; ++i)
+    for (int i = 0; i < (all ? rows : keep); ++i)
       Expect(h[i] == logits[at + i],
              "verify " + std::to_string(rows) + " logits", at + i);
     e.Accept(s, keep);
@@ -190,11 +197,16 @@ struct Check {
   }
 };
 
+constexpr std::size_t kPrompts[] = {32, 240, 2030, 2100};
+
+long Run(Engine* e, const std::vector<std::int32_t>& ids, std::size_t prompt,
+         int steps, unsigned seed);
+
 }  // namespace
 
 int main(int argc, char** argv) {
   std::string model, mtp, ids_path;
-  std::size_t prompt = 2100;
+  std::vector<std::size_t> prompts(std::begin(kPrompts), std::end(kPrompts));
   int steps = 400;
   unsigned seed = 1;
   for (int i = 1; i + 1 < argc; i += 2) {
@@ -206,7 +218,7 @@ int main(int argc, char** argv) {
     } else if (a == "--ids") {
       ids_path = v;
     } else if (a == "--prompt") {
-      prompt = std::strtoull(v.c_str(), nullptr, 10);
+      prompts = {std::strtoull(v.c_str(), nullptr, 10)};
     } else if (a == "--steps") {
       steps = std::atoi(v.c_str());
     } else if (a == "--seed") {
@@ -228,10 +240,10 @@ int main(int argc, char** argv) {
     g.read(reinterpret_cast<char*>(ids.data()),
            static_cast<std::streamsize>(ids.size() * 4));
   }
-  constexpr std::size_t kSpare = 16;
-  if (prompt < 1 || ids.size() < prompt + Check::kLength + kSpare) {
+  const auto [least, prompt] = std::ranges::minmax(prompts);
+  if (least < 1 || ids.size() < prompt + Check::kLength + Check::kSpare) {
     std::fprintf(stderr, "ids hold %zu tokens, the check needs %zu\n",
-                 ids.size(), prompt + Check::kLength + kSpare);
+                 ids.size(), prompt + Check::kLength + Check::kSpare);
     return 2;
   }
   std::string err;
@@ -240,11 +252,26 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "%s\n", err.c_str());
     return 1;
   }
+  long bad = 0;
+  for (const std::size_t p : prompts)
+    bad += Run(e.get(), ids, p, steps, seed);
+  std::printf("rollback == one-token decoding: %s (%ld differences)\n",
+              bad == 0 ? "yes" : "NO", bad);
+  return bad == 0 ? 0 : 1;
+}
+
+namespace {
+
+long Run(Engine* e, const std::vector<std::int32_t>& ids, std::size_t prompt,
+         int steps, unsigned seed) {
+  std::printf("prompt of %zu tokens\n", prompt);
   Check c{*e, ids, prompt,  StateLayout(e->config(), e->has_mtp()),
           {}, {},  nullptr, {},
           {}, 0,   {}};
-  if (hipMalloc(&c.rows_dev, kV * 4 * Engine::kMaxBatchRows) != hipSuccess)
+  if (hipMalloc(&c.rows_dev, kV * 4 * Engine::kMaxBatchRows) != hipSuccess) {
+    std::fprintf(stderr, "no device memory for the logits\n");
     return 1;
+  }
   c.Reference();
 
   // 1. Every outcome of a verification, then every kind of next step.
@@ -285,6 +312,23 @@ int main(int argc, char** argv) {
   }
   std::printf("single steps: %s\n", c.bad == 0 ? "yes" : "NO");
 
+  // 3. Every width at each position in turn, all its rows compared.
+  for (int rows = 1; rows <= Engine::kMaxVerifyRows; ++rows) {
+    auto s = c.Fresh();
+    while (c.At(*s) < 24)
+      c.Verify(*s, rows, 1, true);
+    c.Read(*s, "verify " + std::to_string(rows) + " at each position");
+  }
+  for (int mode = 1; mode <= 2; ++mode)
+    for (int from = 0; from < 3; ++from) {
+      auto s = c.Fresh();
+      for (int i = 0; i < from; ++i)
+        c.Decode(*s, 1);
+      while (c.At(*s) < 24)
+        c.Tree(*s, mode, 3);
+      c.Read(*s, "tree branches of mode " + std::to_string(mode));
+    }
+
   // 2. Random steps of several sessions.
   std::mt19937 rng(seed);
   const auto pick = [&](int n) {
@@ -297,7 +341,7 @@ int main(int argc, char** argv) {
     for (auto& s : ss) {
       while (c.Span(*s)) {
       }
-      if (c.At(*s) + kSpare > Check::kLength)
+      if (c.At(*s) + Check::kSpare > Check::kLength)
         s = c.Fresh();
     }
     Session& s = *ss[static_cast<std::size_t>(pick(4))];
@@ -393,7 +437,8 @@ int main(int argc, char** argv) {
     c.Read(*s, "random steps");
   for (const auto& [what, n] : c.count)
     std::printf("  %-22s %ld\n", what.c_str(), n);
-  std::printf("rollback == one-token decoding: %s (%ld differences)\n",
-              c.bad == 0 ? "yes" : "NO", c.bad);
-  return c.bad == 0 ? 0 : 1;
+  (void)hipFree(c.rows_dev);
+  return c.bad;
 }
+
+}  // namespace
