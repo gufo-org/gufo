@@ -136,6 +136,9 @@ quality; successful optimizations become the default, without extra switches.
   Paths reachable only through the no-promise `experimental/` and `families/`
   headers (generated `include/gufo/ext/NO_PROMISE`) stay in `SURFACE` and the
   build ID but need no label or record; shared paths keep the rule.
+  A fix inside `cmake/GufoExtension.cmake` or `cmake/GufoExtensionDiscovery.cmake`
+  that changes no contract takes the `ext-api-not-affected` label instead, with
+  the reason in the PR body, and no record.
   Records are permanent and immutable. CMake derives the API revision from the
   active series in `include/gufo/ext/api-series.json` plus its revision-record
   count. The `baseline.md` record documents the initial contracts without advancing

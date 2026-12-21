@@ -48,6 +48,22 @@ class ApiPolicyTests(unittest.TestCase):
         new = old.copy(); new["cmake/GufoExtension.cmake"] = "function(new_contract)\nendfunction()"
         self.assertTrue(api.check_diff(lambda p: old.get(p, ""), lambda p: new.get(p, ""), []))
 
+    def test_not_affected_label_waives_only_cmake_implementation(self):
+        old = self.fixture()
+        def check(changes, labels):
+            new = old | changes
+            return api.check_diff(lambda p: old.get(p, ""), lambda p: new.get(p, ""), labels)
+        fix = {"cmake/GufoExtensionDiscovery.cmake": "function(fixed)\nendfunction()"}
+        self.assertEqual(check(fix, ["ext-api-not-affected"]), [])
+        self.assertEqual(check(fix, ["ext-api", "ext-api-not-affected"]), [])
+        self.assertTrue(check(fix, ["ext-api"]))
+        for path in ("src/runtime/cache/forward.hpp", "schemas/extension.schema.json",
+                     "cmake/GufoExtensionVersion.cmake"):
+            with self.subTest(path=path):
+                self.assertTrue(check(fix | {path: "changed"}, ["ext-api-not-affected"]))
+        series = {api.SERIES: json.dumps({"major": 0, "minor": 2, "revision_base": 0})}
+        self.assertTrue(check(fix | series, ["ext-api-not-affected"]))
+
     def test_transitive_addition_requires_policy(self):
         old = self.fixture(); new = old.copy()
         new[api.SURFACE] += "include/gufo/ext/platform/fs.hpp\nsrc/platform/os/fs.hpp\n"
