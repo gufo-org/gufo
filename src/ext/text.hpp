@@ -418,6 +418,11 @@ public:
     return prefill_prompt_end_;
   }
 
+  /// Installs the host's cancellation check for the leased request; an empty
+  /// check clears it. A runner may poll it between device calls and stop when
+  /// it returns true. The serve scheduler counts each poll as progress for
+  /// --stall-timeout-ms, so a runner must not poll it while it waits for a
+  /// device call to complete; a hung device would then look like progress.
   virtual void SetCancellationCheck(const CancellationCheck&) {}
 
   /// Set by the host for the next Prefill or PrefillThrough call only, with
