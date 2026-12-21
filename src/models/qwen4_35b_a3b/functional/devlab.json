@@ -84,6 +84,20 @@
         "cache-bridge",
         "cache-messages-loop",
         "cache-stalls"
+      ],
+      "store": "qwen4-35b-a3b-q4",
+      "ctest": [
+        {
+          "labels": [
+            "qwen4-35b-a3b-gpu"
+          ],
+          "rules": [
+            "private-qwen4-35b-a3b"
+          ],
+          "environment": {
+            "GUFO_MODELS_DIR": "store"
+          }
+        }
       ]
     }
   },

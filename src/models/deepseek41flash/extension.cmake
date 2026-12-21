@@ -200,11 +200,11 @@ _deepseek41flash_test(checkpoint_size "hip;cache"
   LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
 foreach(name IN ITEMS attention candidate_mask draft_sampling expert_store
                       hc_state_pass mmq_typed)
-  _deepseek41flash_test(${name} "hip;gpu;rdna35;quality"
+  _deepseek41flash_test(${name} "hip;gpu;rdna35;quality;deepseek41flash-gpu"
     LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
 endforeach()
 # Needs a model: GUFO_DS41_MODEL, or the first argument.
-_deepseek41flash_test(text_lora "hip;gpu;rdna35;external-model"
+_deepseek41flash_test(text_lora "hip;gpu;rdna35;external-model;deepseek41flash-gpu"
   LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
 if(TEST deepseek41flash.text_lora)
   set_tests_properties(deepseek41flash.text_lora PROPERTIES RUN_SERIAL TRUE)

@@ -24,7 +24,21 @@
       "title": "Qwen3-ASR",
       "category": "asr",
       "asset": "asr",
-      "service": "asr"
+      "service": "asr",
+      "store": "qwen3-asr",
+      "ctest": [
+        {
+          "labels": [
+            "qwen3-asr-gpu"
+          ],
+          "rules": [
+            "asr"
+          ],
+          "environment": {
+            "GUFO_MODELS_DIR": "store"
+          }
+        }
+      ]
     },
     "qwen3-asr-npu": {
       "title": "Qwen3-ASR NPU",

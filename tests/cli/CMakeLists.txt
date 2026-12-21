@@ -76,7 +76,7 @@ if (ENGINE_ENABLE_HIP)
   add_test(NAME gufo_gpu_probe COMMAND gufo
     WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
   set_tests_properties(gufo_gpu_probe PROPERTIES
-    LABELS "platform;probe;hip;gpu")
+    LABELS "platform;probe;hip;gpu;core-gpu")
 else()
   add_test(NAME gufo_cpu_probe COMMAND gufo
     WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
@@ -89,7 +89,7 @@ if (ENGINE_ENABLE_HIP)
   gufo_add_test(serve_provider_options_test
     SOURCES serve_provider_options_test.cpp
     LIBS gufo_serving gufo_llm_cli
-    LABELS hip gpu server cli extensions)
+    LABELS hip gpu server cli extensions core-gpu)
 endif()
 
 add_executable(text_cli_dispatch_test text_cli_dispatch_test.cpp

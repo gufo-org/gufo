@@ -60,6 +60,20 @@
         "cache-bridge",
         "system-injection",
         "cache"
+      ],
+      "store": "inkling-2-mini",
+      "ctest": [
+        {
+          "labels": [
+            "inkling2-gpu"
+          ],
+          "rules": [
+            "private-inkling2"
+          ],
+          "environment": {
+            "GUFO_MODELS_DIR": "store"
+          }
+        }
       ]
     }
   },

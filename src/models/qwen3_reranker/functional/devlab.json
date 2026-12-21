@@ -23,17 +23,19 @@
       "category": "rerank",
       "asset": "reranker",
       "service": "rerank",
-      "ctest": {
-        "labels": [
-          "qwen3-reranker-gpu"
-        ],
-        "rules": [
-          "rerank"
-        ],
-        "environment": {
-          "GUFO_QWEN3_RERANKER_MODEL": "asset"
+      "ctest": [
+        {
+          "labels": [
+            "qwen3-reranker-gpu"
+          ],
+          "rules": [
+            "rerank"
+          ],
+          "environment": {
+            "GUFO_QWEN3_RERANKER_MODEL": "asset"
+          }
         }
-      }
+      ]
     }
   },
   "rules": [

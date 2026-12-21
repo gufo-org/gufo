@@ -61,7 +61,21 @@
       "category": "tts",
       "asset": "tts-base",
       "service": "tts",
-      "variant": "base"
+      "variant": "base",
+      "store": "qwen3-tts",
+      "ctest": [
+        {
+          "labels": [
+            "qwen3-tts-gpu"
+          ],
+          "rules": [
+            "tts"
+          ],
+          "environment": {
+            "GUFO_MODELS_DIR": "store"
+          }
+        }
+      ]
     },
     "qwen3-tts-custom": {
       "title": "Qwen3-TTS custom",

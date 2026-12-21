@@ -1093,7 +1093,7 @@ function(gufo_qwen3_asr_register_tests)
     add_test(NAME qwen3_asr_audio_encoder_hip_test
       COMMAND qwen3_asr_audio_encoder_hip_test)
     set_tests_properties(qwen3_asr_audio_encoder_hip_test PROPERTIES
-      LABELS "hip;gpu;models;qwen3-asr;audio-encoder;quality;external-model"
+      LABELS "hip;gpu;models;qwen3-asr;audio-encoder;quality;external-model;qwen3-asr-gpu"
       SKIP_RETURN_CODE 77
       RUN_SERIAL TRUE)
 
@@ -1106,7 +1106,7 @@ function(gufo_qwen3_asr_register_tests)
     add_test(NAME qwen3_asr_text_decoder_hip_test
       COMMAND qwen3_asr_text_decoder_hip_test)
     set_tests_properties(qwen3_asr_text_decoder_hip_test PROPERTIES
-      LABELS "hip;gpu;models;qwen3-asr;text-decoder;quality;external-model"
+      LABELS "hip;gpu;models;qwen3-asr;text-decoder;quality;external-model;qwen3-asr-gpu"
       SKIP_RETURN_CODE 77
       RUN_SERIAL TRUE)
 
@@ -1117,7 +1117,7 @@ function(gufo_qwen3_asr_register_tests)
     add_test(NAME qwen3_asr_transcription_hip_test
       COMMAND qwen3_asr_transcription_hip_test)
     set_tests_properties(qwen3_asr_transcription_hip_test PROPERTIES
-      LABELS "hip;gpu;models;qwen3-asr;transcription;quality;exact;external-model"
+      LABELS "hip;gpu;models;qwen3-asr;transcription;quality;exact;external-model;qwen3-asr-gpu"
       SKIP_RETURN_CODE 77
       RUN_SERIAL TRUE)
   endif()
@@ -1151,14 +1151,14 @@ function(gufo_qwen_image_21_register_tests)
       gufo_qwen_image_21 gufo_qwen_image_21_hip hip::host)
     add_test(NAME qwen_image_21_weight_upload_test COMMAND qwen_image_21_weight_upload_test)
     set_tests_properties(qwen_image_21_weight_upload_test PROPERTIES
-      LABELS "hip;gpu;qwen-image" SKIP_RETURN_CODE 77)
+      LABELS "hip;gpu;qwen-image;qwen-image-gpu" SKIP_RETURN_CODE 77)
     add_executable(qwen_image_21_kernel_test
       ${PROJECT_SOURCE_DIR}/tests/models/qwen_image_21/kernel_test.hip)
     target_link_libraries(qwen_image_21_kernel_test PRIVATE gufo_qwen_image_21 gufo_qwen_image_21_hip
       hip::host roc::hipblas)
     add_test(NAME qwen_image_21_kernel_test COMMAND qwen_image_21_kernel_test)
     set_tests_properties(qwen_image_21_kernel_test PROPERTIES
-      LABELS "hip;gpu;qwen-image" SKIP_RETURN_CODE 77)
+      LABELS "hip;gpu;qwen-image;qwen-image-gpu" SKIP_RETURN_CODE 77)
     add_executable(qwen_image_21_probe
       ${PROJECT_SOURCE_DIR}/tools/models/qwen_image_21/probe.cpp)
     target_link_libraries(qwen_image_21_probe PRIVATE gufo_qwen_image_21 gufo_qwen_image_21_hip)
@@ -1380,7 +1380,7 @@ endfunction()
     add_test(NAME chat_template_hf_token_golden_test
       COMMAND chat_template_hf_token_golden_test)
     set_tests_properties(chat_template_hf_token_golden_test PROPERTIES
-      LABELS "gpu;hip;tokenization;chat-template;qwen;external-model"
+      LABELS "gpu;hip;tokenization;chat-template;qwen;external-model;qwen27b-gpu"
       SKIP_RETURN_CODE 77)
   endif()
 
@@ -1785,7 +1785,7 @@ endfunction()
     target_link_libraries(qwen3_tts_synthesis_hip_test PRIVATE gufo_qwen3_tts gufo_qwen3_tts_hip)
     add_test(NAME qwen3_tts_synthesis_hip_test COMMAND qwen3_tts_synthesis_hip_test)
     set_tests_properties(qwen3_tts_synthesis_hip_test PROPERTIES
-      LABELS "hip;gpu;models;qwen3-tts;quality;external-model;slow" SKIP_RETURN_CODE 77)
+      LABELS "hip;gpu;models;qwen3-tts;quality;external-model;slow;qwen3-tts-gpu" SKIP_RETURN_CODE 77)
     add_executable(qwen3_tts_speech_decoder_hip_test
       tests/models/qwen3_tts/speech_decoder_hip_test.cpp)
     target_link_libraries(qwen3_tts_speech_decoder_hip_test PRIVATE
@@ -1793,7 +1793,7 @@ endfunction()
     add_test(NAME qwen3_tts_speech_decoder_hip_test
       COMMAND qwen3_tts_speech_decoder_hip_test)
     set_tests_properties(qwen3_tts_speech_decoder_hip_test PROPERTIES
-      LABELS "hip;gpu;rdna35;models;qwen3-tts;speech-decoder;audio;quality;external-model;slow;opt-qwen3-tts-device-copy"
+      LABELS "hip;gpu;rdna35;models;qwen3-tts;speech-decoder;audio;quality;external-model;slow;opt-qwen3-tts-device-copy;qwen3-tts-gpu"
       SKIP_RETURN_CODE 77)
     add_executable(qwen3_tts_talker_hip_prefill_test
       tests/models/qwen3_tts/talker_hip_prefill_test.cpp)
@@ -1802,7 +1802,7 @@ endfunction()
     add_test(NAME qwen3_tts_talker_hip_prefill_test
       COMMAND qwen3_tts_talker_hip_prefill_test)
     set_tests_properties(qwen3_tts_talker_hip_prefill_test PROPERTIES
-      LABELS "hip;gpu;rdna35;models;qwen3-tts;talker;prefill;quality;external-model;slow"
+      LABELS "hip;gpu;rdna35;models;qwen3-tts;talker;prefill;quality;external-model;slow;qwen3-tts-gpu"
       SKIP_RETURN_CODE 77)
 
     add_executable(qwen3_tts_variant_talker_hip_test
@@ -1812,7 +1812,7 @@ endfunction()
     add_test(NAME qwen3_tts_variant_talker_hip_test
       COMMAND qwen3_tts_variant_talker_hip_test)
     set_tests_properties(qwen3_tts_variant_talker_hip_test PROPERTIES
-      LABELS "hip;gpu;rdna35;models;qwen3-tts;talker;voice-design;base;quality;external-model;slow"
+      LABELS "hip;gpu;rdna35;models;qwen3-tts;talker;voice-design;base;quality;external-model;slow;qwen3-tts-gpu"
       SKIP_RETURN_CODE 77)
 
     # The NPU Base encoders against the GPU ones (needs both; label npu).
@@ -1838,7 +1838,7 @@ endfunction()
     add_test(NAME qwen3_tts_base_encoders_hip_test
       COMMAND qwen3_tts_base_encoders_hip_test)
     set_tests_properties(qwen3_tts_base_encoders_hip_test PROPERTIES
-      LABELS "hip;gpu;rdna35;models;qwen3-tts;base;speech-encoder;speaker-encoder;quality;external-model;slow"
+      LABELS "hip;gpu;rdna35;models;qwen3-tts;base;speech-encoder;speaker-encoder;quality;external-model;slow;qwen3-tts-gpu"
       SKIP_RETURN_CODE 77)
     endif()
 
@@ -1995,7 +1995,7 @@ endfunction()
         ${GUFO_QWEN_LIBRARIES} hip::host)
       add_test(NAME persistent_deltanet_test COMMAND persistent_deltanet_test)
       set_tests_properties(persistent_deltanet_test PROPERTIES
-        LABELS "hip;gpu;kernels;deltanet;speculative")
+        LABELS "hip;gpu;kernels;deltanet;speculative;qwen27b-gpu")
     endif()
 
     add_subdirectory(tests/runtime/speculative)
