@@ -34,7 +34,7 @@ add_qwen27b_test(qwen27b_continuation_layout_test continuation_layout_test.cpp
 
 if (ENGINE_ENABLE_HIP)
   add_qwen27b_test(qwen27b_text_lora_test text_lora_test.cpp
-    "hip;gpu;external-model;correctness;qwen27b-gpu")
+    "hip;gpu;external-model;correctness;qwen27b-gpu-slow")
   target_link_libraries(qwen27b_text_lora_test PRIVATE gufo_serving)
   set_tests_properties(qwen27b_text_lora_test PROPERTIES RUN_SERIAL TRUE)
   add_executable(qwen27b_continuation_adapter_test EXCLUDE_FROM_ALL
@@ -55,17 +55,17 @@ if (ENGINE_ENABLE_HIP)
       LABELS "qwen27b;gpu;hip;cli;external-model" SKIP_RETURN_CODE 77)
   endif()
   add_qwen27b_test(qwen27b_target_test target_test.cpp
-    "gpu;hip;target;external-model;qwen27b-gpu")
+    "gpu;hip;target;external-model;qwen27b-gpu-slow")
   # target_test.cpp reports its logits through the shared comparison support.
   target_link_libraries(qwen27b_target_test PRIVATE gufo_compare)
   add_qwen27b_test(qwen_dflash_gpu_test dflash_test.cpp
     "gpu;hip;dflash;dflash2;external-model;qwen27b-gpu")
   add_qwen27b_test(qwen27b_wide_verification_test wide_verification_test.cpp
-    "gpu;hip;target;dflash2;external-model;qwen27b-gpu")
+    "gpu;hip;target;dflash2;external-model;qwen27b-gpu-slow")
   # In-pass prompt checkpoints (PrefillThrough) against steps ending at each
   # boundary, in AR and DFlash2 modes; DFlash2 needs GUFO_QWEN27B_DFLASH_MODEL.
   add_qwen27b_test(qwen27b_in_pass_test in_pass_test.cpp
-    "gpu;hip;cache;dflash2;external-model;qwen27b-gpu")
+    "gpu;hip;cache;dflash2;external-model;qwen27b-gpu-slow")
   set_tests_properties(qwen27b_in_pass_test PROPERTIES RUN_SERIAL TRUE)
   add_qwen27b_test(qwen_dflash_upload_lifetime_test
     dflash_upload_lifetime_test.cpp "gpu;hip;dflash2;external-model;qwen27b-gpu")
@@ -96,7 +96,7 @@ if (ENGINE_ENABLE_HIP)
   target_link_options(qwen_vision_prepare_test PRIVATE -Wl,--wrap=hipMemcpyAsync)
   add_test(NAME inference_backend_gpu_test COMMAND inference_backend_gpu_test)
   set_tests_properties(inference_backend_gpu_test PROPERTIES
-    LABELS "qwen27b;hip;gpu;server;correctness;external-model;qwen27b-gpu"
+    LABELS "qwen27b;hip;gpu;server;correctness;external-model;qwen27b-gpu-slow"
     SKIP_RETURN_CODE 77)
 
 endif()

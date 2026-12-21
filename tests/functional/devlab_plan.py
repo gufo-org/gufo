@@ -57,12 +57,16 @@ FALLBACK_RULE = 'unmapped-conservative-fallback'
 
 
 def validate_ctest(data):
-    """Each model's `ctest` is a list of groups, each gating its labels by rule ids."""
+    """Each model's `ctest` is a list of groups, each gating its labels by rule ids.
+
+    A group with no rules runs on release runs only.
+    """
     rules = {rule['id'] for rule in data['rules']} | {FALLBACK_RULE}
     for key, model in data['models'].items():
         for group in model.get('ctest', []):
-            if set(group) - {'labels', 'rules', 'environment'} or not group.get('labels') or not group.get('rules'):
-                raise ValueError(f'{key}: a CTest group needs labels and rules, and optionally environment')
+            if set(group) - {'labels', 'rules', 'environment'} or not group.get('labels') or not isinstance(
+                    group.get('rules'), list):
+                raise ValueError(f'{key}: a CTest group needs labels and a rules list, and optionally environment')
             unknown = sorted(set(group['rules']) - rules)
             if unknown:
                 raise ValueError(f"{key}: unknown CTest rules {', '.join(unknown)}")

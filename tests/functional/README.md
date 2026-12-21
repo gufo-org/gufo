@@ -465,7 +465,9 @@ uploaded results.
 
 A group runs when one of its rules selected the model for a changed path
 (`unmapped-conservative-fallback` names the rule for unmapped paths), and on
-every release (`full`) run. A label two selected models carry runs once, on the
+every release (`full`) run. A group with an empty `rules` list runs on release
+runs only; it holds the slow weight-backed tests, so a model's own PRs stay
+within a few minutes. A label two selected models carry runs once, on the
 first model in id order. The groups and their gating:
 
 | Label | Job | Rules |
@@ -473,6 +475,7 @@ first model in id order. The groups and their gating:
 | `core-gpu` | `flash-next-q4` | `shared-infrastructure`, `shared-text`, unmapped paths |
 | `qwen4exp-kernels` | `flash-next-q4`; `qwen27-q4` for the shared Qwen kernels | `shared-qwen4exp`; `shared-qwen-kernels` |
 | `<model>-gpu` | the model's job | the model's own rules (`private-qwen27`, `embedding`, ...) |
+| `qwen38-flash-next-gpu-slow`, `qwen27b-gpu-slow` | the model's job | none: release runs only |
 
 Tests that always skip under CTest (they need command-line arguments or an
 adapter no store holds) carry no Devlab label.

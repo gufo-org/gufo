@@ -81,6 +81,15 @@
           "rules": [
             "shared-qwen-kernels"
           ]
+        },
+        {
+          "labels": [
+            "qwen27b-gpu-slow"
+          ],
+          "rules": [],
+          "environment": {
+            "GUFO_MODELS_DIR": "store"
+          }
         }
       ]
     }

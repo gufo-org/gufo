@@ -738,6 +738,19 @@ class GpuTestsTest(unittest.TestCase):
                          {'embedding-gemma2': ['embedding-gemma2-gpu']})
         self.assertEqual(self.labels('docs/internal/testing.md'), {})
 
+    def test_slow_groups_run_on_release_runs_only(self):
+        # A model's own PR runs its fast weight-backed tests; the slow ones wait for release runs.
+        self.assertEqual(self.labels('src/models/qwen38_flash_next/engine.cpp', 'src/models/qwen/engine.cpp'),
+                         {'flash-next-q4': ['qwen38-flash-next-gpu'], 'qwen27-q4': ['qwen27b-gpu']})
+        release = self.labels('src/models/qwen38_flash_next/engine.cpp', 'src/models/qwen/engine.cpp', tier='full')
+        self.assertIn('qwen38-flash-next-gpu-slow', release['flash-next-q4'])
+        self.assertIn('qwen27b-gpu-slow', release['qwen27-q4'])
+        data = devlab_models.registry()
+        missing = {**data, 'models': {**data['models'], 'qwen27-q4': {
+            **data['models']['qwen27-q4'], 'ctest': [{'labels': ['qwen27-gpu']}]}}}
+        with self.assertRaisesRegex(ValueError, 'needs labels and a rules list'):
+            devlab_plan.select(['src/models/qwen/engine.cpp'], missing)
+
     def test_release_runs_carry_every_selected_models_labels_once(self):
         data = devlab_models.registry()
         selected = self.labels('src/serving/api/http_server.cpp', tier='full')

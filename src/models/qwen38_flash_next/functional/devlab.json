@@ -70,6 +70,15 @@
           "environment": {
             "GUFO_MODELS_DIR": "store"
           }
+        },
+        {
+          "labels": [
+            "qwen38-flash-next-gpu-slow"
+          ],
+          "rules": [],
+          "environment": {
+            "GUFO_MODELS_DIR": "store"
+          }
         }
       ]
     }
