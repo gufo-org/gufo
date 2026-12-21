@@ -153,6 +153,11 @@ __global__ __launch_bounds__(kChunkThreads) void ChunkTopKernel(
 
 /// Persistent fused SignScores + ChunkTop (chunk size 2048, k 3072).
 /// Builds the 48 KiB sign LUT once per block and keeps scores in registers.
+/// kPair (n even): thread t of a chunk takes its rows 2t and 2t + 1, one
+/// 8-byte load a word (else rows t and t + 1024). The picks are the same:
+/// each round takes the chunk's largest (value, lowest row) wherever its
+/// rows sit.
+template<bool kPair>
 __global__ __launch_bounds__(kSignThreads, 1) void SignScoresChunkTopKernel(
     const std::uint32_t* __restrict__ bits, const float* __restrict__ scale,
     int n, const float* __restrict__ x, int k, std::int32_t* __restrict__ ids) {
@@ -175,8 +180,8 @@ __global__ __launch_bounds__(kSignThreads, 1) void SignScoresChunkTopKernel(
   const int num_chunks = (n + 2 * kSignThreads - 1) / (2 * kSignThreads);
   for (int chunk = blockIdx.x; chunk < num_chunks; chunk += gridDim.x) {
     const int base = chunk * (2 * kSignThreads);
-    const int r0 = base + tid;
-    const int r1 = base + kSignThreads + tid;
+    const int r0 = kPair ? base + 2 * tid : base + tid;
+    const int r1 = kPair ? r0 + 1 : base + kSignThreads + tid;
     const bool valid0 = r0 < n;
     const bool valid1 = r1 < n;
     float acc0 = 0.0f;
@@ -184,8 +189,17 @@ __global__ __launch_bounds__(kSignThreads, 1) void SignScoresChunkTopKernel(
 #pragma unroll 4
     for (int w = 0; w < kSignGroups / 8; ++w) {
       const std::size_t woff = static_cast<std::size_t>(w) * n;
-      const std::uint32_t word0 = valid0 ? bits[woff + r0] : 0u;
-      const std::uint32_t word1 = valid1 ? bits[woff + r1] : 0u;
+      std::uint32_t word0, word1;
+      if constexpr (kPair) {
+        const uint2 p2 =
+            valid1 ? *reinterpret_cast<const uint2*>(bits + woff + r0)
+                   : uint2{valid0 ? bits[woff + r0] : 0u, 0u};
+        word0 = p2.x;
+        word1 = p2.y;
+      } else {
+        word0 = valid0 ? bits[woff + r0] : 0u;
+        word1 = valid1 ? bits[woff + r1] : 0u;
+      }
       const float* l = lut + w * 8 * 16;
 #pragma unroll
       for (int j = 0; j < 8; ++j)
@@ -402,8 +416,13 @@ void SignScoresChunkTop(hipStream_t s, const SignMatrix& w, const float* x,
   constexpr unsigned kWgps = 40;
   const unsigned per = (chunks + kWgps - 1) / kWgps;
   const unsigned grid = (chunks + per - 1) / per;
-  SignScoresChunkTopKernel<<<grid, kSignThreads, 0, s>>>(w.bits, w.scale, w.n,
-                                                         x, k, ids);
+  // Row pairs: 442 -> 421 us at 262,144 rows (fewer, wider loads).
+  if (w.n % 2 == 0)
+    SignScoresChunkTopKernel<true><<<grid, kSignThreads, 0, s>>>(
+        w.bits, w.scale, w.n, x, k, ids);
+  else
+    SignScoresChunkTopKernel<false><<<grid, kSignThreads, 0, s>>>(
+        w.bits, w.scale, w.n, x, k, ids);
 }
 
 void GatherGemvQ8(hipStream_t s, const Q8Matrix& w, const std::int32_t* rows,
