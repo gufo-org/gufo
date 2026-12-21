@@ -160,20 +160,21 @@ public:
   // Makes room for the wide rows in the expert cache and maps them when the
   // reads they save outweigh what they cost (Worthwhile). Otherwise the
   // prompt keeps the default batch; a prompt they do not pay for yet asks
-  // again at its next pass, with what that pass measured.
-  void Acquire(Session& session, std::size_t remaining) {
+  // again at its next pass, with what that pass measured. True when too few
+  // rows are measured to tell: the caller then runs one default pass only.
+  [[nodiscard]] bool Acquire(Session& session, std::size_t remaining) {
     const std::lock_guard lock(mutex_);
     auto* store = model_->ExpertStore();
     const std::uint64_t bytes = session.WideScratchBytes(remaining);
     if (owner_ || refused_ == &session || !bytes)
-      return;
+      return false;
     const auto start = std::chrono::steady_clock::now();
     const std::uint64_t need =
         bytes + (store ? store->FloorBytes() : 0) + kWidePrefillMarginBytes;
     const std::uint64_t available = Available(store);
     if (store && !Worthwhile(store->GetStats(), remaining, bytes,
                              available < need ? need - available : 0))
-      return;
+      return store->GetStats().narrow_tokens < kMinMeasuredRows;
     const std::uint64_t released =
         store && available < need ? store->Release(need - available) : 0;
     const bool held = store && available < need;
@@ -205,6 +206,7 @@ public:
             ms(start, mapping) + " map_ms=" + ms(mapping, end) +
             " available_before_bytes=" + std::to_string(available) +
             " available_after_release_bytes=" + std::to_string(after));
+    return false;
   }
 
   // Ends `session`'s prompt: releases the rows if it holds them.
@@ -266,6 +268,10 @@ private:
   static std::uint64_t Available(const expert_stream::Store* store) {
     return store ? store->AvailableBytes() : ext::HostAvailableBytes();
   }
+
+  // Below this the default passes have not measured enough to go by; the
+  // prompt's first pass adds its own rows.
+  static constexpr std::uint64_t kMinMeasuredRows = 256;
   // Whether wide passes for the `remaining` rows of a prompt save more than
   // their `bytes` of rows cost, with `evicted` bytes of the expert cache given
   // back for them. Wide passes save the reads a prompt's default passes
@@ -282,9 +288,6 @@ private:
   // Halo serving from GTT makes GPU pages at 0.6-0.8 GB/s.
   bool Worthwhile(const expert_stream::Stats& stats, std::uint64_t remaining,
                   std::uint64_t bytes, std::uint64_t evicted) const {
-    // Below this the default passes have not measured enough to go by; the
-    // prompt's first pass adds its own rows.
-    constexpr std::uint64_t kMinMeasuredRows = 256;
     constexpr std::uint64_t kMinReadBytesPerRow = std::uint64_t{12} << 20;
     // The measured wait bounds the saving from above: it comes mostly from
     // the first, cold passes, and a pass admits what it reuses, so later
@@ -906,8 +909,9 @@ public:
     const std::size_t whole_end =
         std::max(prompt.size(), state.prefill_prompt_end());
     if (max_input_tokens > model_->PrefillBatch() &&
-        deepseek.session().WantsWidePrefill(whole_end - offset)) {
-      wide_->Acquire(deepseek.session(), whole_end - offset);
+        deepseek.session().WantsWidePrefill(whole_end - offset) &&
+        wide_->Acquire(deepseek.session(), whole_end - offset)) {
+      max_input_tokens = model_->PrefillBatch();
     }
     // A prompt that fails ends here, as one that reaches its end.
     struct EndOnThrow {
