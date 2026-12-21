@@ -1196,6 +1196,8 @@ TEST_CASE("RamCacheOffWithDiskCommitsOnlyStagingBacking") {
       resources->commit_backing = [this](std::size_t bytes) {
         committed = bytes;
       };
+      resources->committed_backing_bytes = [] { return std::size_t{0}; };
+      resources->backing_limit = [] { return "host_reserve"; };
       return resources;
     }
   };
@@ -1367,6 +1369,394 @@ TEST_CASE("TrimmedRamBudgetIsReported") {
   ComponentTextCache off(std::make_shared<TrimRunner>(), 1, 3 << 20, {}, false,
                          4 << 20, false);
   assert(off.ram_budget() == 0);
+}
+// A runner with an adjustable claim ceiling that records its cache backing
+// commits, for admission tests that do not allocate device memory.
+class BorrowAdmissionRunner final : public Runner {
+public:
+  mutable std::size_t committed{};
+  mutable std::size_t commits{};
+  std::size_t claim_ceiling{};
+  bool report_committed{};
+  std::size_t reported_committed{};
+  const char* reported_limit{};
+  const char* reported_load_limit{};
+  bool throw_commit{};
+  TextRunnerResourceClaim ResourceClaim() const override {
+    auto claim = Runner::ResourceClaim();
+    claim.retained_snapshot_ceiling_bytes = claim_ceiling;
+    return claim;
+  }
+  std::unique_ptr<ComponentCacheResources> CreateComponentCacheResources(
+      cache::ResourceLedger& ledger, std::size_t ram) const override {
+    auto resources = Runner::CreateComponentCacheResources(ledger, ram);
+    resources->commit_backing = [this](std::size_t bytes) {
+      ++commits;
+      committed = bytes;
+      if (throw_commit)
+        throw std::bad_alloc();
+    };
+    if (report_committed) {
+      resources->committed_backing_bytes = [this] {
+        return reported_committed;
+      };
+      resources->backing_limit = [this]() -> const char* {
+        return reported_limit;
+      };
+      resources->backing_load_limit = [this]() -> const char* {
+        return reported_load_limit;
+      };
+    }
+    return resources;
+  }
+};
+// A provider whose backing commits on demand, as HIP does: below the free
+// floor the cache starts with nothing committed, and a capture grows the
+// backing once host memory rises above the floor.
+class DeferredBackingRunner final : public Runner {
+public:
+  mutable std::size_t capacity{}, committed{}, commits{}, grows{};
+  mutable const char* load_limit{};
+  static bool CanGrow() {
+    return mem::HostAvailableBytes() > mem::HostFreeFloorBytes();
+  }
+  std::unique_ptr<ComponentCacheResources> CreateComponentCacheResources(
+      cache::ResourceLedger& ledger, std::size_t ram) const override {
+    auto resources = Runner::CreateComponentCacheResources(ledger, ram);
+    const auto allocate = resources->allocate;
+    resources->commit_backing = [this](std::size_t budget) {
+      ++commits;
+      capacity = budget;
+      load_limit = CanGrow() ? nullptr : "host_free_floor";
+      committed =
+          CanGrow() ? std::min(cache::kPreparedBackingBytes, capacity) : 0;
+    };
+    resources->committed_backing_bytes = [this] { return committed; };
+    resources->backing_capacity_bytes = [this] { return capacity; };
+    resources->backing_load_limit = [this]() -> const char* {
+      return load_limit;
+    };
+    resources->allocate = [this,
+                           allocate](const cache::PayloadRequest& request) {
+      if (committed < request.bytes && CanGrow()) {
+        committed = std::min(cache::kPreparedBackingBytes, capacity);
+        ++grows;
+      }
+      if (committed < request.bytes)
+        throw cache::ResourceExhausted();
+      return allocate(request);
+    };
+    return resources;
+  }
+};
+// Below the free floor the cache loads, warns once that backing is deferred
+// and commits nothing; after host headroom rises above the floor a later
+// capture grows the backing and succeeds.
+TEST_CASE("DeferredBackingWarnsAndRecovers") {
+  constexpr std::size_t kBudget = std::size_t{16} << 20;
+  constexpr std::size_t kOutstanding = std::size_t{64} << 20;
+  constexpr std::uint64_t kFloor = std::uint64_t{8} << 30;
+  constexpr std::uint64_t kBelow = kFloor - (std::uint64_t{1} << 30);
+  constexpr std::uint64_t kAbove = kFloor + (std::uint64_t{2} << 30);
+  auto& ledger = mem::StateLedger::Process();
+  const auto previous_grant = ledger.LenderGrantBytes();
+  OutstandingStateScope outstanding(kOutstanding);
+  auto runner = std::make_shared<DeferredBackingRunner>();
+  const std::vector<TextRunnerToken> prompt{10, 11, 12, 13, 14, 15, 16, 17, 18};
+  const auto capture = [&](ComponentTextCache& cache, bool succeeds) {
+    auto lease = cache.Acquire(prompt, {}, {}, true, 0, true);
+    auto& state = dynamic_cast<State&>(lease->state());
+    runner->adapter->Append(state.slot, prompt, prompt);
+    assert(lease->TryReserveSnapshot(lease->CaptureBytes(), prompt.size(),
+                                     false, SnapshotPurpose::kContinuation,
+                                     prompt));
+    bool captured = false;
+    try {
+      captured = lease->Capture() != nullptr;
+    } catch (const cache::ResourceExhausted&) {
+    }
+    assert(captured == succeeds);
+    lease->Invalidate();
+  };
+  gufo::mem::HostBudgetTesting host(kBelow, kFloor);
+  const auto log = CaptureCacheLog([&] {
+    ComponentTextCache cache(runner, 1, kBudget, std::nullopt, false, 0, true);
+    assert(cache.ram_budget() == kBudget);
+    assert(runner->commits == 1 && runner->committed == 0);
+    capture(cache, false);
+    host.available_bytes = kAbove;
+    capture(cache, true);
+    assert(runner->committed == kBudget && runner->grows == 1);
+  });
+  const auto deferred = LogLines(log, "event=backing_deferred");
+  assert(deferred.size() == 1);
+  assert(deferred[0].find(
+             " budget_bytes=" + std::to_string(kBudget) +
+             " committed_bytes=0 prepared_bytes=" + std::to_string(kBudget) +
+             " borrowable_bytes=" + std::to_string(kOutstanding) +
+             " usable_borrow_bytes=0 host_free_floor_bytes=" +
+             std::to_string(kFloor) + " reason=host_free_floor ") !=
+         std::string::npos);
+  assert(deferred[0].find("the cache grows once the host frees memory") !=
+         std::string::npos);
+  assert(deferred[0].find("--cache-ram-bytes off") != std::string::npos);
+  assert(ledger.LenderGrantBytes() == previous_grant);
+  assert(ledger.OutstandingBytes() == kOutstanding);
+  assert(ledger.BorrowableBytes() == kOutstanding);
+  assert(ledger.ChargedBytes() == 0);
+}
+// Host headroom above the free floor backs borrowed state pages: automatic
+// and explicit caches both load, grant no more than that usable borrow, and
+// can capture payloads into the backing.
+TEST_CASE("BorrowableAdmissionAboveFloorLoads") {
+  constexpr std::size_t kOutstanding = std::size_t{64} << 20;
+  constexpr std::uint64_t kFloor = std::uint64_t{8} << 30;
+  constexpr std::uint64_t kAvailable = kFloor + (std::uint64_t{2} << 30);
+  auto& ledger = mem::StateLedger::Process();
+  const auto previous_grant = ledger.LenderGrantBytes();
+  OutstandingStateScope outstanding(kOutstanding);
+  gufo::mem::HostBudgetTesting host(kAvailable, kFloor);
+  const std::vector<TextRunnerToken> prompt{10, 11, 12, 13, 14, 15, 16, 17, 18};
+  const auto capture = [&](Runner& runner, ComponentTextCache& cache) {
+    auto lease = cache.Acquire(prompt, {}, {}, true, 0, true);
+    auto& state = dynamic_cast<State&>(lease->state());
+    runner.adapter->Append(state.slot, prompt, prompt);
+    assert(lease->TryReserveSnapshot(lease->CaptureBytes(), prompt.size(),
+                                     false, SnapshotPurpose::kContinuation,
+                                     prompt));
+    auto snapshot = lease->Capture();
+    assert(snapshot);
+    lease->Invalidate();
+  };
+  {
+    auto runner = std::make_shared<BorrowAdmissionRunner>();
+    std::size_t budget{};
+    const auto log = CaptureCacheLog([&] {
+      ComponentTextCache cache(runner, 1, 16 << 20, std::nullopt, false, 0,
+                               true);
+      budget = cache.ram_budget();
+      assert(runner->commits == 1 && runner->committed == (16 << 20));
+      capture(*runner, cache);
+    });
+    assert(budget == (16 << 20));
+    const auto configured = LogLines(log, "event=configured");
+    assert(configured.size() == 1);
+    assert(configured[0].find(" capacity_bytes=" + std::to_string(16 << 20) +
+                              " ") != std::string::npos);
+    assert(configured[0].find(
+               " borrowable_bytes=" + std::to_string(kOutstanding) +
+               " usable_borrow_bytes=" + std::to_string(kOutstanding) +
+               " own_grant_bytes=0") != std::string::npos);
+  }
+  {
+    auto runner = std::make_shared<BorrowAdmissionRunner>();
+    std::size_t committed{};
+    const auto log = CaptureCacheLog([&] {
+      TextRunnerPool pool(runner, 1);
+      committed = runner->committed;
+      assert(committed == kOutstanding);
+      auto request = pool.Acquire(prompt);
+      Prefill(request);
+      assert(Generate(request) != 0);
+      (void)request.Commit();
+    });
+    assert(committed == kOutstanding);
+    const auto configured = LogLines(log, "event=configured");
+    assert(configured.size() == 1);
+    assert(configured[0].find(
+               " borrowable_bytes=" + std::to_string(kOutstanding) +
+               " usable_borrow_bytes=" + std::to_string(kOutstanding) +
+               " own_grant_bytes=0") != std::string::npos);
+  }
+  {
+    auto runner = std::make_shared<BorrowAdmissionRunner>();
+    std::size_t committed{};
+    const auto log = CaptureCacheLog([&] {
+      TextRunnerPool pool(runner, 1, std::nullopt,
+                          {.capacity_bytes = 128ULL << 20});
+      committed = runner->committed;
+      auto request = pool.Acquire(prompt);
+      Prefill(request);
+      assert(Generate(request) != 0);
+      (void)request.Commit();
+    });
+    assert(committed == kOutstanding);
+    const auto trimmed = LogLines(log, "event=ram_cache_trimmed");
+    assert(trimmed.size() == 1);
+    assert(trimmed[0].find(" requested_bytes=" + std::to_string(128ULL << 20) +
+                           " capacity_bytes=" + std::to_string(kOutstanding)) !=
+           std::string::npos);
+  }
+  assert(ledger.LenderGrantBytes() == previous_grant);
+  assert(ledger.OutstandingBytes() == kOutstanding);
+  assert(ledger.ChargedBytes() == 0);
+}
+// With no usable borrow below the free floor, an own host ceiling still
+// grants the cache's own share, and it remains its lender grant.
+TEST_CASE("OwnCeilingBelowFloorKeepsOwnGrant") {
+  constexpr std::size_t kOutstanding = std::size_t{64} << 20;
+  constexpr std::size_t kCeiling = std::size_t{4} << 20;
+  constexpr std::uint64_t kFloor = std::uint64_t{12} << 30;
+  constexpr std::uint64_t kAvailable = std::uint64_t{7} << 30;
+  auto& ledger = mem::StateLedger::Process();
+  const auto previous_grant = ledger.LenderGrantBytes();
+  OutstandingStateScope outstanding(kOutstanding);
+  gufo::mem::HostBudgetTesting host(kAvailable, kFloor);
+  auto runner = std::make_shared<BorrowAdmissionRunner>();
+  runner->claim_ceiling = kCeiling;
+  std::size_t budget{};
+  const auto log = CaptureCacheLog([&] {
+    ComponentTextCache cache(runner, 1, kCeiling, std::nullopt, false, kCeiling,
+                             true);
+    budget = cache.ram_budget();
+    assert(ledger.LenderGrantBytes() == previous_grant + budget);
+  });
+  assert(budget == kCeiling);
+  assert(runner->committed == kCeiling);
+  assert(LogLines(log, "event=ram_cache_refused").empty());
+  const auto configured = LogLines(log, "event=configured");
+  assert(configured.size() == 1);
+  assert(configured[0].find(" capacity_bytes=" + std::to_string(kCeiling) +
+                            " ") != std::string::npos);
+  assert(
+      configured[0].find(" borrowable_bytes=" + std::to_string(kOutstanding) +
+                         " usable_borrow_bytes=0 own_grant_bytes=" +
+                         std::to_string(kCeiling)) != std::string::npos);
+  assert(ledger.LenderGrantBytes() == previous_grant);
+  assert(ledger.ChargedBytes() == 0);
+}
+// An explicit pool budget is the upper bound the backing may grow into, so
+// borrowable state keeps it even below the free floor; without lending the
+// claim ceiling trims it.
+TEST_CASE("PoolRamExplicitKeepsRawBorrowable") {
+  constexpr std::size_t kCeiling = std::size_t{2} << 20;
+  constexpr std::size_t kRequested = std::size_t{8} << 20;
+  constexpr std::size_t kOutstanding = std::size_t{64} << 20;
+  const std::vector<TextRunnerToken> prompt{10, 11, 12, 13, 14, 15, 16, 17, 18};
+  auto& ledger = mem::StateLedger::Process();
+  const auto previous_grant = ledger.LenderGrantBytes();
+  const auto check = [&](std::size_t expected, bool trimmed) {
+    const auto log = CaptureCacheLog([&] {
+      auto runner = std::make_shared<BorrowAdmissionRunner>();
+      runner->claim_ceiling = kCeiling;
+      TextRunnerPool pool(runner, 1, std::nullopt,
+                          {.capacity_bytes = kRequested});
+      assert(runner->committed == expected);
+      auto request = pool.Acquire(prompt);
+      Prefill(request);
+      assert(Generate(request) != 0);
+      (void)request.Commit();
+    });
+    const auto lines = LogLines(log, "event=ram_cache_trimmed");
+    if (trimmed) {
+      assert(lines.size() == 1);
+      assert(lines[0].find(" requested_bytes=" + std::to_string(kRequested) +
+                           " capacity_bytes=" + std::to_string(expected)) !=
+             std::string::npos);
+    } else {
+      assert(lines.empty());
+    }
+  };
+  // Without lending there is no borrowable state.
+  assert(ledger.BorrowableBytes() == 0);
+  check(kCeiling, true);
+  {
+    constexpr std::uint64_t kFloor = std::uint64_t{8} << 30;
+    OutstandingStateScope outstanding(kOutstanding);
+    {
+      gufo::mem::HostBudgetTesting host(kFloor - (std::uint64_t{1} << 30),
+                                        kFloor);
+      check(kRequested, false);
+    }
+    {
+      gufo::mem::HostBudgetTesting host(kFloor + (std::uint64_t{1} << 20),
+                                        kFloor);
+      check(kRequested, false);
+    }
+  }
+  assert(ledger.LenderGrantBytes() == previous_grant);
+  assert(ledger.ChargedBytes() == 0);
+}
+// A provider that committed less than its prepared reserve keeps serving and
+// logs one deferred-backing warning naming the load-time reason; a full
+// reserve or a provider without committed bytes logs none.
+TEST_CASE("DeferredBackingWarningNamesReason") {
+  constexpr std::size_t kBudget = std::size_t{2} << 20;
+  constexpr std::size_t kCeiling = std::size_t{4} << 20;
+  auto& ledger = mem::StateLedger::Process();
+  const auto previous_grant = ledger.LenderGrantBytes();
+  for (const auto& [committed, reason] :
+       {std::pair{std::size_t{0}, "host_reserve"},
+        std::pair{std::size_t{0}, "own_share"},
+        std::pair{std::size_t{0}, "device_heap_reserve"},
+        std::pair{std::size_t{4096}, "host_reserve"}}) {
+    auto runner = std::make_shared<BorrowAdmissionRunner>();
+    runner->claim_ceiling = kCeiling;
+    runner->report_committed = true;
+    runner->reported_committed = committed;
+    runner->reported_limit = reason;
+    runner->reported_load_limit = reason;
+    const auto log = CaptureCacheLog([&] {
+      ComponentTextCache cache(runner, 1, kBudget, std::nullopt, false, 0,
+                               true);
+      assert(cache.ram_budget() == kBudget);
+    });
+    assert(runner->commits == 1);
+    const auto deferred = LogLines(log, "event=backing_deferred");
+    assert(deferred.size() == 1);
+    assert(deferred[0].find(" budget_bytes=" + std::to_string(kBudget) +
+                            " committed_bytes=" + std::to_string(committed) +
+                            " prepared_bytes=" + std::to_string(kBudget) +
+                            " ") != std::string::npos);
+    assert(deferred[0].find(" reason=" + std::string(reason) + " ") !=
+           std::string::npos);
+    assert(deferred[0].find("--cache-ram-bytes off") != std::string::npos);
+    assert(LogLines(log, "event=ram_cache_refused").empty());
+    assert(LogLines(log, "event=configured").size() == 1);
+    assert(ledger.LenderGrantBytes() == previous_grant);
+    assert(ledger.ChargedBytes() == 0);
+  }
+  {
+    auto runner = std::make_shared<BorrowAdmissionRunner>();
+    runner->claim_ceiling = kCeiling;
+    runner->report_committed = true;
+    runner->reported_committed = kBudget;
+    const auto log = CaptureCacheLog([&] {
+      ComponentTextCache cache(runner, 1, kBudget, std::nullopt, false, 0,
+                               true);
+      assert(cache.ram_budget() == kBudget);
+    });
+    assert(LogLines(log, "event=backing_deferred").empty());
+  }
+  {
+    auto runner = std::make_shared<BorrowAdmissionRunner>();
+    runner->claim_ceiling = kCeiling;
+    ComponentTextCache cache(runner, 1, kBudget, std::nullopt, false, 0, true);
+    assert(cache.ram_budget() == kBudget);
+    assert(runner->commits == 1 && runner->committed == kBudget);
+  }
+  assert(ledger.LenderGrantBytes() == previous_grant);
+  assert(ledger.ChargedBytes() == 0);
+}
+// An exception after the lender grant is added releases it, so a failed load
+// does not leave promised state refinanced for the rest of the process.
+TEST_CASE("BackingCommitFailureReleasesLenderGrant") {
+  constexpr std::size_t kBudget = std::size_t{2} << 20;
+  constexpr std::size_t kCeiling = std::size_t{4} << 20;
+  auto& ledger = mem::StateLedger::Process();
+  const auto previous_grant = ledger.LenderGrantBytes();
+  auto runner = std::make_shared<BorrowAdmissionRunner>();
+  runner->claim_ceiling = kCeiling;
+  runner->throw_commit = true;
+  bool threw = false;
+  try {
+    ComponentTextCache cache(runner, 1, kBudget, std::nullopt, false, 0, true);
+  } catch (const std::bad_alloc&) {
+    threw = true;
+  }
+  assert(threw && runner->commits == 1);
+  assert(ledger.LenderGrantBytes() == previous_grant);
+  assert(ledger.ChargedBytes() == 0);
 }
 // With the RAM cache off, a capture within the disk step of a published
 // checkpoint has nowhere to go. The cache refuses it at reservation, so no

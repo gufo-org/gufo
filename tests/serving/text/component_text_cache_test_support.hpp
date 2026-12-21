@@ -461,3 +461,29 @@ public:
     return resources;
   }
 };
+// Process-wide outstanding session state for one test: removes it and
+// restores the lending flag when the scope ends.
+class OutstandingStateScope final {
+public:
+  explicit OutstandingStateScope(std::size_t bytes)
+      : ledger_(mem::StateLedger::Process()),
+        bytes_(bytes),
+        lending_(ledger_.LendingEnabled()) {
+    ledger_.AddReserved(bytes_);
+    ledger_.EnableLending();
+  }
+  ~OutstandingStateScope() {
+    ledger_.RemoveReserved(bytes_);
+    if (lending_)
+      ledger_.EnableLending();
+    else
+      ledger_.DisableLending();
+  }
+  OutstandingStateScope(const OutstandingStateScope&) = delete;
+  OutstandingStateScope& operator=(const OutstandingStateScope&) = delete;
+
+private:
+  mem::StateLedger& ledger_;
+  std::size_t bytes_;
+  bool lending_;
+};

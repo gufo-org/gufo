@@ -533,6 +533,11 @@ bool ComponentDiagnosticCallbacks() {
               std::make_unique<Adapter>(), ledger, std::move(hooks));
           resources->commit_backing(kBudgetBytes);
           assert(resources->committed_backing_bytes() == 0);
+          // StartServing cleared the live limit; the load-time reason stays.
+          assert(resources->backing_limit() == nullptr);
+          assert(resources->backing_load_limit &&
+                 std::string_view(resources->backing_load_limit()) ==
+                     "host_reserve");
           const cache::PayloadRequest request{
               cache::testing::kRecurrent,
               cache::ResourceCategory::kPrivateState, 0, 0, 32};
