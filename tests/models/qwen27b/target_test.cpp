@@ -87,14 +87,9 @@ void CheckPrefillReplay(
   // taps consumed by DFlash2 after prefill uses temporary KV layouts.
   for (const auto [depth, length] :
        {std::pair{0U, 64U}, std::pair{0U, 128U}, std::pair{0U, 257U},
-        std::pair{0U, 2048U}, std::pair{8192U, 1025U},
+        std::pair{0U, 2048U}, std::pair{2680U, 21U}, std::pair{8192U, 1025U},
         std::pair{8193U, 2059U}}) {
     const bool check_chunks = depth == 8193;
-    // Q8 uses the same projection precision at every chunk size. Q4's
-    // separately qualified large-prefill route uses FP16 activations.
-    if (check_chunks && model->GetWeights().layers.front().ffn_gate.type !=
-                            gufo::core::GgmlType::kQ8_0)
-      continue;
     const std::uint32_t end = depth + length;
     std::vector<Token> tokens(end + 2);
     for (std::size_t i = 0; i < tokens.size(); ++i)
@@ -131,8 +126,8 @@ void CheckPrefillReplay(
               << " logits=" << Fingerprint(expected) << " features=" << features
               << '\n';
 
-    if (length >= 1024 && model->GetWeights().layers.front().ffn_gate.type !=
-                              gufo::core::GgmlType::kQ8_0) {
+    if (length != 64 && model->GetWeights().layers.front().ffn_gate.type !=
+                            gufo::core::GgmlType::kQ8_0) {
       const auto cropped = executor->SaveSnapshot(end);
       if (prefix)
         executor->RestoreSnapshot(*prefix);
@@ -163,7 +158,9 @@ void CheckPrefillReplay(
     }
 
     if (check_chunks) {
-      for (const std::uint32_t budget : {512U, 2048U}) {
+      // The projection precision is the same at every pass width, so budgets
+      // leave short, medium and long tails: 11, 59 and 109 rows.
+      for (const std::uint32_t budget : {512U, 2048U, 1000U, 650U}) {
         executor->RestoreSnapshot(*prefix);
         std::vector<float> captured;
         for (std::uint32_t offset = 0; offset < length; offset += budget) {

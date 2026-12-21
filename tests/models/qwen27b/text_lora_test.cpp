@@ -827,7 +827,7 @@ void CheckPrefill(const Model& model, const std::vector<Site>& sites,
       std::ranges::fill(term.multipliers, 0.0F);
     }
     for (const auto rows : {64U, 1025U}) {
-      const bool half = low_bit && rows >= 1024;
+      const bool half = low_bit;
       if (rows >= 1024 && !half)
         continue;
       auto prompt = std::span(tokens).first(rows);
@@ -876,8 +876,7 @@ void CheckPrefill(const Model& model, const std::vector<Site>& sites,
     std::cout << (low_bit ? "cropped/full" : "capture on/off")
               << " logits byte-equal rows=" << rows << '\n';
   }
-  // Below the FP16 route a prompt split in two continues the same rows, stock
-  // and adapted.
+  // A prompt split in two continues the same rows, stock and adapted.
   for (const auto& selection : {Selection{}, Select(adapters)}) {
     const auto prompt = std::span(tokens).first(128);
     auto run = [&](std::uint32_t split) {
@@ -1274,8 +1273,8 @@ void CheckZeroInputUpdate(const Model& model, const std::filesystem::path& dir,
 
 // Each input update reads the rows its projection read and lands in that
 // projection's output, in file row order, before anything consumes it: on
-// the prefill FP32 or Q8 route (64 rows) and FP16 route (1,025 rows on
-// low-bit targets), in decode and in batched decode. The attention probes are
+// a short and a long prefill pass (FP16 rows on low-bit targets, FP32 or Q8
+// otherwise), in decode and in batched decode. The attention probes are
 // at the last layer and the recurrent ones at layer 0. Upstream rows are
 // stock. Query and key probes change the context, so the value probe has its
 // own adapter.

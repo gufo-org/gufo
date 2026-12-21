@@ -20,14 +20,15 @@ constexpr std::array<LoraSlot, 3> kAttentionInputs{kLoraAttnQ, kLoraAttnK,
 constexpr std::array<LoraSlot, 4> kRecurrentInputs{kLoraSsmQkv, kLoraSsmGate,
                                                    kLoraSsmAlpha, kLoraSsmBeta};
 
-bool UseQwen27bFp16Prefill(const models::QwenModelWeights& weights,
-                           std::size_t batch) {
+bool UseQwen27bFp16Prefill(const models::QwenModelWeights& weights) {
   const auto& config = weights.config;
-  // Large Qwen27B low-bit prefill is qualified independently from the Q8
-  // target and from the small-batch decode/verification kernels.
-  if (batch < 1024 || config.hidden_size != 5120 ||
-      config.intermediate_size != 17408 || config.num_layers != 64 ||
-      config.AttentionSize() != 6144 || config.ssm_inner_size != 6144)
+  // Qwen27B low-bit prefill is qualified independently from the Q8
+  // target and from the small-batch decode/verification kernels. The width of
+  // the pass must not select the arithmetic: a cache hit prefills only the
+  // rows after its checkpoint and has to match the pass that ran all of them.
+  if (config.hidden_size != 5120 || config.intermediate_size != 17408 ||
+      config.num_layers != 64 || config.AttentionSize() != 6144 ||
+      config.ssm_inner_size != 6144)
     return false;
   const auto supported = [](const models::QwenTensorRef& tensor) {
     return tensor.type == core::GgmlType::kQ8_0 ||
@@ -57,9 +58,9 @@ bool UseQwen27bFp16Prefill(const models::QwenModelWeights& weights,
 double QwenGpuExecutor::PrefillPassCost(std::size_t rows) const {
   // Measured on gfx1151 at depth 2048 (gufo-org/gufo#1178): every pass reads
   // all weights once, about 120 ms, and each row then costs about 2.25 ms,
-  // or 1.80 ms on the FP16 route of a large low-bit pass.
+  // or 1.80 ms on the FP16 route of a low-bit target.
   return 120.0 + static_cast<double>(rows) *
-                     (UseQwen27bFp16Prefill(weights_, rows) ? 1.80 : 2.25);
+                     (UseQwen27bFp16Prefill(weights_) ? 1.80 : 2.25);
 }
 
 tokenization::TokenId QwenGpuExecutor::ForwardPromptChunk(
@@ -130,7 +131,7 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
   vision_input_.Inject(scratch.decode.hidden.data(), start_pos, batch_size,
                        hidden_size, 1, arena_.stream);
 
-  const bool half_prefill = UseQwen27bFp16Prefill(weights_, batch_size);
+  const bool half_prefill = UseQwen27bFp16Prefill(weights_);
   const auto gemm_weight = [&](const models::QwenTensorRef& w,
                                const void* bf16_input, const float* fp32_input,
                                float* output, std::size_t m, std::size_t k,

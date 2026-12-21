@@ -739,8 +739,22 @@ void DirectGemm(gufo::core::GgmlType type, const void* w, const void* x,
           <<<dim3((batch + 255) / 256, (m + 255) / 256), 1024, 0, stream>>>(
               w, static_cast<const short*>(x), y, batch, m, k, gate);
     };
-    if (Epilogue == HalfEpilogue::kSwiGLU || m >= 4096 ||
-        (LargeKvTile && m >= 1024 && batch >= 1024)) {
+    // A short pass decodes the same weights for fewer rows, so its tiles hold
+    // no more token columns than it needs. Every tile adds the same products
+    // in the same order: a row's result does not depend on the pass width.
+    const auto narrow = [&]<int BN, int WM, int WN>() {
+      HalfPrefillGemmKernel<64, BN, WM, WN, Type, Epilogue>
+          <<<dim3((batch + BN - 1) / BN, (m + 63) / 64), WM * WN * 32, 0,
+             stream>>>(w, static_cast<const short*>(x), y, batch, m, k, gate);
+    };
+    if (m >= 1024 && batch <= 32) {
+      narrow.template operator()<32, 4, 2>();
+    } else if (m >= 1024 && batch <= 64) {
+      narrow.template operator()<64, 4, 2>();
+    } else if (m >= 1024 && batch <= 128) {
+      narrow.template operator()<128, 2, 4>();
+    } else if (Epilogue == HalfEpilogue::kSwiGLU || m >= 4096 ||
+               (LargeKvTile && m >= 1024 && batch >= 1024)) {
       // Only Q4/Q5 benefit from removing the tail checks on complete tiles.
       // Other formats retain the general kernel's better register schedule.
       if constexpr (Type == gufo::core::GgmlType::kQ4_K ||
@@ -829,6 +843,27 @@ bool TryLaunchBatchedDualQuantGEMMSwiGLUFp16(
               gate_weights, static_cast<const short*>(x),
               static_cast<float*>(y), batch, m, k, nullptr, up_weights);
     };
+    // Short passes, as in DirectGemm; each tile holds 32 rows of both weights.
+    const auto narrow = [&]<int BN, int WM, int WN>() {
+      HalfPrefillGemmKernel<64, BN, WM, WN, Type, HalfEpilogue::kGateUp, false,
+                            UpType>
+          <<<dim3((batch + BN - 1) / BN, (m + 31) / 32), WM * WN * 32, 0,
+             stream>>>(gate_weights, static_cast<const short*>(x),
+                       static_cast<float*>(y), batch, m, k, nullptr,
+                       up_weights);
+    };
+    if (batch <= 32) {
+      narrow.template operator()<32, 2, 2>();
+      return;
+    }
+    if (batch <= 64) {
+      narrow.template operator()<64, 2, 4>();
+      return;
+    }
+    if (batch <= 128) {
+      narrow.template operator()<128, 2, 4>();
+      return;
+    }
     if constexpr ((Type == gufo::core::GgmlType::kQ4_K ||
                    Type == gufo::core::GgmlType::kQ5_K) &&
                   (UpType == gufo::core::GgmlType::kQ4_K ||
