@@ -768,7 +768,8 @@ Engine::~Engine() {
   expert_store_.reset();
   if (route_ev_ != nullptr)
     (void)hipEventDestroy(route_ev_);
-  for (auto ev : {cancel_ev_[0], cancel_ev_[1], fork_ev_, lat_ev_, join_ev_})
+  for (auto ev :
+       {cancel_ev_[0], cancel_ev_[1], fork_ev_, lat_ev_, join_ev_, idx_ev_})
     if (ev != nullptr)
       (void)hipEventDestroy(ev);
   ReleasePrefillScratch();
@@ -799,6 +800,8 @@ Engine::~Engine() {
     (void)hipFree(arena_);
   if (side_ != nullptr)
     (void)hipStreamDestroy(side_);
+  if (idx_side_ != nullptr)
+    (void)hipStreamDestroy(idx_side_);
   if (stream_ != nullptr)
     (void)hipStreamDestroy(stream_);
 }
@@ -1093,7 +1096,9 @@ std::unique_ptr<Engine> Engine::Load(
             "cancel events");
     Check(hipStreamCreateWithFlags(&e->side_, hipStreamNonBlocking),
           "side stream");
-    for (auto* ev : {&e->fork_ev_, &e->lat_ev_, &e->join_ev_})
+    Check(hipStreamCreateWithFlags(&e->idx_side_, hipStreamNonBlocking),
+          "indexer stream");
+    for (auto* ev : {&e->fork_ev_, &e->lat_ev_, &e->join_ev_, &e->idx_ev_})
       Check(hipEventCreateWithFlags(ev, hipEventDisableTiming), "side events");
     // Shared by GdpDecodeFused and GdpLayerMega (both leave it zeroed).
     const std::size_t sync_bytes =
@@ -1361,21 +1366,21 @@ void Engine::MqaMixer(const DeviceBlock& b, Session::Mqa& m, Scratch& sc,
   const int p0 = static_cast<int>(pos0);
   const std::size_t n_kv = pos0 + static_cast<std::size_t>(rows);
   const bool sparse = n_kv > C::kIdxTopK;
-  // Decode: the indexer's head weights (of xa only) on the side stream,
-  // beside the projection.
-  const bool side = sparse && !sc.prefill && side_ != nullptr && !sc.routed;
+  // Decode: the indexer's head weights (of xa only) on their own stream,
+  // beside the projection (and the routed experts on side_).
+  const bool side = sparse && !sc.prefill && idx_side_ != nullptr;
   if (side) {
     Check(hipEventRecord(fork_ev_, st), "indexer weights fork");
-    Check(hipStreamWaitEvent(side_, fork_ev_, 0), "indexer weights fork");
-    hipk::GemvDense(side_, b.idx_proj, xa, kLdE, sc.iw, C::kIdxHeads, rows);
-    Check(hipEventRecord(lat_ev_, side_), "indexer weights");
+    Check(hipStreamWaitEvent(idx_side_, fork_ev_, 0), "indexer weights fork");
+    hipk::GemvDense(idx_side_, b.idx_proj, xa, kLdE, sc.iw, C::kIdxHeads, rows);
+    Check(hipEventRecord(idx_ev_, idx_side_), "indexer weights");
   }
   MqaStoreKv(b, m, sc, rows, pos0, xa, true, sparse);
   if (sparse) {
     Mm(sc, b.idx_q_b, sc.xq, C::kEmbd, sc.iq, C::kIdxDim * C::kIdxHeads, rows,
        hipk::Epilogue::kStore);
     if (side)
-      Check(hipStreamWaitEvent(st, lat_ev_, 0), "indexer weights");
+      Check(hipStreamWaitEvent(st, idx_ev_, 0), "indexer weights");
     else
       hipk::GemvDense(st, b.idx_proj, xa, kLdE, sc.iw, C::kIdxHeads, rows);
     const float w_scale =
@@ -1462,14 +1467,15 @@ void Engine::BatchMixer(const DeviceBlock& b, int il, Scratch& sc, int rows) {
     any_sparse =
         any_sparse || L.pos0 + static_cast<std::size_t>(L.rows) > C::kIdxTopK;
   }
-  // As in MqaMixer: the indexer's head weights on the side stream, beside
+  // As in MqaMixer: the indexer's head weights on their own stream, beside
   // the projection.
-  const bool side = any_sparse && side_ != nullptr && !sc.routed;
+  const bool side = any_sparse && idx_side_ != nullptr;
   if (side) {
     Check(hipEventRecord(fork_ev_, st), "indexer weights fork");
-    Check(hipStreamWaitEvent(side_, fork_ev_, 0), "indexer weights fork");
-    hipk::GemvDense(side_, b.idx_proj, sc.xa, kLdE, sc.iw, C::kIdxHeads, rows);
-    Check(hipEventRecord(lat_ev_, side_), "indexer weights");
+    Check(hipStreamWaitEvent(idx_side_, fork_ev_, 0), "indexer weights fork");
+    hipk::GemvDense(idx_side_, b.idx_proj, sc.xa, kLdE, sc.iw, C::kIdxHeads,
+                    rows);
+    Check(hipEventRecord(idx_ev_, idx_side_), "indexer weights");
   }
   Mm(sc, b.mqa_proj, sc.xa, kLdE, sc.proj, Fused::kMqaRows, rows,
      hipk::Epilogue::kStore);
@@ -1496,7 +1502,7 @@ void Engine::BatchMixer(const DeviceBlock& b, int il, Scratch& sc, int rows) {
     Mm(sc, b.idx_q_b, sc.xq, C::kEmbd, sc.iq, C::kIdxDim * C::kIdxHeads, rows,
        hipk::Epilogue::kStore);
     if (side)
-      Check(hipStreamWaitEvent(st, lat_ev_, 0), "indexer weights");
+      Check(hipStreamWaitEvent(st, idx_ev_, 0), "indexer weights");
     else
       hipk::GemvDense(st, b.idx_proj, sc.xa, kLdE, sc.iw, C::kIdxHeads, rows);
   }

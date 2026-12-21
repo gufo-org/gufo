@@ -628,6 +628,9 @@ private:
   // lat_ev_ returns the latent, join_ev_ the shared expert's update.
   hipStream_t side_{};
   hipEvent_t fork_ev_{}, lat_ev_{}, join_ev_{};
+  // The MQA indexer's head weights (idx_ev_), beside side_'s experts.
+  hipStream_t idx_side_{};
+  hipEvent_t idx_ev_{};
   unsigned* gdp_sync_{nullptr};  // hipk::GdpDecodeFused counters (stream_)
   std::unique_ptr<Scratch> prefill_scratch_;  // kNarrowPassRows, resident
   std::unique_ptr<mem::ScratchArena> prefill_arena_;  // wide_scratch_'s rows
