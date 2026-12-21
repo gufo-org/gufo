@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "src/models/nemochonk_nano/hip/nemochonk_mega_misc.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_prefill.hpp"
 #include "src/models/nemochonk_nano/nemochonk_weights.hpp"
 
@@ -1175,7 +1176,7 @@ void Engine::MmRead(Scratch& sc, const hipk::Q8Matrix& w, const float* x,
 
 void Engine::MqaStoreKv(const DeviceBlock& b, Session::Mqa& m, Scratch& sc,
                         int rows, std::size_t pos0, const float* xa,
-                        bool with_q) {
+                        bool with_q, bool xq) {
   using C = Config;
   const hipStream_t st = stream_;
   if (with_q) {
@@ -1192,6 +1193,17 @@ void Engine::MqaStoreKv(const DeviceBlock& b, Session::Mqa& m, Scratch& sc,
        hipk::Epilogue::kStore);
   }
   const int p0 = static_cast<int>(pos0);
+  if (!sc.prefill) {
+    hipk::MqaProjEpilogue(st, sc.proj, Fused::kMqaRows, Fused::kMqaK,
+                          Fused::kMqaV, Fused::kMqaIdxK, m.k, m.v, m.idx, p0,
+                          rows, b.idx_k_norm, b.idx_k_norm_b, xa, kLdE,
+                          b.idx_q_norm, b.idx_q_norm_b, xq ? sc.xq : nullptr,
+                          config_.ln_eps);
+    return;
+  }
+  if (xq)
+    hipk::LayerNorm(st, xa, kLdE, b.idx_q_norm, b.idx_q_norm_b, sc.xq, C::kEmbd,
+                    C::kEmbd, rows, config_.ln_eps);
   hipk::StoreF16Rows(st, sc.proj + Fused::kMqaK, Fused::kMqaRows, m.k,
                      C::kHeadDim, p0, rows);
   hipk::StoreF16Rows(st, sc.proj + Fused::kMqaV, Fused::kMqaRows, m.v,
@@ -1206,13 +1218,11 @@ void Engine::MqaMixer(const DeviceBlock& b, Session::Mqa& m, Scratch& sc,
                       int rows, std::size_t pos0, const float* xa) {
   using C = Config;
   const hipStream_t st = stream_;
-  MqaStoreKv(b, m, sc, rows, pos0, xa, true);
   const int p0 = static_cast<int>(pos0);
   const std::size_t n_kv = pos0 + static_cast<std::size_t>(rows);
   const bool sparse = n_kv > C::kIdxTopK;
+  MqaStoreKv(b, m, sc, rows, pos0, xa, true, sparse);
   if (sparse) {
-    hipk::LayerNorm(st, xa, kLdE, b.idx_q_norm, b.idx_q_norm_b, sc.xq, C::kEmbd,
-                    C::kEmbd, rows, config_.ln_eps);
     Mm(sc, b.idx_q_b, sc.xq, C::kEmbd, sc.iq, C::kIdxDim * C::kIdxHeads, rows,
        hipk::Epilogue::kStore);
     hipk::GemvDense(st, b.idx_proj, xa, kLdE, sc.iw, C::kIdxHeads, rows);
@@ -1694,16 +1704,24 @@ void Engine::MtpRows(Session& s, Scratch& sc, const std::int32_t* tokens,
   const DeviceBlock& b = mtp_block_;
   s.BackMtpRows(mpos0, mpos0 + static_cast<std::size_t>(rows));
   // x = eh_proj [enorm(embed) | hnorm(h)]; MTP row p embeds token p + 1.
-  hipk::EmbedQ8(st, token_embd_, tokens, rows, sc.xf, 1);
-  ApplyInputRows(s, sc.xf, 1, mpos0 + 1, rows);
-  hipk::RmsNorm(st, sc.xf, C::kEmbd, mtp_enorm_, sc.hid, kLdHid, C::kEmbd, rows,
-                eps);
-  hipk::RmsNorm(st, h, C::kEmbd, mtp_hnorm_, sc.hid + C::kEmbd, kLdHid,
-                C::kEmbd, rows, eps);
+  const std::size_t in0 = mpos0 + 1, in1 = in0 + static_cast<std::size_t>(rows);
+  bool inputs = false;  // rows ApplyInputRows replaces
+  for (const Session::InputRows& in : s.input_rows_)
+    inputs = inputs || (in.first < in1 && in0 < in.first + in.count);
+  if (!inputs) {
+    hipk::MtpInput(st, token_embd_.qs, token_embd_.d, token_embd_.k,
+                   token_embd_.ldq, tokens, rows, sc.xf, h, mtp_enorm_,
+                   mtp_hnorm_, sc.hid, kLdHid, eps);
+  } else {
+    hipk::EmbedQ8(st, token_embd_, tokens, rows, sc.xf, 1);
+    ApplyInputRows(s, sc.xf, 1, in0, rows);
+    hipk::RmsNorm(st, sc.xf, C::kEmbd, mtp_enorm_, sc.hid, kLdHid, C::kEmbd,
+                  rows, eps);
+    hipk::RmsNorm(st, h, C::kEmbd, mtp_hnorm_, sc.hid + C::kEmbd, kLdHid,
+                  C::kEmbd, rows, eps);
+  }
   Mm(sc, mtp_eh_proj_, sc.hid, kLdHid, sc.mx, kLdU, rows,
      hipk::Epilogue::kStore);
-  // Whole padded rows: the pad columns are added too and never read.
-  const std::size_t n = static_cast<std::size_t>(rows) * kLdU;
   hipk::RmsNorm(st, sc.mx, kLdU, b.attn_norm, sc.xa, kLdE, C::kEmbd, rows, eps);
   if (kv_only) {
     // Rows nobody reads the output of: only their context rows matter.
@@ -1711,18 +1729,14 @@ void Engine::MtpRows(Session& s, Scratch& sc, const std::int32_t* tokens,
     return;
   }
   MqaMixer(b, s.mtp, sc, rows, mpos0, sc.xa);
-  hipk::Add(st, sc.mx, sc.upd, sc.mres, n);
-  hipk::RmsNorm(st, sc.mres, kLdU, b.ffn_norm, sc.xf, kLdE, C::kEmbd, rows,
-                eps);
-  hipk::RmsNorm(st, sc.mx, kLdU, b.pre_exp_norm, sc.xs, kLdE, C::kEmbd, rows,
-                eps);
+  // mres = mx + upd (whole padded rows: the pad columns are added too and
+  // never read), then xf and xs (RmsNorm of mres and of mx).
+  hipk::MtpResidualNorm(st, sc.mx, sc.upd, sc.mres, kLdU, rows, b.ffn_norm,
+                        sc.xf, b.pre_exp_norm, sc.xs, kLdE, eps);
   MoeFfn(b, sc, rows, sc.xf, false, sc.xs);
-  hipk::Add(st, sc.mres, sc.upd, sc.mres, n);
-  if (hidden_out == nullptr)
-    return;
-  const float* last = sc.mres + static_cast<std::size_t>(rows - 1) * kLdU;
-  hipk::RmsNorm(st, last, C::kEmbd, mtp_head_norm_, hidden_out, C::kEmbd,
-                C::kEmbd, 1, eps);
+  // mres += upd; the last row's head norm to hidden_out.
+  hipk::MtpOutput(st, sc.mres, sc.upd, kLdU, rows, mtp_head_norm_, hidden_out,
+                  eps);
 }
 
 void Engine::ApplyInputRows(const Session& s, float* dst, int copies,

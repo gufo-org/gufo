@@ -472,9 +472,11 @@ private:
             bool follow);
   void Block(Session& s, Scratch& sc, int il, int rows, std::size_t pos0);
   /// The K, V and indexer-key rows of an MQA block for `xa` (sc.proj holds
-  /// them after; with `with_q`, the queries too).
+  /// them after; with `with_q`, the queries too). With `xq`, the indexer
+  /// query's LayerNorm of `xa` to sc.xq as well.
   void MqaStoreKv(const DeviceBlock& b, Session::Mqa& kv, Scratch& sc, int rows,
-                  std::size_t pos0, const float* xa, bool with_q);
+                  std::size_t pos0, const float* xa, bool with_q,
+                  bool xq = false);
   /// The mixer of block `il` for a DecodeBatch (sc.batch): the projections
   /// for every row at once, each row's cache work on its own session.
   void BatchMixer(const DeviceBlock& b, int il, Scratch& sc, int rows);

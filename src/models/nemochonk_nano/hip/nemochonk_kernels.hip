@@ -8,7 +8,7 @@
 #include <stdexcept>
 
 #include "src/models/nemochonk_nano/hip/nemochonk_kernels.hpp"
-#include "src/models/nemochonk_nano/hip/nemochonk_mxfp4_raw.hpp"
+#include "src/models/nemochonk_nano/hip/nemochonk_mega_misc.hpp"
 
 namespace gufo::models::nemochonk::hipk {
 
@@ -4564,6 +4564,8 @@ void GemvDense(hipStream_t s, const DenseMatrix& w, const float* x, int ldx,
 
 void EmbedQ8(hipStream_t s, const Q8Matrix& w, const std::int32_t* ids,
              int rows, float* streams, int copies) {
+  if (EmbedRows(s, w.qs, w.d, w.k, w.ldq, ids, rows, streams, copies))
+    return;
   if (rows > 0)
     EmbedQ8Kernel<<<rows, 256, 0, s>>>(w.qs, w.d, w.k, w.ldq, ids, streams,
                                        copies);
@@ -4626,6 +4628,8 @@ void HcWrite(hipStream_t s, float* streams, int rows, const float* mix,
 
 void RmsNorm(hipStream_t s, const float* x, int ldx, const float* w, float* out,
              int ldo, int dim, int rows, float eps, bool out_f16) {
+  if (RmsNormRows(s, x, ldx, w, out, ldo, dim, rows, eps, out_f16))
+    return;
   if (rows > 0)
     RmsNormKernel<<<rows, 256, 0, s>>>(x, ldx, w, out, ldo, dim, eps,
                                        out_f16 ? 1 : 0);
@@ -4781,6 +4785,8 @@ void TopK(hipStream_t s, const float* score, int ld, int pos0, int rows, int k,
                                                         count, sc);
     return;
   }
+  if (TopKSmall(s, score, ld, pos0, rows, k, sel, count))
+    return;
   TopKKernel<<<rows, 1024, 0, s>>>(score, ld, pos0, k, sel, count);
 }
 
@@ -4922,6 +4928,9 @@ void Attention(hipStream_t s, const float* q, int ldq, const __half* k_cache,
     // Fixed split count independent of `rows` so AR (rows=1), verify
     // (rows=2..4) and batched lanes produce bit-identical logits.
     constexpr int splits = 32;
+    if (AttentionSplitCombine(s, q, ldq, k_cache, v_cache, pos0, rows, sel,
+                              count, sel_ld, out, ldo, scratch, tree_mode))
+      return;
     AttentionSplitKernel<<<dim3(splits, rows), 256, 0, s>>>(
         q, ldq, k_cache, v_cache, pos0, sel, count, sel_ld, splits, rows,
         scratch, tree_mode);
