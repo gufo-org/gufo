@@ -25,6 +25,10 @@ struct GdpMegaArgs {
   int ld_proj{0};
   // GdpDecodeFused's operands (channels kGdpChannels).
   float* hist{};
+  // A pending rollback: the initial conv history and state from these
+  // (Verify's snapshot of the kept row; null: hist and state).
+  const float* hist_in{};
+  const float* state_in{};
   const float* conv_w{};
   float* conv{};
   float* conv_snap{};

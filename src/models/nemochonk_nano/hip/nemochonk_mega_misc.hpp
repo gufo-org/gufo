@@ -60,11 +60,12 @@ bool EmbedRows(hipStream_t s, const std::int8_t* qs, const __half* d, int k,
 
 /// The MTP layer's input rows: EmbedQ8 of `ids` (one copy, to emb), then
 /// RmsNorm of it with enorm to hid[t][0, k) and of h[t] with hnorm to
-/// hid[t][k, 2 k), in one launch (k == 3072).
+/// hid[t][k, 2 k), in one launch (k == 3072). Null `ids`: one row of token
+/// id0.
 void MtpInput(hipStream_t s, const std::int8_t* qs, const __half* d, int k,
               int ldq, const std::int32_t* ids, int rows, float* emb,
               const float* h, const float* enorm, const float* hnorm,
-              float* hid, int ld_hid, float eps);
+              float* hid, int ld_hid, float eps, std::int32_t id0 = 0);
 
 /// res = mx + upd (whole rows of ld), RmsNorm(res, w0) to out0 and
 /// RmsNorm(mx, w1) to out1, in one launch (rows of 3,072 values).
@@ -79,10 +80,10 @@ void MtpOutput(hipStream_t s, float* res, const float* upd, int ld, int rows,
                const float* w, float* out, float eps, bool every_row = false);
 
 /// ArgmaxRows without the probability for rows of 262,144 values (ld a
-/// multiple of 4, x 16-byte aligned, at most 16 rows): the same ids. False
-/// (launching nothing) otherwise.
+/// multiple of 4, x 16-byte aligned, at most 16 rows): the same ids, and
+/// with `value` each row's x[id]. False (launching nothing) otherwise.
 bool ArgmaxFast(hipStream_t s, const float* x, int ld, int n, int rows,
-                std::int32_t* out);
+                std::int32_t* out, float* value = nullptr);
 
 /// TopK for rows of at most 4,096 keys (pos0 + rows <= 4096, k == 2048):
 /// the same ids and counts in one radix-select pass over the row in

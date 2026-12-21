@@ -20,6 +20,7 @@
 #include "src/models/nemochonk_nano/hip/nemochonk_mega_batch.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_mega_gdp.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_mega_misc.hpp"
+#include "src/models/nemochonk_nano/hip/nemochonk_mega_spec.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_prefill.hpp"
 #include "src/models/nemochonk_nano/nemochonk_weights.hpp"
 
@@ -446,10 +447,14 @@ struct Engine::Scratch {
   float* hid{};           // [rows][12288]
   float* xh_all{};        // [rows + 1][3072]: h_last, then the head read
   float* xh{};            // head read [rows][3072] (xh_all + 3072)
-  unsigned char* phase{};       // the mixer's buffers, or else the FFN's
-  float* mx{};                  // MTP eh_proj output [rows][kLdU]
-  float* mres{};                // MTP residual [rows][kLdU]
-  bool snap{false};             // record GDP states (Verify)
+  unsigned char* phase{};  // the mixer's buffers, or else the FFN's
+  float* mx{};             // MTP eh_proj output [rows][kLdU]
+  float* mres{};           // MTP residual [rows][kLdU]
+  bool snap{false};        // record GDP states (Verify)
+  // A pending rollback this pass consumes (Session::PendingRollback): the
+  // GDP blocks read their initial state and history from its snapshots.
+  const float* gdp_pending{};
+  int gdp_pending_slot{0};
   std::optional<float> screen;  // screened head margin (Verify)
   // DecodeBatch / VerifyBatch: the pass's rows, lane by lane (null: one
   // session).
@@ -629,6 +634,45 @@ struct Engine::Scratch {
   }
 };
 
+Session::~Session() {
+  // The snapshots stay the engine's: only its record of the owner goes.
+  if (pending_.owner && *pending_.owner == this)
+    *pending_.owner = nullptr;
+}
+
+void Session::SettleRollback(bool wait) const {
+  if (pending_.snap == nullptr)
+    return;
+  // Every GDP block's state and conv history from the kept row's snapshot,
+  // in one launch (snapshots by GDP ordinal: [kMaxVerifyRows - 1][state],
+  // then [.][conv]).
+  static_assert(kGdpStateFloats % 4 == 0 && kGdpConvFloats % 4 == 0);
+  constexpr std::size_t kSlots = Engine::kMaxVerifyRows - 1;
+  const auto k = static_cast<std::size_t>(pending_.slot);
+  hipk::CopyList list;
+  std::size_t ord = 0;
+  for (const Gdp& g : gdp) {
+    if (g.state == nullptr)
+      continue;
+    if (list.n + 2 > hipk::CopyList::kMax)
+      throw std::logic_error("nemochonk: rollback copy list full");
+    const float* base = pending_.snap + ord++ * kSlots * kGdpSnapFloats;
+    list.src[list.n] = base + k * kGdpStateFloats;
+    list.dst[list.n] = g.state;
+    list.floats[list.n++] = kGdpStateFloats;
+    list.src[list.n] = base + kSlots * kGdpStateFloats + k * kGdpConvFloats;
+    list.dst[list.n] = g.conv;
+    list.floats[list.n++] = kGdpConvFloats;
+  }
+  hipk::CopyRegions(pending_.stream, list);
+  const hipStream_t st = pending_.stream;
+  if (pending_.owner && *pending_.owner == this)
+    *pending_.owner = nullptr;
+  pending_ = {};
+  if (wait)
+    Check(hipStreamSynchronize(st), "rollback");
+}
+
 std::shared_ptr<mem::StateAccount> Session::account() const {
   return state_ ? state_->account() : nullptr;
 }
@@ -673,6 +717,8 @@ Engine::~Engine() {
     if (ev != nullptr)
       (void)hipEventDestroy(ev);
   ReleasePrefillScratch();
+  if (host_out_ != nullptr)
+    (void)hipHostFree(host_out_);
   wide_scratch_.reset();
   if (wide_block_ != nullptr)
     (void)hipFree(wide_block_);
@@ -877,6 +923,12 @@ std::unique_ptr<Engine> Engine::Load(
         std::size_t{kMaxVerifyBatch} * kMaxDraftTop, "draft top");
     e->top_vals_ =
         Alloc<float>(std::size_t{kMaxVerifyBatch} * kMaxDraftTop, "draft top");
+    Check(hipHostMalloc(reinterpret_cast<void**>(&e->host_out_),
+                        sizeof(HostOut), hipHostMallocDefault),
+          "host results");
+    Check(hipHostGetDevicePointer(reinterpret_cast<void**>(&e->host_dev_),
+                                  e->host_out_, 0),
+          "host results");
     e->batch_logits_ =
         Alloc<float>(static_cast<std::size_t>(kMaxBatchRows) * Config::kVocab,
                      "batch logits");
@@ -1683,6 +1735,31 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
   // GdpDecodeFused's work; with one row also gdp_out and, when the block has
   // an FFN and a next block, the deferred HC write/read.
   auto mega = hipk::GdpMegaRan::kNo;
+  // A pending rollback (Pass): this block's kept-row snapshots.
+  const float* pend_state = nullptr;
+  const float* pend_conv = nullptr;
+  if (sc.gdp_pending != nullptr && b.kind.mixer == Mixer::kGdp) {
+    constexpr std::size_t kSlots = kMaxVerifyRows - 1;
+    const auto k = static_cast<std::size_t>(sc.gdp_pending_slot);
+    const float* base =
+        sc.gdp_pending +
+        static_cast<std::size_t>(gdp_ordinal_[il]) * kSlots * kGdpSnapFloats;
+    pend_state = base + k * kGdpStateFloats;
+    pend_conv = base + kSlots * kGdpStateFloats + k * kGdpConvFloats;
+  }
+  // Paths other than the megakernel read the session's buffers: the
+  // snapshots go there first.
+  const auto settle_block = [&](Session::Gdp& g) {
+    if (pend_state == nullptr)
+      return;
+    Check(hipMemcpyAsync(g.state, pend_state, kGdpStateFloats * sizeof(float),
+                         hipMemcpyDeviceToDevice, st),
+          "rollback state");
+    Check(hipMemcpyAsync(g.conv, pend_conv, kGdpConvFloats * sizeof(float),
+                         hipMemcpyDeviceToDevice, st),
+          "rollback conv");
+    pend_state = pend_conv = nullptr;
+  };
   const auto gdp_mega = [&](Session::Gdp& g, float* snap) {
     hipk::GdpMegaArgs a;
     a.rows = rows;
@@ -1692,6 +1769,7 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
     a.proj = sc.proj;
     a.ld_proj = Fused::kGdpRows;
     a.hist = g.conv;
+    a.hist_in = pend_conv;
     a.conv_w = b.gdp_conv;
     a.conv = sc.conv;
     a.conv_snap = snap != nullptr
@@ -1705,6 +1783,7 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
     a.beta = sc.beta;
     a.g = sc.g;
     a.state = g.state;
+    a.state_in = pend_state;
     a.out = sc.o;
     a.ldo = kLdGdp;
     a.state_snap = snap;
@@ -1788,6 +1867,9 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
       cap.dst[k] = cp_conv_ + (k * gdp + ord) * kGdpConvFloats;
     }
     bool fused = false;  // GdpDecodeFused ran prep, recurrence and norm
+    if (sc.prefill || sc.lanes != nullptr || sc.captures > 0 ||
+        gdp_sync_ == nullptr)
+      settle_block(g);
     if (xa_f16(b)) {
       // The projection with the conv in its epilogue.
       hipk::GemmQ8GdpConv(st, b.gdp_proj,
@@ -1823,7 +1905,8 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
       fused = true;
     } else if (!sc.prefill && sc.captures == 0 && gdp_sync_ != nullptr) {
       // Decode and verification: the projection, then conv, prep,
-      // recurrence and gated norm in one launch.
+      // recurrence and gated norm in one launch (which reads a pending
+      // rollback as the megakernel does).
       Mm(sc, b.gdp_proj, sc.xa, kLdE, sc.proj, Fused::kGdpRows, rows,
          hipk::Epilogue::kStore);
       if (hipk::GdpDecodeFused(
@@ -1834,16 +1917,19 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
               sc.tree_mode, Fused::kGdpAlpha, Fused::kGdpBeta, b.gdp_a,
               b.gdp_dt_bias, sc.beta, sc.g, g.state, sc.o, kLdGdp, snap,
               sc.proj + Fused::kGdpGate, Fused::kGdpRows, b.gdp_norm, eps,
-              gdp_sync_))
+              gdp_sync_, pend_conv, pend_state)) {
         fused = true;
-      else
+      } else {
+        settle_block(g);
         hipk::GdpConv(st, sc.proj, Fused::kGdpRows, g.conv, b.gdp_conv, sc.conv,
                       C::kGdpChannels, rows,
                       snap != nullptr
                           ? snap + (kMaxVerifyRows - 1) * kGdpStateFloats
                           : nullptr,
                       sc.tree_mode);
+      }
     } else {
+      settle_block(g);
       Mm(sc, b.gdp_proj, sc.xa, kLdE, sc.proj, Fused::kGdpRows, rows,
          hipk::Epilogue::kStore);
       if (sc.captures > 0)
@@ -1941,7 +2027,7 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
 
 void Engine::MtpRows(Session& s, Scratch& sc, const std::int32_t* tokens,
                      const float* h, int rows, std::size_t mpos0,
-                     float* hidden_out, bool kv_only) {
+                     float* hidden_out, bool kv_only, std::int32_t token) {
   using C = Config;
   if (rows <= 0)
     return;
@@ -1954,11 +2040,18 @@ void Engine::MtpRows(Session& s, Scratch& sc, const std::int32_t* tokens,
   bool inputs = false;  // rows ApplyInputRows replaces
   for (const Session::InputRows& in : s.input_rows_)
     inputs = inputs || (in.first < in1 && in0 < in.first + in.count);
+  if (tokens == nullptr && rows != 1)
+    throw std::logic_error("nemochonk: MTP rows without their tokens");
   if (!inputs) {
+    // A single token goes as a launch argument (no copy).
     hipk::MtpInput(st, token_embd_.qs, token_embd_.d, token_embd_.k,
                    token_embd_.ldq, tokens, rows, sc.xf, h, mtp_enorm_,
-                   mtp_hnorm_, sc.hid, kLdHid, eps);
+                   mtp_hnorm_, sc.hid, kLdHid, eps, token);
   } else {
+    if (tokens == nullptr) {
+      sc.CopyTokens(st, &token, 1);
+      tokens = sc.tokens;
+    }
     hipk::EmbedQ8(st, token_embd_, tokens, rows, sc.xf, 1);
     ApplyInputRows(s, sc.xf, 1, in0, rows);
     hipk::RmsNorm(st, sc.xf, C::kEmbd, mtp_enorm_, sc.hid, kLdHid, C::kEmbd,
@@ -2013,9 +2106,16 @@ void Engine::MtpFollow(Session& s, Scratch& sc, std::size_t pos0, int keep) {
   const std::size_t first = std::max(s.mtp_rows_, pos0 == 0 ? 0 : pos0 - 1);
   if (first < end) {
     const int j0 = static_cast<int>(first + 1 - pos0);
-    MtpRows(s, sc, sc.tokens + j0,
-            sc.xh_all + static_cast<std::size_t>(j0) * C::kEmbd, keep - j0,
-            first, nullptr, true);
+    // Row 0 is h_last: read in place for one row, else copied before the
+    // pass's head reads.
+    const float* h = sc.xh_all + static_cast<std::size_t>(j0) * C::kEmbd;
+    if (j0 == 0 && keep == 1)
+      h = s.h_last_;
+    else if (j0 == 0)
+      Check(hipMemcpyAsync(sc.xh_all, s.h_last_, C::kEmbd * sizeof(float),
+                           hipMemcpyDeviceToDevice, stream_),
+            "h_last");
+    MtpRows(s, sc, sc.tokens + j0, h, keep - j0, first, nullptr, true);
   }
   s.mtp_rows_ = std::max(s.mtp_rows_, end);
   Check(hipMemcpyAsync(
@@ -2034,6 +2134,21 @@ void Engine::Pass(Session& s, Scratch& sc, const std::int32_t* tokens_host,
   s.BackRows(pos0, pos0 + static_cast<std::size_t>(rows));
   s.Record(pos0, tokens_host, rows);
   sc.CopyTokens(stream_, tokens_host, rows);
+  // A pending rollback of this session: GdpMegaKernel or
+  // GdpDecodeFusedKernel reads it (each lane its own slice before it writes
+  // any snapshot); any other pass, or another session's, copies it first.
+  sc.gdp_pending = nullptr;
+  if (*snap_owner_ != nullptr) {
+    if (*snap_owner_ == &s && !sc.prefill && sc.captures == 0 &&
+        gdp_sync_ != nullptr && rows <= kMaxVerifyRows) {
+      sc.gdp_pending = s.pending_.snap;
+      sc.gdp_pending_slot = s.pending_.slot;
+      s.pending_ = {};
+      *snap_owner_ = nullptr;
+    } else {
+      SettleSnapOwner();
+    }
+  }
   hipk::EmbedQ8(stream_, token_embd_, sc.tokens, rows, sc.streams);
   ApplyInputRows(s, sc.streams, 3, pos0, rows);
   sc.hc_read_ready = false;
@@ -2105,13 +2220,10 @@ void Engine::Pass(Session& s, Scratch& sc, const std::int32_t* tokens_host,
   }
   if (sc.captures > 0)
     Head(sc, cp_h_last_, cp_logits_, sc.captures);
-  if (mtp_loaded_ && pos0 > 0)
-    Check(hipMemcpyAsync(sc.xh_all, s.h_last_, C::kEmbd * sizeof(float),
-                         hipMemcpyDeviceToDevice, stream_),
-          "h_last");
   // The tokens move one row on for MtpFollow: token j is position pos0 + j,
   // the token MTP row pos0 - 1 + j reads, which is the pass's row j.
   s.pos_ = pos0 + static_cast<std::size_t>(rows);
+  sc.gdp_pending = nullptr;
   if (mtp_loaded_ && follow)
     MtpFollow(s, sc, pos0, rows);
 }
@@ -2338,6 +2450,9 @@ void Engine::LanesPass(std::span<const Lane> lanes,
   }
   if (next != rows)
     throw std::logic_error("nemochonk: batch lanes");
+  // Lane 0's snapshots are snap_, and the lanes' GDP blocks read the
+  // sessions' own state.
+  SettleSnapOwner();
   for (const Lane& L : lanes) {
     L.s->BackRows(L.pos0, L.pos0 + static_cast<std::size_t>(L.rows));
     L.s->Record(L.pos0, tokens.data() + L.row0, L.rows);
@@ -2615,8 +2730,13 @@ void Engine::Accept(Session& s, int keep) {
     throw std::logic_error("nemochonk: Accept without its Verify");
   verify_session_ = nullptr;
   verify_tree_mode_ = 0;
-  if (keep < verify_rows_)
-    Rollback(s, snap_, keep);
+  if (keep < verify_rows_) {
+    // The next pass of this session reads the kept row's snapshots, or
+    // whatever comes first copies them (Session::SettleRollback).
+    SettleSnapOwner();
+    s.pending_ = {snap_, keep - 1, stream_, snap_owner_};
+    *snap_owner_ = &s;
+  }
   s.pos_ = verify_pos0_ + static_cast<std::size_t>(keep);
   if (s.history_.size() > s.pos_)
     s.history_.resize(s.pos_);
@@ -2707,6 +2827,11 @@ void Engine::Rollback(Session& s, const float* snap, int keep) {
   hipk::CopyRegions(stream_, list);
 }
 
+void Engine::SettleSnapOwner() {
+  if (Session* o = *snap_owner_; o != nullptr)
+    o->SettleRollback(false);
+}
+
 std::size_t Engine::LaneSnapFloats() const {
   return static_cast<std::size_t>(kMaxVerifyRows - 1) *
          static_cast<std::size_t>(gdp_blocks_) * kGdpSnapFloats;
@@ -2736,12 +2861,13 @@ void Engine::MtpDraft(Session& s, std::int32_t token, int step) {
     throw std::runtime_error("nemochonk: context full");
   if (step == 0 && s.mtp_rows_ != s.pos_ - 1)
     throw std::logic_error("nemochonk: MTP rows behind the session");
-  sc.CopyTokens(stream_, &token, 1);
+  if (token < 0 || static_cast<std::uint32_t>(token) >= C::kVocab)
+    throw std::invalid_argument("nemochonk: token id outside the vocabulary");
   const float* h =
       step == 0 ? s.h_last_
                 : mtp_hidden_ + static_cast<std::size_t>(step - 1) * C::kEmbd;
   float* hid = mtp_hidden_ + static_cast<std::size_t>(step) * C::kEmbd;
-  MtpRows(s, sc, sc.tokens, h, 1, mpos, hid);
+  MtpRows(s, sc, nullptr, h, 1, mpos, hid, false, token);
   if (step == 0)
     s.mtp_rows_ = s.pos_;
   hipk::SignScoresChunkTop(stream_, sign_head_, hid,
@@ -2752,17 +2878,10 @@ void Engine::MtpDraft(Session& s, std::int32_t token, int step) {
 Engine::DraftPick Engine::MtpDraftGreedy(Session& s, std::int32_t token,
                                          int step) {
   MtpDraft(s, token, step);
-  hipk::ShortlistPick(stream_, sl_logits_, sl_ids_, kShortlist, pick_ids_,
-                      pick_prob_);
-  DraftPick p{};
-  Check(hipMemcpyAsync(&p.token, pick_ids_, sizeof(p.token),
-                       hipMemcpyDeviceToHost, stream_),
-        "draft pick");
-  Check(hipMemcpyAsync(&p.prob, pick_prob_, sizeof(p.prob),
-                       hipMemcpyDeviceToHost, stream_),
-        "draft pick");
+  hipk::ShortlistPick(stream_, sl_logits_, sl_ids_, kShortlist,
+                      &host_dev_->pick_token, &host_dev_->pick_prob);
   Check(hipStreamSynchronize(stream_), "draft pick");
-  return p;
+  return {host_out_->pick_token, host_out_->pick_prob};
 }
 
 void Engine::MtpDraftTop(Session& s, std::int32_t token, int step, int k,
@@ -2772,15 +2891,15 @@ void Engine::MtpDraftTop(Session& s, std::int32_t token, int step, int k,
   MtpDraft(s, token, step);
   // Positions in the shortlist (ascending ids within each chunk; ties: the
   // lower position), then their ids.
-  hipk::TopRow(stream_, sl_logits_, kShortlist, k, top_ids_, top_vals_);
-  hipk::MapIds(stream_, sl_ids_, top_ids_, k);
-  Check(hipMemcpyAsync(ids, top_ids_, k * sizeof(std::int32_t),
-                       hipMemcpyDeviceToHost, stream_),
-        "draft top");
-  Check(hipMemcpyAsync(logits, top_vals_, k * sizeof(float),
-                       hipMemcpyDeviceToHost, stream_),
-        "draft top");
+  if (!hipk::TopRowMapSmall(stream_, sl_logits_, kShortlist, k, sl_ids_,
+                            host_dev_->top_ids, host_dev_->top_vals)) {
+    hipk::TopRow(stream_, sl_logits_, kShortlist, k, host_dev_->top_ids,
+                 host_dev_->top_vals);
+    hipk::MapIds(stream_, sl_ids_, host_dev_->top_ids, k);
+  }
   Check(hipStreamSynchronize(stream_), "draft top");
+  std::memcpy(ids, host_out_->top_ids, k * sizeof(std::int32_t));
+  std::memcpy(logits, host_out_->top_vals, k * sizeof(float));
 }
 
 void Engine::MtpDraftBatch(std::span<Session* const> sessions,
@@ -2962,15 +3081,25 @@ void Engine::MtpDraftLanes(std::span<Session* const> sessions,
                   pick_p[static_cast<std::size_t>(r)]};
 }
 
-void Engine::ArgmaxHost(const float* logits, int rows, std::int32_t* ids) {
+void Engine::ArgmaxHost(const float* logits, int rows, std::int32_t* ids,
+                        float* values) {
   if (rows < 1 || rows > kMaxBatchRows)
     throw std::logic_error("nemochonk: argmax rows out of range");
-  hipk::ArgmaxRows(stream_, logits, Config::kVocab, Config::kVocab, rows,
-                   pick_ids_);
-  Check(hipMemcpyAsync(ids, pick_ids_, rows * sizeof(std::int32_t),
-                       hipMemcpyDeviceToHost, stream_),
-        "argmax");
+  if (values == nullptr) {
+    hipk::ArgmaxRows(stream_, logits, Config::kVocab, Config::kVocab, rows,
+                     host_dev_->argmax);
+  } else if (!hipk::ArgmaxFast(stream_, logits, Config::kVocab, Config::kVocab,
+                               rows, host_dev_->argmax,
+                               host_dev_->argmax_value)) {
+    hipk::ArgmaxRows(stream_, logits, Config::kVocab, Config::kVocab, rows,
+                     host_dev_->argmax);
+    hipk::PickedValues(stream_, logits, Config::kVocab, Config::kVocab,
+                       host_dev_->argmax, rows, host_dev_->argmax_value);
+  }
   Check(hipStreamSynchronize(stream_), "argmax");
+  std::memcpy(ids, host_out_->argmax, rows * sizeof(std::int32_t));
+  if (values != nullptr)
+    std::memcpy(values, host_out_->argmax_value, rows * sizeof(float));
 }
 
 void Engine::Argmax(const float* logits, int rows, std::int32_t* ids_dev) {

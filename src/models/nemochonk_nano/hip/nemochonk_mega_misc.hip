@@ -208,13 +208,15 @@ __global__ __launch_bounds__(256) void MtpInputKernel(
     const std::int32_t* __restrict__ ids, float* __restrict__ emb,
     const float* __restrict__ h, const float* __restrict__ enorm,
     const float* __restrict__ hnorm, float* __restrict__ hid, int ld_hid,
-    float eps) {
+    float eps, std::int32_t id0) {
   __shared__ float red[32];
   const int t = blockIdx.y;
   float* o = hid + static_cast<std::size_t>(t) * ld_hid;
   float xv[kMtpPer];
   if (blockIdx.x == 0) {
-    const std::size_t row = static_cast<std::size_t>(ids[t]);
+    // One row of id0 when there are no ids (a draft's token).
+    const std::size_t row =
+        static_cast<std::size_t>(ids != nullptr ? ids[t] : id0);
     float* e = emb + static_cast<std::size_t>(t) * kMtpDim;
 #pragma unroll
     for (int j = 0; j < kMtpPer; ++j) {
@@ -563,7 +565,8 @@ __device__ inline void ArgWave(float& bv, int& bi) {
 }
 
 __global__ __launch_bounds__(256) void ArgmaxFastKernel(
-    const float* __restrict__ x, int ld, std::int32_t* __restrict__ out) {
+    const float* __restrict__ x, int ld, std::int32_t* __restrict__ out,
+    float* __restrict__ value) {
   __shared__ float sv[8];
   __shared__ int si[8];
   __shared__ bool last;
@@ -619,6 +622,10 @@ __global__ __launch_bounds__(256) void ArgmaxFastKernel(
     for (int w = 1; w < 8; ++w)
       ArgPick(bv, bi, sv[w], si[w]);
     out[row] = bi == 0x7FFFFFFF ? 0 : bi;
+    // The winner's value is x[bi] itself (only NaNs: x[0]).
+    if (value != nullptr)
+      value[row] =
+          bi == 0x7FFFFFFF ? x[static_cast<std::size_t>(row) * ld] : bv;
     g_argf_done[row] = 0;
   }
 }
@@ -1060,13 +1067,15 @@ bool EmbedRows(hipStream_t s, const std::int8_t* qs, const __half* d, int k,
 void MtpInput(hipStream_t s, const std::int8_t* qs, const __half* d, int k,
               int ldq, const std::int32_t* ids, int rows, float* emb,
               const float* h, const float* enorm, const float* hnorm,
-              float* hid, int ld_hid, float eps) {
+              float* hid, int ld_hid, float eps, std::int32_t id0) {
   if (rows <= 0)
     return;
   if (k != kMtpDim)
     throw std::invalid_argument("nemochonk: MTP input width");
+  if (ids == nullptr && rows != 1)
+    throw std::invalid_argument("nemochonk: MTP input ids");
   MtpInputKernel<<<dim3(2, rows), 256, 0, s>>>(qs, d, ldq, ids, emb, h, enorm,
-                                               hnorm, hid, ld_hid, eps);
+                                               hnorm, hid, ld_hid, eps, id0);
 }
 
 void MtpResidualNorm(hipStream_t s, const float* mx, const float* upd,
@@ -1085,11 +1094,11 @@ void MtpOutput(hipStream_t s, float* res, const float* upd, int ld, int rows,
 }
 
 bool ArgmaxFast(hipStream_t s, const float* x, int ld, int n, int rows,
-                std::int32_t* out) {
+                std::int32_t* out, float* value) {
   if (n != kArgN || rows < 1 || rows > kArgRows || ld % 4 != 0 ||
       reinterpret_cast<std::uintptr_t>(x) % 16 != 0)
     return false;
-  ArgmaxFastKernel<<<dim3(kArgBlocks, rows), 256, 0, s>>>(x, ld, out);
+  ArgmaxFastKernel<<<dim3(kArgBlocks, rows), 256, 0, s>>>(x, ld, out, value);
   return true;
 }
 

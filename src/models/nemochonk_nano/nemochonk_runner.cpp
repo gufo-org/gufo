@@ -300,7 +300,6 @@ public:
         durable_(durable),
         spec_options_(spec_options),
         vision_(std::move(vision)) {
-    HipCheck(hipMalloc(&argmax_dev_, sizeof(std::int32_t)), "argmax buffer");
     if (access_->engine->has_mtp())
       spec_ = std::make_unique<NemoChonkVerifyShared>(*access_->engine, *tok_);
     if (vision_) {
@@ -318,8 +317,6 @@ public:
     }
   }
   ~NemoChonkRunner() override {
-    if (argmax_dev_ != nullptr)
-      (void)hipFree(argmax_dev_);
     if (vision_stream_ != nullptr)
       (void)hipStreamDestroy(vision_stream_);
   }
@@ -1074,15 +1071,11 @@ private:
     // penalties, a forced budget end) accepts it.
     if (sampler.config().temperature == 0.0F && !sampler.config().logprobs) {
       std::int32_t id = argmax != nullptr ? *argmax : -1;
-      if (argmax == nullptr) {
-        e.Argmax(logits, 1, argmax_dev_);
-        HipCheck(hipMemcpyAsync(&id, argmax_dev_, sizeof id,
-                                hipMemcpyDeviceToHost, e.stream()),
-                 "argmax copy");
-        HipCheck(hipStreamSynchronize(e.stream()), "argmax");
-      }
       float value = 0.0F;
-      if (id >= 0 && static_cast<std::uint32_t>(id) < Config::kVocab) {
+      if (argmax == nullptr) {
+        // The id and its logit in one round trip.
+        e.ArgmaxHost(logits, 1, &id, &value);
+      } else if (id >= 0 && static_cast<std::uint32_t>(id) < Config::kVocab) {
         HipCheck(hipMemcpyAsync(&value, logits + id, sizeof value,
                                 hipMemcpyDeviceToHost, e.stream()),
                  "argmax logit");
@@ -1234,7 +1227,6 @@ private:
   std::uint32_t max_context_;
   cache::Identity identity_;
   bool durable_;
-  std::int32_t* argmax_dev_{nullptr};
   std::unique_ptr<NemoChonkVerifyShared> spec_;  // engine with MTP
   speculative::SpeculativeOptions spec_options_;
   std::unique_ptr<v::VisionEncoder> vision_;  // with --mmproj

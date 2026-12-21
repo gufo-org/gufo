@@ -275,7 +275,8 @@ __global__ __launch_bounds__(kMegaThreads) void GdpMegaKernel(GdpMegaArgs A) {
     if (u < kPairConv) {
       MegaWait(sync + kSyncPair + p, kPairProjBlocks, err);
       GdpConvWave(PairConvGroup(p, u), 0, lane, true, A.proj, A.ld_proj, A.hist,
-                  A.conv_w, A.conv, kGdpChannels, R, A.conv_snap, A.tree_mode);
+                  A.conv_w, A.conv, kGdpChannels, R, A.conv_snap, A.tree_mode,
+                  A.hist_in);
       wave_signal(sync + kSyncConv + p);
     } else if (u < kPairUnits) {
       const int r = u - kPairConv;
@@ -286,12 +287,13 @@ __global__ __launch_bounds__(kMegaThreads) void GdpMegaKernel(GdpMegaArgs A) {
       if constexpr (!kLdsRec)
         GdpRecurBlock<kSnap, kAhead>(
             h, r % kRecurBlocksPerHead, lane, wl + wave * kWave, A.state,
-            A.conv, A.beta, A.g, A.out, A.ldo, R, A.state_snap, A.tree_mode);
+            A.conv, A.beta, A.g, A.out, A.ldo, R, A.state_snap, A.tree_mode,
+            A.state_in);
       else
         GdpRecurBlockLds<kSnap>(h, r % kRecurBlocksPerHead, lane,
                                 wl + wave * kRecurLdsFloats, A.state, A.conv,
                                 A.beta, A.g, A.out, A.ldo, R, A.state_snap,
-                                A.tree_mode);
+                                A.tree_mode, A.state_in);
       wave_signal(sync + kSyncHead + h);
     }
     wave_done();

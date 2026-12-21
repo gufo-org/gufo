@@ -113,6 +113,7 @@ struct PrefillCancelled : std::runtime_error {
 
 class Session {
 public:
+  ~Session();
   [[nodiscard]] std::size_t position() const { return pos_; }
   void set_position(std::size_t p) { pos_ = p; }
   [[nodiscard]] std::shared_ptr<mem::StateAccount> account() const;
@@ -201,6 +202,21 @@ private:
   [[nodiscard]] float* head_input() const {
     return h_last_ != nullptr ? h_last_ : screen_x_.get();
   }
+  /// An Accept that kept fewer rows than its Verify leaves the GDP states and
+  /// conv histories of the kept row in the engine's snapshots: the next
+  /// one-session pass reads them from there (and writes the session's own),
+  /// everything else copies them first (SettleRollback). `owner` is the
+  /// engine's record of the session that holds its snapshots.
+  struct PendingRollback {
+    const float* snap{};  // Verify's snapshots (null: none pending)
+    int slot{0};          // the kept row's snapshot
+    hipStream_t stream{};
+    std::shared_ptr<Session*> owner;
+  };
+  mutable PendingRollback pending_;
+  /// Copies a pending rollback into the session's GDP buffers (on its
+  /// stream; with `wait`, also waits for it).
+  void SettleRollback(bool wait) const;
   std::size_t bytes_{0};
   std::size_t pos_{0};
   float* logits_{};
@@ -421,8 +437,10 @@ public:
                    float* logits_dev);
   /// Argmax of each logits row (device ids).
   void Argmax(const float* logits, int rows, std::int32_t* ids_dev);
-  /// Argmax of each of `rows` logits rows to the host (synchronizes).
-  void ArgmaxHost(const float* logits, int rows, std::int32_t* ids);
+  /// Argmax of each of `rows` logits rows to the host (synchronizes); with
+  /// `values`, also each row's logit at its id (clamped to the row).
+  void ArgmaxHost(const float* logits, int rows, std::int32_t* ids,
+                  float* values = nullptr);
 
   /// Rows the shortlist head rescores exactly.
   static constexpr int kShortlist = 1536;
@@ -564,9 +582,10 @@ private:
   /// MTP head over `rows` rows from MTP row `mpos0`: tokens (device), trunk
   /// or MTP hidden `h` [rows][3072]. The last row's normed MTP hidden goes
   /// to `hidden_out` when non-null.
+  /// Null `tokens`: one row of `token`.
   void MtpRows(Session& s, Scratch& sc, const std::int32_t* tokens,
                const float* h, int rows, std::size_t mpos0, float* hidden_out,
-               bool kv_only = false);
+               bool kv_only = false, std::int32_t token = 0);
   /// After a pass of sc rows at `pos0` that keeps `keep` rows: runs the MTP
   /// rows up to position pos0 + keep - 2 and saves h_last.
   void MtpFollow(Session& s, Scratch& sc, std::size_t pos0, int keep);
@@ -648,6 +667,19 @@ private:
   // [kMaxVerifyBatch][kMaxDraftTop] device MtpDraftTop results
   std::int32_t* top_ids_{};
   float* top_vals_{};
+  /// Pinned host results the draft and argmax kernels write themselves
+  /// (read after the stream's synchronization, no copy launches); host_dev_
+  /// is its device address.
+  struct HostOut {
+    std::int32_t pick_token;
+    float pick_prob;
+    std::int32_t argmax[kMaxBatchRows];
+    float argmax_value[kMaxBatchRows];
+    std::int32_t top_ids[kMaxDraftTop];
+    float top_vals[kMaxDraftTop];
+  };
+  HostOut* host_out_{};
+  HostOut* host_dev_{};
   float* batch_logits_{};  // [kMaxBatchRows][vocab]
   float* batch_snap_{};    // lanes 1.. of VerifyBatch (lane 0: snap_)
   float* lane_h_{};        // [kMaxVerifyRows][3072]: a lane's xh_all
@@ -662,6 +694,10 @@ private:
   float* cp_logits_{};  // [kVocab]
   float* cp_h_last_{};  // [3072]: the boundaries' head rows (h_last with MTP)
   float* snap_{};
+  /// The session whose pending rollback reads snap_ (null: none).
+  std::shared_ptr<Session*> snap_owner_ = std::make_shared<Session*>(nullptr);
+  /// Settles the pending rollback of snap_'s owner, if any.
+  void SettleSnapOwner();
   std::size_t verify_pos0_{0};
   int verify_rows_{0};
   int verify_tree_mode_{0};

@@ -383,9 +383,13 @@ __device__ __forceinline__ void GdpConvWave(
     int group, int chunk, int lane, bool move_hist, const float* __restrict__ x,
     int ldx, float* __restrict__ hist, const float* __restrict__ w,
     float* __restrict__ out, int channels, int rows, float* __restrict__ snap,
-    int tree_mode) {
+    int tree_mode, const float* hist_in = nullptr) {
   if (group * kConvGroup >= channels)
     return;
+  // The history read from hist_in when given (a pending rollback's
+  // snapshot, possibly in `snap` itself: each lane reads its channels
+  // before it writes any), written to hist.
+  const float* hin = hist_in != nullptr ? hist_in : hist;
   const bool norm = (group + 1) * kConvGroup <= kGdpVOff;
   const int t0 = chunk * kConvRows;
   const int t1 = min(rows, t0 + kConvRows);
@@ -394,7 +398,7 @@ __device__ __forceinline__ void GdpConvWave(
   float h0[4], h1[4], h2[4];
   auto input = [&](int t, int ch) {
     return t >= 0 ? x[static_cast<std::size_t>(t) * ldx + ch]
-                  : hist[(3 + t) * channels + ch];
+                  : hin[(3 + t) * channels + ch];
   };
 #pragma unroll
   for (int j = 0; j < 4; ++j) {
@@ -499,7 +503,7 @@ __device__ __forceinline__ void GdpRecurBlock(
     int h, int by, int tid, float* red, float* __restrict__ state,
     const float* __restrict__ conv, const float* __restrict__ beta,
     const float* __restrict__ g, float* __restrict__ out, int ldo, int rows,
-    float* __restrict__ snap, int tree_mode) {
+    float* __restrict__ snap, int tree_mode, const float* state_in = nullptr) {
   const int j = by * kRecurRowsPerBlock + tid / kRecurLanes;
   const int sub = tid % kRecurLanes;
   const unsigned threadIdx_x = static_cast<unsigned>(tid);
@@ -517,10 +521,18 @@ __device__ __forceinline__ void GdpRecurBlock(
   };
   float* st = state + (static_cast<std::size_t>(h) * kGdpValue + j) * kGdpKey +
               sub * kRecurKeys;
+  // The initial state from state_in when given (a pending rollback's
+  // snapshot, possibly in `snap` itself: each lane reads its keys before it
+  // writes any), the final one to state.
+  const float* sin =
+      state_in == nullptr
+          ? st
+          : state_in + (static_cast<std::size_t>(h) * kGdpValue + j) * kGdpKey +
+                sub * kRecurKeys;
   float s[kRecurKeys];
 #pragma unroll
   for (int i = 0; i < kRecurKeys; ++i)
-    s[i] = st[i];
+    s[i] = sin[i];
   const float qscale = 1.0f / sqrtf(static_cast<float>(kGdpKey));
   // The inputs of the next kAhead rows load while row t updates the
   // state: they do not depend on it, and the serial chain is otherwise bound
@@ -645,7 +657,7 @@ __device__ __forceinline__ void GdpRecurBlockLds(
     int h, int by, int tid, float* lds, float* __restrict__ state,
     const float* __restrict__ conv, const float* __restrict__ beta,
     const float* __restrict__ g, float* __restrict__ out, int ldo, int rows,
-    float* __restrict__ snap, int tree_mode) {
+    float* __restrict__ snap, int tree_mode, const float* state_in = nullptr) {
   static_assert(kRecurThreads == 32 && kRecurLanes == 8, "one-wave row sum");
   static_assert(kGdpSteps == 3, "three steps a row");
   const int j = by * kRecurRowsPerBlock + tid / kRecurLanes;
@@ -660,16 +672,18 @@ __device__ __forceinline__ void GdpRecurBlockLds(
     const f4 a = r[0], c = r[1];
     return ((a.x + c.x) + (a.z + c.z)) + ((a.y + c.y) + (a.w + c.w));
   };
-  const auto at = [&](float* base) __attribute__((always_inline)) {
+  const auto at = [&](auto* base) __attribute__((always_inline)) {
     return base + (static_cast<std::size_t>(h) * kGdpValue + j) * kGdpKey +
            sub * kRecurKeys;
   };
   constexpr std::size_t kSnapFloats =
       static_cast<std::size_t>(kGdpHeads) * kGdpValue * kGdpKey;
+  // As GdpRecurBlock: the initial state from state_in when given.
+  const float* sin = state_in != nullptr ? state_in : state;
   float s[kRecurKeys];
 #pragma unroll
   for (int i = 0; i < kRecurKeys; ++i)
-    s[i] = at(state)[i];
+    s[i] = at(sin)[i];
   const float qscale = 1.0f / sqrtf(static_cast<float>(kGdpKey));
   if (rows <= 0)
     return;

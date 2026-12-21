@@ -123,17 +123,8 @@ std::vector<sampling::TokenId> NemoChonkTargetExecutor::Predictions(
   auto& e = shared_->engine();
   std::int32_t ids[Engine::kMaxBatchRows];
   float values[Engine::kMaxBatchRows];
-  e.ArgmaxHost(logits, rows, ids);
-  for (int r = 0; r < rows; ++r) {
-    const std::size_t id = static_cast<std::size_t>(
-        std::clamp<std::int32_t>(ids[r], 0, 0x7fffffff));
-    Hip(hipMemcpyAsync(&values[r],
-                       logits + static_cast<std::size_t>(r) * kVocabRow +
-                           std::min(id, kVocabRow - 1),
-                       sizeof(float), hipMemcpyDeviceToHost, e.stream()),
-        "argmax logit");
-  }
-  Hip(hipStreamSynchronize(e.stream()), "argmax logit");
+  // Each row's id and its logit (clamped to the row), in one round trip.
+  e.ArgmaxHost(logits, rows, ids, values);
   std::vector<sampling::TokenId> out(static_cast<std::size_t>(rows));
   const std::size_t vocab = VocabularySize();
   for (int r = 0; r < rows; ++r) {

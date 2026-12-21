@@ -489,7 +489,7 @@ __global__ __launch_bounds__(kWave) void GdpDecodeFusedKernel(
     float* __restrict__ g, float* __restrict__ state, float* __restrict__ out,
     int ldo, float* __restrict__ state_snap, const float* __restrict__ gate,
     int ld_gate, const float* __restrict__ norm, float eps,
-    unsigned* __restrict__ sync) {
+    unsigned* __restrict__ sync, const float* hist_in, const float* state_in) {
   __shared__ __attribute__((aligned(16))) float red[kRecurThreads];
   const int nconv = (channels + kConvGroup - 1) / kConvGroup;
   const int b = static_cast<int>(blockIdx.x);
@@ -504,7 +504,7 @@ __global__ __launch_bounds__(kWave) void GdpDecodeFusedKernel(
   };
   if (b < nconv) {
     GdpConvWave(b, 0, lane, true, proj, ld_proj, hist, w, conv, channels, rows,
-                conv_snap, tree_mode);
+                conv_snap, tree_mode, hist_in);
     (void)signal(sync);
     return;
   }
@@ -524,7 +524,7 @@ __global__ __launch_bounds__(kWave) void GdpDecodeFusedKernel(
   __syncthreads();
   __atomic_thread_fence(__ATOMIC_ACQUIRE);
   GdpRecurBlock<kSnap>(h, by, lane, red, state, conv, beta, g, out, ldo, rows,
-                       state_snap, tree_mode);
+                       state_snap, tree_mode, state_in);
   if (signal(sync + 2 + h) == kRecurBlocksPerHead - 1) {
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
     for (int t = 0; t < rows; ++t)
@@ -4193,7 +4193,8 @@ bool GdpDecodeFused(hipStream_t s, const float* proj, int ld_proj, float* hist,
                     int beta_off, const float* a, const float* dt_bias,
                     float* beta, float* g, float* state, float* out, int ldo,
                     float* state_snap, const float* gate, int ld_gate,
-                    const float* norm, float eps, unsigned* sync) {
+                    const float* norm, float eps, unsigned* sync,
+                    const float* hist_in, const float* state_in) {
   if (rows <= 0 || rows > kConvRows || sync == nullptr)
     return false;
   const int nconv = static_cast<int>(Blocks(channels, kConvGroup));
@@ -4203,12 +4204,12 @@ bool GdpDecodeFused(hipStream_t s, const float* proj, int ld_proj, float* hist,
     GdpDecodeFusedKernel<true><<<blocks, kWave, 0, s>>>(
         proj, ld_proj, hist, w, conv, channels, rows, conv_snap, tree_mode,
         alpha_off, beta_off, a, dt_bias, beta, g, state, out, ldo, state_snap,
-        gate, ld_gate, norm, eps, sync);
+        gate, ld_gate, norm, eps, sync, hist_in, state_in);
   else
     GdpDecodeFusedKernel<false><<<blocks, kWave, 0, s>>>(
         proj, ld_proj, hist, w, conv, channels, rows, conv_snap, tree_mode,
         alpha_off, beta_off, a, dt_bias, beta, g, state, out, ldo, nullptr,
-        gate, ld_gate, norm, eps, sync);
+        gate, ld_gate, norm, eps, sync, hist_in, state_in);
   return true;
 }
 
