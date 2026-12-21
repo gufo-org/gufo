@@ -46,6 +46,16 @@ Pillow moves the rows of a 420 × 300 pattern by 10% rel L2. Over HTTP, the
 model reads shapes, colors and text in the test images; greedy answers are
 the same with and without MTP, and a second turn reuses the image prefix.
 
+## Streamed experts
+
+As of December 20, 2026, the oracle's 3,200-token dump with streamed experts
+is identical (md5) for an 8 GB and a 27 GB expert cache and for 333- and
+4,096-row passes. It equals a resident dump with the scale fold off. Against
+the default resident dump it measures mean KL 3.7e-4 and 98.9% top-1
+agreement, below the 4.26e-4 that production measures against the near-F32
+reference. With every expert cached, 512 streamed decode steps equal
+resident ones bit for bit.
+
 ## Invariants
 
 These hold for every change and are rechecked before each commit:

@@ -3,12 +3,15 @@
 //   nemochonk_nano_oracle --model GGUF (--text FILE | --ids IDS) --out DUMP
 //                         [--n N] [--ids-out IDS] [--tokenize-only]
 //                         [--pass P] [--single] [--ref REF] [--mtp MTP]
+//                         [--stream-experts] [--expert-cache-bytes N]
 //
 // Tokenizes FILE (BOS first, no special-token parsing) or reads int32 ids,
 // runs them through the engine in passes of P rows (default 64), or one
 // Decode call per token with --single, and writes per position the
 // logsumexp, the top-64 (id, logit) and, with --ref, our logits at the
-// reference's top-64 ids. nemochonk_llama_dump.cpp writes the same format from
+// reference's top-64 ids. --stream-experts reads the routed experts from the
+// files through a cache filled to the free memory less 4 GiB (or N bytes).
+// nemochonk_llama_dump.cpp writes the same format from
 // llama.cpp; compare_dumps.py scores two dumps.
 #include <hip/hip_runtime.h>
 
@@ -19,6 +22,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <gufo/ext/experimental/expert_stream.hpp>
 #include <numeric>
 #include <sstream>
 #include <string>
@@ -49,6 +53,7 @@ int main(int argc, char** argv) {
   std::size_t n = 1024;
   int pass = 64;
   bool single = false, tokenize_only = false;
+  ExpertStreaming streaming;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     auto next = [&]() -> std::string {
@@ -80,7 +85,17 @@ int main(int argc, char** argv) {
       single = true;
     else if (a == "--tokenize-only")
       tokenize_only = true;
-    else {
+    else if (a == "--stream-experts")
+      streaming.stream = true;
+    else if (a == "--expert-cache-bytes") {
+      const std::string v = next();
+      char* end = nullptr;
+      streaming.cache_bytes = std::strtoull(v.c_str(), &end, 10);
+      if (v.empty() || *end != '\0' || streaming.cache_bytes == 0) {
+        std::fprintf(stderr, "--expert-cache-bytes needs a positive count\n");
+        return 2;
+      }
+    } else {
       std::fprintf(stderr, "unknown argument %s\n", a.c_str());
       return 2;
     }
@@ -129,10 +144,24 @@ int main(int argc, char** argv) {
 
   std::string err;
   const auto t0 = std::chrono::steady_clock::now();
-  auto engine = Engine::Load(model, ids.size() + 64, &err, mtp);
+  auto engine = Engine::Load(model, ids.size() + 64, &err, mtp, {}, streaming);
   if (!engine) {
     std::fprintf(stderr, "load: %s\n", err.c_str());
     return 1;
+  }
+  if (auto* store = engine->expert_store()) {
+    if (!gufo::expert_stream::FitAvailable(store, store->AvailableBytes(),
+                                           std::uint64_t{4} << 30)) {
+      std::fprintf(stderr, "cannot fill the expert cache\n");
+      return 1;
+    }
+    store->Log();
+    // Streamed blocks run unfolded experts: say so, as their dumps differ
+    // from resident ones.
+    std::fprintf(stderr, "streaming routed experts%s\n",
+                 engine->streaming_decision().automatic
+                     ? " (the whole model does not fit)"
+                     : "");
   }
   const auto t1 = std::chrono::steady_clock::now();
   std::fprintf(stderr, "loaded %.2f GB in %.1f s\n",
@@ -140,7 +169,8 @@ int main(int argc, char** argv) {
                std::chrono::duration<double>(t1 - t0).count());
   auto session = engine->NewSession();
   const int V = Config::kVocab;
-  const int width = single ? 1 : std::clamp(pass, 1, Engine::kPassRows);
+  const int width =
+      single ? 1 : std::clamp(pass, 1, static_cast<int>(engine->PassLimit()));
   float* dlog = nullptr;
   if (hipMalloc(&dlog, static_cast<std::size_t>(width) * V * 4) != hipSuccess)
     return 1;
@@ -202,6 +232,8 @@ int main(int argc, char** argv) {
   }
   std::fprintf(stderr, "%zu tokens, %.2f s compute (%.1f tok/s)\n", ids.size(),
                compute, ids.size() / compute);
+  if (const auto* store = engine->expert_store())
+    store->Log();
   (void)hipFree(dlog);
   return 0;
 }

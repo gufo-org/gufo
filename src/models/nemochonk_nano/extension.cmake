@@ -157,6 +157,21 @@ gufo_extension_target(
   LINK_LIBRARIES gufo_nemochonk_nano_hip hip::host
 )
 
+# GPU test: the streamed experts' kernels (GGUF layout through the expert
+# store's tables) against the resident repacked ones, bit for bit. Random
+# weights, no model.
+gufo_extension_target(
+  NAME nemochonk_nano_stream_kernels_test
+  SOURCES tests/nemochonk_stream_kernels_test.cpp
+  LINK_LIBRARIES gufo_nemochonk_nano_hip hip::host
+)
+if(TARGET nemochonk_nano_stream_kernels_test)
+  add_test(NAME nemochonk_nano.stream_kernels
+           COMMAND nemochonk_nano_stream_kernels_test)
+  set_tests_properties(nemochonk_nano.stream_kernels PROPERTIES
+    LABELS "gpu;hip;rdna35;nemochonk_nano")
+endif()
+
 # GPU tool: prefill WMMA GEMMs: row invariance, accuracy against the decode
 # kernels, and speed per weight shape.
 gufo_extension_target(

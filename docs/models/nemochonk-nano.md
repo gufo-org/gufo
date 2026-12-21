@@ -39,6 +39,21 @@ requests decode at once, Gufo checks no guesses and runs their tokens
 together, which is faster for that many users. Leave out `--speculative mtp`
 to generate one token at a time.
 
+## Systems with 64 GB of memory
+
+The 28 MoE layers' routed experts are 48 GB of the model. When the whole
+model does not fit the free memory, Gufo keeps the other weights resident
+(about 6 GB) and reads routed experts from the SSD into a cache that fills
+the free memory. Put the files on a fast NVMe drive. `--stream-experts`
+streams them on any system, and `--expert-cache-bytes N` caps the cache to
+leave memory for other work.
+
+While experts stream, prompts are processed at most 4,096 tokens at a time, and the
+first requests run slower until the cache holds the experts they use.
+
+Measured speeds and the design are in
+[the internal notes](../internal/models/nemochonk-nano/README.md#streamed-experts).
+
 ## Images
 
 With `--mmproj`, user messages and tool results can hold PNG, JPEG or WebP

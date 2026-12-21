@@ -4,12 +4,15 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 #include <gufo/ext/experimental/device_error.hpp>
+#include <gufo/ext/experimental/expert_stream.hpp>
 #include <gufo/ext/experimental/managed_alloc.hpp>
 #include <gufo/ext/experimental/state_memory.hpp>
 #include <gufo/ext/experimental/weight_upload.hpp>
 #include <gufo/ext/gguf_reader.hpp>
+#include <gufo/ext/host_budget.hpp>
 #include <gufo/ext/platform/prefault.hpp>
 #include <stdexcept>
 #include <utility>
@@ -31,6 +34,9 @@ void Check(hipError_t e, const char* what) {
 }
 
 constexpr std::size_t kAlign = 256;
+/// Memory the resident model must leave for sessions, the narrow prompt
+/// scratch and transient peaks; below it, Load streams the routed experts.
+constexpr std::uint64_t kResidentReserveBytes = std::uint64_t{4} << 30;
 std::size_t Up(std::size_t n) {
   return (n + kAlign - 1) / kAlign * kAlign;
 }
@@ -283,9 +289,10 @@ std::size_t Bytes(Tensor t) {
   return t == nullptr ? 0 : t->size_bytes;
 }
 
-/// Plans (`plan` true) or uploads one block.
+/// Plans (`plan` true) or uploads one block. With `stream_experts` the
+/// routed experts stay in the files: only their shapes are kept.
 void LoadBlock(WeightLoader& L, const BlockWeights& w, bool plan,
-               DeviceBlock* out) {
+               DeviceBlock* out, bool stream_experts = false) {
   using C = Config;
   auto f32 = [&](Tensor t) -> const float* {
     if (t == nullptr)
@@ -322,6 +329,12 @@ void LoadBlock(WeightLoader& L, const BlockWeights& w, bool plan,
   };
   // Down experts paired: decode reads only the pairs of nonzero inputs.
   auto mx = [&](Tensor t, bool pairs) -> hipk::Mxfp4Experts {
+    if (stream_experts) {
+      hipk::Mxfp4Experts m;
+      m.k = static_cast<int>(t->dimensions[0]);
+      m.n = static_cast<int>(t->dimensions[1]);
+      return m;
+    }
     if (plan) {
       const std::size_t stored = Mxfp4Stored(t, pairs);
       L.PlanBytes(stored * 16);
@@ -449,8 +462,9 @@ struct Engine::Scratch {
   // every row count, decode and verification the GEMVs.
   bool prefill{false};
   void* moe_scratch{};
-  bool carved{false};  // row buffers from a ScratchArena
-  bool shared{false};  // score and moe_scratch belong to another scratch
+  bool carved{false};        // row buffers from a ScratchArena
+  bool shared{false};        // score and moe_scratch belong to another scratch
+  bool routes_owned{false};  // rlogits, ids and wts outside `phase`
   // Pinned staging of the host tokens: reused once the last copy is done.
   std::int32_t* host_tokens{};
   hipEvent_t copied{};
@@ -474,12 +488,16 @@ struct Engine::Scratch {
   /// scratch does not free); with `share`, the score buffer and MoE scratch
   /// are that scratch's (never used by two passes at once).
   using Carve = std::function<void*(std::size_t bytes)>;
+  /// `own_routes`: the router's buffers outside the mixer's (RouteEarly
+  /// writes them before the mixer runs).
   Scratch(int r, std::size_t max_context, bool prefill_pass,
-          const Carve& take = {}, const Scratch* share = nullptr)
+          const Carve& take = {}, const Scratch* share = nullptr,
+          bool own_routes = false)
       : rows(r),
         prefill(prefill_pass),
         carved(static_cast<bool>(take)),
-        shared(share != nullptr) {
+        shared(share != nullptr),
+        routes_owned(own_routes) {
     using C = Config;
     const std::size_t R = static_cast<std::size_t>(r);
     const auto Alloc = [&]<class T>(std::size_t count, const char* what) {
@@ -522,9 +540,17 @@ struct Engine::Scratch {
     // Prefill MoE at kF16 keeps h as F16: half the F32 size.
     const std::size_t h_floats = R * C::kExpertsUsed * C::kExpertFf;
     const bool h16 = prefill && kPrefillPrecision != hipk::ActPrecision::kF16x2;
-    const std::size_t o_rlogits = carve(f, R * C::kExperts * 4);
-    const std::size_t o_ids = carve(f, R * C::kExpertsUsed * 4);
-    const std::size_t o_wts = carve(f, R * C::kExpertsUsed * 4);
+    std::size_t o_rlogits = 0, o_ids = 0, o_wts = 0;
+    if (own_routes) {
+      rlogits = Alloc.template operator()<float>(R * C::kExperts, "scratch");
+      ids = Alloc.template operator()<std::int32_t>(R * C::kExpertsUsed,
+                                                    "scratch");
+      wts = Alloc.template operator()<float>(R * C::kExpertsUsed, "scratch");
+    } else {
+      o_rlogits = carve(f, R * C::kExperts * 4);
+      o_ids = carve(f, R * C::kExpertsUsed * 4);
+      o_wts = carve(f, R * C::kExpertsUsed * 4);
+    }
     const std::size_t o_lat = carve(f, R * C::kLatent * 4);
     const std::size_t o_h = carve(f, (h16 ? h_floats / 2 : h_floats) * 4);
     const std::size_t o_yslot = carve(f, R * C::kExpertsUsed * C::kLatent * 4);
@@ -545,9 +571,11 @@ struct Engine::Scratch {
     at(iw, o_iw);
     at(sel, o_sel);
     at(count, o_count);
-    at(rlogits, o_rlogits);
-    at(ids, o_ids);
-    at(wts, o_wts);
+    if (!own_routes) {
+      at(rlogits, o_rlogits);
+      at(ids, o_ids);
+      at(wts, o_wts);
+    }
     at(lat, o_lat);
     at(h, o_h);
     at(yslot, o_yslot);
@@ -581,6 +609,10 @@ struct Engine::Scratch {
     }
     if (carved)
       return;
+    if (routes_owned)
+      for (void* p : {static_cast<void*>(rlogits), static_cast<void*>(ids),
+                      static_cast<void*>(wts)})
+        (void)hipFree(p);
     for (void* p : {static_cast<void*>(tokens), static_cast<void*>(streams),
                     static_cast<void*>(xa), static_cast<void*>(xs),
                     static_cast<void*>(xf), static_cast<void*>(phase),
@@ -631,6 +663,12 @@ void Session::BackMtpRows(std::size_t first, std::size_t end) {
 }
 
 Engine::~Engine() {
+  // The store's reads use the reader's files; its tables, the stream.
+  if (stream_ != nullptr)
+    (void)hipStreamSynchronize(stream_);
+  expert_store_.reset();
+  if (route_ev_ != nullptr)
+    (void)hipEventDestroy(route_ev_);
   for (auto ev : cancel_ev_)
     if (ev != nullptr)
       (void)hipEventDestroy(ev);
@@ -665,7 +703,7 @@ Engine::~Engine() {
 std::unique_ptr<Engine> Engine::Load(
     const std::string& model, std::size_t max_context, std::string* error,
     const std::string& mtp_model,
-    std::shared_ptr<const core::GgufReader> reader) {
+    std::shared_ptr<const core::GgufReader> reader, ExpertStreaming streaming) {
   try {
     std::unique_ptr<Engine> e(new Engine());
     std::string why;
@@ -691,31 +729,62 @@ std::unique_ptr<Engine> Engine::Load(
     Check(hipStreamCreateWithFlags(&e->stream_, hipStreamNonBlocking),
           "stream");
 
-    WeightLoader L(*e->reader_, e->stream_);
     // Plan.
-    {
+    const auto plan = [&](WeightLoader& P, bool stream) {
       DeviceBlock scratch;
       for (const auto& b : w.blocks)
-        LoadBlock(L, b, true, &scratch);
-      L.PlanQ8(Config::kVocab, Config::kEmbd);  // token_embd
-      L.PlanQ8(Config::kVocab, Config::kEmbd);  // output
-      L.PlanBytes(Bytes(w.output_norm));
-      L.PlanBytes(Bytes(w.hc_head_read));
+        LoadBlock(P, b, true, &scratch, stream);
+      P.PlanQ8(Config::kVocab, Config::kEmbd);  // token_embd
+      P.PlanQ8(Config::kVocab, Config::kEmbd);  // output
+      P.PlanBytes(Bytes(w.output_norm));
+      P.PlanBytes(Bytes(w.hc_head_read));
+    };
+    bool stream = streaming.stream || streaming.cache_bytes != 0;
+    if (!stream) {
+      // Stream when the resident model would not leave the sessions and
+      // prompt passes their memory.
+      WeightLoader whole(*e->reader_, e->stream_);
+      plan(whole, false);
+      std::error_code size_error;
+      std::uint64_t mtp_bytes = 0;
+      if (!mtp_model.empty()) {
+        const auto size = std::filesystem::file_size(mtp_model, size_error);
+        if (!size_error)
+          mtp_bytes = size;
+      }
+      const std::uint64_t needed = whole.total() + mtp_bytes +
+                                   streaming.other_resident_bytes +
+                                   kResidentReserveBytes;
+      const std::uint64_t available = ext::HostAvailableBytes();
+      stream = available != 0 && needed > available;
+      e->streaming_decision_ = {stream, needed, available};
     }
+    WeightLoader L(*e->reader_, e->stream_);
+    plan(L, stream);
     const hip::WeightAllocator alloc(L.total());
     Check(alloc.Allocate(&e->arena_, L.total()), "weights");
     e->weight_bytes_ = L.total();
     L.Begin(e->arena_);
     e->blocks_.resize(w.blocks.size());
-    for (std::size_t i = 0; i < w.blocks.size(); ++i)
-      LoadBlock(L, w.blocks[i], false, &e->blocks_[i]);
+    for (std::size_t i = 0; i < w.blocks.size(); ++i) {
+      DeviceBlock& b = e->blocks_[i];
+      LoadBlock(L, w.blocks[i], false, &b, stream);
+      if (stream && b.kind.ffn == Ffn::kMoe)
+        b.moe_layer = e->moe_layers_++;
+    }
     e->token_embd_ = L.Q8(w.token_embd);
     e->output_ = L.Q8(w.output);
     e->output_norm_ = L.F32(w.output_norm);
     e->hc_head_read_ = L.F32(w.hc_head_read);
     L.Finish();
     for (DeviceBlock& b : e->blocks_)
-      e->CheckMoeFold(b);
+      if (b.moe_layer < 0)
+        e->CheckMoeFold(b);
+    if (stream) {
+      e->CreateExpertStore(w.blocks, streaming.cache_bytes);
+      Check(hipEventCreateWithFlags(&e->route_ev_, hipEventDisableTiming),
+            "routes");
+    }
     // Nothing reads the mapping again: drop its pages from the process.
     for (const auto& region : e->reader_->GetMappedRegions())
       platform::ReleaseMappedPages(region.data, region.size);
@@ -823,11 +892,14 @@ std::unique_ptr<Engine> Engine::Load(
     // the first wide pass that fits, then kept (Windows: the runtime keeps a
     // freed block for the process anyway).
     e->prefill_scratch_ = std::make_unique<Scratch>(
-        std::min(kNarrowPassRows, kPassRows), e->max_context_, true);
+        std::min(kNarrowPassRows, kPassRows), e->max_context_, true,
+        Scratch::Carve{}, nullptr, stream);
     Check(hipMalloc(&e->prefill_scratch_->moe_scratch,
                     hipk::MoeGemmScratchBytes()),
           "MoE scratch");
-    if (kNarrowPassRows < kPassRows) {
+    // Streamed experts keep passes narrow: the expert cache takes the memory
+    // a wide pass would map.
+    if (kNarrowPassRows < kPassRows && !stream) {
       std::string why;
       e->prefill_arena_ = mem::ScratchArena::Reserve(kWideArenaBytes, &why);
       if (e->prefill_arena_) {
@@ -855,7 +927,8 @@ std::unique_ptr<Engine> Engine::Load(
       }
     }
     e->decode_scratch_ =
-        std::make_unique<Scratch>(kMaxBatchRows, e->max_context_, false);
+        std::make_unique<Scratch>(kMaxBatchRows, e->max_context_, false,
+                                  Scratch::Carve{}, nullptr, stream);
     // Column copies of the relu2 down matrices for decode.
     for (auto& b : e->blocks_) {
       const hipk::Q8Matrix* down = b.kind.ffn == Ffn::kMoe     ? &b.down_shexp
@@ -969,6 +1042,60 @@ std::unique_ptr<Session> Engine::NewSession() {
     s->h_last_ = st.data<float>(layout.h_last);
   }
   return s;
+}
+
+void Engine::CreateExpertStore(const std::vector<BlockWeights>& blocks,
+                               std::uint64_t cache_bytes) {
+  // The model's absolute offset space: its files back to back.
+  std::vector<expert_stream::Shard> shards;
+  const auto regions = reader_->GetMappedRegions();
+  std::uint64_t at = 0;
+  for (const auto& r : regions) {
+    if (r.file_descriptor == platform::kInvalidFile)
+      throw std::runtime_error(
+          "nemochonk: streamed experts need the model's files");
+    shards.push_back({r.file_descriptor, at, r.size});
+    at += r.size;
+  }
+  const auto absolute = [&](Tensor t) {
+    const auto* p = static_cast<const std::uint8_t*>(t->data);
+    for (std::size_t i = 0; i < regions.size(); ++i) {
+      const auto* base = static_cast<const std::uint8_t*>(regions[i].data);
+      if (p >= base && p + t->size_bytes <= base + regions[i].size)
+        return shards[i].offset + static_cast<std::uint64_t>(p - base);
+    }
+    throw std::runtime_error(
+        "nemochonk: an expert tensor is outside the files");
+  };
+  expert_stream::Layout layout;
+  layout.experts = Config::kExperts;
+  layout.top_k = Config::kExpertsUsed;
+  layout.pieces = 2;  // up, down: each expert's rows of 17-byte MXFP4 blocks
+  layout.max_batch_tokens = static_cast<std::uint32_t>(kNarrowPassRows);
+  for (const BlockWeights& b : blocks) {
+    if (b.kind.ffn != Ffn::kMoe)
+      continue;
+    auto& pieces = layout.layers.emplace_back();
+    for (Tensor t : {b.moe.up_exps, b.moe.down_exps}) {
+      expert_stream::Piece piece;
+      if (!expert_stream::FindPiece(
+              shards.data(), static_cast<std::uint32_t>(shards.size()),
+              absolute(t), t->size_bytes, Config::kExperts, &piece))
+        throw std::runtime_error("nemochonk: cannot place the expert tensor " +
+                                 std::string(t->name));
+      pieces.push_back(piece);
+    }
+  }
+  expert_stream::Policy policy;
+  policy.cache_limit_bytes = cache_bytes;
+  policy.ranking_source = "no ranking (interleaved)";
+  policy.log_tag = "nemochonk";
+  // Serving's shared prompt passes; passes of more rows, up to
+  // kNarrowPassRows, count as wide.
+  policy.narrow_rows = kSharedPassRows;
+  expert_store_ = expert_stream::Store::Create(layout, policy);
+  if (!expert_store_)
+    throw std::runtime_error("nemochonk: cannot create the expert store");
 }
 
 void Engine::CheckMoeFold(DeviceBlock& b) const {
@@ -1231,17 +1358,56 @@ float* Engine::LaneSnap(const Lane& lane, int il) const {
                          (kMaxVerifyRows - 1) * kGdpSnapFloats;
 }
 
-void Engine::MoeFfn(const DeviceBlock& b, Scratch& sc, int rows,
-                    const float* xf, bool xf_f16, const float* xs) {
+void Engine::Route(const DeviceBlock& b, Scratch& sc, int rows,
+                   const float* xs) {
   using C = Config;
   const hipStream_t st = stream_;
-  const float eps = config_.rms_eps;
   if (sc.prefill)
     hipk::GemmBf16Split(st, b.router, xs, kLdE, sc.rlogits, C::kExperts, rows);
   else
     hipk::GemvDense(st, b.router, xs, kLdE, sc.rlogits, C::kExperts, rows);
   hipk::RouterSelect(st, sc.rlogits, b.router_bias,
                      config_.expert_weights_scale, sc.ids, sc.wts, rows);
+}
+
+void Engine::RouteEarly(const DeviceBlock& b, Scratch& sc, int rows) {
+  if (b.moe_layer < 0)
+    return;
+  Route(b, sc, rows, sc.xs);
+  Check(hipEventRecord(route_ev_, stream_), "routes");
+}
+
+void Engine::PrepareExperts(const DeviceBlock& b, Scratch& sc, int rows,
+                            hipk::Mxfp4Experts* up, hipk::Mxfp4Experts* down) {
+  // A pass that does not continue the last one (a layered prefill between
+  // decode steps, a new pass) reopens the store's prediction window.
+  if (last_moe_layer_ < 0 || (last_moe_layer_ + 1) % moe_layers_ != b.moe_layer)
+    expert_store_->Expect(static_cast<std::uint32_t>(b.moe_layer));
+  // The routes were recorded before the mixer (RouteEarly): the store reads
+  // the misses while the GPU runs the mixer queued after them.
+  const void* tables[2] = {};
+  if (!expert_store_->Prepare(static_cast<std::uint32_t>(b.moe_layer), sc.ids,
+                              static_cast<std::uint32_t>(rows), tables, nullptr,
+                              nullptr, route_ev_, stream_))
+    throw std::runtime_error(
+        "nemochonk: cannot read the routed experts of "
+        "MoE layer " +
+        std::to_string(b.moe_layer));
+  last_moe_layer_ = b.moe_layer;
+  up->table = static_cast<const void* const*>(tables[0]);
+  down->table = static_cast<const void* const*>(tables[1]);
+}
+
+void Engine::MoeFfn(const DeviceBlock& b, Scratch& sc, int rows,
+                    const float* xf, bool xf_f16, const float* xs) {
+  using C = Config;
+  const hipStream_t st = stream_;
+  const float eps = config_.rms_eps;
+  hipk::Mxfp4Experts up_exps = b.up_exps, down_exps = b.down_exps;
+  if (b.moe_layer >= 0)
+    PrepareExperts(b, sc, rows, &up_exps, &down_exps);
+  else
+    Route(b, sc, rows, xs);
   if (sc.prefill) {
     const auto fold = [](bool exact) {
       return exact ? hipk::ActPrecision::kF16Fold : kPrefillPrecision;
@@ -1252,16 +1418,16 @@ void Engine::MoeFfn(const DeviceBlock& b, Scratch& sc, int rows,
                   "F16 latent: up at kF16 / kF16Fold");
     _Float16* lat16 = reinterpret_cast<_Float16*>(sc.hid);
     hipk::GemmQ8(st, b.latent_down, xs, kLdE, lat16, C::kLatent, rows);
-    hipk::MoeUpGemm(st, b.up_exps, lat16, sc.ids, sc.h, rows, sc.moe_scratch,
+    hipk::MoeUpGemm(st, up_exps, lat16, sc.ids, sc.h, rows, sc.moe_scratch,
                     fold(b.fold_up));
-    hipk::MoeDownGemm(st, b.down_exps, sc.h, sc.ids, sc.wts, sc.yslot, sc.lat,
+    hipk::MoeDownGemm(st, down_exps, sc.h, sc.ids, sc.wts, sc.yslot, sc.lat,
                       rows, sc.moe_scratch, fold(b.fold_down));
   } else {
     Mm(sc, b.latent_down, xs, kLdE, sc.lat, C::kLatent, rows,
        hipk::Epilogue::kStore);
-    hipk::MoeUp(st, b.up_exps, sc.lat, sc.ids, sc.h, rows);
-    hipk::MoeDown(st, b.down_exps, sc.h, sc.ids, sc.wts, sc.yslot,
-                  b.routed_norm, sc.latn, kLdLat, eps, rows);
+    hipk::MoeUp(st, up_exps, sc.lat, sc.ids, sc.h, rows);
+    hipk::MoeDown(st, down_exps, sc.h, sc.ids, sc.wts, sc.yslot, b.routed_norm,
+                  sc.latn, kLdLat, eps, rows);
   }
   // The normed latent only feeds latent_up: F16 in prompt passes.
   const bool latn_f16 =
@@ -1313,6 +1479,11 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
                       nb.pre_exp_norm, sc.xs, eps, kLdE, kLdU, xa_f16(nb));
     sc.hc_read_ready = true;
   };
+  // Shortcut MoE: the router reads the streams the mixer reads, not its
+  // output, so a streamed block routes first and its experts are read from
+  // the drive while the mixer runs (PrepareExperts).
+  if (moe)
+    RouteEarly(b, sc, rows);
   if (b.kind.mixer == Mixer::kGdp) {
     auto& g = s.gdp[il];
     float* snap = nullptr;
@@ -1683,9 +1854,14 @@ bool Engine::AllocateWideScratch() {
   return true;
 }
 
+std::size_t Engine::PassLimit() const {
+  return expert_store_ ? static_cast<std::size_t>(prefill_scratch_->rows)
+                       : static_cast<std::size_t>(kPassRows);
+}
+
 std::size_t Engine::PrefillPassRows(std::size_t wanted) {
   const auto narrow = static_cast<std::size_t>(prefill_scratch_->rows);
-  wanted = std::min<std::size_t>(wanted, kPassRows);
+  wanted = std::min<std::size_t>(wanted, PassLimit());
   if (wanted <= narrow)
     return wanted;
   if (!prefill_arena_)
@@ -1701,7 +1877,7 @@ std::size_t Engine::PrefillPassRows(std::size_t wanted) {
 bool Engine::PreparePassRows(std::size_t rows) {
   if (rows <= static_cast<std::size_t>(prefill_scratch_->rows))
     return true;
-  if (rows > static_cast<std::size_t>(kPassRows))
+  if (rows > PassLimit())
     return false;
   if (prefill_arena_)
     return WideFits();
@@ -1726,9 +1902,8 @@ Engine::Scratch& Engine::PrefillScratch(int rows) {
 
 bool Engine::CanCaptureInPass(std::size_t offset, std::size_t consumed,
                               std::size_t boundary) const {
-  return consumed > 0 && consumed <= static_cast<std::size_t>(kPassRows) &&
-         offset < boundary && boundary < offset + consumed &&
-         offset + consumed <= max_context_;
+  return consumed > 0 && consumed <= PassLimit() && offset < boundary &&
+         boundary < offset + consumed && offset + consumed <= max_context_;
 }
 
 std::size_t Engine::PrefillCheckpointScratchBytes() const {
@@ -2113,8 +2288,9 @@ std::size_t Engine::LaneSnapFloats() const {
 void Engine::PrefillRows(Session& s, std::span<const std::int32_t> tokens,
                          float* logits_dev) {
   const int rows = static_cast<int>(tokens.size());
-  if (rows > kPassRows || PrefillPassRows(static_cast<std::size_t>(rows)) <
-                              static_cast<std::size_t>(rows))
+  if (static_cast<std::size_t>(rows) > PassLimit() ||
+      PrefillPassRows(static_cast<std::size_t>(rows)) <
+          static_cast<std::size_t>(rows))
     throw std::runtime_error("nemochonk: pass too wide");
   Pass(s, PrefillScratch(rows), tokens.data(), rows, rows, logits_dev, nullptr,
        true);

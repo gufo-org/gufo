@@ -100,6 +100,33 @@ the loader narrows back exactly).
   Without demand mapping (Windows) the set is one device allocation, made by
   the first wide pass that fits and then kept.
 
+## Streamed experts
+
+- With `--stream-experts`, `--expert-cache-bytes`, or when the resident
+  model would leave the host less than 4 GiB, `Engine::Load` uploads
+  everything but the trunk's routed experts (28 MoE blocks, 512 experts of
+  3.2 MiB each, 48 GB) and creates a `gufo::expert_stream::Store` over the
+  GGUF's `ffn_up_exps` / `ffn_down_exps` tensors (two pieces per expert).
+  Serving sizes the cache with the prompt cache (`TextRunnerExpertCacheClaim`:
+  2 GiB headroom, a 1 GiB automatic prompt-cache share per session). The MTP
+  block's experts stay resident.
+- Shortcut MoE (`shortcut_moe_pos1` in the checkpoint's `params.json`): the
+  router reads the same hyper-connection streams as the mixer (`HcRead` writes
+  `xa` and `xs` together), not the mixer's output. A streamed block runs its
+  router before the mixer (`RouteEarly`, into route buffers outside the
+  mixer's shared scratch), records an event, queues the mixer, then calls
+  `Store::Prepare` with that event: the misses are read from the drive while
+  the GPU runs the mixer.
+- The kernels read streamed experts in their GGUF layout through the store's
+  per-expert tables (`Mxfp4Experts::table`, `hip/nemochonk_mxfp4_raw.hpp`):
+  `MoeRowDot`/`MoeRowDotGroup` for decode up and down, and the kF16 Reg-W
+  GEMM for prompt passes (down unpaired). Their results equal the resident
+  kernels' bit for bit (`nemochonk_nano.stream_kernels`); the scale fold and
+  the 2-bit exponent packing are off for streamed blocks.
+- Prompt passes stay at 4,096 rows: no wide scratch is reserved.
+- Measurements: [BENCHMARKS.md](BENCHMARKS.md#streamed-experts) (speed) and
+  [QUALITY.md](QUALITY.md#streamed-experts) (logits).
+
 ## Measurement
 
 See [BENCHMARKS.md](BENCHMARKS.md), [QUALITY.md](QUALITY.md) and

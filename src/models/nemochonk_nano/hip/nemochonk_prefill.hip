@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "src/models/nemochonk_nano/hip/nemochonk_prefill.hpp"
+#include "src/models/nemochonk_nano/hip/nemochonk_mxfp4_raw.hpp"
 
 #pragma clang fp contract(off)
 
@@ -165,6 +166,9 @@ struct GemmArgs {
   const std::uint8_t* wq;  // Q8 int8 rows, or MXFP4 nibbles [e][n][k/32][16]
   const std::uint8_t* ws;  // Q8 F16 scales [n][k/32], or E8M0 [e][n][k/32]
   const uint2* we2;        // optional 2-bit delta-packed E8M0 [e][n] (k == 768)
+  // Streamed MoE experts: device [e] addresses in their GGUF layout
+  // (nemochonk_mxfp4_raw.hpp); wq, ws and we2 are then unused.
+  const void* const* wtable;
   int n, k, ldq;           // ldq: Q8 bytes between rows
   const float* x;
   int ldx;
@@ -1267,8 +1271,11 @@ __device__ inline uint4 Transpose4(uint4 v, const Transpose4Sel& t) {
 constexpr int kMoeRegWNa = 6;  // fragments of the largest tile (96 tokens)
 
 template<int NA, bool Up, int NW, int KC, bool Pair, bool Fold = false,
-         bool Mixed = false, bool XH = false, bool E2 = false>
+         bool Mixed = false, bool XH = false, bool E2 = false, bool Raw = false>
 __global__ __launch_bounds__(NW* kWave) void MoeRegWKernel(GemmArgs g) {
+  // Raw: streamed experts (g.wtable), read in their GGUF layout.
+  static_assert(!Raw || (!Pair && !E2 && !Fold && KC == 128),
+                "streamed experts: unpaired 4-block chunks, own exponents");
   // XH: up's latent already F16 (the values staging rounds F32 to).
   constexpr int kThreads = NW * kWave, kUnitRows = 16 * NW;
   constexpr int kKc = KC, kStride = kKc + 8;  // halves
@@ -1315,8 +1322,16 @@ __global__ __launch_bounds__(NW* kWave) void MoeRegWKernel(GemmArgs g) {
   const auto wq_at = [&](unsigned row, int c) {
     return reinterpret_cast<const uint4*>(g.wq) + at(row, c);
   };
+  // Raw: chunk c of `row` (its expert from the table).
+  const auto raw_at = [&](unsigned row, int c) {
+    const unsigned e = row / g.n;
+    return RawMxfp4Chunk(static_cast<const std::uint8_t*>(g.wtable[e]),
+                         static_cast<int>(row - e * g.n), c, kb);
+  };
   const auto q_at = [&](unsigned row, int c, int bb) {
-    if constexpr (Pair) {
+    if constexpr (Raw) {
+      return RawMxfp4Q(raw_at(row, c), bb);
+    } else if constexpr (Pair) {
       // Lane ln = 4 q + a loads word i of pair plane 4 i + a for rows
       // 4 q .. 4 q + 3 of its 16; each quad transposes its 4 x 4 bytes
       // when the block is used (Transpose4), so the load stays a chunk
@@ -1333,7 +1348,9 @@ __global__ __launch_bounds__(NW* kWave) void MoeRegWKernel(GemmArgs g) {
       return wq_at(row, c)[bb];
   };
   const auto ex_at = [&](unsigned row, int c) {
-    if constexpr (Pair) {
+    if constexpr (Raw) {
+      return RawMxfp4E(raw_at(row, c));
+    } else if constexpr (Pair) {
       static_assert(!Pair || kCb == 4, "paired chunks of 4 blocks");
       const unsigned e = row / g.n, r = row - e * g.n;
       return *reinterpret_cast<const unsigned*>(
@@ -2314,25 +2331,25 @@ void LaunchMoe(hipStream_t s, const GemmArgs& g) {
 
 /// kF16: one Reg-W launch per tile class, the largest tiles first.
 template<bool Up, bool Fold = false, bool XH = false, bool E2 = false,
-         int NA = kMoeRegWNa>
+         bool Raw = false, int NA = kMoeRegWNa>
 void LaunchMoeRegW(hipStream_t s, const GemmArgs& g) {
   if constexpr (NA > 0) {
     constexpr int kNw = 16, kKc = 128;
     // Down rows are 2 KiB long: whole lines per load (Pair).
     constexpr auto kernel =
-        MoeRegWKernel<NA, Up, kNw, kKc, !Up, Fold, false, XH, E2>;
+        MoeRegWKernel<NA, Up, kNw, kKc, !Up && !Raw, Fold, false, XH, E2, Raw>;
     static const int grid = PersistentGrid(kernel, kNw * kWave);
     kernel<<<grid, kNw * kWave, 0, s>>>(g);
-    LaunchMoeRegW<Up, Fold, XH, E2, NA - 1>(s, g);
+    LaunchMoeRegW<Up, Fold, XH, E2, Raw, NA - 1>(s, g);
   }
 }
 
 /// kF16 Mixed: all tiles in one Reg-W launch.
-template<bool Up, bool Fold = false>
+template<bool Up, bool Fold = false, bool Raw = false>
 void LaunchMoeRegWMixed(hipStream_t s, const GemmArgs& g) {
   constexpr int kNw = 16, kKc = 128;
-  constexpr auto kernel =
-      MoeRegWKernel<kMoeRegWNa, Up, kNw, kKc, !Up, Fold, true>;
+  constexpr auto kernel = MoeRegWKernel<kMoeRegWNa, Up, kNw, kKc, !Up && !Raw,
+                                        Fold, true, false, false, Raw>;
   static const int grid = PersistentGrid(kernel, kNw * kWave);
   kernel<<<grid, kNw * kWave, 0, s>>>(g);
 }
@@ -2344,6 +2361,7 @@ void MoeGemm(hipStream_t s, const Mxfp4Experts& w, const float* x, int ldx,
   g.wq = w.qs;
   g.ws = w.e;
   g.we2 = w.e2;
+  g.wtable = w.table;
   g.n = w.n;
   g.k = w.k;
   g.x = x;
@@ -2357,6 +2375,17 @@ void MoeGemm(hipStream_t s, const Mxfp4Experts& w, const float* x, int ldx,
   g.ntiles = m.ntiles;
   g.in_div = in_div;
   const bool up = w.k == kLatent;  // up: n 4096, k 768; down: n 768, k 4096
+  if (w.table != nullptr) {
+    // Streamed experts: the kF16 Reg-W kernels, read in the GGUF layout.
+    if (p != ActPrecision::kF16 || (up && !xh))
+      throw std::logic_error(
+          "nemochonk: streamed MoE experts run at kF16 on F16 latents");
+    if (up)
+      LaunchMoeRegW<true, false, true, false, true>(s, g);
+    else
+      LaunchMoeRegWMixed<false, false, true>(s, g);
+    return;
+  }
   if (w.pairs != !up)
     throw std::logic_error("nemochonk: MoE GEMM expects paired down experts");
   if (p == ActPrecision::kF16x2) {

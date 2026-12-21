@@ -114,6 +114,21 @@ AR, context capacity 133121 tokens on both servers.
 
 ![Memory occupation](artifacts/charts/memory.svg)
 
+## Streamed experts
+
+As of December 20, 2026, Gufo streaming experts on `b65e95db`, Strix Halo, UD-Q4_K_XL with
+the MTP sidecar, one session. Chat rows are greedy 300-token answers over
+HTTP to a 37-token prompt, one sample each, in order from a cold cache.
+Prompt rows are the oracle's 3,200 teacher-forced tokens in 4,096-row passes.
+With 38 GB available, as on a 64 GB system, serving granted a 22.8 GiB cache.
+
+| Workload | Expert cache | tok/s |
+| --- | ---: | ---: |
+| Chat decode with MTP, requests 1, 2 and 3 | 22.8 GiB | 22.0, 28.2, 31.9 |
+| Chat decode with MTP, request 2 | 14.9 GiB | 17.0 |
+| Prompt, warm cache | 18.6 GiB | 562 |
+| Prompt, all experts resident | none | 2,176 |
+
 ## Gorgon Halo (`gfx1151`, Radeon 8065S)
 
 These tables come from a Gorgon Halo host: Ryzen AI Max+ PRO 495, Radeon
