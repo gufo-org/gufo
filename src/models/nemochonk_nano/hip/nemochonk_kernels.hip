@@ -32,6 +32,22 @@ __device__ inline float Fp4(std::uint32_t nib) {
   return kV[nib & 15];
 }
 
+/// Fp4 of the four nibbles nib & 0x0F0F0F0F (byte i to out[i]) without the
+/// table: two byte permutes give each value as a signed byte (8 is +0, as
+/// kV[8]), converted exactly.
+__device__ inline void Fp4x4(std::uint32_t nib, float (&out)[4]) {
+  const std::uint32_t idx = nib & 0x07070707u;
+  const std::uint32_t pos =
+      __builtin_amdgcn_perm(0x0C080604u, 0x03020100u, idx);  // 0 1 2 3 4 6 8 12
+  const std::uint32_t neg =
+      __builtin_amdgcn_perm(0xF4F8FAFCu, 0xFDFEFF00u, idx);  // their negations
+  const std::uint32_t sign = ((nib >> 3) & 0x01010101u) * 0xFFu;
+  const std::uint32_t v = (neg & sign) | (pos & ~sign);
+#pragma unroll
+  for (int i = 0; i < 4; ++i)
+    out[i] = static_cast<float>(static_cast<int>(v << (24 - 8 * i)) >> 24);
+}
+
 template<int kTokens, int kRows = kGemvRowsPerWave, int kWaves = kGemvWaves,
          bool kExact = false>
 __global__ __launch_bounds__(kWaves* kWave) void GemvQ8Kernel(
@@ -3380,9 +3396,7 @@ __device__ inline void MoeDownPairsDot(const std::uint8_t* __restrict__ qs,
             continue;
           const unsigned word = w[t % 16] >> (t < 16 ? 0 : 4);
           float wt[4];
-#pragma unroll
-          for (int i = 0; i < 4; ++i)
-            wt[i] = Fp4((word >> (8 * i)) & 15u);
+          Fp4x4(word & 0x0F0F0F0Fu, wt);
 #pragma unroll
           for (int p = 0; p < M; ++p) {
             if (p >= m)
