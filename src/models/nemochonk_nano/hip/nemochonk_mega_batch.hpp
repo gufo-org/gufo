@@ -68,7 +68,7 @@ struct GdpBatchArgs {
 bool GdpBatchMega(hipStream_t s, const GdpBatchArgs& a);
 std::size_t GdpBatchSyncBytes();
 
-/// SignScoresChunkTop (k 3072) of each of `lanes` (1..kBatchMaxLanes) rows
+/// SignScoresChunkTop of each of `lanes` (1..kBatchMaxLanes) rows
 /// x + l ldx, to ids + l ld_ids, reading the sign bits once for all of them:
 /// each lane's scores add the same table entries in the same order, so its
 /// ids are the ones SignScoresChunkTop gives for that row.

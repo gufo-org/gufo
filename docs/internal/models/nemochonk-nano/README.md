@@ -64,6 +64,10 @@ stay F32. Checkpoints inside a pass are captured in place.
   rows; wider steps verify each session's token alone, which is faster.
 - Every per-session kernel sees the rows of its own session only, so batched
   results equal serial ones byte for byte (`nemochonk_nano_batch_check`).
+- A verification leaves the recurrent state as before its rows and logs each
+  row; the session's next pass applies the accepted ones
+  (`nemochonk_nano_rollback_check` compares every accept length and tree
+  outcome with one-token decoding).
 
 ## Images
 

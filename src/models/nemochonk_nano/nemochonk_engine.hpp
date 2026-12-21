@@ -450,7 +450,7 @@ public:
                   float* values = nullptr);
 
   /// Rows the shortlist head rescores exactly.
-  static constexpr int kShortlist = 1536;
+  static constexpr int kShortlist = 2048;
   /// A greedy draft step: MtpDraft, then the shortlist's best token (lower
   /// position on ties) and its probability under the softmax of the
   /// shortlist's logits (synchronizes).
@@ -651,6 +651,7 @@ private:
   /// the Q8 rows rescore the best kShortlist.
   std::uint32_t* sign_bits_{};
   float* sign_scale_{};
+  std::int32_t* sign_dims_{};
   hipk::SignMatrix sign_head_{};
   /// Q4 screen of the output head (greedy verification; with a drafter).
   hipk::ScreenMatrix screen_head_{};
@@ -662,7 +663,6 @@ private:
   /// skipped) when it applies, else Mm; on `st` (null: stream_).
   void Down(Scratch& sc, const DeviceBlock& b, const hipk::Q8Matrix& w,
             int rows, hipStream_t st = nullptr);
-  float* sl_scores_{};      // [kVocab]
   std::int32_t* sl_ids_{};  // [kMaxVerifyBatch][kShortlist]
   float* sl_logits_{};      // [kMaxVerifyBatch][kShortlist]
   float* mtp_hidden_{};     // [kMaxVerifyRows][3072]

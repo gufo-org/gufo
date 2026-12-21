@@ -14,33 +14,35 @@
 
 namespace gufo::models::nemochonk::hipk {
 
-/// Signs of every weight of a Q8 matrix, word-major (bits[w][n]: bit i of
-/// word w of row r is weight 32 w + i of r, set when it is >= 0), and each
-/// row's mean absolute weight.
+/// Input dimensions the sign copy keeps: the ones whose weight columns have
+/// the most energy. Half of them rank the head's argmax in the shortlist as
+/// all 3,072 do (99.8% of the inputs at 12 of 2,048 rows, 99.9% at 16).
+inline constexpr int kSignDims = 1536;
+
+/// Signs of the kept columns of a Q8 matrix, word-major (bits[w][n]: bit i
+/// of word w of row r is weight dims[32 w + i] of r, set when it is >= 0),
+/// and each row's mean absolute kept weight.
 struct SignMatrix {
-  const std::uint32_t* bits{nullptr};  // [k / 32][n]
+  const std::uint32_t* bits{nullptr};  // [kSignDims / 32][n]
   const float* scale{nullptr};         // [n]
+  const std::int32_t* dims{nullptr};   // [kSignDims], ascending
   int n{0};
-  int k{0};
 };
 
-/// The sign copy of `src` (its n and k) into bits and scale.
-void BuildSignMatrix(hipStream_t s, const Q8Matrix& src, std::uint32_t* bits,
+/// The energy of each of `src`'s k columns, over every 16th row.
+void ColumnEnergy(hipStream_t s, const Q8Matrix& src, float* energy);
+
+/// The sign copy of `src`'s columns `dims` into bits and scale.
+void BuildSignMatrix(hipStream_t s, const Q8Matrix& src,
+                     const std::int32_t* dims, std::uint32_t* bits,
                      float* scale);
 
-/// score[r] = scale[r] * sum_i (bit ? x[i] : -x[i]) for every row (k 3072).
-void SignScores(hipStream_t s, const SignMatrix& w, const float* x,
-                float* score);
-
-/// Chunks of ChunkTop over n scores (2048 each).
+/// Chunks of SignScoresChunkTop over n rows (2048 each).
 int ChunkCount(int n);
-/// The `k` best scores of each chunk (larger, then lower index), best
-/// first: ids[chunk][k], ChunkCount(n) * k in all.
-void ChunkTop(hipStream_t s, const float* score, int n, int k,
-              std::int32_t* ids);
 
-/// Fused SignScores + ChunkTop (k 3072): keeps scores in registers and
-/// builds the 48 KiB sign LUT once per persistent block.
+/// score[r] = scale[r] * sum_i (bit i of r ? x[dims[i]] : -x[dims[i]]), and
+/// the `k` best rows of each chunk (larger score, then lower row), best
+/// first: ids[chunk][k], ChunkCount(n) * k in all. x is one full input row.
 void SignScoresChunkTop(hipStream_t s, const SignMatrix& w, const float* x,
                         int k, std::int32_t* ids);
 

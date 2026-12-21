@@ -14,6 +14,7 @@
 #include <gufo/ext/gguf_reader.hpp>
 #include <gufo/ext/host_budget.hpp>
 #include <gufo/ext/platform/prefault.hpp>
+#include <numeric>
 #include <stdexcept>
 #include <utility>
 
@@ -774,7 +775,7 @@ Engine::~Engine() {
         static_cast<void*>(top_ids_), static_cast<void*>(top_vals_),
         static_cast<void*>(mtp_hidden_), static_cast<void*>(draft_hidden_),
         static_cast<void*>(sign_bits_), static_cast<void*>(sign_scale_),
-        static_cast<void*>(sl_scores_), static_cast<void*>(sl_ids_),
+        static_cast<void*>(sign_dims_), static_cast<void*>(sl_ids_),
         static_cast<void*>(sl_logits_), static_cast<void*>(logs_),
         static_cast<void*>(cp_state_), static_cast<void*>(cp_conv_),
         static_cast<void*>(cp_logits_), static_cast<void*>(cp_h_last_),
@@ -918,18 +919,36 @@ std::unique_ptr<Engine> Engine::Load(
       using C = Config;
       e->mtp_hidden_ = Alloc<float>(
           static_cast<std::size_t>(kMaxVerifyRows) * C::kEmbd, "MTP hidden");
-      // Drafts rank the vocabulary with the signs of the output head
-      // (1 bit a weight) and rescore the best kShortlist rows in Q8; every
-      // draft is still verified against the whole Q8 head.
-      const auto sign_words =
-          static_cast<std::size_t>(C::kVocab) * (C::kEmbd / 32);
-      e->sign_bits_ = Alloc<std::uint32_t>(sign_words, "sign head");
+      // Drafts rank the vocabulary with the signs of the output head's
+      // strongest columns (1 bit a weight) and rescore the best kShortlist
+      // rows in Q8; every draft is still verified against the whole Q8 head.
+      constexpr auto kSignWords =
+          static_cast<std::size_t>(C::kVocab) * (hipk::kSignDims / 32);
+      e->sign_bits_ = Alloc<std::uint32_t>(kSignWords, "sign head");
       e->sign_scale_ = Alloc<float>(C::kVocab, "sign head");
-      hipk::BuildSignMatrix(e->stream_, e->output_, e->sign_bits_,
-                            e->sign_scale_);
-      e->sign_head_ = {e->sign_bits_, e->sign_scale_,
-                       static_cast<int>(C::kVocab), static_cast<int>(C::kEmbd)};
-      e->sl_scores_ = Alloc<float>(C::kVocab, "shortlist");
+      e->sign_dims_ = Alloc<std::int32_t>(hipk::kSignDims, "sign head");
+      {
+        std::vector<float> energy(C::kEmbd);
+        hipk::ColumnEnergy(e->stream_, e->output_, e->mtp_hidden_);
+        Check(hipStreamSynchronize(e->stream_), "sign head");
+        Check(hipMemcpy(energy.data(), e->mtp_hidden_,
+                        energy.size() * sizeof(float), hipMemcpyDeviceToHost),
+              "sign head");
+        std::vector<std::int32_t> dims(C::kEmbd);
+        std::iota(dims.begin(), dims.end(), 0);
+        std::stable_sort(dims.begin(), dims.end(),
+                         [&](int a, int b) { return energy[a] > energy[b]; });
+        dims.resize(hipk::kSignDims);
+        std::sort(dims.begin(), dims.end());
+        Check(hipMemcpy(e->sign_dims_, dims.data(),
+                        dims.size() * sizeof(std::int32_t),
+                        hipMemcpyHostToDevice),
+              "sign head");
+      }
+      hipk::BuildSignMatrix(e->stream_, e->output_, e->sign_dims_,
+                            e->sign_bits_, e->sign_scale_);
+      e->sign_head_ = {e->sign_bits_, e->sign_scale_, e->sign_dims_,
+                       static_cast<int>(C::kVocab)};
       // Lane i of a batched draft at i (the single-session draft: lane 0).
       constexpr std::size_t kLanesShortlist =
           std::size_t{kMaxVerifyBatch} * kShortlist;
@@ -939,7 +958,7 @@ std::unique_ptr<Engine> Engine::Load(
           std::size_t{kMaxVerifyRows} * kMaxVerifyBatch * C::kEmbd;
       e->draft_hidden_ = Alloc<float>(kDraftHidden, "MTP hidden");
       Check(hipStreamSynchronize(e->stream_), "sign head");
-      e->mtp_bytes_ += sign_words * 4 + C::kVocab * 8 + kLanesShortlist * 8 +
+      e->mtp_bytes_ += kSignWords * 4 + C::kVocab * 4 + kLanesShortlist * 8 +
                        kDraftHidden * 4;
       e->mtp_loaded_ = true;
     }

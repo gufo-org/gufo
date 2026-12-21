@@ -295,8 +295,9 @@ bool GdpBatchMega(hipStream_t s, const GdpBatchArgs& a) {
 namespace {
 
 constexpr int kSThreads = 1024;
-constexpr int kSWords = 3072 / 32;        // sign words of a row
-constexpr int kSLutFloats = kSWords * 128;  // 16 patterns of 8 groups a word
+constexpr int kSWords = kSignDims / 32;  // sign words of a row
+// The sign table: 96 words' groups (8 a word) of 16 patterns.
+constexpr int kSLutFloats = 96 * 128;
 
 /// Entry e of each row r of the sign table into acc[r]: the rows in pairs,
 /// a pair's two entries side by side (plane r / 2 of `plane` pairs).
@@ -317,16 +318,18 @@ __device__ __forceinline__ void SignLookup(const float* lut, int plane,
 
 /// SignScoresChunkTopKernel for `rows` (at most kR: 1 or even) rows at
 /// once. The sign table holds each entry of two rows side by side (one
-/// conflict-free 8-byte LDS read for both) in slices of kSWords / kR words,
-/// so all rows' slices fit the one table's 48 KiB; each row still adds its
-/// 768 group entries in group order, and its selection is the single-row
+/// conflict-free 8-byte LDS read for both) in slices of
+/// kSLutFloats / 128 / kR words, so all rows' slices fit one 48 KiB table; each
+/// row still adds its group entries in group order, and its selection is the single-row
 /// kernel's.
 template <int kR>
 __global__ __launch_bounds__(kSThreads, 1) void SignChunkTopLanesKernel(
     const std::uint32_t* __restrict__ bits, const float* __restrict__ scale,
-    int n, const float* __restrict__ x, int ldx, int rows, int k,
+    const std::int32_t* __restrict__ dims, int n, const float* __restrict__ x,
+    int ldx, int rows, int k,
     std::int32_t* __restrict__ ids, int ld_ids) {
-  constexpr int kSlice = kSWords / kR;
+  constexpr int kTable = kSLutFloats / 128 / kR;
+  constexpr int kSlice = kTable < kSWords ? kTable : kSWords;
   static_assert(kR * kSlice * 128 <= kSLutFloats);
   __shared__ __align__(16) float lut[kR * kSlice * 128];
   __shared__ float s_v[kR][kSThreads / kWave];
@@ -337,10 +340,11 @@ __global__ __launch_bounds__(kSThreads, 1) void SignChunkTopLanesKernel(
   const int num_chunks = (n + 2 * kSThreads - 1) / (2 * kSThreads);
   for (int chunk = blockIdx.x; chunk < num_chunks; chunk += gridDim.x) {
     const int base = chunk * (2 * kSThreads);
-    const int r0 = base + tid;
-    const int r1 = base + kSThreads + tid;
-    const bool valid0 = r0 < n;
-    const bool valid1 = r1 < n;
+    // Adjacent rows (n is even): one 8-byte load a word for both.
+    const int r0 = base + 2 * tid;
+    const int r1 = r0 + 1;
+    const bool valid0 = r1 < n;
+    const bool valid1 = valid0;
     float acc0[kR], acc1[kR];
 #pragma unroll
     for (int r = 0; r < kR; ++r) {
@@ -357,19 +361,21 @@ __global__ __launch_bounds__(kSThreads, 1) void SignChunkTopLanesKernel(
         const int r = kR == 1 ? 0 : 2 * pair + rem % 2;
         const int ge = kR == 1 ? e : rem / 2;
         const int g = ge / 16, v = ge % 16;
-        const float* xp = x + static_cast<std::size_t>(r < rows ? r : 0) * ldx +
-                          4 * (w0 * 8 + g);
-        float t = (v & 1) ? xp[0] : -xp[0];
-        t += (v & 2) ? xp[1] : -xp[1];
-        t += (v & 4) ? xp[2] : -xp[2];
-        t += (v & 8) ? xp[3] : -xp[3];
+        const float* xp = x + static_cast<std::size_t>(r < rows ? r : 0) * ldx;
+        const int4 c = reinterpret_cast<const int4*>(dims)[w0 * 8 + g];
+        float t = (v & 1) ? xp[c.x] : -xp[c.x];
+        t += (v & 2) ? xp[c.y] : -xp[c.y];
+        t += (v & 4) ? xp[c.z] : -xp[c.z];
+        t += (v & 8) ? xp[c.w] : -xp[c.w];
         lut[e] = t;
       }
       __syncthreads();
       for (int w = 0; w < nw; ++w) {
         const std::size_t woff = static_cast<std::size_t>(w0 + w) * n;
-        const std::uint32_t word0 = valid0 ? bits[woff + r0] : 0u;
-        const std::uint32_t word1 = valid1 ? bits[woff + r1] : 0u;
+        const uint2 pair =
+            valid0 ? *reinterpret_cast<const uint2*>(bits + woff + r0)
+                   : uint2{0u, 0u};
+        const std::uint32_t word0 = pair.x, word1 = pair.y;
 #pragma unroll
         for (int j = 0; j < 8; ++j)
           SignLookup<kR>(lut, plane,
@@ -457,7 +463,7 @@ __global__ __launch_bounds__(kSThreads, 1) void SignChunkTopLanesKernel(
 void SignScoresChunkTopLanes(hipStream_t s, const SignMatrix& w,
                              const float* x, int ldx, int lanes, int k,
                              std::int32_t* ids, int ld_ids) {
-  if (w.k != 3072 || w.n <= 0 || k <= 0 || lanes < 1 ||
+  if (w.n <= 0 || w.n % 2 != 0 || k <= 0 || lanes < 1 ||
       lanes > kBatchMaxLanes)
     return;
   // SignScoresChunkTop's grid: at most one block a WGP, the same number of
@@ -469,7 +475,7 @@ void SignScoresChunkTopLanes(hipStream_t s, const SignMatrix& w,
   const unsigned grid = (chunks + per - 1) / per;
   const auto run = [&]<int kR>() {
     SignChunkTopLanesKernel<kR><<<grid, kSThreads, 0, s>>>(
-        w.bits, w.scale, w.n, x, ldx, lanes, k, ids, ld_ids);
+        w.bits, w.scale, w.dims, w.n, x, ldx, lanes, k, ids, ld_ids);
   };
   if (lanes == 1)
     run.template operator()<1>();
