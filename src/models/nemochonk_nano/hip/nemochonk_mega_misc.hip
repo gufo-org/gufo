@@ -827,7 +827,7 @@ __device__ __forceinline__ void CombineBlock(int c, int t,
   out[static_cast<std::size_t>(t) * ldo + h * kHeadDim + dd] = acc * ms[hh][0];
 }
 
-/// grid (32 splits + 4 combine blocks, rows): blocks below 32 are token t's
+/// Block b of token t (32 splits + 8 combine blocks): blocks below 32 are its
 /// splits, the rest its combine blocks, which wait for the token's 32 splits
 /// (lower block indices, dispatched first). The last combine block of a
 /// token resets its counters.
@@ -888,8 +888,15 @@ __global__ __launch_bounds__(kAttnThreads) void AttentionSplitCombineKernel(
     const std::int32_t* __restrict__ count, int sel_ld, int rows,
     float* __restrict__ part, float* __restrict__ out, int ldo, int tree_mode) {
   __shared__ AttnLds lds;
-  AttnBlock(lds, blockIdx.x, blockIdx.y, q, ldq, kc, vc, pos0, sel, count,
-            sel_ld, rows, part, out, ldo, tree_mode, g_attn_sync[blockIdx.y]);
+  // Every token's splits first, then the combine blocks (each waiting only
+  // on its token's splits, all at lower block indices), so no combine block
+  // holds a slot a split still needs.
+  const int b = blockIdx.x, nsplit = kSplits * rows;
+  const int t = b < nsplit ? b / kSplits : (b - nsplit) / kCombineBlocks;
+  const int ab =
+      b < nsplit ? b % kSplits : kSplits + (b - nsplit) % kCombineBlocks;
+  AttnBlock(lds, ab, t, q, ldq, kc, vc, pos0, sel, count, sel_ld, rows, part,
+            out, ldo, tree_mode, g_attn_sync[t]);
 }
 
 }  // namespace
@@ -982,10 +989,10 @@ bool AttentionSplitCombine(hipStream_t s, const float* q, int ldq,
     return false;
   if (sel == nullptr && pos0 + rows > kSplits * kSplitKeys)
     return false;
-  AttentionSplitCombineKernel<<<dim3(kSplits + kCombineBlocks, rows),
-                                kAttnThreads, 0, s>>>(
-      q, ldq, k_cache, v_cache, pos0, sel, count, sel_ld, rows, part, out, ldo,
-      tree_mode);
+  AttentionSplitCombineKernel<<<(kSplits + kCombineBlocks) * rows, kAttnThreads,
+                                0, s>>>(q, ldq, k_cache, v_cache, pos0, sel,
+                                        count, sel_ld, rows, part, out, ldo,
+                                        tree_mode);
   return true;
 }
 
