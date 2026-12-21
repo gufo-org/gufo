@@ -168,10 +168,12 @@ void RoutesServeListingAndEvents() {
   a.Expect("event: CheckpointRemoved\nid: 3\ndata: ");
   a.Expect("\"reason\":\"byte_capacity\"");
   b.Expect("event: CheckpointRemoved\nid: 3\n");
-  // Past the ring: lagged, at the current sequence.
+  // Past the ring: lagged, at the current sequence. A live stream reaches 13
+  // either way: with every event when its writer kept up with the burst, or
+  // lagged when the ring dropped the ones it had not read yet.
   for (std::size_t i = 0; i < 10; ++i)
     source.Stored(cache::CheckpointTier::kRam, 10 + i, Facts(Tokens(5 + i)));
-  a.Expect("event: CheckpointStored\nid: 13\n");
+  a.Expect("\nid: 13\n");
   Stream c(server, Get("/cache/events?after=1"));
   c.Expect("event: lagged\nid: 13\ndata: {\"sequence\":13}");
   // Every slot is taken.
