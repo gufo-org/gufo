@@ -53,7 +53,8 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "BUILD_TESTING": "OFF",
-        "ENGINE_ENABLE_HIP": "ON"
+        "ENGINE_ENABLE_HIP": "ON",
+        "GUFO_DEVICE_DEBUG_INFO": "OFF"
       }
     },
     {
@@ -64,7 +65,8 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "BUILD_TESTING": "OFF",
-        "ENGINE_ENABLE_HIP": "ON"
+        "ENGINE_ENABLE_HIP": "ON",
+        "GUFO_DEVICE_DEBUG_INFO": "OFF"
       }
     },
     {

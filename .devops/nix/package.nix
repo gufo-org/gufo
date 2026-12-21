@@ -109,6 +109,15 @@ let
   hasExtensions = builtins.pathExists (sourceRoot + "/extensions.lock");
   # Revisions before extension modules have no SDK to install.
   hasExtensionSdk = builtins.pathExists (sourceRoot + "/cmake/GufoExtensionSdk.cmake");
+  # Revisions before compressed, DWARF-free device code have no check for it.
+  hasDeviceCodeCheck = builtins.pathExists (sourceRoot + "/tools/ci/check-device-code.py");
+  # The check and the bundle reader it imports; the production source has no tools.
+  deviceCodeCheck = lib.cleanSourceWith {
+    src = sourceRoot + "/tools/ci";
+    name = "device-code-check";
+    filter = path: _type:
+      builtins.elem (baseNameOf path) [ "check-device-code.py" "check-kernel-resources.py" ];
+  };
   # The NPU designs build as a derivation of their own from this sourceRoot
   # (the CI timing baseline overrides it), so the package build does not
   # recompile them for every source change. Older revisions compile them in
@@ -227,6 +236,9 @@ stdenv.mkDerivation ({
     "-DGUFO_FFPROBE_EXECUTABLE=${ffmpeg-headless}/bin/ffprobe"
     "-DCMAKE_HIP_COMPILER=${rocmPackages.llvm.clang}/bin/clang"
     "-DCMAKE_HIP_ARCHITECTURES=${lib.concatStringsSep ";" gpuTargets}"
+    # Shipped packages carry no DWARF in GPU code objects; the checked one
+    # keeps it, like the gpu-test preset.
+    "-DGUFO_DEVICE_DEBUG_INFO=${if checked then "ON" else "OFF"}"
   ] ++ lib.optional (xrt != null) "-DXRT_DIR=${xrt}/opt/xilinx/xrt/share/cmake/XRT"
   ++ lib.optional (npuDesigns != null) "-DGUFO_NPU_PREBUILT_DESIGNS=${npuDesigns}/share/gufo/npu"
   ++ lib.optional (iron != null && npuDesigns == null) "-DGUFO_IRON_PYTHON=${iron}/bin/python3"
@@ -301,6 +313,10 @@ stdenv.mkDerivation ({
     test ! -e $out/bin/gufo-kernel-bench
     test -f $out/share/licenses/gufo/LICENSE
     test -f $out/share/licenses/gufo/third-party/LICENSE.ds4
+  '' + lib.optionalString (!checked && hasDeviceCodeCheck) ''
+    # Shipped GPU code: compressed offload bundles, no DWARF.
+    python3 ${deviceCodeCheck}/check-device-code.py $out \
+      --bundler ${rocmPackages.llvm.clang}/bin/clang-offload-bundler
   '' + lib.optionalString (npuDesigns != null) ''
     # Timing baselines may predate the generated manifest.
     if test -f npu-artifacts.txt; then

@@ -15,13 +15,17 @@ license = "MIT"
 [profile.release]
 debug = 1
 
-# CMake RelWithDebInfo, the shipped configuration.
+# CMake RelWithDebInfo, the shipped configuration. Line tables keep
+# backtraces and profiles symbolized at a fraction of full debug information.
 [profile.relwithdebinfo]
 inherits = "release"
-debug = 2
+debug = "line-tables-only"
 
-# Optimized test builds (BUILD_TESTING=ON), which keep C++ assertions on too.
+# Optimized test builds (BUILD_TESTING=ON: the gpu-test and cpu-test
+# presets), which keep C++ assertions on too, and full debug information for
+# debuggers and profilers.
 [profile.checked]
 inherits = "relwithdebinfo"
+debug = 2
 debug-assertions = true
 overflow-checks = true

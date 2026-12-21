@@ -84,7 +84,7 @@ preprocessed host pass and each GPU target's device pass to the cache key.
 
 | Configure preset | Build type | Contents |
 | --- | --- | --- |
-| `release` | RelWithDebInfo | Production inference with HIP; no tests, no tools |
+| `release` | RelWithDebInfo | Production inference with HIP; no tests, no tools, no GPU debug information |
 | `gpu-test` | RelWithDebInfo + assertions | HIP, tests and development tools |
 | `cpu-test` | RelWithDebInfo | Host-only tests, no HIP |
 | `cpu-sanitizer` | Debug + ASan/UBSan | Host memory and undefined-behavior diagnostics |
@@ -102,11 +102,17 @@ tree) and `qwen-gpu-kernel-oracle`. Definitions live in
 | `ENGINE_ENABLE_HIP` | `ON` | Build the RDNA 3.5 HIP backend; `CMAKE_HIP_ARCHITECTURES` lists `gfx1151`, `gfx1150` or both |
 | `BUILD_TESTING` | `OFF` | Build correctness tests |
 | `GUFO_BUILD_TOOLS` | `OFF` | Build kernel benchmarks and tuning executables |
+| `GUFO_DEVICE_DEBUG_INFO` | `ON` | Debug information in GPU code objects, for `rocgdb` and source-level GPU profiles; `release` turns it off |
 | `GUFO_ENABLE_WARNINGS` | `ON` | Compiler warnings |
 | `GUFO_ENABLE_SANITIZERS` | `OFF` | AddressSanitizer and UndefinedBehaviorSanitizer |
 | `GUFO_RELEASE_VERSION` | `development` | Reported semantic release version |
 | `GUFO_REVISION` | `unknown` | Reported source revision and provenance identity |
 | `GUFO_FFMPEG_EXECUTABLE`, `GUFO_FFPROBE_EXECUTABLE` | `ffmpeg`, `ffprobe` | External media executables |
+
+On Linux, debug sections are zlib-compressed, static libraries are thin
+archives, and the linker drops unreferenced sections (lld also folds identical
+functions). Every build compresses its GPU code. `tools/ci/check-device-code.py`
+checks shipped binaries: compressed device code without DWARF.
 
 C++20 is required; HIP kernels compile from the same tree, and the adapted
 llama.cpp quantized kernels keep their own C++17 dialect in isolation.

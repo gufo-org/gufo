@@ -701,6 +701,10 @@ jobs:
           }
           python "$env:GUFO_PACKAGING_ROOT/tools/windows/check_bundle.py" $extracted
           if ($LASTEXITCODE -ne 0) { throw 'bundle has unshipped DLL dependencies' }
+          # The source's own check: its build compresses device code and
+          # strips its DWARF.
+          python tools/ci/check-device-code.py "$extracted/gufo.exe" --bundler "$env:SDK_ROOT/lib/llvm/bin/clang-offload-bundler.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'bundled GPU code is uncompressed or has DWARF' }
           $env:PATH = "$extracted;$env:SystemRoot/System32;$env:SystemRoot"
           Push-Location $extracted
           try {
