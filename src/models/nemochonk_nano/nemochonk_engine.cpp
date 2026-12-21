@@ -460,6 +460,10 @@ struct Engine::Scratch {
   int captures{0};
   int capture_rows[kMaxPassCheckpoints]{};
   bool hc_read_ready{false};  // the previous block made this block's reads
+  // rlogits, ids, wts and lat outside the mixer's buffers (decode and
+  // verification), and the block's route queued on side_ (QueueRoute).
+  bool route_own{false};
+  bool routed{false};
   int tree_mode{0};  // 0: linear, 1: [a,d0,d1,d0_alt], 2: [a,d0,d1,d1_alt]
   // Prompt passes run the matrix-core kernels (nemochonk_prefill.hip) for
   // every row count, decode and verification the GEMVs.
@@ -543,23 +547,24 @@ struct Engine::Scratch {
     // Prefill MoE at kF16 keeps h as F16: half the F32 size.
     const std::size_t h_floats = R * C::kExpertsUsed * C::kExpertFf;
     const bool h16 = prefill && kPrefillPrecision != hipk::ActPrecision::kF16x2;
-    std::size_t o_rlogits = 0, o_ids = 0, o_wts = 0;
-    if (own_routes) {
-      rlogits = Alloc.template operator()<float>(R * C::kExperts, "scratch");
-      ids = Alloc.template operator()<std::int32_t>(R * C::kExpertsUsed,
-                                                    "scratch");
-      wts = Alloc.template operator()<float>(R * C::kExpertsUsed, "scratch");
-    } else {
-      o_rlogits = carve(f, R * C::kExperts * 4);
-      o_ids = carve(f, R * C::kExpertsUsed * 4);
-      o_wts = carve(f, R * C::kExpertsUsed * 4);
-    }
-    const std::size_t o_lat = carve(f, R * C::kLatent * 4);
+    // Decode and verification route on side_ while the mixer runs
+    // (Engine::QueueRoute): the router's outputs and the latent then get
+    // their own bytes after both sets.
+    route_own = !prefill;
+    std::size_t rt = 0;
+    std::size_t& r_at = route_own ? rt : f;
+    const std::size_t o_rlogits = carve(r_at, R * C::kExperts * 4);
+    const std::size_t o_ids = carve(r_at, R * C::kExpertsUsed * 4);
+    const std::size_t o_wts = carve(r_at, R * C::kExpertsUsed * 4);
+    const std::size_t o_lat = carve(r_at, R * C::kLatent * 4);
     const std::size_t o_h = carve(f, (h16 ? h_floats / 2 : h_floats) * 4);
     const std::size_t o_yslot = carve(f, R * C::kExpertsUsed * C::kLatent * 4);
     const std::size_t o_hid = carve(f, R * kLdHid * 4);
     const std::size_t o_latn = carve(f, R * kLdLat * 4);
-    phase = Alloc.template operator()<unsigned char>(std::max(m, f), "scratch");
+    const std::size_t shared_bytes = std::max(m, f);
+    const std::size_t route_base = route_own ? shared_bytes : 0;
+    phase =
+        Alloc.template operator()<unsigned char>(shared_bytes + rt, "scratch");
     const auto at = [&]<class T>(T*& ptr, std::size_t off) {
       ptr = reinterpret_cast<T*>(phase + off);
     };
@@ -574,12 +579,10 @@ struct Engine::Scratch {
     at(iw, o_iw);
     at(sel, o_sel);
     at(count, o_count);
-    if (!own_routes) {
-      at(rlogits, o_rlogits);
-      at(ids, o_ids);
-      at(wts, o_wts);
-    }
-    at(lat, o_lat);
+    at(rlogits, route_base + o_rlogits);
+    at(ids, route_base + o_ids);
+    at(wts, route_base + o_wts);
+    at(lat, route_base + o_lat);
     at(h, o_h);
     at(yslot, o_yslot);
     at(hid, o_hid);
@@ -968,6 +971,12 @@ std::unique_ptr<Engine> Engine::Load(
         Alloc<unsigned>(sync_bytes / sizeof(unsigned), "GDP decode counters");
     e->owned_.push_back(e->gdp_sync_);
     Check(hipMemset(e->gdp_sync_, 0, sync_bytes), "GDP decode counters");
+    // QueueRoute's counters (side_), then MoeFfn's (stream_).
+    const std::size_t route_bytes = 2 * hipk::MoeRouteSyncBytes();
+    e->route_sync_ =
+        Alloc<unsigned>(route_bytes / sizeof(unsigned), "router counters");
+    e->owned_.push_back(e->route_sync_);
+    Check(hipMemset(e->route_sync_, 0, route_bytes), "router counters");
     return e;
   } catch (const std::exception& ex) {
     if (error != nullptr)
@@ -1495,8 +1504,40 @@ float* Engine::LaneSnap(const Lane& lane, int il) const {
                          (kMaxVerifyRows - 1) * kGdpSnapFloats;
 }
 
-void Engine::Route(const DeviceBlock& b, Scratch& sc, int rows,
-                   const float* xs) {
+hipk::MoeRouteArgs Engine::RouteArgs(const DeviceBlock& b, Scratch& sc,
+                                     int rows, const float* xs,
+                                     unsigned* sync) const {
+  hipk::MoeRouteArgs a;
+  a.rows = rows;
+  a.router = b.router;
+  a.x = xs;
+  a.ldx = kLdE;
+  a.logits = sc.rlogits;
+  a.bias = b.router_bias;
+  a.scale = config_.expert_weights_scale;
+  a.ids = sc.ids;
+  a.weights = sc.wts;
+  a.lat_w = b.latent_down;
+  a.lat = sc.lat;
+  a.ld_lat = Config::kLatent;
+  a.sync = sync;
+  return a;
+}
+
+bool Engine::QueueRoute(const DeviceBlock& b, Scratch& sc, int rows,
+                        const float* xs) {
+  if (sc.prefill || side_ == nullptr || route_sync_ == nullptr ||
+      !sc.route_own || !hipk::MoeRouteSupported(rows, b.router, b.latent_down))
+    return false;
+  Check(hipEventRecord(fork_ev_, stream_), "router fork");
+  Check(hipStreamWaitEvent(side_, fork_ev_, 0), "router fork");
+  (void)hipk::MoeRouteMega(side_, RouteArgs(b, sc, rows, xs, route_sync_));
+  Check(hipEventRecord(lat_ev_, side_), "router");
+  return true;
+}
+
+void Engine::MoeFfn(const DeviceBlock& b, Scratch& sc, int rows,
+                    const float* xf, bool xf_f16, const float* xs) {
   using C = Config;
   const hipStream_t st = stream_;
   const float eps = config_.rms_eps;
@@ -1505,63 +1546,44 @@ void Engine::Route(const DeviceBlock& b, Scratch& sc, int rows,
   // selection's small grids leave most of the device idle.
   // Each output is the one the serial order computes.
   const bool side = !sc.prefill && !xf_f16 && side_ != nullptr;
+  // The router, its selection and the latent down in one launch: on side_
+  // when queued at the block's start (joined by lat_ev_), else here on
+  // stream_ (route_main; their input was just made).
+  const bool route_main =
+      side && !sc.routed && route_sync_ != nullptr && sc.route_own &&
+      hipk::MoeRouteSupported(rows, b.router, b.latent_down);
+  const bool route = route_main || (side && sc.routed);
+  sc.routed = false;
   if (side) {
     Check(hipEventRecord(fork_ev_, st), "shared expert fork");
     Check(hipStreamWaitEvent(side_, fork_ev_, 0), "shared expert fork");
-    hipk::GemvQ8(side_, b.latent_down, xs, kLdE, sc.lat, C::kLatent, rows,
-                 hipk::Epilogue::kStore);
-    Check(hipEventRecord(lat_ev_, side_), "latent down");
+    if (!route) {
+      hipk::GemvQ8(side_, b.latent_down, xs, kLdE, sc.lat, C::kLatent, rows,
+                   hipk::Epilogue::kStore);
+      Check(hipEventRecord(lat_ev_, side_), "latent down");
+    }
     hipk::GemvQ8(side_, b.up_shexp, xf, kLdE, sc.hid, kLdHid, rows,
                  hipk::Epilogue::kRelu2);
     Down(sc, b, b.down_shexp, rows, side_);
     Check(hipEventRecord(join_ev_, side_), "shared expert join");
   }
-  if (sc.prefill)
-    hipk::GemmBf16Split(st, b.router, xs, kLdE, sc.rlogits, C::kExperts, rows);
-  else
-    hipk::GemvDense(st, b.router, xs, kLdE, sc.rlogits, C::kExperts, rows);
-  hipk::RouterSelect(st, sc.rlogits, b.router_bias,
-                     config_.expert_weights_scale, sc.ids, sc.wts, rows);
-}
-
-void Engine::RouteEarly(const DeviceBlock& b, Scratch& sc, int rows) {
-  if (b.moe_layer < 0)
-    return;
-  Route(b, sc, rows, sc.xs);
-  Check(hipEventRecord(route_ev_, stream_), "routes");
-}
-
-void Engine::PrepareExperts(const DeviceBlock& b, Scratch& sc, int rows,
-                            hipk::Mxfp4Experts* up, hipk::Mxfp4Experts* down) {
-  // A pass that does not continue the last one (a layered prefill between
-  // decode steps, a new pass) reopens the store's prediction window.
-  if (last_moe_layer_ < 0 || (last_moe_layer_ + 1) % moe_layers_ != b.moe_layer)
-    expert_store_->Expect(static_cast<std::uint32_t>(b.moe_layer));
-  // The routes were recorded before the mixer (RouteEarly): the store reads
-  // the misses while the GPU runs the mixer queued after them.
-  const void* tables[2] = {};
-  if (!expert_store_->Prepare(static_cast<std::uint32_t>(b.moe_layer), sc.ids,
-                              static_cast<std::uint32_t>(rows), tables, nullptr,
-                              nullptr, route_ev_, stream_))
-    throw std::runtime_error(
-        "nemochonk: cannot read the routed experts of "
-        "MoE layer " +
-        std::to_string(b.moe_layer));
-  last_moe_layer_ = b.moe_layer;
-  up->table = static_cast<const void* const*>(tables[0]);
-  down->table = static_cast<const void* const*>(tables[1]);
-}
-
-void Engine::MoeFfn(const DeviceBlock& b, Scratch& sc, int rows,
-                    const float* xf, bool xf_f16, const float* xs) {
-  using C = Config;
-  const hipStream_t st = stream_;
-  const float eps = config_.rms_eps;
-  hipk::Mxfp4Experts up_exps = b.up_exps, down_exps = b.down_exps;
-  if (b.moe_layer >= 0)
-    PrepareExperts(b, sc, rows, &up_exps, &down_exps);
-  else
-    Route(b, sc, rows, xs);
+  if (route_main) {
+    // route_sync_'s second set (the first is QueueRoute's, on side_).
+    (void)hipk::MoeRouteMega(
+        st,
+        RouteArgs(b, sc, rows, xs,
+                  route_sync_ + hipk::MoeRouteSyncBytes() / sizeof(unsigned)));
+  } else if (route) {
+    // On side_ (lat_ev_ below).
+  } else {
+    if (sc.prefill)
+      hipk::GemmBf16Split(st, b.router, xs, kLdE, sc.rlogits, C::kExperts,
+                          rows);
+    else
+      hipk::GemvDense(st, b.router, xs, kLdE, sc.rlogits, C::kExperts, rows);
+    hipk::RouterSelect(st, sc.rlogits, b.router_bias,
+                       config_.expert_weights_scale, sc.ids, sc.wts, rows);
+  }
   if (sc.prefill) {
     const auto fold = [](bool exact) {
       return exact ? hipk::ActPrecision::kF16Fold : kPrefillPrecision;
@@ -1577,11 +1599,14 @@ void Engine::MoeFfn(const DeviceBlock& b, Scratch& sc, int rows,
     hipk::MoeDownGemm(st, down_exps, sc.h, sc.ids, sc.wts, sc.yslot, sc.lat,
                       rows, sc.moe_scratch, fold(b.fold_down));
   } else {
-    if (side)
+    if (route_main) {
+      // MoeRouteMega wrote lat on stream_.
+    } else if (side) {
       Check(hipStreamWaitEvent(st, lat_ev_, 0), "latent down");
-    else
+    } else {
       Mm(sc, b.latent_down, xs, kLdE, sc.lat, C::kLatent, rows,
          hipk::Epilogue::kStore);
+    }
     hipk::MoeUp(st, b.up_exps, sc.lat, sc.ids, sc.h, rows);
     hipk::MoeDown(st, b.down_exps, sc.h, sc.ids, sc.wts, sc.yslot,
                   b.routed_norm, sc.latn, kLdLat, eps, rows);
@@ -1625,6 +1650,10 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
                  moe ? b.hc_moe_read : nullptr, b.pre_exp_norm, sc.xs, eps,
                  kLdE, xa_f16(b));
   sc.hc_read_ready = false;
+  // The MoE router reads xs, made with the block's reads: it runs on side_
+  // beside the mixer (MoeFfn joins it).
+  if (moe && !f16_reads)
+    sc.routed = QueueRoute(b, sc, rows, sc.xs);
   // The block's last write also makes the next block's reads.
   auto write_out = [&](const float* mix, const float* w) {
     if (il + 1 == static_cast<int>(blocks_.size())) {
