@@ -267,8 +267,9 @@ public:
   /// kNarrowPassRows. The mapping stays for the next wide passes until
   /// ReleasePrefillScratch (the runner's Idle) or a failed pass.
   [[nodiscard]] std::size_t PrefillPassRows(std::size_t wanted);
-  /// Whether a pass of `rows` rows could run now (no mapping).
-  [[nodiscard]] bool CanPrefillPassRows(std::size_t rows) const;
+  /// Whether a pass of `rows` rows could run now. With demand mapping it maps
+  /// nothing; without, it allocates the wide scratch (then kept) if it fits.
+  [[nodiscard]] bool PreparePassRows(std::size_t rows);
   /// Unmaps the wide prefill scratch (no pass may be running).
   void ReleasePrefillScratch() noexcept;
   /// Prefill of one pass (at most kPassRows tokens) that also captures the
@@ -390,10 +391,15 @@ private:
   [[nodiscard]] StateLayout DeclareState() const;
   [[nodiscard]] Scratch& PrefillScratch(int rows);
   [[nodiscard]] bool WideFits() const;
+  /// Without demand mapping: allocates and carves wide_block_ (false when
+  /// the device refuses it).
+  [[nodiscard]] bool AllocateWideScratch();
   /// Address space of the wide prefill scratch, and the memory a wide pass
   /// needs beyond it.
   static constexpr std::size_t kWideArenaBytes = std::size_t{24} << 30;
   static constexpr std::size_t kWideSpare = std::size_t{512} << 20;
+  /// Alignment of the wide scratch's buffers in wide_block_.
+  static constexpr std::size_t kWideAlign = 256;
   /// One pass of `rows` tokens at `pos0`: the layer loop. Writes logits for
   /// the rows [rows - logit_rows, rows) to `logits_out`.
   /// With `follow`, the MTP rows catch up with the pass (MtpFollow).
@@ -475,6 +481,9 @@ private:
   std::unique_ptr<mem::ScratchArena> prefill_arena_;  // wide_scratch_'s rows
   std::unique_ptr<Scratch> wide_scratch_;             // kPassRows
   std::size_t wide_set_{0};                           // its ScratchArena set
+  // Without demand mapping: wide_scratch_'s rows, from the first wide pass.
+  void* wide_block_{nullptr};
+  std::size_t wide_bytes_{0};  // its size (0: no wide passes)
   hipEvent_t cancel_ev_[2]{};  // pacing of the cancellation points
   std::unique_ptr<Scratch> decode_scratch_;
 
