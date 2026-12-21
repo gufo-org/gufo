@@ -65,7 +65,7 @@ enum class GdpMegaRan {
   kAll,    // also gdp_out and the HC write/read (one row)
 };
 
-/// Rows 1..6. gdp_out and the HC write/read join the launch for one row
+/// Rows 1..7. gdp_out and the HC write/read join the launch for one row
 /// when out_w and streams are given.
 GdpMegaRan GdpLayerMega(hipStream_t s, const GdpMegaArgs& a);
 std::size_t GdpMegaSyncBytes();

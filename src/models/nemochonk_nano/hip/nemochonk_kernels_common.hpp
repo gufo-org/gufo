@@ -630,6 +630,148 @@ __device__ __forceinline__ void GdpRecurBlock(
     st[i] = s[i];
 }
 
+/// LDS floats of a GdpRecurBlockLds wave: the row-sum slots, then a row's
+/// keys of the three steps and its query.
+constexpr int kRecurLdsFloats = kRecurThreads + (kGdpSteps + 1) * kGdpKey;
+
+/// GdpRecurBlock's values in fewer registers, for any row count: a row's
+/// keys and query (the same for the wave's four value rows) are staged in
+/// the wave's LDS, each lane loading 16 of the 512 floats, the next row's
+/// while this one updates the state. Every product and sum, and their
+/// order, are GdpRecurBlock's. `lds` is kRecurLdsFloats of 16-byte aligned
+/// LDS, private to the wave.
+template<bool kSnap>
+__device__ __forceinline__ void GdpRecurBlockLds(
+    int h, int by, int tid, float* lds, float* __restrict__ state,
+    const float* __restrict__ conv, const float* __restrict__ beta,
+    const float* __restrict__ g, float* __restrict__ out, int ldo, int rows,
+    float* __restrict__ snap, int tree_mode) {
+  static_assert(kRecurThreads == 32 && kRecurLanes == 8, "one-wave row sum");
+  static_assert(kGdpSteps == 3, "three steps a row");
+  const int j = by * kRecurRowsPerBlock + tid / kRecurLanes;
+  const int sub = tid % kRecurLanes;
+  const unsigned threadIdx_x = static_cast<unsigned>(tid);
+  float* red = lds;
+  float* kq = lds + kRecurThreads;  // [step][128] keys, then [128] query
+  using f4 = float __attribute__((ext_vector_type(4)));
+  const auto row_sum = [&](float v) __attribute__((always_inline)) {
+    red[threadIdx_x] = v;
+    const f4* r = reinterpret_cast<const f4*>(red + (threadIdx_x & ~7u));
+    const f4 a = r[0], c = r[1];
+    return ((a.x + c.x) + (a.z + c.z)) + ((a.y + c.y) + (a.w + c.w));
+  };
+  const auto at = [&](float* base) __attribute__((always_inline)) {
+    return base + (static_cast<std::size_t>(h) * kGdpValue + j) * kGdpKey +
+           sub * kRecurKeys;
+  };
+  constexpr std::size_t kSnapFloats =
+      static_cast<std::size_t>(kGdpHeads) * kGdpValue * kGdpKey;
+  float s[kRecurKeys];
+#pragma unroll
+  for (int i = 0; i < kRecurKeys; ++i)
+    s[i] = at(state)[i];
+  const float qscale = 1.0f / sqrtf(static_cast<float>(kGdpKey));
+  if (rows <= 0)
+    return;
+  // Lane l's share of a row: float4 l of each key and of the query (named
+  // values: an array of them would live in scratch), its value row's v and
+  // the head's beta and g.
+  float4 nk0, nk1, nk2, nq;
+  float nv[kGdpSteps], nb[kGdpSteps], ng;
+  const auto load = [&](int t) __attribute__((always_inline)) {
+    const float* c = conv + static_cast<std::size_t>(t) * kGdpChannels;
+    const auto key = [&](int step) __attribute__((always_inline)) {
+      return reinterpret_cast<const float4*>(
+          c + kGdpQ + (step * kGdpHeads + h) * kGdpKey)[tid];
+    };
+    nk0 = key(0);
+    nk1 = key(1);
+    nk2 = key(2);
+#pragma unroll
+    for (int step = 0; step < kGdpSteps; ++step) {
+      nv[step] = c[kGdpVOff + (step * kGdpHeads + h) * kGdpValue + j];
+      nb[step] = beta[t * kGdpSteps * kGdpHeads + step * kGdpHeads + h];
+    }
+    nq = reinterpret_cast<const float4*>(c + h * kGdpKey)[tid];
+    ng = g[t * kGdpHeads + h];
+  };
+  load(0);
+  for (int t = 0; t < rows; ++t) {
+    // The previous row's LDS reads precede these writes (one wave, in order).
+    reinterpret_cast<float4*>(kq)[tid] = nk0;
+    reinterpret_cast<float4*>(kq + kGdpKey)[tid] = nk1;
+    reinterpret_cast<float4*>(kq + 2 * kGdpKey)[tid] = nk2;
+    reinterpret_cast<float4*>(kq + 3 * kGdpKey)[tid] = nq;
+    float v[kGdpSteps], bb[kGdpSteps];
+#pragma unroll
+    for (int step = 0; step < kGdpSteps; ++step) {
+      v[step] = nv[step];
+      bb[step] = nb[step];
+    }
+    const float gt = ng;
+    if (t + 1 < rows)
+      load(t + 1);
+    if constexpr (kSnap) {
+      if (tree_mode != 0 && t == 3) {
+        const float* sn = at(snap + (tree_mode == 1 ? 0 : 1) * kSnapFloats);
+#pragma unroll
+        for (int i = 0; i < kRecurKeys; ++i)
+          s[i] = sn[i];
+      }
+    }
+    const float decay = expf(gt);
+#pragma unroll
+    for (int i = 0; i < kRecurKeys; ++i)
+      s[i] *= decay;
+#pragma unroll
+    for (int step = 0; step < kGdpSteps; ++step) {
+      float k[kRecurKeys];
+      const float4* kr = reinterpret_cast<const float4*>(kq + step * kGdpKey +
+                                                         sub * kRecurKeys);
+#pragma unroll
+      for (int i = 0; i < kRecurKeys / 4; ++i) {
+        const float4 w = kr[i];
+        k[4 * i] = w.x;
+        k[4 * i + 1] = w.y;
+        k[4 * i + 2] = w.z;
+        k[4 * i + 3] = w.w;
+      }
+      float dot = 0.0f;
+#pragma unroll
+      for (int i = 0; i < kRecurKeys; ++i)
+        dot = fmaf(s[i], k[i], dot);
+      dot = row_sum(dot);
+      const float delta = (v[step] - dot) * bb[step];
+#pragma unroll
+      for (int i = 0; i < kRecurKeys; ++i)
+        s[i] = fmaf(k[i], delta, s[i]);
+    }
+    const float4* qr = reinterpret_cast<const float4*>(
+        kq + kGdpSteps * kGdpKey + sub * kRecurKeys);
+    float o = 0.0f;
+#pragma unroll
+    for (int i = 0; i < kRecurKeys / 4; ++i) {
+      const float4 w = qr[i];
+      o = fmaf(s[4 * i], w.x, o);
+      o = fmaf(s[4 * i + 1], w.y, o);
+      o = fmaf(s[4 * i + 2], w.z, o);
+      o = fmaf(s[4 * i + 3], w.w, o);
+    }
+    o = row_sum(o);
+    if (sub == 0)
+      out[static_cast<std::size_t>(t) * ldo + h * kGdpValue + j] = o * qscale;
+    if (kSnap && t + 1 < rows) {
+      float* sn = at(snap + t * kSnapFloats);
+#pragma unroll
+      for (int i = 0; i < kRecurKeys; ++i)
+        sn[i] = s[i];
+    }
+  }
+#pragma unroll
+  for (int i = 0; i < kRecurKeys; ++i)
+    at(state)[i] = s[i];
+}
+
 /// Head h of row t, one wave: o * silu(gate), per-head rmsnorm, * norm.
 __device__ __forceinline__ void GdpGateNormHead(
     int h, int t, int lane, float* __restrict__ o, int ldo,

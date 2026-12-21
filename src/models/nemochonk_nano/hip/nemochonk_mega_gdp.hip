@@ -33,7 +33,7 @@ constexpr int kGdpOutK = kGdpHeads * kGdpValue;                      // 1536
 /// their rows' weights loaded) before the norm completes.
 constexpr int kOutGroups = 4;
 constexpr int kOutBlocks = kEmbd / (kMegaWaves * kOutGroups);  // 96
-constexpr int kMaxRows = 6;  // more rows' recurrence would spill
+constexpr int kMaxRows = 7;  // eight rows: faster as separate launches
 static_assert(kNormBlocks * kMegaWaves == kGdpHeads, "a wave per head");
 /// Stripe s: heads 8s..8s+7, gdp_out's k chunk s of 512, norm block s.
 constexpr int kStripes = kNormBlocks;
@@ -173,17 +173,25 @@ __device__ __forceinline__ void OutGemvStriped(
 ///   kTail (one row): [kOutBlocks] gdp_out, then [hc] the HC write/read
 /// Each projection block is GemvQ8Kernel's block for the same rows, each
 /// gdp_out wave computes GemvQ8Kernel's values for its rows, each GDP wave
-/// GdpDecodeFusedKernel's, each HC block HcWriteReadKernel's. The last wave to
-/// finish zeroes the counters.
+/// GdpDecodeFusedKernel's (seven rows: GdpRecurBlockLds, the same values),
+/// each HC block HcWriteReadKernel's. The last wave to finish zeroes the
+/// counters.
 template<int R, bool kSnap, bool kTail>
 __global__ __launch_bounds__(kMegaThreads) void GdpMegaKernel(GdpMegaArgs A) {
   // GemvQ8's shapes: rows 3 runs the 4-token block, inexact.
   constexpr int kPT = R == 3 ? 4 : R;
-  // One row: the recurrence of a known row count unrolls into few registers
-  // (95 VGPRs in all); more rows load one row ahead (kRecurAhead would cost
-  // occupancy that the projection needs). Same values either way.
+  // One row: the recurrence of a known row count unrolls into few
+  // registers (95 VGPRs in all). Up to six rows load one row ahead
+  // (kRecurAhead would cost occupancy that the projection needs); seven
+  // stage each row's keys in LDS instead (GdpRecurBlock spills there;
+  // GdpRecurBlockLds is slightly slower below). Same values in all.
   constexpr int kAhead = R == 1 ? kRecurAhead : 1;
-  constexpr int kLds = kPT >= 3 ? kPT * 4 * kWave : 2 * kWave;  // float4s
+  constexpr bool kLdsRec = R > 6;
+  constexpr int kRecLds =
+      kLdsRec ? kMegaWaves * kRecurLdsFloats / 4 : 2 * kWave;
+  constexpr int kLds = kPT >= 3 && kPT * 4 * kWave > kRecLds
+                           ? kPT * 4 * kWave
+                           : kRecLds;  // float4s
   __shared__ __attribute__((aligned(16))) float4 lds[kLds];
   auto* sx = reinterpret_cast<float4(*)[4][kWave]>(lds);
   unsigned* sync = A.sync;
@@ -274,10 +282,16 @@ __global__ __launch_bounds__(kMegaThreads) void GdpMegaKernel(GdpMegaArgs A) {
       const int h = 2 * p + r / kRecurBlocksPerHead;
       MegaWait(sync + kSyncConv + p, kPairConv, err);
       MegaWait(sync + kSyncPrep, R, err);
-      GdpRecurBlock<kSnap, kAhead>(h, r % kRecurBlocksPerHead, lane,
-                                   reinterpret_cast<float*>(lds) + wave * kWave,
-                                   A.state, A.conv, A.beta, A.g, A.out, A.ldo,
-                                   R, A.state_snap, A.tree_mode);
+      float* wl = reinterpret_cast<float*>(lds);
+      if constexpr (!kLdsRec)
+        GdpRecurBlock<kSnap, kAhead>(
+            h, r % kRecurBlocksPerHead, lane, wl + wave * kWave, A.state,
+            A.conv, A.beta, A.g, A.out, A.ldo, R, A.state_snap, A.tree_mode);
+      else
+        GdpRecurBlockLds<kSnap>(h, r % kRecurBlocksPerHead, lane,
+                                wl + wave * kRecurLdsFloats, A.state, A.conv,
+                                A.beta, A.g, A.out, A.ldo, R, A.state_snap,
+                                A.tree_mode);
       wave_signal(sync + kSyncHead + h);
     }
     wave_done();
@@ -359,8 +373,11 @@ GdpMegaRan GdpLayerMega(hipStream_t s, const GdpMegaArgs& a) {
     case 5:
       run.template operator()<5, false>();
       break;
-    default:
+    case 6:
       run.template operator()<6, false>();
+      break;
+    default:
+      run.template operator()<7, false>();
       break;
   }
   return tail ? GdpMegaRan::kAll : GdpMegaRan::kMixer;
