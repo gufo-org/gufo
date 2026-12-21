@@ -26,6 +26,7 @@ jobs:
       - name: Run source-tree gates
         run: |
           python3 tools/ci/check-source-layout.py
+          python3 tools/ci/check-runtime-libraries.py
           python3 tools/ci/check-docs.py --root .
           python3 tools/ci/check-dependencies.py
 

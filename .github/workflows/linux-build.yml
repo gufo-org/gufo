@@ -62,6 +62,7 @@ jobs:
         run: |
           python3 -m unittest discover -s tests/tools -p npu_artifacts_test.py
           python3 -m unittest discover -s tests/tools -p linux_artifact_test.py
+          python3 -m unittest discover -s tests/tools -p runtime_bundle_test.py
           python3 -m unittest discover -s tests/tools -p devlab_artifact_test.py
           python3 -m unittest discover -s tests/tools -p ctest_bundle_test.py
 

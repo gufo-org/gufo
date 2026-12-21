@@ -104,6 +104,7 @@ jobs:
           path: build/gufo-packaging
           sparse-checkout: |
             tools/windows
+            tools/ci
             tests/tools
             licenses
           persist-credentials: false
@@ -603,9 +604,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'diagnostics and ngram tests failed' }
 
       # Everything gufo.exe loads, so the Devlab runner downloads one artifact
-      # and nothing else: the staged HIP runtime with its rocBLAS/hipBLASLt
-      # kernel directories, the vcpkg DLLs, the MSVC CRT and LLVM OpenMP, plus
-      # the weight-free GPU tests and the model smoke checks with their
+      # and nothing else: the import closure of gufo.exe and the GPU tests
+      # from the HIP SDK, vcpkg, LLVM OpenMP and the MSVC CRT, the libraries
+      # Gufo and the HIP runtime open themselves with the rocBLAS/hipBLASLt
+      # kernel directories (tools/windows/stage_bundle.py), plus the
+      # weight-free GPU tests and the model smoke checks with their
       # references (Devlab checks out only the download tools).
       - name: Package GPU validation bundle
         if: inputs.part != 'checks'
@@ -618,15 +621,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'install failed' }
           Copy-Item "$install/bin/*" $dist -Recurse -Force
           if (Test-Path "$install/share") { Copy-Item "$install/share" $dist -Recurse }
-          # OpenSSL, with its legacy provider module, is for tests only;
-          # check_bundle.py proves nothing here needs it.
-          $testOnly = 'libcrypto*', 'libssl*', 'legacy.dll'
-          Copy-Item "$build\gufo.exe", "$build\*.dll", "$env:SDK_ROOT\bin\hipInfo.exe" $dist -Exclude $testOnly
-          foreach ($dir in 'rocblas', 'hipblaslt') {
-            if (Test-Path "$build\$dir") { Copy-Item "$build\$dir" $dist -Recurse }
-          }
-          Get-ChildItem "$build\vcpkg_installed\x64-windows-release\bin\*.dll" -Exclude $testOnly |
-            Copy-Item -Destination $dist -Force
+          Copy-Item "$build\gufo.exe", "$env:SDK_ROOT\bin\hipInfo.exe" $dist
           # cmake --install put the NPU designs in bin\npu, now npu\ beside gufo.exe.
           if (Test-Path "$build/npu-artifacts.txt") {
             python tools/ci/npu_artifacts.py "$dist/npu" --manifest "$build/npu-artifacts.txt"
@@ -654,9 +649,6 @@ jobs:
             Set-Content "$dist/xrt-version.txt" -Encoding ascii
           'LLVM OpenMP 18.1.8, source: https://github.com/llvm/llvm-project/tree/3b5b5c1ec4a3095ab096dd780e84d7ab81f3d7ff/openmp; Apache-2.0 WITH LLVM-exception; built with OPENMP_MSVC_NAME_SCHEME=ON.' |
             Set-Content "$dist/llvm-openmp-version.txt" -Encoding ascii
-          $redist = Get-ChildItem "$env:VCToolsRedistDir\x64" -Directory |
-            Where-Object { $_.Name -like 'Microsoft.VC*.CRT' }
-          foreach ($dir in $redist) { Copy-Item "$($dir.FullName)\*.dll" $dist -Force }
           $tests = @('gpu_queues_test', 'bandwidth_test', 'allocation_benchmark_test')
           if (Test-Path "$dist/npu") {
             $tests += 'npu_device_test', 'npu_bfp_device_test', 'npu_qwen3dec_device_test'
@@ -666,6 +658,17 @@ jobs:
             if (-not $exe) { throw "$test.exe was not built" }
             Copy-Item $exe.FullName $dist
           }
+          # The DLLs: computed from the import tables, never copied by name.
+          # The build tree's gufo.exe runs (its runtime is staged) and reports
+          # the built extensions, whose self-opened libraries must ship.
+          $roots = @(Get-ChildItem $dist -File | Where-Object { $_.Extension -in '.exe', '.dll' } |
+            ForEach-Object { '--root'; $_.FullName })
+          $search = @($dist, "$env:SDK_ROOT\bin", "$build\vcpkg_installed\x64-windows-release\bin", $build)
+          $search += @(Get-ChildItem "$env:VCToolsRedistDir\x64" -Directory |
+            Where-Object { $_.Name -like 'Microsoft.VC*.CRT' } | ForEach-Object { $_.FullName })
+          python "$env:GUFO_PACKAGING_ROOT/tools/windows/stage_bundle.py" --output $dist --source . `
+            --gufo "$build\gufo.exe" @roots @($search | ForEach-Object { '--search'; $_ })
+          if ($LASTEXITCODE -ne 0) { throw 'cannot stage the bundle runtime' }
           # bandwidth_test reads its schema fixture relative to the working directory.
           Copy-Item tests\fixtures\diagnostics, tests\fixtures\embedding_gemma2 "$dist\tests\fixtures" -Recurse
           Copy-Item tests\functional\family_smoke.py, tests\functional\devlab.json "$dist\tests\functional"
@@ -682,8 +685,6 @@ jobs:
       - name: Validate GPU validation bundle
         if: inputs.part != 'checks'
         run: |
-          python -m pip install pefile==2024.8.26
-          if ($LASTEXITCODE -ne 0) { throw 'cannot install PE inspection tool' }
           python -m unittest discover -s "$env:GUFO_PACKAGING_ROOT/tests/tools" -p windows_bundle_test.py
           if ($LASTEXITCODE -ne 0) { throw 'bundle checker tests failed' }
           python -m unittest discover -s "$env:GUFO_PACKAGING_ROOT/tests/tools" -p stamp_version_test.py
@@ -739,7 +740,7 @@ jobs:
           $dist = "$env:RUNNER_TEMP\gufo-release"
           $bundle = "$env:RUNNER_TEMP\windows-gufo"
           New-Item -ItemType Directory -Force -Path $dist | Out-Null
-          Copy-Item "$bundle\gufo.exe", "$bundle\*.dll", LICENSE, NOTICE, THIRD_PARTY_NOTICES.md $dist
+          Copy-Item "$bundle\gufo.exe", LICENSE, NOTICE, THIRD_PARTY_NOTICES.md $dist
           Copy-Item "$bundle/llvm-openmp-LICENSE.txt", "$bundle/llvm-openmp-version.txt" $dist
           Copy-Item "$bundle/xrt-LICENSE.txt", "$bundle/xrt-version.txt" $dist
           if (Test-Path "$bundle/share") { Copy-Item "$bundle/share" $dist -Recurse }
@@ -748,9 +749,12 @@ jobs:
           }
           Copy-Item licenses "$dist\third-party" -Recurse
           Copy-Item src\models\deepseek41flash\LICENSE.ds4 "$dist\third-party"
-          foreach ($dir in 'rocblas', 'hipblaslt', 'npu') {
-            if (Test-Path "$bundle\$dir") { Copy-Item "$bundle\$dir" $dist -Recurse }
-          }
+          if (Test-Path "$bundle\npu") { Copy-Item "$bundle\npu" $dist -Recurse }
+          # gufo.exe's closure within the validated bundle: the GPU tests'
+          # extra DLLs stay out of the release.
+          python "$env:GUFO_PACKAGING_ROOT/tools/windows/stage_bundle.py" --output $dist --source . `
+            --gufo "$bundle\gufo.exe" --root "$dist\gufo.exe" --search $dist --search $bundle
+          if ($LASTEXITCODE -ne 0) { throw 'cannot stage the release runtime' }
           $archive = "$env:RUNNER_TEMP\gufo-$env:RELEASE_TAG-windows-x86_64.zip"
           # Windows' libarchive tar supports ZIP64 for the HIP runtime. Pack
           # the top-level items by name, not '.': Explorer's ZIP folder lists

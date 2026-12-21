@@ -198,10 +198,12 @@ The check matches each selected extension's `packages.windows` against
 `vcpkg.json`; for extra ports, pass a combined manifest with `--manifest` and
 configure with `-DVCPKG_MANIFEST_DIR`. The reusable Windows workflow accepts
 `extension-repo` and `extension-ref` (pin a full commit); a release-tag build
-stays lock-selected. Before zipping a runtime, run
-`python tools/windows/check_bundle.py C:/dist/gufo-runtime` (with
-`pefile==2024.8.26`) to check imports and the video runtime manifest, then
-extract the final ZIP into a fresh directory and repeat the checks there.
+stays lock-selected. Stage the runtime's DLLs with
+`python tools/windows/stage_bundle.py` (the import closure plus the declared
+self-opened and vendor-opened libraries, as `windows-build.yml` does). Before
+zipping it, run `python tools/windows/check_bundle.py C:/dist/gufo-runtime` to
+check imports and the runtime library manifests, then extract the final ZIP
+into a fresh directory and repeat the checks there.
 Windows support claims need native Windows execution evidence.
 
 ## Install audit

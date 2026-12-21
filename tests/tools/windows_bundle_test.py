@@ -1,17 +1,50 @@
 #!/usr/bin/env python3
-"""Windows packaging regressions; runs on Linux and Windows with pefile."""
+"""Windows packaging regressions; runs on Linux and Windows (standard library only)."""
 
 import importlib.util
 from pathlib import Path
+import struct
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location(
-    "check_bundle", Path(__file__).resolve().parents[2] / "tools/windows/check_bundle.py"
-)
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools/windows"))
+sys.path.insert(0, str(ROOT / "tools/ci"))
+spec = importlib.util.spec_from_file_location("check_bundle", ROOT / "tools/windows/check_bundle.py")
 bundle = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bundle)
+spec = importlib.util.spec_from_file_location("stage_bundle", ROOT / "tools/windows/stage_bundle.py")
+stage = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(stage)
+
+
+def portable_executable(path, imports=(), delayed=(), machine=0x8664):
+    """A minimal PE32+ image with these import and delay-import DLL names."""
+    raw, base = 0x200, 0x1000
+    names, strings = {}, b""
+    for name in (*imports, *delayed):
+        names[name] = base + 0x400 + len(strings)
+        strings += name.encode("ascii") + b"\0"
+    table = b"".join(struct.pack("<IIIII", 0, 0, 0, names[name], 0) for name in imports) + bytes(20)
+    delay = b"".join(struct.pack("<IIIIIIII", 1, names[name], 0, 0, 0, 0, 0, 0) for name in delayed) + bytes(32)
+    section = table.ljust(0x200, b"\0") + delay.ljust(0x200, b"\0") + strings
+    directories = [(0, 0)] * 16
+    directories[1] = (base, len(table))
+    directories[13] = (base + 0x200, len(delay))
+    optional = bytearray(240)
+    struct.pack_into("<H", optional, 0, 0x20B)
+    struct.pack_into("<I", optional, 108, 16)
+    for index, (rva, size) in enumerate(directories):
+        struct.pack_into("<II", optional, 112 + 8 * index, rva, size)
+    header = bytearray(0x40)
+    header[:2] = b"MZ"
+    struct.pack_into("<I", header, 0x3C, 0x40)
+    coff = b"PE\0\0" + struct.pack("<HHIIIHH", machine, 1, 0, 0, 0, len(optional), 0x22)
+    sections = struct.pack("<8sIIIIIIHHI", b".idata", len(section), base, len(section), raw, 0, 0, 0, 0, 0)
+    image = (bytes(header) + coff + bytes(optional) + sections).ljust(raw, b"\0") + section
+    Path(path).write_bytes(image)
 
 
 class WindowsBundleTest(unittest.TestCase):
@@ -96,19 +129,94 @@ class WindowsBundleTest(unittest.TestCase):
         self.assertTrue(bundle.is_system_dll("KERNEL32.DLL"))
 
     def test_normal_and_delay_imports_are_checked(self):
-        from types import SimpleNamespace as Object
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / "gufo.exe"
+            portable_executable(image, imports=["KERNEL32.dll"], delayed=["missing.dll"])
+            self.assertEqual(bundle.imported_dlls(image), {"kernel32.dll", "missing.dll"})
+            self.assertEqual(bundle.imported_dlls(image, delayed_only=True), {"missing.dll"})
+            portable_executable(image, imports=["KERNEL32.dll"], machine=0x14C)
+            with self.assertRaisesRegex(ValueError, "x86-64"):
+                bundle.imported_dlls(image)
+            image.write_bytes(b"MZ" + bytes(100))
+            with self.assertRaises(ValueError):
+                bundle.imported_dlls(image)
 
-        pe = Object(
-            FILE_HEADER=Object(Machine=0x8664),
-            DIRECTORY_ENTRY_IMPORT=[Object(dll=b"KERNEL32.dll")],
-            DIRECTORY_ENTRY_DELAY_IMPORT=[Object(dll=b"missing.dll")],
-        )
-        with patch.object(bundle.pefile, "PE") as reader:
-            reader.return_value.__enter__.return_value = pe
-            with patch.object(pe, "parse_data_directories", create=True):
-                self.assertEqual(bundle.imported_dlls(Path("gufo.exe")), {"kernel32.dll", "missing.dll"})
-                self.assertEqual(bundle.imported_dlls(Path("gufo.exe"), delayed_only=True),
-                                 {"missing.dll"})
+    def test_runtime_library_manifest_is_required(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "gufo.exe").touch()
+            (root / "runtime-libraries.txt").write_text("loom_text_embed.dll\n", encoding="utf-8")
+            with patch.object(bundle, "imported_dlls", return_value={"kernel32.dll"}):
+                self.assertEqual(bundle.check_bundle(root),
+                                 ["runtime requires unbundled loom_text_embed.dll"])
+                (root / "loom_text_embed.dll").touch()
+                self.assertEqual(bundle.check_bundle(root), [])
+
+    def sdk(self, root):
+        """A fake SDK: gufo.exe imports HIP; HIP imports kpack and opens comgr."""
+        sdk = root / "sdk"
+        (sdk / "rocblas/library").mkdir(parents=True)
+        (sdk / "rocblas/library/TensileLibrary_gfx1151.dat").write_bytes(b"kernels")
+        portable_executable(sdk / "amdhip64_7.dll", imports=["rocm_kpack.dll", "KERNEL32.dll"])
+        with open(sdk / "amdhip64_7.dll", "ab") as file:
+            file.write(b"\0amd_comgr.dll\0hsa-amd-aqlprofile64.dll\0")
+        portable_executable(sdk / "rocm_kpack.dll", imports=["kernel32.dll"])
+        portable_executable(sdk / "amd_comgr.dll", imports=["kernel32.dll"])
+        portable_executable(sdk / "rocblas.dll", imports=["amdhip64_7.dll"])
+        portable_executable(sdk / "MIOpen.dll", imports=["amdhip64_7.dll"])
+        portable_executable(sdk / "hsa-amd-aqlprofile64.dll", imports=["kernel32.dll"])
+        portable_executable(sdk / "loom_text_embed.dll", imports=["kernel32.dll"])
+        out = root / "out"
+        out.mkdir()
+        portable_executable(out / "gufo.exe", imports=["rocblas.dll", "KERNEL32.dll"],
+                            delayed=["xrt_coreutil.dll"])
+        return sdk, out
+
+    def vendor(self, unused=None):
+        return {"loads": [
+            {"by": "amdhip64_7.dll", "beside": ["amd_comgr.dll"], "why": "code objects"},
+            {"by": "rocblas.dll", "data": "rocblas", "why": "kernels"}],
+            "unused": unused or {}}
+
+    def test_staging_copies_the_import_closure_and_vendor_loads_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sdk, out = self.sdk(Path(tmp))
+            registry = stage.runtime_bundle.load_registry()
+            copied, required, problems = stage.stage(
+                out, [out / "gufo.exe"], [out, sdk], registry,
+                self.vendor({"hsa-amd-aqlprofile64.dll": "profiler only"}), {"loom"})
+            self.assertEqual(problems, [])
+            self.assertEqual(copied, ["amd_comgr.dll", "amdhip64_7.dll", "gufo.exe", "loom_text_embed.dll",
+                                      "rocblas.dll", "rocm_kpack.dll"])
+            self.assertEqual(required, ["loom_text_embed.dll"])
+            self.assertTrue((out / "rocblas/library/TensileLibrary_gfx1151.dat").is_file())
+            self.assertFalse((out / "MIOpen.dll").exists())
+
+    def test_staging_fails_on_undeclared_sdk_names_and_missing_libraries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sdk, out = self.sdk(Path(tmp))
+            registry = stage.runtime_bundle.load_registry()
+            _, _, problems = stage.stage(out, [out / "gufo.exe"], [out, sdk], registry, self.vendor(), set())
+            self.assertEqual(len(problems), 1)
+            self.assertIn("amdhip64_7.dll names hsa-amd-aqlprofile64.dll", problems[0])
+            for directory in (sdk, out):
+                for name in ("rocm_kpack.dll", "loom_text_embed.dll"):
+                    (directory / name).unlink(missing_ok=True)
+            _, _, problems = stage.stage(out, [out / "gufo.exe"], [out, sdk], registry,
+                                         self.vendor({"hsa-amd-aqlprofile64.dll": "profiler only"}), {"loom"})
+            self.assertEqual(problems, [
+                "no loom_text_embed.dll to bundle, which Gufo opens itself (loom_text_embed)",
+                "amdhip64_7.dll imports rocm_kpack.dll, which no search directory has"])
+
+    def test_build_tree_staging_leaves_other_libraries_to_the_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sdk, out = self.sdk(Path(tmp))
+            portable_executable(out / "gufo.exe", imports=["rocblas.dll", "vcpkg_only.dll"])
+            copied, _, problems = stage.stage(out, [out / "gufo.exe"], [sdk], None, self.vendor(), None,
+                                              build_tree=True)
+            self.assertEqual(problems, [])
+            self.assertIn("amd_comgr.dll", copied)
+            self.assertNotIn("vcpkg_only.dll", copied)
 
     def test_driver_libraries_must_be_delay_loaded_and_not_bundled(self):
         with tempfile.TemporaryDirectory() as tmp:

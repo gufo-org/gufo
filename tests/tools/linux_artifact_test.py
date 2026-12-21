@@ -136,20 +136,18 @@ class ArtifactTest(unittest.TestCase):
         # A gfx1150 package must keep its own Tensile kernels. Dropping every
         # name that is not gfx1151 silently produced a gfx1150 archive with no
         # GEMM kernels at all.
-        for name in ('librocblas.so.1',
-                     'libhsa-runtime64.so.1',
-                     'rocblas/library/TensileLibrary_gfx1150.co',
+        for name in ('rocblas/library/TensileLibrary_gfx1150.co',
                      'rocblas/library/TensileLibrary_gfx1151.dat',
                      'rocblas/library/Kernels_gfx1150-xnack-.hsaco',
                      'hipblaslt/library/TensileLibrary_gfx1151.yaml'):
-            self.assertTrue(artifact.runtime_file(Path('/nix/store/x/lib/' + name)), name)
+            self.assertTrue(artifact.kernel_file(Path('/nix/store/x/lib/' + name)), name)
 
     def test_kernels_for_other_architectures_are_dropped(self):
         for name in ('rocblas/library/TensileLibrary_gfx942.co',
                      'rocblas/library/TensileLibrary_gfx1030.hsaco',
                      'hipblaslt/library/TensileLibrary_gfx1101.dat',
                      'libmiopen_gfx90a.so'):
-            self.assertFalse(artifact.runtime_file(Path('/nix/store/x/lib/' + name)), name)
+            self.assertFalse(artifact.kernel_file(Path('/nix/store/x/lib/' + name)), name)
 
     def test_multiline_extension_provenance_retains_revision_validation(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -187,6 +185,46 @@ class ArtifactTest(unittest.TestCase):
         self.assertEqual(artifact.resolved_directories(lines),
                          [Path(merged), Path('/nix/store/zsvi-util-linux/lib'),
                           Path('/nix/store/pqyi-glibc/lib')])
+
+    def test_missing_self_opened_library_fails_before_execution(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, manifest = self.fixture(directory)
+            manifest['runtime_libraries'] = ['libloom_text_embed.so']
+            (root / 'manifest.json').write_text(json.dumps(manifest))
+            with patch.object(artifact, 'output') as execute:
+                with self.assertRaisesRegex(ValueError, 'opens libloom_text_embed.so, which it lacks'):
+                    artifact.verify(root, 'a' * 40)
+                execute.assert_not_called()
+
+    def test_vendor_loads_join_the_closure(self):
+        # XRT opens its shim and plugin beside libxrt_coreutil; rocBLAS reads
+        # its kernel directory. Neither is in an import table.
+        with tempfile.TemporaryDirectory() as directory:
+            store = Path(directory)
+            xrt = store / 'xrt-merged/lib'
+            xrt.mkdir(parents=True)
+            for name in ('libxrt_coreutil.so.2', 'libxrt_core.so.2', 'libxrt_driver_xdna.so.2', 'libxrt_hip.so.2'):
+                (xrt / name).write_bytes(b'ELF')
+            rocblas = store / 'rocblas/lib'
+            (rocblas / 'rocblas/library').mkdir(parents=True)
+            (rocblas / 'librocblas.so.5').write_bytes(b'ELF')
+            vendor = {'loads': [
+                {'by': 'libxrt_coreutil.so.2', 'beside': ['libxrt_core.so*', 'libxrt_driver_xdna.so*'], 'why': 'shim'},
+                {'by': 'librocblas.so.5', 'data': 'lib/rocblas/library', 'environment': 'ROCBLAS_TENSILE_LIBPATH',
+                 'why': 'kernels'}]}
+            imports = {'module.so': [xrt / 'libxrt_coreutil.so.2', rocblas / 'librocblas.so.5']}
+            with patch.object(artifact, 'STORE', store), \
+                 patch.object(artifact, 'resolved_files', side_effect=lambda _l, _s, path: imports.get(path.name, [])):
+                files, data = artifact.import_closure(Path('ld.so'), [], [store / 'module.so'], vendor)
+            self.assertEqual([path.name for path in files],
+                             ['module.so', 'libxrt_coreutil.so.2', 'librocblas.so.5',
+                              'libxrt_core.so.2', 'libxrt_driver_xdna.so.2'])
+            self.assertEqual(data, {rocblas / 'rocblas/library': 'ROCBLAS_TENSILE_LIBPATH'})
+            (xrt / 'libxrt_driver_xdna.so.2').unlink()
+            with patch.object(artifact, 'STORE', store), \
+                 patch.object(artifact, 'resolved_files', side_effect=lambda _l, _s, path: imports.get(path.name, [])):
+                with self.assertRaisesRegex(ValueError, 'opens libxrt_driver_xdna.so\\* beside it'):
+                    artifact.import_closure(Path('ld.so'), [], [store / 'module.so'], vendor)
 
     def test_share_copy_is_removable(self):
         with tempfile.TemporaryDirectory() as directory:

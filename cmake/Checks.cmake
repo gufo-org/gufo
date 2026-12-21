@@ -117,6 +117,7 @@ list(APPEND gufo_pr_tests
   cache_growth_test prune_caches_test hip_ccache_device_test
   generate_infrastructure_test extension_distribution_test
   check_extension_isolation_test check_source_layout_test review_risk_test
+  check_runtime_libraries_test runtime_bundle_test
   extension_isolation_report
   extension_layer_rules_gate
   extension_family_graph_gate extension_metadata_test

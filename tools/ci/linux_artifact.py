@@ -14,6 +14,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from npu_artifacts import check_artifacts, read_manifest
 import ctest_bundle
+import runtime_bundle
 
 
 STORE = Path('/nix/store')
@@ -33,12 +34,10 @@ def runtime_path(source, root):
     return root / 'runtime' / source.relative_to(STORE)
 
 
-def runtime_file(path):
+def kernel_file(path):
+    """False for a kernel file built only for GPUs Gufo does not support."""
     architectures = re.findall(r'gfx[0-9a-f]+', path.name)
-    if architectures and not all(arch in RDNA35_ARCHES for arch in architectures):
-        return False
-    return ('.so' in path.name or 'rocblas/library' in path.as_posix()
-            or 'hipblaslt/library' in path.as_posix())
+    return not architectures or all(arch in RDNA35_ARCHES for arch in architectures)
 
 
 def copy_runtime(source, root):
@@ -66,6 +65,65 @@ def resolved_directories(lines):
         if found and (directory := Path(found[1]).parent) not in directories:
             directories.append(directory)
     return directories
+
+
+def resolved_files(loader, search, path):
+    """Every file the ELF loader maps for path (its import closure), searching search first."""
+    text = output(str(loader), '--library-path', ':'.join(str(directory) for directory in search),
+                  '--list', str(path))
+    files = []
+    for line in text.splitlines():
+        if 'not found' in line:
+            raise ValueError(f'{path.name}: {line.strip()}')
+        found = re.search(r'=> (/\S+)', line) or re.match(r'\s*(/nix/store/\S+)', line)
+        if found:
+            files.append(Path(found[1]))
+    return files
+
+
+def store_root(path):
+    return STORE / path.relative_to(STORE).parts[0]
+
+
+def find_library(pattern, search):
+    """The files named pattern in the first search directory that has any."""
+    for directory in search:
+        found = sorted(path for path in directory.glob(pattern) if path.is_file())
+        if found:
+            return found
+    return []
+
+
+def import_closure(loader, search, roots, vendor):
+    """The roots, every library they import, and what those libraries open themselves.
+
+    Returns (files, data): the library files in load order and the vendor data
+    paths (tools/ci/vendor-runtime-loads.json) with the environment that names them.
+    """
+    files, data, pending = [], {}, list(roots)
+    while pending:
+        root = pending.pop(0)
+        for path in [root, *resolved_files(loader, search, root)]:
+            if path in files:
+                continue
+            files.append(path)
+            for load in vendor['loads']:
+                if path.name != load['by']:
+                    continue
+                for pattern in load.get('beside', []):
+                    found = sorted(path.parent.glob(pattern))
+                    if not found:
+                        raise ValueError(f'{path.name} opens {pattern} beside it, '
+                                         f'which {path.parent} lacks: {load["why"]}')
+                    pending += [library for library in found if library not in files]
+                if 'data' in load:
+                    target = store_root(path.resolve()) / load['data']
+                    if not target.exists():
+                        target = store_root(path) / load['data']
+                    if not target.exists():
+                        raise ValueError(f'{path.name} reads {load["data"]}, which its package lacks')
+                    data[target] = load.get('environment')
+    return files, data
 
 
 def copy_share(source, destination):
@@ -116,6 +174,41 @@ def server_alias(directory, loader, libraries, environment):
     launcher(directory, 'gufo-server', loader, libraries, environment)
 
 
+def bundle_names(root, destination):
+    """File names of every library in the bundle (runtime/ and lib/gufo)."""
+    places = [root / 'runtime', destination / 'lib/gufo']
+    return {path.name for place in places if place.is_dir() for path in place.rglob('*')
+            if path.is_file() or path.is_symlink()}
+
+
+def check_bundle_contents(root, destination, registry, vendor, extensions, closure):
+    """Fail the package, never the run, when the bundle lacks something Gufo or its runtimes open."""
+    names = bundle_names(root, destination)
+    problems = runtime_bundle.check_registry(registry, 'linux', extensions, names)
+    available = {path.name for dependency in closure for top in ('lib', 'opt')
+                 for path in (dependency / top).rglob('*.so*')}
+    binaries = {}
+    for place in (root / 'runtime', destination / 'lib/gufo', destination / 'libexec'):
+        for path in sorted(place.rglob('*')):
+            if path.is_file() and not path.is_symlink() and path.read_bytes()[:4] == b'\x7fELF':
+                binaries[path.relative_to(root).as_posix()] = path
+    problems += runtime_bundle.tripwire({'linux': vendor}, 'linux', names, available, binaries)
+    stale = runtime_bundle.unused_declarations({'linux': vendor}, 'linux', available)
+    problems += [f'{pattern} is declared unused but no closure library has that name' for pattern in stale]
+    # Each library is shipped once: a second copy only grows the bundle.
+    seen = {}
+    for path in binaries.values():
+        if '.so' not in path.name:
+            continue
+        with path.open('rb') as file:
+            digest = hashlib.file_digest(file, 'sha256').hexdigest()
+        if digest in seen:
+            problems.append(f'{path.relative_to(root)} duplicates {seen[digest].relative_to(root)}')
+        seen.setdefault(digest, path)
+    if problems:
+        raise ValueError('Incomplete or oversized bundle:\n  ' + '\n  '.join(problems))
+
+
 def pack(package, revision, destination):
     package = package.resolve(strict=True)
     version = output(str(package / 'bin/gufo'), '--version')
@@ -138,19 +231,12 @@ def pack(package, revision, destination):
     modules = package / 'lib/gufo'
     if modules.is_dir():
         copy_share(modules, destination / 'lib/gufo')
-    for dependency in closure:
-        if dependency == package:
-            continue
-        for library in (dependency / 'lib').rglob('*'):
-            if (library.is_file() or library.is_symlink()) and runtime_file(library):
-                copy_runtime(library, root)
     # Preserve the production package's patched ROCr precedence, then use only
     # the pinned closure's libraries. No libraries come from the GPU host.
     wrapper = (package / 'bin/gufo').read_text()
     patched = re.search(r"LD_LIBRARY_PATH='(/nix/store/[^']+)'", wrapper)
     if not patched:
         raise ValueError('Production package does not select its patched ROCr runtime')
-    preferred = runtime_path(Path(patched[1]), root).relative_to(root).as_posix()
     loaders = sorted({(dep / 'lib/ld-linux-x86-64.so.2').resolve() for dep in closure
                       if (dep / 'lib/ld-linux-x86-64.so.2').is_file()})
     if len(loaders) != 1:
@@ -167,36 +253,52 @@ def pack(package, revision, destination):
     linked = resolved_directories(
         line for path in listed
         for line in output(str(loaders[0]), '--list', str(path)).splitlines())
-    for directory in linked:
-        # The closure copy above already holds every <package>/lib directory.
-        if directory.parent.parent == STORE:
-            continue
-        for library in directory.iterdir():
-            if (library.is_file() or library.is_symlink()) and runtime_file(library):
-                copy_runtime(library, root)
-    linked = [runtime_path(path, root).relative_to(root).as_posix() for path in linked]
-    directories = sorted({path.parent.relative_to(root).as_posix()
-                          for path in (root / 'runtime').rglob('*')
-                          if path.is_file() and '.so' in path.name
-                          and any(path.is_relative_to(runtime_path(dep, root)) for dep in closure)})
-    libraries = [preferred] + [path for path in linked if path != preferred]
-    if modules.is_dir():
-        libraries.append(destination.relative_to(root).as_posix() + '/lib/gufo')
-    libraries += [path for path in directories if path not in libraries]
-    environment = {}
-    for dependency in closure:
-        # HIPBLASLT_TENSILE_LIBPATH stays unset. hipBLASLt finds its RDNA 3.5
-        # library beside libhipblaslt.so, as in the Nix package.
-        if (dependency / 'lib/rocblas/library').is_dir():
-            environment['ROCBLAS_TENSILE_LIBPATH'] = runtime_path(
-                dependency / 'lib/rocblas/library', root).relative_to(root).as_posix()
-        ids = dependency / 'share/libdrm/amdgpu.ids'
-        if ids.is_file():
-            copy_runtime(ids, root)
-            environment['AMDGPU_ASIC_ID_TABLE_PATHS'] = runtime_path(ids.parent, root).relative_to(root).as_posix()
+    others = sorted({library.parent for dependency in closure if dependency != package
+                     for library in (dependency / 'lib').rglob('*.so*')
+                     if library.is_file() or library.is_symlink()})
+    search = [Path(patched[1])] + [path for path in linked if path != Path(patched[1])]
+    search += [path for path in others if path not in search]
+    # The bundle is the import closure of the programs Gufo runs, the libraries
+    # Gufo opens itself (src/platform/os/runtime_libraries.json) and what the
+    # vendor runtimes open (tools/ci/vendor-runtime-loads.json).
     ffmpeg = [dep for dep in closure if (dep / 'bin/ffmpeg').is_file()]
     if len(ffmpeg) != 1:
         raise ValueError('Expected one pinned FFmpeg package')
+    registry = runtime_bundle.load_registry()
+    vendor = runtime_bundle.load_vendor()['linux']
+    extensions = runtime_bundle.built_extensions(version)
+    roots = [*listed, ffmpeg[0] / 'bin/ffmpeg', ffmpeg[0] / 'bin/ffprobe']
+    module_search = [modules] if modules.is_dir() else []
+    self_opened = []
+    for name, pattern in runtime_bundle.required(registry, 'linux', extensions):
+        found = find_library(pattern, module_search + search)
+        if not found:
+            raise ValueError(f'Gufo opens {pattern} ({name}), which the closure lacks')
+        self_opened += found
+        roots += [path for path in found if path not in roots]
+    files, data = import_closure(loaders[0], search, roots, vendor)
+    for path in files:
+        if path.is_relative_to(package):
+            continue
+        copy_runtime(path, root)
+    environment = {}
+    for target, variable in data.items():
+        for path in ([target] if target.is_file() else sorted(target.rglob('*'))):
+            if (path.is_file() or path.is_symlink()) and kernel_file(path):
+                copy_runtime(path, root)
+        if variable:
+            directory = target if target.is_dir() else target.parent
+            environment[variable] = runtime_path(directory, root).relative_to(root).as_posix()
+    # HIPBLASLT_TENSILE_LIBPATH stays unset. hipBLASLt finds its RDNA 3.5
+    # library beside libhipblaslt.so, as in the Nix package.
+    shipped_directories = {path.parent for path in files if not path.is_relative_to(package)}
+    libraries = [runtime_path(path, root).relative_to(root).as_posix()
+                 for path in search if path in shipped_directories]
+    if modules.is_dir():
+        libraries.insert(len([path for path in [Path(patched[1]), *linked]
+                              if path in shipped_directories]),
+                         destination.relative_to(root).as_posix() + '/lib/gufo')
+    check_bundle_contents(root, destination, registry, vendor, extensions, closure)
     for name in ('ffmpeg', 'ffprobe'):
         shutil.copy2(ffmpeg[0] / 'bin' / name, destination / 'libexec' / name)
         launcher(destination, name, loader, libraries, {})
@@ -224,7 +326,8 @@ def pack(package, revision, destination):
     script = destination / 'gufo'
     script.write_text(script.read_text().replace('set -eu\n', f'# Gufo ELF SHA-256: {digest}\nset -eu\n', 1))
     manifest = {'schema': 2, 'revision': revision, 'version': version, 'sha256': digest,
-                'loader': loader, 'libraries': libraries}
+                'loader': loader, 'libraries': libraries,
+                'runtime_libraries': sorted(path.name for path in self_opened)}
     if checksums:
         manifest['tests'] = checksums
     npu = destination / 'share/gufo/npu'
@@ -247,6 +350,12 @@ def verify(source, revision):
     with (source / 'libexec/gufo').open('rb') as file:
         if hashlib.file_digest(file, 'sha256').hexdigest() != manifest['sha256']:
             raise ValueError('Linux binary checksum mismatch')
+    # Before running anything: every library Gufo opens itself, as packing
+    # resolved them from src/platform/os/runtime_libraries.json, is bundled.
+    shipped = bundle_names(source.parent, source)
+    missing = [name for name in manifest.get('runtime_libraries', []) if name not in shipped]
+    if missing:
+        raise ValueError('Incomplete bundle: Gufo opens ' + ', '.join(missing) + ', which it lacks')
     version = output(str(source / 'gufo'), '--version')
     if version != manifest['version'] or not version.splitlines()[0].endswith(f'({revision[:7]})'):
         raise ValueError('Linux binary has the wrong revision')
@@ -261,7 +370,9 @@ def verify(source, revision):
             if hashlib.file_digest(file, 'sha256').hexdigest() != expected:
                 raise ValueError(f'Test executable {name} checksum mismatch')
     tests = [source / 'tests/libexec' / name for name in sorted(manifest.get('tests', {}))]
-    for module in [*sorted((source / 'lib/gufo').glob('*.so')), *tests]:
+    programs = [source / 'libexec' / name for name in ('ffmpeg', 'ffprobe')
+                if (source / 'libexec' / name).is_file()]
+    for module in [*sorted((source / 'lib/gufo').glob('*.so')), *programs, *tests]:
         linked = output(str(root / manifest['loader']), '--library-path',
                         ':'.join(str(root / path) for path in manifest['libraries']),
                         '--list', str(module))
