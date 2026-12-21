@@ -317,8 +317,9 @@ def render_models(args, plan, summary):
         state, description = 'error', 'Correctness passed; speed comparison incomplete or work differs'
     elif args.smoke != 'success':
         state, description = 'error', f'Model checks completed; cluster job {args.smoke}'
-    if state == 'success' and build_failure(args.build):
-        state, description = 'failure', build_failure(args.build)
+    build = getattr(args, 'build', 'success')
+    if state == 'success' and build_failure(build):
+        state, description = 'failure', build_failure(build)
     timing_warning = state == 'success' and any(speed == 'inconclusive' for speed in speeds.values())
     if timing_warning:
         description = 'Correctness passed; timing warning: inconclusive comparisons retained'
