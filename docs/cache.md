@@ -207,12 +207,15 @@ checkpoint's content, so the same checkpoint has the same `id` in RAM and on
 disk and, while the disk directory keeps its `cache-events.key`, across
 restarts. When a checkpoint leaves every tier, its children's parent becomes
 its own parent. On `lagged` (the server no longer holds the events you
-missed) or `CacheCleared`, drop your copy and list again. The stream starts
-with a `hello` event; a different `instance` there means the server
-restarted.
+missed) or `CacheCleared`, drop your copy and list again; the stream goes on,
+so skip its events whose `id` is at or below the new listing's `sequence`.
+The stream starts with a `hello` event; a different `instance` there means
+the server restarted.
 
 Neither route shows tokens or prompt text, and ids are keyed hashes, so a
-client can't tell whether a prompt it guesses is cached. Up to four streams
+client that only reads these routes can't tell whether a prompt it guesses
+is cached. A client that can also send requests can still learn that, as it
+can from the usage counts and timing of its own requests. Up to four streams
 run at once; another gets 503 `cache_events_busy`.
 
 > **Warning:** Gufo has no authentication. The listing still shows how many

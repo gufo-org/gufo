@@ -1224,10 +1224,11 @@ no source exists, and each cache pays one null pointer in `Events`.
   digest at every depth another content of the partition ends; the deepest
   match whose input identity is empty or equal becomes the parent. Removing
   a content from every tier hands its children its own parent.
-- **Cost.** Producers hash the checkpoint's tokens once (SHA-256: 0.18 ms
-  for a 100K-token store with 32 candidate parents on Strix Halo), then
-  take the log's mutex for an O(1) append; the last-tier removal of a
-  content rewires children in O(contents).
+- **Cost.** Producers run under the cache's serialization. They hash the
+  checkpoint's tokens once (SHA-256: 0.18 ms for a 100K-token store with 32
+  candidate parents on Strix Halo), then take the log's mutex to append; the
+  parent search is O(contents of the partition), and the last-tier removal
+  of a content rewires children in O(contents).
   Subscribers copy at most 256 events per lock and encode them on their own
   thread. The ring holds 4096 events; four subscribers at most.
 - **Listing.** A fold of every event up to `sequence`, plus `last_used_at`
