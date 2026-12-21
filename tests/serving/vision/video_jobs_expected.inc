@@ -42,7 +42,7 @@ const std::string_view kAdmission[] = {
     std::string_view("create short-id result=1 error=video job ID factory returned an invalid ID", 74),
     std::string_view("create duplicate-id result=1 error=duplicate video job ID", 57),
     std::string_view("create taken-dir result=1 error=video job destination already exists", 68),
-    std::string_view("create dangling-dir result=6 error=cannot create video job directory: File exists", 81),
+    std::string_view("create dangling-dir result=6 error=cannot create video job directory: <os error>", 80),
     std::string_view("tree admitted", 13),
     std::string_view("  video_000000000000000000000001/", 33),
     std::string_view("  video_000000000000000000000001/job.json = {\"schema\":\"gufo.video-job.v2\",\"id\":\"video_000000000000000000000001\",\"status\":\"in_progress\",\"progress\":1,\"created_at\":1700000000,\"completed_at\":0,\"expires_at\":0,\"model\":\"minimax-h3\",\"size\":\"512x512\",\"seconds\":\"1\",\"output_format\":\"mp4\",\"error\":null}\n", 292),
@@ -361,18 +361,20 @@ const std::string_view kRecovery[] = {
     std::string_view("  video_00000000000000000000001f = {\"schema\":\"gufo.video-job.v2\",\"id\":\"video_00000000000000000000001f\",\"status\":\"completed\",\"progress\":100,\"created_at\":1700000000,\"completed_at\":1700000001,\"expires_at\":1700000100,\"model\":\"minimax-h3\",\"size\":\"512x512\",\"seconds\":\"1\",\"output_format\":\"mp4\",\"error\":null}\n", 301),
 };
 const std::string_view kStorage[] = {
-    std::string_view("start ready=0 error=cannot create video job storage: Not a directory", 68),
-    std::string_view("create not started result=6 error=cannot create video job storage: Not a directory", 82),
+    std::string_view("start ready=0 error=cannot create video job storage: <os error>", 63),
+    std::string_view("create not started result=6 error=cannot create video job storage: <os error>", 77),
     std::string_view("get video_000000000000000000000001 result=3 error=video job not found", 69),
     std::string_view("content video_000000000000000000000001 result=3 error=video job not found", 73),
     std::string_view("delete video_000000000000000000000001 result=3 error=video job not found", 72),
+    std::string_view("config ready=0 error=invalid MiniMax H3 video job configuration", 63),
+    std::string_view("config ready=0 error=invalid MiniMax H3 video job configuration", 63),
+    std::string_view("config ready=0 error=invalid MiniMax H3 video job configuration", 63),
+    std::string_view("config ready=0 error=invalid MiniMax H3 video job configuration", 63),
+};
+const std::string_view kStorageReadOnly[] = {
     std::string_view("start ready=1 error=", 20),
-    std::string_view("create read-only result=6 error=cannot create video job directory: Permission denied", 84),
+    std::string_view("create read-only result=6 error=cannot create video job directory: <os error>", 77),
     std::string_view("create read-only keyframe result=6 error=cannot stage keyframe anchors", 70),
-    std::string_view("config ready=0 error=invalid MiniMax H3 video job configuration", 63),
-    std::string_view("config ready=0 error=invalid MiniMax H3 video job configuration", 63),
-    std::string_view("config ready=0 error=invalid MiniMax H3 video job configuration", 63),
-    std::string_view("config ready=0 error=invalid MiniMax H3 video job configuration", 63),
 };
 const std::string_view kClock[] = {
     std::string_view("start ready=1 error=", 20),
@@ -438,6 +440,7 @@ const std::pair<std::string_view, std::span<const std::string_view>> kTranscript
     {"expiry", kExpiry},
     {"recovery", kRecovery},
     {"storage", kStorage},
+    {"storage read-only", kStorageReadOnly},
     {"clock", kClock},
     {"handover", kHandover},
     {"handover from C++", kHandoverFromC},

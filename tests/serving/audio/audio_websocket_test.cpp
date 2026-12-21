@@ -1,10 +1,4 @@
-#include <arpa/inet.h>
 #include <gufo/speech_stream.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 #include <array>
 #include <atomic>
@@ -12,10 +6,10 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
-#include <filesystem>
 #include <initializer_list>
 #include <iostream>
 #include <map>
@@ -25,6 +19,7 @@
 #include <optional>
 #include <random>
 #include <stdexcept>
+#include <streambuf>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -51,8 +46,8 @@ public:
   Client(int port, std::string_view path, std::string first = {},
          std::string_view key = "dGhlIHNhbXBsZSBub25jZQ==",
          std::string_view authorization = "", std::string_view extra = {}) {
-    fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    assert(fd >= 0);
+    fd = net::CreateStreamSocket(AF_INET);
+    assert(fd != net::kInvalidSocket);
     assert(net::SetSocketTimeouts(fd, 3'000));
     sockaddr_in address{.sin_family = AF_INET, .sin_port = htons(port)};
     assert(::inet_pton(AF_INET, "127.0.0.1", &address.sin_addr) == 1);
@@ -74,13 +69,12 @@ public:
     }
   }
   ~Client() {
-    ::shutdown(fd, SHUT_RDWR);
+    net::ShutdownSocket(fd, net::ShutdownHow::kReadWrite);
     net::CloseSocket(fd);
   }
   void Send(std::string_view bytes) {
     while (!bytes.empty()) {
-      const auto count = static_cast<ssize_t>(
-          net::SendNoSignal(fd, bytes.data(), bytes.size()));
+      const auto count = net::SendNoSignal(fd, bytes.data(), bytes.size());
       assert(count > 0);
       bytes.remove_prefix(static_cast<std::size_t>(count));
     }
@@ -141,13 +135,13 @@ public:
     assert(event.member_str("type") == type);
     return event;
   }
-  int fd;
+  net::Socket fd;
   std::string headers;
 
 private:
   void Read(char* bytes, std::size_t size) {
     while (size) {
-      const auto count = ::recv(fd, bytes, size, 0);
+      const auto count = net::Receive(fd, bytes, size);
       assert(count > 0);
       bytes += count;
       size -= static_cast<std::size_t>(count);
@@ -157,8 +151,8 @@ private:
 
 // The raw response to a JSON POST.
 std::string HttpPost(int port, std::string_view path, std::string_view body) {
-  const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-  assert(fd >= 0 && net::SetSocketTimeouts(fd, 3'000));
+  const net::Socket fd = net::CreateStreamSocket(AF_INET);
+  assert(fd != net::kInvalidSocket && net::SetSocketTimeouts(fd, 3'000));
   sockaddr_in address{.sin_family = AF_INET, .sin_port = htons(port)};
   assert(::inet_pton(AF_INET, "127.0.0.1", &address.sin_addr) == 1);
   assert(::connect(fd, reinterpret_cast<sockaddr*>(&address),
@@ -170,10 +164,10 @@ std::string HttpPost(int port, std::string_view path, std::string_view body) {
       std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" +
       std::string(body);
   assert(net::SendNoSignal(fd, request.data(), request.size()) ==
-         static_cast<long>(request.size()));
+         static_cast<std::intptr_t>(request.size()));
   std::string response;
   char buffer[4096];
-  for (ssize_t n; (n = ::recv(fd, buffer, sizeof(buffer), 0)) > 0;)
+  for (std::intptr_t n; (n = net::Receive(fd, buffer, sizeof(buffer))) > 0;)
     response.append(buffer, std::size_t(n));
   net::CloseSocket(fd);
   return response;
@@ -181,8 +175,8 @@ std::string HttpPost(int port, std::string_view path, std::string_view body) {
 
 // The raw response to a plain GET.
 std::string HttpGet(int port, std::string_view path) {
-  const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-  assert(fd >= 0 && net::SetSocketTimeouts(fd, 3'000));
+  const net::Socket fd = net::CreateStreamSocket(AF_INET);
+  assert(fd != net::kInvalidSocket && net::SetSocketTimeouts(fd, 3'000));
   sockaddr_in address{.sin_family = AF_INET, .sin_port = htons(port)};
   assert(::inet_pton(AF_INET, "127.0.0.1", &address.sin_addr) == 1);
   assert(::connect(fd, reinterpret_cast<sockaddr*>(&address),
@@ -191,10 +185,10 @@ std::string HttpGet(int port, std::string_view path) {
                               " HTTP/1.1\r\nHost: localhost\r\nConnection: "
                               "close\r\n\r\n";
   assert(net::SendNoSignal(fd, request.data(), request.size()) ==
-         static_cast<long>(request.size()));
+         static_cast<std::intptr_t>(request.size()));
   std::string response;
   char buffer[4096];
-  for (ssize_t n; (n = ::recv(fd, buffer, sizeof(buffer), 0)) > 0;)
+  for (std::intptr_t n; (n = net::Receive(fd, buffer, sizeof(buffer))) > 0;)
     response.append(buffer, std::size_t(n));
   net::CloseSocket(fd);
   return response;
@@ -1056,6 +1050,78 @@ TtsServiceOptions::Runner ScriptedSynthesizer() {
   };
 }
 
+// The Logger writes whole lines to std::clog under its lock. GoldenSequences
+// installs this buffer before any server starts and removes it after they
+// stop, so no server thread sees std::clog change; while a recorder captures,
+// the lines are kept instead of reaching stderr.
+class LogCapture final : public std::streambuf {
+public:
+  explicit LogCapture(std::streambuf* next) : next_(next) {}
+  void Start() {
+    const std::lock_guard lock(mutex_);
+    capturing_ = true;
+    captured_.clear();
+  }
+  std::string Stop() {
+    const std::lock_guard lock(mutex_);
+    capturing_ = false;
+    return std::move(captured_);
+  }
+
+protected:
+  std::streamsize xsputn(const char* data, std::streamsize count) override {
+    const std::lock_guard lock(mutex_);
+    if (capturing_)
+      captured_.append(data, static_cast<std::size_t>(count));
+    else
+      next_->sputn(data, count);
+    return count;
+  }
+  int_type overflow(int_type character) override {
+    if (traits_type::eq_int_type(character, traits_type::eof()))
+      return traits_type::not_eof(character);
+    const char byte = traits_type::to_char_type(character);
+    xsputn(&byte, 1);
+    return character;
+  }
+  int sync() override {
+    const std::lock_guard lock(mutex_);
+    return capturing_ ? 0 : next_->pubsync();
+  }
+
+private:
+  std::streambuf* next_;
+  std::mutex mutex_;
+  bool capturing_{false};
+  std::string captured_;
+};
+
+LogCapture*& ActiveCapture() {
+  static LogCapture* capture = nullptr;
+  return capture;
+}
+
+// Routes std::clog through a LogCapture for its lifetime.
+class ScopedLogCapture {
+public:
+  ScopedLogCapture() : capture_(std::clog.rdbuf()) {
+    std::clog.flush();
+    previous_ = std::clog.rdbuf(&capture_);
+    ActiveCapture() = &capture_;
+  }
+  ~ScopedLogCapture() {
+    std::clog.flush();
+    ActiveCapture() = nullptr;
+    std::clog.rdbuf(previous_);
+  }
+  ScopedLogCapture(const ScopedLogCapture&) = delete;
+  ScopedLogCapture& operator=(const ScopedLogCapture&) = delete;
+
+private:
+  LogCapture capture_;
+  std::streambuf* previous_{nullptr};
+};
+
 // One recorded session: the frames it sent and received, in order, then the
 // server's close, its asr/tts log lines and the fakes' calls.
 class Recorder {
@@ -1063,23 +1129,17 @@ public:
   Recorder(std::vector<std::string>* lines, std::string name, int port,
            std::string_view path)
       : lines_(lines), name_(std::move(name)) {
-    std::fflush(stderr);
+    assert(ActiveCapture() != nullptr);
     std::clog.flush();
-    std::string pattern =
-        (std::filesystem::temp_directory_path() / "gufo-golden-XXXXXX")
-            .string();
-    capture_ = ::mkstemp(pattern.data());
-    assert(capture_ >= 0);
-    capture_path_ = pattern;
-    saved_stderr_ = ::dup(2);
-    assert(saved_stderr_ >= 0 && ::dup2(capture_, 2) == 2);
+    ActiveCapture()->Start();
+    capturing_ = true;
     client_.emplace(port, path);
     if (!client_->headers.starts_with("HTTP/1.1 101"))
       Fail("no WebSocket upgrade: " + client_->headers);
     // Back-to-back frames would otherwise wait for delayed ACKs.
     const int on = 1;
-    assert(::setsockopt(client_->fd, IPPROTO_TCP, TCP_NODELAY, &on,
-                        sizeof(on)) == 0);
+    assert(::setsockopt(client_->fd, IPPROTO_TCP, TCP_NODELAY,
+                        reinterpret_cast<const char*>(&on), sizeof(on)) == 0);
   }
   ~Recorder() { Restore(); }
 
@@ -1130,20 +1190,18 @@ public:
     }
     // The handler has returned once the server shuts the connection down,
     // after its last log line.
-    ::shutdown(client_->fd, SHUT_WR);
+    net::ShutdownSocket(client_->fd, net::ShutdownHow::kWrite);
     char sink[256];
     while (true) {
-      pollfd ready{.fd = client_->fd, .events = POLLIN, .revents = 0};
-      if (::poll(&ready, 1, 5'000) != 1)
+      if (net::WaitReadable(client_->fd, 5'000) != net::WaitResult::kReady)
         Fail("the server kept the connection open after its close");
-      if (::recv(client_->fd, sink, sizeof(sink), 0) <= 0)
+      if (net::Receive(client_->fd, sink, sizeof(sink)) <= 0)
         break;
     }
     client_.reset();
     Restore();
     const auto logs = Captured();
-    std::remove(capture_path_.c_str());
-    capture_path_.clear();
+    captured_.clear();
     for (const auto& line : logs) {
       auto record = Record("log");
       record["line"] = line;
@@ -1190,8 +1248,7 @@ private:
     return record;
   }
   int Receive() {
-    pollfd ready{.fd = client_->fd, .events = POLLIN, .revents = 0};
-    if (::poll(&ready, 1, 5'000) != 1)
+    if (net::WaitReadable(client_->fd, 5'000) != net::WaitResult::kReady)
       Fail("timed out waiting for a frame");
     auto [opcode, payload] = client_->Receive();
     auto record = Record(opcode == 8 ? "close" : "out");
@@ -1214,13 +1271,7 @@ private:
   // The asr and tts lines, from request= on; the rest carries timestamps.
   std::vector<std::string> Captured() const {
     std::vector<std::string> result;
-    std::FILE* file = std::fopen(capture_path_.c_str(), "r");
-    assert(file);
-    std::string text;
-    char buffer[4096];
-    for (std::size_t n; (n = std::fread(buffer, 1, sizeof(buffer), file));)
-      text.append(buffer, n);
-    std::fclose(file);
+    const std::string& text = captured_;
     std::size_t start = 0;
     while (start < text.size()) {
       auto end = text.find('\n', start);
@@ -1255,14 +1306,11 @@ private:
     return text;
   }
   void Restore() {
-    if (saved_stderr_ < 0)
+    if (!capturing_)
       return;
     std::clog.flush();
-    std::fflush(stderr);
-    ::dup2(saved_stderr_, 2);
-    ::close(saved_stderr_);
-    ::close(capture_);
-    saved_stderr_ = -1;
+    captured_ = ActiveCapture()->Stop();
+    capturing_ = false;
   }
   [[noreturn]] void Fail(const std::string& message) {
     Restore();
@@ -1270,8 +1318,8 @@ private:
                  message.c_str());
     for (const auto& record : records_)
       std::fprintf(stderr, "  %s\n", record.dump().c_str());
-    if (!capture_path_.empty())
-      std::fprintf(stderr, "server log: %s\n", capture_path_.c_str());
+    if (!captured_.empty())
+      std::fprintf(stderr, "server log:\n%s", captured_.c_str());
     std::abort();
   }
 
@@ -1279,9 +1327,8 @@ private:
   std::string name_;
   std::optional<Client> client_;
   std::vector<json::Value> records_;
-  int capture_{-1};
-  int saved_stderr_{-1};
-  std::string capture_path_;
+  bool capturing_{false};
+  std::string captured_;
   unsigned last_opcode_{0};
   std::string last_payload_;
 };
@@ -1291,6 +1338,8 @@ private:
 void GoldenSequences() {
   using golden::Queue;
   using golden::Recorder;
+  // Outlives both servers, so std::clog changes only while none runs.
+  const golden::ScopedLogCapture log_capture;
   const auto started = std::chrono::steady_clock::now();
   auto asr = std::make_shared<AsrService>(AsrServiceOptions{
       .validate_model = false, .runner = golden::ScriptedTranscriber()});

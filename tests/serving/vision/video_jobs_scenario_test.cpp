@@ -190,6 +190,24 @@ std::string ReadAll(const fs::path& path) {
           std::istreambuf_iterator<char>()};
 }
 
+// Service messages after which the operating system's own text for an I/O
+// failure follows, which differs between systems: transcripts keep only the
+// service's part.
+constexpr std::string_view kOsDetailAfter[] = {
+    "cannot create video job directory: ",
+    "cannot create video job storage: ",
+};
+
+std::string WithoutOsDetail(std::string line) {
+  for (const std::string_view prefix : kOsDetailAfter) {
+    const std::size_t at = line.find(prefix);
+    if (at != std::string::npos) {
+      line.replace(at + prefix.size(), std::string::npos, "<os error>");
+    }
+  }
+  return line;
+}
+
 std::string Id(int number) {
   std::ostringstream id;
   id << "video_" << std::setw(24) << std::setfill('0') << std::hex << number;
@@ -250,7 +268,9 @@ public:
 
   void Stop() { service.reset(); }
 
-  void Note(std::string line) { transcript.push_back(std::move(line)); }
+  void Note(std::string line) {
+    transcript.push_back(WithoutOsDetail(std::move(line)));
+  }
 
   template<class Snapshot>
   std::string Describe(const Snapshot& job) {
@@ -293,7 +313,8 @@ public:
                        std::to_string(static_cast<int>(content.result)) +
                        " error=" + content.error;
     if (content.content) {
-      line += " path=" + fs::relative(content.content->path, root).string() +
+      line += " path=" +
+              fs::relative(content.content->path, root).generic_string() +
               " type=" + content.content->media_type +
               " bytes=" + std::to_string(content.content->bytes) +
               " data=" + ReadAll(content.content->path);
@@ -511,8 +532,9 @@ void Lifecycle(Run<Api>& run) {
 template<class Api>
 void Outcomes(Run<Api>& run) {
   fs::create_directories(run.root.parent_path());
-  std::ofstream(run.root.parent_path() /
-                (run.root.filename().string() + "-outside"))
+  std::ofstream(
+      run.root.parent_path() / (run.root.filename().string() + "-outside"),
+      std::ios::binary)
       << "outside";
   run.Start(1);
   const std::vector<std::pair<Outcome, bool>> outcomes = {
@@ -599,8 +621,9 @@ void Recovery(Run<Api>& run) {
   const fs::path outside =
       root.parent_path() / (root.filename().string() + "-outside");
   fs::create_directories(outside);
-  std::ofstream(outside / "output.mp4") << "outside";
-  std::ofstream(outside / "job.json") << CompletedJson(Id(30));
+  std::ofstream(outside / "output.mp4", std::ios::binary) << "outside";
+  std::ofstream(outside / "job.json", std::ios::binary)
+      << CompletedJson(Id(30));
   std::vector<std::string> ids;
   int number = 0;
   const auto job = [&](std::string json, std::string_view output = "mp4",
@@ -611,12 +634,14 @@ void Recovery(Run<Api>& run) {
     ids.push_back(id);
     fs::create_directories(root / id);
     if (!json.empty()) {
-      std::ofstream(root / id / "job.json") << json;
+      std::ofstream(root / id / "job.json", std::ios::binary) << json;
     }
     if (output == "mp4") {
-      std::ofstream(root / id / "output.mp4") << "video " << id;
+      std::ofstream(root / id / "output.mp4", std::ios::binary)
+          << "video " << id;
     } else if (output == "ppm") {
-      std::ofstream(root / id / "output.ppm") << "frame " << id;
+      std::ofstream(root / id / "output.ppm", std::ios::binary)
+          << "frame " << id;
     } else if (output == "symlink") {
       fs::create_symlink(outside / "output.mp4", root / id / "output.mp4");
     } else if (output == "directory") {
@@ -670,14 +695,15 @@ void Recovery(Run<Api>& run) {
   job("not json", "mp4");
   job("[1,2]", "mp4");
   const std::string partial = job(CompletedJson(Id(number + 1)));
-  std::ofstream(root / partial / "job.json.gufo-partial-1-2") << "partial";
+  std::ofstream(root / partial / "job.json.gufo-partial-1-2", std::ios::binary)
+      << "partial";
   fs::create_directories(root / partial / "frames.gufo-partial-3-4");
   ids.push_back(Id(30));
   fs::create_directory_symlink(outside, root / Id(30));
   fs::create_directories(root / "not-a-job");
-  std::ofstream(root / Id(31)) << CompletedJson(Id(31));
+  std::ofstream(root / Id(31), std::ios::binary) << CompletedJson(Id(31));
   ids.push_back(Id(31));
-  std::ofstream(root / "stray.txt") << "stray";
+  std::ofstream(root / "stray.txt", std::ios::binary) << "stray";
   run.Tree("stored");
   run.Start(1);
   for (const auto& id : ids) {
@@ -686,27 +712,16 @@ void Recovery(Run<Api>& run) {
   run.Tree("recovered");
 }
 
-// Storage that cannot be created, or written.
+// Storage that cannot be created.
 template<class Api>
 void Storage(Run<Api>& run) {
   fs::create_directories(run.root.parent_path());
-  std::ofstream(run.root) << "a file";
+  std::ofstream(run.root, std::ios::binary) << "a file";
   run.Start(1);
   run.Create("not started", Video<Api>("minimax-h3", "fast"));
   run.Get(Id(1));
   run.Content(Id(1));
   run.Delete(Id(1));
-  run.Stop();
-  fs::remove(run.root);
-  run.Start(1);
-  read_only_root = run.root;
-  fs::permissions(run.root, fs::perms::owner_read | fs::perms::owner_exec);
-  run.Create("read-only", Video<Api>("minimax-h3", "fast"));
-  auto keyframed = Video<Api>("minimax-h3", "fast");
-  keyframed.first_frame_bytes = Bytes("first");
-  run.Create("read-only keyframe", keyframed);
-  fs::permissions(run.root, fs::perms::owner_all);
-  read_only_root.clear();
   run.Stop();
   for (int variant = 0; variant < 4; ++variant) {
     auto options = run.Options(variant == 0 ? 0 : 1);
@@ -721,6 +736,34 @@ void Storage(Run<Api>& run) {
     run.Note("config ready=" + std::to_string(service.ready()) +
              " error=" + service.initialization_error());
   }
+}
+
+// Whether a directory without write permission refuses new entries: not on
+// Windows, which ignores a directory's read-only attribute, nor for root.
+bool ReadOnlyDirectoriesEnforced(const fs::path& base) {
+  const fs::path probe = base / "read-only-probe";
+  fs::create_directories(probe);
+  fs::permissions(probe, fs::perms::owner_read | fs::perms::owner_exec);
+  std::error_code error;
+  const bool created = fs::create_directory(probe / "entry", error);
+  fs::permissions(probe, fs::perms::owner_all);
+  fs::remove_all(probe);
+  return !created;
+}
+
+// Storage that cannot be written.
+template<class Api>
+void StorageReadOnly(Run<Api>& run) {
+  run.Start(1);
+  read_only_root = run.root;
+  fs::permissions(run.root, fs::perms::owner_read | fs::perms::owner_exec);
+  run.Create("read-only", Video<Api>("minimax-h3", "fast"));
+  auto keyframed = Video<Api>("minimax-h3", "fast");
+  keyframed.first_frame_bytes = Bytes("first");
+  run.Create("read-only keyframe", keyframed);
+  fs::permissions(run.root, fs::perms::owner_all);
+  read_only_root.clear();
+  run.Stop();
 }
 
 // A clock that throws during Create: the call throws and admits nothing.
@@ -875,6 +918,7 @@ SCENARIO(Cancellation)
 SCENARIO(Expiry)
 SCENARIO(Recovery)
 SCENARIO(Storage)
+SCENARIO(StorageReadOnly)
 SCENARIO(Clock)
 #undef SCENARIO
 
@@ -899,6 +943,13 @@ int main(int argc, char** argv) {
   failures += Check<ExpiryScenario>("expiry", base);
   failures += Check<RecoveryScenario>("recovery", base);
   failures += Check<StorageScenario>("storage", base);
+  fs::create_directories(base);
+  if (ReadOnlyDirectoriesEnforced(base)) {
+    failures += Check<StorageReadOnlyScenario>("storage read-only", base);
+  } else {
+    std::cout << "video_jobs_scenario_test: storage read-only skipped, "
+                 "directories without write permission accept entries here\n";
+  }
   failures += Check<ClockScenario>("clock", base);
   failures += Compare("handover", Handover(base / "handover"));
   failures += Compare("handover from C++", CppHandover(base / "cpp-handover"));

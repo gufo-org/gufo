@@ -68,7 +68,9 @@ Socket CreateStreamSocket(int address_family) noexcept;
 std::intptr_t SendNoSignal(Socket socket, const void* data, std::size_t bytes);
 
 /// Receive up to `bytes` from the socket into `data`, with optional message
-/// flags. Returns the byte count, 0 when the peer closed, -1 on error.
+/// flags. Returns the byte count, 0 when the peer closed or the socket is shut
+/// for reading, -1 on error. A Receive blocked in another thread returns once
+/// ShutdownSocket stops receiving, on every OS.
 std::intptr_t Receive(Socket socket, void* data, std::size_t bytes,
                       int flags = 0) noexcept;
 

@@ -48,7 +48,7 @@ def violations(root: Path, project_root: Path | None = None) -> list[str]:
         if path in visited:
             return
         visited.add(path)
-        source = re.sub(r"\\\r?\n", "", path.read_text())
+        source = re.sub(r"\\\r?\n", "", path.read_text(encoding="utf-8"))
         source = strip_comments(source)
         for directive in INCLUDES.findall(source):
             match = LITERAL.match(directive)

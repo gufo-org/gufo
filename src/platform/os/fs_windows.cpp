@@ -509,14 +509,26 @@ bool OwnerOnly(const FileInfo&, std::uint32_t, std::uint32_t) noexcept {
 PlatformFile OpenForAppend(const std::filesystem::path& path,
                            std::error_code& ec) noexcept {
   ec.clear();
-  // FILE_WRITE_DATA lets Truncate cut a torn record back; callers seek to
-  // the end before every write, so appends still land at the end.
+  // FILE_WRITE_DATA lets Truncate cut a torn record back. A caller that
+  // shares the file with other writers seeks to the end before every write.
   HANDLE file = CreateFileW(path.c_str(), FILE_APPEND_DATA | FILE_WRITE_DATA,
                             kDirectoryShare, nullptr, OPEN_ALWAYS,
                             FILE_ATTRIBUTE_NORMAL, nullptr);
   if (file == INVALID_HANDLE_VALUE) {
     ec = LastError();
     return kInvalidFile;
+  }
+  // With FILE_WRITE_DATA the handle no longer appends by itself, and its
+  // position starts at 0: start at the end, as O_APPEND writes do, so the
+  // first write never overwrites the file. Writes then advance the position,
+  // and Truncate leaves it at the new end. Pipes and devices have no position.
+  if (GetFileType(file) == FILE_TYPE_DISK) {
+    LARGE_INTEGER distance{};
+    if (!SetFilePointerEx(file, distance, nullptr, FILE_END)) {
+      ec = LastError();
+      CloseHandle(file);
+      return kInvalidFile;
+    }
   }
   return file;
 }

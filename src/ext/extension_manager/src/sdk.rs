@@ -159,9 +159,13 @@ mod tests {
         let Err(Error::Message(message)) = preflight(&mut host, &sdk, true) else {
             panic!("preflight passed");
         };
+        // The profile is named as the platform joins it: /sdk\profile.cmake on Windows.
         assert_eq!(
             String::from_utf8(message).unwrap(),
-            "missing build tooling for extension modules of this gufo:\n  - CMake (cmake), version 3.27 or newer\n  - Ninja (ninja)\n  - C compiler /missing/cc\n  - HIP compiler /missing/hip\n  - ROCm device libraries /missing/rocm\n  - dependency /missing/dep\n  - Git (git)\nModules must be built with the exact toolchain and libraries gufo was built with (/sdk/profile.cmake). Use the environment that built gufo, its `nix develop` shell or the gufo-runtime image."
+            format!(
+                "missing build tooling for extension modules of this gufo:\n  - CMake (cmake), version 3.27 or newer\n  - Ninja (ninja)\n  - C compiler /missing/cc\n  - HIP compiler /missing/hip\n  - ROCm device libraries /missing/rocm\n  - dependency /missing/dep\n  - Git (git)\nModules must be built with the exact toolchain and libraries gufo was built with ({}). Use the environment that built gufo, its `nix develop` shell or the gufo-runtime image.",
+                sdk.profile().display()
+            )
         );
         assert_eq!(host.env, vec![(b"A".to_vec(), b"1".to_vec()), (b"B".to_vec(), b"".to_vec())]);
     }
@@ -179,7 +183,12 @@ mod tests {
         assert_eq!(host.names(), ["find_executable", "find_executable"]);
         let root = fs::scratch("sdk-recorded");
         let recorded = fs::bytes(&root).to_vec();
-        let text = format!(r#"{{"cmake":"{}","generator":"Unix Makefiles"}}"#, root.display());
+        let cmake = gufo_json::dump(
+            &crate::fields::string(root.to_str().unwrap()),
+            gufo_json::Numbers::AsParsed,
+        )
+        .unwrap();
+        let text = format!(r#"{{"cmake":{cmake},"generator":"Unix Makefiles"}}"#);
         let tools = preflight(&mut host, &sdk(&text), false).unwrap();
         assert_eq!(tools.cmake, recorded);
         assert!(tools.make_program.is_empty());

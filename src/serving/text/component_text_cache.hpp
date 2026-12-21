@@ -122,15 +122,19 @@ public:
   ~ComponentTextCache();
   // Tests only. While one is alive, caches constructed on its thread wait at
   // most `other_cap` for another conversation's disk writes that read the
-  // slot an acquire takes, in place of 1.5 s: a test write may take longer
-  // than that on a loaded host.
+  // slot an acquire takes, in place of 1.5 s, and at most `own_cap`, when
+  // given, for writes of a prefix of the prompt, in place of 5 s: a test
+  // write may take longer than that on a loaded host or a slow disk.
   class WriteWaitTesting {
   public:
-    explicit WriteWaitTesting(std::chrono::milliseconds other_cap);
+    explicit WriteWaitTesting(
+        std::chrono::milliseconds other_cap,
+        std::optional<std::chrono::milliseconds> own_cap = std::nullopt);
     ~WriteWaitTesting();
     WriteWaitTesting(const WriteWaitTesting&) = delete;
     WriteWaitTesting& operator=(const WriteWaitTesting&) = delete;
     std::chrono::milliseconds other_cap;
+    std::optional<std::chrono::milliseconds> own_cap;
 
   private:
     const WriteWaitTesting* previous_;

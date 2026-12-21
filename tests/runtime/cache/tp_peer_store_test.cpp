@@ -1,17 +1,14 @@
 // Rank 1's store of its half of rank 0's checkpoints (TpPeerStore): stash and
 // load, the disk tier mirroring rank 0's published and removed files across a
 // restart, notices before their stash, corrupt entries, and pool pressure.
+// The cases that need RLIMIT_FSIZE are in tp_peer_store_posix_test.cpp.
 
 #include "src/runtime/cache/tp_peer_store.hpp"
-
-#include <sys/resource.h>
-#include <unistd.h>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
-#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -22,191 +19,18 @@
 #include <stdexcept>
 #include <stop_token>
 #include <string>
-#include <system_error>
 #include <thread>
 #include <vector>
 
 #include "src/runtime/cache/ledger.hpp"
+#include "tests/runtime/cache/tp_peer_store_fixture.hpp"
 
 namespace {
 
 using gufo::cache::ComponentId;
-using gufo::cache::PayloadRequest;
-using gufo::cache::ResourceCategory;
 using gufo::cache::TpPeerStore;
 using gufo::cache::TpPeerStoreOptions;
-
-void Require(bool condition, const std::string& what) {
-  if (!condition) {
-    std::cerr << "FAIL: " << what << '\n';
-    std::exit(1);
-  }
-}
-
-/// A pool of `blocks` blocks of `block_bytes`, committed up front like the
-/// model providers' pinned backing.
-class Pool {
-public:
-  Pool(std::size_t blocks, std::size_t block_bytes)
-      : ledger_({1U << 30, 1U << 30, 1U << 20, 1U << 30}),
-        data_(std::make_shared<std::vector<std::byte>>(blocks * block_bytes)) {
-    for (std::size_t i = 0; i < blocks; ++i) {
-      auto reservation =
-          ledger_.Reserve(ResourceCategory::kBackingFree, block_bytes);
-      const auto bytes =
-          std::span(*data_).subspan(i * block_bytes, block_bytes);
-      blocks_.push_back({reservation.Convert(), bytes,
-                         std::shared_ptr<const void>(data_, bytes.data())});
-    }
-  }
-  [[nodiscard]] TpPeerStore::Allocate Allocator() {
-    return [this](const PayloadRequest& request) {
-      for (auto& block : blocks_) {
-        if (request.bytes > block.bytes.size() ||
-            block.pool.Info().category != ResourceCategory::kBackingFree) {
-          continue;
-        }
-        try {
-          auto reservation = std::make_shared<gufo::cache::ResourceReservation>(
-              block.pool.ReserveBacking(request.category));
-          return gufo::cache::ComponentCaptureBuffer{
-              block.bytes,
-              [reservation, owner = block.owner] {
-                return gufo::cache::Payload::Committed(reservation->Convert(),
-                                                       owner);
-              },
-              data_.get(),
-              {}};
-        } catch (const std::bad_alloc&) {
-        }
-      }
-      throw gufo::cache::ResourceExhausted();
-    };
-  }
-  [[nodiscard]] std::size_t Free() const {
-    return static_cast<std::size_t>(
-        std::ranges::count_if(blocks_, [](const auto& block) {
-          return block.pool.Info().category == ResourceCategory::kBackingFree;
-        }));
-  }
-
-private:
-  struct Block {
-    gufo::cache::ResourceCharge pool;
-    std::span<std::byte> bytes;
-    std::shared_ptr<const void> owner;
-  };
-  gufo::cache::ResourceLedger ledger_;
-  std::shared_ptr<std::vector<std::byte>> data_;
-  std::vector<Block> blocks_;
-};
-
-constexpr std::size_t kRowBytes = 8;
-constexpr std::uint64_t kDisk = std::uint64_t{1} << 30;
-
-[[nodiscard]] PayloadRequest Rows(std::size_t rows) {
-  return {ComponentId{3}, ResourceCategory::kBackingAssigned, 0, rows,
-          rows * kRowBytes};
-}
-
-/// Rows whose bytes encode the key and the row, so a load proves its source.
-void Stash(TpPeerStore& store, std::uint64_t key, std::size_t rows) {
-  store.Stash(key, Rows(rows), rows, [&](std::span<std::byte> bytes) {
-    for (std::size_t i = 0; i < bytes.size(); ++i) {
-      bytes[i] = static_cast<std::byte>((key * 31 + i) & 0xff);
-    }
-  });
-}
-
-/// Loads rows [first, end) of `key` and checks them; false when it fails.
-[[nodiscard]] bool Loads(TpPeerStore& store, std::uint64_t key,
-                         std::size_t first, std::size_t end) {
-  std::vector<std::byte> scratch;
-  bool exact = false;
-  try {
-    store.Load(
-        key, ComponentId{3}, false, first, end,
-        [&](std::size_t bytes) {
-          scratch.resize(bytes);
-          return std::span(scratch);
-        },
-        [&](std::span<const std::byte> bytes) {
-          exact = bytes.size() == (end - first) * kRowBytes;
-          for (std::size_t i = 0; exact && i < bytes.size(); ++i) {
-            exact = bytes[i] == static_cast<std::byte>(
-                                    (key * 31 + first * kRowBytes + i) & 0xff);
-          }
-        });
-  } catch (const std::runtime_error&) {
-    return false;
-  }
-  return exact;
-}
-
-/// Where the stores' directories go: a RAM file system when the host has one.
-/// The store flushes every half it writes, and its directory after it, and
-/// the restart cases write 1800 halves. On a disk those flushes run one after
-/// another on the writer and took 2-10 s, longer under parallel I/O, which
-/// outran Settle's deadline; no case here tests what a flush keeps across a
-/// crash.
-[[nodiscard]] std::filesystem::path TemporaryBase() {
-  const std::filesystem::path shm = "/dev/shm";
-  std::error_code error;
-  if (std::filesystem::is_directory(shm, error) &&
-      ::access(shm.c_str(), W_OK | X_OK) == 0) {
-    return shm;
-  }
-  return std::filesystem::temp_directory_path();
-}
-
-[[nodiscard]] std::filesystem::path TemporaryRoot(const std::string& name) {
-  auto root = TemporaryBase() /
-              ("tp-peer-store-" + name + "-" + std::to_string(::getpid()));
-  std::filesystem::remove_all(root);
-  return root;
-}
-
-/// One of rank 0's disk files.
-[[nodiscard]] gufo::cache::TpDiskFile File(std::uint8_t id,
-                                           bool is_private = false) {
-  gufo::cache::TpDiskFile file{is_private, {}};
-  file.second[0] = id;
-  return file;
-}
-
-void Publish(TpPeerStore& store, std::uint8_t file,
-             std::vector<std::uint64_t> keys) {
-  store.Published(File(file), keys);
-}
-
-void Settle(TpPeerStore& store) {
-  Require(store.Flush(std::chrono::seconds(10)), "disk writes finish");
-}
-
-[[nodiscard]] std::size_t Halves(const std::filesystem::path& root) {
-  std::size_t count = 0;
-  for (const auto& item :
-       std::filesystem::directory_iterator(root / "tp2-peer")) {
-    count += item.path().extension() == ".tps";
-  }
-  return count;
-}
-
-/// Gives key's half on disk a write time `order` seconds after a fixed past
-/// time. A restart orders halves by write time, and halves written within one
-/// file system clock tick tie, so tests that depend on that order set it.
-void SetWriteOrder(const std::filesystem::path& root, std::uint64_t key,
-                   int order) {
-  std::array<char, 17> name{};
-  std::snprintf(name.data(), name.size(), "%016llx",
-                static_cast<unsigned long long>(key));
-  const auto path = root / "tp2-peer" / (std::string(name.data()) + ".tps");
-  if (std::filesystem::exists(path)) {
-    std::filesystem::last_write_time(
-        path, std::filesystem::file_time_type::clock::now() -
-                  std::chrono::hours(1) + std::chrono::seconds(order));
-  }
-}
+using namespace gufo::cache::testing;
 
 void TestRamOnly() {
   Pool pool(4, 256);
@@ -651,51 +475,6 @@ void TestSpillDisplaced() {
   std::filesystem::remove_all(root);
 }
 
-/// Limits the size of files this process writes while it lives.
-class FileSizeLimit {
-public:
-  explicit FileSizeLimit(rlim_t bytes) {
-    std::signal(SIGXFSZ, SIG_IGN);
-    Require(::getrlimit(RLIMIT_FSIZE, &original_) == 0, "getrlimit");
-    rlimit limited = original_;
-    limited.rlim_cur = bytes;
-    Require(::setrlimit(RLIMIT_FSIZE, &limited) == 0, "setrlimit");
-  }
-  ~FileSizeLimit() { (void)::setrlimit(RLIMIT_FSIZE, &original_); }
-  FileSizeLimit(const FileSizeLimit&) = delete;
-  FileSizeLimit& operator=(const FileSizeLimit&) = delete;
-
-private:
-  rlimit original_{};
-};
-
-void TestFailedWrite() {
-  // A write that fails is not queued again, and spills back off: a failing
-  // device is not fed the same large writes on every stash.
-  const auto root = TemporaryRoot("failed-write");
-  Pool pool(8, 256);
-  TpPeerStore store(
-      pool.Allocator(),
-      {.ram_bytes = 3 * 32, .disk_directory = root, .disk_bytes = kDisk});
-  {
-    const FileSizeLimit limit(16);
-    Stash(store, 111, 4);
-    Stash(store, 112, 4);
-    Settle(store);
-  }
-  Require(Halves(root) == 0, "the spill write failed");
-  for (std::uint64_t key = 113; key <= 117; ++key) {
-    Stash(store, key, 4);
-    store.Release(key);
-  }
-  Settle(store);
-  Require(Halves(root) == 0 && store.Snapshot().write_failed == 1,
-          "a failed write is not retried by later stashes");
-  Require(Loads(store, 111, 0, 4) && Loads(store, 112, 0, 4),
-          "a failed write keeps the RAM copy");
-  std::filesystem::remove_all(root);
-}
-
 void TestDiskBound() {
   const auto root = TemporaryRoot("disk-bound");
   {
@@ -736,50 +515,11 @@ void TestDiskBound() {
   std::filesystem::remove_all(root);
 }
 
-void TestTornIndexRecord() {
-  // An index append that fails part way is cut back, so the records after
-  // it survive a restart, and the record itself is written again with them:
-  // the store already applied it.
-  const auto root = TemporaryRoot("torn-index");
-  const auto index = root / "tp2-peer" / "files.idx";
-  {
-    Pool pool(4, 256);
-    TpPeerStore store(pool.Allocator(),
-                      {.disk_directory = root, .disk_bytes = kDisk});
-    Stash(store, 81, 4);
-    Stash(store, 82, 4);
-    Publish(store, 7, {81, 82});
-    Settle(store);
-    // Let the next record write only a few bytes.
-    std::signal(SIGXFSZ, SIG_IGN);
-    rlimit original{};
-    Require(::getrlimit(RLIMIT_FSIZE, &original) == 0, "getrlimit");
-    rlimit limited = original;
-    limited.rlim_cur = std::filesystem::file_size(index) + 5;
-    Require(::setrlimit(RLIMIT_FSIZE, &limited) == 0, "setrlimit");
-    Publish(store, 8, {81});
-    Settle(store);
-    Require(::setrlimit(RLIMIT_FSIZE, &original) == 0, "restore rlimit");
-    Publish(store, 9, {82});
-    store.Removed(File(7));
-    store.Release(81);
-    store.Release(82);
-    Settle(store);
-  }
-  Pool pool(4, 256);
-  TpPeerStore store(pool.Allocator(),
-                    {.disk_directory = root, .disk_bytes = kDisk});
-  Require(Loads(store, 82, 0, 4),
-          "the record after a failed append survives a restart");
-  Require(Loads(store, 81, 0, 4) && store.Snapshot().files == 2,
-          "the failed record is rewritten with the next one");
-  std::filesystem::remove_all(root);
-}
-
 void TestRecoverMany() {
   // Enough halves that the restart scans them on several threads, plus a
-  // corrupt half and a stray file, which the scan removes.
-  constexpr std::uint64_t kHalves = 1200;
+  // corrupt half and a stray file, which the scan removes. Three threads, as
+  // in TestWarmDisk: each half costs two flushes to write.
+  constexpr std::uint64_t kHalves = 600;
   const auto root = TemporaryRoot("many");
   const TpPeerStoreOptions options{.disk_directory = root, .disk_bytes = kDisk};
   {
@@ -992,9 +732,7 @@ int main() {
   TestSmallScratch();
   TestPressure();
   TestSpillDisplaced();
-  TestFailedWrite();
   TestDiskBound();
-  TestTornIndexRecord();
   TestRecoverMany();
   TestWarmDisk();
   TestConcurrent();

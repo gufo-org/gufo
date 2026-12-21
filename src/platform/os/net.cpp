@@ -5,10 +5,98 @@
 #include <cstring>
 #include <limits>
 
+#if defined(_WIN32)
+#include <chrono>
+#include <mutex>
+#include <unordered_set>
+#endif
+
 namespace gufo::net {
+
+namespace {
+
+/// Winsock refuses socket and resolver calls until WSAStartup has run in the
+/// process. Called before every call that can be the first one; the
+/// reference is never released, so Winsock stays up until the process exits.
+void StartSockets() noexcept {
+#if defined(_WIN32)
+  static const bool started = [] {
+    WSADATA data{};
+    return WSAStartup(MAKEWORD(2, 2), &data) == 0;
+  }();
+  (void)started;
+#endif
+}
+
+#if defined(_WIN32)
+// Winsock's shutdown does not wake a recv another thread is blocked in, as
+// POSIX's does, and callers stop reader threads that way. So Receive waits in
+// short polls and returns end of stream once the socket is shut for reading,
+// as recv after SHUT_RD does on POSIX. Sockets leave the set when closed,
+// before Winsock can hand their value out again.
+std::mutex& ShutMutex() {
+  static std::mutex mutex;
+  return mutex;
+}
+
+std::unordered_set<SOCKET>& ShutForReading() {
+  static std::unordered_set<SOCKET> sockets;
+  return sockets;
+}
+
+bool IsShutForReading(SOCKET socket) {
+  const std::lock_guard<std::mutex> lock(ShutMutex());
+  return ShutForReading().contains(socket);
+}
+
+// How long a blocked Receive sleeps before it looks for a shutdown again.
+constexpr int kReceiveSliceMs = 20;
+
+// Wait until `socket` is readable, has failed or hung up (1), is shut for
+// reading (0), or its SO_RCVTIMEO passed (-1, WSAETIMEDOUT set).
+int WaitToReceive(SOCKET socket) {
+  DWORD timeout_ms = 0;
+  int size = sizeof(timeout_ms);
+  (void)getsockopt(socket, SOL_SOCKET, SO_RCVTIMEO,
+                   reinterpret_cast<char*>(&timeout_ms), &size);
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  for (;;) {
+    if (IsShutForReading(socket)) {
+      return 0;
+    }
+    int slice = kReceiveSliceMs;
+    if (timeout_ms != 0) {
+      const auto left = std::chrono::ceil<std::chrono::milliseconds>(
+                            deadline - std::chrono::steady_clock::now())
+                            .count();
+      if (left <= 0) {
+        WSASetLastError(WSAETIMEDOUT);
+        return -1;
+      }
+      slice = static_cast<int>(std::min<long long>(left, slice));
+    }
+    pollfd descriptor{};
+    descriptor.fd = socket;
+    descriptor.events = POLLIN;
+    const int ready = WSAPoll(&descriptor, 1, slice);
+    if (ready != 0) {
+      // Readable, failed or hung up: recv reports which. A poll error is
+      // left for recv to report too.
+      return 1;
+    }
+  }
+}
+#endif
+
+}  // namespace
 
 void CloseSocket(Socket socket) noexcept {
 #if defined(_WIN32)
+  {
+    const std::lock_guard<std::mutex> lock(ShutMutex());
+    ShutForReading().erase(socket);
+  }
   closesocket(socket);
 #else
   ::close(socket);
@@ -16,6 +104,7 @@ void CloseSocket(Socket socket) noexcept {
 }
 
 Socket CreateStreamSocket(int address_family) noexcept {
+  StartSockets();
   return ::socket(address_family, SOCK_STREAM, 0);
 }
 
@@ -42,6 +131,10 @@ std::intptr_t Receive(Socket socket, void* data, std::size_t bytes,
   // narrow safely.
   const int chunk = static_cast<int>(std::min<std::size_t>(
       bytes, static_cast<std::size_t>(std::numeric_limits<int>::max())));
+  const int waited = WaitToReceive(socket);
+  if (waited <= 0) {
+    return waited;
+  }
   return ::recv(socket, static_cast<char*>(data), chunk, flags);
 #else
   return ::recv(socket, data, bytes, flags);
@@ -53,6 +146,10 @@ bool ShutdownSocket(Socket socket, ShutdownHow how) noexcept {
   const int mode = how == ShutdownHow::kRead
                        ? SD_RECEIVE
                        : (how == ShutdownHow::kWrite ? SD_SEND : SD_BOTH);
+  if (mode != SD_SEND) {
+    const std::lock_guard<std::mutex> lock(ShutMutex());
+    ShutForReading().insert(socket);
+  }
   return ::shutdown(socket, mode) == 0;
 #else
   const int mode = how == ShutdownHow::kRead
@@ -154,6 +251,7 @@ struct Addresses {
 
 bool Resolve(const std::string& host, std::uint16_t port, bool passive,
              Addresses* addresses, std::string* error) {
+  StartSockets();
   addrinfo hints{};
   hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_STREAM;

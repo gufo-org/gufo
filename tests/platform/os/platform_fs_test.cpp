@@ -149,6 +149,22 @@ int main() {
     CHECK(ec == std::errc::no_such_file_or_directory);
   }
 
+  // OpenForAppend writes after the existing bytes, and after a Truncate
+  // continues at the cut, as the TP peer store's index does.
+  {
+    const auto path = root / "appended.log";
+    std::ofstream(path, std::ios::binary) << "head";
+    platform::PlatformFile file = platform::OpenForAppend(path, ec);
+    CHECK(platform::FileValid(file));
+    CHECK(platform::Write(file, "-tail", 5, ec) == 5);
+    CHECK(platform::Truncate(file, 6, ec));
+    CHECK(platform::Write(file, "x", 1, ec) == 1);
+    platform::CloseFile(file);
+    std::ifstream in(path, std::ios::binary);
+    const std::string contents{std::istreambuf_iterator<char>(in), {}};
+    CHECK(contents == "head-tx");
+  }
+
   // RenameNoReplace keeps an existing target and reports it; Rename replaces.
   {
     platform::Directory source;

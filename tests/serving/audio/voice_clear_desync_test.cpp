@@ -37,11 +37,6 @@
 //                    commit: the conversation commits the whole turn, so the
 //                    transcript input must still contain the low prefix.
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -94,8 +89,8 @@ std::size_t Resampled16k(std::size_t in_samples) {
 class Client {
 public:
   explicit Client(int port) {
-    fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
-    if (fd_ < 0 || !net::SetSocketTimeouts(fd_, 3'000))
+    fd_ = net::CreateStreamSocket(AF_INET);
+    if (fd_ == net::kInvalidSocket || !net::SetSocketTimeouts(fd_, 3'000))
       return;
     sockaddr_in address{.sin_family = AF_INET, .sin_port = htons(port)};
     if (::inet_pton(AF_INET, "127.0.0.1", &address.sin_addr) != 1 ||
@@ -115,8 +110,8 @@ public:
     ok_ = ok_ && headers_.starts_with("HTTP/1.1 101");
   }
   ~Client() {
-    if (fd_ >= 0) {
-      ::shutdown(fd_, SHUT_RDWR);
+    if (fd_ != net::kInvalidSocket) {
+      net::ShutdownSocket(fd_, net::ShutdownHow::kReadWrite);
       net::CloseSocket(fd_);
     }
   }
@@ -178,8 +173,7 @@ public:
 private:
   bool SendAll(std::string_view bytes) {
     while (!bytes.empty()) {
-      const auto count = static_cast<ssize_t>(
-          net::SendNoSignal(fd_, bytes.data(), bytes.size()));
+      const auto count = net::SendNoSignal(fd_, bytes.data(), bytes.size());
       if (count <= 0)
         return false;
       bytes.remove_prefix(static_cast<std::size_t>(count));
@@ -188,7 +182,7 @@ private:
   }
   bool RecvExact(char* bytes, std::size_t size) {
     while (size) {
-      const auto count = ::recv(fd_, bytes, size, 0);
+      const auto count = net::Receive(fd_, bytes, size);
       if (count <= 0)
         return false;
       bytes += count;
@@ -197,7 +191,7 @@ private:
     return true;
   }
 
-  int fd_{-1};
+  net::Socket fd_{net::kInvalidSocket};
   bool ok_{false};
   std::string headers_;
 };
