@@ -16,7 +16,7 @@ if(TARGET gufo_qwen4_35b_a3b_hip)
   # A prompt prefilled in two passes, split at every row, against one pass
   # (#1843). QWEN4_35B_A3B_MODEL names the first GGUF shard; without it the
   # test is skipped.
-  add_executable(qwen4_35b_a3b_split_prefill_test EXCLUDE_FROM_ALL
+  add_executable(qwen4_35b_a3b_split_prefill_test
     split_prefill_test.cpp)
   target_link_libraries(qwen4_35b_a3b_split_prefill_test PRIVATE
     gufo_qwen4_35b_a3b_hip gufo_qwen_qwen4exp_engine hip::host)

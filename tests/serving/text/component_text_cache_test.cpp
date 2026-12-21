@@ -5949,10 +5949,15 @@ void StockChargesMeetAFixedBudget() {
 #if defined(__linux__) && defined(__x86_64__) && defined(__GLIBCXX__) && \
     _GLIBCXX_USE_CXX11_ABI && !defined(_GLIBCXX_DEBUG) &&                \
     __SIZEOF_POINTER__ == 8
-  assert(runner->ledger->Snapshot().ram_bytes == 69'563);
-  pressure =
-      runner->ledger->Reserve(cache::ResourceCategory::kMetadata, 4'121'308)
-          .Convert();
+  // Fill the ledger to the same edge of the budget whatever the stock
+  // charges come to: they follow the size of the cache's structures, which
+  // differs between builds (the HIP build charges 60 bytes less).
+  constexpr std::uint64_t kCharged = 4'190'871;
+  const auto stock = runner->ledger->Snapshot().ram_bytes;
+  assert(stock < kCharged);
+  pressure = runner->ledger
+                 ->Reserve(cache::ResourceCategory::kMetadata, kCharged - stock)
+                 .Convert();
 #endif
   (void)lease->Commit({}, {}, frontier);
   pressure = {};

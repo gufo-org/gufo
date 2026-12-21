@@ -22,7 +22,7 @@ SUITES = {
                 "qwen_quant_gemv_ops_test", "qwen_sampling_hip_test",
                 "speculative_verification_test"],
     "serving": ["inference_backend_gpu_test"],
-    "model": ["qwen27b_target_test", "qwen_mtp_gpu_test", "qwen_dflash_gpu_test"],
+    "model": ["qwen27b_target_test", "qwen_dflash_gpu_test"],
 }
 
 

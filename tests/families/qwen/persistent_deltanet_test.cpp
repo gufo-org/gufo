@@ -81,6 +81,8 @@ void TestArenaRestoresOnlyMutableRecurrentState() {
   auto policy = gufo::hip::QwenExecutionPolicy::Production();
   policy.kv_cache_storage = gufo::hip::QwenKvCacheStorage::kFp32;
   gufo::hip::QwenGpuArena arena(config, config.context_length, policy);
+  // K/V rows are mapped on demand; the copies below cover the whole context.
+  arena.EnsureKvRows(config.context_length);
   HIP_CHECK(hipStreamSynchronize(arena.stream));
   const std::size_t conv_elements =
       static_cast<std::size_t>(config.SsmLayerCount()) * config.SsmQkvSize() *

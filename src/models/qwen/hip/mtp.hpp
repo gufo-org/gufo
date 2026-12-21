@@ -11,7 +11,7 @@
 #include <vector>
 
 #include "src/models/qwen/hip/executor.hpp"
-#include "src/models/qwen/mtp_reference.hpp"
+#include "src/models/qwen/mtp_weights.hpp"
 
 #if defined(ENGINE_ENABLE_HIP)
 #include <hip/hip_runtime.h>

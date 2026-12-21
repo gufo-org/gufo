@@ -1132,7 +1132,8 @@ function(gufo_qwen_image_21_register_tests)
       ${PROJECT_SOURCE_DIR}/tests/models/qwen_image_21/weights_test.cpp)
     target_compile_definitions(qwen_image_21_weight_upload_test PRIVATE
       GUFO_TEST_WEIGHT_UPLOAD=1)
-    target_link_libraries(qwen_image_21_weight_upload_test PRIVATE gufo_qwen_image_21 gufo_qwen_image_21_hip)
+    target_link_libraries(qwen_image_21_weight_upload_test PRIVATE
+      gufo_qwen_image_21 gufo_qwen_image_21_hip hip::host)
     add_test(NAME qwen_image_21_weight_upload_test COMMAND qwen_image_21_weight_upload_test)
     set_tests_properties(qwen_image_21_weight_upload_test PROPERTIES
       LABELS "gpu;qwen-image" SKIP_RETURN_CODE 77)
@@ -2075,7 +2076,10 @@ endfunction()
   add_executable(linux_sysfs_test tests/runtime/diagnostics/linux_sysfs_test.cpp)
   target_link_libraries(linux_sysfs_test PRIVATE gufo_diagnostics gufo_platform)
   add_test(NAME linux_sysfs_test COMMAND linux_sysfs_test)
-  set_tests_properties(linux_sysfs_test PROPERTIES LABELS "cpu;diagnostics")
+  # The test describes its GPUs through a fake sysfs. Hide the host's GPUs
+  # from HIP builds, which would otherwise merge in HIP device 0.
+  set_tests_properties(linux_sysfs_test PROPERTIES LABELS "cpu;diagnostics"
+    ENVIRONMENT "HIP_VISIBLE_DEVICES=-1")
 
   add_executable(bandwidth_test tests/runtime/diagnostics/bandwidth_test.cpp)
   target_compile_definitions(bandwidth_test PRIVATE TEST_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/diagnostics"

@@ -138,7 +138,6 @@ class ValidateTest(unittest.TestCase):
             (lambda d: d["model"].update(notes="text"), "model.notes"),
             (lambda d: d["model"].update(highlights=[]), "model.highlights"),
             (lambda d: d["model"].update(max_context=0), "model.max_context"),
-            (lambda d: d["model"].update(**{"class": "huge"}), "model.class"),
             (lambda d: d["model"].update(max_nodes=0), "model.max_nodes"),
             (lambda d: d["suites"][0].update(retired={}), "retired"),
         ]
@@ -158,6 +157,8 @@ class ValidateTest(unittest.TestCase):
             (lambda d: d["suites"][0].update(variant="q8"), "unknown variant"),
             (lambda d: d["suites"].pop(), "requires suite 'memory'"),
             (lambda d: d["model"].update(category="speech"), "unknown profile"),
+            # A class is a registry key; the schema checks only its shape.
+            (lambda d: d["model"].update(**{"class": "huge"}), "model.class"),
             (lambda d: result(d).update(params={"depth": "0"}), "must be a integer"),
             (lambda d: d["suites"][0].update(fixed={"concurrency": 1.5}), "must be a integer"),
             (lambda d: result(d)["metrics"].pop("decode_tok_s"), "need every suite metric"),
