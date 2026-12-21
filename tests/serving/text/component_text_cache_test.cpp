@@ -6421,6 +6421,20 @@ void IndivisibleInputsAreNotSplit() {
     request.Invalidate();
   }
 }
+// Waits until the disk writer has completed every queued or active write
+// and released its job, however long its syncs take: one syncfs beside other
+// writers on the filesystem can take seconds. The deadline guards a hang.
+bool DiskWritesSettle(const ComponentTextCache& cache) {
+  const auto writing = [&] {
+    const auto stats = cache.PersistenceStats();
+    return stats && stats->pending != 0;
+  };
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(120);
+  while (writing() && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  return !writing();
+}
 // Shared session state (#715): reclaiming state never fails a disk write
 // that reads a session's rows in place. Its rows stay mapped below the
 // write, and its frontier is dropped only after the write publishes, so
@@ -6547,17 +6561,11 @@ void SharedStateReclaimWaitsForDiskWrites() {
     assert(cache.PendingPublication(prompt, {}, pending->checkpoint_id));
 
     // Once the write has published, the frontier goes too when the whole
-    // budget is asked for.
+    // budget is asked for. Wait for the write itself, not a fixed time.
     runner->gate->release.release();
-    const auto deadline =
-        std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    bool reclaimed = false;
-    while (!(reclaimed =
-                 cache.ReclaimState(7 * kPage, other, nullptr,
-                                    ComponentTextCache::kStateWriteWait)) &&
-           std::chrono::steady_clock::now() < deadline)
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    assert(reclaimed);
+    assert(DiskWritesSettle(cache));
+    assert(cache.ReclaimState(7 * kPage, other, nullptr,
+                              ComponentTextCache::kStateWriteWait));
     assert(!cache.PendingPublication(prompt, {}, pending->checkpoint_id));
     assert(account->charged_bytes() == 0 && account->mapped_bytes() == 0);
     assert(ledger.ChargeableBytes() == 7 * kPage);
@@ -7805,12 +7813,13 @@ void UnjoinedWriteStaysUntracked() {
       Logger::Info("cache", "unjoined-write-released");
       runner->ledger->FailAfter(cache::LedgerStep::kReserve, n);
       (void)runner->Hold(false);
-      const auto deadline =
-          std::chrono::steady_clock::now() + std::chrono::seconds(10);
-      while (runner->ledger->Snapshot().persistence_pinned_bytes != 0 &&
-             std::chrono::steady_clock::now() < deadline)
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      // Both writes complete under the refusal. The adapted one pins nothing,
+      // so no pinned bytes does not mean it is done: its completion joins the
+      // partition and retires the stock checkpoint, and its job releases
+      // metadata after that. Measured before then, the ledger races it.
+      const bool settled = DiskWritesSettle(cache);
       runner->ledger->ClearFaults();
+      assert(settled);
       assert(runner->ledger->Snapshot().persistence_pinned_bytes == 0);
       // Registering the partition charges metadata; joining it again does not.
       const auto charged = [&] {
