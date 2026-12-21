@@ -113,12 +113,29 @@ if(NOT GUFO_EXTENSION_FIXTURE)
       ${CMAKE_CURRENT_LIST_DIR}/module_cli_test.py $<TARGET_FILE:gufo>)
     set_tests_properties(extension_module_cli_test PROPERTIES
       LABELS "cpu;extensions" PROCESSORS 2 TIMEOUT 600)
-    add_test(NAME extension_discovery_test COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_LIST_DIR}/discovery_test.py)
-    # Nested projects configure and build repeatedly; Windows needs the headroom.
-    # They use the build's own compiler instead of whichever one CMake finds.
-    set_tests_properties(extension_discovery_test PROPERTIES LABELS "cpu;extensions" PROCESSORS 2 COST 90 TIMEOUT 900
-      ENVIRONMENT "CXX=${CMAKE_CXX_COMPILER};GUFO_PKG_CONFIG_EXECUTABLE=${PKG_CONFIG_EXECUTABLE}")
+    # One CTest test per case, extension_discovery.<case>, so the nested
+    # configures and builds run in parallel rather than as one serial test
+    # on the critical path. Cases come from the script; a new one registers
+    # on the next configure.
+    set(discovery_script ${CMAKE_CURRENT_LIST_DIR}/discovery_test.py)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${discovery_script})
+    file(STRINGS ${discovery_script} discovery_defs REGEX "^ +def test_")
+    file(STRINGS ${discovery_script} discovery_cases REGEX "^    def test_[a-z0-9_]+\\(self\\):")
+    list(LENGTH discovery_defs discovery_def_count)
+    list(LENGTH discovery_cases discovery_case_count)
+    if(discovery_case_count EQUAL 0 OR NOT discovery_case_count EQUAL discovery_def_count)
+      message(FATAL_ERROR "${discovery_script}: register every case as `    def test_<name>(self):`")
+    endif()
+    list(TRANSFORM discovery_cases REPLACE "^    def test_([a-z0-9_]+)\\(self\\):.*$" "\\1")
+    foreach(case IN LISTS discovery_cases)
+      add_test(NAME extension_discovery.${case} COMMAND ${Python3_EXECUTABLE}
+        ${discovery_script} DiscoveryTests.test_${case})
+      # Nested projects configure and build; Windows needs the headroom.
+      # They use the build's own compiler instead of whichever one CMake finds.
+      set_tests_properties(extension_discovery.${case} PROPERTIES LABELS "cpu;extensions" TIMEOUT 300
+        SKIP_RETURN_CODE 77
+        ENVIRONMENT "CXX=${CMAKE_CXX_COMPILER};GUFO_PKG_CONFIG_EXECUTABLE=${PKG_CONFIG_EXECUTABLE}")
+    endforeach()
     add_test(NAME extension_api_policy_test COMMAND ${Python3_EXECUTABLE}
       ${PROJECT_SOURCE_DIR}/tests/tools/check_extension_api_test.py)
     add_test(NAME extension_api_surface COMMAND ${Python3_EXECUTABLE}

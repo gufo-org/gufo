@@ -938,4 +938,9 @@ gufo_build_discovered_extensions()"""))
 
 
 if __name__ == "__main__":
-    unittest.main()
+    # CTest runs one case per test; a case that only skips reports 77, which
+    # CTest shows as skipped rather than passed.
+    result = unittest.main(exit=False).result
+    if not result.wasSuccessful():
+        raise SystemExit(1)
+    raise SystemExit(77 if result.testsRun and len(result.skipped) == result.testsRun else 0)
