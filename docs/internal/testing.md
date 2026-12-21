@@ -40,6 +40,20 @@ Selection by preset: `gpu-fast` excludes `slow` and `external-model` tests,
 their documented local artifacts. A skip due to an absent model or device is
 not a quality pass.
 
+External-model tests find weights with `gufo::testing::ModelPath`
+(`tests/support/model_path.hpp`): set `GUFO_MODELS_DIR` to a store that
+`gufo model` installed, and each test reads `<store id>/<entry>` from its
+model's `extension.json`. A test's own variable, such as
+`QWEN3_TTS_BASE_MODEL`, names a path outside the store and wins; a variable
+that names nothing fails the test rather than skipping it. Generated
+reference artifacts (`QWEN3_ASR_ARTIFACTS`, `QWEN3_TTS_ARTIFACTS`) are not in
+the store and still need their variables.
+
+```sh
+GUFO_MODELS_DIR=/var/lib/gufo/models \
+  ctest --preset gpu-full -L external-model --output-on-failure
+```
+
 ## Rust components
 
 Each Rust component is a crate in the Cargo workspace of the root
@@ -587,7 +601,9 @@ admit a change.
 
 Golden artifacts record immutable model and oracle revisions, file hashes,
 tokenizer/template identity, prompt/token-stream hashes, dtypes, parameters,
-and schema version. Large tensor/logit dumps stay outside Git. Keep small
+and schema version. New large tensor/logit dumps stay outside Git; the
+MiniMax H3 encoder and vision dumps in `tests/fixtures/minimax_h3` predate
+this rule and stay. Keep small
 independent fixtures and concise results needed to reproduce qualification;
 see [benchmark artifact retention](benchmarks.md).
 

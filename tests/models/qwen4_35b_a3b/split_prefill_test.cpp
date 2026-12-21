@@ -4,8 +4,9 @@
 // resumes from a checkpoint, so a tail of a few rows must keep the arithmetic
 // of a wide pass, or a greedy reply depends on what the cache holds.
 //   qwen4_35b_a3b_split_prefill_test [MODEL.gguf]
-// Without an argument, QWEN4_35B_A3B_MODEL names the first GGUF shard; the
-// test is skipped when it is unset.
+// Without an argument, QWEN4_35B_A3B_MODEL names the first GGUF shard, else
+// the store's qwen4-35b-a3b-q4 under GUFO_MODELS_DIR; the test is skipped
+// when neither names it.
 
 #include <cstdlib>
 #include <cstring>
@@ -17,6 +18,7 @@
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
 #include "src/models/qwen4_35b_a3b/kernels/rocm/model_ops.hpp"
 #include "src/models/qwen4_35b_a3b/traits.hpp"
+#include "tests/support/model_path.hpp"
 
 namespace q = gufo::models::qwen4exp;
 
@@ -31,12 +33,16 @@ int main(int argc, char** argv) {
   if (argc == 2) {
     path = argv[1];
   } else if (argc == 1) {
-    const char* model = std::getenv("QWEN4_35B_A3B_MODEL");
-    if (!model || !*model) {
-      std::cerr << "QWEN4_35B_A3B_MODEL is not set; skipping\n";
+    path = gufo::testing::ModelPath(
+               "qwen4-35b-a3b-q4/UD-Q4_K_XL/"
+               "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+               "QWEN4_35B_A3B_MODEL")
+               .string();
+    if (path.empty()) {
+      std::cerr << "neither GUFO_MODELS_DIR nor QWEN4_35B_A3B_MODEL names the "
+                   "model; skipping\n";
       return 77;
     }
-    path = model;
   } else {
     std::cerr << "Usage: qwen4_35b_a3b_split_prefill_test [MODEL.gguf]\n";
     return 2;

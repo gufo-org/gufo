@@ -942,6 +942,14 @@ if (BUILD_TESTING)
   target_compile_definitions(gufo_test_source_path INTERFACE
     GUFO_TEST_BUILD_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 
+  # External-model tests resolve weights through GUFO_MODELS_DIR
+  # (tests/support/model_path.hpp).
+  add_executable(model_path_test tests/support/model_path_test.cpp)
+  target_include_directories(model_path_test PRIVATE ${CMAKE_SOURCE_DIR})
+  target_link_libraries(model_path_test PRIVATE gufo_platform)
+  add_test(NAME model_path_test COMMAND model_path_test)
+  set_tests_properties(model_path_test PROPERTIES LABELS "cpu;test-support")
+
   add_subdirectory(tests/runtime/cache)
   add_subdirectory(tests/runtime/sched)
   add_subdirectory(tests/runtime/mem)
@@ -2557,6 +2565,10 @@ endfunction()
     target_include_directories(qwen3_tts_npu_encoders_hip_test PRIVATE ${PROJECT_SOURCE_DIR})
     target_link_libraries(qwen3_tts_npu_encoders_hip_test PRIVATE
       gufo_qwen3_tts gufo_qwen3_tts_hip hip::host)
+    # Its encoders open the bfpgemm design; build it with the test.
+    if (TARGET npu_design_bfpgemm)
+      add_dependencies(qwen3_tts_npu_encoders_hip_test npu_design_bfpgemm)
+    endif()
     add_test(NAME qwen3_tts_npu_encoders_hip_test
       COMMAND qwen3_tts_npu_encoders_hip_test
         ${PROJECT_SOURCE_DIR}/tests/functional/fixtures/audio/clear-english-voice.wav)

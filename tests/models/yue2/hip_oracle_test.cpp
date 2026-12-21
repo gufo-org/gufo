@@ -26,6 +26,7 @@
 #include "src/models/yue2/hip/vae.hpp"
 #include "src/models/yue2/protocol.hpp"
 #include "src/models/yue2/tokenizer.hpp"
+#include "tests/support/model_path.hpp"
 
 namespace fs = std::filesystem;
 namespace yue2 = gufo::models::yue2;
@@ -133,13 +134,14 @@ void TestTokenizer(const yue2::TextTokenizer& tokenizer, const fs::path& dir) {
 
 int main() {
   const char* oracle_env = std::getenv("YUE2_ORACLE_DIR");
-  const char* model_env = std::getenv("YUE2_MODEL_DIR");
-  const char* vae_env = std::getenv("YUE2_VAE_DIR");
-  if (oracle_env == nullptr || model_env == nullptr || vae_env == nullptr) {
-    std::cout << "SKIP: set YUE2_ORACLE_DIR, YUE2_MODEL_DIR and YUE2_VAE_DIR\n";
+  const fs::path model = gufo::testing::ModelPath("yue2-3b", "YUE2_MODEL_DIR");
+  const fs::path vae_dir = gufo::testing::ModelPath("yue2-3b", "YUE2_VAE_DIR");
+  if (oracle_env == nullptr || model.empty() || vae_dir.empty()) {
+    std::cout << "SKIP: set YUE2_ORACLE_DIR, and GUFO_MODELS_DIR or "
+                 "YUE2_MODEL_DIR and YUE2_VAE_DIR\n";
     return 77;
   }
-  const fs::path oracle(oracle_env), model(model_env), vae_dir(vae_env);
+  const fs::path oracle(oracle_env);
   try {
     std::string error;
     auto tokenizer = yue2::TextTokenizer::Load(model / "qwen.tiktoken", &error);

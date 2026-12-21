@@ -3,9 +3,11 @@
 #include <cstdlib>
 #include <gufo/ext/component_cache_resources.hpp>
 #include <iostream>
+#include <string>
 
 #include "src/models/inkling2/runner.hpp"
 #include "src/runtime/sampling/sampling.hpp"
+#include "tests/support/model_path.hpp"
 
 namespace {
 using namespace gufo;
@@ -87,14 +89,26 @@ Outputs Generate(ext::TextRunnerOptions options, const char* adapter_path) {
 }  // namespace
 
 int main(int argc, char** argv) try {
-  const char* model = argc > 1 ? argv[1] : std::getenv("GUFO_INKLING2_MODEL");
-  const char* draft = argc > 2 ? argv[2] : std::getenv("GUFO_INKLING2_DFLASH2");
+  const std::string model_path =
+      argc > 1 ? std::string(argv[1])
+               : gufo::testing::ModelPath(
+                     "inkling-2-mini/Inkling-2-Mini-UD-Q4_K_XL.gguf",
+                     "GUFO_INKLING2_MODEL")
+                     .string();
+  const std::string draft_path =
+      argc > 2 ? std::string(argv[2])
+               : gufo::testing::ModelPath(
+                     "inkling-2-mini/Inkling-2-Mini-DFlash2-Q4_K_M.gguf",
+                     "GUFO_INKLING2_DFLASH2")
+                     .string();
   const char* adapter = argc > 3 ? argv[3] : std::getenv("GUFO_INKLING2_LORA");
-  if (!model || !draft || !adapter) {
+  if (model_path.empty() || draft_path.empty() || !adapter) {
     std::cerr
         << "Provide Inkling model, DFlash2 drafter and LoRA adapter paths.\n";
     return 77;
   }
+  const char* model = model_path.c_str();
+  const char* draft = draft_path.c_str();
   ext::TextRunnerOptions options;
   std::string why;
   options.reader =

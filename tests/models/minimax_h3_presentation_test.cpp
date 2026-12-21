@@ -14,6 +14,7 @@
 #include "src/models/minimax_h3/json.hpp"
 #include "src/models/minimax_h3/prompt_encoder.hpp"
 #include "src/models/minimax_h3/tokenizer.hpp"
+#include "tests/support/model_path.hpp"
 
 namespace {
 
@@ -120,7 +121,9 @@ void TestPresentation(const h3::Tokenizer& tokenizer) {
 }  // namespace
 
 int main() {
-  const char* root = std::getenv("GUFO_H3_MODEL_ROOT");
+  const std::string root_path =
+      gufo::testing::ModelPath("minimax-h3", "GUFO_H3_MODEL_ROOT").string();
+  const char* root = root_path.empty() ? nullptr : root_path.c_str();
   if (root == nullptr) {
     std::cout << "SKIP: GUFO_H3_MODEL_ROOT unset\n";
     return 77;

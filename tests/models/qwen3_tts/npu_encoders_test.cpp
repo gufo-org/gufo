@@ -2,7 +2,7 @@
 // recording: the speaker embedding's cosine and the share of equal speech
 // codes. Skips (77) without the model, the GPU or the NPU.
 // Usage: qwen3_tts_npu_encoders_hip_test <reference wav> [Base model dir]; the
-// model defaults to $QWEN3_TTS_BASE_MODEL.
+// model defaults to $QWEN3_TTS_BASE_MODEL, else $GUFO_MODELS_DIR/qwen3-tts.
 
 #include <cmath>
 #include <cstdio>
@@ -17,6 +17,7 @@
 #include "src/models/qwen3_tts/hip/speech_encoder_runtime.hpp"
 #include "src/models/qwen3_tts/npu/speaker_encoder_npu.hpp"
 #include "src/models/qwen3_tts/npu/speech_encoder_npu.hpp"
+#include "tests/support/model_path.hpp"
 
 namespace tts = gufo::models::qwen3_tts;
 
@@ -25,10 +26,12 @@ int main(int argc, char** argv) {
     std::printf("usage: qwen3_tts_npu_encoders_hip_test <wav> [model]\n");
     return 2;
   }
-  const char* env = std::getenv("QWEN3_TTS_BASE_MODEL");
-  const std::string model = argc > 2 ? argv[2] : (env ? env : "");
+  const std::string model =
+      argc > 2 ? std::string(argv[2])
+               : gufo::testing::ModelPath("qwen3-tts", "QWEN3_TTS_BASE_MODEL")
+                     .string();
   if (model.empty()) {
-    std::printf("SKIP: set QWEN3_TTS_BASE_MODEL\n");
+    std::printf("SKIP: set GUFO_MODELS_DIR or QWEN3_TTS_BASE_MODEL\n");
     return 77;
   }
   std::ifstream in(argv[1], std::ios::binary);

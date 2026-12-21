@@ -5,6 +5,7 @@
 #include <string>
 
 #include "src/models/minimax_h3/runtime.hpp"
+#include "tests/support/model_path.hpp"
 
 namespace {
 
@@ -16,10 +17,13 @@ double Seconds(const std::chrono::steady_clock::time_point& start) {
 }  // namespace
 
 int main() {
-  const char* model_root = std::getenv("GUFO_H3_MODEL_ROOT");
+  const std::string model_root_path =
+      gufo::testing::ModelPath("minimax-h3", "GUFO_H3_MODEL_ROOT").string();
+  const char* model_root =
+      model_root_path.empty() ? nullptr : model_root_path.c_str();
   const char* manifest = std::getenv("GUFO_H3_SOURCE_MANIFEST");
   if (model_root == nullptr || manifest == nullptr) {
-    std::cerr << "SKIP: set GUFO_H3_MODEL_ROOT and "
+    std::cerr << "SKIP: set GUFO_MODELS_DIR or GUFO_H3_MODEL_ROOT, and "
                  "GUFO_H3_SOURCE_MANIFEST\n";
     return 77;
   }

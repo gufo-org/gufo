@@ -21,6 +21,7 @@
 #include "src/models/minimax_h3/json.hpp"
 #include "src/models/minimax_h3/runtime.hpp"
 #include "src/platform/crypto/sha256.hpp"
+#include "tests/support/model_path.hpp"
 
 #ifndef GUFO_H3_SOURCE_MANIFEST
 #define GUFO_H3_SOURCE_MANIFEST ""
@@ -413,12 +414,15 @@ void CheckSpectrogram(std::span<const float> waveform,
 }
 
 int RealTest() {
-  const char* model_root = std::getenv("GUFO_H3_MODEL_ROOT");
+  const std::string model_root_path =
+      gufo::testing::ModelPath("minimax-h3", "GUFO_H3_MODEL_ROOT").string();
+  const char* model_root =
+      model_root_path.empty() ? nullptr : model_root_path.c_str();
   const char* golden_value = std::getenv("GUFO_H3_AUDIO_VAE_GOLDEN");
   const std::filesystem::path fixture = GUFO_H3_AUDIO_VAE_FIXTURE;
   if (model_root == nullptr || *model_root == '\0' || golden_value == nullptr ||
       *golden_value == '\0') {
-    std::cout << "SKIP: set GUFO_H3_MODEL_ROOT and "
+    std::cout << "SKIP: set GUFO_MODELS_DIR or GUFO_H3_MODEL_ROOT, and "
                  "GUFO_H3_AUDIO_VAE_GOLDEN\n";
     return 77;
   }

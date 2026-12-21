@@ -13,6 +13,7 @@
 #if defined(GUFO_IMAGE_TEST_GPU)
 #include "src/models/embedding_gemma2/hip/encoder_runtime.hpp"
 #include "src/models/embedding_gemma2/tokenizer.hpp"
+#include "tests/support/model_path.hpp"
 #endif
 
 namespace model = gufo::models::embedding_gemma2;
@@ -47,10 +48,13 @@ int main(int argc, char** argv) {
     const auto fixture = gufo::json::parse(contents.str());
 #if defined(GUFO_IMAGE_TEST_GPU)
     std::string error;
-    const char* configured = std::getenv("EMBEDDING_GEMMA2_MODEL_ROOT");
-    const std::string path = argc > 1     ? argv[1]
-                             : configured ? configured
-                                          : "models/embeddinggemma-2";
+    const std::string stored =
+        gufo::testing::ModelPath("embeddinggemma-2",
+                                 "EMBEDDING_GEMMA2_MODEL_ROOT")
+            .string();
+    const std::string path = argc > 1          ? std::string(argv[1])
+                             : !stored.empty() ? stored
+                                               : "models/embeddinggemma-2";
     if (!std::filesystem::exists(std::filesystem::path(path) /
                                  "model.safetensors")) {
       std::cerr << "SKIP image_golden_test: external model unavailable\n";

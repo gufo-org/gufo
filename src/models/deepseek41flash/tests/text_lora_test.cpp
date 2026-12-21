@@ -25,6 +25,7 @@
 #include "../runtime/model.h"
 #include "../runtime/model_data_internal.h"
 #include "../runtime/native_internal.h"
+#include "tests/support/model_path.hpp"
 
 namespace gufo::models::deepseek_v41_flash {
 struct LoraTestAccess {
@@ -435,9 +436,16 @@ void Run(const std::string& path, const std::filesystem::path& directory) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  const char* model = argc > 1 ? argv[1] : std::getenv("GUFO_DS41_MODEL");
-  if (model == nullptr) {
-    std::cerr << "Set GUFO_DS41_MODEL to the first shard to run this test.\n";
+  const std::string model =
+      argc > 1 ? std::string(argv[1])
+               : gufo::testing::ModelPath(
+                     "deepseek41/UD-IQ2_XXS/"
+                     "DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf",
+                     "GUFO_DS41_MODEL")
+                     .string();
+  if (model.empty()) {
+    std::cerr << "Set GUFO_MODELS_DIR, or GUFO_DS41_MODEL to the first shard, "
+                 "to run this test.\n";
     return 77;
   }
   const auto directory =

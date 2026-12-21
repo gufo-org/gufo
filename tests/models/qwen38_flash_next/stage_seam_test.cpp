@@ -51,6 +51,7 @@
 #include "src/runtime/quant/ggml_dequant.hpp"
 #include "src/runtime/sampling/sampling.hpp"
 #include "tests/models/qwen38_flash_next/flash_next_options.hpp"
+#include "tests/support/model_path.hpp"
 
 namespace fn = gufo::ext::qwen::qwen4exp;
 namespace qfn = gufo::models::qwen4exp;
@@ -461,8 +462,19 @@ float MaxDiff(const std::vector<float>& a, const std::vector<float>& b) {
 }  // namespace
 
 int main() {
-  const char* model = std::getenv("QWEN38_FLASH_NEXT_MODEL");
-  const char* head = std::getenv("QWEN38_FLASH_NEXT_MTP_MODEL");
+  const std::string model_path =
+      gufo::testing::ModelPath(
+          "flash-next-q4/UD-Q4_K_XL/"
+          "Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf",
+          "QWEN38_FLASH_NEXT_MODEL")
+          .string();
+  const char* model = model_path.empty() ? nullptr : model_path.c_str();
+  const std::string head_path =
+      gufo::testing::ModelPath(
+          "flash-next-q4/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf",
+          "QWEN38_FLASH_NEXT_MTP_MODEL")
+          .string();
+  const char* head = head_path.empty() ? nullptr : head_path.c_str();
   if (!model || !*model || !head || !*head) {
     std::cerr << "QWEN38_FLASH_NEXT_MODEL and QWEN38_FLASH_NEXT_MTP_MODEL "
                  "are not set; skipping\n";

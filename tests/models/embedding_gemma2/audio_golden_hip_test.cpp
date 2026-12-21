@@ -15,6 +15,7 @@
 #include "src/models/embedding_gemma2/hip/encoder_runtime.hpp"
 #include "src/models/embedding_gemma2/image_processor.hpp"
 #include "src/runtime/hip/hip_utils.hpp"
+#include "tests/support/model_path.hpp"
 
 namespace model = gufo::models::embedding_gemma2;
 namespace {
@@ -58,10 +59,13 @@ std::vector<float> Waveform(std::size_t count, const std::string& kind) {
 }  // namespace
 int main(int argc, char** argv) {
   try {
-    const char* configured = std::getenv("EMBEDDING_GEMMA2_MODEL_ROOT");
-    const std::string path = argc > 1     ? argv[1]
-                             : configured ? configured
-                                          : "models/embeddinggemma-2";
+    const std::string stored =
+        gufo::testing::ModelPath("embeddinggemma-2",
+                                 "EMBEDDING_GEMMA2_MODEL_ROOT")
+            .string();
+    const std::string path = argc > 1          ? std::string(argv[1])
+                             : !stored.empty() ? stored
+                                               : "models/embeddinggemma-2";
     if (!std::filesystem::exists(std::filesystem::path(path) /
                                  "model.safetensors"))
       return 77;

@@ -19,6 +19,7 @@
 #include "src/models/minimax_h3/dit.hpp"
 #include "src/models/minimax_h3/runtime.hpp"
 #include "src/platform/crypto/sha256.hpp"
+#include "tests/support/model_path.hpp"
 
 namespace {
 
@@ -124,7 +125,9 @@ void CheckF32Boundary(std::string_view name, std::span<const float> got,
 }
 
 int CheckReal() {
-  const char* root = std::getenv("GUFO_H3_MODEL_ROOT");
+  const std::string root_path =
+      gufo::testing::ModelPath("minimax-h3", "GUFO_H3_MODEL_ROOT").string();
+  const char* root = root_path.empty() ? nullptr : root_path.c_str();
   const char* conditioning_path = std::getenv("GUFO_H3_LAYER50_CONDITIONING");
   if (root == nullptr || conditioning_path == nullptr) {
     std::cout << "SKIP: GUFO_H3_MODEL_ROOT or "
@@ -233,7 +236,9 @@ int CheckReal() {
 }
 
 int CheckOracle() {
-  const char* root = std::getenv("GUFO_H3_MODEL_ROOT");
+  const std::string root_path =
+      gufo::testing::ModelPath("minimax-h3", "GUFO_H3_MODEL_ROOT").string();
+  const char* root = root_path.empty() ? nullptr : root_path.c_str();
   const char* golden_value = std::getenv("GUFO_H3_DENOISER_GOLDEN");
   if (root == nullptr || golden_value == nullptr) {
     std::cout << "SKIP: GUFO_H3_MODEL_ROOT or GUFO_H3_DENOISER_GOLDEN unset\n";
@@ -340,7 +345,9 @@ int CheckOracle() {
 }
 
 int CheckProductionShapeOracle(bool row_parallel) {
-  const char* root = std::getenv("GUFO_H3_MODEL_ROOT");
+  const std::string root_path =
+      gufo::testing::ModelPath("minimax-h3", "GUFO_H3_MODEL_ROOT").string();
+  const char* root = root_path.empty() ? nullptr : root_path.c_str();
   const char* golden_value = std::getenv("GUFO_H3_DENOISER_GOLDEN_512");
   if (root == nullptr || golden_value == nullptr) {
     std::cout << "SKIP: GUFO_H3_MODEL_ROOT or "
@@ -449,7 +456,9 @@ int CheckProductionShapeOracle(bool row_parallel) {
 }
 
 int CheckReuseSmoke() {
-  const char* root = std::getenv("GUFO_H3_MODEL_ROOT");
+  const std::string root_path =
+      gufo::testing::ModelPath("minimax-h3", "GUFO_H3_MODEL_ROOT").string();
+  const char* root = root_path.empty() ? nullptr : root_path.c_str();
   const char* conditioning_path = std::getenv("GUFO_H3_LAYER50_CONDITIONING");
   if (root == nullptr || conditioning_path == nullptr) {
     std::cout << "SKIP: GUFO_H3_MODEL_ROOT or "
@@ -551,7 +560,9 @@ int CheckReuseSmoke() {
 }
 
 int ProfileFullResolutionForward() {
-  const char* root = std::getenv("GUFO_H3_MODEL_ROOT");
+  const std::string root_path =
+      gufo::testing::ModelPath("minimax-h3", "GUFO_H3_MODEL_ROOT").string();
+  const char* root = root_path.empty() ? nullptr : root_path.c_str();
   const char* conditioning_path = std::getenv("GUFO_H3_LAYER50_CONDITIONING");
   if (root == nullptr || conditioning_path == nullptr) {
     std::cout << "SKIP: GUFO_H3_MODEL_ROOT or "
