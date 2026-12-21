@@ -8,8 +8,9 @@
 #include <stdexcept>
 
 #include "src/models/nemochonk_nano/hip/nemochonk_kernels.hpp"
-#include "src/models/nemochonk_nano/hip/nemochonk_mega_misc.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_kernels_common.hpp"
+#include "src/models/nemochonk_nano/hip/nemochonk_mega_misc.hpp"
+#include "src/models/nemochonk_nano/hip/nemochonk_mxfp4_raw.hpp"
 
 namespace gufo::models::nemochonk::hipk {
 
