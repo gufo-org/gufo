@@ -149,8 +149,10 @@ edits; a skip caused by a missing model or device is not a quality pass.
 
 ## Adding code
 
-**A test.** Declare the executable and `add_test` in the root
-`CMakeLists.txt` (or the model's `tests/models/<model>` subdirectory), and give
+**A test.** Register it with `gufo_add_test`
+([cmake/GufoTests.cmake](../../cmake/GufoTests.cmake)) in the `CMakeLists.txt`
+of its directory, `tests/<layer>/<component>/` (the root `CMakeLists.txt` adds
+that directory), or in the model's `tests/models/<model>` subdirectory, and give
 it labels — `cpu` for host-only checks, plus model, subsystem and cost labels
 such as `slow` or `external-model`. Add cheap host contracts to `gufo_pr_targets`
 in [cmake/Checks.cmake](../../cmake/Checks.cmake) only when they belong in every PR;

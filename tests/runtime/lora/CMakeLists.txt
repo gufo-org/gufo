@@ -1,3 +1,17 @@
+gufo_add_test(text_lora_test
+  SOURCES text_lora_test.cpp
+  LIBS gufo_core
+  LABELS cpu core gguf)
+
+gufo_add_test(steering_test
+  SOURCES steering_test.cpp
+  LIBS gufo_core
+  LABELS cpu core gguf)
+
+if (NOT ENGINE_ENABLE_HIP)
+  return()
+endif()
+
 add_executable(low_rank_test low_rank_test.cpp)
 target_link_libraries(low_rank_test PRIVATE gufo_core)
 add_test(NAME low_rank_test COMMAND low_rank_test)
