@@ -94,16 +94,19 @@ __device__ inline int BatchPairConvGroup(int p, int u) {
 /// wave to finish zeroes the counters.
 /// kOne: every lane has one row (decode), a constant that keeps the
 /// recurrence in few registers.
-template<int kPT, bool kExact, bool kSnap, bool kOne>
+/// kLog: a verification (delta, replays), as GdpMegaKernel's.
+template<int kPT, bool kExact, bool kLog, bool kOne>
 __global__ __launch_bounds__(kBThreads) __attribute__((
-    amdgpu_waves_per_eu(kExact ? 16 : 1))) void GdpBatchKernel(GdpBatchArgs A) {
+    amdgpu_waves_per_eu(!kExact ? 1 : kLog ? 12 : 16))) void GdpBatchKernel(GdpBatchArgs A) {
   constexpr int kLds = kPT >= 3 ? kPT * 4 * kWave : 2 * kWave;  // float4s
   __shared__ __attribute__((aligned(16))) float4 lds[kLds];
   auto* sx = reinterpret_cast<float4(*)[4][kWave]>(lds);
   unsigned* sync = A.sync;
   unsigned* err = sync + kBSyncErr;
   const int tid = static_cast<int>(threadIdx.x);
-  const int lane = tid % kWave, wave = tid / kWave;
+  const int lane = tid % kWave;
+  // Uniform, so that a wave's rows and head address from scalar registers.
+  const int wave = __builtin_amdgcn_readfirstlane(tid / kWave);
   const int R = A.rows, nl = A.nlanes;
   const int nch = (R + kPT - 1) / kPT;
   const int prep_blocks = (R + kBWaves - 1) / kBWaves;
@@ -191,10 +194,10 @@ __global__ __launch_bounds__(kBThreads) __attribute__((
       const GdpBatchLane& L = A.lane[u / kBPairConv];
       const std::size_t t = static_cast<std::size_t>(L.row0);
       BatchWait(sync + kBSyncPair + p, static_cast<unsigned>(pair_proj), err);
-      GdpConvWave(BatchPairConvGroup(p, u % kBPairConv), 0, lane, true,
+      GdpConvWave<kLog>(BatchPairConvGroup(p, u % kBPairConv), 0, lane, !kLog,
                   A.proj + t * A.ld_proj, A.ld_proj, L.hist, A.conv_w,
                   A.conv + t * kGdpChannels, kGdpChannels, kOne ? 1 : L.rows,
-                  L.conv_snap, 0);
+                  0, L.replay);
       wave_signal(sync + kBSyncConv + p);
     } else if (u < pair_units) {
       const int r = u - kBPairConv * nl;
@@ -202,15 +205,26 @@ __global__ __launch_bounds__(kBThreads) __attribute__((
       const int rr = r % kBPairRecur;
       const int h = 2 * p + rr / kRecurBlocksPerHead;
       const std::size_t t = static_cast<std::size_t>(L.row0);
-      BatchWait(sync + kBSyncConv + p, static_cast<unsigned>(kBPairConv * nl),
-                err);
-      BatchWait(sync + kBSyncPrep, static_cast<unsigned>(R), err);
+      const auto ready = [&]() {
+        BatchWait(sync + kBSyncConv + p, static_cast<unsigned>(kBPairConv * nl),
+                  err);
+        BatchWait(sync + kBSyncPrep, static_cast<unsigned>(R), err);
+      };
       float* wl = reinterpret_cast<float*>(lds) + wave * kWave;
-      GdpRecurBlock<kSnap, 1>(h, rr % kRecurBlocksPerHead, lane, wl, L.state,
-                              A.conv + t * kGdpChannels,
-                              A.beta + t * kGdpSteps * kGdpHeads,
-                              A.g + t * kGdpHeads, A.out + t * A.ldo, A.ldo,
-                              kOne ? 1 : L.rows, L.state_snap, 0);
+      const auto recur = [&](const auto& log) __attribute__((always_inline)) {
+        GdpRecurBlock<1>(h, rr % kRecurBlocksPerHead, lane, wl, L.state,
+                         A.conv + t * kGdpChannels,
+                         A.beta + t * kGdpSteps * kGdpHeads,
+                         A.g + t * kGdpHeads, A.out + t * A.ldo, A.ldo,
+                         kOne ? 1 : L.rows, 0, log);
+      };
+      if constexpr (kLog) {
+        recur(GdpRecurLog<decltype(ready)>{
+            L.replay, A.delta + t * kGdpLogDelta, nullptr, ready});
+      } else {
+        ready();
+        recur(nullptr);
+      }
       wave_signal(sync + kBSyncHead + h);
     }
     wave_done();
@@ -233,18 +247,20 @@ __global__ __launch_bounds__(kBThreads) __attribute__((
 
 bool GdpBatchMega(hipStream_t s, const GdpBatchArgs& a) {
   const int rows = a.rows;
-  if (rows < 8 || rows > kBMaxRows || a.nlanes < 1 ||
+  const bool log = a.delta != nullptr;
+  if (rows < (log ? 1 : 8) || rows > kBMaxRows || a.nlanes < 1 ||
       a.nlanes > kBatchMaxLanes || a.sync == nullptr ||
       a.proj_w.n != kBProjRows || a.proj_w.k % 512 != 0)
     return false;
-  bool snap = false, one = true;
+  bool one = true;
   int next = 0;
   for (int l = 0; l < a.nlanes; ++l) {
     const GdpBatchLane& L = a.lane[l];
     if (L.row0 != next || L.rows < 1 || L.rows > kConvRows)
       return false;
     next += L.rows;
-    snap = snap || L.state_snap != nullptr;
+    if (!log && L.replay.n > 0)
+      return false;
     one = one && L.rows == 1;
   }
   if (next != rows)
@@ -260,7 +276,7 @@ bool GdpBatchMega(hipStream_t s, const GdpBatchArgs& a) {
                             (rows * kGdpHeads + kBWaves - 1) / kBWaves);
   const bool exact = rows % kPT == 0;
   const auto run = [&]<bool kExact>() {
-    if (snap)
+    if (log)
       GdpBatchKernel<kPT, kExact, true, false><<<blocks, kBThreads, 0, s>>>(a);
     else if (one)
       GdpBatchKernel<kPT, kExact, false, true><<<blocks, kBThreads, 0, s>>>(a);

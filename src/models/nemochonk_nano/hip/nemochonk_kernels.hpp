@@ -222,12 +222,9 @@ void LayerNorm(hipStream_t s, const float* x, int ldx, const float* w,
 /// history `hist` [3][channels] (oldest first), SiLU applied, then the L2
 /// norms of q and k (the channels below the values, rows of 128). Updates
 /// hist.
-/// x rows have stride ldx; out is [rows][channels]. A non-null `snap`
-/// receives the history after each row r < rows - 1 at snap + r * 3 *
-/// channels (verification rollback).
+/// x rows have stride ldx; out is [rows][channels].
 void GdpConv(hipStream_t s, const float* x, int ldx, float* hist,
-             const float* w, float* out, int channels, int rows,
-             float* snap = nullptr, int tree_mode = 0);
+             const float* w, float* out, int channels, int rows);
 
 /// Per-row captures of a prompt pass (in-pass checkpoints): after row
 /// rows[i] (pass-relative, ascending), the value goes to dst[i].
@@ -254,13 +251,10 @@ void GdpPrep(hipStream_t s, const float* proj, int ld_proj, int alpha_off,
 
 /// The delta-product recurrence over `rows` tokens, one token after another:
 /// state [24][64][128] F32 (value row j holds S[:, j]). out [rows][24*64].
-/// A non-null `snap` receives the state after each row r < rows - 1 at
-/// snap + r * 24 * 64 * 128; a non-null `cap` the state after each of its
-/// rows (not with `snap`).
+/// A non-null `cap` receives the state after each of its rows.
 void GdpRecur(hipStream_t s, float* state, const float* conv_out,
               const float* beta, const float* g, float* out, int rows,
-              float* snap = nullptr, int ldo = 1536,
-              const RowCaptures* cap = nullptr, int tree_mode = 0);
+              int ldo = 1536, const RowCaptures* cap = nullptr);
 
 /// out = a + b over n floats.
 void Add(hipStream_t s, const float* a, const float* b, float* out,

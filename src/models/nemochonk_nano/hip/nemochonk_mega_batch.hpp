@@ -20,10 +20,11 @@ inline constexpr int kBatchMaxLanes = 8;
 
 /// One session's GDP operands: its rows [row0, row0 + rows) of the batch.
 struct GdpBatchLane {
-  float* hist{};        // conv history [3][kGdpChannels]
-  float* state{};       // recurrent state
-  float* state_snap{};  // GdpRecur snapshots (null: none)
-  float* conv_snap{};   // GdpConv snapshots (null: none)
+  float* hist{};   // conv history [3][kGdpChannels]
+  float* state{};  // recurrent state
+  // With GdpBatchArgs::delta: the session's kept rows of its last
+  // verification, applied to hist and state first.
+  GdpReplay replay{};
   int row0{0};
   int rows{0};
 };
@@ -51,6 +52,10 @@ struct GdpBatchArgs {
   int ld_gate{0};
   const float* norm{};
   float eps{0.0f};
+  /// A verification: proj, conv and g are the rows' GdpRowLog and this its
+  /// delta; every lane's hist and state then stay as they are before its
+  /// rows. Null: decode, replays not allowed.
+  float* delta{};
   /// GdpBatchSyncBytes() of zeroed device memory; the launch leaves it
   /// zeroed.
   unsigned* sync{};

@@ -206,12 +206,19 @@ private:
   /// its rows and logs the rows (hipk::GdpRowLog) in the engine's buffers;
   /// Accept records the kept ones here. The next one-session pass applies
   /// them as it starts each GDP block, everything else first applies them to
-  /// the session's buffers (SettleRollback). `owner` is the engine's record
-  /// of the session that holds its logs.
+  /// the session's buffers (SettleRollback). `owners` is the engine's record
+  /// of the sessions with rows in each of its two logs.
+  struct LogOwners {
+    std::vector<Session*> side[2];
+    void Drop(Session* s) {
+      for (auto& v : side)
+        std::erase(v, s);
+    }
+  };
   struct PendingRollback {
     hipk::GdpReplay replay;  // the first GDP block's (n == 0: none pending)
     hipStream_t stream{};
-    std::shared_ptr<Session*> owner;
+    std::shared_ptr<LogOwners> owners;
   };
   mutable PendingRollback pending_;
   /// Applies the pending rows to the session's GDP buffers (on their
@@ -522,13 +529,12 @@ private:
   void MtpDraftBatch(std::span<Session* const> sessions,
                      std::span<const std::int32_t> tokens, int step);
   /// Rows [row0, row0 + rows) of a batched pass: one session's tokens from
-  /// pos0. `snap`: the lane's verification snapshots (Verify's layout).
+  /// pos0.
   struct Lane {
     Session* s;
     int row0;
     int rows;
     std::size_t pos0;
-    float* snap;
   };
   /// The layer loop and head over the lanes' rows (logits [rows][vocab]).
   void LanesPass(std::span<const Lane> lanes,
@@ -539,15 +545,15 @@ private:
   /// all lanes in one pass. False (doing nothing) when a lane's follow is
   /// not exactly its one row before pos0.
   bool LanesFollowOne(std::span<const Lane> lanes);
-  /// The lane's snapshots of GDP block `il` (null: none recorded).
-  [[nodiscard]] float* LaneSnap(const Lane& lane, int il) const;
-  /// Restores the GDP states after verification row keep - 1 from `snap`.
-  void Rollback(Session& s, const float* snap, int keep);
-  /// Records that the session keeps n rows of its last Verify: log rows
-  /// path & 15, (path >> 4) & 15, ... (Session::PendingRollback).
-  void KeepRows(Session& s, int n, std::uint32_t path);
-  /// Floats of one lane's verification snapshots.
-  [[nodiscard]] std::size_t LaneSnapFloats() const;
+  /// Records that the session keeps n rows of the last Verify or
+  /// VerifyBatch: its log rows row0 + (path & 15), row0 + ((path >> 4) & 15),
+  /// ... (Session::PendingRollback).
+  void KeepRows(Session& s, int row0, int n, std::uint32_t path);
+  /// Turns to the other log for a pass that records its rows, settling the
+  /// sessions that still have kept rows there.
+  void NextLog();
+  /// Hands the session's pending rows to the pass that applies them.
+  [[nodiscard]] static hipk::GdpReplay TakeReplay(Session& s);
   /// Sets b.fold_up / b.fold_down from the expert scale ranges (load time).
   void CheckMoeFold(DeviceBlock& b) const;
   /// The streamed experts' store over the trunk's MoE blocks (Load).
@@ -684,11 +690,8 @@ private:
   HostOut* host_out_{};
   HostOut* host_dev_{};
   float* batch_logits_{};  // [kMaxBatchRows][vocab]
-  float* batch_snap_{};    // lanes 1.. of VerifyBatch (lane 0: snap_)
   float* lane_h_{};        // [kMaxVerifyRows][3072]: a lane's xh_all
   std::vector<Lane> verify_lanes_;
-  // Verification: recurrent state after each of the first rows - 1 rows,
-  // per GDP block ordinal.
   std::vector<int> gdp_ordinal_;  // per block, -1 for MQA
   int gdp_blocks_{0};
   // In-pass checkpoints [kMaxPassCheckpoints][...].
@@ -696,16 +699,16 @@ private:
   float* cp_conv_{};    // [GDP blocks][conv]
   float* cp_logits_{};  // [kVocab]
   float* cp_h_last_{};  // [3072]: the boundaries' head rows (h_last with MTP)
-  float* snap_{};
-  /// Which of snap_'s two row logs the last Verify wrote: the next one
-  /// replays its kept rows while it writes the other.
+  float* logs_{};       // the two verification row logs (RowLog)
+  /// Which of the two logs the last verification wrote: the next one applies
+  /// its kept rows while it writes the other.
   int log_side_{0};
-  /// The session whose pending rows are in snap_ (null: none).
-  std::shared_ptr<Session*> snap_owner_ = std::make_shared<Session*>(nullptr);
-  /// Settles the pending rollback of snap_'s owner, if any.
-  void SettleSnapOwner();
+  /// The sessions with pending rows in each log.
+  std::shared_ptr<Session::LogOwners> log_owners_ =
+      std::make_shared<Session::LogOwners>();
   std::size_t verify_pos0_{0};
   int verify_rows_{0};
+  bool verify_logged_{false};  // the last verification recorded its rows
   int verify_tree_mode_{0};
   std::int32_t verify_row3_token_{0};
   const Session* verify_session_{nullptr};

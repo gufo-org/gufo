@@ -299,7 +299,7 @@ __global__ __launch_bounds__(kMegaThreads)
       MegaWait(sync + kSyncPair + p, kPairProjBlocks, err);
       GdpConvWave<kLog>(PairConvGroup(p, u), 0, lane, A.delta == nullptr,
                         A.proj, A.ld_proj, A.hist, A.conv_w, A.conv,
-                        kGdpChannels, R, nullptr, A.tree_mode, A.replay);
+                        kGdpChannels, R, A.tree_mode, A.replay);
       wave_signal(sync + kSyncConv + p);
     } else if (u < kPairUnits) {
       const int r = u - kPairConv;
@@ -312,9 +312,8 @@ __global__ __launch_bounds__(kMegaThreads)
       const int by = r % kRecurBlocksPerHead;
       if constexpr (!kLog) {
         ready();
-        GdpRecurBlock<false, kAhead>(h, by, lane, wl + wave * kWave, A.state,
-                                     A.conv, A.beta, A.g, A.out, A.ldo, R,
-                                     nullptr, A.tree_mode);
+        GdpRecurBlock<kAhead>(h, by, lane, wl + wave * kWave, A.state,
+                                     A.conv, A.beta, A.g, A.out, A.ldo, R);
       } else {
         float* parent = kParentLds > 0
                             ? wl + kRecLds * 4 + wave * kWave * kRecurKeys
@@ -322,9 +321,9 @@ __global__ __launch_bounds__(kMegaThreads)
         const GdpRecurLog<decltype(ready)> log{A.replay, A.delta, parent,
                                                ready};
         if constexpr (!kLdsRec)
-          GdpRecurBlock<false, kAhead>(h, by, lane, wl + wave * kWave, A.state,
+          GdpRecurBlock<kAhead>(h, by, lane, wl + wave * kWave, A.state,
                                        A.conv, A.beta, A.g, A.out, A.ldo, R,
-                                       nullptr, A.tree_mode, log);
+                                       A.tree_mode, log);
         else
           GdpRecurBlockLds(h, by, lane, wl + wave * kRecurLdsFloats, A.state,
                            A.conv, A.beta, A.g, A.out, A.ldo, R, log);

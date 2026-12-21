@@ -399,13 +399,13 @@ __device__ __forceinline__ float GdpReplayedInput(
 /// `chunk`; `move_hist` when the chunk is the only one.
 /// kLog (one chunk): the replayed rows (GdpReplay) come between the history
 /// and row 0; without move_hist (required for a tree) the history moves past
-/// those only. No `snap`.
+/// those only.
 template<bool kLog = false>
 __device__ __forceinline__ void GdpConvWave(
     int group, int chunk, int lane, bool move_hist, const float* __restrict__ x,
     int ldx, float* __restrict__ hist, const float* __restrict__ w,
-    float* __restrict__ out, int channels, int rows, float* __restrict__ snap,
-    int tree_mode, const GdpReplay& replay = {}) {
+    float* __restrict__ out, int channels, int rows, int tree_mode = 0,
+    const GdpReplay& replay = {}) {
   if (group * kConvGroup >= channels)
     return;
   const bool norm = (group + 1) * kConvGroup <= kGdpVOff;
@@ -457,16 +457,6 @@ __device__ __forceinline__ void GdpConvWave(
           h2[j] = before(tree_mode - 1);
         }
     }
-    if (tree_mode != 0 && snap != nullptr && t == 3) {
-      const int parent = tree_mode == 1 ? 0 : 1;
-      const float* sn = snap + static_cast<std::size_t>(parent) * 3 * channels;
-#pragma unroll
-      for (int j = 0; j < 4; ++j) {
-        h0[j] = sn[c[j]];
-        h1[j] = sn[channels + c[j]];
-        h2[j] = sn[2 * channels + c[j]];
-      }
-    }
     float v[4];
     float ss = 0.0f;
 #pragma unroll
@@ -495,15 +485,6 @@ __device__ __forceinline__ void GdpConvWave(
 #pragma unroll
       for (int j = 0; j < 4; ++j)
         o[c[j]] = v[j];
-    }
-    if (snap != nullptr && t + 1 < rows) {
-      float* sn = snap + static_cast<std::size_t>(t) * 3 * channels;
-#pragma unroll
-      for (int j = 0; j < 4; ++j) {
-        sn[c[j]] = h0[j];
-        sn[channels + c[j]] = h1[j];
-        sn[2 * channels + c[j]] = h2[j];
-      }
     }
   }
   if (move_hist)
@@ -590,17 +571,15 @@ struct GdpRecurLog {
 
 /// grid (heads, 64 / 32). Each value row j of a head carries S[:, j] across
 /// the tokens, eight lanes of 16 keys each.
-/// kSnap: the state after every row but the last to `snap` (verification).
 /// Block (h, by) of GdpRecurKernel; `red` is its kRecurThreads floats of
 /// 16-byte aligned LDS.
-template<bool kSnap, int kAhead = kRecurAhead, class Log = std::nullptr_t>
+template<int kAhead = kRecurAhead, class Log = std::nullptr_t>
 __device__ __forceinline__ void GdpRecurBlock(
     int h, int by, int tid, float* red, float* __restrict__ state,
     const float* __restrict__ conv, const float* __restrict__ beta,
     const float* __restrict__ g, float* __restrict__ out, int ldo, int rows,
-    float* __restrict__ snap, int tree_mode, const Log& log = {}) {
+    int tree_mode = 0, const Log& log = {}) {
   constexpr bool kLog = !std::is_same_v<Log, std::nullptr_t>;
-  static_assert(!(kSnap && kLog), "snapshots or a row log");
   const int j = by * kRecurRowsPerBlock + tid / kRecurLanes;
   const int sub = tid % kRecurLanes;
   const unsigned threadIdx_x = static_cast<unsigned>(tid);
@@ -684,20 +663,6 @@ __device__ __forceinline__ void GdpRecurBlock(
     for (int d = 0; d < kAhead; ++d) {
       const int t = t0 + d;
       if (t < rows) {
-        if constexpr (kSnap) {
-          if (tree_mode != 0 && t == 3) {
-            const int parent = tree_mode == 1 ? 0 : 1;
-            const float* sn =
-                snap +
-                static_cast<std::size_t>(parent) * kGdpHeads * kGdpValue *
-                    kGdpKey +
-                (static_cast<std::size_t>(h) * kGdpValue + j) * kGdpKey +
-                sub * kRecurKeys;
-#pragma unroll
-            for (int i = 0; i < kRecurKeys; ++i)
-              s[i] = sn[i];
-          }
-        }
         if constexpr (kLog) {
           if (log.parent != nullptr && tree_mode != 0 && t == 3)
 #pragma unroll
@@ -739,16 +704,6 @@ __device__ __forceinline__ void GdpRecurBlock(
 #pragma unroll
             for (int i = 0; i < kRecurKeys; ++i)
               log.parent[tid * kRecurKeys + i] = s[i];
-        }
-        if (kSnap && t + 1 < rows) {
-          float* sn =
-              snap +
-              static_cast<std::size_t>(t) * kGdpHeads * kGdpValue * kGdpKey +
-              (static_cast<std::size_t>(h) * kGdpValue + j) * kGdpKey +
-              sub * kRecurKeys;
-#pragma unroll
-          for (int i = 0; i < kRecurKeys; ++i)
-            sn[i] = s[i];
         }
       }
       load(min(t + kAhead, rows - 1), buf[d]);
