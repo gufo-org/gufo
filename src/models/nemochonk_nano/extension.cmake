@@ -99,6 +99,7 @@ if(TARGET gufo_nemochonk_nano_hip)
       hip/nemochonk_draft_head.hip
       hip/nemochonk_head_screen.hip
       hip/nemochonk_kernels.hip
+      hip/nemochonk_mega_batch.hip
       hip/nemochonk_mega_gdp.hip
       hip/nemochonk_mega_misc.hip
       hip/nemochonk_prefill.hip

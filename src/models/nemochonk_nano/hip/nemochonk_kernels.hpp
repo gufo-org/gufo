@@ -257,6 +257,26 @@ void IndexerScores(hipStream_t s, const float* q, const float* w, float w_scale,
                    const __half* keys, int n_kv, int pos0, int rows,
                    float* score, int ld, int tree_mode = 0);
 
+/// One lane of IndexerScoresLanes: IndexerScores' operands (rows <= 8).
+struct IdxScoreLane {
+  const float* q{};
+  const float* w{};
+  const __half* keys{};
+  int n_kv{0};
+  int pos0{0};
+  int rows{0};
+  float* score{};
+  int ld{0};
+};
+struct IdxScoreLanes {
+  static constexpr int kMax = 8;
+  int n{0};
+  IdxScoreLane lane[kMax]{};
+};
+/// IndexerScores (tree mode 0) of every lane in one launch: the same values.
+void IndexerScoresLanes(hipStream_t s, const IdxScoreLanes& lanes,
+                        float w_scale);
+
 /// IndexerScores on the matrix cores, for prompt passes: keys are exact in
 /// F16 and q splits into F16 hi + lo, so the dots keep F32 accuracy (they
 /// differ from IndexerScores in rounding). A score does not depend on `rows`.

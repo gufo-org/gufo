@@ -566,17 +566,18 @@ constexpr int kIdxQStride = kIdxHeads * kIdxDim + 8;  // halves (bank-free)
 /// 16-key tiles against up to 8 query tokens in one 16x16x16 WMMA per 16-dim
 /// step, emitting coalesced 16-float score stores per half-wave. Bit-identical
 /// across rows = 1..8 and to prefill IndexerScoreMmaKernel.
-__global__ __launch_bounds__(256, 4) void IndexerScoreDecodeMmaKernel(
-    const float* __restrict__ q, const float* __restrict__ w, float w_scale,
-    const __half* __restrict__ keys, int n_kv, int pos0, int rows,
-    float* __restrict__ score, int ld, int tree_mode) {
+/// Block (bx, by) of IndexerScoreDecodeMmaKernel.
+__device__ __forceinline__ void IndexerScoreDecodeBlock(
+    int bx, int by, const float* __restrict__ q, const float* __restrict__ w,
+    float w_scale, const __half* __restrict__ keys, int n_kv, int pos0,
+    int rows, float* __restrict__ score, int ld, int tree_mode) {
   __shared__ __attribute__((aligned(16))) _Float16 qs[8][kIdxQStride];
   __shared__ float ws[8][kIdxHeads];
   const int tid = threadIdx.x, lane = tid % kWave, wave = tid / kWave;
   const int ln = lane & 15, hi = lane >> 4;
-  const int t0 = blockIdx.x * 8;
+  const int t0 = bx * 8;
   const int last_key = pos0 + min(t0 + 7, rows - 1);
-  if (static_cast<int>(blockIdx.y) * kIdxTileKeys > last_key)
+  if (by * kIdxTileKeys > last_key)
     return;
   for (int i = tid; i < 8 * (kIdxHeads * kIdxDim / 4); i += 256) {
     const int tt = i >> 7;
@@ -598,7 +599,7 @@ __global__ __launch_bounds__(256, 4) void IndexerScoreDecodeMmaKernel(
   const int row_base = t0 + hi;
   const std::size_t step2 = static_cast<std::size_t>(ld) * 2;
   for (int tile = 0; tile < kIdxTileKeys / 16 / 8; ++tile) {
-    const int k0 = blockIdx.y * kIdxTileKeys + (wave * 4 + tile) * 16;
+    const int k0 = by * kIdxTileKeys + (wave * 4 + tile) * 16;
     if (k0 >= n_kv || k0 > last_key)
       break;
     const __half* kr =
@@ -637,6 +638,24 @@ __global__ __launch_bounds__(256, 4) void IndexerScoreDecodeMmaKernel(
       sp += step2;
     }
   }
+}
+
+__global__ __launch_bounds__(256, 4) void IndexerScoreDecodeMmaKernel(
+    const float* __restrict__ q, const float* __restrict__ w, float w_scale,
+    const __half* __restrict__ keys, int n_kv, int pos0, int rows,
+    float* __restrict__ score, int ld, int tree_mode) {
+  IndexerScoreDecodeBlock(static_cast<int>(blockIdx.x),
+                          static_cast<int>(blockIdx.y), q, w, w_scale, keys,
+                          n_kv, pos0, rows, score, ld, tree_mode);
+}
+
+/// grid (lanes, key tiles): IndexerScoreDecodeMmaKernel's block (0, y) of
+/// lane x (at most 8 rows a lane).
+__global__ __launch_bounds__(256, 4) void IndexerScoreLanesKernel(
+    IdxScoreLanes lanes, float w_scale) {
+  const IdxScoreLane& L = lanes.lane[blockIdx.x];
+  IndexerScoreDecodeBlock(0, static_cast<int>(blockIdx.y), L.q, L.w, w_scale,
+                          L.keys, L.n_kv, L.pos0, L.rows, L.score, L.ld, 0);
 }
 
 /// grid (ceil(rows / 32), ceil(n_kv / 512)), 8 waves. The block's 32 tokens'
@@ -4221,6 +4240,18 @@ void IndexerScores(hipStream_t s, const float* q, const float* w, float w_scale,
   IndexerScoreDecodeMmaKernel<<<
       dim3(Blocks(rows, 8), Blocks(n_kv, kIdxTileKeys)), 256, 0, s>>>(
       q, w, w_scale, keys, n_kv, pos0, rows, score, ld, tree_mode);
+}
+
+void IndexerScoresLanes(hipStream_t s, const IdxScoreLanes& lanes,
+                        float w_scale) {
+  int tiles = 0;
+  for (int l = 0; l < lanes.n; ++l) {
+    const int t = static_cast<int>(Blocks(lanes.lane[l].n_kv, kIdxTileKeys));
+    tiles = t > tiles ? t : tiles;
+  }
+  if (lanes.n > 0 && tiles > 0)
+    IndexerScoreLanesKernel<<<dim3(lanes.n, tiles), 256, 0, s>>>(lanes,
+                                                                 w_scale);
 }
 
 void IndexerScoresMma(hipStream_t s, const float* q, const float* w,

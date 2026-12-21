@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "src/models/nemochonk_nano/hip/nemochonk_mega_batch.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_mega_gdp.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_mega_misc.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_prefill.hpp"
@@ -961,7 +962,8 @@ std::unique_ptr<Engine> Engine::Load(
       Check(hipEventCreateWithFlags(ev, hipEventDisableTiming), "side events");
     // Shared by GdpDecodeFused and GdpLayerMega (both leave it zeroed).
     const std::size_t sync_bytes =
-        std::max(hipk::GdpDecodeSyncBytes(), hipk::GdpMegaSyncBytes());
+        std::max({hipk::GdpDecodeSyncBytes(), hipk::GdpMegaSyncBytes(),
+                  hipk::GdpBatchSyncBytes()});
     e->gdp_sync_ =
         Alloc<unsigned>(sync_bytes / sizeof(unsigned), "GDP decode counters");
     e->owned_.push_back(e->gdp_sync_);
@@ -1316,42 +1318,93 @@ void Engine::BatchMixer(const DeviceBlock& b, int il, Scratch& sc, int rows) {
   const auto row = [](auto* base, int r, std::size_t ld) {
     return base + static_cast<std::size_t>(r) * ld;
   };
-  Mm(sc, b.mqa_proj, sc.xa, kLdE, sc.proj, Fused::kMqaRows, rows,
-     hipk::Epilogue::kStore);
-  hipk::LayerNorm(st, sc.proj + Fused::kMqaIdxK, Fused::kMqaRows, b.idx_k_norm,
-                  b.idx_k_norm_b, sc.idxk, C::kIdxDim, C::kIdxDim, rows,
-                  config_.ln_eps);
   bool any_sparse = false;
   for (int l = 0; l < sc.nlanes; ++l) {
     const Lane& L = sc.lanes[l];
-    Session::Mqa& m = L.s->mqa[il];
-    const int p = static_cast<int>(L.pos0);
-    const float* pr = row(sc.proj, L.row0, Fused::kMqaRows);
-    hipk::StoreF16Rows(st, pr + Fused::kMqaK, Fused::kMqaRows, m.k, C::kHeadDim,
-                       p, L.rows);
-    hipk::StoreF16Rows(st, pr + Fused::kMqaV, Fused::kMqaRows, m.v, C::kHeadDim,
-                       p, L.rows);
-    hipk::StoreF16Rows(st, row(sc.idxk, L.row0, C::kIdxDim), C::kIdxDim, m.idx,
-                       C::kIdxDim, p, L.rows);
     any_sparse =
         any_sparse || L.pos0 + static_cast<std::size_t>(L.rows) > C::kIdxTopK;
   }
+  // As in MqaMixer: the indexer's head weights on the side stream, beside
+  // the projection.
+  const bool side = any_sparse && side_ != nullptr;
+  if (side) {
+    Check(hipEventRecord(fork_ev_, st), "indexer weights fork");
+    Check(hipStreamWaitEvent(side_, fork_ev_, 0), "indexer weights fork");
+    hipk::GemvDense(side_, b.idx_proj, sc.xa, kLdE, sc.iw, C::kIdxHeads, rows);
+    Check(hipEventRecord(lat_ev_, side_), "indexer weights");
+  }
+  Mm(sc, b.mqa_proj, sc.xa, kLdE, sc.proj, Fused::kMqaRows, rows,
+     hipk::Epilogue::kStore);
+  // Every lane's K/V/index rows (and the indexer query's LayerNorm) in one
+  // launch.
+  static_assert(kMaxVerifyBatch <= hipk::kMqaMaxLanes &&
+                kMaxDecodeBatch <= hipk::kMqaMaxLanes &&
+                kMaxVerifyBatch <= hipk::kAttnMaxLanes &&
+                kMaxDecodeBatch <= hipk::kAttnMaxLanes &&
+                kMaxVerifyBatch <= hipk::kBatchMaxLanes &&
+                kMaxDecodeBatch <= hipk::kBatchMaxLanes);
+  hipk::MqaCacheLanes caches;
+  for (int l = 0; l < sc.nlanes; ++l) {
+    const Lane& L = sc.lanes[l];
+    Session::Mqa& m = L.s->mqa[il];
+    caches.lane[caches.n++] = {m.k, m.v, m.idx, static_cast<int>(L.pos0),
+                               L.row0};
+  }
+  hipk::MqaProjEpilogueLanes(
+      st, sc.proj, Fused::kMqaRows, Fused::kMqaK, Fused::kMqaV, Fused::kMqaIdxK,
+      caches, rows, b.idx_k_norm, b.idx_k_norm_b, sc.xa, kLdE, b.idx_q_norm,
+      b.idx_q_norm_b, any_sparse ? sc.xq : nullptr, config_.ln_eps);
   if (any_sparse) {
-    hipk::LayerNorm(st, sc.xa, kLdE, b.idx_q_norm, b.idx_q_norm_b, sc.xq,
-                    C::kEmbd, C::kEmbd, rows, config_.ln_eps);
     Mm(sc, b.idx_q_b, sc.xq, C::kEmbd, sc.iq, C::kIdxDim * C::kIdxHeads, rows,
        hipk::Epilogue::kStore);
-    hipk::GemvDense(st, b.idx_proj, sc.xa, kLdE, sc.iw, C::kIdxHeads, rows);
+    if (side)
+      Check(hipStreamWaitEvent(st, lat_ev_, 0), "indexer weights");
+    else
+      hipk::GemvDense(st, b.idx_proj, sc.xa, kLdE, sc.iw, C::kIdxHeads, rows);
   }
   const float w_scale =
       1.0f / std::sqrt(static_cast<float>(C::kIdxDim * C::kIdxHeads));
+  // Lanes scored by IndexerScores + TopK: all lanes' score rows at once
+  // (lane by lane in sc.score), then one launch each for the scores and the
+  // TopKSmall selections, when they fit.
+  const auto score_ld = [](std::size_t n_kv) {
+    return (n_kv + 3u) & ~std::size_t{3};
+  };
+  const auto plain = [&](const Lane& L) {
+    const std::size_t n_kv = L.pos0 + static_cast<std::size_t>(L.rows);
+    return n_kv > C::kIdxTopK && !(L.pos0 >= 65536 && L.rows <= 8);
+  };
+  std::size_t lanes_used = 0;
+  for (int l = 0; l < sc.nlanes; ++l) {
+    const Lane& L = sc.lanes[l];
+    if (plain(L))
+      lanes_used += static_cast<std::size_t>(L.rows) *
+                    score_ld(L.pos0 + static_cast<std::size_t>(L.rows));
+  }
+  const bool lanes_scores = lanes_used <= sc.score_floats;
+  hipk::IdxScoreLanes scores;
+  int score_row0[hipk::IdxScoreLanes::kMax]{};
+  std::size_t score_off = 0;
+  hipk::AttnLanes attn;
   for (int l = 0; l < sc.nlanes; ++l) {
     const Lane& L = sc.lanes[l];
     Session::Mqa& m = L.s->mqa[il];
     const int p0 = static_cast<int>(L.pos0);
     const std::size_t n_kv = L.pos0 + static_cast<std::size_t>(L.rows);
     const bool sparse = n_kv > C::kIdxTopK;
-    if (sparse) {
+    if (sparse && plain(L) && lanes_scores) {
+      const std::size_t ld = score_ld(n_kv);
+      score_row0[scores.n] = L.row0;
+      scores.lane[scores.n++] = {row(sc.iq, L.row0, C::kIdxDim * C::kIdxHeads),
+                                 row(sc.iw, L.row0, C::kIdxHeads),
+                                 m.idx,
+                                 static_cast<int>(n_kv),
+                                 p0,
+                                 L.rows,
+                                 sc.score + score_off,
+                                 static_cast<int>(ld)};
+      score_off += static_cast<std::size_t>(L.rows) * ld;
+    } else if (sparse) {
       if (p0 >= 65536 && L.rows <= 8 &&
           hipk::IndexerTopKDecodeFiltered(
               st, row(sc.iq, L.row0, C::kIdxDim * C::kIdxHeads),
@@ -1384,11 +1437,53 @@ void Engine::BatchMixer(const DeviceBlock& b, int il, Scratch& sc, int rows) {
         }
       }
     }
-    hipk::Attention(st, row(sc.proj, L.row0, Fused::kMqaRows), Fused::kMqaRows,
-                    m.k, m.v, p0, L.rows,
-                    sparse ? row(sc.sel, L.row0, C::kIdxTopK) : nullptr,
-                    sparse ? sc.count + L.row0 : nullptr, C::kIdxTopK,
-                    row(sc.o, L.row0, kLdQ), kLdQ, sc.score);
+    attn.lane[attn.n++] = {m.k, m.v, p0, L.row0, L.rows, sparse};
+  }
+  if (scores.n > 0) {
+    hipk::IndexerScoresLanes(st, scores, w_scale);
+    hipk::TopKLanes small;
+    for (int i = 0; i < scores.n; ++i) {
+      const hipk::IdxScoreLane& S = scores.lane[i];
+      small.lane[small.n++] = {S.score, S.ld, S.pos0, score_row0[i], S.rows};
+    }
+    // TopKSmall's lanes in one launch, the rest lane by lane (scratch after
+    // every lane's scores).
+    const unsigned done =
+        hipk::TopKSmallLanes(st, small, C::kIdxTopK, sc.sel, sc.count);
+    for (int i = 0; i < small.n; ++i) {
+      if ((done >> i) & 1u)
+        continue;
+      const hipk::TopKLane& T = small.lane[i];
+      const std::size_t need =
+          (hipk::TopKScratchBytes(T.rows, T.pos0 + T.rows) + sizeof(float) -
+           1) /
+          sizeof(float);
+      const std::size_t used = (score_off + 3u) & ~std::size_t{3};
+      void* topk_scratch = (T.rows <= 8 && used + need <= sc.score_floats)
+                               ? static_cast<void*>(sc.score + used)
+                               : nullptr;
+      hipk::TopK(st, T.score, T.ld, T.pos0, T.rows, C::kIdxTopK,
+                 row(sc.sel, T.row0, C::kIdxTopK), sc.count + T.row0,
+                 topk_scratch);
+    }
+  }
+  // Every lane's attention in one launch when each lane's own call would
+  // run AttentionSplitCombine; else lane by lane.
+  if (!hipk::AttentionSplitCombineLanes(st, sc.proj, Fused::kMqaRows, attn,
+                                        sc.sel, sc.count, C::kIdxTopK, sc.o,
+                                        kLdQ, sc.score)) {
+    for (int l = 0; l < sc.nlanes; ++l) {
+      const Lane& L = sc.lanes[l];
+      Session::Mqa& m = L.s->mqa[il];
+      const int p0 = static_cast<int>(L.pos0);
+      const bool sparse =
+          L.pos0 + static_cast<std::size_t>(L.rows) > C::kIdxTopK;
+      hipk::Attention(st, row(sc.proj, L.row0, Fused::kMqaRows),
+                      Fused::kMqaRows, m.k, m.v, p0, L.rows,
+                      sparse ? row(sc.sel, L.row0, C::kIdxTopK) : nullptr,
+                      sparse ? sc.count + L.row0 : nullptr, C::kIdxTopK,
+                      row(sc.o, L.row0, kLdQ), kLdQ, sc.score);
+    }
   }
   Mm(sc, b.mqa_out, sc.o, kLdQ, sc.upd, kLdU, rows, hipk::Epilogue::kStore);
 }
@@ -1593,6 +1688,48 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
     mega = hipk::GdpLayerMega(st, a);
     return mega != hipk::GdpMegaRan::kNo;
   };
+  // Batched lanes: the projection and every lane's conv, prep, recurrence
+  // and gated norm in one launch.
+  const auto gdp_batch = [&]() {
+    if (gdp_sync_ == nullptr)
+      return false;
+    hipk::GdpBatchArgs a;
+    a.rows = rows;
+    a.nlanes = sc.nlanes;
+    for (int l = 0; l < sc.nlanes; ++l) {
+      const Lane& L = sc.lanes[l];
+      float* lsnap = LaneSnap(L, il);
+      a.lane[l] = {L.s->gdp[il].conv,
+                   L.s->gdp[il].state,
+                   lsnap,
+                   lsnap != nullptr
+                       ? lsnap + (kMaxVerifyRows - 1) * kGdpStateFloats
+                       : nullptr,
+                   L.row0,
+                   L.rows};
+    }
+    a.proj_w = b.gdp_proj;
+    a.x = sc.xa;
+    a.ldx = kLdE;
+    a.proj = sc.proj;
+    a.ld_proj = Fused::kGdpRows;
+    a.conv_w = b.gdp_conv;
+    a.conv = sc.conv;
+    a.alpha_off = Fused::kGdpAlpha;
+    a.beta_off = Fused::kGdpBeta;
+    a.a = b.gdp_a;
+    a.dt_bias = b.gdp_dt_bias;
+    a.beta = sc.beta;
+    a.g = sc.g;
+    a.out = sc.o;
+    a.ldo = kLdGdp;
+    a.gate = sc.proj + Fused::kGdpGate;
+    a.ld_gate = Fused::kGdpRows;
+    a.norm = b.gdp_norm;
+    a.eps = eps;
+    a.sync = gdp_sync_;
+    return hipk::GdpBatchMega(st, a);
+  };
   if (b.kind.mixer == Mixer::kGdp) {
     auto& g = s.gdp[il];
     float* snap = nullptr;
@@ -1622,6 +1759,8 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
                           b.gdp_conv, g.conv, sc.conv, C::kGdpChannels,
                           C::kGdpQ + C::kGdpK, rows,
                           sc.captures > 0 ? &cap : nullptr);
+    } else if (sc.lanes != nullptr && gdp_batch()) {
+      fused = true;
     } else if (sc.lanes != nullptr) {
       // Each lane's conv on its own session's history, as that session's
       // Decode or Verify of the lane's rows.
@@ -2216,6 +2355,67 @@ void Engine::LaneFollow(const Lane& L, int keep) {
         "h_last");
 }
 
+bool Engine::LanesFollowOne(std::span<const Lane> lanes) {
+  using C = Config;
+  Scratch& sc = *decode_scratch_;
+  const int n = static_cast<int>(lanes.size());
+  if (n < 1 || n > kMaxVerifyRows)  // lane_h_ rows
+    return false;
+  // Each lane's MtpRows of LaneFollow(L, 1): MTP row pos0 - 1 from h_last
+  // and the lane's token, kv only.
+  for (int r = 0; r < n; ++r) {
+    const Lane& L = lanes[r];
+    const Session& s = *L.s;
+    if (L.row0 != r || L.rows != 1 || L.pos0 == 0 || s.mtp_rows_ >= L.pos0)
+      return false;
+    for (const Session::InputRows& in : s.input_rows_)
+      if (in.first <= L.pos0 && L.pos0 < in.first + in.count)
+        return false;
+  }
+  const hipStream_t st = stream_;
+  const float eps = config_.rms_eps;
+  const DeviceBlock& b = mtp_block_;
+  hipk::CopyList hin;
+  hipk::MqaCacheLanes caches;
+  for (int r = 0; r < n; ++r) {
+    Session& s = *lanes[r].s;
+    const std::size_t first = lanes[r].pos0 - 1;
+    s.BackMtpRows(first, first + 1);
+    hin.src[hin.n] = s.h_last_;
+    hin.dst[hin.n] = lane_h_ + static_cast<std::size_t>(r) * C::kEmbd;
+    hin.floats[hin.n++] = C::kEmbd;
+    caches.lane[caches.n++] = {s.mtp.k, s.mtp.v, s.mtp.idx,
+                               static_cast<int>(first), r};
+  }
+  hipk::CopyRegions(st, hin);
+  hipk::MtpInput(st, token_embd_.qs, token_embd_.d, token_embd_.k,
+                 token_embd_.ldq, sc.tokens, n, sc.xf, lane_h_, mtp_enorm_,
+                 mtp_hnorm_, sc.hid, kLdHid, eps);
+  Mm(sc, mtp_eh_proj_, sc.hid, kLdHid, sc.mx, kLdU, n, hipk::Epilogue::kStore);
+  hipk::RmsNorm(st, sc.mx, kLdU, b.attn_norm, sc.xa, kLdE, C::kEmbd, n, eps);
+  // MqaStoreKv's kv-only rows, then every lane's cache rows in one launch.
+  hipk::Q8Matrix kv = b.mqa_proj;
+  kv.qs += static_cast<std::size_t>(Fused::kMqaK) * kv.ldq;
+  kv.d += static_cast<std::size_t>(Fused::kMqaK) * (kv.k / 32);
+  kv.n = Fused::kMqaRows - Fused::kMqaK;
+  Mm(sc, kv, sc.xa, kLdE, sc.proj + Fused::kMqaK, Fused::kMqaRows, n,
+     hipk::Epilogue::kStore);
+  hipk::MqaProjEpilogueLanes(
+      st, sc.proj, Fused::kMqaRows, Fused::kMqaK, Fused::kMqaV, Fused::kMqaIdxK,
+      caches, n, b.idx_k_norm, b.idx_k_norm_b, sc.xa, kLdE, b.idx_q_norm,
+      b.idx_q_norm_b, nullptr, config_.ln_eps);
+  hipk::CopyList hout;
+  for (int r = 0; r < n; ++r) {
+    Session& s = *lanes[r].s;
+    s.mtp_rows_ = std::max(s.mtp_rows_, lanes[r].pos0);
+    hout.src[hout.n] = sc.xh + static_cast<std::size_t>(r) * C::kEmbd;
+    hout.dst[hout.n] = s.h_last_;
+    hout.floats[hout.n++] = C::kEmbd;
+  }
+  hipk::CopyRegions(st, hout);
+  return true;
+}
+
 void Engine::DecodeBatch(std::span<Session* const> sessions,
                          std::span<const std::int32_t> tokens,
                          std::optional<float> screen) {
@@ -2250,11 +2450,13 @@ void Engine::DecodeBatch(std::span<Session* const> sessions,
                            C::kEmbd * sizeof(float), hipMemcpyDeviceToDevice,
                            stream_),
             "screen head input");
-    // As after a one-row Decode (MtpFollow with keep 1).
-    if (mtp_loaded_)
-      LaneFollow(L, 1);
-    L.s->pos_ = L.pos0 + 1;
   }
+  // As after a one-row Decode (MtpFollow with keep 1).
+  if (mtp_loaded_ && !LanesFollowOne(lanes))
+    for (const Lane& L : lanes)
+      LaneFollow(L, 1);
+  for (const Lane& L : lanes)
+    L.s->pos_ = L.pos0 + 1;
 }
 
 void Engine::VerifyBatch(std::span<Session* const> sessions,

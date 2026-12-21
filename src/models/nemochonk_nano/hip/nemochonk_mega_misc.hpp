@@ -24,6 +24,30 @@ void MqaProjEpilogue(hipStream_t s, const float* proj, int ld_proj, int k_off,
                      const float* q_norm, const float* q_norm_b, float* xq,
                      float eps);
 
+/// One session's rows [row0, ...) of an MqaProjEpilogueLanes launch.
+struct MqaCacheLane {
+  __half* k_cache{};
+  __half* v_cache{};
+  __half* idx_cache{};
+  int pos0{0};
+  int row0{0};
+};
+inline constexpr int kMqaMaxLanes = 8;
+struct MqaCacheLanes {
+  int n{0};
+  MqaCacheLane lane[kMqaMaxLanes]{};
+};
+
+/// MqaProjEpilogue of a batch in one launch: row t's key, value and
+/// indexer key go to the caches of its lane (the last lane with row0 <= t)
+/// at the lane's pos0 + t - row0; xq (when not null) for every row.
+void MqaProjEpilogueLanes(hipStream_t s, const float* proj, int ld_proj,
+                          int k_off, int v_off, int idx_off,
+                          const MqaCacheLanes& lanes, int rows,
+                          const float* k_norm, const float* k_norm_b,
+                          const float* xa, int ldxa, const float* q_norm,
+                          const float* q_norm_b, float* xq, float eps);
+
 /// RmsNorm / EmbedQ8 for rows of 3,072 values (the row in registers, every
 /// load in flight at once): the same values. False (launching nothing) for
 /// other widths.
@@ -66,6 +90,26 @@ bool ArgmaxFast(hipStream_t s, const float* x, int ld, int n, int rows,
 bool TopKSmall(hipStream_t s, const float* score, int ld, int pos0, int rows,
                int k, std::int32_t* sel, std::int32_t* count);
 
+/// One lane of TopKSmallLanes: its score rows (ld, at pos0) and its batch
+/// rows [row0, row0 + rows) of sel / count.
+struct TopKLane {
+  const float* score{};
+  int ld{0};
+  int pos0{0};
+  int row0{0};
+  int rows{0};
+};
+struct TopKLanes {
+  static constexpr int kMax = 8;
+  int n{0};
+  TopKLane lane[kMax]{};
+};
+/// TopKSmall of every lane in its range (pos0 + rows <= 4096, k == 2048)
+/// in one launch: the same ids and counts. Returns the mask of the lanes it
+/// selected for (bit l: lane l).
+unsigned TopKSmallLanes(hipStream_t s, const TopKLanes& lanes, int k,
+                        std::int32_t* sel, std::int32_t* count);
+
 /// AttentionSplitKernel + AttentionCombineKernel at 32 splits of at most 64
 /// keys a token (at most 2,048 keys: sparse selections, or dense rows up to
 /// position 2,047) in one launch: 512-thread split blocks load their keys and
@@ -78,5 +122,31 @@ bool AttentionSplitCombine(hipStream_t s, const float* q, int ldq,
                            int pos0, int rows, const std::int32_t* sel,
                            const std::int32_t* count, int sel_ld, float* out,
                            int ldo, float* part, int tree_mode);
+
+/// One session's rows [row0, row0 + rows) of an AttentionLanes launch: its
+/// caches, position and (sparse) selections at the batch rows' sel/count.
+struct AttnLane {
+  const __half* k_cache{};
+  const __half* v_cache{};
+  int pos0{0};
+  int row0{0};
+  int rows{0};
+  bool sparse{false};
+};
+inline constexpr int kAttnMaxLanes = 8;
+struct AttnLanes {
+  int n{0};
+  AttnLane lane[kAttnMaxLanes]{};
+};
+
+/// AttentionSplitCombine of every lane in one launch (all lanes' splits
+/// first, then the combine blocks): each lane's values are the ones its own
+/// AttentionSplitCombine computes. False (launching nothing) unless every
+/// lane is in that kernel's range and Attention would pick it (pos0 + rows
+/// >= 256), and the rows total at most 16.
+bool AttentionSplitCombineLanes(hipStream_t s, const float* q, int ldq,
+                                const AttnLanes& lanes, const std::int32_t* sel,
+                                const std::int32_t* count, int sel_ld,
+                                float* out, int ldo, float* part);
 
 }  // namespace gufo::models::nemochonk::hipk

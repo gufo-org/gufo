@@ -494,6 +494,10 @@ private:
                  std::span<const std::int32_t> tokens, float* logits);
   /// MtpFollow for a lane of the last batched pass that keeps `keep` rows.
   void LaneFollow(const Lane& lane, int keep);
+  /// LaneFollow(lane, 1) of every lane of a DecodeBatch, the MTP rows of
+  /// all lanes in one pass. False (doing nothing) when a lane's follow is
+  /// not exactly its one row before pos0.
+  bool LanesFollowOne(std::span<const Lane> lanes);
   /// The lane's snapshots of GDP block `il` (null: none recorded).
   [[nodiscard]] float* LaneSnap(const Lane& lane, int il) const;
   /// Restores the GDP states after verification row keep - 1 from `snap`.

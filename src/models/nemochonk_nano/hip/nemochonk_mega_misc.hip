@@ -287,20 +287,18 @@ __global__ __launch_bounds__(256) void MtpOutputKernel(
 
 constexpr int kEmbd = 3072, kIdxDim = 128, kMqaHeadDim = 256;
 
-/// grid (3 or 4, rows), 256 threads: task 0 stores the row's key in the
-/// cache, task 1 its value, task 2 the LayerNorm of its indexer key (to the
-/// index cache), task 3 the indexer query's LayerNorm of the block input.
-__global__ __launch_bounds__(256) void MqaProjEpilogueKernel(
-    const float* __restrict__ proj, int ld_proj, int k_off, int v_off,
-    int idx_off, __half* __restrict__ k_cache, __half* __restrict__ v_cache,
-    __half* __restrict__ idx_cache, int pos0, const float* __restrict__ kn_w,
-    const float* __restrict__ kn_b, const float* __restrict__ xa, int ldxa,
-    const float* __restrict__ qn_w, const float* __restrict__ qn_b,
-    float* __restrict__ xq, float eps) {
-  __shared__ float red[32];
-  const int task = blockIdx.x, t = blockIdx.y;
-  const float* pr = proj + static_cast<std::size_t>(t) * ld_proj;
-  const std::size_t p = static_cast<std::size_t>(pos0 + t);
+/// Task `task` of row t (cache position p), 256 threads: task 0 stores the
+/// row's key in the cache, task 1 its value, task 2 the LayerNorm of its
+/// indexer key (to the index cache), task 3 the indexer query's LayerNorm of
+/// the block input.
+__device__ __forceinline__ void MqaEpilogueTask(
+    int task, int t, std::size_t p, const float* __restrict__ pr, int k_off,
+    int v_off, int idx_off, __half* __restrict__ k_cache,
+    __half* __restrict__ v_cache, __half* __restrict__ idx_cache,
+    const float* __restrict__ kn_w, const float* __restrict__ kn_b,
+    const float* __restrict__ xa, int ldxa, const float* __restrict__ qn_w,
+    const float* __restrict__ qn_b, float* __restrict__ xq, float eps,
+    float* red) {
   if (task < 2) {
     const int i = threadIdx.x;
     __half* c = task == 0 ? k_cache : v_cache;
@@ -315,6 +313,42 @@ __global__ __launch_bounds__(256) void MqaProjEpilogueKernel(
     LayerNormRow<kEmbd>(xa + static_cast<std::size_t>(t) * ldxa, qn_w, qn_b,
                         eps, red, [&](int i, float v) { o[i] = v; });
   }
+}
+
+/// grid (3 or 4, rows): MqaEpilogueTask (blockIdx.x, blockIdx.y).
+__global__ __launch_bounds__(256) void MqaProjEpilogueKernel(
+    const float* __restrict__ proj, int ld_proj, int k_off, int v_off,
+    int idx_off, __half* __restrict__ k_cache, __half* __restrict__ v_cache,
+    __half* __restrict__ idx_cache, int pos0, const float* __restrict__ kn_w,
+    const float* __restrict__ kn_b, const float* __restrict__ xa, int ldxa,
+    const float* __restrict__ qn_w, const float* __restrict__ qn_b,
+    float* __restrict__ xq, float eps) {
+  __shared__ float red[32];
+  const int task = blockIdx.x, t = blockIdx.y;
+  MqaEpilogueTask(task, t, static_cast<std::size_t>(pos0 + t),
+                  proj + static_cast<std::size_t>(t) * ld_proj, k_off, v_off,
+                  idx_off, k_cache, v_cache, idx_cache, kn_w, kn_b, xa, ldxa,
+                  qn_w, qn_b, xq, eps, red);
+}
+
+/// MqaProjEpilogueKernel over lanes: batch row blockIdx.y writes to its
+/// lane's caches at the lane's position.
+__global__ __launch_bounds__(256) void MqaProjEpilogueLanesKernel(
+    const float* __restrict__ proj, int ld_proj, int k_off, int v_off,
+    int idx_off, MqaCacheLanes lanes, const float* __restrict__ kn_w,
+    const float* __restrict__ kn_b, const float* __restrict__ xa, int ldxa,
+    const float* __restrict__ qn_w, const float* __restrict__ qn_b,
+    float* __restrict__ xq, float eps) {
+  __shared__ float red[32];
+  const int task = blockIdx.x, t = blockIdx.y;
+  int l = 0;
+  while (l + 1 < lanes.n && lanes.lane[l + 1].row0 <= t)
+    ++l;
+  const MqaCacheLane& L = lanes.lane[l];
+  MqaEpilogueTask(task, t, static_cast<std::size_t>(L.pos0 + t - L.row0),
+                  proj + static_cast<std::size_t>(t) * ld_proj, k_off, v_off,
+                  idx_off, L.k_cache, L.v_cache, L.idx_cache, kn_w, kn_b, xa,
+                  ldxa, qn_w, qn_b, xq, eps, red);
 }
 
 // ---- indexer top-k ---------------------------------------------------------
@@ -478,6 +512,23 @@ __global__ __launch_bounds__(kTopKThreads) void TopKSmallKernel(
     std::int32_t* __restrict__ sel, std::int32_t* __restrict__ count) {
   __shared__ TopKLds lds;
   TopKSmallRow<kTopKThreads>(lds, blockIdx.x, score, ld, pos0, sel, count);
+}
+
+/// TopKSmallKernel over lanes: block b is row b - first[l] of lane l.
+__global__ __launch_bounds__(kTopKThreads) void TopKSmallLanesKernel(
+    TopKLanes lanes, std::int32_t* __restrict__ sel,
+    std::int32_t* __restrict__ count) {
+  __shared__ TopKLds lds;
+  const int b = blockIdx.x;
+  int l = 0, first = 0;
+  while (b >= first + lanes.lane[l].rows) {
+    first += lanes.lane[l].rows;
+    ++l;
+  }
+  const TopKLane& L = lanes.lane[l];
+  TopKSmallRow<kTopKThreads>(lds, b - first, L.score, L.ld, L.pos0,
+                             sel + static_cast<std::size_t>(L.row0) * kTopKKeys,
+                             count + L.row0);
 }
 
 // ---- argmax ----------------------------------------------------------------
@@ -899,7 +950,86 @@ __global__ __launch_bounds__(kAttnThreads) void AttentionSplitCombineKernel(
             out, ldo, tree_mode, g_attn_sync[t]);
 }
 
+/// AttentionSplitCombineKernel over lanes: blocks [0, 32 rows) are the
+/// splits of batch row b / 32, the rest the combine blocks of row
+/// (b - 32 rows) / 8; each runs AttnBlock for its lane's operands, with the
+/// lane's rows and its own part region, as the lane's launch does.
+__global__ __launch_bounds__(kAttnThreads) void AttentionLanesKernel(
+    const float* __restrict__ q, int ldq, AttnLanes lanes,
+    const std::int32_t* __restrict__ sel,
+    const std::int32_t* __restrict__ count, int sel_ld, int rows,
+    float* __restrict__ part, float* __restrict__ out, int ldo) {
+  __shared__ AttnLds lds;
+  const int b = blockIdx.x, nsplit = kSplits * rows;
+  const int t = b < nsplit ? b / kSplits : (b - nsplit) / kCombineBlocks;
+  const int ab =
+      b < nsplit ? b % kSplits : kSplits + (b - nsplit) % kCombineBlocks;
+  int l = 0;
+  while (l + 1 < lanes.n && lanes.lane[l + 1].row0 <= t)
+    ++l;
+  const AttnLane& L = lanes.lane[l];
+  const std::size_t r0 = static_cast<std::size_t>(L.row0);
+  AttnBlock(lds, ab, t - L.row0, q + r0 * ldq, ldq, L.k_cache, L.v_cache,
+            L.pos0, L.sparse ? sel + r0 * sel_ld : nullptr,
+            L.sparse ? count + r0 : nullptr, sel_ld, L.rows,
+            part + r0 * kSplits * kHeads * kStride, out + r0 * ldo, ldo, 0,
+            g_attn_sync[t]);
+}
+
 }  // namespace
+
+void MqaProjEpilogueLanes(hipStream_t s, const float* proj, int ld_proj,
+                          int k_off, int v_off, int idx_off,
+                          const MqaCacheLanes& lanes, int rows,
+                          const float* k_norm, const float* k_norm_b,
+                          const float* xa, int ldxa, const float* q_norm,
+                          const float* q_norm_b, float* xq, float eps) {
+  if (rows <= 0)
+    return;
+  MqaProjEpilogueLanesKernel<<<dim3(xq != nullptr ? 4 : 3, rows), 256, 0, s>>>(
+      proj, ld_proj, k_off, v_off, idx_off, lanes, k_norm, k_norm_b, xa, ldxa,
+      q_norm, q_norm_b, xq, eps);
+}
+
+unsigned TopKSmallLanes(hipStream_t s, const TopKLanes& lanes, int k,
+                        std::int32_t* sel, std::int32_t* count) {
+  TopKLanes in;
+  unsigned done = 0;
+  int rows = 0;
+  for (int l = 0; l < lanes.n; ++l) {
+    const TopKLane& L = lanes.lane[l];
+    if (L.rows <= 0 || k != kTopKKeys || L.pos0 + L.rows > kTopKSmall)
+      continue;
+    in.lane[in.n++] = L;
+    done |= 1u << l;
+    rows += L.rows;
+  }
+  if (rows > 0)
+    TopKSmallLanesKernel<<<rows, kTopKThreads, 0, s>>>(in, sel, count);
+  return done;
+}
+
+bool AttentionSplitCombineLanes(hipStream_t s, const float* q, int ldq,
+                                const AttnLanes& lanes, const std::int32_t* sel,
+                                const std::int32_t* count, int sel_ld,
+                                float* out, int ldo, float* part) {
+  if (lanes.n < 1 || lanes.n > kAttnMaxLanes || part == nullptr)
+    return false;
+  int rows = 0;
+  for (int l = 0; l < lanes.n; ++l) {
+    const AttnLane& L = lanes.lane[l];
+    if (L.row0 != rows || L.rows < 1 || L.pos0 + L.rows < 256 ||
+        (!L.sparse && L.pos0 + L.rows > kSplits * kSplitKeys))
+      return false;
+    rows += L.rows;
+  }
+  if (rows > kMaxRows)
+    return false;
+  AttentionLanesKernel<<<(kSplits + kCombineBlocks) * rows, kAttnThreads, 0,
+                         s>>>(q, ldq, lanes, sel, count, sel_ld, rows, part,
+                              out, ldo);
+  return true;
+}
 
 bool RmsNormRows(hipStream_t s, const float* x, int ldx, const float* w,
                  float* out, int ldo, int dim, int rows, float eps,
