@@ -127,6 +127,7 @@ def main():
     assert "8589934592" in help_text
     assert "0 = auto, at most the disk budget and 1/8 available RAM" in help_text
     assert "--log-progress" in help_text
+    assert "--cache-events" in help_text
     assert "--enable-yarn" in help_text
     assert "--cache-ram-bytes <N|off>" in help_text
     for value in ("off", "0", "536870912"):

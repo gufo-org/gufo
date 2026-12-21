@@ -56,6 +56,16 @@ if (GUFO_BUILD_TOOLS)
   target_link_libraries(cache_slot_bench PRIVATE gufo_cache_fake)
 endif()
 
+# The event log hashes with gufo_core's SHA-256, which the platform-only
+# build does not have.
+if (TARGET gufo_core)
+  add_executable(cache_checkpoint_events_test checkpoint_events_test.cpp)
+  target_link_libraries(cache_checkpoint_events_test PRIVATE gufo_core)
+  target_compile_options(cache_checkpoint_events_test PRIVATE -UNDEBUG)
+  add_test(NAME cache_checkpoint_events_test COMMAND cache_checkpoint_events_test)
+  set_tests_properties(cache_checkpoint_events_test PROPERTIES LABELS "cpu;cache" TIMEOUT 30)
+endif()
+
 add_executable(cache_retention_test retention_test.cpp)
 target_link_libraries(cache_retention_test PRIVATE gufo_cache_fake)
 add_test(NAME cache_retention_test COMMAND cache_retention_test)

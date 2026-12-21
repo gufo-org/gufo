@@ -310,6 +310,13 @@ struct DiskCatalog::Impl {
   // and Shrink change it, and the tries count their own.
   std::size_t metadata_bytes{}, metadata_allowance;
   bool loading{true};
+  DiskCatalogObserver* observer{};
+  // Reports a valid record's removal; an invalid one was reported when it
+  // became invalid.
+  void Report(const Record& record, DiskRemoval why) const noexcept {
+    if (observer && !record.invalid)
+      observer->Removed(*record.description, why);
+  }
   static constexpr std::size_t kRecordBytes =
       sizeof(decltype(records)::value_type) +
       sizeof(decltype(lru)::value_type) + 128;
@@ -679,6 +686,7 @@ struct DiskCatalog::Impl {
     for (auto& [id, record] : records) {
       (void)id;
       if (!record.invalid && record.description->Quarantined()) {
+        Report(record, DiskRemoval::kInvalid);
         record.invalid = true;
         index->RemoveDurable(*record.description, true);
       }
@@ -758,6 +766,7 @@ struct DiskCatalog::Impl {
       if (result == DiskRetireResult::kPinned)
         continue;
       index->RemoveDurable(*description);
+      Report(record->second, DiskRemoval::kEvicted);
       Erase(record);
       if (result == DiskRetireResult::kRetired)
         return {std::move(description), tier == 0, tier == 2};
@@ -868,6 +877,7 @@ void DiskCatalog::Track(CheckpointId id, const DiskEvictionVisitor& retired) {
         *existing->second.description,
         existing->second.invalid ||
             existing->second.description->Quarantined());
+    impl_->Report(existing->second, DiskRemoval::kReplaced);
     impl_->Erase(existing);
   }
   // The tokens come from the store, or from recovery's hand-off into the
@@ -954,6 +964,19 @@ void DiskCatalog::Track(CheckpointId id, const DiskEvictionVisitor& retired) {
     impl_->Erase(record);
     throw;
   }
+  if (impl_->observer && !impl_->loading)
+    impl_->observer->Tracked(*record->second.description, tokens,
+                             record->second.used_at);
+}
+void DiskCatalog::SetObserver(DiskCatalogObserver* observer) {
+  impl_->observer = observer;
+  if (!observer)
+    return;
+  for (const auto& [id, record] : impl_->records)
+    if (!record.invalid)
+      (void)VisitTokens(CheckpointId{id}, [&](std::span<const Token> tokens) {
+        observer->Tracked(*record.description, tokens, record.used_at);
+      });
 }
 std::shared_ptr<const DiskDescription> DiskCatalog::Find(
     CheckpointId id) const {
@@ -999,6 +1022,8 @@ void DiskCatalog::Touch(CheckpointId id) {
   node.key() = {used, id.value};
   it->second.used = used;
   it->second.used_at = impl_->Now();
+  if (impl_->observer)
+    impl_->observer->Touched(id, it->second.used_at);
   it->second.reused_at = impl_->admitted_bytes;
   it->second.lent = false;
   impl_->lru.insert(std::move(node));
@@ -1018,6 +1043,7 @@ void DiskCatalog::Invalidate(bool private_file, DiskFileId file) {
     return;
   for (const auto checkpoint : it->second.checkpoints) {
     auto& record = impl_->records.at(checkpoint);
+    impl_->Report(record, DiskRemoval::kInvalid);
     record.invalid = true;
     const auto& description = *record.description;
     impl_->store->Invalidate(description.Manifest().checkpoint,
@@ -1086,6 +1112,7 @@ std::size_t DiskCatalog::RetireUnusedFor(std::chrono::seconds max_age,
       continue;
     const bool reused = current->second.reused_at.has_value();
     impl_->index->RemoveDurable(*description);
+    impl_->Report(current->second, DiskRemoval::kExpired);
     impl_->Erase(current);
     if (result == DiskRetireResult::kRetired) {
       ++count;

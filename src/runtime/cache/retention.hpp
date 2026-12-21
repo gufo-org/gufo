@@ -82,6 +82,8 @@ struct RetentionEvent {
   // other owners and metadata. A removal with external pins can free zero.
   std::size_t ledger_bytes{};
   std::size_t retained_payload_bytes{};
+  // The admitted checkpoint, during Emit only; null for other actions.
+  const Checkpoint* admitted{};
 };
 class RetentionEventSink {
 public:
@@ -226,7 +228,8 @@ private:
   void Erase(std::size_t, RetentionReason, std::uint32_t rank);
   void Emit(RetentionAction, RetentionReason, CheckpointId, Rows,
             RetentionPurpose, std::uint32_t, std::uint64_t,
-            std::size_t freed = 0) noexcept;
+            std::size_t freed = 0,
+            const Checkpoint* admitted = nullptr) noexcept;
   ResourceLedger& ledger_;
   PrefixIndex& index_;
   RetentionEventSink* sink_;

@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <filesystem>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -18,11 +19,13 @@
 #include <vector>
 
 #include "src/ext/host_budget.hpp"
+#include "src/runtime/cache/checkpoint_events.hpp"
 #include "src/runtime/cache/disk_catalog.hpp"
 #include "src/runtime/cache/retention.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/mem/ledger.hpp"
 #include "src/serving/text/component_text_cache.hpp"
+#include "src/serving/text/selection_partitions.hpp"
 
 namespace gufo::server::component_cache_detail {
 
@@ -273,8 +276,130 @@ private:
   std::size_t capacity_, size_{};
 };
 
+inline const char* RemovalReason(cache::RetentionReason reason) noexcept {
+  switch (reason) {
+    case cache::RetentionReason::kByteCapacity:
+      return "byte_capacity";
+    case cache::RetentionReason::kRecordCapacity:
+      return "record_capacity";
+    case cache::RetentionReason::kExactReplacement:
+      return "replaced";
+    case cache::RetentionReason::kEditedTail:
+      return "edited_tail";
+    case cache::RetentionReason::kInvalid:
+      return "invalid";
+    case cache::RetentionReason::kShutdown:
+      return "shutdown";
+    default:
+      return "explicit";
+  }
+}
+
+inline const char* RemovalReason(cache::DiskRemoval reason) noexcept {
+  switch (reason) {
+    case cache::DiskRemoval::kExpired:
+      return "expired";
+    case cache::DiskRemoval::kInvalid:
+      return "invalid";
+    case cache::DiskRemoval::kReplaced:
+      return "replaced";
+    case cache::DiskRemoval::kEvicted:
+      break;
+  }
+  return "evicted";
+}
+
+inline std::uint64_t PayloadBytes(const cache::Checkpoint& checkpoint) {
+  std::uint64_t bytes = 0;
+  for (const auto& component : checkpoint.Components()) {
+    for (const auto& chunk : component.chunks)
+      bytes += chunk.Storage().Bytes();
+    if (component.tail)
+      bytes += component.tail->Bytes();
+    if (component.private_state)
+      bytes += component.private_state->Bytes();
+  }
+  return bytes;
+}
+
+// Reports both tiers' checkpoints to the --cache-events log
+// (cache::CheckpointEventLog::Active). `model` and `digest` are the cache's
+// stock identity and digest, read once checkpoints exist.
+class CheckpointReporter final : public cache::DiskCatalogObserver {
+public:
+  CheckpointReporter(std::shared_ptr<cache::CheckpointEventLog> log,
+                     const cache::Identity& model,
+                     const cache::CompatibilityDigest& digest)
+      : model_(model),
+        digest_(digest),
+        source_(std::move(log), cache::RandomContentKey()) {}
+  void SetKey(const cache::ContentKey& key) { source_.SetKey(key); }
+  void Emit(const cache::RetentionEvent& e) noexcept {
+    const auto ram = cache::CheckpointTier::kRam;
+    switch (e.action) {
+      case cache::RetentionAction::kAdmitted:
+        if (e.admitted)
+          if (const auto partition = SelectionPartitions::DigestOf(
+                  model_, digest_, e.admitted->Compatibility()))
+            source_.Stored(
+                ram, e.admitted->Id().value,
+                {*partition, e.admitted->Tokens(), e.admitted->Input(),
+                 e.admitted->Purpose(), PayloadBytes(*e.admitted)});
+        break;
+      case cache::RetentionAction::kRemoved:
+        source_.Removed(ram, e.checkpoint.value, RemovalReason(e.reason));
+        break;
+      case cache::RetentionAction::kTouched:
+        source_.Touched(ram, e.checkpoint.value);
+        break;
+      case cache::RetentionAction::kRefused:
+        break;
+    }
+  }
+  void Tracked(const cache::DiskDescription& description,
+               std::span<const cache::Token> tokens,
+               std::int64_t used_at) noexcept override {
+    const auto& manifest = description.Manifest();
+    source_.Stored(cache::CheckpointTier::kDisk, manifest.checkpoint.value,
+                   {manifest.compatibility, tokens, manifest.input,
+                    manifest.purpose, PayloadBytes(manifest), used_at});
+  }
+  void Removed(const cache::DiskDescription& description,
+               cache::DiskRemoval reason) noexcept override {
+    source_.Removed(cache::CheckpointTier::kDisk,
+                    description.Manifest().checkpoint.value,
+                    RemovalReason(reason));
+  }
+  void Touched(cache::CheckpointId id, std::int64_t used_at) noexcept override {
+    source_.Touched(cache::CheckpointTier::kDisk, id.value, used_at);
+  }
+
+private:
+  const cache::Identity& model_;
+  const cache::CompatibilityDigest& digest_;
+  cache::CheckpointEventSource source_;
+};
+
+// Logs retention and, with --cache-events, reports checkpoints. One pointer
+// beside the vtable: the cache's own charged size barely changes when off.
 class Events final : public cache::RetentionEventSink {
 public:
+  static constexpr const char* kKeyFile = "cache-events.key";
+  Events(const cache::Identity& model,
+         const cache::CompatibilityDigest& digest) {
+    if (auto log = cache::CheckpointEventLog::Active())
+      reporter_ =
+          std::make_unique<CheckpointReporter>(std::move(log), model, digest);
+  }
+  // Keys content ids with the disk cache's persistent key, so they survive a
+  // restart, and reports the disk tier's checkpoints from now on.
+  void Observe(cache::DiskCatalog& catalog,
+               const std::filesystem::path& directory) {
+    if (!reporter_)
+      return;
+    reporter_->SetKey(cache::LoadContentKey(directory / kKeyFile));
+    catalog.SetObserver(reporter_.get());
+  }
   void Emit(const cache::RetentionEvent& e) noexcept override {
     try {
       Logger::Info(
@@ -289,7 +414,12 @@ public:
               " ledger_bytes=" + std::to_string(e.ledger_bytes));
     } catch (...) {
     }
+    if (reporter_)
+      reporter_->Emit(e);
   }
+
+private:
+  std::unique_ptr<CheckpointReporter> reporter_;
 };
 
 // The terms behind a claimed host ceiling (the last ceiling sample), with the

@@ -715,7 +715,8 @@ std::size_t RetentionPolicy::Victim(const RetentionRequest& r,
 void RetentionPolicy::Emit(RetentionAction action, RetentionReason reason,
                            CheckpointId id, Rows boundary,
                            RetentionPurpose purpose, std::uint32_t rank,
-                           std::uint64_t used, std::size_t freed) noexcept {
+                           std::uint64_t used, std::size_t freed,
+                           const Checkpoint* admitted) noexcept {
   const RetentionEvent event{++sequence_,
                              action,
                              reason,
@@ -727,7 +728,8 @@ void RetentionPolicy::Emit(RetentionAction action, RetentionReason reason,
                              freed,
                              size_,
                              ledger_.Snapshot().total_bytes,
-                             RetainedPayloadBytes()};
+                             RetainedPayloadBytes(),
+                             admitted};
   if (sink_)
     sink_->Emit(event);
 }
@@ -878,7 +880,7 @@ bool RetentionPolicy::Admit(const RetentionRequest& r, const Capture& capture) {
         e.SetReusedAt(r.reused ? admitted_bytes_ : *reused_at);
       Emit(RetentionAction::kAdmitted, RetentionReason::kCaptured,
            e.checkpoint->Id(), e.checkpoint->Boundary(), purpose,
-           Priority(target), e.last_used);
+           Priority(target), e.last_used, 0, e.checkpoint.get());
       return true;
     } catch (const ResourceExhausted&) {
       auto target = limit_;

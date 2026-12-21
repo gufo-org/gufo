@@ -48,6 +48,8 @@
      "check": "Serving: the functional suites devlab selects pass on every affected profile; compare timings per request against main."},
     {"paths": ["src/serving/api/**"],
      "check": "HTTP API: response shapes match the OpenAI and Anthropic references; check error codes and streaming events."},
+    {"paths": ["src/runtime/cache/checkpoint_events.*", "src/serving/api/cache_events_api.*"],
+     "check": "Cache events (--cache-events): ids stay keyed and content-derived (same id in RAM and on disk); listing and events never carry tokens or prompt text; producers only take the log's short lock; `cache_checkpoint_events_test` and `cache_events_api_test` pass."},
     {"paths": ["src/serving/text/**"],
      "check": "Text generation: continuation, streaming and cancellation; reuse an existing functional case before adding a suite."},
     {"paths": ["src/serving/text/tp_*", "src/runtime/cache/tp_peer_store.*", "src/protocol/tp_wire/**", "src/platform/os/rdma*", "src/runtime/distributed/**"],

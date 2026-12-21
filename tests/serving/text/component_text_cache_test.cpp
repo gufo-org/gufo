@@ -26,6 +26,7 @@
 #include <utility>
 
 #include "src/platform/crypto/sha256.hpp"
+#include "src/runtime/cache/checkpoint_events.hpp"
 #include "src/runtime/cache/disk.hpp"
 #include "src/runtime/cache/prefix_index.hpp"
 #include "src/runtime/cache/retention.hpp"
@@ -2783,6 +2784,74 @@ void RestartAndCorruption() {
     assert(Generate(corrupted) == token);
     corrupted.Invalidate();
   }
+  std::filesystem::remove_all(directory);
+}
+// --cache-events: a write-through checkpoint has one content id in RAM and
+// on disk, the disk tier's ids survive a restart (the key lives in the
+// directory), and a restore recaptured into RAM gets the disk copy's id
+// again although its CheckpointId is new.
+void CacheEventsFollowBothTiersAcrossRestart() {
+  const TemporaryDirectory temp("gufo-cache-events-test");
+  const std::filesystem::path directory = temp.path();
+  const TextRunnerDiskCacheOptions disk{.directory = directory.string(),
+                                        .capacity_bytes = 1 << 20,
+                                        .staging_capacity_bytes = 7};
+  const std::vector<TextRunnerToken> prompt{10, 11, 12, 13, 14, 15, 16, 17, 18};
+  using IdSet = std::set<cache::ContentId>;
+  const auto stored = [](const cache::CheckpointEventLog& log,
+                         cache::CheckpointTier tier) {
+    IdSet ids;
+    for (const auto& event : log.Since(0, SIZE_MAX).events)
+      if (event.kind == cache::CheckpointEventKind::kStored &&
+          event.tier == tier)
+        ids.insert(event.id);
+    return ids;
+  };
+  const auto overlap = [](const IdSet& a, const IdSet& b) {
+    return std::ranges::any_of(a,
+                               [&](const auto& id) { return b.contains(id); });
+  };
+  IdSet first_disk;
+  {
+    auto log = std::make_shared<cache::CheckpointEventLog>();
+    cache::CheckpointEventLog::SetActive(log);
+    {
+      auto runner = std::make_shared<Runner>();
+      TextRunnerPool pool(runner, 1, disk);
+      auto first = pool.Acquire(prompt);
+      Prefill(first);
+      (void)Generate(first);
+      (void)first.Commit();
+    }
+    cache::CheckpointEventLog::SetActive(nullptr);
+    first_disk = stored(*log, cache::CheckpointTier::kDisk);
+    assert(!first_disk.empty());
+    assert(overlap(stored(*log, cache::CheckpointTier::kRam), first_disk));
+    // The cache went away: one CacheCleared, nothing listed.
+    const auto events = log->Since(0, SIZE_MAX).events;
+    assert(events.back().kind == cache::CheckpointEventKind::kCleared);
+    assert(log->List().entries.empty());
+  }
+  assert(std::filesystem::file_size(directory / "cache-events.key") == 32);
+  auto log = std::make_shared<cache::CheckpointEventLog>();
+  cache::CheckpointEventLog::SetActive(log);
+  {
+    auto runner = std::make_shared<Runner>();
+    TextRunnerPool pool(runner, 1, disk);
+    // Recovery lists the disk tier under the same ids.
+    IdSet recovered;
+    for (const auto& entry : log->List().entries) {
+      assert(entry.tier == cache::CheckpointTier::kDisk);
+      recovered.insert(entry.id);
+    }
+    assert(recovered == first_disk);
+    auto retry = pool.Acquire(prompt);
+    assert(retry.cache_disk_hit());
+    (void)Generate(retry);
+    (void)retry.Commit();
+    assert(overlap(stored(*log, cache::CheckpointTier::kRam), first_disk));
+  }
+  cache::CheckpointEventLog::SetActive(nullptr);
   std::filesystem::remove_all(directory);
 }
 void FailedCaptureKeepsPublishedBoundary() {
@@ -5880,9 +5949,9 @@ void StockChargesMeetAFixedBudget() {
 #if defined(__linux__) && defined(__x86_64__) && defined(__GLIBCXX__) && \
     _GLIBCXX_USE_CXX11_ABI && !defined(_GLIBCXX_DEBUG) &&                \
     __SIZEOF_POINTER__ == 8
-  assert(runner->ledger->Snapshot().ram_bytes == 69'555);
+  assert(runner->ledger->Snapshot().ram_bytes == 69'563);
   pressure =
-      runner->ledger->Reserve(cache::ResourceCategory::kMetadata, 4'121'316)
+      runner->ledger->Reserve(cache::ResourceCategory::kMetadata, 4'121'308)
           .Convert();
 #endif
   (void)lease->Commit({}, {}, frontier);
@@ -8678,6 +8747,7 @@ int main() {
   EditBoundariesSurviveActualBackingPressure();
   ReusedConversationOutlivesOneUseRequests();
   RestartAndCorruption();
+  CacheEventsFollowBothTiersAcrossRestart();
   FailedCaptureKeepsPublishedBoundary();
   BackingPressureKeepsSharedPrefix();
   BackingPressureKeepsSharedPrefix(true);
