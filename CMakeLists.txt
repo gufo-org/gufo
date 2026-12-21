@@ -426,6 +426,13 @@ if (BUILD_TESTING)
   endif()
 endif()
 
+# DecodeGzip (src/formats/gzip/cpp/gzip.hpp), one gzip member decoded by the
+# Rust decoder: the compressed NPU instruction streams.
+add_library(gufo_gzip STATIC src/formats/gzip/cpp/gzip.cpp)
+target_include_directories(gufo_gzip PUBLIC ${PROJECT_SOURCE_DIR})
+target_compile_features(gufo_gzip PUBLIC cxx_std_20)
+target_link_libraries(gufo_gzip PRIVATE gufo_rust)
+
 # safetensors::Parse (src/formats/safetensors/cpp/safetensors.hpp), which checks headers with the
 # Rust reader. The extension host keeps and exports it. The Rust header stays
 # private, since extensions reach this library through gufo_ext_runtime.

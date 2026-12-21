@@ -17,6 +17,7 @@ extern crate gufo_embedding_request;
 extern crate gufo_extension_manager;
 extern crate gufo_generation_parse;
 extern crate gufo_gguf;
+extern crate gufo_gzip;
 extern crate gufo_http;
 extern crate gufo_http_client;
 extern crate gufo_http_server;

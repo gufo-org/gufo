@@ -366,6 +366,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gufo-gzip"
+version = "0.0.0"
+dependencies = [
+ "flate2",
+ "gufo-ffi",
+]
+
+[[package]]
 name = "gufo-http"
 version = "0.0.0"
 dependencies = [
@@ -488,6 +496,7 @@ dependencies = [
  "gufo-extension-manager",
  "gufo-generation-parse",
  "gufo-gguf",
+ "gufo-gzip",
  "gufo-http",
  "gufo-http-client",
  "gufo-http-server",

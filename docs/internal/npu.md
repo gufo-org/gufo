@@ -34,6 +34,18 @@ this loop staged: expanding it in Python makes MLIR verification expensive.
 `npu_prefill_plan_test` checks every phase against the host layout at all
 three row counts without requiring IRON or an NPU (about 1 ms).
 
+The lowered instruction streams still hold all 28 layers (16.3 MB for the
+three variants), so `qwen3pre.py` stores each as `qwen3pre_<M>.bin.gz`
+(gzip -9, reproducible) beside the SHA-256 of IRON's uncompressed output
+(`.bin.sha256`), and `Qwen3Prefill::Open` inflates it with the Rust gzip
+decoder (`src/formats/gzip`), which checks the CRC32 and length; a missing,
+truncated or corrupt stream is an error naming the file. The three streams
+take 1.0 MB and inflate in about 15 ms together.
+`npu_prefill_stream_test` checks each inflated stream against its recorded
+hash; `npu_instruction_file_test` checks the loader's errors. Keeping the
+loop in the stream itself (a dispatch library, as `qwen3dec` does) does not
+compile with mlir-aie 1.4.5.
+
 On November 14, 2026, a cold Nix build of all three prefill variants took
 18.417 s, including evaluation, configure and install, with mlir-aie 1.4.5
 and the pinned Peano toolchain. The original 256-row and 512-row builds took

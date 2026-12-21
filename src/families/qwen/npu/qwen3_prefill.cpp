@@ -11,6 +11,7 @@
 #include <tuple>
 #include <vector>
 
+#include "src/families/qwen/npu/instruction_file.hpp"
 #include "src/platform/npu/host_ops.hpp"
 
 // qwen3pre.py's layouts (kernels/qwen3pre/plan.py; offsets from
@@ -186,7 +187,11 @@ Qwen3Prefill Qwen3Prefill::Open(Device& device,
       continue;
     Variant v = ReadPlan(stem.string() + "_plan.txt");
     v.program = Program::Load(device, stem.string() + ".xclbin");
-    v.ins = v.program.LoadInstructions(stem.string() + ".bin");
+    // The stream is stored compressed (about 1/17 of 16 MB for the three
+    // variants): qwen3pre.py writes it at build time.
+    const auto words = ReadCompressedInstructions(stem.string() + ".bin.gz");
+    v.ins = v.program.AllocateInstructions(words.size());
+    v.ins.Assign(words);
     v.a = v.program.Allocate(std::size_t(v.M) * v.rec * 2, kArgA);
     v.c = v.program.Allocate(v.c_size * 2, kArgC);
     if (!m.variants.empty() && (v.b_size != m.variants.front().b_size))
