@@ -20,6 +20,7 @@
 #include "src/families/qwen/qwen4exp_model/rope_scaling.hpp"
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
 #include "src/families/qwen/vision/device_input.hpp"
+#include "tests/support/parallel_for.hpp"
 
 namespace q = gufo::models::qwen4exp::rocm;
 namespace {
@@ -57,12 +58,15 @@ Q8Weights MakeWeights(std::size_t m, std::size_t k, std::uint32_t seed,
   w.blocks.resize(m * (k / 32) * 34);
   if (reference_values)
     w.values.resize(m * k);
-  for (std::size_t r = 0; r < m; ++r) {
+  // Rows fill on worker threads. Row r starts from the state the serial fill
+  // reaches after its r * k draws, so every row draws the same values.
+  gufo::test::ParallelFor(m, [&](std::size_t r) {
+    std::uint32_t state = gufo::test::XorShift32Jump(seed, r * k);
     for (std::size_t b = 0; b < k / 32; ++b) {
       float raw[32];
       float max_abs = 0.0F;
       for (float& v : raw) {
-        v = Uniform(&seed, 1.0F);
+        v = Uniform(&state, 1.0F);
         max_abs = std::max(max_abs, std::abs(v));
       }
       const __half d = __float2half(max_abs / 127.0F);
@@ -77,7 +81,7 @@ Q8Weights MakeWeights(std::size_t m, std::size_t k, std::uint32_t seed,
           w.values[r * k + b * 32 + i] = df * static_cast<float>(qv);
       }
     }
-  }
+  });
   return w;
 }
 
@@ -904,14 +908,24 @@ double Run(std::size_t batch, std::size_t m, std::size_t k, std::uint32_t seed,
   // evenly spaced tokens for the more expensive independent F64 reference.
   const std::size_t samples =
       reference_tokens == 0 ? batch : std::min(batch, reference_tokens);
+  const auto token = [&](std::size_t sample) {
+    return samples > 1 ? sample * (batch - 1) / (samples - 1) : 0;
+  };
+  // The F64 dots run on worker threads, each in its serial order.
+  std::vector<double> refs(samples * m);
+  gufo::test::ParallelFor(refs.size(), [&](std::size_t j) {
+    const std::size_t t = token(j / m);
+    const std::size_t r = j % m;
+    double ref = 0.0;
+    for (std::size_t i = 0; i < k; ++i) {
+      ref += static_cast<double>(w.values[r * k + i]) * x[t * k + i];
+    }
+    refs[j] = ref;
+  });
   for (std::size_t sample = 0; sample < samples; ++sample) {
-    const std::size_t t =
-        samples > 1 ? sample * (batch - 1) / (samples - 1) : 0;
+    const std::size_t t = token(sample);
     for (std::size_t r = 0; r < m; ++r) {
-      double ref = 0.0;
-      for (std::size_t i = 0; i < k; ++i) {
-        ref += static_cast<double>(w.values[r * k + i]) * x[t * k + i];
-      }
+      const double ref = refs[sample * m + r];
       const std::size_t idx = t * m + r;
       worst_vs_ref = std::max(worst_vs_ref, std::abs(ref - w8[idx]));
       worst_f16 = std::max(worst_f16, std::abs(ref - f16[idx]));

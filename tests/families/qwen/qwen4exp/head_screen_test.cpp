@@ -45,10 +45,13 @@ void CheckHip(hipError_t error, const char* operation) {
                              hipGetErrorString(error));
 }
 
-void Check(bool ok, const std::string& what) {
-  if (!ok)
-    throw std::runtime_error(what);
-}
+// The message is built only when the check fails: the per-row checks run
+// millions of times, and formatting their messages eagerly dominated the run.
+#define CHECK(ok, ...)                       \
+  do {                                       \
+    if (!(ok))                               \
+      throw std::runtime_error(__VA_ARGS__); \
+  } while (false)
 
 struct DeviceDelete {
   void operator()(void* pointer) const { (void)hipFree(pointer); }
@@ -121,7 +124,7 @@ void CheckPlanarRow(const std::uint8_t* p, const std::uint8_t* q8,
     std::memcpy(&bits, base + scale_at, 2);
     std::uint16_t d;
     std::memcpy(&d, want + 34 * b, 2);
-    Check((bits & 0x1FFFu) == d,
+    CHECK((bits & 0x1FFFu) == d,
           "planar scale differs at row " + std::to_string(row));
     int s4 = 0;
     for (int j = 0; j < 32; ++j) {
@@ -131,14 +134,14 @@ void CheckPlanarRow(const std::uint8_t* p, const std::uint8_t* q8,
       const unsigned lo = hi_at[128 + 4 * m + k];
       const unsigned up = j < 16 ? hi & 0x0Fu : hi >> 4;
       const unsigned low = j < 16 ? lo & 0x0Fu : lo >> 4;
-      Check(((up << 4) | low) == want[34 * b + 2 + j],
+      CHECK(((up << 4) | low) == want[34 * b + 2 + j],
             "planar code differs at row " + std::to_string(row));
       const int e = 2 * static_cast<int>(low) - 15;
       s4 += e * e;
     }
     const int code = bits >> 13;
     // The block's code bounds |lo - 7.5|_2 = sqrt(s4) / 2.
-    Check(std::sqrt(static_cast<double>(s4)) / 2 <= kCodeNorm[code] &&
+    CHECK(std::sqrt(static_cast<double>(s4)) / 2 <= kCodeNorm[code] &&
               (code == 0 || s4 > kCodeThreshold[code - 1]),
           "planar error code wrong at row " + std::to_string(row));
   }
@@ -180,7 +183,7 @@ Head MakeHead(std::uint32_t rows, std::uint32_t cols, std::uint32_t seed) {
   CheckHip(hipMemcpy(h.planar.get(), h.q8.data(), h.q8.size(),
                      hipMemcpyHostToDevice),
            "planar upload");
-  Check(qwen4exp_mmq_q8_0p_convert(h.planar.get(), rows, cols, nullptr) == 0,
+  CHECK(qwen4exp_mmq_q8_0p_convert(h.planar.get(), rows, cols, nullptr) == 0,
         "planar conversion");
   std::vector<std::uint8_t> p(h.q8.size());
   CheckHip(hipMemcpy(p.data(), h.planar.get(), p.size(), hipMemcpyDeviceToHost),
@@ -245,12 +248,12 @@ void CheckCase(const Head& h, std::uint32_t n, Inputs kind, std::uint32_t seed,
   CheckHip(hipMemcpy(dx.get(), x.data(), x.size() * 4, hipMemcpyHostToDevice),
            "inputs");
   auto xq = Allocate<std::uint8_t>(qwen4exp_mmq_q8_1_bytes(n, h.cols));
-  Check(qwen4exp_mmq_quantize_q8_1(dx.get(), xq.get(), n, h.cols, nullptr) == 0,
+  CHECK(qwen4exp_mmq_quantize_q8_1(dx.get(), xq.get(), n, h.cols, nullptr) == 0,
         "quantize");
   const std::size_t total = std::size_t{n} * h.rows;
   auto full = Allocate<float>(total);
   auto screened = Allocate<float>(total);
-  Check(qwen4exp_mmq_q8_0_dense_vec_preq(h.device.get(), nullptr, xq.get(),
+  CHECK(qwen4exp_mmq_q8_0_dense_vec_preq(h.device.get(), nullptr, xq.get(),
                                          full.get(), h.rows, n, h.cols,
                                          nullptr) == 0,
         "full head");
@@ -289,7 +292,7 @@ void CheckCase(const Head& h, std::uint32_t n, Inputs kind, std::uint32_t seed,
                      hipMemcpyHostToDevice),
            "top word");
   for (int pass = 0; pass < 2; ++pass) {
-    Check(qwen4exp_mmq_q8_0p_screen_head_preq(
+    CHECK(qwen4exp_mmq_q8_0p_screen_head_preq(
               h.planar.get(), xq.get(), screened.get(), scratch, h.rows, n,
               h.cols, pass == 0 ? top : 1, pass == 0 ? nullptr : top_word.get(),
               masked ? device_mask.get() : nullptr, nullptr) == 0,
@@ -303,7 +306,7 @@ void CheckCase(const Head& h, std::uint32_t n, Inputs kind, std::uint32_t seed,
       " case=" + std::to_string(static_cast<int>(kind)) +
       " top=" + std::to_string(top) + (masked ? " masked" : "");
   for (std::size_t i = 0; i < total; ++i)
-    Check(SameBits(got[i], again[i]), "repeat differs " + where);
+    CHECK(SameBits(got[i], again[i]), "repeat differs " + where);
   const std::size_t scratch_bytes = qwen4exp_mmq_q8_0p_screen_scratch_bytes();
   std::vector<std::uint8_t> words(scratch_bytes);
   CheckHip(
@@ -312,7 +315,7 @@ void CheckCase(const Head& h, std::uint32_t n, Inputs kind, std::uint32_t seed,
   // The shards' best rows (the first words) return to zero.
   constexpr std::size_t kBest = 8 * 256 * 8;
   for (std::size_t i = 0; i < kBest; ++i)
-    Check(words[i] == 0, "scratch not cleared " + where);
+    CHECK(words[i] == 0, "scratch not cleared " + where);
   for (std::uint32_t t = 0; t < n; ++t) {
     const float* w = &want[std::size_t{t} * h.rows];
     const float* g = &got[std::size_t{t} * h.rows];
@@ -333,19 +336,19 @@ void CheckCase(const Head& h, std::uint32_t n, Inputs kind, std::uint32_t seed,
       if (g[r] == -std::numeric_limits<float>::infinity() &&
           !SameBits(g[r], w[r])) {
         // Pruned: outside the mask, provably below the top-th largest logit.
-        Check(!in_mask(r) && std::isfinite(w[r]) && w[r] < cut,
+        CHECK(!in_mask(r) && std::isfinite(w[r]) && w[r] < cut,
               "pruned a possible top row " + std::to_string(r) + " " + where);
         continue;
       }
       ++kept;
-      Check(SameBits(g[r], w[r]), "candidate logit differs at row " +
+      CHECK(SameBits(g[r], w[r]), "candidate logit differs at row " +
                                       std::to_string(r) + ": " +
                                       std::to_string(g[r]) + " vs " +
                                       std::to_string(w[r]) + " " + where);
     }
     if (kind == Inputs::kTies)
       for (int dup = 10; dup <= 12; ++dup)
-        Check(SameBits(g[dup], w[dup]), "tie row pruned " + where);
+        CHECK(SameBits(g[dup], w[dup]), "tie row pruned " + where);
     stats->rows += 1;
     stats->candidates += kept;
     stats->worst = std::max(stats->worst, kept);
@@ -360,11 +363,11 @@ void CheckRowInvariance(const Head& h) {
     CheckHip(hipMemcpy(dx.get(), x.data(), x.size() * 4, hipMemcpyHostToDevice),
              "inputs");
     auto xq = Allocate<std::uint8_t>(qwen4exp_mmq_q8_1_bytes(n, h.cols));
-    Check(
+    CHECK(
         qwen4exp_mmq_quantize_q8_1(dx.get(), xq.get(), n, h.cols, nullptr) == 0,
         "quantize");
     auto wide = Allocate<float>(std::size_t{n} * h.rows);
-    Check(
+    CHECK(
         qwen4exp_mmq_q8_0p_dense_vec_preq(h.planar.get(), xq.get(), wide.get(),
                                           h.rows, n, h.cols, nullptr) == 0,
         "wide head");
@@ -375,7 +378,7 @@ void CheckRowInvariance(const Head& h) {
     const std::size_t q8_row = qwen4exp_mmq_q8_1_bytes(1, h.cols);
     auto single = Allocate<float>(h.rows);
     for (std::uint32_t t = 0; t < n; ++t) {
-      Check(qwen4exp_mmq_q8_0p_dense_vec_preq(
+      CHECK(qwen4exp_mmq_q8_0p_dense_vec_preq(
                 h.planar.get(), xq.get() + t * q8_row, single.get(), h.rows, 1,
                 h.cols, nullptr) == 0,
             "one-row head");
@@ -383,7 +386,7 @@ void CheckRowInvariance(const Head& h) {
                          hipMemcpyDeviceToHost),
                "one-row download");
       for (std::uint32_t r = 0; r < h.rows; ++r)
-        Check(SameBits(one[r], all[std::size_t{t} * h.rows + r]),
+        CHECK(SameBits(one[r], all[std::size_t{t} * h.rows + r]),
               "row " + std::to_string(t) + " of " + std::to_string(n) +
                   " differs from its one-row launch at K=" +
                   std::to_string(h.cols));
@@ -403,7 +406,7 @@ void CheckRoutes(const Head& h) {
     CheckHip(hipMemcpy(gb.data(), b.get(), count * 4, hipMemcpyDeviceToHost),
              "route download");
     for (std::size_t i = 0; i < count; ++i)
-      Check(SameBits(ga[i], gb[i]), what + " differs at " + std::to_string(i) +
+      CHECK(SameBits(ga[i], gb[i]), what + " differs at " + std::to_string(i) +
                                         ": " + std::to_string(ga[i]) + " vs " +
                                         std::to_string(gb[i]));
   };
@@ -418,10 +421,10 @@ void CheckRoutes(const Head& h) {
     CheckHip(hipMemcpy(dx.get(), x.data(), x.size() * 4, hipMemcpyHostToDevice),
              "inputs");
     auto xq = Allocate<std::uint8_t>(qwen4exp_mmq_q8_1_bytes(n, h.cols));
-    Check(
+    CHECK(
         qwen4exp_mmq_quantize_q8_1(dx.get(), xq.get(), n, h.cols, nullptr) == 0,
         "quantize");
-    Check(
+    CHECK(
         qwen4exp_mmq_q8_0_dense_vec_preq(h.device.get(), nullptr, xq.get(),
                                          a.get(), h.rows, n, h.cols,
                                          nullptr) == 0 &&
@@ -443,7 +446,7 @@ void CheckRoutes(const Head& h) {
     rocm::QuantizeQ8Tiled(dx.get(), tiled.get(), batch, h.cols, nullptr);
     auto wa = Allocate<float>(batch * h.rows);
     auto wb = Allocate<float>(batch * h.rows);
-    Check(rocm::W8A8Gemm(h.device.get(), tiled.get(), wa.get(), batch, h.rows,
+    CHECK(rocm::W8A8Gemm(h.device.get(), tiled.get(), wa.get(), batch, h.rows,
                          h.cols, nullptr) &&
               rocm::W8A8GemmPlanar(h.planar.get(), tiled.get(), wb.get(), batch,
                                    h.rows, h.cols, nullptr),
@@ -456,7 +459,7 @@ void CheckRoutes(const Head& h) {
         hipMemcpy(vb.data(), wb.get(), vb.size() * 4, hipMemcpyDeviceToHost),
         "W8A8 download");
     for (std::size_t i = 0; i < va.size(); ++i)
-      Check(SameBits(va[i], vb[i]),
+      CHECK(SameBits(va[i], vb[i]),
             "planar W8A8 head batch=" + std::to_string(batch) + " differs at " +
                 std::to_string(i));
   }
@@ -465,13 +468,13 @@ void CheckRoutes(const Head& h) {
   std::vector<std::uint8_t> got(std::size_t{h.cols} / 32 * 34);
   for (std::uint32_t r = 0; r < h.rows; r += 997) {
     for (const std::uint32_t id : {r, h.rows - 1 - r}) {
-      Check(qwen4exp_mmq_q8_0p_row_to_q8_0(h.planar.get(), h.rows, h.cols, id,
+      CHECK(qwen4exp_mmq_q8_0p_row_to_q8_0(h.planar.get(), h.rows, h.cols, id,
                                            row.get(), nullptr) == 0,
             "row export");
       CheckHip(
           hipMemcpy(got.data(), row.get(), got.size(), hipMemcpyDeviceToHost),
           "row download");
-      Check(std::memcmp(got.data(), &h.q8[std::size_t{id} * got.size()],
+      CHECK(std::memcmp(got.data(), &h.q8[std::size_t{id} * got.size()],
                         got.size()) == 0,
             "exported row differs at " + std::to_string(id));
     }
@@ -492,20 +495,20 @@ void CheckRefusal() {
     auto w = Allocate<std::uint8_t>(q8.size());
     CheckHip(hipMemcpy(w.get(), q8.data(), q8.size(), hipMemcpyHostToDevice),
              "refusal upload");
-    Check(qwen4exp_mmq_q8_0p_convertible(w.get(), rows, cols, nullptr) == 1 &&
+    CHECK(qwen4exp_mmq_q8_0p_convertible(w.get(), rows, cols, nullptr) == 1 &&
               qwen4exp_mmq_q8_0p_convert(w.get(), rows, cols, nullptr) == 1,
           "ineligible head converted");
     std::vector<std::uint8_t> back(q8.size());
     CheckHip(
         hipMemcpy(back.data(), w.get(), back.size(), hipMemcpyDeviceToHost),
         "refusal download");
-    Check(back == q8, "refused head changed");
+    CHECK(back == q8, "refused head changed");
   }
   // Shapes: K not a multiple of 256, too few rows, rows not whole groups
   // (K 2560: four rows a group, K 2048: sixteen), a base off a 128-byte
   // line.
   auto w = Allocate<std::uint8_t>(std::size_t{516} * 2560 / 32 * 34 + 128);
-  Check(qwen4exp_mmq_q8_0p_convert(w.get(), 512, 2080, nullptr) == 1 &&
+  CHECK(qwen4exp_mmq_q8_0p_convert(w.get(), 512, 2080, nullptr) == 1 &&
             qwen4exp_mmq_q8_0p_convert(w.get(), 128, 2048, nullptr) == 1 &&
             qwen4exp_mmq_q8_0p_convert(w.get(), 514, 2560, nullptr) == 1 &&
             qwen4exp_mmq_q8_0p_convert(w.get(), 520, 2048, nullptr) == 1 &&
