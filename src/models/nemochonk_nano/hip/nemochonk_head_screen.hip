@@ -176,11 +176,12 @@ __global__ __launch_bounds__(256) void ScreenNormKernel(
 /// Screened values of the block's rows for every token, and the block's
 /// best row of each token (best[t][b]). Lane l takes the 16-value halves l,
 /// l + 32, ... of a row (8 nibble bytes each); a value q - 8 is summed as q
-/// with -8 times the half's input sum.
-template<int kT>
+/// with -8 times the half's input sum. kK > 0: k is kK, and the stripe loop
+/// unrolls (later stripes' loads in flight before earlier FMAs; same sums).
+template<int kT, int kK = 0>
 __global__ __launch_bounds__(256) void ScreenKernel(
     const std::uint8_t* __restrict__ qs, const __half* __restrict__ d, int n,
-    int k, const float* __restrict__ x, int ldx, float* __restrict__ y,
+    int k_arg, const float* __restrict__ x, int ldx, float* __restrict__ y,
     int ldy, int rows, const Scratch* __restrict__ sc,
     int2* __restrict__ best) {
   __shared__ float bv[kScreenWaves][kT];
@@ -188,8 +189,11 @@ __global__ __launch_bounds__(256) void ScreenKernel(
   __shared__ float4 sx[kT >= 3 ? kT : 1][4][kWave];
   const int lane = threadIdx.x % kWave, wave = threadIdx.x / kWave;
   const int row0 = (blockIdx.x * kScreenWaves + wave) * kScreenRowsPerWave;
+  const int k = kK > 0 ? kK : k_arg;
   const int groups = k / 32;
   float acc[kScreenRowsPerWave][kT] = {};
+  constexpr int kUnroll = kK > 0 ? kK / 512 : 1;
+#pragma unroll kUnroll
   for (int off0 = 0; off0 < k; off0 += 512) {
     const int off = off0 + lane * 16;
     if constexpr (kT >= 3) {
@@ -438,8 +442,15 @@ void ScreenHead(hipStream_t s, const Q8Matrix& w, const ScreenMatrix& screen,
   ScreenNormKernel<<<rows, 256, 0, s>>>(x, ldx, w.k, sc);
   switch (rows) {
     case 1:
-      ScreenKernel<1><<<blocks, 256, 0, s>>>(screen.qs, screen.d, w.n, w.k, x,
-                                             ldx, logits, ldy, rows, sc, best);
+      // One row: the unrolled stripe loop for the model's k (1.92 -> 1.83 ms
+      // at 262,144 rows; with more rows the LDS path is faster as it is).
+      if (w.k == 3072)
+        ScreenKernel<1, 3072><<<blocks, 256, 0, s>>>(
+            screen.qs, screen.d, w.n, w.k, x, ldx, logits, ldy, rows, sc, best);
+      else
+        ScreenKernel<1><<<blocks, 256, 0, s>>>(screen.qs, screen.d, w.n, w.k,
+                                               x, ldx, logits, ldy, rows, sc,
+                                               best);
       break;
     case 2:
       ScreenKernel<2><<<blocks, 256, 0, s>>>(screen.qs, screen.d, w.n, w.k, x,
