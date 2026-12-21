@@ -1224,11 +1224,23 @@ void Engine::MqaMixer(const DeviceBlock& b, Session::Mqa& m, Scratch& sc,
   const int p0 = static_cast<int>(pos0);
   const std::size_t n_kv = pos0 + static_cast<std::size_t>(rows);
   const bool sparse = n_kv > C::kIdxTopK;
+  // Decode: the indexer's head weights (of xa only) on the side stream,
+  // beside the projection.
+  const bool side = sparse && !sc.prefill && side_ != nullptr;
+  if (side) {
+    Check(hipEventRecord(fork_ev_, st), "indexer weights fork");
+    Check(hipStreamWaitEvent(side_, fork_ev_, 0), "indexer weights fork");
+    hipk::GemvDense(side_, b.idx_proj, xa, kLdE, sc.iw, C::kIdxHeads, rows);
+    Check(hipEventRecord(lat_ev_, side_), "indexer weights");
+  }
   MqaStoreKv(b, m, sc, rows, pos0, xa, true, sparse);
   if (sparse) {
     Mm(sc, b.idx_q_b, sc.xq, C::kEmbd, sc.iq, C::kIdxDim * C::kIdxHeads, rows,
        hipk::Epilogue::kStore);
-    hipk::GemvDense(st, b.idx_proj, xa, kLdE, sc.iw, C::kIdxHeads, rows);
+    if (side)
+      Check(hipStreamWaitEvent(st, lat_ev_, 0), "indexer weights");
+    else
+      hipk::GemvDense(st, b.idx_proj, xa, kLdE, sc.iw, C::kIdxHeads, rows);
     const float w_scale =
         1.0f / std::sqrt(static_cast<float>(C::kIdxDim * C::kIdxHeads));
     const auto run_dense = [&](int r_begin, int r_end) {

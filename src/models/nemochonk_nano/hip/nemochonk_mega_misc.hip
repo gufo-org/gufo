@@ -147,8 +147,7 @@ __device__ __forceinline__ void LoadRow(const float* __restrict__ xr,
     xv[j] = xr[threadIdx.x + 256 * j];
 }
 
-// ---- rows of 3,072
-// ------------------------------------------------------------
+// ---- rows of 3,072 ---------------------------------------------------------
 
 constexpr int kRowDim = 3072;
 constexpr int kRowPer = kRowDim / 256;
@@ -318,8 +317,7 @@ __global__ __launch_bounds__(256) void MqaProjEpilogueKernel(
   }
 }
 
-// ---- indexer top-k
-// -----------------------------------------------------------
+// ---- indexer top-k ---------------------------------------------------------
 
 constexpr int kTopKThreads = 1024;
 constexpr int kTopKSmall = 4096;  // keys of a row at most
@@ -482,8 +480,7 @@ __global__ __launch_bounds__(kTopKThreads) void TopKSmallKernel(
   TopKSmallRow<kTopKThreads>(lds, blockIdx.x, score, ld, pos0, sel, count);
 }
 
-// ---- argmax
-// ------------------------------------------------------------------
+// ---- argmax ----------------------------------------------------------------
 
 /// ArgmaxKernel without the probability, for rows of 262,144 values: 128
 /// blocks a row, each thread with its 8 values in flight at once; the row's
