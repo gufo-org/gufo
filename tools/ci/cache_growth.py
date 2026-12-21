@@ -11,7 +11,8 @@ time than the copy costs in the shared 10 GB budget.
 
 A file counts as new when its path is absent from the snapshot or its size
 changed. Modification times are ignored: ccache touches the files it hits.
-Any doubt, such as a missing snapshot, saves.
+After a restore that found nothing, every file is new. Any doubt, such as a
+missing snapshot, saves.
 """
 
 from __future__ import annotations
@@ -51,8 +52,11 @@ def decide(root: Path, state: Path, min_bytes: int) -> tuple[bool, str]:
         before = json.loads(state.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         return True, f"no usable snapshot ({error}); saving"
-    if not isinstance(before, dict) or not before:
-        return True, "the restore found no cache; saving"
+    if not isinstance(before, dict):
+        return True, "unusable snapshot; saving"
+    # An empty snapshot (the restore found nothing) is held to the same
+    # threshold: a run cancelled before it compiled anything would otherwise
+    # save an empty cache, which every later restore then picks as newest.
     count, size = growth(before, listing(root))
     summary = f"{count} new or changed files, {size / 2**20:.1f} MiB"
     if size >= min_bytes:

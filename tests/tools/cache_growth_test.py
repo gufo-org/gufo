@@ -51,11 +51,20 @@ class CacheGrowthTest(unittest.TestCase):
         self.assertTrue(GROWTH.decide(self.root, self.state, 1300)[0])
         self.assertFalse(GROWTH.decide(self.root, self.state, 1301)[0])
 
-    def test_cold_or_missing_snapshot_saves(self):
+    def test_missing_snapshot_saves(self):
         self.assertTrue(GROWTH.decide(self.root, self.state, 1)[0])
+
+    def test_cold_run_saves_what_it_compiled(self):
         self.snapshot()  # Empty: the restore found nothing.
-        self.write("new.o", 1)
-        self.assertTrue(GROWTH.decide(self.root, self.state, 2**30)[0])
+        self.write("new.o", 2048)
+        self.assertTrue(GROWTH.decide(self.root, self.state, 1024)[0])
+
+    def test_cold_run_that_compiled_nothing_skips_the_save(self):
+        # A run cancelled before compiling must not save an empty cache that
+        # later restores pick as the newest entry.
+        self.snapshot()
+        self.write("stats", 12)
+        self.assertFalse(GROWTH.decide(self.root, self.state, 1024)[0])
 
     def test_missing_cache_directory_is_empty(self):
         self.assertEqual(GROWTH.listing(self.root / "absent"), {})
