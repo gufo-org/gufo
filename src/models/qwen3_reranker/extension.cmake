@@ -69,14 +69,14 @@ endforeach()
 
 if(TARGET qwen3_reranker_probe_test)
   add_test(NAME qwen3_reranker.probe COMMAND qwen3_reranker_probe_test)
-  set_tests_properties(qwen3_reranker.probe PROPERTIES LABELS qwen3-reranker)
+  set_tests_properties(qwen3_reranker.probe PROPERTIES LABELS "cpu;qwen3-reranker")
 endif()
 if(TARGET qwen3_reranker_prompt_test)
   # Render checks without a model; with GUFO_QWEN3_RERANKER_MODEL (Devlab's
   # qwen3-reranker-gpu run) also every golden pair's token ids.
   add_test(NAME qwen3_reranker.prompt COMMAND qwen3_reranker_prompt_test)
   set_tests_properties(qwen3_reranker.prompt PROPERTIES
-    LABELS "qwen3-reranker;qwen3-reranker-gpu")
+    LABELS "cpu;qwen3-reranker;qwen3-reranker-gpu")
 endif()
 if(TARGET qwen3_reranker_engine_test)
   add_test(NAME qwen3_reranker.engine COMMAND qwen3_reranker_engine_test --full)

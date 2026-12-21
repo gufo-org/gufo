@@ -10,7 +10,7 @@ target_link_libraries(qwen38_flash_next_continuation_identity_test PRIVATE
 target_compile_definitions(qwen38_flash_next_continuation_identity_test PRIVATE
   GUFO_IDENTITY_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/continuation_identity")
 add_test(NAME qwen38_flash_next_continuation_identity_test COMMAND qwen38_flash_next_continuation_identity_test)
-set_tests_properties(qwen38_flash_next_continuation_identity_test PROPERTIES LABELS "cpu;qwen38_flash_next;cache;correctness")
+set_tests_properties(qwen38_flash_next_continuation_identity_test PROPERTIES LABELS "cpu;qwen38-flash-next;cache;correctness")
 
 # Flash-Next's own checks and its model-backed engine qualification. The shared
 # engine's operator and CPU tests, its benches and the gpu_probe /
@@ -23,7 +23,7 @@ function(add_qwen38_flash_next_test name library labels)
   target_link_libraries(${target} PRIVATE ${library})
   add_test(NAME qwen38_flash_next.${name} COMMAND ${target})
   set_tests_properties(qwen38_flash_next.${name} PROPERTIES
-    LABELS "qwen38_flash_next;${labels}")
+    LABELS "qwen38-flash-next;${labels}")
   add_dependencies(qwen38_flash_next_tests ${target})
 endfunction()
 
@@ -61,7 +61,7 @@ if (ENGINE_ENABLE_HIP)
   add_test(NAME qwen38_flash_next.in_pass_checkpoints
     COMMAND qwen38_flash_next_continuation_adapter_test --in-pass-only)
   set_tests_properties(qwen38_flash_next.in_pass_checkpoints PROPERTIES
-    LABELS "qwen38_flash_next;hip;gpu;rdna35;external-model"
+    LABELS "qwen38-flash-next;hip;gpu;rdna35;external-model"
     SKIP_RETURN_CODE 77
     RUN_SERIAL TRUE
     TIMEOUT 1800)
@@ -70,7 +70,7 @@ if (ENGINE_ENABLE_HIP)
   add_test(NAME qwen38_flash_next.dflash2_peer_graph_capture
     COMMAND qwen38_flash_next_continuation_adapter_test --peer-capture-only)
   set_tests_properties(qwen38_flash_next.dflash2_peer_graph_capture PROPERTIES
-    LABELS "qwen38_flash_next;hip;gpu;rdna35;external-model"
+    LABELS "qwen38-flash-next;hip;gpu;rdna35;external-model"
     SKIP_RETURN_CODE 77
     RUN_SERIAL TRUE
     TIMEOUT 600)
@@ -83,7 +83,7 @@ if (ENGINE_ENABLE_HIP)
   add_test(NAME qwen38_flash_next.layered_prefill
     COMMAND qwen38_flash_next_layered_prefill_test)
   set_tests_properties(qwen38_flash_next.layered_prefill PROPERTIES
-    LABELS "qwen38_flash_next;hip;gpu;rdna35;external-model"
+    LABELS "qwen38-flash-next;hip;gpu;rdna35;external-model"
     SKIP_RETURN_CODE 77
     RUN_SERIAL TRUE
     TIMEOUT 1800)
@@ -96,7 +96,7 @@ if (ENGINE_ENABLE_HIP)
   add_test(NAME qwen38_flash_next.stage_seam
     COMMAND qwen38_flash_next_stage_seam_test)
   set_tests_properties(qwen38_flash_next.stage_seam PROPERTIES
-    LABELS "qwen38_flash_next;hip;gpu;rdna35;external-model"
+    LABELS "qwen38-flash-next;hip;gpu;rdna35;external-model"
     SKIP_RETURN_CODE 77
     RUN_SERIAL TRUE
     TIMEOUT 1800)
@@ -110,7 +110,7 @@ if (ENGINE_ENABLE_HIP)
   add_test(NAME qwen38_flash_next.planned_decode
     COMMAND qwen38_flash_next_planned_decode_test)
   set_tests_properties(qwen38_flash_next.planned_decode PROPERTIES
-    LABELS "qwen38_flash_next;hip;gpu;rdna35;external-model"
+    LABELS "qwen38-flash-next;hip;gpu;rdna35;external-model"
     SKIP_RETURN_CODE 77
     RUN_SERIAL TRUE
     TIMEOUT 600)
@@ -124,7 +124,7 @@ if (ENGINE_ENABLE_HIP)
   add_test(NAME qwen38_flash_next.tp_refusal
     COMMAND qwen38_flash_next_tp_refusal_test)
   set_tests_properties(qwen38_flash_next.tp_refusal PROPERTIES
-    LABELS "qwen38_flash_next;hip;gpu;rdna35;external-model"
+    LABELS "qwen38-flash-next;hip;gpu;rdna35;external-model"
     SKIP_RETURN_CODE 77
     RUN_SERIAL TRUE
     TIMEOUT 600)

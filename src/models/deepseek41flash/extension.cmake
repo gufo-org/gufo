@@ -186,17 +186,17 @@ _deepseek41flash_test(tp_dspark "cpu;tp"
 # The GPU tests and probes need HIP, and the ones whose fixtures use POSIX file
 # calls need Linux: extension.json declares both, so these calls build nothing
 # where a condition fails.
-_deepseek41flash_test(vision_prompt "cpu;vision"
+_deepseek41flash_test(vision_prompt "hip;vision"
   LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash)
-_deepseek41flash_test(gguf_loader "cpu;gguf"
+_deepseek41flash_test(gguf_loader "hip;gguf"
   LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
-_deepseek41flash_test(weights_layout "cpu;gguf"
+_deepseek41flash_test(weights_layout "hip;gguf"
   LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip
     gufo_test_source_path)
-_deepseek41flash_test(tokenizer "cpu;tokenization"
+_deepseek41flash_test(tokenizer "hip;tokenization"
   LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip
                  gufo_test_source_path)
-_deepseek41flash_test(checkpoint_size "cpu;cache"
+_deepseek41flash_test(checkpoint_size "hip;cache"
   LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
 foreach(name IN ITEMS attention candidate_mask draft_sampling expert_store
                       hc_state_pass mmq_typed)

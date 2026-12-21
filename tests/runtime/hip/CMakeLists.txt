@@ -1,17 +1,17 @@
 gufo_add_test(heap_placement_test
   SOURCES heap_placement_test.cpp
   LIBS gufo_core
-  LABELS cpu hip core)
+  LABELS cpu core)
 
 gufo_add_test(admission_memory_test
   SOURCES admission_memory_test.cpp
   LIBS gufo_core
-  LABELS cpu hip core)
+  LABELS cpu core)
 
 gufo_add_test(arch_product_test
   SOURCES arch_product_test.cpp
   LIBS gufo_core
-  LABELS cpu hip core)
+  LABELS cpu core)
 
 gufo_add_test(hipblaslt_plan_cache_test
   SOURCES hipblaslt_plan_cache_test.cpp

@@ -213,7 +213,7 @@
     }
   ],
   "test_labels": [
-    "qwen4_35b_a3b"
+    "qwen4-35b-a3b"
   ],
   "functional": "functional/"
 }

@@ -63,7 +63,7 @@ if(NOT GUFO_EXTENSION_FIXTURE)
     endif()
     add_test(NAME qwen4_35b_a3b_public_test COMMAND qwen4_35b_a3b_public_test)
     set_tests_properties(qwen4_35b_a3b_public_test PROPERTIES
-      LABELS "cpu;extensions;qwen4_35b_a3b")
+      LABELS "cpu;extensions;qwen4-35b-a3b")
   endif()
   # The experimental Flash-Next model headers over the in-tree extension.
   if(TARGET gufo_qwen38_flash_next_hip)
@@ -85,7 +85,7 @@ if(NOT GUFO_EXTENSION_FIXTURE)
       ENGINE_ENABLE_HIP=1)
     add_test(NAME qwen_flash_next_public_test COMMAND qwen_flash_next_public_test)
     set_tests_properties(qwen_flash_next_public_test PROPERTIES
-      LABELS "hip;extensions;qwen38_flash_next")
+      LABELS "hip;extensions;qwen38-flash-next")
   endif()
   if(Python3_EXECUTABLE)
     add_test(NAME extension_cli_provenance_test COMMAND ${Python3_EXECUTABLE}

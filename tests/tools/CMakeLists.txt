@@ -161,7 +161,7 @@ if(ENGINE_ENABLE_HIP AND TARGET gufo)
       --bundler ${GUFO_HIP_BIN_DIR}/clang-offload-bundler
     WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
   set_tests_properties(kernel_resources_test PROPERTIES
-    LABELS "cpu;kernels" TIMEOUT 120)
+    LABELS "hip;kernels" TIMEOUT 120)
 endif()
 
 add_test(NAME h3_profile_test

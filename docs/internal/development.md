@@ -153,8 +153,9 @@ edits; a skip caused by a missing model or device is not a quality pass.
 ([cmake/GufoTests.cmake](../../cmake/GufoTests.cmake)) in the `CMakeLists.txt`
 of its directory, `tests/<layer>/<component>/` (the root `CMakeLists.txt` adds
 that directory), or in the model's `tests/models/<model>` subdirectory, and give
-it labels — `cpu` for host-only checks, plus model, subsystem and cost labels
-such as `slow` or `external-model`. Add cheap host contracts to `gufo_pr_targets`
+it labels: `cpu` if it is built without HIP, otherwise `hip` (configure fails
+on a test with neither or both), plus model, subsystem and cost labels such as
+`slow` or `external-model`. Labels use hyphens, not underscores. Add cheap host contracts to `gufo_pr_targets`
 in [cmake/Checks.cmake](../../cmake/Checks.cmake) only when they belong in every PR;
 model oracles stay out of the hosted set.
 
