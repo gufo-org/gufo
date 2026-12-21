@@ -160,6 +160,12 @@ __device__ __forceinline__ void OutGemvStriped(
   }
 }
 
+/// The projection's k (kEmbd) as a compile-time constant at one row: its
+/// stripe loop unrolls, every stripe's weight loads in flight before the
+/// first FMA (the same products and sums). Four rows: slower (173 VGPRs).
+template<int R>
+constexpr int kProjK = R == 1 ? kEmbd : 0;
+
 /// Blocks run in index order, so a wave only waits for lower-indexed blocks
 /// (or its own block's waves), which are resident or done:
 ///   [kAbBlocks]   projection rows alpha and beta
@@ -250,7 +256,7 @@ __global__ __launch_bounds__(kMegaThreads) void GdpMegaKernel(GdpMegaArgs A) {
     word = sync + kSyncGate + (b0 - kPairsEnd) / kStripeGateBlocks;
   }
   if (row_base >= 0) {
-    GemvQ8Rows<kPT, kGemvRowsPerWave, kMegaWaves, R != 3>(
+    GemvQ8Rows<kPT, kGemvRowsPerWave, kMegaWaves, R != 3, kProjK<R>>(
         row_base, 0, lane, wave, sx, A.proj_w.qs, A.proj_w.d, A.proj_w.n,
         A.proj_w.k, A.proj_w.ldq, A.x, A.ldx, A.proj, A.ld_proj, R,
         static_cast<int>(Epilogue::kStore));
@@ -339,7 +345,7 @@ __global__ __launch_bounds__(kMegaThreads) void GdpMegaKernel(GdpMegaArgs A) {
 GdpMegaRan GdpLayerMega(hipStream_t s, const GdpMegaArgs& a) {
   const int rows = a.rows;
   if (rows < 1 || rows > kMaxRows || a.sync == nullptr ||
-      a.proj_w.n != kGdpProjRows || a.proj_w.k % 512 != 0)
+      a.proj_w.n != kGdpProjRows || a.proj_w.k != kEmbd)
     return GdpMegaRan::kNo;
   // gdp_out and the HC write in the launch: one row (with more, holding
   // the gdp_out rows' weights costs the projection occupancy, and the tail

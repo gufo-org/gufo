@@ -75,16 +75,21 @@ constexpr int kGemvTokensWide = 8;
 /// GemvQ8Kernel's block: output rows [row_base, row_base + kWaves * kRows),
 /// tokens [t0, t0 + kTokens); `sx` is kTokens (at least 1) x 4 x kWave
 /// float4s of LDS. Every wave of the block runs it (barriers at kTokens >= 3).
-template<int kTokens, int kRows, int kWaves, bool kExact>
+/// kK > 0: k is kK (its stripe loop unrolls, so the loads of later stripes
+/// issue before earlier stripes' FMAs; the same products and sums).
+template<int kTokens, int kRows, int kWaves, bool kExact, int kK = 0>
 __device__ __forceinline__ void GemvQ8Rows(
     int row_base, int t0, int lane, int wave, float4 (*sx)[4][kWave],
     const std::int8_t* __restrict__ qs, const __half* __restrict__ d, int n,
-    int k, int ldq, const float* __restrict__ x, int ldx, float* __restrict__ y,
-    int ldy, int rows, int ep) {
+    int k_arg, int ldq, const float* __restrict__ x, int ldx,
+    float* __restrict__ y, int ldy, int rows, int ep) {
   const int row0 = row_base + wave * kRows;
   const int nt = kExact ? kTokens : min(kTokens, rows - t0);
+  const int k = kK > 0 ? kK : k_arg;
   const int kb = k / 32;
   float acc[kRows][kTokens] = {};
+  constexpr int kUnroll = kK > 0 ? kK / 512 : 1;
+#pragma unroll kUnroll
   for (int off0 = 0; off0 < k; off0 += 512) {
     const int off = off0 + lane * 16;
     if constexpr (kTokens >= 3) {
