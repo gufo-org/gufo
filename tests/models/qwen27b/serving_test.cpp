@@ -1014,8 +1014,8 @@ int main(int argc, const char* const* argv) {
     Expect(rendered_chat.has_value() && !rendered_chat->empty(),
            "CLI chat prompt rendering");
     const auto chat_prompt = model->GetTokenizer().Encode(*rendered_chat);
-    // Disk spacing keeps the stable message boundary, not the adjacent
-    // assistant opening. Keep this framing oracle independent of the renderer.
+    // The rendered prompt opens with the system and user messages. Keep this
+    // framing oracle independent of the renderer.
     const auto stable_chat_prompt = model->GetTokenizer().Encode(
         "<|im_start|>system\nAnswer with one short sentence.<|im_end|>\n"
         "<|im_start|>user\nName one primary color.<|im_end|>\n");
@@ -1147,8 +1147,10 @@ int main(int argc, const char* const* argv) {
         Expect(restored_continuation.cache_hit &&
                    restored_continuation.cache_disk_hit,
                "fresh Qwen backend did not restore its disk prefix");
+        // The writer retained its decode-end frontier (#1183): the root
+        // prompt and the reply that the continuation renders back.
         Expect(restored_continuation.cached_prompt_tokens ==
-                       stable_chat_prompt.size() &&
+                       chat_prompt.size() + direct_chat.size() &&
                    restored_continuation.cached_prompt_tokens <
                        restored_continuation.prompt_tokens,
                "Qwen disk restore did not report its exact reusable prefix");
@@ -1226,10 +1228,12 @@ int main(int argc, const char* const* argv) {
           Expect(restored_dflash_continuation.cache_hit &&
                      restored_dflash_continuation.cache_disk_hit,
                  "fresh DFlash backend did not restore its disk prefix");
+          // Disk restores the generated frontier that the warm backend reuses
+          // from RAM, which covers the whole root prompt.
           Expect(restored_dflash_continuation.cached_prompt_tokens ==
-                         stable_chat_prompt.size() &&
-                     warm_dflash_continuation.cached_prompt_tokens >=
-                         restored_dflash_continuation.cached_prompt_tokens &&
+                         warm_dflash_continuation.cached_prompt_tokens &&
+                     restored_dflash_continuation.cached_prompt_tokens >=
+                         chat_prompt.size() &&
                      restored_dflash_continuation.cached_prompt_tokens <
                          restored_dflash_continuation.prompt_tokens,
                  "DFlash disk restore did not report its exact prefix");
