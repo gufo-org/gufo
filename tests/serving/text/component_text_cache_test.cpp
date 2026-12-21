@@ -66,6 +66,10 @@ using namespace gufo::server;
 using namespace gufo::cache::testing;
 namespace {
 
+// Bounds a wait for a disk write to finish. It guards a hang only: a write
+// publishes after one syncfs, which waits for every dirty page on the
+// filesystem, other processes' included, and can take seconds under load.
+constexpr std::chrono::seconds kDiskWriteHang{120};
 struct State final : TextRunnerState {
   FakeAdapter& adapter;
   cache::Slot& slot;
@@ -3420,8 +3424,7 @@ void DiskMetadataAllowanceRetiresOlderConversations() {
           lease.reset();
           std::unique_lock lock(published_mutex);
           const bool done = published_changed.wait_for(
-              lock, std::chrono::seconds(10),
-              [&] { return publications > expected; });
+              lock, kDiskWriteHang, [&] { return publications > expected; });
           assert(done);
           expected = publications;
         }
@@ -4297,8 +4300,9 @@ void PublishedResidentCheckpointKeepsDiskStep() {
     lease->Invalidate();
     // Invalidation releases the execution slot so the idle queue can publish.
     // Wait for completion rather than guessing when a created file is attached.
-    for (int i = 0; i < 500 && lease->Metrics().persistence->completed == 0;
-         ++i)
+    const auto deadline = std::chrono::steady_clock::now() + kDiskWriteHang;
+    while (lease->Metrics().persistence->completed == 0 &&
+           std::chrono::steady_clock::now() < deadline)
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
     assert(lease->Metrics().persistence->completed == 1);
   }
@@ -4475,8 +4479,7 @@ void UnbackedDeepRowsSurviveDiskRestart() {
     assert(tracked && tracked->Gain() == 0);
     assert(!cache.PendingPublication(prompt, {}));
     runner->gate->release.release();
-    const auto deadline =
-        std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    const auto deadline = std::chrono::steady_clock::now() + kDiskWriteHang;
     while (cache.PendingPublication(prompt, {}, pending->checkpoint_id) &&
            std::chrono::steady_clock::now() < deadline)
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -6422,15 +6425,13 @@ void IndivisibleInputsAreNotSplit() {
   }
 }
 // Waits until the disk writer has completed every queued or active write
-// and released its job, however long its syncs take: one syncfs beside other
-// writers on the filesystem can take seconds. The deadline guards a hang.
+// and released its job, however long its syncs take (kDiskWriteHang).
 bool DiskWritesSettle(const ComponentTextCache& cache) {
   const auto writing = [&] {
     const auto stats = cache.PersistenceStats();
     return stats && stats->pending != 0;
   };
-  const auto deadline =
-      std::chrono::steady_clock::now() + std::chrono::seconds(120);
+  const auto deadline = std::chrono::steady_clock::now() + kDiskWriteHang;
   while (writing() && std::chrono::steady_clock::now() < deadline)
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   return !writing();
@@ -6911,8 +6912,7 @@ void OverBudgetCaptureReclaimsForItsMetadata() {
           {}, {}, std::vector<TextRunnerToken>(tokens.begin(), tokens.end()));
       const auto ids = lease->Metrics().captured_checkpoint_ids;
       assert(ids.size() == 1);
-      const auto deadline =
-          std::chrono::steady_clock::now() + std::chrono::seconds(10);
+      const auto deadline = std::chrono::steady_clock::now() + kDiskWriteHang;
       const auto pending = [&] {
         return (persist && cache.PendingPublication(tokens, nullptr, ids[0])) ||
                runner->ledger->Snapshot().persistence_pinned_bytes != 0;
@@ -6961,8 +6961,7 @@ void OverBudgetCaptureReclaimsForItsMetadata() {
 void AwaitTurnWrites(TextRunnerPool& pool, const Runner& runner,
                      std::span<const TextRunnerToken> executed,
                      std::span<const std::uint64_t> captured) {
-  const auto deadline =
-      std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  const auto deadline = std::chrono::steady_clock::now() + kDiskWriteHang;
   const auto pending = [&] {
     for (const auto id : captured)
       if (pool.PendingPublication(executed, nullptr, id))
@@ -8240,7 +8239,7 @@ void InPlaceWriteWaitsForOtherConversations() {
           (void)runner->Hold(false);
           {
             std::unique_lock lock(mutex);
-            assert(changed.wait_for(lock, std::chrono::seconds(10),
+            assert(changed.wait_for(lock, kDiskWriteHang,
                                     [&] { return published; }));
           }
           release.request_stop();
