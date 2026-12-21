@@ -25,13 +25,10 @@ struct GdpMegaArgs {
   int ld_proj{0};
   // GdpDecodeFused's operands (channels kGdpChannels).
   float* hist{};
-  // A pending rollback: the initial conv history and state from these
-  // (Verify's snapshot of the kept row; null: hist and state).
-  const float* hist_in{};
-  const float* state_in{};
+  // The last verification's kept rows, applied to hist and state first.
+  GdpReplay replay{};
   const float* conv_w{};
   float* conv{};
-  float* conv_snap{};
   int tree_mode{0};
   int alpha_off{0}, beta_off{0};
   const float* a{};
@@ -41,7 +38,9 @@ struct GdpMegaArgs {
   float* state{};
   float* out{};
   int ldo{0};
-  float* state_snap{};
+  // Verification: proj, conv and g are the rows' GdpRowLog and this its
+  // delta; hist and state then stay as they are before the rows.
+  float* delta{};
   const float* gate{};
   int ld_gate{0};
   const float* norm{};

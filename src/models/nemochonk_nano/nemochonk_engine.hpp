@@ -202,19 +202,19 @@ private:
   [[nodiscard]] float* head_input() const {
     return h_last_ != nullptr ? h_last_ : screen_x_.get();
   }
-  /// An Accept that kept fewer rows than its Verify leaves the GDP states and
-  /// conv histories of the kept row in the engine's snapshots: the next
-  /// one-session pass reads them from there (and writes the session's own),
-  /// everything else copies them first (SettleRollback). `owner` is the
-  /// engine's record of the session that holds its snapshots.
+  /// A Verify leaves the GDP states and conv histories as they were before
+  /// its rows and logs the rows (hipk::GdpRowLog) in the engine's buffers;
+  /// Accept records the kept ones here. The next one-session pass applies
+  /// them as it starts each GDP block, everything else first applies them to
+  /// the session's buffers (SettleRollback). `owner` is the engine's record
+  /// of the session that holds its logs.
   struct PendingRollback {
-    const float* snap{};  // Verify's snapshots (null: none pending)
-    int slot{0};          // the kept row's snapshot
+    hipk::GdpReplay replay;  // the first GDP block's (n == 0: none pending)
     hipStream_t stream{};
     std::shared_ptr<Session*> owner;
   };
   mutable PendingRollback pending_;
-  /// Copies a pending rollback into the session's GDP buffers (on its
+  /// Applies the pending rows to the session's GDP buffers (on their
   /// stream; with `wait`, also waits for it).
   void SettleRollback(bool wait) const;
   std::size_t bytes_{0};
@@ -543,6 +543,9 @@ private:
   [[nodiscard]] float* LaneSnap(const Lane& lane, int il) const;
   /// Restores the GDP states after verification row keep - 1 from `snap`.
   void Rollback(Session& s, const float* snap, int keep);
+  /// Records that the session keeps n rows of its last Verify: log rows
+  /// path & 15, (path >> 4) & 15, ... (Session::PendingRollback).
+  void KeepRows(Session& s, int n, std::uint32_t path);
   /// Floats of one lane's verification snapshots.
   [[nodiscard]] std::size_t LaneSnapFloats() const;
   /// Sets b.fold_up / b.fold_down from the expert scale ranges (load time).
@@ -694,7 +697,10 @@ private:
   float* cp_logits_{};  // [kVocab]
   float* cp_h_last_{};  // [3072]: the boundaries' head rows (h_last with MTP)
   float* snap_{};
-  /// The session whose pending rollback reads snap_ (null: none).
+  /// Which of snap_'s two row logs the last Verify wrote: the next one
+  /// replays its kept rows while it writes the other.
+  int log_side_{0};
+  /// The session whose pending rows are in snap_ (null: none).
   std::shared_ptr<Session*> snap_owner_ = std::make_shared<Session*>(nullptr);
   /// Settles the pending rollback of snap_'s owner, if any.
   void SettleSnapOwner();

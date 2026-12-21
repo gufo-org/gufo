@@ -35,6 +35,10 @@ constexpr int kOutGroups = 4;
 constexpr int kOutBlocks = kEmbd / (kMegaWaves * kOutGroups);  // 96
 constexpr int kMaxRows = 7;  // eight rows: faster as separate launches
 static_assert(kNormBlocks * kMegaWaves == kGdpHeads, "a wave per head");
+static_assert(kGdpLogProj == kGdpProjRows && kGdpLogConv == kGdpChannels &&
+                  kGdpLogDelta == kGdpSteps * kGdpHeads * kGdpValue &&
+                  kGdpLogG == kGdpHeads,
+              "GdpRowLog's row strides");
 /// Stripe s: heads 8s..8s+7, gdp_out's k chunk s of 512, norm block s.
 constexpr int kStripes = kNormBlocks;
 constexpr int kStripeGateBlocks = kGateBlocks / kStripes;  // 32
@@ -166,6 +170,11 @@ __device__ __forceinline__ void OutGemvStriped(
 template<int R>
 constexpr int kProjK = R == 1 ? kEmbd : 0;
 
+/// Waves per SIMD the kernel is compiled for (at least): 12 (120 VGPRs)
+/// where that spills nothing.
+template<int R>
+constexpr unsigned kMegaMinWaves = R == 1 ? 1 : R == 3 ? 10 : 12;
+
 /// Blocks run in index order, so a wave only waits for lower-indexed blocks
 /// (or its own block's waves), which are resident or done:
 ///   [kAbBlocks]   projection rows alpha and beta
@@ -181,9 +190,13 @@ constexpr int kProjK = R == 1 ? kEmbd : 0;
 /// gdp_out wave computes GemvQ8Kernel's values for its rows, each GDP wave
 /// GdpDecodeFusedKernel's (seven rows: GdpRecurBlockLds, the same values),
 /// each HC block HcWriteReadKernel's. The last wave to finish zeroes the
-/// counters.
-template<int R, bool kSnap, bool kTail>
-__global__ __launch_bounds__(kMegaThreads) void GdpMegaKernel(GdpMegaArgs A) {
+/// counters. kLog: a verification's row log (delta) and the replay of the
+/// last one's kept rows, which the conv and recurrence waves do before they
+/// wait for this launch's rows.
+template<int R, bool kLog, bool kTail>
+__global__ __launch_bounds__(kMegaThreads)
+    __attribute__((amdgpu_waves_per_eu(kMegaMinWaves<R>))) void GdpMegaKernel(
+        GdpMegaArgs A) {
   // GemvQ8's shapes: rows 3 runs the 4-token block, inexact.
   constexpr int kPT = R == 3 ? 4 : R;
   // One row: the recurrence of a known row count unrolls into few
@@ -195,15 +208,19 @@ __global__ __launch_bounds__(kMegaThreads) void GdpMegaKernel(GdpMegaArgs A) {
   constexpr bool kLdsRec = R > 6;
   constexpr int kRecLds =
       kLdsRec ? kMegaWaves * kRecurLdsFloats / 4 : 2 * kWave;
-  constexpr int kLds = kPT >= 3 && kPT * 4 * kWave > kRecLds
+  // Four rows may be a tree: the state of row 3's parent, a wave each.
+  constexpr int kParentLds = kLog && R == 4 ? kMegaWaves * kWave * 4 : 0;
+  constexpr int kLds = kPT >= 3 && kPT * 4 * kWave > kRecLds + kParentLds
                            ? kPT * 4 * kWave
-                           : kRecLds;  // float4s
+                           : kRecLds + kParentLds;  // float4s
   __shared__ __attribute__((aligned(16))) float4 lds[kLds];
   auto* sx = reinterpret_cast<float4(*)[4][kWave]>(lds);
   unsigned* sync = A.sync;
   unsigned* err = sync + kSyncErr;
   const int tid = static_cast<int>(threadIdx.x);
-  const int lane = tid % kWave, wave = tid / kWave;
+  const int lane = tid % kWave;
+  // Uniform, so that a wave's rows and head address from scalar registers.
+  const int wave = __builtin_amdgcn_readfirstlane(tid / kWave);
   const unsigned total_waves =
       static_cast<unsigned>(gridDim.x) * static_cast<unsigned>(kMegaWaves);
   // One lane per call; the call that completes the count resets every word.
@@ -280,26 +297,38 @@ __global__ __launch_bounds__(kMegaThreads) void GdpMegaKernel(GdpMegaArgs A) {
     const int u = (lb - kPairProjBlocks) * kMegaWaves + wave;
     if (u < kPairConv) {
       MegaWait(sync + kSyncPair + p, kPairProjBlocks, err);
-      GdpConvWave(PairConvGroup(p, u), 0, lane, true, A.proj, A.ld_proj, A.hist,
-                  A.conv_w, A.conv, kGdpChannels, R, A.conv_snap, A.tree_mode,
-                  A.hist_in);
+      GdpConvWave<kLog>(PairConvGroup(p, u), 0, lane, A.delta == nullptr,
+                        A.proj, A.ld_proj, A.hist, A.conv_w, A.conv,
+                        kGdpChannels, R, nullptr, A.tree_mode, A.replay);
       wave_signal(sync + kSyncConv + p);
     } else if (u < kPairUnits) {
       const int r = u - kPairConv;
       const int h = 2 * p + r / kRecurBlocksPerHead;
-      MegaWait(sync + kSyncConv + p, kPairConv, err);
-      MegaWait(sync + kSyncPrep, R, err);
+      const auto ready = [&]() {
+        MegaWait(sync + kSyncConv + p, kPairConv, err);
+        MegaWait(sync + kSyncPrep, R, err);
+      };
       float* wl = reinterpret_cast<float*>(lds);
-      if constexpr (!kLdsRec)
-        GdpRecurBlock<kSnap, kAhead>(
-            h, r % kRecurBlocksPerHead, lane, wl + wave * kWave, A.state,
-            A.conv, A.beta, A.g, A.out, A.ldo, R, A.state_snap, A.tree_mode,
-            A.state_in);
-      else
-        GdpRecurBlockLds<kSnap>(h, r % kRecurBlocksPerHead, lane,
-                                wl + wave * kRecurLdsFloats, A.state, A.conv,
-                                A.beta, A.g, A.out, A.ldo, R, A.state_snap,
-                                A.tree_mode, A.state_in);
+      const int by = r % kRecurBlocksPerHead;
+      if constexpr (!kLog) {
+        ready();
+        GdpRecurBlock<false, kAhead>(h, by, lane, wl + wave * kWave, A.state,
+                                     A.conv, A.beta, A.g, A.out, A.ldo, R,
+                                     nullptr, A.tree_mode);
+      } else {
+        float* parent = kParentLds > 0
+                            ? wl + kRecLds * 4 + wave * kWave * kRecurKeys
+                            : nullptr;
+        const GdpRecurLog<decltype(ready)> log{A.replay, A.delta, parent,
+                                               ready};
+        if constexpr (!kLdsRec)
+          GdpRecurBlock<false, kAhead>(h, by, lane, wl + wave * kWave, A.state,
+                                       A.conv, A.beta, A.g, A.out, A.ldo, R,
+                                       nullptr, A.tree_mode, log);
+        else
+          GdpRecurBlockLds(h, by, lane, wl + wave * kRecurLdsFloats, A.state,
+                           A.conv, A.beta, A.g, A.out, A.ldo, R, log);
+      }
       wave_signal(sync + kSyncHead + h);
     }
     wave_done();
@@ -356,36 +385,42 @@ GdpMegaRan GdpLayerMega(hipStream_t s, const GdpMegaArgs& a) {
   const unsigned blocks = static_cast<unsigned>(
       kAbBlocks + 1 + kGdpPairs * kPairBlocks + kGateBlocks + kNormBlocks +
       (tail ? kOutBlocks + rows : 0));
-  const auto run = [&]<int kR, bool kTail>() {
-    if (a.state_snap != nullptr)
-      GdpMegaKernel<kR, true, kTail><<<blocks, kMegaThreads, 0, s>>>(a);
-    else
-      GdpMegaKernel<kR, false, kTail><<<blocks, kMegaThreads, 0, s>>>(a);
+  const auto run = [&]<int kR, bool kLog, bool kTail>() {
+    GdpMegaKernel<kR, kLog, kTail><<<blocks, kMegaThreads, 0, s>>>(a);
   };
   switch (rows) {
     case 1:
-      if (tail)
-        run.template operator()<1, true>();
-      else
-        run.template operator()<1, false>();
+      if (a.delta != nullptr)
+        return GdpMegaRan::kNo;  // one row: always kept
+      if (a.replay.n > 0) {
+        if (tail)
+          run.template operator()<1, true, true>();
+        else
+          run.template operator()<1, true, false>();
+      } else {
+        if (tail)
+          run.template operator()<1, false, true>();
+        else
+          run.template operator()<1, false, false>();
+      }
       break;
     case 2:
-      run.template operator()<2, false>();
+      run.template operator()<2, true, false>();
       break;
     case 3:
-      run.template operator()<3, false>();
+      run.template operator()<3, true, false>();
       break;
     case 4:
-      run.template operator()<4, false>();
+      run.template operator()<4, true, false>();
       break;
     case 5:
-      run.template operator()<5, false>();
+      run.template operator()<5, true, false>();
       break;
     case 6:
-      run.template operator()<6, false>();
+      run.template operator()<6, true, false>();
       break;
     default:
-      run.template operator()<7, false>();
+      run.template operator()<7, true, false>();
       break;
   }
   return tail ? GdpMegaRan::kAll : GdpMegaRan::kMixer;

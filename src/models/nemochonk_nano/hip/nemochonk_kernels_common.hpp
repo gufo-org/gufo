@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 #include "src/models/nemochonk_nano/hip/nemochonk_kernels.hpp"
 
@@ -382,19 +383,31 @@ __device__ inline bool TreeMasked(int tree_mode, int t, int pos0, int key) {
                         : (key == pos0 + 2);
 }
 
+/// Input t = -3..-1 of channel ch before a pass: the last three of the
+/// history and then the replayed rows.
+__device__ __forceinline__ float GdpReplayedInput(
+    const float* __restrict__ hist, const GdpReplay& replay, int channels,
+    int t, int ch) {
+  const int i = replay.n + t;
+  if (i >= 0)
+    return replay.log
+        .proj[static_cast<std::size_t>(replay.Row(i)) * kGdpLogProj + ch];
+  return hist[(3 + i) * channels + ch];
+}
+
 /// One wave's part of GdpConvKernel: channel group `group`, row chunk
 /// `chunk`; `move_hist` when the chunk is the only one.
+/// kLog (one chunk): the replayed rows (GdpReplay) come between the history
+/// and row 0; without move_hist (required for a tree) the history moves past
+/// those only. No `snap`.
+template<bool kLog = false>
 __device__ __forceinline__ void GdpConvWave(
     int group, int chunk, int lane, bool move_hist, const float* __restrict__ x,
     int ldx, float* __restrict__ hist, const float* __restrict__ w,
     float* __restrict__ out, int channels, int rows, float* __restrict__ snap,
-    int tree_mode, const float* hist_in = nullptr) {
+    int tree_mode, const GdpReplay& replay = {}) {
   if (group * kConvGroup >= channels)
     return;
-  // The history read from hist_in when given (a pending rollback's
-  // snapshot, possibly in `snap` itself: each lane reads its channels
-  // before it writes any), written to hist.
-  const float* hin = hist_in != nullptr ? hist_in : hist;
   const bool norm = (group + 1) * kConvGroup <= kGdpVOff;
   const int t0 = chunk * kConvRows;
   const int t1 = min(rows, t0 + kConvRows);
@@ -402,8 +415,12 @@ __device__ __forceinline__ void GdpConvWave(
   float4 wc[4];
   float h0[4], h1[4], h2[4];
   auto input = [&](int t, int ch) {
-    return t >= 0 ? x[static_cast<std::size_t>(t) * ldx + ch]
-                  : hin[(3 + t) * channels + ch];
+    if (t >= 0)
+      return x[static_cast<std::size_t>(t) * ldx + ch];
+    if constexpr (kLog)
+      return GdpReplayedInput(hist, replay, channels, t, ch);
+    else
+      return hist[(3 + t) * channels + ch];
   };
 #pragma unroll
   for (int j = 0; j < 4; ++j) {
@@ -413,8 +430,33 @@ __device__ __forceinline__ void GdpConvWave(
     h1[j] = input(t0 - 2, c[j]);
     h2[j] = input(t0 - 1, c[j]);
   }
+  const auto store_hist = [&]() __attribute__((always_inline)) {
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+      hist[c[j]] = h0[j];
+      hist[channels + c[j]] = h1[j];
+      hist[2 * channels + c[j]] = h2[j];
+    }
+  };
+  if (kLog && !move_hist && replay.n > 0)
+    store_hist();
   const float inv = 1.0f / sqrtf(static_cast<float>(kGdpKey));
   for (int t = t0; t < t1; ++t) {
+    if constexpr (kLog) {
+      if (tree_mode != 0 && t == 3)
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+          // Row 3's parent and the two inputs before it; the stored history
+          // is row 0's by now.
+          const auto before = [&](int r) {
+            return r >= 0 ? x[static_cast<std::size_t>(r) * ldx + c[j]]
+                          : hist[(3 + r) * channels + c[j]];
+          };
+          h0[j] = before(tree_mode - 3);
+          h1[j] = before(tree_mode - 2);
+          h2[j] = before(tree_mode - 1);
+        }
+    }
     if (tree_mode != 0 && snap != nullptr && t == 3) {
       const int parent = tree_mode == 1 ? 0 : 1;
       const float* sn = snap + static_cast<std::size_t>(parent) * 3 * channels;
@@ -464,14 +506,8 @@ __device__ __forceinline__ void GdpConvWave(
       }
     }
   }
-  if (move_hist) {
-#pragma unroll
-    for (int j = 0; j < 4; ++j) {
-      hist[c[j]] = h0[j];
-      hist[channels + c[j]] = h1[j];
-      hist[2 * channels + c[j]] = h2[j];
-    }
-  }
+  if (move_hist)
+    store_hist();
 }
 
 /// grid (96 + 1, rows): waves 0..95 normalize q (24) and k (72) rows; the
@@ -498,17 +534,73 @@ constexpr int kRecurThreads = 32;  // 4 value rows a block: 384 blocks
 constexpr int kRecurAhead = 3;     // rows whose inputs are in flight
 constexpr int kRecurRowsPerBlock = kRecurThreads / kRecurLanes;
 
+/// The kept rows of `replay` on a lane's 16 keys `s` of value row j of head
+/// h: the state updates GdpRecurBlock made for them, from their logged
+/// coefficients.
+__device__ __forceinline__ void GdpReplayRows(int h, int j, int sub,
+                                              const GdpReplay& replay,
+                                              float (&s)[kRecurKeys]) {
+  for (int r = 0; r < replay.n; ++r) {
+    const auto t = static_cast<std::size_t>(replay.Row(r));
+    const float* c = replay.log.conv + t * kGdpLogConv;
+    const float* dl = replay.log.delta + t * kGdpLogDelta + h * kGdpValue + j;
+    float4 k[kGdpSteps][kRecurKeys / 4];
+    float delta[kGdpSteps];
+#pragma unroll
+    for (int step = 0; step < kGdpSteps; ++step) {
+      const float4* kr = reinterpret_cast<const float4*>(
+          c + kGdpQ + (step * kGdpHeads + h) * kGdpKey + sub * kRecurKeys);
+#pragma unroll
+      for (int i = 0; i < kRecurKeys / 4; ++i)
+        k[step][i] = kr[i];
+      delta[step] = dl[step * kGdpHeads * kGdpValue];
+    }
+    const float decay = expf(replay.log.g[t * kGdpLogG + h]);
+#pragma unroll
+    for (int i = 0; i < kRecurKeys; ++i)
+      s[i] *= decay;
+#pragma unroll
+    for (int step = 0; step < kGdpSteps; ++step)
+#pragma unroll
+      for (int i = 0; i < kRecurKeys / 4; ++i) {
+        const float4 v = k[step][i];
+        s[4 * i] = fmaf(v.x, delta[step], s[4 * i]);
+        s[4 * i + 1] = fmaf(v.y, delta[step], s[4 * i + 1]);
+        s[4 * i + 2] = fmaf(v.z, delta[step], s[4 * i + 2]);
+        s[4 * i + 3] = fmaf(v.w, delta[step], s[4 * i + 3]);
+      }
+  }
+}
+
+/// GdpRecurBlock's and GdpRecurBlockLds' row log (GdpReplay, GdpRowLog):
+/// `ready` runs between the replay and the first read of this launch's
+/// rows. With `delta` the rows' coefficients go there and the state keeps
+/// the replayed rows only. `parent` holds a tree row's parent state (LDS,
+/// kRecurThreads * kRecurKeys floats).
+struct GdpNoWait {
+  __device__ __forceinline__ void operator()() const {}
+};
+template<class Ready = GdpNoWait>
+struct GdpRecurLog {
+  const GdpReplay& replay;
+  float* delta;
+  float* parent;
+  Ready ready;
+};
+
 /// grid (heads, 64 / 32). Each value row j of a head carries S[:, j] across
 /// the tokens, eight lanes of 16 keys each.
 /// kSnap: the state after every row but the last to `snap` (verification).
 /// Block (h, by) of GdpRecurKernel; `red` is its kRecurThreads floats of
 /// 16-byte aligned LDS.
-template<bool kSnap, int kAhead = kRecurAhead>
+template<bool kSnap, int kAhead = kRecurAhead, class Log = std::nullptr_t>
 __device__ __forceinline__ void GdpRecurBlock(
     int h, int by, int tid, float* red, float* __restrict__ state,
     const float* __restrict__ conv, const float* __restrict__ beta,
     const float* __restrict__ g, float* __restrict__ out, int ldo, int rows,
-    float* __restrict__ snap, int tree_mode, const float* state_in = nullptr) {
+    float* __restrict__ snap, int tree_mode, const Log& log = {}) {
+  constexpr bool kLog = !std::is_same_v<Log, std::nullptr_t>;
+  static_assert(!(kSnap && kLog), "snapshots or a row log");
   const int j = by * kRecurRowsPerBlock + tid / kRecurLanes;
   const int sub = tid % kRecurLanes;
   const unsigned threadIdx_x = static_cast<unsigned>(tid);
@@ -526,18 +618,21 @@ __device__ __forceinline__ void GdpRecurBlock(
   };
   float* st = state + (static_cast<std::size_t>(h) * kGdpValue + j) * kGdpKey +
               sub * kRecurKeys;
-  // The initial state from state_in when given (a pending rollback's
-  // snapshot, possibly in `snap` itself: each lane reads its keys before it
-  // writes any), the final one to state.
-  const float* sin =
-      state_in == nullptr
-          ? st
-          : state_in + (static_cast<std::size_t>(h) * kGdpValue + j) * kGdpKey +
-                sub * kRecurKeys;
   float s[kRecurKeys];
 #pragma unroll
   for (int i = 0; i < kRecurKeys; ++i)
-    s[i] = sin[i];
+    s[i] = st[i];
+  const auto store_state = [&]() __attribute__((always_inline)) {
+#pragma unroll
+    for (int i = 0; i < kRecurKeys; ++i)
+      st[i] = s[i];
+  };
+  if constexpr (kLog) {
+    GdpReplayRows(h, j, sub, log.replay, s);
+    if (log.delta != nullptr && log.replay.n > 0)
+      store_state();
+    log.ready();
+  }
   const float qscale = 1.0f / sqrtf(static_cast<float>(kGdpKey));
   // The inputs of the next kAhead rows load while row t updates the
   // state: they do not depend on it, and the serial chain is otherwise bound
@@ -603,6 +698,12 @@ __device__ __forceinline__ void GdpRecurBlock(
               s[i] = sn[i];
           }
         }
+        if constexpr (kLog) {
+          if (log.parent != nullptr && tree_mode != 0 && t == 3)
+#pragma unroll
+            for (int i = 0; i < kRecurKeys; ++i)
+              s[i] = log.parent[tid * kRecurKeys + i];
+        }
         const In& cur = buf[d];
         const float decay = expf(cur.g);
 #pragma unroll
@@ -616,6 +717,11 @@ __device__ __forceinline__ void GdpRecurBlock(
             dot = fmaf(s[i], cur.k[step][i], dot);
           dot = row_sum(dot);
           const float delta = (cur.v[step] - dot) * cur.b[step];
+          if constexpr (kLog) {
+            if (log.delta != nullptr && sub == 0)
+              log.delta[t * kGdpLogDelta + (step * kGdpHeads + h) * kGdpValue +
+                        j] = delta;
+          }
 #pragma unroll
           for (int i = 0; i < kRecurKeys; ++i)
             s[i] = fmaf(cur.k[step][i], delta, s[i]);
@@ -628,6 +734,12 @@ __device__ __forceinline__ void GdpRecurBlock(
         if (sub == 0)
           out[static_cast<std::size_t>(t) * ldo + h * kGdpValue + j] =
               o * qscale;
+        if constexpr (kLog) {
+          if (log.parent != nullptr && t + 1 == tree_mode)  // row 3's parent
+#pragma unroll
+            for (int i = 0; i < kRecurKeys; ++i)
+              log.parent[tid * kRecurKeys + i] = s[i];
+        }
         if (kSnap && t + 1 < rows) {
           float* sn =
               snap +
@@ -642,9 +754,11 @@ __device__ __forceinline__ void GdpRecurBlock(
       load(min(t + kAhead, rows - 1), buf[d]);
     }
   }
-#pragma unroll
-  for (int i = 0; i < kRecurKeys; ++i)
-    st[i] = s[i];
+  if constexpr (kLog) {
+    if (log.delta != nullptr)
+      return;
+  }
+  store_state();
 }
 
 /// LDS floats of a GdpRecurBlockLds wave: the row-sum slots, then a row's
@@ -656,13 +770,13 @@ constexpr int kRecurLdsFloats = kRecurThreads + (kGdpSteps + 1) * kGdpKey;
 /// the wave's LDS, each lane loading 16 of the 512 floats, the next row's
 /// while this one updates the state. Every product and sum, and their
 /// order, are GdpRecurBlock's. `lds` is kRecurLdsFloats of 16-byte aligned
-/// LDS, private to the wave.
-template<bool kSnap>
+/// LDS, private to the wave. Rows in a chain (no tree).
+template<class Log>
 __device__ __forceinline__ void GdpRecurBlockLds(
     int h, int by, int tid, float* lds, float* __restrict__ state,
     const float* __restrict__ conv, const float* __restrict__ beta,
     const float* __restrict__ g, float* __restrict__ out, int ldo, int rows,
-    float* __restrict__ snap, int tree_mode, const float* state_in = nullptr) {
+    const Log& log) {
   static_assert(kRecurThreads == 32 && kRecurLanes == 8, "one-wave row sum");
   static_assert(kGdpSteps == 3, "three steps a row");
   const int j = by * kRecurRowsPerBlock + tid / kRecurLanes;
@@ -681,14 +795,19 @@ __device__ __forceinline__ void GdpRecurBlockLds(
     return base + (static_cast<std::size_t>(h) * kGdpValue + j) * kGdpKey +
            sub * kRecurKeys;
   };
-  constexpr std::size_t kSnapFloats =
-      static_cast<std::size_t>(kGdpHeads) * kGdpValue * kGdpKey;
-  // As GdpRecurBlock: the initial state from state_in when given.
-  const float* sin = state_in != nullptr ? state_in : state;
   float s[kRecurKeys];
 #pragma unroll
   for (int i = 0; i < kRecurKeys; ++i)
-    s[i] = at(sin)[i];
+    s[i] = at(state)[i];
+  const auto store_state = [&]() __attribute__((always_inline)) {
+#pragma unroll
+    for (int i = 0; i < kRecurKeys; ++i)
+      at(state)[i] = s[i];
+  };
+  GdpReplayRows(h, j, sub, log.replay, s);
+  if (log.delta != nullptr && log.replay.n > 0)
+    store_state();
+  log.ready();
   const float qscale = 1.0f / sqrtf(static_cast<float>(kGdpKey));
   if (rows <= 0)
     return;
@@ -730,14 +849,6 @@ __device__ __forceinline__ void GdpRecurBlockLds(
     const float gt = ng;
     if (t + 1 < rows)
       load(t + 1);
-    if constexpr (kSnap) {
-      if (tree_mode != 0 && t == 3) {
-        const float* sn = at(snap + (tree_mode == 1 ? 0 : 1) * kSnapFloats);
-#pragma unroll
-        for (int i = 0; i < kRecurKeys; ++i)
-          s[i] = sn[i];
-      }
-    }
     const float decay = expf(gt);
 #pragma unroll
     for (int i = 0; i < kRecurKeys; ++i)
@@ -761,6 +872,9 @@ __device__ __forceinline__ void GdpRecurBlockLds(
         dot = fmaf(s[i], k[i], dot);
       dot = row_sum(dot);
       const float delta = (v[step] - dot) * bb[step];
+      if (log.delta != nullptr && sub == 0)
+        log.delta[t * kGdpLogDelta + (step * kGdpHeads + h) * kGdpValue + j] =
+            delta;
 #pragma unroll
       for (int i = 0; i < kRecurKeys; ++i)
         s[i] = fmaf(k[i], delta, s[i]);
@@ -779,16 +893,9 @@ __device__ __forceinline__ void GdpRecurBlockLds(
     o = row_sum(o);
     if (sub == 0)
       out[static_cast<std::size_t>(t) * ldo + h * kGdpValue + j] = o * qscale;
-    if (kSnap && t + 1 < rows) {
-      float* sn = at(snap + t * kSnapFloats);
-#pragma unroll
-      for (int i = 0; i < kRecurKeys; ++i)
-        sn[i] = s[i];
-    }
   }
-#pragma unroll
-  for (int i = 0; i < kRecurKeys; ++i)
-    at(state)[i] = s[i];
+  if (log.delta == nullptr)
+    store_state();
 }
 
 /// Head h of row t, one wave: o * silu(gate), per-head rmsnorm, * norm.

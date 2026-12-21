@@ -68,6 +68,26 @@ constexpr std::size_t kGdpConvFloats =
     static_cast<std::size_t>(Config::kGdpConv - 1) * Config::kGdpChannels;
 constexpr std::size_t kGdpSnapFloats = kGdpStateFloats + kGdpConvFloats;
 
+/// One-session verifications keep two row logs a GDP block (hipk::GdpRowLog)
+/// in the block's share of the snapshot buffer.
+constexpr std::size_t kLogRows = Engine::kMaxVerifyRows;
+constexpr std::size_t kLogFloats =
+    kLogRows * (hipk::kGdpLogProj + hipk::kGdpLogConv + hipk::kGdpLogDelta +
+                hipk::kGdpLogG);
+constexpr std::size_t kLogStride =
+    (Engine::kMaxVerifyRows - 1) * kGdpSnapFloats;
+static_assert(2 * kLogFloats <= kLogStride, "row logs fit the snapshots");
+
+hipk::GdpRowLog RowLog(float* snaps, int ordinal, int side) {
+  hipk::GdpRowLog log;
+  log.proj = snaps + static_cast<std::size_t>(ordinal) * kLogStride +
+             static_cast<std::size_t>(side) * kLogFloats;
+  log.conv = log.proj + kLogRows * hipk::kGdpLogProj;
+  log.delta = log.conv + kLogRows * hipk::kGdpLogConv;
+  log.g = log.delta + kLogRows * hipk::kGdpLogDelta;
+  return log;
+}
+
 /// A prompt pass's relu2 FFN pair on F16 x: up writes hid as F16, which the
 /// down GEMM rounds its input to anyway (the same values, half the hid
 /// traffic, and the down's 192-token F16-x tile).
@@ -451,10 +471,10 @@ struct Engine::Scratch {
   float* mx{};             // MTP eh_proj output [rows][kLdU]
   float* mres{};           // MTP residual [rows][kLdU]
   bool snap{false};        // record GDP states (Verify)
-  // A pending rollback this pass consumes (Session::PendingRollback): the
-  // GDP blocks read their initial state and history from its snapshots.
-  const float* gdp_pending{};
-  int gdp_pending_slot{0};
+  // The kept rows this pass applies first (Session::PendingRollback), and
+  // the log side it writes (Verify).
+  hipk::GdpReplay replay;
+  int log_side{0};
   std::optional<float> screen;  // screened head margin (Verify)
   // DecodeBatch / VerifyBatch: the pass's rows, lane by lane (null: one
   // session).
@@ -653,30 +673,21 @@ Session::~Session() {
 }
 
 void Session::SettleRollback(bool wait) const {
-  if (pending_.snap == nullptr)
+  if (pending_.replay.n == 0)
     return;
-  // Every GDP block's state and conv history from the kept row's snapshot,
-  // in one launch (snapshots by GDP ordinal: [kMaxVerifyRows - 1][state],
-  // then [.][conv]).
-  static_assert(kGdpStateFloats % 4 == 0 && kGdpConvFloats % 4 == 0);
-  constexpr std::size_t kSlots = Engine::kMaxVerifyRows - 1;
-  const auto k = static_cast<std::size_t>(pending_.slot);
-  hipk::CopyList list;
-  std::size_t ord = 0;
+  // Every GDP block, in one launch (the logs are by GDP ordinal).
+  hipk::GdpSettleList list;
+  list.replay = pending_.replay;
+  list.log_stride = kLogStride;
   for (const Gdp& g : gdp) {
     if (g.state == nullptr)
       continue;
-    if (list.n + 2 > hipk::CopyList::kMax)
-      throw std::logic_error("nemochonk: rollback copy list full");
-    const float* base = pending_.snap + ord++ * kSlots * kGdpSnapFloats;
-    list.src[list.n] = base + k * kGdpStateFloats;
-    list.dst[list.n] = g.state;
-    list.floats[list.n++] = kGdpStateFloats;
-    list.src[list.n] = base + kSlots * kGdpStateFloats + k * kGdpConvFloats;
-    list.dst[list.n] = g.conv;
-    list.floats[list.n++] = kGdpConvFloats;
+    if (list.n >= hipk::GdpSettleList::kMax)
+      throw std::logic_error("nemochonk: rollback list full");
+    list.state[list.n] = g.state;
+    list.hist[list.n++] = g.conv;
   }
-  hipk::CopyRegions(pending_.stream, list);
+  hipk::GdpSettle(pending_.stream, list);
   const hipStream_t st = pending_.stream;
   if (pending_.owner && *pending_.owner == this)
     *pending_.owner = nullptr;
@@ -1799,59 +1810,47 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
   // GdpDecodeFused's work; with one row also gdp_out and, when the block has
   // an FFN and a next block, the deferred HC write/read.
   auto mega = hipk::GdpMegaRan::kNo;
-  // A pending rollback (Pass): this block's kept-row snapshots.
-  const float* pend_state = nullptr;
-  const float* pend_conv = nullptr;
-  if (sc.gdp_pending != nullptr && b.kind.mixer == Mixer::kGdp) {
-    constexpr std::size_t kSlots = kMaxVerifyRows - 1;
-    const auto k = static_cast<std::size_t>(sc.gdp_pending_slot);
-    const float* base =
-        sc.gdp_pending +
-        static_cast<std::size_t>(gdp_ordinal_[il]) * kSlots * kGdpSnapFloats;
-    pend_state = base + k * kGdpStateFloats;
-    pend_conv = base + kSlots * kGdpStateFloats + k * kGdpConvFloats;
+  // The kept rows of the last verification (Pass) and, in a verification,
+  // this block's row log. Only the launches of GdpLayerMega and
+  // GdpDecodeFused take them.
+  hipk::GdpReplay replay = sc.replay;
+  hipk::GdpRowLog log{sc.proj, sc.conv, nullptr, sc.g};
+  if (b.kind.mixer == Mixer::kGdp) {
+    const std::size_t off =
+        static_cast<std::size_t>(gdp_ordinal_[il]) * kLogStride;
+    if (replay.n > 0) {
+      replay.log.proj += off;
+      replay.log.conv += off;
+      replay.log.delta += off;
+      replay.log.g += off;
+    }
+    if (sc.snap && rows > 1)
+      log = RowLog(snap_, gdp_ordinal_[il], sc.log_side);
   }
-  // Paths other than the megakernel read the session's buffers: the
-  // snapshots go there first.
-  const auto settle_block = [&](Session::Gdp& g) {
-    if (pend_state == nullptr)
-      return;
-    Check(hipMemcpyAsync(g.state, pend_state, kGdpStateFloats * sizeof(float),
-                         hipMemcpyDeviceToDevice, st),
-          "rollback state");
-    Check(hipMemcpyAsync(g.conv, pend_conv, kGdpConvFloats * sizeof(float),
-                         hipMemcpyDeviceToDevice, st),
-          "rollback conv");
-    pend_state = pend_conv = nullptr;
-  };
-  const auto gdp_mega = [&](Session::Gdp& g, float* snap) {
+  const auto gdp_mega = [&](Session::Gdp& g) {
     hipk::GdpMegaArgs a;
     a.rows = rows;
     a.proj_w = b.gdp_proj;
     a.x = sc.xa;
     a.ldx = kLdE;
-    a.proj = sc.proj;
+    a.proj = log.proj;
     a.ld_proj = Fused::kGdpRows;
     a.hist = g.conv;
-    a.hist_in = pend_conv;
+    a.replay = replay;
     a.conv_w = b.gdp_conv;
-    a.conv = sc.conv;
-    a.conv_snap = snap != nullptr
-                      ? snap + (kMaxVerifyRows - 1) * kGdpStateFloats
-                      : nullptr;
+    a.conv = log.conv;
+    a.delta = log.delta;
     a.tree_mode = sc.tree_mode;
     a.alpha_off = Fused::kGdpAlpha;
     a.beta_off = Fused::kGdpBeta;
     a.a = b.gdp_a;
     a.dt_bias = b.gdp_dt_bias;
     a.beta = sc.beta;
-    a.g = sc.g;
+    a.g = log.g;
     a.state = g.state;
-    a.state_in = pend_state;
     a.out = sc.o;
     a.ldo = kLdGdp;
-    a.state_snap = snap;
-    a.gate = sc.proj + Fused::kGdpGate;
+    a.gate = log.proj + Fused::kGdpGate;
     a.ld_gate = Fused::kGdpRows;
     a.norm = b.gdp_norm;
     a.eps = eps;
@@ -1916,10 +1915,6 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
   };
   if (b.kind.mixer == Mixer::kGdp) {
     auto& g = s.gdp[il];
-    float* snap = nullptr;
-    if (sc.snap && rows > 1)
-      snap = snap_ + static_cast<std::size_t>(gdp_ordinal_[il]) *
-                         (kMaxVerifyRows - 1) * kGdpSnapFloats;
     // In-pass checkpoints: the conv history at each boundary (before the
     // conv moves it on), then the state after each boundary's last row.
     hipk::RowCaptures cap;
@@ -1931,9 +1926,6 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
       cap.dst[k] = cp_conv_ + (k * gdp + ord) * kGdpConvFloats;
     }
     bool fused = false;  // GdpDecodeFused ran prep, recurrence and norm
-    if (sc.prefill || sc.lanes != nullptr || sc.captures > 0 ||
-        gdp_sync_ == nullptr)
-      settle_block(g);
     if (xa_f16(b)) {
       // The projection with the conv in its epilogue.
       hipk::GemmQ8GdpConv(st, b.gdp_proj,
@@ -1941,7 +1933,7 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
                           sc.proj, Fused::kGdpRows, b.gdp_conv, g.conv, sc.conv,
                           C::kGdpChannels, C::kGdpQ + C::kGdpK, rows,
                           sc.captures > 0 ? &cap : nullptr);
-    } else if (sc.prefill && snap == nullptr) {
+    } else if (sc.prefill) {
       hipk::GemmQ8GdpConv(st, b.gdp_proj, sc.xa, kLdE, sc.proj, Fused::kGdpRows,
                           b.gdp_conv, g.conv, sc.conv, C::kGdpChannels,
                           C::kGdpQ + C::kGdpK, rows,
@@ -1965,47 +1957,29 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
                           : nullptr);
       }
     } else if (!sc.prefill && sc.captures == 0 && gdp_sync_ != nullptr &&
-               gdp_mega(g, snap)) {
+               gdp_mega(g)) {
       fused = true;
     } else if (!sc.prefill && sc.captures == 0 && gdp_sync_ != nullptr) {
       // Decode and verification: the projection, then conv, prep,
-      // recurrence and gated norm in one launch (which reads a pending
-      // rollback as the megakernel does).
-      Mm(sc, b.gdp_proj, sc.xa, kLdE, sc.proj, Fused::kGdpRows, rows,
+      // recurrence and gated norm in one launch.
+      Mm(sc, b.gdp_proj, sc.xa, kLdE, log.proj, Fused::kGdpRows, rows,
          hipk::Epilogue::kStore);
-      if (hipk::GdpDecodeFused(
-              st, sc.proj, Fused::kGdpRows, g.conv, b.gdp_conv, sc.conv,
-              C::kGdpChannels, rows,
-              snap != nullptr ? snap + (kMaxVerifyRows - 1) * kGdpStateFloats
-                              : nullptr,
-              sc.tree_mode, Fused::kGdpAlpha, Fused::kGdpBeta, b.gdp_a,
-              b.gdp_dt_bias, sc.beta, sc.g, g.state, sc.o, kLdGdp, snap,
-              sc.proj + Fused::kGdpGate, Fused::kGdpRows, b.gdp_norm, eps,
-              gdp_sync_, pend_conv, pend_state)) {
-        fused = true;
-      } else {
-        settle_block(g);
-        hipk::GdpConv(st, sc.proj, Fused::kGdpRows, g.conv, b.gdp_conv, sc.conv,
-                      C::kGdpChannels, rows,
-                      snap != nullptr
-                          ? snap + (kMaxVerifyRows - 1) * kGdpStateFloats
-                          : nullptr,
-                      sc.tree_mode);
-      }
+      if (!hipk::GdpDecodeFused(
+              st, log.proj, Fused::kGdpRows, g.conv, b.gdp_conv, log.conv,
+              C::kGdpChannels, rows, sc.tree_mode, Fused::kGdpAlpha,
+              Fused::kGdpBeta, b.gdp_a, b.gdp_dt_bias, sc.beta, log.g, g.state,
+              sc.o, kLdGdp, log.proj + Fused::kGdpGate, Fused::kGdpRows,
+              b.gdp_norm, eps, gdp_sync_, replay, log.delta))
+        throw std::logic_error("nemochonk: decode rows out of range");
+      fused = true;
     } else {
-      settle_block(g);
       Mm(sc, b.gdp_proj, sc.xa, kLdE, sc.proj, Fused::kGdpRows, rows,
          hipk::Epilogue::kStore);
       if (sc.captures > 0)
         hipk::GdpConvCapture(st, sc.proj, Fused::kGdpRows, g.conv,
                              C::kGdpChannels, cap);
-      // Snapshots: states [kMaxVerifyRows - 1][state], then convs [.][conv].
       hipk::GdpConv(st, sc.proj, Fused::kGdpRows, g.conv, b.gdp_conv, sc.conv,
-                    C::kGdpChannels, rows,
-                    snap != nullptr
-                        ? snap + (kMaxVerifyRows - 1) * kGdpStateFloats
-                        : nullptr,
-                    sc.tree_mode);
+                    C::kGdpChannels, rows, nullptr, 0);
     }
     for (int k = 0; k < sc.captures; ++k)
       cap.dst[k] = cp_state_ + (k * gdp + ord) * kGdpStateFloats;
@@ -2025,8 +1999,8 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
                        nullptr);
       }
     } else {
-      hipk::GdpRecur(st, g.state, sc.conv, sc.beta, sc.g, sc.o, rows, snap,
-                     kLdGdp, sc.captures > 0 ? &cap : nullptr, sc.tree_mode);
+      hipk::GdpRecur(st, g.state, sc.conv, sc.beta, sc.g, sc.o, rows, nullptr,
+                     kLdGdp, sc.captures > 0 ? &cap : nullptr);
     }
     // In prompt passes the gated norm goes to xf as F16 (xf is free until
     // the FFN read): only gdp_out reads it, which rounds it to F16 anyway.
@@ -2198,15 +2172,14 @@ void Engine::Pass(Session& s, Scratch& sc, const std::int32_t* tokens_host,
   s.BackRows(pos0, pos0 + static_cast<std::size_t>(rows));
   s.Record(pos0, tokens_host, rows);
   sc.CopyTokens(stream_, tokens_host, rows);
-  // A pending rollback of this session: GdpMegaKernel or
-  // GdpDecodeFusedKernel reads it (each lane its own slice before it writes
-  // any snapshot); any other pass, or another session's, copies it first.
-  sc.gdp_pending = nullptr;
+  // Kept rows of this session's last verification: GdpMegaKernel and
+  // GdpDecodeFusedKernel apply them (from one log while a verification
+  // writes the other); any other pass, or another session's, settles them.
+  sc.replay = {};
   if (*snap_owner_ != nullptr) {
     if (*snap_owner_ == &s && !sc.prefill && sc.captures == 0 &&
         gdp_sync_ != nullptr && rows <= kMaxVerifyRows) {
-      sc.gdp_pending = s.pending_.snap;
-      sc.gdp_pending_slot = s.pending_.slot;
+      sc.replay = s.pending_.replay;
       s.pending_ = {};
       *snap_owner_ = nullptr;
     } else {
@@ -2287,7 +2260,7 @@ void Engine::Pass(Session& s, Scratch& sc, const std::int32_t* tokens_host,
   // The tokens move one row on for MtpFollow: token j is position pos0 + j,
   // the token MTP row pos0 - 1 + j reads, which is the pass's row j.
   s.pos_ = pos0 + static_cast<std::size_t>(rows);
-  sc.gdp_pending = nullptr;
+  sc.replay = {};
   if (mtp_loaded_ && follow)
     MtpFollow(s, sc, pos0, rows);
 }
@@ -2738,7 +2711,9 @@ void Engine::Verify(Session& s, std::span<const std::int32_t> tokens,
   verify_tree_mode_ = tree_mode;
   verify_row3_token_ = rows == 4 ? tokens[3] : 0;
   verify_session_ = &s;
-  sc.snap = snap_ != nullptr;
+  sc.snap = true;
+  log_side_ ^= 1;
+  sc.log_side = log_side_;
   sc.screen = screen;
   sc.tree_mode = tree_mode;
   try {
@@ -2794,18 +2769,22 @@ void Engine::Accept(Session& s, int keep) {
     throw std::logic_error("nemochonk: Accept without its Verify");
   verify_session_ = nullptr;
   verify_tree_mode_ = 0;
-  if (keep < verify_rows_) {
-    // The next pass of this session reads the kept row's snapshots, or
-    // whatever comes first copies them (Session::SettleRollback).
-    SettleSnapOwner();
-    s.pending_ = {snap_, keep - 1, stream_, snap_owner_};
-    *snap_owner_ = &s;
-  }
+  KeepRows(s, keep, 0x76543210u);
   s.pos_ = verify_pos0_ + static_cast<std::size_t>(keep);
   if (s.history_.size() > s.pos_)
     s.history_.resize(s.pos_);
   if (mtp_loaded_)
     MtpFollow(s, *decode_scratch_, verify_pos0_, keep);
+}
+
+void Engine::KeepRows(Session& s, int n, std::uint32_t path) {
+  if (verify_rows_ == 1)
+    return;  // no log: the state is past its row
+  // The next pass of this session applies the kept rows, or whatever comes
+  // first settles them (Session::SettleRollback).
+  SettleSnapOwner();
+  s.pending_ = {{RowLog(snap_, 0, log_side_), n, path}, stream_, snap_owner_};
+  *snap_owner_ = &s;
 }
 
 void Engine::AcceptTree(Session& s, int accept_row) {
@@ -2817,14 +2796,14 @@ void Engine::AcceptTree(Session& s, int accept_row) {
     return;
   }
   // Row 3 won (mode 1: [a, d0_alt], mode 2: [a, d0, d1_alt]).
-  // GDP state and conv history are already exact because row 3 ran last from
-  // snap[mode - 1]. Copy row 3's MQA K/V/idx into slot dst_slot and fix up
-  // sc.tokens / sc.xh_all for MtpFollow.
+  // The GDP blocks replay those rows of the log. Copy row 3's MQA K/V/idx
+  // into slot dst_slot and fix up sc.tokens / sc.xh_all for MtpFollow.
   using C = Config;
   verify_session_ = nullptr;
   verify_tree_mode_ = 0;
   const int dst_slot = mode == 1 ? 1 : 2;
   const int keep = dst_slot + 1;
+  KeepRows(s, keep, mode == 1 ? 0x30u : 0x310u);
   const std::size_t src_pos = verify_pos0_ + 3;
   const std::size_t dst_pos = verify_pos0_ + static_cast<std::size_t>(dst_slot);
   hipk::CopyList list;

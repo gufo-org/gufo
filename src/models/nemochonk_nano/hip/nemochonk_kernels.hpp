@@ -114,6 +114,46 @@ struct CopyList {
 };
 void CopyRegions(hipStream_t s, const CopyList& list);
 
+/// What a verification keeps of each row of a GDP block, in place of the
+/// state after it: the projection (the conv history is its last inputs),
+/// the conv outputs (the recurrence's keys), the recurrence's update
+/// coefficients and its decay exponents. Row strides kGdpLog*.
+inline constexpr std::size_t kGdpLogProj = 18528;
+inline constexpr std::size_t kGdpLogConv = 16896;
+inline constexpr std::size_t kGdpLogDelta = 4608;  // [step][head][value]
+inline constexpr std::size_t kGdpLogG = 24;
+struct GdpRowLog {
+  float* proj{};
+  float* conv{};
+  float* delta{};
+  float* g{};
+};
+
+/// The kept rows of the last verification, not yet in the session's state
+/// and history (which are those before it): log rows path(0) .. path(n - 1),
+/// applied in that order with the products and sums the verification used.
+struct GdpReplay {
+  GdpRowLog log{};
+  int n{0};
+  std::uint32_t path{0};  // four bits a row
+  [[nodiscard]] __host__ __device__ int Row(int i) const {
+    return static_cast<int>((path >> (4 * i)) & 15u);
+  }
+};
+
+/// Applies a verification's kept rows to every GDP block's state and
+/// history in one launch. Block i's log is replay.log advanced by
+/// i * log_stride floats.
+struct GdpSettleList {
+  static constexpr int kMax = 64;
+  float* state[kMax];
+  float* hist[kMax];
+  int n{0};
+  GdpReplay replay{};
+  std::size_t log_stride{0};
+};
+void GdpSettle(hipStream_t s, const GdpSettleList& list);
+
 void GemvDense(hipStream_t s, const DenseMatrix& w, const float* x, int ldx,
                float* y, int ldy, int rows);
 
@@ -232,18 +272,16 @@ void Add(hipStream_t s, const float* a, const float* b, float* out,
 /// output) of decode or verification rows in one launch, with the same
 /// values. `sync` is GdpDecodeSyncBytes() of zeroed device memory, which the
 /// launch leaves zeroed; launches sharing it must not overlap. False (and
-/// nothing queued) when the rows do not fit. hist_in / state_in: the initial
-/// history and state from there (a pending rollback's snapshots), not from
-/// hist / state.
+/// nothing queued) when the rows do not fit. The rows of `replay` are applied
+/// to hist and state first; with `delta` (GdpRowLog's) both then stay as they
+/// are before this launch's rows, else they move past them.
 bool GdpDecodeFused(hipStream_t s, const float* proj, int ld_proj, float* hist,
                     const float* w, float* conv, int channels, int rows,
-                    float* conv_snap, int tree_mode, int alpha_off,
-                    int beta_off, const float* a, const float* dt_bias,
-                    float* beta, float* g, float* state, float* out, int ldo,
-                    float* state_snap, const float* gate, int ld_gate,
+                    int tree_mode, int alpha_off, int beta_off, const float* a,
+                    const float* dt_bias, float* beta, float* g, float* state,
+                    float* out, int ldo, const float* gate, int ld_gate,
                     const float* norm, float eps, unsigned* sync,
-                    const float* hist_in = nullptr,
-                    const float* state_in = nullptr);
+                    const GdpReplay& replay, float* delta);
 std::size_t GdpDecodeSyncBytes();
 
 void GdpGateNorm(hipStream_t s, float* o, const float* gate, int ld_gate,
