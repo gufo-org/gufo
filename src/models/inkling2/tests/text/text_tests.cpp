@@ -119,9 +119,10 @@ std::unique_ptr<Tokenizer> LoadTokenizer(const std::string& path) {
   std::string err;
   auto tok = Tokenizer::CreateFromGguf(path, &err);
   if (!tok) {
-    std::printf("SKIP: cannot load tokenizer from %s (%s)\n", path.c_str(),
+    // A named model that does not load is a failure, not a skip.
+    std::printf("FAIL: cannot load tokenizer from %s (%s)\n", path.c_str(),
                 err.c_str());
-    std::exit(77);
+    std::exit(1);
   }
   return tok;
 }
