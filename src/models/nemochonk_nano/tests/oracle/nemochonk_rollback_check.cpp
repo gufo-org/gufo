@@ -15,11 +15,13 @@
 //    Verify.
 // 2. `--steps` random steps over several sessions: Verify, trees, Decode of
 //    1..3 rows, DecodeBatch, VerifyBatch with mixed rows and keeps, state
-//    reads, prompt passes on both sides of a verification, and sessions
-//    destroyed with kept rows pending.
+//    reads, prompt passes on both sides of a verification, verifications
+//    abandoned before their Accept, and sessions destroyed with kept rows
+//    pending.
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -300,7 +302,7 @@ int main(int argc, char** argv) {
     }
     Session& s = *ss[static_cast<std::size_t>(pick(4))];
     const std::size_t left = c.Boundary(c.At(s)) - c.At(s);
-    const int op = pick(20);
+    const int op = pick(21);
     if (op < 9) {
       const int rows = 1 + pick(Engine::kMaxVerifyRows);
       const int most = static_cast<int>(std::min<std::size_t>(left, rows));
@@ -361,6 +363,26 @@ int main(int argc, char** argv) {
       ++c.count["decode batch"];
     } else if (op < 19) {
       c.Read(s, "random steps");
+    } else if (op < 20) {
+      // A verification of one or two sessions given up before its Accept:
+      // those sessions are discarded, the others keep their pending rows.
+      std::shuffle(ss.begin(), ss.end(), rng);
+      const std::size_t n = 1 + static_cast<std::size_t>(pick(2));
+      if (n == 1) {
+        e->Verify(*ss[0], c.Tokens(c.At(*ss[0]), 4), c.rows_dev);
+      } else {
+        const std::array<Session*, 2> ptrs = {ss[0].get(), ss[1].get()};
+        const std::array<std::span<const std::int32_t>, 2> toks = {
+            c.Tokens(c.At(*ss[0]), 4), c.Tokens(c.At(*ss[1]), 4)};
+        e->VerifyBatch(ptrs, toks, c.rows_dev);
+      }
+      e->AbandonVerify();
+      for (std::size_t i = 0; i < n; ++i)
+        ss[i] = c.Fresh();
+      if (pick(2) == 0)
+        for (auto& x : ss)
+          c.Read(*x, "an abandoned verify");
+      ++c.count["verify abandoned"];
     } else {
       // Destroyed, often with kept rows pending.
       ss[static_cast<std::size_t>(pick(4))] = c.Fresh();
