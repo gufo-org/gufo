@@ -116,8 +116,9 @@ test target of that configuration to save `gufo-checked-ccache` for pull
 requests; it pushes nothing to Cachix. Wherever the checked package builds, the
 Linux GPU test compile job beside it compiles every gpu-test test target
 (`tools/ci/linux-checked.nix --arg buildTests true`), the compile check of the
-GPU tests that no hosted job runs. It runs in parallel, so Devlab, which waits
-only for the checked package, does not wait for test objects. Its objects are a
+GPU tests that no hosted job runs. It runs in parallel, so Devlab's model
+checks, which wait only for the checked package, do not wait for test objects;
+`devlab/functional` waits for it and fails when it fails. Its objects are a
 superset of the checked package's, so it alone saves the shared cache. The
 release package it does push is what a pull request substitutes for its timing
 baseline: `tools/ci/linux-baseline.nix` evaluates to `main`'s own derivation
