@@ -141,4 +141,6 @@ const std::pair<std::string_view, int> kClasses[] = {
     {std::string_view("multipart: 400 missing_required_parameter: 'model', 'prompt', and 'seconds' are required", 88), 16},
     {std::string_view("multipart: 400 preset_model_mismatch: model alias and 'gufo.preset' must select the same preset", 95), 69},
 };
+
+constexpr std::uint64_t kGeneratedDigest = 0x907b5cd2506a10b1ULL;
 // clang-format on

@@ -1,11 +1,14 @@
 // Expected outcomes for the request tests, which replaced comparisons with
 // frozen copies of the C++ handlers the Rust decoders replaced. A test pins
-// the outcome of each fixed edge body and the count of each class of
-// outcomes of its generated bodies. Run with --record, it prints them for
-// tests/serving/api/record_outcomes.py instead of checking them.
+// the outcome of each fixed edge body, the count of each class of outcomes
+// of its generated bodies, and a digest of those outcomes in full. Run with
+// --record, it prints them for tests/serving/api/record_outcomes.py instead
+// of checking them. Run with --dump, it prints each generated outcome; when
+// only the digest differs, diff that output from two trees to find the body.
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <exception>
 #include <map>
@@ -85,9 +88,12 @@ inline std::string ClassOf(const std::string& outcome) {
 class PinnedOutcomes {
 public:
   PinnedOutcomes(int argc, char** argv, std::span<const std::string_view> edges,
-                 std::span<const std::pair<std::string_view, int>> classes)
+                 std::span<const std::pair<std::string_view, int>> classes,
+                 std::uint64_t digest)
       : print_(argc > 1 && std::string_view(argv[1]) == "--record"),
-        edges_(edges) {
+        dump_(argc > 1 && std::string_view(argv[1]) == "--dump"),
+        edges_(edges),
+        expected_digest_(digest) {
     for (const auto& [name, count] : classes)
       expected_.emplace(name, count);
   }
@@ -97,6 +103,7 @@ public:
     const std::size_t index = edge_++;
     if (print_) {
       std::printf("EDGE %s\n", Hex(outcome).c_str());
+    } else if (dump_) {
     } else if (index >= edges_.size()) {
       Fail("edge body " + std::to_string(index) + " has no outcome");
     } else if (outcome != edges_[index]) {
@@ -106,10 +113,20 @@ public:
     }
   }
 
-  // The class of a generated body's outcome, such as ClassOf gives.
-  void Generated(const std::string& class_name) {
-    ++classes_[class_name];
+  // A generated body's outcome, after `where` names its setting or
+  // endpoint: counted by `where` and its class, and added to the digest.
+  void Generated(std::string_view where, const std::string& outcome) {
+    ++classes_[std::string(where) + ClassOf(outcome)];
     ++generated_;
+    // FNV-1a over each outcome and a separator.
+    for (const unsigned char c : std::string(where) + outcome + '\0') {
+      digest_ ^= c;
+      digest_ *= 0x100000001b3ULL;
+    }
+    if (dump_)
+      std::printf("GENERATED %s\n", Printable(std::string(where) + outcome,
+                                              outcome.size() + where.size())
+                                        .c_str());
   }
 
   // Compares the counts, or prints them; the exit status.
@@ -117,8 +134,11 @@ public:
     if (print_) {
       for (const auto& [name, count] : classes_)
         std::printf("CLASS %d %s\n", count, Hex(name).c_str());
+      std::printf("DIGEST %016llx\n", static_cast<unsigned long long>(digest_));
       return 0;
     }
+    if (dump_)
+      return 0;
     if (edge_ != edges_.size())
       Fail(std::to_string(edge_) + " edge bodies, " +
            std::to_string(edges_.size()) + " outcomes");
@@ -133,6 +153,14 @@ public:
       if (!classes_.contains(name))
         Fail("no generated body, expected " + std::to_string(count) + ": " +
              Printable(name));
+    if (digest_ != expected_digest_) {
+      char digests[64];
+      std::snprintf(digests, sizeof(digests), "%016llx, expected %016llx",
+                    static_cast<unsigned long long>(digest_),
+                    static_cast<unsigned long long>(expected_digest_));
+      Fail(std::string("generated outcomes digest ") + digests +
+           ": diff the --dump output of this tree and the last good one");
+    }
     std::printf("%zu edge bodies, %d generated, %d failures\n", edge_,
                 generated_, failures_);
     return failures_ == 0 ? 0 : 1;
@@ -145,7 +173,10 @@ private:
   }
 
   bool print_;
+  bool dump_;
   std::span<const std::string_view> edges_;
+  std::uint64_t expected_digest_;
+  std::uint64_t digest_ = 0xcbf29ce484222325ULL;
   std::map<std::string, int> expected_;
   std::map<std::string, int> classes_;
   std::size_t edge_ = 0;

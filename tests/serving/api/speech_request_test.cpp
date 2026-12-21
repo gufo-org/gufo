@@ -295,9 +295,10 @@ std::string Edge(const std::string& body, std::size_t setting) {
   return std::string(Settings()[setting].name) + ": " + Outcome(body, setting);
 }
 
-std::string Class(const std::string& body, std::size_t setting) {
-  return std::string(Settings()[setting].name) + ": " +
-         gufo::test::ClassOf(Outcome(body, setting));
+void Generated(gufo::test::PinnedOutcomes& pinned, const std::string& body,
+               std::size_t setting) {
+  pinned.Generated(std::string(Settings()[setting].name) + ": ",
+                   Outcome(body, setting));
 }
 
 // ---------------------------------------------------------------------------
@@ -654,7 +655,8 @@ std::vector<std::string> EdgeBodies() {
 }  // namespace
 
 int main(int argc, char** argv) {
-  gufo::test::PinnedOutcomes pinned(argc, argv, kEdgeOutcomes, kClasses);
+  gufo::test::PinnedOutcomes pinned(argc, argv, kEdgeOutcomes, kClasses,
+                                    kGeneratedDigest);
   std::mt19937_64 random(1506);
   constexpr int kBodies = 800;
   for (const std::string& body : EdgeBodies())
@@ -675,10 +677,10 @@ int main(int argc, char** argv) {
     for (const std::string& text :
          {first, second, third, MutateText(random, first),
           MutateText(random, second), EditBytes(random, third), any})
-      pinned.Generated(Class(text, setting));
+      Generated(pinned, text, setting);
     for (std::size_t other = 0; other < kGridSettings; ++other)
       if (other != setting && body % 8 < 4)
-        pinned.Generated(Class(any, other));
+        Generated(pinned, any, other);
   }
   return pinned.Finish();
 }

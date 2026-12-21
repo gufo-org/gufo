@@ -248,14 +248,13 @@ struct Harness {
       Reseed(handle, side, request, result);
     const std::string where =
         std::string(setting.name) + ' ' + kEndpointNames[endpoint] + ": ";
-    if (!edge) {
-      pinned.Generated(where + gufo::test::ClassOf(result.response));
-      return;
-    }
-    std::string outcome = where + label + ": " + Shorten(result.response);
+    std::string outcome = Shorten(result.response);
     for (const auto& seen : result.requests)
       outcome += "\n" + seen;
-    pinned.Edge(request.body, outcome);
+    if (edge)
+      pinned.Edge(request.body, where + label + ": " + outcome);
+    else
+      pinned.Generated(where, outcome);
   }
 };
 
@@ -751,7 +750,8 @@ void Edges(Harness& harness) {
 int main(int argc, char** argv) {
   server::Logger::SetLevel(server::LogLevel::kError);
   BuildFixtures();
-  gufo::test::PinnedOutcomes pinned(argc, argv, kEdgeOutcomes, kClasses);
+  gufo::test::PinnedOutcomes pinned(argc, argv, kEdgeOutcomes, kClasses,
+                                    kGeneratedDigest);
   for (const Setting& setting : kSettings) {
     Harness harness{setting, {}, pinned};
     harness.side.service = Service(setting, harness.side.recorder);

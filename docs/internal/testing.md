@@ -232,11 +232,14 @@ The four request tests below replaced comparisons with frozen copies of the
 C++ handlers the Rust decoders replaced. Each pins, in
 `tests/serving/api/<test>_expected.inc`, the outcome of each fixed edge body
 and the count of each class of outcome over its seeded bodies: accepted, or
-the status, error code and message. `tests/serving/api/pinned_outcomes.hpp`
-holds the shared checks. The outcomes were recorded when they matched the
-frozen copies, before those were retired. Run a test with `--record` and
-`tests/serving/api/record_outcomes.py` to record them again after an intended
-change, and list the changed outcomes in the pull request.
+the status, error code and message. A digest of the seeded bodies' outcomes
+in full, as detailed as an edge body's, pins what an accepted body passes on.
+`tests/serving/api/pinned_outcomes.hpp` holds the shared checks. The outcomes
+were recorded when they matched the frozen copies, before those were retired.
+Run a test with `--record` and `tests/serving/api/record_outcomes.py` to
+record them again after an intended change, and list the changed outcomes in
+the pull request. When only the digest differs, run the test with `--dump` on
+both trees and compare the output to find the body.
 
 `embedding_request_test` checks the Rust embeddings request decoder
 (`src/protocol/embedding_request`) through its C++ caller in

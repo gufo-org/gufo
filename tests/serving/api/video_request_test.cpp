@@ -101,7 +101,7 @@ struct Harness {
     if (edge)
       pinned.Edge(request.body, where + label + ": " + outcome);
     else
-      pinned.Generated(where + gufo::test::ClassOf(outcome));
+      pinned.Generated(where, outcome);
   }
 };
 
@@ -563,7 +563,8 @@ int main(int argc, char** argv) {
   options.runner = [](const auto&, const auto&, auto, void*, auto*,
                       std::string*) { return false; };
   server::VideoJobService service(std::move(options));
-  gufo::test::PinnedOutcomes pinned(argc, argv, kEdgeOutcomes, kClasses);
+  gufo::test::PinnedOutcomes pinned(argc, argv, kEdgeOutcomes, kClasses,
+                                    kGeneratedDigest);
   Harness harness{service, pinned};
   Generator generator;
   Grid(harness, generator, kJson);

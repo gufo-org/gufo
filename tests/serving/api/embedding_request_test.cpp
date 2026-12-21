@@ -600,7 +600,8 @@ std::vector<std::string> EdgeBodies() {
 }  // namespace
 
 int main(int argc, char** argv) {
-  gufo::test::PinnedOutcomes pinned(argc, argv, kEdgeOutcomes, kClasses);
+  gufo::test::PinnedOutcomes pinned(argc, argv, kEdgeOutcomes, kClasses,
+                                    kGeneratedDigest);
   std::size_t index = 0;
   // Each edge body once; routes and settings rotate.
   for (const std::string& body : EdgeBodies())
@@ -611,12 +612,10 @@ int main(int argc, char** argv) {
   for (int body = 0; body < kBodies; ++body) {
     valid_only = body % 2 == 1;
     const std::string text = Body(random);
-    pinned.Generated(gufo::test::ClassOf(Outcome(text, index++)));
+    pinned.Generated("", Outcome(text, index++));
     for (int mutation = 0; mutation < kMutations; ++mutation)
-      pinned.Generated(
-          gufo::test::ClassOf(Outcome(MutateText(random, text), index++)));
-    pinned.Generated(
-        gufo::test::ClassOf(Outcome(EditBytes(random, text), index++)));
+      pinned.Generated("", Outcome(MutateText(random, text), index++));
+    pinned.Generated("", Outcome(EditBytes(random, text), index++));
   }
   return pinned.Finish();
 }

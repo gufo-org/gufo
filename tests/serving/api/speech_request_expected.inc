@@ -1,5 +1,5 @@
 // Outcomes the request test pins, written by
-// tests/serving/api/record_outcomes.py from the test's print mode. They were
+// tests/serving/api/record_outcomes.py run with --record. They were
 // first recorded when they matched the frozen copy of the C++ handler the
 // Rust decoder replaced, on every body, before that copy was retired.
 // clang-format off
@@ -1393,4 +1393,6 @@ const std::pair<std::string_view, int> kClasses[] = {
     {std::string_view("hybrid: 400 unsupported_field: instructions are not supported by this TTS model | validate same", 95), 13},
     {std::string_view("hybrid: 413 input_too_large: audio speech input exceeds 16384 UTF-8 bytes | validate same", 89), 48},
 };
+
+constexpr std::uint64_t kGeneratedDigest = 0x38d37a7d0a5f7417ULL;
 // clang-format on

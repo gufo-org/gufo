@@ -1,5 +1,5 @@
 // Outcomes the request test pins, written by
-// tests/serving/api/record_outcomes.py from the test's print mode. They were
+// tests/serving/api/record_outcomes.py run with --record. They were
 // first recorded when they matched the frozen copy of the C++ handler the
 // Rust decoder replaced, on every body, before that copy was retired.
 // clang-format off
@@ -233,4 +233,6 @@ const std::pair<std::string_view, int> kClasses[] = {
     {std::string_view("400 unsupported_input: unsupported embedding content type: \342\200\213image_url", 71), 1},
     {std::string_view("404 model_not_found: requested embedding model is not loaded", 60), 230},
 };
+
+constexpr std::uint64_t kGeneratedDigest = 0x6f2de52b0e4b7b82ULL;
 // clang-format on

@@ -804,4 +804,6 @@ const std::pair<std::string_view, int> kClasses[] = {
     {std::string_view("shared txt2img: 400 body: {\"error\":\"width must be a number\"}", 60), 1},
     {std::string_view("shared txt2img: 400 body: {\"error\":\"width must be an integer from 1 to 65536\"}", 78), 6},
 };
+
+constexpr std::uint64_t kGeneratedDigest = 0xd73cbd351f87d74dULL;
 // clang-format on
