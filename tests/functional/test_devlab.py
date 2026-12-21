@@ -745,6 +745,9 @@ class GpuTestsTest(unittest.TestCase):
         release = self.labels('src/models/qwen38_flash_next/engine.cpp', 'src/models/qwen/engine.cpp', tier='full')
         self.assertIn('qwen38-flash-next-gpu-slow', release['flash-next-q4'])
         self.assertIn('qwen27b-gpu-slow', release['qwen27-q4'])
+        self.assertEqual(self.labels('src/models/deepseek41flash/model.cpp'), {'deepseek41': ['deepseek41flash-gpu']})
+        release = self.labels('src/models/deepseek41flash/model.cpp', tier='full')
+        self.assertIn('deepseek41flash-gpu-slow', release['deepseek41'])
         data = devlab_models.registry()
         missing = {**data, 'models': {**data['models'], 'qwen27-q4': {
             **data['models']['qwen27-q4'], 'ctest': [{'labels': ['qwen27-gpu']}]}}}

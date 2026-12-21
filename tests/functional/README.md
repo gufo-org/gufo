@@ -475,7 +475,7 @@ first model in id order. The groups and their gating:
 | `core-gpu` | `flash-next-q4` | `shared-infrastructure`, `shared-text`, unmapped paths |
 | `qwen4exp-kernels` | `flash-next-q4`; `qwen27-q4` for the shared Qwen kernels | `shared-qwen4exp`; `shared-qwen-kernels` |
 | `<model>-gpu` | the model's job | the model's own rules (`private-qwen27`, `embedding`, ...) |
-| `qwen38-flash-next-gpu-slow`, `qwen27b-gpu-slow` | the model's job | none: release runs only |
+| `qwen38-flash-next-gpu-slow`, `qwen27b-gpu-slow`, `deepseek41flash-gpu-slow` | the model's job | none: release runs only |
 
 Tests that always skip under CTest (they need command-line arguments or an
 adapter no store holds) carry no Devlab label.

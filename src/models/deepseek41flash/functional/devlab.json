@@ -85,6 +85,15 @@
           "environment": {
             "GUFO_MODELS_DIR": "store"
           }
+        },
+        {
+          "labels": [
+            "deepseek41flash-gpu-slow"
+          ],
+          "rules": [],
+          "environment": {
+            "GUFO_MODELS_DIR": "store"
+          }
         }
       ]
     }
