@@ -1,9 +1,9 @@
 //! Generated headers, every truncation and deterministic mutations, each
 //! checked against the format's rules independently of the reader: a header
-//! the reader accepts must meet every rule, and the fault a rejection names
-//! must be present in the file, as the core JSON parser reads it. The counts
-//! of accepted files and of each reason are fixed, so any change in what the
-//! reader accepts shows here.
+//! the reader accepts must meet every rule and come back entry for entry, and
+//! the fault a rejection names must be present in the file, as the core JSON
+//! parser reads it. The counts of accepted files and of each reason are
+//! fixed, so any change in what the reader accepts shows here.
 
 use crate::{Dtype, Entry, Failure, Header, LENGTH_BYTES, MAX_HEADER_BYTES, Reason, Rejection};
 use crate::{METADATA, header_length, parse};
@@ -273,17 +273,27 @@ fn check_accepted(label: &str, file: &[u8], header: &Header) {
                 matches!(value, Value::Null) || value.as_object().is_some(),
                 "{label}: metadata object"
             );
+            let mut expected = Vec::new();
             for (name, text) in value.as_object().map_or(&[][..], |object| object.members()) {
-                assert!(text.as_str().is_some(), "{label}: metadata {name}");
+                let text = text.as_str().unwrap_or_else(|| panic!("{label}: metadata {name}"));
+                expected.push((name.as_str(), text));
             }
+            // The reader keeps every metadata string, in header order.
+            assert_eq!(header.metadata().collect::<Vec<_>>(), expected, "{label}: metadata");
             continue;
         }
+        let numbers = |field: &str| -> Vec<u64> {
+            let items = value.get(field).unwrap().as_array().unwrap();
+            let token = |item| plain(item).unwrap_or_else(|| panic!("{label}: integer token"));
+            items.iter().map(token).collect()
+        };
+        // The reader's tensors are the header's entries, in header order.
+        let (name, tensor) = tensors.get(members).unwrap_or_else(|| panic!("{label}: entries"));
+        assert_eq!(*name, key, "{label}: name");
+        assert_eq!(Some(tensor.dtype), known_type(value.get("dtype")), "{label}: dtype of {key}");
+        assert_eq!(tensor.shape(), numbers("shape"), "{label}: shape of {key}");
+        assert_eq!(numbers("data_offsets"), [tensor.begin, tensor.end], "{label}: offsets {key}");
         members += 1;
-        for field in ["shape", "data_offsets"] {
-            for item in value.get(field).unwrap().as_array().unwrap() {
-                assert!(plain(item).is_some(), "{label}: integer token");
-            }
-        }
     }
     assert_eq!(members, tensors.len(), "{label}: entries");
 }

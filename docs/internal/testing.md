@@ -184,9 +184,10 @@ the names and sizes of all 22 types, and the reason, member and message of
 rejections. Safetensors files given as arguments must open and are timed. It
 runs in `check-pr`. The crate's Rust tests cover each rule, the check order and
 the C ABI. Its conformance test reads 20,517 generated files (a grid of
-headers, every truncation of four files and their deterministic mutations),
+headers, every truncation of four files and their deterministic mutations). It
 checks each accepted header against the format's rules with the core JSON
-parser, and checks that the fault each rejection names is in the file. The counts of
+parser, and that the reader returns its entries and metadata in header order;
+it checks that the fault each rejection names is in the file. The counts of
 accepted files and of each reason are those the frozen copies of the six
 0.35.0 C++ parsers saw before they were retired.
 
