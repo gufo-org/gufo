@@ -5950,11 +5950,13 @@ void StockChargesMeetAFixedBudget() {
     _GLIBCXX_USE_CXX11_ABI && !defined(_GLIBCXX_DEBUG) &&                \
     __SIZEOF_POINTER__ == 8
   // Fill the ledger to the same edge of the budget whatever the stock
-  // charges come to: they follow the size of the cache's structures, which
-  // differs between builds (the HIP build charges 60 bytes less).
+  // charges come to. They depend on the device: on gfx1151 the cache
+  // identity carries no device_arch line (cache::WithDeviceArch), which saves
+  // 60 bytes against a CPU build or another GPU. Any other figure means the
+  // stock charges grew.
   constexpr std::uint64_t kCharged = 4'190'871;
   const auto stock = runner->ledger->Snapshot().ram_bytes;
-  assert(stock < kCharged);
+  assert(stock == 69'563 || stock == 69'503);
   pressure = runner->ledger
                  ->Reserve(cache::ResourceCategory::kMetadata, kCharged - stock)
                  .Convert();
