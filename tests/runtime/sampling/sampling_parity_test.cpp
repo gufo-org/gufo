@@ -4,7 +4,7 @@
 // temperature edges, grammar allocation failures and concurrent rows. Each
 // API's outcomes (every token, probability bit pattern, RNG state,
 // exception type and message) fold, in order, into a count and a 64-bit
-// FNV-1a digest per API, which must equal those in
+// FNV-1a digest per API, which must equal one table in
 // sampling_parity_expected.inc for this platform. The digests were recorded
 // when every outcome matched the frozen copy of the C++ sampler the Rust one
 // replaced, before that copy was retired.
@@ -31,6 +31,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include "src/runtime/constraint/json_constraint.hpp"
@@ -688,9 +689,46 @@ void ConcurrentWholeRows() {
     Pin("Sample(concurrent whole rows)", [&] { return got[side]; });
 }
 
-// The table for this platform's C runtime, which CMake selects: exp and
-// log differ between glibc and the MSVC CRT.
+// One recorded API's outcome count and digest.
+using Recorded = std::tuple<const char*, std::size_t, std::uint64_t>;
+// The digests with one implementation of exp and log.
+struct RecordedTable {
+  const char* name;
+  std::span<const Recorded> digests;
+};
+
+// The tables for this platform's C runtime, which CMake selects: exp and log
+// differ between glibc and the MSVC CRT, and glibc picks an FMA or a baseline
+// implementation from the CPU's features.
 #include "sampling_parity_expected.inc"
+
+// The digests that differ from a table, one line each.
+std::vector<std::string> Mismatches(const RecordedTable& table) {
+  std::vector<std::string> lines;
+  std::map<std::string, Digest> expected;
+  for (const auto& [what, count, hash] : table.digests)
+    expected[what] = {count, hash};
+  char line[512];
+  for (const auto& [what, digest] : digests) {
+    const auto found = expected.find(what);
+    if (found != expected.end() && found->second.count == digest.count &&
+        found->second.hash == digest.hash)
+      continue;
+    std::snprintf(line, sizeof(line),
+                  "FAILED: %s: %zu outcomes with digest %016llx, expected "
+                  "%zu with %016llx",
+                  what.c_str(), digest.count,
+                  static_cast<unsigned long long>(digest.hash),
+                  found == expected.end() ? 0 : found->second.count,
+                  static_cast<unsigned long long>(
+                      found == expected.end() ? 0 : found->second.hash));
+    lines.emplace_back(line);
+  }
+  for (const auto& [what, digest] : expected)
+    if (!digests.contains(what))
+      lines.push_back("FAILED: " + what + ": no outcomes");
+  return lines;
+}
 
 }  // namespace
 
@@ -720,38 +758,28 @@ int main(int argc, char** argv) {
                   digest.count, static_cast<unsigned long long>(digest.hash));
     return 0;
   }
-  int failures = 0;
-  std::map<std::string, Digest> expected;
-  for (const auto& [what, count, hash] : kDigests)
-    expected[what] = {count, hash};
-  for (const auto& [what, digest] : digests) {
-    const auto found = expected.find(what);
-    if (found == expected.end() || found->second.count != digest.count ||
-        found->second.hash != digest.hash) {
-      std::fprintf(stderr,
-                   "FAILED: %s: %zu outcomes with digest %016llx, expected "
-                   "%zu with %016llx\n",
-                   what.c_str(), digest.count,
-                   static_cast<unsigned long long>(digest.hash),
-                   found == expected.end() ? 0 : found->second.count,
-                   static_cast<unsigned long long>(
-                       found == expected.end() ? 0 : found->second.hash));
-      ++failures;
+  // The outcomes must match one table entirely; on failure, report against
+  // the closest one.
+  const RecordedTable* closest = nullptr;
+  std::vector<std::string> failures;
+  for (const auto& table : kTables) {
+    auto lines = Mismatches(table);
+    if (lines.empty()) {
+      std::printf("sampling parity: %zu outcomes (%s)\n", compared, table.name);
+      return 0;
+    }
+    if (closest == nullptr || lines.size() < failures.size()) {
+      closest = &table;
+      failures = std::move(lines);
     }
   }
-  for (const auto& [what, digest] : expected)
-    if (!digests.contains(what)) {
-      std::fprintf(stderr, "FAILED: %s: no outcomes\n", what.c_str());
-      ++failures;
-    }
-  if (failures != 0) {
-    std::fprintf(stderr,
-                 "Diff the --dump output of this build and of one that passes "
-                 "to find the first changed outcome.\n");
-    return 1;
-  }
-  std::printf("sampling parity: %zu outcomes\n", compared);
-  return 0;
+  std::fprintf(stderr, "Closest recorded table: %s\n", closest->name);
+  for (const auto& line : failures)
+    std::fprintf(stderr, "%s\n", line.c_str());
+  std::fprintf(stderr,
+               "Diff the --dump output of this build and of one that passes "
+               "to find the first changed outcome.\n");
+  return 1;
 }
 
 // Counts allocations down to an injected failure; see GrammarFailures.

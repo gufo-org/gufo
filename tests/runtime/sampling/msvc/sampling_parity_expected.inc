@@ -3,10 +3,12 @@
 // glibc's were recorded from the frozen copy of the C++ sampler the Rust one
 // replaced; the other 7 come from the Windows check-pr job of the pull
 // request that retired it, where the Rust sampler had matched that copy on
-// main. Record them again with `sampling_parity_test --record` only for an
-// intended numeric change, with evidence in the pull request.
+// main. On x64 the CRT uses FMA3 in exp and log when the CPU has it, so this
+// table holds for such CPUs only; there is no recorded table without FMA3.
+// Record them again with `sampling_parity_test --record` only for an intended
+// numeric change, with evidence in the pull request.
 // clang-format off
-const std::tuple<const char*, std::size_t, std::uint64_t> kDigests[] = {
+const Recorded kMsvc[] = {
     {"BuildDistribution", 1596, 0xd586e7b8e22fabd8ULL},
     {"CollectLogprobs", 2058, 0x056605fe9dbd0c48ULL},
     {"CollectLogprobs(free)", 600, 0xcc8b15c3edbec890ULL},
@@ -27,5 +29,8 @@ const std::tuple<const char*, std::size_t, std::uint64_t> kDigests[] = {
     {"TryDistributionFromCandidates(grammar)", 600, 0xacece2533fcac1b1ULL},
     {"TryDistributionFromCandidates(lazy grammar)", 1, 0x5c897cdc23dc81b9ULL},
     {"TryDistributionFromCandidates(out of vocabulary)", 1, 0x164e1fe5d3ddac9dULL},
+};
+const RecordedTable kTables[] = {
+    {"MSVC CRT exp and log", kMsvc},
 };
 // clang-format on
