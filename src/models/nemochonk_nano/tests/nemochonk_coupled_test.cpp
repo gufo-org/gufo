@@ -501,6 +501,43 @@ void DeviceLists() {
 
 }  // namespace
 
+/// VerifyPlanner: rows follow the drafts' certainty and never pass
+/// max_rows; a tree needs a likely second-best token and four rows.
+void Planner() {
+  bool within = true, sure_full = true;
+  const auto run = [&](int max_rows, float best, float alt) {
+    VerifyPlanner p(max_rows);
+    int drafts = 0;
+    for (; p.More(); ++drafts)
+      p.Add(best, alt);
+    const auto plan = p.Choose();
+    within = within && drafts < max_rows && plan.drafts <= drafts &&
+             plan.drafts + (plan.mode != 0 ? 1 : 0) < max_rows;
+    return plan;
+  };
+  for (int rows = 1; rows <= 8; ++rows) {
+    const auto sure = run(rows, 0.9999f, 0.0001f);
+    sure_full = sure_full && sure.drafts == rows - 1 && sure.mode == 0;
+    for (const float best : {0.0f, 0.2f, 0.5f, 0.8f, 1.0f})
+      for (const float alt : {0.0f, 0.1f, 0.5f})
+        (void)run(rows, best, std::min(alt, 1.0f - best));
+  }
+  Expect(within, "planner: within max_rows");
+  Expect(sure_full, "planner: sure drafts fill the step");
+  Expect(run(8, 0.01f, 0.005f).drafts == 0, "planner: hopeless drafts");
+  {
+    VerifyPlanner p(8);
+    p.Add(0.999f, 0.0005f);
+    p.Add(0.5f, 0.49f);
+    const auto plan = p.Choose();
+    Expect(plan.drafts == 2 && plan.mode == 2, "planner: an even second draft");
+    VerifyPlanner q(3);
+    q.Add(0.999f, 0.0005f);
+    q.Add(0.5f, 0.49f);
+    Expect(q.Choose().mode == 0, "planner: no tree in three rows");
+  }
+}
+
 int main() {
   // A peaked and a flat row, the default sampler (T 1, min-p 0.005) and
   // T 0.7 with min-p 0.05 (which drops the tail), and plain temperature.
@@ -517,6 +554,7 @@ int main() {
   Independence(true);
   Uniforms();
   DraftPick();
+  Planner();
   DevicePicks();
   {
     // The grammar refuses the two best tokens (and one in the middle): the

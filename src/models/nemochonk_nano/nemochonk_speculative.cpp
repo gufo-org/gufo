@@ -480,7 +480,7 @@ std::vector<sampling::TokenId> LookupDrafts(
 std::optional<speculative::SpeculativeVerifier::StepResult>
 NemoChonkTargetExecutor::TryVerifyGreedyTree(sampling::TokenId current_token,
                                              std::uint32_t budget,
-                                             GuidedDrafting* guide) {
+                                             const GuidedDrafting* guide) {
   auto& e = shared_->engine();
   Session& s = session();
   const std::size_t pos0 = s.position();
@@ -497,13 +497,12 @@ NemoChonkTargetExecutor::TryVerifyGreedyTree(sampling::TokenId current_token,
         return std::nullopt;
     }
   }
-  if (guide != nullptr)
-    guide->max_rows = static_cast<int>(
-        std::min<std::size_t>({static_cast<std::size_t>(Engine::kMaxVerifyRows),
-                               budget, e.max_context() - pos0}));
+  const auto max_rows = static_cast<int>(
+      std::min<std::size_t>({static_cast<std::size_t>(Engine::kMaxVerifyRows),
+                             budget, e.max_context() - pos0}));
   const auto tree = RunNemoChonkTreeStep(
       e, s, static_cast<std::int32_t>(current_token), shared_->verify_logits(),
-      coupled_ ? &*coupled_ : nullptr, guide, VerifyScreen(false),
+      coupled_ ? &*coupled_ : nullptr, guide, max_rows, VerifyScreen(false),
       [&](std::size_t rows) {
         BeginPass(static_cast<std::uint32_t>(pos0), rows);
       },

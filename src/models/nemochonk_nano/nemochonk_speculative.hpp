@@ -131,13 +131,13 @@ public:
   /// Accepts this session's pending verification (no device wait).
   void Settle();
 
-  /// Dynamic 4-row greedy speculative tree verification ([a, d0, d1, d2],
-  /// [a, d0, d1, d0_alt], or [a, d0, d1, d1_alt]). Returns std::nullopt when
-  /// context lookup hits (so the caller uses the wider lookup=7 chain) or when
-  /// tree verification does not apply.
+  /// One MTP step of 1 to kMaxVerifyRows rows, a chain or a 4-row tree by
+  /// expected time (RunNemoChonkTreeStep). Returns std::nullopt when context
+  /// lookup hits (so the caller uses the wider lookup=7 chain) or when tree
+  /// verification does not apply.
   [[nodiscard]] std::optional<speculative::SpeculativeVerifier::StepResult>
   TryVerifyGreedyTree(sampling::TokenId current_token, std::uint32_t budget,
-                      GuidedDrafting* guide = nullptr);
+                      const GuidedDrafting* guide = nullptr);
 
 private:
   friend class NemoChonkVerifyShared;
@@ -219,7 +219,9 @@ public:
     if (guided)
       guide_.emplace(GuidedDrafting{*guided, state, &shared_->tokenizer()});
   }
-  [[nodiscard]] GuidedDrafting* guide() { return guide_ ? &*guide_ : nullptr; }
+  [[nodiscard]] const GuidedDrafting* guide() const {
+    return guide_ ? &*guide_ : nullptr;
+  }
   /// The sessions of one engine draft their MTP steps together
   /// (Engine::MtpDraftLanes): every proposal is the one its own request
   /// gives.

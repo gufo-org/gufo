@@ -492,122 +492,144 @@ std::vector<std::int32_t> GuidedForced(const sampling::SamplerState& state,
   return out;
 }
 
+namespace {
+
+/// A one-row pass is 20.9 ms; with 1..8 rows, relative to it:
+constexpr float kPassCost[] = {1.0F,   1.118F, 1.235F, 1.335F,
+                               1.481F, 1.568F, 1.675F, 1.758F};
+constexpr float kTreeCost = 1.353F;
+constexpr float kDraftCost = 0.04F;
+/// The passes a token takes (flat: 0.52 to 0.67 give the same speed).
+constexpr float kTokenCost = 0.6F;
+/// The acceptance expected of a draft not made yet.
+constexpr float kNextDraft = 0.6F;
+
+float Logit(float p) {
+  const float c = std::clamp(p, 1e-3F, 0.999F);
+  return std::log(c / (1.0F - c));
+}
+
+float Logistic(float x) {
+  return 1.0F / (1.0F + std::exp(-x));
+}
+
+}  // namespace
+
+VerifyPlanner::VerifyPlanner(int max_rows)
+    : max_rows_(std::clamp(max_rows, 1, kMaxRows)) {}
+
+bool VerifyPlanner::More() const {
+  if (drafts_ + 1 >= max_rows_)
+    return false;
+  const float row = kPassCost[drafts_ + 1] - kPassCost[drafts_];
+  return reach_ * kNextDraft * kTokenCost > row + kDraftCost;
+}
+
+void VerifyPlanner::Add(float p_best, float p_alt) {
+  if (drafts_ + 1 >= max_rows_)
+    throw std::logic_error("nemochonk: more drafts than rows");
+  const float best = Logit(p_best);
+  const float alt = p_alt > 0.0F ? Logit(p_alt) : -7.0F;
+  const float later = drafts_ > 0 ? 1.0F : 0.0F;
+  if (p_alt > 0.0F)
+    alt_[drafts_] = reach_ * Logistic(-0.281F + 0.56F * best + 0.084F * later +
+                                      1.17F * alt);
+  reach_ *= Logistic(-0.128F + 1.067F * best - 0.385F * later + 0.526F * alt);
+  expected_[drafts_ + 1] = expected_[drafts_] + reach_;
+  ++drafts_;
+}
+
+VerifyPlanner::Plan VerifyPlanner::Choose() const {
+  Plan out;
+  float value = -kPassCost[0];
+  const auto take = [&](float tokens, float cost, Plan plan) {
+    const float v = tokens * kTokenCost - cost;
+    if (v > value) {
+      value = v;
+      out = plan;
+    }
+  };
+  for (int k = 1; k <= drafts_; ++k)
+    take(expected_[k], kPassCost[k], {k, 0});
+  if (drafts_ >= 2 && max_rows_ >= 4)
+    for (int mode = 1; mode <= 2; ++mode)
+      if (alt_[mode - 1] > 0.0F)
+        take(expected_[2] + alt_[mode - 1], kTreeCost, {2, mode});
+  return out;
+}
+
 NemoChonkTreeStep RunNemoChonkTreeStep(
     Engine& e, Session& s, std::int32_t current, float* verify_logits,
-    const CoupledSampling* coupled, const GuidedDrafting* guide,
+    const CoupledSampling* coupled, const GuidedDrafting* guide, int max_rows,
     std::optional<float> screen,
     const std::function<void(std::size_t)>& begin_pass,
     const NemoChonkPredict& predict,
     const std::function<bool(std::int32_t)>& is_stop) {
   const auto pos0 = static_cast<std::uint32_t>(s.position());
-  const auto top2_probs = [](const float* lg, int k, float& p1, float& p2) {
-    float mx = lg[0];
-    for (int i = 1; i < k; ++i)
-      mx = std::max(mx, lg[i]);
-    double sum = 0.0;
-    for (int i = 0; i < k; ++i)
-      sum += std::exp(static_cast<double>(lg[i] - mx));
-    p1 = static_cast<float>(std::exp(static_cast<double>(lg[0] - mx)) / sum);
-    p2 = static_cast<float>(std::exp(static_cast<double>(lg[1] - mx)) / sum);
-  };
-  const auto cur = current;
-  // Each draft's best and second-best token and their probabilities: the
-  // head's argmax (greedy) or coupled picks of the draft's position.
-  std::int32_t best0 = 0, alt0 = 0, best1 = 0, alt1 = 0;
-  float p1_0 = 0.0f, p2_0 = 0.0f, p1_1 = 0.0f, p2_1 = 0.0f;
   std::optional<sampling::SamplerState> guided_state;
   if (guide != nullptr)
     guided_state.emplace(guide->state);
-  // The guided or coupled draft of `step` after `token`, for position pos.
-  const auto draft = [&](std::int32_t token, int step, std::uint32_t pos) {
-    if (guide == nullptr)
-      return CoupledDraftStep(e, s, token, step, pos, *coupled);
+  // The draft of `step` after `token` and its second-best: the head's best
+  // tokens (greedy), or the coupled or guided picks of the position.
+  const auto draft = [&](std::int32_t token, int step) {
+    const auto pos = pos0 + 1 + static_cast<std::uint32_t>(step);
     std::int32_t ids[kCoupledDraftTop];
     float lg[kCoupledDraftTop];
     e.MtpDraftTop(s, token, step, kCoupledDraftTop, ids, lg);
-    // Past a draft the state refuses there is no state to ask.
-    if (!guided_state)
-      return CoupledDraft{.best = ids[0]};
-    const auto d = GuidedDraftPick(guide->rule, ids, lg, kCoupledDraftTop, pos,
-                                   *guided_state);
-    if (d.best < 0 || is_stop(d.best))
-      guided_state.reset();
-    else
-      guided_state->Accept(static_cast<sampling::TokenId>(d.best));
-    return d;
+    if (guided_state)
+      return GuidedDraftPick(guide->rule, ids, lg, kCoupledDraftTop, pos,
+                             *guided_state);
+    if (coupled != nullptr)
+      return CoupledDraftPick(ids, lg, kCoupledDraftTop, pos, *coupled);
+    double sum = 0.0;
+    for (const float v : lg)
+      sum += std::exp(static_cast<double>(v - lg[0]));
+    return CoupledDraft{
+        .best = ids[0],
+        .alt = ids[1],
+        .p_best = static_cast<float>(1.0 / sum),
+        .p_alt = static_cast<float>(
+            std::exp(static_cast<double>(lg[1] - lg[0])) / sum)};
   };
   NemoChonkTreeStep out;
-  out.rows = {cur};
+  out.rows = {current};
   // The rest of the chain when the grammar forces at least `least` tokens
   // after the drafts so far: it ends the drafting.
   const auto force = [&](std::size_t least) {
-    if (guide == nullptr || guide->tok == nullptr || !guided_state)
+    if (!guided_state || guide->tok == nullptr)
       return false;
-    const auto room =
-        static_cast<std::size_t>(guide->max_rows) - out.rows.size();
+    const auto room = static_cast<std::size_t>(max_rows) - out.rows.size();
     const auto forced = GuidedForced(*guided_state, *guide->tok, room);
     if (forced.size() < least)
       return false;
     out.rows.insert(out.rows.end(), forced.begin(), forced.end());
     return true;
   };
-  bool chain = force(kGuidedForcedMin);
-  if (chain) {
-    // Forced from the start: no MTP draft.
-  } else if (coupled == nullptr && guide == nullptr) {
-    std::int32_t ids0[8], ids1[8];
-    float lg0[8], lg1[8];
-    e.MtpDraftTop(s, cur, 0, 8, ids0, lg0);
-    top2_probs(lg0, 8, p1_0, p2_0);
-    e.MtpDraftTop(s, ids0[0], 1, 8, ids1, lg1);
-    top2_probs(lg1, 8, p1_1, p2_1);
-    best0 = ids0[0];
-    alt0 = ids0[1];
-    best1 = ids1[0];
-    alt1 = ids1[1];
-  } else {
-    // A missing candidate (non-finite draft row) drafts token 0: any draft
-    // keeps verification exact.
-    const auto valid = [](std::int32_t t) { return t < 0 ? 0 : t; };
-    const auto c0 = draft(cur, 0, pos0 + 1);
-    best0 = valid(c0.best);
-    alt0 = valid(c0.alt);
-    p1_0 = c0.p_best;
-    p2_0 = c0.p_alt;
-    out.rows.push_back(best0);
-    chain = p1_0 >= 0.5F && force(kGuidedForcedMin - 1);
-    if (!chain) {
-      const auto c1 = draft(best0, 1, pos0 + 2);
-      best1 = valid(c1.best);
-      alt1 = valid(c1.alt);
-      p1_1 = c1.p_best;
-      p2_1 = c1.p_alt;
-      out.rows.push_back(best1);
-      chain = p1_0 * p1_1 >= 0.5F && force(kGuidedForcedMin - 2);
-    }
-  }
   int mode = 0;
-  if (!chain) {
-    const float ev1 = p2_0;
-    const float ev2 = p1_0 * p2_1;
-    // The chain's discount: coupled drafts branch more (spec_check, 4
-    // samplers x 256 tokens, Tree4 tok/s summed: 0.45 331.8, 0.3 334.6, 0.2
-    // 339.3, 0.15 339.8, 0.1 340.2).
-    const float ev0 = p1_0 * p1_1 * (coupled == nullptr ? 0.45f : 0.15f);
-    if (ev1 >= ev2 && ev1 >= ev0)
-      mode = 1;
-    else if (ev2 >= ev0)
-      mode = 2;
-    std::int32_t row3 = 0;
-    if (mode == 0)
-      row3 = coupled == nullptr && guide == nullptr
-                 ? e.MtpDraftGreedy(s, best1, 2).token
-                 : std::max(draft(best1, 2, pos0 + 3).best, 0);
-    else if (mode == 1)
-      row3 = alt0;
-    else
-      row3 = alt1;
-    out.rows = {cur, best0, best1, row3};
+  if (!force(kGuidedForcedMin)) {
+    VerifyPlanner planner(max_rows);
+    std::vector<std::int32_t> alts;
+    bool forced = false;
+    while (!forced && planner.More()) {
+      const auto d = draft(out.rows.back(), static_cast<int>(alts.size()));
+      // No candidate, or the end of the reply, which no row follows.
+      if (d.best < 0 || is_stop(d.best))
+        break;
+      planner.Add(d.p_best, d.alt < 0 ? 0.0F : d.p_alt);
+      out.rows.push_back(d.best);
+      alts.push_back(d.alt);
+      if (guided_state)
+        guided_state->Accept(static_cast<sampling::TokenId>(d.best));
+      forced = alts.size() + 2 <= kGuidedForcedMin && planner.reach() >= 0.5F &&
+               force(kGuidedForcedMin - alts.size());
+    }
+    if (!forced) {
+      const auto plan = planner.Choose();
+      mode = plan.mode;
+      out.rows.resize(static_cast<std::size_t>(plan.drafts) + 1);
+      if (mode != 0)
+        out.rows.push_back(alts[static_cast<std::size_t>(mode - 1)]);
+    }
   }
   out.mode = mode;
   const auto& rows = out.rows;

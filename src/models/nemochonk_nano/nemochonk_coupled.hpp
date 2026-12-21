@@ -199,30 +199,62 @@ inline constexpr int kCoupledDraftTop = 8;
 /// draft before them, one fewer after one draft, two fewer after two.
 inline constexpr std::size_t kGuidedForcedMin = 4;
 
+/// Chooses how many drafts a step makes and which rows it verifies: the most
+/// expected tokens for their time. Every choice gives the same tokens. A
+/// draft's chance to be accepted follows from the MTP head's probabilities of
+/// its best and second-best tokens (a logistic fit; the head is too sure:
+/// 0.85 is accepted 0.6 to 0.7 of the time). Costs are in one-row passes
+/// (measured on gfx1151 at Q4), and a token is worth kTokenCost of them. All
+/// constants come from the traces of nemochonk_nano_spec_check --trace.
+class VerifyPlanner {
+public:
+  /// `max_rows`: the most rows the step may verify.
+  explicit VerifyPlanner(int max_rows);
+  /// Whether one more draft is worth its time.
+  [[nodiscard]] bool More() const;
+  /// The next draft's probabilities (CoupledDraft; p_alt 0: no second).
+  void Add(float p_best, float p_alt);
+  /// The chance that every draft so far is accepted.
+  [[nodiscard]] float reach() const { return reach_; }
+  /// The verification: the first `drafts` drafts, and in tree mode 1 or 2
+  /// (Engine::Verify) the second-best token of draft mode - 1 as row 3.
+  struct Plan {
+    int drafts{0};
+    int mode{0};
+  };
+  [[nodiscard]] Plan Choose() const;
+
+private:
+  static constexpr int kMaxRows = 8;
+  int max_rows_;
+  int drafts_{0};
+  float reach_{1.0F};
+  float expected_[kMaxRows]{};  // accepted drafts of each chain
+  float alt_[kMaxRows]{};       // the chance each second-best token is taken
+};
+
 /// A guided request's drafting: its rule, the state its first draft follows
 /// (the step's current token accepted), the tokenizer of its forced drafts
-/// (null: none) and the most rows a step may verify.
+/// (null: none).
 struct GuidedDrafting {
   Guided rule;
   sampling::SamplerState state;
   const ::nemochonk::text::Tokenizer* tok{nullptr};
-  int max_rows{4};
 };
 
-/// One 4-row verification tree step (TryVerifyGreedyTree's): [a, d0, d1,
-/// d2], [a, d0, d1, d0_alt] or [a, d0, d1, d1_alt] by the drafts' expected
-/// acceptance, verified in one pass and accepted (Engine::AcceptTree; the
+/// One MTP step of at most `max_rows` rows: drafts and rows by VerifyPlanner,
+/// a chain [a, d0, d1, ...] or a tree [a, d0, d1, d0_alt] or [a, d0, d1,
+/// d1_alt], verified in one pass and accepted (Engine::AcceptTree; the
 /// frontier logits are left to the caller). Greedy without `coupled`: the
 /// drafts are the MTP head's best tokens and each row's prediction its
-/// argmax; coupled: both are coupled picks (CoupledDraftStep, and
-/// `predict` of each row's position). `begin_pass` runs right before the
-/// pass; `predict(logits, rows, mode, positions)` gives each row's token
-/// (`rows` the tree's inputs; kGuidedUnresolved ends the step there).
+/// argmax; coupled: both are coupled picks (CoupledDraftPick, and
+/// `predict` of each row's position). `begin_pass(rows)` runs right before
+/// the pass; `predict(logits, rows, mode, positions)` gives each row's token
+/// (`rows` the inputs; kGuidedUnresolved ends the step there).
 /// `screen`: the verification rows' margin. `guide` (or null): guided
 /// drafts (GuidedDraftPick, each after the drafts before it); where the
 /// grammar forces enough tokens after the current token or a draft, the step
-/// is a chain ending with them, of up to `guide->max_rows` rows.
-/// `begin_pass` gets the rows.
+/// is a chain ending with them.
 struct NemoChonkTreeStep {
   std::vector<std::int32_t> rows;
   int mode{0};
@@ -235,7 +267,7 @@ using NemoChonkPredict = std::function<std::vector<std::int32_t>(
     const std::uint32_t* positions)>;
 [[nodiscard]] NemoChonkTreeStep RunNemoChonkTreeStep(
     Engine& e, Session& s, std::int32_t current, float* verify_logits,
-    const CoupledSampling* coupled, const GuidedDrafting* guide,
+    const CoupledSampling* coupled, const GuidedDrafting* guide, int max_rows,
     std::optional<float> screen,
     const std::function<void(std::size_t)>& begin_pass,
     const NemoChonkPredict& predict,

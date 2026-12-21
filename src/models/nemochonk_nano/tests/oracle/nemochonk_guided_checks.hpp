@@ -38,9 +38,10 @@ namespace gufo::models::nemochonk::guided_checks {
 namespace nt = ::nemochonk::text;
 namespace sp = ::gufo::sampling;
 
-/// The rendered prompt and the grammar of one request with a tool.
+/// The rendered prompt and the grammar (none without a tool) of a request.
 struct ToolRequest {
   std::unique_ptr<nt::Tokenizer> tok;
+  std::shared_ptr<const sp::ConstraintVocabulary> vocabulary;
   std::vector<std::int32_t> prompt;
   std::shared_ptr<const sp::TokenConstraint> constraint;
 };
@@ -52,58 +53,71 @@ inline std::string PieceOf(const nt::Tokenizer& tok, std::uint32_t id) {
   return std::string(bytes);
 }
 
+/// Renders a user message, with one required tool (or none, "").
+inline void SetRequest(ToolRequest& r, const std::string& message,
+                       const std::string& tool_name, const std::string& schema,
+                       ReasoningEffort effort) {
+  ext::ChatRequest request({ext::ChatMessage(ext::ChatRole::kUser, message)});
+  request.reasoning.effort = effort;
+  r.constraint.reset();
+  if (!tool_name.empty()) {
+    ext::ChatTool tool;
+    tool.name = tool_name;
+    tool.description = "Calls " + tool_name;
+    tool.parameters_json = schema;
+    tool.definition_json = R"({"type":"function","function":{"name":")" +
+                           tool_name + R"(","description":")" +
+                           tool.description + R"(","parameters":)" + schema +
+                           "}}";
+    const auto dialect = nt::dialect::MakeToolDialect();
+    std::vector<sp::JsonConstraint::Tool> tools;
+    tools.emplace_back(tool.name, sp::JsonConstraint::ToolParameters(
+                                      json::parse(tool.parameters_json), false,
+                                      *dialect.syntax));
+    auto grammar = sp::JsonConstraint::WithTools(nullptr, std::move(tools),
+                                                 false, true, *dialect.syntax);
+    grammar = sp::JsonConstraint::WithReasoning(
+        grammar, nt::dialect::kThinkClose, nt::dialect::kThinkOpen);
+    auto binding = std::make_shared<sp::TokenConstraint>();
+    binding->grammar = std::move(grammar);
+    binding->vocabulary = r.vocabulary;
+    r.constraint = std::move(binding);
+    request.tools = {std::move(tool)};
+  }
+  const auto rendered = nt::gufo_adapter::Render(request);
+  nt::PromptTokens pt;
+  std::string err;
+  if (!nt::Tokenize(*r.tok, rendered, {}, &pt, &err))
+    throw std::runtime_error("prompt: " + err);
+  r.prompt.assign(pt.ids.begin(), pt.ids.end());
+}
+
 inline ToolRequest MakeToolRequest(const std::string& model) {
   ToolRequest out;
   std::string err;
   out.tok = nt::Tokenizer::CreateFromGguf(model, &err);
   if (!out.tok)
     throw std::runtime_error("tokenizer: " + err);
-  constexpr const char* kSchema =
+  out.vocabulary = std::make_shared<const sp::ConstraintVocabulary>(
+      static_cast<std::uint32_t>(out.tok->VocabSize()), [&](std::uint32_t id) {
+        const bool stop = out.tok->IsStop(id);
+        return sp::ConstraintVocabulary::Piece{
+            stop ? std::string{} : PieceOf(*out.tok, id), stop};
+      });
+  SetRequest(
+      out,
+      "First say in one sentence what you will do, then create a high "
+      "priority ticket for a login page crash on Safari, with 3 reproduction "
+      "steps.",
+      "create_ticket",
       R"({"type":"object","properties":{"title":{"type":"string"},)"
       R"("priority":{"type":"string","enum":["low","medium","high"]},)"
       R"("steps":{"type":"array","items":{"type":"object","properties":{)"
       R"("description":{"type":"string"},"expected_result":{"type":"string"},)"
       R"("is_blocking":{"type":"boolean"}},"required":["description",)"
       R"("expected_result","is_blocking"]}}},)"
-      R"("required":["title","priority","steps"]})";
-  ext::ChatTool tool;
-  tool.name = "create_ticket";
-  tool.description = "Create an issue ticket";
-  tool.parameters_json = kSchema;
-  tool.definition_json =
-      std::string(R"({"type":"function","function":{"name":"create_ticket",)"
-                  R"("description":"Create an issue ticket","parameters":)") +
-      kSchema + "}}";
-  ext::ChatRequest request(
-      {ext::ChatMessage(ext::ChatRole::kUser,
-                        "First say in one sentence what you will do, then "
-                        "create a high priority ticket for a login page crash "
-                        "on Safari, with 3 reproduction steps.")});
-  request.tools = {tool};
-  request.reasoning.effort = ReasoningEffort::kLow;
-  const auto rendered = nt::gufo_adapter::Render(request);
-  nt::PromptTokens pt;
-  if (!nt::Tokenize(*out.tok, rendered, {}, &pt, &err))
-    throw std::runtime_error("prompt: " + err);
-  out.prompt.assign(pt.ids.begin(), pt.ids.end());
-  const auto dialect = nt::dialect::MakeToolDialect();
-  std::vector<sp::JsonConstraint::Tool> tools;
-  tools.emplace_back(tool.name, sp::JsonConstraint::ToolParameters(
-                                    json::parse(tool.parameters_json), false,
-                                    *dialect.syntax));
-  auto grammar = sp::JsonConstraint::WithTools(nullptr, std::move(tools), false,
-                                               true, *dialect.syntax);
-  grammar = sp::JsonConstraint::WithReasoning(grammar, nt::dialect::kThinkClose,
-                                              nt::dialect::kThinkOpen);
-  auto binding = std::make_shared<sp::TokenConstraint>();
-  binding->grammar = std::move(grammar);
-  binding->vocabulary = std::make_shared<const sp::ConstraintVocabulary>(
-      static_cast<std::uint32_t>(out.tok->VocabSize()), [&](std::uint32_t id) {
-        const bool stop = out.tok->IsStop(id);
-        return sp::ConstraintVocabulary::Piece{
-            stop ? std::string{} : PieceOf(*out.tok, id), stop};
-      });
-  out.constraint = std::move(binding);
+      R"("required":["title","priority","steps"]})",
+      ReasoningEffort::kLow);
   return out;
 }
 
@@ -292,15 +306,14 @@ inline Out Speculative(Engine& e, const ToolRequest& r, const Case& k,
       (void)hipStreamSynchronize(e.stream());
       continue;
     }
-    const GuidedDrafting guide{k.rule, l.state, r.tok.get(),
-                               Engine::kMaxVerifyRows};
+    const GuidedDrafting guide{k.rule, l.state, r.tok.get()};
     auto state = l.state;
     const auto stop = [&](std::int32_t id) {
       return r.tok->IsStop(static_cast<std::uint32_t>(id));
     };
     const auto step = RunNemoChonkTreeStep(
         e, *l.s, t, vl, k.rule.coupled ? &*k.rule.coupled : nullptr, &guide,
-        k.rule.screen, [](std::size_t) {},
+        Engine::kMaxVerifyRows, k.rule.screen, [](std::size_t) {},
         [&](const float* logits, std::span<const std::int32_t> rows, int mode,
             const std::uint32_t* pos) {
           std::size_t accepted = 0;
@@ -422,7 +435,7 @@ inline bool Run(Engine& e, const std::string& model, float* vl,
     const auto rate = [](const Out& o) { return o.tokens.size() / o.seconds; };
     std::printf(
         "Guided %s: %zu tokens (whole call: %s), AR %.1f tok/s (whole rows "
-        "%.1f), chain %.1f (%.2f tokens/step), Tree4 %.1f (%.2f); == whole-row "
+        "%.1f), chain %.1f (%.2f tokens/step), Tree %.1f (%.2f); == whole-row "
         "rule: %s, chain == AR: %s, tree == AR: %s, batched == AR: %s; %zu "
         "rows, %.2f queries a row, %zu not proven by the screen, %zu on the "
         "host\n",
