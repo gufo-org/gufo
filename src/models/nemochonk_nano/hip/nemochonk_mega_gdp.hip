@@ -29,23 +29,29 @@ constexpr int kPairBlocks = kPairProjBlocks + kPairGdpBlocks;
 constexpr int kGateBlocks = kGdpHeads * kGdpValue / kProjBlockRows;  // 96
 constexpr int kNormBlocks = kGdpHeads / kMegaWaves;                  // 3
 constexpr int kGdpOutK = kGdpHeads * kGdpValue;                      // 1536
-constexpr int kOutRows = 1;  // gdp_out rows a wave: GemvQ8's one_row shape
-constexpr int kOutBlocks = kEmbd / (kMegaWaves * kOutRows);  // 384
+/// gdp_out rows a wave: four, so that the 96 blocks are resident (with
+/// their rows' weights loaded) before the norm completes.
+constexpr int kOutGroups = 4;
+constexpr int kOutBlocks = kEmbd / (kMegaWaves * kOutGroups);  // 96
 constexpr int kMaxRows = 6;  // more rows' recurrence would spill
 static_assert(kNormBlocks * kMegaWaves == kGdpHeads, "a wave per head");
+/// Stripe s: heads 8s..8s+7, gdp_out's k chunk s of 512, norm block s.
+constexpr int kStripes = kNormBlocks;
+constexpr int kStripeGateBlocks = kGateBlocks / kStripes;  // 32
+static_assert(kGdpOutK == kStripes * 512, "a GemvQ8 k chunk per stripe");
 
 enum : int {
   kSyncAb = 0,  // alpha/beta projection blocks done
   kSyncPrep,    // GdpPrep rows done
-  kSyncGate,    // gate projection blocks done
-  kSyncNorm,    // heads normalized
   kSyncOut,     // gdp_out blocks done
   kSyncExit,    // waves finished
   kSyncErr,     // a wait gave up (sticky; never expected)
   kSyncPair = 8,
   kSyncConv = kSyncPair + kGdpPairs,
   kSyncHead = kSyncConv + kGdpPairs,
-  kMegaSyncWords = kSyncHead + kGdpHeads,
+  kSyncGate = kSyncHead + kGdpHeads,  // a stripe's gate blocks done
+  kSyncNorm = kSyncGate + kStripes,   // a stripe's heads normalized
+  kMegaSyncWords = kSyncNorm + kStripes,
 };
 
 /// Waits (the whole wave, uniformly) until *w >= target. Bounded: after
@@ -96,6 +102,64 @@ __device__ inline int PairConvGroup(int p, int u) {
   return 4 * kGdpHeads + (u - 8) * (kGdpHeads / 2) + p;
 }
 
+/// gdp_out of one token, rows row0 + g * kMegaWaves (g < kGroups): the
+/// loads, products and sums of GemvQ8Rows<1, 1, kMegaWaves, true>, in its
+/// order. Its three 512-wide k chunks are stripes; the rows' weights load
+/// first, then chunk s waits for `wait(s)` before reading x.
+template<int kGroups, class Wait>
+__device__ __forceinline__ void OutGemvStriped(
+    int row0, int lane, const std::int8_t* __restrict__ qs,
+    const __half* __restrict__ d, int ldq, const float* __restrict__ x,
+    float* __restrict__ y, Wait wait) {
+  constexpr int kb = kGdpOutK / 32;
+  int4 q[kGroups][kStripes];
+  float sc[kGroups][kStripes];
+#pragma unroll
+  for (int g = 0; g < kGroups; ++g) {
+    const std::size_t row = row0 + g * kMegaWaves;
+#pragma unroll
+    for (int it = 0; it < kStripes; ++it) {
+      const int off = it * 512 + lane * 16;
+      q[g][it] = *reinterpret_cast<const int4*>(qs + row * ldq + off);
+      sc[g][it] = __half2float(d[row * kb + off / 32]);
+    }
+  }
+  float acc[kGroups] = {};
+#pragma unroll
+  for (int it = 0; it < kStripes; ++it) {
+    const int off = it * 512 + lane * 16;
+    wait(it);
+    const float4* xp = reinterpret_cast<const float4*>(x + off);
+    float xv[16];
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+      const float4 v = xp[i];
+      xv[4 * i] = v.x;
+      xv[4 * i + 1] = v.y;
+      xv[4 * i + 2] = v.z;
+      xv[4 * i + 3] = v.w;
+    }
+#pragma unroll
+    for (int g = 0; g < kGroups; ++g) {
+      const int w4[4] = {q[g][it].x, q[g][it].y, q[g][it].z, q[g][it].w};
+      float s = 0.0f;
+#pragma unroll
+      for (int i = 0; i < 16; ++i) {
+        const float qv = static_cast<float>(
+            static_cast<std::int8_t>(w4[i / 4] >> (8 * (i % 4))));
+        s = fmaf(qv, xv[i], s);
+      }
+      acc[g] = fmaf(sc[g][it], s, acc[g]);
+    }
+  }
+#pragma unroll
+  for (int g = 0; g < kGroups; ++g) {
+    const float v = WaveSum(acc[g]);
+    if (lane == 0)
+      y[row0 + g * kMegaWaves] = v;
+  }
+}
+
 /// Blocks run in index order, so a wave only waits for lower-indexed blocks
 /// (or its own block's waves), which are resident or done:
 ///   [kAbBlocks]   projection rows alpha and beta
@@ -103,12 +167,14 @@ __device__ inline int PairConvGroup(int p, int u) {
 ///   per head pair p (heads 2p, 2p + 1):
 ///     [kPairProjBlocks] the pair's q, k and v projection rows
 ///     [kPairGdpBlocks]  its 11 GdpConv waves, then its 32 GdpRecur waves
-///   [kGateBlocks] the gate projection rows (the GDP above runs meanwhile)
-///   [kNormBlocks] GdpGateNorm, a wave per head
+///   [kGateBlocks] the gate projection rows (the GDP above runs meanwhile),
+///                 stripe by stripe
+///   [kNormBlocks] GdpGateNorm, a wave per head, block s for stripe s
 ///   kTail (one row): [kOutBlocks] gdp_out, then [hc] the HC write/read
-/// Each projection and gdp_out block is GemvQ8Kernel's block for the same
-/// rows, each GDP wave GdpDecodeFusedKernel's, each HC block
-/// HcWriteReadKernel's. The last wave to finish zeroes the counters.
+/// Each projection block is GemvQ8Kernel's block for the same rows, each
+/// gdp_out wave computes GemvQ8Kernel's values for its rows, each GDP wave
+/// GdpDecodeFusedKernel's, each HC block HcWriteReadKernel's. The last wave to
+/// finish zeroes the counters.
 template<int R, bool kSnap, bool kTail>
 __global__ __launch_bounds__(kMegaThreads) void GdpMegaKernel(GdpMegaArgs A) {
   // GemvQ8's shapes: rows 3 runs the 4-token block, inexact.
@@ -155,19 +221,35 @@ __global__ __launch_bounds__(kMegaThreads) void GdpMegaKernel(GdpMegaArgs A) {
     if (lane == 0)
       finish(1);
   };
-  const auto proj = [&](int row_base) {
+  // The projection blocks first, through one call site (each inlined copy
+  // of the GEMV costs registers).
+  const int b0 = static_cast<int>(blockIdx.x);
+  constexpr int kPairsEnd = kAbBlocks + 1 + kGdpPairs * kPairBlocks;
+  int row_base = -1;
+  unsigned* word = nullptr;
+  if (b0 < kAbBlocks) {
+    row_base = kGdpAbOff + kProjBlockRows * b0;
+    word = sync + kSyncAb;
+  } else if (b0 > kAbBlocks && b0 < kPairsEnd) {
+    const int p = (b0 - kAbBlocks - 1) / kPairBlocks;
+    const int lb = (b0 - kAbBlocks - 1) % kPairBlocks;
+    if (lb < kPairProjBlocks) {
+      row_base = PairProjRow(p, lb);
+      word = sync + kSyncPair + p;
+    }
+  } else if (b0 >= kPairsEnd && b0 < kPairsEnd + kGateBlocks) {
+    row_base = kGdpGateOff + kProjBlockRows * (b0 - kPairsEnd);
+    word = sync + kSyncGate + (b0 - kPairsEnd) / kStripeGateBlocks;
+  }
+  if (row_base >= 0) {
     GemvQ8Rows<kPT, kGemvRowsPerWave, kMegaWaves, R != 3>(
         row_base, 0, lane, wave, sx, A.proj_w.qs, A.proj_w.d, A.proj_w.n,
         A.proj_w.k, A.proj_w.ldq, A.x, A.ldx, A.proj, A.ld_proj, R,
         static_cast<int>(Epilogue::kStore));
-  };
-  int b = static_cast<int>(blockIdx.x);
-  if (b < kAbBlocks) {
-    proj(kGdpAbOff + kProjBlockRows * b);
-    block_done(sync + kSyncAb);
+    block_done(word);
     return;
   }
-  b -= kAbBlocks;
+  int b = b0 - kAbBlocks;
   if (b == 0) {
     if (wave < R) {
       MegaWait(sync + kSyncAb, kAbBlocks, err);
@@ -181,11 +263,6 @@ __global__ __launch_bounds__(kMegaThreads) void GdpMegaKernel(GdpMegaArgs A) {
   b -= 1;
   if (b < kGdpPairs * kPairBlocks) {
     const int p = b / kPairBlocks, lb = b % kPairBlocks;
-    if (lb < kPairProjBlocks) {
-      proj(PairProjRow(p, lb));
-      block_done(sync + kSyncPair + p);
-      return;
-    }
     const int u = (lb - kPairProjBlocks) * kMegaWaves + wave;
     if (u < kPairConv) {
       MegaWait(sync + kSyncPair + p, kPairProjBlocks, err);
@@ -207,31 +284,27 @@ __global__ __launch_bounds__(kMegaThreads) void GdpMegaKernel(GdpMegaArgs A) {
     return;
   }
   b -= kGdpPairs * kPairBlocks;
-  if (b < kGateBlocks) {
-    proj(kGdpGateOff + kProjBlockRows * b);
-    block_done(sync + kSyncGate);
-    return;
-  }
   b -= kGateBlocks;
   if (b < kNormBlocks) {
     const int h = b * kMegaWaves + wave;
     MegaWait(sync + kSyncHead + h, kRecurBlocksPerHead, err);
-    MegaWait(sync + kSyncGate, kGateBlocks, err);
+    MegaWait(sync + kSyncGate + b, kStripeGateBlocks, err);
     for (int t = 0; t < R; ++t)
       GdpGateNormHead(h, t, lane, A.out, A.ldo, A.gate, A.ld_gate, A.norm,
                       A.eps, nullptr);
-    wave_signal(sync + kSyncNorm);
+    wave_signal(sync + kSyncNorm + b);
     wave_done();
     return;
   }
   b -= kNormBlocks;
   if constexpr (kTail) {
     if (b < kOutBlocks) {
-      MegaBlockWait(sync + kSyncNorm, kGdpHeads, err);
-      GemvQ8Rows<R, kOutRows, kMegaWaves, true>(
-          b * kMegaWaves * kOutRows, 0, lane, wave, sx, A.out_w.qs, A.out_w.d,
-          A.out_w.n, A.out_w.k, A.out_w.ldq, A.out, A.ldo, A.y, A.ldy, R,
-          static_cast<int>(Epilogue::kStore));
+      static_assert(R == 1, "gdp_out of one row");
+      OutGemvStriped<kOutGroups>(
+          b * kMegaWaves * kOutGroups + wave, lane, A.out_w.qs, A.out_w.d,
+          A.out_w.ldq, A.out, A.y, [&](int st) {
+            MegaBlockWait(sync + kSyncNorm + st, kMegaWaves, err);
+          });
       block_done(sync + kSyncOut);
       return;
     }
@@ -252,8 +325,9 @@ GdpMegaRan GdpLayerMega(hipStream_t s, const GdpMegaArgs& a) {
   if (rows < 1 || rows > kMaxRows || a.sync == nullptr ||
       a.proj_w.n != kGdpProjRows || a.proj_w.k % 512 != 0)
     return GdpMegaRan::kNo;
-  // gdp_out and the HC write in the launch: one row (verification rows'
-  // higher register count makes that gdp_out slower than its own launch).
+  // gdp_out and the HC write in the launch: one row (with more, holding
+  // the gdp_out rows' weights costs the projection occupancy, and the tail
+  // gains nothing over its own launches).
   const bool tail = rows == 1 && a.out_w.qs != nullptr &&
                     a.streams != nullptr && a.out_w.n == kEmbd &&
                     a.out_w.k == kGdpOutK;
