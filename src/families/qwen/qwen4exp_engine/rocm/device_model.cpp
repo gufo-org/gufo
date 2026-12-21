@@ -78,9 +78,6 @@ struct Uploader {
   std::uint64_t measured{0};
   /// Mapped GGUF regions indexed by `shard_base + t.shard`.
   std::span<const core::GgufMappedRegion> shards{};
-  /// The DFlash2 drafter is attached (Model::OpenDflash2), which reads a
-  /// Q6_K head as stored.
-  bool dflash{false};
   /// This rank's share of a TP split; null or one rank loads every weight.
   const distributed::TpPartition* partition{nullptr};
   const Config* config{nullptr};
@@ -1397,12 +1394,12 @@ struct Uploader {
     }
     // A Q6_K head is projected as stored (Executor::HeadQ6K) and DFlash2
     // reads it as stored; only the MTP draft step reads Q8_0 head rows (its
-    // draft tables and prefix), so with DFlash2 and no MTP output() is the
-    // Q6_K head itself.
-    u.output = tied                                   ? u.token_embd
-               : q6k_head && dflash && mtp == nullptr ? u.output_q6k
-               : w.output.format_state == nullptr     ? CopyAsQ8_0(w.output)
-                                                      : Projection(w.output);
+    // draft tables and prefix), so without MTP output() is the Q6_K head
+    // itself.
+    u.output = tied                               ? u.token_embd
+               : q6k_head && mtp == nullptr       ? u.output_q6k
+               : w.output.format_state == nullptr ? CopyAsQ8_0(w.output)
+                                                  : Projection(w.output);
     u.hc_head = Mixer(w.hc_head);
     u.layers.reserve(w.layers.size());
     for (const auto& l : w.layers) {
@@ -1689,8 +1686,7 @@ void WidenBF16(const std::uint16_t* src, float* dst,
 
 std::unique_ptr<DeviceModel> DeviceModel::Upload(
     const ModelWeights& w, const MtpWeights* mtp, qx::WeightSource& source,
-    std::string* error_msg, bool dflash,
-    const distributed::TpPartition* partition) {
+    std::string* error_msg, const distributed::TpPartition* partition) {
   const auto trunk = source.Regions(false);
   std::vector<core::GgufMappedRegion> shards(trunk.begin(), trunk.end());
   const auto shard_count = static_cast<std::uint32_t>(shards.size());
@@ -1699,7 +1695,7 @@ std::unique_ptr<DeviceModel> DeviceModel::Upload(
     shards.insert(shards.end(), extra.begin(), extra.end());
   }
   return UploadShards(w, mtp, std::move(shards), shard_count, &source,
-                      error_msg, dflash, partition);
+                      error_msg, partition);
 }
 
 std::unique_ptr<DeviceModel> DeviceModel::Upload(
@@ -1719,13 +1715,13 @@ std::unique_ptr<DeviceModel> DeviceModel::Upload(
     shards.insert(shards.end(), extra.begin(), extra.end());
   }
   return UploadShards(w, mtp, std::move(shards), shard_count, nullptr,
-                      error_msg, /*dflash=*/false, partition);
+                      error_msg, partition);
 }
 
 std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
     const ModelWeights& w, const MtpWeights* mtp,
     std::vector<core::GgufMappedRegion> shards, std::uint32_t shard_count,
-    qx::WeightSource* source, std::string* error_msg, bool dflash,
+    qx::WeightSource* source, std::string* error_msg,
     const distributed::TpPartition* partition) {
   std::unique_ptr<DeviceModel> m(new DeviceModel());
   m->config_ = w.config;
@@ -1763,7 +1759,6 @@ std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
     Uploader measure{*stager, nullptr,       conversions, allocations,
                      bytes,   max_half_cols, max_q8_cols, error_msg};
     measure.source = source;
-    measure.dflash = dflash;
     measure.partition = split ? partition : nullptr;
     measure.config = &m->config_;
     (void)measure.Model(w, mtp, shard_count, m->trunk_heads_);
@@ -1781,7 +1776,6 @@ std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
   up.measured = measured;
   up.source = source;
   up.shards = shards;
-  up.dflash = dflash;
   up.partition = split ? partition : nullptr;
   up.config = &m->config_;
   Uploaded uploaded = up.Model(w, mtp, shard_count, m->trunk_heads_);
