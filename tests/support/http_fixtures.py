@@ -1,6 +1,7 @@
 """Loopback HTTP, HTTPS, HTTP proxy and SOCKS5 proxy fixtures that record
 every request head, for tests/tooling/eval/http_client_parity.py and tests/ext/extension_manager/http_client_golden.py."""
 
+import errno
 import socket
 import ssl
 import struct
@@ -38,19 +39,36 @@ def tls(fixtures, cert):
     return context
 
 
+def listen():
+    """Listeners on 127.0.0.1 and, where the host has it, [::1], on one port.
+    `localhost` resolves to both and clients try [::1] first, so a port held
+    on 127.0.0.1 alone lets them reach whatever else holds it on [::1]."""
+    for _ in range(100):
+        v4 = socket.create_server(("127.0.0.1", 0))
+        port = v4.getsockname()[1]
+        try:
+            return port, [v4, socket.create_server(("::1", port), family=socket.AF_INET6)]
+        except OSError as error:
+            # Windows reports WSAEADDRINUSE.
+            if error.errno not in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):
+                return port, [v4]  # No IPv6 loopback.
+            v4.close()
+    raise OSError(errno.EADDRINUSE, "no port free on both 127.0.0.1 and [::1]")
+
+
 class Server:
     """A loopback listener; each connection runs `handle(server, conn)` on its
     own thread. `records` collects request heads, `mode` steers handlers."""
 
     def __init__(self, handle, context=None):
         self.handle, self.context, self.records, self.mode = handle, context, [], "ok"
-        self.sock = socket.create_server(("127.0.0.1", 0))
-        self.port = self.sock.getsockname()[1]
-        threading.Thread(target=self.serve, daemon=True).start()
+        self.port, socks = listen()
+        for sock in socks:
+            threading.Thread(target=self.serve, args=(sock,), daemon=True).start()
 
-    def serve(self):
+    def serve(self, sock):
         while True:
-            conn, _ = self.sock.accept()
+            conn, _ = sock.accept()
             threading.Thread(target=self.run, args=(conn,), daemon=True).start()
 
     def run(self, conn):
