@@ -48,6 +48,10 @@
   # With `checked`: CTest labels whose test executables the package also
   # builds and bundles (tools/ci/ctest_bundle.py), for Devlab's GPU runners.
   ctestLabels ? [ ],
+  # With `checked`: build every test target as well, the compile check of the
+  # GPU tests that no hosted job runs. CI builds it in its own job, so the
+  # checked package that Devlab waits for does not wait for test objects.
+  buildTests ? false,
   # GPU code objects in the binary; the HIP runtime loads the one that matches
   # the device. rocmPackages must carry kernels for every target listed.
   gpuTargets ? [ "gfx1151" ],
@@ -178,6 +182,7 @@ let
 in
 assert lib.versions.majorMinor rocmPackages.clr.version == "10.1";
 assert ctestLabels == [ ] || checked;
+assert !buildTests || checked;
 stdenv.mkDerivation ({
   pname = if checked then "gufo-checked" else "gufo";
   version = packageVersion;
@@ -366,7 +371,7 @@ stdenv.mkDerivation ({
   '';
 
   passthru = {
-    inherit releaseVersion revision rocmPackages rocmRuntime extensionsFromLock xrt iron npuDesigns checked ctestLabels gpuTargets;
+    inherit releaseVersion revision rocmPackages rocmRuntime extensionsFromLock xrt iron npuDesigns checked ctestLabels buildTests gpuTargets;
     extensionMetadata = import ./extension-metadata.nix {
       inherit lib sourceRoot extensions extensionsFromLock;
     };
@@ -387,13 +392,19 @@ stdenv.mkDerivation ({
     mainProgram = "gufo";
   };
 } // lib.optionalAttrs checked {
-  # BUILD_TESTING=ON adds every test target to `all`. Build all of them, so
-  # that every checked build is also the gpu-test compile check; the package
-  # installs gufo and bundles only the selected labels' executables.
+  # BUILD_TESTING=ON adds every test target to `all`; build only what the
+  # package installs, and install without building `all`, unless `buildTests`
+  # asks for every test target.
   buildPhase = ''
     runHook preBuild
+  '' + (if buildTests then ''
     targets=(all)
-  '' + lib.optionalString (ctestLabels != [ ]) ''
+  '' else ''
+    targets=(gufo)
+    if ninja -t targets all | grep -q '^gufo_npu_xrt:'; then
+      targets+=(gufo_npu_xrt)
+    fi
+  '') + lib.optionalString (ctestLabels != [ ]) ''
     tests=$(python3 ../tools/ci/ctest_bundle.py targets --build . \
       ${lib.concatMapStringsSep " " (label: "--label ${lib.escapeShellArg label}") ctestLabels})
     targets+=($tests)

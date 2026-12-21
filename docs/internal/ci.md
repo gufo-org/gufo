@@ -9,7 +9,7 @@ with a verb; a reusable workflow's jobs appear as `caller / called job`.
 | `checks.yml` | Repository checks | Run CPU and repository checks | GitHub Ubuntu | PRs to main, pushes to main, manual. Source-tree gates (source layout, docs, dependency inventory) first, in seconds, then bounded CPU, repository and functional-harness tests. |
 | `checks.yml` | Repository checks | Warm Linux package cache | GitHub Ubuntu, via `linux-build.yml` | Main and manual only. Builds the production package to fill the shared cache. |
 | `warm-caches.yml` | Compiler cache warming | Warm check compiler caches | GitHub Ubuntu | Pushes to main, nightly, manual. Compiles the CPU and Rust checks without running them to fill `main`'s compiler caches. Blocks nothing. |
-| `linux-build.yml` | Linux build | Linux package, Linux checked package | GitHub Ubuntu | Reusable. Main cache warming, candidate and baseline packages for comparisons, and on request the candidate's assertion-enabled `.#checked` package. |
+| `linux-build.yml` | Linux build | Linux package, Linux checked package, Linux GPU test compile | GitHub Ubuntu | Reusable. Main cache warming, candidate and baseline packages for comparisons, and on request the candidate's assertion-enabled `.#checked` package and the compile check of its GPU test targets. |
 | `windows-build.yml` | Windows build | Windows package | GitHub Windows | Reusable. Builds the native application, runs CPU contracts and verifies the bundle. Called by Windows validation and Windows release. |
 | `windows-release.yml` | Windows release | Build / Windows package, Check / Windows CPU checks | GitHub Windows, via `windows-build.yml` | `windows-release` dispatch from Toolboxes' stable release, manual. Builds and checks the release ZIP of a tag on `main`'s caches; Toolboxes downloads the ZIP from the run. |
 | `devlab-windows.yml` | Windows validation | Build, then Run Windows model checks | GitHub Windows, then Devlab Windows Strix Halo | PRs to main, pushes to main, manual. GPU diagnostics and model smoke checks on the same run's bundle. |
@@ -111,10 +111,14 @@ pair in place: clang runs the original command. The job log's `ccache --show-sta
 compile ccache still refuses under "Uncacheable calls"; with `CCACHE_LOGFILE`
 set, its log names the reason for each.
 
-`main`'s package build also builds the checked package, to save
-`gufo-checked-ccache` for pull requests; it pushes nothing to Cachix. A checked
-build compiles every gpu-test test target, so it is also the compile check of
-the GPU tests that no hosted job runs. The
+`main`'s package build also builds the checked package, and compiles every
+test target of that configuration to save `gufo-checked-ccache` for pull
+requests; it pushes nothing to Cachix. Wherever the checked package builds, the
+Linux GPU test compile job beside it compiles every gpu-test test target
+(`tools/ci/linux-checked.nix --arg buildTests true`), the compile check of the
+GPU tests that no hosted job runs. It runs in parallel, so Devlab, which waits
+only for the checked package, does not wait for test objects. Its objects are a
+superset of the checked package's, so it alone saves the shared cache. The
 release package it does push is what a pull request substitutes for its timing
 baseline: `tools/ci/linux-baseline.nix` evaluates to `main`'s own derivation
 as long as the pull request leaves the package definition and `flake.lock`
