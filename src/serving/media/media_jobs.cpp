@@ -192,6 +192,15 @@ struct MediaJobStore::Impl {
   std::deque<std::shared_ptr<Job>> queue;
   bool stopping{false};
   std::thread worker;
+  /// `queue.size()` and the running job count as of the last change; written
+  /// under `mutex`, read without it.
+  std::atomic<std::uint64_t> queued_count{0};
+  std::atomic<std::uint64_t> running_count{0};
+
+  // Caller holds `mutex`.
+  void PublishQueue() {
+    queued_count.store(queue.size(), std::memory_order_release);
+  }
 
   std::int64_t Now() const { return options.now ? options.now() : SystemNow(); }
 
@@ -232,6 +241,7 @@ struct MediaJobStore::Impl {
           Finish(*queued, MediaJobStatus::kCancelled, "cancelled",
                  "the server is stopping");
         queue.clear();
+        PublishQueue();
         changed.notify_all();
         return;
       }
@@ -239,9 +249,11 @@ struct MediaJobStore::Impl {
         continue;
       auto job = queue.front();
       queue.pop_front();
+      PublishQueue();
       if (job->cancel.load())
         continue;
       job->snapshot.status = MediaJobStatus::kInProgress;
+      running_count.store(1, std::memory_order_release);
       changed.notify_all();
       MediaWork work = std::move(job->work);
       lock.unlock();
@@ -265,6 +277,7 @@ struct MediaJobStore::Impl {
         // Logging allocates too; a failed cleanup leaves files to expiry.
       }
       lock.lock();
+      running_count.store(0, std::memory_order_release);
       if (job->deleted) {
         RemoveDirectory(job->directory);
       } else if (job->cancel.load()) {
@@ -331,6 +344,11 @@ bool MediaJobStore::ready() const noexcept {
 
 const std::string& MediaJobStore::initialization_error() const noexcept {
   return impl_->initialization_error;
+}
+
+MediaJobCounts MediaJobStore::counts() const noexcept {
+  return {.queued = impl_->queued_count.load(std::memory_order_acquire),
+          .running = impl_->running_count.load(std::memory_order_acquire)};
 }
 
 MediaJobStore::Created MediaJobStore::Create(
@@ -402,6 +420,7 @@ MediaJobStore::Created MediaJobStore::Create(
   }
   impl_->jobs.emplace(job->snapshot.id, job);
   impl_->queue.push_back(job);
+  impl_->PublishQueue();
   impl_->changed.notify_all();
   Logger::Info("media", "job=" + job->snapshot.id +
                             " event=queued kind=" + job->snapshot.kind +
@@ -451,6 +470,7 @@ std::optional<MediaJobSnapshot> MediaJobStore::Delete(std::string_view id) {
   const auto queued = std::ranges::find(impl_->queue, job);
   if (queued != impl_->queue.end())
     impl_->queue.erase(queued);
+  impl_->PublishQueue();
   if (job->snapshot.status == MediaJobStatus::kInProgress)
     job->deleted = true;
   else

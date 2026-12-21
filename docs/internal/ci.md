@@ -85,8 +85,8 @@ Which runs save each cache:
 | TheRock SDK, IRON, compiled NPU designs, Loom runtime, Linux NPU designs | Exact content | On a miss | On a miss, which means the PR changed the inputs |
 | `gufo-vcpkg` | Manifest, TheRock SDK and toolchain file, per run | Always | When the run built a new archive, or without a measurement, when nothing for these inputs was restored |
 | Windows NPU design cache (`gufo-npu-windows`) | IRON pins, per run | Always | Never; the compiled designs above cover the rerun |
-| Check compiler caches (`gufo-ccache`, `gufo-rust`) | Toolchain, per run | `warm-caches.yml`, when the run added at least 32 MiB or nothing was restored | `checks.yml`, when the run added at least 32 MiB |
-| Other compiler caches (`gufo-package-ccache`, `gufo-checked-ccache`, `gufo-windows-ccache`) | Toolchain, per run | Always | When the run added at least 32 MiB |
+| Check compiler caches (`gufo-ccache`, `gufo-rust`) | Toolchain, per run | `warm-caches.yml`, when the run added at least 32 MiB | `checks.yml`, when the run added at least 32 MiB and 10% of the restored size |
+| Other compiler caches (`gufo-package-ccache`, `gufo-checked-ccache`, `gufo-windows-ccache`) | Toolchain, per run | Always | When the run added at least 32 MiB and 10% of the restored size |
 
 The Linux package caches hold HIP objects as well as C and C++ ones. ccache
 alone tracks only the host pass of a HIP compile (and ccache 4.13.6 recorded
@@ -100,8 +100,21 @@ sections as an uncached one. Only symbol-table sections differ: ccache passes
 the compiler its arguments in another order, and clang names each HIP
 compilation unit (`__hip_cuid_<hash>`) after a hash of them.
 
-`main`'s package build also builds the checked package, only to save
-`gufo-checked-ccache` for pull requests; it pushes nothing to Cachix. The
+ccache refuses a compile that mixes `-Xarch_host` and `-Xarch_device` and
+compiles it uncached. Linux HIP compiles take host-only size options, and
+shipped builds add `-Xarch_device -g0`, so every release-package kernel would
+be refused (as would sources with device-only options in any build). The
+launcher therefore hands ccache each `-Xarch_<name> <value>` pair as
+`--gufo-xarch=<name> --gufo-xarch-value=<value>`, which ccache hashes and
+passes on, and sets `CCC_OVERRIDE_OPTIONS` so the clang driver restores the
+pair in place: clang runs the original command. The job log's `ccache --show-stats` counts any
+compile ccache still refuses under "Uncacheable calls"; with `CCACHE_LOGFILE`
+set, its log names the reason for each.
+
+`main`'s package build also builds the checked package, to save
+`gufo-checked-ccache` for pull requests; it pushes nothing to Cachix. A checked
+build compiles every gpu-test test target, so it is also the compile check of
+the GPU tests that no hosted job runs. The
 release package it does push is what a pull request substitutes for its timing
 baseline: `tools/ci/linux-baseline.nix` evaluates to `main`'s own derivation
 as long as the pull request leaves the package definition and `flake.lock`
@@ -109,7 +122,10 @@ alone. If `main`'s build of that commit was cancelled by a newer push or has
 not finished, the baseline builds as before, from the compiler cache.
 
 `tools/ci/cache_growth.py` measures what a run added: new files, or files whose
-size changed, since the restore. A failed measurement saves. Outside a pull
+size changed, since the restore. A failed measurement saves. A pull request's
+save is a full copy of the cache in its own scope, so it also needs growth of
+10% of what it restored: past the 10 GB budget GitHub evicts entries, `main`'s
+included, and every run then compiles cold. Outside a pull
 request, a Linux build saves only when it built the calling ref's own revision:
 a dispatched Devlab run builds a PR from `main`'s ref and must not fill `main`'s
 cache. Likewise `windows-release.yml` runs on `main`'s ref and restores its
@@ -132,6 +148,15 @@ caches, but saves none: a tag's objects must not become `main`'s newest cache.
   PR merge commits and runs on other refs only pull.
 - **Windows builds** cache the SDK archive, IRON, NPU designs, the Loom runtime,
   the compiler cache and the vcpkg binary cache.
+- **The Arch Linux package check** (`arch-package.yml`) compiles the source as
+  `gufo-<version>/`, and that path is part of every compiler cache key, so a
+  release PR misses entries built as any other version. Nightly and after each
+  release, `main` builds itself as the predicted next version
+  (`tools/ci/next_release_version.py`, release-please's bump rule) and saves
+  `gufo-aur-ccache` under `main`, which the release PR restores. HIP sources
+  compile through `cmake/hip_ccache_device.py` there too. Only compiler output
+  is cached: the Loom runtime is still configured, built and installed on every
+  run, so the check keeps testing the recipe's Loom build.
 - **Devlab runners** download the verified bundles that the hosted builds
   produce; Windows uses the bundle from the same workflow run.
 

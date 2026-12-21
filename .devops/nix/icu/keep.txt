@@ -1,0 +1,46 @@
+# ICU data items Gufo keeps (.devops/nix/icu/default.nix). Every other item
+# of the ICU data package (locales, collation, conversion tables, time zones,
+# transliteration, ...) is removed. Gufo calls ICU only for normalization,
+# character properties, UnicodeSet and RegexPattern; core property, case,
+# bidi, property-name and NFC data are compiled into libicuuc and need no
+# data item. tests/icu_data_test.cpp exercises every service below and fails
+# if an item it needs is missing.
+#
+# Character names: \N{...} and \p{Name=...} in UnicodeSet and regex patterns.
+unames.icu
+# Emoji properties: \p{Emoji}, \p{Basic_Emoji}, ...
+uemoji.icu
+# Indic layout properties: \p{InPC=...}, \p{InSC=...}, \p{vo=...}.
+ulayout.icu
+# NFKC and NFKC_Casefold data, behind those normalizers and properties such
+# as \p{NFKC_QC=N} and \p{CWKCF}.
+nfkc.nrm
+nfkc_cf.nrm
+# Break iteration for regex \X (grapheme clusters) and Unicode word
+# boundaries ((?w) and UREGEX_UWORD), including the dictionaries that word
+# breaking uses for CJK, Thai, Lao, Khmer and Burmese text.
+brkitr/res_index.res
+brkitr/root.res
+brkitr/en.res
+# Japanese phrase parameters the CJK dictionary engine loads, and the line
+# rules it names.
+brkitr/ja.res
+brkitr/line_cj.brk
+brkitr/line_loose_cj.brk
+brkitr/line_normal_cj.brk
+brkitr/line_phrase_cj.brk
+brkitr/line_loose_phrase_cj.brk
+brkitr/line_normal_phrase_cj.brk
+brkitr/char.brk
+brkitr/word.brk
+# Rules brkitr/root.res names, which icupkg requires with it.
+brkitr/line.brk
+brkitr/line_loose.brk
+brkitr/line_normal.brk
+brkitr/sent.brk
+brkitr/title.brk
+brkitr/cjdict.dict
+brkitr/thaidict.dict
+brkitr/laodict.dict
+brkitr/khmerdict.dict
+brkitr/burmesedict.dict

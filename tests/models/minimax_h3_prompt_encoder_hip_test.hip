@@ -19,6 +19,7 @@
 #include "src/models/minimax_h3/tokenizer.hpp"
 #include "src/platform/crypto/sha256.hpp"
 #include "src/runtime/hip/arch.hpp"
+#include "tests/support/model_path.hpp"
 
 namespace {
 
@@ -284,7 +285,10 @@ bool CheckAnalytic() {
 }
 
 int CheckReal() {
-  const char* root_value = std::getenv("GUFO_H3_MODEL_ROOT");
+  const std::string root_value_path =
+      gufo::testing::ModelPath("minimax-h3", "GUFO_H3_MODEL_ROOT").string();
+  const char* root_value =
+      root_value_path.empty() ? nullptr : root_value_path.c_str();
   if (root_value == nullptr || *root_value == '\0') {
     std::cout << "SKIP: GUFO_H3_MODEL_ROOT unset\n";
     return 77;

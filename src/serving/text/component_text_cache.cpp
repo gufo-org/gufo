@@ -3141,6 +3141,12 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
   }
 }
 
+std::optional<cache::PersistenceQueueStats>
+ComponentTextCache::PersistenceStats() const {
+  if (!impl_->queue)
+    return std::nullopt;
+  return impl_->queue->Stats();
+}
 std::optional<TextPendingPublication> ComponentTextCache::PendingPublication(
     std::span<const ContinuationToken> prompt, const TextPromptContext* context,
     std::uint64_t checkpoint_id) const {

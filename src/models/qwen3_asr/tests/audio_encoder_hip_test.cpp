@@ -18,6 +18,7 @@
 
 #include "src/models/qwen3_asr/hip/audio_encoder_runtime.hpp"
 #include "src/models/qwen3_asr/hip/audio_ops.hpp"
+#include "tests/support/model_path.hpp"
 
 namespace qwen3_asr_hip = gufo::models::qwen3_asr::hip;
 
@@ -258,18 +259,14 @@ double Cosine(std::span<const float> left, std::span<const float> right) {
 int main() {
   CheckConvolutions();
   CheckAttentionTails();
-  const char* configured_model = std::getenv("QWEN3_ASR_MODEL_ROOT");
   const std::filesystem::path model_root =
-      configured_model != nullptr ? configured_model
-                                  : "/var/llms/huggingface/hub/"
-                                    "models--Qwen--Qwen3-ASR-1.7B/snapshots/"
-                                    "7278e1e70fe206f11671096ffdd38061171dd6e5";
+      gufo::testing::ModelPath("qwen3-asr", "QWEN3_ASR_MODEL_ROOT");
   const char* configured_artifacts = std::getenv("QWEN3_ASR_ARTIFACTS");
+  // No default location: the test skips unless QWEN3_ASR_ARTIFACTS is set.
   const std::filesystem::path artifacts =
-      configured_artifacts != nullptr ? configured_artifacts
-                                      : "/home/fbozzo/projects/strix-halo.cpp/"
-                                        "artifacts/qwen3_asr/official";
-  if (!std::filesystem::is_regular_file(model_root / "config.json") ||
+      configured_artifacts != nullptr ? configured_artifacts : "";
+  if (artifacts.empty() || model_root.empty() ||
+      !std::filesystem::is_regular_file(model_root / "config.json") ||
       !std::filesystem::is_regular_file(artifacts / "input_features.npy") ||
       !std::filesystem::is_regular_file(artifacts /
                                         "audio_encoder_input.npy")) {

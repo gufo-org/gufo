@@ -23,6 +23,7 @@
 #include <string>
 #include <vector>
 
+#include "tests/support/model_path.hpp"
 #include "tests/support/source_path.hpp"
 
 using namespace gufo::models::qwen3_reranker;
@@ -77,9 +78,10 @@ int main(int argc, char** argv) {
       return 2;
     }
   }
-  if (const char* env = std::getenv("GUFO_QWEN3_RERANKER_MODEL");
-      model.empty() && env != nullptr && env[0] != '\0')
-    model = env;
+  if (model.empty())
+    model = gufo::testing::ModelPath("qwen3-reranker-0.6b",
+                                     "GUFO_QWEN3_RERANKER_MODEL")
+                .string();
   // A test bundle copied off the build host maps the compiled path to its
   // copy of the goldens (tools/ci/ctest_bundle.py).
   const std::string gold =

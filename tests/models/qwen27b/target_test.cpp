@@ -16,6 +16,7 @@
 #include "src/models/qwen/hip/executor.hpp"
 #include "src/platform/crypto/sha256.hpp"
 #include "src/tooling/logit_compare/logit_comparator.hpp"
+#include "tests/support/model_path.hpp"
 
 namespace {
 using Token = gufo::tokenization::TokenId;
@@ -730,9 +731,16 @@ void CompareReference(const std::vector<Case>& candidate,
 
 int main(int argc, const char* const* argv) {
   try {
-    const char* model = argc > 1 ? argv[1] : std::getenv("GUFO_QWEN27B_MODEL");
+    const std::string model_store =
+        gufo::testing::ModelPath("qwen27-q4/Qwen3.8-27B-UD-Q4_K_XL.gguf",
+                                 "GUFO_QWEN27B_MODEL")
+            .string();
+    const char* model =
+        argc > 1 ? argv[1]
+                 : (model_store.empty() ? nullptr : model_store.c_str());
     if (model == nullptr) {
-      std::cout << "Set GUFO_QWEN27B_MODEL for the Qwen27B target check.\n";
+      std::cout << "Set GUFO_MODELS_DIR or GUFO_QWEN27B_MODEL for the Qwen27B "
+                   "target check.\n";
       return 77;
     }
     if (argc == 3 && std::string_view(argv[2]) == "--prefill-only") {

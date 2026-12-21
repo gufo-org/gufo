@@ -34,6 +34,7 @@
 #include "tests/fixtures/text_lora.hpp"
 #include "tests/support/dense_lora_oracle.hpp"
 #include "tests/support/hip_device_buffer.hpp"
+#include "tests/support/parallel_for.hpp"
 #include "tests/support/temporary_directory.hpp"
 
 // Live bytes from the global operator new, so a test can bound what a call
@@ -296,10 +297,13 @@ void ExpectDense(std::span<const float> x, std::span<const float> a,
                  Bound kind = Bound::Float32, bool half_output = false) {
   namespace oracle = gufo::test::dense_lora;
   const std::vector<double> wide(a.begin(), a.end());
-  std::vector<double> w(rank);
-  for (std::uint32_t r = 0; r < rows; ++r) {
-    const auto row = oracle::Shrink(wide, x.subspan(std::size_t{r} * in, in),
-                                    rank, kind != Bound::TileFp32);
+  // Rows check on worker threads; the first failing row in row order is
+  // reported, as the serial loop reported it.
+  std::vector<std::string> failures(rows);
+  gufo::test::ParallelFor(rows, [&](std::size_t r) {
+    std::vector<double> w(rank);
+    const auto row = oracle::Shrink(wide, x.subspan(r * in, in), rank,
+                                    kind != Bound::TileFp32);
     for (std::uint32_t o = 0; o < out; ++o) {
       double expected = 0, bound = 0;
       for (std::uint32_t k = 0; k < rank; ++k) {
@@ -307,7 +311,7 @@ void ExpectDense(std::span<const float> x, std::span<const float> a,
         expected += w[k] * row.t[k];
         bound += std::abs(w[k]) * row.magnitude[k];
       }
-      const std::size_t at = std::size_t{r} * out + o;
+      const std::size_t at = r * out + o;
       const double base = initial[at];
       double tolerance =
           2 * std::numeric_limits<float>::epsilon() *
@@ -317,13 +321,18 @@ void ExpectDense(std::span<const float> x, std::span<const float> a,
       if (half_output)
         tolerance += std::max(
             0x1p-25, 0x1p-11 * (std::abs(base + expected) + tolerance));
-      if (!(std::abs(got[at] - (base + expected)) <= tolerance))
-        throw std::runtime_error(
-            what + ": incorrect update at row " + std::to_string(r) +
-            " output " + std::to_string(o) + ": " + std::to_string(got[at]) +
-            " against " + std::to_string(base + expected));
+      if (!(std::abs(got[at] - (base + expected)) <= tolerance)) {
+        failures[r] = what + ": incorrect update at row " + std::to_string(r) +
+                      " output " + std::to_string(o) + ": " +
+                      std::to_string(got[at]) + " against " +
+                      std::to_string(base + expected);
+        return;
+      }
     }
-  }
+  });
+  for (const std::string& failure : failures)
+    if (!failure.empty())
+      throw std::runtime_error(failure);
 }
 
 // Each output row takes the summed updates of its group of routed rows.

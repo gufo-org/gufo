@@ -57,6 +57,7 @@
 #include "src/families/qwen/text/tokenizer.hpp"
 #include "tests/support/dense_lora_oracle.hpp"
 #include "tests/support/lora_nonfinite.hpp"
+#include "tests/support/model_path.hpp"
 #include "tests/support/temporary_directory.hpp"
 #include QWEN4EXP_TEST_MODEL_OPS
 #include QWEN4EXP_TEST_MODEL_TRAITS
@@ -3188,13 +3189,19 @@ int main(int argc, char** argv) {
   std::vector<std::string> env_args;
   if (argc == 1) {
     const std::string prefix = QWEN4EXP_TEST_MODEL_ENV;
-    for (const char* name : {"_MODEL", "_MTP_MODEL", "_DFLASH_MODEL"}) {
-      const char* value = std::getenv((prefix + name).c_str());
-      if (!value && std::string_view(name) == "_DFLASH_MODEL")
+    // Each role's variable, else its entry in the GUFO_MODELS_DIR store.
+    const std::pair<const char*, const char*> roles[] = {
+        {"_MODEL", QWEN4EXP_TEST_STORE_MODEL},
+        {"_MTP_MODEL", QWEN4EXP_TEST_STORE_MTP},
+        {"_DFLASH_MODEL", QWEN4EXP_TEST_STORE_DFLASH}};
+    for (const auto& [name, stored] : roles) {
+      std::string value =
+          gufo::testing::ModelPath(stored, (prefix + name).c_str()).string();
+      if (value.empty() && std::string_view(name) == "_DFLASH_MODEL")
         value = "-";
-      if (!value) {
-        std::cerr << prefix << "_MODEL and " << prefix
-                  << "_MTP_MODEL are not set; skipping\n";
+      if (value.empty()) {
+        std::cerr << "neither GUFO_MODELS_DIR nor " << prefix << "_MODEL and "
+                  << prefix << "_MTP_MODEL name the model; skipping\n";
         return 77;
       }
       env_args.push_back(value);

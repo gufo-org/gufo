@@ -58,8 +58,8 @@ gufo serve llm --model qwen4-35b-a3b-q4 \
 - `--speculative` picks the method: `off`, `dflash2`, `mtp` or `dspark`, among
   those the model offers.
 - `--dflash-model`, `--mtp-model` and `--dspark-model` give the drafter file.
-  Without `--speculative`, `--dspark-model` selects DSpark and
-  `--dflash-model` selects DFlash2.
+  Without `--speculative`, `--dspark-model` selects DSpark,
+  `--dflash-model` DFlash2 and `--mtp-model` MTP.
 - Each model sets how many tokens its drafter proposes (DFlash2 adapts it, up
   to seven). `--draft-tokens`, `--min-draft-tokens` and `--draft-policy` are
   ignored and will be removed.

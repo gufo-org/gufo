@@ -32,6 +32,21 @@ add_test(NAME npu_prefill_plan_test
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/npu_prefill_plan_test.py)
 set_tests_properties(npu_prefill_plan_test PROPERTIES LABELS "cpu;npu" TIMEOUT 30)
 
+# The compressed qwen3pre instruction streams: the loader's errors, and with
+# compiled designs each stream against the SHA-256 recorded from IRON's
+# uncompressed output.
+add_executable(npu_instruction_file_test npu_instruction_file_test.cpp)
+target_include_directories(npu_instruction_file_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(npu_instruction_file_test PRIVATE gufo_core gufo_qwen_npu)
+add_test(NAME npu_instruction_file_test COMMAND npu_instruction_file_test)
+set_tests_properties(npu_instruction_file_test PROPERTIES LABELS "cpu;npu" TIMEOUT 30)
+if(GUFO_NPU_DESIGNS_AVAILABLE)
+  add_dependencies(npu_instruction_file_test npu_design_qwen3pre)
+  add_test(NAME npu_prefill_stream_test
+    COMMAND npu_instruction_file_test "${qwen3pre_NPU_DIR}")
+  set_tests_properties(npu_prefill_stream_test PROPERTIES LABELS "cpu;npu" TIMEOUT 30)
+endif()
+
 # On-device check of Qwen3Decoder against a double reference (compiled designs
 # only); skipped without an NPU.
 if(GUFO_NPU_DESIGNS_AVAILABLE)

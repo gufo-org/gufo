@@ -20,14 +20,14 @@ set(gufo_pr_targets
   tp_peer_store_test tp_control_test tp_executor_test tp_serve_options_test
   sched_policy_test
   extension_runtime_test extension_role_test
-  transcribe_cli_test json_test json_parse_test json_write_test json_constraint_test json_schema_test gguf_reader_test gguf_header_test text_lora_test steering_test safetensors_header_test qwen_config_test qwen_draft_vocab_test
+  transcribe_cli_test json_test json_parse_test json_write_test json_constraint_test json_schema_test icu_data_test gguf_reader_test gguf_header_test text_lora_test steering_test safetensors_header_test qwen_config_test qwen_draft_vocab_test
   qwen4exp_continuation_layout_test qwen4exp_dflash2_metadata_test
   qwen4exp_dflash2_policy_test qwen4exp_image_context_test
   qwen4exp_rope_scaling_test qwen4exp_runner_options_test qwen4exp_script_extension_test
   qwen4exp_weight_source_test qwen4exp_mtp_format_reject_test qwen4exp_tp_partition_test
   distributed_rdma_cable_test distributed_rdma_gid_test
   distributed_tp_exchange_protocol_test qwen4exp_ngram_test
-  gguf_identity_test sha256_test
+  gguf_identity_test sha256_test model_path_test
   png_test jpeg_decode_test wav_decode_test audio_decode_test base64_test websocket_frame_test
   http_request_test multipart_test chat_request_test embedding_request_test speech_request_test image_request_test
   heap_placement_test
@@ -62,7 +62,7 @@ set(gufo_pr_targets
   qwen3_reranker_prompt_test qwen3_tts_audio_api_test qwen3_tts_config_test
   qwen3_tts_predictor_cpu_test qwen3_tts_prefix_cache_test qwen4_35b_a3b_probe_test
   qwen_chat_template_test qwen_image_21_lora_test qwen_image_21_test qwen_image_21_weights_test
-  qwen_tokenizer_test video_api_test video_jobs_reference_test video_request_test
+  qwen_tokenizer_test video_api_test video_jobs_scenario_test video_request_test
   yue2_cpu_test
   # END GENERATED MODEL PR TARGETS
 )
@@ -109,7 +109,7 @@ list(APPEND gufo_pr_tests
   "qwen3_reranker\.prompt" "qwen4_35b_a3b\.probe")
 # END GENERATED MODEL CTEST OVERRIDES
 list(APPEND gufo_pr_tests
-  gufo_version gufo_help serve_cli_test cli_parity_test eval_http_test functional_runner_test
+  gufo_version gufo_help gufo_unknown_option serve_cli_test eval_http_test functional_runner_test
   cache_workloads_test cache_disk_faults_test cache_tiered_oracle_test
   cache_boundary_test sched_boundary_test
   npu_decoder_plan_test npu_prefill_plan_test kernel_resources_parser_test check_docs_test benchmarks_test check_pr_title_test
@@ -117,20 +117,20 @@ list(APPEND gufo_pr_tests
   cache_growth_test prune_caches_test hip_ccache_device_test
   generate_infrastructure_test extension_distribution_test
   check_extension_isolation_test check_source_layout_test review_risk_test
+  check_runtime_libraries_test runtime_bundle_test
   extension_isolation_report
   extension_layer_rules_gate
   extension_family_graph_gate extension_metadata_test
   check_target_graph_test extension_link_graph_gate extension_sdk_layout_test
-  extension_discovery_test extension_api_policy_test extension_api_surface
+  "extension_discovery\\.[a-z0-9_]+" extension_api_policy_test extension_api_surface
   extension_cli_provenance_test extension_module_cli_test
   extension_model_cli_test extension_model_locks_test)
 if (WIN32)
   # Linux-only hosted suites: RLIMIT_FSIZE and fork()-based tests, the
   # dup2/mmap/socket fixture tests, the permission-fault disk-store cases,
   # the cache tests that fork or wrap libc symbols, and the 1,250-chunk
-  # per-file fsync stress in component_text_cache_test, and the CLI parity
-  # goldens, which are recorded on Linux, and the video job comparison, which
-  # makes symlinks and read-only directories.
+  # per-file fsync stress in component_text_cache_test, and the video job
+  # scenarios, which make symlinks and read-only directories.
   set(gufo_pr_linux_only
     gguf_reader_test gguf_identity_test platform_publish_test
     trace_test http_server_signals_test
@@ -139,8 +139,8 @@ if (WIN32)
     cache_boundary_test sched_boundary_test cache_adapter_test cache_slot_test
     cache_disk_test
     cache_streaming_test cache_tiered_test cache_tiered_oracle_test
-    cache_disk_publication_test cli_parity_test
-    video_jobs_reference_test
+    cache_disk_publication_test
+    video_jobs_scenario_test
     tp_peer_store_test tp_control_test tp_executor_test tp_serve_options_test
     platform_rdma_abi_test platform_rdma_events_test
     platform_rdma_events_old_test)

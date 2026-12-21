@@ -6,11 +6,14 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <iostream>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
+
+#include "tests/support/model_path.hpp"
 
 namespace {
 
@@ -85,9 +88,14 @@ int main() {
     const auto unsupported = Probe(2048, GgmlType::kIQ4_XS);
     Require(!unsupported.qwen4,
             "an expert format the engine cannot load is not claimed");
-    if (const char* path = std::getenv("GUFO_QWEN4_GGUF")) {
+    if (const std::filesystem::path path = gufo::testing::ModelPath(
+            "qwen4-35b-a3b-q4/UD-Q4_K_XL/"
+            "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+            "GUFO_QWEN4_GGUF");
+        !path.empty()) {
       std::string error;
-      const auto reader = gufo::core::GgufReader::OpenFile(path, &error);
+      const auto reader =
+          gufo::core::GgufReader::OpenFile(path.string(), &error);
       Require(reader != nullptr, error.c_str());
       Require(gufo::models::qwen4_35b_a3b::ProbeQwen4Gguf(*reader),
               "the Qwen4-35B-A3B GGUF is claimed");

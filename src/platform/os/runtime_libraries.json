@@ -1,0 +1,151 @@
+{
+  "description": "Every library Gufo opens by name at run time (platform::Library, platform::LoadModule, LoadLibrary*, dlopen, delay-loaded imports), so packaging can bundle it and fail when it is missing. Libraries Gufo links normally are found from its import tables instead. tools/ci/check-runtime-libraries.py rejects a library name or loading call in src/ that no entry declares; tools/ci/runtime_bundle.py fails a package that lacks a required entry.",
+  "provided_by": {
+    "bundle": "Shipped with Gufo; packaging fails without it.",
+    "system": "Part of the operating system; never shipped.",
+    "driver": "Installed by a device driver; never shipped, and Gufo starts without it.",
+    "host": "Already loaded by another program, such as a profiler; Gufo only checks for it."
+  },
+  "libraries": [
+    {
+      "name": "loom_text_embed",
+      "purpose": "Loom text model layer, loaded on first use of a Loom model.",
+      "extension": "loom",
+      "provided_by": "bundle",
+      "linux": "libloom_text_embed.so",
+      "windows": "loom_text_embed.dll",
+      "sources": [
+        "src/models/loom/loom_api.hpp"
+      ]
+    },
+    {
+      "name": "avformat",
+      "purpose": "FFmpeg demuxers, loaded on the first video embedding request.",
+      "extension": "embedding_gemma2",
+      "provided_by": "bundle",
+      "linux": "libavformat.so.*",
+      "windows": "avformat-*.dll",
+      "sources": [
+        "src/models/embedding_gemma2/video_processor.cpp"
+      ]
+    },
+    {
+      "name": "avcodec",
+      "purpose": "FFmpeg decoders, loaded on the first video embedding request.",
+      "extension": "embedding_gemma2",
+      "provided_by": "bundle",
+      "linux": "libavcodec.so.*",
+      "windows": "avcodec-*.dll",
+      "sources": [
+        "src/models/embedding_gemma2/video_processor.cpp"
+      ]
+    },
+    {
+      "name": "avutil",
+      "purpose": "FFmpeg utilities, loaded on the first video embedding request.",
+      "extension": "embedding_gemma2",
+      "provided_by": "bundle",
+      "linux": "libavutil.so.*",
+      "windows": "avutil-*.dll",
+      "sources": [
+        "src/models/embedding_gemma2/video_processor.cpp"
+      ]
+    },
+    {
+      "name": "swscale",
+      "purpose": "FFmpeg pixel conversion, loaded on the first video embedding request.",
+      "extension": "embedding_gemma2",
+      "provided_by": "bundle",
+      "linux": "libswscale.so.*",
+      "windows": "swscale-*.dll",
+      "sources": [
+        "src/models/embedding_gemma2/video_processor.cpp"
+      ]
+    },
+    {
+      "name": "gufo_npu_xrt",
+      "purpose": "Gufo's XRT module (lib/gufo), loaded on first NPU use so Gufo starts without XRT.",
+      "provided_by": "bundle",
+      "linux": "libgufo_npu_xrt.so",
+      "sources": [
+        "src/platform/npu/probe.cpp"
+      ]
+    },
+    {
+      "name": "xrt_coreutil",
+      "purpose": "XRT, delay-loaded from the AMD NPU driver, which finds its device shim beside it.",
+      "provided_by": "driver",
+      "windows": "xrt_coreutil.dll",
+      "sources": [
+        "src/platform/npu/probe_windows.cpp",
+        "src/platform/npu/CMakeLists.txt"
+      ]
+    },
+    {
+      "name": "hsa_runtime",
+      "purpose": "ROCr SDMA copy engine; the HIP runtime already loaded this soname.",
+      "provided_by": "bundle",
+      "linux": "libhsa-runtime64.so.1",
+      "sources": [
+        "src/runtime/hip/copy_engine.cpp"
+      ]
+    },
+    {
+      "name": "ibverbs",
+      "purpose": "RDMA verbs for tensor-parallel links, loaded when a link opens.",
+      "provided_by": "bundle",
+      "linux": "libibverbs.so.1",
+      "sources": [
+        "src/platform/os/rdma_linux.cpp"
+      ]
+    },
+    {
+      "name": "rocprofiler_sdk",
+      "purpose": "Detects a rocprofv3 run; never loaded by Gufo.",
+      "provided_by": "host",
+      "linux": "librocprofiler-sdk.so.1",
+      "sources": [
+        "src/families/qwen/qwen4exp_engine/rocm/executor.cpp"
+      ]
+    },
+    {
+      "name": "dxgi",
+      "purpose": "DXGI adapter memory budget, loaded from System32 on first use.",
+      "provided_by": "system",
+      "windows": "dxgi.dll",
+      "sources": [
+        "src/platform/os/gpu_budget_windows.cpp",
+        "src/models/qwen_image_21/hip/memory.cpp"
+      ]
+    },
+    {
+      "name": "ntdll",
+      "purpose": "Windows version query; always loaded in every process.",
+      "provided_by": "system",
+      "windows": "ntdll.dll",
+      "sources": [
+        "src/platform/os/os_info.cpp"
+      ]
+    }
+  ],
+  "loaders": {
+    "description": "The loading functions themselves, and sources that open libraries by a path computed at run time rather than a name: NPU dispatch libraries inside the bundle's NPU designs (checked by tools/ci/npu_artifacts.py) and user-installed extension modules.",
+    "sources": [
+      "src/platform/os/library.hpp",
+      "src/platform/os/library.cpp",
+      "src/platform/os/module.hpp",
+      "src/platform/os/module.cpp",
+      "src/platform/npu/common.cpp",
+      "src/ext/extension_host/extension_modules.cpp"
+    ]
+  },
+  "not_loaded": [
+    {
+      "name": "ld.so",
+      "why": "The ELF loader's generic name, compared with the program name.",
+      "sources": [
+        "src/platform/os/program_path.cpp"
+      ]
+    }
+  ]
+}

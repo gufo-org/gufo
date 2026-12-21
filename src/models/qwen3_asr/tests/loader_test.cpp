@@ -6,6 +6,8 @@
 #include <string>
 #include <string_view>
 
+#include "tests/support/model_path.hpp"
+
 namespace qwen3_asr = gufo::models::qwen3_asr;
 
 namespace {
@@ -20,15 +22,11 @@ void Check(bool condition, std::string_view message) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  const char* configured = std::getenv("QWEN3_ASR_MODEL_ROOT");
   const std::filesystem::path model_root =
-      argc > 1 ? argv[1]
-               : (configured != nullptr
-                      ? configured
-                      : "/var/llms/huggingface/hub/"
-                        "models--Qwen--Qwen3-ASR-1.7B/snapshots/"
-                        "7278e1e70fe206f11671096ffdd38061171dd6e5");
-  if (!std::filesystem::exists(model_root / "config.json")) {
+      argc > 1 ? std::filesystem::path(argv[1])
+               : gufo::testing::ModelPath("qwen3-asr", "QWEN3_ASR_MODEL_ROOT");
+  if (model_root.empty() ||
+      !std::filesystem::exists(model_root / "config.json")) {
     std::cerr << "SKIP qwen3_asr_loader_test: external model unavailable\n";
     return 77;
   }

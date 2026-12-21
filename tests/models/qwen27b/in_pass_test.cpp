@@ -29,6 +29,7 @@
 #include "src/runtime/cache/component_resources.hpp"
 #include "src/runtime/cache/ledger.hpp"
 #include "src/runtime/sampling/sampling.hpp"
+#include "tests/support/model_path.hpp"
 
 namespace {
 namespace cache = gufo::cache;
@@ -391,8 +392,16 @@ int main(int argc, char** argv) {
     model = argv[1];
     draft = argc > 2 ? argv[2] : "";
   } else {
-    const char* target = std::getenv("GUFO_QWEN27B_MODEL");
-    const char* head = std::getenv("GUFO_QWEN27B_DFLASH_MODEL");
+    const std::string target_path =
+        gufo::testing::ModelPath("qwen27-q4/Qwen3.8-27B-UD-Q4_K_XL.gguf",
+                                 "GUFO_QWEN27B_MODEL")
+            .string();
+    const char* target = target_path.empty() ? nullptr : target_path.c_str();
+    const std::string head_path =
+        gufo::testing::ModelPath("qwen27-q4/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+                                 "GUFO_QWEN27B_DFLASH_MODEL")
+            .string();
+    const char* head = head_path.empty() ? nullptr : head_path.c_str();
     if (!target || !*target) {
       std::cerr << "GUFO_QWEN27B_MODEL is not set; skipping\n";
       return 77;

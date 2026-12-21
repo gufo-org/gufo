@@ -25,6 +25,8 @@ jobs:
       statuses: read
       pull-requests: read
       issues: write
+      # Starts arch-package.yml on main after a release (see its last step).
+      actions: write
     steps:
       - name: Create release token
         id: app-token
@@ -224,3 +226,16 @@ jobs:
           jq -n --arg tag "$RELEASE_TAG" \
             '{event_type: "gufo-release", client_payload: {tag: $tag}}' \
             | gh api --method POST repos/gufo-org/website/dispatches --input -
+
+      # main now holds the release: build it as the predicted next version so
+      # the next release pull request's Arch Linux package check finds a warm
+      # compiler cache (arch-package.yml). A failure here leaves the release
+      # alone; the nightly run warms the cache too.
+      - name: Warm the next release's Arch Linux package cache
+        if: >-
+          ${{ steps.release-please.outputs.release_created == 'true' ||
+              steps.publish-release.outputs.release_created == 'true' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run arch-package.yml --repo "$GITHUB_REPOSITORY" --ref main

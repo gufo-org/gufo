@@ -26,6 +26,7 @@
 #include "src/models/qwen/hip/executor.hpp"
 #include "src/models/qwen/hip/qwen_speculative_verifier.hpp"
 #include "src/runtime/speculative/speculative_verifier.hpp"
+#include "tests/support/model_path.hpp"
 
 namespace {
 
@@ -1047,10 +1048,22 @@ void TestHistoryLookup(
 int main(int argc, const char* const* argv) {
   try {
     TestLengthController();
+    const std::string base_path_store =
+        gufo::testing::ModelPath("qwen27-q4/Qwen3.8-27B-UD-Q4_K_XL.gguf",
+                                 "GUFO_QWEN27B_MODEL")
+            .string();
     const char* base_path =
-        argc > 1 ? argv[1] : std::getenv("GUFO_QWEN27B_MODEL");
+        argc > 1
+            ? argv[1]
+            : (base_path_store.empty() ? nullptr : base_path_store.c_str());
+    const std::string draft_path_store =
+        gufo::testing::ModelPath("qwen27-q4/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+                                 "GUFO_QWEN27B_DFLASH_MODEL")
+            .string();
     const char* draft_path =
-        argc > 2 ? argv[2] : std::getenv("GUFO_QWEN27B_DFLASH_MODEL");
+        argc > 2
+            ? argv[2]
+            : (draft_path_store.empty() ? nullptr : draft_path_store.c_str());
     if (base_path == nullptr || draft_path == nullptr) {
       std::cout << "qwen_dflash_gpu_test: skipped "
                    "(pass base and DFlash GGUF paths)\n";

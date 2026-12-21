@@ -6,6 +6,9 @@ metadata schema, and public CMake contracts. The PR requires the `ext-api` label
 Paths reachable only through `include/gufo/ext/experimental/` or
 `include/gufo/ext/families/` (generated into `NO_PROMISE`) carry no promise and
 need no record; a new public CMake contract for them still does.
+A fix inside `cmake/GufoExtension.cmake` or `cmake/GufoExtensionDiscovery.cmake`
+that changes no contract needs no record either: label the PR
+`ext-api-not-affected` and give the reason in its body.
 
 ## Create a record
 

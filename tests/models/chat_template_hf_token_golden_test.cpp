@@ -15,6 +15,7 @@
 #include "src/formats/json/cpp/json.hpp"
 #include "src/platform/crypto/sha256.hpp"
 #include "tests/models/chat_template_golden_helpers.hpp"
+#include "tests/support/model_path.hpp"
 
 namespace {
 
@@ -130,9 +131,12 @@ void TestQwenGoldens(const json::Value& fixture,
 }  // namespace
 
 int main() {
-  const char* qwen_model = std::getenv("GUFO_QWEN_GGUF");
-  if (qwen_model == nullptr || qwen_model[0] == '\0') {
-    std::cout << "SKIP: set GUFO_QWEN_GGUF\n";
+  const std::string qwen_model =
+      gufo::testing::ModelPath("qwen27-q4/Qwen3.8-27B-UD-Q4_K_XL.gguf",
+                               "GUFO_QWEN_GGUF")
+          .string();
+  if (qwen_model.empty()) {
+    std::cout << "SKIP: set GUFO_MODELS_DIR or GUFO_QWEN_GGUF\n";
     return 77;
   }
 

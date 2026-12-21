@@ -513,6 +513,13 @@ bool VideoJobService::ready() const noexcept {
   return impl_ != nullptr && impl_->jobs != nullptr;
 }
 
+VideoJobCounts VideoJobService::counts() const noexcept {
+  VideoJobCounts counts;
+  if (ready())
+    (void)gufo_video_jobs_counts(impl_->jobs, &counts.queued, &counts.running);
+  return counts;
+}
+
 std::string VideoJobService::initialization_error() const {
   return impl_ == nullptr ? "video job service is unavailable"
                           : impl_->initialization_error;

@@ -66,6 +66,10 @@ using namespace gufo::server;
 using namespace gufo::cache::testing;
 namespace {
 
+// Bounds a wait for a disk write to finish. It guards a hang only: a write
+// publishes after one syncfs, which waits for every dirty page on the
+// filesystem, other processes' included, and can take seconds under load.
+constexpr std::chrono::seconds kDiskWriteHang{120};
 struct State final : TextRunnerState {
   FakeAdapter& adapter;
   cache::Slot& slot;
@@ -3420,8 +3424,7 @@ void DiskMetadataAllowanceRetiresOlderConversations() {
           lease.reset();
           std::unique_lock lock(published_mutex);
           const bool done = published_changed.wait_for(
-              lock, std::chrono::seconds(10),
-              [&] { return publications > expected; });
+              lock, kDiskWriteHang, [&] { return publications > expected; });
           assert(done);
           expected = publications;
         }
@@ -4297,8 +4300,9 @@ void PublishedResidentCheckpointKeepsDiskStep() {
     lease->Invalidate();
     // Invalidation releases the execution slot so the idle queue can publish.
     // Wait for completion rather than guessing when a created file is attached.
-    for (int i = 0; i < 500 && lease->Metrics().persistence->completed == 0;
-         ++i)
+    const auto deadline = std::chrono::steady_clock::now() + kDiskWriteHang;
+    while (lease->Metrics().persistence->completed == 0 &&
+           std::chrono::steady_clock::now() < deadline)
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
     assert(lease->Metrics().persistence->completed == 1);
   }
@@ -4475,8 +4479,7 @@ void UnbackedDeepRowsSurviveDiskRestart() {
     assert(tracked && tracked->Gain() == 0);
     assert(!cache.PendingPublication(prompt, {}));
     runner->gate->release.release();
-    const auto deadline =
-        std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    const auto deadline = std::chrono::steady_clock::now() + kDiskWriteHang;
     while (cache.PendingPublication(prompt, {}, pending->checkpoint_id) &&
            std::chrono::steady_clock::now() < deadline)
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -5949,10 +5952,17 @@ void StockChargesMeetAFixedBudget() {
 #if defined(__linux__) && defined(__x86_64__) && defined(__GLIBCXX__) && \
     _GLIBCXX_USE_CXX11_ABI && !defined(_GLIBCXX_DEBUG) &&                \
     __SIZEOF_POINTER__ == 8
-  assert(runner->ledger->Snapshot().ram_bytes == 69'563);
-  pressure =
-      runner->ledger->Reserve(cache::ResourceCategory::kMetadata, 4'121'308)
-          .Convert();
+  // Fill the ledger to the same edge of the budget whatever the stock
+  // charges come to. They depend on the device: on gfx1151 the cache
+  // identity carries no device_arch line (cache::WithDeviceArch), which saves
+  // 60 bytes against a CPU build or another GPU. Any other figure means the
+  // stock charges grew.
+  constexpr std::uint64_t kCharged = 4'190'871;
+  const auto stock = runner->ledger->Snapshot().ram_bytes;
+  assert(stock == 69'563 || stock == 69'503);
+  pressure = runner->ledger
+                 ->Reserve(cache::ResourceCategory::kMetadata, kCharged - stock)
+                 .Convert();
 #endif
   (void)lease->Commit({}, {}, frontier);
   pressure = {};
@@ -6421,6 +6431,18 @@ void IndivisibleInputsAreNotSplit() {
     request.Invalidate();
   }
 }
+// Waits until the disk writer has completed every queued or active write
+// and released its job, however long its syncs take (kDiskWriteHang).
+bool DiskWritesSettle(const ComponentTextCache& cache) {
+  const auto writing = [&] {
+    const auto stats = cache.PersistenceStats();
+    return stats && stats->pending != 0;
+  };
+  const auto deadline = std::chrono::steady_clock::now() + kDiskWriteHang;
+  while (writing() && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  return !writing();
+}
 // Shared session state (#715): reclaiming state never fails a disk write
 // that reads a session's rows in place. Its rows stay mapped below the
 // write, and its frontier is dropped only after the write publishes, so
@@ -6547,17 +6569,11 @@ void SharedStateReclaimWaitsForDiskWrites() {
     assert(cache.PendingPublication(prompt, {}, pending->checkpoint_id));
 
     // Once the write has published, the frontier goes too when the whole
-    // budget is asked for.
+    // budget is asked for. Wait for the write itself, not a fixed time.
     runner->gate->release.release();
-    const auto deadline =
-        std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    bool reclaimed = false;
-    while (!(reclaimed =
-                 cache.ReclaimState(7 * kPage, other, nullptr,
-                                    ComponentTextCache::kStateWriteWait)) &&
-           std::chrono::steady_clock::now() < deadline)
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    assert(reclaimed);
+    assert(DiskWritesSettle(cache));
+    assert(cache.ReclaimState(7 * kPage, other, nullptr,
+                              ComponentTextCache::kStateWriteWait));
     assert(!cache.PendingPublication(prompt, {}, pending->checkpoint_id));
     assert(account->charged_bytes() == 0 && account->mapped_bytes() == 0);
     assert(ledger.ChargeableBytes() == 7 * kPage);
@@ -6903,8 +6919,7 @@ void OverBudgetCaptureReclaimsForItsMetadata() {
           {}, {}, std::vector<TextRunnerToken>(tokens.begin(), tokens.end()));
       const auto ids = lease->Metrics().captured_checkpoint_ids;
       assert(ids.size() == 1);
-      const auto deadline =
-          std::chrono::steady_clock::now() + std::chrono::seconds(10);
+      const auto deadline = std::chrono::steady_clock::now() + kDiskWriteHang;
       const auto pending = [&] {
         return (persist && cache.PendingPublication(tokens, nullptr, ids[0])) ||
                runner->ledger->Snapshot().persistence_pinned_bytes != 0;
@@ -6953,8 +6968,7 @@ void OverBudgetCaptureReclaimsForItsMetadata() {
 void AwaitTurnWrites(TextRunnerPool& pool, const Runner& runner,
                      std::span<const TextRunnerToken> executed,
                      std::span<const std::uint64_t> captured) {
-  const auto deadline =
-      std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  const auto deadline = std::chrono::steady_clock::now() + kDiskWriteHang;
   const auto pending = [&] {
     for (const auto id : captured)
       if (pool.PendingPublication(executed, nullptr, id))
@@ -7805,12 +7819,13 @@ void UnjoinedWriteStaysUntracked() {
       Logger::Info("cache", "unjoined-write-released");
       runner->ledger->FailAfter(cache::LedgerStep::kReserve, n);
       (void)runner->Hold(false);
-      const auto deadline =
-          std::chrono::steady_clock::now() + std::chrono::seconds(10);
-      while (runner->ledger->Snapshot().persistence_pinned_bytes != 0 &&
-             std::chrono::steady_clock::now() < deadline)
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      // Both writes complete under the refusal. The adapted one pins nothing,
+      // so no pinned bytes does not mean it is done: its completion joins the
+      // partition and retires the stock checkpoint, and its job releases
+      // metadata after that. Measured before then, the ledger races it.
+      const bool settled = DiskWritesSettle(cache);
       runner->ledger->ClearFaults();
+      assert(settled);
       assert(runner->ledger->Snapshot().persistence_pinned_bytes == 0);
       // Registering the partition charges metadata; joining it again does not.
       const auto charged = [&] {
@@ -8231,7 +8246,7 @@ void InPlaceWriteWaitsForOtherConversations() {
           (void)runner->Hold(false);
           {
             std::unique_lock lock(mutex);
-            assert(changed.wait_for(lock, std::chrono::seconds(10),
+            assert(changed.wait_for(lock, kDiskWriteHang,
                                     [&] { return published; }));
           }
           release.request_stop();

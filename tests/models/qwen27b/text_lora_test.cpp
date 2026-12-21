@@ -29,6 +29,7 @@
 #include "tests/support/dense_lora_oracle.hpp"
 #include "tests/support/hip_device_buffer.hpp"
 #include "tests/support/lora_nonfinite.hpp"
+#include "tests/support/model_path.hpp"
 #include "tests/support/temporary_directory.hpp"
 
 namespace gufo::hip {
@@ -1404,10 +1405,15 @@ void CheckInputHooks(const Model& model, const std::filesystem::path& dir) {
 }  // namespace
 
 int main(int argc, char** argv) try {
-  const char* path = argc > 1 ? argv[1] : std::getenv("GUFO_QWEN27B_MODEL");
+  const std::string path_store =
+      gufo::testing::ModelPath("qwen27-q4/Qwen3.8-27B-UD-Q4_K_XL.gguf",
+                               "GUFO_QWEN27B_MODEL")
+          .string();
+  const char* path =
+      argc > 1 ? argv[1] : (path_store.empty() ? nullptr : path_store.c_str());
   if (!path) {
-    std::cout
-        << "Set GUFO_QWEN27B_MODEL to run the external-weight LoRA oracle.\n";
+    std::cout << "Set GUFO_MODELS_DIR or GUFO_QWEN27B_MODEL to run the "
+                 "external-weight LoRA oracle.\n";
     return 77;
   }
   std::string error;

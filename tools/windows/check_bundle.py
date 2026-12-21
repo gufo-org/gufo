@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Reject Windows bundles that rely on non-system DLLs outside the bundle.
 
-Requires pefile==2024.8.26. Checks normal and delay imports in every top-level
-EXE/DLL, including SDK libraries that Gufo loads indirectly. Never resolves DLLs
-against the inspection host's PATH or System32.
+Checks normal and delay imports in every top-level EXE/DLL, including SDK
+libraries that Gufo loads indirectly. Never resolves DLLs against the
+inspection host's PATH or System32. Reads the PE import tables itself (Python
+standard library only), so builds and packaging share one reader.
 """
 
 import argparse
+import mmap
 from pathlib import Path
-
-import pefile
+import struct
 
 # Windows 11 inbox libraries, not development tools, CRT or GPU SDK runtimes.
 SYSTEM_DLLS = frozenset(
@@ -30,19 +31,67 @@ def is_system_dll(name):
     return name in SYSTEM_DLLS or name.startswith(("api-ms-win-", "ext-ms-win-"))
 
 
+class PEFormatError(ValueError):
+    pass
+
+
+def _imports(view, delayed_only):
+    def read(fmt, offset):
+        try:
+            return struct.unpack_from(fmt, view, offset)
+        except struct.error:
+            raise PEFormatError("truncated PE image") from None
+
+    if view[:2] != b"MZ":
+        raise PEFormatError("not a PE image")
+    (pe,) = read("<I", 0x3C)
+    if view[pe:pe + 4] != b"PE\0\0":
+        raise PEFormatError("not a PE image")
+    machine, sections, _, _, _, optional_size, _ = read("<HHIIIHH", pe + 4)
+    if machine != 0x8664:
+        raise ValueError("expected an x86-64 PE image")
+    optional = pe + 24
+    if read("<H", optional)[0] != 0x20B:
+        raise PEFormatError("expected a PE32+ image")
+    (directories,) = read("<I", optional + 108)
+    table = [read("<II", optional + 112 + 8 * index) for index in range(min(directories, 16))]
+    headers = [read("<IIII", optional + optional_size + 40 * index + 8)
+               for index in range(sections)]
+
+    def offset(rva):
+        for size, address, raw_size, raw in headers:
+            if address <= rva < address + max(size, raw_size):
+                return raw + rva - address
+        raise PEFormatError(f"RVA {rva:#x} is outside every section")
+
+    def name(rva):
+        start = offset(rva)
+        end = view.find(b"\0", start)
+        return bytes(view[start:end]).decode("ascii").lower()
+
+    found = set()
+    # Data directory 1: import descriptors (20 bytes, name RVA at +12);
+    # 13: delay-load descriptors (32 bytes, name RVA at +4).
+    for index, size, name_at in ((13, 32, 4), *(() if delayed_only else ((1, 20, 12),))):
+        if index >= len(table) or table[index][0] == 0:
+            continue
+        cursor = offset(table[index][0])
+        while True:
+            descriptor = bytes(view[cursor:cursor + size])
+            if len(descriptor) < size or not any(descriptor):
+                break
+            found.add(name(struct.unpack_from("<I", descriptor, name_at)[0]))
+            cursor += size
+    return found
+
+
 def imported_dlls(path, delayed_only=False):
-    directories = ["DIRECTORY_ENTRY_DELAY_IMPORT"]
-    if not delayed_only:
-        directories.append("DIRECTORY_ENTRY_IMPORT")
-    with pefile.PE(str(path), fast_load=True) as pe:
-        if pe.FILE_HEADER.Machine != 0x8664:
-            raise ValueError(f"{path.name}: expected an x86-64 PE image")
-        pe.parse_data_directories(directories=[1, 13])  # import, delay import
-        return {
-            entry.dll.decode("ascii").lower()
-            for directory in directories
-            for entry in getattr(pe, directory, [])
-        }
+    """Lower-case names of the DLLs path imports (normal and delay-load imports)."""
+    with open(path, "rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as view:
+        try:
+            return _imports(view, delayed_only)
+        except ValueError as error:
+            raise type(error)(f"{Path(path).name}: {error}") from None
 
 
 def check_bundle(directory):
@@ -54,17 +103,21 @@ def check_bundle(directory):
     if "gufo.exe" not in images:
         raise ValueError("bundle is missing gufo.exe")
     missing = []
-    # Lazy-loaded video libraries do not appear in gufo.exe's import table.
-    # Older releases have no manifest and retain their import-only contract.
-    manifest = directory / "gufo-video-libraries.txt"
-    if manifest.is_file():
+    # Libraries Gufo opens itself do not appear in gufo.exe's import table.
+    # stage_bundle.py lists those it bundled from the runtime library
+    # registry; older releases list only the video libraries, or nothing.
+    for manifest, label in (("runtime-libraries.txt", "runtime"),
+                            ("gufo-video-libraries.txt", "video runtime")):
+        manifest = directory / manifest
+        if not manifest.is_file():
+            continue
         names = manifest.read_text(encoding="utf-8").splitlines()
         if not names or any(not name.lower().endswith(".dll") or
                             "/" in name or "\\" in name for name in names):
-            raise ValueError("invalid video runtime library manifest")
+            raise ValueError(f"invalid {label} library manifest")
         for name in names:
             if name.lower() not in images:
-                missing.append(f"video runtime requires unbundled {name.lower()}")
+                missing.append(f"{label} requires unbundled {name.lower()}")
 
     for name in sorted(DRIVER_DLLS & images.keys()):
         missing.append(f"bundle ships {name}, which must come from its driver")
@@ -95,7 +148,7 @@ def main():
     args = parser.parse_args()
     try:
         missing = check_bundle(args.directory)
-    except (OSError, ValueError, pefile.PEFormatError) as error:
+    except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")
     if missing:
         parser.exit(1, "\n".join(missing) + "\n")

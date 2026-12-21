@@ -40,6 +40,10 @@ LEGACY_RECORD_NAMES = {
 GUIDANCE = {f"{RECORDS}/{name}" for name in ("README.md", "AGENTS.md", "CLAUDE.md")}
 CONTRACTS = {"cmake/GufoExtension.cmake", "cmake/GufoExtensionDiscovery.cmake", "schemas/extension.schema.json",
              "cmake/GufoExtensionVersion.cmake", "cmake/GufoExtensionVersion.hpp.in"}
+# CMake contracts that also hold implementation. A fix there that changes no
+# contract needs no record when a maintainer adds the waiver label.
+IMPLEMENTATIONS = {"cmake/GufoExtension.cmake", "cmake/GufoExtensionDiscovery.cmake"}
+NOT_AFFECTED = "ext-api-not-affected"
 TOKEN = re.compile(r'R"(?P<raw>[^ ()\\\t\r\n]{0,16})\([\s\S]*?\)(?P=raw)"|' + r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|\w+|[^\s]')
 
 
@@ -311,6 +315,10 @@ def check_diff(read_old, read_new, labels, old_records=None, new_records=None):
     added = set(new_records) - set(old_records) - normalized_records
     promised_same = old_surface - old_free == new_surface - new_free
     if not changed and promised_same and not series_changed and not added: return errors
+    if (NOT_AFFECTED in labels and set(changed) <= IMPLEMENTATIONS and promised_same
+            and not series_changed and not added):
+        print(f"Extension API not affected ({NOT_AFFECTED}): " + ", ".join(changed))
+        return errors
     if "ext-api" not in labels: errors.append("extension API changes require the ext-api PR label")
     if not added: errors.append("extension API changes require a new permanent change record")
     try:

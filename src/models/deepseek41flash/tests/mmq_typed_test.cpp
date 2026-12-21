@@ -15,6 +15,7 @@
 
 #include "ds41_mmq.h"
 #include "ds41_v41.h"
+#include "tests/support/parallel_for.hpp"
 
 namespace {
 
@@ -77,8 +78,19 @@ uint16_t RandomHalf(std::mt19937& rng) {
 std::vector<uint8_t> RandomBlocks(const TypeCase& t, std::size_t blocks,
                                   std::mt19937& rng) {
   std::vector<uint8_t> data(blocks * t.block_bytes);
-  for (auto& byte : data)
-    byte = static_cast<uint8_t>(rng());
+  // Raw bytes come from a counter-based splitmix64 stream keyed by one draw of
+  // the case's generator: one draw per byte from std::mt19937 dominated the
+  // run, and the counter form fills on worker threads, the same bytes for
+  // any thread count.
+  const uint64_t key = rng();
+  gufo::test::ParallelFor((data.size() + 7) / 8, [&](std::size_t word) {
+    uint64_t z = key + (word + 1) * 0x9E3779B97F4A7C15ULL;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    z ^= z >> 31;
+    std::memcpy(data.data() + 8 * word, &z,
+                std::min<std::size_t>(8, data.size() - 8 * word));
+  });
   for (std::size_t b = 0; b < blocks; ++b) {
     uint8_t* block = data.data() + b * t.block_bytes;
     auto put = [&](int offset, uint16_t value) {

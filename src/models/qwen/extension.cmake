@@ -19,7 +19,7 @@ gufo_extension_target(
     modules/ssm.cpp
     modules/unembed.cpp
     generator.cpp
-    mtp_reference.cpp
+    mtp_weights.cpp
     dflash_weights.cpp
     probe.cpp
     continuation_identity.cpp

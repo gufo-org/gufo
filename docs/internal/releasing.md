@@ -93,13 +93,29 @@ Toolboxes' `publish_release.yml` handles the dispatch:
   `PATH`. Toolboxes waits for that run, downloads the ZIP and attaches
   `gufo-vX.Y.Z-windows-x86_64.zip` and its `.sha256` to the Gufo release. This
   doesn't run the Windows Devlab GPU checks.
+- **Bundled libraries:** the Windows ZIP and the Linux archive carry the
+  import closure of the programs they run (PE normal and delay imports, ELF
+  `DT_NEEDED` through the bundled loader), never a whole SDK or Nix closure.
+  Two declared lists add what no import table names: every library Gufo opens
+  itself, in
+  [`src/platform/os/runtime_libraries.json`](../../src/platform/os/runtime_libraries.json)
+  (`tools/ci/check-runtime-libraries.py` rejects an undeclared load in
+  `src/`), and what the vendor runtimes open, in
+  [`tools/ci/vendor-runtime-loads.json`](../../tools/ci/vendor-runtime-loads.json).
+  Packaging fails when a declared library is missing, and when a shipped
+  vendor binary names an SDK library that is neither bundled nor declared
+  unused with its reason (`tools/ci/runtime_bundle.py`). A new `dlopen` or
+  `LoadLibrary` therefore needs a registry entry, and a vendor update that
+  starts loading a new library fails the package, not a user's run.
 - **Debian package:** builds `gufo_<version>-1_amd64.deb` for Debian 13,
   verifies it in a fresh container, and attaches it with its checksum.
 - **AUR recipe:** the Arch Linux package is maintained in the AUR by a
   community maintainer, from a recipe on Codeberg. Toolboxes keeps a copy in
   `aur/gufo`; `arch-package.yml` builds it against every release pull request
   in a clean Arch Linux container, with namcap, through Toolboxes'
-  `aur_build.yml`, and the release waits for it. After publication, Toolboxes
+  `aur_build.yml`, and the release waits for it; a nightly build on `main` as
+  the predicted next version warms its compiler cache
+  ([ci.md](ci.md)). After publication, Toolboxes
   opens a pull request on the maintainer's Codeberg repository that bumps the
   version, checksum and `.SRCINFO`; the maintainer merges it and pushes to the
   AUR. Toolboxes' `aur/README.md` describes the recipe copy, its sync with
@@ -151,6 +167,9 @@ Paths reachable only through the no-promise headers under
 label or record and don't advance the revision; a path a versioned header also
 reaches keeps the rule. All `SURFACE` paths still feed the extension build ID,
 so a module rebuilds when any of them changes.
+A fix inside `cmake/GufoExtension.cmake` or `cmake/GufoExtensionDiscovery.cmake`
+that changes no contract takes the `ext-api-not-affected` label instead, with
+the reason in the PR body; it adds no record and keeps the revision.
 Records are never edited, renamed or removed. In-tree extensions are fixed in
 the same pull request.
 

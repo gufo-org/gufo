@@ -4,6 +4,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -20,6 +21,7 @@ SPEC.loader.exec_module(LAUNCHER)
 # DEVICE_TEXT or HOST_TEXT environment value; a compile writes the object.
 COMPILER = """#!/bin/sh
 echo "compiler $*" >> "$LOG"
+[ -n "$CCC_OVERRIDE_OPTIONS" ] && echo "override $CCC_OVERRIDE_OPTIONS" >> "$LOG"
 out=
 arch=
 prev=
@@ -134,6 +136,48 @@ class HipCcacheDeviceTest(unittest.TestCase):
         code, log = self.run_launcher()
         self.assertEqual(code, 0)
         self.assertFalse([line for line in log if line.startswith("ccache ")])
+
+
+    def restore(self, args, edits):
+        """What the clang driver makes of `args` under CCC_OVERRIDE_OPTIONS:
+        each s/<regex>/<replacement>/ edit rewrites every argument's first
+        match."""
+        words = edits.split()
+        self.assertEqual(words[0], "#")
+        for edit in words[1:]:
+            pattern, replacement = edit[2:-1].split("/")
+            args = [re.sub(pattern, replacement, arg, count=1) for arg in args]
+        return args
+
+    def test_mixed_xarch_options_reach_clang_unchanged(self):
+        xarch = ["-Xarch_host", "-ffunction-sections", "-gline-tables-only",
+                 "-Xarch_device", "-mllvm=-amdgpu-sched-strategy=iterative-ilp",
+                 "-Xarch_host", "-gz=zlib", "-Xarch_device", "-g0"]
+        self.args = self.args[:1] + xarch + self.args[1:]
+        code, log = self.run_launcher()
+        self.assertEqual(code, 0)
+        compile_line = next(line for line in log if line.startswith("ccache "))
+        self.assertNotIn("-Xarch_", compile_line)
+        hidden = compile_line.split()[3:]
+        self.assertIn("--gufo-xarch=device", hidden)
+        self.assertIn("--gufo-xarch-value=-g0", hidden)
+        # The clang driver restores the original command, in order.
+        self.assertIn("override " + LAUNCHER.XARCH_RESTORE, log)
+        self.assertEqual(self.restore(hidden, LAUNCHER.XARCH_RESTORE), self.args)
+        # The passes preprocess the original options.
+        passes = [line for line in log if line.startswith("compiler ") and " -E " in line]
+        self.assertEqual(len(passes), 3)
+        self.assertTrue(all("-Xarch_device -g0" in line for line in passes))
+
+    def test_compile_without_xarch_options_gets_no_edits(self):
+        _, log = self.run_launcher()
+        self.assertFalse([line for line in log if line.startswith("override ")])
+
+    def test_callers_override_options_keep_xarch_options(self):
+        self.args = ["-Xarch_device", "-g0"] + self.args
+        _, log = self.run_launcher(CCC_OVERRIDE_OPTIONS="# +-v")
+        self.assertIn("override # +-v", log)
+        self.assertIn("ccache base_dir= " + " ".join([self.compiler] + self.args), log)
 
 
 if __name__ == "__main__":

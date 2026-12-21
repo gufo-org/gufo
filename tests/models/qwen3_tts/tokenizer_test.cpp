@@ -8,6 +8,8 @@
 #include <string_view>
 #include <vector>
 
+#include "tests/support/model_path.hpp"
+
 namespace {
 
 constexpr std::string_view kText =
@@ -31,8 +33,8 @@ void Check(bool condition, const std::string& message) {
 
 int main(int argc, char** argv) {
   const std::filesystem::path model_root =
-      argc > 1 ? argv[1]
-               : "/home/fbozzo/projects/Qwen3-TTS-12Hz-1.7B-CustomVoice";
+      argc > 1 ? std::filesystem::path(argv[1])
+               : gufo::testing::ModelPath("qwen3-tts", "QWEN3_TTS_MODEL_ROOT");
   if (!std::filesystem::is_regular_file(model_root / "vocab.json")) {
     std::cerr
         << "SKIP qwen3_tts_tokenizer_test: external model is unavailable\n";

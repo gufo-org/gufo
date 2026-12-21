@@ -11,6 +11,17 @@ metrics and status routes.
 | `GET /health` (also `/`, `/v1/health`, `/healthz`) | 200 while the process is alive |
 | `GET /ready` (also `/v1/ready`, `/readyz`) | 200 once the model can serve, with `status` and the model |
 
+Servers that run jobs, `gufo serve video` and the [media servers](media.md#media-jobs), add the
+number of queued and running jobs to both answers:
+
+```json
+{"status": "ready", "model": "minimax-h3", "jobs_queued": 0, "jobs_running": 1}
+```
+
+A job keeps running after its `POST` has answered, so no request is open
+while it works. A proxy that stops idle servers should keep one whose counts
+aren't zero.
+
 Neither does GPU work, and `/health` answers even when every connection is
 busy. While `gufo serve llm` loads, every route answers 503 with
 `Retry-After: 1` and the load stage:

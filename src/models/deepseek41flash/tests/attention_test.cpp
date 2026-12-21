@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "ds41_v41.h"
+#include "tests/support/parallel_for.hpp"
 
 namespace {
 
@@ -270,8 +271,12 @@ double Case(uint32_t pos0, uint32_t n, uint32_t ratio, uint32_t comp_rows,
   if (rc != 0)
     return INFINITY;
 
-  double worst = 0.0;
-  for (uint32_t t = 0; t < n; t++) {
+  /* The reference rows run on worker threads, one (token, head) each; the
+   * error sums then fold them in the serial order. */
+  std::vector<float> want_rows(out.size());
+  gufo::test::ParallelFor((std::size_t)n * kHeads, [&](std::size_t item) {
+    const uint32_t t = (uint32_t)(item / kHeads);
+    const uint32_t h = (uint32_t)(item % kHeads);
     const uint32_t p = pos0 + t;
     const uint32_t lo =
         std::max(p + 1 > kWindow ? p + 1 - kWindow : 0, std::min(floor, p));
@@ -284,40 +289,45 @@ double Case(uint32_t pos0, uint32_t n, uint32_t ratio, uint32_t comp_rows,
     for (uint32_t j = 0; j < len; j++)
       keys.push_back(
           &comp[(std::size_t)idx[(std::size_t)t * kTopK + j] * kDim]);
+    std::vector<float> qrot(&q[((std::size_t)t * kHeads + h) * kDim],
+                            &q[((std::size_t)t * kHeads + h + 1) * kDim]);
+    if (rope)
+      HostRope(qrot.data(), freq, p, false);
+    const float* qh = qrot.data();
+    std::vector<double> s(keys.size());
+    double m = sinks[h];
+    for (std::size_t j = 0; j < keys.size(); j++) {
+      double dot = 0.0;
+      for (uint32_t d = 0; d < kDim; d++)
+        dot += (double)qh[d] * keys[j][d];
+      s[j] = dot * scale;
+      m = std::max(m, s[j]);
+    }
+    double den = std::exp(sinks[h] - m);
+    for (auto& v : s)
+      den += (v = std::exp(v - m));
+    /* Keys outer, one sum per dimension: each sum keeps its key order. */
+    std::vector<double> want(kDim, 0.0);
+    for (std::size_t j = 0; j < keys.size(); j++)
+      for (uint32_t d = 0; d < kDim; d++)
+        want[d] += s[j] * keys[j][d];
+    float* o = &want_rows[((std::size_t)t * kHeads + h) * kDim];
+    for (uint32_t d = 0; d < kDim; d++)
+      o[d] = (float)(want[d] / den);
+    if (rope) {
+      HostRope(o, freq, p, true);
+      for (uint32_t d = 0; d < kDim; d += 32)
+        HostFp8(&o[d]);
+    }
+  });
+  double worst = 0.0;
+  for (uint32_t t = 0; t < n; t++) {
     double err = 0.0, ref = 0.0;
     for (uint32_t h = 0; h < kHeads; h++) {
-      std::vector<float> qrot(&q[((std::size_t)t * kHeads + h) * kDim],
-                              &q[((std::size_t)t * kHeads + h + 1) * kDim]);
-      if (rope)
-        HostRope(qrot.data(), freq, p, false);
-      const float* qh = qrot.data();
-      std::vector<double> s(keys.size());
-      double m = sinks[h];
-      for (std::size_t j = 0; j < keys.size(); j++) {
-        double dot = 0.0;
-        for (uint32_t d = 0; d < kDim; d++)
-          dot += (double)qh[d] * keys[j][d];
-        s[j] = dot * scale;
-        m = std::max(m, s[j]);
-      }
-      double den = std::exp(sinks[h] - m);
-      for (auto& v : s)
-        den += (v = std::exp(v - m));
-      std::vector<float> o(kDim);
       for (uint32_t d = 0; d < kDim; d++) {
-        double want = 0.0;
-        for (std::size_t j = 0; j < keys.size(); j++)
-          want += s[j] * keys[j][d];
-        o[d] = (float)(want / den);
-      }
-      if (rope) {
-        HostRope(o.data(), freq, p, true);
-        for (uint32_t d = 0; d < kDim; d += 32)
-          HostFp8(&o[d]);
-      }
-      for (uint32_t d = 0; d < kDim; d++) {
-        const double want = o[d];
-        const double got = out[((std::size_t)t * kHeads + h) * kDim + d];
+        const std::size_t at = ((std::size_t)t * kHeads + h) * kDim + d;
+        const double want = want_rows[at];
+        const double got = out[at];
         if (!std::isfinite(got))
           return INFINITY;
         err += (got - want) * (got - want);

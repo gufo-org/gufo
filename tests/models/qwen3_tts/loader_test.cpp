@@ -7,6 +7,7 @@
 #include <string>
 
 #include "src/models/qwen3_tts/config.hpp"
+#include "tests/support/model_path.hpp"
 
 namespace {
 
@@ -26,10 +27,12 @@ void Check(bool condition, const std::string& message) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  // Optional argv: model dir. When absent, skips if default location missing.
+  // Optional argv: model dir, else $QWEN3_TTS_MODEL_ROOT, else
+  // $GUFO_MODELS_DIR/qwen3-tts. Skips when none names a model.
   const std::string model_dir =
-      argc > 1 ? argv[1]
-               : "/home/fbozzo/projects/Qwen3-TTS-12Hz-1.7B-CustomVoice";
+      argc > 1 ? std::string(argv[1])
+               : gufo::testing::ModelPath("qwen3-tts", "QWEN3_TTS_MODEL_ROOT")
+                     .string();
 
   if (!std::filesystem::exists(model_dir + "/config.json")) {
     std::cerr << "SKIP qwen3_tts_loader_test: model not present at "

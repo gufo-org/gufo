@@ -296,9 +296,9 @@
             ];
           };
 
-          cargoSetup = import ./.devops/nix/rust-cargo.nix {
+          cargoSetup = (import ./.devops/nix/rust-cargo.nix {
             inherit (pkgsSys) lib rustPlatform;
-          };
+          }).setup;
 
           # sccache's local storage supports one server. Build in a private
           # snapshot, then publish immutable entries atomically with rsync.
@@ -407,11 +407,11 @@
               pkgsSys.pkg-config
               pkgsSys.python3
               pkgsSys.findutils
-              pkgsSys.icu
+              gufoPackages.${system}.icu
               pkgsSys.libwebp
               pkgsSys.libopus
               rustToolchain
-              pkgsSys.ffmpeg-headless
+              gufoPackages.${system}.ffmpeg
               pkgsSys.openssl
             ];
             src = staticAnalysisSource;
@@ -541,12 +541,14 @@
               pkgsSys.pkg-config
               # Registry installs in the extension module CLI test.
               pkgsSys.git
-              (pkgsSys.python3.withPackages (ps: [ ps.jsonschema ps.numpy ]))
-              pkgsSys.icu
+              # httpx and openai: functional_harness_test imports the
+              # functional suites' client modules.
+              (pkgsSys.python3.withPackages (ps: [ ps.httpx ps.jsonschema ps.numpy ps.openai ]))
+              gufoPackages.${system}.icu
               pkgsSys.libwebp
               pkgsSys.libopus
               rustToolchain
-              pkgsSys.ffmpeg-headless
+              gufoPackages.${system}.ffmpeg
               pkgsSys.openssl
               # Headers for platform_rdma_abi_test, which checks the RDMA
               # leaf's transcribed libibverbs ABI; nothing links it.
@@ -923,6 +925,8 @@
           iron = gufoPackages.${system}.iron;
           # The Loom runtime the loom extension loads.
           loom-runtime = gufoPackages.${system}.loom-runtime;
+          # The FFmpeg the Gufo package runs (.devops/nix/ffmpeg.nix).
+          ffmpeg = gufoPackages.${system}.ffmpeg;
         }
       );
 

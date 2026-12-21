@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -21,6 +22,7 @@
 #include "src/platform/crypto/sha256.hpp"
 #include "src/runtime/model/prompt_too_long.hpp"
 #include "tests/models/chat_template_golden_helpers.hpp"
+#include "tests/support/model_path.hpp"
 
 using gufo::tokenization::kEndOfText;
 using gufo::tokenization::kImagePad;
@@ -1250,9 +1252,9 @@ void TestStableBoundaryPrecedesReplacedFinalUserTurn() {
          "opening turn keeps the boundary before the generation prompt");
 }
 
-// Rendered bytes (and, with GUFO_QWEN4_GGUF set, token ids) of the official
-// Qwen4 encoder, from tools/qwen-flash/qwen4_chat_goldens.py: each case here
-// mirrors one there.
+// Rendered bytes (and, with GUFO_MODELS_DIR or GUFO_QWEN4_GGUF set, token
+// ids) of the official Qwen4 encoder, from
+// tools/qwen-flash/qwen4_chat_goldens.py: each case here mirrors one there.
 void TestQwen4EncodingGoldens() {
   using gufo::tokenization::ChatMessage;
   using gufo::tokenization::ChatRole;
@@ -1266,9 +1268,13 @@ void TestQwen4EncodingGoldens() {
   const auto fixture = gufo::json::parse(std::string{
       std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()});
   std::unique_ptr<gufo::tokenization::QwenTokenizer> tokenizer;
-  if (const char* path = std::getenv("GUFO_QWEN4_GGUF")) {
+  if (const std::filesystem::path path = gufo::testing::ModelPath(
+          "qwen4-35b-a3b-q4/UD-Q4_K_XL/"
+          "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+          "GUFO_QWEN4_GGUF");
+      !path.empty()) {
     std::string error;
-    const auto reader = gufo::core::GgufReader::OpenFile(path, &error);
+    const auto reader = gufo::core::GgufReader::OpenFile(path.string(), &error);
     Expect(reader != nullptr, "Qwen4 GGUF opens: " + error);
     tokenizer =
         gufo::tokenization::QwenTokenizer::CreateFromGguf(*reader, &error);

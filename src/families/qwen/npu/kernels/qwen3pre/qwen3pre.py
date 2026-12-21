@@ -14,6 +14,8 @@ Usage: qwen3pre.py <out dir> [M]: writes qwen3pre_<M>.xclbin, qwen3pre_<M>.bin
 M or every variant (512 and 1024 rows).
 """
 
+import gzip
+import hashlib
 import os
 import sys
 from pathlib import Path
@@ -366,6 +368,23 @@ def build(out, M):
     stem = os.path.join(out, f"qwen3pre_{M}")
     prefill.specialize(M=M).compile(xclbin_path=stem + ".xclbin", inst_path=stem + ".bin")
     P.Plan(M).write(stem + "_plan.txt")
+    store_compressed(stem + ".bin")
+
+
+def store_compressed(path):
+    """Replaces the instruction stream with <path>.gz, which Gufo inflates at
+    load (the unrolled 28-layer schedule compresses about 17x), and records the
+    stream's SHA-256 in <path>.sha256 for npu_prefill_stream_test."""
+    with open(path, "rb") as f:
+        stream = f.read()
+    # mtime=0 and no file name keep the output reproducible.
+    packed = gzip.compress(stream, compresslevel=9, mtime=0)
+    assert gzip.decompress(packed) == stream
+    for suffix, data in ((".gz", packed), (".sha256", f"{hashlib.sha256(stream).hexdigest()}\n".encode())):
+        with open(path + suffix + ".part", "wb") as f:
+            f.write(data)
+        os.replace(path + suffix + ".part", path + suffix)
+    os.remove(path)
 
 
 if __name__ == "__main__":

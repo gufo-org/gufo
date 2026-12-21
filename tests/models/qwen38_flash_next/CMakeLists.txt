@@ -49,13 +49,13 @@ if (ENGINE_ENABLE_HIP)
     device_headroom_fault.cpp)
   target_link_libraries(qwen38_flash_next_snapshot_test PRIVATE
     qwen38_flash_next_test_hip ${CMAKE_DL_LIBS})
-  add_executable(qwen38_flash_next_continuation_adapter_test EXCLUDE_FROM_ALL
+  add_executable(qwen38_flash_next_continuation_adapter_test
     continuation_adapter_test.cpp reset_submission_fault.cpp
     device_headroom_fault.cpp)
   target_link_libraries(qwen38_flash_next_continuation_adapter_test PRIVATE
     qwen38_flash_next_test_hip ${CMAKE_DL_LIBS})
   # In-pass checkpoints through the component path against split passes, in
-  # AR and MTP modes. Build it with qwen38_flash_next_model_tests. It needs
+  # AR and MTP modes. It needs
   # the model: QWEN38_FLASH_NEXT_MODEL names the first GGUF shard and
   # QWEN38_FLASH_NEXT_MTP_MODEL the MTP head. Without them it is skipped.
   add_test(NAME qwen38_flash_next.in_pass_checkpoints
@@ -75,9 +75,8 @@ if (ENGINE_ENABLE_HIP)
     RUN_SERIAL TRUE
     TIMEOUT 600)
   # Layered prefill (SetPrefillYield) against lone runs, in AR and MTP modes.
-  # Built with qwen38_flash_next_model_tests; needs the same model variables
-  # and is skipped without them.
-  add_executable(qwen38_flash_next_layered_prefill_test EXCLUDE_FROM_ALL
+  # Needs the same model variables and is skipped without them.
+  add_executable(qwen38_flash_next_layered_prefill_test
     layered_prefill_test.cpp)
   target_link_libraries(qwen38_flash_next_layered_prefill_test PRIVATE
     gufo_test_support qwen38_flash_next_test_hip)
@@ -90,7 +89,7 @@ if (ENGINE_ENABLE_HIP)
     TIMEOUT 1800)
   # Stages and a weight source that tag projections with a format_state,
   # against the default model (stage_seam_test.cpp).
-  add_executable(qwen38_flash_next_stage_seam_test EXCLUDE_FROM_ALL
+  add_executable(qwen38_flash_next_stage_seam_test
     stage_seam_test.cpp)
   target_link_libraries(qwen38_flash_next_stage_seam_test PRIVATE
     qwen38_flash_next_test_hip)
@@ -102,10 +101,9 @@ if (ENGINE_ENABLE_HIP)
     RUN_SERIAL TRUE
     TIMEOUT 1800)
   # Planned decoding (PlanDecode, PlanBatch), as a TP=2 runner runs it,
-  # against unplanned decoding on one host with MTP. Built with
-  # qwen38_flash_next_model_tests; needs the same model variables and is
-  # skipped without them.
-  add_executable(qwen38_flash_next_planned_decode_test EXCLUDE_FROM_ALL
+  # against unplanned decoding on one host with MTP. Needs the same model
+  # variables and is skipped without them.
+  add_executable(qwen38_flash_next_planned_decode_test
     planned_decode_test.cpp)
   target_link_libraries(qwen38_flash_next_planned_decode_test PRIVATE
     qwen38_flash_next_test_hip)
@@ -119,7 +117,7 @@ if (ENGINE_ENABLE_HIP)
   # What TP=2 refuses (world size, DFlash2, LoRA, steering), and that a long
   # prefill reaches its first exchange, with a stub communicator on one
   # host. Needs the model variables; skipped without.
-  add_executable(qwen38_flash_next_tp_refusal_test EXCLUDE_FROM_ALL
+  add_executable(qwen38_flash_next_tp_refusal_test
     tp_refusal_test.cpp)
   target_link_libraries(qwen38_flash_next_tp_refusal_test PRIVATE
     qwen38_flash_next_test_hip)

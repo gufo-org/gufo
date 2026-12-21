@@ -1,7 +1,7 @@
 //! The service with a host fake: admission, the worker's outcomes,
-//! deletion, expiry, recovery and payload release; and the helpers. The
-//! frozen C++ service checks the same behavior from C++
-//! (tests/serving/vision/video_jobs_reference_test.cpp).
+//! deletion, expiry, recovery and payload release; and the helpers.
+//! tests/serving/vision/video_jobs_scenario_test.cpp checks the same
+//! behavior from C++ with expected transcripts.
 
 use crate::host::{Generation, Host, HostFailed, LogLevel, Signals, Telemetry};
 use crate::model::{self, Output, Parameters};
@@ -533,6 +533,29 @@ fn a_job_runs_completes_and_is_deleted() {
     fixture.service().delete(id(1).as_bytes()).unwrap();
     assert!(!directory.exists());
     assert_eq!(fixture.service().get(id(1).as_bytes()).unwrap_err().kind, Refusal::NotFound);
+}
+
+#[test]
+fn counts_follow_the_queue_and_the_running_job() {
+    let fixture = Fixture::new("counts", 2);
+    let service = fixture.service();
+    assert_eq!(service.counts(), (0, 0));
+    fixture.create(video()).unwrap();
+    fixture.host.wait_calls(1);
+    assert_eq!(service.counts(), (0, 1));
+    fixture.create(video()).unwrap();
+    fixture.create(video()).unwrap();
+    assert_eq!(service.counts(), (2, 1));
+    // A queued job deleted leaves the count at once.
+    service.delete(id(3).as_bytes()).unwrap();
+    assert_eq!(service.counts(), (1, 1));
+    // The worker takes the next job when the first finishes.
+    fixture.host.release(Outcome::Succeed);
+    fixture.host.wait_calls(2);
+    assert_eq!(service.counts(), (0, 1));
+    fixture.host.release(Outcome::Succeed);
+    assert_eq!(fixture.finish(&id(2)).status, Status::Completed);
+    assert_eq!(service.counts(), (0, 0));
 }
 
 #[test]

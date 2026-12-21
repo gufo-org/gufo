@@ -1,0 +1,77 @@
+{
+  "description": "What the vendor runtimes Gufo ships open without an import table naming it (tools/ci/runtime_bundle.py). 'loads': libraries and data a runtime opens, which packaging adds to the bundle and fails without. 'unused': library names that shipped vendor binaries mention and the SDK has, but that Gufo's use of those runtimes never opens, with the reason; the packaging tripwire fails on any other such name.",
+  "linux": {
+    "loads": [
+      {
+        "by": "libc.so.6",
+        "beside": [
+          "libnss_*.so.2"
+        ],
+        "why": "glibc opens the name service modules /etc/nsswitch.conf lists (host and user lookups) from the loader's search path."
+      },
+      {
+        "by": "libxrt_coreutil.so.2",
+        "beside": [
+          "libxrt_core.so*",
+          "libxrt_driver_xdna.so*"
+        ],
+        "why": "XRT opens its core shim and the AMD NPU driver plugin from the directory libxrt_coreutil was loaded from."
+      },
+      {
+        "by": "libibverbs.so.1",
+        "beside": [
+          "libibverbs/*.so*"
+        ],
+        "why": "libibverbs opens its RDMA device providers from its libibverbs/ directory."
+      },
+      {
+        "by": "librocblas.so.5",
+        "data": "lib/rocblas/library",
+        "environment": "ROCBLAS_TENSILE_LIBPATH",
+        "why": "rocBLAS reads its Tensile kernels and their index from this directory."
+      },
+      {
+        "by": "libhipblaslt.so.1",
+        "data": "lib/hipblaslt/library",
+        "why": "hipBLASLt reads its kernels beside libhipblaslt.so."
+      },
+      {
+        "by": "libdrm_amdgpu.so.1",
+        "data": "share/libdrm/amdgpu.ids",
+        "environment": "AMDGPU_ASIC_ID_TABLE_PATHS",
+        "why": "libdrm_amdgpu names the GPU from this table."
+      }
+    ],
+    "unused": {
+      "libGL.so.1": "HIP's OpenGL interoperability; Gufo shares no OpenGL objects.",
+      "libamdhip64.so": "A link-time name in the clang driver inside libclang-cpp; the code object manager links no programs against HIP.",
+      "libstdc++.so": "A link-time name in the clang driver inside libclang-cpp.",
+      "libOpenCL.so": "x264's OpenCL lookahead (--opencl), which Gufo never requests.",
+      "libarcher.so": "LLVM OpenMP's ThreadSanitizer tool, opened only when OMP_TOOL_LIBRARIES names it."
+    }
+  },
+  "windows": {
+    "loads": [
+      {
+        "by": "amdhip64_7.dll",
+        "beside": [
+          "amd_comgr.dll"
+        ],
+        "why": "The HIP runtime opens the code object manager to load device code."
+      },
+      {
+        "by": "rocblas.dll",
+        "data": "rocblas",
+        "why": "rocBLAS reads its Tensile kernels from the rocblas directory beside its DLL."
+      },
+      {
+        "by": "libhipblaslt.dll",
+        "data": "hipblaslt",
+        "why": "hipBLASLt reads its kernels from the hipblaslt directory beside its DLL."
+      }
+    ],
+    "unused": {
+      "rocsparse.dll": "rocSOLVER opens rocSPARSE only for its sparse refactorization (csrrf) functions, which neither Gufo nor hipBLAS call."
+    }
+  }
+}

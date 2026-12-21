@@ -119,6 +119,19 @@ if(WIN32)
     VERBATIM)
 endif()
 install(FILES "${GUFO_LOOM_LIBRARY}" DESTINATION ${_gufo_loom_destination})
+if(NOT WIN32)
+  # The Release library has no debug info but a full symbol table (about
+  # 4 MB) that nothing loading it needs: the C API is in .dynsym. The
+  # installed copy drops it, also when the install is not run with --strip;
+  # the build tree's copy, which development builds load, keeps it.
+  if(NOT CMAKE_STRIP)
+    message(FATAL_ERROR "loom: no strip tool (CMAKE_STRIP) for the installed Loom runtime")
+  endif()
+  install(CODE "
+    set(_gufo_loom_installed \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${_gufo_loom_destination}/${_gufo_loom_name}\")
+    execute_process(COMMAND \"${CMAKE_STRIP}\" --strip-all \"\${_gufo_loom_installed}\"
+      COMMAND_ERROR_IS_FATAL ANY)")
+endif()
 if(GUFO_LOOM_PC_FOUND)
   set(_gufo_loom_license "${GUFO_LOOM_PC_PREFIX}/share/licenses/loom-runtime/LICENSE")
 else()

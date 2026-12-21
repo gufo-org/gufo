@@ -24,6 +24,7 @@
 #include <set>
 #include <sstream>
 
+#include "tests/support/model_path.hpp"
 #include "tests/support/source_path.hpp"
 
 using namespace gufo::models::qwen3_reranker;
@@ -290,13 +291,13 @@ int main(int argc, char** argv) {
   }
   if (model.empty()) {
     // CTest (and Devlab's bundle) pass the model in the environment.
-    if (const char* env = std::getenv("GUFO_QWEN3_RERANKER_MODEL");
-        env != nullptr && env[0] != '\0') {
-      model = env;
-    } else {
+    model = gufo::testing::ModelPath("qwen3-reranker-0.6b",
+                                     "GUFO_QWEN3_RERANKER_MODEL")
+                .string();
+    if (model.empty()) {
       std::printf(
-          "SKIP: pass --model DIR or set GUFO_QWEN3_RERANKER_MODEL to the "
-          "Qwen3-Reranker-0.6B directory\n");
+          "SKIP: pass --model DIR, or set GUFO_MODELS_DIR or "
+          "GUFO_QWEN3_RERANKER_MODEL to the Qwen3-Reranker-0.6B directory\n");
       return 77;
     }
   }

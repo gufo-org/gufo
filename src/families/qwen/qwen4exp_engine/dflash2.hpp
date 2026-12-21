@@ -57,11 +57,15 @@ public:
   /// "hc_mixed").
   enum class Feature { kStreamMean, kMixedRead };
 
-  /// The target tensors the drafter shares (device pointers, Q8_0 rows of
-  /// `width`, the target's hidden size and the drafter's).
+  /// The target tensors the drafter shares (device pointers, rows of
+  /// `width`, the target's hidden size and the drafter's): the token
+  /// embedding as the trunk keeps it (BF16 or Q8_0) and the output head
+  /// (Q6_K or Q8_0).
   struct Target {
     const void* token_embd = nullptr;
     const void* output = nullptr;
+    bool embd_bf16 = false;
+    bool head_q6k = false;
     int width = 0;
     int layers = 0;  ///< trunk layers: the target layers lie below
     int vocab = 0;

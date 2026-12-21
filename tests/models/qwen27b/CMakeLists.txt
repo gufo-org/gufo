@@ -32,8 +32,6 @@ add_qwen27b_test(qwen27b_vision_test vision_test.cpp "cpu;vision;correctness")
 add_qwen27b_test(qwen27b_continuation_layout_test continuation_layout_test.cpp
   "cpu;correctness")
 
-add_qwen27b_test(qwen_mtp_reference_test mtp_reference_test.cpp
-  "cpu;mtp;external-model")
 if (ENGINE_ENABLE_HIP)
   add_qwen27b_test(qwen27b_text_lora_test text_lora_test.cpp
     "hip;gpu;external-model;correctness")
@@ -60,18 +58,10 @@ if (ENGINE_ENABLE_HIP)
     "gpu;hip;target;external-model")
   # target_test.cpp reports its logits through the shared comparison support.
   target_link_libraries(qwen27b_target_test PRIVATE gufo_compare)
-  add_qwen27b_test(qwen_mtp_gpu_test mtp_test.cpp "gpu;hip;mtp;external-model")
   add_qwen27b_test(qwen_dflash_gpu_test dflash_test.cpp
     "gpu;hip;dflash;dflash2;external-model")
   add_qwen27b_test(qwen27b_wide_verification_test wide_verification_test.cpp
     "gpu;hip;target;dflash2;external-model")
-  # Layered prefill (SetPrefillYield) against lone runs, in AR and DFlash2
-  # modes; DFlash2 needs GUFO_QWEN27B_DFLASH_MODEL as well.
-  add_qwen27b_test(qwen27b_layered_prefill_test layered_prefill_test.cpp
-    "gpu;hip;dflash2;external-model")
-  target_link_libraries(qwen27b_layered_prefill_test PRIVATE gufo_test_support)
-  set_tests_properties(qwen27b_layered_prefill_test PROPERTIES
-    RUN_SERIAL TRUE TIMEOUT 1800)
   # In-pass prompt checkpoints (PrefillThrough) against steps ending at each
   # boundary, in AR and DFlash2 modes; DFlash2 needs GUFO_QWEN27B_DFLASH_MODEL.
   add_qwen27b_test(qwen27b_in_pass_test in_pass_test.cpp
@@ -88,7 +78,8 @@ if (ENGINE_ENABLE_HIP)
   # The serving tier is one library now (RFC step 6); these tests keep naming
   # the models they drive directly.
   add_executable(inference_backend_gpu_test serving_test.cpp)
-  target_link_libraries(inference_backend_gpu_test PRIVATE gufo_serving)
+  target_link_libraries(inference_backend_gpu_test PRIVATE gufo_serving
+    gufo_core ${GUFO_QWEN_LIBRARIES})
   # Drives both Qwen vision models, so it needs Flash-Next too.
   if (TARGET gufo_qwen38_flash_next_hip)
     add_executable(qwen_vision_serving_test ../qwen/vision_serving_test.cpp)

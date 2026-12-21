@@ -119,6 +119,12 @@ struct VideoJobContentResult {
   std::string error;
 };
 
+/// Jobs waiting in the queue and the one running, if any.
+struct VideoJobCounts {
+  std::uint64_t queued{0};
+  std::uint64_t running{0};
+};
+
 class VideoJobService {
 public:
   explicit VideoJobService(VideoJobServiceOptions options);
@@ -130,6 +136,9 @@ public:
   VideoJobService& operator=(VideoJobService&&) = delete;
 
   [[nodiscard]] bool ready() const noexcept;
+  /// Read without the queue's lock, so health polls never wait on it
+  /// (#2291). A deleted job counts as running until its work returns.
+  [[nodiscard]] VideoJobCounts counts() const noexcept;
   [[nodiscard]] std::string initialization_error() const;
   /// True for a canonical `minimax-h3` name or a configured alias (#957).
   [[nodiscard]] bool serves_model(std::string_view name) const;

@@ -24,6 +24,7 @@
 #include "src/families/qwen/qwen4exp_model/rope_scaling.hpp"
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
 #include "tests/families/qwen/qwen4exp/qwen4exp_test_ops.hpp"
+#include "tests/support/parallel_for.hpp"
 
 namespace q = gufo::models::qwen4exp::rocm;
 namespace qfn = gufo::models::qwen4exp;
@@ -89,12 +90,20 @@ std::uint32_t NextRandom(std::uint32_t* state) noexcept {
 std::vector<float> MakeValues(std::size_t count, std::uint32_t seed,
                               float scale) {
   std::vector<float> values(count);
-  for (float& value : values) {
-    value = scale *
-            static_cast<float>(static_cast<int>(NextRandom(&seed) & 0xFFFFU) -
-                               32768) /
-            32768.0F;
-  }
+  // Chunks of the serial stream fill on worker threads, each from the state
+  // the serial fill reaches at its start: the same values, in less time for
+  // the deep caches.
+  constexpr std::size_t kChunk = std::size_t{1} << 18;
+  gufo::test::ParallelFor((count + kChunk - 1) / kChunk, [&](std::size_t c) {
+    std::uint32_t state = gufo::test::XorShift32Jump(seed, c * kChunk);
+    const std::size_t end = std::min(count, (c + 1) * kChunk);
+    for (std::size_t i = c * kChunk; i < end; ++i) {
+      values[i] = scale *
+                  static_cast<float>(
+                      static_cast<int>(NextRandom(&state) & 0xFFFFU) - 32768) /
+                  32768.0F;
+    }
+  });
   return values;
 }
 
@@ -531,12 +540,23 @@ std::vector<double> Fp64Attention(
   const std::size_t kv_width = kv_heads * kDim;
   std::vector<double> out(static_cast<std::size_t>(n_tokens) * heads * kDim);
   const double scale = 1.0 / std::sqrt(static_cast<double>(kDim));
-  std::vector<std::uint32_t> keys;
-  std::vector<double> scores;
-  for (std::uint32_t t = 0; t < n_tokens; ++t) {
+  // The caches widen once, not per product. Each output row is written by one
+  // thread and every sum keeps its serial order (keys ascending for each
+  // output lane), so the reference bits do not depend on the threads.
+  std::vector<float> kf(kh.size());
+  std::vector<float> vf(vh.size());
+  gufo::test::ParallelFor(kh.size(), [&](std::size_t i) {
+    kf[i] = __half2float(kh[i]);
+    vf[i] = __half2float(vh[i]);
+  });
+  // One work item per (token, head): shallow batches of deep tokens still
+  // spread over the threads.
+  gufo::test::ParallelFor(std::size_t{n_tokens} * heads, [&](std::size_t item) {
+    const auto t = static_cast<std::uint32_t>(item / heads);
+    const auto h = static_cast<std::uint32_t>(item % heads);
     const std::uint32_t n_kv = start_pos + t + 1;
     const std::uint32_t tail_start = n_kv / ratio * ratio;
-    keys.clear();
+    std::vector<std::uint32_t> keys;
     for (std::uint32_t j = 0; j < n_kv; ++j) {
       const std::uint32_t b = j / ratio;
       if (mask == nullptr || j >= tail_start ||
@@ -546,37 +566,39 @@ std::vector<double> Fp64Attention(
         keys.push_back(j);
       }
     }
-    for (std::uint32_t h = 0; h < heads; ++h) {
-      const std::size_t row = (static_cast<std::size_t>(t) * heads + h) * kDim;
-      const std::size_t kv_head = (h / (heads / kv_heads)) * kDim;
-      scores.assign(keys.size(), 0.0);
-      double maximum = -INFINITY;
-      for (std::size_t k = 0; k < keys.size(); ++k) {
-        const std::size_t base = keys[k] * kv_width + kv_head;
-        double dot = 0.0;
-        for (std::uint32_t d = 0; d < kDim; ++d) {
-          dot += static_cast<double>(qv[row + d]) *
-                 static_cast<double>(__half2float(kh[base + d]));
-        }
-        scores[k] = dot * scale;
-        maximum = std::max(maximum, scores[k]);
-      }
-      double sum = 0.0;
-      for (double& score : scores) {
-        score = std::exp(score - maximum);
-        sum += score;
-      }
+    std::vector<double> scores;
+    std::vector<double> acc(kDim);
+    const std::size_t row = (static_cast<std::size_t>(t) * heads + h) * kDim;
+    const std::size_t kv_head = (h / (heads / kv_heads)) * kDim;
+    scores.assign(keys.size(), 0.0);
+    double maximum = -INFINITY;
+    for (std::size_t k = 0; k < keys.size(); ++k) {
+      const std::size_t base = keys[k] * kv_width + kv_head;
+      double dot = 0.0;
       for (std::uint32_t d = 0; d < kDim; ++d) {
-        double acc = 0.0;
-        for (std::size_t k = 0; k < keys.size(); ++k) {
-          acc += scores[k] * static_cast<double>(__half2float(
-                                 vh[keys[k] * kv_width + kv_head + d]));
-        }
-        const double g = static_cast<double>(gate[row + d]);
-        out[row + d] = acc / sum / (1.0 + std::exp(-g));
+        dot += static_cast<double>(qv[row + d]) *
+               static_cast<double>(kf[base + d]);
+      }
+      scores[k] = dot * scale;
+      maximum = std::max(maximum, scores[k]);
+    }
+    double sum = 0.0;
+    for (double& score : scores) {
+      score = std::exp(score - maximum);
+      sum += score;
+    }
+    std::fill(acc.begin(), acc.end(), 0.0);
+    for (std::size_t k = 0; k < keys.size(); ++k) {
+      const float* v = &vf[keys[k] * kv_width + kv_head];
+      for (std::uint32_t d = 0; d < kDim; ++d) {
+        acc[d] += scores[k] * static_cast<double>(v[d]);
       }
     }
-  }
+    for (std::uint32_t d = 0; d < kDim; ++d) {
+      const double g = static_cast<double>(gate[row + d]);
+      out[row + d] = acc[d] / sum / (1.0 + std::exp(-g));
+    }
+  });
   return out;
 }
 
@@ -598,10 +620,10 @@ double Compare(std::uint32_t n_tokens, std::uint32_t start_pos, bool masked,
   const auto vf = MakeValues(kv_count, seed ^ 0x3333U, 1.0F);
   std::vector<__half> kh(kv_count);
   std::vector<__half> vh(kv_count);
-  for (std::size_t i = 0; i < kv_count; ++i) {
+  gufo::test::ParallelFor(kv_count, [&](std::size_t i) {
     kh[i] = __float2half(kf[i]);
     vh[i] = __float2half(vf[i]);
-  }
+  });
   std::vector<std::uint32_t> mask(static_cast<std::size_t>(n_tokens) *
                                   mask_words);
   std::uint32_t state = seed ^ 0x77777777U;
@@ -798,10 +820,10 @@ void CheckStructured(const char* name, std::uint32_t n_tokens,
   {
     const auto kf = MakeValues(kv_count, seed ^ 0xAAAAU, 1.0F);
     const auto vf = MakeValues(kv_count, seed ^ 0x3333U, 1.0F);
-    for (std::size_t i = 0; i < kv_count; ++i) {
+    gufo::test::ParallelFor(kv_count, [&](std::size_t i) {
       kh[i] = __float2half(kf[i]);
       vh[i] = __float2half(vf[i]);
-    }
+    });
   }
   std::vector<std::uint32_t> mask(static_cast<std::size_t>(n_tokens) *
                                   mask_words);
@@ -905,10 +927,10 @@ void CheckRankSlices(std::uint32_t n_tokens, std::uint32_t start_pos,
   {
     const auto kf = MakeValues(kv_count, seed ^ 0xAAAAU, 1.0F);
     const auto vf = MakeValues(kv_count, seed ^ 0x3333U, 1.0F);
-    for (std::size_t i = 0; i < kv_count; ++i) {
+    gufo::test::ParallelFor(kv_count, [&](std::size_t i) {
       kh[i] = __float2half(kf[i]);
       vh[i] = __float2half(vf[i]);
-    }
+    });
   }
   std::vector<std::uint32_t> mask(std::size_t(n_tokens) * mask_words);
   std::uint32_t state = seed ^ 0x77777777U;
@@ -998,10 +1020,10 @@ void CheckLists(std::uint32_t n_tokens, std::uint32_t start_pos,
   {
     const auto kf = MakeValues(kv_count, seed ^ 0xAAAAU, 1.0F);
     const auto vf = MakeValues(kv_count, seed ^ 0x3333U, 1.0F);
-    for (std::size_t i = 0; i < kv_count; ++i) {
+    gufo::test::ParallelFor(kv_count, [&](std::size_t i) {
       kh[i] = __float2half(kf[i]);
       vh[i] = __float2half(vf[i]);
-    }
+    });
   }
   std::vector<std::uint32_t> mask(static_cast<std::size_t>(n_tokens) *
                                   mask_words);
@@ -1121,10 +1143,10 @@ void CheckPositionPastMask() {
   {
     const auto kf = MakeValues(kv_count, 0x6B1D7A11U, 1.0F);
     const auto vf = MakeValues(kv_count, 0x1F00D5EDU, 1.0F);
-    for (std::size_t i = 0; i < kv_count; ++i) {
+    gufo::test::ParallelFor(kv_count, [&](std::size_t i) {
       kh[i] = __float2half(kf[i]);
       vh[i] = __float2half(vf[i]);
-    }
+    });
   }
   // Every fourth block of the row is selected. Past the row, the narrow
   // mask is followed by guard words that would select every block; the
@@ -1200,10 +1222,10 @@ void CheckBudgetRows(std::uint32_t seed) {
   {
     const auto kf = MakeValues(kv_count, seed ^ 0xAAAAU, 1.0F);
     const auto vf = MakeValues(kv_count, seed ^ 0x3333U, 1.0F);
-    for (std::size_t i = 0; i < kv_count; ++i) {
+    gufo::test::ParallelFor(kv_count, [&](std::size_t i) {
       kh[i] = __float2half(kf[i]);
       vh[i] = __float2half(vf[i]);
-    }
+    });
   }
   HipBuffer<__half> d_k(kv_count);
   HipBuffer<__half> d_v(kv_count);

@@ -26,6 +26,7 @@
 #include "tests/models/qwen38_flash_next/flash_next_options.hpp"
 #include "tests/models/qwen38_flash_next/mtp_replay.hpp"
 #include "tests/models/qwen38_flash_next/split_plan.hpp"
+#include "tests/support/model_path.hpp"
 
 namespace qfn = gufo::models::qwen4exp;
 namespace cache = gufo::cache;
@@ -1248,8 +1249,19 @@ void CheckPeerGraphCapture(const std::shared_ptr<qfn::Model>& model) {
 }  // namespace
 int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--peer-capture-only") {
-    const char* first = std::getenv("QWEN38_FLASH_NEXT_MODEL");
-    const char* dflash = std::getenv("QWEN38_FLASH_NEXT_DFLASH_MODEL");
+    const std::string first_path =
+        gufo::testing::ModelPath(
+            "flash-next-q4/UD-Q4_K_XL/"
+            "Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf",
+            "QWEN38_FLASH_NEXT_MODEL")
+            .string();
+    const char* first = first_path.empty() ? nullptr : first_path.c_str();
+    const std::string dflash_path =
+        gufo::testing::ModelPath(
+            "flash-next-q4/Qwen3.8-Flash-Next-DFlash2-Q4_K_M.gguf",
+            "QWEN38_FLASH_NEXT_DFLASH_MODEL")
+            .string();
+    const char* dflash = dflash_path.empty() ? nullptr : dflash_path.c_str();
     if (!first || !*first || !dflash || !*dflash) {
       std::cerr << "QWEN38_FLASH_NEXT_MODEL and "
                    "QWEN38_FLASH_NEXT_DFLASH_MODEL are not set; skipping\n";
@@ -1274,8 +1286,19 @@ int main(int argc, char** argv) {
   // skips them without it.
   std::array<char*, 6> from_env{};
   if (argc == 2 && std::string_view(argv[1]) == "--in-pass-only") {
-    char* first = std::getenv("QWEN38_FLASH_NEXT_MODEL");
-    char* mtp = std::getenv("QWEN38_FLASH_NEXT_MTP_MODEL");
+    static std::string first_path =
+        gufo::testing::ModelPath(
+            "flash-next-q4/UD-Q4_K_XL/"
+            "Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf",
+            "QWEN38_FLASH_NEXT_MODEL")
+            .string();
+    static std::string mtp_path =
+        gufo::testing::ModelPath(
+            "flash-next-q4/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf",
+            "QWEN38_FLASH_NEXT_MTP_MODEL")
+            .string();
+    char* first = first_path.data();
+    char* mtp = mtp_path.data();
     if (!first || !*first || !mtp || !*mtp) {
       std::cerr << "QWEN38_FLASH_NEXT_MODEL and QWEN38_FLASH_NEXT_MTP_MODEL "
                    "are not set; skipping\n";

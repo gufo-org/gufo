@@ -6,6 +6,8 @@
 #include <string>
 #include <string_view>
 
+#include "tests/support/model_path.hpp"
+
 namespace embedding_gemma2 = gufo::models::embedding_gemma2;
 
 namespace {
@@ -20,11 +22,12 @@ void Check(bool condition, std::string_view message) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  const char* configured = std::getenv("EMBEDDING_GEMMA2_MODEL_ROOT");
+  const std::filesystem::path stored = gufo::testing::ModelPath(
+      "embeddinggemma-2", "EMBEDDING_GEMMA2_MODEL_ROOT");
   const std::filesystem::path model_root =
-      argc > 1
-          ? argv[1]
-          : (configured != nullptr ? configured : "models/embeddinggemma-2");
+      argc > 1          ? std::filesystem::path(argv[1])
+      : !stored.empty() ? stored
+                        : std::filesystem::path("models/embeddinggemma-2");
   if (!std::filesystem::exists(model_root / "model.safetensors")) {
     std::cerr << "SKIP embedding_gemma2_loader_test: external model "
                  "unavailable\n";

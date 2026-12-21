@@ -19,6 +19,7 @@
 #include "src/models/minimax_h3/video_vae.hpp"
 #include "src/models/minimax_h3/video_vae_encoder.hpp"
 #include "src/platform/crypto/sha256.hpp"
+#include "tests/support/model_path.hpp"
 
 namespace {
 
@@ -140,7 +141,9 @@ const h3::VideoVaeEncoderStage* FindStage(
 }  // namespace
 
 int main() {
-  const char* root = std::getenv("GUFO_H3_MODEL_ROOT");
+  const std::string root_path =
+      gufo::testing::ModelPath("minimax-h3", "GUFO_H3_MODEL_ROOT").string();
+  const char* root = root_path.empty() ? nullptr : root_path.c_str();
   if (root == nullptr || !std::filesystem::exists(root)) {
     std::cout << "SKIP: GUFO_H3_MODEL_ROOT unset or missing\n";
     return 77;
