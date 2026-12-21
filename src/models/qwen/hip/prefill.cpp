@@ -63,12 +63,13 @@ void QwenGpuExecutor::PrefillLayerCheckpoint(std::uint32_t layer) {
   HIP_CHECK(hipEventRecord(prefill_events_[slot], arena_.stream));
   if (layer < 8)
     return;
+  // Do not poll cancellation while waiting: the serve scheduler counts each
+  // poll as progress for --stall-timeout-ms, so polling here would hide a
+  // kernel that never completes. The next layer polls once the group lands.
   hipError_t status;
   while ((status = hipEventQuery(prefill_events_[1 - slot])) ==
-         hipErrorNotReady) {
-    CheckPrefillCancellation();
+         hipErrorNotReady)
     std::this_thread::sleep_for(std::chrono::microseconds(200));
-  }
   HIP_CHECK(status);
 }
 

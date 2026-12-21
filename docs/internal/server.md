@@ -2002,9 +2002,16 @@ loss permanent for the process:
 A device call that never returns is a different failure: nothing fails, so
 nothing is probed, and the server keeps answering `/health` and sending stream
 heartbeats while generation has stopped. `--stall-timeout-ms MS` bounds that.
-Progress means a request being admitted, a work unit starting, a pending
-checkpoint capture completing or the idle wait returning. When the scheduler has work but none of those
-happens for `MS`, it logs
+Progress means a request being admitted, a work unit starting, a runner
+polling a request's cancellation check, a pending checkpoint capture
+completing, or the idle wait returning. Runners poll that check between the
+device calls of a prompt pass. A pass over a long prompt keeps progressing
+for as long as it runs, and a pass stuck in a device call does not. A runner
+must therefore not poll the check while it waits for the device, or a hung
+kernel would look like progress. Loom runs
+a pass as one call without polling, and the TP=2 runner keeps the check from
+its model. For those two runners, a pass counts only when it starts. When the
+scheduler has work but none of those happens for `MS`, it logs
 `event=device_lost remedy=restart reason=scheduler made no progress for <MS> ms`
 and follows the lost-device path above, including the exit with status 75 and
 the `gufo_device_lost_total` increment. This covers a hang on the scheduler
