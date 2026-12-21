@@ -1169,6 +1169,7 @@ std::unique_ptr<Store> Store::Create(const Layout& layout,
       src.bytes = piece.bytes;
       max_bytes[p] = std::max(max_bytes[p], src.bytes);
       combined += src.bytes;
+      store->stats.total_expert_bytes += src.bytes * store->n_expert;
     }
     // Slot bases stay 256-byte aligned, as the chunk allocations are.
     combined = (combined + 255) / 256 * 256;

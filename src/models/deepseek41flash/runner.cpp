@@ -295,33 +295,54 @@ private:
     constexpr double kCostMargin = 2.0;
     // A drive rate for evicted experts when the seed measured none.
     constexpr double kDefaultReadBytesPerNs = 2.0;
+    const double read_rate = stats.seed_read_ns
+                                 ? static_cast<double>(stats.seed_read_bytes) /
+                                       static_cast<double>(stats.seed_read_ns)
+                                 : kDefaultReadBytesPerNs;
     const double rows = static_cast<double>(stats.narrow_tokens);
-    const double read_per_row =
-        rows ? static_cast<double>(stats.narrow_bytes_read) / rows : 0.0;
     const std::uint64_t narrow =
         std::max<std::uint64_t>(model_->PrefillBatch(), 1);
     const double narrow_passes =
         static_cast<double>((remaining + narrow - 1) / narrow);
     const double wide_passes = static_cast<double>(
         (remaining + DS41_WIDE_PREFILL_BATCH - 1) / DS41_WIDE_PREFILL_BATCH);
-    const double saved_ns =
-        rows ? static_cast<double>(stats.narrow_read_wait_ns) / rows *
-                   static_cast<double>(remaining) *
-                   (1.0 - wide_passes / narrow_passes)
-             : 0.0;
+    const bool measured = stats.narrow_tokens >= kMinMeasuredRows;
+    double read_per_row =
+        rows ? static_cast<double>(stats.narrow_bytes_read) / rows : 0.0;
+    double saved_ns = rows ? static_cast<double>(stats.narrow_read_wait_ns) /
+                                 rows * static_cast<double>(remaining) *
+                                 (1.0 - wide_passes / narrow_passes)
+                           : 0.0;
+    // Before the first narrow pass runs, estimate reads per row from startup
+    // cache coverage when the cache holds at most half the experts, so a very
+    // tight model like UD-Q4_K_XL skips the redundant 2,048-token probe pass.
+    bool cold_low_coverage = false;
+    if (!measured && stats.total_expert_bytes > 0) {
+      constexpr double kColdMinMissShare = 0.5;
+      constexpr double kColdSkewFactor = 0.25;
+      const double miss_share =
+          stats.cache_bytes < stats.total_expert_bytes
+              ? 1.0 - static_cast<double>(stats.cache_bytes) /
+                          static_cast<double>(stats.total_expert_bytes)
+              : 0.0;
+      if (miss_share >= kColdMinMissShare) {
+        read_per_row = kColdSkewFactor * miss_share *
+                       static_cast<double>(stats.total_expert_bytes) /
+                       static_cast<double>(narrow);
+        saved_ns = (read_per_row / read_rate) * static_cast<double>(remaining) *
+                   (1.0 - wide_passes / narrow_passes);
+        cold_low_coverage = true;
+      }
+    }
     const double map_rate =
         map_ns_ ? static_cast<double>(map_bytes_) / static_cast<double>(map_ns_)
         : stats.map_ns ? static_cast<double>(stats.map_bytes) /
                              static_cast<double>(stats.map_ns)
                        : 0.0;
-    const double read_rate = stats.seed_read_ns
-                                 ? static_cast<double>(stats.seed_read_bytes) /
-                                       static_cast<double>(stats.seed_read_ns)
-                                 : kDefaultReadBytesPerNs;
     const double cost_ns =
         (map_rate > 0 ? static_cast<double>(bytes + evicted) / map_rate : 0.0) +
         static_cast<double>(evicted) / read_rate;
-    const bool worth = stats.narrow_tokens >= kMinMeasuredRows &&
+    const bool worth = (measured || cold_low_coverage) &&
                        read_per_row >= kMinReadBytesPerRow &&
                        saved_ns > kCostMargin * cost_ns;
     if (!worth)
