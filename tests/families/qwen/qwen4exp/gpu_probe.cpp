@@ -15,7 +15,9 @@
 // p diff] per row to --kld-out; pass --context >= its n_ctx (windows longer
 // than --batch prefill in several passes).
 // Independent predictor oracle: --mtp-model MTP.gguf --mtp-audit
-// MTP cost calibration: --mtp-model MTP.gguf --cost-audit C (0 = all)
+// Predictor cancellation and peer isolation: --mtp-model MTP.gguf
+// --mtp-cancellation MTP cost calibration: --mtp-model MTP.gguf --cost-audit C
+// (0 = all)
 //                      [--depth N] (default: 0, 4096, 32768)
 // Matched-token decode: --prompt-file P --decode-file C --dump rows.bin
 //                       [--decode-ids ids.bin] (prefill P, then feed C's
@@ -52,6 +54,7 @@
 
 namespace q = gufo::models::qwen4exp;
 
+void AuditMtpCancellation(q::rocm::Executor& executor);
 void AuditMtp(q::rocm::Executor& executor, const q::rocm::DeviceModel& device,
               const q::ModelWeights& weights, const q::MtpWeights& mtp,
               const gufo::tokenization::QwenTokenizer& tokenizer,
@@ -111,7 +114,8 @@ int main(int argc, char** argv) {
   std::string decode_text;
   std::string decode_ids_path;
   bool decode = false;
-  bool mtp_audit = false;
+  enum class MtpAudit { kScalar, kCancellation };
+  std::optional<MtpAudit> mtp_audit;
   bool reference = false;
   bool cost_audit = false;
   bool sampled_head = false;
@@ -129,8 +133,13 @@ int main(int argc, char** argv) {
       model_path = next();
     } else if (arg == "--mtp-model") {
       mtp_path = next();
-    } else if (arg == "--mtp-audit") {
-      mtp_audit = true;
+    } else if (arg == "--mtp-audit" || arg == "--mtp-cancellation") {
+      if (mtp_audit) {
+        std::fprintf(stderr, "select only one MTP audit\n");
+        return 2;
+      }
+      mtp_audit =
+          arg == "--mtp-audit" ? MtpAudit::kScalar : MtpAudit::kCancellation;
     } else if (arg == "--sampled-head") {
       sampled_head = true;
     } else if (arg == "--cost-audit") {
@@ -390,8 +399,11 @@ int main(int argc, char** argv) {
   }
   if (mtp_audit) {
     try {
-      AuditMtp(*executor, *device, *weights, *mtp_weights, *tokenizer,
-               model_path);
+      if (*mtp_audit == MtpAudit::kCancellation)
+        AuditMtpCancellation(*executor);
+      else
+        AuditMtp(*executor, *device, *weights, *mtp_weights, *tokenizer,
+                 model_path);
       return 0;
     } catch (const std::exception& e) {
       std::fprintf(stderr, "MTP oracle failed: %s\n", e.what());

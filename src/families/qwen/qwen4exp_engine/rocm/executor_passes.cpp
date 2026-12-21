@@ -119,6 +119,27 @@ bool Executor::Run(Session& session, std::uint64_t key, bool graph,
   return !synchronize || Drained("forward", error_msg);
 }
 
+// Both the target and the predictor stage their uploads in the same pinned
+// buffers. A cancelled or throwing pass can still be reading those inputs or
+// writing the mapped frontier. Successful passes already drain the stream.
+struct Executor::PinnedInputGuard {
+  const Executor* executor;
+  hipStream_t stream;
+  bool completed{false};
+  ~PinnedInputGuard() {
+    if (!completed) {
+      if (executor->ple_pending_)
+        (void)executor->WaitPle(nullptr);
+      (void)hipStreamSynchronize(stream);
+      // The next forward must not reuse this pass's deferred scratch.
+      executor->defer_residual_ = false;
+      executor->res_deferred_ = false;
+      executor->moe_pending_ = false;
+      executor->DropReadyQ8();
+    }
+  }
+};
+
 bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
                        std::uint32_t n_logits, float* logits, ForwardMode mode,
                        std::string* error_msg,
@@ -223,28 +244,7 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
   }
   if (speculative && !EnsureRollback(session, n - 1, error_msg))
     return false;
-  // Failed eager/captured work can still be reading pinned inputs, and the
-  // n-gram reader can still be writing pinned rows. Drain both before another
-  // request reuses those buffers, and drop the pass's deferred residual, MoE
-  // and Q8 state so the next pass does not consume it. Successful forwards
-  // already synchronize below and need no additional wait.
-  struct PinnedInputGuard {
-    const Executor* executor;
-    hipStream_t stream;
-    bool completed{false};
-    ~PinnedInputGuard() {
-      if (!completed) {
-        if (executor->ple_pending_)
-          (void)executor->WaitPle(nullptr);
-        (void)hipStreamSynchronize(stream);
-        // The next forward must not reuse this pass's deferred scratch.
-        executor->defer_residual_ = false;
-        executor->res_deferred_ = false;
-        executor->moe_pending_ = false;
-        executor->DropReadyQ8();
-      }
-    }
-  } pinned_inputs{this, stream_};
+  PinnedInputGuard pinned_inputs{this, stream_};
   // Start the disk rows before protecting checkpoint rows, which can commit
   // device pages: layer 0 alone cannot hide the whole read.
   if (session.continuation_hooks_) {
@@ -2538,10 +2538,11 @@ bool Executor::MtpForward(Session& session,
                    graph ? graph_pool : pool, hidden_source, output.trace,
                    output.kv_only, subset, embedding, reuse);
   };
+  PinnedInputGuard pinned_inputs{this, stream_};
   if (!Run(session, key, graph && !direct_token, body, error_msg, true,
-           !direct_token)) {
+           !direct_token))
     return false;
-  }
+  pinned_inputs.completed = true;
   if (tag && !reuse)
     *tag = tokens.front();
   if (output.token != nullptr) {
