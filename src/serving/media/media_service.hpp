@@ -60,6 +60,11 @@ public:
 
   [[nodiscard]] MediaCapability capability() const { return capability_; }
   [[nodiscard]] bool ready() const { return store_->ready(); }
+  /// The job store's queued and running counts, cheap enough for health
+  /// polls.
+  [[nodiscard]] MediaJobCounts job_counts() const noexcept {
+    return store_->counts();
+  }
   [[nodiscard]] std::string initialization_error() const {
     return store_->initialization_error();
   }

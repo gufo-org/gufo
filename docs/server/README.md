@@ -124,6 +124,11 @@ models:
 - To load a model without generating, request
   `/upstream/gufo-model/ready` through llama-swap. Its Load button and
   `hooks.onStartup.preload` work too.
+- llama-swap counts open requests to decide that a server is idle. A video
+  or media job runs after its `POST` has answered, with no request open, so
+  stopping that server loses the job. These servers report `jobs_queued`
+  and `jobs_running` in `/health` and `/ready`; see
+  [health and readiness](operations.md#health-and-readiness).
 
 ## Exposure
 

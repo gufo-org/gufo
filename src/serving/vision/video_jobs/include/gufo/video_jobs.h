@@ -176,6 +176,12 @@ typedef struct GufoVideoJobsOptions {
 /* Whether `name` is a MiniMax H3 model name (minimax-h3 or a preset). */
 bool gufo_video_jobs_known_model(const uint8_t* name, size_t len);
 
+/* Writes the queued and running job counts (running is 0 or 1), read
+ * without the service lock. False when `jobs` is null; either output may be
+ * null. */
+bool gufo_video_jobs_counts(const GufoVideoJobs* jobs, uint64_t* queued,
+                            uint64_t* running);
+
 /* Creates the storage directory, recovers the completed jobs in it and
  * starts the worker. Null on failure, with an error through `set_error`
  * (none for an internal failure). The host and its context must outlive

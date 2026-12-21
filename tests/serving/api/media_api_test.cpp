@@ -441,6 +441,14 @@ json::Value WaitJob(MediaService& service, const std::string& path,
   return Json(Get(service, path + "/" + id));
 }
 
+void CheckCounts(const MediaService& service, std::uint64_t queued,
+                 std::uint64_t running, const std::string& what) {
+  const auto counts = service.job_counts();
+  Check(counts.queued == queued && counts.running == running,
+        what + ": queued " + std::to_string(counts.queued) + " running " +
+            std::to_string(counts.running));
+}
+
 std::string DataUrl(std::string_view type, std::string_view bytes) {
   return "data:" + std::string(type) + ";base64," +
          gufo::core::EncodeBase64(bytes);
@@ -901,6 +909,7 @@ void TestMultipart() {
 void TestJobLifecycle() {
   auto fixture = MakeAudio(MusicCapabilities(), "music-lifecycle", 1);
   auto& service = *fixture.service;
+  CheckCounts(service, 0, 0, "no jobs yet");
   fixture.runner->gate->block = true;
   const auto created =
       Post(service, "/v1/audio/music", R"({"prompt":"a","duration":1})");
@@ -913,12 +922,14 @@ void TestJobLifecycle() {
   fixture.runner->gate->WaitEntered();
   const auto running = Json(Get(service, "/v1/audio/music/" + id));
   Check(running.member_str("status") == "in_progress", "in progress");
+  CheckCounts(service, 0, 1, "one job running");
   ExpectError(Get(service, "/v1/audio/music/" + id + "/content"), 409, "",
               "content before completion");
   // One queued job fits; the next is refused.
   const auto queued =
       Post(service, "/v1/audio/music", R"({"prompt":"b","duration":1})");
   Check(queued.status == 202, "second job queued");
+  CheckCounts(service, 1, 1, "one running, one queued");
   ExpectError(
       Post(service, "/v1/audio/music", R"({"prompt":"c","duration":1})"), 429,
       "", "queue full");
@@ -965,6 +976,7 @@ void TestJobLifecycle() {
   Check(WaitJob(service, "/v1/audio/music", second).member_str("status") ==
             "completed",
         "queued job ran");
+  CheckCounts(service, 0, 0, "idle once both jobs finished");
 }
 
 void TestCancellation() {

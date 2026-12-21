@@ -557,6 +557,35 @@ pub unsafe extern "C" fn gufo_video_jobs_known_model(name: *const u8, len: usize
     })
 }
 
+/// Writes the queued and running job counts, read without the service lock.
+/// `false` when `jobs` is null.
+///
+/// # Safety
+/// `jobs` is null or a live service; `queued` and `running` are null or
+/// valid for a write.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_video_jobs_counts(
+    jobs: *const GufoVideoJobs,
+    queued: *mut u64,
+    running: *mut u64,
+) -> bool {
+    guard_or(false, || {
+        // SAFETY: as the caller guarantees.
+        let jobs = unsafe { jobs.as_ref() }?;
+        let (queued_jobs, running_jobs) = jobs.service.counts();
+        // SAFETY: as the caller guarantees.
+        if let Some(out) = unsafe { queued.as_mut() } {
+            *out = queued_jobs as u64;
+        }
+        // SAFETY: as the caller guarantees.
+        if let Some(out) = unsafe { running.as_mut() } {
+            *out = running_jobs as u64;
+        }
+        Some(true)
+    })
+}
+
 /// Creates the storage directory, recovers its completed jobs and starts the
 /// worker; null on failure, with an error through `set_error` unless the
 /// failure is internal.

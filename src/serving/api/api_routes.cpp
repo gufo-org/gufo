@@ -362,6 +362,31 @@ HttpResponse DeviceLost() {
   return {.status = 503, .reason = "Service Unavailable", .body = body.dump()};
 }
 
+// A server that runs jobs reports them in its health and readiness bodies: a
+// job runs after its POST has answered, with no request open, so a proxy that
+// starts and stops servers on demand (llama-swap) otherwise reads a busy
+// server as idle and stops it mid-job (#2291). The counts are atomics, cheap
+// enough for the slot-free health poll.
+void AddJobCounts(json::Value& body, const VideoJobService* video,
+                  const MediaService* media) {
+  if (video == nullptr && media == nullptr)
+    return;
+  std::uint64_t queued = 0;
+  std::uint64_t running = 0;
+  if (video != nullptr) {
+    const auto counts = video->counts();
+    queued += counts.queued;
+    running += counts.running;
+  }
+  if (media != nullptr) {
+    const auto counts = media->job_counts();
+    queued += counts.queued;
+    running += counts.running;
+  }
+  body["jobs_queued"] = queued;
+  body["jobs_running"] = running;
+}
+
 HttpResponse NotImplemented(const HttpRequest&, TextGenerationBackend&) {
   return Err(501, "Not Implemented",
              "endpoint not implemented on this text model", "server_error",
@@ -1739,6 +1764,7 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
     } else {
       body["model"] = "minimax-h3";
     }
+    AddJobCounts(body, video_jobs_.get(), media_.get());
     return Ok(body);
   }
   if (req.method == "GET" &&
@@ -1892,6 +1918,7 @@ HttpResponse HttpServer::health_answer() {
     return DeviceLost();
   json::Value body = json::Value::object();
   body["status"] = "ok";
+  AddJobCounts(body, video_jobs_.get(), media_.get());
   return Ok(body);
 }
 
