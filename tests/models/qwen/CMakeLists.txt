@@ -25,7 +25,7 @@ set_tests_properties(qwen_tokenizer_model_test PROPERTIES
   LABELS "cpu;tokenization;qwen;external-model" SKIP_RETURN_CODE 77)
 add_qwen_cpu_test(qwen_chat_template_test
   tests/models/qwen/tokenization/chat_template_test.cpp
-  "cpu;tokenization;chat_template")
+  "cpu;tokenization;chat-template")
 target_compile_definitions(qwen_chat_template_test PRIVATE
   GUFO_QWEN38_CHAT_TEMPLATE_REFERENCE="${PROJECT_SOURCE_DIR}/src/families/qwen/text/reference/chat_template.jinja"
   GUFO_QWEN38_GENERATION_CHAT_TEMPLATE_REFERENCE="${PROJECT_SOURCE_DIR}/src/families/qwen/text/reference/chat_template-37561816.jinja"

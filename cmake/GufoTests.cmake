@@ -44,21 +44,31 @@ endfunction()
 
 # A test labelled `cpu` runs in a HIP-off build; one that needs a HIP build is
 # labelled `hip` instead, so `ctest -L cpu` and `-L hip` select by what a test
-# needs. Called once, after every test is registered; needs CMake 3.28 to read
-# another directory's tests.
+# needs. Labels use hyphens, not underscores. Called once, after every test is
+# registered; needs CMake 3.28 to read another directory's tests. Tests of
+# out-of-tree extensions are not checked: their labels are their own.
 function(gufo_check_test_labels)
   if(CMAKE_VERSION VERSION_LESS 3.28)
     return()
   endif()
+  get_property(external GLOBAL PROPERTY GUFO_EXTERNAL_WRAPPERS)
   set(directories ${PROJECT_SOURCE_DIR})
   set(wrong)
   while(directories)
     list(POP_FRONT directories directory)
+    if(directory IN_LIST external)
+      continue()
+    endif()
     get_property(children DIRECTORY ${directory} PROPERTY SUBDIRECTORIES)
     list(APPEND directories ${children})
     get_property(tests DIRECTORY ${directory} PROPERTY TESTS)
     foreach(test IN LISTS tests)
       get_property(labels TEST ${test} DIRECTORY ${directory} PROPERTY LABELS)
+      foreach(label IN LISTS labels)
+        if(label MATCHES "_")
+          list(APPEND wrong "${test} (label ${label}: use hyphens)")
+        endif()
+      endforeach()
       if("cpu" IN_LIST labels AND "hip" IN_LIST labels)
         list(APPEND wrong "${test} (both cpu and hip)")
       elseif(NOT ENGINE_ENABLE_HIP AND NOT "cpu" IN_LIST labels)
@@ -70,6 +80,6 @@ function(gufo_check_test_labels)
   endwhile()
   if(wrong)
     list(JOIN wrong "\n  " wrong)
-    message(FATAL_ERROR "Label each test cpu or hip (cmake/GufoTests.cmake):\n  ${wrong}")
+    message(FATAL_ERROR "Label each test cpu or hip, with hyphens (cmake/GufoTests.cmake):\n  ${wrong}")
   endif()
 endfunction()
