@@ -7,8 +7,7 @@ streaming its routed experts from the SSD, optionally sped up with Lucebox's
 DSpark drafter
 ([Lucebox/DeepSeek-V4.1-Flash-1214-ROCMFP-GGUF](https://huggingface.co/Lucebox/DeepSeek-V4.1-Flash-1214-ROCMFP-GGUF),
 MIT). `UD-Q2_K_XL` is more accurate than `UD-IQ2_XXS` and decodes slower;
-`UD-Q4_K_XL` is the most accurate and needs about 192 GiB of memory to run
-well.
+`UD-Q4_K_XL` is the most accurate and needs about 192 GiB of memory.
 
 - **Strix Halo (128 GiB):** run `UD-IQ2_XXS` (`deepseek41`), streamed, with
   DSpark ([command](#run)).
@@ -26,8 +25,7 @@ well.
 | All | DSpark drafter | 4.9 GB | | |
 | All | Image projector | 1.0 GB | | |
 
-Sizes match
-[Unsloth's requirements](https://unsloth.ai/docs/models/deepseek-v4.1-flash#deepseek-v4.1-flash-1214-requirements-1).
+Sizes match [Unsloth's requirements](https://unsloth.ai/docs/models/deepseek-v4.1-flash#deepseek-v4.1-flash-1214-requirements-1).
 **Engram** is an n-gram memory the model reads from the SSD, 24 rows per token,
 so it takes no model memory. It is the last shard, or shard 8 in `UD-Q4_K_XL`;
 to use Unsloth's 189 GiB `MXFP8` table with `UD-IQ2_XXS`, link it there ([ROCm notes](../internal/models/deepseek-v4.1-flash/ROCM.md#engram)).
@@ -41,16 +39,18 @@ weights resident and reads routed experts from the SSD into a cache that fills
 the free memory. Put the files on a fast NVMe drive. `--expert-cache-bytes N`
 caps the cache to leave memory for other work.
 
-Downloads can leave a file scattered on the drive. Rewriting each file once
-with a sequential copy makes expert reads faster (as of December 2026, 3.40 to
-3.67 GiB/s on Strix Halo). Do it while nothing else writes to the drive:
+Downloads can leave a file scattered on the drive. Rewriting each file once speeds
+up expert reads (as of December 2026, 3.40 to 3.67 GiB/s on Strix Halo). Stop Gufo
+first, or it keeps the old files on disk, and let nothing else write to the drive.
+The Hugging Face cache keeps its own copy of any file the install reused from it.
 
 ```sh
-DIR=~/.local/share/gufo/models/deepseek41
-find "$DIR" -name '*.gguf' | while read -r f; do
-  t=$(readlink -f "$f")
-  dd if="$t" of="$t.tmp" bs=16M iflag=direct oflag=direct conv=fsync &&
-    mv "$t.tmp" "$t"
+DIR=${GUFO_MODELS_DIR:-~/.local/share/gufo/models}
+DD=$(command -v gnudd || echo dd)  # Ubuntu 26.04's own dd fails on direct I/O
+find "$DIR/deepseek41/" -name '*.gguf' | while read -r f; do
+  "$DD" if="$f" of="$f.tmp" bs=16M iflag=direct oflag=direct conv=fsync &&
+    find "$DIR/" -samefile "$f" ! -path "$f" -exec ln -f "$f.tmp" {} \; &&
+    mv "$f.tmp" "$f"
 done
 gufo model verify deepseek41
 ```
