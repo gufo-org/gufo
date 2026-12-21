@@ -18,6 +18,7 @@
 #include <utility>
 
 #include "src/models/nemochonk_nano/hip/nemochonk_mega_misc.hpp"
+#include "src/models/nemochonk_nano/hip/nemochonk_mega_gdp.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_prefill.hpp"
 #include "src/models/nemochonk_nano/nemochonk_weights.hpp"
 
@@ -958,11 +959,13 @@ std::unique_ptr<Engine> Engine::Load(
           "side stream");
     for (auto* ev : {&e->fork_ev_, &e->lat_ev_, &e->join_ev_})
       Check(hipEventCreateWithFlags(ev, hipEventDisableTiming), "side events");
-    e->gdp_sync_ = Alloc<unsigned>(
-        hipk::GdpDecodeSyncBytes() / sizeof(unsigned), "GDP decode counters");
+    // Shared by GdpDecodeFused and GdpLayerMega (both leave it zeroed).
+    const std::size_t sync_bytes =
+        std::max(hipk::GdpDecodeSyncBytes(), hipk::GdpMegaSyncBytes());
+    e->gdp_sync_ =
+        Alloc<unsigned>(sync_bytes / sizeof(unsigned), "GDP decode counters");
     e->owned_.push_back(e->gdp_sync_);
-    Check(hipMemset(e->gdp_sync_, 0, hipk::GdpDecodeSyncBytes()),
-          "GDP decode counters");
+    Check(hipMemset(e->gdp_sync_, 0, sync_bytes), "GDP decode counters");
     return e;
   } catch (const std::exception& ex) {
     if (error != nullptr)
@@ -1528,11 +1531,56 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
                       nb.pre_exp_norm, sc.xs, eps, kLdE, kLdU, xa_f16(nb));
     sc.hc_read_ready = true;
   };
-  // Shortcut MoE: the router reads the streams the mixer reads, not its
-  // output, so a streamed block routes first and its experts are read from
-  // the drive while the mixer runs (PrepareExperts).
-  if (moe)
-    RouteEarly(b, sc, rows);
+  // Decode and verification GDP mixer in one launch: the projection and
+  // GdpDecodeFused's work; with one row also gdp_out and, when the block has
+  // an FFN and a next block, the deferred HC write/read.
+  auto mega = hipk::GdpMegaRan::kNo;
+  const auto gdp_mega = [&](Session::Gdp& g, float* snap) {
+    hipk::GdpMegaArgs a;
+    a.rows = rows;
+    a.proj_w = b.gdp_proj;
+    a.x = sc.xa;
+    a.ldx = kLdE;
+    a.proj = sc.proj;
+    a.ld_proj = Fused::kGdpRows;
+    a.hist = g.conv;
+    a.conv_w = b.gdp_conv;
+    a.conv = sc.conv;
+    a.conv_snap = snap != nullptr
+                      ? snap + (kMaxVerifyRows - 1) * kGdpStateFloats
+                      : nullptr;
+    a.tree_mode = sc.tree_mode;
+    a.alpha_off = Fused::kGdpAlpha;
+    a.beta_off = Fused::kGdpBeta;
+    a.a = b.gdp_a;
+    a.dt_bias = b.gdp_dt_bias;
+    a.beta = sc.beta;
+    a.g = sc.g;
+    a.state = g.state;
+    a.out = sc.o;
+    a.ldo = kLdGdp;
+    a.state_snap = snap;
+    a.gate = sc.proj + Fused::kGdpGate;
+    a.ld_gate = Fused::kGdpRows;
+    a.norm = b.gdp_norm;
+    a.eps = eps;
+    a.sync = gdp_sync_;
+    if (b.kind.ffn != Ffn::kNone && il + 1 < static_cast<int>(blocks_.size())) {
+      a.out_w = b.gdp_out;
+      a.y = sc.upd;
+      a.ldy = kLdU;
+      a.streams = sc.streams;
+      a.mix = b.hc_attn_mix;
+      a.write = b.hc_attn_write;
+      a.hc_read = b.hc_ffn_read;
+      a.hc_norm = b.ffn_norm;
+      a.xf = sc.xf;
+      a.ldxf = kLdE;
+      a.hc_eps = eps;
+    }
+    mega = hipk::GdpLayerMega(st, a);
+    return mega != hipk::GdpMegaRan::kNo;
+  };
   if (b.kind.mixer == Mixer::kGdp) {
     auto& g = s.gdp[il];
     float* snap = nullptr;
@@ -1578,6 +1626,9 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
                           ? lsnap + (kMaxVerifyRows - 1) * kGdpStateFloats
                           : nullptr);
       }
+    } else if (!sc.prefill && sc.captures == 0 && gdp_sync_ != nullptr &&
+               gdp_mega(g, snap)) {
+      fused = true;
     } else if (!sc.prefill && sc.captures == 0 && gdp_sync_ != nullptr) {
       // Decode and verification: the projection, then conv, prep,
       // recurrence and gated norm in one launch.
@@ -1642,8 +1693,9 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
       hipk::GdpGateNorm(st, sc.o, sc.proj + Fused::kGdpGate, Fused::kGdpRows,
                         b.gdp_norm, rows, eps, kLdGdp,
                         reinterpret_cast<_Float16*>(o16));
-    MmRead(sc, b.gdp_out, o16 != nullptr ? o16 : sc.o, o16 != nullptr, kLdGdp,
-           sc.upd, kLdU, rows, hipk::Epilogue::kStore);
+    if (mega != hipk::GdpMegaRan::kAll)
+      MmRead(sc, b.gdp_out, o16 != nullptr ? o16 : sc.o, o16 != nullptr, kLdGdp,
+             sc.upd, kLdU, rows, hipk::Epilogue::kStore);
   } else if (sc.lanes != nullptr) {
     BatchMixer(b, il, sc, rows);
   } else {
@@ -1657,7 +1709,9 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
   // block's last write applies it again, so the streams are read and written
   // once for both writes.
   const bool defer = il + 1 < static_cast<int>(blocks_.size());
-  if (defer) {
+  if (mega == hipk::GdpMegaRan::kAll) {
+    std::swap(sc.upd, sc.upd2);  // GdpLayerMega's HcWriteReadDeferred
+  } else if (defer) {
     hipk::HcWriteReadDeferred(st, sc.streams, rows, b.hc_attn_mix,
                               b.hc_attn_write, sc.upd, b.hc_ffn_read,
                               b.ffn_norm, sc.xf, eps, kLdE, kLdU, f16_reads);
