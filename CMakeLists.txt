@@ -1480,8 +1480,8 @@ endfunction()
   set_tests_properties(chat_request_test PROPERTIES
     LABELS "cpu;server;api;openai;correctness")
 
-  # The Rust embedding request decoder against the frozen C++ handler; no
-  # sockets or device.
+  # The Rust embedding request decoder with expected outcomes; no sockets or
+  # device.
   add_executable(embedding_request_test
     tests/serving/api/embedding_request_test.cpp)
   target_link_libraries(embedding_request_test PRIVATE gufo_http)
@@ -1489,8 +1489,8 @@ endfunction()
   set_tests_properties(embedding_request_test PROPERTIES
     LABELS "cpu;server;api;embedding;correctness")
 
-  # The Rust image request decoder against the frozen C++ handlers; no
-  # sockets, device or model.
+  # The Rust image request decoder with expected outcomes; no sockets, device
+  # or model.
   add_executable(image_request_test
     tests/serving/api/image_request_test.cpp)
   target_link_libraries(image_request_test PRIVATE gufo_http gufo_llm_cli)
@@ -1498,8 +1498,8 @@ endfunction()
   set_tests_properties(image_request_test PROPERTIES
     LABELS "cpu;server;api;image;correctness")
 
-  # The Rust speech request decoder against the frozen C++ handler; no
-  # sockets, device or model.
+  # The Rust speech request decoder with expected outcomes; no sockets,
+  # device or model.
   add_executable(speech_request_test
     tests/serving/api/speech_request_test.cpp)
   target_link_libraries(speech_request_test PRIVATE gufo_http)
@@ -1950,8 +1950,8 @@ endfunction()
     set_tests_properties(video_api_test PROPERTIES
       LABELS "cpu;server;api;video;minimax-h3;quality")
 
-    # The Rust video request decoder against the frozen C++ handler; no
-    # sockets, device, model or job storage.
+    # The Rust video request decoder with expected outcomes; no sockets,
+    # device, model or job storage.
     add_executable(video_request_test
       tests/serving/api/video_request_test.cpp
       src/serving/api/multipart.cpp
