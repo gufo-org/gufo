@@ -1927,7 +1927,13 @@ positions and speculative state participate in restoration and cache isolation.
 
 `GET /health` reports process liveness. `GET /ready` returns 503 until a model
 service is ready, then reports `status` and the active model. Both read the
-recorded device state without performing GPU work on each poll.
+recorded device state without performing GPU work on each poll. A server with
+a job queue (`gufo serve video` and the media servers) adds `jobs_queued` and
+`jobs_running` to both bodies, so a proxy that stops idle servers can see a job
+that runs after its `POST` answered (#2291). The queues publish the two counts
+as atomics whenever they change, under their own lock; the health answer reads
+them without it, so the liveness lane below never waits on a job queue's sweep
+or persist.
 
 A health poll that arrives with the connection budget spent is answered anyway,
 outside the request pipeline: the transport reads just its request line, and

@@ -234,6 +234,8 @@ void TestQueueLifecycleAndRecovery(const std::filesystem::path& root) {
           "first job enters in_progress");
     Check(running.job->progress >= 80 && running.job->progress < 100,
           "progress is monotonic and bounded before completion");
+    Check(service.counts().queued == 0 && service.counts().running == 1,
+          "counts report the running job");
 
     auto longer_request = Mp4Request("private prompt two");
     longer_request.seconds = "14.375";
@@ -242,6 +244,8 @@ void TestQueueLifecycleAndRecovery(const std::filesystem::path& root) {
     Check(second.result == VideoJobResult::kOk && second.job.has_value(),
           "one queued video job is admitted");
     completed_id = second.job->id;
+    Check(service.counts().queued == 1 && service.counts().running == 1,
+          "counts report the queued job");
     const auto saturated = service.Create(Mp4Request("third prompt"));
     Check(saturated.result == VideoJobResult::kQueueFull,
           "bounded queue rejects saturation");
@@ -263,6 +267,8 @@ void TestQueueLifecycleAndRecovery(const std::filesystem::path& root) {
         "queued job did not complete");
     const auto completed = service.Get(completed_id);
     Check(completed.job->progress == 100, "completed progress reaches 100");
+    Check(service.counts().queued == 0 && service.counts().running == 0,
+          "counts are zero once the queue is done");
     const auto content = service.Content(completed_id);
     Check(content.result == VideoJobResult::kOk &&
               content.content.has_value() &&

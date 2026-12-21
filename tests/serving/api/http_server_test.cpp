@@ -4375,6 +4375,15 @@ void TestMediaService() {
         SendParts("127.0.0.1", port, {"GET /ready HTTP/1.1\r\n\r\n"});
     ExpectStatus(ready, 200);
     assert(ready.find("\"model\":\"upscaler\"") != std::string::npos);
+    // Job servers report their queue to proxies that stop idle servers
+    // (#2291), in readiness and liveness alike.
+    assert(ready.find("\"jobs_queued\":0,\"jobs_running\":0") !=
+           std::string::npos);
+    const auto health =
+        SendParts("127.0.0.1", port, {"GET /health HTTP/1.1\r\n\r\n"});
+    ExpectStatus(health, 200);
+    assert(health.find("\"jobs_queued\":0,\"jobs_running\":0") !=
+           std::string::npos);
     const auto upscale = EmbeddingPost(
         port, "{}", "Content-Type: application/json\r\n", "/v1/videos/upscale");
     ExpectStatus(upscale, 400);
@@ -4460,6 +4469,8 @@ void TestDecisionService() {
         "127.0.0.1", port, {"GET " + std::string(path) + " HTTP/1.1\r\n\r\n"});
     ExpectStatus(reply, 200);
     assert(reply.find("d1-test") != std::string::npos);
+    // Only servers that run jobs report a queue.
+    assert(reply.find("jobs_queued") == std::string::npos);
   }
   server.stop();
 }

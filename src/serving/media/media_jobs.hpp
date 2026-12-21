@@ -109,6 +109,12 @@ enum class MediaJobResult : std::uint8_t {
   kIoError,
 };
 
+/// Jobs waiting in the queue and the one running, if any.
+struct MediaJobCounts {
+  std::uint64_t queued{0};
+  std::uint64_t running{0};
+};
+
 struct MediaJobFile {
   std::filesystem::path path;
   std::string media_type;
@@ -124,6 +130,9 @@ public:
 
   [[nodiscard]] bool ready() const noexcept;
   [[nodiscard]] const std::string& initialization_error() const noexcept;
+  /// Read without the store's lock, so health polls never wait on an expiry
+  /// sweep (#2291). A deleted job counts as running until its work returns.
+  [[nodiscard]] MediaJobCounts counts() const noexcept;
 
   struct Created {
     MediaJobResult result{MediaJobResult::kIoError};

@@ -10,7 +10,7 @@ use crate::storage;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 
@@ -107,6 +107,10 @@ pub(crate) struct Shared<H: Host> {
     pub artifact_ttl: i64,
     pub state: Mutex<State<H::Payload>>,
     pub wake: Condvar,
+    /// The queue length and the running job count (0 or 1) as of the last
+    /// change, so `/health` and `/ready` read them without the lock (#2291).
+    pub queued: AtomicUsize,
+    pub running: AtomicUsize,
 }
 
 impl<H: Host> Shared<H> {
@@ -114,6 +118,13 @@ impl<H: Host> Shared<H> {
         // A panic while holding it leaves the state as consistent as the
         // C++ service left it after an exception.
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Publishes the queue length and whether a job runs. Callers hold the
+    /// lock and call it after changing either.
+    pub fn publish_counts(&self, state: &State<H::Payload>) {
+        self.queued.store(state.queue.len(), Ordering::Release);
+        self.running.store(usize::from(state.active.is_some()), Ordering::Release);
     }
 
     pub fn persist(&self, snapshot: &Snapshot) -> Result<(), String> {
@@ -173,6 +184,7 @@ impl<H: Host> Shared<H> {
         message: &str,
     ) -> bool {
         state.active = None;
+        self.publish_counts(state);
         let Some(job) = state.jobs.get_mut(id) else { return false };
         snapshot.status = Status::Failed;
         snapshot.completed_at = self.now_or_system();
@@ -310,6 +322,8 @@ impl<H: Host> Service<H> {
                 stop: false,
             }),
             wake: Condvar::new(),
+            queued: AtomicUsize::new(0),
+            running: AtomicUsize::new(0),
         });
         shared.recover(&mut shared.lock())?;
         let runner = Arc::clone(&shared);
@@ -327,6 +341,13 @@ impl<H: Host> Service<H> {
 
     pub(crate) fn host(&self) -> &H {
         &self.shared.host
+    }
+
+    /// Queued jobs and running jobs (0 or 1), read without the lock so a
+    /// health poll never waits on a sweep or a persist (#2291). A deleted
+    /// job still counts as running until the worker is done with it.
+    pub fn counts(&self) -> (usize, usize) {
+        (self.shared.queued.load(Ordering::Acquire), self.shared.running.load(Ordering::Acquire))
     }
 
     /// Admits a job: checks it, stages its keyframes in a new job
@@ -420,6 +441,7 @@ impl<H: Host> Service<H> {
                 },
             );
             state.queue.push_back(id.clone());
+            shared.publish_counts(&state);
             snapshot
         };
         shared.log(
@@ -474,6 +496,7 @@ impl<H: Host> Service<H> {
             };
             let was_active = state.active.as_deref() == Some(id);
             state.queue.retain(|queued| queued != id);
+            shared.publish_counts(&state);
             let Some(mut job) = state.jobs.remove(id) else {
                 return refused(Refusal::NotFound, "video job not found");
             };

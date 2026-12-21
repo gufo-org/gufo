@@ -44,6 +44,7 @@ fn next<H: Host>(shared: &Shared<H>) -> Option<Started<H::Payload>> {
             return None;
         }
         let Some(id) = state.queue.pop_front() else { continue };
+        shared.publish_counts(&state);
         let Some(job) = state.jobs.get_mut(&id) else { continue };
         if job.flags.deleted.load(Ordering::Relaxed) {
             continue;
@@ -52,6 +53,7 @@ fn next<H: Host>(shared: &Shared<H>) -> Option<Started<H::Payload>> {
         job.snapshot.progress = 1;
         let snapshot = job.snapshot.clone();
         state.active = Some(id.clone());
+        shared.publish_counts(&state);
         if shared.persist(&snapshot).is_err() {
             let message = "cannot persist video job transition";
             shared.fail(&mut state, &id, snapshot, "storage_error", message);
@@ -210,6 +212,7 @@ fn process<H: Host>(shared: &Shared<H>, started: Started<H::Payload>) {
     let (finished, deleted) = {
         let mut state = shared.lock();
         state.active = None;
+        shared.publish_counts(&state);
         let job = state.jobs.get_mut(&id).filter(|_| !flags.deleted.load(Ordering::Relaxed));
         match job {
             None => (Snapshot::default(), true),

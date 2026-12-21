@@ -536,6 +536,29 @@ fn a_job_runs_completes_and_is_deleted() {
 }
 
 #[test]
+fn counts_follow_the_queue_and_the_running_job() {
+    let fixture = Fixture::new("counts", 2);
+    let service = fixture.service();
+    assert_eq!(service.counts(), (0, 0));
+    fixture.create(video()).unwrap();
+    fixture.host.wait_calls(1);
+    assert_eq!(service.counts(), (0, 1));
+    fixture.create(video()).unwrap();
+    fixture.create(video()).unwrap();
+    assert_eq!(service.counts(), (2, 1));
+    // A queued job deleted leaves the count at once.
+    service.delete(id(3).as_bytes()).unwrap();
+    assert_eq!(service.counts(), (1, 1));
+    // The worker takes the next job when the first finishes.
+    fixture.host.release(Outcome::Succeed);
+    fixture.host.wait_calls(2);
+    assert_eq!(service.counts(), (0, 1));
+    fixture.host.release(Outcome::Succeed);
+    assert_eq!(fixture.finish(&id(2)).status, Status::Completed);
+    assert_eq!(service.counts(), (0, 0));
+}
+
+#[test]
 fn failures_frames_and_expiry() {
     let fixture = Fixture::new("outcomes", 1);
     fixture.create(video()).unwrap();
