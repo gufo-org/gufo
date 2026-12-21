@@ -12,6 +12,12 @@ This launcher preprocesses the host pass and the device pass of every
 key, whatever ccache records. If a pass cannot be preprocessed, the object
 compiles without ccache.
 
+ccache refuses any compile that mixes -Xarch_host and -Xarch_device ("too
+hard") and drops -Xarch_<target> options it has no -arch for. ccache gets
+each -Xarch_<name> <value> pair as two options of its own, which it hashes
+and passes on untouched; CCC_OVERRIDE_OPTIONS has the clang driver turn them
+back into the original pair in place, so clang runs the same command.
+
 Usage: python hip_ccache_device.py <ccache> <clang++> <args>
 with the object given as -o <path>.
 """
@@ -24,6 +30,33 @@ ARCH = "--offload-arch="
 # value says whether the option's argument is a separate word.
 DROPPED = {"-c": False, "-MD": False, "-MMD": False, "-MP": False,
            "-o": True, "-MF": True, "-MT": True, "-MQ": True}
+
+
+# The clang driver edits its own command line by these regular expressions
+# ("#": silently): "--gufo-xarch=<name>" becomes "-Xarch_<name>" and
+# "--gufo-xarch-value=<value>" becomes "<value>".
+XARCH = "-Xarch_"
+XARCH_NAME = "--gufo-xarch="
+XARCH_VALUE = "--gufo-xarch-value="
+XARCH_RESTORE = f"# s/^{XARCH_NAME}/{XARCH}/ s/^{XARCH_VALUE}//"
+
+
+def hide_xarch(args):
+    """`args` with every -Xarch_<name> <value> pair in the form ccache
+    accepts, or None when there is none to hide."""
+    hidden = []
+    changed = False
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg.startswith(XARCH) and len(arg) > len(XARCH) and i + 1 < len(args):
+            hidden += [XARCH_NAME + arg[len(XARCH):], XARCH_VALUE + args[i + 1]]
+            changed = True
+            i += 2
+        else:
+            hidden.append(arg)
+            i += 1
+    return hidden if changed else None
 
 
 def pass_command(compiler, args, arch, output):
@@ -80,6 +113,11 @@ def main(argv):
         env = dict(os.environ)
         extra = [env["CCACHE_EXTRAFILES"]] if env.get("CCACHE_EXTRAFILES") else []
         env["CCACHE_EXTRAFILES"] = os.pathsep.join(extra + passes)
+        # An edit list of the caller's own is left alone, with the options.
+        hidden = None if "CCC_OVERRIDE_OPTIONS" in env else hide_xarch(args)
+        if hidden is not None:
+            env["CCC_OVERRIDE_OPTIONS"] = XARCH_RESTORE
+            args = hidden
         # An empty base_dir keeps the compile's paths as given, so the object
         # is the one a build without ccache produces: device code embeds
         # __FILE__, and a rewritten path changes the code object.
