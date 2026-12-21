@@ -179,12 +179,11 @@ public:
       std::string* error_msg = nullptr,
       const distributed::TpPartition* partition = nullptr);
   /// Streams tensors from `source`'s regions; tensors with format_state go
-  /// through WeightSource::Upload. `dflash`: the DFlash2 drafter will be
-  /// attached, so with no MTP block output() is a Q6_K head as stored.
+  /// through WeightSource::Upload.
   [[nodiscard]] static std::unique_ptr<DeviceModel> Upload(
       const ModelWeights& weights, const MtpWeights* mtp,
       ext::qwen::qwen4exp::WeightSource& source,
-      std::string* error_msg = nullptr, bool dflash = false,
+      std::string* error_msg = nullptr,
       const distributed::TpPartition* partition = nullptr);
 
   const Config& config() const noexcept { return config_; }
@@ -192,8 +191,8 @@ public:
   const DeviceTensor& output() const noexcept { return output_; }
   /// The output head as the GGUF stores it when that is Q6_K, which the
   /// executor projects every head row through (output() then holds its Q8_0
-  /// re-encoding for the MTP draft tables, or with DFlash2 and no MTP block
-  /// the same Q6_K tensor); empty otherwise.
+  /// re-encoding for the MTP draft tables, or with no MTP block the same
+  /// Q6_K tensor); empty otherwise.
   const DeviceTensor& output_q6k() const noexcept { return output_q6k_; }
   /// The leading output() rows the MTP draft head scores (see
   /// draft_vocab.hpp): a Q4_K copy of a Q8_0 head, else those rows in
@@ -312,7 +311,7 @@ private:
       const ModelWeights& weights, const MtpWeights* mtp,
       std::vector<core::GgufMappedRegion> shards, std::uint32_t trunk_shards,
       ext::qwen::qwen4exp::WeightSource* source, std::string* error_msg,
-      bool dflash, const distributed::TpPartition* partition);
+      const distributed::TpPartition* partition);
 
   Config config_;
   DeviceTensor token_embd_;

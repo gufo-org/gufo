@@ -228,7 +228,7 @@ std::shared_ptr<Model> Model::Load(
       return nullptr;
   }
   m->device_ = rocm::DeviceModel::Upload(*m->weights_, m->mtp_weights_.get(),
-                                         *m->source_, error_msg, dflash,
+                                         *m->source_, error_msg,
                                          partition ? &*partition : nullptr);
   if (!m->device_) {
     return nullptr;
