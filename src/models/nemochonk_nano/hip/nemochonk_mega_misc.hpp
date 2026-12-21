@@ -73,9 +73,10 @@ void MtpResidualNorm(hipStream_t s, const float* mx, const float* upd,
                      const float* w1, float* out1, int ldo, float eps);
 
 /// res += upd (whole rows of ld), then RmsNorm of the last row with w to out
-/// when out is not null, in one launch.
+/// when out is not null (of every row t to out[t][3072] with `every_row`),
+/// in one launch.
 void MtpOutput(hipStream_t s, float* res, const float* upd, int ld, int rows,
-               const float* w, float* out, float eps);
+               const float* w, float* out, float eps, bool every_row = false);
 
 /// ArgmaxRows without the probability for rows of 262,144 values (ld a
 /// multiple of 4, x 16-byte aligned, at most 16 rows): the same ids. False

@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "src/models/nemochonk_nano/hip/nemochonk_draft_head.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_kernels.hpp"
 
 namespace gufo::models::nemochonk::hipk {
@@ -61,5 +62,13 @@ struct GdpBatchArgs {
 /// compute them. Returns false (launching nothing) for unsupported shapes.
 bool GdpBatchMega(hipStream_t s, const GdpBatchArgs& a);
 std::size_t GdpBatchSyncBytes();
+
+/// SignScoresChunkTop (k 3072) of each of `lanes` (1..kBatchMaxLanes) rows
+/// x + l ldx, to ids + l ld_ids, reading the sign bits once for all of them:
+/// each lane's scores add the same table entries in the same order, so its
+/// ids are the ones SignScoresChunkTop gives for that row.
+void SignScoresChunkTopLanes(hipStream_t s, const SignMatrix& w, const float* x,
+                             int ldx, int lanes, int k, std::int32_t* ids,
+                             int ld_ids);
 
 }  // namespace gufo::models::nemochonk::hipk

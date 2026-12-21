@@ -170,12 +170,31 @@ public:
   [[nodiscard]] bool SupportsSampledProposals() const noexcept override {
     return true;
   }
+  /// The sessions of one engine draft their MTP steps together
+  /// (Engine::MtpDraftLanes): every proposal is the one its own request
+  /// gives.
+  [[nodiscard]] std::vector<speculative::DraftProposal> ProposeBatch(
+      std::span<const speculative::DraftProposalRequest> requests) override;
 
 private:
   [[nodiscard]] speculative::DraftProposal Run(
       std::span<const sampling::TokenId> prompt_tokens,
       std::uint32_t current_pos, std::uint32_t max_tokens, float temperature,
       std::uint64_t* rng_state);
+  /// Run up to its MTP steps: the proposal when a lookup (or nothing)
+  /// drafts it, else the MTP steps to run (0: none).
+  [[nodiscard]] int Begin(std::span<const sampling::TokenId> prompt_tokens,
+                          std::uint32_t current_pos, std::uint32_t max_tokens,
+                          bool sampled, speculative::DraftProposal& proposal);
+  /// Adds an MTP step's draft to `proposal` (greedy: `pick`; sampled: the
+  /// kSampledCandidates candidates `top`, `topv`). False: no further step.
+  [[nodiscard]] bool TakeGreedy(speculative::DraftProposal& proposal,
+                                std::int32_t token, float prob,
+                                std::int32_t& last) const;
+  [[nodiscard]] bool TakeSampled(speculative::DraftProposal& proposal,
+                                 const std::int32_t* top, const float* topv,
+                                 float temperature, std::uint64_t* rng_state,
+                                 std::int32_t& last) const;
 
   NemoChonkVerifyShared* shared_;
   NemoChonkSlot* slot_;

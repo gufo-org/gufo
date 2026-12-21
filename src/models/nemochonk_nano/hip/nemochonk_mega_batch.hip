@@ -3,6 +3,8 @@
 // computed by the device code the separate kernels run.
 #include <hip/hip_runtime.h>
 
+#include <cmath>
+
 #include "src/models/nemochonk_nano/hip/nemochonk_kernels_common.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_mega_batch.hpp"
 
@@ -270,6 +272,199 @@ bool GdpBatchMega(hipStream_t s, const GdpBatchArgs& a) {
   else
     run.template operator()<false>();
   return true;
+}
+
+// ---- Draft shortlist of several rows ----------------------------------------
+
+namespace {
+
+constexpr int kSThreads = 1024;
+constexpr int kSWords = 3072 / 32;        // sign words of a row
+constexpr int kSLutFloats = kSWords * 128;  // 16 patterns of 8 groups a word
+
+/// Entry e of each row r of the sign table into acc[r]: the rows in pairs,
+/// a pair's two entries side by side (plane r / 2 of `plane` pairs).
+template <int kR>
+__device__ __forceinline__ void SignLookup(const float* lut, int plane,
+                                           unsigned e, float (&acc)[kR]) {
+  if constexpr (kR == 1) {
+    acc[0] += lut[e];
+  } else {
+#pragma unroll
+    for (int q = 0; q < kR / 2; ++q) {
+      const float2 v = reinterpret_cast<const float2*>(lut)[q * plane + e];
+      acc[2 * q] += v.x;
+      acc[2 * q + 1] += v.y;
+    }
+  }
+}
+
+/// SignScoresChunkTopKernel for `rows` (at most kR: 1 or even) rows at
+/// once. The sign table holds each entry of two rows side by side (one
+/// conflict-free 8-byte LDS read for both) in slices of kSWords / kR words,
+/// so all rows' slices fit the one table's 48 KiB; each row still adds its
+/// 768 group entries in group order, and its selection is the single-row
+/// kernel's.
+template <int kR>
+__global__ __launch_bounds__(kSThreads, 1) void SignChunkTopLanesKernel(
+    const std::uint32_t* __restrict__ bits, const float* __restrict__ scale,
+    int n, const float* __restrict__ x, int ldx, int rows, int k,
+    std::int32_t* __restrict__ ids, int ld_ids) {
+  constexpr int kSlice = kSWords / kR;
+  static_assert(kR * kSlice * 128 <= kSLutFloats);
+  __shared__ __align__(16) float lut[kR * kSlice * 128];
+  __shared__ float s_v[kR][kSThreads / kWave];
+  __shared__ int s_i[kR][kSThreads / kWave];
+  __shared__ int s_pick[kR];
+  const int tid = threadIdx.x;
+  const int lane = tid % kWave, wave = tid / kWave;
+  const int num_chunks = (n + 2 * kSThreads - 1) / (2 * kSThreads);
+  for (int chunk = blockIdx.x; chunk < num_chunks; chunk += gridDim.x) {
+    const int base = chunk * (2 * kSThreads);
+    const int r0 = base + tid;
+    const int r1 = base + kSThreads + tid;
+    const bool valid0 = r0 < n;
+    const bool valid1 = r1 < n;
+    float acc0[kR], acc1[kR];
+#pragma unroll
+    for (int r = 0; r < kR; ++r) {
+      acc0[r] = 0.0f;
+      acc1[r] = 0.0f;
+    }
+    for (int w0 = 0; w0 < kSWords; w0 += kSlice) {
+      const int nw = min(kSlice, kSWords - w0);
+      __syncthreads();  // the previous slice's (or chunk's) readers
+      const int plane = nw * 128;  // entries of a slice
+      for (int e = tid; e < kR * plane; e += kSThreads) {
+        // Padding rows (r >= rows) repeat row 0; nothing reads them.
+        const int pair = e / (2 * plane), rem = e % (2 * plane);
+        const int r = kR == 1 ? 0 : 2 * pair + rem % 2;
+        const int ge = kR == 1 ? e : rem / 2;
+        const int g = ge / 16, v = ge % 16;
+        const float* xp = x + static_cast<std::size_t>(r < rows ? r : 0) * ldx +
+                          4 * (w0 * 8 + g);
+        float t = (v & 1) ? xp[0] : -xp[0];
+        t += (v & 2) ? xp[1] : -xp[1];
+        t += (v & 4) ? xp[2] : -xp[2];
+        t += (v & 8) ? xp[3] : -xp[3];
+        lut[e] = t;
+      }
+      __syncthreads();
+      for (int w = 0; w < nw; ++w) {
+        const std::size_t woff = static_cast<std::size_t>(w0 + w) * n;
+        const std::uint32_t word0 = valid0 ? bits[woff + r0] : 0u;
+        const std::uint32_t word1 = valid1 ? bits[woff + r1] : 0u;
+#pragma unroll
+        for (int j = 0; j < 8; ++j)
+          SignLookup<kR>(lut, plane,
+                         w * 128 + j * 16 + ((word0 >> (4 * j)) & 15u), acc0);
+#pragma unroll
+        for (int j = 0; j < 8; ++j)
+          SignLookup<kR>(lut, plane,
+                         w * 128 + j * 16 + ((word1 >> (4 * j)) & 15u), acc1);
+      }
+    }
+    // Every row's selection in each round: the same picks as row by row
+    // (the largest value, then the lowest id: one order, any reduction).
+    float v0[kR], v1[kR];
+#pragma unroll
+    for (int r = 0; r < kR; ++r) {
+      v0[r] = valid0 ? scale[r0] * acc0[r] : -INFINITY;
+      v1[r] = valid1 ? scale[r1] * acc1[r] : -INFINITY;
+      if (v0[r] != v0[r])
+        v0[r] = -INFINITY;
+      if (v1[r] != v1[r])
+        v1[r] = -INFINITY;
+    }
+    for (int round = 0; round < k; ++round) {
+#pragma unroll
+      for (int r = 0; r < kR; ++r) {
+        if (r >= rows)
+          break;
+        float bv = v0[r];
+        int bi = r0;
+        if (v1[r] > bv || (v1[r] == bv && r1 < bi)) {
+          bv = v1[r];
+          bi = r1;
+        }
+#pragma unroll
+        for (int off = kWave / 2; off > 0; off /= 2) {
+          const float ov = __shfl_xor(bv, off, kWave);
+          const int oi = __shfl_xor(bi, off, kWave);
+          if (ov > bv || (ov == bv && oi < bi)) {
+            bv = ov;
+            bi = oi;
+          }
+        }
+        if (lane == 0) {
+          s_v[r][wave] = bv;
+          s_i[r][wave] = bi;
+        }
+      }
+      __syncthreads();
+      if (wave < rows) {
+        float bv = s_v[wave][lane];
+        int bi = s_i[wave][lane];
+#pragma unroll
+        for (int off = kWave / 2; off > 0; off /= 2) {
+          const float ov = __shfl_xor(bv, off, kWave);
+          const int oi = __shfl_xor(bi, off, kWave);
+          if (ov > bv || (ov == bv && oi < bi)) {
+            bv = ov;
+            bi = oi;
+          }
+        }
+        if (lane == 0) {
+          const int pick = bi < n ? bi : base;
+          ids[static_cast<std::size_t>(wave) * ld_ids + chunk * k + round] =
+              pick;
+          s_pick[wave] = pick;
+        }
+      }
+      __syncthreads();
+#pragma unroll
+      for (int r = 0; r < kR; ++r) {
+        if (r >= rows)
+          break;
+        const int pick = s_pick[r];
+        if (r0 == pick)
+          v0[r] = -INFINITY;
+        if (r1 == pick)
+          v1[r] = -INFINITY;
+      }
+    }
+  }
+}
+
+}  // namespace
+
+void SignScoresChunkTopLanes(hipStream_t s, const SignMatrix& w,
+                             const float* x, int ldx, int lanes, int k,
+                             std::int32_t* ids, int ld_ids) {
+  if (w.k != 3072 || w.n <= 0 || k <= 0 || lanes < 1 ||
+      lanes > kBatchMaxLanes)
+    return;
+  // SignScoresChunkTop's grid: at most one block a WGP, the same number of
+  // chunks each.
+  const unsigned chunks = (static_cast<unsigned>(w.n) + 2 * kSThreads - 1) /
+                          (2 * kSThreads);
+  constexpr unsigned kWgps = 40;
+  const unsigned per = (chunks + kWgps - 1) / kWgps;
+  const unsigned grid = (chunks + per - 1) / per;
+  const auto run = [&]<int kR>() {
+    SignChunkTopLanesKernel<kR><<<grid, kSThreads, 0, s>>>(
+        w.bits, w.scale, w.n, x, ldx, lanes, k, ids, ld_ids);
+  };
+  if (lanes == 1)
+    run.template operator()<1>();
+  else if (lanes <= 2)
+    run.template operator()<2>();
+  else if (lanes <= 4)
+    run.template operator()<4>();
+  else if (lanes <= 6)
+    run.template operator()<6>();
+  else
+    run.template operator()<8>();
 }
 
 std::size_t GdpBatchSyncBytes() {

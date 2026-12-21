@@ -266,7 +266,8 @@ __global__ __launch_bounds__(256) void MtpResidualNormKernel(
 /// row's block also RMS-normalizes the sum with w into out (when not null).
 __global__ __launch_bounds__(256) void MtpOutputKernel(
     float* __restrict__ res, const float* __restrict__ upd, int ld,
-    const float* __restrict__ w, float* __restrict__ out, float eps) {
+    const float* __restrict__ w, float* __restrict__ out, float eps,
+    bool every_row) {
   __shared__ float red[32];
   const int t = blockIdx.x;
   const std::size_t r = static_cast<std::size_t>(t) * ld;
@@ -279,7 +280,11 @@ __global__ __launch_bounds__(256) void MtpOutputKernel(
   }
   for (int i = kMtpDim + threadIdx.x; i < ld; i += 256)
     res[r + i] = res[r + i] + upd[r + i];
-  if (out != nullptr && t + 1 == static_cast<int>(gridDim.x))
+  if (out != nullptr && every_row)
+    RmsNormRegs<kMtpDim>(xv, w, eps, red, [&](int i, float v) {
+      out[static_cast<std::size_t>(t) * kMtpDim + i] = v;
+    });
+  else if (out != nullptr && t + 1 == static_cast<int>(gridDim.x))
     RmsNormRegs<kMtpDim>(xv, w, eps, red, [&](int i, float v) { out[i] = v; });
 }
 
@@ -1073,9 +1078,10 @@ void MtpResidualNorm(hipStream_t s, const float* mx, const float* upd,
 }
 
 void MtpOutput(hipStream_t s, float* res, const float* upd, int ld, int rows,
-               const float* w, float* out, float eps) {
+               const float* w, float* out, float eps, bool every_row) {
   if (rows > 0)
-    MtpOutputKernel<<<rows, 256, 0, s>>>(res, upd, ld, w, out, eps);
+    MtpOutputKernel<<<rows, 256, 0, s>>>(res, upd, ld, w, out, eps,
+                                         every_row);
 }
 
 bool ArgmaxFast(hipStream_t s, const float* x, int ld, int n, int rows,

@@ -249,15 +249,18 @@ __global__ __launch_bounds__(kSignThreads, 1) void SignScoresChunkTopKernel(
   }
 }
 
-/// One wave per gathered row.
+/// One wave per gathered row; blockIdx.y picks the lane (its rows, x and y).
 __global__ __launch_bounds__(256) void GatherGemvQ8Kernel(
     const std::int8_t* __restrict__ qs, const __half* __restrict__ d, int k,
     int ldq, const std::int32_t* __restrict__ rows, int m,
-    const float* __restrict__ x, float* __restrict__ y) {
+    const float* __restrict__ x, int ldx, float* __restrict__ y) {
   const int lane = threadIdx.x % kWave;
   const int j = blockIdx.x * (blockDim.x / kWave) + threadIdx.x / kWave;
   if (j >= m)
     return;
+  rows += static_cast<std::size_t>(blockIdx.y) * m;
+  x += static_cast<std::size_t>(blockIdx.y) * ldx;
+  y += static_cast<std::size_t>(blockIdx.y) * m;
   const int row = rows[j];
   const int blocks = k / 32;
   float acc = 0.0f;
@@ -293,10 +296,15 @@ __global__ __launch_bounds__(256) void GatherGemvQ8Kernel(
 
 constexpr int kPickThreads = 1024;
 
-/// One block: the argmax (lowest index on ties) and its softmax probability.
+/// One block a lane: the argmax (lowest index on ties) and its softmax
+/// probability.
 __global__ __launch_bounds__(kPickThreads) void ShortlistPickKernel(
     const float* __restrict__ logits, const std::int32_t* __restrict__ ids,
     int m, std::int32_t* __restrict__ token, float* __restrict__ prob) {
+  logits += static_cast<std::size_t>(blockIdx.x) * m;
+  ids += static_cast<std::size_t>(blockIdx.x) * m;
+  token += blockIdx.x;
+  prob += blockIdx.x;
   __shared__ float s_v[kPickThreads / kWave];
   __shared__ int s_i[kPickThreads / kWave];
   __shared__ float s_sum[kPickThreads / kWave];
@@ -402,13 +410,29 @@ void GatherGemvQ8(hipStream_t s, const Q8Matrix& w, const std::int32_t* rows,
                   int m, const float* x, float* y) {
   if (m > 0)
     GatherGemvQ8Kernel<<<Blocks(m, 256 / kWave), 256, 0, s>>>(
-        w.qs, w.d, w.k, w.ldq, rows, m, x, y);
+        w.qs, w.d, w.k, w.ldq, rows, m, x, 0, y);
+}
+
+void GatherGemvQ8Lanes(hipStream_t s, const Q8Matrix& w,
+                       const std::int32_t* rows, int m, const float* x,
+                       int ldx, int lanes, float* y) {
+  if (m > 0 && lanes > 0)
+    GatherGemvQ8Kernel<<<dim3(Blocks(m, 256 / kWave), lanes), 256, 0, s>>>(
+        w.qs, w.d, w.k, w.ldq, rows, m, x, ldx, y);
 }
 
 void ShortlistPick(hipStream_t s, const float* logits,
                    const std::int32_t* ids, int m, std::int32_t* token,
                    float* prob) {
   ShortlistPickKernel<<<1, kPickThreads, 0, s>>>(logits, ids, m, token, prob);
+}
+
+void ShortlistPickLanes(hipStream_t s, const float* logits,
+                        const std::int32_t* ids, int m, int lanes,
+                        std::int32_t* token, float* prob) {
+  if (lanes > 0)
+    ShortlistPickKernel<<<lanes, kPickThreads, 0, s>>>(logits, ids, m, token,
+                                                       prob);
 }
 
 void MapIds(hipStream_t s, const std::int32_t* table, std::int32_t* idx,

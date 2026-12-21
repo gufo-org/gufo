@@ -253,6 +253,7 @@ int main(int argc, char** argv) {
     struct Spec {
       std::vector<std::int32_t> tokens;
       std::vector<std::uint64_t> hashes;  // frontier logits after each step
+      std::vector<std::int32_t> drafted;  // every step's rows, drafts too
       std::size_t tokens_out = 0;
     };
     // The runner's drafting: greedy, depth kDraftDepth, gated.
@@ -269,6 +270,40 @@ int main(int argc, char** argv) {
         rows.push_back(pick.token);
         if (pick.prob < Engine::kDraftGate)
           break;
+      }
+      return rows;
+    };
+    // The same drafting for every session at once (MtpDraftGreedyBatch):
+    // each session's rows must be the ones drafts() gives it.
+    const auto drafts_batch = [&](std::span<Session* const> ss) {
+      std::vector<std::vector<std::int32_t>> rows(ss.size());
+      for (std::size_t i = 0; i < ss.size(); ++i) {
+        std::int32_t t = 0;
+        e->ArgmaxHost(ss[i]->logits(), 1, &t);
+        rows[i].push_back(t);
+      }
+      const int depth =
+          std::min<int>(Engine::kDraftDepth,
+                        Engine::kMaxBatchRows / static_cast<int>(vb) - 1);
+      std::vector<std::size_t> live(ss.size());
+      for (std::size_t i = 0; i < ss.size(); ++i)
+        live[i] = i;
+      for (int d = 0; d < depth && !live.empty(); ++d) {
+        std::vector<Session*> act;
+        std::vector<std::int32_t> last;
+        for (const std::size_t i : live) {
+          act.push_back(ss[i]);
+          last.push_back(rows[i].back());
+        }
+        std::vector<Engine::DraftPick> picks(act.size());
+        e->MtpDraftGreedyBatch(act, last, d, picks.data());
+        std::vector<std::size_t> next;
+        for (std::size_t j = 0; j < live.size(); ++j) {
+          rows[live[j]].push_back(picks[j].token);
+          if (picks[j].prob >= Engine::kDraftGate)
+            next.push_back(live[j]);
+        }
+        live = std::move(next);
       }
       return rows;
     };
@@ -292,6 +327,7 @@ int main(int argc, char** argv) {
         const auto t0 = std::chrono::steady_clock::now();
         for (std::size_t k = 0; k < gen; ++k) {
           const auto rows = drafts(*ss[i]);
+          one[i].drafted.insert(one[i].drafted.end(), rows.begin(), rows.end());
           e->Verify(*ss[i], rows, vl);
           std::int32_t best[Engine::kMaxVerifyRows];
           e->ArgmaxHost(vl, static_cast<int>(rows.size()), best);
@@ -314,10 +350,11 @@ int main(int argc, char** argv) {
         ptrs.push_back(s.get());
       const auto t0 = std::chrono::steady_clock::now();
       for (std::size_t k = 0; k < gen; ++k) {
-        std::vector<std::vector<std::int32_t>> rows;
+        const auto rows = drafts_batch(ptrs);
         std::vector<std::span<const std::int32_t>> spans;
-        for (auto* s : ptrs)
-          rows.push_back(drafts(*s));
+        for (std::size_t i = 0; i < vb; ++i)
+          all[i].drafted.insert(all[i].drafted.end(), rows[i].begin(),
+                                rows[i].end());
         std::size_t total = 0;
         for (auto& r : rows) {
           spans.emplace_back(r);
@@ -350,11 +387,13 @@ int main(int argc, char** argv) {
               .count();
     }
     std::size_t out = 0;
+    bool same_drafts = true;
     for (std::size_t i = 0; i < vb; ++i) {
       const bool same =
           one[i].tokens == all[i].tokens && one[i].hashes == all[i].hashes;
       if (!same)
         ++mismatches;
+      same_drafts = same_drafts && one[i].drafted == all[i].drafted;
       out += one[i].tokens.size();
       std::printf("spec session %zu (prompt %zu): %zu tokens, %s\n", i, vlen[i],
                   one[i].tokens.size(), same ? "identical" : "DIFFERS");
@@ -364,6 +403,101 @@ int main(int argc, char** argv) {
         "aggregate (x%.2f)\n",
         static_cast<double>(out) / one_s, static_cast<double>(out) / all_s,
         one_s / all_s);
+    std::printf("spec: batched drafts == per-session drafts: %s\n",
+                same_drafts ? "yes" : "NO");
+    if (!same_drafts)
+      ++mismatches;
+    // MtpDraftLanes against the single-session steps: greedy and top-k
+    // sessions mixed, step d drafting only sessions i with d <= i % 3, in
+    // reverse order on odd steps.
+    {
+      constexpr int kTop = 32;
+      constexpr int kSteps = 3;
+      struct Draws {
+        std::vector<std::int32_t> ids;
+        std::vector<float> vals;
+      };
+      const auto chain_steps = [](std::size_t i) {
+        return static_cast<int>(i % kSteps) + 1;
+      };
+      std::vector<Draws> ref(vb), got(vb);
+      std::vector<std::int32_t> next(vb);
+      {
+        auto ss = Prefilled(*e, all_ids, vlen);
+        for (std::size_t i = 0; i < vb; ++i) {
+          std::int32_t t = 0;
+          e->ArgmaxHost(ss[i]->logits(), 1, &t);
+          for (int d = 0; d < chain_steps(i); ++d) {
+            if (i % 2 == 1) {
+              std::int32_t ids[kTop];
+              float vals[kTop];
+              e->MtpDraftTop(*ss[i], t, d, kTop, ids, vals);
+              ref[i].ids.insert(ref[i].ids.end(), ids, ids + kTop);
+              ref[i].vals.insert(ref[i].vals.end(), vals, vals + kTop);
+              t = ids[0];
+            } else {
+              const auto pick = e->MtpDraftGreedy(*ss[i], t, d);
+              ref[i].ids.push_back(pick.token);
+              ref[i].vals.push_back(pick.prob);
+              t = pick.token;
+            }
+          }
+        }
+      }
+      {
+        auto ss = Prefilled(*e, all_ids, vlen);
+        for (std::size_t i = 0; i < vb; ++i)
+          e->ArgmaxHost(ss[i]->logits(), 1, &next[i]);
+        for (int d = 0; d < kSteps; ++d) {
+          std::vector<std::size_t> lanes;
+          for (std::size_t i = 0; i < vb; ++i)
+            if (d < chain_steps(i))
+              lanes.push_back(i);
+          if (d % 2 == 1)
+            std::reverse(lanes.begin(), lanes.end());
+          std::vector<Session*> act;
+          std::vector<std::int32_t> toks;
+          std::vector<int> top_k;
+          for (const std::size_t i : lanes) {
+            act.push_back(ss[i].get());
+            toks.push_back(next[i]);
+            top_k.push_back(i % 2 == 1 ? kTop : 0);
+          }
+          std::vector<Engine::DraftPick> picks(act.size());
+          std::vector<std::int32_t> ids(act.size() * Engine::kMaxDraftTop);
+          std::vector<float> vals(act.size() * Engine::kMaxDraftTop);
+          e->MtpDraftLanes(act, toks, d, top_k, picks.data(), ids.data(),
+                           vals.data());
+          for (std::size_t j = 0; j < lanes.size(); ++j) {
+            const std::size_t i = lanes[j];
+            if (i % 2 == 1) {
+              const std::size_t o = j * Engine::kMaxDraftTop;
+              got[i].ids.insert(got[i].ids.end(), ids.begin() + o,
+                                ids.begin() + o + kTop);
+              got[i].vals.insert(got[i].vals.end(), vals.begin() + o,
+                                 vals.begin() + o + kTop);
+              next[i] = ids[o];
+            } else {
+              got[i].ids.push_back(picks[j].token);
+              got[i].vals.push_back(picks[j].prob);
+              next[i] = picks[j].token;
+            }
+          }
+        }
+      }
+      bool same_lanes = true;
+      for (std::size_t i = 0; i < vb; ++i)
+        same_lanes = same_lanes && ref[i].ids == got[i].ids &&
+                     ref[i].vals.size() == got[i].vals.size() &&
+                     std::memcmp(ref[i].vals.data(), got[i].vals.data(),
+                                 ref[i].vals.size() * sizeof(float)) == 0;
+      std::printf(
+          "draft lanes (greedy and top %d, %d steps) == per session: "
+          "%s\n",
+          kTop, kSteps, same_lanes ? "yes" : "NO");
+      if (!same_lanes)
+        ++mismatches;
+    }
     (void)hipFree(vl);
   }
   const bool ok = mismatches == 0 && same_tokens;

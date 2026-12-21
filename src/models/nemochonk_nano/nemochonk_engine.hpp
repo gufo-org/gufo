@@ -443,6 +443,22 @@ public:
   /// (synchronizes).
   void MtpDraftTop(Session& s, std::int32_t token, int step, int k,
                    std::int32_t* ids, float* logits);
+  /// MtpDraftGreedy of up to kMaxVerifyBatch distinct sessions at once, one
+  /// MTP row each in one pass: picks[i] is what MtpDraftGreedy(*sessions[i],
+  /// tokens[i], step) returns (synchronizes). At step i > 0, every session
+  /// must have drafted step i - 1 in the previous batched call (any subset,
+  /// any order); the single-session calls keep their own steps.
+  void MtpDraftGreedyBatch(std::span<Session* const> sessions,
+                           std::span<const std::int32_t> tokens, int step,
+                           DraftPick* picks);
+  /// MtpDraftGreedyBatch with each session's own pick: top_k[i] == 0, its
+  /// MtpDraftGreedy pick to picks[i]; top_k[i] > 0 (at most kMaxDraftTop),
+  /// what MtpDraftTop(..., top_k[i], ...) gives, to ids and logits
+  /// [i][kMaxDraftTop] (host arrays; synchronizes).
+  void MtpDraftLanes(std::span<Session* const> sessions,
+                     std::span<const std::int32_t> tokens, int step,
+                     std::span<const int> top_k, DraftPick* picks,
+                     std::int32_t* ids, float* logits);
 
 private:
   struct Scratch;
@@ -480,7 +496,13 @@ private:
                   bool xq = false);
   /// The mixer of block `il` for a DecodeBatch (sc.batch): the projections
   /// for every row at once, each row's cache work on its own session.
+  /// il < 0: the MTP layer's mixer (each lane's session's MTP cache).
   void BatchMixer(const DeviceBlock& b, int il, Scratch& sc, int rows);
+  /// MtpDraft of every session (MtpDraftGreedyBatch): each session's
+  /// hidden to draft_hidden_ [step][i], its shortlist ids and logits to
+  /// sl_ids_ / sl_logits_ [i][kShortlist].
+  void MtpDraftBatch(std::span<Session* const> sessions,
+                     std::span<const std::int32_t> tokens, int step);
   /// Rows [row0, row0 + rows) of a batched pass: one session's tokens from
   /// pos0. `snap`: the lane's verification snapshots (Verify's layout).
   struct Lane {
@@ -612,17 +634,23 @@ private:
   /// skipped) when it applies, else Mm; on `st` (null: stream_).
   void Down(Scratch& sc, const DeviceBlock& b, const hipk::Q8Matrix& w,
             int rows, hipStream_t st = nullptr);
-  float* sl_scores_{};        // [kVocab]
-  std::int32_t* sl_ids_{};    // [kShortlist]
-  float* sl_logits_{};        // [kShortlist]
-  float* mtp_hidden_{};       // [kMaxVerifyRows][3072]
-  std::int32_t* pick_ids_{};  // [kMaxVerifyRows] device argmax results
+  float* sl_scores_{};      // [kVocab]
+  std::int32_t* sl_ids_{};  // [kMaxVerifyBatch][kShortlist]
+  float* sl_logits_{};      // [kMaxVerifyBatch][kShortlist]
+  float* mtp_hidden_{};     // [kMaxVerifyRows][3072]
+  // MtpDraftBatch: [kMaxVerifyRows steps][kMaxVerifyBatch][3072], and the
+  // sessions of each step's rows.
+  float* draft_hidden_{};
+  std::array<std::array<const Session*, kMaxVerifyBatch>, kMaxVerifyRows>
+      draft_rows_{};
+  std::int32_t* pick_ids_{};  // [kMaxBatchRows] device argmax results
   float* pick_prob_{};        // [kMaxVerifyRows]
-  std::int32_t* top_ids_{};   // [kMaxDraftTop] device MtpDraftTop results
-  float* top_vals_{};         // [kMaxDraftTop]
-  float* batch_logits_{};     // [kMaxBatchRows][vocab]
-  float* batch_snap_{};       // lanes 1.. of VerifyBatch (lane 0: snap_)
-  float* lane_h_{};           // [kMaxVerifyRows][3072]: a lane's xh_all
+  // [kMaxVerifyBatch][kMaxDraftTop] device MtpDraftTop results
+  std::int32_t* top_ids_{};
+  float* top_vals_{};
+  float* batch_logits_{};  // [kMaxBatchRows][vocab]
+  float* batch_snap_{};    // lanes 1.. of VerifyBatch (lane 0: snap_)
+  float* lane_h_{};        // [kMaxVerifyRows][3072]: a lane's xh_all
   std::vector<Lane> verify_lanes_;
   // Verification: recurrent state after each of the first rows - 1 rows,
   // per GDP block ordinal.
