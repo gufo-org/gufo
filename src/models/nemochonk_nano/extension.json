@@ -154,6 +154,13 @@
       ],
       "role": "test"
     },
+    "nemochonk_nano_rollback_check": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
     "nemochonk_nano_spec_check": {
       "requires": [
         "hip",

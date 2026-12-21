@@ -139,6 +139,15 @@ gufo_extension_target(
   LINK_LIBRARIES gufo_nemochonk_nano_hip hip::host
 )
 
+# GPU tool: every way a session can leave a Verify (kept prefixes, tree
+# branches, batches, prompt passes after it) == one-token decoding, logits and
+# recurrent state bit for bit.
+gufo_extension_target(
+  NAME nemochonk_nano_rollback_check
+  SOURCES tests/oracle/nemochonk_rollback_check.cpp
+  LINK_LIBRARIES gufo_nemochonk_nano_hip hip::host
+)
+
 # GPU test of the cache adapter: chunk invariance, capture/restore (with the
 # MTP rows and h_last), layered prefill and the mutation guard, bit for bit.
 # Needs the model, so not a ctest:
