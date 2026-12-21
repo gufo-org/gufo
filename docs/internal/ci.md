@@ -132,6 +132,15 @@ caches, but saves none: a tag's objects must not become `main`'s newest cache.
   PR merge commits and runs on other refs only pull.
 - **Windows builds** cache the SDK archive, IRON, NPU designs, the Loom runtime,
   the compiler cache and the vcpkg binary cache.
+- **The Arch Linux package check** (`arch-package.yml`) compiles the source as
+  `gufo-<version>/`, and that path is part of every compiler cache key, so a
+  release PR misses entries built as any other version. Nightly and after each
+  release, `main` builds itself as the predicted next version
+  (`tools/ci/next_release_version.py`, release-please's bump rule) and saves
+  `gufo-aur-ccache` under `main`, which the release PR restores. HIP sources
+  compile through `cmake/hip_ccache_device.py` there too. Only compiler output
+  is cached: the Loom runtime is still configured, built and installed on every
+  run, so the check keeps testing the recipe's Loom build.
 - **Devlab runners** download the verified bundles that the hosted builds
   produce; Windows uses the bundle from the same workflow run.
 

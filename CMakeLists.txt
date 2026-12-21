@@ -1742,6 +1742,11 @@ endfunction()
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/cache_growth_test.py)
   set_tests_properties(cache_growth_test PROPERTIES LABELS "cpu;repository" TIMEOUT 30)
 
+  add_test(NAME next_release_version_test
+    COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/next_release_version_test.py)
+  set_tests_properties(next_release_version_test PROPERTIES LABELS "cpu;repository" TIMEOUT 30)
+
   add_test(NAME hip_ccache_device_test
     COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/hip_ccache_device_test.py)

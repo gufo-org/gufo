@@ -113,7 +113,9 @@ Toolboxes' `publish_release.yml` handles the dispatch:
   community maintainer, from a recipe on Codeberg. Toolboxes keeps a copy in
   `aur/gufo`; `arch-package.yml` builds it against every release pull request
   in a clean Arch Linux container, with namcap, through Toolboxes'
-  `aur_build.yml`, and the release waits for it. After publication, Toolboxes
+  `aur_build.yml`, and the release waits for it; a nightly build on `main` as
+  the predicted next version warms its compiler cache
+  ([ci.md](ci.md)). After publication, Toolboxes
   opens a pull request on the maintainer's Codeberg repository that bumps the
   version, checksum and `.SRCINFO`; the maintainer merges it and pushes to the
   AUR. Toolboxes' `aur/README.md` describes the recipe copy, its sync with
