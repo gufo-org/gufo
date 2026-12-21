@@ -1218,6 +1218,12 @@ endfunction()
   add_test(NAME json_constraint_test COMMAND json_constraint_test)
   set_tests_properties(json_constraint_test PROPERTIES LABELS "cpu;json;sampling")
 
+  # Every ICU service Gufo calls works with the ICU data it ships with.
+  add_executable(icu_data_test tests/runtime/icu_data_test.cpp)
+  target_link_libraries(icu_data_test PRIVATE ICU::uc ICU::i18n)
+  add_test(NAME icu_data_test COMMAND icu_data_test)
+  set_tests_properties(icu_data_test PROPERTIES LABELS "cpu;correctness")
+
   add_executable(json_schema_test tests/runtime/constraint/json_schema_test.cpp)
   target_link_libraries(json_schema_test PRIVATE gufo_core)
   add_test(NAME json_schema_test COMMAND json_schema_test)
