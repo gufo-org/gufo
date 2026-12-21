@@ -4515,6 +4515,8 @@ void ArgmaxRows(hipStream_t s, const float* x, int ld, int n, int rows,
                 std::int32_t* out, float* prob) {
   if (rows > kArgMaxRows)
     throw std::logic_error("nemochonk: argmax rows out of range");
+  if (prob == nullptr && ArgmaxFast(s, x, ld, n, rows, out))
+    return;
   if (rows > 0)
     ArgmaxKernel<<<dim3(kArgParts, rows), 256, 0, s>>>(x, ld, n, out, prob);
 }

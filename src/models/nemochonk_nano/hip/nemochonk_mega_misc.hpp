@@ -53,6 +53,12 @@ void MtpResidualNorm(hipStream_t s, const float* mx, const float* upd,
 void MtpOutput(hipStream_t s, float* res, const float* upd, int ld, int rows,
                const float* w, float* out, float eps);
 
+/// ArgmaxRows without the probability for rows of 262,144 values (ld a
+/// multiple of 4, x 16-byte aligned, at most 16 rows): the same ids. False
+/// (launching nothing) otherwise.
+bool ArgmaxFast(hipStream_t s, const float* x, int ld, int n, int rows,
+                std::int32_t* out);
+
 /// TopK for rows of at most 4,096 keys (pos0 + rows <= 4096, k == 2048):
 /// the same ids and counts in one radix-select pass over the row in
 /// registers and one prefix sum. Returns false (launching nothing) outside

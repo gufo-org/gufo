@@ -482,6 +482,94 @@ __global__ __launch_bounds__(kTopKThreads) void TopKSmallKernel(
   TopKSmallRow<kTopKThreads>(lds, blockIdx.x, score, ld, pos0, sel, count);
 }
 
+// ---- argmax
+// ------------------------------------------------------------------
+
+/// ArgmaxKernel without the probability, for rows of 262,144 values: 128
+/// blocks a row, each thread with its 8 values in flight at once; the row's
+/// last block combines the 128 parts in parallel. (value, index) pairs are
+/// totally ordered (larger value, then lower index; NaN never wins), so the
+/// result does not depend on the combining order.
+constexpr int kArgN = 262144, kArgBlocks = 128, kArgRows = 16;
+constexpr int kArgSpan = kArgN / kArgBlocks;  // 2,048
+__device__ float g_argf_value[kArgRows][kArgBlocks];
+__device__ int g_argf_index[kArgRows][kArgBlocks];
+__device__ unsigned g_argf_done[kArgRows];
+
+__device__ inline void ArgPick(float& bv, int& bi, float ov, int oi) {
+  if (ov > bv || (ov == bv && oi < bi)) {
+    bv = ov;
+    bi = oi;
+  }
+}
+
+__device__ inline void ArgWave(float& bv, int& bi) {
+#pragma unroll
+  for (int o = 16; o > 0; o >>= 1)
+    ArgPick(bv, bi, __shfl_xor(bv, o, kWave), __shfl_xor(bi, o, kWave));
+}
+
+__global__ __launch_bounds__(256) void ArgmaxFastKernel(
+    const float* __restrict__ x, int ld, std::int32_t* __restrict__ out) {
+  __shared__ float sv[8];
+  __shared__ int si[8];
+  __shared__ bool last;
+  const int row = blockIdx.y, part = blockIdx.x;
+  const int lane = threadIdx.x % kWave, wave = threadIdx.x / kWave;
+  const int i0 = part * kArgSpan + 4 * threadIdx.x;
+  const float4* r = reinterpret_cast<const float4*>(
+      x + static_cast<std::size_t>(row) * ld + i0);
+  const float4 a = r[0], b = r[256];
+  float bv = -INFINITY;
+  int bi = 0x7FFFFFFF;
+  ArgPick(bv, bi, a.x, i0);
+  ArgPick(bv, bi, a.y, i0 + 1);
+  ArgPick(bv, bi, a.z, i0 + 2);
+  ArgPick(bv, bi, a.w, i0 + 3);
+  ArgPick(bv, bi, b.x, i0 + 1024);
+  ArgPick(bv, bi, b.y, i0 + 1025);
+  ArgPick(bv, bi, b.z, i0 + 1026);
+  ArgPick(bv, bi, b.w, i0 + 1027);
+  ArgWave(bv, bi);
+  if (lane == 0) {
+    sv[wave] = bv;
+    si[wave] = bi;
+  }
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    for (int w = 1; w < 8; ++w)
+      ArgPick(bv, bi, sv[w], si[w]);
+    g_argf_value[row][part] = bv;
+    g_argf_index[row][part] = bi;
+    last = Signal(&g_argf_done[row]) == kArgBlocks - 1;
+  }
+  __syncthreads();
+  if (!last)
+    return;
+  __atomic_thread_fence(__ATOMIC_ACQUIRE);
+  bv = -INFINITY;
+  bi = 0x7FFFFFFF;
+  if (threadIdx.x < kArgBlocks) {
+    bv = __hip_atomic_load(&g_argf_value[row][threadIdx.x], __ATOMIC_RELAXED,
+                           __HIP_MEMORY_SCOPE_AGENT);
+    bi = __hip_atomic_load(&g_argf_index[row][threadIdx.x], __ATOMIC_RELAXED,
+                           __HIP_MEMORY_SCOPE_AGENT);
+  }
+  ArgWave(bv, bi);
+  __syncthreads();
+  if (lane == 0) {
+    sv[wave] = bv;
+    si[wave] = bi;
+  }
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    for (int w = 1; w < 8; ++w)
+      ArgPick(bv, bi, sv[w], si[w]);
+    out[row] = bi == 0x7FFFFFFF ? 0 : bi;
+    g_argf_done[row] = 0;
+  }
+}
+
 // ---- attention -------------------------------------------------------------
 
 constexpr int kHeads = 16, kHeadDim = 256;
@@ -854,6 +942,15 @@ void MtpOutput(hipStream_t s, float* res, const float* upd, int ld, int rows,
                const float* w, float* out, float eps) {
   if (rows > 0)
     MtpOutputKernel<<<rows, 256, 0, s>>>(res, upd, ld, w, out, eps);
+}
+
+bool ArgmaxFast(hipStream_t s, const float* x, int ld, int n, int rows,
+                std::int32_t* out) {
+  if (n != kArgN || rows < 1 || rows > kArgRows || ld % 4 != 0 ||
+      reinterpret_cast<std::uintptr_t>(x) % 16 != 0)
+    return false;
+  ArgmaxFastKernel<<<dim3(kArgBlocks, rows), 256, 0, s>>>(x, ld, out);
+  return true;
 }
 
 bool TopKSmall(hipStream_t s, const float* score, int ld, int pos0, int rows,
