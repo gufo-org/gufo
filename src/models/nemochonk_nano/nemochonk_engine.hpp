@@ -22,7 +22,6 @@
 #include "src/models/nemochonk_nano/hip/nemochonk_draft_head.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_head_screen.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_kernels.hpp"
-#include "src/models/nemochonk_nano/hip/nemochonk_mega_layer.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_sparse_gemv.hpp"
 #include "src/models/nemochonk_nano/nemochonk_config.hpp"
 
@@ -571,10 +570,6 @@ private:
   /// Attention mixer of an MQA block on `xa` into sc.upd.
   void MqaMixer(const DeviceBlock& b, Session::Mqa& kv, Scratch& sc, int rows,
                 std::size_t pos0, const float* xa);
-  /// Routed + shared experts into sc.upd (shared on `xf`, F16 values when
-  /// `xf_f16`; routed on `xs`).
-  hipk::MoeRouteArgs RouteArgs(const DeviceBlock& b, Scratch& sc, int rows,
-                               const float* xs, unsigned* sync) const;
   /// Queues the block's routed experts, from the router to the normed latent
   /// (sc.latn), on side_ (joined by lat_ev_), beside the block's mixer and
   /// shared expert; false, queueing nothing, when not supported. With
@@ -582,10 +577,14 @@ private:
   /// write adds sc.upd_add to the update. With `mx`, first makes xs, its norm.
   bool QueueExperts(const DeviceBlock& b, Scratch& sc, int rows,
                     const float* xs, bool add_later, const float* mx = nullptr);
+  /// Routed + shared experts into sc.upd (shared on `xf`, F16 values when
+  /// `xf_f16`; routed on `xs`).
   void MoeFfn(const DeviceBlock& b, Scratch& sc, int rows, const float* xf,
               bool xf_f16, const float* xs);
-  /// Router logits and the top 10 of `xs` into sc.ids / sc.wts.
-  void Route(const DeviceBlock& b, Scratch& sc, int rows, const float* xs);
+  /// Router logits and the top 10 of `xs` into sc.ids / sc.wts, on `on`
+  /// (stream_ when null).
+  void Route(const DeviceBlock& b, Scratch& sc, int rows, const float* xs,
+             hipStream_t on = nullptr);
   /// A streamed block's Route on sc.xs before its mixer, then route_ev_.
   void RouteEarly(const DeviceBlock& b, Scratch& sc, int rows);
   /// The store's tables for the routes RouteEarly recorded, into the
@@ -629,8 +628,7 @@ private:
   // lat_ev_ returns the latent, join_ev_ the shared expert's update.
   hipStream_t side_{};
   hipEvent_t fork_ev_{}, lat_ev_{}, join_ev_{};
-  unsigned* gdp_sync_{nullptr};    // hipk::GdpDecodeFused counters (stream_)
-  unsigned* route_sync_{nullptr};  // hipk::MoeRouteMega counters (side_)
+  unsigned* gdp_sync_{nullptr};  // hipk::GdpDecodeFused counters (stream_)
   std::unique_ptr<Scratch> prefill_scratch_;  // kNarrowPassRows, resident
   std::unique_ptr<mem::ScratchArena> prefill_arena_;  // wide_scratch_'s rows
   std::unique_ptr<Scratch> wide_scratch_;             // kPassRows

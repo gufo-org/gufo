@@ -1103,12 +1103,6 @@ std::unique_ptr<Engine> Engine::Load(
         Alloc<unsigned>(sync_bytes / sizeof(unsigned), "GDP decode counters");
     e->owned_.push_back(e->gdp_sync_);
     Check(hipMemset(e->gdp_sync_, 0, sync_bytes), "GDP decode counters");
-    // QueueExperts' counters (side_).
-    const std::size_t route_bytes = hipk::MoeRouteSyncBytes();
-    e->route_sync_ =
-        Alloc<unsigned>(route_bytes / sizeof(unsigned), "router counters");
-    e->owned_.push_back(e->route_sync_);
-    Check(hipMemset(e->route_sync_, 0, route_bytes), "router counters");
     return e;
   } catch (const std::exception& ex) {
     if (error != nullptr)
@@ -1632,31 +1626,9 @@ void Engine::BatchMixer(const DeviceBlock& b, int il, Scratch& sc, int rows) {
   Mm(sc, b.mqa_out, sc.o, kLdQ, sc.upd, kLdU, rows, hipk::Epilogue::kStore);
 }
 
-hipk::MoeRouteArgs Engine::RouteArgs(const DeviceBlock& b, Scratch& sc,
-                                     int rows, const float* xs,
-                                     unsigned* sync) const {
-  hipk::MoeRouteArgs a;
-  a.rows = rows;
-  a.router = b.router;
-  a.x = xs;
-  a.ldx = kLdE;
-  a.logits = sc.rlogits;
-  a.bias = b.router_bias;
-  a.scale = config_.expert_weights_scale;
-  a.ids = sc.ids;
-  a.weights = sc.wts;
-  a.lat_w = b.latent_down;
-  a.lat = sc.lat;
-  a.ld_lat = Config::kLatent;
-  a.sync = sync;
-  return a;
-}
-
 bool Engine::QueueExperts(const DeviceBlock& b, Scratch& sc, int rows,
                           const float* xs, bool add_later, const float* mx) {
-  if (sc.prefill || b.moe_layer >= 0 || side_ == nullptr ||
-      route_sync_ == nullptr || !sc.route_own ||
-      !hipk::MoeRouteSupported(rows, b.router, b.latent_down))
+  if (sc.prefill || b.moe_layer >= 0 || side_ == nullptr || !sc.route_own)
     return false;
   const float eps = config_.rms_eps;
   Check(hipEventRecord(fork_ev_, stream_), "experts fork");
@@ -1664,7 +1636,12 @@ bool Engine::QueueExperts(const DeviceBlock& b, Scratch& sc, int rows,
   if (mx != nullptr)
     hipk::RmsNorm(side_, mx, kLdU, b.pre_exp_norm, sc.xs, kLdE, Config::kEmbd,
                   rows, eps);
-  (void)hipk::MoeRouteMega(side_, RouteArgs(b, sc, rows, xs, route_sync_));
+  // The router, its selection and latent_down as three launches: a
+  // one-launch router that waits on its own blocks stalls beside the GDP
+  // mixer's grid.
+  Route(b, sc, rows, xs, side_);
+  hipk::GemvQ8(side_, b.latent_down, xs, kLdE, sc.lat, Config::kLatent, rows,
+               hipk::Epilogue::kStore);
   hipk::MoeUp(side_, b.up_exps, sc.lat, sc.ids, sc.h, rows);
   hipk::MoeDown(side_, b.down_exps, sc.h, sc.ids, sc.wts, sc.yslot,
                 b.routed_norm, sc.latn, kLdLat, eps, rows);
@@ -1677,10 +1654,10 @@ bool Engine::QueueExperts(const DeviceBlock& b, Scratch& sc, int rows,
   return true;
 }
 
-void Engine::Route(const DeviceBlock& b, Scratch& sc, int rows,
-                   const float* xs) {
+void Engine::Route(const DeviceBlock& b, Scratch& sc, int rows, const float* xs,
+                   hipStream_t on) {
   using C = Config;
-  const hipStream_t st = stream_;
+  const hipStream_t st = on != nullptr ? on : stream_;
   if (sc.prefill)
     hipk::GemmBf16Split(st, b.router, xs, kLdE, sc.rlogits, C::kExperts, rows);
   else

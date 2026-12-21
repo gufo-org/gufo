@@ -104,7 +104,6 @@ if(TARGET gufo_nemochonk_nano_hip)
       hip/nemochonk_mega_batch.hip
       hip/nemochonk_gdp_settle.hip
       hip/nemochonk_mega_gdp.hip
-      hip/nemochonk_mega_layer.hip
       hip/nemochonk_mega_misc.hip
       hip/nemochonk_mega_spec.hip
       hip/nemochonk_prefill.hip
