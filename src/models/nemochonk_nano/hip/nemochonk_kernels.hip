@@ -3506,7 +3506,12 @@ __global__ __launch_bounds__(kMoeDownWaves* kWave) void MoeDownGroupKernel(
                    kExpertFf;
   const int row0 = blockIdx.x * kMoeDownRows;
   float v[M][4];
-  MoeDownPairsDot<M>(qs, ex, ids[blockIdx.y], row0, x, m, v);
+  // A group of one input runs the one-input code: the same values, and
+  // faster than the dense loop of 3 and 4 inputs.
+  if (m == 1)
+    MoeDownPairsDot<1>(qs, ex, ids[blockIdx.y], row0, x, 1, v);
+  else
+    MoeDownPairsDot<M>(qs, ex, ids[blockIdx.y], row0, x, m, v);
   if (threadIdx.x < kWave)
     for (int p = 0; p < m; ++p)
       *reinterpret_cast<float4*>(yslot +
