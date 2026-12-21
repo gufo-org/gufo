@@ -44,7 +44,8 @@ External-model tests find weights with `gufo::testing::ModelPath`
 (`tests/support/model_path.hpp`): set `GUFO_MODELS_DIR` to a store that
 `gufo model` installed, and each test reads `<store id>/<entry>` from its
 model's `extension.json`. A test's own variable, such as
-`QWEN3_TTS_BASE_MODEL`, names a path outside the store and wins. Generated
+`QWEN3_TTS_BASE_MODEL`, names a path outside the store and wins; a variable
+that names nothing fails the test rather than skipping it. Generated
 reference artifacts (`QWEN3_ASR_ARTIFACTS`, `QWEN3_TTS_ARTIFACTS`) are not in
 the store and still need their variables.
 
