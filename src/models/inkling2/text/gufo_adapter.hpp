@@ -1,7 +1,6 @@
 // Glue between the Gufo extension API (gufo/ext/text.hpp) and the text
 // front-end, which uses only Gufo's core (GGUF reader, JSON parser).
-// Header-only: the runner includes it. Compile-checked by
-// tests/text/gufo_adapter_check.cpp.
+// Header-only: the runner includes it, so the normal build compile-checks it.
 #pragma once
 
 #include <optional>

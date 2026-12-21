@@ -541,7 +541,9 @@
               pkgsSys.pkg-config
               # Registry installs in the extension module CLI test.
               pkgsSys.git
-              (pkgsSys.python3.withPackages (ps: [ ps.jsonschema ps.numpy ]))
+              # httpx and openai: functional_harness_test imports the
+              # functional suites' client modules.
+              (pkgsSys.python3.withPackages (ps: [ ps.httpx ps.jsonschema ps.numpy ps.openai ]))
               gufoPackages.${system}.icu
               pkgsSys.libwebp
               pkgsSys.libopus

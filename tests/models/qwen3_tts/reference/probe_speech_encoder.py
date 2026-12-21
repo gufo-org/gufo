@@ -16,7 +16,10 @@ import torch
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "--reference-root", default="/home/fbozzo/projects/Qwen3-TTS"
+        "--reference-root",
+        default=os.environ.get("QWEN3_TTS_REFERENCE_ROOT"),
+        required="QWEN3_TTS_REFERENCE_ROOT" not in os.environ,
+        help="defaults to $QWEN3_TTS_REFERENCE_ROOT",
     )
     parser.add_argument(
         "--dependency-root",
@@ -25,23 +28,20 @@ def main():
     parser.add_argument(
         "--model",
         default=(
-            "/home/fbozzo/projects/audio.cpp/models/"
-            "Qwen3-TTS-12Hz-1.7B-Base/speech_tokenizer"
+            os.path.join(os.environ["QWEN3_TTS_BASE_MODEL"], "speech_tokenizer")
+            if "QWEN3_TTS_BASE_MODEL" in os.environ
+            else None
         ),
+        required="QWEN3_TTS_BASE_MODEL" not in os.environ,
+        help="defaults to $QWEN3_TTS_BASE_MODEL/speech_tokenizer",
     )
     parser.add_argument(
         "--audio",
-        default=(
-            "/home/fbozzo/projects/gufo/"
-            "artifacts/qwen3_tts/base/reference.wav"
-        ),
+        default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../../artifacts/qwen3_tts/base/reference.wav"),
     )
     parser.add_argument(
         "--out",
-        default=(
-            "/home/fbozzo/projects/gufo/"
-            "artifacts/qwen3_tts/base/speech_encoder"
-        ),
+        default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../../artifacts/qwen3_tts/base/speech_encoder"),
     )
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument(

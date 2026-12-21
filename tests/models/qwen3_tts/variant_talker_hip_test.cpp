@@ -329,12 +329,14 @@ void TestBase(const std::filesystem::path& root,
 }  // namespace
 
 int main() {
+  const auto from_env = [](const char* name) {
+    const char* value = std::getenv(name);
+    return std::filesystem::path(value != nullptr ? value : "");
+  };
   const std::filesystem::path voice_design_root =
-      "/home/fbozzo/projects/Qwen3-TTS-12Hz-1.7B-VoiceDesign";
-  const std::filesystem::path base_root =
-      "/home/fbozzo/projects/audio.cpp/models/Qwen3-TTS-12Hz-1.7B-Base";
-  const std::filesystem::path artifact_root =
-      "/home/fbozzo/projects/strix-halo.cpp/artifacts/qwen3_tts";
+      from_env("QWEN3_TTS_VOICE_DESIGN_MODEL");
+  const std::filesystem::path base_root = from_env("QWEN3_TTS_BASE_MODEL");
+  const std::filesystem::path artifact_root = from_env("QWEN3_TTS_ARTIFACTS");
   if (!std::filesystem::is_regular_file(voice_design_root /
                                         "model.safetensors") ||
       !std::filesystem::is_regular_file(base_root / "model.safetensors") ||

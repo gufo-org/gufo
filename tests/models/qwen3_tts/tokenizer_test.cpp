@@ -30,9 +30,10 @@ void Check(bool condition, const std::string& message) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  const char* configured_model = std::getenv("QWEN3_TTS_MODEL_ROOT");
   const std::filesystem::path model_root =
       argc > 1 ? argv[1]
-               : "/home/fbozzo/projects/Qwen3-TTS-12Hz-1.7B-CustomVoice";
+               : (configured_model != nullptr ? configured_model : "");
   if (!std::filesystem::is_regular_file(model_root / "vocab.json")) {
     std::cerr
         << "SKIP qwen3_tts_tokenizer_test: external model is unavailable\n";

@@ -3,6 +3,7 @@
 #include <cassert>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -14,9 +15,9 @@
 
 int main(int argc, char** argv) {
   namespace tts = gufo::models::qwen3_tts;
+  const char* configured = std::getenv("QWEN3_TTS_MODEL_ROOT");
   const std::string root =
-      argc > 1 ? argv[1]
-               : "/home/fbozzo/projects/Qwen3-TTS-12Hz-1.7B-CustomVoice";
+      argc > 1 ? argv[1] : (configured != nullptr ? configured : "");
   if (!std::filesystem::exists(root + "/model.safetensors"))
     return 77;
   const auto config = tts::LoadModelConfigFromPath(root);

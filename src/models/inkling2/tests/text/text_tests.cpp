@@ -1,10 +1,16 @@
 // Tests for the Inkling 2 text front-end: tokenizer, chat template, tool
 // dialect.
 //
-//   inkling2_text_tests            run everything (needs INKLING2_TEST_GGUF)
-//   inkling2_text_tests --bench F  tokenizer throughput on file F (MB/s)
-//   inkling2_text_tests --encode-json IN OUT  encode a JSON array of strings
-//   (cross-check helper)
+//   inkling2_text_test             checks that need no tokenizer
+//   inkling2_text_test --model M   everything, with the tokenizer from GGUF M
+//   inkling2_text_test --external-model
+//                                  everything, with the GGUF from
+//                                  GUFO_INKLING2_MODEL (exit 77 when unset)
+//   inkling2_text_test --model M --bench F
+//                                  tokenizer throughput on file F (MB/s)
+//   inkling2_text_test --model M --encode-json IN OUT
+//                                  encode a JSON array of strings
+//                                  (cross-check helper)
 //
 // Goldens (goldens/*.json) come from the official tokenizer and chat template
 // via tools/gen_goldens.py.
@@ -101,21 +107,22 @@ bool ValidUtf8(std::string_view s) {
   return true;
 }
 
-/// Without --model only the checks that need no tokenizer run: template text
-/// and errors, JSON, the tool dialect and the reasoning controls.
+/// Without a model only the checks that need no tokenizer run: template text
+/// and errors, JSON, the tool dialect and the reasoning controls. The
+/// inkling2.text_model test runs the rest.
 std::unique_ptr<Tokenizer> LoadTokenizer(const std::string& path) {
   if (path.empty()) {
     std::printf(
-        "no --model: tokenizer and token checks skipped (pass an Inkling 2 "
-        "GGUF to run them)\n");
+        "no model: tokenizer and token checks run in inkling2.text_model\n");
     return nullptr;
   }
   std::string err;
   auto tok = Tokenizer::CreateFromGguf(path, &err);
   if (!tok) {
-    std::printf("SKIP: cannot load tokenizer from %s (%s)\n", path.c_str(),
+    // A named model that does not load is a failure, not a skip.
+    std::printf("FAIL: cannot load tokenizer from %s (%s)\n", path.c_str(),
                 err.c_str());
-    std::exit(77);
+    std::exit(1);
   }
   return tok;
 }
@@ -839,6 +846,14 @@ int main(int argc, char** argv) {
     model = argv[2];
     argv += 2;
     argc -= 2;
+  } else if (argc == 2 && std::string(argv[1]) == "--external-model") {
+    const char* configured = std::getenv("GUFO_INKLING2_MODEL");
+    if (configured == nullptr || *configured == '\0') {
+      std::printf("SKIP: GUFO_INKLING2_MODEL unset\n");
+      return 77;
+    }
+    model = configured;
+    argc = 1;
   }
   const auto tok = LoadTokenizer(model);
   if (!tok && argc >= 3) {

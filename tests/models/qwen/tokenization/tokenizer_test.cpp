@@ -845,11 +845,12 @@ void TestCorpusConformance() {
 // its own split ("qwen3") and with the Qwen3.5 split swapped in ("qwen35").
 // Set GUFO_QWEN3_TOKENIZER_JSON to that file to check both; without it the
 // check is skipped, as the file is 11 MB and not part of the tree.
-void TestQwen3SplitGoldens() {
+// Returns false when skipped.
+bool TestQwen3SplitGoldens() {
   const char* path = std::getenv("GUFO_QWEN3_TOKENIZER_JSON");
   if (path == nullptr) {
     std::cout << "SKIP Qwen3 split goldens: GUFO_QWEN3_TOKENIZER_JSON unset\n";
-    return;
+    return false;
   }
   const auto read = [](const char* file) {
     std::ifstream in(file, std::ios::binary);
@@ -890,19 +891,21 @@ void TestQwen3SplitGoldens() {
     differing += want3 != want35;
   }
   Expect(differing >= 5, "the goldens include cases the two splits tell apart");
+  return true;
 }
 
 // Ids from Qwen's reference encoder (tiktoken) for Qwen4-35B-A3B vocabulary
 // entries that merge-list BPE splits. Set GUFO_QWEN4_GGUF to the model's GGUF
 // (its first shard) and, optionally, GUFO_QWEN4_TOKENIZER_JSON to the
-// tokenizer.json of its compat files; without them the check is skipped.
-void TestQwen4VocabularyPieces() {
+// tokenizer.json of its compat files; without them the check is skipped and
+// this returns false.
+bool TestQwen4VocabularyPieces() {
   const char* gguf_path = std::getenv("GUFO_QWEN4_GGUF");
   const char* json_path = std::getenv("GUFO_QWEN4_TOKENIZER_JSON");
   if (gguf_path == nullptr && json_path == nullptr) {
     std::cout << "SKIP Qwen4 vocabulary pieces: GUFO_QWEN4_GGUF and "
                  "GUFO_QWEN4_TOKENIZER_JSON unset\n";
-    return;
+    return false;
   }
   using gufo::tokenization::QwenTokenizer;
   using gufo::tokenization::TokenId;
@@ -938,19 +941,36 @@ void TestQwen4VocabularyPieces() {
     for (const auto& [text, ids] : cases)
       Expect(tokenizer->Encode(text) == ids,
              "Qwen4 matches the reference encoder: " + std::string(text));
+  return true;
 }
 
-int main() {
+// Without arguments this runs the model-free checks. With --external-model
+// it runs only the checks that need external tokenizer files and exits 77
+// when none of their variables is set.
+int main(int argc, char** argv) {
+  const bool external_model =
+      argc == 2 && std::string_view(argv[1]) == "--external-model";
+  if (argc > 2 || (argc == 2 && !external_model)) {
+    std::cerr << "usage: qwen_tokenizer_test [--external-model]\n";
+    return 2;
+  }
+  if (external_model) {
+    std::cout << "Running QwenTokenizer external-model tests...\n";
+    const bool split = TestQwen3SplitGoldens();
+    const bool pieces = TestQwen4VocabularyPieces();
+    if (!split && !pieces)
+      return 77;
+    std::cout << "QwenTokenizer external-model tests passed\n";
+    return 0;
+  }
   std::cout << "Running QwenTokenizer unit tests...\n";
   TestDirectVocabularyTokenizer();
   TestGgufTokenizerLoading();
   TestStopTokensFollowVocabulary();
   TestUnicodeContractionBoundary();
   TestTokenizerJsonMatchesGguf();
-  TestQwen3SplitGoldens();
   TestQwen4IgnoreMerges();
   TestGgufPreTokenizerQwen2MapsToQwen3();
-  TestQwen4VocabularyPieces();
   TestTokenizerJsonRejectsUnsupported();
   TestTokenizerJsonSequenceByteLevel();
   TestEmptyAndSpecialEdgeCases();

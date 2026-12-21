@@ -339,9 +339,10 @@ and deliberately broken-test checks.
 ## Hosted versus local checks
 
 GitHub runs `nix flake check`: formatting, documentation, dependency inventory,
-server-command checks and one CPU build/test derivation. The CPU suite runs the
-`check-pr` selection from [cmake/Checks.cmake](../../cmake/Checks.cmake) with up
-to four CTest slots, and validates a separate lock-mode CLI build. It does not build ROCm, download weights, run H3 qualification or run
+server-command checks and one CPU build/test derivation. The CPU suite runs every
+registered CTest except the `h3-qualification` label, `serving_bench_test` and
+`benchmarks_test` (`checks.benchmarks` runs that one) with up to four CTest
+slots, and validates a separate lock-mode CLI build. It does not build ROCm, download weights, run H3 qualification or run
 whole-tree clang-tidy. Missing-model skips remain visible and are not quality
 passes. The workflow cancels superseded runs and has a 25-minute limit.
 
@@ -393,33 +394,6 @@ snapshot restoration and sampled Flash-Next MTP replay.
 Qwen27B also checks exact restoration after cancellation between layers.
 Use the [HTTP continuation check](server.md#hip-execution)
 for cancellation, thinking controls and disk restart.
-
-## CLI parity goldens
-
-`cli_parity_test` replays recorded invocations of every clap command line
-(`prompt`, `chat`, `bench`, `eval`, `video`, `transcribe`, `speak`, `decide`,
-`probe`, `diagnose`, `serve` and each `serve` modality). It compares exit codes,
-stdout and stderr byte for byte. The probes cover help routing, help after
-other arguments, every option spelling, missing values, unknown options,
-integer and float widths and a value conversion corpus. Each probe runs in
-empty working, model, extension and home directories and ends with two unknown
-options, so parsing fails before any model loads. The test runs in `check-pr`
-on Linux only.
-
-The goldens live in `tests/fixtures/cli_parity/`: one help text per parser and
-one case per line in `cases.jsonl`. The probes come from each parser's
-`--help`, so an option missing from the help is not probed; `eval`,
-`transcribe` and `serve` build their help from a second option table. The
-`Provider options` block is removed from every reply, so the same goldens pass
-on every extension selection and on HIP builds.
-
-Any mismatch prints the help diff or the expected and actual replies. When the
-change is intended, re-record from a `cpu-test` build and review the fixture
-diff:
-
-```sh
-python3 tests/cli/cli_parity.py --record build/cpu-test/gufo tests/fixtures/cli_parity
-```
 
 ## NPU device checks
 
