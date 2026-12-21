@@ -96,7 +96,29 @@ __device__ inline float ExactLogit(const std::int8_t* __restrict__ qs,
   return WaveSum(acc);
 }
 
+/// Squared error of a group of 32 values w quantized to [-8, 7] with the
+/// scale `ds` (by its reciprocal: only the search uses it), and the
+/// least-squares scale for that rounding (0 when every value rounds to 0).
+__device__ inline float GroupFit(const float* w, float ds, float* ls) {
+  const float inv = 1.0f / ds;
+  float e = 0.0f, sv = 0.0f, vv = 0.0f;
+  for (int i = 0; i < 32; ++i) {
+    const float v = fminf(7.0f, fmaxf(-8.0f, rintf(w[i] * inv)));
+    const float r = w[i] - ds * v;
+    e = fmaf(r, r, e);
+    sv = fmaf(w[i], v, sv);
+    vv = fmaf(v, v, vv);
+  }
+  *ls = vv > 0.0f ? sv / vv : 0.0f;
+  return e;
+}
+
 /// One wave per row: lane l takes the row's 32-value groups l, l + 32, ...
+/// Each group's scale is the half value of least squared error among the
+/// abs-max scale and candidates m / t (m the group's largest-magnitude
+/// value, t from -8.6 to +7.6, so either sign of the grid's asymmetric end
+/// can take it), each refined once by least squares. c[row] bounds the
+/// chosen rounding's residual, whatever the scale.
 __global__ __launch_bounds__(256) void BuildScreenKernel(
     const std::int8_t* __restrict__ qs8, const __half* __restrict__ d8, int n,
     int k, int ldq, std::uint8_t* __restrict__ qs4, __half* __restrict__ d4,
@@ -111,20 +133,44 @@ __global__ __launch_bounds__(256) void BuildScreenKernel(
     const std::int8_t* q = qs8 + static_cast<std::size_t>(row) * ldq + g * 32;
     const float dv =
         __half2float(d8[static_cast<std::size_t>(row) * groups + g]);
-    int mx = 0;
-    for (int i = 0; i < 32; ++i)
-      mx = max(mx, abs(static_cast<int>(q[i])));
-    const __half dh = __float2half(dv * static_cast<float>(mx) / 7.5f);
-    const float ds = __half2float(dh);
+    int mx = 0, qm = 0;
+    float w[32];
+    for (int i = 0; i < 32; ++i) {
+      const int a = abs(static_cast<int>(q[i]));
+      if (a > mx) {
+        mx = a;
+        qm = q[i];
+      }
+      w[i] = static_cast<float>(q[i]) * dv;
+    }
+    __half dh = __float2half(dv * static_cast<float>(mx) / 7.5f);
+    float ds = __half2float(dh);
+    float ls = 0.0f;
+    float best = ds != 0.0f ? GroupFit(w, ds, &ls) : 0.0f;
+    const float m = static_cast<float>(qm) * dv;
+    for (int ci = 0; ci <= 32 && best > 0.0f; ++ci) {
+      const float t = -8.6f + 0.05f * static_cast<float>(ci % 17);
+      const float tt = ci < 17 ? t : -t - 1.0f;  // -8.6..-7.8, 7.6..6.8
+      float cand = __half2float(__float2half(m / tt));
+      for (int it = 0; it < 2 && cand != 0.0f; ++it) {
+        const float e = GroupFit(w, cand, &ls);
+        if (e < best) {
+          best = e;
+          dh = __float2half(cand);
+          ds = cand;
+        }
+        cand = __half2float(__float2half(ls));
+      }
+    }
     std::uint8_t* out = qs4 + static_cast<std::size_t>(row) * (k / 2) + g * 16;
     for (int j = 0; j < 16; ++j) {
       int qq[2];
       for (int h = 0; h < 2; ++h) {
-        const float w = static_cast<float>(q[2 * j + h]) * dv;
-        int v = ds != 0.0f ? static_cast<int>(rintf(w / ds)) : 0;
+        const float wv = w[2 * j + h];
+        int v = ds != 0.0f ? static_cast<int>(rintf(wv / ds)) : 0;
         v = min(7, max(-8, v));
         qq[h] = v;
-        const double w8 = static_cast<double>(w);
+        const double w8 = static_cast<double>(wv);
         const double w4 = static_cast<double>(ds) * v;
         e2 += (w8 - w4) * (w8 - w4);
         n8 += w8 * w8;
