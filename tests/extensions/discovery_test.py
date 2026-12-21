@@ -862,7 +862,9 @@ gufo_build_discovered_extensions()"""))
                           '#include <gufo/ext/json.hpp>\n'
                           '#include <gufo/ext/platform/fs.hpp>\n' + source.read_text())
         with (external / "extension.cmake").open("a") as out:
-            out.write('\ntarget_compile_options(gufo_template_model PRIVATE "$<$<CONFIG:Debug>:-Wall>")\n'
+            out.write('\ntarget_compile_options(gufo_template_model PRIVATE "$<$<CONFIG:Debug>:-Wall>" '
+                      # Several options in one expression, as Gufo's own size flags use.
+                      '"$<$<COMPILE_LANGUAGE:CXX>:-DTEMPLATE_A=1;-DTEMPLATE_B=1>")\n'
                       'target_include_directories(gufo_template_model PRIVATE '
                       '"$<BUILD_INTERFACE:${GUFO_EXTENSION_BUILD_ROOT}/src>" '
                       '"$<INSTALL_INTERFACE:${PROJECT_SOURCE_DIR}/src>")\n')
@@ -898,6 +900,8 @@ gufo_build_discovered_extensions()"""))
             (f'target_compile_options({target} PRIVATE -I "${{PROJECT_SOURCE_DIR}}/src")', "violates include allowlist"),
             (f'target_compile_options({target} PRIVATE "/external:I${{PROJECT_SOURCE_DIR}}/src")', "violates include allowlist"),
             (f'target_compile_options({target} PRIVATE "/clang:-I${{PROJECT_SOURCE_DIR}}/src")', "violates include allowlist"),
+            (f'target_compile_options({target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-Wall;-I${{PROJECT_SOURCE_DIR}}/src>")', "violates include allowlist"),
+            (f'target_compile_options({target} PRIVATE "$<$<CONFIG:Debug>:-Wall;-Wextra")', "unvalidated generator expression"),
             (r'set(CMAKE_CXX_FLAGS "-I\"${PROJECT_SOURCE_DIR}/src\"")', "violates include allowlist"),
             (r'set(CMAKE_CXX_FLAGS_RELEASE "-isystem \"${PROJECT_SOURCE_DIR}/src\"")', "violates include allowlist"),
             ('set(CMAKE_HIP_FLAGS_CUSTOM "-I${PROJECT_SOURCE_DIR}/src")', "violates include allowlist"),

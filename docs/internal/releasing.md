@@ -167,6 +167,9 @@ Paths reachable only through the no-promise headers under
 label or record and don't advance the revision; a path a versioned header also
 reaches keeps the rule. All `SURFACE` paths still feed the extension build ID,
 so a module rebuilds when any of them changes.
+A fix inside `cmake/GufoExtension.cmake` or `cmake/GufoExtensionDiscovery.cmake`
+that changes no contract takes the `ext-api-not-affected` label instead, with
+the reason in the PR body; it adds no record and keeps the revision.
 Records are never edited, renamed or removed. In-tree extensions are fixed in
 the same pull request.
 
