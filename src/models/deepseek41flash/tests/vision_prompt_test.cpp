@@ -200,6 +200,88 @@ void TestExpand() {
       "text-only prompt");
 }
 
+// #1539: the cache rewrites a re-tokenized reply to the tokens the model
+// generated, here 22 to 20 21, and the images move with it. Realign gives what
+// Expand gives for the rewritten tokens.
+void TestRealign() {
+  const int image = vision::kImageToken;
+  const auto first = SolidPng(60, 20, {1, 2, 3});
+  const auto second = SolidPng(600, 40, {4, 5, 6});
+  using Images = std::vector<std::shared_ptr<const std::vector<std::uint8_t>>>;
+  const auto expand = [](const std::vector<int>& rendered,
+                         const Images& images) {
+    return vision::Expand(rendered, images, "encoder", 1 << 20);
+  };
+  const auto same = [](const vision::Prompt& a, const vision::Prompt& b) {
+    if (a.tokens != b.tokens || a.cache_identity != b.cache_identity ||
+        a.encoder_identity != b.encoder_identity ||
+        a.images.size() != b.images.size())
+      return false;
+    for (std::size_t i = 0; i < a.images.size(); ++i) {
+      const auto& x = a.images[i];
+      const auto& y = b.images[i];
+      if (!(x.grid == y.grid) || x.offset != y.offset ||
+          x.rendered_offset != y.rendered_offset ||
+          x.prefix_identity != y.prefix_identity ||
+          x.pixels->pixels != y.pixels->pixels)
+        return false;
+    }
+    return true;
+  };
+  // The prompt's tokens through `seam` replaced by `frontier`.
+  const auto rewrite = [](const vision::Prompt& prompt,
+                          std::vector<int> frontier, std::size_t seam) {
+    frontier.insert(frontier.end(),
+                    prompt.tokens.begin() + static_cast<std::ptrdiff_t>(seam),
+                    prompt.tokens.end());
+    return frontier;
+  };
+
+  // A session's first image, after the reply.
+  const auto later = expand({1, 22, 50, image, 7}, {first});
+  const auto moved =
+      vision::Realign(later, rewrite(later, {1, 20, 21, 50}, 3), 1, 3, 4);
+  Expect(moved && same(*moved, expand({1, 20, 21, 50, image, 7}, {first})),
+         "image after the rewritten reply");
+
+  // An image the frontier ran inside the rewritten tokens, and a later one.
+  const auto both = expand({1, 22, image, 23, 50, image, 7}, {first, second});
+  const std::size_t span = both.images[0].grid.Tokens();
+  std::vector<int> frontier{1, 20, 21};
+  frontier.insert(frontier.end(), span, image);
+  frontier.insert(frontier.end(), {23, 50});
+  const auto seam = span + 4;
+  const auto inside = vision::Realign(both, rewrite(both, frontier, seam), 1,
+                                      seam, frontier.size());
+  Expect(inside && same(*inside, expand({1, 20, 21, image, 23, 50, image, 7},
+                                        {first, second})),
+         "images inside and after the rewritten reply");
+
+  // Refused: an image straddling `common`, an image run the rewrite lost,
+  // and a prompt without its encoder identity, as DecodePrompt gives.
+  Expect(!vision::Realign(both, rewrite(both, frontier, seam), 3, seam,
+                          frontier.size()),
+         "image straddling common");
+  auto short_run = frontier;
+  short_run.erase(short_run.begin() + 3);
+  Expect(!vision::Realign(both, rewrite(both, short_run, seam), 1, seam,
+                          short_run.size()),
+         "image run not found");
+  auto decoded = later;
+  decoded.encoder_identity.clear();
+  Expect(!vision::Realign(decoded, rewrite(later, {1, 20, 21, 50}, 3), 1, 3, 4),
+         "no encoder identity");
+
+  // A text-only prompt takes the tokens.
+  const auto text = expand({1, 22, 50, 7}, {});
+  const auto retokenized =
+      vision::Realign(text, rewrite(text, {1, 20, 21, 50}, 3), 1, 3, 4);
+  Expect(retokenized &&
+             retokenized->tokens == std::vector<int>({1, 20, 21, 50, 7}) &&
+             retokenized->images.empty() && retokenized->cache_identity.empty(),
+         "text-only realign");
+}
+
 }  // namespace
 
 /// A TP2 peer rebuilds the expanded prompt from its bytes exactly, and
@@ -282,6 +364,7 @@ int main() {
     TestGrids();
     TestPad();
     TestExpand();
+    TestRealign();
     TestPromptContext();
   } catch (const std::exception& error) {
     std::fprintf(stderr, "FAIL: %s\n", error.what());
