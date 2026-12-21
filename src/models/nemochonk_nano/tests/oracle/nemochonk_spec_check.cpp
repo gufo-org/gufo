@@ -68,11 +68,12 @@ void Prefill(Engine& e, Session& s, std::span<const std::int32_t> p,
 
 bool g_hash = true;    // --fast: compare tokens only, no logits copies
 bool g_values = true;  // screened check: copy the chosen logits (not --fast)
-bool g_joint = false;
+bool g_joint =
+    false;  // --joint 1: gate on the product of the draft probabilities
 double g_draft_ms = 0, g_accept_ms = 0;
-double g_verify_ms[Engine::kMaxVerifyRows + 1] = {};
-int g_verify_n[Engine::kMaxVerifyRows + 1] =
-    {};  // --joint 1: gate on the product of the draft probabilities
+// Verify times by rows, then full head (0) or screened (1).
+double g_verify_ms[Engine::kMaxVerifyRows + 1][2] = {};
+int g_verify_n[Engine::kMaxVerifyRows + 1][2] = {};
 
 /// Greedy AR. With `screen`, screened decode logits: `check` compares each
 /// step's screened row with the whole row FullLogits then makes (every row
@@ -184,8 +185,8 @@ Run Spec(Engine& e, std::span<const std::int32_t> prompt, std::size_t gen,
     const auto td3 = std::chrono::steady_clock::now();
     using D = std::chrono::duration<double, std::milli>;
     g_draft_ms += D(td1 - td0).count();
-    g_verify_ms[rows.size()] += D(td2 - td1).count();
-    ++g_verify_n[rows.size()];
+    g_verify_ms[rows.size()][screen ? 1 : 0] += D(td2 - td1).count();
+    ++g_verify_n[rows.size()][screen ? 1 : 0];
     g_accept_ms += D(td3 - td2).count();
     ++r.steps;
     r.drafted += rows.size() - 1;
@@ -689,17 +690,23 @@ int main(int argc, char** argv) {
               static_cast<double>(sp.drafted) / sp.steps);
   {
     int steps = 0;
-    for (int n : g_verify_n)
-      steps += n;
+    for (const auto& n : g_verify_n)
+      steps += n[0] + n[1];
     std::printf(
         "per step: drafting %.2f ms (%.2f ms per draft), accept %.2f ms\n",
         g_draft_ms / steps,
         g_draft_ms / (2.0 * static_cast<double>(sp.drafted)),
         g_accept_ms / steps);
     for (int r = 1; r <= Engine::kMaxVerifyRows; ++r)
-      if (g_verify_n[r])
-        std::printf("  verify %d rows: %d x %.2f ms\n", r, g_verify_n[r],
-                    g_verify_ms[r] / g_verify_n[r]);
+      if (const int n = g_verify_n[r][0] + g_verify_n[r][1]; n > 0) {
+        std::printf("  verify %d rows: %d x %.2f ms", r, n,
+                    (g_verify_ms[r][0] + g_verify_ms[r][1]) / n);
+        for (int k = 0; k < 2; ++k)
+          if (g_verify_n[r][k] > 0)
+            std::printf(", %s head %d x %.2f ms", k == 0 ? "full" : "screened",
+                        g_verify_n[r][k], g_verify_ms[r][k] / g_verify_n[r][k]);
+        std::printf("\n");
+      }
   }
   std::uint64_t ar_hash = 1469598103934665603ULL;
   for (const std::uint64_t h : ar.hashes)
