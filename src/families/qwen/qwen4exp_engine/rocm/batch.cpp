@@ -882,10 +882,13 @@ bool Executor::DenseBatch(const DeviceTensor& w, const float* x, float* out,
   const auto project = [&](std::uint32_t first, std::uint32_t count) {
     const auto* input = static_cast<const std::uint8_t*>(s_.x_q8t) +
                         qwen4exp_mmq_q8_1_bytes(first, w.cols);
-    return qwen4exp_mmq_q8_0_dense_vec_preq(
-               w.data, nullptr, input,
-               out + static_cast<std::size_t>(first) * w.rows, w.rows, count,
-               w.cols, stream_) == 0 ||
+    float* rows_out = out + static_cast<std::size_t>(first) * w.rows;
+    return (PlanarHead(w)
+                ? qwen4exp_mmq_q8_0p_dense_vec_preq(
+                      w.data, input, rows_out, w.rows, count, w.cols, stream_)
+                : qwen4exp_mmq_q8_0_dense_vec_preq(w.data, nullptr, input,
+                                                   rows_out, w.rows, count,
+                                                   w.cols, stream_)) == 0 ||
            Fail(error, "batched Q8 projection failed");
   };
   // The HC mixer down projection: the vector kernel takes it whole
@@ -1213,6 +1216,8 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
                                 std::string* error) const {
   selected_logits_ = nullptr;
   wide_rows_ = 0;
+  screened_rows_ = 0;
+  screened_inputs_ = nullptr;
   lora_failed_rows_.clear();
   DropReadyQ8();
   const Config& c = config();

@@ -7,6 +7,7 @@
 // row decode and the sampled selector's exact proposal masses, and the draft
 // vocabulary table's scores and merge. No model: random blocks, activations
 // and caches.
+#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
@@ -633,7 +634,8 @@ int CheckTable(const d2::Shape& sh, std::mt19937& rng) {
   std::normal_distribution<float> nd(0.f, 1.f);
   std::vector<std::uint8_t> q8(static_cast<std::size_t>(vocab) * (k / 32) * 34);
   for (std::size_t o = 0; o < q8.size(); o += 34) {
-    F2H(0.01f, &q8[o]);
+    // Below 2^-7: the head also converts to the planar layout.
+    F2H(0.005f, &q8[o]);
     for (int i = 0; i < 32; ++i)
       q8[o + 2 + i] = static_cast<std::uint8_t>(static_cast<std::int8_t>(
           std::max(-127.f, std::min(127.f, std::round(40.f * nd(rng))))));
@@ -684,8 +686,8 @@ int CheckTable(const d2::Shape& sh, std::mt19937& rng) {
   tb.seq[0] = {static_cast<const int*>(dt0), 3, 0, 3};
   tb.seq[1] = {static_cast<const int*>(dt1), 40, 3, 2};
   tb.count = 2;
-  d2::RescoreTable(nullptr, sh, dq8, static_cast<const _Float16*>(dh), tb,
-                   static_cast<float*>(dtab));
+  d2::RescoreTable(nullptr, sh, dq8, false, static_cast<const _Float16*>(dh),
+                   tb, static_cast<float*>(dtab));
   d2::Top16OfListTable(nullptr, static_cast<const float*>(dlv),
                        static_cast<const int*>(dli),
                        static_cast<const float*>(dtab), tb, rows,
@@ -694,9 +696,44 @@ int CheckTable(const d2::Shape& sh, std::mt19937& rng) {
       gv(rows * d2::kTopK);
   std::vector<int> gi(gv.size());
   Hip(hipMemcpy(tab.data(), dtab, tab.size() * 4, hipMemcpyDeviceToHost));
+  int bad = 0;
+  {
+    // The planar head (qwen4exp_mmq_q8_0p_convert) rescores bit for bit.
+    void *dp, *dtab_p, *dlist, *dlist_p;
+    const std::size_t list = static_cast<std::size_t>(rows) * d2::kShortlist;
+    Hip(hipMalloc(&dp, q8.size()));
+    Hip(hipMalloc(&dtab_p, tab.size() * 4));
+    Hip(hipMalloc(&dlist, list * 4));
+    Hip(hipMalloc(&dlist_p, list * 4));
+    Hip(hipMemcpy(dp, q8.data(), q8.size(), hipMemcpyHostToDevice));
+    if (qwen4exp_mmq_q8_0p_convert(dp, vocab, k, nullptr) != 0)
+      ++bad;
+    d2::RescoreTable(nullptr, sh, dp, true, static_cast<const _Float16*>(dh),
+                     tb, static_cast<float*>(dtab_p));
+    d2::Rescore(nullptr, sh, dq8, false, static_cast<const _Float16*>(dh),
+                static_cast<const int*>(dli), rows, static_cast<float*>(dlist));
+    d2::Rescore(nullptr, sh, dp, true, static_cast<const _Float16*>(dh),
+                static_cast<const int*>(dli), rows,
+                static_cast<float*>(dlist_p));
+    std::vector<float> tp(tab.size()), la(list), lb(list);
+    Hip(hipMemcpy(tp.data(), dtab_p, tp.size() * 4, hipMemcpyDeviceToHost));
+    Hip(hipMemcpy(la.data(), dlist, list * 4, hipMemcpyDeviceToHost));
+    Hip(hipMemcpy(lb.data(), dlist_p, list * 4, hipMemcpyDeviceToHost));
+    for (int r = 0; r < rows; ++r) {
+      const std::size_t used = r < 3 ? t0.size() : t1.size();
+      for (std::size_t c = 0; c < used; ++c) {
+        const std::size_t i = static_cast<std::size_t>(r) * d2::kTableRows + c;
+        if (std::memcmp(&tp[i], &tab[i], 4) != 0)
+          ++bad;
+      }
+    }
+    if (std::memcmp(la.data(), lb.data(), list * 4) != 0)
+      ++bad;
+    for (void* q : {dp, dtab_p, dlist, dlist_p})
+      Hip(hipFree(q));
+  }
   Hip(hipMemcpy(gv.data(), dv, gv.size() * 4, hipMemcpyDeviceToHost));
   Hip(hipMemcpy(gi.data(), di, gi.size() * 4, hipMemcpyDeviceToHost));
-  int bad = 0;
   for (int r = 0; r < rows; ++r) {
     const auto& t = r < 3 ? t0 : t1;
     std::vector<std::pair<float, int>> all;

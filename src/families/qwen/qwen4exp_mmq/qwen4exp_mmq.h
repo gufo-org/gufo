@@ -86,6 +86,49 @@ int qwen4exp_mmq_q4_K_sketch_rows_preq(const void* codes, const void* scales,
 // Device counter words of the Q4_K draft head sketch.
 int qwen4exp_mmq_q4_K_sketch_counters(void);
 
+// The planar Q8_0 output head (q8_planar.hpp, head_screen.hip.cpp): an M x K
+// Q8_0 head (M >= 256 a multiple of its group rows, at most 8; K a multiple
+// of 256 up to 4096; 128-byte aligned) in its own bytes, laid out so that
+// its screen reads half of them.
+// 0 when qwen4exp_mmq_q8_0p_convert takes the Q8_0 head W; 1 when a scale
+// leaves no room for the layout's codes (negative, non-finite or at least
+// 2^-7) or the shape does not fit; < 0 on a HIP failure. Synchronizes
+// `stream`.
+int qwen4exp_mmq_q8_0p_convertible(const void* W, int M, int K,
+                                   hipStream_t stream);
+// Rewrites W in place as a planar head and returns 0, or returns
+// qwen4exp_mmq_q8_0p_convertible's nonzero status, leaving it unchanged.
+// Synchronizes `stream`.
+int qwen4exp_mmq_q8_0p_convert(void* W, int M, int K, hipStream_t stream);
+// qwen4exp_mmq_q8_0_dense_vec_preq (ungated) over a planar head: the same
+// logits bit for bit, for N of 1 to 48 or a multiple of 32.
+int qwen4exp_mmq_q8_0p_dense_vec_preq(const void* W, const void* X_q8,
+                                      float* out, int M, int N, int K,
+                                      hipStream_t stream);
+// Head row `row` as K / 32 Q8_0 blocks at dst.
+int qwen4exp_mmq_q8_0p_row_to_q8_0(const void* W, int M, int K, int row,
+                                   void* dst, hipStream_t stream);
+// The screened head: for each of N (1-8) caller-quantized rows, every head
+// row that can be among the row's `top` (1 to
+// qwen4exp_mmq_q8_0p_screen_max_top()) largest logits gets its exact
+// qwen4exp_mmq_q8_0p_dense_vec_preq logit and every other one -inf.
+// Device bytes of the scratch, zeroed once before the first launch.
+size_t qwen4exp_mmq_q8_0p_screen_scratch_bytes(void);
+// The largest `top` a screened head serves.
+int qwen4exp_mmq_q8_0p_screen_max_top(void);
+// out[t * M + m]: row t's screened logit of head row m. A non-null
+// `top_word` (device memory) holds `top` instead, read when the launch runs
+// and clamped to the served range: one captured graph serves every `top`.
+// Rows whose bit is set in `exact` (device bits of M rows, or null) always
+// get their logit and never set a threshold: a selection that penalizes
+// them reads only these rows and its `top` largest unpenalized logits.
+int qwen4exp_mmq_q8_0p_screen_head_preq(const void* W, const void* X_q8,
+                                        float* out, void* scratch, int M,
+                                        int N, int K, int top,
+                                        const unsigned* top_word,
+                                        const unsigned* exact,
+                                        hipStream_t stream);
+
 // Gate/up of 9-64 tokens over expert groups the caller already wrote from
 // ids (RouterBatch; moe_route.hpp's layout, counters included). x_q8, when
 // set, is x quantized as quantize_row_q8_1 does it. Same results as

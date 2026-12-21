@@ -18,9 +18,14 @@ bool Executor::Dense(const DeviceTensor& w, const Q8Input& q, float* out,
       AssignError(error_msg, "quantized input width mismatch");
       return false;
     }
-    if (qwen4exp_mmq_q8_0_dense_vec_preq(
-            w.data, nullptr, q.data, out, static_cast<int>(w.rows),
-            static_cast<int>(q.n), static_cast<int>(w.cols), stream_) != 0) {
+    if ((PlanarHead(w)
+             ? qwen4exp_mmq_q8_0p_dense_vec_preq(
+                   w.data, q.data, out, static_cast<int>(w.rows),
+                   static_cast<int>(q.n), static_cast<int>(w.cols), stream_)
+             : qwen4exp_mmq_q8_0_dense_vec_preq(
+                   w.data, nullptr, q.data, out, static_cast<int>(w.rows),
+                   static_cast<int>(q.n), static_cast<int>(w.cols), stream_)) !=
+        0) {
       AssignError(error_msg, "Q8_0 GEMV failed");
       return false;
     }
@@ -265,9 +270,9 @@ bool Executor::Dense(const DeviceTensor& w, const float* x, float* out,
         q8t_rows_ = rows;
         q8t_cols_ = w.cols;
       }
-      if (!W8A8Gemm(w.data, s_.x_q8t,
-                    out + static_cast<std::size_t>(r0) * w.rows, rows, w.rows,
-                    w.cols, stream_)) {
+      if (!(PlanarHead(w) ? W8A8GemmPlanar : W8A8Gemm)(
+              w.data, s_.x_q8t, out + static_cast<std::size_t>(r0) * w.rows,
+              rows, w.rows, w.cols, stream_)) {
         AssignError(error_msg, "W8A8 GEMM failed");
         return false;
       }

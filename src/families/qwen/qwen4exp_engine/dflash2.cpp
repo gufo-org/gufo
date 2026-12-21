@@ -678,7 +678,8 @@ void Dflash2::Propose(hipStream_t s, std::span<Request> req,
                 false, invariant);
       d2::TopK(s, D.logits, m, n, hrows, D.tk_ws, D.cand_v, D.cand_i,
                d2::kShortlist);
-      d2::Rescore(s, sh, D.target.output, hh, D.cand_i, hrows, D.cand_x);
+      d2::Rescore(s, sh, D.target.output, D.target.output_planar, hh, D.cand_i,
+                  hrows, D.cand_x);
       if (subset) {
         d2::TableBatch tb{};
         for (int g = 0; g < ns; ++g)
@@ -688,7 +689,8 @@ void Dflash2::Propose(hipStream_t s, std::span<Request> req,
                 .count = static_cast<int>(req[g].st->table_count),
                 .row0 = off[g],
                 .rows = req[g].n};
-        d2::RescoreTable(s, sh, D.target.output, hh, tb, D.tab_x);
+        d2::RescoreTable(s, sh, D.target.output, D.target.output_planar, hh, tb,
+                         D.tab_x);
         d2::Top16OfListTable(s, D.cand_x, D.cand_i, D.tab_x, tb, hrows,
                              D.tk_vals, D.tk_ids);
       } else {

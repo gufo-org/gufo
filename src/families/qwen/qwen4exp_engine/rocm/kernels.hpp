@@ -290,6 +290,11 @@ void QuantizeQ8Tiled(const float* x, void* out, std::size_t batch,
                      std::size_t k, hipStream_t stream);
 bool W8A8Gemm(const void* w, const void* x_tiled, float* out, std::size_t batch,
               std::size_t m, std::size_t k, hipStream_t stream);
+/// W8A8Gemm over a planar Q8_0 head (qwen4exp_mmq_q8_0p_convert): the same
+/// outputs bit for bit. False, launching nothing, for a shape it cannot take.
+bool W8A8GemmPlanar(const void* w, const void* x_tiled, float* out,
+                    std::size_t batch, std::size_t m, std::size_t k,
+                    hipStream_t stream);
 /// Native wave64 launch, selected by W8A8Gemm for wide output projections.
 /// Resolve the kernel before serving, without executing a projection.
 hipError_t PrepareW8A8GemmWave64();

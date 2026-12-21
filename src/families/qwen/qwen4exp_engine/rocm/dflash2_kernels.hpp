@@ -138,8 +138,8 @@ inline std::size_t TopKWorkspace(int rows, int n) {
   return static_cast<std::size_t>(rows) * ((n + 31) / 32);
 }
 /// out[r][c] = Q8_0 head row ids[r][c] . h[r] (F16 [rows][embd]), c <
-/// kShortlist.
-void Rescore(hipStream_t s, const Shape& sh, const void* head,
+/// kShortlist. A `planar` head is in q8_planar.hpp's layout.
+void Rescore(hipStream_t s, const Shape& sh, const void* head, bool planar,
              const _Float16* h, const int* ids, int rows, float* out);
 /// The 16 best (value, id) of each row's kShortlist pairs.
 void Top16OfList(hipStream_t s, const float* v, const int* id, int rows,
@@ -194,7 +194,7 @@ struct TableBatch {
 };
 /// out[r][c] = Q8_0 head row ids[c] of row r's table . h[r] (F16
 /// [rows][embd]), c < the table's count; out is [rows][kTableRows].
-void RescoreTable(hipStream_t s, const Shape& sh, const void* head,
+void RescoreTable(hipStream_t s, const Shape& sh, const void* head, bool planar,
                   const _Float16* h, const TableBatch& b, float* out);
 /// Top16OfList over each row's kShortlist pairs and, for the batch's rows,
 /// its table's scores (`tab` [rows][kTableRows]).

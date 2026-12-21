@@ -330,6 +330,19 @@ std::shared_ptr<Model> Model::Load(
       m->draft_subset_ = true;
     }
   }
+  // Speculative decode steps (Session::DecodeStep, which serving runs only
+  // with a drafter) screen the output head for greedy and top-k selections
+  // (Executor::Forward's screen_top): its planar layout, in its own bytes.
+  // The conversion follows every load-time copy of its rows (draft tables,
+  // the drafter's Q2_K head); the drafter rescores the planar rows.
+  std::string planar_error;
+  const bool planar_head = (m->device_->has_mtp() || dflash) &&
+                           m->builtin_traversal_ &&
+                           m->device_->PlanarHeadEligible(&planar_error);
+  if (!planar_error.empty()) {
+    AssignError(error_msg, planar_error);
+    return nullptr;
+  }
   if (dflash) {
     const auto& embd = m->device_->q8_token_embd();
     rocm::DeviceTensor head = m->device_->output();
@@ -356,11 +369,15 @@ std::shared_ptr<Model> Model::Load(
          .width = static_cast<int>(c.hidden_size),
          .layers = static_cast<int>(c.num_layers),
          .vocab = static_cast<int>(c.vocab_size),
-         .prefix = m->d2_subset_ ? static_cast<int>(m->draft_prefix_) : 0},
+         .prefix = m->d2_subset_ ? static_cast<int>(m->draft_prefix_) : 0,
+         .output_planar =
+             planar_head && head.data == m->device_->output().data},
         error_msg);
     if (!m->dflash_)
       return nullptr;
   }
+  if (planar_head && !m->device_->MakeHeadPlanar(error_msg))
+    return nullptr;
   rocm::Executor::Options exec;
   exec.narrow_batch = m->PrefillThroughCapacity();
   // A TP=2 prompt pass is at most two narrow batches, whose exchanges
@@ -796,7 +813,7 @@ std::unique_ptr<SessionSnapshot> Session::SaveSnapshot(
     AssignError(error_msg, "snapshot needs a synced, non-empty context");
     return nullptr;
   }
-  if (!session_->CheckCancellation(error_msg))
+  if (!session_->CheckCancellation(error_msg) || !CompleteLogits(error_msg))
     return nullptr;
   return SaveSnapshotImpl(*session_, tokens_, logits_, KeptHiddenRows(),
                           error_msg, mode);
@@ -973,6 +990,7 @@ bool Session::RestoreSnapshotImpl(std::span<const std::uint8_t> payload,
   ClearLineView();
   ResetThinkCloseCache();
   logits_ = std::move(logits);
+  logits_screened_ = 0;
   hidden_base_ = info.position - info.hidden_rows;
   // (session snapshots carry no drafter context: it restarts at the end)
   d2_.first = d2_.valid = info.position;
@@ -1218,6 +1236,7 @@ bool Session::Feed(std::span<const std::int32_t> tokens, std::string* error_msg,
         rest.size()));
     if (D2Enabled())
       exec.ClearDflashFeatures(prefill);
+    logits_screened_ = 0;
     if (!exec.Forward(*session_, chunk_rows, 1, logits_.data(), mode, error_msg,
                       views, next)) {
       return false;
@@ -1409,8 +1428,73 @@ bool Session::Evaluate(std::int32_t token, std::string* error_msg) {
   return ok;
 }
 
+namespace {
+/// How many of each logit row's largest unpenalized entries the request's
+/// selection reads (rocm::Executor::Forward's screen_top), besides its
+/// penalized tokens (ScreenExact), or 0 when it reads more: 1 for a greedy
+/// argmax; top-k sampling reads its candidates (row.rs collect), never the
+/// rest of the row. Forced tokens (a reasoning budget) read no logits.
+std::uint32_t ScreenTop(const sampling::SamplerState& sampler) {
+  const auto& config = sampler.config();
+  if (config.constraint || config.logprobs)
+    return 0;
+  if (config.temperature == 0.0F)
+    return 1;
+  if (config.top_k <= 0)
+    return 0;
+  const auto top =
+      std::max<std::size_t>(static_cast<std::size_t>(config.top_k),
+                            std::max<std::size_t>(config.min_keep, 1));
+  return top <= rocm::Executor::kMaxScreenTop ? static_cast<std::uint32_t>(top)
+                                              : 0;
+}
+
+/// The tokens a step's selections may penalize, ascending: the sampler's,
+/// and the step's chain, which its later rows accept first.
+std::vector<std::int32_t> ScreenExact(const sampling::SamplerState& sampler,
+                                      std::span<const std::int32_t> chain) {
+  std::vector<std::int32_t> tokens;
+  if (!sampler.config().penalties_enabled())
+    return tokens;
+  tokens.reserve(sampler.penalties().size() + chain.size());
+  for (const auto& penalty : sampler.penalties())
+    tokens.push_back(static_cast<std::int32_t>(penalty.token));
+  tokens.insert(tokens.end(), chain.begin(), chain.end());
+  std::ranges::sort(tokens);
+  tokens.erase(std::unique(tokens.begin(), tokens.end()), tokens.end());
+  return tokens;
+}
+}  // namespace
+
+bool Session::ScreenedLogitsServe(const sampling::SamplerState& sampler) const {
+  const auto top = ScreenTop(sampler);
+  if (top == 0 || top > logits_screened_top_)
+    return false;
+  if (!sampler.config().penalties_enabled())
+    return true;
+  return std::ranges::all_of(sampler.penalties(), [&](const auto& penalty) {
+    return std::ranges::binary_search(logits_screened_exact_,
+                                      static_cast<std::int32_t>(penalty.token));
+  });
+}
+
+bool Session::CompleteLogits(std::string* error_msg) const {
+  if (logits_screened_ == 0)
+    return true;
+  if (!model_->executor_->FullHeadRow(*session_, logits_screened_,
+                                      logits_screened_row_, logits_, error_msg))
+    return false;
+  logits_screened_ = 0;
+  return true;
+}
+
 struct Session::PendingDecode {
   std::vector<std::int32_t> chain;
+  /// The step's target pass was screened (rocm::Executor::ScreenedPass),
+  /// for selections of at most screened_top entries.
+  std::uint64_t screened_pass{0};
+  std::uint32_t screened_top{0};
+  std::vector<std::int32_t> screened_exact;  ///< and their penalized tokens
   /// This chain's rows of a batch's greedy predictions
   /// (Executor::BatchGreedyPredictions), or null.
   const rocm::ArgmaxCandidate* batch_predictions{nullptr};
@@ -2132,6 +2216,10 @@ bool Session::PrepareDecode(const DecodeRequest& request,
     result->stop = true;
     return true;
   }
+  // A screened frontier serves only a selection as narrow as its own.
+  if (logits_screened_ != 0 && !ScreenedLogitsServe(sampler) &&
+      !CompleteLogits(error_msg))
+    return false;
   const auto anchor = static_cast<std::int32_t>(sampler.Sample(logits_));
   auto anchor_logprobs =
       sampling::CollectLogprobs(logits_, anchor, sampler.config().logprobs);
@@ -2366,6 +2454,11 @@ bool Session::FinishDecode(const DecodeRequest& request,
     return request.stop_at_eos && model_->IsStopToken(token);
   };
   if (!pending.speculative) {
+    // The pass downloaded its row into logits_.
+    logits_screened_ = pending.screened_pass;
+    logits_screened_row_ = 0;
+    logits_screened_top_ = pending.screened_top;
+    logits_screened_exact_ = pending.screened_exact;
     draft_length_.ObserveArToken();
     // Account for completed DFlash2 cycles with no verified drafts.
     if (pending.d2_proposed) {
@@ -2552,6 +2645,16 @@ bool Session::FinishDecode(const DecodeRequest& request,
     std::copy_n(verify_logits_.data() + (keep - 1) * vocab, vocab,
                 logits_.begin());
   }
+  if (cpu_rows) {
+    // ReadVerificationRows returns full rows.
+    logits_screened_ = 0;
+  } else {
+    // The pass's rows, downloaded by the pass itself or by Rollback.
+    logits_screened_ = pending.screened_pass;
+    logits_screened_row_ = keep - 1;
+    logits_screened_top_ = pending.screened_top;
+    logits_screened_exact_ = pending.screened_exact;
+  }
   // A drafterless session's base follows its last row, as one-token steps
   // leave it.
   hidden_base_ = MtpEnabled() || D2Enabled() ? base : base + keep - 1;
@@ -2679,12 +2782,17 @@ bool Session::DecodeStep(std::size_t max_tokens,
             pending.gpu_verification ? nullptr : verify_logits_.data(),
             error_msg))
       return false;
-  } else if (!exec.Forward(
+  } else if (pending.screened_top = ScreenTop(sampler),
+             pending.screened_exact = ScreenExact(sampler, pending.chain),
+             !exec.Forward(
                  *session_, pending.chain, pending.chain.size(), logits,
                  pending.speculative ? rocm::Executor::ForwardMode::kVerify
                                      : rocm::Executor::ForwardMode::kDecode,
-                 error_msg)) {
+                 error_msg, {}, {}, pending.screened_top,
+                 pending.screened_exact)) {
     return false;
+  } else {
+    pending.screened_pass = exec.ScreenedPass();
   }
   const bool ok = FinishDecode(request, pending, error_msg);
   valid_ = ok;
@@ -2975,6 +3083,7 @@ bool Session::EvaluateBatchImpl(std::span<const AdvanceRequest> requests,
     try {
       if (!exec.SelectBatchLogits(i, 1, session.logits_.data(), &outcome.error))
         continue;
+      session.logits_screened_ = 0;
       session.D2Commit(false, session.tokens_.size(), 1,
                        static_cast<std::uint32_t>(i));
       session.hidden_base_ = static_cast<std::uint32_t>(session.tokens_.size());

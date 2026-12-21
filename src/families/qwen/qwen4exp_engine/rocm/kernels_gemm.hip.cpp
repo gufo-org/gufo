@@ -1,6 +1,7 @@
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels_common.hip.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels_ssm_boundary.hip.hpp"
+#include "src/families/qwen/qwen4exp_mmq/q8_planar.hpp"
 
 // qwen4exp kernels: the dense and small projections (W8A8, F16, BF16)
 // and their tile plans. They follow the layouts and operator formulas in
@@ -109,8 +110,10 @@ __device__ __forceinline__ RasterTile GroupedRasterTile(unsigned group_tokens) {
 /// they contribute exactly zero without divergence. y is [batch][m].
 /// kRowsFastest orders the grid (row blocks, token blocks), so the row
 /// blocks of one activation tile run back to back and share it in L2.
+/// kPlanar weights are a planar Q8_0 head (q8_planar.hpp): the same codes and
+/// scales, so the same products.
 template<int BM, int BN, int BK, int WM, int WN, bool kHcDown = false,
-         bool kRowsFastest = false>
+         bool kRowsFastest = false, bool kPlanar = false>
 __launch_bounds__(256) __global__ void W8A8BlockedWmmaGEMMKernel(
     const void* __restrict__ w, const void* __restrict__ x_blocks,
     std::conditional_t<kHcDown, __half, float>* __restrict__ y,
@@ -178,9 +181,12 @@ __launch_bounds__(256) __global__ void W8A8BlockedWmmaGEMMKernel(
   // Staging registers for the next K stage, fetched one stage ahead so the
   // scattered 34-byte block reads overlap the WMMA work.
   constexpr int kPrefetch = (BM * BK) / 256;
+  // A planar head stages its raw planes and scale bits instead, unpacked
+  // when committed, so the loads stay in flight over the stage's WMMAs.
   int32x4_t r_q0[kPrefetch];
   int32x4_t r_q1[kPrefetch];
   float r_dw[kPrefetch];
+  std::uint16_t r_scale[kPrefetch];
   int32x4_t r_b[BK];
   float r_dx[BK];
   const int b_tile = wave_id;  // one wave per token subtile
@@ -188,12 +194,16 @@ __launch_bounds__(256) __global__ void W8A8BlockedWmmaGEMMKernel(
   const int num_kb = static_cast<int>(num_blocks);
   const int m_i = static_cast<int>(m);
   const Q8_0Block* w_row[kPrefetch];
+  qwen4exp_q8p::Row p_row[kPrefetch];
   float row_live[kPrefetch];
 #pragma unroll
   for (int p = 0; p < kPrefetch; ++p) {
     const int r = static_cast<int>(r_block) + (((p * 256) + tid) / BK);
     const int r_clamped = (r < m_i) ? r : (m_i - 1);
     w_row[p] = w_blocks + (static_cast<std::size_t>(r_clamped) * num_blocks);
+    if constexpr (kPlanar)
+      p_row[p] =
+          qwen4exp_q8p::RowOf(w, r_clamped, static_cast<int>(num_blocks));
     row_live[p] = (r < m_i) ? 1.0F : 0.0F;
   }
   const auto* b_base = static_cast<const std::int8_t*>(x_blocks) +
@@ -206,10 +216,19 @@ __launch_bounds__(256) __global__ void W8A8BlockedWmmaGEMMKernel(
     for (int p = 0; p < kPrefetch; ++p) {
       const int kb = kb0 + (((p * 256) + tid) % BK);
       const int kb_clamped = (kb < num_kb) ? kb : (num_kb - 1);
-      const Q8_0Block& blk = w_row[p][kb_clamped];
-      __builtin_memcpy(&r_q0[p], blk.qs + 0, 16);
-      __builtin_memcpy(&r_q1[p], blk.qs + 16, 16);
-      r_dw[p] = __half2float(blk.d) * ((kb < num_kb) ? row_live[p] : 0.0F);
+      if constexpr (kPlanar) {
+        r_q0[p] = *reinterpret_cast<const int32x4_t*>(
+            qwen4exp_q8p::HiAt(p_row[p], kb_clamped));
+        r_q1[p] = *reinterpret_cast<const int32x4_t*>(
+            qwen4exp_q8p::LoAt(p_row[p], kb_clamped));
+        r_scale[p] = qwen4exp_q8p::ScaleBits(p_row[p], kb_clamped);
+        r_dw[p] = (kb < num_kb) ? row_live[p] : 0.0F;
+      } else {
+        const Q8_0Block& blk = w_row[p][kb_clamped];
+        __builtin_memcpy(&r_q0[p], blk.qs + 0, 16);
+        __builtin_memcpy(&r_q1[p], blk.qs + 16, 16);
+        r_dw[p] = __half2float(blk.d) * ((kb < num_kb) ? row_live[p] : 0.0F);
+      }
     }
     if (b_live) {
 #pragma unroll
@@ -234,9 +253,27 @@ __launch_bounds__(256) __global__ void W8A8BlockedWmmaGEMMKernel(
       const int kk = idx % BK;
       const int rs = rr / 16;
       const int rl = rr % 16;
-      s_a[kk][rs][rl] = r_q0[p];
-      s_a[kk][rs][16 + rl] = r_q1[p];
-      s_dw[kk][rs][(rl % 2 == 0) ? (rl / 2) : (8 + (rl / 2))] = r_dw[p];
+      if constexpr (kPlanar) {
+        const int32x4_t hi = r_q0[p];
+        const int32x4_t lo = r_q1[p];
+        int32x4_t q0;
+        int32x4_t q1;
+#pragma unroll
+        for (int m = 0; m < 4; ++m) {
+          q0[m] = qwen4exp_q8p::Codes(static_cast<std::uint32_t>(hi[m]),
+                                      static_cast<std::uint32_t>(lo[m]), false);
+          q1[m] = qwen4exp_q8p::Codes(static_cast<std::uint32_t>(hi[m]),
+                                      static_cast<std::uint32_t>(lo[m]), true);
+        }
+        s_a[kk][rs][rl] = q0;
+        s_a[kk][rs][16 + rl] = q1;
+        s_dw[kk][rs][(rl % 2 == 0) ? (rl / 2) : (8 + (rl / 2))] =
+            __half2float(qwen4exp_q8p::Scale(r_scale[p])) * r_dw[p];
+      } else {
+        s_a[kk][rs][rl] = r_q0[p];
+        s_a[kk][rs][16 + rl] = r_q1[p];
+        s_dw[kk][rs][(rl % 2 == 0) ? (rl / 2) : (8 + (rl / 2))] = r_dw[p];
+      }
     }
     if (b_live) {
 #pragma unroll
@@ -390,7 +427,7 @@ __launch_bounds__(256) __global__ void W8A8BlockedWmmaGEMMKernel(
 /// dx * c of every 32-wide K block, then the K blocks' FMAs run in order
 /// through lane reads. A few tokens past the last full 128-token tile
 /// otherwise cost the tiled kernel a second wave of blocks.
-template<bool kHcDown>
+template<bool kHcDown, bool kPlanar = false>
 __launch_bounds__(256) __global__ void W8A8TailKernel(
     const void* __restrict__ w, const void* __restrict__ x_blocks,
     std::conditional_t<kHcDown, __half, float>* __restrict__ y,
@@ -416,7 +453,11 @@ __launch_bounds__(256) __global__ void W8A8TailKernel(
     if (kb < num_kb) {
       const Q8_0Block& blk = w_row[kb];
       int qs[8];
-      __builtin_memcpy(qs, blk.qs, sizeof(qs));
+      if constexpr (kPlanar)
+        qwen4exp_q8p::CodeBlock(
+            qwen4exp_q8p::RowOf(w, static_cast<int>(row), num_kb), kb, qs);
+      else
+        __builtin_memcpy(qs, blk.qs, sizeof(qs));
       const auto* tile =
           static_cast<const std::int8_t*>(x_blocks) +
           ((((tok / kQ8ActTileTokens) * num_kb) + kb) * kQ8ActTileBytes);
@@ -431,7 +472,11 @@ __launch_bounds__(256) __global__ void W8A8TailKernel(
       const float dx = *reinterpret_cast<const float*>(
           tile + kQ8ActScaleOffset + (tl * sizeof(float)));
       t[s] = __fmul_rn(dx, static_cast<float>(c));
-      dw[s] = __half2float(blk.d);
+      if constexpr (kPlanar)
+        dw[s] = __half2float(qwen4exp_q8p::Scale(qwen4exp_q8p::ScaleBits(
+            qwen4exp_q8p::RowOf(w, static_cast<int>(row), num_kb), kb)));
+      else
+        dw[s] = __half2float(blk.d);
     }
   }
   float acc = Materialize(0.0F);
@@ -471,13 +516,13 @@ std::size_t W8A8TailSplit(std::size_t batch, std::size_t k) {
              : batch;
 }
 
-template<bool kHcDown>
+template<bool kHcDown, bool kPlanar = false>
 void LaunchW8A8Tail(const void* w, const void* x_tiled,
                     std::conditional_t<kHcDown, __half, float>* out,
                     std::size_t first, std::size_t batch, std::size_t m,
                     std::size_t k, hipStream_t stream) {
   if (first < batch) {
-    hipLaunchKernelGGL(W8A8TailKernel<kHcDown>,
+    hipLaunchKernelGGL((W8A8TailKernel<kHcDown, kPlanar>),
                        dim3(static_cast<unsigned>((m + 7) / 8),
                             static_cast<unsigned>(batch - first)),
                        dim3(kThreads), 0, stream, w, x_tiled, out, first, m, k);
@@ -506,14 +551,16 @@ bool HcDownF16Gemm(const void* w, const void* x_tiled, __half* out,
   return true;
 }
 
-bool W8A8Gemm(const void* w, const void* x_tiled, float* out, std::size_t batch,
-              std::size_t m, std::size_t k, hipStream_t stream) {
+template<bool kPlanar>
+bool W8A8GemmImpl(const void* w, const void* x_tiled, float* out,
+                  std::size_t batch, std::size_t m, std::size_t k,
+                  hipStream_t stream) {
   if (m == 0 || k == 0 || batch == 0 || k % 32 != 0) {
     return false;
   }
   // Qwen's wave64 matrix kernel with four row groups improves the model's
   // large output projections while preserving every K32 accumulator update.
-  if (batch >= 1024 && m == 2560 && k == 6144) {
+  if (!kPlanar && batch >= 1024 && m == 2560 && k == 6144) {
     W8A8GemmWave64(w, x_tiled, out, batch, m, k, stream);
     return true;
   }
@@ -528,26 +575,64 @@ bool W8A8Gemm(const void* w, const void* x_tiled, float* out, std::size_t batch,
     const std::size_t tiled = W8A8TailSplit(batch, k);
     const dim3 grid(static_cast<unsigned int>((tiled + kBN - 1) / kBN),
                     static_cast<unsigned int>((m + kNarrowBM - 1) / kNarrowBM));
-    hipLaunchKernelGGL((W8A8BlockedWmmaGEMMKernel<kNarrowBM, kBN, 4, 2, 4>),
+    hipLaunchKernelGGL((W8A8BlockedWmmaGEMMKernel<kNarrowBM, kBN, 4, 2, 4,
+                                                  false, false, kPlanar>),
                        grid, dim3(kThreads), 0, stream, w, x_tiled, out, tiled,
                        m, k);
-    LaunchW8A8Tail<false>(w, x_tiled, out, tiled, batch, m, k, stream);
-  } else if (batch >= 96) {
+    LaunchW8A8Tail<false, kPlanar>(w, x_tiled, out, tiled, batch, m, k, stream);
+  } else if (batch >= (kPlanar ? 65 : 96)) {
+    // A planar head takes the 128-token tile from two 64-token tiles up.
     constexpr int kBN = 128;
     const std::size_t tiled = W8A8TailSplit(batch, k);
     const dim3 grid(static_cast<unsigned int>((tiled + kBN - 1) / kBN),
                     static_cast<unsigned int>((m + kBM - 1) / kBM));
-    hipLaunchKernelGGL((W8A8BlockedWmmaGEMMKernel<kBM, kBN, 2, 4, 2>), grid,
-                       dim3(kThreads), 0, stream, w, x_tiled, out, tiled, m, k);
-    LaunchW8A8Tail<false>(w, x_tiled, out, tiled, batch, m, k, stream);
+    hipLaunchKernelGGL((W8A8BlockedWmmaGEMMKernel < kBM, kBN, kPlanar ? 4 : 2,
+                        4, 2, false, false, kPlanar >),
+                       grid, dim3(kThreads), 0, stream, w, x_tiled, out, tiled,
+                       m, k);
+    LaunchW8A8Tail<false, kPlanar>(w, x_tiled, out, tiled, batch, m, k, stream);
+  } else if (kPlanar && batch == 1 && k <= kW8A8TailMaxK) {
+    // One row: the tail kernel's waves stream a planar row's lines.
+    LaunchW8A8Tail<false, kPlanar>(w, x_tiled, out, 0, batch, m, k, stream);
+  } else if (kPlanar && batch <= 64 && batch > 32) {
+    // A planar head's rows stream whole lines in eight-block stages.
+    constexpr int kBN = 64;
+    const dim3 grid(1, static_cast<unsigned int>((m + kBM - 1) / kBM));
+    hipLaunchKernelGGL(
+        (W8A8BlockedWmmaGEMMKernel<kBM, kBN, 8, 4, 2, false, false, kPlanar>),
+        grid, dim3(kThreads), 0, stream, w, x_tiled, out, batch, m, k);
+  } else if (kPlanar) {
+    // Narrower row tiles keep more planar loads in flight.
+    constexpr int kBN = 64;
+    constexpr int kPlanarBM = 64;
+    const dim3 grid(static_cast<unsigned int>((batch + kBN - 1) / kBN),
+                    static_cast<unsigned int>((m + kPlanarBM - 1) / kPlanarBM));
+    hipLaunchKernelGGL((W8A8BlockedWmmaGEMMKernel<kPlanarBM, kBN, 4, 2, 4,
+                                                  false, false, kPlanar>),
+                       grid, dim3(kThreads), 0, stream, w, x_tiled, out, batch,
+                       m, k);
   } else {
     constexpr int kBN = 64;
     const dim3 grid(static_cast<unsigned int>((batch + kBN - 1) / kBN),
                     static_cast<unsigned int>((m + kBM - 1) / kBM));
-    hipLaunchKernelGGL((W8A8BlockedWmmaGEMMKernel<kBM, kBN, 4, 4, 2>), grid,
-                       dim3(kThreads), 0, stream, w, x_tiled, out, batch, m, k);
+    hipLaunchKernelGGL(
+        (W8A8BlockedWmmaGEMMKernel<kBM, kBN, 4, 4, 2, false, false, kPlanar>),
+        grid, dim3(kThreads), 0, stream, w, x_tiled, out, batch, m, k);
   }
   return true;
+}
+
+bool W8A8Gemm(const void* w, const void* x_tiled, float* out, std::size_t batch,
+              std::size_t m, std::size_t k, hipStream_t stream) {
+  return W8A8GemmImpl<false>(w, x_tiled, out, batch, m, k, stream);
+}
+
+bool W8A8GemmPlanar(const void* w, const void* x_tiled, float* out,
+                    std::size_t batch, std::size_t m, std::size_t k,
+                    hipStream_t stream) {
+  if (k % 256 != 0 || reinterpret_cast<std::uintptr_t>(w) % 128 != 0)
+    return false;
+  return W8A8GemmImpl<true>(w, x_tiled, out, batch, m, k, stream);
 }
 
 // Optional output layout for the stacked QKV projection. The projection's

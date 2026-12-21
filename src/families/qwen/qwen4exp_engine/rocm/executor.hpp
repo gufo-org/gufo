@@ -205,6 +205,8 @@ private:
     std::uint32_t mtp_blocks;    ///< complete predictor indexer blocks
     std::uint32_t gdn_keep;      ///< kept rows of a pending rollback, or 0
     GdnChainWords gdn_chain;     ///< the fused route's chained state
+    /// A screened head's selection width (Executor::Forward's screen_top).
+    std::uint32_t screen_top;
   };
   struct MtpState {
     __half* k_cache{nullptr};
@@ -270,6 +272,11 @@ private:
   /// The pending speculative batch chained its recurrent state.
   bool chain_spec_{false};
   float* ring_allocation_{nullptr};
+  /// The quantized head inputs of this session's last screened pass
+  /// (Executor::Forward's screen_top), allocated with its first one, and
+  /// that pass's number (Executor::ScreenedPass).
+  void* screen_inputs_{nullptr};
+  std::uint64_t screen_pass_{0};
   MtpState mtp_;
   Control* control_{nullptr};
   std::uint32_t blocks_{0};  ///< host shadow of Control::blocks
@@ -541,12 +548,40 @@ public:
   /// prompt: once its own n-gram rows have arrived it starts reading the
   /// next chunk's, so that read overlaps this chunk's layers. The rows are
   /// used only if the next batch has exactly those tokens.
+  ///
+  /// A nonzero `screen_top` says the caller reads, of each logit row, only
+  /// its `screen_top` largest logits (ties included, as top-k selection
+  /// does; 1 for a greedy argmax): a decode-sized pass may then screen the
+  /// head (DeviceModel::head_screen) when screen_top is at most
+  /// kMaxScreenTop. A screened row holds the full head's logit for every
+  /// token that can be among them (NaNs too) and -inf for the others;
+  /// ScreenedPass() names the pass, and FullHeadRow recomputes a row's full
+  /// logits. ReadVerificationRows always returns full rows. `screen_exact`
+  /// names the tokens the selection may penalize: a screened row holds their
+  /// logits too, and the `screen_top` largest of the others.
   [[nodiscard]] bool Forward(
       Session& session, std::span<const std::int32_t> tokens,
       std::uint32_t n_logits, float* logits, ForwardMode mode,
       std::string* error_msg,
       std::span<PrefillCheckpoint* const> checkpoints = {},
-      std::span<const std::int32_t> next = {}) const;
+      std::span<const std::int32_t> next = {}, std::uint32_t screen_top = 0,
+      std::span<const std::int32_t> screen_exact = {}) const;
+  /// The widest selection a screened head serves (Forward's screen_top):
+  /// the presets' top-k. A wider one keeps so many candidate rows in a
+  /// verification pass that the screen costs more than it saves.
+  static constexpr std::uint32_t kMaxScreenTop = 20;
+  /// The number of the last Forward if its logit rows were screened, else 0.
+  /// Every Forward, ForwardWide or batch pass resets it.
+  [[nodiscard]] std::uint64_t ScreenedPass() const noexcept {
+    return screened_rows_ != 0 ? screen_passes_ : 0;
+  }
+  /// The full logits of row `row` of `session`'s screened pass `pass` into
+  /// `logits` (vocab floats, host memory), bit for bit those of an unscreened
+  /// pass. Fails once a later screened pass of the session replaced its
+  /// inputs.
+  [[nodiscard]] bool FullHeadRow(const Session& session, std::uint64_t pass,
+                                 std::uint32_t row, std::span<float> logits,
+                                 std::string* error_msg) const;
 
   /// Layer boundaries for splitting a prefill pass into at most `groups`
   /// groups of about equal depth, never before the PLE layer has read its
@@ -937,6 +972,35 @@ private:
   /// Drafts also call Dense with the output weight while pass_lora_ is set.
   /// Only the target projects through this entry point.
   bool TargetHead(std::uint32_t rows, bool packed, std::string* error) const;
+  /// `w` is the output head in its planar layout (DeviceModel::head_planar):
+  /// its projections take the planar routes. Copies of the head tensor (the
+  /// draft tables) are Q8_0 rows.
+  [[nodiscard]] bool PlanarHead(const DeviceTensor& w) const noexcept {
+    return &w == &model_->output() && model_->head_planar();
+  }
+  /// Rewrites the screened rows of the last Forward in s_.logits with the
+  /// full head's logits (ReadVerificationRows).
+  bool UnscreenRows(std::string* error) const;
+  /// The screen's scratch words and one full row of logits (FullHeadRow);
+  /// null without a head screen.
+  void* screen_scratch_{nullptr};
+  float* screen_row_{nullptr};
+  /// The screened pass's `screen_exact` tokens as row bits, on the device
+  /// (read by its graph) and in pinned staging; screen_mask_set_ while the
+  /// device bits are not all zero.
+  unsigned* screen_mask_{nullptr};
+  unsigned* screen_mask_host_{nullptr};
+  mutable bool screen_mask_set_{false};
+  /// The pass being recorded screens its head into these inputs (TargetHead).
+  mutable void* screen_inputs_{nullptr};
+  mutable const unsigned* screen_top_word_{nullptr};
+  /// Screened passes so far, and the logit rows of the last Forward if it was
+  /// one (else 0) with its session's inputs.
+  mutable std::uint64_t screen_passes_{0};
+  mutable std::uint32_t screened_rows_{0};
+  mutable const void* screened_inputs_{nullptr};
+  /// FullHeadRow's use of screen_row_.
+  mutable std::mutex screen_row_mutex_;
   /// The output head over Q6_K rows (DeviceModel::output_q6k) on int8
   /// WMMA, 32 rows per weight pass: every head row takes this one route at
   /// any batch width.
