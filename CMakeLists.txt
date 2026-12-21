@@ -258,29 +258,25 @@ if (ENGINE_ENABLE_HIP)
     # the TheRock runtime on the DLL search path; executables must carry the
     # matching runtime beside them (the exe directory precedes System32).
     # ROCM_PATH comes from cmake/toolchains/windows-therock.cmake (HIP_PATH).
-    file(GLOB GUFO_HIP_RUNTIME_DLLS "${ROCM_PATH}/bin/*.dll")
-    if (NOT GUFO_HIP_RUNTIME_DLLS)
-      message(FATAL_ERROR "No HIP runtime DLLs under ROCM_PATH=${ROCM_PATH}/bin")
+    if (NOT EXISTS "${ROCM_PATH}/bin/amdhip64_7.dll")
+      message(FATAL_ERROR "No HIP runtime under ROCM_PATH=${ROCM_PATH}/bin")
     endif()
-    message(STATUS "gufo: staging ${GUFO_HIP_RUNTIME_DLLS}")
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
   endif()
 endif()
 
+# Copies the HIP runtime DLLs the target imports, with what those open
+# themselves (tools/ci/vendor-runtime-loads.json: comgr, the rocBLAS and
+# hipBLASLt kernel directories), beside it. Computed from the import tables
+# by tools/windows/stage_bundle.py, as the Windows packages are.
 function(gufo_stage_hip_runtime target)
-  if (ENGINE_ENABLE_HIP AND WIN32 AND GUFO_HIP_RUNTIME_DLLS)
+  if (ENGINE_ENABLE_HIP AND WIN32)
     add_custom_command(TARGET ${target} POST_BUILD
-      COMMAND ${CMAKE_COMMAND} -E copy_if_different
-              ${GUFO_HIP_RUNTIME_DLLS} $<TARGET_FILE_DIR:${target}>)
-    # rocBLAS/hipBLASLt resolve their Tensile kernel libraries relative to
-    # their own DLL location, so the data directories ship beside the exe.
-    foreach(data_dir rocblas hipblaslt)
-      if (EXISTS "${ROCM_PATH}/bin/${data_dir}")
-        add_custom_command(TARGET ${target} POST_BUILD
-          COMMAND ${CMAKE_COMMAND} -E copy_directory
-                  "${ROCM_PATH}/bin/${data_dir}"
-                  "$<TARGET_FILE_DIR:${target}>/${data_dir}")
-      endif()
-    endforeach()
+      COMMAND "${Python3_EXECUTABLE}" -I
+              "${PROJECT_SOURCE_DIR}/tools/windows/stage_bundle.py" --build-tree
+              --root "$<TARGET_FILE:${target}>" --search "${ROCM_PATH}/bin"
+              --output "$<TARGET_FILE_DIR:${target}>"
+      VERBATIM)
   endif()
 endfunction()
 
@@ -1561,6 +1557,16 @@ endfunction()
     COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/check_source_layout_test.py)
   set_tests_properties(check_source_layout_test PROPERTIES
+    LABELS "cpu;repository" TIMEOUT 60)
+  # Every library Gufo opens itself is in src/platform/os/runtime_libraries.json,
+  # and packages fail without it (tools/ci/runtime_bundle.py).
+  add_test(NAME check_runtime_libraries_test
+    COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/check_runtime_libraries_test.py)
+  add_test(NAME runtime_bundle_test
+    COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/runtime_bundle_test.py)
+  set_tests_properties(check_runtime_libraries_test runtime_bundle_test PROPERTIES
     LABELS "cpu;repository" TIMEOUT 60)
   # Review guide: risk ranking, include graph, mirrored tests and reviewed checks
   # (tools/ci/review-risk.py, tools/ci/review-checks.json).

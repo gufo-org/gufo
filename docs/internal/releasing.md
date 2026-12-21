@@ -93,6 +93,20 @@ Toolboxes' `publish_release.yml` handles the dispatch:
   `PATH`. Toolboxes waits for that run, downloads the ZIP and attaches
   `gufo-vX.Y.Z-windows-x86_64.zip` and its `.sha256` to the Gufo release. This
   doesn't run the Windows Devlab GPU checks.
+- **Bundled libraries:** the Windows ZIP and the Linux archive carry the
+  import closure of the programs they run (PE normal and delay imports, ELF
+  `DT_NEEDED` through the bundled loader), never a whole SDK or Nix closure.
+  Two declared lists add what no import table names: every library Gufo opens
+  itself, in
+  [`src/platform/os/runtime_libraries.json`](../../src/platform/os/runtime_libraries.json)
+  (`tools/ci/check-runtime-libraries.py` rejects an undeclared load in
+  `src/`), and what the vendor runtimes open, in
+  [`tools/ci/vendor-runtime-loads.json`](../../tools/ci/vendor-runtime-loads.json).
+  Packaging fails when a declared library is missing, and when a shipped
+  vendor binary names an SDK library that is neither bundled nor declared
+  unused with its reason (`tools/ci/runtime_bundle.py`). A new `dlopen` or
+  `LoadLibrary` therefore needs a registry entry, and a vendor update that
+  starts loading a new library fails the package, not a user's run.
 - **Debian package:** builds `gufo_<version>-1_amd64.deb` for Debian 13,
   verifies it in a fresh container, and attaches it with its checksum.
 - **AUR recipe:** the Arch Linux package is maintained in the AUR by a
