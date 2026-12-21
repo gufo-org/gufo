@@ -303,6 +303,10 @@ stdenv.mkDerivation ({
     # (GUFO_LOOM_BUILD_LIBRARY) as a fallback after the installed lib/gufo
     # copy; the package needs only its own copy.
     remove-references-to -t ${loomRuntime} $out/bin/gufo
+  '' + lib.optionalString (loomRuntime != null && ctestLabels != [ ]) ''
+    # Bundled test executables that link the extensions carry the same
+    # fallback; Devlab runs them from the unpacked bundle, never the build tree.
+    find $out/libexec/gufo-tests -type f -exec remove-references-to -t ${loomRuntime} {} +
   '' + ''
     # HIP loads ROCr transitively. Select the patched ABI-compatible runtime
     # without rebuilding the unchanged HIP/BLAS compiler and kernel libraries.
