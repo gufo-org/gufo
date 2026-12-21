@@ -14,6 +14,9 @@ import sys
 import tempfile
 import threading
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "support"))
+from http_fixtures import listen
+
 binary = sys.argv[1]
 REVISION = "0123456789abcdef0123456789abcdef01234567"
 TOKEN = "hf_fixture_token"
@@ -146,8 +149,16 @@ def loaded(result):
     raise AssertionError(result)
 
 
-server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-threading.Thread(target=server.serve_forever, daemon=True).start()
+# The redirect names localhost, which clients try on [::1] first, so the
+# server answers on both loopback addresses of one port.
+port, sockets = listen()
+servers = []
+for sock in sockets:
+    server = http.server.ThreadingHTTPServer(sock.getsockname()[:2], Handler, False)
+    server.socket.close()
+    server.socket = sock
+    servers.append(server)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
 with tempfile.TemporaryDirectory() as temporary:
     root = Path(temporary)
     weights = component("weights", "--model", "required", ["weights/*"], "weights/big.bin")
@@ -169,7 +180,7 @@ with tempfile.TemporaryDirectory() as temporary:
     (extensions / "installed.json").write_text(json.dumps({"schema": 1, "extensions": entries}))
     store = root / "models"
     env = {**os.environ, "GUFO_EXTENSIONS_DIR": str(extensions), "GUFO_MODELS_DIR": str(store),
-           "HF_ENDPOINT": f"http://127.0.0.1:{server.server_address[1]}",
+           "HF_ENDPOINT": f"http://127.0.0.1:{port}",
            "HF_HOME": str(root / "hf"), "HF_TOKEN": ""}
     env.pop("HF_HUB_CACHE", None)
     # Plain listings never read the registry.
@@ -380,5 +391,6 @@ with tempfile.TemporaryDirectory() as temporary:
     prompt_encoding = "mbcs" if os.name == "nt" else "utf-8"
     assert loaded(gufo("prompt", "--model", "gated-model", check=False,
                        encoding=prompt_encoding)) == str(accented)
-server.shutdown()
+for server in servers:
+    server.shutdown()
 print("model CLI test passed")
