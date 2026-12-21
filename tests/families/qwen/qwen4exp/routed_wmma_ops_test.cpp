@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
+#include "tests/support/parallel_for.hpp"
 
 namespace q = gufo::models::qwen4exp::rocm;
 namespace {
@@ -72,42 +73,44 @@ Experts MakeQ4K(std::size_t e, std::size_t m, std::size_t k,
   const std::size_t blocks = e * m * (k / 256);
   w.packed.resize(blocks * 144);
   w.values.resize(e * m * k);
-  for (std::size_t b = 0; b < blocks; ++b) {
-    std::uint8_t* blk = w.packed.data() + b * 144;
-    const __half d = __float2half(Uniform(&seed, 0.02F) + 0.03F);
-    const __half dmin = __float2half(Uniform(&seed, 0.01F) + 0.015F);
-    std::memcpy(blk, &d, 2);
-    std::memcpy(blk + 2, &dmin, 2);
-    std::uint8_t sc[8];
-    std::uint8_t mn[8];
-    for (int i = 0; i < 8; ++i) {
-      sc[i] = static_cast<std::uint8_t>(NextRandom(&seed) % 64);
-      mn[i] = static_cast<std::uint8_t>(NextRandom(&seed) % 64);
-    }
-    std::uint8_t* scales = blk + 4;
-    for (int i = 0; i < 4; ++i) {
-      scales[i] = static_cast<std::uint8_t>(sc[i] | ((sc[i + 4] >> 4) << 6));
-      scales[i + 4] =
-          static_cast<std::uint8_t>(mn[i] | ((mn[i + 4] >> 4) << 6));
-      scales[i + 8] = static_cast<std::uint8_t>((sc[i + 4] & 0xF) |
-                                                ((mn[i + 4] & 0xF) << 4));
-    }
-    std::uint8_t* qs = blk + 16;
-    for (int i = 0; i < 128; ++i) {
-      qs[i] = static_cast<std::uint8_t>(NextRandom(&seed) & 0xFF);
-    }
-    const float df = __half2float(d);
-    const float mf = __half2float(dmin);
-    for (int j = 0; j < 256; ++j) {
-      const int sb32 = j / 32;
-      const int base = (sb32 / 2) * 32 + (j % 32);
-      const int shift = 4 * (sb32 & 1);
-      const int code = (qs[base] >> shift) & 0xF;
-      w.values[b * 256 + j] =
-          df * static_cast<float>(sc[sb32]) * static_cast<float>(code) -
-          mf * static_cast<float>(mn[sb32]);
-    }
-  }
+  gufo::test::ParallelXorShift32Blocks(
+      blocks, seed, 146, [&](std::size_t b, std::uint32_t* state) {
+        std::uint8_t* blk = w.packed.data() + b * 144;
+        const __half d = __float2half(Uniform(state, 0.02F) + 0.03F);
+        const __half dmin = __float2half(Uniform(state, 0.01F) + 0.015F);
+        std::memcpy(blk, &d, 2);
+        std::memcpy(blk + 2, &dmin, 2);
+        std::uint8_t sc[8];
+        std::uint8_t mn[8];
+        for (int i = 0; i < 8; ++i) {
+          sc[i] = static_cast<std::uint8_t>(NextRandom(state) % 64);
+          mn[i] = static_cast<std::uint8_t>(NextRandom(state) % 64);
+        }
+        std::uint8_t* scales = blk + 4;
+        for (int i = 0; i < 4; ++i) {
+          scales[i] =
+              static_cast<std::uint8_t>(sc[i] | ((sc[i + 4] >> 4) << 6));
+          scales[i + 4] =
+              static_cast<std::uint8_t>(mn[i] | ((mn[i + 4] >> 4) << 6));
+          scales[i + 8] = static_cast<std::uint8_t>((sc[i + 4] & 0xF) |
+                                                    ((mn[i + 4] & 0xF) << 4));
+        }
+        std::uint8_t* qs = blk + 16;
+        for (int i = 0; i < 128; ++i) {
+          qs[i] = static_cast<std::uint8_t>(NextRandom(state) & 0xFF);
+        }
+        const float df = __half2float(d);
+        const float mf = __half2float(dmin);
+        for (int j = 0; j < 256; ++j) {
+          const int sb32 = j / 32;
+          const int base = (sb32 / 2) * 32 + (j % 32);
+          const int shift = 4 * (sb32 & 1);
+          const int code = (qs[base] >> shift) & 0xF;
+          w.values[b * 256 + j] =
+              df * static_cast<float>(sc[sb32]) * static_cast<float>(code) -
+              mf * static_cast<float>(mn[sb32]);
+        }
+      });
   return w;
 }
 
@@ -118,47 +121,49 @@ Experts MakeQ5K(std::size_t e, std::size_t m, std::size_t k,
   const std::size_t blocks = e * m * (k / 256);
   w.packed.resize(blocks * 176);
   w.values.resize(e * m * k);
-  for (std::size_t b = 0; b < blocks; ++b) {
-    std::uint8_t* blk = w.packed.data() + b * 176;
-    const __half d = __float2half(Uniform(&seed, 0.02F) + 0.03F);
-    const __half dmin = __float2half(Uniform(&seed, 0.01F) + 0.015F);
-    std::memcpy(blk, &d, 2);
-    std::memcpy(blk + 2, &dmin, 2);
-    std::uint8_t sc[8];
-    std::uint8_t mn[8];
-    for (int i = 0; i < 8; ++i) {
-      sc[i] = static_cast<std::uint8_t>(NextRandom(&seed) % 64);
-      mn[i] = static_cast<std::uint8_t>(NextRandom(&seed) % 64);
-    }
-    std::uint8_t* scales = blk + 4;
-    for (int i = 0; i < 4; ++i) {
-      scales[i] = static_cast<std::uint8_t>(sc[i] | ((sc[i + 4] >> 4) << 6));
-      scales[i + 4] =
-          static_cast<std::uint8_t>(mn[i] | ((mn[i + 4] >> 4) << 6));
-      scales[i + 8] = static_cast<std::uint8_t>((sc[i + 4] & 0xF) |
-                                                ((mn[i + 4] & 0xF) << 4));
-    }
-    std::uint8_t* qh = blk + 16;
-    for (int i = 0; i < 32; ++i) {
-      qh[i] = static_cast<std::uint8_t>(NextRandom(&seed) & 0xFF);
-    }
-    std::uint8_t* qs = blk + 48;
-    for (int i = 0; i < 128; ++i) {
-      qs[i] = static_cast<std::uint8_t>(NextRandom(&seed) & 0xFF);
-    }
-    const float df = __half2float(d);
-    const float mf = __half2float(dmin);
-    for (int j = 0; j < 256; ++j) {
-      const int sb32 = j / 32;
-      const int base = (sb32 / 2) * 32 + (j % 32);
-      const int shift = 4 * (sb32 & 1);
-      const int code =
-          ((qs[base] >> shift) & 0xF) | (((qh[j % 32] >> sb32) & 1) << 4);
-      w.values[b * 256 + j] =
-          df * static_cast<float>(sc[sb32]) * static_cast<float>(code) -
-          mf * static_cast<float>(mn[sb32]);
-    }
-  }
+  gufo::test::ParallelXorShift32Blocks(
+      blocks, seed, 178, [&](std::size_t b, std::uint32_t* state) {
+        std::uint8_t* blk = w.packed.data() + b * 176;
+        const __half d = __float2half(Uniform(state, 0.02F) + 0.03F);
+        const __half dmin = __float2half(Uniform(state, 0.01F) + 0.015F);
+        std::memcpy(blk, &d, 2);
+        std::memcpy(blk + 2, &dmin, 2);
+        std::uint8_t sc[8];
+        std::uint8_t mn[8];
+        for (int i = 0; i < 8; ++i) {
+          sc[i] = static_cast<std::uint8_t>(NextRandom(state) % 64);
+          mn[i] = static_cast<std::uint8_t>(NextRandom(state) % 64);
+        }
+        std::uint8_t* scales = blk + 4;
+        for (int i = 0; i < 4; ++i) {
+          scales[i] =
+              static_cast<std::uint8_t>(sc[i] | ((sc[i + 4] >> 4) << 6));
+          scales[i + 4] =
+              static_cast<std::uint8_t>(mn[i] | ((mn[i + 4] >> 4) << 6));
+          scales[i + 8] = static_cast<std::uint8_t>((sc[i + 4] & 0xF) |
+                                                    ((mn[i + 4] & 0xF) << 4));
+        }
+        std::uint8_t* qh = blk + 16;
+        for (int i = 0; i < 32; ++i) {
+          qh[i] = static_cast<std::uint8_t>(NextRandom(state) & 0xFF);
+        }
+        std::uint8_t* qs = blk + 48;
+        for (int i = 0; i < 128; ++i) {
+          qs[i] = static_cast<std::uint8_t>(NextRandom(state) & 0xFF);
+        }
+        const float df = __half2float(d);
+        const float mf = __half2float(dmin);
+        for (int j = 0; j < 256; ++j) {
+          const int sb32 = j / 32;
+          const int base = (sb32 / 2) * 32 + (j % 32);
+          const int shift = 4 * (sb32 & 1);
+          const int code =
+              ((qs[base] >> shift) & 0xF) | (((qh[j % 32] >> sb32) & 1) << 4);
+          w.values[b * 256 + j] =
+              df * static_cast<float>(sc[sb32]) * static_cast<float>(code) -
+              mf * static_cast<float>(mn[sb32]);
+        }
+      });
   return w;
 }
 
@@ -170,41 +175,44 @@ Experts MakeQ6K(std::size_t e, std::size_t m, std::size_t k,
   const std::size_t blocks = e * m * (k / 256);
   w.packed.resize(blocks * 210);
   w.values.resize(e * m * k);
-  for (std::size_t b = 0; b < blocks; ++b) {
-    std::uint8_t* blk = w.packed.data() + b * 210;
-    for (int i = 0; i < 192; ++i)
-      blk[i] = static_cast<std::uint8_t>(NextRandom(&seed) & 0xFF);
-    auto* sc = reinterpret_cast<std::int8_t*>(blk + 192);
-    for (int i = 0; i < 16; ++i)
-      sc[i] = static_cast<std::int8_t>(
-          static_cast<int>(NextRandom(&seed) % 97) - 48);
-    const __half d = __float2half(Uniform(&seed, 0.0005F) + 0.001F);
-    std::memcpy(blk + 208, &d, 2);
-    const float df = __half2float(d);
-    const std::uint8_t* ql = blk;
-    const std::uint8_t* qh = blk + 128;
-    float* y = w.values.data() + b * 256;
-    for (int n = 0; n < 2; ++n) {
-      for (int l = 0; l < 32; ++l) {
-        const int is = l / 16;
-        const int q1 = ((ql[l] & 0xF) | (((qh[l] >> 0) & 3) << 4)) - 32;
-        const int q2 = ((ql[l + 32] & 0xF) | (((qh[l] >> 2) & 3) << 4)) - 32;
-        const int q3 = ((ql[l] >> 4) | (((qh[l] >> 4) & 3) << 4)) - 32;
-        const int q4 = ((ql[l + 32] >> 4) | (((qh[l] >> 6) & 3) << 4)) - 32;
-        y[l + 0] = df * static_cast<float>(sc[is + 0]) * static_cast<float>(q1);
-        y[l + 32] =
-            df * static_cast<float>(sc[is + 2]) * static_cast<float>(q2);
-        y[l + 64] =
-            df * static_cast<float>(sc[is + 4]) * static_cast<float>(q3);
-        y[l + 96] =
-            df * static_cast<float>(sc[is + 6]) * static_cast<float>(q4);
-      }
-      y += 128;
-      ql += 64;
-      qh += 32;
-      sc += 8;
-    }
-  }
+  gufo::test::ParallelXorShift32Blocks(
+      blocks, seed, 209, [&](std::size_t b, std::uint32_t* state) {
+        std::uint8_t* blk = w.packed.data() + b * 210;
+        for (int i = 0; i < 192; ++i)
+          blk[i] = static_cast<std::uint8_t>(NextRandom(state) & 0xFF);
+        auto* sc = reinterpret_cast<std::int8_t*>(blk + 192);
+        for (int i = 0; i < 16; ++i)
+          sc[i] = static_cast<std::int8_t>(
+              static_cast<int>(NextRandom(state) % 97) - 48);
+        const __half d = __float2half(Uniform(state, 0.0005F) + 0.001F);
+        std::memcpy(blk + 208, &d, 2);
+        const float df = __half2float(d);
+        const std::uint8_t* ql = blk;
+        const std::uint8_t* qh = blk + 128;
+        float* y = w.values.data() + b * 256;
+        for (int n = 0; n < 2; ++n) {
+          for (int l = 0; l < 32; ++l) {
+            const int is = l / 16;
+            const int q1 = ((ql[l] & 0xF) | (((qh[l] >> 0) & 3) << 4)) - 32;
+            const int q2 =
+                ((ql[l + 32] & 0xF) | (((qh[l] >> 2) & 3) << 4)) - 32;
+            const int q3 = ((ql[l] >> 4) | (((qh[l] >> 4) & 3) << 4)) - 32;
+            const int q4 = ((ql[l + 32] >> 4) | (((qh[l] >> 6) & 3) << 4)) - 32;
+            y[l + 0] =
+                df * static_cast<float>(sc[is + 0]) * static_cast<float>(q1);
+            y[l + 32] =
+                df * static_cast<float>(sc[is + 2]) * static_cast<float>(q2);
+            y[l + 64] =
+                df * static_cast<float>(sc[is + 4]) * static_cast<float>(q3);
+            y[l + 96] =
+                df * static_cast<float>(sc[is + 6]) * static_cast<float>(q4);
+          }
+          y += 128;
+          ql += 64;
+          qh += 32;
+          sc += 8;
+        }
+      });
   return w;
 }
 
@@ -215,26 +223,27 @@ Experts MakeQ5_1(std::size_t e, std::size_t m, std::size_t k,
   const std::size_t blocks = e * m * (k / 32);
   w.packed.resize(blocks * 24);
   w.values.resize(e * m * k);
-  for (std::size_t b = 0; b < blocks; ++b) {
-    std::uint8_t* blk = w.packed.data() + b * 24;
-    const __half d = __float2half(Uniform(&seed, 0.02F) + 0.03F);
-    const __half mn = __float2half(Uniform(&seed, 0.5F));
-    std::memcpy(blk, &d, 2);
-    std::memcpy(blk + 2, &mn, 2);
-    const std::uint32_t qh = NextRandom(&seed);
-    std::memcpy(blk + 4, &qh, 4);
-    std::uint8_t* qs = blk + 8;
-    for (int i = 0; i < 16; ++i) {
-      qs[i] = static_cast<std::uint8_t>(NextRandom(&seed) & 0xFF);
-    }
-    const float df = __half2float(d);
-    const float mf = __half2float(mn);
-    for (int j = 0; j < 32; ++j) {
-      const int low = j < 16 ? (qs[j] & 0xF) : (qs[j - 16] >> 4);
-      const int code = low | (static_cast<int>((qh >> j) & 1U) << 4);
-      w.values[b * 32 + j] = df * static_cast<float>(code) + mf;
-    }
-  }
+  gufo::test::ParallelXorShift32Blocks(
+      blocks, seed, 19, [&](std::size_t b, std::uint32_t* state) {
+        std::uint8_t* blk = w.packed.data() + b * 24;
+        const __half d = __float2half(Uniform(state, 0.02F) + 0.03F);
+        const __half mn = __float2half(Uniform(state, 0.5F));
+        std::memcpy(blk, &d, 2);
+        std::memcpy(blk + 2, &mn, 2);
+        const std::uint32_t qh = NextRandom(state);
+        std::memcpy(blk + 4, &qh, 4);
+        std::uint8_t* qs = blk + 8;
+        for (int i = 0; i < 16; ++i) {
+          qs[i] = static_cast<std::uint8_t>(NextRandom(state) & 0xFF);
+        }
+        const float df = __half2float(d);
+        const float mf = __half2float(mn);
+        for (int j = 0; j < 32; ++j) {
+          const int low = j < 16 ? (qs[j] & 0xF) : (qs[j - 16] >> 4);
+          const int code = low | (static_cast<int>((qh >> j) & 1U) << 4);
+          w.values[b * 32 + j] = df * static_cast<float>(code) + mf;
+        }
+      });
   return w;
 }
 
@@ -248,41 +257,44 @@ Experts MakeQuantizedQ5_1(std::size_t e, std::size_t m, std::size_t k,
   w.packed.resize(blocks * 24);
   w.values.resize(e * m * k);
   constexpr float kTwoPi = 6.28318530717958647692F;
-  for (std::size_t b = 0; b < blocks; ++b) {
-    float x[32];
-    for (float& v : x) {
-      const float u1 =
-          (static_cast<float>(NextRandom(&seed) >> 8) + 1.0F) / 16777217.0F;
-      const float u2 = static_cast<float>(NextRandom(&seed) >> 8) / 16777216.0F;
-      v = 0.02F * std::sqrt(-2.0F * std::log(u1)) * std::cos(kTwoPi * u2);
-    }
-    const float lo = *std::min_element(x, x + 32);
-    const float hi = *std::max_element(x, x + 32);
-    const float scale = (hi - lo) / 31.0F;
-    const float inverse = scale != 0.0F ? 1.0F / scale : 0.0F;
-    std::uint8_t* blk = w.packed.data() + b * 24;
-    const __half d = __float2half(scale);
-    const __half mn = __float2half(lo);
-    std::memcpy(blk, &d, 2);
-    std::memcpy(blk + 2, &mn, 2);
-    std::uint32_t qh = 0;
-    std::uint8_t* qs = blk + 8;
-    int codes[32];
-    for (int j = 0; j < 32; ++j) {
-      codes[j] = std::min(31, static_cast<int>((x[j] - lo) * inverse + 0.5F));
-      qh |= static_cast<std::uint32_t>(codes[j] >> 4) << j;
-    }
-    for (int j = 0; j < 16; ++j) {
-      qs[j] = static_cast<std::uint8_t>((codes[j] & 0xF) |
-                                        ((codes[j + 16] & 0xF) << 4));
-    }
-    std::memcpy(blk + 4, &qh, 4);
-    const float df = __half2float(d);
-    const float mf = __half2float(mn);
-    for (int j = 0; j < 32; ++j) {
-      w.values[b * 32 + j] = df * static_cast<float>(codes[j]) + mf;
-    }
-  }
+  gufo::test::ParallelXorShift32Blocks(
+      blocks, seed, 64, [&](std::size_t b, std::uint32_t* state) {
+        float x[32];
+        for (float& v : x) {
+          const float u1 =
+              (static_cast<float>(NextRandom(state) >> 8) + 1.0F) / 16777217.0F;
+          const float u2 =
+              static_cast<float>(NextRandom(state) >> 8) / 16777216.0F;
+          v = 0.02F * std::sqrt(-2.0F * std::log(u1)) * std::cos(kTwoPi * u2);
+        }
+        const float lo = *std::min_element(x, x + 32);
+        const float hi = *std::max_element(x, x + 32);
+        const float scale = (hi - lo) / 31.0F;
+        const float inverse = scale != 0.0F ? 1.0F / scale : 0.0F;
+        std::uint8_t* blk = w.packed.data() + b * 24;
+        const __half d = __float2half(scale);
+        const __half mn = __float2half(lo);
+        std::memcpy(blk, &d, 2);
+        std::memcpy(blk + 2, &mn, 2);
+        std::uint32_t qh = 0;
+        std::uint8_t* qs = blk + 8;
+        int codes[32];
+        for (int j = 0; j < 32; ++j) {
+          codes[j] =
+              std::min(31, static_cast<int>((x[j] - lo) * inverse + 0.5F));
+          qh |= static_cast<std::uint32_t>(codes[j] >> 4) << j;
+        }
+        for (int j = 0; j < 16; ++j) {
+          qs[j] = static_cast<std::uint8_t>((codes[j] & 0xF) |
+                                            ((codes[j + 16] & 0xF) << 4));
+        }
+        std::memcpy(blk + 4, &qh, 4);
+        const float df = __half2float(d);
+        const float mf = __half2float(mn);
+        for (int j = 0; j < 32; ++j) {
+          w.values[b * 32 + j] = df * static_cast<float>(codes[j]) + mf;
+        }
+      });
   return w;
 }
 
@@ -293,17 +305,18 @@ Experts MakeQ8_0(std::size_t e, std::size_t m, std::size_t k,
   const std::size_t blocks = e * m * (k / 32);
   w.packed.resize(blocks * 34);
   w.values.resize(e * m * k);
-  for (std::size_t b = 0; b < blocks; ++b) {
-    std::uint8_t* blk = w.packed.data() + b * 34;
-    const __half d = __float2half(Uniform(&seed, 0.02F) + 0.03F);
-    std::memcpy(blk, &d, 2);
-    const float df = __half2float(d);
-    for (int j = 0; j < 32; ++j) {
-      const auto q = static_cast<std::int8_t>(NextRandom(&seed) & 0xFF);
-      blk[2 + j] = static_cast<std::uint8_t>(q);
-      w.values[b * 32 + j] = df * static_cast<float>(q);
-    }
-  }
+  gufo::test::ParallelXorShift32Blocks(
+      blocks, seed, 33, [&](std::size_t b, std::uint32_t* state) {
+        std::uint8_t* blk = w.packed.data() + b * 34;
+        const __half d = __float2half(Uniform(state, 0.02F) + 0.03F);
+        std::memcpy(blk, &d, 2);
+        const float df = __half2float(d);
+        for (int j = 0; j < 32; ++j) {
+          const auto q = static_cast<std::int8_t>(NextRandom(state) & 0xFF);
+          blk[2 + j] = static_cast<std::uint8_t>(q);
+          w.values[b * 32 + j] = df * static_cast<float>(q);
+        }
+      });
   return w;
 }
 
@@ -575,16 +588,30 @@ Result Run(q::WeightType type, std::size_t n_tokens, std::size_t used,
   }
 
   Result r{0.0, 0.0, 0.0, 0.0};
+  // The F64 dots run on worker threads a block of slots at a time, each in
+  // its serial order; the comparisons below then fold them in slot order, so
+  // every result and the NMSE sum keep their serial bits.
+  constexpr std::size_t kRefSlots = 256;
+  std::vector<double> refs(std::min(slots, kRefSlots) * m);
   for (std::size_t s = 0; s < slots; ++s) {
-    const std::size_t t = s / used;
-    const std::int32_t e = ids[s];
+    if (s % kRefSlots == 0) {
+      const std::size_t first = s;
+      const std::size_t count = std::min(kRefSlots, slots - first) * m;
+      gufo::test::ParallelFor(count, [&](std::size_t j) {
+        const std::size_t slot = first + j / m;
+        const std::size_t row = j % m;
+        const float* wr = w.values.data() +
+                          (static_cast<std::size_t>(ids[slot]) * m + row) * k;
+        const float* xr = x.data() + slot / used * k;
+        double ref = 0.0;
+        for (std::size_t i = 0; i < k; ++i) {
+          ref += static_cast<double>(wr[i]) * xr[i];
+        }
+        refs[j] = ref;
+      });
+    }
     for (std::size_t row = 0; row < m; ++row) {
-      double ref = 0.0;
-      const float* wr = w.values.data() + (e * m + row) * k;
-      const float* xr = x.data() + t * k;
-      for (std::size_t i = 0; i < k; ++i) {
-        ref += static_cast<double>(wr[i]) * xr[i];
-      }
+      const double ref = refs[(s % kRefSlots) * m + row];
       const float f = f16[s * m + row];
       if (!std::isfinite(f)) {
         throw std::runtime_error("routed F16 output is not finite");
@@ -1360,26 +1387,32 @@ std::vector<std::uint8_t> MakePacked(q::WeightType type, std::size_t e,
                             : type == q::WeightType::kQ5_1 ? 24
                                                            : 34;
   std::vector<std::uint8_t> packed(e * m * (k / block) * bytes);
-  for (auto& b : packed)
-    b = static_cast<std::uint8_t>(NextRandom(&seed) >> 24);
-  for (std::size_t b = 0; b < packed.size(); b += bytes) {
-    // Model-like magnitudes: weights near 0.02 against unit activations.
-    const float d = k_quant ? 4e-4F * (1.0F + Uniform(&seed, 0.5F))
-                            : 1.5e-3F * (1.0F + Uniform(&seed, 0.5F));
-    const __half dh = __float2half(d);
-    if (type == q::WeightType::kQ6_K) {
-      // Q6_K keeps d last, after int8 scales near the model's magnitudes.
-      const __half d6 = __float2half(d / 24.0F);
-      std::memcpy(packed.data() + b + 208, &d6, 2);
-      continue;
-    }
-    std::memcpy(packed.data() + b, &dh, 2);
-    if (type != q::WeightType::kQ8_0) {
-      const __half mh =
-          __float2half(type == q::WeightType::kQ5_1 ? -16.0F * d : 0.5F * d);
-      std::memcpy(packed.data() + b + 2, &mh, 2);
-    }
-  }
+  // One draw per byte, then one per block, as the serial fill drew them.
+  seed = gufo::test::ParallelXorShift32Blocks(
+      packed.size(), seed, 1, [&](std::size_t i, std::uint32_t* state) {
+        packed[i] = static_cast<std::uint8_t>(NextRandom(state) >> 24);
+      });
+  gufo::test::ParallelXorShift32Blocks(
+      packed.size() / bytes, seed, 1,
+      [&](std::size_t block_index, std::uint32_t* state) {
+        const std::size_t b = block_index * bytes;
+        // Model-like magnitudes: weights near 0.02 against unit activations.
+        const float d = k_quant ? 4e-4F * (1.0F + Uniform(state, 0.5F))
+                                : 1.5e-3F * (1.0F + Uniform(state, 0.5F));
+        const __half dh = __float2half(d);
+        if (type == q::WeightType::kQ6_K) {
+          // Q6_K keeps d last, after int8 scales near the model's magnitudes.
+          const __half d6 = __float2half(d / 24.0F);
+          std::memcpy(packed.data() + b + 208, &d6, 2);
+          return;
+        }
+        std::memcpy(packed.data() + b, &dh, 2);
+        if (type != q::WeightType::kQ8_0) {
+          const __half mh = __float2half(
+              type == q::WeightType::kQ5_1 ? -16.0F * d : 0.5F * d);
+          std::memcpy(packed.data() + b + 2, &mh, 2);
+        }
+      });
   return packed;
 }
 

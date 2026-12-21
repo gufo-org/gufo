@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "src/families/qwen/qwen4exp_engine/rocm/dflash2_kernels.hpp"
+#include "tests/support/parallel_for.hpp"
 
 namespace d2 = gufo::models::qwen4exp::d2;
 
@@ -173,8 +174,9 @@ std::vector<float> Dequant(int type, const std::vector<std::uint8_t>& w, int m,
                            int k) {
   const int bb = BlockBytes(type), per = type == 8 ? 32 : 256;
   std::vector<float> y(static_cast<std::size_t>(m) * k);
-  for (std::size_t b = 0; b < y.size() / per; ++b)
+  gufo::test::ParallelFor(y.size() / per, [&](std::size_t b) {
     Decode(type, &w[b * bb], &y[b * per]);
+  });
   return y;
 }
 
@@ -210,14 +212,21 @@ double CheckGemv(int type, int m, int k, int rows, std::mt19937& rng,
   for (auto& v : x)
     v = static_cast<_Float16>(nd(rng));
   std::vector<double> ref(static_cast<std::size_t>(rows) * m, 0.0);
-  for (int r = 0; r < rows; ++r)
-    for (int i = 0; i < m; ++i) {
+  // The activations widen once, not per product; every output keeps its
+  // serial sum, so the reference bits do not depend on the threads.
+  std::vector<float> xf(x.size());
+  for (std::size_t c = 0; c < x.size(); ++c)
+    xf[c] = static_cast<float>(x[c]);
+  gufo::test::ParallelFor(static_cast<std::size_t>(m), [&](std::size_t i) {
+    const float* wr = &wf[i * k];
+    for (int r = 0; r < rows; ++r) {
+      const float* xr = &xf[static_cast<std::size_t>(r) * k];
       double a = 0;
       for (int c = 0; c < k; ++c)
-        a += static_cast<double>(wf[static_cast<std::size_t>(i) * k + c]) *
-             static_cast<float>(x[static_cast<std::size_t>(r) * k + c]);
+        a += static_cast<double>(wr[c]) * xr[c];
       ref[static_cast<std::size_t>(r) * m + i] = a;
     }
+  });
   void* dw;
   _Float16* dx;
   float* dy;
@@ -328,39 +337,42 @@ double CheckAttn(const d2::Shape& sh, int pos, int first, int cap, bool causal,
   const int lo = std::max(first, std::max(0, pos - window));
   const int nctx = pos - lo, nkeys = nctx + B;
   std::vector<double> ref(B * Q);
-  for (int h = 0; h < sh.heads; ++h) {
-    const int kvh = h / (sh.heads / sh.kv_heads);
-    for (int r = 0; r < B; ++r) {
-      // causal: block row r sees the context and block rows 0..r
-      const int nk = causal ? nctx + r + 1 : nkeys;
-      std::vector<double> sc(nk);
-      double mx = -1e300;
-      auto key = [&](int j, int d, bool val) -> double {
-        if (j < nctx) {
-          const std::size_t c = static_cast<std::size_t>((lo + j) % cap);
-          return static_cast<float>((val ? vc : kc)[c * KV + kvh * D + d]);
+  // One (head, block row) per work item; each writes its own outputs in the
+  // serial order.
+  gufo::test::ParallelFor(
+      static_cast<std::size_t>(sh.heads) * B, [&](std::size_t item) {
+        const int h = static_cast<int>(item / B);
+        const int kvh = h / (sh.heads / sh.kv_heads);
+        const int r = static_cast<int>(item % B);
+        // causal: block row r sees the context and block rows 0..r
+        const int nk = causal ? nctx + r + 1 : nkeys;
+        std::vector<double> sc(nk);
+        double mx = -1e300;
+        auto key = [&](int j, int d, bool val) -> double {
+          if (j < nctx) {
+            const std::size_t c = static_cast<std::size_t>((lo + j) % cap);
+            return static_cast<float>((val ? vc : kc)[c * KV + kvh * D + d]);
+          }
+          const float x = (val ? v : k)[(j - nctx) * KV + kvh * D + d];
+          return static_cast<float>(static_cast<_Float16>(x));
+        };
+        for (int j = 0; j < nk; ++j) {
+          double a = 0;
+          for (int d = 0; d < D; ++d)
+            a += q[r * Q + h * D + d] * key(j, d, false);
+          sc[j] = a / std::sqrt(static_cast<double>(D));
+          mx = std::max(mx, sc[j]);
         }
-        const float x = (val ? v : k)[(j - nctx) * KV + kvh * D + d];
-        return static_cast<float>(static_cast<_Float16>(x));
-      };
-      for (int j = 0; j < nk; ++j) {
-        double a = 0;
-        for (int d = 0; d < D; ++d)
-          a += q[r * Q + h * D + d] * key(j, d, false);
-        sc[j] = a / std::sqrt(static_cast<double>(D));
-        mx = std::max(mx, sc[j]);
-      }
-      double z = 0;
-      for (auto& x : sc)
-        z += (x = std::exp(x - mx));
-      for (int d = 0; d < D; ++d) {
-        double o = 0;
-        for (int j = 0; j < nk; ++j)
-          o += sc[j] * key(j, d, true);
-        ref[r * Q + h * D + d] = o / z;
-      }
-    }
-  }
+        double z = 0;
+        for (auto& x : sc)
+          z += (x = std::exp(x - mx));
+        for (int d = 0; d < D; ++d) {
+          double o = 0;
+          for (int j = 0; j < nk; ++j)
+            o += sc[j] * key(j, d, true);
+          ref[r * Q + h * D + d] = o / z;
+        }
+      });
   float *dq, *dk, *dv, *ws;
   _Float16 *dkc, *dvc, *out;
   int* dpos;
