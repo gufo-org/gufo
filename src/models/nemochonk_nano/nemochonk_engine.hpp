@@ -309,7 +309,8 @@ public:
   /// Rows the next prompt pass may run (at most `wanted` and PassLimit()):
   /// maps the wide scratch when the pass needs it and memory allows, else
   /// kNarrowPassRows. The mapping stays for the next wide passes until
-  /// ReleasePrefillScratch (the runner's Idle) or a failed pass.
+  /// ReleasePrefillScratch (after the runner's last prompt pass or at idle)
+  /// or a failed pass.
   [[nodiscard]] std::size_t PrefillPassRows(std::size_t wanted);
   /// Most rows one prompt pass runs: kPassRows, or kNarrowPassRows while
   /// the experts stream.
@@ -317,7 +318,7 @@ public:
   /// Whether a pass of `rows` rows could run now. With demand mapping it maps
   /// nothing; without, it allocates the wide scratch (then kept) if it fits.
   [[nodiscard]] bool PreparePassRows(std::size_t rows);
-  /// Unmaps the wide prefill scratch (no pass may be running).
+  /// Unmaps demand-mapped wide prefill scratch (no pass may be running).
   void ReleasePrefillScratch() noexcept;
   /// Prefill of one pass (at most PassLimit() tokens) that also captures the
   /// ascending `boundaries` inside it (CanCaptureInPass each, at most
