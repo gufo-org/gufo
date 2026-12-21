@@ -30,7 +30,10 @@ TEXT = (
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument(
-        "--reference-root", default="/home/fbozzo/projects/Qwen3-TTS"
+        "--reference-root",
+        default=os.environ.get("QWEN3_TTS_REFERENCE_ROOT"),
+        required="QWEN3_TTS_REFERENCE_ROOT" not in os.environ,
+        help="defaults to $QWEN3_TTS_REFERENCE_ROOT",
     )
     ap.add_argument(
         "--dependency-root",
@@ -39,8 +42,13 @@ def main():
             "Torch and NumPy are imported from the selected interpreter first"
         ),
     )
-    ap.add_argument("--model", default="/home/fbozzo/projects/Qwen3-TTS-12Hz-1.7B-CustomVoice")
-    ap.add_argument("--out", default="/home/fbozzo/projects/gufo/artifacts/qwen3_tts")
+    ap.add_argument(
+        "--model",
+        default=os.environ.get("QWEN3_TTS_MODEL_ROOT"),
+        required="QWEN3_TTS_MODEL_ROOT" not in os.environ,
+        help="defaults to $QWEN3_TTS_MODEL_ROOT",
+    )
+    ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../../artifacts/qwen3_tts"))
     ap.add_argument("--speaker", default="vivian")
     ap.add_argument("--language", default="english")
     ap.add_argument(

@@ -297,10 +297,10 @@ int main(int argc, char** argv) {
     return 0;
   Check(argc == 1 || argc == 3,
         "usage: base_encoders_hip_test [model artifacts]");
+  const char* configured_model = std::getenv("QWEN3_TTS_BASE_MODEL");
   const std::filesystem::path model_root =
-      argc == 3
-          ? argv[1]
-          : "/home/fbozzo/projects/audio.cpp/models/Qwen3-TTS-12Hz-1.7B-Base";
+      argc == 3 ? argv[1]
+                : (configured_model != nullptr ? configured_model : "");
   const std::filesystem::path artifacts =
       argc == 3 ? argv[2] : "artifacts/qwen3_tts/base";
   if (!std::filesystem::is_regular_file(model_root / "model.safetensors") ||

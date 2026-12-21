@@ -19,6 +19,10 @@ add_qwen_cpu_test(qwen_tokenizer_test
   "cpu;tokenization;qwen")
 target_compile_definitions(qwen_tokenizer_test PRIVATE
   GUFO_QWEN3_SPLIT_GOLDENS="${PROJECT_SOURCE_DIR}/tests/fixtures/tokenization/qwen3_split_goldens.json")
+add_test(NAME qwen_tokenizer_model_test
+  COMMAND qwen_tokenizer_test --external-model)
+set_tests_properties(qwen_tokenizer_model_test PROPERTIES
+  LABELS "cpu;tokenization;qwen;external-model" SKIP_RETURN_CODE 77)
 add_qwen_cpu_test(qwen_chat_template_test
   tests/models/qwen/tokenization/chat_template_test.cpp
   "cpu;tokenization;chat_template")

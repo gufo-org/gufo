@@ -54,28 +54,29 @@ def read_wav(path):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--reference-root", default="/home/fbozzo/projects/Qwen3-TTS")
+    parser.add_argument(
+        "--reference-root",
+        default=os.environ.get("QWEN3_TTS_REFERENCE_ROOT"),
+        required="QWEN3_TTS_REFERENCE_ROOT" not in os.environ,
+        help="defaults to $QWEN3_TTS_REFERENCE_ROOT",
+    )
     parser.add_argument(
         "--dependency-root",
         help="site-packages containing the official pinned Qwen dependencies",
     )
     parser.add_argument(
         "--model",
-        default=("/home/fbozzo/projects/audio.cpp/models/Qwen3-TTS-12Hz-1.7B-Base"),
+        default=os.environ.get("QWEN3_TTS_BASE_MODEL"),
+        required="QWEN3_TTS_BASE_MODEL" not in os.environ,
+        help="defaults to $QWEN3_TTS_BASE_MODEL",
     )
     parser.add_argument(
         "--audio",
-        default=(
-            "/home/fbozzo/projects/gufo/"
-            "artifacts/qwen3_tts/base/reference.wav"
-        ),
+        default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../../artifacts/qwen3_tts/base/reference.wav"),
     )
     parser.add_argument(
         "--out",
-        default=(
-            "/home/fbozzo/projects/gufo/"
-            "artifacts/qwen3_tts/base/speaker_encoder"
-        ),
+        default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../../artifacts/qwen3_tts/base/speaker_encoder"),
     )
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument(

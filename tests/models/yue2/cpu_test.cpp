@@ -136,20 +136,21 @@ void TestProtocol() {
   Expect(!yue2::ValidateSampling(invalid, nullptr), "min above max rejected");
 }
 
-void TestTokenizer() {
+// Returns false when the external tokenizer is not available.
+bool TestTokenizer() {
   const char* root = std::getenv("YUE2_MODEL_DIR");
   const std::filesystem::path ranks =
       std::filesystem::path(root != nullptr ? root : "models/YuE2-3B") /
       "qwen.tiktoken";
   if (!std::filesystem::exists(ranks)) {
-    std::cout << "SKIP tokenizer: " << ranks << " not found\n";
-    return;
+    std::cout << "SKIP yue2_tokenizer_test: " << ranks << " not found\n";
+    return false;
   }
   std::string error;
   const auto tokenizer = yue2::TextTokenizer::Load(ranks, &error);
   Expect(tokenizer != nullptr, "load tokenizer: " + error);
   if (!tokenizer)
-    return;
+    return true;
   // Upstream `encode_ordinary` ids.
   Expect(tokenizer->Encode("") == std::vector<std::uint32_t>{}, "empty text");
   const auto ids = tokenizer->Encode("Hello world");
@@ -157,6 +158,7 @@ void TestTokenizer() {
   Expect(tokenizer->Decode(ids) == "Hello world", "decode round trip");
   const auto special = tokenizer->Encode("<|endoftext|>");
   Expect(special.size() > 1, "special text is ordinary text");
+  return true;
 }
 
 }  // namespace
@@ -211,16 +213,30 @@ void TestModelPaths() {
   std::filesystem::remove_all(root);
 }
 
-int main() {
-  TestNoise();
-  TestModelPaths();
-  TestSampler();
-  TestProtocol();
-  TestTokenizer();
+// Without arguments this runs the model-free checks. With
+// --external-model it runs only the checks that need YUE2_MODEL_DIR and
+// exits 77 when the model is missing.
+int main(int argc, char** argv) {
+  const bool external_model =
+      argc == 2 && std::string(argv[1]) == "--external-model";
+  if (argc > 2 || (argc == 2 && !external_model)) {
+    std::cerr << "usage: yue2_cpu_test [--external-model]\n";
+    return 2;
+  }
+  if (external_model) {
+    if (!TestTokenizer())
+      return 77;
+  } else {
+    TestNoise();
+    TestModelPaths();
+    TestSampler();
+    TestProtocol();
+  }
   if (failures != 0) {
     std::cerr << failures << " failure(s)\n";
     return 1;
   }
-  std::cout << "yue2_cpu_test: ok\n";
+  std::cout << (external_model ? "yue2_tokenizer_test" : "yue2_cpu_test")
+            << ": ok\n";
   return 0;
 }

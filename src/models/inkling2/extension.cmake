@@ -148,5 +148,9 @@ if(TARGET inkling2_policy_test)
 endif()
 if(TARGET inkling2_text_test)
   add_test(NAME inkling2.text COMMAND inkling2_text_test)
-  set_tests_properties(inkling2.text PROPERTIES LABELS inkling2 SKIP_RETURN_CODE 77)
+  set_tests_properties(inkling2.text PROPERTIES LABELS inkling2)
+  add_test(NAME inkling2.text_model
+    COMMAND inkling2_text_test --external-model)
+  set_tests_properties(inkling2.text_model PROPERTIES
+    LABELS "inkling2;external-model" SKIP_RETURN_CODE 77)
 endif()

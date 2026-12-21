@@ -1176,8 +1176,13 @@ endfunction()
     PASS_REGULAR_EXPRESSION
       "gufo version ${GUFO_RELEASE_VERSION} \\(${GUFO_REVISION}\\)")
 
+  # CLI smoke test: help exits 0 and an unknown option exits nonzero. The
+  # command lines themselves are covered by `cargo test -p gufo-cli`.
   add_test(NAME gufo_help COMMAND gufo --help)
-  set_tests_properties(gufo_help PROPERTIES LABELS "cpu")
+  set_tests_properties(gufo_help PROPERTIES LABELS "cpu;cli")
+  add_test(NAME gufo_unknown_option COMMAND gufo --gufo-no-such-option)
+  set_tests_properties(gufo_unknown_option PROPERTIES
+    LABELS "cpu;cli" WILL_FAIL TRUE)
 
   add_test(NAME gufo_probe COMMAND gufo probe)
   set_tests_properties(gufo_probe PROPERTIES LABELS "cpu")
@@ -1624,13 +1629,6 @@ endfunction()
       $<TARGET_FILE:gufo>)
   set_tests_properties(serve_port_env_test PROPERTIES LABELS "cpu;server;cli" TIMEOUT 30)
 
-  # Help, parse-error and exit-code goldens for every command line.
-  # Re-record with `--record` when the CLI changes on purpose.
-  add_test(NAME cli_parity_test
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli/cli_parity.py
-      --check $<TARGET_FILE:gufo> ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/cli_parity)
-  set_tests_properties(cli_parity_test PROPERTIES LABELS "cpu;cli" TIMEOUT 60)
-
   # Banner glyph choice vs glibc-accepted UTF-8 locale spellings
   # (src/cli/banner.cpp); drives the binary on a pty, so POSIX only.
   if (NOT WIN32)
@@ -2047,6 +2045,16 @@ endfunction()
     COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/functional/test_cache_workloads.py)
   set_tests_properties(cache_workloads_test PROPERTIES LABELS "cpu;server;functional")
+  # Unit tests of the functional suites' own checks; no server or model.
+  # test_devlab, test_impact and test_report run in checks.yml.
+  add_test(NAME functional_harness_test
+    COMMAND ${Python3_EXECUTABLE} -m unittest
+      test_agent_catalog test_agent_long test_cache_stalls test_long_context
+      test_publication_wait test_qwen_recovery test_sampling_defaults
+      test_service_http test_steering_batches test_tool_choice
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tests/functional)
+  set_tests_properties(functional_harness_test PROPERTIES
+    LABELS "cpu;functional" TIMEOUT 60)
   # the fault runner needs the Linux-only gate library
   if (NOT WIN32)
   add_test(NAME cache_disk_faults_test
@@ -2156,6 +2164,10 @@ endfunction()
   add_test(NAME yue2_cpu_test COMMAND yue2_cpu_test)
   set_tests_properties(yue2_cpu_test PROPERTIES
     LABELS "cpu;models;yue2;quality")
+  add_test(NAME yue2_tokenizer_test COMMAND yue2_cpu_test --external-model)
+  set_tests_properties(yue2_tokenizer_test PROPERTIES
+    LABELS "cpu;models;yue2;tokenizer;quality;external-model"
+    SKIP_RETURN_CODE 77)
   endif()
 
   if (TARGET gufo_qwen3_tts)
@@ -2246,6 +2258,11 @@ endfunction()
   add_test(NAME minimax_h3_tokenizer_test COMMAND minimax_h3_tokenizer_test)
   set_tests_properties(minimax_h3_tokenizer_test PROPERTIES
     LABELS "cpu;models;minimax-h3;tokenizer;quality")
+  add_test(NAME minimax_h3_tokenizer_corpus_test
+    COMMAND minimax_h3_tokenizer_test --external-model)
+  set_tests_properties(minimax_h3_tokenizer_corpus_test PROPERTIES
+    LABELS "cpu;models;minimax-h3;tokenizer;quality;external-model"
+    SKIP_RETURN_CODE 77)
 
   add_executable(minimax_h3_sampling_test
     tests/models/minimax_h3_sampling_test.cpp)

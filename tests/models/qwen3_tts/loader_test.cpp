@@ -26,10 +26,11 @@ void Check(bool condition, const std::string& message) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  // Optional argv: model dir. When absent, skips if default location missing.
+  // Optional argv: model dir, else $QWEN3_TTS_MODEL_ROOT. Skips when
+  // neither names a model.
+  const char* configured = std::getenv("QWEN3_TTS_MODEL_ROOT");
   const std::string model_dir =
-      argc > 1 ? argv[1]
-               : "/home/fbozzo/projects/Qwen3-TTS-12Hz-1.7B-CustomVoice";
+      argc > 1 ? argv[1] : (configured != nullptr ? configured : "");
 
   if (!std::filesystem::exists(model_dir + "/config.json")) {
     std::cerr << "SKIP qwen3_tts_loader_test: model not present at "

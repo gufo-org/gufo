@@ -176,9 +176,10 @@ Comparison Report(std::string_view name, std::span<const float> actual,
 }  // namespace
 
 int main(int argc, char** argv) {
+  const char* configured_model = std::getenv("QWEN3_TTS_MODEL_ROOT");
   const std::filesystem::path model_root =
       argc > 1 ? argv[1]
-               : "/home/fbozzo/projects/Qwen3-TTS-12Hz-1.7B-CustomVoice";
+               : (configured_model != nullptr ? configured_model : "");
   const std::filesystem::path artifacts =
       argc > 2 ? argv[2]
                : std::filesystem::path(__FILE__)

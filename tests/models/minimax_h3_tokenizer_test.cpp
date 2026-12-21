@@ -188,11 +188,13 @@ void CheckSynthetic(const std::filesystem::path& directory) {
   CHECK(!Tokenizer::Load(valid, &tokenizer, &error));
 }
 
-void CheckPinnedCheckpoint() {
+// Returns false when GUFO_H3_MODEL_ROOT is unset.
+bool CheckPinnedCheckpoint() {
   const char* root = std::getenv("GUFO_H3_MODEL_ROOT");
   if (root == nullptr || *root == '\0') {
-    std::cout << "SKIP pinned tokenizer corpus: GUFO_H3_MODEL_ROOT unset\n";
-    return;
+    std::cout << "SKIP minimax_h3_tokenizer_corpus_test: GUFO_H3_MODEL_ROOT "
+                 "unset\n";
+    return false;
   }
   const auto path =
       std::filesystem::path(root) / "FL2VA/tokenizer/tokenizer.json";
@@ -219,6 +221,7 @@ void CheckPinnedCheckpoint() {
     std::cout << "Pinned H3 tokenizer: bytes=" << prompt.size()
               << " tokens=" << ids.size() << '\n';
   }
+  return true;
 }
 
 void CheckNoCpuTensorFallback() {
@@ -251,7 +254,26 @@ void CheckPromptTokenLimit() {
 
 }  // namespace
 
-int main() {
+// Without arguments this runs the model-free checks. With --external-model
+// it runs only the pinned checkpoint corpus and exits 77 when
+// GUFO_H3_MODEL_ROOT is unset.
+int main(int argc, char** argv) {
+  const bool external_model =
+      argc == 2 && std::string_view(argv[1]) == "--external-model";
+  if (argc > 2 || (argc == 2 && !external_model)) {
+    std::cerr << "usage: minimax_h3_tokenizer_test [--external-model]\n";
+    return 2;
+  }
+  if (external_model) {
+    if (!CheckPinnedCheckpoint())
+      return 77;
+    if (failures != 0) {
+      std::cerr << failures << " MiniMax H3 tokenizer corpus checks failed\n";
+      return 1;
+    }
+    std::cout << "MiniMax H3 tokenizer corpus checks passed\n";
+    return 0;
+  }
   const auto directory =
       std::filesystem::temp_directory_path() / "gufo-h3-tokenizer-test";
   std::error_code filesystem_error;
@@ -259,7 +281,6 @@ int main() {
   std::filesystem::create_directories(directory, filesystem_error);
   CHECK(!filesystem_error);
   CheckSynthetic(directory);
-  CheckPinnedCheckpoint();
   CheckNoCpuTensorFallback();
   CheckPromptTokenLimit();
   std::filesystem::remove_all(directory, filesystem_error);

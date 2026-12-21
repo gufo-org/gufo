@@ -924,12 +924,14 @@ void CheckFastPredictorOracleAndPrefixCache(
 
 int main(int argc, char** argv) {
   CheckBfloat16Operators();
+  const char* configured_model = std::getenv("QWEN3_TTS_MODEL_ROOT");
+  const char* configured_artifacts = std::getenv("QWEN3_TTS_ARTIFACTS");
   const std::filesystem::path model_root =
       argc > 1 ? argv[1]
-               : "/home/fbozzo/projects/Qwen3-TTS-12Hz-1.7B-CustomVoice";
+               : (configured_model != nullptr ? configured_model : "");
   const std::filesystem::path artifacts =
       argc > 2 ? argv[2]
-               : "/home/fbozzo/projects/strix-halo.cpp/artifacts/qwen3_tts";
+               : (configured_artifacts != nullptr ? configured_artifacts : "");
   const std::filesystem::path embeddings_path =
       artifacts / "internals" / "prefill_inputs_embeds.npy";
   if (std::filesystem::is_regular_file(model_root / "model.safetensors") &&

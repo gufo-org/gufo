@@ -16,12 +16,17 @@ import torch
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "--reference-root", default="/home/fbozzo/projects/Qwen3-TTS"
+        "--reference-root",
+        default=os.environ.get("QWEN3_TTS_REFERENCE_ROOT"),
+        required="QWEN3_TTS_REFERENCE_ROOT" not in os.environ,
+        help="defaults to $QWEN3_TTS_REFERENCE_ROOT",
     )
     parser.add_argument("--dependency-root")
     parser.add_argument(
         "--model",
-        default="/home/fbozzo/projects/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+        default=os.environ.get("QWEN3_TTS_MODEL_ROOT"),
+        required="QWEN3_TTS_MODEL_ROOT" not in os.environ,
+        help="defaults to $QWEN3_TTS_MODEL_ROOT",
     )
     parser.add_argument("--codes", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
