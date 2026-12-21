@@ -76,8 +76,6 @@ constexpr std::size_t kStreamedPromptCacheShareBytes = std::size_t{1} << 30;
 /// in these passes as in Engine::kPassRows ones (2,346 against 2,341 tok/s on
 /// a 30,000-token prompt).
 constexpr std::size_t kSharedPassTokens = Engine::kSharedPassRows;
-/// Most sessions of one batched decode step that draft (DecodeBatch).
-constexpr std::size_t kDraftBatchSessions = 2;
 
 void HipCheck(hipError_t e, const char* what) {
   if (e != hipSuccess) {
@@ -802,15 +800,14 @@ public:
     for (std::size_t g0 = 0; g0 < spec.size(); g0 += group_width) {
       const auto group =
           std::span(spec).subspan(g0, std::min(group_width, spec.size() - g0));
-      // One verification pass for the group. Up to kDraftBatchSessions
-      // sessions draft, their rows sharing kMaxBatchRows; a wider group
-      // verifies each session's token alone, which batched decoding runs
-      // faster than drafts (HTTP, 2048-token prompts, aggregate tok/s: C2
-      // 67.5 drafting vs 62.2, C3 72.9 vs 82.7, C8 102.1 vs 130.7).
+      // One verification pass for the group: every session drafts, its
+      // rows an equal share of kMaxBatchRows, and the sessions' MTP steps
+      // run together (NemoChonkMtpDraftBackend::ProposeBatch). Per-request
+      // decode over HTTP against drafting at most two sessions: C3 35.1 ->
+      // 47.6-50.9 tok/s, C4 32.0-32.9 -> 37.8-38.7, C8 24.0-24.3 ->
+      // 24.8-26.1.
       const auto lane_rows = static_cast<std::uint32_t>(
-          group.size() <= kDraftBatchSessions
-              ? static_cast<std::size_t>(Engine::kMaxBatchRows) / group.size()
-              : 1);
+          static_cast<std::size_t>(Engine::kMaxBatchRows) / group.size());
       std::vector<speculative::SpeculativeVerifier::StepRequest> requests;
       for (const std::size_t i : group) {
         auto& st = Require(decodes[i].state.get());
