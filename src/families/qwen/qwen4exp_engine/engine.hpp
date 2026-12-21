@@ -226,6 +226,8 @@ public:
   /// Caps wide copy verification (Executor::LimitCopyRows); call before any
   /// session is created.
   void LimitCopyRows(std::uint32_t rows) noexcept;
+  /// Caps the pinned logit rows (Executor::LimitFrontierRows), likewise.
+  void LimitFrontierRows(std::uint32_t rows) noexcept;
   [[nodiscard]] std::uint32_t MaxCopyRows() const noexcept;
   /// Splits the following prefill passes into at most `groups` layer groups
   /// and calls `yield` between them, where other sessions may decode. One

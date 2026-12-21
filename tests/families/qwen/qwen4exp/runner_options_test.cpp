@@ -51,6 +51,42 @@ mem::SessionFit::Kind MainFitKind(std::size_t sessions,
   return mem::SessionFit::Kind::kShared;
 }
 
+// Pinned logit rows must never cost a session or a wide copy.
+void TestSelectSessionRows() {
+  // `fixed` bytes per session beside 8 GiB of demand-mapped K/V, 1 MiB per
+  // pinned row and 5 MiB per 8 copy rows, sharing from three full contexts.
+  const auto select = [](std::size_t sessions, std::size_t fixed,
+                         std::size_t capacity) {
+    return qfn::SelectSessionRows(
+        64, 8, [=](std::uint32_t frontier, std::uint32_t rows) {
+          return qfn::FitCopyRowWidth(sessions,
+                                      8 * kGiB + fixed + frontier * kMiB +
+                                          std::size_t{rows / 8} * 5 * kMiB,
+                                      8 * kGiB, capacity);
+        });
+  };
+  const auto expect = [](qfn::SessionRows got, std::uint32_t copy,
+                         std::uint32_t frontier, const char* message) {
+    Require(got.copy == copy && got.frontier == frontier, message);
+  };
+  // from_held needs 8 * fixed_total <= 16 GiB + 3 * fixed_total, that is at
+  // most 3276.8 MiB of fixed bytes per session.
+  const std::size_t limit = 3276 * kMiB;
+  const std::size_t room = 36 * kGiB;
+  expect(select(2, limit, room), 64, 8, "roomy sessions keep every row");
+  expect(select(8, limit - 50 * kMiB, room), 64, 8,
+         "slack for eight pinned rows keeps them");
+  expect(select(8, limit - 41 * kMiB, room), 64, 1,
+         "eight pinned rows must not narrow the copy");
+  expect(select(8, limit - 10 * kMiB, room), 16, 0,
+         "one pinned row must not narrow the copy");
+  // Exactly two full contexts fit without pinned rows: they stay two.
+  expect(select(2, kGiB, 18 * kGiB + 80 * kMiB), 64, 0,
+         "pinned rows must not turn full contexts into shared ones");
+  // Refusal is main's to report, and pinned rows do not change it.
+  expect(select(8, limit, kGiB), 8, 8, "refused fit stays refused");
+}
+
 void TestSelectCopyRows() {
   // Widest kFits wins immediately over narrower widths.
   const auto widest_fits = qfn::SelectCopyRows(64, [](std::uint32_t rows) {
@@ -239,6 +275,7 @@ void TestSelectCopyRowsMatchesMainExhaustive() {
 }  // namespace
 
 int main() {
+  TestSelectSessionRows();
   TestSelectCopyRows();
   TestSelectCopyRowsMatchesMainExhaustive();
 }

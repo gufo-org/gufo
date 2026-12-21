@@ -591,6 +591,10 @@ void Model::LimitCopyRows(std::uint32_t rows) noexcept {
   executor_->LimitCopyRows(rows);
 }
 
+void Model::LimitFrontierRows(std::uint32_t rows) noexcept {
+  executor_->LimitFrontierRows(rows);
+}
+
 std::uint32_t Model::MaxCopyRows() const noexcept {
   return executor_->max_copy_rows();
 }

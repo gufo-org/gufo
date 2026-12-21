@@ -676,6 +676,8 @@ public:
   /// Rows a single session may verify at once when every proposal after the
   /// anchor is copied from its history (ForwardWide), or 0 without MTP.
   static constexpr std::uint32_t kWideRows = 64;
+  /// Most logit rows a session pins for shared verification.
+  static constexpr std::uint32_t kMaxFrontierRows = 8;
   static_assert(kWideRows <= hip::kLoraScratchFloats / hip::kLowRankMaxRank);
   /// Every decode route, wide copy verification and batched MTP chains
   /// included, stays below this row of the shared scratch; a layer hook
@@ -692,6 +694,11 @@ public:
   /// Caps max_copy_rows() before any session is created, so the wide
   /// rollback rows fit beside the configured sessions.
   void LimitCopyRows(std::uint32_t rows) noexcept { copy_rows_cap_ = rows; }
+  /// Caps the pinned frontier rows of each session, before any is created.
+  /// Zero keeps the frontier in ordinary host memory.
+  void LimitFrontierRows(std::uint32_t rows) noexcept {
+    frontier_rows_cap_ = rows;
+  }
   /// Whether a sampled verification of `rows` rows can stay compact.
   [[nodiscard]] static bool CanCompactWideVerification(
       const sampling::SamplerState& sampler, std::size_t rows);
@@ -1743,6 +1750,7 @@ private:
   /// Rows of the pending wide verification, or 0.
   mutable std::uint32_t wide_rows_{0};
   std::uint32_t copy_rows_cap_{kWideRows};
+  std::uint32_t frontier_rows_cap_{kMaxFrontierRows};
   /// DFlash2 feature rows (Options::dflash2_layers): decode, verification
   /// and batched passes (at most kWideRows rows), and prompt passes (their
   /// last kDflashPrefillRows rows), separate so a decode step between a

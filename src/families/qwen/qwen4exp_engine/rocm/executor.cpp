@@ -2062,7 +2062,10 @@ Executor::SessionStateLayout Executor::DeclareSessionState(
       const bool direct = !head.empty() && head.cols == c.hidden_size &&
                           head.rows == c.vocab_size &&
                           !model_->output().format_state;
-      const auto rows = direct ? std::min(kVecBatch, max_speculative()) : 1u;
+      static_assert(kMaxFrontierRows == kVecBatch);
+      const auto rows =
+          std::min(direct ? std::min(kVecBatch, max_speculative()) : 1u,
+                   frontier_rows_cap_);
       layout.frontier_bytes = rows * c.vocab_size * sizeof(float);
     }
     // Wide copy verification keeps every verified trunk hidden row for the

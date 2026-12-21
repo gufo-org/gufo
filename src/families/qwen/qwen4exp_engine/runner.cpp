@@ -1028,7 +1028,9 @@ public:
       return;
     sessions = std::max<std::size_t>(sessions, 1);
     const auto mode = gufo::core::SessionMode::kSpeculative;
-    const auto fit = [&](std::uint32_t rows) -> CopyRowFit {
+    const auto fit = [&](std::uint32_t frontier,
+                         std::uint32_t rows) -> CopyRowFit {
+      model_->LimitFrontierRows(frontier);
       model_->LimitCopyRows(rows);
       const std::size_t deferred = model_->DeferredScratchBytes();
       if (free_bytes <= deferred)
@@ -1040,9 +1042,11 @@ public:
     // Prefer the widest width that fits every session at full context; when
     // sessions share demand-mapped K/V, keep the widest width that shares from
     // `full_sessions` alone before falling back to one that dips into the
-    // remainder for a single full context.
-    const std::uint32_t rows = SelectCopyRows(rocm::Executor::kWideRows, fit);
-    model_->LimitCopyRows(rows);
+    // remainder for a single full context. Pinned logit rows give way first.
+    const auto rows = SelectSessionRows(rocm::Executor::kWideRows,
+                                        rocm::Executor::kMaxFrontierRows, fit);
+    model_->LimitFrontierRows(rows.frontier);
+    model_->LimitCopyRows(rows.copy);
   }
 
 private:
