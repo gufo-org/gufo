@@ -98,6 +98,7 @@ struct CoupledScratch {
   float row_max[kCoupledMaxRows];
   unsigned done_max[kCoupledMaxRows];
   unsigned done_pick[kCoupledMaxRows];
+  unsigned near_n[kCoupledMaxRows];
 };
 
 std::size_t CoupledScratchBytes() {
@@ -191,15 +192,63 @@ __global__ __launch_bounds__(kThreads) void CoupledPickKernel(
   }
 }
 
+/// Appends each value within `window` of its row's maximum (row_max,
+/// CoupledMaxKernel's) to the row's list; the row's last block publishes the
+/// count and resets the counters.
+__global__ __launch_bounds__(kThreads) void CollectNearKernel(
+    const float* __restrict__ x, int ld, int n, float window,
+    CoupledScratch* sc, NearRow* __restrict__ out) {
+  const int row = blockIdx.y, part = blockIdx.x;
+  const int i0 = part * kSpan + 4 * threadIdx.x;
+  float v[8];
+  Load(x + static_cast<std::size_t>(row) * ld, i0, n, v);
+  const float m = sc->row_max[row];
+#pragma unroll
+  for (int j = 0; j < 8; ++j) {
+    const float d = v[j] - m;
+    if (d >= window && d > -INFINITY) {
+      const unsigned at = __hip_atomic_fetch_add(
+          &sc->near_n[row], 1u, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+      if (at < static_cast<unsigned>(kNearCap)) {
+        out[row].ids[at] = i0 + (j & 3) + (j >> 2) * 1024;
+        out[row].values[at] = v[j];
+      }
+    }
+  }
+  __syncthreads();
+  if (threadIdx.x == 0 && Signal(&sc->done_pick[row]) == kBlocks - 1) {
+    out[row].max = m;
+    out[row].count = static_cast<std::int32_t>(__hip_atomic_load(
+        &sc->near_n[row], __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT));
+    sc->near_n[row] = 0;
+    sc->done_pick[row] = 0;
+  }
+}
+
+bool InShape(const float* x, int ld, int n, int rows,
+             const CoupledScratch* scratch) {
+  return rows >= 1 && rows <= kCoupledMaxRows && n >= 1 && n <= kN &&
+         ld >= kN && ld % 4 == 0 &&
+         reinterpret_cast<std::uintptr_t>(x) % 16 == 0 && scratch != nullptr;
+}
+
 }  // namespace
+
+bool CollectNear(hipStream_t s, const float* x, int ld, int n, int rows,
+                 float window, CoupledScratch* scratch, NearRow* out) {
+  if (!InShape(x, ld, n, rows, scratch))
+    return false;
+  CoupledMaxKernel<<<dim3(kBlocks, rows), kThreads, 0, s>>>(x, ld, n, scratch);
+  CollectNearKernel<<<dim3(kBlocks, rows), kThreads, 0, s>>>(
+      x, ld, n, window, scratch, out);
+  return true;
+}
 
 bool CoupledArgmax(hipStream_t s, const float* x, int ld, int n, int rows,
                    const CoupledRows& pos, CoupledKey key, float inv_t,
                    float delta, CoupledScratch* scratch, std::int32_t* ids,
                    float* values) {
-  if (rows < 1 || rows > kCoupledMaxRows || n < 1 || n > kN || ld < kN ||
-      ld % 4 != 0 || reinterpret_cast<std::uintptr_t>(x) % 16 != 0 ||
-      scratch == nullptr)
+  if (!InShape(x, ld, n, rows, scratch))
     return false;
   CoupledMaxKernel<<<dim3(kBlocks, rows), kThreads, 0, s>>>(x, ld, n, scratch);
   CoupledPickKernel<<<dim3(kBlocks, rows), kThreads, 0, s>>>(

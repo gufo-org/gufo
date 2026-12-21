@@ -74,4 +74,20 @@ bool CoupledArgmax(hipStream_t s, const float* x, int ld, int n, int rows,
                    float delta, CoupledScratch* scratch, std::int32_t* ids,
                    float* values);
 
+/// Rows CollectNear lists at most, per logits row.
+inline constexpr int kNearCap = 1024;
+/// A logits row's values near its maximum: every i with x_i - max >= window,
+/// in no particular order (`count` past kNearCap: only some of them).
+struct NearRow {
+  float max{0.0f};
+  std::int32_t count{0};
+  std::int32_t ids[kNearCap];
+  float values[kNearCap];
+};
+
+/// out[row] (mapped host memory) for each of `rows` rows of x, within
+/// CoupledArgmax's shape (false, launching nothing, outside it).
+bool CollectNear(hipStream_t s, const float* x, int ld, int n, int rows,
+                 float window, CoupledScratch* scratch, NearRow* out);
+
 }  // namespace gufo::models::nemochonk::hipk

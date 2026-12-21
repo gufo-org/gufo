@@ -7,6 +7,13 @@
 // statistic is deterministic (fixed seeds); thresholds are chi-square
 // quantiles at p = 1e-4. With a GPU, hipk::CoupledArgmax (CoupledPicker)
 // must pick the rule's token from whole, screened and short rows.
+//
+// Guided selection (a grammar's allowed tokens): its frequencies match
+// softmax(l / T) over the allowed tokens within T ln(min_p) of the best
+// allowed one, also when the row's best tokens are refused; a listed choice
+// (GuidedPick) is the whole row's (GuidedPickRow) whenever the list proves
+// it; and the device lists every value of the window (CoupledPicker::Near),
+// or counts more than it holds.
 #include "src/models/nemochonk_nano/nemochonk_coupled.hpp"
 
 #include <hip/hip_runtime.h>
@@ -15,6 +22,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <optional>
 #include <vector>
 
 #include "src/models/nemochonk_nano/nemochonk_config.hpp"
@@ -323,6 +331,174 @@ void DevicePicks() {
   Expect(same, what);
 }
 
+/// A row's values within `window` of its maximum, as the device lists them.
+struct List {
+  std::vector<std::int32_t> ids;
+  std::vector<float> values;
+  float max{0.0f};
+};
+List Listed(const std::vector<float>& l, float window) {
+  List out;
+  out.max = *std::max_element(l.begin(), l.end());
+  for (std::size_t i = l.size(); i-- > 0;)  // any order
+    if (l[i] - out.max >= window) {
+      out.ids.push_back(static_cast<std::int32_t>(i));
+      out.values.push_back(l[i]);
+    }
+  return out;
+}
+
+/// Guided picks with `allowed` tokens against the masked min-p distribution.
+/// `window`: the listed part of the row; `proven` whether it must prove
+/// every pick or none (the whole row then decides).
+void GuidedFrequencies(const char* name, const std::vector<float>& l,
+                       const std::vector<bool>& allowed, float t, float min_p,
+                       float window, bool proven) {
+  constexpr long kDraws = 400000;
+  const auto n = static_cast<std::uint32_t>(l.size());
+  std::vector<float> masked = l;
+  for (std::size_t i = 0; i < l.size(); ++i)
+    if (!allowed[i])
+      masked[i] = -INFINITY;
+  const auto allows = [&](std::int32_t id) {
+    return allowed[static_cast<std::size_t>(id)];
+  };
+  const auto list = Listed(l, window);
+  std::vector<long> counts(l.size(), 0);
+  long listed = 0;
+  std::size_t queries = 0;
+  for (long k = 0; k < kDraws; ++k) {
+    const auto g = MakeGuided(MakeCoupledSampling(7, t, min_p, n), n);
+    const auto pos = static_cast<std::uint32_t>(k);
+    auto id = GuidedPick(g, list.ids, list.values, list.max, window, pos,
+                         allows, &queries);
+    listed += id ? 1 : 0;
+    if (!id)
+      id = GuidedPickRow(g, l, pos, allows);
+    ++counts[static_cast<std::size_t>(*id)];
+  }
+  const auto c = MakeCoupledSampling(0, t, min_p, n);
+  int df = 0;
+  bool outside = false;
+  const double x = ChiSquare(counts, Target(masked, c), kDraws, df, outside);
+  char what[256];
+  std::snprintf(what, sizeof what,
+                "guided %s: chi2 %.1f, df %d, critical %.1f, none outside S: "
+                "%s, proven by the list %ld of %ld, %.2f queries a pick",
+                name, x, df, Critical(df), outside ? "NO" : "yes", listed,
+                kDraws, static_cast<double>(queries) / kDraws);
+  Expect(!outside && x < Critical(df) && listed == (proven ? kDraws : 0), what);
+}
+
+/// Random rows with ties, random masks and windows: a proven GuidedPick is
+/// GuidedPickRow's, greedy and coupled, and both kinds of row occur.
+void GuidedListed() {
+  std::uint64_t x = 99;
+  const auto next = [&] {
+    x = hipk::CoupledMix(x + 0x9E3779B97F4A7C15ULL);
+    return static_cast<float>(x >> 40) / 16777216.0f;
+  };
+  constexpr std::size_t kN = 400;
+  int proven = 0, open = 0;
+  bool same = true;
+  for (int trial = 0; trial < 6000; ++trial) {
+    std::vector<float> l(kN);
+    std::vector<bool> allowed(kN);
+    const float refuse = trial % 3 == 0 ? 0.98f : 0.5f;
+    for (std::size_t i = 0; i < kN; ++i) {
+      l[i] = std::round(80.0f * next() * next()) / 8.0f;  // ties
+      allowed[i] = next() > refuse;
+    }
+    allowed[static_cast<std::size_t>(next() * (kN - 1))] = true;
+    std::optional<CoupledSampling> c;
+    if (trial % 2 != 0)
+      c = MakeCoupledSampling(static_cast<std::uint64_t>(trial), 0.8f, 0.05f,
+                              kN);
+    const auto g = MakeGuided(c, kN);
+    const float window = -8.0f * next();
+    const auto list = Listed(l, window);
+    const auto allows = [&](std::int32_t id) {
+      return allowed[static_cast<std::size_t>(id)];
+    };
+    std::size_t queries = 0;
+    const auto pos = static_cast<std::uint32_t>(trial);
+    const auto a = GuidedPick(g, list.ids, list.values, list.max, window, pos,
+                              allows, &queries);
+    if (!a) {
+      ++open;
+      continue;
+    }
+    ++proven;
+    same = same && *a == GuidedPickRow(g, l, pos, allows);
+  }
+  char what[160];
+  std::snprintf(what, sizeof what,
+                "listed guided picks == whole rows (%d proven, %d left to the "
+                "whole row)",
+                proven, open);
+  Expect(same && proven > 1000 && open > 1000, what);
+}
+
+/// CoupledPicker::Near: each row's values within the window, exactly; a row
+/// with more than it holds says so (its refused leaders could hide S).
+void DeviceLists() {
+  int devices = 0;
+  if (hipGetDeviceCount(&devices) != hipSuccess || devices == 0) {
+    std::printf("skip: no GPU for the device lists\n");
+    return;
+  }
+  constexpr int kRows = 4;
+  constexpr std::size_t kV = Config::kVocab;
+  std::vector<float> host(kRows * kV, -INFINITY);
+  for (int r = 0; r < kRows; ++r)
+    for (std::size_t i = 0; i < kV; ++i)
+      if (r != 1 || i % 5 == 0) {  // row 1 screened
+        const auto h = hipk::CoupledMix(i * 7 + static_cast<std::size_t>(r));
+        host[static_cast<std::size_t>(r) * kV + i] =
+            static_cast<float>(h >> 44) / 65536.0f - (h % 512 != 0 ? 14.0f : 0);
+      }
+  for (std::size_t i = 0; i < 3000; ++i)  // row 3: past the list
+    host[3 * kV + i * 80] = 30.0f;
+  float* dev = nullptr;
+  if (hipMalloc(&dev, host.size() * sizeof(float)) != hipSuccess ||
+      hipMemcpy(dev, host.data(), host.size() * sizeof(float),
+                hipMemcpyHostToDevice) != hipSuccess) {
+    Expect(false, "device rows");
+    return;
+  }
+  CoupledPicker pk;
+  bool same = true;
+  std::size_t listed = 0;
+  for (const std::uint32_t vocab : {262144u, 200000u}) {
+    const float window = -7.0f;
+    const auto* near = pk.Near(nullptr, dev, kRows, vocab, window);
+    for (int r = 0; r < kRows; ++r) {
+      const auto* row = host.data() + static_cast<std::size_t>(r) * kV;
+      const auto want = Listed(std::vector<float>(row, row + vocab), window);
+      same = same && near[r].max == want.max &&
+             static_cast<std::size_t>(near[r].count) == want.ids.size();
+      if (near[r].count > hipk::kNearCap)
+        continue;
+      std::vector<std::int32_t> ids(near[r].ids, near[r].ids + near[r].count);
+      for (std::size_t i = 0; i < ids.size(); ++i)
+        same = same && near[r].values[i] == row[ids[i]];
+      std::sort(ids.begin(), ids.end());
+      auto w = want.ids;
+      std::sort(w.begin(), w.end());
+      same = same && ids == w;
+      listed += ids.size();
+    }
+    same = same && near[3].count > hipk::kNearCap;
+  }
+  (void)hipFree(dev);
+  char what[160];
+  std::snprintf(what, sizeof what,
+                "device lists == the rows' windows (%zu values), and a row "
+                "past the list is reported",
+                listed);
+  Expect(same && listed > 100, what);
+}
+
 }  // namespace
 
 int main() {
@@ -342,6 +518,22 @@ int main() {
   Uniforms();
   DraftPick();
   DevicePicks();
+  {
+    // The grammar refuses the two best tokens (and one in the middle): the
+    // min-p set is relative to the best allowed one, so it reaches tokens
+    // the unmasked set drops (min-p 0.05: 3.0 below).
+    std::vector<bool> allowed(peaked.size(), true);
+    allowed[0] = allowed[1] = allowed[4] = false;
+    GuidedFrequencies("refused leaders, listed", peaked, allowed, 1.0f, 0.05f,
+                      -8.0f, true);
+    GuidedFrequencies("refused leaders, list too short", peaked, allowed, 1.0f,
+                      0.05f, -3.0f, false);
+    GuidedFrequencies("nothing refused", peaked,
+                      std::vector<bool>(peaked.size(), true), 1.0f, 0.005f,
+                      -5.5f, true);
+  }
+  GuidedListed();
+  DeviceLists();
   std::printf("%s\n", g_failures == 0 ? "ALL PASS" : "FAILED");
   return g_failures == 0 ? 0 : 1;
 }

@@ -157,16 +157,17 @@ std::optional<float> NemoChonkSampledScreen(
 
 /// Coupled (Gumbel-max) sampling for `sampler` (nemochonk_coupled.hpp):
 /// temperature with or without min-p, and nothing else that reads the
-/// logits (top-k, top-p, min_keep, penalties, a grammar, a reasoning
-/// budget, logprobs). Keyed by the sampler's RNG state, which coupled
-/// selection never advances.
+/// logits (top-k, top-p, min_keep, penalties, logprobs); under a grammar or
+/// a reasoning budget (NemoChonkGuided) only with min-p. Keyed by the sampler's
+/// RNG state, which coupled selection never advances.
 std::optional<CoupledSampling> NemoChonkCoupled(
     const sampling::SamplerState& sampler, std::size_t vocab) {
   const auto& c = sampler.config();
   if (!(c.temperature > 0.0F) || !std::isfinite(c.temperature) || c.logprobs ||
       c.top_k != 0 || c.top_p < 1.0F || c.min_keep > 1 ||
-      c.penalties_enabled() || c.constraint != nullptr ||
-      c.reasoning_budget != nullptr || sampler.ForcedToken())
+      c.penalties_enabled() ||
+      ((c.constraint != nullptr || c.reasoning_budget != nullptr) &&
+       c.min_p <= 0.0F))
     return std::nullopt;
   const auto out = MakeCoupledSampling(
       sampler.rng_state(), c.temperature, c.min_p,
@@ -176,8 +177,25 @@ std::optional<CoupledSampling> NemoChonkCoupled(
   return out;
 }
 
-/// The sampler the core verifier runs a coupled step with: greedy, so it
-/// compares each draft with its row's prediction (the coupled pick).
+/// Guided selection for `sampler` (nemochonk_coupled.hpp): a grammar or a
+/// reasoning budget, greedy or with coupled sampling, and nothing else that
+/// reads the logits.
+std::optional<Guided> NemoChonkGuided(const sampling::SamplerState& sampler,
+                                      std::size_t vocab) {
+  const auto& c = sampler.config();
+  if (c.constraint == nullptr && c.reasoning_budget == nullptr)
+    return std::nullopt;
+  auto coupled = NemoChonkCoupled(sampler, vocab);
+  if (!coupled &&
+      (c.temperature != 0.0F || c.logprobs || c.penalties_enabled()))
+    return std::nullopt;
+  return MakeGuided(
+      std::move(coupled),
+      static_cast<std::uint32_t>(std::min<std::size_t>(vocab, Config::kVocab)));
+}
+
+/// The sampler the core verifier runs a coupled or guided step with: greedy,
+/// so it compares each draft with its row's prediction (the pick).
 sampling::SamplerState CoupledVerifierSampler() {
   sampling::SamplingConfig g;
   g.seed = 0;
@@ -848,13 +866,17 @@ public:
         auto& st = Require(decodes[i].state.get());
         const auto coupled = NemoChonkCoupled(working[i], tok_->VocabSize());
         st.executor->SetSampledScreen(NemoChonkSampledScreen(working[i]));
+        const auto guided = NemoChonkGuided(working[i], tok_->VocabSize());
         st.executor->SetCoupled(coupled);
+        st.executor->SetGuided(guided, working[i]);
         st.drafter->SetCoupled(coupled);
+        st.drafter->SetGuided(guided, working[i]);
         requests.push_back(
             {*st.verifier, current[i],
              static_cast<std::uint32_t>(st.session().position()), current[i][0],
              tok_->eos_id(), std::min(budgets[i], lane_rows),
-             coupled ? verifier_samplers[i] : working[i], &failures[i]});
+             coupled || guided ? verifier_samplers[i] : working[i],
+             &failures[i]});
       }
       std::vector<speculative::SpeculativeVerifier::StepResult> results;
       try {
@@ -918,12 +940,17 @@ public:
           // Coupled sampling verifies like greedy decoding, with each row's
           // coupled pick as its prediction (the tree included).
           const auto coupled = NemoChonkCoupled(working, tok_->VocabSize());
+          const auto guided = NemoChonkGuided(working, tok_->VocabSize());
           st.executor->SetCoupled(coupled);
+          st.executor->SetGuided(guided, working);
           st.drafter->SetCoupled(coupled);
-          if (coupled || (working.config().can_use_unmodified_argmax() &&
-                          !working.config().logprobs))
+          st.drafter->SetGuided(guided, working);
+          if (coupled || guided ||
+              (working.config().can_use_unmodified_argmax() &&
+               !working.config().logprobs))
             tree = st.executor->TryVerifyGreedyTree(
-                current[0], static_cast<std::uint32_t>(budget));
+                current[0], static_cast<std::uint32_t>(budget),
+                st.drafter->guide());
           if (tree.has_value()) {
             result = std::move(*tree);
           } else {
@@ -932,7 +959,7 @@ public:
             result = st.verifier->VerifyStep(
                 current, static_cast<std::uint32_t>(st.session().position()),
                 current[0], tok_->eos_id(), static_cast<std::uint32_t>(budget),
-                coupled ? greedy : working);
+                coupled || guided ? greedy : working);
             spec_->SettleAll();
           }
         } catch (...) {
@@ -984,6 +1011,10 @@ private:
               sampling::SamplerState& working, g::TextDecodeStep& step) const {
     const auto& emitted = result.emitted_tokens;
     for (std::size_t i = 0; i < emitted.size(); ++i) {
+      // A guided row that did not prove its token: the next step selects it
+      // from the session's logits (SelectNext).
+      if (emitted[i] == NemoChonkTargetExecutor::kUnresolved)
+        break;
       auto logprobs = i < result.logprobs.size()
                           ? std::optional(std::move(result.logprobs[i]))
                           : std::nullopt;
@@ -1113,6 +1144,16 @@ private:
       NemoChonkState& st, sampling::SamplerState& sampler, const float* logits,
       const std::int32_t* argmax) const {
     auto& e = *access_->engine;
+    // A grammar or a reasoning budget: the choice among the tokens it allows
+    // (every caller passes the session's frontier logits).
+    if (const auto g = NemoChonkGuided(sampler, tok_->VocabSize());
+        g && logits == st.session().logits()) {
+      st.decode_screen = g->screen;
+      return Selection(st,
+                       static_cast<g::TextRunnerToken>(GuidedSelect(
+                           e, st.session(), *picker_, *g, sampler)),
+                       {});
+    }
     st.decode_screen = NemoChonkDecodeScreen(sampler);
     // Coupled sampling: the row's coupled pick for this position, on the
     // device, from logits that keep every row the min-p threshold can keep.

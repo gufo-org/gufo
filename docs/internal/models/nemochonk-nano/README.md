@@ -57,6 +57,18 @@ stay F32. Checkpoints inside a pass are captured in place.
   all pick that way (drafts too, from the head's top 8), so speculative
   output equals plain decoding for a seed; the verifier runs these steps
   greedy, comparing drafts with each row's coupled pick.
+  Guided selection (the same files): requests with a grammar (tool calls,
+  JSON output) or a reasoning budget, greedy or with coupled sampling and
+  min-p. The token is chosen among those the sampler's state allows: greedy,
+  the best allowed logit; coupled, min-p relative to the best allowed logit
+  and the perturbed argmax over that set. The device lists each row's logits
+  near its maximum, and the host asks the grammar only about the few it
+  needs, with a sampler copy that follows the accepted drafts. A list that
+  does not reach the rule's threshold proves nothing: the step ends at that
+  row and its token is chosen from the whole row, by the same rule, so the
+  screen never changes a result. Drafts skip refused tokens, and the literal
+  bytes a grammar forces are drafted without the MTP head
+  (`GuidedForced`).
   Other sampled requests draft from the head's tempered top-32 and verify by
   rejection sampling.
 - Several sessions decode in one pass (`AdvanceBatch`, `DecodeBatch`; up to

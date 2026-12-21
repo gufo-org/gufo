@@ -13,7 +13,8 @@
 // not depend on how the prompt was split). Prints acceptance and speed.
 // Then coupled (Gumbel-max) sampling for a few seeds and samplers: one-token
 // decoding (screened and whole rows), MTP chains and verification trees
-// must emit the same tokens.
+// must emit the same tokens. Then guided selection under a tool grammar
+// (nemochonk_guided_checks.hpp); --guided 1 runs only that.
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
@@ -31,6 +32,7 @@
 
 #include "src/models/nemochonk_nano/nemochonk_coupled.hpp"
 #include "src/models/nemochonk_nano/nemochonk_engine.hpp"
+#include "src/models/nemochonk_nano/tests/oracle/nemochonk_guided_checks.hpp"
 
 namespace {
 
@@ -404,9 +406,11 @@ Run CoupledTree(Engine& e, std::span<const std::int32_t> prompt,
   std::int32_t t = CoupledPicks(e, pk, s->logits(), 1, &p0, c)[0];
   while (r.tokens.size() < gen) {
     const auto step = RunNemoChonkTreeStep(
-        e, *s, t, vl, &c, [] {},
-        [&](const float* logits, int rows, const std::uint32_t* pos) {
-          return CoupledPicks(e, pk, logits, rows, pos, c);
+        e, *s, t, vl, &c, nullptr, c.screen, [](std::size_t) {},
+        [&](const float* logits, std::span<const std::int32_t> rows, int,
+            const std::uint32_t* pos) {
+          return CoupledPicks(e, pk, logits, static_cast<int>(rows.size()), pos,
+                              c);
         },
         [](std::int32_t) { return false; });
     (void)hipStreamSynchronize(e.stream());
@@ -497,6 +501,7 @@ bool CoupledChecks(Engine& e, std::span<const std::int32_t> p, std::size_t gen,
 
 int main(int argc, char** argv) {
   std::string model, mtp, ids_path;
+  bool guided_only = false;
   std::size_t prompt = 512, gen = 128, chunk = 77;
   int depth = 2;
   float gate = 0.0f;
@@ -520,6 +525,8 @@ int main(int argc, char** argv) {
       g_joint = v == "1";
     else if (a == "--gate")
       gate = std::strtof(v.c_str(), nullptr);
+    else if (a == "--guided")
+      guided_only = v == "1";
     else if (a == "--fast")
       g_hash = g_values = v == "0";
     else {
@@ -542,7 +549,8 @@ int main(int argc, char** argv) {
   prompt = std::min(prompt, ids.size());
   const std::span<const std::int32_t> p(ids.data(), prompt);
   std::string err;
-  auto e = Engine::Load(model, prompt + gen + 16, &err, mtp);
+  auto e = Engine::Load(model, std::max<std::size_t>(prompt + gen + 16, 2048),
+                        &err, mtp);
   if (!e) {
     std::fprintf(stderr, "load: %s\n", err.c_str());
     return 1;
@@ -552,8 +560,15 @@ int main(int argc, char** argv) {
                  "streaming routed experts (the whole model does not "
                  "fit the free memory)\n");
   float* vl = nullptr;
-  if (hipMalloc(&vl, kV * 4 * Engine::kMaxVerifyRows) != hipSuccess)
+  if (hipMalloc(&vl, kV * 4 * Engine::kMaxBatchRows) != hipSuccess)
     return 1;
+  constexpr std::size_t kGuidedGen = 1200;
+  if (guided_only) {
+    const bool ok = guided_checks::Run(*e, model, vl, kGuidedGen);
+    std::printf("guided selection: every path == whole rows: %s\n",
+                ok ? "yes" : "NO");
+    return ok ? 0 : 1;
+  }
   const Run ar = Ar(*e, p, gen);
   {
     const bool saved = g_hash;
@@ -662,9 +677,12 @@ int main(int argc, char** argv) {
       tree_scr_same ? "yes" : "NO");
   const bool coupled_ok = CoupledChecks(*e, p, gen, depth, vl, Config::kVocab);
   std::printf("coupled sampling: spec == AR: %s\n", coupled_ok ? "yes" : "NO");
+  const bool guided_ok = guided_checks::Run(*e, model, vl, kGuidedGen);
+  std::printf("guided selection: every path == whole rows: %s\n",
+              guided_ok ? "yes" : "NO");
   (void)hipFree(vl);
   return bad == 0 && same_drafts && screened_same && t_bad == 0 &&
-                 tree_scr_same && coupled_ok
+                 tree_scr_same && coupled_ok && guided_ok
              ? 0
              : 1;
 }

@@ -128,7 +128,8 @@ gufo_extension_target(
 gufo_extension_target(
   NAME nemochonk_nano_spec_check
   SOURCES tests/oracle/nemochonk_spec_check.cpp
-  LINK_LIBRARIES gufo_nemochonk_nano_hip hip::host
+  LINK_LIBRARIES gufo_nemochonk_nano_hip gufo_nemochonk_nano gufo_ext_runtime
+                 gufo_ext_core hip::host
 )
 
 # GPU tool: DecodeBatch of several sessions == one Decode per session, bit
@@ -136,7 +137,7 @@ gufo_extension_target(
 gufo_extension_target(
   NAME nemochonk_nano_batch_check
   SOURCES tests/oracle/nemochonk_batch_check.cpp
-  LINK_LIBRARIES gufo_nemochonk_nano_hip hip::host
+  LINK_LIBRARIES gufo_nemochonk_nano_hip gufo_ext_runtime hip::host
 )
 
 # GPU tool: every way a session can leave a Verify (kept prefixes, tree
@@ -195,7 +196,7 @@ endif()
 gufo_extension_target(
   NAME nemochonk_nano_coupled_test
   SOURCES tests/nemochonk_coupled_test.cpp
-  LINK_LIBRARIES gufo_nemochonk_nano_hip hip::host
+  LINK_LIBRARIES gufo_nemochonk_nano_hip gufo_ext_runtime hip::host
 )
 if(TARGET nemochonk_nano_coupled_test)
   add_test(NAME nemochonk_nano.coupled COMMAND nemochonk_nano_coupled_test)
