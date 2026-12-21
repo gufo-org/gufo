@@ -85,8 +85,8 @@ Which runs save each cache:
 | TheRock SDK, IRON, compiled NPU designs, Loom runtime, Linux NPU designs | Exact content | On a miss | On a miss, which means the PR changed the inputs |
 | `gufo-vcpkg` | Manifest, TheRock SDK and toolchain file, per run | Always | When the run built a new archive, or without a measurement, when nothing for these inputs was restored |
 | Windows NPU design cache (`gufo-npu-windows`) | IRON pins, per run | Always | Never; the compiled designs above cover the rerun |
-| Check compiler caches (`gufo-ccache`, `gufo-rust`) | Toolchain, per run | `warm-caches.yml`, when the run added at least 32 MiB | `checks.yml`, when the run added at least 32 MiB |
-| Other compiler caches (`gufo-package-ccache`, `gufo-checked-ccache`, `gufo-windows-ccache`) | Toolchain, per run | Always | When the run added at least 32 MiB |
+| Check compiler caches (`gufo-ccache`, `gufo-rust`) | Toolchain, per run | `warm-caches.yml`, when the run added at least 32 MiB | `checks.yml`, when the run added at least 32 MiB and 10% of the restored size |
+| Other compiler caches (`gufo-package-ccache`, `gufo-checked-ccache`, `gufo-windows-ccache`) | Toolchain, per run | Always | When the run added at least 32 MiB and 10% of the restored size |
 
 The Linux package caches hold HIP objects as well as C and C++ ones. ccache
 alone tracks only the host pass of a HIP compile (and ccache 4.13.6 recorded
@@ -120,7 +120,10 @@ alone. If `main`'s build of that commit was cancelled by a newer push or has
 not finished, the baseline builds as before, from the compiler cache.
 
 `tools/ci/cache_growth.py` measures what a run added: new files, or files whose
-size changed, since the restore. A failed measurement saves. Outside a pull
+size changed, since the restore. A failed measurement saves. A pull request's
+save is a full copy of the cache in its own scope, so it also needs growth of
+10% of what it restored: past the 10 GB budget GitHub evicts entries, `main`'s
+included, and every run then compiles cold. Outside a pull
 request, a Linux build saves only when it built the calling ref's own revision:
 a dispatched Devlab run builds a PR from `main`'s ref and must not fill `main`'s
 cache. Likewise `windows-release.yml` runs on `main`'s ref and restores its

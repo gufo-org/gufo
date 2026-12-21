@@ -869,7 +869,7 @@ jobs:
         id: vcpkg-growth
         if: always() && github.event_name == 'pull_request' && steps.configure.outcome != 'skipped'
         continue-on-error: true
-        run: python tools/ci/cache_growth.py check "$env:RUNNER_TEMP\vcpkg-archives" "$env:RUNNER_TEMP\vcpkg-growth.json" --min-mib 1 >> $env:GITHUB_OUTPUT
+        run: python tools/ci/cache_growth.py check "$env:RUNNER_TEMP\vcpkg-archives" "$env:RUNNER_TEMP\vcpkg-growth.json" --min-mib 1 --min-fraction 0 >> $env:GITHUB_OUTPUT
 
       # A pull request saves when it built new archives. Without a measurement
       # it saves only when nothing for its manifest and toolchain was restored,

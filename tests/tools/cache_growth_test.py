@@ -66,6 +66,21 @@ class CacheGrowthTest(unittest.TestCase):
         self.write("stats", 12)
         self.assertFalse(GROWTH.decide(self.root, self.state, 1024)[0])
 
+    def test_growth_must_reach_a_fraction_of_the_restored_size(self):
+        self.write("restored.o", 10000)
+        self.snapshot()
+        self.write("new.o", 500)
+        self.assertTrue(GROWTH.decide(self.root, self.state, 100)[0])
+        self.assertFalse(GROWTH.decide(self.root, self.state, 100, 0.1)[0])
+        self.write("more.o", 600)
+        self.assertTrue(GROWTH.decide(self.root, self.state, 100, 0.1)[0])
+
+    def test_the_fraction_never_lowers_the_floor(self):
+        self.write("restored.o", 100)
+        self.snapshot()
+        self.write("new.o", 50)
+        self.assertFalse(GROWTH.decide(self.root, self.state, 64, 0.1)[0])
+
     def test_missing_cache_directory_is_empty(self):
         self.assertEqual(GROWTH.listing(self.root / "absent"), {})
 
