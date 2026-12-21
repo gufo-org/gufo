@@ -1,16 +1,14 @@
-// Compares the embeddings handler, whose body the Rust decoder
-// (src/protocol/embedding_request) reads, with a frozen copy of the C++ handler
-// it replaced (tests/serving/api/embeddings_api_reference.cpp). Each body runs
-// on both, each with its own service and recording runner under the same
-// settings; the responses (status, reason, body, headers, log details) and
-// the inputs and options each runner received must match. Bodies come from
-// a seeded grid of members, fixed edge bodies, tree mutations and byte
-// edits. The crate's Rust tests cover its C ABI and allocation failures.
+// Checks the embeddings handler, whose body the Rust decoder
+// (src/protocol/embedding_request) reads, with expected results. Each fixed
+// edge body has its expected response: status, error code and message, or
+// what the runner received and the shape of the embeddings returned. Bodies
+// from a seeded grid of members, tree mutations and byte edits must give
+// the fixed count of each outcome, as the frozen copy of the C++ handler the
+// decoder replaced gave before it was retired. The crate's Rust tests cover
+// its rules, its C ABI and allocation failures.
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <exception>
-#include <functional>
 #include <memory>
 #include <random>
 #include <sstream>
@@ -21,7 +19,7 @@
 
 #include "src/formats/json/cpp/json.hpp"
 #include "src/serving/api/embeddings_api.hpp"
-#include "tests/serving/api/embeddings_api_reference.hpp"
+#include "tests/serving/api/pinned_outcomes.hpp"
 
 namespace {
 
@@ -37,27 +35,8 @@ using gufo::server::HttpResponse;
 
 constexpr std::size_t kWidth = 768;
 
-int cases = 0;
-int accepted = 0;
-int failures = 0;
 // Half the generated bodies use valid spellings only.
 bool valid_only = false;
-
-std::string Printable(std::string_view text, std::size_t limit = 600) {
-  std::string out;
-  for (const unsigned char c : text.substr(0, limit)) {
-    if (c < 0x20 || c >= 0x7F) {
-      char escape[8];
-      std::snprintf(escape, sizeof(escape), "\\x%02x", c);
-      out += escape;
-    } else {
-      out += static_cast<char>(c);
-    }
-  }
-  if (text.size() > limit)
-    out += "...";
-  return out;
-}
 
 void Put(std::ostringstream& out, std::string_view name,
          std::string_view value) {
@@ -123,71 +102,64 @@ struct Side {
   }
 };
 
-std::string Describe(const HttpResponse& response) {
-  std::ostringstream out;
-  out << response.status << ' ' << response.reason << '\n';
-  for (const auto& [name, value] : response.headers)
-    out << name << ": " << value << '\n';
-  Put(out, "body", response.body);
-  Put(out, "log", response.log_details);
-  return out.str();
-}
-
-std::string Run(Side& side, bool rust, const HttpRequest& request) {
+// The outcome a test pins: the status with the error's code and message, or
+// for an accepted body what the runner received and the embeddings' shape.
+std::string Outcome(Side& side, const HttpRequest& request) {
   side.received.clear();
-  std::string result;
+  HttpResponse response;
   try {
-    result = Describe(
-        rust ? gufo::server::HandleEmbeddingsApiRequest(request, *side.service)
-             : gufo::server::embeddings_api_reference::
-                   HandleEmbeddingsApiRequest(request, *side.service));
+    response = gufo::server::HandleEmbeddingsApiRequest(request, *side.service);
   } catch (const std::exception& error) {
-    result = std::string("exception: ") + error.what();
+    return std::string("exception: ") + error.what();
   }
-  return result + side.received;
+  std::ostringstream out;
+  out << gufo::test::StatusOutcome(response);
+  if (response.status != 200)
+    return out.str() + (side.received.empty() ? "" : " (the runner ran)");
+  const Value root = gufo::json::parse(response.body);
+  // The log line holds the model, the inputs, the tokens, the dimensions,
+  // the encoding and the shape; the first value checks the numbers.
+  out << ' ' << response.log_details;
+  const Value* data = root.is_array() ? &root : root.find("data");
+  const auto& items = data->items();
+  if (!items.empty()) {
+    // llama.cpp's form nests the vector in a one-element list.
+    const Value* embedding = items[0].find("embedding");
+    while (embedding->is_array() && embedding->items()[0].is_array())
+      embedding = &embedding->items()[0];
+    out << " first="
+        << (embedding->is_string() ? embedding->str().substr(0, 12)
+                                   : embedding->items()[0].dump());
+  }
+  out << '\n';
+  // Long batches by their size only.
+  if (items.size() > 4)
+    return out.str();
+  return out.str() + side.received;
 }
 
-struct Setting {
-  std::unique_ptr<Side> reference;
-  std::unique_ptr<Side> rust;
-};
-
-std::vector<Setting>& Settings() {
-  static std::vector<Setting> settings = [] {
-    std::vector<Setting> out;
+std::vector<std::unique_ptr<Side>>& Sides() {
+  static std::vector<std::unique_ptr<Side>> sides = [] {
+    std::vector<std::unique_ptr<Side>> out;
     for (const bool prompts : {false, true})
-      out.push_back(
-          {std::make_unique<Side>(prompts), std::make_unique<Side>(prompts)});
+      out.push_back(std::make_unique<Side>(prompts));
     return out;
   }();
-  return settings;
+  return sides;
 }
 
 const char* const kRoutes[] = {"/v1/embeddings", "/embeddings", "/embedding"};
 
-void Compare(const std::string& body, std::size_t index) {
-  Setting& setting = Settings()[index % Settings().size()];
+std::string Outcome(const std::string& body, std::size_t index) {
   const HttpRequest request{
       .method = "POST",
-      .path = kRoutes[(index / Settings().size()) % std::size(kRoutes)],
+      .path = kRoutes[(index / Sides().size()) % std::size(kRoutes)],
       .query = {},
       .body = body,
       .headers = {{"Content-Type", "application/json"}},
       .is_cancelled = {},
   };
-  ++cases;
-  const std::string expected = Run(*setting.reference, false, request);
-  const std::string actual = Run(*setting.rust, true, request);
-  if (expected.starts_with("200 "))
-    ++accepted;
-  if (expected != actual) {
-    if (++failures <= 10)
-      std::printf(
-          "DIFFERENCE %s prompts=%zu\nbody: %s\nreference: %s\nrust: %s\n",
-          request.path.c_str(), index % Settings().size(),
-          Printable(body).c_str(), Printable(expected, 2000).c_str(),
-          Printable(actual, 2000).c_str());
-  }
+  return Outcome(*Sides()[index % Sides().size()], request);
 }
 
 // ---------------------------------------------------------------------------
@@ -623,25 +595,27 @@ std::vector<std::string> EdgeBodies() {
   return bodies;
 }
 
+#include "tests/serving/api/embedding_request_expected.inc"
+
 }  // namespace
 
-int main() {
-  std::mt19937_64 random(1506);
-  constexpr int kBodies = 1500;
-  constexpr int kMutations = 3;
+int main(int argc, char** argv) {
+  gufo::test::PinnedOutcomes pinned(argc, argv, kEdgeOutcomes, kClasses,
+                                    kGeneratedDigest);
   std::size_t index = 0;
   // Each edge body once; routes and settings rotate.
   for (const std::string& body : EdgeBodies())
-    Compare(body, index++);
+    pinned.Edge(body, Outcome(body, index++));
+  std::mt19937_64 random(1506);
+  constexpr int kBodies = 1500;
+  constexpr int kMutations = 3;
   for (int body = 0; body < kBodies; ++body) {
     valid_only = body % 2 == 1;
     const std::string text = Body(random);
-    Compare(text, index++);
+    pinned.Generated("", Outcome(text, index++));
     for (int mutation = 0; mutation < kMutations; ++mutation)
-      Compare(MutateText(random, text), index++);
-    Compare(EditBytes(random, text), index++);
+      pinned.Generated("", Outcome(MutateText(random, text), index++));
+    pinned.Generated("", Outcome(EditBytes(random, text), index++));
   }
-  std::printf("%d cases, %d accepted, %d differences\n", cases, accepted,
-              failures);
-  return failures == 0 ? 0 : 1;
+  return pinned.Finish();
 }

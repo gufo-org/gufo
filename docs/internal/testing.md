@@ -260,80 +260,94 @@ failure, the call order and the entry points, and `http_client_golden_test`
 covers their downloads. The module flows stay with
 `extension_module_cli_test`.
 
+The four request tests below replaced comparisons with frozen copies of the
+C++ handlers the Rust decoders replaced. Each pins, in
+`tests/serving/api/<test>_expected.inc`, the outcome of each fixed edge body
+and the count of each class of outcome over its seeded bodies: accepted, or
+the status, error code and message. A digest of the seeded bodies' outcomes
+in full, as detailed as an edge body's, pins what an accepted body passes on.
+`tests/serving/api/pinned_outcomes.hpp` holds the shared checks. The outcomes
+were recorded when they matched the frozen copies, before those were retired.
+Run a test with `--record` and `tests/serving/api/record_outcomes.py` to
+record them again after an intended change, and list the changed outcomes in
+the pull request. When only the digest differs, run the test with `--dump` on
+both trees and compare the output to find the body.
+
 `embedding_request_test` checks the Rust embeddings request decoder
 (`src/protocol/embedding_request`) through its C++ caller in
-`src/serving/api/embeddings_api.cpp`, against a frozen copy of the C++ handler
-it replaced (`tests/serving/api/embeddings_api_reference.cpp`). Each body runs on both
-handlers, each with its own service and recording runner, with and without
-checkpoint prompts. The responses (status, reason, body, headers and log
-details) and the inputs and options each runner receives must match. Bodies
-come from a seeded grid over routes, models, input shapes and options, fixed
-edge bodies at each limit, tree mutations and byte edits. The test prints its
-case, acceptance and difference counts and fails on any difference. It runs in
-`check-pr`; the crate's Rust tests cover audio sniffing, media markers, number
-edges, the C ABI and, under a failing allocator, the parse rejection and
-`NO_MEMORY` instead of an abort.
+`src/serving/api/embeddings_api.cpp`, with a recording runner, with and
+without checkpoint prompts. An accepted edge body pins its log line (model,
+inputs, tokens, dimensions, encoding and shape), the first embedding value,
+and the inputs and options the runner received. Bodies come from a seeded
+grid over routes, models, input shapes and options, fixed edge bodies at each
+limit and check order, tree mutations and byte edits. It runs in `check-pr`;
+the crate's Rust tests cover audio sniffing, media markers, number edges, the
+C ABI and, under a failing allocator, the parse rejection and `NO_MEMORY`
+instead of an abort.
 
 `speech_request_test` checks the Rust speech request decoder
 (`src/protocol/speech_request`) through its C++ caller in
-`src/serving/api/audio_tts_api.cpp`, against a frozen copy of the C++ handler it
-replaced (`tests/serving/api/audio_tts_api_reference.cpp`). Each body runs on both
-handlers, through `POST /v1/audio/speech` and `ValidateAudioTtsRequest`, each
-with its own service and recording runner. The settings cover CustomVoice,
-VoiceDesign, Base with presets, a hybrid conditioning, no voices and a preset
-the model cannot take. The responses (status, reason, body, headers, logs and
-streamed bytes) and the whole synthesis request each runner receives must
-match. Bodies come from a seeded grid over every member, with valid bodies
-built for each setting's conditioning, fixed edge bodies at each limit and
-check order, tree mutations and byte edits. The test prints its case and
-acceptance counts per setting and its difference count, and fails on any
-difference. It runs in `check-pr`; the crate's Rust tests cover number and
-size edges, the voice fallback, callback order, the C ABI and, under a failing
+`src/serving/api/audio_tts_api.cpp`, through `POST /v1/audio/speech` and
+`ValidateAudioTtsRequest`, with a recording runner. The settings cover
+CustomVoice, VoiceDesign, Base with presets, a hybrid conditioning, no voices
+and a preset the model cannot take. An accepted edge body pins its log line,
+the bytes written and streamed, and the whole synthesis request the runner
+received; each outcome is pinned per setting. Bodies come from a seeded grid
+over every member, with valid bodies built for each setting's conditioning,
+fixed edge bodies at each limit and check order, tree mutations and byte
+edits. It runs in `check-pr`; the crate's Rust tests cover number and size
+edges, the voice fallback, callback order, the C ABI and, under a failing
 allocator, the parse rejection instead of an abort.
 
 `image_request_test` checks the Rust image request decoder
 (`src/protocol/image_request`) through its C++ callers in
-`src/serving/api/image_api.cpp` and `sdapi.cpp`, against frozen copies of the
-C++ handlers it replaced (`tests/serving/api/image_api_reference.cpp` and
-`tests/serving/api/sdapi_reference.cpp`). Each request runs on both handlers, for
-`/v1/images/generations`, `/v1/images/edits`, `/sdapi/v1/txt2img` and
-`/sdapi/v1/img2img`, each with its own service and recording runner. The
-settings cover every capability with shared adapter file names and a default
-adapter, no capabilities and no adapters, and edits with image to image but no
-guidance. The responses (status, reason, headers and body) and every image
-request each runner receives must match, with floats compared by bit pattern
-and images by size and pixel hash. An accepted request whose seeds differ
-runs again on both handlers, so a drawn seed is compared by its position. Bodies come from seeded valid members per
+`src/serving/api/image_api.cpp` and `sdapi.cpp`, for `/v1/images/generations`,
+`/v1/images/edits`, `/sdapi/v1/txt2img` and `/sdapi/v1/img2img`, with a
+recording runner. The settings cover every capability with shared adapter
+file names and a default adapter, no capabilities and no adapters, and edits
+with image to image but no guidance. An accepted edge case pins the response
+and every image request the runner received, with floats by bit pattern and
+images by size and pixel hash. An accepted request runs again, so a drawn
+seed is pinned by its position. Requests come from seeded valid members per
 setting and seeded mutations (dropped, null, retyped, repeated and bound
 members, size strings, adapter lists and truncation), plus fixed edge cases:
 inline and uploaded images, canvases, non-UTF-8 form fields, and the form's
-image, field and size limits. The test prints its case and acceptance counts
-per endpoint and setting, its difference count and the time per path, and
-fails on any difference. It runs in `check-pr`; the crate's Rust tests cover
-size and number edges, adapter sums, the combined 32-megapixel upload limit,
-the C ABI and, under a failing allocator, rejections instead of an abort.
+image, field and size limits. It runs in `check-pr`; the crate's Rust tests
+cover size and number edges, adapter sums, the combined 32-megapixel upload
+limit, the C ABI and, under a failing allocator, rejections instead of an
+abort.
 
 `video_request_test` checks the Rust video request decoder
 (`src/protocol/video_request`) through `DecodeVideoRequest` in
-`src/serving/api/video_api.cpp`, against a frozen copy of the C++ handler it
-replaced (`tests/serving/api/video_api_reference.cpp`). Both run against one real
-`VideoJobService` with the MiniMax H3 provider and two aliases; the service is
-never ready, and the copy's recording service keeps the request its `Create`
-got, so no job or storage is touched. Rejections must match the copy's
-response (status, reason, headers and body), and accepted requests the job
-request it built, every field and both keyframes' bytes. Bodies come from
-seeded valid members, as JSON and as multipart forms, and seeded mutations
-(dropped, null and retyped members, number edges, unknown `gufo` members,
-preset mismatches, output formats and truncation), plus fixed edge cases:
-non-object bodies, conditioning, keyframe sources, media types, non-UTF-8 form
-fields, the form's field limits, malformed forms and an upload one byte over
-20 MiB. The test prints its case and acceptance counts per encoding and its
-difference count, and fails on any difference; `--timing N` also times the
-two timing bodies of the PR on each path. It exists only when `minimax_h3` is
-selected, as in the default discovery build; it runs in `check-pr`. The
-crate's Rust tests cover media-type trimming, number edges, check order,
-callbacks, the C ABI and, under a failing allocator, rejections instead of an
-abort.
+`src/serving/api/video_api.cpp`, against one real `VideoJobService` with the
+MiniMax H3 provider and two aliases. The service is never ready, so no job or
+storage is touched. An accepted edge case pins the job request it built,
+every field and both keyframes' bytes. Bodies come from seeded valid members,
+as JSON and as multipart forms, and seeded mutations (dropped, null and
+retyped members, number edges, unknown `gufo` members, preset mismatches,
+output formats and truncation), plus fixed edge cases: non-object bodies,
+conditioning, keyframe sources, media types, non-UTF-8 form fields, the
+form's field limits, malformed forms and an upload one byte over 20 MiB.
+`--timing N` also times two large bodies rejected at their last keyframe. It
+exists only when `minimax_h3` is selected, as in the default discovery build;
+it runs in `check-pr`. The crate's Rust tests cover media-type trimming,
+number edges, check order, callbacks, the C ABI and, under a failing
+allocator, rejections instead of an abort.
+
+`video_jobs_scenario_test` runs scenarios on the Rust video job service
+(`src/serving/vision/video_jobs`) with a fixed clock, IDs and runner
+outcomes: admission, lifecycle, runner outcomes, cancellation, expiry,
+recovery, storage faults and the clock. Every result, error, job snapshot
+and stored file goes into a transcript, which must equal the one in
+`tests/serving/vision/video_jobs_expected.inc`. The transcripts were
+recorded when they matched those of the frozen C++ service the Rust one
+replaced, before it was retired. A completed job the C++ service stored,
+kept in `video_jobs_cpp_store.inc`, must still be recovered as that service
+recovered it. Run the test with `--record` and
+`tests/serving/vision/record_transcripts.py` to record the transcripts again
+after an intended change. It exists only when `minimax_h3` is selected and
+runs in `check-pr` on Linux; the crate's Rust tests cover the service with a
+host fake.
 
 `cache_disk_manifest_test` checks the Rust disk manifest codec and CRC-64
 (`src/runtime/cache/cache_manifest`), through `src/runtime/cache/disk.hpp`, with expected

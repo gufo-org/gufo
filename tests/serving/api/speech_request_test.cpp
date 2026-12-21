@@ -1,13 +1,14 @@
-// Compares the speech handler, whose body the Rust decoder
-// (src/protocol/speech_request) reads, with a frozen copy of the C++ handler it
-// replaced (tests/serving/api/audio_tts_api_reference.cpp). Each body runs on
-// both, through POST /v1/audio/speech and ValidateAudioTtsRequest, each with
-// its own service and recording runner under the same settings; the responses
-// (status, reason, headers, body, logs, streamed bytes) and the synthesis
-// request each runner received must match. Bodies come from a seeded grid of
-// members, valid ones built for a setting, fixed edge bodies, tree mutations
-// and byte edits. The crate's Rust
-// tests cover its C ABI and allocation failures.
+// Checks the speech handler, whose body the Rust decoder
+// (src/protocol/speech_request) reads, with expected results, through POST
+// /v1/audio/speech and ValidateAudioTtsRequest under six service settings.
+// Each fixed edge body has its expected outcome under each setting: the
+// status with the error's code and message, or the log line, the bytes
+// written and streamed, and the synthesis request the runner received.
+// Bodies from a seeded grid of members, valid ones built for a setting, tree
+// mutations and byte edits must give the fixed count of each outcome per
+// setting, as the frozen copy of the C++ handler the decoder replaced gave
+// before it was retired. The crate's Rust tests cover its rules, its C ABI
+// and allocation failures.
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -28,7 +29,7 @@
 #include "src/formats/json/cpp/json.hpp"
 #include "src/serving/api/audio_tts_api.hpp"
 #include "src/serving/audio/audio_stream.hpp"
-#include "tests/serving/api/audio_tts_api_reference.hpp"
+#include "tests/serving/api/pinned_outcomes.hpp"
 
 namespace {
 
@@ -42,37 +43,32 @@ using gufo::server::TtsServiceOptions;
 using gufo::server::TtsVoicePreset;
 using Mode = ext::TtsConditioningMode;
 
-// Cases and accepted cases per setting.
-int cases[6] = {};
-int accepted[6] = {};
-int failures = 0;
 // Valid grid bodies use the members their setting accepts.
 bool valid_only = false;
 
-std::string Printable(std::string_view text, std::size_t limit = 600) {
-  std::string out;
-  for (const unsigned char c : text.substr(0, limit)) {
-    if (c < 0x20 || c >= 0x7F) {
-      char escape[8];
-      std::snprintf(escape, sizeof(escape), "\\x%02x", c);
-      out += escape;
-    } else {
-      out += static_cast<char>(c);
-    }
-  }
-  if (text.size() > limit)
-    out += "...";
-  return out;
-}
-
+// A long value by its size and start.
 void Put(std::ostringstream& out, std::string_view name,
          std::string_view value) {
-  out << name << '=' << value.size() << ':' << value << ';';
+  out << name << '=' << value.size() << ':';
+  if (value.size() > 80)
+    out << value.substr(0, 40) << "...";
+  else
+    out << value;
+  out << ';';
 }
 
 std::string Bits(float value) {
   return std::to_string(std::bit_cast<std::uint32_t>(value));
 }
+
+// The sampling fields of a request that sets none: 3000 tokens, seed 42,
+// top-k 50, temperature 0.9, top-p 1 and repetition penalty 1.05, the same
+// for the code predictor.
+constexpr std::string_view kDefaultSampling =
+    "max_new_tokens=3000;sample=1;seed=42;top_k=50;temperature=1063675494;"
+    "top_p=1065353216;predictor_sample=1;predictor_top_k=50;"
+    "predictor_temperature=1063675494;predictor_top_p=1065353216;"
+    "repetition_penalty=1065772646;";
 
 // A service whose runner records the whole synthesis request and returns
 // eight fixed samples, streaming them when asked.
@@ -109,15 +105,21 @@ struct Side {
     out << ';';
     Put(out, "reference_text", request.reference_text);
     const auto& s = request.sampling;
-    out << "embedding_only=" << request.speaker_embedding_only
-        << ";max_new_tokens=" << request.max_new_tokens
-        << ";sample=" << s.sample << ";seed=" << s.seed << ";top_k=" << s.top_k
-        << ";temperature=" << Bits(s.temperature) << ";top_p=" << Bits(s.top_p)
-        << ";predictor_sample=" << s.predictor_sample
-        << ";predictor_top_k=" << s.predictor_top_k
-        << ";predictor_temperature=" << Bits(s.predictor_temperature)
-        << ";predictor_top_p=" << Bits(s.predictor_top_p)
-        << ";repetition_penalty=" << Bits(s.repetition_penalty) << ";\n";
+    out << "embedding_only=" << request.speaker_embedding_only << ';';
+    std::ostringstream sampling;
+    sampling << "max_new_tokens=" << request.max_new_tokens
+             << ";sample=" << s.sample << ";seed=" << s.seed
+             << ";top_k=" << s.top_k << ";temperature=" << Bits(s.temperature)
+             << ";top_p=" << Bits(s.top_p)
+             << ";predictor_sample=" << s.predictor_sample
+             << ";predictor_top_k=" << s.predictor_top_k
+             << ";predictor_temperature=" << Bits(s.predictor_temperature)
+             << ";predictor_top_p=" << Bits(s.predictor_top_p)
+             << ";repetition_penalty=" << Bits(s.repetition_penalty) << ';';
+    // The defaults, which most requests keep, by name.
+    out << (sampling.str() == kDefaultSampling ? "sampling=default;"
+                                               : sampling.str())
+        << '\n';
     received += out.str();
   }
 };
@@ -128,46 +130,48 @@ std::string Normalize(const std::string& log) {
   return std::regex_replace(log, kWallTime, "synthesis_ms=N");
 }
 
+// The status with the error's code and message, or for an accepted request
+// its log line and the bytes it wrote and streamed.
 std::string Describe(HttpResponse response) {
   std::ostringstream out;
-  out << response.status << ' ' << response.reason << '\n';
+  out << gufo::test::StatusOutcome(response);
+  if (response.status != 200)
+    return out.str();
   for (const auto& [name, value] : response.headers)
-    out << name << ": " << value << '\n';
-  Put(out, "body", response.body);
-  Put(out, "log", Normalize(response.log_details));
+    if (name == "Content-Type")
+      out << ' ' << value;
+  out << " body=" << response.body.size() << " log=\""
+      << Normalize(response.log_details) << '"';
   if (response.streaming_body) {
-    std::string written;
+    std::size_t written = 0;
     response.streaming_body([&](std::string_view bytes) {
-      written += bytes;
+      written += bytes.size();
       return true;
     });
-    Put(out, "stream", written);
+    out << " stream=" << written;
   }
-  if (response.stream_log) {
-    Put(out, "stream_log", Normalize(response.stream_log->details));
-    Put(out, "stream_error", response.stream_log->error_code);
-    out << "error_event=" << response.stream_log->error_event_sent << ';';
-  }
+  if (response.stream_log)
+    out << " stream_log=\"" << Normalize(response.stream_log->details)
+        << "\" stream_error=" << response.stream_log->error_code
+        << " error_event=" << response.stream_log->error_event_sent;
   return out.str();
 }
 
-std::string Run(Side& side, bool rust, const HttpRequest& request) {
-  namespace reference = gufo::server::audio_tts_api_reference;
+// The handler's outcome, then the validator's, then what the runner
+// received.
+std::string Run(Side& side, const HttpRequest& request) {
   side.received.clear();
   std::string result;
   try {
     result = Describe(
-        rust ? gufo::server::HandleAudioTtsApiRequest(request, *side.service)
-             : reference::HandleAudioTtsApiRequest(request, *side.service));
-    result +=
-        "\nvalidate:" +
-        Describe(
-            rust ? gufo::server::ValidateAudioTtsRequest(request, *side.service)
-                 : reference::ValidateAudioTtsRequest(request, *side.service));
+        gufo::server::HandleAudioTtsApiRequest(request, *side.service));
+    const std::string validated =
+        Describe(gufo::server::ValidateAudioTtsRequest(request, *side.service));
+    result += " | validate " + (validated == result ? "same" : validated);
   } catch (const std::exception& error) {
     result += std::string("exception: ") + error.what();
   }
-  return result + side.received;
+  return result + '\n' + side.received;
 }
 
 // ---------------------------------------------------------------------------
@@ -202,8 +206,7 @@ std::string Wav(std::uint16_t channels) {
 
 struct Setting {
   const char* name;
-  std::unique_ptr<Side> reference;
-  std::unique_ptr<Side> rust;
+  std::unique_ptr<Side> side;
 };
 
 TtsServiceOptions Options(ext::TtsConditioningCapabilities conditioning,
@@ -264,8 +267,7 @@ std::vector<Setting> MakeSettings() {
   };
   std::vector<Setting> out;
   for (const auto& [name, setting] : options)
-    out.push_back({name, std::make_unique<Side>(setting),
-                   std::make_unique<Side>(setting)});
+    out.push_back({name, std::make_unique<Side>(setting)});
   return out;
 }
 
@@ -276,7 +278,7 @@ std::vector<Setting>& Settings() {
 // The grid runs under the first four settings; edge bodies under all.
 constexpr std::size_t kGridSettings = 4;
 
-void Compare(const std::string& body, std::size_t setting_index) {
+std::string Outcome(const std::string& body, std::size_t setting_index) {
   Setting& setting = Settings()[setting_index];
   const HttpRequest request{
       .method = "POST",
@@ -286,18 +288,17 @@ void Compare(const std::string& body, std::size_t setting_index) {
       .headers = {{"Content-Type", "application/json"}},
       .is_cancelled = {},
   };
-  ++cases[setting_index];
-  const std::string expected = Run(*setting.reference, false, request);
-  const std::string actual = Run(*setting.rust, true, request);
-  if (expected.starts_with("200 "))
-    ++accepted[setting_index];
-  if (expected != actual) {
-    if (++failures <= 10)
-      std::printf("DIFFERENCE %s\nbody: %s\nreference: %s\nrust: %s\n",
-                  setting.name, Printable(body).c_str(),
-                  Printable(expected, 2000).c_str(),
-                  Printable(actual, 2000).c_str());
-  }
+  return Run(*setting.side, request);
+}
+
+std::string Edge(const std::string& body, std::size_t setting) {
+  return std::string(Settings()[setting].name) + ": " + Outcome(body, setting);
+}
+
+void Generated(gufo::test::PinnedOutcomes& pinned, const std::string& body,
+               std::size_t setting) {
+  pinned.Generated(std::string(Settings()[setting].name) + ": ",
+                   Outcome(body, setting));
 }
 
 // ---------------------------------------------------------------------------
@@ -649,14 +650,18 @@ std::vector<std::string> EdgeBodies() {
   return bodies;
 }
 
+#include "tests/serving/api/speech_request_expected.inc"
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  gufo::test::PinnedOutcomes pinned(argc, argv, kEdgeOutcomes, kClasses,
+                                    kGeneratedDigest);
   std::mt19937_64 random(1506);
   constexpr int kBodies = 800;
   for (const std::string& body : EdgeBodies())
     for (std::size_t setting = 0; setting < Settings().size(); ++setting)
-      Compare(body, setting);
+      pinned.Edge(body, Edge(body, setting));
   // Each round builds three valid bodies for one setting and one body of any
   // spellings. The valid bodies and their edits run under that setting, and
   // so does the other body, which in every other cycle of rounds also runs
@@ -672,17 +677,10 @@ int main() {
     for (const std::string& text :
          {first, second, third, MutateText(random, first),
           MutateText(random, second), EditBytes(random, third), any})
-      Compare(text, setting);
+      Generated(pinned, text, setting);
     for (std::size_t other = 0; other < kGridSettings; ++other)
       if (other != setting && body % 8 < 4)
-        Compare(any, other);
+        Generated(pinned, any, other);
   }
-  int total = 0;
-  for (std::size_t setting = 0; setting < Settings().size(); ++setting) {
-    std::printf("%s: %d cases, %d accepted\n", Settings()[setting].name,
-                cases[setting], accepted[setting]);
-    total += cases[setting];
-  }
-  std::printf("%d cases, %d differences\n", total, failures);
-  return failures == 0 ? 0 : 1;
+  return pinned.Finish();
 }

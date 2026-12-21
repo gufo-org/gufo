@@ -1,15 +1,16 @@
-// Compares the image handlers, whose bodies the Rust decoder
-// (src/protocol/image_request) reads, with frozen copies of the C++ handlers it
-// replaced (tests/serving/api/image_api_reference.cpp,
-// tests/serving/api/sdapi_reference.cpp). Each request runs on both, each with
-// its own service and recording runner under the same setting; the responses
-// (status, reason, headers, body) and every ext::ImageRequest each runner
-// received must match. Bodies come from seeded pools of valid members per
-// setting, seeded mutations and fixed edge cases. Random seeds are compared by
-// rerunning accepted requests. The crate's Rust tests cover its C ABI,
-// allocation failures and the combined 32-megapixel upload limit.
+// Checks the image handlers, whose bodies the Rust decoder
+// (src/protocol/image_request) reads, with expected results under three
+// service settings. Each fixed edge case has its expected outcome: the
+// status with the error's code and message, or the response and every
+// ext::ImageRequest the runner received. Requests from seeded pools of valid
+// members per setting and seeded mutations must give the fixed count of
+// each outcome per setting and endpoint, as the frozen copies of the C++
+// handlers the decoder replaced gave before they were retired. A drawn seed
+// is found by rerunning an accepted request. The crate's Rust tests cover
+// its rules, its C ABI, allocation failures and the combined 32-megapixel
+// upload limit.
+#include <algorithm>
 #include <bit>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -28,8 +29,7 @@
 #include "src/serving/api/image_api.hpp"
 #include "src/serving/api/sdapi.hpp"
 #include "src/serving/vision/image_service.hpp"
-#include "tests/serving/api/image_api_reference.hpp"
-#include "tests/serving/api/sdapi_reference.hpp"
+#include "tests/serving/api/pinned_outcomes.hpp"
 
 namespace {
 
@@ -58,23 +58,8 @@ constexpr Setting kSettings[] = {
     {"shared", {true, false, false, true}, true, false},
 };
 
-int cases[3][4] = {};
-int accepted[3][4] = {};
-int differences = 0;
-double seconds[2] = {};
-
-std::string Printable(std::string_view text, std::size_t limit = 400) {
-  std::string out;
-  for (const unsigned char c : text.substr(0, limit)) {
-    if (c < 0x20 || c >= 0x7F) {
-      char escape[8];
-      std::snprintf(escape, sizeof(escape), "\\x%02x", c);
-      out += escape;
-    } else {
-      out += static_cast<char>(c);
-    }
-  }
-  return text.size() > limit ? out + "..." : out;
+std::string Printable(std::string_view text) {
+  return gufo::test::Printable(text, 400);
 }
 
 std::uint64_t Fnv(const std::vector<std::uint8_t>& bytes) {
@@ -116,6 +101,30 @@ std::string Describe(const ext::ImageRequest& request) {
     out += " mask=" + std::to_string(request.mask->width) + 'x' +
            std::to_string(request.mask->height) + ':' +
            std::to_string(Fnv(request.mask->values));
+  return out;
+}
+
+/// Strings longer than 80 bytes in a JSON body, such as base64 images, by
+/// their start and size, once drawn seeds are named.
+std::string Shorten(const std::string& body) {
+  std::string out;
+  for (std::size_t at = 0; at < body.size();) {
+    const auto open = body.find('"', at);
+    if (open == std::string::npos) {
+      out += body.substr(at);
+      break;
+    }
+    auto close = open + 1;
+    while (close < body.size() && body[close] != '"')
+      close += body[close] == '\\' ? 2 : 1;
+    const auto length = std::min(close, body.size()) - open - 1;
+    out += body.substr(at, open + 1 - at);
+    if (length > 80)
+      out += body.substr(open + 1, 16) + "...(" + std::to_string(length) + ")";
+    else
+      out += body.substr(open + 1, length);
+    at = open + 1 + length;
+  }
   return out;
 }
 
@@ -168,15 +177,15 @@ struct Result {
   int status{0};
 };
 
-Result Run(const Handle& handle, Side& side, const HttpRequest& request,
-           int path) {
+Result Run(const Handle& handle, Side& side, const HttpRequest& request) {
   side.recorder.seen.clear();
   Result result;
-  const auto start = std::chrono::steady_clock::now();
   try {
     const auto response = handle(request, *side.service);
     result.status = response.status;
-    result.response = std::to_string(response.status) + ' ' + response.reason;
+    result.response = gufo::test::StatusOutcome(response);
+    if (response.status != 200)
+      return result;
     for (const auto& [name, value] : response.headers)
       result.response += " [" + name + ": " + value + ']';
     std::string body = response.body;
@@ -190,9 +199,6 @@ Result Run(const Handle& handle, Side& side, const HttpRequest& request,
   } catch (const std::exception& error) {
     result.response = std::string("escaped: ") + error.what();
   }
-  seconds[path] +=
-      std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
-          .count();
   for (const auto& seen : side.recorder.seen)
     result.requests.push_back(Describe(seen));
   if (!side.recorder.seen.empty())
@@ -218,53 +224,37 @@ void Normalize(Result& result) {
   }
 }
 
-/// A drawn seed differs between the paths; each rerun must draw another.
+/// A drawn seed differs between runs; a rerun draws another.
 void Reseed(const Handle& handle, Side& side, const HttpRequest& request,
-            int path, Result& result) {
-  if (Run(handle, side, request, path).seed != result.seed)
+            Result& result) {
+  if (Run(handle, side, request).seed != result.seed)
     Normalize(result);
 }
 
 struct Harness {
   const Setting& setting;
-  int index;
-  Side reference, production;
+  Side side;
+  gufo::test::PinnedOutcomes& pinned;
+  // Edge cases pin their outcomes; the grid counts classes.
+  bool edge = false;
 
   void Check(int endpoint, HttpRequest request, const std::string& label) {
     request.request_id = "r1";
-    const bool sdapi = endpoint >= kTxt2img;
-    const Handle old =
-        sdapi ? Handle(server::sdapi_reference::HandleSdapiRequest)
-              : Handle(server::image_api_reference::HandleImageApiRequest);
-    const Handle now = sdapi ? Handle(server::HandleSdapiRequest)
-                             : Handle(server::HandleImageApiRequest);
-    auto expected = Run(old, reference, request, 0);
-    auto actual = Run(now, production, request, 1);
-    if (expected.status == 200 && actual.status == 200 &&
-        !expected.requests.empty() && !actual.requests.empty() &&
-        expected.seed != actual.seed) {
-      Reseed(old, reference, request, 0, expected);
-      Reseed(now, production, request, 1, actual);
-    }
-    ++cases[index][endpoint];
-    if (expected.status == 200)
-      ++accepted[index][endpoint];
-    if (expected.response == actual.response &&
-        expected.requests == actual.requests)
-      return;
-    if (++differences <= 8) {
-      std::printf("DIFF %s %s %s\n  body: %s\n  old: %s\n  new: %s\n",
-                  setting.name, kEndpointNames[endpoint], label.c_str(),
-                  Printable(request.body).c_str(),
-                  Printable(expected.response).c_str(),
-                  Printable(actual.response).c_str());
-      for (std::size_t i = 0;
-           i < std::max(expected.requests.size(), actual.requests.size()); ++i)
-        std::printf(
-            "  old[%zu]: %s\n  new[%zu]: %s\n", i,
-            i < expected.requests.size() ? expected.requests[i].c_str() : "-",
-            i, i < actual.requests.size() ? actual.requests[i].c_str() : "-");
-    }
+    const Handle handle = endpoint >= kTxt2img
+                              ? Handle(server::HandleSdapiRequest)
+                              : Handle(server::HandleImageApiRequest);
+    auto result = Run(handle, side, request);
+    if (result.status == 200 && !result.requests.empty())
+      Reseed(handle, side, request, result);
+    const std::string where =
+        std::string(setting.name) + ' ' + kEndpointNames[endpoint] + ": ";
+    std::string outcome = Shorten(result.response);
+    for (const auto& seen : result.requests)
+      outcome += "\n" + seen;
+    if (edge)
+      pinned.Edge(request.body, where + label + ": " + outcome);
+    else
+      pinned.Generated(where, outcome);
   }
 };
 
@@ -466,7 +456,7 @@ struct Generator {
           add("denoising_strength", {"1", "2"}, 100);
       }
     }
-    std::shuffle(m.begin(), m.end(), random);
+    gufo::test::Shuffle(m, random);
     return m;
   }
 
@@ -620,7 +610,7 @@ void Grid(Harness& harness, Generator& generator, int endpoint) {
         for (auto& [name, value] : parts)
           if ((name == "prompt" || name == "user") && generator.Chance(30))
             value = "\xff\xfe caf\xe9";
-        std::shuffle(parts.begin(), parts.end(), generator.random);
+        gufo::test::Shuffle(parts, generator.random);
         text = Form(parts);
       } else {
         text = Json(members);
@@ -637,6 +627,7 @@ void Grid(Harness& harness, Generator& generator, int endpoint) {
 }
 
 void Edges(Harness& harness) {
+  harness.edge = true;
   const auto json = [&](int endpoint, const std::string& body,
                         const std::string& label) {
     harness.Check(endpoint, Post(endpoint, body), label);
@@ -752,39 +743,22 @@ void Edges(Harness& harness) {
                 "no closing boundary");
 }
 
+#include "tests/serving/api/image_request_expected.inc"
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
   server::Logger::SetLevel(server::LogLevel::kError);
   BuildFixtures();
-  const auto start = std::chrono::steady_clock::now();
-  for (int index = 0; index < 3; ++index) {
-    Harness harness{kSettings[index], index, {}, {}};
-    harness.reference.service =
-        Service(harness.setting, harness.reference.recorder);
-    harness.production.service =
-        Service(harness.setting, harness.production.recorder);
+  gufo::test::PinnedOutcomes pinned(argc, argv, kEdgeOutcomes, kClasses,
+                                    kGeneratedDigest);
+  for (const Setting& setting : kSettings) {
+    Harness harness{setting, {}, pinned};
+    harness.side.service = Service(setting, harness.side.recorder);
     Generator generator;
     for (int endpoint = 0; endpoint < 4; ++endpoint)
       Grid(harness, generator, endpoint);
     Edges(harness);
   }
-  const double total =
-      std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
-          .count();
-  int all = 0;
-  for (int index = 0; index < 3; ++index) {
-    std::printf("%-6s", kSettings[index].name);
-    for (int endpoint = 0; endpoint < 4; ++endpoint) {
-      all += cases[index][endpoint];
-      std::printf("  %s %d/%d", kEndpointNames[endpoint],
-                  accepted[index][endpoint], cases[index][endpoint]);
-    }
-    std::printf("\n");
-  }
-  std::printf(
-      "image_request_test: %d cases, %d differences, %.3f s (reference %.3f "
-      "s, Rust %.3f s)\n",
-      all, differences, total, seconds[0], seconds[1]);
-  return differences == 0 ? 0 : 1;
+  return pinned.Finish();
 }

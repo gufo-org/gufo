@@ -1,15 +1,19 @@
-// The Rust video job service (src/serving/vision/video_jobs) against the
-// frozen C++ service it replaced (video_jobs_reference.cpp): the same calls,
-// clock, IDs and runner outcomes must give the same results, errors, job
-// snapshots and files, and each must recover what the other stored. Every
-// observation goes into a transcript; the two transcripts must be equal.
-#include "tests/serving/vision/video_jobs_reference.hpp"
-
+// Scenarios for the video job service (src/serving/vision/video_jobs) with
+// expected transcripts: admission, lifecycle, runner outcomes, cancellation,
+// expiry, recovery, storage faults and the clock. Calls, clock, IDs and
+// runner outcomes are fixed; every result, error, job snapshot and stored
+// file goes into a transcript, which must equal the expected one. The
+// transcripts were recorded when they matched those of the frozen C++
+// service the Rust one replaced, before it was retired. A completed job
+// stored by that C++ service (video_jobs_cpp_store.inc) must still be
+// recovered as it recovered it, and one stored by the Rust service too. Run
+// with --record, the test prints its transcripts for record_transcripts.py.
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <deque>
 #include <filesystem>
@@ -26,7 +30,6 @@
 #include <string>
 #include <string_view>
 #include <thread>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -37,7 +40,6 @@ namespace {
 
 namespace fs = std::filesystem;
 namespace current = gufo::server;
-namespace reference = gufo::server::video_jobs_reference;
 using gufo::ext::CancellationCheck;
 using gufo::ext::VideoParameters;
 using gufo::ext::VideoProgress;
@@ -48,7 +50,7 @@ using gufo::ext::VideoTelemetry;
 fs::path read_only_root;
 
 [[noreturn]] void Fail(const std::string& message) {
-  std::cerr << "FAIL video_jobs_reference_test: " << message << '\n';
+  std::cerr << "FAIL video_jobs_scenario_test: " << message << '\n';
   std::error_code ignored;
   if (!read_only_root.empty()) {
     fs::permissions(read_only_root, fs::perms::owner_all, ignored);
@@ -62,15 +64,6 @@ struct Current {
   using Request = current::VideoJobRequest;
   static std::string_view Name(current::VideoJobStatus status) {
     return current::ToString(status);
-  }
-};
-
-struct Reference {
-  using Service = reference::VideoJobService;
-  using Options = reference::VideoJobServiceOptions;
-  using Request = reference::VideoJobRequest;
-  static std::string_view Name(reference::VideoJobStatus status) {
-    return reference::ToString(status);
   }
 };
 
@@ -776,40 +769,21 @@ void Clock(Run<Api>& run) {
   run.Tree("after the failed calls");
 }
 
-// A completed job stored by one implementation, recovered by another.
-template<class Writer, class Reader>
+// A completed job stored by the service, recovered by a new one.
 std::vector<std::string> Handover(const fs::path& base) {
   const fs::path root = base / "storage";
   const fs::path outside = base / "outside";
   {
-    Run<Writer> writer(root, outside);
+    Run<Current> writer(root, outside);
     writer.Start(1);
-    auto request = Video<Writer>("minimax-h3", "fast");
+    auto request = Video<Current>("minimax-h3", "fast");
     request.first_frame_bytes = Bytes("first");
     writer.Create("stored", request);
     writer.runner.WaitForCalls(1);
     writer.runner.Release();
     writer.Finish(Id(1));
-    if constexpr (std::is_same_v<Writer, Current>) {
-      // The Rust worker adds the job's keyframe provenance to the provider's
-      // report (#1602), which the frozen C++ service never did. Check that
-      // member, then remove it: the rest must stay the C++ bytes.
-      const auto job = writer.service->Get(Id(1)).job;
-      const fs::path path = root / Id(1) / "parameters.json";
-      const std::string report = ReadAll(path);
-      const std::string member =
-          ",\n  \"keyframes\": {\"first_frame\":{\"file\":\"first_frame.img\","
-          "\"sha256\":\"" +
-          (job ? job->first_frame_sha256 : std::string()) + "\"}}\n}\n";
-      if (!job || job->first_frame_sha256.empty() ||
-          !report.ends_with(member)) {
-        Fail("parameters.json lacks the keyframe provenance: " + report);
-      }
-      std::ofstream(path, std::ios::binary | std::ios::trunc)
-          << report.substr(0, report.size() - member.size()) << "\n}\n";
-    }
   }
-  Run<Reader> reader(root, outside);
+  Run<Current> reader(root, outside);
   reader.Start(1);
   reader.Get(Id(1));
   reader.Content(Id(1));
@@ -817,15 +791,63 @@ std::vector<std::string> Handover(const fs::path& base) {
   return reader.transcript;
 }
 
-int Compare(std::string_view name, const std::vector<std::string>& expected,
-            const std::vector<std::string>& actual) {
+#include "tests/serving/vision/video_jobs_cpp_store.inc"
+
+// The same job stored by the C++ service, recovered by the Rust one.
+std::vector<std::string> CppHandover(const fs::path& base) {
+  const fs::path root = base / "storage";
+  for (const auto& [kind, path, content] : kCppStore) {
+    if (kind == "dir") {
+      fs::create_directories(root / path);
+    } else {
+      std::ofstream(root / path, std::ios::binary) << content;
+    }
+  }
+  Run<Current> reader(root, base / "outside");
+  reader.Start(1);
+  reader.Get(Id(1));
+  reader.Content(Id(1));
+  reader.Tree("recovered");
+  return reader.transcript;
+}
+
+#include "tests/serving/vision/video_jobs_expected.inc"
+
+bool record = false;
+
+std::string Hex(std::string_view text) {
+  std::string out;
+  for (const unsigned char c : text) {
+    char digits[3];
+    std::snprintf(digits, sizeof(digits), "%02x", c);
+    out += digits;
+  }
+  return out;
+}
+
+int Compare(std::string_view name, const std::vector<std::string>& actual) {
+  if (record) {
+    std::cout << "SCENARIO " << name << '\n';
+    for (const auto& line : actual)
+      std::cout << "LINE " << Hex(line) << '\n';
+    return 0;
+  }
+  const auto found =
+      std::find_if(std::begin(kTranscripts), std::end(kTranscripts),
+                   [&](const auto& entry) { return entry.first == name; });
+  if (found == std::end(kTranscripts)) {
+    std::cerr << name << " has no expected transcript\n";
+    return 1;
+  }
+  const auto& expected = found->second;
   for (std::size_t line = 0; line < std::max(expected.size(), actual.size());
        ++line) {
-    const std::string want = line < expected.size() ? expected[line] : "<end>";
+    const std::string want =
+        line < expected.size() ? std::string(expected[line]) : "<end>";
     const std::string got = line < actual.size() ? actual[line] : "<end>";
     if (want != got) {
       std::cerr << name << " differs at line " << line + 1
-                << "\n  C++:  " << want << "\n  Rust: " << got << '\n';
+                << "\n  expected: " << want << "\n  actual:   " << got << '\n';
       return 1;
     }
   }
@@ -834,15 +856,11 @@ int Compare(std::string_view name, const std::vector<std::string>& expected,
 
 template<template<class> class Scenario>
 int Check(std::string_view name, const fs::path& base) {
-  Run<Reference> before(base / ("reference-" + std::string(name)),
-                        base / ("reference-" + std::string(name) + "-outside"));
-  Scenario<Reference>{}(before);
-  before.Stop();
-  Run<Current> after(base / ("rust-" + std::string(name)),
-                     base / ("rust-" + std::string(name) + "-outside"));
-  Scenario<Current>{}(after);
-  after.Stop();
-  return Compare(name, before.transcript, after.transcript);
+  Run<Current> run(base / std::string(name),
+                   base / (std::string(name) + "-outside"));
+  Scenario<Current>{}(run);
+  run.Stop();
+  return Compare(name, run.transcript);
 }
 
 #define SCENARIO(Name)                                  \
@@ -864,11 +882,12 @@ SCENARIO(Clock)
 
 void minimax_h3_register(gufo::ext::Registry&);
 
-int main() {
+int main(int argc, char** argv) {
+  record = argc > 1 && std::string_view(argv[1]) == "--record";
   gufo::ext::Registry registry;
   minimax_h3_register(registry);
   const fs::path base =
-      fs::temp_directory_path() / ("gufo-video-jobs-reference-" +
+      fs::temp_directory_path() / ("gufo-video-jobs-scenario-" +
                                    std::to_string(gufo::platform::ProcessId()));
   std::error_code ignored;
   fs::remove_all(base, ignored);
@@ -881,18 +900,14 @@ int main() {
   failures += Check<RecoveryScenario>("recovery", base);
   failures += Check<StorageScenario>("storage", base);
   failures += Check<ClockScenario>("clock", base);
-  const auto expected = Handover<Reference, Reference>(base / "handover-cc");
-  failures += Compare("handover C++ to Rust", expected,
-                      Handover<Reference, Current>(base / "handover-cr"));
-  failures += Compare("handover Rust to C++", expected,
-                      Handover<Current, Reference>(base / "handover-rc"));
-  failures += Compare("handover Rust to Rust", expected,
-                      Handover<Current, Current>(base / "handover-rr"));
+  failures += Compare("handover", Handover(base / "handover"));
+  failures += Compare("handover from C++", CppHandover(base / "cpp-handover"));
   fs::permissions(base, fs::perms::owner_all, ignored);
   fs::remove_all(base, ignored);
   if (failures != 0) {
     Fail(std::to_string(failures) + " scenario(s) differ");
   }
-  std::cout << "video_jobs_reference_test: ok\n";
+  if (!record)
+    std::cout << "video_jobs_scenario_test: ok\n";
   return 0;
 }

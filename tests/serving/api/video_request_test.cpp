@@ -1,13 +1,13 @@
-// Compares DecodeVideoRequest, whose body the Rust decoder
-// (src/protocol/video_request) reads, with a frozen copy of the C++ handler it
-// replaced (tests/serving/api/video_api_reference.cpp). Both run against one
-// real VideoJobService, configured with aliases but never ready, so neither
-// creates a job: the reference's recording service keeps the request its
-// Create got. A rejection must match the reference's response (status,
-// reason, headers, body); an accepted request must match the one the
-// reference built, field by field. Bodies come from seeded pools of valid
-// members, seeded mutations and fixed edge cases, as JSON and as multipart
-// forms. The crate's Rust tests cover its C ABI and allocation failures.
+// Checks DecodeVideoRequest, whose body the Rust decoder
+// (src/protocol/video_request) reads, with expected results, against one real
+// VideoJobService configured with aliases but never ready, so no job is
+// created. Each fixed edge case, as JSON and as a multipart form, has its
+// expected outcome: the request it builds, field by field, or the status with
+// the error's code and message. Bodies from seeded pools of valid members and
+// seeded mutations must give the fixed count of each outcome per encoding, as
+// the frozen copy of the C++ handler the decoder replaced gave before it was
+// retired. The crate's Rust tests cover its rules, its C ABI and allocation
+// failures.
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -28,14 +28,14 @@
 #include "src/serving/api/api_routes.hpp"
 #include "src/serving/api/video_api.hpp"
 #include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
-#include "tests/serving/api/video_api_reference.hpp"
+#include "tests/serving/api/pinned_outcomes.hpp"
 
 void minimax_h3_register(gufo::ext::Registry&);
 
 namespace {
 
 namespace server = gufo::server;
-namespace reference = gufo::server::video_api_reference;
+using gufo::test::Printable;
 using server::HttpRequest;
 using server::HttpResponse;
 using server::VideoJobRequest;
@@ -44,24 +44,7 @@ enum Cell { kJson, kForm };
 constexpr const char* kCellNames[] = {"json", "multipart"};
 constexpr const char* kBoundary = "gufoV";
 
-int cases[2] = {};
-int accepted[2] = {};
 int differences = 0;
-
-std::string Printable(std::string_view text, std::size_t limit = 400) {
-  std::string out;
-  for (const char c : text.substr(0, limit)) {
-    const auto byte = static_cast<unsigned char>(c);
-    if (byte >= 0x20 && byte < 0x7f) {
-      out += c;
-    } else {
-      char escaped[8];
-      std::snprintf(escaped, sizeof(escaped), "\\x%02x", byte);
-      out += escaped;
-    }
-  }
-  return text.size() > limit ? out + "..." : out;
-}
 
 std::uint64_t Fnv(const std::vector<std::uint8_t>& bytes) {
   std::uint64_t hash = 1469598103934665603ULL;
@@ -97,45 +80,28 @@ std::string Describe(const VideoJobRequest& request) {
          " last=" + bytes(request.last_frame_bytes);
 }
 
-std::string Describe(const HttpResponse& response) {
-  std::string out = std::to_string(response.status) + ' ' + response.reason;
-  for (const auto& [name, value] : response.headers)
-    out += " [" + name + ": " + value + ']';
-  return out + ' ' + response.body;
-}
-
 struct Harness {
   const server::VideoJobService& service;
+  gufo::test::PinnedOutcomes& pinned;
+  // Edge cases pin their outcomes; the grid counts classes.
+  bool edge = false;
 
   void Check(Cell cell, const HttpRequest& request, const std::string& label) {
-    reference::VideoJobService recording(service);
-    std::string expected, actual;
-    try {
-      const auto response =
-          reference::HandleVideoApiRequest(request, recording);
-      expected = recording.created ? "accepted " + Describe(*recording.created)
-                                   : Describe(response);
-    } catch (const std::exception& error) {
-      expected = std::string("escaped: ") + error.what();
-    }
+    std::string outcome;
     try {
       const auto decoded = server::DecodeVideoRequest(request, service);
       const auto* job = std::get_if<VideoJobRequest>(&decoded);
-      actual = job ? "accepted " + Describe(*job)
-                   : Describe(std::get<HttpResponse>(decoded));
+      outcome =
+          job ? "200 accepted " + Describe(*job)
+              : gufo::test::StatusOutcome(std::get<HttpResponse>(decoded));
     } catch (const std::exception& error) {
-      actual = std::string("escaped: ") + error.what();
+      outcome = std::string("escaped: ") + error.what();
     }
-    ++cases[cell];
-    if (recording.created)
-      ++accepted[cell];
-    if (expected == actual)
-      return;
-    if (++differences <= 8)
-      std::printf("DIFF %s %s\n  body: %s\n  old: %s\n  new: %s\n",
-                  kCellNames[cell], label.c_str(),
-                  Printable(request.body).c_str(), Printable(expected).c_str(),
-                  Printable(actual).c_str());
+    const std::string where = std::string(kCellNames[cell]) + ": ";
+    if (edge)
+      pinned.Edge(request.body, where + label + ": " + outcome);
+    else
+      pinned.Generated(where, outcome);
   }
 };
 
@@ -285,8 +251,8 @@ struct Generator {
     }
     if (Chance(20))
       top.push_back({"user", "\"u1\""});
-    std::shuffle(top.begin(), top.end(), random);
-    std::shuffle(gufo.begin(), gufo.end(), random);
+    gufo::test::Shuffle(top, random);
+    gufo::test::Shuffle(gufo, random);
     return {top, gufo};
   }
 
@@ -397,6 +363,7 @@ Members With(Members members, const Members& more) {
 }
 
 void JsonEdges(Harness& harness) {
+  harness.edge = true;
   const auto json = [&](const std::string& body, const std::string& label,
                         const std::string& type = "application/json") {
     harness.Check(kJson, Post(body, type), label);
@@ -561,10 +528,6 @@ void Timing(const server::VideoJobService& service, int repeats) {
                                   Post(Form(fields), FormType())};
   for (int cell = 0; cell < 2; ++cell) {
     const auto& request = requests[cell];
-    reference::VideoJobService recording(service);
-    const double old = Time(repeats, [&] {
-      (void)reference::HandleVideoApiRequest(request, recording);
-    });
     const double now = Time(
         repeats, [&] { (void)server::DecodeVideoRequest(request, service); });
     const auto decoded = server::DecodeVideoRequest(request, service);
@@ -575,12 +538,12 @@ void Timing(const server::VideoJobService& service, int repeats) {
                   kCellNames[cell]);
       ++differences;
     }
-    std::printf(
-        "timing %s (%zu bytes, %d calls): reference %.3f ms, Rust "
-        "%.3f ms\n",
-        kCellNames[cell], request.body.size(), repeats, old, now);
+    std::printf("timing %s (%zu bytes, %d calls): %.3f ms\n", kCellNames[cell],
+                request.body.size(), repeats, now);
   }
 }
+
+#include "tests/serving/api/video_request_expected.inc"
 
 }  // namespace
 
@@ -600,23 +563,16 @@ int main(int argc, char** argv) {
   options.runner = [](const auto&, const auto&, auto, void*, auto*,
                       std::string*) { return false; };
   server::VideoJobService service(std::move(options));
-  Harness harness{service};
-  const auto start = std::chrono::steady_clock::now();
+  gufo::test::PinnedOutcomes pinned(argc, argv, kEdgeOutcomes, kClasses,
+                                    kGeneratedDigest);
+  Harness harness{service, pinned};
   Generator generator;
   Grid(harness, generator, kJson);
   Grid(harness, generator, kForm);
   JsonEdges(harness);
   FormEdges(harness);
-  const double total =
-      std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
-          .count();
-  for (int cell = 0; cell < 2; ++cell)
-    std::printf("%-9s accepted %d/%d\n", kCellNames[cell], accepted[cell],
-                cases[cell]);
-  std::printf("video_request_test: %d cases, %d differences, %.3f s\n",
-              cases[0] + cases[1], differences, total);
-  // `--timing N` times the two timing bodies N times per path.
+  // `--timing N` times the two timing bodies N times.
   if (argc == 3 && std::string_view(argv[1]) == "--timing")
     Timing(service, std::stoi(argv[2]));
-  return differences == 0 ? 0 : 1;
+  return pinned.Finish() == 0 && differences == 0 ? 0 : 1;
 }
