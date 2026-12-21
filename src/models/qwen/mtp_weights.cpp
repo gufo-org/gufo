@@ -55,20 +55,6 @@ bool Validate(const models::QwenTensorRef& tensor, std::size_t elements,
   return true;
 }
 
-const void* OutputRow(const models::QwenTensorRef& output, std::size_t token_id,
-                      std::size_t hidden_size) noexcept {
-  if (output.type == core::GgmlType::kF32) {
-    return static_cast<const float*>(output.data) + (token_id * hidden_size);
-  }
-  if (output.type == core::GgmlType::kBF16) {
-    return static_cast<const std::uint16_t*>(output.data) +
-           (token_id * hidden_size);
-  }
-  const std::size_t row_bytes =
-      core::QuantizedRowBytes(output.type, hidden_size);
-  return static_cast<const std::uint8_t*>(output.data) + (token_id * row_bytes);
-}
-
 }  // namespace
 
 std::optional<QwenMtpWeights> QwenMtpWeights::LoadFromGguf(
