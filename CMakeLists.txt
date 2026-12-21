@@ -253,6 +253,21 @@ if (ENGINE_ENABLE_HIP)
   find_path(ROCPRIM_INCLUDE_DIR rocprim/rocprim.hpp REQUIRED)
   find_path(ROCWMMA_INCLUDE_DIR rocwmma/rocwmma.hpp REQUIRED)
   message(STATUS "gufo: HIP target ${CMAKE_HIP_ARCHITECTURES}")
+  # Store each offload bundle zstd-compressed; the HIP runtime inflates a
+  # code object when it loads it. Not every HIP compiler compresses by
+  # default (the /opt/rocm and Windows SDK clang do not).
+  add_compile_options(
+    "$<$<COMPILE_LANGUAGE:HIP>:${GUFO_CLANG_OPTION}--offload-compress>")
+  # DWARF in GPU code objects serves rocgdb and source-level GPU profiles,
+  # and is most of the device code. Shipped builds (the release presets and
+  # the Nix package) turn it off; development builds keep it. It is appended
+  # to the compile rule, after the per-source options, some of which ask for
+  # line tables. Host debug information is unchanged.
+  option(GUFO_DEVICE_DEBUG_INFO "Keep debug information in GPU code objects" ON)
+  if (NOT GUFO_DEVICE_DEBUG_INFO)
+    string(APPEND CMAKE_HIP_COMPILE_OBJECT
+      " ${GUFO_CLANG_OPTION}-Xarch_device ${GUFO_CLANG_OPTION}-g0")
+  endif()
   if (WIN32)
     # The AMD driver installs an older amdhip64 into System32 that shadows
     # the TheRock runtime on the DLL search path; executables must carry the
@@ -303,6 +318,54 @@ endif()
 if (GUFO_ENABLE_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
   add_link_options(-fsanitize=address,undefined)
+endif()
+
+# Build-tree and binary size on Linux. Compilers and linkers write their
+# debug sections compressed: zlib, which every gdb, perf, rocgdb and binutils
+# reads (the Nix binutils cannot read zstd; zstd would save about 1%).
+# Only host code: device DWARF stays plain for the GPU debugger, and the
+# offload bundle around it is compressed already. Static libraries are thin
+# archives that reference their objects instead of copying them; none is
+# installed. Each function and object gets its own section, so the linker
+# drops the unreferenced ones, and lld folds identical functions whose
+# address is never taken (--icf=safe).
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  include(CheckCompilerFlag)
+  include(CheckLinkerFlag)
+  get_property(gufo_languages GLOBAL PROPERTY ENABLED_LANGUAGES)
+  foreach(lang IN ITEMS C CXX HIP)
+    if (NOT lang IN_LIST gufo_languages)
+      continue()
+    endif()
+    set(CMAKE_${lang}_ARCHIVE_CREATE "<CMAKE_AR> qcT <TARGET> <LINK_FLAGS> <OBJECTS>")
+    set(CMAKE_${lang}_ARCHIVE_APPEND "<CMAKE_AR> qT <TARGET> <LINK_FLAGS> <OBJECTS>")
+    if (lang STREQUAL "HIP")
+      set(gufo_host_only -Xarch_host)
+    else()
+      set(gufo_host_only "")
+    endif()
+    set(gufo_size_options
+      ${gufo_host_only} -ffunction-sections ${gufo_host_only} -fdata-sections)
+    check_compiler_flag(${lang} -gz=zlib GUFO_${lang}_GZ_ZLIB)
+    if (GUFO_${lang}_GZ_ZLIB)
+      list(APPEND gufo_size_options ${gufo_host_only} -gz=zlib)
+    endif()
+    add_compile_options("$<$<COMPILE_LANGUAGE:${lang}>:${gufo_size_options}>")
+    check_linker_flag(${lang} "LINKER:--compress-debug-sections=zlib" GUFO_${lang}_LINK_ZLIB)
+    if (GUFO_${lang}_LINK_ZLIB)
+      add_link_options("$<$<LINK_LANGUAGE:${lang}>:LINKER:--compress-debug-sections=zlib>")
+    endif()
+    add_link_options("$<$<LINK_LANGUAGE:${lang}>:LINKER:--gc-sections>")
+    check_linker_flag(${lang} "LINKER:--icf=safe" GUFO_${lang}_LINK_ICF)
+    if (GUFO_${lang}_LINK_ICF)
+      add_link_options("$<$<LINK_LANGUAGE:${lang}>:LINKER:--icf=safe>")
+    endif()
+  endforeach()
+elseif (WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
+        AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+  # /DEBUG (RelWithDebInfo) turns lld-link's /OPT:REF and /OPT:ICF off;
+  # restore them, folding only functions whose address is never taken.
+  add_link_options("$<$<NOT:$<CONFIG:Debug>>:LINKER:/OPT:REF,/OPT:SAFEICF>")
 endif()
 
 if (WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
@@ -1551,6 +1614,12 @@ endfunction()
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/kernel_resources_test.py)
   set_tests_properties(kernel_resources_parser_test PROPERTIES
     LABELS "cpu;kernels" TIMEOUT 30)
+
+  add_test(NAME device_code_check_test
+    COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/device_code_test.py)
+  set_tests_properties(device_code_check_test PROPERTIES
+    LABELS "cpu;repository" TIMEOUT 30)
 
   add_test(NAME check_extension_isolation_test
     COMMAND ${Python3_EXECUTABLE}
