@@ -113,8 +113,8 @@ jobs:
         id: growth
         if: always() && contains(fromJSON('["success", "failure", "cancelled"]'), steps.compile.outcome)
         run: |
-          echo "ccache-$(python3 tools/ci/cache_growth.py check /tmp/gufo-ccache "$RUNNER_TEMP/cache-growth/ccache.json")" >> "$GITHUB_OUTPUT"
-          echo "rust-$(python3 tools/ci/cache_growth.py check /tmp/gufo-rust-cache "$RUNNER_TEMP/cache-growth/rust.json")" >> "$GITHUB_OUTPUT"
+          echo "ccache-$(python3 tools/ci/cache_growth.py check /tmp/gufo-ccache "$RUNNER_TEMP/cache-growth/ccache.json" --min-fraction 0)" >> "$GITHUB_OUTPUT"
+          echo "rust-$(python3 tools/ci/cache_growth.py check /tmp/gufo-rust-cache "$RUNNER_TEMP/cache-growth/rust.json" --min-fraction 0)" >> "$GITHUB_OUTPUT"
 
       - name: Save compiler cache
         if: always() && contains(fromJSON('["success", "failure", "cancelled"]'), steps.compile.outcome) && steps.growth.outputs.ccache-save != 'false'
