@@ -100,6 +100,17 @@ sections as an uncached one. Only symbol-table sections differ: ccache passes
 the compiler its arguments in another order, and clang names each HIP
 compilation unit (`__hip_cuid_<hash>`) after a hash of them.
 
+ccache refuses a compile that mixes `-Xarch_host` and `-Xarch_device` and
+compiles it uncached. Linux HIP compiles take host-only size options, and
+shipped builds add `-Xarch_device -g0`, so every release-package kernel would
+be refused (as would sources with device-only options in any build). The
+launcher therefore hands ccache each `-Xarch_<name> <value>` pair as
+`--gufo-xarch=<name> --gufo-xarch-value=<value>`, which ccache hashes and
+passes on, and sets `CCC_OVERRIDE_OPTIONS` so the clang driver restores the
+pair in place: clang runs the original command. The job log's `ccache --show-stats` counts any
+compile ccache still refuses under "Uncacheable calls"; with `CCACHE_LOGFILE`
+set, its log names the reason for each.
+
 `main`'s package build also builds the checked package, only to save
 `gufo-checked-ccache` for pull requests; it pushes nothing to Cachix. The
 release package it does push is what a pull request substitutes for its timing

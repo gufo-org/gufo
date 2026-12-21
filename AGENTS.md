@@ -24,6 +24,13 @@ cmake --build --preset release --parallel 4
 ```
 
 Stage only task-owned paths before Nix builds; flakes include tracked files.
+CI build time depends on compiler cache hits. Keep compile commands identical
+from run to run: revision, version, dates and per-run paths stay out of
+compile options and widely included headers. Compile HIP through
+`cmake/hip_ccache_device.py`. After changing compile options, toolchain or cache
+setup, compare the job log's `ccache --show-stats` (hits and "Uncacheable
+calls") with `main`'s before merging; see
+[docs/internal/ci.md](docs/internal/ci.md).
 Measure performance with `result/bin/gufo` or `build/release/gufo`. Preserve
 compiler/dependency versions when comparing results.
 
