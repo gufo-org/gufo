@@ -42,7 +42,10 @@ A GPU that hangs fails nothing, so the server keeps answering `/health` while
 generation has stopped. `--stall-timeout-ms MS` treats a scheduler that makes
 no progress for `MS` milliseconds as a lost device. It's off by default; the
 value must be at least 60000, because deep cache work can pause progress for
-tens of seconds.
+tens of seconds. A long prompt counts as progress while the model works
+through it, except with [Loom packages](../models/loom.md) and
+[DeepSeek V4.1 Flash on two machines](../two-machines/README.md). For those,
+set `MS` above the time your longest prompt takes.
 
 ## Request limits
 
