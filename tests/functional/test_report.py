@@ -25,7 +25,7 @@ BENCH = """| model | size | backend | test | t/s |
 
 class ReportTest(unittest.TestCase):
     def run_report(self, directory, plan, summary=None, authorize="success", smoke="success",
-                   benchmark=False, bench=None):
+                   benchmark=False, bench=None, build="success"):
         root = Path(directory)
         (root / "plan.json").write_text(json.dumps(plan))
         results = root / "results"
@@ -35,7 +35,7 @@ class ReportTest(unittest.TestCase):
         for name, text in (bench or {}).items():
             (results / name).write_text(text)
         argv = ["report.py", "--plan", str(root / "plan.json"), "--results", str(results),
-                "--authorize", authorize, "--smoke", smoke,
+                "--authorize", authorize, "--smoke", smoke, "--build", build,
                 "--run-url", "https://run",
                 "--comment", str(root / "comment.md"), "--status", str(root / "status.env")]
         if benchmark:
@@ -72,6 +72,28 @@ class ReportTest(unittest.TestCase):
             with tempfile.TemporaryDirectory() as directory:
                 status, _ = self.run_report(directory, plan, failed)
             self.assertEqual(status["state"], "failure")
+
+    def test_failed_build_fails_passing_suites(self):
+        group = {"profile": "flash-next-q4/off", "configuration": "standard",
+                 "suites": ["stops"], "status": "passed"}
+        summary = {"groups": [group], "models": [{"id": "flash-next-q4",
+                   "correctness": "passed", "timing": "passed"}]}
+        models = {**self.plan, "schema": 2, "tier": "pr", "release_only": [],
+                  "models": [{"id": "flash-next-q4", "reasons": []}], "groups": [group]}
+        phases = {"flash-next-q4.phases.json": json.dumps({
+            "revisions": {"base": models["base"], "head": models["head"]}})}
+        for plan, bench in ((models, phases), (self.plan, None)):
+            for build, expected in (("success", "success"), ("skipped", "success"),
+                                    ("failure", "failure"), ("cancelled", "failure")):
+                with self.subTest(schema=plan.get("schema", 1), build=build), \
+                        tempfile.TemporaryDirectory() as directory:
+                    with patch.object(report, "timing_state", return_value="observations"):
+                        status, comment = self.run_report(directory, plan, summary, bench=bench,
+                                                          build=build)
+                    self.assertEqual(status["state"], expected)
+                    if expected == "failure":
+                        self.assertIn("GPU test compile", status["description"])
+                        self.assertIn("GPU test compile", comment)
 
     def test_failed_group_is_a_failure_with_detail(self):
         summary = {"groups": [

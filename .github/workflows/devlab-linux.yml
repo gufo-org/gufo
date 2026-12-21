@@ -575,7 +575,9 @@ jobs:
 
   report:
     name: Publish results
-    needs: [ authorize, smoke ]
+    # The build includes the GPU test compile job, which the model checks do
+    # not wait for; the status waits for it and fails when it fails.
+    needs: [ authorize, build, smoke ]
     # Hosted job: the PR write token never reaches the GPU host.
     if: always() && needs.authorize.outputs.head != ''
     runs-on: ubuntu-latest
@@ -612,6 +614,7 @@ jobs:
         env:
           AUTHORIZE_RESULT: ${{ needs.authorize.result }}
           SMOKE_RESULT: ${{ needs.smoke.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
           RUN_BENCHMARK: ${{ inputs.benchmark || false }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         shell: bash
@@ -625,7 +628,7 @@ jobs:
           [[ "$RUN_BENCHMARK" == true ]] && benchmark=(--benchmark)
           python3 tests/functional/report.py --plan report-input/functional-plan.json \
             --results report-input/results --authorize "$AUTHORIZE_RESULT" \
-            --smoke "$SMOKE_RESULT" --run-url "$RUN_URL" "${benchmark[@]}" \
+            --smoke "$SMOKE_RESULT" --build "$BUILD_RESULT" --run-url "$RUN_URL" "${benchmark[@]}" \
             --comment comment.md --status status.env
           cat comment.md >> "$GITHUB_STEP_SUMMARY"
 

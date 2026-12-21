@@ -40,7 +40,18 @@ def parse_bench(text):
     return rates
 
 
-def verdict(authorize, smoke, plan, summary, benchmark):
+def build_failure(build):
+    """Description of a failed Linux build, or None.
+
+    The build includes the GPU test compile job, which nothing else waits for;
+    a failed build fails the status even when every selected suite passed.
+    """
+    if build in ("success", "skipped"):
+        return None
+    return f"Linux build {build}: a package or the GPU test compile did not succeed"
+
+
+def verdict(authorize, smoke, plan, summary, benchmark, build="success"):
     """Return (state, description); `error` marks cluster or harness problems."""
     if authorize != "success":
         return "error", "Authorization or planning failed"
@@ -55,6 +66,8 @@ def verdict(authorize, smoke, plan, summary, benchmark):
         return "failure", f"{failed} of {len(summary['groups'])} configuration groups failed"
     if smoke != "success":
         return "error", f"Suites passed; a later cluster step failed ({smoke})"
+    if build_failure(build):
+        return "failure", build_failure(build)
     return "success", f"{len(summary['groups'])} configuration groups passed"
 
 
@@ -304,6 +317,9 @@ def render_models(args, plan, summary):
         state, description = 'error', 'Correctness passed; speed comparison incomplete or work differs'
     elif args.smoke != 'success':
         state, description = 'error', f'Model checks completed; cluster job {args.smoke}'
+    build = getattr(args, 'build', 'success')
+    if state == 'success' and build_failure(build):
+        state, description = 'failure', build_failure(build)
     timing_warning = state == 'success' and any(speed == 'inconclusive' for speed in speeds.values())
     if timing_warning:
         description = 'Correctness passed; timing warning: inconclusive comparisons retained'
@@ -364,7 +380,7 @@ def render(args):
     summary = load_json(args.results / "summary.json")
     if plan is not None and plan.get('schema') == 2:
         return render_models(args, plan, summary)
-    state, description = verdict(args.authorize, args.smoke, plan, summary, args.benchmark)
+    state, description = verdict(args.authorize, args.smoke, plan, summary, args.benchmark, args.build)
     rows = summary["groups"] if summary is not None else []
     model = group_name(rows[0])[1] if rows else "flash-next-q4"
     tier = plan.get("tier", "full") if plan is not None else "full"
@@ -399,6 +415,8 @@ def main():
                         help="Directory with summary.json, optional bench-{base,head}.md and phases.json")
     parser.add_argument("--authorize", required=True, help="Result of the authorize job")
     parser.add_argument("--smoke", required=True, help="Result of the cluster job")
+    parser.add_argument("--build", default="success",
+                        help="Result of the Linux build jobs, GPU test compile included")
     parser.add_argument("--benchmark", action="store_true")
     parser.add_argument("--run-url", required=True)
     parser.add_argument("--comment", type=Path, required=True)

@@ -13,7 +13,9 @@ on:
         required: true
         type: string
       # Also build the gpu-test configuration of the candidate (assertions
-      # on), in a parallel job; Devlab runs correctness against it.
+      # on), in a parallel job; Devlab runs correctness against it. A third
+      # parallel job compiles every test target of that configuration, the
+      # compile check of the GPU tests, so the package does not wait for it.
       checked:
         default: false
         type: boolean
@@ -32,21 +34,23 @@ permissions:
 jobs:
   build:
     # The release leg keeps its historical job name; devlab_artifact.py
-    # watches both names for failures.
-    name: ${{ matrix.variant == 'checked' && 'Linux checked package' || 'Linux package' }}
+    # watches the package legs' names for failures.
+    name: ${{ matrix.variant == 'checked' && 'Linux checked package' || matrix.variant == 'tests' && 'Linux GPU test compile' || 'Linux package' }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
       # A failed leg must not cancel the other: Devlab reports each separately.
       fail-fast: false
       matrix:
-        variant: ${{ fromJSON(inputs.checked && '["release", "checked"]' || '["release"]') }}
+        variant: ${{ fromJSON(inputs.checked && '["release", "checked", "tests"]' || '["release"]') }}
     env:
       # Release builds share one compiler cache, HIP objects included
-      # (cmake/hip_ccache_device.py). The checked build keeps its own, seeded
-      # by main's checked build (checks.yml), and falls back to the release
-      # one: its production libraries keep NDEBUG and hit it.
-      CCACHE_PREFIX: ${{ matrix.variant == 'checked' && 'gufo-checked-ccache-v1' || 'gufo-package-ccache-v1' }}
+      # (cmake/hip_ccache_device.py). The checked and test compile builds
+      # share their own, seeded by main's test compile build (checks.yml), and
+      # fall back to the release one: their production libraries keep NDEBUG
+      # and hit it. The test compile build compiles a superset of the checked
+      # package's objects, so it alone saves that cache.
+      CCACHE_PREFIX: ${{ matrix.variant == 'release' && 'gufo-package-ccache-v1' || 'gufo-checked-ccache-v1' }}
       # Outside a pull request, caches land in the calling ref's scope. A
       # dispatched Devlab run builds a PR's merge commit from main, so only a
       # build of the ref's own revision saves there.
@@ -96,7 +100,7 @@ jobs:
       # least 32 MiB to it; otherwise it keeps no duplicate of main's cache.
       - name: Snapshot restored compiler cache
         continue-on-error: true
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && matrix.variant != 'checked'
         run: python3 tools/ci/cache_growth.py snapshot /tmp/gufo-ccache "$RUNNER_TEMP/cache-growth.json"
 
       - name: Install Nix
@@ -210,6 +214,17 @@ jobs:
           python3 tools/ci/linux_artifact.py pack --package result-checked \
             --revision "$EXPECTED_REVISION" --output linux-artifacts/checked
 
+      # Every test target of the checked configuration, so a GPU test that no
+      # hosted job runs still has to compile. A cold compiler cache compiles
+      # about 1400 targets, past the package steps' limit.
+      - name: Compile every checked test target
+        if: matrix.variant == 'tests'
+        timeout-minutes: 80
+        run: |
+          set -euo pipefail
+          nix build --impure --file tools/ci/linux-checked.nix --arg buildTests true \
+            --no-link --print-build-logs --cores 4 --max-jobs 1
+
       # After the candidate build, even a failed one: the designs build first.
       # The release leg alone saves them, under one key, and only on a miss:
       # a pull request saves them only when it changed a design.
@@ -240,12 +255,12 @@ jobs:
       - name: Measure compiler cache growth
         continue-on-error: true
         id: growth
-        if: always() && github.event_name == 'pull_request'
+        if: always() && github.event_name == 'pull_request' && matrix.variant != 'checked'
         run: python3 tools/ci/cache_growth.py check /tmp/gufo-ccache "$RUNNER_TEMP/cache-growth.json" >> "$GITHUB_OUTPUT"
 
       - name: Save compiler cache
         if: >-
-          always() &&
+          always() && matrix.variant != 'checked' &&
           (github.event_name == 'pull_request' && steps.growth.outputs.save != 'false' ||
           github.event_name != 'pull_request' && env.OWN_REVISION == 'true')
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
