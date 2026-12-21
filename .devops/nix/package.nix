@@ -6,6 +6,7 @@
   runCommand,
   pkg-config,
   makeWrapper,
+  removeReferencesTo,
   icu,
   # Only for revisions before the Rust PNG encoder (the CI timing baseline).
   libpng,
@@ -63,7 +64,7 @@ let
   });
   # The CI timing baseline builds an older revision with this definition; before
   # the Cargo workspace, the lockfile sat next to the PNG decoder.
-  cargoSetup = import ./rust-cargo.nix {
+  cargo = import ./rust-cargo.nix {
     inherit lib rustPlatform;
     lockFile =
       if builtins.pathExists (sourceRoot + "/Cargo.lock") then
@@ -71,6 +72,7 @@ let
       else
         sourceRoot + "/src/core/png_decode/Cargo.lock";
   };
+  cargoSetup = cargo.setup;
   # The CI timing baseline builds an older revision with this definition;
   # before the Rust audio decoder, EmbeddingGemma 2 linked libsndfile and soxr.
   hasRustAudio = builtins.pathExists (sourceRoot + "/src/formats/audio_decode/Cargo.toml");
@@ -192,6 +194,7 @@ stdenv.mkDerivation ({
     ninja
     pkg-config
     makeWrapper
+    removeReferencesTo
     rustToolchain
     rocmPackages.clr
     # cmake/hip_ccache_device.py, the HIP compiler launcher under ccache.
@@ -285,8 +288,17 @@ stdenv.mkDerivation ({
     fi
   '';
 
+  # The vendored crate sources must never reach a runtime closure (panic
+  # locations name them unless remapped, see rust-cargo.nix).
+  disallowedRequisites = lib.optional (cargo.vendor != null) cargo.vendor;
+
   doInstallCheck = true;
-  postFixup = ''
+  postFixup = lib.optionalString (loomRuntime != null) ''
+    # The loom extension compiles in the build tree's libloom_text_embed
+    # (GUFO_LOOM_BUILD_LIBRARY) as a fallback after the installed lib/gufo
+    # copy; the package needs only its own copy.
+    remove-references-to -t ${loomRuntime} $out/bin/gufo
+  '' + ''
     # HIP loads ROCr transitively. Select the patched ABI-compatible runtime
     # without rebuilding the unchanged HIP/BLAS compiler and kernel libraries.
     # XRT locates its amdxdna plugin beside libxrt_coreutil, which the NPU
@@ -317,6 +329,13 @@ stdenv.mkDerivation ({
     # Shipped GPU code: compressed offload bundles, no DWARF.
     python3 ${deviceCodeCheck}/check-device-code.py $out \
       --bundler ${rocmPackages.llvm.clang}/bin/clang-offload-bundler
+  '' + lib.optionalString (loomRuntime != null) ''
+    # The package carries its own libloom_text_embed (see postFixup); the
+    # extension SDK, which pins the build inputs, may name the Loom runtime.
+    if grep -rlaF ${loomRuntime} $out; then
+      echo "$out refers to ${loomRuntime}" >&2
+      exit 1
+    fi
   '' + lib.optionalString (npuDesigns != null) ''
     # Timing baselines may predate the generated manifest.
     if test -f npu-artifacts.txt; then
