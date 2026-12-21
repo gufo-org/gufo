@@ -755,7 +755,14 @@ std::unique_ptr<Engine> Engine::Load(
       const std::uint64_t needed = whole.total() + mtp_bytes +
                                    streaming.other_resident_bytes +
                                    kResidentReserveBytes;
-      const std::uint64_t available = ext::HostAvailableBytes();
+      // Resident weights live in device memory. On an APU with a BIOS VRAM
+      // carve-out that memory is not in the host's MemAvailable, so count
+      // the device's free memory too.
+      std::uint64_t available = ext::HostAvailableBytes();
+      std::size_t device_free = 0;
+      std::size_t device_total = 0;
+      if (mem::MemGetInfo(&device_free, &device_total) == hipSuccess)
+        available = std::max<std::uint64_t>(available, device_free);
       stream = available != 0 && needed > available;
       e->streaming_decision_ = {stream, needed, available};
     }
