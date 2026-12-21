@@ -62,7 +62,7 @@ def model_store(model, assets, root):
     carry one (a README, say).
     """
     entry = root / model['store']
-    entry.mkdir(parents=True)
+    entry.mkdir(parents=True, exist_ok=True)
     for asset in dict.fromkeys(filter(None, (model['asset'], model.get('draft_asset')))):
         for path in sorted(Path(assets[asset]).iterdir()):
             if not path.name.startswith('.') and not (entry / path.name).exists():

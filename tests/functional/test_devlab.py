@@ -776,10 +776,13 @@ class GpuTestsTest(unittest.TestCase):
             (draft / model['draft']).write_text('d')
             (draft / 'README.md').write_text('draft')
             selection = {'id': 'flash-next-q4', 'ctest': {'labels': ['qwen38-flash-next-gpu'],
-                                                          'environment': {'GUFO_MODELS_DIR': 'store'}}}
+                                                          'environment': {'GUFO_MODELS_DIR': 'store',
+                                                                          'GUFO_OTHER_MODELS_DIR': 'store'}}}
             assets = {model['asset']: str(target), model['draft_asset']: str(draft)}
             args = devlab_run.ctest_args(selection, Path('/checked'), assets, Path('/out'), root / 'store')
+            # Two variables naming the store share one directory.
             self.assertIn(f"GUFO_MODELS_DIR={root / 'store'}", args)
+            self.assertIn(f"GUFO_OTHER_MODELS_DIR={root / 'store'}", args)
             entry = root / 'store' / model['store']
             self.assertEqual(sorted(path.name for path in entry.iterdir()),
                              sorted(['UD-Q4_K_XL', 'README.md', model['draft']]))
