@@ -4,11 +4,27 @@ name: Arch Linux package
 # request in a clean Arch Linux container, so recipe breakage shows up before
 # the tag. Only release pull requests change version.txt; ordinary pull
 # requests never start this workflow. Run it by hand to check main.
+#
+# The build compiles the source as gufo-VERSION/, which is part of every
+# compiler cache key, so a release pull request misses entries built as any
+# other version. Nightly, and after each release, main builds its source as
+# the predicted next version (tools/ci/next_release_version.py) and saves the
+# compiler cache under main, which the release pull request restores. Those
+# builds run main's own code; a pull request can read main's entries but saves
+# only under its own ref.
 on:
   pull_request:
     branches: [ main ]
     paths: [ version.txt ]
+  schedule:
+    - cron: '41 1 * * *'
   workflow_dispatch:
+    inputs:
+      version:
+        description: Version to build the source as; empty predicts the next release
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -18,15 +34,58 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  aur:
-    name: Arch Linux package
-    # Release Please pushes its branch here; a fork can pick any branch name.
+  # Only runs outside pull requests: a release pull request already carries
+  # its version.
+  predict:
+    name: Predict the next release version
     if: >-
       ${{ github.event_name == 'workflow_dispatch' ||
-          (startsWith(github.head_ref, 'release-please--') &&
-           github.event.pull_request.head.repo.full_name == github.repository) }}
+          (github.event_name == 'schedule' && github.repository == 'gufo-org/gufo') }}
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .release-please-manifest.json
+            tools/ci/next_release_version.py
+          sparse-checkout-cone-mode: false
+
+      - name: Predict the version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED: ${{ inputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "$REQUESTED" ]]; then
+            version=$REQUESTED
+          else
+            released=$(jq -er '."."' .release-please-manifest.json)
+            gh api --paginate "repos/$GITHUB_REPOSITORY/compare/v${released}...${GITHUB_SHA}" \
+              --jq '.commits[].commit.message + "\u0000"' > "$RUNNER_TEMP/messages"
+            version=$(python3 -I tools/ci/next_release_version.py "$released" < "$RUNNER_TEMP/messages")
+          fi
+          echo "Building the source as $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  aur:
+    name: Arch Linux package
+    needs: predict
+    # Release Please pushes its branch here; a fork can pick any branch name.
+    if: >-
+      ${{ !cancelled() && needs.predict.result != 'failure' &&
+          (github.event_name == 'workflow_dispatch' ||
+           (github.event_name == 'schedule' && github.repository == 'gufo-org/gufo') ||
+           (startsWith(github.head_ref, 'release-please--') &&
+            github.event.pull_request.head.repo.full_name == github.repository)) }}
     # Toolboxes has no release tags, so Dependabot cannot bump this pin; update
     # it by hand to the new Toolboxes main commit when aur_build.yml changes.
-    uses: gufo-org/toolboxes/.github/workflows/aur_build.yml@41983f9ff4b71decbadd1c2b9a7df6db65c9e474 # main
+    uses: gufo-org/toolboxes/.github/workflows/aur_build.yml@ebf2ea1473daedfc547fb8a8b00a62e0ad7bb0e4 # main
     with:
       gufo-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      version: ${{ needs.predict.outputs.version }}
