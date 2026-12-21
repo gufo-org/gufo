@@ -2006,7 +2006,9 @@ Progress means a request being admitted, a work unit starting, a runner
 polling a request's cancellation check, a pending checkpoint capture
 completing, or the idle wait returning. Runners poll that check between the
 device calls of a prompt pass. A pass over a long prompt keeps progressing
-for as long as it runs, and a pass stuck in a device call does not. Loom runs
+for as long as it runs, and a pass stuck in a device call does not. A runner
+must therefore not poll the check while it waits for the device, or a hung
+kernel would look like progress. Loom runs
 a pass as one call without polling, and the TP=2 runner keeps the check from
 its model. For those two runners, a pass counts only when it starts. When the
 scheduler has work but none of those happens for `MS`, it logs
