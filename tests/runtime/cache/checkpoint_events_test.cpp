@@ -14,6 +14,8 @@
 #include <thread>
 #include <vector>
 
+#include "src/platform/os/fs.hpp"
+
 namespace {
 using namespace gufo::cache;
 
@@ -277,11 +279,16 @@ void KeyFilePersists() {
   const auto first = LoadContentKey(path);
   assert(std::filesystem::file_size(path) == first.size());
   assert(LoadContentKey(path) == first);
-  // Owner-only.
-  const auto perms = std::filesystem::status(path).permissions();
-  assert((perms & (std::filesystem::perms::group_all |
-                   std::filesystem::perms::others_all)) ==
-         std::filesystem::perms::none);
+  // Owner-only (POSIX; Windows leaves access to the directory's ACLs).
+  {
+    std::error_code error;
+    gufo::platform::Directory directory;
+    gufo::platform::FileInfo info{};
+    assert(directory.Open(root, error));
+    assert(gufo::platform::StatAt(directory, "cache-events.key", false, &info,
+                                  error));
+    assert(gufo::platform::OwnerOnly(info, 0077));
+  }
   // A truncated file is replaced.
   {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
