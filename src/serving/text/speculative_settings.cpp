@@ -64,12 +64,15 @@ SpeculativeSettings ResolveSpeculativeSettings(
   return settings;
 }
 
-std::string ImpliedSpeculativeBackend(const std::string& dflash_model_path,
+std::string ImpliedSpeculativeBackend(const std::string& mtp_model_path,
+                                      const std::string& dflash_model_path,
                                       const std::string& dspark_model_path) {
   if (!dspark_model_path.empty())
     return "dspark";
   if (!dflash_model_path.empty())
     return "dflash2";
+  if (!mtp_model_path.empty())
+    return "mtp";
   return "";
 }
 

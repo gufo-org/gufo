@@ -37,8 +37,10 @@ SpeculativeSettings ResolveSpeculativeSettings(
     const SpeculativeFlags& flags);
 
 /// The backend a draft model given without `--speculative` selects: "dspark"
-/// for `--dspark-model`, else "dflash2" for `--dflash-model`, else none ("").
-std::string ImpliedSpeculativeBackend(const std::string& dflash_model_path,
+/// for `--dspark-model`, else "dflash2" for `--dflash-model`, else "mtp" for
+/// `--mtp-model`, else none ("").
+std::string ImpliedSpeculativeBackend(const std::string& mtp_model_path,
+                                      const std::string& dflash_model_path,
                                       const std::string& dspark_model_path);
 
 /// The configuration a runner loads with for `backend` ("" or "off" disables
