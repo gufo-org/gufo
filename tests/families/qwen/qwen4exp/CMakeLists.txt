@@ -361,7 +361,7 @@ endif()
 # CTest reads QWEN38_FLASH_NEXT_MODEL and QWEN38_FLASH_NEXT_MTP_MODEL.
 # It skips without either. _DFLASH_MODEL and _TEXT_LORA are optional.
 if (TARGET gufo_qwen38_flash_next_hip)
-  add_executable(qwen38_flash_next_text_lora_test EXCLUDE_FROM_ALL text_lora_test.cpp)
+  add_executable(qwen38_flash_next_text_lora_test text_lora_test.cpp)
   target_compile_definitions(qwen38_flash_next_text_lora_test PRIVATE
     "QWEN4EXP_TEST_MODEL_OPS=\"src/models/qwen38_flash_next/kernels/rocm/model_ops.hpp\""
     "QWEN4EXP_TEST_MODEL_TRAITS=\"src/models/qwen38_flash_next/traits.hpp\""
@@ -379,7 +379,7 @@ endif()
 # to the first shard for the built-in MTP head. _DFLASH_MODEL (gufo-org's
 # Q4_K_M drafter) and _TEXT_LORA are optional. Build the test by name.
 if (TARGET gufo_qwen4_35b_a3b_hip)
-  add_executable(qwen4_35b_a3b_text_lora_test EXCLUDE_FROM_ALL text_lora_test.cpp)
+  add_executable(qwen4_35b_a3b_text_lora_test text_lora_test.cpp)
   target_compile_definitions(qwen4_35b_a3b_text_lora_test PRIVATE
     "QWEN4EXP_TEST_MODEL_OPS=\"src/models/qwen4_35b_a3b/kernels/rocm/model_ops.hpp\""
     "QWEN4EXP_TEST_MODEL_TRAITS=\"src/models/qwen4_35b_a3b/traits.hpp\""

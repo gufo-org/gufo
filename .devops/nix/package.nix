@@ -387,14 +387,12 @@ stdenv.mkDerivation ({
     mainProgram = "gufo";
   };
 } // lib.optionalAttrs checked {
-  # BUILD_TESTING=ON adds every test target to `all`; build only what the
-  # package installs, and install without building `all`.
+  # BUILD_TESTING=ON adds every test target to `all`. Build all of them, so
+  # that every checked build is also the gpu-test compile check; the package
+  # installs gufo and bundles only the selected labels' executables.
   buildPhase = ''
     runHook preBuild
-    targets=(gufo)
-    if ninja -t targets all | grep -q '^gufo_npu_xrt:'; then
-      targets+=(gufo_npu_xrt)
-    fi
+    targets=(all)
   '' + lib.optionalString (ctestLabels != [ ]) ''
     tests=$(python3 ../tools/ci/ctest_bundle.py targets --build . \
       ${lib.concatMapStringsSep " " (label: "--label ${lib.escapeShellArg label}") ctestLabels})

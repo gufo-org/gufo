@@ -28,7 +28,7 @@ implementations are model-private.
 | [`../families/qwen/hip_common/execution_policy.hpp`](../../families/qwen/hip_common/execution_policy.hpp) | Immutable execution policy, pure per-layer route resolution, rejection reasons, fingerprints, and graph eligibility. |
 | [`../families/qwen/kernels/ops/`](../../families/qwen/kernels/ops/) | Narrow launcher interfaces grouped by attention, GEMM, norm/residual, SSM, SwiGLU, and token operations. [`ops.hpp`](../../families/qwen/kernels/ops.hpp) is a compatibility umbrella. |
 | [`../families/qwen/kernels/`](../../families/qwen/kernels/) | HIP implementations split by launch/experiment boundary; graph-pointer attention, decode recurrence, quant GEMV, and fused RMSNorm+SwiGLU have independent translation units. |
-| [`mtp_reference.hpp`](mtp_reference.hpp), [`mtp_reference.cpp`](mtp_reference.cpp) | Stateful CPU oracle for the single-layer MTP graph. |
+| [`mtp_weights.hpp`](mtp_weights.hpp), [`mtp_weights.cpp`](mtp_weights.cpp) | Loads and validates the single-layer MTP weights from a GGUF. |
 | [`hip/mtp/`](hip/mtp/), [`hip/mtp.hpp`](hip/mtp.hpp) | GPU MTP model conversion, executor, and speculative draft backend. |
 | [`dflash_weights.hpp`](dflash_weights.hpp), [`dflash_weights.cpp`](dflash_weights.cpp) | DFlash2 GGUF configuration, tensor binding and validation. The independent operator reference is in `tools/qwen27b/dflash_reference.py`. |
 | [`hip/dflash/`](hip/dflash/), [`hip/dflash.hpp`](hip/dflash.hpp), [`../families/qwen/kernels/dflash_kernels.*`](../../families/qwen/kernels/dflash_kernels.hip) | GPU DFlash / DFlash-2 model, non-causal block attention kernels, 2-tap dynamic convs, bilinear path selector, and speculative draft backend. |

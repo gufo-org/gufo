@@ -24,6 +24,7 @@
 #include "src/models/qwen/hip/executor.hpp"
 #include "src/models/qwen/runner.hpp"
 #include "src/runtime/hip/hip_utils.hpp"
+#include "src/runtime/speculative/speculative_verifier.hpp"
 #include "src/serving/text/inference_backend.hpp"
 #include "tests/models/qwen27b/sampling_cases.hpp"
 #include "tests/support/temporary_directory.hpp"
@@ -73,13 +74,19 @@ bool LoadBackend(
       *error = "DFlash min-draft-tokens error";
     return false;
   }
+  // The same DFlash setup as CreateQwenTextRunner's path-based overload, over
+  // the target model this test already holds.
   std::shared_ptr<const gufo::hip::QwenDFlashGpuModel> dflash_model;
   gufo::speculative::SpeculativeOptions spec_opts;
   if (speculative_config.backend ==
       gufo::server::TextSpeculativeBackend::kDFlash) {
     std::string err;
-    dflash_model = gufo::hip::QwenDFlashGpuModel::Open(
-        speculative_config.draft_model_path, &err);
+    std::shared_ptr<const gufo::core::GgufReader> dflash_reader(
+        gufo::core::GgufReader::OpenFile(speculative_config.draft_model_path,
+                                         &err));
+    if (dflash_reader != nullptr)
+      dflash_model =
+          gufo::hip::QwenDFlashGpuModel::Create(dflash_reader, model, &err);
     if (!dflash_model) {
       if (error)
         *error = "Failed to open DFlash model: " + err;
@@ -87,10 +94,18 @@ bool LoadBackend(
     }
     spec_opts.max_draft_tokens = speculative_config.max_draft_tokens;
     spec_opts.min_draft_tokens = speculative_config.min_draft_tokens;
+    spec_opts.initial_draft_tokens = speculative_config.max_draft_tokens;
+    spec_opts.use_batched_verification = true;
+    spec_opts.retain_frontier_logits = true;
+    spec_opts.enable_adaptive_draft_length = false;
   }
+  const auto dflash_policy =
+      speculative_config.dflash_policy ==
+              gufo::server::TextDFlashDraftPolicy::kFixed
+          ? gufo::speculative::DFlashDraftPolicy::kFixed
+          : gufo::speculative::DFlashDraftPolicy::kAdaptive;
   auto runner = gufo::models::qwen::CreateQwenTextRunner(
-      model, max_context, dflash_model, spec_opts,
-      speculative_config.dflash_policy,
+      model, max_context, dflash_model, spec_opts, dflash_policy,
       disk_cache_config.model_artifact_fingerprint,
       disk_cache_config.draft_model_artifact_fingerprint);
   if (prefill_unit_tokens != 0)
@@ -385,8 +400,8 @@ void CheckGeneratedFrontierReuse(
   std::string error;
   for (const std::size_t count : {1U, 8U}) {
     Backend ar, spec;
-    Expect(ar.load(model, &error, 256, 1), error);
-    Expect(spec.load(model, &error, 256, 1, {}, draft), error);
+    Expect(LoadBackend(ar, model, &error, 256, 1), error);
+    Expect(LoadBackend(spec, model, &error, 256, 1, 0, {}, draft), error);
     const std::vector<gufo::tokenization::ChatMessage> messages{
         {Role::kUser,
          "Explain why careful reasoning and clear examples make technical "
@@ -440,14 +455,16 @@ void CheckGeneratedFrontierReuse(
             speculative ? draft : gufo::server::TextSpeculativeConfig{};
         {
           Backend writer;
-          Expect(writer.load(model, &error, 256, 1, {}, mode, disk), error);
+          Expect(LoadBackend(writer, model, &error, 256, 1, 0, {}, mode, disk),
+                 error);
           const auto root = writer.chat(request(messages), 1, {});
           Expect(
               root.tokens == root_ar.tokens && root.cache_disk_queued_bytes > 0,
               "published-frontier checkpoint was not persisted");
         }
         Backend restored;
-        Expect(restored.load(model, &error, 256, 1, {}, mode, disk), error);
+        Expect(LoadBackend(restored, model, &error, 256, 1, 0, {}, mode, disk),
+               error);
         const auto replay = restored.chat(request(continuation), 24, {});
         Expect(replay.cache_disk_hit && replay.tokens == continued_ar.tokens,
                "disk restore changed pending-token continuation");
@@ -461,8 +478,8 @@ void CheckGeneratedFrontierReuse(
     Backend oracle, forks;
     const auto mode =
         speculative ? draft : gufo::server::TextSpeculativeConfig{};
-    Expect(oracle.load(model, &error, 256, 1, {}, mode), error);
-    Expect(forks.load(model, &error, 256, 4, {}, mode), error);
+    Expect(LoadBackend(oracle, model, &error, 256, 1, 0, {}, mode), error);
+    Expect(LoadBackend(forks, model, &error, 256, 4, 0, {}, mode), error);
     const std::vector<gufo::tokenization::ChatMessage> messages{
         {Role::kUser,
          "Explain why careful reasoning and clear examples make technical "
@@ -513,8 +530,8 @@ void CheckGeneratedFrontierReuse(
     Backend interrupted, reference;
     const auto mode =
         speculative ? draft : gufo::server::TextSpeculativeConfig{};
-    Expect(interrupted.load(model, &error, 256, 1, {}, mode), error);
-    Expect(reference.load(model, &error, 256, 1), error);
+    Expect(LoadBackend(interrupted, model, &error, 256, 1, 0, {}, mode), error);
+    Expect(LoadBackend(reference, model, &error, 256, 1), error);
     const std::vector<gufo::tokenization::ChatMessage> messages{
         {Role::kUser, "Describe a quiet mountain village in detail."}};
     std::size_t pieces = 0;
@@ -647,7 +664,7 @@ int main(int argc, const char* const* argv) {
     bool continuation_only = false;
     bool prefill_cancel_only = false;
     bool logprobs_only = false;
-    auto sampling_policy = gufo::speculative::DFlashDraftPolicy::kAdaptive;
+    auto sampling_policy = gufo::server::TextDFlashDraftPolicy::kAdaptive;
     for (int index = 2; index < argc; ++index) {
       const std::string_view argument = argv[index];
       if (argument == "--full") {
@@ -663,7 +680,7 @@ int main(int argc, const char* const* argv) {
       } else if (argument == "--logprobs-only") {
         logprobs_only = true;
       } else if (argument == "--fixed") {
-        sampling_policy = gufo::speculative::DFlashDraftPolicy::kFixed;
+        sampling_policy = gufo::server::TextDFlashDraftPolicy::kFixed;
       } else if (argument.starts_with("--")) {
         throw std::invalid_argument("unknown Qwen GPU test option");
       } else if (draft_model_path == nullptr) {
@@ -797,7 +814,7 @@ int main(int argc, const char* const* argv) {
                      .max_draft_tokens = 7,
                      .min_draft_tokens = 1,
                      .dflash_policy =
-                         gufo::speculative::DFlashDraftPolicy::kAdaptive,
+                         gufo::server::TextDFlashDraftPolicy::kAdaptive,
                  }),
              error);
       const auto direct_spec = GenerateDirect(*direct, raw_prompt_tokens, 8);
@@ -997,8 +1014,8 @@ int main(int argc, const char* const* argv) {
     Expect(rendered_chat.has_value() && !rendered_chat->empty(),
            "CLI chat prompt rendering");
     const auto chat_prompt = model->GetTokenizer().Encode(*rendered_chat);
-    // Disk spacing keeps the stable message boundary, not the adjacent
-    // assistant opening. Keep this framing oracle independent of the renderer.
+    // The rendered prompt opens with the system and user messages. Keep this
+    // framing oracle independent of the renderer.
     const auto stable_chat_prompt = model->GetTokenizer().Encode(
         "<|im_start|>system\nAnswer with one short sentence.<|im_end|>\n"
         "<|im_start|>user\nName one primary color.<|im_end|>\n");
@@ -1107,7 +1124,8 @@ int main(int argc, const char* const* argv) {
       };
       {
         gufo::server::InferenceBackend writer;
-        Expect(writer.load(model, &error, context, 1, {}, {}, disk_cache),
+        Expect(LoadBackend(writer, model, &error, context, 1, 0, {}, {},
+                           disk_cache),
                error);
         const auto persistent_root =
             writer.chat(cache_request(messages), 2, {});
@@ -1121,15 +1139,18 @@ int main(int argc, const char* const* argv) {
 
       {
         gufo::server::InferenceBackend restarted;
-        Expect(restarted.load(model, &error, context, 1, {}, {}, disk_cache),
+        Expect(LoadBackend(restarted, model, &error, context, 1, 0, {}, {},
+                           disk_cache),
                error);
         const auto restored_continuation =
             restarted.chat(cache_request(continued_messages), 2, {});
         Expect(restored_continuation.cache_hit &&
                    restored_continuation.cache_disk_hit,
                "fresh Qwen backend did not restore its disk prefix");
+        // The writer retained its decode-end frontier (#1183): the root
+        // prompt and the reply that the continuation renders back.
         Expect(restored_continuation.cached_prompt_tokens ==
-                       stable_chat_prompt.size() &&
+                       chat_prompt.size() + direct_chat.size() &&
                    restored_continuation.cached_prompt_tokens <
                        restored_continuation.prompt_tokens,
                "Qwen disk restore did not report its exact reusable prefix");
@@ -1143,8 +1164,8 @@ int main(int argc, const char* const* argv) {
       incompatible_cache.model_artifact_fingerprint = std::string(64, 'b');
       {
         gufo::server::InferenceBackend incompatible;
-        Expect(incompatible.load(model, &error, context, 1, {}, {},
-                                 incompatible_cache),
+        Expect(LoadBackend(incompatible, model, &error, context, 1, 0, {}, {},
+                           incompatible_cache),
                error);
         const auto incompatible_result =
             incompatible.chat(cache_request(continued_messages), 2, {});
@@ -1169,7 +1190,8 @@ int main(int argc, const char* const* argv) {
             GenerateDirect(*direct, continuation_prompt, 8);
 
         gufo::server::InferenceBackend warm_dflash;
-        Expect(warm_dflash.load(model, &error, context, 1, {}, dflash_config),
+        Expect(LoadBackend(warm_dflash, model, &error, context, 1, 0, {},
+                           dflash_config),
                error);
         const auto warm_dflash_root =
             warm_dflash.chat(cache_request(messages), 2, {});
@@ -1185,8 +1207,8 @@ int main(int argc, const char* const* argv) {
 
         {
           gufo::server::InferenceBackend dflash_writer;
-          Expect(dflash_writer.load(model, &error, context, 1, {},
-                                    dflash_config, dflash_disk_cache),
+          Expect(LoadBackend(dflash_writer, model, &error, context, 1, 0, {},
+                             dflash_config, dflash_disk_cache),
                  error);
           const auto persistent_dflash_root =
               dflash_writer.chat(cache_request(messages), 2, {});
@@ -1198,18 +1220,20 @@ int main(int argc, const char* const* argv) {
 
         {
           gufo::server::InferenceBackend restarted_dflash;
-          Expect(restarted_dflash.load(model, &error, context, 1, {},
-                                       dflash_config, dflash_disk_cache),
+          Expect(LoadBackend(restarted_dflash, model, &error, context, 1, 0, {},
+                             dflash_config, dflash_disk_cache),
                  error);
           const auto restored_dflash_continuation =
               restarted_dflash.chat(cache_request(continued_messages), 8, {});
           Expect(restored_dflash_continuation.cache_hit &&
                      restored_dflash_continuation.cache_disk_hit,
                  "fresh DFlash backend did not restore its disk prefix");
+          // Disk restores the generated frontier that the warm backend reuses
+          // from RAM, which covers the whole root prompt.
           Expect(restored_dflash_continuation.cached_prompt_tokens ==
-                         stable_chat_prompt.size() &&
-                     warm_dflash_continuation.cached_prompt_tokens >=
-                         restored_dflash_continuation.cached_prompt_tokens &&
+                         warm_dflash_continuation.cached_prompt_tokens &&
+                     restored_dflash_continuation.cached_prompt_tokens >=
+                         chat_prompt.size() &&
                      restored_dflash_continuation.cached_prompt_tokens <
                          restored_dflash_continuation.prompt_tokens,
                  "DFlash disk restore did not report its exact prefix");
@@ -1227,10 +1251,9 @@ int main(int argc, const char* const* argv) {
         incompatible_dflash_cache.draft_model_artifact_fingerprint =
             std::string(64, 'd');
         gufo::server::InferenceBackend incompatible_dflash;
-        Expect(
-            incompatible_dflash.load(model, &error, context, 1, {},
-                                     dflash_config, incompatible_dflash_cache),
-            error);
+        Expect(LoadBackend(incompatible_dflash, model, &error, context, 1, 0,
+                           {}, dflash_config, incompatible_dflash_cache),
+               error);
         const auto incompatible_dflash_result =
             incompatible_dflash.chat(cache_request(continued_messages), 8, {});
         Expect(!incompatible_dflash_result.cache_hit &&
