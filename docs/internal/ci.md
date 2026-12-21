@@ -165,5 +165,6 @@ caches, but saves none: a tag's objects must not become `main`'s newest cache.
 - **Devlab runners** download the verified bundles that the hosted builds
   produce; Windows uses the bundle from the same workflow run.
 
-Native Windows `check-pr` runs every Windows test from the platform-only build
-with assertions enabled. A MinGW Nix package remains for local use only.
+The native Windows CPU checks build the HIP-off `windows-cpu-test` preset and
+run every CPU test (`windows-cpu-ci`) and the Rust unit tests with assertions
+enabled. A MinGW Nix package remains for local use only.

@@ -63,8 +63,8 @@ linked once. The workspace uses the toolchain pinned in `rust-toolchain.toml`.
 `nix build .#checks.x86_64-linux.rust` checks rustfmt, clippy and all workspace
 unit tests offline. The workspace `rust-version` is the oldest toolchain Gufo
 promises to build with; `nix build .#checks.x86_64-linux.rust-msrv` type-checks
-the workspace with it. `nix flake check` includes both; the CMake `check-pr`
-target does not lint Rust.
+the workspace with it. `nix flake check` includes both; the CMake build does
+not lint Rust. The Windows CPU checks run the same `cargo test`.
 Outside Nix, run:
 
 ```sh
@@ -124,7 +124,7 @@ from libjpeg-turbo, each with the outcome the Rust decoder must return.
 `wav_decode_test` checks PCM16 values, the strict caller's status mapping,
 truncation and limits, and propagation of C++ callback exceptions. Rust WAV
 unit tests cover wider sample formats, float clamping, chunk layouts and limits.
-Both C++ tests run in `check-pr`.
+Both C++ tests run in the CPU suite.
 
 `audio_decode_test` tests `core::DecodeAudio`, `DownmixMono` and `Resample`
 on generated audio: the float value of each WAV encoding (8- to 32-bit PCM,
@@ -134,7 +134,7 @@ clamping, the channel mean, also while decoding (`downmix_mono`), sines through 
 (passband error below 1e-4, stopband rms below 1e-5, soxr's output length),
 small Ogg Opus, live WebM Opus and MP3 fixtures, and the status of each
 rejection. It runs in
-`check-pr`. The resampler and audio decoder crates also have Rust unit tests
+the CPU suite. The resampler and audio decoder crates also have Rust unit tests
 covered by the workspace command above.
 The decoder's tests compare its direct WAV sample conversion with symphonia's
 PCM decoder bit for bit.
@@ -161,14 +161,14 @@ captured from curl, Python requests, Node.js and Go in
 after one of the first three, and unique names reject the repeated `image[]`.
 Every status and message the parser returns, each API's field limit and a
 field consumer's exception are checked too, and a comment lists where 0.33.0
-read forms differently. It runs in `check-pr`; the parser's Rust unit tests
+read forms differently. It runs in the CPU suite; the parser's Rust unit tests
 check the RFC rules and the C ABI.
 
 `websocket_frame_test` checks expected queued messages and reply frames through
 the C ABI: fragments, pings, close codes, UTF-8, length encodings, truncation
 and queue limits. Rust tests cover protocol rejections and buffer reuse;
 `audio_websocket_test` covers sockets. All three parser caller tests run in
-`check-pr`. The frozen C++ decoders and multipart parsers were retired after
+the CPU suite. The frozen C++ decoders and multipart parsers were retired after
 their ports shipped in v0.34.0 or earlier. The audio decoder has no frozen C++ oracle; its independent
 symphonia PCM and numerical resampler checks remain.
 
@@ -188,7 +188,7 @@ each charge of the descriptor budget to its last byte and one byte past it;
 the overrun names the limit, where 0.35.0 reported a malformed or over-long
 entry. Truncations and byte changes must fail with a known message or open
 tensors inside the buffer. GGUF files given as arguments must open and are
-timed. It runs in `check-pr`; the crate's Rust tests cover the check order,
+timed. It runs in the CPU suite; the crate's Rust tests cover the check order,
 the budget and the C ABI.
 
 `safetensors_header_test` checks the Rust safetensors header reader through its
@@ -196,7 +196,7 @@ C++ caller, `safetensors::Parse`, with expected results: tensors and metadata in
 header order, the two-step read without a mapping, tensors without elements,
 the names and sizes of all 22 types, and the reason, member and message of
 rejections. Safetensors files given as arguments must open and are timed. It
-runs in `check-pr`. The crate's Rust tests cover each rule, the check order and
+runs in the CPU suite. The crate's Rust tests cover each rule, the check order and
 the C ABI. Its conformance test reads 20,517 generated files (a grid of
 headers, every truncation of four files and their deterministic mutations). It
 checks each accepted header against the format's rules with the core JSON
@@ -213,7 +213,7 @@ or overflow, halfway cases decided after 768 digits), escapes, surrogates and
 ill-formed UTF-8, the depth limit of 128, a 1 MiB string with bad bytes
 inserted and objects of 5,000 keys. Every allocation of the C++ builder is
 failed once, for a value and for a rejection: its exception must reach the
-caller. It runs in `check-pr`; the crate's Rust tests cover the integer fast
+caller. It runs in the CPU suite; the crate's Rust tests cover the integer fast
 path, the string scan, the switch to a key set, long mantissas that offset
 large exponents, failed allocations and the C ABI.
 
@@ -234,7 +234,7 @@ replaced, before that copy was retired. An intended numeric change records
 them again with `--record`, and the baseline glibc table with
 `GLIBC_TUNABLES=glibc.cpu.hwcaps=-AVX2,-FMA`; `--dump FILE` writes every
 outcome, so diffing the dumps of two builds finds the first change. It runs
-in `check-pr`.
+in the CPU suite.
 
 `json_schema_test` checks expected results of the Rust JSON Schema compiler
 through its C++ callers: `JsonSchemaRegex` with ICU's sets, the string and
@@ -247,7 +247,7 @@ Rejections and the size, nesting, repetition and state limits must give their
 exception and message. String schemas check lengths in codepoints, escapes,
 patterns, formats and canonical mask states; number schemas check bounds,
 exclusivity, `multipleOf`, the plain-decimal spelling and `AcceptValue`. It
-runs in `check-pr`; the crate's Rust tests cover the decimal arithmetic, the
+runs in the CPU suite; the crate's Rust tests cover the decimal arithmetic, the
 keywords, a few languages and rejections, and the C ABI.
 
 `chat_request_test` checks the Rust chat request decoder
@@ -261,7 +261,7 @@ tool choices, reasoning, limits, sampling, stop and format fields, and the
 compatibility check), must give the expected request or rejection (status,
 code and message) and log, under three server settings. A rejected fragment
 leaves its request unchanged, where the 0.35.0 C++ decoders, retired after
-the port shipped in v0.37.0, filled part of it. It runs in `check-pr`; the
+the port shipped in v0.37.0, filled part of it. It runs in the CPU suite; the
 crate's Rust tests cover the check order, the body view the C++ helpers get,
 the C ABI and, under a failing allocator, `NO_MEMORY` instead of an abort for
 copies of large values.
@@ -294,7 +294,7 @@ without checkpoint prompts. An accepted edge body pins its log line (model,
 inputs, tokens, dimensions, encoding and shape), the first embedding value,
 and the inputs and options the runner received. Bodies come from a seeded
 grid over routes, models, input shapes and options, fixed edge bodies at each
-limit and check order, tree mutations and byte edits. It runs in `check-pr`;
+limit and check order, tree mutations and byte edits. It runs in the CPU suite;
 the crate's Rust tests cover audio sniffing, media markers, number edges, the
 C ABI and, under a failing allocator, the parse rejection and `NO_MEMORY`
 instead of an abort.
@@ -309,7 +309,7 @@ the bytes written and streamed, and the whole synthesis request the runner
 received; each outcome is pinned per setting. Bodies come from a seeded grid
 over every member, with valid bodies built for each setting's conditioning,
 fixed edge bodies at each limit and check order, tree mutations and byte
-edits. It runs in `check-pr`; the crate's Rust tests cover number and size
+edits. It runs in the CPU suite; the crate's Rust tests cover number and size
 edges, the voice fallback, callback order, the C ABI and, under a failing
 allocator, the parse rejection instead of an abort.
 
@@ -326,7 +326,7 @@ seed is pinned by its position. Requests come from seeded valid members per
 setting and seeded mutations (dropped, null, retyped, repeated and bound
 members, size strings, adapter lists and truncation), plus fixed edge cases:
 inline and uploaded images, canvases, non-UTF-8 form fields, and the form's
-image, field and size limits. It runs in `check-pr`; the crate's Rust tests
+image, field and size limits. It runs in the CPU suite; the crate's Rust tests
 cover size and number edges, adapter sums, the combined 32-megapixel upload
 limit, the C ABI and, under a failing allocator, rejections instead of an
 abort.
@@ -344,7 +344,7 @@ conditioning, keyframe sources, media types, non-UTF-8 form fields, the
 form's field limits, malformed forms and an upload one byte over 20 MiB.
 `--timing N` also times two large bodies rejected at their last keyframe. It
 exists only when `minimax_h3` is selected, as in the default discovery build;
-it runs in `check-pr`. The crate's Rust tests cover media-type trimming,
+it runs in the CPU suite. The crate's Rust tests cover media-type trimming,
 number edges, check order, callbacks, the C ABI and, under a failing
 allocator, rejections instead of an abort.
 
@@ -360,7 +360,7 @@ kept in `video_jobs_cpp_store.inc`, must still be recovered as that service
 recovered it. Run the test with `--record` and
 `tests/serving/vision/record_transcripts.py` to record the transcripts again
 after an intended change. It exists only when `minimax_h3` is selected and
-runs in `check-pr` on Linux; the crate's Rust tests cover the service with a
+runs in the CPU suite on Linux; the crate's Rust tests cover the service with a
 host fake.
 
 `cache_disk_manifest_test` checks the Rust disk manifest codec and CRC-64
@@ -374,7 +374,7 @@ Incoherent manifests and damaged, re-signed or relabelled bytes throw
 `std::invalid_argument`; the plan rejects only broken structure, not a wrong
 checksum, magic or version. Checksums match recorded CRC-64/ECMA-182 values
 around both checksum paths and chain through their seed. It runs in
-`check-pr`; the crate's Rust tests cover validation, every truncation and bit
+the CPU suite; the crate's Rust tests cover validation, every truncation and bit
 flip, both checksum paths against a bitwise definition, the callbacks and the
 C ABI. `cache_disk_test` checks the store around it.
 
@@ -407,9 +407,11 @@ whole-tree clang-tidy. Missing-model skips remain visible and are not quality
 passes. The workflow cancels superseded runs and has a 25-minute limit.
 
 ```sh
-# Focused CMake contract subset for local iteration (also used on Windows)
+# The same CPU suite through CMake (Windows: windows-cpu-test, windows-cpu-ci,
+# with PYTHONUTF8=1 and the modules in tools/windows/test-requirements.txt)
 cmake --preset cpu-test
-cmake --build --preset pr --parallel 4
+cmake --build --preset cpu-test --parallel 4
+ctest --preset cpu-ci
 
 # Individual CPU check, or explicit qualification tools
 nix build .#checks.x86_64-linux.tests

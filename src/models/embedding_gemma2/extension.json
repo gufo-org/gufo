@@ -128,33 +128,23 @@
   "tests": [
     {
       "target": "embedding_gemma2_config_test",
-      "ctest": "embedding_gemma2_config_test",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "embedding_gemma2_config_test"
     },
     {
       "target": "embedding_gemma2_embeddings_api_test",
-      "ctest": "embedding_gemma2_embeddings_api_test",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "embedding_gemma2_embeddings_api_test"
     },
     {
       "target": "embedding_gemma2_video_processor_test",
-      "ctest": "embedding_gemma2_video_processor_test",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "embedding_gemma2_video_processor_test"
     },
     {
       "target": "embedding_gemma2_image_processor_test",
-      "ctest": "embedding_gemma2_image_processor_test",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "embedding_gemma2_image_processor_test"
     },
     {
       "target": "embedding_gemma2_batch_scheduler_test",
-      "ctest": "embedding_gemma2_batch_scheduler_test",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "embedding_gemma2_batch_scheduler_test"
     }
   ],
   "test_labels": [

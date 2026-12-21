@@ -142,9 +142,8 @@ class GenerateInfrastructureTest(unittest.TestCase):
                     "guide": "docs/models/full-model.md",
                 },
                 "tests": [
-                    {"target": "full_test", "check_pr": True},
-                    {"target": "full_custom", "ctest": "^custom.*", "check_pr": True},
-                    {"target": "full_ignored", "check_pr": False},
+                    {"target": "full_test", "ctest": "full_test"},
+                    {"target": "full_custom", "ctest": "^custom.*"},
                 ],
                 "runtime_libraries": ["libfull.so"],
                 "production_paths": ["src/models/full_model/runtime.cpp"],
@@ -185,25 +184,6 @@ class GenerateInfrastructureTest(unittest.TestCase):
                 "    # END GENERATED VENDORED PATHS\n",
                 encoding="utf-8",
             )
-            (root / "cmake").mkdir(parents=True)
-            (root / "cmake/Checks.cmake").write_text(
-                "# cmake\n"
-                "  # BEGIN GENERATED MODEL PR TARGETS\n"
-                "old\n"
-                "  # END GENERATED MODEL PR TARGETS\n"
-                "# BEGIN GENERATED MODEL CTEST OVERRIDES\n"
-                "old\n"
-                "# END GENERATED MODEL CTEST OVERRIDES\n",
-                encoding="utf-8",
-            )
-
-            # Generate Checks.cmake
-            checks_cmake = GEN.generate_checks_cmake(root, manifests)
-            self.assertIn("full_test", checks_cmake)
-            self.assertIn("full_custom", checks_cmake)
-            self.assertNotIn("full_ignored", checks_cmake)
-            self.assertIn("list(REMOVE_ITEM gufo_pr_tests\n  full_custom)", checks_cmake)
-            self.assertIn('list(APPEND gufo_pr_tests\n  "^custom.*")', checks_cmake)
 
             # Generate check-docs.py
             docs_py = GEN.generate_check_docs(root, manifests)
@@ -254,12 +234,6 @@ class GenerateInfrastructureTest(unittest.TestCase):
             )
             (root / "tools/ci/check-format.py").write_text(
                 "    # BEGIN GENERATED VENDORED PATHS\n    # END GENERATED VENDORED PATHS\n",
-                encoding="utf-8",
-            )
-            (root / "cmake").mkdir(parents=True)
-            (root / "cmake/Checks.cmake").write_text(
-                "  # BEGIN GENERATED MODEL PR TARGETS\n  # END GENERATED MODEL PR TARGETS\n"
-                "# BEGIN GENERATED MODEL CTEST OVERRIDES\n# END GENERATED MODEL CTEST OVERRIDES\n",
                 encoding="utf-8",
             )
             (root / "tests/functional").mkdir(parents=True)

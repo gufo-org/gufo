@@ -115,15 +115,11 @@
   "tests": [
     {
       "target": "qwen3_reranker_probe_test",
-      "ctest": "qwen3_reranker\\.probe",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "qwen3_reranker\\.probe"
     },
     {
       "target": "qwen3_reranker_prompt_test",
-      "ctest": "qwen3_reranker\\.prompt",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "qwen3_reranker\\.prompt"
     }
   ],
   "test_labels": [

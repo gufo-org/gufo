@@ -1639,6 +1639,5 @@ if (BUILD_TESTING)
 endif()
 
 if (BUILD_TESTING)
-  include(cmake/Checks.cmake)
   gufo_check_test_labels()
 endif()

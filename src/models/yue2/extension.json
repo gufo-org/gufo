@@ -143,9 +143,7 @@
   "tests": [
     {
       "target": "yue2_cpu_test",
-      "ctest": "yue2_cpu_test",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "yue2_cpu_test"
     }
   ],
   "test_labels": [

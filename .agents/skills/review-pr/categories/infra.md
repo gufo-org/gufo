@@ -33,7 +33,8 @@ design.
 - **Tests.**
   - A moved line must not move an assertion out of the block it guards
     (#810).
-  - New CTest targets go in the PR suite list in `cmake/Checks.cmake`.
+  - A new CPU test runs on Windows too; only a test that cannot gets
+    `if(NOT WIN32)` around its target.
   - Tests selected by `nix flake check` stay fast and deterministic.
 - **Build.**
   - Linux keeps building when a Windows fix lands (#775).
@@ -51,7 +52,7 @@ design.
 
 - Run `actionlint` with no new findings. Dry-run prune and cleanup scripts
   against the live cache list with deletes stubbed out (#1384, #1385, #1389).
-- Run `nix build .#checks.x86_64-linux.pr` or `cmake --build --preset pr`,
+- Run `nix build .#checks.x86_64-linux.tests` or `ctest --preset cpu-ci`,
   plus `check-format.py`, and `check-docs.py` for docs.
 - Measure the wall time a new suite or test adds, before and after (#1284).
 - Separate runner faults from source faults. "No space left on device" on a

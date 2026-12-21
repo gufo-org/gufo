@@ -65,9 +65,9 @@ nix develop -c cmake --build --preset gpu-test --target <test-target>
 nix develop -c ctest --preset gpu-full -R '^<test-name>$' --output-on-failure
 ```
 
-The same CMake/CTest commands work outside Nix. `cmake --build --preset pr`
-runs the focused contract subset after configuring `cpu-test`; `nix flake check`
-runs the canonical CPU/repository gate. Full CPU checks,
+The same CMake/CTest commands work outside Nix. `ctest --preset cpu-ci` runs
+every CPU test after building `cpu-test`, as Linux and Windows CI do;
+`nix flake check` runs the canonical CPU/repository gate. Full CPU checks,
 sanitisers, GPU/operator/model checks and H3 quality tools remain available
 locally; see [docs/internal/testing.md](docs/internal/testing.md). Do not run full model sweeps,
 video generation or duplicate suites for routine edits. A missing-model skip

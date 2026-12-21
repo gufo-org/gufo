@@ -27,7 +27,7 @@ contributors are in [AGENTS.md](../../AGENTS.md).
 | `src/tooling/logit_compare` | Test-only logit comparison helpers |
 | `tests` | Maintained fixtures and focused checks, mirroring `src` |
 | `tools` | CI entrypoints, profiling, microbenchmarks, offline evaluation and reference runners |
-| `cmake` | Shared CMake modules, including the hosted `check-pr` selection |
+| `cmake` | Shared CMake modules |
 | `docs` | Public pages; `docs/internal` holds developer documents and per-model evidence (see [docs/AGENTS.md](../AGENTS.md)) |
 | `.devops/nix` | Production package, reference packages and server configuration |
 | `.github/workflows` | Hosted CI definition |
@@ -89,8 +89,8 @@ preprocessed host pass and each GPU target's device pass to the cache key.
 | `cpu-test` | RelWithDebInfo | Host-only tests, no HIP |
 | `cpu-sanitizer` | Debug + ASan/UBSan | Host memory and undefined-behavior diagnostics |
 
-Build preset `pr` configures against `cpu-test` and runs the hosted contract
-target `check-pr`. Test presets: `cpu-test` (label `cpu`), `cpu-sanitizer`,
+Test presets: `cpu-ci` (every CPU test, as CI runs them; `windows-cpu-ci` on
+Windows), `cpu-test` (label `cpu`), `cpu-sanitizer`,
 `gpu-fast` (excludes `slow` and `external-model`), `gpu-full` (complete GPU
 tree) and `qwen-gpu-kernel-oracle`. Definitions live in
 [CMakePresets.json](../../CMakePresets.json).
@@ -155,9 +155,9 @@ of its directory, `tests/<layer>/<component>/` (the root `CMakeLists.txt` adds
 that directory), or in the model's `src/models/<model>/tests/`, and give
 it labels: `cpu` if it is built without HIP, otherwise `hip` (configure fails
 on a test with neither or both), plus model, subsystem and cost labels such as
-`slow` or `external-model`. Labels use hyphens, not underscores. Add cheap host contracts to `gufo_pr_targets`
-in [cmake/Checks.cmake](../../cmake/Checks.cmake) only when they belong in every PR;
-model oracles stay out of the hosted set.
+`slow` or `external-model`. Labels use hyphens, not underscores. Every CPU test
+runs in CI on Linux and Windows; a test that cannot run on Windows is not built
+there (`if(NOT WIN32)` around its target).
 
 **A model.** Follow [writing an extension](../writing-extensions.md): create
 `src/models/<model>` with `extension.json`, `extension.cmake` and a

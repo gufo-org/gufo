@@ -201,12 +201,12 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(self.models('new-unclassified-file'), self.models('CMakeLists.txt'))
 
     def test_hosted_check_list_selects_no_model(self):
-        # cmake/Checks.cmake lists the hosted CPU suite, which CI runs itself.
-        self.assertEqual(self.models('cmake/Checks.cmake'), set())
-        self.assertEqual(self.models('cmake/Checks.cmake', 'src/models/embedding_gemma2/hip/ops.hip'),
+        # Hosted CPU test sources, which CI runs itself, select no model.
+        self.assertEqual(self.models('tests/cli/bench/bench_test.cpp'), set())
+        self.assertEqual(self.models('tests/cli/bench/bench_test.cpp', 'src/models/embedding_gemma2/hip/ops.hip'),
                          {'embedding-gemma2', 'embedding-gemma2-npu'})
         self.assertEqual(self.models('cmake/toolchains/windows-therock.cmake'), self.models('CMakeLists.txt'))
-        # Its CPU test sources need no model either; the code they test still selects.
+        # Other hosted test sources select none either; the code they test still does.
         self.assertEqual(self.models('tests/serving/api/openai_chat_test.cpp', 'tests/serving/api/http_server_test.cpp'), set())
         self.assertEqual(self.models('tests/serving/api/openai_chat_test.cpp', 'src/serving/api/openai_chat.cpp'),
                          {'flash-next-q4', 'qwen27-q4', 'inkling-2-mini', 'nemochonk-nano', 'qwen4-35b-a3b-q4'})

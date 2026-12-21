@@ -65,7 +65,7 @@ designs.
     `platform_mapped_file_test`, `continuation_disk_store_test`), and the
     `cache` suite on the Linux-only commit (#734, #752). Say plainly that
     Windows is untested.
-- **Linux gate.** Run `cmake --build --preset pr`, `cpu-sanitizer` for leaf
+- **Linux gate.** Run `ctest --preset cpu-ci`, `cpu-sanitizer` for leaf
   tests, and a format check with `-Wall` clean (#738, #805). Tests must detect
   the bug: distinct page contents catch wrong offsets (#805).
 - **NPU.**

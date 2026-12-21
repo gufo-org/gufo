@@ -135,13 +135,6 @@
       "name": "gpu-test",
       "displayName": "RDNA 3.5 GPU Tests",
       "configurePreset": "gpu-test"
-    },
-    {
-      "name": "pr",
-      "configurePreset": "cpu-test",
-      "targets": [
-        "check-pr"
-      ]
     }
   ],
   "testPresets": [
@@ -165,6 +158,37 @@
           "label": "cpu"
         }
       }
+    },
+    {
+      "name": "cpu-ci-base",
+      "hidden": true,
+      "description": "Every registered CPU test except the H3 qualification tools and the model-backed serving benchmark",
+      "output": {
+        "outputOnFailure": true
+      },
+      "filter": {
+        "exclude": {
+          "label": "h3-qualification",
+          "name": "^serving_bench_test$"
+        }
+      },
+      "execution": {
+        "jobs": 4,
+        "timeout": 180,
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "cpu-ci",
+      "displayName": "All CPU Tests",
+      "inherits": "cpu-ci-base",
+      "configurePreset": "cpu-test"
+    },
+    {
+      "name": "windows-cpu-ci",
+      "displayName": "All Windows CPU Tests",
+      "inherits": "cpu-ci-base",
+      "configurePreset": "windows-cpu-test"
     },
     {
       "name": "gpu-full",

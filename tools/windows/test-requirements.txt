@@ -1,0 +1,8 @@
+# Python modules the CPU tests import (functional_harness_test, the
+# qwen3_tts reference artifacts and the GGUF tools tests), for Python 3.12.
+# The same versions as the Nix CPU check environment (flake.nix); update both
+# together. Used by windows-build.yml's CPU checks part.
+httpx==0.28.1
+jsonschema==4.26.0
+numpy==2.5.4
+openai==2.53.0
