@@ -46,7 +46,6 @@
       "libGL.so.1": "HIP's OpenGL interoperability; Gufo shares no OpenGL objects.",
       "libamdhip64.so": "A link-time name in the clang driver inside libclang-cpp; the code object manager links no programs against HIP.",
       "libstdc++.so": "A link-time name in the clang driver inside libclang-cpp.",
-      "libvulkan.so.1": "FFmpeg's Vulkan hardware frames; Gufo's FFmpeg decodes and encodes in software.",
       "libOpenCL.so": "x264's OpenCL lookahead (--opencl), which Gufo never requests.",
       "libarcher.so": "LLVM OpenMP's ThreadSanitizer tool, opened only when OMP_TOOL_LIBRARIES names it."
     }
