@@ -296,9 +296,9 @@
             ];
           };
 
-          cargoSetup = import ./.devops/nix/rust-cargo.nix {
+          cargoSetup = (import ./.devops/nix/rust-cargo.nix {
             inherit (pkgsSys) lib rustPlatform;
-          };
+          }).setup;
 
           # sccache's local storage supports one server. Build in a private
           # snapshot, then publish immutable entries atomically with rsync.
