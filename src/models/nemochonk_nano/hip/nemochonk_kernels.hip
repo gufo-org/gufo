@@ -50,13 +50,13 @@ __device__ inline void Fp4x4(std::uint32_t nib, float (&out)[4]) {
 }
 
 template<int kTokens, int kRows = kGemvRowsPerWave, int kWaves = kGemvWaves,
-         bool kExact = false>
+         bool kExact = false, int kK = 0>
 __global__ __launch_bounds__(kWaves* kWave) void GemvQ8Kernel(
     const std::int8_t* __restrict__ qs, const __half* __restrict__ d, int n,
     int k, int ldq, const float* __restrict__ x, int ldx, float* __restrict__ y,
     int ldy, int rows, int ep) {
   __shared__ float4 sx[kTokens >= 3 ? kTokens : 1][4][kWave];
-  GemvQ8Rows<kTokens, kRows, kWaves, kExact>(
+  GemvQ8Rows<kTokens, kRows, kWaves, kExact, kK>(
       static_cast<int>(blockIdx.x) * kWaves * kRows,
       static_cast<int>(blockIdx.y) * kTokens,
       static_cast<int>(threadIdx.x) % kWave,
@@ -3938,14 +3938,24 @@ void GemvQ8(hipStream_t s, const Q8Matrix& w, const float* x, int ldx, float* y,
             int ldy, int rows, Epilogue ep) {
   if (rows <= 0)
     return;
-  const auto run = [&]<int kTokens, int kRows, int kWaves, bool kExact>() {
+  const auto run = [&]<int kTokens, int kRows, int kWaves, bool kExact,
+                       int kK = 0>() {
     const dim3 grid(Blocks(w.n, kWaves * kRows), Blocks(rows, kTokens));
-    GemvQ8Kernel<kTokens, kRows, kWaves, kExact><<<grid, kWaves * kWave, 0, s>>>(
-        w.qs, w.d, w.n, w.k, w.ldq, x, ldx, y, ldy, rows, static_cast<int>(ep));
+    GemvQ8Kernel<kTokens, kRows, kWaves, kExact, kK>
+        <<<grid, kWaves * kWave, 0, s>>>(w.qs, w.d, w.n, w.k, w.ldq, x, ldx, y,
+                                         ldy, rows, static_cast<int>(ep));
   };
   const bool one_row =
       (w.n >= 3072 && w.n <= 4736) && (rows == 1 || w.k <= 4096);
   const auto dispatch_small = [&]<int kTokens, bool kExact>() {
+    if constexpr (kTokens <= 2) {
+      // One row a wave, the stripe loop unrolled: every shape at k 3072
+      // streams 2-4% faster at one or two rows.
+      if (w.k == 3072) {
+        run.template operator()<kTokens, 1, 8, kExact, 3072>();
+        return;
+      }
+    }
     if (one_row)
       run.template operator()<kTokens, 1, 8, kExact>();
     else
