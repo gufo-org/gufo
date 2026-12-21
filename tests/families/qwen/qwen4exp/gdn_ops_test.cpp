@@ -1093,6 +1093,41 @@ void CheckFusedDecode(std::uint32_t tokens, bool rollback) {
            "upload F16 alpha/beta weights");
   std::vector<std::vector<float>> reference;
   std::vector<std::uint8_t> reference_q8;
+  // The second F16 pass can read exactly the available projection prefix.
+  HipBuffer<std::uint8_t> next(std::size_t{tokens} * kVHeads * 8192);
+  CheckHip(hipMemset(next.get(), 0xA5, next.bytes()), "projection prefix");
+  // At both width limits, compare the deferred Z rows with a complete
+  // vector projection. Poison the corresponding original rows before use.
+  const bool split = rollback && (tokens == 2 || tokens == 8);
+  constexpr auto rows = q::GdnZTail::kRows;
+  constexpr auto cols = q::GdnZTail::kCols;
+  HipBuffer<std::uint8_t> zw(split ? rows * (cols / 32) * 34 : 1);
+  HipBuffer<std::uint8_t> zx(split ? tokens * (cols / 32) * 36 : 1);
+  HipBuffer<float> tail(split ? tokens * rows : 1);
+  if (split) {
+    std::vector<std::uint8_t> blocks(zw.bytes());
+    std::uint32_t seed = 0xA712BEU;
+    for (std::size_t b = 0; b < blocks.size(); b += 34) {
+      const auto d =
+          static_cast<std::uint16_t>(0x1800U | (NextRandom(&seed) & 0x83ffU));
+      std::memcpy(blocks.data() + b, &d, 2);
+      for (unsigned j = 0; j < 32; ++j)
+        blocks[b + 2 + j] = static_cast<std::uint8_t>(NextRandom(&seed));
+    }
+    CheckHip(
+        hipMemcpy(zw.get(), blocks.data(), zw.bytes(), hipMemcpyHostToDevice),
+        "Z weights");
+    if (qwen4exp_mmq_quantize_q8_1(d_ab_x.get(), zx.get(), tokens, cols,
+                                   nullptr) ||
+        qwen4exp_mmq_q8_0_dense_vec_preq(zw.get(), nullptr, zx.get(),
+                                         tail.get(), rows, tokens, cols,
+                                         nullptr))
+      throw std::runtime_error("Z reference projection failed");
+    CheckHip(hipMemcpy2D(d_z.get() + kZ - rows, kZ * sizeof(float), tail.get(),
+                         rows * sizeof(float), rows * sizeof(float), tokens,
+                         hipMemcpyDeviceToDevice),
+             "reference Z rows");
+  }
   // Route 0 is the separate launches; the fused launch runs twice, the
   // second on the counters the first one left.
   int reference_format = -1;
@@ -1141,6 +1176,14 @@ void CheckFusedDecode(std::uint32_t tokens, bool rollback) {
     // The reference of a projecting route is the fused launch on SmallGemm's
     // gates; the route itself reads the gates it projects.
     const bool reference_pass = reference.empty();
+    q::GdnZTail deferred;
+    if (route == 6 && split) {
+      deferred = {zw.get(), zx.get(), tail.get()};
+      CheckHip(hipMemset(tail.get(), 0xff, tail.bytes()), "reset Z tail");
+      CheckHip(hipMemset2D(d_z.get() + kZ - rows, kZ * sizeof(float), 0xff,
+                           rows * sizeof(float), tokens),
+               "invalidate original Z tail");
+    }
     if (!q::GatedDeltaNet(
             d_qkv.get(), kChannels, d_z.get(), kZ,
             project && !reference_pass ? d_ab_out.get() : d_alpha_beta.get(),
@@ -1150,10 +1193,13 @@ void CheckFusedDecode(std::uint32_t tokens, bool rollback) {
             conv_snapshots, tokens, kKHeads, kVHeads, kDim, kKernel, false,
             false, kEps, nullptr, nullptr, {}, 0, d_q8.get(), nullptr,
             route == 0 ? nullptr : fused.get(),
-            project && !reference_pass ? projection : q::GdnAlphaBeta{}))
+            project && !reference_pass ? projection : q::GdnAlphaBeta{}, {},
+            route == 6 ? next.get() : nullptr, deferred))
       throw std::runtime_error("fused GDN decode launch failed");
     CheckHip(hipDeviceSynchronize(), "fused GDN synchronization");
     std::vector<std::vector<float>> results;
+    if (split)
+      results.push_back(Download(&tail, tokens * rows));
     if (project)
       results.push_back(Download(reference_pass ? &d_alpha_beta : &d_ab_out,
                                  alpha_beta.size()));

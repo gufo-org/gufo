@@ -453,10 +453,19 @@ static int moe_vector_projection(int weight_type, const void* W,
                 : nullptr;
   int32_t* const slot_of_rank = by_expert ? sorted_ids + n_tokens : nullptr;
   int32_t* const down_runs = by_expert ? slot_of_rank + n_tokens : nullptr;
+  // Both K-quant down kernels use the same slot order and run boundaries.
+  // Leave caller-provided routes and forced benchmark paths untouched.
+  const bool fuse_runs =
+      by_expert && !routes &&
+      (type == GGML_TYPE_Q5_K || type == GGML_TYPE_Q6_K) && K == 512 &&
+      M == 2048 && n_tokens >= 16 && n_tokens <= 64 && g_moe_down_route == -1 &&
+      ggml_hip_info().devices[dev].cc == GGML_HIP_CC_OFFSET_AMD + 0x1151 &&
+      ggml_hip_info().devices[dev].warp_size == 32;
   if (by_expert) {
     quantize_row_q8_1_by_expert_hip(X_f32, ids, (void*)src1_q8_1_ptr,
                                     sorted_ids, slot_of_rank, K, K,
-                                    ne10_padded, n_tokens, stream);
+                                    ne10_padded, n_tokens, stream,
+                                    fuse_runs ? down_runs : nullptr);
     err = hipGetLastError();
     if (err != hipSuccess) {
       fprintf(stderr, "%s: quantize_row_q8_1_by_expert_hip failed: %s\n", tag,
@@ -503,7 +512,7 @@ static int moe_vector_projection(int weight_type, const void* W,
       mul_mat_vec_moe_down_runs_dispatch(W, type, input, sorted_ids,
                                          slot_of_rank, down_runs, out_f32, K,
                                          M, n_tokens, input_stride, stream,
-                                         routes != nullptr)) {
+                                         routes != nullptr || fuse_runs)) {
     err = hipGetLastError();
     if (err != hipSuccess) {
       fprintf(stderr, "%s: down run launch failed: %s\n", tag,
@@ -669,7 +678,16 @@ extern "C" int qwen4exp_mmq_moe_gated_vec_routed(
     int weight_type, const void* gate, const void* up, const float* x,
     const void* x_q8, const int32_t* ids, int32_t* groups, float* out, int m,
     int k, int tokens, int experts, int experts_used, hipStream_t stream) {
-  if (!groups || tokens <= MMVQ_MAX_BATCH_SIZE) {
+  const bool narrow = tokens >= 4 && tokens <= MMVQ_MAX_BATCH_SIZE &&
+                      m == 512 && k == 2048 && experts_used == 8 &&
+                      (weight_type == GGML_TYPE_Q4_K ||
+                       weight_type == GGML_TYPE_Q5_K);
+  if (narrow) {
+    const auto& device = ggml_hip_info().devices[ggml_hip_get_device()];
+    if (device.cc != GGML_HIP_CC_OFFSET_AMD + 0x1151 || device.warp_size != 32)
+      return -1;
+  }
+  if (!groups || (tokens <= MMVQ_MAX_BATCH_SIZE && !narrow)) {
     fprintf(stderr, "qwen4exp_mmq_moe_gated_vec_routed: bad arguments\n");
     return -1;
   }

@@ -1,6 +1,7 @@
 #include "qwen4exp_mmq_prelude.h"
 namespace qwen4exp_mmq {
 #include "quantize.hpp"
+#include "moe_route.hpp"
 #include <cstdint>
 
 __launch_bounds__(HIP_QUANTIZE_BLOCK_SIZE, 1)
@@ -53,18 +54,78 @@ static __global__ void quantize_q8_1(
     y[ib].ds = make_half2(d, d*sumq);
 }
 
+// One extra block builds the runs directly from the router IDs. It must not
+// read another block's results: it owns both order arrays, while the other
+// blocks compute their own destination ranks and write only the Q8 rows.
+static __device__ void quantize_down_runs(
+        const int32_t * ids, int32_t * sorted_ids, int32_t * slot_of_rank,
+        int32_t * runs, unsigned slots) {
+    constexpr unsigned max_slots = 64;
+    static_assert(HIP_QUANTIZE_BLOCK_SIZE == 4 * max_slots);
+    __shared__ int32_t raw[max_slots];
+    __shared__ int32_t lengths[max_slots];
+    __shared__ int wave_counts[2];
+    const unsigned t = threadIdx.x;
+    const unsigned slot = t / 4;
+    if (t < slots)
+        raw[t] = ids[t];
+    __syncthreads();
+
+    // Four lanes per slot. Each byte counts at most 64 items, so these
+    // additions reduce rank, offset within the expert and size without carry.
+    const int32_t id = slot < slots ? raw[slot] : 0;
+    unsigned counts = 0;
+    for (unsigned j = t % 4; j < slots; j += 4) {
+        const bool same = raw[j] == id;
+        const bool prior = same && j < slot;
+        counts += (raw[j] < id || prior) + (unsigned(prior) << 8) +
+                  (unsigned(same) << 16);
+    }
+    counts += __shfl_xor(counts, 1);
+    counts += __shfl_xor(counts, 2);
+    if (t % 4 == 0 && slot < slots) {
+        const unsigned rank = counts & 255;
+        const unsigned prior = (counts >> 8) & 255;
+        const unsigned size = counts >> 16;
+        sorted_ids[rank] = id;
+        slot_of_rank[rank] = slot;
+        lengths[rank] = prior % kMoeDownRun ? 0 : min(unsigned(kMoeDownRun), size - prior);
+    }
+    __syncthreads();
+
+    // Compact the leaders in rank order, including runs crossing wave 32.
+    const unsigned lane = t % 32;
+    const int length = t < slots ? lengths[t] : 0;
+    const uint32_t leaders = static_cast<uint32_t>(__ballot(length != 0));
+    if (t < max_slots && lane == 0)
+        wave_counts[t / 32] = __popc(leaders);
+    __syncthreads();
+    if (t == 0)
+        runs[0] = wave_counts[0] + wave_counts[1];
+    if (length != 0) {
+        const int before = __popc(leaders & ((1u << lane) - 1));
+        runs[1 + before + (t >= 32 ? wave_counts[0] : 0)] = t | (length << 16);
+    }
+}
+
 // quantize_q8_1 for one-expert slot rows (the decode down projection's
 // view). Slot i1 is written at its rank among the slots ordered by expert
 // and then slot, so slots that share an expert are adjacent; the first
 // column block also records each rank's expert and source slot. Every row
 // keeps quantize_q8_1's values; only its position changes.
+template<bool build_runs>
 __launch_bounds__(HIP_QUANTIZE_BLOCK_SIZE, 1)
 static __global__ void quantize_q8_1_by_expert(
         const float * __restrict__ x, const int32_t * __restrict__ ids,
         void * __restrict__ vy, int32_t * __restrict__ sorted_ids,
         int32_t * __restrict__ slot_of_rank, const int64_t ne00,
-        const int64_t s01, const int64_t ne0, const int slots) {
-    const int i1 = blockIdx.y;
+        const int64_t s01, const int64_t ne0, const int slots,
+        int32_t * __restrict__ runs) {
+    if (build_runs && blockIdx.y == 0) {
+        quantize_down_runs(ids, sorted_ids, slot_of_rank, runs, slots);
+        return;
+    }
+    const int i1 = blockIdx.y - build_runs;
     const int lane = threadIdx.x % 32;
     const int32_t expert = ids[i1];
     int rank = 0;
@@ -75,7 +136,7 @@ static __global__ void quantize_q8_1_by_expert(
             j < slots && (other < expert || (other == expert && j < i1)))));
     }
 
-    if (blockIdx.x == 0 && threadIdx.x == 0) {
+    if (!build_runs && blockIdx.x == 0 && threadIdx.x == 0) {
         sorted_ids[rank] = expert;
         slot_of_rank[rank] = i1;
     }
@@ -225,13 +286,19 @@ void quantize_row_q8_1_hip(
 void quantize_row_q8_1_by_expert_hip(
         const float * x, const int32_t * ids, void * vy, int32_t * sorted_ids,
         int32_t * slot_of_rank, const int64_t ne00, const int64_t s01,
-        const int64_t ne0, const int slots, hipStream_t stream) {
+        const int64_t ne0, const int slots, hipStream_t stream, int32_t * runs) {
     GGML_ASSERT(ne0 % QK8_1 == 0 && slots > 0);
+    if (runs) {
+        GGML_ASSERT(ne00 == 512 && s01 == 512 && ne0 == 512 && slots >= 16 && slots <= 64);
+        quantize_q8_1_by_expert<true><<<dim3(1, slots + 1), HIP_QUANTIZE_BLOCK_SIZE, 0, stream>>>(
+            x, ids, vy, sorted_ids, slot_of_rank, 512, 512, 512, slots, runs);
+        return;
+    }
     const int64_t block_num_x = ne0 <= 1024 ? 1 : (ne0 + HIP_QUANTIZE_BLOCK_SIZE - 1) / HIP_QUANTIZE_BLOCK_SIZE;
     const dim3 num_blocks(block_num_x, slots, 1);
     const dim3 block_size(HIP_QUANTIZE_BLOCK_SIZE, 1, 1);
-    quantize_q8_1_by_expert<<<num_blocks, block_size, 0, stream>>>(
-        x, ids, vy, sorted_ids, slot_of_rank, ne00, s01, ne0, slots);
+    quantize_q8_1_by_expert<false><<<num_blocks, block_size, 0, stream>>>(
+        x, ids, vy, sorted_ids, slot_of_rank, ne00, s01, ne0, slots, nullptr);
 }
 
 void quantize_mmq_q8_1_hip(

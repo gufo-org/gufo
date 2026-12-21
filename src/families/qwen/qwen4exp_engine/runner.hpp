@@ -87,6 +87,38 @@ template<typename FitFn>
   return shared_held.value_or(shared_fallback.value_or(8));
 }
 
+struct SessionRows {
+  std::uint32_t copy{8};
+  std::uint32_t frontier{0};
+};
+
+/// Copy width and pinned frontier rows per session. The pinned rows only save
+/// a copy, so they must not cost admission: keeps the most rows
+/// (`max_frontier`, 1 or 0) whose SelectCopyRows width, fit and full-context
+/// sessions are no worse than without them. `fit(frontier, rows)` prices one
+/// choice.
+template<typename FitFn>
+[[nodiscard]] inline SessionRows SelectSessionRows(std::uint32_t max_copy,
+                                                   std::uint32_t max_frontier,
+                                                   FitFn&& fit) {
+  const auto select = [&](std::uint32_t frontier) {
+    return SelectCopyRows(
+        max_copy, [&](std::uint32_t rows) { return fit(frontier, rows); });
+  };
+  const std::uint32_t copy = select(0);
+  const CopyRowFit base = fit(0, copy);
+  for (const std::uint32_t frontier : {max_frontier, 1U}) {
+    if (frontier == 0 || select(frontier) != copy)
+      continue;
+    const CopyRowFit pinned = fit(frontier, copy);
+    if (pinned.fit.kind == base.fit.kind &&
+        pinned.fit.full_sessions == base.fit.full_sessions &&
+        pinned.from_held == base.from_held)
+      return {copy, frontier};
+  }
+  return {copy, 0};
+}
+
 #if defined(ENGINE_ENABLE_HIP)
 /// The serving runner of the model `traits` describes, launching through
 /// `ops` (both outlive the runner), over a GGUF artifact.

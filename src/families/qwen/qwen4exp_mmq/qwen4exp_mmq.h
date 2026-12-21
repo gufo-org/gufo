@@ -132,13 +132,23 @@ int qwen4exp_mmq_q8_0p_screen_head_preq(const void* W, const void* X_q8,
 // Gate/up of 9-64 tokens over expert groups the caller already wrote from
 // ids (RouterBatch; moe_route.hpp's layout, counters included). x_q8, when
 // set, is x quantized as quantize_row_q8_1 does it. Same results as
-// qwen4exp_mmq_moe_gated_vec.
+// qwen4exp_mmq_moe_gated_vec. For gfx1151 Q4_K/Q5_K 512 x 2048 with eight
+// slots, 4-8 tokens take RouterFused's narrow layout instead: one record
+// per slot (expert, mask per token), then a count and its anchor indices.
 int qwen4exp_mmq_moe_gated_vec_routed(int weight_type, const void* gate,
                                       const void* up, const float* x,
                                       const void* x_q8, const int32_t* ids,
                                       int32_t* groups, float* out, int m,
                                       int k, int tokens, int experts,
                                       int experts_used, hipStream_t stream);
+// gfx1151 Wave32, 4..8 tokens with 8 slots each, Q5_K/Q6_K 512 -> 2048.
+// scratch: 576 bytes per slot. groups: aligned int4 array, count in x of
+// record zero, then (expert, first slot, low slot mask, high slot mask).
+int qwen4exp_mmq_moe_down_vec_masks(int weight_type, const void* W,
+                                    const float* x, void* scratch,
+                                    const int32_t* groups, float* out,
+                                    int slots, hipStream_t stream);
+
 // The down projection of `slots` one-expert rows (qwen4exp_mmq_moe_vec with
 // one expert per row) with the slot order and runs the caller already wrote
 // from ids: order holds sorted_ids[slots], slot_of_rank[slots], runs.

@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
+#include "src/runtime/hip/arch.hpp"
 #include "tests/support/parallel_for.hpp"
 
 namespace q = gufo::models::qwen4exp::rocm;
@@ -756,17 +757,22 @@ void ReportVectorAccuracy() {
   }
 }
 
-void CheckVectorGrouping(bool down = false) {
+enum class VectorShape { kGate, kDown, kNarrowGate };
+
+void CheckVectorGrouping(VectorShape shape) {
   constexpr int experts = 8;
-  const int cols = down ? 640 : 2560;
-  const int tokens = down ? 640 : 64;
-  const int used = down ? 1 : 3;
+  const bool down = shape == VectorShape::kDown;
+  const bool narrow = shape == VectorShape::kNarrowGate;
+  const int cols = down ? 640 : narrow ? 2048 : 2560;
+  const int tokens = down ? 640 : narrow ? 8 : 64;
+  const int used = down ? 1 : narrow ? 8 : 3;
   constexpr std::size_t guard = 16;
   constexpr float poison = -1234567.0F;
   const std::vector<q::WeightType> formats =
-      down ? std::vector{q::WeightType::kQ5_1, q::WeightType::kQ8_0}
-           : std::vector{q::WeightType::kQ4_K, q::WeightType::kQ5_K,
-                         q::WeightType::kQ5_1, q::WeightType::kQ8_0};
+      down     ? std::vector{q::WeightType::kQ5_1, q::WeightType::kQ8_0}
+      : narrow ? std::vector{q::WeightType::kQ4_K, q::WeightType::kQ5_K}
+               : std::vector{q::WeightType::kQ4_K, q::WeightType::kQ5_K,
+                             q::WeightType::kQ5_1, q::WeightType::kQ8_0};
   std::vector<float> x(tokens * cols);
   std::uint32_t seed = 37;
   // Mix ordinary and small activations: saturated SwiGLU alone misses
@@ -786,7 +792,9 @@ void CheckVectorGrouping(bool down = false) {
   }
   auto* dx = Upload(x);
   auto* di = Upload(ids);
-  for (int rows : {down ? 2560 : 64, down ? 2561 : 65}) {
+  const int first_rows = down ? 2560 : narrow ? 512 : 64;
+  const int last_rows = narrow ? first_rows : first_rows + 1;
+  for (int rows = first_rows; rows <= last_rows; ++rows) {
     std::vector<Experts> weights, paired_weights;
     if (down) {
       weights = {MakeQ5_1(experts, rows, cols, 17),
@@ -794,12 +802,16 @@ void CheckVectorGrouping(bool down = false) {
       paired_weights = {MakeQ5_1(experts, rows, cols, 79),
                         MakeQ8_0(experts, rows, cols, 83)};
     } else {
-      weights = {
-          MakeQ4K(experts, rows, cols, 11), MakeQ5K(experts, rows, cols, 13),
-          MakeQ5_1(experts, rows, cols, 17), MakeQ8_0(experts, rows, cols, 23)};
-      paired_weights = {
-          MakeQ4K(experts, rows, cols, 71), MakeQ5K(experts, rows, cols, 73),
-          MakeQ5_1(experts, rows, cols, 79), MakeQ8_0(experts, rows, cols, 83)};
+      weights = {MakeQ4K(experts, rows, cols, 11),
+                 MakeQ5K(experts, rows, cols, 13)};
+      paired_weights = {MakeQ4K(experts, rows, cols, 71),
+                        MakeQ5K(experts, rows, cols, 73)};
+      if (!narrow) {
+        weights.push_back(MakeQ5_1(experts, rows, cols, 17));
+        weights.push_back(MakeQ8_0(experts, rows, cols, 23));
+        paired_weights.push_back(MakeQ5_1(experts, rows, cols, 79));
+        paired_weights.push_back(MakeQ8_0(experts, rows, cols, 83));
+      }
     }
     const std::size_t count = tokens * used * rows;
     const std::vector<float> dirty(count + 2 * guard, poison);
@@ -857,6 +869,8 @@ void CheckVectorGrouping(bool down = false) {
                              30, 40, 79, 80, 160, 319, 640}
                : std::vector{2, 3, 4, 7, 8, 9, 16, 31, 32, 33, 64};
       for (int n : widths) {
+        if (n > tokens)
+          break;
         CheckHip(hipMemcpy(batch, dirty.data(), dirty.size() * sizeof(float),
                            hipMemcpyHostToDevice),
                  "poison batched output");
@@ -899,7 +913,7 @@ void CheckVectorGrouping(bool down = false) {
         q::Swiglu(scalar + guard, paired_scalar + guard, count, nullptr);
         const auto gated_reference = Download(scalar, dirty.size());
         const auto gated_widths =
-            !down && formats[f] == q::WeightType::kQ4_K
+            !down && !narrow && formats[f] == q::WeightType::kQ4_K
                 ? std::vector{1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 31, 32, 33, 64}
                 : std::vector{1, 2, 3, 4, 5, 6, 7, 8};
         for (int n : gated_widths) {
@@ -1006,6 +1020,8 @@ void CheckGatedDecodeShape() {
     for (int t = 0; t < tokens; ++t)
       for (int j = 0; j < used; ++j)
         ids[t * used + j] = (t * 3 + j * 7) % experts;
+    ids[1] = -1;
+    ids[2] = ids[0];
     auto* wa = Upload(a.packed);
     auto* wb = Upload(b.packed);
     auto* dx = Upload(x);
@@ -1021,6 +1037,7 @@ void CheckGatedDecodeShape() {
         throw std::runtime_error("single-token gated launch failed");
     const auto reference = Download(single, count);
     for (int n = 2; n <= tokens; ++n) {
+      CheckHip(hipMemset(batch, 0xff, count * sizeof(float)), "hipMemset");
       if (qwen4exp_mmq_moe_gated_vec(static_cast<int>(type), wa, wb, dx, di,
                                      batch, rows, cols, n, experts, used,
                                      nullptr))
@@ -1048,8 +1065,54 @@ void CheckGatedDecodeShape() {
   }
 }
 
-/// Verification batches past eight rows (Qwen4's 512 x 2048 gate/up, top-8)
-/// take the split routes: a row's gate/up output must equal its single-token
+// Wide Q8_0 uses per-slot masks, even when RouterBatch has already written
+// split groups for the same ids. Check both ends of its 9..16-row range.
+void CheckWideQ8Routing() {
+  constexpr int used = 8, rows = 64, cols = 512, tokens = 16;
+  constexpr int slots = tokens * used;
+  constexpr int type = static_cast<int>(q::WeightType::kQ8_0);
+  auto* gate = Upload(MakeQ8_0(used, rows, cols, 101).packed);
+  auto* up = Upload(MakeQ8_0(used, rows, cols, 202).packed);
+  std::vector<float> x(tokens * cols);
+  std::uint32_t seed = 77;
+  for (auto& v : x)
+    v = Uniform(&seed, 0.05F);
+  auto* dx = Upload(x);
+  // Every token uses all eight experts. The split records occupy only the
+  // start of each list, not the grouped kernel's anchor count.
+  auto* router = Upload(std::vector<float>(used * cols));
+  auto* logits = Upload(std::vector<float>(slots));
+  auto* weights = Upload(std::vector<float>(slots));
+  auto* ids = Upload(std::vector<std::int32_t>(slots));
+  auto* groups = Upload(std::vector<std::int32_t>(2 + 2 * slots * 18));
+  auto* order = Upload(std::vector<std::int32_t>(3 * slots + 1));
+  auto* state = Upload(std::vector<std::uint8_t>(q::RouterBatchStateBytes()));
+  auto* reference = Upload(std::vector<float>(slots * rows));
+  auto* routed = Upload(std::vector<float>(slots * rows));
+  for (int n : {9, tokens}) {
+    const auto count = n * used * rows;
+    CheckHip(hipMemset(routed, 0xff, count * sizeof(float)), "clear routed");
+    if (!q::RouterBatch(router, q::WeightType::kF32, dx, logits, ids, weights,
+                        n, used, cols, used, used, state, groups, order,
+                        nullptr) ||
+        qwen4exp_mmq_moe_gated_vec(type, gate, up, dx, ids, reference, rows,
+                                   cols, n, used, used, nullptr) ||
+        qwen4exp_mmq_moe_gated_vec_routed(type, gate, up, dx, nullptr, ids,
+                                          groups, routed, rows, cols, n, used,
+                                          used, nullptr))
+      throw std::runtime_error("wide routed Q8_0 launch failed");
+    if (std::memcmp(Download(reference, count).data(),
+                    Download(routed, count).data(), count * sizeof(float)))
+      throw std::runtime_error("wide routed Q8_0 changed the gated output");
+  }
+  for (void* p :
+       std::array<void*, 12>{gate, up, dx, router, logits, weights, ids, groups,
+                             order, state, reference, routed})
+    CheckHip(hipFree(p), "wide Q8_0 free");
+}
+
+/// Check both sides of the grouped and split-route dispatch boundaries.
+/// A row's gate/up output must equal its single-token
 /// launch bit for bit, whatever batch it shares, or the text of a request
 /// would depend on its neighbours and on its own draft lengths.
 void CheckGatedWideShape() {
@@ -1071,6 +1134,8 @@ void CheckGatedWideShape() {
     for (int t = 0; t < tokens; ++t)
       for (int j = 0; j < used; ++j)
         ids[t * used + j] = (t % 4 == 0 ? j * 3 : t * 5 + j * 11) % experts;
+    ids[1] = -1;
+    ids[2] = ids[0];
     auto* wa = Upload(a.packed);
     auto* wb = Upload(b.packed);
     auto* dx = Upload(x);
@@ -1085,7 +1150,8 @@ void CheckGatedWideShape() {
               experts, used, nullptr))
         throw std::runtime_error("single-token gated launch failed");
     const auto reference = Download(single, count);
-    for (const int n : {9, 12, 16, 24, 32}) {
+    for (const int n : {2, 3, 4, 5, 6, 7, 8, 9, 12, 16, 24, 32}) {
+      CheckHip(hipMemset(batch, 0xff, count * sizeof(float)), "hipMemset");
       if (qwen4exp_mmq_moe_gated_vec(static_cast<int>(type), wa, wb, dx, di,
                                      batch, rows, cols, n, experts, used,
                                      nullptr))
@@ -1105,7 +1171,7 @@ void CheckGatedWideShape() {
       }
     }
     std::cout << TypeName(type)
-              << " gated 512x2048 top-8: 9..32 tokens equal per-token "
+              << " gated 512x2048 top-8: 2..32 tokens equal per-token "
                  "launches\n";
     for (void* p : {static_cast<void*>(wa), static_cast<void*>(wb),
                     static_cast<void*>(dx), static_cast<void*>(di),
@@ -1229,7 +1295,9 @@ void CheckQ6KHeadWmma() {
                                std::to_string(old[i]));
     worst = std::max(worst, diff);
   }
-  for (const int n : {2, 7, 8, 9, 15, 16, 17, 20, 24, 31, 32}) {
+  for (const int n : {2,  3,  4,  5,  6,  7,  8,  9,  10, 11,
+                      12, 13, 14, 15, 16, 17, 20, 24, 31, 32}) {
+    CheckHip(hipMemset(batch, 0xff, count * sizeof(float)), "hipMemset");
     if (qwen4exp_mmq_q6_K_head_wmma_preq(dw, dq, batch, rows, n, cols, nullptr))
       throw std::runtime_error("multi-input WMMA head launch failed");
     const auto out = Download(batch, count);
@@ -1756,6 +1824,64 @@ bool CheckQ6KGateUp() {
   return ok;
 }
 
+/// Compare the slot masks with the per-slot kernel, including a run across
+/// bit 31, an expert only in the upper half, and a dropped slot.
+void CheckMaskedDown() {
+  hipDeviceProp_t prop;
+  int device;
+  CheckHip(hipGetDevice(&device), "device");
+  CheckHip(hipGetDeviceProperties(&prop, device), "device properties");
+  if (!gufo::hip::IsStrixHalo(prop.gcnArchName) || prop.warpSize != 32)
+    return;
+  constexpr int slots = 64, rows = 2048, cols = 512, experts = 3;
+  std::vector<std::int32_t> ids(slots, 0);
+  ids[2] = -1;
+  ids[31] = ids[32] = 1;
+  ids[40] = ids[63] = 2;
+  std::vector<std::int32_t> groups{4, 0, 0, 0};
+  for (int first : {0, 2, 31, 40}) {
+    const int id = ids[first];
+    std::uint64_t mask = 0;
+    for (int j = 0; j < slots; ++j)
+      if (id >= 0 && ids[j] == id)
+        mask |= std::uint64_t{1} << j;
+    groups.insert(groups.end(), {id, first, static_cast<std::int32_t>(mask),
+                                 static_cast<std::int32_t>(mask >> 32)});
+  }
+  std::uint32_t seed = 0xD04510U;
+  std::vector<float> x(slots * cols);
+  for (auto& v : x)
+    v = Uniform(&seed, 2.0F);
+  auto* di = Upload(ids);
+  auto* dg = Upload(groups);
+  auto* dx = Upload(x);
+  auto* dq =
+      Upload(std::vector<std::uint8_t>(qwen4exp_mmq_q8_1_bytes(slots, cols)));
+  for (auto type : {q::WeightType::kQ5_K, q::WeightType::kQ6_K}) {
+    const int t = static_cast<int>(type);
+    auto* dw = Upload(MakePacked(type, experts, rows, cols, seed));
+    auto* ref = Upload(std::vector<float>(slots * rows, -1.0F));
+    auto* out = Upload(std::vector<float>(slots * rows, 1.0F));
+    if (qwen4exp_mmq_moe_down_vec_route(t, dw, dx, di, ref, rows, cols, slots,
+                                        experts, 0, nullptr) != 0 ||
+        qwen4exp_mmq_moe_down_vec_masks(t, dw, dx, dq, dg, out, slots,
+                                        nullptr) != 0)
+      throw std::runtime_error("masked down launch failed");
+    const auto expected = Download(ref, slots * rows);
+    const auto actual = Download(out, slots * rows);
+    if (std::memcmp(expected.data(), actual.data(),
+                    actual.size() * sizeof(float)))
+      throw std::runtime_error("masked down differs from per-slot projection");
+    (void)hipFree(dw);
+    (void)hipFree(ref);
+    (void)hipFree(out);
+  }
+  (void)hipFree(dq);
+  (void)hipFree(dx);
+  (void)hipFree(dg);
+  (void)hipFree(di);
+}
+
 /// One token's gate/up launch that also quantizes the down input
 /// (qwen4exp_mmq_moe_gated_down_vec) against the separate gate/up and down
 /// launches, bit for bit, at Qwen4-35B-A3B's shapes for every down format.
@@ -1824,6 +1950,42 @@ bool CheckFusedDownInput() {
                   << (same_d ? "same" : "differs") << ", counters "
                   << (cleared ? "zero" : "left set") << '\n';
       ok = same_g && same_d && cleared && ok;
+      // Catch-up keeps the second of two rows. Its Q5_K experts must also
+      // match the grouped route, whether the other row shares them or not.
+      if (gate_type == q::WeightType::kQ5_K &&
+          down_type == q::WeightType::kQ5_K) {
+        auto pair = x;
+        pair.insert(pair.begin(), hidden, 0.0F);
+        auto* inputs = Upload(pair);
+        auto* gates = Upload(std::vector<float>(2 * used * ff));
+        auto* outputs = Upload(std::vector<float>(2 * used * hidden));
+        for (const int offset : {0, 1, 16}) {
+          auto slots = ids;
+          for (auto& id : slots)
+            id = (id + offset) % experts;
+          slots.insert(slots.end(), ids.begin(), ids.end());
+          auto* routes = Upload(slots);
+          if (qwen4exp_mmq_moe_gated_vec(static_cast<int>(gate_type), dg, du,
+                                         inputs, routes, gates, ff, hidden, 2,
+                                         experts, used, nullptr) ||
+              qwen4exp_mmq_moe_vec(static_cast<int>(down_type), dd, gates,
+                                   routes, outputs, hidden, ff, 2 * used,
+                                   experts, 1, nullptr))
+            throw std::runtime_error("two-row routed launch failed");
+          const auto g = Download(gates + used * ff, used * ff);
+          const auto d = Download(outputs + used * hidden, used * hidden);
+          if (std::memcmp(g.data(), Download(g_fused, g.size()).data(),
+                          g.size() * sizeof(float)) ||
+              std::memcmp(d.data(), Download(d_fused, d.size()).data(),
+                          d.size() * sizeof(float)))
+            throw std::runtime_error(
+                "catch-up changed the retained expert row");
+          CheckHip(hipFree(routes), "pair routes free");
+        }
+        CheckHip(hipFree(inputs), "pair inputs free");
+        CheckHip(hipFree(gates), "pair gates free");
+        CheckHip(hipFree(outputs), "pair outputs free");
+      }
       for (void* p : {static_cast<void*>(dg), static_cast<void*>(du),
                       static_cast<void*>(dd), static_cast<void*>(dx),
                       static_cast<void*>(di), xq, static_cast<void*>(counters),
@@ -1843,6 +2005,7 @@ int main() {
     CheckQ6KHeadWidths();
     CheckQ6KHeadWmma();
     CheckGatedWideShape();
+    CheckWideQ8Routing();
     bool routes = true;
     for (const auto gate : {q::WeightType::kQ4_K, q::WeightType::kQ5_K})
       for (const auto down : {q::WeightType::kQ5_1, q::WeightType::kQ8_0})
@@ -1862,12 +2025,14 @@ int main() {
       throw std::runtime_error("Q6_K vector rows drifted from the reference");
     if (!CheckQ6KGateUp())
       throw std::runtime_error("Q6_K gate/up vector routes failed");
+    CheckMaskedDown();
     if (!CheckFusedDownInput())
       throw std::runtime_error(
           "fused down input differs from separate launches");
     ReportVectorAccuracy();
-    CheckVectorGrouping();
-    CheckVectorGrouping(true);
+    CheckVectorGrouping(VectorShape::kGate);
+    CheckVectorGrouping(VectorShape::kNarrowGate);
+    CheckVectorGrouping(VectorShape::kDown);
     CheckPairedMmq();
     bool ok = true;
     // Gate/up view: 64 experts, top-10, 640 x 2560 Q4_K.

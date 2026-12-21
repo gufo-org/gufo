@@ -289,14 +289,14 @@ void CheckRouter(int tokens, int experts, int used, int pattern) {
 
 /// A decode pass's router as one launch (RouterFusedKernel) against SmallGemm
 /// and RouterTopK: every logit, id and weight byte, twice on the same counters.
-template<typename Weight>
+template<typename Weight, bool grouped = false>
 void CheckRouterFused(gufo::models::qwen4exp::rocm::WeightType type,
                       std::uint32_t tokens) {
   namespace q = gufo::models::qwen4exp::rocm;
-  constexpr std::uint32_t kRows = 513;
-  constexpr std::uint32_t kCols = 2560;
-  constexpr std::uint32_t kExperts = 512;
-  constexpr std::uint32_t kTop = 10;
+  constexpr std::uint32_t kCols = grouped ? 2048 : 2560;
+  constexpr std::uint32_t kExperts = grouped ? 256 : 512;
+  constexpr std::uint32_t kRows = kExperts + 1;
+  constexpr std::uint32_t kTop = grouped ? 8 : 10;
   std::uint32_t seed = 0x70C7E400U + tokens;
   const auto next = [&] {
     seed ^= seed << 13;
@@ -323,6 +323,11 @@ void CheckRouterFused(gufo::models::qwen4exp::rocm::WeightType type,
   CheckHip(hipMalloc(&d_x, x.size() * sizeof(float)), "router input");
   CheckHip(hipMalloc(&state, q::RouterFusedStateBytes()), "router state");
   CheckHip(hipMemset(state, 0, q::RouterFusedStateBytes()), "router state");
+  std::int32_t* groups = nullptr;
+  const auto group_words =
+      slot_count * q::kRouterDownOffset + 4 * (slot_count + 1);
+  if constexpr (grouped)
+    CheckHip(hipMalloc(&groups, group_words * sizeof(*groups)), "groups");
   for (int route = 0; route < 2; ++route) {
     CheckHip(hipMalloc(&d_logits[route], logit_bytes), "router logits");
     CheckHip(hipMalloc(&d_weights[route], slot_count * sizeof(float)),
@@ -358,13 +363,59 @@ void CheckRouterFused(gufo::models::qwen4exp::rocm::WeightType type,
     CheckHip(hipMemset(d_logits[1], 0xFF, logit_bytes), "clear logits");
     CheckHip(hipMemset(d_ids[1], 0xFF, slot_count * 4), "clear ids");
     if (!q::RouterFused(d_w, type, d_x, d_logits[1], d_ids[1], d_weights[1],
-                        tokens, kRows, kCols, kExperts, kTop, state, nullptr))
+                        tokens, kRows, kCols, kExperts, kTop, state, nullptr,
+                        nullptr, groups))
       throw std::runtime_error("fused router declined a decode shape");
     CheckHip(hipDeviceSynchronize(), "fused router");
     if (download(1) != reference)
       throw std::runtime_error("fused router differs at " +
                                std::to_string(tokens) + " rows");
+    if constexpr (grouped) {
+      std::vector<std::int32_t> ids(slot_count), records(group_words);
+      CheckHip(hipMemcpy(ids.data(), d_ids[0], slot_count * sizeof(*groups),
+                         hipMemcpyDeviceToHost),
+               "reference ids");
+      CheckHip(hipMemcpy(records.data(), groups, group_words * sizeof(*groups),
+                         hipMemcpyDeviceToHost),
+               "group records");
+      const auto* list = records.data() + slot_count * (tokens + 1);
+      const auto* down = records.data() + slot_count * q::kRouterDownOffset;
+      int leaders = 0;
+      for (std::size_t a = 0; a < slot_count; ++a) {
+        const auto* record = records.data() + a * (tokens + 1);
+        const bool first =
+            std::find(ids.begin(), ids.begin() + a, ids[a]) == ids.begin() + a;
+        if (record[0] != (first ? ids[a] : -1))
+          throw std::runtime_error("incorrect router group leader");
+        if (!first)
+          continue;
+        if (list[++leaders] != static_cast<int>(a))
+          throw std::runtime_error("incorrect router anchor order");
+        const auto* desc = down + 4 * leaders;
+        std::uint64_t slots = 0;
+        for (std::size_t j = 0; j < slot_count; ++j)
+          if (ids[j] == ids[a])
+            slots |= std::uint64_t{1} << j;
+        if (desc[0] != ids[a] || desc[1] != static_cast<int>(a) ||
+            static_cast<std::uint32_t>(desc[2]) !=
+                static_cast<std::uint32_t>(slots) ||
+            static_cast<std::uint32_t>(desc[3]) != slots >> 32)
+          throw std::runtime_error("incorrect router down slots");
+        for (std::uint32_t t = 0; t < tokens; ++t) {
+          int mask = 0;
+          for (std::uint32_t j = 0; j < kTop; ++j)
+            if (ids[t * kTop + j] == ids[a])
+              mask |= 1 << j;
+          if (record[t + 1] != mask)
+            throw std::runtime_error("incorrect router slot mask");
+        }
+      }
+      if (list[0] != leaders || down[0] != leaders)
+        throw std::runtime_error("incorrect router anchor count");
+    }
   }
+  if constexpr (grouped)
+    (void)hipFree(groups);
   for (int route = 0; route < 2; ++route) {
     (void)hipFree(d_logits[route]);
     (void)hipFree(d_weights[route]);
@@ -607,6 +658,10 @@ int main() {
       namespace q = gufo::models::qwen4exp::rocm;
       CheckRouterFused<float>(q::WeightType::kF32, tokens);
       CheckRouterFused<_Float16>(q::WeightType::kF16, tokens);
+      if (tokens >= 4) {
+        CheckRouterFused<float, true>(q::WeightType::kF32, tokens);
+        CheckRouterFused<_Float16, true>(q::WeightType::kF16, tokens);
+      }
     }
     std::cout << "Fused router against separate launches: passed\n";
     for (std::uint32_t tokens : {9U, 10U, 13U, 16U, 17U, 24U, 31U, 64U}) {

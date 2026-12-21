@@ -27,6 +27,27 @@ inline constexpr float kMtpAloneGateProbability = 0.75F;
 /// expected accepted token returns.
 inline constexpr float kMtpBatchDropProbability = 0.6F;
 
+// After two unverified drafts, a different continuation of their pair
+// from every occurrence in the prompt can signal a stray branch. Ignore
+// ambiguous pairs and the answer itself: fields in repeated records vary.
+[[nodiscard]] inline bool MtpPromptConflict(
+    std::span<const std::int32_t> prompt,
+    std::span<const std::int32_t> chain) noexcept {
+  if (chain.size() < 4)  // anchor, two drafts and their continuation
+    return false;
+  prompt = prompt.last(std::min<std::size_t>(prompt.size(), 512));
+  const auto tail = chain.last<3>();
+  std::int32_t expected = -1;
+  for (std::size_t i = 2; i < prompt.size(); ++i) {
+    if (prompt[i - 2] != tail[0] || prompt[i - 1] != tail[1])
+      continue;
+    if (expected >= 0 && expected != prompt[i])
+      return false;
+    expected = prompt[i];
+  }
+  return expected >= 0 && expected != tail[2];
+}
+
 /// The occupancy an unplanned draft cycle is priced at, or 0 for the
 /// configured session count. Greedy output does not depend on the width, and
 /// an unseeded sampled request has nothing to replay, so both price at the
@@ -47,6 +68,8 @@ struct MtpLengthState {
   std::uint32_t probe_delay{0};
   std::uint32_t failed_depths{0};
 };
+
+enum class MtpBackoff { kDefault, kSoloGreedy, kPlannedGreedy };
 
 // Length depends on committed acceptance history, never request timings.
 // Only the first rejected draft is an observed failure; its unverified tail
@@ -94,7 +117,7 @@ public:
   void Observe(std::size_t accepted, std::size_t drafted,
                std::uint32_t context = 0, std::uint32_t concurrency = 0,
                bool sampled_subset = false,
-               bool recover_backoff = false) noexcept {
+               MtpBackoff backoff = MtpBackoff::kDefault) noexcept {
     if (drafted == 0)
       return;
     drafted = std::min<std::size_t>(drafted, limit_);
@@ -121,14 +144,24 @@ public:
         std::max<std::uint32_t>(state_.explored_depth, observed);
     if (accepted < drafted)
       state_.failed_depths |= 1U << accepted;
-    if (BestLength(limit_, context, concurrency, sampled_subset) == 0)
+    if (BestLength(limit_, context, concurrency, sampled_subset) == 0) {
+      // The first-position estimate has only four observations' worth of
+      // history. A brief dip can otherwise suppress an entire easy span.
+      // Alone, keep probing down to half the break-even acceptance rate
+      // for one draft; persistent misses still trigger the full AR interval.
+      if (backoff == MtpBackoff::kSoloGreedy) {
+        const auto costs = MtpCycleCosts(*costs_, context, 1);
+        const float extra = (costs[1] - costs[0]) / costs[0];
+        if (Probability(0) > 0.5F * extra)
+          return;
+      }
       state_.retry_tokens = 16;
-    else if (recover_backoff)
+    } else if (backoff == MtpBackoff::kPlannedGreedy) {
       // A jointly planned greedy batch can keep observing neural proposals
       // while the session's older AR backoff is active. Profitable new
       // evidence supersedes that decision before the session decodes alone.
-      // Ordinary and sampled callers retain their established AR interval.
       state_.retry_tokens = 0;
+    }
   }
 
   void ObserveArToken() noexcept {

@@ -18,8 +18,17 @@ bool Executor::Run(Session& session, std::uint64_t key, bool graph,
   const auto body = [&] {
     struct Join {
       const Executor* executor;
-      ~Join() { executor->JoinPrefetch(); }
-    } join{this};
+      bool prefetch;
+      ~Join() {
+        executor->JoinPrefetch();
+        executor->decode_prefetch_ = prefetch;
+      }
+    } join{this, decode_prefetch_};
+    // On Halo the extra weight stream slows both eager MTP passes and
+    // graph replay. Keep the shared expert overlap and next-step prefetch.
+    if (!prefill_phase && halo_mtp_ && session.mtp_enabled_ &&
+        default_stages_ && !session.lora_ && config().hidden_size == 2048)
+      decode_prefetch_ = false;
     return pass();
   };
   // A batch shape runs eagerly once before it is captured: the first pass
@@ -110,6 +119,27 @@ bool Executor::Run(Session& session, std::uint64_t key, bool graph,
   return !synchronize || Drained("forward", error_msg);
 }
 
+// Both the target and the predictor stage their uploads in the same pinned
+// buffers. A cancelled or throwing pass can still be reading those inputs or
+// writing the mapped frontier. Successful passes already drain the stream.
+struct Executor::PinnedInputGuard {
+  const Executor* executor;
+  hipStream_t stream;
+  bool completed{false};
+  ~PinnedInputGuard() {
+    if (!completed) {
+      if (executor->ple_pending_)
+        (void)executor->WaitPle(nullptr);
+      (void)hipStreamSynchronize(stream);
+      // The next forward must not reuse this pass's deferred scratch.
+      executor->defer_residual_ = false;
+      executor->res_deferred_ = false;
+      executor->moe_pending_ = false;
+      executor->DropReadyQ8();
+    }
+  }
+};
+
 bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
                        std::uint32_t n_logits, float* logits, ForwardMode mode,
                        std::string* error_msg,
@@ -133,7 +163,8 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
   if (mode == ForwardMode::kPrefill) {
     prefetch_next_ = next;
   }
-  const bool speculative = mode == ForwardMode::kVerify;
+  const bool speculative =
+      mode == ForwardMode::kVerify || mode == ForwardMode::kVerifyShared;
   PrefillPhase phase(mode == ForwardMode::kPrefill);
   selected_logits_ = nullptr;
   wide_rows_ = 0;
@@ -213,28 +244,7 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
   }
   if (speculative && !EnsureRollback(session, n - 1, error_msg))
     return false;
-  // Failed eager/captured work can still be reading pinned inputs, and the
-  // n-gram reader can still be writing pinned rows. Drain both before another
-  // request reuses those buffers, and drop the pass's deferred residual, MoE
-  // and Q8 state so the next pass does not consume it. Successful forwards
-  // already synchronize below and need no additional wait.
-  struct PinnedInputGuard {
-    const Executor* executor;
-    hipStream_t stream;
-    bool completed{false};
-    ~PinnedInputGuard() {
-      if (!completed) {
-        if (executor->ple_pending_)
-          (void)executor->WaitPle(nullptr);
-        (void)hipStreamSynchronize(stream);
-        // The next forward must not reuse this pass's deferred scratch.
-        executor->defer_residual_ = false;
-        executor->res_deferred_ = false;
-        executor->moe_pending_ = false;
-        executor->DropReadyQ8();
-      }
-    }
-  } pinned_inputs{this, stream_};
+  PinnedInputGuard pinned_inputs{this, stream_};
   // Start the disk rows before protecting checkpoint rows, which can commit
   // device pages: layer 0 alone cannot hide the whole read.
   if (session.continuation_hooks_) {
@@ -371,13 +381,20 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
       return false;
     screen_mask_set_ = !screen_exact.empty();
   }
+  // Bit 39 distinguishes the session's mapped Q6_K output address from
+  // ordinary verification, which must preserve the host frontier.
+  const bool shared = mode == ForwardMode::kVerifyShared &&
+                      session.mapped_frontier_ && !plan && !defer_rows_ &&
+                      !logits && n_logits == n && n >= 2 && n <= kVecBatch &&
+                      n <= max_speculative();
   const std::uint64_t key =
       static_cast<std::uint64_t>(n) |
       (static_cast<std::uint64_t>(n_logits) << 16) |
       (static_cast<std::uint64_t>(speculative) << 32) |
       (static_cast<std::uint64_t>(sparse) << 33) |
       (std::uint64_t{logits != nullptr} << 34) | (std::uint64_t{chain} << 36) |
-      (std::uint64_t{fused_steer} << 37) | (std::uint64_t{screen} << 38);
+      (std::uint64_t{fused_steer} << 37) | (std::uint64_t{screen} << 38) |
+      (std::uint64_t{shared} << 39);
   if (fused_steer &&
       session.steer_graph_identity_ != plan->SteeringGraphIdentity()) {
     for (auto it = session.graphs_.begin(); it != session.graphs_.end();) {
@@ -403,16 +420,23 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
       return ForwardBody(session, n, 0, false, speculative, sparse, start_pos,
                          graph_pool_grid, 0, first_layer, error_msg);
     };
+    // A single layer before PLE is cheaper to enqueue directly on Halo.
+    // Keep the split and pool grid: the long suffix still replays and
+    // must see the same scratch layout after the prefix.
+    const bool direct_prefix = halo_mtp_ && default_stages_ && !plan &&
+                               session.mtp_enabled_ && speculative &&
+                               first_layer == 1 && c.hidden_size == 2048;
     constexpr std::uint64_t kPrefixKey = std::uint64_t{1} << 35;
-    if (!Run(session, key | kPrefixKey, graph, prefix, error_msg, false)) {
+    if (!Run(session, key | kPrefixKey, !direct_prefix, prefix, error_msg,
+             false, !direct_prefix)) {
       return false;
     }
   }
   const auto body = [&] {
     return ForwardBody(session, n, n_logits, logits != nullptr, speculative,
                        sparse, start_pos, graph ? graph_pool_grid : pool_grid,
-                       first_layer, c.num_layers, error_msg, checkpoints,
-                       graph) &&
+                       first_layer, c.num_layers, error_msg, checkpoints, graph,
+                       shared ? session.mapped_frontier_ : nullptr) &&
            (plan == nullptr || n_logits == 0 ||
             ReadLoraStatus(s_.logits, n_logits, error_msg));
   };
@@ -445,6 +469,8 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
     screened_rows_ = n_logits;
     screened_inputs_ = session.screen_inputs_;
   }
+  if (shared)
+    selected_logits_ = session.mapped_frontier_;
   if (chain) {
     if (flush) {
       session.chain_start_ =
@@ -699,9 +725,10 @@ void Executor::CaptureDflash(
   dflash_last_[wide ? 1 : 0] = f;
 }
 
-bool Executor::TargetHead(std::uint32_t rows, bool packed,
-                          std::string* error) const {
-  auto* logits = packed ? batch_logits_ : s_.logits;
+bool Executor::TargetHead(std::uint32_t rows, bool packed, std::string* error,
+                          float* logits) const {
+  if (logits == nullptr)
+    logits = packed ? batch_logits_ : s_.logits;
   const auto& head = model_->output();
   if (screen_inputs_ != nullptr && !packed) {
     // The screened head (Forward's screen_top) of the vector route Dense
@@ -748,7 +775,7 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
                            std::uint32_t first_layer, std::uint32_t end_layer,
                            std::string* error_msg,
                            std::span<PrefillCheckpoint* const> checkpoints,
-                           bool embeddings_ready) const {
+                           bool embeddings_ready, float* shared_logits) const {
   UseYarn(session);
   const Config& c = config();
   if (first_layer == 0) {
@@ -1005,7 +1032,7 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
     const auto rows =
         static_cast<std::uint32_t>(batched_heads ? head_rows : n_logits);
     if (!HcMix(head, head_in, false, s_.mixed, nullptr, rows, error_msg) ||
-        !TargetHead(rows, false, error_msg)) {
+        !TargetHead(rows, false, error_msg, shared_logits)) {
       return false;
     }
     for (std::size_t i = 0; batched_heads && i < checkpoints.size(); ++i) {
@@ -1207,17 +1234,19 @@ bool Executor::Rollback(Session& session, std::uint32_t keep,
         std::min(session.blocks_, end / c.compress_ratio), session.blocks_);
   }
   session.spec_tokens_ = 0;
-  float* staging = logits != nullptr ? StagingRow(logits, error_msg) : nullptr;
-  if (logits != nullptr && staging == nullptr)
-    return false;
-  if (logits != nullptr &&
-      !Check(hipMemcpyAsync(
-                 staging,
-                 VerificationLogits() +
-                     static_cast<std::size_t>(keep - 1) * c.vocab_size,
-                 c.vocab_size * sizeof(float), hipMemcpyDeviceToHost, stream_),
-             "frontier download", error_msg)) {
-    return false;
+  const bool direct =
+      logits != nullptr && logits == session.pinned_frontier_ && !defer_rows_;
+  const auto download = [&](float* destination) {
+    const auto offset = static_cast<std::size_t>(keep - 1) * c.vocab_size;
+    return Check(hipMemcpyAsync(destination, VerificationLogits() + offset,
+                                c.vocab_size * sizeof(float),
+                                hipMemcpyDeviceToHost, stream_),
+                 "frontier download", error_msg);
+  };
+  if (logits != nullptr && !direct) {
+    float* staging = StagingRow(logits, error_msg);
+    if (staging == nullptr || !download(staging))
+      return false;
   }
   if (keep == n && logits == nullptr) {
     return true;
@@ -1347,10 +1376,14 @@ bool Executor::Rollback(Session& session, std::uint32_t keep,
   // A deferred frontier row is copied by FlushDeferredRows.
   if (defer_rows_)
     return true;
+  // A session-owned transfer cannot outlive an early rollback failure.
+  // Start it only once the remaining operation is the stream drain.
+  if (direct && !download(logits))
+    return false;
   if (!Check(hipStreamSynchronize(stream_), "rollback", error_msg)) {
     return false;
   }
-  if (logits != nullptr) {
+  if (logits != nullptr && !direct) {
     std::copy_n(logits_host_, c.vocab_size, logits);
   }
   return true;
@@ -2141,8 +2174,14 @@ bool Executor::ReadVerificationRows(std::uint32_t row, std::span<float> logits,
 bool Executor::GreedyMtpPredictions(std::span<ArgmaxCandidate> predictions,
                                     const sampling::SamplerState& sampler,
                                     std::span<const std::int32_t> drafts,
-                                    std::string* error_msg) const {
+                                    std::string* error_msg,
+                                    bool next_anchor) const {
   const auto rows = predictions.size();
+  if (next_anchor &&
+      (rows > 3 || !sampler.config().can_use_unmodified_argmax())) {
+    AssignError(error_msg, "invalid greedy frontier selection");
+    return false;
+  }
   if (rows > 7 && rows < wide_rows_ && drafts.size() == rows &&
       selected_logits_ != nullptr) {
     // A wide copy verification: rows of at most seven at a time, each with
@@ -2162,7 +2201,7 @@ bool Executor::GreedyMtpPredictions(std::span<ArgmaxCandidate> predictions,
     return ok;
   }
   if (rows == 0 || rows > options_.max_logit_rows || rows > 7 ||
-      drafts.size() != rows || s_.mtp_ids == nullptr) {
+      drafts.size() + next_anchor != rows || s_.mtp_ids == nullptr) {
     AssignError(error_msg, "invalid greedy MTP verification request");
     return false;
   }
@@ -2215,8 +2254,18 @@ bool Executor::GreedyMtpPredictions(std::span<ArgmaxCandidate> predictions,
         {reinterpret_cast<float*>(s_.mtp_scratch_ids),
          MtpCandidateWorkspaceSize(vocab)},
         stream_);
-    GatherArgmaxCandidates(VerificationLogits(), s_.mtp_ids, s_.mtp_argmax,
+    // On unified memory the gather can publish the winners directly. The
+    // stream drain makes the shared result visible before its next reuse.
+    const bool direct = greedy_mapped_ != nullptr && !capturing_;
+    GatherArgmaxCandidates(VerificationLogits(), s_.mtp_ids,
+                           direct ? greedy_mapped_ : s_.mtp_argmax,
                            static_cast<std::uint32_t>(rows), vocab, stream_);
+    if (direct) {
+      if (!Drained("greedy MTP verification", error_msg))
+        return false;
+      std::copy_n(greedy_host_, rows, predictions.data());
+      return true;
+    }
   }
   const bool copied = Check(
       hipMemcpyAsync(predictions.data(), s_.mtp_argmax,
@@ -2458,15 +2507,44 @@ bool Executor::MtpForward(Session& session,
       (std::uint64_t{output.candidates != nullptr} << 43) |
       (std::uint64_t{sparse} << 44) | (std::uint64_t{output.kv_only} << 45) |
       (std::uint64_t{subset} << 46) | (std::uint64_t{extension} << 48);
+  // One predictor layer per token. On Halo, recording a separate graph
+  // for every catch-up width, head and extension costs more than issuing
+  // these short passes directly, even with repeated recursive drafts.
+  const bool direct_token = halo_mtp_ && default_stages_ && !session.lora_ &&
+                            c.hidden_size == 2048 && output.token &&
+                            !output.candidates;
+  // Only eager, single-row drafts may bind a token-specific address. Never
+  // capture a hit, or reuse a row across session changes or resets.
+  float* embedding = s_.mtp_eproj;
+  std::int32_t* tag = nullptr;
+  bool reuse = false;
+  if (direct_token && mtp_embeddings_ && n == 1 && !prefill_phase &&
+      !pass_lora_ && !hidden_source && !output.trace) {
+    if (!session.projection_epoch_ ||
+        session.projection_epoch_ != projection_epoch_) {
+      mtp_embedding_ids_.fill(-1);
+      session.projection_epoch_ = ++projection_epoch_;
+    }
+    const auto slot = tokens.front() % mtp_embedding_ids_.size();
+    embedding = mtp_embeddings_ + slot * c.hidden_size;
+    tag = &mtp_embedding_ids_[slot];
+    reuse = *tag == tokens.front();
+    if (!reuse)
+      *tag = -1;  // A failed pass may already have overwritten this slot.
+  }
   const auto body = [&] {
     return MtpBody(session, n, pos, output.token != nullptr,
                    output.candidates != nullptr, error_msg,
                    graph ? graph_pool : pool, hidden_source, output.trace,
-                   output.kv_only, subset);
+                   output.kv_only, subset, embedding, reuse);
   };
-  if (!Run(session, key, graph, body, error_msg)) {
+  PinnedInputGuard pinned_inputs{this, stream_};
+  if (!Run(session, key, graph && !direct_token, body, error_msg, true,
+           !direct_token))
     return false;
-  }
+  pinned_inputs.completed = true;
+  if (tag && !reuse)
+    *tag = tokens.front();
   if (output.token != nullptr) {
     *output.token = mtp_token_host_[0];
     if (output.confidence != nullptr)
@@ -2484,7 +2562,8 @@ bool Executor::MtpForward(Session& session,
 bool Executor::MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
                        bool token, bool candidates, std::string* error_msg,
                        std::uint32_t pool_grid, const float* hidden_source,
-                       MtpTrace* trace, bool kv_only, bool draft_subset) const {
+                       MtpTrace* trace, bool kv_only, bool draft_subset,
+                       float* embedding, bool reuse_embedding) const {
   UseYarn(session);
   const Config& c = config();
   const DeviceLayer& l = model_->mtp();
@@ -2507,42 +2586,49 @@ bool Executor::MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
              "token upload", error_msg)) {
     return false;
   }
-  EmbedTokens(model_->token_embd().data, SmallType(model_->token_embd().type),
-              s_.tokens, s_.mtp_embd, n, c.hidden_size, 1, stream_);
-  // MTP embeds shifted token IDs. Visual information arrives in the trunk
-  // hidden stream; image embeddings belong only to the target input.
-  RmsNormRows(s_.mtp_embd, l.nextn_enorm.f32(), s_.mtp_embd, n, c.hidden_size,
-              1, c.rms_eps, stream_);
+  if (!reuse_embedding) {
+    // MTP embeds shifted token IDs. Visual information arrives in the trunk
+    // hidden stream; image embeddings belong only to the target input.
+    EmbedTokens(model_->token_embd().data, SmallType(model_->token_embd().type),
+                s_.tokens, s_.mtp_embd, n, c.hidden_size, 1, stream_);
+    RmsNormRows(s_.mtp_embd, l.nextn_enorm.f32(), s_.mtp_embd, n, c.hidden_size,
+                1, c.rms_eps, stream_);
+  }
   // The hidden input: kept trunk rows from `hidden_row`, or the block's
   // own carried residual.
-  const float* hidden = s_.mtp_h;
-  if (hidden_source && control_host_->hidden_row >= 0) {
-    // Eager catch-up can normalize the trunk rows directly. Graphs use the
-    // device-selected source below because their hidden-row index can change
-    // on replay. Neither path modifies the trunk residual.
-    hidden = hidden_source +
-             static_cast<std::size_t>(control_host_->hidden_row) * hc_dim;
+  // Unlike the HC mixers, this norm spans the complete HC * H row. A graph
+  // must read the device index on every replay, not freeze the capture index.
+  if (halo_mtp_ && hc_dim == kMtpHiddenNormDim && !hidden_source &&
+      n <= kVecBatch) {
+    MtpHiddenNorm(session.mtp_.target_hidden, session.mtp_.h,
+                  &session.control_->hidden_row, l.nextn_hnorm.f32(), s_.mtp_h,
+                  n, c.rms_eps, stream_);
   } else {
-    MtpHidden(hidden_source ? hidden_source : session.mtp_.target_hidden,
-              session.mtp_.h, &session.control_->hidden_row, s_.mtp_h, n,
-              hc_dim, stream_);
+    const float* hidden = s_.mtp_h;
+    if (hidden_source && control_host_->hidden_row >= 0) {
+      // Eager catch-up can normalize the trunk rows directly.
+      hidden = hidden_source +
+               static_cast<std::size_t>(control_host_->hidden_row) * hc_dim;
+    } else {
+      MtpHidden(hidden_source ? hidden_source : session.mtp_.target_hidden,
+                session.mtp_.h, &session.control_->hidden_row, s_.mtp_h, n,
+                hc_dim, stream_);
+    }
+    RmsNormRows(hidden, l.nextn_hnorm.f32(), s_.mtp_h, n, hc_dim, 1, c.rms_eps,
+                stream_);
   }
-  // Unlike the HC mixers, this normalization spans the complete HC * H row.
-  RmsNormRows(hidden, l.nextn_hnorm.f32(), s_.mtp_h, n, hc_dim, 1, c.rms_eps,
-              stream_);
   if (trace && !copy_trace(s_.mtp_h + final_row, trace->normalized_hidden))
     return false;
   // These projections determine persistent draft KV. Use the same row-wise
   // activation quantization and reduction for prompt chunks and decode;
   // changing between F16 GEMM and Q8 GEMV changes sampled replay after reuse.
-  if (!DenseBatch(l.nextn_fc_embedding, s_.mtp_embd, s_.mtp_eproj, n,
-                  error_msg) ||
+  if ((!reuse_embedding && !DenseBatch(l.nextn_fc_embedding, s_.mtp_embd,
+                                       embedding, n, error_msg)) ||
       !DenseBatch(l.nextn_fc_hidden, s_.mtp_h, s_.mtp_res, n * c.hc_count,
                   error_msg)) {
     return false;
   }
-  MtpAddEmbedding(s_.mtp_eproj, s_.mtp_res, n, c.hidden_size, c.hc_count,
-                  stream_);
+  MtpAddEmbedding(embedding, s_.mtp_res, n, c.hidden_size, c.hc_count, stream_);
   if (trace && !copy_trace(s_.mtp_res + final_row, trace->fused))
     return false;
   Session::AttentionState attn;
@@ -2658,7 +2744,16 @@ bool Executor::MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
                             trace->ffn_input))) {
     return false;
   }
-  if (skipped != 0 && tail_rows == 2 &&
+  // Only the last row feeds the predictor. Keep both rows for the router
+  // and shared expert; the Q5_K routed projection rounds identically on
+  // one row. Other formats still use the two-row padding below.
+  const bool final_experts =
+      halo_mtp_ && default_stages_ && token && !hidden_source && !trace &&
+      n <= kVecBatch && tail_rows == 2 && c.hidden_size == 2048 &&
+      c.num_experts_used == 8 && l.ffn_gate_exps.rows == 512 &&
+      l.ffn_gate_exps.type == GgmlType::kQ5_K &&
+      l.ffn_down_exps.type == GgmlType::kQ5_K && FusedDownInput(l);
+  if (!final_experts && skipped != 0 && tail_rows == 2 &&
       !Check(hipMemcpyAsync(s_.mixed, s_.mixed + c.hidden_size,
                             c.hidden_size * sizeof(float),
                             hipMemcpyDeviceToDevice, stream_),
@@ -2667,7 +2762,8 @@ bool Executor::MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
   }
   // The discarded padding row shares the final row's routed experts, so
   // preserving multi-row arithmetic does not reread another expert set.
-  if (!Moe(l, s_.mixed, s_.block_out, tail_rows, error_msg, last_only)) {
+  if (!Moe(l, s_.mixed, s_.block_out, tail_rows, error_msg,
+           last_only || final_experts)) {
     return false;
   }
   Combine(s_.mtp_res, nullptr, tail_rows);

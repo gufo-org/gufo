@@ -10,6 +10,7 @@
 #include <functional>
 #include <iostream>
 #include <numbers>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -113,8 +114,9 @@ void Upload(HipBuffer<T>* destination, const std::vector<T>& source) {
            "upload");
 }
 
-std::vector<float> Download(HipBuffer<float>* source, std::size_t count) {
-  std::vector<float> values(count);
+template<typename T>
+std::vector<T> Download(HipBuffer<T>* source, std::size_t count) {
+  std::vector<T> values(count);
   CheckHip(hipMemcpy(values.data(), source->get(), source->bytes(),
                      hipMemcpyDeviceToHost),
            "download");
@@ -143,6 +145,27 @@ void CheckPreparation(std::uint32_t n, std::uint32_t start,
     x += 1.0F;
   Upload(&q_gamma, qg);
   Upload(&k_gamma, kg);
+
+  // The 16-head decode cases also project raw indexer keys. Compare every
+  // ring slot, including untouched rows and both sides of a wrap on replay.
+  constexpr unsigned width = 128, hidden = 2048, capacity = 16;
+  struct Indexer {
+    HipBuffer<std::uint16_t> weights{width * hidden};
+    HipBuffer<float> rows{8 * width};
+    HipBuffer<float> expected{capacity * width};
+    HipBuffer<float> actual{capacity * width};
+  };
+  std::optional<Indexer> index;
+  q::RawIndexerKeys keys{};
+  if (kHeads == 16 && n <= 8) {
+    index.emplace();
+    const auto values = MakeValues(width * hidden, 71, 0.125F);
+    std::vector<std::uint16_t> weights(values.size());
+    for (std::size_t i = 0; i < values.size(); ++i)
+      weights[i] = std::bit_cast<std::uint32_t>(values[i]) >> 16;
+    Upload(&index->weights, weights);
+    keys = {index->weights.get(), packed.get(), index->actual.get(), capacity};
+  }
 
   struct Capture {
     hipStream_t stream{nullptr};
@@ -198,6 +221,12 @@ void CheckPreparation(std::uint32_t n, std::uint32_t start,
             nullptr, yarn);
     q::StoreKv(k.get(), k_ref.get(), n, kKvWidth, pos.get(), nullptr);
     q::StoreKv(v.get(), v_ref.get(), n, kKvWidth, pos.get(), nullptr);
+    if (index) {
+      q::SmallGemm(keys.weights, q::WeightType::kBF16, keys.input,
+                   index->rows.get(), n, width, hidden, nullptr);
+      q::StoreRows(index->rows.get(), index->expected.get(), n, width,
+                   pos.get(), capacity, nullptr);
+    }
     CheckHip(hipDeviceSynchronize(), "preparation reference ready");
     if (replay == 0) {
       CheckHip(
@@ -206,7 +235,8 @@ void CheckPreparation(std::uint32_t n, std::uint32_t start,
       const bool supported = q::PrepareAttention(
           packed.get(), stride, q_gamma.get(), k_gamma.get(), q_out.get(),
           gate_out.get(), k_out.get(), v_out.get(), n, kHeads, kKvHeads, kDim,
-          rotary, pos.get(), 1e7F, 1e-6F, capture.stream, nullptr, false, yarn);
+          rotary, pos.get(), 1e7F, 1e-6F, capture.stream, nullptr, false, yarn,
+          keys);
       CheckHip(hipStreamEndCapture(capture.stream, &capture.graph),
                "preparation capture end");
       if (!supported)
@@ -220,6 +250,9 @@ void CheckPreparation(std::uint32_t n, std::uint32_t start,
     CheckHip(hipStreamSynchronize(capture.stream), "preparation ready");
     same(q_ref.get(), q_out.get(), count, "queries", replay);
     same(gate_ref.get(), gate_out.get(), count, "gates", replay);
+    if (index)
+      same(index->expected.get(), keys.ring, capacity * width, "raw keys",
+           replay);
     // Include the neighboring cache rows and replay at a new device position.
     const std::size_t first = start == 0 ? 0 : start - 1;
     const std::size_t window = (cache_rows - first) * kKvWidth;
@@ -502,8 +535,10 @@ std::vector<double> Fp64Attention(
     const std::vector<float>& qv, const std::vector<float>& gate,
     const std::vector<__half>& kh, const std::vector<__half>& vh,
     const std::uint32_t* mask, std::uint32_t mask_words, std::uint32_t n_tokens,
-    std::uint32_t start_pos, std::uint32_t ratio = kRatio) {
-  std::vector<double> out(static_cast<std::size_t>(n_tokens) * kQWidth);
+    std::uint32_t start_pos, std::uint32_t ratio = kRatio,
+    std::uint32_t heads = kHeads, std::uint32_t kv_heads = kKvHeads) {
+  const std::size_t kv_width = kv_heads * kDim;
+  std::vector<double> out(static_cast<std::size_t>(n_tokens) * heads * kDim);
   const double scale = 1.0 / std::sqrt(static_cast<double>(kDim));
   // The caches widen once, not per product. Each output row is written by one
   // thread and every sum keeps its serial order (keys ascending for each
@@ -516,56 +551,54 @@ std::vector<double> Fp64Attention(
   });
   // One work item per (token, head): shallow batches of deep tokens still
   // spread over the threads.
-  gufo::test::ParallelFor(
-      std::size_t{n_tokens} * kHeads, [&](std::size_t item) {
-        const auto t = static_cast<std::uint32_t>(item / kHeads);
-        const auto h = static_cast<std::uint32_t>(item % kHeads);
-        const std::uint32_t n_kv = start_pos + t + 1;
-        const std::uint32_t tail_start = n_kv / ratio * ratio;
-        std::vector<std::uint32_t> keys;
-        for (std::uint32_t j = 0; j < n_kv; ++j) {
-          const std::uint32_t b = j / ratio;
-          if (mask == nullptr || j >= tail_start ||
-              ((mask[static_cast<std::size_t>(t) * mask_words + b / 32] >>
-                (b % 32)) &
-               1U) != 0) {
-            keys.push_back(j);
-          }
-        }
-        std::vector<double> scores;
-        std::vector<double> acc(kDim);
-        const std::size_t row =
-            (static_cast<std::size_t>(t) * kHeads + h) * kDim;
-        const std::size_t kv_head = (h / (kHeads / kKvHeads)) * kDim;
-        scores.assign(keys.size(), 0.0);
-        double maximum = -INFINITY;
-        for (std::size_t k = 0; k < keys.size(); ++k) {
-          const std::size_t base = keys[k] * std::size_t{kKvWidth} + kv_head;
-          double dot = 0.0;
-          for (std::uint32_t d = 0; d < kDim; ++d) {
-            dot += static_cast<double>(qv[row + d]) *
-                   static_cast<double>(kf[base + d]);
-          }
-          scores[k] = dot * scale;
-          maximum = std::max(maximum, scores[k]);
-        }
-        double sum = 0.0;
-        for (double& score : scores) {
-          score = std::exp(score - maximum);
-          sum += score;
-        }
-        std::fill(acc.begin(), acc.end(), 0.0);
-        for (std::size_t k = 0; k < keys.size(); ++k) {
-          const float* v = &vf[keys[k] * std::size_t{kKvWidth} + kv_head];
-          for (std::uint32_t d = 0; d < kDim; ++d) {
-            acc[d] += scores[k] * static_cast<double>(v[d]);
-          }
-        }
-        for (std::uint32_t d = 0; d < kDim; ++d) {
-          const double g = static_cast<double>(gate[row + d]);
-          out[row + d] = acc[d] / sum / (1.0 + std::exp(-g));
-        }
-      });
+  gufo::test::ParallelFor(std::size_t{n_tokens} * heads, [&](std::size_t item) {
+    const auto t = static_cast<std::uint32_t>(item / heads);
+    const auto h = static_cast<std::uint32_t>(item % heads);
+    const std::uint32_t n_kv = start_pos + t + 1;
+    const std::uint32_t tail_start = n_kv / ratio * ratio;
+    std::vector<std::uint32_t> keys;
+    for (std::uint32_t j = 0; j < n_kv; ++j) {
+      const std::uint32_t b = j / ratio;
+      if (mask == nullptr || j >= tail_start ||
+          ((mask[static_cast<std::size_t>(t) * mask_words + b / 32] >>
+            (b % 32)) &
+           1U) != 0) {
+        keys.push_back(j);
+      }
+    }
+    std::vector<double> scores;
+    std::vector<double> acc(kDim);
+    const std::size_t row = (static_cast<std::size_t>(t) * heads + h) * kDim;
+    const std::size_t kv_head = (h / (heads / kv_heads)) * kDim;
+    scores.assign(keys.size(), 0.0);
+    double maximum = -INFINITY;
+    for (std::size_t k = 0; k < keys.size(); ++k) {
+      const std::size_t base = keys[k] * kv_width + kv_head;
+      double dot = 0.0;
+      for (std::uint32_t d = 0; d < kDim; ++d) {
+        dot += static_cast<double>(qv[row + d]) *
+               static_cast<double>(kf[base + d]);
+      }
+      scores[k] = dot * scale;
+      maximum = std::max(maximum, scores[k]);
+    }
+    double sum = 0.0;
+    for (double& score : scores) {
+      score = std::exp(score - maximum);
+      sum += score;
+    }
+    std::fill(acc.begin(), acc.end(), 0.0);
+    for (std::size_t k = 0; k < keys.size(); ++k) {
+      const float* v = &vf[keys[k] * kv_width + kv_head];
+      for (std::uint32_t d = 0; d < kDim; ++d) {
+        acc[d] += scores[k] * static_cast<double>(v[d]);
+      }
+    }
+    for (std::uint32_t d = 0; d < kDim; ++d) {
+      const double g = static_cast<double>(gate[row + d]);
+      out[row + d] = acc[d] / sum / (1.0 + std::exp(-g));
+    }
+  });
   return out;
 }
 
@@ -650,7 +683,27 @@ double Compare(std::uint32_t n_tokens, std::uint32_t start_pos, bool masked,
     q::Attention(d_q.get(), d_k.get(), d_v.get(), mask_ptr, mask_words,
                  d_split.get(), d_partials.get(), kSplits, n_tokens,
                  d_pos.get(), kHeads, kKvHeads, kDim, kRatio, nullptr);
-    q::SigmoidMul(d_split.get(), d_gate.get(), q_count, nullptr);
+    if (!masked && n_tokens <= 8) {
+      // A chain can contain both a single-tile row and a split merge.
+      // Compare both outputs against the separate gate on the same queries.
+      const auto bytes = q_count / 32 * 36;
+      HipBuffer<std::uint8_t> expected(bytes);
+      HipBuffer<std::uint8_t> actual(bytes);
+      if (!q::SigmoidMulQ8_1(d_split.get(), d_gate.get(), q_count,
+                             expected.get(), nullptr))
+        throw std::runtime_error("dense attention gate rejected aligned rows");
+      q::Attention(d_q.get(), d_k.get(), d_v.get(), nullptr, mask_words,
+                   d_wmma.get(), d_partials.get(), kSplits, n_tokens,
+                   d_pos.get(), kHeads, kKvHeads, kDim, kRatio, nullptr,
+                   nullptr, nullptr, 0, 0, false, d_gate.get(), actual.get());
+      const auto fused = Download(&d_wmma, q_count);
+      const auto separate = Download(&d_split, q_count);
+      if (std::memcmp(fused.data(), separate.data(), q_count * sizeof(float)) ||
+          Download(&actual, bytes) != Download(&expected, bytes))
+        throw std::runtime_error("dense gate changed context or Q8_1");
+    } else {
+      q::SigmoidMul(d_split.get(), d_gate.get(), q_count, nullptr);
+    }
     CheckHip(hipDeviceSynchronize(), "split attention");
     const auto a = Download(&d_ref, q_count);
     const auto b = Download(&d_split, q_count);
@@ -952,13 +1005,14 @@ void CheckRankSlices(std::uint32_t n_tokens, std::uint32_t start_pos,
 /// the outputs must match bit for bit, single-block and split eight ways, and
 /// stay within the FP64 limit.
 void CheckLists(std::uint32_t n_tokens, std::uint32_t start_pos,
-                std::uint32_t seed) {
+                std::uint32_t seed, std::uint32_t heads = kHeads,
+                std::uint32_t kv_heads = kKvHeads) {
   constexpr std::uint32_t kBudget = 512;
   const std::uint32_t n_kv = start_pos + n_tokens;
   const std::uint32_t max_blocks = (n_kv + kRatio - 1) / kRatio;
   const std::uint32_t mask_words = (max_blocks + 31) / 32;
-  const std::size_t q_count = static_cast<std::size_t>(n_tokens) * kQWidth;
-  const std::size_t kv_count = static_cast<std::size_t>(n_kv) * kKvWidth;
+  const std::size_t q_count = static_cast<std::size_t>(n_tokens) * heads * kDim;
+  const std::size_t kv_count = static_cast<std::size_t>(n_kv) * kv_heads * kDim;
   const auto qv = MakeValues(q_count, seed, 4.0F);
   const auto gate = MakeValues(q_count, seed ^ 0x5555U, 3.0F);
   std::vector<__half> kh(kv_count);
@@ -993,8 +1047,9 @@ void CheckLists(std::uint32_t n_tokens, std::uint32_t start_pos,
       }
     }
   }
-  const auto exact = Fp64Attention(qv, gate, kh, vh, mask.data(), mask_words,
-                                   n_tokens, start_pos);
+  const auto exact =
+      Fp64Attention(qv, gate, kh, vh, mask.data(), mask_words, n_tokens,
+                    start_pos, kRatio, heads, kv_heads);
 
   HipBuffer<float> d_q(q_count);
   HipBuffer<float> d_gate(q_count);
@@ -1011,20 +1066,21 @@ void CheckLists(std::uint32_t n_tokens, std::uint32_t start_pos,
   Upload(&d_v, vh);
   Upload(&d_mask, mask);
   Upload(&d_pos, std::vector<std::uint32_t>{start_pos});
-  std::cout << "lists n=" << n_tokens << " start=" << start_pos;
+  std::cout << "lists " << heads << "/" << kv_heads << " n=" << n_tokens
+            << " start=" << start_pos;
   for (const std::uint32_t splits : {0U, 8U}) {
     const std::uint32_t z = std::max(splits, 1U);
-    HipBuffer<float> d_partials(static_cast<std::size_t>(n_tokens) * kHeads *
-                                z * (kDim + 2));
+    HipBuffer<float> d_partials(static_cast<std::size_t>(n_tokens) * heads * z *
+                                (kDim + 2));
     HipBuffer<float> d_walk(q_count);
     HipBuffer<float> d_list(q_count);
     float* partials = splits == 0 ? nullptr : d_partials.get();
     q::Attention(d_q.get(), d_k.get(), d_v.get(), d_mask.get(), mask_words,
-                 d_walk.get(), partials, splits, n_tokens, d_pos.get(), kHeads,
-                 kKvHeads, kDim, kRatio, nullptr);
+                 d_walk.get(), partials, splits, n_tokens, d_pos.get(), heads,
+                 kv_heads, kDim, kRatio, nullptr);
     q::Attention(d_q.get(), d_k.get(), d_v.get(), d_mask.get(), mask_words,
-                 d_list.get(), partials, splits, n_tokens, d_pos.get(), kHeads,
-                 kKvHeads, kDim, kRatio, nullptr, d_lists.get(), d_counts.get(),
+                 d_list.get(), partials, splits, n_tokens, d_pos.get(), heads,
+                 kv_heads, kDim, kRatio, nullptr, d_lists.get(), d_counts.get(),
                  kBudget);
     q::SigmoidMul(d_walk.get(), d_gate.get(), q_count, nullptr);
     q::SigmoidMul(d_list.get(), d_gate.get(), q_count, nullptr);
@@ -1033,6 +1089,29 @@ void CheckLists(std::uint32_t n_tokens, std::uint32_t start_pos,
     const auto list = Download(&d_list, q_count);
     if (std::memcmp(walk.data(), list.data(), q_count * sizeof(float)) != 0) {
       throw std::runtime_error("list attention differs from the mask walk");
+    }
+    if (splits == 8) {
+      // Reuse the same lists. Both the gated row and every Q8_1 byte
+      // (two half scales and 32 codes per block) must survive the fusion.
+      const auto bytes = q_count / 32 * 36;
+      HipBuffer<std::uint8_t> d_expected(bytes);
+      HipBuffer<std::uint8_t> d_actual(bytes);
+      q::Attention(d_q.get(), d_k.get(), d_v.get(), d_mask.get(), mask_words,
+                   d_walk.get(), partials, splits, n_tokens, d_pos.get(), heads,
+                   kv_heads, kDim, kRatio, nullptr, d_lists.get(),
+                   d_counts.get(), kBudget, 0, true);
+      if (!q::SigmoidMulQ8_1(d_walk.get(), d_gate.get(), q_count,
+                             d_expected.get(), nullptr))
+        throw std::runtime_error("attention gate rejected aligned rows");
+      q::Attention(d_q.get(), d_k.get(), d_v.get(), d_mask.get(), mask_words,
+                   d_list.get(), partials, splits, n_tokens, d_pos.get(), heads,
+                   kv_heads, kDim, kRatio, nullptr, d_lists.get(),
+                   d_counts.get(), kBudget, 0, true, d_gate.get(),
+                   d_actual.get());
+      const auto fused = Download(&d_list, q_count);
+      if (std::memcmp(fused.data(), list.data(), q_count * sizeof(float)) ||
+          Download(&d_expected, bytes) != Download(&d_actual, bytes))
+        throw std::runtime_error("split merge changed gated rows or Q8_1");
     }
     double error = 0.0;
     for (std::size_t i = 0; i < q_count; ++i) {
@@ -1391,6 +1470,10 @@ int main() {
         CheckLists(n, depth, list_seed++);
       }
     }
+    // A single AR row uses the same gated merge for Qwen4 and each
+    // Flash-Next rank. Exercise a mask past the 512-block budget.
+    CheckLists(1, 4096, list_seed++, 16, 2);
+    CheckLists(1, 4096, list_seed++, 12, 1);
     std::uint32_t structured_seed = 0x5EED0000U;
     for (const Structured& c : structured) {
       for (const std::uint32_t n : {1U, 3U}) {
@@ -1421,6 +1504,8 @@ int main() {
       bool bounded{false};
     };
     const Case cases[] = {
+        {1, 255, false, false},       {1, 256, false, false},
+        {2, 255, false, false},       {4, 254, false, false},
         {4, 4096, false, false},      {3, 9000, true, true},
         {100, 0, false, false},       {64, 37, false, false},
         {100, 0, true, false},        {77, 51, true, false},
@@ -1433,6 +1518,11 @@ int main() {
     for (const std::uint32_t heads : {24U, 16U}) {
       kHeads = heads;
       kQWidth = heads * kDim;
+      if (heads == 16) {
+        for (unsigned n = 1; n <= 8; ++n)
+          CheckPreparation(n, 2046, 64);
+        CheckPreparation(8, 2047, 64, Yarn(1.5625F));
+      }
       for (const Case& c : cases) {
         const double worst = Compare(c.n_tokens, c.start_pos, c.masked, seed++,
                                      c.sparse, c.bounded);

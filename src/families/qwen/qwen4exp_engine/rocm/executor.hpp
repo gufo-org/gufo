@@ -240,6 +240,13 @@ private:
   qwen::vision::DeviceInput vision_input_;
   std::uint32_t max_context_{0};
   bool mtp_enabled_{false};
+  /// Last claim on the executor's projected embedding rows (zero after reset).
+  std::uint64_t projection_epoch_{0};
+  // Row zero is the usual download target. A narrow solo verification can
+  // write all rows here and expose a kept row until the next session mutation.
+  hip::HostAllocations frontier_storage_;
+  float* pinned_frontier_{nullptr};
+  float* mapped_frontier_{nullptr};  ///< device address of the same rows
   std::uint32_t index_capacity_{0};  ///< power-of-two raw indexer ring rows
   std::uint32_t position_{0};
   /// Dynamic YaRN: the factor this session's cached keys are rotated with,
@@ -518,7 +525,12 @@ public:
                                std::uint32_t kept_block,
                                std::string* error) const;
 
-  enum class ForwardMode { kDecode, kVerify, kPrefill };
+  enum class ForwardMode { kDecode, kVerify, kPrefill, kVerifyShared };
+  /// True between a successful shared verification and the next target pass.
+  [[nodiscard]] bool SharedVerification(const Session& session) const noexcept {
+    return session.mapped_frontier_ &&
+           selected_logits_ == session.mapped_frontier_;
+  }
   /// Commits checkpoint slot 0 on first use. False when the device lacks
   /// headroom for it; the caller then captures at a pass boundary.
   [[nodiscard]] bool ReservePrefillCheckpoint(const Session& session) const;
@@ -543,7 +555,9 @@ public:
   /// floats, host memory). A null `logits` keeps the rows on the GPU for
   /// verification. The final wide residual of those tokens stays on
   /// the device for MtpForward. kVerify permits Rollback (at most
-  /// max_speculative rows). kPrefill uses consistent prompt arithmetic at
+  /// max_speculative rows). kVerifyShared additionally permits writing all
+  /// verification rows into the session's own GPU-visible frontier storage.
+  /// kPrefill uses consistent prompt arithmetic at
   /// every chunk width. A kPrefill call may name the `next` chunk of the same
   /// prompt: once its own n-gram rows have arrived it starts reading the
   /// next chunk's, so that read overlaps this chunk's layers. The rows are
@@ -662,6 +676,8 @@ public:
   /// Rows a single session may verify at once when every proposal after the
   /// anchor is copied from its history (ForwardWide), or 0 without MTP.
   static constexpr std::uint32_t kWideRows = 64;
+  /// Most logit rows a session pins for shared verification.
+  static constexpr std::uint32_t kMaxFrontierRows = 8;
   static_assert(kWideRows <= hip::kLoraScratchFloats / hip::kLowRankMaxRank);
   /// Every decode route, wide copy verification and batched MTP chains
   /// included, stays below this row of the shared scratch; a layer hook
@@ -678,6 +694,11 @@ public:
   /// Caps max_copy_rows() before any session is created, so the wide
   /// rollback rows fit beside the configured sessions.
   void LimitCopyRows(std::uint32_t rows) noexcept { copy_rows_cap_ = rows; }
+  /// Caps the pinned frontier rows of each session, before any is created.
+  /// Zero keeps the frontier in ordinary host memory.
+  void LimitFrontierRows(std::uint32_t rows) noexcept {
+    frontier_rows_cap_ = rows;
+  }
   /// Whether a sampled verification of `rows` rows can stay compact.
   [[nodiscard]] static bool CanCompactWideVerification(
       const sampling::SamplerState& sampler, std::size_t rows);
@@ -789,10 +810,12 @@ public:
                                      std::string* error_msg) const;
 
   /// Greedy verification keeps full logit rows on the GPU, including penalties.
+  /// With next_anchor, also select from the last, unpenalized verifier row.
   [[nodiscard]] bool GreedyMtpPredictions(
       std::span<ArgmaxCandidate> predictions,
       const sampling::SamplerState& sampler,
-      std::span<const std::int32_t> drafts, std::string* error_msg) const;
+      std::span<const std::int32_t> drafts, std::string* error_msg,
+      bool next_anchor = false) const;
   [[nodiscard]] static bool CanCompactMtpVerification(
       const sampling::SamplerState& sampler);
   /// Candidate spans remain valid until this executor next verifies a
@@ -927,6 +950,8 @@ private:
     explicit SessionStateLayout(std::size_t margin_tokens)
         : state(margin_tokens) {}
     gufo::mem::StateDeclaration state;
+    // Fixed host storage, not a demand-mapped device region.
+    std::size_t frontier_bytes{0};
     std::vector<Layer> layers;
     std::optional<gufo::mem::StateBufferId> ple_history, lora_scratch;
     gufo::mem::StateBufferId control{0};
@@ -971,7 +996,8 @@ private:
              std::uint32_t n_tokens, std::string* error_msg) const;
   /// Drafts also call Dense with the output weight while pass_lora_ is set.
   /// Only the target projects through this entry point.
-  bool TargetHead(std::uint32_t rows, bool packed, std::string* error) const;
+  bool TargetHead(std::uint32_t rows, bool packed, std::string* error,
+                  float* logits = nullptr) const;
   /// `w` is the output head in its planar layout (DeviceModel::head_planar):
   /// its projections take the planar routes. Copies of the head tensor (the
   /// draft tables) are Q8_0 rows.
@@ -1129,6 +1155,8 @@ private:
   void JoinPrefetch() const;
   /// Expands a live BF16 residual (`rows` rows of s_) back to s_.res.
   void EnsureRes32(std::uint32_t rows) const;
+  /// Forks a side launch, publishes its writes and joins on early exits.
+  struct SideLaunch;
   /// Orders the main stream after the work queued on side_stream_.
   bool JoinSide(std::string* error_msg) const;
   /// Routing, then the MoeFfn stage (stages_).
@@ -1205,7 +1233,8 @@ private:
                    std::uint32_t first_layer, std::uint32_t end_layer,
                    std::string* error_msg,
                    std::span<PrefillCheckpoint* const> checkpoints = {},
-                   bool embeddings_ready = false) const;
+                   bool embeddings_ready = false,
+                   float* shared_logits = nullptr) const;
   /// Trunk layer `il`'s mixer input: the residual mixed into s_.mixed.
   bool MixerInput(const DeviceLayer& l, std::uint32_t il, std::uint32_t rows,
                   bool normed, std::string* error_msg) const;
@@ -1241,7 +1270,7 @@ private:
   bool MtpBody(Session& session, std::uint32_t n, std::uint32_t pos, bool token,
                bool candidates, std::string* error_msg, std::uint32_t pool_grid,
                const float* hidden_source, MtpTrace* trace, bool kv_only,
-               bool draft_subset) const;
+               bool draft_subset, float* embedding, bool reuse_embedding) const;
   /// Runs `body` eagerly, or as the session's captured graph for `key`
   /// when `graph` is set. A prefix may leave its work queued so the host
   /// can wait for disk reads while the GPU computes it.
@@ -1283,6 +1312,7 @@ private:
   /// which the pass finishes after the other lane's part.
   [[nodiscard]] bool AllReduce(float* data, std::uint32_t rows,
                                std::string* error_msg) const;
+  struct PinnedInputGuard;
   /// hipStreamSynchronize, then the failure of any exchange it waited for.
   [[nodiscard]] bool Drained(const char* what, std::string* error_msg) const;
   /// Rank 0 alone adds a shared expert both ranks hold whole: the other
@@ -1292,6 +1322,8 @@ private:
                                            std::string* error_msg) const;
   bool allow_decode_graphs_{true};
   bool allow_decode_overlap_{true};
+  bool halo_wave32_{false};
+  bool halo_mtp_{false};
   bool reduce_output_hook_{false};
   /// Rollbacks of a verification leave the recurrent state for the next
   /// decode pass to rebuild (Session::gdn_pending_); only with the GGUF
@@ -1470,12 +1502,12 @@ private:
   [[nodiscard]] bool MaterializeGdnOn(const Session& session,
                                       std::string* error_msg, bool chain,
                                       hipStream_t stream) const;
-  /// Set with decode_overlap_ (Create): both depend on cheap cross-stream
-  /// dependencies inside decode graphs.
-  bool decode_prefetch_{false};
-  /// Whether 1-8-row decode passes run the shared expert on side_stream_.
-  /// Their graphs then fork and join once per MoE layer, and what those two
-  /// cross-stream dependencies cost depends on the runtime. On Linux/ROCm
+  /// Enabled with decode_overlap_ at creation; Run can suppress weight
+  /// prefetch for one pass without serializing the shared expert.
+  mutable bool decode_prefetch_{false};
+  /// Whether 1-8-row decode passes overlap the shared expert and, for
+  /// eligible sparse layers, QKV with the indexer. The cost of the two
+  /// cross-stream dependencies per fork depends on the runtime. On Linux/ROCm
   /// 10.1 they are cheap and the overlap speeds decode up about 1.5%. On
   /// Windows/TheRock 10.0 they cost about 50 us per layer, more than the
   /// whole shared expert takes (issue #1107). Create measures both layouts
@@ -1718,6 +1750,7 @@ private:
   /// Rows of the pending wide verification, or 0.
   mutable std::uint32_t wide_rows_{0};
   std::uint32_t copy_rows_cap_{kWideRows};
+  std::uint32_t frontier_rows_cap_{kMaxFrontierRows};
   /// DFlash2 feature rows (Options::dflash2_layers): decode, verification
   /// and batched passes (at most kWideRows rows), and prompt passes (their
   /// last kDflashPrefillRows rows), separate so a decode step between a
@@ -1823,6 +1856,14 @@ private:
   [[nodiscard]] bool WaitDeferredRows(std::string* error_msg) const;
   std::int32_t* mtp_token_host_{nullptr};
   MtpCandidateLogits* mtp_candidates_host_{nullptr};
+  // The first half of the split predictor projection depends only on the
+  // token and immutable weights. Keep its FP32 rows outside pass scratch.
+  float* mtp_embeddings_{nullptr};
+  mutable std::array<std::int32_t, 256> mtp_embedding_ids_{};
+  mutable std::uint64_t projection_epoch_{0};
+  /// Host and device views of one coherent greedy verification result.
+  ArgmaxCandidate* greedy_host_{nullptr};
+  ArgmaxCandidate* greedy_mapped_{nullptr};
   /// The model geometry allows the wide mixer route (see Combine).
   bool wide_mixer_{false};
   /// Set by Moe when its epilogue is left for the combine that follows.
@@ -1842,6 +1883,8 @@ private:
   // with down_ready_, their down projections (s_.down_e).
   mutable bool gated_ready_{false};
   mutable bool down_ready_{false};
+  /// RouterFused wrote the current layer's narrow gate/up groups in up_e.
+  mutable std::int32_t* gate_groups_{nullptr};
   /// Set by MoeEpilogueRows when it left the F32 epilogue to Combine.
   mutable bool moe_vec_pending_{false};
   /// Set before an attention-side combine whose FFN combine fuses the MoE

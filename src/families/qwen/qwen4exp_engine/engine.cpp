@@ -561,6 +561,10 @@ void Model::LimitCopyRows(std::uint32_t rows) noexcept {
   executor_->LimitCopyRows(rows);
 }
 
+void Model::LimitFrontierRows(std::uint32_t rows) noexcept {
+  executor_->LimitFrontierRows(rows);
+}
+
 std::uint32_t Model::MaxCopyRows() const noexcept {
   return executor_->max_copy_rows();
 }
@@ -604,7 +608,19 @@ Session::Session(std::shared_ptr<Model> model,
               Dflash2Calibration{model_->traits().dflash2_policy(), false},
               Dflash2Calibration{Dflash2ChainPrior()},
               Dflash2Rate{d2_costs_}})) {
-  logits_.resize(model_->VocabSize());
+  if (!session_->pinned_frontier_)
+    host_logits_.resize(model_->VocabSize());
+  (void)MutableLogits();
+}
+
+float* Session::MutableLogits() noexcept {
+  logits_screened_ = 0;
+  frontier_argmax_.reset();
+  auto* row = session_->pinned_frontier_;
+  if (!row)
+    row = host_logits_.data();
+  logits_ = {row, model_->VocabSize()};
+  return row;
 }
 
 bool Session::SyncDraftVocab(std::string* error_msg) {
@@ -675,6 +691,8 @@ void Session::ResetImpl(bool reuse_scratch) {
     continuation_hooks_->BeforeReset();
   valid_ = false;
   session_->Reset(reuse_scratch);
+  logits_screened_ = 0;
+  frontier_argmax_.reset();
   tokens_.clear();
   ForgetDraftVocab();
   lookup_.Clear();
@@ -926,9 +944,8 @@ bool Session::Feed(std::span<const std::int32_t> tokens, std::string* error_msg,
         rest.size()));
     if (D2Enabled())
       exec.ClearDflashFeatures(prefill);
-    logits_screened_ = 0;
-    if (!exec.Forward(*session_, chunk_rows, 1, logits_.data(), mode, error_msg,
-                      views, next)) {
+    if (!exec.Forward(*session_, chunk_rows, 1, MutableLogits(), mode,
+                      error_msg, views, next)) {
       return false;
     }
     for (auto* view : views)
@@ -1208,7 +1225,7 @@ struct Session::PendingDecode {
   std::int32_t draft{0};
   bool draft_subset{false};  ///< this cycle drafts through the subset head
   bool sampled_subset_cost{false};
-  bool planned_greedy{false};
+  MtpBackoff backoff_mode{MtpBackoff::kDefault};
   /// Trailing chain tokens copied by prompt lookup (after the MTP drafts).
   std::uint32_t lookup{0};
   /// Trailing chain tokens drafted from deterministic grammar prefixes.
@@ -1877,8 +1894,8 @@ bool Session::PrepareDecode(const DecodeRequest& request,
   pending->policy_concurrency = MtpPolicyConcurrency(
       sampler.config().uses_random_sampling(), sampler.config().seed >= 0,
       batch_drafts.has_value(), occupancy);
-  pending->planned_greedy =
-      batch_drafts.has_value() && !sampler.config().uses_random_sampling();
+  if (batch_drafts && !sampler.config().uses_random_sampling())
+    pending->backoff_mode = MtpBackoff::kPlannedGreedy;
   // Every chain ends after its first proposal below the gate (greedy: the
   // head's confidence, read back with each draft token in every path;
   // sampled: host-side q). An unplanned cycle drafts to its budget; a jointly
@@ -1910,7 +1927,12 @@ bool Session::PrepareDecode(const DecodeRequest& request,
   if (logits_screened_ != 0 && !ScreenedLogitsServe(sampler) &&
       !CompleteLogits(error_msg))
     return false;
-  const auto anchor = static_cast<std::int32_t>(sampler.Sample(logits_));
+  const bool reuse = frontier_argmax_ &&
+                     sampler.config().can_use_unmodified_argmax() &&
+                     !sampler.SaveDrawState().pending;
+  const auto anchor = reuse
+                          ? *frontier_argmax_
+                          : static_cast<std::int32_t>(sampler.Sample(logits_));
   auto anchor_logprobs =
       sampling::CollectLogprobs(logits_, anchor, sampler.config().logprobs);
   if (is_stop(anchor)) {
@@ -1953,6 +1975,13 @@ bool Session::PrepareDecode(const DecodeRequest& request,
   pending->width = width;
   pending->gated = true;
   pending->alone = !sampled && !batch_drafts && occupancy <= 1;
+  // YaRN chooses a rotation per pass. Even earlier width decisions can
+  // move a retained row across a level change, so keep the original policy
+  // for the whole scaled session, including its initial native positions.
+  if (pending->alone && session_->pinned_frontier_ && !exec.DynamicYarn() &&
+      !request.drafts && !sampler.HasConstraint() &&
+      sampler.config().can_use_unmodified_argmax())
+    pending->backoff_mode = MtpBackoff::kSoloGreedy;
   pending->gate =
       pending->alone ? kMtpAloneGateProbability : kMtpGateProbability;
   pending->base = base;
@@ -2070,6 +2099,19 @@ bool Session::PrepareDecode(const DecodeRequest& request,
   pending->draft = draft_token_;
   pending->draft_confidence = draft_confidence_;
   if (!defer_head) {
+    // After keeping only the anchor, probe once before extending a
+    // moderately confident chain again. Use the saved hidden-row count,
+    // not the transient argmax hint, so checkpoint replay prices it alike.
+    // Sparse verification still benefits from longer chains.
+    const bool dense_solo =
+        pending->backoff_mode == MtpBackoff::kSoloGreedy &&
+        base + pending->width <= model_->config().indexer_top_k;
+    if (dense_solo && pending->width > 2 &&
+        pending->draft_confidence >= pending->gate &&
+        pending->draft_confidence < 0.90F && KeptHiddenRows() == 1 &&
+        draft_length_.State().explored_depth != 0)
+      pending->width = 2;
+    const auto prompt_end = lookup_.Save().request_start;
     while (pending->chain.size() < pending->width) {
       if (!sampled && sampler.HasConstraint()) {
         auto tentative = sampler;
@@ -2107,6 +2149,15 @@ bool Session::PrepareDecode(const DecodeRequest& request,
           pending->chain.pop_back();
         if (sampler.HasConstraint())
           (void)AppendGrammarDraft(*pending, sampler, stop_at_eos, 1);
+        pending->width = pending->chain.size();
+        break;
+      }
+      // Still verify the conflicting proposal. Only skip the recursive
+      // predictions beyond it; strong drafts retain their normal width.
+      if (dense_solo && pending->chain.size() < pending->width &&
+          pending->draft_confidence < 0.95F && prompt_end <= base &&
+          MtpPromptConflict(std::span(tokens_).first(prompt_end),
+                            pending->chain)) {
         pending->width = pending->chain.size();
         break;
       }
@@ -2163,11 +2214,14 @@ bool Session::FinishDecode(const DecodeRequest& request,
   }
   sampler.Accept(static_cast<sampling::TokenId>(anchor));
   std::array<rocm::ArgmaxCandidate, rocm::Executor::kWideRows - 1> greedy{};
+  const bool shared = exec.SharedVerification(*session_);
+  const bool next = shared && k <= 3;
   if (gpu_greedy && pending.batch_predictions != nullptr) {
     std::copy_n(pending.batch_predictions, k - 1, greedy.begin());
-  } else if (gpu_greedy && !exec.GreedyMtpPredictions(
-                               std::span(greedy).first(k - 1), sampler,
-                               std::span(chain).subspan(1), error_msg)) {
+  } else if (gpu_greedy &&
+             !exec.GreedyMtpPredictions(
+                 std::span(greedy).first(next ? k : k - 1), sampler,
+                 std::span(chain).subspan(1), error_msg, next)) {
     return false;
   }
   std::uint32_t keep = 1;
@@ -2306,11 +2360,16 @@ bool Session::FinishDecode(const DecodeRequest& request,
           *stop_token, sampler.config().logprobs);
   }
   D2Commit(false, base, keep, pending.batch_offset);
-  if (!exec.Rollback(
-          *session_, keep, error_msg,
-          gpu_verification && !cpu_rows ? logits_.data() : nullptr)) {
+  float* row = gpu_verification && !cpu_rows ? MutableLogits() : nullptr;
+  if (!exec.Rollback(*session_, keep, error_msg, shared ? nullptr : row))
     return false;
-  }
+  if (shared && row)
+    logits_ = {row + (keep - 1) * vocab, vocab};
+  // Both greedy paths choose the first finite maximum.
+  if (session_->pinned_frontier_ && gpu_greedy && !cpu_rows && !result->stop &&
+      (keep < k || next) && sampler.config().can_use_unmodified_argmax() &&
+      std::isfinite(greedy[keep - 1].value))
+    frontier_argmax_ = greedy[keep - 1].index;
   if (pending.d2) {
     // Calibrate on the observed drafts: those kept and the first rejected.
     auto& cal = sampled ? d2_cal_sampled_ : D2Calibration();
@@ -2333,7 +2392,7 @@ bool Session::FinishDecode(const DecodeRequest& request,
   }
   if (!gpu_verification || cpu_rows) {
     std::copy_n(verify_logits_.data() + (keep - 1) * vocab, vocab,
-                logits_.begin());
+                MutableLogits());
   }
   if (cpu_rows) {
     // ReadVerificationRows returns full rows.
@@ -2396,7 +2455,7 @@ bool Session::FinishDecode(const DecodeRequest& request,
     draft_length_.Observe(observed,
                           result->stop || mtp_all ? observed : mtp_drafts, base,
                           pending.policy_concurrency,
-                          pending.sampled_subset_cost, pending.planned_greedy);
+                          pending.sampled_subset_cost, pending.backoff_mode);
   }
 
   // The next call knows the next sampled anchor. Defer draft catch-up until
@@ -2455,7 +2514,7 @@ bool Session::DecodeStep(std::size_t max_tokens,
   }
   if (pending.lookup != 0 || pending.grammar_draft != 0)
     BatchPolicy().SkipCycle();
-  float* logits = !pending.speculative       ? logits_.data()
+  float* logits = !pending.speculative       ? MutableLogits()
                   : pending.gpu_verification ? nullptr
                                              : verify_logits_.data();
   auto& exec = *model_->executor_;
@@ -2472,16 +2531,19 @@ bool Session::DecodeStep(std::size_t max_tokens,
             pending.gpu_verification ? nullptr : verify_logits_.data(),
             error_msg))
       return false;
-  } else if (pending.screened_top = ScreenTop(sampler),
-             pending.screened_exact = ScreenExact(sampler, pending.chain),
-             !exec.Forward(
-                 *session_, pending.chain, pending.chain.size(), logits,
-                 pending.speculative ? rocm::Executor::ForwardMode::kVerify
-                                     : rocm::Executor::ForwardMode::kDecode,
-                 error_msg, {}, {}, pending.screened_top,
-                 pending.screened_exact)) {
-    return false;
   } else {
+    using Mode = rocm::Executor::ForwardMode;
+    auto mode = pending.speculative ? Mode::kVerify : Mode::kDecode;
+    if (pending.speculative && pending.alone && !pending.d2 &&
+        !sampler.config().logprobs && !sampler.SaveDrawState().pending &&
+        sampler.config().can_use_unmodified_argmax())
+      mode = Mode::kVerifyShared;
+    pending.screened_top = ScreenTop(sampler);
+    pending.screened_exact = ScreenExact(sampler, pending.chain);
+    if (!exec.Forward(*session_, pending.chain, pending.chain.size(), logits,
+                      mode, error_msg, {}, {}, pending.screened_top,
+                      pending.screened_exact))
+      return false;
     pending.screened_pass = exec.ScreenedPass();
   }
   const bool ok = FinishDecode(request, pending, error_msg);
@@ -2705,7 +2767,7 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
       r.outcome->completed = true;
       continue;
     }
-    float* logits = !p.speculative       ? session.logits_.data()
+    float* logits = !p.speculative       ? session.MutableLogits()
                     : p.gpu_verification ? nullptr
                                          : session.verify_logits_.data();
     if (!predictions.empty() && batch_greedy(p, r))
@@ -2771,9 +2833,9 @@ bool Session::EvaluateBatchImpl(std::span<const AdvanceRequest> requests,
       continue;
     }
     try {
-      if (!exec.SelectBatchLogits(i, 1, session.logits_.data(), &outcome.error))
+      if (!exec.SelectBatchLogits(i, 1, session.MutableLogits(),
+                                  &outcome.error))
         continue;
-      session.logits_screened_ = 0;
       session.D2Commit(false, session.tokens_.size(), 1,
                        static_cast<std::uint32_t>(i));
       session.hidden_base_ = static_cast<std::uint32_t>(session.tokens_.size());

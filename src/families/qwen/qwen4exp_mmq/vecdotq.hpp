@@ -1290,6 +1290,7 @@ static __device__ __forceinline__ float vec_dot_iq4_xs_q8_1(
 // written out as the routed kernels' fast-math contraction rounds it (sum +
 // d * sumf_d, then - dmin * sumf_m, as two FMAs), so every batch width rounds
 // a row alike.
+template<bool packed_header>
 struct Q5MoeFragment {
   int vl[2];
   int vh[2];
@@ -1308,16 +1309,32 @@ struct Q5MoeFragment {
     vl[1] = ql[4];
     vh[0] = qh[0] >> bq8_offset;
     vh[1] = qh[4] >> bq8_offset;
-    const uint16_t* scales = (const uint16_t*)w->scales;
     const int j = bq8_offset / 2;
-    if (j < 2) {
-      aux[0] = scales[j + 0] & 0x3f3f;
-      aux[1] = scales[j + 2] & 0x3f3f;
+    if constexpr (packed_header) {
+      // The paired gate/up wave reads the same 16 bytes in every lane
+      // of a block. Gather the scale pair below the minimum pair, then
+      // restore their top two bits for the second half of the block.
+      uint4 header;
+      __builtin_memcpy(&header, w, sizeof(header));
+      dm = __builtin_bit_cast(half2, header.x);
+      const uint32_t pair = __builtin_amdgcn_perm(
+          header.z, header.y, (j & 1) ? 0x07060302U : 0x05040100U);
+      const uint32_t hi = header.w >> (16 * (j & 1));
+      const uint32_t upper = (hi & 0x0f0fU) | ((hi & 0xf0f0U) << 12) |
+                             ((pair & 0xc0c0c0c0U) >> 2);
+      const uint32_t packed = j < 2 ? pair & 0x3f3f3f3fU : upper;
+      __builtin_memcpy(aux, &packed, sizeof(aux));
     } else {
-      aux[0] = ((scales[j + 2] >> 0) & 0x0f0f) | ((scales[j - 2] & 0xc0c0) >> 2);
-      aux[1] = ((scales[j + 2] >> 4) & 0x0f0f) | ((scales[j - 0] & 0xc0c0) >> 2);
+      const auto* scales = reinterpret_cast<const uint16_t*>(w->scales);
+      if (j < 2) {
+        aux[0] = scales[j] & 0x3f3f;
+        aux[1] = scales[j + 2] & 0x3f3f;
+      } else {
+        aux[0] = (scales[j + 2] & 0x0f0f) | ((scales[j - 2] & 0xc0c0) >> 2);
+        aux[1] = ((scales[j + 2] >> 4) & 0x0f0f) | ((scales[j] & 0xc0c0) >> 2);
+      }
+      dm = w->dm;
     }
-    dm = w->dm;
   }
 
   __device__ __forceinline__ float Accumulate(float sum, const block_q8_1* x,

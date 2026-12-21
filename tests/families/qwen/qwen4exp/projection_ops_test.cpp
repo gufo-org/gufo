@@ -1067,7 +1067,7 @@ void CheckDecodeGrouping(int rows, int cols, int grouped_tokens = 0) {
   // The large fixtures exercise matrix dispatch. Gated vectors already have
   // independent-weight coverage in the small fixtures.
   const auto gate =
-      rows <= 320 ? MakeWeights(rows, cols, 17, false) : Q8Weights{};
+      rows <= 512 ? MakeWeights(rows, cols, 17, false) : Q8Weights{};
   std::vector<float> x(tokens * cols);
   std::uint32_t seed = 37;
   for (auto& v : x)
@@ -1344,6 +1344,7 @@ int main() {
     CheckSmallProjection(q::WeightType::kBF16, 512, 2560);
     CheckSmallProjection(q::WeightType::kF16, 7, 131);
     CheckDecodeGrouping(64, 2560);
+    CheckDecodeGrouping(512, 2048, 8);
     CheckDecodeGrouping(320, 10240);
     // Qwen4-35B-A3B's HC down projection [256, 4 x 2048].
     CheckDecodeGrouping(256, 8192);

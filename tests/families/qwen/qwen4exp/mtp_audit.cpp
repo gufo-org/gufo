@@ -83,6 +83,54 @@ void Compare(std::span<const float> actual, std::span<const float> expected,
 }
 }  // namespace
 
+// Exercise the actual predictor independently of the scalar oracle's weight
+// layout. A peer at a different depth reuses the same pinned token and control
+// buffers immediately after cancellation.
+void AuditMtpCancellation(q::rocm::Executor& exec) {
+  std::string error;
+  const auto start = [&](std::span<const std::int32_t> tokens) {
+    auto session =
+        exec.CreateSession(gufo::core::SessionMode::kSpeculative, 64, &error);
+    Require(session &&
+                exec.Forward(*session, tokens, 0, nullptr,
+                             q::rocm::Executor::ForwardMode::kDecode, &error) &&
+                exec.MtpForward(*session, tokens, 0, {}, &error),
+            error);
+    return session;
+  };
+  constexpr std::array<std::int32_t, 2> prefix{42, 43};
+  constexpr std::array<std::int32_t, 5> other{49, 50, 51, 52, 53};
+  const std::int32_t next = 44;
+  const auto continue_peer = [&](q::rocm::Session& session) {
+    q::MtpCandidateLogits result;
+    Require(exec.MtpForward(session, {&next, 1}, -1, {.candidates = &result},
+                            &error),
+            error);
+    return result;
+  };
+  const auto expected = continue_peer(*start(prefix));
+  auto peer = start(prefix);
+  auto cancelled = start(other);
+  std::int32_t draft = 54;
+  const auto predict = [&] {
+    return exec.MtpForward(*cancelled, {&draft, 1}, -1, {.token = &draft},
+                           &error);
+  };
+  Require(predict(), error);
+  // The first poll precedes the uploads, the next is inside the predictor.
+  cancelled->SetCancellationCheck(
+      [checks = 0]() mutable { return ++checks == 2; });
+  Require(!predict() && cancelled->Cancelled(),
+          "warmed predictor was not cancelled during execution");
+  Require(hipStreamQuery(exec.stream()) == hipSuccess,
+          "cancelled predictor returned with work in flight");
+  const auto actual = continue_peer(*peer);
+  Require(expected.size && actual.size == expected.size &&
+              actual.ids == expected.ids && actual.logits == expected.logits,
+          "cancelled predictor changed the next session's proposals");
+  std::puts("MTP cancellation: stream idle and peer candidates exact");
+}
+
 void AuditMtp(q::rocm::Executor& exec, const q::rocm::DeviceModel& device,
               const q::ModelWeights& weights, const q::MtpWeights& mtp,
               const gufo::tokenization::QwenTokenizer& tokenizer,

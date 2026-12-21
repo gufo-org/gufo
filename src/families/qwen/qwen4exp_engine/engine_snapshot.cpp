@@ -242,9 +242,8 @@ bool Session::RestoreSnapshotImpl(std::span<const std::uint8_t> payload,
   std::vector<std::int32_t> tokens(header.token_count);
   std::memcpy(tokens.data(), in, tokens.size() * sizeof(std::int32_t));
   in += tokens.size() * sizeof(std::int32_t);
-  std::vector<float> logits(header.vocab_size);
-  std::memcpy(logits.data(), in, logits.size() * sizeof(float));
-  in += logits.size() * sizeof(float);
+  const auto* saved_logits = in;
+  in += logits_.size_bytes();
 
   if (image_identity.empty())
     ConfigureVision(nullptr);
@@ -281,8 +280,7 @@ bool Session::RestoreSnapshotImpl(std::span<const std::uint8_t> payload,
   lookup_.Restore(header.lookup);
   ClearLineView();
   ResetThinkCloseCache();
-  logits_ = std::move(logits);
-  logits_screened_ = 0;
+  std::memcpy(MutableLogits(), saved_logits, logits_.size_bytes());
   hidden_base_ = info.position - info.hidden_rows;
   // (session snapshots carry no drafter context: it restarts at the end)
   d2_.first = d2_.valid = info.position;

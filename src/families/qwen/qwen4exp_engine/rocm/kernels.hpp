@@ -592,6 +592,16 @@ struct GdnAlphaBeta {
   std::uint32_t k{0};
 };
 
+/// The last kRows gates of a stacked QKV/Z projection. Fused decode can
+/// project them beside the recurrence into the unused end of that buffer.
+struct GdnZTail {
+  static constexpr std::uint32_t kRows = 1024;
+  static constexpr std::uint32_t kCols = 2048;
+  const void* weights{nullptr};  ///< row-major [kRows][kCols], Q8_0
+  const void* input{nullptr};    ///< [n_tokens][kCols], unpadded Q8_1
+  float* out{nullptr};           ///< [n_tokens][kRows]
+};
+
 /// A verification rollback that the next decode pass applies itself
 /// (Executor::Rollback): when `*keep` is nonzero at run time, the layer's
 /// recurrent state and convolution history are the ones after the first
@@ -635,7 +645,11 @@ struct GdnPending {
 /// of `z`, waits for `z_ready` when it is set. Returns false when that wait
 /// cannot be queued. `convolved`
 /// consumes convolution rows already in conv_scratch; it requires null
-/// speculative snapshots.
+/// speculative snapshots. Fused decode can prefetch `next_output_weights`.
+/// The weights must be 16-byte aligned, with 8192 readable bytes
+/// per token/head pair (round the total pair count up to a multiple of 8).
+/// With `tail.weights` the last GdnZTail::kRows are absent from each `z`
+/// row. This requires fused decode with 2..8 tokens and F16 alpha/beta.
 bool GatedDeltaNet(const float* qkv, std::uint32_t qkv_stride, const float* z,
                    std::uint32_t z_stride, const float* alpha_beta,
                    const float* conv_w, const float* a, const float* dt,
@@ -649,7 +663,9 @@ bool GatedDeltaNet(const float* qkv, std::uint32_t qkv_stride, const float* z,
                    __half* out_half = nullptr, GdnCheckpoint checkpoint = {},
                    std::uint32_t out_half_stride = 0, void* out_q8_1 = nullptr,
                    hipEvent_t z_ready = nullptr, void* fused_state = nullptr,
-                   GdnAlphaBeta projection = {}, GdnPending pending = {});
+                   GdnAlphaBeta projection = {}, GdnPending pending = {},
+                   const void* next_output_weights = nullptr,
+                   GdnZTail tail = {});
 
 /// Bytes of the zeroed device state GatedDeltaNet's `fused_state` points to.
 /// With it, a pass of one to eight rows that keeps its convolution history
@@ -706,8 +722,18 @@ void UnpackQGate(const float* qg, std::uint32_t qg_stride, float* q,
                  std::uint32_t heads, std::uint32_t d, std::uint32_t kv_width,
                  hipStream_t stream);
 
+/// Optional BF16 [128, 2048] projection of the FP32 mixer input into a
+/// power-of-two ring of 128-wide FP32 rows. Both inputs are 16-byte aligned.
+struct RawIndexerKeys {
+  const void* weights{};
+  const float* input{};
+  float* ring{};
+  std::uint32_t capacity{};
+};
+
 /// Unpacks a stacked Q/gate/K/V projection, normalizes and rotates Q/K,
-/// and writes the F16 caches. Returns false for heads wider than 256.
+/// and writes the F16 caches. With keys.ring, also stores the raw indexer
+/// keys (one to eight decode rows). Returns false for unsupported shapes.
 /// With zero query heads, packed contains only K/V and q/gate may be null.
 /// With yarn enabled, applies YaRN with its constants (see rope_scaling.hpp).
 bool PrepareAttention(const float* packed, std::uint32_t stride,
@@ -718,7 +744,8 @@ bool PrepareAttention(const float* packed, std::uint32_t stride,
                       std::uint32_t rotary_dim, const std::uint32_t* start_pos,
                       float theta, float eps, hipStream_t stream,
                       const qwen::vision::DeviceRope* rope = nullptr,
-                      bool prefill = false, const YarnRope& yarn = {});
+                      bool prefill = false, const YarnRope& yarn = {},
+                      RawIndexerKeys keys = {});
 
 /// NEOX partial rotary on x [t][heads][d] at positions start_pos + t.
 /// Positions are read from device memory (`start_pos` points at the
@@ -784,6 +811,8 @@ inline constexpr std::size_t kSelectScoreExtraFloats = 128;
 /// `deep_rows`, when not null, holds SelectBlocksDeep's row states for these
 /// queries: only the rows it handed back are scored and marked, against its
 /// key magnitudes (the launch then needs no key_max of its own).
+/// For a narrow pass (at most eight rows), optional `lists` and `counts`
+/// receive the selected blocks in ascending order, with stride `budget`.
 struct SelectDeepRow;
 void SelectBlocks(const float* q, const __half* blocks, std::uint32_t* mask,
                   float* scores, std::uint32_t n_tokens,
@@ -793,7 +822,9 @@ void SelectBlocks(const float* q, const __half* blocks, std::uint32_t* mask,
                   std::uint32_t max_blocks, hipStream_t stream,
                   std::uint32_t live_blocks = 0,
                   const SelectDeepRow* deep_rows = nullptr,
-                  const std::uint32_t* deep_key_max = nullptr);
+                  const std::uint32_t* deep_key_max = nullptr,
+                  std::uint32_t* lists = nullptr,
+                  std::uint32_t* counts = nullptr);
 
 /// Prompt selection at depth without a score matrix. Per query, a strided
 /// sample of exact scores places a threshold; one matrix-core sweep over
@@ -837,10 +868,13 @@ void SelectBlocksDeep(const float* q, const __half* blocks, std::uint32_t* mask,
 /// Per-token attention (decode and narrow batches). With `partials`
 /// (n_tokens * heads * splits * (d + 2) floats) the key tiles are split
 /// across `splits` blocks per row and merged in a second launch.
+/// For a split merge, passing both `gate` and `gated_q8` applies the sigmoid
+/// gate to `out` and also emits its unpadded Q8_1 rows.
 /// With `lists` (n_tokens * list_capacity entries), `counts` (n_tokens) and a
 /// mask at ratio 4, each row's selected blocks are first compacted once into
 /// `lists`; `list_capacity` is the selection budget (blocks per row). The
 /// output is bitwise identical to the mask walk. Null lists use the mask walk.
+/// Set `lists_ready` only for lists already filled by SelectBlocks.
 /// Complete blocks past a row's `mask_words` * 32 bits are not selected,
 /// whatever the device position; keys up to the position must exist.
 /// Rows seeing at most `dense_extent` keys ignore the mask and sweep densely,
@@ -853,7 +887,8 @@ void Attention(const float* q, const __half* k_cache, const __half* v_cache,
                std::uint32_t kv_heads, std::uint32_t d, std::uint32_t ratio,
                hipStream_t stream, std::uint32_t* lists = nullptr,
                std::uint32_t* counts = nullptr, std::uint32_t list_capacity = 0,
-               std::uint32_t dense_extent = 0);
+               std::uint32_t dense_extent = 0, bool lists_ready = false,
+               const float* gate = nullptr, void* gated_q8 = nullptr);
 
 /// One row of a decode batch's sparse attention: the session it belongs to
 /// and its index among that session's rows, so row `local` of the session is
@@ -1021,15 +1056,22 @@ bool RouterBatch(const void* w, WeightType type, const float* x, float* logits,
 /// Bytes of the zeroed device state RouterFused takes.
 std::size_t RouterFusedStateBytes();
 
+/// Offset in 32-bit words per slot, past the gate records and anchor list.
+inline constexpr std::size_t kRouterDownOffset = 12;
+
 /// SmallGemm of the router rows (logits [t][m], rows `m` apart) and RouterTopK
 /// over their first `n_experts` columns in one launch, with the same values.
 /// A non-null `counts` also receives ExpertCounts of the chosen ids.
+/// For 4..8 rows, 256 experts and top-8 on wave32, `groups` can receive
+/// the narrow gated projection's slot records, anchor list and down masks.
+/// Reserve kRouterDownOffset * slots + 4 * (slots + 1) aligned words.
 /// Returns false without launching for a shape it does not cover.
 bool RouterFused(const void* w, WeightType type, const float* x, float* logits,
                  std::int32_t* ids, float* weights, std::uint32_t n_tokens,
                  std::uint32_t m, std::uint32_t k, std::uint32_t n_experts,
                  std::uint32_t top_k, void* state, hipStream_t stream,
-                 std::uint32_t* counts = nullptr);
+                 std::uint32_t* counts = nullptr,
+                 std::int32_t* groups = nullptr);
 
 /// out[t][i] = sum_s weights[t][s] * expert_out[t*k + s][i]
 ///           + sigmoid(gate[t * gate_stride]) * shared[t][i].
@@ -1055,6 +1097,13 @@ void MoeEpilogueVec4F16(const __half* expert_out, const float* weights,
 void MtpHidden(const float* base, const float* alt, const std::int32_t* row,
                float* dst, std::uint32_t n_tokens, std::uint32_t width,
                hipStream_t stream);
+
+/// MtpHidden followed by one RMS norm over the full residual. A negative
+/// device index selects the single carried row, not a trunk checkpoint.
+inline constexpr std::uint32_t kMtpHiddenNormDim = 8192;
+void MtpHiddenNorm(const float* base, const float* alt, const std::int32_t* row,
+                   const float* gamma, float* dst, std::uint32_t n_tokens,
+                   float eps, hipStream_t stream);
 
 /// Add the projected embedding once to each projected hidden branch.
 void MtpAddEmbedding(const float* embedding, float* residual,
