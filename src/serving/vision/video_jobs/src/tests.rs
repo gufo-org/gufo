@@ -1,7 +1,7 @@
 //! The service with a host fake: admission, the worker's outcomes,
-//! deletion, expiry, recovery and payload release; and the helpers. The
-//! frozen C++ service checks the same behavior from C++
-//! (tests/serving/vision/video_jobs_reference_test.cpp).
+//! deletion, expiry, recovery and payload release; and the helpers.
+//! tests/serving/vision/video_jobs_scenario_test.cpp checks the same
+//! behavior from C++ with expected transcripts.
 
 use crate::host::{Generation, Host, HostFailed, LogLevel, Signals, Telemetry};
 use crate::model::{self, Output, Parameters};

@@ -1483,8 +1483,7 @@ endfunction()
   # The Rust embedding request decoder against the frozen C++ handler; no
   # sockets or device.
   add_executable(embedding_request_test
-    tests/serving/api/embedding_request_test.cpp
-    tests/serving/api/embeddings_api_reference.cpp)
+    tests/serving/api/embedding_request_test.cpp)
   target_link_libraries(embedding_request_test PRIVATE gufo_http)
   add_test(NAME embedding_request_test COMMAND embedding_request_test)
   set_tests_properties(embedding_request_test PROPERTIES
@@ -1493,9 +1492,7 @@ endfunction()
   # The Rust image request decoder against the frozen C++ handlers; no
   # sockets, device or model.
   add_executable(image_request_test
-    tests/serving/api/image_request_test.cpp
-    tests/serving/api/image_api_reference.cpp
-    tests/serving/api/sdapi_reference.cpp)
+    tests/serving/api/image_request_test.cpp)
   target_link_libraries(image_request_test PRIVATE gufo_http gufo_llm_cli)
   add_test(NAME image_request_test COMMAND image_request_test)
   set_tests_properties(image_request_test PROPERTIES
@@ -1504,8 +1501,7 @@ endfunction()
   # The Rust speech request decoder against the frozen C++ handler; no
   # sockets, device or model.
   add_executable(speech_request_test
-    tests/serving/api/speech_request_test.cpp
-    tests/serving/api/audio_tts_api_reference.cpp)
+    tests/serving/api/speech_request_test.cpp)
   target_link_libraries(speech_request_test PRIVATE gufo_http)
   add_test(NAME speech_request_test COMMAND speech_request_test)
   set_tests_properties(speech_request_test PROPERTIES
@@ -1932,16 +1928,15 @@ endfunction()
     set_tests_properties(video_jobs_test PROPERTIES
       LABELS "cpu;server;video;minimax-h3;queue;cancellation;quality")
 
-    # The Rust video job service against the frozen C++ one it replaced.
-    add_executable(video_jobs_reference_test
-      tests/serving/vision/video_jobs_reference_test.cpp
-      tests/serving/vision/video_jobs_reference.cpp
+    # Video job scenarios with expected transcripts.
+    add_executable(video_jobs_scenario_test
+      tests/serving/vision/video_jobs_scenario_test.cpp
       src/serving/vision/video_jobs/cpp/video_jobs.cpp
     )
-    target_link_libraries(video_jobs_reference_test PRIVATE gufo_logging gufo_core
+    target_link_libraries(video_jobs_scenario_test PRIVATE gufo_logging gufo_core
       ${gufo_minimax_h3_test_libraries} gufo_cache gufo_ext_runtime)
-    add_test(NAME video_jobs_reference_test COMMAND video_jobs_reference_test)
-    set_tests_properties(video_jobs_reference_test PROPERTIES
+    add_test(NAME video_jobs_scenario_test COMMAND video_jobs_scenario_test)
+    set_tests_properties(video_jobs_scenario_test PROPERTIES
       LABELS "cpu;server;video;minimax-h3;queue;cancellation;correctness")
 
     add_executable(video_api_test
@@ -1959,7 +1954,6 @@ endfunction()
     # sockets, device, model or job storage.
     add_executable(video_request_test
       tests/serving/api/video_request_test.cpp
-      tests/serving/api/video_api_reference.cpp
       src/serving/api/multipart.cpp
       src/serving/api/video_api.cpp
       src/serving/vision/video_jobs/cpp/video_jobs.cpp
