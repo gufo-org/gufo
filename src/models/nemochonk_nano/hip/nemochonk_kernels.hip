@@ -3328,6 +3328,10 @@ __device__ inline void MoeDownPairsDot(const std::uint8_t* __restrict__ qs,
   const int lane = threadIdx.x % kWave;
   const int wave = __builtin_amdgcn_readfirstlane(threadIdx.x / kWave);
   const int r = row0 + 4 * lane;
+  // Measured: skipping zero inputs' FMAs pays at 1, 2 and 8 inputs (at 8
+  // per input), not at 3 or 4.
+  constexpr bool kSparse = M == 1 || M == 2 || M == 8;
+  constexpr bool kSparseEach = M == 8;
   float acc[M][4] = {};
   for (int c = wave; c < nc; c += kW) {
     // Rows r .. r + 3, the chunk's 4 exponents each.
@@ -3338,10 +3342,21 @@ __device__ inline void MoeDownPairsDot(const std::uint8_t* __restrict__ qs,
     for (int jb = 0; jb < 4; ++jb) {
       const int b = 4 * c + jb;
       unsigned any = 0;
+      [[maybe_unused]] unsigned nz[kSparse ? M : 1];  // value masks per input
+      [[maybe_unused]] float xl[kSparse ? M : 1];     // lane l: value l
+      if constexpr (kSparse) {
 #pragma unroll
-      for (int p = 0; p < M; ++p)
-        if (p < m)
-          any |= __builtin_amdgcn_ballot_w32(x[p][b * 32 + lane] != 0.0f);
+        for (int p = 0; p < M; ++p) {
+          xl[p] = p < m ? x[p][b * 32 + lane] : 0.0f;
+          nz[p] = p < m ? __builtin_amdgcn_ballot_w32(xl[p] != 0.0f) : 0u;
+          any |= nz[p];
+        }
+      } else {
+#pragma unroll
+        for (int p = 0; p < M; ++p)
+          if (p < m)
+            any |= __builtin_amdgcn_ballot_w32(x[p][b * 32 + lane] != 0.0f);
+      }
       if (any == 0)
         continue;  // every product of the block is an exact zero
       const unsigned pm = (any | any >> 16) & 0xFFFFu;
@@ -3352,7 +3367,48 @@ __device__ inline void MoeDownPairsDot(const std::uint8_t* __restrict__ qs,
         w[j] = (pm >> j) & 1u
                    ? *reinterpret_cast<const unsigned*>(base + j * kN)
                    : 0u;
-
+      if constexpr (kSparse) {
+        // Only the FMAs whose input is not zero: each one left out would
+        // add an exact zero product to a sum that is never -0 (it starts at
+        // +0, and an exact cancellation rounds to +0), so every sum is the
+        // full chain's. Value t is the low nibble of plane t (t < 16) or
+        // the high nibble of plane t - 16, in FMA order.
+        float sum[M][4] = {};
+#pragma unroll
+        for (int t = 0; t < 32; ++t) {
+          if (((any >> t) & 1u) == 0)
+            continue;
+          const unsigned word = w[t % 16] >> (t < 16 ? 0 : 4);
+          float wt[4];
+#pragma unroll
+          for (int i = 0; i < 4; ++i)
+            wt[i] = Fp4((word >> (8 * i)) & 15u);
+#pragma unroll
+          for (int p = 0; p < M; ++p) {
+            if (p >= m)
+              break;
+            if (kSparseEach && ((nz[p] >> t) & 1u) == 0)
+              continue;
+            const float xv = __builtin_bit_cast(
+                float, __builtin_amdgcn_readlane(
+                           __builtin_bit_cast(int, xl[p]), t));
+#pragma unroll
+            for (int i = 0; i < 4; ++i)
+              sum[p][i] = fmaf(wt[i], xv, sum[p][i]);
+          }
+        }
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+          const float scale = E8m0Half((scw[i] >> (8 * jb)) & 0xFFu);
+#pragma unroll
+          for (int p = 0; p < M; ++p) {
+            if (p >= m)
+              break;
+            acc[p][i] += sum[p][i] * scale;
+          }
+        }
+        continue;
+      }
 #pragma unroll
       for (int i = 0; i < 4; ++i) {
         float wv[32];
