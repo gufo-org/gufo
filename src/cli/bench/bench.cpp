@@ -88,7 +88,7 @@ std::optional<BenchOptions> CheckBenchCommandLine(BenchCommandLine line,
 
   if (!line.speculative_given) {
     opt.speculative_backend = server::ImpliedSpeculativeBackend(
-        opt.dflash_model_path, opt.dspark_model_path);
+        opt.mtp_model_path, opt.dflash_model_path, opt.dspark_model_path);
   }
   try {
     (void)server::SpeculativeConfigFor(

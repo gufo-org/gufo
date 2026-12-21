@@ -60,7 +60,7 @@ std::optional<PromptOptions> CheckTextCommandLine(TextCommandLine line,
 
   if (!line.speculative_given) {
     opt.speculative_backend = server::ImpliedSpeculativeBackend(
-        opt.dflash_model_path, opt.dspark_model_path);
+        opt.mtp_model_path, opt.dflash_model_path, opt.dspark_model_path);
   }
 
   if (opt.force_cpu && !opt.speculative_backend.empty() &&

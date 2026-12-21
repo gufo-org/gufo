@@ -447,7 +447,8 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
   TextSpeculativeConfig speculative_config;
   std::string speculative_backend = config.speculative_backend;
   if (speculative_backend.empty()) {
-    speculative_backend = ImpliedSpeculativeBackend(config.dflash_model_path,
+    speculative_backend = ImpliedSpeculativeBackend(config.mtp_model_path,
+                                                    config.dflash_model_path,
                                                     config.dspark_model_path);
   }
   if (speculative_backend.empty() || speculative_backend == "off") {
