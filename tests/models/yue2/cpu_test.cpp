@@ -16,6 +16,7 @@
 #include "src/models/yue2/protocol.hpp"
 #include "src/models/yue2/sampler.hpp"
 #include "src/models/yue2/tokenizer.hpp"
+#include "tests/support/model_path.hpp"
 
 namespace yue2 = gufo::models::yue2;
 
@@ -138,9 +139,10 @@ void TestProtocol() {
 
 // Returns false when the external tokenizer is not available.
 bool TestTokenizer() {
-  const char* root = std::getenv("YUE2_MODEL_DIR");
+  const std::filesystem::path stored =
+      gufo::testing::ModelPath("yue2-3b", "YUE2_MODEL_DIR");
   const std::filesystem::path ranks =
-      std::filesystem::path(root != nullptr ? root : "models/YuE2-3B") /
+      (!stored.empty() ? stored : std::filesystem::path("models/YuE2-3B")) /
       "qwen.tiktoken";
   if (!std::filesystem::exists(ranks)) {
     std::cout << "SKIP yue2_tokenizer_test: " << ranks << " not found\n";

@@ -146,16 +146,6 @@
         16,
         16
       ]
-    },
-    "video-vae-encoder-tile-00-pre_quant.f32": {
-      "bytes": 49152,
-      "dtype": "F32",
-      "sha256": "2a82b4dae978b8f89b2d3a03980ef86e16a44cc0eb807a205d45756bee27614e",
-      "shape": [
-        48,
-        16,
-        16
-      ]
     }
   },
   "generator": {
@@ -337,8 +327,7 @@
     "torch_version": "2.9.1+cpu"
   },
   "tile_stages": {
-    "moments": "video-vae-encoder-tile-00-moments.f32",
-    "pre_quant": "video-vae-encoder-tile-00-pre_quant.f32"
+    "moments": "video-vae-encoder-tile-00-moments.f32"
   },
   "tiling": {
     "axes": {

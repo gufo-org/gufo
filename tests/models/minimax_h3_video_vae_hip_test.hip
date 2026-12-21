@@ -17,6 +17,7 @@
 #include "src/models/minimax_h3/runtime.hpp"
 #include "src/models/minimax_h3/video_vae.hpp"
 #include "src/platform/crypto/sha256.hpp"
+#include "tests/support/model_path.hpp"
 
 namespace {
 
@@ -100,7 +101,9 @@ void RecordProgress(int completed, int total, void* opaque) {
 
 int main() {
   constexpr std::array<int, 5> kSelectedIndexes = {0, 5, 11, 16, 21};
-  const char* root = std::getenv("GUFO_H3_MODEL_ROOT");
+  const std::string root_path =
+      gufo::testing::ModelPath("minimax-h3", "GUFO_H3_MODEL_ROOT").string();
+  const char* root = root_path.empty() ? nullptr : root_path.c_str();
   const char* golden_value = std::getenv("GUFO_H3_VIDEO_VAE_GOLDEN");
   if (root == nullptr || golden_value == nullptr) {
     std::cout

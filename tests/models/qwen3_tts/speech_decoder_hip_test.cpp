@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "src/models/qwen3_tts/hip/speech_decoder_runtime.hpp"
+#include "tests/support/model_path.hpp"
 
 namespace {
 
@@ -176,10 +177,9 @@ Comparison Report(std::string_view name, std::span<const float> actual,
 }  // namespace
 
 int main(int argc, char** argv) {
-  const char* configured_model = std::getenv("QWEN3_TTS_MODEL_ROOT");
   const std::filesystem::path model_root =
-      argc > 1 ? argv[1]
-               : (configured_model != nullptr ? configured_model : "");
+      argc > 1 ? std::filesystem::path(argv[1])
+               : gufo::testing::ModelPath("qwen3-tts", "QWEN3_TTS_MODEL_ROOT");
   const std::filesystem::path artifacts =
       argc > 2 ? argv[2]
                : std::filesystem::path(__FILE__)

@@ -21,6 +21,7 @@
 #include "src/runtime/sampling/sampling.hpp"
 #include "tests/support/hip_device_buffer.hpp"
 #include "tests/support/lora_nonfinite.hpp"
+#include "tests/support/model_path.hpp"
 #include "tests/support/temporary_directory.hpp"
 
 namespace gufo::models::inkling2 {
@@ -813,12 +814,18 @@ void RunnerBatches(const std::shared_ptr<const core::GgufReader>& reader,
 }
 }  // namespace
 int main(int argc, char** argv) try {
-  const char* model = argc > 1 ? argv[1] : std::getenv("GUFO_INKLING2_MODEL");
-  if (!model) {
-    std::cerr
-        << "Set GUFO_INKLING2_MODEL to run the external-weight LoRA oracle.\n";
+  const std::string model_path =
+      argc > 1 ? std::string(argv[1])
+               : gufo::testing::ModelPath(
+                     "inkling-2-mini/Inkling-2-Mini-UD-Q4_K_XL.gguf",
+                     "GUFO_INKLING2_MODEL")
+                     .string();
+  if (model_path.empty()) {
+    std::cerr << "Set GUFO_MODELS_DIR or GUFO_INKLING2_MODEL to run the "
+                 "external-weight LoRA oracle.\n";
     return 77;
   }
+  const char* model = model_path.c_str();
   TemporaryDirectory temporary("gufo-inkling2-text-lora");
   const auto dir = argc > 2 ? std::filesystem::path(argv[2]) : temporary.path();
   std::filesystem::create_directories(dir);

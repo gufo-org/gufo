@@ -18,6 +18,7 @@
 #include "src/models/qwen3_tts/hip/speaker_encoder_runtime.hpp"
 #include "src/models/qwen3_tts/hip/speech_decoder_runtime.hpp"
 #include "src/models/qwen3_tts/hip/speech_encoder_runtime.hpp"
+#include "tests/support/model_path.hpp"
 
 namespace {
 
@@ -297,10 +298,9 @@ int main(int argc, char** argv) {
     return 0;
   Check(argc == 1 || argc == 3,
         "usage: base_encoders_hip_test [model artifacts]");
-  const char* configured_model = std::getenv("QWEN3_TTS_BASE_MODEL");
   const std::filesystem::path model_root =
-      argc == 3 ? argv[1]
-                : (configured_model != nullptr ? configured_model : "");
+      argc == 3 ? std::filesystem::path(argv[1])
+                : gufo::testing::ModelPath("qwen3-tts", "QWEN3_TTS_BASE_MODEL");
   const std::filesystem::path artifacts =
       argc == 3 ? argv[2] : "artifacts/qwen3_tts/base";
   if (!std::filesystem::is_regular_file(model_root / "model.safetensors") ||

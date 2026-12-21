@@ -17,6 +17,7 @@
 #include "src/models/qwen/hip/dflash.hpp"
 #include "src/models/qwen/hip/executor.hpp"
 #include "src/runtime/hip/host_allocations.hpp"
+#include "tests/support/model_path.hpp"
 
 namespace {
 
@@ -67,10 +68,21 @@ extern "C" hipError_t __wrap_hipMemcpyAsync(void* destination,
 }
 
 int main(int argc, const char* const* argv) {
+  const std::string base_path_store =
+      gufo::testing::ModelPath("qwen27-q4/Qwen3.8-27B-UD-Q4_K_XL.gguf",
+                               "GUFO_QWEN27B_MODEL")
+          .string();
   const char* base_path =
-      argc > 1 ? argv[1] : std::getenv("GUFO_QWEN27B_MODEL");
+      argc > 1 ? argv[1]
+               : (base_path_store.empty() ? nullptr : base_path_store.c_str());
+  const std::string draft_path_store =
+      gufo::testing::ModelPath("qwen27-q4/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+                               "GUFO_QWEN27B_DFLASH_MODEL")
+          .string();
   const char* draft_path =
-      argc > 2 ? argv[2] : std::getenv("GUFO_QWEN27B_DFLASH_MODEL");
+      argc > 2
+          ? argv[2]
+          : (draft_path_store.empty() ? nullptr : draft_path_store.c_str());
   if (base_path == nullptr || draft_path == nullptr) {
     std::cerr << "pass target and DFlash2 GGUF paths\n";
     return 77;

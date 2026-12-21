@@ -16,6 +16,7 @@
 
 #include "src/models/qwen3_asr/audio.hpp"
 #include "src/models/qwen3_asr/hip/transcription_runtime.hpp"
+#include "tests/support/model_path.hpp"
 
 namespace {
 
@@ -51,16 +52,13 @@ std::vector<std::byte> ReadBytes(const std::filesystem::path& path) {
 }  // namespace
 
 int main() {
-  const char* configured_model = std::getenv("QWEN3_ASR_MODEL_ROOT");
   const std::filesystem::path model_root =
-      configured_model != nullptr ? configured_model
-                                  : "/var/llms/huggingface/hub/"
-                                    "models--Qwen--Qwen3-ASR-1.7B/snapshots/"
-                                    "7278e1e70fe206f11671096ffdd38061171dd6e5";
+      gufo::testing::ModelPath("qwen3-asr", "QWEN3_ASR_MODEL_ROOT");
   const char* configured_wav = std::getenv("QWEN3_ASR_TEST_WAV");
   const std::filesystem::path wav_path =
       configured_wav != nullptr ? configured_wav : "/tmp/qwen3-asr-en.wav";
-  if (!std::filesystem::is_regular_file(model_root / "config.json") ||
+  if (model_root.empty() ||
+      !std::filesystem::is_regular_file(model_root / "config.json") ||
       !std::filesystem::is_regular_file(wav_path)) {
     std::cerr << "SKIP qwen3_asr_transcription_hip_test: "
                  "model or WAV unavailable\n";

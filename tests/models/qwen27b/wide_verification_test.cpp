@@ -19,6 +19,7 @@
 
 #include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/models/qwen/hip/executor.hpp"
+#include "tests/support/model_path.hpp"
 
 namespace {
 
@@ -167,9 +168,16 @@ std::size_t CheckChain(Executor& executor,
 
 int main(int argc, const char* const* argv) {
   try {
-    const char* path = argc > 1 ? argv[1] : std::getenv("GUFO_QWEN27B_MODEL");
+    const std::string path_store =
+        gufo::testing::ModelPath("qwen27-q4/Qwen3.8-27B-UD-Q4_K_XL.gguf",
+                                 "GUFO_QWEN27B_MODEL")
+            .string();
+    const char* path =
+        argc > 1 ? argv[1]
+                 : (path_store.empty() ? nullptr : path_store.c_str());
     if (path == nullptr) {
-      std::cout << "Set GUFO_QWEN27B_MODEL for the wide verification check.\n";
+      std::cout << "Set GUFO_MODELS_DIR or GUFO_QWEN27B_MODEL for the wide "
+                   "verification check.\n";
       return 77;
     }
     std::string error;

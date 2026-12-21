@@ -27,6 +27,7 @@
 #include "src/runtime/speculative/speculative_verifier.hpp"
 #include "src/serving/text/inference_backend.hpp"
 #include "tests/models/qwen27b/sampling_cases.hpp"
+#include "tests/support/model_path.hpp"
 #include "tests/support/temporary_directory.hpp"
 
 namespace {
@@ -649,15 +650,26 @@ void CheckCompletedPrefillRetention(
 
 int main(int argc, const char* const* argv) {
   try {
+    const std::string model_path_store =
+        gufo::testing::ModelPath("qwen27-q4/Qwen3.8-27B-UD-Q4_K_XL.gguf",
+                                 "GUFO_QWEN27B_MODEL")
+            .string();
     const char* model_path =
-        argc > 1 ? argv[1] : std::getenv("GUFO_QWEN27B_MODEL");
+        argc > 1
+            ? argv[1]
+            : (model_path_store.empty() ? nullptr : model_path_store.c_str());
     if (model_path == nullptr) {
       std::cout << "SKIP: pass a Qwen GGUF path for the gfx1151 server test; "
                    "append --full for the exhaustive suite\n";
       return 77;
     }
 
-    const char* draft_model_path = std::getenv("GUFO_QWEN27B_DFLASH_MODEL");
+    const std::string draft_model_store =
+        gufo::testing::ModelPath("qwen27-q4/Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+                                 "GUFO_QWEN27B_DFLASH_MODEL")
+            .string();
+    const char* draft_model_path =
+        draft_model_store.empty() ? nullptr : draft_model_store.c_str();
     bool run_full_suite = draft_model_path != nullptr;
     bool sampling_only = false;
     bool cache_only = false;

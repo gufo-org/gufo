@@ -29,6 +29,7 @@
 #include "src/models/inkling2/text/tokenizer.hpp"
 #include "src/models/inkling2/text/tool_dialect.hpp"
 #include "src/models/inkling2/text/unicode.hpp"
+#include "tests/support/model_path.hpp"
 
 using namespace inkling2::text;
 
@@ -847,12 +848,14 @@ int main(int argc, char** argv) {
     argv += 2;
     argc -= 2;
   } else if (argc == 2 && std::string(argv[1]) == "--external-model") {
-    const char* configured = std::getenv("GUFO_INKLING2_MODEL");
-    if (configured == nullptr || *configured == '\0') {
-      std::printf("SKIP: GUFO_INKLING2_MODEL unset\n");
+    model = gufo::testing::ModelPath(
+                "inkling-2-mini/Inkling-2-Mini-UD-Q4_K_XL.gguf",
+                "GUFO_INKLING2_MODEL")
+                .string();
+    if (model.empty()) {
+      std::printf("SKIP: GUFO_MODELS_DIR and GUFO_INKLING2_MODEL unset\n");
       return 77;
     }
-    model = configured;
     argc = 1;
   }
   const auto tok = LoadTokenizer(model);

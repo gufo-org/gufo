@@ -16,6 +16,7 @@
 
 #include "src/models/qwen3_tts/hip/talker_runtime.hpp"
 #include "src/models/qwen3_tts/tokenizer.hpp"
+#include "tests/support/model_path.hpp"
 
 namespace {
 
@@ -335,7 +336,8 @@ int main() {
   };
   const std::filesystem::path voice_design_root =
       from_env("QWEN3_TTS_VOICE_DESIGN_MODEL");
-  const std::filesystem::path base_root = from_env("QWEN3_TTS_BASE_MODEL");
+  const std::filesystem::path base_root =
+      gufo::testing::ModelPath("qwen3-tts", "QWEN3_TTS_BASE_MODEL");
   const std::filesystem::path artifact_root = from_env("QWEN3_TTS_ARTIFACTS");
   if (!std::filesystem::is_regular_file(voice_design_root /
                                         "model.safetensors") ||

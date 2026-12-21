@@ -21,7 +21,7 @@ Emitted fixture (schema ``gufo.minimax-h3-video-vae-encoder-golden.v1``):
   stored as PNG plus its ImageNet-normalized F32 planes (the engine input),
 * the 48-channel tiled moments ``(48, 32, 32)`` for the 512 canvas (tile 256,
   min overlap 64, latent-aligned widening, row-then-col linear blend, trim),
-* the canonical first tile's pre-quant/post-quant moments ``(48, 16, 16)``,
+* the canonical first tile's post-quant moments ``(48, 16, 16)``,
 * per-stage activations for the top-left 64x64 crop (single-tile geometry):
   ``conv_in``, each of the six ``down`` level outputs (post-downsample where the
   level has one), ``norm_out`` (post GroupNorm+SiLU, i.e. the tensor entering
@@ -598,7 +598,8 @@ def main() -> int:
 
     tile_files: dict[str, dict] = {}
     if canvas_records:
-        for name in ("pre_quant", "moments"):
+        # Only the tile moments are compared; its pre-quant tensor had no reader.
+        for name in ("moments",):
             path = output / f"{prefix}tile-00-{name}.f32"
             files[path.name] = write_tensor(path, canvas_records[name][0, :, 0])
             tile_files[name] = path.name

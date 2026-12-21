@@ -12,12 +12,14 @@
 #include <vector>
 
 #include "src/models/qwen3_tts/hip/synthesis_runtime.hpp"
+#include "tests/support/model_path.hpp"
 
 int main(int argc, char** argv) {
   namespace tts = gufo::models::qwen3_tts;
-  const char* configured = std::getenv("QWEN3_TTS_MODEL_ROOT");
   const std::string root =
-      argc > 1 ? argv[1] : (configured != nullptr ? configured : "");
+      argc > 1 ? std::string(argv[1])
+               : gufo::testing::ModelPath("qwen3-tts", "QWEN3_TTS_MODEL_ROOT")
+                     .string();
   if (!std::filesystem::exists(root + "/model.safetensors"))
     return 77;
   const auto config = tts::LoadModelConfigFromPath(root);

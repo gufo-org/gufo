@@ -15,6 +15,7 @@
 #include "src/families/qwen/control_tokens/control_tokens.hpp"
 #include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/formats/json/cpp/json.hpp"
+#include "tests/support/model_path.hpp"
 
 using gufo::tokenization::kEndOfText;
 using gufo::tokenization::kImagePad;
@@ -895,16 +896,23 @@ bool TestQwen3SplitGoldens() {
 }
 
 // Ids from Qwen's reference encoder (tiktoken) for Qwen4-35B-A3B vocabulary
-// entries that merge-list BPE splits. Set GUFO_QWEN4_GGUF to the model's GGUF
-// (its first shard) and, optionally, GUFO_QWEN4_TOKENIZER_JSON to the
+// entries that merge-list BPE splits. Set GUFO_MODELS_DIR (store model
+// qwen4-35b-a3b-q4), or GUFO_QWEN4_GGUF to the model's GGUF (its first
+// shard), and, optionally, GUFO_QWEN4_TOKENIZER_JSON to the
 // tokenizer.json of its compat files; without them the check is skipped and
 // this returns false.
 bool TestQwen4VocabularyPieces() {
-  const char* gguf_path = std::getenv("GUFO_QWEN4_GGUF");
+  const std::string gguf_model =
+      gufo::testing::ModelPath(
+          "qwen4-35b-a3b-q4/UD-Q4_K_XL/"
+          "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+          "GUFO_QWEN4_GGUF")
+          .string();
+  const char* gguf_path = gguf_model.empty() ? nullptr : gguf_model.c_str();
   const char* json_path = std::getenv("GUFO_QWEN4_TOKENIZER_JSON");
   if (gguf_path == nullptr && json_path == nullptr) {
-    std::cout << "SKIP Qwen4 vocabulary pieces: GUFO_QWEN4_GGUF and "
-                 "GUFO_QWEN4_TOKENIZER_JSON unset\n";
+    std::cout << "SKIP Qwen4 vocabulary pieces: GUFO_MODELS_DIR, "
+                 "GUFO_QWEN4_GGUF and GUFO_QWEN4_TOKENIZER_JSON unset\n";
     return false;
   }
   using gufo::tokenization::QwenTokenizer;

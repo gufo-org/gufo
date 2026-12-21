@@ -10,6 +10,7 @@
 #include "src/families/qwen/control_tokens/control_tokens.hpp"
 #include "src/models/minimax_h3/prompt_encoder.hpp"
 #include "src/models/minimax_h3/tokenizer.hpp"
+#include "tests/support/model_path.hpp"
 
 using gufo::tokenization::kImStart;
 
@@ -190,7 +191,9 @@ void CheckSynthetic(const std::filesystem::path& directory) {
 
 // Returns false when GUFO_H3_MODEL_ROOT is unset.
 bool CheckPinnedCheckpoint() {
-  const char* root = std::getenv("GUFO_H3_MODEL_ROOT");
+  const std::string root_path =
+      gufo::testing::ModelPath("minimax-h3", "GUFO_H3_MODEL_ROOT").string();
+  const char* root = root_path.empty() ? nullptr : root_path.c_str();
   if (root == nullptr || *root == '\0') {
     std::cout << "SKIP minimax_h3_tokenizer_corpus_test: GUFO_H3_MODEL_ROOT "
                  "unset\n";

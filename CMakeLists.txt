@@ -942,6 +942,14 @@ if (BUILD_TESTING)
   target_compile_definitions(gufo_test_source_path INTERFACE
     GUFO_TEST_BUILD_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 
+  # External-model tests resolve weights through GUFO_MODELS_DIR
+  # (tests/support/model_path.hpp).
+  add_executable(model_path_test tests/support/model_path_test.cpp)
+  target_include_directories(model_path_test PRIVATE ${CMAKE_SOURCE_DIR})
+  target_link_libraries(model_path_test PRIVATE gufo_platform)
+  add_test(NAME model_path_test COMMAND model_path_test)
+  set_tests_properties(model_path_test PROPERTIES LABELS "cpu;test-support")
+
   add_subdirectory(tests/runtime/cache)
   add_subdirectory(tests/runtime/sched)
   add_subdirectory(tests/runtime/mem)
