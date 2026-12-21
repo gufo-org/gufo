@@ -596,8 +596,7 @@ public:
       st.verifier->BeginRequest();
   }
 
-  /// Nothing runs: the wide prefill scratch gives its pages back until the
-  /// next long prompt.
+  /// Reclaim wide scratch left by a prompt that stopped between passes.
   void Idle() const override {
     const std::lock_guard lock(access_->mutex);
     (void)hipStreamSynchronize(access_->engine->stream());
@@ -1034,6 +1033,11 @@ private:
       st.Invalidate();
       throw;
     }
+    // Both paths synchronize the prefill pass before returning, and any
+    // in-pass checkpoint consumers have returned. Decode uses its own
+    // scratch, so give the wide mapping back before generation starts.
+    if (last)
+      access_->engine->ReleasePrefillScratch();
     st.slot().has_logits = last;
     return {.consumed_tokens = n, .decode_ready = last};
   }
