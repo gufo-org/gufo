@@ -10,6 +10,7 @@
 #include "src/formats/json/cpp/json.hpp"
 #include "src/models/embedding_gemma2/image_processor.hpp"
 #include "src/platform/crypto/sha256.hpp"
+#include "tests/support/source_path.hpp"
 #if defined(GUFO_IMAGE_TEST_GPU)
 #include "src/models/embedding_gemma2/hip/encoder_runtime.hpp"
 #include "src/models/embedding_gemma2/tokenizer.hpp"
@@ -41,7 +42,8 @@ gufo::core::Image MakeImage(const gufo::json::Value& specification) {
 }  // namespace
 int main(int argc, char** argv) {
   try {
-    std::ifstream input(GUFO_EMBEDDING_GEMMA2_IMAGE_GOLDEN);
+    std::ifstream input(
+        gufo::testing::SourcePath(GUFO_EMBEDDING_GEMMA2_IMAGE_GOLDEN));
     Check(input.good(), "image reference fixture must exist");
     std::ostringstream contents;
     contents << input.rdbuf();

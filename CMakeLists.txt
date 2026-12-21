@@ -1374,7 +1374,7 @@ endfunction()
     add_executable(chat_template_hf_token_golden_test
       tests/models/chat_template_hf_token_golden_test.cpp)
     target_link_libraries(chat_template_hf_token_golden_test PRIVATE gufo_core
-      gufo_qwen_text)
+      gufo_qwen_text gufo_test_source_path)
     target_compile_definitions(chat_template_hf_token_golden_test PRIVATE
       GUFO_CHAT_TEMPLATE_HF_GOLDENS="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/chat_template_hf_goldens.json")
     add_test(NAME chat_template_hf_token_golden_test

@@ -16,6 +16,7 @@
 #include "src/platform/crypto/sha256.hpp"
 #include "tests/models/chat_template_golden_helpers.hpp"
 #include "tests/support/model_path.hpp"
+#include "tests/support/source_path.hpp"
 
 namespace {
 
@@ -140,7 +141,8 @@ int main() {
     return 77;
   }
 
-  std::ifstream input(GUFO_CHAT_TEMPLATE_HF_GOLDENS, std::ios::binary);
+  std::ifstream input(gufo::testing::SourcePath(GUFO_CHAT_TEMPLATE_HF_GOLDENS),
+                      std::ios::binary);
   Expect(input.good(), "Hugging Face golden fixture opens");
   const std::string fixture_text{std::istreambuf_iterator<char>(input),
                                  std::istreambuf_iterator<char>()};
