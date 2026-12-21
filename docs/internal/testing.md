@@ -69,6 +69,18 @@ configured `rustc` reports for its standard library. The C++
 sanitizer preset does not instrument the Rust library; it uses the development
 profile when configured as Debug.
 
+A port is first proved against a **frozen oracle**, a copy of the C++ it
+replaced, as `src/platform/ffi/rust_bundle/AGENTS.md` describes. Once the port
+has shipped in a release, retire the oracle: delete the frozen copy and its
+comparison loops, and keep what checks the port without it. Generated inputs
+stay, checked against the format's rules in the crate's tests; counts of what
+the oracle saw on them (files accepted, rejections per reason) become fixed
+expected values. Each documented difference becomes an expected-result case.
+C++ caller tests stay thin: the interface, its errors and a few expected
+values. Numeric code whose exact bits matter records the oracle's outputs in
+a fixture before the oracle goes. Name in the pull request what covers each
+deleted assertion.
+
 `png_test` checks expected RGB and RGBA bytes across color types, sample
 depths, transparency, Adam7 interlacing, filters and EXIF orientations, and
 encoder round trips. Its RGBA gamma, sBIT and chunk-precedence values were
@@ -165,18 +177,18 @@ tensors inside the buffer. GGUF files given as arguments must open and are
 timed. It runs in `check-pr`; the crate's Rust tests cover the check order,
 the budget and the C ABI.
 
-`safetensors_header_test` compares the Rust safetensors header reader, through
-`safetensors::Parse`, with frozen copies of the six 0.35.0 C++ parsers it
-replaced in `tests/formats/safetensors/safetensors_reference.hpp`: LoRA, EmbeddingGemma 2,
-Qwen3-ASR, Qwen3-TTS, Qwen-Image and MiniMax H3, whose own JSON number rules
-are rebuilt on the core parser. Headers from a grid of types, shapes and
-offsets, metadata, length fields, the layouts of three tensors and tensors
-without elements among them, every truncation of four files and their
-deterministic mutations must give each loader the tensors its old parser gave. A file the reader rejects that an old
-parser accepted must break one of the stricter rules that loader takes on, which
-the test confirms from the header itself; any other difference fails. Accepted
-headers are checked against the rules independently. It runs in `check-pr`; the
-crate's Rust tests cover each rule, the check order and the C ABI.
+`safetensors_header_test` checks the Rust safetensors header reader through its
+C++ caller, `safetensors::Parse`, with expected results: tensors and metadata in
+header order, the two-step read without a mapping, tensors without elements,
+the names and sizes of all 22 types, and the reason, member and message of
+rejections. Safetensors files given as arguments must open and are timed. It
+runs in `check-pr`. The crate's Rust tests cover each rule, the check order and
+the C ABI. Its conformance test reads 20,517 generated files (a grid of
+headers, every truncation of four files and their deterministic mutations),
+checks each accepted header against the format's rules with the core JSON
+parser, and checks that the fault each rejection names is in the file. The counts of
+accepted files and of each reason are those the frozen copies of the six
+0.35.0 C++ parsers saw before they were retired.
 
 `json_parse_test` checks expected values, number tokens and member order, or
 the message of each of the parser's 21 rejections, through `json::parse`:

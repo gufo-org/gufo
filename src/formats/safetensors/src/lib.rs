@@ -10,6 +10,9 @@ mod entry;
 mod header;
 mod layout;
 
+#[cfg(test)]
+mod conformance;
+
 pub use dtype::Dtype;
 pub use entry::{Entry, MAX_DIMENSION, MAX_RANK};
 pub use header::{Failure, Header, METADATA, Rejection, parse};
