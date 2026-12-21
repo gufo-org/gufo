@@ -547,6 +547,7 @@ add_library(gufo_core STATIC
   src/formats/image/image.cpp
   src/formats/png/cpp/png.cpp
   src/platform/crypto/sha256.cpp
+  src/runtime/cache/checkpoint_events.cpp
   src/formats/gguf/cpp/gguf_reader.cpp
   src/formats/gguf/cpp/gguf_identity.cpp
   src/runtime/constraint/json_constraint.cpp
@@ -764,6 +765,7 @@ add_library(gufo_http STATIC
   src/serving/api/video_api.cpp
   src/serving/vision/video_jobs/cpp/video_jobs.cpp
   src/serving/api/api_routes.cpp
+  src/serving/api/cache_events_api.cpp
   src/serving/api/multipart.cpp
   src/serving/api/websocket_upgrade.cpp
   src/protocol/websocket/cpp/websocket.cpp
@@ -1537,6 +1539,12 @@ endfunction()
 
   # These HTTP/WebSocket suites drive raw POSIX sockets or fork() directly.
   if (NOT WIN32)
+  add_executable(cache_events_api_test tests/serving/api/cache_events_api_test.cpp)
+  target_link_libraries(cache_events_api_test PRIVATE gufo_http)
+  target_compile_options(cache_events_api_test PRIVATE -UNDEBUG)
+  add_test(NAME cache_events_api_test COMMAND cache_events_api_test)
+  set_tests_properties(cache_events_api_test PROPERTIES LABELS "cpu;server;http;cache" TIMEOUT 30)
+
   add_executable(http_server_test tests/serving/api/http_server_test.cpp)
   target_link_libraries(http_server_test PRIVATE gufo_http)
   add_test(NAME http_server_test COMMAND http_server_test)

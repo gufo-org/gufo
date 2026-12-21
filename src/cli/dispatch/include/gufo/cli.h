@@ -269,6 +269,8 @@ typedef struct GufoCliServeLlm {
   GufoCliUnsigned cache_disk_staging_bytes;
   /* --cache-disk-max-age, already checked, in seconds. */
   GufoCliUnsigned cache_disk_max_age_seconds;
+  /* --cache-events: the experimental cache listing and event routes. */
+  bool cache_events;
   bool log_progress;
   GufoCliBytes trace_path;
   GufoCliUnsigned tp_world_size;

@@ -179,3 +179,45 @@ Read them across turns:
 
 With `--log-level debug`, each skipped checkpoint is logged with the reason it
 didn't match.
+
+## Watching the cache
+
+**Experimental:** these routes, their fields and their events may change
+between releases.
+
+Start the server with `--cache-events` to let a tool outside Gufo, such as a
+router or a heat map, follow what the cache holds. Two routes appear:
+
+- `GET /cache` lists every retained checkpoint, one entry per tier: `id`,
+  `parent_id` (the deepest retained checkpoint it extends, or `null`),
+  `depth_tokens`, `tier` (`ram` or `disk`), `bytes`, `purpose`, `partition`
+  (the model and adapter selection) and `last_used_at` (Unix seconds). Its
+  `sequence` is the last event the listing includes.
+- `GET /cache/events` streams server-sent events after a sequence, given as
+  `Last-Event-ID` or `?after=`: `CheckpointStored`, `CheckpointRemoved` (with
+  a `reason`) and `CacheCleared`. Each event's `id` is its sequence.
+
+```sh
+curl -s localhost:8080/cache | jq '.sequence, .entries[0]'
+curl -N "localhost:8080/cache/events?after=$(curl -s localhost:8080/cache | jq .sequence)"
+```
+
+Keep a copy of the listing and apply each event to it. An `id` names the
+checkpoint's content, so the same checkpoint has the same `id` in RAM and on
+disk and, while the disk directory keeps its `cache-events.key`, across
+restarts. When a checkpoint leaves every tier, its children's parent becomes
+its own parent. On `lagged` (the server no longer holds the events you
+missed) or `CacheCleared`, drop your copy and list again; the stream goes on,
+so skip its events whose `id` is at or below the new listing's `sequence`.
+The stream starts with a `hello` event; a different `instance` there means
+the server restarted.
+
+Neither route shows tokens or prompt text, and ids are keyed hashes, so a
+client that only reads these routes can't tell whether a prompt it guesses
+is cached. A client that can also send requests can still learn that, as it
+can from the usage counts and timing of its own requests. Up to four streams
+run at once; another gets 503 `cache_events_busy`.
+
+> **Warning:** Gufo has no authentication. The listing still shows how many
+> conversations the server keeps and how long they are, so don't expose it
+> beyond the clients you trust.

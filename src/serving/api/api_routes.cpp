@@ -40,6 +40,7 @@
 #include "src/runtime/model/prompt_too_long.hpp"
 #include "src/serving/api/audio_asr_api.hpp"
 #include "src/serving/api/audio_tts_api.hpp"
+#include "src/serving/api/cache_events_api.hpp"
 #include "src/serving/api/embeddings_api.hpp"
 #include "src/serving/api/image_api.hpp"
 #include "src/serving/api/media_api.hpp"
@@ -1529,6 +1530,9 @@ void HttpServer::register_routes() {
   add("GET", "/props", LlamaProps);
   add("GET", "/slots", LlamaSlots);
   add("GET", "/v1/slots", LlamaSlots);
+  // ---- gufo, experimental (--cache-events) ----
+  if (auto log = cache::CheckpointEventLog::Active())
+    AddCacheEventRoutes(*this, std::move(log));
 
   // ---- sdapi ----
   add("POST", "/sdapi/v1/txt2img", NotImplemented);

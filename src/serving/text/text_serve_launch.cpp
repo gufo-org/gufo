@@ -24,6 +24,7 @@
 #include "gufo/ext/registry.hpp"
 #include "src/platform/os/fs.hpp"
 #include "src/platform/os/mapped_file.hpp"
+#include "src/runtime/cache/checkpoint_events.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/logging/trace.hpp"
 #include "src/runtime/mem/ledger.hpp"
@@ -392,6 +393,10 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
                  "--log-level=debug\n";
     return ServeResult{.exit_code = 2};
   }
+  // Before the model loads, so its cache reports every checkpoint.
+  if (config.cache_events)
+    cache::CheckpointEventLog::SetActive(
+        std::make_shared<cache::CheckpointEventLog>());
   // Opened before the model loads, so an unwritable path fails at once
   // instead of after the weights are resident.
   if (!config.trace_path.empty()) {

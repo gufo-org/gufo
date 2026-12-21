@@ -544,7 +544,7 @@ struct ComponentTextCache::Impl {
                : nullptr;
   }
   cache::DiskFileId nonce{};
-  Events events;
+  Events events{identity, digest};
   // Durable descriptions in the index retain a Store facade until index and
   // retention teardown have finished using its publication pins.
   std::unique_ptr<cache::DiskStore> disk;
@@ -1039,13 +1039,13 @@ struct ComponentTextCache::Impl {
         const auto* compatibility = Join(durable.Manifest().compatibility);
         if (!compatibility)
           continue;
-        // The store holds no recovered tokens: rebuild each from the
-        // catalog's trie, one checkpoint at a time.
+        // The store holds no recovered tokens: rebuild each from the trie.
         const auto id = durable.Manifest().checkpoint;
         (void)catalog->VisitTokens(id, [&](std::span<const cache::Token> t) {
           (void)index.Insert(*compatibility, catalog->Find(id), t);
         });
       }
+      events.Observe(*catalog, options->directory);
       streaming = std::make_unique<cache::StreamedStore>(
           ledger, *disk, ledger.Limits().staging_bytes, resources->staging,
           resources->stream);

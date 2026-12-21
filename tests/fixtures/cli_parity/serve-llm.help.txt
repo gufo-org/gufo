@@ -57,6 +57,7 @@ Cache:
       --cache-disk-bytes <N>           Retained disk-cache byte budget (default: 8589934592)
       --cache-disk-staging-bytes <N>   Flash-Next: pinned disk transfer buffer allocated at startup within the RAM ceiling, not a checkpoint size limit (default: 0 = 8 MiB). Other models: RAM limit for queued snapshots and each disk read (default: 0 = auto, at most the disk budget and 1/8 available RAM)
       --cache-disk-max-age <DURATION>  Retire a disk checkpoint not stored or restored for DURATION: a whole number followed by s, m, h or d, such as 24h (default: no limit)
+      --cache-events                   Serve the experimental GET /cache listing and GET /cache/events stream of retained checkpoints
 
 Logging:
       --log-progress       Log live prefill and decode progress (needs --log-level=info or debug)

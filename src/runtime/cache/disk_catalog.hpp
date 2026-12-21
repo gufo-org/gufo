@@ -21,6 +21,25 @@ struct DiskEviction {
   explicit operator bool() const { return description != nullptr; }
 };
 using DiskEvictionVisitor = std::function<void(const DiskEviction&)>;
+// Why a tracked checkpoint left the catalog, for a DiskCatalogObserver.
+enum class DiskRemoval : std::uint8_t {
+  kEvicted,
+  kExpired,
+  kInvalid,
+  kReplaced
+};
+// Sees every tracked checkpoint enter and leave, under the catalog's caller
+// serialization; it must not reenter the catalog. Tokens are valid during
+// the call only. A checkpoint quarantined while tracked is removed (invalid)
+// when the catalog learns it, not when its record goes.
+class DiskCatalogObserver {
+public:
+  virtual ~DiskCatalogObserver() = default;
+  virtual void Tracked(const DiskDescription&, std::span<const Token> tokens,
+                       std::int64_t used_at_seconds) noexcept = 0;
+  virtual void Removed(const DiskDescription&, DiskRemoval) noexcept = 0;
+  virtual void Touched(CheckpointId, std::int64_t used_at_seconds) noexcept = 0;
+};
 // The wall clock that stamps each checkpoint's last store or restore.
 using DiskWallClock = std::function<std::chrono::system_clock::time_point()>;
 #ifdef GUFO_CACHE_TESTING
@@ -120,6 +139,9 @@ public:
   // being tracked is never a candidate. A failed retirement ends the pass,
   // never the tracking; the next retries.
   void Track(CheckpointId, const DiskEvictionVisitor& retired = {});
+  // Installs `observer` (null removes it), which outlives the catalog or
+  // its removal, and reports every valid tracked checkpoint to it first.
+  void SetObserver(DiskCatalogObserver* observer);
   [[nodiscard]] std::shared_ptr<const DiskDescription> Find(CheckpointId) const;
   // True when the tracked publication `id` at `epoch` is a prefix of
   // `tokens`, equal included. False when untracked, re-published or longer.

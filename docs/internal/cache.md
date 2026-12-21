@@ -1198,6 +1198,43 @@ Reading them:
 - A large `cache_common_prefix_tokens` on a miss means a long prefix agreed and
   could not be resumed from: a mid-history edit, or an evicted checkpoint.
 
+### Cache events (`--cache-events`)
+
+`src/runtime/cache/checkpoint_events.hpp` keeps the listing and event ring
+behind the experimental `GET /cache` and `GET /cache/events` routes
+(`src/serving/api/cache_events_api.cpp`). Off by default: without the option
+no source exists, and each cache pays one null pointer in `Events`.
+
+- **Producers.** RAM: `RetentionPolicy` admissions, removals and touches
+  (`RetentionEvent::admitted` carries the checkpoint during `Emit`). Disk:
+  `DiskCatalog`'s observer (`SetObserver`), called when a publication is
+  tracked (after recovery, `SetObserver` replays every tracked record), when
+  one is evicted, expires, is replaced or turns invalid, and when it is
+  touched. Both run under the cache's serialization; the disk tier is
+  reported per catalog record, including partitions the index has not
+  loaded.
+- **Content id.** `SHA-256("gufo-cache-id-v1" ‖ P ‖ boundary ‖ input ‖
+  purpose)` truncated to 16 bytes, where `P = SHA-256("gufo-cache-prefix-v1" ‖
+  key ‖ partition ‖ tokens)`: the same terms `PrefixIndex::HasDurableCopy`
+  matches across tiers. `CheckpointId` differs between a RAM capture, its
+  disk-only twin and a disk restore recaptured into RAM; the content id
+  does not. The 32-byte key is `cache-events.key` in the disk directory, or
+  random per process without a disk cache.
+- **Parents.** At first store, one pass over the tokens takes the prefix
+  digest at every depth another content of the partition ends; the deepest
+  match whose input identity is empty or equal becomes the parent. Removing
+  a content from every tier hands its children its own parent.
+- **Cost.** Producers run under the cache's serialization. They hash the
+  checkpoint's tokens once (SHA-256: 0.18 ms for a 100K-token store with 32
+  candidate parents on Strix Halo), then take the log's mutex to append; the
+  parent search is O(contents of the partition), and the last-tier removal
+  of a content rewires children in O(contents).
+  Subscribers copy at most 256 events per lock and encode them on their own
+  thread. The ring holds 4096 events; four subscribers at most.
+- **Listing.** A fold of every event up to `sequence`, plus `last_used_at`
+  stamps (RAM: wall clock at admission or touch, kept in the log, not in
+  the retention record; disk: the catalog's persisted stamp).
+
 ## Verifying changes
 
 - `tests/functional/` covers rotation through independent conversations, a long

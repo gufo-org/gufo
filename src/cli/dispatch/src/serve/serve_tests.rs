@@ -90,6 +90,13 @@ fn text_tp_options_reach_the_config() {
 }
 
 #[test]
+fn cache_events_is_an_off_by_default_flag() {
+    let parse = |argv: &[&str]| text::parse(&args(argv), &[], &float).unwrap().unwrap().2;
+    assert!(!parse(&["-m", "a.gguf"]).cache_events);
+    assert!(parse(&["-m", "a.gguf", "--cache-events"]).cache_events);
+}
+
+#[test]
 fn cache_disk_max_age_takes_a_unit() {
     let max_age = |value: &str| {
         let (_, _, config) =
