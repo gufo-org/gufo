@@ -141,7 +141,7 @@ std::vector<std::uint8_t> RandomBlocks(int type, int m, int k,
   return w;
 }
 
-// Row-major Q2_K blocks <-> the drafter's tiled head layout (d2::Q8ToQ2K).
+// Row-major Q2_K blocks <-> the drafter's tiled head layout (d2::HeadToQ2K).
 std::vector<std::uint8_t> TileQ2K(const std::vector<std::uint8_t>& w, int m,
                                   int k, bool untile) {
   const int nsb = k / 256;
@@ -629,10 +629,13 @@ int CheckSelect(std::mt19937& rng) {
 
 // The draft vocabulary's table: exact Q8_0 scores of each session's table
 // rows, then the 16 best of a row's shortlist and its table.
-int CheckTable(const d2::Shape& sh, std::mt19937& rng) {
-  const int vocab = 2048, k = sh.embd, rows = 5;
+// `m` head rows of `k` in Q8_0 (type 8: Gaussian int8 codes, scale 0.01) or
+// Q6_K (14: random codes and scales), and their format for the kernels.
+std::vector<std::uint8_t> HeadRows(int type, int m, int k, std::mt19937& rng) {
+  if (type == 14)
+    return RandomBlocks(14, m, k, rng);
   std::normal_distribution<float> nd(0.f, 1.f);
-  std::vector<std::uint8_t> q8(static_cast<std::size_t>(vocab) * (k / 32) * 34);
+  std::vector<std::uint8_t> q8(static_cast<std::size_t>(m) * (k / 32) * 34);
   for (std::size_t o = 0; o < q8.size(); o += 34) {
     // Below 2^-7: the head also converts to the planar layout.
     F2H(0.005f, &q8[o]);
@@ -640,6 +643,17 @@ int CheckTable(const d2::Shape& sh, std::mt19937& rng) {
       q8[o + 2 + i] = static_cast<std::uint8_t>(static_cast<std::int8_t>(
           std::max(-127.f, std::min(127.f, std::round(40.f * nd(rng))))));
   }
+  return q8;
+}
+d2::RowFormat HeadFormat(int type) {
+  return type == 14 ? d2::RowFormat::kQ6_K : d2::RowFormat::kQ8_0;
+}
+
+int CheckTable(const d2::Shape& sh, int type, std::mt19937& rng) {
+  const int vocab = 2048, k = sh.embd, rows = 5;
+  std::normal_distribution<float> nd(0.f, 1.f);
+  const std::vector<std::uint8_t> q8 = HeadRows(type, vocab, k, rng);
+  const std::vector<float> rowv = Dequant(type, q8, vocab, k);
   std::vector<_Float16> h(static_cast<std::size_t>(rows) * k);
   for (auto& x : h)
     x = static_cast<_Float16>(nd(rng));
@@ -656,14 +670,9 @@ int CheckTable(const d2::Shape& sh, std::mt19937& rng) {
     }
   const auto dot = [&](int id, int r) {
     double acc = 0;
-    for (int b = 0; b < k / 32; ++b) {
-      const std::uint8_t* blk =
-          &q8[(static_cast<std::size_t>(id) * (k / 32) + b) * 34];
-      for (int i = 0; i < 32; ++i)
-        acc +=
-            H2F(blk) * static_cast<std::int8_t>(blk[2 + i]) *
-            static_cast<float>(h[static_cast<std::size_t>(r) * k + b * 32 + i]);
-    }
+    for (int c = 0; c < k; ++c)
+      acc += rowv[static_cast<std::size_t>(id) * k + c] *
+             static_cast<float>(h[static_cast<std::size_t>(r) * k + c]);
     return acc;
   };
   void *dq8, *dh, *dt0, *dt1, *dtab, *dlv, *dli, *dv, *di;
@@ -686,8 +695,9 @@ int CheckTable(const d2::Shape& sh, std::mt19937& rng) {
   tb.seq[0] = {static_cast<const int*>(dt0), 3, 0, 3};
   tb.seq[1] = {static_cast<const int*>(dt1), 40, 3, 2};
   tb.count = 2;
-  d2::RescoreTable(nullptr, sh, dq8, false, static_cast<const _Float16*>(dh),
-                   tb, static_cast<float*>(dtab));
+  d2::RescoreTable(nullptr, sh, dq8, HeadFormat(type), false,
+                   static_cast<const _Float16*>(dh), tb,
+                   static_cast<float*>(dtab));
   d2::Top16OfListTable(nullptr, static_cast<const float*>(dlv),
                        static_cast<const int*>(dli),
                        static_cast<const float*>(dtab), tb, rows,
@@ -697,7 +707,7 @@ int CheckTable(const d2::Shape& sh, std::mt19937& rng) {
   std::vector<int> gi(gv.size());
   Hip(hipMemcpy(tab.data(), dtab, tab.size() * 4, hipMemcpyDeviceToHost));
   int bad = 0;
-  {
+  if (type == 8) {
     // The planar head (qwen4exp_mmq_q8_0p_convert) rescores bit for bit.
     void *dp, *dtab_p, *dlist, *dlist_p;
     const std::size_t list = static_cast<std::size_t>(rows) * d2::kShortlist;
@@ -708,13 +718,15 @@ int CheckTable(const d2::Shape& sh, std::mt19937& rng) {
     Hip(hipMemcpy(dp, q8.data(), q8.size(), hipMemcpyHostToDevice));
     if (qwen4exp_mmq_q8_0p_convert(dp, vocab, k, nullptr) != 0)
       ++bad;
-    d2::RescoreTable(nullptr, sh, dp, true, static_cast<const _Float16*>(dh),
-                     tb, static_cast<float*>(dtab_p));
-    d2::Rescore(nullptr, sh, dq8, false, static_cast<const _Float16*>(dh),
-                static_cast<const int*>(dli), rows, static_cast<float*>(dlist));
-    d2::Rescore(nullptr, sh, dp, true, static_cast<const _Float16*>(dh),
-                static_cast<const int*>(dli), rows,
-                static_cast<float*>(dlist_p));
+    d2::RescoreTable(nullptr, sh, dp, d2::RowFormat::kQ8_0, true,
+                     static_cast<const _Float16*>(dh), tb,
+                     static_cast<float*>(dtab_p));
+    d2::Rescore(nullptr, sh, dq8, d2::RowFormat::kQ8_0, false,
+                static_cast<const _Float16*>(dh), static_cast<const int*>(dli),
+                rows, static_cast<float*>(dlist));
+    d2::Rescore(nullptr, sh, dp, d2::RowFormat::kQ8_0, true,
+                static_cast<const _Float16*>(dh), static_cast<const int*>(dli),
+                rows, static_cast<float*>(dlist_p));
     std::vector<float> tp(tab.size()), la(list), lb(list);
     Hip(hipMemcpy(tp.data(), dtab_p, tp.size() * 4, hipMemcpyDeviceToHost));
     Hip(hipMemcpy(la.data(), dlist, list * 4, hipMemcpyDeviceToHost));
@@ -793,45 +805,88 @@ int main() {
               s.m, s.k, bad);
     }
 
-  // The Q2_K head copy: its own decode matches the GEMV, and it stays close
-  // enough to the Q8_0 rows to rank candidates (plain rounding of 2-bit
-  // values: about a third of each row's norm).
-  for (const d2::Shape& d : d2::kShapes) {
-    const int m = 256, k = d.embd;
-    std::normal_distribution<float> nd(0.f, 1.f);
-    std::vector<std::uint8_t> q8(static_cast<std::size_t>(m) * (k / 32) * 34);
-    for (std::size_t o = 0; o < q8.size(); o += 34) {
-      F2H(0.01f, &q8[o]);
-      for (int i = 0; i < 32; ++i)
-        q8[o + 2 + i] = static_cast<std::uint8_t>(static_cast<std::int8_t>(
-            std::max(-127.f, std::min(127.f, std::round(40.f * nd(rng))))));
+  // The Q2_K head copy, from Q8_0 and from Q6_K head rows: its own decode
+  // matches the GEMV, and it stays close enough to the head rows to rank
+  // candidates (plain rounding of 2-bit values: about a third of each row's
+  // norm).
+  for (const int type : {8, 14})
+    for (const d2::Shape& d : d2::kShapes) {
+      const int m = 256, k = d.embd;
+      const std::vector<std::uint8_t> q8 = HeadRows(type, m, k, rng);
+      void *d8, *d2k;
+      Hip(hipMalloc(&d8, q8.size()));
+      Hip(hipMalloc(&d2k, static_cast<std::size_t>(m) * (k / 256) * 84));
+      Hip(hipMemcpy(d8, q8.data(), q8.size(), hipMemcpyHostToDevice));
+      d2::HeadToQ2K(nullptr, d8, HeadFormat(type), m, k, d2k);
+      std::vector<std::uint8_t> q2(static_cast<std::size_t>(m) * (k / 256) *
+                                   84);
+      Hip(hipMemcpy(q2.data(), d2k, q2.size(), hipMemcpyDeviceToHost));
+      const auto a = Dequant(type, q8, m, k),
+                 b = Dequant(10, TileQ2K(q2, m, k, true), m, k);
+      double num = 0, den = 0;
+      for (std::size_t i = 0; i < a.size(); ++i) {
+        num += (a[i] - b[i]) * (a[i] - b[i]);
+        den += a[i] * a[i];
+      }
+      const double e = std::sqrt(num / den);
+      std::printf("type %d -> q2_k head copy, %d wide: rel err %.3f\n", type, k,
+                  e);
+      REQUIRE(e < 0.45, "q2_k copy of type %d, %d wide: rel err %.3f", type, k,
+              e);
+      (void)hipFree(d8);
+      (void)hipFree(d2k);
     }
-    void *d8, *d2k;
-    Hip(hipMalloc(&d8, q8.size()));
-    Hip(hipMalloc(&d2k, static_cast<std::size_t>(m) * (k / 256) * 84));
-    Hip(hipMemcpy(d8, q8.data(), q8.size(), hipMemcpyHostToDevice));
-    d2::Q8ToQ2K(nullptr, d8, m, k, d2k);
-    std::vector<std::uint8_t> q2(static_cast<std::size_t>(m) * (k / 256) * 84);
-    Hip(hipMemcpy(q2.data(), d2k, q2.size(), hipMemcpyDeviceToHost));
-    const auto a = Dequant(8, q8, m, k),
-               b = Dequant(10, TileQ2K(q2, m, k, true), m, k);
-    double num = 0, den = 0;
-    for (std::size_t i = 0; i < a.size(); ++i) {
-      num += (a[i] - b[i]) * (a[i] - b[i]);
-      den += a[i] * a[i];
+  for (const int type : {8, 14})
+    for (const d2::Shape& d : d2::kShapes) {
+      const int bad = CheckTable(d, type, rng);
+      std::printf("draft vocabulary table, type %d, %d wide: %d mismatches\n",
+                  type, d.embd, bad);
+      REQUIRE(bad == 0, "table type %d, %d wide: %d mismatches", type, d.embd,
+              bad);
     }
-    const double e = std::sqrt(num / den);
-    std::printf("q8 -> q2_k head copy, %d wide: rel err %.3f\n", k, e);
-    REQUIRE(e < 0.45, "q2_k copy %d wide: rel err %.3f", k, e);
-    (void)hipFree(d8);
-    (void)hipFree(d2k);
-  }
-  for (const d2::Shape& d : d2::kShapes) {
-    const int bad = CheckTable(d, rng);
-    std::printf("draft vocabulary table, %d wide: %d mismatches\n", d.embd,
-                bad);
-    REQUIRE(bad == 0, "table %d wide: %d mismatches", d.embd, bad);
-  }
+  // The anchor row of each embedding format: Q8_0, Q6_K and BF16 rows.
+  for (const d2::Shape& d : d2::kShapes)
+    for (const int type : {8, 14, 30}) {
+      const int vocab = 64, k = d.embd, id = 37;
+      std::vector<std::uint8_t> rows;
+      std::vector<float> ref(static_cast<std::size_t>(vocab) * k);
+      if (type == 30) {
+        std::normal_distribution<float> nd(0.f, 1.f);
+        rows.resize(ref.size() * 2);
+        for (std::size_t i = 0; i < ref.size(); ++i) {
+          std::uint32_t bits;
+          const float f = nd(rng);
+          std::memcpy(&bits, &f, 4);
+          const auto b16 = static_cast<std::uint16_t>(bits >> 16);
+          std::memcpy(&rows[2 * i], &b16, 2);
+          bits = static_cast<std::uint32_t>(b16) << 16;
+          std::memcpy(&ref[i], &bits, 4);
+        }
+      } else {
+        rows = HeadRows(type, vocab, k, rng);
+        ref = Dequant(type, rows, vocab, k);
+      }
+      void *drows, *did, *dx;
+      Hip(hipMalloc(&drows, rows.size()));
+      Hip(hipMalloc(&did, 4));
+      Hip(hipMalloc(&dx, static_cast<std::size_t>(k) * 4));
+      Hip(hipMemcpy(drows, rows.data(), rows.size(), hipMemcpyHostToDevice));
+      Hip(hipMemcpy(did, &id, 4, hipMemcpyHostToDevice));
+      d2::EmbedRow(nullptr, d, drows,
+                   type == 30 ? d2::RowFormat::kBF16 : HeadFormat(type),
+                   static_cast<const int*>(did), static_cast<float*>(dx));
+      std::vector<float> x(k);
+      Hip(hipMemcpy(x.data(), dx, x.size() * 4, hipMemcpyDeviceToHost));
+      int bad = 0;
+      for (int c = 0; c < k; ++c)
+        bad += x[c] != ref[static_cast<std::size_t>(id) * k + c];
+      std::printf("embedding row, type %d, %d wide: %d mismatches\n", type, k,
+                  bad);
+      REQUIRE(bad == 0, "embedding row type %d, %d wide: %d mismatches", type,
+              k, bad);
+      for (void* p : {drows, did, dx})
+        (void)hipFree(p);
+    }
   // attention: short context, a ring wrap, the full window, a late first row
   struct At {
     int pos, first, cap;

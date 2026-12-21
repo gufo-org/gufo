@@ -18,6 +18,13 @@
 
 namespace gufo::models::qwen4exp {
 namespace {
+
+d2::RowFormat EmbdFormat(const Dflash2::Target& t) {
+  return t.embd_bf16 ? d2::RowFormat::kBF16 : d2::RowFormat::kQ8_0;
+}
+d2::RowFormat HeadFormat(const Dflash2::Target& t) {
+  return t.head_q6k ? d2::RowFormat::kQ6_K : d2::RowFormat::kQ8_0;
+}
 void Check(hipError_t e, const char* what) {
   if (e != hipSuccess)
     throw std::runtime_error(std::string("dflash2: ") + what + ": " +
@@ -291,7 +298,8 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
     D.logits = D.Alloc<float>(R * static_cast<std::size_t>(D.head_rows));
     D.head2 =
         D.Alloc<char>(static_cast<std::size_t>(D.head_rows) * (E / 256) * 84);
-    d2::Q8ToQ2K(nullptr, target.output, D.head_rows, E, D.head2);
+    d2::HeadToQ2K(nullptr, target.output, HeadFormat(target), D.head_rows, E,
+                  D.head2);
     D.cand_v = D.Alloc<float>(R * d2::kShortlist);
     D.cand_x = D.Alloc<float>(R * d2::kShortlist);
     D.cand_i = D.Alloc<int>(R * d2::kShortlist);
@@ -327,7 +335,8 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
     // The mask row: the target's embedding of the mask token.
     Check(hipMemcpy(D.d_anchor, &D.mask_id, sizeof(int), hipMemcpyHostToDevice),
           "mask");
-    d2::EmbedRow(nullptr, sh, target.token_embd, D.d_anchor, D.mask);
+    d2::EmbedRow(nullptr, sh, target.token_embd, EmbdFormat(target), D.d_anchor,
+                 D.mask);
     Check(hipDeviceSynchronize(), "mask");
     for (const auto& region : D.reader->GetMappedRegions())
       ::gufo::platform::ReleaseMappedPages(region.data, region.size);
@@ -590,8 +599,9 @@ void Dflash2::Propose(hipStream_t s, std::span<Request> req,
   const auto run_body = [&]() {
     // Every matrix is a K-quant: each producer writes the int8 copy its
     // consumer reads, no F16 copies.
-    d2::Embed(s, sh, D.target.token_embd, D.d_anchor, D.mask,
-              D.layer[0].attn_norm, D.x, D.h, nullptr, ns, D.eps, D.Kq());
+    d2::Embed(s, sh, D.target.token_embd, EmbdFormat(D.target), D.d_anchor,
+              D.mask, D.layer[0].attn_norm, D.x, D.h, nullptr, ns, D.eps,
+              D.Kq());
     for (int l = 0; l < kLayers; ++l) {
       const auto& Y = D.layer[l];
       // attention, wrapped in the attention convolution
@@ -666,7 +676,7 @@ void Dflash2::Propose(hipStream_t s, std::span<Request> req,
                 "head rows");
       hh = D.hc16;
     }
-    // a shortlist from the draft-only Q2_K head, its exact Q8_0 logits, the
+    // a shortlist from the draft-only Q2_K head, its exact head-row logits, the
     // best 16. The draft vocabulary shortlists the head's leading rows and
     // adds its table's rows, exactly scored.
     {
@@ -678,8 +688,8 @@ void Dflash2::Propose(hipStream_t s, std::span<Request> req,
                 false, invariant);
       d2::TopK(s, D.logits, m, n, hrows, D.tk_ws, D.cand_v, D.cand_i,
                d2::kShortlist);
-      d2::Rescore(s, sh, D.target.output, D.target.output_planar, hh, D.cand_i,
-                  hrows, D.cand_x);
+      d2::Rescore(s, sh, D.target.output, HeadFormat(D.target),
+                  D.target.output_planar, hh, D.cand_i, hrows, D.cand_x);
       if (subset) {
         d2::TableBatch tb{};
         for (int g = 0; g < ns; ++g)
@@ -689,8 +699,8 @@ void Dflash2::Propose(hipStream_t s, std::span<Request> req,
                 .count = static_cast<int>(req[g].st->table_count),
                 .row0 = off[g],
                 .rows = req[g].n};
-        d2::RescoreTable(s, sh, D.target.output, D.target.output_planar, hh, tb,
-                         D.tab_x);
+        d2::RescoreTable(s, sh, D.target.output, HeadFormat(D.target),
+                         D.target.output_planar, hh, tb, D.tab_x);
         d2::Top16OfListTable(s, D.cand_x, D.cand_i, D.tab_x, tb, hrows,
                              D.tk_vals, D.tk_ids);
       } else {

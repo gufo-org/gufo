@@ -24,21 +24,25 @@ struct KqOut {
   float* xs = nullptr;
 };
 
+/// How the target keeps the rows the drafter reads (its token embedding and
+/// output head): Q8_0, Q6_K (ggml's 210-byte superblocks) or BF16.
+enum class RowFormat { kQ8_0, kQ6_K, kBF16 };
+
 /// out = rms_norm(x) * w for rows [0, n) of [n][embd] (F32, F16 and/or q).
 void RmsNorm(hipStream_t s, const Shape& sh, const float* x, const float* w,
              float* out, _Float16* out16, int n, float eps,
              const KqOut& q = {});
 
 /// The block rows of `sessions` sessions in one launch: session g's row 0 =
-/// token_embd[anchor[g]] (Q8_0 rows, the target's embedding), rows 1..7 =
+/// token_embd[anchor[g]] (the target's embedding, rows in `fmt`), rows 1..7 =
 /// mask, at rows 8g..8g+7 of x; h = rms_norm(x) * w (F32, F16 and/or q).
 void Embed(hipStream_t s, const Shape& sh, const void* token_embd,
-           const int* anchor, const float* mask, const float* w, float* x,
-           float* h, _Float16* h16, int sessions, float eps,
+           RowFormat fmt, const int* anchor, const float* mask, const float* w,
+           float* x, float* h, _Float16* h16, int sessions, float eps,
            const KqOut& q = {});
-/// x[0..embd) = token_embd[*id] (Q8_0 rows), F32.
+/// x[0..embd) = token_embd[*id] (rows in `fmt`), F32.
 void EmbedRow(hipStream_t s, const Shape& sh, const void* token_embd,
-              const int* id, float* x);
+              RowFormat fmt, const int* id, float* x);
 
 /// q rows [row0, row0 + n) = the int8 copy of F16(x), x [n][k] (k % 256 ==
 /// 0).
@@ -137,10 +141,11 @@ void TopK(hipStream_t s, const float* logits, int ld, int n, int rows,
 inline std::size_t TopKWorkspace(int rows, int n) {
   return static_cast<std::size_t>(rows) * ((n + 31) / 32);
 }
-/// out[r][c] = Q8_0 head row ids[r][c] . h[r] (F16 [rows][embd]), c <
-/// kShortlist. A `planar` head is in q8_planar.hpp's layout.
-void Rescore(hipStream_t s, const Shape& sh, const void* head, bool planar,
-             const _Float16* h, const int* ids, int rows, float* out);
+/// out[r][c] = head row ids[r][c] (rows in `fmt`) . h[r] (F16 [rows][embd]),
+/// c < kShortlist. A `planar` head (fmt kQ8_0) is in q8_planar.hpp's layout.
+void Rescore(hipStream_t s, const Shape& sh, const void* head, RowFormat fmt,
+             bool planar, const _Float16* h, const int* ids, int rows,
+             float* out);
 /// The 16 best (value, id) of each row's kShortlist pairs.
 void Top16OfList(hipStream_t s, const float* v, const int* id, int rows,
                  float* vals, int* ids);
@@ -192,10 +197,11 @@ struct TableBatch {
   TableSeq seq[kMaxSelect];
   int count;
 };
-/// out[r][c] = Q8_0 head row ids[c] of row r's table . h[r] (F16
+/// out[r][c] = head row ids[c] of row r's table (rows in `fmt`) . h[r] (F16
 /// [rows][embd]), c < the table's count; out is [rows][kTableRows].
-void RescoreTable(hipStream_t s, const Shape& sh, const void* head, bool planar,
-                  const _Float16* h, const TableBatch& b, float* out);
+void RescoreTable(hipStream_t s, const Shape& sh, const void* head,
+                  RowFormat fmt, bool planar, const _Float16* h,
+                  const TableBatch& b, float* out);
 /// Top16OfList over each row's kShortlist pairs and, for the batch's rows,
 /// its table's scores (`tab` [rows][kTableRows]).
 void Top16OfListTable(hipStream_t s, const float* v, const int* id,
@@ -206,7 +212,7 @@ inline constexpr int kMaxGemvMats = 12;
 /// Rows of a row-invariant Q4_K or Q6_K GemvK (context encoding).
 inline constexpr int kMaxGemvRows = 512;
 /// y[i][r][m] = W_i[m] . x[r] for n (<= kMaxGemvMats) matrices of one K-quant
-/// type (ggml 10: Q2_K in Q8ToQ2K's tiled layout, 12: Q4_K, 14: Q6_K) and one
+/// type (ggml 10: Q2_K in HeadToQ2K's tiled layout, 12: Q4_K, 14: Q6_K) and one
 /// input: x F16 [nrows (1..64, or kMaxGemvRows when row-invariant)][k] (k % 256
 /// == 0, m % 16 == 0) quantized to int8 per 32 values (qa: nrows padded to 16 x
 /// k bytes, qs and xs: as many floats / 32, xs16 twice that), int8 WMMA
@@ -218,11 +224,13 @@ void GemvK(hipStream_t s, int type, int n, const void* const* w, const int* m,
            float* qs, float* xs, float* xs16, bool quantized = false,
            bool row_invariant = false);
 
-/// Requantizes Q8_0 rows [rows][k] to Q2_K (k % 256 == 0, rows % 16 == 0; 84
-/// bytes per 256), plain rounding: a draft-only copy that only ranks
-/// candidates. Tiled per 16 rows and superblock (1344 bytes): the 2-bit bytes
-/// [half][row][32], the scale bytes [half][row][8], then d, dmin [row].
-void Q8ToQ2K(hipStream_t s, const void* src, int rows, int k, void* dst);
+/// Requantizes head rows [rows][k] (Q8_0 or Q6_K) to Q2_K (k % 256 == 0,
+/// rows % 16 == 0; 84 bytes per 256), plain rounding: a draft-only copy that
+/// only ranks candidates. Tiled per 16 rows and superblock (1344 bytes): the
+/// 2-bit bytes [half][row][32], the scale bytes [half][row][8], then d, dmin
+/// [row].
+void HeadToQ2K(hipStream_t s, const void* src, RowFormat fmt, int rows, int k,
+               void* dst);
 
 /// A drafter's target features (Dflash2::Feature) of a target `hidden`
 /// wide (hidden % 512 == 0), r < n: out[r * ld + slot * hidden + c] = F16 of
