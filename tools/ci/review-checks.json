@@ -38,7 +38,7 @@
     {"paths": ["src/runtime/logging/**"]},
     {"paths": ["src/platform/os/**"],
      "check": "OS leaf: the Windows package job passes; POSIX and Windows sources stay in this leaf."},
-    {"paths": ["src/platform/npu/**"],
+    {"paths": ["src/platform/npu/**", "src/formats/gzip/**"],
      "check": "NPU: device tests on hardware under `systemd-run MemoryMax=16G`; do not kill NPU processes mid-open."},
     {"paths": ["src/platform/ffi/**"],
      "check": "Rust bundle: `python3 tools/ci/check-rust-workspace.py` and `check-rust-abi.py` pass."},

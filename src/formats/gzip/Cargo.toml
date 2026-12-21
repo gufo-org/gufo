@@ -1,0 +1,12 @@
+[package]
+name = "gufo-gzip"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+gufo-ffi = { path = "../../platform/ffi" }
+# The version the png crate already links, with its pure-Rust backend.
+flate2 = { version = "=1.1.10", default-features = false, features = ["rust_backend"] }
