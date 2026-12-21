@@ -76,6 +76,7 @@ gufo_extension_target(
   NAME gufo_nemochonk_nano_hip
   SOURCES
     nemochonk_cache_adapter.cpp
+    nemochonk_coupled.cpp
     nemochonk_engine.cpp
     nemochonk_provider.cpp
     nemochonk_runner.cpp
@@ -96,6 +97,7 @@ if(TARGET gufo_nemochonk_nano_hip)
   # result independent of the rows sharing its launch.
   gufo_extension_hip_sources(gufo_nemochonk_nano_hip
     SOURCES
+      hip/nemochonk_coupled.hip
       hip/nemochonk_draft_head.hip
       hip/nemochonk_head_screen.hip
       hip/nemochonk_kernels.hip
@@ -175,6 +177,20 @@ if(TARGET nemochonk_nano_stream_kernels_test)
            COMMAND nemochonk_nano_stream_kernels_test)
   set_tests_properties(nemochonk_nano.stream_kernels PROPERTIES
     LABELS "gpu;hip;rdna35;nemochonk-nano;nemochonk-nano-gpu")
+endif()
+
+# Host test of coupled (Gumbel-max) sampling: token frequencies against
+# softmax over the min-p set, independence across positions and seeds, the
+# uniforms, and the draft pick. No GPU or model.
+gufo_extension_target(
+  NAME nemochonk_nano_coupled_test
+  SOURCES tests/nemochonk_coupled_test.cpp
+  LINK_LIBRARIES gufo_nemochonk_nano_hip hip::host
+)
+if(TARGET nemochonk_nano_coupled_test)
+  add_test(NAME nemochonk_nano.coupled COMMAND nemochonk_nano_coupled_test)
+  set_tests_properties(nemochonk_nano.coupled PROPERTIES
+    LABELS "hip;nemochonk_nano")
 endif()
 
 # GPU tool: prefill WMMA GEMMs: row invariance, accuracy against the decode

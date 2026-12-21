@@ -13,6 +13,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <gufo/ext/component_cache_resources.hpp>
@@ -40,6 +42,7 @@
 #include <vector>
 
 #include "src/models/nemochonk_nano/nemochonk_cache_adapter.hpp"
+#include "src/models/nemochonk_nano/nemochonk_coupled.hpp"
 #include "src/models/nemochonk_nano/nemochonk_engine.hpp"
 #include "src/models/nemochonk_nano/nemochonk_speculative.hpp"
 #include "src/models/nemochonk_nano/nemochonk_state_layout.hpp"
@@ -123,8 +126,9 @@ public:
   std::optional<g::TextDecodeSelection> pending;
   /// The core speculative verifier over this session (engine with MTP).
   std::unique_ptr<speculative::SpeculativeVerifier> verifier;
-  /// The verifier's target (owned by it).
+  /// The verifier's target and draft backend (owned by it).
   NemoChonkTargetExecutor* executor{nullptr};
+  NemoChonkMtpDraftBackend* drafter{nullptr};
   /// The request's images (SetPromptContext; null for a text-only prompt).
   std::shared_ptr<const NemoChonkPromptContext> prompt;
 
@@ -149,6 +153,35 @@ std::optional<float> NemoChonkSampledScreen(
   if (!std::isfinite(d))
     return std::nullopt;
   return d - 1e-3F * (1.0F + std::fabs(d));
+}
+
+/// Coupled (Gumbel-max) sampling for `sampler` (nemochonk_coupled.hpp):
+/// temperature with or without min-p, and nothing else that reads the
+/// logits (top-k, top-p, min_keep, penalties, a grammar, a reasoning
+/// budget, logprobs). Keyed by the sampler's RNG state, which coupled
+/// selection never advances.
+std::optional<CoupledSampling> NemoChonkCoupled(
+    const sampling::SamplerState& sampler, std::size_t vocab) {
+  const auto& c = sampler.config();
+  if (!(c.temperature > 0.0F) || !std::isfinite(c.temperature) || c.logprobs ||
+      c.top_k != 0 || c.top_p < 1.0F || c.min_keep > 1 ||
+      c.penalties_enabled() || c.constraint != nullptr ||
+      c.reasoning_budget != nullptr || sampler.ForcedToken())
+    return std::nullopt;
+  const auto out = MakeCoupledSampling(
+      sampler.rng_state(), c.temperature, c.min_p,
+      static_cast<std::uint32_t>(std::min<std::size_t>(vocab, Config::kVocab)));
+  if (!std::isfinite(out.delta) && c.min_p > 0.0F)
+    return std::nullopt;
+  return out;
+}
+
+/// The sampler the core verifier runs a coupled step with: greedy, so it
+/// compares each draft with its row's prediction (the coupled pick).
+sampling::SamplerState CoupledVerifierSampler() {
+  sampling::SamplingConfig g;
+  g.seed = 0;
+  return sampling::SamplerState(g);
 }
 
 /// The screen margin a decode's logits can have for `sampler`: greedy
@@ -302,6 +335,7 @@ public:
         vision_(std::move(vision)) {
     if (access_->engine->has_mtp())
       spec_ = std::make_unique<NemoChonkVerifyShared>(*access_->engine, *tok_);
+    picker_ = std::make_unique<CoupledPicker>();
     if (vision_) {
       vision_identity_ = "nemochonk-vision-v1:" + vision_->identity();
       const auto img = tok_->FindSpecial(nt::control::kImg);
@@ -561,10 +595,11 @@ public:
     auto state = std::make_unique<NemoChonkState>(s, a);
     if (spec_) {
       auto target = std::make_unique<NemoChonkTargetExecutor>(*spec_, s);
+      auto drafter = std::make_unique<NemoChonkMtpDraftBackend>(*spec_, s);
       state->executor = target.get();
+      state->drafter = drafter.get();
       state->verifier = std::make_unique<speculative::SpeculativeVerifier>(
-          std::move(target),
-          std::make_unique<NemoChonkMtpDraftBackend>(*spec_, s), spec_options_);
+          std::move(target), std::move(drafter), spec_options_);
     }
     return state;
   }
@@ -768,6 +803,9 @@ public:
     std::vector<std::exception_ptr> failures(n);
     std::vector<sampling::SamplerState> working;
     working.reserve(n);
+    // A coupled session's verifier runs greedy (CoupledVerifierSampler).
+    std::vector<sampling::SamplerState> verifier_samplers(
+        n, CoupledVerifierSampler());
     std::vector<std::array<sampling::TokenId, 1>> current(n);
     std::vector<std::size_t> spec;
     std::vector<std::uint32_t> budgets(n, 0);
@@ -808,12 +846,15 @@ public:
       std::vector<speculative::SpeculativeVerifier::StepRequest> requests;
       for (const std::size_t i : group) {
         auto& st = Require(decodes[i].state.get());
+        const auto coupled = NemoChonkCoupled(working[i], tok_->VocabSize());
         st.executor->SetSampledScreen(NemoChonkSampledScreen(working[i]));
-        requests.push_back({*st.verifier, current[i],
-                            static_cast<std::uint32_t>(st.session().position()),
-                            current[i][0], tok_->eos_id(),
-                            std::min(budgets[i], lane_rows), working[i],
-                            &failures[i]});
+        st.executor->SetCoupled(coupled);
+        st.drafter->SetCoupled(coupled);
+        requests.push_back(
+            {*st.verifier, current[i],
+             static_cast<std::uint32_t>(st.session().position()), current[i][0],
+             tok_->eos_id(), std::min(budgets[i], lane_rows),
+             coupled ? verifier_samplers[i] : working[i], &failures[i]});
       }
       std::vector<speculative::SpeculativeVerifier::StepResult> results;
       try {
@@ -874,18 +915,24 @@ public:
         try {
           const std::lock_guard lock(access_->mutex);
           std::optional<speculative::SpeculativeVerifier::StepResult> tree;
-          if (working.config().can_use_unmodified_argmax() &&
-              !working.config().logprobs)
+          // Coupled sampling verifies like greedy decoding, with each row's
+          // coupled pick as its prediction (the tree included).
+          const auto coupled = NemoChonkCoupled(working, tok_->VocabSize());
+          st.executor->SetCoupled(coupled);
+          st.drafter->SetCoupled(coupled);
+          if (coupled || (working.config().can_use_unmodified_argmax() &&
+                          !working.config().logprobs))
             tree = st.executor->TryVerifyGreedyTree(
                 current[0], static_cast<std::uint32_t>(budget));
           if (tree.has_value()) {
             result = std::move(*tree);
           } else {
             st.executor->SetSampledScreen(NemoChonkSampledScreen(working));
+            auto greedy = CoupledVerifierSampler();
             result = st.verifier->VerifyStep(
                 current, static_cast<std::uint32_t>(st.session().position()),
                 current[0], tok_->eos_id(), static_cast<std::uint32_t>(budget),
-                working);
+                coupled ? greedy : working);
             spec_->SettleAll();
           }
         } catch (...) {
@@ -1067,6 +1114,20 @@ private:
       const std::int32_t* argmax) const {
     auto& e = *access_->engine;
     st.decode_screen = NemoChonkDecodeScreen(sampler);
+    // Coupled sampling: the row's coupled pick for this position, on the
+    // device, from logits that keep every row the min-p threshold can keep.
+    if (const auto c = NemoChonkCoupled(sampler, tok_->VocabSize())) {
+      if (logits == st.session().logits() && st.session().logits_screened() &&
+          (!c->screen || st.session().logits_margin() > *c->screen))
+        e.FullLogits(st.session());
+      const auto pos = static_cast<std::uint32_t>(st.session().position());
+      std::int32_t id = -1;
+      float value = 0.0F;
+      picker_->Pick(e.stream(), logits, 1, &pos, *c, &id, &value);
+      if (id >= 0 && static_cast<std::size_t>(id) < tok_->VocabSize() &&
+          std::isfinite(value))
+        return Selection(st, static_cast<g::TextRunnerToken>(id), {});
+    }
     // Greedy without logprobs: the device argmax, when the sampler (grammar,
     // penalties, a forced budget end) accepts it.
     if (sampler.config().temperature == 0.0F && !sampler.config().logprobs) {
@@ -1228,6 +1289,7 @@ private:
   cache::Identity identity_;
   bool durable_;
   std::unique_ptr<NemoChonkVerifyShared> spec_;  // engine with MTP
+  std::unique_ptr<CoupledPicker> picker_;        // SelectRow's coupled picks
   speculative::SpeculativeOptions spec_options_;
   std::unique_ptr<v::VisionEncoder> vision_;  // with --mmproj
   std::string vision_identity_;

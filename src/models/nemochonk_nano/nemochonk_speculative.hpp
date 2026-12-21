@@ -15,6 +15,7 @@
 #include <string_view>
 #include <vector>
 
+#include "src/models/nemochonk_nano/nemochonk_coupled.hpp"
 #include "src/models/nemochonk_nano/nemochonk_engine.hpp"
 
 namespace nemochonk::text {
@@ -55,6 +56,8 @@ public:
   /// until the next call.
   [[nodiscard]] const float* CopyRowsToHost(const float* device_rows,
                                             std::size_t rows);
+  /// Coupled picks of this engine's rows (Engine::stream()).
+  [[nodiscard]] CoupledPicker& picker() { return picker_; }
 
 private:
   friend class NemoChonkTargetExecutor;
@@ -63,6 +66,7 @@ private:
   float* verify_logits_{nullptr};
   float* host_rows_{nullptr};  // pinned [Engine::kMaxVerifyRows][kVocabRow]
   std::vector<NemoChonkTargetExecutor*> pending_;
+  CoupledPicker picker_;
 };
 
 /// One session's target. Verification is accepted lazily: the core verifier
@@ -82,6 +86,12 @@ public:
   /// logit (NemoChonkSampledScreen); none: captured rows are whole.
   void SetSampledScreen(std::optional<float> margin) noexcept {
     sampled_screen_ = margin;
+  }
+  /// Coupled sampling of the next verifications (none: argmax or sampled
+  /// rows): every row's prediction is its coupled pick, its logits screened
+  /// with the coupled margin, and the greedy tree drafts coupled picks.
+  void SetCoupled(std::optional<CoupledSampling> coupled) noexcept {
+    coupled_ = coupled;
   }
   [[nodiscard]] sampling::TokenId ForwardPromptBatch(
       std::span<const sampling::TokenId> prompt_tokens) override;
@@ -133,14 +143,20 @@ private:
   void BeginPass(std::uint32_t start_pos, std::size_t rows);
   /// Argmax of `rows` device logits rows (the tokenizer's ids), each checked
   /// finite.
-  [[nodiscard]] std::vector<sampling::TokenId> Predictions(const float* logits,
-                                                           int rows);
+  /// Coupled: each row's coupled pick, row r for the token at position
+  /// positions[r] (or first_pos + r).
+  [[nodiscard]] std::vector<sampling::TokenId> Predictions(
+      const float* logits, int rows, std::uint32_t first_pos,
+      const std::uint32_t* positions = nullptr);
+  /// The screen of this executor's verification rows.
+  [[nodiscard]] std::optional<float> VerifyScreen(bool capture_logits) const;
   [[nodiscard]] std::span<const float> HostRow(const float* device_row);
 
   NemoChonkVerifyShared* shared_;
   NemoChonkSlot* slot_;
   std::optional<Pending> pending_;
   std::optional<float> sampled_screen_;
+  std::optional<CoupledSampling> coupled_;
   int last_row0_{0};  // the last pass's first row (CopyVerificationLogits)
   std::vector<float> host_;
 };
@@ -170,6 +186,11 @@ public:
   [[nodiscard]] bool SupportsSampledProposals() const noexcept override {
     return true;
   }
+  /// Coupled drafts (none: argmax or sampled): a greedy Propose drafts each
+  /// step's coupled pick (CoupledDraftStep), gated on its probability.
+  void SetCoupled(std::optional<CoupledSampling> coupled) noexcept {
+    coupled_ = coupled;
+  }
   /// The sessions of one engine draft their MTP steps together
   /// (Engine::MtpDraftLanes): every proposal is the one its own request
   /// gives.
@@ -198,6 +219,7 @@ private:
 
   NemoChonkVerifyShared* shared_;
   NemoChonkSlot* slot_;
+  std::optional<CoupledSampling> coupled_;
 };
 
 /// The verifier options of the MTP policy: a fixed depth of `max_drafts`

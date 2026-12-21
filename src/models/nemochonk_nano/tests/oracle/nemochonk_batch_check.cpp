@@ -14,7 +14,11 @@
 // run G speculative steps (greedy MTP drafts, as the runner drafts) twice:
 // Verify and Accept per session, and one VerifyBatch and an Accept of each
 // of them per step (accepted in reverse order); tokens and frontier logits must
-// match. Prints the rates.
+// match. Then coupled (Gumbel-max) sampling, each session with its own seed
+// and sampler: batched speculative steps (MtpDraftLanes drafts and one
+// VerifyBatch, as NemoChonkMtpDraftBackend::ProposeBatch and the runner's
+// DecodeBatch run them) must emit the tokens of one-token decoding of each
+// session alone. Prints the rates.
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
@@ -25,11 +29,13 @@
 #include <cstring>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <span>
 #include <sstream>
 #include <string>
 #include <vector>
 
+#include "src/models/nemochonk_nano/nemochonk_coupled.hpp"
 #include "src/models/nemochonk_nano/nemochonk_engine.hpp"
 
 namespace {
@@ -496,6 +502,140 @@ int main(int argc, char** argv) {
           "%s\n",
           kTop, kSteps, same_lanes ? "yes" : "NO");
       if (!same_lanes)
+        ++mismatches;
+    }
+    // Coupled sampling: per-session one-token decoding against batched
+    // coupled speculative steps.
+    {
+      CoupledPicker pk;
+      std::vector<CoupledSampling> cs;
+      for (std::size_t i = 0; i < vb; ++i)
+        cs.push_back(i % 2 == 0 ? MakeCoupledSampling(11 + i, 1.0f, 0.005f, kV)
+                                : MakeCoupledSampling(11 + i, 0.7f, 0.05f, kV));
+      const auto pick1 = [&](Session& s, const CoupledSampling& c) {
+        const auto pos = static_cast<std::uint32_t>(s.position());
+        std::int32_t id = -1;
+        pk.Pick(e->stream(), s.logits(), 1, &pos, c, &id);
+        return id;
+      };
+      std::vector<std::vector<std::int32_t>> ar(vb), sp(vb);
+      double ar_s = 0, sp_s = 0;
+      {
+        auto ss = Prefilled(*e, all_ids, vlen);
+        const auto t0 = std::chrono::steady_clock::now();
+        for (std::size_t i = 0; i < vb; ++i)
+          while (ar[i].size() < gen) {
+            const std::int32_t t = pick1(*ss[i], cs[i]);
+            ar[i].push_back(t);
+            const std::int32_t one_id[1] = {t};
+            e->Decode(*ss[i], one_id, nullptr, cs[i].screen);
+          }
+        (void)hipStreamSynchronize(e->stream());
+        ar_s =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
+                .count();
+      }
+      std::size_t steps = 0;
+      {
+        auto ss = Prefilled(*e, all_ids, vlen);
+        std::vector<Session*> ptrs;
+        for (auto& s : ss)
+          ptrs.push_back(s.get());
+        std::vector<std::int32_t> cur(vb);
+        for (std::size_t i = 0; i < vb; ++i)
+          cur[i] = pick1(*ss[i], cs[i]);
+        const int depth =
+            std::min<int>(Engine::kDraftDepth,
+                          Engine::kMaxBatchRows / static_cast<int>(vb) - 1);
+        const auto t0 = std::chrono::steady_clock::now();
+        while (std::any_of(sp.begin(), sp.end(),
+                           [&](const auto& v) { return v.size() < gen; })) {
+          std::vector<std::vector<std::int32_t>> rows(vb);
+          std::vector<std::uint32_t> pos0(vb);
+          for (std::size_t i = 0; i < vb; ++i) {
+            rows[i].push_back(cur[i]);
+            pos0[i] = static_cast<std::uint32_t>(ptrs[i]->position());
+          }
+          std::vector<std::size_t> live(vb);
+          for (std::size_t i = 0; i < vb; ++i)
+            live[i] = i;
+          for (int d = 0; d < depth && !live.empty(); ++d) {
+            std::vector<Session*> act;
+            std::vector<std::int32_t> last;
+            std::vector<int> top_k;
+            for (const std::size_t i : live) {
+              act.push_back(ptrs[i]);
+              last.push_back(rows[i].back());
+              top_k.push_back(kCoupledDraftTop);
+            }
+            std::vector<Engine::DraftPick> picks(act.size());
+            std::vector<std::int32_t> ids(act.size() * Engine::kMaxDraftTop);
+            std::vector<float> vals(act.size() * Engine::kMaxDraftTop);
+            e->MtpDraftLanes(act, last, d, top_k, picks.data(), ids.data(),
+                             vals.data());
+            std::vector<std::size_t> next;
+            for (std::size_t j = 0; j < live.size(); ++j) {
+              const std::size_t i = live[j];
+              const auto c = CoupledDraftPick(
+                  ids.data() + j * Engine::kMaxDraftTop,
+                  vals.data() + j * Engine::kMaxDraftTop, kCoupledDraftTop,
+                  pos0[i] + 1 + static_cast<std::uint32_t>(d), cs[i]);
+              if (c.best < 0)
+                continue;
+              rows[i].push_back(c.best);
+              if (c.p_best >= Engine::kDraftGate)
+                next.push_back(i);
+            }
+            live = std::move(next);
+          }
+          std::vector<std::span<const std::int32_t>> spans;
+          std::optional<float> screen = 0.0f;
+          for (std::size_t i = 0; i < vb; ++i) {
+            spans.emplace_back(rows[i]);
+            screen =
+                screen && cs[i].screen
+                    ? std::optional<float>(std::min(*screen, *cs[i].screen))
+                    : std::nullopt;
+          }
+          e->VerifyBatch(ptrs, spans, vl, screen);
+          std::size_t row0 = 0;
+          std::vector<int> keeps(vb);
+          for (std::size_t i = 0; i < vb; ++i) {
+            std::uint32_t pos[Engine::kMaxVerifyRows];
+            for (std::size_t r = 0; r < rows[i].size(); ++r)
+              pos[r] = pos0[i] + 1 + static_cast<std::uint32_t>(r);
+            std::int32_t best[Engine::kMaxVerifyRows];
+            pk.Pick(e->stream(), vl + row0 * kV,
+                    static_cast<int>(rows[i].size()), pos, cs[i], best);
+            keeps[i] = keep_of(rows[i], best);
+            sp[i].insert(sp[i].end(), rows[i].begin(),
+                         rows[i].begin() + keeps[i]);
+            cur[i] = best[keeps[i] - 1];
+            row0 += rows[i].size();
+          }
+          for (std::size_t i = vb; i-- > 0;)
+            e->Accept(*ptrs[i], keeps[i]);
+          ++steps;
+        }
+        (void)hipStreamSynchronize(e->stream());
+        sp_s =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
+                .count();
+      }
+      bool same = true;
+      std::size_t out = 0;
+      for (std::size_t i = 0; i < vb; ++i) {
+        sp[i].resize(gen);
+        same = same && sp[i] == ar[i];
+        out += gen;
+      }
+      std::printf(
+          "coupled: one-token decoding %.1f tok/s, VerifyBatch %.1f tok/s "
+          "aggregate (%.2f tokens/step a session), batched == serial: %s\n",
+          static_cast<double>(out) / ar_s, static_cast<double>(out) / sp_s,
+          static_cast<double>(out) / static_cast<double>(steps * vb),
+          same ? "yes" : "NO");
+      if (!same)
         ++mismatches;
     }
     (void)hipFree(vl);

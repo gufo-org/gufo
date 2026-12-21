@@ -32,9 +32,11 @@ gufo serve llm --model nemochonk-nano-95b-a7b-q4 \
 ```
 
 With **MTP**, the model's extra layer guesses the next tokens and the model
-checks every guess. At temperature 0, answers are exactly the ones it gives
-without MTP, only faster; sampled answers follow the same distribution, but
-the same seed gives different text with and without MTP. When more than two
+checks every guess. Answers are exactly the ones it gives without MTP, only
+faster: at temperature 0, and with the default sampling (temperature with or
+without min-p) for the same seed. With top-k, top-p, penalties, a grammar or
+logprobs, sampled answers follow the same distribution, but the same seed
+gives different text with and without MTP. When more than two
 requests decode at once, Gufo checks no guesses and runs their tokens
 together, which is faster for that many users. Leave out `--speculative mtp`
 to generate one token at a time.

@@ -49,7 +49,15 @@ stay F32. Checkpoints inside a pass are captured in place.
   drafts a step, a further one only after one the head gives at least 0.7.
   Drafting reads a 4-bit copy of the first 131,072 output rows; the Q8 head
   verifies.
-  Sampled requests draft from the head's tempered top-32 and verify by
+  Coupled sampling (`nemochonk_coupled.*`, `hip/nemochonk_coupled.*`):
+  with temperature alone or with min-p, every token is the argmax over the
+  min-p set of (logit - max) / T plus a Gumbel variate hashed from (the
+  sampler's RNG state, position, token id), an exact sample of the tempered
+  softmax over that set. One-token decoding, MTP chains and the 4-row tree
+  all pick that way (drafts too, from the head's top 8), so speculative
+  output equals plain decoding for a seed; the verifier runs these steps
+  greedy, comparing drafts with each row's coupled pick.
+  Other sampled requests draft from the head's tempered top-32 and verify by
   rejection sampling.
 - Several sessions decode in one pass (`AdvanceBatch`, `DecodeBatch`; up to
   8). With MTP, a step of at most two sessions drafts, sharing 16 verify

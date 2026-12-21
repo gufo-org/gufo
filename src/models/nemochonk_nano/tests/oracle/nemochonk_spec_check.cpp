@@ -11,6 +11,9 @@
 // (verification rows equal one-token decodes). A third run prefills in
 // chunks of C tokens and must draft exactly as the second (the MTP rows do
 // not depend on how the prompt was split). Prints acceptance and speed.
+// Then coupled (Gumbel-max) sampling for a few seeds and samplers: one-token
+// decoding (screened and whole rows), MTP chains and verification trees
+// must emit the same tokens.
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
@@ -26,6 +29,7 @@
 #include <string>
 #include <vector>
 
+#include "src/models/nemochonk_nano/nemochonk_coupled.hpp"
 #include "src/models/nemochonk_nano/nemochonk_engine.hpp"
 
 namespace {
@@ -305,6 +309,190 @@ Run SpecTree(Engine& e, std::span<const std::int32_t> prompt, std::size_t gen,
   return r;
 }
 
+// ---- coupled sampling ----
+
+/// The coupled pick of each row (row r for position pos[r]).
+std::vector<std::int32_t> CoupledPicks(Engine& e, CoupledPicker& pk,
+                                       const float* logits, int rows,
+                                       const std::uint32_t* pos,
+                                       const CoupledSampling& c) {
+  std::vector<std::int32_t> ids(static_cast<std::size_t>(rows));
+  pk.Pick(e.stream(), logits, rows, pos, c, ids.data());
+  return ids;
+}
+
+/// Coupled one-token decoding (the runner's SelectRow and Advance): screened
+/// with the coupled margin, or whole rows.
+Run CoupledAr(Engine& e, std::span<const std::int32_t> prompt, std::size_t gen,
+              const CoupledSampling& c, CoupledPicker& pk, bool screen) {
+  Run r;
+  auto s = e.NewSession();
+  Prefill(e, *s, prompt, Engine::kPassRows);
+  const auto t0 = std::chrono::steady_clock::now();
+  while (r.tokens.size() < gen) {
+    const auto pos = static_cast<std::uint32_t>(s->position());
+    const std::int32_t t = CoupledPicks(e, pk, s->logits(), 1, &pos, c)[0];
+    r.tokens.push_back(t);
+    const std::int32_t one[1] = {t};
+    e.Decode(*s, one, nullptr, screen ? c.screen : std::nullopt);
+  }
+  (void)hipStreamSynchronize(e.stream());
+  r.seconds =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
+          .count();
+  r.steps = gen;
+  return r;
+}
+
+/// Coupled MTP chains (NemoChonkMtpDraftBackend's coupled drafts, gated as
+/// it gates them, and the verifier's greedy comparison of coupled picks).
+Run CoupledChain(Engine& e, std::span<const std::int32_t> prompt,
+                 std::size_t gen, int depth, const CoupledSampling& c,
+                 CoupledPicker& pk, float* vl) {
+  Run r;
+  auto s = e.NewSession();
+  Prefill(e, *s, prompt, Engine::kPassRows);
+  const auto t0 = std::chrono::steady_clock::now();
+  auto p0 = static_cast<std::uint32_t>(s->position());
+  std::int32_t t = CoupledPicks(e, pk, s->logits(), 1, &p0, c)[0];
+  while (r.tokens.size() < gen) {
+    const auto pos0 = static_cast<std::uint32_t>(s->position());
+    std::vector<std::int32_t> rows{t};
+    for (int d = 0; d < depth; ++d) {
+      const auto pick = CoupledDraftStep(
+          e, *s, rows.back(), d, pos0 + 1 + static_cast<std::uint32_t>(d), c);
+      if (pick.best < 0)
+        break;
+      rows.push_back(pick.best);
+      if (pick.p_best < Engine::kDraftGate)
+        break;
+    }
+    e.Verify(*s, rows, vl, c.screen);
+    std::uint32_t pos[Engine::kMaxVerifyRows];
+    for (std::size_t i = 0; i < rows.size(); ++i)
+      pos[i] = pos0 + 1 + static_cast<std::uint32_t>(i);
+    const auto best =
+        CoupledPicks(e, pk, vl, static_cast<int>(rows.size()), pos, c);
+    int keep = 1;
+    while (keep < static_cast<int>(rows.size()) && best[keep - 1] == rows[keep])
+      ++keep;
+    e.Accept(*s, keep);
+    ++r.steps;
+    r.drafted += rows.size() - 1;
+    r.accepted += keep - 1;
+    for (int i = 0; i < keep; ++i)
+      r.tokens.push_back(rows[i]);
+    t = best[keep - 1];
+  }
+  (void)hipStreamSynchronize(e.stream());
+  r.seconds =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
+          .count();
+  r.tokens.resize(gen);
+  return r;
+}
+
+/// Coupled verification trees: the runner's RunNemoChonkTreeStep.
+Run CoupledTree(Engine& e, std::span<const std::int32_t> prompt,
+                std::size_t gen, const CoupledSampling& c, CoupledPicker& pk,
+                float* vl, int mode_counts[3]) {
+  Run r;
+  auto s = e.NewSession();
+  Prefill(e, *s, prompt, Engine::kPassRows);
+  const auto t0 = std::chrono::steady_clock::now();
+  auto p0 = static_cast<std::uint32_t>(s->position());
+  std::int32_t t = CoupledPicks(e, pk, s->logits(), 1, &p0, c)[0];
+  while (r.tokens.size() < gen) {
+    const auto step = RunNemoChonkTreeStep(
+        e, *s, t, vl, &c, [] {},
+        [&](const float* logits, int rows, const std::uint32_t* pos) {
+          return CoupledPicks(e, pk, logits, rows, pos, c);
+        },
+        [](std::int32_t) { return false; });
+    (void)hipStreamSynchronize(e.stream());
+    ++mode_counts[step.mode];
+    ++r.steps;
+    r.drafted += step.draft_count;
+    r.accepted += step.emitted.size() - 1;
+    r.tokens.push_back(t);
+    for (std::size_t i = 0; i + 1 < step.emitted.size(); ++i)
+      r.tokens.push_back(static_cast<std::int32_t>(step.emitted[i]));
+    t = static_cast<std::int32_t>(step.emitted.back());
+  }
+  r.seconds =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
+          .count();
+  r.tokens.resize(gen);
+  return r;
+}
+
+std::size_t FirstDiff(const Run& a, const Run& b) {
+  std::size_t i = 0;
+  while (i < a.tokens.size() && i < b.tokens.size() &&
+         a.tokens[i] == b.tokens[i])
+    ++i;
+  return i;
+}
+
+/// Every coupled case: AR (screened; whole rows for the first) == chain ==
+/// tree. False on any mismatch.
+bool CoupledChecks(Engine& e, std::span<const std::int32_t> p, std::size_t gen,
+                   int depth, float* vl, std::uint32_t vocab) {
+  struct Case {
+    const char* name;
+    float t, min_p;
+    std::uint64_t seed;
+  };
+  const Case cases[] = {
+      {"default T1 min_p .005 seed 1", 1.0f, 0.005f, 1},
+      {"default T1 min_p .005 seed 2", 1.0f, 0.005f, 2},
+      {"T.7 min_p .05 seed 3", 0.7f, 0.05f, 3},
+      {"T1 no min_p seed 4", 1.0f, 0.0f, 4},
+  };
+  CoupledPicker pk;
+  bool ok = true;
+  bool first = true;
+  for (const auto& k : cases) {
+    const auto c = MakeCoupledSampling(k.seed, k.t, k.min_p, vocab);
+    const Run ar = CoupledAr(e, p, gen, c, pk, true);
+    bool full_same = true;
+    double full_rate = 0;
+    if (first && c.screen) {
+      const Run full = CoupledAr(e, p, gen, c, pk, false);
+      full_same = full.tokens == ar.tokens;
+      full_rate = gen / full.seconds;
+      if (!full_same)
+        std::fprintf(stderr, "COUPLED SCREEN MISMATCH at %zu\n",
+                     FirstDiff(ar, full));
+    }
+    first = false;
+    const Run ch = CoupledChain(e, p, gen, depth, c, pk, vl);
+    int modes[3] = {};
+    const Run tr = CoupledTree(e, p, gen, c, pk, vl, modes);
+    const bool ch_same = ch.tokens == ar.tokens;
+    const bool tr_same = tr.tokens == ar.tokens;
+    if (!ch_same)
+      std::fprintf(stderr, "COUPLED CHAIN MISMATCH at %zu\n",
+                   FirstDiff(ar, ch));
+    if (!tr_same)
+      std::fprintf(stderr, "COUPLED TREE MISMATCH at %zu\n", FirstDiff(ar, tr));
+    std::printf(
+        "Coupled %s: AR %.1f tok/s, MTP%d %.1f tok/s %.2f tokens/step, "
+        "Tree4 %.1f tok/s %.2f tokens/step modes [%d/%d/%d]; chain == AR: %s, "
+        "tree == AR: %s",
+        k.name, gen / ar.seconds, depth, gen / ch.seconds,
+        static_cast<double>(gen) / ch.steps, gen / tr.seconds,
+        static_cast<double>(gen) / tr.steps, modes[0], modes[1], modes[2],
+        ch_same ? "yes" : "NO", tr_same ? "yes" : "NO");
+    if (full_rate > 0)
+      std::printf(", whole rows %.1f tok/s, == screened: %s", full_rate,
+                  full_same ? "yes" : "NO");
+    std::printf("\n");
+    ok = ok && ch_same && tr_same && full_same;
+  }
+  return ok;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -472,8 +660,11 @@ int main(int argc, char** argv) {
       static_cast<double>(gen) / tr.steps, mode_counts[0], mode_counts[1],
       mode_counts[2], alt_wins[0], alt_wins[1], t_bad == 0 ? "yes" : "NO",
       tree_scr_same ? "yes" : "NO");
+  const bool coupled_ok = CoupledChecks(*e, p, gen, depth, vl, Config::kVocab);
+  std::printf("coupled sampling: spec == AR: %s\n", coupled_ok ? "yes" : "NO");
   (void)hipFree(vl);
-  return bad == 0 && same_drafts && screened_same && t_bad == 0 && tree_scr_same
+  return bad == 0 && same_drafts && screened_same && t_bad == 0 &&
+                 tree_scr_same && coupled_ok
              ? 0
              : 1;
 }
