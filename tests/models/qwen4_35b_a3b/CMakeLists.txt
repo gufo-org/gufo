@@ -29,7 +29,8 @@ if(TARGET gufo_qwen4_35b_a3b_hip)
     TIMEOUT 600)
 
   # Use the first UD-Q4_K_XL shard for both QWEN4_35B_A3B_MODEL and
-  # QWEN4_35B_A3B_MTP_MODEL to exercise the built-in draft head.
+  # QWEN4_35B_A3B_MTP_MODEL to exercise the built-in draft head; by default
+  # both name the store's qwen4-35b-a3b-q4 under GUFO_MODELS_DIR.
   add_executable(qwen4_35b_a3b_mtp_frontier_test EXCLUDE_FROM_ALL
     mtp_frontier_test.cpp)
   target_link_libraries(qwen4_35b_a3b_mtp_frontier_test PRIVATE

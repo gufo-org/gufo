@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <memory>
@@ -15,6 +14,7 @@
 #include "src/families/qwen/qwen4exp_engine/continuation_adapter.hpp"
 #include "src/models/qwen4_35b_a3b/kernels/rocm/model_ops.hpp"
 #include "src/models/qwen4_35b_a3b/traits.hpp"
+#include "tests/support/model_path.hpp"
 
 namespace cache = gufo::cache;
 namespace q = gufo::models::qwen4exp;
@@ -208,10 +208,19 @@ void Check(const std::shared_ptr<q::Model>& model) {
 }  // namespace
 
 int main() {
-  const auto* path = std::getenv("QWEN4_35B_A3B_MODEL");
-  const auto* draft = std::getenv("QWEN4_35B_A3B_MTP_MODEL");
-  if (!path || !*path || !draft || !*draft)
+  // The first shard also holds the built-in draft head.
+  constexpr const char* kStored =
+      "qwen4-35b-a3b-q4/UD-Q4_K_XL/"
+      "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf";
+  const std::string path =
+      gufo::testing::ModelPath(kStored, "QWEN4_35B_A3B_MODEL").string();
+  const std::string draft =
+      gufo::testing::ModelPath(kStored, "QWEN4_35B_A3B_MTP_MODEL").string();
+  if (path.empty() || draft.empty()) {
+    std::cerr << "neither GUFO_MODELS_DIR nor QWEN4_35B_A3B_MODEL and "
+                 "QWEN4_35B_A3B_MTP_MODEL name the model; skipping\n";
     return 77;
+  }
   try {
     q::ModelOptions options;
     options.max_context = kContext;
