@@ -23,6 +23,24 @@ void HashText(crypto::Sha256Hasher& hash, std::string_view text) {
       {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()});
 }
 
+/// The identity every image's hashes extend.
+crypto::Sha256Hasher StartIdentity(std::string_view encoder_identity) {
+  crypto::Sha256Hasher identity;
+  HashText(identity, kPreprocessingVersion);
+  HashText(identity, encoder_identity);
+  return identity;
+}
+
+/// Extends `identity` by an image at its placement and records the prefix
+/// identity that covers it.
+void HashImage(crypto::Sha256Hasher& identity, PreparedImage& image) {
+  HashU32(identity, image.offset);
+  HashU32(identity, image.grid.width);
+  HashU32(identity, image.grid.height);
+  identity.Update(image.pixels->pixels);
+  image.prefix_identity = identity.Digest();
+}
+
 /// Python's round(): to nearest, ties to even.
 std::int64_t RoundHalfEven(double value) {
   const int mode = std::fegetround();
@@ -292,9 +310,7 @@ Prompt Expand(
         "rendered prompt has " + std::to_string(placeholders) +
         " image placeholders for " + std::to_string(images.size()) + " images");
   Prompt prompt;
-  crypto::Sha256Hasher identity;
-  HashText(identity, kPreprocessingVersion);
-  HashText(identity, encoder_identity);
+  auto identity = StartIdentity(encoder_identity);
   std::size_t next = 0;
   for (std::size_t i = 0; i < rendered.size(); ++i) {
     if (rendered[i] != kImageToken) {
@@ -309,12 +325,9 @@ Prompt Expand(
     auto pixels = std::make_shared<const core::Image>(PadImage(decoded, grid));
     const auto offset = static_cast<std::uint32_t>(prompt.tokens.size());
     prompt.tokens.insert(prompt.tokens.end(), grid.Tokens(), kImageToken);
-    HashU32(identity, offset);
-    HashU32(identity, grid.width);
-    HashU32(identity, grid.height);
-    identity.Update(pixels->pixels);
-    prompt.images.push_back({std::move(pixels), grid, offset,
-                             static_cast<std::uint32_t>(i), identity.Digest()});
+    prompt.images.push_back(
+        {std::move(pixels), grid, offset, static_cast<std::uint32_t>(i), {}});
+    HashImage(identity, prompt.images.back());
   }
   if (prompt.tokens.size() >= max_context)
     throw std::length_error(
@@ -323,8 +336,69 @@ Prompt Expand(
   if (!prompt.images.empty()) {
     const auto digest = identity.Finish();
     prompt.cache_identity.assign(digest.begin(), digest.end());
+    prompt.encoder_identity = encoder_identity;
   }
   return prompt;
+}
+
+std::optional<Prompt> Realign(const Prompt& prompt, std::span<const int> tokens,
+                              std::size_t common, std::size_t seam,
+                              std::size_t aligned_seam) {
+  if (!prompt.images.empty() && prompt.encoder_identity.empty())
+    return std::nullopt;
+  // The first run of exactly `count` image tokens at or after `from`.
+  const auto find_run = [&](std::size_t from,
+                            std::size_t count) -> std::optional<std::size_t> {
+    const auto end = std::min(aligned_seam, tokens.size());
+    for (std::size_t i = from; i + count <= end; ++i) {
+      if (tokens[i] != kImageToken || (i != 0 && tokens[i - 1] == kImageToken))
+        continue;
+      std::size_t last = i;
+      while (last < end && tokens[last] == kImageToken)
+        ++last;
+      if (last - i == count)
+        return i;
+      i = last;
+    }
+    return std::nullopt;
+  };
+  Prompt out;
+  out.tokens.assign(tokens.begin(), tokens.end());
+  out.encoder_identity = prompt.encoder_identity;
+  auto identity = StartIdentity(prompt.encoder_identity);
+  std::size_t from = common;  // where the next replaced image may begin
+  std::size_t collapsed = 0;  // image tokens before it, less placeholders
+  for (const auto& image : prompt.images) {
+    const std::size_t count = image.grid.Tokens();
+    std::size_t offset = image.offset;
+    if (offset + count > common && offset < seam) {
+      if (offset < common || offset + count > seam)
+        return std::nullopt;
+      const auto at = find_run(from, count);
+      if (!at)
+        return std::nullopt;
+      offset = *at;
+      from = *at + count;
+    } else if (offset >= seam) {
+      offset = offset - seam + aligned_seam;
+    }
+    if (offset + count > out.tokens.size() ||
+        !std::all_of(
+            out.tokens.begin() + static_cast<std::ptrdiff_t>(offset),
+            out.tokens.begin() + static_cast<std::ptrdiff_t>(offset + count),
+            [](int token) { return token == kImageToken; }))
+      return std::nullopt;
+    auto& moved = out.images.emplace_back(image);
+    moved.offset = static_cast<std::uint32_t>(offset);
+    moved.rendered_offset = static_cast<std::uint32_t>(offset - collapsed);
+    collapsed += count - 1;
+    HashImage(identity, moved);
+  }
+  if (!out.images.empty()) {
+    const auto digest = identity.Finish();
+    out.cache_identity.assign(digest.begin(), digest.end());
+  }
+  return out;
 }
 
 namespace {

@@ -6,7 +6,9 @@
 #include <cstdint>
 #include <gufo/ext/image.hpp>
 #include <memory>
+#include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -66,6 +68,9 @@ struct Prompt {
   std::vector<PreparedImage> images;
   /// Identity of all images; empty for a text-only prompt.
   std::vector<std::uint8_t> cache_identity;
+  /// The vision sidecar's identity the image identities hash; Realign hashes
+  /// it again. DecodePrompt leaves it empty.
+  std::string encoder_identity;
   /// Identity of the images starting before `token_count`.
   [[nodiscard]] std::span<const std::uint8_t> IdentityForPrefix(
       std::size_t token_count) const;
@@ -79,6 +84,19 @@ struct Prompt {
     std::span<const int> rendered,
     std::span<const std::shared_ptr<const std::vector<std::uint8_t>>> images,
     std::string_view encoder_identity, std::uint32_t max_context);
+
+/// `prompt` for `tokens`, another tokenization of its text that keeps its
+/// first `common` tokens and continues with its tokens from `seam` on at
+/// `aligned_seam` (#1539): images after the seam move, images inside
+/// `[common, seam)` move in order to the image runs `tokens` holds there, and
+/// the offsets and identities follow them as Expand would compute them. Empty
+/// when an image straddles `common` or `seam`, its run is not found, or the
+/// prompt has images but no encoder identity.
+[[nodiscard]] std::optional<Prompt> Realign(const Prompt& prompt,
+                                            std::span<const int> tokens,
+                                            std::size_t common,
+                                            std::size_t seam,
+                                            std::size_t aligned_seam);
 
 /// An expanded prompt as bytes, for a TP2 peer to rebuild with DecodePrompt:
 /// its tokens, identities and padded pixels, not its embeddings.

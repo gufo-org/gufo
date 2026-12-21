@@ -468,6 +468,11 @@ private:
 };
 
 struct DeepSeekImageContext final : TextPromptContext {
+  // The prompt's images moved to another tokenization of its text, as the
+  // cache rewrites a re-tokenized reply to the tokens the model generated.
+  [[nodiscard]] std::shared_ptr<const TextPromptContext> Realigned(
+      std::span<const TextRunnerToken> tokens, std::size_t common,
+      std::size_t seam, std::size_t aligned_seam) const override;
   std::shared_ptr<const vision::Prompt> prompt;
 };
 
@@ -484,6 +489,19 @@ std::shared_ptr<DeepSeekImageContext> MakeImageContext(
   }
   context->prompt = std::move(prompt);
   return context;
+}
+
+std::shared_ptr<const TextPromptContext> DeepSeekImageContext::Realigned(
+    std::span<const TextRunnerToken> tokens, std::size_t common,
+    std::size_t seam, std::size_t aligned_seam) const {
+  if (!prompt)
+    return nullptr;
+  const std::vector<int> rendered(tokens.begin(), tokens.end());
+  auto moved = vision::Realign(*prompt, rendered, common, seam, aligned_seam);
+  if (!moved)
+    return nullptr;
+  return MakeImageContext(
+      std::make_shared<const vision::Prompt>(std::move(*moved)));
 }
 
 DeepSeekTextRunnerState& RequireDeepSeekState(TextRunnerState& state) {
@@ -1327,8 +1345,11 @@ public:
     if (vision_ == nullptr)
       throw std::invalid_argument(
           "image input requires DeepSeek V4.1's --mmproj vision sidecar");
-    return MakeImageContext(std::make_shared<const vision::Prompt>(
-        vision::DecodePrompt(bytes, max_context_)));
+    auto prompt = vision::DecodePrompt(bytes, max_context_);
+    if (!prompt.images.empty())
+      prompt.encoder_identity = vision_->identity();
+    return MakeImageContext(
+        std::make_shared<const vision::Prompt>(std::move(prompt)));
   }
   void SetTpModelIdentity(std::string identity) {
     tp_identity_ = std::move(identity);
