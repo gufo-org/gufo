@@ -160,6 +160,14 @@ set_tests_properties(qwen4exp.mtp_ops PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;rdna35")
 add_dependencies(qwen4exp_tests qwen4exp_mtp_ops_test)
 
+add_executable(qwen4exp_head_screen_test head_screen_test.cpp)
+target_include_directories(qwen4exp_head_screen_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_head_screen_test PRIVATE qwen4exp_test_hip)
+add_test(NAME qwen4exp.head_screen COMMAND qwen4exp_head_screen_test)
+set_tests_properties(qwen4exp.head_screen PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;rdna35")
+add_dependencies(qwen4exp_tests qwen4exp_head_screen_test)
+
 add_executable(qwen4exp_blaslt_ops_test blaslt_ops_test.cpp)
 target_include_directories(qwen4exp_blaslt_ops_test PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(qwen4exp_blaslt_ops_test PRIVATE qwen4exp_test_hip)

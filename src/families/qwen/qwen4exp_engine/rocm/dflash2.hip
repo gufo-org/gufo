@@ -12,6 +12,7 @@
 
 #include "src/families/qwen/hip_common/rope.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/dflash2_kernels.hpp"
+#include "src/families/qwen/qwen4exp_mmq/q8_planar.hpp"
 
 namespace gufo::models::qwen4exp::d2 {
 namespace {
@@ -1498,9 +1499,23 @@ __global__ void __launch_bounds__(256)
   }
 }
 
+// A planar head row's (q8_planar.hpp) products d * q of code l of every
+// block against x, as the Q8_0 rows' loops below form them.
+template<int kEmbd>
+__device__ __forceinline__ float PlanarHeadDot(
+    const uint8_t* __restrict__ head, int id, const _Float16* __restrict__ x,
+    int l) {
+  const auto w = qwen4exp_q8p::RowOf(head, id, kEmbd / 32);
+  float acc = 0.f;
+  for (int b = 0; b < kEmbd / 32; ++b)
+    acc += __half2float(qwen4exp_q8p::Scale(qwen4exp_q8p::ScaleBits(w, b))) *
+           (float)qwen4exp_q8p::CodeByte(w, b, l) * (float)x[b * 32 + l];
+  return acc;
+}
+
 // Exact rescoring of shortlisted head rows: wave per (row, candidate), the
 // Q8_0 head row against the F16 hidden row.
-template<Shape S>
+template<Shape S, bool planar>
 __global__ void __launch_bounds__(256)
     k_rescore(const uint8_t* __restrict__ head, const _Float16* __restrict__ h,
               const int* __restrict__ ids, int per_row, int total,
@@ -1510,13 +1525,18 @@ __global__ void __launch_bounds__(256)
   if (wid >= total)
     return;
   const int r = wid / per_row;
-  const uint8_t* w = head + (size_t)ids[wid] * (kEmbd / 32) * 34;
-  const _Float16* x = h + (size_t)r * kEmbd;
-  float acc = 0.f;
-  for (int b = 0; b < kEmbd / 32; ++b) {
-    const uint8_t* blk = w + b * 34;
-    acc += __half2float(*(const __half*)blk) * (float)(int8_t)blk[2 + l] *
-           (float)x[b * 32 + l];
+  float acc;
+  if constexpr (planar) {
+    acc = PlanarHeadDot<kEmbd>(head, ids[wid], h + (size_t)r * kEmbd, l);
+  } else {
+    const uint8_t* w = head + (size_t)ids[wid] * (kEmbd / 32) * 34;
+    const _Float16* x = h + (size_t)r * kEmbd;
+    acc = 0.f;
+    for (int b = 0; b < kEmbd / 32; ++b) {
+      const uint8_t* blk = w + b * 34;
+      acc += __half2float(*(const __half*)blk) * (float)(int8_t)blk[2 + l] *
+             (float)x[b * 32 + l];
+    }
   }
   acc = wsum(acc);
   if (l == 0)
@@ -1524,7 +1544,7 @@ __global__ void __launch_bounds__(256)
 }
 
 // The table rows' exact scores: wave per (row, table entry).
-template<Shape S>
+template<Shape S, bool planar>
 __global__ void __launch_bounds__(256)
     k_rescore_table(const uint8_t* __restrict__ head,
                     const _Float16* __restrict__ h, TableBatch tb,
@@ -1536,13 +1556,18 @@ __global__ void __launch_bounds__(256)
   if (wid >= q.rows * q.count)
     return;
   const int r = q.row0 + wid / q.count, c = wid % q.count;
-  const uint8_t* w = head + (size_t)q.ids[c] * (kEmbd / 32) * 34;
-  const _Float16* x = h + (size_t)r * kEmbd;
-  float acc = 0.f;
-  for (int b = 0; b < kEmbd / 32; ++b) {
-    const uint8_t* blk = w + b * 34;
-    acc += __half2float(*(const __half*)blk) * (float)(int8_t)blk[2 + l] *
-           (float)x[b * 32 + l];
+  float acc;
+  if constexpr (planar) {
+    acc = PlanarHeadDot<kEmbd>(head, q.ids[c], h + (size_t)r * kEmbd, l);
+  } else {
+    const uint8_t* w = head + (size_t)q.ids[c] * (kEmbd / 32) * 34;
+    const _Float16* x = h + (size_t)r * kEmbd;
+    acc = 0.f;
+    for (int b = 0; b < kEmbd / 32; ++b) {
+      const uint8_t* blk = w + b * 34;
+      acc += __half2float(*(const __half*)blk) * (float)(int8_t)blk[2 + l] *
+             (float)x[b * 32 + l];
+    }
   }
   acc = wsum(acc);
   if (l == 0)
@@ -2141,12 +2166,16 @@ void Q8ToQ2K(hipStream_t s, const void* src, int rows, int k, void* dst) {
                                              k, static_cast<uint8_t*>(dst));
   Chk("q2k requant");
 }
-void Rescore(hipStream_t s, const Shape& sh, const void* head,
+void Rescore(hipStream_t s, const Shape& sh, const void* head, bool planar,
              const _Float16* h, const int* ids, int rows, float* out) {
   const int total = rows * kShortlist;
   AtShape(sh, [&]<Shape S>() {
-    k_rescore<S><<<(total + 7) / 8, 256, 0, s>>>(
-        static_cast<const uint8_t*>(head), h, ids, kShortlist, total, out);
+    if (planar)
+      k_rescore<S, true><<<(total + 7) / 8, 256, 0, s>>>(
+          static_cast<const uint8_t*>(head), h, ids, kShortlist, total, out);
+    else
+      k_rescore<S, false><<<(total + 7) / 8, 256, 0, s>>>(
+          static_cast<const uint8_t*>(head), h, ids, kShortlist, total, out);
   });
   Chk("rescore");
 }
@@ -2157,7 +2186,8 @@ void Top16OfList(hipStream_t s, const float* v, const int* id, int rows,
   Chk("top16 of list");
 }
 void RescoreTable(hipStream_t s, const Shape& sh, const void* head,
-                  const _Float16* h, const TableBatch& b, float* out) {
+                  bool planar, const _Float16* h, const TableBatch& b,
+                  float* out) {
   if (b.count < 1 || b.count > kMaxSelect)
     throw std::runtime_error("dflash2: bad table batch");
   int waves = 0;
@@ -2170,8 +2200,13 @@ void RescoreTable(hipStream_t s, const Shape& sh, const void* head,
   if (waves == 0)
     return;
   AtShape(sh, [&]<Shape S>() {
-    k_rescore_table<S><<<dim3((waves + 7) / 8, b.count), 256, 0, s>>>(
-        static_cast<const uint8_t*>(head), h, b, out);
+    if (planar)
+      k_rescore_table<S, true><<<dim3((waves + 7) / 8, b.count), 256, 0, s>>>(
+          static_cast<const uint8_t*>(head), h, b, out);
+    else
+      k_rescore_table<S, false>
+          <<<dim3((waves + 7) / 8, b.count), 256, 0, s>>>(
+              static_cast<const uint8_t*>(head), h, b, out);
   });
   Chk("rescore table");
 }

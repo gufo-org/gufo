@@ -596,6 +596,7 @@ std::vector<cache::RestoredRows> ContinuationAdapter::BeginSharedRestore(
   state.session->tokens_.resize(target);
   state.session->ForgetDraftVocab();
   state.session->logits_.resize(model_->VocabSize());
+  state.session->logits_screened_ = 0;
   return taken;
 }
 
@@ -641,6 +642,15 @@ ContinuationAdapter::Region ContinuationAdapter::PrivateRegion(
   const auto bytes = component.descriptor.state_bytes;
   switch (component.part) {
     case ContinuationPart::kLogits:
+      // A load writes full logits; a capture keeps full ones (a greedy step
+      // may have screened the frontier's, Session::CompleteLogits).
+      if (!state.checkpoint) {
+        if (loading) {
+          session.logits_screened_ = 0;
+        } else if (std::string error; !session.CompleteLogits(&error)) {
+          throw std::runtime_error("qwen4exp logits capture failed: " + error);
+        }
+      }
       add(state.checkpoint ? const_cast<float*>(state.checkpoint->logits.data())
                            : session.logits_.data(),
           bytes, true);

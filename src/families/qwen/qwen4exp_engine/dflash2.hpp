@@ -68,6 +68,9 @@ public:
     /// The draft vocabulary's leading head rows (draft_vocab.hpp; 0: none):
     /// a subset Request scores them and its session's table.
     int prefix = 0;
+    /// `output` becomes a planar Q8_0 head (qwen4exp_mmq_q8_0p_convert)
+    /// once Open returns: the drafter rescores its rows in that layout.
+    bool output_planar = false;
   };
   /// Rows of a session's draft vocabulary table.
   static constexpr std::size_t kTableRows = 1024;

@@ -3,12 +3,14 @@ namespace qwen4exp_mmq {
 #include "mmvq.hpp"
 #include "unary.hpp"
 #include "vecdotq.hpp"
+#include "q8_planar.hpp"
 
 // Each wave handles up to eight dense inputs for one weight row on gfx1151.
 // `scatter` reduces the inputs' sums together and stores them from one lane
 // each (same bits as reducing each sum on every lane and storing from lane 0).
+// `planar` weights are a planar Q8_0 head (q8_planar.hpp).
 template<int ncols_dst, bool has_gate, int token_waves = 1, bool ragged = false,
-         bool scatter = false>
+         bool scatter = false, bool planar = false>
 __launch_bounds__(32 * token_waves, 1) static __global__
     void mul_mat_vec_q8(const void* __restrict__ weights,
                         const void* __restrict__ gate,
@@ -27,17 +29,57 @@ __launch_bounds__(32 * token_waves, 1) static __global__
   const int kqs = vdr * (lane % (qi / vdr));
   float sum[ncols_dst] = {};
   float gate_sum[ncols_dst] = {};
+  qwen4exp_q8p::Row planar_row{};
+  // A planar head's scales sit apart from its codes: each lane loads its
+  // next block's scale an iteration ahead, after the codes (loads complete
+  // in order).
+  std::uint16_t planar_next = 0;
+  if constexpr (planar) {
+    planar_row = qwen4exp_q8p::RowOf(weights, row, blocks_per_row);
+    planar_next = qwen4exp_q8p::ScaleBits(
+        planar_row, min(lane / (qi / vdr), blocks_per_row - 1));
+  }
+  // A planar head's loads leave room for several blocks in flight.
+#pragma unroll(planar ? (ncols_dst == 2 ? 4 : ncols_dst <= 4 ? 8 : ncols_dst <= 6 ? 4 : 2) : 1)
   for (int kbx = lane / (qi / vdr); kbx < blocks_per_row;
        kbx += blocks_per_iter) {
+    // A planar block's codes and scale, once for every input.
+    int planar_v[vdr];
+    half planar_d;
+    if constexpr (planar) {
+      qwen4exp_q8p::CodePair(planar_row, kbx, kqs, planar_v);
+      planar_d = qwen4exp_q8p::Scale(planar_next);
+      planar_next = qwen4exp_q8p::ScaleBits(
+          planar_row, min(kbx + blocks_per_iter, blocks_per_row - 1));
+    }
 #pragma unroll
     for (int j = 0; j < ncols_dst; ++j) {
       // The last wave may contain fewer than eight inputs. Its inactive
       // columns reuse a valid row; their results are never stored.
       const int token =
           ragged ? min(first_token + j, int(valid_tokens) - 1) : first_token + j;
-      sum[j] += vec_dot_q8_0_q8_1(
-          weights, input + token * stride_col_y + kbx,
-          row_offset + kbx, kqs);
+      if constexpr (planar) {
+        static_assert(!has_gate);
+        const block_q8_1* y = input + token * stride_col_y + kbx;
+        int u[vdr];
+#pragma unroll
+        for (int i = 0; i < vdr; ++i)
+          u[i] = get_int_b4(y->qs, kqs + i);
+        // vec_dot_q8_0_q8_1 as it compiles: d0 * sumi, then one fma with
+        // d1 into the sum, spelled out (uncontracted) so that unrolling
+        // keeps it.
+        int sumi = 0;
+#pragma unroll
+        for (int i = 0; i < vdr; ++i)
+          sumi = ggml_hip_dp4a(planar_v[i], u[i], sumi);
+        const float p =
+            __fmul_rn(__half2float(planar_d), static_cast<float>(sumi));
+        sum[j] = __builtin_fmaf(p, __low2float(y->ds), sum[j]);
+      } else {
+        sum[j] += vec_dot_q8_0_q8_1(
+            weights, input + token * stride_col_y + kbx,
+            row_offset + kbx, kqs);
+      }
       if constexpr (has_gate) {
         gate_sum[j] += vec_dot_q8_0_q8_1(
             gate, input + token * stride_col_y + kbx, row_offset + kbx, kqs);
@@ -84,7 +126,7 @@ __device__ __forceinline__ float Q8Materialize(float v) {
 // loads `steps` of its blocks before the first product. The lane's
 // blocks, products and order are the one-row kernel's, spelled out as it
 // compiles them: d0 * sumi, then one fma with d1 into the sum.
-template<int steps>
+template<int steps, bool planar = false>
 __launch_bounds__(32, 1) static __global__
     void mul_mat_vec_q8_ahead(const void* __restrict__ weights,
                               const block_q8_1* __restrict__ input,
@@ -99,6 +141,17 @@ __launch_bounds__(32, 1) static __global__
   const block_q8_0* bx =
       static_cast<const block_q8_0*>(weights) + row * blocks_per_row;
   const int kqs = vdr * (lane % (qi / vdr));
+  qwen4exp_q8p::Row planar_row{};
+  // A planar head's scales: an iteration ahead, as mul_mat_vec_q8 loads them.
+  std::uint16_t planar_next[steps] = {};
+  if constexpr (planar) {
+    planar_row = qwen4exp_q8p::RowOf(weights, row, blocks_per_row);
+#pragma unroll
+    for (int s = 0; s < steps; ++s)
+      planar_next[s] = qwen4exp_q8p::ScaleBits(
+          planar_row,
+          min(lane / (qi / vdr) + s * blocks_per_iter, blocks_per_row - 1));
+  }
   float sum = 0.0f;
   for (int kb = lane / (qi / vdr); kb < blocks_per_row;
        kb += steps * blocks_per_iter) {
@@ -108,15 +161,33 @@ __launch_bounds__(32, 1) static __global__
     half d1[steps];
 #pragma unroll
     for (int s = 0; s < steps; ++s) {
-      const block_q8_0* w = bx + kb + s * blocks_per_iter;
-      const block_q8_1* y = input + kb + s * blocks_per_iter;
+      if constexpr (planar) {
+        const block_q8_1* y = input + kb + s * blocks_per_iter;
+        qwen4exp_q8p::CodePair(planar_row, kb + s * blocks_per_iter, kqs,
+                               v[s]);
+        d0[s] = qwen4exp_q8p::Scale(planar_next[s]);
 #pragma unroll
-      for (int i = 0; i < vdr; ++i) {
-        v[s][i] = get_int_b2(w->qs, kqs + i);
-        u[s][i] = get_int_b4(y->qs, kqs + i);
+        for (int i = 0; i < vdr; ++i)
+          u[s][i] = get_int_b4(y->qs, kqs + i);
+        d1[s] = __low2half(y->ds);
+      } else {
+        const block_q8_0* w = bx + kb + s * blocks_per_iter;
+        const block_q8_1* y = input + kb + s * blocks_per_iter;
+#pragma unroll
+        for (int i = 0; i < vdr; ++i) {
+          v[s][i] = get_int_b2(w->qs, kqs + i);
+          u[s][i] = get_int_b4(y->qs, kqs + i);
+        }
+        d0[s] = w->d;
+        d1[s] = __low2half(y->ds);
       }
-      d0[s] = w->d;
-      d1[s] = __low2half(y->ds);
+    }
+    if constexpr (planar) {
+#pragma unroll
+      for (int s = 0; s < steps; ++s)
+        planar_next[s] = qwen4exp_q8p::ScaleBits(
+            planar_row, min(kb + (steps + s) * blocks_per_iter,
+                            blocks_per_row - 1));
     }
 #pragma unroll
     for (int s = 0; s < steps; ++s) {
@@ -147,7 +218,7 @@ __launch_bounds__(32, 1) static __global__
 // d0 * dot once, as d0 * float(dot) does, without the conversion. Two plain
 // tiles keep the conversion: their multiplies already pair (VOPD).
 template<int token_tiles, bool ragged, bool grouped = false,
-         bool packed = false>
+         bool packed = false, bool planar = false>
 __launch_bounds__(256) static __global__ void mul_mat_q8_decode_batch(
     const block_q8_0* __restrict__ weights,
     const block_q8_1* __restrict__ input, float* __restrict__ output,
@@ -166,9 +237,11 @@ __launch_bounds__(256) static __global__ void mul_mat_q8_decode_batch(
   const int first_row = blockIdx.x * 16;
   const int blocks = k / QK8_0;
   static_assert(!packed || !ragged);
-  float acc[token_tiles][4][8]{};
+  float acc[token_tiles > 0 ? token_tiles : 1][4][8]{};
   float acc_packed[2][8]{};
-  constexpr bool biased = token_tiles != 2 || packed;
+  // A planar head's unpacking takes the VALU slots the conversion's paired
+  // multiplies would: it always takes the bias.
+  constexpr bool biased = token_tiles != 2 || packed || planar;
   constexpr int kBias = 0x4B400000;  // 1.5 * 2^23
   constexpr Int8 start = biased ? Int8{kBias, kBias, kBias, kBias, kBias,
                                        kBias, kBias, kBias}
@@ -180,9 +253,76 @@ __launch_bounds__(256) static __global__ void mul_mat_q8_decode_batch(
   };
   const int odd = sub / 8;  // a packed column's part parity
   const int packed_token = min(token_tiles * 16 + sub % 8, tokens - 1);
+  // A planar head (passed as `weights`) keeps its scales apart from its
+  // codes: each wave loads its next block's scale an iteration ahead.
+  qwen4exp_q8p::Row planar_row{};
+  std::uint16_t planar_next = 0;
+  if constexpr (planar) {
+    planar_row = qwen4exp_q8p::RowOf(weights, min(first_row + sub, rows - 1),
+                                     blocks);
+    planar_next = qwen4exp_q8p::ScaleBits(planar_row, min(wave, blocks - 1));
+  }
   for (int kb = wave; kb < blocks; kb += 8) {
+    int planar_codes[8];
+    float planar_scale = 0.0f;
+    // A planar head preloads every tile's inputs before its weights: the
+    // compiler would otherwise sink later tiles' loads below the first
+    // tile's products, waiting on memory once per tile.
+    int planar_x[planar && token_tiles > 0 ? token_tiles : 1][8];
+    float planar_xs[planar && token_tiles > 0 ? token_tiles : 1];
+    int planar_px[planar && packed ? 4 : 1];
+    float planar_pxs = 0.0f;
+    if constexpr (planar && packed) {
+      const auto* x = input + packed_token * input_stride + kb;
+      planar_pxs = __low2float(x->ds);
+#pragma unroll
+      for (int pair = 0; pair < 2; ++pair) {
+        const int part = 2 * pair + odd;
+        planar_px[2 * pair] = get_int_b4(x->qs, 2 * part);
+        planar_px[2 * pair + 1] = get_int_b4(x->qs, 2 * part + 1);
+      }
+    }
+    if constexpr (planar) {
+#pragma unroll
+      for (int tile = 0; tile < token_tiles; ++tile) {
+        const int token = ragged && tile == token_tiles - 1
+                              ? min(tile * 16 + sub, tokens - 1)
+                              : tile * 16 + sub;
+        const auto* x = input + token * input_stride + kb;
+        planar_xs[tile] = __low2float(x->ds);
+#pragma unroll
+        for (int j = 0; j < 8; ++j)
+          planar_x[tile][j] = get_int_b4(x->qs, j);
+      }
+    }
+    if constexpr (planar) {
+      // Both halves of the wave read the same 16 rows: one loads the upper
+      // nibbles, the other the lower, and they swap them.
+      const auto& row = planar_row;
+      const std::uint16_t scale_bits = planar_next;
+      const uint4 mine =
+          *reinterpret_cast<const uint4*>(qwen4exp_q8p::HiAt(row, kb) + 128 * half);
+      // Issued after the codes: loads complete in order.
+      planar_next = qwen4exp_q8p::ScaleBits(row, min(kb + 8, blocks - 1));
+      const uint32_t own[4] = {mine.x, mine.y, mine.z, mine.w};
+#pragma unroll
+      for (int m = 0; m < 4; ++m) {
+        const uint32_t other = static_cast<uint32_t>(
+            __builtin_amdgcn_permlanex16(static_cast<int>(own[m]),
+                                         static_cast<int>(own[m]), 0x76543210,
+                                         static_cast<int>(0xFEDCBA98), false,
+                                         false));
+        const uint32_t hi = half ? other : own[m];
+        const uint32_t lo = half ? own[m] : other;
+        planar_codes[m] = qwen4exp_q8p::Codes(hi, lo, false);
+        planar_codes[4 + m] = qwen4exp_q8p::Codes(hi, lo, true);
+      }
+      planar_scale = __half2float(qwen4exp_q8p::Scale(scale_bits));
+      if constexpr (token_tiles >= 2)
+        __builtin_amdgcn_sched_barrier(0);
+    }
     const auto* w = weights + min(first_row + sub, rows - 1) * blocks + kb;
-    const float scale = __half2float(w->d);
+    const float scale = planar ? planar_scale : __half2float(w->d);
     float scales[8];
 #pragma unroll
     for (int i = 0; i < 8; ++i)
@@ -194,19 +334,25 @@ __launch_bounds__(256) static __global__ void mul_mat_q8_decode_batch(
     Int4 codes[4];
 #pragma unroll
     for (int part = 0; part < 4; ++part)
-      codes[part] = {get_int_b2(w->qs, 2 * part),
-                     get_int_b2(w->qs, 2 * part + 1), 0, 0};
+      codes[part] = planar ? Int4{planar_codes[2 * part],
+                                  planar_codes[2 * part + 1], 0, 0}
+                           : Int4{get_int_b2(w->qs, 2 * part),
+                                  get_int_b2(w->qs, 2 * part + 1), 0, 0};
 #pragma unroll
     for (int tile = 0; tile < token_tiles; ++tile) {
       const int token = ragged && tile == token_tiles - 1
                             ? min(tile * 16 + sub, tokens - 1)
                             : tile * 16 + sub;
       const auto* x = input + token * input_stride + kb;
-      const float x_scale = __low2float(x->ds);
+      const float x_scale = planar ? planar_xs[planar ? tile : 0]
+                                   : __low2float(x->ds);
 #pragma unroll
       for (int part = 0; part < 4; ++part) {
-        const Int4 values = {get_int_b4(x->qs, 2 * part),
-                              get_int_b4(x->qs, 2 * part + 1), 0, 0};
+        const Int4 values =
+            planar ? Int4{planar_x[planar ? tile : 0][2 * part],
+                          planar_x[planar ? tile : 0][2 * part + 1], 0, 0}
+                   : Int4{get_int_b4(x->qs, 2 * part),
+                          get_int_b4(x->qs, 2 * part + 1), 0, 0};
         Int8 dots = start;
         dots = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(
             true, codes[part], true, values, dots, false);
@@ -219,15 +365,17 @@ __launch_bounds__(256) static __global__ void mul_mat_q8_decode_batch(
     }
     if constexpr (packed) {
       const auto* x = input + packed_token * input_stride + kb;
-      const float x_scale = __low2float(x->ds);
+      const float x_scale = planar ? planar_pxs : __low2float(x->ds);
 #pragma unroll
       for (int pair = 0; pair < 2; ++pair) {
         const int part = 2 * pair + odd;
         const Int4 two_parts = {codes[2 * pair][0], codes[2 * pair][1],
                                 codes[2 * pair + 1][0],
                                 codes[2 * pair + 1][1]};
-        const int a0 = get_int_b4(x->qs, 2 * part);
-        const int a1 = get_int_b4(x->qs, 2 * part + 1);
+        const int a0 = planar ? planar_px[planar && packed ? 2 * pair : 0]
+                              : get_int_b4(x->qs, 2 * part);
+        const int a1 = planar ? planar_px[planar && packed ? 2 * pair + 1 : 0]
+                              : get_int_b4(x->qs, 2 * part + 1);
         const Int4 values = odd ? Int4{0, 0, a0, a1} : Int4{a0, a1, 0, 0};
         Int8 dots = start;
         dots = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(
@@ -1150,9 +1298,39 @@ static void launch_moe_grouped(const void* gate, const void* up,
   }
 }
 
-template <int tokens>
+template <int tokens, bool planar = false>
 static void launch_q8(const void* weights, const void* gate, const block_q8_1* input,
                       float* output, int k, int rows, int input_stride, hipStream_t stream) {
+    if constexpr (planar) {
+      // The ungated routes below, over a planar head. One row's lane
+      // arithmetic does not depend on how many of its steps load ahead: a
+      // planar head loads a whole K 2560 or 2048 row at once.
+      if (tokens == 1 && k == 32 * 8 * 10) {
+        mul_mat_vec_q8_ahead<10, true><<<rows, 32, 0, stream>>>(
+            weights, input, output, k);
+      } else if (tokens == 1 && k == 32 * 8 * 8) {
+        mul_mat_vec_q8_ahead<8, true><<<rows, 32, 0, stream>>>(
+            weights, input, output, k);
+      } else if (tokens == 1 && rows <= 64 && k % (32 * 8 * 20) == 0) {
+        mul_mat_vec_q8_ahead<20, true><<<rows, 32, 0, stream>>>(
+            weights, input, output, k);
+      } else if (tokens == 1 && k % (32 * 8 * 5) == 0) {
+        mul_mat_vec_q8_ahead<5, true><<<rows, 32, 0, stream>>>(
+            weights, input, output, k);
+      } else if (tokens == 1 && k % (32 * 8 * 4) == 0) {
+        mul_mat_vec_q8_ahead<4, true><<<rows, 32, 0, stream>>>(
+            weights, input, output, k);
+      } else if (tokens > 1) {
+        mul_mat_vec_q8<tokens, false, 1, false, true, true>
+            <<<rows, 32, 0, stream>>>(weights, nullptr, input, output, k, rows,
+                                      input_stride);
+      } else {
+        mul_mat_vec_q8<tokens, false, 1, false, false, true>
+            <<<rows, 32, 0, stream>>>(weights, nullptr, input, output, k, rows,
+                                      input_stride);
+      }
+      return;
+    }
     if (gate && tokens > 1) {
         mul_mat_vec_q8<tokens, true, 1, false, true><<<rows, 32, 0, stream>>>(
             weights, gate, input, output, k, rows, input_stride);
@@ -1196,22 +1374,22 @@ static void launch_q8_batch(const void* weights, const void* gate,
   }
 }
 
-template<int token_tiles>
+template<int token_tiles, bool planar = false>
 static void launch_q8_matrix(const void* weights, const block_q8_1* input,
                              float* output, int k, int rows, int tokens,
                              int input_stride, hipStream_t stream) {
   if (tokens > 16 * token_tiles)
-    mul_mat_q8_decode_batch<token_tiles, false, false, true>
+    mul_mat_q8_decode_batch<token_tiles, false, false, true, planar>
         <<<(rows + 15) / 16, 256, 0, stream>>>(
             static_cast<const block_q8_0*>(weights), input, output, k, rows,
             input_stride, tokens);
   else if (tokens == 16 * token_tiles)
-    mul_mat_q8_decode_batch<token_tiles, false>
+    mul_mat_q8_decode_batch<token_tiles, false, false, false, planar>
         <<<(rows + 15) / 16, 256, 0, stream>>>(
             static_cast<const block_q8_0*>(weights), input, output, k, rows,
             input_stride, tokens);
   else
-    mul_mat_q8_decode_batch<token_tiles, true>
+    mul_mat_q8_decode_batch<token_tiles, true, false, false, planar>
         <<<(rows + 15) / 16, 256, 0, stream>>>(
             static_cast<const block_q8_0*>(weights), input, output, k, rows,
             input_stride, tokens);
@@ -2137,6 +2315,76 @@ void mul_mat_vec_q8_dispatch(const void* weights, const void* gate,
       break;
     default:
       GGML_ABORT("invalid vector batch width");
+  }
+}
+
+void mul_mat_vec_q8p_dispatch(const void* weights, const block_q8_1* input,
+                              float* output, int k, int rows, int tokens,
+                              int input_stride, hipStream_t stream) {
+  // mul_mat_vec_q8_dispatch's ungated routes of a matrix shape (every head).
+  GGML_ASSERT(rows >= 256 && k % 256 == 0 && tokens > 0);
+  if (tokens > 48 && tokens % 32 == 0) {
+    mul_mat_q8_decode_batch<2, false, true, false, true>
+        <<<dim3((rows + 15) / 16, tokens / 32), 256, 0, stream>>>(
+            static_cast<const block_q8_0*>(weights), input, output, k, rows,
+            input_stride, 32);
+    return;
+  }
+  if (tokens >= 2 && tokens <= 8 && qwen4exp_q8p::Parts(k / QK8_0) > 1) {
+    // Two to eight inputs of a spread-scale head: one packed tile.
+    mul_mat_q8_decode_batch<0, false, false, true, true>
+        <<<(rows + 15) / 16, 256, 0, stream>>>(
+            static_cast<const block_q8_0*>(weights), input, output, k, rows,
+            input_stride, tokens);
+    return;
+  }
+  if (tokens >= 9 && tokens <= 48) {
+    if (tokens <= 24)
+      launch_q8_matrix<1, true>(weights, input, output, k, rows, tokens,
+                                input_stride, stream);
+    else if (tokens <= 40)
+      launch_q8_matrix<2, true>(weights, input, output, k, rows, tokens,
+                                input_stride, stream);
+    else
+      launch_q8_matrix<3, true>(weights, input, output, k, rows, tokens,
+                                input_stride, stream);
+    return;
+  }
+  switch (tokens) {
+    case 1:
+      launch_q8<1, true>(weights, nullptr, input, output, k, rows,
+                         input_stride, stream);
+      break;
+    case 2:
+      launch_q8<2, true>(weights, nullptr, input, output, k, rows,
+                         input_stride, stream);
+      break;
+    case 3:
+      launch_q8<3, true>(weights, nullptr, input, output, k, rows,
+                         input_stride, stream);
+      break;
+    case 4:
+      launch_q8<4, true>(weights, nullptr, input, output, k, rows,
+                         input_stride, stream);
+      break;
+    case 5:
+      launch_q8<5, true>(weights, nullptr, input, output, k, rows,
+                         input_stride, stream);
+      break;
+    case 6:
+      launch_q8<6, true>(weights, nullptr, input, output, k, rows,
+                         input_stride, stream);
+      break;
+    case 7:
+      launch_q8<7, true>(weights, nullptr, input, output, k, rows,
+                         input_stride, stream);
+      break;
+    case 8:
+      launch_q8<8, true>(weights, nullptr, input, output, k, rows,
+                         input_stride, stream);
+      break;
+    default:
+      GGML_ABORT("invalid planar head width");
   }
 }
 
