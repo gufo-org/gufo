@@ -573,11 +573,15 @@ private:
                 std::size_t pos0, const float* xa);
   /// Routed + shared experts into sc.upd (shared on `xf`, F16 values when
   /// `xf_f16`; routed on `xs`).
-  /// Queues the router, its selection and the latent down of xs on side_
-  /// (hipk::MoeRouteMega, joined by lat_ev_); false when not supported.
   hipk::MoeRouteArgs RouteArgs(const DeviceBlock& b, Scratch& sc, int rows,
                                const float* xs, unsigned* sync) const;
-  bool QueueRoute(const DeviceBlock& b, Scratch& sc, int rows, const float* xs);
+  /// Queues the block's routed experts, from the router to the normed latent
+  /// (sc.latn), on side_ (joined by lat_ev_), beside the block's mixer and
+  /// shared expert; false, queueing nothing, when not supported. With
+  /// `add_later` also their latent_up, to sc.lup: the caller's next residual
+  /// write adds sc.upd_add to the update. With `mx`, first makes xs, its norm.
+  bool QueueExperts(const DeviceBlock& b, Scratch& sc, int rows,
+                    const float* xs, bool add_later, const float* mx = nullptr);
   void MoeFfn(const DeviceBlock& b, Scratch& sc, int rows, const float* xf,
               bool xf_f16, const float* xs);
   /// Router logits and the top 10 of `xs` into sc.ids / sc.wts.

@@ -271,7 +271,7 @@ __device__ __forceinline__ void HcWriteReadRow(
     const float* __restrict__ r, const float* __restrict__ norm,
     float* __restrict__ out, const float* __restrict__ r2,
     const float* __restrict__ norm2, float* __restrict__ out2, float eps,
-    int ldo, int ldu, int out_f16) {
+    int ldo, int ldu, int out_f16, const float* __restrict__ ua = nullptr) {
   float4* s4 = reinterpret_cast<float4*>(streams + static_cast<std::size_t>(t) *
                                                        kStreams * kEmbd);
   const float4* ur4 =
@@ -312,7 +312,12 @@ __device__ __forceinline__ void HcWriteReadRow(
     const float4 a0 = s4[i4];
     const float4 a1 = s4[kE4 + i4];
     const float4 a2 = s4[2 * kE4 + i4];
-    const float4 uv = ur4[i4];
+    float4 uv = ur4[i4];
+    if (ua != nullptr) {
+      const float4 v = reinterpret_cast<const float4*>(
+          ua + static_cast<std::size_t>(t) * ldu)[i4];
+      uv = float4{uv.x + v.x, uv.y + v.y, uv.z + v.z, uv.w + v.w};
+    }
     float4 uv0 = {};
     if constexpr (kPending)
       uv0 = u04[i4];

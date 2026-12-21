@@ -261,7 +261,7 @@ __global__ __launch_bounds__(256) void MtpResidualNormKernel(
 __global__ __launch_bounds__(256) void MtpOutputKernel(
     float* __restrict__ res, const float* __restrict__ upd, int ld,
     const float* __restrict__ w, float* __restrict__ out, float eps,
-    bool every_row) {
+    bool every_row, const float* __restrict__ ua) {
   __shared__ float red[32];
   const int t = blockIdx.x;
   const std::size_t r = static_cast<std::size_t>(t) * ld;
@@ -269,7 +269,8 @@ __global__ __launch_bounds__(256) void MtpOutputKernel(
 #pragma unroll
   for (int j = 0; j < kMtpPer; ++j) {
     const int i = threadIdx.x + 256 * j;
-    xv[j] = res[r + i] + upd[r + i];
+    const float u = ua != nullptr ? upd[r + i] + ua[r + i] : upd[r + i];
+    xv[j] = res[r + i] + u;
     res[r + i] = xv[j];
   }
   for (int i = kMtpDim + threadIdx.x; i < ld; i += 256)
@@ -1097,15 +1098,16 @@ void MtpResidualNorm(hipStream_t s, const float* mx, const float* upd,
                      float* res, int ld, int rows, const float* w0, float* out0,
                      const float* w1, float* out1, int ldo, float eps) {
   if (rows > 0)
-    MtpResidualNormKernel<<<dim3(2, rows), 256, 0, s>>>(
+    MtpResidualNormKernel<<<dim3(w1 != nullptr ? 2 : 1, rows), 256, 0, s>>>(
         mx, upd, res, ld, w0, out0, w1, out1, ldo, eps);
 }
 
 void MtpOutput(hipStream_t s, float* res, const float* upd, int ld, int rows,
-               const float* w, float* out, float eps, bool every_row) {
+               const float* w, float* out, float eps, bool every_row,
+               const float* upd_add) {
   if (rows > 0)
     MtpOutputKernel<<<rows, 256, 0, s>>>(res, upd, ld, w, out, eps,
-                                         every_row);
+                                         every_row, upd_add);
 }
 
 bool ArgmaxFast(hipStream_t s, const float* x, int ld, int n, int rows,

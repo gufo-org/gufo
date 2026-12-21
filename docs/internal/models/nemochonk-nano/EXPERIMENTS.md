@@ -184,3 +184,33 @@ on gfx1151; every retained change keeps the chunk-invariance dump identical.
 | Forced drafts (`GuidedForced`): the literal bytes the grammar forces, drafted without the MTP head and verified in a chain of up to 8 rows | **Retained.** Same text. Only before the first MTP draft (at least 4 tokens): structured calls +0.4 to +1 %. Also after the first (3) or second (2) MTP draft: structured call phase 419 → 447, 432 → 462, 421 → 444 and 413 → 443 characters/s (+5 to +7 %); `write_file` within 1 %. Minimums 4/4/4 and 3/2/2: no difference. |
 | Verified rows and tree shape chosen a step by expected cost (`VerifyPlanner`; was always 4 rows, or a forced chain). A draft's acceptance: a logistic fit on the head's best and second-best probabilities; costs in one-row passes (20.9 ms; 2 to 8 rows 23.4/25.9/28.0/31.0/32.9/35.1/36.9 ms, tree 28.0 to 28.7, a draft 0.84) | **Retained.** Same text. Held-out HTTP prompts (11, greedy and seeds 1 and 2, up to 400 tokens, old/new alternated twice, repeats within 0.1 tok/s, all 33 replies equal to MTP off): 72.3 → **74.2** tok/s (+2.6 %): thinking +0.8 %, prose +2.4 %, code +2.3 %, Spanish and Japanese +6.2 %, tool arguments +0.7 %; single replies -3.4 to +9.9 %. `spec_check`'s prompt, greedy: 97.4 → 105.2 tok/s |
 | Other row policies, replayed on traces of 28 tuning replies (11,187 tokens, a 7-draft chain at each position), against fixed 4 rows | **Not pursued.** The head's probabilities uncalibrated -7.5 %; calibrated on the best token only +3.6 to +3.9 %, with the second-best too +4.6 % (+4.4 % cross-validated by prompt; retained above); a running estimate of a token's value +2.6 to +2.9 %; recent acceptance as an input: nothing more; at most 3 drafts +3.9 %; no trees +4.2 %; any branch shape +4.9 % (needs engine work); knowing the outcome in advance +30.8 % |
+| Routed experts beside the mixer (`QueueExperts`): decode and verification queue routing, expert up, expert down and `latent_up` on the side stream as soon as the HC read gives the router its input, beside the GDP or MQA mixer and the shared expert; the next HC write adds the side stream's `latent_up` output. The MTP drafts route the same way. The indexer head weights move to the main stream in these layers | **Retained.** All `nemochonk_nano_spec_check` lines yes, logits `4d83e7d7809f5e24`; rollback check 0 differences (default prompts, and 240 tokens with streamed experts); batch check yes. Alternated two rounds against the previous build: screened verify 4 28.40/28.46 → 27.95/27.96 ms, full head 29.47/29.49 → 28.99/28.98 ms, one-token decode 47.4/47.3 → 48.6/48.5 tok/s, screened Tree4 97.4 → 99.0 tok/s, MTP3 82.4/81.7 → 83.8 tok/s, drafting 2.85 → 2.83 ms, tg128 47.23/47.25 → 48.42/48.40 tok/s, pp2048 2,640/2,618 → 2,648/2,640 tok/s. A partial split gave full-head verify 4 29.08 ms; queueing the MTP drafts' experts too adds nothing but removes the second route path. Side-stream priority high or low: within 0.05 ms |
+| Why the side stream hides only 2.2 of its 10.5 ms (probe, verify 4, prompt 2,048, median of 7) | **Measured: DRAM bound.** Alone: GDP 8,913, expert up 5,964, expert down 3,105, shared up 2,033 µs. Pairs on two streams: GDP + up 14,132 µs (3,274 MB, 232 GB/s), GDP + down 11,505, shared up + up 7,152. Concurrent large GEMVs already run at the ceiling, so the overlap gains only where a phase leaves DRAM idle |
+| Certifying relu² zeros of the expert up with a Q4 copy of its rows (item 2d, offline on the model) | **Not pursued.** The Q4 copy (6.9 MB a layer) plus the 74.7 % of Q8 rows it cannot rule out (10 MB) reads more than the 13.4 MB of Q8 rows it replaces |
+| `gdp_out` with every load first (one-row GDP launch tail) | **Rejected unrun.** 468 B of scratch spills a thread |
+
+## Verify-4 gap
+
+As of December 21, 2026, at the build before the routed experts moved beside
+the mixer: 4 rows at position 2,048, median of 11 passes. The screened pass
+takes 27.6 ms; the floor is 5.79 GB at 245 GB/s (23.6 ms), or 24.4 ms at the
+237 GB/s the GDP launch reaches. "Alone" times one phase with the rest
+skipped; "in pass" is the pass's time minus the pass without that phase. An
+empty pass takes 589 µs.
+
+| Phase | MB | Floor µs | Alone µs | In pass µs | In pass − floor µs |
+| --- | --- | --- | --- | --- | --- |
+| GDP | 2,028 | 8,278 | 8,561 | 8,678 | 400 |
+| `gdp_out` | 160 | 653 | 769 | 842 | 189 |
+| HC, 2 launches | 15 | 59 | 125 | 446 | 387 |
+| Routing | 158 | 645 | 956 | 629 | −16 |
+| Expert up | 1,246 | 5,086 | 5,606 | 5,273 | 187 |
+| Expert down | 465 | 1,898 | 2,720 | 2,351 | 453 |
+| Shared expert | 654 | 2,670 | 3,245 | 2,556 | −114 |
+| `latent_up` | 70 | 286 | 498 | 576 | 290 |
+| Dense FFN (down share 70 %, an estimate) | 272 | 1,110 | 1,442 | 1,216 | 106 |
+| MQA projection | 123 | 502 | 448 | 485 | −17 |
+| Indexer and attention | 38 | 155 | 709 | 925 | 770 |
+| `mqa_out` | 107 | 437 | 637 | 604 | 167 |
+| Head | 457 | 1,865 | 2,599 | 1,939 | 74 |
+| Sum | 5,792 | 23,642 | 28,315 | 26,520 | 2,878 |

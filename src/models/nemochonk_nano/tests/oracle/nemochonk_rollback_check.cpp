@@ -3,6 +3,7 @@
 //
 //   nemochonk_nano_rollback_check --model GGUF --ids IDS [--mtp MTP_GGUF]
 //                                 [--prompt N] [--steps S] [--seed X]
+//                                 [--expert-cache-bytes N]
 //
 // The reference decodes the tokens after the prompt one at a time (two spans
 // of them as prompt passes) and records the logits and the recurrent state
@@ -23,6 +24,7 @@
 // Without --prompt the check runs from each of kPrompts: its tokens then
 // cross position 256 and 2,048 (where the indexer starts to select keys) and
 // run past both.
+// --expert-cache-bytes streams the routed experts through a cache of N bytes.
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
@@ -207,6 +209,7 @@ long Run(Engine* e, const std::vector<std::int32_t>& ids, std::size_t prompt,
 int main(int argc, char** argv) {
   std::string model, mtp, ids_path;
   std::vector<std::size_t> prompts(std::begin(kPrompts), std::end(kPrompts));
+  ExpertStreaming streaming;
   int steps = 400;
   unsigned seed = 1;
   for (int i = 1; i + 1 < argc; i += 2) {
@@ -223,6 +226,9 @@ int main(int argc, char** argv) {
       steps = std::atoi(v.c_str());
     } else if (a == "--seed") {
       seed = static_cast<unsigned>(std::strtoul(v.c_str(), nullptr, 10));
+    } else if (a == "--expert-cache-bytes") {
+      streaming.stream = true;
+      streaming.cache_bytes = std::strtoull(v.c_str(), nullptr, 10);
     } else {
       std::fprintf(stderr, "unknown option %s\n", a.c_str());
       return 2;
@@ -247,7 +253,8 @@ int main(int argc, char** argv) {
     return 2;
   }
   std::string err;
-  auto e = Engine::Load(model, prompt + Check::kLength + 64, &err, mtp);
+  auto e = Engine::Load(model, prompt + Check::kLength + 64, &err, mtp, {},
+                        streaming);
   if (!e) {
     std::fprintf(stderr, "%s\n", err.c_str());
     return 1;

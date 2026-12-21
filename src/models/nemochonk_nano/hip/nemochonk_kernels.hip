@@ -352,11 +352,12 @@ __global__ __launch_bounds__(256) void HcWriteReadKernel(
     const float* __restrict__ u, const float* __restrict__ r,
     const float* __restrict__ norm, float* __restrict__ out,
     const float* __restrict__ r2, const float* __restrict__ norm2,
-    float* __restrict__ out2, float eps, int ldo, int ldu, int out_f16) {
+    float* __restrict__ out2, float eps, int ldo, int ldu, int out_f16,
+    const float* __restrict__ ua) {
   __shared__ float red[32];
   HcWriteReadRow<kPending, kStore>(static_cast<int>(blockIdx.x), red, streams,
                                    mix0, w0, u0, mix, w, u, r, norm, out, r2,
-                                   norm2, out2, eps, ldo, ldu, out_f16);
+                                   norm2, out2, eps, ldo, ldu, out_f16, ua);
 }
 
 __global__ __launch_bounds__(256) void RmsNormKernel(
@@ -3901,7 +3902,7 @@ void HcWriteRead(hipStream_t s, float* streams, int rows, const float* mix,
   if (rows > 0)
     HcWriteReadKernel<false, true><<<rows, 256, 0, s>>>(
         streams, nullptr, nullptr, nullptr, mix, w, update, r, norm, out, r2,
-        norm2, out2, eps, ldo, ldu, out_f16 ? 1 : 0);
+        norm2, out2, eps, ldo, ldu, out_f16 ? 1 : 0, nullptr);
 }
 
 void HcWriteReadDeferred(hipStream_t s, float* streams, int rows,
@@ -3911,7 +3912,7 @@ void HcWriteReadDeferred(hipStream_t s, float* streams, int rows,
   if (rows > 0)
     HcWriteReadKernel<false, false><<<rows, 256, 0, s>>>(
         streams, nullptr, nullptr, nullptr, mix, w, update, r, norm, out,
-        nullptr, nullptr, nullptr, eps, ldo, ldu, out_f16 ? 1 : 0);
+        nullptr, nullptr, nullptr, eps, ldo, ldu, out_f16 ? 1 : 0, nullptr);
 }
 
 void HcWrite2Read(hipStream_t s, float* streams, int rows, const float* mix0,
@@ -3919,11 +3920,11 @@ void HcWrite2Read(hipStream_t s, float* streams, int rows, const float* mix0,
                   const float* w, const float* update, const float* r,
                   const float* norm, float* out, const float* r2,
                   const float* norm2, float* out2, float eps, int ldo, int ldu,
-                  bool out_f16) {
+                  bool out_f16, const float* update_add) {
   if (rows > 0)
     HcWriteReadKernel<true, true><<<rows, 256, 0, s>>>(
         streams, mix0, w0, update0, mix, w, update, r, norm, out, r2, norm2,
-        out2, eps, ldo, ldu, out_f16 ? 1 : 0);
+        out2, eps, ldo, ldu, out_f16 ? 1 : 0, update_add);
 }
 
 void HcWrite(hipStream_t s, float* streams, int rows, const float* mix,

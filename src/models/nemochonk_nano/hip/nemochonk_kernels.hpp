@@ -201,12 +201,14 @@ void HcWriteReadDeferred(hipStream_t s, float* streams, int rows,
 /// HcWriteRead after first applying the write (mix0, w0, update0) that
 /// HcWriteReadDeferred did not store, with the same arithmetic as the two
 /// stored writes: the streams are read and written once for both.
+/// With `update_add` the second write's update is update + update_add.
 void HcWrite2Read(hipStream_t s, float* streams, int rows, const float* mix0,
                   const float* w0, const float* update0, const float* mix,
                   const float* w, const float* update, const float* r,
                   const float* norm, float* out, const float* r2,
                   const float* norm2, float* out2, float eps, int ldo = 3072,
-                  int ldu = 3072, bool out_f16 = false);
+                  int ldu = 3072, bool out_f16 = false,
+                  const float* update_add = nullptr);
 
 /// rmsnorm over rows of `dim` (in place allowed): out = x / sqrt(mean x^2 +
 /// eps) * w.

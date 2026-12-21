@@ -69,15 +69,17 @@ void MtpInput(hipStream_t s, const std::int8_t* qs, const __half* d, int k,
 
 /// res = mx + upd (whole rows of ld), RmsNorm(res, w0) to out0 and
 /// RmsNorm(mx, w1) to out1, in one launch (rows of 3,072 values).
+/// (Without w1 only the first norm.)
 void MtpResidualNorm(hipStream_t s, const float* mx, const float* upd,
                      float* res, int ld, int rows, const float* w0, float* out0,
                      const float* w1, float* out1, int ldo, float eps);
 
 /// res += upd (whole rows of ld), then RmsNorm of the last row with w to out
 /// when out is not null (of every row t to out[t][3072] with `every_row`),
-/// in one launch.
+/// in one launch. With `upd_add` the update is upd + upd_add.
 void MtpOutput(hipStream_t s, float* res, const float* upd, int ld, int rows,
-               const float* w, float* out, float eps, bool every_row = false);
+               const float* w, float* out, float eps, bool every_row = false,
+               const float* upd_add = nullptr);
 
 /// ArgmaxRows without the probability for rows of 262,144 values (ld a
 /// multiple of 4, x 16-byte aligned, at most 16 rows): the same ids, and
