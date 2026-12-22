@@ -391,6 +391,20 @@ void ShapeImpl<S>::Load(std::unique_ptr<GgufReader> r_,
     ::gufo::platform::ReleaseMappedPages(region.data, region.size);
 }
 
+// Rows [pos0, pos0 + n) enter st's context: a gap restarts the ring's context
+// at pos0, and the pinned rows stay valid up to the first position rewritten.
+void Admit(Dflash2Drafter::State& st, std::size_t pos0, std::size_t n,
+           std::size_t window) {
+  if (st.sink > 0 && (window > 0 || st.sink >= st.cap[0]))
+    throw std::runtime_error(
+        "dflash2: pinned rows need a full-attention drafter and a larger ring");
+  if (pos0 > st.valid || pos0 < st.first)
+    st.first = pos0;  // a gap: the context before pos0 is missing
+  st.sink_valid = std::min(st.sink_valid, pos0);
+  if (st.sink_valid == pos0)
+    st.sink_valid = std::min(st.sink, pos0 + n);
+}
+
 template<class S>
 void ShapeImpl<S>::Inject(hipStream_t s, std::span<const Rows> rows) {
   Mat w[10];
@@ -444,6 +458,7 @@ void ShapeImpl<S>::Inject(hipStream_t s, std::span<const Rows> rows) {
         ka.vc[l] = static_cast<_Float16*>(st.v[l]);
         ka.cap[l] = static_cast<int>(st.cap[l]);
       }
+      ka.sink = static_cast<int>(st.sink);
       ka.ld = S::KV;
       ka.pos0 = static_cast<int>(p.pos0);
       ka.n = p.n;
@@ -464,8 +479,7 @@ void ShapeImpl<S>::Inject(hipStream_t s, std::span<const Rows> rows) {
     if (r.n <= 0)
       continue;
     State& st = *r.st;
-    if (r.pos0 > st.valid || r.pos0 < st.first)
-      st.first = r.pos0;  // a gap: the context before pos0 is missing
+    Admit(st, r.pos0, static_cast<std::size_t>(r.n), hp.window);
     for (int done = 0; done < r.n;) {
       if (mbuf == chunk || nbuf == kSessions)
         flush();
@@ -511,8 +525,7 @@ void ShapeImpl<S>::InjectPrefill16(hipStream_t s, State& st,
     return;
   if (pf_rows < 1 || pf_gemm == nullptr)
     throw std::runtime_error("dflash2: no prefill injection scratch");
-  if (pos0 > st.valid || pos0 < st.first)
-    st.first = pos0;  // a gap: the context before pos0 is missing
+  Admit(st, pos0, static_cast<std::size_t>(n), hp.window);
   for (int done = 0; done < n; done += pf_rows) {
     const int m = std::min(n - done, pf_rows);
     pf_gemm->Begin(s, m);
@@ -531,6 +544,7 @@ void ShapeImpl<S>::InjectPrefill16(hipStream_t s, State& st,
       ka.kc[0] = static_cast<_Float16*>(st.k[l]);
       ka.vc[0] = static_cast<_Float16*>(st.v[l]);
       ka.cap[0] = static_cast<int>(st.cap[l]);
+      ka.sink = static_cast<int>(st.sink);
       ka.ld = S::KV;
       ka.pos0 = static_cast<int>(pos0 + static_cast<std::size_t>(done));
       ka.n = m;
@@ -608,17 +622,20 @@ void ShapeImpl<S>::ProposeBatch(hipStream_t s, std::span<Request> req) {
       // block row 0 sees keys within window - 1 positions (the checkpoint's
       // q - k < window); later rows reach as far. No window: every position.
       aa.window = hp.window > 0 ? static_cast<int>(hp.window) - 1 : 1 << 30;
-      // a ring smaller than the context keeps only its last cap rows
-      aa.first = static_cast<int>(
-          std::max(st.first, req[gi].pos > st.cap[l] ? req[gi].pos - st.cap[l]
-                                                     : std::size_t{0}));
+      // a ring smaller than the context keeps only its last cap - sink rows
+      // (and the pinned ones)
+      const std::size_t ring = st.cap[l] - st.sink;
+      aa.first = static_cast<int>(std::max(
+          st.first, req[gi].pos > ring ? req[gi].pos - ring : std::size_t{0}));
+      aa.sink = static_cast<int>(st.sink);
+      aa.pinned = static_cast<int>(st.sink_valid);
       aa.ws = wsa;
       aa.out16 = kq_o ? nullptr : o16 + row(gi) * S::Q;
       if (kq_o)  // the wo input's int8 copy (session gi's rows)
         aa.kq = Kq(true);
       const int pos_i = static_cast<int>(req[gi].pos);
       const int lo = std::max(aa.first, std::max(0, pos_i - aa.window));
-      const int nkeys = std::max(0, pos_i - lo) + B;
+      const int nkeys = std::min(aa.pinned, lo) + std::max(0, pos_i - lo) + B;
       aa.nsplits = d2::AttnSplits(nkeys);
       aa.row0 = static_cast<int>(row(gi));
       d2::Attn<S>(s, aa);

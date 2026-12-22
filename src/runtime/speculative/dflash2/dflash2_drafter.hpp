@@ -53,6 +53,14 @@ public:
   /// at the restored position, and drafts attend to what there is). f_pos is
   /// the last injected position (a restore checks it); `f` is unused (a
   /// model's cache layout may keep its place).
+  ///
+  /// `sink` pins the rows of positions [0, sink) at ring rows [0, sink) of
+  /// every layer; later positions rotate in rows [sink, cap). Drafts attend
+  /// to the pinned rows of positions [0, sink_valid) below the ring's oldest
+  /// position as well (a full-attention drafter whose ring is smaller than
+  /// the context keeps the sequence's start). Injection keeps sink_valid;
+  /// a caller that resets or restores the context sets it (0 unless the
+  /// pinned rows are restored too). 0 for a drafter with a sliding window.
   struct State {
     void* k[kMaxLayers] = {};
     void* v[kMaxLayers] = {};
@@ -61,6 +69,7 @@ public:
     float* f = nullptr;
     std::size_t first = 0, valid = 0;
     std::size_t f_pos = static_cast<std::size_t>(-1);
+    std::size_t sink = 0, sink_valid = 0;
   };
   /// Most proposals of any shape (block 16).
   static constexpr int kMaxDraft = 15;

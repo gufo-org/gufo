@@ -47,7 +47,7 @@ void QuantF32(hipStream_t s, const float* x, int n, int k, const KqOut& q,
 
 /// The context K/V rows of all five layers, in one launch: per layer l, K
 /// (per-head RMS norm, NeoX RoPE at pos0 + r) and V of rows [0, n) into the
-/// F16 rings (row (pos0 + r) % cap).
+/// F16 rings (row RingRow(pos0 + r, sink, cap)).
 struct KvStore5Args {
   const float* k[5];
   const float* v[5];
@@ -58,6 +58,7 @@ struct KvStore5Args {
   int ld, pos0, n;
   float theta, eps;
   int layers = 5;  // entries [0, layers) of the arrays
+  int sink = 0;    // pinned ring rows
 };
 template<class S>
 void KvStore5(hipStream_t s, const KvStore5Args& a);
@@ -89,8 +90,9 @@ template<class S>
 void QkNormRope(hipStream_t s, float* q, float* k, const float* qnorm,
                 const float* knorm, const int* pos, float theta, float eps);
 
-/// Block attention: every block row attends to the context rows
-/// [max(first, pos - window), pos) of the ring and to all B block rows.
+/// Block attention: every block row attends to the pinned rows of positions
+/// [0, min(pinned, lo)), the context rows [lo, pos) of the ring, lo =
+/// max(first, pos - window), and all B block rows.
 struct AttnArgs {
   const float* q;  // [B][Q] (normed, rotated)
   const float* k;  // [B][KV]
@@ -101,6 +103,8 @@ struct AttnArgs {
   const int* pos;  // device: anchor position
   int window;
   int first;
+  int sink = 0;     // pinned ring rows
+  int pinned = 0;   // positions [0, pinned) of them are valid
   float* ws;        // split workspace: H * kAttnSplits * B * (128 + 2)
   _Float16* out16;  // [B][Q]
   int nsplits = 16;
