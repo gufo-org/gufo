@@ -775,19 +775,35 @@ TEST_CASE("DiskMaxAgeRetiresAtStartupAndWhileIdle") {
     (void)Generate(request);
     assert(request.Commit().disk_queued_bytes > 0);
   };
+  // The depths of the disk checkpoints `run` retires for their age, as the
+  // cache events report them.
+  const auto expired = [](auto&& run) {
+    auto log = std::make_shared<cache::CheckpointEventLog>();
+    cache::CheckpointEventLog::SetActive(log);
+    run();
+    cache::CheckpointEventLog::SetActive(nullptr);
+    std::multiset<cache::Rows> depths;
+    for (const auto& event : log->Since(0, SIZE_MAX).events)
+      if (event.kind == cache::CheckpointEventKind::kRemoved &&
+          event.tier == cache::CheckpointTier::kDisk &&
+          std::string_view(event.reason) == "expired")
+        depths.insert(event.depth);
+    return depths;
+  };
   open([&](TextRunnerPool& pool) { publish(pool, first); });
   now = start + hours{20};
   open([&](TextRunnerPool& pool) { publish(pool, second); });
   const auto stored = ManagedBytes(directory);
   now = start + hours{30};
   // Without the limit nothing changes.
-  const auto unlimited = CaptureCacheLog([&] { open([](TextRunnerPool&) {}); });
-  assert(unlimited.find("reason=max_age") == std::string::npos);
+  assert(expired([&] { open([](TextRunnerPool&) {}); }).empty());
   assert(ManagedBytes(directory) == stored);
   disk.max_age = hours{24};
   // Each conversation stored its prompt (9 tokens) and its generated
   // frontier (10). At startup both of the conversation stored 30 h ago
   // leave; the one stored 10 h ago stays, and its restore counts as a use.
+  // Startup retires them before recovery lists the disk tier, so the cache
+  // events never see them; the log does.
   const auto startup = CaptureCacheLog([&] {
     open([&](TextRunnerPool& pool) {
       auto evicted = pool.Acquire(first);
@@ -806,19 +822,16 @@ TEST_CASE("DiskMaxAgeRetiresAtStartupAndWhileIdle") {
   // its restore, and the unrestored frontier leaves. Past 24 h after the
   // restore, the prompt leaves too.
   const auto idle = [&](hours since_start, seconds extra = {}) {
-    return CaptureCacheLog([&] {
+    return expired([&] {
       open([&](TextRunnerPool& pool) {
         now = start + since_start + extra;
         pool.Idle();
       });
     });
   };
-  const auto frontier = idle(hours{50});
-  assert(frontier.find("reason=max_age tokens=10 ") != std::string::npos);
-  assert(frontier.find("reason=max_age tokens=9 ") == std::string::npos);
+  assert(idle(hours{50}) == std::multiset<cache::Rows>{10});
   assert(ManagedBytes(directory) > 0);
-  const auto prompt = idle(hours{54}, seconds{1});
-  assert(prompt.find("reason=max_age tokens=9 ") != std::string::npos);
+  assert(idle(hours{54}, seconds{1}) == std::multiset<cache::Rows>{9});
   assert(ManagedBytes(directory) == 0);
   std::filesystem::remove_all(directory);
 }
