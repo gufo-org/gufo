@@ -353,7 +353,7 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
   const bool screen = screen_top != 0 && screen_top <= kMaxScreenTop &&
                       screen_scratch_ != nullptr && !prefill_phase &&
                       checkpoints.empty() && plan == nullptr && n_logits != 0 &&
-                      n_logits <= kScreenRows && !prompt_layer_hook_ &&
+                      n_logits <= ScreenRows() && !prompt_layer_hook_ &&
                       !reduce_output_hook_;
   if (screen && session.screen_inputs_ == nullptr &&
       !Check(hip::AllocateDevice(
@@ -734,7 +734,7 @@ bool Executor::TargetHead(std::uint32_t rows, bool packed, std::string* error,
     // The screened head (Forward's screen_top) of the vector route Dense
     // takes: the same quantized rows, kept for FullHeadRow.
     Q8Input q;
-    if (rows > kScreenRows || MatrixRows(rows) ||
+    if (rows > ScreenRows() || MatrixRows(rows) ||
         !Quantize(s_.mixed, rows, head.cols, &q, error))
       return false;
     if (q.data == nullptr) {
@@ -748,11 +748,17 @@ bool Executor::TargetHead(std::uint32_t rows, bool packed, std::string* error,
                            hipMemcpyDeviceToDevice, stream_),
             "screened head inputs", error))
       return false;
-    if (qwen4exp_mmq_q8_0p_screen_head_preq(
-            head.data, q.data, logits, screen_scratch_,
-            static_cast<int>(head.rows), static_cast<int>(rows),
-            static_cast<int>(head.cols), 1, screen_top_word_, screen_mask_,
-            stream_) != 0) {
+    const int m = static_cast<int>(head.rows);
+    const int k = static_cast<int>(head.cols);
+    const int status = model_->output_q6k().empty()
+                           ? qwen4exp_mmq_q8_0p_screen_head_preq(
+                                 head.data, q.data, logits, screen_scratch_, m,
+                                 static_cast<int>(rows), k, 1, screen_top_word_,
+                                 screen_mask_, stream_)
+                           : qwen4exp_mmq_q6_Kp_screen_head_preq(
+                                 head.data, q.data, logits, screen_scratch_, m,
+                                 k, 1, screen_top_word_, screen_mask_, stream_);
+    if (status != 0) {
       AssignError(error, "screened head failed");
       return false;
     }
@@ -2103,19 +2109,31 @@ bool Executor::RestoreSnapshot(Session& session,
   return true;
 }
 
+std::uint32_t Executor::ScreenRows() const noexcept {
+  return model_->output_q6k().empty() ? kScreenRows : 1;
+}
+
+bool Executor::PlanarHeadRows(const void* x_q8, float* out, std::uint32_t rows,
+                              hipStream_t stream, std::string* error) const {
+  const auto& head = model_->output();
+  const auto project = model_->output_q6k().empty()
+                           ? qwen4exp_mmq_q8_0p_dense_vec_preq
+                           : qwen4exp_mmq_q6_Kp_head_preq;
+  if (project(head.data, x_q8, out, static_cast<int>(head.rows),
+              static_cast<int>(rows), static_cast<int>(head.cols), stream) == 0)
+    return true;
+  AssignError(error, "output head projection failed");
+  return false;
+}
+
 bool Executor::UnscreenRows(std::string* error) const {
   if (screened_rows_ == 0)
     return true;
   // One launch over every row: each row of the vector route is the same at
   // any width.
-  const auto& head = model_->output();
-  if (qwen4exp_mmq_q8_0p_dense_vec_preq(
-          head.data, screened_inputs_, s_.logits, static_cast<int>(head.rows),
-          static_cast<int>(screened_rows_), static_cast<int>(head.cols),
-          stream_) != 0) {
-    AssignError(error, "Q8_0 GEMV failed");
+  if (!PlanarHeadRows(screened_inputs_, s_.logits, screened_rows_, stream_,
+                      error))
     return false;
-  }
   screened_rows_ = 0;
   screened_inputs_ = nullptr;
   return true;
@@ -2137,15 +2155,10 @@ bool Executor::FullHeadRow(const Session& session, std::uint64_t pass,
   const std::lock_guard lock(screen_row_mutex_);
   const std::size_t stride =
       qwen4exp_mmq_q8_1_bytes(1, static_cast<int>(head.cols));
-  if (qwen4exp_mmq_q8_0p_dense_vec_preq(
-          head.data,
-          static_cast<const std::uint8_t*>(session.screen_inputs_) +
-              row * stride,
-          screen_row_, static_cast<int>(head.rows), 1,
-          static_cast<int>(head.cols), beside_stream_) != 0) {
-    AssignError(error_msg, "Q8_0 GEMV failed");
+  if (!PlanarHeadRows(static_cast<const std::uint8_t*>(session.screen_inputs_) +
+                          row * stride,
+                      screen_row_, 1, beside_stream_, error_msg))
     return false;
-  }
   const bool copied =
       Check(hipMemcpyAsync(logits.data(), screen_row_, logits.size_bytes(),
                            hipMemcpyDeviceToHost, beside_stream_),

@@ -179,7 +179,8 @@ bool Executor::HeadQ6K(const float* x, float* out, std::uint32_t n_tokens,
       }
       input = s_.head_q8;
     }
-    if (qwen4exp_mmq_q6_K_head_wmma_preq(
+    if ((model_->head_planar() ? qwen4exp_mmq_q6_Kp_head_preq
+                               : qwen4exp_mmq_q6_K_head_wmma_preq)(
             w.data, input, out + static_cast<std::size_t>(r0) * w.rows,
             static_cast<int>(w.rows), static_cast<int>(rows),
             static_cast<int>(w.cols), stream_) != 0) {

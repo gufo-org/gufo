@@ -1002,8 +1002,14 @@ private:
   /// its projections take the planar routes. Copies of the head tensor (the
   /// draft tables) are Q8_0 rows.
   [[nodiscard]] bool PlanarHead(const DeviceTensor& w) const noexcept {
-    return &w == &model_->output() && model_->head_planar();
+    return &w == &model_->output() && model_->head_planar() &&
+           model_->output_q6k().empty();
   }
+  /// The widest pass a screened head serves: a Q6_K one screens one row.
+  [[nodiscard]] std::uint32_t ScreenRows() const noexcept;
+  /// The planar head's full logits of `rows` quantized rows.
+  bool PlanarHeadRows(const void* x_q8, float* out, std::uint32_t rows,
+                      hipStream_t stream, std::string* error) const;
   /// Rewrites the screened rows of the last Forward in s_.logits with the
   /// full head's logits (ReadVerificationRows).
   bool UnscreenRows(std::string* error) const;

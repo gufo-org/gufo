@@ -264,10 +264,11 @@ public:
   [[nodiscard]] bool SetDraftVocab(
       std::uint32_t prefix_rows, std::vector<std::int32_t> specials,
       std::vector<std::vector<std::int32_t>> extension, std::string* error_msg);
-  /// The Q8_0 output() head can become planar (qwen4exp_mmq_q8_0p_convert):
-  /// one the executor projects through the Q8_0 routes, untied, on one rank,
-  /// whose scales leave the layout its codes. False on a HIP failure too
-  /// (error_msg set).
+  /// The output() head can become planar: a Q8_0 one
+  /// (qwen4exp_mmq_q8_0p_convert) that the executor projects through the
+  /// Q8_0 routes, untied, on one rank, whose scales leave the layout its
+  /// codes; or a Q6_K one (qwen4exp_mmq_q6_Kp_convert) that no drafter reads.
+  /// False on a HIP failure too (error_msg set).
   [[nodiscard]] bool PlanarHeadEligible(std::string* error_msg) const;
   /// Rewrites an eligible output() head in place as a planar head, which
   /// every head projection then reads (Executor::Dense), and its screen:

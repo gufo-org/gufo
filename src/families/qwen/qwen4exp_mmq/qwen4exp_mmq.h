@@ -129,6 +129,26 @@ int qwen4exp_mmq_q8_0p_screen_head_preq(const void* W, const void* X_q8,
                                         const unsigned* exact,
                                         hipStream_t stream);
 
+// The planar Q6_K output head (q6k_planar.hpp, q6k_head_screen.hip.cpp): an
+// M x 2048 Q6_K head (M >= 256 a multiple of 8, 128-byte aligned, gfx1151)
+// in its own bytes, laid out so that its screen skips the codes' lower bits.
+// 1 when qwen4exp_mmq_q6_Kp_convert takes such a head, else 0.
+int qwen4exp_mmq_q6_Kp_convertible(const void* W, int M, int K);
+// Rewrites W in place as a planar head; synchronizes `stream`.
+int qwen4exp_mmq_q6_Kp_convert(void* W, int M, int K, hipStream_t stream);
+// qwen4exp_mmq_q6_K_head_wmma_preq over a planar head: the same logits bit
+// for bit, for N of 1 to qwen4exp_mmq_q6_K_head_rows().
+int qwen4exp_mmq_q6_Kp_head_preq(const void* W, const void* X_q8, float* out,
+                                 int M, int N, int K, hipStream_t stream);
+// qwen4exp_mmq_q8_0p_screen_head_preq for one row over a planar Q6_K head,
+// with the same scratch and limits.
+int qwen4exp_mmq_q6_Kp_screen_head_preq(const void* W, const void* X_q8,
+                                        float* out, void* scratch, int M,
+                                        int K, int top,
+                                        const unsigned* top_word,
+                                        const unsigned* exact,
+                                        hipStream_t stream);
+
 // Gate/up of 9-64 tokens over expert groups the caller already wrote from
 // ids (RouterBatch; moe_route.hpp's layout, counters included). x_q8, when
 // set, is x quantized as quantize_row_q8_1 does it. Same results as

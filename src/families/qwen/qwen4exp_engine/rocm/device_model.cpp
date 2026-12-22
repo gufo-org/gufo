@@ -1630,6 +1630,13 @@ bool DeviceModel::SetDraftVocab(
 
 bool DeviceModel::PlanarHeadEligible(std::string* error_msg) const {
   const DeviceTensor& head = output_;
+  if (!head_planar_ && !output_q6k_.empty())
+    return head.data == output_q6k_.data && head.format_state == nullptr &&
+           head.experts == 1 && tp_world_size_ == 1 &&
+           head.data != token_embd_.data &&
+           qwen4exp_mmq_q6_Kp_convertible(head.data,
+                                          static_cast<int>(head.rows),
+                                          static_cast<int>(head.cols)) != 0;
   // The executor's Q8_0 routes of the head (Executor::Dense, DenseBatch):
   // the ones that read the planar layout.
   if (head_planar_ || head.empty() || head.type != core::GgmlType::kQ8_0 ||
@@ -1647,9 +1654,10 @@ bool DeviceModel::PlanarHeadEligible(std::string* error_msg) const {
 }
 
 bool DeviceModel::MakeHeadPlanar(std::string* error_msg) {
-  if (qwen4exp_mmq_q8_0p_convert(output_.data, static_cast<int>(output_.rows),
-                                 static_cast<int>(output_.cols),
-                                 nullptr) != 0) {
+  if ((output_q6k_.empty() ? qwen4exp_mmq_q8_0p_convert
+                           : qwen4exp_mmq_q6_Kp_convert)(
+          output_.data, static_cast<int>(output_.rows),
+          static_cast<int>(output_.cols), nullptr) != 0) {
     if (error_msg != nullptr)
       *error_msg = "output head layout conversion failed";
     return false;

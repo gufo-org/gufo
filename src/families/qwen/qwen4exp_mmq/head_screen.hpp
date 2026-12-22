@@ -1,0 +1,71 @@
+// What the output head screens share (head_screen.hip.cpp over a planar
+// Q8_0 head, q6k_head_screen.hip.cpp over a planar Q6_K one): the scratch
+// words, the nomination order and the threshold launch.
+#pragma once
+
+#include <hip/hip_runtime.h>
+
+#include <cstdint>
+
+namespace qwen4exp_screen {
+
+constexpr int kMaxTokens = 8;
+/// Shards of the screen blocks: each nominates its best screened row, whose
+/// exact logit is a threshold candidate.
+constexpr int kShards = 256;
+constexpr int kMaxTop = 64;
+
+/// Device words of the screen scratch: each shard's best row per token
+/// (zero between launches: the nominee kernel takes and clears them), its
+/// exact logit, and each token's threshold.
+struct Scratch {
+  unsigned long long best[kMaxTokens][kShards];
+  float exact[kMaxTokens][kShards];
+  float threshold[kMaxTokens];
+};
+
+/// Order-preserving unsigned image of a float: a larger float, a larger
+/// word, and every float above 0 (the empty word).
+__device__ __forceinline__ std::uint32_t Order(float f) {
+  const std::uint32_t u = __float_as_uint(f);
+  return (u & 0x80000000u) != 0 ? ~u : (u | 0x80000000u);
+}
+
+/// The nomination word of a row: screen order, then the lowest row.
+__device__ __forceinline__ unsigned long long Nomination(float v, int row) {
+  return (static_cast<unsigned long long>(Order(v)) << 32) |
+         (0xFFFFFFFFu - static_cast<std::uint32_t>(row));
+}
+__device__ __forceinline__ int NominatedRow(unsigned long long key) {
+  return static_cast<int>(0xFFFFFFFFu - static_cast<std::uint32_t>(key));
+}
+
+/// Bit `row` of a row mask (none without one).
+__device__ __forceinline__ bool InMask(const unsigned* __restrict__ mask,
+                                       int row) {
+  return mask != nullptr && ((mask[row / 32] >> (row % 32)) & 1u) != 0;
+}
+
+/// Block t: input t's threshold, the `top`-th (or `*top_word`-th) largest
+/// nominee logit (-inf when fewer are finite).
+static __global__ __launch_bounds__(kShards) void ThresholdKernel(
+    Scratch* __restrict__ scratch, int top,
+    const unsigned* __restrict__ top_word) {
+  __shared__ float e[kShards];
+  if (top_word != nullptr)
+    top = static_cast<int>(
+        min(max(*top_word, 1u), static_cast<unsigned>(kMaxTop)));
+  const int t = blockIdx.x;
+  const int i = threadIdx.x;
+  e[i] = scratch->exact[t][i];
+  __syncthreads();
+  const float v = e[i];
+  // Rank in (value descending, shard ascending) order.
+  int rank = 0;
+  for (int j = 0; j < kShards; ++j)
+    rank += e[j] > v || (e[j] == v && j < i);
+  if (rank == top - 1)
+    scratch->threshold[t] = v;
+}
+
+}  // namespace qwen4exp_screen

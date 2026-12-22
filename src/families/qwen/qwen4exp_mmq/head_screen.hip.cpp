@@ -32,6 +32,7 @@
 #include "qwen4exp_mmq_prelude.h"
 namespace qwen4exp_mmq {
 #include "common.hpp"
+#include "head_screen.hpp"
 #include "mmvq.hpp"
 #include "q8_planar.hpp"
 #include "vecdotq.hpp"
@@ -43,38 +44,15 @@ namespace q8p = qwen4exp_q8p;
 constexpr int kScreenWaves = 8;
 constexpr int kScreenRowsPerWave = 4;
 constexpr int kScreenBlockRows = kScreenWaves * kScreenRowsPerWave;  // 32
-constexpr int kScreenMaxTokens = 8;
+constexpr int kScreenMaxTokens = qwen4exp_screen::kMaxTokens;
 constexpr int kPlanarMaxBlocks = 128;  // K <= 4096 (LDS rows and inputs)
-/// Shards of the screen blocks: each nominates its best screened row, whose
-/// exact logit is a threshold candidate.
-constexpr int kShards = 256;
-constexpr int kScreenMaxTop = 64;
+using qwen4exp_screen::InMask;
+using qwen4exp_screen::kShards;
+using ScreenScratch = qwen4exp_screen::Scratch;
 constexpr float kRoundingMargin = 1e-5f;
 /// kRoundingMargin (|w8_b| + |ws_b|) / (d |x_b|): (127 + 120.5) sqrt(32).
 constexpr float kRoundingSlack = kRoundingMargin * 247.5f * 5.65686f;
 constexpr float kBoundMargin = 2e-5f;
-
-/// Device words of the screen scratch: each shard's best row per token
-/// (zero between launches: the nominee kernel takes and clears them), its
-/// exact logit, and each token's threshold.
-struct ScreenScratch {
-  unsigned long long best[kScreenMaxTokens][kShards];
-  float exact[kScreenMaxTokens][kShards];
-  float threshold[kScreenMaxTokens];
-};
-
-/// Order-preserving unsigned image of a float: a larger float, a larger
-/// word, and every float above 0 (the empty word).
-__device__ __forceinline__ uint32_t Order(float f) {
-  const uint32_t u = __float_as_uint(f);
-  return (u & 0x80000000u) != 0 ? ~u : (u | 0x80000000u);
-}
-
-/// Bit `row` of a row mask (none without one).
-__device__ __forceinline__ bool InMask(const unsigned* __restrict__ mask,
-                                       int row) {
-  return mask != nullptr && ((mask[row / 32] >> (row % 32)) & 1u) != 0;
-}
 
 /// Sets *flag when a Q8_0 scale leaves the planar layout no code bits (a
 /// negative or non-finite scale, or one of 2^-7 or more).
@@ -239,10 +217,7 @@ __global__ __launch_bounds__(32 * kScreenWaves) void ScreenKernel(
             v + c + kBoundMargin * (fabsf(v) + c);
         // A NaN screen value, or a row of `exact`, nominates nothing.
         if (v == v && !InMask(exact, row)) {
-          const unsigned long long key =
-              (static_cast<unsigned long long>(Order(v)) << 32) |
-              (0xFFFFFFFFu - static_cast<uint32_t>(row));
-          best[t] = max(best[t], key);
+          best[t] = max(best[t], qwen4exp_screen::Nomination(v, row));
         }
       }
     }
@@ -316,8 +291,7 @@ __global__ __launch_bounds__(32) void ScreenNomineeKernel(
   const unsigned long long key = scratch->best[t][s];
   float v[1] = {-INFINITY};
   if (key != 0) {
-    const int row =
-        static_cast<int>(0xFFFFFFFFu - static_cast<uint32_t>(key));
+    const int row = qwen4exp_screen::NominatedRow(key);
     ExactLogits<1>(w, input + t * input_stride, row, blocks, input_stride,
                    lane, v);
   }
@@ -325,28 +299,6 @@ __global__ __launch_bounds__(32) void ScreenNomineeKernel(
     scratch->best[t][s] = 0;
     scratch->exact[t][s] = isfinite(v[0]) ? v[0] : -INFINITY;
   }
-}
-
-/// Block t: input t's threshold, the `top`-th (or `*top_word`-th) largest
-/// nominee logit (-inf when fewer are finite).
-__global__ __launch_bounds__(kShards) void ScreenThresholdKernel(
-    ScreenScratch* __restrict__ scratch, int top,
-    const unsigned* __restrict__ top_word) {
-  __shared__ float e[kShards];
-  if (top_word != nullptr)
-    top = static_cast<int>(min(max(*top_word, 1u),
-                               static_cast<unsigned>(kScreenMaxTop)));
-  const int t = blockIdx.x;
-  const int i = threadIdx.x;
-  e[i] = scratch->exact[t][i];
-  __syncthreads();
-  const float v = e[i];
-  // Rank in (value descending, shard ascending) order.
-  int rank = 0;
-  for (int j = 0; j < kShards; ++j)
-    rank += e[j] > v || (e[j] == v && j < i);
-  if (rank == top - 1)
-    scratch->threshold[t] = v;
 }
 
 /// One wave per kRescoreRows head rows: a row of `exact`, or whose bound
@@ -405,8 +357,8 @@ void LaunchScreen(const uint8_t* w, const block_q8_1* x, float* out,
                         rows);
   ScreenNomineeKernel<<<dim3(kShards, tokens), 32, 0, stream>>>(
       w, x, scratch, blocks, input_stride);
-  ScreenThresholdKernel<<<tokens, kShards, 0, stream>>>(scratch, top,
-                                                        top_word);
+  qwen4exp_screen::ThresholdKernel<<<tokens, kShards, 0, stream>>>(
+      scratch, top, top_word);
   ScreenRescoreKernel<tokens>
       <<<(rows + kRescoreRows - 1) / kRescoreRows, 32, 0, stream>>>(
           w, x, out, scratch, exact, rows, blocks, input_stride, rows);
@@ -500,7 +452,7 @@ extern "C" size_t qwen4exp_mmq_q8_0p_screen_scratch_bytes(void) {
 }
 
 extern "C" int qwen4exp_mmq_q8_0p_screen_max_top(void) {
-  return qwen4exp_mmq::kScreenMaxTop;
+  return qwen4exp_mmq::qwen4exp_screen::kMaxTop;
 }
 
 extern "C" int qwen4exp_mmq_q8_0p_screen_head_preq(
@@ -510,7 +462,7 @@ extern "C" int qwen4exp_mmq_q8_0p_screen_head_preq(
   if (!qwen4exp_mmq::PlanarShape(W, M, K) || X_q8 == nullptr ||
       out == nullptr || scratch == nullptr || N < 1 ||
       N > qwen4exp_mmq::kScreenMaxTokens || top < 1 ||
-      top > qwen4exp_mmq::kScreenMaxTop)
+      top > qwen4exp_mmq::qwen4exp_screen::kMaxTop)
     return -1;
   const int input_stride = GGML_PAD(K, MATRIX_ROW_PADDING) / QK8_1;
   const auto* w = static_cast<const uint8_t*>(W);

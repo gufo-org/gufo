@@ -302,8 +302,10 @@ std::shared_ptr<Model> Model::Load(
   // The conversion follows every load-time copy of its rows (draft tables,
   // the drafter's Q2_K head); the drafter rescores the planar rows.
   std::string planar_error;
-  const bool planar_head =
-      m->builtin_traversal_ && m->device_->PlanarHeadEligible(&planar_error);
+  const bool planar_head = m->builtin_traversal_ &&
+                           // DFlash2 rescores a Q6_K head's rows as stored.
+                           (!dflash || m->device_->output_q6k().empty()) &&
+                           m->device_->PlanarHeadEligible(&planar_error);
   if (!planar_error.empty()) {
     AssignError(error_msg, planar_error);
     return nullptr;
