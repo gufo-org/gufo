@@ -1,24 +1,8 @@
 #include "tests/runtime/constraint/json_constraint_test_support.hpp"
 #include "tests/support/doctest.hpp"
+#include "tests/support/ledger_tool_dialect.hpp"
 
-// An invented native syntax, absent from ToolFormat, with non-JSON value
-// framing: `<<invoke:NAME>>{key:«text»,n:1}<</invoke>>`, guillemet strings,
-// bare keys, no whitespace and sorted members.
-JsonConstraint::ToolSyntax LedgerSyntax() {
-  return {
-      .open = "<<invoke:",
-      .name_prefix = "",
-      .name_suffix = ">>",
-      .close = "<</invoke>>",
-      .name_delimiters = ">",
-      .values = {.string_open = "«",
-                 .string_close = "»",
-                 .bare_keys = true,
-                 .whitespace = false,
-                 .sorted_keys = true},
-      .reasoning_header = true,
-  };
-}
+using gufo::test::LedgerSyntax;
 
 // any_order_root: a closed root object's members in any order, each once,
 // with its required members; nested objects keep schema order. Narrow (subset
