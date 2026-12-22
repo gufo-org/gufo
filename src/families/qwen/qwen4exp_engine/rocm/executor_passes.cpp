@@ -27,7 +27,7 @@ bool Executor::Run(Session& session, std::uint64_t key, bool graph,
     // On Halo the extra weight stream slows both eager MTP passes and
     // graph replay. Keep the shared expert overlap and next-step prefetch.
     if (!prefill_phase && halo_mtp_ && session.mtp_enabled_ &&
-        default_stages_ && !session.lora_ && config().hidden_size == 2048)
+        default_stages_ && !session.lora_)
       decode_prefetch_ = false;
     return pass();
   };
@@ -425,7 +425,7 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
     // must see the same scratch layout after the prefix.
     const bool direct_prefix = halo_mtp_ && default_stages_ && !plan &&
                                session.mtp_enabled_ && speculative &&
-                               first_layer == 1 && c.hidden_size == 2048;
+                               first_layer == 1;
     constexpr std::uint64_t kPrefixKey = std::uint64_t{1} << 35;
     if (!Run(session, key | kPrefixKey, !direct_prefix, prefix, error_msg,
              false, !direct_prefix)) {
@@ -2511,8 +2511,7 @@ bool Executor::MtpForward(Session& session,
   // for every catch-up width, head and extension costs more than issuing
   // these short passes directly, even with repeated recursive drafts.
   const bool direct_token = halo_mtp_ && default_stages_ && !session.lora_ &&
-                            c.hidden_size == 2048 && output.token &&
-                            !output.candidates;
+                            output.token && !output.candidates;
   // Only eager, single-row drafts may bind a token-specific address. Never
   // capture a hit, or reuse a row across session changes or resets.
   float* embedding = s_.mtp_eproj;
@@ -2745,14 +2744,16 @@ bool Executor::MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
     return false;
   }
   // Only the last row feeds the predictor. Keep both rows for the router
-  // and shared expert; the Q5_K routed projection rounds identically on
-  // one row. Other formats still use the two-row padding below.
+  // and shared expert; the Q5_K and Q8_0 routed projections round
+  // identically on one row. Other formats still use the two-row padding
+  // below.
   const bool final_experts =
       halo_mtp_ && default_stages_ && token && !hidden_source && !trace &&
-      n <= kVecBatch && tail_rows == 2 && c.hidden_size == 2048 &&
-      c.num_experts_used == 8 && l.ffn_gate_exps.rows == 512 &&
-      l.ffn_gate_exps.type == GgmlType::kQ5_K &&
-      l.ffn_down_exps.type == GgmlType::kQ5_K && FusedDownInput(l);
+      n <= kVecBatch && tail_rows == 2 &&
+      ((c.num_experts_used == 8 && l.ffn_gate_exps.rows == 512 &&
+        l.ffn_gate_exps.type == GgmlType::kQ5_K &&
+        l.ffn_down_exps.type == GgmlType::kQ5_K && FusedDownInput(l)) ||
+       TailExpertsQ8(l));
   if (!final_experts && skipped != 0 && tail_rows == 2 &&
       !Check(hipMemcpyAsync(s_.mixed, s_.mixed + c.hidden_size,
                             c.hidden_size * sizeof(float),

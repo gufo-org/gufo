@@ -302,8 +302,8 @@ std::shared_ptr<Model> Model::Load(
   // The conversion follows every load-time copy of its rows (draft tables,
   // the drafter's Q2_K head); the drafter rescores the planar rows.
   std::string planar_error;
-  const bool planar_head = m->builtin_traversal_ &&
-                           m->device_->PlanarHeadEligible(&planar_error);
+  const bool planar_head =
+      m->builtin_traversal_ && m->device_->PlanarHeadEligible(&planar_error);
   if (!planar_error.empty()) {
     AssignError(error_msg, planar_error);
     return nullptr;
@@ -1242,6 +1242,10 @@ struct Session::PendingDecode {
   /// Greedy and decoding alone (the gate is kMtpAloneGateProbability).
   bool alone{false};
   float draft_confidence{1.0F};
+  /// The model's survival fit when it replaces the gates, and the chain's
+  /// reach under it.
+  const MtpSurvival* survival{nullptr};
+  float reach{1.0F};
   std::optional<sampling::SamplerState> draft_sampler;
   std::uint64_t draft_rng{0};
   MtpCandidateLogits candidates;
@@ -1283,9 +1287,23 @@ struct Session::PendingDecode {
   std::uint32_t batch_offset{0};
 };
 
+bool Session::SkipsDraft(PendingDecode& pending) {
+  if (pending.survival == nullptr)
+    return false;
+  const bool first = pending.chain.size() == 1;
+  pending.reach *= MtpSurvivalProbability(
+      *pending.survival,
+      pending.sampled ? MtpHeadConfidence(pending.candidates)
+                      : pending.draft_confidence,
+      first);
+  return !first && pending.reach < pending.survival->verify;
+}
+
 bool Session::GateStops(const PendingDecode& pending) {
   if (!pending.gated)
     return false;
+  if (pending.survival != nullptr)
+    return pending.reach < pending.survival->draft;
   return pending.sampled
              ? pending.proposals.back().probability < kMtpSampledGateProbability
              : pending.draft_confidence < pending.gate;
@@ -2007,6 +2025,15 @@ bool Session::PrepareDecode(const DecodeRequest& request,
     pending->backoff_mode = MtpBackoff::kSoloGreedy;
   pending->gate =
       pending->alone ? kMtpAloneGateProbability : kMtpGateProbability;
+  // A sampled request stops by the same rule in any batch.
+  if (!d2 && !exec.DynamicYarn() && (sampled || pending->alone)) {
+    pending->survival = model_->traits().mtp_survival();
+    const auto priced = pending->policy_concurrency != 0
+                            ? pending->policy_concurrency
+                            : model_->DecodeConcurrency();
+    if (pending->survival != nullptr && priced <= 1)
+      pending->backoff_mode = MtpBackoff::kPatient;
+  }
   pending->base = base;
   pending->grammar_cap = cap;
   pending->speculative = true;
@@ -2156,6 +2183,12 @@ bool Session::PrepareDecode(const DecodeRequest& request,
           pending->speculative = pending->chain.size() > 1;
           break;
         }
+      }
+      if (SkipsDraft(*pending)) {
+        if (sampler.HasConstraint())
+          (void)AppendGrammarDraft(*pending, sampler, stop_at_eos, 1);
+        pending->width = pending->chain.size();
+        break;
       }
       AppendDraft(*pending);
       if (stop_at_eos && model_->IsStopToken(pending->chain.back())) {
@@ -2667,6 +2700,13 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
           }
           continue;
         }
+      }
+      if (SkipsDraft(p)) {
+        if (requests[i].sampler->HasConstraint())
+          (void)session.AppendGrammarDraft(p, *requests[i].sampler,
+                                           requests[i].stop_at_eos, 1);
+        p.width = p.chain.size();
+        continue;
       }
       AppendDraft(p);
       if (requests[i].stop_at_eos &&

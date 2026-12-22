@@ -1169,6 +1169,9 @@ private:
                      const ext::qwen::qwen4exp::MoeRouting& routing,
                      const float* x, float* out, std::uint32_t n_tokens,
                      std::string* error_msg) const;
+  /// Whether a two-row MTP catch-up may run only its last row through an
+  /// all-Q8_0 routed expert set (one row rounds as two do).
+  bool TailExpertsQ8(const DeviceLayer& l) const;
   /// The shared expert's rows into s_.shexp_out, on stream_.
   /// Whether layer l's shared expert may run on the side stream beside the
   /// routed experts at n_tokens rows: Q8_0 projections, or decode rows of

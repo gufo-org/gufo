@@ -60,6 +60,19 @@ constexpr qwen4exp::MtpCostTable kMtpCosts{
         },
 };
 
+// Fit to full seven-draft chains at 15,200 positions of 24 prompts (code,
+// prose, tables, mathematics, five languages; thinking on and off), half
+// decoded greedily and half with the default sampling, 2026-12-22. The
+// greedy and the sampled fits agree within 0.1 on every weight. A verified row
+// costs about 4.1 ms and a draft step 1.35 ms, against 14.5 ms per token: 4.1
+// / 14.5 = 0.28 to verify, and 5.45 / (0.8 * 14.5) = 0.47 to draft on, with 0.8
+// the usual acceptance of the next proposal.
+constexpr qwen4exp::MtpSurvival kMtpSurvival{.bias = -0.345F,
+                                             .slope = 0.466F,
+                                             .first = 0.55F,
+                                             .verify = 0.28F,
+                                             .draft = 0.47F};
+
 // incoai's DFlash2 drafter, gfx1151, Q4 target. Costs measured with HTTP
 // decode at short context (2026-12-01): a verification pass over `rows` rows
 // of `sessions` sessions, and the drafter's pass over the sessions' blocks. A
@@ -108,6 +121,10 @@ public:
   [[nodiscard]] const qwen4exp::MtpCostTable& mtp_costs()
       const noexcept override {
     return kMtpCosts;
+  }
+  [[nodiscard]] const qwen4exp::MtpSurvival* mtp_survival()
+      const noexcept override {
+    return &kMtpSurvival;
   }
   [[nodiscard]] const qwen4exp::Dflash2PolicyTable& dflash2_policy()
       const noexcept override {

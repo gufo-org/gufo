@@ -2221,6 +2221,13 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
   return true;
 }
 
+bool Executor::TailExpertsQ8(const DeviceLayer& l) const {
+  return halo_mtp_ && default_stages_ && FusedDownInput(l) &&
+         l.ffn_gate_exps.type == GgmlType::kQ8_0 &&
+         l.ffn_up_exps.type == GgmlType::kQ8_0 &&
+         l.ffn_down_exps.type == GgmlType::kQ8_0;
+}
+
 bool Executor::SharedExpertOverlaps(const DeviceLayer& l,
                                     std::uint32_t n_tokens) const {
   if (l.shexp_gate.type == GgmlType::kQ8_0 &&
@@ -2370,7 +2377,8 @@ bool Executor::DefaultMoeFfn(const DeviceLayer& l,
   if (!shared_ok) {
     return false;
   }
-  if (last_only && n_tokens == 2 && l.ffn_gate_exps.type == GgmlType::kQ5_K) {
+  if (last_only && n_tokens == 2 && !prefill_phase &&
+      (l.ffn_gate_exps.type == GgmlType::kQ5_K || TailExpertsQ8(l))) {
     // MtpBody's short catch-up: shift the routing, shared output and
     // expert workspaces together. RowScratch leaves activation staging
     // at its base, so slice the mixer's Q8_1 view separately.

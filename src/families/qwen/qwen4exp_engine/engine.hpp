@@ -570,6 +570,10 @@ private:
                      std::optional<std::uint32_t> batch_drafts = {},
                      std::uint32_t occupancy = 1);
   static void AppendDraft(PendingDecode& pending);
+  /// Whether the chain ends before its next neural proposal. Decided before
+  /// the proposal is drawn: a sampled chain's length may depend only on the
+  /// tokens already in it.
+  static bool SkipsDraft(PendingDecode& pending);
   /// Whether the chain ends after its latest neural proposal.
   static bool GateStops(const PendingDecode& pending);
   /// Appends copies within the prepared budget, stopping at EOG when enabled.

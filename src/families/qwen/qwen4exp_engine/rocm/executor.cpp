@@ -1070,7 +1070,7 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
                          typeid(*options.stages) == typeid(fn::Stages);
     e->lazy_rollback_ = e->default_stages_;
     if (e->halo_mtp_ && e->default_stages_ && model.has_mtp() &&
-        c.hidden_size == 2048 && c.vocab_size == 248320) {
+        c.vocab_size == 248320) {
       // GreedyMtpPredictions handles at most seven drafts per call.
       void* mapped = nullptr;
       if (!Check(e->host_allocations_.Allocate(
@@ -1083,8 +1083,8 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
       e->greedy_mapped_ = static_cast<ArgmaxCandidate*>(mapped);
     }
     if (e->halo_mtp_ && e->default_stages_ && model.has_mtp() &&
-        model.tp_world_size() == 1 && c.hidden_size == 2048 &&
-        c.hc_count == 4 && model.token_embd().type == GgmlType::kQ8_0 &&
+        model.tp_world_size() == 1 && c.hc_count == 4 &&
+        model.token_embd().type == GgmlType::kQ8_0 &&
         !model.token_embd().format_state) {
       const auto& fc = model.mtp().nextn_fc_embedding;
       if (fc.type == GgmlType::kQ8_0 && !fc.format_state && fc.rows == hidden &&
@@ -2056,8 +2056,7 @@ Executor::SessionStateLayout Executor::DeclareSessionState(
     layout.lora_scratch = state.Fixed(hip::kLoraScratchBytes);
   if (mode == core::SessionMode::kSpeculative) {
     if (halo_mtp_ && default_stages_ && has_mtp() &&
-        model_->tp_world_size() == 1 && c.hidden_size == 2048 &&
-        c.vocab_size == 248320) {
+        model_->tp_world_size() == 1 && c.vocab_size == 248320) {
       const auto& head = model_->output_q6k();
       const bool direct = !head.empty() && head.cols == c.hidden_size &&
                           head.rows == c.vocab_size &&
