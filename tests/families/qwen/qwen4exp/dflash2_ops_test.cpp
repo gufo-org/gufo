@@ -573,12 +573,16 @@ int CheckSelect(std::mt19937& rng) {
   };
   void *dv = up(vals), *di = up(ids), *dh = up(hid), *ds = up(sf), *dp = up(pf),
        *da = up(pa);
-  int* dtok;
-  float* dconf;
-  unsigned* dmass;
-  Hip(hipMalloc(reinterpret_cast<void**>(&dtok), N * 4));
-  Hip(hipMalloc(reinterpret_cast<void**>(&dconf), N * 4));
-  Hip(hipMalloc(reinterpret_cast<void**>(&dmass), N * K * 4));
+  // The results land in host memory, as the drafter reads them.
+  struct Results {
+    int tok[N];
+    float conf[N];
+    int candidates[N * K];
+    unsigned mass[N * K];
+  };
+  Results* out;
+  Hip(hipHostMalloc(reinterpret_cast<void**>(&out), sizeof(Results),
+                    hipHostMallocMapped | hipHostMallocCoherent));
   int bad = 0;
   for (const float temp : {0.f, 0.6f, 1.f, 1.5f}) {
     d2::SelectBatch b{};
@@ -590,22 +594,23 @@ int CheckSelect(std::mt19937& rng) {
     q.sf = static_cast<const float*>(ds);
     q.pf = static_cast<const float*>(dp);
     q.pa = static_cast<const float*>(da);
-    q.tokens = dtok;
-    q.conf = dconf;
-    q.mass = dmass;
+    q.tokens = out->tok;
+    q.conf = out->conf;
+    q.candidates = out->candidates;
+    q.mass = out->mass;
     q.n = N;
     q.temperature = temp;
     q.top_p = temp == 1.f ? 0.9f : 1.f;
     q.min_p = temp == 1.5f ? 0.05f : 0.f;
     for (float& u : q.u)
       u = uni(rng);
+    std::memset(out, 0x5A, sizeof(Results));
     d2::Select(nullptr, 0.f, b);
-    std::vector<int> tok(N);
-    std::vector<float> conf(N);
-    std::vector<unsigned> mass(N * K);
-    Hip(hipMemcpy(tok.data(), dtok, N * 4, hipMemcpyDeviceToHost));
-    Hip(hipMemcpy(conf.data(), dconf, N * 4, hipMemcpyDeviceToHost));
-    Hip(hipMemcpy(mass.data(), dmass, N * K * 4, hipMemcpyDeviceToHost));
+    Hip(hipStreamSynchronize(nullptr));
+    const auto& tok = out->tok;
+    const auto& conf = out->conf;
+    const auto& mass = out->mass;
+    bad += !std::equal(ids.begin(), ids.end(), out->candidates);
     for (int j = 0; j < N; ++j) {
       int pick = -1;
       for (int c = 0; c < K; ++c)
@@ -631,9 +636,9 @@ int CheckSelect(std::mt19937& rng) {
       bad += conf[j] != static_cast<float>(mass[j * K + pick]) / 16777216.f;
     }
   }
-  for (void* p : {dv, di, dh, ds, dp, da, static_cast<void*>(dtok),
-                  static_cast<void*>(dconf), static_cast<void*>(dmass)})
+  for (void* p : {dv, di, dh, ds, dp, da})
     (void)hipFree(p);
+  (void)hipHostFree(out);
   return bad;
 }
 

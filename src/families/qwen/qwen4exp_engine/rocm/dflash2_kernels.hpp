@@ -171,9 +171,11 @@ struct SelectSeq {
   const float* sf;    // [7][16][256] S[ids]
   const float* pf;    // [7][16][256] P[ids]
   const float* pa;    // [256] P[anchor]
-  int* tokens;        // [7]
-  float* conf;        // [7]
-  unsigned* mass;     // [7][16] (greedy: the softmax masses)
+  // Results, in memory the host reads.
+  int* tokens;      // [7]
+  float* conf;      // [7]
+  int* candidates;  // [7][16] ids
+  unsigned* mass;   // [7][16] (greedy: the softmax masses)
   int n;
   float temperature;  // 0: greedy
   float top_p;

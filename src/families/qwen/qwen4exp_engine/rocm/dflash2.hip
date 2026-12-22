@@ -942,6 +942,8 @@ __global__ void __launch_bounds__(256) k_select(float cap, SelectBatch b) {
         conf = (float)__shfl(m, pick, 32) / (float)kUnits;
         chosen = pick;
       }
+      if (l < kTopK)
+        q.candidates[j * kTopK + c] = q.ids[j * kTopK + c];
       if (l == 0) {
         q.tokens[j] = tok;
         q.conf[j] = conf;
