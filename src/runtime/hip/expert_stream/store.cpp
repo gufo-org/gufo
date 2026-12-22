@@ -786,7 +786,8 @@ struct Store::Impl {
    * 8-9% slower on DeepSeek V4.1 Flash), and plain keep values kept most of
    * them through decode (decode +2% instead of +7%). A batch's protected
    * hits are handled at pop time (the protection differs per prepare). */
-  void rebuild_victims(uint32_t own) {
+  void rebuild_victims(uint32_t own, uint32_t skip_layer = kNoLayer,
+                       const std::vector<uint8_t>* skip_hits = nullptr) {
     VictimList& list = victims[own];
     list.class_bound = class_bound;
     list.built_layer = prepare_layer;
@@ -800,7 +801,8 @@ struct Store::Impl {
       for (uint32_t i = 0; i < slots.size(); ++i) {
         const Slot& s = slots[i];
         if (s.layer == kNoSlot ||
-            (larger ? s.size_class <= own : s.size_class != own))
+            (larger ? s.size_class <= own : s.size_class != own) ||
+            (skip_hits && s.layer == skip_layer && (*skip_hits)[s.expert]))
           continue;
         const Entry& e = entry(s.layer, s.expert);
         /* Decode weighs an expert held in a larger class's slot by the
@@ -863,6 +865,7 @@ struct Store::Impl {
         return slot;
       }
     bool rebuilt = false;
+    bool filtered = false;
     for (;;) {
       VictimList& list = victims[own];
       if (!rebuilt && (list.built == 0 || tick - list.built >= kVictimsTicks ||
@@ -886,9 +889,17 @@ struct Store::Impl {
         slots[victim].layer = slots[victim].expert = kNoSlot;
         return victim;
       }
-      if (rebuilt)
-        return kNoSlot;
-      // A fresh list ran out of usable entries: one rebuild, then give up.
+      if (!rebuilt)
+        continue;
+      if (!filtered) {
+        /* When kVictims or more tied slots (e.g. cold-start age 0) all belong
+         * to the current layer's protected hits, exclude them and rescan once
+         * instead of falling back to emergency heap allocations. */
+        rebuild_victims(own, layer, &hits);
+        filtered = true;
+        continue;
+      }
+      return kNoSlot;
     }
   }
 
