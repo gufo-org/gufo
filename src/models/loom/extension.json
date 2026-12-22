@@ -53,15 +53,11 @@
   "tests": [
     {
       "target": "loom_package_test",
-      "ctest": "loom_package_test",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "loom_package_test"
     },
     {
       "target": "loom_runner_logits_test",
-      "ctest": "loom_runner_logits_test",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "loom_runner_logits_test"
     }
   ],
   "test_labels": [

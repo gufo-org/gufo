@@ -93,27 +93,19 @@
   "tests": [
     {
       "target": "qwen3_asr_config_test",
-      "ctest": "qwen3_asr_config_test",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "qwen3_asr_config_test"
     },
     {
       "target": "qwen3_asr_audio_api_test",
-      "ctest": "qwen3_asr_audio_api_test",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "qwen3_asr_audio_api_test"
     },
     {
       "target": "qwen3_asr_decode_test",
-      "ctest": "qwen3_asr_decode_test",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "qwen3_asr_decode_test"
     },
     {
       "target": "qwen3_asr_live_text_test",
-      "ctest": "qwen3_asr_live_text_test",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "qwen3_asr_live_text_test"
     }
   ],
   "test_labels": [

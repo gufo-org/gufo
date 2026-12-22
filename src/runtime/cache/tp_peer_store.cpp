@@ -578,6 +578,9 @@ void TpPeerStore::Load(std::uint64_t key, ComponentId component,
   if (!in || file.magic != kFileMagic || file.version != kFileVersion ||
       file.key != key || file.bytes != header.bytes ||
       file.checksum != Checksum(bytes.first(header.bytes))) {
+    // Closed before the writer is told to remove it: Windows refuses to
+    // delete a file the stream still holds open.
+    in.close();
     {
       const std::lock_guard<std::mutex> lock(mutex_);
       const auto found = entries_.find(key);

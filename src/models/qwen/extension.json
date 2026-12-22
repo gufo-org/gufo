@@ -171,33 +171,23 @@
   "tests": [
     {
       "target": "qwen_tokenizer_test",
-      "ctest": "qwen_tokenizer_test",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "qwen_tokenizer_test"
     },
     {
       "target": "qwen_chat_template_test",
-      "ctest": "qwen_chat_template_test",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "qwen_chat_template_test"
     },
     {
       "target": "qwen27b_continuation_identity_test",
-      "ctest": "qwen27b_continuation_identity_test",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "qwen27b_continuation_identity_test"
     },
     {
       "target": "qwen27b_continuation_layout_test",
-      "ctest": "qwen27b_continuation_layout_test",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "qwen27b_continuation_layout_test"
     },
     {
       "target": "qwen27b_prefill_groups_test",
-      "ctest": "qwen27b_prefill_groups_test",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "qwen27b_prefill_groups_test"
     }
   ],
   "test_labels": [

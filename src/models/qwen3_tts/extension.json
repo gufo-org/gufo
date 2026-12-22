@@ -104,27 +104,19 @@
   "tests": [
     {
       "target": "qwen3_tts_config_test",
-      "ctest": "qwen3_tts_config_test",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "qwen3_tts_config_test"
     },
     {
       "target": "qwen3_tts_audio_api_test",
-      "ctest": "qwen3_tts_audio_api_test",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "qwen3_tts_audio_api_test"
     },
     {
       "target": "qwen3_tts_predictor_cpu_test",
-      "ctest": "qwen3_tts_predictor_cpu_test",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "qwen3_tts_predictor_cpu_test"
     },
     {
       "target": "qwen3_tts_prefix_cache_test",
-      "ctest": "qwen3_tts_prefix_cache_test",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "qwen3_tts_prefix_cache_test"
     }
   ],
   "test_labels": [

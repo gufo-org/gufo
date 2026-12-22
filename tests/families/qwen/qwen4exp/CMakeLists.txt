@@ -89,8 +89,7 @@ set_tests_properties(qwen4exp.rope_scaling PROPERTIES
   LABELS "qwen4exp;families;qwen;cpu")
 add_dependencies(qwen4exp_tests qwen4exp_rope_scaling_test)
 
-# The HF-oracle/off-bit-identity checks link the scalar model oracle, so
-# (like ngram) this stays out of cmake/Checks.cmake's hosted check-pr set.
+# The HF-oracle/off-bit-identity checks link the scalar model oracle.
 
 add_executable(qwen4exp_rope_scaling_oracle_test rope_scaling_oracle_test.cpp)
 target_include_directories(qwen4exp_rope_scaling_oracle_test PRIVATE ${PROJECT_SOURCE_DIR})

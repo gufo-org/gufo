@@ -11,8 +11,8 @@ gufo_add_test(qwen3_tts_audio_api_test
   LIBS gufo_qwen3_tts gufo_test_support
   LABELS cpu models qwen3-tts server api audio quality)
 
-# Built everywhere, so check-pr can name it; elsewhere the predictor is a
-# stub whose Supported() is false, and the test skips.
+# Built everywhere; without the AVX-512 flags below the predictor is a stub whose
+# Supported() is false, and the test skips.
 gufo_add_test(qwen3_tts_predictor_cpu_test
   SOURCES predictor_cpu_test.cpp
     ${PROJECT_SOURCE_DIR}/src/models/qwen3_tts/npu/predictor_cpu.cpp

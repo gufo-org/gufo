@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -364,6 +365,25 @@ private:
   std::thread thread_;
 };
 
+/// Sends with `send` to a peer that stopped reading until a send fails, and
+/// returns how long the failing send took, or nothing when none failed. How
+/// much the socket buffers take before a send blocks is the OS's: Linux caps
+/// the link's 16 MiB request at its sysctl limits, below one 60 MiB send,
+/// while Windows grants it and auto-tunes its window, so a whole send may
+/// fit. The contract is that once they are full, a send fails within the
+/// send timeout instead of blocking.
+template<class Send>
+std::optional<std::chrono::steady_clock::duration> UntilStalledSendFails(
+    Send send) {
+  for (int attempt = 0; attempt < 8; ++attempt) {
+    const auto started = std::chrono::steady_clock::now();
+    if (!send()) {
+      return std::chrono::steady_clock::now() - started;
+    }
+  }
+  return std::nullopt;
+}
+
 /// Pairs bulk sockets with `send_timeout`, rank 1 through `via` when set.
 void PairBulk(std::shared_ptr<gufo::server::TpBulkSocket>* rank0,
               std::shared_ptr<gufo::server::TpBulkSocket>* rank1,
@@ -472,13 +492,13 @@ void BulkConnection() {
     std::shared_ptr<TpBulkSocket> rank0, rank1;
     PairBulk(&rank0, &rank1, std::chrono::milliseconds(300));
     std::vector<std::byte> payload(60 << 20);
-    const auto started = std::chrono::steady_clock::now();
-    const bool sent = rank0->Send(
-        {.kind = TpBulkKind::kLive, .bytes = payload.size()}, payload, &error);
+    const auto failed = UntilStalledSendFails([&] {
+      return rank0->Send({.kind = TpBulkKind::kLive, .bytes = payload.size()},
+                         payload, &error);
+    });
     // Well under the 2 s pairing proof timeout, which also bounds sends
     // until the link applies its own.
-    Require(!sent && std::chrono::steady_clock::now() - started <
-                         std::chrono::milliseconds(1500),
+    Require(failed && *failed < std::chrono::milliseconds(1500),
             "a TP bulk send to a peer that stopped reading times out");
     const bool later = rank0->Send({.kind = TpBulkKind::kRelease}, {}, &error);
     Require(!later && error.find("shut down") != std::string::npos,
@@ -549,8 +569,10 @@ void StalledControlSend(const TpControlConfig& rank0_config,
   Require(handshake1, rank1_error);
   auto large = command;
   large.prompt_context.assign(60 << 20, 0x11);
-  const bool sent = rank0->SendCommand(large, &error);
-  Require(!sent, "a TP control send to a rank that stopped reading fails");
+  const auto failed =
+      UntilStalledSendFails([&] { return rank0->SendCommand(large, &error); });
+  Require(failed.has_value(),
+          "a TP control send to a rank that stopped reading fails");
   const bool later = rank0->SendCommand(command, &error);
   Require(
       !later && error.find("channel is closed") != std::string::npos,

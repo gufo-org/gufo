@@ -100,21 +100,15 @@
   "tests": [
     {
       "target": "qwen_image_21_test",
-      "ctest": "qwen_image_21_test",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "qwen_image_21_test"
     },
     {
       "target": "qwen_image_21_weights_test",
-      "ctest": "qwen_image_21_weights_test",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "qwen_image_21_weights_test"
     },
     {
       "target": "qwen_image_21_lora_test",
-      "ctest": "qwen_image_21_lora_test",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "qwen_image_21_lora_test"
     }
   ],
   "test_labels": [

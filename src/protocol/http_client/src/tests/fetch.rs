@@ -67,11 +67,17 @@ fn address_filter_checks_every_hop_and_ignores_proxies() {
     };
     let refuse = |_: IpAddr, _: u32| false;
     let proxy = [("http_proxy", "http://127.0.0.1:9")];
+    // glibc resolves the legacy decimal form of 127.0.0.1, so the filter
+    // must see the address it names; Windows' resolver rejects the name,
+    // which cannot reach the address either.
+    let decimal = |reached: Result<u16, Error>| {
+        if cfg!(windows) { Err(Error::ResolveFailed) } else { reached }
+    };
     for (url, allow, expected) in [
         (format!("http://127.0.0.1:{port}/"), &refuse as Allow, Err(Error::AddressRefused)),
-        (format!("http://2130706433:{port}/"), &refuse, Err(Error::AddressRefused)),
+        (format!("http://2130706433:{port}/"), &refuse, decimal(Err(Error::AddressRefused))),
         (format!("http://localhost:{port}/"), &refuse, Err(Error::AddressRefused)),
-        (format!("http://2130706433:{port}/"), &loopback, Ok(200)),
+        (format!("http://2130706433:{port}/"), &loopback, decimal(Ok(200))),
         (
             format!("http://127.0.0.1:{port}/to/http://127.0.0.2:{port}/"),
             &loopback,

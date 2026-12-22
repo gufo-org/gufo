@@ -145,11 +145,9 @@ if(NOT GUFO_EXTENSION_FIXTURE)
       ${CMAKE_CURRENT_LIST_DIR}/metadata_test.py)
     set_tests_properties(extension_metadata_test PROPERTIES LABELS "cpu;extensions" PROCESSORS 2 COST 80 TIMEOUT 300
       ENVIRONMENT "CXX=${CMAKE_CXX_COMPILER}")
-    if(NOT WIN32)
-      add_test(NAME extension_schema_test COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_LIST_DIR}/metadata_test.py --schema)
-      set_tests_properties(extension_schema_test PROPERTIES LABELS "cpu;extensions" TIMEOUT 30)
-    endif()
+    add_test(NAME extension_schema_test COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_LIST_DIR}/metadata_test.py --schema)
+    set_tests_properties(extension_schema_test PROPERTIES LABELS "cpu;extensions" TIMEOUT 30)
   endif()
   return()
 endif()

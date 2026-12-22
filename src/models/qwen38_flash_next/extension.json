@@ -156,27 +156,19 @@
   "tests": [
     {
       "target": "qwen38_flash_next_probe_test",
-      "ctest": "qwen38_flash_next\\.probe",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "qwen38_flash_next\\.probe"
     },
     {
       "target": "qwen38_flash_next_continuation_identity_test",
-      "ctest": "qwen38_flash_next_continuation_identity_test",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "qwen38_flash_next_continuation_identity_test"
     },
     {
       "target": "qwen38_flash_next_config_test",
-      "ctest": "qwen38_flash_next\\.config",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "qwen38_flash_next\\.config"
     },
     {
       "target": "qwen38_flash_next_mtp_sampling_test",
-      "ctest": "qwen38_flash_next\\.mtp_sampling",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "qwen38_flash_next\\.mtp_sampling"
     }
   ],
   "test_labels": [

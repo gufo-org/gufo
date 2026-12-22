@@ -207,9 +207,7 @@
   "tests": [
     {
       "target": "qwen4_35b_a3b_probe_test",
-      "ctest": "qwen4_35b_a3b\\.probe",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "qwen4_35b_a3b\\.probe"
     }
   ],
   "test_labels": [

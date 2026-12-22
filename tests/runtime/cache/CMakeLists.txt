@@ -98,52 +98,66 @@ add_test(NAME cache_disk_manifest_test COMMAND cache_disk_manifest_test)
 set_tests_properties(cache_disk_manifest_test PROPERTIES
   LABELS "cpu;cache;correctness" TIMEOUT 60)
 
-# These tests fork, inject faults with --wrap or create POSIX temporaries;
-# the boundary check needs Python. Windows builds the tests above only.
+file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/cache-links-$<CONFIG>.txt CONTENT
+  "$<TARGET_GENEX_EVAL:gufo_cache,$<TARGET_PROPERTY:gufo_cache,LINK_LIBRARIES>>\n$<TARGET_GENEX_EVAL:gufo_cache,$<TARGET_PROPERTY:gufo_cache,INTERFACE_LINK_LIBRARIES>>\n")
+
+add_test(NAME cache_boundary_test
+  COMMAND ${Python3_EXECUTABLE}
+    ${PROJECT_SOURCE_DIR}/tests/support/package_boundary_test.py
+    ${PROJECT_SOURCE_DIR}/src/runtime/cache
+    ${CMAKE_CURRENT_BINARY_DIR}/cache-links-$<CONFIG>.txt
+    Threads::Threads gufo_platform gufo_rust)
+set_tests_properties(cache_boundary_test PROPERTIES LABELS "cpu;cache" TIMEOUT 30)
+
+add_executable(cache_slot_test slot_test.cpp)
+target_link_libraries(cache_slot_test PRIVATE gufo_cache_fake)
+add_test(NAME cache_slot_test COMMAND cache_slot_test)
+set_tests_properties(cache_slot_test PROPERTIES LABELS "cpu;cache" TIMEOUT 30)
+
+add_executable(cache_streaming_test streaming_test.cpp)
+target_link_libraries(cache_streaming_test PRIVATE gufo_cache_fake)
+add_test(NAME cache_streaming_test COMMAND cache_streaming_test)
+set_tests_properties(cache_streaming_test PROPERTIES LABELS "cpu;cache" TIMEOUT 30)
+
+add_executable(cache_tiered_test tiered_test.cpp)
+target_link_libraries(cache_tiered_test PRIVATE gufo_cache_fake)
+add_test(NAME cache_tiered_test COMMAND cache_tiered_test)
+# The token oracle is fsync bound; on its own it overlaps the rest. It runs
+# once per store token mode.
+add_test(NAME cache_tiered_oracle_test COMMAND cache_tiered_test oracle)
+add_test(NAME cache_tiered_oracle_separate_test
+  COMMAND cache_tiered_test oracle-separate)
+set_tests_properties(cache_tiered_test cache_tiered_oracle_test
+  cache_tiered_oracle_separate_test PROPERTIES
+  LABELS "cpu;cache" TIMEOUT 30)
+if (WIN32)
+  # Windows has no syncfs: every published file is flushed on its own, and
+  # file opens and stats cost milliseconds on a hosted runner's NTFS. With
+  # 14 ms per flush (the oracle tests' Windows times) these two take about
+  # 15 and 40 s, against 1 s on Linux; the opens add more.
+  set_tests_properties(cache_streaming_test cache_tiered_test PROPERTIES
+    TIMEOUT 120)
+endif()
+
+# These tests fork or inject faults with --wrap. Windows builds the tests
+# above only.
 if (NOT WIN32)
   add_executable(cache_adapter_test adapter_test.cpp)
   target_link_libraries(cache_adapter_test PRIVATE gufo_cache_fake)
   add_test(NAME cache_adapter_test COMMAND cache_adapter_test)
   set_tests_properties(cache_adapter_test PROPERTIES LABELS "cpu;cache" TIMEOUT 30)
 
-  file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/cache-links-$<CONFIG>.txt CONTENT
-    "$<TARGET_GENEX_EVAL:gufo_cache,$<TARGET_PROPERTY:gufo_cache,LINK_LIBRARIES>>\n$<TARGET_GENEX_EVAL:gufo_cache,$<TARGET_PROPERTY:gufo_cache,INTERFACE_LINK_LIBRARIES>>\n")
-
-  add_test(NAME cache_boundary_test
-    COMMAND ${Python3_EXECUTABLE}
-      ${PROJECT_SOURCE_DIR}/tests/support/package_boundary_test.py
-      ${PROJECT_SOURCE_DIR}/src/runtime/cache
-      ${CMAKE_CURRENT_BINARY_DIR}/cache-links-$<CONFIG>.txt
-      Threads::Threads gufo_platform gufo_rust)
-  set_tests_properties(cache_boundary_test PROPERTIES LABELS "cpu;cache" TIMEOUT 30)
-
-  add_executable(cache_slot_test slot_test.cpp)
-  target_link_libraries(cache_slot_test PRIVATE gufo_cache_fake)
-  add_test(NAME cache_slot_test COMMAND cache_slot_test)
-  set_tests_properties(cache_slot_test PROPERTIES LABELS "cpu;cache" TIMEOUT 30)
+  # The missed-guard death check of cache_slot_test, observed from a fork.
+  add_executable(cache_slot_posix_test slot_posix_test.cpp)
+  target_link_libraries(cache_slot_posix_test PRIVATE gufo_cache_fake)
+  add_test(NAME cache_slot_posix_test COMMAND cache_slot_posix_test)
+  set_tests_properties(cache_slot_posix_test PROPERTIES LABELS "cpu;cache" TIMEOUT 30)
 
   add_executable(cache_disk_test disk_test.cpp)
   target_link_libraries(cache_disk_test PRIVATE gufo_cache)
   target_link_options(cache_disk_test PRIVATE -Wl,--wrap=read -Wl,--wrap=pread)
   add_test(NAME cache_disk_test COMMAND cache_disk_test)
   set_tests_properties(cache_disk_test PROPERTIES LABELS "cpu;cache" TIMEOUT 30)
-
-  add_executable(cache_streaming_test streaming_test.cpp)
-  target_link_libraries(cache_streaming_test PRIVATE gufo_cache_fake)
-  add_test(NAME cache_streaming_test COMMAND cache_streaming_test)
-  set_tests_properties(cache_streaming_test PROPERTIES LABELS "cpu;cache" TIMEOUT 30)
-
-  add_executable(cache_tiered_test tiered_test.cpp)
-  target_link_libraries(cache_tiered_test PRIVATE gufo_cache_fake)
-  add_test(NAME cache_tiered_test COMMAND cache_tiered_test)
-  # The token oracle is fsync bound; on its own it overlaps the rest. It runs
-  # once per store token mode.
-  add_test(NAME cache_tiered_oracle_test COMMAND cache_tiered_test oracle)
-  add_test(NAME cache_tiered_oracle_separate_test
-    COMMAND cache_tiered_test oracle-separate)
-  set_tests_properties(cache_tiered_test cache_tiered_oracle_test
-    cache_tiered_oracle_separate_test PROPERTIES
-    LABELS "cpu;cache" TIMEOUT 30)
 
   add_executable(cache_disk_publication_test disk_publication_test.cpp)
   target_link_libraries(cache_disk_publication_test PRIVATE gufo_cache gufo_rust)
@@ -175,11 +189,24 @@ target_compile_options(cache_device_arch_test PRIVATE -UNDEBUG)
 add_test(NAME cache_device_arch_test COMMAND cache_device_arch_test)
 set_tests_properties(cache_device_arch_test PROPERTIES LABELS "cpu;cache" TIMEOUT 30)
 
+add_executable(tp_peer_store_test tp_peer_store_test.cpp)
+target_link_libraries(tp_peer_store_test PRIVATE gufo_tp_peer_store)
+target_compile_options(tp_peer_store_test PRIVATE -UNDEBUG)
+add_test(NAME tp_peer_store_test COMMAND tp_peer_store_test)
+set_tests_properties(tp_peer_store_test PROPERTIES LABELS "cpu;tp2;cache"
+  TIMEOUT 60)
+if (WIN32)
+  # Each stored half is flushed twice, one at a time: about 2600 flushes,
+  # near 40 s at Windows' 14 ms each, against 3 s on Linux.
+  set_tests_properties(tp_peer_store_test PROPERTIES TIMEOUT 120)
+endif()
+
+# Failed disk writes, made with RLIMIT_FSIZE.
 if (NOT WIN32)
-  add_executable(tp_peer_store_test tp_peer_store_test.cpp)
-  target_link_libraries(tp_peer_store_test PRIVATE gufo_tp_peer_store)
-  target_compile_options(tp_peer_store_test PRIVATE -UNDEBUG)
-  add_test(NAME tp_peer_store_test COMMAND tp_peer_store_test)
-  set_tests_properties(tp_peer_store_test PROPERTIES LABELS "cpu;tp2;cache"
-    TIMEOUT 60)
+  add_executable(tp_peer_store_posix_test tp_peer_store_posix_test.cpp)
+  target_link_libraries(tp_peer_store_posix_test PRIVATE gufo_tp_peer_store)
+  target_compile_options(tp_peer_store_posix_test PRIVATE -UNDEBUG)
+  add_test(NAME tp_peer_store_posix_test COMMAND tp_peer_store_posix_test)
+  set_tests_properties(tp_peer_store_posix_test PROPERTIES
+    LABELS "cpu;tp2;cache" TIMEOUT 60)
 endif()

@@ -16,18 +16,15 @@
 
 #include "src/runtime/cache/prefetch_cursor.hpp"
 #include "tests/runtime/cache/fake_adapter.hpp"
+#include "tests/support/temporary_directory.hpp"
 
 using namespace gufo::cache;
 using namespace gufo::cache::testing;
 namespace fs = std::filesystem;
 namespace {
 struct Directory {
-  fs::path path;
-  Directory() {
-    char pattern[] = "/tmp/gufo-streaming-test-XXXXXX";
-    path = mkdtemp(pattern);
-  }
-  ~Directory() { fs::remove_all(path); }
+  TemporaryDirectory owner{"gufo-streaming-test"};
+  fs::path path{owner.path()};
 };
 // Overwrites one byte of a payload file in place. The store skips the
 // checksum of a file it verified while its inode, size, mtime and ctime are
@@ -811,7 +808,10 @@ void QueueBoundsAndYield() {
   assert(stats.accepted == 3);
   // While the writer yields, committed source ownership doesn't hold live
   // slot readers or the disk metadata lock.
-  auto lookup = std::async(std::launch::async, [&] { return disk.Open({99}); });
+  // The future holds a bool: MSVC's std::future needs a copy-assignable
+  // result, and a DiskSnapshot is move-only.
+  auto lookup = std::async(std::launch::async,
+                           [&] { return disk.Open({99}).has_value(); });
   assert(lookup.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
   assert(!lookup.get());
   auto counters = std::async(std::launch::async, [&] { return disk.Stats(); });

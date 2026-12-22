@@ -25,8 +25,8 @@ configuration errors. Built extensions are ordered dependency-first over
 lexically sorted names; excluded ones are reported lexically.
 
 With `BUILD_TESTING=ON`, a model's tests, and shared tests that use its code,
-are registered only when its extension is selected; `check-pr` builds and runs
-the tests that exist. Any selection, including an empty one, configures.
+are registered only when its extension is selected; the CPU suite runs the
+tests that exist. Any selection, including an empty one, configures.
 
 Every discovered manifest gets structural and safety checks: names, entry and
 target uniqueness, option-type agreement, and no U+0000 anywhere (CMake strings

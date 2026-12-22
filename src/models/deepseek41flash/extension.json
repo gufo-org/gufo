@@ -452,27 +452,19 @@
   "tests": [
     {
       "target": "deepseek41flash_chat_template_test",
-      "ctest": "deepseek41flash\\.chat_template",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "deepseek41flash\\.chat_template"
     },
     {
       "target": "deepseek41flash_text_contract_test",
-      "ctest": "deepseek41flash\\.text_contract",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "deepseek41flash\\.text_contract"
     },
     {
       "target": "deepseek41flash_tp_plan_test",
-      "ctest": "deepseek41flash\\.tp_plan",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "deepseek41flash\\.tp_plan"
     },
     {
       "target": "deepseek41flash_tp_dspark_test",
-      "ctest": "deepseek41flash\\.tp_dspark",
-      "check_pr": true,
-      "windows_build": true
+      "ctest": "deepseek41flash\\.tp_dspark"
     }
   ],
   "test_labels": [

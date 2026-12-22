@@ -253,11 +253,10 @@ struct ComponentTextCache::Impl {
     return queue ? queue->WritesAhead(id) : SIZE_MAX;
   }
   // How long `candidate` alone is worth waiting for: its saving, within
-  // kWriteWaitCap for a prefix of the prompt and other_write_wait_cap for
-  // another conversation's write.
+  // own_write_wait_cap for a prefix of the prompt, else other_write_wait_cap.
   double WaitSeconds(const WriteCandidate& candidate) const {
     const auto cap = candidate.own
-                         ? std::chrono::duration<double>(kWriteWaitCap)
+                         ? std::chrono::duration<double>(own_write_wait_cap)
                          : std::chrono::duration<double>(other_write_wait_cap);
     return std::min(candidate.saved, cap.count());
   }
@@ -386,9 +385,8 @@ struct ComponentTextCache::Impl {
         const auto now = Clock::now();
         auto until = now;
         for (const auto& candidate : worthy) {
-          const auto cap = candidate.own
-                               ? std::chrono::milliseconds(kWriteWaitCap)
-                               : other_write_wait_cap;
+          const auto cap =
+              candidate.own ? own_write_wait_cap : other_write_wait_cap;
           until = std::max(
               until,
               std::min(
@@ -594,9 +592,14 @@ struct ComponentTextCache::Impl {
   // writing at about 0.4 GB/s published 2 s in, and the 5 s cap timed out
   // on the two queued behind it.
   static constexpr std::chrono::milliseconds kOtherWriteWaitCap{1500};
-  // kOtherWriteWaitCap, or a test's WriteWaitTesting at construction.
-  std::chrono::milliseconds other_write_wait_cap{
-      write_wait_testing ? write_wait_testing->other_cap : kOtherWriteWaitCap};
+  // kOtherWriteWaitCap and kWriteWaitCap, or a test's WriteWaitTesting at
+  // construction; 32-bit, so sizeof(Impl), which is charged, stays the same.
+  using WaitCap = std::chrono::duration<std::int32_t, std::milli>;
+  WaitCap other_write_wait_cap{std::chrono::duration_cast<WaitCap>(
+      write_wait_testing ? write_wait_testing->other_cap : kOtherWriteWaitCap)};
+  WaitCap own_write_wait_cap{std::chrono::duration_cast<WaitCap>(
+      write_wait_testing ? write_wait_testing->own_cap.value_or(kWriteWaitCap)
+                         : kWriteWaitCap)};
   // After this many consecutive timeouts a slot's acquires wait at most
   // once in 2^kWriteWaitBackoffSteps (AwaitWrites): at most 5 s per 16
   // turns for a write that cannot finish in time. The count is per slot, not
@@ -2441,8 +2444,8 @@ ComponentTextCache::DiskClockTesting::~DiskClockTesting() {
   disk_clock_testing = previous_;
 }
 ComponentTextCache::WriteWaitTesting::WriteWaitTesting(
-    std::chrono::milliseconds cap)
-    : other_cap(cap), previous_(write_wait_testing) {
+    std::chrono::milliseconds cap, std::optional<std::chrono::milliseconds> own)
+    : other_cap(cap), own_cap(own), previous_(write_wait_testing) {
   write_wait_testing = this;
 }
 ComponentTextCache::WriteWaitTesting::~WriteWaitTesting() {

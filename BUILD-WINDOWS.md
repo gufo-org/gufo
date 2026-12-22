@@ -147,7 +147,8 @@ For the host test suite, which needs no GPU:
 
 ```cmd
 tools\windows\vs-env.cmd cmake --preset windows-cpu-test
-tools\windows\vs-env.cmd cmake --build --preset windows-cpu-test --target check-pr
+tools\windows\vs-env.cmd cmake --build --preset windows-cpu-test
+tools\windows\vs-env.cmd ctest --preset windows-cpu-ci
 ```
 
 Some host suites stay Linux-only (they simulate `RLIMIT_FSIZE`, fork
@@ -183,8 +184,9 @@ Then `curl http://127.0.0.1:8080/ready` and POST to `/v1/chat/completions`.
 
 [`.github/workflows/windows-build.yml`](.github/workflows/windows-build.yml) builds this
 recipe on a hosted `windows-latest` runner, with the SDK archive, the vcpkg
-packages and the compiler cache restored from the Actions cache, and runs
-`check-pr`. It installs IRON from `tools\windows\iron-requirements.txt` and
+packages and the compiler cache restored from the Actions cache. Its CPU checks
+job builds `windows-cpu-test` and runs every CPU test and `cargo test`; its
+bundle job builds `windows-release`. The bundle job installs IRON from `tools\windows\iron-requirements.txt` and
 compiles the NPU designs into the bundle's `npu\` folder (failing if they are
 missing). It also builds the upstream OpenMP runtime, extracts the packaged
 bundle, checks every EXE/DLL's normal and delay imports against the bundle and

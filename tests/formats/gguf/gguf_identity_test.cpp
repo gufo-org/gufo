@@ -1,9 +1,5 @@
 #include "src/formats/gguf/cpp/gguf_identity.hpp"
 
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
-
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -19,6 +15,8 @@
 #include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/platform/crypto/sha256.hpp"
 #include "src/platform/os/env.hpp"
+#include "src/platform/os/fs.hpp"
+#include "tests/support/temporary_directory.hpp"
 
 namespace {
 
@@ -144,13 +142,21 @@ void TestEveryPayloadByte() {
 }
 
 void TestFileDigestCache() {
-  char temp[] = "/tmp/gufo-identity-XXXXXX";
-  Expect(mkdtemp(temp) != nullptr, "create cache test directory");
-  const std::filesystem::path root(temp);
-  const char* old_cache = std::getenv("XDG_CACHE_HOME");
-  const std::string saved_cache = old_cache ? old_cache : "";
-  const bool had_cache = old_cache != nullptr;
-  gufo::platform::SetEnv("XDG_CACHE_HOME", temp);
+  TemporaryDirectory temp("gufo-identity");
+  const auto& root = temp.path();
+  // The user cache directory is XDG_CACHE_HOME on POSIX and LOCALAPPDATA on
+  // Windows; both point at the test directory and are restored afterwards.
+  struct SavedVariable {
+    const char* name;
+    std::string value;
+    bool present;
+  };
+  std::vector<SavedVariable> saved;
+  for (const char* name : {"XDG_CACHE_HOME", "LOCALAPPDATA"}) {
+    const char* value = std::getenv(name);
+    saved.push_back({name, value ? value : "", value != nullptr});
+    gufo::platform::SetEnv(name, root.string());
+  }
   auto bytes = BuildImage("model", "first", 64 * kWindow, 2 * kWindow);
   const auto path = root / "model.gguf";
   auto write = [&] {
@@ -172,11 +178,20 @@ void TestFileDigestCache() {
   Expect(std::distance(std::filesystem::directory_iterator(cache),
                        std::filesystem::directory_iterator{}) == 1,
          "one cached full digest exists");
-  struct stat before{};
-  Expect(stat(path.c_str(), &before) == 0, "stat original file");
+  std::error_code stat_error;
+  gufo::platform::Directory directory;
+  Expect(directory.Open(root, stat_error), "open cache test directory");
+  auto stat = [&](std::string_view what) {
+    gufo::platform::FileInfo info{};
+    Expect(gufo::platform::StatAt(directory, "model.gguf", false, &info,
+                                  stat_error),
+           what);
+    return info;
+  };
+  const auto before = stat("stat original file");
+  const auto modified = std::filesystem::last_write_time(path);
   bytes[PayloadBase(bytes) + kWindow + 100] ^= 0xff;
   write();
-  const timespec times[] = {before.st_atim, before.st_mtim};
   // Filesystems without multigrain timestamps (ZFS, ramfs) give every change
   // within one coarse tick the same ctime, and the cache key cannot tell such
   // an edit apart. Restore the mtime again until the ctime reaches a later
@@ -184,12 +199,13 @@ void TestFileDigestCache() {
   const auto deadline =
       std::chrono::steady_clock::now() + std::chrono::seconds(5);
   for (;;) {
-    Expect(utimensat(AT_FDCWD, path.c_str(), times, 0) == 0,
-           "restore original mtime");
-    struct stat after{};
-    Expect(stat(path.c_str(), &after) == 0, "stat edited file");
-    if (after.st_ctim.tv_sec != before.st_ctim.tv_sec ||
-        after.st_ctim.tv_nsec != before.st_ctim.tv_nsec)
+    std::error_code time_error;
+    std::filesystem::last_write_time(path, modified, time_error);
+    Expect(!time_error, "restore original mtime");
+    const auto after = stat("stat edited file");
+    Expect(after.modified_ns == before.modified_ns,
+           "edited file keeps the original mtime");
+    if (after.changed_ns != before.changed_ns)
       break;
     Expect(std::chrono::steady_clock::now() < deadline,
            "edited file reaches a later ctime");
@@ -202,17 +218,19 @@ void TestFileDigestCache() {
     std::ofstream(entry.path()) << "broken";
   }
   Expect(read() == Identity(bytes), "malformed cached digest is recomputed");
-  if (had_cache)
-    gufo::platform::SetEnv("XDG_CACHE_HOME", saved_cache);
-  else
-    gufo::platform::UnsetEnv("XDG_CACHE_HOME");
-  std::filesystem::remove_all(root);
+  for (const auto& variable : saved) {
+    if (variable.present)
+      gufo::platform::SetEnv(variable.name, variable.value);
+    else
+      gufo::platform::UnsetEnv(variable.name);
+  }
 }
 
 void TestPipelinedFileHash() {
   const auto bytes = BuildImage("pipeline", "first", 40 * 1024 * 1024, 8194);
-  const auto path = std::filesystem::temp_directory_path() /
-                    ("gufo-identity-pipeline-" + std::to_string(getpid()));
+  // Declared first, so it is removed after the reader unmaps the file.
+  TemporaryDirectory temp("gufo-identity-pipeline");
+  const auto path = temp.path() / "model.gguf";
   {
     std::ofstream out(path, std::ios::binary);
     out.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
@@ -222,7 +240,6 @@ void TestPipelinedFileHash() {
   Expect(reader != nullptr, "pipelined fixture opens");
   Expect(gufo::core::GgufIdentityHex(*reader) == Identity(bytes),
          "parallel disk reads hash all chunks and the unaligned tail in order");
-  std::filesystem::remove(path);
 }
 
 void TestSha256() {

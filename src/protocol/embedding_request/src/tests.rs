@@ -71,8 +71,9 @@ fn header_limits_match_the_decoder() {
         ("VIDEOS", MAX_VIDEOS),
         ("IMAGE_SOFT_TOKENS", MAX_IMAGE_SOFT_TOKENS),
     ] {
-        let define = format!("#define GUFO_EMBEDDING_MAX_{name} {limit}\n");
-        assert!(header.contains(&define), "{define}");
+        // Whole lines, whatever line endings the checkout has.
+        let define = format!("#define GUFO_EMBEDDING_MAX_{name} {limit}");
+        assert!(header.lines().any(|line| line.trim_end() == define), "{define}");
     }
 }
 

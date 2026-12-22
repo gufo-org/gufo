@@ -226,13 +226,11 @@
   "tests": [
     {
       "target": "nemochonk_nano_probe_test",
-      "ctest": "nemochonk_nano\\.probe",
-      "check_pr": true
+      "ctest": "nemochonk_nano\\.probe"
     },
     {
       "target": "nemochonk_nano_text_test",
-      "ctest": "nemochonk_nano\\.text",
-      "check_pr": true
+      "ctest": "nemochonk_nano\\.text"
     }
   ],
   "test_labels": [

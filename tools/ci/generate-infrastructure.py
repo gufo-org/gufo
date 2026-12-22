@@ -2,12 +2,11 @@
 """Generate and drift-check repository infrastructure from model metadata manifests.
 
 Manages:
-1. cmake/Checks.cmake (check-pr targets and CTest overrides)
-2. tools/ci/check-format.py (vendored paths exclusion list)
-3. tools/ci/check-docs.py (required model doc paths)
-4. docs/models/README.md (models index table)
-5. tests/functional/devlab.json (merged from devlab.core.json and model fragments)
-6. tests/functional/impact.json (merged from impact.core.json and model fragments)
+1. tools/ci/check-format.py (vendored paths exclusion list)
+2. tools/ci/check-docs.py (required model doc paths)
+3. docs/models/README.md (models index table)
+4. tests/functional/devlab.json (merged from devlab.core.json and model fragments)
+5. tests/functional/impact.json (merged from impact.core.json and model fragments)
 """
 
 import argparse
@@ -103,84 +102,6 @@ def replace_marked_block(
         raise ValueError(f"Markers '{start_marker}' ... '{end_marker}' not found")
     new_block = f"{start_marker}\n{replacement}\n{end_marker}"
     return pattern.sub(new_block, content)
-
-
-def generate_checks_cmake(root: Path, manifests: List[Dict[str, Any]]) -> str:
-    """Generate model targets and CTest overrides for cmake/Checks.cmake."""
-    path = root / "cmake/Checks.cmake"
-    content = path.read_text(encoding="utf-8")
-
-    pr_targets: List[str] = []
-    overrides: List[Tuple[str, str]] = []  # (target, ctest_regex)
-
-    for manifest in manifests:
-        tests = manifest.get("tests", [])
-        for test in tests:
-            target = test.get("target")
-            ctest = test.get("ctest")
-            check_pr = test.get("check_pr", False)
-            if check_pr and target:
-                pr_targets.append(target)
-                if ctest and ctest != target:
-                    overrides.append((target, ctest))
-
-    pr_targets = sorted(set(pr_targets))
-    overrides = sorted(set(overrides), key=lambda x: x[0])
-
-    # Format targets: 2-3 per line
-    target_lines = []
-    current_line = []
-    for t in pr_targets:
-        current_line.append(t)
-        if len(" ".join(current_line)) > 70:
-            target_lines.append("  " + " ".join(current_line))
-            current_line = []
-    if current_line:
-        target_lines.append("  " + " ".join(current_line))
-    targets_block = "\n".join(target_lines)
-
-    remove_lines = []
-    current_line = []
-    for target, _ in overrides:
-        current_line.append(target)
-        if len(" ".join(current_line)) > 70:
-            remove_lines.append("  " + " ".join(current_line))
-            current_line = []
-    if current_line:
-        remove_lines.append("  " + " ".join(current_line))
-
-    append_lines = []
-    current_line = []
-    for _, ctest in overrides:
-        escaped_ctest = ctest.replace("\\", "\\\\")
-        current_line.append(f'"{escaped_ctest}"')
-        if len(" ".join(current_line)) > 70:
-            append_lines.append("  " + " ".join(current_line))
-            current_line = []
-    if current_line:
-        append_lines.append("  " + " ".join(current_line))
-
-    overrides_block = (
-        "list(REMOVE_ITEM gufo_pr_tests\n"
-        + "\n".join(remove_lines)
-        + ")\nlist(APPEND gufo_pr_tests\n"
-        + "\n".join(append_lines)
-        + ")"
-    )
-
-    content = replace_marked_block(
-        content,
-        "  # BEGIN GENERATED MODEL PR TARGETS",
-        "  # END GENERATED MODEL PR TARGETS",
-        targets_block,
-    )
-    content = replace_marked_block(
-        content,
-        "# BEGIN GENERATED MODEL CTEST OVERRIDES",
-        "# END GENERATED MODEL CTEST OVERRIDES",
-        overrides_block,
-    )
-    return content
 
 
 def generate_check_format(root: Path, manifests: List[Dict[str, Any]]) -> str:
@@ -575,7 +496,6 @@ def get_generated_targets(
     if manifests is None:
         manifests = load_manifests(root)
     return {
-        root / "cmake/Checks.cmake": generate_checks_cmake(root, manifests),
         root / "tools/ci/check-format.py": generate_check_format(root, manifests),
         root / "tools/ci/check-docs.py": generate_check_docs(root, manifests),
         root / "docs/models/README.md": generate_models_readme(root, manifests),

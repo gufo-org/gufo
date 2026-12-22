@@ -325,7 +325,7 @@ struct BoundedTransfers : std::enable_shared_from_this<BoundedTransfers> {
   }
   void WaitForBackground() {
     std::unique_lock lock(mutex);
-    assert(changed.wait_for(lock, std::chrono::seconds(5),
+    assert(changed.wait_for(lock, kDiskWriteHang,
                             [&] { return background_submitted; }));
   }
   void ReleaseBackground() {
@@ -858,6 +858,21 @@ void HostPressureReleasesRamCache() {
 // below that checkpoint is persisted too, so the document prefix survives a
 // restart; a grid within the question's reach stays in RAM only.
 void PersistedGridServesAnotherQuestionAfterRestart() {
+  // RAM room for every checkpoint of the pass. The writer runs beside the
+  // prefill, and a write's index metadata is admitted when the write reaches
+  // it: with Runner's 4 MiB, the pass's later checkpoints fill RAM first
+  // whenever the writer is slower than the prefill (Windows file system
+  // calls), and the grid's write fails for want of RAM, not by policy.
+  class RoomyRunner final : public Runner {
+  public:
+    TextRunnerResourceClaim ResourceClaim() const override {
+      auto claim = Runner::ResourceClaim();
+      claim.retained_snapshot_capacity_bytes = 1ULL << 24;
+      claim.retained_snapshot_ceiling_bytes =
+          (1ULL << 24) + cache::kDefaultDiskStagingBytes - (1ULL << 20);
+      return claim;
+    }
+  };
   const auto run = [](std::size_t length, std::size_t diverge) {
     const TemporaryDirectory temp("gufo-component-grid-disk-test");
     const TextRunnerDiskCacheOptions disk{.directory = temp.path().string(),
@@ -867,7 +882,7 @@ void PersistedGridServesAnotherQuestionAfterRestart() {
     std::iota(prompt.begin(), prompt.end(), 10);
     auto question = prompt;
     question[diverge] = 999;
-    auto runner = std::make_shared<Runner>();
+    auto runner = std::make_shared<RoomyRunner>();
     runner->in_pass = true;
     runner->max_in_pass_tail = std::numeric_limits<std::size_t>::max();
     TextRunnerToken expected{};
@@ -3812,8 +3827,7 @@ void WarmDiskReadsOnlyDiskCheckpoints() {
     // One read per checkpoint.
     const auto again = pool.WarmDisk(prompt, nullptr, 0);
     assert(!again || again == warm || again->load());
-    const auto deadline =
-        std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    const auto deadline = std::chrono::steady_clock::now() + kDiskWriteHang;
     while (!warm->load() && std::chrono::steady_clock::now() < deadline)
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     assert(warm->load());
@@ -4457,7 +4471,7 @@ void UnbackedDeepRowsSurviveDiskRestart() {
     assert(snapshot);
     assert(lease->PublishSnapshot(prompt, std::move(snapshot), false) == 0);
     assert(lease->Metrics().disk_queued_bytes > 40000);
-    assert(runner->gate->reading.try_acquire_for(std::chrono::seconds(5)));
+    assert(runner->gate->reading.try_acquire_for(kDiskWriteHang));
     const auto pending = cache.PendingPublication(prompt, {});
     assert(pending && pending->checkpoint_id &&
            pending->pending_tokens == prompt.size() &&
@@ -6536,7 +6550,7 @@ void SharedStateReclaimWaitsForDiskWrites() {
     assert(snapshot);
     assert(lease->PublishSnapshot(prompt, std::move(snapshot), false) == 0);
     // The disk write reads the slot's rows in place and is held there.
-    assert(runner->gate->reading.try_acquire_for(std::chrono::seconds(5)));
+    assert(runner->gate->reading.try_acquire_for(kDiskWriteHang));
     const auto pending = cache.PendingPublication(prompt, {});
     assert(pending && pending->checkpoint_id);
     (void)lease->Commit(prompt, {}, prompt);
@@ -7014,12 +7028,17 @@ void OverBudgetAgentAdvancesItsDiskCheckpoint(bool at_once) {
   // for metadata; the disk catalog keeps a thirty-second, as at 2 GiB.
   constexpr std::size_t kRam = 4 << 20;
   runner->total_row_bytes = 28 * runner->row_backing_bytes;
-  // 10 ms per prefilled token: a turn's 318 tokens are worth waiting for.
+  // 100 ms per prefilled token: a turn's 318 tokens are worth waiting
+  // 31.8 s for. The caps are lifted from 5 s and 1.5 s so that the saving,
+  // not disk speed, bounds each wait: where each file costs a slow flush
+  // (Windows), a turn's write takes seconds.
   if (at_once)
-    runner->cost = cache::CostEstimate{0.01, 0, 1e12, 1e12};
+    runner->cost = cache::CostEstimate{0.1, 0, 1e12, 1e12};
   std::vector<std::size_t> cached;
   std::vector<bool> from_disk;
   std::set<std::size_t> frontiers;
+  const ComponentTextCache::WriteWaitTesting caps(std::chrono::seconds(60),
+                                                  std::chrono::seconds(60));
   const auto log = CaptureCacheLog([&] {
     const ComponentTextCache::DiskMetadataTesting allowance(kRam / 32);
     TextRunnerPool pool(runner, 1, disk, {.capacity_bytes = kRam});
@@ -7075,8 +7094,8 @@ void OverBudgetAgentAdvancesItsDiskCheckpoint(bool at_once) {
   // covered; whether one does depends on timing, so the count varies. Each
   // turn that waited found the write published. With `at_once`, a turn's
   // reply frontier may also end incomplete: the client re-renders the reply,
-  // so no later prompt extends it, and its saving (16 tokens) is shorter
-  // than the wait gives it once the history checkpoint beside it publishes.
+  // so no later prompt extends it, and its saving (16 tokens, 1.6 s) may be
+  // shorter than its write once the history checkpoint beside it publishes.
   // The next acquire then retires it if its row copy has not finished.
   for (const auto& line : LogLines(log, "event=persistence_incomplete")) {
     const auto at = line.find(" tokens=") + 8;
@@ -7138,7 +7157,7 @@ public:
   // Waits until a read beyond the first `entered` is held.
   void AwaitReading(std::size_t entered) const {
     std::unique_lock lock(gate->mutex);
-    assert(gate->changed.wait_for(lock, std::chrono::seconds(10),
+    assert(gate->changed.wait_for(lock, kDiskWriteHang,
                                   [&] { return gate->entered > entered; }));
   }
 };
@@ -7174,9 +7193,15 @@ void InPlaceWriteWaits() {
     std::size_t returned{};
     bool returned_from_disk{};
   };
-  // 10 ms per prefilled token and free restores: worth the 5 s cap.
-  static constexpr cache::CostEstimate kWorth{0.01, 0, 1e12, 1e12};
+  // A prompt's own write may take seconds where each of its files costs a
+  // slow flush (Windows): the cap is lifted from 5 s so that the write, not
+  // disk speed, decides each case. Another conversation's keeps 1.5 s.
+  static constexpr std::chrono::seconds kOwnCap{60};
+  // 200 ms per prefilled token and free restores: worth the whole cap.
+  static constexpr cache::CostEstimate kWorth{0.2, 0, 1e12, 1e12};
   const auto run = [](Next next, cache::CostEstimate cost) {
+    const ComponentTextCache::WriteWaitTesting caps(
+        std::chrono::milliseconds(1500), kOwnCap);
     const TemporaryDirectory temp("gufo-component-write-wait-test");
     const TextRunnerDiskCacheOptions disk{.directory = temp.path().string(),
                                           .capacity_bytes = 1 << 24,
@@ -7251,7 +7276,7 @@ void InPlaceWriteWaits() {
             std::mutex mutex;
             std::condition_variable_any wake;
             std::unique_lock lock(mutex);
-            if (!wake.wait_for(lock, stop, std::chrono::seconds(10),
+            if (!wake.wait_for(lock, stop, kDiskWriteHang,
                                [] { return false; }))
               (void)runner->Hold(false);
           });
@@ -7361,13 +7386,13 @@ void InPlaceWriteWaits() {
   const auto contains = [](const std::string& line, std::string_view text) {
     return line.find(text) != std::string::npos;
   };
-  constexpr std::chrono::microseconds kCap = std::chrono::seconds(5);
+  constexpr std::chrono::microseconds kCap = kOwnCap;
   {
     // The wait and the restore both run through the copy runner.
     const auto r = run(Next::kOwn, kWorth);
     assert(r.served && r.cached == 512 && r.from_disk);
     assert(r.waits.size() == 1 && contains(r.waits[0], "tokens=512 own=1") &&
-           contains(r.waits[0], "limit_ms=5000") &&
+           contains(r.waits[0], "limit_ms=60000") &&
            contains(r.waits[0], "outcome=published"));
     assert(r.runs.size() == 2 && r.runs[0] == kCap);
     assert(LogLines(r.log, "event=persistence_incomplete").empty());
@@ -7426,7 +7451,7 @@ void InPlaceWriteWaits() {
     assert(contains(r.waits[1], "tokens=516 own=1") &&
            contains(r.waits[1], "outcome=backoff"));
     assert(contains(r.waits[2], "tokens=520 own=1") &&
-           contains(r.waits[2], "limit_ms=5000") &&
+           contains(r.waits[2], "limit_ms=60000") &&
            contains(r.waits[2], "outcome=published"));
     assert(r.served && r.cached == 520 && r.from_disk);
   }
@@ -7704,11 +7729,14 @@ void ForeignWriteWaitsAsAnotherConversation() {
                                           .min_checkpoint_step_tokens = 1};
     auto runner = std::make_shared<HeldLoraWriteRunner>();
     runner->row_bytes = 64;
-    runner->cost = cache::CostEstimate{0.01, 0, 1e12, 1e12};
+    // A wait lasts at most the prefill it saves: 0.2 s a token saves 102 s,
+    // so the cap bounds it. A loaded host may write slower than the 1.5 s
+    // cap, and a Windows runner's per-file flushes take seconds: lifted to
+    // 60 s, the cap, not disk speed, decides the outcome.
+    runner->cost = cache::CostEstimate{0.2, 0, 1e12, 1e12};
     std::size_t cached = SIZE_MAX;
     bool from_disk = true;
-    // A loaded host may write slower than the 1.5 s cap.
-    const ComponentTextCache::WriteWaitTesting caps(std::chrono::seconds(20));
+    const ComponentTextCache::WriteWaitTesting caps(std::chrono::seconds(60));
     const auto log = CaptureCacheLog([&] {
       ComponentTextCache cache(runner, 1, 1 << 22, disk, false, 0, false);
       const auto& tokens = adapted ? prompt : other;
@@ -7735,8 +7763,7 @@ void ForeignWriteWaitsAsAnotherConversation() {
         std::mutex mutex;
         std::condition_variable_any wake;
         std::unique_lock lock(mutex);
-        if (!wake.wait_for(lock, stop, std::chrono::seconds(10),
-                           [] { return false; }))
+        if (!wake.wait_for(lock, stop, kDiskWriteHang, [] { return false; }))
           (void)runner->Hold(false);
       });
       // The wait's first cancellation check releases the write.
@@ -7911,25 +7938,24 @@ void InPlaceWriteWaitsForOtherConversations() {
       std::mutex mutex;
       std::condition_variable_any wake;
       std::unique_lock lock(mutex);
-      if (!wake.wait_for(lock, stop, std::chrono::seconds(20),
-                         [] { return false; }))
+      if (!wake.wait_for(lock, stop, kDiskWriteHang, [] { return false; }))
         (void)runner.Hold(false);
     });
   };
   {
-    // One slot. 30 ms per prefilled token and restores at 200 kB/s: each of
-    // the two writes saves seconds over a cold prefill, but once the
-    // shallower one publishes, the deeper one saves 240 ms of prefill and
-    // costs about 0.33 s to restore. The wait then stops, far within its
-    // limit of about 15 s, and the conversation's next turn restores the
-    // shallower.
+    // One slot. 120 ms per prefilled token and restores at 50 kB/s: each of
+    // the two writes saves a minute over a cold prefill, but once the
+    // shallower one publishes, the deeper one saves 0.96 s of prefill and
+    // costs about 1.3 s to restore. The wait then stops, far within its
+    // limit of about 61 s, and the conversation's next turn restores the
+    // shallower. The limit outlasts a slow disk's write (Windows).
     const TemporaryDirectory temp("gufo-component-write-wait-recheck-test");
     const TextRunnerDiskCacheOptions disk{.directory = temp.path().string(),
                                           .capacity_bytes = 1 << 24,
                                           .min_checkpoint_step_tokens = 1};
     auto runner = std::make_shared<HeldWriteRunner>();
     runner->row_bytes = 64;
-    runner->cost = cache::CostEstimate{0.03, 0, 1e12, 2e5};
+    runner->cost = cache::CostEstimate{0.12, 0, 1e12, 5e4};
     std::size_t cached{};
     bool from_disk{};
     std::uint64_t shallow{};
@@ -7943,7 +7969,7 @@ void InPlaceWriteWaitsForOtherConversations() {
         (void)runner->Hold(false);
     };
     // A loaded host may write slower than the 1.5 s cap.
-    const ComponentTextCache::WriteWaitTesting caps(std::chrono::seconds(20));
+    const ComponentTextCache::WriteWaitTesting caps(std::chrono::seconds(90));
     const auto log = CaptureCacheLog(
         [&] {
           ComponentTextCache cache(runner, 1, 1 << 22, disk, false, 0, false);
@@ -7985,9 +8011,9 @@ void InPlaceWriteWaitsForOtherConversations() {
     // Within the deeper write's saving, past the lifted 1.5 s cap.
     const auto limit =
         std::stoul(waits[0].substr(waits[0].find("limit_ms=") + 9));
-    assert(limit > 10000);
+    assert(limit > 40000);
     // Only the recheck ends the wait before its limit: the deeper write is
-    // held until this line is logged, within the safety's 20 s.
+    // held until this line is logged, before the safety releases it.
     assert(std::stoul(waits[0].substr(waits[0].find("waited_ms=") + 10)) <
            limit);
     assert(LogLines(log, "event=persistence_incomplete checkpoint_id=" +
@@ -7997,8 +8023,9 @@ void InPlaceWriteWaitsForOtherConversations() {
   }
   {
     // One slot, each cap per write: this conversation's 256-token write is
-    // a prefix of the new prompt and saves 2.56 s, within its 5 s cap. The
-    // 768-token write queued behind it saves 5.12 s past the shared prefix,
+    // a prefix of the new prompt and saves 25.6 s, within its cap, lifted
+    // from 5 s so that a slow disk (Windows) cannot outlast it. The
+    // 768-token write queued behind it saves 51.2 s past the shared prefix,
     // but as another branch only within a cap lowered to 200 ms. The limit
     // is the longer of the two, not the deepest saving's cap. The shallower
     // write publishes only after that cap has passed, and the deeper one is
@@ -8010,7 +8037,7 @@ void InPlaceWriteWaitsForOtherConversations() {
                                           .min_checkpoint_step_tokens = 1};
     auto runner = std::make_shared<HeldWriteRunner>();
     runner->row_bytes = 64;
-    runner->cost = cache::CostEstimate{0.01, 0, 1e12, 1e12};
+    runner->cost = cache::CostEstimate{0.1, 0, 1e12, 1e12};
     const std::vector<TextRunnerToken> base(prompt.begin(),
                                             prompt.begin() + 256);
     auto branch = base;
@@ -8038,7 +8065,8 @@ void InPlaceWriteWaitsForOtherConversations() {
         (void)runner->Hold(false);
       }
     };
-    const ComponentTextCache::WriteWaitTesting caps(kCap);
+    const ComponentTextCache::WriteWaitTesting caps(kCap,
+                                                    std::chrono::seconds(60));
     const auto log = CaptureCacheLog(
         [&] {
           ComponentTextCache cache(runner, 1, 1 << 22, disk, false, 0, false);
@@ -8085,9 +8113,9 @@ void InPlaceWriteWaitsForOtherConversations() {
                     "tokens=768 own=0 writes=4 checkpoints=2 limit_ms="));
     const auto limit =
         std::stoul(waits[0].substr(waits[0].find("limit_ms=") + 9));
-    assert(limit > 2500 && limit < 2600);
+    assert(limit > 25500 && limit < 25700);
     // The shallower write published past the cap and short of the limit.
-    // Only a shallower write slower than the 2.56 s limit fails this.
+    // Only a shallower write slower than the 25.6 s limit fails this.
     const auto waited =
         std::stoul(waits[0].substr(waits[0].find("waited_ms=") + 10));
     assert(contains(waits[0], "outcome=published") && waited >= 200 &&
@@ -8100,20 +8128,21 @@ void InPlaceWriteWaitsForOtherConversations() {
   }
   {
     // Two slots, this conversation's 512-token prefix write first in line
-    // and deepest: it saves 30.72 s, within its 5 s cap. Two writes of
+    // and deepest: it saves 122.88 s, within its 5 s cap. Two writes of
     // another conversation's slot queue behind it, then another branch's
-    // 768-token write of this slot, which saves 15.36 s past the shared
-    // prefix within the lifted cap. The limit is that write's saving. Once
-    // the prefix write publishes, the writes behind it are held, and the
-    // branch's write is the deepest left but two writes back: the recheck's
-    // now-or-next rule drops it, and the wait stops at the publication.
+    // 768-token write of this slot, which saves 61.44 s past the shared
+    // prefix within the lifted cap, beyond a slow disk's write (Windows).
+    // The limit is that write's saving. Once the prefix write publishes, the
+    // writes behind it are held, and the branch's write is the deepest left
+    // but two writes back: the recheck's now-or-next rule drops it, and the
+    // wait stops at the publication.
     const TemporaryDirectory temp("gufo-component-write-wait-backlog-test");
     const TextRunnerDiskCacheOptions disk{.directory = temp.path().string(),
                                           .capacity_bytes = 1 << 24,
                                           .min_checkpoint_step_tokens = 1};
     auto runner = std::make_shared<HeldWriteRunner>();
     runner->row_bytes = 64;
-    runner->cost = cache::CostEstimate{0.06, 0, 1e12, 1e12};
+    runner->cost = cache::CostEstimate{0.24, 0, 1e12, 1e12};
     auto branch = prompt;
     branch.push_back(4);
     branch.push_back(5);
@@ -8136,7 +8165,7 @@ void InPlaceWriteWaitsForOtherConversations() {
         (void)runner->Hold(false);
     };
     // A loaded host may write slower than the 1.5 s cap.
-    const ComponentTextCache::WriteWaitTesting caps(std::chrono::seconds(20));
+    const ComponentTextCache::WriteWaitTesting caps(std::chrono::seconds(90));
     const auto log = CaptureCacheLog(
         [&] {
           ComponentTextCache cache(runner, 2, 1 << 22, disk, false, 0, false);
@@ -8185,9 +8214,9 @@ void InPlaceWriteWaitsForOtherConversations() {
            contains(waits[0], "outcome=published"));
     const auto limit =
         std::stoul(waits[0].substr(waits[0].find("limit_ms=") + 9));
-    assert(limit > 15000 && limit < 15500);
+    assert(limit > 61000 && limit < 62000);
     // Keeping the branch's write would wait out the limit: it is held
-    // until this line is logged, within the safety's 20 s.
+    // until this line is logged, before the safety releases it.
     assert(std::stoul(waits[0].substr(waits[0].find("waited_ms=") + 10)) <
            limit);
     assert(cached == prompt.size() && from_disk);

@@ -359,7 +359,7 @@ The checks:
   - `check-extension-api.py`, with `--write` after header changes;
   - `check-rust-workspace.py`, `check-rust-abi.py`;
   - `cargo clippy --all-targets -D warnings`, `cargo fmt --check`;
-  - `cmake --build --preset pr` for the focused CTest subset.
+  - `ctest --preset cpu-ci` for the CPU suite.
 - **Sanitizers.** `cpu-sanitizer` is ASan and UBSan. There is no TSan preset.
   For lock or thread changes, configure TSan by hand
   (`-DCMAKE_CXX_FLAGS=-fsanitize=thread`) or say it was not run.

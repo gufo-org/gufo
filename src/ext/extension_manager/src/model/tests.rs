@@ -677,8 +677,12 @@ fn clean_keeps_repository_downloads_and_linked_models() {
     std::fs::write(disk.join("w"), b"abc").unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink(&disk, store.join("s")).unwrap();
+    // Windows symlinks need a privilege: the model directory stays in place.
     #[cfg(not(unix))]
-    std::fs::create_dir_all(store.join("s")).unwrap();
+    {
+        std::fs::create_dir_all(store.join("s")).unwrap();
+        std::fs::write(store.join("s").join("w"), b"abc").unwrap();
+    }
     std::fs::create_dir_all(store.join("downloads")).unwrap();
     // An update of o/s downloads files its record does not list yet.
     std::fs::write(store.join("downloads").join(sha(8) + ".part"), b"p").unwrap();

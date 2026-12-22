@@ -36,6 +36,13 @@ gufo_add_test(component_text_cache_test
   LIBS gufo_cache_fake gufo_serving
   LABELS cpu server cache state lifecycle
   PROPERTIES COST 70)
+if(WIN32)
+  # Windows flushes each payload file on its own (no syncfs) and its file
+  # opens cost milliseconds: with a 14 ms flush and a 3 ms open the suite
+  # takes about 230 s, against 8 s on Linux, most of it in four long-prompt
+  # cases (grid, shared stable target, unjoined write, retokenized answer).
+  set_tests_properties(component_text_cache_test PROPERTIES TIMEOUT 600)
+endif()
 
 gufo_add_test(text_model_runner_test
   SOURCES text_model_runner_test.cpp
