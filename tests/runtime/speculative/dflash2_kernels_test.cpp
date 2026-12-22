@@ -236,11 +236,13 @@ double CheckGemv(int type, int m, int k, int rows, std::mt19937& rng,
 }
 
 // d2::Attn against double-precision attention of every block row over the
-// context rows [max(first, pos - window), pos) of the ring and the S::B block
-// rows (their K/V rounded to F16 like the cache); returns the largest error
-// relative to the row's largest output.
+// pinned rows of positions [0, min(pinned, lo)), the context rows [lo, pos)
+// of the ring, lo = max(first, pos - window), and the S::B block rows (their
+// K/V rounded to F16 like the cache); returns the largest error relative to
+// the row's largest output.
 template<class S>
-double CheckAttn(int pos, int first, int cap, int window, std::mt19937& rng) {
+double CheckAttn(int pos, int first, int cap, int window, std::mt19937& rng,
+                 int sink = 0, int pinned = 0) {
   constexpr int B = S::B, Q = S::Q, KV = S::KV, D = d2::kHead;
   std::normal_distribution<float> nd(0.f, 1.f);
   std::vector<float> q(B * Q), k(B * KV), v(B * KV);
@@ -257,7 +259,11 @@ double CheckAttn(int pos, int first, int cap, int window, std::mt19937& rng) {
   for (auto& x : vc)
     x = static_cast<_Float16>(nd(rng));
   const int lo = std::max(first, std::max(0, pos - window));
-  const int nctx = pos - lo, nkeys = nctx + B;
+  const int np = std::min(pinned, lo);
+  const int nctx = np + pos - lo, nkeys = nctx + B;
+  auto ring_row = [&](int p) {
+    return p < sink ? p : sink + (p - sink) % (cap - sink);
+  };
   std::vector<double> ref(B * Q);
   for (int h = 0; h < S::H; ++h) {
     const int kvh = h / (S::H / S::KVH);
@@ -266,7 +272,8 @@ double CheckAttn(int pos, int first, int cap, int window, std::mt19937& rng) {
       double mx = -1e300;
       auto key = [&](int j, int d, bool val) -> double {
         if (j < nctx) {
-          const std::size_t c = static_cast<std::size_t>((lo + j) % cap);
+          const std::size_t c =
+              static_cast<std::size_t>(ring_row(j < np ? j : lo + j - np));
           return static_cast<float>((val ? vc : kc)[c * KV + kvh * D + d]);
         }
         const float x = (val ? v : k)[(j - nctx) * KV + kvh * D + d];
@@ -319,6 +326,8 @@ double CheckAttn(int pos, int first, int cap, int window, std::mt19937& rng) {
   a.pos = dpos;
   a.window = window;
   a.first = first;
+  a.sink = sink;
+  a.pinned = pinned;
   a.ws = ws;
   a.out16 = out;
   a.nsplits = d2::AttnSplits(nkeys);
@@ -535,6 +544,22 @@ int main() {
     std::printf("attn 2048x16 pos %d first %d: max rel err %.2e\n", t.pos,
                 t.first, e);
     REQUIRE(e < 5e-3, "attn 2048x16 pos %d first %d: %.3e", t.pos, t.first, e);
+  }
+  // pinned rows (LFM3: the sequence's start kept beside a smaller ring):
+  // ring past them, a restored context (only the pinned rows), partly valid
+  // pinned rows, a context still inside the pinned rows
+  struct Pin {
+    int pos, first, sink, pinned;
+  } pins[] = {{9000, 9000 - (6144 - 256), 256, 256},
+              {5000, 5000, 256, 256},
+              {9000, 9000 - (6144 - 256), 256, 100},
+              {200, 0, 256, 200}};
+  for (const auto& t : pins) {
+    const double e = CheckAttn<d2::Shape2048x16>(t.pos, t.first, 6144, 1 << 30,
+                                                 rng, t.sink, t.pinned);
+    std::printf("attn 2048x16 pos %d first %d sink %d/%d: max rel err %.2e\n",
+                t.pos, t.first, t.pinned, t.sink, e);
+    REQUIRE(e < 5e-3, "attn pinned pos %d first %d: %.3e", t.pos, t.first, e);
   }
   for (const int rows : {1, 8, 24}) {
     const int bad = CheckTopK(rows, 200058, rng);

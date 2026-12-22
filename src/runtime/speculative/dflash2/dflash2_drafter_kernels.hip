@@ -260,7 +260,19 @@ __global__ void __launch_bounds__(64)
   x[d + 64] = x1;
 }
 
-// Context K/V store (per-head K norm, NeoX RoPE, F16 rows at pos % cap) for
+// The ring row of position p: positions below `sink` keep their own rows, the
+// rest rotate in rows [sink, cap).
+__device__ __forceinline__ int RingRow(int p, int sink, int cap) {
+  if (p < sink)
+    return p;
+  int r = p - sink;
+  const int w = cap - sink;
+  if (r >= w)
+    r -= w * (r / w);
+  return sink + r;
+}
+
+// Context K/V store (per-head K norm, NeoX RoPE, F16 rows at RingRow) for
 // layer blockIdx.z of five
 template<class S>
 __global__ void __launch_bounds__(64) k_kv_store5(KvStore5Args a) {
@@ -278,7 +290,7 @@ __global__ void __launch_bounds__(64) k_kv_store5(KvStore5Args a) {
   x1 = x1 * inv * a.knorm[l][d + 64];
   const int p = a.pos0 + r;
   rope_pair(x0, x1, d, p, a.theta);
-  const size_t row = (size_t)(p % a.cap[l]) * kKV + h * kHead;
+  const size_t row = (size_t)RingRow(p, a.sink, a.cap[l]) * kKV + h * kHead;
   a.kc[l][row + d] = (_Float16)x0;
   a.kc[l][row + d + 64] = (_Float16)x1;
   const float* vr = a.v[l] + (size_t)r * a.ld + h * kHead;
@@ -317,7 +329,8 @@ __global__ void __launch_bounds__(256) k_attn_kv(AttnArgs a) {
             t = threadIdx.x, w = t / 32, l = t % 32;
   const int pos = *a.pos;
   const int lo = max(a.first, max(0, pos - a.window));
-  const int nctx = pos - lo, nkeys = nctx + kBlock;
+  const int np = min(a.pinned, lo);  // pinned keys before the ring's
+  const int nctx = np + pos - lo, nkeys = nctx + kBlock;
   const int nsplits = a.nsplits;
   const int per = ((nkeys + nsplits - 1) / nsplits + 31) / 32 * 32;
   const int k0 = split * per, k1 = min(nkeys, k0 + per);
@@ -353,9 +366,7 @@ __global__ void __launch_bounds__(256) k_attn_kv(AttnArgs a) {
   auto fetch = [&](int t0) {
     const int j = t0 + lk;
     if (j < k1 && j < nctx) {
-      int c = lo + j;
-      if (c >= a.cap)
-        c -= a.cap * (c / a.cap);
+      const int c = RingRow(j < np ? j : lo + j - np, a.sink, a.cap);
       const size_t row = (size_t)c * kKV + kvh * kHead + 16 * lp;
       rk[0] = *(const uint4*)(a.kc + row);
       rk[1] = *(const uint4*)(a.kc + row + 8);
