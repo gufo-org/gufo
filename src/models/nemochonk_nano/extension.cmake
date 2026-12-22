@@ -213,7 +213,7 @@ gufo_extension_target(
 if(TARGET nemochonk_nano_indexer_test)
   add_test(NAME nemochonk_nano.indexer COMMAND nemochonk_nano_indexer_test)
   set_tests_properties(nemochonk_nano.indexer PROPERTIES
-    LABELS "gpu;hip;rdna35;nemochonk_nano")
+    LABELS "gpu;hip;rdna35;nemochonk-nano;nemochonk-nano-gpu")
 endif()
 
 # GPU tool: prefill WMMA GEMMs: row invariance, accuracy against the decode
