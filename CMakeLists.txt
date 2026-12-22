@@ -1376,7 +1376,7 @@ endfunction()
   add_subdirectory(tests/cli/serve)
 
   # Banner glyph choice vs glibc-accepted UTF-8 locale spellings
-  # (src/cli/banner.cpp); drives the binary on a pty, so POSIX only.
+  # (src/cli/dispatch/src/banner.rs); drives the binary on a pty, so POSIX only.
   if (NOT WIN32)
     add_test(NAME banner_locale_test
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli/banner_locale_test.py

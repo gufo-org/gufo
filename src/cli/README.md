@@ -20,9 +20,11 @@ src/cli/
 ├── dispatch/             # Rust dispatcher, parsers and Rust command implementations; C translation shims live in dispatch/cpp
 │   ├── src/banner.rs     # startup banner rendering and locale handling
 │   ├── src/decide.rs     # decide input, validation and request execution
+│   ├── src/diagnose.rs   # diagnose validation, output and exit codes
+│   ├── src/probe.rs      # probe report and GUFO_REQUIRE_* policy
 │   └── src/speak.rs      # speak validation and provider selection
 ├── bench/                # remaining C++ `gufo bench` implementation
-├── diagnose/             # remaining C++ `gufo diagnose` & `gufo probe` implementation
+├── diagnose/             # C++ diagnostic collection behind `gufo diagnose`
 ├── prompt/               # remaining C++ `gufo prompt` & `gufo chat` implementation
 ├── serve/                # serve request to `ServeConfig` translation shim; src/serving/launch runs the server
 ├── transcribe/           # remaining C++ `gufo transcribe` implementation
