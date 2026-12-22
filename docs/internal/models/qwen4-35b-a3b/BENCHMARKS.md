@@ -43,6 +43,40 @@ Q6_K experts change the text). Served greedy MTP over the 11 prompts of
 `docs/internal/models/qwen3.8-27b/artifacts/speculative-corpus.json`
 (256 tokens, one session): geometric mean 93.7 → 94.5 tok/s.
 
+## Decode with a screened head, December 22, 2026
+
+`main` `e355a35d8` against the [screened head, read-ahead and draft
+changes](EXPERIMENTS.md), release builds, gfx1151, one user, `gufo serve` at
+its default settings. Greedy decode tok/s is the geometric mean of seven
+requests, with the same text in both builds:
+
+| File | Drafter | main | Change set | Change |
+| --- | --- | ---: | ---: | ---: |
+| UD-Q4_K_XL | None | 60.12 | 64.26 | +6.9% |
+| UD-Q4_K_XL | MTP | 141.89 | 145.82 | +2.8% |
+| UD-Q4_K_XL | DFlash2 | 134.84 | 141.05 | +4.6% |
+| UD-Q8_K_XL | None | 45.94 | 49.31 | +7.3% |
+| UD-Q8_K_XL | MTP | 109.41 | 109.96 | +0.5% |
+
+Default sampling without a seed, UD-Q4_K_XL with MTP (ten kinds of request ×
+14, `29f0ddc4c` against the revision before the DFlash2 width change): 128.25 →
+144.43 tok/s pooled, +11.7% averaged over the kinds.
+
+`gufo bench -p 2048 -n 96 -r 2 --speculative off`, means of two alternating
+runs:
+
+| File | Depth | main pp2048 | pp2048 | main tg96 | tg96 | Change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| UD-Q4_K_XL | 0 | 3,686 | 3,678 | 60.60 | 64.67 | +6.7% |
+| UD-Q4_K_XL | 8,192 | 3,500 | 3,499 | 58.61 | 62.73 | +7.0% |
+| UD-Q4_K_XL | 32,768 | 3,327 | 3,332 | 58.27 | 62.33 | +7.0% |
+| UD-Q8_K_XL | 0 | 3,454 | 3,447 | 46.28 | 49.64 | +7.3% |
+| UD-Q8_K_XL | 8,192 | 3,409 | 3,404 | 45.09 | 48.59 | +7.8% |
+| UD-Q8_K_XL | 32,768 | 3,236 | 3,237 | 44.91 | 48.31 | +7.6% |
+
+GPU memory after a long prompt: UD-Q4_K_XL with MTP 39.53 → 39.56 GiB,
+UD-Q8_K_XL 53.29 → 53.28.
+
 ## Batched decode series, December 13, 2026
 
 UD-Q4_K_XL with the built-in MTP head and the Q8_0 MTP file (`--sessions 8 --context 262144`), gfx1151 at

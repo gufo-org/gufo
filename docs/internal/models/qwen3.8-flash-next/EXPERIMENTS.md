@@ -1,5 +1,36 @@
 # Qwen3.8 Flash-Next experiments
 
+## Screened head, weight prefetch and draft survival (December 22, 2026)
+
+UD-Q4_K_XL with the shared Q8_0 MTP head, ROCm 10.1, gfx1151, against `main`
+at `e355a35d8` (single steps against the revision before them). Speeds are decode tok/s that `gufo serve llm` reports over HTTP
+at its default settings (29 requests: greedy, sampled, penalties, log
+probabilities, JSON schema, tool calls, two turns, four parallel clients).
+Greedy texts are identical to `main` in every retained row, and so are sampled
+ones without a drafter.
+
+| Experiment | Outcome |
+| --- | --- |
+| Screened output head for greedy and top-k selections: a launch bounds every row from the codes' upper four bits, then computes only the rows that can still be selected. The Q8_0 head is stored with its upper and lower bits in separate planes, in its own bytes | **Retained**. See the compact rows below for the final form and speed. |
+| Screened rows returned as a list of `{token, logit}` entries instead of a 1 MB logit row | **Retained**: the host checks each selection against the list and reads the full row only when the list cannot decide it. It also serves penalties, JSON schemas and tool grammars, which decoded with the full head before: tool call 59.01 → 68.49 (+16.1%), schema 36.33 → 39.61 (+9.0%). When a grammar excludes most of the list, only the logits of the tokens it allows are computed. |
+| The next weights read ahead on the shared expert's stream and in the one-token kernels | **Retained**. With the screen, AR goes from 32.08 to 34.18 (+6.5%), greedy and at the default sampling; requests that need the whole row (top-p or min-p without top-k, log probabilities) gain 1.7–2.1%. |
+| Sparse attention's block selection beside the attention projection when no drafter is loaded | **Retained**: contexts past 2,048 tokens gain as much as short ones (31.51 → 33.57, +6.5%). |
+| MTP chains that end by their estimated survival instead of fixed confidence gates | **Retained**: a logistic fit of the head's confidence, over 15,200 positions of 24 prompts, prices each further draft. The rule is that of [EVICT](https://arxiv.org/abs/2605.00342). Without a seed at the default sampling, ten kinds of request (chat, code, prose, tool calls; thinking on and off) × 10 gain 9.6% on average, from +6.0% ± 1.7 (chat) to +14.6% ± 2.9 (a shell command); this includes the screened head and the sampled drafts below. They draw other texts than on `main`, from the same distribution. Greedy requests gain 2.6% on average, from -2.8% to +9.5%. |
+| Sampled screened rows that end where the request's top-p or min-p cut is settled | **Retained**. The exact pass of a top-20 row computed 11,652 rows on average to keep about 23 (540 recorded head inputs). It now also stops a set distance below the best logit. The host compares the distribution without the missing tokens with the one that has all of them at the threshold: identical bits decide the row, anything else reads the full row. A distance of 10 leaves 3,624 rows, and 1 of 540 inputs undecided. Penalties count against the nominees by the most they can lower a logit. AR at the default sampling without thinking takes 29.29 ms per token instead of 29.49 (greedy 29.27), and top-k 64 takes 29.31 instead of 29.93. |
+| Rows of a sampled exact pass spread over the head instead of neighbouring | **Retained** for selections of more than one token: four top-64 rows take 0.529 ms instead of 2.911 with the cut above. Rejected for greedy selections, whose few rows are neighbours (four rows 0.038 → 0.068 ms). |
+| A threshold for each row from the nominees' own top-p sum | Rejected: 3,732 rows survive against 3,624 for the fixed distance. |
+| Sampled MTP drafts through the greedy drafts' direct launches and sketch head | **Retained**: seeded default sampling gains 1.5% on this model and 3.2% on Qwen4 Q4 (13 prompts each). |
+| DFlash2 proposals read from and written to host memory instead of copied | Retained as a simplification: at most 5 µs per cycle. |
+| Grammar masks built on a worker thread while the GPU runs the pass whose rows they apply to | **Retained**: the mask of a state that allows most tokens takes about 15 ms. Default-sampling tool calls that waited for such masks no longer lose the 4% the screened head cost them; on Qwen4 Q4 all six beat `main` by 3.3–10.0%. |
+| DFlash2 block sizes from the drafter's probability before top-p and min-p, instead of after them | **Retained**. At the default top-p 0.8 without thinking most positions keep a single candidate, so an uncertain draft looked certain. In a trace of 20 prompts with every draft verified (10,056 cycles), 85% of such a request's drafts in the last calibration bin were kept; binned by the uncut probability 99% are. Together with priors refitted on those traces, the costs measured with the screened head and the long-run rate rule Qwen4 uses, a replay gains 4.5% without thinking, 0.8% with it and 1.6% greedy. Served, on other prompts: default sampling +2.7% (120 requests), greedy +0.6% with the same text, four users at once +7.8% ± 3.4 without thinking and +4.2% ± 5.1 with it. With the screened head, default sampling gains 5.7% over `main` (ten kinds of request × 12: 69.06 → 73.23 pooled). |
+| The presence penalty applied to DFlash2's proposals | Rejected: without thinking the default penalty (1.5) costs 3.5% of decode speed, but the overlap of proposal and target rises only from 0.738 to 0.741 at the best strength (7,773 positions). |
+| Vote-routed expert launch for two tokens | Rejected: slower than the two one-token launches. |
+| Penalties applied to greedy MTP drafts, draft temperature calibration, an n-gram correction of the drafts, richer planner features | Rejected: no gain over the survival rule in replays of the same traces. |
+| Fixed gates retuned (0.5–0.95) | Rejected: at most +1.4%. |
+| Three, four, five or eight server queues instead of two | Rejected: no gain; the third stream's launches interleave with the first's. |
+| Prefetching both the QKV projection and the block index in sparse layers, or the index alone | Rejected: slower than the QKV projection alone. |
+| Two-bit screen, or bounds from a subspace of the head | Rejected: too many rows survive. |
+
 ## TP=2 follow-ups (December 15, 2026)
 
 Measured on a Q8_0 + shared-Q8_0 MTP pair (two Strix Halo hosts, two USB4
