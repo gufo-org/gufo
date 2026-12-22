@@ -214,12 +214,15 @@ restarts. Two rules keep the parents of your copy equal to the listing's:
   left, for example when it moves from RAM to disk.
 
 A shorter prefix first stored after a longer checkpoint does not become that
-one's parent until the longer one is stored again or the server restarts. On
-`lagged` (the server no longer holds the events you
-missed) or `CacheCleared`, drop your copy and list again; the stream goes on,
-so skip its events whose `id` is at or below the new listing's `sequence`.
-The stream starts with a `hello` event; a different `instance` there means
-the server restarted.
+one's parent until the longer one is stored again or the server restarts.
+After a restart, a checkpoint on disk that added an image may name an ancestor
+from before its earlier images, or `null`.
+
+On `lagged` (the server no longer holds the events you missed) or
+`CacheCleared`, drop your copy and list again; the stream goes on, so skip its
+events whose `id` is at or below the new listing's `sequence`. The stream
+starts with a `hello` event; a different `instance` there means the server
+restarted.
 
 Neither route shows tokens or prompt text, and ids are keyed hashes, so a
 client that only reads these routes can't tell whether a prompt it guesses

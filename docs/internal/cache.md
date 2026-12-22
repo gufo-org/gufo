@@ -1244,7 +1244,13 @@ no source exists, and each cache pays one null pointer in `Events`.
   random per process without a disk cache.
 - **Parents.** At first store, one pass over the tokens takes the prefix
   digest at every depth another content of the partition ends; the deepest
-  match whose input identity is empty or equal becomes the parent. Removing
+  match with the child's input identity at that depth becomes the parent, so
+  an image after the parent's boundary does not matter and a different one
+  before it does. A capture tells the reporter those identities
+  (`Events::Describe`, the latest 64 captures with inputs), because
+  checkpoints and manifests keep only the identity at their own boundary.
+  A disk record replayed at startup has no others: its parent then needs the
+  same identity or none, so it may be a shallower ancestor. Removing
   a content from every tier hands its children its own parent. The log keeps
   the last 256 to 512 contents that left as links between the others, so a
   content that returns (an exact replacement, a demotion written to disk

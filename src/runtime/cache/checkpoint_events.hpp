@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -75,6 +76,11 @@ struct CheckpointFacts {
   std::uint64_t bytes{};
   // Unix seconds of the last store or restore; 0 for now.
   std::int64_t used_at{};
+  // The input identity at every boundary of the request that captured the
+  // checkpoint, when known: a parent then needs the identity at its own
+  // boundary, so inputs that came later do not matter. Without it a parent
+  // needs `input` or none.
+  std::function<std::span<const std::uint8_t>(Rows)> input_at{};
 };
 
 // The listing and the bounded event ring. Producers (cache sources) append

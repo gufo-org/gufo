@@ -476,6 +476,24 @@ void CheckpointEventSource::Stored(CheckpointTier tier, std::uint64_t internal,
     const auto prefix = hash.Finish();
     const auto id = IdFrom(prefix, facts);
     const auto input = InputDigest(facts.input);
+    struct InputAt {
+      bool has_input{};
+      ContentKey digest{};
+    };
+    std::vector<InputAt> inputs;
+    if (facts.input_at) {
+      inputs.reserve(depths.size());
+      std::span<const std::uint8_t> last;
+      for (const auto depth : depths) {
+        const auto at = facts.input_at(depth);
+        // Depths between two inputs share one identity.
+        inputs.push_back(!inputs.empty() && at.data() == last.data() &&
+                                 at.size() == last.size()
+                             ? inputs.back()
+                             : InputAt{!at.empty(), InputDigest(at)});
+        last = at;
+      }
+    }
     const auto used_at = facts.used_at ? facts.used_at : Now();
 
     const std::lock_guard lock(log.mutex_);
@@ -485,8 +503,15 @@ void CheckpointEventSource::Stored(CheckpointTier tier, std::uint64_t internal,
     std::vector<ContentId> children;
     if (content == log.contents_.end() || !content->second.Held()) {
       // The deepest known content this one extends: a prefix of its tokens,
-      // with no input identity or the same one. A former content stands in
+      // with the input identity it had there. A former content stands in
       // only when it leads to the deepest retained one.
+      const auto accepts = [&](const CheckpointEventLog::Content& peer,
+                               std::size_t i) {
+        if (facts.input_at)
+          return peer.has_input == inputs[i].has_input &&
+                 peer.input == inputs[i].digest;
+        return !peer.has_input || (!facts.input.empty() && peer.input == input);
+      };
       std::optional<ContentId> link, retained;
       if (const auto by = log.depths_.find(facts.partition);
           by != log.depths_.end())
@@ -494,9 +519,7 @@ void CheckpointEventSource::Stored(CheckpointTier tier, std::uint64_t internal,
           auto [first, last] = by->second.equal_range(depths[i]);
           for (; first != last && !retained; ++first) {
             const auto& peer = log.contents_.at(first->second);
-            if (peer.prefix != prefixes[i] ||
-                (peer.has_input &&
-                 !(!facts.input.empty() && peer.input == input)))
+            if (peer.prefix != prefixes[i] || !accepts(peer, i))
               continue;
             if (peer.Held())
               retained = first->second;

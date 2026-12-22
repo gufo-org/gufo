@@ -15,6 +15,7 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <span>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -296,6 +297,58 @@ void ReturningContentTakesItsChildrenBack() {
   assert(parent(idd) == source.IdOf(learned.Facts()));
 }
 
+// A checkpoint stored with its request's input identities finds the parent
+// before an image it added; a different earlier image is no ancestor.
+void ParentsMatchInputsAtTheirBoundary() {
+  auto log = std::make_shared<CheckpointEventLog>();
+  CheckpointEventSource source(log, Key(1));
+  const auto all = Tokens(500);
+  const auto parent = [&](const Prompt& prompt) {
+    const auto listing = log->List();
+    return Find(listing, source.IdOf(prompt.Facts()), kRam)->parent;
+  };
+  std::uint64_t next = 0;
+  // Images start at 150 and 350: the text before the first, the first, both.
+  const auto store = [&](const Prompt& prompt, std::uint8_t first) {
+    const std::vector<std::uint8_t> one{first};
+    auto facts = prompt.Facts();
+    facts.input_at = [&](Rows count) -> std::span<const std::uint8_t> {
+      if (count <= 150)
+        return {};
+      return count <= 350 ? std::span(one) : std::span(prompt.input);
+    };
+    source.Stored(kRam, ++next, facts);
+  };
+  const auto a = Prefix(all, 100);
+  auto b = Prefix(all, 200), c = Prefix(all, 300), d = Prefix(all, 400);
+  b.input = c.input = {1};
+  d.input = {1, 2};
+  source.Stored(kRam, ++next, a.Facts());
+  store(b, 1);
+  // The image after the parent's boundary.
+  assert(parent(b) == source.IdOf(a.Facts()));
+  store(c, 1);
+  assert(parent(c) == source.IdOf(b.Facts()));
+  store(d, 1);
+  assert(parent(d) == source.IdOf(c.Facts()));
+  // Another first image under the same tokens: only the text is shared.
+  auto e = Prefix(all, 450);
+  e.input = {9, 2};
+  store(e, 9);
+  assert(parent(e) == source.IdOf(a.Facts()));
+  // The same two images again.
+  auto f = Prefix(all, 500);
+  f.input = d.input;
+  store(f, 1);
+  assert(parent(f) == source.IdOf(d.Facts()));
+  // Leaving for the disk, whose records carry no other boundary, keeps it.
+  source.Removed(kRam, 4, "byte_capacity");
+  source.Stored(kDisk, 4, d.Facts());
+  const auto listing = log->List();
+  assert(Find(listing, source.IdOf(d.Facts()), kDisk)->parent ==
+         source.IdOf(c.Facts()));
+}
+
 void LateShorterPrefixIsNotAParent() {
   auto log = std::make_shared<CheckpointEventLog>();
   CheckpointEventSource source(log, Key(1));
@@ -536,6 +589,7 @@ int main() {
   OneContentInBothTiers();
   ParentIsNearestRetainedAncestor();
   ReturningContentTakesItsChildrenBack();
+  ParentsMatchInputsAtTheirBoundary();
   LateShorterPrefixIsNotAParent();
   CopiesFollowRandomHistories();
   FormerContentsAreBounded();
