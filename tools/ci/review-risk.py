@@ -278,17 +278,24 @@ def include_graph(root=ROOT):
     return closure
 
 
+GUFO_ADD_TEST_KEYWORDS = {"SOURCES", "LIBS", "INCLUDES", "LABELS", "ARGS", "TIMEOUT", "PROCESSORS",
+                          "SKIP_RETURN_CODE", "PROPERTIES"}
+
+
 def cmake_tests(root=ROOT):
     """Map each CTest name to its test sources and labels."""
     executables, tests, labels = {}, {}, collections.defaultdict(set)
     files = [root / "CMakeLists.txt", *root.glob("cmake/*.cmake"), *root.glob("tests/**/CMakeLists.txt"),
              *root.glob("src/**/CMakeLists.txt")]
+    parsed = []
     for cmake in files:
         text = re.sub(r"#[^\n]*", "", cmake.read_text(errors="ignore"))
         here = cmake.parent.relative_to(root).as_posix()
 
-        def resolve(token):
-            token = token.replace("${PROJECT_SOURCE_DIR}/", "").replace("${CMAKE_SOURCE_DIR}/", "")
+        def resolve(token, here=here):
+            for prefix in ("${PROJECT_SOURCE_DIR}/", "${CMAKE_SOURCE_DIR}/"):
+                if token.startswith(prefix):
+                    return token[len(prefix):]
             if token.startswith("${CMAKE_CURRENT_SOURCE_DIR}/"):
                 token = token.split("/", 1)[1]
                 return token if here == "." else f"{here}/{token}"
@@ -296,7 +303,22 @@ def cmake_tests(root=ROOT):
 
         for name, body in re.findall(r"add_executable\(\s*(\S+)\s+([^)]*)\)", text):
             executables[name] = {resolve(t) for t in body.split() if "." in t}
+        # gufo_add_test(<name> SOURCES ... LABELS ...) (cmake/GufoTests.cmake)
+        for name, body in re.findall(r"\bgufo_add_test\(\s*([\w.-]+)\s+([^)]*)\)", text):
+            sections, key = collections.defaultdict(list), None
+            for token in body.split():
+                if token in GUFO_ADD_TEST_KEYWORDS:
+                    key = token
+                elif key:
+                    sections[key].append(token)
+            executables[name] = {resolve(t) for t in sections["SOURCES"] if "." in t}
+            tests[name] = set(executables[name])
+            labels[name] |= set(sections["LABELS"])
+        parsed.append((text, resolve))
+    for text, resolve in parsed:
         for name, body in re.findall(r"add_test\(\s*NAME\s+(\S+)\s+COMMAND\s+([^)]*)\)", text):
+            if name.startswith("${"):  # a helper's own registration
+                continue
             sources = set()
             for token in body.split():
                 exe = re.sub(r"\$<TARGET_FILE:([^>]+)>", r"\1", token)
