@@ -1244,21 +1244,27 @@ endfunction()
 
   # The suite covers the DeepSeek V4.1 chat template and tool dialect, so it
   # needs the deepseek41flash extension's host target.
+  # openai_chat.cpp comes from gufo_http: this test compiles no second copy.
+  gufo_add_test(openai_chat_test
+    SOURCES tests/serving/api/openai_chat_test.cpp
+      tests/serving/api/openai_chat_tool_choice_test.cpp
+      tests/serving/api/openai_chat_sampling_test.cpp
+      tests/serving/api/openai_chat_request_test.cpp
+      tests/serving/api/openai_chat_native_tools_test.cpp
+      tests/serving/api/openai_chat_responses_test.cpp
+      tests/serving/api/openai_chat_streaming_test.cpp
+    LIBS gufo_core gufo_logging gufo_http ${GUFO_QWEN_FAMILY_LIBRARIES}
+    LABELS cpu server api openai streaming tools
+    DISCOVER)
   if (TARGET gufo_deepseek41flash)
-    # openai_chat.cpp comes from gufo_http, and the DeepSeek tool-call scanner
-    # and chat template from the extension's CPU-only host target: this test
-    # compiles no second copy of any of them.
-    gufo_add_test(openai_chat_test
-      SOURCES tests/serving/api/openai_chat_test.cpp
-        tests/serving/api/openai_chat_tool_choice_test.cpp
-        tests/serving/api/openai_chat_sampling_test.cpp
-        tests/serving/api/openai_chat_request_test.cpp
-        tests/serving/api/openai_chat_native_tools_test.cpp
-        tests/serving/api/openai_chat_responses_test.cpp
-        tests/serving/api/openai_chat_streaming_test.cpp
+    # The same chat API cases with DeepSeek V4.1's tool dialect and chat
+    # template, from the extension's CPU-only host target. It needs gufo_http,
+    # which extensions cannot link, so it is registered here.
+    gufo_add_test(deepseek41flash_openai_chat_test
+      SOURCES src/models/deepseek41flash/tests/openai_chat_test.cpp
       LIBS gufo_core gufo_logging gufo_http gufo_deepseek41flash
         ${GUFO_QWEN_FAMILY_LIBRARIES}
-      LABELS cpu server api openai streaming tools
+      LABELS cpu server api openai tools deepseek41flash
       DISCOVER)
   endif()
 

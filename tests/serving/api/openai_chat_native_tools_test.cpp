@@ -1,214 +1,28 @@
-#include "tests/serving/api/openai_chat_test_support.hpp"
 #include "tests/support/doctest.hpp"
+#include "tests/support/openai_chat_test_support.hpp"
 
 namespace {
 
 TEST_CASE("TestStopInsideToolArguments") {
-  using Finish = gufo::server::TextGenerationBackend::FinishReason;
-  for (const bool stream : {false, true}) {
-    for (const bool thinking : {false, true}) {
-      for (const bool deepseek : {false, true}) {
-        // A native dialect streams partial arguments as they arrive
-        // (TestIncrementalToolArguments); this covers what a stop withholds
-        // from buffered native and from JSON-fallback output.
-        if (deepseek && stream)
-          continue;
-        for (const bool earlier_call : {false, true}) {
-          FakeBackend backend;
-          backend.Use(deepseek ? Dialect::kDeepSeek : Dialect::kJson);
-          backend.finish_reason = Finish::kStopSequence;
-          backend.stop_sequence = "STOP";
-          // DeepSeek calls share one block: an earlier call is a complete
-          // invocation before the unfinished one.
-          const std::string earlier =
-              deepseek ? "<｜DSML｜ invoke name=\"f\"></｜DSML｜ invoke>"
-                       : "<tool_call><function=f></function></tool_call>";
-          const std::string raw =
-              deepseek ? "<｜DSML｜ calls>" + (earlier_call ? earlier : "") +
-                             "<｜DSML｜ invoke name=\"f\">"
-                             "<｜DSML｜ parameter name=\"text\" "
-                             "string=\"true\">partial-"
-                       : (earlier_call ? earlier : "") +
-                             "<tool_call><function=f><parameter=text>partial-";
-          backend.pieces = {"safe"};
-          // Constrained reasoning must close before a tool can start.
-          if (thinking)
-            backend.pieces.emplace_back("</think>");
-          // Exercise splits inside XML delimiters and multibyte DSML tags.
-          for (const char byte : raw)
-            backend.pieces.emplace_back(1, byte);
-          auto body = gufo::json::parse(
-              R"({"model":"test-model","messages":[{"role":"user","content":"call f"}],
-                  "tools":[{"type":"function","function":{"name":"f","parameters":{}}}],
-                  "tool_choice":"required","stop":"STOP"})");
-          body["stream"] = stream;
-          body["chat_template_kwargs"] = gufo::json::Value::object();
-          body["chat_template_kwargs"]["enable_thinking"] = thinking;
-          const auto response =
-              gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
-          Expect(response.status == 200,
-                 "a stop inside a tool argument succeeds");
-          std::string output = response.body;
-          if (response.streaming_body)
-            response.streaming_body([&](std::string_view piece) {
-              output += piece;
-              return true;
-            });
-          Expect(output.find("partial-") == std::string::npos &&
-                     output.find("<tool_call>") == std::string::npos &&
-                     output.find("DSML") == std::string::npos,
-                 "unfinished tool markup is never emitted as ordinary content");
-          Expect((output.find("\"tool_calls\":") != std::string::npos) ==
-                     earlier_call,
-                 "only calls completed before the stop can be emitted");
-          Expect(
-              output.find("\"finish_reason\":\"stop\"") != std::string::npos &&
-                  output.find(thinking ? "\"reasoning_content\":\"safe\""
-                                       : "\"content\":\"safe\"") !=
-                      std::string::npos,
-              "preceding text and reasoning survive interrupted calls");
-        }
+  for (const bool stream : {false, true})
+    for (const bool thinking : {false, true})
+      for (const bool earlier_call : {false, true}) {
+        const std::string earlier =
+            "<tool_call><function=f></function></tool_call>";
+        CheckStopInsideToolArguments(
+            Dialect::kJson, stream, thinking, earlier_call,
+            (earlier_call ? earlier : "") +
+                "<tool_call><function=f><parameter=text>partial-",
+            "<tool_call>");
       }
-    }
-  }
 }
 
 TEST_CASE("TestNativeToolImplicitReasoningEnd") {
-  using Format = Dialect;
-  using Finish = gufo::server::TextGenerationBackend::FinishReason;
-  for (const auto format : {Format::kQwen, Format::kDeepSeek}) {
-    const bool qwen = format == Format::kQwen;
-    const std::string call =
-        qwen ? "<tool_call>\n<function=read>\n<parameter=path>\nfile.txt\n"
-               "</parameter>\n</function>\n</tool_call>"
-             : "<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"read\">\n"
-               "<｜DSML｜ parameter name=\"path\" string=\"true\">file.txt"
-               "</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls>";
-    for (const bool responses : {false, true})
-      for (const bool stream : {false, true})
-        for (const bool quoted : {false, true})
-          for (const bool interrupted : {false, true}) {
-            const std::string thought = quoted ? "Example:\n```xml\n" + call +
-                                                     "\n```\nRead the file.\n\n"
-                                               : "Read the file.\n\n";
-            const std::string text =
-                thought + (quoted ? "</think>" : "") +
-                (interrupted ? call.substr(0, call.find("file.txt") + 4)
-                             : call);
-            // llama.cpp treats the two newlines before a DeepSeek call as
-            // TC_SEPARATOR, including when the model omitted </think>.
-            const std::string expected_thought =
-                qwen || quoted ? thought
-                               : thought.substr(0, thought.size() - 2);
-            auto body = gufo::json::parse(R"({
-              "model":"test-model","messages":[{"role":"user","content":"read the file"}],
-              "reasoning_effort":"low","tool_choice":"required","parallel_tool_calls":false,
-              "tools":[{"type":"function","function":{"name":"read","parameters":{
-                "type":"object","properties":{"path":{"type":"string"}},
-                "required":["path"],"additionalProperties":false}}}]})");
-            body["stream"] = stream;
-            FakeBackend backend;
-            backend.Use(format);
-            backend.finish_reason =
-                interrupted ? Finish::kLength : Finish::kStop;
-            for (const char byte : text)
-              backend.pieces.emplace_back(1, byte);
-            gufo::server::HttpResponse response;
-            if (responses) {
-              auto flat = *body["tools"].items()[0].find("function");
-              flat["type"] = "function";
-              body["tools"] = gufo::json::Value::array();
-              body["tools"].push_back(std::move(flat));
-              gufo::server::ChatRequest chat;
-              chat.reasoning.enabled = true;
-              Expect(!gufo::server::ParseOpenAiResponseControls(body, &chat),
-                     "implicit tool fixture has valid Responses controls");
-              response = gufo::server::CreateOpenAiResponse(
-                  Request(body.dump()), backend, chat, 512, {}, stream);
-            } else {
-              response =
-                  gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
-            }
-            Expect(response.status == 200,
-                   "implicit native tool request succeeds");
-            gufo::json::Value result;
-            std::string streamed_reasoning, streamed_content;
-            std::string streamed_arguments, finish;
-            if (!stream)
-              result = gufo::json::parse(response.body);
-            else
-              response.streaming_body([&](std::string_view piece) {
-                if (piece == "data: [DONE]\n\n")
-                  return true;
-                const auto event =
-                    gufo::json::parse(piece.substr(piece.find("data: ") + 6));
-                if (responses) {
-                  if (event.member_str("type") ==
-                      "response.reasoning_summary_text.delta")
-                    streamed_reasoning += event.member_str("delta");
-                  if (event.member_str("type") == "response.output_text.delta")
-                    streamed_content += event.member_str("delta");
-                  if (event.member_str("type") == "response.completed" ||
-                      event.member_str("type") == "response.incomplete")
-                    result = *event.find("response");
-                } else if (const auto* choices = event.find("choices")) {
-                  for (const auto& choice : choices->items()) {
-                    if (!choice.member_str("finish_reason").empty())
-                      finish = choice.member_str("finish_reason");
-                    if (const auto* delta = choice.find("delta")) {
-                      streamed_reasoning +=
-                          delta->member_str("reasoning_content");
-                      streamed_content += delta->member_str("content");
-                      if (const auto* tools = delta->find("tool_calls"))
-                        for (const auto& tool : tools->items())
-                          streamed_arguments +=
-                              tool.find("function")->member_str("arguments");
-                    }
-                  }
-                }
-                return true;
-              });
-            std::string reasoning, content;
-            std::size_t calls = 0;
-            if (responses) {
-              for (const auto& item : result.find("output")->items()) {
-                if (item.member_str("type") == "function_call") {
-                  calls += item.member_str("status") == "completed";
-                  streamed_arguments = item.member_str("arguments");
-                }
-                for (const auto* field : {"summary", "content"})
-                  if (const auto* parts = item.find(field))
-                    for (const auto& part : parts->items())
-                      (std::string_view(field) == "summary" ? reasoning
-                                                            : content) +=
-                          part.member_str("text");
-              }
-            } else if (!stream) {
-              const auto& message =
-                  *result.find("choices")->items()[0].find("message");
-              reasoning = message.member_str("reasoning_content");
-              content = message.member_str("content");
-              if (const auto* tools = message.find("tool_calls"))
-                calls = tools->size();
-            } else {
-              reasoning = streamed_reasoning;
-              content = streamed_content;
-              calls = finish == "tool_calls";
-            }
-            Expect(calls == (interrupted ? 0u : 1u),
-                   "only a complete unquoted native call is invoked");
-            if (stream && interrupted)
-              Expect(streamed_arguments == R"({"path":"file)",
-                     "an interrupted call retains only its unfinished prefix");
-            Expect(content.empty() && reasoning == expected_thought,
-                   "implicit call markup is not leaked into either output "
-                   "channel");
-            if (stream)
-              Expect(streamed_content.empty() &&
-                         streamed_reasoning == expected_thought,
-                     "implicit reasoning boundary is correct during streaming");
-          }
-  }
+  CheckNativeToolImplicitReasoningEnd(
+      Dialect::kQwen,
+      "<tool_call>\n<function=read>\n<parameter=path>\nfile.txt\n"
+      "</parameter>\n</function>\n</tool_call>",
+      false);
 }
 
 // MiMo's grammar ends reasoning at its compact header <tool_call><function=,
@@ -545,153 +359,16 @@ TEST_CASE("TestToolMarkersWhenToolsDisabled") {
 }
 
 TEST_CASE("TestNativeToolTransports") {
-  using gufo::json::Value;
-  using Finish = gufo::server::TextGenerationBackend::FinishReason;
-  const std::string literal =
-      " <think>literal</think><tool_call></tool_call>"
-      "<tool_call>{\"name\":\"f\",\"arguments\":{\"text\":\"nested\"}}</"
-      "tool_call>"
-      "<｜DSML｜ calls><｜DSML｜ invoke name=\"f\"></｜DSML｜ invoke>"
-      "</｜DSML｜ calls>"
-      "</function></｜DSML｜ invoke> \"42\" \\\nπ🦉\n \r";
-  auto args = Value::object();
-  args["text"] = literal;
-  const std::vector<std::string> calls{
-      "<tool_call>\n<function=f>\n<parameter=text>\n" + literal +
-          "\n</parameter>\n</function>\n</tool_call>",
-      "<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"f\">\n"
-      "<｜DSML｜ parameter name=\"text\" string=\"true\">" +
-          literal +
-          "</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n"
-          "</｜DSML｜ calls>",
-      "<tool_call>{\"name\":\"f\",\"arguments\":" + args.dump() +
-          "}</tool_call>"};
-  for (const auto& call : calls)
-    for (bool thinking : {false, true})
-      for (bool stream : {false, true})
-        for (bool parallel : {false, true})
-          for (bool responses : {false, true})
-            for (bool constrained : {false, true}) {
-              auto body = gufo::json::parse(R"({
-              "model":"test-model","messages":[{"role":"user","content":"call f"}],
-              "tools":[{"type":"function","function":{"name":"f","strict":false,
-                "parameters":{"type":"object","properties":{"text":{"type":"string"}},
-                "required":["text"],"additionalProperties":false}}}],
-              "tool_choice":"required"})");
-              body["stream"] = stream;
-              body["parallel_tool_calls"] = parallel;
-              body["tool_choice"] = constrained ? "required" : "auto";
-              body["chat_template_kwargs"]["enable_thinking"] = thinking;
-              FakeBackend backend;
-              // The JSON fallback parses only Qwen calls: DeepSeek calls need
-              // their registered dialect.
-              if (call.starts_with("<｜DSML｜ calls>"))
-                backend.Use(Dialect::kDeepSeek);
-              else if (constrained)
-                backend.Use(Dialect::kQwen);
-              const auto raw =
-                  (thinking ? "Reasoning.</think>" : "") + call + " \n";
-              for (char byte : raw)
-                backend.pieces.emplace_back(1, byte);
-              gufo::server::HttpResponse response;
-              if (responses) {
-                // Exercise the actual flat Responses function shape.
-                auto flat = *body["tools"].items()[0].find("function");
-                flat["type"] = "function";
-                body["tools"] = Value::array();
-                body["tools"].push_back(std::move(flat));
-                gufo::server::ChatRequest chat;
-                chat.reasoning.enabled = thinking;
-                Expect(!gufo::server::ParseOpenAiResponseControls(body, &chat),
-                       "Responses shares tool controls");
-                response = gufo::server::CreateOpenAiResponse(
-                    Request(body.dump()), backend, chat, 256, {}, stream);
-              } else {
-                response = gufo::server::HandleOpenAiChat(Request(body.dump()),
-                                                          backend);
-              }
-              Expect(response.status == 200, "native tool request succeeds");
-              std::vector<Value> output;
-              if (stream) {
-                response.streaming_body([&](std::string_view chunk) {
-                  auto pos = chunk.find("data: ");
-                  if (pos != std::string_view::npos &&
-                      !chunk.substr(pos + 6).starts_with("[DONE]"))
-                    output.push_back(gufo::json::parse(chunk.substr(pos + 6)));
-                  return true;
-                });
-              } else {
-                output.push_back(gufo::json::parse(response.body));
-              }
-              std::string arguments, reasoning;
-              std::size_t call_count = 0;
-              for (const auto& event : output) {
-                if (responses) {
-                  if (event.member_str("type") ==
-                      "response.function_call_arguments.done")
-                    Expect(event.member_str("name") == "f" &&
-                               event.member_str("arguments") == args.dump(),
-                           "Responses argument completion identifies the "
-                           "function");
-                  const auto* result = stream ? event.find("response") : &event;
-                  if (result && result->member_str("status") == "completed")
-                    for (const auto& item : result->find("output")->items())
-                      if (item.member_str("type") == "function_call") {
-                        ++call_count;
-                        arguments = item.member_str("arguments");
-                      }
-                } else if (const auto* choices = event.find("choices")) {
-                  for (const auto& choice : choices->items()) {
-                    const auto* message =
-                        choice.find(stream ? "delta" : "message");
-                    if (!message)
-                      continue;
-                    reasoning += message->member_str("reasoning_content");
-                    if (const auto* tools = message->find("tool_calls"))
-                      for (const auto& tool : tools->items()) {
-                        call_count += !stream || !tool.member_str("id").empty();
-                        arguments +=
-                            tool.find("function")->member_str("arguments");
-                      }
-                  }
-                }
-              }
-              Expect(call_count == 1 && arguments == args.dump(),
-                     "native and JSON arguments survive both API transports");
-              Expect(
-                  backend.last_request.constrained_tools,
-                  "automatic non-strict tools also bind decoding constraints");
-              Expect(reasoning.find("literal") == std::string::npos,
-                     "argument tags never enter reasoning");
-            }
-  for (const auto& call : calls)
-    for (const auto finish : {Finish::kLength, Finish::kStopSequence})
-      for (std::size_t length = 0; length < call.size(); ++length) {
-        FakeBackend backend;
-        if (call.starts_with("<｜DSML｜ calls>"))
-          backend.Use(Dialect::kDeepSeek);
-        backend.pieces = {call.substr(0, length)};
-        backend.finish_reason = finish;
-        auto body = gufo::json::parse(R"({
-        "model":"test-model","messages":[{"role":"user","content":"call f"}],
-        "tool_choice":"required","tools":[{"type":"function","function":{
-          "name":"f","parameters":{}}}]})");
-        const auto result =
-            gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
-        Expect(result.status == 200, "tool truncation terminates successfully");
-        const auto output = gufo::json::parse(result.body);
-        const auto* emitted =
-            output.find("choices")->items()[0].find("message")->find(
-                "tool_calls");
-        // A DSML invocation may finish before its outer list closes. Never
-        // recover a nested literal call from a truncated argument.
-        if (emitted)
-          Expect(emitted->size() == 1 &&
-                     emitted->items()[0]
-                             .find("function")
-                             ->member_str("arguments") == args.dump(),
-                 "every native truncation preserves complete arguments only");
-      }
+  const auto& literal = NativeTransportsLiteral();
+  const auto args = NativeTransportsArguments();
+  for (const auto& call :
+       {"<tool_call>\n<function=f>\n<parameter=text>\n" + literal +
+            "\n</parameter>\n</function>\n</tool_call>",
+        "<tool_call>{\"name\":\"f\",\"arguments\":" + args.dump() +
+            "}</tool_call>"}) {
+    CheckNativeToolTransport(call, std::nullopt);
+    CheckNativeToolTruncations(call, std::nullopt);
+  }
 }
 
 TEST_CASE("TestJsonToolStringOwnership") {
@@ -820,515 +497,41 @@ TEST_CASE("TestJsonToolStringOwnership") {
 }
 
 TEST_CASE("TestNativeToolDialectSelection") {
-  using gufo::json::Value;
-  using gufo::sampling::JsonConstraint;
-  using Format = Dialect;
-  const auto native_call = [](Format format, std::string_view path) {
-    if (format == Format::kDeepSeek)
-      return "<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"read\">\n"
-             "<｜DSML｜ parameter name=\"path\" string=\"true\">" +
-             std::string(path) +
-             "</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n"
-             "</｜DSML｜ calls>";
+  const auto qwen_call = [](std::string_view path) {
     return "<tool_call>\n<function=read>\n<parameter=path>\n" +
            std::string(path) + "\n</parameter>\n</function>\n</tool_call>";
   };
-  // The JSON fallback leaves text before <tool_call> unconstrained, and
-  // parses only Qwen calls there: a DeepSeek call is visible text.
-  {
-    auto schema = gufo::json::parse(R"({"type":"object",
-    "properties":{"path":{"type":"string","pattern":"^[a-z.]+$"}},
-    "required":["path"],"additionalProperties":false})");
-    // A native runner keeps DSML for this schema; the JSON-envelope runner
-    // below is the remaining fallback syntax.
-    Expect(ToolParameters(schema, false, Format::kDeepSeek) != nullptr,
-           "patterned string keeps native tool framing");
-    auto body = gufo::json::parse(R"({
-    "model":"test-model","reasoning_effort":"none",
-    "messages":[{"role":"user","content":"Read fixture.xml."}],
-    "tool_choice":"auto","tools":[{"type":"function","function":{
-      "name":"read","strict":false}}]})");
-    auto tool = body["tools"].items()[0];
-    tool["function"]["parameters"] = schema;
-    body["tools"] = Value::array();
-    body["tools"].push_back(std::move(tool));
-    for (const bool stream : {false, true}) {
-      body["stream"] = stream;
-      FakeBackend backend;
-      backend.Use(Format::kJson);
-      backend.pieces = {native_call(Format::kDeepSeek, "fixture.xml")};
-      const auto response =
-          gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
-      Expect(response.status == 200, "JSON fallback request succeeds");
-      std::string content;
-      std::vector<std::string> arguments;
-      const auto collect = [&](const Value& event) {
-        for (const auto& choice : event.find("choices")->items()) {
-          const auto* message = choice.find(stream ? "delta" : "message");
-          content += message->member_str("content");
-          if (const auto* calls = message->find("tool_calls"))
-            for (const auto& item : calls->items())
-              arguments.push_back(
-                  item.find("function")->member_str("arguments"));
-        }
-      };
-      if (stream) {
-        response.streaming_body([&](std::string_view chunk) {
-          const auto payload = chunk.substr(chunk.find("data: ") + 6);
-          if (!payload.starts_with("[DONE]"))
-            collect(gufo::json::parse(payload));
-          return true;
-        });
-      } else {
-        collect(gufo::json::parse(response.body));
-      }
-      Expect(arguments.empty(),
-             "a DeepSeek call under the JSON fallback is not a call");
-      Expect(content == native_call(Format::kDeepSeek, "fixture.xml"),
-             "a DeepSeek call under the JSON fallback stays visible content");
-    }
-  }
-  for (const auto format : {Format::kQwen, Format::kDeepSeek}) {
-    const auto schema = gufo::json::parse(R"({"type":"object",
-    "properties":{"path":{"type":"string"}},
-    "required":["path"],"additionalProperties":false})");
-    const auto parameters = ToolParameters(schema, false, format);
-    Expect(parameters != nullptr, "file tool has a supported wire format");
-    const auto grammar =
-        WithTools(nullptr, {{"read", parameters}}, false, true, format);
-    const std::string call = native_call(format, "fixture.xml");
-    const auto foreign =
-        format == Format::kDeepSeek ? Format::kQwen : Format::kDeepSeek;
-    // As in llama.cpp, calls end the output in both formats.
-    const std::string suffix;
-    for (const std::string& prefix :
-         {std::string{"The XML root is `<tool_calls></tool_calls>`.\n"},
-          std::string{"The foreign wrapper is `"} +
-              (foreign == Format::kQwen ? "<tool_call>" : "<｜DSML｜ calls>") +
-              "`.\n",
-          "Example syntax:\n" + native_call(foreign, "example.xml") +
-              "\nNow inspect the fixture.\n"}) {
-      const auto raw = prefix + call + suffix;
-      auto state = grammar->Start();
-      for (const unsigned char byte : raw)
-        state = grammar->Advance(state, byte);
-      Expect(grammar->Complete(state),
-             "foreign visible literals and the actual call satisfy the "
-             "production tool grammar");
-      for (const bool responses : {false, true}) {
-        for (const bool stream : {false, true}) {
-          auto body = gufo::json::parse(R"({
-          "model":"test-model","reasoning_effort":"none",
-          "messages":[{"role":"user","content":"Inspect fixture.xml and its tool_calls root element."}],
-          "tool_choice":"auto","tools":[{"type":"function","function":{
-            "name":"read","strict":false}}]})");
-          auto tool = body["tools"].items()[0];
-          tool["function"]["parameters"] = schema;
-          body["tools"] = Value::array();
-          body["tools"].push_back(std::move(tool));
-          body["stream"] = stream;
-          FakeBackend backend;
-          backend.Use(format);
-          for (const char byte : raw)
-            backend.pieces.emplace_back(1, byte);
-          gufo::server::HttpResponse response;
-          if (responses) {
-            gufo::server::ChatRequest chat;
-            chat.reasoning.enabled = false;
-            Expect(!gufo::server::ParseOpenAiResponseControls(body, &chat),
-                   "Responses accepts the file tool");
-            response = gufo::server::CreateOpenAiResponse(
-                Request(body.dump()), backend, chat, 256, {}, stream);
-          } else {
-            response =
-                gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
-          }
-          Expect(response.status == 200, "native file tool request succeeds");
-          // A later backend configuration must not change an admitted stream's
-          // format. The fake snapshots this metadata on its GenerationRequest.
-          backend.tool_format.reset();
-          backend.tool_dialect.reset();
-          std::string content;
-          std::vector<std::string> arguments;
-          const auto collect = [&](const Value& event) {
-            if (responses) {
-              const auto* result = stream ? event.find("response") : &event;
-              if (!result || result->member_str("status") != "completed")
-                return;
-              for (const auto& item : result->find("output")->items()) {
-                if (item.member_str("type") == "function_call")
-                  arguments.push_back(item.member_str("arguments"));
-                else if (item.member_str("type") == "message")
-                  for (const auto& part : item.find("content")->items())
-                    content += part.member_str("text");
-              }
-            } else {
-              for (const auto& choice : event.find("choices")->items()) {
-                const auto* message = choice.find(stream ? "delta" : "message");
-                content += message->member_str("content");
-                if (const auto* calls = message->find("tool_calls"))
-                  for (const auto& item : calls->items()) {
-                    const auto index =
-                        stream ? item.member_size("index") : arguments.size();
-                    if (index == arguments.size())
-                      arguments.emplace_back();
-                    Expect(index < arguments.size(), "tool index is stable");
-                    arguments[index] +=
-                        item.find("function")->member_str("arguments");
-                  }
-              }
-            }
-          };
-          if (stream) {
-            response.streaming_body([&](std::string_view chunk) {
-              const auto payload = chunk.substr(chunk.find("data: ") + 6);
-              if (!payload.starts_with("[DONE]"))
-                collect(gufo::json::parse(payload));
-              return true;
-            });
-          } else {
-            collect(gufo::json::parse(response.body));
-          }
-          Expect(arguments ==
-                     std::vector<std::string>{R"({"path":"fixture.xml"})"},
-                 "only the actual selected-dialect call reaches the client");
-          Expect(content == prefix + suffix,
-                 "foreign tool syntax remains literal visible content");
-        }
-      }
-    }
-  }
-  // DeepSeek's template writes "\n\n" before its call block. That separator
-  // is framing, as in llama.cpp's parser; returned as content, the replayed
-  // history would carry it twice and miss the generated continuation.
-  for (const std::string prose : {"", "Reading the fixture."}) {
-    for (const bool stream : {false, true}) {
-      auto body = gufo::json::parse(R"({
-      "model":"test-model","reasoning_effort":"none",
-      "messages":[{"role":"user","content":"Read fixture.xml."}],
-      "tool_choice":"auto","tools":[{"type":"function","function":{
-        "name":"read","parameters":{"type":"object",
-        "properties":{"path":{"type":"string"}},"required":["path"]}}}]})");
-      body["stream"] = stream;
-      FakeBackend backend;
-      backend.Use(Format::kDeepSeek);
-      for (const char byte :
-           prose + "\n\n" + native_call(Format::kDeepSeek, "fixture.xml"))
-        backend.pieces.emplace_back(1, byte);
-      const auto response =
-          gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
-      std::string content;
-      std::size_t calls = 0;
-      const auto collect = [&](const Value& event) {
-        for (const auto& choice : event.find("choices")->items()) {
-          const auto* message = choice.find(stream ? "delta" : "message");
-          content += message->member_str("content");
-          if (const auto* found = message->find("tool_calls"))
-            for (const auto& call : found->items())
-              calls += !stream || !call.member_str("id").empty();
-        }
-      };
-      if (stream) {
-        response.streaming_body([&](std::string_view chunk) {
-          const auto payload = chunk.substr(chunk.find("data: ") + 6);
-          if (!payload.starts_with("[DONE]"))
-            collect(gufo::json::parse(payload));
-          return true;
-        });
-      } else {
-        collect(gufo::json::parse(response.body));
-      }
-      Expect(response.status == 200 && calls == 1 && content == prose,
-             "the separator before a DeepSeek call block is not content");
-    }
-  }
+  // A foreign dialect's text, which a Qwen request shows as it is.
+  const auto foreign_call = [](std::string_view path) {
+    return "<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"read\">\n"
+           "<｜DSML｜ parameter name=\"path\" string=\"true\">" +
+           std::string(path) +
+           "</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n"
+           "</｜DSML｜ calls>";
+  };
+  CheckNativeToolDialectSelection(Dialect::kQwen, qwen_call("fixture.xml"),
+                                  "<｜DSML｜ calls>",
+                                  foreign_call("example.xml"));
 }
 
 TEST_CASE("TestNativeToolTextOutsideEnvelopes") {
-  using gufo::json::Value;
-  using gufo::sampling::JsonConstraint;
   using Format = Dialect;
-  using Finish = gufo::server::TextGenerationBackend::FinishReason;
-  const auto schema = gufo::json::parse(R"({"type":"object",
-    "properties":{"path":{"type":"string"}},
-    "required":["path"],"additionalProperties":false})");
-  const auto invoke = [](std::string_view path) {
-    return "\n<｜DSML｜ invoke name=\"read\">\n"
-           "<｜DSML｜ parameter name=\"path\" string=\"true\">" +
-           std::string(path) + "</｜DSML｜ parameter>\n</｜DSML｜ invoke>";
-  };
-  const auto envelope = [](const std::string& calls) {
-    return "<｜DSML｜ calls>" + calls + "\n</｜DSML｜ calls>";
-  };
   const std::string suffix = "\nNo edits are requested.";
-  const auto first = envelope(invoke("fixture.txt"));
-  const auto legacy =
-      "<tool_calls>" + invoke("example.txt") + "\n</tool_calls>";
-  const std::string literal = "Keep </｜DSML｜ calls> as argument data.";
-  struct Fixture {
-    Format format;
-    std::string raw;
-    std::string text;
-    std::vector<std::string> paths;
-    bool complete{true};
-    bool canonical{true};
-    Finish finish{Finish::kStop};
-    bool required{false};
-    std::optional<Format> admitted_format{};
-  };
-  const std::vector<Fixture> fixtures{
-      {Format::kQwen,
-       "<tool_call>\n<function=read>\n<parameter=path>\nfixture.txt\n"
-       "</parameter>\n</function>\n</tool_call>" +
+  CheckToolTextOutsideEnvelopes(
+      {
+          {Format::kQwen,
+           "<tool_call>\n<function=read>\n<parameter=path>\nfixture.txt\n"
+           "</parameter>\n</function>\n</tool_call>" +
+               suffix,
            suffix,
-       suffix,
-       {"fixture.txt"}},
-      {Format::kJson,
-       R"(<tool_call>{"name":"read","arguments":{"path":"fixture.txt"}}</tool_call>)" +
+           {"fixture.txt"}},
+          {Format::kJson,
+           R"(<tool_call>{"name":"read","arguments":{"path":"fixture.txt"}}</tool_call>)" +
+               suffix,
            suffix,
-       suffix,
-       {"fixture.txt"}},
-      {Format::kDeepSeek, first + suffix, suffix, {"fixture.txt"}},
-      // Native framing may be part of the admitted opener, not its tag name.
-      {.format = Format::kDeepSeek,
-       .raw = "\n\n" + first + suffix,
-       .text = suffix,
-       .paths = {"fixture.txt"},
-       .admitted_format = Format::kDeepSeek},
-      {Format::kDeepSeek,
-       "Before.\n" + envelope(invoke("fixture.txt") + invoke("second.txt")) +
-           suffix,
-       "Before.\n" + suffix,
-       {"fixture.txt", "second.txt"}},
-      {Format::kDeepSeek,
-       first + "\nBetween.\n" + envelope(invoke("second.txt")) + suffix,
-       "\nBetween.\n" + suffix,
-       {"fixture.txt", "second.txt"}},
-      {Format::kDeepSeek,
-       envelope(invoke(literal)) + suffix,
-       suffix,
-       {literal}},
-      // Interrupted output may keep a complete invocation even before its
-      // outer list closes, but must not expose any unfinished markup.
-      {Format::kDeepSeek,
-       first + "\nBetween.\n<｜DSML｜ calls>" + invoke("second.txt"),
-       "\nBetween.\n",
-       {"fixture.txt", "second.txt"},
-       false},
-      {Format::kDeepSeek,
-       first + "\nBetween.\n<｜DSML｜ calls>\n"
-               "<｜DSML｜ invoke name=\"read\">\n"
-               "<｜DSML｜ parameter name=\"path\" string=\"true\">partial",
-       "\nBetween.\n",
-       {"fixture.txt"},
-       false},
-      // A partial marker is legal ordinary text in auto mode. Required tools
-      // instead hold it back when a length limit or explicit stop interrupts.
-      {.format = Format::kDeepSeek,
-       .raw = first + "\nBetween.\n<｜DSML｜ calls",
-       .text = "\nBetween.\n<｜DSML｜ calls",
-       .paths = {"fixture.txt"},
-       .finish = Finish::kLength},
-      {.format = Format::kDeepSeek,
-       .raw = first + "\nBetween.\n<｜DSML｜ calls",
-       .text = "\nBetween.\n",
-       .paths = {"fixture.txt"},
-       .finish = Finish::kLength,
-       .required = true},
-      {.format = Format::kDeepSeek,
-       .raw = first + "\nBetween.\n<｜DSML｜ calls",
-       .text = "\nBetween.\n",
-       .paths = {"fixture.txt"},
-       .finish = Finish::kStopSequence,
-       .required = true},
-      // Only an outer envelope starts DSML calls. Bare invocation examples
-      // outside it are ordinary text, even before another real envelope.
-      {Format::kDeepSeek,
-       first + invoke("example.txt") + suffix,
-       invoke("example.txt") + suffix,
-       {"fixture.txt"}},
-      {Format::kDeepSeek,
-       first + invoke("example.txt") + envelope(invoke("second.txt")) + suffix,
-       invoke("example.txt") + suffix,
-       {"fixture.txt", "second.txt"}},
-      {.format = Format::kDeepSeek,
-       .raw = first + suffix,
-       .text = suffix,
-       .paths = {"fixture.txt"},
-       .admitted_format = Format::kDeepSeek},
-      // A known native grammar owns only its canonical envelope. Foreign
-      // wrapper examples remain prose, including native-looking invocations.
-      {.format = Format::kDeepSeek,
-       .raw = first + "\n<tool_calls></tool_calls>" + suffix,
-       .text = "\n<tool_calls></tool_calls>" + suffix,
-       .paths = {"fixture.txt"},
-       .admitted_format = Format::kDeepSeek},
-      {.format = Format::kDeepSeek,
-       .raw = first + legacy + suffix,
-       .text = legacy + suffix,
-       .paths = {"fixture.txt"},
-       .admitted_format = Format::kDeepSeek},
-  };
-  for (const auto& fixture : fixtures) {
-    auto parameters_schema = schema;
-    if (fixture.format == Format::kJson) {
-      parameters_schema["enum"] = gufo::json::parse(
-          R"([{"path":"fixture.txt"},{"path":"example.txt"}])");
-      // A native runner keeps DSML for finite objects too; this fixture
-      // covers runners whose only call syntax is the JSON envelope.
-      Expect(ToolParameters(parameters_schema, false, Format::kDeepSeek) !=
-                 nullptr,
-             "finite object parameters keep native tool framing");
-    }
-    if (fixture.canonical) {
-      const auto parameters =
-          ToolParameters(parameters_schema, false, fixture.format);
-      Expect(parameters != nullptr, "native tool schema is supported");
-      const auto grammar = WithTools(nullptr, {{"read", parameters}},
-                                     fixture.required, true, fixture.format);
-      // As in llama.cpp, native calls end the output (Qwen may add the
-      // whitespace llama.cpp's `space` admits). Text after them is reachable
-      // only without that grammar, e.g. the JSON envelope runners use.
-      std::string_view admitted = fixture.raw;
-      if (fixture.format == Format::kDeepSeek) {
-        constexpr std::string_view kClose = "\n</｜DSML｜ calls>";
-        admitted = admitted.substr(0, admitted.find(kClose) + kClose.size());
-      } else if (fixture.format == Format::kQwen) {
-        constexpr std::string_view kClose = "</tool_call>";
-        auto end = admitted.find(kClose) + kClose.size();
-        while (end < admitted.size() && admitted[end] == '\n')
-          ++end;
-        admitted = admitted.substr(0, end);
-      }
-      auto state = grammar->Start();
-      for (const unsigned char byte : admitted) {
-        state = grammar->Advance(state, byte);
-        Expect(!state.empty(), "fixture is admitted by the production grammar");
-      }
-      Expect(grammar->Complete(state) ==
-                 (fixture.complete || admitted.size() < fixture.raw.size()),
-             "only complete fixture may terminate normally");
-      if (admitted.size() < fixture.raw.size())
-        Expect(grammar
-                   ->Advance(state, static_cast<unsigned char>(
-                                        fixture.raw[admitted.size()]))
-                   .empty(),
-               "native output ends after its calls");
-    }
-    for (const bool responses : {false, true})
-      for (const bool stream : {false, true})
-        for (const bool fragmented : {false, true}) {
-          auto body = gufo::json::parse(R"({"model":"test-model",
-            "reasoning_effort":"none","tool_choice":"auto",
-            "messages":[{"role":"user","content":"Read the fixtures."}],
-            "tools":[{"type":"function","function":{"name":"read",
-              "strict":false}}]})");
-          auto tool = body["tools"].items()[0];
-          tool["function"]["parameters"] = parameters_schema;
-          body["tools"] = Value::array();
-          body["tools"].push_back(responses ? *tool.find("function") : tool);
-          if (responses) {
-            auto flat = body["tools"].items()[0];
-            flat["type"] = "function";
-            body["tools"] = Value::array();
-            body["tools"].push_back(std::move(flat));
-          }
-          body["stream"] = stream;
-          body["tool_choice"] = fixture.required ? "required" : "auto";
-          FakeBackend backend;
-          // Without admitted metadata the JSON fallback parses only Qwen
-          // calls, so DeepSeek fixtures always select their dialect.
-          if (fixture.admitted_format) {
-            backend.Use(*fixture.admitted_format);
-          } else if (fixture.format == Format::kDeepSeek) {
-            // A native dialect streams an interrupted call's arguments as
-            // they arrive (TestIncrementalToolArguments), so only buffered
-            // output can show that the unfinished call is withheld.
-            if (stream && !fixture.complete)
-              continue;
-            backend.Use(Format::kDeepSeek);
-          }
-          backend.finish_reason =
-              fixture.complete ? fixture.finish : Finish::kLength;
-          if (fragmented)
-            for (const char byte : fixture.raw)
-              backend.pieces.emplace_back(1, byte);
-          else
-            backend.pieces = {fixture.raw};
-          gufo::server::HttpResponse response;
-          if (responses) {
-            gufo::server::ChatRequest chat;
-            chat.reasoning.enabled = false;
-            Expect(!gufo::server::ParseOpenAiResponseControls(body, &chat),
-                   "Responses accepts tool controls");
-            response = gufo::server::CreateOpenAiResponse(
-                Request(body.dump()), backend, chat, 512, {}, stream);
-          } else {
-            response =
-                gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
-          }
-          Expect(response.status == 200, "native tool request succeeds");
-          backend.tool_format.reset();
-          backend.tool_dialect.reset();
-          std::string text, deltas;
-          std::vector<std::string> paths;
-          std::vector<Value> chat_calls;
-          const auto call = [&](const Value& function) {
-            Expect(function.member_str("name") == "read",
-                   "only the declared intended call is returned");
-            const auto arguments =
-                gufo::json::parse(function.member_str("arguments"));
-            Expect(arguments.size() == 1, "call has exactly its path argument");
-            paths.push_back(arguments.member_str("path"));
-          };
-          const auto collect = [&](const Value& event) {
-            if (responses) {
-              if (event.member_str("type") == "response.output_text.delta")
-                deltas += event.member_str("delta");
-              const auto* result = stream ? event.find("response") : &event;
-              if (!result ||
-                  (stream && event.member_str("type") != "response.completed" &&
-                   event.member_str("type") != "response.incomplete"))
-                return;
-              for (const auto& item : result->find("output")->items())
-                if (item.member_str("type") == "function_call")
-                  call(item);
-                else if (item.member_str("type") == "message")
-                  for (const auto& part : item.find("content")->items())
-                    text += part.member_str("text");
-            } else {
-              for (const auto& choice : event.find("choices")->items()) {
-                const auto* message = choice.find(stream ? "delta" : "message");
-                text += message->member_str("content");
-                if (const auto* calls = message->find("tool_calls"))
-                  AppendToolDeltas(chat_calls, *calls, stream);
-              }
-            }
-          };
-          if (stream)
-            response.streaming_body([&](std::string_view chunk) {
-              const auto data = chunk.find("data: ");
-              Expect(data != std::string_view::npos, "stream uses SSE framing");
-              const auto payload = chunk.substr(data + 6);
-              if (!payload.starts_with("[DONE]"))
-                collect(gufo::json::parse(payload));
-              return true;
-            });
-          else
-            collect(gufo::json::parse(response.body));
-          for (const auto& tool : chat_calls)
-            call(*tool.find("function"));
-          Expect(backend.last_request.constrained_tools && backend.completed,
-                 "tool request uses constrained generation");
-          Expect(paths == fixture.paths,
-                 "complete calls and literal arguments retain ownership");
-          Expect(text == fixture.text,
-                 "ordinary text outside complete tool envelopes survives");
-          if (responses && stream)
-            Expect(deltas == text,
-                   "Responses text deltas agree with the final output");
-        }
-  }
+           {"fixture.txt"}},
+      },
+      {});
 }
 
 TEST_CASE("TestNativeReferencedArgumentTypes") {
@@ -1654,95 +857,27 @@ TEST_CASE("TestNativeUnionToolTypes") {
 }
 
 TEST_CASE("TestWildcardToolTypes") {
-  using gufo::json::Value;
-  using Constraint = gufo::sampling::JsonConstraint;
-  using Format = Dialect;
-  const auto schema = gufo::json::parse(R"({"type":"object",
-    "properties":{"value":{"type":"string"}},"required":["value"],
-    "patternProperties":{"^x_":{"type":"integer"}}})");
-  const auto arguments = gufo::json::parse(
-      R"({"value":"alpha","x_n":1,"x_b":true,"x_z":null,"x_a":[1],"x_o":{"n":1},"x_s":"1"})");
-  for (const auto format : {Format::kQwen, Format::kDeepSeek}) {
-    const auto parameters = ToolParameters(schema, false, format);
-    Expect(parameters != nullptr, "wildcard tools keep native framing");
-    const auto grammar =
-        WithTools(nullptr, {{"record", parameters}}, true, false, format);
-    // Qwen tags carry no type flag, so as in llama.cpp only declared
-    // parameters are generated; DeepSeek's flag keeps typed wildcards.
-    const auto expected = format == Format::kQwen
-                              ? gufo::json::parse(R"({"value":"alpha"})")
-                              : arguments;
-    std::string call;
-    if (format == Format::kQwen) {
-      std::string extras;
-      for (const auto& [name, value] : arguments.members())
-        if (name != "value")
-          extras += "<parameter=" + name + ">\n" +
-                    (value.is_string() ? value.str() : value.dump()) +
-                    "\n</parameter>\n";
-      const std::string head =
-          "<tool_call>\n<function=record>\n<parameter=value>\nalpha\n"
-          "</parameter>\n";
-      const std::string tail = "</function>\n</tool_call>";
-      auto rejected = grammar->Start();
-      for (unsigned char byte : head + extras + tail)
-        rejected = grammar->Advance(rejected, byte);
-      Expect(rejected.empty() || !grammar->Complete(rejected),
-             "undeclared Qwen wildcards are not generated");
-      call = head + tail;
-    } else {
-      call = "<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"record\">\n";
-      for (const auto& [name, value] : arguments.members())
-        call += "<｜DSML｜ parameter name=\"" + name + "\" string=\"" +
-                (value.is_string() ? "true" : "false") + "\">" +
+  const auto arguments = WildcardArguments();
+  const auto grammar = WildcardGrammar(Dialect::kQwen);
+  // Qwen tags carry no type flag, so as in llama.cpp only declared
+  // parameters are generated.
+  const auto expected = gufo::json::parse(R"({"value":"alpha"})");
+  std::string extras;
+  for (const auto& [name, value] : arguments.members())
+    if (name != "value")
+      extras += "<parameter=" + name + ">\n" +
                 (value.is_string() ? value.str() : value.dump()) +
-                "</｜DSML｜ parameter>\n";
-      call += "</｜DSML｜ invoke>\n</｜DSML｜ calls>";
-    }
-    auto state = grammar->Start();
-    for (unsigned char byte : call)
-      state = grammar->Advance(state, byte);
-    Expect(grammar->Complete(state), "round-trip call is grammar-admissible");
-    for (bool responses : {false, true}) {
-      auto body = gufo::json::parse(R"({"model":"test-model",
-        "messages":[{"role":"user","content":"call record"}],
-        "tools":[{"type":"function","function":{"name":"record","strict":false}}],
-        "tool_choice":"auto"})");
-      auto tool = body["tools"].items()[0];
-      tool["function"]["parameters"] = schema;
-      body["tools"] = Value::array();
-      body["tools"].push_back(std::move(tool));
-      FakeBackend backend;
-      if (format == Format::kDeepSeek)
-        backend.Use(format);
-      backend.pieces = {call};
-      gufo::server::HttpResponse response;
-      if (responses) {
-        gufo::server::ChatRequest chat;
-        Expect(!gufo::server::ParseOpenAiResponseControls(body, &chat),
-               "wildcard Responses controls are accepted");
-        response = gufo::server::CreateOpenAiResponse(
-            Request(body.dump()), backend, chat, 256, {}, false);
-      } else {
-        response =
-            gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
-      }
-      Expect(response.status == 200, "wildcard call succeeds");
-      const auto output = gufo::json::parse(response.body);
-      const auto encoded =
-          responses
-              ? output.find("output")->items().back().member_str("arguments")
-              : output.find("choices")
-                    ->items()[0]
-                    .find("message")
-                    ->find("tool_calls")
-                    ->items()[0]
-                    .find("function")
-                    ->member_str("arguments");
-      Expect(encoded == expected.dump(),
-             "wildcard JSON types survive transport");
-    }
-  }
+                "\n</parameter>\n";
+  const std::string head =
+      "<tool_call>\n<function=record>\n<parameter=value>\nalpha\n"
+      "</parameter>\n";
+  const std::string tail = "</function>\n</tool_call>";
+  auto rejected = grammar->Start();
+  for (unsigned char byte : head + extras + tail)
+    rejected = grammar->Advance(rejected, byte);
+  Expect(rejected.empty() || !grammar->Complete(rejected),
+         "undeclared Qwen wildcards are not generated");
+  CheckWildcardCall(Dialect::kQwen, grammar, head + tail, expected);
 }
 
 TEST_CASE("TestToolMetadataAndFraming") {

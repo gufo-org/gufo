@@ -2676,6 +2676,8 @@ lazily in the worker. Control characters are escaped in log lines.
   including that `--log-level` and `-v` change the emitted log rather than only
   parsing.
 - `openai_chat_test`: chat parsing, streaming, images, tools and sampling controls.
+- `deepseek41flash_openai_chat_test`: the same chat API cases with DeepSeek
+  V4.1's tool dialect and chat template, built with that extension.
 - `chat_request_test`: the Rust request decoder for Chat Completions, Responses
   and Messages through its C++ caller: expected requests, rejections and calls.
 - `embedding_request_test`: the Rust embeddings request decoder through its C++

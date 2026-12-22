@@ -1,5 +1,5 @@
-#include "tests/serving/api/openai_chat_test_support.hpp"
 #include "tests/support/doctest.hpp"
+#include "tests/support/openai_chat_test_support.hpp"
 
 namespace {
 

@@ -1,5 +1,5 @@
-#include "tests/serving/api/openai_chat_test_support.hpp"
 #include "tests/support/doctest.hpp"
+#include "tests/support/openai_chat_test_support.hpp"
 
 namespace {
 
@@ -304,38 +304,9 @@ TEST_CASE("TestPiReasoningControlsAndOutputFraming") {
   Expect(invalid_ids.status == 400, "add_vision_id requires a boolean");
 }
 
-TEST_CASE("TestPiNativeDeepSeekThinkingObject") {
-  FakeBackend backend;
-  backend.pieces = {"Check.", "</think>", "Done."};
-  const auto response = gufo::server::HandleOpenAiChat(Request(R"({
-        "model":"test-model",
-        "messages":[{"role":"user","content":"Check this."}],
-        "thinking":{"type":"enabled"},
-        "reasoning_effort":"high"
-      })"),
-                                                       backend);
-  Expect(response.status == 200,
-         "Pi native DeepSeek thinking object is accepted");
-  Expect(backend.last_request.reasoning.enabled == true,
-         "Pi DeepSeek thinking.type enables reasoning");
-  Expect(backend.last_request.reasoning.effort == gufo::ReasoningEffort::kHigh,
-         "Pi DeepSeek reasoning effort reaches the backend");
-
-  const auto disabled = gufo::server::HandleOpenAiChat(Request(R"({
-        "model":"test-model",
-        "messages":[{"role":"user","content":"Answer directly."}],
-        "thinking":{"type":"disabled"}
-      })"),
-                                                       backend);
-  Expect(disabled.status == 200,
-         "Pi native DeepSeek disabled thinking object is accepted");
-  Expect(backend.last_request.reasoning.enabled == false,
-         "Pi DeepSeek thinking.type disables reasoning");
-}
-
 /// An external provider whose reasoning framing shares nothing with Qwen or
-/// DeepSeek. The opener spans several tokens and carries a newline, as native
-/// channel framing does.
+/// any other model's dialect. The opener spans several tokens and carries a
+/// newline, as native channel framing does.
 struct ExternalDialect {
   static constexpr std::string_view kOpen = "[[ponder>>\n";
   static constexpr std::string_view kClose = "<<ponder]]";
