@@ -229,7 +229,8 @@ inline constexpr std::size_t kMixNextBytes = std::size_t{1} << 20;
 /// largest get their exact logit (DraftLogits). Over 3,500 real greedy
 /// drafts (code, prose, Italian, JSON, reasoning, depth 4,096) the exact
 /// argmax lay at most 5.9 below the largest sketch logit; a row outside the
-/// margin only changes a draft, never verified text.
+/// margin only changes a draft, never verified text. Sampled drafts are drawn
+/// from the same logits, which verification corrects for.
 inline constexpr float kDraftSketchMargin = 10.0F;
 /// Most routed slots HcMixQ8Fused sums as the MoE epilogue (kFusedMoeSlots).
 inline constexpr std::uint32_t kFusedMoeEpilogueSlots = 16;

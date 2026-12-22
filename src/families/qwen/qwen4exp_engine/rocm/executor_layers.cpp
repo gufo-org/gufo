@@ -1930,8 +1930,8 @@ bool Executor::DefaultAttention(
   const bool gate_q8 = project_output && split &&
                        l.attn_out.type == GgmlType::kQ8_0 &&
                        l.attn_out.cols == q_dim && UnpaddedQ8(q_dim);
-  // A single decode row uses the same split and Q8_1 layout with or
-  // without a drafter. Keep wider non-speculative passes on their old path.
+  // The merge then applies the output gate and writes the projection's Q8_1
+  // rows itself.
   const bool merge_gate = gate_q8 && default_stages_ && kAttnSplits > 1 &&
                           s_.attn_partials != nullptr && halo_wave32_;
   rocm::Attention(

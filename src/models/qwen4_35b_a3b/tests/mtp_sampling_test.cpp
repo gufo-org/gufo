@@ -553,7 +553,9 @@ void CheckPointMassFrequencies() {
 // Block verification over whole decodes: a prefix-dependent target and
 // proposal (with point-mass copies) must still give the target's joint
 // frequencies, and keep at least as many drafts as token-wise verification.
-void CheckBlockFrequencies() {
+// With `survival`, chains end as Session::SkipsDraft and GateStops end them:
+// by the head's confidence before each draw, never by the drawn token.
+void CheckBlockFrequencies(const qfn::MtpSurvival* survival) {
   constexpr unsigned vocab = 5, length = 3, gamma = 3, trials = 200000;
   const auto target_logits = [](sampling::TokenId prev) {
     std::array<float, vocab> row{0.3F, -0.2F, 1.1F, 0.7F, -1.0F};
@@ -562,7 +564,8 @@ void CheckBlockFrequencies() {
   };
   const auto propose = [&](sampling::TokenId prev,
                            const sampling::SamplerState& sampler,
-                           std::uint64_t* rng) {
+                           std::uint64_t* rng, float* confidence) {
+    *confidence = 1;
     if (prev == 2) {  // a copied token
       qfn::MtpProposal copy;
       copy.size = 1;
@@ -573,11 +576,13 @@ void CheckBlockFrequencies() {
     qfn::MtpCandidateLogits candidates;
     candidates.size = 3;
     candidates.ids = {(prev + 3) % vocab, (prev + 1) % vocab, prev};
-    candidates.logits = {1.2F, 0.1F, -0.7F};
+    candidates.logits = {1.2F + (prev == 1 ? 1.5F : 0.0F), 0.1F, -0.7F};
+    *confidence = qfn::MtpHeadConfidence(candidates);
     return qfn::SampleMtpProposal(candidates, sampler, rng);
   };
   sampling::SamplerState sampler({.temperature = 0.8F, .seed = 41});
   std::array<double, 125> counts{};
+  std::array<unsigned, gamma + 1> lengths{};
   double block_kept = 0, token_kept = 0;
   for (unsigned trial = 0; trial < trials; ++trial) {
     std::vector<sampling::TokenId> out;
@@ -586,19 +591,35 @@ void CheckBlockFrequencies() {
       auto draft_rng = sampling::NextRandom(sampler.mutable_rng_state());
       std::array<qfn::MtpProposal, gamma> proposals;
       std::array<sampling::TokenId, gamma + 1> prev{last};
-      for (unsigned i = 0; i < gamma; ++i) {
-        proposals[i] = propose(prev[i], sampler, &draft_rng);
-        prev[i + 1] = proposals[i].token;
+      unsigned drafts = 0;
+      float reach = 1;
+      while (drafts < gamma) {
+        float confidence = 0;
+        proposals[drafts] =
+            propose(prev[drafts], sampler, &draft_rng, &confidence);
+        if (survival != nullptr) {
+          reach *=
+              qfn::MtpSurvivalProbability(*survival, confidence, drafts == 0);
+          if (drafts != 0 && reach < survival->verify)
+            break;
+        }
+        prev[drafts + 1] = proposals[drafts].token;
+        ++drafts;
+        if (survival != nullptr && reach < survival->draft)
+          break;
       }
+      ++lengths[drafts];
       auto token_wise = sampler;
       unsigned kept = 0;
-      while (kept < gamma && qfn::VerifyMtpProposal(target_logits(prev[kept]),
-                                                    proposals[kept], token_wise)
-                                 .accepted)
+      while (kept < drafts &&
+             qfn::VerifyMtpProposal(target_logits(prev[kept]), proposals[kept],
+                                    token_wise)
+                 .accepted)
         ++kept;
       token_kept += kept;
       const auto verified = qfn::VerifyMtpBlock(
-          vocab, std::span(proposals), sampler, [&](std::size_t i) {
+          vocab, std::span(proposals).first(drafts), sampler,
+          [&](std::size_t i) {
             return std::optional(sampler.Distribution(target_logits(prev[i])));
           });
       Require(verified.has_value(), "block verification failed");
@@ -607,7 +628,7 @@ void CheckBlockFrequencies() {
         out.push_back(proposals[i].token);
       out.push_back(verified->residual
                         ? *verified->residual
-                        : sampler.Distribution(target_logits(prev[gamma]))
+                        : sampler.Distribution(target_logits(prev[drafts]))
                               .Sample(sampler.mutable_rng_state()));
       last = out.back();
     }
@@ -626,6 +647,8 @@ void CheckBlockFrequencies() {
       }
   Require(block_kept >= token_kept,
           "block verification kept fewer drafts than token-wise");
+  Require(survival == nullptr || std::ranges::count(lengths, 0U) <= 2,
+          "the survival fit never varied the chain length");
 }
 
 void CheckVerificationBoundaries() {
@@ -692,7 +715,8 @@ int main() {
     CheckCompactProposals();
     CheckSampledOutputFrequencies();
     CheckPointMassFrequencies();
-    CheckBlockFrequencies();
+    CheckBlockFrequencies(nullptr);
+    CheckBlockFrequencies(gufo::models::qwen4_35b_a3b::Traits().mtp_survival());
     const std::array<float, 5> logits{0.3F, -0.2F, 1.1F, 0.7F, -1.0F};
     const std::array<sampling::TokenId, 4> history{2, 3, 2, 0};
     for (const auto& test : gufo::test::QwenSamplingCases()) {
