@@ -183,6 +183,9 @@ class Session:
                    "--context", str(context), "--served-model-name", MODEL_ALIAS, *llm_args]
         if table.kind == "image-encoder":
             command += ["--mmproj", str(cfg.file("mmproj", table.variant)), "--max-request-bytes", str(64 << 20)]
+        elif "mmproj" in cfg.variants[table.variant or "default"].get("requires", []):
+            # a model that serves only with its projector (LFM3-VL): every table loads it
+            command += ["--mmproj", str(cfg.file("mmproj", table.variant))]
         if mode and mode != "ar":
             command += cfg.substitute(cfg.speculative["gufo_args"], table.variant)
         return command

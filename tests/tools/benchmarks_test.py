@@ -462,6 +462,35 @@ class ExperimentEvidenceTest(unittest.TestCase):
             self.assertEqual(bench.read(path, first), document)
 
 
+class GufoCommandTest(unittest.TestCase):
+    def command(self, requires: list[str], table: str, mode: str | None = None) -> list[str]:
+        from gufo.model_bench.config import BenchConfig, TableSpec
+        from gufo.model_bench.llm import Session
+
+        config = BenchConfig(model="demo", root=ROOT, data={
+            "category": "llm", "files": {"gguf": "model", "mmproj": "projector", "draft": "drafter"},
+            "variants": {"default": {"label": "Q8_0", "requires": requires}},
+            "speculative": {"mode": "dflash2", "gufo_args": ["--dflash-model", "{draft}"]},
+            "gufo": {"llm": ["--think", "off"]}})
+        config.files = {"gguf": {"default": Path("/m/model.gguf")}, "mmproj": {"default": Path("/m/mmproj.gguf")},
+                        "draft": {"default": Path("/m/draft.gguf")}}
+        session = Session(config, "gufo", gufo_binary=Path("gufo"), reference_binary="llama-server", source={},
+                          fingerprint=None, log_dir=Path("logs"), document="", todo_only=False)
+        return session.gufo_command(TableSpec(table, table, None, {}), mode=mode, context=4096, sessions=1, port=1)
+
+    def test_projector_follows_the_variant_requirement(self):
+        # LFM3-VL serves only with its projector: text tables load it too, once.
+        for table, mode in (("single-ar", "ar"), ("single-drafter", "dflash2"), ("multi-drafter", "dflash2")):
+            command = self.command(["gguf", "mmproj"], table, mode)
+            self.assertEqual(command.count("--mmproj"), 1, table)
+            self.assertEqual(command[command.index("--mmproj") + 1], "/m/mmproj.gguf")
+        self.assertIn("/m/draft.gguf", self.command(["gguf", "mmproj"], "single-drafter", "dflash2"))
+        # A text model loads it only for the image-encoder table.
+        self.assertNotIn("--mmproj", self.command(["gguf"], "single-ar", "ar"))
+        self.assertEqual(self.command(["gguf"], "image-encoder").count("--mmproj"), 1)
+        self.assertEqual(self.command(["gguf", "mmproj"], "image-encoder").count("--mmproj"), 1)
+
+
 class StoreTest(unittest.TestCase):
     def test_table_rows_round_trip(self):
         config = load_config(ROOT, "qwen3.8-27b")
