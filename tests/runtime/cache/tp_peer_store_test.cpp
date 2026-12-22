@@ -22,6 +22,7 @@
 #include <stdexcept>
 #include <stop_token>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -142,8 +143,24 @@ void Stash(TpPeerStore& store, std::uint64_t key, std::size_t rows) {
   return exact;
 }
 
+/// Where the stores' directories go: a RAM file system when the host has one.
+/// The store flushes every half it writes, and its directory after it, and
+/// the restart cases write 1800 halves. On a disk those flushes run one after
+/// another on the writer and took 2-10 s, longer under parallel I/O, which
+/// outran Settle's deadline; no case here tests what a flush keeps across a
+/// crash.
+[[nodiscard]] std::filesystem::path TemporaryBase() {
+  const std::filesystem::path shm = "/dev/shm";
+  std::error_code error;
+  if (std::filesystem::is_directory(shm, error) &&
+      ::access(shm.c_str(), W_OK | X_OK) == 0) {
+    return shm;
+  }
+  return std::filesystem::temp_directory_path();
+}
+
 [[nodiscard]] std::filesystem::path TemporaryRoot(const std::string& name) {
-  auto root = std::filesystem::temp_directory_path() /
+  auto root = TemporaryBase() /
               ("tp-peer-store-" + name + "-" + std::to_string(::getpid()));
   std::filesystem::remove_all(root);
   return root;
