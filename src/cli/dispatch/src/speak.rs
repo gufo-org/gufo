@@ -1,4 +1,5 @@
-//! `gufo speak`: the command line; src/cli/speak runs it.
+//! `gufo speak`: command-line parsing, validation and provider selection in
+//! Rust; the provider's speech driver stays behind the host C ABI.
 
 use crate::dispatch::{Host, error, print, usage_error};
 use crate::parser::{Kind, Parser};
@@ -24,6 +25,70 @@ pub(crate) struct Request {
     pub top_k: i32,
     pub seed: u64,
     pub positionals: Vec<Vec<u8>>,
+}
+
+/// The provider capabilities needed after the command-line validation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Provider {
+    pub id: Vec<u8>,
+    pub has_driver: bool,
+    pub has_create: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ValidationError {
+    TextOnce,
+    Options,
+}
+
+/// Applies the positional text and the validation that used to be in
+/// `RunSpeak`. The provider probe and driver remain behind the host ABI.
+fn validate(request: &mut Request) -> Result<(), ValidationError> {
+    if request.text.is_empty() && request.positionals.len() == 1 {
+        request.text = request.positionals[0].clone();
+    } else if !request.positionals.is_empty() {
+        return Err(ValidationError::TextOnce);
+    }
+    let text_mode = request.mode == b"text";
+    if request.model.is_empty()
+        || (!matches!(request.mode.as_slice(), b"tts" | b"chat") && !text_mode)
+        || !matches!(request.format.as_slice(), b"text" | b"json")
+        || (request.output.is_empty() != text_mode)
+        || request.max_frames == 0
+        || request.max_frames >= request.context
+        || (request.text.is_empty() && request.audio.is_empty())
+    {
+        return Err(ValidationError::Options);
+    }
+    Ok(())
+}
+
+fn execute(host: &impl Host, mut request: Request) -> i32 {
+    match validate(&mut request) {
+        Err(ValidationError::TextOnce) => {
+            error(&[b"Error: supply the text once\n"]);
+            return 2;
+        }
+        Err(ValidationError::Options) => {
+            error(&[b"Error: speak needs --model, a known --mode and --format, text or --audio, --output except in text mode, and --max-frames below --context\n"]);
+            return 2;
+        }
+        Ok(()) => {}
+    }
+    let Some(provider) = host.speak_provider(&request.model) else {
+        error(&[&b"Error: no speech model claims "[..], &request.model, b"\n"]);
+        return 2;
+    };
+    if !provider.has_driver {
+        let message: &[u8] = if provider.has_create {
+            b" does not support gufo speak; use gufo serve tts\n"
+        } else {
+            b" is not available in this build\n"
+        };
+        error(&[&b"Error: "[..], &provider.id, message]);
+        return 1;
+    }
+    host.speak_driver(&provider, &request)
 }
 
 /// Runs `gufo speak` with the arguments after its name.
@@ -179,25 +244,96 @@ pub(crate) fn run(host: &impl Host, args: &[&[u8]]) -> i32 {
             print(&parser.help());
             0
         }
-        Ok(parsed) => host.speak(&Request {
-            model: parsed.bytes(model).unwrap_or_default(),
-            mmproj: parsed.bytes(mmproj).unwrap_or_default(),
-            text: parsed.bytes(text).unwrap_or_default(),
-            audio: parsed.bytes(audio).unwrap_or_default(),
-            mode: parsed.bytes(mode).unwrap_or_else(|| b"tts".to_vec()),
-            system: parsed.bytes(system).unwrap_or_default(),
-            tools: parsed.bytes(tools).unwrap_or_default(),
-            reasoning: parsed.flag(reasoning),
-            language: parsed.bytes(language).unwrap_or_else(|| b"en".to_vec()),
-            voice: parsed.bytes(voice).unwrap_or_default(),
-            output: parsed.bytes(output).unwrap_or_default(),
-            format: parsed.bytes(format).unwrap_or_else(|| b"text".to_vec()),
-            max_frames: parsed.unsigned(max_frames).unwrap_or(3000),
-            context: parsed.unsigned(context).unwrap_or(4096),
-            temperature: parsed.float(temperature).unwrap_or(1.0),
-            top_k: parsed.int(top_k).unwrap_or(128),
-            seed: parsed.unsigned(seed).unwrap_or(0),
-            positionals: parsed.positionals,
-        }),
+        Ok(parsed) => execute(
+            host,
+            Request {
+                model: parsed.bytes(model).unwrap_or_default(),
+                mmproj: parsed.bytes(mmproj).unwrap_or_default(),
+                text: parsed.bytes(text).unwrap_or_default(),
+                audio: parsed.bytes(audio).unwrap_or_default(),
+                mode: parsed.bytes(mode).unwrap_or_else(|| b"tts".to_vec()),
+                system: parsed.bytes(system).unwrap_or_default(),
+                tools: parsed.bytes(tools).unwrap_or_default(),
+                reasoning: parsed.flag(reasoning),
+                language: parsed.bytes(language).unwrap_or_else(|| b"en".to_vec()),
+                voice: parsed.bytes(voice).unwrap_or_default(),
+                output: parsed.bytes(output).unwrap_or_default(),
+                format: parsed.bytes(format).unwrap_or_else(|| b"text".to_vec()),
+                max_frames: parsed.unsigned(max_frames).unwrap_or(3000),
+                context: parsed.unsigned(context).unwrap_or(4096),
+                temperature: parsed.float(temperature).unwrap_or(1.0),
+                top_k: parsed.int(top_k).unwrap_or(128),
+                seed: parsed.unsigned(seed).unwrap_or(0),
+                positionals: parsed.positionals,
+            },
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base_request() -> Request {
+        Request {
+            model: b"model".to_vec(),
+            mmproj: vec![],
+            text: vec![],
+            audio: vec![],
+            mode: b"tts".to_vec(),
+            system: vec![],
+            tools: vec![],
+            reasoning: false,
+            language: b"en".to_vec(),
+            voice: vec![],
+            output: b"out.wav".to_vec(),
+            format: b"text".to_vec(),
+            max_frames: 3000,
+            context: 4096,
+            temperature: 1.0,
+            top_k: 128,
+            seed: 0,
+            positionals: vec![],
+        }
+    }
+
+    #[test]
+    fn one_positional_supplies_missing_text() {
+        let mut request = base_request();
+        request.positionals = vec![b"hello".to_vec()];
+        assert_eq!(validate(&mut request), Ok(()));
+        assert_eq!(request.text, b"hello");
+    }
+
+    #[test]
+    fn repeated_text_is_rejected() {
+        let mut request = base_request();
+        request.positionals = vec![b"one".to_vec(), b"two".to_vec()];
+        assert_eq!(validate(&mut request), Err(ValidationError::TextOnce));
+    }
+
+    #[test]
+    fn output_and_capacity_rules_match_the_command() {
+        let mut request = base_request();
+        request.text = b"hello".to_vec();
+        request.output.clear();
+        assert_eq!(validate(&mut request), Err(ValidationError::Options));
+        let mut request = base_request();
+        request.text = b"hello".to_vec();
+        request.mode = b"text".to_vec();
+        assert_eq!(validate(&mut request), Err(ValidationError::Options));
+        let mut request = base_request();
+        request.text = b"hello".to_vec();
+        request.max_frames = request.context;
+        assert_eq!(validate(&mut request), Err(ValidationError::Options));
+    }
+
+    #[test]
+    fn text_mode_does_not_require_an_output_file() {
+        let mut request = base_request();
+        request.text = b"hello".to_vec();
+        request.mode = b"text".to_vec();
+        request.output.clear();
+        assert_eq!(validate(&mut request), Ok(()));
     }
 }

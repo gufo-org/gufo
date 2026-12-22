@@ -33,6 +33,9 @@ pub(crate) struct Registry(pub(crate) *mut c_void);
 pub(crate) trait Host {
     fn release_version(&self) -> &[u8];
     fn revision(&self) -> &[u8];
+    fn stderr_is_terminal(&self) -> bool {
+        false
+    }
     fn eval_source_data(&self) -> &[u8];
     fn eval_installed_data(&self) -> &[u8];
     fn print_banner(&self, options: &[&[u8]]);
@@ -55,9 +58,20 @@ pub(crate) trait Host {
     fn parse_float(&self, text: &[u8]) -> Option<f32>;
     /// A `float` as `std::from_chars` reads the whole text, or `None`.
     fn parse_float_chars(&self, text: &[u8]) -> Option<f32>;
-    fn decide(&self, registry: &Registry, request: &decide::Request) -> i32;
+    /// Parses provider options and creates the opaque decision service.
+    fn decide_create(
+        &self,
+        registry: &Registry,
+        request: &decide::Request,
+    ) -> Result<decide::DecisionService, decide::DecisionError>;
+    /// Answers one JSON request body with the loaded service.
+    fn decide(&self, service: &decide::DecisionService, body: &[u8]) -> decide::DecisionResponse;
+    fn decide_close(&self, service: decide::DecisionService);
     fn transcribe(&self, registry: &Registry, request: &transcribe::Request) -> i32;
-    fn speak(&self, request: &speak::Request) -> i32;
+    /// Probes a speech provider after the Rust command validation.
+    fn speak_provider(&self, model: &[u8]) -> Option<speak::Provider>;
+    /// Runs the selected provider's speech driver.
+    fn speak_driver(&self, provider: &speak::Provider, request: &speak::Request) -> i32;
     /// The exit code, and whether the usage follows the error printed.
     fn video(&self, request: &video::Request) -> (i32, bool);
     /// `PrepareServeProcess`, before `gufo serve` reads its command line.
@@ -321,15 +335,26 @@ mod tests {
         fn parse_float(&self, text: &[u8]) -> Option<f32> {
             std::str::from_utf8(text).ok()?.parse().ok()
         }
-        fn decide(&self, _: &Registry, request: &decide::Request) -> i32 {
+        fn decide_create(
+            &self,
+            _: &Registry,
+            request: &decide::Request,
+        ) -> Result<decide::DecisionService, decide::DecisionError> {
             self.calls.borrow_mut().push(format!("{request:?}"));
-            11
+            Err(decide::DecisionError { message: b"recorder".to_vec(), code: 11 })
         }
+        fn decide(&self, _: &decide::DecisionService, _: &[u8]) -> decide::DecisionResponse {
+            unreachable!("the recorder rejects service creation")
+        }
+        fn decide_close(&self, _: decide::DecisionService) {}
         fn transcribe(&self, _: &Registry, request: &transcribe::Request) -> i32 {
             self.calls.borrow_mut().push(format!("{request:?}"));
             12
         }
-        fn speak(&self, request: &speak::Request) -> i32 {
+        fn speak_provider(&self, _: &[u8]) -> Option<speak::Provider> {
+            Some(speak::Provider { id: b"recorder".to_vec(), has_driver: true, has_create: true })
+        }
+        fn speak_driver(&self, _: &speak::Provider, request: &speak::Request) -> i32 {
             self.calls.borrow_mut().push(format!("{request:?}"));
             13
         }
@@ -444,7 +469,8 @@ mod tests {
         let (code, calls) = run(&["gufo", "transcribe", "a.wav", "-c", "64"]);
         assert_eq!((code, calls.len()), (12, 4));
         assert!(calls[2].contains("positionals: [[97, 46, 119, 97, 118]]"), "{}", calls[2]);
-        let (code, calls) = run(&["gufo", "speak", "--temperature", "0.5", "hi"]);
+        let (code, calls) =
+            run(&["gufo", "speak", "-m", "m", "-o", "out.wav", "--temperature", "0.5", "hi"]);
         assert_eq!(code, 13);
         assert!(calls[1].contains("temperature: 0.5") && calls[1].contains("top_k: 128"));
         let (code, calls) = run(&["gufo", "video", "-m", "m", "a", "cat", "--frames", "39"]);

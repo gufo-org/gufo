@@ -1,14 +1,14 @@
 //! The `gufo` command dispatcher: `--model` resolution, the top-level help
-//! and version, the commands written in Rust (`eval`, `extension`, `model`)
-//! and the command lines of every other command, all parsed with clap. The
-//! startup banner, the extension lines of `--version`, the extension host,
-//! the registry and what the commands run after parsing come from the host;
-//! see include/gufo/cli.h.
+//! and version, the startup banner, the commands written in Rust (`eval`,
+//! `extension`, `model`, `decide` and `speak`) and the command lines of every
+//! other command, all parsed with clap. The extension host, registry and
+//! remaining engine-backed commands come from the host; see include/gufo/cli.h.
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 mod abi;
 mod args;
+mod banner;
 mod bench;
 mod decide;
 mod diagnose;

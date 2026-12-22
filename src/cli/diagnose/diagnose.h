@@ -29,10 +29,8 @@ struct DiagnoseOptions {
   std::string section = "all";
 };
 
-int RunDiagnose(const DiagnoseOptions& options);
-// `gufo probe`, whose command line the Rust dispatcher reads: prints the
-// build and the GPUs it finds.
-int RunProbe();
+int RunDiagnose(const DiagnoseOptions& options,
+                std::string* captured = nullptr);
 
 }  // namespace gufo::cli
 

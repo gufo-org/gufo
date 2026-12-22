@@ -818,11 +818,12 @@ target_link_libraries(gufo_serve_launch PUBLIC gufo_http gufo_serving
 
 add_executable(gufo
   src/cli/main.cpp
+  src/cli/dispatch/cpp/decision_shim.cpp
+  src/cli/dispatch/cpp/diagnose_shim.cpp
+  src/cli/dispatch/cpp/speak_shim.cpp
+  src/cli/dispatch/cpp/probe_shim.cpp
   src/cli/extension_diagnostics.cpp
-  src/cli/banner.cpp
   src/cli/transcribe/transcribe.cpp
-  src/cli/speak/speak.cpp
-  src/cli/decide/decide.cpp
   src/cli/video/video.cpp
   src/cli/serve/serve_request.cpp
 )
