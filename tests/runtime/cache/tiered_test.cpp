@@ -727,6 +727,29 @@ void CatalogObserverSeesTrackedCheckpoints() {
   catalog.SetObserver(nullptr);
   (void)publish(4);
   assert(recorder.tracked.size() == 2);
+  // Installing an observer replays the shortest checkpoints first, so a
+  // child stored before its parent still follows it.
+  assert(f.adapter.Invalidate(*f.slot));
+  const auto store = [&](std::size_t count) {
+    auto history = ExecutionHistory::Cold(f.ledger, f.adapter.Components(),
+                                          f.adapter.CompatibilityIdentity());
+    std::vector<Token> tokens(count);
+    std::iota(tokens.begin(), tokens.end(), 900);
+    const auto checkpoint = CaptureCold(f, history, tokens);
+    (void)f.Publish(*checkpoint, false);
+    catalog.Track(checkpoint->Id());
+    return checkpoint->Id();
+  };
+  const auto deep = store(12), shallow = store(4);
+  assert(deep.value < shallow.value);
+  recorder.tracked.clear();
+  catalog.SetObserver(&recorder);
+  assert(recorder.tracked.size() == 3);
+  assert(recorder.tracked.front().first == shallow.value);
+  assert(std::ranges::is_sorted(recorder.tracked, {}, [](const auto& entry) {
+    return entry.second.size();
+  }));
+  catalog.SetObserver(nullptr);
 }
 void DiskReuseExpiresAfterAByteTurnoverAndSurvivesRestart() {
   for (const std::uint64_t turnover : {1U, 1U << 20}) {

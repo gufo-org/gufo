@@ -105,6 +105,20 @@ void EventText() {
   assert(data.member_str("tier") == "disk" &&
          data.member_str("reason") == "evicted" &&
          data.member_size("sequence") == 5);
+  event.kind = cache::CheckpointEventKind::kStored;
+  const auto children = [&] {
+    const auto stored = gufo::server::CacheEventText(event);
+    const auto at = stored.find("data: ") + 6;
+    return json::parse(stored.substr(at, stored.size() - at - 2))
+        .find("child_ids")
+        ->dump();
+  };
+  assert(children() == "[]");
+  cache::ContentId child{};
+  child.fill(0xab);
+  event.children =
+      std::make_shared<const std::vector<cache::ContentId>>(std::vector{child});
+  assert(children() == "[\"abababababababababababababababab\"]");
   event.kind = cache::CheckpointEventKind::kCleared;
   event.reason = "shutdown";
   assert(gufo::server::CacheEventText(event).starts_with(

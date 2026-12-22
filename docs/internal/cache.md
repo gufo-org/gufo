@@ -1245,12 +1245,23 @@ no source exists, and each cache pays one null pointer in `Events`.
 - **Parents.** At first store, one pass over the tokens takes the prefix
   digest at every depth another content of the partition ends; the deepest
   match whose input identity is empty or equal becomes the parent. Removing
-  a content from every tier hands its children its own parent.
+  a content from every tier hands its children its own parent. The log keeps
+  the last 256 to 512 contents that left as links between the others, so a
+  content that returns (an exact replacement, a demotion written to disk
+  after the RAM record went) takes its children back; its
+  `CheckpointStored` lists them as `child_ids`, one event for the whole
+  change. An exact replacement under another purpose has another id and
+  takes the children over the same way. A prefix first stored after its
+  extensions is not linked to them: the log keeps no tokens, and finding
+  them would mean hashing every longer content again. `SetObserver` replays
+  the disk tier by increasing token count, so parents precede children.
 - **Cost.** Producers run under the cache's serialization. They hash the
   checkpoint's tokens once (SHA-256: 0.18 ms for a 100K-token store with 32
   candidate parents on Strix Halo), then take the log's mutex to append; the
-  parent search is O(contents of the partition), and the last-tier removal
-  of a content rewires children in O(contents).
+  parent search is O(contents of the partition). Storing a content that
+  returns reads every content once to find its children, and one removal in
+  256 reads every content once to forget the oldest that left (with 4096
+  contents, 0.05 ms on average and 0.15 ms).
   Subscribers copy at most 256 events per lock and encode them on their own
   thread. The ring holds 4096 events; four subscribers at most.
 - **Listing.** A fold of every event up to `sequence`, plus `last_used_at`

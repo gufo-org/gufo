@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <span>
 #include <utility>
+#include <vector>
 
 #include "src/formats/json/cpp/json.hpp"
 #include "src/serving/api/api_routes.hpp"
@@ -35,6 +36,14 @@ json::Value Id(const std::optional<cache::ContentId>& id) {
   return id ? json::Value(cache::HexId(*id)) : json::Value(nullptr);
 }
 
+json::Value Ids(const std::vector<cache::ContentId>* ids) {
+  auto list = json::Value::array();
+  if (ids)
+    for (const auto& id : *ids)
+      list.push_back(cache::HexId(id));
+  return list;
+}
+
 std::string SseEvent(std::string_view name, std::uint64_t sequence,
                      const json::Value& data) {
   return "event: " + std::string(name) + "\nid: " + std::to_string(sequence) +
@@ -62,6 +71,7 @@ std::string CacheEventText(const cache::CheckpointEvent& event) {
     case CheckpointEventKind::kStored:
       data["id"] = cache::HexId(event.id);
       data["parent_id"] = Id(event.parent);
+      data["child_ids"] = Ids(event.children.get());
       data["depth_tokens"] = event.depth;
       data["tier"] = cache::TierName(event.tier);
       data["bytes"] = event.bytes;
