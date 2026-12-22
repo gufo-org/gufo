@@ -41,11 +41,16 @@ private:
 class GatedRunner final : public Runner {
 public:
   std::shared_ptr<WriterGate> gate = std::make_shared<WriterGate>();
+  // A write that passes the gate then fails for want of a stream.
+  std::shared_ptr<std::atomic<bool>> fail =
+      std::make_shared<std::atomic<bool>>(false);
   std::unique_ptr<ComponentCacheResources> CreateComponentCacheResources(
       cache::ResourceLedger& ledger, std::size_t ram) const override {
     auto resources = Runner::CreateComponentCacheResources(ledger, ram);
-    resources->background_stream = [gate = gate] {
+    resources->background_stream = [gate = gate, fail = fail] {
       gate->Pass();
+      if (*fail)
+        throw std::runtime_error("no stream");
       return std::make_unique<FakeStream>(true);
     };
     return resources;
@@ -231,4 +236,27 @@ TEST_CASE("DemotionWithoutJobMetadataIsReported") {
   assert(skipped.size() == 1 && f.dropped == 1);
   assert(skipped[0].find("reason=allocation tokens=9 source=demotion "
                          "checkpoint_id=") != std::string::npos);
+}
+// A demotion the queue accepted is lost when its write fails.
+TEST_CASE("DemotionWhoseWriteFailsIsCounted") {
+  Demotions f(4);
+  const auto log = CaptureCacheLog([&] {
+    f.Start();
+    for (std::size_t i = 1; i <= 3; ++i)
+      assert(f.Store(f.Child(i)));
+    f.Settle();
+    f.runner->gate->Close();
+    assert(f.Store(f.Child(4)));
+    f.runner->gate->AwaitWriter();
+    // Child 2 found the slot taken; child 1's write is still held.
+    assert(f.dropped == 1);
+    *f.runner->fail = true;
+    f.runner->gate->Open();
+    f.Settle();
+    *f.runner->fail = false;
+    assert(f.Store(f.Child(5)));
+    assert(f.dropped == 2);
+  });
+  const auto incomplete = TokensOf(log, "event=persistence_incomplete");
+  assert((incomplete == std::vector<std::size_t>{9}));
 }

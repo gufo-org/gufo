@@ -679,8 +679,7 @@ struct ComponentTextCache::Impl {
   bool ram_enabled{true};
   // A host-pressure episode was logged; cleared when the shortfall ends.
   bool host_pressure_reported{};  // Packed: sizeof(Impl) is charged.
-  // Pressure victims lost instead of demoted to disk.
-  std::atomic<std::uint32_t> dropped_demotions{};
+  std::atomic<std::uint32_t> dropped_demotions{};  // Never reached disk.
   // This cache's own share of the state pages it may hold (see budget).
   std::size_t lender_grant{};
   // Checkpoints evicted so sessions could borrow their pages back.
@@ -1173,6 +1172,7 @@ struct ComponentTextCache::Impl {
               ~ReleaseTokens() { store.ReleaseTokens(id); }
             } const release{*disk, id};
             if (!success) {
+              dropped_demotions += was_demoted;
               if (completed && completed->coverage &&
                   completed->coverage.use_count() > 1 &&
                   !std::ranges::all_of(completed->coverage->provides,

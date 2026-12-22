@@ -1213,7 +1213,11 @@ when one does but no restorable boundary covers it;
 
 `usage.gufo.component_cache.global_persistence.dropped_demotions` counts the
 checkpoints evicted from RAM since startup that were lost instead of written to
-disk. `usage.gufo.component_cache` adds `remapped_bytes` (restored bytes that took
+disk: those `persistence_skipped source=demotion` logs, and demotions whose
+queued write did not complete (`persistence_incomplete`). The queue's own
+`skipped_jobs`, `coalesced_jobs`, `superseded_jobs` and `failed_jobs` can count
+the same demotion. Generated checkpoints that no request used are dropped by
+design and not counted. `usage.gufo.component_cache` adds `remapped_bytes` (restored bytes that took
 no copy) and `shared_payload_bytes` (captured bytes that share their session's
 pages, part of `borrowed_capacity_bytes`).
 
