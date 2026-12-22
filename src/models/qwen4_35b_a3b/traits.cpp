@@ -57,6 +57,18 @@ constexpr qwen4exp::MtpCostTable kMtpCosts{
         },
 };
 
+// Fit to full seven-draft chains at 15,225 positions of 24 prompts (code,
+// prose, tables, mathematics, five languages; thinking on and off), half
+// decoded greedily and half with the default sampling, 2026-12-22 (UD-Q4_K_XL).
+// A verified row costs about 1.9 ms and a draft step 0.7 ms (1.1 ms sampled),
+// against 8.1 ms per token: 1.9 / 8.1 = 0.24 to verify; replays of the traces
+// put the reach to draft on at 0.5 (greedy +1.2% over the fixed gates).
+constexpr qwen4exp::MtpSurvival kMtpSurvival{.bias = -0.68F,
+                                             .slope = 0.48F,
+                                             .first = 0.57F,
+                                             .verify = 0.24F,
+                                             .draft = 0.50F};
+
 // RadixArk's DFlash2 drafter (Q4_K_M), gfx1151, UD-Q4_K_XL target. Costs
 // measured 2026-12-05 with HTTP decode at short context: 6 prompts x 256
 // tokens at fixed widths 0..7, each twice (0..7, then 7..0), the client's
@@ -123,6 +135,10 @@ public:
       const tokenization::QwenTokenizer& tokenizer, std::uint32_t prefix,
       std::uint32_t vocab) const override {
     return qwen4exp::ScriptDraftExtension(tokenizer, prefix, vocab);
+  }
+  [[nodiscard]] const qwen4exp::MtpSurvival* mtp_survival()
+      const noexcept override {
+    return &kMtpSurvival;
   }
   /// Such a final proposal was accepted too rarely to pay for its
   /// verification row and proposal (gate sweep at C1: English +1.4 %, code
