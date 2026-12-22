@@ -12,7 +12,9 @@
   src/models/<model>/tests/, never tests/models/; tests/families/ follows its
   own tree, and the shared test directories in NOT_MIRRORED are exempt.
 - File size: a source over the line limit must not grow. Files that were over
-  it are listed in the baseline with their current length as their cap.
+  it are listed in the baseline with their current length as their cap. C++
+  tests under tests/ count too (vendored code does not), so a suite is split
+  by topic before it becomes a monolith.
 
 Duplicate names and file size are ratchets: the baseline only records what
 existed, so only regressions fail. A moved file fails at its new path until
@@ -54,6 +56,12 @@ def tracked_files(root, directory):
 def tracked_sources(root):
     """Return the tracked Rust and C++ sources under src/, as POSIX paths."""
     return [path for path in tracked_files(root, "src") if Path(path).suffix in RUST | CPP]
+
+
+def tracked_test_sources(root):
+    """Return the tracked C++ test sources under tests/, without vendored code."""
+    return [path for path in tracked_files(root, "tests")
+            if Path(path).suffix in CPP and "/vendor/" not in path]
 
 
 def mirror_violations(root, tests):
@@ -152,7 +160,7 @@ def size_violations(root, sources, baseline):
     return violations, notes
 
 
-def tighten(root, sources, baseline):
+def tighten(root, sources, sized, baseline):
     """Drop entries that no longer apply and lower caps to current lengths."""
     groups = duplicate_groups(sources, baseline)
     allowed = {}
@@ -164,7 +172,7 @@ def tighten(root, sources, baseline):
     limit = baseline["file_size"]["limit"]
     caps = {}
     for path, cap in baseline["file_size"]["caps"].items():
-        if path in sources:
+        if path in sized:
             lines = line_count(root, path)
             if lines > limit:
                 caps[path] = min(cap, lines)
@@ -183,8 +191,9 @@ def main():
     root = args.root.resolve()
     baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
     sources = tracked_sources(root)
+    sized = set(sources) | set(tracked_test_sources(root))
     if args.tighten:
-        baseline = tighten(root, set(sources), baseline)
+        baseline = tighten(root, set(sources), sized, baseline)
         args.baseline.write_text(json.dumps(baseline, indent=2) + "\n", encoding="utf-8")
         print(f"[check-source-layout] tightened {args.baseline}")
     failed = False
@@ -192,7 +201,7 @@ def main():
             ("language mixing", (language_mixing(sources), [])),
             ("test mirror", (mirror_violations(root, tracked_files(root, "tests")), [])),
             ("duplicate file names", duplicate_violations(set(sources), baseline)),
-            ("file size", size_violations(root, set(sources), baseline))):
+            ("file size", size_violations(root, sized, baseline))):
         for note in notes:
             print(f"[check-source-layout] note: {note}")
         if violations:
