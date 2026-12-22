@@ -840,8 +840,8 @@ struct ComponentTextCache::Impl {
     std::size_t owned_manifest_bytes{};
     // RAM cache limit for a runner that pins its slots; computed before the
     // branch below so a short host refuses the load before anything commits.
-    std::size_t pinned{}, limit{}, borrowable{}, usable_borrow{}, own_grant{};
-    std::uint64_t floor{};
+    std::size_t pinned{}, limit{}, borrowable{}, own_grant{};
+    mem::UsableBorrow usable{};
     if (ram_enabled && resources->commit_backing) {
       const auto claim = this->runner->ResourceClaim();
       // This observation is after slots and disk recovery allocated. Pinned
@@ -860,9 +860,7 @@ struct ComponentTextCache::Impl {
       // Promised but unwritten session state the cache may borrow; its
       // pages go back to the sessions on demand. Zero without lending.
       borrowable = mem::StateLedger::Process().BorrowableBytes();
-      const auto borrow = mem::UsableBorrowForHost(borrowable);
-      usable_borrow = borrow.bytes;
-      floor = borrow.host_free_floor_bytes;
+      usable = mem::UsableBorrowForHost(borrowable);
       const auto automatic =
           SaturatingAdd(SaturatingAdd(measured, owned / 2), borrowable);
       const auto host_ceiling =
@@ -924,9 +922,8 @@ struct ComponentTextCache::Impl {
               " slot_pinned_bytes=" + std::to_string(pinned) +
               " staging_capacity_bytes=" + std::to_string(staging) +
               " ledger_ram_bytes=" + std::to_string(charged) +
-              BorrowFields(borrowable, usable_borrow, floor) +
-              " proposed_grant_bytes=" + std::to_string(granted) +
-              " additional_bytes=" +
+              BorrowFields(borrowable, usable) + " proposed_grant_bytes=" +
+              std::to_string(granted) + " additional_bytes=" +
               std::to_string(SaturatingAdd(
                   granted - std::min(granted, owned_manifest_bytes), staging)));
       // The ceiling is measured after the slots allocated. When they leave
@@ -945,8 +942,7 @@ struct ComponentTextCache::Impl {
             "--cache-ram-bytes off");
       if (max_bytes < charged || !granted || (limit < charged && host_bound))
         RefuseRamAdmission(count, requested,
-                           max_bytes > pinned ? max_bytes - pinned : 0,
-                           usable_borrow, floor);
+                           max_bytes > pinned ? max_bytes - pinned : 0, usable);
       if (limit < charged)
         throw std::runtime_error(
             "--cache-ram-bytes " + std::to_string(requested) +
@@ -990,7 +986,7 @@ struct ComponentTextCache::Impl {
       lender_grant = borrowable ? std::min(own_grant, ram) : ram;
       lender_guard.Add(lender_grant);
       resources->commit_backing(ram);
-      LogDeferredBacking(*resources, ram, borrowable, usable_borrow, floor);
+      LogDeferredBacking(*resources, ram, borrowable, usable);
       slot_pinned_bytes = pinned;
     } else {
       // Slots allocated under the host ceiling; return to the budget. This
@@ -1333,7 +1329,7 @@ struct ComponentTextCache::Impl {
             " ram_cache=" + (ram_enabled ? "on" : "off") +
             " disk_backing_bytes=" + std::to_string(disk_backing) +
             " borrowable_bytes=" + std::to_string(borrowable) +
-            " usable_borrow_bytes=" + std::to_string(usable_borrow) +
+            " usable_borrow_bytes=" + std::to_string(usable.bytes) +
             " own_grant_bytes=" + std::to_string(lender_grant));
     // Sessions that need pages back while the host is at its floor evict
     // checkpoints here, as capture pressure does: the state pool's thread

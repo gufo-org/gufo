@@ -475,11 +475,11 @@ inline std::string HostReserveMessage(std::size_t sessions,
 }
 
 inline std::string BorrowFields(std::size_t borrowable,
-                                std::size_t usable_borrow,
-                                std::uint64_t host_free_floor) {
+                                const mem::UsableBorrow& usable) {
   return " borrowable_bytes=" + std::to_string(borrowable) +
-         " usable_borrow_bytes=" + std::to_string(usable_borrow) +
-         " host_free_floor_bytes=" + std::to_string(host_free_floor);
+         " usable_borrow_bytes=" + std::to_string(usable.bytes) +
+         " host_free_floor_bytes=" +
+         std::to_string(usable.host_free_floor_bytes);
 }
 
 // Adds the cache's lender grant and removes it if construction unwinds before
@@ -507,14 +507,13 @@ private:
 [[noreturn]] inline void RefuseRamAdmission(std::size_t sessions,
                                             std::size_t requested,
                                             std::size_t available,
-                                            std::size_t usable_borrow,
-                                            std::uint64_t host_free_floor) {
+                                            const mem::UsableBorrow& usable) {
   Logger::Warn("cache",
                "schema=component-cache-v1 event=ram_cache_refused sessions=" +
-                   std::to_string(sessions) +
-                   " usable_borrow_bytes=" + std::to_string(usable_borrow) +
-                   " host_free_floor_bytes=" + std::to_string(host_free_floor) +
-                   " " + ext::DescribeHostMemory(ext::SampleHostMemory()));
+                   std::to_string(sessions) + " usable_borrow_bytes=" +
+                   std::to_string(usable.bytes) + " host_free_floor_bytes=" +
+                   std::to_string(usable.host_free_floor_bytes) + " " +
+                   ext::DescribeHostMemory(ext::SampleHostMemory()));
   throw std::runtime_error(HostReserveMessage(sessions, requested, available));
 }
 
@@ -523,8 +522,7 @@ private:
 // up short, leaving only refusals freed memory cannot cure.
 inline void LogDeferredBacking(const cache::ComponentCacheResources& resources,
                                std::size_t budget, std::size_t borrowable,
-                               std::size_t usable_borrow,
-                               std::uint64_t host_free_floor) {
+                               const mem::UsableBorrow& usable) {
   if (!budget || !resources.committed_backing_bytes)
     return;
   const auto capacity = resources.backing_capacity_bytes
@@ -542,9 +540,8 @@ inline void LogDeferredBacking(const cache::ComponentCacheResources& resources,
       "cache",
       "schema=component-cache-v1 event=backing_deferred budget_bytes=" +
           std::to_string(budget) +
-          " committed_bytes=" + std::to_string(committed) +
-          " prepared_bytes=" + std::to_string(prepared) +
-          BorrowFields(borrowable, usable_borrow, host_free_floor) +
+          " committed_bytes=" + std::to_string(committed) + " prepared_bytes=" +
+          std::to_string(prepared) + BorrowFields(borrowable, usable) +
           " reason=" + (reason ? reason : "none") + " " +
           ext::DescribeHostMemory(ext::SampleHostMemory()) +
           ", the cache grows once the host frees memory; use "
