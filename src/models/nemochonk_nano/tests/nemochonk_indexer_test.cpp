@@ -1,8 +1,8 @@
 // The indexer's filtered long-context selections (decode and prompt pass)
 // against the dense IndexerScores + TopK: same keys, same order, also when
 // thousands of keys tie at the pivot. Keys whose heads all clamp score exactly
-// 0, so a pivot at 0 ties most of the context (issue #2302). Synthetic keys;
-// never loads the model.
+// 0, so a pivot at 0 ties most of the context (issue #2302). Decode also runs
+// as the 4-row verification trees. Synthetic keys; never loads the model.
 #include <hip/hip_runtime.h>
 
 #include <cstdint>
@@ -113,35 +113,43 @@ int main() {
       Up(sel, std::vector<std::int32_t>(kRows * kTopK, kUnwritten));
       Up(count, std::vector<std::int32_t>(kRows, kUnwritten));
     };
-    reset();
-    hipk::IndexerScores(stream, q, w, 1.0f, keys, kKeys, pos0, kRows, score,
-                        ld);
-    hipk::TopK(stream, score, ld, pos0, kRows, kTopK, sel, count, nullptr);
-    HIPC(hipStreamSynchronize(stream));
-    const auto want_sel = Down(sel, kRows * kTopK);
-    const auto want_count = Down(count, kRows);
-    for (const bool prompt : {false, true}) {
+    // Mode 0: rows in sequence, also as a prompt pass; 1 and 2: the trees.
+    for (const int mode : {0, 1, 2}) {
       reset();
-      const bool done =
-          prompt ? hipk::IndexerTopKFiltered(stream, q, w, 1.0f, keys, kKeys,
-                                             pos0, kRows, kTopK, score,
-                                             kScoreFloats, sel, count)
-                 : hipk::IndexerTopKDecodeFiltered(
-                       stream, q, w, 1.0f, keys, kKeys, pos0, kRows, kTopK,
-                       score, kScoreFloats, sel, count);
+      hipk::IndexerScores(stream, q, w, 1.0f, keys, kKeys, pos0, kRows, score,
+                          ld, mode);
+      hipk::TopK(stream, score, ld, pos0, kRows, kTopK, sel, count, nullptr);
       HIPC(hipStreamSynchronize(stream));
-      const auto got_sel = Down(sel, kRows * kTopK);
-      const auto got_count = Down(count, kRows);
-      std::size_t diff = 0;
-      for (std::size_t i = 0; i < got_sel.size(); ++i)
-        diff += got_sel[i] != want_sel[i];
-      bool ok = done && diff == 0 && got_count == want_count;
-      for (int n : want_count)
-        ok = ok && n == kTopK;
-      std::printf("%-26s %-6s: done %d, %zu ids differ, count %d%s\n", c.name,
-                  prompt ? "prompt" : "decode", done, diff, got_count[0],
-                  ok ? "" : "  FAIL");
-      failures += !ok;
+      const auto want_sel = Down(sel, kRows * kTopK);
+      const auto want_count = Down(count, kRows);
+      for (const bool prompt : {false, true}) {
+        if (prompt && mode != 0)
+          continue;
+        reset();
+        const bool done =
+            prompt ? hipk::IndexerTopKFiltered(stream, q, w, 1.0f, keys, kKeys,
+                                               pos0, kRows, kTopK, score,
+                                               kScoreFloats, sel, count)
+                   : hipk::IndexerTopKDecodeFiltered(
+                         stream, q, w, 1.0f, keys, kKeys, pos0, kRows, kTopK,
+                         score, kScoreFloats, sel, count, mode);
+        HIPC(hipStreamSynchronize(stream));
+        const auto got_sel = Down(sel, kRows * kTopK);
+        const auto got_count = Down(count, kRows);
+        std::size_t diff = 0;
+        for (std::size_t i = 0; i < got_sel.size(); ++i)
+          diff += got_sel[i] != want_sel[i];
+        bool ok = done && diff == 0 && got_count == want_count;
+        for (int n : want_count)
+          ok = ok && n == kTopK;
+        std::printf("%-26s %-6s: done %d, %zu ids differ, count %d%s\n", c.name,
+                    prompt      ? "prompt"
+                    : mode == 0 ? "decode"
+                    : mode == 1 ? "tree 1"
+                                : "tree 2",
+                    done, diff, got_count[0], ok ? "" : "  FAIL");
+        failures += !ok;
+      }
     }
   }
   for (void* p : {static_cast<void*>(q), static_cast<void*>(w),
