@@ -796,6 +796,9 @@ TEST_CASE("TestRequestDistributionMetrics") {
   const auto hits = metrics::Unsigned(kHits);
   const auto length = metrics::Unsigned(kLength);
   const auto stop = metrics::Unsigned(kStop);
+  // Other cases in the same process may preempt: count from here.
+  constexpr auto kPreemptions = "gufo_request_preemptions_total";
+  const auto preemptions = metrics::Unsigned(kPreemptions);
 
   auto control = std::make_shared<FakeControl>();
   control->snapshots = true;
@@ -829,8 +832,9 @@ TEST_CASE("TestRequestDistributionMetrics") {
   Expect(metrics::Unsigned(kLength) - length == 1 &&
              metrics::Unsigned(kStop) - stop == 2,
          "each successful request contributes its engine finish reason");
-  Expect(metrics::Unsigned("gufo_request_preemptions_total") == 0,
-         "ordinary scheduling exposes an initial zero preemption counter");
+  Expect(metrics::Unsigned(kPreemptions) - preemptions == 0,
+         "ordinary scheduling exposes the preemption counter and does not "
+         "preempt");
 }
 
 }  // namespace

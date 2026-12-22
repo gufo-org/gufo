@@ -341,7 +341,8 @@ TEST_CASE("TestForcedPrefixAndTrieTokenization") {
 }
 
 // Under CTest each case runs in its own process, so the process-wide caches
-// start empty here.
+// start empty here. Other cases fill them, so the case fails after them in
+// one process (there is no reset): exclude it from a random-order run.
 TEST_CASE("TestSchemaCacheReuse") {
   const auto exercise = [](const auto& compile) {
     const auto get = [&](unsigned id, bool strict = false) {
