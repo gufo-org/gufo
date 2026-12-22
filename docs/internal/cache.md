@@ -496,22 +496,33 @@ and don't wait. A capture that still finds no room logs
 (RAM checkpoints included when the RAM cache is on), how long it waited and
 the tokens of the disk ancestor it inherits chunks from.
 
-When the sessions leave no RAM for the cache above the 4 GiB host reserve,
-the server refuses to load with that reason and the remedies: fewer
-`--sessions`, a smaller `--context`, or `--cache-ram-bytes off`. `off` loads
+When the sessions leave no RAM for the cache above the host reserve
+(`--cache-ram-reserve-bytes`, default 4 GiB), the server refuses to load with
+that reason and the remedies: fewer `--sessions`, a smaller `--context`, a
+smaller `--cache-ram-reserve-bytes`, or `--cache-ram-bytes off`. `off` loads
 even when the host is already below its reserve before the sessions allocate.
 The refusal also logs `event=ram_cache_refused` with the host sample it
 judged: `host_available_bytes`, `cma_free_bytes`, the cgroup and GTT figures
 under a container limit (see below), `outstanding_state_bytes`,
-`host_reserve_bytes`, each term and `host_ceiling_bytes`.
+`host_reserve_bytes`, each term, `host_ceiling_bytes`, `usable_borrow_bytes`
+and `host_free_floor_bytes`.
+
+When the backing commits less than its prepared reserve at load, especially 0
+bytes below the free floor, the server still loads and logs one
+`event=backing_deferred` warning with `budget_bytes`, `committed_bytes`,
+`prepared_bytes`, `borrowable_bytes`, `usable_borrow_bytes`,
+`host_free_floor_bytes`, `reason` and the host sample. Captures grow the
+backing once the host frees memory; `--cache-ram-bytes off` disables the RAM
+cache and the warning.
 When an explicit value is only partly available, the server loads with what
 the host allows and logs `event=ram_cache_trimmed` with the requested and the
 granted bytes; the same remedies restore the full budget.
 
 `--cache-ram-bytes 0` selects automatic sizing. Zero does not disable reuse.
 A positive value replaces the automatic budget and may exceed it: it trades the
-free half of host RAM for retention, but always leaves 4 GiB to the OS and other
-processes. For an 8 GiB cap, use `--cache-ram-bytes 8589934592`. The startup
+free half of host RAM for retention, but always leaves the host reserve
+(`--cache-ram-reserve-bytes`, default 4 GiB) to the OS and other processes.
+For an 8 GiB cap, use `--cache-ram-bytes 8589934592`. The startup
 line reports the selected `capacity_bytes`, the `automatic_bytes` budget and
 the `max_bytes` an explicit value may claim. With a DFlash2 draft, each
 Qwen3.8-27B session also pins about 400 MiB of prompt capture at startup,
@@ -576,7 +587,15 @@ The ceiling is the smallest term. When the runner's claim differs from the
 logged sample's ceiling, `sample_ceiling_bytes` gives the sample's own: a
 runner may clamp it further (Qwen 27B by HIP's free memory) or raise it
 (DeepSeek 4.1 takes the larger of the ceiling and the automatic budget), and
-another component may sample again between the claim and the log. In an LXC container,
+another component may sample again between the claim and the log.
+It also reports `borrowable_bytes` (the raw
+`mem::StateLedger::BorrowableBytes()`), `usable_borrow_bytes` and
+`host_free_floor_bytes`. Usable borrow is raw borrowable capped by
+`mem::HostAvailableBytes()` less `mem::HostFreeFloorBytes()` at load; it is
+reported for information and does not cap `automatic_bytes` or the ceiling,
+which keep raw borrowable as without it. Those host sample fields come from
+`ext::SampleHostMemory()` and are separate from that predicate. In an LXC
+container,
 `host_available_bytes` is LXCFS's figure and can exceed
 `cgroup_available_bytes` by gigabytes: LXCFS counts the container's page cache
 as available, while the cgroup term counts only clean inactive file pages.
@@ -823,8 +842,9 @@ private state, so below a budget of about 19 GB that state caps the checkpoint
 count under 128; only larger explicit budgets can reach the record limit. The startup line
 `schema=component-cache-v1 event=configured` reports `capacity_bytes`,
 `automatic_bytes`, `max_bytes`, `staging_capacity_bytes`,
-`disk_capacity_bytes` and `slot_pinned_bytes` (host memory the sessions pinned
-at startup, charged on top of `capacity_bytes`).
+`disk_capacity_bytes`, `slot_pinned_bytes` (host memory the sessions pinned
+at startup, charged on top of `capacity_bytes`), `borrowable_bytes`,
+`usable_borrow_bytes` and `own_grant_bytes`.
 
 The post-slot host recheck counts initialized recovered manifest storage once
 inside the total RAM allowance. It credits those bytes when comparing remaining
@@ -1116,12 +1136,14 @@ recency. Decoded images are cached as usual. `null` keeps the default, `true`.
 
 | Log line | Meaning |
 | --- | --- |
-| `schema=component-cache-v1 event=configured` | Flash-Next: RAM, staging and disk budgets at startup, with the automatic budget and the most an explicit `--cache-ram-bytes` may claim; `ram_cache=on` or `ram_cache=off` at the end of the line, and `disk_backing_bytes` for the backing an off cache keeps for disk captures |
+| `schema=component-cache-v1 event=configured` | Flash-Next: RAM, staging and disk budgets at startup, with the automatic budget and the most an explicit `--cache-ram-bytes` may claim; `ram_cache=on` or `ram_cache=off` at the end of the line, and `disk_backing_bytes` for the backing an off cache keeps for disk captures. Also reports `borrowable_bytes`, `usable_borrow_bytes` and `own_grant_bytes` |
 | `schema=component-cache-v1 event=backing_grown` | Flash-Next: a capture committed another segment of cache pages (about 1 GiB); reports `committed_bytes`, `segments` and the capture's `acquire_ms` |
-| `schema=component-cache-v1 event=ram_cache_refused` | Warning before a load refusal for RAM: the sessions leave the cache nothing above the host reserve. Reports `sessions`, `budget_bytes` when the slots could not allocate under the budget, and the host sample before they allocated: `host_available_bytes` (MemAvailable), `cma_free_bytes`, `cgroup_available_bytes` under a container limit, `outstanding_state_bytes`, `host_reserve_bytes` and `host_ceiling_bytes` |
+| `schema=component-cache-v1 event=backing_deferred` | Flash-Next: one warning at load when the backing committed less than its prepared reserve (about 2 GiB, or the backing capacity if smaller): reports `budget_bytes`, `committed_bytes`, `prepared_bytes`, `borrowable_bytes`, `usable_borrow_bytes`, `host_free_floor_bytes`, `reason` (`host_free_floor`, `host_reserve`, `own_share`, `device_heap_reserve`, or `none`) and the host sample. The cache keeps serving and grows its backing once the host frees memory; `--cache-ram-bytes off` disables it |
+| `schema=component-cache-v1 event=ram_cache_refused` | Warning before a load refusal for RAM: the sessions leave the cache nothing above the host reserve. Reports `sessions`, `usable_borrow_bytes`, `host_free_floor_bytes` and the host sample before the slots allocated: `host_available_bytes` (MemAvailable), `cma_free_bytes`, `cgroup_available_bytes` under a container limit, `outstanding_state_bytes`, `host_reserve_bytes` and `host_ceiling_bytes`. The pool's `cache::ResourceExhausted` refusal reports `sessions`, `budget_bytes` and the host sample |
 | `schema=component-cache-v1 event=host_pressure_release` | Warning: the idle scheduler found MemAvailable below the host reserve (another process took memory) and the RAM cache gave memory back. Reports `shortfall_bytes`, `wanted_bytes` (shortfall + 2 GiB), `released_bytes`, `evicted` checkpoints, `ms` and the host sample. Logged on each release, and once when nothing more can go |
-| `schema=component-cache-v1 event=ram_cache_trimmed` | Qwen3.8-27B and Flash-Next: an explicit `--cache-ram-bytes` exceeds what the host keeps above its 4 GiB reserve after the sessions allocated; reports `requested_bytes` and the granted `capacity_bytes` |
-| `schema=component-cache-v1 event=backing_limited reason=host_reserve` | Flash-Next: the cache stopped growing below its budget because the host would keep less than 4 GiB available |
+| `schema=component-cache-v1 event=ram_cache_trimmed` | Qwen3.8-27B and Flash-Next: an explicit `--cache-ram-bytes` exceeds what the host keeps above its reserve after the sessions allocated; reports `requested_bytes` and the granted `capacity_bytes` |
+| `schema=component-cache-v1 event=backing_limited reason=host_reserve` | Flash-Next: the cache stopped growing below its budget because the host would keep less than its reserve (default 4 GiB, `--cache-ram-reserve-bytes`) available |
+| `schema=component-cache-v1 event=backing_limited reason=host_free_floor` | Flash-Next: state pages stopped growing because host free pages or headroom above the free floor were insufficient, and the pinned host-page fallback was refused too. Names the free floor rather than the pinned check's `host_reserve` |
 | `schema=component-cache-v1 event=backing_limited reason=device_heap_reserve` | Flash-Next: the cache stopped growing because registering a segment's pages took the device heap below its 4 GiB dispatch reserve, which would push session and scratch allocations onto managed memory. Hosts that do not charge registered pages to the heap log it only when other allocations shrink the heap during the registration |
 | `schema=component-cache-v1 event=option_ignored option=--cache-disk-staging-bytes` | Flash-Next: the staging option is ignored; disk transfers use the internal buffer |
 | `schema=component-cache-v1 event=disk_evicted reason=budget` | Startup applied lineage and persisted access ordering to fit a lowered `--cache-disk-bytes` |

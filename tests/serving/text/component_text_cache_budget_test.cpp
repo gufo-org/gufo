@@ -310,6 +310,8 @@ TEST_CASE("RecoveredManifestStorageCountsOnce") {
        {GrantRunner::Extra::kPending, GrantRunner::Extra::kEstimate})
     run(true, 1, extra);
   run(true, 0, GrantRunner::Extra::kNone, true);
+  const auto lender_grant_before_failures =
+      mem::StateLedger::Process().LenderGrantBytes();
   for (const bool allocation_failure : {false, true}) {
     auto runner = std::make_shared<GrantRunner>();
     runner->ceiling = allocation_failure ? kBudget + kStaging - recovered : 0;
@@ -328,6 +330,8 @@ TEST_CASE("RecoveredManifestStorageCountsOnce") {
     }
     assert(refused && runner->owner.expired());
     assert((runner->committed != 0) == allocation_failure);
+    assert(mem::StateLedger::Process().LenderGrantBytes() ==
+           lender_grant_before_failures);
     // Both insufficient headroom and injected backing failure release all
     // directory ownership, and neither discards the valid persisted entry.
     assert(stored() == recovered);

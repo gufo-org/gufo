@@ -121,15 +121,23 @@ committed: the driver fills page tables on fault, and a first touch on a
 capture path cost up to 10 ms.
 
 The cache's **own grant** is what it would get without borrowing. On top of
-it, the cache may **borrow** the outstanding state, up to its cap. It commits
-2 GiB while loading and then grows as captures need it, as before. A segment
-takes state pages only from free 2 MiB blocks (`/proc/buddyinfo`) above the
-**free floor** (`mem::HostFreeFloorBytes()`: the background floor plus 4 GiB),
-so no cache page is made by compaction. A segment that cannot take
-state pages that way takes pinned host pages instead, within the cache's own
-grant, as before: page cache left by other files can hold free pages below
-the floor for a whole run, and the cache must still grow as far as without
-state pages. Only state pages are lent. When a region needs pages and
+it, the cache may **borrow** the outstanding state, up to its cap. The cache
+commits 2 GiB while loading and then grows as captures need it, as before.
+When the host cannot back borrowed state pages at load, the cache still
+loads: if it committed less than its prepared reserve it logs one
+`event=backing_deferred` warning, and a later capture grows the backing once
+host memory frees. A segment takes
+state pages only from free 2 MiB blocks (`/proc/buddyinfo`) above the
+**free floor** (`mem::HostFreeFloorBytes()`: the background floor plus
+`max(4 GiB, HostReserveBytes())`), so no cache page is made by compaction;
+while serving, `mem::HostFreeBytes()` and
+`mem::CanCreatePagesWithoutReclaim()` enforce that. A segment that cannot
+take state pages that way takes pinned host pages instead, within the cache's
+own grant, as before: page cache left by other files can hold free pages
+below the floor for a whole run, and the cache must still grow as far as
+without state pages; the refusal is then reported with reason
+`host_free_floor`, not the pinned check's `host_reserve`. Only state pages
+are lent. When a region needs pages and
 none can be made that way, the pool thread **lends** whole free cache pages to
 it instead: it evicts checkpoints by the cache's pressure order until enough
 2 MiB pages are free, then maps them into the region (cleared first). It
@@ -153,8 +161,9 @@ them as outstanding a second time: every other budget sees what it saw before
 the cache borrowed. Pages within the own grant count as ordinary usage, as
 before.
 
-The load log reports `borrowable_bytes` and `own_grant_bytes` on the cache's
-`configured` event and `backing=state_pages` on `backing_prepared`. Without
+The load log reports `borrowable_bytes`, `usable_borrow_bytes` and
+`own_grant_bytes` on the cache's `configured` event and `backing=state_pages`
+on `backing_prepared`. Without
 virtual memory management, exportable pages or a CPU reservation of the range
 (Windows today), the cache keeps pinned host pages and does not borrow.
 

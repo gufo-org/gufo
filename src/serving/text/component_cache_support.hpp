@@ -20,6 +20,7 @@
 
 #include "src/ext/host_budget.hpp"
 #include "src/runtime/cache/checkpoint_events.hpp"
+#include "src/runtime/cache/component_resources.hpp"
 #include "src/runtime/cache/disk_catalog.hpp"
 #include "src/runtime/cache/retention.hpp"
 #include "src/runtime/logging/logging.hpp"
@@ -471,6 +472,80 @@ inline std::string HostReserveMessage(std::size_t sessions,
          ". Use fewer --sessions, a smaller --context, a smaller "
          "--cache-ram-reserve-bytes, or --cache-ram-bytes off to serve "
          "without RAM checkpoints";
+}
+
+inline std::string BorrowFields(std::size_t borrowable,
+                                const mem::UsableBorrow& usable) {
+  return " borrowable_bytes=" + std::to_string(borrowable) +
+         " usable_borrow_bytes=" + std::to_string(usable.bytes) +
+         " host_free_floor_bytes=" +
+         std::to_string(usable.host_free_floor_bytes);
+}
+
+// Adds the cache's lender grant and removes it if construction unwinds before
+// the cache takes ownership of it.
+class LenderGrantGuard {
+public:
+  ~LenderGrantGuard() {
+    if (owned_ && bytes_)
+      mem::StateLedger::Process().RemoveLenderGrant(bytes_);
+  }
+  void Add(std::size_t grant) {
+    bytes_ = grant;
+    if (grant) {
+      mem::StateLedger::Process().AddLenderGrant(grant);
+      owned_ = true;
+    }
+  }
+  void Disarm() noexcept { owned_ = false; }
+
+private:
+  std::size_t bytes_{};
+  bool owned_{};
+};
+
+[[noreturn]] inline void RefuseRamAdmission(std::size_t sessions,
+                                            std::size_t requested,
+                                            std::size_t available,
+                                            const mem::UsableBorrow& usable) {
+  Logger::Warn("cache",
+               "schema=component-cache-v1 event=ram_cache_refused sessions=" +
+                   std::to_string(sessions) + " usable_borrow_bytes=" +
+                   std::to_string(usable.bytes) + " host_free_floor_bytes=" +
+                   std::to_string(usable.host_free_floor_bytes) + " " +
+                   ext::DescribeHostMemory(ext::SampleHostMemory()));
+  throw std::runtime_error(HostReserveMessage(sessions, requested, available));
+}
+
+// A positive budget whose backing committed less than its prepared reserve at
+// load still serves; captures grow it once host memory frees. Name why it came
+// up short, leaving only refusals freed memory cannot cure.
+inline void LogDeferredBacking(const cache::ComponentCacheResources& resources,
+                               std::size_t budget, std::size_t borrowable,
+                               const mem::UsableBorrow& usable) {
+  if (!budget || !resources.committed_backing_bytes)
+    return;
+  const auto capacity = resources.backing_capacity_bytes
+                            ? resources.backing_capacity_bytes()
+                            : budget;
+  const auto prepared = std::min(cache::kPreparedBackingBytes, capacity);
+  const auto committed = resources.committed_backing_bytes();
+  if (committed >= prepared)
+    return;
+  const char* reason = resources.backing_load_limit
+                           ? resources.backing_load_limit()
+                       : resources.backing_limit ? resources.backing_limit()
+                                                 : nullptr;
+  Logger::Warn(
+      "cache",
+      "schema=component-cache-v1 event=backing_deferred budget_bytes=" +
+          std::to_string(budget) +
+          " committed_bytes=" + std::to_string(committed) + " prepared_bytes=" +
+          std::to_string(prepared) + BorrowFields(borrowable, usable) +
+          " reason=" + (reason ? reason : "none") + " " +
+          ext::DescribeHostMemory(ext::SampleHostMemory()) +
+          ", the cache grows once the host frees memory; use "
+          "--cache-ram-bytes off to disable it");
 }
 
 inline void LogRestoreFailure(std::size_t tokens,

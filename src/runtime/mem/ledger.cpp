@@ -45,6 +45,8 @@ std::optional<std::uint64_t> ReadMeminfo(std::string_view wanted) {
   return ParseMeminfo(text.str(), wanted);
 }
 
+thread_local const HostBudgetTesting* host_budget_testing{};
+
 }  // namespace
 
 std::optional<std::uint64_t> ParseMeminfoAvailable(std::string_view meminfo) {
@@ -87,6 +89,8 @@ std::optional<std::uint64_t> ParseBuddyinfoPageBlocks(
 }
 
 std::uint64_t HostFreeFloorBytes() {
+  if (host_budget_testing)
+    return host_budget_testing->free_floor_bytes;
   static const std::uint64_t background = HostFloorBytes();
   const auto reserve = std::max(kDefaultHostReserveBytes, HostReserveBytes());
   return reserve +
@@ -144,9 +148,31 @@ std::optional<std::uint64_t> HostRefaultedFileBytes() {
 }
 
 std::uint64_t HostAvailableBytes() {
+  if (host_budget_testing)
+    return host_budget_testing->available_bytes;
   if (const auto available = ReadMeminfo("MemAvailable:"))
     return *available;
   return platform::AvailableMemoryBytes();
+}
+
+UsableBorrow UsableBorrowForHost(std::size_t borrowable) {
+  const auto floor = HostFreeFloorBytes();
+  return {borrowable ? BorrowableAboveFreeFloor(borrowable,
+                                                HostAvailableBytes(), floor)
+                     : 0,
+          floor};
+}
+
+HostBudgetTesting::HostBudgetTesting(std::uint64_t available,
+                                     std::uint64_t free_floor) noexcept
+    : available_bytes(available),
+      free_floor_bytes(free_floor),
+      previous_(host_budget_testing) {
+  host_budget_testing = this;
+}
+
+HostBudgetTesting::~HostBudgetTesting() {
+  host_budget_testing = previous_;
 }
 
 std::uint64_t HostFloorBytes() {

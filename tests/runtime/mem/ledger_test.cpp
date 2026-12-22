@@ -145,6 +145,102 @@ void Lending() {
   assert(totals.outstanding_bytes == 0);
 }
 
+void BorrowAboveFloor() {
+  using gufo::mem::BorrowableAboveFreeFloor;
+  constexpr std::uint64_t kMax = std::numeric_limits<std::uint64_t>::max();
+  assert(BorrowableAboveFreeFloor(0, 10 * kPageBytes, 5 * kPageBytes) == 0);
+  assert(BorrowableAboveFreeFloor(8 * kPageBytes, 4 * kPageBytes,
+                                  5 * kPageBytes) == 0);
+  assert(BorrowableAboveFreeFloor(8 * kPageBytes, 5 * kPageBytes,
+                                  5 * kPageBytes) == 0);
+  assert(BorrowableAboveFreeFloor(8 * kPageBytes, 6 * kPageBytes + 1,
+                                  6 * kPageBytes) == 1);
+  assert(BorrowableAboveFreeFloor(8 * kPageBytes, 10 * kPageBytes,
+                                  6 * kPageBytes) == 4 * kPageBytes);
+  assert(BorrowableAboveFreeFloor(8 * kPageBytes, 20 * kPageBytes,
+                                  6 * kPageBytes) == 8 * kPageBytes);
+  assert(BorrowableAboveFreeFloor(8 * kPageBytes, kMax, 0) == 8 * kPageBytes);
+  assert(BorrowableAboveFreeFloor(std::numeric_limits<std::size_t>::max(),
+                                  20 * kPageBytes,
+                                  5 * kPageBytes) == 15 * kPageBytes);
+}
+
+void UsableBorrow() {
+  auto& ledger = StateLedger::Process();
+  const auto previous_lending = ledger.LendingEnabled();
+  const auto previous_grant = ledger.LenderGrantBytes();
+  const auto base = ledger.OutstandingBytes();
+  const auto before_floor = gufo::mem::HostFreeFloorBytes();
+  {
+    gufo::mem::HostBudgetTesting outer(123, 45);
+    assert(gufo::mem::HostAvailableBytes() == 123);
+    assert(gufo::mem::HostFreeFloorBytes() == 45);
+    {
+      gufo::mem::HostBudgetTesting inner(999, 777);
+      assert(gufo::mem::HostAvailableBytes() == 999);
+      assert(gufo::mem::HostFreeFloorBytes() == 777);
+    }
+    assert(gufo::mem::HostAvailableBytes() == 123);
+    assert(gufo::mem::HostFreeFloorBytes() == 45);
+  }
+  // MemAvailable moves between two reads; only check the override is gone.
+  assert(gufo::mem::HostAvailableBytes() != 123);
+  assert(gufo::mem::HostFreeFloorBytes() == before_floor);
+
+  struct ReservedRestore {
+    StateLedger& ledger;
+    bool lending;
+    ~ReservedRestore() {
+      ledger.RemoveReserved(8 * kPageBytes);
+      if (lending)
+        ledger.EnableLending();
+      else
+        ledger.DisableLending();
+    }
+  } restore{ledger, previous_lending};
+  assert(base == 0);
+  ledger.AddReserved(8 * kPageBytes);
+  ledger.DisableLending();
+  const auto usable = [&ledger] {
+    return gufo::mem::UsableBorrowForHost(ledger.BorrowableBytes());
+  };
+  assert(ledger.BorrowableBytes() == 0);
+  assert(usable().bytes == 0);
+  ledger.EnableLending();
+  const auto raw = ledger.BorrowableBytes();
+  assert(raw == 8 * kPageBytes);
+  const auto floor = 100 * kPageBytes;
+  {
+    gufo::mem::HostBudgetTesting below(floor - 1, floor);
+    assert(usable().bytes == 0);
+    assert(usable().host_free_floor_bytes == floor);
+  }
+  {
+    gufo::mem::HostBudgetTesting at_floor(floor, floor);
+    assert(usable().bytes == 0);
+  }
+  {
+    gufo::mem::HostBudgetTesting headroom(floor + 2 * kPageBytes, floor);
+    assert(usable().bytes == 2 * kPageBytes);
+    assert(usable().host_free_floor_bytes == floor);
+    assert(ledger.BorrowableBytes() == raw);
+    assert(ledger.OutstandingBytes() == 8 * kPageBytes);
+  }
+  {
+    gufo::mem::HostBudgetTesting abundant(floor + 16 * kPageBytes, floor);
+    assert(usable().bytes == 8 * kPageBytes);
+    assert(usable().host_free_floor_bytes == floor);
+    assert(ledger.BorrowableBytes() == raw);
+    assert(ledger.OutstandingBytes() == 8 * kPageBytes);
+  }
+  {
+    gufo::mem::HostBudgetTesting below_floor(7 * kGiB, 12 * kGiB);
+    assert(usable().bytes == 0);
+    assert(usable().host_free_floor_bytes == 12 * kGiB);
+  }
+  assert(ledger.LenderGrantBytes() == previous_grant);
+}
+
 void Fit() {
   using gufo::mem::FitSessions;
   using Kind = gufo::mem::SessionFit::Kind;
@@ -322,6 +418,8 @@ int main() {
   assert(!gufo::mem::CanCreatePagesWithoutReclaim(1));
   gufo::mem::SetHostReserveBytes(std::nullopt);
   assert(!gufo::mem::HostReserveConfigured());
+  BorrowAboveFloor();
+  UsableBorrow();
   Fit();
   CapAndAccounts();
   Lending();

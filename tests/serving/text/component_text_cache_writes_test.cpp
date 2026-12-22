@@ -1940,6 +1940,53 @@ TEST_CASE("AutomaticRamLimitBoundsTheGrant") {
                message.find("host reserve") == std::string::npos,
            "a limit with no room refuses the load naming the peer: " + message);
   }
+  // Lending-enabled outstanding state above the free floor does not bypass
+  // the peer limit, for either a positive or a zero limit.
+  {
+    constexpr std::size_t kOutstanding = std::size_t{64} << 20;
+    constexpr std::uint64_t kFloor = std::uint64_t{8} << 30;
+    auto& ledger = mem::StateLedger::Process();
+    const auto previous_grant = ledger.LenderGrantBytes();
+    OutstandingStateScope outstanding(kOutstanding);
+    gufo::mem::HostBudgetTesting host(kFloor + (std::uint64_t{2} << 30),
+                                      kFloor);
+    {
+      auto runner = std::make_shared<CommitRunner>();
+      std::size_t asked = 0, budget = 0;
+      const auto log = CaptureCacheLog([&] {
+        ComponentTextCache cache(runner, 1, kAutomatic, std::nullopt, true,
+                                 kAutomatic, true, {}, [&] {
+                                   ++asked;
+                                   return kLimit;
+                                 });
+        budget = cache.ram_budget();
+      });
+      Expect(asked == 1 && budget != 0 && budget <= kLimit &&
+                 runner->committed == budget,
+             "borrowed state still stays within the peer limit");
+      const auto limited = LogLines(log, "event=ram_cache_limited");
+      Expect(limited.size() == 1 &&
+                 limited[0].find(" limit_bytes=" + std::to_string(kLimit)) !=
+                     std::string::npos,
+             "the peer limit is logged with borrowable state");
+    }
+    {
+      auto runner = std::make_shared<CommitRunner>();
+      std::string message;
+      try {
+        ComponentTextCache cache(runner, 1, kAutomatic, std::nullopt, true,
+                                 kAutomatic, true, {},
+                                 [] { return std::size_t{0}; });
+      } catch (const std::runtime_error& error) {
+        message = error.what();
+      }
+      Expect(message.starts_with("the TP peer can hold 0 bytes") &&
+                 message.find("host reserve") == std::string::npos,
+             "a zero peer limit still refuses naming the peer: " + message);
+    }
+    Expect(ledger.LenderGrantBytes() == previous_grant,
+           "peer-limit refusals leave no lender grant");
+  }
 }
 // Continuing a live frontier that already holds over half of the shared state
 // cap reserves only the incremental growth, pins that slot against reclaim and

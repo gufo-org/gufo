@@ -81,6 +81,8 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
     // What stops the backing from growing now, or null: set once when the
     // backing commits, read when a capture is refused.
     std::function<const char*()> growth_limit;
+    // What stopped load-time growth, kept after serving clears growth_limit.
+    std::function<const char*()> load_limit;
   };
   auto result = std::make_unique<cache::ComponentCacheResources>();
   result->adapter = std::move(adapter);
@@ -137,6 +139,11 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
       bool active{};
       // The reserve that refused growth while `active`.
       const char* kind{};
+      // The reserve that refused growth while loading, kept after StartServing
+      // clears `active`; a load that commits short names it.
+      const char* load_kind{};
+      // Why the last state-page attempt fell back to pinned host pages.
+      const char* state_kind{};
       // A registration was charged to the device heap; later segments are
       // checked against the reserve before they are committed.
       bool charged{};
@@ -145,6 +152,10 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
     backing->growth_limit = [limited]() -> const char* {
       const std::lock_guard lock(limited->mutex);
       return limited->active ? limited->kind : nullptr;
+    };
+    backing->load_limit = [limited]() -> const char* {
+      const std::lock_guard lock(limited->mutex);
+      return limited->load_kind;
     };
     // Commit segments from state pages that sessions can borrow back, when
     // the state backend can lend them. The pages are device heap pages, so
@@ -162,8 +173,10 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
     const auto serving = std::make_shared<std::atomic<bool>>(false);
     // Pressure retries ask once per capture; recheck at most once a second
     // while growth is refused. Call with the mutex held.
-    const auto refuse = [limited, hooks](const char* kind,
-                                         const std::string& detail) {
+    const auto refuse = [limited, hooks, serving](const char* kind,
+                                                  const std::string& detail) {
+      if (!serving->load(std::memory_order_acquire))
+        limited->load_kind = kind;
       if (!limited->active && hooks.warn)
         hooks.warn(
             std::string("schema=component-cache-v1 event=backing_limited "
@@ -198,9 +211,11 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
                       std::chrono::seconds(1))
                 return false;
               const auto ceiling = hooks.host_ceiling();
+              const auto state_kind = limited->state_kind;
+              limited->state_kind = nullptr;
               if (ceiling < bytes)
                 return refuse(
-                    "host_reserve",
+                    state_kind ? state_kind : "host_reserve",
                     "segment_bytes=" + std::to_string(bytes) +
                         " host_headroom_bytes=" + std::to_string(ceiling));
               // Pinned host pages beside state pages: within the cache's own
@@ -255,20 +270,33 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
             // 3.8 GB with 28 GB available). While serving, only free 2 MiB
             // blocks, so no page is made by compaction. A refusal is silent:
             // the segment takes pinned host pages instead.
-            [hooks, floor, serving](std::size_t bytes) {
+            [hooks, floor, serving, limited](std::size_t bytes) {
               const bool loaded = serving->load(std::memory_order_acquire);
               const auto& state = mem::StateLedger::Process();
               const auto ceiling = hooks.host_ceiling();
+              const auto remember = [limited](const char* kind) {
+                const std::lock_guard lock(limited->mutex);
+                limited->state_kind = kind;
+              };
               if (!loaded &&
                   state.Totals().lendable_bytes + bytes <=
                       state.LenderGrantBytes() &&
-                  ceiling >= bytes)
+                  ceiling >= bytes) {
+                remember(nullptr);
                 return true;
+              }
               const auto free_bytes =
                   loaded ? mem::HostFreeBytes() : mem::HostAvailableBytes();
-              return free_bytes >= floor && free_bytes - floor >= bytes &&
-                     (!loaded || mem::CanCreatePagesWithoutReclaim(bytes)) &&
-                     (ceiling >= bytes || state.OutstandingBytes() >= bytes);
+              const bool above_floor =
+                  free_bytes >= floor && free_bytes - floor >= bytes &&
+                  (!loaded || mem::CanCreatePagesWithoutReclaim(bytes));
+              if (above_floor &&
+                  (ceiling >= bytes || state.OutstandingBytes() >= bytes)) {
+                remember(nullptr);
+                return true;
+              }
+              remember(above_floor ? "host_reserve" : "host_free_floor");
+              return false;
             },
             [weak = std::weak_ptr<Backing>(backing)] {
               const auto owner = weak.lock();
@@ -435,6 +463,9 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
   };
   result->backing_limit = [backing]() -> const char* {
     return backing->growth_limit ? backing->growth_limit() : nullptr;
+  };
+  result->backing_load_limit = [backing]() -> const char* {
+    return backing->load_limit ? backing->load_limit() : nullptr;
   };
   result->set_shed = [backing](std::function<bool()> shed) {
     const std::lock_guard lock(backing->shed_mutex);

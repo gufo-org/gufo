@@ -84,6 +84,11 @@ public:
   void EnableLending() noexcept {
     lending_.store(true, std::memory_order_relaxed);
   }
+  /// Tests only: clears the lending capability so tests can restore process
+  /// state.
+  void DisableLending() noexcept {
+    lending_.store(false, std::memory_order_relaxed);
+  }
   [[nodiscard]] bool LendingEnabled() const noexcept {
     return lending_.load(std::memory_order_relaxed);
   }
@@ -177,6 +182,16 @@ private:
   std::atomic<bool> lending_{false};
 };
 
+/// Borrowable state a host can back from `available` memory above `floor`.
+[[nodiscard]] inline std::size_t BorrowableAboveFreeFloor(
+    std::size_t borrowable, std::uint64_t available,
+    std::uint64_t floor) noexcept {
+  if (borrowable == 0 || available <= floor)
+    return 0;
+  return static_cast<std::size_t>(
+      std::min<std::uint64_t>(borrowable, available - floor));
+}
+
 /// `available` less the state the host has promised but not committed.
 [[nodiscard]] inline std::uint64_t LessOutstanding(
     std::uint64_t available) noexcept {
@@ -258,6 +273,32 @@ inline void SetHostReserveBytes(std::optional<std::uint64_t> bytes) noexcept {
 /// matters: MemAvailable minus CmaFree where /proc/meminfo exists, else the
 /// platform's physical-available figure. Not reduced by outstanding state.
 [[nodiscard]] std::uint64_t HostAvailableBytes();
+
+/// Borrowable state that host memory above HostFreeFloorBytes() can back
+/// with state pages at load, and the floor measured with it. Zero without
+/// lending or below the floor.
+struct UsableBorrow {
+  std::size_t bytes{};
+  std::uint64_t host_free_floor_bytes{};
+};
+[[nodiscard]] UsableBorrow UsableBorrowForHost(std::size_t borrowable);
+
+/// Tests only. While one is alive on a thread, HostAvailableBytes() and
+/// HostFreeFloorBytes() on that thread return these figures instead of
+/// reading the host; other threads are unaffected.
+class HostBudgetTesting {
+public:
+  HostBudgetTesting(std::uint64_t available_bytes,
+                    std::uint64_t free_floor_bytes) noexcept;
+  ~HostBudgetTesting();
+  HostBudgetTesting(const HostBudgetTesting&) = delete;
+  HostBudgetTesting& operator=(const HostBudgetTesting&) = delete;
+  std::uint64_t available_bytes;
+  std::uint64_t free_floor_bytes;
+
+private:
+  const HostBudgetTesting* previous_;
+};
 
 /// The counter `name` from /proc/vmstat text, e.g. "workingset_refault_file".
 [[nodiscard]] std::optional<std::uint64_t> ParseVmstatCounter(
