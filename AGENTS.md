@@ -34,7 +34,8 @@ calls") with `main`'s before merging; see
 Measure performance with `result/bin/gufo` or `build/release/gufo`. Preserve
 compiler/dependency versions when comparing results.
 
-For NPU designs, keep repeated runtime work in IRON `range_` loops; Python
+For NPU designs, apply [.agents/skills/optimize-npu/SKILL.md](.agents/skills/optimize-npu/SKILL.md).
+Keep repeated runtime work in IRON `range_` loops; Python
 `range` expands the IR and can make verification and generated C++ compilation
 expensive. Time a cold affected-design build as well as cache reuse. Preserve
 verification and compiler optimization; check phase layouts and emitted
@@ -109,7 +110,8 @@ quality; successful optimizations become the default, without extra switches.
 
 ## Development
 
-- Keep model code, tests, tools and numerical contracts with their model.
+- Keep model code, tests, tools and numerical contracts with their model. When
+  adding a new model or variant, apply [.agents/skills/add-model/SKILL.md](.agents/skills/add-model/SKILL.md).
 - Follow [src/AGENTS.md](src/AGENTS.md) for where code goes and the layout rules CI enforces.
 - Follow [src/platform/ffi/rust_bundle/AGENTS.md](src/platform/ffi/rust_bundle/AGENTS.md) for Rust components.
 - Follow [docs/AGENTS.md](docs/AGENTS.md) when writing or changing documentation.
