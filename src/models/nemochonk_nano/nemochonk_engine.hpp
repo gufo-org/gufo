@@ -260,7 +260,9 @@ public:
   static constexpr int kPassRows = 32768;
   /// Rows of serving's shared prompt passes, while another request could
   /// join or decodes (the runner's scheduling profile).
-  static constexpr int kSharedPassRows = 2048;
+  static constexpr int kSharedPassRows = 4096;
+  /// The same while the experts stream; also their cache's narrow_rows.
+  static constexpr int kStreamedSharedPassRows = 2048;
   /// Prompt passes up to this many rows use resident scratch; wider ones a
   /// transient ScratchArena set (PrefillPassRows).
   static constexpr int kNarrowPassRows = 4096;
@@ -351,6 +353,9 @@ public:
   /// Most rows one prompt pass runs: kPassRows, or kNarrowPassRows while
   /// the experts stream.
   [[nodiscard]] std::size_t PassLimit() const;
+  /// Rows of a shared prompt pass: kSharedPassRows, or
+  /// kStreamedSharedPassRows while the experts stream.
+  [[nodiscard]] std::size_t SharedPassRows() const;
   /// Whether a pass of `rows` rows could run now. With demand mapping it maps
   /// nothing; without, it allocates the wide scratch (then kept) if it fits.
   [[nodiscard]] bool PreparePassRows(std::size_t rows);

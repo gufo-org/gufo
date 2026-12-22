@@ -1246,7 +1246,7 @@ void Engine::CreateExpertStore(const std::vector<BlockWeights>& blocks,
   policy.log_tag = "nemochonk";
   // Serving's shared prompt passes; passes of more rows, up to
   // kNarrowPassRows, count as wide.
-  policy.narrow_rows = kSharedPassRows;
+  policy.narrow_rows = kStreamedSharedPassRows;
   expert_store_ = expert_stream::Store::Create(layout, policy);
   if (!expert_store_)
     throw std::runtime_error("nemochonk: cannot create the expert store");
@@ -2340,6 +2340,11 @@ bool Engine::AllocateWideScratch() {
 std::size_t Engine::PassLimit() const {
   return expert_store_ ? static_cast<std::size_t>(prefill_scratch_->rows)
                        : static_cast<std::size_t>(kPassRows);
+}
+
+std::size_t Engine::SharedPassRows() const {
+  return static_cast<std::size_t>(expert_store_ ? kStreamedSharedPassRows
+                                                : kSharedPassRows);
 }
 
 std::size_t Engine::PrefillPassRows(std::size_t wanted) {
