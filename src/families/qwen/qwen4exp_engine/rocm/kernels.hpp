@@ -645,9 +645,7 @@ struct GdnPending {
 /// of `z`, waits for `z_ready` when it is set. Returns false when that wait
 /// cannot be queued. `convolved`
 /// consumes convolution rows already in conv_scratch; it requires null
-/// speculative snapshots. Fused decode can prefetch `next_output_weights`.
-/// The weights must be 16-byte aligned, with 8192 readable bytes
-/// per token/head pair (round the total pair count up to a multiple of 8).
+/// speculative snapshots.
 /// With `tail.weights` the last GdnZTail::kRows are absent from each `z`
 /// row. This requires fused decode with 2..8 tokens and F16 alpha/beta.
 bool GatedDeltaNet(const float* qkv, std::uint32_t qkv_stride, const float* z,
@@ -664,7 +662,6 @@ bool GatedDeltaNet(const float* qkv, std::uint32_t qkv_stride, const float* z,
                    std::uint32_t out_half_stride = 0, void* out_q8_1 = nullptr,
                    hipEvent_t z_ready = nullptr, void* fused_state = nullptr,
                    GdnAlphaBeta projection = {}, GdnPending pending = {},
-                   const void* next_output_weights = nullptr,
                    GdnZTail tail = {});
 
 /// Bytes of the zeroed device state GatedDeltaNet's `fused_state` points to.

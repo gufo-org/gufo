@@ -1249,8 +1249,9 @@ private:
                    bool embeddings_ready = false,
                    float* shared_logits = nullptr) const;
   /// Trunk layer `il`'s mixer input: the residual mixed into s_.mixed.
+  /// `sparse`: the pass's attention layers select their key blocks.
   bool MixerInput(const DeviceLayer& l, std::uint32_t il, std::uint32_t rows,
-                  bool normed, std::string* error_msg) const;
+                  bool normed, bool sparse, std::string* error_msg) const;
   /// The layer from its mixer's output to its MoE output, both in
   /// s_.block_out. `defer_epilogue` lets a decode pass leave the MoE epilogue
   /// to the combine that follows.

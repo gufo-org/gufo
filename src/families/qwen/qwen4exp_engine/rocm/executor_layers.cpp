@@ -1306,7 +1306,7 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
       // No intervening stage may update either the input or the gates.
       const auto& ab = l.ssm_alpha_beta;
       const bool split =
-          halo_mtp_ && default_stages_ && n_tokens >= 2 && n_tokens <= 8 &&
+          halo_wave32_ && default_stages_ && n_tokens >= 2 && n_tokens <= 8 &&
           !MatrixRows(n_tokens) && gdn_fused_state_ && !checkpoint.count &&
           c.ssm_conv_kernel == 4 && heads.ssm_k == 16 && heads.ssm_v == 32 &&
           heads.ssm_dim == 128 && w.rows == channels + heads.SsmValueDim() &&
@@ -1403,12 +1403,6 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
                         c.ssm_head_dim == 128 &&
                         l.ssm_out.type == GgmlType::kQ8_0 &&
                         l.ssm_out.cols == value_dim && UnpaddedQ8(value_dim);
-  // At most eight rows of 32 heads warm 2 MiB of the 8.5 MiB matrix.
-  const bool warm_output =
-      out_q8_1 && halo_mtp_ && default_stages_ && n_tokens <= 8 &&
-      value_dim == 4096 && l.ssm_out.rows == 2048 &&
-      l.ssm_out.format_state == nullptr &&
-      reinterpret_cast<std::uintptr_t>(l.ssm_out.data) % 16 == 0;
   if (!GatedDeltaNet(
           qkv, qkv_stride, z, z_stride, s_.alpha_beta, l.ssm_conv1d.f32(),
           l.ssm_a.f32(), l.ssm_dt.f32(), l.ssm_norm.f32(), s.conv_state,
@@ -1420,8 +1414,7 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
           MatrixRows(n_tokens) && !speculative, convolved, c.rms_eps, stream_,
           out_half, checkpoint, half_stride, out_q8_1 ? s_.gdn_q8_1 : nullptr,
           z_ready, n_tokens <= kVecBatch ? gdn_fused_state_ : nullptr,
-          alpha_beta, PendingFor(s), warm_output ? l.ssm_out.data : nullptr,
-          tail)) {
+          alpha_beta, PendingFor(s), tail)) {
     AssignError(error_msg, "DeltaNet launch failed");
     return false;
   }
@@ -1623,15 +1616,13 @@ bool Executor::DefaultAttention(
       fused_indexer && !projections_ready && decode_overlap_ && !side_pending_;
   // Require producer-written Q8_1 rows so neither branch stages x. Honor
   // the same graph/runtime exclusions as shared-expert overlap.
-  const bool side_qkv =
-      overlap && !prefill_phase && halo_mtp_ && default_stages_ &&
-      !pass_lora_ && checkpoints.count == 0 && !l.attn_qkv.empty() &&
-      l.attn_qkv.type == GgmlType::kQ8_0 && !l.attn_qkv.format_state &&
-      l.attn_qkv.rows == 9216 && l.attn_qkv.cols == 2048 && heads.attn == 16 &&
-      heads.attn_kv == 2 && heads.attn_dim == 256 && c.rotary_dim == 64 &&
-      c.compress_ratio == 4 && c.indexer_heads == 4 &&
-      c.indexer_head_dim == 128 && c.indexer_top_k == 2048 &&
-      ReadyQ8(x, n_tokens, l.attn_qkv.cols);
+  const bool side_qkv = overlap && !prefill_phase && halo_wave32_ &&
+                        default_stages_ && !pass_lora_ &&
+                        checkpoints.count == 0 && !l.attn_qkv.empty() &&
+                        !l.attn_qkv.format_state &&
+                        (l.attn_qkv.type == GgmlType::kQ8_0
+                             ? ReadyQ8(x, n_tokens, l.attn_qkv.cols) != nullptr
+                             : l.attn_qkv.c12 != nullptr);
   const bool indexer_side = overlap && !side_qkv;
   SideLaunch side{*this};
   if (overlap && !side.Start(error_msg))
@@ -1673,9 +1664,9 @@ bool Executor::DefaultAttention(
       // Before sparse selection begins, produce raw keys in the QKV grid.
       // The dense pass still pools every completed block below.
       const auto& key = l.indexer_k;
-      if (!sparse && s.index_k && halo_mtp_ && default_stages_ && !pass_lora_ &&
-          !projections_ready && !prefill_phase && checkpoints.count == 0 &&
-          n_tokens <= 8 && !MatrixRows(n_tokens) &&
+      if (!sparse && s.index_k && halo_wave32_ && default_stages_ &&
+          !pass_lora_ && !projections_ready && !prefill_phase &&
+          checkpoints.count == 0 && n_tokens <= 8 && !MatrixRows(n_tokens) &&
           key.type == GgmlType::kBF16 && !key.format_state && !key.c12 &&
           key.rows == 128 && key.cols == 2048 && c.indexer_head_dim == 128 &&
           heads.attn == 16 && heads.attn_kv == 2 && heads.attn_dim == 256 &&
@@ -1799,7 +1790,7 @@ bool Executor::DefaultAttention(
     const auto first_query = last_only && n_tokens > 16 ? n_tokens - 16 : 0U;
     // Only a single narrow selection covers exactly the rows consumed by
     // split attention. A short tail of a deep sweep is not a narrow pass.
-    lists_ready = n_tokens <= 8 && n_tokens <= select_chunk && halo_mtp_ &&
+    lists_ready = n_tokens <= 8 && n_tokens <= select_chunk && halo_wave32_ &&
                   default_stages_ && !MatrixRows(n_tokens) &&
                   checkpoints.count == 0 && c.indexer_heads == 4 &&
                   c.indexer_head_dim == 128 && c.compress_ratio == 4 &&
@@ -1942,8 +1933,7 @@ bool Executor::DefaultAttention(
   // A single decode row uses the same split and Q8_1 layout with or
   // without a drafter. Keep wider non-speculative passes on their old path.
   const bool merge_gate = gate_q8 && default_stages_ && kAttnSplits > 1 &&
-                          s_.attn_partials != nullptr &&
-                          (halo_mtp_ || (halo_wave32_ && n_tokens == 1));
+                          s_.attn_partials != nullptr && halo_wave32_;
   rocm::Attention(
       s_.q, s.k_cache, s.v_cache, mask, mask_words_, s_.ctx,
       split ? s_.attn_partials : nullptr, kAttnSplits, n_tokens, pos,
@@ -2111,7 +2101,7 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
   const auto& gate = l.ffn_gate_exps;
   const auto& up = l.ffn_up_exps;
   const bool group =
-      halo_mtp_ && default_stages_ && !last_only && n_tokens >= 4 &&
+      halo_wave32_ && default_stages_ && !last_only && n_tokens >= 4 &&
       n_tokens <= 8 && used == 8 && c.num_experts == 256 && gate.rows == 512 &&
       gate.cols == 2048 && gate.format_state == nullptr &&
       up.format_state == nullptr && up.type == gate.type &&
@@ -2224,7 +2214,7 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
 }
 
 bool Executor::TailExpertsQ8(const DeviceLayer& l) const {
-  return halo_mtp_ && default_stages_ && FusedDownInput(l) &&
+  return halo_wave32_ && default_stages_ && FusedDownInput(l) &&
          l.ffn_gate_exps.type == GgmlType::kQ8_0 &&
          l.ffn_up_exps.type == GgmlType::kQ8_0 &&
          l.ffn_down_exps.type == GgmlType::kQ8_0;

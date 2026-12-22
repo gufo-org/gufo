@@ -823,7 +823,7 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
                                  embeddings_ready, checkpoints)) {
       return false;
     }
-    if (!MixerInput(l, il, n, normed, error_msg))
+    if (!MixerInput(l, il, n, normed, sparse, error_msg))
       return false;
     // The mixer settled the residual (a decode pass's last combine runs in
     // it) and wrote this layer's mixed read: the drafter's features.
@@ -1053,7 +1053,7 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
 }
 
 bool Executor::MixerInput(const DeviceLayer& l, std::uint32_t il,
-                          std::uint32_t rows, bool normed,
+                          std::uint32_t rows, bool normed, bool sparse,
                           std::string* error_msg) const {
   // Both stacked SSM projections consume the same F16 input. Avoid writing
   // unused F32/Q8 copies when the wide mixer can supply that input directly.
@@ -1066,7 +1066,12 @@ bool Executor::MixerInput(const DeviceLayer& l, std::uint32_t il,
       l.ssm_alpha_beta.cols == l.ssm_in.cols && !HasMixerInputLora(l);
   mix_next_ = l.linear ? &l.ssm_in : &l.attn_qkv;
   // The mixer's own small reads leave DRAM idle in one-token steps.
-  if (rows == 1)
+  // A sparse layer's indexer then runs beside the input projection, which
+  // reads DRAM at full rate: warm the indexer's weights instead.
+  if (rows == 1 && sparse && !l.linear)
+    Prefetch(rows, &l.indexer_k, kPrefetchInputBytes, &l.indexer_q,
+             kPrefetchInputBytes);
+  else if (rows == 1)
     Prefetch(rows, mix_next_, kPrefetchInputBytes);
   const bool ok = HcMix(l.hc_attn, s_.res, normed, s_.mixed, s_.inject, rows,
                         error_msg, half_only);
