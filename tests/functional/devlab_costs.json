@@ -21,6 +21,35 @@
     "qwen4exp-kernels": 105
   },
   "models": {
+    "deepseek41": {
+      "load_s": 338,
+      "warm_load_s": 76,
+      "timing_s": 847,
+      "suites": {
+        "batch": 30.9,
+        "cache": 249.1,
+        "cache-bridge": 67.8,
+        "cache-depth": 38.1,
+        "cache-edits": 31.5,
+        "conversation": 28.1,
+        "discovery": 0.5,
+        "logprobs": 73.4,
+        "long-context": 27.5,
+        "messages-image-counts": 9.9,
+        "prefill-scheduling": 13.0,
+        "reasoning-budget": 45.2,
+        "reasoning-separator": 16.1,
+        "responses": 3.0,
+        "sampling-defaults": 106.4,
+        "state-edges": 18.8,
+        "stops": 21.9,
+        "structured": 39.4,
+        "system-injection": 16.4,
+        "tool-native-schemas": 149.0,
+        "tool-streaming": 87.0,
+        "tools": 73.5
+      }
+    },
     "embedding-gemma2": {
       "suites": {
         "embedding-audio": 71.3,

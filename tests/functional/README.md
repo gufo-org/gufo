@@ -541,8 +541,10 @@ The plan's `shards` split the work into GPU jobs, one device each:
   name, such as `"isolation": "cache-fill"`, share one server apart from the
   rest: they fill the RAM cache budget, which would refuse later suites'
   checkpoints.
-- A model fragment with `"max_jobs": 1` keeps all its work, GPU tests included,
-  on one device past the budget.
+- A model fragment with `"max_jobs": N` runs on at most N devices, since each
+  device fetches the model's weights: past the budget, its servers, timing arms
+  and GPU tests spread over N jobs, each piece on the least loaded job.
+  DeepSeek V4.1 Flash uses 2; `"max_jobs": 1` keeps a model on one device.
 - Each model's timing arms run once, on one device.
 - The workflow runs one `smoke` matrix job per shard (`devlab_run.py --shard`,
   `devlab_models.py --shard`). The report job merges each shard's newest attempt

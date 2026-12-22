@@ -90,7 +90,7 @@ class PlanTest(unittest.TestCase):
         self.assertTrue({'cache', 'cache-bridge', 'cache-depth', 'cache-edits', 'batch',
                          'prefill-scheduling', 'tools', 'tool-native-schemas', 'tool-streaming',
                          'structured', 'sampling-defaults', 'reasoning-budget'} <= deepseek)
-        # Left to Flash-Next and Qwen27 so DeepSeek fits one device.
+        # Left to Flash-Next and Qwen27 so DeepSeek fits two devices.
         shared = {'sampling-ranges', 'stream-start', 'progress', 'metrics', 'tool-edges', 'tool-mixed',
                   'cache-concurrency', 'cache-shared-prefix', 'cache-rotation',
                   'tool-reasoning', 'cache-growth'}
@@ -498,17 +498,19 @@ class ShardTest(unittest.TestCase):
         self.assertEqual(len(names), len(set(names)))
         self.assertEqual(len({row['id'] for row in shards}), len(shards))
 
-    def test_cache_fill_pool_shares_one_server_and_a_max_jobs_model_stays_on_one_device(self):
+    @staticmethod
+    def capped(data, model, cap):
+        """The registry with `model`'s max_jobs set to `cap`, or removed for None."""
+        entry = {key: value for key, value in data['models'][model].items() if key != 'max_jobs'}
+        return {**data, 'models': {**data['models'], model: {
+            **entry, **({'max_jobs': cap} if cap is not None else {})}}}
+
+    def test_cache_fill_pool_shares_one_server_and_deepseek_splits_into_two_jobs(self):
         data = suites_only(devlab_models.registry())
         plan = devlab_plan.select(['src/runtime/sampling/sampling.cpp', 'src/models/deepseek41flash/engine.cpp'],
                                   data, 'pr')
-        # DeepSeek fills more than one job; max_jobs 1 keeps it on one device.
-        split = {**data, 'models': {**data['models'], 'deepseek41': {
-            key: value for key, value in data['models']['deepseek41'].items() if key != 'max_jobs'}}}
-        with patch('devlab_plan.registry', return_value=split):
-            self.assertGreater(len([row for row in devlab_plan.shard(plan)
-                                    if any(part['model'] == 'deepseek41' for part in row['parts'])]), 1)
-        self.assertEqual(data['models']['deepseek41'].get('max_jobs'), 1)
+        # Each DeepSeek device fetches 280 GB of weights; max_jobs 2 bounds them.
+        self.assertEqual(data['models']['deepseek41'].get('max_jobs'), 2)
         with patch('devlab_plan.registry', return_value=data):
             shards = devlab_plan.shard(plan)
         servers = [server['suites'] for row in shards for part in row['parts']
@@ -516,12 +518,63 @@ class ShardTest(unittest.TestCase):
         pool = {'cache-concurrency', 'cache-shared-prefix', 'cache-growth', 'cache-edits'}
         self.assertIn(pool, [set(suites) for suites in servers])
         self.assertFalse(any(pool & set(suites) and set(suites) != pool for suites in servers))
-        # With max_jobs 1, DeepSeek's suites and timing share one device past the budget.
         deepseek = [row for row in shards if any(part['model'] == 'deepseek41' for part in row['parts'])]
-        self.assertEqual(len(deepseek), 1)
-        self.assertGreater(deepseek[0]['seconds'], devlab_plan.SHARD_BUDGET_S)
-        self.assertTrue(deepseek[0]['parts'][0]['timing'])
-        self.assertFalse(deepseek[0]['parts'][0].get('ctest'))
+        self.assertEqual([row['id'] for row in deepseek], ['deepseek41-1', 'deepseek41-2'])
+        for row in deepseek:
+            self.assertLessEqual(row['seconds'], devlab_plan.SHARD_BUDGET_S)
+        # Every suite runs once, isolated suites on servers of their own, and
+        # the paired timing arms on one device.
+        parts = self.parts(deepseek, 'deepseek41')
+        planned = [server['suites'] for part in parts for server in part['groups']]
+        expected = [suite for group in plan['groups'] if group['profile'].startswith('deepseek41/')
+                    for suite in group['suites']]
+        self.assertEqual(sorted(suite for suites in planned for suite in suites), sorted(expected))
+        for suite in ('cache', 'batch', 'prefill-scheduling', 'cache-bridge'):
+            self.assertIn([suite], planned)
+        self.assertEqual(sum(part['timing'] for part in parts), 1)
+        self.assertFalse(any(part.get('ctest') for part in parts))
+
+    def test_max_jobs_caps_a_model_past_the_budget(self):
+        data = suites_only(devlab_models.registry())
+        plan = devlab_plan.select(['src/models/deepseek41flash/engine.cpp'], data, 'pr')
+        budget = 300
+
+        def jobs(cap):
+            with patch('devlab_plan.registry', return_value=self.capped(data, 'deepseek41', cap)):
+                return [row for row in devlab_plan.shard(plan, budget=budget)
+                        if any(part['model'] == 'deepseek41' for part in row['parts'])]
+        manifest = json.loads((devlab_plan.HERE / 'impact.json').read_text())
+        isolation = {name: suite['isolation'] for name, suite in manifest['suites'].items()
+                     if suite.get('isolation', 'shared') != 'shared'}
+        pieces = devlab_plan.units(plan, devlab_plan.costs(), budget, isolation)
+        largest = max(row['seconds'] for row in pieces)
+        cold = max(row.get('cold', 0) for row in pieces)
+        uncapped = jobs(None)
+        self.assertGreater(len(uncapped), 3)
+        # max_jobs 1 keeps all the work on one device, past the budget.
+        single = jobs(1)
+        self.assertEqual([row['id'] for row in single], ['deepseek41'])
+        self.assertGreater(single[0]['seconds'], budget)
+        # max_jobs N spreads it over exactly N jobs, the timing arms on one.
+        for cap in (2, 3):
+            with self.subTest(cap=cap):
+                capped = jobs(cap)
+                self.assertEqual([row['id'] for row in capped], [f'deepseek41-{n}' for n in range(1, cap + 1)])
+                self.assertEqual(sum(part['timing'] for part in self.parts(capped, 'deepseek41')), 1)
+                planned = sorted(suite for part in self.parts(capped, 'deepseek41')
+                                 for server in part['groups'] for suite in server['suites'])
+                self.assertEqual(planned, sorted(suite for part in self.parts(uncapped, 'deepseek41')
+                                                 for server in part['groups'] for suite in server['suites']))
+                # Least-loaded placement: no job exceeds another by more than the largest piece.
+                seconds = [row['seconds'] for row in capped]
+                self.assertLessEqual(max(seconds) - min(seconds), largest)
+                self.assertAlmostEqual(sum(seconds) - cap * cold, single[0]['seconds'] - cold)
+        # A cap the budget does not reach changes nothing.
+        self.assertEqual(jobs(len(uncapped) + 1), uncapped)
+        for cap in (0, '2', True, 1.5):
+            with self.subTest(cap=cap), self.assertRaisesRegex(ValueError, 'max_jobs must be a positive integer'):
+                devlab_plan.select(['src/models/deepseek41flash/engine.cpp'],
+                                   self.capped(data, 'deepseek41', cap), 'pr')
 
     def test_order_seed_reaches_the_runner(self):
         plan = self.plan('src/models/qwen38_flash_next/engine.cpp')
