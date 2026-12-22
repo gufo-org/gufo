@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <gufo/ext/experimental/host_allocations.hpp>
 #include <gufo/ext/sampling.hpp>
 #include <optional>
 #include <span>
@@ -75,12 +76,20 @@ public:
   [[nodiscard]] const hipk::NearRow* Near(hipStream_t s, const float* logits,
                                           int rows, std::uint32_t vocab,
                                           float window);
+  /// The first `n` (at most Config::kVocab) floats of a logits row, in pinned
+  /// memory (synchronizes `s`); valid until the next call. HIP would leave the
+  /// pages of a pageable copy this large registered with the GPU.
+  [[nodiscard]] std::span<const float> HostRow(hipStream_t s,
+                                               const float* logits,
+                                               std::size_t n);
   [[nodiscard]] GuidedStats& guided_stats() { return guided_; }
 
 private:
   hipk::CoupledScratch* scratch_{nullptr};
-  std::int32_t* host_ids_{nullptr};  // mapped [kCoupledMaxRows]
-  float* host_values_{nullptr};      // mapped [kCoupledMaxRows]
+  hip::HostAllocations host_storage_;  // host_*, kept out of compaction
+  float* host_row_{nullptr};           // [Config::kVocab], copies only
+  std::int32_t* host_ids_{nullptr};    // mapped [kCoupledMaxRows]
+  float* host_values_{nullptr};        // mapped [kCoupledMaxRows]
   std::int32_t* dev_ids_{nullptr};
   float* dev_values_{nullptr};
   hipk::NearRow* host_near_{nullptr};  // mapped [kCoupledMaxRows]

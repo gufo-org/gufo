@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <gufo/ext/experimental/host_allocations.hpp>
 #include <gufo/ext/experimental/state_memory.hpp>
 #include <gufo/ext/state.hpp>
 #include <memory>
@@ -692,6 +693,7 @@ private:
     std::int32_t top_ids[kMaxDraftTop];
     float top_vals[kMaxDraftTop];
   };
+  hip::HostAllocations host_storage_;  // host_out_, kept out of compaction
   HostOut* host_out_{};
   HostOut* host_dev_{};
   float* batch_logits_{};  // [kMaxBatchRows][vocab]

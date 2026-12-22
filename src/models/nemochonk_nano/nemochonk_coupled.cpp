@@ -46,13 +46,11 @@ CoupledPicker::CoupledPicker() {
                 hipk::CoupledScratchBytes()),
       "scratch");
   Hip(hipMemset(scratch_, 0, hipk::CoupledScratchBytes()), "scratch");
-  Hip(hipHostMalloc(reinterpret_cast<void**>(&host_ids_),
-                    hipk::kCoupledMaxRows * sizeof(std::int32_t),
-                    hipHostMallocDefault),
+  Hip(host_storage_.Allocate(&host_ids_,
+                             hipk::kCoupledMaxRows * sizeof(std::int32_t)),
       "results");
-  Hip(hipHostMalloc(reinterpret_cast<void**>(&host_values_),
-                    hipk::kCoupledMaxRows * sizeof(float),
-                    hipHostMallocDefault),
+  Hip(host_storage_.Allocate(&host_values_,
+                             hipk::kCoupledMaxRows * sizeof(float)),
       "results");
   Hip(hipHostGetDevicePointer(reinterpret_cast<void**>(&dev_ids_), host_ids_,
                               0),
@@ -60,25 +58,22 @@ CoupledPicker::CoupledPicker() {
   Hip(hipHostGetDevicePointer(reinterpret_cast<void**>(&dev_values_),
                               host_values_, 0),
       "results");
-  Hip(hipHostMalloc(reinterpret_cast<void**>(&host_near_),
-                    hipk::kCoupledMaxRows * sizeof(hipk::NearRow),
-                    hipHostMallocDefault),
+  Hip(host_storage_.Allocate(&host_near_,
+                             hipk::kCoupledMaxRows * sizeof(hipk::NearRow)),
       "candidates");
   Hip(hipHostGetDevicePointer(reinterpret_cast<void**>(&dev_near_), host_near_,
                               0),
       "candidates");
+  Hip(host_storage_.Allocate(&host_row_,
+                             std::size_t{Config::kVocab} * sizeof(float),
+                             hipHostMallocNonCoherent),
+      "logits staging");
   Hip(hipDeviceSynchronize(), "scratch");
 }
 
 CoupledPicker::~CoupledPicker() {
   if (scratch_ != nullptr)
     (void)hipFree(scratch_);
-  if (host_ids_ != nullptr)
-    (void)hipHostFree(host_ids_);
-  if (host_values_ != nullptr)
-    (void)hipHostFree(host_values_);
-  if (host_near_ != nullptr)
-    (void)hipHostFree(host_near_);
 }
 
 const hipk::NearRow* CoupledPicker::Near(hipStream_t s, const float* logits,
@@ -89,6 +84,18 @@ const hipk::NearRow* CoupledPicker::Near(hipStream_t s, const float* logits,
     throw std::logic_error("nemochonk candidates outside their shape");
   Hip(hipStreamSynchronize(s), "candidates");
   return host_near_;
+}
+
+std::span<const float> CoupledPicker::HostRow(hipStream_t s,
+                                              const float* logits,
+                                              std::size_t n) {
+  if (n > Config::kVocab)
+    throw std::logic_error("nemochonk logits row out of range");
+  Hip(hipMemcpyAsync(host_row_, logits, n * sizeof(float),
+                     hipMemcpyDeviceToHost, s),
+      "logits copy");
+  Hip(hipStreamSynchronize(s), "logits copy");
+  return {host_row_, n};
 }
 
 void CoupledPicker::Pick(hipStream_t s, const float* logits, int rows,
@@ -276,11 +283,7 @@ std::int32_t GuidedSelect(Engine& e, Session& s, CoupledPicker& picker,
   if (const auto id = PickNear(g, *row, kWholeWindow, pos, state, stats))
     return *id;
   ++stats.host_rows;
-  std::vector<float> host(g.vocab);
-  Hip(hipMemcpyAsync(host.data(), s.logits(), host.size() * sizeof(float),
-                     hipMemcpyDeviceToHost, e.stream()),
-      "logits copy");
-  Hip(hipStreamSynchronize(e.stream()), "logits copy");
+  const auto host = picker.HostRow(e.stream(), s.logits(), g.vocab);
   // The state's whole mask, which AllowsToken then reads.
   (void)state.NeedsConstraintMask();
   return GuidedPickRow(g, host, pos, [&](std::int32_t id) {

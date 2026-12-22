@@ -8,6 +8,7 @@
 #include <functional>
 #include <gufo/ext/experimental/device_error.hpp>
 #include <gufo/ext/experimental/expert_stream.hpp>
+#include <gufo/ext/experimental/host_allocations.hpp>
 #include <gufo/ext/experimental/managed_alloc.hpp>
 #include <gufo/ext/experimental/state_memory.hpp>
 #include <gufo/ext/experimental/weight_upload.hpp>
@@ -517,6 +518,7 @@ struct Engine::Scratch {
   bool shared{false};        // score and moe_scratch belong to another scratch
   bool routes_owned{false};  // rlogits, ids and wts outside `phase`
   // Pinned staging of the host tokens: reused once the last copy is done.
+  hip::HostAllocations host_storage;  // host_tokens, kept out of compaction
   std::int32_t* host_tokens{};
   hipEvent_t copied{};
 
@@ -558,8 +560,8 @@ struct Engine::Scratch {
           take(std::max<std::size_t>(count * sizeof(T), 256)));
     };
     tokens = Alloc.template operator()<std::int32_t>(R, "scratch");
-    Check(hipHostMalloc(reinterpret_cast<void**>(&host_tokens),
-                        R * sizeof(std::int32_t), hipHostMallocDefault),
+    Check(host_storage.Allocate(&host_tokens, R * sizeof(std::int32_t),
+                                hipHostMallocNonCoherent),
           "token staging");
     Check(hipEventCreateWithFlags(&copied, hipEventDisableTiming),
           "token staging");
@@ -670,7 +672,6 @@ struct Engine::Scratch {
   ~Scratch() {
     (void)hipEventSynchronize(copied);
     (void)hipEventDestroy(copied);
-    (void)hipHostFree(host_tokens);
     if (!shared) {
       if (moe_scratch != nullptr)
         (void)hipFree(moe_scratch);
@@ -773,8 +774,6 @@ Engine::~Engine() {
     if (ev != nullptr)
       (void)hipEventDestroy(ev);
   ReleasePrefillScratch();
-  if (host_out_ != nullptr)
-    (void)hipHostFree(host_out_);
   wide_scratch_.reset();
   if (wide_block_ != nullptr)
     (void)hipFree(wide_block_);
@@ -999,8 +998,7 @@ std::unique_ptr<Engine> Engine::Load(
         std::size_t{kMaxVerifyBatch} * kMaxDraftTop, "draft top");
     e->top_vals_ =
         Alloc<float>(std::size_t{kMaxVerifyBatch} * kMaxDraftTop, "draft top");
-    Check(hipHostMalloc(reinterpret_cast<void**>(&e->host_out_),
-                        sizeof(HostOut), hipHostMallocDefault),
+    Check(e->host_storage_.Allocate(&e->host_out_, sizeof(HostOut)),
           "host results");
     Check(hipHostGetDevicePointer(reinterpret_cast<void**>(&e->host_dev_),
                                   e->host_out_, 0),

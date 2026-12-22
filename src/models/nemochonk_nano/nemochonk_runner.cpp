@@ -1257,13 +1257,9 @@ private:
   /// A device logits row to the host (the engine lock held).
   [[nodiscard]] std::span<const float> HostLogits(NemoChonkState& st,
                                                   const float* logits) const {
-    st.host_logits.resize(Config::kVocab);
-    auto& e = *access_->engine;
-    HipCheck(hipMemcpyAsync(st.host_logits.data(), logits,
-                            st.host_logits.size() * sizeof(float),
-                            hipMemcpyDeviceToHost, e.stream()),
-             "logits copy");
-    HipCheck(hipStreamSynchronize(e.stream()), "logits copy");
+    const auto row =
+        picker_->HostRow(access_->engine->stream(), logits, Config::kVocab);
+    st.host_logits.assign(row.begin(), row.end());
     // Ids past the tokenizer's vocabulary (padding rows) are never sampled.
     return std::span<const float>(st.host_logits)
         .first(std::min<std::size_t>(st.host_logits.size(), tok_->VocabSize()));

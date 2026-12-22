@@ -34,18 +34,16 @@ NemoChonkVerifyShared::NemoChonkVerifyShared(
   Hip(hipMalloc(&verify_logits_,
                 std::size_t{Engine::kMaxBatchRows} * kVocabRow * sizeof(float)),
       "verification logits");
-  Hip(hipHostMalloc(
-          reinterpret_cast<void**>(&host_rows_),
+  Hip(host_storage_.Allocate(
+          &host_rows_,
           std::size_t{Engine::kMaxVerifyRows} * kVocabRow * sizeof(float),
-          hipHostMallocDefault),
+          hipHostMallocNonCoherent),
       "verification logits");
 }
 
 NemoChonkVerifyShared::~NemoChonkVerifyShared() {
   if (verify_logits_ != nullptr)
     (void)hipFree(verify_logits_);
-  if (host_rows_ != nullptr)
-    (void)hipHostFree(host_rows_);
 }
 
 const float* NemoChonkVerifyShared::CopyRowsToHost(const float* device_rows,
@@ -109,12 +107,9 @@ void NemoChonkTargetExecutor::BeginPass(std::uint32_t start_pos,
 
 std::span<const float> NemoChonkTargetExecutor::HostRow(
     const float* device_row) {
-  host_.resize(VocabularySize());
-  auto& e = shared_->engine();
-  Hip(hipMemcpyAsync(host_.data(), device_row, host_.size() * sizeof(float),
-                     hipMemcpyDeviceToHost, e.stream()),
-      "logits copy");
-  Hip(hipStreamSynchronize(e.stream()), "logits copy");
+  const auto row = shared_->picker().HostRow(shared_->engine().stream(),
+                                             device_row, VocabularySize());
+  host_.assign(row.begin(), row.end());
   return host_;
 }
 

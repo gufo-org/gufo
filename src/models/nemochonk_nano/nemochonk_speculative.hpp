@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <gufo/ext/draft_backend.hpp>
+#include <gufo/ext/experimental/host_allocations.hpp>
 #include <gufo/ext/speculative_verifier.hpp>
 #include <memory>
 #include <optional>
@@ -64,6 +65,8 @@ private:
   Engine* engine_;
   const ::nemochonk::text::Tokenizer* tok_;
   float* verify_logits_{nullptr};
+  // host_rows_, kept out of compaction.
+  hip::HostAllocations host_storage_;
   float* host_rows_{nullptr};  // pinned [Engine::kMaxVerifyRows][kVocabRow]
   std::vector<NemoChonkTargetExecutor*> pending_;
   CoupledPicker picker_;
