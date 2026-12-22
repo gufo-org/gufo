@@ -30,7 +30,8 @@ compile options and widely included headers. Compile HIP through
 `cmake/hip_ccache_device.py`. After changing compile options, toolchain or cache
 setup, compare the job log's `ccache --show-stats` (hits and "Uncacheable
 calls") with `main`'s before merging; see
-[docs/internal/ci.md](docs/internal/ci.md).
+[docs/internal/ci.md](docs/internal/ci.md) and
+[.agents/skills/audit-ci-and-size/SKILL.md](.agents/skills/audit-ci-and-size/SKILL.md).
 Measure performance with `result/bin/gufo` or `build/release/gufo`. Preserve
 compiler/dependency versions when comparing results.
 
@@ -56,6 +57,8 @@ possible. Reuse expensive setup and compiler caches when valid, use the smallest
 deterministic fixtures that preserve the assertions, and avoid redundant builds,
 fixed sleeps and repeated whole-tree work. Measure added wall time; keep expensive
 stress/model qualification explicitly selectable without weakening correctness.
+When investigating intermittent test failures, races, hangs or non-determinism,
+apply [.agents/skills/debug-flake/SKILL.md](.agents/skills/debug-flake/SKILL.md).
 
 Run the smallest check covering the change. `gpu-test` is RelWithDebInfo with
 assertions enabled. Build only the affected target during iteration:
