@@ -57,6 +57,11 @@ struct State {
   // kernel; the spans the last open asked for.
   std::uint32_t reject_spans_below{0};
   std::uint32_t opened_spans{0};
+  // Runs as each decode epoch starts, under the runner's model lock.
+  std::function<void()> on_decode;
+  // Pinning a row succeeds (no capacity otherwise); the pins made.
+  bool pinnable{false};
+  std::uint32_t pins{0};
   // Checkpoints released, in order.
   std::vector<const void*> released;
 };

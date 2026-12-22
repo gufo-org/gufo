@@ -338,6 +338,8 @@ int loom_text_embed_row_prefill(loom_text_embed_t* e, uint32_t row,
 int loom_text_embed_row_decode(loom_text_embed_t* e, uint32_t row) {
   if (!fake::state().decode_error.empty())
     return Fail(e, fake::state().decode_error.c_str());
+  if (fake::state().on_decode)
+    fake::state().on_decode();
   const int token = e->rows[row].pending;
   const std::uint32_t rows[1] = {row};
   const int32_t tokens[1] = {token};
@@ -467,8 +469,12 @@ int loom_text_embed_query_gpu(loom_text_embed_gpu_t* gpu, char*, size_t) {
   return 0;
 }
 int loom_text_embed_row_pin(loom_text_embed_t*, uint32_t,
-                            loom_text_embed_checkpoint_t**) {
-  return 1;
+                            loom_text_embed_checkpoint_t** checkpoint) {
+  if (!fake::state().pinnable)
+    return 1;
+  *checkpoint = reinterpret_cast<loom_text_embed_checkpoint_t*>(
+      std::uintptr_t{0x10} + fake::state().pins++);
+  return 0;
 }
 int loom_text_embed_row_restore(loom_text_embed_t*, uint32_t,
                                 const loom_text_embed_checkpoint_t*, int*) {
