@@ -168,6 +168,7 @@ run in its own process, so a failure names its case and
 `ctest -R '^<suite>\.<case>$'` reruns it alone. Select a whole suite with
 `-R '^<suite>\.'`. A case must pass alone and with the rest of its suite.
 Older suites with their own `main()` move to doctest when they are touched.
+[tests/AGENTS.md](../../tests/AGENTS.md) has the rules for writing cases.
 
 **A model.** Follow [writing an extension](../writing-extensions.md): create
 `src/models/<model>` with `extension.json`, `extension.cmake` and a
