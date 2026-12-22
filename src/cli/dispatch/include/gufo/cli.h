@@ -25,9 +25,6 @@ typedef struct GufoCliBytes {
   size_t len;
 } GufoCliBytes;
 
-/* Writes the startup banner for the arguments after the program name. */
-typedef void (*GufoCliBannerFn)(const GufoCliBytes* options, size_t count);
-
 /* Whether standard error is attached to a terminal. The Rust dispatcher
    uses this only for the startup banner; all banner formatting is in Rust. */
 typedef bool (*GufoCliStderrIsTerminalFn)(void);
@@ -115,9 +112,6 @@ typedef struct GufoCliDecideRequest {
   size_t provider_option_count;
 } GufoCliDecideRequest;
 
-typedef int32_t (*GufoCliDecideFn)(GufoCliRegistry* registry,
-                                   const GufoCliDecideRequest* request);
-
 typedef struct GufoCliDecisionService GufoCliDecisionService;
 typedef void (*GufoCliDecisionResultFn)(void* context, GufoCliBytes output,
                                         GufoCliBytes error, int32_t status);
@@ -173,8 +167,6 @@ typedef struct GufoCliSpeakRequest {
   const GufoCliBytes* positionals;
   size_t positional_count;
 } GufoCliSpeakRequest;
-
-typedef int32_t (*GufoCliSpeakFn)(const GufoCliSpeakRequest* request);
 
 typedef struct GufoCliSpeakProvider {
   GufoCliBytes id;
@@ -495,9 +487,6 @@ typedef int32_t (*GufoCliBenchFn)(GufoCliRegistry* registry,
                                   const GufoCliBenchRequest* request,
                                   bool* print_usage);
 
-/* `gufo probe`, which takes no options: prints the report. */
-typedef int32_t (*GufoCliProbeFn)(void);
-
 /* HIP device data returned by the probe shim. */
 typedef struct GufoCliHipDevice {
   GufoCliBytes name;
@@ -533,10 +522,8 @@ typedef struct GufoCliDiagnoseRequest {
   uint32_t repetitions;
   uint32_t duration_ms;
   GufoCliBytes working_set_mib;
-  GufoCliBytes output;
   GufoCliBytes section;
 } GufoCliDiagnoseRequest;
-typedef int32_t (*GufoCliDiagnoseFn)(const GufoCliDiagnoseRequest* request);
 typedef void (*GufoCliDiagnoseCollectResultFn)(void* context,
                                                GufoCliBytes content,
                                                int32_t status);
@@ -544,8 +531,6 @@ typedef void (*GufoCliDiagnoseCollectFn)(void* context,
                                          const GufoCliDiagnoseRequest* request,
                                          GufoCliDiagnoseCollectResultFn result);
 
-/* The leading fields retain the original host layout. New callbacks are
-   appended at the end; callers must rebuild when using them. */
 typedef struct GufoCliHost {
   GufoCliBytes release_version;
   GufoCliBytes revision;
@@ -553,13 +538,10 @@ typedef struct GufoCliHost {
      otherwise the installed one. */
   GufoCliBytes eval_source_data;
   GufoCliBytes eval_installed_data;
-  GufoCliBannerFn print_banner;
   GufoCliPrintFn print_extension_diagnostics;
   GufoCliTextFn prompt;
   GufoCliTextFn chat;
   GufoCliBenchFn bench;
-  GufoCliDiagnoseFn diagnose;
-  GufoCliProbeFn probe;
   /* `gufo extension`, `gufo model` and `--model` run in Rust over this
      configuration and host (include/gufo/extension_manager.h). */
   const GufoExtensionConfig* extension_config;
@@ -570,15 +552,12 @@ typedef struct GufoCliHost {
   GufoCliCloseRegistryFn close_registry;
   GufoCliProviderOptionsFn provider_options;
   GufoCliParseFloatFn parse_float;
-  GufoCliDecideFn decide;
   GufoCliTranscribeFn transcribe;
-  GufoCliSpeakFn speak;
   GufoCliVideoFn video;
   GufoCliParseFloatFn parse_float_chars;
   /* `PrepareServeProcess`, before `gufo serve` reads its command line. */
   GufoCliPrintFn prepare_serve_process;
   GufoCliServeFn serve;
-  /* Appended callbacks for the Rust dispatcher. */
   GufoCliStderrIsTerminalFn stderr_is_terminal;
   GufoCliHipProbeFn probe_hip;
   GufoCliDecisionCreateFn decide_create;

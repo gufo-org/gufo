@@ -25,12 +25,12 @@ struct DiagnoseOptions {
   std::uint32_t repetitions = 10;
   std::uint32_t duration_ms = 2000;
   std::string working_set_mib = "64";
-  std::string output;
   std::string section = "all";
 };
 
-int RunDiagnose(const DiagnoseOptions& options,
-                std::string* captured = nullptr);
+// Renders the report into `output`; the Rust command prints it and writes
+// `--output`.
+int RunDiagnose(const DiagnoseOptions& options, std::string* output);
 
 }  // namespace gufo::cli
 

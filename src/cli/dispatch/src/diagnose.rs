@@ -35,7 +35,6 @@ pub struct GufoCliDiagnoseRequest {
     pub repetitions: u32,
     pub duration_ms: u32,
     pub working_set_mib: GufoCliBytes,
-    pub output: GufoCliBytes,
     pub section: GufoCliBytes,
 }
 
@@ -52,7 +51,6 @@ impl Request {
             repetitions: self.repetitions,
             duration_ms: self.duration_ms,
             working_set_mib: GufoCliBytes::new(&self.working_set_mib),
-            output: GufoCliBytes::new(&self.output),
             section: GufoCliBytes::new(&self.section),
         }
     }
@@ -285,13 +283,6 @@ pub(crate) fn validate(request: &Request) -> Result<Mode, Vec<u8>> {
     Ok(Mode::Report)
 }
 
-/// Builds the shim's request from `request`, leaving file output to Rust.
-pub(crate) fn collect_request(request: &Request) -> GufoCliDiagnoseRequest {
-    let mut ffi = request.ffi();
-    ffi.output = GufoCliBytes::EMPTY;
-    ffi
-}
-
 /// Copies a collection result into Rust-owned storage during the callback.
 #[allow(unsafe_code)]
 unsafe extern "C" fn receive_collection_result(
@@ -315,7 +306,7 @@ pub(crate) fn run_collection(
     let Some(collect) = collect else {
         return Err(b"diagnose: missing collection callback\n".to_vec());
     };
-    let ffi = collect_request(request);
+    let ffi = request.ffi();
     let mut result: Option<(Vec<u8>, i32)> = None;
     // SAFETY: the host's callback; `ffi` and `result` outlive the call, and the
     // result callback copies all borrowed data before returning.
@@ -498,7 +489,7 @@ mod tests {
 
     #[allow(unsafe_code)]
     #[test]
-    fn collect_request_copies_all_fields() {
+    fn ffi_copies_all_fields() {
         let mut request = base_request();
         request.json = true;
         request.fingerprint = true;
@@ -511,7 +502,7 @@ mod tests {
         request.duration_ms = 3000;
         request.working_set_mib = b"128".to_vec();
 
-        let ffi = collect_request(&request);
+        let ffi = request.ffi();
         assert!(ffi.json);
         assert!(ffi.fingerprint);
         // SAFETY: `ffi` and its byte ranges are owned by `request` and outlive this assertion.

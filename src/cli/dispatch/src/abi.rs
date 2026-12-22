@@ -20,7 +20,6 @@ use crate::{bench, decide, prompt, serve, speak, transcribe, video};
 /// `GufoCliBytes`: a byte range borrowed for the call.
 pub use gufo_ffi::Text as GufoCliBytes;
 
-pub type GufoCliBannerFn = Option<unsafe extern "C" fn(options: *const GufoCliBytes, count: usize)>;
 pub type GufoCliStderrIsTerminalFn = Option<unsafe extern "C" fn() -> bool>;
 pub type GufoCliPrintFn = Option<unsafe extern "C" fn()>;
 pub type GufoCliOpenRegistryFn = Option<unsafe extern "C" fn() -> *mut c_void>;
@@ -58,10 +57,6 @@ pub struct GufoCliDecideRequest {
     pub provider_options: *const GufoCliBytes,
     pub provider_option_count: usize,
 }
-
-pub type GufoCliDecideFn = Option<
-    unsafe extern "C" fn(registry: *mut c_void, request: *const GufoCliDecideRequest) -> i32,
->;
 
 pub type GufoCliDecisionResultFn = Option<
     unsafe extern "C" fn(
@@ -140,8 +135,6 @@ pub struct GufoCliSpeakRequest {
     pub positionals: *const GufoCliBytes,
     pub positional_count: usize,
 }
-
-pub type GufoCliSpeakFn = Option<unsafe extern "C" fn(request: *const GufoCliSpeakRequest) -> i32>;
 
 #[repr(C)]
 pub struct GufoCliSpeakProvider {
@@ -228,7 +221,6 @@ pub type GufoCliBenchFn = Option<
         print_usage: *mut bool,
     ) -> i32,
 >;
-pub type GufoCliProbeFn = Option<unsafe extern "C" fn() -> i32>;
 
 #[repr(C)]
 pub struct GufoCliHipDevice {
@@ -254,8 +246,6 @@ pub struct GufoCliHipProbe {
 pub type GufoCliHipDeviceFn = Option<unsafe extern "C" fn(*mut c_void, *const GufoCliHipDevice)>;
 pub type GufoCliHipProbeFn =
     Option<unsafe extern "C" fn(*mut c_void, *mut GufoCliHipProbe, GufoCliHipDeviceFn)>;
-pub type GufoCliDiagnoseFn =
-    Option<unsafe extern "C" fn(request: *const GufoCliDiagnoseRequest) -> i32>;
 pub type GufoCliDiagnoseCollectResultFn =
     Option<unsafe extern "C" fn(*mut c_void, GufoCliBytes, i32)>;
 pub type GufoCliDiagnoseCollectFn = Option<
@@ -266,21 +256,16 @@ pub type GufoCliDiagnoseCollectFn = Option<
     ),
 >;
 
-// The leading fields retain the original host layout. New callbacks are
-// appended at the end; callers must rebuild when using them.
 #[repr(C)]
 pub struct GufoCliHost {
     pub release_version: GufoCliBytes,
     pub revision: GufoCliBytes,
     pub eval_source_data: GufoCliBytes,
     pub eval_installed_data: GufoCliBytes,
-    pub print_banner: GufoCliBannerFn,
     pub print_extension_diagnostics: GufoCliPrintFn,
     pub prompt: GufoCliTextFn,
     pub chat: GufoCliTextFn,
     pub bench: GufoCliBenchFn,
-    pub diagnose: GufoCliDiagnoseFn,
-    pub probe: GufoCliProbeFn,
     pub extension_config: *const GufoExtensionConfig,
     pub extension_host: *const GufoExtensionHost,
     pub disable_extension_modules: GufoCliPrintFn,
@@ -288,9 +273,7 @@ pub struct GufoCliHost {
     pub close_registry: GufoCliCloseRegistryFn,
     pub provider_options: GufoCliProviderOptionsFn,
     pub parse_float: GufoCliParseFloatFn,
-    pub decide: GufoCliDecideFn,
     pub transcribe: GufoCliTranscribeFn,
-    pub speak: GufoCliSpeakFn,
     pub video: GufoCliVideoFn,
     pub parse_float_chars: GufoCliParseFloatFn,
     pub prepare_serve_process: GufoCliPrintFn,
@@ -957,14 +940,6 @@ mod tests {
 
     static CALLS: AtomicUsize = AtomicUsize::new(0);
 
-    unsafe extern "C" fn diagnose(request: *const GufoCliDiagnoseRequest) -> i32 {
-        // SAFETY: gufo_cli_main lends a valid request for the call.
-        let request = unsafe { &*request };
-        CALLS.fetch_add(1, Ordering::SeqCst);
-        // SAFETY: as above; the ranges are readable for the call.
-        let section = unsafe { request.section.get() }.unwrap();
-        i32::try_from(section.len() + request.warmup as usize).unwrap()
-    }
     unsafe extern "C" fn diagnose_collect(
         context: *mut c_void,
         _: *const GufoCliDiagnoseRequest,
@@ -1168,15 +1143,12 @@ mod tests {
             revision: GufoCliBytes::new(b"r"),
             eval_source_data: GufoCliBytes::EMPTY,
             eval_installed_data: GufoCliBytes::EMPTY,
-            print_banner: None,
             stderr_is_terminal: Some(terminal),
             print_extension_diagnostics: Some(print),
             prompt: Some(text),
             chat: Some(text),
             bench: Some(bench),
-            diagnose: Some(diagnose),
             diagnose_collect: Some(diagnose_collect),
-            probe: None,
             probe_hip: Some(probe),
             extension_config: config(),
             extension_host: extension_host(),
@@ -1186,11 +1158,9 @@ mod tests {
             provider_options: Some(options),
             parse_float: Some(float),
             decide_create: Some(decide_create),
-            decide: None,
             decide_stream: Some(decide),
             decide_close: Some(decide_close),
             transcribe: Some(transcribe),
-            speak: None,
             probe_speak: Some(probe_speak),
             speak_driver: Some(speak_driver),
             video: Some(video),

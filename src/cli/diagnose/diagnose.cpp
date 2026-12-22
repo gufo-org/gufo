@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
-#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <span>
@@ -31,24 +30,6 @@
 namespace gufo::cli {
 
 namespace {
-
-void OutputContent(std::string_view content, std::string_view output_file,
-                   std::string* captured = nullptr) {
-  if (captured != nullptr) {
-    *captured = content;
-  } else {
-    std::cout << content;
-  }
-  if (!output_file.empty()) {
-    std::ofstream out{std::string(output_file)};
-    if (out.is_open()) {
-      out << content;
-    } else {
-      std::cerr << "Warning: could not write output to file: " << output_file
-                << "\n";
-    }
-  }
-}
 
 std::vector<std::string> SplitCommaSeparated(std::string_view csv) {
   std::vector<std::string> result;
@@ -369,7 +350,7 @@ diagnostics::DiagnosticReport CollectDiagnostics(
   return report;
 }
 
-int RunDiagnose(const DiagnoseOptions& options, std::string* captured) {
+int RunDiagnose(const DiagnoseOptions& options, std::string* output) {
   const bool json_mode = options.json;
   const bool fingerprint_mode = options.fingerprint;
   const std::string& validate_artifact_path = options.validate_artifact;
@@ -379,7 +360,6 @@ int RunDiagnose(const DiagnoseOptions& options, std::string* captured) {
   const std::uint32_t repetitions = options.repetitions;
   const std::uint32_t duration_ms = options.duration_ms;
   const std::string& working_set_mib = options.working_set_mib;
-  const std::string& output_file = options.output;
   const std::string& section = options.section;
 
   if (section != "all" && section != "inventory" && section != "platform" &&
@@ -394,7 +374,7 @@ int RunDiagnose(const DiagnoseOptions& options, std::string* captured) {
     const auto result =
         diagnostics::ValidateArtifactFile(validate_artifact_path);
     const std::string content = json_mode ? result.ToJson() : result.ToHuman();
-    OutputContent(content, output_file, captured);
+    *output = content;
     return result.is_valid ? 0 : 1;
   }
 
@@ -431,7 +411,7 @@ int RunDiagnose(const DiagnoseOptions& options, std::string* captured) {
           diagnostics::RunBandwidthBenchmark(bw_options, fingerprint);
       const std::string content =
           json_mode ? report.ToJson() : report.ToHuman();
-      OutputContent(content, output_file, captured);
+      *output = content;
       return 0;
     }
 
@@ -453,7 +433,7 @@ int RunDiagnose(const DiagnoseOptions& options, std::string* captured) {
     const auto report = diagnostics::RunHipAllocationBenchmark(
         allocation_options, inventory, fingerprint);
     const std::string content = json_mode ? report.ToJson() : report.ToHuman();
-    OutputContent(content, output_file, captured);
+    *output = content;
     return report.Success() ? 0 : 1;
   }
 
@@ -464,12 +444,12 @@ int RunDiagnose(const DiagnoseOptions& options, std::string* captured) {
     const auto fingerprint = diagnostics::GenerateMachineFingerprint(inventory);
     const std::string content =
         json_mode ? fingerprint.ToJson() : fingerprint.ToHuman();
-    OutputContent(content, output_file, captured);
+    *output = content;
     return 0;
   }
 
   if (section == "extensions") {
-    OutputContent(ExtensionDiagnostics(json_mode), output_file, captured);
+    *output = ExtensionDiagnostics(json_mode);
     return 0;
   }
 
@@ -479,7 +459,7 @@ int RunDiagnose(const DiagnoseOptions& options, std::string* captured) {
       json_mode ? report.ToJson()
                 : report.ToHuman() +
                       (section == "all" ? ExtensionDiagnostics(false) : "");
-  OutputContent(content, output_file, captured);
+  *output = content;
 
   if (report.Status() == diagnostics::DiagnosticStatus::kFail) {
     return 1;

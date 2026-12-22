@@ -29,8 +29,6 @@ void DiagnoseCollect(void* context, const GufoCliDiagnoseRequest* request,
       .repetitions = request->repetitions,
       .duration_ms = request->duration_ms,
       .working_set_mib = gufo::cli::Native(request->working_set_mib),
-      // Rust owns output-file handling; the shim returns rendered content.
-      .output = "",
       .section = gufo::cli::Native(request->section),
   };
   std::string content;

@@ -15,7 +15,6 @@
 #include "gufo/cli.h"
 #include "src/cli/bench/bench.hpp"
 #include "src/cli/cli_host.hpp"
-#include "src/cli/diagnose/diagnose.h"
 #include "src/cli/extension_diagnostics.hpp"
 #include "src/cli/prompt/prompt.hpp"
 #include "src/cli/serve/serve_request.hpp"
@@ -102,24 +101,6 @@ void Flush() {
 
 // A command exception escapes a callback as it escaped `main` before:
 // noexcept turns it into std::terminate instead of unwinding through Rust.
-
-std::int32_t Diagnose(const GufoCliDiagnoseRequest* request) noexcept {
-  const int code = gufo::cli::RunDiagnose({
-      .json = request->json,
-      .fingerprint = request->fingerprint,
-      .validate_artifact = gufo::cli::Native(request->validate_artifact),
-      .benchmark = gufo::cli::Native(request->benchmark),
-      .backends = gufo::cli::Native(request->backends),
-      .warmup = request->warmup,
-      .repetitions = request->repetitions,
-      .duration_ms = request->duration_ms,
-      .working_set_mib = gufo::cli::Native(request->working_set_mib),
-      .output = gufo::cli::Native(request->output),
-      .section = gufo::cli::Native(request->section),
-  });
-  Flush();
-  return code;
-}
 
 bool StderrIsTerminal() noexcept {
   return gufo::platform::StderrIsTerminal();
@@ -262,13 +243,10 @@ int main(int argc, char* argv[]) {
       .revision = Bytes(kGufoRevision),
       .eval_source_data = Bytes(kEvalSourceData),
       .eval_installed_data = Bytes(eval_installed_data),
-      .print_banner = nullptr,
       .print_extension_diagnostics = PrintExtensionDiagnostics,
       .prompt = Prompt,
       .chat = Chat,
       .bench = Bench,
-      .diagnose = Diagnose,
-      .probe = nullptr,
       .extension_config = extension_config.get(),
       .extension_host = extension_host.get(),
       .disable_extension_modules = DisableExtensionModules,
@@ -276,9 +254,7 @@ int main(int argc, char* argv[]) {
       .close_registry = gufo::cli::CloseRegistry,
       .provider_options = gufo::cli::ListProviderOptions,
       .parse_float = gufo::cli::ParseFloat,
-      .decide = nullptr,
       .transcribe = Transcribe,
-      .speak = nullptr,
       .video = Video,
       .parse_float_chars = gufo::cli::ParseFloatChars,
       .prepare_serve_process = PrepareServe,
