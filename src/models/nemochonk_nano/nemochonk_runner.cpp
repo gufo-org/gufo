@@ -13,6 +13,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <gufo/ext/component_cache_resources.hpp>
@@ -40,6 +42,7 @@
 #include <vector>
 
 #include "src/models/nemochonk_nano/nemochonk_cache_adapter.hpp"
+#include "src/models/nemochonk_nano/nemochonk_coupled.hpp"
 #include "src/models/nemochonk_nano/nemochonk_engine.hpp"
 #include "src/models/nemochonk_nano/nemochonk_speculative.hpp"
 #include "src/models/nemochonk_nano/nemochonk_state_layout.hpp"
@@ -76,8 +79,6 @@ constexpr std::size_t kStreamedPromptCacheShareBytes = std::size_t{1} << 30;
 /// in these passes as in Engine::kPassRows ones (2,346 against 2,341 tok/s on
 /// a 30,000-token prompt).
 constexpr std::size_t kSharedPassTokens = Engine::kSharedPassRows;
-/// Most sessions of one batched decode step that draft (DecodeBatch).
-constexpr std::size_t kDraftBatchSessions = 2;
 
 void HipCheck(hipError_t e, const char* what) {
   if (e != hipSuccess) {
@@ -99,6 +100,9 @@ public:
   }
   /// The request's cancellation check (prompt passes poll it per block).
   CancellationCheck cancelled;
+  /// The screen margin of the request's next decode logits, from its last
+  /// token selection (NemoChonkDecodeScreen); none: whole logits.
+  std::optional<float> decode_screen;
   void Invalidate() noexcept override {
     pending.reset();
     (void)adapter_->Invalidate(*slot_);
@@ -122,8 +126,9 @@ public:
   std::optional<g::TextDecodeSelection> pending;
   /// The core speculative verifier over this session (engine with MTP).
   std::unique_ptr<speculative::SpeculativeVerifier> verifier;
-  /// The verifier's target (owned by it).
+  /// The verifier's target and draft backend (owned by it).
   NemoChonkTargetExecutor* executor{nullptr};
+  NemoChonkMtpDraftBackend* drafter{nullptr};
   /// The request's images (SetPromptContext; null for a text-only prompt).
   std::shared_ptr<const NemoChonkPromptContext> prompt;
 
@@ -148,6 +153,74 @@ std::optional<float> NemoChonkSampledScreen(
   if (!std::isfinite(d))
     return std::nullopt;
   return d - 1e-3F * (1.0F + std::fabs(d));
+}
+
+/// Coupled (Gumbel-max) sampling for `sampler` (nemochonk_coupled.hpp):
+/// temperature with or without min-p, and nothing else that reads the
+/// logits (top-k, top-p, min_keep, penalties); under a grammar or a
+/// reasoning budget (NemoChonkGuided) only with min-p. With logprobs the
+/// same tokens, from whole rows (no screen), so asking for logprobs never
+/// changes the text. Keyed by the sampler's RNG state, which
+/// coupled selection never advances.
+std::optional<CoupledSampling> NemoChonkCoupled(
+    const sampling::SamplerState& sampler, std::size_t vocab) {
+  const auto& c = sampler.config();
+  if (!(c.temperature > 0.0F) || !std::isfinite(c.temperature) ||
+      c.top_k != 0 || c.top_p < 1.0F || c.min_keep > 1 ||
+      c.penalties_enabled() ||
+      ((c.constraint != nullptr || c.reasoning_budget != nullptr) &&
+       c.min_p <= 0.0F))
+    return std::nullopt;
+  auto out = MakeCoupledSampling(
+      sampler.rng_state(), c.temperature, c.min_p,
+      static_cast<std::uint32_t>(std::min<std::size_t>(vocab, Config::kVocab)));
+  if (!std::isfinite(out.delta) && c.min_p > 0.0F)
+    return std::nullopt;
+  if (c.logprobs)
+    out.screen.reset();
+  return out;
+}
+
+/// Guided selection for `sampler` (nemochonk_coupled.hpp): a grammar or a
+/// reasoning budget, greedy or with coupled sampling, and nothing else that
+/// reads the logits.
+std::optional<Guided> NemoChonkGuided(const sampling::SamplerState& sampler,
+                                      std::size_t vocab) {
+  const auto& c = sampler.config();
+  if (c.constraint == nullptr && c.reasoning_budget == nullptr)
+    return std::nullopt;
+  auto coupled = NemoChonkCoupled(sampler, vocab);
+  if (!coupled &&
+      (c.temperature != 0.0F || c.logprobs || c.penalties_enabled()))
+    return std::nullopt;
+  return MakeGuided(
+      std::move(coupled),
+      static_cast<std::uint32_t>(std::min<std::size_t>(vocab, Config::kVocab)));
+}
+
+/// The sampler the core verifier runs a coupled or guided step with: greedy,
+/// so it compares each draft with its row's prediction (the pick), and with
+/// the request's logprobs count.
+sampling::SamplerState CoupledVerifierSampler(
+    std::optional<std::uint32_t> logprobs = std::nullopt) {
+  sampling::SamplingConfig g;
+  g.seed = 0;
+  g.logprobs = logprobs;
+  return sampling::SamplerState(g);
+}
+
+/// The screen margin a decode's logits can have for `sampler`: greedy
+/// without logprobs, a grammar, penalties or a forced token reads only the
+/// maximum (0); sampling as NemoChonkSampledScreen.
+std::optional<float> NemoChonkDecodeScreen(
+    const sampling::SamplerState& sampler) {
+  const auto& c = sampler.config();
+  if (c.temperature == 0.0F)
+    return c.logprobs || c.penalties_enabled() || c.constraint != nullptr ||
+                   sampler.ForcedToken()
+               ? std::nullopt
+               : std::optional<float>(0.0F);
+  return NemoChonkSampledScreen(sampler);
 }
 
 NemoChonkState& Require(g::TextRunnerState& s) {
@@ -285,9 +358,9 @@ public:
         durable_(durable),
         spec_options_(spec_options),
         vision_(std::move(vision)) {
-    HipCheck(hipMalloc(&argmax_dev_, sizeof(std::int32_t)), "argmax buffer");
     if (access_->engine->has_mtp())
       spec_ = std::make_unique<NemoChonkVerifyShared>(*access_->engine, *tok_);
+    picker_ = std::make_unique<CoupledPicker>();
     if (vision_) {
       vision_identity_ = "nemochonk-vision-v1:" + vision_->identity();
       const auto img = tok_->FindSpecial(nt::control::kImg);
@@ -303,8 +376,6 @@ public:
     }
   }
   ~NemoChonkRunner() override {
-    if (argmax_dev_ != nullptr)
-      (void)hipFree(argmax_dev_);
     if (vision_stream_ != nullptr)
       (void)hipStreamDestroy(vision_stream_);
   }
@@ -549,10 +620,11 @@ public:
     auto state = std::make_unique<NemoChonkState>(s, a);
     if (spec_) {
       auto target = std::make_unique<NemoChonkTargetExecutor>(*spec_, s);
+      auto drafter = std::make_unique<NemoChonkMtpDraftBackend>(*spec_, s);
       state->executor = target.get();
+      state->drafter = drafter.get();
       state->verifier = std::make_unique<speculative::SpeculativeVerifier>(
-          std::move(target),
-          std::make_unique<NemoChonkMtpDraftBackend>(*spec_, s), spec_options_);
+          std::move(target), std::move(drafter), spec_options_);
     }
     return state;
   }
@@ -672,7 +744,8 @@ public:
     try {
       const std::lock_guard lock(access_->mutex);
       auto& e = *access_->engine;
-      e.Decode(session, std::span<const std::int32_t>(&id, 1), nullptr);
+      e.Decode(session, std::span<const std::int32_t>(&id, 1), nullptr,
+               st.decode_screen);
       HipCheck(hipStreamSynchronize(e.stream()), "decode");
     } catch (...) {
       st.Invalidate();
@@ -695,6 +768,8 @@ public:
     std::vector<Session*> sessions;
     std::vector<std::int32_t> ids;
     std::vector<std::exception_ptr*> failures;
+    // One margin for the pass: the widest the sessions need.
+    std::optional<float> screen = 0.0F;
     const auto fail = [](const g::TextRunnerAdvance& a) {
       if (a.failure == nullptr)
         throw;
@@ -713,6 +788,10 @@ public:
         sessions.push_back(&session);
         ids.push_back(static_cast<std::int32_t>(a.token));
         failures.push_back(a.failure);
+        screen =
+            screen && st.decode_screen
+                ? std::optional<float>(std::min(*screen, *st.decode_screen))
+                : std::nullopt;
       } catch (...) {
         fail(a);
       }
@@ -721,7 +800,7 @@ public:
       return;
     try {
       const std::lock_guard lock(access_->mutex);
-      e.DecodeBatch(sessions, ids);
+      e.DecodeBatch(sessions, ids, screen);
       HipCheck(hipStreamSynchronize(e.stream()), "batched decode");
     } catch (...) {
       for (std::size_t i = 0; i < states.size(); ++i) {
@@ -749,6 +828,9 @@ public:
     std::vector<std::exception_ptr> failures(n);
     std::vector<sampling::SamplerState> working;
     working.reserve(n);
+    // A coupled session's verifier runs greedy (CoupledVerifierSampler).
+    std::vector<sampling::SamplerState> verifier_samplers(
+        n, CoupledVerifierSampler());
     std::vector<std::array<sampling::TokenId, 1>> current(n);
     std::vector<std::size_t> spec;
     std::vector<std::uint32_t> budgets(n, 0);
@@ -766,9 +848,17 @@ public:
           Advance(st, steps[i].selections.front().token);
           continue;
         }
+        // A guided step's tree reports no logprobs: one token at a time.
+        if (working[i].config().logprobs &&
+            NemoChonkGuided(working[i], tok_->VocabSize())) {
+          Advance(st, steps[i].selections.front().token);
+          continue;
+        }
         budgets[i] = static_cast<std::uint32_t>(budget);
         current[i][0] =
             static_cast<sampling::TokenId>(steps[i].selections.front().token);
+        verifier_samplers[i] =
+            CoupledVerifierSampler(working[i].config().logprobs);
         spec.push_back(i);
       } catch (...) {
         steps[i].failure = std::current_exception();
@@ -778,24 +868,30 @@ public:
     for (std::size_t g0 = 0; g0 < spec.size(); g0 += group_width) {
       const auto group =
           std::span(spec).subspan(g0, std::min(group_width, spec.size() - g0));
-      // One verification pass for the group. Up to kDraftBatchSessions
-      // sessions draft, their rows sharing kMaxBatchRows; a wider group
-      // verifies each session's token alone, which batched decoding runs
-      // faster than drafts (HTTP, 2048-token prompts, aggregate tok/s: C2
-      // 67.5 drafting vs 62.2, C3 72.9 vs 82.7, C8 102.1 vs 130.7).
+      // One verification pass for the group: every session drafts, its
+      // rows an equal share of kMaxBatchRows, and the sessions' MTP steps
+      // run together (NemoChonkMtpDraftBackend::ProposeBatch). Per-request
+      // decode over HTTP against drafting at most two sessions: C3 35.1 ->
+      // 47.6-50.9 tok/s, C4 32.0-32.9 -> 37.8-38.7, C8 24.0-24.3 ->
+      // 24.8-26.1.
       const auto lane_rows = static_cast<std::uint32_t>(
-          group.size() <= kDraftBatchSessions
-              ? static_cast<std::size_t>(Engine::kMaxBatchRows) / group.size()
-              : 1);
+          static_cast<std::size_t>(Engine::kMaxBatchRows) / group.size());
       std::vector<speculative::SpeculativeVerifier::StepRequest> requests;
       for (const std::size_t i : group) {
         auto& st = Require(decodes[i].state.get());
+        const auto coupled = NemoChonkCoupled(working[i], tok_->VocabSize());
         st.executor->SetSampledScreen(NemoChonkSampledScreen(working[i]));
-        requests.push_back({*st.verifier, current[i],
-                            static_cast<std::uint32_t>(st.session().position()),
-                            current[i][0], tok_->eos_id(),
-                            std::min(budgets[i], lane_rows), working[i],
-                            &failures[i]});
+        const auto guided = NemoChonkGuided(working[i], tok_->VocabSize());
+        st.executor->SetCoupled(coupled);
+        st.executor->SetGuided(guided, working[i]);
+        st.drafter->SetCoupled(coupled);
+        st.drafter->SetGuided(guided, working[i]);
+        requests.push_back(
+            {*st.verifier, current[i],
+             static_cast<std::uint32_t>(st.session().position()), current[i][0],
+             tok_->eos_id(), std::min(budgets[i], lane_rows),
+             coupled || guided ? verifier_samplers[i] : working[i],
+             &failures[i]});
       }
       std::vector<speculative::SpeculativeVerifier::StepResult> results;
       try {
@@ -840,7 +936,11 @@ public:
   [[nodiscard]] g::TextDecodeStep DecodeStep(
       g::TextRunnerState& state, std::size_t max_tokens,
       sampling::SamplerState& sampler) const override {
-    if (!spec_ || max_tokens < 2)
+    // A guided step's tree reports no logprobs: such requests decode one
+    // token at a time.
+    if (!spec_ || max_tokens < 2 ||
+        (sampler.config().logprobs &&
+         NemoChonkGuided(sampler, tok_->VocabSize())))
       return g::TextModelRunner::DecodeStep(state, max_tokens, sampler);
     auto& st = Require(state);
     g::TextDecodeStep step;
@@ -856,18 +956,30 @@ public:
         try {
           const std::lock_guard lock(access_->mutex);
           std::optional<speculative::SpeculativeVerifier::StepResult> tree;
-          if (working.config().can_use_unmodified_argmax() &&
-              !working.config().logprobs)
+          // Coupled sampling verifies like greedy decoding, with each row's
+          // coupled pick as its prediction (the tree included).
+          const auto coupled = NemoChonkCoupled(working, tok_->VocabSize());
+          const auto guided = NemoChonkGuided(working, tok_->VocabSize());
+          st.executor->SetCoupled(coupled);
+          st.executor->SetGuided(guided, working);
+          st.drafter->SetCoupled(coupled);
+          st.drafter->SetGuided(guided, working);
+          // The tree reports no logprobs.
+          if (((coupled || guided) && !working.config().logprobs) ||
+              (working.config().can_use_unmodified_argmax() &&
+               !working.config().logprobs))
             tree = st.executor->TryVerifyGreedyTree(
-                current[0], static_cast<std::uint32_t>(budget));
+                current[0], static_cast<std::uint32_t>(budget),
+                st.drafter->guide());
           if (tree.has_value()) {
             result = std::move(*tree);
           } else {
             st.executor->SetSampledScreen(NemoChonkSampledScreen(working));
+            auto greedy = CoupledVerifierSampler(working.config().logprobs);
             result = st.verifier->VerifyStep(
                 current, static_cast<std::uint32_t>(st.session().position()),
                 current[0], tok_->eos_id(), static_cast<std::uint32_t>(budget),
-                working);
+                coupled || guided ? greedy : working);
             spec_->SettleAll();
           }
         } catch (...) {
@@ -919,6 +1031,10 @@ private:
               sampling::SamplerState& working, g::TextDecodeStep& step) const {
     const auto& emitted = result.emitted_tokens;
     for (std::size_t i = 0; i < emitted.size(); ++i) {
+      // A guided row that did not prove its token: the next step selects it
+      // from the session's logits (SelectNext).
+      if (emitted[i] == NemoChonkTargetExecutor::kUnresolved)
+        break;
       auto logprobs = i < result.logprobs.size()
                           ? std::optional(std::move(result.logprobs[i]))
                           : std::nullopt;
@@ -1048,19 +1164,53 @@ private:
       NemoChonkState& st, sampling::SamplerState& sampler, const float* logits,
       const std::int32_t* argmax) const {
     auto& e = *access_->engine;
+    // A grammar or a reasoning budget: the choice among the tokens it allows
+    // (every caller passes the session's frontier logits).
+    if (const auto g = NemoChonkGuided(sampler, tok_->VocabSize());
+        g && logits == st.session().logits()) {
+      st.decode_screen = g->screen;
+      const auto token = static_cast<g::TextRunnerToken>(
+          GuidedSelect(e, st.session(), *picker_, *g, sampler));
+      if (!sampler.config().logprobs)
+        return Selection(st, token, {});
+      if (st.session().logits_screened())
+        e.FullLogits(st.session());
+      return Selection(
+          st, token,
+          sampling::CollectLogprobs(HostLogits(st, st.session().logits()),
+                                    token, sampler.config().logprobs));
+    }
+    st.decode_screen = NemoChonkDecodeScreen(sampler);
+    // Coupled sampling: the row's coupled pick for this position, on the
+    // device, from logits that keep every row the min-p threshold can keep.
+    if (const auto c = NemoChonkCoupled(sampler, tok_->VocabSize())) {
+      if (logits == st.session().logits() && st.session().logits_screened() &&
+          (!c->screen || st.session().logits_margin() > *c->screen))
+        e.FullLogits(st.session());
+      const auto pos = static_cast<std::uint32_t>(st.session().position());
+      std::int32_t id = -1;
+      float value = 0.0F;
+      picker_->Pick(e.stream(), logits, 1, &pos, *c, &id, &value);
+      if (id >= 0 && static_cast<std::size_t>(id) < tok_->VocabSize() &&
+          std::isfinite(value)) {
+        const auto token = static_cast<g::TextRunnerToken>(id);
+        if (!sampler.config().logprobs)
+          return Selection(st, token, {});
+        return Selection(
+            st, token,
+            sampling::CollectLogprobs(HostLogits(st, logits), token,
+                                      sampler.config().logprobs));
+      }
+    }
     // Greedy without logprobs: the device argmax, when the sampler (grammar,
     // penalties, a forced budget end) accepts it.
     if (sampler.config().temperature == 0.0F && !sampler.config().logprobs) {
       std::int32_t id = argmax != nullptr ? *argmax : -1;
-      if (argmax == nullptr) {
-        e.Argmax(logits, 1, argmax_dev_);
-        HipCheck(hipMemcpyAsync(&id, argmax_dev_, sizeof id,
-                                hipMemcpyDeviceToHost, e.stream()),
-                 "argmax copy");
-        HipCheck(hipStreamSynchronize(e.stream()), "argmax");
-      }
       float value = 0.0F;
-      if (id >= 0 && static_cast<std::uint32_t>(id) < Config::kVocab) {
+      if (argmax == nullptr) {
+        // The id and its logit in one round trip.
+        e.ArgmaxHost(logits, 1, &id, &value);
+      } else if (id >= 0 && static_cast<std::uint32_t>(id) < Config::kVocab) {
         HipCheck(hipMemcpyAsync(&value, logits + id, sizeof value,
                                 hipMemcpyDeviceToHost, e.stream()),
                  "argmax logit");
@@ -1071,10 +1221,13 @@ private:
           sampler.CanSelectArgmax(static_cast<sampling::TokenId>(id)))
         return Selection(st, static_cast<g::TextRunnerToken>(id), {});
     }
-    // Screened session logits (greedy verification) hold only the rows that
-    // can be the maximum: the sampler reads whole ones.
-    if (logits == st.session().logits())
-      e.FullLogits(st.session());
+    // Screened session logits hold only the rows within their margin of the
+    // maximum: whole ones unless the sampler's filters keep no others.
+    if (logits == st.session().logits() && st.session().logits_screened()) {
+      const auto need = NemoChonkSampledScreen(sampler);
+      if (!need || st.session().logits_margin() > *need)
+        e.FullLogits(st.session());
+    }
     const auto host = HostLogits(st, logits);
     const auto token = static_cast<g::TextRunnerToken>(sampler.Sample(host));
     return Selection(
@@ -1209,8 +1362,8 @@ private:
   std::uint32_t max_context_;
   cache::Identity identity_;
   bool durable_;
-  std::int32_t* argmax_dev_{nullptr};
   std::unique_ptr<NemoChonkVerifyShared> spec_;  // engine with MTP
+  std::unique_ptr<CoupledPicker> picker_;        // SelectRow's coupled picks
   speculative::SpeculativeOptions spec_options_;
   std::unique_ptr<v::VisionEncoder> vision_;  // with --mmproj
   std::string vision_identity_;

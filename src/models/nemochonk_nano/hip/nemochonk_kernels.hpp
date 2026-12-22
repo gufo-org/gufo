@@ -114,6 +114,46 @@ struct CopyList {
 };
 void CopyRegions(hipStream_t s, const CopyList& list);
 
+/// What a verification keeps of each row of a GDP block, in place of the
+/// state after it: the projection (the conv history is its last inputs),
+/// the conv outputs (the recurrence's keys), the recurrence's update
+/// coefficients and its decay exponents. Row strides kGdpLog*.
+inline constexpr std::size_t kGdpLogProj = 18528;
+inline constexpr std::size_t kGdpLogConv = 16896;
+inline constexpr std::size_t kGdpLogDelta = 4608;  // [step][head][value]
+inline constexpr std::size_t kGdpLogG = 24;
+struct GdpRowLog {
+  float* proj{};
+  float* conv{};
+  float* delta{};
+  float* g{};
+};
+
+/// The kept rows of the last verification, not yet in the session's state
+/// and history (which are those before it): log rows path(0) .. path(n - 1),
+/// applied in that order with the products and sums the verification used.
+struct GdpReplay {
+  GdpRowLog log{};
+  int n{0};
+  std::uint32_t path{0};  // four bits a row
+  [[nodiscard]] __host__ __device__ int Row(int i) const {
+    return static_cast<int>((path >> (4 * i)) & 15u);
+  }
+};
+
+/// Applies a verification's kept rows to every GDP block's state and
+/// history in one launch. Block i's log is replay.log advanced by
+/// i * log_stride floats.
+struct GdpSettleList {
+  static constexpr int kMax = 64;
+  float* state[kMax];
+  float* hist[kMax];
+  int n{0};
+  GdpReplay replay{};
+  std::size_t log_stride{0};
+};
+void GdpSettle(hipStream_t s, const GdpSettleList& list);
+
 void GemvDense(hipStream_t s, const DenseMatrix& w, const float* x, int ldx,
                float* y, int ldy, int rows);
 
@@ -161,12 +201,14 @@ void HcWriteReadDeferred(hipStream_t s, float* streams, int rows,
 /// HcWriteRead after first applying the write (mix0, w0, update0) that
 /// HcWriteReadDeferred did not store, with the same arithmetic as the two
 /// stored writes: the streams are read and written once for both.
+/// With `update_add` the second write's update is update + update_add.
 void HcWrite2Read(hipStream_t s, float* streams, int rows, const float* mix0,
                   const float* w0, const float* update0, const float* mix,
                   const float* w, const float* update, const float* r,
                   const float* norm, float* out, const float* r2,
                   const float* norm2, float* out2, float eps, int ldo = 3072,
-                  int ldu = 3072, bool out_f16 = false);
+                  int ldu = 3072, bool out_f16 = false,
+                  const float* update_add = nullptr);
 
 /// rmsnorm over rows of `dim` (in place allowed): out = x / sqrt(mean x^2 +
 /// eps) * w.
@@ -182,12 +224,9 @@ void LayerNorm(hipStream_t s, const float* x, int ldx, const float* w,
 /// history `hist` [3][channels] (oldest first), SiLU applied, then the L2
 /// norms of q and k (the channels below the values, rows of 128). Updates
 /// hist.
-/// x rows have stride ldx; out is [rows][channels]. A non-null `snap`
-/// receives the history after each row r < rows - 1 at snap + r * 3 *
-/// channels (verification rollback).
+/// x rows have stride ldx; out is [rows][channels].
 void GdpConv(hipStream_t s, const float* x, int ldx, float* hist,
-             const float* w, float* out, int channels, int rows,
-             float* snap = nullptr, int tree_mode = 0);
+             const float* w, float* out, int channels, int rows);
 
 /// Per-row captures of a prompt pass (in-pass checkpoints): after row
 /// rows[i] (pass-relative, ascending), the value goes to dst[i].
@@ -214,13 +253,10 @@ void GdpPrep(hipStream_t s, const float* proj, int ld_proj, int alpha_off,
 
 /// The delta-product recurrence over `rows` tokens, one token after another:
 /// state [24][64][128] F32 (value row j holds S[:, j]). out [rows][24*64].
-/// A non-null `snap` receives the state after each row r < rows - 1 at
-/// snap + r * 24 * 64 * 128; a non-null `cap` the state after each of its
-/// rows (not with `snap`).
+/// A non-null `cap` receives the state after each of its rows.
 void GdpRecur(hipStream_t s, float* state, const float* conv_out,
               const float* beta, const float* g, float* out, int rows,
-              float* snap = nullptr, int ldo = 1536,
-              const RowCaptures* cap = nullptr, int tree_mode = 0);
+              int ldo = 1536, const RowCaptures* cap = nullptr);
 
 /// out = a + b over n floats.
 void Add(hipStream_t s, const float* a, const float* b, float* out,
@@ -228,6 +264,22 @@ void Add(hipStream_t s, const float* a, const float* b, float* out,
 
 /// out = rmsnorm_per_head64(o * silu(gate)) * norm, in place on o; or, with
 /// out16, into out16 as F16 (rounded once, rows of ldo halves; o is only read).
+/// GdpConv (one chunk: rows <= 64), GdpPrep, GdpRecur and GdpGateNorm (F32
+/// output) of decode or verification rows in one launch, with the same
+/// values. `sync` is GdpDecodeSyncBytes() of zeroed device memory, which the
+/// launch leaves zeroed; launches sharing it must not overlap. False (and
+/// nothing queued) when the rows do not fit. The rows of `replay` are applied
+/// to hist and state first; with `delta` (GdpRowLog's) both then stay as they
+/// are before this launch's rows, else they move past them.
+bool GdpDecodeFused(hipStream_t s, const float* proj, int ld_proj, float* hist,
+                    const float* w, float* conv, int channels, int rows,
+                    int tree_mode, int alpha_off, int beta_off, const float* a,
+                    const float* dt_bias, float* beta, float* g, float* state,
+                    float* out, int ldo, const float* gate, int ld_gate,
+                    const float* norm, float eps, unsigned* sync,
+                    const GdpReplay& replay, float* delta);
+std::size_t GdpDecodeSyncBytes();
+
 void GdpGateNorm(hipStream_t s, float* o, const float* gate, int ld_gate,
                  const float* norm, int rows, float eps, int ldo = 1536,
                  _Float16* out16 = nullptr);
@@ -242,6 +294,26 @@ void StoreF16Rows(hipStream_t s, const float* x, int ldx, __half* cache,
 void IndexerScores(hipStream_t s, const float* q, const float* w, float w_scale,
                    const __half* keys, int n_kv, int pos0, int rows,
                    float* score, int ld, int tree_mode = 0);
+
+/// One lane of IndexerScoresLanes: IndexerScores' operands (rows <= 8).
+struct IdxScoreLane {
+  const float* q{};
+  const float* w{};
+  const __half* keys{};
+  int n_kv{0};
+  int pos0{0};
+  int rows{0};
+  float* score{};
+  int ld{0};
+};
+struct IdxScoreLanes {
+  static constexpr int kMax = 8;
+  int n{0};
+  IdxScoreLane lane[kMax]{};
+};
+/// IndexerScores (tree mode 0) of every lane in one launch: the same values.
+void IndexerScoresLanes(hipStream_t s, const IdxScoreLanes& lanes,
+                        float w_scale);
 
 /// IndexerScores on the matrix cores, for prompt passes: keys are exact in
 /// F16 and q splits into F16 hi + lo, so the dots keep F32 accuracy (they

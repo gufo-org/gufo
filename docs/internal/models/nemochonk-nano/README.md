@@ -45,17 +45,47 @@ stay F32. Checkpoints inside a pass are captured in place.
 - Speculative decoding runs through the core `SpeculativeVerifier`
   (`nemochonk_speculative.*`): the engine is its target executor
   (`Engine::Verify` / `Accept`, and `Engine::VerifyBatch` for several
-  sessions in one pass) and the MTP head its draft backend. Up to three
-  drafts a step, a further one only after one the head gives at least 0.7.
-  Drafting reads a 4-bit copy of the first 131,072 output rows; the Q8 head
+  sessions in one pass) and the MTP head its draft backend. A greedy, coupled or
+  guided session decoding alone verifies 1 to 8 rows a step
+  (`VerifyPlanner`): it drafts while a further draft is expected to repay
+  its time, then takes the chain or 4-row tree with the most expected tokens
+  for its cost. The acceptance chances and pass costs are constants fitted
+  on gfx1151 at Q4 (`nemochonk_nano_spec_check --trace` records the data);
+  they change speed, never tokens. Other steps draft up to three tokens, a
+  further one only after one the head gives at least 0.7. Drafting reads a 4-bit copy of the first 131,072 output rows; the Q8 head
   verifies.
-  Sampled requests draft from the head's tempered top-32 and verify by
+  Coupled sampling (`nemochonk_coupled.*`, `hip/nemochonk_coupled.*`):
+  with temperature alone or with min-p, every token is the argmax over the
+  min-p set of (logit - max) / T plus a Gumbel variate hashed from (the
+  sampler's RNG state, position, token id), an exact sample of the tempered
+  softmax over that set. One-token decoding, MTP chains and trees
+  all pick that way (drafts too, from the head's top 8), so speculative
+  output equals plain decoding for a seed; the verifier runs these steps
+  greedy, comparing drafts with each row's coupled pick.
+  Guided selection (the same files): requests with a grammar (tool calls,
+  JSON output) or a reasoning budget, greedy or with coupled sampling and
+  min-p. The token is chosen among those the sampler's state allows: greedy,
+  the best allowed logit; coupled, min-p relative to the best allowed logit
+  and the perturbed argmax over that set. The device lists each row's logits
+  near its maximum, and the host asks the grammar only about the few it
+  needs, with a sampler copy that follows the accepted drafts. A list that
+  does not reach the rule's threshold proves nothing: the step ends at that
+  row and its token is chosen from the whole row, by the same rule, so the
+  screen never changes a result. Drafts skip refused tokens, and the literal
+  bytes a grammar forces are drafted without the MTP head
+  (`GuidedForced`).
+  Other sampled requests draft from the head's tempered top-32 and verify by
   rejection sampling.
 - Several sessions decode in one pass (`AdvanceBatch`, `DecodeBatch`; up to
-  8). With MTP, a step of at most two sessions drafts, sharing 16 verify
-  rows; wider steps verify each session's token alone, which is faster.
+  8). With MTP every step drafts, its sessions sharing 16 verify rows.
 - Every per-session kernel sees the rows of its own session only, so batched
   results equal serial ones byte for byte (`nemochonk_nano_batch_check`).
+- A verification leaves the recurrent state as before its rows and logs each
+  row; the session's next pass applies the accepted ones
+  (`nemochonk_nano_rollback_check` compares every accept length and tree
+  outcome with one-token decoding, across positions 256 and 2,048 too).
+- A row's bits depend on its own keys only, never on the rows it runs with:
+  no decode kernel may be chosen by the pass's row count or last position.
 
 ## Images
 

@@ -15,6 +15,7 @@
 #include <string_view>
 #include <vector>
 
+#include "src/models/nemochonk_nano/nemochonk_coupled.hpp"
 #include "src/models/nemochonk_nano/nemochonk_engine.hpp"
 
 namespace nemochonk::text {
@@ -55,6 +56,8 @@ public:
   /// until the next call.
   [[nodiscard]] const float* CopyRowsToHost(const float* device_rows,
                                             std::size_t rows);
+  /// Coupled picks of this engine's rows (Engine::stream()).
+  [[nodiscard]] CoupledPicker& picker() { return picker_; }
 
 private:
   friend class NemoChonkTargetExecutor;
@@ -63,6 +66,7 @@ private:
   float* verify_logits_{nullptr};
   float* host_rows_{nullptr};  // pinned [Engine::kMaxVerifyRows][kVocabRow]
   std::vector<NemoChonkTargetExecutor*> pending_;
+  CoupledPicker picker_;
 };
 
 /// One session's target. Verification is accepted lazily: the core verifier
@@ -83,6 +87,21 @@ public:
   void SetSampledScreen(std::optional<float> margin) noexcept {
     sampled_screen_ = margin;
   }
+  /// Coupled sampling of the next verifications (none: argmax or sampled
+  /// rows): every row's prediction is its coupled pick, its logits screened
+  /// with the coupled margin, and the greedy tree drafts coupled picks.
+  void SetCoupled(std::optional<CoupledSampling> coupled) noexcept {
+    coupled_ = coupled;
+  }
+  /// Guided selection of the next step's verifications (none: not guided):
+  /// `state` has accepted the step's current token. Every prediction is the
+  /// rule's choice after the drafts before it; one its row does not prove is
+  /// kUnresolved, which ends the step there: the session's frontier logits
+  /// then give the token (GuidedSelect).
+  void SetGuided(const std::optional<Guided>& guided,
+                 const sampling::SamplerState& state);
+  static constexpr sampling::TokenId kUnresolved =
+      static_cast<sampling::TokenId>(kGuidedUnresolved);
   [[nodiscard]] sampling::TokenId ForwardPromptBatch(
       std::span<const sampling::TokenId> prompt_tokens) override;
   [[nodiscard]] sampling::TokenId ForwardToken(sampling::TokenId token_id,
@@ -112,12 +131,13 @@ public:
   /// Accepts this session's pending verification (no device wait).
   void Settle();
 
-  /// Dynamic 4-row greedy speculative tree verification ([a, d0, d1, d2],
-  /// [a, d0, d1, d0_alt], or [a, d0, d1, d1_alt]). Returns std::nullopt when
-  /// context lookup hits (so the caller uses the wider lookup=7 chain) or when
-  /// tree verification does not apply.
+  /// One MTP step of 1 to kMaxVerifyRows rows, a chain or a 4-row tree by
+  /// expected time (RunNemoChonkTreeStep). Returns std::nullopt when context
+  /// lookup hits (so the caller uses the wider lookup=7 chain) or when tree
+  /// verification does not apply.
   [[nodiscard]] std::optional<speculative::SpeculativeVerifier::StepResult>
-  TryVerifyGreedyTree(sampling::TokenId current_token, std::uint32_t budget);
+  TryVerifyGreedyTree(sampling::TokenId current_token, std::uint32_t budget,
+                      const GuidedDrafting* guide = nullptr);
 
 private:
   friend class NemoChonkVerifyShared;
@@ -133,14 +153,30 @@ private:
   void BeginPass(std::uint32_t start_pos, std::size_t rows);
   /// Argmax of `rows` device logits rows (the tokenizer's ids), each checked
   /// finite.
-  [[nodiscard]] std::vector<sampling::TokenId> Predictions(const float* logits,
-                                                           int rows);
+  /// Coupled: each row's coupled pick, row r for the token at position
+  /// positions[r] (or first_pos + r).
+  [[nodiscard]] std::vector<sampling::TokenId> Predictions(
+      const float* logits, int rows, std::uint32_t first_pos,
+      const std::uint32_t* positions = nullptr);
+  /// Predictions of the verification rows `tokens` from `start_pos`.
+  [[nodiscard]] std::vector<sampling::TokenId> RowPredictions(
+      const float* logits, std::span<const std::int32_t> tokens,
+      std::uint32_t start_pos, int mode = 0,
+      const std::uint32_t* positions = nullptr);
+  /// The screen of this executor's verification rows.
+  [[nodiscard]] std::optional<float> VerifyScreen(bool capture_logits) const;
   [[nodiscard]] std::span<const float> HostRow(const float* device_row);
 
   NemoChonkVerifyShared* shared_;
   NemoChonkSlot* slot_;
   std::optional<Pending> pending_;
   std::optional<float> sampled_screen_;
+  std::optional<CoupledSampling> coupled_;
+  std::optional<Guided> guided_;
+  /// The guided sampler's state, and the position after the last token it
+  /// has accepted.
+  std::optional<sampling::SamplerState> guided_state_;
+  std::uint32_t guided_pos_{0};
   int last_row0_{0};  // the last pass's first row (CopyVerificationLogits)
   std::vector<float> host_;
 };
@@ -170,15 +206,58 @@ public:
   [[nodiscard]] bool SupportsSampledProposals() const noexcept override {
     return true;
   }
+  /// Coupled drafts (none: argmax or sampled): a greedy Propose drafts each
+  /// step's coupled pick (CoupledDraftStep), gated on its probability.
+  void SetCoupled(std::optional<CoupledSampling> coupled) noexcept {
+    coupled_ = coupled;
+  }
+  /// Guided drafts (none: not guided), after `state`, which has accepted the
+  /// step's current token.
+  void SetGuided(const std::optional<Guided>& guided,
+                 const sampling::SamplerState& state) {
+    guide_.reset();
+    if (guided)
+      guide_.emplace(GuidedDrafting{*guided, state, &shared_->tokenizer()});
+  }
+  [[nodiscard]] const GuidedDrafting* guide() const {
+    return guide_ ? &*guide_ : nullptr;
+  }
+  /// The sessions of one engine draft their MTP steps together
+  /// (Engine::MtpDraftLanes): every proposal is the one its own request
+  /// gives.
+  [[nodiscard]] std::vector<speculative::DraftProposal> ProposeBatch(
+      std::span<const speculative::DraftProposalRequest> requests) override;
 
 private:
   [[nodiscard]] speculative::DraftProposal Run(
       std::span<const sampling::TokenId> prompt_tokens,
       std::uint32_t current_pos, std::uint32_t max_tokens, float temperature,
       std::uint64_t* rng_state);
+  /// Run up to its MTP steps: the proposal when a lookup (or nothing)
+  /// drafts it, else the MTP steps to run (0: none).
+  [[nodiscard]] int Begin(std::span<const sampling::TokenId> prompt_tokens,
+                          std::uint32_t current_pos, std::uint32_t max_tokens,
+                          bool sampled, speculative::DraftProposal& proposal);
+  /// Adds an MTP step's draft to `proposal` (greedy: `pick`; sampled: the
+  /// kSampledCandidates candidates `top`, `topv`). False: no further step.
+  [[nodiscard]] bool TakeGreedy(speculative::DraftProposal& proposal,
+                                std::int32_t token, float prob,
+                                std::int32_t& last) const;
+  [[nodiscard]] bool TakeSampled(speculative::DraftProposal& proposal,
+                                 const std::int32_t* top, const float* topv,
+                                 float temperature, std::uint64_t* rng_state,
+                                 std::int32_t& last) const;
 
   NemoChonkVerifyShared* shared_;
   NemoChonkSlot* slot_;
+  /// Adds a guided MTP step's draft among its candidates (GuidedDraftPick)
+  /// and moves the guide's state past it. False: no further step.
+  [[nodiscard]] bool TakeGuided(speculative::DraftProposal& proposal,
+                                const std::int32_t* ids, const float* logits,
+                                std::uint32_t pos, std::int32_t& last);
+
+  std::optional<CoupledSampling> coupled_;
+  std::optional<GuidedDrafting> guide_;
 };
 
 /// The verifier options of the MTP policy: a fixed depth of `max_drafts`

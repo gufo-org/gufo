@@ -1,0 +1,276 @@
+// Coupled (Gumbel-max) sampling for NemoChonk decoding: the token at position
+// pos is argmax over the sampler's allowed set S of (logit - max) / T +
+// G(key, pos, id) (hip/nemochonk_coupled.hpp). Every decode path picks the
+// same way from the same logits, so sampled MTP chains and verification
+// trees emit exactly the tokens one-token decoding does, and each token is
+// an exact draw from softmax(logit / T) over S.
+#pragma once
+
+#include <hip/hip_runtime.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <gufo/ext/sampling.hpp>
+#include <optional>
+#include <span>
+#include <vector>
+
+#include "src/models/nemochonk_nano/hip/nemochonk_coupled.hpp"
+
+namespace nemochonk::text {
+class Tokenizer;
+}
+
+namespace gufo::models::nemochonk {
+
+class Engine;
+class Session;
+
+/// A request's coupled sampling: its key (the sampler's RNG state, which
+/// coupled decoding never advances), temperature and min-p threshold.
+struct CoupledSampling {
+  std::uint64_t key{0};
+  float temperature{1.0f};
+  /// T ln(min_p): S = rows within it of the maximum (-inf: every row).
+  float delta{-INFINITY};
+  /// Ids at or past it (padding rows) are never picked.
+  std::uint32_t vocab{0};
+  /// Screen margin that keeps every row of S exact (none: whole rows).
+  std::optional<float> screen;
+
+  [[nodiscard]] hipk::CoupledKey expanded() const {
+    return hipk::CoupledExpand(key);
+  }
+};
+
+/// CoupledSampling of temperature `t` and min-p `min_p` (0: none).
+[[nodiscard]] CoupledSampling MakeCoupledSampling(std::uint64_t key, float t,
+                                                  float min_p,
+                                                  std::uint32_t vocab);
+
+/// Device scratch and mapped host results of hipk::CoupledArgmax.
+class CoupledPicker {
+public:
+  /// What guided selection did (Guided below): rows chosen, grammar queries,
+  /// rows their screened candidates did not prove, rows read whole.
+  struct GuidedStats {
+    std::size_t rows{0}, queries{0}, unproven{0}, host_rows{0};
+  };
+
+  CoupledPicker();
+  ~CoupledPicker();
+  CoupledPicker(const CoupledPicker&) = delete;
+  CoupledPicker& operator=(const CoupledPicker&) = delete;
+
+  /// The coupled picks of `rows` (at most hipk::kCoupledMaxRows) logits rows
+  /// of Config::kVocab floats, row r for position positions[r]: ids (-1: no
+  /// finite maximum) and their logits to the host (synchronizes `s`).
+  void Pick(hipStream_t s, const float* logits, int rows,
+            const std::uint32_t* positions, const CoupledSampling& c,
+            std::int32_t* ids, float* values = nullptr);
+
+  /// Each row's values within `window` of its maximum (synchronizes `s`);
+  /// valid until the next call.
+  [[nodiscard]] const hipk::NearRow* Near(hipStream_t s, const float* logits,
+                                          int rows, std::uint32_t vocab,
+                                          float window);
+  [[nodiscard]] GuidedStats& guided_stats() { return guided_; }
+
+private:
+  hipk::CoupledScratch* scratch_{nullptr};
+  std::int32_t* host_ids_{nullptr};  // mapped [kCoupledMaxRows]
+  float* host_values_{nullptr};      // mapped [kCoupledMaxRows]
+  std::int32_t* dev_ids_{nullptr};
+  float* dev_values_{nullptr};
+  hipk::NearRow* host_near_{nullptr};  // mapped [kCoupledMaxRows]
+  hipk::NearRow* dev_near_{nullptr};
+  GuidedStats guided_;
+};
+
+// ---- guided selection: a grammar or a reasoning budget ----
+//
+// The token at a position is chosen among the tokens the sampler's state
+// allows A: greedy, A's largest logit (lowest id on ties: the sampler's
+// constrained argmax); coupled, amax = A's largest logit, S = {i in A :
+// l_i - amax >= delta} (the sampler's order: the mask, then min-p) and the
+// argmax over S of (l_i - amax) / T + G(key, pos, i). A state that forces a
+// token (a spent reasoning budget) gives that token.
+//
+// The device lists a row's values within a window of its maximum, and the
+// host asks the grammar only about the listed tokens it needs. The list
+// proves the choice when it holds everything down to amax (greedy) or amax +
+// delta (coupled); otherwise the choice waits for the whole row, by the same
+// rule, so no result depends on the window or on the screen.
+
+/// A guided request's rule. Margins are relative to a row's maximum.
+struct Guided {
+  std::uint32_t vocab{0};
+  /// The coupled rule (none: greedy).
+  std::optional<CoupledSampling> coupled;
+  /// The screen margin of its logits rows.
+  float screen{0.0f};
+};
+
+/// How far below a row's maximum a guided screen reaches past the rule's own
+/// threshold: the refused tokens' lead over the best allowed one that the
+/// screened row can still prove.
+inline constexpr float kGuidedReach = 2.0f;
+
+/// The guided rule of a greedy sampler, or of one with `coupled` sampling
+/// (which must have a min-p threshold).
+[[nodiscard]] Guided MakeGuided(std::optional<CoupledSampling> coupled,
+                                std::uint32_t vocab);
+
+/// The guided choice among a row's listed values, for the token at `pos`;
+/// none when the list does not prove it. `window` is the one it was listed
+/// with. Counts the grammar queries into `queries`.
+[[nodiscard]] std::optional<std::int32_t> GuidedPick(
+    const Guided& g, std::span<const std::int32_t> ids,
+    std::span<const float> values, float max, float window, std::uint32_t pos,
+    const std::function<bool(std::int32_t)>& allows, std::size_t* queries);
+/// The same choice from a whole host row and `allows` for every token.
+[[nodiscard]] std::int32_t GuidedPickRow(
+    const Guided& g, std::span<const float> row, std::uint32_t pos,
+    const std::function<bool(std::int32_t)>& allows);
+
+/// The guided token of the session's frontier logits (the token at
+/// position()), making screened logits whole when they do not prove it.
+[[nodiscard]] std::int32_t GuidedSelect(Engine& e, Session& s,
+                                        CoupledPicker& picker, const Guided& g,
+                                        const sampling::SamplerState& state);
+
+/// A guided verification row whose token its listed values do not prove (or
+/// that no accepted draft reaches). After such a row is accepted as the
+/// frontier, GuidedSelect gives its token.
+inline constexpr std::int32_t kGuidedUnresolved = -1;
+
+/// Guided predictions of a verification pass: rows[i] is row i's input, row
+/// i's parent i - 1, but row 3's parent is row 0 (tree mode 1) or 1 (mode 2).
+/// `state` has accepted rows[0]; it advances along the drafts that match
+/// their parent's prediction, and the rows off that path stay unresolved.
+/// Returns each row's token; `accepted` counts the drafts state accepted.
+[[nodiscard]] std::vector<std::int32_t> GuidedPredict(
+    hipStream_t s, CoupledPicker& picker, const Guided& g, const float* logits,
+    std::span<const std::int32_t> rows, int mode,
+    const std::uint32_t* positions, sampling::SamplerState& state,
+    const std::function<bool(std::int32_t)>& is_stop, std::size_t* accepted);
+
+/// A coupled draft: the best and second-best perturbed candidates of a draft
+/// row (-1: none) and their probabilities under the softmax of the
+/// perturbed scores (how sure the draft is of its pick, given the noise).
+struct CoupledDraft {
+  std::int32_t best{-1}, alt{-1};
+  float p_best{0.0f}, p_alt{0.0f};
+};
+
+/// Candidates of a draft row (MtpDraftTop's ids and logits, best first).
+inline constexpr int kCoupledDraftTop = 8;
+[[nodiscard]] CoupledDraft CoupledDraftPick(const std::int32_t* ids,
+                                            const float* logits, int k,
+                                            std::uint32_t pos,
+                                            const CoupledSampling& c);
+/// MtpDraftTop(s, token, step, kCoupledDraftTop) and its CoupledDraftPick
+/// for the token at `pos`.
+[[nodiscard]] CoupledDraft CoupledDraftStep(Engine& e, Session& s,
+                                            std::int32_t token, int step,
+                                            std::uint32_t pos,
+                                            const CoupledSampling& c);
+
+/// A guided draft: among a draft row's candidates (MtpDraftTop's, best
+/// first) that `state` allows, the rule's best and second-best with their
+/// probabilities (greedy: the largest logits, under the softmax of the
+/// candidates left). A forced token is drafted as certain; -1: none allowed.
+[[nodiscard]] CoupledDraft GuidedDraftPick(const Guided& g,
+                                           const std::int32_t* ids,
+                                           const float* logits, int k,
+                                           std::uint32_t pos,
+                                           const sampling::SamplerState& state);
+
+/// The tokens the grammar forces after `state`, at most `limit`: its literal
+/// bytes, with the call's control tokens for their spellings (the
+/// vocabulary's tokenization of forced bytes splits a spelling of letters
+/// and brackets, which the model never writes so).
+[[nodiscard]] std::vector<std::int32_t> GuidedForced(
+    const sampling::SamplerState& state,
+    const ::nemochonk::text::Tokenizer& tok, std::size_t limit);
+
+/// Forced tokens that end a step's drafting: at least this many with no MTP
+/// draft before them, one fewer after one draft, two fewer after two.
+inline constexpr std::size_t kGuidedForcedMin = 4;
+
+/// Chooses how many drafts a step makes and which rows it verifies: the most
+/// expected tokens for their time. Every choice gives the same tokens. A
+/// draft's chance to be accepted follows from the MTP head's probabilities of
+/// its best and second-best tokens (a logistic fit; the head is too sure:
+/// 0.85 is accepted 0.6 to 0.7 of the time). Costs are in one-row passes
+/// (measured on gfx1151 at Q4), and a token is worth kTokenCost of them. All
+/// constants come from the traces of nemochonk_nano_spec_check --trace.
+class VerifyPlanner {
+public:
+  /// `max_rows`: the most rows the step may verify.
+  explicit VerifyPlanner(int max_rows);
+  /// Whether one more draft is worth its time.
+  [[nodiscard]] bool More() const;
+  /// The next draft's probabilities (CoupledDraft; p_alt 0: no second).
+  void Add(float p_best, float p_alt);
+  /// The chance that every draft so far is accepted.
+  [[nodiscard]] float reach() const { return reach_; }
+  /// The verification: the first `drafts` drafts, and in tree mode 1 or 2
+  /// (Engine::Verify) the second-best token of draft mode - 1 as row 3.
+  struct Plan {
+    int drafts{0};
+    int mode{0};
+  };
+  [[nodiscard]] Plan Choose() const;
+
+private:
+  static constexpr int kMaxRows = 8;
+  int max_rows_;
+  int drafts_{0};
+  float reach_{1.0F};
+  float expected_[kMaxRows]{};  // accepted drafts of each chain
+  float alt_[kMaxRows]{};       // the chance each second-best token is taken
+};
+
+/// A guided request's drafting: its rule, the state its first draft follows
+/// (the step's current token accepted), the tokenizer of its forced drafts
+/// (null: none).
+struct GuidedDrafting {
+  Guided rule;
+  sampling::SamplerState state;
+  const ::nemochonk::text::Tokenizer* tok{nullptr};
+};
+
+/// One MTP step of at most `max_rows` rows: drafts and rows by VerifyPlanner,
+/// a chain [a, d0, d1, ...] or a tree [a, d0, d1, d0_alt] or [a, d0, d1,
+/// d1_alt], verified in one pass and accepted (Engine::AcceptTree; the
+/// frontier logits are left to the caller). Greedy without `coupled`: the
+/// drafts are the MTP head's best tokens and each row's prediction its
+/// argmax; coupled: both are coupled picks (CoupledDraftPick, and
+/// `predict` of each row's position). `begin_pass(rows)` runs right before
+/// the pass; `predict(logits, rows, mode, positions)` gives each row's token
+/// (`rows` the inputs; kGuidedUnresolved ends the step there).
+/// `screen`: the verification rows' margin. `guide` (or null): guided
+/// drafts (GuidedDraftPick, each after the drafts before it); where the
+/// grammar forces enough tokens after the current token or a draft, the step
+/// is a chain ending with them.
+struct NemoChonkTreeStep {
+  std::vector<std::int32_t> rows;
+  int mode{0};
+  int accept_row{0};
+  std::vector<std::int32_t> emitted;  // accepted drafts, then the next
+  std::size_t draft_count{0};
+};
+using NemoChonkPredict = std::function<std::vector<std::int32_t>(
+    const float* logits, std::span<const std::int32_t> rows, int mode,
+    const std::uint32_t* positions)>;
+[[nodiscard]] NemoChonkTreeStep RunNemoChonkTreeStep(
+    Engine& e, Session& s, std::int32_t current, float* verify_logits,
+    const CoupledSampling* coupled, const GuidedDrafting* guide, int max_rows,
+    std::optional<float> screen,
+    const std::function<void(std::size_t)>& begin_pass,
+    const NemoChonkPredict& predict,
+    const std::function<bool(std::int32_t)>& is_stop);
+
+}  // namespace gufo::models::nemochonk

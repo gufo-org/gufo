@@ -257,6 +257,9 @@ void SessionStateAccess::PrivateOut(const Session& s, const StateComponent& c,
                                     std::size_t inner, std::size_t n,
                                     std::byte* dst,
                                     hip::TransferStream* transfer) {
+  // GDP state read or written outside a pass: an Accept's pending rollback
+  // first (Session::PendingRollback).
+  s.SettleRollback(true);
   std::size_t total = 0;
   const std::byte* base = PrivateBase(s, c, &total);
   if (inner > total || n > total - inner)
@@ -278,6 +281,7 @@ void SessionStateAccess::PrivateIn(Session& s, const StateComponent& c,
                                    std::size_t inner, std::size_t n,
                                    const std::byte* src,
                                    hip::TransferStream* transfer) {
+  s.SettleRollback(true);
   std::size_t total = 0;
   std::byte* base = PrivateBase(s, c, &total);
   if (inner > total || n > total - inner)
@@ -288,6 +292,7 @@ void SessionStateAccess::PrivateIn(Session& s, const StateComponent& c,
 }
 
 void SessionStateAccess::PrepareRestore(Session& s, std::size_t rows) {
+  s.SettleRollback(true);
   std::string error;
   s.logits_screened_ = false;  // a restore writes whole logits
   for (const auto& region : s.regions_)
@@ -309,6 +314,7 @@ void SessionStateAccess::PrepareRestore(Session& s, std::size_t rows) {
 
 void SessionStateAccess::ResetRecurrent(Session& s, void* stream) {
   const auto st = static_cast<hipStream_t>(stream);
+  s.SettleRollback(true);
   for (const auto& g : s.gdp) {
     if (g.state != nullptr)
       Check(hipMemsetAsync(g.state, 0, kGdpStateBytes, st), "state reset");

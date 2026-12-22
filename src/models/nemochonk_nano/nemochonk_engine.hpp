@@ -13,6 +13,7 @@
 #include <gufo/ext/experimental/state_memory.hpp>
 #include <gufo/ext/state.hpp>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -111,6 +112,7 @@ struct PrefillCancelled : std::runtime_error {
 
 class Session {
 public:
+  ~Session();
   [[nodiscard]] std::size_t position() const { return pos_; }
   void set_position(std::size_t p) { pos_ = p; }
   [[nodiscard]] std::shared_ptr<mem::StateAccount> account() const;
@@ -120,6 +122,9 @@ public:
   /// values (the others are -inf): Engine::FullLogits recomputes the row.
   [[nodiscard]] float* logits() const { return logits_; }
   [[nodiscard]] bool logits_screened() const { return logits_screened_; }
+  /// The margin of screened logits: every row within it of the row's
+  /// maximum holds its value (0: the rows that can be the maximum).
+  [[nodiscard]] float logits_margin() const { return logits_margin_; }
 
   struct Mqa {
     __half* k{};
@@ -189,10 +194,40 @@ private:
   /// while contiguous).
   void Record(std::size_t pos0, const std::int32_t* tokens, int rows);
   float* h_last_{};
+  // Without MTP, the head input of screened logits (FullLogits' input; with
+  // MTP that is h_last_). Not session state: screened logits are made whole
+  // before a capture, and a restore writes whole ones.
+  std::shared_ptr<float> screen_x_;
+  [[nodiscard]] float* head_input() const {
+    return h_last_ != nullptr ? h_last_ : screen_x_.get();
+  }
+  /// A Verify leaves the GDP states and conv histories as they were before
+  /// its rows and logs the rows (hipk::GdpRowLog) in the engine's buffers;
+  /// Accept records the kept ones here. The next one-session pass applies
+  /// them as it starts each GDP block, everything else first applies them to
+  /// the session's buffers (SettleRollback). `owners` is the engine's record
+  /// of the sessions with rows in each of its two logs.
+  struct LogOwners {
+    std::vector<Session*> side[2];
+    void Drop(Session* s) {
+      for (auto& v : side)
+        std::erase(v, s);
+    }
+  };
+  struct PendingRollback {
+    hipk::GdpReplay replay;  // the first GDP block's (n == 0: none pending)
+    hipStream_t stream{};
+    std::shared_ptr<LogOwners> owners;
+  };
+  mutable PendingRollback pending_;
+  /// Applies the pending rows to the session's GDP buffers (on their
+  /// stream; with `wait`, also waits for it).
+  void SettleRollback(bool wait) const;
   std::size_t bytes_{0};
   std::size_t pos_{0};
   float* logits_{};
   bool logits_screened_{false};
+  float logits_margin_{0.0f};
 };
 
 /// How the trunk's routed experts are held.
@@ -336,8 +371,10 @@ public:
   /// One token per row for a decode/verification batch of `rows` rows of the
   /// same session: logits of every row to `logits_out` [rows][vocab]
   /// (device).
+  /// With `screen` (and no `logits_out`), the session's logits are screened
+  /// with that margin (Session::logits_margin()).
   void Decode(Session& s, std::span<const std::int32_t> tokens,
-              float* logits_out);
+              float* logits_out, std::optional<float> screen = std::nullopt);
   /// Most sessions one DecodeBatch runs.
   static constexpr int kMaxDecodeBatch = 8;
   /// One token for each of `sessions` (distinct, at most kMaxDecodeBatch) in
@@ -345,8 +382,10 @@ public:
   /// session's logits(). The weights are read once for all rows; each row's
   /// bytes are those of a Decode of that session alone, MTP rows and h_last
   /// included.
+  /// With `screen`, every session's logits are screened with that margin.
   void DecodeBatch(std::span<Session* const> sessions,
-                   std::span<const std::int32_t> tokens);
+                   std::span<const std::int32_t> tokens,
+                   std::optional<float> screen = std::nullopt);
   /// Most sessions one VerifyBatch runs, and most rows of any batch.
   static constexpr int kMaxVerifyBatch = 8;
   static constexpr int kMaxBatchRows = 16;
@@ -404,11 +443,13 @@ public:
                    float* logits_dev);
   /// Argmax of each logits row (device ids).
   void Argmax(const float* logits, int rows, std::int32_t* ids_dev);
-  /// Argmax of each of `rows` logits rows to the host (synchronizes).
-  void ArgmaxHost(const float* logits, int rows, std::int32_t* ids);
+  /// Argmax of each of `rows` logits rows to the host (synchronizes); with
+  /// `values`, also each row's logit at its id (clamped to the row).
+  void ArgmaxHost(const float* logits, int rows, std::int32_t* ids,
+                  float* values = nullptr);
 
   /// Rows the shortlist head rescores exactly.
-  static constexpr int kShortlist = 1536;
+  static constexpr int kShortlist = 2048;
   /// A greedy draft step: MtpDraft, then the shortlist's best token (lower
   /// position on ties) and its probability under the softmax of the
   /// shortlist's logits (synchronizes).
@@ -426,6 +467,22 @@ public:
   /// (synchronizes).
   void MtpDraftTop(Session& s, std::int32_t token, int step, int k,
                    std::int32_t* ids, float* logits);
+  /// MtpDraftGreedy of up to kMaxVerifyBatch distinct sessions at once, one
+  /// MTP row each in one pass: picks[i] is what MtpDraftGreedy(*sessions[i],
+  /// tokens[i], step) returns (synchronizes). At step i > 0, every session
+  /// must have drafted step i - 1 in the previous batched call (any subset,
+  /// any order); the single-session calls keep their own steps.
+  void MtpDraftGreedyBatch(std::span<Session* const> sessions,
+                           std::span<const std::int32_t> tokens, int step,
+                           DraftPick* picks);
+  /// MtpDraftGreedyBatch with each session's own pick: top_k[i] == 0, its
+  /// MtpDraftGreedy pick to picks[i]; top_k[i] > 0 (at most kMaxDraftTop),
+  /// what MtpDraftTop(..., top_k[i], ...) gives, to ids and logits
+  /// [i][kMaxDraftTop] (host arrays; synchronizes).
+  void MtpDraftLanes(std::span<Session* const> sessions,
+                     std::span<const std::int32_t> tokens, int step,
+                     std::span<const int> top_k, DraftPick* picks,
+                     std::int32_t* ids, float* logits);
 
 private:
   struct Scratch;
@@ -456,32 +513,46 @@ private:
             bool follow);
   void Block(Session& s, Scratch& sc, int il, int rows, std::size_t pos0);
   /// The K, V and indexer-key rows of an MQA block for `xa` (sc.proj holds
-  /// them after; with `with_q`, the queries too).
+  /// them after; with `with_q`, the queries too). With `xq`, the indexer
+  /// query's LayerNorm of `xa` to sc.xq as well.
   void MqaStoreKv(const DeviceBlock& b, Session::Mqa& kv, Scratch& sc, int rows,
-                  std::size_t pos0, const float* xa, bool with_q);
+                  std::size_t pos0, const float* xa, bool with_q,
+                  bool xq = false);
   /// The mixer of block `il` for a DecodeBatch (sc.batch): the projections
   /// for every row at once, each row's cache work on its own session.
+  /// il < 0: the MTP layer's mixer (each lane's session's MTP cache).
   void BatchMixer(const DeviceBlock& b, int il, Scratch& sc, int rows);
+  /// MtpDraft of every session (MtpDraftGreedyBatch): each session's
+  /// hidden to draft_hidden_ [step][i], its shortlist ids and logits to
+  /// sl_ids_ / sl_logits_ [i][kShortlist].
+  void MtpDraftBatch(std::span<Session* const> sessions,
+                     std::span<const std::int32_t> tokens, int step);
   /// Rows [row0, row0 + rows) of a batched pass: one session's tokens from
-  /// pos0. `snap`: the lane's verification snapshots (Verify's layout).
+  /// pos0.
   struct Lane {
     Session* s;
     int row0;
     int rows;
     std::size_t pos0;
-    float* snap;
   };
   /// The layer loop and head over the lanes' rows (logits [rows][vocab]).
   void LanesPass(std::span<const Lane> lanes,
                  std::span<const std::int32_t> tokens, float* logits);
   /// MtpFollow for a lane of the last batched pass that keeps `keep` rows.
   void LaneFollow(const Lane& lane, int keep);
-  /// The lane's snapshots of GDP block `il` (null: none recorded).
-  [[nodiscard]] float* LaneSnap(const Lane& lane, int il) const;
-  /// Restores the GDP states after verification row keep - 1 from `snap`.
-  void Rollback(Session& s, const float* snap, int keep);
-  /// Floats of one lane's verification snapshots.
-  [[nodiscard]] std::size_t LaneSnapFloats() const;
+  /// LaneFollow(lane, 1) of every lane of a DecodeBatch, the MTP rows of
+  /// all lanes in one pass. False (doing nothing) when a lane's follow is
+  /// not exactly its one row before pos0.
+  bool LanesFollowOne(std::span<const Lane> lanes);
+  /// Records that the session keeps n rows of the last Verify or
+  /// VerifyBatch: its log rows row0 + (path & 15), row0 + ((path >> 4) & 15),
+  /// ... (Session::PendingRollback).
+  void KeepRows(Session& s, int row0, int n, std::uint32_t path);
+  /// Turns to the other log for a pass that records its rows, settling the
+  /// sessions that still have kept rows there.
+  void NextLog();
+  /// Hands the session's pending rows to the pass that applies them.
+  [[nodiscard]] static hipk::GdpReplay TakeReplay(Session& s);
   /// Sets b.fold_up / b.fold_down from the expert scale ranges (load time).
   void CheckMoeFold(DeviceBlock& b) const;
   /// The streamed experts' store over the trunk's MoE blocks (Load).
@@ -499,12 +570,21 @@ private:
   /// Attention mixer of an MQA block on `xa` into sc.upd.
   void MqaMixer(const DeviceBlock& b, Session::Mqa& kv, Scratch& sc, int rows,
                 std::size_t pos0, const float* xa);
+  /// Queues the block's routed experts, from the router to the normed latent
+  /// (sc.latn), on side_ (joined by lat_ev_), beside the block's mixer and
+  /// shared expert; false, queueing nothing, when not supported. With
+  /// `add_later` also their latent_up, to sc.lup: the caller's next residual
+  /// write adds sc.upd_add to the update. With `mx`, first makes xs, its norm.
+  bool QueueExperts(const DeviceBlock& b, Scratch& sc, int rows,
+                    const float* xs, bool add_later, const float* mx = nullptr);
   /// Routed + shared experts into sc.upd (shared on `xf`, F16 values when
   /// `xf_f16`; routed on `xs`).
   void MoeFfn(const DeviceBlock& b, Scratch& sc, int rows, const float* xf,
               bool xf_f16, const float* xs);
-  /// Router logits and the top 10 of `xs` into sc.ids / sc.wts.
-  void Route(const DeviceBlock& b, Scratch& sc, int rows, const float* xs);
+  /// Router logits and the top 10 of `xs` into sc.ids / sc.wts, on `on`
+  /// (stream_ when null).
+  void Route(const DeviceBlock& b, Scratch& sc, int rows, const float* xs,
+             hipStream_t on = nullptr);
   /// A streamed block's Route on sc.xs before its mixer, then route_ev_.
   void RouteEarly(const DeviceBlock& b, Scratch& sc, int rows);
   /// The store's tables for the routes RouteEarly recorded, into the
@@ -514,9 +594,10 @@ private:
   /// MTP head over `rows` rows from MTP row `mpos0`: tokens (device), trunk
   /// or MTP hidden `h` [rows][3072]. The last row's normed MTP hidden goes
   /// to `hidden_out` when non-null.
+  /// Null `tokens`: one row of `token`.
   void MtpRows(Session& s, Scratch& sc, const std::int32_t* tokens,
                const float* h, int rows, std::size_t mpos0, float* hidden_out,
-               bool kv_only = false);
+               bool kv_only = false, std::int32_t token = 0);
   /// After a pass of sc rows at `pos0` that keeps `keep` rows: runs the MTP
   /// rows up to position pos0 + keep - 2 and saves h_last.
   void MtpFollow(Session& s, Scratch& sc, std::size_t pos0, int keep);
@@ -542,6 +623,15 @@ private:
   void* arena_{nullptr};
   std::size_t weight_bytes_{0};
   hipStream_t stream_{};
+  // Decode and verification run the latent down and the shared expert here,
+  // beside the routed experts on stream_: fork_ev_ hands over the FFN reads,
+  // lat_ev_ returns the latent, join_ev_ the shared expert's update.
+  hipStream_t side_{};
+  hipEvent_t fork_ev_{}, lat_ev_{}, join_ev_{};
+  // The MQA indexer's head weights (idx_ev_), beside side_'s experts.
+  hipStream_t idx_side_{};
+  hipEvent_t idx_ev_{};
+  unsigned* gdp_sync_{nullptr};  // hipk::GdpDecodeFused counters (stream_)
   std::unique_ptr<Scratch> prefill_scratch_;  // kNarrowPassRows, resident
   std::unique_ptr<mem::ScratchArena> prefill_arena_;  // wide_scratch_'s rows
   std::unique_ptr<Scratch> wide_scratch_;             // kPassRows
@@ -566,6 +656,7 @@ private:
   /// the Q8 rows rescore the best kShortlist.
   std::uint32_t* sign_bits_{};
   float* sign_scale_{};
+  std::int32_t* sign_dims_{};
   hipk::SignMatrix sign_head_{};
   /// Q4 screen of the output head (greedy verification; with a drafter).
   hipk::ScreenMatrix screen_head_{};
@@ -574,23 +665,38 @@ private:
   /// Device buffers of derived weights (screen head, column copies).
   std::vector<void*> owned_;
   /// The down projection of a relu2 FFN: decode's column GEMV (zero inputs
-  /// skipped) when it applies, else Mm.
+  /// skipped) when it applies, else Mm; on `st` (null: stream_).
   void Down(Scratch& sc, const DeviceBlock& b, const hipk::Q8Matrix& w,
-            int rows);
-  float* sl_scores_{};        // [kVocab]
-  std::int32_t* sl_ids_{};    // [kShortlist]
-  float* sl_logits_{};        // [kShortlist]
-  float* mtp_hidden_{};       // [kMaxVerifyRows][3072]
-  std::int32_t* pick_ids_{};  // [kMaxVerifyRows] device argmax results
+            int rows, hipStream_t st = nullptr);
+  std::int32_t* sl_ids_{};  // [kMaxVerifyBatch][kShortlist]
+  float* sl_logits_{};      // [kMaxVerifyBatch][kShortlist]
+  float* mtp_hidden_{};     // [kMaxVerifyRows][3072]
+  // MtpDraftBatch: [kMaxVerifyRows steps][kMaxVerifyBatch][3072], and the
+  // sessions of each step's rows.
+  float* draft_hidden_{};
+  std::array<std::array<const Session*, kMaxVerifyBatch>, kMaxVerifyRows>
+      draft_rows_{};
+  std::int32_t* pick_ids_{};  // [kMaxBatchRows] device argmax results
   float* pick_prob_{};        // [kMaxVerifyRows]
-  std::int32_t* top_ids_{};   // [kMaxDraftTop] device MtpDraftTop results
-  float* top_vals_{};         // [kMaxDraftTop]
-  float* batch_logits_{};     // [kMaxBatchRows][vocab]
-  float* batch_snap_{};       // lanes 1.. of VerifyBatch (lane 0: snap_)
-  float* lane_h_{};           // [kMaxVerifyRows][3072]: a lane's xh_all
+  // [kMaxVerifyBatch][kMaxDraftTop] device MtpDraftTop results
+  std::int32_t* top_ids_{};
+  float* top_vals_{};
+  /// Pinned host results the draft and argmax kernels write themselves
+  /// (read after the stream's synchronization, no copy launches); host_dev_
+  /// is its device address.
+  struct HostOut {
+    std::int32_t pick_token;
+    float pick_prob;
+    std::int32_t argmax[kMaxBatchRows];
+    float argmax_value[kMaxBatchRows];
+    std::int32_t top_ids[kMaxDraftTop];
+    float top_vals[kMaxDraftTop];
+  };
+  HostOut* host_out_{};
+  HostOut* host_dev_{};
+  float* batch_logits_{};  // [kMaxBatchRows][vocab]
+  float* lane_h_{};        // [kMaxVerifyRows][3072]: a lane's xh_all
   std::vector<Lane> verify_lanes_;
-  // Verification: recurrent state after each of the first rows - 1 rows,
-  // per GDP block ordinal.
   std::vector<int> gdp_ordinal_;  // per block, -1 for MQA
   int gdp_blocks_{0};
   // In-pass checkpoints [kMaxPassCheckpoints][...].
@@ -598,9 +704,16 @@ private:
   float* cp_conv_{};    // [GDP blocks][conv]
   float* cp_logits_{};  // [kVocab]
   float* cp_h_last_{};  // [3072]: the boundaries' head rows (h_last with MTP)
-  float* snap_{};
+  float* logs_{};       // the two verification row logs (RowLog)
+  /// Which of the two logs the last verification wrote: the next one applies
+  /// its kept rows while it writes the other.
+  int log_side_{0};
+  /// The sessions with pending rows in each log.
+  std::shared_ptr<Session::LogOwners> log_owners_ =
+      std::make_shared<Session::LogOwners>();
   std::size_t verify_pos0_{0};
   int verify_rows_{0};
+  bool verify_logged_{false};  // the last verification recorded its rows
   int verify_tree_mode_{0};
   std::int32_t verify_row3_token_{0};
   const Session* verify_session_{nullptr};
