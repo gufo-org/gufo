@@ -25,6 +25,10 @@ std::size_t SelectionWidth(const sampling::SamplingConfig& config) {
                   std::max<std::size_t>(config.min_keep, 1));
 }
 
+/// How far above the threshold the tokens stand that a cut row leaves out
+/// (CutDistribution), so that no sum rounds them below the real ones.
+constexpr float kCutMargin = 0.01F;
+
 /// ScreenPlan::Row::span of a selection. Top-p normalizes by the mass of the
 /// whole top-k: tokens this far down hold less than exp(-kTailMargin) of the
 /// mass it leaves out, which rarely moves its cut (1 of 540 rows of real
@@ -39,7 +43,8 @@ float SelectionSpan(const sampling::SamplingConfig& config, std::size_t width) {
            (std::log(static_cast<float>(width) / (1.0F - config.top_p)) +
             kTailMargin);
   if (config.min_p > 0.0F)
-    span = std::min(span, config.temperature * -std::log(config.min_p) + 0.01F);
+    span = std::min(
+        span, config.temperature * -std::log(config.min_p) + 2.0F * kCutMargin);
   return span;
 }
 
@@ -152,9 +157,8 @@ std::optional<sampling::SamplingDistribution> CutDistribution(
   if (sampler.config().min_keep > 1)
     return std::nullopt;
   auto least = sampler.DistributionFromCandidates(entries);
-  // Above the others by far more than the sums round.
   entries.resize(width,
-                 {std::numeric_limits<TokenId>::max(), threshold + 0.01F});
+                 {std::numeric_limits<TokenId>::max(), threshold + kCutMargin});
   const auto most = sampler.DistributionFromCandidates(entries);
   if (!std::ranges::equal(least.entries(), most.entries(),
                           [](const auto& a, const auto& b) {

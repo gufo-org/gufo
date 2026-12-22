@@ -318,8 +318,9 @@ int main() {
             constrained ? "grammar " : "", greedy ? "greedy" : "top-k",
             total.rows, total.screened, total.allowed, total.cut_decided,
             total.cut);
-        Require(greedy || (total.cut > 20 && total.cut_decided * 2 > total.cut),
-                "too few cut rows were decided");
+        Require(
+            greedy || (total.cut > 20 && total.cut_decided * 5 > total.cut * 4),
+            "too few cut rows were decided");
         Require(total.screened * 4 > total.rows, "too few rows were decided");
         Require(!constrained || total.allowed > 0,
                 "no row was decided by its allowed tokens");
