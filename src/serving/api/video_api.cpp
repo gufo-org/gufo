@@ -283,10 +283,15 @@ bool ParseUnsigned(std::string_view text, std::uint64_t* result) {
 
 std::optional<ByteRange> ParseRange(std::string_view header,
                                     std::uint64_t bytes) {
-  if (!header.starts_with("bytes=") || bytes == 0) {
+  constexpr std::string_view prefix = "bytes=";
+  const auto lower_ascii = [](char c) {
+    return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c;
+  };
+  if (bytes == 0 || !std::ranges::equal(header.substr(0, prefix.size()), prefix,
+                                        {}, lower_ascii)) {
     return std::nullopt;
   }
-  const std::string_view value = header.substr(6);
+  const std::string_view value = header.substr(prefix.size());
   if (value.find(',') != std::string_view::npos) {
     return std::nullopt;
   }
