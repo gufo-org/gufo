@@ -40,7 +40,7 @@ struct Q8Matrix {
 /// streams it instead of touching every 2 KiB row at once). Planes are
 /// kMxfp4PlanePad blocks longer than their rows, so that one row's chunks
 /// do not all start on the same DRAM channel. qs holds 16 bytes per block,
-/// e one exponent.
+/// e one exponent. No nibble is -0 (8): the repack writes +0, its value.
 inline constexpr std::size_t kMxfp4PlanePad = 16;
 [[nodiscard]] __host__ __device__ constexpr std::size_t Mxfp4Index(
     std::size_t e, std::size_t row, std::size_t b, std::size_t n,
@@ -257,6 +257,12 @@ void GdpPrep(hipStream_t s, const float* proj, int ld_proj, int alpha_off,
 void GdpRecur(hipStream_t s, float* state, const float* conv_out,
               const float* beta, const float* g, float* out, int rows,
               int ldo = 1536, const RowCaptures* cap = nullptr);
+
+/// GdpRecur for prompt passes, the same values bit for bit
+/// (nemochonk_gdp_prefill.hip).
+void GdpRecurPrefill(hipStream_t s, float* state, const float* conv_out,
+                     const float* beta, const float* g, float* out, int rows,
+                     int ldo = 1536, const RowCaptures* cap = nullptr);
 
 /// out = a + b over n floats.
 void Add(hipStream_t s, const float* a, const float* b, float* out,

@@ -266,6 +266,10 @@ public:
   /// Prompt passes up to this many rows use resident scratch; wider ones a
   /// transient ScratchArena set (PrefillPassRows).
   static constexpr int kNarrowPassRows = 4096;
+  /// Prompts up to this many tokens run in narrow passes: mapping the wide
+  /// scratch takes about 0.11 s, and wide passes are about 2% faster (even at
+  /// 12,288 tokens; 4,500 tokens 2,777 -> 2,899 tok/s without it).
+  static constexpr int kWideMinRows = 3 * kNarrowPassRows;
   /// Most rows one Verify runs (the token plus its drafts).
   static constexpr int kMaxVerifyRows = 8;
   /// Greedy MTP policy: up to kDraftDepth drafts, a further draft only after
@@ -353,6 +357,9 @@ public:
   /// Most rows one prompt pass runs: kPassRows, or kNarrowPassRows while
   /// the experts stream.
   [[nodiscard]] std::size_t PassLimit() const;
+  /// Rows of the next pass of a prompt with `remaining` tokens left: a wide
+  /// pass only for more than kWideMinRows.
+  [[nodiscard]] std::size_t PromptPassRows(std::size_t remaining) const;
   /// Rows of a shared prompt pass: kSharedPassRows, or
   /// kStreamedSharedPassRows while the experts stream.
   [[nodiscard]] std::size_t SharedPassRows() const;
@@ -501,6 +508,14 @@ private:
   };
   [[nodiscard]] StateLayout DeclareState() const;
   [[nodiscard]] Scratch& PrefillScratch(int rows);
+  /// Sets the rows of the pass whose final streams are read: without the MTP
+  /// head, the logit rows and the in-pass checkpoints'.
+  void FinalRows(Scratch& sc, int rows, int logit_rows) const;
+  /// The last block after its mixer (whose normed output is `mixed`) for
+  /// sc.final_rows only.
+  void FinishRows(const DeviceBlock& b, Scratch& sc, const _Float16* mixed);
+  /// Waits, asleep, for everything a prompt pass queued on stream_.
+  void FinishPrefill(const char* what);
   [[nodiscard]] bool WideFits() const;
   /// Without demand mapping: allocates and carves wide_block_ (false when
   /// the device refuses it).
@@ -646,6 +661,7 @@ private:
   void* wide_block_{nullptr};
   std::size_t wide_bytes_{0};  // its size (0: no wide passes)
   hipEvent_t cancel_ev_[2]{};  // pacing of the cancellation points
+  hipEvent_t pass_ev_{};       // the end of a prompt pass (FinishPrefill)
   std::unique_ptr<Scratch> decode_scratch_;
 
   // MTP head (sidecar).

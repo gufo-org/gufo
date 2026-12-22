@@ -410,7 +410,7 @@ public:
     v.min_p = 0.005F;
     d.sampling_defaults = sampling::TextSamplingDefaults{v, v, v};
     // Prompt tokens of a pass while another request could join or decodes: an
-    // arrival waits for at most one such pass (about 1.8 s with resident
+    // arrival waits for at most one such pass (about 1.5 s with resident
     // experts, whose 2,048-token passes prefill 6 to 11% slower). Split by
     // blocks so another session's decode step can run between groups (serial:
     // one session a step).
@@ -1063,9 +1063,8 @@ private:
   [[nodiscard]] static std::size_t PassTokens(
       const Engine& e, std::span<const g::TextRunnerToken> prompt,
       std::size_t offset, std::size_t max_input_tokens) {
-    return std::min<std::size_t>({prompt.size() - offset,
-                                  std::max<std::size_t>(max_input_tokens, 1),
-                                  e.PassLimit()});
+    return e.PromptPassRows(std::min(
+        prompt.size() - offset, std::max<std::size_t>(max_input_tokens, 1)));
   }
 
   /// One engine pass from the session's position. Logits only for the

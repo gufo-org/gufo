@@ -16,10 +16,6 @@ namespace gufo::models::nemochonk::hipk {
 
 namespace {
 
-__device__ inline float Bf16ToF32(std::uint16_t b) {
-  return __uint_as_float(static_cast<std::uint32_t>(b) << 16);
-}
-
 /// 2^(e - 128) as ggml's GGML_E8M0_TO_FP32_HALF.
 __device__ inline float E8m0Half(std::uint32_t e) {
   const std::uint32_t bits = e < 2 ? (0x00200000u << e) : ((e - 1u) << 23);
@@ -160,104 +156,7 @@ __global__ __launch_bounds__(256) void GemvDenseKernel(
   }
 }
 
-using v16s = short __attribute__((ext_vector_type(16)));
 using v8f = float __attribute__((ext_vector_type(8)));
-constexpr int kSplitCols = 4;    // 16-column fragments per wave
-constexpr int kSplitChunk = 64;  // columns summed inside the matrix cores
-constexpr int kSplitM = 2;       // 16-token fragments per wave
-
-/// One wave: 16 tokens x 64 columns. Lanes 16-31 hold the same A and B
-/// fragments as lanes 0-15 (the gfx11 WMMA operand layout); output element e
-/// of lane l is token 2e + l / 16, column l % 16 of its fragment. The block's
-/// 32 tokens are split into their three BF16 parts once per 64-column chunk,
-/// in LDS, for all eight waves.
-constexpr int kSplitLds = kSplitChunk + 8;  // shorts per LDS row (16 B pad)
-__global__ __launch_bounds__(256) void GemmBf16SplitKernel(
-    const std::uint16_t* __restrict__ w, int n, int k,
-    const float* __restrict__ x, int ldx, float* __restrict__ y, int ldy,
-    int rows) {
-  __shared__ __attribute__((aligned(16)))
-  std::uint16_t sa[2][2][16 * kSplitM][kSplitLds];
-  const int lane = threadIdx.x % kWave, wave = threadIdx.x / kWave;
-  const int ln = lane & 15, hi = lane >> 4;
-  const int t0 = blockIdx.y * 16 * kSplitM;
-  const int c0 = (blockIdx.x * kGemvWaves + wave) * kSplitCols * 16;
-  // Staging: thread -> token threadIdx / 8, 8 columns at (threadIdx % 8) * 8.
-  const int st = threadIdx.x / 8, sc = (threadIdx.x % 8) * 8;
-  const float* xs =
-      x + static_cast<std::size_t>(min(t0 + st, rows - 1)) * ldx + sc;
-  const std::uint16_t* wr[kSplitCols];
-#pragma unroll
-  for (int f = 0; f < kSplitCols; ++f)
-    wr[f] = w + static_cast<std::size_t>(min(c0 + f * 16 + ln, n - 1)) * k;
-  using v16s_a16 = short __attribute__((ext_vector_type(16), aligned(16)));
-  v8f acc[kSplitM][kSplitCols] = {};
-  const auto load_x = [&](int kc, int buf) {
-    const float4 v0 = *reinterpret_cast<const float4*>(xs + kc);
-    const float4 v1 = *reinterpret_cast<const float4*>(xs + kc + 4);
-    const float vv[8] = {v0.x, v0.y, v0.z, v0.w, v1.x, v1.y, v1.z, v1.w};
-    std::uint16_t p[2][8];
-#pragma unroll
-    for (int i = 0; i < 8; ++i) {
-      // x ~= p0 + p1 (16 bits of mantissa, wider than F16).
-      const std::uint32_t b0 = __float_as_uint(vv[i]) & 0xFFFF0000u;
-      const float r1 = vv[i] - __uint_as_float(b0);
-      const std::uint32_t b1 = __float_as_uint(r1) & 0xFFFF0000u;
-      p[0][i] = static_cast<std::uint16_t>(b0 >> 16);
-      p[1][i] = static_cast<std::uint16_t>(b1 >> 16);
-    }
-#pragma unroll
-    for (int part = 0; part < 2; ++part)
-      *reinterpret_cast<uint4*>(&sa[buf][part][st][sc]) =
-          *reinterpret_cast<const uint4*>(p[part]);
-  };
-  load_x(0, 0);
-  asm volatile("s_waitcnt lgkmcnt(0)\n\ts_barrier" ::: "memory");
-  for (int kc = 0; kc < k; kc += kSplitChunk) {
-    const int buf = (kc / kSplitChunk) & 1;
-    const int next_kc = kc + kSplitChunk;
-    if (next_kc < k)
-      load_x(next_kc, buf ^ 1);
-#pragma unroll
-    for (int k1 = 0; k1 < kSplitChunk; k1 += 16) {
-      v16s a[kSplitM][2];
-#pragma unroll
-      for (int m = 0; m < kSplitM; ++m)
-#pragma unroll
-        for (int part = 0; part < 2; ++part)
-          a[m][part] = *reinterpret_cast<const v16s_a16*>(
-              &sa[buf][part][m * 16 + ln][k1]);
-#pragma unroll
-      for (int f = 0; f < kSplitCols; ++f) {
-        const v16s b = *reinterpret_cast<const v16s_a16*>(wr[f] + kc + k1);
-#pragma unroll
-        for (int m = 0; m < kSplitM; ++m) {
-          acc[m][f] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(a[m][0], b,
-                                                                  acc[m][f]);
-          acc[m][f] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(a[m][1], b,
-                                                                  acc[m][f]);
-        }
-      }
-    }
-    asm volatile("s_waitcnt lgkmcnt(0)\n\ts_barrier" ::: "memory");
-  }
-  if (c0 >= n)
-    return;
-#pragma unroll
-  for (int m = 0; m < kSplitM; ++m)
-#pragma unroll
-    for (int f = 0; f < kSplitCols; ++f) {
-      const int col = c0 + f * 16 + ln;
-      if (col >= n)
-        continue;
-#pragma unroll
-      for (int e = 0; e < 8; ++e) {
-        const int t = t0 + m * 16 + 2 * e + hi;
-        if (t < rows)
-          y[static_cast<std::size_t>(t) * ldy + col] = acc[m][f][e];
-      }
-    }
-}
 
 // ---- elementwise and norms -----------------------------------------------
 
@@ -3736,6 +3635,14 @@ __global__ void RepackQ8Kernel(const std::uint8_t* __restrict__ raw,
 }
 
 /// GGUF order (expert, row, block) to Mxfp4Index order.
+/// A byte of two MXFP4 nibbles with -0 (nibble 8) written as +0, the value
+/// every decoder gives it: the prompt-pass GEMMs then take a nibble's sign
+/// bit as it is.
+__device__ inline std::uint8_t Mxfp4NoNegativeZero(std::uint8_t x) {
+  const unsigned nonzero = ((x & 0x77u) + 0x77u) & 0x88u;
+  return static_cast<std::uint8_t>(x & (nonzero | 0x77u));
+}
+
 __global__ void RepackMxfp4Kernel(const std::uint8_t* __restrict__ raw,
                                   std::uint8_t* __restrict__ qs,
                                   std::uint8_t* __restrict__ e,
@@ -3749,7 +3656,7 @@ __global__ void RepackMxfp4Kernel(const std::uint8_t* __restrict__ raw,
   const std::uint8_t* src = raw + b * 17;
   e[o] = src[0];
   for (int i = 0; i < 16; ++i)
-    qs[o * 16 + i] = src[1 + i];
+    qs[o * 16 + i] = Mxfp4NoNegativeZero(src[1 + i]);
 }
 
 /// GGUF order (expert, row, block) to Mxfp4PairIndex order.
@@ -3766,7 +3673,8 @@ __global__ void RepackMxfp4PairsKernel(const std::uint8_t* __restrict__ raw,
   const std::uint8_t* src = raw + ((ex * n + row) * kb + blk) * 17;
   e[Mxfp4PairScale(ex, row, blk, n, kb)] = src[0];
   for (int j = 0; j < 16; ++j)
-    qs[Mxfp4PairIndex(ex, row, blk, j, n, kb)] = src[1 + j];
+    qs[Mxfp4PairIndex(ex, row, blk, j, n, kb)] =
+        Mxfp4NoNegativeZero(src[1 + j]);
 }
 
 __global__ void ToBf16Kernel(const float* __restrict__ x,
@@ -3854,21 +3762,6 @@ void GemvQ8(hipStream_t s, const Q8Matrix& w, const float* x, int ldx, float* y,
         run.template operator()<8, 2, 8, false>();
       break;
   }
-}
-
-void GemmBf16Split(hipStream_t s, const DenseMatrix& w, const float* x, int ldx,
-                   float* y, int ldy, int rows) {
-  if (rows <= 0)
-    return;
-  const dim3 grid(Blocks(w.n, kGemvWaves * kSplitCols * 16),
-                  Blocks(rows, 16 * kSplitM));
-  if (!w.bf16 || w.k % kSplitChunk != 0) {
-    GemvDense(s, w, x, ldx, y, ldy, rows);
-    return;
-  }
-  GemmBf16SplitKernel<<<grid, 256, 0, s>>>(
-      static_cast<const std::uint16_t*>(w.data), w.n, w.k, x, ldx, y, ldy,
-      rows);
 }
 
 void GemvDense(hipStream_t s, const DenseMatrix& w, const float* x, int ldx,
