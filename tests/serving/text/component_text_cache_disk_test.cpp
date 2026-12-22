@@ -1,3 +1,4 @@
+#include "src/serving/text/component_cache_support.hpp"
 #include "tests/serving/text/component_text_cache_test_support.hpp"
 #include "tests/support/doctest.hpp"
 
@@ -204,6 +205,15 @@ TEST_CASE("CacheEventsLinkAcrossImages") {
       assert(parents.at({tier, changed.size()}) == text.size());
     }
   }
+}
+// Every reason has its own string; none stands in for a new one.
+TEST_CASE("CacheEventsNameEveryRemovalReason") {
+  using component_cache_detail::RemovalReason;
+  std::set<std::string_view> names;
+  for (int i = 0; i <= static_cast<int>(cache::RetentionReason::kShutdown); ++i)
+    names.insert(RemovalReason(static_cast<cache::RetentionReason>(i)));
+  assert(names.size() == 10 && !names.contains("unknown"));
+  assert(names.contains("explicit") && names.contains("byte_capacity"));
 }
 TEST_CASE("FailedCaptureKeepsPublishedBoundary") {
   auto runner = std::make_shared<Runner>();

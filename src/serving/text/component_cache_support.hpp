@@ -281,6 +281,7 @@ private:
   std::size_t capacity_, size_{};
 };
 
+// No default case, so -Wswitch names a reason added without a string.
 inline const char* RemovalReason(cache::RetentionReason reason) noexcept {
   switch (reason) {
     case cache::RetentionReason::kByteCapacity:
@@ -295,9 +296,17 @@ inline const char* RemovalReason(cache::RetentionReason reason) noexcept {
       return "invalid";
     case cache::RetentionReason::kShutdown:
       return "shutdown";
-    default:
+    case cache::RetentionReason::kExplicit:
       return "explicit";
+    // Reasons of admissions and refusals, which remove nothing.
+    case cache::RetentionReason::kCaptured:
+      return "captured";
+    case cache::RetentionReason::kCaptureFailure:
+      return "capture_failure";
+    case cache::RetentionReason::kCancelled:
+      return "cancelled";
   }
+  return "unknown";
 }
 
 inline const char* RemovalReason(cache::DiskRemoval reason) noexcept {
@@ -309,9 +318,9 @@ inline const char* RemovalReason(cache::DiskRemoval reason) noexcept {
     case cache::DiskRemoval::kReplaced:
       return "replaced";
     case cache::DiskRemoval::kEvicted:
-      break;
+      return "evicted";
   }
-  return "evicted";
+  return "unknown";
 }
 
 inline std::uint64_t PayloadBytes(const cache::Checkpoint& checkpoint) {
