@@ -74,8 +74,10 @@ The functional suites need a model.
   component's C++ or Rust tests. Add a functional case only when a real model
   shows the behavior (`tests/functional/AGENTS.md`). Add an HTTP regression
   that compares the recorded body with the de-chunked client body (#458).
-- **Functional suites.** Run them on the affected models and modes: Flash-Next
-  and Qwen 27B, in AR and speculative modes, and confirm drafts ran.
+- **Functional suites.** Devlab runs the suites its plan selects. Run
+  locally only the ones below that the plan leaves out and the diff reaches,
+  on Flash-Next and Qwen 27B in AR and speculative modes, and confirm drafts
+  ran.
   - Tools: `tools`, `tool-edges`, `tool-history`, `tool-reasoning`,
     `tool-streaming`, `tool-native-schemas`, `tool-untyped`,
     `tool-choice-cache`.
