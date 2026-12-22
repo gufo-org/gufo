@@ -662,7 +662,8 @@ struct ComponentTextCache::Impl {
     return std::make_shared<SlotPin>(live_self, slot);
   }
   // At most one pressure demotion may hold payload beyond logical removal.
-  // A full queue or this occupied slot drops further victims immediately.
+  // A full queue or this occupied slot drops further victims: holding more
+  // would only make the capture in need evict others instead (#2340).
   std::shared_ptr<const cache::Checkpoint> demotion;
   cache::CheckpointId demotion_id{};
   std::size_t disk_capacity{}, disk_step{};
@@ -678,6 +679,8 @@ struct ComponentTextCache::Impl {
   bool ram_enabled{true};
   // A host-pressure episode was logged; cleared when the shortfall ends.
   bool host_pressure_reported{};  // Packed: sizeof(Impl) is charged.
+  // Pressure victims lost instead of demoted to disk.
+  std::atomic<std::uint32_t> dropped_demotions{};
   // This cache's own share of the state pages it may hold (see budget).
   std::size_t lender_grant{};
   // Checkpoints evicted so sessions could borrow their pages back.
@@ -1301,12 +1304,17 @@ struct ComponentTextCache::Impl {
     }
     if (queue && ram_enabled)
       retention.SetDemotion([this](auto checkpoint) {
-        if (!demotion_id.value &&
-            checkpoint->Purpose() != cache::CheckpointPurpose::kGrid &&
-            !OnDisk(*checkpoint)) {
-          demotion_id = checkpoint->Id();
-          demotion = std::move(checkpoint);
+        if (checkpoint->Purpose() == cache::CheckpointPurpose::kGrid ||
+            OnDisk(*checkpoint))
+          return;
+        if (demotion_id.value) {
+          ++dropped_demotions;
+          LogPersistenceSkipped("demotion_pending", checkpoint->Boundary(),
+                                "demotion", checkpoint->Id(), demotion_id);
+          return;
         }
+        demotion_id = checkpoint->Id();
+        demotion = std::move(checkpoint);
       });
     if (ram_enabled && !automatic_ram)
       WarnBudgetBelowContext();
@@ -1584,15 +1592,8 @@ struct ComponentTextCache::Impl {
                                      std::move(sources));
     // Log outside the serving mutex.
     const auto skipped = [&](const char* reason) {
-      try {
-        Logger::Info("cache",
-                     std::string("schema=component-cache-v1 "
-                                 "event=persistence_skipped reason=") +
-                         reason +
-                         " tokens=" + std::to_string(checkpoint->Boundary()) +
-                         " source=" + (demoting ? "demotion" : "checkpoint"));
-      } catch (...) {
-      }
+      LogPersistenceSkipped(reason, checkpoint->Boundary(),
+                            demoting ? "demotion" : "checkpoint");
       return std::size_t{0};
     };
     std::size_t pending_slot;
@@ -1762,9 +1763,15 @@ struct ComponentTextCache::Impl {
     bool queued = false;
     try {
       queued = Persist(checkpoint, true) != 0;
+    } catch (const std::exception& error) {
+      LogPersistenceSkipped(PersistenceError(error), checkpoint->Boundary(),
+                            "demotion", checkpoint->Id());
     } catch (...) {
+      LogPersistenceSkipped("error", checkpoint->Boundary(), "demotion",
+                            checkpoint->Id());
     }
     if (!queued) {
+      ++dropped_demotions;
       const std::lock_guard lock(mutex);
       if (demotion_id == checkpoint->Id())
         demotion_id = {};
@@ -1819,15 +1826,7 @@ struct ComponentTextCache::Impl {
     };
     const auto skipped = [&](const char* reason) {
       let_go();
-      try {
-        Logger::Info("cache",
-                     std::string("schema=component-cache-v1 "
-                                 "event=persistence_skipped reason=") +
-                         reason + " tokens=" +
-                         std::to_string(capture->manifest.tokens.size()) +
-                         " source=capture");
-      } catch (...) {
-      }
+      LogPersistenceSkipped(reason, capture->manifest.tokens.size(), "capture");
       return std::size_t{0};
     };
     // Both the prefix lookup and the job reserve metadata. If either
@@ -4179,6 +4178,7 @@ ComponentCacheMetrics ComponentTextCache::Lease::Metrics() const {
   report.ledger = impl_->cache->ledger.Snapshot();
   if (impl_->cache->queue)
     report.persistence = impl_->cache->queue->Stats();
+  report.dropped_demotions = impl_->cache->dropped_demotions;
   for (const auto& entry : impl_->cache->entries) {
     const auto spill = entry->slot->Metrics();
     report.spill.idle_bytes += spill.idle_bytes;
