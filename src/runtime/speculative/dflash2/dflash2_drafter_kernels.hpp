@@ -1,5 +1,7 @@
-// Kernels of the Inkling 2 Mini DFlash2 drafter (see ../dflash2.hpp). Its
-// Q8_0 GEMVs and the mask row's embedding are q8_ops.hpp's.
+// Kernels of the DFlash2 drafter (dflash2_drafter.hpp). The shape-dependent
+// kernels are templates of a drafter Shape, instantiated for the shapes in
+// dflash2_drafter_shape.hpp; the GEMVs, top-k and the selector take runtime
+// sizes.
 #pragma once
 
 #include <hip/hip_runtime.h>
@@ -7,14 +9,12 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace gufo::models::inkling2::d2 {
+#include "src/runtime/speculative/dflash2/dflash2_drafter_shape.hpp"
 
-inline constexpr int kEmbd = 2304, kQ = 4096, kKV = 1024, kHead = 128,
-                     kHeads = 32, kKvHeads = 8, kFf = 6912, kBlock = 8,
-                     kGroups = 144,              // 16 channels each
-    kConvCoef = 2 * 2 * kGroups,                 // [side][tap][group]
-    kTopK = 16, kRank = 256, kFeat = 4 * kEmbd,  // fc input
-    kShortlist = 64;  // head rows rescored exactly per draft row
+namespace gufo::speculative::dflash2 {
+
+inline constexpr int kHead = 128, kTopK = 16, kRank = 256,
+                     kShortlist = 64;  // head rows rescored exactly per row
 
 /// A producer's int8 copy of its output for the next K-quant GemvK (the
 /// tiles, scales and block sums k_quant_act writes from the same F16 values;
@@ -25,14 +25,16 @@ struct KqOut {
   float* xs = nullptr;
 };
 
-/// out = rms_norm(x) * w for rows [0, n) of [n][2304] (F32, F16 and/or q).
+/// out = rms_norm(x) * w for rows [0, n) of [n][E] (F32, F16 and/or q).
+template<class S>
 void RmsNorm(hipStream_t s, const float* x, const float* w, float* out,
              _Float16* out16, int n, float eps, const KqOut& q = {});
 
 /// The block rows of `sessions` sessions in one launch: session g's row 0 =
-/// rms_norm(token_embd[anchor[g]]) * tok_norm (Q8_0 rows), rows 1..7 = mask,
-/// at rows 8g..8g+7 of x; h = rms_norm(x) * w (F32, F16 and/or q). The
-/// arithmetic of q8::Embed.
+/// token_embd[anchor[g]] (Q8_0 rows; times rms_norm and tok_norm when
+/// tok_norm is set), rows 1..B-1 = mask, at rows Bg..Bg+B-1 of x; h =
+/// rms_norm(x) * w (F32, F16 and/or q).
+template<class S>
 void Embed(hipStream_t s, const void* token_embd, const float* tok_norm,
            const int* anchor, const float* mask, const float* w, float* x,
            float* h, _Float16* h16, int sessions, float eps,
@@ -57,55 +59,61 @@ struct KvStore5Args {
   float theta, eps;
   int layers = 5;  // entries [0, layers) of the arrays
 };
+template<class S>
 void KvStore5(hipStream_t s, const KvStore5Args& a);
 
 /// The two-tap grouped dynamic convolution of one side over block rows:
 /// out[t][c] = sum_tap (base[side][tap][c] + coef[t][side][tap][c / 16]) *
 /// x[t - tap][c], where x[t - 1] is zero at each block's first row (rows
-/// [0, n), blocks of 8). Writes F32 and/or F16.
+/// [0, n), blocks of B). Writes F32 and/or F16.
+template<class S>
 void DynConv(hipStream_t s, const float* x, const float* coef,
              const float* base, int side, float* out, _Float16* out16, int n,
              const KqOut& q = {});
 
 /// The residual step after a convolution-wrapped sublayer, one kernel:
 /// x += DynConv(y, side 1); h = rms_norm(x) * w (F32, F16 and q).
+template<class S>
 void ConvAddNorm(hipStream_t s, const float* y, const float* coef,
                  const float* base, float* x, const float* w, float* h,
                  _Float16* h16, int n, float eps, const KqOut& q = {});
 
-/// out16 = F16(silu(g) * u) over n values of rows of kFf (and q).
+/// out16 = F16(silu(g) * u) over n values of rows of FF (and q).
+template<class S>
 void Swiglu(hipStream_t s, const float* g, const float* u, _Float16* out16,
             int n, const KqOut& q = {});
 
-/// Per-head RMS norm and NeoX RoPE of the 8 block rows of Q [8][4096] and K
-/// [8][1024] at positions pos[0] + r, in place.
+/// Per-head RMS norm and NeoX RoPE of the B block rows of Q [B][Q] and K
+/// [B][KV] at positions pos[0] + r, in place.
+template<class S>
 void QkNormRope(hipStream_t s, float* q, float* k, const float* qnorm,
                 const float* knorm, const int* pos, float theta, float eps);
 
 /// Block attention: every block row attends to the context rows
-/// [max(first, pos - window), pos) of the ring and to all 8 block rows.
+/// [max(first, pos - window), pos) of the ring and to all B block rows.
 struct AttnArgs {
-  const float* q;  // [8][4096] (normed, rotated)
-  const float* k;  // [8][1024]
-  const float* v;  // [8][1024]
+  const float* q;  // [B][Q] (normed, rotated)
+  const float* k;  // [B][KV]
+  const float* v;  // [B][KV]
   const _Float16* kc;
   const _Float16* vc;
   int cap;
   const int* pos;  // device: anchor position
   int window;
   int first;
-  float* ws;        // split workspace: kHeads * kAttnSplits * 8 * (128 + 2)
-  _Float16* out16;  // [8][4096]
+  float* ws;        // split workspace: H * kAttnSplits * B * (128 + 2)
+  _Float16* out16;  // [B][Q]
   int nsplits = 16;
-  KqOut kq;      // optional int8 copy of out16, as rows row0..row0 + 7
+  KqOut kq;      // optional int8 copy of out16, as rows row0..row0 + B - 1
   int row0 = 0;  // of a batch
 };
 inline constexpr int kAttnSplits = 32;
-/// The split count Attn takes for `nkeys` keys (context rows + 8).
+/// The split count Attn takes for `nkeys` keys (context rows + B).
 inline int AttnSplits(int nkeys) {
   const int n = (nkeys + 127) / 128;
   return n < 2 ? 2 : n > kAttnSplits ? kAttnSplits : n;
 }
+template<class S>
 void Attn(hipStream_t s, const AttnArgs& a);
 
 /// Top `kout` (16 or kShortlist) (value, id) of each of `rows` rows of
@@ -116,8 +124,9 @@ void TopK(hipStream_t s, const float* logits, int ld, int n, int rows,
 inline std::size_t TopKWorkspace(int rows, int n) {
   return static_cast<std::size_t>(rows) * ((n + 31) / 32);
 }
-/// out[r][c] = Q8_0 head row ids[r][c] . h[r] (F16 [rows][2304]), c <
+/// out[r][c] = Q8_0 head row ids[r][c] . h[r] (F16 [rows][E]), c <
 /// kShortlist.
+template<class S>
 void Rescore(hipStream_t s, const void* head, const _Float16* h, const int* ids,
              int rows, float* out);
 /// The 16 best (value, id) of each row's kShortlist pairs.
@@ -126,26 +135,28 @@ void Top16OfList(hipStream_t s, const float* v, const int* id, int rows,
 
 /// The candidate path walk of one block per session: for proposal j (0..n-1),
 /// score[c] = cap * tanh((vals[j][c] + <P[pred] * hid[j], S[ids[j][c]]>) /
-/// cap) over the 16 candidates, pred the previous choice (the anchor at j =
-/// 0). Greedy: the argmax (first among ties in candidate order), conf = its
-/// softmax probability. Coupled (temperature > 0): candidates in token order,
-/// p = softmax(score / T) above the min-p floor, the one where the running sum
-/// passes u[j]; conf = its p. The codebook rows come gathered as F32: the
-/// successor rows of every candidate, the predecessor rows of every candidate
-/// (a proposal's choice is the next one's predecessor) and of the anchor.
+/// cap) (cap 0: the sum itself) over the 16 candidates, pred the previous
+/// choice (the anchor at j = 0). Greedy: the argmax (first among ties in
+/// candidate order), conf = its softmax probability. Coupled (temperature >
+/// 0): candidates in token order, p = softmax(score / T) above the min-p
+/// floor, the one where the running sum passes u[j]; conf = its p. The
+/// codebook rows come gathered as F32: the successor rows of every candidate,
+/// the predecessor rows of every candidate (a proposal's choice is the next
+/// one's predecessor) and of the anchor.
+inline constexpr int kMaxSelectDraft = kMaxBlock - 1;
 struct SelectSeq {
-  const float* vals;  // [7][16]
-  const int* ids;     // [7][16]
-  const float* hid;   // [7][256] (rows 1..7 of the block)
-  const float* sf;    // [7][16][256] S[ids]
-  const float* pf;    // [7][16][256] P[ids]
+  const float* vals;  // [n][16]
+  const int* ids;     // [n][16]
+  const float* hid;   // [n][256] (rows 1..n of the block)
+  const float* sf;    // [n][16][256] S[ids]
+  const float* pf;    // [n][16][256] P[ids]
   const float* pa;    // [256] P[anchor]
-  int* tokens;        // [7]
-  float* conf;        // [7]
+  int* tokens;        // [n]
+  float* conf;        // [n]
   int n;
   float temperature;  // 0: greedy
   float min_p;
-  float u[7];
+  float u[kMaxSelectDraft];
 };
 inline constexpr int kMaxSelect = 8;
 struct SelectBatch {
@@ -171,9 +182,8 @@ void GemvK(hipStream_t s, int type, int n, const void* const* w, const int* m,
 /// candidates. Tiled per 16 rows and superblock (1344 bytes): the 2-bit bytes
 /// [half][row][32], the scale bytes [half][row][8], then d, dmin [row].
 void Q8ToQ2K(hipStream_t s, const void* src, int rows, int k, void* dst);
-void Q8ToQ2K(hipStream_t s, const void* src, int rows, int k, void* dst);
 
 /// dst[i] = float(src[i]), i < n.
 void ToFloat(hipStream_t s, const _Float16* src, std::size_t n, float* dst);
 
-}  // namespace gufo::models::inkling2::d2
+}  // namespace gufo::speculative::dflash2

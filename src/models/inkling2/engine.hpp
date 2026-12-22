@@ -33,11 +33,23 @@ class SessionState;
 class StateAccount;
 }  // namespace gufo::mem
 
+#include <gufo/ext/experimental/dflash2_drafter.hpp>
+
 #include "src/models/inkling2/config.hpp"
-#include "src/models/inkling2/drafter.hpp"
 #include "src/models/inkling2/weights.hpp"
 
 namespace gufo::models::inkling2 {
+
+/// incoai's DFlash2 drafter of Inkling 2 Mini (Inkling-2-Mini-DFlash2-*.gguf,
+/// made by tools/models/inkling2/convert_dflash2.py), on the core drafter.
+using Drafter = ::gufo::speculative::Dflash2Drafter;
+/// Its shape, which Engine::AttachDrafter checks: the features of a token are
+/// [4][2304] (the inputs of visits 5, 23 and 41 and the final normed output),
+/// a block drafts up to 7 tokens, a batch takes 8 sessions, and every layer
+/// keeps a window of 2048 context rows.
+inline constexpr std::size_t kDraftFeatureFloats = 4 * 2304;
+inline constexpr int kDraftMax = 7, kDraftSessions = 8;
+inline constexpr std::size_t kDraftWindow = 2048;
 
 class Engine;
 
@@ -393,7 +405,7 @@ public:
   /// session copies them when read) and writes their argmax (the greedy
   /// sampler's choice): Forward of one token without the copy.
   /// Proposals of several distinct sessions in one drafter pass (up to
-  /// Drafter::kMaxSessions); each one's drafts are those Propose gives it.
+  /// kDraftSessions); each one's drafts are those Propose gives it.
   struct ProposeRequest {
     Session* session = nullptr;
     std::int32_t anchor = 0;

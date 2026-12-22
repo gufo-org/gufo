@@ -1,9 +1,9 @@
 // The DFlash2 drafter's int8 WMMA GEMVs (d2::GemvK: Q4_K, Q6_K, Q2_K) against
 // a CPU decode of each format, its draft-only Q8_0 -> Q2_K head copy against
-// the Q8_0 rows, and its block attention against a CPU softmax. No model:
-// random blocks, activations and caches.
+// the Q8_0 rows, and its block attention of every shape against a CPU
+// softmax. No model: random blocks, activations and caches.
 //
-//   inkling2_dflash2_kernels_test
+//   dflash2_kernels_test
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
@@ -13,14 +13,19 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <optional>
 #include <random>
+#include <string>
+#include <string_view>
 #include <vector>
 
-#include "src/models/inkling2/hip/dflash2.hpp"
-#include "src/models/inkling2/hip/fast.hpp"
+#include "src/runtime/speculative/dflash2/dflash2_drafter.hpp"
+#include "src/runtime/speculative/dflash2/dflash2_drafter_kernels.hpp"
+#include "tests/fixtures/gguf_builder.hpp"
 
-namespace d2 = gufo::models::inkling2::d2;
-namespace fs = gufo::models::inkling2::fast;
+namespace d2 = gufo::speculative::dflash2;
 
 namespace {
 
@@ -231,62 +236,12 @@ double CheckGemv(int type, int m, int k, int rows, std::mt19937& rng,
 }
 
 // d2::Attn against double-precision attention of every block row over the
-// fs::GemmDenseK (the prefill injection's dense GEMM) of a K-quant `type`
-// against the CPU product of the decoded weights and the F16 activations, in
-// `tile`-row items; rows [off, rows) of a second call from row `off` must
-// equal the first call's bit for bit (each row's arithmetic is its own).
-double CheckDense(int type, int m, int k, int rows, int tile, int off,
-                  std::mt19937& rng, bool* same) {
-  const auto w = RandomBlocks(type, m, k, rng);
-  const auto wf = Dequant(type, w, m, k);
-  std::normal_distribution<float> nd(0.f, 1.f);
-  std::vector<_Float16> x(static_cast<std::size_t>(rows) * k);
-  for (auto& v : x)
-    v = static_cast<_Float16>(nd(rng));
-  std::vector<double> ref(static_cast<std::size_t>(rows) * m, 0.0);
-  for (int r = 0; r < rows; ++r)
-    for (int i = 0; i < m; ++i) {
-      double a = 0;
-      for (int c = 0; c < k; ++c)
-        a += static_cast<double>(wf[static_cast<std::size_t>(i) * k + c]) *
-             static_cast<float>(x[static_cast<std::size_t>(r) * k + c]);
-      ref[static_cast<std::size_t>(r) * m + i] = a;
-    }
-  void* dw;
-  _Float16* dx;
-  float *dy, *dy2;
-  int* it;
-  Hip(hipMalloc(&dw, w.size()));
-  Hip(hipMalloc(reinterpret_cast<void**>(&dx), x.size() * 2));
-  Hip(hipMalloc(reinterpret_cast<void**>(&dy), ref.size() * 4));
-  Hip(hipMalloc(reinterpret_cast<void**>(&dy2), ref.size() * 4));
-  Hip(hipMalloc(reinterpret_cast<void**>(&it), 4096));
-  Hip(hipMemcpy(dw, w.data(), w.size(), hipMemcpyHostToDevice));
-  Hip(hipMemcpy(dx, x.data(), x.size() * 2, hipMemcpyHostToDevice));
-  fs::GemmDenseK(nullptr, type, dw, m, k, dx, dy,
-                 fs::DenseItemsOf(nullptr, rows, tile, it, 64));
-  fs::GemmDenseK(nullptr, type, dw, m, k,
-                 dx + static_cast<std::size_t>(off) * k, dy2,
-                 fs::DenseItemsOf(nullptr, rows - off, tile, it, 64));
-  std::vector<float> y(ref.size()), y2(ref.size());
-  Hip(hipMemcpy(y.data(), dy, y.size() * 4, hipMemcpyDeviceToHost));
-  Hip(hipMemcpy(y2.data(), dy2, y2.size() * 4, hipMemcpyDeviceToHost));
-  *same = std::memcmp(y.data() + static_cast<std::size_t>(off) * m, y2.data(),
-                      static_cast<std::size_t>(rows - off) * m * 4) == 0;
-  (void)hipFree(dw);
-  (void)hipFree(dx);
-  (void)hipFree(dy);
-  (void)hipFree(dy2);
-  (void)hipFree(it);
-  return RelErr(y, ref);
-}
-
-// context rows [max(first, pos - window), pos) of the ring and the 8 block
+// context rows [max(first, pos - window), pos) of the ring and the S::B block
 // rows (their K/V rounded to F16 like the cache); returns the largest error
 // relative to the row's largest output.
-double CheckAttn(int pos, int first, int cap, std::mt19937& rng) {
-  constexpr int B = d2::kBlock, Q = d2::kQ, KV = d2::kKV, D = d2::kHead;
-  const int window = 2047;
+template<class S>
+double CheckAttn(int pos, int first, int cap, int window, std::mt19937& rng) {
+  constexpr int B = S::B, Q = S::Q, KV = S::KV, D = d2::kHead;
   std::normal_distribution<float> nd(0.f, 1.f);
   std::vector<float> q(B * Q), k(B * KV), v(B * KV);
   for (auto& x : q)
@@ -304,8 +259,8 @@ double CheckAttn(int pos, int first, int cap, std::mt19937& rng) {
   const int lo = std::max(first, std::max(0, pos - window));
   const int nctx = pos - lo, nkeys = nctx + B;
   std::vector<double> ref(B * Q);
-  for (int h = 0; h < d2::kHeads; ++h) {
-    const int kvh = h / (d2::kHeads / d2::kKvHeads);
+  for (int h = 0; h < S::H; ++h) {
+    const int kvh = h / (S::H / S::KVH);
     for (int r = 0; r < B; ++r) {
       std::vector<double> sc(nkeys);
       double mx = -1e300;
@@ -344,9 +299,9 @@ double CheckAttn(int pos, int first, int cap, std::mt19937& rng) {
   Hip(hipMalloc(reinterpret_cast<void**>(&dkc), kc.size() * 2));
   Hip(hipMalloc(reinterpret_cast<void**>(&dvc), vc.size() * 2));
   Hip(hipMalloc(reinterpret_cast<void**>(&out), B * Q * 2));
-  Hip(hipMalloc(reinterpret_cast<void**>(&ws),
-                static_cast<std::size_t>(d2::kHeads) * d2::kAttnSplits * B *
-                    (D + 2) * 4));
+  Hip(hipMalloc(
+      reinterpret_cast<void**>(&ws),
+      static_cast<std::size_t>(S::H) * d2::kAttnSplits * B * (D + 2) * 4));
   Hip(hipMalloc(reinterpret_cast<void**>(&dpos), 4));
   Hip(hipMemcpy(dq, q.data(), q.size() * 4, hipMemcpyHostToDevice));
   Hip(hipMemcpy(dk, k.data(), k.size() * 4, hipMemcpyHostToDevice));
@@ -367,7 +322,7 @@ double CheckAttn(int pos, int first, int cap, std::mt19937& rng) {
   a.ws = ws;
   a.out16 = out;
   a.nsplits = d2::AttnSplits(nkeys);
-  d2::Attn(nullptr, a);
+  d2::Attn<S>(nullptr, a);
   std::vector<_Float16> y(B * Q);
   Hip(hipMemcpy(y.data(), out, y.size() * 2, hipMemcpyDeviceToHost));
   double err = 0;
@@ -432,9 +387,85 @@ int CheckTopK(int rows, int n, std::mt19937& rng) {
   return bad;
 }
 
+// Dflash2Drafter::Open's GGUF header checks (they run before any weight is
+// read): `Open` of a header-only GGUF fails with `want` in the error. A
+// header Open accepts gets as far as the missing selector codebooks.
+struct Header {
+  int embd = 2304, heads = 32, kv_heads = 8, ff = 6912, block = 8;
+  std::vector<std::int32_t> layers = {5, 23, 41, 48};
+  std::optional<std::string_view> feature;
+  std::optional<bool> causal;
+  bool mrope = false, mask = true;
+};
+
+void CheckHeader(const char* name, const Header& h, std::string_view want) {
+  gufo::test_fixture::GgufBuilder b;
+  b.AddMetadataString("general.architecture", "dflash");
+  b.AddTensor("selector_hidden.weight", {1}, gufo::core::GgmlType::kF32, 0);
+  b.AddMetadataUint32("dflash.embedding_length", h.embd);
+  b.AddMetadataUint32("dflash.attention.head_count", h.heads);
+  b.AddMetadataUint32("dflash.attention.head_count_kv", h.kv_heads);
+  b.AddMetadataUint32("dflash.feed_forward_length", h.ff);
+  b.AddMetadataUint32("dflash.block_count", 5);
+  b.AddMetadataUint32("dflash.block_size", h.block);
+  b.AddMetadataUint32("dflash.conv_kernel_size", 2);
+  b.AddMetadataUint32("dflash.conv_group_size", 16);
+  b.AddMetadataUint32("dflash.selector_rank", 256);
+  b.AddMetadataUint32("dflash.selector_top_k", 16);
+  b.AddMetadataInt32Array("dflash.target_layers", h.layers);
+  if (h.feature)
+    b.AddMetadataString("dflash.target_feature", *h.feature);
+  if (h.causal)
+    b.AddMetadataBool("dflash.attention.causal", *h.causal);
+  if (h.mrope)
+    b.AddMetadataInt32Array("dflash.rope.dimension_sections", {64, 0, 0, 0});
+  if (h.mask)
+    b.AddMetadataInt32("tokenizer.ggml.mask_token_id", 100);
+  const auto bytes = b.Build(4);
+  const auto path = std::filesystem::temp_directory_path() /
+                    ("dflash2_header_" + std::string(name) + ".gguf");
+  {
+    std::ofstream out(path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(bytes.data()),
+              static_cast<std::streamsize>(bytes.size()));
+  }
+  gufo::speculative::Dflash2Drafter::Target t{};
+  t.vocab = 256;
+  std::string error;
+  const auto d =
+      gufo::speculative::Dflash2Drafter::Open(path.string(), t, &error);
+  std::filesystem::remove(path);
+  REQUIRE(d == nullptr && error.find(want) != std::string::npos,
+          "header %s: want \"%.*s\", got \"%s\"", name,
+          static_cast<int>(want.size()), want.data(), error.c_str());
+}
+
+void CheckHeaders() {
+  constexpr std::string_view kAccepted = "selector codebooks";
+  CheckHeader("inkling", {}, kAccepted);
+  CheckHeader("stream_mean", {.feature = "stream_mean"}, kAccepted);
+  CheckHeader("non_causal", {.causal = false}, kAccepted);
+  CheckHeader("lfm3",
+              {.embd = 2048,
+               .heads = 16,
+               .kv_heads = 4,
+               .ff = 6144,
+               .block = 16,
+               .layers = {3, 7, 11, 19, 23}},
+              kAccepted);
+  CheckHeader("hc_mixed", {.feature = "hc_mixed"}, "target feature");
+  CheckHeader("causal", {.causal = true}, "causal");
+  CheckHeader("mrope", {.mrope = true}, "M-RoPE");
+  CheckHeader("no_mask", {.mask = false}, "mask_token_id");
+  CheckHeader("gqa8", {.embd = 2048, .heads = 16, .kv_heads = 2, .ff = 6144},
+              "unsupported DFlash2 shape");
+  CheckHeader("features", {.layers = {5, 23, 41}}, "unsupported DFlash2 shape");
+}
+
 }  // namespace
 
 int main() {
+  CheckHeaders();
   std::mt19937 rng(1234);
   const Scratch sc;
   // int8 activations bound the agreement (one scale per 32 values).
@@ -452,17 +483,6 @@ int main() {
       }
 
   // The Q2_K head copy: its own decode matches the GEMV, and it stays close
-  // the dense GEMM's F16 weights: one rounding per weight
-  for (const int type : {12, 14})
-    for (const int tile : {64, 128})
-      for (const auto& s : {Shape{1024, 2304}, Shape{2304, 9216}}) {
-        bool same = false;
-        const double e = CheckDense(type, s.m, s.k, 200, tile, 72, rng, &same);
-        std::printf("dense type %d %dx%d rows 200 tile %d: rel err %.2e%s\n",
-                    type, s.m, s.k, tile, e, same ? "" : " (rows differ)");
-        REQUIRE(e < 3e-3 && same, "dense type %d %dx%d tile %d: %.3e", type,
-                s.m, s.k, tile, e);
-      }
   // enough to the Q8_0 rows to rank candidates (plain rounding of 2-bit
   // values: about a third of each row's norm).
   {
@@ -500,10 +520,21 @@ int main() {
     int pos, first, cap;
   } ats[] = {{0, 0, 6144},    {37, 0, 6144},   {700, 0, 6144},
              {5000, 0, 6144}, {7000, 0, 6144}, {7000, 6500, 6144}};
+  // Inkling 2 Mini (8 rows, a 2048 window) and LFM3 (16 rows, every
+  // position)
   for (const auto& t : ats) {
-    const double e = CheckAttn(t.pos, t.first, t.cap, rng);
-    std::printf("attn pos %d first %d: max rel err %.2e\n", t.pos, t.first, e);
-    REQUIRE(e < 5e-3, "attn pos %d first %d: %.3e", t.pos, t.first, e);
+    const double e =
+        CheckAttn<d2::Shape2304x8>(t.pos, t.first, t.cap, 2047, rng);
+    std::printf("attn 2304x8 pos %d first %d: max rel err %.2e\n", t.pos,
+                t.first, e);
+    REQUIRE(e < 5e-3, "attn 2304x8 pos %d first %d: %.3e", t.pos, t.first, e);
+  }
+  for (const auto& t : ats) {
+    const double e =
+        CheckAttn<d2::Shape2048x16>(t.pos, t.first, t.cap, 1 << 30, rng);
+    std::printf("attn 2048x16 pos %d first %d: max rel err %.2e\n", t.pos,
+                t.first, e);
+    REQUIRE(e < 5e-3, "attn 2048x16 pos %d first %d: %.3e", t.pos, t.first, e);
   }
   for (const int rows : {1, 8, 24}) {
     const int bad = CheckTopK(rows, 200058, rng);

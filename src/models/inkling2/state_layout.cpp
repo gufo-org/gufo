@@ -19,7 +19,7 @@ DraftShape DraftShape::Of(const Drafter* drafter) {
   if (drafter == nullptr)
     return d;
   d.layers = static_cast<std::uint32_t>(Drafter::kLayers);
-  d.window = Drafter::kWindow;  // every layer keeps a window
+  d.window = kDraftWindow;  // every layer keeps a window
   return d;
 }
 

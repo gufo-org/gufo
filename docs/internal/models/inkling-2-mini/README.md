@@ -134,10 +134,13 @@ Its measurements below and in [Benchmarks](BENCHMARKS.md) are history.
 
 ## DFlash2
 
-`dflash2.{hpp,cpp}` and `hip/dflash2.{hpp,hip}` run incoai's
-`incoai/Inkling-2-Mini-DFlash2` (revision `4f9088ea66c2`, BF16 safetensors)
-behind the `Drafter` interface (`drafter.hpp`); `Open` refuses a DSpark GGUF
-with a message naming DFlash2. incoai publishes no GGUF
+The core DFlash2 drafter (`src/runtime/speculative/dflash2/`, through
+`gufo/ext/experimental/dflash2_drafter.hpp`; the engine's `Drafter`) runs
+incoai's `incoai/Inkling-2-Mini-DFlash2` (revision `4f9088ea66c2`, BF16
+safetensors) as its 2304-wide, 8-row shape; `Open` refuses a DSpark GGUF
+with a message naming DFlash2, and `Engine::AttachDrafter` refuses a drafter
+of another shape. The prefill injection's dense GEMMs stay here
+(`fs::GemmDenseK`, the drafter's `PrefillGemm`). incoai publishes no GGUF
 of it: `tools/models/inkling2/convert_dflash2.py` writes a BF16 one with
 llama.cpp's DFlash2 tensor names and keys (the target's tokenizer copied in,
 `dflash.target_layers` kept as the checkpoint's `[5, 23, 41, 48]`, the
@@ -167,7 +170,7 @@ token order. One pass gives all seven proposals.
   checkpoints, a request that restores a boundary and prefills its tail
   would draft from a few tokens.
 - GEMVs: int8 WMMA over activations quantized per 32 values. Q8_0 matrices
-  use `q8::Gemv8NQ` (`hip/q8_ops.hip`), Q4_K, Q6_K and Q2_K `d2::GemvK` (nibbles,
+  use `q8::Gemv8NQ` (`dflash2_drafter_q8.hip`), Q4_K, Q6_K and Q2_K `d2::GemvK` (nibbles,
   sign-shifted 6-bit values and 2-bit values times their 4-bit scale as int8
   operands; the minimum terms from per-32 or per-16 activation sums, laid out
   so each lane loads its rows' values instead of shuffling them). 8 waves per
@@ -387,7 +390,7 @@ single-session decode.
 | `inkling2_cache_test --model GGUF --ids IDS [--chunk-prompt P] [--chunks-only] [--draft DRAFT]` | GPU (`DRAFT`: the DFlash2 GGUF): chunk invariance (a prompt split into calls, or a restored prefix plus a tail, equals one prefill), checkpoint capture and restore, restore into a used slot (with a drafter, its proposals after a restore), layered prefill; all bit-exact |
 | `inkling2_oracle` | Teacher-forced dumps; `tests/oracle/compare_dumps.py` scores KL and top-1 against a reference dump |
 | `tests/oracle/llama_dump.cpp` | The llama.cpp side of the same dump (CPU backend, or `NGL` layers on the GPU) |
-| `inkling2_dflash2_kernels_test` | GPU, no model: the DFlash2 drafter's Q4_K, Q6_K and Q2_K int8 GEMVs against a CPU decode of each format, and its Q2_K head copy against the Q8_0 rows |
+| `inkling2_dflash2_dense_test` | GPU, no model: the DFlash2 prefill injection's dense Q4_K and Q6_K GEMMs (`fs::GemmDenseK`) against a CPU decode of each format; the drafter's own kernels are core's `dflash2_kernels_test` |
 | `inkling2_spec_test --model GGUF [--draft DRAFT]` | GPU: decoding inside a layered prefill's yields (batches of 2 to 7, batched verification) and verification rows of 2 to 64 tokens byte-identical to one-token decoding; with a drafter, greedy drafting on a real chat prompt equal to plain decoding with at least 20% of proposals kept |
 | `inkling2_bench` | Prefill and decode speed, `--tails N,...` follow-up turns of N tokens at each depth (with a logits hash), batched decode, `--verify`; `--spec R` verification timing, `--draft` speculative speed, acceptance and calibration |
 

@@ -18,6 +18,7 @@ include/gufo/ext/experimental/audio_generation.hpp
 include/gufo/ext/experimental/cpu_topology.hpp
 include/gufo/ext/experimental/device_error.hpp
 include/gufo/ext/experimental/device_lora.hpp
+include/gufo/ext/experimental/dflash2_drafter.hpp
 include/gufo/ext/experimental/dispatch_telemetry.hpp
 include/gufo/ext/experimental/expert_stream.hpp
 include/gufo/ext/experimental/frame_postprocess.hpp
@@ -260,6 +261,7 @@ src/runtime/sampling/sampling.hpp
 src/runtime/sampling/text_sampling_defaults.hpp
 src/runtime/sched/cancellable_gate.hpp
 src/runtime/sched/profile.hpp
+src/runtime/speculative/dflash2/dflash2_drafter.hpp
 src/runtime/speculative/draft_backend.hpp
 src/runtime/speculative/prompt_lookup.hpp
 src/runtime/speculative/speculative_verifier.hpp

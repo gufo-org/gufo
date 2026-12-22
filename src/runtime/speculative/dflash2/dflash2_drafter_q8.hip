@@ -1,21 +1,21 @@
-// Q8_0 kernels of the Inkling 2 Mini DFlash2 drafter: the int8 WMMA GEMVs of
-// its Q8_0 matrices and the target's LM head, and the target's normed token
-// embedding of a block's rows (the mask row at load).
+// Q8_0 kernels of the DFlash2 drafter: the int8 WMMA GEMVs of its Q8_0
+// matrices and of the target's LM head.
 #include <hip/hip_fp16.h>
 
 #include <cmath>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 
-#include "src/models/inkling2/hip/q8_ops.hpp"
+#include "src/runtime/speculative/dflash2/dflash2_drafter_q8.hpp"
 
-namespace gufo::models::inkling2::q8 {
+namespace gufo::speculative::dflash2::q8 {
 namespace {
 
 void Chk(const char* what) {
   const hipError_t e = hipGetLastError();
   if (e != hipSuccess)
-    throw std::runtime_error(std::string("inkling2 q8 ") + what + ": " +
+    throw std::runtime_error(std::string("dflash2 q8 ") + what + ": " +
                              hipGetErrorString(e));
 }
 
@@ -25,64 +25,88 @@ __device__ __forceinline__ float wsum(float v) {
     v += __shfl_xor(v, o, 32);
   return v;
 }
-// Sum over a 256-thread block (red: 8 floats of LDS).
-__device__ __forceinline__ float bsum256(float v, float* red) {
-  v = wsum(v);
-  const int w = threadIdx.x / 32, l = threadIdx.x % 32;
-  __syncthreads();
-  if (l == 0)
-    red[w] = v;
-  __syncthreads();
-  float t = 0.f;
-#pragma unroll
-  for (int i = 0; i < 8; ++i)
-    t += red[i];
-  return t;
+// ---- codebook rows ----------------------------------------------------------
+// Rows of Q8_0, Q4_K and Q6_K matrices dequantised to F32, item by item (IE
+// consecutive values, IPB items per block of BB bytes), as llama.cpp's
+// ggml-quants.c dequantises them (MIT).
+__device__ __forceinline__ float f16_to_f32(uint16_t u) {
+  __half_raw r;
+  r.x = u;
+  return __half2float(__half(r));
 }
-
-// ---- block embedding + first norm: block per row ---------------------------
-__global__ void __launch_bounds__(256)
-    k_embed(const uint8_t* __restrict__ emb, const float* __restrict__ tnorm,
-            const int* __restrict__ anchor, const float* __restrict__ mask,
-            const float* __restrict__ w, float* x, float* h, _Float16* h16,
-            float eps) {
-  __shared__ float red[8];
-  const int r = blockIdx.x;
-  float v[9], ss = 0.f;
-  if (r == 0) {
-    const uint8_t* row = emb + (size_t)(*anchor) * (kEmbd / 32) * 34;
-#pragma unroll
-    for (int t = 0; t < 9; ++t) {
-      const int c = threadIdx.x + 256 * t, b = c / 32, i = c % 32;
-      const uint8_t* blk = row + (size_t)b * 34;
-      const float d = __half2float(*(const __half*)blk);
-      v[t] = d * (float)(int8_t)blk[2 + i];
-      ss += v[t] * v[t];
-    }
-    const float inv = rsqrtf(bsum256(ss, red) / kEmbd + eps);
-    ss = 0.f;
-#pragma unroll
-    for (int t = 0; t < 9; ++t) {
-      const int c = threadIdx.x + 256 * t;
-      v[t] = v[t] * inv * tnorm[c];
-      ss += v[t] * v[t];
-    }
+__device__ __forceinline__ uint16_t ld16(const uint8_t* p) {
+  uint16_t v;
+  memcpy(&v, p, 2);
+  return v;
+}
+// get_scale_min_k4 of ggml-quants.c.
+__device__ __forceinline__ void scale_min_k4(int j, const uint8_t* q,
+                                             uint8_t* d, uint8_t* m) {
+  if (j < 4) {
+    *d = q[j] & 63;
+    *m = q[j + 4] & 63;
   } else {
-#pragma unroll
-    for (int t = 0; t < 9; ++t) {
-      v[t] = mask[threadIdx.x + 256 * t];
-      ss += v[t] * v[t];
+    *d = (q[j + 4] & 0xF) | ((q[j - 4] >> 6) << 4);
+    *m = (q[j + 4] >> 4) | ((q[j] >> 6) << 4);
+  }
+}
+template<int T>
+struct Q;
+template<>
+struct Q<8> {  // Q8_0
+  static constexpr int IE = 32, IPB = 1, BB = 34;
+  __device__ static void deq(const uint8_t* b, int, float* w) {
+    const float d = f16_to_f32(ld16(b));
+    for (int i = 0; i < 32; ++i)
+      w[i] = d * static_cast<float>(static_cast<int8_t>(b[2 + i]));
+  }
+};
+template<>
+struct Q<12> {  // Q4_K
+  static constexpr int IE = 32, IPB = 8, BB = 144;
+  __device__ static void deq(const uint8_t* b, int s, float* w) {
+    const float d = f16_to_f32(ld16(b));
+    const float dmin = f16_to_f32(ld16(b + 2));
+    uint8_t sc, m;
+    scale_min_k4(s, b + 4, &sc, &m);
+    const uint8_t* qs = b + 16 + 32 * (s / 2);
+    const float d1 = d * sc, m1 = dmin * m;
+    for (int l = 0; l < 32; ++l)
+      w[l] =
+          d1 * static_cast<float>((s & 1) ? (qs[l] >> 4) : (qs[l] & 0xF)) - m1;
+  }
+};
+template<>
+struct Q<14> {  // Q6_K
+  static constexpr int IE = 32, IPB = 8, BB = 210;
+  __device__ static void deq(const uint8_t* b, int s, float* w) {
+    const int half = s / 4, qd = s % 4;
+    const uint8_t* ql = b + 64 * half;
+    const uint8_t* qh = b + 128 + 32 * half;
+    const int8_t* sc = reinterpret_cast<const int8_t*>(b + 192) + 8 * half;
+    const float d = f16_to_f32(ld16(b + 208));
+    for (int l = 0; l < 32; ++l) {
+      const int lo =
+          qd < 2 ? (ql[(qd & 1) * 32 + l] & 0xF) : (ql[(qd & 1) * 32 + l] >> 4);
+      const int hi = (qh[l] >> (2 * qd)) & 3;
+      const int q = (lo | (hi << 4)) - 32;
+      w[l] =
+          d * static_cast<float>(sc[l / 16 + 2 * qd]) * static_cast<float>(q);
     }
   }
-  const float inv = rsqrtf(bsum256(ss, red) / kEmbd + eps);
-#pragma unroll
-  for (int t = 0; t < 9; ++t) {
-    const int c = threadIdx.x + 256 * t;
-    const size_t o = (size_t)r * kEmbd + c;
-    x[o] = v[t];
-    const float y = v[t] * inv * w[c];
-    h[o] = y;
-    h16[o] = (_Float16)y;
+};
+template<int T>
+__global__ void embed_k(const uint8_t* __restrict__ W, size_t row_bytes, int K,
+                        const int* __restrict__ ids, float* __restrict__ out,
+                        int ldo) {
+  const int t = blockIdx.x, lane = threadIdx.x;
+  constexpr int IE = Q<T>::IE, IPB = Q<T>::IPB, BB = Q<T>::BB;
+  const uint8_t* wr = W + static_cast<size_t>(ids[t]) * row_bytes;
+  for (int it = lane; it < K / IE; it += blockDim.x) {
+    float w[IE];
+    Q<T>::deq(wr + static_cast<size_t>(it / IPB) * BB, it % IPB, w);
+    for (int j = 0; j < IE; ++j)
+      out[static_cast<size_t>(t) * ldo + it * IE + j] = w[j];
   }
 }
 
@@ -244,23 +268,16 @@ __global__ void __launch_bounds__(NW * 32)
 
 }  // namespace
 
-void Embed(hipStream_t s, const void* token_embd, const float* tok_norm,
-           const int* anchor, const float* mask, const float* w, float* x,
-           float* h, _Float16* h16, float eps) {
-  k_embed<<<kBlock, 256, 0, s>>>(static_cast<const uint8_t*>(token_embd),
-                                 tok_norm, anchor, mask, w, x, h, h16, eps);
-  Chk("embed");
-}
 void Gemv8NQ(hipStream_t s, int n, const void* const* w, const int* m, int k,
              float* const* y, int nrows, const void* qa, const float* qs) {
   if (nrows < 1 || nrows > 64 || k % 32 != 0)
-    throw std::runtime_error("inkling2 q8: gemv8 shape");
+    throw std::runtime_error("dflash2 q8: gemv8 shape");
   Gemv8Set set{};
   set.n = n;
   int blocks = 0;
   for (int i = 0; i < n; ++i) {
     if (m[i] % 16)
-      throw std::runtime_error("inkling2 q8: gemv8 shape");
+      throw std::runtime_error("dflash2 q8: gemv8 shape");
     set.w[i] = static_cast<const uint8_t*>(w[i]);
     set.y[i] = y[i];
     set.m[i] = m[i];
@@ -292,7 +309,7 @@ void QuantQ8(hipStream_t s, const _Float16* x, int nrows, int k, void* qa,
 void Gemv8(hipStream_t s, const void* w, int m, int k, const _Float16* x,
            float* y, int nrows, void* qa, float* qs) {
   if (nrows < 1 || nrows > 64 || k % 32 != 0)
-    throw std::runtime_error("inkling2 q8: gemv8 shape");
+    throw std::runtime_error("dflash2 q8: gemv8 shape");
   QuantQ8(s, x, nrows, k, qa, qs);
   Gemv8NQ(s, 1, &w, &m, k, &y, nrows, qa, qs);
 }
@@ -307,4 +324,20 @@ void ToHalf(hipStream_t s, const float* src, std::size_t n, _Float16* dst) {
   Chk("to half");
 }
 
-}  // namespace gufo::models::inkling2::q8
+void EmbedRows(hipStream_t s, int type, const void* w, int k, const int* ids,
+               int t_count, float* out, int ldo) {
+  if (t_count <= 0)
+    return;
+  const auto* wb = static_cast<const uint8_t*>(w);
+  if (type == 8 && k % 32 == 0)
+    embed_k<8><<<t_count, 128, 0, s>>>(wb, k / 32 * 34, k, ids, out, ldo);
+  else if (type == 12 && k % 256 == 0)
+    embed_k<12><<<t_count, 128, 0, s>>>(wb, k / 256 * 144, k, ids, out, ldo);
+  else if (type == 14 && k % 256 == 0)
+    embed_k<14><<<t_count, 128, 0, s>>>(wb, k / 256 * 210, k, ids, out, ldo);
+  else
+    throw std::runtime_error("dflash2 q8: codebook rows type or shape");
+  Chk("embed rows");
+}
+
+}  // namespace gufo::speculative::dflash2::q8
