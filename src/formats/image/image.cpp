@@ -2,7 +2,7 @@
 
 #include <gufo/http_client.h>
 #include <gufo/jpeg_decode.h>
-#include <webp/decode.h>
+#include <gufo/webp_decode.h>
 
 #include <algorithm>
 #include <array>
@@ -38,6 +38,17 @@ void CheckJpeg(GufoJpegStatus status) {
 
 struct JpegDecoderClose {
   void operator()(GufoJpegDecoder* decoder) const { gufo_jpeg_close(decoder); }
+};
+
+void CheckWebp(GufoWebpStatus status) {
+  if (status == GUFO_WEBP_INVALID)
+    throw std::invalid_argument("invalid WebP image");
+  if (status != GUFO_WEBP_OK)
+    throw std::runtime_error("WebP decoder failed");
+}
+
+struct WebpDecoderClose {
+  void operator()(GufoWebpDecoder* decoder) const { gufo_webp_close(decoder); }
 };
 
 // Returns the image before its EXIF orientation is applied.
@@ -183,20 +194,17 @@ std::vector<std::uint8_t> DecodeBase64(std::string_view input) {
 
 // WebP, lossy or lossless; like PNG, alpha is dropped rather than blended.
 Image DecodeWebp(std::span<const std::uint8_t> bytes) {
-  int width = 0;
-  int height = 0;
-  if (WebPGetInfo(bytes.data(), bytes.size(), &width, &height) == 0)
-    throw std::invalid_argument("invalid WebP image");
-  ValidateDimensions(static_cast<std::uint32_t>(width),
-                     static_cast<std::uint32_t>(height));
-  Image image{static_cast<std::uint32_t>(width),
-              static_cast<std::uint32_t>(height),
-              {}};
+  GufoWebpDecoder* opened = nullptr;
+  GufoWebpDimensions size{};
+  const GufoWebpStatus status =
+      gufo_webp_open(bytes.data(), bytes.size(), &opened, &size);
+  const std::unique_ptr<GufoWebpDecoder, WebpDecoderClose> decoder(opened);
+  CheckWebp(status);
+  ValidateDimensions(size.width, size.height);
+  Image image{size.width, size.height, {}};
   image.pixels.resize(std::size_t{image.width} * image.height * 3);
-  if (WebPDecodeRGBInto(bytes.data(), bytes.size(), image.pixels.data(),
-                        image.pixels.size(),
-                        static_cast<int>(image.width) * 3) == nullptr)
-    throw std::invalid_argument("invalid WebP image");
+  CheckWebp(gufo_webp_decode_rgb8(decoder.get(), image.pixels.data(),
+                                  image.pixels.size()));
   return image;
 }
 

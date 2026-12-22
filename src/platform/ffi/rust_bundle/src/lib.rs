@@ -36,4 +36,5 @@ extern crate gufo_tokenizer_json;
 extern crate gufo_tp_wire;
 extern crate gufo_video_jobs;
 extern crate gufo_video_request;
+extern crate gufo_webp_decode;
 extern crate gufo_websocket;
