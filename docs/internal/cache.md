@@ -1269,7 +1269,16 @@ no source exists, and each cache pays one null pointer in `Events`.
   256 reads every content once to forget the oldest that left (with 4096
   contents, 0.05 ms on average and 0.15 ms).
   Subscribers copy at most 256 events per lock and encode them on their own
-  thread. The ring holds 4096 events; four subscribers at most.
+  thread. The ring holds 4096 events; `min(4, max_connections - 1)`
+  subscribers at most.
+- **Stalled subscribers.** The transport fails any response whose client
+  accepts no bytes for 120 s once the socket buffers are full
+  (`TrackedStream` in `src/protocol/http_server`,
+  `HttpServerOptions::write_stall_timeout`); the stream's next write then
+  returns false and frees its slot. The deadline is the same for every
+  response and restarts on any progress. While the cache is quiet, only
+  heartbeats fill the buffers, so a client that stopped reading keeps its
+  slot for much longer.
 - **Listing.** A fold of every event up to `sequence`, plus `last_used_at`
   stamps (RAM: wall clock at admission or touch, kept in the log, not in
   the retention record; disk: the catalog's persisted stamp).

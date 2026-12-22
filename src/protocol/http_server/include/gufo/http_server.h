@@ -98,11 +98,15 @@ typedef struct GufoHttpServerConfig {
   GufoHttpDeviceLostFn device_lost;
   void* device_lost_context;
   /* Answers a health poll that arrives with the connection budget spent.
-     Appended last and mirrored field-for-field, in order, by the #[repr(C)]
+     Mirrored field-for-field, in order, by the #[repr(C)]
      GufoHttpServerConfig in src/protocol/http_server/src/lib.rs: the two
      declarations must change together. */
   GufoHttpLivenessFn liveness;
   void* liveness_context;
+  /* How long a client may leave a response unread, with every buffer full,
+     before its connection fails and its handler's writes return 0. Any
+     progress restarts it. 0 selects the transport's default, 120 s. */
+  uint64_t write_stall_timeout_ms;
 } GufoHttpServerConfig;
 
 /* Returns 1 if host is a valid numeric IPv4 or IPv6 literal (with optional

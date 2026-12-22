@@ -10,6 +10,7 @@
 //                       no longer holds them
 // Neither exposes tokens or prompt text.
 
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <string>
@@ -23,13 +24,20 @@ class HttpServer;
 struct HttpRequest;
 struct HttpResponse;
 
+// `max_connections` is the server's limit (see CacheEventStream).
 void AddCacheEventRoutes(HttpServer&,
-                         std::shared_ptr<cache::CheckpointEventLog>);
+                         std::shared_ptr<cache::CheckpointEventLog>,
+                         std::size_t max_connections);
 
 [[nodiscard]] HttpResponse CacheListing(const cache::CheckpointEventLog&);
-// One stream per subscriber slot; 503 when every slot is taken.
+// One stream per subscriber slot; 503 when every slot is taken. Streams hold
+// a connection each, so they leave at least one of `max_connections` to other
+// requests: with a limit of 1, no stream runs. The transport closes a stream
+// whose client stops reading (HttpServerOptions::write_stall_timeout), which
+// frees its slot.
 [[nodiscard]] HttpResponse CacheEventStream(
-    const HttpRequest&, std::shared_ptr<cache::CheckpointEventLog>);
+    const HttpRequest&, std::shared_ptr<cache::CheckpointEventLog>,
+    std::size_t max_connections);
 // One event as SSE text: event, id and data lines.
 [[nodiscard]] std::string CacheEventText(const cache::CheckpointEvent&);
 // The sequence a stream resumes after: Last-Event-ID, else ?after=; none

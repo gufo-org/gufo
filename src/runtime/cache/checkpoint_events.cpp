@@ -385,10 +385,10 @@ CheckpointEventLog::Subscription::~Subscription() {
   --log_->subscribers_;
 }
 
-std::optional<CheckpointEventLog::Subscription> CheckpointEventLog::Subscribe()
-    const {
+std::optional<CheckpointEventLog::Subscription> CheckpointEventLog::Subscribe(
+    std::size_t limit) const {
   const std::lock_guard lock(mutex_);
-  if (subscribers_ >= max_subscribers_)
+  if (subscribers_ >= std::min(max_subscribers_, limit))
     return std::nullopt;
   ++subscribers_;
   return Subscription(this);

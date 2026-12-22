@@ -161,7 +161,9 @@ public:
     explicit Subscription(const CheckpointEventLog*);
     const CheckpointEventLog* log_;
   };
-  [[nodiscard]] std::optional<Subscription> Subscribe() const;
+  // None when max_subscribers or `limit` slots are taken.
+  [[nodiscard]] std::optional<Subscription> Subscribe(
+      std::size_t limit = kMaxSubscribers) const;
 
 private:
   friend class CheckpointEventSource;

@@ -1,5 +1,6 @@
 #include "src/serving/api/cache_events_api.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <cstdint>
@@ -117,19 +118,26 @@ HttpResponse CacheListing(const cache::CheckpointEventLog& log) {
 }
 
 HttpResponse CacheEventStream(const HttpRequest& request,
-                              std::shared_ptr<cache::CheckpointEventLog> log) {
-  auto subscription = log->Subscribe();
+                              std::shared_ptr<cache::CheckpointEventLog> log,
+                              std::size_t max_connections) {
+  auto subscription = log->Subscribe(
+      std::min(cache::CheckpointEventLog::kMaxSubscribers,
+               max_connections - std::min<std::size_t>(max_connections, 1)));
   if (!subscription) {
+    const bool never = max_connections <= 1;
     auto error = json::Value::object();
     error["message"] =
-        "every cache event subscriber slot is taken; retry later";
+        never ? "a cache event stream would hold the only connection; start "
+                "the server with --max-connections 2 or more"
+              : "every cache event subscriber slot is taken; retry later";
     error["type"] = "server_error";
     error["code"] = "cache_events_busy";
     error["param"] = nullptr;
     auto body = json::Value::object();
     body["error"] = std::move(error);
     auto response = Json(503, "Service Unavailable", body);
-    response.headers.emplace_back("Retry-After", "15");
+    if (!never)
+      response.headers.emplace_back("Retry-After", "15");
     return response;
   }
   const auto resume = CacheEventResume(request.header("Last-Event-ID"),
@@ -186,14 +194,16 @@ HttpResponse CacheEventStream(const HttpRequest& request,
 }
 
 void AddCacheEventRoutes(HttpServer& server,
-                         std::shared_ptr<cache::CheckpointEventLog> log) {
+                         std::shared_ptr<cache::CheckpointEventLog> log,
+                         std::size_t max_connections) {
   server.add("GET", "/cache",
              [log](const HttpRequest&, TextGenerationBackend&) {
                return CacheListing(*log);
              });
   server.add("GET", "/cache/events",
-             [log](const HttpRequest& request, TextGenerationBackend&) {
-               return CacheEventStream(request, log);
+             [log, max_connections](const HttpRequest& request,
+                                    TextGenerationBackend&) {
+               return CacheEventStream(request, log, max_connections);
              });
 }
 

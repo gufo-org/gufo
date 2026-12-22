@@ -30,8 +30,9 @@ use crate::{GufoHttpHeaderView, GufoHttpRequestView, GufoHttpSliceView};
 
 /// A request body that stops arriving, or a client that stops reading its
 /// response, fails after this long without progress, like the socket timeouts
-/// the C++ transport set.
-const STALL_TIMEOUT: Duration = Duration::from_secs(120);
+/// the C++ transport set. `ConnectionOptions::write_stall_timeout` replaces it
+/// for responses.
+pub(crate) const STALL_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub(crate) struct HandlerCallback {
     pub(crate) func: extern "C" fn(*mut c_void, *const GufoHttpRequestView, *mut GufoHttpResponder),
@@ -55,6 +56,7 @@ pub(crate) struct ConnectionOptions {
     pub(crate) keep_alive: bool,
     pub(crate) keep_alive_idle_timeout: Duration,
     pub(crate) max_requests_per_connection: usize,
+    pub(crate) write_stall_timeout: Duration,
     pub(crate) handler: Arc<HandlerCallback>,
 }
 
@@ -580,7 +582,7 @@ pub(crate) async fn serve_connection(
         inner: stream,
         pipelined: Arc::clone(&pipelined),
         write_stall: None,
-        stall_timeout: STALL_TIMEOUT,
+        stall_timeout: options.write_stall_timeout,
     });
     let mut builder = http1::Builder::new();
     builder.keep_alive(true).title_case_headers(true).max_headers(101).timer(TokioTimer::new());

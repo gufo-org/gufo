@@ -227,8 +227,13 @@ restarted.
 Neither route shows tokens or prompt text, and ids are keyed hashes, so a
 client that only reads these routes can't tell whether a prompt it guesses
 is cached. A client that can also send requests can still learn that, as it
-can from the usage counts and timing of its own requests. Up to four streams
-run at once; another gets 503 `cache_events_busy`.
+can from the usage counts and timing of its own requests.
+
+Each stream holds one connection. Up to four run at once, and always fewer
+than `--max-connections`, so other requests keep a connection; another stream
+gets 503 `cache_events_busy`. With `--max-connections 1` no stream runs, only
+`GET /cache`. A client that stops reading loses its stream once the socket
+buffers have been full for 120 seconds; reconnect with `Last-Event-ID`.
 
 > **Warning:** Gufo has no authentication. The listing still shows how many
 > conversations the server keeps and how long they are, so don't expose it
