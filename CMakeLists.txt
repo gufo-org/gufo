@@ -941,6 +941,13 @@ if (BUILD_TESTING)
   target_include_directories(gufo_test_support PUBLIC ${CMAKE_SOURCE_DIR})
   target_link_libraries(gufo_test_support PUBLIC gufo_http gufo_serving)
 
+  # The main of the doctest suites, which `gufo_add_test(... DISCOVER)`
+  # links; tests include tests/support/doctest.hpp.
+  add_library(gufo_test_main STATIC tests/support/test_main.cpp)
+  target_include_directories(gufo_test_main PUBLIC ${CMAKE_SOURCE_DIR})
+  target_include_directories(gufo_test_main SYSTEM PUBLIC
+    ${CMAKE_SOURCE_DIR}/tests/support/vendor)
+
   # Fixture paths compiled into tests stay relocatable: Devlab runs GPU tests
   # from a bundle built on another host (tests/support/source_path.hpp).
   add_library(gufo_test_source_path INTERFACE)
@@ -955,6 +962,19 @@ if (BUILD_TESTING)
   target_link_libraries(model_path_test PRIVATE gufo_platform)
   add_test(NAME model_path_test COMMAND model_path_test)
   set_tests_properties(model_path_test PROPERTIES LABELS "cpu;test-support")
+
+  gufo_add_test(test_main_test
+    SOURCES tests/support/test_main_test.cpp
+    ARGS --suite-marker seven
+    LABELS cpu test-support
+    DISCOVER)
+  # A filter that matches no case fails, so a stale case list cannot pass.
+  add_test(NAME test_main_unmatched_case_test
+    COMMAND test_main_test --test-case=NoSuchCase --case-sensitive=true
+      --suite-marker seven
+    WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
+  set_tests_properties(test_main_unmatched_case_test PROPERTIES
+    LABELS "cpu;test-support" WILL_FAIL TRUE)
 
   add_subdirectory(tests/runtime/cache)
   add_subdirectory(tests/runtime/sched)
@@ -1191,16 +1211,20 @@ endfunction()
     target_link_libraries(tp_link_bench PRIVATE gufo_tp_control)
   endif()
 
-  add_executable(tp_executor_test tests/serving/text/tp_executor_test.cpp)
-  target_link_libraries(tp_executor_test PRIVATE gufo_cache_fake gufo_serving)
-  add_test(NAME tp_executor_test COMMAND tp_executor_test)
-  set_tests_properties(tp_executor_test PROPERTIES LABELS "cpu;tp2" TIMEOUT 60)
+  gufo_add_test(tp_executor_test
+    SOURCES tests/serving/text/tp_executor_test.cpp
+      tests/serving/text/tp_executor_requests_test.cpp
+    LIBS gufo_cache_fake gufo_serving
+    LABELS cpu tp2
+    TIMEOUT 60
+    DISCOVER)
   # The same cases with rank 1 reading its stored loads ahead (the default
   # with a disk tier, which these toy runs do not configure).
-  add_test(NAME tp_executor_read_ahead_test
-    COMMAND tp_executor_test --load-read-ahead 8)
-  set_tests_properties(tp_executor_read_ahead_test PROPERTIES
-    LABELS "cpu;tp2" TIMEOUT 60)
+  gufo_discover_tests(tp_executor_read_ahead_test
+    TARGET tp_executor_test
+    ARGS --load-read-ahead 8
+    LABELS cpu tp2
+    PROPERTIES TIMEOUT 60)
   endif()
 
   add_subdirectory(tests/cli/transcribe)
@@ -1225,20 +1249,30 @@ endfunction()
 
   add_subdirectory(tests/serving/text)
 
-  # The suite covers the DeepSeek V4.1 chat template and tool dialect, so it
-  # needs the deepseek41flash extension's host target.
+  # The chat API against fake backends, with the Qwen and test ledger tool
+  # dialects. openai_chat.cpp comes from gufo_http: this test compiles no
+  # second copy.
+  gufo_add_test(openai_chat_test
+    SOURCES tests/serving/api/openai_chat_test.cpp
+      tests/serving/api/openai_chat_tool_choice_test.cpp
+      tests/serving/api/openai_chat_sampling_test.cpp
+      tests/serving/api/openai_chat_request_test.cpp
+      tests/serving/api/openai_chat_native_tools_test.cpp
+      tests/serving/api/openai_chat_responses_test.cpp
+      tests/serving/api/openai_chat_streaming_test.cpp
+    LIBS gufo_core gufo_logging gufo_http ${GUFO_QWEN_FAMILY_LIBRARIES}
+    LABELS cpu server api openai streaming tools
+    DISCOVER)
   if (TARGET gufo_deepseek41flash)
-    # openai_chat.cpp comes from gufo_http, and the DeepSeek tool-call scanner
-    # and chat template from the extension's CPU-only host target: this test
-    # compiles no second copy of any of them.
-    add_executable(openai_chat_test
-      tests/serving/api/openai_chat_test.cpp
-    )
-    target_link_libraries(openai_chat_test PRIVATE gufo_core gufo_logging gufo_http
-      gufo_deepseek41flash ${GUFO_QWEN_FAMILY_LIBRARIES})
-    add_test(NAME openai_chat_test COMMAND openai_chat_test)
-    set_tests_properties(openai_chat_test PROPERTIES
-      LABELS "cpu;server;api;openai;streaming;tools")
+    # The same chat API cases with DeepSeek V4.1's tool dialect and chat
+    # template, from the extension's CPU-only host target. It needs gufo_http,
+    # which extensions cannot link, so it is registered here.
+    gufo_add_test(deepseek41flash_openai_chat_test
+      SOURCES src/models/deepseek41flash/tests/openai_chat_test.cpp
+      LIBS gufo_core gufo_logging gufo_http gufo_deepseek41flash
+        ${GUFO_QWEN_FAMILY_LIBRARIES}
+      LABELS cpu server api openai tools deepseek41flash
+      DISCOVER)
   endif()
 
   add_subdirectory(tests/serving/api)
@@ -1274,10 +1308,16 @@ endfunction()
   add_test(NAME cache_events_api_test COMMAND cache_events_api_test)
   set_tests_properties(cache_events_api_test PROPERTIES LABELS "cpu;server;http;cache" TIMEOUT 30)
 
-  add_executable(http_server_test tests/serving/api/http_server_test.cpp)
-  target_link_libraries(http_server_test PRIVATE gufo_http)
-  add_test(NAME http_server_test COMMAND http_server_test)
-  set_tests_properties(http_server_test PROPERTIES LABELS "cpu;server;http" TIMEOUT 30)
+  gufo_add_test(http_server_test
+    SOURCES tests/serving/api/http_server_test.cpp
+      tests/serving/api/http_server_compat_test.cpp
+      tests/serving/api/http_server_connection_test.cpp
+      tests/serving/api/http_server_streaming_test.cpp
+      tests/serving/api/http_server_services_test.cpp
+    LIBS gufo_http
+    LABELS cpu server http
+    TIMEOUT 30
+    DISCOVER)
 
   add_executable(asr_metrics_test tests/serving/audio/asr_metrics_test.cpp)
   target_link_libraries(asr_metrics_test PRIVATE gufo_http)

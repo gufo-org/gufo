@@ -29,20 +29,26 @@ gufo_add_test(chat_request_test
   LIBS gufo_http
   LABELS cpu server api openai correctness)
 
-# Start the long persistence suite early while other contracts fill the
-# remaining CTest slots. Costs order tests; they do not change timeouts.
+# Windows flushes each payload file on its own (no syncfs) and its file opens
+# cost milliseconds: with a 14 ms flush and a 3 ms open the suite takes about
+# 230 s, against 8 s on Linux, most of it in four long-prompt cases (grid,
+# shared stable target, unjoined write, retokenized answer).
+set(component_text_cache_timeout)
+if(WIN32)
+  set(component_text_cache_timeout TIMEOUT 600)
+endif()
 gufo_add_test(component_text_cache_test
   SOURCES component_text_cache_test.cpp
+    component_text_cache_assignment_test.cpp
+    component_text_cache_frontier_test.cpp
+    component_text_cache_disk_test.cpp
+    component_text_cache_budget_test.cpp
+    component_text_cache_prompt_test.cpp
+    component_text_cache_writes_test.cpp
   LIBS gufo_cache_fake gufo_serving
   LABELS cpu server cache state lifecycle
-  PROPERTIES COST 70)
-if(WIN32)
-  # Windows flushes each payload file on its own (no syncfs) and its file
-  # opens cost milliseconds: with a 14 ms flush and a 3 ms open the suite
-  # takes about 230 s, against 8 s on Linux, most of it in four long-prompt
-  # cases (grid, shared stable target, unjoined write, retokenized answer).
-  set_tests_properties(component_text_cache_test PROPERTIES TIMEOUT 600)
-endif()
+  ${component_text_cache_timeout}
+  DISCOVER)
 
 gufo_add_test(text_model_runner_test
   SOURCES text_model_runner_test.cpp
@@ -57,5 +63,12 @@ gufo_add_test(layered_prefill_conformance_test
 
 gufo_add_test(text_generation_scheduler_test
   SOURCES text_generation_scheduler_test.cpp
+    text_generation_scheduler_batch_test.cpp
+    text_generation_scheduler_prefill_test.cpp
+    text_generation_scheduler_adapter_test.cpp
+    text_generation_scheduler_admission_test.cpp
+    text_generation_scheduler_output_test.cpp
+    text_generation_scheduler_state_test.cpp
   LIBS gufo_cache_fake gufo_http gufo_llm_cli gufo_serving
-  LABELS cpu server scheduler queue state lifecycle cancellation)
+  LABELS cpu server scheduler queue state lifecycle cancellation
+  DISCOVER)

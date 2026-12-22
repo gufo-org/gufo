@@ -1,0 +1,567 @@
+#include "tests/serving/api/http_server_test_helpers.hpp"
+#include "tests/support/doctest.hpp"
+
+// A server with only an embedding service and no text backend answers
+// /v1/embeddings, lists the model, and reports readiness.
+std::shared_ptr<gufo::server::EmbeddingService> MakeEmbeddingService(
+    bool ready) {
+  using gufo::server::EmbeddingBatch;
+  using gufo::server::EmbeddingServiceOptions;
+  using gufo::server::EmbeddingStatus;
+  return std::make_shared<gufo::server::EmbeddingService>(
+      EmbeddingServiceOptions{
+          .model_root = "/nonexistent/embeddinggemma",
+          .validate_model = !ready,  // Validation fails without a checkpoint.
+          .model_id = "embedding-test",
+          .model_aliases = {"embedding-alias"},
+          .prompts = {},
+          .default_prompt_name = {},
+          .runner =
+              [](const std::vector<gufo::server::EmbeddingInput>& texts,
+                 const gufo::server::EmbeddingRequestOptions&,
+                 EmbeddingBatch* batch, std::string*) {
+                for (const auto& text : texts) {
+                  batch->embeddings.push_back({1.0F, 0.0F});
+                  std::size_t count = 2;
+                  for (const auto& part : text.content)
+                    count += part.value.size();
+                  batch->token_counts.push_back(count);
+                }
+                return EmbeddingStatus::kOk;
+              },
+      });
+}
+
+std::string EmbeddingPost(int port, std::string_view body,
+                          std::string_view extra_headers = {},
+                          std::string_view path = "/v1/embeddings") {
+  return SendParts("127.0.0.1", port,
+                   {"POST " + std::string(path) + " HTTP/1.1\r\n" +
+                    std::string(extra_headers) +
+                    "Content-Length: " + std::to_string(body.size()) +
+                    "\r\n\r\n" + std::string(body)});
+}
+
+// A server with only an experimental media service lists the model with its
+// capability and routes, reports readiness, and answers the media routes
+// before the MiniMax H3 video routes, which stay unconfigured.
+class UpscaleRunner final
+    : public gufo::ext::experimental::FramePostprocessRunner {
+public:
+  gufo::ext::experimental::FramePostprocessCapabilities Capabilities()
+      const override {
+    return {.upscale_factors = {2},
+            .interpolate = false,
+            .max_interpolation_times = 0,
+            .max_input_width = 0,
+            .max_input_height = 0,
+            .request_options = {}};
+  }
+};
+
+// Writes a known object so a socket test can check a streamed download.
+class PromptObjectRunner final
+    : public gufo::ext::experimental::ObjectGenerationRunner {
+public:
+  bool Generate(const gufo::ext::experimental::ObjectGenerationRequest& request,
+                const gufo::ext::CancellationCheck&,
+                const gufo::ext::experimental::MediaProgress&,
+                gufo::ext::experimental::ObjectGenerationResult* result,
+                std::string*) override {
+    // Over one streamed chunk, so the download spans several writes.
+    const std::string bytes =
+        "glTF" + request.prompt + std::string(std::size_t{3} << 19, 'x');
+    result->data.assign(bytes.begin(), bytes.end());
+    return true;
+  }
+  gufo::ext::experimental::ObjectGenerationCapabilities Capabilities()
+      const override {
+    return {.prompt = gufo::ext::experimental::MediaSupport::kRequired,
+            .image = gufo::ext::experimental::MediaSupport::kUnsupported,
+            .seed = false,
+            .steps = false,
+            .guidance = false,
+            .formats = {"glb"},
+            .request_options = {}};
+  }
+};
+
+TEST_CASE("TestMediaService") {
+  const auto root =
+      std::filesystem::temp_directory_path() / "gufo-http-server-media-test";
+  std::filesystem::remove_all(root);
+  {
+    auto service = std::make_shared<gufo::server::MediaService>(
+        std::make_unique<UpscaleRunner>(),
+        gufo::server::MediaServiceOptions{.storage_root = root,
+                                          .model_id = "upscaler"});
+    HttpServer server("127.0.0.1", 0, nullptr, nullptr, nullptr, nullptr, {},
+                      nullptr, nullptr, nullptr, nullptr, service);
+    std::string error;
+    assert(server.start(&error));
+    std::jthread worker([&] { server.run(false); });
+    const int port = server.port();
+    const auto models =
+        SendParts("127.0.0.1", port, {"GET /v1/models HTTP/1.1\r\n\r\n"});
+    ExpectStatus(models, 200);
+    assert(models.find("\"id\":\"upscaler\"") != std::string::npos);
+    assert(models.find("\"capability\":\"frame_postprocess\"") !=
+           std::string::npos);
+    assert(models.find("\"/v1/images/upscale\"") != std::string::npos);
+    const auto ready =
+        SendParts("127.0.0.1", port, {"GET /ready HTTP/1.1\r\n\r\n"});
+    ExpectStatus(ready, 200);
+    assert(ready.find("\"model\":\"upscaler\"") != std::string::npos);
+    // Job servers report their queue to proxies that stop idle servers
+    // (#2291), in readiness and liveness alike.
+    assert(ready.find("\"jobs_queued\":0,\"jobs_running\":0") !=
+           std::string::npos);
+    const auto health =
+        SendParts("127.0.0.1", port, {"GET /health HTTP/1.1\r\n\r\n"});
+    ExpectStatus(health, 200);
+    assert(health.find("\"jobs_queued\":0,\"jobs_running\":0") !=
+           std::string::npos);
+    const auto upscale = EmbeddingPost(
+        port, "{}", "Content-Type: application/json\r\n", "/v1/videos/upscale");
+    ExpectStatus(upscale, 400);
+    assert(upscale.find("\"param\":\"video\"") != std::string::npos);
+    const auto music = EmbeddingPost(
+        port, "{}", "Content-Type: application/json\r\n", "/v1/audio/music");
+    ExpectStatus(music, 503);
+    const auto videos =
+        SendParts("127.0.0.1", port, {"GET /v1/videos/x HTTP/1.1\r\n\r\n"});
+    ExpectStatus(videos, 503);
+    assert(videos.find("video_service_unavailable") != std::string::npos);
+    server.stop();
+  }
+  {
+    // A finished job's content streams through the socket whole.
+    auto service = std::make_shared<gufo::server::MediaService>(
+        std::make_unique<PromptObjectRunner>(),
+        gufo::server::MediaServiceOptions{.storage_root = root,
+                                          .model_id = "objects"});
+    HttpServer server("127.0.0.1", 0, nullptr, nullptr, nullptr, nullptr, {},
+                      nullptr, nullptr, nullptr, nullptr, service);
+    std::string error;
+    assert(server.start(&error));
+    std::jthread worker([&] { server.run(false); });
+    const auto response =
+        EmbeddingPost(server.port(), R"({"prompt":"chair"})",
+                      "Content-Type: application/json\r\nPrefer: wait\r\n",
+                      "/v1/3d/generations");
+    ExpectStatus(response, 200);
+    assert(response.find("model/gltf-binary") != std::string::npos);
+    assert(response.find("Preference-Applied: wait") != std::string::npos);
+    const auto body_start = response.find("glTFchair");
+    assert(body_start != std::string::npos);
+    std::size_t xs = 0;
+    for (std::size_t i = body_start; i < response.size(); ++i)
+      xs += response[i] == 'x' ? 1 : 0;
+    assert(xs == (std::size_t{3} << 19));
+    server.stop();
+  }
+  std::filesystem::remove_all(root);
+}
+
+TEST_CASE("TestDecisionService") {
+  auto service = std::make_shared<gufo::server::DecisionService>();
+  service->model_id = "d1-test";
+  service->model_aliases = {"d1-alias"};
+  service->multimodal = true;
+  int calls = 0;
+  service->decide = [&](const gufo::json::Value& request) {
+    ++calls;
+    if (!request.contains("questions"))
+      throw std::invalid_argument("questions required");
+    return gufo::json::parse(
+        R"({"answers":{"refund":{"type":"noul","noul":0.9}},"usage":{"input_tokens":38,"output_tokens":0}})");
+  };
+  HttpServer server("127.0.0.1", 0, nullptr, nullptr, nullptr, nullptr,
+                    gufo::server::HttpServerOptions{}, nullptr, nullptr,
+                    service);
+  std::string error;
+  assert(server.start(&error));
+  std::jthread worker([&] { server.run(false); });
+  const int port = server.port();
+  const auto post = [&](std::string_view body) {
+    return EmbeddingPost(port, body, {}, "/v1/systemone");
+  };
+  ExpectStatus(post("{"), 400);
+  ExpectStatus(post("{}"), 400);
+  ExpectStatus(post(R"({"model":"other","questions":{}})"), 404);
+  assert(calls == 1);
+  const auto answer = post(R"({"model":"d1-test","questions":{"refund":{}}})");
+  ExpectStatus(answer, 200);
+  assert(answer.find("\"noul\":0.9") != std::string::npos);
+  assert(answer.find("\"output_tokens\":0") != std::string::npos);
+  assert(answer.find("\"model\":\"d1-test\"") != std::string::npos);
+  // A repeated --served-model-name alias answers and keeps the primary ID
+  // in the response (#957).
+  const auto aliased =
+      post(R"({"model":"d1-alias","questions":{"refund":{}}})");
+  ExpectStatus(aliased, 200);
+  assert(aliased.find("\"model\":\"d1-test\"") != std::string::npos);
+  for (const auto* path : {"/ready", "/v1/models"}) {
+    const auto reply = SendParts(
+        "127.0.0.1", port, {"GET " + std::string(path) + " HTTP/1.1\r\n\r\n"});
+    ExpectStatus(reply, 200);
+    assert(reply.find("d1-test") != std::string::npos);
+    // Only servers that run jobs report a queue.
+    assert(reply.find("jobs_queued") == std::string::npos);
+  }
+  server.stop();
+}
+
+// A server with only a rerank service and no text backend answers the three
+// rerank routes, lists the model, and reports readiness. With a text backend
+// but no rerank service, the llama-server stubs keep answering.
+gufo::server::RerankServiceOptions::Runner SizeScoringRunner() {
+  return [](const gufo::server::RerankInput&,
+            std::span<const gufo::server::RerankInput> documents,
+            const gufo::server::RerankRequestOptions&,
+            const std::function<bool()>&, gufo::server::RerankScores* out,
+            std::string*) {
+    for (const auto& document : documents) {
+      const std::size_t size = document.content.front().value.size();
+      out->scores.push_back(static_cast<float>(size));
+      out->token_counts.push_back(size + 2);
+    }
+    return gufo::server::RerankStatus::kOk;
+  };
+}
+
+std::shared_ptr<gufo::server::RerankService> MakeRerankService(bool ready) {
+  return std::make_shared<gufo::server::RerankService>(
+      gufo::server::RerankServiceOptions{
+          .model_root = "/nonexistent/reranker",
+          .validate_model = !ready,  // Validation fails without a checkpoint.
+          .model_id = "rerank-test",
+          .model_aliases = {"rerank-alias"},
+          .runner = SizeScoringRunner(),
+      });
+}
+
+TEST_CASE("TestRerankService") {
+  const std::string request =
+      R"({"model":"rerank-test","query":"q","documents":["a","abc"]})";
+  const std::string ranked =
+      R"("results":[{"index":1,"relevance_score":3},{"index":0,"relevance_score":1}])";
+  {
+    auto service = MakeRerankService(true);
+    assert(service->ready());
+    HttpServer server("127.0.0.1", 0, nullptr, nullptr, nullptr, nullptr,
+                      gufo::server::HttpServerOptions{}, nullptr, nullptr,
+                      nullptr, service);
+    std::string error;
+    assert(server.start(&error));
+    std::jthread worker([&] { server.run(false); });
+    const int port = server.port();
+    for (const char* path : {"/v1/rerank", "/v1/reranking", "/rerank",
+                             "/reranking", "/v2/rerank"}) {
+      const auto response = EmbeddingPost(port, request, {}, path);
+      ExpectStatus(response, 200);
+      assert(response.find(ranked) != std::string::npos);
+      assert(response.find("\"model\":\"rerank-test\"") != std::string::npos);
+      assert(response.find("\"prompt_tokens\":8") != std::string::npos);
+    }
+    const auto tei = EmbeddingPost(
+        port, R"({"query":"q","texts":["a","abc"],"return_text":true})", {},
+        "/rerank");
+    ExpectStatus(tei, 200);
+    assert(tei.find("\r\n\r\n[{\"index\":1,\"score\":3,\"text\":\"abc\"},"
+                    "{\"index\":0,\"score\":1,\"text\":\"a\"}]") !=
+           std::string::npos);
+    // An empty name selects the loaded model, as in llama-server.
+    const auto empty_model =
+        EmbeddingPost(port, R"({"model":"","query":"q","documents":["a"]})", {},
+                      "/v1/rerank");
+    ExpectStatus(empty_model, 200);
+    assert(empty_model.find("\"model\":\"rerank-test\"") != std::string::npos);
+    const auto missing_model = EmbeddingPost(
+        port, R"({"model":"other","query":"q","documents":["a"]})", {},
+        "/v1/rerank");
+    ExpectStatus(missing_model, 404);
+    assert(missing_model.find("\"code\":\"model_not_found\"") !=
+           std::string::npos);
+    ExpectStatus(
+        EmbeddingPost(
+            port, R"({"model":"rerank-alias","query":"q","documents":["a"]})",
+            {}, "/v1/rerank"),
+        200);
+    ExpectStatus(EmbeddingPost(port, R"({"query":"q"})", {}, "/v1/rerank"),
+                 400);
+    ExpectStatus(
+        SendParts("127.0.0.1", port, {"GET /v1/rerank HTTP/1.1\r\n\r\n"}), 405);
+    const auto models =
+        SendParts("127.0.0.1", port, {"GET /v1/models HTTP/1.1\r\n\r\n"});
+    ExpectStatus(models, 200);
+    assert(models.find("\"id\":\"rerank-test\"") != std::string::npos);
+    assert(models.find("\"id\":\"rerank-alias\"") != std::string::npos);
+    assert(models.find("\"capability\":\"rerank\"") != std::string::npos);
+    const auto ready =
+        SendParts("127.0.0.1", port, {"GET /ready HTTP/1.1\r\n\r\n"});
+    ExpectStatus(ready, 200);
+    assert(ready.find("\"model\":\"rerank-test\"") != std::string::npos);
+    const auto metrics =
+        SendParts("127.0.0.1", port, {"GET /metrics HTTP/1.1\r\n\r\n"});
+    ExpectStatus(metrics, 200);
+    assert(metrics.find("gufo_rerank_requests_total{status=\"ok\"}") !=
+           std::string::npos);
+    // Routes of other modalities stay absent.
+    ExpectStatus(SendParts("127.0.0.1", port,
+                           {"POST /v1/chat/completions HTTP/1.1\r\n"
+                            "Content-Length: 2\r\n\r\n{}"}),
+                 404);
+    server.stop();
+  }
+  {
+    // A text backend beside the service: the service answers, not the stubs.
+    HttpServer server("127.0.0.1", 0, std::make_shared<FakeBackend>(), nullptr,
+                      nullptr, nullptr, gufo::server::HttpServerOptions{},
+                      nullptr, nullptr, nullptr, MakeRerankService(true));
+    std::string error;
+    assert(server.start(&error));
+    std::jthread worker([&] { server.run(false); });
+    for (const char* path : {"/v1/rerank", "/v1/reranking", "/rerank",
+                             "/reranking", "/v2/rerank"}) {
+      const auto response = EmbeddingPost(server.port(), request, {}, path);
+      ExpectStatus(response, 200);
+      assert(response.find(ranked) != std::string::npos);
+    }
+    server.stop();
+  }
+  {
+    // A service that failed to start is not ready and answers 503.
+    auto service = MakeRerankService(false);
+    assert(!service->ready());
+    HttpServer server("127.0.0.1", 0, nullptr, nullptr, nullptr, nullptr, {},
+                      nullptr, nullptr, nullptr, service);
+    std::string error;
+    assert(server.start(&error));
+    std::jthread worker([&] { server.run(false); });
+    const int port = server.port();
+    const auto response = EmbeddingPost(port, request, {}, "/v1/rerank");
+    ExpectStatus(response, 503);
+    assert(response.find("\"code\":\"rerank_service_unavailable\"") !=
+           std::string::npos);
+    ExpectStatus(SendParts("127.0.0.1", port, {"GET /ready HTTP/1.1\r\n\r\n"}),
+                 503);
+    const auto models =
+        SendParts("127.0.0.1", port, {"GET /v1/models HTTP/1.1\r\n\r\n"});
+    assert(models.find("rerank-test") == std::string::npos);
+    server.stop();
+  }
+  {
+    // Without a rerank service, a server with no text backend does not serve
+    // the routes, and one with a backend keeps its llama-server stubs.
+    HttpServer server("127.0.0.1", 0, nullptr);
+    std::string error;
+    assert(server.start(&error));
+    std::jthread worker([&] { server.run(false); });
+    for (const char* path :
+         {"/v1/rerank", "/v1/reranking", "/rerank", "/reranking", "/v2/rerank"})
+      ExpectStatus(EmbeddingPost(server.port(), request, {}, path), 404);
+    server.stop();
+  }
+  {
+    RunningServer text;
+    for (const char* path : {"/v1/rerank", "/v1/reranking", "/rerank",
+                             "/reranking", "/v2/rerank"}) {
+      const auto response = text.Post(path, request);
+      ExpectStatus(response, 501);
+      assert(response.find("\"code\":\"not_implemented\"") !=
+             std::string::npos);
+    }
+  }
+  {
+    // A lost device answers 503, runs the shutdown hook once, and fails the
+    // health probe from then on.
+    auto service = std::make_shared<gufo::server::RerankService>(
+        gufo::server::RerankServiceOptions{
+            .model_root = "/nonexistent/reranker",
+            .validate_model = false,
+            .model_id = "rerank-test",
+            .runner =
+                [](const gufo::server::RerankInput&,
+                   std::span<const gufo::server::RerankInput>,
+                   const gufo::server::RerankRequestOptions&,
+                   const std::function<bool()>&, gufo::server::RerankScores*,
+                   std::string*) {
+                  return gufo::server::RerankStatus::kDeviceLost;
+                },
+        });
+    std::atomic<int> hook_calls{0};
+    HttpServer server("127.0.0.1", 0, nullptr, nullptr, nullptr, nullptr,
+                      {.on_device_lost = [&] { ++hook_calls; }}, nullptr,
+                      nullptr, nullptr, service);
+    std::string error;
+    assert(server.start(&error));
+    std::jthread worker([&] { server.run(false); });
+    const int port = server.port();
+    ExpectStatus(SendParts("127.0.0.1", port, {"GET /health HTTP/1.1\r\n\r\n"}),
+                 200);
+    const auto lost = EmbeddingPost(port, request, {}, "/v1/rerank");
+    ExpectStatus(lost, 503);
+    assert(lost.find("\"code\":\"device_lost\"") != std::string::npos);
+    assert(hook_calls.load() == 1);
+    ExpectStatus(SendParts("127.0.0.1", port, {"GET /health HTTP/1.1\r\n\r\n"}),
+                 503);
+    ExpectStatus(EmbeddingPost(port, request, {}, "/rerank"), 503);
+    assert(hook_calls.load() == 1);
+    server.stop();
+  }
+}
+
+TEST_CASE("TestEmbeddingService") {
+  const std::string request = R"({"model":"embedding-test","input":"hi"})";
+  {
+    auto service = MakeEmbeddingService(true);
+    assert(service->ready());
+    HttpServer server("127.0.0.1", 0, nullptr, nullptr, nullptr, nullptr,
+                      gufo::server::HttpServerOptions{}, nullptr, service);
+    std::string error;
+    assert(server.start(&error));
+    std::binary_semaphore finished{0};
+    std::jthread worker([&] {
+      server.run(false);
+      finished.release();
+    });
+    const int port = server.port();
+    const auto response = EmbeddingPost(port, request);
+    ExpectStatus(response, 200);
+    assert(response.find("\"object\":\"list\"") != std::string::npos);
+    assert(response.find("\"embedding\":[1,0]") != std::string::npos);
+    assert(response.find("\"prompt_tokens\":4") != std::string::npos);
+    assert(response.find("\"model\":\"embedding-test\"") != std::string::npos);
+    // llama.cpp's native route shares the service (#764).
+    const std::string native_request =
+        R"({"model":"embedding-test","content":[{"prompt_string":"hi"}]})";
+    const auto native = EmbeddingPost(port, native_request, {}, "/embeddings");
+    ExpectStatus(native, 200);
+    assert(native.find("\r\n\r\n[{\"index\":0,\"embedding\":[[1,0]]}]") !=
+           std::string::npos);
+    const auto empty_model =
+        EmbeddingPost(port, R"({"model":"","input":"hi"})");
+    ExpectStatus(empty_model, 200);
+    assert(empty_model.find("\"model\":\"embedding-test\"") !=
+           std::string::npos);
+    const auto missing_model =
+        EmbeddingPost(port, R"({"model":"other","input":"hi"})");
+    ExpectStatus(missing_model, 404);
+    assert(missing_model.find("\"code\":\"model_not_found\"") !=
+           std::string::npos);
+    // A repeated --served-model-name alias reaches the service and is listed
+    // beside the primary ID (#957).
+    const auto aliased =
+        EmbeddingPost(port, R"({"model":"embedding-alias","input":"hi"})");
+    ExpectStatus(aliased, 200);
+    const auto models =
+        SendParts("127.0.0.1", port, {"GET /v1/models HTTP/1.1\r\n\r\n"});
+    ExpectStatus(models, 200);
+    assert(models.find("\"id\":\"embedding-test\"") != std::string::npos);
+    assert(models.find("\"id\":\"embedding-alias\"") != std::string::npos);
+    assert(models.find("\"capability\":\"embedding\"") != std::string::npos);
+    const auto ready =
+        SendParts("127.0.0.1", port, {"GET /ready HTTP/1.1\r\n\r\n"});
+    ExpectStatus(ready, 200);
+    assert(ready.find("\"model\":\"embedding-test\"") != std::string::npos);
+    // Routes of other modalities stay absent.
+    ExpectStatus(SendParts("127.0.0.1", port,
+                           {"POST /v1/chat/completions HTTP/1.1\r\n"
+                            "Content-Length: 2\r\n\r\n{}"}),
+                 404);
+    server.stop();
+    worker.join();
+  }
+  {
+    // A service that failed to start is not ready and answers 503.
+    auto service = MakeEmbeddingService(false);
+    assert(!service->ready());
+    HttpServer server("127.0.0.1", 0, nullptr, nullptr, nullptr, nullptr, {},
+                      nullptr, service);
+    std::string error;
+    assert(server.start(&error));
+    std::jthread worker([&] { server.run(false); });
+    const int port = server.port();
+    const auto response = EmbeddingPost(port, request);
+    ExpectStatus(response, 503);
+    assert(response.find("\"code\":\"embedding_service_unavailable\"") !=
+           std::string::npos);
+    ExpectStatus(SendParts("127.0.0.1", port, {"GET /ready HTTP/1.1\r\n\r\n"}),
+                 503);
+    const auto models =
+        SendParts("127.0.0.1", port, {"GET /v1/models HTTP/1.1\r\n\r\n"});
+    assert(models.find("embedding-test") == std::string::npos);
+    server.stop();
+    worker.join();
+  }
+  {
+    // Without an embedding service, a server with no text backend does not
+    // serve the route, and one with a backend keeps its stub.
+    HttpServer server("127.0.0.1", 0, nullptr);
+    std::string error;
+    assert(server.start(&error));
+    std::jthread worker([&] { server.run(false); });
+    ExpectStatus(EmbeddingPost(server.port(), request), 404);
+    ExpectStatus(EmbeddingPost(server.port(), request, {}, "/embeddings"), 404);
+    server.stop();
+    worker.join();
+  }
+  {
+    RunningServer text;
+    const auto response = text.Post("/v1/embeddings", R"({"input":"hi"})");
+    assert(!response.starts_with("HTTP/1.1 200 "));
+    assert(response.find("embedding_service_unavailable") == std::string::npos);
+  }
+  {
+    // A lost device answers 503, runs the shutdown hook once, and fails the
+    // health probe from then on.
+    auto service = std::make_shared<gufo::server::EmbeddingService>(
+        gufo::server::EmbeddingServiceOptions{
+            .model_root = "/nonexistent/embeddinggemma",
+            .validate_model = false,
+            .model_id = "embedding-test",
+            .prompts = {},
+            .default_prompt_name = {},
+            .runner =
+                [](const std::vector<gufo::server::EmbeddingInput>&,
+                   const gufo::server::EmbeddingRequestOptions&,
+                   gufo::server::EmbeddingBatch*, std::string*) {
+                  return gufo::server::EmbeddingStatus::kDeviceLost;
+                },
+        });
+    std::atomic<int> hook_calls{0};
+    HttpServer server("127.0.0.1", 0, nullptr, nullptr, nullptr, nullptr,
+                      {.on_device_lost = [&] { ++hook_calls; }}, nullptr,
+                      service);
+    std::string error;
+    assert(server.start(&error));
+    std::jthread worker([&] { server.run(false); });
+    const int port = server.port();
+    ExpectStatus(SendParts("127.0.0.1", port, {"GET /health HTTP/1.1\r\n\r\n"}),
+                 200);
+    const auto lost = EmbeddingPost(port, request);
+    ExpectStatus(lost, 503);
+    assert(lost.find("\"code\":\"device_lost\"") != std::string::npos);
+    assert(hook_calls.load() == 1);
+    ExpectStatus(SendParts("127.0.0.1", port, {"GET /health HTTP/1.1\r\n\r\n"}),
+                 503);
+    ExpectStatus(EmbeddingPost(port, request), 503);
+    assert(hook_calls.load() == 1);
+    server.stop();
+    worker.join();
+  }
+  {
+    // With both configured, the service answers instead of the text stub.
+    auto service = MakeEmbeddingService(true);
+    auto backend = std::make_shared<FakeBackend>();
+    HttpServer server("127.0.0.1", 0, backend, nullptr, nullptr, nullptr, {},
+                      nullptr, service);
+    std::string error;
+    assert(server.start(&error));
+    std::jthread worker([&] { server.run(false); });
+    ExpectStatus(EmbeddingPost(server.port(), request), 200);
+    server.stop();
+    worker.join();
+  }
+}

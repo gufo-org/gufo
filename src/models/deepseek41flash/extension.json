@@ -465,6 +465,10 @@
     {
       "target": "deepseek41flash_tp_dspark_test",
       "ctest": "deepseek41flash\\.tp_dspark"
+    },
+    {
+      "target": "deepseek41flash_openai_chat_test",
+      "ctest": "deepseek41flash_openai_chat_test"
     }
   ],
   "test_labels": [

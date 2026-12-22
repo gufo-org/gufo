@@ -324,7 +324,7 @@ def cycle_violations(libraries):
 CMAKE_COMMAND = re.compile(r"\b(add_executable|add_library|gufo_add_test|target_link_libraries|set)\s*\(")
 # gufo_add_test(<name> SOURCES ... LIBS ...) keywords (cmake/GufoTests.cmake).
 GUFO_ADD_TEST_KEYWORDS = {"SOURCES", "LIBS", "INCLUDES", "LABELS", "ARGS", "TIMEOUT",
-                          "PROCESSORS", "SKIP_RETURN_CODE", "PROPERTIES"}
+                          "PROCESSORS", "SKIP_RETURN_CODE", "PROPERTIES", "DISCOVER"}
 LINK_QUALIFIERS = {"PRIVATE", "PUBLIC", "INTERFACE"}
 TARGET_ATTRIBUTES = {"STATIC", "SHARED", "MODULE", "OBJECT", "IMPORTED", "ALIAS",
                      "EXCLUDE_FROM_ALL", "INTERFACE", "WIN32"}

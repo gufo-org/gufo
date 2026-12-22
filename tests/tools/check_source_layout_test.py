@@ -81,16 +81,28 @@ class SourceLayoutTest(unittest.TestCase):
             "src/core/new.cpp": twelve,         # uncapped: over the limit
             "src/core/small.cpp": eight,
             "src/models/m/kernels.cpp": "x\n" * 50,  # excluded
+            "src/models/m/tests/big_test.cpp": twelve,  # a model's test: counted
         })
         rules = baseline(caps={"src/cli/big.cpp": 11, "src/core/fine.cpp": 12,
                                "src/core/moved.cpp": 20})
         violations, notes = LAYOUT.size_violations(
             root, set(LAYOUT.tracked_sources(root)), rules)
         self.assertEqual([violation.split(":")[0] for violation in violations],
-                         ["src/cli/big.cpp", "src/core/new.cpp"])
+                         ["src/cli/big.cpp", "src/core/new.cpp",
+                          "src/models/m/tests/big_test.cpp"])
         self.assertIn("its cap is 11 lines", violations[0])
         self.assertIn("new files must stay within 10 lines", violations[1])
         self.assertEqual(len(notes), 1)
+
+    def test_file_size_covers_cpp_tests_but_not_vendored_code(self):
+        root = self.tree({"tests/serving/big_test.cpp": "x\n" * 12,
+                          "tests/support/vendor/lib/lib.h": "x\n" * 50,
+                          "tests/tools/big_test.py": "x\n" * 50})
+        sized = set(LAYOUT.tracked_test_sources(root))
+        self.assertEqual(sized, {"tests/serving/big_test.cpp"})
+        violations, _ = LAYOUT.size_violations(root, sized, baseline())
+        self.assertEqual([violation.split(":")[0] for violation in violations],
+                         ["tests/serving/big_test.cpp"])
 
     def test_tighten_lowers_caps_and_drops_stale_entries(self):
         root = self.tree({"src/a/big.cpp": "x\n" * 15, "src/b/shrunk.cpp": "x\n" * 5,
@@ -99,7 +111,8 @@ class SourceLayoutTest(unittest.TestCase):
             allowed={"store.hpp": ["src/a/store.hpp", "src/b/store.hpp", "src/c/store.hpp"],
                      "gone.hpp": ["src/x/gone.hpp", "src/y/gone.hpp"]},
             caps={"src/a/big.cpp": 30, "src/b/shrunk.cpp": 30, "src/c/gone.cpp": 30})
-        tightened = LAYOUT.tighten(root, set(LAYOUT.tracked_sources(root)), rules)
+        sources = set(LAYOUT.tracked_sources(root))
+        tightened = LAYOUT.tighten(root, sources, sources, rules)
         self.assertEqual(tightened["duplicate_names"]["allowed"],
                          {"store.hpp": ["src/a/store.hpp", "src/b/store.hpp"]})
         self.assertEqual(tightened["file_size"]["caps"], {"src/a/big.cpp": 15})
@@ -120,7 +133,8 @@ class SourceLayoutTest(unittest.TestCase):
         self.assertEqual(LAYOUT.language_mixing(sources), [])
         self.assertEqual(LAYOUT.mirror_violations(ROOT, LAYOUT.tracked_files(ROOT, "tests")), [])
         self.assertEqual(LAYOUT.duplicate_violations(set(sources), rules)[0], [])
-        self.assertEqual(LAYOUT.size_violations(ROOT, set(sources), rules)[0], [])
+        sized = set(sources) | set(LAYOUT.tracked_test_sources(ROOT))
+        self.assertEqual(LAYOUT.size_violations(ROOT, sized, rules)[0], [])
 
 
 if __name__ == "__main__":

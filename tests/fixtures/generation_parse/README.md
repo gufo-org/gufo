@@ -5,7 +5,9 @@ against the expected results in `expected/`. Each case is the parser's setup
 and the generated pieces, never a prompt:
 
 - `fake_backend.json`: `FakeBackend` cases of
-  `tests/serving/api/openai_chat_test.cpp`, recorded through a temporary hook in
+  `tests/serving/api/openai_chat_test.cpp` (its DeepSeek V4.1 cases are now
+  in `src/models/deepseek41flash/tests/openai_chat_test.cpp`), recorded
+  through a temporary hook in
   `GenerationStream` and `ParseGeneratedText` and reduced with
   `tools/generation_parse/corpus.py capture`.
 - `mutations.json`: hand-written duplicate and conflicting parameters, Python
@@ -17,8 +19,9 @@ and the generated pieces, never a prompt:
 
 The recorded and traced cases are the subset that covers every dialect,
 request setup, event shape, mutation result and documented split dependence
-of the full recordings; `openai_chat_test` checks the `FakeBackend` cases
-through the endpoints. Each distinct tool list is stored once in
+of the full recordings; `openai_chat_test` and
+`deepseek41flash_openai_chat_test` check the `FakeBackend` cases through the
+endpoints. Each distinct tool list is stored once in
 `tool_sets`.
 
 `expected/<file>` holds, per case, the events at the recorded boundaries

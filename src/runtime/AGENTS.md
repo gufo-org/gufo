@@ -28,6 +28,6 @@ diagnostics and logging.
   (`*_boundary_test`).
 
 ```sh
-ctest --preset cpu-test -R '^(cache_boundary_test|mem_boundary_test|sched_boundary_test|json_constraint_test|gguf_reader_test)$' --output-on-failure
+ctest --preset cpu-test -R '^(cache_boundary_test|mem_boundary_test|sched_boundary_test|json_constraint_test|gguf_reader_test)([.].+)?$' --output-on-failure
 python3 tools/ci/check-extension-isolation.py --fail-on-layer-rules
 ```

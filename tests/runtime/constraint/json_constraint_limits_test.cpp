@@ -1,0 +1,440 @@
+#include "tests/runtime/constraint/json_constraint_test_support.hpp"
+#include "tests/support/doctest.hpp"
+
+// Every way a schema becomes a grammar: response formats (strict or not,
+// closed or open objects) and tool parameters in each built-in syntax.
+std::vector<std::string> GrammarDigests(const gufo::json::Value& schema) {
+  using Format = Dialect;
+  const auto digest = [](const std::string& text) {
+    std::uint64_t hash = 14695981039346656037ull;
+    for (unsigned char byte : text)
+      hash = (hash ^ byte) * 1099511628211ull;
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out(16, '0');
+    for (int i = 15; i >= 0; --i, hash >>= 4)
+      out[static_cast<std::size_t>(i)] = kHex[hash & 15];
+    return out;
+  };
+  const auto describe = [&](const auto& build) {
+    try {
+      return digest(DescribeJsonConstraint(*build()));
+    } catch (const std::exception& error) {
+      return digest(std::string("error ") + error.what());
+    }
+  };
+  std::vector<std::string> digests;
+  for (const bool strict : {false, true})
+    for (const bool open : {false, true})
+      digests.push_back(describe(
+          [&] { return JsonConstraint::Compile(schema, strict, open); }));
+  for (const bool strict : {false, true})
+    for (const auto format :
+         {Format::kJson, Format::kQwen, Format::kTypedTagged})
+      digests.push_back(
+          describe([&] { return ToolParameters(schema, strict, format); }));
+  return digests;
+}
+
+// Compiled grammars stay byte-identical across compiler changes that must
+// not alter them. The fixture holds the schemas of these tests, of
+// openai_chat_test, of the llama.cpp goldens and seeded generated unions,
+// intersections and references, each with the digest of every grammar built
+// from it. --write-grammar-digests records them again after an intended
+// grammar change.
+void TestGrammarDigests(bool write) {
+  std::ifstream in(GUFO_JSON_CONSTRAINT_GRAMMARS);
+  assert(in && "grammar digests are present");
+  const auto fixture =
+      parse(std::string(std::istreambuf_iterator<char>(in), {}));
+  in.close();
+  std::size_t index = 0, grammars = 0, differences = 0;
+  std::vector<gufo::json::Value> rows;
+  for (const auto& row : fixture.find("schemas")->items()) {
+    const auto digests = GrammarDigests(*row.find("schema"));
+    if (write) {
+      auto list = gufo::json::Value::array();
+      for (const auto& digest : digests)
+        list.push_back(digest);
+      rows.push_back(row);
+      rows.back()["digests"] = std::move(list);
+    } else {
+      const auto& expected = row.find("digests")->items();
+      assert(expected.size() == digests.size());
+      for (std::size_t mode = 0; mode < digests.size(); ++mode, ++grammars)
+        if (expected[mode].str() != digests[mode]) {
+          std::cerr << "grammar digest mismatch: schema " << index << " mode "
+                    << mode << " " << row.find("schema")->dump() << "\n";
+          ++differences;
+        }
+    }
+    ++index;
+  }
+  if (write) {
+    std::ofstream out(GUFO_JSON_CONSTRAINT_GRAMMARS);
+    out << "{\"note\":" << fixture.find("note")->dump() << ",\"schemas\":[\n";
+    for (std::size_t i = 0; i < rows.size(); ++i)
+      out << (i ? ",\n" : "") << rows[i].dump();
+    out << "\n]}\n";
+    return;
+  }
+  assert(differences == 0);
+  assert(grammars >= 6000);
+}
+
+// Live heap bytes and their peak, from the replaceable allocation functions
+// below, so tests can bound a compile's memory on every platform.
+static std::atomic<std::size_t> heap_bytes{0}, heap_peak{0};
+
+void* operator new(std::size_t size) {
+  constexpr std::size_t kHeader = alignof(std::max_align_t);
+  auto* block = static_cast<unsigned char*>(std::malloc(size + kHeader));
+  if (!block)
+    throw std::bad_alloc();
+  *reinterpret_cast<std::size_t*>(block) = size;
+  const auto live = heap_bytes.fetch_add(size) + size;
+  for (auto peak = heap_peak.load();
+       live > peak && !heap_peak.compare_exchange_weak(peak, live);) {
+  }
+  return block + kHeader;
+}
+void* operator new[](std::size_t size) {
+  return operator new(size);
+}
+void operator delete(void* pointer) noexcept {
+  if (!pointer)
+    return;
+  constexpr std::size_t kHeader = alignof(std::max_align_t);
+  auto* block = static_cast<unsigned char*>(pointer) - kHeader;
+  heap_bytes.fetch_sub(*reinterpret_cast<std::size_t*>(block));
+  std::free(block);
+}
+void operator delete[](void* pointer) noexcept {
+  operator delete(pointer);
+}
+void operator delete(void* pointer, std::size_t) noexcept {
+  operator delete(pointer);
+}
+void operator delete[](void* pointer, std::size_t) noexcept {
+  operator delete(pointer);
+}
+
+// A definition whose union or intersection names itself several times once
+// cost branches^8 visits to classify each parameter's value kinds, before
+// any grammar was built: 32 branches would take about 10^12 visits. A chain
+// of definitions that each name the next several times, reached through a
+// `$ref` or `anyOf` with sibling constraints, once expanded into
+// branches^length intersections: 21 s and 6.4 GB per compile for a 2.6 KB
+// schema. The chains now stop at the intersection budget, which strict
+// compilation reports; non-strict native arguments fall back as other
+// over-budget schemas do. Work is bounded by those outcomes and the heap
+// peak; the generous time limit only guards against a hang.
+TEST_CASE("TestRecursiveCombinatorsCompileQuickly") {
+  using Format = Dialect;
+  constexpr auto kHang = std::chrono::seconds(30);
+  const auto bounded = [&](const gufo::json::Value& schema) {
+    const auto start = std::chrono::steady_clock::now();
+    const auto base = heap_bytes.load();
+    heap_peak = base;
+    for (const auto format :
+         {Format::kJson, Format::kQwen, Format::kTypedTagged})
+      for (const bool strict : {false, true})
+        try {
+          (void)ToolParameters(schema, strict, format);
+        } catch (const std::invalid_argument&) {
+          assert(strict);
+        }
+    for (const bool strict : {false, true})
+      try {
+        (void)JsonConstraint::Compile(schema, strict);
+      } catch (const std::invalid_argument&) {
+      }
+    assert(std::chrono::steady_clock::now() - start < kHang);
+    assert(heap_peak.load() - base < 64u << 20);
+  };
+  const auto references = [](const std::string& target, int count) {
+    std::string parts;
+    for (int i = 0; i < count; ++i)
+      parts +=
+          std::string(i ? "," : "") + R"({"$ref":"#/$defs/)" + target + R"("})";
+    return parts;
+  };
+  for (const std::string kind : {"allOf", "anyOf", "oneOf"})
+    for (const int branches : {2, 12, 32})
+      bounded(parse(R"({"type":"object","$defs":{"a":{")" + kind + R"(":[)" +
+                    references("a", branches) +
+                    R"(]}},"properties":{"x":{"$ref":"#/$defs/a"}}})"));
+  constexpr int branches = 16, length = 6;
+  for (const bool through_any_of : {false, true}) {
+    std::string defs;
+    for (int i = 0; i < length; ++i)
+      defs += "\"d" + std::to_string(i) + R"(":{"anyOf":[)" +
+              references("d" + std::to_string(i + 1), branches) + "]},";
+    defs += "\"d" + std::to_string(length) + R"(":{"type":"string"})";
+    const std::string value =
+        through_any_of ? R"({"anyOf":[)" + references("d0", branches) +
+                             R"(],"minLength":1})"
+                       : R"({"$ref":"#/$defs/d0","minLength":1})";
+    const auto schema = parse(
+        R"({"type":"object","$defs":{)" + defs + R"(},"properties":{"x":)" +
+        value + R"(},"required":["x"],"additionalProperties":false})");
+    const auto start = std::chrono::steady_clock::now();
+    const auto base = heap_bytes.load();
+    heap_peak = base;
+    if (!through_any_of)
+      (void)ToolParameters(schema, false, Format::kQwen);
+    try {
+      (void)JsonConstraint::Compile(schema, true);
+      assert(false);
+    } catch (const std::invalid_argument& error) {
+      assert(std::string_view(error.what()) ==
+             "JSON Schema: schema intersection exceeds its resource budget");
+    }
+    assert(std::chrono::steady_clock::now() - start < kHang);
+    assert(heap_peak.load() - base < 256u << 20);
+  }
+}
+
+TEST_CASE("TestForcedPrefixAndTrieTokenization") {
+  const auto schema = parse(R"({
+    "type": "object",
+    "properties": {
+      "act": {"type": "string", "enum": ["schedule", "decline"]},
+      "urgent": {"type": "boolean"},
+      "note": {"type": "string"}
+    },
+    "required": ["act", "urgent", "note"],
+    "additionalProperties": false
+  })");
+  const auto grammar = JsonConstraint::Compile(schema, true);
+  const auto advance_all = [&](std::string_view text) {
+    auto state = grammar->Start();
+    for (unsigned char byte : text) {
+      state = grammar->Advance(state, byte);
+      assert(!state.empty());
+    }
+    return state;
+  };
+
+  // Strict mode (no whitespace bridging) stops at optional whitespace,
+  // while still extracting forced literal key/enum/boolean spans.
+  assert(grammar->ForcedPrefix(advance_all("{\"")) == "act\"");
+  assert(grammar->ForcedPrefix(advance_all("{\"act\":\"s")) == "chedule\"");
+  assert(grammar->ForcedPrefix(
+             advance_all("{\"act\":\"schedule\",\"urgent\":t")) == "rue");
+  // Choice states return empty.
+  assert(grammar->ForcedPrefix(advance_all("{\"act\":\"")).empty());
+  assert(grammar->ForcedPrefix(advance_all("{\"act\":\"schedule\",\"urgent\":"))
+             .empty());
+  // Complete states return empty.
+  assert(grammar
+             ->ForcedPrefix(advance_all(
+                 "{\"act\":\"schedule\",\"urgent\":true,\"note\":\"ok\"}"))
+             .empty());
+
+  // Compact whitespace style bridges across ':' and ',' into subsequent keys.
+  JsonConstraint::WhitespaceStyle compact;
+  compact.has_open = true;
+  compact.has_colon = true;
+  compact.has_comma = true;
+  compact.has_close = true;
+  assert(grammar->ForcedPrefix(advance_all("{\"act\":\"s"), 128, &compact,
+                               's') == "chedule\",\"urgent\":");
+  assert(
+      grammar->ForcedPrefix(advance_all("{\"act\":\"schedule\",\"urgent\":t"),
+                            128, &compact, 't') == "rue,\"note\":\"");
+  assert(
+      grammar->ForcedPrefix(
+          advance_all("{\"act\":\"schedule\",\"urgent\":true,\"note\":\"ok\""),
+          128, &compact, '"') == "}");
+
+  // Pretty-printed style bridges with observed indentation and colon space.
+  JsonConstraint::WhitespaceStyle pretty;
+  pretty.after_open = "\n  ";
+  pretty.after_colon = " ";
+  pretty.after_comma = "\n  ";
+  pretty.before_close = "\n";
+  pretty.has_open = true;
+  pretty.has_colon = true;
+  pretty.has_comma = true;
+  pretty.has_close = true;
+  assert(grammar->ForcedPrefix(advance_all("{\n  \"act\": \"s"), 128, &pretty,
+                               's') == "chedule\",\n  \"urgent\": ");
+  assert(grammar->ForcedPrefix(
+             advance_all("{\n  \"act\": \"schedule\",\n  \"urgent\": true,\n"
+                         "  \"note\": \"ok\""),
+             128, &pretty, '"') == "\n}");
+
+  // Reasoning phase returns empty until reasoning closes.
+  const auto with_reasoning =
+      JsonConstraint::WithReasoning(grammar, "</think>");
+  assert(with_reasoning->ForcedPrefix(with_reasoning->Start(), 128, &compact)
+             .empty());
+
+  // Native Qwen tool tags have strictly forced bytes (no optional JSON ws).
+  const auto qwen_syntax =
+      JsonConstraint::Syntax(JsonConstraint::ToolFormat::kQwen);
+  const auto tool_schema = parse(R"({"type":"object","properties":{
+    "city":{"type":"string"}},"required":["city"],"additionalProperties":false})");
+  std::vector<JsonConstraint::Tool> tools;
+  tools.emplace_back("book_visit", JsonConstraint::ToolParameters(
+                                       tool_schema, true, qwen_syntax));
+  const auto tool_grammar = JsonConstraint::WithTools(nullptr, std::move(tools),
+                                                      true, false, qwen_syntax);
+  auto tstate = tool_grammar->Start();
+  tstate = tool_grammar->Advance(tstate, '<');
+  const std::string forced_tag = tool_grammar->ForcedPrefix(tstate);
+  assert(forced_tag.starts_with("tool_call>\n<function=book_visit>\n"));
+
+  // Greedy trie tokenization picks longest valid BPE tokens.
+  const std::vector<ConstraintVocabulary::Piece> pieces = {
+      {"", true},          // 0: stop
+      {"c", false},        // 1
+      {"chedule", false},  // 2
+      {"\"", false},       // 3
+      {",", false},        // 4
+      {"\",\"", false},    // 5
+      {"urgent", false},   // 6
+      {":", false},        // 7
+      {"\":", false},      // 8
+  };
+  ConstraintVocabulary vocab(static_cast<std::uint32_t>(pieces.size()),
+                             [&](std::uint32_t id) { return pieces[id]; });
+  const auto state = advance_all("{\"act\":\"s");
+  const std::string literal = grammar->ForcedPrefix(state, 128, &compact, 's');
+  const auto toks = vocab.TokenizeForcedPrefix(*grammar, state, literal, 8);
+  assert((toks == std::vector<std::uint32_t>{2, 5, 6, 8}));
+  // Respects max_tokens cap.
+  const auto capped = vocab.TokenizeForcedPrefix(*grammar, state, literal, 2);
+  assert((capped == std::vector<std::uint32_t>{2, 5}));
+
+  // Viterbi BPE rank prefers lower token IDs among equal-count splits
+  // (`customer` + `_record` over late-merged `customer_r` + `ecord`) and
+  // refuses to cross a JSON quote/letter boundary (`"customer`).
+  const auto bpe_schema = parse(R"({"type":"object","properties":{
+    "customer_record":{"type":"boolean"}},
+    "required":["customer_record"],"additionalProperties":false})");
+  const auto bpe_grammar = JsonConstraint::Compile(bpe_schema, true);
+  const std::vector<ConstraintVocabulary::Piece> bpe_pieces = {
+      {"", true},             // 0: stop
+      {"customer", false},    // 1: low-rank canonical merge
+      {"_record", false},     // 2: low-rank canonical merge
+      {"\":", false},         // 3
+      {"\"", false},          // 4
+      {"ecord", false},       // 5
+      {"customer_r", false},  // 6: high-rank greedy trap
+      {"\"customer", false},  // 7: crosses quote->letter boundary
+  };
+  ConstraintVocabulary bpe_vocab(
+      static_cast<std::uint32_t>(bpe_pieces.size()),
+      [&](std::uint32_t id) { return bpe_pieces[id]; });
+  auto bpe_state = bpe_grammar->Start();
+  bpe_state = bpe_grammar->Advance(bpe_state, '{');
+  JsonConstraint::WhitespaceStyle bpe_compact;
+  bpe_compact.has_open = true;
+  bpe_compact.has_colon = true;
+  const std::string bpe_lit =
+      bpe_grammar->ForcedPrefix(bpe_state, 128, &bpe_compact, '{');
+  assert(bpe_lit == "\"customer_record\":");
+  const auto bpe_toks =
+      bpe_vocab.TokenizeForcedPrefix(*bpe_grammar, bpe_state, bpe_lit, 8);
+  assert((bpe_toks == std::vector<std::uint32_t>{4, 1, 2, 3}));
+}
+
+// Under CTest each case runs in its own process, so the process-wide caches
+// start empty here. Other cases fill them, so the case fails after them in
+// one process (there is no reset): exclude it from a random-order run.
+TEST_CASE("TestSchemaCacheReuse") {
+  const auto exercise = [](const auto& compile) {
+    const auto get = [&](unsigned id, bool strict = false) {
+      const auto name = "field" + std::to_string(1000 + id);
+      return compile(parse(R"({"type":"object","properties":{")" + name +
+                           R"(":{"type":"string"}},"required":[")" + name +
+                           R"("],"additionalProperties":false})"),
+                     strict);
+    };
+    // Holding the previous object prevents address reuse from hiding misses.
+    // A tool list one entry over capacity must not miss on every request.
+    std::array<std::shared_ptr<const JsonConstraint>, 17> previous;
+    for (unsigned round = 0; round < 3; ++round) {
+      unsigned hits = 0;
+      for (unsigned i = 0; i < previous.size(); ++i) {
+        // Adjacent tools share a schema, but have different strictness.
+        auto current = get(100 + i / 2, i % 2 != 0);
+        assert(current);
+        hits += current == previous[i];
+        previous[i] = std::move(current);
+      }
+      if (round)
+        assert(hits >= 15);
+    }
+
+    // A frequently repeated schema can arrive after the cache fills. Even
+    // when it sorts first, one-off schemas must not displace it indefinitely.
+    get(0);
+    get(200);
+    const auto hot = get(0);
+    assert(hot);
+    for (unsigned i = 1; i <= 32; ++i) {
+      get(200 + i);
+      assert(get(0) == hot);
+    }
+  };
+  exercise([](const auto& schema, bool strict) {
+    return JsonConstraint::Compile(schema, strict, true);
+  });
+  for (const auto format :
+       {JsonConstraint::ToolFormat::kJson, JsonConstraint::ToolFormat::kQwen})
+    exercise([&](const auto& schema, bool strict) {
+      return JsonConstraint::ToolParameters(schema, strict, format);
+    });
+}
+
+TEST_CASE("TestGrammarDigests") {
+  TestGrammarDigests(false);
+}
+
+namespace {
+
+int WriteGrammarDigests(int, char**) {
+  TestGrammarDigests(true);
+  return 0;
+}
+
+// Batch probes for the independent Python JSON Schema validator. This
+// exercises the production byte matcher without requiring model weights.
+int Probe(int, char**) {
+  std::string line;
+  while (std::getline(std::cin, line)) {
+    auto output = gufo::json::Value::object();
+    try {
+      const auto input = parse(line);
+      const auto* strict = input.find("strict");
+      const auto* open = input.find("open");
+      const auto grammar = JsonConstraint::Compile(*input.find("schema"),
+                                                   !strict || strict->as_bool(),
+                                                   open && open->as_bool());
+      output["accepted"] = gufo::json::Value::array();
+      for (const auto& text : input.find("texts")->items())
+        output["accepted"].push_back(Accepts(*grammar, text.str()));
+      if (const auto* prefixes = input.find("prefixes")) {
+        output["viable"] = gufo::json::Value::array();
+        for (const auto& text : prefixes->items()) {
+          auto state = grammar->Start();
+          for (unsigned char byte : text.str())
+            state = grammar->Advance(state, byte);
+          output["viable"].push_back(!state.empty());
+        }
+      }
+    } catch (const std::exception& error) {
+      output["error"] = error.what();
+    }
+    std::cout << output.dump() << '\n';
+  }
+  return 0;
+}
+
+const gufo::test::Command kWriteGrammarDigests("--write-grammar-digests",
+                                               WriteGrammarDigests);
+const gufo::test::Command kProbe("--probe", Probe);
+
+}  // namespace

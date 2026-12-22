@@ -6,6 +6,13 @@
   "purpose": "DeepSeek V4.1 Flash host tier (artifact probe, chat template, tool syntax and registration) under its ROCm runtime gufo_deepseek41flash_hip.",
   "consumers": [],
   "checks": [
-    "openai_chat_test"
+    "deepseek41flash_openai_chat_test"
+  ],
+  "compiled_elsewhere": [
+    {
+      "target": "deepseek41flash_openai_chat_test",
+      "source": "src/models/deepseek41flash/tests/openai_chat_test.cpp",
+      "reason": "The chat API cases need gufo_http, which extensions cannot link, so the root CMakeLists.txt registers the suite."
+    }
   ]
 }

@@ -159,6 +159,17 @@ on a test with neither or both), plus model, subsystem and cost labels such as
 runs in CI on Linux and Windows; a test that cannot run on Windows is not built
 there (`if(NOT WIN32)` around its target).
 
+**C++ test cases.** Write new C++ suites with [doctest](https://github.com/doctest/doctest)
+(vendored in `tests/support/vendor/doctest/`): include
+`tests/support/doctest.hpp`, write each case as a `TEST_CASE`, and register the
+suite with `gufo_add_test(... DISCOVER)`. It links the shared main
+(`gufo_test_main`) and gives each case its own CTest test, `<suite>.<case>`,
+run in its own process, so a failure names its case and
+`ctest -R '^<suite>\.<case>$'` reruns it alone. Select a whole suite with
+`-R '^<suite>\.'`. A case must pass alone and with the rest of its suite.
+Older suites with their own `main()` move to doctest when they are touched.
+[tests/AGENTS.md](../../tests/AGENTS.md) has the rules for writing cases.
+
 **A model.** Follow [writing an extension](../writing-extensions.md): create
 `src/models/<model>` with `extension.json`, `extension.cmake` and a
 `library.json` ([target ownership](target-ownership.md)), keep kernels under

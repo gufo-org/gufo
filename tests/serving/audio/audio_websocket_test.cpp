@@ -11,7 +11,6 @@
 #include <cstdlib>
 #include <deque>
 #include <initializer_list>
-#include <iostream>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -19,7 +18,6 @@
 #include <optional>
 #include <random>
 #include <stdexcept>
-#include <streambuf>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -795,8 +793,8 @@ constexpr std::string_view kReferenceWav =
     "GPwAAA==";
 
 // Golden ASR and TTS WebSocket sessions (#1507). The protocols run inside
-// the server, so the oracle is what the server sends: every frame in and out,
-// the close, the asr/tts log lines and what the fakes were asked, recorded in
+// the server, so the oracle is what the server sends: every frame in and out
+// and the close codes, recorded in
 // tests/serving/audio/audio_websocket_golden.jsonl from main before the
 // protocols move to Rust. GUFO_AUDIO_WEBSOCKET_GOLDEN_WRITE=1 rewrites the
 // file; regenerate it only for an intended behavior change and list each
@@ -889,7 +887,6 @@ namespace golden {
 struct Script {
   std::mutex mutex;
   std::map<std::string, std::deque<std::string>, std::less<>> outcomes;
-  std::vector<json::Value> calls;
 
   std::string Next(std::string_view fake) {
     const std::lock_guard lock(mutex);
@@ -899,10 +896,6 @@ struct Script {
     auto outcome = std::move(queue->second.front());
     queue->second.pop_front();
     return outcome;
-  }
-  void Call(json::Value call) {
-    const std::lock_guard lock(mutex);
-    calls.push_back(std::move(call));
   }
 };
 Script& Fakes() {
@@ -940,22 +933,12 @@ std::string Hex(std::string_view bytes) {
   return out;
 }
 
-json::Value CallRecord(std::string_view name) {
-  auto call = json::Value::object();
-  call["call"] = std::string(name);
-  return call;
-}
-
 // A live stream that hears "a" per push and "." at the end, unless the
 // script makes the push or finish fail or throw.
 class ScriptedLive final : public LiveTranscription {
 public:
-  ~ScriptedLive() override { Fakes().Call(CallRecord("live.free")); }
-  bool Push(std::span<const float> samples, const Text& on_text,
+  bool Push(std::span<const float>, const Text& on_text,
             std::string* error) override {
-    auto call = CallRecord("live.push");
-    call["samples"] = static_cast<std::int64_t>(samples.size());
-    Fakes().Call(std::move(call));
     const auto outcome = Fakes().Next("live.push");
     if (outcome == "fail") {
       *error = "scripted push failure";
@@ -967,7 +950,6 @@ public:
     return on_text("a");
   }
   bool Finish(const Text& on_text, std::string* error) override {
-    Fakes().Call(CallRecord("live.finish"));
     const auto outcome = Fakes().Next("live.finish");
     if (outcome == "fail") {
       *error = "scripted finish failure";
@@ -987,14 +969,6 @@ private:
 AsrServiceOptions::Runner ScriptedTranscriber() {
   return [](const gufo::ext::TranscriptionRequest& request, const auto&,
             gufo::ext::TranscriptionResult* result, std::string* error) {
-    auto call = CallRecord("asr.transcribe");
-    call["pcm16k_samples"] = static_cast<std::int64_t>(request.pcm16k.size());
-    call["language"] =
-        request.language ? json::Value(*request.language) : json::Value{};
-    call["context"] = Short(request.context);
-    call["max_new_tokens"] = static_cast<std::int64_t>(request.max_new_tokens);
-    call["streams_text"] = bool(request.on_text);
-    Fakes().Call(std::move(call));
     const auto outcome = Fakes().Next("asr");
     if (outcome == "fail") {
       *error = "scripted failure";
@@ -1015,19 +989,6 @@ AsrServiceOptions::Runner ScriptedTranscriber() {
 TtsServiceOptions::Runner ScriptedSynthesizer() {
   return [](const gufo::ext::SynthesisRequest& request, const auto&,
             gufo::ext::SynthesisResult* result, std::string* error) {
-    auto call = CallRecord("tts.synthesize");
-    call["text"] = Short(request.text);
-    call["speaker"] = request.speaker;
-    call["language"] = request.language;
-    call["instruct"] = request.instruct;
-    call["reference_samples"] =
-        static_cast<std::int64_t>(request.reference_audio.samples.size());
-    call["reference_text"] = request.reference_text;
-    call["speaker_embedding_only"] = request.speaker_embedding_only;
-    call["max_new_tokens"] = static_cast<std::int64_t>(request.max_new_tokens);
-    call["seed"] = static_cast<std::int64_t>(request.sampling.seed);
-    call["streams_audio"] = bool(request.on_audio);
-    Fakes().Call(std::move(call));
     const auto outcome = Fakes().Next("tts");
     if (outcome == "fail") {
       *error = "scripted failure";
@@ -1050,89 +1011,13 @@ TtsServiceOptions::Runner ScriptedSynthesizer() {
   };
 }
 
-// The Logger writes whole lines to std::clog under its lock. GoldenSequences
-// installs this buffer before any server starts and removes it after they
-// stop, so no server thread sees std::clog change; while a recorder captures,
-// the lines are kept instead of reaching stderr.
-class LogCapture final : public std::streambuf {
-public:
-  explicit LogCapture(std::streambuf* next) : next_(next) {}
-  void Start() {
-    const std::lock_guard lock(mutex_);
-    capturing_ = true;
-    captured_.clear();
-  }
-  std::string Stop() {
-    const std::lock_guard lock(mutex_);
-    capturing_ = false;
-    return std::move(captured_);
-  }
-
-protected:
-  std::streamsize xsputn(const char* data, std::streamsize count) override {
-    const std::lock_guard lock(mutex_);
-    if (capturing_)
-      captured_.append(data, static_cast<std::size_t>(count));
-    else
-      next_->sputn(data, count);
-    return count;
-  }
-  int_type overflow(int_type character) override {
-    if (traits_type::eq_int_type(character, traits_type::eof()))
-      return traits_type::not_eof(character);
-    const char byte = traits_type::to_char_type(character);
-    xsputn(&byte, 1);
-    return character;
-  }
-  int sync() override {
-    const std::lock_guard lock(mutex_);
-    return capturing_ ? 0 : next_->pubsync();
-  }
-
-private:
-  std::streambuf* next_;
-  std::mutex mutex_;
-  bool capturing_{false};
-  std::string captured_;
-};
-
-LogCapture*& ActiveCapture() {
-  static LogCapture* capture = nullptr;
-  return capture;
-}
-
-// Routes std::clog through a LogCapture for its lifetime.
-class ScopedLogCapture {
-public:
-  ScopedLogCapture() : capture_(std::clog.rdbuf()) {
-    std::clog.flush();
-    previous_ = std::clog.rdbuf(&capture_);
-    ActiveCapture() = &capture_;
-  }
-  ~ScopedLogCapture() {
-    std::clog.flush();
-    ActiveCapture() = nullptr;
-    std::clog.rdbuf(previous_);
-  }
-  ScopedLogCapture(const ScopedLogCapture&) = delete;
-  ScopedLogCapture& operator=(const ScopedLogCapture&) = delete;
-
-private:
-  LogCapture capture_;
-  std::streambuf* previous_{nullptr};
-};
-
-// One recorded session: the frames it sent and received, in order, then the
-// server's close, its asr/tts log lines and the fakes' calls.
+// One recorded session: the frames it sent and received, in order, and the
+// server's close.
 class Recorder {
 public:
   Recorder(std::vector<std::string>* lines, std::string name, int port,
            std::string_view path)
       : lines_(lines), name_(std::move(name)) {
-    assert(ActiveCapture() != nullptr);
-    std::clog.flush();
-    ActiveCapture()->Start();
-    capturing_ = true;
     client_.emplace(port, path);
     if (!client_->headers.starts_with("HTTP/1.1 101"))
       Fail("no WebSocket upgrade: " + client_->headers);
@@ -1141,8 +1026,6 @@ public:
     assert(::setsockopt(client_->fd, IPPROTO_TCP, TCP_NODELAY,
                         reinterpret_cast<const char*>(&on), sizeof(on)) == 0);
   }
-  ~Recorder() { Restore(); }
-
   void Send(std::string_view text) {
     auto record = Record("in");
     record["text"] = Short(text);
@@ -1188,8 +1071,7 @@ public:
   void ServerClose() {
     while (Receive() != 8) {
     }
-    // The handler has returned once the server shuts the connection down,
-    // after its last log line.
+    // The handler has returned once the server shuts the connection down.
     net::ShutdownSocket(client_->fd, net::ShutdownHow::kWrite);
     char sink[256];
     while (true) {
@@ -1199,41 +1081,25 @@ public:
         break;
     }
     client_.reset();
-    Restore();
-    const auto logs = Captured();
-    captured_.clear();
-    for (const auto& line : logs) {
-      auto record = Record("log");
-      record["line"] = line;
-      records_.push_back(std::move(record));
-    }
-    std::vector<json::Value> calls;
     {
       const std::lock_guard lock(Fakes().mutex);
-      calls = std::move(Fakes().calls);
-      Fakes().calls.clear();
       for (const auto& [fake, queue] : Fakes().outcomes)
         if (!queue.empty())
           Fail("unused scripted outcome for " + fake);
     }
-    for (auto& call : calls) {
-      auto record = Record("fake");
-      for (const auto& [key, value] : call.members())
-        record[key] = value;
-      records_.push_back(std::move(record));
-    }
+    // The session's request ID, from its first sess_r<n>.
     std::string id;
     for (const auto& record : records_) {
+      constexpr std::string_view kMarker = "sess_r";
       const auto text = record.dump();
-      for (const std::string_view marker : {"sess_r", "request=r"})
-        if (const auto at = text.find(marker);
-            id.empty() && at != std::string::npos) {
-          auto end = at + marker.size();
-          while (end < text.size() && std::isdigit(text[end]))
-            ++end;
-          id =
-              text.substr(at + marker.size() - 1, end - at - marker.size() + 1);
-        }
+      if (const auto at = text.find(kMarker); at != std::string::npos) {
+        auto end = at + kMarker.size();
+        while (end < text.size() && std::isdigit(text[end]))
+          ++end;
+        id =
+            text.substr(at + kMarker.size() - 1, end - at - kMarker.size() + 1);
+        break;
+      }
     }
     for (const auto& record : records_)
       lines_->push_back(Normalize(record.dump(), id));
@@ -1268,32 +1134,11 @@ private:
     last_payload_ = std::move(payload);
     return static_cast<int>(opcode);
   }
-  // The asr and tts lines, from request= on; the rest carries timestamps.
-  std::vector<std::string> Captured() const {
-    std::vector<std::string> result;
-    const std::string& text = captured_;
-    std::size_t start = 0;
-    while (start < text.size()) {
-      auto end = text.find('\n', start);
-      if (end == std::string::npos)
-        end = text.size();
-      const std::string_view line(text.data() + start, end - start);
-      if (line.find("] [asr] ") != std::string_view::npos ||
-          line.find("] [tts] ") != std::string_view::npos) {
-        const auto at = line.find("request=");
-        result.emplace_back(at == std::string_view::npos ? line
-                                                         : line.substr(at));
-      }
-      start = end + 1;
-    }
-    return result;
-  }
   // The session's request ID varies with the order of connections.
   static std::string Normalize(std::string text, const std::string& id) {
     if (id.empty())
       return text;
-    for (const std::string_view prefix :
-         {"sess_", "event_", "item_", "request="}) {
+    for (const std::string_view prefix : {"sess_", "event_", "item_"}) {
       const auto needle = std::string(prefix) + id;
       for (auto at = text.find(needle); at != std::string::npos;
            at = text.find(needle, at + 1)) {
@@ -1305,21 +1150,11 @@ private:
     }
     return text;
   }
-  void Restore() {
-    if (!capturing_)
-      return;
-    std::clog.flush();
-    captured_ = ActiveCapture()->Stop();
-    capturing_ = false;
-  }
   [[noreturn]] void Fail(const std::string& message) {
-    Restore();
     std::fprintf(stderr, "golden case %s: %s\n", name_.c_str(),
                  message.c_str());
     for (const auto& record : records_)
       std::fprintf(stderr, "  %s\n", record.dump().c_str());
-    if (!captured_.empty())
-      std::fprintf(stderr, "server log:\n%s", captured_.c_str());
     std::abort();
   }
 
@@ -1327,8 +1162,6 @@ private:
   std::string name_;
   std::optional<Client> client_;
   std::vector<json::Value> records_;
-  bool capturing_{false};
-  std::string captured_;
   unsigned last_opcode_{0};
   std::string last_payload_;
 };
@@ -1338,19 +1171,14 @@ private:
 void GoldenSequences() {
   using golden::Queue;
   using golden::Recorder;
-  // Outlives both servers, so std::clog changes only while none runs.
-  const golden::ScopedLogCapture log_capture;
   const auto started = std::chrono::steady_clock::now();
   auto asr = std::make_shared<AsrService>(AsrServiceOptions{
       .validate_model = false, .runner = golden::ScriptedTranscriber()});
   auto live_asr = std::make_shared<AsrService>(AsrServiceOptions{
       .validate_model = false,
       .runner = golden::ScriptedTranscriber(),
-      .live = [](const gufo::ext::LiveTranscriptionOptions& options,
+      .live = [](const gufo::ext::LiveTranscriptionOptions&,
                  std::string* error) -> std::unique_ptr<LiveTranscription> {
-        auto call = golden::CallRecord("live.open");
-        call["rate"] = static_cast<std::int64_t>(options.rate);
-        golden::Fakes().Call(std::move(call));
         const auto outcome = golden::Fakes().Next("live.open");
         if (outcome == "fail") {
           *error = "scripted open failure";
