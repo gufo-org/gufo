@@ -27,6 +27,9 @@ struct ComponentCacheMetrics {
   double disk_enqueue_ms{};
   cache::ResourceSnapshot ledger;
   std::optional<cache::PersistenceQueueStats> persistence;
+  // Checkpoints evicted from RAM and lost instead of demoted to disk, since
+  // startup.
+  std::uint32_t dropped_demotions{};
   cache::SpillMetrics spill;
 };
 inline json::Value ComponentCacheJson(const ComponentCacheMetrics& value) {
@@ -91,6 +94,8 @@ inline json::Value ComponentCacheJson(const ComponentCacheMetrics& value) {
     queue["skipped_jobs"] = stats.skipped;
     queue["published_jobs"] = stats.completed;
     queue["failed_jobs"] = stats.failed;
+    queue["dropped_demotions"] =
+        static_cast<std::size_t>(value.dropped_demotions);
     queue["pending_jobs"] = stats.pending;
     queue["peak_pending_jobs"] = stats.peak_pending;
     // Queue capacities sum source ownership per job. The ledger above counts

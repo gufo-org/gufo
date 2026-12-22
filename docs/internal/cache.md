@@ -996,7 +996,9 @@ it prefers that copy within its pressure tier. Publication quarantine or
 retirement immediately removes that preference. A RAM-only victim can be
 queued for demotion from its retained payload, bypassing prompt spacing. Only
 one demotion can pin payload after logical removal; while it is occupied,
-further victims are dropped. Demotion remains optional and never waits for disk.
+further victims are dropped, logged as `persistence_skipped
+reason=demotion_pending` and counted in `dropped_demotions` (#2340). Demotion
+remains optional and never waits for disk.
 Grid checkpoints remain RAM-only. A victim whose tokens already have a disk
 checkpoint of the same input identity and purpose is not demoted. An example
 is the RAM copy a disk restore captures again. Writing it again would pin its
@@ -1004,6 +1006,18 @@ backing until the write ends, so the eviction would free nothing for the
 capture that caused it. A disk copy of another purpose does not count: disk
 eviction takes superseded generated copies first and keeps learned ones as
 forks.
+
+Several pending demotions were measured and rejected (#2340, December 2026).
+Each keeps its memory until its write ends, so the capture that needs memory
+evicts further checkpoints instead. Inkling-2-Mini stores about 0.3 GB per
+3,000-token checkpoint, and one capture often evicts several nearly equal
+ones. Six or twelve rotating conversations over a 1-6 GiB budget dropped 22-43
+checkpoints with one pending demotion. Up to four, within a quarter of the
+budget, dropped 22-40, and what reached disk still differed between equal runs.
+The share of prompt tokens prefilled after a restart fell by 1-5 points at
+3-6 GiB and did not fall at 1-2 GiB, where one of two 2 GiB runs also prefilled
+6% more before the restart. An eighth of the budget changed nothing beyond the
+spread between equal runs.
 
 Disk eviction removes superseded history before another conversation's last
 frontier. A generated frontier supersedes covered entries only after three
@@ -1166,7 +1180,7 @@ recency. Decoded images are cached as usual. `null` keeps the default, `true`.
 | `schema=component-cache-v1 event=disk_warm` | A request admitted while another prompt prefilled, or while others ran, found its checkpoint only on disk; a worker read its `bytes` into the page cache in `ms`. `skipped=floor` when free pages would drop below the host floor; `skipped=beside` when nothing else waited and the restore copies beside the running requests instead |
 | `event=disk_warm_wait` | The request waited `wait_ms` for that read (`read=1`) or for the scheduler to go idle (`read=0`) before restoring |
 | `schema=component-cache-v1 event=persistence_refused reason=min_step` | Debug level: a captured checkpoint is too close to an existing publication, as intended by the disk step; includes `checkpoint_id` and `tokens` |
-| `schema=component-cache-v1 event=persistence_skipped` | A checkpoint was not queued for writing to disk. `source`: `capture` (a disk capture), `checkpoint` (a RAM checkpoint written through) or `demotion` (a RAM checkpoint demoted under pressure, which is then dropped). `reason`: `disk_step` (captures only: another checkpoint landed within its disk step first), `pending_full` (every pending-write slot is taken) or `queue_refused` (the persistence queue declined it: stopped, a duplicate of a queued write, or no room); with `tokens` |
+| `schema=component-cache-v1 event=persistence_skipped` | A checkpoint was not queued for writing to disk. `source`: `capture` (a disk capture), `checkpoint` (a RAM checkpoint written through) or `demotion` (a RAM checkpoint demoted under pressure, which is then dropped; adds `checkpoint_id`, except after `pending_full` and `queue_refused`). `reason`: `demotion_pending` (demotions only: another demotion, `pending_checkpoint_id`, still holds its memory for its write), `allocation` or `error` (demotions only: the write's job could not be created), `disk_step` (captures only: another checkpoint landed within its disk step first), `pending_full` (every pending-write slot is taken) or `queue_refused` (the persistence queue declined it: stopped, a duplicate of a queued write, or no room); with `tokens` |
 | `schema=component-cache-v1 event=disk_write_awaited` | A cold acquire waited for disk writes that read its slot in place: the deepest-saving write's `tokens`, whether it is a prefix of the prompt (`own`), `writes` (in-place component writes, one per append-row component of each checkpoint), `checkpoints` (the checkpoints awaited), `limit_ms`, `waited_ms` and `outcome`: `published` (at least one awaited checkpoint is on disk), `failed` (none is; also a write that published and was evicted at once), `timeout` (none published within the limit), `cancelled`, `backoff` (skipped after a timeout) or `error` (the wait could not run; a warning with `error`) |
 | `schema=component-cache-v1 event=persistence_incomplete` | A queued disk write did not complete: it was superseded, its sources were retired, the write failed, or the queue stopped at shutdown. Reports `checkpoint_id` and `tokens` (0 when the cache no longer tracks the job), plus `reason=retired` when a cold acquire or a state reclaim discarded it before it started because it read the slot's retired rows in place |
 | `schema=component-cache-v1 event=persistence_refused reason=allocation` | The disk write's job metadata could not be allocated, for example because metadata filled the byte budget; the reply completes without that checkpoint |
@@ -1197,7 +1211,13 @@ when one does but no restorable boundary covers it;
 `cache_common_prefix_tokens` is then the longest agreement and
 `cache_checkpoint_tokens` the deepest compatible boundary.
 
-`usage.gufo.component_cache` adds `remapped_bytes` (restored bytes that took
+`usage.gufo.component_cache.global_persistence.dropped_demotions` counts the
+checkpoints evicted from RAM since startup that were lost instead of written to
+disk: those `persistence_skipped source=demotion` logs, and demotions whose
+queued write did not complete (`persistence_incomplete`). The queue's own
+`skipped_jobs`, `coalesced_jobs`, `superseded_jobs` and `failed_jobs` can count
+the same demotion. Generated checkpoints that no request used are dropped by
+design and not counted. `usage.gufo.component_cache` adds `remapped_bytes` (restored bytes that took
 no copy) and `shared_payload_bytes` (captured bytes that share their session's
 pages, part of `borrowed_capacity_bytes`).
 

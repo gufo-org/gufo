@@ -336,6 +336,30 @@ inline std::uint64_t PayloadBytes(const cache::Checkpoint& checkpoint) {
   return bytes;
 }
 
+// A checkpoint that was not queued for writing to disk.
+inline void LogPersistenceSkipped(const char* reason, std::size_t tokens,
+                                  const char* source,
+                                  cache::CheckpointId id = {},
+                                  cache::CheckpointId pending = {}) noexcept {
+  try {
+    auto line = std::string(
+                    "schema=component-cache-v1 event=persistence_skipped "
+                    "reason=") +
+                reason + " tokens=" + std::to_string(tokens) +
+                " source=" + source;
+    if (id.value)
+      line += " checkpoint_id=" + std::to_string(id.value);
+    if (pending.value)
+      line += " pending_checkpoint_id=" + std::to_string(pending.value);
+    Logger::Info("cache", line);
+  } catch (...) {
+  }
+}
+
+inline const char* PersistenceError(const std::exception& error) noexcept {
+  return dynamic_cast<const std::bad_alloc*>(&error) ? "allocation" : "error";
+}
+
 // Reports both tiers' checkpoints to the --cache-events log
 // (cache::CheckpointEventLog::Active). `model` and `digest` are the cache's
 // stock identity and digest, read once checkpoints exist.
