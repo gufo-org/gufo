@@ -274,6 +274,15 @@ fn model(declared: &Value, lock: &Value) -> Result<Model> {
     if parsed.iter().filter(|c| c.option == "--model").count() != 1 {
         return Err(fail(b"exactly one component must fill --model"));
     }
+    let drafts = parsed.iter().filter(|c| super::is_draft(c) && c.install != "optional");
+    let drafts: Vec<&str> = drafts.map(|c| c.role.as_str()).collect();
+    if drafts.len() > 1 {
+        let text = format!(
+            "only one draft model can be installed by default, not {}; make the others optional",
+            drafts.join(" and ")
+        );
+        return Err(fail(text.as_bytes()));
+    }
     // Components share the model directory: one path, one file.
     let files: Vec<&File> = parsed.iter().flat_map(|c| &c.files).collect();
     for (at, file) in files.iter().enumerate() {

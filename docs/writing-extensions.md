@@ -88,7 +88,9 @@ anything:
 - `models`: the weights `gufo model` can install, one entry per model. Each
   component names its role, the option its path fills (one fills `--model`),
   whether `install` treats it as `required`, `default` or `optional`, a
-  pinned Hugging Face `source` and `include`/`exclude` globs. Run
+  pinned Hugging Face `source` and `include`/`exclude` globs. At most one
+  draft model (`--dflash-model`, `--mtp-model` or `--dspark-model`) can be
+  `default` or `required`: the one that runs by default. Run
   `python3 tools/models/lock.py <extension-dir>` to pin every file's size and
   SHA-256 in `models.lock.json`; `gufo model` installs only locked files.
 - `packages`, `licenses`, `install_data`, `runtime_libraries`: what the build

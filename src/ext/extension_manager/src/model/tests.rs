@@ -182,6 +182,15 @@ fn catalog_validation_messages() {
         let text = good.replacen(from, to, 1);
         assert_eq!(message(parse_one(&text)), expected, "{to}");
     }
+    for (dflash, mtp) in [("default", "default"), ("required", "default")] {
+        assert_eq!(
+            message(parse_one(&drafting(dflash, mtp))),
+            "model d: only one draft model can be installed by default, not dflash and mtp; make the others optional"
+        );
+    }
+    for (dflash, mtp) in [("default", "optional"), ("optional", "optional")] {
+        assert_eq!(parse_one(&drafting(dflash, mtp)).unwrap().len(), 1);
+    }
     let stale = good.replacen(
         r#""files":[{"path":"a.bin""#,
         r#""include":["a"],"files":[{"path":"a.bin""#,
