@@ -200,7 +200,7 @@ gufo_extension_target(
 if(TARGET nemochonk_nano_coupled_test)
   add_test(NAME nemochonk_nano.coupled COMMAND nemochonk_nano_coupled_test)
   set_tests_properties(nemochonk_nano.coupled PROPERTIES
-    LABELS "hip;nemochonk_nano")
+    LABELS "hip;nemochonk-nano")
 endif()
 
 # GPU tool: prefill WMMA GEMMs: row invariance, accuracy against the decode
