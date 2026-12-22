@@ -44,12 +44,6 @@ fn validate_request(request: &Request) -> Result<(), ()> {
     Ok(())
 }
 
-#[cfg(test)]
-fn jsonl_bodies(input: &[u8]) -> Vec<&[u8]> {
-    input.split(|&byte| byte == b'\n').filter(|line| !line.is_empty()).collect()
-}
-
-#[cfg(any(windows, test))]
 fn crlf_to_lf(input: Vec<u8>) -> Vec<u8> {
     let mut output = Vec::with_capacity(input.len());
     let mut index = 0;
@@ -63,20 +57,9 @@ fn crlf_to_lf(input: Vec<u8>) -> Vec<u8> {
     output
 }
 
-#[cfg(any(windows, test))]
 fn crt_text_input(input: Vec<u8>) -> Vec<u8> {
     let end = input.iter().position(|&byte| byte == 0x1A).unwrap_or(input.len());
     crlf_to_lf(input[..end].to_vec())
-}
-
-#[cfg(windows)]
-fn text_input(input: Vec<u8>) -> Vec<u8> {
-    crt_text_input(input)
-}
-
-#[cfg(not(windows))]
-fn text_input(input: Vec<u8>) -> Vec<u8> {
-    input
 }
 
 /// Strips `getline`'s newline and, in CRT text mode, handles CRLF and Ctrl-Z.
@@ -150,8 +133,11 @@ fn report_error(error_value: &DecisionError) {
     error(&[&b"Error: "[..], &error_value.message, b"\n"]);
 }
 
-fn run_body(host: &impl Host, service: &DecisionService, body: &[u8]) -> Result<(), DecisionError> {
-    let response = host.decide(service, body);
+fn run_body(
+    decide: &mut impl FnMut(&[u8]) -> DecisionResponse,
+    body: &[u8],
+) -> Result<(), DecisionError> {
+    let response = decide(body);
     if response.report_timing {
         let timing = format_milliseconds(response.milliseconds);
         error(&[&b"Decision: "[..], timing.as_bytes(), b" ms\n"]);
@@ -167,7 +153,13 @@ fn run_body(host: &impl Host, service: &DecisionService, body: &[u8]) -> Result<
     }
 }
 
-fn run_requests(host: &impl Host, service: &DecisionService, request: &Request) -> i32 {
+/// Answers every body in the request input; `crt` applies the Windows CRT
+/// text-mode input rules (CRLF and Ctrl-Z).
+fn run_requests(
+    decide: &mut impl FnMut(&[u8]) -> DecisionResponse,
+    request: &Request,
+    crt: bool,
+) -> i32 {
     let mut input_reader: Box<dyn BufRead> = if request.request.is_empty() {
         Box::new(BufReader::new(std::io::stdin()))
     } else {
@@ -196,10 +188,10 @@ fn run_requests(host: &impl Host, service: &DecisionService, request: &Request) 
                 break;
             }
 
-            let more = normalize_line(&mut line_buffer, cfg!(windows));
+            let more = normalize_line(&mut line_buffer, crt);
 
             if !line_buffer.is_empty()
-                && let Err(error_value) = run_body(host, service, &line_buffer)
+                && let Err(error_value) = run_body(decide, &line_buffer)
             {
                 report_error(&error_value);
                 return error_value.code;
@@ -212,8 +204,8 @@ fn run_requests(host: &impl Host, service: &DecisionService, request: &Request) 
         let mut input = Vec::new();
         // istreambuf_iterator keeps the bytes read before a stream error.
         let _ = input_reader.read_to_end(&mut input);
-        let input = text_input(input);
-        if let Err(error_value) = run_body(host, service, &input) {
+        let input = if crt { crt_text_input(input) } else { input };
+        if let Err(error_value) = run_body(decide, &input) {
             report_error(&error_value);
             return error_value.code;
         }
@@ -236,7 +228,7 @@ fn execute(host: &impl Host, registry: &Registry, request: Request) -> i32 {
         Ok(service) => service,
         Err(error_value) => return report_error_and_code(error_value),
     };
-    let code = run_requests(host, &service, &request);
+    let code = run_requests(&mut |body| host.decide(&service, body), &request, cfg!(windows));
     host.decide_close(service);
     code
 }
@@ -379,10 +371,80 @@ mod tests {
         assert_eq!(windows, b"one");
     }
 
+    /// Runs `run_requests` over `input` as a request file and returns the
+    /// exit code and the bodies the service saw. A body `bad` fails with 2.
+    fn answer(input: &[u8], jsonl: bool, crt: bool) -> (i32, Vec<Vec<u8>>) {
+        let unique =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir()
+            .join(format!("gufo_decide_test_{}_{unique}.jsonl", std::process::id()));
+        std::fs::write(&path, input).unwrap();
+        let request = Request {
+            model: b"model".to_vec(),
+            mmproj: vec![],
+            request: path.to_string_lossy().as_bytes().to_vec(),
+            context: 8192,
+            jsonl,
+            provider_options: vec![],
+        };
+        let mut seen = Vec::new();
+        let code = run_requests(
+            &mut |body: &[u8]| {
+                seen.push(body.to_vec());
+                let result = if body == b"bad" {
+                    Err(DecisionError { message: b"rejected".to_vec(), code: 2 })
+                } else {
+                    Ok(b"{}".to_vec())
+                };
+                DecisionResponse { result, milliseconds: 1.0, report_timing: true }
+            },
+            &request,
+            crt,
+        );
+        std::fs::remove_file(&path).unwrap();
+        (code, seen)
+    }
+
     #[test]
-    fn jsonl_skips_only_empty_lines() {
-        assert_eq!(jsonl_bodies(b"one\n\ntwo\n"), vec![&b"one"[..], &b"two"[..]]);
-        assert_eq!(jsonl_bodies(b"\n"), Vec::<&[u8]>::new());
-        assert_eq!(jsonl_bodies(b"one\r\n"), vec![&b"one\r"[..]]);
+    fn jsonl_answers_each_nonempty_line_and_stops_at_the_first_error() {
+        let bodies = |items: &[&[u8]]| items.iter().map(|item| item.to_vec()).collect::<Vec<_>>();
+        assert_eq!(answer(b"one\n\ntwo", true, false), (0, bodies(&[b"one", b"two"])));
+        assert_eq!(answer(b"one\nbad\ntwo\n", true, false), (2, bodies(&[b"one", b"bad"])));
+        assert_eq!(answer(b"", true, false), (0, vec![]));
+        // POSIX getline keeps the CR; CRT text mode drops it and ends at Ctrl-Z.
+        assert_eq!(answer(b"one\r\n", true, false), (0, bodies(&[b"one\r"])));
+        assert_eq!(
+            answer(b"one\r\n\r\ntwo\x1athree\n", true, true),
+            (0, bodies(&[b"one", b"two"]))
+        );
+    }
+
+    #[test]
+    fn whole_input_is_one_body() {
+        assert_eq!(answer(b"a\r\nb\n", false, false), (0, vec![b"a\r\nb\n".to_vec()]));
+        assert_eq!(answer(b"a\r\nb\x1ac", false, true), (0, vec![b"a\nb".to_vec()]));
+        assert_eq!(answer(b"", false, false), (0, vec![vec![]]));
+    }
+
+    #[test]
+    fn missing_request_file_is_a_usage_error() {
+        let request = Request {
+            model: b"model".to_vec(),
+            mmproj: vec![],
+            request: b"/nonexistent/gufo/request.json".to_vec(),
+            context: 8192,
+            jsonl: false,
+            provider_options: vec![],
+        };
+        let mut called = false;
+        let code = run_requests(
+            &mut |_: &[u8]| {
+                called = true;
+                DecisionResponse { result: Ok(vec![]), milliseconds: 0.0, report_timing: false }
+            },
+            &request,
+            false,
+        );
+        assert_eq!((code, called), (2, false));
     }
 }
