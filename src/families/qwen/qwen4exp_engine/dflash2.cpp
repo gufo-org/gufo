@@ -325,7 +325,7 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
     Check(hipHostMalloc(reinterpret_cast<void**>(&D.h_in), 2 * S * sizeof(int),
                         kShared),
           "pinned");
-    D.h_out_bytes = R * (2 * sizeof(int) + d2::kTopK * 2 * sizeof(int));
+    D.h_out_bytes = R * (3 * sizeof(int) + d2::kTopK * 2 * sizeof(int));
     Check(hipHostMalloc(reinterpret_cast<void**>(&D.h_out), D.h_out_bytes,
                         kShared),
           "pinned");
@@ -762,7 +762,8 @@ void Dflash2::Propose(hipStream_t s, std::span<Request> req,
   const std::size_t hr = static_cast<std::size_t>(hrows);
   int* out_tok = reinterpret_cast<int*>(D.h_out);
   float* out_conf = reinterpret_cast<float*>(out_tok + hr);
-  int* out_ids = reinterpret_cast<int*>(out_conf + hr);
+  float* out_head = out_conf + hr;
+  int* out_ids = reinterpret_cast<int*>(out_head + hr);
   unsigned* out_mass = reinterpret_cast<unsigned*>(out_ids + hr * d2::kTopK);
   d2::SelectBatch sb{};
   sb.count = 0;
@@ -779,6 +780,7 @@ void Dflash2::Propose(hipStream_t s, std::span<Request> req,
     q.pa = D.panc_f + static_cast<std::size_t>(g) * d2::kRank;
     q.tokens = out_tok + o;
     q.conf = out_conf + o;
+    q.head = out_head + o;
     q.candidates = out_ids + o * d2::kTopK;
     q.mass = out_mass + o * d2::kTopK;
     q.n = req[g].n;
@@ -797,17 +799,12 @@ void Dflash2::Propose(hipStream_t s, std::span<Request> req,
     for (int j = 0; j < rq.n; ++j) {
       rq.tokens[j] = out_tok[o + j];
       rq.confidence[j] = out_conf[o + j];
-      rq.top[j] = rq.confidence[j];  // greedy draws the top candidate
+      rq.top[j] = out_head[o + j];
       if (rq.sampled || rq.constrained) {
         std::memcpy(rq.ids[j].data(), out_ids + (o + j) * d2::kTopK,
                     d2::kTopK * 4);
         std::memcpy(rq.mass[j].data(), out_mass + (o + j) * d2::kTopK,
                     d2::kTopK * 4);
-      }
-      if (rq.sampled) {
-        const std::uint32_t top =
-            *std::max_element(rq.mass[j].begin(), rq.mass[j].end());
-        rq.top[j] = static_cast<float>(top) / static_cast<float>(1U << 24);
       }
     }
   }

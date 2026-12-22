@@ -548,8 +548,10 @@ double CheckDequantRows(int type, std::mt19937& rng) {
 
 // d2::Select's sampled proposals: per draft, the 16 masses sum to 2^24,
 // the drawn candidate is where the running mass passes u * 2^24, and its
-// confidence is its mass; greedy picks are candidates with a confidence in
-// (0, 1]. Returns the violations.
+// confidence is its mass; greedy picks are candidates whose confidence, in
+// (0, 1], is the head's. The head's confidence ignores the sampling controls:
+// the first position, whose scores do not depend on a draw, has the same one
+// at every temperature. Returns the violations.
 int CheckSelect(std::mt19937& rng) {
   constexpr int K = d2::kTopK, R = d2::kRank, N = 7;
   std::normal_distribution<float> nd(0.f, 1.f);
@@ -576,7 +578,7 @@ int CheckSelect(std::mt19937& rng) {
   // The results land in host memory, as the drafter reads them.
   struct Results {
     int tok[N];
-    float conf[N];
+    float conf[N], head[N];
     int candidates[N * K];
     unsigned mass[N * K];
   };
@@ -584,6 +586,7 @@ int CheckSelect(std::mt19937& rng) {
   Hip(hipHostMalloc(reinterpret_cast<void**>(&out), sizeof(Results),
                     hipHostMallocMapped | hipHostMallocCoherent));
   int bad = 0;
+  float first = 0.f;
   for (const float temp : {0.f, 0.6f, 1.f, 1.5f}) {
     d2::SelectBatch b{};
     b.count = 1;
@@ -596,6 +599,7 @@ int CheckSelect(std::mt19937& rng) {
     q.pa = static_cast<const float*>(da);
     q.tokens = out->tok;
     q.conf = out->conf;
+    q.head = out->head;
     q.candidates = out->candidates;
     q.mass = out->mass;
     q.n = N;
@@ -611,6 +615,9 @@ int CheckSelect(std::mt19937& rng) {
     const auto& conf = out->conf;
     const auto& mass = out->mass;
     bad += !std::equal(ids.begin(), ids.end(), out->candidates);
+    if (temp == 0.f)
+      first = out->head[0];
+    bad += out->head[0] != first;
     for (int j = 0; j < N; ++j) {
       int pick = -1;
       for (int c = 0; c < K; ++c)
@@ -620,7 +627,7 @@ int CheckSelect(std::mt19937& rng) {
       if (pick < 0)
         continue;
       if (temp == 0.f) {
-        bad += !(conf[j] > 0.f && conf[j] <= 1.f);
+        bad += !(conf[j] > 0.f && conf[j] <= 1.f) || conf[j] != out->head[j];
         continue;
       }
       std::uint64_t total = 0, before = 0;

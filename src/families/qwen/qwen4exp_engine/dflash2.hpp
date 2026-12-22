@@ -144,10 +144,12 @@ public:
   /// the candidates come from the draft vocabulary (Target::prefix and the
   /// session's table) instead of the whole head; a batch scores the whole
   /// head unless every request may take the subset (a sampled request shares
-  /// a batch only with requests of its own `subset`). `top` is each
-  /// position's largest candidate probability, fixed before its draw: a
-  /// sampled width may depend on it but not on `confidence` (the drawn
-  /// token's), or the verified tokens stop following the target.
+  /// a batch only with requests of its own `subset`). `top` is the
+  /// drafter's probability of each position's best candidate, before the
+  /// sampling controls (top-p leaves most positions a single candidate, sure
+  /// or not) and before its draw: a sampled width may depend on it but not on
+  /// `confidence` (the drawn token's), or the verified tokens stop following
+  /// the target.
   struct Request {
     State* st = nullptr;
     std::int32_t anchor = 0;

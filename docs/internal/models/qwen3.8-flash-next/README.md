@@ -175,11 +175,13 @@ in one launch, radix top-k, the candidate-path selector).
   request's temperature, top-p and min-p, as exact 2^24-unit masses, and the
   target verifies them with the MTP path's block verification and residual
   correction: the output distribution is the target's.
-- **Width.** `dflash2_policy.hpp`: the drafter's probability of each draft,
-  through a per-session acceptance calibration (priors measured on this
-  drafter with every draft verified, updated by every observed draft), gives each prefix's survival; the width
-  maximises expected tokens per cost with a fixed measured table of
-  verification costs by rows, sessions and context (this model's
+- **Width.** `dflash2_policy.hpp`: the drafter's probability of its best
+  candidate at each position, before the sampling controls, through a
+  per-session acceptance calibration (priors measured on this drafter with
+  every draft verified, updated by every observed draft), gives each prefix's
+  survival; the width maximises the session's long-run tokens per cost
+  (`ChooseDflash2WidthAtRate`) with a fixed measured table of verification
+  costs by rows, sessions and context (this model's
   `ModelTraits::dflash2_policy`, `src/models/qwen38_flash_next/traits.cpp`) (never timings, so seeded
   sampled requests replay). Context costs little here: at 30K tokens a
   session's verification pass takes about 1 ms more at any width. Batched steps add rows one at a time to the

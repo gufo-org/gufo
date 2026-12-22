@@ -69,41 +69,30 @@ constexpr qwen4exp::MtpSurvival kMtpSurvival{.bias = -0.68F,
                                              .verify = 0.24F,
                                              .draft = 0.50F};
 
-// RadixArk's DFlash2 drafter (Q4_K_M), gfx1151, UD-Q4_K_XL target. Costs
-// measured 2026-12-05 with HTTP decode at short context: 6 prompts x 256
-// tokens at fixed widths 0..7, each twice (0..7, then 7..0), the client's
-// decode window over the verification steps: 19.32, 22.26, 25.17, 27.90,
-// 30.54, 32.99, 35.91 and 39.79 ms for 1..8 rows, against 17.52 ms per AR
-// token: the drafter's pass takes 1.80 ms and each further row about 2.9 ms.
+// RadixArk's DFlash2 drafter (Q4_K_M), gfx1151, UD-Q4_K_XL target. One
+// session's costs are the mean cycles of served requests at short context
+// (2026-12-22, 2,500 cycles, adaptive widths): 17.0, 18.9, 20.7, 22.4, 24.3,
+// 26.1, 27.6 and 29.7 ms for 1..8 rows, 1.6 ms of them the drafter's pass.
 // Several sessions' passes were not measured on Qwen4: Flash-Next's, scaled
-// by the one-row ratio (the drafter's by the drafter's). Priors measured with
-// every draft verified: 12 prompts (English and Korean chat, code, math,
-// translation) x 384 tokens, thinking off, greedy (3,909 drafts), smoothed to
-// rise with the bin; bins without data interpolated. The sampled prior is
-// measured at the default sampling (temperature 1, top-k 20, top-p 0.95;
-// 2026-12-09): 12 other prompts, 512 tokens thinking on and 384 off (10,027
-// observed drafts, the kept ones and the first rejected), pooled where a
-// later bin fell below an earlier one. The former prior, measured at
-// temperature 0.7 and top-p 0.8, was 0.34 where 0.50-0.72 are kept and 0.79
-// in the last bin (91% kept), so sampled widths stayed too short. The long-run
-// rate rule replayed traces of every position's acceptance (6 prompts, greedy)
-// at 95.7 -> 96.8 tokens/s; measured, 95.5 -> 96.7 greedy and 94.4 -> 95.9
-// sampled (5 seeds).
+// by the one-row ratio of 2026-12-05 (the drafter's by the drafter's). Priors
+// measured the same day with every draft verified: 20 prompts (chat, code,
+// maths, tool calls; English, German and Spanish) x 320 tokens, thinking on
+// and off, greedy and at the default sampling of each mode.
 constexpr double kFromFlashNext = 17.52 / 31.6;
 constexpr qwen4exp::Dflash2PolicyTable kDflash2Policy{
-    .one = {0.0, 17.52, 20.46, 23.37, 26.10, 28.74, 31.19, 34.11, 37.99},
-    .base = {0.0, 31.6 * kFromFlashNext, 46.8 * kFromFlashNext,
-             53.4 * kFromFlashNext, 65.0 * kFromFlashNext,
-             76.7 * kFromFlashNext, 85.6 * kFromFlashNext,
-             94.5 * kFromFlashNext, 95.5 * kFromFlashNext},
+    .one = {0.0, 15.4, 17.3, 19.1, 20.8, 22.7, 24.5, 26.0, 28.1},
+    .base = {0.0, 15.4, 46.8 * kFromFlashNext, 53.4 * kFromFlashNext,
+             65.0 * kFromFlashNext, 76.7 * kFromFlashNext,
+             85.6 * kFromFlashNext, 94.5 * kFromFlashNext,
+             95.5 * kFromFlashNext},
     .slope = {4.8 * kFromFlashNext, 4.5 * kFromFlashNext,
               4.15 * kFromFlashNext},
-    .draft = 1.80,
+    .draft = 1.6,
     .draft_per_session = 0.49,
-    .greedy_prior = {0.05, 0.08, 0.08, 0.21, 0.26, 0.35, 0.46, 0.55, 0.66, 0.80,
-                     0.84, 0.92, 0.97, 0.994},
-    .sampled_prior = {0.20, 0.20, 0.20, 0.30, 0.33, 0.41, 0.46, 0.50, 0.61,
-                      0.72, 0.81, 0.81, 0.86, 0.91},
+    .greedy_prior = {0.10, 0.10, 0.17, 0.25, 0.36, 0.45, 0.53, 0.63, 0.72, 0.83,
+                     0.91, 0.95, 0.97, 0.995},
+    .sampled_prior = {0.14, 0.14, 0.21, 0.29, 0.37, 0.43, 0.49, 0.60, 0.69,
+                      0.81, 0.89, 0.94, 0.97, 0.995},
     .long_run_rate = true,
 };
 

@@ -114,9 +114,9 @@ read the same K/V rows.
   Flash-Next's drafters are non-causal). Causal against non-causal, mixed
   read: 5.81 against 5.50.
 - Widths: a session's own widths maximise its long-run rate
-  (`ChooseDflash2WidthAtRate`, `Dflash2Rate`; this model's
+  (`ChooseDflash2WidthAtRate`, `Dflash2Rate`;
   `Dflash2PolicyTable::long_run_rate`) instead of each cycle's tokens per
-  cost, which Flash-Next keeps. Traces of every position's acceptance (all drafts
+  cost. Traces of every position's acceptance (all drafts
   verified, one token kept per step) replay any width rule offline with the
   measured costs; the replay matched measured runs within 0.5 tokens/s and
   priced the rate rule at +1.1 %, measured +1.3 % greedy and +1.6 % sampled

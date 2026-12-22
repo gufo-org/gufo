@@ -37,7 +37,8 @@ class Dflash2Calibration {
 public:
   static constexpr std::size_t kBins = 14;
   /// The model's measured priors (Dflash2PolicyTable): greedy or sampled.
-  /// Sampled positions are binned by their top candidate's probability.
+  /// Positions are binned by the drafter's probability of its best candidate
+  /// (Dflash2::Request::top).
   Dflash2Calibration(const Dflash2PolicyTable& table, bool sampled)
       : Dflash2Calibration(sampled ? table.sampled_prior : table.greedy_prior) {
   }

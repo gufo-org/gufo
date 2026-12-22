@@ -174,6 +174,7 @@ struct SelectSeq {
   // Results, in memory the host reads.
   int* tokens;      // [7]
   float* conf;      // [7]
+  float* head;      // [7] max softmax(score), whatever the temperature
   int* candidates;  // [7][16] ids
   unsigned* mass;   // [7][16] (greedy: the softmax masses)
   int n;

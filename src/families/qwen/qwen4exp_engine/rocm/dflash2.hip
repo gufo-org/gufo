@@ -868,22 +868,22 @@ __global__ void __launch_bounds__(256) k_select(float cap, SelectBatch b) {
         mx = fmaxf(mx, __shfl_xor(mx, o, 32));
       // the first candidate with the best score
       const int best = __ffsll((long long)__ballot(sc == mx && l < kTopK)) - 1;
+      const float e = __expf(sc - mx);
+      float es = 0.f;
+      for (int x = 0; x < kTopK; ++x)
+        es += __shfl(e, x, 32);
       int tok;
       float conf;
       int chosen;
       if (q.temperature <= 0.f) {
-        const float e = __expf(sc - mx);
-        float zs = 0.f;
-        for (int x = 0; x < kTopK; ++x)
-          zs += __shfl(e, x, 32);
         tok = q.ids[j * kTopK + best];
-        conf = 1.f / zs;
+        conf = 1.f / es;
         chosen = best;
         // every candidate's mass: a grammar may draft another one
         // (Session::D2Constrain)
         if (l < kTopK)
           q.mass[j * kTopK + c] =
-              (unsigned)fminf(e / zs * (float)(1u << 24), (float)(1u << 24));
+              (unsigned)fminf(e / es * (float)(1u << 24), (float)(1u << 24));
       } else {
         // rank in score order (stable: candidate index among ties)
         int rank = 0;
@@ -947,6 +947,7 @@ __global__ void __launch_bounds__(256) k_select(float cap, SelectBatch b) {
       if (l == 0) {
         q.tokens[j] = tok;
         q.conf[j] = conf;
+        q.head[j] = 1.f / es;
         pred = chosen;
       }
     }
