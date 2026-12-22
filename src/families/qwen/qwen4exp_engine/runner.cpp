@@ -672,11 +672,12 @@ public:
     if (qfn.position() >= max_context_) {
       return {.stop = true, .piece = {}};
     }
-    const auto logits = qfn.session().Logits();
+    const auto logits = qfn.session().Logits(sampler);
     if (logits.empty()) {
       throw std::runtime_error(Named(*model_, "token selection has no logits"));
     }
     const auto token = static_cast<std::int32_t>(sampler.Sample(logits));
+    qfn.session().ExpectSelection(sampler, token);
     const bool stop = EndsTurn(qfn, *model_, token);
     return {.stop = stop,
             .token = static_cast<TextRunnerToken>(token),

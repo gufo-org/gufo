@@ -296,14 +296,13 @@ std::shared_ptr<Model> Model::Load(
       m->draft_subset_ = true;
     }
   }
-  // Speculative decode steps (Session::DecodeStep, which serving runs only
-  // with a drafter) screen the output head for greedy and top-k selections
+  // Decode steps (Session::DecodeStep, and Evaluate after ExpectSelection)
+  // screen the output head for greedy and top-k selections
   // (Executor::Forward's screen_top): its planar layout, in its own bytes.
   // The conversion follows every load-time copy of its rows (draft tables,
   // the drafter's Q2_K head); the drafter rescores the planar rows.
   std::string planar_error;
-  const bool planar_head = (m->device_->has_mtp() || dflash) &&
-                           m->builtin_traversal_ &&
+  const bool planar_head = m->builtin_traversal_ &&
                            m->device_->PlanarHeadEligible(&planar_error);
   if (!planar_error.empty()) {
     AssignError(error_msg, planar_error);
@@ -944,9 +943,20 @@ bool Session::Feed(std::span<const std::int32_t> tokens, std::string* error_msg,
         rest.size()));
     if (D2Enabled())
       exec.ClearDflashFeatures(prefill);
+    // Only a decoded token's row feeds an announced selection.
+    const bool screen = !prefill && expected_top_ != 0;
     if (!exec.Forward(*session_, chunk_rows, 1, MutableLogits(), mode,
-                      error_msg, views, next)) {
+                      error_msg, views, next, screen ? expected_top_ : 0,
+                      screen ? std::span<const std::int32_t>(expected_exact_)
+                             : std::span<const std::int32_t>{})) {
       return false;
+    }
+    if (screen) {
+      logits_screened_ = exec.ScreenedPass();
+      logits_screened_row_ = 0;
+      logits_screened_top_ = expected_top_;
+      logits_screened_exact_ = std::move(expected_exact_);
+      expected_top_ = 0;
     }
     for (auto* view : views)
       D2CheckpointWindow(*view, tokens_.size());
@@ -1183,6 +1193,19 @@ bool Session::ScreenedLogitsServe(const sampling::SamplerState& sampler) const {
     return std::ranges::binary_search(logits_screened_exact_,
                                       static_cast<std::int32_t>(penalty.token));
   });
+}
+
+void Session::ExpectSelection(const sampling::SamplerState& sampler,
+                              std::int32_t token) {
+  expected_top_ = ScreenTop(sampler);
+  expected_exact_ = ScreenExact(sampler, std::span(&token, 1));
+}
+
+std::span<const float> Session::Logits(
+    const sampling::SamplerState& sampler) const {
+  if (valid_ && logits_screened_ != 0 && ScreenedLogitsServe(sampler))
+    return logits_;
+  return Logits();
 }
 
 bool Session::CompleteLogits(std::string* error_msg) const {

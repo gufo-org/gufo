@@ -354,6 +354,12 @@ public:
       std::string* error_msg = nullptr, double* capture_ms = nullptr);
   [[nodiscard]] bool Evaluate(std::int32_t token,
                               std::string* error_msg = nullptr);
+  /// Announces that the caller evaluates `token` next and selects from its
+  /// row with `sampler` once that has accepted it: the pass may then screen
+  /// the output head. Logits(sampler) reads such a row; any other reader
+  /// still gets the full one.
+  void ExpectSelection(const sampling::SamplerState& sampler,
+                       std::int32_t token);
   struct DecodeResult {
     std::vector<std::int32_t> tokens;
     bool stop{false};
@@ -428,6 +434,10 @@ public:
     return valid_ && CompleteLogits(nullptr) ? std::span<const float>(logits_)
                                              : std::span<const float>{};
   }
+  /// The frontier's logits for `sampler`'s selection: a screened row as it
+  /// is when it serves the selection, the full logits otherwise.
+  [[nodiscard]] std::span<const float> Logits(
+      const sampling::SamplerState& sampler) const;
   [[nodiscard]] std::uint32_t Position() const noexcept;
   [[nodiscard]] std::uint32_t ContextSize() const noexcept;
   [[nodiscard]] std::span<const std::int32_t> Tokens() const noexcept {
@@ -620,6 +630,9 @@ private:
   std::uint32_t logits_screened_row_{0};
   std::uint32_t logits_screened_top_{0};
   std::vector<std::int32_t> logits_screened_exact_;  ///< its exact tokens
+  /// ExpectSelection's screen for the next evaluated token.
+  std::uint32_t expected_top_{0};
+  std::vector<std::int32_t> expected_exact_;
   /// The screened logits_ serve `sampler`'s selection.
   [[nodiscard]] bool ScreenedLogitsServe(
       const sampling::SamplerState& sampler) const;
