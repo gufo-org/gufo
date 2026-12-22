@@ -327,9 +327,9 @@ pub(crate) fn run_collection(
 
 #[cfg(any(windows, test))]
 fn crt_text_output_bytes(content: &[u8]) -> Vec<u8> {
-    let end = content.iter().position(|&byte| byte == 0x1A).unwrap_or(content.len());
-    let mut output = Vec::with_capacity(end.saturating_mul(2));
-    for &byte in &content[..end] {
+    // Text-mode writes expand LF to CRLF; only reads stop at Ctrl-Z.
+    let mut output = Vec::with_capacity(content.len().saturating_mul(2));
+    for &byte in content {
         if byte == b'\n' {
             output.push(b'\r');
         }
@@ -356,15 +356,8 @@ pub(crate) fn write_output(content: &[u8], output: &[u8]) {
     if output.is_empty() {
         return;
     }
-    match std::fs::write(crate::args::os_string(output), &content) {
-        Ok(()) => {}
-        Err(error) => {
-            let mut message = b"Warning: could not write output to file: ".to_vec();
-            message.extend_from_slice(output);
-            message.push(b'\n');
-            let _ = error;
-            eprint!("{}", String::from_utf8_lossy(&message));
-        }
+    if std::fs::write(crate::args::os_string(output), &content).is_err() {
+        error(&[b"Warning: could not write output to file: ", output, b"\n"]);
     }
 }
 
@@ -542,9 +535,11 @@ mod tests {
         let path = std::env::temp_dir()
             .join(format!("gufo_test_output_{}_{unique}.txt", std::process::id()));
 
-        // The real branch: write_output must create the file with the content.
+        // The real branch: write_output must create the file with the content,
+        // in text mode as the old `std::ofstream` wrote it (CRLF on Windows).
         write_output(content, path.to_string_lossy().as_bytes());
-        assert_eq!(std::fs::read(&path).unwrap(), content);
+        let expected: &[u8] = if cfg!(windows) { b"test output\r\n" } else { content };
+        assert_eq!(std::fs::read(&path).unwrap(), expected);
         std::fs::remove_file(&path).unwrap();
 
         let rejected =
@@ -559,8 +554,8 @@ mod tests {
     }
 
     #[test]
-    fn crt_text_output_translates_newlines_and_stops_at_ctrl_z() {
-        assert_eq!(crt_text_output_bytes(b"one\ntwo\x1aignored"), b"one\r\ntwo");
+    fn crt_text_output_translates_newlines_and_keeps_ctrl_z() {
+        assert_eq!(crt_text_output_bytes(b"one\ntwo\x1akept"), b"one\r\ntwo\x1akept");
         assert_eq!(crt_text_output_bytes(b"one\r\n"), b"one\r\r\n");
     }
 
