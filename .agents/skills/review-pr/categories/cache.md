@@ -67,17 +67,17 @@ over ~300 lines to deep mode.
   startup, and failed recovery sync (#504, #509).
 - **Repeat flaky-prone tests.** Run `cache_streaming_test` 20 times, as
   `review-checks.json` asks (#1271, #1283).
-- **Functional suites.**
-  - Run Flash-Next AR and MTP, plus Qwen 27B AR and DFlash2 when shared code
-    changes. Confirm the loaded mode and actual drafts.
-  - Suites: `cache`, `long-context`, `cache-depth`, `cache-concurrency`,
-    `state-edges`, and `cache-rotation` and `cache-shared-prefix` at
-    `--context 32768`.
-  - Run `cache-bridge` and `cache-pressure` with `--cache-ram-bytes
-    2147483648` (#466, #540, #573).
-- **Timing.** Matched main/PR runs with paired requests, judged per request
-  at the `AGENTS.md` thresholds. Inconclusive stays inconclusive (#369, #466,
-  #1183).
+- **Functional suites.** Devlab runs the cache suites its plan selects for
+  the affected models. Run locally only what the plan defers or leaves out
+  and the diff reaches: Flash-Next AR and MTP, Qwen 27B AR and DFlash2 for
+  shared code; `cache`, `long-context`, `cache-depth`, `cache-concurrency`,
+  `state-edges`, `cache-rotation` and `cache-shared-prefix` at `--context
+  32768`; `cache-bridge` and `cache-pressure` with `--cache-ram-bytes
+  2147483648` (#466, #540, #573). Confirm the loaded mode and actual drafts.
+- **Timing.** Devlab's paired arms judge stock phases. Run your own matched
+  main/PR timing only for a timing claim or a history the arms do not
+  replay, judged per request at the `AGENTS.md` thresholds. Inconclusive
+  stays inconclusive (#369, #466, #1183).
 - **Disk and pressure changes.**
   - A restart and SIGKILL replay on deep history (#573).
   - A disk tier at scale (#1121).

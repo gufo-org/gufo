@@ -16,6 +16,9 @@ ext-api, Windows layout or commits; it applies them.
 
 Run these in order unless the request says otherwise. "Validate" or "check
 this PR" alone means steps 1-6 and a report, with no approval or merge.
+Log each step to the [cost report](#cost-report) as you go: start it before
+reading the PR, record the triage, and switch the phase whenever your
+activity changes.
 
 1. **Read and triage.**
    - Run `gh pr view <n> -R gufo-org/gufo --json
@@ -34,7 +37,9 @@ this PR" alone means steps 1-6 and a report, with no approval or merge.
 2. **Read the category files** that triage selected, before touching code.
    Each file has a "Check in the diff" list and an "Evidence" list. Skip the
    sections that do not apply; for example, model.md has separate sections
-   for new models and for features in an existing model.
+   for new models and for features in an existing model. An Evidence item that
+   CI or Devlab already runs on the head is delegated, not repeated (see
+   [What CI and Devlab cover](#what-ci-and-devlab-cover)).
 3. **Claim.**
    - Post `I'm reviewing this PR (<categories>, <depth>).`
    - Run `gh pr edit <n> --add-reviewer <login> --add-assignee <login>`, where
@@ -62,9 +67,22 @@ this PR" alone means steps 1-6 and a report, with no approval or merge.
      a branch to cherry-pick.
    - Run `check-format.py` on a checkout of the exact commit you push, not on
      a working copy that holds extra local changes.
-7. **Close the review** with one of three [outcomes](#outcomes).
+7. **Close the review** with one of three [outcomes](#outcomes). Do not wait
+   for CI or Devlab: auto-merge waits on the required checks, and a failure
+   that arrives later is a new task. Cite a check only if it has already
+   finished on the head you reviewed. Append the cost report to the review
+   body.
 8. **Clean up.** Remove temporary workspaces, worktrees, refs and `/tmp`
    leftovers from aborted tests.
+
+### Time budget
+
+Active work, not counting waits the request asked for: light 20 minutes,
+standard 1 hour, deep 3 hours. On reaching the budget, stop and report what
+is verified, what is left and what each remaining step could find; continue
+only after the user (or the orchestrating agent) agrees. Blocking findings
+come mostly from reading the diff, reverted-fix tests, removed gates,
+targeted tests and reviewer passes; spend the budget there first.
 
 ### Outcomes
 
@@ -83,7 +101,8 @@ this PR" alone means steps 1-6 and a report, with no approval or merge.
   4. Run `gh pr edit <n> --add-label waiting-ci-to-prod --add-label devlab`,
      plus `ext-api` when the PR touches the promised extension surface.
   5. Run `gh pr merge <n> --auto --squash`.
-  6. Confirm with `gh pr view <n> --json reviewDecision,labels,autoMergeRequest`.
+  6. Confirm with `gh pr view <n> --json reviewDecision,labels,autoMergeRequest`,
+     then stop. Do not watch the checks.
 - **Comment.** You fixed and pushed the blockers, but a should-fix item stays
   with the author, a decision belongs to the user, or a performance or quality
   claim is unverified.
@@ -196,9 +215,9 @@ Rules beyond the table:
 Size the effort by risk. Line counts mean the whole PR, without tests.
 
 - **Light:** docs, CI-only changes, or under ~100 lines in one category with
-  low Review-guide risk. Read the diff and run the gates. Still remove each
-  new gate and run the negative controls; skip only the extra runs (A/B,
-  functional suites) that the diff cannot affect.
+  low Review-guide risk. Read the diff; CI runs the gates. Still remove each
+  new gate and run the negative controls; skip the extra runs (A/B,
+  functional suites).
 - **Standard:** the default flow with the category evidence.
 - **Deep:** use [deep mode](#deep-mode) for any of:
   - high Review-guide risk;
@@ -274,19 +293,77 @@ of continuing.
 
 When asked for a deep review, or after a large fix round:
 
-- Run three independent review passes on the pushed head. Use separate
-  reviewer agents when your tool supports them; otherwise run three passes
-  yourself, each starting again from the diff and these files rather than
-  from your earlier notes. Give each pass the PR number, the diff range, this
-  file and the selected category files, but not your own conclusions.
-- Fix what they confirm, push, and repeat until a round returns nothing or
-  only nits. Report each round.
+- Run three independent review passes on the rebased head. Use separate
+  reviewer agents when your tool supports them, started in the background
+  before your own validation so they run alongside it; otherwise run three
+  passes yourself, each starting again from the diff and these files rather
+  than from your earlier notes. Give each pass the PR number, the diff range,
+  this file and the selected category files, but not your own conclusions.
+- Fix what they confirm, push, and run one more round on the fixed head.
+  Run a third round only if the second still found a blocker. Report each
+  round.
 - When a contributor answers an earlier review, the next round re-lists only
   the points still open, keeping their original numbers.
 
 ## Validation
 
-Measure only what the diff can affect.
+Measure only what the diff can affect, and only what CI and Devlab do not
+already check on the head.
+
+### What CI and Devlab cover
+
+Every PR head gets these, and auto-merge waits on the required ones:
+
+- **Hosted:** `nix flake check` (format, docs, layout, ext-api, the CPU CTest
+  selection), the Linux package and checked builds, the GPU test compile,
+  Windows package, CPU checks and extension contracts, and the PR title check.
+- **Devlab** (`devlab/functional`, advisory): the GPU CTest labels and
+  functional suites that `tests/functional/devlab_plan.py` selects for the
+  changed files, on each affected model's representative, plus paired
+  main/candidate timing arms that flag a phase more than 5% and 10 ms slower
+  in every repeat. Run `python3 tests/functional/devlab_plan.py --repo . --base
+  <main> --head <sha> --output plan.json` (seconds, no GPU) to see which
+  models, suites, `deferred`/`release_only` groups and CTest labels it will
+  run.
+
+Do not repeat these locally. Run locally only the tests of code you change,
+the new tests with the fix reverted, removed-gate checks, `check-format.py`
+on your own fix commits, and checks for paths the plan does not reach. When
+correctness rests on Devlab, say so in the review.
+
+### When to use the GPU
+
+Run model or GPU work only when at least one applies, and only for that item:
+
+- the PR claims a speed, memory or quality change (Devlab timing only flags
+  slowdowns and cannot confirm a gain);
+- the path is outside Devlab: TP pairs, NPU designs, a model or mode missing
+  from the plan, or a fork PR whose runs you will not approve;
+- request grouping, batching or scheduling changes (see below);
+- new device, pinned or GTT memory: measure it once at the PR's worst
+  setting (#1808);
+- kernel numerics change: compare against an oracle and main (#1781); a
+  functional suite cannot see a precision loss.
+
+Otherwise do not load a model. Never re-measure a Devlab timing flag yourself:
+its confirmation pairs already decide it.
+
+- **Boundary smoke first.** Before any sweep, send one request at each size
+  the code branches on (chunk, page, 1,024-token prefill, rank caps). In
+  #1996 a 15-hour sweep found what one long prompt would have.
+- **One A/B round.** One alternating round (main, PR, PR, main) on the shape
+  the claim names. Add a round only when the first is within noise and the
+  claim matters; otherwise mark it inconclusive and use the Comment outcome.
+  Do not add a second shape unless it takes a different code path.
+- **Flake fixes.** Make the failure deterministic (fault injection such as an
+  `strace` delay, `taskset`, a disk writer) and show one before and after;
+  no stress matrices (#2308).
+- **Re-reviews and stacks.** A re-review covers the diff since the last
+  reviewed head and the open points. Reuse earlier evidence when the paths it
+  covered did not change. In a stack, measure once at the top and do not wait
+  for lower PRs to merge.
+
+### Running checks
 
 - **Pick targets.** Use `tests/functional/impact.py --repo . --base main
   --head <sha>` and the Review guide. The guide lists every component that
@@ -301,17 +378,9 @@ Measure only what the diff can affect.
 
 **No GPU, no model, or not the PR's quant on the host.** Check the hardware
 and what is installed first (`gufo` model directories and the model lock).
-Without a gfx1151 GPU, run the CPU tests and gates, and treat every GPU check
-like a missing model below.
-
-- If the category asks for GPU functional suites that cannot run locally,
-  correctness may rest on the required `devlab/functional` check, which
-  auto-merge waits for. First check that Devlab actually exercises the new
-  path, e.g. concurrency, the PR's model row and mode. If it does not, its
-  green check is no evidence for the feature.
-- Measure on the quant you have and say which one.
-- Performance or quality claims cannot rest on Devlab, because its timing is
-  advisory. Mark them unverified, and close with the Comment outcome.
+Measure on the quant you have and say which one. A GPU item from
+[When to use the GPU](#when-to-use-the-gpu) that cannot run anywhere is
+unverified: say so and close with the Comment outcome.
 
 The checks:
 
@@ -348,13 +417,15 @@ The checks:
     repeated prompts from cache, so the concurrent phase never runs the
     grouped pass it is meant to check (#1776).
 - **Functional suites.**
-  - Run the affected model and modes from `tests/functional/` and confirm
-    drafts actually ran.
-  - Do not rerun a suite that Devlab already passed on this head.
+  - Devlab runs the suites its plan selects; do not run them locally.
+  - Run a suite yourself only for a model, mode or concurrency the plan does
+    not reach, or when your own fix changes that path; confirm drafts ran.
   - For agent-loop or tool-call changes, run a short smoke test with
     `tests/functional/pi_agent.py` and read the tool results. It needs the
     `pi` agent installed; if it is missing, say so under "Not run".
-- **Repository gates.** Run the ones the diff touches. They need no GPU:
+- **Repository gates.** Hosted CI runs all of them on every head; run one
+  locally only on your own fix commits, or to reproduce a CI failure. They
+  need no GPU:
   - `check-format.py`, `check-source-layout.py`, `check-docs.py`;
   - `check-extension-api.py`, with `--write` after header changes;
   - `check-rust-workspace.py`, `check-rust-abi.py`;
@@ -370,7 +441,8 @@ The checks:
     for example `systemd-run --user --scope -p MemoryMax=…` on Linux.
   - Never start a build, or a dev-shell setup that may build, beside a loaded
     model.
-- **CI failures.**
+- **CI failures** that have already finished when you start or before you
+  post. Do not wait for pending checks.
   - Separate the PR's failures from existing ones. Reproduce on main or cite a
     main run that fails the same way, then open an issue and state that it
     does not block.
@@ -473,7 +545,8 @@ Not changed: <smaller notes, each with a reason>. Not run: <anything not measure
 
 Leave a blank line after `<summary>` and before `</details>`, or GitHub
 does not render the Markdown inside.
-Drop the sections that are empty.
+Drop the sections that are empty. After the closing `</details>`, append the
+[cost report](#cost-report) block unchanged.
 
 - **Findings.** Lead with the blocking ones, tagged `[P1]`/`[P2]` or
   Blocking / Should fix / Nit. Each finding gives the location, a concrete
@@ -497,6 +570,53 @@ Drop the sections that are empty.
   UD-Q4_K_XL`.
 - **Tone.** Thank contributors and keep it brief. Credit co-authors at squash
   when a maintainer rewrote much of the PR.
+
+## Cost report
+
+Every review ends with a machine-readable cost block, so the time spent per
+step can be compared across PRs and this skill tuned from evidence. It is
+measured by the review itself with `scripts/review_cost.py` (Python standard
+library only), never from tool transcripts. The log stays outside the
+repository, under `~/.cache/gufo-review-cost/`; `start` starts the phase
+clock at `reading`, and a new `start` for the same PR keeps the earlier log.
+
+```sh
+C=.agents/skills/review-pr/scripts/review_cost.py   # every call takes --pr
+python3 $C start --pr <n> --head <sha>     # before step 1
+python3 $C triage --pr <n> --categories cache,serving --depth standard
+python3 $C phase --pr <n> setup     # setup reading build test gpu mutant subagent writing other
+python3 $C wait --pr <n> lock       # lock host-busy ci user other; ends at the next phase
+python3 $C check --pr <n> cpu-ci --delegated CI --why "hosted nix flake check"
+python3 $C check --pr <n> cache_streaming_test --ran --why "the fix changes its path"
+python3 $C finding --pr <n> P1 --severity blocking --found-by mutant --fixed
+python3 $C count --pr <n> --subagents 3 --tool-calls 120  # tokens too, if the harness shows them
+python3 $C report --pr <n> --outcome approve > cost.md    # append to the review body
+```
+
+- **Phases.** Switch the phase when your own activity changes, not when a
+  background job starts: time follows what you wait on. Builds that run tests
+  count as `test`; model loads, A/Bs, probes and functional runs count as
+  `gpu`; reverted-fix tests and removed gates count as `mutant`. Waiting for a
+  lock, another session's GPU job, or the user is a `wait`.
+- **Checks.** Record each Evidence item and gate: `--ran`, `--delegated CI` or
+  `--delegated Devlab` (with the plan's suite or label), or `--skipped`, each
+  with a short reason.
+- **Findings.** One `finding` per blocking, should-fix, nit or decision item,
+  with the step that found it: `code-reading`, `test`, `new-test`, `gpu`,
+  `mutant`, `subagent`, `ci`, `rebase`, `gate` or `other`.
+- **Counts.** Give tool-call and token counts only when your harness shows
+  them; leave them out rather than guess.
+- **Redaction.** The block is public. `report` refuses absolute or home paths,
+  IP addresses, e-mail addresses, UUIDs and session ids, local file names
+  (`.gguf`, `.log`, ...), private network names and the local user and host
+  name. Write reasons with generic labels (`gpu node`, `gfx1151`, a model name)
+  and repository-relative paths.
+- **Scope gate.** When the gate stops the review, nothing is posted; keep the
+  block for the brief instead.
+- **Collect.** `python3 $C collect --since <YYYY-MM-DD>` reads the blocks from
+  PR comments and reviews with `gh` and prints totals per phase and wait,
+  blocking findings per method, delegated checks and reviews over budget;
+  `--raw` prints each block as a JSON line.
 
 ## Report back
 

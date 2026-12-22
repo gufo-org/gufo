@@ -83,9 +83,11 @@ review (#1527).
 
 ### Evidence
 
-- **A/B against main.** Matched builds and toolchain, alternating order,
-  per-request timings. Include short requests and TTFT, not only aggregate
-  throughput (#445, #613, #961).
+- **A/B against main** when the PR claims speed or the feature, when on,
+  adds work to prefill or decode (#1538: adapted decode slower after a stock
+  request). With the feature off, Devlab's timing arms cover it. Matched
+  builds and toolchain, one alternating round, per-request timings. Include
+  short requests and TTFT, not only aggregate throughput (#445, #613, #961).
 - **Speculative corpus.** Greedy output is byte-identical to main. Run
   `docs/internal/models/qwen3.8-27b/artifacts/speculative-corpus.json` (or the
   model's own corpus) for MTP and DFlash2 on prose, code, JSON and repetitive
