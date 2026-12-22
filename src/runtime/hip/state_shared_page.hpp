@@ -47,11 +47,14 @@ public:
   /// The cache took or dropped its hold on the page.
   void AddHolder() noexcept;
   void RemoveHolder() noexcept;
+  /// Whether a region maps the page: the cache's last holder then returns
+  /// nothing to the pool.
+  [[nodiscard]] bool Mapped() const noexcept;
 
 private:
   std::shared_ptr<PagePool> pool_;
   hipMemGenericAllocationHandle_t handle_;
-  std::mutex mutex_;
+  mutable std::mutex mutex_;
   std::size_t regions_{1};
   std::size_t holders_{0};
 };

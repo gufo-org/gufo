@@ -28,6 +28,7 @@
 #include "src/runtime/cache/disk_catalog.hpp"
 #include "src/runtime/cache/retention.hpp"
 #include "src/runtime/logging/logging.hpp"
+#include "src/runtime/mem/account.hpp"
 #include "src/runtime/mem/ledger.hpp"
 #include "src/serving/text/component_text_cache.hpp"
 #include "src/serving/text/selection_partitions.hpp"
@@ -165,6 +166,93 @@ inline std::size_t FixedCheckpointBytes(
     else if (d.kind == cache::ComponentKind::kWindowRows)
       bytes += (d.window_rows + d.rows_per_chunk - 1) * d.row_bytes;
   return bytes;
+}
+
+// A checkpoint larger than the RAM budget is captured for disk only, so an
+// explicit budget that cannot hold one of the whole context stops holding
+// a long conversation's checkpoints in RAM past `covered_tokens`. Rows grow
+// with the conversation; private states and windows are a fixed charge.
+// `covered_tokens` is an upper bound: it ignores the metadata the ledger
+// already charges and assumes one conversation, whatever `--sessions` is.
+inline void WarnBudgetBelowContext(
+    std::span<const cache::ComponentDescriptor> components, std::size_t budget,
+    std::size_t context) {
+  const auto fixed = FixedCheckpointBytes(components);
+  std::size_t per_token = 0;
+  for (const auto& d : components)
+    if (d.kind == cache::ComponentKind::kAppendRows)
+      per_token += d.row_bytes;
+  if (!per_token || !context)
+    return;
+  const auto covered = budget > fixed ? (budget - fixed) / per_token : 0;
+  if (covered >= context)
+    return;
+  Logger::Warn(
+      "cache",
+      "schema=component-cache-v1 event=ram_budget_below_context "
+      "option=--cache-ram-bytes budget_bytes=" +
+          std::to_string(budget) +
+          " covered_tokens=" + std::to_string(covered) +
+          " context_tokens=" + std::to_string(context) +
+          " bytes_per_token=" + std::to_string(per_token) +
+          " needed_bytes=" + std::to_string(fixed + context * per_token));
+}
+
+// Whether evicting `checkpoint` can give sessions a page back
+// (ComponentCacheResources::returns_page).
+inline bool ReturnsPage(const cache::Checkpoint& checkpoint,
+                        const std::function<bool(const void*)>& returns_page) {
+  const auto returned = [&](const cache::Payload& payload) {
+    // Rows not copied out of their slot yet hold backing for the copy.
+    if (payload.BorrowedFrom())
+      return true;
+    const auto owner = payload.Owner();
+    return owner && returns_page(owner.get());
+  };
+  return std::ranges::any_of(checkpoint.Components(), [&](const auto& c) {
+    return (c.private_state && returned(*c.private_state)) ||
+           (c.tail && returned(*c.tail)) ||
+           std::ranges::any_of(c.chunks, [&](const auto& chunk) {
+             return returned(chunk.Storage());
+           });
+  });
+}
+
+// Idle sessions' accounts, each with the tokens whose pages it keeps.
+using SessionTails =
+    std::vector<std::pair<std::shared_ptr<mem::StateAccount>, std::size_t>>;
+
+// Returns the pages past those tokens to the state page pool.
+inline void TrimTails(const SessionTails& tails) {
+  const auto start = Clock::now();
+  std::size_t bytes = 0, sessions = 0;
+  for (const auto& [account, tokens] : tails) {
+    if (account->mapped_bytes() <= account->BytesFor(tokens))
+      continue;
+    const auto released = account->TrimTo(tokens);
+    bytes += released;
+    sessions += released != 0;
+  }
+  if (bytes)
+    Logger::Info("memory",
+                 "event=session_tails_released bytes=" + std::to_string(bytes) +
+                     " sessions=" + std::to_string(sessions) + " ms=" +
+                     std::to_string(std::chrono::duration<double, std::milli>(
+                                        Clock::now() - start)
+                                        .count()));
+}
+
+// Backing bytes that captures hold. Without the RAM cache only captures on
+// their way to disk hold any.
+inline std::size_t StagedBytes(const cache::ResourceLedger& ledger) {
+  const auto snapshot = ledger.Snapshot();
+  std::size_t held = 0;
+  for (const auto category : {cache::ResourceCategory::kBackingAssigned,
+                              cache::ResourceCategory::kBackingMaterialized,
+                              cache::ResourceCategory::kPrivateState,
+                              cache::ResourceCategory::kPrivateTail})
+    held += snapshot.bytes[static_cast<std::size_t>(category)];
+  return held;
 }
 
 // Keeps published chunks on disk for the captures that inherit them: pins on

@@ -249,6 +249,9 @@ public:
   // no work runs (the idle scheduler).
   // `reserve` replaces the host reserve when given (a streamed model's
   // expert-cache floor, TextRunnerPool::Idle).
+  // Also returns the pages idle sessions map past their live frontiers to
+  // the session page pool when that is short and cannot refill (#2351);
+  // those are not in the result.
   std::size_t RelieveHostPressure(
       const ext::HostMemorySample& sample,
       std::optional<std::uint64_t> reserve = std::nullopt);

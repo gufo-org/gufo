@@ -86,6 +86,13 @@ int main() {
     held.emplace_back(std::move(block));
   }
   assert(backing->CommittedBytes() == capacity);
+  // Evicting a payload of the first segment gives sessions its page, one of
+  // the second nothing.
+  assert(backing->OnStatePage(held.front()->Bytes().data()));
+  assert(backing->OnStatePage(held[kSegment / kPageBytes - 1]->Bytes().data()));
+  assert(!backing->OnStatePage(held[kSegment / kPageBytes]->Bytes().data()));
+  assert(!backing->OnStatePage(held.back()->Bytes().data()));
+  assert(!backing->OnStatePage(nullptr));
   // The state segment's pages are one pointer for the CPU and the GPU.
   const auto first = held.front()->Bytes();
   std::byte* device = nullptr;

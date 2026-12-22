@@ -174,6 +174,9 @@ public:
   // Pages lent to sessions now, and in all.
   [[nodiscard]] std::size_t LentPages() const noexcept;
   [[nodiscard]] std::size_t LentPagesTotal() const noexcept;
+  // Whether `payload` (a block's data) lies in a state page, which sessions
+  // can borrow once its blocks are free. Pinned segments are never lent.
+  [[nodiscard]] bool OnStatePage(const void* payload) const noexcept;
   // Gives up to about `bytes` of committed backing whose blocks are all free
   // back to the host (whole state pages, then whole pinned segments) and
   // returns the bytes released. Their blocks stay reserved until a later

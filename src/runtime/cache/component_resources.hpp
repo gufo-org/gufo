@@ -110,6 +110,13 @@ struct ComponentCacheResources {
   // finishes first). The function returns false when nothing could go. Only
   // a provider whose backing sessions can borrow sets this.
   std::function<void(std::function<bool()>)> set_shed;
+  // Optional, beside set_shed: whether the pages of the payload with this
+  // owner address can reach sessions once it is dropped. False for storage
+  // they cannot borrow, or pages a session still maps. Any thread may call it.
+  std::function<bool(const void*)> returns_page;
+  // Optional: whether sessions' storage is short of free pages and cannot get
+  // more. Serving then returns what idle sessions map beyond their rows.
+  std::function<bool()> state_starved;
   PersistenceSource::CopyRows copy_observed_rows;
   // At most this many transfers of one capture/restore are in flight before
   // waiting (16 at most). When the shared pool is momentarily exhausted, the

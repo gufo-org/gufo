@@ -75,8 +75,8 @@ struct ComponentTextCache::Impl {
     bool reserved{};
     bool frontier_active{};
     std::thread frontier_worker;
-    // The session's shared-state account, when sessions share their
-    // demand-mapped state (#715).
+    // The session's account of its demand-mapped state: known from load when
+    // sessions share that state (#715), else from the first lease.
     std::shared_ptr<mem::StateAccount> account;
     // Disk writes that read this session's rows in place (Observe): the
     // tokens each covers, when it was captured and its checkpoint. Until a
@@ -1317,7 +1317,8 @@ struct ComponentTextCache::Impl {
         demotion = std::move(checkpoint);
       });
     if (ram_enabled && !automatic_ram)
-      WarnBudgetBelowContext();
+      WarnBudgetBelowContext(resources->adapter->Components(), budget,
+                             this->runner->Descriptor().max_context);
     Logger::Info(
         "cache",
         "schema=component-cache-v1 event=configured sessions=" +
@@ -1350,6 +1351,13 @@ struct ComponentTextCache::Impl {
           const std::lock_guard lock(mutex);
           cache::RetentionRequest request;
           request.protected_checkpoints = restoring;
+          // A checkpoint whose pages its session still maps, or whose rows
+          // are in pinned host memory, frees nothing a session can use:
+          // evicting those emptied the cache without a page (#2351).
+          if (resources->returns_page)
+            request.returns_memory = [this](const cache::Checkpoint& c) {
+              return ReturnsPage(c, resources->returns_page);
+            };
           reclaimed = retention.Reclaim(request);
         }
         DrainDemotion();
@@ -1616,18 +1624,6 @@ struct ComponentTextCache::Impl {
     }
     return accepted ? bytes : skipped("queue_refused");
   }
-  // Backing bytes that captures hold. Without the RAM cache only captures on
-  // their way to disk hold any.
-  std::size_t StagedBytes() const {
-    const auto snapshot = ledger.Snapshot();
-    std::size_t held = 0;
-    for (const auto category : {cache::ResourceCategory::kBackingAssigned,
-                                cache::ResourceCategory::kBackingMaterialized,
-                                cache::ResourceCategory::kPrivateState,
-                                cache::ResourceCategory::kPrivateTail})
-      held += snapshot.bytes[static_cast<std::size_t>(category)];
-    return held;
-  }
   // A RAM copy of a disk checkpoint, such as the one a disk restore
   // captures again, is already on disk. Demoting it would write it again
   // and pin its backing until that write ends, so the byte pressure that
@@ -1671,41 +1667,37 @@ struct ComponentTextCache::Impl {
   // False when no capture holds any, or at the deadline.
   bool AwaitStaging(Clock::time_point deadline) {
     const auto now = Clock::now();
-    if (now >= deadline || !StagedBytes())
+    if (now >= deadline || !StagedBytes(ledger))
       return false;
     std::unique_lock lock(staging_mutex);
     staging_released.wait_until(
         lock, std::min(deadline, now + std::chrono::milliseconds(20)));
     return true;
   }
-  // A checkpoint larger than the RAM budget is captured for disk only, so an
-  // explicit budget that cannot hold one of the whole context stops holding
-  // a long conversation's checkpoints in RAM past `covered_tokens`. Rows grow
-  // with the conversation; private states and windows are a fixed charge.
-  // `covered_tokens` is an upper bound: it ignores the metadata the ledger
-  // already charges and assumes one conversation, whatever `--sessions` is.
-  void WarnBudgetBelowContext() const {
-    const auto components = resources->adapter->Components();
-    const auto fixed = FixedCheckpointBytes(components);
-    std::size_t per_token = 0;
-    for (const auto& d : components)
-      if (d.kind == cache::ComponentKind::kAppendRows)
-        per_token += d.row_bytes;
-    const std::size_t context = runner->Descriptor().max_context;
-    if (!per_token || !context)
+  // Returns what idle sessions map past their live frontiers, such as an
+  // older, longer conversation's rows, while the state pool is short and has
+  // no way to get pages (#2351). Loses no state. Call only while no work runs:
+  // an unmap waits for the device.
+  void ReturnIdleTails() {
+    if (!resources->state_starved || !resources->state_starved())
       return;
-    const auto covered = budget > fixed ? (budget - fixed) / per_token : 0;
-    if (covered >= context)
-      return;
-    Logger::Warn(
-        "cache",
-        "schema=component-cache-v1 event=ram_budget_below_context "
-        "option=--cache-ram-bytes budget_bytes=" +
-            std::to_string(budget) +
-            " covered_tokens=" + std::to_string(covered) +
-            " context_tokens=" + std::to_string(context) +
-            " bytes_per_token=" + std::to_string(per_token) +
-            " needed_bytes=" + std::to_string(fixed + context * per_token));
+    SessionTails tails;
+    {
+      const std::lock_guard lock(mutex);
+      // A frontier being captured still reads its slot: the next idle tick.
+      if (std::ranges::any_of(entries,
+                              [](const auto& e) { return e->frontier_active; }))
+        return;
+      // As in ReclaimState: only behind a live frontier, and never rows a
+      // disk write reads in place.
+      for (auto& entry : entries)
+        if (entry->account && entry->live && !entry->busy && !entry->reserved)
+          tails.emplace_back(entry->account,
+                             std::max({entry->live_tokens.size(),
+                                       entry->account->need_tokens(),
+                                       ObservedWrites(*entry).tokens}));
+    }
+    TrimTails(tails);
   }
   void DiscardUnusedFrontierWrites() {
     if (!queue)
@@ -2321,7 +2313,7 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
             "schema=component-cache-v1 event=staging_exhausted tokens=" +
                 std::to_string(capture_tokens.size()) +
                 " staged_bytes=" + std::to_string(staged) +
-                " held_bytes=" + std::to_string(cache->StagedBytes()) +
+                " held_bytes=" + std::to_string(StagedBytes(cache->ledger)) +
                 " backing_bytes=" + std::to_string(backing) +
                 " waited_ms=" + std::to_string(MillisecondsSince(wait_start)) +
                 " frontier=" + (generated_frontier ? "1" : "0") + " ram=" +
@@ -2675,13 +2667,19 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
     // Claim the request's tokens before a restore or prefill writes them.
     // An older frontier's need falls to them; its pages past them stay
     // charged until reclaimed.
-    if (state_tokens != 0)
-      if (auto account = request.state->state_account()) {
+    if (auto account = request.state->state_account()) {
+      if (state_tokens == 0) {
+        // Not claimed against a cap; the idle trim still needs it.
+        const std::lock_guard lock(impl_->mutex);
+        if (entry->account != account)
+          entry->account = account;
+      } else {
         request.account = account;
         if (!account->Claim(state_tokens, reservation))
           throw StateMemoryShort();
         (void)account->SetNeed(state_tokens);
       }
+    }
     request.state->SetCancellationCheck(cancelled);
     request.state->SetStopAtEos(stop_at_eos);
     impl_->runner->SetPromptContext(*request.state, context);
@@ -4320,6 +4318,7 @@ std::size_t ComponentTextCache::RelieveHostPressure(
   // Idle: nothing is in flight, so what waits for the device costs nothing.
   if (impl.resources->settle)
     impl.resources->settle();
+  impl.ReturnIdleTails();
   const auto shortfall =
       reserve ? (sample.available < *reserve ? *reserve - sample.available : 0)
               : ext::HostReserveShortfallBytes(sample);

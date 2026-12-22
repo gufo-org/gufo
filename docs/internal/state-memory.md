@@ -88,6 +88,16 @@ what it reclaimed (at least 32 MiB, at most 512 MiB), it stops reclaiming for
 host. Cache no one reads again, such as a file read once before load, stays
 evicted and its pages stay in the pool.
 
+A pool below 256 free pages with no free block, no page to borrow and no room
+to reclaim is **starved** (`PagePoolStats::starved`): it retries every 250 ms,
+and writers make pages on their own threads. Sessions that do not share a cap
+keep every page they mapped, also those only an older, longer conversation
+used. While the pool is starved, the idle scheduler returns the pages past each
+live frontier to it, by the rules of the first step of a
+[reclaim](#shared-session-state): a session without a live frontier keeps its
+pages, and so do rows a disk write still reads. No conversation is lost.
+`event=session_tails_released` logs the bytes, sessions and time.
+
 A page recycled from a released region is zeroed before reuse, as new pages
 are: tile reads masked past a frontier must never meet NaN patterns.
 
@@ -142,9 +152,14 @@ none can be made that way, the pool thread **lends** whole free cache pages to
 it instead: it evicts checkpoints by the cache's pressure order until enough
 2 MiB pages are free, then maps them into the region (cleared first). It
 skips the checkpoints an in-flight RAM restore found: the restore pins their
-pages, so evicting them frees nothing and costs the restore (#1432). The
-cache keeps its own mapping of a lent page, unused, and the page returns to it
-when the region releases it. Lending is a map: it never unmaps (which waits
+pages, so evicting them frees nothing and costs the restore (#1432). It also
+skips those whose payloads all sit where sessions cannot get them: in pinned
+segments, or in [shared pages](#shared-pages) a session still maps, as those of
+its own live conversation. When nothing is lendable it evicts nothing. Before,
+a pool below its low watermark emptied the cache every 250 ms without gaining a
+page, and each new checkpoint went with it (#2351). The cache keeps its own
+mapping of a lent page, unused, and the page returns to it when the region
+releases it. Lending is a map: it never unmaps (which waits
 for the device), unregisters (about 100 ms per 128 MiB, with a device drain)
 or creates a page under pressure.
 
