@@ -24,8 +24,9 @@ use std::time::{Duration, Instant};
 
 const FLUSH_BYTES: usize = 8 << 20;
 const MAXIMUM_ATTEMPTS: u32 = 10;
-/// Attempts of one request while no server has answered any: about 30 s for a
-/// network that is still coming up, not minutes without one.
+/// Retries of one request while no server has answered any: about 30 s for a
+/// network that is still coming up when connections are refused, 3 minutes
+/// when each attempt runs into the connection timeout.
 const UNREACHABLE_ATTEMPTS: u32 = 4;
 
 /// How the transfer is set up.

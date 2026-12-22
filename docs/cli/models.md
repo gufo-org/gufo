@@ -1,7 +1,8 @@
 # Model files and downloads
 
-Choose when models download, clean up the model directory, and set the proxies and certificates that
-`gufo model`, `gufo extension` and `gufo eval` use for downloads.
+Choose when models download, clean up the model directory, and set the proxies
+and certificates that `gufo serve`, `gufo model`, `gufo extension` and
+`gufo eval` use for downloads.
 
 ## When models download
 

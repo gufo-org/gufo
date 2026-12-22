@@ -158,9 +158,10 @@ Commands given an installed model's ID also load its installed draft model and
 image projector where they have an option for them, and print each one: the
 draft model turns on [speculative decoding](../speculative.md#run-it), the
 projector accepts images. An option you give wins, `--speculative off` leaves
-out the draft model and `--mmproj=` the projector. `gufo model install ID
---component ROLE` adds an optional component. A path to `--model` still works
-for weights you download yourself, and loads only what you name.
+out the draft model and `--mmproj=` the projector, except for Qwen models, which
+load the projector they find beside the weights.
+`gufo model install ID --component ROLE` adds an optional component. A path to
+`--model` still works for weights you download yourself, and adds no option.
 
 Downloads run over 16 parallel connections (`--connections`), resume after an
 interruption and reuse files already in the Hugging Face cache. Models live in

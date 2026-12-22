@@ -89,6 +89,6 @@ the same distribution.
   `--speculative`, `--dspark-model` selects `dspark`, else `--dflash-model`
   selects `dflash2`, else `--mtp-model` selects `mtp`. An installed model's ID
   passes its installed drafter unless you give `--speculative off`, a draft
-  file or `--tp-world-size 2`.
+  file, `--cpu` or `--tp-world-size 2`.
 - `--draft-tokens`, `--min-draft-tokens`, `--draft-policy`: deprecated and
   ignored; they will be removed. Each model sets how many tokens it proposes.
