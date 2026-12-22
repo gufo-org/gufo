@@ -20,11 +20,11 @@ if [[ -n "${QWEN3_TTS_MAX_NEW_TOKENS:-}" ]]; then
 fi
 
 python \
-  "$repo_root/tests/models/qwen3_tts/quality/fetch_long_form.py" \
+  "$repo_root/src/models/qwen3_tts/tests/quality/fetch_long_form.py" \
   --output "$text_path"
 
 exec "$official_python" \
-  "$repo_root/tests/models/qwen3_tts/reference/generate_artifacts.py" \
+  "$repo_root/src/models/qwen3_tts/tests/reference/generate_artifacts.py" \
   --reference-root "$reference_root" \
   --model "$model_root" \
   --out "$output_root" \

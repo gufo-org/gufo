@@ -25,8 +25,8 @@ Usage (oracle venv, CPU):
 
   python tools/h3/gufo-h3-vision-oracle.py \
       --model-root ~/models/MiniMax-H3 \
-      --image tests/fixtures/minimax_h3/video-vae-encoder-keyframe-512.png \
-      --output tests/fixtures/minimax_h3
+      --image src/models/minimax_h3/tests/fixtures/video-vae-encoder-keyframe-512.png \
+      --output src/models/minimax_h3/tests/fixtures
 """
 
 from __future__ import annotations

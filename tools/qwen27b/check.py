@@ -60,7 +60,7 @@ def main() -> None:
     ]
     if args.suite == "reference":
         commands.append([
-            str(ROOT / "build/gpu-test/tests/models/qwen27b/qwen27b_target_test"),
+            str(ROOT / "build/gpu-test/src/models/qwen/tests/qwen27b/qwen27b_target_test"),
             environment["GUFO_QWEN27B_MODEL"], str(args.reference_model.resolve()),
         ])
     else:

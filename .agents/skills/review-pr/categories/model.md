@@ -1,6 +1,6 @@
 # Models: new models and features inside a model
 
-This covers `src/models/<m>/`, `src/families/`, `tests/models/`,
+This covers `src/models/<m>/`, `src/families/`, `tests/families/`,
 `docs/models/`, `docs/internal/models/<m>/` and speculative decoding or
 drafters. Model PRs are usually paired with [kernel-perf](kernel-perf.md);
 read both. Gufo supports a limited set of models and quants. Adding a model

@@ -109,7 +109,7 @@ set(GUFO_QWEN_LIBRARIES
 
 if (ENGINE_ENABLE_HIP AND GUFO_BUILD_TOOLS)
   add_executable(qwen27b_continuation_probe EXCLUDE_FROM_ALL
-    ${PROJECT_SOURCE_DIR}/tests/models/qwen27b/continuation_probe.cpp)
+    ${PROJECT_SOURCE_DIR}/src/models/qwen/tests/qwen27b/continuation_probe.cpp)
   target_link_libraries(qwen27b_continuation_probe PRIVATE ${GUFO_QWEN_LIBRARIES})
   add_executable(qwen27b_verify_sweep EXCLUDE_FROM_ALL
     ${PROJECT_SOURCE_DIR}/tools/qwen27b/verify_sweep/sweep.hip)

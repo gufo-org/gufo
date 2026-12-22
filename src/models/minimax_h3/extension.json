@@ -197,7 +197,7 @@
   "test_labels": [
     "minimax-h3"
   ],
-  "fixtures": "tests/fixtures/minimax_h3/",
+  "fixtures": "src/models/minimax_h3/tests/fixtures/",
   "python_checks": [
     {
       "name": "h3-manifest",
@@ -213,7 +213,7 @@
       "sources": [
         "tools/gufo",
         "tools/h3",
-        "tests/fixtures/minimax_h3"
+        "src/models/minimax_h3/tests/fixtures"
       ]
     },
     {
@@ -222,7 +222,7 @@
       "sources": [
         "tools/gufo",
         "tools/h3",
-        "tests/fixtures/minimax_h3"
+        "src/models/minimax_h3/tests/fixtures"
       ]
     }
   ]

@@ -182,6 +182,6 @@
   "test_labels": [
     "qwen38-flash-next"
   ],
-  "fixtures": "tests/models/qwen38_flash_next/fixtures/",
+  "fixtures": "src/models/qwen38_flash_next/tests/fixtures/",
   "functional": "functional/"
 }

@@ -128,7 +128,7 @@ checks both KV layouts and loads the adjacent `mmproj-BF16.gguf` for images:
 nix develop -c cmake --preset gpu-test
 nix develop -c cmake --build --preset gpu-test \
   --target qwen27b_continuation_adapter_test
-nix develop -c build/gpu-test/tests/models/qwen27b/qwen27b_continuation_adapter_test "$MODEL"
+nix develop -c build/gpu-test/src/models/qwen/tests/qwen27b/qwen27b_continuation_adapter_test "$MODEL"
 ```
 
 `--guard-only`, `--image-only`, `--prefill-cancel` and `--draft "$DRAFT"` select

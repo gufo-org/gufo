@@ -32,8 +32,8 @@ its own `AGENTS.md`.
 - **Unique file names.** A new C++ file name must not exist elsewhere under
   `src/`.
 - **Tests mirror the tree.** A component's tests live in
-  `tests/<layer>/<component>/`, matching `src/<layer>/<component>/`; see
-  [tests/AGENTS.md](../tests/AGENTS.md).
+  `tests/<layer>/<component>/`, matching `src/<layer>/<component>/`; a model's
+  in `src/models/<model>/tests/`. See [tests/AGENTS.md](../tests/AGENTS.md).
 - **Reviewed checks.** Every component directory has an entry in
   `tools/ci/review-checks.json`, naming what a reviewer must verify when it
   changes; `tools/ci/review-risk.py` writes them into the PR review guide.

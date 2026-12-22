@@ -28,7 +28,6 @@
       "priority": 20,
       "paths": [
         "src/models/minimax_h3/**",
-        "tests/models/minimax_h3*",
         "tools/h3/**",
         "tools/gufo/h3*",
         "tests/cli/video/**",

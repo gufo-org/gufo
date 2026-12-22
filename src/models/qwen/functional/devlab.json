@@ -101,8 +101,6 @@
       "paths": [
         "src/models/qwen/**",
         "src/families/qwen/**",
-        "tests/models/qwen/**",
-        "tests/models/qwen27b/**",
         "tests/families/qwen/**"
       ],
       "owners": [

@@ -51,8 +51,8 @@ The paragraph is:
 
 ## Reproduce
 
-Use the [variant contracts and reference checks](../../../../tests/models/qwen3_tts)
-and [intelligibility tool](../../../../tests/models/qwen3_tts/quality/README.md).
+Use the [variant contracts and reference checks](../../../../src/models/qwen3_tts/tests)
+and [intelligibility tool](../../../../src/models/qwen3_tts/tests/quality/README.md).
 Base requires a reference WAV and its complete matching transcript.
 
 ```sh

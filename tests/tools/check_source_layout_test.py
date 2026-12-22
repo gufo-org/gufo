@@ -51,10 +51,11 @@ class SourceLayoutTest(unittest.TestCase):
                           "tests/runtime/gone/gone_test.cpp": "",    # no source
                           "tests/core/old_test.cpp": "",             # no layer
                           "tests/functional/run.py": "",             # shared harness
-                          "tests/models/m/model_test.cpp": ""})      # own tree
+                          "src/models/m/tests/model_test.cpp": "",   # with the model
+                          "tests/models/m/model_test.cpp": ""})      # retired tree
         tests = LAYOUT.tracked_files(root, "tests")
         self.assertEqual([v.split()[0] for v in LAYOUT.mirror_violations(root, tests)],
-                         ["tests/core/", "tests/runtime/gone/"])
+                         ["tests/core/", "tests/runtime/gone/", "tests/models/"])
 
     def test_duplicate_names_ratchet(self):
         root = self.tree({

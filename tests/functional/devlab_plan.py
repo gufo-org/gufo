@@ -15,7 +15,8 @@ def timing_checks(model, reasons):
     paths = [reason['path'] for reason in reasons if reason['path']]
     build = any(path.startswith(('cmake/', '.devops/')) or path in
                 ('CMakeLists.txt', 'CMakePresets.json', 'flake.nix', 'flake.lock') for path in paths)
-    production = [path for path in paths if path.startswith('src/')]
+    # A model's own tests (src/models/<model>/tests/) are harness, not production.
+    production = [path for path in paths if path.startswith('src/') and '/tests/' not in path]
     unknown = any(reason['rule'] == 'unmapped-conservative-fallback' for reason in reasons)
     if not production and not build and not unknown:
         return []  # Harness-only changes still measure every phase, without gating unrelated noise.

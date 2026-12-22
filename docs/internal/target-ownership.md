@@ -19,8 +19,9 @@ Each library directory has a `library.json`:
 A target depends on a library when it links it (also through a variable such as
 `GUFO_QWEN_LIBRARIES`), compiles a source below its directory, or includes a
 header below its directory from its own sources. Every such target declared
-outside the library directory must be listed. Targets under
-`tests/models/<model>/` belong to the model's test tree and need no claim.
+outside the library directory must be listed. A model's own tests, declared
+under `src/models/<model>/tests/`, are inside it and need no claim; a test there
+that reaches another model is claimed by that model's manifest.
 Family libraries under `src/families/` are checked separately by
 `--fail-on-family-graph`.
 
@@ -76,12 +77,14 @@ never are.
 
 `gufo_serving` links `gufo_ext_runtime`, `gufo_logging`, `gufo_core`,
 `gufo_cache`, `gufo_sched` and, with HIP, `gufo_cache_hip` and `hip::host`. It
-links no model. Some model test executables under `tests/models/` link
-`gufo_serving` to drive a real runner through the scheduler; that is the
-intended direction. The `runtime-excludes-cli-and-serving` rule in
-`tools/ci/layers.json` also keeps `src/models/**`, `src/families/**`,
-`src/runtime/cache/**`, `src/runtime/sched/**`, `src/ext/**` and `include/gufo/ext/**` free of
-`src/cli` and `src/serving` includes.
+links no model. Some model test executables under `src/models/<model>/tests/`
+link `gufo_serving` to drive a real runner through the scheduler; that is the
+intended direction, and the root `CMakeLists.txt` registers them, since an
+`extension.cmake` target cannot link it. The `models-exclude-cli-and-serving`
+rule in `tools/ci/layers.json` keeps production model code free of `src/cli`
+and `src/serving` includes, and `runtime-excludes-cli-and-serving` keeps
+`src/families/**`, `src/runtime/cache/**`, `src/runtime/sched/**`, `src/ext/**`
+and `include/gufo/ext/**` free of them.
 
 ## Build conditions
 
@@ -99,7 +102,7 @@ intended direction. The `runtime-excludes-cli-and-serving` rule in
   `${CMAKE_CURRENT_SOURCE_DIR}`, `${PROJECT_SOURCE_DIR}` and simple list
   variables, and skips generator expressions. A target created inside a helper
   function is unattributable unless the helper is called from
-  `tests/models/<model>/`.
+  `src/models/<model>/tests/`.
 - Includes are read from a target's own sources; a header that arrives through
   another header shows in the coupling report (`--mode report`), not as an edge.
 - The audit is static. Whether a target builds is shown by the build and CTest.

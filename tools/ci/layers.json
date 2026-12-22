@@ -46,9 +46,16 @@
     },
     {
       "name": "runtime-excludes-cli-and-serving",
-      "sources": ["models", "families", "runtime", "ext", "public-api"],
+      "sources": ["families", "runtime", "ext", "public-api"],
       "forbidden": ["cli", "serving"],
       "fix": "Only the CLI and serving layers include src/cli or src/serving headers. Use the neutral contracts in gufo_ext_runtime or gufo_cache, or gufo_test_support in tests."
+    },
+    {
+      "name": "models-exclude-cli-and-serving",
+      "sources": ["models"],
+      "forbidden": ["cli", "serving"],
+      "production_only": true,
+      "fix": "Production model code reaches the server only through the extension API. Model tests under src/models/<model>/tests/ that drive a real runner through serving are registered by the root CMakeLists, not extension.cmake."
     },
     {
       "name": "models-exclude-runtime",

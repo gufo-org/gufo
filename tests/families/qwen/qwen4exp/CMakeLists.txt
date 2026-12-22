@@ -3,7 +3,7 @@
 # default and cover every known geometry where a kernel depends on it; the
 # model probes are built explicitly, once per model, under the model's name.
 # Tests that need a model's artifacts stay with the model
-# (tests/models/qwen38_flash_next/). Targets are spelled out, not generated,
+# (src/models/qwen38_flash_next/tests/). Targets are spelled out, not generated,
 # so the ownership audit (check-extension-isolation.py) can attribute them.
 
 add_custom_target(qwen4exp_tests)

@@ -33,7 +33,7 @@ Usage (oracle venv, CPU):
 
   python tools/h3/gufo-h3-vae-encoder-oracle.py \
       --model-root ~/models/MiniMax-H3 \
-      --output tests/fixtures/minimax_h3
+      --output src/models/minimax_h3/tests/fixtures
 """
 
 from __future__ import annotations

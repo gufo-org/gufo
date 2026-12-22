@@ -20,9 +20,11 @@ from gufo import h3_quality  # noqa: E402
 
 CONTRACT_PATH = (
     REPO_ROOT
+    / "src"
+    / "models"
+    / "minimax_h3"
     / "tests"
     / "fixtures"
-    / "minimax_h3"
     / "quality-contract-v1.json"
 )
 SOURCE_MANIFEST_PATH = (

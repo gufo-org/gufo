@@ -3,7 +3,7 @@
 // Links only `gufo_ext_runtime` and includes only <gufo/ext/...>, like an
 // image extension that uses a registered text model as its frozen encoder.
 // Numerical evidence for the Qwen adapter lives in
-// tests/models/qwen/hip/text_hidden_states_test.cpp.
+// src/models/qwen/tests/hip/text_hidden_states_test.cpp.
 
 #include <cstddef>
 #include <cstdint>

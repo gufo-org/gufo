@@ -1127,38 +1127,8 @@ function(gufo_qwen_image_21_register_tests)
   if (NOT TARGET gufo_qwen_image_21)
     return()
   endif()
-  add_executable(qwen_image_21_weights_test
-    ${PROJECT_SOURCE_DIR}/tests/models/qwen_image_21/weights_test.cpp)
-  target_link_libraries(qwen_image_21_weights_test PRIVATE gufo_qwen_image_21)
-  add_test(NAME qwen_image_21_weights_test COMMAND qwen_image_21_weights_test)
-  set_tests_properties(qwen_image_21_weights_test PROPERTIES LABELS "cpu;models;qwen-image")
-  add_executable(qwen_image_21_test
-    ${PROJECT_SOURCE_DIR}/tests/models/qwen_image_21/model_test.cpp)
-  target_link_libraries(qwen_image_21_test PRIVATE gufo_qwen_image_21 gufo_test_support)
-  add_test(NAME qwen_image_21_test COMMAND qwen_image_21_test)
-  set_tests_properties(qwen_image_21_test PROPERTIES LABELS "cpu;models;qwen-image")
-  add_executable(qwen_image_21_lora_test
-    ${PROJECT_SOURCE_DIR}/tests/models/qwen_image_21/lora_test.cpp)
-  target_link_libraries(qwen_image_21_lora_test PRIVATE gufo_qwen_image_21)
-  add_test(NAME qwen_image_21_lora_test COMMAND qwen_image_21_lora_test)
-  set_tests_properties(qwen_image_21_lora_test PROPERTIES LABELS "cpu;models;qwen-image")
+  add_subdirectory(src/models/qwen_image_21/tests)
   if(ENGINE_ENABLE_HIP AND TARGET gufo_qwen_image_21_hip)
-    add_executable(qwen_image_21_weight_upload_test
-      ${PROJECT_SOURCE_DIR}/tests/models/qwen_image_21/weights_test.cpp)
-    target_compile_definitions(qwen_image_21_weight_upload_test PRIVATE
-      GUFO_TEST_WEIGHT_UPLOAD=1)
-    target_link_libraries(qwen_image_21_weight_upload_test PRIVATE
-      gufo_qwen_image_21 gufo_qwen_image_21_hip hip::host)
-    add_test(NAME qwen_image_21_weight_upload_test COMMAND qwen_image_21_weight_upload_test)
-    set_tests_properties(qwen_image_21_weight_upload_test PROPERTIES
-      LABELS "hip;gpu;qwen-image;qwen-image-gpu" SKIP_RETURN_CODE 77)
-    add_executable(qwen_image_21_kernel_test
-      ${PROJECT_SOURCE_DIR}/tests/models/qwen_image_21/kernel_test.hip)
-    target_link_libraries(qwen_image_21_kernel_test PRIVATE gufo_qwen_image_21 gufo_qwen_image_21_hip
-      hip::host roc::hipblas)
-    add_test(NAME qwen_image_21_kernel_test COMMAND qwen_image_21_kernel_test)
-    set_tests_properties(qwen_image_21_kernel_test PROPERTIES
-      LABELS "hip;gpu;qwen-image;qwen-image-gpu" SKIP_RETURN_CODE 77)
     add_executable(qwen_image_21_probe
       ${PROJECT_SOURCE_DIR}/tools/models/qwen_image_21/probe.cpp)
     target_link_libraries(qwen_image_21_probe PRIVATE gufo_qwen_image_21 gufo_qwen_image_21_hip)
@@ -1173,18 +1143,18 @@ endfunction()
   # Model test directories register only for selected extensions
   # (GUFO_EXTENSIONS); excluded models define no targets to link.
   if (TARGET gufo_qwen27b)
-    add_subdirectory(tests/models/qwen)
-    add_subdirectory(tests/models/qwen27b)
+    add_subdirectory(src/models/qwen/tests)
+    add_subdirectory(src/models/qwen/tests/qwen27b)
   endif()
   if (TARGET gufo_inkling2_hip)
-    add_subdirectory(tests/models/inkling2)
+    add_subdirectory(src/models/inkling2/tests)
   endif()
 
   gufo_loom_register_tests()
   gufo_qwen3_asr_register_tests()
   gufo_qwen_image_21_register_tests()
 
-  add_subdirectory(tests/models/embedding_gemma2)
+  add_subdirectory(src/models/embedding_gemma2/tests)
 
   add_subdirectory(tests/cli)
 
@@ -1364,15 +1334,15 @@ endfunction()
     add_subdirectory(tests/families/qwen/qwen4exp)
   endif()
   if(TARGET gufo_qwen38_flash_next)
-    add_subdirectory(tests/models/qwen38_flash_next)
+    add_subdirectory(src/models/qwen38_flash_next/tests)
   endif()
   if(TARGET gufo_qwen4_35b_a3b)
-    add_subdirectory(tests/models/qwen4_35b_a3b)
+    add_subdirectory(src/models/qwen4_35b_a3b/tests)
   endif()
 
   if(ENGINE_ENABLE_HIP)
     add_executable(chat_template_hf_token_golden_test
-      tests/models/chat_template_hf_token_golden_test.cpp)
+      tests/families/qwen/chat_template_hf_token_golden_test.cpp)
     target_link_libraries(chat_template_hf_token_golden_test PRIVATE gufo_core
       gufo_qwen_text gufo_test_source_path)
     target_compile_definitions(chat_template_hf_token_golden_test PRIVATE
@@ -1500,168 +1470,19 @@ endfunction()
   endif()
 
   if (TARGET gufo_minimax_h3)
-  add_executable(minimax_h3_runtime_test
-    tests/models/minimax_h3_runtime_test.cpp)
-  target_link_libraries(minimax_h3_runtime_test PRIVATE gufo_core ${gufo_minimax_h3_test_libraries})
-  add_test(NAME minimax_h3_runtime_test COMMAND minimax_h3_runtime_test)
-  set_tests_properties(minimax_h3_runtime_test PROPERTIES
-    LABELS "cpu;models;minimax-h3;safetensors;residency;failure-injection")
+    add_subdirectory(src/models/minimax_h3/tests)
   endif()
 
   if (TARGET gufo_yue2)
-  add_executable(yue2_cpu_test tests/models/yue2/cpu_test.cpp)
-  target_link_libraries(yue2_cpu_test PRIVATE gufo_yue2)
-  add_test(NAME yue2_cpu_test COMMAND yue2_cpu_test)
-  set_tests_properties(yue2_cpu_test PROPERTIES
-    LABELS "cpu;models;yue2;quality")
-  add_test(NAME yue2_tokenizer_test COMMAND yue2_cpu_test --external-model)
-  set_tests_properties(yue2_tokenizer_test PROPERTIES
-    LABELS "cpu;models;yue2;tokenizer;quality;external-model"
-    SKIP_RETURN_CODE 77)
+    add_subdirectory(src/models/yue2/tests)
   endif()
 
   if (TARGET gufo_qwen3_tts)
-  add_executable(qwen3_tts_loader_test
-    tests/models/qwen3_tts/loader_test.cpp)
-  target_link_libraries(qwen3_tts_loader_test PRIVATE gufo_qwen3_tts)
-  add_test(NAME qwen3_tts_loader_test COMMAND qwen3_tts_loader_test)
-  set_tests_properties(qwen3_tts_loader_test PROPERTIES
-    LABELS "cpu;models;qwen3-tts;loader;safetensors"
-    SKIP_RETURN_CODE 77)
-
-  add_executable(qwen3_tts_audio_api_test
-    tests/models/qwen3_tts/audio_api_test.cpp)
-  target_link_libraries(qwen3_tts_audio_api_test PRIVATE gufo_qwen3_tts gufo_test_support)
-  add_test(NAME qwen3_tts_audio_api_test COMMAND qwen3_tts_audio_api_test)
-  set_tests_properties(qwen3_tts_audio_api_test PROPERTIES
-    LABELS "cpu;models;qwen3-tts;server;api;audio;quality")
-
-  # Built everywhere, so check-pr can name it; elsewhere the predictor is a
-  # stub whose Supported() is false, and the test skips.
-  add_executable(qwen3_tts_predictor_cpu_test
-    tests/models/qwen3_tts/predictor_cpu_test.cpp
-    src/models/qwen3_tts/npu/predictor_cpu.cpp)
-  target_include_directories(qwen3_tts_predictor_cpu_test PRIVATE
-    ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include)
-  target_link_libraries(qwen3_tts_predictor_cpu_test PRIVATE gufo_platform Threads::Threads)
-  if(NOT WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
-    set_source_files_properties(src/models/qwen3_tts/npu/predictor_cpu.cpp PROPERTIES COMPILE_OPTIONS
-      "-mavx2;-mfma;-mavx512f;-mavx512bw;-mavx512dq;-mavx512vl;-mavx512vnni;-O3")
-  endif()
-  add_test(NAME qwen3_tts_predictor_cpu_test COMMAND qwen3_tts_predictor_cpu_test)
-  set_tests_properties(qwen3_tts_predictor_cpu_test PROPERTIES
-    LABELS "cpu;models;qwen3-tts;npu"
-    SKIP_RETURN_CODE 77)
-
-  add_executable(qwen3_tts_prefix_cache_test
-    tests/models/qwen3_tts/prefix_cache_test.cpp)
-  target_include_directories(qwen3_tts_prefix_cache_test PRIVATE
-    ${PROJECT_SOURCE_DIR})
-  add_test(NAME qwen3_tts_prefix_cache_test COMMAND qwen3_tts_prefix_cache_test)
-  set_tests_properties(qwen3_tts_prefix_cache_test PROPERTIES
-    LABELS "cpu;models;qwen3-tts")
-
-  add_executable(qwen3_tts_audio_test
-    tests/models/qwen3_tts/audio_test.cpp)
-  target_link_libraries(qwen3_tts_audio_test PRIVATE gufo_qwen3_tts)
-  add_test(NAME qwen3_tts_audio_test COMMAND qwen3_tts_audio_test)
-  set_tests_properties(qwen3_tts_audio_test PROPERTIES
-    LABELS "cpu;models;qwen3-tts;audio;quality;resampling")
-
-  add_executable(qwen3_tts_config_test
-    tests/models/qwen3_tts/config_test.cpp)
-  target_link_libraries(qwen3_tts_config_test PRIVATE gufo_qwen3_tts)
-  add_test(NAME qwen3_tts_config_test COMMAND qwen3_tts_config_test)
-
-  add_executable(qwen3_tts_tokenizer_test
-    tests/models/qwen3_tts/tokenizer_test.cpp)
-  target_link_libraries(qwen3_tts_tokenizer_test PRIVATE gufo_qwen3_tts)
-  add_test(NAME qwen3_tts_tokenizer_test COMMAND qwen3_tts_tokenizer_test)
-  set_tests_properties(qwen3_tts_tokenizer_test PROPERTIES
-    LABELS "cpu;models;qwen3-tts;tokenizer" SKIP_RETURN_CODE 77)
-  set_tests_properties(qwen3_tts_config_test PROPERTIES
-    LABELS "cpu;models;qwen3-tts;config;quality")
-
-  add_executable(qwen3_tts_prompt_test
-    tests/models/qwen3_tts/prompt_test.cpp)
-  target_link_libraries(qwen3_tts_prompt_test PRIVATE gufo_qwen3_tts)
-  add_test(NAME qwen3_tts_prompt_test COMMAND qwen3_tts_prompt_test)
-  set_tests_properties(qwen3_tts_prompt_test PROPERTIES
-    LABELS "cpu;models;qwen3-tts;prompt;quality;exact")
-
-  add_test(NAME qwen3_tts_reference_artifacts_test
-    COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/models/qwen3_tts/reference/verify_artifacts.py
-      --contract
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/models/qwen3_tts/reference_contract.json
-      --artifacts
-      ${CMAKE_CURRENT_SOURCE_DIR}/artifacts/qwen3_tts)
-  set_tests_properties(qwen3_tts_reference_artifacts_test PROPERTIES
-    LABELS "cpu;models;qwen3-tts;reference;quality;exact"
-    SKIP_RETURN_CODE 77)
-  endif()
-
-  if (TARGET gufo_minimax_h3)
-  add_executable(minimax_h3_tokenizer_test
-    tests/models/minimax_h3_tokenizer_test.cpp)
-  target_link_libraries(minimax_h3_tokenizer_test PRIVATE gufo_core ${gufo_minimax_h3_test_libraries})
-  add_test(NAME minimax_h3_tokenizer_test COMMAND minimax_h3_tokenizer_test)
-  set_tests_properties(minimax_h3_tokenizer_test PROPERTIES
-    LABELS "cpu;models;minimax-h3;tokenizer;quality")
-  add_test(NAME minimax_h3_tokenizer_corpus_test
-    COMMAND minimax_h3_tokenizer_test --external-model)
-  set_tests_properties(minimax_h3_tokenizer_corpus_test PROPERTIES
-    LABELS "cpu;models;minimax-h3;tokenizer;quality;external-model"
-    SKIP_RETURN_CODE 77)
-
-  add_executable(minimax_h3_sampling_test
-    tests/models/minimax_h3_sampling_test.cpp)
-  target_link_libraries(minimax_h3_sampling_test PRIVATE gufo_core ${gufo_minimax_h3_test_libraries})
-  add_test(NAME minimax_h3_sampling_test COMMAND minimax_h3_sampling_test)
-  set_tests_properties(minimax_h3_sampling_test PROPERTIES
-    LABELS "cpu;models;minimax-h3;layout;schedule;rng;quality")
-
-  add_executable(minimax_h3_presentation_test
-    tests/models/minimax_h3_presentation_test.cpp)
-  target_link_libraries(minimax_h3_presentation_test PRIVATE gufo_core ${gufo_minimax_h3_test_libraries})
-  add_test(NAME minimax_h3_presentation_test COMMAND minimax_h3_presentation_test)
-  set_tests_properties(minimax_h3_presentation_test PROPERTIES
-    LABELS "cpu;models;minimax-h3;presentation;tokenizer;external-model"
-    SKIP_RETURN_CODE 77)
-
-  add_executable(minimax_h3_generation_test
-    tests/models/minimax_h3_generation_test.cpp)
-  target_link_libraries(minimax_h3_generation_test PRIVATE gufo_core ${gufo_minimax_h3_test_libraries})
-  add_test(NAME minimax_h3_generation_test
-    COMMAND minimax_h3_generation_test)
-  set_tests_properties(minimax_h3_generation_test PROPERTIES
-    LABELS "cpu;models;minimax-h3;generation;cli;quality;cancellation")
-
-  add_executable(minimax_h3_video_vae_test
-    tests/models/minimax_h3_video_vae_test.cpp)
-  target_link_libraries(minimax_h3_video_vae_test PRIVATE gufo_core ${gufo_minimax_h3_test_libraries})
-  add_test(NAME minimax_h3_video_vae_plan
-    COMMAND minimax_h3_video_vae_test)
-  set_tests_properties(minimax_h3_video_vae_plan PROPERTIES
-    LABELS "cpu;models;minimax-h3;video;vae;tiling;chunking")
-
-  add_executable(minimax_h3_media_test
-    tests/models/minimax_h3_media_test.cpp)
-  target_link_libraries(minimax_h3_media_test PRIVATE gufo_core ${gufo_minimax_h3_test_libraries})
-  add_test(NAME minimax_h3_media_test COMMAND minimax_h3_media_test)
-  set_tests_properties(minimax_h3_media_test PROPERTIES
-    LABELS "cpu;models;minimax-h3;video;audio;ffmpeg;mux;quality"
-    SKIP_RETURN_CODE 77)
+    add_subdirectory(src/models/qwen3_tts/tests)
   endif()
 
   add_subdirectory(tests/runtime/quant)
 
-  if (TARGET gufo_qwen27b)
-    add_executable(exact_token_test tests/models/qwen/exact_token_test.cpp)
-    target_link_libraries(exact_token_test PRIVATE gufo_core ${GUFO_QWEN_LIBRARIES})
-    add_test(NAME exact_token_test COMMAND exact_token_test)
-    set_tests_properties(exact_token_test PROPERTIES LABELS "cpu;quality;tokens")
-  endif()
 
   add_subdirectory(tests/tooling/eval)
 
@@ -1779,215 +1600,6 @@ endfunction()
   include(cmake/PlatformTests.cmake)
 
   if (ENGINE_ENABLE_HIP)
-    if (TARGET gufo_qwen3_tts_hip)
-    add_executable(qwen3_tts_synthesis_hip_test
-      tests/models/qwen3_tts/synthesis_hip_test.cpp)
-    target_link_libraries(qwen3_tts_synthesis_hip_test PRIVATE gufo_qwen3_tts gufo_qwen3_tts_hip)
-    add_test(NAME qwen3_tts_synthesis_hip_test COMMAND qwen3_tts_synthesis_hip_test)
-    set_tests_properties(qwen3_tts_synthesis_hip_test PROPERTIES
-      LABELS "hip;gpu;models;qwen3-tts;quality;external-model;slow;qwen3-tts-gpu" SKIP_RETURN_CODE 77)
-    add_executable(qwen3_tts_speech_decoder_hip_test
-      tests/models/qwen3_tts/speech_decoder_hip_test.cpp)
-    target_link_libraries(qwen3_tts_speech_decoder_hip_test PRIVATE
-      gufo_qwen3_tts gufo_qwen3_tts_hip hip::host)
-    add_test(NAME qwen3_tts_speech_decoder_hip_test
-      COMMAND qwen3_tts_speech_decoder_hip_test)
-    set_tests_properties(qwen3_tts_speech_decoder_hip_test PROPERTIES
-      LABELS "hip;gpu;rdna35;models;qwen3-tts;speech-decoder;audio;quality;external-model;slow;opt-qwen3-tts-device-copy;qwen3-tts-gpu"
-      SKIP_RETURN_CODE 77)
-    add_executable(qwen3_tts_talker_hip_prefill_test
-      tests/models/qwen3_tts/talker_hip_prefill_test.cpp)
-    target_link_libraries(qwen3_tts_talker_hip_prefill_test PRIVATE
-      gufo_qwen3_tts gufo_qwen3_tts_hip hip::host)
-    add_test(NAME qwen3_tts_talker_hip_prefill_test
-      COMMAND qwen3_tts_talker_hip_prefill_test)
-    set_tests_properties(qwen3_tts_talker_hip_prefill_test PROPERTIES
-      LABELS "hip;gpu;rdna35;models;qwen3-tts;talker;prefill;quality;external-model;slow;qwen3-tts-gpu"
-      SKIP_RETURN_CODE 77)
-
-    add_executable(qwen3_tts_variant_talker_hip_test
-      tests/models/qwen3_tts/variant_talker_hip_test.cpp)
-    target_link_libraries(qwen3_tts_variant_talker_hip_test PRIVATE
-      gufo_qwen3_tts gufo_qwen3_tts_hip hip::host)
-    add_test(NAME qwen3_tts_variant_talker_hip_test
-      COMMAND qwen3_tts_variant_talker_hip_test)
-    set_tests_properties(qwen3_tts_variant_talker_hip_test PROPERTIES
-      LABELS "hip;gpu;rdna35;models;qwen3-tts;talker;voice-design;base;quality;external-model;slow;qwen3-tts-gpu"
-      SKIP_RETURN_CODE 77)
-
-    # The NPU Base encoders against the GPU ones (needs both; label npu).
-    add_executable(qwen3_tts_npu_encoders_hip_test
-      tests/models/qwen3_tts/npu_encoders_test.cpp)
-    target_include_directories(qwen3_tts_npu_encoders_hip_test PRIVATE ${PROJECT_SOURCE_DIR})
-    target_link_libraries(qwen3_tts_npu_encoders_hip_test PRIVATE
-      gufo_qwen3_tts gufo_qwen3_tts_hip hip::host)
-    # Its encoders open the bfpgemm design; build it with the test.
-    if (TARGET npu_design_bfpgemm)
-      add_dependencies(qwen3_tts_npu_encoders_hip_test npu_design_bfpgemm)
-    endif()
-    add_test(NAME qwen3_tts_npu_encoders_hip_test
-      COMMAND qwen3_tts_npu_encoders_hip_test
-        ${PROJECT_SOURCE_DIR}/tests/functional/fixtures/audio/clear-english-voice.wav)
-    set_tests_properties(qwen3_tts_npu_encoders_hip_test PROPERTIES
-      LABELS "npu;hip;gpu;models;qwen3-tts;base;external-model"
-      SKIP_RETURN_CODE 77)
-    add_executable(qwen3_tts_base_encoders_hip_test
-      tests/models/qwen3_tts/base_encoders_hip_test.cpp)
-    target_link_libraries(qwen3_tts_base_encoders_hip_test PRIVATE
-      gufo_qwen3_tts gufo_qwen3_tts_hip hip::host)
-    add_test(NAME qwen3_tts_base_encoders_hip_test
-      COMMAND qwen3_tts_base_encoders_hip_test)
-    set_tests_properties(qwen3_tts_base_encoders_hip_test PROPERTIES
-      LABELS "hip;gpu;rdna35;models;qwen3-tts;base;speech-encoder;speaker-encoder;quality;external-model;slow;qwen3-tts-gpu"
-      SKIP_RETURN_CODE 77)
-    endif()
-
-    if (TARGET gufo_yue2_hip)
-    add_executable(yue2_hip_oracle_test tests/models/yue2/hip_oracle_test.cpp)
-    target_link_libraries(yue2_hip_oracle_test PRIVATE
-      gufo_yue2 gufo_yue2_hip hip::host)
-    add_test(NAME yue2_hip_oracle_test COMMAND yue2_hip_oracle_test)
-    set_tests_properties(yue2_hip_oracle_test PROPERTIES
-      LABELS "hip;gpu;gfx1151;models;yue2;quality;external-model;slow"
-      SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
-    endif()
-
-    if (TARGET gufo_minimax_h3_hip)
-    add_executable(minimax_h3_runtime_hip_test
-      tests/models/minimax_h3_runtime_hip_test.cpp)
-    target_link_libraries(minimax_h3_runtime_hip_test PRIVATE
-      gufo_core gufo_minimax_h3 gufo_minimax_h3_hip hip::host)
-    add_test(NAME minimax_h3_runtime_hip_test
-      COMMAND minimax_h3_runtime_hip_test)
-    set_tests_properties(minimax_h3_runtime_hip_test PROPERTIES
-      LABELS "gpu;hip;rdna35;minimax-h3;external-model;slow"
-      SKIP_RETURN_CODE 77)
-
-    add_executable(minimax_h3_prompt_encoder_hip_test
-      tests/models/minimax_h3_prompt_encoder_hip_test.hip)
-    target_compile_definitions(minimax_h3_prompt_encoder_hip_test PRIVATE
-      GUFO_H3_SOURCE_MANIFEST="${CMAKE_CURRENT_SOURCE_DIR}/src/models/minimax_h3/MINIMAX_H3_FL2VA_BF16.source-manifest.json")
-    target_link_libraries(minimax_h3_prompt_encoder_hip_test PRIVATE
-      gufo_core gufo_minimax_h3 gufo_minimax_h3_hip hip::host)
-    add_test(NAME minimax_h3_prompt_encoder_analytic
-      COMMAND minimax_h3_prompt_encoder_hip_test --analytic)
-    set_tests_properties(minimax_h3_prompt_encoder_analytic PROPERTIES
-      LABELS "gpu;hip;rdna35;minimax-h3;prompt-encoder;analytic")
-    add_test(NAME minimax_h3_prompt_encoder_real
-      COMMAND minimax_h3_prompt_encoder_hip_test --real)
-    set_tests_properties(minimax_h3_prompt_encoder_real PROPERTIES
-      LABELS "gpu;hip;rdna35;minimax-h3;prompt-encoder;external-model;slow"
-      SKIP_RETURN_CODE 77)
-
-    add_executable(minimax_h3_sampling_hip_test
-      tests/models/minimax_h3_sampling_hip_test.hip)
-    target_link_libraries(minimax_h3_sampling_hip_test PRIVATE
-      gufo_core gufo_minimax_h3 gufo_minimax_h3_hip hip::host)
-    add_test(NAME minimax_h3_sampling_hip_test
-      COMMAND minimax_h3_sampling_hip_test)
-    set_tests_properties(minimax_h3_sampling_hip_test PROPERTIES
-      LABELS "gpu;hip;rdna35;minimax-h3;sampling;euler;analytic")
-
-    add_executable(minimax_h3_dit_hip_test
-      tests/models/minimax_h3_dit_hip_test.hip)
-    target_compile_definitions(minimax_h3_dit_hip_test PRIVATE
-      GUFO_H3_SOURCE_MANIFEST="${CMAKE_CURRENT_SOURCE_DIR}/src/models/minimax_h3/MINIMAX_H3_FL2VA_BF16.source-manifest.json")
-    target_link_libraries(minimax_h3_dit_hip_test PRIVATE
-      gufo_core gufo_minimax_h3 gufo_minimax_h3_hip hip::host)
-    add_test(NAME minimax_h3_dit_analytic
-      COMMAND minimax_h3_dit_hip_test --analytic)
-    set_tests_properties(minimax_h3_dit_analytic PROPERTIES
-      LABELS "gpu;hip;rdna35;minimax-h3;dit;analytic")
-    add_test(NAME minimax_h3_dit_block0_real
-      COMMAND minimax_h3_dit_hip_test --real)
-    set_tests_properties(minimax_h3_dit_block0_real PROPERTIES
-      LABELS "gpu;hip;rdna35;minimax-h3;dit;external-model;slow"
-      SKIP_RETURN_CODE 77)
-
-    add_executable(minimax_h3_denoiser_hip_test
-      tests/models/minimax_h3_denoiser_hip_test.hip)
-    target_compile_definitions(minimax_h3_denoiser_hip_test PRIVATE
-      GUFO_H3_SOURCE_MANIFEST="${CMAKE_CURRENT_SOURCE_DIR}/src/models/minimax_h3/MINIMAX_H3_FL2VA_BF16.source-manifest.json")
-    target_link_libraries(minimax_h3_denoiser_hip_test PRIVATE
-      gufo_core gufo_minimax_h3 gufo_minimax_h3_hip hip::host)
-    add_test(NAME minimax_h3_denoiser_smoke
-      COMMAND minimax_h3_denoiser_hip_test --smoke)
-    set_tests_properties(minimax_h3_denoiser_smoke PROPERTIES
-      LABELS "gpu;hip;rdna35;minimax-h3;dit;denoiser;external-model;slow"
-      SKIP_RETURN_CODE 77)
-    add_test(NAME minimax_h3_denoiser_oracle
-      COMMAND minimax_h3_denoiser_hip_test --oracle-forward)
-    set_tests_properties(minimax_h3_denoiser_oracle PROPERTIES
-      LABELS "gpu;hip;rdna35;minimax-h3;dit;denoiser;quality;external-model;slow"
-      SKIP_RETURN_CODE 77)
-    add_test(NAME minimax_h3_denoiser_production_shape_oracle
-      COMMAND minimax_h3_denoiser_hip_test --oracle-512-forward)
-    set_tests_properties(minimax_h3_denoiser_production_shape_oracle PROPERTIES
-      LABELS "gpu;hip;rdna35;minimax-h3;dit;denoiser;quality;external-model;slow"
-      SKIP_RETURN_CODE 77)
-    add_test(NAME minimax_h3_denoiser_reuse_smoke
-      COMMAND minimax_h3_denoiser_hip_test --reuse-smoke)
-    set_tests_properties(minimax_h3_denoiser_reuse_smoke PROPERTIES
-      LABELS "gpu;hip;rdna35;minimax-h3;dit;denoiser;reuse;quality;external-model;slow"
-      SKIP_RETURN_CODE 77)
-
-    add_executable(minimax_h3_video_vae_hip_test
-      tests/models/minimax_h3_video_vae_hip_test.hip)
-    target_compile_definitions(minimax_h3_video_vae_hip_test PRIVATE
-      GUFO_H3_SOURCE_MANIFEST="${CMAKE_CURRENT_SOURCE_DIR}/src/models/minimax_h3/MINIMAX_H3_FL2VA_BF16.source-manifest.json"
-      GUFO_H3_VIDEO_VAE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/minimax_h3/video-vae-oracle-v1.json")
-    target_link_libraries(minimax_h3_video_vae_hip_test PRIVATE
-      gufo_core gufo_minimax_h3 gufo_minimax_h3_hip hip::host)
-    add_test(NAME minimax_h3_video_vae_real
-      COMMAND minimax_h3_video_vae_hip_test)
-    set_tests_properties(minimax_h3_video_vae_real PROPERTIES
-      LABELS "gpu;hip;rdna35;minimax-h3;video;vae;quality;external-model;very-slow"
-      SKIP_RETURN_CODE 77)
-
-    add_executable(minimax_h3_video_vae_encoder_hip_test
-      tests/models/minimax_h3_video_vae_encoder_hip_test.hip)
-    target_compile_definitions(minimax_h3_video_vae_encoder_hip_test PRIVATE
-      GUFO_H3_SOURCE_MANIFEST="${CMAKE_CURRENT_SOURCE_DIR}/src/models/minimax_h3/MINIMAX_H3_FL2VA_BF16.source-manifest.json"
-      GUFO_H3_VAE_ENCODER_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/minimax_h3/video-vae-encoder-oracle-v1.json")
-    target_link_libraries(minimax_h3_video_vae_encoder_hip_test PRIVATE
-      gufo_core gufo_minimax_h3 gufo_minimax_h3_hip hip::host)
-    add_test(NAME minimax_h3_video_vae_encoder_real
-      COMMAND minimax_h3_video_vae_encoder_hip_test)
-    set_tests_properties(minimax_h3_video_vae_encoder_real PROPERTIES
-      LABELS "gpu;hip;rdna35;minimax-h3;video;vae;encoder;quality;external-model;slow"
-      SKIP_RETURN_CODE 77)
-
-    add_executable(minimax_h3_vision_tower_hip_test
-      tests/models/minimax_h3_vision_tower_hip_test.hip)
-    target_compile_definitions(minimax_h3_vision_tower_hip_test PRIVATE
-      GUFO_H3_SOURCE_MANIFEST="${CMAKE_CURRENT_SOURCE_DIR}/src/models/minimax_h3/MINIMAX_H3_FL2VA_BF16.source-manifest.json"
-      GUFO_H3_VISION_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/minimax_h3/vision-tower-oracle-v1.json")
-    target_link_libraries(minimax_h3_vision_tower_hip_test PRIVATE
-      gufo_core gufo_minimax_h3 gufo_minimax_h3_hip hip::host)
-    add_test(NAME minimax_h3_vision_tower_real
-      COMMAND minimax_h3_vision_tower_hip_test)
-    set_tests_properties(minimax_h3_vision_tower_real PROPERTIES
-      LABELS "gpu;hip;rdna35;minimax-h3;vision;tower;quality;external-model;slow"
-      SKIP_RETURN_CODE 77)
-
-    add_executable(minimax_h3_audio_vae_hip_test
-      tests/models/minimax_h3_audio_vae_hip_test.hip)
-    target_compile_definitions(minimax_h3_audio_vae_hip_test PRIVATE
-      GUFO_H3_SOURCE_MANIFEST="${CMAKE_CURRENT_SOURCE_DIR}/src/models/minimax_h3/MINIMAX_H3_FL2VA_BF16.source-manifest.json"
-      GUFO_H3_AUDIO_VAE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/minimax_h3/audio-vae-oracle-v1.json")
-    target_link_libraries(minimax_h3_audio_vae_hip_test PRIVATE
-      gufo_core gufo_minimax_h3 gufo_minimax_h3_hip hip::host)
-    add_test(NAME minimax_h3_audio_vae_primitives
-      COMMAND minimax_h3_audio_vae_hip_test --primitives)
-    set_tests_properties(minimax_h3_audio_vae_primitives PROPERTIES
-      LABELS "gpu;hip;rdna35;minimax-h3;audio;vae;analytic")
-    add_test(NAME minimax_h3_audio_vae_real
-      COMMAND minimax_h3_audio_vae_hip_test --real)
-    set_tests_properties(minimax_h3_audio_vae_real PROPERTIES
-      LABELS "gpu;hip;rdna35;minimax-h3;audio;vae;quality;external-model;very-slow"
-      SKIP_RETURN_CODE 77)
-    endif()
-
     if (TARGET gufo_qwen27b)
       add_executable(persistent_deltanet_test
         tests/families/qwen/persistent_deltanet_test.cpp)

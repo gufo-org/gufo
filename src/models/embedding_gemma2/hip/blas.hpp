@@ -23,9 +23,9 @@ void LaunchGemmBf16(hipblasHandle_t handle, const void* weight_bf16,
 /// hipBLASLt reaches 17 to 27 TFLOPS at 1,024 rows, but its ranked heuristic
 /// list is a poor guide here. The top entry is no faster than rocBLAS, and the
 /// best rank moves between 4 and 8 with the shape and the token count. See
-/// tests/models/embedding_gemma2/gemm_bench_hip_test.cpp. The first call for a
-/// shape therefore times every usable heuristic result on the caller's own
-/// operands and keeps the fastest. Later calls reuse it.
+/// src/models/embedding_gemma2/tests/gemm_bench_hip_test.cpp. The first call
+/// for a shape therefore times every usable heuristic result on the caller's
+/// own operands and keeps the fastest. Later calls reuse it.
 ///
 /// The token count rounds up to a bucket so that nearby batch sizes share one
 /// tuned plan. The encoder never passes more than 1,024 rows, which bounds the

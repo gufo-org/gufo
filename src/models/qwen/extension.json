@@ -203,6 +203,6 @@
   "test_labels": [
     "qwen27b"
   ],
-  "fixtures": "tests/models/qwen27b/fixtures/",
+  "fixtures": "src/models/qwen/tests/qwen27b/fixtures/",
   "functional": "functional/"
 }

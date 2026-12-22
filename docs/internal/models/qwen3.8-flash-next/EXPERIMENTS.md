@@ -585,7 +585,7 @@ The reference took 858 s for 661 tokens on an otherwise idle host (3.8 s
 for the first token). Running it inside `gpu_probe --reference` while the
 GPU model is resident starves the page cache and costs 46 s per token.
 
-F32 reference fixtures (`tests/fixtures/qwen38_flash_next/f32_reference`,
+F32 reference fixtures (`src/models/qwen38_flash_next/tests/fixtures/f32_reference`,
 2,479 positions: the last 256 rows of every prefill pass over documentation,
 C++ source, a four-turn chat and a tool-calling session). Paired
 differences against main, 95 % bootstrap intervals (`f32_reference.py

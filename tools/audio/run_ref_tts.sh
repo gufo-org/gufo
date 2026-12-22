@@ -20,7 +20,7 @@ if [[ -n "${QWEN3_TTS_MAX_NEW_TOKENS:-}" ]]; then
 fi
 
 exec "$python" \
-  "$repo_root/tests/models/qwen3_tts/reference/generate_artifacts.py" \
+  "$repo_root/src/models/qwen3_tts/tests/reference/generate_artifacts.py" \
   --reference-root "$reference_root" \
   --dependency-root "$dependency_root" \
   --model "$model_root" \
