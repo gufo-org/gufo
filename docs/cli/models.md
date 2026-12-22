@@ -1,7 +1,25 @@
 # Model files and downloads
 
-Clean up the model directory, and set the proxies and certificates that
-`gufo model`, `gufo extension` and `gufo eval` use for downloads.
+Choose when models download, clean up the model directory, and set the proxies
+and certificates that `gufo serve`, `gufo model`, `gufo extension` and
+`gufo eval` use for downloads.
+
+## When models download
+
+`gufo serve` [downloads a missing model](../models/README.md#model-files) before
+it starts; `--no-download` makes that an error. Run `gufo model install ID`
+beforehand when:
+
+- a [service](../service.md) or another supervisor expects the server within
+  minutes;
+- the server can't write to the model directory or has no network;
+- you use `gufo chat`, `prompt`, `bench` or another command, which don't
+  download;
+- you want an optional component (`--component ROLE`).
+
+Two processes never download at once: the second waits for the first and uses
+its files. A download that stops, or that `Ctrl+C` or `SIGTERM` ends, resumes
+the next time.
 
 ## Cleaning model files
 

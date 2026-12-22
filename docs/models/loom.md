@@ -20,13 +20,13 @@ generation packages aren't supported.
 ## Run
 
 ```sh
-gufo model install loom-fun/unsloth-Qwen3.5-2B-loom
 gufo serve llm --model loom-fun/unsloth-Qwen3.5-2B-loom
 curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' \
   -d '{"model":"Qwen/Qwen3.5-2B","messages":[{"role":"user","content":"Hello!"}]}'
 ```
 
-In requests, use the model ID that `/v1/models` lists (here
+The first start [downloads](README.md#model-files) the package and the weights
+it names. In requests, use the model ID that `/v1/models` lists (here
 `Qwen/Qwen3.5-2B`). `gufo model update`, `remove` and `verify` take the same
 repository name.
 

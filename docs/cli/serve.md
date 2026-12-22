@@ -36,6 +36,7 @@ These options work with every modality:
 | `--port`, `-p` | `8080` | Port to listen on. |
 | `--max-connections` | 16 | HTTP connections serving a request; more are refused. Idle kept-alive connections are closed to admit new ones. |
 | `--max-request-bytes` | 128 MiB | Largest request body. The images of a chat request may read 3/4 of it, at least 20 MiB. |
+| `--no-download` | off | Fail when the model given by its ID isn't installed, instead of [downloading it](../models/README.md#model-files). |
 | `--log-level` | `info` | `error`, `warn`, `info` or `debug`; `-v` means `debug`. |
 | `--served-model-name` | per model | The model ID clients send. Repeat it to accept aliases. |
 

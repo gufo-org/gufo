@@ -167,7 +167,8 @@ pub unsafe extern "C" fn gufo_model_fetch(
             return GufoExtensionStatus::Internal;
         }
         let mut callbacks = Callbacks::new(table, cache.clone());
-        let options = Options { connections: connections as usize, chunk_bytes };
+        let options =
+            Options { connections: connections as usize, chunk_bytes, ..Options::default() };
         let result: Result<()> =
             download::fetch(&mut callbacks, &list, &fs::path(store), options, cache.as_deref());
         match result {

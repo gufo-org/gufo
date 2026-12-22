@@ -155,16 +155,19 @@ std::optional<ServeResult> LaunchSpeechServer(ServeLaunchContext& context,
               << '\n';
     return ServeResult{.exit_code = 2};
   }
+  std::map<std::string, TtsVoicePreset> voice_presets;
+  if (std::string error;
+      is_tts &&
+      !BuildVoicePresets(config.voice_specs, config.voice_text_specs,
+                         config.voice_lang_specs, &voice_presets, &error)) {
+    std::cerr << "Error: " << error << '\n';
+    return ServeResult{.exit_code = 2};
+  }
+  if (context.check_only())
+    return ServeResult{.exit_code = 0};
   ModelLoadLog load_log(subcommand, config.model);
   const auto& names = config.served_model_names;
   if (is_tts) {
-    std::map<std::string, TtsVoicePreset> voice_presets;
-    std::string error;
-    if (!BuildVoicePresets(config.voice_specs, config.voice_text_specs,
-                           config.voice_lang_specs, &voice_presets, &error)) {
-      std::cerr << "Error: " << error << '\n';
-      return ServeResult{.exit_code = 2};
-    }
     try {
       context.services().tts = std::make_shared<TtsService>(TtsServiceOptions{
           .model_root = config.model,

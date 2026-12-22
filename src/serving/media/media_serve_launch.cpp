@@ -18,18 +18,6 @@ namespace {
 
 namespace experimental = ext::experimental;
 
-ext::Capability RegistryCapability(MediaCapability capability) {
-  switch (capability) {
-    case MediaCapability::kAudioGeneration:
-      return ext::Capability::kAudioGeneration;
-    case MediaCapability::kFramePostprocess:
-      return ext::Capability::kFramePostprocess;
-    case MediaCapability::kObjectGeneration:
-      return ext::Capability::kObjectGeneration;
-  }
-  return ext::Capability::kAudioGeneration;
-}
-
 std::string_view Command(MediaCapability capability) {
   switch (capability) {
     case MediaCapability::kAudioGeneration:
@@ -50,7 +38,8 @@ std::pair<const Provider*, const ext::ProviderInfo*> Select(
     const std::filesystem::path& model,
     const Provider* (*find)(std::string_view)) {
   for (const auto& info : registry.Providers()) {
-    if (!info.available || info.capability != RegistryCapability(capability))
+    if (!info.available ||
+        info.capability != MediaProviderCapability(capability))
       continue;
     const Provider* provider = find(info.id);
     if (provider != nullptr && provider->probe &&
@@ -80,6 +69,18 @@ std::unique_ptr<Runner> Create(const Provider& provider,
 }
 
 }  // namespace
+
+ext::Capability MediaProviderCapability(MediaCapability capability) {
+  switch (capability) {
+    case MediaCapability::kAudioGeneration:
+      return ext::Capability::kAudioGeneration;
+    case MediaCapability::kFramePostprocess:
+      return ext::Capability::kFramePostprocess;
+    case MediaCapability::kObjectGeneration:
+      return ext::Capability::kObjectGeneration;
+  }
+  return ext::Capability::kAudioGeneration;
+}
 
 std::string_view MediaSubcommand(MediaCapability capability) {
   switch (capability) {
@@ -118,6 +119,8 @@ std::optional<ServeResult> LaunchMediaServer(ServeLaunchContext& context,
               << " service: " << root_error << '\n';
     return ServeResult{.exit_code = 1};
   }
+  if (context.check_only())
+    return ServeResult{.exit_code = 0};
   const auto& registry = context.registry();
   const auto& names = config.served_model_names;
   MediaServiceOptions options{

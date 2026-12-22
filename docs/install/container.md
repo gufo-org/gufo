@@ -19,6 +19,9 @@ podman run --rm \
 
 - Rootless Podman needs the `crun` runtime for `--group-add keep-groups`;
   check with `podman info --format '{{.Host.OCIRuntime.Name}}'`.
+- To let `gufo serve` [download a model](../models/README.md#model-files) by its
+  ID, mount the folder writable, name it and keep the container running until
+  the download ends: `-v ./models:/models -e GUFO_MODELS_DIR=/models`.
 - Inside a container, Gufo must listen on `0.0.0.0`, or the published port
   won't answer.
 - The `gufo-extensions` volume keeps [extension modules](../extensions.md#modules)

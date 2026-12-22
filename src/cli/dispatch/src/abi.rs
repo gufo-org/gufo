@@ -4,13 +4,14 @@ use std::ffi::c_void;
 use std::io::{self, Write};
 
 use gufo_extension_manager::{
-    GufoExtensionBytes, GufoExtensionConfig, GufoExtensionHost, GufoExtensionStatus, extension_run,
-    model_resolve_arguments, model_run,
+    Found, GufoExtensionBytes, GufoExtensionConfig, GufoExtensionHost, GufoExtensionStatus,
+    extension_run, model_ensure, model_resolve_arguments, model_run,
 };
 
 use crate::bench::GufoCliBenchRequest;
 use crate::diagnose::GufoCliDiagnoseRequest;
-use crate::dispatch::{Host, Registry, dispatch};
+use crate::dispatch::{Host, Missing, Registry, Resolved, dispatch};
+use crate::parser::Implied;
 use crate::prompt::{GufoCliTextRequest, TextCommand};
 use crate::provider::Declared;
 use crate::serve::GufoCliServeRequest;
@@ -22,6 +23,7 @@ pub use gufo_ffi::Text as GufoCliBytes;
 
 pub type GufoCliStderrIsTerminalFn = Option<unsafe extern "C" fn() -> bool>;
 pub type GufoCliPrintFn = Option<unsafe extern "C" fn()>;
+pub type GufoCliExitOnSignalFn = Option<unsafe extern "C" fn(enabled: bool)>;
 pub type GufoCliOpenRegistryFn = Option<unsafe extern "C" fn() -> *mut c_void>;
 pub type GufoCliCloseRegistryFn = Option<unsafe extern "C" fn(registry: *mut c_void)>;
 
@@ -278,6 +280,7 @@ pub struct GufoCliHost {
     pub parse_float_chars: GufoCliParseFloatFn,
     pub prepare_serve_process: GufoCliPrintFn,
     pub serve: GufoCliServeFn,
+    pub exit_on_signal: GufoCliExitOnSignalFn,
     pub stderr_is_terminal: GufoCliStderrIsTerminalFn,
     pub probe_hip: GufoCliHipProbeFn,
     pub decide_create: GufoCliDecisionCreateFn,
@@ -310,6 +313,38 @@ impl CheckedHost<'_> {
             // the call.
             unsafe { write(host.context, 2, GufoExtensionBytes::new(text)) };
         }
+    }
+
+    /// Exit code 1 after the error of a failed model call.
+    fn model_status(&self, status: GufoExtensionStatus, message: &[u8]) -> Result<(), i32> {
+        match status {
+            GufoExtensionStatus::Ok => return Ok(()),
+            GufoExtensionStatus::Rejected => {
+                self.error(&[&b"Error: "[..], message, b"\n"].concat());
+            }
+            GufoExtensionStatus::NoMemory => self.error(b"Error: std::bad_alloc\n"),
+            _ => self.error(b"Error: internal error in gufo model\n"),
+        }
+        Err(1)
+    }
+
+    /// Runs the server, or only checks the request for a `missing` model.
+    fn serve(
+        &self,
+        registry: &Registry,
+        request: &serve::Request,
+        missing: Option<&Missing>,
+    ) -> (i32, bool) {
+        let run = self.host.serve.expect("checked by gufo_cli_main");
+        request.with_ffi(missing, |request| {
+            flush();
+            let mut print_usage = false;
+            // SAFETY: the host's callback with its registry; the request, the
+            // ranges and arrays it points into and `print_usage` outlive the
+            // call.
+            let code = unsafe { run(registry.0, request, &mut print_usage) };
+            (code, print_usage)
+        })
     }
 
     /// The exit code of a `gufo extension` or `gufo model` run, after the
@@ -643,16 +678,15 @@ impl Host for CheckedHost<'_> {
         unsafe { prepare() }
     }
     fn run_server(&self, registry: &Registry, request: &serve::Request) -> (i32, bool) {
-        let run = self.host.serve.expect("checked by gufo_cli_main");
-        request.with_ffi(|request| {
-            flush();
-            let mut print_usage = false;
-            // SAFETY: the host's callback with its registry; the request, the
-            // ranges and arrays it points into and `print_usage` outlive the
-            // call.
-            let code = unsafe { run(registry.0, request, &mut print_usage) };
-            (code, print_usage)
-        })
+        self.serve(registry, request, None)
+    }
+    fn check_server(
+        &self,
+        registry: &Registry,
+        request: &serve::Request,
+        missing: &Missing,
+    ) -> (i32, bool) {
+        self.serve(registry, request, Some(missing))
     }
     fn decide_create(
         &self,
@@ -831,27 +865,56 @@ impl Host for CheckedHost<'_> {
         let code = unsafe { run(&request, &mut print_usage) };
         (code, print_usage)
     }
-    fn resolve_models(&self, args: &[&[u8]]) -> Result<Vec<Vec<u8>>, i32> {
-        let mut resolved: Vec<Vec<u8>> = args.iter().map(|arg| arg.to_vec()).collect();
-        let host = self.host;
-        let mut replace = |index: usize, value: &[u8]| {
-            if let Some(arg) = resolved.get_mut(index) {
-                *arg = value.to_vec();
+    fn resolve_models(&self, args: &[&[u8]], missing: bool) -> Result<Resolved, i32> {
+        let mut resolved =
+            Resolved { args: args.iter().map(|arg| arg.to_vec()).collect(), ..Resolved::default() };
+        let mut report = |found: Found<'_>| match found {
+            Found::Replace(index, value) => {
+                if let Some(arg) = resolved.args.get_mut(index) {
+                    *arg = value.to_vec();
+                }
             }
+            Found::Component(found) => {
+                let (option, path) = (found.option.to_vec(), found.path.to_vec());
+                resolved.implied.push(Implied { option, path, present: found.present });
+            }
+            Found::Missing(model) => resolved.missing.push(Missing {
+                id: model.id.to_vec(),
+                provider: model.provider.to_vec(),
+                extension: model.extension.to_vec(),
+            }),
         };
+        let host = self.host;
         // SAFETY: as in `extension`.
         let (status, message) = unsafe {
-            model_resolve_arguments(args, host.extension_config, host.extension_host, &mut replace)
+            model_resolve_arguments(
+                args,
+                host.extension_config,
+                host.extension_host,
+                missing,
+                &mut report,
+            )
         };
-        match status {
-            GufoExtensionStatus::Ok => return Ok(resolved),
-            GufoExtensionStatus::Rejected => {
-                self.error(&[&b"Error: "[..], &message, b"\n"].concat());
-            }
-            GufoExtensionStatus::NoMemory => self.error(b"Error: std::bad_alloc\n"),
-            _ => self.error(b"Error: internal error in gufo model\n"),
-        }
-        Err(1)
+        self.model_status(status, &message).map(|()| resolved)
+    }
+    fn install_model(&self, id: &[u8], draft: Option<&[u8]>) -> Result<(), i32> {
+        flush();
+        let host = self.host;
+        let exit_on_signal = host.exit_on_signal.expect("checked by gufo_cli_main");
+        // SAFETY: the host's callbacks may be called until gufo_cli_main
+        // returns; as in `extension`.
+        let (status, message) = unsafe {
+            exit_on_signal(true);
+            let result = model_ensure(
+                id,
+                draft.unwrap_or_default(),
+                host.extension_config,
+                host.extension_host,
+            );
+            exit_on_signal(false);
+            result
+        };
+        self.model_status(status, &message)
     }
 }
 
@@ -875,6 +938,7 @@ fn complete(host: &GufoCliHost) -> bool {
         && host.parse_float_chars.is_some()
         && host.prepare_serve_process.is_some()
         && host.serve.is_some()
+        && host.exit_on_signal.is_some()
         && host.prompt.is_some()
         && host.chat.is_some()
         && host.bench.is_some()
@@ -1099,6 +1163,8 @@ mod tests {
         i32::try_from(request.server.port.value).unwrap() + names
     }
 
+    unsafe extern "C" fn exit_on_signal(_: bool) {}
+
     fn config() -> &'static GufoExtensionConfig {
         let empty = GufoExtensionBytes::EMPTY;
         Box::leak(Box::new(GufoExtensionConfig {
@@ -1122,6 +1188,7 @@ mod tests {
             canonical: None,
             copy_source: None,
             lock_store: None,
+            unlock_stores: None,
             find_executable: None,
             run: None,
             module_build_id: None,
@@ -1167,6 +1234,7 @@ mod tests {
             parse_float_chars: Some(float),
             prepare_serve_process: Some(print),
             serve: Some(serve),
+            exit_on_signal: Some(exit_on_signal),
         }
     }
 

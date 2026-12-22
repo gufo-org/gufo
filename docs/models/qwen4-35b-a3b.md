@@ -4,15 +4,28 @@ Qwen4 35B-A3B is a mixture-of-experts model that reads text and images and
 writes text. Gufo runs it in two sizes, Q4 and Q8, and speeds up generation
 with a small helper model called a drafter.
 
-## Install
+## Run
 
 ```sh
-gufo model install qwen4-35b-a3b-q4    # or qwen4-35b-a3b-q8
+gufo serve llm --model qwen4-35b-a3b-q4    # or qwen4-35b-a3b-q8
 ```
 
-This downloads the model, its image support and the DFlash2 drafter, and
-prints their paths. Q4 needs about 37 GB of disk; Q8 needs about 63 GB and
-generates text at about half Q4's speed.
+The first start [downloads](README.md#model-files) the model, its image
+projector and the DFlash2 drafter, and every start loads all three. Q4 needs
+about 37 GB of disk; Q8 needs about 63 GB and generates text at about half
+Q4's speed.
+
+**DFlash2** is the fastest way to run this model. The drafter guesses several
+tokens ahead and the model checks every guess, so the answers are exactly the
+ones the model would give on its own, only faster.
+
+`--speculative mtp` uses the model's own multi-token prediction head instead,
+also faster than plain generation. It is an optional file: a first start with
+that option downloads it, and `gufo model install qwen4-35b-a3b-q4 --component
+mtp` adds it later. `--speculative off` generates one token per step. See
+[speculative decoding](../speculative.md).
+
+## Files
 
 To download the files yourself:
 
@@ -23,26 +36,8 @@ To download the files yourself:
 | `mmproj-BF16.gguf` | [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/blob/main/mmproj-BF16.gguf) | Images |
 | `Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf` | [gufo-org/Qwen4-35B-A3B-DFlash2-GGUF](https://huggingface.co/gufo-org/Qwen4-35B-A3B-DFlash2-GGUF) | DFlash2 |
 
-Pass the first of the two model files to `--model`; Gufo finds the other.
-
-## Run
-
-```sh
-gufo serve llm --model qwen4-35b-a3b-q4 \
-  --speculative dflash2 --dflash-model <drafter path printed by install>
-```
-
-**DFlash2** is the fastest way to run this model. The drafter guesses several
-tokens ahead and the model checks every guess, so the answers are exactly the
-ones the model would give on its own, only faster.
-
-`--speculative mtp --mtp-model <path>` uses the model's own multi-token
-prediction head instead, an optional file (`gufo model install` with
-`--component mtp`). It is also faster than plain generation; see
-[speculative decoding](../speculative.md).
-
-To accept images, add `--mmproj <path>` with the image projector path that
-`gufo model install` printed.
+Pass the first of the two model files to `--model`; Gufo finds the other. Give
+the drafter with `--dflash-model` and the projector with `--mmproj`.
 
 ## Text adapters
 

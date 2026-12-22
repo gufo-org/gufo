@@ -11,7 +11,7 @@ mod types;
 pub use hub::{
     gufo_model_fetch, gufo_model_hub_endpoint, gufo_model_hub_escape, gufo_model_hub_get,
 };
-pub use model::{model_resolve_arguments, model_run};
+pub use model::{model_ensure, model_resolve_arguments, model_run};
 pub use run::extension_run;
 pub use store::gufo_extension_store_read;
 pub use types::{

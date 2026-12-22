@@ -74,6 +74,14 @@ pub fn has_source(host: &mut impl Host, reference: &[u8]) -> Result<bool> {
     Ok(host.model_sources()?.iter().any(|(name, _)| name.as_bytes() == owner))
 }
 
+/// The extension whose source resolves `reference`; empty when none does.
+pub fn extension(host: &mut impl Host, reference: &[u8]) -> Result<String> {
+    let owner = reference.split(|&c| c == b'/').next().unwrap_or_default();
+    let sources = host.model_sources()?;
+    let found = sources.into_iter().find(|(name, _)| name.as_bytes() == owner);
+    Ok(found.map(|(_, extension)| extension).unwrap_or_default())
+}
+
 /// The SHA-256 of `data`, by the host.
 fn sha256(host: &mut impl Host, data: &[u8]) -> Result<String> {
     let hasher = host.sha256_begin()?;
@@ -179,6 +187,7 @@ pub fn resolve(host: &mut impl Host, reference: &[u8], store: &Path) -> Result<M
         return Err(message!("{reference} must resolve to exactly one --model component"));
     }
     Ok(Model {
+        manual_download: false,
         id,
         provider: text(&resolved, "provider"),
         license: text(&resolved, "license"),

@@ -65,6 +65,7 @@ pub struct GufoExtensionHost {
     pub canonical: Option<Query>,
     pub copy_source: Option<Binary>,
     pub lock_store: Option<Unary>,
+    pub unlock_stores: Option<unsafe extern "C" fn(Context) -> c_int>,
     pub find_executable: Option<Query>,
     pub run: Option<
         unsafe extern "C" fn(

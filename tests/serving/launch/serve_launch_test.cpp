@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "gufo/ext/registry.hpp"
 #include "src/serving/launch/provider_option_selection.hpp"
@@ -26,8 +27,7 @@ struct Outcome {
   std::string error;
 };
 
-Outcome Run(server::ServeConfig config) {
-  ext::Registry registry;
+Outcome Run(server::ServeConfig config, const ext::Registry& registry = {}) {
   std::ostringstream captured;
   auto* previous = std::cerr.rdbuf(captured.rdbuf());
   server::ServeResult result;
@@ -151,9 +151,76 @@ void TestProviderOptions() {
   Require(outcome.error.starts_with("Error: "), "unknown provider option");
 }
 
+// `gufo serve` checks a command line before it downloads the model: every
+// modality stops before it looks for the files.
+void TestCheckOnly() {
+  using ext::Capability;
+  ext::Registry registry;
+  registry.BeginExtension({.name = "e", .version = {}, .source = {}});
+  const auto add = [&](std::string id, Capability capability,
+                       std::vector<std::string> model_ids = {}) {
+    ext::ProviderInfo info;
+    info.id = std::move(id);
+    info.capability = capability;
+    info.model_ids = std::move(model_ids);
+    if (capability == Capability::kTextGeneration)
+      info.speculative = {"dflash2"};
+    registry.AddProvider(std::move(info));
+  };
+  add("text", Capability::kTextGeneration);
+  add("asr", Capability::kSpeechRecognition, {"voice"});
+  add("tts", Capability::kSpeechSynthesis, {"voice"});
+  add("image", Capability::kImageGeneration);
+  add("video", Capability::kVideoGeneration);
+  add("embed", Capability::kEmbeddings);
+  add("rerank", Capability::kRerank);
+  add("decide", Capability::kDecision);
+  const auto check = [&](server::ServeConfig config, std::string provider,
+                         std::string_view error) {
+    std::visit([](auto& modality) { modality.model = "voice"; },
+               config.modality);
+    const std::string extension = provider == "gone" ? "unbuilt" : "e";
+    config.check_only = {.provider = std::move(provider),
+                         .extension = extension};
+    const auto outcome = Run(std::move(config), registry);
+    Require(
+        outcome.result.exit_code == (error.empty() ? 0 : 2) &&
+            (error.empty() ? outcome.error.empty()
+                           : outcome.error.find(error) != std::string::npos),
+        "check: " + outcome.error);
+  };
+  server::SpeechServeConfig asr;
+  asr.context = 32;
+  auto tts = asr;
+  tts.tts = true;
+  check(Config(server::TextServeConfig{}), "text", "");
+  check(Config(asr), "asr", "");
+  check(Config(server::ImageServeConfig{}), "image", "");
+  check(Config(server::VideoServeConfig{}), "video", "");
+  check(Config(server::EmbeddingServeConfig{}), "embed", "");
+  check(Config(server::RerankServeConfig{}), "rerank", "");
+  check(Config(server::DecisionServeConfig{}), "decide", "");
+  // Another provider of the extension that lists the model serves it too.
+  check(Config(tts), "asr", "");
+  check(Config(tts), "text", "");
+  check(Config(server::ImageServeConfig{}), "asr", "serves another kind");
+  check(Config(server::TextServeConfig{}), "gone",
+        "is not built or not loaded");
+  // A repository's provider is not known yet.
+  check(Config(server::ImageServeConfig{}), "", "");
+  const auto draft = [](std::string mode) {
+    return Config<server::TextServeConfig>(
+        [&](auto& c) { c.speculative_backend = std::move(mode); });
+  };
+  check(draft("dflash2"), "text", "");
+  check(draft("off"), "text", "");
+  check(draft("mtp"), "text", "does not support --speculative mtp");
+}
+
 }  // namespace
 
 int main() {
+  TestCheckOnly();
   TestServerOptions();
   TestModalityErrors();
   TestTextErrors();

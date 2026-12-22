@@ -112,8 +112,8 @@ On Gorgon Halo, DeepSeek V4.1 Flash `UD-Q2_K_XL` peaks at 156 GiB. The
 | Loom packages | Other | loom-fun packages: GGUF models on AMD Loom kernels | [Usage](loom.md) |
 <!-- END GENERATED MODEL TABLE -->
 
-Install a model's weights with `gufo model install <id>`, as each page shows;
-see [model files](#model-files).
+`gufo serve` downloads a model's weights the first time you serve its ID; see
+[model files](#model-files).
 Every speed on these pages was measured on Strix Halo with 128 GiB of memory,
 unless the page names another machine, on the date given next to it.
 
@@ -122,13 +122,28 @@ Community extensions add other models and variants; see
 
 ## Model files
 
-Extensions can pin weights by Hugging Face revision, file size and SHA-256.
-`gufo model` downloads those weights and checks each file:
+Give `gufo serve` a model's ID and it downloads what is missing, then starts:
+
+```sh
+gufo serve llm --model qwen4-35b-a3b-q4
+gufo serve llm --model loom-fun/<name>     # an extension resolves the repository
+```
+
+It downloads the model, its default draft model and its image projector, at the
+Hugging Face revision its extension pins, and checks each file's size and
+SHA-256. It first prints the model, size, license and directory, and starts
+nothing when an option is wrong or the disk is too full. Once installed, a model
+starts without a network and never updates by itself. `--no-download` makes a
+missing model an error instead. [MiniMax H3](minimax-h3.md) always is one: you
+obtain it yourself, after accepting its license. An ID of an extension you have not installed is
+never downloaded: [install the extension](../extensions.md) first.
+
+`gufo model` does the same ahead of time, for a [service](../service.md) or for
+the other commands, which don't download:
 
 ```sh
 gufo model list                   # every model and the extension that offers it
 gufo model install qwen3-asr      # download it
-gufo model install loom-fun/<name>   # an extension resolves the repository
 gufo transcribe --model qwen3-asr --audio speech.wav
 gufo model update                 # move to the files extensions pin now
 gufo model remove qwen3-asr
@@ -140,10 +155,14 @@ extensions you have not installed, read with Git from each reviewed commit
 without building it. A model without a size pins no download; pass its weights'
 path to `--model`. `--json` reports `extensionStatus` and `downloadable`.
 
-Pass an installed model's ID to `--model`; a path still works for weights you
-download yourself. `install` also fetches a model's default companions, such as
-an image projector or a draft model, and prints their paths. `--component ROLE`
-adds an optional one.
+Commands given an installed model's ID also load its installed draft model and
+image projector where they have an option for them, and print each one: the
+draft model turns on [speculative decoding](../speculative.md#run-it), the
+projector accepts images. An option you give wins, `--speculative off` leaves
+out the draft model and `--mmproj=` the projector, except for Qwen models, which
+load the projector they find beside the weights.
+`gufo model install ID --component ROLE` adds an optional component. A path to
+`--model` still works for weights you download yourself, and adds no option.
 
 Downloads run over 16 parallel connections (`--connections`), resume after an
 interruption and reuse files already in the Hugging Face cache. Models live in

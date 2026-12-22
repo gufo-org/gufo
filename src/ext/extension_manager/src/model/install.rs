@@ -55,12 +55,18 @@ fn finish(host: &mut impl Host, store: &Locked, shown: &[u8], id: &str) -> Resul
     let model = find_installed(&store.installed, id.as_bytes()).ok_or(Error::Internal)?;
     let path = store.directory.join(id);
     print(host, Stream::Out, &[b"Installed ", shown, b" in ", fs::bytes(&path), b"\n"])?;
-    say!(host, Out, "Use it with --model {}\n", super::name(model))?;
-    // A resolved model's runner finds its other files in the model directory.
-    if !model.source.is_empty() {
-        return Ok(0);
+    let others: Vec<&Component> = match model.source.is_empty() {
+        true => model.components.iter().filter(|c| c.option != "--model").collect(),
+        // A resolved model's runner finds its other files in the model directory.
+        false => Vec::new(),
+    };
+    let name = super::name(model);
+    match others.is_empty() {
+        true => say!(host, Out, "Use it with --model {name}\n")?,
+        // `--model <id>` passes them where the command takes their option.
+        false => say!(host, Out, "Use it with --model {name}, which also passes\n")?,
     }
-    for c in model.components.iter().filter(|c| c.option != "--model") {
+    for c in others {
         let option = format!("  {} ", c.option);
         let path = store::entry_path(&store.directory, id, c);
         print(host, Stream::Out, &[option.as_bytes(), fs::bytes(&path), b"\n"])?;
@@ -79,14 +85,13 @@ fn summary(model: &Model, close: &str, selected: &[&Component], names: &[String]
     format!("{extension} {version}{license}{close}: {} ({size})\n", names.join(", "))
 }
 
-/// Installs the model a source resolves `reference` to.
+/// Installs the model a source resolves `reference` to; returns its ID.
 fn install_resolved(
     host: &mut impl Host,
-    config: &Config,
+    store: &mut Locked,
     reference: &[u8],
     connections: u32,
-) -> Result<i32> {
-    let mut store = lock(host, config)?;
+) -> Result<String> {
     print(host, Stream::Out, &[b"Resolving ", reference, b"\n"])?;
     let model = source::resolve(host, reference, &store.directory)?;
     let existing = find_installed(&store.installed, model.id.as_bytes());
@@ -102,8 +107,22 @@ fn install_resolved(
     let text = format!(" ({}", summary(&model, ")", &selected, &names));
     print(host, Stream::Out, &[b"Installing ", reference, text.as_bytes()])?;
     let source = String::from_utf8_lossy(reference);
-    apply(host, &mut store, &model, &selected, connections, &source)?;
-    finish(host, &store, reference, &model.id)
+    apply(host, store, &model, &selected, connections, &source)?;
+    Ok(model.id)
+}
+
+/// Installs `selected` components of a declared `model`.
+fn install_declared(
+    host: &mut impl Host,
+    store: &mut Locked,
+    model: &Model,
+    selected: &[&Component],
+    connections: u32,
+) -> Result<()> {
+    let names: Vec<String> = selected.iter().map(|c| c.role.clone()).collect();
+    let summary = summary(model, "", selected, &names);
+    say!(host, Out, "Installing {} from {summary}", model.id)?;
+    apply(host, store, model, selected, connections, "")
 }
 
 pub fn install(
@@ -120,7 +139,9 @@ pub fn install(
                 "--component applies to declared models; a resolved model installs every component";
             return Err(message!("{text}"));
         }
-        return install_resolved(host, config, id, connections);
+        let mut store = lock(host, config)?;
+        let resolved = install_resolved(host, &mut store, id, connections)?;
+        return finish(host, &store, id, &resolved);
     }
     let model = require(&models, id)?;
     let mut store = lock(host, config)?;
@@ -142,9 +163,36 @@ pub fn install(
         let all = format!("; it has {}", all.join(", "));
         return Err(fail(&[id, b" has no component ", role, all.as_bytes()]));
     }
-    let names: Vec<String> = selected.iter().map(|c| c.role.clone()).collect();
-    let summary = summary(model, "", &selected, &names);
-    say!(host, Out, "Installing {} from {summary}", model.id)?;
-    apply(host, &mut store, model, &selected, connections, "")?;
+    install_declared(host, &mut store, model, &selected, connections)?;
     finish(host, &store, model.id.as_bytes(), &model.id)
+}
+
+/// Installs the model `gufo serve` was given as `id` unless it is installed
+/// by now: another process may have installed it while this one waited for
+/// the store's lock, and may be loading it, so its files stay as they are.
+/// `draft` is the option of a draft model to install even when optional, or
+/// empty. The store is unlocked again, since the server keeps running.
+pub fn ensure(host: &mut impl Host, config: &Config, id: &[u8], draft: &[u8]) -> Result<()> {
+    let models = catalog::load(host, config, false)?;
+    let mut store = lock(host, config)?;
+    if find_installed(&store.installed, id).is_none() {
+        let directory = fs::bytes(&store.directory).to_vec();
+        let text = b" is not installed; downloading it to ";
+        let how = b" (--no-download turns this off)\n";
+        print(host, Stream::Out, &[b"Model ", id, text, &directory, how])?;
+        let connections = super::DEFAULT_CONNECTIONS;
+        match models.find(id) {
+            None => {
+                install_resolved(host, &mut store, id, connections)?;
+            }
+            Some(model) => {
+                let wanted =
+                    |c: &&Component| c.install != "optional" || c.option.as_bytes() == draft;
+                let selected: Vec<&Component> = model.components.iter().filter(wanted).collect();
+                install_declared(host, &mut store, model, &selected, connections)?;
+            }
+        }
+        print(host, Stream::Out, &[b"Installed ", id, b"\n"])?;
+    }
+    host.unlock_stores()
 }

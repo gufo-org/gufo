@@ -31,6 +31,8 @@ std::optional<ServeResult> LaunchImageServer(ServeLaunchContext& context,
     std::cerr << "Error: " << error.what() << '\n';
     return ServeResult{.exit_code = 2};
   }
+  if (context.check_only())
+    return ServeResult{.exit_code = 0};
   // Selection reads only the probe's metadata, so option errors (another
   // provider's option, a missing sidecar path) stop before any weights load.
   const ext::ImageProvider* provider = nullptr;

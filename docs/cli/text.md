@@ -5,8 +5,12 @@ and its memory, adapters, sampling, reasoning and speculative decoding.
 
 ## Model and memory
 
-- `--model`, `-m`: the GGUF file. For sharded files, pass the first shard.
-  An extension's provider can also accept a model directory.
+- `--model`, `-m`: a [model ID](../models/README.md#model-files), which also
+  loads the model's drafter and image projector, or a GGUF file. For sharded
+  files, pass the first shard. An extension's provider can also accept a model
+  directory.
+- `--no-download` (server only): fail when the model of that ID is not
+  installed. Without it, `gufo serve` downloads the model first.
 - `--context`, `-c`: tokens per request. The default is the model's native
   context; lower it to fit more sessions in memory.
 - `--sessions`, `-j` (server only): requests that compute at the same time,
@@ -83,6 +87,8 @@ the same distribution.
   ([DeepSeek V4.1 Flash](../models/deepseek-v4.1-flash.md)).
 - `--dflash-model`, `--mtp-model`, `--dspark-model`: the draft file. Without
   `--speculative`, `--dspark-model` selects `dspark`, else `--dflash-model`
-  selects `dflash2`, else `--mtp-model` selects `mtp`.
+  selects `dflash2`, else `--mtp-model` selects `mtp`. An installed model's ID
+  passes its installed drafter unless you give `--speculative off`, a draft
+  file, `--cpu` or `--tp-world-size 2`.
 - `--draft-tokens`, `--min-draft-tokens`, `--draft-policy`: deprecated and
   ignored; they will be removed. Each model sets how many tokens it proposes.

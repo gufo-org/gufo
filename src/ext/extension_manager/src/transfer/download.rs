@@ -24,17 +24,23 @@ use std::time::{Duration, Instant};
 
 const FLUSH_BYTES: usize = 8 << 20;
 const MAXIMUM_ATTEMPTS: u32 = 10;
+/// Retries of one request while no server has answered any: about 30 s for a
+/// network that is still coming up when connections are refused, 3 minutes
+/// when each attempt runs into the connection timeout.
+const UNREACHABLE_ATTEMPTS: u32 = 4;
 
 /// How the transfer is set up.
 #[derive(Debug, Clone, Copy)]
 pub struct Options {
     pub connections: usize,
     pub chunk_bytes: u64,
+    /// Half the wait before the first retry; each further wait doubles.
+    pub backoff: Duration,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { connections: 16, chunk_bytes: 64 << 20 }
+        Self { connections: 16, chunk_bytes: 64 << 20, backoff: Duration::from_secs(1) }
     }
 }
 
@@ -274,8 +280,8 @@ fn index_of(value: &Value, def: usize) -> usize {
     number as usize
 }
 
-fn backoff(attempts: u32) -> Instant {
-    Instant::now() + Duration::from_secs(30u64.min(1u64 << attempts.min(31)))
+fn backoff(unit: Duration, attempts: u32) -> Instant {
+    Instant::now() + unit * 30.min(1 << attempts.min(5))
 }
 
 /// The bytes of `path` on disk: the blocks POSIX allocated (a sparse file
@@ -320,6 +326,10 @@ struct Downloader<'a, D: Disk> {
     sender: Sender<Transfer>,
     receiver: Receiver<Transfer>,
     terminal: bool,
+    /// Whether any request got a response.
+    answered: bool,
+    /// Whether the first failure to reach the server was reported.
+    unreachable: bool,
     reused_files: usize,
     reused_bytes: u64,
     total: u64,
@@ -379,6 +389,8 @@ impl<'a, D: Disk> Downloader<'a, D> {
             sender,
             receiver,
             terminal: std::io::stderr().is_terminal(),
+            answered: false,
+            unreachable: false,
             reused_files: 0,
             reused_bytes: 0,
             total: 0,
@@ -808,11 +820,36 @@ impl<'a, D: Disk> Downloader<'a, D> {
         Error::Message((place + &reason).into_bytes())
     }
 
+    /// Whether a request that failed `attempts` times is given up. A server
+    /// that never answered is given up sooner, and the first failure says why
+    /// nothing moves.
+    fn give_up(&mut self, transfer: &Transfer, attempts: u32) -> Result<()> {
+        if self.answered {
+            return match attempts > MAXIMUM_ATTEMPTS {
+                true => Err(self.describe(transfer)),
+                false => Ok(()),
+            };
+        }
+        let reason = match &transfer.outcome {
+            Outcome::Failed(code) => code.as_str(),
+            _ => "no response",
+        };
+        let text = [b"cannot reach ", &self.endpoint[..], b": ", reason.as_bytes()].concat();
+        if attempts > UNREACHABLE_ATTEMPTS {
+            return Err(Error::Message(text));
+        }
+        if !std::mem::replace(&mut self.unreachable, true) {
+            self.disk.write_err(&[b"Retrying: ", &text[..], b"\n"].concat())?;
+        }
+        Ok(())
+    }
+
     /// On the main thread, after the worker sent the transfer back.
     fn complete(&mut self, mut transfer: Transfer) -> Result<()> {
         let at = transfer.job;
         let ok = matches!(transfer.outcome, Outcome::Ok);
         let status = transfer.status;
+        self.answered |= status != 0;
         let Some(index) = transfer.chunk else {
             let job = &mut self.jobs[at];
             job.resolving = false;
@@ -827,14 +864,12 @@ impl<'a, D: Disk> Downloader<'a, D> {
                 return Ok(());
             }
             job.resolve_attempts += 1;
-            if status == 401
-                || status == 403
-                || status == 404
-                || job.resolve_attempts > MAXIMUM_ATTEMPTS
-            {
+            let attempts = job.resolve_attempts;
+            job.resolve_not_before = backoff(self.options.backoff, attempts);
+            if matches!(status, 401 | 403 | 404) {
                 return Err(self.describe(&transfer));
             }
-            job.resolve_not_before = backoff(job.resolve_attempts);
+            self.give_up(&transfer, attempts)?;
             return Ok(());
         };
         {
@@ -884,12 +919,9 @@ impl<'a, D: Disk> Downloader<'a, D> {
         }
         let chunk = &mut self.jobs[at].chunks[index];
         chunk.attempts += 1;
-        if chunk.attempts > MAXIMUM_ATTEMPTS {
-            return Err(self.describe(&transfer));
-        }
-        let chunk = &mut self.jobs[at].chunks[index];
-        chunk.not_before = backoff(chunk.attempts);
-        Ok(())
+        let attempts = chunk.attempts;
+        chunk.not_before = backoff(self.options.backoff, attempts);
+        self.give_up(&transfer, attempts)
     }
 
     fn report(&mut self, last: bool) -> Result<()> {
@@ -1000,6 +1032,7 @@ mod tests {
     struct Ntfs {
         capacity: u64,
         downloads: PathBuf,
+        err: Vec<u8>,
     }
 
     impl Ntfs {
@@ -1010,7 +1043,8 @@ mod tests {
     }
 
     impl Disk for Ntfs {
-        fn write_err(&mut self, _: &[u8]) -> Result<()> {
+        fn write_err(&mut self, text: &[u8]) -> Result<()> {
+            self.err.extend_from_slice(text);
             Ok(())
         }
         fn available_space(&mut self, _: &Path) -> Result<u64> {
@@ -1043,7 +1077,7 @@ mod tests {
         let root = crate::fs::scratch("download-space");
         crate::host::env::set("HF_HUB_CACHE", Some(&root.join("hub")));
         let (store, mib) = (root.join("store"), 1u64 << 20);
-        let options = Options { connections: 2, chunk_bytes: mib };
+        let options = Options { connections: 2, chunk_bytes: mib, ..Options::default() };
         let item = |name: &str, sha256: char| Item {
             repo: "a/b".into(),
             revision: "main".into(),
@@ -1053,7 +1087,7 @@ mod tests {
         };
         let items = [item("x", 'a'), item("y", 'b')];
         let downloads = store.join("downloads");
-        let mut disk = Ntfs { capacity: 7 * mib, downloads: downloads.clone() };
+        let mut disk = Ntfs { capacity: 7 * mib, downloads: downloads.clone(), err: Vec::new() };
         let message = |result: Result<()>| match result {
             Err(Error::Message(text)) => String::from_utf8(text).unwrap(),
             other => panic!("{other:?}"),
@@ -1081,6 +1115,45 @@ mod tests {
         assert!(failed.contains("404"), "{failed}");
         assert!(part.exists() && progress.exists());
 
+        crate::host::env::set("HF_ENDPOINT", None);
+        crate::host::env::set("HF_HUB_CACHE", None);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_server_that_never_answers_is_given_up_early() {
+        let _env = crate::host::env::lock();
+        // A port nothing listens on.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        crate::host::env::set("HF_ENDPOINT", Some(Path::new(&endpoint)));
+        let root = crate::fs::scratch("download-offline");
+        crate::host::env::set("HF_HUB_CACHE", Some(&root.join("hub")));
+        let store = root.join("store");
+        for size in [1u64 << 10, 3 << 20] {
+            let item = Item {
+                repo: "a/b".into(),
+                revision: "main".into(),
+                path: "x".into(),
+                size,
+                sha256: "a".repeat(64),
+            };
+            let mut disk =
+                Ntfs { capacity: 1 << 30, downloads: store.join("downloads"), err: Vec::new() };
+            let options =
+                Options { connections: 2, chunk_bytes: 1 << 20, backoff: Duration::from_millis(1) };
+            let Err(Error::Message(text)) = fetch(&mut disk, &[item], &store, options, Some(&root))
+            else {
+                panic!("the fetch did not fail");
+            };
+            let text = String::from_utf8(text).unwrap();
+            let reason = format!("cannot reach {endpoint}: ");
+            assert!(text.starts_with(&reason), "{text}");
+            let err = String::from_utf8(disk.err).unwrap();
+            // Reported once, not for each attempt.
+            assert_eq!(err.matches(&format!("Retrying: {reason}")).count(), 1, "{err}");
+        }
         crate::host::env::set("HF_ENDPOINT", None);
         crate::host::env::set("HF_HUB_CACHE", None);
         let _ = std::fs::remove_dir_all(root);

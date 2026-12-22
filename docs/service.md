@@ -10,6 +10,10 @@ binary.
   every route, `/health` included, answers 503 with `Retry-After: 1` and the
   load stage. `GET /ready` answers 200 once the server can serve, so use it as
   the readiness check.
+- **Downloading.** A model given by its ID that isn't installed downloads
+  before the port opens, which can outlast a supervisor's start timeout. Run
+  `gufo model install ID` beforehand and add `--no-download`, or allow a long
+  first start; a download that was cut off resumes.
 - **Stopping.** `SIGTERM` or `SIGINT` closes the listener, cancels the
   requests in flight (clients see a cut-off response and should retry),
   finishes the disk cache writes it accepted and exits with status 0. Give the
@@ -44,7 +48,9 @@ loginctl enable-linger "$USER"
 systemctl --user start gufo
 ```
 
-Edit its `Exec=` line for your model first. The unit:
+Edit its `Exec=` line for your model first, and put the model in
+`~/.local/share/gufo/models`: the container can't download into a read-only
+folder. The unit:
 
 - mounts the models read-only and keeps the disk cache in
   `~/.local/state/gufo`, outside `~/.cache`, which cleanup tools empty;
@@ -91,6 +97,7 @@ WantedBy=multi-user.target
 ```
 
 ```sh
+gufo model install qwen4-35b-a3b-q4    # as the unit's user
 sudo systemctl daemon-reload
 sudo systemctl enable --now gufo
 journalctl -u gufo -f

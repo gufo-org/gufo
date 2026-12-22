@@ -10,17 +10,17 @@ Inkling 2 Mini is Thinking Machines' 26B mixture-of-experts model that reads tex
 | `mmproj-BF16.gguf` | Images |
 | `Inkling-2-Mini-DFlash2-Q4_K_M.gguf` | DFlash2 |
 
-```sh
-gufo model install inkling-2-mini
-```
-
 ## Run
 
 ```sh
 gufo serve llm --model inkling-2-mini
 ```
 
-Pass `--mmproj PATH` to accept images. Requests name the model `inkling-2-mini`. Without `--context`, a session gets the model's native context of 1,048,576 tokens; state for the eight full-attention layer visits takes 32 KiB per token and is mapped only as a conversation grows.
+The first start [downloads](README.md#model-files) the three files, and every start
+loads them: the projector accepts images and the drafter runs DFlash2. With files
+of your own, pass their paths to `--model`, `--mmproj` and `--dflash-model`.
+
+Requests name the model `inkling-2-mini`. Without `--context`, a session gets the model's native context of 1,048,576 tokens; state for the eight full-attention layer visits takes 32 KiB per token and is mapped only as a conversation grows.
 
 ## Text adapters
 
@@ -31,8 +31,8 @@ Inkling 2 Mini takes GGUF LoRA adapters and steering vectors:
 
 | Mode | Options | What happens |
 | --- | --- | --- |
-| AR | none | The model produces one token per step. |
-| DFlash2 | `--dflash-model PATH` | incoai's DFlash2 drafter proposes seven tokens in one pass, choosing a path through its 16 best candidates per position; one step checks them and keeps those the model agrees with. |
+| AR | `--speculative off` | The model produces one token per step. |
+| DFlash2 | none with the model ID, else `--dflash-model PATH` | incoai's DFlash2 drafter proposes seven tokens in one pass, choosing a path through its 16 best candidates per position; one step checks them and keeps those the model agrees with. |
 
 DFlash2 returns exactly AR's tokens, greedy or sampled; it changes only the
 speed. Requests decoding together (`--sessions` above 1) draft together and
@@ -41,8 +41,7 @@ are checked in one shared step.
 It also proposes copies of earlier text (code, a file being edited, a quote),
 up to 64 tokens per step, reported in `timings` as `lookup_n`/`lookup_n_accepted`.
 
-`gufo model install` fetches the drafter and prints the file's path for
-`--dflash-model`. The file is incoai's drafter
+The drafter file is incoai's drafter
 converted to GGUF and quantized with incoai's Q4_K_M recipe, published in
 [`gufo-org/Inkling-2-Mini-DFlash2-GGUF`](https://huggingface.co/gufo-org/Inkling-2-Mini-DFlash2-GGUF).
 

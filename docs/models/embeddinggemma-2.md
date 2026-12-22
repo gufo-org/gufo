@@ -4,14 +4,6 @@ EmbeddingGemma 2 turns text, images, audio and video into 768-dimensional
 vectors in one shared space, for search, clustering and classification across
 100+ languages and code. Gufo serves it through `POST /v1/embeddings`.
 
-## Files
-
-```sh
-gufo model install embeddinggemma-2
-```
-
-Only the BF16 safetensors checkpoint is supported, not GGUF or quantized files.
-
 ## Run
 
 ```sh
@@ -20,6 +12,9 @@ curl -sS http://127.0.0.1:8080/v1/embeddings \
   -H 'Content-Type: application/json' \
   -d '{"model":"embeddinggemma-2","input":["task: search result | query: What causes the northern lights?"]}'
 ```
+
+The first start [downloads](README.md#model-files) the model. Only the BF16
+safetensors checkpoint is supported, not GGUF or quantized files.
 
 `input` is a string or an array of up to 2,048 inputs. Vectors are normalized,
 so cosine similarity and dot product give the same ranking. `encoding_format`

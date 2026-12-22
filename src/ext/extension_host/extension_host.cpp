@@ -8,6 +8,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -277,10 +278,22 @@ constexpr GufoExtensionHost kTable{
       auto& state = Of(context);
       return state.Call([&] {
         const auto path = PathOf(Text(directory));
-        fs::create_directories(path);
-        state.locks.push_back(
-            platform::FileLock::Acquire((path / ".lock").string()));
+        try {
+          fs::create_directories(path);
+          state.locks.push_back(
+              platform::FileLock::Acquire((path / ".lock").string(), [&path] {
+                std::cerr << "Waiting for another gufo process to finish in "
+                          << PathBytes(path) << '\n';
+              }));
+        } catch (const std::system_error& error) {
+          throw std::runtime_error("cannot write to " + PathBytes(path) + ": " +
+                                   error.code().message());
+        }
       });
+    },
+    .unlock_stores = [](void* context) noexcept -> int {
+      auto& state = Of(context);
+      return state.Call([&] { state.locks.clear(); });
     },
     .find_executable = [](void* context, GufoExtensionBytes name,
                           GufoExtensionSink sink,

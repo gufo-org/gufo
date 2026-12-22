@@ -32,6 +32,7 @@ typedef bool (*GufoCliStderrIsTerminalFn)(void);
 /* Writes the extension lines that follow `gufo --version`, or stops the
    built-in registries from loading installed extension modules. */
 typedef void (*GufoCliPrintFn)(void);
+typedef void (*GufoCliExitOnSignalFn)(bool enabled);
 
 /* An `ext::Registry` with the built-in extensions registered, as each
    command that reads provider options built one before reading its command
@@ -404,6 +405,12 @@ typedef struct GufoCliServeRequest {
   const GufoCliServeDecision* decision;
   const GufoCliServeRerank* rerank;
   const GufoCliServeMedia* media;
+  /* Only check the request, before its model is downloaded: every error that
+     needs no model file, and whether `model_provider` (or, when that is
+     empty, any provider of `model_extension`) serves this modality. */
+  bool check_only;
+  GufoCliBytes model_provider;
+  GufoCliBytes model_extension;
 } GufoCliServeRequest;
 /* Validates the request, loads the model and serves until shutdown, over
    the registry the command opened; sets `print_usage` when the usage
@@ -558,6 +565,9 @@ typedef struct GufoCliHost {
   /* `PrepareServeProcess`, before `gufo serve` reads its command line. */
   GufoCliPrintFn prepare_serve_process;
   GufoCliServeFn serve;
+  /* While enabled, SIGINT or SIGTERM exits at once with a message that the
+     download can resume. */
+  GufoCliExitOnSignalFn exit_on_signal;
   GufoCliStderrIsTerminalFn stderr_is_terminal;
   GufoCliHipProbeFn probe_hip;
   GufoCliDecisionCreateFn decide_create;

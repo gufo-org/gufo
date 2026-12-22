@@ -9,7 +9,8 @@ recorded files and for live audio over a WebSocket.
 gufo model install qwen3-asr
 ```
 
-The 0.6B checkpoint, forced alignment and audio GGUF files aren't supported.
+`gufo serve asr` also [downloads](README.md#model-files) the model when it isn't
+installed; `gufo transcribe` doesn't. The 0.6B checkpoint, forced alignment and audio GGUF files aren't supported.
 
 ## Run
 

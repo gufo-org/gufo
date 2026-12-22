@@ -13,8 +13,13 @@ mod speech;
 mod text;
 mod video;
 
+use gufo_extension_manager::DRAFT_OPTIONS;
+
 use crate::abi::GufoCliBytes;
-use crate::dispatch::{Host, Registry, error, print, usage_error};
+use crate::args::os_string;
+use crate::dispatch::{
+    Host, Missing, Registry, Resolved, error, last, named_draft, print, usage_error,
+};
 use crate::parser::{Kind, Parsed, Parser};
 use crate::provider::ProviderOptions;
 pub(crate) use crate::values::{
@@ -55,11 +60,22 @@ pub struct GufoCliServeRequest {
     pub decision: *const GufoCliServeDecision,
     pub rerank: *const GufoCliServeRerank,
     pub media: *const GufoCliServeMedia,
+    /// Only check the request, before its model is downloaded.
+    pub check_only: bool,
+    /// With `check_only`, what runs the model: its provider, or only the
+    /// extension when the provider is not known yet.
+    pub model_provider: GufoCliBytes,
+    pub model_extension: GufoCliBytes,
 }
 
 impl Request {
-    /// Calls `run` with the C mirror of the request, valid for the call.
-    pub(crate) fn with_ffi<R>(&self, run: impl FnOnce(&GufoCliServeRequest) -> R) -> R {
+    /// Calls `run` with the C mirror of the request, valid for the call; with
+    /// a `missing` model, a request to check only.
+    pub(crate) fn with_ffi<R>(
+        &self,
+        missing: Option<&Missing>,
+        run: impl FnOnce(&GufoCliServeRequest) -> R,
+    ) -> R {
         let options = texts(&self.provider_options);
         let mut request = GufoCliServeRequest {
             server: self.server.ffi(),
@@ -74,6 +90,10 @@ impl Request {
             decision: std::ptr::null(),
             rerank: std::ptr::null(),
             media: std::ptr::null(),
+            check_only: missing.is_some(),
+            model_provider: missing.map_or(GufoCliBytes::EMPTY, |m| GufoCliBytes::new(&m.provider)),
+            model_extension: missing
+                .map_or(GufoCliBytes::EMPTY, |m| GufoCliBytes::new(&m.extension)),
         };
         match &self.modality {
             Modality::Text(config) => {
@@ -155,6 +175,8 @@ pub(crate) struct Server {
     pub max_request_bytes: Option<u64>,
     pub verbose: bool,
     pub log_level: Option<Vec<u8>>,
+    /// Never download a missing model; the host does not see it.
+    pub no_download: bool,
 }
 
 impl Server {
@@ -182,6 +204,22 @@ pub(crate) enum Modality {
     Decision(decision::Config),
     Rerank(rerank::Config),
     Media(media::Config),
+}
+
+impl Modality {
+    /// `--model`, as given.
+    fn model(&self) -> &[u8] {
+        match self {
+            Modality::Text(config) => &config.model,
+            Modality::Video(config) => &config.model,
+            Modality::Image(config) => &config.model,
+            Modality::Speech(config) => &config.model,
+            Modality::Embedding(config) => &config.model,
+            Modality::Decision(config) => &config.model,
+            Modality::Rerank(config) => &config.model,
+            Modality::Media(config) => &config.model,
+        }
+    }
 }
 
 /// The parsed `gufo serve` command line (`GufoCliServeRequest`).
@@ -221,6 +259,7 @@ pub(crate) struct ServerOptions {
     session_count: Option<usize>,
     max_connections: usize,
     max_request_bytes: usize,
+    no_download: usize,
     log_level: usize,
     verbose: usize,
 }
@@ -255,6 +294,14 @@ pub(crate) fn add_server_options(parser: &mut Parser, sessions: bool) -> ServerO
         b"Server",
         Kind::Unsigned,
     );
+    let no_download = parser.add(
+        b"",
+        b"--no-download",
+        b"",
+        b"Fail when the model is not installed instead of downloading it",
+        b"Server",
+        Kind::Flag,
+    );
     let log_level =
         parser.add(b"", b"--log-level", b"LEVEL", LOG_LEVEL_HELP, b"Logging", Kind::Custom);
     let verbose = parser.add(b"-v", b"--verbose", b"", VERBOSE_HELP, b"Logging", Kind::Flag);
@@ -264,6 +311,7 @@ pub(crate) fn add_server_options(parser: &mut Parser, sessions: bool) -> ServerO
         session_count,
         max_connections,
         max_request_bytes,
+        no_download,
         log_level,
         verbose,
     }
@@ -296,6 +344,7 @@ impl ServerOptions {
             max_request_bytes: parsed.unsigned(self.max_request_bytes),
             verbose: parsed.flag(self.verbose),
             log_level: parsed.bytes(self.log_level),
+            no_download: parsed.flag(self.no_download),
         }
     }
 }
@@ -415,12 +464,78 @@ fn overview() -> Vec<u8> {
 pub(crate) fn run(host: &impl Host, args: &[&[u8]]) -> i32 {
     host.prepare_serve_process();
     let registry = host.open_registry();
-    let code = run_with(host, &registry, args);
+    let code = serve(host, &registry, args);
     host.close_registry(registry);
     code
 }
 
-fn run_with(host: &impl Host, registry: &Registry, args: &[&[u8]]) -> i32 {
+fn serve(host: &impl Host, registry: &Registry, args: &[&[u8]]) -> i32 {
+    run_with(host, registry, args, &mut |request| {
+        host.print_banner(&[]);
+        host.run_server(registry, &request)
+    })
+}
+
+/// Runs the command line `args` of `gufo serve`, whose model `resolved` found
+/// missing: checks everything else, installs the model, then serves it.
+pub(crate) fn run_missing(host: &impl Host, args: &[&[u8]], resolved: Resolved) -> i32 {
+    host.prepare_serve_process();
+    let registry = host.open_registry();
+    let missing = resolved.missing.clone();
+    let mut installed = false;
+    let mut install = |request: Request| {
+        let missing = match missing.as_slice() {
+            [missing] if !request.server.no_download && request.modality.model() == missing.id => {
+                missing
+            }
+            // Nothing to download: the error every other command prints,
+            // unless another process installed the model since.
+            _ => {
+                let resolved = host.resolve_models(args, false);
+                installed = resolved.is_ok();
+                return (resolved.err().unwrap_or(0), false);
+            }
+        };
+        if let Some((option, path)) = unreadable(args) {
+            error(&[b"Error: ", option, b" file '", path, b"' does not exist\n"]);
+            return (2, false);
+        }
+        let checked = host.check_server(&registry, &request, missing);
+        if checked.0 != 0 {
+            return checked;
+        }
+        match host.install_model(&missing.id, named_draft(args)) {
+            Ok(()) => installed = true,
+            Err(code) => return (code, false),
+        }
+        (0, false)
+    };
+    let mut code = resolved.run(false, |args| run_with(host, &registry, &args[2..], &mut install));
+    if installed {
+        code = match host.resolve_models(args, false) {
+            Ok(resolved) => resolved.run(true, |args| serve(host, &registry, &args[2..])),
+            Err(code) => code,
+        };
+    }
+    host.close_registry(registry);
+    code
+}
+
+/// The first draft model or projector of `args` that names no file.
+fn unreadable<'a>(args: &[&'a [u8]]) -> Option<(&'static [u8], &'a [u8])> {
+    let options = DRAFT_OPTIONS.iter().chain(&["--mmproj"]).map(|option| option.as_bytes());
+    let mut given = options.filter_map(|option| Some((option, last(args, option)?)));
+    given.find(|(_, path)| !path.is_empty() && std::fs::metadata(os_string(path)).is_err())
+}
+
+/// Parses `args` and calls `launch` with the request, unless help or a usage
+/// error ends the command; the exit code.
+fn run_with(
+    host: &impl Host,
+    registry: &Registry,
+    args: &[&[u8]],
+    launch: &mut dyn FnMut(Request) -> (i32, bool),
+) -> i32 {
     // Identify the modality only after leading server options. The selected
     // parser consumes every option together, so --served-model-name -v and
     // --model audio cannot be mistaken for server flags or subcommands.
@@ -458,9 +573,8 @@ fn run_with(host: &impl Host, registry: &Registry, args: &[&[u8]]) -> i32 {
         break;
     }
 
-    let run = |request: Request| {
-        host.print_banner(&[]);
-        let (code, print_usage) = host.run_server(registry, &request);
+    let mut run = |request: Request| {
+        let (code, print_usage) = launch(request);
         if print_usage {
             print_help(host, subcommand);
         }

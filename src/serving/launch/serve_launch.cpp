@@ -1,8 +1,10 @@
 #include "src/serving/launch/serve_launch.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
@@ -62,6 +64,88 @@ std::optional<ServeResult> Launch(ServeLaunchContext& context,
   return LaunchMediaServer(context, config);
 }
 
+ext::Capability CapabilityOf(const TextServeConfig& /*config*/) {
+  return ext::Capability::kTextGeneration;
+}
+ext::Capability CapabilityOf(const VideoServeConfig& /*config*/) {
+  return ext::Capability::kVideoGeneration;
+}
+ext::Capability CapabilityOf(const ImageServeConfig& /*config*/) {
+  return ext::Capability::kImageGeneration;
+}
+ext::Capability CapabilityOf(const SpeechServeConfig& config) {
+  return config.tts ? ext::Capability::kSpeechSynthesis
+                    : ext::Capability::kSpeechRecognition;
+}
+ext::Capability CapabilityOf(const EmbeddingServeConfig& /*config*/) {
+  return ext::Capability::kEmbeddings;
+}
+ext::Capability CapabilityOf(const DecisionServeConfig& /*config*/) {
+  return ext::Capability::kDecision;
+}
+ext::Capability CapabilityOf(const RerankServeConfig& /*config*/) {
+  return ext::Capability::kRerank;
+}
+ext::Capability CapabilityOf(const MediaServeConfig& config) {
+  return MediaProviderCapability(config.capability);
+}
+
+/// Why this server cannot run `model`, as far as its provider's metadata
+/// tells; empty when it can.
+std::string CheckModel(const ServeLaunchContext& context,
+                       const ServeModelCheck& model,
+                       const ServeModalityConfig& modality,
+                       const ext::ParsedOptions& options) {
+  const auto capability = std::visit(
+      [](const auto& config) { return CapabilityOf(config); }, modality);
+  const auto id = std::visit(
+      [](const auto& config) {
+        return std::filesystem::path(config.model).string();
+      },
+      modality);
+  const auto lists = [](const std::vector<std::string>& names,
+                        const std::string& name) {
+    return std::ranges::find(names, name) != names.end();
+  };
+  const auto& registry = context.registry();
+  bool known = false;
+  for (const auto& info : registry.Providers()) {
+    if (info.id != model.provider &&
+        (info.extension != model.extension ||
+         (!model.provider.empty() && !lists(info.model_ids, id))))
+      continue;
+    known = true;
+    if (info.capability != capability)
+      continue;
+    if (!info.available)
+      return "provider '" + info.id +
+             "' is unavailable: " + info.unavailable_reason;
+    // The repository's provider is chosen once its files are there.
+    if (model.provider.empty())
+      return {};
+    if (const auto* text = std::get_if<TextServeConfig>(&modality)) {
+      const auto& mode = text->speculative_backend;
+      if (!mode.empty() && mode != "off" && !info.speculative.empty() &&
+          !lists(info.speculative, mode))
+        return "the model does not support --speculative " + mode;
+    }
+    try {
+      if (!options.empty())
+        ext::ValidateSelectedOptions(
+            registry, context.provider_options().command, info, options);
+    } catch (const std::invalid_argument& error) {
+      return error.what();
+    }
+    return {};
+  }
+  const std::string& name =
+      model.provider.empty() ? model.extension : model.provider;
+  return known ? "this kind of server cannot run the model; '" + name +
+                     "' serves another kind"
+               : "this gufo has no provider for the model: '" + name +
+                     "' is not built or not loaded";
+}
+
 }  // namespace
 
 std::optional<ext::ParsedOptions> ServeLaunchContext::ParseProviderOptions()
@@ -114,6 +198,8 @@ bool ServeLaunchContext::PrepareServerOptions(
                                 ? LogLevel::kDebug
                                 : server_.log_level.value_or(LogLevel::kInfo);
   Logger::SetLevel(resolved);
+  if (check_only_)
+    return true;
   // The queue plan is applied only after a valid invocation is established,
   // and the `queue_budget` line is emitted now so an absolute threshold
   // (`--log-level=error`) suppresses this INFO startup diagnostic with the
@@ -219,7 +305,19 @@ void PrepareServeProcess() {
 
 ServeResult RunServer(const ext::Registry& registry, ServeConfig config) {
   ServeLaunchContext context(registry, std::move(config.server),
-                             std::move(config.provider_options));
+                             std::move(config.provider_options),
+                             config.check_only.has_value());
+  if (config.check_only) {
+    const auto options = context.ParseProviderOptions();
+    if (!options)
+      return ServeResult{.exit_code = 2};
+    if (const auto error =
+            CheckModel(context, *config.check_only, config.modality, *options);
+        !error.empty()) {
+      std::cerr << "Error: " << error << '\n';
+      return ServeResult{.exit_code = 2};
+    }
+  }
   if (const auto result = std::visit(
           [&context](auto& modality) { return Launch(context, modality); },
           config.modality)) {

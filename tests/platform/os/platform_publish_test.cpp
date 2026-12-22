@@ -2,9 +2,11 @@
 #include <cerrno>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 
 #if !defined(_WIN32)
@@ -71,6 +73,21 @@ void DescriptorZero(const std::filesystem::path& root) {
   }
 }
 #endif
+
+void LockWait(const std::string& path) {
+  unsigned waits = 0;
+  auto lock = gufo::platform::FileLock::Acquire(path, [&] { ++waits; });
+  assert(lock.valid() && waits == 0);
+  std::promise<void> waiting;
+  std::thread other([&] {
+    const auto second =
+        gufo::platform::FileLock::Acquire(path, [&] { waiting.set_value(); });
+    assert(second.valid());
+  });
+  waiting.get_future().wait();
+  lock.Release();
+  other.join();
+}
 }  // namespace
 
 #if defined(__linux__)
@@ -98,6 +115,7 @@ int main() {
   std::filesystem::create_directories(root);
   Publish(root / "plans.bin", "first");
   Publish(root / "plans.bin", "replacement");
+  LockWait((root / "wait.lock").string());
 #if !defined(_WIN32)
   DescriptorZero(root);
 #endif

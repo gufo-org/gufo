@@ -29,7 +29,7 @@ although the same seed gives different text.
 | Method | Drafter | Models |
 | --- | --- | --- |
 | DFlash2 | A separate small drafter file, `--dflash-model` | [Qwen3.8 27B](models/qwen3.8-27b.md), [Qwen3.8 Flash-Next](models/qwen3.8-flash-next.md), [Inkling 2 Mini](models/inkling-2-mini.md), [Qwen4 35B-A3B](models/qwen4-35b-a3b.md) |
-| MTP | The model's own multi-token prediction head, shipped as a separate file, `--mtp-model` | Qwen3.8 Flash-Next, Qwen4 35B-A3B |
+| MTP | The model's own multi-token prediction head, shipped as a separate file, `--mtp-model` | [NemoChonk Nano](models/nemochonk-nano.md), Qwen3.8 Flash-Next, Qwen4 35B-A3B |
 | DSpark | A separate drafter file, `--dspark-model` | [DeepSeek V4.1 Flash](models/deepseek-v4.1-flash.md) |
 
 Where a model offers both, start with DFlash2: it is faster for short answers,
@@ -46,14 +46,24 @@ request decodes alone.
 
 ## Run it
 
-`gufo model install` downloads a model's default drafter and prints its path.
-MTP heads are optional: add `--component mtp` to the install command.
+Serving a model by its ID drafts with no extra option: `gufo serve`
+[downloads](models/README.md#model-files) the model's default drafter with the
+model, and loads it at every start.
 
 ```sh
-gufo model install qwen4-35b-a3b-q4
-gufo serve llm --model qwen4-35b-a3b-q4 \
-  --speculative dflash2 --dflash-model <drafter path printed by install>
+gufo serve llm --model qwen4-35b-a3b-q4                     # DFlash2
+gufo serve llm --model qwen4-35b-a3b-q4 --speculative mtp   # its MTP head
+gufo serve llm --model qwen4-35b-a3b-q4 --speculative off   # one token per step
 ```
+
+MTP heads of models that default to DFlash2 are optional: a first start with
+`--speculative mtp` downloads the head too, and `gufo model install ID
+--component mtp` adds it to an installed model. With both installed, DFlash2
+runs unless you pass `--speculative mtp`.
+
+Name a drafter file yourself for a model given by its path, and on
+[two machines](two-machines/README.md) (`--tp-world-size 2`), where nothing is
+added to your options.
 
 - `--speculative` picks the method: `off`, `dflash2`, `mtp` or `dspark`, among
   those the model offers.

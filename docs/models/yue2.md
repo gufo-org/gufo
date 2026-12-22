@@ -17,12 +17,9 @@ YuE2 needs two directories: the model and an audio decoder. `YuE2-Vae` is the
 decoder for listening; `YuE2-Vae-legacy` is the one behind the published
 WildSongBench scores.
 
-```sh
-gufo model install yue2-3b          # or yue2-3b-legacy
-```
-
-The install puts the decoder in the model's `vae` directory, where Gufo looks
-for it. To download by hand instead:
+The first `gufo serve` of `yue2-3b` or `yue2-3b-legacy`
+[downloads](README.md#model-files) both and puts the decoder in the model's
+`vae` directory, where Gufo looks for it. To download by hand instead:
 
 ```sh
 hf download m-a-p/YuE2-3B --revision 8f24312f187763b9854adeec87e437e2b03bbff1 \

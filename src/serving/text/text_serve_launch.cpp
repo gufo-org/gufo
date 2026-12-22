@@ -365,11 +365,12 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
   if (!context.PrepareServerOptions("llm")) {
     return ServeResult{.exit_code = 2};
   }
+  const bool check_only = context.check_only();
   // Before any runner samples the host for its cache budget.
   mem::SetHostReserveBytes(config.cache_ram_reserve_bytes);
   // Every text runner declares a scheduling profile and the host splits
   // prompt passes beside decoders by layers.
-  if (config.prefill_chunk_given) {
+  if (config.prefill_chunk_given && !check_only) {
     Logger::Warn("scheduling",
                  "event=deprecated_option option=--prefill-chunk "
                  "action=ignored reason=layered_prefill");
@@ -379,7 +380,7 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
        {std::pair{"--draft-tokens", config.draft_tokens_given},
         std::pair{"--min-draft-tokens", config.min_draft_tokens_given},
         std::pair{"--draft-policy", config.draft_policy_given}}) {
-    if (given) {
+    if (given && !check_only) {
       Logger::Warn("speculative",
                    std::string("event=deprecated_option option=") + option +
                        " action=ignored reason=model_owned");
@@ -394,7 +395,7 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
     return ServeResult{.exit_code = 2};
   }
   // Before the model loads, so its cache reports every checkpoint.
-  if (config.cache_events)
+  if (config.cache_events && !check_only)
     cache::CheckpointEventLog::SetActive(
         std::make_shared<cache::CheckpointEventLog>());
   // Opened before the model loads, so an unwritable path fails at once
@@ -405,8 +406,9 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
                 << "': " << *error << "\n";
       return ServeResult{.exit_code = 2};
     }
-    Logger::Warn("trace", "event=trace_enabled path=" + config.trace_path +
-                              " content=prompts,generated_text,replies");
+    if (!check_only)
+      Logger::Warn("trace", "event=trace_enabled path=" + config.trace_path +
+                                " content=prompts,generated_text,replies");
   }
   sampling::SamplingConfig validated_sampling;
   const bool sampling_valid = !ParseSamplingConfig(
@@ -492,6 +494,8 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
     std::cerr << "Error: " << tp_error << "\n";
     return ServeResult{.exit_code = 2};
   }
+  if (check_only)
+    return ServeResult{.exit_code = 0};
   const bool tp = config.tp_world_size == 2;
   const bool tp_worker = tp && config.tp_rank == 1;
   // The disk snapshot tier is walked during load, which can take minutes,

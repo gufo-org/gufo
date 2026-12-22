@@ -32,6 +32,7 @@ mod version;
 pub use abi::{
     GufoExtensionBytes, GufoExtensionConfig, GufoExtensionHost, GufoExtensionInstalled,
     GufoExtensionStatus, GufoModelItem, extension_run, gufo_extension_store_read, gufo_model_fetch,
-    gufo_model_hub_endpoint, gufo_model_hub_escape, gufo_model_hub_get, model_resolve_arguments,
-    model_run,
+    gufo_model_hub_endpoint, gufo_model_hub_escape, gufo_model_hub_get, model_ensure,
+    model_resolve_arguments, model_run,
 };
+pub use model::{ComponentPath, DRAFT_OPTIONS, Found, MissingModel};

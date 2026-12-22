@@ -34,6 +34,14 @@ struct ServeProviderOptions {
   std::vector<std::string> tokens;
 };
 
+/// The model a server would download: `provider` runs it, or another of
+/// `extension` that lists its ID or, when `provider` is empty because its
+/// repository is not resolved yet, any of `extension`.
+struct ServeModelCheck {
+  std::string provider;
+  std::string extension;
+};
+
 struct ServeResult {
   int exit_code = 0;
   /// The front end prints the modality's usage after the error.

@@ -82,8 +82,11 @@ typedef struct GufoExtensionHost {
   int (*canonical)(void*, GufoExtensionBytes path, GufoExtensionSink, void*);
   /* Copies a source tree without its top-level .git, keeping symlinks. */
   int (*copy_source)(void*, GufoExtensionBytes from, GufoExtensionBytes to);
-  /* Creates the store and locks it until the host is destroyed. */
+  /* Creates the store and locks it until unlock_stores or the host is
+     destroyed; says so on stderr when another process holds the lock. */
   int (*lock_store)(void*, GufoExtensionBytes directory);
+  /* Releases every lock lock_store took. */
+  int (*unlock_stores)(void*);
   /* FindExecutable; the sink gets nothing when not found. */
   int (*find_executable)(void*, GufoExtensionBytes name, GufoExtensionSink,
                          void*);

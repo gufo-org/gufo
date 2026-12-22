@@ -56,6 +56,9 @@ pub struct Model {
     pub extension_version: String,
     /// "built-in", "installed" or "not installed".
     pub extension_status: &'static str,
+    /// Set by `"automatic_download": false`: `gufo serve` never downloads it,
+    /// only `gufo model install` does.
+    pub manual_download: bool,
     pub components: Vec<Component>,
 }
 
@@ -248,6 +251,11 @@ fn model(declared: &Value, lock: &Value) -> Result<Model> {
     if model.provider.is_empty() {
         return Err(fail(b"missing provider"));
     }
+    if let Some(value) = declared.get("automatic_download") {
+        let automatic = value.as_bool();
+        model.manual_download =
+            !automatic.ok_or_else(|| fail(b"automatic_download must be true or false"))?;
+    }
     let components = array(declared, "components").unwrap_or_default();
     if components.is_empty() {
         return Err(fail(b"no components"));
@@ -273,6 +281,15 @@ fn model(declared: &Value, lock: &Value) -> Result<Model> {
     }
     if parsed.iter().filter(|c| c.option == "--model").count() != 1 {
         return Err(fail(b"exactly one component must fill --model"));
+    }
+    let drafts = parsed.iter().filter(|c| super::is_draft(c) && c.install != "optional");
+    let drafts: Vec<&str> = drafts.map(|c| c.role.as_str()).collect();
+    if drafts.len() > 1 {
+        let text = format!(
+            "only one draft model can be installed by default, not {}; make the others optional",
+            drafts.join(" and ")
+        );
+        return Err(fail(text.as_bytes()));
     }
     // Components share the model directory: one path, one file.
     let files: Vec<&File> = parsed.iter().flat_map(|c| &c.files).collect();
