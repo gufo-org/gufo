@@ -260,13 +260,19 @@ if (ENGINE_ENABLE_HIP)
     "$<$<COMPILE_LANGUAGE:HIP>:${GUFO_CLANG_OPTION}--offload-compress>")
   # DWARF in GPU code objects serves rocgdb and source-level GPU profiles,
   # and is most of the device code. Shipped builds (the release presets and
-  # the Nix package) turn it off; development builds keep it. It is appended
-  # to the compile rule, after the per-source options, some of which ask for
-  # line tables. Host debug information is unchanged.
+  # the Nix package) turn it off; development builds keep it. It goes into the
+  # compile rule after the per-source options, some of which ask for line
+  # tables. Host debug information is unchanged.
   option(GUFO_DEVICE_DEBUG_INFO "Keep debug information in GPU code objects" ON)
   if (NOT GUFO_DEVICE_DEBUG_INFO)
-    string(APPEND CMAKE_HIP_COMPILE_OBJECT
-      " ${GUFO_CLANG_OPTION}-Xarch_device ${GUFO_CLANG_OPTION}-g0")
+    if (WIN32)
+      # The clang-cl rule ends in "-c -- <SOURCE>": anything after the "--"
+      # is a file name.
+      string(REPLACE " -c " " /clang:-Xarch_device /clang:-g0 -c "
+        CMAKE_HIP_COMPILE_OBJECT "${CMAKE_HIP_COMPILE_OBJECT}")
+    else()
+      string(APPEND CMAKE_HIP_COMPILE_OBJECT " -Xarch_device -g0")
+    endif()
   endif()
   if (WIN32)
     # The AMD driver installs an older amdhip64 into System32 that shadows
