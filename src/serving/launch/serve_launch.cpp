@@ -1,8 +1,10 @@
 #include "src/serving/launch/serve_launch.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
@@ -92,12 +94,25 @@ ext::Capability CapabilityOf(const MediaServeConfig& config) {
 /// tells; empty when it can.
 std::string CheckModel(const ServeLaunchContext& context,
                        const ServeModelCheck& model,
-                       ext::Capability capability) {
+                       const ServeModalityConfig& modality,
+                       const ext::ParsedOptions& options) {
+  const auto capability = std::visit(
+      [](const auto& config) { return CapabilityOf(config); }, modality);
+  const auto id = std::visit(
+      [](const auto& config) {
+        return std::filesystem::path(config.model).string();
+      },
+      modality);
+  const auto lists = [](const std::vector<std::string>& names,
+                        const std::string& name) {
+    return std::ranges::find(names, name) != names.end();
+  };
   const auto& registry = context.registry();
   bool known = false;
   for (const auto& info : registry.Providers()) {
-    if (model.provider.empty() ? info.extension != model.extension
-                               : info.id != model.provider)
+    if (info.id != model.provider &&
+        (info.extension != model.extension ||
+         (!model.provider.empty() && !lists(info.model_ids, id))))
       continue;
     known = true;
     if (info.capability != capability)
@@ -108,13 +123,16 @@ std::string CheckModel(const ServeLaunchContext& context,
     // The repository's provider is chosen once its files are there.
     if (model.provider.empty())
       return {};
-    const auto options = context.ParseProviderOptions();
-    if (!options)
-      return "invalid provider options";
+    if (const auto* text = std::get_if<TextServeConfig>(&modality)) {
+      const auto& mode = text->speculative_backend;
+      if (!mode.empty() && mode != "off" && !info.speculative.empty() &&
+          !lists(info.speculative, mode))
+        return "the model does not support --speculative " + mode;
+    }
     try {
-      if (!options->empty())
+      if (!options.empty())
         ext::ValidateSelectedOptions(
-            registry, context.provider_options().command, info, *options);
+            registry, context.provider_options().command, info, options);
     } catch (const std::invalid_argument& error) {
       return error.what();
     }
@@ -290,10 +308,11 @@ ServeResult RunServer(const ext::Registry& registry, ServeConfig config) {
                              std::move(config.provider_options),
                              config.check_only.has_value());
   if (config.check_only) {
-    const auto capability =
-        std::visit([](const auto& modality) { return CapabilityOf(modality); },
-                   config.modality);
-    if (const auto error = CheckModel(context, *config.check_only, capability);
+    const auto options = context.ParseProviderOptions();
+    if (!options)
+      return ServeResult{.exit_code = 2};
+    if (const auto error =
+            CheckModel(context, *config.check_only, config.modality, *options);
         !error.empty()) {
       std::cerr << "Error: " << error << '\n';
       return ServeResult{.exit_code = 2};

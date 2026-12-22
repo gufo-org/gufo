@@ -34,8 +34,9 @@ struct ServeProviderOptions {
   std::vector<std::string> tokens;
 };
 
-/// The model a server would download: `provider` runs it or, when that is
-/// empty because its repository is not resolved yet, one of `extension`'s.
+/// The model a server would download: `provider` runs it, or another of
+/// `extension` that lists its ID or, when `provider` is empty because its
+/// repository is not resolved yet, any of `extension`.
 struct ServeModelCheck {
   std::string provider;
   std::string extension;

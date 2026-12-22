@@ -13,8 +13,13 @@ mod speech;
 mod text;
 mod video;
 
+use gufo_extension_manager::DRAFT_OPTIONS;
+
 use crate::abi::GufoCliBytes;
-use crate::dispatch::{Host, Missing, Registry, Resolved, error, named_draft, print, usage_error};
+use crate::args::os_string;
+use crate::dispatch::{
+    Host, Missing, Registry, Resolved, error, last, named_draft, print, usage_error,
+};
 use crate::parser::{Kind, Parsed, Parser};
 use crate::provider::ProviderOptions;
 pub(crate) use crate::values::{
@@ -483,9 +488,18 @@ pub(crate) fn run_missing(host: &impl Host, args: &[&[u8]], resolved: Resolved) 
             [missing] if !request.server.no_download && request.modality.model() == missing.id => {
                 missing
             }
-            // Nothing to download: the error every other command prints.
-            _ => return (host.resolve_models(args, false).err().unwrap_or(1), false),
+            // Nothing to download: the error every other command prints,
+            // unless another process installed the model since.
+            _ => {
+                let resolved = host.resolve_models(args, false);
+                installed = resolved.is_ok();
+                return (resolved.err().unwrap_or(0), false);
+            }
         };
+        if let Some((option, path)) = unreadable(args) {
+            error(&[b"Error: ", option, b" file '", path, b"' does not exist\n"]);
+            return (2, false);
+        }
         let checked = host.check_server(&registry, &request, missing);
         if checked.0 != 0 {
             return checked;
@@ -505,6 +519,13 @@ pub(crate) fn run_missing(host: &impl Host, args: &[&[u8]], resolved: Resolved) 
     }
     host.close_registry(registry);
     code
+}
+
+/// The first draft model or projector of `args` that names no file.
+fn unreadable<'a>(args: &[&'a [u8]]) -> Option<(&'static [u8], &'a [u8])> {
+    let options = DRAFT_OPTIONS.iter().chain(&["--mmproj"]).map(|option| option.as_bytes());
+    let mut given = options.filter_map(|option| Some((option, last(args, option)?)));
+    given.find(|(_, path)| !path.is_empty() && std::fs::metadata(os_string(path)).is_err())
 }
 
 /// Parses `args` and calls `launch` with the request, unless help or a usage

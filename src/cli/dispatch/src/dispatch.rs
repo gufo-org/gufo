@@ -246,7 +246,7 @@ fn value<'a>(args: &[&'a [u8]], i: usize, name: &[u8]) -> Option<&'a [u8]> {
 }
 
 /// The value the last `name` option of `args` gives.
-fn last<'a>(args: &[&'a [u8]], name: &[u8]) -> Option<&'a [u8]> {
+pub(crate) fn last<'a>(args: &[&'a [u8]], name: &[u8]) -> Option<&'a [u8]> {
     (0..args.len()).rev().find_map(|i| value(args, i, name))
 }
 
@@ -750,7 +750,7 @@ mod tests {
         // A named optional draft model is installed too, unless it is given.
         for (extra, draft) in [
             (&["--speculative=mtp"][..], "--mtp-model"),
-            (&["--speculative=mtp", "--mtp-model=own.gguf"], "-"),
+            (&["--speculative=mtp", "--mtp-model=Cargo.toml"], "-"),
             (&["--speculative=off"], "-"),
             (&["--speculative=mtp", "--tp-world-size=2"], "-"),
         ] {
@@ -762,6 +762,10 @@ mod tests {
             [&["--no-download", "llm", "--model=new"][..], &["llm", "--model=new", "-m", "x"]]
         {
             assert_eq!(serve(refused), (1, vec!["not installed".to_owned()]), "{refused:?}");
+        }
+        // A mistyped companion does not surface after the download.
+        for option in ["--dflash-model=/no/such.gguf", "--mmproj=/no/such.gguf"] {
+            assert_eq!(serve(&["llm", "--model=new", option]), (2, vec![]), "{option}");
         }
         let (code, calls) = serve(&["rerank", "--model=new", "--bogus"]);
         assert_eq!((code, calls.len()), (2, 0));
