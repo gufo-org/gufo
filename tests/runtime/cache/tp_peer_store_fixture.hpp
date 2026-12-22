@@ -135,7 +135,7 @@ inline void Stash(TpPeerStore& store, std::uint64_t key, std::size_t rows) {
 
 /// A store's directory, on a RAM file system when the host has one we can
 /// write. The store flushes every half it writes, and its directory after it,
-/// and the restart cases write 1800 halves. On a disk those flushes run one
+/// and the restart cases write 1200 halves. On a disk those flushes run one
 /// after another on the writer and took 2-10 s, longer under parallel I/O,
 /// which outran Settle's deadline; no case here tests what a flush keeps
 /// across a crash.
