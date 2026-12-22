@@ -1166,7 +1166,7 @@ public:
     std::vector<std::size_t> ends(boundaries.begin(), boundaries.end());
     ends.push_back(*end);
     // Groups of about equal time: a short pass costs more per row than a
-    // long one, which shares its weight reads and may take the FP16 route.
+    // long one, which shares its weight reads.
     // DFlash2 then injects the pass's rows into its draft, about 0.12 ms per
     // row on gfx1151, before the next pass can yield.
     std::vector<PrefillPassTime> times;

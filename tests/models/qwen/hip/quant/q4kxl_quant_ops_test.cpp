@@ -678,6 +678,43 @@ void TestFp16Prefill(const FormatCase& format, std::size_t rows,
   g_failed |= !passed;
 }
 
+// A cache hit prefills only the rows after its checkpoint, so a row must come
+// out the same from every pass width: each token tile against the full one.
+void TestFp16PassWidths(const FormatCase& format, std::size_t rows) {
+  using gufo::test::DeviceBuffer;
+  constexpr std::size_t kBatch = 257;
+  std::uint32_t state = 0x230051U;
+  std::vector<float> x(kBatch * kK);
+  for (float& item : x)
+    item =
+        std::bit_cast<float>((NextRandom(state) & 0x807FFFFFU) | 0x3C000000U);
+  DeviceBuffer<std::uint8_t> d_weights(
+      MakeWeights(format.type, rows, kK, 0x821314U));
+  DeviceBuffer<float> d_x(x), d_y(kBatch * rows);
+  DeviceBuffer<std::uint16_t> d_half_x(x.size());
+  gufo::hip::LaunchFloatToFp16(d_x.data(), d_half_x.data(), x.size(), nullptr);
+  const auto run = [&](std::size_t batch) {
+    gufo::hip::LaunchBatchedQuantGEMMFp16(format.type, d_weights.data(),
+                                          d_half_x.data(), d_y.data(), batch,
+                                          rows, kK, nullptr);
+    return d_y.CopyToHost();
+  };
+  const auto wide = run(kBatch);
+  bool passed = true;
+  for (const std::size_t batch : {1U, 21U, 32U, 33U, 64U, 65U, 128U, 129U}) {
+    d_y.CopyFrom(std::vector<float>(kBatch * rows, -1.0F));
+    const auto actual = run(batch);
+    const auto end = static_cast<std::ptrdiff_t>(batch * rows);
+    passed &= std::memcmp(actual.data(), wide.data(),
+                          batch * rows * sizeof(float)) == 0 &&
+              std::all_of(actual.begin() + end, actual.end(),
+                          [](float item) { return item == -1.0F; });
+  }
+  std::cout << (passed ? "[ OK ] " : "[FAIL] ") << "FP16 pass widths "
+            << format.name << " " << rows << "x" << kK << '\n';
+  g_failed |= !passed;
+}
+
 void TestFp16MixedPair(gufo::core::GgmlType gate_type,
                        gufo::core::GgmlType up_type, std::size_t rows,
                        std::size_t batch) {
@@ -809,6 +846,11 @@ int main(int argc, char** argv) {
   TestFp16Norm();
   for (const auto& format : kFormats) {
     TestFp16Prefill(format, 4097, 257);
+    // The fused epilogues of the short token tiles.
+    for (const std::size_t batch : {21U, 64U, 101U})
+      TestFp16Prefill(format, 4097, batch);
+    for (const std::size_t rows : {48U, 1057U, 4097U})
+      TestFp16PassWidths(format, rows);
     if (format.type == gufo::core::GgmlType::kQ4_K ||
         format.type == gufo::core::GgmlType::kQ5_K) {
       TestFp16Prefill(format, 4096, 256);
@@ -939,6 +981,8 @@ int main(int argc, char** argv) {
       // Different byte strides, full tiles, and both row and token tails.
       TestFp16MixedPair(gate, up, 256, 256);
       TestFp16MixedPair(gate, up, 263, 259);
+      for (const std::size_t batch : {21U, 64U, 101U})
+        TestFp16MixedPair(gate, up, 263, batch);
     }
   }
   // Additional FP16 pairs cover the remaining FFN layers in this checkpoint.
@@ -951,6 +995,8 @@ int main(int argc, char** argv) {
                                  std::pair{Type::kQ5_K, Type::kIQ4_NL}}) {
     TestFp16MixedPair(gate, up, 256, 256);
     TestFp16MixedPair(gate, up, 263, 259);
+    for (const std::size_t batch : {21U, 64U, 101U})
+      TestFp16MixedPair(gate, up, 263, batch);
   }
   TestFusedSwiGLU(Type::kQ4_K, Type::kQ5_K, 65, 768);
   TestFusedSwiGLU(Type::kQ8_0, Type::kQ8_0, 17408, 5120);
