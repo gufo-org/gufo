@@ -941,6 +941,13 @@ if (BUILD_TESTING)
   target_include_directories(gufo_test_support PUBLIC ${CMAKE_SOURCE_DIR})
   target_link_libraries(gufo_test_support PUBLIC gufo_http gufo_serving)
 
+  # The main of the doctest suites, which `gufo_add_test(... DISCOVER)`
+  # links; tests include tests/support/doctest.hpp.
+  add_library(gufo_test_main STATIC tests/support/test_main.cpp)
+  target_include_directories(gufo_test_main PUBLIC ${CMAKE_SOURCE_DIR})
+  target_include_directories(gufo_test_main SYSTEM PUBLIC
+    ${CMAKE_SOURCE_DIR}/tests/support/vendor)
+
   # Fixture paths compiled into tests stay relocatable: Devlab runs GPU tests
   # from a bundle built on another host (tests/support/source_path.hpp).
   add_library(gufo_test_source_path INTERFACE)
@@ -955,6 +962,12 @@ if (BUILD_TESTING)
   target_link_libraries(model_path_test PRIVATE gufo_platform)
   add_test(NAME model_path_test COMMAND model_path_test)
   set_tests_properties(model_path_test PROPERTIES LABELS "cpu;test-support")
+
+  gufo_add_test(test_main_test
+    SOURCES tests/support/test_main_test.cpp
+    ARGS --suite-marker seven
+    LABELS cpu test-support
+    DISCOVER)
 
   add_subdirectory(tests/runtime/cache)
   add_subdirectory(tests/runtime/sched)
