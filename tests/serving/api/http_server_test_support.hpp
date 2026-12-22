@@ -479,7 +479,7 @@ public:
   std::jthread worker;
 };
 
-void ExpectStatus(const std::string& response, int status) {
+inline void ExpectStatus(const std::string& response, int status) {
   if (!response.starts_with("HTTP/1.1 " + std::to_string(status) + " ")) {
     std::cerr << response << '\n';
     std::abort();

@@ -57,5 +57,12 @@ gufo_add_test(layered_prefill_conformance_test
 
 gufo_add_test(text_generation_scheduler_test
   SOURCES text_generation_scheduler_test.cpp
+    text_generation_scheduler_batch_test.cpp
+    text_generation_scheduler_prefill_test.cpp
+    text_generation_scheduler_adapter_test.cpp
+    text_generation_scheduler_admission_test.cpp
+    text_generation_scheduler_output_test.cpp
+    text_generation_scheduler_state_test.cpp
   LIBS gufo_cache_fake gufo_http gufo_llm_cli gufo_serving
-  LABELS cpu server scheduler queue state lifecycle cancellation)
+  LABELS cpu server scheduler queue state lifecycle cancellation
+  DISCOVER)
