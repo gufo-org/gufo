@@ -391,13 +391,22 @@ void ShapeImpl<S>::Load(std::unique_ptr<GgufReader> r_,
     ::gufo::platform::ReleaseMappedPages(region.data, region.size);
 }
 
-// Rows [pos0, pos0 + n) enter st's context: a gap restarts the ring's context
-// at pos0, and the pinned rows stay valid up to the first position rewritten.
-void Admit(Dflash2Drafter::State& st, std::size_t pos0, std::size_t n,
-           std::size_t window) {
-  if (st.sink > 0 && (window > 0 || st.sink >= st.cap[0]))
+// Pinned rows need a full-attention drafter and room for the ring in every
+// layer. Checked before any state changes.
+void CheckSink(const Dflash2Drafter::State& st, std::size_t window) {
+  if (st.sink == 0)
+    return;
+  bool fits = window == 0;
+  for (int l = 0; l < Dflash2Drafter::kLayers; ++l)
+    fits = fits && st.sink < st.cap[l];
+  if (!fits)
     throw std::runtime_error(
         "dflash2: pinned rows need a full-attention drafter and a larger ring");
+}
+
+// Rows [pos0, pos0 + n) enter st's context: a gap restarts the ring's context
+// at pos0, and the pinned rows stay valid up to the first position rewritten.
+void Admit(Dflash2Drafter::State& st, std::size_t pos0, std::size_t n) {
   if (pos0 > st.valid || pos0 < st.first)
     st.first = pos0;  // a gap: the context before pos0 is missing
   st.sink_valid = std::min(st.sink_valid, pos0);
@@ -475,11 +484,15 @@ void ShapeImpl<S>::Inject(hipStream_t s, std::span<const Rows> rows) {
       pass(std::span<const Piece>(buf, nbuf), mbuf);
     nbuf = mbuf = 0;
   };
+  // reject a bad session before any session's context changes
+  for (const Rows& r : rows)
+    if (r.n > 0)
+      CheckSink(*r.st, hp.window);
   for (const Rows& r : rows) {
     if (r.n <= 0)
       continue;
     State& st = *r.st;
-    Admit(st, r.pos0, static_cast<std::size_t>(r.n), hp.window);
+    Admit(st, r.pos0, static_cast<std::size_t>(r.n));
     for (int done = 0; done < r.n;) {
       if (mbuf == chunk || nbuf == kSessions)
         flush();
@@ -525,7 +538,8 @@ void ShapeImpl<S>::InjectPrefill16(hipStream_t s, State& st,
     return;
   if (pf_rows < 1 || pf_gemm == nullptr)
     throw std::runtime_error("dflash2: no prefill injection scratch");
-  Admit(st, pos0, static_cast<std::size_t>(n), hp.window);
+  CheckSink(st, hp.window);
+  Admit(st, pos0, static_cast<std::size_t>(n));
   for (int done = 0; done < n; done += pf_rows) {
     const int m = std::min(n - done, pf_rows);
     pf_gemm->Begin(s, m);
