@@ -1204,16 +1204,20 @@ endfunction()
     target_link_libraries(tp_link_bench PRIVATE gufo_tp_control)
   endif()
 
-  add_executable(tp_executor_test tests/serving/text/tp_executor_test.cpp)
-  target_link_libraries(tp_executor_test PRIVATE gufo_cache_fake gufo_serving)
-  add_test(NAME tp_executor_test COMMAND tp_executor_test)
-  set_tests_properties(tp_executor_test PROPERTIES LABELS "cpu;tp2" TIMEOUT 60)
+  gufo_add_test(tp_executor_test
+    SOURCES tests/serving/text/tp_executor_test.cpp
+      tests/serving/text/tp_executor_requests_test.cpp
+    LIBS gufo_cache_fake gufo_serving
+    LABELS cpu tp2
+    TIMEOUT 60
+    DISCOVER)
   # The same cases with rank 1 reading its stored loads ahead (the default
   # with a disk tier, which these toy runs do not configure).
-  add_test(NAME tp_executor_read_ahead_test
-    COMMAND tp_executor_test --load-read-ahead 8)
-  set_tests_properties(tp_executor_read_ahead_test PROPERTIES
-    LABELS "cpu;tp2" TIMEOUT 60)
+  gufo_discover_tests(tp_executor_read_ahead_test
+    TARGET tp_executor_test
+    ARGS --load-read-ahead 8
+    LABELS cpu tp2
+    PROPERTIES TIMEOUT 60)
   endif()
 
   add_subdirectory(tests/cli/transcribe)
