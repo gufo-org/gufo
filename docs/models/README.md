@@ -134,7 +134,8 @@ Hugging Face revision its extension pins, and checks each file's size and
 SHA-256. It first prints the model, size, license and directory, and starts
 nothing when an option is wrong or the disk is too full. Once installed, a model
 starts without a network and never updates by itself. `--no-download` makes a
-missing model an error instead. An ID of an extension you have not installed is
+missing model an error instead. [MiniMax H3](minimax-h3.md) always is one: you
+obtain it yourself, after accepting its license. An ID of an extension you have not installed is
 never downloaded: [install the extension](../extensions.md) first.
 
 `gufo model` does the same ahead of time, for a [service](../service.md) or for

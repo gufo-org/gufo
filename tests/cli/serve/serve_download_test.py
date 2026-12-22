@@ -120,7 +120,9 @@ with tempfile.TemporaryDirectory() as temporary:
     entries = [{"id": name, "provider": PROVIDER, "license": "mit", "components": parts}
                for name, parts in models.items()]
     entries.append({"id": "unbuilt", "provider": "fixture", "components": [weights]})
-    locks["unbuilt"] = {"weights": lock_entry(weights)}
+    entries.append({"id": "manual", "provider": PROVIDER, "automatic_download": False,
+                    "components": [weights]})
+    locks["unbuilt"] = locks["manual"] = {"weights": lock_entry(weights)}
     extensions = root / "extensions"
     installed = [extension(extensions, "fixture_models", entries, locks)]
     (extensions / "installed.json").write_text(json.dumps({"schema": 1, "extensions": installed}))
@@ -134,6 +136,8 @@ with tempfile.TemporaryDirectory() as temporary:
     missing = "Error: model drafting is not installed; run gufo model install drafting\n"
     refused(serve("llm", "--model", "drafting", "--no-download"), 1, missing)
     refused(serve("--no-download", "llm", "--model", "drafting"), 1, missing)
+    refused(serve("llm", "--model", "manual"), 1,
+            "Error: model manual is not installed; run gufo model install manual\n")
     refused(serve("llm", "--model", "draftin"), 1, "Error loading model 'draftin'")
     refused(serve("llm", "--model", "owner/repo"), 1, "Error loading model 'owner/repo'")
     refused(serve("llm", "--model", "drafting", "--port", "65536"), 2, "--port must be between")

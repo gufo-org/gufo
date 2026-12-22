@@ -56,6 +56,9 @@ pub struct Model {
     pub extension_version: String,
     /// "built-in", "installed" or "not installed".
     pub extension_status: &'static str,
+    /// Set by `"automatic_download": false`: `gufo serve` never downloads it,
+    /// only `gufo model install` does.
+    pub manual_download: bool,
     pub components: Vec<Component>,
 }
 
@@ -247,6 +250,11 @@ fn model(declared: &Value, lock: &Value) -> Result<Model> {
     model.description = text(declared, "description");
     if model.provider.is_empty() {
         return Err(fail(b"missing provider"));
+    }
+    if let Some(value) = declared.get("automatic_download") {
+        let automatic = value.as_bool();
+        model.manual_download =
+            !automatic.ok_or_else(|| fail(b"automatic_download must be true or false"))?;
     }
     let components = array(declared, "components").unwrap_or_default();
     if components.is_empty() {

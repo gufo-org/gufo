@@ -50,8 +50,9 @@ pub enum Found<'a> {
 /// Reports each argument to replace, then each other installed component of
 /// the last `--model`, the one the command runs, when an extension declares
 /// it; its default draft model comes before any other. A known model that is
-/// not installed is reported with `missing`, else an error. `args` is the
-/// whole command line; no network is used.
+/// not installed is reported with `missing`, else an error, as is one whose
+/// extension turns `automatic_download` off. `args` is the whole command line;
+/// no network is used.
 pub fn resolve_arguments(
     host: &mut impl Host,
     config: &Config,
@@ -131,7 +132,7 @@ pub fn resolve_arguments(
         if !reference && declared.is_none() {
             continue;
         }
-        if !missing {
+        if !missing || declared.is_some_and(|model| model.manual_download) {
             let text = [&b"model "[..], id, b" is not installed; run gufo model install ", id];
             return Err(Error::Message(text.concat()));
         }

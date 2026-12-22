@@ -30,6 +30,7 @@
       "id": "minimax-h3",
       "provider": "minimax-h3",
       "license": "MiniMax H3 Community License Agreement",
+      "automatic_download": false,
       "description": "MiniMax H3 FL2VA, pinned BF16/F32 safetensors with text encoder and audio/video VAEs",
       "components": [
         {

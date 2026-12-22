@@ -144,6 +144,11 @@ fn catalog_validation_messages() {
         (r#""id":"m""#, r#""id":"M""#, "invalid model id 'M'"),
         (r#""id":"m""#, r#""id":"a..b""#, "invalid model id 'a..b'"),
         (r#""provider":"p""#, r#""provider":"""#, "model m: missing provider"),
+        (
+            r#""provider":"p""#,
+            r#""provider":"p","automatic_download":"no""#,
+            "model m: automatic_download must be true or false",
+        ),
         (r#""role":"weights""#, r#""role":"9""#, "model m: invalid component role '9'"),
         (
             r#""option":"--extra""#,
@@ -661,6 +666,13 @@ fn a_missing_model_is_reported_with_what_an_install_adds() {
         assert!(resolved_options(host, &config, unknown).is_empty(), "{unknown}");
     }
     assert!(host.fetched.is_empty() && !fixture.store().exists());
+    // `serve` refuses a model its extension keeps from automatic downloads.
+    let manual = drafting("default", "optional");
+    let manual = manual.replacen("\"provider\"", "\"automatic_download\":false,\"provider\"", 1);
+    let args: [&[u8]; 4] = [b"gufo", b"serve", b"--model", b"d"];
+    let manual = self::config(&format!("[{manual}]"));
+    let refused = resolve_arguments(host, &manual, &args, true, &mut |_| panic!());
+    assert_eq!(message(refused), "model d is not installed; run gufo model install d");
     // Every other command refuses it.
     let args: [&[u8]; 4] = [b"gufo", b"chat", b"--model", b"d"];
     let refused = resolve_arguments(host, &config, &args, false, &mut |_| panic!());

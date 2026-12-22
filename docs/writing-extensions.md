@@ -90,7 +90,9 @@ anything:
   whether `install` treats it as `required`, `default` or `optional`, a
   pinned Hugging Face `source` and `include`/`exclude` globs. At most one
   draft model (`--dflash-model`, `--mtp-model` or `--dspark-model`) can be
-  `default` or `required`: the one that runs by default. Run
+  `default` or `required`: the one that runs by default. Set
+  `"automatic_download": false` on a model whose license users must accept
+  first: `gufo serve` then never downloads it, only `gufo model install` does. Run
   `python3 tools/models/lock.py <extension-dir>` to pin every file's size and
   SHA-256 in `models.lock.json`; `gufo model` installs only locked files.
 - `packages`, `licenses`, `install_data`, `runtime_libraries`: what the build

@@ -187,6 +187,7 @@ pub fn resolve(host: &mut impl Host, reference: &[u8], store: &Path) -> Result<M
         return Err(message!("{reference} must resolve to exactly one --model component"));
     }
     Ok(Model {
+        manual_download: false,
         id,
         provider: text(&resolved, "provider"),
         license: text(&resolved, "license"),

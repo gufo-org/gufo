@@ -352,6 +352,9 @@
           "description": {
             "type": "string"
           },
+          "automatic_download": {
+            "type": "boolean"
+          },
           "components": {
             "type": "array",
             "items": {
