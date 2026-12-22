@@ -1573,7 +1573,7 @@ bool Executor::AppendDraftRows(Session& session, std::uint32_t first,
   const auto& output = model_->draft_source();
   const std::size_t row_bytes = model_->output_row_bytes();
   // The tables hold Q8_0 rows: a planar head's rows convert back.
-  const bool planar = &output == &model_->output() && model_->head_planar();
+  const bool planar = PlanarHead(output);
   for (std::size_t i = 0; i < ids.size(); ++i) {
     if (ids[i] < 0 || static_cast<std::uint32_t>(ids[i]) >= output.rows) {
       AssignError(error_msg, "draft table token out of range");

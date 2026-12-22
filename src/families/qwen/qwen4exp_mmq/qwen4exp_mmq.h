@@ -140,11 +140,11 @@ int qwen4exp_mmq_q6_Kp_convert(void* W, int M, int K, hipStream_t stream);
 // for bit, for N of 1 to qwen4exp_mmq_q6_K_head_rows().
 int qwen4exp_mmq_q6_Kp_head_preq(const void* W, const void* X_q8, float* out,
                                  int M, int N, int K, hipStream_t stream);
-// qwen4exp_mmq_q8_0p_screen_head_preq for one row over a planar Q6_K head,
-// with the same scratch and limits.
+// qwen4exp_mmq_q8_0p_screen_head_preq over a planar Q6_K head, with the same
+// scratch and limits.
 int qwen4exp_mmq_q6_Kp_screen_head_preq(const void* W, const void* X_q8,
                                         float* out, void* scratch, int M,
-                                        int K, int top,
+                                        int N, int K, int top,
                                         const unsigned* top_word,
                                         const unsigned* exact,
                                         hipStream_t stream);

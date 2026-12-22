@@ -587,10 +587,12 @@ void Bench(std::uint32_t rows, std::uint32_t cols) {
       hipMemset(scratch.get(), 0, qwen4exp_mmq_q8_0p_screen_scratch_bytes()),
       "scratch");
   for (const auto [n, kind, top] :
-       {std::tuple{1U, Inputs::kPeaked, 1}, std::tuple{4U, Inputs::kPeaked, 1},
-        std::tuple{8U, Inputs::kPeaked, 1}, std::tuple{1U, Inputs::kPeaked, 20},
-        std::tuple{8U, Inputs::kPeaked, 20}, std::tuple{1U, Inputs::kFlat, 1},
-        std::tuple{8U, Inputs::kFlat, 1}}) {
+       {std::tuple{1U, Inputs::kPeaked, 1}, std::tuple{2U, Inputs::kPeaked, 1},
+        std::tuple{3U, Inputs::kPeaked, 1}, std::tuple{4U, Inputs::kPeaked, 1},
+        std::tuple{5U, Inputs::kPeaked, 1}, std::tuple{6U, Inputs::kPeaked, 1},
+        std::tuple{7U, Inputs::kPeaked, 1}, std::tuple{8U, Inputs::kPeaked, 1},
+        std::tuple{1U, Inputs::kPeaked, 20},
+        std::tuple{8U, Inputs::kPeaked, 20}}) {
     const auto x = MakeInputs(h, n, kind, 5);
     auto dx = Allocate<float>(x.size());
     CheckHip(hipMemcpy(dx.get(), x.data(), x.size() * 4, hipMemcpyHostToDevice),

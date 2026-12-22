@@ -194,6 +194,11 @@ public:
   /// re-encoding for the MTP draft tables, or with no MTP block the same
   /// Q6_K tensor); empty otherwise.
   const DeviceTensor& output_q6k() const noexcept { return output_q6k_; }
+  /// The tensor every target head row is projected through: output_q6k()
+  /// when there is one, else output().
+  const DeviceTensor& target_head() const noexcept {
+    return output_q6k_.empty() ? output_ : output_q6k_;
+  }
   /// The leading output() rows the MTP draft head scores (see
   /// draft_vocab.hpp): a Q4_K copy of a Q8_0 head, else those rows in
   /// place; empty when the draft projects the full vocabulary.
@@ -264,13 +269,13 @@ public:
   [[nodiscard]] bool SetDraftVocab(
       std::uint32_t prefix_rows, std::vector<std::int32_t> specials,
       std::vector<std::vector<std::int32_t>> extension, std::string* error_msg);
-  /// The output() head can become planar: a Q8_0 one
+  /// The target_head() can become planar: a Q8_0 one
   /// (qwen4exp_mmq_q8_0p_convert) that the executor projects through the
-  /// Q8_0 routes, untied, on one rank, whose scales leave the layout its
-  /// codes; or a Q6_K one (qwen4exp_mmq_q6_Kp_convert) that no drafter reads.
+  /// Q8_0 routes, whose scales leave the layout its codes; or a Q6_K one
+  /// (qwen4exp_mmq_q6_Kp_convert). Untied, on one rank.
   /// False on a HIP failure too (error_msg set).
   [[nodiscard]] bool PlanarHeadEligible(std::string* error_msg) const;
-  /// Rewrites an eligible output() head in place as a planar head, which
+  /// Rewrites an eligible target_head() in place as a planar head, which
   /// every head projection then reads (Executor::Dense), and its screen:
   /// the same bytes. After every load-time copy of its rows.
   [[nodiscard]] bool MakeHeadPlanar(std::string* error_msg);

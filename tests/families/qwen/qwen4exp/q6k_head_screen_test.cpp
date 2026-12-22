@@ -192,24 +192,26 @@ void CheckWidths(const Head& h) {
   }
 }
 
-std::size_t CheckScreen(const Head& h, Inputs kind, std::uint32_t seed, int top,
-                        bool masked, void* scratch) {
-  const std::string where = " case=" + std::to_string(static_cast<int>(kind)) +
+std::size_t CheckScreen(const Head& h, int n, Inputs kind, std::uint32_t seed,
+                        int top, bool masked, void* scratch) {
+  const std::string where = " n=" + std::to_string(n) +
+                            " case=" + std::to_string(static_cast<int>(kind)) +
                             " top=" + std::to_string(top) +
                             (masked ? " masked" : "");
-  const auto x = MakeInputs(h, 1, kind, seed);
-  const auto out = Allocate<float>(h.rows);
+  const auto x = MakeInputs(h, n, kind, seed);
+  const std::size_t count = std::size_t{1} * n * h.rows;
+  const auto out = Allocate<float>(count);
   Check(qwen4exp_mmq_q6_K_head_wmma_preq(h.q6.get(), x.get(), out.get(), h.rows,
-                                         1, kCols, nullptr) == 0,
+                                         n, kCols, nullptr) == 0,
         "full head");
-  const auto want = Download(out.get(), h.rows);
+  const auto all_want = Download(out.get(), count);
   std::vector<unsigned> mask((h.rows + 31) / 32, 0);
   if (masked) {
     std::vector<int> order(h.rows);
     for (int r = 0; r < h.rows; ++r)
       order[r] = r;
     std::partial_sort(order.begin(), order.begin() + 5, order.end(),
-                      [&](int a, int b) { return want[a] > want[b]; });
+                      [&](int a, int b) { return all_want[a] > all_want[b]; });
     for (int i = 0; i < 5; ++i)
       mask[order[i] / 32] |= 1U << (order[i] % 32);
     for (int r = 7; r < h.rows; r += 397)
@@ -218,18 +220,19 @@ std::size_t CheckScreen(const Head& h, Inputs kind, std::uint32_t seed, int top,
   const auto device_mask = Upload(mask);
   const auto top_word =
       Upload(std::vector<unsigned>{static_cast<unsigned>(top)});
-  std::vector<float> got;
+  std::vector<float> all_got;
   // The second pass reads `top` from device memory.
   for (int pass = 0; pass < 2; ++pass) {
     Check(qwen4exp_mmq_q6_Kp_screen_head_preq(
-              h.planar.get(), x.get(), out.get(), scratch, h.rows, kCols,
+              h.planar.get(), x.get(), out.get(), scratch, h.rows, n, kCols,
               pass == 0 ? top : 1, pass == 0 ? nullptr : top_word.get(),
               masked ? device_mask.get() : nullptr, nullptr) == 0,
           "screened head");
-    auto now = Download(out.get(), h.rows);
-    Check(pass == 0 || std::memcmp(now.data(), got.data(), now.size() * 4) == 0,
+    auto now = Download(out.get(), count);
+    Check(pass == 0 || std::memcmp(now.data(), all_got.data(),
+                                   now.size() * sizeof(float)) == 0,
           "repeat differs" + where);
-    got = std::move(now);
+    all_got = std::move(now);
   }
   // The shards' best rows (the first words) return to zero.
   for (const auto word :
@@ -238,27 +241,32 @@ std::size_t CheckScreen(const Head& h, Inputs kind, std::uint32_t seed, int top,
   const auto in_mask = [&](int r) {
     return (mask[r / 32] >> (r % 32) & 1U) != 0;
   };
-  std::vector<float> finite;
-  for (int r = 0; r < h.rows; ++r)
-    if (std::isfinite(want[r]) && !in_mask(r))
-      finite.push_back(want[r]);
-  float cut = -kInf;
-  if (finite.size() >= static_cast<std::size_t>(top)) {
-    std::nth_element(finite.begin(), finite.begin() + (top - 1), finite.end(),
-                     std::greater<>());
-    cut = finite[top - 1];
-  }
   std::size_t kept = 0;
-  for (int r = 0; r < h.rows; ++r) {
-    if (SameBits(got[r], want[r])) {
-      ++kept;
-      continue;
+  for (int t = 0; t < n; ++t) {
+    const float* want = all_want.data() + std::size_t{1} * t * h.rows;
+    const float* got = all_got.data() + std::size_t{1} * t * h.rows;
+    std::vector<float> finite;
+    for (int r = 0; r < h.rows; ++r)
+      if (std::isfinite(want[r]) && !in_mask(r))
+        finite.push_back(want[r]);
+    float cut = -kInf;
+    if (finite.size() >= static_cast<std::size_t>(top)) {
+      std::nth_element(finite.begin(), finite.begin() + (top - 1), finite.end(),
+                       std::greater<>());
+      cut = finite[top - 1];
     }
-    Check(got[r] == -kInf && !in_mask(r) && std::isfinite(want[r]) &&
-              want[r] < cut,
-          "row " + std::to_string(r) + " lost its logit" + where);
+    for (int r = 0; r < h.rows; ++r) {
+      if (SameBits(got[r], want[r])) {
+        ++kept;
+        continue;
+      }
+      Check(got[r] == -kInf && !in_mask(r) && std::isfinite(want[r]) &&
+                want[r] < cut,
+            "row " + std::to_string(r) + " of input " + std::to_string(t) +
+                " lost its logit" + where);
+    }
   }
-  return kept;
+  return kept / n;
 }
 
 void Bench(int rows) {
@@ -285,7 +293,7 @@ void Bench(int rows) {
                .count() /
            30;
   };
-  for (const int n : {1, 2, 3, 4, 8, 16, 17, 24, 32}) {
+  for (const int n : {1, 2, 3, 4, 5, 6, 7, 8, 16, 17, 24, 32}) {
     const auto x = MakeInputs(h, n, Inputs::kPeaked, 3);
     std::cout << "N=" << n << " q6_us=" << time([&] {
       return qwen4exp_mmq_q6_K_head_wmma_preq(h.q6.get(), x.get(), out.get(),
@@ -296,11 +304,11 @@ void Bench(int rows) {
                                                        out.get(), rows, n,
                                                        kCols, nullptr);
                  });
-    if (n == 1)
-      for (const int top : {1, 20})
+    if (n <= 8)
+      for (const int top : {1, 20, 64})
         std::cout << " screen" << top << "_us=" << time([&] {
           return qwen4exp_mmq_q6_Kp_screen_head_preq(
-              h.planar.get(), x.get(), out.get(), scratch.get(), rows, kCols,
+              h.planar.get(), x.get(), out.get(), scratch.get(), rows, n, kCols,
               top, nullptr, nullptr, nullptr);
         });
     std::cout << '\n';
@@ -326,12 +334,14 @@ int main(int argc, char** argv) {
     CheckHip(hipMemset(scratch.get(), 0, bytes), "scratch");
     std::size_t kept = 0, cases = 0;
     std::uint32_t seed = 1;
-    for (const auto kind :
-         {Inputs::kPeaked, Inputs::kFlat, Inputs::kTies, Inputs::kNan})
-      for (const int top : {1, 2, 20, 64})
-        for (const bool masked : {false, true})
-          for (int repeat = 0; repeat < 3; ++repeat, ++cases)
-            kept += CheckScreen(h, kind, ++seed, top, masked, scratch.get());
+    for (int n = 1; n <= 8; ++n)
+      for (const auto kind :
+           {Inputs::kPeaked, Inputs::kFlat, Inputs::kTies, Inputs::kNan})
+        for (const int top : {1, 2, 20, 64})
+          for (const bool masked : {false, true})
+            for (int repeat = 0; repeat < 3; ++repeat, ++cases)
+              kept +=
+                  CheckScreen(h, n, kind, ++seed, top, masked, scratch.get());
     std::cout << "planar Q6_K head: " << cases << " screens exact, mean kept "
               << kept / cases << " of " << h.rows << " rows\n";
     return 0;

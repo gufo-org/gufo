@@ -46,6 +46,48 @@ __device__ __forceinline__ bool InMask(const unsigned* __restrict__ mask,
   return mask != nullptr && ((mask[row / 32] >> (row % 32)) & 1u) != 0;
 }
 
+/// Inputs a screen block scores together, over the same weight registers:
+/// more accumulators at once spill or cost waves.
+constexpr int GroupInputs(int tokens) {
+  return tokens < 3 ? tokens : 4;
+}
+
+/// A wave's twice screened values and slacks of a group of inputs, summed
+/// over its lanes and turned into bounds. Lane kStride t finishes input t.
+template <int kGroup>
+struct Finish {
+  static constexpr int kStride = 16 / kGroup;
+  unsigned long long best = 0;
+
+  __device__ __forceinline__ static int Input(int lane) {
+    return lane < 16 && lane % kStride == 0 ? lane / kStride : kMaxTokens;
+  }
+  /// Writes the bound of `row` for input g + t to out[t's row], and keeps the
+  /// best nominee: not a NaN screen value, nor a row of `exact`.
+  __device__ __forceinline__ void Row(const float (&twice)[kGroup],
+                                      const float (&slack)[kGroup], int lane,
+                                      int input, bool valid, int row,
+                                      float margin, float* __restrict__ out,
+                                      size_t stride,
+                                      const unsigned* __restrict__ exact) {
+    float sums[2 * kGroup];
+#pragma unroll
+    for (int t = 0; t < kGroup; ++t) {
+      sums[t] = twice[t];
+      sums[kGroup + t] = slack[t];
+    }
+    const float sum = scatter_reduce_sum<2 * kGroup>(sums, lane);
+    const float c = xor_lane<16>(sum);
+    if (!valid)
+      return;
+    const float v = 0.5f * sum;
+    out[static_cast<size_t>(input) * stride + row] =
+        v + c + margin * (fabsf(v) + c);
+    if (v == v && !InMask(exact, row))
+      best = max(best, Nomination(v, row));
+  }
+};
+
 /// Block t: input t's threshold, the `top`-th (or `*top_word`-th) largest
 /// nominee logit (-inf when fewer are finite).
 static __global__ __launch_bounds__(kShards) void ThresholdKernel(

@@ -42,8 +42,13 @@ namespace {
 namespace q8p = qwen4exp_q8p;
 
 constexpr int kScreenWaves = 8;
-constexpr int kScreenRowsPerWave = 4;
-constexpr int kScreenBlockRows = kScreenWaves * kScreenRowsPerWave;  // 32
+/// Head rows per wave: fewer when long rows and many inputs would share the
+/// registers.
+constexpr int ScreenWaveRows(int tokens, int lane_blocks) {
+  if (lane_blocks > 3)
+    return tokens > 2 ? 1 : 4;
+  return tokens > 4 && lane_blocks > 2 ? 2 : 4;
+}
 constexpr int kScreenMaxTokens = qwen4exp_screen::kMaxTokens;
 constexpr int kPlanarMaxBlocks = 128;  // K <= 4096 (LDS rows and inputs)
 using qwen4exp_screen::InMask;
@@ -118,28 +123,26 @@ __global__ __launch_bounds__(128) void PlanarRowKernel(
 }
 
 /// Bounds of `tokens` caller-quantized rows (inputs staged in LDS) for
-/// kScreenRowsPerWave head rows per wave, written to out[t][row]; each
+/// ScreenWaveRows head rows per wave, written to out[t][row]; each
 /// block's best screened row per token goes to its shard's 64-bit word
 /// (screen order, then the lowest row) unless it is a row of `exact`.
-template <int tokens>
+/// `kLaneBlocks` is the most blocks of a row that a lane takes.
+template <int tokens, int kLaneBlocks>
 __global__ __launch_bounds__(32 * kScreenWaves) void ScreenKernel(
     const uint8_t* __restrict__ w, const block_q8_1* __restrict__ input,
     float* __restrict__ out, ScreenScratch* __restrict__ scratch,
     const unsigned* __restrict__ exact, int rows, int blocks,
     int input_stride, int out_stride) {
   // The inputs' quants as [tokens][2][blocks] 16-byte halves (lane b reads
-  // block b: consecutive banks), then [tokens][blocks] scales, sum terms
-  // and norms.
+  // block b: consecutive banks), then as [tokens][blocks] each block's scale,
+  // sum term (as bits), norm and Hoelder bound with the rounding slack.
   extern __shared__ int4 screen_lds[];
   int4* xq = screen_lds;
-  float* xd = reinterpret_cast<float*>(screen_lds + tokens * blocks * 2);
-  int* xs = reinterpret_cast<int*>(xd + tokens * blocks);
-  float* x2 = reinterpret_cast<float*>(xs + tokens * blocks);
-  float* x1 = x2 + tokens * blocks;
+  float4* scalars = reinterpret_cast<float4*>(screen_lds + tokens * blocks * 2);
   __shared__ float norms[8];
   __shared__ unsigned long long block_best[kScreenWaves][tokens];
   if (threadIdx.x < 8)
-    norms[threadIdx.x] = q8p::kPlanarCodeNorm[threadIdx.x];
+    norms[threadIdx.x] = q8p::kPlanarCodeNorm[threadIdx.x] + kRoundingSlack;
   for (int i = threadIdx.x; i < tokens * blocks; i += blockDim.x) {
     const int t = i / blocks;
     const int b = i % blocks;
@@ -156,76 +159,83 @@ __global__ __launch_bounds__(32 * kScreenWaves) void ScreenKernel(
       q1 += abs(q);
       q2 += q * q;
     }
-    xd[i] = d;
     // 2 sum_j (16 hi_j + 7.5) q_j = 32 sum_j u_j q_j - 241 sum_j q_j, with
     // u = hi + 8 the unsigned upper nibble.
-    xs[i] = -241 * sum;
-    x2[i] = fabsf(d) * sqrtf(static_cast<float>(q2));
-    x1[i] = 7.5f * fabsf(d) * static_cast<float>(q1);
+    const float x2 = fabsf(d) * sqrtf(static_cast<float>(q2));
+    const float x1 = 7.5f * fabsf(d) * static_cast<float>(q1);
+    scalars[i] =
+        make_float4(d, __int_as_float(-241 * sum), x2, x1 + kRoundingSlack * x2);
   }
   __syncthreads();
   const int lane = threadIdx.x % 32;
   const int wave = threadIdx.x / 32;
-  unsigned long long best[tokens];
+  constexpr int kWaveRows = ScreenWaveRows(tokens, kLaneBlocks);
+  const int row0 = (blockIdx.x * kScreenWaves + wave) * kWaveRows;
+  // Every row's loads first: a lane reads 18 bytes per block.
+  uint4 hi[kWaveRows][kLaneBlocks];
+  float d[kWaveRows][kLaneBlocks];
+  float norm[kWaveRows][kLaneBlocks];
 #pragma unroll
-  for (int t = 0; t < tokens; ++t)
-    best[t] = 0;
-  const int row0 = blockIdx.x * kScreenBlockRows + wave * kScreenRowsPerWave;
-  for (int r = 0; r < kScreenRowsPerWave; ++r) {
-    const int row = row0 + r;
-    if (row >= rows)
-      break;
-    const auto rb = q8p::RowOf(w, row, blocks);
-    float acc[tokens] = {};
-    float slack[tokens] = {};
-    for (int b = lane; b < blocks; b += 32) {
-      const uint4 h = *reinterpret_cast<const uint4*>(q8p::HiAt(rb, b));
+  for (int r = 0; r < kWaveRows; ++r) {
+    const auto rb = q8p::RowOf(w, min(row0 + r, rows - 1), blocks);
+#pragma unroll
+    for (int i = 0; i < kLaneBlocks; ++i) {
+      // A lane past the row's end adds nothing.
+      const bool mine = lane + 32 * i < blocks;
+      const int b = min(lane + 32 * i, blocks - 1);
+      hi[r][i] = *reinterpret_cast<const uint4*>(q8p::HiAt(rb, b));
       const uint16_t bits = q8p::ScaleBits(rb, b);
-      const float d = __half2float(q8p::Scale(bits));
-      const float n = norms[q8p::Code(bits)];
-      const uint32_t words[4] = {h.x, h.y, h.z, h.w};
-      int lo[4], hi[4];
-#pragma unroll
-      for (int i = 0; i < 4; ++i) {
-        lo[i] = static_cast<int>((words[i] & 0x0F0F0F0Fu) ^ 0x08080808u);
-        hi[i] = static_cast<int>(((words[i] >> 4) & 0x0F0F0F0Fu) ^ 0x08080808u);
-      }
-#pragma unroll
-      for (int t = 0; t < tokens; ++t) {
-        const int i = t * blocks + b;
-        const int4 xa = xq[(t * 2) * blocks + b];
-        const int4 xb = xq[(t * 2 + 1) * blocks + b];
-        const int xv[8] = {xa.x, xa.y, xa.z, xa.w, xb.x, xb.y, xb.z, xb.w};
-        int sumi = 0;
-#pragma unroll
-        for (int k = 0; k < 4; ++k) {
-          sumi = ggml_hip_dp4a(lo[k], xv[k], sumi);
-          sumi = ggml_hip_dp4a(hi[k], xv[4 + k], sumi);
-        }
-        const int j = 32 * sumi + xs[i];
-        acc[t] = fmaf(d * xd[i], static_cast<float>(j), acc[t]);
-        slack[t] = fmaf(d, fminf(n * x2[i], x1[i]) + kRoundingSlack * x2[i],
-                        slack[t]);
-      }
-    }
-#pragma unroll
-    for (int t = 0; t < tokens; ++t) {
-      const float v = 0.5f * warp_reduce_sum<32>(acc[t]);
-      const float c = warp_reduce_sum<32>(slack[t]);
-      if (lane == 0) {
-        out[static_cast<size_t>(t) * out_stride + row] =
-            v + c + kBoundMargin * (fabsf(v) + c);
-        // A NaN screen value, or a row of `exact`, nominates nothing.
-        if (v == v && !InMask(exact, row)) {
-          best[t] = max(best[t], qwen4exp_screen::Nomination(v, row));
-        }
-      }
+      d[r][i] = mine ? __half2float(q8p::Scale(bits)) : 0.0f;
+      norm[r][i] = norms[q8p::Code(bits)];
     }
   }
-  if (lane == 0) {
+  constexpr int kGroup = qwen4exp_screen::GroupInputs(tokens);
+#pragma unroll 1
+  for (int g = 0; g < tokens; g += kGroup) {
+    qwen4exp_screen::Finish<kGroup> finish;
+    const int input = g + finish.Input(lane);
 #pragma unroll
-    for (int t = 0; t < tokens; ++t)
-      block_best[wave][t] = best[t];
+    for (int r = 0; r < kWaveRows; ++r) {
+      float acc[kGroup], slack[kGroup];
+#pragma unroll
+      for (int t = 0; t < kGroup; ++t)
+        acc[t] = slack[t] = 0.0f;
+#pragma unroll
+      for (int i = 0; i < kLaneBlocks; ++i) {
+        const int b = min(lane + 32 * i, blocks - 1);
+        const uint4 h = hi[r][i];
+        const uint32_t words[4] = {h.x, h.y, h.z, h.w};
+        int lo[4], up[4];
+#pragma unroll
+        for (int k = 0; k < 4; ++k) {
+          lo[k] = static_cast<int>((words[k] & 0x0F0F0F0Fu) ^ 0x08080808u);
+          up[k] =
+              static_cast<int>(((words[k] >> 4) & 0x0F0F0F0Fu) ^ 0x08080808u);
+        }
+#pragma unroll
+        for (int t = 0; t < kGroup; ++t) {
+          // The last group repeats the last input past the end.
+          const int at = min(g + t, tokens - 1);
+          const int4 xa = xq[(at * 2) * blocks + b];
+          const int4 xb = xq[(at * 2 + 1) * blocks + b];
+          const float4 f = scalars[at * blocks + b];
+          const int xv[8] = {xa.x, xa.y, xa.z, xa.w, xb.x, xb.y, xb.z, xb.w};
+          int sumi = 0;
+#pragma unroll
+          for (int k = 0; k < 4; ++k) {
+            sumi = ggml_hip_dp4a(lo[k], xv[k], sumi);
+            sumi = ggml_hip_dp4a(up[k], xv[4 + k], sumi);
+          }
+          const int j = 32 * sumi + __float_as_int(f.y);
+          acc[t] = fmaf(d[r][i] * f.x, static_cast<float>(j), acc[t]);
+          slack[t] = fmaf(d[r][i], fminf(norm[r][i] * f.z, f.w), slack[t]);
+        }
+      }
+      finish.Row(acc, slack, lane, input, input < tokens && row0 + r < rows,
+                 row0 + r, kBoundMargin, out, out_stride, exact);
+    }
+    if (input < tokens)
+      block_best[wave][input] = finish.best;
   }
   __syncthreads();
   if (threadIdx.x < tokens) {
@@ -350,11 +360,21 @@ void LaunchScreen(const uint8_t* w, const block_q8_1* x, float* out,
                   int input_stride, hipStream_t stream) {
   const int blocks = k / QK8_0;
   const size_t lds = static_cast<size_t>(tokens) * blocks *
-                     (2 * sizeof(int4) + 3 * sizeof(float) + sizeof(int));
-  ScreenKernel<tokens>
-      <<<(rows + kScreenBlockRows - 1) / kScreenBlockRows, 32 * kScreenWaves,
-         lds, stream>>>(w, x, out, scratch, exact, rows, blocks, input_stride,
-                        rows);
+                     (2 * sizeof(int4) + sizeof(float4));
+  const auto screen = [&]<int kLaneBlocks>() {
+    constexpr int kBlockRows =
+        kScreenWaves * ScreenWaveRows(tokens, kLaneBlocks);
+    ScreenKernel<tokens, kLaneBlocks>
+        <<<(rows + kBlockRows - 1) / kBlockRows, 32 * kScreenWaves,
+           lds, stream>>>(w, x, out, scratch, exact, rows, blocks, input_stride,
+                          rows);
+  };
+  if (blocks <= 64)
+    screen.template operator()<2>();
+  else if (blocks <= 96)
+    screen.template operator()<3>();
+  else
+    screen.template operator()<4>();
   ScreenNomineeKernel<<<dim3(kShards, tokens), 32, 0, stream>>>(
       w, x, scratch, blocks, input_stride);
   qwen4exp_screen::ThresholdKernel<<<tokens, kShards, 0, stream>>>(

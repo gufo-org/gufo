@@ -344,7 +344,7 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
   const bool screen = screen_top != 0 && screen_top <= kMaxScreenTop &&
                       screen_scratch_ != nullptr && !prefill_phase &&
                       checkpoints.empty() && plan == nullptr && n_logits != 0 &&
-                      n_logits <= ScreenRows() && !prompt_layer_hook_ &&
+                      n_logits <= kScreenRows && !prompt_layer_hook_ &&
                       !reduce_output_hook_;
   if (screen && session.screen_inputs_ == nullptr &&
       !Check(hip::AllocateDevice(
@@ -376,8 +376,8 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
   // ordinary verification, which must preserve the host frontier.
   const bool shared = mode == ForwardMode::kVerifyShared &&
                       session.mapped_frontier_ && !plan && !defer_rows_ &&
-                      !logits && n_logits == n && n >= 2 && n <= kVecBatch &&
-                      n <= max_speculative();
+                      !screen && !logits && n_logits == n && n >= 2 &&
+                      n <= kVecBatch && n <= max_speculative();
   const std::uint64_t key =
       static_cast<std::uint64_t>(n) |
       (static_cast<std::uint64_t>(n_logits) << 16) |
@@ -725,7 +725,7 @@ bool Executor::TargetHead(std::uint32_t rows, bool packed, std::string* error,
     // The screened head (Forward's screen_top) of the vector route Dense
     // takes: the same quantized rows, kept for FullHeadRow.
     Q8Input q;
-    if (rows > ScreenRows() || MatrixRows(rows) ||
+    if (rows > kScreenRows || MatrixRows(rows) ||
         !Quantize(s_.mixed, rows, head.cols, &q, error))
       return false;
     if (q.data == nullptr) {
@@ -741,15 +741,13 @@ bool Executor::TargetHead(std::uint32_t rows, bool packed, std::string* error,
       return false;
     const int m = static_cast<int>(head.rows);
     const int k = static_cast<int>(head.cols);
-    const int status = model_->output_q6k().empty()
-                           ? qwen4exp_mmq_q8_0p_screen_head_preq(
-                                 head.data, q.data, logits, screen_scratch_, m,
-                                 static_cast<int>(rows), k, 1, screen_top_word_,
-                                 screen_mask_, stream_)
-                           : qwen4exp_mmq_q6_Kp_screen_head_preq(
-                                 head.data, q.data, logits, screen_scratch_, m,
-                                 k, 1, screen_top_word_, screen_mask_, stream_);
-    if (status != 0) {
+    const auto screen = model_->output_q6k().empty()
+                            ? qwen4exp_mmq_q8_0p_screen_head_preq
+                            : qwen4exp_mmq_q6_Kp_screen_head_preq;
+    if (screen(model_->target_head().data, q.data, logits, screen_scratch_,
+               static_cast<int>(head.rows), static_cast<int>(rows),
+               static_cast<int>(head.cols), 1, screen_top_word_, screen_mask_,
+               stream_) != 0) {
       AssignError(error, "screened head failed");
       return false;
     }
@@ -2105,13 +2103,9 @@ bool Executor::RestoreSnapshot(Session& session,
   return true;
 }
 
-std::uint32_t Executor::ScreenRows() const noexcept {
-  return model_->output_q6k().empty() ? kScreenRows : 1;
-}
-
 bool Executor::PlanarHeadRows(const void* x_q8, float* out, std::uint32_t rows,
                               hipStream_t stream, std::string* error) const {
-  const auto& head = model_->output();
+  const auto& head = model_->target_head();
   const auto project = model_->output_q6k().empty()
                            ? qwen4exp_mmq_q8_0p_dense_vec_preq
                            : qwen4exp_mmq_q6_Kp_head_preq;
@@ -2190,7 +2184,7 @@ bool Executor::GreedyMtpPredictions(std::span<ArgmaxCandidate> predictions,
                                     bool next_anchor) const {
   const auto rows = predictions.size();
   if (next_anchor &&
-      (rows > 3 || !sampler.config().can_use_unmodified_argmax())) {
+      (rows > 7 || !sampler.config().can_use_unmodified_argmax())) {
     AssignError(error_msg, "invalid greedy frontier selection");
     return false;
   }

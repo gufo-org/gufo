@@ -82,4 +82,15 @@ __device__ __forceinline__ T Codes(T hi, T lo, int s) {
   return (q + 0x60606060u) ^ 0x80808080u;
 }
 
+/// Value `i` of a row, formed as a stored row's: d * scale * (code - 32).
+__device__ __forceinline__ float Value(const Row& row, int i) {
+  const int c = i / 64;
+  const int j = i % 64;
+  const int hi = (row.hi[32 * c + j % 32] >> (4 * (j / 32))) & 15;
+  const int lo = (row.lo[16 * c + j % 16] >> (2 * (j / 16))) & 3;
+  return BlockScale(row, c) *
+         static_cast<float>(static_cast<std::int8_t>(row.scales[i / 16])) *
+         static_cast<float>(((hi << 2) | lo) - 32);
+}
+
 }  // namespace qwen4exp_q6p

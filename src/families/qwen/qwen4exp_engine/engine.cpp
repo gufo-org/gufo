@@ -302,10 +302,8 @@ std::shared_ptr<Model> Model::Load(
   // The conversion follows every load-time copy of its rows (draft tables,
   // the drafter's Q2_K head); the drafter rescores the planar rows.
   std::string planar_error;
-  const bool planar_head = m->builtin_traversal_ &&
-                           // DFlash2 rescores a Q6_K head's rows as stored.
-                           (!dflash || m->device_->output_q6k().empty()) &&
-                           m->device_->PlanarHeadEligible(&planar_error);
+  const bool planar_head =
+      m->builtin_traversal_ && m->device_->PlanarHeadEligible(&planar_error);
   if (!planar_error.empty()) {
     AssignError(error_msg, planar_error);
     return nullptr;
@@ -1966,13 +1964,13 @@ bool Session::PrepareDecode(const DecodeRequest& request,
     result->stop = true;
     return true;
   }
-  // A screened frontier serves only a selection as narrow as its own.
-  if (logits_screened_ != 0 && !ScreenedLogitsServe(sampler) &&
-      !CompleteLogits(error_msg))
-    return false;
   const bool reuse = frontier_argmax_ &&
                      sampler.config().can_use_unmodified_argmax() &&
                      !sampler.SaveDrawState().pending;
+  // A screened frontier serves only a selection as narrow as its own.
+  if (!reuse && logits_screened_ != 0 && !ScreenedLogitsServe(sampler) &&
+      !CompleteLogits(error_msg))
+    return false;
   const auto anchor = reuse
                           ? *frontier_argmax_
                           : static_cast<std::int32_t>(sampler.Sample(logits_));
@@ -2273,7 +2271,13 @@ bool Session::FinishDecode(const DecodeRequest& request,
   sampler.Accept(static_cast<sampling::TokenId>(anchor));
   std::array<rocm::ArgmaxCandidate, rocm::Executor::kWideRows - 1> greedy{};
   const bool shared = exec.SharedVerification(*session_);
-  const bool next = shared && k <= 3;
+  // Alone, an unmodified greedy selection takes every row's argmax on the
+  // device, the next anchor's too. A screened row then stays there:
+  // CompleteLogits recovers it for a reader.
+  const bool keep_rows = pending.screened_pass != 0 && pending.alone &&
+                         gpu_greedy && k <= 7 &&
+                         sampler.config().can_use_unmodified_argmax();
+  const bool next = keep_rows || (shared && k <= 3);
   if (gpu_greedy && pending.batch_predictions != nullptr) {
     std::copy_n(pending.batch_predictions, k - 1, greedy.begin());
   } else if (gpu_greedy &&
@@ -2419,14 +2423,18 @@ bool Session::FinishDecode(const DecodeRequest& request,
   }
   D2Commit(false, base, keep, pending.batch_offset);
   float* row = gpu_verification && !cpu_rows ? MutableLogits() : nullptr;
-  if (!exec.Rollback(*session_, keep, error_msg, shared ? nullptr : row))
+  const bool kept_row =
+      keep_rows && row != nullptr && std::isfinite(greedy[keep - 1].value);
+  if (!exec.Rollback(*session_, keep, error_msg,
+                     shared || kept_row ? nullptr : row))
     return false;
   if (shared && row)
     logits_ = {row + (keep - 1) * vocab, vocab};
   // Both greedy paths choose the first finite maximum.
-  if (session_->pinned_frontier_ && gpu_greedy && !cpu_rows && !result->stop &&
-      (keep < k || next) && sampler.config().can_use_unmodified_argmax() &&
-      std::isfinite(greedy[keep - 1].value))
+  if (kept_row ||
+      (session_->pinned_frontier_ && gpu_greedy && !cpu_rows && !result->stop &&
+       (keep < k || next) && sampler.config().can_use_unmodified_argmax() &&
+       std::isfinite(greedy[keep - 1].value)))
     frontier_argmax_ = greedy[keep - 1].index;
   if (pending.d2) {
     // Calibrate on the observed drafts: those kept and the first rejected.
@@ -2457,9 +2465,10 @@ bool Session::FinishDecode(const DecodeRequest& request,
     logits_screened_ = 0;
   } else {
     // The pass's rows, downloaded by the pass itself or by Rollback.
+    // A row kept on the device serves no selection from logits_.
     logits_screened_ = pending.screened_pass;
     logits_screened_row_ = keep - 1;
-    logits_screened_top_ = pending.screened_top;
+    logits_screened_top_ = kept_row ? 0 : pending.screened_top;
     logits_screened_exact_ = pending.screened_exact;
   }
   // A drafterless session's base follows its last row, as one-token steps

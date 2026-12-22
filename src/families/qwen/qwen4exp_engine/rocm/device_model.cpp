@@ -1392,8 +1392,8 @@ struct Uploader {
     if (q6k_head) {
       u.output_q6k = Copy(w.output);
     }
-    // A Q6_K head is projected as stored (Executor::HeadQ6K) and DFlash2
-    // reads it as stored; only the MTP draft step reads Q8_0 head rows (its
+    // A Q6_K head is projected in its own bytes (Executor::HeadQ6K), and
+    // DFlash2 reads those; only the MTP draft step reads Q8_0 head rows (its
     // draft tables and prefix), so without MTP output() is the Q6_K head
     // itself.
     u.output = tied                               ? u.token_embd
@@ -1629,11 +1629,10 @@ bool DeviceModel::SetDraftVocab(
 }
 
 bool DeviceModel::PlanarHeadEligible(std::string* error_msg) const {
-  const DeviceTensor& head = output_;
+  const DeviceTensor& head = target_head();
   if (!head_planar_ && !output_q6k_.empty())
-    return head.data == output_q6k_.data && head.format_state == nullptr &&
-           head.experts == 1 && tp_world_size_ == 1 &&
-           head.data != token_embd_.data &&
+    return head.format_state == nullptr && head.experts == 1 &&
+           tp_world_size_ == 1 && head.data != token_embd_.data &&
            qwen4exp_mmq_q6_Kp_convertible(head.data,
                                           static_cast<int>(head.rows),
                                           static_cast<int>(head.cols)) != 0;
@@ -1654,10 +1653,11 @@ bool DeviceModel::PlanarHeadEligible(std::string* error_msg) const {
 }
 
 bool DeviceModel::MakeHeadPlanar(std::string* error_msg) {
+  const DeviceTensor& head = target_head();
   if ((output_q6k_.empty() ? qwen4exp_mmq_q8_0p_convert
                            : qwen4exp_mmq_q6_Kp_convert)(
-          output_.data, static_cast<int>(output_.rows),
-          static_cast<int>(output_.cols), nullptr) != 0) {
+          head.data, static_cast<int>(head.rows), static_cast<int>(head.cols),
+          nullptr) != 0) {
     if (error_msg != nullptr)
       *error_msg = "output head layout conversion failed";
     return false;

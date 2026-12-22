@@ -142,7 +142,8 @@ inline std::size_t TopKWorkspace(int rows, int n) {
   return static_cast<std::size_t>(rows) * ((n + 31) / 32);
 }
 /// out[r][c] = head row ids[r][c] (rows in `fmt`) . h[r] (F16 [rows][embd]),
-/// c < kShortlist. A `planar` head (fmt kQ8_0) is in q8_planar.hpp's layout.
+/// c < kShortlist. A `planar` head (fmt kQ8_0 or kQ6_K) is in q8_planar.hpp's
+/// or q6k_planar.hpp's layout.
 void Rescore(hipStream_t s, const Shape& sh, const void* head, RowFormat fmt,
              bool planar, const _Float16* h, const int* ids, int rows,
              float* out);

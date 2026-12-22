@@ -719,8 +719,9 @@ int CheckTable(const d2::Shape& sh, int type, std::mt19937& rng) {
   std::vector<int> gi(gv.size());
   Hip(hipMemcpy(tab.data(), dtab, tab.size() * 4, hipMemcpyDeviceToHost));
   int bad = 0;
-  if (type == 8) {
-    // The planar head (qwen4exp_mmq_q8_0p_convert) rescores bit for bit.
+  if (type == 8 || qwen4exp_mmq_q6_Kp_convertible(dq8, vocab, k) != 0) {
+    // The planar head (qwen4exp_mmq_{q8_0p,q6_Kp}_convert) rescores bit for
+    // bit.
     void *dp, *dtab_p, *dlist, *dlist_p;
     const std::size_t list = static_cast<std::size_t>(rows) * d2::kShortlist;
     Hip(hipMalloc(&dp, q8.size()));
@@ -728,15 +729,16 @@ int CheckTable(const d2::Shape& sh, int type, std::mt19937& rng) {
     Hip(hipMalloc(&dlist, list * 4));
     Hip(hipMalloc(&dlist_p, list * 4));
     Hip(hipMemcpy(dp, q8.data(), q8.size(), hipMemcpyHostToDevice));
-    if (qwen4exp_mmq_q8_0p_convert(dp, vocab, k, nullptr) != 0)
+    if ((type == 8 ? qwen4exp_mmq_q8_0p_convert(dp, vocab, k, nullptr)
+                   : qwen4exp_mmq_q6_Kp_convert(dp, vocab, k, nullptr)) != 0)
       ++bad;
-    d2::RescoreTable(nullptr, sh, dp, d2::RowFormat::kQ8_0, true,
+    d2::RescoreTable(nullptr, sh, dp, HeadFormat(type), true,
                      static_cast<const _Float16*>(dh), tb,
                      static_cast<float*>(dtab_p));
-    d2::Rescore(nullptr, sh, dq8, d2::RowFormat::kQ8_0, false,
+    d2::Rescore(nullptr, sh, dq8, HeadFormat(type), false,
                 static_cast<const _Float16*>(dh), static_cast<const int*>(dli),
                 rows, static_cast<float*>(dlist));
-    d2::Rescore(nullptr, sh, dp, d2::RowFormat::kQ8_0, true,
+    d2::Rescore(nullptr, sh, dp, HeadFormat(type), true,
                 static_cast<const _Float16*>(dh), static_cast<const int*>(dli),
                 rows, static_cast<float*>(dlist_p));
     std::vector<float> tp(tab.size()), la(list), lb(list);
