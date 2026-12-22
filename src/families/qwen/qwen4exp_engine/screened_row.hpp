@@ -18,13 +18,18 @@ inline constexpr std::uint32_t kMaxScreenTop = 64;
 /// (rocm::Executor::Forward's `screen`).
 struct ScreenPlan {
   struct Row {
-    /// The largest logits read besides the quiet tokens', 1 to kMaxScreenTop.
+    /// The largest logits read after the penalties, 1 to kMaxScreenTop.
     std::uint32_t top{1};
+    /// How far below the best of them the row may stop before the `top`-th:
+    /// a top-p or min-p selection drops what lies deeper.
+    float span{std::numeric_limits<float>::infinity()};
     /// The only tokens read; null for every one.
     std::shared_ptr<const sampling::TokenBitmask> allowed;
   };
   std::vector<Row> rows;            ///< one per logit row
   std::vector<std::int32_t> quiet;  ///< tokens the selections may penalize
+  /// The most a penalty lowers a quiet token's logit.
+  float penalty{std::numeric_limits<float>::infinity()};
   /// A row's grammar mask is not cached yet: its row lists the largest
   /// logits of every token.
   bool unmasked{false};

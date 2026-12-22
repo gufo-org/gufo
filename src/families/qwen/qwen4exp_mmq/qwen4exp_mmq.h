@@ -114,14 +114,17 @@ int qwen4exp_mmq_q8_0p_row_to_q8_0(const void* W, int M, int K, int row,
 //
 // One input row's selection. `quiet` and `allowed` number row masks (M bits
 // each, whole words) of `masks`, or are -1. The rows whose bit is set in
-// `quiet` (penalized tokens: a penalty only lowers a logit) do not count
-// towards `top`; those whose bit is clear in `allowed` (tokens a grammar
+// `quiet` (penalized tokens: a penalty lowers a logit by at most `penalty`,
+// INFINITY for any amount) count towards `top` with their logit less
+// `penalty`; those whose bit is clear in `allowed` (tokens a grammar
 // excludes) are left out altogether. `top` is clamped to 1 to
 // qwen4exp_mmq_q8_0p_screen_max_top().
 typedef struct {
   uint32_t top;
   int32_t quiet;
   int32_t allowed;
+  float span;
+  float penalty;
 } qwen4exp_mmq_screen_selection;
 // A kept row and its logit.
 typedef struct {
@@ -131,8 +134,9 @@ typedef struct {
 // Entries of one input row in `kept`: a header whose value is the threshold,
 // then, in no particular order, every row that is not left out and whose
 // logit is finite and at least the threshold. When the last entry is written
-// some may be missing. The threshold is at most the `top`-th largest logit
-// that counts, and -inf when too few rows do.
+// some may be missing. The threshold is at most the larger of the `top`-th
+// largest logit that counts and the largest one less `span`, and -inf when
+// neither is there.
 enum { QWEN4EXP_MMQ_SCREEN_KEPT = 2048 };
 // Device bytes of the scratch, zeroed once before the first launch.
 size_t qwen4exp_mmq_q8_0p_screen_scratch_bytes(void);

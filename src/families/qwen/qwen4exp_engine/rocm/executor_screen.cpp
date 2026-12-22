@@ -112,7 +112,8 @@ bool Executor::PrepareScreen(std::span<const ScreenItem> items,
     const std::int32_t slot =
         plan.quiet.empty() ? -1 : static_cast<std::int32_t>(quiet);
     for (const auto& row : plan.rows)
-      if (!PrepareScreenRow(first++, row, slot, selections, error))
+      if (!PrepareScreenRow(first++, row, slot, plan.penalty, selections,
+                            error))
         return false;
   }
   return true;
@@ -128,12 +129,12 @@ void Executor::FinishScreen(std::span<const ScreenItem> items) const {
 }
 
 bool Executor::PrepareScreenRow(std::uint32_t i, const ScreenPlan::Row& row,
-                                std::int32_t quiet,
+                                std::int32_t quiet, float penalty,
                                 qwen4exp_mmq_screen_selection* selections,
                                 std::string* error) const {
   const std::size_t words = (std::size_t{config().vocab_size} + 31) / 32;
   auto& selection = selections[i];
-  selection = {row.top, quiet, -1};
+  selection = {row.top, quiet, -1, row.span, penalty};
   screen_allowed_[i] = row.allowed;
   if (row.allowed != nullptr) {
     auto slot =

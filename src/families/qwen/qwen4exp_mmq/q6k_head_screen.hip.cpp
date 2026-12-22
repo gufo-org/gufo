@@ -272,16 +272,18 @@ __global__ __launch_bounds__(32 * kScreenWaves) void ScreenKernel(
   auto* stage = reinterpret_cast<ScreenStage<tokens>*>(screen_lds);
   __shared__ unsigned long long block_best[kScreenWaves][tokens];
   constexpr int kWords = (kScreenWaves * kWaveRows + 31) / 32;
-  __shared__ uint32_t nominating[tokens][kWords];
+  __shared__ uint32_t nominating[tokens][kWords], quieted[tokens][kWords];
   // The mask words of the block's rows, read before the weights: loads
   // return in order.
   const int block_row = blockIdx.x * kScreenWaves * kWaveRows;
   if (threadIdx.x < tokens * kWords) {
     const int t = threadIdx.x / kWords;
     const int word = min(block_row, rows - 1) / 32 + threadIdx.x % kWords;
+    const int base = min(word, (rows - 1) / 32) * 32;
     nominating[t][threadIdx.x % kWords] =
-        qwen4exp_screen::NominatingRows(selections[t], mask_words, rows,
-                                        min(word, (rows - 1) / 32) * 32);
+        qwen4exp_screen::AllowedRows(selections[t], mask_words, rows, base);
+    quieted[t][threadIdx.x % kWords] =
+        qwen4exp_screen::QuietRows(selections[t], mask_words, rows, base);
   }
   const int lane = threadIdx.x % 32;
   const int wave = threadIdx.x / 32;
@@ -324,6 +326,9 @@ __global__ __launch_bounds__(32 * kScreenWaves) void ScreenKernel(
     const int input = g + finish.Input(lane);
     const uint32_t nominates =
         input < tokens ? nominating[input][(row0 - block_row) / 32] >> (row0 % 32) : 0u;
+    const uint32_t quiet =
+        input < tokens ? quieted[input][(row0 - block_row) / 32] >> (row0 % 32) : 0u;
+    const float penalty = quiet != 0 ? selections[input].penalty : 0.0f;
 #pragma unroll
     for (int r = 0; r < kWaveRows; ++r) {
       float acc[kGroup], slack[kGroup];
@@ -365,7 +370,7 @@ __global__ __launch_bounds__(32 * kScreenWaves) void ScreenKernel(
         }
       }
       finish.Row(acc, slack, lane, input, input < tokens && row0 + r < rows,
-                 row0 + r, kBoundMargin, out, rows, ((nominates >> r) & 1u) != 0);
+                 row0 + r, kBoundMargin, out, rows, ((nominates >> r) & 1u) != 0, ((quiet >> r) & 1u) != 0 ? penalty : 0.0f);
     }
     if (input < tokens)
       block_best[wave][input] = finish.best;
@@ -421,7 +426,9 @@ __device__ __forceinline__ float ExactLogit(const uint8_t* __restrict__ w,
 /// (-inf for none, or a nonfinite one). Clears the shard's word.
 __global__ __launch_bounds__(32) void NomineeKernel(
     const uint8_t* __restrict__ w, const block_q8_1* __restrict__ input,
-    ScreenScratch* __restrict__ scratch, int input_stride) {
+    ScreenScratch* __restrict__ scratch,
+    const Selection* __restrict__ selections,
+    const unsigned* __restrict__ mask_words, int rows, int input_stride) {
   __shared__ int dots[kSubs];
   __shared__ float prods[kSubs];
   const int lane = threadIdx.x;
@@ -429,12 +436,13 @@ __global__ __launch_bounds__(32) void NomineeKernel(
   const int t = blockIdx.y;
   const unsigned long long key = scratch->best[t][s];
   float v = -INFINITY;
+  const int row = key != 0 ? qwen4exp_screen::NominatedRow(key) : 0;
   if (key != 0)
-    v = ExactLogit(w, LaneInput(input + t * input_stride, lane),
-                   qwen4exp_screen::NominatedRow(key), lane, dots, prods);
+    v = ExactLogit(w, LaneInput(input + t * input_stride, lane), row, lane,
+                   dots, prods);
   if (lane == 0) {
     scratch->best[t][s] = 0;
-    scratch->exact[t][s] = isfinite(v) ? v : -INFINITY;
+    scratch->exact[t][s] = qwen4exp_screen::NomineeLogit(selections[t], mask_words, rows, row, v);
   }
 }
 
@@ -466,21 +474,16 @@ __global__ __launch_bounds__(32) void RescoreKernel(
   __shared__ float prods[kSubs];
   const int lane = threadIdx.x;
   const int t = blockIdx.y;
-  const int base = blockIdx.x * kRescoreRows;
-  const int row = base + lane;
-  const bool candidate =
-      row < rows &&
-      !(bounds[static_cast<size_t>(t) * rows + row] < scratch->threshold[t]);
-  uint32_t pending = static_cast<uint32_t>(__ballot(candidate));
-  if (pending == 0)
-    return;
-  pending &=
-      qwen4exp_screen::AllowedRows(selections[t], mask_words, rows, base);
+  const qwen4exp_screen::RescoreWave wave(selections[t], blockIdx.x,
+                                          gridDim.x);
+  uint32_t pending =
+      wave.Candidates(bounds + static_cast<size_t>(t) * rows, selections[t],
+                      mask_words, scratch->threshold[t], rows, lane);
   if (pending == 0)
     return;
   const LaneInput x(input + t * input_stride, lane);
   while (pending != 0) {
-    const int r = base + __builtin_ctz(pending);
+    const int r = wave.Row(__builtin_ctz(pending));
     pending &= pending - 1;
     const float v = ExactLogit(w, x, r, lane, dots, prods);
     if (lane == 0)
@@ -500,8 +503,8 @@ void LaunchScreen(const uint8_t* w, const block_q8_1* x, float* out,
       <<<(rows + kBlockRows - 1) / kBlockRows, 32 * kScreenWaves, kLds,
          stream>>>(w, x, out, scratch, selections, masks, rows,
                     kInputBlocks);
-  NomineeKernel<<<dim3(kShards, tokens), 32, 0, stream>>>(w, x, scratch,
-                                                          kInputBlocks);
+  NomineeKernel<<<dim3(kShards, tokens), 32, 0, stream>>>(
+      w, x, scratch, selections, masks, rows, kInputBlocks);
   qwen4exp_screen::ThresholdKernel<<<tokens, kShards, 0, stream>>>(
       scratch, selections, kept);
   RescoreKernel<<<dim3((rows + kRescoreRows - 1) / kRescoreRows, tokens), 32, 0,

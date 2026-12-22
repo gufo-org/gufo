@@ -57,7 +57,8 @@ bool Chance(std::size_t one_in) {
   return Below(one_in) == 0;
 }
 
-/// Few distinct values, so that selections end inside ties.
+/// Few distinct values, so that selections end inside ties, or a few tokens
+/// far above the others, so that selections end at their top-p.
 std::vector<float> Logits(std::size_t vocab) {
   const std::size_t values = Chance(2) ? 12 : 4000;
   const bool nonfinite = Chance(3);
@@ -67,6 +68,9 @@ std::vector<float> Logits(std::size_t vocab) {
     if (nonfinite && Chance(9))
       logit = Chance(2) ? -kInf : std::numeric_limits<float>::quiet_NaN();
   }
+  if (Chance(2))
+    for (std::size_t raised = 1 + Below(12); raised > 0; --raised)
+      row[Below(vocab)] = 18.0F + static_cast<float>(Below(4000)) / 250.0F;
   return row;
 }
 
@@ -81,22 +85,34 @@ void Sort(std::vector<LogitCandidate>& entries) {
 }
 
 /// What the kernels keep of `logits` for `plan`: a threshold at or below the
-/// top-th largest logit that nominates (no quiet or excluded token), -inf
-/// when there are fewer.
+/// top-th largest logit that nominates (no excluded token, quiet ones less
+/// the plan's penalty), -inf when there are fewer, or the row's span below
+/// the largest if that is more (`cut`).
 ScreenedRow Screen(const std::vector<float>& logits, const ScreenPlan& plan,
-                   std::size_t index) {
+                   std::size_t index, bool* cut) {
   const auto& selection = plan.rows[index];
   std::vector<float> nominated;
   for (TokenId t = 0; t < logits.size(); ++t)
-    if (std::isfinite(logits[t]) && Allows(selection.allowed.get(), t) &&
-        std::ranges::find(plan.quiet, static_cast<std::int32_t>(t)) ==
-            plan.quiet.end())
-      nominated.push_back(logits[t]);
+    if (std::isfinite(logits[t]) && Allows(selection.allowed.get(), t)) {
+      const bool quiet =
+          std::ranges::find(plan.quiet, static_cast<std::int32_t>(t)) !=
+          plan.quiet.end();
+      if (!quiet || plan.penalty < kInf)
+        nominated.push_back(quiet ? logits[t] - plan.penalty : logits[t]);
+    }
   std::ranges::sort(nominated, std::greater{});
   ScreenedRow row;
   const std::size_t rank = selection.top - 1 + (Chance(2) ? Below(8) : 0);
   if (rank < nominated.size())
     row.threshold = nominated[rank];
+  if (!nominated.empty()) {
+    // The best row of a shard, which need not be the best of all.
+    const float best =
+        nominated[Chance(4) ? Below(std::min<std::size_t>(3, nominated.size()))
+                            : 0];
+    *cut = best - selection.span > row.threshold;
+    row.threshold = std::max(row.threshold, best - selection.span);
+  }
   row.allowed = selection.allowed;
   row.complete = true;
   for (TokenId t = 0; t < logits.size(); ++t)
@@ -159,7 +175,8 @@ SamplingConfig Config(bool greedy) {
   constexpr std::int32_t kTops[] = {1, 2, 20, 40, 64};
   config.temperature = Chance(2) ? 0.7F : 1.3F;
   config.top_k = kTops[Below(std::size(kTops))];
-  config.top_p = Chance(2) ? 0.9F : 1.0F;
+  constexpr float kTopPs[] = {1.0F, 0.95F, 0.9F, 0.5F, 0.0F, 0.999F};
+  config.top_p = kTopPs[Below(std::size(kTopPs))];
   config.min_p = Chance(3) ? 0.05F : 0.0F;
   config.min_keep = Chance(4) ? 3 : 0;
   return config;
@@ -169,6 +186,8 @@ struct Counts {
   std::size_t rows{0};
   std::size_t screened{0};
   std::size_t allowed{0};
+  std::size_t cut{0};  ///< rows that end at the span
+  std::size_t cut_decided{0};
 };
 
 /// Checks one row's selection; true when the screened row decided it.
@@ -230,13 +249,16 @@ Counts Trial(MaskBuilder& masks, bool greedy, bool constrained) {
       Require(!built || sampler.CachedConstraintBitmask() != nullptr,
               "a queued mask was not built");
       const auto logits = Logits(vocab);
-      auto row = Screen(logits, *plan, i);
+      bool cut = false;
+      auto row = Screen(logits, *plan, i, &cut);
       ++counts.rows;
+      counts.cut += cut;
       if (Same(sampler, row, logits)) {
         ++counts.screened;
+        counts.cut_decided += cut;
       } else {
-        // Without a grammar only a row with no finite logit is undecided.
-        Require(constrained, "an unconstrained row was not decided");
+        // Without a grammar a row is undecided only when its cut is.
+        Require(constrained || cut, "an unconstrained row was not decided");
         static_cast<void>(sampler.NeedsConstraintMask());
         if (auto mask = sampler.CachedConstraintBitmask())
           counts.allowed += Same(sampler, AllowedRow(logits, mask), logits);
@@ -282,15 +304,22 @@ int main() {
     for (const bool constrained : {false, true})
       for (const bool greedy : {false, true}) {
         Counts total;
-        for (int trial = 0; trial < 300; ++trial) {
+        for (int trial = 0; trial < (constrained ? 300 : 3000); ++trial) {
           const auto counts = Trial(masks, greedy, constrained);
           total.rows += counts.rows;
           total.screened += counts.screened;
           total.allowed += counts.allowed;
+          total.cut += counts.cut;
+          total.cut_decided += counts.cut_decided;
         }
-        std::printf("%s%s: %zu rows, %zu decided, %zu by allowed tokens\n",
-                    constrained ? "grammar " : "", greedy ? "greedy" : "top-k",
-                    total.rows, total.screened, total.allowed);
+        std::printf(
+            "%s%s: %zu rows, %zu decided, %zu by allowed tokens; %zu of %zu "
+            "cut rows decided\n",
+            constrained ? "grammar " : "", greedy ? "greedy" : "top-k",
+            total.rows, total.screened, total.allowed, total.cut_decided,
+            total.cut);
+        Require(greedy || (total.cut > 20 && total.cut_decided * 2 > total.cut),
+                "too few cut rows were decided");
         Require(total.screened * 4 > total.rows, "too few rows were decided");
         Require(!constrained || total.allowed > 0,
                 "no row was decided by its allowed tokens");

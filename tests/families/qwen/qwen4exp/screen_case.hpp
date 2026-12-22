@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -21,8 +22,10 @@
 
 class ScreenCase {
 public:
-  /// Inputs select different widths from `top` up. `masked`: every input
-  /// takes a quiet mask (its five largest logits and a spread of rows), odd
+  /// Inputs select different widths from `top` up, every other one within a
+  /// span of its best logit that a few of them reach. `masked`: every input
+  /// takes a quiet mask (its five largest logits and a spread of rows; every
+  /// third one with an unbounded penalty), odd
   /// ones an allowed mask without some of the largest logits and a third of
   /// the rows, and input 3 one of forty rows.
   ScreenCase(const std::vector<float>& want, int rows, int n, int top,
@@ -31,10 +34,22 @@ public:
     std::vector<unsigned> masks(std::size_t{2} * n * words_ + 1, 0);
     for (int t = 0; t < n; ++t) {
       auto& s = selections_[t];
-      s = {static_cast<std::uint32_t>(std::min(top + t, 64)), -1, -1};
+      s = {static_cast<std::uint32_t>(std::min(top + t, 64)), -1, -1,
+           std::numeric_limits<float>::infinity(),
+           t % 3 == 0 ? std::numeric_limits<float>::infinity() : 0.5F * t};
+      const float* w = &want[std::size_t{1} * t * rows];
+      if ((t + top) % 2 == 0) {
+        std::vector<float> finite;
+        std::copy_if(w, w + rows, std::back_inserter(finite),
+                     [](float v) { return std::isfinite(v); });
+        if (finite.size() > 8) {
+          std::ranges::nth_element(finite, finite.begin() + 7,
+                                   std::greater<>());
+          s.span = std::ranges::max(finite) - finite[7];
+        }
+      }
       if (!masked)
         continue;
-      const float* w = &want[std::size_t{1} * t * rows];
       std::vector<int> order(rows);
       for (int r = 0; r < rows; ++r)
         order[r] = r;
@@ -105,8 +120,9 @@ public:
         if (!std::isfinite(w[r]) || !allowed(r))
           continue;
         reach += w[r] >= threshold;
-        if (s.quiet < 0 || !Bit(s.quiet, r))
-          counted.push_back(w[r]);
+        const bool quiet = s.quiet >= 0 && Bit(s.quiet, r);
+        if (!quiet || std::isfinite(s.penalty))
+          counted.push_back(quiet ? w[r] - s.penalty : w[r]);
       }
       float cut = -kInf;
       if (counted.size() >= s.top) {
@@ -114,6 +130,8 @@ public:
                                  std::greater<>());
         cut = counted[s.top - 1];
       }
+      if (!counted.empty())
+        cut = std::max(cut, std::ranges::max(counted) - s.span);
       Check(threshold <= cut, "threshold above the selection" + at);
       std::vector<bool> seen(rows_);
       std::size_t kept = 0;

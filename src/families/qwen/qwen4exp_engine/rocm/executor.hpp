@@ -1051,7 +1051,7 @@ private:
                      qwen4exp_mmq_screen_selection* selections,
                      std::string* error) const;
   bool PrepareScreenRow(std::uint32_t i, const ScreenPlan::Row& row,
-                        std::int32_t quiet,
+                        std::int32_t quiet, float penalty,
                         qwen4exp_mmq_screen_selection* selections,
                         std::string* error) const;
   /// Numbers the completed pass, whose rows are then readable.

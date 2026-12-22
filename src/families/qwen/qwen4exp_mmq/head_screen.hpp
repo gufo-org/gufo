@@ -48,20 +48,18 @@ __device__ __forceinline__ int NominatedRow(unsigned long long key) {
 }
 
 /// Bits of the 32 rows from `base` (a multiple of 32) that a selection does
-/// not leave out, and of those that nominate.
+/// not leave out, and of its quiet ones.
 __device__ __forceinline__ std::uint32_t AllowedRows(
     const Selection& s, const unsigned* __restrict__ masks, int rows,
     int base) {
   const size_t words = (rows + 31) / 32;
   return s.allowed < 0 ? ~0u : masks[s.allowed * words + base / 32];
 }
-__device__ __forceinline__ std::uint32_t NominatingRows(
+__device__ __forceinline__ std::uint32_t QuietRows(
     const Selection& s, const unsigned* __restrict__ masks, int rows,
     int base) {
   const size_t words = (rows + 31) / 32;
-  const std::uint32_t allowed = AllowedRows(s, masks, rows, base);
-  return s.quiet < 0 ? allowed
-                     : allowed & ~masks[s.quiet * words + base / 32];
+  return s.quiet < 0 ? 0u : masks[s.quiet * words + base / 32];
 }
 
 /// Inputs a screen block scores together, over the same weight registers:
@@ -81,12 +79,13 @@ struct Finish {
     return lane < 16 && lane % kStride == 0 ? lane / kStride : kMaxTokens;
   }
   /// Writes the bound of `row` for the lane's input, and keeps the best row
-  /// that nominates (not a NaN screen value).
+  /// that nominates (not a NaN screen value), its value less `penalty`.
   __device__ __forceinline__ void Row(const float (&twice)[kGroup],
                                       const float (&slack)[kGroup], int lane,
                                       int input, bool valid, int row,
                                       float margin, float* __restrict__ out,
-                                      size_t stride, bool nominates) {
+                                      size_t stride, bool nominates,
+                                      float penalty) {
     float sums[2 * kGroup];
 #pragma unroll
     for (int t = 0; t < kGroup; ++t) {
@@ -101,12 +100,25 @@ struct Finish {
     out[static_cast<size_t>(input) * stride + row] =
         v + c + margin * (fabsf(v) + c);
     if (v == v && nominates)
-      best = max(best, Nomination(v, row));
+      best = max(best, Nomination(v - penalty, row));
   }
 };
 
+/// What a nominee of exact logit `v` counts for: no more than its logit
+/// under any penalty of the selection.
+__device__ __forceinline__ float NomineeLogit(const Selection& s,
+                                              const unsigned* __restrict__ masks,
+                                              int rows, int row, float v) {
+  if (!isfinite(v))
+    return -INFINITY;
+  const bool quiet =
+      (QuietRows(s, masks, rows, row / 32 * 32) >> (row % 32) & 1u) != 0;
+  return quiet ? v - s.penalty : v;
+}
+
 /// Block t: input t's threshold, the `top`-th largest nominee logit (-inf
-/// when fewer are finite), also as the kept rows' header.
+/// when fewer are finite) or the largest one less `span` if that is more,
+/// also as the kept rows' header.
 static __global__ __launch_bounds__(kShards) void ThresholdKernel(
     Scratch* __restrict__ scratch, const Selection* __restrict__ selections,
     Entry* __restrict__ kept) {
@@ -120,14 +132,49 @@ static __global__ __launch_bounds__(kShards) void ThresholdKernel(
   const float v = e[i];
   // Rank in (value descending, shard ascending) order.
   int rank = 0;
-  for (int j = 0; j < kShards; ++j)
+  float best = v;
+  for (int j = 0; j < kShards; ++j) {
     rank += e[j] > v || (e[j] == v && j < i);
+    best = fmaxf(best, e[j]);
+  }
   if (rank == top - 1) {
-    scratch->threshold[t] = v;
+    const float threshold = fmaxf(v, best - selections[t].span);
+    scratch->threshold[t] = threshold;
     scratch->count[t] = 0;
-    kept[static_cast<size_t>(t) * kKeptStride] = {0u, v};
+    kept[static_cast<size_t>(t) * kKeptStride] = {0u, threshold};
   }
 }
+
+/// The head rows of one wave of the exact launch, a row per lane. A wave
+/// computes its candidates one after the other. A wide selection has many,
+/// most of them among the low (common) tokens: its waves take rows spread
+/// over the whole head. A greedy one has few, and reads its bounds faster in
+/// neighbouring rows.
+struct RescoreWave {
+  int first, step;
+  __device__ __forceinline__ RescoreWave(const Selection& s, int wave,
+                                         int waves)
+      : first(s.top > 1 ? wave : 32 * wave), step(s.top > 1 ? waves : 1) {}
+  __device__ __forceinline__ int Row(int lane) const {
+    return first + lane * step;
+  }
+  /// The lanes whose row is not left out and has a bound that reaches the
+  /// threshold (or is NaN).
+  __device__ __forceinline__ std::uint32_t Candidates(
+      const float* __restrict__ bounds, const Selection& s,
+      const unsigned* __restrict__ masks, float threshold, int rows,
+      int lane) const {
+    const int row = Row(lane);
+    bool candidate = row < rows && !(bounds[row] < threshold);
+    if (static_cast<std::uint32_t>(__ballot(candidate)) == 0)
+      return 0;
+    if (s.allowed >= 0)
+      candidate = candidate &&
+                  (AllowedRows(s, masks, rows, row / 32 * 32) >> (row % 32) &
+                   1u) != 0;
+    return static_cast<std::uint32_t>(__ballot(candidate));
+  }
+};
 
 /// Appends input t's exact logit `v` of `row` when it reaches the threshold.
 /// The count passes the last slot when they do not all fit.
