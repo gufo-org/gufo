@@ -1152,7 +1152,7 @@ private:
                         std::string* error_msg, bool last_only,
                         bool projections_ready, bool project_output,
                         PassCheckpoints checkpoints) const;
-  /// Queues reads of the first `bytes` of each weight on prefetch_stream_
+  /// Queues reads of the first `bytes` of each weight on side_stream_
   /// once the main stream reaches this point (decode passes only).
   void Prefetch(std::uint32_t n_tokens, const DeviceTensor* a,
                 std::size_t a_bytes, const DeviceTensor* b = nullptr,
@@ -1486,6 +1486,10 @@ private:
   /// The stream kernels are queued on. Overlapped work swaps in side_stream_
   /// for its launches and joins back through side_done_ (JoinSide).
   mutable hipStream_t stream_{nullptr};
+  /// Work beside the main stream: the shared expert and the weight prefetch.
+  /// They share one stream because `gufo serve llm` runs on two hardware
+  /// queues; with a third stream a decode graph's branches collide on them
+  /// and the prefetch waits for the kernels it should run beside.
   hipStream_t side_stream_{nullptr};
   hipEvent_t side_start_{nullptr};
   hipEvent_t side_done_{nullptr};
@@ -1497,13 +1501,11 @@ private:
   mutable bool side_pending_{false};  ///< side_done_ not yet waited on
   /// The weights the kernel after the next fused decode mixer reads.
   mutable const DeviceTensor* mix_next_{nullptr};
-  /// Decode weight prefetch (Prefetch): a read-only side stream that warms
-  /// the last-level cache with the weights a later kernel of the pass reads,
-  /// while short latency-bound kernels leave DRAM idle.
-  hipStream_t prefetch_stream_{nullptr};
+  /// Decode weight prefetch (Prefetch): read-only side stream launches that
+  /// warm the last-level cache with the weights a later kernel of the pass
+  /// reads, while short latency-bound kernels leave DRAM idle.
   hipEvent_t prefetch_fork_{nullptr};
   /// The next decode step's first weights, read while the host samples.
-  hipStream_t step_stream_{nullptr};
   hipEvent_t step_fork_{nullptr};
   mutable bool step_prefetch_{false};
   hipEvent_t prefetch_done_{nullptr};
@@ -1515,9 +1517,8 @@ private:
   [[nodiscard]] bool MaterializeGdnOn(const Session& session,
                                       std::string* error_msg, bool chain,
                                       hipStream_t stream) const;
-  /// Enabled with decode_overlap_ at creation; Run can suppress weight
-  /// prefetch for one pass without serializing the shared expert.
-  mutable bool decode_prefetch_{false};
+  /// Enabled with decode_overlap_ at creation.
+  bool decode_prefetch_{false};
   /// Whether 1-8-row decode passes overlap the shared expert and, for
   /// eligible sparse layers, QKV with the indexer. The cost of the two
   /// cross-stream dependencies per fork depends on the runtime. On Linux/ROCm

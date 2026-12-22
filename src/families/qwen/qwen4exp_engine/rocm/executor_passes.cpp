@@ -18,17 +18,8 @@ bool Executor::Run(Session& session, std::uint64_t key, bool graph,
   const auto body = [&] {
     struct Join {
       const Executor* executor;
-      bool prefetch;
-      ~Join() {
-        executor->JoinPrefetch();
-        executor->decode_prefetch_ = prefetch;
-      }
-    } join{this, decode_prefetch_};
-    // On Halo the extra weight stream slows both eager MTP passes and
-    // graph replay. Keep the shared expert overlap and next-step prefetch.
-    if (!prefill_phase && halo_mtp_ && session.mtp_enabled_ &&
-        default_stages_ && !session.lora_)
-      decode_prefetch_ = false;
+      ~Join() { executor->JoinPrefetch(); }
+    } join{this};
     return pass();
   };
   // A batch shape runs eagerly once before it is captured: the first pass

@@ -2476,10 +2476,10 @@ void Executor::Prefetch(std::uint32_t n_tokens, const DeviceTensor* a,
   if (ranges.count == 0)
     return;
   if (hipEventRecord(prefetch_fork_, stream_) != hipSuccess ||
-      hipStreamWaitEvent(prefetch_stream_, prefetch_fork_, 0) != hipSuccess)
+      hipStreamWaitEvent(side_stream_, prefetch_fork_, 0) != hipSuccess)
     return;
   PrefetchRangesKernelLaunch(
-      ranges, config().hidden_size / kPrefetchBlockHidden, prefetch_stream_);
+      ranges, config().hidden_size / kPrefetchBlockHidden, side_stream_);
   prefetch_pending_ = true;
 }
 
@@ -2502,18 +2502,18 @@ void Executor::PrefetchStep() const {
   add(&l.hc_attn.up, kStepPrefetchMixerBytes);
   add(l.linear ? &l.ssm_in : &l.attn_qkv, kStepPrefetchInputBytes);
   if (ranges.count == 0 || hipEventRecord(step_fork_, stream_) != hipSuccess ||
-      hipStreamWaitEvent(step_stream_, step_fork_, 0) != hipSuccess)
+      hipStreamWaitEvent(side_stream_, step_fork_, 0) != hipSuccess)
     return;
-  PrefetchRangesKernelLaunch(ranges, kStepPrefetchBlocks, step_stream_);
+  PrefetchRangesKernelLaunch(ranges, kStepPrefetchBlocks, side_stream_);
 }
 
 void Executor::JoinPrefetch() const {
   if (!prefetch_pending_)
     return;
   prefetch_pending_ = false;
-  if (hipEventRecord(prefetch_done_, prefetch_stream_) != hipSuccess ||
+  if (hipEventRecord(prefetch_done_, side_stream_) != hipSuccess ||
       hipStreamWaitEvent(stream_, prefetch_done_, 0) != hipSuccess)
-    (void)hipStreamSynchronize(prefetch_stream_);
+    (void)hipStreamSynchronize(side_stream_);
 }
 
 void Executor::EnsureRes32(std::uint32_t rows) const {

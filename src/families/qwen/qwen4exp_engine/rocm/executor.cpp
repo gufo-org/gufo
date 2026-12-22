@@ -626,10 +626,6 @@ Executor::~Executor() {
   }
   if (side_stream_ != nullptr)
     (void)hipStreamDestroy(side_stream_);
-  if (prefetch_stream_ != nullptr)
-    (void)hipStreamDestroy(prefetch_stream_);
-  if (step_stream_ != nullptr)
-    (void)hipStreamDestroy(step_stream_);
   if (beside_stream_ != nullptr)
     (void)hipStreamDestroy(beside_stream_);
   if (stream_ != nullptr) {
@@ -732,14 +728,10 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
              "side stream fork event", error_msg) ||
       !Check(hipEventCreateWithFlags(&e->side_done_, hipEventDisableTiming),
              "side stream join event", error_msg) ||
-      !Check(hipStreamCreate(&e->prefetch_stream_), "prefetch stream",
-             error_msg) ||
       !Check(hipEventCreateWithFlags(&e->prefetch_fork_, hipEventDisableTiming),
              "prefetch fork event", error_msg) ||
       !Check(hipEventCreateWithFlags(&e->prefetch_done_, hipEventDisableTiming),
              "prefetch join event", error_msg) ||
-      !Check(hipStreamCreate(&e->step_stream_), "step prefetch stream",
-             error_msg) ||
       !Check(hipEventCreateWithFlags(&e->step_fork_, hipEventDisableTiming),
              "step prefetch event", error_msg) ||
       !Check(hipStreamCreateWithFlags(&e->beside_stream_, hipStreamNonBlocking),
