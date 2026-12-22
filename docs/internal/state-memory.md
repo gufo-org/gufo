@@ -572,6 +572,16 @@ take `hipHostGetDevicePointer`: on Windows the device address differs from the
 host pointer. Never register, unregister or free pinned host memory while serving under
 memory pressure: each costs 60-547 ms of queue evictions per 2 GiB.
 
+Never give `hipMemcpy` a pageable buffer of 1 MiB or more in a server. HIP
+registers the pages for the copy and leaves them registered afterwards, so
+the kernel evicts the GPU queues whenever it later moves or reclaims them, even
+file pages nothing reads any more. Upload tensors of a mapped file with
+`hip::WeightUpload` and stage everything else in `hip::HostAllocations`. A
+buffer only copies touch can pass `hipHostMallocNonCoherent`: with Gufo's
+patched ROCr the fallback is then driver memory, which compaction never moves.
+Containers usually need that fallback: Docker's default seccomp profile blocks
+io_uring, whatever the memlock limit.
+
 ## Restore streams
 
 The cache restores into sessions on a pool of two high-priority streams and

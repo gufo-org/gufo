@@ -9,7 +9,9 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <gufo/ext/experimental/host_allocations.hpp>
 #include <gufo/ext/experimental/managed_alloc.hpp>
+#include <gufo/ext/experimental/weight_upload.hpp>
 #include <gufo/ext/gguf_identity.hpp>
 #include <gufo/ext/gguf_reader.hpp>
 #include <map>
@@ -462,6 +464,7 @@ struct VisionEncoder::Impl {
   const float2* rope_rows{nullptr};  // [110][32] (cos, sin)
   const float2* rope_cols{nullptr};
   std::vector<void*> allocations;
+  std::unique_ptr<gufo::hip::WeightUpload> file_upload;  // while uploading
   hipblasHandle_t blas{nullptr};
   // hipBLASLt runs these shapes at 33-41 TFLOPS where hipblasGemmEx's Tensile
   // kernels reach 20-27. Each (rows, out, in) takes the heuristic's first
@@ -491,6 +494,7 @@ struct VisionEncoder::Impl {
   hipStream_t stream{nullptr};  // Encode's
 
   ~Impl() {
+    file_upload.reset();  // its queued copies write the allocations
     plans.clear();
     if (lt != nullptr)
       (void)hipblasLtDestroy(lt);
@@ -507,8 +511,23 @@ struct VisionEncoder::Impl {
     bytes += n;
     return p;
   }
-  const void* Raw(const std::string& name) const {
-    return reader->FindTensor(name)->data;
+  /// Queues a tensor's file bytes. HIP keeps the pages of a pageable copy
+  /// registered with the GPU after the copy: migrating or reclaiming the
+  /// file's pages would then evict every GPU queue of the process.
+  void UploadFile(const std::string& name, void* dst, std::size_t n) {
+    std::string error;
+    if (!file_upload->CopyMapped(reader->FindTensor(name)->data, n, dst,
+                                 &error))
+      throw std::runtime_error("nemochonk vision: upload: " + error);
+  }
+  /// Copies computed host values, for the same reason through a staging
+  /// buffer that compaction leaves alone.
+  void UploadHost(void* dst, const void* src, std::size_t n) {
+    gufo::hip::HostAllocations storage;
+    void* staging = nullptr;
+    Check(storage.Allocate(&staging, n, hipHostMallocNonCoherent), "upload staging");
+    std::memcpy(staging, src, n);
+    Check(hipMemcpy(dst, staging, n, hipMemcpyHostToDevice), "upload");
   }
   /// Uploads the concatenation of BF16 tensors (rows of the same width).
   const Bf16* UploadBf16(std::initializer_list<std::string> names) {
@@ -519,7 +538,7 @@ struct VisionEncoder::Impl {
     std::size_t at = 0;
     for (const auto& name : names) {
       const std::size_t b = reader->FindTensor(name)->ElementCount() * 2;
-      Check(hipMemcpy(dst + at, Raw(name), b, hipMemcpyHostToDevice), "upload");
+      UploadFile(name, dst + at, b);
       at += b;
     }
     return reinterpret_cast<const Bf16*>(dst);
@@ -532,14 +551,13 @@ struct VisionEncoder::Impl {
     for (std::size_t i = 0; i < b.size(); ++i)
       b[i] = ToBf16Bits(src[i]);
     void* dst = Alloc(b.size() * 2);
-    Check(hipMemcpy(dst, b.data(), b.size() * 2, hipMemcpyHostToDevice),
-          "upload");
+    UploadHost(dst, b.data(), b.size() * 2);
     return static_cast<const Bf16*>(dst);
   }
   const float* UploadF32(const std::string& name) {
     const std::size_t b = reader->FindTensor(name)->ElementCount() * 4;
     void* dst = Alloc(b);
-    Check(hipMemcpy(dst, Raw(name), b, hipMemcpyHostToDevice), "upload");
+    UploadFile(name, dst, b);
     return static_cast<const float*>(dst);
   }
 
@@ -547,6 +565,11 @@ struct VisionEncoder::Impl {
     const std::lock_guard lock(upload_mutex);
     if (uploaded)
       return;
+    std::string error;
+    file_upload =
+        gufo::hip::WeightUpload::Create(reader->GetMappedRegions(), &error);
+    if (!file_upload)
+      throw std::runtime_error("nemochonk vision: upload: " + error);
     CheckBlas(hipblasCreate(&blas), "create");
     if (hipblasLtCreate(&lt) != HIPBLAS_STATUS_SUCCESS)
       lt = nullptr;
@@ -586,14 +609,13 @@ struct VisionEncoder::Impl {
     }
     void* r = Alloc(rows.size() * sizeof(float2));
     void* c = Alloc(cols.size() * sizeof(float2));
-    Check(hipMemcpy(r, rows.data(), rows.size() * sizeof(float2),
-                    hipMemcpyHostToDevice),
-          "upload");
-    Check(hipMemcpy(c, cols.data(), cols.size() * sizeof(float2),
-                    hipMemcpyHostToDevice),
-          "upload");
+    UploadHost(r, rows.data(), rows.size() * sizeof(float2));
+    UploadHost(c, cols.data(), cols.size() * sizeof(float2));
     rope_rows = static_cast<const float2*>(r);
     rope_cols = static_cast<const float2*>(c);
+    if (!file_upload->Finish(&error))
+      throw std::runtime_error("nemochonk vision: upload: " + error);
+    file_upload.reset();
     uploaded = true;
   }
 
@@ -786,9 +808,7 @@ void VisionEncoder::Encode(std::span<const float> pixels, const ImageGrid& grid,
   const unsigned grid_w = static_cast<unsigned>(grid.cols) * kSpatialMerge;
   Buffer px(sz.pixels), hidden(sz.hidden), norm(sz.norm), wide(sz.wide),
       split(sz.qkv_split), attn(sz.attn), merge(sz.merge);
-  Check(hipMemcpyAsync(px.data, pixels.data(), sz.pixels,
-                       hipMemcpyHostToDevice, stream),
-        "pixels");
+  im.UploadHost(px.data, pixels.data(), sz.pixels);
   // The padded k rows and vt columns are read (masked): keep them zero.
   Check(hipMemsetAsync(split.data, 0, sz.qkv_split, stream), "split");
   auto* const h = hidden.As<Bf16>();
