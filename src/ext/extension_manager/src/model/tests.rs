@@ -567,17 +567,26 @@ fn install_update_remove_verify() {
     assert_eq!(host.err_text(), "Error: model m is not installed\n");
 }
 
-/// The options `resolve_arguments` reports for `--model d`, in order.
-fn companions(host: &mut Script, config: &Config) -> Vec<String> {
-    let mut options = Vec::new();
-    let args: [&[u8]; 4] = [b"gufo", b"serve", b"--model", b"d"];
-    resolve_arguments(host, config, &args, &mut |_, _| Ok(()), &mut |found| {
-        assert!(found.present);
-        options.push(String::from_utf8_lossy(found.option).into_owned());
-        Ok(())
+/// What `resolve_arguments` reports for `gufo serve --model id`: the options
+/// of the other components, after `missing provider extension` for a model
+/// that is not installed.
+fn resolved_options(host: &mut Script, config: &Config, id: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let args: [&[u8]; 4] = [b"gufo", b"serve", b"--model", id.as_bytes()];
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    resolve_arguments(host, config, &args, true, &mut |event| match event {
+        Found::Replace(..) => {}
+        Found::Component(c) => {
+            assert!(c.present);
+            found.push(text(c.option));
+        }
+        Found::Missing(m) => {
+            assert_eq!(text(m.id), id);
+            found.push(format!("missing {} {}", text(m.provider), text(m.extension)));
+        }
     })
     .unwrap();
-    options
+    found
 }
 
 #[test]
@@ -591,13 +600,96 @@ fn the_default_draft_model_is_reported_first() {
         let config = config(&format!("[{}]", drafting(dflash, mtp)));
         assert_eq!(run_with(host, &config, &["install", "d"]), 0, "{}", host.err_text());
         // One installed draft model runs, whichever it is.
-        assert_eq!(companions(host, &config), [expected[0], "--mmproj"]);
+        assert_eq!(resolved_options(host, &config, "d"), [expected[0], "--mmproj"]);
         assert_eq!(run_with(host, &config, &["install", "d", "--component", optional]), 0);
-        let mut both = companions(host, &config);
+        let mut both = resolved_options(host, &config, "d");
         both.retain(|option| option != "--mmproj");
         assert_eq!(both, expected);
         assert_eq!(run_with(host, &config, &["remove", "d"]), 0);
     }
+}
+
+#[test]
+fn a_missing_model_is_reported_with_what_an_install_adds() {
+    let fixture = Fixture::new("model-missing");
+    let host = &mut Script { sources: vec![("own".into(), "loomish".into())], ..Script::default() };
+    let config = config(&format!("[{}]", drafting("default", "optional")));
+    // The optional draft model comes last, for `--speculative mtp`.
+    assert_eq!(
+        resolved_options(host, &config, "d"),
+        ["missing p e", "--dflash-model", "--mmproj", "--mtp-model"]
+    );
+    assert_eq!(resolved_options(host, &config, "own/repo"), ["missing  loomish"]);
+    // Neither a typo nor a repository without a source is a known model.
+    for unknown in ["dd", "other/repo", "own"] {
+        assert!(resolved_options(host, &config, unknown).is_empty(), "{unknown}");
+    }
+    assert!(host.fetched.is_empty() && !fixture.store().exists());
+    // Every other command refuses it.
+    let args: [&[u8]; 4] = [b"gufo", b"chat", b"--model", b"d"];
+    let refused = resolve_arguments(host, &config, &args, false, &mut |_| panic!());
+    assert_eq!(message(refused), "model d is not installed; run gufo model install d");
+}
+
+#[test]
+fn ensure_installs_a_missing_model_once() {
+    let fixture = Fixture::new("model-ensure");
+    let config = config(&format!("[{}]", drafting("default", "optional")));
+    let installed = |host: &mut Script| -> Vec<String> {
+        let mut options = resolved_options(host, &config, "d");
+        options.sort();
+        options
+    };
+    let host = &mut Script::default();
+    ensure(host, &config, b"d", b"").unwrap();
+    assert_eq!(
+        host.out_text(),
+        format!(
+            "Model d is not installed; downloading it to {} (--no-download turns this off)\n\
+             Installing d from e 1.0.0, license mit: weights, dflash, mmproj (0 MB)\n\
+             Installed d\n",
+            fixture.store().display()
+        )
+    );
+    assert_eq!(installed(host), ["--dflash-model", "--mmproj"]);
+    // The server keeps running: another process must get the lock.
+    assert_eq!(host.locks, 0);
+    // Installed since: nothing is fetched or replaced, not even for a draft
+    // model that is not there.
+    let host = &mut Script::default();
+    ensure(host, &config, b"d", b"--mtp-model").unwrap();
+    assert!(host.fetched.is_empty() && host.out.is_empty() && host.locks == 0);
+    assert_eq!(installed(host), ["--dflash-model", "--mmproj"]);
+
+    // A requested draft model is installed beside the default one.
+    assert_eq!(run_with(host, &config, &["remove", "d"]), 0);
+    let host = &mut Script::default();
+    ensure(host, &config, b"d", b"--mtp-model").unwrap();
+    assert_eq!(installed(host), ["--dflash-model", "--mmproj", "--mtp-model"]);
+}
+
+#[test]
+fn ensure_uses_what_another_process_installed_meanwhile() {
+    let fixture = Fixture::new("model-meanwhile");
+    let config = config(&format!("[{}]", drafting("default", "optional")));
+    let host = &mut Script::default();
+    host.meanwhile = Some(|store| {
+        let record = r#"{"schema":1,"models":[{"id":"d","components":[{"role":"weights","option":"--model","entry":"w"}]}]}"#;
+        std::fs::write(store.join("installed.json"), record).unwrap();
+    });
+    ensure(host, &config, b"d", b"").unwrap();
+    assert!(host.fetched.is_empty() && host.out.is_empty(), "{}", host.out_text());
+    assert!(!fixture.store().join("d").exists());
+}
+
+#[test]
+fn ensure_reports_a_store_it_cannot_write() {
+    let _fixture = Fixture::new("model-readonly");
+    let config = config(&format!("[{}]", drafting("default", "optional")));
+    let host = &mut Script::default();
+    host.failures.insert("lock_store", Error::Message(b"cannot write to /m: x".to_vec()));
+    assert_eq!(message(ensure(host, &config, b"d", b"")), "cannot write to /m: x");
+    assert!(host.fetched.is_empty());
 }
 
 #[test]

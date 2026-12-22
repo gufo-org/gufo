@@ -20,6 +20,8 @@ std::optional<ServeResult> LaunchDecisionServer(ServeLaunchContext& context,
                  "decision server\n";
     return ServeResult{.exit_code = 2};
   }
+  if (context.check_only())
+    return ServeResult{.exit_code = 0};
   ModelLoadLog load_log("decision", config.model);
   std::string error;
   context.services().decisions = CreateDecisionService(

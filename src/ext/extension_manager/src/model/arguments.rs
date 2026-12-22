@@ -20,16 +20,40 @@ pub struct ComponentPath<'a> {
     pub present: bool,
 }
 
-/// Calls `replace(index, value)` for each argument to replace and
-/// `component` for each other installed component of a model an extension
-/// declares, its default draft model before any other; fails for a known model
-/// that is not installed. `args` is the whole command line.
+/// A known model that is not installed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MissingModel<'a> {
+    /// Its ID or repository, as given.
+    pub id: &'a [u8],
+    /// The provider that runs it; empty for a repository, whose model is
+    /// known only once its source resolved it.
+    pub provider: &'a [u8],
+    /// The extension that offers it or resolves its repository.
+    pub extension: &'a [u8],
+}
+
+/// What `resolve_arguments` finds on a command line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Found<'a> {
+    /// The value that replaces the argument at the index.
+    Replace(usize, &'a [u8]),
+    /// One other component of the model just reported.
+    Component(ComponentPath<'a>),
+    /// The model to install; its components follow with the paths they will
+    /// have, optional draft models included.
+    Missing(MissingModel<'a>),
+}
+
+/// Reports each argument to replace, then each other installed component of a
+/// model an extension declares, its default draft model before any other. A
+/// known model that is not installed is reported with `missing`, else an
+/// error. `args` is the whole command line; no network is used.
 pub fn resolve_arguments(
     host: &mut impl Host,
     config: &Config,
     args: &[&[u8]],
-    replace: &mut dyn FnMut(usize, &[u8]) -> Result<()>,
-    component: &mut dyn FnMut(ComponentPath<'_>) -> Result<()>,
+    missing: bool,
+    report: &mut dyn FnMut(Found<'_>),
 ) -> Result<()> {
     if args.len() < 3 || [&b"model"[..], b"extension", b"help"].contains(&args[1]) {
         return Ok(());
@@ -72,39 +96,68 @@ pub fn resolve_arguments(
         if let Some(found) = find_installed(models, id) {
             for component in found.components.iter().filter(|c| c.option == "--model") {
                 let path = store::entry_path(directory, &found.id, component);
-                replace(index, &[prefix, fs::bytes(&path)].concat())?;
+                report(Found::Replace(index, &[prefix, fs::bytes(&path)].concat()));
             }
             // A resolved model's runner finds its other files in the model
             // directory, as `gufo model install` tells.
             if !found.source.is_empty() {
                 continue;
             }
-            let others = found.components.iter();
-            let mut others: Vec<&Component> =
-                others.filter(|c| !c.option.is_empty() && c.option != "--model").collect();
+            let mut others = passed(&found.components);
             if others.iter().filter(|c| is_draft(c)).count() > 1 {
                 // The installed record does not say which one is the default.
                 let models = catalog::load(host, config, false)?;
                 let declared = models.find(found.id.as_bytes());
-                let default = |c: &Component| {
-                    declared
-                        .and_then(|model| catalog::find(&model.components, c.role.as_bytes()))
-                        .is_some_and(|c| c.install != "optional")
-                };
-                others.sort_by_key(|c| is_draft(c) && !default(c));
+                let declared = declared.map_or(&[][..], |model| &model.components);
+                default_first(&mut others, declared);
             }
             for c in others {
                 let path = store::entry_path(directory, &found.id, c);
                 let present = std::fs::metadata(&path).is_ok();
                 let (option, path) = (c.option.as_bytes(), fs::bytes(&path));
-                component(ComponentPath { option, path, present })?;
+                report(Found::Component(ComponentPath { option, path, present }));
             }
             continue;
         }
-        if reference || catalog::load(host, config, false)?.find(id).is_some() {
+        let models = catalog::load(host, config, false)?;
+        let declared = models.find(id);
+        if !reference && declared.is_none() {
+            continue;
+        }
+        if !missing {
             let text = [&b"model "[..], id, b" is not installed; run gufo model install ", id];
             return Err(Error::Message(text.concat()));
         }
+        let Some(model) = declared else {
+            let extension = source::extension(host, id)?;
+            let (provider, extension) = (&b""[..], extension.as_bytes());
+            report(Found::Missing(MissingModel { id, provider, extension }));
+            continue;
+        };
+        let (provider, extension) = (model.provider.as_bytes(), model.extension.as_bytes());
+        report(Found::Missing(MissingModel { id, provider, extension }));
+        let mut others = passed(&model.components);
+        others.retain(|c| c.install != "optional" || is_draft(c));
+        default_first(&mut others, &model.components);
+        for c in others {
+            let path = store::entry_path(directory, &model.id, c);
+            let (option, path) = (c.option.as_bytes(), fs::bytes(&path));
+            report(Found::Component(ComponentPath { option, path, present: true }));
+        }
     }
     Ok(())
+}
+
+/// The components whose option a command may take beside `--model`.
+fn passed(components: &[Component]) -> Vec<&Component> {
+    components.iter().filter(|c| !c.option.is_empty() && c.option != "--model").collect()
+}
+
+/// Moves the draft models that `declared` does not install by default after
+/// everything else.
+fn default_first(others: &mut [&Component], declared: &[Component]) {
+    let default = |c: &Component| {
+        catalog::find(declared, c.role.as_bytes()).is_some_and(|c| c.install != "optional")
+    };
+    others.sort_by_key(|c| is_draft(c) && !default(c));
 }

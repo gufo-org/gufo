@@ -60,7 +60,8 @@ void FileLock::Release() noexcept {
   handle_ = detail::kInvalidPublicationHandle;
 }
 
-FileLock FileLock::Acquire(const std::string& path) {
+FileLock FileLock::Acquire(const std::string& path,
+                           const std::function<void()>& on_wait) {
 #if defined(_WIN32)
   HANDLE file = CreateFileA(path.c_str(), GENERIC_READ | GENERIC_WRITE,
                             FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
@@ -69,7 +70,16 @@ FileLock FileLock::Acquire(const std::string& path) {
     throw std::system_error(static_cast<int>(GetLastError()),
                             std::system_category(), "open lock file");
   OVERLAPPED overlapped{};
-  if (!LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK, 0, ~0u, ~0u, &overlapped)) {
+  bool locked =
+      LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0,
+                 ~0u, ~0u, &overlapped) != 0;
+  if (!locked && GetLastError() == ERROR_LOCK_VIOLATION) {
+    if (on_wait)
+      on_wait();
+    locked = LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK, 0, ~0u, ~0u,
+                        &overlapped) != 0;
+  }
+  if (!locked) {
     const auto error = static_cast<int>(GetLastError());
     CloseHandle(file);
     throw std::system_error(error, std::system_category(), "lock file");
@@ -79,7 +89,13 @@ FileLock FileLock::Acquire(const std::string& path) {
   const int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
   if (fd < 0)
     throw std::system_error(errno, std::generic_category(), "open lock file");
-  if (::flock(fd, LOCK_EX) != 0) {
+  int status = ::flock(fd, LOCK_EX | LOCK_NB);
+  if (status != 0 && errno == EWOULDBLOCK) {
+    if (on_wait)
+      on_wait();
+    status = ::flock(fd, LOCK_EX);
+  }
+  if (status != 0) {
     const int error = errno;
     ::close(fd);
     throw std::system_error(error, std::generic_category(), "lock file");

@@ -22,6 +22,8 @@ std::optional<ServeResult> LaunchRerankServer(ServeLaunchContext& context,
     std::cerr << "Error: --model <DIR> is required for rerank server\n";
     return ServeResult{.exit_code = 2};
   }
+  if (context.check_only())
+    return ServeResult{.exit_code = 0};
   const auto& names = config.served_model_names;
   ModelLoadLog load_log("rerank", config.model);
   try {

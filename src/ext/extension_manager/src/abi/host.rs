@@ -200,6 +200,12 @@ impl Host for Callbacks<'_> {
         self.one(self.table.lock_store, fs::bytes(directory))
     }
 
+    fn unlock_stores(&mut self) -> Result<()> {
+        let call = self.table.unlock_stores.ok_or(Error::Internal)?;
+        // SAFETY: the host's callback with its context, as in `one`.
+        self.status(unsafe { call(self.table.context) })
+    }
+
     fn find_executable(&mut self, name: &[u8]) -> Result<Vec<u8>> {
         self.bytes(self.table.find_executable, name)
     }

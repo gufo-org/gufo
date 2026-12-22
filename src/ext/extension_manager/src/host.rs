@@ -45,6 +45,8 @@ pub trait Host {
     fn copy_source(&mut self, from: &Path, to: &Path) -> Result<()>;
     /// Creates `directory` and locks it until the host is destroyed.
     fn lock_store(&mut self, directory: &Path) -> Result<()>;
+    /// Releases every lock `lock_store` took.
+    fn unlock_stores(&mut self) -> Result<()>;
     /// `FindExecutable(name)`; empty when not found.
     fn find_executable(&mut self, name: &[u8]) -> Result<Vec<u8>>;
     /// `RunInherited`: `None` when the program exits with 0, else the error
@@ -125,6 +127,7 @@ pub mod test {
         pub env: Vec<(Vec<u8>, Vec<u8>)>,
         pub hashers: Vec<Vec<u8>>,
         pub locks: usize,
+        pub meanwhile: Option<fn(&Path)>,
         /// `hub_api` bodies by path, `hub_file` ones by `repo/revision/path`.
         pub hub: HashMap<Vec<u8>, Vec<u8>>,
         /// What `fetch_models` was asked for; each blob gets `blob(sha256)`.
@@ -236,6 +239,16 @@ pub mod test {
             self.call("lock_store", fs::bytes(directory))?;
             std::fs::create_dir_all(directory).unwrap();
             self.locks += 1;
+            // What another process did while this one waited for the lock.
+            if let Some(meanwhile) = self.meanwhile.take() {
+                meanwhile(directory);
+            }
+            Ok(())
+        }
+
+        fn unlock_stores(&mut self) -> Result<()> {
+            self.call("unlock_stores", b"")?;
+            self.locks = 0;
             Ok(())
         }
 

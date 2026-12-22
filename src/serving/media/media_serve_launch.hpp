@@ -11,6 +11,7 @@
 #include <string_view>
 #include <vector>
 
+#include "gufo/ext/registry.hpp"
 #include "src/serving/launch/serve_config.hpp"
 #include "src/serving/media/media_service.hpp"
 
@@ -27,6 +28,10 @@ struct MediaServeConfig {
 /// The `gufo serve` subcommand of a capability, for example
 /// "audio-generation".
 [[nodiscard]] std::string_view MediaSubcommand(MediaCapability capability);
+
+/// The registry's name for a capability.
+[[nodiscard]] ext::Capability MediaProviderCapability(
+    MediaCapability capability);
 
 class ServeLaunchContext;
 

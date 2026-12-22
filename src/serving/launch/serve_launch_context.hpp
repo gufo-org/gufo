@@ -47,10 +47,16 @@ struct ServeServices {
 class ServeLaunchContext {
 public:
   ServeLaunchContext(const ext::Registry& registry, ServeServerConfig server,
-                     ServeProviderOptions provider_options)
+                     ServeProviderOptions provider_options,
+                     bool check_only = false)
       : registry_(registry),
         server_(std::move(server)),
-        provider_options_(std::move(provider_options)) {}
+        provider_options_(std::move(provider_options)),
+        check_only_(check_only) {}
+
+  /// The launcher returns status 0 once every check that needs no model file
+  /// passed.
+  bool check_only() const { return check_only_; }
 
   const ext::Registry& registry() const { return registry_; }
   const ServeServerConfig& server() const { return server_; }
@@ -75,6 +81,7 @@ private:
   const ext::Registry& registry_;
   ServeServerConfig server_;
   ServeProviderOptions provider_options_;
+  bool check_only_;
   ServeServices services_;
 };
 

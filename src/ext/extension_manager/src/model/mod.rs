@@ -28,7 +28,8 @@ mod store;
 mod update;
 mod verify;
 
-pub use arguments::{ComponentPath, resolve_arguments};
+pub use arguments::{ComponentPath, Found, MissingModel, resolve_arguments};
+pub use install::ensure;
 
 use crate::config::Config;
 use crate::error::{Error, Result, fail};
@@ -141,6 +142,9 @@ fn lock(host: &mut impl Host, config: &Config) -> Result<Locked> {
     Ok(Locked { directory, installed })
 }
 
+/// Parallel connections without `--connections`.
+const DEFAULT_CONNECTIONS: u32 = 16;
+
 /// `--connections`: a number from 1 to 64.
 fn parse_connections(text: &str) -> std::result::Result<u32, String> {
     let bad = || "takes a number from 1 to 64".to_owned();
@@ -247,12 +251,18 @@ fn dispatch(host: &mut impl Host, config: &Config, matches: &ArgMatches) -> Resu
             let roles = crate::cli::all_bytes(matches, "component");
             let roles: Vec<&[u8]> = roles.iter().map(Vec::as_slice).collect();
             let id = crate::cli::bytes(matches, "id");
-            install::install(host, config, &id, &roles, connections(matches).unwrap_or(16))
+            install::install(
+                host,
+                config,
+                &id,
+                &roles,
+                connections(matches).unwrap_or(DEFAULT_CONNECTIONS),
+            )
         }
         Some(("update", matches)) => {
             let ids = crate::cli::all_bytes(matches, "ids");
             let ids: Vec<&[u8]> = ids.iter().map(Vec::as_slice).collect();
-            update::update(host, config, &ids, connections(matches).unwrap_or(16))
+            update::update(host, config, &ids, connections(matches).unwrap_or(DEFAULT_CONNECTIONS))
         }
         Some(("remove", matches)) => {
             remove::remove(host, config, &crate::cli::bytes(matches, "id"))

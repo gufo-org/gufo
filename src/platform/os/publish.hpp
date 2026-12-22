@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <string>
 
 namespace gufo::platform {
@@ -29,7 +30,9 @@ public:
   FileLock& operator=(FileLock&& other) noexcept;
   ~FileLock();
 
-  static FileLock Acquire(const std::string& path);
+  /// `on_wait` runs once before blocking on a lock another process holds.
+  static FileLock Acquire(const std::string& path,
+                          const std::function<void()>& on_wait = {});
 
   /// Attempts a non-blocking single-instance lock on `path`, recording the
   /// current PID on success. If another process holds the lock, sets

@@ -29,6 +29,8 @@ std::optional<ServeResult> LaunchVideoServer(ServeLaunchContext& context,
     return ServeResult{.exit_code = 2, .print_usage = true};
   }
 
+  if (context.check_only())
+    return ServeResult{.exit_code = 0};
   ModelLoadLog load_log("video_inventory", config.model);
   // A provider that throws while restart recovery checks a stored job stops
   // the start; report it like any other startup failure.

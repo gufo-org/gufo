@@ -30,6 +30,7 @@ def main():
         check(["serve", modality, "--port=0", "--help"], 0,
               "--max-connections")
         check(["serve", modality, "--help"], 0, "--log-level")
+        check(["serve", modality, "--help"], 0, "--no-download")
         if modality in ("tts", "asr", "image", "embedding"):
             help_text = check(["serve", modality, "--help"], 0,
                               "--model")
@@ -123,7 +124,7 @@ def main():
     check(["serve", "help", "unknown"], 2, "unknown serve command")
     help_text = check(["serve", "llm", "--help"], 0, "model native context")
     assert "-1 = until EOS or context full" in help_text
-    assert "Path to GGUF model file (required)" in help_text
+    assert "Model ID, or path to a GGUF model file (required)" in help_text
     assert "8589934592" in help_text
     assert "0 = auto, at most the disk budget and 1/8 available RAM" in help_text
     assert "--log-progress" in help_text
@@ -230,7 +231,7 @@ def main():
         assert "--log-level" in text and "-v, --verbose" in text, args
     check(["serve", "llm", "--log-level=debug", "--model", "missing.gguf"], 1,
           "Error loading model")
-    check(["bench", "--help"], 0, "Path to GGUF model file (required)")
+    check(["bench", "--help"], 0, "Model ID, or path to a GGUF model file (required)")
     for args in (["serve"], ["serve", "llm"], ["bench"],
                  ["serve", "llm", "--model", ""], ["bench", "--model", ""]):
         check(args, 2, "--model <PATH> is required")

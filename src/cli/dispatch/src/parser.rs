@@ -65,15 +65,16 @@ thread_local! {
     static IMPLIED: RefCell<Vec<(Implied, bool)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Runs `run` with `implied` applying to the parsers it uses.
-pub(crate) fn with_implied<R>(implied: Vec<Implied>, run: impl FnOnce() -> R) -> R {
+/// Runs `run` with `implied` applying to the parsers it uses; `report` says
+/// so on stderr.
+pub(crate) fn with_implied<R>(implied: Vec<Implied>, report: bool, run: impl FnOnce() -> R) -> R {
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
             IMPLIED.with(|cell| cell.borrow_mut().clear());
         }
     }
-    IMPLIED.with(|cell| *cell.borrow_mut() = implied.into_iter().map(|i| (i, false)).collect());
+    IMPLIED.with(|cell| *cell.borrow_mut() = implied.into_iter().map(|i| (i, !report)).collect());
     let _reset = Reset;
     run()
 }

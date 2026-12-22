@@ -270,7 +270,7 @@ impl Command for Options {
             b"-m",
             b"--model",
             b"PATH",
-            b"Path to GGUF model file (required)",
+            b"Model ID, or path to a GGUF model file (required)",
             b"Model",
             Kind::Bytes,
         );

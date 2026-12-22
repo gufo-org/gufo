@@ -159,7 +159,14 @@ fn options(command: TextCommand, declared: &[Declared]) -> Options {
     let mut add = |short: &[u8], long: &[u8], hint: &[u8], help: &[u8], group: &[u8], kind| {
         parser.add(short, long, hint, help, group, kind)
     };
-    let model = add(b"-m", b"--model", b"PATH", b"Path to GGUF model file", b"Model", Kind::Bytes);
+    let model = add(
+        b"-m",
+        b"--model",
+        b"PATH",
+        b"Model ID, or path to a GGUF model file",
+        b"Model",
+        Kind::Bytes,
+    );
     let add_vision_id = add(
         b"",
         b"--add-vision-id",

@@ -5,6 +5,7 @@
 use super::types::*;
 use super::*;
 use crate::host::env;
+use crate::model::Found;
 use std::ffi::{c_int, c_void};
 use std::ptr;
 
@@ -106,6 +107,7 @@ fn table(state: &mut State) -> GufoExtensionHost {
         canonical: None,
         copy_source: None,
         lock_store: None,
+        unlock_stores: None,
         find_executable: None,
         run: None,
         module_build_id: None,
@@ -288,15 +290,13 @@ fn resolve_arguments_reports_each_replacement() {
         let (mut replaced, mut components) = (Vec::new(), Vec::new());
         // SAFETY: every pointer is valid for the call.
         let result = unsafe {
-            model_resolve_arguments(
-                args,
-                &config,
-                &host,
-                &mut |index, value| replaced.push((index, value.to_vec())),
-                &mut |found| {
-                    components.push((found.option.to_vec(), found.path.to_vec(), found.present))
-                },
-            )
+            model_resolve_arguments(args, &config, &host, false, &mut |found| match found {
+                Found::Replace(index, value) => replaced.push((index, value.to_vec())),
+                Found::Component(c) => {
+                    components.push((c.option.to_vec(), c.path.to_vec(), c.present))
+                }
+                Found::Missing(model) => panic!("{model:?}"),
+            })
         };
         state.replaced = replaced;
         state.components = components;

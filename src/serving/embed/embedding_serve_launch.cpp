@@ -23,6 +23,8 @@ std::optional<ServeResult> LaunchEmbeddingServer(ServeLaunchContext& context,
     std::cerr << "Error: --model <DIR> is required for embedding server\n";
     return ServeResult{.exit_code = 2};
   }
+  if (context.check_only())
+    return ServeResult{.exit_code = 0};
   const auto& names = config.served_model_names;
   ModelLoadLog load_log("embedding_gemma2", config.model);
   std::map<std::string, std::string> prompts;
