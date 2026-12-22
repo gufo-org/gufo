@@ -483,8 +483,8 @@ class GufoCommandTest(unittest.TestCase):
         for table, mode in (("single-ar", "ar"), ("single-drafter", "dflash2"), ("multi-drafter", "dflash2")):
             command = self.command(["gguf", "mmproj"], table, mode)
             self.assertEqual(command.count("--mmproj"), 1, table)
-            self.assertEqual(command[command.index("--mmproj") + 1], "/m/mmproj.gguf")
-        self.assertIn("/m/draft.gguf", self.command(["gguf", "mmproj"], "single-drafter", "dflash2"))
+            self.assertEqual(command[command.index("--mmproj") + 1], str(Path("/m/mmproj.gguf")))
+        self.assertIn(str(Path("/m/draft.gguf")), self.command(["gguf", "mmproj"], "single-drafter", "dflash2"))
         # A text model loads it only for the image-encoder table.
         self.assertNotIn("--mmproj", self.command(["gguf"], "single-ar", "ar"))
         self.assertEqual(self.command(["gguf"], "image-encoder").count("--mmproj"), 1)
@@ -498,7 +498,7 @@ class GufoCommandTest(unittest.TestCase):
         session = Session(config, "gufo", gufo_binary=Path("gufo"), reference_binary="llama-server", source={},
                           fingerprint=None, log_dir=Path("logs"), document="", todo_only=False)
         command = session.gufo_command(config.table("loading"), mode="ar", context=4096, sessions=1, port=1)
-        self.assertEqual(command[command.index("--model") + 1], "/m/model.gguf")
+        self.assertEqual(command[command.index("--model") + 1], str(Path("/m/model.gguf")))
         self.assertNotIn("--mmproj", command)
 
 
