@@ -89,7 +89,7 @@ if (ENGINE_ENABLE_HIP)
   gufo_add_test(serve_provider_options_test
     SOURCES serve_provider_options_test.cpp
     LIBS gufo_serving gufo_llm_cli
-    LABELS gpu server cli extensions)
+    LABELS hip gpu server cli extensions)
 endif()
 
 add_executable(text_cli_dispatch_test text_cli_dispatch_test.cpp

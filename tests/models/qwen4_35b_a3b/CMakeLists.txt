@@ -9,7 +9,7 @@ target_link_libraries(qwen4_35b_a3b_mtp_sampling_test PRIVATE
   gufo_qwen4_35b_a3b gufo_qwen_qwen4exp_engine_host)
 add_test(NAME qwen4_35b_a3b.mtp_sampling COMMAND qwen4_35b_a3b_mtp_sampling_test)
 set_tests_properties(qwen4_35b_a3b.mtp_sampling PROPERTIES
-  LABELS "qwen4_35b_a3b;cpu")
+  LABELS "qwen4-35b-a3b;cpu")
 add_dependencies(qwen4_35b_a3b_tests qwen4_35b_a3b_mtp_sampling_test)
 
 if(TARGET gufo_qwen4_35b_a3b_hip)
@@ -23,7 +23,7 @@ if(TARGET gufo_qwen4_35b_a3b_hip)
   add_test(NAME qwen4_35b_a3b.split_prefill
     COMMAND qwen4_35b_a3b_split_prefill_test)
   set_tests_properties(qwen4_35b_a3b.split_prefill PROPERTIES
-    LABELS "qwen4_35b_a3b;hip;gpu;gfx1151;external-model"
+    LABELS "qwen4-35b-a3b;hip;gpu;gfx1151;external-model"
     SKIP_RETURN_CODE 77
     RUN_SERIAL TRUE
     TIMEOUT 600)
@@ -38,7 +38,7 @@ if(TARGET gufo_qwen4_35b_a3b_hip)
   add_test(NAME qwen4_35b_a3b.mtp_frontier
     COMMAND qwen4_35b_a3b_mtp_frontier_test)
   set_tests_properties(qwen4_35b_a3b.mtp_frontier PROPERTIES
-    LABELS "qwen4_35b_a3b;hip;gpu;gfx1151;external-model"
+    LABELS "qwen4-35b-a3b;hip;gpu;gfx1151;external-model"
     SKIP_RETURN_CODE 77
     RUN_SERIAL TRUE
     TIMEOUT 600)

@@ -374,7 +374,7 @@ if (TARGET gufo_qwen38_flash_next_hip)
     gufo_qwen_qwen4exp_reference gufo_qwen38_flash_next_hip qwen4exp_test_hip)
   add_test(NAME qwen38_flash_next.text_lora COMMAND qwen38_flash_next_text_lora_test)
   set_tests_properties(qwen38_flash_next.text_lora PROPERTIES
-    LABELS "qwen38_flash_next;qwen4exp;hip;gpu;gfx1151;external-model"
+    LABELS "qwen38-flash-next;qwen4exp;hip;gpu;gfx1151;external-model"
     SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 3600)
 endif()
 
@@ -396,7 +396,7 @@ if (TARGET gufo_qwen4_35b_a3b_hip)
     gufo_qwen_qwen4exp_reference gufo_qwen4_35b_a3b_hip qwen4exp_test_hip)
   add_test(NAME qwen4_35b_a3b.text_lora COMMAND qwen4_35b_a3b_text_lora_test)
   set_tests_properties(qwen4_35b_a3b.text_lora PROPERTIES
-    LABELS "qwen4_35b_a3b;qwen4exp;hip;gpu;gfx1151;external-model"
+    LABELS "qwen4-35b-a3b;qwen4exp;hip;gpu;gfx1151;external-model"
     SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 3600)
 endif()
 

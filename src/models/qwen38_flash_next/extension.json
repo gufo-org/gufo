@@ -180,7 +180,7 @@
     }
   ],
   "test_labels": [
-    "qwen38_flash_next"
+    "qwen38-flash-next"
   ],
   "fixtures": "tests/models/qwen38_flash_next/fixtures/",
   "functional": "functional/"

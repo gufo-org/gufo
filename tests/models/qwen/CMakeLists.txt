@@ -25,7 +25,7 @@ set_tests_properties(qwen_tokenizer_model_test PROPERTIES
   LABELS "cpu;tokenization;qwen;external-model" SKIP_RETURN_CODE 77)
 add_qwen_cpu_test(qwen_chat_template_test
   tests/models/qwen/tokenization/chat_template_test.cpp
-  "cpu;tokenization;chat_template")
+  "cpu;tokenization;chat-template")
 target_compile_definitions(qwen_chat_template_test PRIVATE
   GUFO_QWEN38_CHAT_TEMPLATE_REFERENCE="${PROJECT_SOURCE_DIR}/src/families/qwen/text/reference/chat_template.jinja"
   GUFO_QWEN38_GENERATION_CHAT_TEMPLATE_REFERENCE="${PROJECT_SOURCE_DIR}/src/families/qwen/text/reference/chat_template-37561816.jinja"
@@ -66,11 +66,11 @@ target_link_libraries(qwen_l1_ssm_module_test PRIVATE gufo_compare)
 
 add_qwen_cpu_test(qwen_fusion_route_test
   tests/models/qwen/hip/execution_policy_test.cpp
-  "cpu;models;qwen;hip;policy;fusion")
+  "cpu;models;qwen;policy;fusion")
 target_link_libraries(qwen_fusion_route_test PRIVATE gufo_mem)
 add_qwen_cpu_test(qwen_attention_policy_test
   tests/models/qwen/hip/attention_policy_test.cpp
-  "cpu;models;qwen;hip;attention;dispatch")
+  "cpu;models;qwen;attention;dispatch")
 add_qwen_cpu_test(qwen_gemm_route_test
   tests/models/qwen/gemm_route_test.cpp
   "cpu;models;qwen;gemm;dispatch")

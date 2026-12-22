@@ -21,14 +21,14 @@ if(GUFO_NPU_DESIGNS_AVAILABLE)
   gufo_add_test(npu_device_test
     SOURCES npu_device_test.cpp
     LIBS gufo_npu
-    LABELS npu
+    LABELS cpu npu
     ARGS "${q8gemm_NPU_DIR}"
     SKIP_RETURN_CODE 77)
   add_dependencies(npu_device_test npu_design_q8gemm)
   gufo_add_test(npu_bfp_device_test
     SOURCES npu_bfp_device_test.cpp
     LIBS gufo_npu
-    LABELS npu
+    LABELS cpu npu
     ARGS "${bfpgemm_NPU_DIR}"
     SKIP_RETURN_CODE 77)
   add_dependencies(npu_bfp_device_test npu_design_bfpgemm)

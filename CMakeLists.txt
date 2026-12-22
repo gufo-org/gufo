@@ -1093,7 +1093,7 @@ function(gufo_qwen3_asr_register_tests)
     add_test(NAME qwen3_asr_audio_encoder_hip_test
       COMMAND qwen3_asr_audio_encoder_hip_test)
     set_tests_properties(qwen3_asr_audio_encoder_hip_test PROPERTIES
-      LABELS "gpu;models;qwen3-asr;audio-encoder;quality;external-model"
+      LABELS "hip;gpu;models;qwen3-asr;audio-encoder;quality;external-model"
       SKIP_RETURN_CODE 77
       RUN_SERIAL TRUE)
 
@@ -1106,7 +1106,7 @@ function(gufo_qwen3_asr_register_tests)
     add_test(NAME qwen3_asr_text_decoder_hip_test
       COMMAND qwen3_asr_text_decoder_hip_test)
     set_tests_properties(qwen3_asr_text_decoder_hip_test PROPERTIES
-      LABELS "gpu;models;qwen3-asr;text-decoder;quality;external-model"
+      LABELS "hip;gpu;models;qwen3-asr;text-decoder;quality;external-model"
       SKIP_RETURN_CODE 77
       RUN_SERIAL TRUE)
 
@@ -1117,7 +1117,7 @@ function(gufo_qwen3_asr_register_tests)
     add_test(NAME qwen3_asr_transcription_hip_test
       COMMAND qwen3_asr_transcription_hip_test)
     set_tests_properties(qwen3_asr_transcription_hip_test PROPERTIES
-      LABELS "gpu;models;qwen3-asr;transcription;quality;exact;external-model"
+      LABELS "hip;gpu;models;qwen3-asr;transcription;quality;exact;external-model"
       SKIP_RETURN_CODE 77
       RUN_SERIAL TRUE)
   endif()
@@ -1151,14 +1151,14 @@ function(gufo_qwen_image_21_register_tests)
       gufo_qwen_image_21 gufo_qwen_image_21_hip hip::host)
     add_test(NAME qwen_image_21_weight_upload_test COMMAND qwen_image_21_weight_upload_test)
     set_tests_properties(qwen_image_21_weight_upload_test PROPERTIES
-      LABELS "gpu;qwen-image" SKIP_RETURN_CODE 77)
+      LABELS "hip;gpu;qwen-image" SKIP_RETURN_CODE 77)
     add_executable(qwen_image_21_kernel_test
       ${PROJECT_SOURCE_DIR}/tests/models/qwen_image_21/kernel_test.hip)
     target_link_libraries(qwen_image_21_kernel_test PRIVATE gufo_qwen_image_21 gufo_qwen_image_21_hip
       hip::host roc::hipblas)
     add_test(NAME qwen_image_21_kernel_test COMMAND qwen_image_21_kernel_test)
     set_tests_properties(qwen_image_21_kernel_test PROPERTIES
-      LABELS "gpu;qwen-image" SKIP_RETURN_CODE 77)
+      LABELS "hip;gpu;qwen-image" SKIP_RETURN_CODE 77)
     add_executable(qwen_image_21_probe
       ${PROJECT_SOURCE_DIR}/tools/models/qwen_image_21/probe.cpp)
     target_link_libraries(qwen_image_21_probe PRIVATE gufo_qwen_image_21 gufo_qwen_image_21_hip)
@@ -1380,7 +1380,7 @@ endfunction()
     add_test(NAME chat_template_hf_token_golden_test
       COMMAND chat_template_hf_token_golden_test)
     set_tests_properties(chat_template_hf_token_golden_test PROPERTIES
-      LABELS "gpu;hip;tokenization;chat_template;qwen;external-model"
+      LABELS "gpu;hip;tokenization;chat-template;qwen;external-model"
       SKIP_RETURN_CODE 77)
   endif()
 
@@ -1485,7 +1485,7 @@ endfunction()
   target_link_libraries(gguf_reader_test PRIVATE gufo_core)
 
   add_test(NAME gguf_reader_test COMMAND gguf_reader_test)
-  set_tests_properties(gguf_reader_test PROPERTIES LABELS "cpu;core;gguf;model_config")
+  set_tests_properties(gguf_reader_test PROPERTIES LABELS "cpu;core;gguf;model-config")
   endif()
 
   add_subdirectory(tests/platform/crypto)
@@ -1578,7 +1578,7 @@ endfunction()
   target_link_libraries(qwen3_tts_tokenizer_test PRIVATE gufo_qwen3_tts)
   add_test(NAME qwen3_tts_tokenizer_test COMMAND qwen3_tts_tokenizer_test)
   set_tests_properties(qwen3_tts_tokenizer_test PROPERTIES
-    SKIP_RETURN_CODE 77)
+    LABELS "cpu;models;qwen3-tts;tokenizer" SKIP_RETURN_CODE 77)
   set_tests_properties(qwen3_tts_config_test PROPERTIES
     LABELS "cpu;models;qwen3-tts;config;quality")
 
@@ -2028,4 +2028,5 @@ endif()
 
 if (BUILD_TESTING)
   include(cmake/Checks.cmake)
+  gufo_check_test_labels()
 endif()

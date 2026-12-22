@@ -26,7 +26,7 @@ if (ENGINE_ENABLE_HIP AND TARGET gufo_embedding_gemma2_hip)
   add_test(NAME embedding_gemma2_attention_hip_test
     COMMAND embedding_gemma2_attention_hip_test)
   set_tests_properties(embedding_gemma2_attention_hip_test PROPERTIES
-    LABELS "gpu;models;embedding-gemma2;attention;quality"
+    LABELS "hip;gpu;models;embedding-gemma2;attention;quality"
     SKIP_RETURN_CODE 77
     RUN_SERIAL TRUE)
 
@@ -36,7 +36,7 @@ if (ENGINE_ENABLE_HIP AND TARGET gufo_embedding_gemma2_hip)
   add_test(NAME embedding_gemma2_encoder_hip_test
     COMMAND embedding_gemma2_encoder_hip_test)
   set_tests_properties(embedding_gemma2_encoder_hip_test PROPERTIES
-    LABELS "gpu;models;embedding-gemma2;encoder;quality;external-model"
+    LABELS "hip;gpu;models;embedding-gemma2;encoder;quality;external-model"
     SKIP_RETURN_CODE 77
     RUN_SERIAL TRUE)
 
@@ -49,7 +49,7 @@ if (ENGINE_ENABLE_HIP AND TARGET gufo_embedding_gemma2_hip)
   add_test(NAME embedding_gemma2_embedding_golden_hip_test
     COMMAND embedding_gemma2_embedding_golden_hip_test)
   set_tests_properties(embedding_gemma2_embedding_golden_hip_test PROPERTIES
-    LABELS "gpu;models;embedding-gemma2;embedding;quality;external-model"
+    LABELS "hip;gpu;models;embedding-gemma2;embedding;quality;external-model"
     SKIP_RETURN_CODE 77
     RUN_SERIAL TRUE)
 
@@ -59,7 +59,7 @@ if (ENGINE_ENABLE_HIP AND TARGET gufo_embedding_gemma2_hip)
   add_test(NAME embedding_gemma2_gemm_bench_hip_test
     COMMAND embedding_gemma2_gemm_bench_hip_test)
   set_tests_properties(embedding_gemma2_gemm_bench_hip_test PROPERTIES
-    LABELS "gpu;models;embedding-gemma2;benchmark;slow"
+    LABELS "hip;gpu;models;embedding-gemma2;benchmark;slow"
     SKIP_RETURN_CODE 77
     RUN_SERIAL TRUE)
 endif()
@@ -116,7 +116,7 @@ if (ENGINE_ENABLE_HIP AND TARGET gufo_embedding_gemma2_hip)
   add_test(NAME embedding_gemma2_image_golden_hip_test
     COMMAND embedding_gemma2_image_golden_hip_test)
   set_tests_properties(embedding_gemma2_image_golden_hip_test PROPERTIES
-    LABELS "gpu;models;embedding-gemma2;image;quality;external-model"
+    LABELS "hip;gpu;models;embedding-gemma2;image;quality;external-model"
     SKIP_RETURN_CODE 77
     RUN_SERIAL TRUE)
 endif()
@@ -141,7 +141,7 @@ if (ENGINE_ENABLE_HIP AND TARGET gufo_embedding_gemma2_hip)
   add_test(NAME embedding_gemma2_audio_golden_hip_test
     COMMAND embedding_gemma2_audio_golden_hip_test)
   set_tests_properties(embedding_gemma2_audio_golden_hip_test PROPERTIES
-    LABELS "gpu;models;embedding-gemma2;audio;quality;external-model"
+    LABELS "hip;gpu;models;embedding-gemma2;audio;quality;external-model"
     SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
 endif()
 

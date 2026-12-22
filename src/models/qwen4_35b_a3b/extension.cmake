@@ -68,5 +68,5 @@ gufo_extension_target(
 if(TARGET qwen4_35b_a3b_probe_test)
   add_test(NAME qwen4_35b_a3b.probe COMMAND qwen4_35b_a3b_probe_test)
   set_tests_properties(qwen4_35b_a3b.probe PROPERTIES
-    LABELS "cpu;qwen4_35b_a3b")
+    LABELS "cpu;qwen4-35b-a3b")
 endif()

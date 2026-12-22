@@ -45,7 +45,7 @@ gufo_extension_target(
 if(TARGET nemochonk_nano_probe_test)
   add_test(NAME nemochonk_nano.probe COMMAND nemochonk_nano_probe_test)
   set_tests_properties(nemochonk_nano.probe PROPERTIES
-    LABELS "cpu;nemochonk_nano")
+    LABELS "cpu;nemochonk-nano")
 endif()
 
 # Chat template goldens, Gufo request mapping and the tool-call dialect; with
@@ -60,7 +60,7 @@ if(TARGET nemochonk_nano_text_test)
     NEMOCHONK_TEXT_GOLDENS_DIR="${GUFO_EXTENSION_BUILD_ROOT}/tests/text/goldens")
   add_test(NAME nemochonk_nano.text COMMAND nemochonk_nano_text_test)
   set_tests_properties(nemochonk_nano.text PROPERTIES
-    LABELS "cpu;nemochonk_nano")
+    LABELS "cpu;nemochonk-nano")
 endif()
 
 # Tokenizer tool: ids of a text file, for comparison with llama.cpp's
@@ -169,7 +169,7 @@ if(TARGET nemochonk_nano_stream_kernels_test)
   add_test(NAME nemochonk_nano.stream_kernels
            COMMAND nemochonk_nano_stream_kernels_test)
   set_tests_properties(nemochonk_nano.stream_kernels PROPERTIES
-    LABELS "gpu;hip;rdna35;nemochonk_nano")
+    LABELS "gpu;hip;rdna35;nemochonk-nano")
 endif()
 
 # GPU tool: prefill WMMA GEMMs: row invariance, accuracy against the decode
