@@ -64,7 +64,7 @@
             "depth": 0
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "TODO: not measured. Every revision of the package pins unsloth/Qwen4-35B-A3B-GGUF@85a5118, whose UD-Q8_K_XL first shard (sha256 fd55f4db) differs from the measured host's copy at 400b911 (30782cc4); no loom-fun package serves that copy."
         },
         {
           "engine": "gufo",
@@ -72,7 +72,7 @@
             "depth": 4096
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "TODO: not measured. Every revision of the package pins unsloth/Qwen4-35B-A3B-GGUF@85a5118, whose UD-Q8_K_XL first shard (sha256 fd55f4db) differs from the measured host's copy at 400b911 (30782cc4); no loom-fun package serves that copy."
         },
         {
           "engine": "gufo",
@@ -80,7 +80,7 @@
             "depth": 8192
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "TODO: not measured. Every revision of the package pins unsloth/Qwen4-35B-A3B-GGUF@85a5118, whose UD-Q8_K_XL first shard (sha256 fd55f4db) differs from the measured host's copy at 400b911 (30782cc4); no loom-fun package serves that copy."
         },
         {
           "engine": "gufo",
@@ -88,7 +88,7 @@
             "depth": 12288
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "TODO: not measured. Every revision of the package pins unsloth/Qwen4-35B-A3B-GGUF@85a5118, whose UD-Q8_K_XL first shard (sha256 fd55f4db) differs from the measured host's copy at 400b911 (30782cc4); no loom-fun package serves that copy."
         },
         {
           "engine": "gufo",
@@ -96,7 +96,7 @@
             "depth": 16384
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "TODO: not measured. Every revision of the package pins unsloth/Qwen4-35B-A3B-GGUF@85a5118, whose UD-Q8_K_XL first shard (sha256 fd55f4db) differs from the measured host's copy at 400b911 (30782cc4); no loom-fun package serves that copy."
         },
         {
           "engine": "gufo",
@@ -104,7 +104,7 @@
             "depth": 32768
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "TODO: not measured. Every revision of the package pins unsloth/Qwen4-35B-A3B-GGUF@85a5118, whose UD-Q8_K_XL first shard (sha256 fd55f4db) differs from the measured host's copy at 400b911 (30782cc4); no loom-fun package serves that copy."
         },
         {
           "engine": "gufo",
@@ -112,7 +112,7 @@
             "depth": 65536
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "TODO: not measured. Every revision of the package pins unsloth/Qwen4-35B-A3B-GGUF@85a5118, whose UD-Q8_K_XL first shard (sha256 fd55f4db) differs from the measured host's copy at 400b911 (30782cc4); no loom-fun package serves that copy."
         },
         {
           "engine": "gufo",
@@ -120,7 +120,7 @@
             "depth": 131072
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "TODO: not measured. Every revision of the package pins unsloth/Qwen4-35B-A3B-GGUF@85a5118, whose UD-Q8_K_XL first shard (sha256 fd55f4db) differs from the measured host's copy at 400b911 (30782cc4); no loom-fun package serves that copy."
         },
         {
           "engine": "gufo",
@@ -128,7 +128,7 @@
             "depth": 262144
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "TODO: not measured. Every revision of the package pins unsloth/Qwen4-35B-A3B-GGUF@85a5118, whose UD-Q8_K_XL first shard (sha256 fd55f4db) differs from the measured host's copy at 400b911 (30782cc4); no loom-fun package serves that copy."
         },
         {
           "engine": "gufo",
@@ -136,7 +136,7 @@
             "depth": 524288
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "TODO: not measured. Every revision of the package pins unsloth/Qwen4-35B-A3B-GGUF@85a5118, whose UD-Q8_K_XL first shard (sha256 fd55f4db) differs from the measured host's copy at 400b911 (30782cc4); no loom-fun package serves that copy."
         },
         {
           "engine": "gufo",
@@ -144,7 +144,7 @@
             "depth": 1000000
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "TODO: not measured. Every revision of the package pins unsloth/Qwen4-35B-A3B-GGUF@85a5118, whose UD-Q8_K_XL first shard (sha256 fd55f4db) differs from the measured host's copy at 400b911 (30782cc4); no loom-fun package serves that copy."
         },
         {
           "engine": "llama.cpp",
@@ -152,7 +152,7 @@
             "depth": 0
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "Not measured: this refresh ran Gufo only; the llama.cpp comparison was skipped."
         },
         {
           "engine": "llama.cpp",
@@ -160,7 +160,7 @@
             "depth": 4096
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "Not measured: this refresh ran Gufo only; the llama.cpp comparison was skipped."
         },
         {
           "engine": "llama.cpp",
@@ -168,7 +168,7 @@
             "depth": 8192
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "Not measured: this refresh ran Gufo only; the llama.cpp comparison was skipped."
         },
         {
           "engine": "llama.cpp",
@@ -176,7 +176,7 @@
             "depth": 12288
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "Not measured: this refresh ran Gufo only; the llama.cpp comparison was skipped."
         },
         {
           "engine": "llama.cpp",
@@ -184,7 +184,7 @@
             "depth": 16384
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "Not measured: this refresh ran Gufo only; the llama.cpp comparison was skipped."
         },
         {
           "engine": "llama.cpp",
@@ -192,7 +192,7 @@
             "depth": 32768
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "Not measured: this refresh ran Gufo only; the llama.cpp comparison was skipped."
         },
         {
           "engine": "llama.cpp",
@@ -200,7 +200,7 @@
             "depth": 65536
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "Not measured: this refresh ran Gufo only; the llama.cpp comparison was skipped."
         },
         {
           "engine": "llama.cpp",
@@ -208,7 +208,7 @@
             "depth": 131072
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "Not measured: this refresh ran Gufo only; the llama.cpp comparison was skipped."
         }
       ]
     },
@@ -235,7 +235,7 @@
             "concurrency": 1
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "TODO: not measured. Every revision of the package pins unsloth/Qwen4-35B-A3B-GGUF@85a5118, whose UD-Q8_K_XL first shard (sha256 fd55f4db) differs from the measured host's copy at 400b911 (30782cc4); no loom-fun package serves that copy."
         },
         {
           "engine": "gufo",
@@ -243,7 +243,7 @@
             "concurrency": 2
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "TODO: not measured. Every revision of the package pins unsloth/Qwen4-35B-A3B-GGUF@85a5118, whose UD-Q8_K_XL first shard (sha256 fd55f4db) differs from the measured host's copy at 400b911 (30782cc4); no loom-fun package serves that copy."
         },
         {
           "engine": "gufo",
@@ -251,7 +251,7 @@
             "concurrency": 4
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "TODO: not measured. Every revision of the package pins unsloth/Qwen4-35B-A3B-GGUF@85a5118, whose UD-Q8_K_XL first shard (sha256 fd55f4db) differs from the measured host's copy at 400b911 (30782cc4); no loom-fun package serves that copy."
         },
         {
           "engine": "gufo",
@@ -259,7 +259,7 @@
             "concurrency": 6
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "TODO: not measured. Every revision of the package pins unsloth/Qwen4-35B-A3B-GGUF@85a5118, whose UD-Q8_K_XL first shard (sha256 fd55f4db) differs from the measured host's copy at 400b911 (30782cc4); no loom-fun package serves that copy."
         },
         {
           "engine": "gufo",
@@ -267,7 +267,7 @@
             "concurrency": 8
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "TODO: not measured. Every revision of the package pins unsloth/Qwen4-35B-A3B-GGUF@85a5118, whose UD-Q8_K_XL first shard (sha256 fd55f4db) differs from the measured host's copy at 400b911 (30782cc4); no loom-fun package serves that copy."
         },
         {
           "engine": "llama.cpp",
@@ -275,7 +275,7 @@
             "concurrency": 1
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "Not measured: this refresh ran Gufo only; the llama.cpp comparison was skipped."
         },
         {
           "engine": "llama.cpp",
@@ -283,7 +283,7 @@
             "concurrency": 2
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "Not measured: this refresh ran Gufo only; the llama.cpp comparison was skipped."
         },
         {
           "engine": "llama.cpp",
@@ -291,7 +291,7 @@
             "concurrency": 4
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "Not measured: this refresh ran Gufo only; the llama.cpp comparison was skipped."
         },
         {
           "engine": "llama.cpp",
@@ -299,7 +299,7 @@
             "concurrency": 6
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "Not measured: this refresh ran Gufo only; the llama.cpp comparison was skipped."
         },
         {
           "engine": "llama.cpp",
@@ -307,7 +307,7 @@
             "concurrency": 8
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "Not measured: this refresh ran Gufo only; the llama.cpp comparison was skipped."
         }
       ]
     },
@@ -332,7 +332,7 @@
             "model_variant": "default"
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "TODO: not measured. Every revision of the package pins unsloth/Qwen4-35B-A3B-GGUF@85a5118, whose UD-Q8_K_XL first shard (sha256 fd55f4db) differs from the measured host's copy at 400b911 (30782cc4); no loom-fun package serves that copy."
         },
         {
           "engine": "llama.cpp",
@@ -340,7 +340,7 @@
             "model_variant": "default"
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "Not measured: this refresh ran Gufo only; the llama.cpp comparison was skipped."
         }
       ]
     },
@@ -366,7 +366,7 @@
             "workload": "16K prefix, pp4096 + tg128"
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "TODO: not measured. Every revision of the package pins unsloth/Qwen4-35B-A3B-GGUF@85a5118, whose UD-Q8_K_XL first shard (sha256 fd55f4db) differs from the measured host's copy at 400b911 (30782cc4); no loom-fun package serves that copy."
         },
         {
           "engine": "gufo",
@@ -374,7 +374,7 @@
             "workload": "pp2048 + tg128"
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "TODO: not measured. Every revision of the package pins unsloth/Qwen4-35B-A3B-GGUF@85a5118, whose UD-Q8_K_XL first shard (sha256 fd55f4db) differs from the measured host's copy at 400b911 (30782cc4); no loom-fun package serves that copy."
         },
         {
           "engine": "llama.cpp",
@@ -382,7 +382,7 @@
             "workload": "16K prefix, pp4096 + tg128"
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "Not measured: this refresh ran Gufo only; the llama.cpp comparison was skipped."
         },
         {
           "engine": "llama.cpp",
@@ -390,7 +390,7 @@
             "workload": "pp2048 + tg128"
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom at 153b5e3 with tools/bench/model-bench.py."
+          "reason": "Not measured: this refresh ran Gufo only; the llama.cpp comparison was skipped."
         }
       ]
     }

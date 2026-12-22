@@ -6,7 +6,7 @@
     "short": "NemoChonk Loom",
     "category": "llm",
     "class": "large-moe",
-    "summary": "The loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom Loom package served by Gufo's core loom extension. Not measured yet.",
+    "summary": "The loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom Loom package served by Gufo's core loom extension.",
     "format": "Loom package (compiled chat program, tokenizer and kernels) over the Unsloth NemoChonk Nano 95B-A7B Preview GGUF",
     "max_context": 1048576,
     "sources": [
@@ -22,11 +22,32 @@
       }
     },
     "notes": [
-      "TODO: confirm the context the package serves; max_context is the base model's native context.",
-      "TODO: the package is tagged mtp; set model.drafter and add its drafter suites when Gufo serves it with MTP."
+      "The package serves 1,048,576 tokens (its chat preset for gfx1151).",
+      "TODO: the package is tagged mtp; set model.drafter and add its drafter suites when Gufo serves it with MTP.",
+      "Gufo runs pass --speculative off, since the package drafts by default."
     ]
   },
-  "hosts": {},
+  "hosts": {
+    "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9": {
+      "cppStandard": "C++20",
+      "cpuArchitecture": "x86_64",
+      "cpuLogicalCores": 32,
+      "cpuModel": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+      "cpuPhysicalCores": 16,
+      "cxxCompiler": "GCC 16.2.0",
+      "gpuArchitecture": "gfx1151",
+      "gpuComputeUnits": 40,
+      "gpuDriver": "amdgpu",
+      "gpuName": "AMD Radeon 8060S Graphics",
+      "gpuPciId": "1002:1586",
+      "kernelRelease": "7.3.7",
+      "memoryTotalBytes": 132566822912,
+      "memoryType": "LPDDR5X (Unified)",
+      "rocmVersion": "10.1.0",
+      "schemaVersion": "1.0.0",
+      "platform": "Strix Halo"
+    }
+  },
   "engines": {
     "gufo": {
       "name": "Gufo",
@@ -38,7 +59,182 @@
       "homepage": "https://github.com/ggml-org/llama.cpp"
     }
   },
-  "runs": {},
+  "runs": {
+    "gufo-2026-12-22-fd15edf5-single-ar": {
+      "engine": "gufo",
+      "version": "fd15edf59d74afae77b15fa3b96a14d3896e0cda",
+      "dirty": true,
+      "patch_id": "7bb4bea98ffa7909d78d433b98fe25112ba5251f",
+      "build": "nix-release",
+      "date": "2026-12-22",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "52475",
+        "--sessions",
+        "1",
+        "llm",
+        "--model",
+        "nemochonk-nano-95b-a7b-preview-loom",
+        "--context",
+        "1048576",
+        "--served-model-name",
+        "bench",
+        "--think",
+        "off",
+        "--max-pending-per-client",
+        "8",
+        "--speculative",
+        "off"
+      ],
+      "notes": [
+        "pp2048/tg128; depth is a cached conversation prefix of synthetic text, one text cut at every depth (8-token reply); measured turn task is recorded per row; tolerance max(32, 0.500%) on cache_n and prompt_n; actual counts per sample in rows",
+        "synthetic text: 1.170 tokens/word, template overhead 15 tokens",
+        "warm-up: 1 discarded request(s) of the timed shape at each depth before its 1 timed repetition(s)"
+      ]
+    },
+    "gufo-2026-12-22-fd15edf5-multi-ar-ar": {
+      "engine": "gufo",
+      "version": "fd15edf59d74afae77b15fa3b96a14d3896e0cda",
+      "dirty": true,
+      "patch_id": "7bb4bea98ffa7909d78d433b98fe25112ba5251f",
+      "build": "nix-release",
+      "date": "2026-12-22",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 57085 --sessions 8 llm --model nemochonk-nano-95b-a7b-preview-loom --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative off",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-22-fd15edf5-multi-ar-ar-2": {
+      "engine": "gufo",
+      "version": "fd15edf59d74afae77b15fa3b96a14d3896e0cda",
+      "dirty": true,
+      "patch_id": "7bb4bea98ffa7909d78d433b98fe25112ba5251f",
+      "build": "nix-release",
+      "date": "2026-12-22",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 57085 --sessions 8 llm --model nemochonk-nano-95b-a7b-preview-loom --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative off",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C2 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-22-fd15edf5-multi-ar-ar-3": {
+      "engine": "gufo",
+      "version": "fd15edf59d74afae77b15fa3b96a14d3896e0cda",
+      "dirty": true,
+      "patch_id": "7bb4bea98ffa7909d78d433b98fe25112ba5251f",
+      "build": "nix-release",
+      "date": "2026-12-22",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 57085 --sessions 8 llm --model nemochonk-nano-95b-a7b-preview-loom --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative off",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C4 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-22-fd15edf5-multi-ar-ar-4": {
+      "engine": "gufo",
+      "version": "fd15edf59d74afae77b15fa3b96a14d3896e0cda",
+      "dirty": true,
+      "patch_id": "7bb4bea98ffa7909d78d433b98fe25112ba5251f",
+      "build": "nix-release",
+      "date": "2026-12-22",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 57085 --sessions 8 llm --model nemochonk-nano-95b-a7b-preview-loom --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative off",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C6 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-22-fd15edf5-multi-ar-ar-5": {
+      "engine": "gufo",
+      "version": "fd15edf59d74afae77b15fa3b96a14d3896e0cda",
+      "dirty": true,
+      "patch_id": "7bb4bea98ffa7909d78d433b98fe25112ba5251f",
+      "build": "nix-release",
+      "date": "2026-12-22",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 57085 --sessions 8 llm --model nemochonk-nano-95b-a7b-preview-loom --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative off",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C8 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-22-fd15edf5-memory": {
+      "engine": "gufo",
+      "version": "fd15edf59d74afae77b15fa3b96a14d3896e0cda",
+      "dirty": true,
+      "patch_id": "7bb4bea98ffa7909d78d433b98fe25112ba5251f",
+      "build": "nix-release",
+      "date": "2026-12-22",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "47053",
+        "--sessions",
+        "1",
+        "llm",
+        "--model",
+        "nemochonk-nano-95b-a7b-preview-loom",
+        "--context",
+        "133121",
+        "--served-model-name",
+        "bench",
+        "--think",
+        "off",
+        "--max-pending-per-client",
+        "8",
+        "--speculative",
+        "off"
+      ],
+      "notes": [
+        "peak device-global hipMemGetInfo used bytes (total - free), sampled every 250 ms during the request; idle_gib is the same counter before the server started",
+        "server mode: ar"
+      ]
+    },
+    "gufo-2026-12-22-fd15edf5-loading": {
+      "engine": "gufo",
+      "version": "fd15edf59d74afae77b15fa3b96a14d3896e0cda",
+      "dirty": true,
+      "patch_id": "7bb4bea98ffa7909d78d433b98fe25112ba5251f",
+      "build": "nix-release",
+      "date": "2026-12-22",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "55807",
+        "--sessions",
+        "1",
+        "llm",
+        "--model",
+        "nemochonk-nano-95b-a7b-preview-loom",
+        "--context",
+        "262144",
+        "--served-model-name",
+        "bench",
+        "--think",
+        "off",
+        "--max-pending-per-client",
+        "8",
+        "--speculative",
+        "off"
+      ],
+      "notes": [
+        "file cache reset before each launch with the supplied --drop-caches command",
+        "readiness = HTTP 200 on /ready",
+        "cold model files: POSIX_FADV_DONTNEED on every package file (base GGUFs included), verified with mincore at 0 resident pages"
+      ]
+    }
+  },
   "suites": [
     {
       "id": "single-ar",
@@ -63,88 +259,220 @@
           "params": {
             "depth": 0
           },
-          "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "status": "measured",
+          "run": "gufo-2026-12-22-fd15edf5-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 2934.17,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 43.28,
+              "sd": null,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "gufo",
           "params": {
             "depth": 4096
           },
-          "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "status": "measured",
+          "run": "gufo-2026-12-22-fd15edf5-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 2853.21,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 42.86,
+              "sd": null,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "gufo",
           "params": {
             "depth": 8192
           },
-          "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "status": "measured",
+          "run": "gufo-2026-12-22-fd15edf5-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 2830.74,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 42.84,
+              "sd": null,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "gufo",
           "params": {
             "depth": 12288
           },
-          "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "status": "measured",
+          "run": "gufo-2026-12-22-fd15edf5-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 2818.09,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 42.68,
+              "sd": null,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "gufo",
           "params": {
             "depth": 16384
           },
-          "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "status": "measured",
+          "run": "gufo-2026-12-22-fd15edf5-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 2792.42,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 42.6,
+              "sd": null,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "gufo",
           "params": {
             "depth": 32768
           },
-          "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "status": "measured",
+          "run": "gufo-2026-12-22-fd15edf5-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 2726.3,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 42.28,
+              "sd": null,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "gufo",
           "params": {
             "depth": 65536
           },
-          "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "status": "measured",
+          "run": "gufo-2026-12-22-fd15edf5-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 2583.74,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 41.77,
+              "sd": null,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "gufo",
           "params": {
             "depth": 131072
           },
-          "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "status": "measured",
+          "run": "gufo-2026-12-22-fd15edf5-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 2354.67,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 40.7,
+              "sd": null,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "gufo",
           "params": {
             "depth": 262144
           },
-          "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "status": "measured",
+          "run": "gufo-2026-12-22-fd15edf5-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 2093.91,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 38.75,
+              "sd": null,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "gufo",
           "params": {
             "depth": 524288
           },
-          "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "status": "measured",
+          "run": "gufo-2026-12-22-fd15edf5-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1697.31,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 35.42,
+              "sd": null,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "gufo",
           "params": {
             "depth": 1000000
           },
-          "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "status": "measured",
+          "run": "gufo-2026-12-22-fd15edf5-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1234.81,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 30.72,
+              "sd": null,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "llama.cpp",
@@ -152,7 +480,7 @@
             "depth": 0
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "reason": "Not measured: this refresh ran Gufo only; the llama.cpp comparison was skipped."
         },
         {
           "engine": "llama.cpp",
@@ -160,7 +488,7 @@
             "depth": 4096
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "reason": "Not measured: this refresh ran Gufo only; the llama.cpp comparison was skipped."
         },
         {
           "engine": "llama.cpp",
@@ -168,7 +496,7 @@
             "depth": 8192
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "reason": "Not measured: this refresh ran Gufo only; the llama.cpp comparison was skipped."
         },
         {
           "engine": "llama.cpp",
@@ -176,7 +504,7 @@
             "depth": 12288
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "reason": "Not measured: this refresh ran Gufo only; the llama.cpp comparison was skipped."
         },
         {
           "engine": "llama.cpp",
@@ -184,7 +512,7 @@
             "depth": 16384
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "reason": "Not measured: this refresh ran Gufo only; the llama.cpp comparison was skipped."
         },
         {
           "engine": "llama.cpp",
@@ -192,7 +520,7 @@
             "depth": 32768
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "reason": "Not measured: this refresh ran Gufo only; the llama.cpp comparison was skipped."
         },
         {
           "engine": "llama.cpp",
@@ -200,7 +528,7 @@
             "depth": 65536
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "reason": "Not measured: this refresh ran Gufo only; the llama.cpp comparison was skipped."
         },
         {
           "engine": "llama.cpp",
@@ -208,7 +536,7 @@
             "depth": 131072
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "reason": "Not measured: this refresh ran Gufo only; the llama.cpp comparison was skipped."
         }
       ]
     },
@@ -234,40 +562,70 @@
           "params": {
             "concurrency": 1
           },
-          "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "status": "measured",
+          "run": "gufo-2026-12-22-fd15edf5-multi-ar-ar",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 43.290989489815615,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "gufo",
           "params": {
             "concurrency": 2
           },
-          "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "status": "measured",
+          "run": "gufo-2026-12-22-fd15edf5-multi-ar-ar-2",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 80.85665933739631,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "gufo",
           "params": {
             "concurrency": 4
           },
-          "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "status": "measured",
+          "run": "gufo-2026-12-22-fd15edf5-multi-ar-ar-3",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 144.86498701183734,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "gufo",
           "params": {
             "concurrency": 6
           },
-          "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "status": "measured",
+          "run": "gufo-2026-12-22-fd15edf5-multi-ar-ar-4",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 182.46503739028856,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "gufo",
           "params": {
             "concurrency": 8
           },
-          "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "status": "measured",
+          "run": "gufo-2026-12-22-fd15edf5-multi-ar-ar-5",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 221.193282808157,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "llama.cpp",
@@ -275,7 +633,7 @@
             "concurrency": 1
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "reason": "Not measured: this refresh ran Gufo only; the llama.cpp comparison was skipped."
         },
         {
           "engine": "llama.cpp",
@@ -283,7 +641,7 @@
             "concurrency": 2
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "reason": "Not measured: this refresh ran Gufo only; the llama.cpp comparison was skipped."
         },
         {
           "engine": "llama.cpp",
@@ -291,7 +649,7 @@
             "concurrency": 4
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "reason": "Not measured: this refresh ran Gufo only; the llama.cpp comparison was skipped."
         },
         {
           "engine": "llama.cpp",
@@ -299,7 +657,7 @@
             "concurrency": 6
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "reason": "Not measured: this refresh ran Gufo only; the llama.cpp comparison was skipped."
         },
         {
           "engine": "llama.cpp",
@@ -307,7 +665,7 @@
             "concurrency": 8
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "reason": "Not measured: this refresh ran Gufo only; the llama.cpp comparison was skipped."
         }
       ]
     },
@@ -331,8 +689,15 @@
           "params": {
             "model_variant": "default"
           },
-          "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "status": "measured",
+          "run": "gufo-2026-12-22-fd15edf5-loading",
+          "metrics": {
+            "load_ready_s": {
+              "value": 19.617,
+              "sd": null,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "llama.cpp",
@@ -340,7 +705,7 @@
             "model_variant": "default"
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "reason": "Not measured: this refresh ran Gufo only; the llama.cpp comparison was skipped."
         }
       ]
     },
@@ -365,16 +730,26 @@
           "params": {
             "workload": "16K prefix, pp4096 + tg128"
           },
-          "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "status": "measured",
+          "run": "gufo-2026-12-22-fd15edf5-memory",
+          "metrics": {
+            "peak_device_memory_bytes": {
+              "value": 65015067443.2
+            }
+          }
         },
         {
           "engine": "gufo",
           "params": {
             "workload": "pp2048 + tg128"
           },
-          "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "status": "measured",
+          "run": "gufo-2026-12-22-fd15edf5-memory",
+          "metrics": {
+            "peak_device_memory_bytes": {
+              "value": 65015067443.2
+            }
+          }
         },
         {
           "engine": "llama.cpp",
@@ -382,7 +757,7 @@
             "workload": "16K prefix, pp4096 + tg128"
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "reason": "Not measured: this refresh ran Gufo only; the llama.cpp comparison was skipped."
         },
         {
           "engine": "llama.cpp",
@@ -390,7 +765,7 @@
             "workload": "pp2048 + tg128"
           },
           "status": "todo",
-          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+          "reason": "Not measured: this refresh ran Gufo only; the llama.cpp comparison was skipped."
         }
       ]
     }

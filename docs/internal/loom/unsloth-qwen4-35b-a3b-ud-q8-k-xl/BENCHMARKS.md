@@ -1,7 +1,7 @@
 # Qwen4 35B-A3B UD-Q8_K_XL (Loom) benchmarks
 
 Gufo's core loom extension serving [`loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom`](https://huggingface.co/loom-fun/unsloth-Qwen4-35B-A3B-UD-Q8_K_XL-loom) at revision `153b5e3`, compared with llama.cpp on the package's GGUF.
-Nothing is measured yet: every cell reads **TODO**.
+Not measured: every revision of this package pins a UD-Q8_K_XL first shard (`unsloth/Qwen4-35B-A3B-GGUF@85a5118`) that differs from the copy on the measuring host (`400b911`), and no loom-fun package serves that copy. Every cell reads **TODO**.
 
 ## Single user, autoregressive
 
