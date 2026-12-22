@@ -214,7 +214,8 @@ restarts. Two rules keep the parents of your copy equal to the listing's:
   left, for example when it moves from RAM to disk.
 
 A shorter prefix first stored after a longer checkpoint does not become that
-one's parent until the longer one is stored again or the server restarts.
+one's parent until the longer one has left every tier and is stored again, or
+the server restarts.
 After a restart, a checkpoint on disk that added an image may name an ancestor
 from before its earlier images, or `null`.
 
@@ -233,7 +234,8 @@ Each stream holds one connection. Up to four run at once, and always fewer
 than `--max-connections`, so other requests keep a connection; another stream
 gets 503 `cache_events_busy`. With `--max-connections 1` no stream runs, only
 `GET /cache`. A client that stops reading loses its stream once the socket
-buffers have been full for 120 seconds; reconnect with `Last-Event-ID`.
+buffers have been full for 120 seconds, which can take thousands of events;
+reconnect with `Last-Event-ID`.
 
 > **Warning:** Gufo has no authentication. The listing still shows how many
 > conversations the server keeps and how long they are, so don't expose it

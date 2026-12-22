@@ -1257,7 +1257,8 @@ no source exists, and each cache pays one null pointer in `Events`.
   after the RAM record went) takes its children back; its
   `CheckpointStored` lists them as `child_ids`, one event for the whole
   change. An exact replacement under another purpose has another id and
-  takes the children over the same way. A prefix first stored after its
+  takes the children over the same way, once the old one has left every tier.
+  A prefix first stored after its
   extensions is not linked to them: the log keeps no tokens, and finding
   them would mean hashing every longer content again. `SetObserver` replays
   the disk tier by increasing token count, so parents precede children.
@@ -1267,18 +1268,21 @@ no source exists, and each cache pays one null pointer in `Events`.
   parent search is O(contents of the partition). Storing a content that
   returns reads every content once to find its children, and one removal in
   256 reads every content once to forget the oldest that left (with 4096
-  contents, 0.05 ms on average and 0.15 ms).
+  contents, 0.05 ms for the first and 0.15 ms for the second).
   Subscribers copy at most 256 events per lock and encode them on their own
-  thread. The ring holds 4096 events; `min(4, max_connections - 1)`
+  thread. The ring holds 4096 events, each with 16 bytes per id in
+  `child_ids`: a checkpoint with 256 children that keeps being replaced fills
+  it with 8 MB of ids, one with 4096 children with 134 MB. `min(4, max_connections - 1)`
   subscribers at most.
 - **Stalled subscribers.** The transport fails any response whose client
   accepts no bytes for 120 s once the socket buffers are full
   (`TrackedStream` in `src/protocol/http_server`,
   `HttpServerOptions::write_stall_timeout`); the stream's next write then
   returns false and frees its slot. The deadline is the same for every
-  response and restarts on any progress. While the cache is quiet, only
-  heartbeats fill the buffers, so a client that stopped reading keeps its
-  slot for much longer.
+  response and restarts on any progress. It starts only when the buffers are
+  full: megabytes on Linux loopback, thousands of events. While the cache is
+  quiet, only heartbeats fill them, so a client that stopped reading keeps
+  its slot for much longer.
 - **Listing.** A fold of every event up to `sequence`, plus `last_used_at`
   stamps (RAM: wall clock at admission or touch, kept in the log, not in
   the retention record; disk: the catalog's persisted stamp).
