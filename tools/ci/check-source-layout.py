@@ -8,8 +8,9 @@
   Names that existed already are listed in the baseline with their paths.
   Rust modules are exempt: the crate disambiguates `error.rs` or `ffi.rs`.
 - Test mirror: tests/<layer>/<component>/ names an existing src/<layer>/<component>/,
-  so a source path predicts its test path. tests/models/ and tests/families/
-  follow their own trees; the shared test directories in NOT_MIRRORED are exempt.
+  so a source path predicts its test path. A model's tests live in
+  src/models/<model>/tests/, never tests/models/; tests/families/ follows its
+  own tree, and the shared test directories in NOT_MIRRORED are exempt.
 - File size: a source over the line limit must not grow. Files that were over
   it are listed in the baseline with their current length as their cap.
 
@@ -34,7 +35,7 @@ CPP = {".c", ".cc", ".cpp", ".cu", ".cuh", ".h", ".hip", ".hpp", ".inc"}
 
 
 # Test directories that hold shared harnesses rather than one component's tests.
-NOT_MIRRORED = {"extensions", "families", "fixtures", "functional", "models", "support", "tools"}
+NOT_MIRRORED = {"extensions", "families", "fixtures", "functional", "support", "tools"}
 
 
 def tracked_files(root, directory):
@@ -57,9 +58,12 @@ def tracked_sources(root):
 
 def mirror_violations(root, tests):
     """Test directories that name no source directory."""
-    missing = set()
+    missing, models = set(), False
     for path in tests:
         parts = Path(path).parts
+        if len(parts) >= 2 and parts[1] == "models":
+            models = True
+            continue
         if len(parts) < 3 or parts[1] in NOT_MIRRORED:
             continue
         mirrored = parts[1:3] if len(parts) > 3 else parts[1:2]
@@ -67,7 +71,9 @@ def mirror_violations(root, tests):
             missing.add("/".join(mirrored))
     return [f"tests/{directory}/ has no src/{directory}/. Put a component's tests in "
             f"tests/<layer>/<component>/, matching its source directory."
-            for directory in sorted(missing)]
+            for directory in sorted(missing)] + (
+        ["tests/models/ holds files. Put a model's tests in src/models/<model>/tests/, "
+         "with the model."] if models else [])
 
 
 def excluded(path, prefixes):

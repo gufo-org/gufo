@@ -106,7 +106,6 @@
       "priority": 20,
       "paths": [
         "src/models/qwen3_tts/**",
-        "tests/models/qwen3_tts/**",
         "src/serving/*/tts*",
         "src/serving/*/audio_tts*",
         "src/protocol/speech_request/**",

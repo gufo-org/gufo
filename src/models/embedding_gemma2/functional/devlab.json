@@ -52,7 +52,6 @@
       "priority": 20,
       "paths": [
         "src/models/embedding_gemma2/**",
-        "tests/models/embedding_gemma2/**",
         "tests/fixtures/embedding_gemma2/**",
         "tools/models/embedding_gemma2/**",
         "src/serving/*/embedding*",

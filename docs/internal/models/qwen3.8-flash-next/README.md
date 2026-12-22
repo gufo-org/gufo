@@ -225,7 +225,7 @@ results are identical to each other but not bit-identical to one host.
 
 ## Tools and artifacts
 
-Model tests are in `tests/models/qwen38_flash_next`, focused microbenchmarks in
+Model tests are in `src/models/qwen38_flash_next/tests`, focused microbenchmarks in
 `tools/qwen-flash`. [Quality](QUALITY.md) summarizes qualification and focused checks.
 Build a microbenchmark with
 `nix develop -c tools/bench/build.sh tools/qwen-flash/projection_plans.hip`;

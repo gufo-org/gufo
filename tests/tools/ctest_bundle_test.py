@@ -23,22 +23,22 @@ def prop(name, value):
 class CollectTest(unittest.TestCase):
     def tree(self, root):
         source, build = root / 'source', root / 'source/build'
-        (source / 'tests/models/ds41/fixtures').mkdir(parents=True)
-        (source / 'tests/models/ds41/fixtures/official.json').write_text('{}')
+        (source / 'src/models/ds41/tests/fixtures').mkdir(parents=True)
+        (source / 'src/models/ds41/tests/fixtures/official.json').write_text('{}')
         (source / 'tests/fixtures').mkdir(parents=True)
         (source / 'tests/fixtures/goldens.json').write_text('[]')
         (source / 'tests/fixtures/unrelated.json').write_text('[]')
-        (build / 'tests/models/ds41').mkdir(parents=True)
+        (build / 'src/models/ds41/tests').mkdir(parents=True)
         for name in ('ds41_quality_test', 'ds41_cli_test'):
-            (build / 'tests/models/ds41' / name).write_bytes(b'ELF ' + name.encode())
+            (build / 'src/models/ds41/tests' / name).write_bytes(b'ELF ' + name.encode())
         (build / 'compile_commands.json').write_text(json.dumps([
-            {'output': 'tests/models/ds41/CMakeFiles/ds41_quality_test.dir/quality_test.cpp.o',
-             'command': f'g++ -DGUFO_DS41_OFFICIAL_FIXTURE=\\"{source}/tests/models/ds41/fixtures/official.json\\" '
+            {'output': 'src/models/ds41/tests/CMakeFiles/ds41_quality_test.dir/quality_test.cpp.o',
+             'command': f'g++ -DGUFO_DS41_OFFICIAL_FIXTURE=\\"{source}/src/models/ds41/tests/fixtures/official.json\\" '
                         f'-DGUFO_CHAT_TEMPLATE_HF_GOLDENS=\\"{source}/tests/fixtures/goldens.json\\" -c x.cpp'},
             {'output': 'tests/other/CMakeFiles/other_test.dir/other.cpp.o',
              'command': f'g++ -DOTHER=\\"{source}/tests/fixtures/unrelated.json\\" -c y.cpp'}]))
-        executable = str(build / 'tests/models/ds41')
-        (build / 'tests/models/ds41/CTestTestfile.cmake').write_text(
+        executable = str(build / 'src/models/ds41/tests')
+        (build / 'src/models/ds41/tests/CTestTestfile.cmake').write_text(
             f'add_test([=[ds41.chat]=] "{executable}/ds41_cli_test" "--sampled-chat")\n'
             f'set_tests_properties([=[ds41.chat]=] PROPERTIES LABELS "ds41")\n')
         tests = [
@@ -67,7 +67,7 @@ class CollectTest(unittest.TestCase):
             self.assertEqual((dspark['args'], dspark['timeout_s']), (['--dspark'], 1800.0))
             self.assertEqual((chat['executable'], chat['args']), ('libexec/gufo-tests/ds41_cli_test', ['--sampled-chat']))
             self.assertEqual(sorted(manifest['fixtures']),
-                             ['tests/fixtures/goldens.json', 'tests/models/ds41/fixtures/official.json'])
+                             ['src/models/ds41/tests/fixtures/official.json', 'tests/fixtures/goldens.json'])
             self.assertTrue((root / 'out/share/gufo/ctest/source/tests/fixtures/goldens.json').is_file())
             self.assertFalse((root / 'out/share/gufo/ctest/source/tests/fixtures/unrelated.json').exists())
             self.assertEqual(sorted(path.name for path in (root / 'out/libexec/gufo-tests').iterdir()),

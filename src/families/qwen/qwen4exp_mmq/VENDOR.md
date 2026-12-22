@@ -18,8 +18,8 @@ been removed; retained matrix fragments use AMD WMMA/MFMA. Headers use the
 
 When importing an upstream fix, preserve the Gufo namespace, adapter and
 HIP-only dispatch, update the pin, and run the operator tests of every model
-that links this tier (`tests/models/qwen38_flash_next/` and
-`tests/models/qwen4_35b_a3b/`) plus the AR/MTP session replay.
+that links this tier (`src/models/qwen38_flash_next/tests/` and
+`src/models/qwen4_35b_a3b/tests/`) plus the AR/MTP session replay.
 The routed GEMM test compares supported formats against a floating-point
 reference and checks the paired adapter against two separate projections.
 Build and validate through Nix as described in `AGENTS.md`.

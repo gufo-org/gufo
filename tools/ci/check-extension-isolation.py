@@ -94,10 +94,10 @@ def strip_comments(text, suffix):
 
 def owner(path):
     parts = Path(path).parts
+    if len(parts) >= 5 and parts[:2] == ("src", "models") and parts[3] == "tests":
+        return f"models/{parts[2]}/tests"
     if len(parts) >= 3 and parts[0] == "src" and parts[1] in {"models", "families"}:
         return f"{parts[1]}/{parts[2]}"
-    if len(parts) >= 3 and parts[:2] == ("tests", "models"):
-        return f"tests/models/{parts[2]}"
     if len(parts) >= 3 and parts[:2] == ("src", "runtime"):
         return f"src/runtime/{parts[2]}"
     if parts[0] in {"src", "tests", "tools"}:
@@ -318,10 +318,13 @@ def cycle_violations(libraries):
 # compiles a file from the library directory, or includes a header from it.
 # Every such target outside the library's own directory must be named by that
 # library's library.json, so dropping a library cannot leave an unregistered
-# test or tool behind. Targets declared under tests/models/<model>/ stay with
-# the model test tree (CARDS.md leaves that placement open) and are exempt.
+# test or tool behind. A model's own tests, declared under
+# src/models/<model>/tests/, are inside its directory and need no claim.
 
-CMAKE_COMMAND = re.compile(r"\b(add_executable|add_library|target_link_libraries|set)\s*\(")
+CMAKE_COMMAND = re.compile(r"\b(add_executable|add_library|gufo_add_test|target_link_libraries|set)\s*\(")
+# gufo_add_test(<name> SOURCES ... LIBS ...) keywords (cmake/GufoTests.cmake).
+GUFO_ADD_TEST_KEYWORDS = {"SOURCES", "LIBS", "INCLUDES", "LABELS", "ARGS", "TIMEOUT",
+                          "PROCESSORS", "SKIP_RETURN_CODE", "PROPERTIES"}
 LINK_QUALIFIERS = {"PRIVATE", "PUBLIC", "INTERFACE"}
 TARGET_ATTRIBUTES = {"STATIC", "SHARED", "MODULE", "OBJECT", "IMPORTED", "ALIAS",
                      "EXCLUDE_FROM_ALL", "INTERFACE", "WIN32"}
@@ -432,6 +435,22 @@ def cmake_tables(root):
                     entry["sources"].extend(
                         source for source in expand_cmake(argument, variables, declaring)
                         if Path(source).suffix in SOURCE_SUFFIXES)
+            elif command == "gufo_add_test":
+                entry = targets.setdefault(name, {"file": path, "files": [],
+                                                  "sources": [], "links": []})
+                entry["file"] = path
+                entry["files"].append(path)
+                section = None
+                for argument in arguments[1:]:
+                    if argument in GUFO_ADD_TEST_KEYWORDS:
+                        section = argument
+                    elif section == "SOURCES":
+                        entry["sources"].extend(
+                            source for source in expand_cmake(argument, variables, declaring)
+                            if Path(source).suffix in SOURCE_SUFFIXES)
+                    elif section == "LIBS":
+                        entry["links"].extend(
+                            expand_cmake(argument, variables, declaring, as_path=False))
             elif command == "target_link_libraries":
                 entry = targets.setdefault(name, {"file": path, "files": [],
                                                   "sources": [], "links": []})
@@ -561,14 +580,21 @@ def included_prefixes(root, source, cache):
     return cache.setdefault(source, found)
 
 
+def in_model_test_tree(directory):
+    """True for a model's own test tree, src/models/<model>/tests/."""
+    parts = Path(directory).parts
+    return len(parts) >= 4 and parts[:2] == ("src", "models") and parts[3] == "tests"
+
+
 def target_ownership(root):
     """Audit library.json ownership against the real CMake target graph.
 
     Returns (libraries, edges, violations). A target depends on a library when
     it links the library target, compiles a file below the library directory,
     or includes a header from it. Every such target declared outside that
-    directory must be claimed by the manifest, except targets declared under
-    tests/models/<model>/, which stay with the model test tree.
+    directory must be claimed by the manifest; a model's own tests under
+    src/models/<model>/tests/ are inside it. A helper-registered target is
+    attributable only in a model's test tree.
     """
     _, targets = cmake_tables(root)
     libraries, violations = library_manifests(root)
@@ -580,7 +606,7 @@ def target_ownership(root):
     includes, edges, dependents = {}, set(), set()
     for target, info in sorted(targets.items()):
         outside_test_trees = [path for path in info["files"]
-                              if not Path(path).parent.as_posix().startswith("tests/models/")]
+                              if not in_model_test_tree(Path(path).parent.as_posix())]
         if "$" in target:
             if outside_test_trees:
                 violations.append(f"{outside_test_trees[0]}: {target} is registered through a "
@@ -609,7 +635,7 @@ def target_ownership(root):
                          for reason in dict.fromkeys(reasons))
             dependents.add((name, target))
             claim = library["claims"].get(target)
-            if claim is None and not declaring.startswith("tests/models/"):
+            if claim is None:
                 violations.append(f"{info['file']}: {target} depends on {library['name']} "
                                   f"({'; '.join(reasons[:2])}) but {library['manifest']} "
                                   "does not claim it")
@@ -727,14 +753,7 @@ def layer_rule_violations(report, rule):
 def model_name_from_path(owner):
     """Extract model directory name from an owner string."""
     if owner.startswith("models/"):
-        return owner[len("models/"):]
-    if owner.startswith("tests/models/"):
-        sub = owner[len("tests/models/"):]
-        if sub.startswith("minimax_h3"):
-            return "minimax_h3"
-        if "/" in sub:
-            return sub.split("/")[0]
-        return sub
+        return owner[len("models/"):].split("/")[0]
     return None
 
 
@@ -744,6 +763,11 @@ ENGINE_OWNERS = ("src/runtime/", "src/protocol", "src/formats", "src/platform")
 def is_engine(owner):
     """True for the runtime, protocol, format and platform layers (not src/runtime/mem)."""
     return owner.startswith(ENGINE_OWNERS) and owner != "src/runtime/mem"
+
+
+def is_model_test(owner):
+    """The owner of a model's test tree, src/models/<model>/tests/."""
+    return owner.startswith("models/") and owner.endswith("/tests")
 
 
 def classify_edge(owner, dep, root=None):
@@ -768,13 +792,15 @@ def classify_edge(owner, dep, root=None):
 
     m_owner = model_name_from_path(owner)
     m_dep = model_name_from_path(dep)
+    model_test = is_model_test(owner)
+    production_model = owner.startswith("models/") and not model_test
 
     # 1. STRICT BOUNDARY VIOLATIONS
     if is_engine(owner) and (dep.startswith("models/") or dep.startswith("families/")):
         return ("FAIL", "❌", "engine boundary violation (runtime includes model/family)")
-    if (owner.startswith(("models/", "families/", "src/ext")) or is_engine(owner) or owner.startswith("include/gufo/ext")) and dep == "src/cli":
+    if (production_model or owner.startswith(("families/", "src/ext")) or is_engine(owner) or owner.startswith("include/gufo/ext")) and dep == "src/cli":
         return ("FAIL", "❌", "serving boundary violation (engine/extension includes CLI)")
-    if owner.startswith("models/") and is_engine(dep):
+    if production_model and is_engine(dep):
         return ("FAIL", "❌", "model engine boundary violation (production model includes runtime/platform)")
     if owner == "src/cli" and m_dep in migrated:
         return ("FAIL", "❌", f"extension boundary violation (CLI includes migrated extension {m_dep})")
@@ -782,15 +808,13 @@ def classify_edge(owner, dep, root=None):
     # 2. LEGACY COUPLING / PENDING RFC MIGRATION
     if owner == "src/cli" and dep.startswith("models/"):
         return ("WARN", "⚠️ ", "legacy model in CLI (pending RFC migration)")
-    if owner.startswith("models/") and dep.startswith("models/") and m_owner != m_dep:
+    if production_model and dep.startswith("models/") and m_owner != m_dep:
         return ("WARN", "⚠️ ", "cross-model include (unisolated model boundary)")
-    if owner.startswith("tests/models/") and dep.startswith("models/") and m_owner != m_dep:
-        if m_owner == "qwen27b" and m_dep == "qwen":
-            return ("WARN", "⚠️ ", "cross-model test coupling (qwen27b tests reuse base qwen)")
+    if model_test and dep.startswith("models/") and m_owner != m_dep:
         return ("WARN", "⚠️ ", f"cross-model test coupling ({m_owner} tests include {m_dep})")
-    if owner.startswith("tests/models/") and dep.startswith("tests/models/") and m_owner != m_dep:
+    if model_test and is_model_test(dep) and m_owner != m_dep:
         return ("WARN", "⚠️ ", f"cross-model test coupling ({owner} includes {dep})")
-    if owner.startswith("tests/") and not owner.startswith(("tests/models/", "tests/families")) and dep.startswith("models/"):
+    if owner.startswith("tests/") and not owner.startswith("tests/families") and dep.startswith("models/"):
         return ("WARN", "⚠️ ", "component test depends directly on unmigrated model")
     if owner == "tests/support" and dep == "src/cli":
         return ("WARN", "⚠️ ", "test support includes CLI headers")
@@ -800,15 +824,15 @@ def classify_edge(owner, dep, root=None):
         return ("OK", "✅", "test -> own model")
     if owner.startswith("models/") and dep.startswith("families/"):
         return ("OK", "✅", "model -> shared family library")
-    if owner.startswith("tests/") and dep in {"tests/support", "tests/fixtures"}:
+    if (owner.startswith("tests/") or model_test) and dep in {"tests/support", "tests/fixtures"}:
         return ("OK", "✅", "test -> test support")
-    if owner.startswith("tests/") and "golden_helpers" in dep:
+    if (owner.startswith("tests/") or model_test) and "golden_helpers" in dep:
         return ("OK", "✅", "test -> shared golden helper")
     if owner == "src/cli" and (is_engine(dep) or dep in {"src/runtime/mem", "src/ext", "src/tooling", "configuration", "families/qwen"}):
         return ("OK", "✅", "serving -> engine/infra")
     if (is_engine(owner) or owner in {"src/ext", "src/tooling"}) and (is_engine(dep) or dep == "configuration"):
         return ("OK", "✅", "engine layer -> core")
-    if owner.startswith("tests/") and (is_engine(dep) or dep in {"src/runtime/mem", "src/cli", "src/ext", "src/tooling", "families/qwen"}):
+    if (owner.startswith("tests/") or model_test) and (is_engine(dep) or dep in {"src/runtime/mem", "src/cli", "src/ext", "src/tooling", "families/qwen"}):
         return ("OK", "✅", "test -> engine component")
     if owner == "configuration" or dep == "configuration":
         return ("OK", "✅", "build/manifest reference")

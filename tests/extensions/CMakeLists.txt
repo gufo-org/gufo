@@ -184,7 +184,7 @@ set_tests_properties(ext_runtime_neutral_contracts_test PROPERTIES
   LABELS "cpu;extensions")
 
 # An image extension using a registered text model as its encoder sees only
-# this public contract; see tests/models/qwen/hip for the Qwen numerics.
+# this public contract; see src/models/qwen/tests/hip for the Qwen numerics.
 add_executable(ext_text_hidden_states_contract_test
   ext_text_hidden_states_contract_test.cpp)
 target_link_libraries(ext_text_hidden_states_contract_test PRIVATE

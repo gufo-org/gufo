@@ -9,7 +9,7 @@ The reference is the official `encoding_qwen4.py` encoder with the original
       -c python3 tools/qwen-flash/qwen4_chat_goldens.py DIR
 
 DIR holds `encoding_qwen4.py`, `tiktoken.model` and `tokenizer_config.json`.
-Every case here is mirrored in tests/models/qwen/tokenization/
+Every case here is mirrored in src/models/qwen/tests/tokenization/
 chat_template_test.cpp (TestQwen4EncodingGoldens).
 """
 

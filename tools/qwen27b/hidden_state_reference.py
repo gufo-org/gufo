@@ -8,7 +8,7 @@ fixed, MOSS-Image-framed prompts and records per token:
 - the same rows after the checkpoint's final norm, and
 - the final norm's effective per-channel scale and epsilon.
 
-tests/models/qwen/hip/text_hidden_states_test.cpp (GUFO_QWEN_HIDDEN_REFERENCE)
+src/models/qwen/tests/hip/text_hidden_states_test.cpp (GUFO_QWEN_HIDDEN_REFERENCE)
 compares Gufo's Qwen adapter with the first and, after applying the norm once
 itself, with the second. Token IDs are stored, so both sides encode identical
 inputs. No download is implicit: pass local directories. The default float32

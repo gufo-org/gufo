@@ -13,7 +13,8 @@ PRs without stored data:
   on the older ones; near 0.5 the ranking is noise.
 - Fix rate: per component, lines later blamed by fixes per 1000 lines changed.
 - Blast radius: components and models that include a touched component.
-- Checks: CTest tests of the mirrored tests/<layer>/<component>/ directories,
+- Checks: CTest tests of the mirrored tests/<layer>/<component>/ directories
+  (a model's own src/models/<model>/tests/),
   functional suites from tests/functional/impact.py, and reviewed checks from
   tools/ci/review-checks.json.
 
@@ -286,23 +287,33 @@ def cmake_tests(root=ROOT):
     """Map each CTest name to its test sources and labels."""
     executables, tests, labels = {}, {}, collections.defaultdict(set)
     files = [root / "CMakeLists.txt", *root.glob("cmake/*.cmake"), *root.glob("tests/**/CMakeLists.txt"),
-             *root.glob("src/**/CMakeLists.txt")]
+             *root.glob("src/**/CMakeLists.txt"), *root.glob("src/models/*/extension.cmake")]
     parsed = []
     for cmake in files:
         text = re.sub(r"#[^\n]*", "", cmake.read_text(errors="ignore"))
         here = cmake.parent.relative_to(root).as_posix()
 
-        def resolve(token, here=here):
+        # extension.cmake paths are relative to the extension root, even tests/.
+        extension = cmake.name == "extension.cmake"
+
+        def resolve(token, here=here, extension=extension):
             for prefix in ("${PROJECT_SOURCE_DIR}/", "${CMAKE_SOURCE_DIR}/"):
                 if token.startswith(prefix):
                     return token[len(prefix):]
             if token.startswith("${CMAKE_CURRENT_SOURCE_DIR}/"):
                 token = token.split("/", 1)[1]
                 return token if here == "." else f"{here}/{token}"
-            return token if here == "." or token.startswith(("tests/", "src/")) else f"{here}/{token}"
+            if here == "." or (not extension and token.startswith(("tests/", "src/"))):
+                return token
+            return f"{here}/{token}"
 
         for name, body in re.findall(r"add_executable\(\s*(\S+)\s+([^)]*)\)", text):
             executables[name] = {resolve(t) for t in body.split() if "." in t}
+        # gufo_extension_target(NAME <name> SOURCES ... LINK_LIBRARIES ...) in extension.cmake
+        for name, body in re.findall(r"\bgufo_extension_target\(\s*NAME\s+(\S+)\s+([^)]*)\)", text):
+            sources = re.search(r"\bSOURCES\s+(.*?)(?:\b[A-Z][A-Z_]+\b\s|$)", body, re.S)
+            executables[name] = {resolve(t) for t in (sources[1].split() if sources else ())
+                                 if "." in t}
         # gufo_add_test(<name> SOURCES ... LABELS ...) (cmake/GufoTests.cmake)
         for name, body in re.findall(r"\bgufo_add_test\(\s*([\w.-]+)\s+([^)]*)\)", text):
             sections, key = collections.defaultdict(list), None
@@ -317,7 +328,7 @@ def cmake_tests(root=ROOT):
         parsed.append((text, resolve))
     for text, resolve in parsed:
         for name, body in re.findall(r"add_test\(\s*NAME\s+(\S+)\s+COMMAND\s+([^)]*)\)", text):
-            if name.startswith("${"):  # a helper's own registration
+            if "${" in name:  # a helper's own registration
                 continue
             sources = set()
             for token in body.split():
@@ -335,7 +346,11 @@ def cmake_tests(root=ROOT):
 
 
 def mirror(name):
+    """The test directory of a component; a model keeps its tests in src/models/<model>/tests/."""
+    if name.startswith("src/models/"):
+        return name + "/tests/"
     return "tests/" + name[len("src/"):] + "/" if name.startswith("src/") else None
+
 
 
 def component_tests(names, tests):

@@ -891,7 +891,6 @@
       "priority": 20,
       "paths": [
         "src/models/minimax_h3/**",
-        "tests/models/minimax_h3*",
         "tools/h3/**",
         "tools/gufo/h3*",
         "tests/cli/video/**",
@@ -907,8 +906,6 @@
       "paths": [
         "src/models/qwen/**",
         "src/families/qwen/**",
-        "tests/models/qwen/**",
-        "tests/models/qwen27b/**",
         "tests/families/qwen/**"
       ],
       "owners": [
@@ -919,8 +916,7 @@
       "id": "private-flash-next",
       "priority": 20,
       "paths": [
-        "src/models/qwen38_flash_next/**",
-        "tests/models/qwen38_flash_next/**"
+        "src/models/qwen38_flash_next/**"
       ],
       "owners": [
         "flash-next-q4"
@@ -931,7 +927,6 @@
       "priority": 20,
       "paths": [
         "src/models/embedding_gemma2/**",
-        "tests/models/embedding_gemma2/**",
         "tests/fixtures/embedding_gemma2/**",
         "tools/models/embedding_gemma2/**",
         "src/serving/*/embedding*",
@@ -966,7 +961,6 @@
       "priority": 20,
       "paths": [
         "src/models/qwen3_tts/**",
-        "tests/models/qwen3_tts/**",
         "src/serving/*/tts*",
         "src/serving/*/audio_tts*",
         "src/protocol/speech_request/**",
@@ -983,7 +977,6 @@
       "priority": 20,
       "paths": [
         "src/models/qwen_image_21/**",
-        "tests/models/qwen_image_21/**",
         "tools/models/qwen_image_21/**",
         "src/serving/*/image*",
         "src/serving/*/sdapi*",
@@ -1199,7 +1192,6 @@
       "priority": 20,
       "paths": [
         "src/models/yue2/**",
-        "tests/models/yue2/**",
         "src/ext/audio_generation*",
         "include/gufo/ext/experimental/audio_generation.hpp",
         "src/serving/media/media_jobs*",
@@ -1248,8 +1240,7 @@
       "id": "private-qwen4-35b-a3b",
       "priority": 20,
       "paths": [
-        "src/models/qwen4_35b_a3b/**",
-        "tests/models/qwen4_35b_a3b/**"
+        "src/models/qwen4_35b_a3b/**"
       ],
       "owners": [
         "qwen4-35b-a3b-q4"

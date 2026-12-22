@@ -66,6 +66,15 @@ class ReviewRiskTest(unittest.TestCase):
         self.assertIn("cache_ledger_test", found["src/runtime/cache"])
         self.assertIn("json_test", found["src/formats/json"])
 
+    def test_model_tests_are_found(self):
+        # A model's tests live in src/models/<model>/tests/, registered by the
+        # root CMakeLists (host libraries) or by the model's extension.cmake.
+        tests = RISK.cmake_tests(ROOT)
+        found = RISK.component_tests(["src/models/minimax_h3", "src/models/inkling2"], tests)
+        self.assertIn("minimax_h3_runtime_test", found["src/models/minimax_h3"])
+        self.assertIn("inkling2.text_lora", found["src/models/inkling2"])
+        self.assertIn("inkling2.probe", found["src/models/inkling2"])
+
     def test_crates_of_changed_paths(self):
         crates = RISK.touched_crates(["src/protocol/chat_request/src/lib.rs",
                                       "src/runtime/constraint/json_schema/src/lib.rs",

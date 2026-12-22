@@ -388,6 +388,40 @@ qwen::Real real;
             self.assertEqual(violations, [])
             self.assertIn("demo <- probe_test (links gufo_demo)", edges)
 
+    def test_target_ownership_reads_gufo_add_test(self):
+        # gufo_add_test declares a target: its LIBS are link edges, and a
+        # model's own tests/ directory needs no claim.
+        files = {
+            "src/models/demo/demo.cpp": "int demo() { return 1; }\n",
+            "src/models/demo/library.json": json.dumps({
+                "schema": 1, "name": "demo", "target": "gufo_demo", "kind": "static",
+                "purpose": "Demo model."}),
+            "src/models/demo/CMakeLists.txt":
+                "add_library(gufo_demo STATIC demo.cpp)\n",
+            "src/models/demo/tests/CMakeLists.txt": (
+                "gufo_add_test(demo_own_test SOURCES own_test.cpp LIBS gufo_demo\n"
+                "  LABELS cpu)\n"),
+            "src/models/demo/tests/own_test.cpp": "int main() {}\n",
+            "tests/tools/probe_test.cpp": "int main() {}\n",
+            "CMakeLists.txt": (
+                "add_subdirectory(src/models/demo)\n"
+                "add_subdirectory(src/models/demo/tests)\n"
+                "gufo_add_test(probe_test SOURCES tests/tools/probe_test.cpp\n"
+                "  LIBS gufo_demo LABELS cpu SKIP_RETURN_CODE 77)\n"),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, content in files.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content)
+            _, edges, violations = ISOLATION.target_ownership(root)
+            self.assertEqual(violations, [
+                "CMakeLists.txt: probe_test depends on demo (links gufo_demo) but "
+                "src/models/demo/library.json does not claim it"])
+            self.assertIn("demo <- probe_test (links gufo_demo)", edges)
+            self.assertFalse(any("demo_own_test" in edge for edge in edges), edges)
+
     def test_target_ownership_rejects_unrelated_claim(self):
         with tempfile.TemporaryDirectory(prefix="card08-") as directory:
             root = Path(directory)
@@ -496,13 +530,26 @@ qwen::Real real;
             "src/models/demo/demo.cpp": "int demo() { return 1; }\n",
             "src/models/demo/library.json": json.dumps(manifest),
             "src/models/demo/CMakeLists.txt": "add_library(gufo_demo STATIC demo.cpp)\n",
-            "tests/models/demo/model_test.cpp": "int main() {}\n",
-            "tests/models/demo/CMakeLists.txt": (
+            "src/models/demo/tests/model_test.cpp": "int main() {}\n",
+            # A helper is attributable in the model's own test tree.
+            "src/models/demo/tests/CMakeLists.txt": (
+                "function(demo_test target source)\n"
+                "  add_executable(${target} ${source})\n"
+                "endfunction()\n"
                 "add_executable(demo_model_test model_test.cpp)\n"
                 "target_link_libraries(demo_model_test PRIVATE gufo_demo)\n"),
+            # Another model's test tree must claim what it takes from demo.
+            "src/models/other/library.json": json.dumps({
+                "schema": 1, "name": "other", "target": "gufo_other", "kind": "static",
+                "purpose": "Other model."}),
+            "src/models/other/tests/cross_test.cpp": "int main() {}\n",
+            "src/models/other/tests/CMakeLists.txt": (
+                "add_executable(other_cross_test cross_test.cpp)\n"
+                "target_link_libraries(other_cross_test PRIVATE gufo_demo)\n"),
             "CMakeLists.txt": (
                 "add_subdirectory(src/models/demo)\n"
-                "add_subdirectory(tests/models/demo)\n"),
+                "add_subdirectory(src/models/demo/tests)\n"
+                "add_subdirectory(src/models/other/tests)\n"),
         }
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -511,12 +558,14 @@ qwen::Real real;
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content)
             _, edges, violations = ISOLATION.target_ownership(root)
-            # tests/models/<model>/ stays with the model test tree, so the only
-            # finding is the claim that no longer matches a real target.
-            self.assertEqual(violations,
-                             ["src/models/demo/library.json: claimed target gone_test "
-                              "does not exist"])
-            self.assertIn("demo <- demo_model_test (links gufo_demo)", edges)
+            # src/models/demo/tests/ is inside demo, so its target needs no
+            # claim and is no edge; the other model's test does need one.
+            self.assertEqual(violations, [
+                "src/models/demo/library.json: claimed target gone_test does not exist",
+                "src/models/other/tests/CMakeLists.txt: other_cross_test depends on demo "
+                "(links gufo_demo) but src/models/demo/library.json does not claim it"])
+            self.assertIn("demo <- other_cross_test (links gufo_demo)", edges)
+            self.assertFalse(any("demo_model_test" in edge for edge in edges), edges)
 
     def test_repository_satisfies_target_ownership(self):
         # The model, comparison and eval tiers have their own targets.
@@ -542,8 +591,11 @@ qwen::Real real;
             # Serving reaching a model is the cli-and-serving-exclude-models rule, not this one.
             "src/serving/text/inference_backend.cpp":
                 '#include "src/models/deepseek/engine.hpp"\n',
-            # Model test executables in src/models/ must not reach serving either.
+            # A model's test tree may drive serving (models-exclude-cli-and-serving
+            # is production-only); production model code may not.
             "src/models/qwen3_asr/tests/audio_api_test.cpp":
+                '#include "src/serving/api/api_routes.hpp"\n',
+            "src/models/qwen3_asr/engine.cpp":
                 '#include "src/serving/api/api_routes.hpp"\n',
             # CLI test executables under tests/ keep reaching serving directly.
             "tests/cli/scheduler_test.cpp":
@@ -555,17 +607,20 @@ qwen::Real real;
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content)
-            violations = rule_violations("runtime-excludes-cli-and-serving",
-                                         ISOLATION.inventory(root))
+            inventory = ISOLATION.inventory(root)
+            violations = rule_violations("runtime-excludes-cli-and-serving", inventory)
+            model_violations = rule_violations("models-exclude-cli-and-serving", inventory)
         # The family header reached through `../http.hpp` is itself reported, so
         # the parent-relative edge to it is not a serving edge.
         self.assertEqual(violations, [
             "include/gufo/ext/serving.hpp:1: src/cli/serve/scheduler.hpp",
             "src/ext/runtime.cpp:1: src/cli/serve/scheduler.hpp",
             "src/families/qwen/http.hpp:1: src/serving/api/api_routes.hpp",
-            "src/models/deepseek/engine.cpp:1: src/cli/serve/serve.hpp",
-            "src/models/qwen3_asr/tests/audio_api_test.cpp:1: src/serving/api/api_routes.hpp",
             "src/runtime/cache/pool.cpp:1: src/cli/serve/scheduler.hpp",
+        ])
+        self.assertEqual(model_violations, [
+            "src/models/deepseek/engine.cpp:1: src/cli/serve/serve.hpp",
+            "src/models/qwen3_asr/engine.cpp:1: src/serving/api/api_routes.hpp",
         ])
 
     def test_platform_is_lowest_blocks_includes_from_higher_layers(self):
@@ -604,7 +659,6 @@ qwen::Real real;
             "include/gufo/ext/json.hpp": "struct ExtJson {};\n",
             # Test files are exempt from this rule; they use gufo_test_support.
             "src/models/demo/tests/demo_test.cpp": '#include "src/formats/json/cpp/json.hpp"\n',
-            "tests/models/demo/other_test.cpp": '#include "src/formats/json/cpp/json.hpp"\n',
         }
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -732,21 +786,28 @@ qwen::Real real;
         # Legacy coupling / pending migrations
         status, icon, _ = ISOLATION.classify_edge("src/cli", "models/qwen")
         self.assertEqual((status, icon), ("WARN", "⚠️ "))
-        status, icon, _ = ISOLATION.classify_edge("tests/models/qwen38_flash_next", "tests/models/qwen27b")
+        status, icon, _ = ISOLATION.classify_edge("models/qwen38_flash_next/tests", "models/qwen/tests")
         self.assertEqual((status, icon), ("WARN", "⚠️ "))
         status, icon, _ = ISOLATION.classify_edge("tests/cli", "models/deepseek41flash")
         self.assertEqual((status, icon), ("WARN", "⚠️ "))
 
         # Compliant / expected
-        status, icon, _ = ISOLATION.classify_edge("tests/models/qwen3_tts", "models/qwen3_tts")
+        status, icon, _ = ISOLATION.classify_edge("models/qwen3_tts/tests", "models/qwen3_tts")
         self.assertEqual((status, icon), ("OK", "✅"))
+        # A model's tests may include runtime and serving; its production code may not.
+        status, icon, _ = ISOLATION.classify_edge("models/qwen/tests", "src/serving")
+        self.assertEqual((status, icon), ("OK", "✅"))
+        status, icon, _ = ISOLATION.classify_edge("models/qwen/tests", "src/runtime/hip")
+        self.assertEqual((status, icon), ("OK", "✅"))
+        status, icon, _ = ISOLATION.classify_edge("models/qwen", "src/runtime/hip")
+        self.assertEqual((status, icon), ("FAIL", "❌"))
         status, icon, _ = ISOLATION.classify_edge("models/qwen", "families/qwen")
         self.assertEqual((status, icon), ("OK", "✅"))
         status, icon, _ = ISOLATION.classify_edge("src/cli", "src/runtime/cache")
         self.assertEqual((status, icon), ("OK", "✅"))
         status, icon, _ = ISOLATION.classify_edge("models/deepseek41flash", "src/runtime/mem")
         self.assertEqual((status, icon), ("OK", "✅"))
-        status, icon, _ = ISOLATION.classify_edge("tests/models/qwen38_flash_next", "tests/support")
+        status, icon, _ = ISOLATION.classify_edge("models/qwen38_flash_next/tests", "tests/support")
         self.assertEqual((status, icon), ("OK", "✅"))
 
 

@@ -13,8 +13,12 @@ enforces the mirror.
 - A reference implementation, fake or fixture used by one component's tests
   stays beside them. One shared by several components goes in `support/`;
   data files go in `fixtures/`.
+- A model's tests live with the model, in `src/models/<model>/tests/`, so an
+  extension stays self-contained; its data files go in
+  `src/models/<model>/tests/fixtures/`. Fixtures that functional suites also
+  read stay in `tests/fixtures/`.
 - Directories that do not mirror `src/`:
-  - `models/` and `families/`: per-model and per-family tests.
+  - `families/`: per-family tests.
   - `extensions/`: the extension SDK, discovery and CMake contracts.
   - `functional/`: HTTP API functional and regression suites; see
     [functional/AGENTS.md](functional/AGENTS.md).

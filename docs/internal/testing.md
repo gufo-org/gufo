@@ -602,9 +602,8 @@ admit a change.
 Golden artifacts record immutable model and oracle revisions, file hashes,
 tokenizer/template identity, prompt/token-stream hashes, dtypes, parameters,
 and schema version. New large tensor/logit dumps stay outside Git; the
-MiniMax H3 encoder and vision dumps in `tests/fixtures/minimax_h3` predate
-this rule and stay. Keep small
-independent fixtures and concise results needed to reproduce qualification;
+MiniMax H3 encoder and vision dumps in `src/models/minimax_h3/tests/fixtures`
+predate this rule and stay. Keep small independent fixtures and concise results needed to reproduce qualification;
 see [benchmark artifact retention](benchmarks.md).
 
 ## Matched-token and layer comparisons

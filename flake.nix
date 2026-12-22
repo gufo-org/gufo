@@ -272,7 +272,7 @@
             ];
             files = [
               "src/models/minimax_h3/MINIMAX_H3_FL2VA_BF16.source-manifest.json"
-              "tests/fixtures/minimax_h3/quality-contract-v1.json"
+              "src/models/minimax_h3/tests/fixtures/quality-contract-v1.json"
               "tests/tools/h3_cache_control_test.py"
               "tests/tools/h3_denoiser_golden_test.py"
               "tests/tools/h3_latent_quality_test.py"

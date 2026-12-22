@@ -52,7 +52,6 @@
       "priority": 20,
       "paths": [
         "src/models/yue2/**",
-        "tests/models/yue2/**",
         "src/ext/audio_generation*",
         "include/gufo/ext/experimental/audio_generation.hpp",
         "src/serving/media/media_jobs*",

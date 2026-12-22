@@ -3,7 +3,7 @@
 **BF16 FL2VA passes the frozen component checks; full-video perceptual quality
 is not qualified.** Independent teachers follow the released
 [Diffusers implementation](https://github.com/huggingface/diffusers/tree/fe15005a333d1270b490e4885a6ea13b66b1092a).
-The [quality contract](../../../../tests/fixtures/minimax_h3/quality-contract-v1.json)
+The [quality contract](../../../../src/models/minimax_h3/tests/fixtures/quality-contract-v1.json)
 binds weights, inputs, shapes and thresholds.
 
 | Boundary versus independent teacher | Relative L2 | Relative maximum error |
@@ -50,10 +50,10 @@ nix develop -c ctest --preset gpu-full -R '^minimax_h3_dit_analytic$' \
   --no-tests=error --output-on-failure
 ```
 
-Real-weight [block](../../../../tests/fixtures/minimax_h3/dit-block0-oracle-v1.json),
-[denoiser](../../../../tests/fixtures/minimax_h3/denoiser-oracle-v1.json),
-[video](../../../../tests/fixtures/minimax_h3/video-vae-oracle-v1.json) and
-[audio](../../../../tests/fixtures/minimax_h3/audio-vae-oracle-v1.json) manifests
+Real-weight [block](../../../../src/models/minimax_h3/tests/fixtures/dit-block0-oracle-v1.json),
+[denoiser](../../../../src/models/minimax_h3/tests/fixtures/denoiser-oracle-v1.json),
+[video](../../../../src/models/minimax_h3/tests/fixtures/video-vae-oracle-v1.json) and
+[audio](../../../../src/models/minimax_h3/tests/fixtures/audio-vae-oracle-v1.json) manifests
 define the external payloads; [model tools](../../../../tools/README.md)
 verify their hashes before comparison. Never loosen a ceiling for an optimization.
 
