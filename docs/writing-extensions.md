@@ -1,8 +1,6 @@
 # Writing an extension
 
-This guide takes you from the extension template to a model that others can
-build, trust and keep updated. It assumes you know C++ and the model you're
-porting; the [extension API](extension-api.md) has the contract details.
+This guide takes you from the extension template to a model that others can build, trust and keep updated. It assumes you know C++ and the model you're porting; the [extension API](extension-api.md) has the contract details, and the [add-model skill](../.agents/skills/add-model/SKILL.md) gives coding agents the full bring-up, optimization and benchmarking workflow.
 
 ## What an extension owns
 
@@ -68,9 +66,7 @@ Rename `template_model`, its targets and symbols, the provider ID and the
 artifact key together. The template only registers metadata; a model works once
 you implement a capability and prove it with tests.
 
-The [LFM3 extension](https://github.com/gufo-org/lfm3-gufo-extension) is a
-complete example, with text, speech recognition, speech synthesis and decision
-providers that share one backbone.
+The [LFM3 extension](https://github.com/gufo-org/lfm3-gufo-extension) is a complete example, with text, speech recognition, speech synthesis and decision providers that share one backbone. For agent-assisted ports, use the [add-model](../.agents/skills/add-model/SKILL.md), [roofline](../.agents/skills/roofline/SKILL.md), [optimize-kernel](../.agents/skills/optimize-kernel/SKILL.md), [optimize-npu](../.agents/skills/optimize-npu/SKILL.md) and [benchmark-model](../.agents/skills/benchmark-model/SKILL.md) skills.
 
 ## The manifest
 
