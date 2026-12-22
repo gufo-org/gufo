@@ -968,6 +968,13 @@ if (BUILD_TESTING)
     ARGS --suite-marker seven
     LABELS cpu test-support
     DISCOVER)
+  # A filter that matches no case fails, so a stale case list cannot pass.
+  add_test(NAME test_main_unmatched_case_test
+    COMMAND test_main_test --test-case=NoSuchCase --case-sensitive=true
+      --suite-marker seven
+    WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
+  set_tests_properties(test_main_unmatched_case_test PROPERTIES
+    LABELS "cpu;test-support" WILL_FAIL TRUE)
 
   add_subdirectory(tests/runtime/cache)
   add_subdirectory(tests/runtime/sched)

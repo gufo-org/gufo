@@ -33,6 +33,9 @@ std::vector<std::string (*)()>& AfterEachChecks() {
 }
 
 bool g_after_each_failed = false;
+// Cases that passed the filters of the last run; -1 when nothing ran (a
+// query such as --list-test-cases).
+int g_selected_cases = -1;
 
 // Runs the AfterEachCase checks when doctest finishes a case.
 class AfterEachListener final : public doctest::IReporter {
@@ -40,7 +43,9 @@ public:
   explicit AfterEachListener(const doctest::ContextOptions&) {}
   void report_query(const doctest::QueryData&) override {}
   void test_run_start() override {}
-  void test_run_end(const doctest::TestRunStats&) override {}
+  void test_run_end(const doctest::TestRunStats& stats) override {
+    g_selected_cases = static_cast<int>(stats.numTestCasesPassingFilters);
+  }
   void test_case_start(const doctest::TestCaseData& data) override {
     name_ = data.m_name;
   }
@@ -106,5 +111,14 @@ int main(int argc, char** argv) {
   }
   doctest::Context context(argc, argv);
   const int result = context.run();
-  return result != 0 ? result : gufo::test::g_after_each_failed ? 1 : 0;
+  if (result != 0) {
+    return result;
+  }
+  // A CTest entry names one case: if no case matches it (a stale case list),
+  // the entry must fail rather than pass without running anything.
+  if (gufo::test::g_selected_cases == 0) {
+    std::cerr << "no test case matches the filters\n";
+    return 1;
+  }
+  return gufo::test::g_after_each_failed ? 1 : 0;
 }
