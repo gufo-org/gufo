@@ -114,7 +114,18 @@ Each model's results live in one file,
 gufo.blog/benchmarks publishes from `main`: a push to `main` that changes a
 results file or the benchmark schemas sends the `gufo-benchmarks` dispatch
 (`.github/workflows/benchmarks-website.yml`), and gufo-org/website syncs the
-pages from that revision. It holds:
+pages from that revision.
+
+A **Loom package**, a model loom-fun publishes on Hugging Face that Gufo's
+core `loom` extension serves, keeps its file in
+`docs/internal/loom/<package>/benchmarks.json`, with a rendered
+`BENCHMARKS.md` beside it. Its `model.package` names the package's Hugging Face
+`repo` and the `revision` measured, so the website can show the results on the
+package's catalogue entry. `tools/ci/check-benchmarks.py` checks these files
+like the models' files. The release freshness gate does not cover them: a
+package's numbers follow its revision, not Gufo's `src/models/loom/` code.
+
+A results file holds:
 
 - `model`: id (the directory name), name, category, summary, optional
   `short`, `format`, `notes` and `variants`, `sources`, the path globs of the

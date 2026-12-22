@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Validate every docs/internal/models/*/benchmarks.json and check that BENCHMARKS.md is rendered from it.
 
+Loom packages, which Gufo's loom extension serves, keep theirs in
+docs/internal/loom/<package>/ and are checked the same way.
+
 Checks the metric registry (schemas/benchmark-metrics.json), each model's
 results against it and the contract rules, that no raw evidence is in the
 repository (inline in benchmarks.json or under artifacts/evidence/), that
@@ -243,9 +246,9 @@ def main(argv: list[str] | None = None) -> int:
     registry = bench.load_registry(bench.registry_path(root))
     errors = [f"schemas/benchmark-metrics.json: {p}" for p in bench.validate_registry(registry)]
     notices: list[str] = []
-    models_root = root / "docs" / "internal" / "models"
-    models = sorted(p.parent for p in models_root.glob("*/benchmarks.json"))
-    unrecorded = [p for p in sorted(models_root.glob("*/BENCHMARKS.md"))
+    roots = [root / "docs" / "internal" / "models", root / "docs" / "internal" / "loom"]
+    models = sorted(p.parent for r in roots for p in r.glob("*/benchmarks.json"))
+    unrecorded = [p for r in roots for p in sorted(r.glob("*/BENCHMARKS.md"))
                   if p.parent not in models and bench.marker_ids(p.read_text(encoding="utf-8"))]
     if args.model:
         models = [m for m in models if m.name in args.model]

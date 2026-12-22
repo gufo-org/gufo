@@ -33,7 +33,8 @@ except ImportError:  # hosted checks have no jsonschema
 
 REGISTRY = bench.load_registry()
 SCHEMA = json.loads(bench.schema_path().read_text(encoding="utf-8"))
-MODELS = sorted((ROOT / "docs" / "internal" / "models").glob("*/benchmarks.json"))
+# Gufo's own models, and the Loom packages its loom extension serves.
+MODELS = sorted(p for d in ("models", "loom") for p in (ROOT / "docs" / "internal" / d).glob("*/benchmarks.json"))
 HOST = "f" * 64
 CPU = "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S"
 
@@ -114,6 +115,13 @@ class ValidateTest(unittest.TestCase):
         if jsonschema is not None:
             self.assertEqual(schema_errors(document), [])
 
+    def test_loom_package_is_valid(self):
+        document = minimal()
+        document["model"]["package"] = {"repo": "loom-fun/demo-loom", "revision": "a" * 40}
+        self.assertEqual(bench.validate(document, REGISTRY), [])
+        if jsonschema is not None:
+            self.assertEqual(schema_errors(document), [])
+
     def assert_rejected(self, mutate, fragment: str, schema_too: bool = True):
         document = minimal()
         mutate(document)
@@ -139,6 +147,9 @@ class ValidateTest(unittest.TestCase):
             (lambda d: d["model"].update(highlights=[]), "model.highlights"),
             (lambda d: d["model"].update(max_context=0), "model.max_context"),
             (lambda d: d["model"].update(max_nodes=0), "model.max_nodes"),
+            (lambda d: d["model"].update(package={"repo": "loom-fun/demo-loom"}), "model.package"),
+            (lambda d: d["model"].update(package={"repo": "demo", "revision": "a" * 40}), "model.package"),
+            (lambda d: d["model"].update(package={"repo": "loom-fun/demo-loom", "revision": "main"}), "model.package"),
             (lambda d: d["suites"][0].update(retired={}), "retired"),
         ]
         for mutate, fragment in cases:

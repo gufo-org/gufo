@@ -1,0 +1,398 @@
+{
+  "schema": "gufo-benchmarks/2",
+  "model": {
+    "id": "nemochonk-nano-95b-a7b-preview",
+    "name": "NemoChonk Nano 95B-A7B Preview (Loom)",
+    "short": "NemoChonk Loom",
+    "category": "llm",
+    "class": "large-moe",
+    "summary": "The loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom Loom package served by Gufo's core loom extension. Not measured yet.",
+    "format": "Loom package (compiled chat program, tokenizer and kernels) over the Unsloth NemoChonk Nano 95B-A7B Preview GGUF",
+    "max_context": 1048576,
+    "sources": [
+      "src/models/loom/**"
+    ],
+    "package": {
+      "repo": "loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom",
+      "revision": "511734afafb9d92a3eac6d004f02a11179a0d79b"
+    },
+    "variants": {
+      "default": {
+        "label": "`loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom`"
+      }
+    },
+    "notes": [
+      "TODO: confirm the context the package serves; max_context is the base model's native context.",
+      "TODO: the package is tagged mtp; set model.drafter and add its drafter suites when Gufo serves it with MTP."
+    ]
+  },
+  "hosts": {},
+  "engines": {
+    "gufo": {
+      "name": "Gufo",
+      "role": "subject"
+    },
+    "llama.cpp": {
+      "name": "llama.cpp",
+      "role": "reference",
+      "homepage": "https://github.com/ggml-org/llama.cpp"
+    }
+  },
+  "runs": {},
+  "suites": [
+    {
+      "id": "single-ar",
+      "title": "Single user, autoregressive",
+      "fixed": {
+        "prompt_tokens": 2048,
+        "output_tokens": 128,
+        "concurrency": 1,
+        "mode": "ar"
+      },
+      "axes": [
+        "depth"
+      ],
+      "metrics": [
+        "prefill_tok_s",
+        "decode_tok_s"
+      ],
+      "compare": "llama.cpp",
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 0
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 4096
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 8192
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 12288
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 16384
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 32768
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 65536
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 131072
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 262144
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 524288
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 1000000
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 0
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 4096
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 8192
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 12288
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 16384
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 32768
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 65536
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 131072
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        }
+      ]
+    },
+    {
+      "id": "multi-ar",
+      "title": "Multiple users, autoregressive",
+      "fixed": {
+        "prompt_tokens": 2048,
+        "output_tokens": 128,
+        "context": 4096,
+        "mode": "ar"
+      },
+      "axes": [
+        "concurrency"
+      ],
+      "metrics": [
+        "aggregate_decode_tok_s"
+      ],
+      "compare": "llama.cpp",
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 6
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 1
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 2
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 4
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 6
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 8
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        }
+      ]
+    },
+    {
+      "id": "loading",
+      "title": "Loading time",
+      "fixed": {
+        "context": 262144,
+        "concurrency": 1
+      },
+      "axes": [
+        "model_variant"
+      ],
+      "metrics": [
+        "load_ready_s"
+      ],
+      "compare": "llama.cpp",
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "model_variant": "default"
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "model_variant": "default"
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        }
+      ]
+    },
+    {
+      "id": "memory",
+      "title": "Memory occupation",
+      "fixed": {
+        "context": 133121,
+        "mode": "ar",
+        "concurrency": 1
+      },
+      "axes": [
+        "workload"
+      ],
+      "metrics": [
+        "peak_device_memory_bytes"
+      ],
+      "compare": "llama.cpp",
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "workload": "16K prefix, pp4096 + tg128"
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "workload": "pp2048 + tg128"
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "workload": "16K prefix, pp4096 + tg128"
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "workload": "pp2048 + tg128"
+          },
+          "status": "todo",
+          "reason": "TODO: measure loom-fun/NemoChonk-Nano-95B-A7B-Preview-loom at 511734a with tools/bench/model-bench.py."
+        }
+      ]
+    }
+  ]
+}

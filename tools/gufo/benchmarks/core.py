@@ -28,6 +28,7 @@ KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 MODEL_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 PATCH_ID_RE = re.compile(r"^[0-9a-f]{40}$")
+PACKAGE_REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 # Paths a benchmark run does not measure, defined once: the code patch-id
 # leaves them out and the PR gate ignores changes to them. Top-level
@@ -764,6 +765,14 @@ def validate(document: Any, registry: dict[str, Any], *, model_dir: str | None =
         problems.append(f"model.class: unknown class {model['class']!r}")
     if "max_nodes" in model and not (_count(model["max_nodes"]) and model["max_nodes"] >= 1):
         problems.append("model.max_nodes: must be a positive integer (machines)")
+    if "package" in model:
+        # A Loom package (docs/internal/loom/<package>/): its Hugging Face repository and the revision measured.
+        package = model["package"]
+        if (not isinstance(package, dict) or set(package) != {"repo", "revision"}
+                or not (isinstance(package["repo"], str) and PACKAGE_REPO_RE.fullmatch(package["repo"]))
+                or not (isinstance(package["revision"], str) and PATCH_ID_RE.fullmatch(package["revision"]))):
+            problems.append("model.package: must be {\"repo\": \"<owner>/<name>\", \"revision\": "
+                            "\"<40-hex commit>\"}, the Hugging Face package measured")
     sources = model.get("sources")
     if sources is None:
         if require_sources:
