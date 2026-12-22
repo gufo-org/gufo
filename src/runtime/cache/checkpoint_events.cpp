@@ -279,10 +279,16 @@ void CheckpointEventLog::Forget(std::size_t keep) {
       former_.begin() + static_cast<std::ptrdiff_t>(former_.size() - keep);
   const std::unordered_set<ContentId, ContentHash> leaving(former_.begin(),
                                                            end);
+  const auto skip = [&](std::optional<ContentId>& link) {
+    if (link && leaving.contains(*link))
+      link = contents_.at(*link).link;
+  };
+  // Ancestors first, so every link then skips the leaving in one step.
+  for (const auto& id : FormerByDepth())
+    skip(contents_.at(id).link);
   for (auto& [id, content] : contents_) {
     (void)id;
-    while (content.link && leaving.contains(*content.link))
-      content.link = contents_.at(*content.link).link;
+    skip(content.link);
   }
   for (const auto& id : leaving) {
     const auto it = contents_.find(id);
@@ -544,17 +550,18 @@ void CheckpointEventSource::Stored(CheckpointTier tier, std::uint64_t internal,
       children = log.Adopt(id, link, known);
     }
     auto& held = content->second.tiers[static_cast<std::size_t>(tier)];
+    CheckpointEvent event;
+    // Allocated before the content is held, so a failure leaves no holder.
+    if (!children.empty())
+      event.children =
+          std::make_shared<const std::vector<ContentId>>(std::move(children));
     held.last_used_at = std::max(held.last_used_at, used_at);
     if (held.holders++)
       return;
     held.bytes = facts.bytes;
-    CheckpointEvent event;
     event.kind = CheckpointEventKind::kStored;
     event.id = id;
     event.parent = log.Retained(content->second.link);
-    if (!children.empty())
-      event.children =
-          std::make_shared<const std::vector<ContentId>>(std::move(children));
     event.depth = content->second.depth;
     event.tier = tier;
     event.bytes = facts.bytes;
