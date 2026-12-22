@@ -68,14 +68,20 @@ endfunction()
 # CTest lists the cases when it starts, and again only after <target> is
 # rebuilt, so adding a case needs no CMake rerun and the build never runs a
 # test binary. Call it again with another prefix to run the same cases with
-# other ARGS. Case names are matched exactly, so they should avoid the doctest
-# filter characters `*`, `?` and `,`.
+# other ARGS. Case names are matched exactly, so they must avoid the doctest
+# filter characters `*`, `?`, `,`, `;` and `\`. A suite whose cases cannot be
+# listed gets one failing test <prefix>.DISCOVERY_FAILED. Multi-config
+# generators get one case list per configuration, selected by `ctest -C`.
 function(gufo_discover_tests prefix)
   cmake_parse_arguments(PARSE_ARGV 1 arg "" "TARGET" "ARGS;LABELS;PROPERTIES")
   if(arg_UNPARSED_ARGUMENTS OR NOT arg_TARGET)
     message(FATAL_ERROR "gufo_discover_tests(${prefix}): needs TARGET, got ${arg_UNPARSED_ARGUMENTS}")
   endif()
-  set(include "${CMAKE_CURRENT_BINARY_DIR}/${prefix}_cases_include.cmake")
+  set(base "${CMAKE_CURRENT_BINARY_DIR}/${prefix}_cases")
+  get_property(multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+  if(multi_config)
+    set(base "${base}-$<CONFIG>")
+  endif()
   set(content "")
   foreach(variable IN ITEMS ARGS LABELS PROPERTIES)
     set(quoted "")
@@ -88,9 +94,20 @@ function(gufo_discover_tests prefix)
     "set(GUFO_DISCOVER_PREFIX [==[${prefix}]==])\n"
     "set(GUFO_DISCOVER_EXECUTABLE [==[$<TARGET_FILE:${arg_TARGET}>]==])\n"
     "set(GUFO_DISCOVER_DIRECTORY [==[${PROJECT_BINARY_DIR}]==])\n"
-    "set(GUFO_DISCOVER_LIST [==[${CMAKE_CURRENT_BINARY_DIR}/${prefix}_cases.cmake]==])\n"
+    "set(GUFO_DISCOVER_LIST [==[${base}.cmake]==])\n"
     "include([==[${PROJECT_SOURCE_DIR}/cmake/GufoDiscoverTests.cmake]==])\n")
-  file(GENERATE OUTPUT "${include}" CONTENT "${content}")
+  file(GENERATE OUTPUT "${base}_include.cmake" CONTENT "${content}")
+  set(include "${CMAKE_CURRENT_BINARY_DIR}/${prefix}_cases_include.cmake")
+  if(multi_config)
+    # One generated include per configuration: CTest reads the one -C names.
+    file(WRITE "${include}"
+      "set(gufo_discover_include \"${CMAKE_CURRENT_BINARY_DIR}/${prefix}_cases-\${CTEST_CONFIGURATION_TYPE}_include.cmake\")\n"
+      "if(EXISTS \"\${gufo_discover_include}\")\n"
+      "  include(\"\${gufo_discover_include}\")\n"
+      "else()\n"
+      "  add_test([==[${prefix}.NOT_BUILT]==] [==[${prefix}_NOT_BUILT]==])\n"
+      "endif()\n")
+  endif()
   set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${include}")
   set_property(DIRECTORY APPEND PROPERTY GUFO_DISCOVERED_TESTS ${prefix})
   set_property(DIRECTORY PROPERTY GUFO_DISCOVERED_LABELS_${prefix} ${arg_LABELS})

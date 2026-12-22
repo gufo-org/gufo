@@ -3,11 +3,18 @@
 # GUFO_DISCOVER_EXECUTABLE when the executable is newer than the saved list,
 # then registers one test GUFO_DISCOVER_PREFIX.<case> per case.
 
-if(NOT EXISTS "${GUFO_DISCOVER_EXECUTABLE}")
-  # Not built yet: a failing placeholder keeps the suite visible.
-  add_test("${GUFO_DISCOVER_PREFIX}.NOT_BUILT" "${GUFO_DISCOVER_PREFIX}_NOT_BUILT")
-  set_tests_properties("${GUFO_DISCOVER_PREFIX}.NOT_BUILT" PROPERTIES
+# A failing placeholder keeps the suite visible without stopping CTest from
+# reading the other tests: CTest cannot find its command, so it fails.
+function(gufo_discover_placeholder name command)
+  add_test("${GUFO_DISCOVER_PREFIX}.${name}" "${command}")
+  set_tests_properties("${GUFO_DISCOVER_PREFIX}.${name}" PROPERTIES
     LABELS "${GUFO_DISCOVER_LABELS}")
+endfunction()
+
+if(NOT EXISTS "${GUFO_DISCOVER_EXECUTABLE}")
+  # Not built yet. The command is the executable still to be built, so tools
+  # that collect test executables from `ctest --show-only` find it.
+  gufo_discover_placeholder(NOT_BUILT "${GUFO_DISCOVER_EXECUTABLE}")
   return()
 endif()
 
@@ -21,34 +28,47 @@ if(NOT EXISTS "${GUFO_DISCOVER_LIST}"
     ERROR_VARIABLE error
     RESULT_VARIABLE result)
   if(NOT result EQUAL 0)
-    message(FATAL_ERROR
+    message(WARNING
       "Listing the test cases of ${GUFO_DISCOVER_EXECUTABLE} failed (${result}):\n${output}${error}")
+    gufo_discover_placeholder(DISCOVERY_FAILED
+      "${GUFO_DISCOVER_PREFIX}_DISCOVERY_FAILED")
+    return()
   endif()
   string(REPLACE ";" "\;" output "${output}")
   string(REPLACE "\n" ";" lines "${output}")
   set(cases)
+  set(invalid)
   foreach(line IN LISTS lines)
     if(line STREQUAL "" OR line MATCHES "^=+$" OR line MATCHES "^\\[doctest\\] ")
       continue()
     endif()
-    if(line MATCHES "[*?,;]")
-      message(FATAL_ERROR
-        "${GUFO_DISCOVER_EXECUTABLE}: test case \"${line}\" uses a doctest filter character (* ? , ;)")
+    if(line MATCHES "[*?,;\\\\]" OR line MATCHES "]==]")
+      set(invalid "test case \"${line}\" uses a doctest filter character (* ? , ; \\)")
+      break()
     endif()
     list(APPEND cases "${line}")
   endforeach()
   list(LENGTH cases count)
   list(REMOVE_DUPLICATES cases)
   list(LENGTH cases unique)
-  if(NOT count EQUAL unique OR count EQUAL 0)
-    message(FATAL_ERROR
-      "${GUFO_DISCOVER_EXECUTABLE}: test case names must be unique and present (${count} listed, ${unique} unique)")
+  if(NOT invalid AND (NOT count EQUAL unique OR count EQUAL 0))
+    set(invalid "test case names must be unique and present (${count} listed, ${unique} unique)")
   endif()
-  file(WRITE "${GUFO_DISCOVER_LIST}" "set(GUFO_DISCOVERED_CASES")
+  if(invalid)
+    message(WARNING "${GUFO_DISCOVER_EXECUTABLE}: ${invalid}")
+    gufo_discover_placeholder(DISCOVERY_FAILED
+      "${GUFO_DISCOVER_PREFIX}_DISCOVERY_FAILED")
+    return()
+  endif()
+  # Written whole and renamed, so a concurrent CTest never reads half a list.
+  set(content "set(GUFO_DISCOVERED_CASES")
   foreach(case IN LISTS cases)
-    file(APPEND "${GUFO_DISCOVER_LIST}" " [==[${case}]==]")
+    string(APPEND content " [==[${case}]==]")
   endforeach()
-  file(APPEND "${GUFO_DISCOVER_LIST}" ")\n")
+  string(APPEND content ")\n")
+  string(RANDOM LENGTH 8 suffix)
+  file(WRITE "${GUFO_DISCOVER_LIST}.${suffix}" "${content}")
+  file(RENAME "${GUFO_DISCOVER_LIST}.${suffix}" "${GUFO_DISCOVER_LIST}")
 endif()
 
 include("${GUFO_DISCOVER_LIST}")
