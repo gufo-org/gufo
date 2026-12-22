@@ -720,7 +720,7 @@ extern "C" int qwen4exp_mmq_moe_gated_down_vec(
   if (!gate || !up || !x_q8 || !ids || !gate_out || !down || !down_out ||
       !counters || m <= 0 || k <= 0 || experts_used <= 1 ||
       experts_used > 32 || experts_used > experts ||
-      m % MATRIX_ROW_PADDING != 0 || k % ggml_blck_size(gtype) != 0 ||
+      m % QK8_1 != 0 || k % ggml_blck_size(gtype) != 0 ||
       m % ggml_blck_size(dtype) != 0 ||
       (gtype != GGML_TYPE_Q4_K && gtype != GGML_TYPE_Q5_K &&
        gtype != GGML_TYPE_Q6_K && gtype != GGML_TYPE_Q8_0) ||
