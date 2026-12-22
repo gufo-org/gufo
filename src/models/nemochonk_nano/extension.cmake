@@ -203,6 +203,19 @@ if(TARGET nemochonk_nano_coupled_test)
     LABELS "hip;nemochonk-nano")
 endif()
 
+# GPU test: the indexer's filtered top-k selections against the dense one,
+# with many keys tied at the pivot. Synthetic keys, no model.
+gufo_extension_target(
+  NAME nemochonk_nano_indexer_test
+  SOURCES tests/nemochonk_indexer_test.cpp
+  LINK_LIBRARIES gufo_nemochonk_nano_hip hip::host
+)
+if(TARGET nemochonk_nano_indexer_test)
+  add_test(NAME nemochonk_nano.indexer COMMAND nemochonk_nano_indexer_test)
+  set_tests_properties(nemochonk_nano.indexer PROPERTIES
+    LABELS "gpu;hip;rdna35;nemochonk_nano")
+endif()
+
 # GPU tool: prefill WMMA GEMMs: row invariance, accuracy against the decode
 # kernels, and speed per weight shape.
 gufo_extension_target(

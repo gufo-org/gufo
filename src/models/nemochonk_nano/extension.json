@@ -203,6 +203,13 @@
       ],
       "role": "test"
     },
+    "nemochonk_nano_indexer_test": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    },
     "nemochonk_nano_stream_kernels_test": {
       "requires": [
         "hip",
