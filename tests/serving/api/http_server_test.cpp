@@ -467,7 +467,7 @@ TEST_CASE("TestExpectContinue") {
       response.append(buffer, static_cast<std::size_t>(count));
     }
     assert(response == interim);
-    assert(net::SendNoSignal(fd, "hello", 5) == 5);
+    SendAll(fd, "hello");
     response.clear();
     for (;;) {
       const auto count = net::Receive(fd, buffer, sizeof(buffer));

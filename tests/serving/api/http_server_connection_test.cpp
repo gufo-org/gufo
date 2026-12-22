@@ -290,8 +290,7 @@ TEST_CASE("TestConnectionLimitIgnoresClosingConnections") {
 
     const std::string request =
         "POST /echo HTTP/1.1\r\nContent-Length: 4\r\n\r\nping";
-    assert(net::SendNoSignal(answered, request.data(), request.size()) ==
-           static_cast<std::intptr_t>(request.size()));
+    SendAll(answered, request);
     assert(ReadFramedResponse(answered).ends_with("ping"));
     // The response is complete but the server has not closed the connection:
     // its worker is parked writing the completion record.
@@ -300,8 +299,7 @@ TEST_CASE("TestConnectionLimitIgnoresClosingConnections") {
     // A client that reads its response and reconnects at once must be served.
     const net::Socket next = server.Connect();
     const std::string health = "GET /health HTTP/1.1\r\n\r\n";
-    assert(net::SendNoSignal(next, health.data(), health.size()) ==
-           static_cast<std::intptr_t>(health.size()));
+    SendAll(next, health);
     ExpectStatus(ReadFramedResponse(next), 200);
 
     gate.Release();
@@ -321,8 +319,7 @@ void HoldEveryLane(RunningServer& server, std::vector<net::Socket>& held) {
       "POST /echo HTTP/1.1\r\nContent-Length: 4096\r\n\r\npin";
   for (std::size_t lane = 0; lane < 16; ++lane) {
     const net::Socket socket = server.Connect();
-    assert(net::SendNoSignal(socket, in_flight.data(), in_flight.size()) ==
-           static_cast<std::intptr_t>(in_flight.size()));
+    SendAll(socket, in_flight);
     held.push_back(socket);
   }
 }
@@ -456,8 +453,7 @@ TEST_CASE("TestKeepAlive") {
   // between reads instead of letting it go with the first response.
   std::string buffered;
   for (int request = 0; request < 2; ++request) {
-    assert(net::SendNoSignal(fd, health.data(), health.size()) ==
-           static_cast<std::intptr_t>(health.size()));
+    SendAll(fd, health);
     const auto response = ReadFramedResponse(fd, buffered);
     ExpectStatus(response, 200);
     assert(response.find("Connection: keep-alive") != std::string::npos);
@@ -465,24 +461,21 @@ TEST_CASE("TestKeepAlive") {
   // A pipelined pair proves bytes after the first head are carried into the
   // next request instead of being dropped with the body.
   const std::string pair = health + health;
-  assert(net::SendNoSignal(fd, pair.data(), pair.size()) ==
-         static_cast<std::intptr_t>(pair.size()));
+  SendAll(fd, pair);
   ExpectStatus(ReadFramedResponse(fd, buffered), 200);
   ExpectStatus(ReadFramedResponse(fd, buffered), 200);
   // A request body is consumed exactly: bytes past Content-Length belong to
   // the next pipelined request.
   const std::string pipelined_post =
       "POST /echo HTTP/1.1\r\nContent-Length: 4\r\n\r\nping" + health;
-  assert(net::SendNoSignal(fd, pipelined_post.data(), pipelined_post.size()) ==
-         static_cast<std::intptr_t>(pipelined_post.size()));
+  SendAll(fd, pipelined_post);
   assert(ReadFramedResponse(fd, buffered).ends_with("ping"));
   ExpectStatus(ReadFramedResponse(fd, buffered), 200);
   // A chunked streaming response ends at its zero-length chunk without closing
   // the connection, so the next request runs on the same socket.
   const std::string streaming =
       "POST /stream HTTP/1.1\r\nContent-Length: 0\r\n\r\n";
-  assert(net::SendNoSignal(fd, streaming.data(), streaming.size()) ==
-         static_cast<std::intptr_t>(streaming.size()));
+  SendAll(fd, streaming);
   std::string streamed;
   char stream_buffer[256];
   while (!streamed.ends_with("0\r\n\r\n")) {
@@ -492,14 +485,12 @@ TEST_CASE("TestKeepAlive") {
   }
   ExpectStatus(streamed, 200);
   assert(streamed.find("Transfer-Encoding: chunked") != std::string::npos);
-  assert(net::SendNoSignal(fd, health.data(), health.size()) ==
-         static_cast<std::intptr_t>(health.size()));
+  SendAll(fd, health);
   ExpectStatus(ReadFramedResponse(fd, buffered), 200);
   // The close token wins even when the header also lists keep-alive.
   const std::string closing =
       "GET /health HTTP/1.1\r\nConnection: keep-alive, close\r\n\r\n";
-  assert(net::SendNoSignal(fd, closing.data(), closing.size()) ==
-         static_cast<std::intptr_t>(closing.size()));
+  SendAll(fd, closing);
   const auto last = ReadFramedResponse(fd, buffered);
   ExpectStatus(last, 200);
   assert(last.find("Connection: close") != std::string::npos);
@@ -510,8 +501,7 @@ TEST_CASE("TestKeepAlive") {
   // A stale idle connection is closed without a malformed-request answer.
   const net::Socket idle = server.Connect();
   const std::string idle_health = "GET /health HTTP/1.1\r\n\r\n";
-  assert(net::SendNoSignal(idle, idle_health.data(), idle_health.size()) ==
-         static_cast<std::intptr_t>(idle_health.size()));
+  SendAll(idle, idle_health);
   ExpectStatus(ReadFramedResponse(idle), 200);
   char idle_byte = 0;
   assert(net::Receive(idle, &idle_byte, 1) == 0);
@@ -544,8 +534,7 @@ TEST_CASE("TestForwardedClientPerRequest") {
     const std::string request =
         "GET /peer HTTP/1.1\r\nX-Forwarded-For: " + std::string(client) +
         "\r\n\r\n";
-    assert(net::SendNoSignal(fd, request.data(), request.size()) ==
-           static_cast<std::intptr_t>(request.size()));
+    SendAll(fd, request);
     const auto response = ReadFramedResponse(fd, buffered);
     ExpectStatus(response, 200);
     assert(response.substr(response.find("\r\n\r\n") + 4) == client);
@@ -559,8 +548,7 @@ TEST_CASE("TestKeepAliveParkedConnectionYieldsSlot") {
                         .keep_alive_idle_timeout = std::chrono::seconds(30)});
   const net::Socket parked = server.Connect();
   const std::string health = "GET /health HTTP/1.1\r\n\r\n";
-  assert(net::SendNoSignal(parked, health.data(), health.size()) ==
-         static_cast<std::intptr_t>(health.size()));
+  SendAll(parked, health);
   std::string buffered;
   const auto first = ReadFramedResponse(parked, buffered);
   ExpectStatus(first, 200);
@@ -571,8 +559,7 @@ TEST_CASE("TestKeepAliveParkedConnectionYieldsSlot") {
   bool admitted = false;
   for (int attempt = 0; attempt < 200 && !admitted; ++attempt) {
     const net::Socket next = server.Connect();
-    assert(net::SendNoSignal(next, health.data(), health.size()) ==
-           static_cast<std::intptr_t>(health.size()));
+    SendAll(next, health);
     const auto response = ReadFramedResponse(next);
     net::CloseSocket(next);
     admitted = response.starts_with("HTTP/1.1 200");
@@ -597,8 +584,7 @@ TEST_CASE("TestKeepAliveIdleTimeoutCloses") {
        .keep_alive_idle_timeout = std::chrono::milliseconds(100)});
   const net::Socket fd = server.Connect();
   const std::string health = "GET /health HTTP/1.1\r\n\r\n";
-  assert(net::SendNoSignal(fd, health.data(), health.size()) ==
-         static_cast<std::intptr_t>(health.size()));
+  SendAll(fd, health);
   std::string buffered;
   ExpectStatus(ReadFramedResponse(fd, buffered), 200);
   (void)net::SetSocketTimeouts(fd, 5'000);
@@ -617,8 +603,7 @@ TEST_CASE("TestKeepAliveIdleTimeoutSparesFirstRequest") {
   const net::Socket fd = server.Connect();
   std::this_thread::sleep_for(std::chrono::milliseconds(300));
   const std::string health = "GET /health HTTP/1.1\r\n\r\n";
-  assert(net::SendNoSignal(fd, health.data(), health.size()) ==
-         static_cast<std::intptr_t>(health.size()));
+  SendAll(fd, health);
   ExpectStatus(ReadFramedResponse(fd), 200);
   net::CloseSocket(fd);
 }
@@ -631,8 +616,7 @@ TEST_CASE("TestKeepAliveClosesUnterminatedStream") {
   const net::Socket fd = server.Connect();
   const std::string failing =
       "POST /stream HTTP/1.1\r\nContent-Length: 1\r\n\r\nx";
-  assert(net::SendNoSignal(fd, failing.data(), failing.size()) ==
-         static_cast<std::intptr_t>(failing.size()));
+  SendAll(fd, failing);
   (void)net::SetSocketTimeouts(fd, 5'000);
   std::string streamed;
   assert(ReadsToClose(fd, streamed));
@@ -649,20 +633,17 @@ TEST_CASE("TestKeepAlivePipelinedConnectionCounts") {
                         .keep_alive_idle_timeout = std::chrono::seconds(30)});
   const net::Socket fd = server.Connect();
   const std::string pipelined = "GET /health HTTP/1.1\r\n\r\nGET /hea";
-  assert(net::SendNoSignal(fd, pipelined.data(), pipelined.size()) ==
-         static_cast<std::intptr_t>(pipelined.size()));
+  SendAll(fd, pipelined);
   std::string buffered;
   ExpectStatus(ReadFramedResponse(fd, buffered), 200);
   const net::Socket next = server.Connect();
   const std::string busy =
       "POST /echo HTTP/1.1\r\nContent-Length: 4\r\n\r\nping";
-  assert(net::SendNoSignal(next, busy.data(), busy.size()) ==
-         static_cast<std::intptr_t>(busy.size()));
+  SendAll(next, busy);
   ExpectStatus(ReadFramedResponse(next), 503);
   net::CloseSocket(next);
   const std::string rest = "lth HTTP/1.1\r\nConnection: close\r\n\r\n";
-  assert(net::SendNoSignal(fd, rest.data(), rest.size()) ==
-         static_cast<std::intptr_t>(rest.size()));
+  SendAll(fd, rest);
   ExpectStatus(ReadFramedResponse(fd, buffered), 200);
   net::CloseSocket(fd);
 }
@@ -676,8 +657,7 @@ TEST_CASE("TestKeepAliveStreamingConnectionCounts") {
   const net::Socket fd = server.Connect();
   const std::string request =
       "POST /sse-held HTTP/1.1\r\nContent-Length: 0\r\n\r\n";
-  assert(net::SendNoSignal(fd, request.data(), request.size()) ==
-         static_cast<std::intptr_t>(request.size()));
+  SendAll(fd, request);
   std::string streamed;
   const auto read_until = [&](std::string_view marker) {
     while (streamed.find(marker) == std::string::npos) {
@@ -693,8 +673,7 @@ TEST_CASE("TestKeepAliveStreamingConnectionCounts") {
   const net::Socket next = server.Connect();
   const std::string busy =
       "POST /echo HTTP/1.1\r\nContent-Length: 4\r\n\r\nping";
-  assert(net::SendNoSignal(next, busy.data(), busy.size()) ==
-         static_cast<std::intptr_t>(busy.size()));
+  SendAll(next, busy);
   ExpectStatus(ReadFramedResponse(next), 503);
   net::CloseSocket(next);
 
@@ -714,8 +693,7 @@ TEST_CASE("TestKeepAliveCloseDecisions") {
   const std::string health = "GET /health HTTP/1.1\r\n\r\n";
   const auto reusable = [&](const std::string& first) {
     const net::Socket fd = server.Connect();
-    assert(net::SendNoSignal(fd, first.data(), first.size()) ==
-           static_cast<std::intptr_t>(first.size()));
+    SendAll(fd, first);
     std::string buffered;
     if (first.starts_with("POST /stream")) {
       // Chunked: the zero-length chunk ends the response.
@@ -728,16 +706,14 @@ TEST_CASE("TestKeepAliveCloseDecisions") {
     } else {
       (void)ReadFramedResponse(fd, buffered);
     }
-    assert(net::SendNoSignal(fd, health.data(), health.size()) ==
-           static_cast<std::intptr_t>(health.size()));
+    SendAll(fd, health);
     const auto next = ReadFramedResponse(fd, buffered);
     net::CloseSocket(fd);
     return next.starts_with("HTTP/1.1 200");
   };
   const auto closes = [&](const std::string& first) {
     const net::Socket fd = server.Connect();
-    assert(net::SendNoSignal(fd, first.data(), first.size()) ==
-           static_cast<std::intptr_t>(first.size()));
+    SendAll(fd, first);
     (void)net::SetSocketTimeouts(fd, 5'000);
     std::string received;
     const bool closed = ReadsToClose(fd, received);
@@ -750,8 +726,7 @@ TEST_CASE("TestKeepAliveCloseDecisions") {
   {
     const net::Socket fd = server.Connect();
     const std::string head = "HEAD /missing HTTP/1.1\r\n\r\n";
-    assert(net::SendNoSignal(fd, head.data(), head.size()) ==
-           static_cast<std::intptr_t>(head.size()));
+    SendAll(fd, head);
     std::string headers;
     char byte = 0;
     while (!headers.ends_with("\r\n\r\n")) {
@@ -761,8 +736,7 @@ TEST_CASE("TestKeepAliveCloseDecisions") {
     // An unknown route answers with an error body; HEAD must omit it.
     assert(headers.starts_with("HTTP/1.1 4"));
     assert(headers.find("Content-Length: ") != std::string::npos);
-    assert(net::SendNoSignal(fd, health.data(), health.size()) ==
-           static_cast<std::intptr_t>(health.size()));
+    SendAll(fd, health);
     std::string buffered;
     ExpectStatus(ReadFramedResponse(fd, buffered), 200);
     net::CloseSocket(fd);
@@ -787,8 +761,7 @@ TEST_CASE("TestKeepAliveRequestLimit") {
   const std::string health = "GET /health HTTP/1.1\r\n\r\n";
   std::string buffered;
   for (int request = 0; request < 2; ++request) {
-    assert(net::SendNoSignal(fd, health.data(), health.size()) ==
-           static_cast<std::intptr_t>(health.size()));
+    SendAll(fd, health);
     const auto response = ReadFramedResponse(fd, buffered);
     ExpectStatus(response, 200);
     // The second response is the last one this connection may serve, so it

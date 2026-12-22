@@ -165,6 +165,13 @@ inline net::Socket ConnectTo(const std::string& host, int port) {
   return fd;
 }
 
+// Sends every byte of `bytes` on `fd`, outside assert so the send is not a
+// side effect of the check.
+inline void SendAll(net::Socket fd, std::string_view bytes) {
+  const auto sent = net::SendNoSignal(fd, bytes.data(), bytes.size());
+  assert(sent == static_cast<std::intptr_t>(bytes.size()));
+}
+
 // Sends each part separately, pausing between them, and reads to EOF.
 inline std::string SendParts(const std::string& host, int port,
                              const std::vector<std::string>& parts) {
