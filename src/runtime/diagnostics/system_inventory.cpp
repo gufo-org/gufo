@@ -137,6 +137,10 @@ SystemInventory CollectSystemInventory(const LinuxSysfs& sysfs) {
   // compute-unit count or the GTT counters of the part Gufo runs on; nor may
   // HIP's device 0 be assumed to be it.
   [[maybe_unused]] const SysfsGpuDevice* selected = SelectRdna35Device(gpus);
+  // The card the inventory describes: the RDNA 3.5 one, else the first. HIP's
+  // numbers are merged only from the device at its PCI slot.
+  [[maybe_unused]] const SysfsGpuDevice* described =
+      selected != nullptr ? selected : (gpus.empty() ? nullptr : &gpus[0]);
   if (gpus.empty() && !linux_host) {
     inv.gpu.driver_name = "AMD display driver";
     inv.gpu.pci_id = "unavailable";
@@ -181,10 +185,10 @@ SystemInventory CollectSystemInventory(const LinuxSysfs& sysfs) {
   int dev_count = 0;
   const hipError_t err = hipGetDeviceCount(&dev_count);
   const int chosen = [&] {
-    if (selected == nullptr || selected->pci_slot.empty()) {
+    if (described == nullptr || described->pci_slot.empty()) {
       return 0;
     }
-    std::string want = selected->pci_slot;
+    std::string want = described->pci_slot;
     std::transform(want.begin(), want.end(), want.begin(), [](unsigned char c) {
       return static_cast<char>(std::tolower(c));
     });
@@ -233,7 +237,7 @@ SystemInventory CollectSystemInventory(const LinuxSysfs& sysfs) {
         inv.gpu.availability = "unsupported architecture";
       }
     }
-  } else if (err == hipSuccess && dev_count > 0) {
+  } else if (err == hipSuccess && dev_count > 0 && selected != nullptr) {
     inv.gpu.availability =
         "available (no HIP device matches the RDNA 3.5 card " +
         selected->pci_slot + "; run with ROCR_VISIBLE_DEVICES=<index>)";
