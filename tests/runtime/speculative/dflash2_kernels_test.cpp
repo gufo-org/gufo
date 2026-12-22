@@ -13,10 +13,17 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <optional>
 #include <random>
+#include <string>
+#include <string_view>
 #include <vector>
 
+#include "src/runtime/speculative/dflash2/dflash2_drafter.hpp"
 #include "src/runtime/speculative/dflash2/dflash2_drafter_kernels.hpp"
+#include "tests/fixtures/gguf_builder.hpp"
 
 namespace d2 = gufo::speculative::dflash2;
 
@@ -380,9 +387,85 @@ int CheckTopK(int rows, int n, std::mt19937& rng) {
   return bad;
 }
 
+// Dflash2Drafter::Open's GGUF header checks (they run before any weight is
+// read): `Open` of a header-only GGUF fails with `want` in the error. A
+// header Open accepts gets as far as the missing selector codebooks.
+struct Header {
+  int embd = 2304, heads = 32, kv_heads = 8, ff = 6912, block = 8;
+  std::vector<std::int32_t> layers = {5, 23, 41, 48};
+  std::optional<std::string_view> feature;
+  std::optional<bool> causal;
+  bool mrope = false, mask = true;
+};
+
+void CheckHeader(const char* name, const Header& h, std::string_view want) {
+  gufo::test_fixture::GgufBuilder b;
+  b.AddMetadataString("general.architecture", "dflash");
+  b.AddTensor("selector_hidden.weight", {1}, gufo::core::GgmlType::kF32, 0);
+  b.AddMetadataUint32("dflash.embedding_length", h.embd);
+  b.AddMetadataUint32("dflash.attention.head_count", h.heads);
+  b.AddMetadataUint32("dflash.attention.head_count_kv", h.kv_heads);
+  b.AddMetadataUint32("dflash.feed_forward_length", h.ff);
+  b.AddMetadataUint32("dflash.block_count", 5);
+  b.AddMetadataUint32("dflash.block_size", h.block);
+  b.AddMetadataUint32("dflash.conv_kernel_size", 2);
+  b.AddMetadataUint32("dflash.conv_group_size", 16);
+  b.AddMetadataUint32("dflash.selector_rank", 256);
+  b.AddMetadataUint32("dflash.selector_top_k", 16);
+  b.AddMetadataInt32Array("dflash.target_layers", h.layers);
+  if (h.feature)
+    b.AddMetadataString("dflash.target_feature", *h.feature);
+  if (h.causal)
+    b.AddMetadataBool("dflash.attention.causal", *h.causal);
+  if (h.mrope)
+    b.AddMetadataInt32Array("dflash.rope.dimension_sections", {64, 0, 0, 0});
+  if (h.mask)
+    b.AddMetadataInt32("tokenizer.ggml.mask_token_id", 100);
+  const auto bytes = b.Build(4);
+  const auto path = std::filesystem::temp_directory_path() /
+                    ("dflash2_header_" + std::string(name) + ".gguf");
+  {
+    std::ofstream out(path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(bytes.data()),
+              static_cast<std::streamsize>(bytes.size()));
+  }
+  gufo::speculative::Dflash2Drafter::Target t{};
+  t.vocab = 256;
+  std::string error;
+  const auto d =
+      gufo::speculative::Dflash2Drafter::Open(path.string(), t, &error);
+  std::filesystem::remove(path);
+  REQUIRE(d == nullptr && error.find(want) != std::string::npos,
+          "header %s: want \"%.*s\", got \"%s\"", name,
+          static_cast<int>(want.size()), want.data(), error.c_str());
+}
+
+void CheckHeaders() {
+  constexpr std::string_view kAccepted = "selector codebooks";
+  CheckHeader("inkling", {}, kAccepted);
+  CheckHeader("stream_mean", {.feature = "stream_mean"}, kAccepted);
+  CheckHeader("non_causal", {.causal = false}, kAccepted);
+  CheckHeader("lfm3",
+              {.embd = 2048,
+               .heads = 16,
+               .kv_heads = 4,
+               .ff = 6144,
+               .block = 16,
+               .layers = {3, 7, 11, 19, 23}},
+              kAccepted);
+  CheckHeader("hc_mixed", {.feature = "hc_mixed"}, "target feature");
+  CheckHeader("causal", {.causal = true}, "causal");
+  CheckHeader("mrope", {.mrope = true}, "M-RoPE");
+  CheckHeader("no_mask", {.mask = false}, "mask_token_id");
+  CheckHeader("gqa8", {.embd = 2048, .heads = 16, .kv_heads = 2, .ff = 6144},
+              "unsupported DFlash2 shape");
+  CheckHeader("features", {.layers = {5, 23, 41}}, "unsupported DFlash2 shape");
+}
+
 }  // namespace
 
 int main() {
+  CheckHeaders();
   std::mt19937 rng(1234);
   const Scratch sc;
   // int8 activations bound the agreement (one scale per 32 values).

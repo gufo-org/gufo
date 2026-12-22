@@ -383,7 +383,7 @@ void ShapeImpl<S>::Load(std::unique_ptr<GgufReader> r_,
         "mask");
   Check(hipMemset(mask, 0, kE * sizeof(float)), "mask");
   d2::Embed<S>(nullptr, t.token_embd, t.token_embd_norm, d_anchor, mask,
-               layer[0].attn_norm, x, h, h16, 1, t.eps);
+               layer[0].attn_norm, x, h, h16, 1, hp.eps);
   Check(hipMemcpy(mask, x, kE * sizeof(float), hipMemcpyDeviceToDevice),
         "mask");
   Check(hipDeviceSynchronize(), "mask");
@@ -608,7 +608,10 @@ void ShapeImpl<S>::ProposeBatch(hipStream_t s, std::span<Request> req) {
       // block row 0 sees keys within window - 1 positions (the checkpoint's
       // q - k < window); later rows reach as far. No window: every position.
       aa.window = hp.window > 0 ? static_cast<int>(hp.window) - 1 : 1 << 30;
-      aa.first = static_cast<int>(st.first);
+      // a ring smaller than the context keeps only its last cap rows
+      aa.first = static_cast<int>(
+          std::max(st.first, req[gi].pos > st.cap[l] ? req[gi].pos - st.cap[l]
+                                                     : std::size_t{0}));
       aa.ws = wsa;
       aa.out16 = kq_o ? nullptr : o16 + row(gi) * S::Q;
       if (kq_o)  // the wo input's int8 copy (session gi's rows)
@@ -803,6 +806,10 @@ Header ReadHeader(const GgufReader& r, const Dflash2Drafter::Target& target) {
       !optional_is("dflash.attention.value_length", 128u) ||
       !optional_is("dflash.rope.dimension_count", 128u))
     throw std::runtime_error("unsupported DFlash2 hyperparameters");
+  if (const auto f = r.GetMetadataString("dflash.target_feature");
+      f && !f->empty() && *f != "stream_mean")
+    throw std::runtime_error("unsupported DFlash2 target feature " +
+                             std::string(*f));
   if (r.GetMetadataBool("dflash.attention.causal").value_or(false))
     throw std::runtime_error("a causal DFlash2 drafter is not supported");
   if (r.FindMetadata("dflash.rope.dimension_sections") != nullptr)
@@ -831,8 +838,8 @@ Header ReadHeader(const GgufReader& r, const Dflash2Drafter::Target& target) {
   h.hp.eps = r.GetMetadataFloat32("dflash.attention.layer_norm_rms_epsilon")
                  .value_or(1e-6f);
   // llama.cpp: the selector's logits carry the target's softcap, if any
-  h.hp.softcap =
-      r.GetMetadataFloat32("dflash.final_logit_softcapping").value_or(0.f);
+  h.hp.softcap = r.GetMetadataFloat32("dflash.final_logit_softcapping")
+                     .value_or(target.softcap);
   const auto mask = u32("tokenizer.ggml.mask_token_id");
   if (!mask)
     throw std::runtime_error("missing tokenizer.ggml.mask_token_id");

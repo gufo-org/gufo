@@ -3656,7 +3656,7 @@ bool Engine::AttachDrafter(const std::string& path, std::string* error) {
   t.token_embd_norm = I.DF(w.token_embd_norm);
   t.output = I.D(w.output);
   t.vocab = static_cast<int>(w.config.n_vocab_text);
-  t.eps = w.config.rms_eps;
+  t.softcap = w.config.logit_softcap;
   auto d = Drafter::Open(path, t, error);
   if (!d)
     return false;

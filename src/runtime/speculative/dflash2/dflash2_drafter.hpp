@@ -42,7 +42,9 @@ public:
     const float* token_embd_norm;  // [hidden], or null: raw embedding rows
     const void* output;            // Q8_0 LM head
     int vocab;                     // text rows of the head
-    float eps;                     // of token_embd_norm
+    /// The target's final logit softcap (0: none), for a GGUF without
+    /// dflash.final_logit_softcapping.
+    float softcap = 0.f;
   };
   static constexpr int kLayers = 5, kMaxLayers = 5;
   /// Per-session state (buffers declared with the session): per layer, F16
