@@ -12,7 +12,9 @@ gufo bench --model "$MODEL" --n-prompt 2048 --n-gen 128
 
 `--n-prompt`, `--n-gen` and `--n-depth` (tokens already in the context) take
 comma-separated lists: each prompt length and each generation length is a
-separate test, run at each depth. Also:
+separate test, run at each depth. An installed model's ID drafts with its
+installed drafter; add `--speculative off` to measure one token per step.
+Also:
 
 - `--repetitions N`: measure each combination N times, 1 by default.
 - `--concurrency n,n,...`: simultaneous requests, 1 to 8. Prefill speed is

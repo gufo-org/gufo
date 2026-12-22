@@ -113,20 +113,16 @@ gufo() {
 }
 ```
 
-Download the model and its DFlash2 draft model, about 37 GB; Gufo checks every
-file:
+Serve the model. The first start downloads it with its DFlash2 draft model and
+image projector, about 37 GB, and checks every file:
 
 ```sh
-gufo model install qwen4-35b-a3b-q4
+gufo serve llm --model qwen4-35b-a3b-q4 --served-model-name qwen
 ```
 
-Serve the model, then ask it something from another terminal:
+Then ask it something from another terminal:
 
 ```sh
-gufo serve llm --model qwen4-35b-a3b-q4 --served-model-name qwen \
-  --speculative dflash2 \
-  --dflash-model /models/qwen4-35b-a3b-q4/Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf
-
 curl http://localhost:8080/v1/chat/completions -H "Content-Type: application/json" \
   -d '{"model": "qwen", "messages": [{"role": "user", "content": "Say something"}]}'
 ```

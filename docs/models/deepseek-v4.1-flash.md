@@ -31,7 +31,7 @@ so it takes no model memory. It is the last shard, or shard 8 in `UD-Q4_K_XL`;
 to use Unsloth's 189 GiB `MXFP8` table with `UD-IQ2_XXS`, link it there ([ROCm notes](../internal/models/deepseek-v4.1-flash/ROCM.md#engram)).
 
 ```sh
-gufo model install deepseek41-q2  # any model ID; adds DSpark and the image projector, prints paths
+gufo model install deepseek41-q2  # any model ID; adds DSpark and the image projector
 ```
 
 The backbone is larger than a 128 GiB system's memory, so Gufo keeps its dense
@@ -61,10 +61,8 @@ Pass the model ID, or the path of the first shard. Strix Halo streams `UD-IQ2_XX
 through a 92 GiB expert cache:
 
 ```sh
-DIR=~/.local/share/gufo/models/deepseek41
-DSPARK="$DIR/DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf"
 gufo serve llm --model deepseek41 --stream-experts --sessions 1 \
-  --expert-cache-bytes 98784247808 --speculative dspark --dspark-model "$DSPARK"
+  --expert-cache-bytes 98784247808
 ```
 
 Gorgon Halo (192 GiB) streams `UD-Q2_K_XL`, or `UD-Q4_K_XL` (268.9 GiB of
@@ -72,14 +70,16 @@ routed experts, 17.9 MiB each):
 
 ```sh
 M=deepseek41-q2  # or deepseek41-q4
-gufo serve llm --model $M --stream-experts --sessions 1 --speculative dspark \
-  --dspark-model ~/.local/share/gufo/models/$M/DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf
+gufo serve llm --model $M --stream-experts --sessions 1
 ```
 
-Add `--mmproj` with the installed `mmproj-BF16.gguf` for images, `--cache-disk ./cache`
-to keep prompt-cache checkpoints across restarts, and [`--lora`](../lora.md) for GGUF
-text adapters. With **DSpark** the drafter proposes tokens and the model keeps only the
-ones it agrees with; **AR**, the default, produces one token per step.
+`gufo serve` [downloads](README.md#model-files) a model that isn't installed; install
+these beforehand to rewrite the files before the first start. The model ID also loads
+the DSpark drafter and the image projector. Add
+`--cache-disk ./cache` to keep prompt-cache checkpoints across restarts, and
+[`--lora`](../lora.md) for GGUF text adapters. With **DSpark** the drafter proposes
+tokens and the model keeps only the ones it agrees with; **AR**
+(`--speculative off`) produces one token per step.
 
 ## Thinking
 

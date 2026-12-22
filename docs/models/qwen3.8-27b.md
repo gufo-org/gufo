@@ -15,29 +15,23 @@ runs its Q4 and Q8 GGUF files, optionally sped up with the DFlash2 draft model.
 Pick one target. Each request also needs memory for its context, and the draft
 and image projector add their own weights.
 
-```sh
-gufo model install qwen27-q4    # or qwen27-q8
-```
-
-It installs the target, the image projector and the DFlash2 draft, and prints
-the draft's path.
-
 ## Run
 
 ```sh
-MODEL=qwen27-q4
-DRAFT=~/.local/share/gufo/models/qwen27-q4/Qwen3.8-27B-DFlash2-Q4_K_M.gguf
+MODEL=qwen27-q4    # or qwen27-q8
+gufo serve llm --model "$MODEL" --sessions 2 --context 32768
 gufo chat --model "$MODEL"
-gufo serve llm --model "$MODEL" --speculative dflash2 \
-  --dflash-model "$DRAFT" --sessions 2 --context 32768
 ```
+
+The first `gufo serve` [downloads](README.md#model-files) the target, the image
+projector and the DFlash2 draft. Commands given the model's ID load all three.
 
 ## Decoding modes
 
 | Mode | Options | What happens |
 | --- | --- | --- |
-| AR | none | The target produces one token per step. |
-| DFlash2 | `--speculative dflash2 --dflash-model PATH` | The draft proposes several tokens; the target checks them in one pass and keeps the ones it agrees with. |
+| AR | `--speculative off` | The target produces one token per step. |
+| DFlash2 | none with the model ID, else `--dflash-model PATH` | The draft proposes several tokens; the target checks them in one pass and keeps the ones it agrees with. |
 
 DFlash2 adapts how many tokens it proposes, up to seven.
 

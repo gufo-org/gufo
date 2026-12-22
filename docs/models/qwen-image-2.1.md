@@ -9,16 +9,13 @@ the BF16 checkpoint and its eight-step Turbo variant behind the OpenAI Images AP
 
 ## Files
 
-The checkpoint is about 33.1 GB:
-
-```sh
-gufo model install qwen-image-2.1
-MODEL=qwen-image-2.1
-```
+The checkpoint is about 33.1 GB; the first `gufo serve`
+[downloads](README.md#model-files) it.
 
 ## Run
 
 ```sh
+MODEL=qwen-image-2.1
 gufo serve image --model "$MODEL" \
   --served-model-name Qwen-Image-2.1 --port 8080
 curl --fail-with-body http://127.0.0.1:8080/v1/images/generations \
@@ -68,7 +65,6 @@ Turbo is a separately trained checkpoint (about 32.5 GB, same license) that
 always uses eight steps. It runs on the same server, API and editing paths:
 
 ```sh
-gufo model install qwen-image-2.1-turbo
 MODEL=qwen-image-2.1-turbo
 gufo serve image --model "$MODEL" \
   --served-model-name Qwen-Image-2.1-Turbo --port 8080

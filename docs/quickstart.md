@@ -1,6 +1,6 @@
 # Quickstart
 
-Go from a fresh machine to a first answer over the OpenAI API in five steps,
+Go from a fresh machine to a first answer over the OpenAI API in four steps,
 with Qwen4 35B-A3B, a model that needs about 40 GiB of free memory.
 
 ## 1. Install Gufo
@@ -20,33 +20,22 @@ It checks the drivers, device permissions and memory settings, and says what
 to fix. Continue when it reports no errors; see
 [troubleshooting](troubleshooting.md#check-the-setup) otherwise.
 
-## 3. Download a model
+## 3. Serve a model
 
 ```sh
-gufo model install qwen4-35b-a3b-q4
+gufo serve llm --model qwen4-35b-a3b-q4 --served-model-name qwen
 ```
 
-This fetches the model and its DFlash2 drafter, about 37 GB, into
-`~/.local/share/gufo/models`, checks every file and prints the drafter's
-path. On a machine with less than 64 GiB of memory, pick a model that fits
+The first start downloads the model, its image projector and its DFlash2
+drafter, about 37 GB, into `~/.local/share/gufo/models` and checks every file.
+An interrupted download resumes at the next start, and later starts use no
+network. On a machine with less than 64 GiB of memory, pick a model that fits
 from [models](models/README.md#memory) instead.
-
-## 4. Chat in the terminal
-
-```sh
-DFLASH=~/.local/share/gufo/models/qwen4-35b-a3b-q4/Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf
-gufo chat --model qwen4-35b-a3b-q4 --speculative dflash2 --dflash-model "$DFLASH"
-```
 
 **DFlash2** runs a small drafter that guesses several tokens ahead while the
 model checks every guess, so the answers are the same, only faster.
 
-## 5. Serve it
-
-```sh
-gufo serve --port 8080 llm --model qwen4-35b-a3b-q4 --served-model-name qwen \
-  --speculative dflash2 --dflash-model "$DFLASH"
-```
+## 4. Ask it something
 
 Wait until `/ready` answers 200, then send a request:
 
@@ -57,7 +46,9 @@ curl -s http://127.0.0.1:8080/v1/chat/completions \
   -d '{"model": "qwen", "messages": [{"role": "user", "content": "Hello"}]}'
 ```
 
-Any OpenAI client works with `base_url` set to `http://127.0.0.1:8080/v1`.
+Any OpenAI client works with `base_url` set to `http://127.0.0.1:8080/v1`. To
+chat in the terminal instead, stop the server and run
+`gufo chat --model qwen4-35b-a3b-q4`.
 
 > **Warning:** Gufo has no authentication. Keep it on localhost, or read
 > [exposure](server/README.md#exposure) before you open the port to other machines.

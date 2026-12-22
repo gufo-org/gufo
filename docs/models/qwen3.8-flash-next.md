@@ -15,39 +15,30 @@ faster, most of all for sampling and several users; see
 | `mmproj-BF16.gguf` | Images |
 | `MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf` | MTP (optional) |
 
-```sh
-gufo model install flash-next-q4
-```
-
-It installs the weights, the DFlash2 drafter and the image projector, and
-prints the drafter's path. Add `--component mtp` for the 2.6 GB MTP head.
-
 ## Run
 
-Pass the model ID, or the path of the first shard; Gufo finds the others.
-
 ```sh
-DFLASH=~/.local/share/gufo/models/flash-next-q4/Qwen3.8-Flash-Next-DFlash2-Q4_K_M.gguf
-gufo chat --model flash-next-q4 --dflash-model "$DFLASH"
-gufo serve llm --model flash-next-q4 --speculative dflash2 \
-  --dflash-model "$DFLASH" --sessions 2 --context 32768
+gufo serve llm --model flash-next-q4 --sessions 2 --context 32768
+gufo chat --model flash-next-q4
 ```
 
-With the MTP head instead; two machines can also share the model ([two machines](../two-machines/README.md)):
+The first `gufo serve` [downloads](README.md#model-files) the weights, the
+DFlash2 drafter and the image projector. Commands given the model's ID load all
+three. To use files of your own, pass the path of the first shard; Gufo finds
+the others.
 
-```sh
-MTP=~/.local/share/gufo/models/flash-next-q4/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf
-gufo serve llm --model flash-next-q4 --speculative mtp \
-  --mtp-model "$MTP" --sessions 2 --context 32768
-```
+To run the MTP head instead, add `--speculative mtp`. It is an optional 2.6 GB
+file: a first start with that option downloads it, and `gufo model install
+flash-next-q4 --component mtp` adds it later. [Two machines](../two-machines/README.md)
+can share the model, with the head's path given as `--mtp-model`.
 
 ## Decoding modes
 
 | Mode | Options | What happens |
 | --- | --- | --- |
-| AR | none | The model produces one token per step. |
-| DFlash2 (recommended) | `--speculative dflash2 --dflash-model PATH` | A small draft model proposes seven tokens in one pass from the model's own hidden states; the model checks as many of them as pay off. |
-| MTP | `--speculative mtp --mtp-model PATH` | The MTP head proposes up to seven tokens; the model checks them in one pass and keeps the ones it agrees with. |
+| AR | `--speculative off` | The model produces one token per step. |
+| DFlash2 (recommended) | none with the model ID, else `--dflash-model PATH` | A small draft model proposes seven tokens in one pass from the model's own hidden states; the model checks as many of them as pay off. |
+| MTP | `--speculative mtp`, with `--mtp-model PATH` for a file of your own | The MTP head proposes up to seven tokens; the model checks them in one pass and keeps the ones it agrees with. |
 
 DFlash2 always proposes a whole block of seven tokens, which costs about a
 fourteenth of a decode step, and then checks only the prefix that is likely to

@@ -6,11 +6,7 @@ Gufo serves it through `gufo serve rerank`.
 
 ## Files
 
-```sh
-gufo model install qwen3-reranker-0.6b
-```
-
-Only the official BF16 safetensors checkpoint (`Qwen/Qwen3-Reranker-0.6B`) is
+The first `gufo serve` [downloads](README.md#model-files) the model. Only the official BF16 safetensors checkpoint (`Qwen/Qwen3-Reranker-0.6B`) is
 supported, not GGUF or quantized files. The weights are used as shipped; none
 is rounded or converted.
 
