@@ -1301,10 +1301,16 @@ endfunction()
   add_test(NAME cache_events_api_test COMMAND cache_events_api_test)
   set_tests_properties(cache_events_api_test PROPERTIES LABELS "cpu;server;http;cache" TIMEOUT 30)
 
-  add_executable(http_server_test tests/serving/api/http_server_test.cpp)
-  target_link_libraries(http_server_test PRIVATE gufo_http)
-  add_test(NAME http_server_test COMMAND http_server_test)
-  set_tests_properties(http_server_test PROPERTIES LABELS "cpu;server;http" TIMEOUT 30)
+  gufo_add_test(http_server_test
+    SOURCES tests/serving/api/http_server_test.cpp
+      tests/serving/api/http_server_compat_test.cpp
+      tests/serving/api/http_server_connection_test.cpp
+      tests/serving/api/http_server_streaming_test.cpp
+      tests/serving/api/http_server_services_test.cpp
+    LIBS gufo_http
+    LABELS cpu server http
+    TIMEOUT 30
+    DISCOVER)
 
   add_executable(asr_metrics_test tests/serving/audio/asr_metrics_test.cpp)
   target_link_libraries(asr_metrics_test PRIVATE gufo_http)
