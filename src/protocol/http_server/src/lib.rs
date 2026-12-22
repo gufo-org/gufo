@@ -95,6 +95,9 @@ pub struct GufoHttpServerConfig {
     /// keeps its ordinary refusal byte-identical.
     pub liveness: GufoHttpLivenessFn,
     pub liveness_context: *mut c_void,
+    /// How long a client may leave a response unread, with every buffer full,
+    /// before its connection fails; 0 for the transport's 120 s.
+    pub write_stall_timeout_ms: u64,
 }
 
 fn emit_bytes(sink: GufoHttpBytesSink, ctx: *mut c_void, bytes: &[u8]) {
@@ -186,6 +189,10 @@ pub unsafe extern "C" fn gufo_http_server_start(
             keep_alive: cfg.keep_alive != 0,
             keep_alive_idle_timeout: Duration::from_millis(cfg.keep_alive_idle_timeout_ms),
             max_requests_per_connection: cfg.max_requests_per_connection.max(1),
+            write_stall_timeout: match cfg.write_stall_timeout_ms {
+                0 => connection::STALL_TIMEOUT,
+                ms => Duration::from_millis(ms),
+            },
             handler: Arc::new(HandlerCallback {
                 func: handler_fn,
                 ctx: cfg.handler_context as usize,

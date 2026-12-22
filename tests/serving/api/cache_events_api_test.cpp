@@ -67,6 +67,19 @@ public:
       data_.append(buffer, static_cast<std::size_t>(count));
     }
   }
+  // Reads what is left until the server closes or resets the connection.
+  void ExpectClosed() {
+    char buffer[65536];
+    for (;;) {
+      const auto start = std::chrono::steady_clock::now();
+      if (net::Receive(fd_, buffer, sizeof(buffer)) > 0)
+        continue;
+      // Not the socket's 3 s receive timeout.
+      assert(std::chrono::steady_clock::now() - start <
+             std::chrono::seconds(2));
+      return;
+    }
+  }
   [[nodiscard]] const std::string& Data() const { return data_; }
 
 private:
@@ -105,6 +118,20 @@ void EventText() {
   assert(data.member_str("tier") == "disk" &&
          data.member_str("reason") == "evicted" &&
          data.member_size("sequence") == 5);
+  event.kind = cache::CheckpointEventKind::kStored;
+  const auto children = [&] {
+    const auto stored = gufo::server::CacheEventText(event);
+    const auto at = stored.find("data: ") + 6;
+    return json::parse(stored.substr(at, stored.size() - at - 2))
+        .find("child_ids")
+        ->dump();
+  };
+  assert(children() == "[]");
+  cache::ContentId child{};
+  child.fill(0xab);
+  event.children =
+      std::make_shared<const std::vector<cache::ContentId>>(std::vector{child});
+  assert(children() == "[\"abababababababababababababababab\"]");
   event.kind = cache::CheckpointEventKind::kCleared;
   event.reason = "shutdown";
   assert(gufo::server::CacheEventText(event).starts_with(
@@ -184,6 +211,64 @@ void RoutesServeListingAndEvents() {
          busy.find("retry-after: 15") != std::string::npos);
 }
 
+// Streams leave a connection to other requests.
+void SubscribersFollowTheConnectionLimit() {
+  auto log = std::make_shared<cache::CheckpointEventLog>();
+  cache::CheckpointEventLog::SetActive(log);
+  RunningServer two({.max_connections = 2});
+  RunningServer one({.max_connections = 1});
+  cache::CheckpointEventLog::SetActive(nullptr);
+  {
+    Stream stream(two, Get("/cache/events"));
+    stream.Expect("event: hello");
+    const auto busy = two.Send(Get("/cache/events"));
+    ExpectStatus(busy, 503);
+    assert(busy.find("retry later") != std::string::npos);
+    ExpectStatus(two.Send(Get("/cache")), 200);
+  }
+  // The only connection is never given to a stream, and retrying is no use.
+  const auto refused = one.Send(Get("/cache/events"));
+  ExpectStatus(refused, 503);
+  assert(refused.find("--max-connections 2") != std::string::npos);
+  assert(refused.find("Retry-After") == std::string::npos &&
+         refused.find("retry-after") == std::string::npos);
+  ExpectStatus(one.Send(Get("/cache")), 200);
+}
+
+// A subscriber that stops reading loses its connection and slot after the
+// write deadline; a quiet stream whose client still listens does not.
+void StalledSubscriberIsReleased() {
+  constexpr std::size_t kEvents = 1 << 16;
+  auto log = std::make_shared<cache::CheckpointEventLog>(kEvents, 1);
+  cache::ContentKey key{};
+  cache::CheckpointEventSource source(log, key);
+  // About 20 MB of events, more than the socket buffers take.
+  const auto tokens = Tokens(4);
+  for (std::size_t i = 0; i < kEvents / 2; ++i) {
+    source.Stored(cache::CheckpointTier::kRam, i, Facts(tokens));
+    source.Removed(cache::CheckpointTier::kRam, i, "byte_capacity");
+  }
+  cache::CheckpointEventLog::SetActive(log);
+  RunningServer server({.write_stall_timeout = std::chrono::milliseconds(200)});
+  cache::CheckpointEventLog::SetActive(nullptr);
+  Stream quiet(server,
+               "POST /sse-held HTTP/1.1\r\nHost: test\r\n"
+               "Content-Length: 0\r\n\r\n");
+  quiet.Expect("data: first");
+  Stream stalled(server, Get("/cache/events?after=0"));
+  stalled.Expect("event: hello");
+  const auto limit =
+      std::chrono::steady_clock::now() + std::chrono::seconds(20);
+  while (!log->Subscribe()) {
+    assert(std::chrono::steady_clock::now() < limit);
+    log->Wait(log->Sequence(), std::chrono::milliseconds(5));
+  }
+  // The connection is gone too: what was buffered, then no more.
+  stalled.ExpectClosed();
+  server.held_stream.release();
+  quiet.Expect("data: [DONE]");
+}
+
 void RoutesAreOffWithoutTheOption() {
   assert(!cache::CheckpointEventLog::Active());
   RunningServer server;
@@ -197,6 +282,8 @@ int main() {
   ResumeParsing();
   EventText();
   RoutesServeListingAndEvents();
+  SubscribersFollowTheConnectionLimit();
+  StalledSubscriberIsReleased();
   RoutesAreOffWithoutTheOption();
   std::cout << "cache_events_api_test passed\n";
   return 0;

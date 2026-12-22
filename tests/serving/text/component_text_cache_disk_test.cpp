@@ -1,3 +1,4 @@
+#include "src/serving/text/component_cache_support.hpp"
 #include "tests/serving/text/component_text_cache_test_support.hpp"
 #include "tests/support/doctest.hpp"
 
@@ -118,6 +119,101 @@ TEST_CASE("CacheEventsFollowBothTiersAcrossRestart") {
   }
   cache::CheckpointEventLog::SetActive(nullptr);
   std::filesystem::remove_all(directory);
+}
+// --cache-events: a checkpoint past a new image links to the checkpoint before
+// that image, and never to one whose earlier image differs, in both tiers and
+// with the RAM cache off.
+TEST_CASE("CacheEventsLinkAcrossImages") {
+  for (const bool ram : {true, false}) {
+    const TemporaryDirectory temp("gufo-cache-events-images-test");
+    const TextRunnerDiskCacheOptions disk{.directory = temp.path().string(),
+                                          .capacity_bytes = 1 << 20,
+                                          .staging_capacity_bytes = 7,
+                                          .min_checkpoint_step_tokens = 1};
+    std::vector<TextRunnerToken> text(40);
+    std::iota(text.begin(), text.end(), 10);
+    // The image's placeholders are the same tokens whatever its pixels.
+    auto image = text;
+    image.insert(image.end(), 16, 7);
+    auto context = std::make_shared<TextPromptContext>();
+    context->cache_prefixes = {{text.size(), {}}};
+    context->cache_identity = {1};
+    auto second = image;
+    second.insert(second.end(), 8, 60);
+    auto second_context = std::make_shared<TextPromptContext>(*context);
+    second_context->cache_prefixes.push_back({second.size(), {1}});
+    second_context->cache_identity = {1, 2};
+    second.insert(second.end(), 16, 7);
+    auto changed = image;
+    changed.insert(changed.end(), 32, 80);
+    auto changed_context = std::make_shared<TextPromptContext>(*context);
+    changed_context->cache_identity = {3};
+
+    auto log = std::make_shared<cache::CheckpointEventLog>();
+    cache::CheckpointEventLog::SetActive(log);
+    {
+      auto runner = std::make_shared<Runner>();
+      TextRunnerPool pool(runner, 1, disk, {.enabled = ram});
+      const auto serve =
+          [&](const std::vector<TextRunnerToken>& prompt,
+              const std::shared_ptr<const TextPromptContext>& inputs) {
+            auto request = pool.Acquire(prompt, {}, {}, inputs);
+            Prefill(request);
+            (void)request.Commit();
+            // Its write must finish: a longer one would supersede it.
+            const auto on_disk = [&] {
+              return std::ranges::any_of(
+                  log->List().entries, [&](const auto& entry) {
+                    return entry.tier == cache::CheckpointTier::kDisk &&
+                           entry.depth == prompt.size();
+                  });
+            };
+            const auto deadline =
+                std::chrono::steady_clock::now() + std::chrono::seconds(20);
+            while (!on_disk()) {
+              assert(std::chrono::steady_clock::now() < deadline);
+              log->Wait(log->Sequence(), std::chrono::milliseconds(5));
+            }
+          };
+      serve(text, nullptr);
+      serve(image, context);
+      serve(second, second_context);
+      serve(changed, changed_context);
+    }
+    cache::CheckpointEventLog::SetActive(nullptr);
+    // Each prompt's own checkpoint, by its depth.
+    std::map<cache::Rows, cache::ContentId> ids;
+    std::map<std::pair<cache::CheckpointTier, cache::Rows>, cache::Rows>
+        parents;
+    for (const auto& event : log->Since(0, SIZE_MAX).events) {
+      if (event.kind != cache::CheckpointEventKind::kStored)
+        continue;
+      ids.emplace(event.depth, event.id);
+      auto& parent = parents[{event.tier, event.depth}];
+      parent = 0;
+      for (const auto& [depth, id] : ids)
+        if (event.parent == id)
+          parent = depth;
+    }
+    for (const auto tier :
+         {cache::CheckpointTier::kRam, cache::CheckpointTier::kDisk}) {
+      if (!ram && tier == cache::CheckpointTier::kRam)
+        continue;
+      assert(parents.at({tier, text.size()}) == 0);
+      assert(parents.at({tier, image.size()}) == text.size());
+      assert(parents.at({tier, second.size()}) == image.size());
+      assert(parents.at({tier, changed.size()}) == text.size());
+    }
+  }
+}
+// Every reason has its own string; none stands in for a new one.
+TEST_CASE("CacheEventsNameEveryRemovalReason") {
+  using component_cache_detail::RemovalReason;
+  std::set<std::string_view> names;
+  for (int i = 0; i <= static_cast<int>(cache::RetentionReason::kShutdown); ++i)
+    names.insert(RemovalReason(static_cast<cache::RetentionReason>(i)));
+  assert(names.size() == 10 && !names.contains("unknown"));
+  assert(names.contains("explicit") && names.contains("byte_capacity"));
 }
 TEST_CASE("FailedCaptureKeepsPublishedBoundary") {
   auto runner = std::make_shared<Runner>();

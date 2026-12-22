@@ -2,16 +2,24 @@
 // the bounded ring with replay and lag, subscriber slots and the key file.
 #include "src/runtime/cache/checkpoint_events.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cassert>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
+#include <map>
 #include <memory>
 #include <optional>
+#include <random>
+#include <span>
 #include <string>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "src/platform/os/fs.hpp"
@@ -175,6 +183,269 @@ void ParentIsNearestRetainedAncestor() {
   assert(Find(log->List(), source.IdOf(deeper.Facts()), kRam)->parent == idc);
 }
 
+// What a subscriber keeps: the documented rules applied to each event.
+class Copy {
+public:
+  void Follow(const CheckpointEventLog& log) {
+    const auto batch = log.Since(sequence_, SIZE_MAX);
+    assert(!batch.lagged);
+    for (const auto& event : batch.events) {
+      auto& entry = entries_[event.id];
+      const auto tier = static_cast<std::size_t>(event.tier);
+      if (event.kind == CheckpointEventKind::kStored) {
+        entry.tiers.at(tier) = true;
+        entry.parent = event.parent;
+        if (event.children)
+          for (const auto& child : *event.children)
+            entries_.at(child).parent = event.id;
+        continue;
+      }
+      assert(event.kind == CheckpointEventKind::kRemoved);
+      entry.tiers.at(tier) = false;
+      if (entry.tiers[0] || entry.tiers[1])
+        continue;
+      const auto parent = entry.parent;
+      entries_.erase(event.id);
+      for (auto& [id, other] : entries_)
+        if (other.parent == event.id)
+          other.parent = parent;
+    }
+    sequence_ = batch.sequence;
+    // The same content, tiers and parents as the listing.
+    const auto listing = log.List();
+    std::size_t listed = 0;
+    for (const auto& [id, entry] : entries_)
+      for (const auto tier : {kRam, kDisk})
+        if (entry.tiers.at(static_cast<std::size_t>(tier))) {
+          const auto* match = Find(listing, id, tier);
+          assert(match && match->parent == entry.parent);
+          ++listed;
+        }
+    assert(listed == listing.entries.size());
+  }
+
+private:
+  struct Entry {
+    std::array<bool, 2> tiers{};
+    std::optional<ContentId> parent;
+  };
+  std::map<ContentId, Entry> entries_;
+  std::uint64_t sequence_{};
+};
+
+Prompt Prefix(const std::vector<Token>& all, std::size_t count) {
+  return {{all.begin(), all.begin() + static_cast<std::ptrdiff_t>(count)}};
+}
+
+void ReturningContentTakesItsChildrenBack() {
+  auto log = std::make_shared<CheckpointEventLog>();
+  CheckpointEventSource source(log, Key(1));
+  Copy copy;
+  const auto all = Tokens(400);
+  const auto a = Prefix(all, 100), b = Prefix(all, 200), c = Prefix(all, 300),
+             d = Prefix(all, 400);
+  const auto ida = source.IdOf(a.Facts()), idb = source.IdOf(b.Facts()),
+             idc = source.IdOf(c.Facts()), idd = source.IdOf(d.Facts());
+  const auto parent = [&](const ContentId& id, CheckpointTier tier = kRam) {
+    const auto listing = log->List();
+    return Find(listing, id, tier)->parent;
+  };
+  source.Stored(kRam, 1, a.Facts());
+  source.Stored(kRam, 2, b.Facts());
+  source.Stored(kRam, 3, c.Facts());
+  copy.Follow(*log);
+  // An exact replacement: the record goes, then its successor arrives.
+  source.Removed(kRam, 2, "replaced");
+  copy.Follow(*log);
+  assert(parent(idc) == ida);
+  source.Stored(kRam, 4, b.Facts());
+  copy.Follow(*log);
+  assert(parent(idb) == ida && parent(idc) == idb);
+  const auto last = log->Since(log->Sequence() - 1, 1).events.at(0);
+  assert(last.parent == ida && last.children &&
+         *last.children == std::vector<ContentId>{idc});
+  // A demotion reaches the disk after leaving RAM, here with the middle two
+  // in the other order.
+  source.Removed(kRam, 4, "byte_capacity");
+  source.Removed(kRam, 3, "byte_capacity");
+  source.Stored(kDisk, 3, c.Facts());
+  copy.Follow(*log);
+  assert(parent(idc, kDisk) == ida);
+  source.Stored(kDisk, 4, b.Facts());
+  copy.Follow(*log);
+  assert(parent(idc, kDisk) == idb);
+  // A content stored while its nearest ancestor is away finds it later.
+  source.Removed(kDisk, 3, "evicted");
+  source.Stored(kRam, 5, d.Facts());
+  copy.Follow(*log);
+  assert(parent(idd) == idb);
+  source.Stored(kRam, 6, c.Facts());
+  copy.Follow(*log);
+  assert(parent(idd) == idc);
+  // A second tier for a content changes no link.
+  source.Stored(kDisk, 6, c.Facts());
+  assert(!log->Since(log->Sequence() - 1, 1).events.at(0).children);
+  source.Removed(kRam, 6, "byte_capacity");
+  copy.Follow(*log);
+  assert(parent(idd) == idc);
+  // A replacement under another purpose takes the children over.
+  source.Removed(kDisk, 6, "replaced");
+  auto learned = c;
+  learned.purpose = CheckpointPurpose::kLearned;
+  source.Stored(kDisk, 7, learned.Facts());
+  copy.Follow(*log);
+  assert(parent(idd) == source.IdOf(learned.Facts()));
+}
+
+// A checkpoint stored with its request's input identities finds the parent
+// before an image it added; a different earlier image is no ancestor.
+void ParentsMatchInputsAtTheirBoundary() {
+  auto log = std::make_shared<CheckpointEventLog>();
+  CheckpointEventSource source(log, Key(1));
+  const auto all = Tokens(500);
+  const auto parent = [&](const Prompt& prompt) {
+    const auto listing = log->List();
+    return Find(listing, source.IdOf(prompt.Facts()), kRam)->parent;
+  };
+  std::uint64_t next = 0;
+  // Images start at 150 and 350: the text before the first, the first, both.
+  const auto store = [&](const Prompt& prompt, std::uint8_t first) {
+    const std::vector<std::uint8_t> one{first};
+    auto facts = prompt.Facts();
+    facts.input_at = [&](Rows count) -> std::span<const std::uint8_t> {
+      if (count <= 150)
+        return {};
+      return count <= 350 ? std::span(one) : std::span(prompt.input);
+    };
+    source.Stored(kRam, ++next, facts);
+  };
+  const auto a = Prefix(all, 100);
+  auto b = Prefix(all, 200), c = Prefix(all, 300), d = Prefix(all, 400);
+  b.input = c.input = {1};
+  d.input = {1, 2};
+  source.Stored(kRam, ++next, a.Facts());
+  store(b, 1);
+  // The image after the parent's boundary.
+  assert(parent(b) == source.IdOf(a.Facts()));
+  store(c, 1);
+  assert(parent(c) == source.IdOf(b.Facts()));
+  store(d, 1);
+  assert(parent(d) == source.IdOf(c.Facts()));
+  // Another first image under the same tokens: only the text is shared.
+  auto e = Prefix(all, 450);
+  e.input = {9, 2};
+  store(e, 9);
+  assert(parent(e) == source.IdOf(a.Facts()));
+  // The same two images again.
+  auto f = Prefix(all, 500);
+  f.input = d.input;
+  store(f, 1);
+  assert(parent(f) == source.IdOf(d.Facts()));
+  // Leaving for the disk, whose records carry no other boundary, keeps it.
+  source.Removed(kRam, 4, "byte_capacity");
+  source.Stored(kDisk, 4, d.Facts());
+  const auto listing = log->List();
+  assert(Find(listing, source.IdOf(d.Facts()), kDisk)->parent ==
+         source.IdOf(c.Facts()));
+}
+
+void LateShorterPrefixIsNotAParent() {
+  auto log = std::make_shared<CheckpointEventLog>();
+  CheckpointEventSource source(log, Key(1));
+  Copy copy;
+  const auto all = Tokens(300);
+  const auto a = Prefix(all, 100), b = Prefix(all, 200), c = Prefix(all, 300);
+  source.Stored(kRam, 1, a.Facts());
+  source.Stored(kRam, 3, c.Facts());
+  source.Stored(kRam, 2, b.Facts());
+  copy.Follow(*log);
+  const auto ida = source.IdOf(a.Facts()), idb = source.IdOf(b.Facts()),
+             idc = source.IdOf(c.Facts());
+  // The documented contract: c keeps the nearest ancestor of when it came.
+  auto listing = log->List();
+  assert(Find(listing, idb, kRam)->parent == ida);
+  assert(Find(listing, idc, kRam)->parent == ida);
+  // Storing c again looks again.
+  source.Removed(kRam, 3, "replaced");
+  source.Stored(kRam, 4, c.Facts());
+  copy.Follow(*log);
+  listing = log->List();
+  assert(Find(listing, idc, kRam)->parent == idb);
+}
+
+// Random stores and removals over a few branching conversations, more than
+// the remembered contents: a subscriber's copy equals the listing at every
+// step, and every parent is a strict prefix.
+void CopiesFollowRandomHistories() {
+  std::mt19937 random(2292);
+  const auto pick = [&](std::size_t n) { return random() % n; };
+  auto log = std::make_shared<CheckpointEventLog>(1 << 16);
+  CheckpointEventSource source(log, Key(1));
+  Copy copy;
+  std::vector<Prompt> prompts;
+  std::map<ContentId, std::size_t> index;
+  for (Token branch = 0; branch < 4; ++branch)
+    for (std::size_t depth = 1; depth <= 200; ++depth) {
+      Prompt prompt{Tokens(depth)};
+      for (std::size_t i = 60 + 10 * branch; i < depth; ++i)
+        prompt.tokens[i] += 1000 * (branch + 1);
+      if (depth % 7 == 0)
+        prompt.purpose = CheckpointPurpose::kLearned;
+      index.emplace(source.IdOf(prompt.Facts()), prompts.size());
+      prompts.push_back(std::move(prompt));
+    }
+  std::map<std::uint64_t, std::pair<CheckpointTier, std::size_t>> held;
+  std::uint64_t next = 0;
+  for (int step = 0; step < 6000; ++step) {
+    // Phases of filling and draining.
+    if (held.empty() || pick(100) < ((step / 1000) % 2 ? 30U : 70U)) {
+      const auto tier = pick(2) ? kRam : kDisk;
+      const auto which = pick(prompts.size());
+      held.emplace(++next, std::pair{tier, which});
+      source.Stored(tier, next, prompts[which].Facts());
+    } else {
+      const auto it = std::next(held.begin(),
+                                static_cast<std::ptrdiff_t>(pick(held.size())));
+      source.Removed(it->second.first, it->first, "byte_capacity");
+      held.erase(it);
+    }
+    if (step % 10 == 0)
+      copy.Follow(*log);
+  }
+  copy.Follow(*log);
+  for (const auto& entry : log->List().entries)
+    if (entry.parent) {
+      const auto& child = prompts.at(index.at(entry.id)).tokens;
+      const auto& parent = prompts.at(index.at(*entry.parent)).tokens;
+      assert(parent.size() < child.size() &&
+             std::equal(parent.begin(), parent.end(), child.begin()));
+    }
+}
+
+void FormerContentsAreBounded() {
+  auto log = std::make_shared<CheckpointEventLog>(1 << 16);
+  CheckpointEventSource source(log, Key(1));
+  Copy copy;
+  const auto all = Tokens(300);
+  const auto a = Prefix(all, 100), b = Prefix(all, 200), c = Prefix(all, 300);
+  source.Stored(kRam, 1, a.Facts());
+  source.Stored(kRam, 2, b.Facts());
+  source.Stored(kRam, 3, c.Facts());
+  source.Removed(kRam, 2, "byte_capacity");
+  // Enough others leave for b to be forgotten; c keeps a as its parent.
+  for (std::uint64_t i = 0; i < 2 * CheckpointEventLog::kFormerContents; ++i) {
+    source.Stored(kRam, 10 + i,
+                  Prompt{Tokens(4, static_cast<Token>(1000 + 4 * i))}.Facts());
+    source.Removed(kRam, 10 + i, "byte_capacity");
+  }
+  source.Stored(kRam, 4, b.Facts());
+  copy.Follow(*log);
+  const auto listing = log->List();
+  assert(listing.entries.size() == 3);
+  assert(Find(listing, source.IdOf(c.Facts()), kRam)->parent ==
+         source.IdOf(a.Facts()));
+}
+
 void RingReplaysAndLags() {
   auto log = std::make_shared<CheckpointEventLog>(4, 2);
   CheckpointEventSource source(log, Key(1));
@@ -317,6 +588,11 @@ int main() {
   IdsAreContentDerivedAndKeyed();
   OneContentInBothTiers();
   ParentIsNearestRetainedAncestor();
+  ReturningContentTakesItsChildrenBack();
+  ParentsMatchInputsAtTheirBoundary();
+  LateShorterPrefixIsNotAParent();
+  CopiesFollowRandomHistories();
+  FormerContentsAreBounded();
   RingReplaysAndLags();
   WaitWakesOnEventAndClose();
   SubscriberSlotsAreBounded();

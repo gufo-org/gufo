@@ -1,10 +1,12 @@
 #include "src/serving/api/cache_events_api.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <span>
 #include <utility>
+#include <vector>
 
 #include "src/formats/json/cpp/json.hpp"
 #include "src/serving/api/api_routes.hpp"
@@ -35,6 +37,14 @@ json::Value Id(const std::optional<cache::ContentId>& id) {
   return id ? json::Value(cache::HexId(*id)) : json::Value(nullptr);
 }
 
+json::Value Ids(const std::vector<cache::ContentId>* ids) {
+  auto list = json::Value::array();
+  if (ids)
+    for (const auto& id : *ids)
+      list.push_back(cache::HexId(id));
+  return list;
+}
+
 std::string SseEvent(std::string_view name, std::uint64_t sequence,
                      const json::Value& data) {
   return "event: " + std::string(name) + "\nid: " + std::to_string(sequence) +
@@ -62,6 +72,7 @@ std::string CacheEventText(const cache::CheckpointEvent& event) {
     case CheckpointEventKind::kStored:
       data["id"] = cache::HexId(event.id);
       data["parent_id"] = Id(event.parent);
+      data["child_ids"] = Ids(event.children.get());
       data["depth_tokens"] = event.depth;
       data["tier"] = cache::TierName(event.tier);
       data["bytes"] = event.bytes;
@@ -107,19 +118,26 @@ HttpResponse CacheListing(const cache::CheckpointEventLog& log) {
 }
 
 HttpResponse CacheEventStream(const HttpRequest& request,
-                              std::shared_ptr<cache::CheckpointEventLog> log) {
-  auto subscription = log->Subscribe();
+                              std::shared_ptr<cache::CheckpointEventLog> log,
+                              std::size_t max_connections) {
+  auto subscription = log->Subscribe(
+      std::min(cache::CheckpointEventLog::kMaxSubscribers,
+               max_connections - std::min<std::size_t>(max_connections, 1)));
   if (!subscription) {
+    const bool never = max_connections <= 1;
     auto error = json::Value::object();
     error["message"] =
-        "every cache event subscriber slot is taken; retry later";
+        never ? "a cache event stream would hold the only connection; start "
+                "the server with --max-connections 2 or more"
+              : "every cache event subscriber slot is taken; retry later";
     error["type"] = "server_error";
     error["code"] = "cache_events_busy";
     error["param"] = nullptr;
     auto body = json::Value::object();
     body["error"] = std::move(error);
     auto response = Json(503, "Service Unavailable", body);
-    response.headers.emplace_back("Retry-After", "15");
+    if (!never)
+      response.headers.emplace_back("Retry-After", "15");
     return response;
   }
   const auto resume = CacheEventResume(request.header("Last-Event-ID"),
@@ -176,14 +194,16 @@ HttpResponse CacheEventStream(const HttpRequest& request,
 }
 
 void AddCacheEventRoutes(HttpServer& server,
-                         std::shared_ptr<cache::CheckpointEventLog> log) {
+                         std::shared_ptr<cache::CheckpointEventLog> log,
+                         std::size_t max_connections) {
   server.add("GET", "/cache",
              [log](const HttpRequest&, TextGenerationBackend&) {
                return CacheListing(*log);
              });
   server.add("GET", "/cache/events",
-             [log](const HttpRequest& request, TextGenerationBackend&) {
-               return CacheEventStream(request, log);
+             [log, max_connections](const HttpRequest& request,
+                                    TextGenerationBackend&) {
+               return CacheEventStream(request, log, max_connections);
              });
 }
 

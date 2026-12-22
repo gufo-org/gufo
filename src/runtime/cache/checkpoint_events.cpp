@@ -8,6 +8,8 @@
 #include <random>
 #include <string_view>
 #include <system_error>
+#include <tuple>
+#include <unordered_set>
 #include <utility>
 
 #include "src/platform/crypto/sha256.hpp"
@@ -193,40 +195,141 @@ void CheckpointEventLog::Append(CheckpointEvent event) noexcept {
   changed_.notify_all();
 }
 
-void CheckpointEventLog::Drop(
-    const ContentId& id,
-    std::unordered_map<ContentId, Content, ContentHash>::iterator it) {
-  const auto parent = it->second.parent;
-  if (auto by = depths_.find(it->second.partition); by != depths_.end()) {
-    auto [first, last] = by->second.equal_range(it->second.depth);
-    for (; first != last; ++first)
-      if (first->second == id) {
-        by->second.erase(first);
-        break;
-      }
-    if (by->second.empty())
-      depths_.erase(by);
+std::optional<ContentId> CheckpointEventLog::Retained(
+    std::optional<ContentId> link) const {
+  while (link) {
+    const auto& content = contents_.at(*link);
+    if (content.Held())
+      break;
+    link = content.link;
   }
-  contents_.erase(it);
-  // The nearest retained ancestor of its children is now its own.
-  for (auto& [other, content] : contents_) {
-    (void)other;
-    if (content.parent == id)
-      content.parent = parent;
+  return link;
+}
+
+std::vector<ContentId> CheckpointEventLog::FormerByDepth() const {
+  std::vector<ContentId> former(former_.begin(), former_.end());
+  std::ranges::sort(
+      former, {}, [&](const ContentId& id) { return contents_.at(id).depth; });
+  return former;
+}
+
+std::vector<ContentId> CheckpointEventLog::Adopt(const ContentId& id,
+                                                 std::optional<ContentId> link,
+                                                 bool known) {
+  auto& content = contents_.at(id);
+  // The former contents this one takes the place of: itself, and the same
+  // tokens and inputs under another purpose, which an exact replacement may
+  // change.
+  std::vector<ContentId> replaced;
+  if (known)
+    replaced.push_back(id);
+  for (const auto& other : former_) {
+    const auto& twin = contents_.at(other);
+    if (other != id && twin.depth == content.depth &&
+        twin.partition == content.partition && twin.prefix == content.prefix &&
+        twin.has_input == content.has_input && twin.input == content.input)
+      replaced.push_back(other);
   }
+  // Rows are at least 1, so 0 stands for no ancestor.
+  const auto depth = [&](const std::optional<ContentId>& ancestor) {
+    const auto retained = Retained(ancestor);
+    return retained ? contents_.at(*retained).depth : Rows{0};
+  };
+  for (const auto& other : replaced)
+    if (const auto& previous = contents_.at(other).link;
+        previous && depth(previous) >= depth(link))
+      link = previous;
+  std::vector<ContentId> children;
+  if (!replaced.empty()) {
+    // Everything that leads to this content through former ones only.
+    std::unordered_set<ContentId, ContentHash> through(replaced.begin(),
+                                                       replaced.end());
+    for (const auto& other : FormerByDepth())
+      if (const auto& next = contents_.at(other).link;
+          next && through.contains(*next))
+        through.insert(other);
+    for (const auto& [other, peer] : contents_)
+      if (peer.link && through.contains(*peer.link) && peer.Held())
+        children.push_back(other);
+    if (known)
+      std::erase(former_, id);
+    for (auto& [other, peer] : contents_)
+      if (peer.link && other != id &&
+          std::ranges::find(replaced, *peer.link) != replaced.end())
+        peer.link = id;
+  }
+  content.link = link;
+  return children;
+}
+
+void CheckpointEventLog::Leave(const ContentId& id) noexcept {
+  try {
+    former_.push_back(id);
+    if (former_.size() > 2 * kFormerContents)
+      Forget(kFormerContents);
+  } catch (...) {
+    // Unlisted, the content stays a link between its neighbours.
+  }
+}
+
+void CheckpointEventLog::Forget(std::size_t keep) {
+  if (former_.size() <= keep)
+    return;
+  const auto end =
+      former_.begin() + static_cast<std::ptrdiff_t>(former_.size() - keep);
+  const std::unordered_set<ContentId, ContentHash> leaving(former_.begin(),
+                                                           end);
+  const auto skip = [&](std::optional<ContentId>& link) {
+    if (link && leaving.contains(*link))
+      link = contents_.at(*link).link;
+  };
+  // Ancestors first, so every link then skips the leaving in one step.
+  for (const auto& id : FormerByDepth())
+    skip(contents_.at(id).link);
+  for (auto& [id, content] : contents_) {
+    (void)id;
+    skip(content.link);
+  }
+  for (const auto& id : leaving) {
+    const auto it = contents_.find(id);
+    if (const auto by = depths_.find(it->second.partition);
+        by != depths_.end()) {
+      auto [first, last] = by->second.equal_range(it->second.depth);
+      for (; first != last; ++first)
+        if (first->second == id) {
+          by->second.erase(first);
+          break;
+        }
+      if (by->second.empty())
+        depths_.erase(by);
+    }
+    contents_.erase(it);
+  }
+  former_.erase(former_.begin(), end);
 }
 
 CheckpointEventLog::Listing CheckpointEventLog::List() const {
   const std::lock_guard lock(mutex_);
   Listing listing{sequence_, {}};
   listing.entries.reserve(contents_.size());
+  // Each former content's own answer first, so no entry walks a chain.
+  std::unordered_map<ContentId, std::optional<ContentId>, ContentHash> former;
+  const auto parent = [&](const std::optional<ContentId>& link) {
+    if (!link)
+      return link;
+    const auto it = former.find(*link);
+    return it == former.end() ? link : it->second;
+  };
+  for (const auto& id : FormerByDepth())
+    former.emplace(id, parent(contents_.at(id).link));
   for (const auto& [id, content] : contents_)
     for (std::size_t t = 0; t < content.tiers.size(); ++t)
       if (content.tiers[t].holders)
-        listing.entries.push_back(
-            {id, content.parent, content.depth, static_cast<CheckpointTier>(t),
-             content.tiers[t].bytes, content.purpose, content.partition,
-             content.tiers[t].last_used_at});
+        listing.entries.push_back({id, parent(content.link), content.depth,
+                                   static_cast<CheckpointTier>(t),
+                                   content.tiers[t].bytes, content.purpose,
+                                   content.partition,
+                                   content.tiers[t].last_used_at});
   std::ranges::sort(listing.entries, [](const Entry& a, const Entry& b) {
     return std::tie(b.depth, a.id, a.tier) < std::tie(a.depth, b.id, b.tier);
   });
@@ -288,10 +391,10 @@ CheckpointEventLog::Subscription::~Subscription() {
   --log_->subscribers_;
 }
 
-std::optional<CheckpointEventLog::Subscription> CheckpointEventLog::Subscribe()
-    const {
+std::optional<CheckpointEventLog::Subscription> CheckpointEventLog::Subscribe(
+    std::size_t limit) const {
   const std::lock_guard lock(mutex_);
-  if (subscribers_ >= max_subscribers_)
+  if (subscribers_ >= std::min(max_subscribers_, limit))
     return std::nullopt;
   ++subscribers_;
   return Subscription(this);
@@ -322,9 +425,8 @@ CheckpointEventSource::~CheckpointEventSource() {
     auto& held = content->second.tiers[tier];
     if (held.holders && !--held.holders)
       held = {};
-    if (std::ranges::none_of(content->second.tiers,
-                             &CheckpointEventLog::Tier::holders))
-      log.Drop(id, content);
+    if (!content->second.Held())
+      log.Leave(id);
   }
   if (any) {
     CheckpointEvent event;
@@ -380,46 +482,86 @@ void CheckpointEventSource::Stored(CheckpointTier tier, std::uint64_t internal,
     const auto prefix = hash.Finish();
     const auto id = IdFrom(prefix, facts);
     const auto input = InputDigest(facts.input);
+    struct InputAt {
+      bool has_input{};
+      ContentKey digest{};
+    };
+    std::vector<InputAt> inputs;
+    if (facts.input_at) {
+      inputs.reserve(depths.size());
+      std::span<const std::uint8_t> last;
+      for (const auto depth : depths) {
+        const auto at = facts.input_at(depth);
+        // Depths between two inputs share one identity.
+        inputs.push_back(!inputs.empty() && at.data() == last.data() &&
+                                 at.size() == last.size()
+                             ? inputs.back()
+                             : InputAt{!at.empty(), InputDigest(at)});
+        last = at;
+      }
+    }
     const auto used_at = facts.used_at ? facts.used_at : Now();
 
     const std::lock_guard lock(log.mutex_);
     if (!log.handles_.emplace(handle, id).second)
       return;
     auto content = log.contents_.find(id);
-    if (content == log.contents_.end()) {
-      CheckpointEventLog::Content added;
-      added.depth = facts.tokens.size();
-      added.partition = facts.partition;
-      added.prefix = prefix;
-      added.input = input;
-      added.has_input = !facts.input.empty();
-      added.purpose = facts.purpose;
-      // The deepest retained content this one extends: a prefix of its
-      // tokens, with no input identity or the same one.
+    std::vector<ContentId> children;
+    if (content == log.contents_.end() || !content->second.Held()) {
+      // The deepest known content this one extends: a prefix of its tokens,
+      // with the input identity it had there. A former content stands in
+      // only when it leads to the deepest retained one.
+      const auto accepts = [&](const CheckpointEventLog::Content& peer,
+                               std::size_t i) {
+        if (facts.input_at)
+          return peer.has_input == inputs[i].has_input &&
+                 peer.input == inputs[i].digest;
+        return !peer.has_input || (!facts.input.empty() && peer.input == input);
+      };
+      std::optional<ContentId> link, retained;
       if (const auto by = log.depths_.find(facts.partition);
           by != log.depths_.end())
-        for (std::size_t i = depths.size(); i-- > 0 && !added.parent;) {
+        for (std::size_t i = depths.size(); i-- > 0 && !retained;) {
           auto [first, last] = by->second.equal_range(depths[i]);
-          for (; first != last && !added.parent; ++first) {
+          for (; first != last && !retained; ++first) {
             const auto& peer = log.contents_.at(first->second);
-            if (peer.prefix == prefixes[i] &&
-                (!peer.has_input ||
-                 (added.has_input && peer.input == added.input)))
-              added.parent = first->second;
+            if (peer.prefix != prefixes[i] || !accepts(peer, i))
+              continue;
+            if (peer.Held())
+              retained = first->second;
+            else if (!link)
+              link = first->second;
           }
         }
-      content = log.contents_.emplace(id, added).first;
-      log.depths_[facts.partition].emplace(added.depth, id);
+      if (!link || log.Retained(link) != retained)
+        link = retained;
+      const bool known = content != log.contents_.end();
+      if (!known) {
+        CheckpointEventLog::Content added;
+        added.depth = facts.tokens.size();
+        added.partition = facts.partition;
+        added.prefix = prefix;
+        added.input = input;
+        added.has_input = !facts.input.empty();
+        added.purpose = facts.purpose;
+        content = log.contents_.emplace(id, added).first;
+        log.depths_[facts.partition].emplace(added.depth, id);
+      }
+      children = log.Adopt(id, link, known);
     }
     auto& held = content->second.tiers[static_cast<std::size_t>(tier)];
+    CheckpointEvent event;
+    // Allocated before the content is held, so a failure leaves no holder.
+    if (!children.empty())
+      event.children =
+          std::make_shared<const std::vector<ContentId>>(std::move(children));
     held.last_used_at = std::max(held.last_used_at, used_at);
     if (held.holders++)
       return;
     held.bytes = facts.bytes;
-    CheckpointEvent event;
     event.kind = CheckpointEventKind::kStored;
     event.id = id;
-    event.parent = content->second.parent;
+    event.parent = log.Retained(content->second.link);
     event.depth = content->second.depth;
     event.tier = tier;
     event.bytes = facts.bytes;
@@ -463,9 +605,8 @@ void CheckpointEventSource::Removed(CheckpointTier tier, std::uint64_t internal,
   event.purpose = content->second.purpose;
   event.partition = content->second.partition;
   event.reason = reason;
-  if (std::ranges::none_of(content->second.tiers,
-                           &CheckpointEventLog::Tier::holders))
-    log.Drop(id, content);
+  if (!content->second.Held())
+    log.Leave(id);
   log.Append(event);
 }
 

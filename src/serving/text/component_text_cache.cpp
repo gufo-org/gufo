@@ -2113,8 +2113,7 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
                                             ancestor->Manifest().checkpoint,
                                             ancestor->Epoch(), capture_tokens)))
       ancestor.reset();
-    // Inputs are known up to the prompt: a longer checkpoint's input is
-    // its prompt's, as for this capture (capture_input).
+    // A longer checkpoint has its prompt's input, as here (capture_input).
     if (ancestor &&
         ancestor->Manifest().input !=
             At(input, std::min(ancestor->TokenCount(), prompt.size())))
@@ -2165,6 +2164,7 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
                                       : entry->history->Lineage();
   manifest.compatibility = cache->Digest(adapted.get());
   manifest.input = capture_input;
+  cache->events.Describe(manifest.checkpoint, input);
   manifest.tokens = capture_tokens;
   manifest.purpose = generated_frontier ? cache::CheckpointPurpose::kGenerated
                      : purpose == SnapshotPurpose::kBranchPoint
@@ -3885,6 +3885,7 @@ std::size_t ComponentTextCache::Lease::PublishSnapshot(
     return 0;
   auto retain = impl_->Retain(tokens);
   retain.preserve_source = preserve;
+  impl_->cache->events.Describe(component->checkpoint->Id(), impl_->input);
   bool admitted;
   {
     const std::lock_guard lock(impl_->cache->mutex);

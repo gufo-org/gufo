@@ -6,10 +6,14 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <exception>
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <memory>
+#include <mutex>
+#include <new>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -277,6 +281,7 @@ private:
   std::size_t capacity_, size_{};
 };
 
+// No default case, so -Wswitch names a reason added without a string.
 inline const char* RemovalReason(cache::RetentionReason reason) noexcept {
   switch (reason) {
     case cache::RetentionReason::kByteCapacity:
@@ -291,9 +296,17 @@ inline const char* RemovalReason(cache::RetentionReason reason) noexcept {
       return "invalid";
     case cache::RetentionReason::kShutdown:
       return "shutdown";
-    default:
+    case cache::RetentionReason::kExplicit:
       return "explicit";
+    // Reasons of admissions and refusals, which remove nothing.
+    case cache::RetentionReason::kCaptured:
+      return "captured";
+    case cache::RetentionReason::kCaptureFailure:
+      return "capture_failure";
+    case cache::RetentionReason::kCancelled:
+      return "cancelled";
   }
+  return "unknown";
 }
 
 inline const char* RemovalReason(cache::DiskRemoval reason) noexcept {
@@ -305,9 +318,9 @@ inline const char* RemovalReason(cache::DiskRemoval reason) noexcept {
     case cache::DiskRemoval::kReplaced:
       return "replaced";
     case cache::DiskRemoval::kEvicted:
-      break;
+      return "evicted";
   }
-  return "evicted";
+  return "unknown";
 }
 
 inline std::uint64_t PayloadBytes(const cache::Checkpoint& checkpoint) {
@@ -335,6 +348,13 @@ public:
         digest_(digest),
         source_(std::move(log), cache::RandomContentKey()) {}
   void SetKey(const cache::ContentKey& key) { source_.SetKey(key); }
+  void Describe(cache::CheckpointId id, const cache::InputIdentity& input) {
+    const std::lock_guard lock(inputs_mutex_);
+    if (inputs_.size() == kDescribed)
+      inputs_.pop_front();
+    inputs_.emplace_back(id.value,
+                         std::make_shared<const cache::InputIdentity>(input));
+  }
   void Emit(const cache::RetentionEvent& e) noexcept {
     const auto ram = cache::CheckpointTier::kRam;
     switch (e.action) {
@@ -345,7 +365,8 @@ public:
             source_.Stored(
                 ram, e.admitted->Id().value,
                 {*partition, e.admitted->Tokens(), e.admitted->Input(),
-                 e.admitted->Purpose(), PayloadBytes(*e.admitted)});
+                 e.admitted->Purpose(), PayloadBytes(*e.admitted), 0,
+                 InputAt(e.admitted->Id())});
         break;
       case cache::RetentionAction::kRemoved:
         source_.Removed(ram, e.checkpoint.value, RemovalReason(e.reason));
@@ -361,9 +382,10 @@ public:
                std::span<const cache::Token> tokens,
                std::int64_t used_at) noexcept override {
     const auto& manifest = description.Manifest();
-    source_.Stored(cache::CheckpointTier::kDisk, manifest.checkpoint.value,
-                   {manifest.compatibility, tokens, manifest.input,
-                    manifest.purpose, PayloadBytes(manifest), used_at});
+    source_.Stored(
+        cache::CheckpointTier::kDisk, manifest.checkpoint.value,
+        {manifest.compatibility, tokens, manifest.input, manifest.purpose,
+         PayloadBytes(manifest), used_at, InputAt(manifest.checkpoint)});
   }
   void Removed(const cache::DiskDescription& description,
                cache::DiskRemoval reason) noexcept override {
@@ -376,9 +398,34 @@ public:
   }
 
 private:
+  // The identities Describe() told for checkpoint `id`; empty when none.
+  [[nodiscard]] std::function<std::span<const std::uint8_t>(cache::Rows)>
+  InputAt(cache::CheckpointId id) noexcept {
+    const std::lock_guard lock(inputs_mutex_);
+    const auto it = std::ranges::find(
+        inputs_, id.value, [](const auto& entry) { return entry.first; });
+    if (it == inputs_.end())
+      return {};
+    try {
+      return [input = it->second](cache::Rows count) {
+        // Generated tokens keep the prompt's identity.
+        return input->At(std::min(count, input->TokenCount()));
+      };
+    } catch (const std::bad_alloc&) {
+      return {};
+    }
+  }
   const cache::Identity& model_;
   const cache::CompatibilityDigest& digest_;
   cache::CheckpointEventSource source_;
+  // Checkpoints and manifests keep only the identity at their own boundary,
+  // so the latest captures with inputs are remembered here until they are
+  // stored. Captures run outside the cache's lock.
+  static constexpr std::size_t kDescribed = 64;
+  std::mutex inputs_mutex_;
+  std::deque<
+      std::pair<std::uint64_t, std::shared_ptr<const cache::InputIdentity>>>
+      inputs_;
 };
 
 // Logs retention and, with --cache-events, reports checkpoints. One pointer
@@ -400,6 +447,17 @@ public:
       return;
     reporter_->SetKey(cache::LoadContentKey(directory / kKeyFile));
     catalog.SetObserver(reporter_.get());
+  }
+  // Tells the input identities along checkpoint `id`, captured just now, so
+  // its parent can be found before an input it added. Best effort.
+  void Describe(cache::CheckpointId id,
+                const cache::InputIdentity& input) noexcept {
+    if (!reporter_ || input.Complete().empty())
+      return;
+    try {
+      reporter_->Describe(id, input);
+    } catch (...) {
+    }
   }
   void Emit(const cache::RetentionEvent& e) noexcept override {
     try {

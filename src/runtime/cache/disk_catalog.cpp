@@ -972,11 +972,20 @@ void DiskCatalog::SetObserver(DiskCatalogObserver* observer) {
   impl_->observer = observer;
   if (!observer)
     return;
+  // Shortest first, so a checkpoint follows every prefix it extends.
+  std::vector<std::pair<std::uint64_t, std::uint64_t>> order;
+  order.reserve(impl_->records.size());
   for (const auto& [id, record] : impl_->records)
     if (!record.invalid)
-      (void)VisitTokens(CheckpointId{id}, [&](std::span<const Token> tokens) {
-        observer->Tracked(*record.description, tokens, record.used_at);
-      });
+      order.emplace_back(record.description->TokenCount(), id);
+  std::ranges::sort(order);
+  for (const auto& [count, id] : order) {
+    (void)count;
+    const auto& record = impl_->records.at(id);
+    (void)VisitTokens(CheckpointId{id}, [&](std::span<const Token> tokens) {
+      observer->Tracked(*record.description, tokens, record.used_at);
+    });
+  }
 }
 std::shared_ptr<const DiskDescription> DiskCatalog::Find(
     CheckpointId id) const {

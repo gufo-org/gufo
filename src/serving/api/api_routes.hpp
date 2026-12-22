@@ -128,6 +128,10 @@ struct HttpServerOptions {
   /// Bound the requests one connection may serve, so a pooled client rotates
   /// sockets and idle clients cannot pin a worker indefinitely.
   std::size_t max_requests_per_connection{100};
+  /// How long a client may leave a response unread, once the socket buffers
+  /// are full, before its connection closes; any progress restarts it. Zero
+  /// keeps the transport's 120 s. Tests shorten it.
+  std::chrono::milliseconds write_stall_timeout{0};
   /// Called once, on the listener or a request thread, when the text backend or
   /// the embedding service reports a lost device. Health, readiness and
   /// generation answer 503 `device_lost` from then on; the hook decides how the

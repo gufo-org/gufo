@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -53,6 +54,9 @@ struct CheckpointEvent {
   CheckpointEventKind kind{CheckpointEventKind::kStored};
   ContentId id{};
   std::optional<ContentId> parent;
+  // For kStored: the retained contents whose parent this one becomes, because
+  // it was retained before and came back; null when there are none.
+  std::shared_ptr<const std::vector<ContentId>> children;
   Rows depth{};
   CheckpointTier tier{CheckpointTier::kRam};
   std::uint64_t bytes{};
@@ -72,16 +76,30 @@ struct CheckpointFacts {
   std::uint64_t bytes{};
   // Unix seconds of the last store or restore; 0 for now.
   std::int64_t used_at{};
+  // The input identity at every boundary of the request that captured the
+  // checkpoint, when known: a parent then needs the identity at its own
+  // boundary, so inputs that came later do not matter. Without it a parent
+  // needs `input` or none.
+  std::function<std::span<const std::uint8_t>(Rows)> input_at{};
 };
 
 // The listing and the bounded event ring. Producers (cache sources) append
 // under one short lock and never wait for subscribers; subscribers copy
 // events out and encode them on their own threads. The listing is the fold
 // of every event up to its sequence, plus last-use stamps.
+//
+// A content's parent is the nearest ancestor retained when it was stored. The
+// log remembers contents that recently left every tier, so one that comes
+// back (an exact replacement, a RAM checkpoint demoted to disk) gets its
+// children back. A shorter prefix first stored after its extensions does not
+// become their parent: the log keeps no tokens to compare it with.
 class CheckpointEventLog {
 public:
   static constexpr std::size_t kRingEvents = 4096;
   static constexpr std::size_t kMaxSubscribers = 4;
+  // Contents that left every tier and are remembered for their links: at
+  // least this many, at most twice as many.
+  static constexpr std::size_t kFormerContents = 256;
   explicit CheckpointEventLog(std::size_t ring_events = kRingEvents,
                               std::size_t max_subscribers = kMaxSubscribers);
   ~CheckpointEventLog();
@@ -143,7 +161,9 @@ public:
     explicit Subscription(const CheckpointEventLog*);
     const CheckpointEventLog* log_;
   };
-  [[nodiscard]] std::optional<Subscription> Subscribe() const;
+  // None when max_subscribers or `limit` slots are taken.
+  [[nodiscard]] std::optional<Subscription> Subscribe(
+      std::size_t limit = kMaxSubscribers) const;
 
 private:
   friend class CheckpointEventSource;
@@ -156,7 +176,8 @@ private:
     std::int64_t last_used_at{};
   };
   struct Content {
-    std::optional<ContentId> parent;
+    // The nearest known ancestor, retained or former; see Retained().
+    std::optional<ContentId> link;
     Rows depth{};
     CompatibilityDigest partition{};
     ContentKey prefix{};
@@ -164,7 +185,11 @@ private:
     bool has_input{};
     CheckpointPurpose purpose{CheckpointPurpose::kPrompt};
     std::array<Tier, 2> tiers{};
+    [[nodiscard]] bool Held() const noexcept {
+      return tiers[0].holders || tiers[1].holders;
+    }
   };
+  using Contents = std::unordered_map<ContentId, Content, ContentHash>;
   struct Handle {
     const void* source;
     CheckpointTier tier;
@@ -172,8 +197,21 @@ private:
     auto operator<=>(const Handle&) const = default;
   };
   void Append(CheckpointEvent) noexcept;
-  void Drop(const ContentId&,
-            std::unordered_map<ContentId, Content, ContentHash>::iterator);
+  // The first retained content at or above `link`.
+  [[nodiscard]] std::optional<ContentId> Retained(
+      std::optional<ContentId> link) const;
+  // Former contents by increasing depth, so ancestors come first.
+  [[nodiscard]] std::vector<ContentId> FormerByDepth() const;
+  // Links `id`, a content no tier holds yet, to its nearest ancestor: `link`
+  // or a deeper one known from before it left. Returns the retained contents
+  // whose nearest ancestor it becomes.
+  [[nodiscard]] std::vector<ContentId> Adopt(const ContentId& id,
+                                             std::optional<ContentId> link,
+                                             bool known);
+  // Records that `id` left every tier, and forgets the oldest former
+  // contents past the bound.
+  void Leave(const ContentId& id) noexcept;
+  void Forget(std::size_t keep);
   const std::size_t ring_capacity_, max_subscribers_;
   const std::string instance_;
   mutable std::mutex mutex_;
@@ -182,7 +220,9 @@ private:
   std::uint64_t sequence_{};
   bool closed_{};
   mutable std::size_t subscribers_{};
-  std::unordered_map<ContentId, Content, ContentHash> contents_;
+  // Retained contents and the former ones listed in former_, oldest first.
+  Contents contents_;
+  std::deque<ContentId> former_;
   std::map<Handle, ContentId> handles_;
   // Parent search: contents by partition and depth.
   std::map<CompatibilityDigest, std::multimap<Rows, ContentId>> depths_;

@@ -140,7 +140,8 @@ public:
   // never the tracking; the next retries.
   void Track(CheckpointId, const DiskEvictionVisitor& retired = {});
   // Installs `observer` (null removes it), which outlives the catalog or
-  // its removal, and reports every valid tracked checkpoint to it first.
+  // its removal, and reports every valid tracked checkpoint to it first,
+  // by increasing token count.
   void SetObserver(DiskCatalogObserver* observer);
   [[nodiscard]] std::shared_ptr<const DiskDescription> Find(CheckpointId) const;
   // True when the tracked publication `id` at `epoch` is a prefix of
