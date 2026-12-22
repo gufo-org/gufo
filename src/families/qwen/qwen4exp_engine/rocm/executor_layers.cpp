@@ -2716,6 +2716,28 @@ bool Executor::JoinSide(std::string* error_msg) const {
   return Check(status, "side stream join wait", error_msg);
 }
 
+namespace {
+
+/// The IQ rows whose gate/up pair RoutedIqGatedGemm takes, and with IQ3_S
+/// and IQ4_XS those RoutedIqGemm takes as a down projection.
+bool IqPairRows(GgmlType type) {
+  return type == GgmlType::kIQ2_XXS || type == GgmlType::kIQ2_XS ||
+         type == GgmlType::kIQ2_S || type == GgmlType::kIQ3_XXS;
+}
+bool IqDownRows(GgmlType type) {
+  return IqPairRows(type) || type == GgmlType::kIQ3_S ||
+         type == GgmlType::kIQ4_XS;
+}
+bool WordAligned(const void* p) {
+  return reinterpret_cast<std::uintptr_t>(p) % 4 == 0;
+}
+/// GgmlType and WeightType both hold the GGUF type id.
+WeightType IqWeightType(GgmlType type) {
+  return static_cast<WeightType>(static_cast<std::uint32_t>(type));
+}
+
+}  // namespace
+
 bool Executor::WmmaExperts(const DeviceLayer& l, std::uint32_t n_tokens) const {
   const Config& c = config();
   // Q8_0 gate/up (UD-Q8_K_XL, llama.cpp's Q8_0 conversion) pair only on
@@ -2723,14 +2745,22 @@ bool Executor::WmmaExperts(const DeviceLayer& l, std::uint32_t n_tokens) const {
   const bool q8_0 = prefill_phase && l.ffn_gate_exps.type == GgmlType::kQ8_0 &&
                     l.ffn_up_exps.type == GgmlType::kQ8_0 &&
                     l.ffn_down_exps.type == GgmlType::kQ8_0;
+  // IQ rows (the low-bit files) have kernels for those tiles alone
+  // (RoutedIqGatedGemm, RoutedIqGemm): decode-time batches keep int8.
+  const bool iq_pair = prefill_phase && IqPairRows(l.ffn_gate_exps.type) &&
+                       WordAligned(l.ffn_gate_exps.data) &&
+                       WordAligned(l.ffn_up_exps.data);
+  const bool iq_down = prefill_phase && IqDownRows(l.ffn_down_exps.type) &&
+                       WordAligned(l.ffn_down_exps.data) &&
+                       l.ffn_gate_exps.rows % 256 == 0;
   return ExpertMatrixRows(n_tokens) &&
          (l.ffn_gate_exps.type == GgmlType::kQ4_K ||
-          l.ffn_gate_exps.type == GgmlType::kQ5_K || q8_0) &&
+          l.ffn_gate_exps.type == GgmlType::kQ5_K || q8_0 || iq_pair) &&
          l.ffn_up_exps.type == l.ffn_gate_exps.type &&
          (l.ffn_down_exps.type == GgmlType::kQ5_1 ||
           l.ffn_down_exps.type == GgmlType::kQ5_K ||
           l.ffn_down_exps.type == GgmlType::kQ6_K ||
-          l.ffn_down_exps.type == GgmlType::kQ8_0) &&
+          l.ffn_down_exps.type == GgmlType::kQ8_0 || iq_down) &&
          c.hidden_size % 256 == 0 && l.ffn_gate_exps.rows % 64 == 0 &&
          (l.ffn_down_exps.type != GgmlType::kQ6_K ||
           l.ffn_gate_exps.rows % 256 == 0);
@@ -2771,17 +2801,28 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
     // Prefill pairs the gate/up projections and applies SwiGLU without
     // materializing the gate; decode-time batches keep separate projections.
     auto* up_half = reinterpret_cast<__half*>(s_.up_e);
+    // IQ rows reach this route in prefill passes alone (WmmaExperts).
+    const bool iq_pair = IqPairRows(l.ffn_gate_exps.type);
+    const bool iq_down = IqDownRows(l.ffn_down_exps.type);
     const WeightType gate_type =
-        l.ffn_gate_exps.type == GgmlType::kQ8_0   ? WeightType::kQ8_0
+        iq_pair ? IqWeightType(l.ffn_gate_exps.type)
+        : l.ffn_gate_exps.type == GgmlType::kQ8_0 ? WeightType::kQ8_0
         : l.ffn_gate_exps.type == GgmlType::kQ5_K ? WeightType::kQ5_K
                                                   : WeightType::kQ4_K;
     // The paired rows stay in expert order for the down projection, unless an
-    // adapter reads them by slot or their padded buckets outgrow the scratch.
+    // adapter or an IQ kernel takes them by slot or their padded buckets
+    // outgrow the scratch.
     const bool in_place =
-        routed_wide_tiles_ != 0 && !lora && expert_ff % 64 == 0 &&
+        routed_wide_tiles_ != 0 && !lora && !iq_pair && !iq_down &&
+        expert_ff % 64 == 0 &&
         RoutedCompactRows(slots, c.num_experts) <= std::size_t{2} * slots;
     const bool gated_ok =
-        routed_wide_tiles_ != 0
+        iq_pair ? RoutedIqGatedGemm(l.ffn_gate_exps.data, l.ffn_up_exps.data,
+                                    gate_type, x_half, s_.routed_tiles,
+                                    routed_wide_tiles_, s_.routed_bounds,
+                                    s_.rows_token, s_.rows_slot, up_half,
+                                    expert_ff, c.hidden_size, stream_, x_stride)
+        : routed_wide_tiles_ != 0
             ? RoutedGatedF16Gemm(
                   l.ffn_gate_exps.data, l.ffn_up_exps.data, gate_type, x_half,
                   s_.routed_tiles, routed_wide_tiles_, s_.routed_bounds,
@@ -2815,16 +2856,25 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
     // bytes of the largest routed intermediate. An adapter updates them
     // packed.
     expert_stride_ = wide_down && !lora ? PaddedExpertStride() : c.hidden_size;
-    if (!RoutedF16Gemm(
-            l.ffn_down_exps.data, down_type, up_half,
-            q6k_down ? s_.routed_tiles + routed_n_tiles_ : s_.routed_tiles,
-            wide_down  ? routed_wide_tiles_
-            : q6k_down ? routed_down_tiles_
-                       : routed_n_tiles_,
-            wide_down || q6k_down ? 128 : routed_tile_rows_, s_.routed_bounds,
-            in_place ? nullptr : s_.rows_slot, s_.rows_slot, nullptr, nullptr,
-            reinterpret_cast<__half*>(s_.down_e), c.hidden_size, expert_ff,
-            stream_, 0, expert_stride_)) {
+    auto* down_half = reinterpret_cast<__half*>(s_.down_e);
+    const bool down_ok =
+        iq_down ? RoutedIqGemm(
+                      l.ffn_down_exps.data, IqWeightType(l.ffn_down_exps.type),
+                      up_half, s_.routed_tiles, routed_wide_tiles_,
+                      s_.routed_bounds, s_.rows_slot, s_.rows_slot, down_half,
+                      c.hidden_size, expert_ff, stream_, 0, expert_stride_)
+                : RoutedF16Gemm(l.ffn_down_exps.data, down_type, up_half,
+                                q6k_down ? s_.routed_tiles + routed_n_tiles_
+                                         : s_.routed_tiles,
+                                wide_down  ? routed_wide_tiles_
+                                : q6k_down ? routed_down_tiles_
+                                           : routed_n_tiles_,
+                                wide_down || q6k_down ? 128 : routed_tile_rows_,
+                                s_.routed_bounds,
+                                in_place ? nullptr : s_.rows_slot, s_.rows_slot,
+                                nullptr, nullptr, down_half, c.hidden_size,
+                                expert_ff, stream_, 0, expert_stride_);
+    if (!down_ok) {
       AssignError(error_msg, "routed F16 down GEMM failed");
       return false;
     }
@@ -2922,77 +2972,6 @@ void Executor::PendingMoeEpilogue(std::uint32_t n_tokens) const {
   MoeEpilogue(s_.down_e, s_.weights, s_.shexp_out, s_.router + c.num_experts,
               c.num_experts + 1, s_.block_out, n_tokens, c.num_experts_used,
               c.hidden_size, stream_);
-}
-
-bool Executor::KeepHiddenRow(Session& session, std::uint32_t row,
-                             std::string* error_msg) const {
-  if (!session.mtp_enabled_ || session.owner_ != this ||
-      row >= std::max(options_.max_speculative, max_copy_rows())) {
-    AssignError(error_msg, "invalid kept trunk hidden row");
-    return false;
-  }
-  if (row == 0)
-    return true;
-  const auto dim = std::size_t{config().HcDim()};
-  return Check(
-      hipMemcpyAsync(session.mtp_.target_hidden,
-                     session.mtp_.target_hidden + row * dim,
-                     dim * sizeof(float), hipMemcpyDeviceToDevice, stream_),
-      "kept hidden row", error_msg);
-}
-
-bool Executor::CopyTrunkHidden(const Session& session, std::span<float> hidden,
-                               std::string* error_msg) const {
-  if (!session.mtp_enabled_ || session.owner_ != this ||
-      session.position_ == 0 || hidden.empty() ||
-      hidden.size() % config().HcDim() != 0 ||
-      hidden.size() / config().HcDim() >
-          std::min(session.position_, options_.max_speculative)) {
-    AssignError(error_msg, "invalid trunk hidden diagnostic input");
-    return false;
-  }
-  return Check(hipMemcpyAsync(hidden.data(), session.mtp_.target_hidden,
-                              hidden.size_bytes(), hipMemcpyDeviceToHost,
-                              stream_),
-               "trunk hidden download", error_msg) &&
-         Drained("trunk hidden", error_msg);
-}
-
-bool Executor::MtpHead(const DeviceMixer& head, const float* res, bool token,
-                       bool candidates, const Session* draft,
-                       std::string* error_msg) const {
-  const ext::qwen::qwen4exp::MtpHeadArgs args{head, res, token, candidates,
-                                              draft};
-  return stages_->MtpHead(StageCtx(nullptr, 1, error_msg), args);
-}
-
-bool Executor::DefaultMtpHead(const DeviceMixer& head, const float* res,
-                              bool token, bool candidates, const Session* draft,
-                              std::string* error_msg) const {
-  const std::uint32_t prefix = model_->draft_output().rows;
-  const std::uint32_t rows = draft != nullptr
-                                 ? prefix + draft->mtp_.draft_table_rows
-                                 : model_->output().rows;
-  if (!HcMix(head, res, false, s_.mixed, nullptr, 1, error_msg) ||
-      !(draft != nullptr
-            ? DraftLogits(*draft, s_.mixed, s_.logits, error_msg)
-            : Dense(model_->output(), s_.mixed, s_.logits, 1, error_msg))) {
-    return false;
-  }
-  const auto ids = draft != nullptr ? DraftRows(*draft) : DraftIds{};
-  if (candidates)
-    SelectDraftCandidates(s_.logits, s_.mtp_scratch_ids, mtp_candidates_host_,
-                          rows, ids, stream_);
-  if (token)
-    SelectDraftToken(s_.logits, s_.mtp_argmax, mtp_token_host_, rows, ids,
-                     stream_);
-  return true;
-}
-
-DraftIds Executor::DraftRows(const Session& draft) const noexcept {
-  return {.prefix = model_->draft_output().rows,
-          .table = draft.mtp_.draft_ids,
-          .table_rows = draft.mtp_.draft_table_rows};
 }
 
 }  // namespace gufo::models::qwen4exp::rocm

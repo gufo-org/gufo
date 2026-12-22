@@ -60,8 +60,8 @@ gufo serve llm --model <UD-IQ2_XXS first file> \
   --speculative mtp --mtp-model <path to mtp-Qwen4-35B-A3B-Q8_0.gguf>
 ```
 
-On a Radeon 890M laptop with 32 GB, it generates about 40 tokens per second
-and reads prompts at 640 to 840 tokens per second.
+As of December 18, 2026, on a Radeon 890M laptop with 32 GB, it generates 47
+to 50 tokens per second and reads prompts at 1,030 to 1,170 tokens per second.
 
 ## Thinking
 

@@ -2696,4 +2696,75 @@ bool Executor::MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
                  draft_subset ? &session : nullptr, error_msg);
 }
 
+bool Executor::KeepHiddenRow(Session& session, std::uint32_t row,
+                             std::string* error_msg) const {
+  if (!session.mtp_enabled_ || session.owner_ != this ||
+      row >= std::max(options_.max_speculative, max_copy_rows())) {
+    AssignError(error_msg, "invalid kept trunk hidden row");
+    return false;
+  }
+  if (row == 0)
+    return true;
+  const auto dim = std::size_t{config().HcDim()};
+  return Check(
+      hipMemcpyAsync(session.mtp_.target_hidden,
+                     session.mtp_.target_hidden + row * dim,
+                     dim * sizeof(float), hipMemcpyDeviceToDevice, stream_),
+      "kept hidden row", error_msg);
+}
+
+bool Executor::CopyTrunkHidden(const Session& session, std::span<float> hidden,
+                               std::string* error_msg) const {
+  if (!session.mtp_enabled_ || session.owner_ != this ||
+      session.position_ == 0 || hidden.empty() ||
+      hidden.size() % config().HcDim() != 0 ||
+      hidden.size() / config().HcDim() >
+          std::min(session.position_, options_.max_speculative)) {
+    AssignError(error_msg, "invalid trunk hidden diagnostic input");
+    return false;
+  }
+  return Check(hipMemcpyAsync(hidden.data(), session.mtp_.target_hidden,
+                              hidden.size_bytes(), hipMemcpyDeviceToHost,
+                              stream_),
+               "trunk hidden download", error_msg) &&
+         Drained("trunk hidden", error_msg);
+}
+
+bool Executor::MtpHead(const DeviceMixer& head, const float* res, bool token,
+                       bool candidates, const Session* draft,
+                       std::string* error_msg) const {
+  const ext::qwen::qwen4exp::MtpHeadArgs args{head, res, token, candidates,
+                                              draft};
+  return stages_->MtpHead(StageCtx(nullptr, 1, error_msg), args);
+}
+
+bool Executor::DefaultMtpHead(const DeviceMixer& head, const float* res,
+                              bool token, bool candidates, const Session* draft,
+                              std::string* error_msg) const {
+  const std::uint32_t prefix = model_->draft_output().rows;
+  const std::uint32_t rows = draft != nullptr
+                                 ? prefix + draft->mtp_.draft_table_rows
+                                 : model_->output().rows;
+  if (!HcMix(head, res, false, s_.mixed, nullptr, 1, error_msg) ||
+      !(draft != nullptr
+            ? DraftLogits(*draft, s_.mixed, s_.logits, error_msg)
+            : Dense(model_->output(), s_.mixed, s_.logits, 1, error_msg))) {
+    return false;
+  }
+  const auto ids = draft != nullptr ? DraftRows(*draft) : DraftIds{};
+  if (candidates)
+    SelectDraftCandidates(s_.logits, s_.mtp_scratch_ids, mtp_candidates_host_,
+                          rows, ids, stream_);
+  if (token)
+    SelectDraftToken(s_.logits, s_.mtp_argmax, mtp_token_host_, rows, ids,
+                     stream_);
+  return true;
+}
+
+DraftIds Executor::DraftRows(const Session& draft) const noexcept {
+  return {.prefix = model_->draft_output().rows,
+          .table = draft.mtp_.draft_ids,
+          .table_rows = draft.mtp_.draft_table_rows};
+}
+
 }  // namespace gufo::models::qwen4exp::rocm

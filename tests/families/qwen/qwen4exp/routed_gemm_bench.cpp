@@ -9,6 +9,8 @@
 // routed_gemm_bench [reps] [tokens | counts-file] [gate type] [down type]
 //                   [qwen4]
 //   gate type: q4_k (default) | q5_k | q8_0; down type: q5_1 (default) | q8_0
+//   The IQ rows of the low-bit Qwen4-35B-A3B files take the 128-token tiles
+//   only: iq2_xxs | iq2_xs | iq2_s | iq3_xxs for both, iq3_s | iq4_xs down.
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
@@ -42,16 +44,74 @@ q::WeightType down_type = q::WeightType::kQ5_1;
 
 /// Bytes per quantized block and elements per block.
 std::size_t BlockBytes(q::WeightType type) {
-  return type == q::WeightType::kQ4_K   ? 144
-         : type == q::WeightType::kQ5_K ? 176
-         : type == q::WeightType::kQ5_1 ? 24
-                                        : 34;
+  switch (type) {
+    case q::WeightType::kQ4_K:
+      return 144;
+    case q::WeightType::kQ5_K:
+      return 176;
+    case q::WeightType::kQ5_1:
+      return 24;
+    case q::WeightType::kIQ2_XXS:
+      return 66;
+    case q::WeightType::kIQ2_XS:
+      return 74;
+    case q::WeightType::kIQ2_S:
+      return 82;
+    case q::WeightType::kIQ3_XXS:
+      return 98;
+    case q::WeightType::kIQ3_S:
+      return 110;
+    case q::WeightType::kIQ4_XS:
+      return 136;
+    default:
+      return 34;
+  }
+}
+/// The IQ rows, which q::RoutedIqGatedGemm and q::RoutedIqGemm take.
+bool IqRows(q::WeightType type) {
+  return type == q::WeightType::kIQ2_XXS || type == q::WeightType::kIQ2_XS ||
+         type == q::WeightType::kIQ2_S || type == q::WeightType::kIQ3_XXS ||
+         type == q::WeightType::kIQ3_S || type == q::WeightType::kIQ4_XS;
 }
 std::size_t BlockElems(q::WeightType type) {
-  return type == q::WeightType::kQ4_K || type == q::WeightType::kQ5_K ? 256
-                                                                      : 32;
+  return type == q::WeightType::kQ4_K || type == q::WeightType::kQ5_K ||
+                 IqRows(type)
+             ? 256
+             : 32;
+}
+/// A block scale that puts the weights near 0.02: the median scale of the
+/// files' blocks for the IQ rows.
+float BlockScale(q::WeightType type) {
+  switch (type) {
+    case q::WeightType::kQ4_K:
+    case q::WeightType::kQ5_K:
+      return 4e-4F;
+    case q::WeightType::kIQ2_XXS:
+    case q::WeightType::kIQ2_XS:
+    case q::WeightType::kIQ2_S:
+      return 5e-4F;
+    case q::WeightType::kIQ3_XXS:
+    case q::WeightType::kIQ3_S:
+      return 1.9e-4F;
+    case q::WeightType::kIQ4_XS:
+      return 2.1e-5F;
+    default:
+      return 1.5e-3F;
+  }
 }
 q::WeightType ParseType(const std::string& name) {
+  if (name == "iq2_xxs")
+    return q::WeightType::kIQ2_XXS;
+  if (name == "iq2_xs")
+    return q::WeightType::kIQ2_XS;
+  if (name == "iq2_s")
+    return q::WeightType::kIQ2_S;
+  if (name == "iq3_xxs")
+    return q::WeightType::kIQ3_XXS;
+  if (name == "iq3_s")
+    return q::WeightType::kIQ3_S;
+  if (name == "iq4_xs")
+    return q::WeightType::kIQ4_XS;
   if (name == "q4_k")
     return q::WeightType::kQ4_K;
   if (name == "q5_k")
@@ -118,14 +178,13 @@ std::vector<std::uint8_t> MakeBlocks(q::WeightType type, std::size_t elems,
                                      std::uint32_t seed) {
   const std::size_t bytes = BlockBytes(type);
   const std::size_t blocks = elems / BlockElems(type);
-  const bool k_quant = BlockElems(type) == 256;
   std::vector<std::uint8_t> w(blocks * bytes);
   for (std::size_t i = 0; i < w.size(); i += 4) {
     const std::uint32_t r = Next(&seed);
     std::memcpy(&w[i], &r, std::min<std::size_t>(4, w.size() - i));
   }
   for (std::size_t b = 0; b < blocks; ++b) {
-    const float d = (k_quant ? 4e-4F : 1.5e-3F) *
+    const float d = BlockScale(type) *
                     (1.0F + 0.5F * static_cast<float>(Next(&seed) % 97) / 97);
     const std::uint16_t dh = HalfBits(d);
     std::memcpy(&w[b * bytes], &dh, 2);
@@ -255,6 +314,13 @@ Result RunLayer(const std::vector<std::uint32_t>& counts, int reps,
   CheckHip(hipDeviceSynchronize(), "setup");
 
   const auto pair = [&] {
+    if (IqRows(gate_type)) {
+      if (!wide || !q::RoutedIqGatedGemm(
+                       d_gate, d_up, gate_type, d_x, d_tiles, n_tiles, d_bounds,
+                       d_rows_token, d_rows_slot, d_mid, kFf, kHidden, nullptr))
+        throw std::runtime_error("IQ gated GEMM rejected");
+      return;
+    }
     if (!wide) {
       if (!q::RoutedF16Gemm(d_gate, gate_type, d_x, d_tiles, n_tiles, tile_rows,
                             d_bounds, d_rows_token, d_rows_slot, nullptr,
@@ -271,6 +337,13 @@ Result RunLayer(const std::vector<std::uint32_t>& counts, int reps,
       throw std::runtime_error("gated GEMM rejected");
   };
   const auto down = [&] {
+    if (IqRows(down_type)) {
+      if (!wide || !q::RoutedIqGemm(d_down, down_type, d_mid, d_tiles, n_tiles,
+                                    d_bounds, d_rows_slot, d_rows_slot, d_out,
+                                    kHidden, kFf, nullptr))
+        throw std::runtime_error("IQ down GEMM rejected");
+      return;
+    }
     if (!q::RoutedF16Gemm(d_down, down_type, d_mid, d_tiles, n_tiles, tile_rows,
                           d_bounds, d_rows_slot, d_rows_slot, nullptr, nullptr,
                           d_out, kHidden, kFf, nullptr))
