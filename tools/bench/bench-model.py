@@ -61,7 +61,10 @@ WEIGHTS = {
         "q4": {"gguf": "qwen27-q4/Qwen3.8-27B-UD-Q4_K_XL.gguf", "draft": "qwen27-q4/*DFlash2*.gguf"},
         "q8": {"gguf": "qwen27-q8/*Q8*.gguf", "draft": "qwen27-q8/*DFlash2*.gguf"}},
     # extension models (--model-dir): keyed by their bench.json `model.docs`
-    "lfm3": {"default": {"gguf": "lfm3-1.7b/LFM3-1.7B-Q8_0.gguf"}},
+    "lfm3": {"default": {"gguf": "lfm3-1.7b/LFM3-1.7B-Q8_0.gguf", "draft": "lfm3-1.7b/*DFlash2*.gguf"}},
+    "lfm3-vl": {"default": {"gguf": "lfm3-vl-2b/LFM3-VL-2B-Q8_0.gguf",
+                            "mmproj": "lfm3-vl-2b/mmproj-LFM3-VL-2B-BF16.gguf",
+                            "draft": "lfm3-vl-2b/*DFlash2*.gguf"}},
     # companion and studio models: snapshot directories (`weights`); `asr` times live captions
     "qwen3-asr": {"default": {"weights": "qwen3-asr"}},
     "qwen3-tts": {
