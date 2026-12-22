@@ -1185,7 +1185,15 @@ mod tests {
 
     #[test]
     fn rust_commands_reach_their_typed_callbacks() {
-        assert_eq!(call(&[b"gufo", b"decide", b"-m", b".", b"-c", b"9", b"--level=4"], &host()), 9);
+        // A request file keeps decide from reading the test runner's stdin.
+        let request = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml").as_bytes();
+        assert_eq!(
+            call(
+                &[b"gufo", b"decide", b"-m", b".", b"-c", b"9", b"-f", request, b"--level=4"],
+                &host()
+            ),
+            9
+        );
         assert_eq!(call(&[b"gufo", b"transcribe", b"x.wav"], &host()), 21);
         assert_eq!(
             call(
