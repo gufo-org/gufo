@@ -60,7 +60,8 @@ requests, with the same text in both builds:
 
 Default sampling without a seed, UD-Q4_K_XL with MTP (ten kinds of request ×
 14, `29f0ddc4c` against the revision before the DFlash2 width change): 128.25 →
-144.43 tok/s pooled, +11.7% averaged over the kinds.
+144.43 tok/s pooled, +11.7% averaged over the kinds. With DFlash2 (× 12,
+`e355a35d8` against the change set): 134.11 → 140.98, +5.9%.
 
 `gufo bench -p 2048 -n 96 -r 2 --speculative off`, means of two alternating
 runs:
