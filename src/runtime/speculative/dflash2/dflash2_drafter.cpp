@@ -404,16 +404,6 @@ void CheckSink(const Dflash2Drafter::State& st, std::size_t window) {
         "dflash2: pinned rows need a full-attention drafter and a larger ring");
 }
 
-// Rows [pos0, pos0 + n) enter st's context: a gap restarts the ring's context
-// at pos0, and the pinned rows stay valid up to the first position rewritten.
-void Admit(Dflash2Drafter::State& st, std::size_t pos0, std::size_t n) {
-  if (pos0 > st.valid || pos0 < st.first)
-    st.first = pos0;  // a gap: the context before pos0 is missing
-  st.sink_valid = std::min(st.sink_valid, pos0);
-  if (st.sink_valid == pos0)
-    st.sink_valid = std::min(st.sink, pos0 + n);
-}
-
 template<class S>
 void ShapeImpl<S>::Inject(hipStream_t s, std::span<const Rows> rows) {
   Mat w[10];
@@ -492,7 +482,7 @@ void ShapeImpl<S>::Inject(hipStream_t s, std::span<const Rows> rows) {
     if (r.n <= 0)
       continue;
     State& st = *r.st;
-    Admit(st, r.pos0, static_cast<std::size_t>(r.n));
+    Dflash2Drafter::Admit(st, r.pos0, static_cast<std::size_t>(r.n));
     for (int done = 0; done < r.n;) {
       if (mbuf == chunk || nbuf == kSessions)
         flush();
@@ -539,7 +529,7 @@ void ShapeImpl<S>::InjectPrefill16(hipStream_t s, State& st,
   if (pf_rows < 1 || pf_gemm == nullptr)
     throw std::runtime_error("dflash2: no prefill injection scratch");
   CheckSink(st, hp.window);
-  Admit(st, pos0, static_cast<std::size_t>(n));
+  Dflash2Drafter::Admit(st, pos0, static_cast<std::size_t>(n));
   for (int done = 0; done < n; done += pf_rows) {
     const int m = std::min(n - done, pf_rows);
     pf_gemm->Begin(s, m);
@@ -636,11 +626,8 @@ void ShapeImpl<S>::ProposeBatch(hipStream_t s, std::span<Request> req) {
       // block row 0 sees keys within window - 1 positions (the checkpoint's
       // q - k < window); later rows reach as far. No window: every position.
       aa.window = hp.window > 0 ? static_cast<int>(hp.window) - 1 : 1 << 30;
-      // a ring smaller than the context keeps only its last cap - sink rows
-      // (and the pinned ones)
-      const std::size_t ring = st.cap[l] - st.sink;
-      aa.first = static_cast<int>(std::max(
-          st.first, req[gi].pos > ring ? req[gi].pos - ring : std::size_t{0}));
+      aa.first =
+          static_cast<int>(Dflash2Drafter::RingFirst(st, l, req[gi].pos));
       aa.sink = static_cast<int>(st.sink);
       aa.pinned = static_cast<int>(st.sink_valid);
       aa.ws = wsa;
@@ -995,4 +982,16 @@ void Dflash2Drafter::ProposeBatch(hipStream_t s, std::span<Request> requests) {
   impl_->ProposeBatch(s, requests);
 }
 
+void Dflash2Drafter::Admit(State& st, std::size_t pos0, std::size_t n) {
+  if (pos0 > st.valid || pos0 < st.first)
+    st.first = pos0;  // a gap: the context before pos0 is missing
+  st.sink_valid = std::min(st.sink_valid, pos0);
+  if (st.sink_valid == pos0)
+    st.sink_valid = std::min(st.sink, pos0 + n);
+}
+std::size_t Dflash2Drafter::RingFirst(const State& st, int layer,
+                                      std::size_t pos) {
+  const std::size_t ring = st.cap[layer] - st.sink;
+  return std::max(st.first, pos > ring ? pos - ring : std::size_t{0});
+}
 }  // namespace gufo::speculative

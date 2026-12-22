@@ -396,6 +396,156 @@ int CheckTopK(int rows, int n, std::mt19937& rng) {
   return bad;
 }
 
+// Dflash2Drafter::Admit and RingFirst: the host bookkeeping of a ring with
+// pinned rows (Inject sets valid after Admit).
+void CheckBookkeeping() {
+  using D = gufo::speculative::Dflash2Drafter;
+  D::State st{};
+  for (auto& c : st.cap)
+    c = 80;
+  st.sink = 16;
+  const auto inject = [&](std::size_t pos0, std::size_t n) {
+    D::Admit(st, pos0, n);
+    st.valid = pos0 + n;
+  };
+  inject(0, 10);
+  REQUIRE(st.first == 0 && st.sink_valid == 10, "first %zu pinned %zu",
+          st.first, st.sink_valid);
+  inject(10, 100);
+  REQUIRE(st.first == 0 && st.sink_valid == 16, "pinned %zu", st.sink_valid);
+  // the ring keeps the last 80 - 16 positions
+  REQUIRE(D::RingFirst(st, 0, 110) == 46, "ring first %zu",
+          D::RingFirst(st, 0, 110));
+  REQUIRE(D::RingFirst(st, 4, 50) == 0, "short context");
+  // a restore that loads the pinned rows: the ring restarts, they stay
+  st.first = st.valid = 500;
+  st.sink_valid = 16;
+  inject(500, 20);
+  REQUIRE(st.first == 500 && st.sink_valid == 16, "restored first %zu %zu",
+          st.first, st.sink_valid);
+  REQUIRE(D::RingFirst(st, 0, 520) == 500, "restored ring first");
+  // a gap after the pinned rows keeps them
+  inject(700, 4);
+  REQUIRE(st.first == 700 && st.sink_valid == 16, "gap keeps pinned rows");
+  // a restore without them
+  st.first = st.valid = 500;
+  st.sink_valid = 0;
+  inject(500, 20);
+  REQUIRE(st.sink_valid == 0, "missing pinned rows stay missing");
+  // rewriting early positions invalidates the pinned rows from there
+  st.sink_valid = 16;
+  inject(5, 3);
+  REQUIRE(st.first == 5 && st.sink_valid == 8, "rewrite first %zu pinned %zu",
+          st.first, st.sink_valid);
+  // no pinned rows: the ring is the whole cap
+  D::State plain{};
+  for (auto& c : plain.cap)
+    c = 80;
+  D::Admit(plain, 0, 100);
+  plain.valid = 100;
+  REQUIRE(plain.sink_valid == 0 && D::RingFirst(plain, 0, 100) == 20,
+          "plain ring first %zu", D::RingFirst(plain, 0, 100));
+}
+
+// d2::KvStore5 then d2::Attn through a wrapped ring with pinned rows equal the
+// same rows in a ring large enough not to wrap, bit for bit: the store and the
+// attention map positions to the same rows.
+template<class S>
+int CheckRingStore(int n, int cap, int sink, int pinned, std::mt19937& rng) {
+  constexpr int B = S::B, Q = S::Q, KV = S::KV, D = d2::kHead;
+  std::normal_distribution<float> nd(0.f, 1.f);
+  std::vector<float> rk(static_cast<std::size_t>(n) * KV), rv(rk.size()),
+      q(B * Q), k(B * KV), v(B * KV), norm(D, 1.f);
+  for (auto* x : {&rk, &rv, &q, &k, &v})
+    for (auto& y : *x)
+      y = nd(rng);
+  const int big = n + 64;
+  float *drk, *drv, *dq, *dk, *dv, *dn, *ws;
+  _Float16 *kc[2], *vc[2], *out[2];
+  int* dpos;
+  Hip(hipMalloc(reinterpret_cast<void**>(&drk), rk.size() * 4));
+  Hip(hipMalloc(reinterpret_cast<void**>(&drv), rv.size() * 4));
+  Hip(hipMalloc(reinterpret_cast<void**>(&dq), q.size() * 4));
+  Hip(hipMalloc(reinterpret_cast<void**>(&dk), k.size() * 4));
+  Hip(hipMalloc(reinterpret_cast<void**>(&dv), v.size() * 4));
+  Hip(hipMalloc(reinterpret_cast<void**>(&dn), D * 4));
+  Hip(hipMalloc(
+      reinterpret_cast<void**>(&ws),
+      static_cast<std::size_t>(S::H) * d2::kAttnSplits * B * (D + 2) * 4));
+  Hip(hipMalloc(reinterpret_cast<void**>(&dpos), 4));
+  const int caps[2] = {cap, big};
+  for (int i = 0; i < 2; ++i) {
+    const std::size_t bytes = static_cast<std::size_t>(caps[i]) * KV * 2;
+    Hip(hipMalloc(reinterpret_cast<void**>(&kc[i]), bytes));
+    Hip(hipMalloc(reinterpret_cast<void**>(&vc[i]), bytes));
+    Hip(hipMemset(kc[i], 0, bytes));
+    Hip(hipMemset(vc[i], 0, bytes));
+    Hip(hipMalloc(reinterpret_cast<void**>(&out[i]), B * Q * 2));
+  }
+  Hip(hipMemcpy(drk, rk.data(), rk.size() * 4, hipMemcpyHostToDevice));
+  Hip(hipMemcpy(drv, rv.data(), rv.size() * 4, hipMemcpyHostToDevice));
+  Hip(hipMemcpy(dq, q.data(), q.size() * 4, hipMemcpyHostToDevice));
+  Hip(hipMemcpy(dk, k.data(), k.size() * 4, hipMemcpyHostToDevice));
+  Hip(hipMemcpy(dv, v.data(), v.size() * 4, hipMemcpyHostToDevice));
+  Hip(hipMemcpy(dn, norm.data(), D * 4, hipMemcpyHostToDevice));
+  Hip(hipMemcpy(dpos, &n, 4, hipMemcpyHostToDevice));
+  // the ring's last cap - sink positions, the same in both
+  const int first = n > cap - sink ? n - (cap - sink) : 0;
+  for (int i = 0; i < 2; ++i) {
+    // chunks shorter than the ring: a chunk's rows never share a ring row
+    for (int p0 = 0; p0 < n; p0 += 16) {
+      d2::KvStore5Args ka{};
+      ka.k[0] = drk + static_cast<std::size_t>(p0) * KV;
+      ka.v[0] = drv + static_cast<std::size_t>(p0) * KV;
+      ka.knorm[0] = dn;
+      ka.kc[0] = kc[i];
+      ka.vc[0] = vc[i];
+      ka.cap[0] = caps[i];
+      ka.ld = KV;
+      ka.pos0 = p0;
+      ka.n = std::min(16, n - p0);
+      ka.theta = 1e6f;
+      ka.eps = 1e-5f;
+      ka.layers = 1;
+      ka.sink = sink;
+      d2::KvStore5<S>(nullptr, ka);
+    }
+    d2::AttnArgs a{};
+    a.q = dq;
+    a.k = dk;
+    a.v = dv;
+    a.kc = kc[i];
+    a.vc = vc[i];
+    a.cap = caps[i];
+    a.pos = dpos;
+    a.window = 1 << 30;
+    a.first = first;
+    a.sink = sink;
+    a.pinned = pinned;
+    a.ws = ws;
+    a.out16 = out[i];
+    a.nsplits = d2::AttnSplits(std::min(pinned, first) + n - first + B);
+    d2::Attn<S>(nullptr, a);
+  }
+  std::vector<std::uint16_t> y[2];
+  for (int i = 0; i < 2; ++i) {
+    y[i].resize(B * Q);
+    Hip(hipMemcpy(y[i].data(), out[i], y[i].size() * 2, hipMemcpyDeviceToHost));
+  }
+  int bad = 0;
+  for (std::size_t i = 0; i < y[0].size(); ++i)
+    bad += y[0][i] != y[1][i];
+  for (void* p : {static_cast<void*>(drk), static_cast<void*>(drv),
+                  static_cast<void*>(dq), static_cast<void*>(dk),
+                  static_cast<void*>(dv), static_cast<void*>(dn),
+                  static_cast<void*>(ws), static_cast<void*>(dpos),
+                  static_cast<void*>(kc[0]), static_cast<void*>(kc[1]),
+                  static_cast<void*>(vc[0]), static_cast<void*>(vc[1]),
+                  static_cast<void*>(out[0]), static_cast<void*>(out[1])})
+    (void)hipFree(p);
+  return bad;
+}
+
 // Dflash2Drafter::Open's GGUF header checks (they run before any weight is
 // read): `Open` of a header-only GGUF fails with `want` in the error. A
 // header Open accepts gets as far as the missing selector codebooks.
@@ -560,6 +710,24 @@ int main() {
     std::printf("attn 2048x16 pos %d first %d sink %d/%d: max rel err %.2e\n",
                 t.pos, t.first, t.pinned, t.sink, e);
     REQUIRE(e < 5e-3, "attn pinned pos %d first %d: %.3e", t.pos, t.first, e);
+  }
+  CheckBookkeeping();
+  // store and attention through a wrapped ring with pinned rows: all valid,
+  // partly valid, none (and no pinned rows at all)
+  struct Ring {
+    int n, cap, sink, pinned;
+  } rings[] = {{300, 80, 16, 16},
+               {300, 80, 16, 10},
+               {300, 80, 16, 0},
+               {300, 80, 0, 0},
+               {50, 80, 16, 16}};
+  for (const auto& t : rings) {
+    const int bad =
+        CheckRingStore<d2::Shape2048x16>(t.n, t.cap, t.sink, t.pinned, rng);
+    std::printf("ring store n %d cap %d sink %d/%d: %d of %d outputs differ\n",
+                t.n, t.cap, t.pinned, t.sink, bad, 16 * d2::Shape2048x16::Q);
+    REQUIRE(bad == 0, "ring store n %d sink %d/%d: %d differ", t.n, t.pinned,
+            t.sink, bad);
   }
   for (const int rows : {1, 8, 24}) {
     const int bad = CheckTopK(rows, 200058, rng);

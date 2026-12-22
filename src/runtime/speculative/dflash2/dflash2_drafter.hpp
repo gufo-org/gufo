@@ -77,6 +77,15 @@ public:
   /// max_sessions() is the drafter's own.
   static constexpr int kMaxSessions = 8;
 
+  /// Rows [pos0, pos0 + n) enter st's context (Inject's bookkeeping): a gap
+  /// restarts the ring's context at pos0, and the pinned rows stay valid up
+  /// to the first position rewritten.
+  static void Admit(State& st, std::size_t pos0, std::size_t n);
+  /// The oldest ring position layer l's drafts at `pos` attend to: the ring
+  /// holds the last cap - sink positions (the pinned ones besides).
+  [[nodiscard]] static std::size_t RingFirst(const State& st, int layer,
+                                             std::size_t pos);
+
   [[nodiscard]] static std::unique_ptr<Dflash2Drafter> Open(
       const std::string& path, const Target& target, std::string* error);
   ~Dflash2Drafter();
