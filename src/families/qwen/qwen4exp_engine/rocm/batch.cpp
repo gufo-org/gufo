@@ -1213,6 +1213,7 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
   for (const auto& item : items) {
     if (item.session == nullptr)
       continue;
+    item.session->screen_pass_ = 0;
     if (!MaterializeGdn(*item.session, error,
                         !chain_gdn || item.session->gdn_pending_ != 0))
       return false;

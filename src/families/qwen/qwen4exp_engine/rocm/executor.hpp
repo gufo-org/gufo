@@ -570,7 +570,7 @@ public:
   ///
   /// `screen` says what the caller reads of each logit row: a decode-sized
   /// pass may then screen the head (DeviceModel::head_planar), which leaves
-  /// `logits` as it is. ScreenedPass() then names the pass, ReadScreenedRow
+  /// `logits` as it is. ScreenedPass then names the pass, ReadScreenedRow
   /// returns its rows and FullHeadRow a row's full logits; nothing else
   /// reads them.
   [[nodiscard]] bool Forward(
@@ -580,10 +580,12 @@ public:
       std::span<PrefillCheckpoint* const> checkpoints = {},
       std::span<const std::int32_t> next = {},
       const ScreenPlan* screen = nullptr) const;
-  /// The number of the last pass if its logit rows were screened, else 0.
-  /// Every Forward, ForwardWide or batch pass resets it.
-  [[nodiscard]] std::uint64_t ScreenedPass() const noexcept {
-    return screened_rows_ != 0 ? screen_passes_ : 0;
+  /// The number of `session`'s last pass if its logit rows were screened, else
+  /// 0. A prefill pass runs peers' passes between its layer groups
+  /// (PrefillYield), so another session's pass may have ended last.
+  [[nodiscard]] static std::uint64_t ScreenedPass(
+      const Session& session) noexcept {
+    return session.screen_pass_;
   }
   /// Logit row `row` of the last pass, a screened one (in batch order).
   [[nodiscard]] ScreenedRow ReadScreenedRow(std::uint32_t row) const;

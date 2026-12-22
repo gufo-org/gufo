@@ -18,7 +18,7 @@ struct Output {
   bool stopped{false};
 };
 
-sampling::SamplingConfig Greedy(std::uint32_t top_logprobs) {
+sampling::SamplingConfig Greedy(std::optional<std::uint32_t> top_logprobs) {
   sampling::SamplingConfig config;
   config.temperature = 0.0F;
   config.logprobs = top_logprobs;

@@ -139,6 +139,7 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
                        const ScreenPlan* plan_rows) const {
   // s_.logits holds this pass's rows from here on (ScreenedPass).
   screened_rows_ = 0;
+  session.screen_pass_ = 0;
   // Only this call's PLE layer, or its first layer hook, may start the
   // prefetch of `next`.
   struct NextHint {

@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -26,8 +27,9 @@ struct LayeredPrefillCase {
   std::vector<std::vector<ext::TextRunnerToken>> more_decoder_prompts;
   std::size_t prompt_output_tokens{4};
   std::size_t decoder_output_tokens{16};
-  /// Top log-probabilities compared at every output position.
-  std::uint32_t top_logprobs{8};
+  /// Top log-probabilities compared at every output position; none compares
+  /// the tokens alone, which a runner may select without the full logits.
+  std::optional<std::uint32_t> top_logprobs{8};
   /// Layer groups per pass; zero takes the profile's maximum.
   std::size_t layer_groups{0};
   /// Plan the cache's prompt checkpoints, as serving does, so passes may

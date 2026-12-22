@@ -950,7 +950,7 @@ bool Session::Feed(std::span<const std::int32_t> tokens, std::string* error_msg,
     if (!exec.Forward(*session_, chunk_rows, 1, MutableLogits(), mode,
                       error_msg, views, next, screen ? &*screen : nullptr))
       return false;
-    KeepScreenedRow(exec.ScreenedPass(), 0);
+    KeepScreenedRow(exec.ScreenedPass(*session_), 0);
     for (auto* view : views)
       D2CheckpointWindow(*view, tokens_.size());
     // The checkpoints' consumers read (and release) their storage beside
@@ -2633,7 +2633,7 @@ bool Session::DecodeStep(std::size_t max_tokens,
     if (!exec.Forward(*session_, pending.chain, pending.chain.size(), logits,
                       mode, error_msg, {}, {}, screen ? &*screen : nullptr))
       return false;
-    pending.screened_pass = exec.ScreenedPass();
+    pending.screened_pass = exec.ScreenedPass(*session_);
   }
   const bool ok = FinishDecode(request, pending, error_msg);
   valid_ = ok;
@@ -2807,7 +2807,6 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
     exec.ClearDflashFeatures(false);
   if (!items.empty() && !exec.ForwardBatch(items, error_msg))
     return false;
-  const auto screened_pass = items.empty() ? 0 : exec.ScreenedPass();
   // Greedy verification of every chain in one launch and one download, in
   // place of one GreedyMtpPredictions call (and synchronization) per
   // session. Only chains on its unpenalized route of at most seven rows
@@ -2827,7 +2826,9 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
     bool any = false;
     for (std::size_t i = 0; i < requests.size(); ++i)
       any |= batch_greedy(pending[i], requests[i]);
-    if (any && screened_pass == 0 && rows <= rocm::kArgmaxParts) {
+    const bool screened =
+        !items.empty() && exec.ScreenedPass(*items.front().session) != 0;
+    if (any && !screened && rows <= rocm::kArgmaxParts) {
       predictions.resize(rows);
       if (!exec.BatchGreedyPredictions(predictions, error_msg))
         return false;
@@ -2867,8 +2868,8 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
       r.outcome->completed = true;
       continue;
     }
-    p.screened_pass = screened_pass;
-    float* logits = screened_pass != 0   ? nullptr
+    p.screened_pass = exec.ScreenedPass(*session.session_);
+    float* logits = p.screened_pass != 0 ? nullptr
                     : !p.speculative     ? session.MutableLogits()
                     : p.gpu_verification ? nullptr
                                          : session.verify_logits_.data();
@@ -2941,7 +2942,7 @@ bool Session::EvaluateBatchImpl(std::span<const AdvanceRequest> requests,
       continue;
     }
     try {
-      const auto screened = exec.ScreenedPass();
+      const auto screened = exec.ScreenedPass(*session.session_);
       if (screened == 0 && !exec.SelectBatchLogits(
                                i, 1, session.MutableLogits(), &outcome.error))
         continue;
