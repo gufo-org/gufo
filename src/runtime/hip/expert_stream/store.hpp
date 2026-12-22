@@ -119,6 +119,7 @@ struct Stats {
   uint64_t route_wait_ns = 0;  // part of stall_ns: waiting for the routes
   uint64_t read_wait_ns = 0;   // part of stall_ns: waiting for demand reads
   uint64_t cache_bytes = 0;
+  uint64_t total_expert_bytes = 0;
   uint64_t prefetch_bytes = 0;          // staged by background prefetch jobs
   uint64_t prefetch_dropped_bytes = 0;  // prefetched bytes no prepare consumed
   /* Narrow prompt passes (Policy::narrow_rows): their tokens, the expert
