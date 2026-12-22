@@ -28,6 +28,10 @@ namespace gufo::hip {
 class TransferStream;
 }
 
+namespace gufo::speculative {
+class Dflash2Drafter;
+}  // namespace gufo::speculative
+
 namespace gufo::models::inkling2 {
 
 class Session;
@@ -88,7 +92,8 @@ struct DraftShape {
   cache::Rows window = kWindowRows;  // rows a window layer keeps
   std::array<bool, kMaxDraftLayers> global{};
   /// The shape of `drafter` (null: none). Defined in state_layout.cpp.
-  [[nodiscard]] static DraftShape Of(const class Drafter* drafter);
+  [[nodiscard]] static DraftShape Of(
+      const speculative::Dflash2Drafter* drafter);
 };
 
 class StateLayout {

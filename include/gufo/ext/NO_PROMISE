@@ -6,6 +6,7 @@ include/gufo/ext/experimental/audio_generation.hpp
 include/gufo/ext/experimental/cpu_topology.hpp
 include/gufo/ext/experimental/device_error.hpp
 include/gufo/ext/experimental/device_lora.hpp
+include/gufo/ext/experimental/dflash2_drafter.hpp
 include/gufo/ext/experimental/dispatch_telemetry.hpp
 include/gufo/ext/experimental/expert_stream.hpp
 include/gufo/ext/experimental/frame_postprocess.hpp
@@ -151,3 +152,4 @@ src/runtime/mem/remap_barrier.hpp
 src/runtime/mem/shared_rows.hpp
 src/runtime/quant/ggml_dequant.hpp
 src/runtime/quant/ggml_gemm.hpp
+src/runtime/speculative/dflash2/dflash2_drafter.hpp

@@ -156,7 +156,7 @@
       ],
       "role": "test"
     },
-    "inkling2_dflash2_kernels_test": {
+    "inkling2_dflash2_dense_test": {
       "requires": [
         "hip",
         "testing"

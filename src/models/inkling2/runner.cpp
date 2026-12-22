@@ -405,8 +405,8 @@ public:
         durable_(durable),
         vision_(std::move(vision)),
         vision_identity_(std::move(vision_identity)),
-        max_draft_(static_cast<std::size_t>(
-            std::clamp(max_draft, 0, Drafter::kMaxDraft))),
+        max_draft_(
+            static_cast<std::size_t>(std::clamp(max_draft, 0, kDraftMax))),
         has_drafter_(engine_->has_drafter()),
         stock_feedback_(has_drafter_) {
     namespace d = ::inkling2::text::dialect;
@@ -1309,7 +1309,7 @@ public:
   /// more are spread over the selection threads.
   static constexpr std::size_t kSerialRows = 3;
   /// Rows of an ordinary draft verification (the anchor and seven drafts).
-  static constexpr int kNarrowRows = Drafter::kMaxDraft + 1;
+  static constexpr int kNarrowRows = kDraftMax + 1;
   template<class F>
   void ForEachLane(std::size_t n, std::size_t sampled, F&& f) const {
     if (sampled <= kSerialRows) {
@@ -1411,7 +1411,7 @@ public:
     if (limit == 0 || !st.copy_backoff.Copy())
       return 0;
     const std::size_t next = st.history.size();
-    const std::size_t window = Drafter::kWindow;
+    const std::size_t window = kDraftWindow;
     const auto m = st.lookup.Find(
         st.history, {}, kFarMinMatch,
         [&](std::size_t source) { return next - source >= window; });

@@ -1,21 +1,23 @@
-// Kernels of the Inkling 2 Mini DFlash2 drafter. The drafter only proposes
-// tokens: the target verifies every one of them exactly, so these kernels are
-// written for speed and plain F32 arithmetic, not for a fixed rounding order.
+// Kernels of the DFlash2 drafter. The drafter only proposes tokens: the
+// target verifies every one of them exactly, so these kernels are written for
+// speed and plain F32 arithmetic, not for a fixed rounding order. The
+// shape-dependent ones are templates of a Shape (dflash2_drafter_shape.hpp),
+// instantiated at the end of this file.
 #include <hip/hip_fp16.h>
 
 #include <cmath>
 #include <stdexcept>
 #include <string>
 
-#include "src/models/inkling2/hip/dflash2.hpp"
+#include "src/runtime/speculative/dflash2/dflash2_drafter_kernels.hpp"
 
-namespace gufo::models::inkling2::d2 {
+namespace gufo::speculative::dflash2 {
 namespace {
 
 void Chk(const char* what) {
   const hipError_t e = hipGetLastError();
   if (e != hipSuccess)
-    throw std::runtime_error(std::string("inkling2 dflash2 ") + what + ": " +
+    throw std::runtime_error(std::string("dflash2 ") + what + ": " +
                              hipGetErrorString(e));
 }
 
@@ -43,20 +45,22 @@ __device__ __forceinline__ void act_q32(const KqOut& q, _Float16 h, int row,
                                         int b, int nb);
 
 // ---- RMS norm: block per row ---------------------------------------------
+template<class S>
 __global__ void __launch_bounds__(256)
     k_rms(const float* x, const float* w, float* out, _Float16* out16,
           float eps, KqOut q) {
+  constexpr int kEmbd = S::E, P = S::RmsPer;
   __shared__ float red[8];
   const int r = blockIdx.x;
-  float v[9], ss = 0.f;
+  float v[P], ss = 0.f;
 #pragma unroll
-  for (int t = 0; t < 9; ++t) {
+  for (int t = 0; t < P; ++t) {
     v[t] = x[(size_t)r * kEmbd + threadIdx.x + 256 * t];
     ss += v[t] * v[t];
   }
   const float inv = rsqrtf(bsum256(ss, red) / kEmbd + eps);
 #pragma unroll
-  for (int t = 0; t < 9; ++t) {
+  for (int t = 0; t < P; ++t) {
     const int c = threadIdx.x + 256 * t;
     const float y = v[t] * inv * w[c];
     if (out)
@@ -73,9 +77,12 @@ __device__ __forceinline__ float sigm(float x) {
 }
 
 // ---- dynamic convolution: thread per (row, channel) ------------------------
+template<class S>
 __global__ void __launch_bounds__(256)
     k_dynconv(const float* x, const float* coef, const float* base, int side,
               float* out, _Float16* out16, int n, KqOut q) {
+  constexpr int kEmbd = S::E, kGroups = S::Groups, kConvCoef = S::ConvCoef,
+                kBlock = S::B;
   const int i = blockIdx.x * 256 + threadIdx.x;
   if (i >= n * kEmbd)
     return;
@@ -93,20 +100,23 @@ __global__ void __launch_bounds__(256)
     act_q32(q, (_Float16)y, t, c / 32, kEmbd / 32);
 }
 
-// x += DynConv(y, side 1); h = rms_norm(x) * w: block of 768 threads per row
-// (three channels each), the arithmetic of k_dynconv and a residual RMS norm.
-constexpr int kCanThreads = kEmbd / 3;
-__global__ void __launch_bounds__(kCanThreads)
+// x += DynConv(y, side 1); h = rms_norm(x) * w: block of E / Cpt threads per
+// row (Cpt channels each), the arithmetic of k_dynconv and a residual RMS
+// norm.
+template<class S>
+__global__ void __launch_bounds__(S::CanThreads)
     k_conv_add_norm(const float* y, const float* coef, const float* base,
                     float* x, const float* w, float* h, _Float16* h16,
                     float eps, KqOut q) {
+  constexpr int kEmbd = S::E, kGroups = S::Groups, kConvCoef = S::ConvCoef,
+                kBlock = S::B, kCanThreads = S::CanThreads, C = S::Cpt;
   __shared__ float red[kCanThreads / 32];
   const int r = blockIdx.x;
   const float* cf = coef + (size_t)r * kConvCoef + 2 * kGroups;
   const float* b = base + 2 * kEmbd;
-  float v[3], ss = 0.f;
+  float v[C], ss = 0.f;
 #pragma unroll
-  for (int t = 0; t < 3; ++t) {
+  for (int t = 0; t < C; ++t) {
     const int c = threadIdx.x + kCanThreads * t, g = c / 16;
     const size_t o = (size_t)r * kEmbd + c;
     float yc = (b[c] + cf[g]) * y[o];
@@ -126,7 +136,7 @@ __global__ void __launch_bounds__(kCanThreads)
     tot += red[i];
   const float inv = rsqrtf(tot / kEmbd + eps);
 #pragma unroll
-  for (int t = 0; t < 3; ++t) {
+  for (int t = 0; t < C; ++t) {
     const int c = threadIdx.x + kCanThreads * t;
     const size_t o = (size_t)r * kEmbd + c;
     const float hv = v[t] * inv * w[c];
@@ -138,8 +148,10 @@ __global__ void __launch_bounds__(kCanThreads)
   }
 }
 
+template<class S>
 __global__ void __launch_bounds__(256)
     k_swiglu(const float* g, const float* u, _Float16* o, int n, KqOut q) {
+  constexpr int kFf = S::FF;
   const int i = blockIdx.x * 256 + threadIdx.x;
   if (i >= n)  // n % 32 == 0: whole waves leave
     return;
@@ -151,43 +163,48 @@ __global__ void __launch_bounds__(256)
     act_q32(q, y, i / kFf, (i % kFf) / 32, kFf / 32);
 }
 
-// Embed: block per row (8 per session), q8::Embed's arithmetic
+// Embed: block per row (B per session). Row 0 is the anchor's embedding
+// (normed by tnorm when it is set), the others the mask row.
+template<class S>
 __global__ void __launch_bounds__(256)
     k_embed(const uint8_t* __restrict__ emb, const float* __restrict__ tnorm,
             const int* __restrict__ anchor, const float* __restrict__ mask,
             const float* __restrict__ w, float* x, float* h, _Float16* h16,
             float eps, KqOut q) {
+  constexpr int kEmbd = S::E, kBlock = S::B, P = S::RmsPer;
   __shared__ float red[8];
   const int row = blockIdx.x, r = row % kBlock, g = row / kBlock;
-  float v[9], ss = 0.f;
+  float v[P], ss = 0.f;
   if (r == 0) {
     const uint8_t* er = emb + (size_t)anchor[g] * (kEmbd / 32) * 34;
 #pragma unroll
-    for (int t = 0; t < 9; ++t) {
+    for (int t = 0; t < P; ++t) {
       const int c = threadIdx.x + 256 * t, b = c / 32, i = c % 32;
       const uint8_t* blk = er + (size_t)b * 34;
       const float d = __half2float(*(const __half*)blk);
       v[t] = d * (float)(int8_t)blk[2 + i];
       ss += v[t] * v[t];
     }
-    const float inv = rsqrtf(bsum256(ss, red) / kEmbd + eps);
-    ss = 0.f;
+    if (tnorm) {
+      const float inv = rsqrtf(bsum256(ss, red) / kEmbd + eps);
+      ss = 0.f;
 #pragma unroll
-    for (int t = 0; t < 9; ++t) {
-      const int c = threadIdx.x + 256 * t;
-      v[t] = v[t] * inv * tnorm[c];
-      ss += v[t] * v[t];
+      for (int t = 0; t < P; ++t) {
+        const int c = threadIdx.x + 256 * t;
+        v[t] = v[t] * inv * tnorm[c];
+        ss += v[t] * v[t];
+      }
     }
   } else {
 #pragma unroll
-    for (int t = 0; t < 9; ++t) {
+    for (int t = 0; t < P; ++t) {
       v[t] = mask[threadIdx.x + 256 * t];
       ss += v[t] * v[t];
     }
   }
   const float inv = rsqrtf(bsum256(ss, red) / kEmbd + eps);
 #pragma unroll
-  for (int t = 0; t < 9; ++t) {
+  for (int t = 0; t < P; ++t) {
     const int c = threadIdx.x + 256 * t;
     const size_t o = (size_t)row * kEmbd + c;
     x[o] = v[t];
@@ -219,9 +236,11 @@ __device__ __forceinline__ void rope_pair(float& x0, float& x1, int d, int p,
   x1 = b * cs + a * sn;
 }
 
+template<class S>
 __global__ void __launch_bounds__(64)
     k_qk(float* q, float* k, const float* qn, const float* kn, const int* pos,
          float theta, float eps) {
+  constexpr int kHeads = S::H, kQ = S::Q, kKV = S::KV;
   __shared__ float red[2];
   const int r = blockIdx.x, h = blockIdx.y, d = threadIdx.x;
   const bool isq = h < kHeads;
@@ -243,7 +262,9 @@ __global__ void __launch_bounds__(64)
 
 // Context K/V store (per-head K norm, NeoX RoPE, F16 rows at pos % cap) for
 // layer blockIdx.z of five
+template<class S>
 __global__ void __launch_bounds__(64) k_kv_store5(KvStore5Args a) {
+  constexpr int kKV = S::KV;
   __shared__ float red[2];
   const int r = blockIdx.x, h = blockIdx.y, l = blockIdx.z, d = threadIdx.x;
   const float* kr = a.k[l] + (size_t)r * a.ld + h * kHead;
@@ -266,10 +287,11 @@ __global__ void __launch_bounds__(64) k_kv_store5(KvStore5Args a) {
 }
 
 // ---- block attention ------------------------------------------------------
-// Every block row attends to the context rows [lo, pos) and to all 8 block
-// rows, per KV head (four query heads per KV head). Grid (KV head, split), 256 threads. Each 32-key tile of K and V
-// is read once into LDS (F16; the block's own keys rounded from F32) for the
-// head's 32 query rows (4 query heads x 8 block rows). Waves 0-3 take the
+// Every block row attends to the context rows [lo, pos) and to all B block
+// rows, per KV head (four query heads per KV head). Grid (KV head, split,
+// group of 8 block rows), 256 threads. Each 32-key tile of K and V is read
+// once into LDS (F16; the block's own keys rounded from F32) for the head's
+// 32 query rows of the group (4 query heads x 8 block rows). Waves 0-3 take the
 // scores with F16 WMMA (keys as A rows, query rows as B columns, queries in
 // registers); then wave w owns rows 4w..4w+3: the online softmax per row and
 // tile, lane l summing dims 4l..4l+3 of the tile's values. The next tile is
@@ -286,12 +308,13 @@ __device__ __forceinline__ v16h_t cat16(uint4 x, uint4 y) {
   t.u[1] = y;
   return t.v;
 }
-constexpr int kQPerKv = kHeads / kKvHeads;  // 4
+template<class S>
 __global__ void __launch_bounds__(256) k_attn_kv(AttnArgs a) {
-  constexpr int NQ = kBlock, NR = kQPerKv, KP = kHead + 8;  // padded K row
-  constexpr int SR = NR * NQ + 1;                           // padded score row
-  const int kvh = blockIdx.x, split = blockIdx.y, t = threadIdx.x, w = t / 32,
-            l = t % 32;
+  constexpr int kBlock = S::B, kQ = S::Q, kKV = S::KV;
+  constexpr int NQ = 8, NR = S::H / S::KVH, KP = kHead + 8;  // padded K row
+  constexpr int SR = NR * NQ + 1;                            // padded score row
+  const int kvh = blockIdx.x, split = blockIdx.y, qrow0 = NQ * blockIdx.z,
+            t = threadIdx.x, w = t / 32, l = t % 32;
   const int pos = *a.pos;
   const int lo = max(a.first, max(0, pos - a.window));
   const int nctx = pos - lo, nkeys = nctx + kBlock;
@@ -308,7 +331,7 @@ __global__ void __launch_bounds__(256) k_attn_kv(AttnArgs a) {
   v16h_t bq[8];
   if (w < 4) {
     const float* qp =
-        a.q + (size_t)(Rq % NQ) * kQ + (kvh * NR + Rq / NQ) * kHead;
+        a.q + (size_t)(qrow0 + Rq % NQ) * kQ + (kvh * NR + Rq / NQ) * kHead;
 #pragma unroll
     for (int c = 0; c < 8; ++c) {
       const float4* q4 = (const float4*)(qp + 16 * c);
@@ -428,8 +451,9 @@ __global__ void __launch_bounds__(256) k_attn_kv(AttnArgs a) {
 #pragma unroll
   for (int r = 0; r < NR; ++r) {
     const float st = wsum(s[r]);
-    const int R = NR * w + r, h = kvh * NR + R / NQ, row = R % NQ;
-    float* e = a.ws + (((size_t)h * nsplits + split) * NQ + row) * (kHead + 2);
+    const int R = NR * w + r, h = kvh * NR + R / NQ, row = qrow0 + R % NQ;
+    float* e =
+        a.ws + (((size_t)h * nsplits + split) * kBlock + row) * (kHead + 2);
     e[2 + 4 * l] = o[r].x;
     e[3 + 4 * l] = o[r].y;
     e[4 + 4 * l] = o[r].z;
@@ -441,8 +465,9 @@ __global__ void __launch_bounds__(256) k_attn_kv(AttnArgs a) {
   }
 }
 static_assert(kAttnSplits <= 32, "k_attn_combine2 reduces splits in one wave");
+template<class S>
 __global__ void __launch_bounds__(128) k_attn_combine2(AttnArgs a) {
-  constexpr int NQ = kBlock;
+  constexpr int NQ = S::B, kQ = S::Q;
   const int h = blockIdx.x, r = blockIdx.y, d = threadIdx.x;
   const int nsplits = a.nsplits;
   const float* ws = a.ws + (size_t)h * nsplits * NQ * (kHead + 2);
@@ -1374,10 +1399,12 @@ __global__ void __launch_bounds__(256)
 
 // Exact rescoring of shortlisted head rows: wave per (row, candidate), the
 // Q8_0 head row against the F16 hidden row.
+template<class S>
 __global__ void __launch_bounds__(256)
     k_rescore(const uint8_t* __restrict__ head, const _Float16* __restrict__ h,
               const int* __restrict__ ids, int per_row, int total,
               float* __restrict__ out) {
+  constexpr int kEmbd = S::E;
   const int wid = blockIdx.x * 8 + threadIdx.x / 32, l = threadIdx.x % 32;
   if (wid >= total)
     return;
@@ -1439,15 +1466,17 @@ __global__ void __launch_bounds__(32)
 
 }  // namespace
 
+template<class S>
 void RmsNorm(hipStream_t s, const float* x, const float* w, float* out,
              _Float16* out16, int n, float eps, const KqOut& q) {
-  k_rms<<<n, 256, 0, s>>>(x, w, out, out16, eps, q);
+  k_rms<S><<<n, 256, 0, s>>>(x, w, out, out16, eps, q);
   Chk("rms");
 }
+template<class S>
 void Embed(hipStream_t s, const void* token_embd, const float* tok_norm,
            const int* anchor, const float* mask, const float* w, float* x,
            float* h, _Float16* h16, int sessions, float eps, const KqOut& q) {
-  k_embed<<<kBlock * sessions, 256, 0, s>>>(
+  k_embed<S><<<S::B * sessions, 256, 0, s>>>(
       static_cast<const uint8_t*>(token_embd), tok_norm, anchor, mask, w, x, h,
       h16, eps, q);
   Chk("embed");
@@ -1455,44 +1484,50 @@ void Embed(hipStream_t s, const void* token_embd, const float* tok_norm,
 void QuantF32(hipStream_t s, const float* x, int n, int k, const KqOut& q,
               int row0) {
   if (k % 256 != 0)
-    throw std::runtime_error("inkling2 dflash2: quant shape");
+    throw std::runtime_error("dflash2: quant shape");
   k_quant_f32<<<(unsigned)((size_t)n * k / 256), 256, 0, s>>>(x, k, q, row0);
   Chk("quant f32");
 }
+template<class S>
 void KvStore5(hipStream_t s, const KvStore5Args& a) {
   if (a.layers < 1 || a.layers > 5)
-    throw std::runtime_error("inkling2 dflash2: kv store layers");
-  k_kv_store5<<<dim3(a.n, kKvHeads, a.layers), 64, 0, s>>>(a);
+    throw std::runtime_error("dflash2: kv store layers");
+  k_kv_store5<S><<<dim3(a.n, S::KVH, a.layers), 64, 0, s>>>(a);
   Chk("kv store");
 }
+template<class S>
 void DynConv(hipStream_t s, const float* x, const float* coef,
              const float* base, int side, float* out, _Float16* out16, int n,
              const KqOut& q) {
-  k_dynconv<<<(n * kEmbd + 255) / 256, 256, 0, s>>>(x, coef, base, side, out,
-                                                    out16, n, q);
+  k_dynconv<S><<<(n * S::E + 255) / 256, 256, 0, s>>>(x, coef, base, side, out,
+                                                      out16, n, q);
   Chk("dynconv");
 }
+template<class S>
 void ConvAddNorm(hipStream_t s, const float* y, const float* coef,
                  const float* base, float* x, const float* w, float* h,
                  _Float16* h16, int n, float eps, const KqOut& q) {
-  k_conv_add_norm<<<n, kCanThreads, 0, s>>>(y, coef, base, x, w, h, h16, eps,
-                                            q);
+  k_conv_add_norm<S><<<n, S::CanThreads, 0, s>>>(y, coef, base, x, w, h, h16,
+                                                 eps, q);
   Chk("conv add norm");
 }
+template<class S>
 void Swiglu(hipStream_t s, const float* g, const float* u, _Float16* out16,
             int n, const KqOut& q) {
-  k_swiglu<<<(n + 255) / 256, 256, 0, s>>>(g, u, out16, n, q);
+  k_swiglu<S><<<(n + 255) / 256, 256, 0, s>>>(g, u, out16, n, q);
   Chk("swiglu");
 }
+template<class S>
 void QkNormRope(hipStream_t s, float* q, float* k, const float* qnorm,
                 const float* knorm, const int* pos, float theta, float eps) {
-  k_qk<<<dim3(kBlock, kHeads + kKvHeads), 64, 0, s>>>(q, k, qnorm, knorm, pos,
-                                                      theta, eps);
+  k_qk<S><<<dim3(S::B, S::H + S::KVH), 64, 0, s>>>(q, k, qnorm, knorm, pos,
+                                                   theta, eps);
   Chk("qk");
 }
+template<class S>
 void Attn(hipStream_t s, const AttnArgs& a) {
-  k_attn_kv<<<dim3(kKvHeads, a.nsplits), 256, 0, s>>>(a);
-  k_attn_combine2<<<dim3(kHeads, kBlock), 128, 0, s>>>(a);
+  k_attn_kv<S><<<dim3(S::KVH, a.nsplits, S::B / 8), 256, 0, s>>>(a);
+  k_attn_combine2<S><<<dim3(S::H, S::B), 128, 0, s>>>(a);
   Chk("attn");
 }
 void TopK(hipStream_t s, const float* logits, int ld, int n, int rows,
@@ -1510,7 +1545,7 @@ void TopK(hipStream_t s, const float* logits, int ld, int n, int rows,
 }
 void Select(hipStream_t s, float cap, const SelectBatch& b) {
   if (b.count < 1 || b.count > kMaxSelect)
-    throw std::runtime_error("inkling2 dflash2: bad selector batch");
+    throw std::runtime_error("dflash2: bad selector batch");
   k_select<<<b.count, 256, 0, s>>>(cap, b);
   Chk("select");
 }
@@ -1525,9 +1560,9 @@ void ToFloat(hipStream_t s, const _Float16* src, std::size_t n, float* dst) {
   Chk("to float");
 }
 
-}  // namespace gufo::models::inkling2::d2
+}  // namespace gufo::speculative::dflash2
 
-namespace gufo::models::inkling2::d2 {
+namespace gufo::speculative::dflash2 {
 namespace {
 // f.template operator()<NW, NTILES, MAX_I>() for `nrows` activation rows.
 template<int NW, class F>
@@ -1548,15 +1583,15 @@ void GemvK(hipStream_t s, int type, int n, const void* const* w, const int* m,
            int k, const _Float16* x, float* const* y, int nrows, void* qa,
            float* qs, float* xs, float* xs16, bool quantized) {
   if (type != 10 && type != 12 && type != 14)
-    throw std::runtime_error("inkling2 dflash2: k-quant gemv type");
+    throw std::runtime_error("dflash2: k-quant gemv type");
   if (nrows < 1 || nrows > 64 || k % 256 != 0 || n < 1 || n > kMaxGemvMats)
-    throw std::runtime_error("inkling2 dflash2: k-quant gemv shape");
+    throw std::runtime_error("dflash2: k-quant gemv shape");
   Q4kSet set{};
   set.n = n;
   int blocks = 0;
   for (int i = 0; i < n; ++i) {
     if (m[i] % 16)
-      throw std::runtime_error("inkling2 dflash2: k-quant gemv shape");
+      throw std::runtime_error("dflash2: k-quant gemv shape");
     set.w[i] = static_cast<const uint8_t*>(w[i]);
     set.y[i] = y[i];
     set.m[i] = m[i];
@@ -1615,23 +1650,22 @@ void GemvK(hipStream_t s, int type, int n, const void* const* w, const int* m,
   });
   Chk("q4k gemv");
 }
-}  // namespace gufo::models::inkling2::d2
+}  // namespace gufo::speculative::dflash2
 
-namespace gufo::models::inkling2::d2 {}  // namespace gufo::models::inkling2::d2
-
-namespace gufo::models::inkling2::d2 {
+namespace gufo::speculative::dflash2 {
 void Q8ToQ2K(hipStream_t s, const void* src, int rows, int k, void* dst) {
   if (k % 256 != 0 || rows < 1 || rows % 16 != 0)
-    throw std::runtime_error("inkling2 dflash2: q2k requant shape");
+    throw std::runtime_error("dflash2: q2k requant shape");
   k_q8_to_q2k<<<rows*(k / 256), 256, 0, s>>>(static_cast<const uint8_t*>(src),
                                              k, static_cast<uint8_t*>(dst));
   Chk("q2k requant");
 }
+template<class S>
 void Rescore(hipStream_t s, const void* head, const _Float16* h, const int* ids,
              int rows, float* out) {
   const int total = rows * kShortlist;
-  k_rescore<<<(total + 7) / 8, 256, 0, s>>>(static_cast<const uint8_t*>(head),
-                                            h, ids, kShortlist, total, out);
+  k_rescore<S><<<(total + 7) / 8, 256, 0, s>>>(
+      static_cast<const uint8_t*>(head), h, ids, kShortlist, total, out);
   Chk("rescore");
 }
 void Top16OfList(hipStream_t s, const float* v, const int* id, int rows,
@@ -1639,4 +1673,29 @@ void Top16OfList(hipStream_t s, const float* v, const int* id, int rows,
   k_top16_of_list<<<rows, 32, 0, s>>>(v, id, vals, ids);
   Chk("top16 of list");
 }
-}  // namespace gufo::models::inkling2::d2
+
+#define GUFO_DFLASH2_SHAPE(S)                                                 \
+  template void RmsNorm<S>(hipStream_t, const float*, const float*, float*,   \
+                           _Float16*, int, float, const KqOut&);              \
+  template void Embed<S>(hipStream_t, const void*, const float*, const int*,  \
+                         const float*, const float*, float*, float*,          \
+                         _Float16*, int, float, const KqOut&);                \
+  template void KvStore5<S>(hipStream_t, const KvStore5Args&);                \
+  template void DynConv<S>(hipStream_t, const float*, const float*,           \
+                           const float*, int, float*, _Float16*, int,         \
+                           const KqOut&);                                     \
+  template void ConvAddNorm<S>(hipStream_t, const float*, const float*,       \
+                               const float*, float*, const float*, float*,    \
+                               _Float16*, int, float, const KqOut&);          \
+  template void Swiglu<S>(hipStream_t, const float*, const float*, _Float16*, \
+                          int, const KqOut&);                                 \
+  template void QkNormRope<S>(hipStream_t, float*, float*, const float*,      \
+                              const float*, const int*, float, float);        \
+  template void Attn<S>(hipStream_t, const AttnArgs&);                        \
+  template void Rescore<S>(hipStream_t, const void*, const _Float16*,         \
+                           const int*, int, float*);
+GUFO_DFLASH2_SHAPE(Shape2304x8)
+GUFO_DFLASH2_SHAPE(Shape2048x16)
+#undef GUFO_DFLASH2_SHAPE
+
+}  // namespace gufo::speculative::dflash2
