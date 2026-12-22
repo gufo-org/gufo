@@ -635,7 +635,7 @@ extern "C" int qwen4exp_mmq_q4_K_sketch_rows_preq(
     const void* W, const void* X_q8, float* out_f32, uint32_t* counters, int M,
     int N, int K, int out_stride, float margin, hipStream_t stream) {
   if (!codes || !scales || !row_scales || !W || !X_q8 || !out_f32 ||
-      !counters || M <= 0 || K != 2048 || N <= 0 ||
+      !counters || M <= 0 || K <= 0 || K % QK_K != 0 || K > 3072 || N <= 0 ||
       N > kMmvqSketchMaxRows || out_stride < M) {
     fprintf(stderr,
             "qwen4exp_mmq_q4_K_sketch_rows_preq: bad arguments M=%d N=%d K=%d\n",

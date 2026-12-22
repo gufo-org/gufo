@@ -966,8 +966,6 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
                    model.layers()[0].hc_ffn.down.type == GgmlType::kQ8_0;
   if (model.has_mtp() || e->dflash2()) {
     s.mtp_argmax = Alloc<ArgmaxCandidate>(a, kArgmaxParts, error_msg);
-    // The draft token and its confidence (float bits), one host transfer.
-    s.mtp_token = Alloc<std::int32_t>(a, 2, error_msg);
     s.draft_head_ids = Alloc<std::int32_t>(a, kDraftHeadRows, error_msg);
     const auto candidate_ids = std::max<std::size_t>(
         MtpCandidateWorkspaceSize(c.vocab_size),
@@ -975,9 +973,8 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
             sizeof(PenaltyArgmaxCandidate) / sizeof(std::uint32_t));
     s.mtp_ids = Alloc<std::uint32_t>(a, candidate_ids, error_msg);
     s.mtp_scratch_ids = Alloc<std::uint32_t>(a, candidate_ids, error_msg);
-    // Final selection consumes intermediate IDs before writing its scores.
-    // Pack those scores behind the 64 returned IDs for one host transfer.
-    s.mtp_scores = reinterpret_cast<float*>(s.mtp_ids + kMtpCandidates);
+    // The draft head's selection writes these from the device
+    // (SelectDraftToken, SelectDraftCandidates).
     if (!Check(e->host_allocations_.Allocate(&e->mtp_token_host_,
                                              2 * sizeof(std::int32_t)),
                "pinned draft token", error_msg) ||
@@ -987,8 +984,6 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
       return nullptr;
     }
     std::construct_at(e->mtp_candidates_host_);
-    e->mtp_candidates_host_->size =
-        std::min<std::size_t>(c.vocab_size, kMtpCandidates);
     const auto rows = std::min<std::size_t>(7, e->options_.max_speculative - 1);
     if (rows != 0) {
       e->verification_ids_ = Alloc<std::uint32_t>(
@@ -1720,16 +1715,17 @@ bool Executor::DraftTableLogits(const Session& session, const float* x,
 }
 
 bool Executor::DraftLogits(const Session& session, const float* x,
-                           float* logits, bool use_sketch,
-                           std::string* error_msg) const {
+                           float* logits, std::string* error_msg) const {
   const auto& prefix = model_->draft_output();
   const auto& sketch = model_->draft_sketch();
-  if (use_sketch && sketch.codes != nullptr && prefix.type == GgmlType::kQ4_K &&
+  if (sketch.codes != nullptr && prefix.type == GgmlType::kQ4_K &&
       prefix.format_state == nullptr) {
     // Exact logits for the rows that can hold the argmax, sketch logits for
     // the rest (DeviceModel::SetDraftVocab): the argmax is the dense head's,
     // and the confidence gate sums sketch terms for the tail (0.2% of
-    // measured gate decisions differed from the dense head's).
+    // measured gate decisions differed from the dense head's). A sampled
+    // proposal is drawn from these logits: verification corrects for any
+    // distribution it came from.
     Q8Input q;
     if (!Quantize(x, 1, prefix.cols, &q, error_msg))
       return false;
@@ -1753,7 +1749,7 @@ bool Executor::DraftSketchLogits(const float* x, std::uint32_t rows,
   const auto& prefix = model_->draft_output();
   const auto& sketch = model_->draft_sketch();
   if (sketch.codes == nullptr || prefix.type != GgmlType::kQ4_K ||
-      prefix.format_state != nullptr || prefix.cols != 2048 || rows == 0 ||
+      prefix.format_state != nullptr || rows == 0 ||
       rows + 2 >
           static_cast<std::uint32_t>(qwen4exp_mmq_q4_K_sketch_counters()))
     return true;

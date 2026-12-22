@@ -222,17 +222,20 @@ void CheckArgmax(std::uint32_t vocab) {
     }
   }
   auto device_logits = Allocate<float>(logits.size());
-  auto scratch = Allocate<q::ArgmaxCandidate>(rows * q::kArgmaxParts);
-  auto output = Allocate<std::int32_t>(rows + 2);
+  auto scratch = Allocate<q::ArgmaxCandidate>(q::kArgmaxParts);
+  // The draft head's token and confidence per row, in mapped host memory as
+  // the executor reads them.
+  void* mapped = nullptr;
+  CheckHip(hipHostMalloc(&mapped, (2 * rows + 2) * sizeof(std::int32_t)),
+           "mapped output");
+  const auto actual =
+      std::span(static_cast<std::int32_t*>(mapped), 2 * rows + 2);
   const auto greedy_scratch_size = 2 * rows * ((vocab - 1) / 4096 + 1);
   auto greedy_scratch = Allocate<float>(greedy_scratch_size);
   auto greedy_ids = Allocate<std::uint32_t>(rows);
   auto greedy_output = Allocate<q::ArgmaxCandidate>(rows + 2);
   std::vector<q::ArgmaxCandidate> predictions(rows + 2, {-1234567.0F, guard});
-  std::vector<std::int32_t> actual(rows + 2, guard);
-  CheckHip(hipMemcpy(output.get(), actual.data(),
-                     actual.size() * sizeof(actual[0]), hipMemcpyHostToDevice),
-           "initialize output");
+  std::ranges::fill(actual, guard);
   CheckHip(hipMemcpy(greedy_output.get(), predictions.data(),
                      predictions.size() * sizeof(predictions[0]),
                      hipMemcpyHostToDevice),
@@ -245,8 +248,10 @@ void CheckArgmax(std::uint32_t vocab) {
   CheckHip(hipStreamCreate(&stream), "create stream");
   CheckHip(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal),
            "capture");
-  q::Argmax(device_logits.get(), scratch.get(), output.get() + 1, rows, vocab,
-            stream);
+  for (std::uint32_t t = 0; t < rows; ++t)
+    q::SelectDraftToken(
+        device_logits.get() + static_cast<std::size_t>(t) * vocab,
+        scratch.get(), actual.data() + 1 + 2 * t, vocab, {}, stream);
   gufo::hip::LaunchBatchedGPUArgmax(
       device_logits.get(), greedy_ids.get(), rows, vocab,
       {greedy_scratch.get(), greedy_scratch_size}, stream);
@@ -261,10 +266,6 @@ void CheckArgmax(std::uint32_t vocab) {
                             hipMemcpyHostToDevice, stream),
              "upload logits");
     CheckHip(hipGraphLaunch(executable, stream), "select");
-    CheckHip(hipMemcpyAsync(actual.data(), output.get(),
-                            actual.size() * sizeof(actual[0]),
-                            hipMemcpyDeviceToHost, stream),
-             "download tokens");
     CheckHip(hipMemcpyAsync(predictions.data(), greedy_output.get(),
                             predictions.size() * sizeof(predictions[0]),
                             hipMemcpyDeviceToHost, stream),
@@ -282,12 +283,23 @@ void CheckArgmax(std::uint32_t vocab) {
       const float* row = logits.data() + static_cast<std::size_t>(t) * vocab;
       const auto expected =
           static_cast<std::int32_t>(std::max_element(row, row + vocab) - row);
-      if (actual[t + 1] != expected) {
+      if (actual[1 + 2 * t] != expected) {
         throw std::runtime_error(
             "argmax mismatch: vocab=" + std::to_string(vocab) + " row=" +
             std::to_string(t) + " expected=" + std::to_string(expected) +
-            " actual=" + std::to_string(actual[t + 1]));
+            " actual=" + std::to_string(actual[1 + 2 * t]));
       }
+      double sum = 0;
+      for (std::uint32_t i = 0; i < vocab; ++i)
+        if (std::isfinite(row[i]))
+          sum += std::exp(static_cast<double>(row[i]) - row[expected]);
+      const double want = std::isfinite(row[expected]) && sum > 0 ? 1 / sum : 0;
+      const double confidence = std::bit_cast<float>(actual[2 + 2 * t]);
+      if (!(std::abs(confidence - want) <= 1e-4 * want))
+        throw std::runtime_error(
+            "draft confidence: vocab=" + std::to_string(vocab) +
+            " row=" + std::to_string(t) + " expected=" + std::to_string(want) +
+            " actual=" + std::to_string(confidence));
       const auto& prediction = predictions[t + 1];
       gufo::sampling::SamplerState sampler;
       std::uint32_t greedy = 0;
@@ -310,6 +322,7 @@ void CheckArgmax(std::uint32_t vocab) {
     }
     std::reverse(logits.begin(), logits.end());
   }
+  CheckHip(hipHostFree(mapped), "mapped output free");
   CheckHip(hipGraphExecDestroy(executable), "destroy executable");
   CheckHip(hipGraphDestroy(graph), "destroy graph");
   CheckHip(hipStreamDestroy(stream), "destroy stream");
@@ -317,140 +330,122 @@ void CheckArgmax(std::uint32_t vocab) {
             << ": CPU oracle and graph replay passed\n";
 }
 
-void CheckCandidates(std::uint32_t vocab) {
+/// SelectDraftCandidates over `rows` draft head rows, the last quarter of them
+/// a table with empty slots, against a CPU sort: ties of any size (which
+/// overflow its list), signed zeros, nonfinite logits and rows with fewer
+/// finite logits than candidates.
+void CheckCandidates(std::uint32_t rows) {
+  using Output = gufo::models::qwen4exp::MtpCandidateLogits;
   constexpr auto kCandidates = gufo::models::qwen4exp::kMtpCandidates;
-  const auto workspace_size = q::MtpCandidateWorkspaceSize(vocab);
-  auto device_ids = Allocate<std::uint32_t>(workspace_size + 2);
-  auto scratch_ids = Allocate<std::uint32_t>(workspace_size + 2);
-  // Match the executor's packed result: selection consumes the input IDs
-  // before the final scores overwrite unused selection workspace.
-  auto* device_scores =
-      reinterpret_cast<float*>(device_ids.get() + 1 + kCandidates);
-  auto device_logits = Allocate<float>(vocab);
-  std::vector<float> logits(vocab);
-  std::vector<std::uint32_t> expected(vocab);
-  const auto count = std::min<std::size_t>(vocab, kCandidates);
-  const auto result_count = std::min<std::size_t>(vocab, kCandidates);
-  std::vector<float> scores(result_count);
-  std::vector<std::uint32_t> ids(workspace_size + 2, UINT32_MAX);
-  CheckHip(hipMemcpy(device_ids.get(), ids.data(), ids.size() * 4,
+  constexpr std::uint32_t kGuard = 0xDEADBEEF;
+  const std::uint32_t prefix = rows - rows / 4;
+  std::vector<std::int32_t> table(rows - prefix + 1, 0x7EADBEEF);
+  for (std::uint32_t i = 0; i + prefix < rows; ++i)
+    table[i] = i % 5 == 3 ? -1 : static_cast<std::int32_t>(1000000 + i);
+  // One entry short: its last row reads as an empty slot.
+  const std::uint32_t table_rows = rows - prefix > 1 ? rows - prefix - 1 : 0;
+  const auto token = [&](std::uint32_t row) {
+    return row < prefix ? row
+           : row - prefix < table_rows
+               ? static_cast<std::uint32_t>(table[row - prefix])
+               : UINT32_MAX;
+  };
+  auto device_table = Allocate<std::int32_t>(table.size());
+  CheckHip(hipMemcpy(device_table.get(), table.data(), table.size() * 4,
                      hipMemcpyHostToDevice),
-           "candidate ID guards");
-  CheckHip(hipMemcpy(scratch_ids.get(), ids.data(), ids.size() * 4,
-                     hipMemcpyHostToDevice),
-           "candidate scratch guards");
+           "draft table upload");
+  const std::size_t parts = (rows + 255) / 256;
+  auto scratch = Allocate<std::uint32_t>(parts + 1);
+  CheckHip(hipMemcpy(scratch.get() + parts, &kGuard, 4, hipMemcpyHostToDevice),
+           "candidate scratch guard");
+  auto device_logits = Allocate<float>(rows);
+  void* mapped = nullptr;
+  CheckHip(hipHostMalloc(&mapped, 3 * sizeof(Output)), "mapped candidates");
+  auto* outputs = static_cast<Output*>(mapped);
+  std::memset(mapped, 0x5A, 3 * sizeof(Output));
+  const auto untouched = [](const Output& output) {
+    const auto* bytes = reinterpret_cast<const unsigned char*>(&output);
+    return std::all_of(bytes, bytes + sizeof(Output),
+                       [](unsigned char b) { return b == 0x5A; });
+  };
   hipStream_t stream = nullptr;
   hipGraph_t graph = nullptr;
   hipGraphExec_t executable = nullptr;
   CheckHip(hipStreamCreate(&stream), "candidate stream");
   CheckHip(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal),
            "candidate capture");
-  q::MtpTopCandidates(device_logits.get(), device_ids.get() + 1,
-                      scratch_ids.get() + 1, device_scores, vocab, stream);
+  q::SelectDraftCandidates(device_logits.get(), scratch.get(), outputs + 1,
+                           rows, {prefix, device_table.get(), table_rows},
+                           stream);
   CheckHip(hipStreamEndCapture(stream, &graph), "candidate capture end");
   CheckHip(hipGraphInstantiate(&executable, graph, nullptr, nullptr, 0),
            "candidate graph");
-
-  const auto score = [&](std::uint32_t id) {
-    return std::isfinite(logits[id]) ? logits[id]
-                                     : -std::numeric_limits<float>::infinity();
+  std::uint32_t state = 0x9E3779B9U;
+  const auto next = [&] {
+    state = state * 1664525U + 1013904223U;
+    return state >> 8;
   };
-  const auto better = [&](auto a, auto b) {
-    return score(a) == score(b) ? a < b : score(a) > score(b);
-  };
-  for (unsigned mode = 0; mode < 4; ++mode) {
-    for (std::uint32_t i = 0; i < vocab; ++i) {
+  std::vector<float> logits(rows);
+  for (unsigned mode = 0; mode < 8; ++mode) {
+    for (std::uint32_t i = 0; i < rows; ++i) {
+      const float spread = static_cast<float>(next() % 1000003) / 50000.0F;
       logits[i] = mode == 0   ? static_cast<float>((i * 7919U) % 257)
                   : mode == 1 ? (i % 2 ? 0.0F : -0.0F)
                   : mode == 2 ? std::numeric_limits<float>::quiet_NaN()
-                              : (i >= vocab - count ? 10.0F : -100.0F);
+                  : mode == 3 ? (i + kCandidates >= rows ? 10.0F : -100.0F)
+                  : mode == 4 ? (i % 1021 == 5 && i < 40 * 1021
+                                     ? static_cast<float>(i % 7)
+                                     : -std::numeric_limits<float>::infinity())
+                  : mode == 5 ? -1.5F
+                              : spread - 30.0F;
     }
     if (mode == 0) {
       logits[0] = std::numeric_limits<float>::infinity();
-      logits[vocab - 1] = std::numeric_limits<float>::quiet_NaN();
+      logits[rows - 1] = std::numeric_limits<float>::quiet_NaN();
     }
-    std::iota(expected.begin(), expected.end(), 0);
-    std::sort(expected.begin(), expected.end(), better);
-    CheckHip(hipMemcpyAsync(device_logits.get(), logits.data(), vocab * 4,
-                            hipMemcpyHostToDevice, stream),
-             "candidate upload");
+    // Empty slots, as MaskDraftLogits leaves them.
+    if (mode == 7)
+      for (std::uint32_t i = prefix; i < rows; ++i)
+        if (token(i) == UINT32_MAX)
+          logits[i] = -std::numeric_limits<float>::infinity();
+    std::vector<std::uint32_t> expected;
+    for (std::uint32_t i = 0; i < rows; ++i)
+      if (std::isfinite(logits[i]))
+        expected.push_back(i);
+    std::ranges::stable_sort(
+        expected, [&](auto a, auto b) { return logits[a] > logits[b]; });
+    expected.resize(std::min<std::size_t>(expected.size(), kCandidates));
+    CheckHip(
+        hipMemcpyAsync(device_logits.get(), logits.data(), rows * sizeof(float),
+                       hipMemcpyHostToDevice, stream),
+        "candidate upload");
     CheckHip(hipGraphLaunch(executable, stream), "candidate replay");
-    CheckHip(hipMemcpyAsync(ids.data(), device_ids.get(), ids.size() * 4,
-                            hipMemcpyDeviceToHost, stream),
-             "candidate IDs");
     CheckHip(hipStreamSynchronize(stream), "candidate synchronization");
-    if (ids.front() != UINT32_MAX || ids.back() != UINT32_MAX)
-      throw std::runtime_error("MTP candidate ID guard changed");
-    for (std::size_t i = 0; i < count; ++i)
-      if (ids[i + 1] != expected[i])
-        throw std::runtime_error("MTP candidate IDs disagree with CPU");
-
-    CheckHip(hipMemcpyAsync(scores.data(), device_scores, scores.size() * 4,
-                            hipMemcpyDeviceToHost, stream),
-             "candidate scores");
-    CheckHip(hipStreamSynchronize(stream), "rescoring synchronization");
-    if (ids.front() != UINT32_MAX || ids.back() != UINT32_MAX)
-      throw std::runtime_error("MTP candidate output guard changed");
-    for (std::size_t i = 0; i < result_count; ++i) {
-      if (ids[i + 1] != expected[i] ||
-          std::bit_cast<std::uint32_t>(scores[i]) !=
-              std::bit_cast<std::uint32_t>(score(expected[i])))
-        throw std::runtime_error(
-            "MTP candidate scores disagree with CPU: mode=" +
-            std::to_string(mode) + " rank=" + std::to_string(i) + " ID=" +
-            std::to_string(ids[i + 1]) + "/" + std::to_string(expected[i]) +
-            " score=" + std::to_string(scores[i]) + "/" +
-            std::to_string(score(expected[i])));
-    }
-    CheckHip(hipMemcpy(ids.data(), scratch_ids.get(), ids.size() * 4,
-                       hipMemcpyDeviceToHost),
-             "candidate scratch download");
-    if (ids.front() != UINT32_MAX || ids.back() != UINT32_MAX)
-      throw std::runtime_error("MTP candidate scratch guard changed");
+    const auto& actual = outputs[1];
+    const auto where = " (" + std::to_string(rows) + " rows, mode " +
+                       std::to_string(mode) + ")";
+    if (actual.size != expected.size())
+      throw std::runtime_error("draft candidate count " +
+                               std::to_string(actual.size) + ", expected " +
+                               std::to_string(expected.size()) + where);
+    for (std::size_t i = 0; i < expected.size(); ++i)
+      if (actual.ids[i] != token(expected[i]) ||
+          std::bit_cast<std::uint32_t>(actual.logits[i]) !=
+              std::bit_cast<std::uint32_t>(logits[expected[i]]))
+        throw std::runtime_error("draft candidate " + std::to_string(i) +
+                                 " disagrees with the CPU" + where);
+    std::uint32_t guard = 0;
+    CheckHip(hipMemcpy(&guard, scratch.get() + parts, 4, hipMemcpyDeviceToHost),
+             "candidate scratch guard");
+    if (guard != kGuard || !untouched(outputs[0]) || !untouched(outputs[2]))
+      throw std::runtime_error("draft candidate guard changed" + where);
   }
-
   CheckHip(hipGraphExecDestroy(executable), "candidate graph destroy");
   CheckHip(hipGraphDestroy(graph), "candidate source graph destroy");
   CheckHip(hipStreamDestroy(stream), "candidate stream destroy");
-  std::cout << "MTP candidates vocab=" << vocab
-            << ": exact ordering, ties, guards and graph replay passed\n";
-}
-
-void CheckRemapDraftIds() {
-  constexpr std::uint32_t prefix = 8, table_rows = 4;
-  constexpr std::int32_t beyond = 0x7EADBEEF;
-  // The table's rows (one empty slot), then memory the table does not own.
-  std::vector<std::int32_t> table{100, -1, 102, 103};
-  table.resize(table_rows + 60, beyond);
-  const std::vector<std::uint32_t> input{
-      UINT32_MAX - 1, 0,          prefix - 1,  prefix,    prefix + 1,
-      prefix + 3,     prefix + 4, prefix + 63, INT32_MAX, UINT32_MAX - 1};
-  const std::vector<std::uint32_t> expected{
-      UINT32_MAX - 1, 0,          prefix - 1, 100,           UINT32_MAX, 103,
-      UINT32_MAX,     UINT32_MAX, UINT32_MAX, UINT32_MAX - 1};
-  auto device_table = Allocate<std::int32_t>(table.size());
-  auto device_ids = Allocate<std::uint32_t>(input.size());
-  CheckHip(hipMemcpy(device_table.get(), table.data(), table.size() * 4,
-                     hipMemcpyHostToDevice),
-           "draft table upload");
-  CheckHip(hipMemcpy(device_ids.get(), input.data(), input.size() * 4,
-                     hipMemcpyHostToDevice),
-           "draft ID upload");
-  // The first and last IDs are guards outside n.
-  q::RemapDraftIds(device_ids.get() + 1,
-                   static_cast<std::uint32_t>(input.size() - 2), prefix,
-                   device_table.get(), table_rows, nullptr);
-  std::vector<std::uint32_t> actual(input.size());
-  CheckHip(hipMemcpy(actual.data(), device_ids.get(), actual.size() * 4,
-                     hipMemcpyDeviceToHost),
-           "draft ID download");
-  for (std::size_t i = 0; i < actual.size(); ++i)
-    if (actual[i] != expected[i])
-      throw std::runtime_error(
-          "draft ID remap: input=" + std::to_string(input[i]) + " expected=" +
-          std::to_string(expected[i]) + " actual=" + std::to_string(actual[i]));
-  std::cout << "Draft ID remap: table rows, empty slots and rows past the "
-               "table passed\n";
+  CheckHip(hipHostFree(mapped), "mapped candidates free");
+  std::cout << "draft candidates, " << rows
+            << " rows: order, ties, tokens, guards and graph replay passed\n";
 }
 
 }  // namespace
@@ -734,11 +729,12 @@ void CheckQ4KDraftHead() {
                "batch-width invariance passed\n";
 }
 
-// The batched greedy draft head's sketch route: each row of a 1..8-row
+// The batched draft head's sketch route: each row of a 1..8-row
 // launch equals its one-row launch bit for bit (candidates, rescored logits
 // and sketch logits alike), and every counter returns to zero.
-void CheckQ4KSketchRows() {
-  constexpr std::uint32_t kRows = 4133, kCols = 2048, kBlocks = kCols / 32;
+void CheckQ4KSketchRows(std::uint32_t kCols) {
+  constexpr std::uint32_t kRows = 4133;
+  const std::uint32_t kBlocks = kCols / 32;
   constexpr std::uint32_t kInputs = 8, kStride = kRows + 7;
   std::uint32_t state = 0x2545F491U;
   const auto next = [&] {
@@ -838,8 +834,8 @@ void CheckQ4KSketchRows() {
       if (w != 0)
         throw std::runtime_error("batched sketch counters not cleared");
   }
-  std::cout << "Q4_K draft head sketch: 1..8-row launches equal one-row "
-               "launches, counters cleared\n";
+  std::cout << "Q4_K draft head sketch, K = " << kCols
+            << ": 1..8-row launches equal one-row launches, counters cleared\n";
 }
 
 // The greedy draft head's sketch route: every row within the margin of the
@@ -989,8 +985,8 @@ int main() {
     CheckQ4KDraftHead();
     CheckQ4KSketch(2048);
     CheckQ4KSketch(2560);
-    CheckQ4KSketchRows();
-    CheckRemapDraftIds();
+    CheckQ4KSketchRows(2048);
+    CheckQ4KSketchRows(2560);
     CheckPenaltyArgmax(257);
     CheckPenaltyArgmax(248320);
     CheckArgmax(1);

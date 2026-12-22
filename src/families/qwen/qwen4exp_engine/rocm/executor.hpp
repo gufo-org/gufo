@@ -1261,19 +1261,19 @@ private:
   /// groups it holds, in group order; draft_table_rows values in all.
   bool DraftTableLogits(const Session& session, const float* x, float* logits,
                         std::string* error_msg) const;
-  /// Small-head draft logits: prefix rows, then the table rows with empty
-  /// slots at -infinity.
-  /// With `sketch` (a greedy draft: only its argmax and confidence are
-  /// read), the prefix rows near the argmax are exact and the rest come
-  /// from DeviceModel::draft_sketch().
-  /// The Q4_K draft prefix's logits of `rows` (1-8) greedy draft rows, rows
+  /// The Q4_K draft prefix's logits of `rows` (1-8) draft rows, rows
   /// draft_output().rows apart, through its two-bit sketch (DraftLogits'
   /// route for each row); *sketched stays false, with nothing launched, for
   /// a head without one.
   bool DraftSketchLogits(const float* x, std::uint32_t rows, float* logits,
                          bool* sketched, std::string* error_msg) const;
+  /// Small-head draft logits: prefix rows, then the table rows with empty
+  /// slots at -infinity. The prefix rows near the largest logit are exact;
+  /// the rest come from DeviceModel::draft_sketch() when the head has one.
   bool DraftLogits(const Session& session, const float* x, float* logits,
-                   bool sketch, std::string* error_msg) const;
+                   std::string* error_msg) const;
+  /// The tokens of the session's small draft head rows.
+  [[nodiscard]] DraftIds DraftRows(const Session& draft) const noexcept;
   /// Selects the greedy token or compact candidates from MTP draft logits.
   /// With `draft`, the logits come from that session's small head and the
   /// returned IDs are remapped to token IDs.
@@ -1671,12 +1671,10 @@ private:
     float* mtp_eproj;
     float* mtp_res;
     ArgmaxCandidate* mtp_argmax;
-    std::int32_t* mtp_token;
     /// Expert IDs (all zero) of the Q4_K draft head's rows.
     std::int32_t* draft_head_ids;
     std::uint32_t* mtp_ids;
     std::uint32_t* mtp_scratch_ids;
-    float* mtp_scores;
   };
   mutable Scratch s_{};
   /// Carves the buffers with a row per pass token for `rows` rows with

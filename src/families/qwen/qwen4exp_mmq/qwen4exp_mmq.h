@@ -73,9 +73,9 @@ int qwen4exp_mmq_q4_K_sketch_vec_preq(const void* codes, const void* scales,
                                  uint32_t* counters, int M, int K, float margin,
                                  hipStream_t stream);
 
-// qwen4exp_mmq_q4_K_sketch_vec_preq for N (1-8) caller-quantized rows at
-// K = 2048, row t's logits at out + t * out_stride: each row gets its one-row
-// launch's logits. counters holds qwen4exp_mmq_q4_K_sketch_counters() words,
+// qwen4exp_mmq_q4_K_sketch_vec_preq for N (1-8) caller-quantized rows, row
+// t's logits at out + t * out_stride: each row gets its one-row launch's
+// logits. counters holds qwen4exp_mmq_q4_K_sketch_counters() words,
 // zero between launches.
 int qwen4exp_mmq_q4_K_sketch_rows_preq(const void* codes, const void* scales,
                                        const float* row_scales, const void* W,

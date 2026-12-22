@@ -2405,14 +2405,14 @@ bool Executor::MtpForward(Session& session,
   // One predictor layer per token. On Halo, recording a separate graph
   // for every catch-up width, head and extension costs more than issuing
   // these short passes directly, even with repeated recursive drafts.
-  const bool direct_token = halo_mtp_ && default_stages_ && !session.lora_ &&
-                            output.token && !output.candidates;
+  const bool direct_draft = halo_mtp_ && default_stages_ && !session.lora_ &&
+                            (output.token || output.candidates);
   // Only eager, single-row drafts may bind a token-specific address. Never
   // capture a hit, or reuse a row across session changes or resets.
   float* embedding = s_.mtp_eproj;
   std::int32_t* tag = nullptr;
   bool reuse = false;
-  if (direct_token && mtp_embeddings_ && n == 1 && !prefill_phase &&
+  if (direct_draft && mtp_embeddings_ && n == 1 && !prefill_phase &&
       !pass_lora_ && !hidden_source && !output.trace) {
     if (!session.projection_epoch_ ||
         session.projection_epoch_ != projection_epoch_) {
@@ -2433,8 +2433,8 @@ bool Executor::MtpForward(Session& session,
                    output.kv_only, subset, embedding, reuse);
   };
   PinnedInputGuard pinned_inputs{this, stream_};
-  if (!Run(session, key, graph && !direct_token, body, error_msg, true,
-           !direct_token))
+  if (!Run(session, key, graph && !direct_draft, body, error_msg, true,
+           !direct_draft))
     return false;
   pinned_inputs.completed = true;
   if (tag && !reuse)
@@ -2643,8 +2643,8 @@ bool Executor::MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
   // identically on one row. Other formats still use the two-row padding
   // below.
   const bool final_experts =
-      halo_mtp_ && default_stages_ && token && !hidden_source && !trace &&
-      n <= kVecBatch && tail_rows == 2 &&
+      halo_mtp_ && default_stages_ && (token || candidates) && !hidden_source &&
+      !trace && n <= kVecBatch && tail_rows == 2 &&
       ((c.num_experts_used == 8 && l.ffn_gate_exps.rows == 512 &&
         l.ffn_gate_exps.type == GgmlType::kQ5_K &&
         l.ffn_down_exps.type == GgmlType::kQ5_K && FusedDownInput(l)) ||

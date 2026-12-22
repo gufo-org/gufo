@@ -302,24 +302,6 @@ __global__ void ArgmaxPartialKernel(const float* logits,
   }
 }
 
-__global__ void ArgmaxFinishKernel(const float* logits,
-                                   const ArgmaxCandidate* partial,
-                                   std::int32_t* out, std::uint32_t vocab) {
-  __shared__ ArgmaxCandidate shared[kThreads / 32];
-  const std::uint32_t t = blockIdx.x;
-  ArgmaxCandidate best{-INFINITY, INT32_MAX};
-  if (threadIdx.x < kArgmaxParts) {
-    best = partial[t * kArgmaxParts + threadIdx.x];
-  }
-  best = ArgmaxBlock(best, shared);
-  if (threadIdx.x == 0) {
-    // std::max_element keeps element zero when it is NaN; later NaNs
-    // never replace a finite candidate.
-    out[t] =
-        isnan(logits[static_cast<std::size_t>(t) * vocab]) ? 0 : best.index;
-  }
-}
-
 __device__ __forceinline__ PenaltyArgmaxCandidate
 BetterPenaltyCandidate(PenaltyArgmaxCandidate a, PenaltyArgmaxCandidate b) {
   return b.value > a.value || (b.value == a.value && b.index < a.index) ? b : a;
@@ -486,43 +468,6 @@ __global__ void GatherArgmaxCandidatesKernel(const float* logits,
                    ? ArgmaxCandidate{logits[std::size_t(row) * vocab + id],
                                      static_cast<std::int32_t>(id)}
                    : ArgmaxCandidate{NAN, -1};
-  }
-}
-
-// A token excluded from its tile's top Keep cannot enter the global top Keep.
-// Reduce tiles repeatedly, retaining the original order of equal scores.
-// Only token IDs need to survive between passes; the original logit buffer
-// supplies scores and preserves the sign of zero in the final output.
-template<unsigned Keep>
-__global__ void MtpCandidateTileKernel(const float* logits,
-                                       const std::uint32_t* input,
-                                       std::uint32_t* output, float* scores,
-                                       std::uint32_t size,
-                                       std::uint32_t vocab) {
-  using Sort = hipcub::BlockRadixSort<float, kThreads, 4, std::uint32_t>;
-  __shared__ Sort::TempStorage scratch;
-  float keys[4];
-  std::uint32_t ids[4];
-#pragma unroll
-  for (unsigned j = 0; j < 4; ++j) {
-    const std::size_t i =
-        std::size_t(blockIdx.x) * kMtpCandidateTile + threadIdx.x * 4 + j;
-    const auto id = i < size ? (input != nullptr ? input[i] : i) : UINT32_MAX;
-    ids[j] = static_cast<std::uint32_t>(id);
-    const float value = id < vocab ? logits[id] : -INFINITY;
-    keys[j] = isfinite(value) ? (value == 0.0F ? 0.0F : value) : -INFINITY;
-  }
-  Sort(scratch).SortDescending(keys, ids);
-#pragma unroll
-  for (unsigned j = 0; j < 4; ++j) {
-    const unsigned rank = threadIdx.x * 4 + j;
-    if (rank < min(Keep, size)) {
-      output[blockIdx.x * Keep + rank] = ids[j];
-      if (scores != nullptr) {
-        const float value = ids[j] < vocab ? logits[ids[j]] : -INFINITY;
-        scores[rank] = isfinite(value) ? value : -INFINITY;
-      }
-    }
   }
 }
 
@@ -1184,13 +1129,46 @@ void MtpAddEmbedding(const float* embedding, float* residual,
                      stream, embedding, residual, hidden, streams);
 }
 
-/// One block: the softmax probability of the argmax row[0] names, written
-/// as float bits into row[1]. Nonfinite logits contribute nothing.
-__launch_bounds__(1024) __global__
-    void ArgmaxConfidenceKernel(const float* logits, std::int32_t* row,
-                                std::uint32_t vocab) {
-  __shared__ float partial[32];
-  const float top = logits[row[0]];
+/// The token a draft head row stands for (DraftIds).
+__device__ __forceinline__ std::uint32_t DraftToken(const DraftIds& ids,
+                                                    std::uint32_t row) {
+  if (row < ids.prefix)
+    return row;
+  row -= ids.prefix;
+  return row < ids.table_rows ? static_cast<std::uint32_t>(ids.table[row])
+                              : UINT32_MAX;
+}
+
+constexpr unsigned kDraftThreads = 1024;
+
+/// One block over ArgmaxPartialKernel's candidates: the argmax row's token
+/// into out[0] and its softmax probability, as float bits, into out[1].
+/// Nonfinite logits contribute nothing to the sum.
+__launch_bounds__(kDraftThreads) __global__
+    void DraftTokenKernel(const float* logits, const ArgmaxCandidate* parts,
+                          std::int32_t* out, std::uint32_t rows,
+                          const DraftIds ids) {
+  constexpr unsigned kPartWaves = kArgmaxParts / 32;
+  __shared__ ArgmaxCandidate shared[kPartWaves];
+  __shared__ float partial[kDraftThreads / 32];
+  ArgmaxCandidate best{-INFINITY, INT32_MAX};
+  if (threadIdx.x < kArgmaxParts)
+    best = parts[threadIdx.x];
+#pragma unroll
+  for (int offset = 16; offset > 0; offset >>= 1)
+    best = BetterCandidate(
+        best, {XorLane(best.value, offset), XorLane(best.index, offset)});
+  if (threadIdx.x % 32 == 0 && threadIdx.x < kArgmaxParts)
+    shared[threadIdx.x / 32] = best;
+  __syncthreads();
+  best = shared[0];
+#pragma unroll
+  for (unsigned w = 1; w < kPartWaves; ++w)
+    best = BetterCandidate(best, shared[w]);
+  // std::max_element keeps element zero when it is NaN; later NaNs never
+  // replace a finite candidate.
+  const std::int32_t index = isnan(logits[0]) ? 0 : best.index;
+  const float top = logits[index];
   float sum = 0.0F;
   // One block reads the whole row: issue a thread's next 16 loads together,
   // then add them in the same order. One load per step waited on memory
@@ -1198,7 +1176,7 @@ __launch_bounds__(1024) __global__
   // over the full head (now 14 us), with the same sums.
   constexpr std::uint32_t kBatch = 16;
   std::uint32_t i = threadIdx.x;
-  for (; i + (kBatch - 1) * blockDim.x < vocab; i += kBatch * blockDim.x) {
+  for (; i + (kBatch - 1) * blockDim.x < rows; i += kBatch * blockDim.x) {
     float l[kBatch];
 #pragma unroll
     for (std::uint32_t k = 0; k < kBatch; ++k)
@@ -1208,7 +1186,7 @@ __launch_bounds__(1024) __global__
       if (isfinite(l[k]))
         sum += __expf(l[k] - top);
   }
-  for (; i < vocab; i += blockDim.x) {
+  for (; i < rows; i += blockDim.x) {
     const float l = logits[i];
     if (isfinite(l))
       sum += __expf(l - top);
@@ -1222,22 +1200,179 @@ __launch_bounds__(1024) __global__
     for (unsigned w = 0; w < blockDim.x / 32U; ++w)
       total += partial[w];
     const float p = isfinite(top) && total > 0.0F ? 1.0F / total : 0.0F;
-    row[1] = __float_as_int(p);
+    out[0] = static_cast<std::int32_t>(
+        DraftToken(ids, static_cast<std::uint32_t>(index)));
+    out[1] = __float_as_int(p);
   }
 }
 
-void ArgmaxConfidence(const float* logits, std::int32_t* row,
-                      std::uint32_t vocab, hipStream_t stream) {
-  hipLaunchKernelGGL(ArgmaxConfidenceKernel, dim3(1), dim3(1024), 0, stream,
-                     logits, row, vocab);
+void SelectDraftToken(const float* logits, ArgmaxCandidate* scratch,
+                      std::int32_t* out, std::uint32_t rows,
+                      const DraftIds& ids, hipStream_t stream) {
+  hipLaunchKernelGGL(ArgmaxPartialKernel, dim3(kArgmaxParts, 1), dim3(kThreads),
+                     0, stream, logits, scratch, rows);
+  hipLaunchKernelGGL(DraftTokenKernel, dim3(1), dim3(kDraftThreads), 0, stream,
+                     logits, scratch, out, rows, ids);
 }
 
-void Argmax(const float* logits, ArgmaxCandidate* scratch, std::int32_t* out,
-            std::uint32_t n_tokens, std::uint32_t vocab, hipStream_t stream) {
-  hipLaunchKernelGGL(ArgmaxPartialKernel, dim3(kArgmaxParts, n_tokens),
-                     dim3(kThreads), 0, stream, logits, scratch, vocab);
-  hipLaunchKernelGGL(ArgmaxFinishKernel, dim3(n_tokens), dim3(kThreads), 0,
-                     stream, logits, scratch, out, vocab);
+/// Unsigned words in the order of finite logits (0 and -0 alike), none 0;
+/// 0 for a nonfinite logit.
+__device__ __forceinline__ std::uint32_t LogitOrder(float logit) {
+  if (!isfinite(logit))
+    return 0;
+  const std::uint32_t bits = __float_as_uint(logit);
+  if ((bits << 1U) == 0)
+    return 0x80000000U;
+  return (bits & 0x80000000U) != 0 ? ~bits : bits | 0x80000000U;
+}
+
+constexpr std::uint32_t kDraftPart = 256;
+
+/// The largest LogitOrder of every kDraftPart rows, one wave each.
+__global__ void DraftPartsKernel(const float* logits, std::uint32_t* parts,
+                                 std::uint32_t rows) {
+  const std::uint32_t part = blockIdx.x * (kThreads / 32) + threadIdx.x / 32;
+  if (std::size_t{part} * kDraftPart >= rows)
+    return;
+  constexpr std::uint32_t kLoads = kDraftPart / 32;
+  float l[kLoads];
+#pragma unroll
+  for (std::uint32_t k = 0; k < kLoads; ++k) {
+    const std::uint32_t row = part * kDraftPart + k * 32 + threadIdx.x % 32;
+    l[k] = row < rows ? logits[row] : -INFINITY;
+  }
+  std::uint32_t best = 0;
+#pragma unroll
+  for (std::uint32_t k = 0; k < kLoads; ++k)
+    best = max(best, LogitOrder(l[k]));
+#pragma unroll
+  for (int offset = 16; offset > 0; offset >>= 1)
+    best = max(best, __shfl_xor(best, offset));
+  if (threadIdx.x % 32 == 0)
+    parts[part] = best;
+}
+
+/// One block over DraftPartsKernel's maxima. The largest threshold that
+/// kMtpCandidates parts reach is reached by at least as many rows, all in
+/// those parts: it keeps those rows (rarely more than 200) and ranks them. A
+/// row's key orders equal logits by row, so the ranks do not depend on which
+/// thread finds a row first.
+__launch_bounds__(kDraftThreads) __global__
+    void DraftCandidatesKernel(const float* logits, const std::uint32_t* parts,
+                               std::uint32_t* out_ids, float* out_logits,
+                               std::size_t* out_size, std::uint32_t rows,
+                               const DraftIds ids) {
+  __shared__ std::uint32_t kept_parts[kDraftThreads];
+  __shared__ std::uint64_t kept[kDraftThreads];
+  __shared__ std::uint32_t counts[kDraftThreads / 32];
+  __shared__ std::uint32_t part_count, kept_count;
+  const unsigned t = threadIdx.x;
+  /// The sum of `n` over the block, for every thread.
+  const auto total = [&](std::uint32_t n) {
+#pragma unroll
+    for (int offset = 16; offset > 0; offset >>= 1)
+      n += __shfl_xor(n, offset);
+    if (t % 32 == 0)
+      counts[t / 32] = n;
+    __syncthreads();
+    n = counts[t % 32];
+#pragma unroll
+    for (int offset = 16; offset > 0; offset >>= 1)
+      n += __shfl_xor(n, offset);
+    __syncthreads();
+    return n;
+  };
+  if (t == 0)
+    part_count = kept_count = 0;
+  const std::uint32_t largest =
+      t < (rows + kDraftPart - 1) / kDraftPart ? parts[t] : 0;
+  std::uint32_t threshold = 1;
+  for (std::uint32_t hi = UINT32_MAX; threshold < hi;) {
+    const std::uint32_t mid = hi - (hi - threshold) / 2;
+    if (total(largest >= mid ? 1 : 0) >= kMtpCandidates)
+      threshold = mid;
+    else
+      hi = mid - 1;
+  }
+  if (largest >= threshold)
+    kept_parts[atomicAdd(&part_count, 1U)] = t;
+  __syncthreads();
+  const std::uint32_t scanned = part_count * kDraftPart;
+  /// Calls visit(key) for this thread's share of the kept parts' rows with
+  /// a finite logit.
+  const auto scan = [&](auto&& visit) {
+    constexpr std::uint32_t kBatch = 8;
+    for (std::uint32_t i = t; i < scanned; i += kBatch * kDraftThreads) {
+      std::uint32_t row[kBatch];
+      float l[kBatch];
+#pragma unroll
+      for (std::uint32_t k = 0; k < kBatch; ++k) {
+        const std::uint32_t at = i + k * kDraftThreads;
+        row[k] = at < scanned ? kept_parts[at / kDraftPart] * kDraftPart +
+                                    at % kDraftPart
+                              : UINT32_MAX;
+        l[k] = row[k] < rows ? logits[row[k]] : -INFINITY;
+      }
+#pragma unroll
+      for (std::uint32_t k = 0; k < kBatch; ++k)
+        if (const std::uint32_t order = LogitOrder(l[k]); order != 0)
+          visit(std::uint64_t{order} << 32U | ~row[k]);
+    }
+  };
+  const auto keep = [&](std::uint64_t least) {
+    scan([&](std::uint64_t key) {
+      if (key < least)
+        return;
+      const std::uint32_t at = atomicAdd(&kept_count, 1U);
+      if (at < kDraftThreads)
+        kept[at] = key;
+    });
+    __syncthreads();
+  };
+  keep(std::uint64_t{threshold} << 32U);
+  if (kept_count > kDraftThreads) {
+    // More equal logits than the list holds: find the last kept key itself.
+    std::uint64_t least = std::uint64_t{threshold} << 32U;
+    for (std::uint64_t hi = UINT64_MAX; least < hi;) {
+      const std::uint64_t mid = hi - (hi - least) / 2;
+      std::uint32_t n = 0;
+      scan([&](std::uint64_t key) { n += key >= mid ? 1 : 0; });
+      if (total(n) >= kMtpCandidates)
+        least = mid;
+      else
+        hi = mid - 1;
+    }
+    if (t == 0)
+      kept_count = 0;
+    __syncthreads();
+    keep(least);
+  }
+  const std::uint32_t n = kept_count;
+  if (t < n) {
+    const std::uint64_t key = kept[t];
+    std::uint32_t rank = 0;
+    for (std::uint32_t i = 0; i < n; ++i)
+      rank += kept[i] > key ? 1 : 0;
+    if (rank < kMtpCandidates) {
+      const auto row = ~static_cast<std::uint32_t>(key);
+      out_ids[rank] = DraftToken(ids, row);
+      out_logits[rank] = logits[row];
+    }
+  }
+  if (t == 0)
+    *out_size = min(n, static_cast<std::uint32_t>(kMtpCandidates));
+}
+
+void SelectDraftCandidates(const float* logits, std::uint32_t* scratch,
+                           MtpCandidateLogits* out, std::uint32_t rows,
+                           const DraftIds& ids, hipStream_t stream) {
+  if (rows == 0 || rows > kDraftThreads * kDraftPart)
+    throw std::invalid_argument("invalid draft candidate selection");
+  hipLaunchKernelGGL(DraftPartsKernel, dim3((rows + 2047) / 2048),
+                     dim3(kThreads), 0, stream, logits, scratch, rows);
+  hipLaunchKernelGGL(DraftCandidatesKernel, dim3(1), dim3(kDraftThreads), 0,
+                     stream, logits, scratch, out->ids.data(),
+                     out->logits.data(), &out->size, rows, ids);
 }
 
 void PenalizedArgmax(const float* logits, GreedyPenaltyRows penalties,
@@ -1272,64 +1407,11 @@ void MaskDraftLogits(float* logits, const std::int32_t* table, std::uint32_t n,
                      stream, logits, table, n);
 }
 
-__global__ void RemapDraftIdsKernel(std::uint32_t* ids, std::uint32_t n,
-                                    std::uint32_t prefix,
-                                    const std::int32_t* table,
-                                    std::uint32_t table_rows) {
-  const std::uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (i >= n || ids[i] < prefix)
-    return;
-  // A row past the table reads as an empty slot (-1), not past the table.
-  const std::uint32_t row = ids[i] - prefix;
-  ids[i] =
-      row < table_rows ? static_cast<std::uint32_t>(table[row]) : UINT32_MAX;
-}
-
-void RemapDraftIds(std::uint32_t* ids, std::uint32_t n, std::uint32_t prefix,
-                   const std::int32_t* table, std::uint32_t table_rows,
-                   hipStream_t stream) {
-  hipLaunchKernelGGL(RemapDraftIdsKernel, dim3(Blocks(n)), dim3(kThreads), 0,
-                     stream, ids, n, prefix, table, table_rows);
-}
-
 void GatherArgmaxCandidates(const float* logits, const std::uint32_t* ids,
                             ArgmaxCandidate* out, std::uint32_t rows,
                             std::uint32_t vocab, hipStream_t stream) {
   hipLaunchKernelGGL(GatherArgmaxCandidatesKernel, dim3(Blocks(rows)),
                      dim3(kThreads), 0, stream, logits, ids, out, rows, vocab);
-}
-
-template<unsigned Keep>
-void SelectMtpCandidates(const float* logits, std::uint32_t* ids,
-                         std::uint32_t* scratch_ids, float* scores,
-                         std::uint32_t vocab, hipStream_t stream) {
-  if (logits == nullptr || ids == nullptr || scratch_ids == nullptr ||
-      vocab == 0) {
-    throw std::invalid_argument("invalid MTP candidate selection");
-  }
-  const auto tiles = [](std::uint32_t n) {
-    return 1U + (n - 1U) / kMtpCandidateTile;
-  };
-  unsigned passes = 1;
-  for (auto size = vocab; size > kMtpCandidateTile; size = tiles(size) * Keep) {
-    ++passes;
-  }
-  // Choose the first buffer so the final pass always lands in `ids`.
-  auto* destination = passes % 2 != 0 ? ids : scratch_ids;
-  const std::uint32_t* source = nullptr;
-  auto size = vocab;
-  for (;;) {
-    const auto blocks = tiles(size);
-    hipLaunchKernelGGL((MtpCandidateTileKernel<Keep>), dim3(blocks),
-                       dim3(kThreads), 0, stream, logits, source, destination,
-                       blocks == 1 ? scores : nullptr, size, vocab);
-    if (blocks == 1) {
-      break;
-    }
-    size = blocks * Keep;
-    source = destination;
-    destination = destination == ids ? scratch_ids : ids;
-  }
 }
 
 std::uint32_t MtpCandidateWorkspaceSize(std::uint32_t vocab) {
@@ -1366,15 +1448,6 @@ void VerificationCandidates(const float* logits, GreedyPenaltyRows penalties,
   }
   GatherVerificationCandidatesKernel<<<rows, kThreads, 0, stream>>>(
       logits, penalties, source, out, vocab, stride);
-}
-
-void MtpTopCandidates(const float* logits, std::uint32_t* ids,
-                      std::uint32_t* scratch_ids, float* scores,
-                      std::uint32_t vocab, hipStream_t stream) {
-  if (scores == nullptr)
-    throw std::invalid_argument("invalid MTP candidate scores");
-  SelectMtpCandidates<kMtpCandidates>(logits, ids, scratch_ids, scores, vocab,
-                                      stream);
 }
 
 }  // namespace gufo::models::qwen4exp::rocm

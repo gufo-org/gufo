@@ -2786,45 +2786,24 @@ bool Executor::DefaultMtpHead(const DeviceMixer& head, const float* res,
                                  : model_->output().rows;
   if (!HcMix(head, res, false, s_.mixed, nullptr, 1, error_msg) ||
       !(draft != nullptr
-            ? DraftLogits(*draft, s_.mixed, s_.logits, token && !candidates,
-                          error_msg)
+            ? DraftLogits(*draft, s_.mixed, s_.logits, error_msg)
             : Dense(model_->output(), s_.mixed, s_.logits, 1, error_msg))) {
     return false;
   }
-  const auto count = std::min<std::uint32_t>(rows, kMtpCandidates);
-  if (candidates) {
-    MtpTopCandidates(s_.logits, s_.mtp_ids, s_.mtp_scratch_ids, s_.mtp_scores,
-                     rows, stream_);
-    if (draft != nullptr)
-      RemapDraftIds(s_.mtp_ids, count, prefix, draft->mtp_.draft_ids,
-                    draft->mtp_.draft_table_rows, stream_);
-  }
-  if (token) {
-    Argmax(s_.logits, s_.mtp_argmax, s_.mtp_token, 1, rows, stream_);
-    ArgmaxConfidence(s_.logits, s_.mtp_token, rows, stream_);
-    if (draft != nullptr)
-      RemapDraftIds(reinterpret_cast<std::uint32_t*>(s_.mtp_token), 1, prefix,
-                    draft->mtp_.draft_ids, draft->mtp_.draft_table_rows,
-                    stream_);
-    if (!Check(hipMemcpyAsync(mtp_token_host_, s_.mtp_token,
-                              2 * sizeof(std::int32_t), hipMemcpyDeviceToHost,
-                              stream_),
-               "draft token download", error_msg)) {
-      return false;
-    }
-  }
-  if (candidates) {
-    static_assert(offsetof(MtpCandidateLogits, logits) ==
-                  kMtpCandidates * sizeof(std::uint32_t));
-    const auto bytes =
-        offsetof(MtpCandidateLogits, logits) + count * sizeof(float);
-    if (!Check(hipMemcpyAsync(mtp_candidates_host_, s_.mtp_ids, bytes,
-                              hipMemcpyDeviceToHost, stream_),
-               "draft candidates download", error_msg)) {
-      return false;
-    }
-  }
+  const auto ids = draft != nullptr ? DraftRows(*draft) : DraftIds{};
+  if (candidates)
+    SelectDraftCandidates(s_.logits, s_.mtp_scratch_ids, mtp_candidates_host_,
+                          rows, ids, stream_);
+  if (token)
+    SelectDraftToken(s_.logits, s_.mtp_argmax, mtp_token_host_, rows, ids,
+                     stream_);
   return true;
+}
+
+DraftIds Executor::DraftRows(const Session& draft) const noexcept {
+  return {.prefix = model_->draft_output().rows,
+          .table = draft.mtp_.draft_ids,
+          .table_rows = draft.mtp_.draft_table_rows};
 }
 
 }  // namespace gufo::models::qwen4exp::rocm
