@@ -255,6 +255,12 @@ void TestLifecycleAndRange(const std::filesystem::path& root) {
                             }),
         "partial content includes a stable Content-Range");
 
+  // RFC 9110 section 14.1: range unit names are case-insensitive.
+  const HttpResponse mixed_case =
+      Send(service, "GET", "/v1/videos/" + id + "/content", {}, "ByTeS=0-4");
+  Check(mixed_case.status == 206 && mixed_case.body == partial.body,
+        "range unit names are case-insensitive");
+
   const HttpResponse invalid_range =
       Send(service, "GET", "/v1/videos/" + id + "/content", {}, "bytes=99-100");
   Check(invalid_range.status == 416, "unsatisfiable range returns HTTP 416");
