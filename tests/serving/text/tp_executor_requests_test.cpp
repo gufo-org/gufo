@@ -519,32 +519,35 @@ TEST_CASE("DiskEvictionUnlinksRankOneHalf") {
     }
     return names;
   };
-  // Room for one entry on either rank.
-  Pair pair({.cache = true}, {.cache = true}, 1, root, 3000);
-  const auto first = pair.Run(prompt, 6, {}, {}, {}, true);
-  Require(first.worker_error.empty(), "evict: " + first.worker_error);
-  pair.WaitForPeerStore(
-      [](const auto& stats) {
-        return stats.files > 0 && stats.disk_entries > 0;
-      },
-      "evict first");
-  const auto evicted = halves();
-  Require(!evicted.empty(), "rank 1 wrote its half of the first entry");
-  auto other_prompt = prompt;
-  other_prompt[0] += 1;
-  const auto second = pair.Run(other_prompt, 6, {}, {}, {}, true);
-  Require(second.worker_error.empty(), "evict: " + second.worker_error);
-  pair.WaitForPeerStore(
-      [&](const auto&) {
-        const auto now = halves();
-        return std::ranges::none_of(evicted, [&](const std::string& name) {
-          return now.contains(name);
-        });
-      },
-      "evict second");
-  pair.RequireSameCalls("disk eviction");
-  std::filesystem::remove_all(std::filesystem::temp_directory_path() /
-                              ("tp2-disk-evict-" + std::to_string(::getpid())));
+  // The pair stops, and rank 1's store finishes its writes, before the
+  // directory goes.
+  {
+    // Room for one entry on either rank.
+    Pair pair({.cache = true}, {.cache = true}, 1, root, 3000);
+    const auto first = pair.Run(prompt, 6, {}, {}, {}, true);
+    Require(first.worker_error.empty(), "evict: " + first.worker_error);
+    pair.WaitForPeerStore(
+        [](const auto& stats) {
+          return stats.files > 0 && stats.disk_entries > 0;
+        },
+        "evict first");
+    const auto evicted = halves();
+    Require(!evicted.empty(), "rank 1 wrote its half of the first entry");
+    auto other_prompt = prompt;
+    other_prompt[0] += 1;
+    const auto second = pair.Run(other_prompt, 6, {}, {}, {}, true);
+    Require(second.worker_error.empty(), "evict: " + second.worker_error);
+    pair.WaitForPeerStore(
+        [&](const auto&) {
+          const auto now = halves();
+          return std::ranges::none_of(evicted, [&](const std::string& name) {
+            return now.contains(name);
+          });
+        },
+        "evict second");
+    pair.RequireSameCalls("disk eviction");
+  }
+  std::filesystem::remove_all(root);
 }
 
 // A graceful stop: rank 0's cache goes first and evicts the first entry
