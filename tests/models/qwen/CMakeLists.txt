@@ -89,15 +89,15 @@ if (ENGINE_ENABLE_HIP)
 
   add_qwen_hip_test(qwen_hip_device_gate_test
     tests/models/qwen/hip/device_gate_test.cpp
-    "hip;qwen;test-support;device-gate")
+    "hip;qwen;test-support;device-gate;qwen27b-gpu")
   add_qwen_hip_test(qwen_prompt_hidden_buffer_test
     tests/models/qwen/hip/prompt_hidden_buffer_test.cpp
-    "hip;gpu;qwen")
+    "hip;gpu;qwen;qwen27b-gpu")
   # TextModelRunner::EncodeHiddenStates on GUFO_QWEN_HIDDEN_MODEL, optionally
   # against tools/qwen27b/hidden_state_reference.py output.
   add_qwen_hip_test(qwen_text_hidden_states_test
     tests/models/qwen/hip/text_hidden_states_test.cpp
-    "hip;gpu;qwen;external-model")
+    "hip;gpu;qwen;external-model;qwen27b-gpu")
 
   add_qwen_hip_test(qwen_gpu_ops_test
     tests/models/qwen/hip/basic/blas_ops_test.cpp
@@ -161,5 +161,5 @@ if (ENGINE_ENABLE_HIP)
     "hip;gpu;kernels;qwen;qwen-kernel-oracle;slow;module")
   add_qwen_hip_test(qwen_l2_gpu_integration_test
     tests/models/qwen/hip/integration_test.cpp
-    "hip;gpu;kernels;qwen;module;l2")
+    "hip;gpu;kernels;qwen;module;l2;qwen27b-gpu")
 endif()

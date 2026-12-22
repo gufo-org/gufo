@@ -85,7 +85,7 @@ if(NOT GUFO_EXTENSION_FIXTURE)
       ENGINE_ENABLE_HIP=1)
     add_test(NAME qwen_flash_next_public_test COMMAND qwen_flash_next_public_test)
     set_tests_properties(qwen_flash_next_public_test PROPERTIES
-      LABELS "hip;extensions;qwen38-flash-next")
+      LABELS "hip;extensions;qwen38-flash-next;qwen38-flash-next-gpu")
   endif()
   if(Python3_EXECUTABLE)
     add_test(NAME extension_cli_provenance_test COMMAND ${Python3_EXECUTABLE}

@@ -20,6 +20,7 @@
 #include "src/models/embedding_gemma2/hip/encoder_runtime.hpp"
 #include "src/models/embedding_gemma2/tokenizer.hpp"
 #include "tests/support/model_path.hpp"
+#include "tests/support/source_path.hpp"
 
 #ifndef GUFO_EMBEDDING_GEMMA2_EMBEDDING_GOLDEN
 #define GUFO_EMBEDDING_GEMMA2_EMBEDDING_GOLDEN \
@@ -113,7 +114,8 @@ int main(int argc, char** argv) {
     Check(false, error);
   }
 
-  std::ifstream input(FixturePath(GUFO_EMBEDDING_GEMMA2_EMBEDDING_GOLDEN));
+  std::ifstream input(FixturePath(
+      gufo::testing::SourcePath(GUFO_EMBEDDING_GEMMA2_EMBEDDING_GOLDEN)));
   Check(input.good(), "embedding fixture must be readable");
   std::ostringstream contents;
   contents << input.rdbuf();

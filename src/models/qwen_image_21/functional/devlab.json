@@ -41,7 +41,17 @@
       "title": "Qwen-Image-2.1-Turbo",
       "category": "image",
       "asset": "image-turbo",
-      "service": "image"
+      "service": "image",
+      "ctest": [
+        {
+          "labels": [
+            "qwen-image-gpu"
+          ],
+          "rules": [
+            "image"
+          ]
+        }
+      ]
     },
     "qwen-image": {
       "title": "Qwen-Image-2.1",

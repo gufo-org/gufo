@@ -58,6 +58,39 @@
         "cache-shared-prefix",
         "cache-bridge",
         "cache"
+      ],
+      "store": "qwen27-q4",
+      "ctest": [
+        {
+          "labels": [
+            "qwen27b-gpu"
+          ],
+          "rules": [
+            "private-qwen27",
+            "shared-qwen-kernels"
+          ],
+          "environment": {
+            "GUFO_MODELS_DIR": "store",
+            "GUFO_QWEN_HIDDEN_MODEL": "target"
+          }
+        },
+        {
+          "labels": [
+            "qwen4exp-kernels"
+          ],
+          "rules": [
+            "shared-qwen-kernels"
+          ]
+        },
+        {
+          "labels": [
+            "qwen27b-gpu-slow"
+          ],
+          "rules": [],
+          "environment": {
+            "GUFO_MODELS_DIR": "store"
+          }
+        }
       ]
     }
   },
@@ -71,6 +104,17 @@
         "tests/models/qwen/**",
         "tests/models/qwen27b/**",
         "tests/families/qwen/**"
+      ],
+      "owners": [
+        "qwen27-q4"
+      ]
+    },
+    {
+      "id": "shared-qwen-kernels",
+      "priority": 30,
+      "paths": [
+        "src/families/qwen/kernels/**",
+        "src/families/qwen/hip_common/**"
       ],
       "owners": [
         "qwen27-q4"

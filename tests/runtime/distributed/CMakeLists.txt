@@ -38,7 +38,7 @@ if (ENGINE_ENABLE_HIP)
   target_link_libraries(distributed_tp_gather_test PRIVATE gufo_distributed_hip hip::host)
   add_test(NAME distributed_tp_gather_test COMMAND distributed_tp_gather_test)
   set_tests_properties(distributed_tp_gather_test PROPERTIES
-    LABELS "distributed;hip;gpu;rdna35" TIMEOUT 120)
+    LABELS "distributed;hip;gpu;rdna35;core-gpu" TIMEOUT 120)
 
   add_executable(distributed_tp_queue_gather_test tp_queue_gather_test.cpp)
   set_source_files_properties(tp_queue_gather_test.cpp PROPERTIES LANGUAGE HIP)
@@ -46,5 +46,5 @@ if (ENGINE_ENABLE_HIP)
   target_link_libraries(distributed_tp_queue_gather_test PRIVATE gufo_distributed_hip hip::host)
   add_test(NAME distributed_tp_queue_gather_test COMMAND distributed_tp_queue_gather_test)
   set_tests_properties(distributed_tp_queue_gather_test PROPERTIES
-    LABELS "distributed;hip;gpu;rdna35" TIMEOUT 120)
+    LABELS "distributed;hip;gpu;rdna35;core-gpu" TIMEOUT 120)
 endif()

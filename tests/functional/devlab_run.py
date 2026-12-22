@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 
@@ -51,12 +52,34 @@ def jobs(plan, shard_id=None):
 CTEST = HERE.parents[1] / 'tools/ci/ctest_bundle.py'
 
 
-def ctest_args(selection, bundle, assets, output):
-    """ctest_bundle.py run for the model's labels; model paths come from its pinned assets."""
+def model_store(model, assets, root):
+    """A models directory laid out as `gufo model` installs the model.
+
+    External-model tests find their weights at $GUFO_MODELS_DIR/<store id>/<entry>
+    (tests/support/model_path.hpp). The store entry holds the files of the
+    target's asset with those of the drafter's beside them; links to the pinned
+    assets stand in for them. The target's file wins where both repositories
+    carry one (a README, say).
+    """
+    entry = root / model['store']
+    entry.mkdir(parents=True, exist_ok=True)
+    for asset in dict.fromkeys(filter(None, (model['asset'], model.get('draft_asset')))):
+        for path in sorted(Path(assets[asset]).iterdir()):
+            if not path.name.startswith('.') and not (entry / path.name).exists():
+                (entry / path.name).symlink_to(path.resolve(), target_is_directory=path.is_dir())
+    return root
+
+
+def ctest_args(selection, bundle, assets, output, store=None):
+    """ctest_bundle.py run for the model's labels; model paths come from its pinned assets.
+
+    `store`: an empty directory for the `store` value, outside the uploaded results.
+    """
     model = registry()['models'][selection['id']]
     paths = {'target': lambda: Path(assets[model['asset']]) / model['target'],
              'draft': lambda: Path(assets[model['draft_asset']]) / model['draft'],
-             'asset': lambda: Path(assets[model['asset']])}
+             'asset': lambda: Path(assets[model['asset']]),
+             'store': lambda: model_store(model, assets, store)}
     args = [sys.executable, str(CTEST), 'run', '--bundle', str(bundle), '--output', str(output)]
     for label in selection['ctest']['labels']:
         args += ['--label', label]
@@ -112,8 +135,10 @@ def execute(plan, binary, baseline, assets_path, output, report, logs, shard_id=
                 if ctest_bundle is None:
                     raise ValueError('The plan selects GPU tests but no --ctest-bundle was given')
                 destination = output / (key + '.ctest')
-                args = ctest_args(selection, ctest_bundle, assets, destination)
-                with (output / (key + '.ctest.log')).open('w') as log:
+                # The store's links stay out of the uploaded results.
+                with tempfile.TemporaryDirectory(prefix='gufo-models-') as store, \
+                        (output / (key + '.ctest.log')).open('w') as log:
+                    args = ctest_args(selection, ctest_bundle, assets, destination, Path(store))
                     subprocess.run(args, stdout=log, stderr=subprocess.STDOUT, timeout=3 * 3600)
                 path = destination / 'results.json'
                 observed = json.loads(path.read_text()) if path.exists() else {

@@ -72,7 +72,30 @@
           "cache_ram_bytes": 251658240
         }
       },
-      "max_jobs": 1
+      "max_jobs": 1,
+      "store": "deepseek41",
+      "ctest": [
+        {
+          "labels": [
+            "deepseek41flash-gpu"
+          ],
+          "rules": [
+            "private-deepseek41"
+          ],
+          "environment": {
+            "GUFO_MODELS_DIR": "store"
+          }
+        },
+        {
+          "labels": [
+            "deepseek41flash-gpu-slow"
+          ],
+          "rules": [],
+          "environment": {
+            "GUFO_MODELS_DIR": "store"
+          }
+        }
+      ]
     }
   },
   "rules": [

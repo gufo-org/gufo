@@ -16,6 +16,7 @@
 #include "src/models/embedding_gemma2/image_processor.hpp"
 #include "src/runtime/hip/hip_utils.hpp"
 #include "tests/support/model_path.hpp"
+#include "tests/support/source_path.hpp"
 
 namespace model = gufo::models::embedding_gemma2;
 namespace {
@@ -25,7 +26,9 @@ void Check(bool condition, const std::string& message) {
 }
 std::vector<float> Waveform(std::size_t count, const std::string& kind) {
   if (kind == "speech") {
-    std::ifstream input(GUFO_EMBEDDING_GEMMA2_SPEECH_WAV, std::ios::binary);
+    std::ifstream input(
+        gufo::testing::SourcePath(GUFO_EMBEDDING_GEMMA2_SPEECH_WAV),
+        std::ios::binary);
     std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(input)),
                                     {});
     Check(!bytes.empty(), "packaged speech fixture must exist");
@@ -69,7 +72,8 @@ int main(int argc, char** argv) {
     if (!std::filesystem::exists(std::filesystem::path(path) /
                                  "model.safetensors"))
       return 77;
-    std::ifstream input(GUFO_EMBEDDING_GEMMA2_AUDIO_EMBEDDING_GOLDEN);
+    std::ifstream input(gufo::testing::SourcePath(
+        GUFO_EMBEDDING_GEMMA2_AUDIO_EMBEDDING_GOLDEN));
     Check(input.good(), "official audio embedding fixtures must exist");
     std::ostringstream contents;
     contents << input.rdbuf();

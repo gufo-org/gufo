@@ -33,6 +33,13 @@ def without_npu(data):
     return data
 
 
+def suites_only(data):
+    """The registry without NPU variants or GPU tests, for checks of how suites shard and run."""
+    data = without_npu(data)
+    return {**data, 'models': {key: {field: value for field, value in model.items() if field != 'ctest'}
+                               for key, model in data['models'].items()}}
+
+
 class PlanTest(unittest.TestCase):
     def setUp(self):
         # Ownership contracts hold for every model, disabled ones included.
@@ -338,7 +345,7 @@ class ExecutionTest(unittest.TestCase):
 
     def test_model_failure_does_not_hide_other_models_or_speed(self):
         plan = devlab_plan.select(['src/serving/api/audio_asr_api.cpp', 'src/models/embedding_gemma2/model.cpp'],
-                                  without_npu(devlab_models.registry()))
+                                  suites_only(devlab_models.registry()))
         plan.update(base='a'*40, head='b'*40)
         calls = []
         def run(args, **kwargs):
@@ -372,7 +379,7 @@ class ExecutionTest(unittest.TestCase):
 
     def test_correctness_uses_the_checked_binary_and_timing_the_release_builds(self):
         plan = devlab_plan.select(['src/models/qwen38_flash_next/engine.cpp', 'src/models/qwen3_asr/model.cpp'],
-                                  without_npu(devlab_models.registry()))
+                                  suites_only(devlab_models.registry()))
         plan.update(base='a'*40, head='b'*40)
         calls, servers = [], []
         def run(args, **kwargs):
@@ -418,7 +425,7 @@ class ShardTest(unittest.TestCase):
                         'embedding-gemma2': {'timing_s': 100, 'suites': {'embedding-smoke': 30}}}}
 
     def plan(self, *paths, tier='full'):
-        plan = devlab_plan.select(paths, without_npu(devlab_models.registry()), tier)
+        plan = devlab_plan.select(paths, suites_only(devlab_models.registry()), tier)
         plan.update(base='a' * 40, head='b' * 40)
         return plan
 
@@ -428,7 +435,7 @@ class ShardTest(unittest.TestCase):
 
     def test_model_new_on_the_change_has_no_timing_arm(self):
         # The base revision cannot serve a model the change adds: nothing to time.
-        data = without_npu(devlab_models.registry())
+        data = suites_only(devlab_models.registry())
         plan = devlab_plan.select(['src/models/inkling2/runner.cpp'], data, 'full',
                                   base_models={key: model for key, model in data['models'].items()
                                                if key != 'inkling-2-mini'})
@@ -443,7 +450,7 @@ class ShardTest(unittest.TestCase):
 
     def test_model_whose_mode_the_change_switches_has_no_timing_arm(self):
         # The base revision's runner may not serve the new mode: nothing to time.
-        data = without_npu(devlab_models.registry())
+        data = suites_only(devlab_models.registry())
         base = {**data['models'], 'inkling-2-mini': {**data['models']['inkling-2-mini'], 'mode': 'dspark'}}
         plan = devlab_plan.select(['src/models/inkling2/runner.cpp'], data, 'full', base_models=base)
         selection = next(row for row in plan['models'] if row['id'] == 'inkling-2-mini')
@@ -492,7 +499,7 @@ class ShardTest(unittest.TestCase):
         self.assertEqual(len({row['id'] for row in shards}), len(shards))
 
     def test_cache_fill_pool_shares_one_server_and_a_max_jobs_model_stays_on_one_device(self):
-        data = without_npu(devlab_models.registry())
+        data = suites_only(devlab_models.registry())
         plan = devlab_plan.select(['src/runtime/sampling/sampling.cpp', 'src/models/deepseek41flash/engine.cpp'],
                                   data, 'pr')
         # DeepSeek fills more than one job; max_jobs 1 keeps it on one device.
@@ -669,8 +676,8 @@ class GpuTestsTest(unittest.TestCase):
     """A model's CTest labels run from the checked bundle when its private paths change."""
     QWEN27 = 'src/models/qwen/engine.cpp'
     # Qwen27 stands in for an LLM whose GPU tests take its pinned target and drafter.
-    CTEST = {'labels': ['qwen27-gpu'], 'rules': ['private-qwen27'],
-             'environment': {'GUFO_TEST_MODEL': 'target', 'GUFO_TEST_DRAFT_MODEL': 'draft'}}
+    CTEST = [{'labels': ['qwen27-gpu'], 'rules': ['private-qwen27'],
+              'environment': {'GUFO_TEST_MODEL': 'target', 'GUFO_TEST_DRAFT_MODEL': 'draft'}}]
 
     def registry(self):
         data = devlab_models.registry()
@@ -689,8 +696,8 @@ class GpuTestsTest(unittest.TestCase):
         self.assertEqual(set(qwen27['ctest']['environment']), {'GUFO_TEST_MODEL', 'GUFO_TEST_DRAFT_MODEL'})
         # A shared change selects Qwen27's suites, not its GPU tests, outside release runs.
         shared = self.plan('src/serving/text/text_model_runner.cpp')
-        self.assertTrue(any(model['id'] == 'qwen27-q4' for model in shared['models']))
-        self.assertFalse(any(model.get('ctest') for model in shared['models']))
+        qwen27 = next(model for model in shared['models'] if model['id'] == 'qwen27-q4')
+        self.assertNotIn('ctest', qwen27)
         release = self.plan('src/serving/text/text_model_runner.cpp', tier='full')
         self.assertTrue(any(model.get('ctest') for model in release['models'] if model['id'] == 'qwen27-q4'))
 
@@ -706,6 +713,98 @@ class GpuTestsTest(unittest.TestCase):
         args = devlab_run.ctest_args(selection, Path('/checked'), {'reranker': '/weights/reranker'}, Path('/out'))
         self.assertEqual(args[args.index('--label') + 1], 'qwen3-reranker-gpu')
         self.assertIn('GUFO_QWEN3_RERANKER_MODEL=/weights/reranker', args)
+
+    def labels(self, *paths, tier='pr'):
+        plan = self.plan(*paths, tier=tier, data=devlab_models.registry())
+        return {model['id']: model['ctest']['labels'] for model in plan['models'] if model.get('ctest')}
+
+    def test_each_group_runs_on_its_own_rules(self):
+        # A change outside any model runs the core GPU tests once, on the Flash-Next job.
+        self.assertEqual(self.labels('src/serving/api/http_server.cpp'), {'flash-next-q4': ['core-gpu']})
+        self.assertEqual(self.labels('src/runtime/mem/region.cpp'), {'flash-next-q4': ['core-gpu']})
+        # A qwen4exp kernel change runs the family kernel tests, not Flash-Next's weight-backed tests.
+        self.assertEqual(self.labels('src/families/qwen/qwen4exp_engine/rocm/dflash2.hip'),
+                         {'flash-next-q4': ['qwen4exp-kernels']})
+        self.assertEqual(self.labels('src/models/qwen38_flash_next/engine.cpp'),
+                         {'flash-next-q4': ['qwen38-flash-next-gpu']})
+        # Qwen4exp links the shared Qwen kernels: Qwen27's job runs both sets for them.
+        self.assertEqual(self.labels('src/families/qwen/kernels/gemv.hip'),
+                         {'qwen27-q4': ['qwen27b-gpu', 'qwen4exp-kernels']})
+        # A label two selected models carry runs once.
+        self.assertEqual(self.labels('src/families/qwen/kernels/gemv.hip',
+                                     'src/families/qwen/qwen4exp_engine/rocm/dflash2.hip'),
+                         {'flash-next-q4': ['qwen4exp-kernels'], 'qwen27-q4': ['qwen27b-gpu']})
+        self.assertEqual(self.labels('src/models/embedding_gemma2/model.cpp'),
+                         {'embedding-gemma2': ['embedding-gemma2-gpu']})
+        self.assertEqual(self.labels('docs/internal/testing.md'), {})
+
+    def test_slow_groups_run_on_release_runs_only(self):
+        # A model's own PR runs its fast weight-backed tests; the slow ones wait for release runs.
+        self.assertEqual(self.labels('src/models/qwen38_flash_next/engine.cpp', 'src/models/qwen/engine.cpp'),
+                         {'flash-next-q4': ['qwen38-flash-next-gpu'], 'qwen27-q4': ['qwen27b-gpu']})
+        release = self.labels('src/models/qwen38_flash_next/engine.cpp', 'src/models/qwen/engine.cpp', tier='full')
+        self.assertIn('qwen38-flash-next-gpu-slow', release['flash-next-q4'])
+        self.assertIn('qwen27b-gpu-slow', release['qwen27-q4'])
+        self.assertEqual(self.labels('src/models/deepseek41flash/model.cpp'), {'deepseek41': ['deepseek41flash-gpu']})
+        release = self.labels('src/models/deepseek41flash/model.cpp', tier='full')
+        self.assertIn('deepseek41flash-gpu-slow', release['deepseek41'])
+        data = devlab_models.registry()
+        missing = {**data, 'models': {**data['models'], 'qwen27-q4': {
+            **data['models']['qwen27-q4'], 'ctest': [{'labels': ['qwen27-gpu']}]}}}
+        with self.assertRaisesRegex(ValueError, 'needs labels and a rules list'):
+            devlab_plan.select(['src/models/qwen/engine.cpp'], missing)
+
+    def test_release_runs_carry_every_selected_models_labels_once(self):
+        data = devlab_models.registry()
+        selected = self.labels('src/serving/api/http_server.cpp', tier='full')
+        self.assertGreater(len(selected), 5)
+        ran = [label for labels in selected.values() for label in labels]
+        self.assertEqual(len(ran), len(set(ran)))
+        for key in selected:
+            carried = {label for group in data['models'][key]['ctest'] for label in group['labels']}
+            self.assertLessEqual(carried - set(ran), set(), key)
+
+    def test_groups_name_known_rules(self):
+        data = devlab_models.registry()
+        broken = {**data, 'models': {**data['models'], 'qwen27-q4': {
+            **data['models']['qwen27-q4'], 'ctest': [{'labels': ['qwen27-gpu'], 'rules': ['private-qwen72']}]}}}
+        with self.assertRaisesRegex(ValueError, 'unknown CTest rules private-qwen72'):
+            devlab_plan.select(['src/models/qwen/engine.cpp'], broken)
+
+    def test_measured_label_costs_size_the_job(self):
+        table = {'default_ctest_s': 900, 'ctest_label_s': {'core-gpu': 25, 'qwen4exp-kernels': 90},
+                 'models': {'qwen27-q4': {'ctest_s': 400}}}
+        self.assertEqual(devlab_plan.ctest_cost(table, 'flash-next-q4', ['core-gpu', 'qwen4exp-kernels']), 115)
+        # A label without a measurement falls back to the model's observed run, then the default.
+        self.assertEqual(devlab_plan.ctest_cost(table, 'qwen27-q4', ['qwen27b-gpu']), 400)
+        self.assertEqual(devlab_plan.ctest_cost(table, 'inkling-2-mini', ['inkling2-gpu']), 900)
+
+    def test_the_store_links_target_and_drafter_assets_as_gufo_model_installs_them(self):
+        model = devlab_models.registry()['models']['flash-next-q4']
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target, draft = root / 'target', root / 'draft'
+            (target / 'UD-Q4_K_XL').mkdir(parents=True)
+            (target / 'UD-Q4_K_XL/a.gguf').write_text('a')
+            (target / 'README.md').write_text('target')
+            (target / '.cache').mkdir()
+            draft.mkdir()
+            (draft / model['draft']).write_text('d')
+            (draft / 'README.md').write_text('draft')
+            selection = {'id': 'flash-next-q4', 'ctest': {'labels': ['qwen38-flash-next-gpu'],
+                                                          'environment': {'GUFO_MODELS_DIR': 'store',
+                                                                          'GUFO_OTHER_MODELS_DIR': 'store'}}}
+            assets = {model['asset']: str(target), model['draft_asset']: str(draft)}
+            args = devlab_run.ctest_args(selection, Path('/checked'), assets, Path('/out'), root / 'store')
+            # Two variables naming the store share one directory.
+            self.assertIn(f"GUFO_MODELS_DIR={root / 'store'}", args)
+            self.assertIn(f"GUFO_OTHER_MODELS_DIR={root / 'store'}", args)
+            entry = root / 'store' / model['store']
+            self.assertEqual(sorted(path.name for path in entry.iterdir()),
+                             sorted(['UD-Q4_K_XL', 'README.md', model['draft']]))
+            self.assertEqual((entry / 'UD-Q4_K_XL/a.gguf').read_text(), 'a')
+            self.assertEqual((entry / 'README.md').read_text(), 'target')
+            self.assertEqual((entry / model['draft']).read_text(), 'd')
 
     def test_a_runner_change_runs_every_model_but_no_gpu_tests(self):
         plan = self.plan('tests/functional/devlab_run.py', data=devlab_models.registry())

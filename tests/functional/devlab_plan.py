@@ -53,6 +53,46 @@ def curated(planned, suites):
     return rows
 
 
+FALLBACK_RULE = 'unmapped-conservative-fallback'
+
+
+def validate_ctest(data):
+    """Each model's `ctest` is a list of groups, each gating its labels by rule ids.
+
+    A group with no rules runs on release runs only.
+    """
+    rules = {rule['id'] for rule in data['rules']} | {FALLBACK_RULE}
+    for key, model in data['models'].items():
+        for group in model.get('ctest', []):
+            if set(group) - {'labels', 'rules', 'environment'} or not group.get('labels') or not isinstance(
+                    group.get('rules'), list):
+                raise ValueError(f'{key}: a CTest group needs labels and a rules list, and optionally environment')
+            unknown = sorted(set(group['rules']) - rules)
+            if unknown:
+                raise ValueError(f"{key}: unknown CTest rules {', '.join(unknown)}")
+            if 'store' in group.get('environment', {}).values() and not model.get('store'):
+                raise ValueError(f'{key}: a store environment value needs the model\'s store id')
+
+
+def ctest_selection(key, groups, claimed):
+    """The chosen groups' labels and environment, merged in registry order.
+
+    A label that two selected models carry runs once, on the first: `claimed`
+    holds the labels earlier models took. None when nothing is left.
+    """
+    labels, environment = [], {}
+    for group in groups:
+        fresh = [label for label in group['labels'] if label not in labels and label not in claimed]
+        if not fresh:
+            continue
+        labels += fresh
+        for name, value in group.get('environment', {}).items():
+            if environment.setdefault(name, value) != value:
+                raise ValueError(f'{key}: CTest groups set {name} differently')
+    claimed.update(labels)
+    return {'labels': labels, 'environment': environment} if labels else None
+
+
 def select(paths, data, tier='pr', ar=False, benchmark=False, base_models=None):
     """`base_models`: the base revision's registry models by id, or None when
     unknown. A model the base lacks (added by the change), or one whose
@@ -66,6 +106,7 @@ def select(paths, data, tier='pr', ar=False, benchmark=False, base_models=None):
             raise ValueError('Unknown Devlab suite for ' + key)
         if not set(model.get('settings', {})) <= set(manifest['configurations']):
             raise ValueError('Unknown Devlab configuration for ' + key)
+    validate_ctest(data)
     selected, resolutions = {}, []
     for path in sorted(set(paths)):
         if PurePosixPath(path).is_absolute() or '..' in PurePosixPath(path).parts:
@@ -74,7 +115,7 @@ def select(paths, data, tier='pr', ar=False, benchmark=False, base_models=None):
             fnmatch.fnmatchcase(path, pattern) for pattern in rule['paths'])]
         priority = max((rule['priority'] for rule in matches), default=-1)
         rules = [rule for rule in matches if rule['priority'] == priority] if matches else [
-            {'id': 'unmapped-conservative-fallback', 'owners': list(data['representatives'])}]
+            {'id': FALLBACK_RULE, 'owners': list(data['representatives'])}]
         resolutions.append({'path': path, 'rules': [rule['id'] for rule in rules]})
         for rule in rules:
             for owner in rule['owners']:
@@ -103,6 +144,7 @@ def select(paths, data, tier='pr', ar=False, benchmark=False, base_models=None):
               'deferred': [], 'release_only': [], 'out_of_scope': [], 'obligations': [],
               'disabled': disabled, 'scope': sorted(selected), 'benchmark': benchmark,
               'timing_qualification': 'paired main/candidate server phases; no averaging across requests'}
+    claimed = set()
     for key, reasons in sorted(selected.items()):
         model = data['models'][key]
         new = None
@@ -114,11 +156,14 @@ def select(paths, data, tier='pr', ar=False, benchmark=False, base_models=None):
                                  'timing_checks': [] if new else timing_checks(model, reasons)})
         if new:
             result['models'][-1]['new'] = new
-        # The model's CTest labels (GPU tests from the checked package) run when
-        # its private paths change, and on release runs.
-        config = model.get('ctest')
-        if config and (tier == 'full' or any(reason['rule'] in config['rules'] for reason in reasons)):
-            result['models'][-1]['ctest'] = {'labels': config['labels'], 'environment': config['environment']}
+        # The model's CTest labels (GPU tests from the checked package) run, one
+        # group at a time, when a rule of that group selected the model, and
+        # on release runs. A kernel change thus runs the kernel tests without
+        # the model's weight-backed tests.
+        chosen = ctest_selection(key, [group for group in model.get('ctest', []) if tier == 'full' or any(
+            reason['rule'] in group['rules'] for reason in reasons)], claimed)
+        if chosen:
+            result['models'][-1]['ctest'] = chosen
         if model['category'] == 'llm':
             modes = [model['mode']] + (['off'] if ar else [])
             profiles = [key + '/' + mode for mode in modes]
@@ -180,6 +225,14 @@ def pack(suites, cost, capacity):
     return bins
 
 
+def ctest_cost(table, model, labels):
+    """Seconds for the selected labels: their measured sum, else the model's observed GPU-test run."""
+    measured = table.get('ctest_label_s', {})
+    if all(label in measured for label in labels):
+        return sum(measured[label] for label in labels)
+    return table['models'].get(model, {}).get('ctest_s', table.get('default_ctest_s', 900))
+
+
 def units(plan, table, budget, isolation):
     """Indivisible pieces of work: one model's servers for one job, or its timing arms."""
     rows = []
@@ -190,7 +243,7 @@ def units(plan, table, budget, isolation):
         if selection.get('ctest'):
             # GPU tests run first, on the device that then serves the model's suites.
             rows.append({'label': key + '-ctest', 'pool': key if selection['category'] == 'llm' else 'services',
-                         'seconds': model_costs.get('ctest_s', table.get('default_ctest_s', 900)),
+                         'seconds': ctest_cost(table, key, selection['ctest']['labels']),
                          'part': {'model': key, 'groups': [], 'timing': False, 'ctest': True}})
         groups = [group for group in plan['groups'] if group['profile'].split('/')[0] == key]
         if selection['category'] != 'llm':

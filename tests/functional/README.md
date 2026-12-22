@@ -445,19 +445,45 @@ objects it reuses, and keeps its own; its artifact (`linux-devlab-<attempt>-chec
 carries only the executable and resolves its libraries from the shared runtime.
 
 The checked build also compiles a model's GPU tests when the plan selects them.
-A model's `devlab.json` fragment names its CTest labels, the rules that select
-them and the environment variables that point them at its pinned weights:
+A model's `devlab.json` fragment lists groups of CTest labels, each with the
+rules that select it and the environment variables that point its tests at the
+model's pinned weights:
 
 ```json
-{"ctest": {"labels": ["qwen3-reranker-gpu"], "rules": ["rerank"],
-           "environment": {"GUFO_QWEN3_RERANKER_MODEL": "asset"}}}
+{"store": "flash-next-q4",
+ "ctest": [{"labels": ["qwen4exp-kernels"], "rules": ["shared-qwen4exp"]},
+           {"labels": ["qwen38-flash-next-gpu"], "rules": ["private-flash-next"],
+            "environment": {"GUFO_MODELS_DIR": "store"}}]}
 ```
 
 `target` and `draft` name the model's target and draft files in its pinned
-assets; `asset` names the asset directory.
+assets; `asset` names the asset directory. `store` names a temporary models
+directory holding the model's `store` entry as `gufo model` installs it: links
+to the files of its target and drafter assets, where
+`tests/support/model_path.hpp` finds them. The directory stays outside the
+uploaded results.
 
-The plan selects them when a listed rule matches a changed path, and on every
-release (`full`) run. `ctest_labels` in the plan reaches the hosted build
+A group runs when one of its rules selected the model for a changed path
+(`unmapped-conservative-fallback` names the rule for unmapped paths), and on
+every release (`full`) run. A group with an empty `rules` list runs on release
+runs only; it holds the slow weight-backed tests, so a model's own PRs stay
+within a few minutes. A label two selected models carry runs once, on the
+first model in id order. The groups and their gating:
+
+| Label | Job | Rules |
+|---|---|---|
+| `core-gpu` | `flash-next-q4` | `shared-infrastructure`, `shared-text`, unmapped paths |
+| `qwen4exp-kernels` | `flash-next-q4`; `qwen27-q4` for the shared Qwen kernels | `shared-qwen4exp`; `shared-qwen-kernels` |
+| `<model>-gpu` | the model's job | the model's own rules (`private-qwen27`, `embedding`, ...) |
+| `qwen38-flash-next-gpu-slow`, `qwen27b-gpu-slow`, `deepseek41flash-gpu-slow` | the model's job | none: release runs only |
+
+Tests that always skip under CTest (they need command-line arguments or an
+adapter no store holds) carry no Devlab label.
+
+`ctest_label_s` in `devlab_costs.json` holds each label's measured seconds; a
+job's GPU-test share is the sum for its selected labels.
+
+`ctest_labels` in the plan reaches the hosted build
 (`tools/ci/linux-checked.nix`). `tools/ci/ctest_bundle.py` bundles each test of
 those labels whose command is an executable built in the tree, with its
 arguments, labels, timeout, skip code and environment from CTest. Tests that run

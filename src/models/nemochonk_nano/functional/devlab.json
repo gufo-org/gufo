@@ -57,6 +57,16 @@
         "cache-concurrency",
         "cache-bridge",
         "cache"
+      ],
+      "ctest": [
+        {
+          "labels": [
+            "nemochonk-nano-gpu"
+          ],
+          "rules": [
+            "private-nemochonk-nano"
+          ]
+        }
       ]
     }
   },

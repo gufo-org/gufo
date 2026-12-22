@@ -3,6 +3,23 @@
   "default_suite_s": 60,
   "default_load_s": 60,
   "default_timing_s": 600,
+  "ctest_label_s": {
+    "core-gpu": 30,
+    "deepseek41flash-gpu": 20,
+    "deepseek41flash-gpu-slow": 59,
+    "embedding-gemma2-gpu": 59,
+    "inkling2-gpu": 26,
+    "nemochonk-nano-gpu": 1,
+    "qwen-image-gpu": 3,
+    "qwen27b-gpu": 40,
+    "qwen27b-gpu-slow": 490,
+    "qwen3-asr-gpu": 1,
+    "qwen3-tts-gpu": 2,
+    "qwen38-flash-next-gpu": 63,
+    "qwen38-flash-next-gpu-slow": 720,
+    "qwen4-35b-a3b-gpu": 10,
+    "qwen4exp-kernels": 105
+  },
   "models": {
     "embedding-gemma2": {
       "suites": {

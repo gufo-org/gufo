@@ -169,7 +169,7 @@ if(TARGET nemochonk_nano_stream_kernels_test)
   add_test(NAME nemochonk_nano.stream_kernels
            COMMAND nemochonk_nano_stream_kernels_test)
   set_tests_properties(nemochonk_nano.stream_kernels PROPERTIES
-    LABELS "gpu;hip;rdna35;nemochonk-nano")
+    LABELS "gpu;hip;rdna35;nemochonk-nano;nemochonk-nano-gpu")
 endif()
 
 # GPU tool: prefill WMMA GEMMs: row invariance, accuracy against the decode
