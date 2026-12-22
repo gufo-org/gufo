@@ -98,11 +98,13 @@ tests in `tests/functional/`, outside hosted model CI; avoid full sweeps.
 
 ## Profiling and kernels
 
-Apply [.agents/skills/optimize-kernel/SKILL.md](.agents/skills/optimize-kernel/SKILL.md).
+Apply [.agents/skills/roofline/SKILL.md](.agents/skills/roofline/SKILL.md) and
+[.agents/skills/optimize-kernel/SKILL.md](.agents/skills/optimize-kernel/SKILL.md).
 Use `tools/bench/build.sh` for standalone HIP experiments,
 `tools/bench/gfx1151_peak.hip` for measured hardware ceilings,
-`tools/prof/prof.py` for pipeline/wall-time profiles, and
-`tools/prof/isa_mix.py` for instruction analysis. Production paths must retain
+`tools/prof/prof.py` for pipeline/wall-time profiles,
+`tools/prof/isa_mix.py` for instruction analysis, and
+`tools/ci/check-kernel-resources.py --compare` for scratch-spill and VGPR checks. Production paths must retain
 quality; successful optimizations become the default, without extra switches.
 
 ## Development
