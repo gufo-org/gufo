@@ -209,28 +209,31 @@ impl<H: Host> Shared<H> {
         Ok(())
     }
 
-    /// Finishes the job `id` as failed with `code` and `message`, at
-    /// `snapshot` (the job's state when the worker took it). `false` when
-    /// the job was deleted meanwhile: nothing is persisted, and its
-    /// directory is the caller's to remove.
+    /// Finishes the job `id` as failed at `now` with `code` and `message`,
+    /// from `snapshot`, its state so far. `false` when the job was deleted
+    /// meanwhile: nothing is persisted, and its directory is the caller's to
+    /// remove.
     pub fn fail(
         &self,
         state: &mut State<H::Payload>,
         id: &str,
         mut snapshot: Snapshot,
+        now: i64,
         code: &str,
         message: &str,
     ) -> bool {
         let ending = self.ending(state);
         let Some(job) = ending.state.jobs.get_mut(id) else { return false };
         snapshot.status = Status::Failed;
-        snapshot.completed_at = self.now_or_system();
-        snapshot.expires_at = snapshot.completed_at.saturating_add(self.artifact_ttl);
+        snapshot.completed_at = now;
+        snapshot.expires_at = now.saturating_add(self.artifact_ttl);
         snapshot.error_code = code.to_owned();
         snapshot.error_message = message.to_owned();
-        let _ = self.persist(&snapshot);
-        job.payload = None;
+        // Failed in memory first, whatever becomes of the file, and before
+        // the host releases the payload.
         job.snapshot = snapshot;
+        let _ = self.persist(&job.snapshot);
+        job.payload = None;
         true
     }
 
