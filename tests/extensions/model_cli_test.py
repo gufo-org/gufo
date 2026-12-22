@@ -334,7 +334,8 @@ with tempfile.TemporaryDirectory() as temporary:
     assert (directory / "extra.json").read_bytes() == FILES["extra.json"]
     assert cached.is_symlink() and shared.read_bytes() == FILES["extra.json"]
     assert extra.stdout == ("Installing fixture-model from fixture_models 1.0.0, license mit: weights, extra "
-                            f"(73 MB)\nInstalled fixture-model in {directory}\nUse it with --model fixture-model\n"
+                            f"(73 MB)\nInstalled fixture-model in {directory}\n"
+                            "Use it with --model fixture-model, which also passes\n"
                             f"  --extra-model {directory / 'extra.json'}\n"), extra.stdout
     assert (directory / "extra.json").read_bytes() == FILES["extra.json"]
     entry = {m["id"]: m for m in json.loads(gufo("model", "list", "--json").stdout)["models"]}["fixture-model"]

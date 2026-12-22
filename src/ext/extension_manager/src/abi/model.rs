@@ -5,7 +5,7 @@ use super::host::Callbacks;
 use super::run::{decode, run};
 use super::types::*;
 use crate::error::Error;
-use crate::model;
+use crate::model::{self, ComponentPath};
 use gufo_ffi::guard;
 
 /// Runs `gufo model` with `args` (after `model`); as `extension_run`.
@@ -22,8 +22,10 @@ pub unsafe fn model_run(
 }
 
 /// Calls `replace(index, path)` for each argument of the whole command line
-/// `args` to replace with an installed model's path. `Rejected` comes with
-/// the message of a known model that is not installed.
+/// `args` to replace with an installed model's path, and `component` for
+/// each of the model's other installed components, the default draft model
+/// before any other. `Rejected` comes with the message of a known model that
+/// is not installed.
 ///
 /// # Safety
 /// As for `extension_run`.
@@ -32,6 +34,7 @@ pub unsafe fn model_resolve_arguments(
     config: *const GufoExtensionConfig,
     host: *const GufoExtensionHost,
     replace: &mut dyn FnMut(usize, &[u8]),
+    component: &mut dyn FnMut(ComponentPath<'_>),
 ) -> (GufoExtensionStatus, Vec<u8>) {
     guard((GufoExtensionStatus::Internal, Vec::new()), || {
         // SAFETY: as the caller guarantees.
@@ -43,8 +46,19 @@ pub unsafe fn model_resolve_arguments(
             replace(index, path);
             Ok(())
         };
+        let mut report_component = |found: ComponentPath<'_>| {
+            component(found);
+            Ok(())
+        };
         let mut host = Callbacks::new(table, config.user_cache_directory.clone());
-        match model::resolve_arguments(&mut host, &config, args, &mut report_one) {
+        let resolved = model::resolve_arguments(
+            &mut host,
+            &config,
+            args,
+            &mut report_one,
+            &mut report_component,
+        );
+        match resolved {
             Ok(()) => (GufoExtensionStatus::Ok, Vec::new()),
             Err(Error::Message(text)) => (GufoExtensionStatus::Rejected, text),
             Err(Error::Stopped) => (GufoExtensionStatus::Stopped, Vec::new()),

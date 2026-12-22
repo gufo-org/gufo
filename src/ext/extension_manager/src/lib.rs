@@ -35,3 +35,4 @@ pub use abi::{
     gufo_model_hub_endpoint, gufo_model_hub_escape, gufo_model_hub_get, model_resolve_arguments,
     model_run,
 };
+pub use model::{ComponentPath, DRAFT_OPTIONS};

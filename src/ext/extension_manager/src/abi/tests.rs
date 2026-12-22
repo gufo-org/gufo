@@ -20,6 +20,8 @@ struct State {
     entries: Vec<Vec<u8>>,
     /// The `replace` calls of `model_resolve_arguments`.
     replaced: Vec<(usize, Vec<u8>)>,
+    /// Its `component` calls: option, path and whether the file exists.
+    components: Vec<(Vec<u8>, Vec<u8>, bool)>,
     /// `entry` answers this.
     stop: c_int,
 }
@@ -276,19 +278,28 @@ fn resolve_arguments_reports_each_replacement() {
     env::set("GUFO_EXTENSIONS_DIR", Some(&root.join("extensions")));
     std::fs::write(
         root.join("installed.json"),
-        br#"{"schema":1,"models":[{"id":"m","components":[{"option":"--model","entry":"a/b"}]}]}"#,
+        br#"{"schema":1,"models":[{"id":"m","components":[{"option":"--model","entry":"a/b"},{"option":"--dflash-model","entry":"d.gguf"},{"option":"--mmproj","entry":"p.gguf"}]},{"id":"r","source":"o/r","components":[{"option":"--model","entry":"w.gguf"},{"option":"--mmproj","entry":"p.gguf"}]}]}"#,
     )
     .unwrap();
+    std::fs::create_dir_all(root.join("m")).unwrap();
+    std::fs::write(root.join("m").join("d.gguf"), b"").unwrap();
     let call = |state: &mut State, args: &[&[u8]]| {
         let (config, host) = (config(b".so"), table(state));
-        let mut replaced = Vec::new();
+        let (mut replaced, mut components) = (Vec::new(), Vec::new());
         // SAFETY: every pointer is valid for the call.
         let result = unsafe {
-            model_resolve_arguments(args, &config, &host, &mut |index, value| {
-                replaced.push((index, value.to_vec()));
-            })
+            model_resolve_arguments(
+                args,
+                &config,
+                &host,
+                &mut |index, value| replaced.push((index, value.to_vec())),
+                &mut |found| {
+                    components.push((found.option.to_vec(), found.path.to_vec(), found.present))
+                },
+            )
         };
         state.replaced = replaced;
+        state.components = components;
         result
     };
     let args: [&[u8]; 8] = [b"gufo", b"serve", b"--model", b"m", b"-m", b"x", b"--model=m", b"-m"];
@@ -297,6 +308,21 @@ fn resolve_arguments_reports_each_replacement() {
     let path = crate::fs::bytes(&root.join("m").join("a").join("b")).to_vec();
     let prefixed = [&b"--model="[..], &path].concat();
     assert_eq!(state.replaced, [(3, path.clone()), (6, prefixed)]);
+    // Each `--model m` reports the other components; p.gguf is missing.
+    let dflash = (
+        b"--dflash-model".to_vec(),
+        crate::fs::bytes(&root.join("m").join("d.gguf")).to_vec(),
+        true,
+    );
+    let mmproj =
+        (b"--mmproj".to_vec(), crate::fs::bytes(&root.join("m").join("p.gguf")).to_vec(), false);
+    assert_eq!(state.components, [dflash.clone(), mmproj.clone(), dflash, mmproj]);
+    // A resolved model's runner finds its own files.
+    let mut state = State::default();
+    let resolved: [&[u8]; 4] = [b"gufo", b"serve", b"-m", b"r"];
+    assert_eq!(call(&mut state, &resolved).0, GufoExtensionStatus::Ok);
+    assert_eq!(state.replaced.len(), 1);
+    assert!(state.components.is_empty());
     // A reference asks for the model sources, which this table leaves out.
     let mut state = State::default();
     let reference: [&[u8]; 4] = [b"gufo", b"serve", b"-m", b"a/b"];
@@ -310,7 +336,7 @@ fn resolve_arguments_reports_each_replacement() {
         let mut state = State::default();
         let args: [&[u8]; 4] = [b"gufo", skipped, b"--model", b"m"];
         assert_eq!(call(&mut state, &args).0, GufoExtensionStatus::Ok);
-        assert!(state.replaced.is_empty());
+        assert!(state.replaced.is_empty() && state.components.is_empty());
     }
     env::set("GUFO_MODELS_DIR", None);
     env::set("GUFO_EXTENSIONS_DIR", None);

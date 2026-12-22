@@ -44,6 +44,35 @@ fn builtin(name: &str, id: &str, files: &[(&str, u8, u64)]) -> String {
     )
 }
 
+/// A built-in model `d` with a DFlash2 and an MTP draft model, installed as
+/// told, and a default projector.
+fn drafting(dflash: &str, mtp: &str) -> String {
+    let source = format!(r#"{{"hf":"o/r","revision":"{REV}"}}"#);
+    let parts = [
+        ("weights", "--model", "required"),
+        ("dflash", "--dflash-model", dflash),
+        ("mtp", "--mtp-model", mtp),
+        ("mmproj", "--mmproj", "default"),
+    ];
+    let join =
+        |each: &dyn Fn(usize) -> String| (0..parts.len()).map(each).collect::<Vec<_>>().join(",");
+    let components = join(&|i| {
+        let (role, option, install) = parts[i];
+        format!(
+            r#"{{"role":"{role}","option":"{option}","install":"{install}","source":{source}}}"#
+        )
+    });
+    let locked = join(&|i| {
+        let (role, sha) = (parts[i].0, sha(i as u8 + 1));
+        format!(
+            r#""{role}":{{"source":{source},"files":[{{"path":"{role}.gguf","sha256":"{sha}","size":5}}]}}"#
+        )
+    });
+    format!(
+        r#"{{"name":"e","version":"1.0.0","models":[{{"id":"d","provider":"p","license":"mit","components":[{components}]}}],"lock":{{"models":{{"d":{{{locked}}}}}}}}}"#
+    )
+}
+
 struct Fixture {
     root: PathBuf,
     _env: std::sync::MutexGuard<'static, ()>,
@@ -527,6 +556,39 @@ fn install_update_remove_verify() {
     let mut host = Script::default();
     assert_eq!(run_with(&mut host, &with, &["remove", "m"]), 1);
     assert_eq!(host.err_text(), "Error: model m is not installed\n");
+}
+
+/// The options `resolve_arguments` reports for `--model d`, in order.
+fn companions(host: &mut Script, config: &Config) -> Vec<String> {
+    let mut options = Vec::new();
+    let args: [&[u8]; 4] = [b"gufo", b"serve", b"--model", b"d"];
+    resolve_arguments(host, config, &args, &mut |_, _| Ok(()), &mut |found| {
+        assert!(found.present);
+        options.push(String::from_utf8_lossy(found.option).into_owned());
+        Ok(())
+    })
+    .unwrap();
+    options
+}
+
+#[test]
+fn the_default_draft_model_is_reported_first() {
+    let _fixture = Fixture::new("model-drafts");
+    let host = &mut Script::default();
+    for (dflash, mtp, optional, expected) in [
+        ("default", "optional", "mtp", ["--dflash-model", "--mtp-model"]),
+        ("optional", "default", "dflash", ["--mtp-model", "--dflash-model"]),
+    ] {
+        let config = config(&format!("[{}]", drafting(dflash, mtp)));
+        assert_eq!(run_with(host, &config, &["install", "d"]), 0, "{}", host.err_text());
+        // One installed draft model runs, whichever it is.
+        assert_eq!(companions(host, &config), [expected[0], "--mmproj"]);
+        assert_eq!(run_with(host, &config, &["install", "d", "--component", optional]), 0);
+        let mut both = companions(host, &config);
+        both.retain(|option| option != "--mmproj");
+        assert_eq!(both, expected);
+        assert_eq!(run_with(host, &config, &["remove", "d"]), 0);
+    }
 }
 
 #[test]

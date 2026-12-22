@@ -4,8 +4,11 @@ use std::ffi::c_void;
 use std::io::{self, Write};
 use std::path::PathBuf;
 
+use gufo_extension_manager::DRAFT_OPTIONS;
+
 use crate::args::os_string;
 use crate::help::{print_help, unknown_command, usage_error as top_level_error};
+use crate::parser::{self, Implied};
 use crate::prompt::TextCommand;
 use crate::provider::Declared;
 use crate::{bench, decide, diagnose, probe, prompt, serve, speak, transcribe, video};
@@ -47,8 +50,9 @@ pub(crate) trait Host {
     /// Runs `gufo model` with the arguments after its name.
     fn model(&self, args: &[&[u8]]) -> i32;
     /// The command line with each `--model <id>` of an installed model
-    /// replaced by its path, or the exit code after the error was printed.
-    fn resolve_models(&self, args: &[&[u8]]) -> Result<Vec<Vec<u8>>, i32>;
+    /// replaced by its path, and the options its other installed components
+    /// imply; or the exit code after the error was printed.
+    fn resolve_models(&self, args: &[&[u8]]) -> Result<(Vec<Vec<u8>>, Vec<Implied>), i32>;
     /// Builds a registry of the built-in extensions, as each command did.
     fn open_registry(&self) -> Registry;
     fn close_registry(&self, registry: Registry);
@@ -175,14 +179,67 @@ fn print_version(host: &impl Host) {
 }
 
 /// Runs the command line `args` (program name first) and returns the exit
-/// code. `--model` values are resolved first, as the C++ `main` did.
+/// code. `--model` values are resolved first, as the C++ `main` did; the
+/// options an installed model's other components imply then apply to the
+/// command that registers them.
 pub(crate) fn dispatch(args: &[&[u8]], host: &impl Host) -> i32 {
-    let resolved = match host.resolve_models(args) {
+    let (resolved, implied) = match host.resolve_models(args) {
         Ok(resolved) => resolved,
         Err(code) => return code,
     };
     let args: Vec<&[u8]> = resolved.iter().map(Vec::as_slice).collect();
-    route(&args, host)
+    let implied = applicable(&args, implied);
+    parser::with_implied(implied, || route(&args, host))
+}
+
+/// The value `args[i]` gives option `name`, in either spelling.
+fn value<'a>(args: &[&'a [u8]], i: usize, name: &[u8]) -> Option<&'a [u8]> {
+    match args[i].strip_prefix(name)? {
+        b"" => Some(args.get(i + 1).copied().unwrap_or_default()),
+        rest => rest.strip_prefix(b"="),
+    }
+}
+
+/// The `implied` options the command line `args` leaves to the installed
+/// model:
+///
+/// - none for a TP=2 pair, whose ranks must agree on every option, or with
+///   `--cpu`, which takes neither a draft model nor a projector;
+/// - one draft model: that of the `--speculative` mode, else the first when
+///   the command line names none;
+/// - for `prompt` and `chat`, the projector only with an `--image`.
+fn applicable(args: &[&[u8]], implied: Vec<Implied>) -> Vec<Implied> {
+    let last = |name: &[u8]| (0..args.len()).rev().find_map(|i| value(args, i, name));
+    let pair = last(b"--tp-world-size").is_some_and(|size| size != b"1");
+    if pair || args.contains(&&b"--cpu"[..]) {
+        return Vec::new();
+    }
+    let given = || DRAFT_OPTIONS.iter().any(|name| last(name.as_bytes()).is_some());
+    let mut drafts: &[&str] = match last(b"--speculative").unwrap_or_default() {
+        b"" if given() => &[],
+        b"" => &DRAFT_OPTIONS,
+        b"mtp" => &["--mtp-model"],
+        b"dflash2" => &["--dflash-model"],
+        b"dspark" => &["--dspark-model"],
+        _ => &[],
+    };
+    let text_only =
+        matches!(args.get(1), Some(&(b"prompt" | b"chat"))) && last(b"--image").is_none();
+    let mut kept: Vec<Implied> = Vec::new();
+    for option in implied {
+        let is = |name: &&str| name.as_bytes() == option.option;
+        if DRAFT_OPTIONS.iter().any(is) {
+            if !drafts.iter().any(is) {
+                continue;
+            }
+            drafts = &[];
+        }
+        let unused = text_only && option.option == b"--mmproj";
+        if !unused && !kept.iter().any(|k| k.option == option.option) {
+            kept.push(option);
+        }
+    }
+    kept
 }
 
 fn route(args: &[&[u8]], host: &impl Host) -> i32 {
@@ -307,7 +364,7 @@ mod tests {
             self.calls.borrow_mut().push(format!("model {}", text(args)));
             4
         }
-        fn resolve_models(&self, args: &[&[u8]]) -> Result<Vec<Vec<u8>>, i32> {
+        fn resolve_models(&self, args: &[&[u8]]) -> Result<(Vec<Vec<u8>>, Vec<Implied>), i32> {
             if args.contains(&&b"--model=missing"[..]) {
                 return Err(1);
             }
@@ -315,7 +372,23 @@ mod tests {
                 b"--model=m" => b"--model=/store/m".to_vec(),
                 arg => arg.to_vec(),
             };
-            Ok(args.iter().map(replace).collect())
+            // `--model=d` is installed with a drafter, a projector and a
+            // missing MTP head.
+            let implied = |option: &[u8], path: &[u8], present| Implied {
+                option: option.to_vec(),
+                path: path.to_vec(),
+                present,
+            };
+            let implied = match args.contains(&&b"--model=d"[..]) {
+                true => vec![
+                    implied(b"--dflash-model", b"/store/d/draft.gguf", true),
+                    implied(b"--mmproj", b"/store/d/mmproj.gguf", true),
+                    implied(b"--mtp-model", b"/store/d/mtp.gguf", false),
+                    implied(b"--dflash-model", b"/store/other.gguf", true),
+                ],
+                false => Vec::new(),
+            };
+            Ok((args.iter().map(replace).collect(), implied))
         }
         fn open_registry(&self) -> Registry {
             self.calls.borrow_mut().push("open".into());
@@ -370,6 +443,20 @@ mod tests {
         }
         fn run_server(&self, _: &Registry, request: &serve::Request) -> (i32, bool) {
             let model = match &request.modality {
+                serve::Modality::Text(config)
+                    if !config.dflash_model_path.is_empty()
+                        || !config.mtp_model_path.is_empty() =>
+                {
+                    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+                    format!(
+                        "{} dflash={} mmproj={} mtp={} speculative={}",
+                        text(&config.model),
+                        text(&config.dflash_model_path),
+                        text(&config.vision_model_path),
+                        text(&config.mtp_model_path),
+                        text(&config.speculative_backend),
+                    )
+                }
                 serve::Modality::Text(config) => {
                     String::from_utf8_lossy(&config.model).into_owned()
                 }
@@ -545,6 +632,109 @@ mod tests {
         assert_eq!(calls[2], "banner ");
         assert_eq!(calls[3], "Serve None /store/m");
         assert_eq!(run(&["gufo", "--version", "--model=missing"]), (1, vec![]));
+    }
+
+    #[test]
+    fn installed_components_apply_where_the_command_accepts_them() {
+        let serve = |args: &[&str]| {
+            let calls = run(args).1;
+            calls.into_iter().find(|call| call.starts_with("Serve ")).unwrap()
+        };
+        // The drafter and projector apply; the missing MTP head is skipped
+        // with a warning; a repeated option keeps the first path.
+        assert_eq!(
+            serve(&["gufo", "serve", "--model=d"]),
+            "Serve None d dflash=/store/d/draft.gguf mmproj=/store/d/mmproj.gguf mtp= speculative="
+        );
+        assert_eq!(
+            serve(&["gufo", "serve", "llm", "--port", "1", "--model=d"]),
+            "Serve Some(1) d dflash=/store/d/draft.gguf mmproj=/store/d/mmproj.gguf mtp= speculative="
+        );
+        // An explicit option wins, in either spelling.
+        assert_eq!(
+            serve(&["gufo", "serve", "--model=d", "--dflash-model", "x.gguf"]),
+            "Serve None d dflash=x.gguf mmproj=/store/d/mmproj.gguf mtp= speculative="
+        );
+        assert_eq!(
+            serve(&["gufo", "serve", "--mmproj=", "--dflash-model=y", "--model=d"]),
+            "Serve None d dflash=y mmproj= mtp= speculative="
+        );
+        // Another explicit drafter is not replaced.
+        assert_eq!(
+            serve(&["gufo", "serve", "--model=d", "--mtp-model", "m.gguf"]),
+            "Serve None d dflash= mmproj=/store/d/mmproj.gguf mtp=m.gguf speculative="
+        );
+        // Turning drafting off keeps the drafter out; the projector applies.
+        for off in [&["--speculative", "off"][..], &["--speculative=off"]] {
+            let args = [&["gufo", "serve", "--model=d"][..], off].concat();
+            let call = serve(&args);
+            assert!(call.starts_with("Serve None d") && !call.contains("draft.gguf"), "{call}");
+        }
+        let (code, calls) = run(&["gufo", "prompt", "--model=d", "--speculative", "none", "hi"]);
+        assert_eq!(code, 16);
+        assert!(calls[2].contains("dflash_model: []"), "{}", calls[2]);
+        // A text prompt has no use for the projector; one with an image does.
+        let projector = format!("mmproj: {:?}", b"/store/d/mmproj.gguf");
+        assert!(!calls[2].contains(&projector), "{}", calls[2]);
+        let (_, calls) = run(&["gufo", "prompt", "--model=d", "--image", "a.png", "hi"]);
+        assert!(calls[2].contains(&projector), "{}", calls[2]);
+        // prompt, chat and bench accept the draft models.
+        let draft = format!("dflash_model: {:?}", b"/store/d/draft.gguf");
+        for args in
+            [&["prompt", "--model=d", "hi"][..], &["chat", "--model=d"], &["bench", "--model=d"]]
+        {
+            let (_, calls) = run(&[&["gufo"][..], args].concat());
+            assert!(calls.iter().any(|call| call.contains(&draft)), "{args:?}: {calls:?}");
+        }
+        // A command without the options is untouched rather than rejected.
+        let (code, calls) = run(&["gufo", "video", "--model=d", "a cat"]);
+        assert_eq!(code, 14);
+        assert!(!calls[3].contains("/store/d"), "{}", calls[3]);
+        let (code, calls) = run(&["gufo", "decide", "--model=d", "--jsonl"]);
+        assert_eq!(code, 11);
+        assert!(calls[1].contains(&format!("mmproj: {:?}", b"/store/d/mmproj.gguf")));
+        assert!(!calls[1].contains("draft.gguf"));
+    }
+
+    #[test]
+    fn applicable_keeps_one_draft_model_and_what_the_command_uses() {
+        let implied =
+            |option: &[u8]| Implied { option: option.to_vec(), path: b"p".to_vec(), present: true };
+        // MTP is the default here: the order decides, not the mode's name.
+        let all = [&b"--mtp-model"[..], b"--dflash-model", b"--mmproj", b"--mmproj"].map(implied);
+        let with = |command: &[u8], extra: &[&[u8]]| -> Vec<String> {
+            let kept = applicable(&[&[&b"gufo"[..], command], extra].concat(), all.to_vec());
+            kept.iter().map(|k| String::from_utf8_lossy(&k.option).into_owned()).collect()
+        };
+        let serve = |extra: &[&[u8]]| with(b"serve", extra);
+        let (mtp, dflash) = (["--mtp-model", "--mmproj"], ["--dflash-model", "--mmproj"]);
+        assert_eq!(serve(&[]), mtp);
+        assert_eq!(serve(&[b"--tp-world-size", b"1"]), mtp);
+        assert_eq!(serve(&[b"--speculative-x", b"off"]), mtp);
+        assert_eq!(serve(&[b"--speculative", b"mtp"]), mtp);
+        assert_eq!(serve(&[b"--speculative=dflash2"]), dflash);
+        // The last mode counts, as it does for the command.
+        assert_eq!(serve(&[b"--speculative=off", b"--speculative", b"dflash2"]), dflash);
+        // A named mode takes its installed file beside another explicit one.
+        assert_eq!(serve(&[b"--speculative=dflash2", b"--mtp-model=m"]), dflash);
+        for none in [
+            &[&b"--speculative"[..], b"none"][..],
+            &[b"--speculative=off"],
+            // Not installed, so nothing stands in for it.
+            &[b"--speculative=dspark"],
+            &[b"--mtp-model", b"m.gguf"],
+            &[b"--dspark-model=d.gguf"],
+        ] {
+            assert_eq!(serve(none), ["--mmproj"], "{none:?}");
+        }
+        for pair in [&[&b"--tp-world-size"[..], b"2"][..], &[b"--tp-world-size=2"]] {
+            assert!(serve(pair).is_empty(), "{pair:?}");
+        }
+        for command in [&b"prompt"[..], b"chat"] {
+            assert_eq!(with(command, &[]), ["--mtp-model"]);
+            assert_eq!(with(command, &[b"--image=a.png"]), mtp);
+            assert!(with(command, &[b"--cpu", b"--image=a.png"]).is_empty());
+        }
     }
 
     #[test]

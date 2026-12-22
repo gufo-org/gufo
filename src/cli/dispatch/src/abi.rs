@@ -4,13 +4,14 @@ use std::ffi::c_void;
 use std::io::{self, Write};
 
 use gufo_extension_manager::{
-    GufoExtensionBytes, GufoExtensionConfig, GufoExtensionHost, GufoExtensionStatus, extension_run,
-    model_resolve_arguments, model_run,
+    ComponentPath, GufoExtensionBytes, GufoExtensionConfig, GufoExtensionHost, GufoExtensionStatus,
+    extension_run, model_resolve_arguments, model_run,
 };
 
 use crate::bench::GufoCliBenchRequest;
 use crate::diagnose::GufoCliDiagnoseRequest;
 use crate::dispatch::{Host, Registry, dispatch};
+use crate::parser::Implied;
 use crate::prompt::{GufoCliTextRequest, TextCommand};
 use crate::provider::Declared;
 use crate::serve::GufoCliServeRequest;
@@ -831,20 +832,31 @@ impl Host for CheckedHost<'_> {
         let code = unsafe { run(&request, &mut print_usage) };
         (code, print_usage)
     }
-    fn resolve_models(&self, args: &[&[u8]]) -> Result<Vec<Vec<u8>>, i32> {
+    fn resolve_models(&self, args: &[&[u8]]) -> Result<(Vec<Vec<u8>>, Vec<Implied>), i32> {
         let mut resolved: Vec<Vec<u8>> = args.iter().map(|arg| arg.to_vec()).collect();
+        let mut implied = Vec::new();
         let host = self.host;
         let mut replace = |index: usize, value: &[u8]| {
             if let Some(arg) = resolved.get_mut(index) {
                 *arg = value.to_vec();
             }
         };
+        let mut component = |found: ComponentPath<'_>| {
+            let (option, path) = (found.option.to_vec(), found.path.to_vec());
+            implied.push(Implied { option, path, present: found.present });
+        };
         // SAFETY: as in `extension`.
         let (status, message) = unsafe {
-            model_resolve_arguments(args, host.extension_config, host.extension_host, &mut replace)
+            model_resolve_arguments(
+                args,
+                host.extension_config,
+                host.extension_host,
+                &mut replace,
+                &mut component,
+            )
         };
         match status {
-            GufoExtensionStatus::Ok => return Ok(resolved),
+            GufoExtensionStatus::Ok => return Ok((resolved, implied)),
             GufoExtensionStatus::Rejected => {
                 self.error(&[&b"Error: "[..], &message, b"\n"].concat());
             }

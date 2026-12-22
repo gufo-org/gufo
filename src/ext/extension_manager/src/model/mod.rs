@@ -28,7 +28,7 @@ mod store;
 mod update;
 mod verify;
 
-pub use arguments::resolve_arguments;
+pub use arguments::{ComponentPath, resolve_arguments};
 
 use crate::config::Config;
 use crate::error::{Error, Result, fail};
@@ -53,6 +53,14 @@ const AFTER: &str = concat!(
     "and higher rate limits; HF_ENDPOINT selects a mirror. Files already in\n",
     "the Hugging Face cache are reused.",
 );
+
+/// The options that take a draft model. A model marks at most one such
+/// component to install without being asked: the one that runs by default.
+pub const DRAFT_OPTIONS: [&str; 3] = ["--mtp-model", "--dflash-model", "--dspark-model"];
+
+fn is_draft(component: &Component) -> bool {
+    DRAFT_OPTIONS.contains(&component.option.as_str())
+}
 
 /// `%.1f GB` from 1e9 bytes, else `%.0f MB`.
 fn bytes(bytes: u64) -> String {

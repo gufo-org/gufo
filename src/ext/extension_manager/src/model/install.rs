@@ -55,12 +55,18 @@ fn finish(host: &mut impl Host, store: &Locked, shown: &[u8], id: &str) -> Resul
     let model = find_installed(&store.installed, id.as_bytes()).ok_or(Error::Internal)?;
     let path = store.directory.join(id);
     print(host, Stream::Out, &[b"Installed ", shown, b" in ", fs::bytes(&path), b"\n"])?;
-    say!(host, Out, "Use it with --model {}\n", super::name(model))?;
-    // A resolved model's runner finds its other files in the model directory.
-    if !model.source.is_empty() {
-        return Ok(0);
+    let others: Vec<&Component> = match model.source.is_empty() {
+        true => model.components.iter().filter(|c| c.option != "--model").collect(),
+        // A resolved model's runner finds its other files in the model directory.
+        false => Vec::new(),
+    };
+    let name = super::name(model);
+    match others.is_empty() {
+        true => say!(host, Out, "Use it with --model {name}\n")?,
+        // `--model <id>` passes them where the command takes their option.
+        false => say!(host, Out, "Use it with --model {name}, which also passes\n")?,
     }
-    for c in model.components.iter().filter(|c| c.option != "--model") {
+    for c in others {
         let option = format!("  {} ", c.option);
         let path = store::entry_path(&store.directory, id, c);
         print(host, Stream::Out, &[option.as_bytes(), fs::bytes(&path), b"\n"])?;
