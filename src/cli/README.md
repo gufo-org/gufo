@@ -15,29 +15,32 @@ Each top-level command has its own dedicated subdirectory:
 
 ```
 src/cli/
-├── main.cpp              # The C++ command table and extension host for the dispatcher
-├── cli_host.cpp          # Registry, provider option and float callbacks, and the typed request conversions (also used by the text command tests)
-├── dispatch/             # Rust root dispatcher & global flags (-h, -v, help, `--model`); runs `gufo eval`, `gufo extension` and `gufo model`; reads every command line (`dispatch/src/serve/`, one module per modality; `sampling.rs` and `draft.rs` are shared by `serve llm`, `prompt`, `chat` and `bench`)
-├── bench/                # `gufo bench` after parsing (typed `BenchCommandLine`)
-├── decide/               # `gufo decide` after parsing (typed `DecideRequest`)
-├── diagnose/             # `gufo diagnose` & `gufo probe` (hardware inventory & toolchain probe; probe takes no options)
-├── prompt/               # `gufo prompt` & `gufo chat` after parsing (typed `TextCommandLine`)
-├── serve/                # `gufo serve` request to `ServeConfig` (serve_request.cpp); src/serving/launch runs the server
-├── speak/                # `gufo speak` after parsing (`ext::SpeakOptions`)
-├── transcribe/           # `gufo transcribe` after parsing (typed `TranscribeRequest`)
-└── video/                # `gufo video` after parsing: preset, validation and generation (`VideoArguments`)
+├── main.cpp              # C++ entry point and extension host for the dispatcher
+├── cli_host.cpp          # Registry, provider option and float callbacks, and typed request conversions for remaining C++ commands
+├── dispatch/             # Rust dispatcher, parsers and Rust command implementations; C translation shims live in dispatch/cpp
+│   ├── src/banner.rs     # startup banner rendering and locale handling
+│   ├── src/decide.rs     # decide input, validation and request execution
+│   ├── src/diagnose.rs   # diagnose validation, output and exit codes
+│   ├── src/probe.rs      # probe report and GUFO_REQUIRE_* policy
+│   └── src/speak.rs      # speak validation and provider selection
+├── bench/                # remaining C++ `gufo bench` implementation
+├── diagnose/             # C++ diagnostic collection behind `gufo diagnose`
+├── prompt/               # remaining C++ `gufo prompt` & `gufo chat` implementation
+├── serve/                # serve request to `ServeConfig` translation shim; src/serving/launch runs the server
+├── transcribe/           # remaining C++ `gufo transcribe` implementation
+└── video/                # remaining C++ `gufo video` implementation
 ```
 
 ## Adding a Command or Flag
 
 - **Adding a Flag**:
   - Add a field to the command's options struct.
-  - Register it in the command's Rust module (`dispatch/src/<command>.rs`) with `Parser::add`, carry it in the command's request (`dispatch/include/gufo/cli.h` and its Rust mirror; an unset value keeps the C++ default) and apply it in the C++ conversion (`cli_host.cpp`, or `serve/serve_request.cpp` for `serve`).
+  - Register it in the command's Rust module (`dispatch/src/<command>.rs`) with `Parser::add`, carry it in the command's request (`dispatch/include/gufo/cli.h` and its Rust mirror; an unset value keeps the engine default) and apply it in the engine shim or `cli_host.cpp` conversion.
   - **Group Organization**: Place the flag in a logical group (e.g. `Model`, `Sampling`, `Hardware`, `Speculative`, `Diagnostics`). If no existing group fits, create a new meaningful group.
   - **Descriptions**: Keep descriptions concise yet explanatory (include defaults and expected value formats).
   - **Partial Implementation Notation**: If a flag is not yet supported for all models/backends, annotate the description with `(TODO: <model>)` (e.g., `(TODO: deepseek)` or `(TODO: qwen)`).
 - **Adding a Command**:
-  1. Create `src/cli/<command>/<command>.hpp` and `<command>.cpp` in `namespace gufo::cli`.
-  2. Implement `Run<Command>` over the command's typed request.
-  3. Add a callback to `GufoCliHost` (`dispatch/include/gufo/cli.h` and its Rust mirror), fill it in `src/cli/main.cpp`, and route the command in `dispatch/src/dispatch.rs`. Prefer reading the command line in Rust (`dispatch/src/<command>.rs` over `parser.rs`) and passing a typed request struct to a C++ runner, as every command but `diagnose` does. A command written fully in Rust is a crate that the dispatcher calls directly (`gufo eval` is `src/tooling/eval`).
-  4. Add the source files to `CMakeLists.txt` under `add_executable(gufo ...)` and write unit tests in `tests/cli/<command>/`.
+  1. Add a Rust module under `dispatch/src/`; keep engine-specific work behind an opaque C ABI in `dispatch/cpp/`.
+  2. Implement parsing, validation, output and exit policy in Rust, calling only the engine operations through the C ABI.
+  3. Add the C ABI declarations to `GufoCliHost`, fill them in `src/cli/main.cpp` or a shim, and route the command in `dispatch/src/dispatch.rs`.
+  4. Register any shim in `CMakeLists.txt` and write unit/parity tests in `tests/cli/<command>/`.

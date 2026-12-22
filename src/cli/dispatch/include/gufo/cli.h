@@ -14,10 +14,10 @@ extern "C" {
 /* The C interface of the Rust `gufo` command dispatcher (src/cli/dispatch).
    src/cli/main.cpp hands the command line to gufo_cli_main, which replaces
    `--model` values, prints the top-level help and version, runs the commands
-   written in Rust, reads the command lines of every other command with
-   clap and calls the host to run them. Host callbacks are
-   noexcept and flush their output before returning, so Rust and C++ output
-   keeps its order. Bytes are borrowed for the call. */
+   written in Rust, reads the command lines of every other command with clap
+   and calls the host's engine shims. Host callbacks are noexcept and flush
+   their output before returning, so Rust and C++ output keeps its order.
+   Bytes are borrowed for the call. */
 
 /* A byte range; `data` may be null only when `len` is 0. */
 typedef struct GufoCliBytes {
@@ -25,8 +25,9 @@ typedef struct GufoCliBytes {
   size_t len;
 } GufoCliBytes;
 
-/* Writes the startup banner for the arguments after the program name. */
-typedef void (*GufoCliBannerFn)(const GufoCliBytes* options, size_t count);
+/* Whether standard error is attached to a terminal. The Rust dispatcher
+   uses this only for the startup banner; all banner formatting is in Rust. */
+typedef bool (*GufoCliStderrIsTerminalFn)(void);
 
 /* Writes the extension lines that follow `gufo --version`, or stops the
    built-in registries from loading installed extension modules. */
@@ -110,8 +111,20 @@ typedef struct GufoCliDecideRequest {
   const GufoCliBytes* provider_options;
   size_t provider_option_count;
 } GufoCliDecideRequest;
-typedef int32_t (*GufoCliDecideFn)(GufoCliRegistry* registry,
-                                   const GufoCliDecideRequest* request);
+
+typedef struct GufoCliDecisionService GufoCliDecisionService;
+typedef void (*GufoCliDecisionResultFn)(void* context, GufoCliBytes output,
+                                        GufoCliBytes error, int32_t status);
+typedef void (*GufoCliDecisionResultWithTimingFn)(
+    void* context, GufoCliBytes output, GufoCliBytes error, int32_t status,
+    double milliseconds, bool report_timing);
+typedef GufoCliDecisionService* (*GufoCliDecisionCreateFn)(
+    GufoCliRegistry* registry, const GufoCliDecideRequest* request,
+    void* context, GufoCliDecisionResultFn result);
+typedef void (*GufoCliDecisionFn)(GufoCliDecisionService* service,
+                                  GufoCliBytes body, void* context,
+                                  GufoCliDecisionResultWithTimingFn result);
+typedef void (*GufoCliDecisionCloseFn)(GufoCliDecisionService* service);
 
 typedef struct GufoCliTranscribeRequest {
   GufoCliBytes model;
@@ -154,9 +167,20 @@ typedef struct GufoCliSpeakRequest {
   const GufoCliBytes* positionals;
   size_t positional_count;
 } GufoCliSpeakRequest;
-typedef int32_t (*GufoCliSpeakFn)(const GufoCliSpeakRequest* request);
 
-/* A preset override; `set` false keeps the preset's value. */
+typedef struct GufoCliSpeakProvider {
+  GufoCliBytes id;
+  bool has_driver;
+  bool has_create;
+} GufoCliSpeakProvider;
+typedef void (*GufoCliSpeakProviderFn)(void* context,
+                                       const GufoCliSpeakProvider* provider);
+typedef bool (*GufoCliSpeakProbeFn)(GufoCliBytes model, void* context,
+                                    GufoCliSpeakProviderFn report);
+typedef int32_t (*GufoCliSpeakDriverFn)(GufoCliBytes provider,
+                                        const GufoCliSpeakRequest* request);
+
+/* An `int` override; `set` false keeps the preset's value. */
 typedef struct GufoCliVideoOverride {
   bool set;
   int32_t value;
@@ -463,8 +487,28 @@ typedef int32_t (*GufoCliBenchFn)(GufoCliRegistry* registry,
                                   const GufoCliBenchRequest* request,
                                   bool* print_usage);
 
-/* `gufo probe`, which takes no options: prints the report. */
-typedef int32_t (*GufoCliProbeFn)(void);
+/* HIP device data returned by the probe shim. */
+typedef struct GufoCliHipDevice {
+  GufoCliBytes name;
+  GufoCliBytes architecture;
+  int32_t major;
+  int32_t minor;
+  uint64_t total_global_mem;
+  int32_t index;
+} GufoCliHipDevice;
+typedef void (*GufoCliHipDeviceFn)(void* context,
+                                   const GufoCliHipDevice* device);
+typedef struct GufoCliHipProbe {
+  bool supported;
+  int32_t major;
+  int32_t minor;
+  int32_t patch;
+  int32_t device_count; /* -1 when hipGetDeviceCount fails */
+  GufoCliBytes error_name;
+  char error_storage[256];
+} GufoCliHipProbe;
+typedef void (*GufoCliHipProbeFn)(void* context, GufoCliHipProbe* probe,
+                                  GufoCliHipDeviceFn device);
 
 /* `gufo diagnose` (`DiagnoseOptions`): every value is set, the defaults
    filled in. */
@@ -478,10 +522,14 @@ typedef struct GufoCliDiagnoseRequest {
   uint32_t repetitions;
   uint32_t duration_ms;
   GufoCliBytes working_set_mib;
-  GufoCliBytes output;
   GufoCliBytes section;
 } GufoCliDiagnoseRequest;
-typedef int32_t (*GufoCliDiagnoseFn)(const GufoCliDiagnoseRequest* request);
+typedef void (*GufoCliDiagnoseCollectResultFn)(void* context,
+                                               GufoCliBytes content,
+                                               int32_t status);
+typedef void (*GufoCliDiagnoseCollectFn)(void* context,
+                                         const GufoCliDiagnoseRequest* request,
+                                         GufoCliDiagnoseCollectResultFn result);
 
 typedef struct GufoCliHost {
   GufoCliBytes release_version;
@@ -490,13 +538,10 @@ typedef struct GufoCliHost {
      otherwise the installed one. */
   GufoCliBytes eval_source_data;
   GufoCliBytes eval_installed_data;
-  GufoCliBannerFn print_banner;
   GufoCliPrintFn print_extension_diagnostics;
   GufoCliTextFn prompt;
   GufoCliTextFn chat;
   GufoCliBenchFn bench;
-  GufoCliDiagnoseFn diagnose;
-  GufoCliProbeFn probe;
   /* `gufo extension`, `gufo model` and `--model` run in Rust over this
      configuration and host (include/gufo/extension_manager.h). */
   const GufoExtensionConfig* extension_config;
@@ -507,14 +552,20 @@ typedef struct GufoCliHost {
   GufoCliCloseRegistryFn close_registry;
   GufoCliProviderOptionsFn provider_options;
   GufoCliParseFloatFn parse_float;
-  GufoCliDecideFn decide;
   GufoCliTranscribeFn transcribe;
-  GufoCliSpeakFn speak;
   GufoCliVideoFn video;
   GufoCliParseFloatFn parse_float_chars;
   /* `PrepareServeProcess`, before `gufo serve` reads its command line. */
   GufoCliPrintFn prepare_serve_process;
   GufoCliServeFn serve;
+  GufoCliStderrIsTerminalFn stderr_is_terminal;
+  GufoCliHipProbeFn probe_hip;
+  GufoCliDecisionCreateFn decide_create;
+  GufoCliDecisionFn decide_stream;
+  GufoCliDecisionCloseFn decide_close;
+  GufoCliSpeakProbeFn probe_speak;
+  GufoCliSpeakDriverFn speak_driver;
+  GufoCliDiagnoseCollectFn diagnose_collect;
 } GufoCliHost;
 
 /* Runs the command line `args` (program name first) and returns the process

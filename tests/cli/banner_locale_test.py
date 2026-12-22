@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Startup-banner Unicode gating across glibc-accepted UTF-8 locale spellings.
 
-Contract under test (src/cli/banner.cpp, documented at banner.cpp:15-16 and
-banner.hpp:9-12): SupportsUnicode is "True when the environment advertises a
-UTF-8 locale", and PrintStartupBanner writes a two-line banner to a terminal
+Contract under test (src/cli/dispatch/src/banner.rs): the banner uses Unicode
+when the environment advertises a UTF-8 locale, and `banner::print` writes a
+two-line banner to a terminal
 stderr once per interactive invocation, using the rounded eyes "(◉,◉)" and the
 middle dot " · " exactly when that predicate holds, and the ASCII fallback
 "(o,o)" / " - " otherwise.
@@ -95,8 +95,8 @@ sys.exit(0 if codeset == "UTF-8" else 3)
 # and independent of the machine.
 CONTRACT_SPEC = {
     "case_id": CASE_ID,
-    "subject": "src/cli/banner.cpp SupportsUnicode + PrintStartupBanner "
-               "documented glyph gating",
+    "subject": "src/cli/dispatch/src/banner.rs supports_unicode_from + "
+               "print documented glyph gating",
     "oracle": "glibc: a row advertises UTF-8 iff setlocale(LC_ALL, \"\") "
               "succeeds in a fresh process with the row environment and "
               "nl_langinfo(CODESET) == \"UTF-8\" (glibc rejecting the "

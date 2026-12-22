@@ -818,11 +818,12 @@ target_link_libraries(gufo_serve_launch PUBLIC gufo_http gufo_serving
 
 add_executable(gufo
   src/cli/main.cpp
+  src/cli/dispatch/cpp/decision_shim.cpp
+  src/cli/dispatch/cpp/diagnose_shim.cpp
+  src/cli/dispatch/cpp/speak_shim.cpp
+  src/cli/dispatch/cpp/probe_shim.cpp
   src/cli/extension_diagnostics.cpp
-  src/cli/banner.cpp
   src/cli/transcribe/transcribe.cpp
-  src/cli/speak/speak.cpp
-  src/cli/decide/decide.cpp
   src/cli/video/video.cpp
   src/cli/serve/serve_request.cpp
 )
@@ -1375,7 +1376,7 @@ endfunction()
   add_subdirectory(tests/cli/serve)
 
   # Banner glyph choice vs glibc-accepted UTF-8 locale spellings
-  # (src/cli/banner.cpp); drives the binary on a pty, so POSIX only.
+  # (src/cli/dispatch/src/banner.rs); drives the binary on a pty, so POSIX only.
   if (NOT WIN32)
     add_test(NAME banner_locale_test
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli/banner_locale_test.py
