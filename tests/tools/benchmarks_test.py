@@ -490,6 +490,17 @@ class GufoCommandTest(unittest.TestCase):
         self.assertEqual(self.command(["gguf"], "image-encoder").count("--mmproj"), 1)
         self.assertEqual(self.command(["gguf", "mmproj"], "image-encoder").count("--mmproj"), 1)
 
+    def test_shared_files_serve_a_multi_variant_table(self):
+        # `--gguf PATH` without a variant serves a table of no variant (loading) of a q4/q8 model.
+        config = load_config(ROOT, "qwen3.8-27b")
+        config.files = {"gguf": {"*": Path("/m/model.gguf")}}
+        from gufo.model_bench.llm import Session
+        session = Session(config, "gufo", gufo_binary=Path("gufo"), reference_binary="llama-server", source={},
+                          fingerprint=None, log_dir=Path("logs"), document="", todo_only=False)
+        command = session.gufo_command(config.table("loading"), mode="ar", context=4096, sessions=1, port=1)
+        self.assertEqual(command[command.index("--model") + 1], "/m/model.gguf")
+        self.assertNotIn("--mmproj", command)
+
 
 class StoreTest(unittest.TestCase):
     def test_table_rows_round_trip(self):
