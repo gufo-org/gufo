@@ -610,6 +610,42 @@ fn the_default_draft_model_is_reported_first() {
 }
 
 #[test]
+fn a_component_the_extension_keeps_from_a_command_is_not_reported() {
+    let fixture = Fixture::new("model-commands");
+    let (host, config) = (&mut Script::default(), config("[]"));
+    let store = fixture.store();
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::write(
+        store.join("installed.json"),
+        r#"{"schema":1,"models":[{"id":"d","extension":"e","components":[{"role":"weights","option":"--model","entry":"w"},{"role":"dflash","option":"--dflash-model","entry":"d"},{"role":"mmproj","option":"--mmproj","entry":"p"}]}]}"#,
+    )
+    .unwrap();
+    let source = fixture.root.join("extensions").join("e").join("source");
+    std::fs::create_dir_all(&source).unwrap();
+    let mut options = |command: &[u8], commands: &str| {
+        let manifest = format!(
+            r#"{{"schema":1,"name":"e","version":"1.0.0","options":[{{"name":"--dflash-model","commands":[{commands}]}}]}}"#
+        );
+        std::fs::write(source.join("extension.json"), manifest).unwrap();
+        let (mut found, args) = (Vec::new(), [&b"gufo"[..], command, b"--model", b"d"]);
+        resolve_arguments(host, &config, &args, false, &mut |event| {
+            if let Found::Component(c) = event {
+                found.push(String::from_utf8_lossy(c.option).into_owned());
+            }
+        })
+        .unwrap();
+        found
+    };
+    let both = ["--dflash-model", "--mmproj"];
+    for command in [&b"chat"[..], b"prompt", b"bench"] {
+        assert_eq!(options(command, r#""serve""#), ["--mmproj"]);
+    }
+    assert_eq!(options(b"serve", r#""serve""#), both);
+    assert_eq!(options(b"serve", r#""serve asr""#), both);
+    assert_eq!(options(b"chat", r#""serve","prompt""#), both);
+}
+
+#[test]
 fn a_missing_model_is_reported_with_what_an_install_adds() {
     let fixture = Fixture::new("model-missing");
     let host = &mut Script { sources: vec![("own".into(), "loomish".into())], ..Script::default() };

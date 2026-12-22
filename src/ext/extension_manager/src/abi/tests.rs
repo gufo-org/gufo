@@ -308,7 +308,7 @@ fn resolve_arguments_reports_each_replacement() {
     let path = crate::fs::bytes(&root.join("m").join("a").join("b")).to_vec();
     let prefixed = [&b"--model="[..], &path].concat();
     assert_eq!(state.replaced, [(3, path.clone()), (6, prefixed)]);
-    // Each `--model m` reports the other components; p.gguf is missing.
+    // The last `--model` reports its other components; p.gguf is missing.
     let dflash = (
         b"--dflash-model".to_vec(),
         crate::fs::bytes(&root.join("m").join("d.gguf")).to_vec(),
@@ -316,7 +316,19 @@ fn resolve_arguments_reports_each_replacement() {
     );
     let mmproj =
         (b"--mmproj".to_vec(), crate::fs::bytes(&root.join("m").join("p.gguf")).to_vec(), false);
-    assert_eq!(state.components, [dflash.clone(), mmproj.clone(), dflash, mmproj]);
+    assert_eq!(state.components, [dflash, mmproj]);
+    // Another model's components never join the one that runs.
+    let path = crate::fs::bytes(&root.join("installed.json")).to_vec();
+    for last in [&path[..], b"r"] {
+        let mut state = State::default();
+        let args: [&[u8]; 6] = [b"gufo", b"serve", b"--model", b"m", b"--model", last];
+        assert_eq!(call(&mut state, &args).0, GufoExtensionStatus::Ok);
+        assert!(
+            !state.replaced.is_empty() && state.components.is_empty(),
+            "{:?}",
+            state.components
+        );
+    }
     // A resolved model's runner finds its own files.
     let mut state = State::default();
     let resolved: [&[u8]; 4] = [b"gufo", b"serve", b"-m", b"r"];

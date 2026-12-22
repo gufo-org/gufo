@@ -49,7 +49,7 @@ impl Implied {
             return parts.concat();
         }
         let omit: &[u8] = match option {
-            b"--mmproj" => b" (--mmproj= leaves it out)",
+            b"--mmproj" => b" (--mmproj= passes none)",
             _ if DRAFT_OPTIONS.iter().any(|name| name.as_bytes() == option) => {
                 b" (--speculative off leaves it out)"
             }

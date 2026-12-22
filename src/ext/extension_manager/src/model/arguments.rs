@@ -8,8 +8,11 @@ use super::catalog::{self, Component};
 use super::{find_installed, is_draft, pattern, source, store};
 use crate::config::Config;
 use crate::error::{Error, Result};
+use crate::fields::{array, member_str};
 use crate::fs;
 use crate::host::Host;
+use crate::store as extensions;
+use gufo_json::Value;
 
 /// One other installed component of a model: its option, its path and
 /// whether its file exists.
@@ -44,10 +47,11 @@ pub enum Found<'a> {
     Missing(MissingModel<'a>),
 }
 
-/// Reports each argument to replace, then each other installed component of a
-/// model an extension declares, its default draft model before any other. A
-/// known model that is not installed is reported with `missing`, else an
-/// error. `args` is the whole command line; no network is used.
+/// Reports each argument to replace, then each other installed component of
+/// the last `--model`, the one the command runs, when an extension declares
+/// it; its default draft model comes before any other. A known model that is
+/// not installed is reported with `missing`, else an error. `args` is the
+/// whole command line; no network is used.
 pub fn resolve_arguments(
     host: &mut impl Host,
     config: &Config,
@@ -58,21 +62,22 @@ pub fn resolve_arguments(
     if args.len() < 3 || [&b"model"[..], b"extension", b"help"].contains(&args[1]) {
         return Ok(());
     }
-    let mut installed = None;
+    let mut given: Vec<(usize, &[u8])> = Vec::new();
     let mut i = 2;
     while i < args.len() {
-        let (index, prefix): (usize, &[u8]) = match args[i] {
+        match args[i] {
             b"--model" | b"-m" if i + 1 < args.len() => {
                 i += 1;
-                (i, b"")
+                given.push((i, b""));
             }
-            argument if argument.starts_with(b"--model=") => (i, b"--model="),
-            _ => {
-                i += 1;
-                continue;
-            }
-        };
+            argument if argument.starts_with(b"--model=") => given.push((i, b"--model=")),
+            _ => {}
+        }
         i += 1;
+    }
+    let runs = given.last().map(|&(index, _)| index);
+    let mut installed = None;
+    for (index, prefix) in given {
         let id = &args[index][prefix.len()..];
         if std::fs::metadata(fs::path(id)).is_ok() {
             continue;
@@ -100,10 +105,12 @@ pub fn resolve_arguments(
             }
             // A resolved model's runner finds its other files in the model
             // directory, as `gufo model install` tells.
-            if !found.source.is_empty() {
+            if !found.source.is_empty() || runs != Some(index) {
                 continue;
             }
             let mut others = passed(&found.components);
+            let manifest = manifest(config, &found.extension);
+            others.retain(|c| !withheld(&manifest, &c.option, args[1]));
             if others.iter().filter(|c| is_draft(c)).count() > 1 {
                 // The installed record does not say which one is the default.
                 let models = catalog::load(host, config, false)?;
@@ -151,6 +158,27 @@ pub fn resolve_arguments(
 /// The components whose option a command may take beside `--model`.
 fn passed(components: &[Component]) -> Vec<&Component> {
     components.iter().filter(|c| !c.option.is_empty() && c.option != "--model").collect()
+}
+
+/// The manifest of the extension `name` when it is installed, else empty.
+fn manifest(config: &Config, name: &str) -> Value {
+    let source = extensions::directory(config).map(|d| extensions::source_directory(&d, name));
+    let manifest = source.and_then(|source| extensions::manifest(&source));
+    manifest.map_or_else(|_| catalog::empty(), |(manifest, _)| manifest)
+}
+
+/// True when `manifest` declares `option`, but only for commands other than
+/// `command`, which would refuse it: a drafter for `serve` alone, say. `chat`
+/// takes what `prompt` does.
+fn withheld(manifest: &Value, option: &str, command: &[u8]) -> bool {
+    let command = if command == b"chat" { b"prompt" } else { command };
+    let applies = |declared: &Value| {
+        let commands = catalog::strings(declared, "commands").unwrap_or_default();
+        commands.iter().any(|c| c.split(' ').next().map(str::as_bytes) == Some(command))
+    };
+    let options = array(manifest, "options").unwrap_or_default();
+    let mut declared = options.iter().filter(|o| member_str(*o, "name") == option).peekable();
+    declared.peek().is_some() && !declared.any(applies)
 }
 
 /// Moves the draft models that `declared` does not install by default after
