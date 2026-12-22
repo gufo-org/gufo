@@ -677,7 +677,11 @@ void Executor::SetWidths(const Options& options, std::string* error_msg) {
 void Executor::SetRoutes(const Options& options) {
   int device;
   hipDeviceProp_t properties;
-  halo_wave32_ = hipGetDevice(&device) == hipSuccess &&
+  // The Halo routes fuse projections over their Q8_0 rows. A model whose
+  // decode rows read stored rows (DeviceModel::stored_rows) keeps the common
+  // routes, where a row is the same in a decode step and a verification pass.
+  halo_wave32_ = !model_->stored_rows() &&
+                 hipGetDevice(&device) == hipSuccess &&
                  hipGetDeviceProperties(&properties, device) == hipSuccess &&
                  properties.warpSize == 32 &&
                  gufo::hip::IsStrixHalo(properties.gcnArchName);
@@ -1239,6 +1243,9 @@ bool Executor::CarveRowScratch(
   s.x_half =
       bytes(T * (model.max_half_cols() + kHalfRowPad) * sizeof(std::uint16_t));
   s.x_q8t = bytes(Q8TiledBytes(T, model.max_q8_cols()));
+  s.stored_codes = bytes(std::size_t{kStoredRows} * model.max_q8_cols());
+  s.stored_scale = f32(std::size_t{kStoredRows} * model.max_q8_cols() / 32);
+  s.stored_sum = f32(std::size_t{kStoredRows} * model.max_q8_cols() / 32);
   s.res = f32(T * hc_dim);
   s.res16 = options_.bf16_prefill_residual
                 ? static_cast<std::uint16_t*>(
@@ -1692,13 +1699,8 @@ bool Executor::ExtendDraftTable(Session& session, std::uint32_t groups,
 }
 
 DeviceTensor Executor::DraftTable(const Session& session) const noexcept {
-  DeviceTensor table = model_->draft_source();
-  table.data = session.mtp_.draft_rows;
-  table.rows = model_->draft_table_rows();
-  // Other rows than the source's: never its 12.25-bit copy.
-  table.c12 = nullptr;
-  table.c12_side = nullptr;
-  return table;
+  return model_->draft_source().Table(session.mtp_.draft_rows,
+                                      model_->draft_table_rows());
 }
 
 bool Executor::DraftTableLogits(const Session& session, const float* x,
@@ -1712,12 +1714,9 @@ bool Executor::DraftTableLogits(const Session& session, const float* x,
   return ForEachExtensionRun(
       extension.offsets, session.mtp_.draft_extension,
       [&](std::uint32_t first, std::uint32_t count) {
-        DeviceTensor rows = model_->draft_source();
-        rows.data = extension.rows + std::size_t{first} * extension.row_bytes;
+        DeviceTensor rows = model_->draft_source().Table(
+            extension.rows + std::size_t{first} * extension.row_bytes, count);
         rows.type = extension.type;
-        rows.rows = count;
-        rows.c12 = nullptr;
-        rows.c12_side = nullptr;
         if (!Dense(rows, x, out, 1, error_msg))
           return false;
         out += count;

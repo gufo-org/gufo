@@ -46,10 +46,52 @@ struct DeviceTensor {
   /// allow it.
   void* c12{nullptr};
   void* c12_side{nullptr};
+  /// The stored Q4_K, Q5_K or Q6_K rows of a projection whose `data` is
+  /// their Q8_0 re-encoding (the trunk projections and head of low-bit
+  /// files), for decode rows: a decode GEMV is bound by the bytes it reads,
+  /// and the stored rows are 0.53 to 0.77 of the Q8_0 ones.
+  void* stored{nullptr};
+  core::GgmlType stored_type{core::GgmlType::kF32};
 
   [[nodiscard]] bool empty() const noexcept { return data == nullptr; }
   [[nodiscard]] const float* f32() const noexcept {
     return static_cast<const float*>(data);
+  }
+  /// Rows [first, first + count) of `data` and of the stored rows, without
+  /// copying them or changing their arithmetic. The 12.25-bit copy packs its
+  /// rows from the first, so the slice has none.
+  [[nodiscard]] DeviceTensor Slice(std::uint32_t first,
+                                   std::uint32_t count) const noexcept {
+    const auto at = [&](void* rows, core::GgmlType encoding) {
+      return static_cast<std::uint8_t*>(rows) +
+             std::size_t{first} *
+                 TensorRef{.type = encoding, .cols = cols}.RowBytes();
+    };
+    DeviceTensor slice = *this;
+    slice.data = at(data, type);
+    if (stored != nullptr)
+      slice.stored = at(stored, stored_type);
+    slice.rows = count;
+    slice.c12 = nullptr;
+    slice.c12_side = nullptr;
+    return slice;
+  }
+  /// Bytes of the stored rows.
+  [[nodiscard]] std::size_t StoredBytes() const noexcept {
+    return std::size_t{rows} *
+           TensorRef{.type = stored_type, .cols = cols}.RowBytes();
+  }
+  /// `count` other rows of this encoding at `table` (gathered rows): the
+  /// copies that mirror `data` (12.25-bit, stored) do not hold them.
+  [[nodiscard]] DeviceTensor Table(void* table,
+                                   std::uint32_t count) const noexcept {
+    DeviceTensor other = *this;
+    other.data = table;
+    other.rows = count;
+    other.c12 = nullptr;
+    other.c12_side = nullptr;
+    other.stored = nullptr;
+    return other;
   }
 };
 
@@ -276,8 +318,9 @@ public:
       std::vector<std::vector<std::int32_t>> extension, std::string* error_msg);
   /// The target_head() can become planar: a Q8_0 one
   /// (qwen4exp_mmq_q8_0p_convert) that the executor projects through the
-  /// Q8_0 routes, whose scales leave the layout its codes; or a Q6_K one
-  /// (qwen4exp_mmq_q6_Kp_convert). Untied, on one rank.
+  /// Q8_0 routes (not one its decode rows read as stored), whose scales leave
+  /// the layout its codes; or a Q6_K one (qwen4exp_mmq_q6_Kp_convert).
+  /// Untied, on one rank.
   /// False on a HIP failure too (error_msg set).
   [[nodiscard]] bool PlanarHeadEligible(std::string* error_msg) const;
   /// Rewrites an eligible target_head() in place as a planar head, which
@@ -290,6 +333,9 @@ public:
   [[nodiscard]] const void* head_sketch() const noexcept {
     return head_sketch_;
   }
+  /// Whether decode rows read a trunk projection or the head as the file
+  /// stores it (DeviceTensor::stored).
+  [[nodiscard]] bool stored_rows() const noexcept { return stored_rows_; }
   const DeviceMixer& hc_head() const noexcept { return hc_head_; }
   const std::vector<DeviceLayer>& layers() const noexcept { return layers_; }
   [[nodiscard]] bool has_mtp() const noexcept { return has_mtp_; }
@@ -345,6 +391,7 @@ private:
   DraftSketch draft_sketch_;
   bool head_planar_{false};
   void* head_sketch_{nullptr};
+  bool stored_rows_{false};
   DeviceTensor draft_source_;
   std::size_t draft_source_bytes_{0};
   std::vector<std::int32_t> draft_specials_;

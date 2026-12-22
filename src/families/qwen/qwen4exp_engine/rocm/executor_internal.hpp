@@ -104,6 +104,8 @@ static_assert(kScreenRows <= kVecBatch);
 /// Prompt rows per SelectBlocksDeep launch: its sweep reads every key once
 /// per launch, its scratch holds kSelectDeepCandidates blocks per row.
 inline constexpr std::uint32_t kSelectDeepRows = 1024;
+/// Rows of one launch over a projection's stored rows (DeviceTensor::stored).
+inline constexpr std::uint32_t kStoredRows = 64;
 /// Rows of a decode batch's fused HC mixer (HcMixQ8Fused's widest launch).
 inline constexpr std::uint32_t kFusedMixerRows = 12;
 /// Rows of one draft head projection: a batch drafts at most eight sessions.
@@ -230,6 +232,7 @@ inline constexpr float kDraftSketchMargin = 10.0F;
 inline constexpr std::uint32_t kFusedMoeEpilogueSlots = 16;
 std::size_t WeightBytes(const DeviceTensor& w);
 std::size_t DecodeWeightBytes(const DeviceTensor& w);
+const void* DecodeWeightData(const DeviceTensor& w);
 
 /// Memory a wide pass needs beyond its scratch set: its own K/V, indexer
 /// and checkpoint pages.

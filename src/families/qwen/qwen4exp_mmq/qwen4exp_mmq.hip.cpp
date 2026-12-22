@@ -221,8 +221,8 @@ int qwen4exp_mmq_moe_impl(
                 tag, M, K, n_tokens, n_experts, n_expert_used);
         return -1;
     }
-    if (K % 32 != 0) {
-        fprintf(stderr, "%s: K=%d must be a multiple of 32\n", tag, K);
+    if (K % ggml_blck_size(type) != 0) {
+        fprintf(stderr, "%s: K=%d is not a whole weight block\n", tag, K);
         return -1;
     }
     if (n_expert_used > n_experts) {
@@ -362,9 +362,13 @@ static int moe_vector_projection(int weight_type, const void* W,
                                  int32_t* routes = nullptr) {
   constexpr const char* tag = "qwen4exp_mmq_moe_vec";
   const auto type = static_cast<ggml_type>(weight_type);
+  const bool iq_expert =
+      type == GGML_TYPE_IQ2_XXS || type == GGML_TYPE_IQ2_XS ||
+      type == GGML_TYPE_IQ2_S || type == GGML_TYPE_IQ3_XXS ||
+      type == GGML_TYPE_IQ3_S || type == GGML_TYPE_IQ4_XS;
   if (type != GGML_TYPE_Q4_K && type != GGML_TYPE_Q5_K &&
       type != GGML_TYPE_Q5_1 && type != GGML_TYPE_Q6_K &&
-      type != GGML_TYPE_Q8_0) {
+      type != GGML_TYPE_Q8_0 && !iq_expert) {
     fprintf(stderr, "%s: unsupported weight type %d\n", tag, weight_type);
     return -1;
   }
@@ -398,7 +402,8 @@ static int moe_vector_projection(int weight_type, const void* W,
                             type != GGML_TYPE_Q8_0;
   if (gated && (n_tokens > max_gated_rows || n_expert_used > 32 ||
                 (type != GGML_TYPE_Q4_K && type != GGML_TYPE_Q5_K &&
-                 type != GGML_TYPE_Q6_K && type != GGML_TYPE_Q8_0))) {
+                 type != GGML_TYPE_Q6_K && type != GGML_TYPE_Q8_0 &&
+                 !iq_expert))) {
     fprintf(stderr,
             "%s: gated vector exceeds its format's row or expert limit\n",
             tag);
@@ -809,6 +814,43 @@ extern "C" int qwen4exp_mmq_q5_K_moe_raw(
                                             nullptr, nullptr);
 }
 
+extern "C" int qwen4exp_mmq_iq_moe_raw(int weight_type, const void* W,
+                                       const float* X, const int32_t* ids,
+                                       float* out, int M, int K, int n_tokens,
+                                       int n_experts, int n_expert_used,
+                                       hipStream_t stream) {
+  constexpr const char* tag = "qwen4exp_mmq_iq_moe_raw";
+  switch (static_cast<ggml_type>(weight_type)) {
+    case GGML_TYPE_IQ2_XXS:
+      return qwen4exp_mmq_moe_impl<GGML_TYPE_IQ2_XXS>(
+          tag, W, X, ids, out, M, K, n_tokens, n_experts, n_expert_used,
+          stream);
+    case GGML_TYPE_IQ2_XS:
+      return qwen4exp_mmq_moe_impl<GGML_TYPE_IQ2_XS>(
+          tag, W, X, ids, out, M, K, n_tokens, n_experts, n_expert_used,
+          stream);
+    case GGML_TYPE_IQ2_S:
+      return qwen4exp_mmq_moe_impl<GGML_TYPE_IQ2_S>(
+          tag, W, X, ids, out, M, K, n_tokens, n_experts, n_expert_used,
+          stream);
+    case GGML_TYPE_IQ3_XXS:
+      return qwen4exp_mmq_moe_impl<GGML_TYPE_IQ3_XXS>(
+          tag, W, X, ids, out, M, K, n_tokens, n_experts, n_expert_used,
+          stream);
+    case GGML_TYPE_IQ3_S:
+      return qwen4exp_mmq_moe_impl<GGML_TYPE_IQ3_S>(
+          tag, W, X, ids, out, M, K, n_tokens, n_experts, n_expert_used,
+          stream);
+    case GGML_TYPE_IQ4_XS:
+      return qwen4exp_mmq_moe_impl<GGML_TYPE_IQ4_XS>(
+          tag, W, X, ids, out, M, K, n_tokens, n_experts, n_expert_used,
+          stream);
+    default:
+      fprintf(stderr, "%s: unsupported weight type %d\n", tag, weight_type);
+      return -1;
+  }
+}
+
 extern "C" int qwen4exp_mmq_q6_K_moe_raw(
         const void * W, const float * X, const int32_t * ids, float * out,
         int M, int K, int n_tokens, int n_experts, int n_expert_used,
@@ -1008,5 +1050,17 @@ template void mul_mat_q_case<GGML_TYPE_Q5_1>(
 template void mul_mat_q_case<GGML_TYPE_Q5_K>(
     ggml_backend_hip_context&, const mmq_args&, hipStream_t);
 template void mul_mat_q_case<GGML_TYPE_Q6_K>(
+    ggml_backend_hip_context&, const mmq_args&, hipStream_t);
+template void mul_mat_q_case<GGML_TYPE_IQ2_XXS>(
+    ggml_backend_hip_context&, const mmq_args&, hipStream_t);
+template void mul_mat_q_case<GGML_TYPE_IQ2_XS>(
+    ggml_backend_hip_context&, const mmq_args&, hipStream_t);
+template void mul_mat_q_case<GGML_TYPE_IQ2_S>(
+    ggml_backend_hip_context&, const mmq_args&, hipStream_t);
+template void mul_mat_q_case<GGML_TYPE_IQ3_XXS>(
+    ggml_backend_hip_context&, const mmq_args&, hipStream_t);
+template void mul_mat_q_case<GGML_TYPE_IQ3_S>(
+    ggml_backend_hip_context&, const mmq_args&, hipStream_t);
+template void mul_mat_q_case<GGML_TYPE_IQ4_XS>(
     ggml_backend_hip_context&, const mmq_args&, hipStream_t);
 } // namespace qwen4exp_mmq

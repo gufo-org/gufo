@@ -71,6 +71,77 @@ void AddMetadata(GgufBuilder& builder, std::uint32_t block_count,
     builder.AddMetadataUint32("qwen4exp.nextn_predict_layers", 1);
 }
 
+// A draft block bound in supported formats up to and including `last`,
+// which is stored as `last_type`; the binder stops at the first failure, so
+// the rejection under test is the one for `last`. Payloads follow each
+// other at 32-byte alignment.
+std::vector<std::uint8_t> DraftBlockUpTo(const std::string& last,
+                                         gufo::core::GgmlType last_type) {
+  using gufo::core::GgmlType;
+  struct Tensor {
+    std::string name;
+    std::vector<std::uint64_t> dims;
+    GgmlType type;
+  };
+  // Flash-Next geometry: hidden 2560, hc_dim 10240, low rank 320, 4 streams,
+  // 24 query heads of 256, 2 KV heads, indexer 4 x 128, 512 experts of 640.
+  const std::vector<Tensor> tensors = {
+      {"blk.48.hc_attn_norm.weight", {10240}, GgmlType::kF32},
+      {"blk.48.hc_attn_down_inject.weight", {10240, 324}, GgmlType::kQ8_0},
+      {"blk.48.hc_attn_up.weight", {320, 10240}, GgmlType::kQ8_0},
+      {"blk.48.hc_ffn_norm.weight", {10240}, GgmlType::kF32},
+      {"blk.48.hc_ffn_down_inject.weight", {10240, 324}, GgmlType::kQ8_0},
+      {"blk.48.hc_ffn_up.weight", {320, 10240}, GgmlType::kQ8_0},
+      {"blk.48.attn_q.weight", {2560, 12288}, GgmlType::kQ5_K},
+      {"blk.48.attn_k.weight", {2560, 512}, GgmlType::kQ8_0},
+      {"blk.48.attn_v.weight", {2560, 512}, GgmlType::kQ8_0},
+      {"blk.48.attn_output.weight", {6144, 2560}, GgmlType::kQ5_K},
+      {"blk.48.attn_q_norm.weight", {256}, GgmlType::kF32},
+      {"blk.48.attn_k_norm.weight", {256}, GgmlType::kF32},
+      {"blk.48.indexer.q_proj.weight", {2560, 512}, GgmlType::kQ8_0},
+      {"blk.48.indexer.k_proj.weight", {2560, 128}, GgmlType::kQ8_0},
+      {"blk.48.indexer.q_norm.weight", {128}, GgmlType::kF32},
+      {"blk.48.indexer.k_norm.weight", {128}, GgmlType::kF32},
+      {"blk.48.ffn_gate_inp.weight", {2560, 512}, GgmlType::kF32},
+      {"blk.48.ffn_gate_exps.weight", {2560, 640, 512}, GgmlType::kQ8_0},
+  };
+  GgufBuilder builder;
+  AddMetadata(builder, 49, true);
+  std::uint64_t offset = 0;
+  for (const auto& t : tensors) {
+    const bool is_last = t.name == last;
+    const auto type = is_last ? last_type : t.type;
+    builder.AddTensor(t.name, t.dims, type, offset);
+    std::uint64_t elements = 1;
+    for (const auto d : t.dims)
+      elements *= d;
+    offset += (gufo::core::EncodedSizeBytes(type, elements) + 31) / 32 * 32;
+    if (is_last)
+      break;
+  }
+  return builder.Build(0);
+}
+
+// Binds `bytes` as the draft block of `trunk` and expects the rejection of
+// `tensor` in `format`, pointing at the Q8_0 sidecar.
+void ExpectDraftRejected(const std::vector<std::uint8_t>& bytes,
+                         const qfn::Config& trunk, const std::string& tensor,
+                         const std::string& format) {
+  std::string error;
+  const auto reader =
+      gufo::core::GgufReader::OpenMemory(bytes.data(), bytes.size(), &error);
+  Expect(reader != nullptr, "draft reader opens: " + error);
+  error.clear();
+  const auto bound = qfn::MtpWeights::Bind(*reader, trunk, &error);
+  Expect(!bound.has_value(), "a " + format + " " + tensor + " is rejected");
+  Expect(error.find(tensor) != std::string::npos,
+         "the rejection names " + tensor + ": " + error);
+  Expect(error.find(format) != std::string::npos,
+         "the rejection names " + format + ": " + error);
+  Expect(error.find("--mtp-model") != std::string::npos,
+         "the rejection points at --mtp-model: " + error);
+}
+
 int main() {
   // The draft block (index 48) stores its fused HC mixer weight in Q4_K
   // (the case from #1933): rejected at load, and the rejection has to carry
@@ -109,5 +180,13 @@ int main() {
          "the rejection points at --mtp-model: " + error);
   Expect(error.find("Q8_0") != std::string::npos,
          "the rejection names the Q8_0 sidecar: " + error);
+  // Trunk layers of the 2-bit files accept Q4_K dense weights and IQ routed
+  // experts; the draft block keeps the sidecar's formats only.
+  ExpectDraftRejected(
+      DraftBlockUpTo("blk.48.attn_q.weight", gufo::core::GgmlType::kQ4_K),
+      *trunk, "blk.48.attn_q.weight", "Q4_K");
+  ExpectDraftRejected(DraftBlockUpTo("blk.48.ffn_gate_exps.weight",
+                                     gufo::core::GgmlType::kIQ2_XXS),
+                      *trunk, "blk.48.ffn_gate_exps.weight", "IQ2_XXS");
   return 0;
 }

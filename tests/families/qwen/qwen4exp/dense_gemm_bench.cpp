@@ -33,6 +33,7 @@
 #include <vector>
 
 #include "src/families/qwen/qwen4exp_engine/rocm/blaslt.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/dflash2_kernels.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
 #include "src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h"
 
@@ -710,6 +711,128 @@ void RunQ8DecodeSweep(int reps) {
   }
 }
 
+// Qwen4-35B-A3B's decode projections that low-bit files store as K-quants
+// (UD-IQ2_XXS: the Q4_K SSM input stack, the Q6_K attention and output
+// projections and the vocabulary head): the Q8_0 GEMV over a Q8_0
+// re-encoding against the Q4_K and Q6_K dense GEMVs over the stored bytes,
+// weights evicted per launch as in RunQ8DecodeSweep.
+void RunKQuantDecodeSweep(int reps) {
+  struct Shape {
+    const char* name;
+    std::size_t m;
+    std::size_t k;
+  };
+  struct Format {
+    const char* name;
+    std::size_t values;  // per block
+    std::size_t bytes;   // per block
+    std::size_t scale;   // offset of the F16 block scale
+  };
+  const Shape shapes[] = {{"ssm_in", 12288, 2048},
+                          {"attn_in", 9216, 2048},
+                          {"outproj", 2048, 4096},
+                          {"head", 248320, 2048}};
+  const Format formats[] = {{"Q8_0", 32, 34, 0},
+                            {"Q4_K", 256, 144, 0},
+                            {"Q5_K", 256, 176, 0},
+                            {"Q6_K", 256, 210, 208}};
+  for (const Shape& s : shapes) {
+    auto* x = Upload(FloatActivations(std::size_t{8} * s.k, 72U));
+    void* q8 = Zeros(qwen4exp_mmq_q8_1_bytes(8, static_cast<int>(s.k)));
+    if (qwen4exp_mmq_quantize_q8_1(x, q8, 8, static_cast<int>(s.k), nullptr))
+      throw std::runtime_error("quantize");
+    auto* y = static_cast<float*>(Zeros(std::size_t{16} * s.m * sizeof(float)));
+    // The int8 WMMA route's inputs: F16 rows and its quantization scratch.
+    std::vector<std::uint8_t> half(std::size_t{16} * s.k * 2);
+    {
+      const auto values = FloatActivations(std::size_t{16} * s.k, 73U);
+      for (std::size_t i = 0; i < values.size(); ++i) {
+        const auto h = static_cast<_Float16>(values[i]);
+        std::memcpy(half.data() + 2 * i, &h, 2);
+      }
+    }
+    const auto* xh = reinterpret_cast<const _Float16*>(Upload(half));
+    void* qa = Zeros(std::size_t{16} * s.k);
+    auto* qs = static_cast<float*>(Zeros(std::size_t{16} * s.k / 32 * 4));
+    auto* xs = static_cast<float*>(Zeros(std::size_t{16} * s.k / 32 * 4));
+    auto* xs16 = static_cast<float*>(Zeros(std::size_t{16} * s.k / 16 * 4));
+    for (const Format& f : formats) {
+      const std::size_t blocks = s.m * (s.k / f.values);
+      const std::size_t bytes = blocks * f.bytes;
+      std::uint32_t seed = 71U;
+      std::vector<std::uint8_t> host(bytes + 256);
+      for (std::size_t b = 0; b < blocks; ++b) {
+        std::uint8_t* blk = host.data() + b * f.bytes;
+        for (std::size_t i = 0; i < f.bytes; ++i)
+          blk[i] = static_cast<std::uint8_t>(Next(&seed));
+        const __half d = __float2half(1.0F / 4096.0F);
+        std::memcpy(blk + f.scale, &d, 2);
+        if (f.bytes == 144 || f.bytes == 176)
+          std::memcpy(blk + 2, &d, 2);  // the K-quant minimum scale
+      }
+      const int copies = static_cast<int>(
+          std::clamp<std::size_t>((160U << 20) / bytes + 1, 2, 16));
+      std::vector<void*> w(copies);
+      for (int c = 0; c < copies; ++c)
+        w[c] = Upload(host);
+      if (f.bytes != 176)  // Q5_K has the int8 WMMA route only
+        std::printf("%-8s %-5s", s.name, f.name);
+      for (int n = 1; n <= 8 && f.bytes != 176; ++n) {
+        int next = 0;
+        const auto gemv = [&] {
+          const int m = static_cast<int>(s.m);
+          const int k = static_cast<int>(s.k);
+          const int rc =
+              f.bytes == 34 ? qwen4exp_mmq_q8_0_dense_vec_preq(
+                                  w[next], nullptr, q8, y, m, n, k, nullptr)
+              : f.bytes == 144 ? qwen4exp_mmq_q4_K_dense_vec_preq(
+                                     w[next], q8, y, m, n, k, nullptr)
+                               : qwen4exp_mmq_q6_K_dense_vec_preq(
+                                     w[next], q8, y, m, n, k, nullptr);
+          if (rc != 0)
+            throw std::runtime_error("K-quant decode");
+          next = (next + 1) % copies;
+        };
+        for (int i = 0; i < copies; ++i)
+          gemv();
+        const double ms = ColdMedianMs(gemv, [] {}, reps * copies);
+        std::printf(" %7.1f", ms * 1e3);
+      }
+      if (f.bytes != 176)
+        std::printf("  us at 1..8 rows (%zu MB)\n", bytes >> 20);
+      if (f.bytes != 34) {
+        std::printf("%-8s %-4s+", s.name, f.name);
+        for (const int n : {1, 2, 4, 8, 16}) {
+          int next = 0;
+          const int m = static_cast<int>(s.m);
+          float* out = y;
+          const auto gemv = [&](bool quantized) {
+            const void* one = w[next];
+            gufo::models::qwen4exp::d2::GemvK(
+                nullptr,
+                f.bytes == 144   ? 12
+                : f.bytes == 176 ? 13
+                                 : 14,
+                1, &one, &m, static_cast<int>(s.k), xh, &out, n, qa, qs, xs,
+                xs16, quantized, true);
+            next = (next + 1) % copies;
+          };
+          gemv(false);
+          const double ms =
+              ColdMedianMs([&] { gemv(true); }, [] {}, reps * copies);
+          std::printf(" %7.1f", ms * 1e3);
+        }
+        std::printf("  us at 1, 2, 4, 8, 16 rows, int8 WMMA (d2::GemvK)\n");
+      }
+      for (void* p : w)
+        CheckHip(hipFree(p), "hipFree");
+    }
+    CheckHip(hipFree(x), "hipFree");
+    CheckHip(hipFree(q8), "hipFree");
+    CheckHip(hipFree(y), "hipFree");
+  }
+}
+
 /// The cache-invariant Q8_0 projections over many rows (MTP prompt
 /// catch-up) and multi-session verify widths: warm medians and output hashes.
 void RunQ8WideSweep(int reps) {
@@ -762,6 +885,10 @@ int main(int argc, char** argv) try {
   }
   if (argc > 3 && std::string(argv[3]) == "q8wide") {
     RunQ8WideSweep(reps);
+    return 0;
+  }
+  if (argc > 3 && std::string(argv[3]) == "kdec") {
+    RunKQuantDecodeSweep(reps);
     return 0;
   }
   if (argc > 3 && std::string(argv[3]) == "q8dec") {
