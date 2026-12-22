@@ -157,23 +157,27 @@ std::optional<float> NemoChonkSampledScreen(
 
 /// Coupled (Gumbel-max) sampling for `sampler` (nemochonk_coupled.hpp):
 /// temperature with or without min-p, and nothing else that reads the
-/// logits (top-k, top-p, min_keep, penalties, logprobs); under a grammar or
-/// a reasoning budget (NemoChonkGuided) only with min-p. Keyed by the sampler's
-/// RNG state, which coupled selection never advances.
+/// logits (top-k, top-p, min_keep, penalties); under a grammar or a
+/// reasoning budget (NemoChonkGuided) only with min-p. With logprobs the
+/// same tokens, from whole rows (no screen), so asking for logprobs never
+/// changes the text. Keyed by the sampler's RNG state, which
+/// coupled selection never advances.
 std::optional<CoupledSampling> NemoChonkCoupled(
     const sampling::SamplerState& sampler, std::size_t vocab) {
   const auto& c = sampler.config();
-  if (!(c.temperature > 0.0F) || !std::isfinite(c.temperature) || c.logprobs ||
+  if (!(c.temperature > 0.0F) || !std::isfinite(c.temperature) ||
       c.top_k != 0 || c.top_p < 1.0F || c.min_keep > 1 ||
       c.penalties_enabled() ||
       ((c.constraint != nullptr || c.reasoning_budget != nullptr) &&
        c.min_p <= 0.0F))
     return std::nullopt;
-  const auto out = MakeCoupledSampling(
+  auto out = MakeCoupledSampling(
       sampler.rng_state(), c.temperature, c.min_p,
       static_cast<std::uint32_t>(std::min<std::size_t>(vocab, Config::kVocab)));
   if (!std::isfinite(out.delta) && c.min_p > 0.0F)
     return std::nullopt;
+  if (c.logprobs)
+    out.screen.reset();
   return out;
 }
 
@@ -195,10 +199,13 @@ std::optional<Guided> NemoChonkGuided(const sampling::SamplerState& sampler,
 }
 
 /// The sampler the core verifier runs a coupled or guided step with: greedy,
-/// so it compares each draft with its row's prediction (the pick).
-sampling::SamplerState CoupledVerifierSampler() {
+/// so it compares each draft with its row's prediction (the pick), and with
+/// the request's logprobs count.
+sampling::SamplerState CoupledVerifierSampler(
+    std::optional<std::uint32_t> logprobs = std::nullopt) {
   sampling::SamplingConfig g;
   g.seed = 0;
+  g.logprobs = logprobs;
   return sampling::SamplerState(g);
 }
 
@@ -841,9 +848,17 @@ public:
           Advance(st, steps[i].selections.front().token);
           continue;
         }
+        // A guided step's tree reports no logprobs: one token at a time.
+        if (working[i].config().logprobs &&
+            NemoChonkGuided(working[i], tok_->VocabSize())) {
+          Advance(st, steps[i].selections.front().token);
+          continue;
+        }
         budgets[i] = static_cast<std::uint32_t>(budget);
         current[i][0] =
             static_cast<sampling::TokenId>(steps[i].selections.front().token);
+        verifier_samplers[i] =
+            CoupledVerifierSampler(working[i].config().logprobs);
         spec.push_back(i);
       } catch (...) {
         steps[i].failure = std::current_exception();
@@ -921,7 +936,11 @@ public:
   [[nodiscard]] g::TextDecodeStep DecodeStep(
       g::TextRunnerState& state, std::size_t max_tokens,
       sampling::SamplerState& sampler) const override {
-    if (!spec_ || max_tokens < 2)
+    // A guided step's tree reports no logprobs: such requests decode one
+    // token at a time.
+    if (!spec_ || max_tokens < 2 ||
+        (sampler.config().logprobs &&
+         NemoChonkGuided(sampler, tok_->VocabSize())))
       return g::TextModelRunner::DecodeStep(state, max_tokens, sampler);
     auto& st = Require(state);
     g::TextDecodeStep step;
@@ -945,7 +964,8 @@ public:
           st.executor->SetGuided(guided, working);
           st.drafter->SetCoupled(coupled);
           st.drafter->SetGuided(guided, working);
-          if (coupled || guided ||
+          // The tree reports no logprobs.
+          if (((coupled || guided) && !working.config().logprobs) ||
               (working.config().can_use_unmodified_argmax() &&
                !working.config().logprobs))
             tree = st.executor->TryVerifyGreedyTree(
@@ -955,7 +975,7 @@ public:
             result = std::move(*tree);
           } else {
             st.executor->SetSampledScreen(NemoChonkSampledScreen(working));
-            auto greedy = CoupledVerifierSampler();
+            auto greedy = CoupledVerifierSampler(working.config().logprobs);
             result = st.verifier->VerifyStep(
                 current, static_cast<std::uint32_t>(st.session().position()),
                 current[0], tok_->eos_id(), static_cast<std::uint32_t>(budget),
@@ -1149,10 +1169,16 @@ private:
     if (const auto g = NemoChonkGuided(sampler, tok_->VocabSize());
         g && logits == st.session().logits()) {
       st.decode_screen = g->screen;
-      return Selection(st,
-                       static_cast<g::TextRunnerToken>(GuidedSelect(
-                           e, st.session(), *picker_, *g, sampler)),
-                       {});
+      const auto token = static_cast<g::TextRunnerToken>(
+          GuidedSelect(e, st.session(), *picker_, *g, sampler));
+      if (!sampler.config().logprobs)
+        return Selection(st, token, {});
+      if (st.session().logits_screened())
+        e.FullLogits(st.session());
+      return Selection(
+          st, token,
+          sampling::CollectLogprobs(HostLogits(st, st.session().logits()),
+                                    token, sampler.config().logprobs));
     }
     st.decode_screen = NemoChonkDecodeScreen(sampler);
     // Coupled sampling: the row's coupled pick for this position, on the
@@ -1166,8 +1192,15 @@ private:
       float value = 0.0F;
       picker_->Pick(e.stream(), logits, 1, &pos, *c, &id, &value);
       if (id >= 0 && static_cast<std::size_t>(id) < tok_->VocabSize() &&
-          std::isfinite(value))
-        return Selection(st, static_cast<g::TextRunnerToken>(id), {});
+          std::isfinite(value)) {
+        const auto token = static_cast<g::TextRunnerToken>(id);
+        if (!sampler.config().logprobs)
+          return Selection(st, token, {});
+        return Selection(
+            st, token,
+            sampling::CollectLogprobs(HostLogits(st, logits), token,
+                                      sampler.config().logprobs));
+      }
     }
     // Greedy without logprobs: the device argmax, when the sampler (grammar,
     // penalties, a forced budget end) accepts it.
