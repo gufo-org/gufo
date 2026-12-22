@@ -1068,6 +1068,9 @@ bool Executor::MixerInput(const DeviceLayer& l, std::uint32_t il,
       l.ssm_alpha_beta.type == GgmlType::kF16 &&
       l.ssm_alpha_beta.cols == l.ssm_in.cols && !HasMixerInputLora(l);
   mix_next_ = l.linear ? &l.ssm_in : &l.attn_qkv;
+  // The mixer's own small reads leave DRAM idle in one-token steps.
+  if (rows == 1)
+    Prefetch(rows, mix_next_, kPrefetchInputBytes);
   const bool ok = HcMix(l.hc_attn, s_.res, normed, s_.mixed, s_.inject, rows,
                         error_msg, half_only);
   mix_next_ = nullptr;

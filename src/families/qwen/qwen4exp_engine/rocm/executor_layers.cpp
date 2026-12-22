@@ -718,15 +718,9 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
           c.rms_eps,
           1.0F / static_cast<float>(c.hc_count)};
       if (mix_next_ != nullptr && !mix_next_->empty()) {
-        // The rows the next projection reads (its 12.25-bit copy).
-        const bool c12 = mix_next_->c12 != nullptr;
-        mix.next = c12 ? mix_next_->c12 : mix_next_->data;
+        mix.next = mix_next_->c12 != nullptr ? mix_next_->c12 : mix_next_->data;
         mix.next_bytes =
-            std::min(kMixNextBytes, c12 ? std::size_t{mix_next_->rows} *
-                                              mix_next_->cols / 32 *
-                                              kC12BlockBytes
-                                        : WeightBytes(*mix_next_)) /
-            16 * 16;
+            std::min(kMixNextBytes, DecodeWeightBytes(*mix_next_)) / 16 * 16;
       }
       mix.steer = p.steer;
       if (p.moe) {
@@ -1301,6 +1295,9 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
       }
     }
     const auto& w = l.ssm_in;
+    if (project_output && PrefetchOutputEarly(w, n_tokens))
+      Prefetch(n_tokens, &l.hc_ffn.down, kPrefetchMixerBytes, &l.ssm_out,
+               kPrefetchOutputBytes);
     qkv_stride = z_stride = w.rows;
     if (!projections_ready && !convolved) {
       // Only the epilogue needs Z. Keep a compact [QKV | Z prefix]
@@ -1357,7 +1354,7 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
   }
   if (!projections_ready && !convolved)
     AddMixerInputs(l, x, n_tokens, LoraRegime(n_tokens));
-  if (project_output)
+  if (project_output && !PrefetchOutputEarly(l.ssm_in, n_tokens))
     Prefetch(n_tokens, &l.hc_ffn.down, kPrefetchMixerBytes, &l.ssm_out,
              kPrefetchOutputBytes);
   // GatedDeltaNet runs a decode pass's alpha/beta projection itself, inside
@@ -1617,6 +1614,10 @@ bool Executor::DefaultAttention(
   // Usually the fused indexer runs beside the projections. On Halo, put
   // QKV on the side instead so it also overlaps selection and compaction.
   // Projected rows still use fusion, but have no projection to overlap.
+  const bool early = !sparse && PrefetchOutputEarly(l.attn_qkv, n_tokens);
+  if (project_output && early)
+    Prefetch(n_tokens, &l.hc_ffn.down, kPrefetchMixerBytes, &l.attn_out,
+             kPrefetchOutputBytes);
   const bool overlap =
       fused_indexer && !projections_ready && decode_overlap_ && !side_pending_;
   // Require producer-written Q8_1 rows so neither branch stages x. Honor
@@ -1719,7 +1720,7 @@ bool Executor::DefaultAttention(
     UnpackQGate(s_.qg, 2 * heads.AttentionQDim(), s_.q, s_.attn_gate, nullptr,
                 nullptr, n_tokens, heads.attn, heads.attn_dim, 0, stream_);
   }
-  if (project_output && !sparse)
+  if (project_output && !sparse && !early)
     Prefetch(n_tokens, &l.hc_ffn.down, kPrefetchMixerBytes, &l.attn_out,
              kPrefetchOutputBytes);
   if (!prepared) {
@@ -2442,7 +2443,19 @@ std::size_t WeightBytes(const DeviceTensor& w) {
   }
 }
 
+/// Bytes a decode step reads of a dense weight: decode widths read a BF16
+/// projection's 12.25-bit copy (SmallGemmC12).
+std::size_t DecodeWeightBytes(const DeviceTensor& w) {
+  return w.c12 != nullptr ? std::size_t{w.rows} * w.cols / 32 * kC12BlockBytes
+                          : WeightBytes(w);
+}
+
 }  // namespace executor_detail
+
+bool Executor::PrefetchOutputEarly(const DeviceTensor& input,
+                                   std::uint32_t n_tokens) {
+  return n_tokens == 1 && DecodeWeightBytes(input) <= kPrefetchEarlyBytes;
+}
 
 void Executor::Prefetch(std::uint32_t n_tokens, const DeviceTensor* a,
                         std::size_t a_bytes, const DeviceTensor* b,
@@ -2453,15 +2466,10 @@ void Executor::Prefetch(std::uint32_t n_tokens, const DeviceTensor* a,
   for (auto [w, bytes] : {std::pair{a, a_bytes}, std::pair{b, b_bytes}}) {
     if (w == nullptr || w->empty() || bytes == 0)
       continue;
-    // Decode widths read a projection's 12.25-bit copy (SmallGemmC12).
-    const bool c12 = w->c12 != nullptr;
-    const std::size_t total =
-        c12 ? std::size_t{w->rows} * w->cols / 32 * kC12BlockBytes
-            : WeightBytes(*w);
-    bytes = std::min(bytes, total) / 16 * 16;
+    bytes = std::min(bytes, DecodeWeightBytes(*w)) / 16 * 16;
     if (bytes == 0)
       continue;
-    ranges.data[ranges.count] = c12 ? w->c12 : w->data;
+    ranges.data[ranges.count] = w->c12 != nullptr ? w->c12 : w->data;
     ranges.bytes[ranges.count++] = bytes;
   }
   if (ranges.count == 0)
@@ -2469,7 +2477,8 @@ void Executor::Prefetch(std::uint32_t n_tokens, const DeviceTensor* a,
   if (hipEventRecord(prefetch_fork_, stream_) != hipSuccess ||
       hipStreamWaitEvent(prefetch_stream_, prefetch_fork_, 0) != hipSuccess)
     return;
-  PrefetchRangesKernelLaunch(ranges, kPrefetchBlocks, prefetch_stream_);
+  PrefetchRangesKernelLaunch(
+      ranges, config().hidden_size / kPrefetchBlockHidden, prefetch_stream_);
   prefetch_pending_ = true;
 }
 
@@ -2482,14 +2491,10 @@ void Executor::PrefetchStep() const {
   const auto add = [&](const DeviceTensor* w, std::size_t bytes) {
     if (w == nullptr || w->empty() || ranges.count == PrefetchRanges::kMax)
       return;
-    const bool c12 = w->c12 != nullptr;
-    const std::size_t total =
-        c12 ? std::size_t{w->rows} * w->cols / 32 * kC12BlockBytes
-            : WeightBytes(*w);
-    bytes = std::min(bytes, total) / 16 * 16;
+    bytes = std::min(bytes, DecodeWeightBytes(*w)) / 16 * 16;
     if (bytes == 0)
       return;
-    ranges.data[ranges.count] = c12 ? w->c12 : w->data;
+    ranges.data[ranges.count] = w->c12 != nullptr ? w->c12 : w->data;
     ranges.bytes[ranges.count++] = bytes;
   };
   add(&l.hc_attn.down, kStepPrefetchMixerBytes);

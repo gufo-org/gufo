@@ -1324,14 +1324,27 @@ namespace {
 
 __global__ __launch_bounds__(256) void PrefetchRangesKernel(
     PrefetchRanges ranges, unsigned* sink) {
+  // Eight loads per thread in flight: a few blocks then stream at the rate
+  // DRAM has left, and leave the compute units to the pass's own kernels.
+  constexpr int kLoads = 8;
+  const std::size_t stride = std::size_t{gridDim.x} * blockDim.x;
   unsigned acc = 0;
   for (int r = 0; r < ranges.count; ++r) {
     const auto* p = static_cast<const uint4*>(ranges.data[r]);
     const std::size_t n = ranges.bytes[r] / sizeof(uint4);
-    for (std::size_t i = std::size_t{blockIdx.x} * blockDim.x + threadIdx.x;
-         i < n; i += std::size_t{gridDim.x} * blockDim.x) {
+    std::size_t i = std::size_t{blockIdx.x} * blockDim.x + threadIdx.x;
+    for (; i + (kLoads - 1) * stride < n; i += kLoads * stride) {
+      uint4 v[kLoads];
+#pragma unroll
+      for (int k = 0; k < kLoads; ++k)
+        v[k] = p[i + k * stride];
+#pragma unroll
+      for (int k = 0; k < kLoads; ++k)
+        acc ^= v[k].x ^ v[k].w;
+    }
+    for (; i < n; i += stride) {
       const uint4 v = p[i];
-      acc ^= v.x ^ v.y ^ v.z ^ v.w;
+      acc ^= v.x ^ v.w;
     }
   }
   // Keeps the loads; never true in practice, and sink is null.

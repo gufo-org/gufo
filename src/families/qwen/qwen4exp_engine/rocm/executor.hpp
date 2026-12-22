@@ -1151,6 +1151,10 @@ private:
   void Prefetch(std::uint32_t n_tokens, const DeviceTensor* a,
                 std::size_t a_bytes, const DeviceTensor* b = nullptr,
                 std::size_t b_bytes = 0) const;
+  /// Whether a pass prefetches a layer's output projection beside its
+  /// `input` projection (kPrefetchEarlyBytes).
+  [[nodiscard]] static bool PrefetchOutputEarly(const DeviceTensor& input,
+                                                std::uint32_t n_tokens);
   /// Orders the main stream after the queued prefetches.
   void JoinPrefetch() const;
   /// Expands a live BF16 residual (`rows` rows of s_) back to s_.res.
