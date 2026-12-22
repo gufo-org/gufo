@@ -400,7 +400,8 @@ speed measurement either.
 Gufo: `gufo serve llm --think off --max-pending-per-client 8`, greedy, seed
 1; the driver sets `--sessions 1` for single-user tables and `--sessions C`
 (llama.cpp `-np C -c 4096·C`) for concurrency tables, and attaches `--mmproj`
-only for the image-encoder table. The sweep parameters are identical across
+for the image-encoder table, or for every table of a variant whose `requires`
+lists `mmproj` (LFM3-VL serves only with its projector). The sweep parameters are identical across
 the three models so the documents stay comparable.
 
 Tables (append `-<quant>` for several quantizations, e.g. `single-ar-q4`);
