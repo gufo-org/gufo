@@ -3885,12 +3885,13 @@ std::size_t ComponentTextCache::Lease::PublishSnapshot(
     return 0;
   auto retain = impl_->Retain(tokens);
   retain.preserve_source = preserve;
-  const bool admitted = [&] {
+  impl_->cache->events.Describe(component->checkpoint->Id(), impl_->input);
+  bool admitted;
+  {
     const std::lock_guard lock(impl_->cache->mutex);
-    impl_->cache->events.Describe(component->checkpoint->Id(), impl_->input);
-    return impl_->cache->retention.Admit(retain,
-                                         [&] { return component->checkpoint; });
-  }();
+    admitted = impl_->cache->retention.Admit(
+        retain, [&] { return component->checkpoint; });
+  }
   impl_->cache->DrainDemotion();
   if (!admitted)
     return 0;
