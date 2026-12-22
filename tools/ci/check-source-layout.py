@@ -13,8 +13,9 @@
   own tree, and the shared test directories in NOT_MIRRORED are exempt.
 - File size: a source over the line limit must not grow. Files that were over
   it are listed in the baseline with their current length as their cap. C++
-  tests under tests/ count too (vendored code does not), so a suite is split
-  by topic before it becomes a monolith.
+  tests under tests/ and src/models/<model>/tests/ count too, even though the
+  rest of src/models/ is excluded (vendored code does not), so a suite is
+  split by topic before it becomes a monolith.
 
 Duplicate names and file size are ratchets: the baseline only records what
 existed, so only regressions fail. A moved file fails at its new path until
@@ -88,6 +89,13 @@ def excluded(path, prefixes):
     return any(path.startswith(prefix) for prefix in prefixes)
 
 
+def model_test(path):
+    """A C++ test source of a model, under src/models/<model>/tests/."""
+    parts = Path(path).parts
+    return (len(parts) > 4 and parts[:2] == ("src", "models") and parts[3] == "tests"
+            and Path(path).suffix in CPP and "vendor" not in parts)
+
+
 def language_mixing(sources):
     """Directories that directly hold both Rust and C++ sources."""
     languages = collections.defaultdict(set)
@@ -143,7 +151,7 @@ def size_violations(root, sources, baseline):
     limit, caps = rules["limit"], rules["caps"]
     violations, notes = [], []
     for path in sorted(sources):
-        if excluded(path, rules["exclude"]):
+        if excluded(path, rules["exclude"]) and not model_test(path):
             continue
         lines = line_count(root, path)
         cap = caps.get(path, limit)

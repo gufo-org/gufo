@@ -81,13 +81,15 @@ class SourceLayoutTest(unittest.TestCase):
             "src/core/new.cpp": twelve,         # uncapped: over the limit
             "src/core/small.cpp": eight,
             "src/models/m/kernels.cpp": "x\n" * 50,  # excluded
+            "src/models/m/tests/big_test.cpp": twelve,  # a model's test: counted
         })
         rules = baseline(caps={"src/cli/big.cpp": 11, "src/core/fine.cpp": 12,
                                "src/core/moved.cpp": 20})
         violations, notes = LAYOUT.size_violations(
             root, set(LAYOUT.tracked_sources(root)), rules)
         self.assertEqual([violation.split(":")[0] for violation in violations],
-                         ["src/cli/big.cpp", "src/core/new.cpp"])
+                         ["src/cli/big.cpp", "src/core/new.cpp",
+                          "src/models/m/tests/big_test.cpp"])
         self.assertIn("its cap is 11 lines", violations[0])
         self.assertIn("new files must stay within 10 lines", violations[1])
         self.assertEqual(len(notes), 1)
