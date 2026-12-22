@@ -15,8 +15,8 @@ namespace {
 /// The row field of an entry the last launch did not write.
 constexpr std::uint32_t kNoRow = 0xFFFFFFFFU;
 constexpr std::size_t kKeptEntries = QWEN4EXP_MMQ_SCREEN_KEPT;
-/// Mask slots: a session's quiet tokens, then grammar masks.
-constexpr std::size_t kQuietSlots = 1;
+/// Mask slots: each session's quiet tokens, then grammar masks.
+constexpr std::size_t kQuietSlots = kScreenRows;
 
 /// Largest first, equal ones by token.
 void SortEntries(std::vector<sampling::LogitCandidate>& entries) {
@@ -75,62 +75,91 @@ bool Executor::UploadScreenMask(std::size_t slot, std::string* error) const {
       "screen mask upload", error);
 }
 
-bool Executor::PrepareScreen(Session& session, const ScreenPlan& plan,
+bool Executor::PrepareScreen(std::span<const ScreenItem> items,
+                             qwen4exp_mmq_screen_selection* selections,
                              std::string* error) const {
   const std::uint32_t vocab = config().vocab_size;
   const std::size_t words = (std::size_t{vocab} + 31) / 32;
-  if (session.screen_inputs_ == nullptr &&
-      !Check(hip::AllocateDevice(&session.screen_inputs_,
-                                 qwen4exp_mmq_q8_1_bytes(
-                                     static_cast<int>(kScreenRows),
-                                     static_cast<int>(config().hidden_size))),
-             "screened head inputs", error))
-    return false;
-  // The masks are stream-ordered before the pass, whose graph reads them.
-  if (!plan.quiet.empty()) {
-    std::fill_n(screen_masks_host_, words, 0U);
-    for (const auto token : plan.quiet) {
-      if (token < 0 || static_cast<std::uint32_t>(token) >= vocab) {
-        AssignError(error, "token out of range");
-        return false;
-      }
-      screen_masks_host_[token / 32] |= 1U << (token % 32);
-    }
-    if (!UploadScreenMask(0, error))
-      return false;
-  }
   ++screen_plans_;
-  for (std::size_t i = 0; i < plan.rows.size(); ++i) {
-    const auto& row = plan.rows[i];
-    auto& selection = control_host_->screen[i];
-    selection = {row.top, plan.quiet.empty() ? -1 : 0, -1};
-    screen_allowed_[i] = row.allowed;
-    if (row.allowed != nullptr) {
-      auto slot =
-          std::ranges::find(screen_slots_, row.allowed, &ScreenSlot::mask);
-      if (slot == screen_slots_.end()) {
-        // More slots than a pass has rows: the oldest is not one of its.
-        slot = std::ranges::min_element(screen_slots_, {}, &ScreenSlot::used);
-        const auto index = kQuietSlots + static_cast<std::size_t>(
-                                             slot - screen_slots_.begin());
-        const auto count = std::min(row.allowed->words.size(), words);
-        auto* staged = screen_masks_host_ + index * words;
-        std::copy_n(row.allowed->words.begin(), count, staged);
-        std::fill(staged + count, staged + words, 0U);
-        slot->mask = nullptr;
-        if (!UploadScreenMask(index, error))
+  screen_copies_.clear();
+  std::uint32_t first = 0;
+  for (std::size_t quiet = 0; quiet < items.size(); ++quiet) {
+    auto& session = *items[quiet].session;
+    const auto& plan = *items[quiet].plan;
+    if (session.screen_inputs_ == nullptr &&
+        !Check(hip::AllocateDevice(&session.screen_inputs_,
+                                   qwen4exp_mmq_q8_1_bytes(
+                                       static_cast<int>(kScreenRows),
+                                       static_cast<int>(config().hidden_size))),
+               "screened head inputs", error))
+      return false;
+    const auto rows = static_cast<std::uint32_t>(plan.rows.size());
+    screen_copies_.push_back({session.screen_inputs_, first, rows});
+    // The masks are stream-ordered before the pass, whose graph reads them.
+    if (!plan.quiet.empty()) {
+      auto* staged = screen_masks_host_ + quiet * words;
+      std::fill_n(staged, words, 0U);
+      for (const auto token : plan.quiet) {
+        if (token < 0 || static_cast<std::uint32_t>(token) >= vocab) {
+          AssignError(error, "token out of range");
           return false;
-        slot->mask = row.allowed;
+        }
+        staged[token / 32] |= 1U << (token % 32);
       }
-      slot->used = screen_plans_;
-      selection.allowed = static_cast<std::int32_t>(
-          kQuietSlots + static_cast<std::size_t>(slot - screen_slots_.begin()));
+      if (!UploadScreenMask(quiet, error))
+        return false;
     }
-    // The launch leaves the entries it does not need as they are.
-    auto* kept = screen_kept_host_ + i * kKeptEntries;
-    std::fill_n(kept, screen_used_[i], qwen4exp_mmq_screen_entry{kNoRow, 0});
-    screen_used_[i] = kKeptEntries;
+    const std::int32_t slot =
+        plan.quiet.empty() ? -1 : static_cast<std::int32_t>(quiet);
+    for (const auto& row : plan.rows)
+      if (!PrepareScreenRow(first++, row, slot, selections, error))
+        return false;
   }
+  return true;
+}
+
+void Executor::FinishScreen(std::span<const ScreenItem> items) const {
+  ++screen_passes_;
+  screened_rows_ = 0;
+  for (const auto& item : items) {
+    item.session->screen_pass_ = screen_passes_;
+    screened_rows_ += static_cast<std::uint32_t>(item.plan->rows.size());
+  }
+}
+
+bool Executor::PrepareScreenRow(std::uint32_t i, const ScreenPlan::Row& row,
+                                std::int32_t quiet,
+                                qwen4exp_mmq_screen_selection* selections,
+                                std::string* error) const {
+  const std::size_t words = (std::size_t{config().vocab_size} + 31) / 32;
+  auto& selection = selections[i];
+  selection = {row.top, quiet, -1};
+  screen_allowed_[i] = row.allowed;
+  if (row.allowed != nullptr) {
+    auto slot =
+        std::ranges::find(screen_slots_, row.allowed, &ScreenSlot::mask);
+    if (slot == screen_slots_.end()) {
+      // More slots than a pass has rows: the oldest is not one of its.
+      slot = std::ranges::min_element(screen_slots_, {}, &ScreenSlot::used);
+      const auto index =
+          kQuietSlots + static_cast<std::size_t>(slot - screen_slots_.begin());
+      const auto count = std::min(row.allowed->words.size(), words);
+      auto* staged = screen_masks_host_ + index * words;
+      std::copy_n(row.allowed->words.begin(), count, staged);
+      std::fill(staged + count, staged + words, 0U);
+      slot->mask = nullptr;
+      if (!UploadScreenMask(index, error))
+        return false;
+      slot->mask = row.allowed;
+    }
+    slot->used = screen_plans_;
+    selection.allowed = static_cast<std::int32_t>(
+        kQuietSlots + static_cast<std::size_t>(slot - screen_slots_.begin()));
+  }
+  // The launch leaves the entries it does not need as they are.
+  auto* kept = screen_kept_host_ + i * kKeptEntries;
+  std::fill_n(kept, screen_used_[i], qwen4exp_mmq_screen_entry{kNoRow, 0});
+  screen_used_[i] = kKeptEntries;
   return true;
 }
 
@@ -149,11 +178,14 @@ bool Executor::ScreenedHead(std::uint32_t rows, float* bounds,
   }
   const int n = static_cast<int>(rows);
   const int k = static_cast<int>(head.cols);
-  if (!Check(
-          hipMemcpyAsync(screen_inputs_, q.data, qwen4exp_mmq_q8_1_bytes(n, k),
-                         hipMemcpyDeviceToDevice, stream_),
-          "screened head inputs", error))
-    return false;
+  const std::size_t stride = qwen4exp_mmq_q8_1_bytes(1, k);
+  for (const auto& copy : screen_copies_)
+    if (!Check(hipMemcpyAsync(
+                   copy.to,
+                   static_cast<const std::uint8_t*>(q.data) + copy.row * stride,
+                   copy.rows * stride, hipMemcpyDeviceToDevice, stream_),
+               "screened head inputs", error))
+      return false;
   const auto screen = model_->output_q6k().empty()
                           ? qwen4exp_mmq_q8_0p_screen_head_preq
                           : qwen4exp_mmq_q6_Kp_screen_head_preq;
@@ -197,19 +229,6 @@ bool Executor::PlanarHeadRows(const void* x_q8, float* out, std::uint32_t rows,
     return true;
   AssignError(error, "output head projection failed");
   return false;
-}
-
-bool Executor::UnscreenRows(std::string* error) const {
-  if (screened_rows_ == 0)
-    return true;
-  // One launch over every row: each row of the vector route is the same at
-  // any width.
-  if (!PlanarHeadRows(screened_inputs_, s_.logits, screened_rows_, stream_,
-                      error))
-    return false;
-  screened_rows_ = 0;
-  screened_inputs_ = nullptr;
-  return true;
 }
 
 const void* Executor::ScreenedInput(const Session& session, std::uint64_t pass,

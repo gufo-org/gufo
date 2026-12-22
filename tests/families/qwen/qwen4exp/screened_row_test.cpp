@@ -18,10 +18,12 @@
 #include <utility>
 #include <vector>
 
+#include "src/families/qwen/qwen4exp_engine/mask_builder.hpp"
 #include "src/runtime/constraint/json_constraint.hpp"
 
 namespace {
 using gufo::models::qwen4exp::kMaxScreenTop;
+using gufo::models::qwen4exp::MaskBuilder;
 using gufo::models::qwen4exp::PlanScreen;
 using gufo::models::qwen4exp::ScreenedArgmax;
 using gufo::models::qwen4exp::ScreenedDistribution;
@@ -189,7 +191,7 @@ bool Same(const SamplerState& sampler, const ScreenedRow& row,
   return true;
 }
 
-Counts Trial(bool greedy, bool constrained) {
+Counts Trial(MaskBuilder& masks, bool greedy, bool constrained) {
   const std::size_t vocab = 96 + Below(900);
   auto config = Config(greedy);
   if (constrained)
@@ -219,8 +221,14 @@ Counts Trial(bool greedy, bool constrained) {
     const auto plan = PlanScreen(sampler, chain);
     Require(plan.has_value() && plan->rows.size() == chain.size(),
             "a servable selection has no plan");
+    Require(constrained || !plan->unmasked, "a mask without a grammar");
+    const bool built = plan->unmasked && Chance(2);
+    if (built)
+      masks.Build(sampler, chain).wait();
     for (std::size_t i = 0; i < chain.size(); ++i) {
       sampler.Accept(static_cast<TokenId>(chain[i]));
+      Require(!built || sampler.CachedConstraintBitmask() != nullptr,
+              "a queued mask was not built");
       const auto logits = Logits(vocab);
       auto row = Screen(logits, *plan, i);
       ++counts.rows;
@@ -270,11 +278,12 @@ void Refusals() {
 int main() {
   try {
     Refusals();
+    MaskBuilder masks;
     for (const bool constrained : {false, true})
       for (const bool greedy : {false, true}) {
         Counts total;
         for (int trial = 0; trial < 300; ++trial) {
-          const auto counts = Trial(greedy, constrained);
+          const auto counts = Trial(masks, greedy, constrained);
           total.rows += counts.rows;
           total.screened += counts.screened;
           total.allowed += counts.allowed;

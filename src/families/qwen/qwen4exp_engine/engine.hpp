@@ -21,6 +21,7 @@
 #include "src/families/qwen/draft_vocab/draft_vocab.hpp"
 #include "src/families/qwen/qwen4exp_engine/dflash2.hpp"
 #include "src/families/qwen/qwen4exp_engine/dflash2_policy.hpp"
+#include "src/families/qwen/qwen4exp_engine/mask_builder.hpp"
 #include "src/families/qwen/qwen4exp_engine/mtp_policy.hpp"
 #include "src/families/qwen/qwen4exp_engine/screened_row.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
@@ -268,6 +269,7 @@ private:
   std::unique_ptr<rocm::Executor> executor_;
   std::shared_ptr<qwen::vision::Encoder> vision_;
   MtpBatchController batch_policy_;
+  MaskBuilder mask_builder_;
   /// MTP drafts may use the small head (draft_vocab.hpp).
   bool draft_subset_{false};
   /// Special tokens at the start of every session's draft table.
@@ -632,8 +634,10 @@ private:
   mutable std::uint64_t logits_screened_{0};
   std::uint32_t logits_screened_row_{0};
   ScreenedRow screened_row_;
-  /// Row `row` of `pass` (0: not screened) becomes the frontier.
-  void KeepScreenedRow(std::uint64_t pass, std::uint32_t row);
+  /// This session's row `row` of `pass` (0: not screened), `offset` rows into
+  /// a batch, becomes the frontier.
+  void KeepScreenedRow(std::uint64_t pass, std::uint32_t row,
+                       std::uint32_t offset = 0);
   /// `select`'s choice from `screened`, row `row` of screened pass `pass`, or
   /// from the logits of the tokens the grammar allows; nullopt when only the
   /// full row decides.
@@ -646,6 +650,12 @@ private:
   /// Select()'s token when the frontier is a screened row that decides it.
   [[nodiscard]] std::optional<std::int32_t> SelectScreened(
       sampling::SamplerState& sampler) const;
+  /// The screen plan of the rows after each token of `chain` (PlanScreen);
+  /// starts building the grammar masks it lacks.
+  [[nodiscard]] std::optional<ScreenPlan> PlanSelections(
+      const sampling::SamplerState& sampler,
+      std::span<const std::int32_t> chain);
+  std::shared_future<void> masks_built_;  ///< those masks
   /// ExpectSelection's plan for the next evaluated token.
   std::optional<ScreenPlan> expected_selection_;
   /// Replaces a screened logits_ row with the full head's; true when it is

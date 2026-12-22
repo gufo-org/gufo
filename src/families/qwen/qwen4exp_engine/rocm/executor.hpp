@@ -571,8 +571,8 @@ public:
   /// `screen` says what the caller reads of each logit row: a decode-sized
   /// pass may then screen the head (DeviceModel::head_planar), which leaves
   /// `logits` as it is. ScreenedPass() then names the pass, ReadScreenedRow
-  /// returns its rows and FullHeadRow a row's full logits.
-  /// ReadVerificationRows always returns full rows.
+  /// returns its rows and FullHeadRow a row's full logits; nothing else
+  /// reads them.
   [[nodiscard]] bool Forward(
       Session& session, std::span<const std::int32_t> tokens,
       std::uint32_t n_logits, float* logits, ForwardMode mode,
@@ -580,12 +580,12 @@ public:
       std::span<PrefillCheckpoint* const> checkpoints = {},
       std::span<const std::int32_t> next = {},
       const ScreenPlan* screen = nullptr) const;
-  /// The number of the last Forward if its logit rows were screened, else 0.
+  /// The number of the last pass if its logit rows were screened, else 0.
   /// Every Forward, ForwardWide or batch pass resets it.
   [[nodiscard]] std::uint64_t ScreenedPass() const noexcept {
     return screened_rows_ != 0 ? screen_passes_ : 0;
   }
-  /// Logit row `row` of the last Forward, a screened one.
+  /// Logit row `row` of the last pass, a screened one (in batch order).
   [[nodiscard]] ScreenedRow ReadScreenedRow(std::uint32_t row) const;
   /// Row `row` of `session`'s screened pass `pass` with exactly the tokens of
   /// `mask`, or an incomplete one when they are more than it holds.
@@ -654,10 +654,12 @@ public:
     Session* session;
     std::span<const std::int32_t> tokens;
     bool speculative;
+    const ScreenPlan* screen{nullptr};  ///< as Forward's
   };
   /// Packs independent decode chains for shared projections. Every chain
   /// keeps its own recurrent/KV state and the decode arithmetic (<=8 rows).
-  /// Logit rows remain in batch order until SelectBatchLogits is called.
+  /// Logit rows remain in batch order until SelectBatchLogits is called, or
+  /// are screened (ScreenedPass) when every item has a plan and they are few.
   [[nodiscard]] bool ForwardBatch(std::span<const BatchItem> items,
                                   std::string* error_msg) const;
   [[nodiscard]] bool SelectBatchLogits(std::uint32_t offset, std::uint32_t rows,
@@ -1011,15 +1013,12 @@ private:
   /// The planar head's full logits of `rows` quantized rows.
   bool PlanarHeadRows(const void* x_q8, float* out, std::uint32_t rows,
                       hipStream_t stream, std::string* error) const;
-  /// Rewrites the screened rows of the last Forward in s_.logits with the
-  /// full head's logits (ReadVerificationRows).
-  bool UnscreenRows(std::string* error) const;
   /// The screen's scratch words and one full row of logits (FullHeadRow);
   /// null without a head screen.
   void* screen_scratch_{nullptr};
   float* screen_row_{nullptr};
   /// Row masks on the device (read by the pass's graph) and in pinned
-  /// staging: the session's quiet tokens, then a cache of grammar masks.
+  /// staging: each session's quiet tokens, then a cache of grammar masks.
   unsigned* screen_masks_{nullptr};
   unsigned* screen_masks_host_{nullptr};
   struct ScreenSlot {
@@ -1041,22 +1040,37 @@ private:
   ScreenList* screen_list_{nullptr};
   bool AllocateScreen(std::vector<void*>& buffers, std::string* error);
   bool UploadScreenMask(std::size_t slot, std::string* error) const;
-  /// Sets the control block's selections and the masks and rows of a
-  /// screened pass.
-  bool PrepareScreen(Session& session, const ScreenPlan& plan,
+  /// A session of a screened pass: its rows follow the previous one's.
+  struct ScreenItem {
+    Session* session;
+    const ScreenPlan* plan;
+  };
+  /// Sets `selections` (a pass's control block) and the masks, rows and input
+  /// copies of a screened pass.
+  bool PrepareScreen(std::span<const ScreenItem> items,
+                     qwen4exp_mmq_screen_selection* selections,
                      std::string* error) const;
+  bool PrepareScreenRow(std::uint32_t i, const ScreenPlan::Row& row,
+                        std::int32_t quiet,
+                        qwen4exp_mmq_screen_selection* selections,
+                        std::string* error) const;
+  /// Numbers the completed pass, whose rows are then readable.
+  void FinishScreen(std::span<const ScreenItem> items) const;
   /// TargetHead of a screened pass; `bounds` is its scratch row per input.
   bool ScreenedHead(std::uint32_t rows, float* bounds,
                     std::string* error) const;
-  /// The pass being recorded screens its head into these inputs, with these
-  /// selections (TargetHead).
-  mutable void* screen_inputs_{nullptr};
+  /// The pass being recorded screens its head with these selections and
+  /// keeps its inputs for each session (TargetHead).
   mutable const qwen4exp_mmq_screen_selection* screen_selections_{nullptr};
-  /// Screened passes so far, and the logit rows of the last Forward if it was
-  /// one (else 0) with its session's inputs.
+  struct ScreenInputs {
+    void* to;
+    std::uint32_t row, rows;
+  };
+  mutable std::vector<ScreenInputs> screen_copies_;
+  /// Screened passes so far, and the logit rows of the last pass if it was
+  /// one (else 0).
   mutable std::uint64_t screen_passes_{0};
   mutable std::uint32_t screened_rows_{0};
-  mutable const void* screened_inputs_{nullptr};
   /// The use of screen_row_ and screen_list_ outside passes.
   mutable std::mutex screen_row_mutex_;
   /// The quantized head input of a session's screened row, or null when a

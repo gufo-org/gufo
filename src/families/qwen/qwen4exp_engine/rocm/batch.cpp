@@ -1217,7 +1217,6 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
   selected_logits_ = nullptr;
   wide_rows_ = 0;
   screened_rows_ = 0;
-  screened_inputs_ = nullptr;
   lora_failed_rows_.clear();
   DropReadyQ8();
   const Config& c = config();
@@ -1295,6 +1294,16 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
   if (rows > scratch_rows_) {
     return Fail(error, "decode batch exceeds executor capacity");
   }
+  // Up to kScreenRows rows take the head's decode route, which screens
+  // (Forward's `screen`).
+  std::vector<ScreenItem> screens;
+  if (screen_scratch_ != nullptr && plan == nullptr && !wide &&
+      rows <= kScreenRows && !reduce_output_hook_)
+    for (const auto& item : items)
+      if (item.screen != nullptr &&
+          item.screen->rows.size() == item.tokens.size())
+        screens.push_back({item.session, item.screen});
+  const bool screen = screens.size() == items.size();
   if (!AnyActive(items))
     return true;
   for (const auto& item : items) {
@@ -1431,6 +1440,9 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
       }
     }
   }
+  // The rows' selections go up with the first session's control block.
+  if (screen && !PrepareScreen(screens, batch_controls_[0].screen, error))
+    return false;
   if (c.ple_layer >= 0) {
     if (ngram_ == nullptr ||
         !ngram_->StartRead(std::span(host_rows_).first(rows * c.ple_heads),
@@ -1523,6 +1535,11 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
       }
       ~BatchMixerRows() { executor->batch_mixer_rows_ = false; }
     } batch_mixer_rows{this};
+    struct ScreenScope {
+      const Executor* executor;
+      ~ScreenScope() { executor->screen_selections_ = nullptr; }
+    } screen_scope{this};
+    screen_selections_ = screen ? items[0].session->control_->screen : nullptr;
     for (std::size_t i = 0; i < items.size(); ++i) {
       if (!Check(hipMemcpyAsync(items[i].session->control_, batch_controls_ + i,
                                 sizeof(Session::Control), hipMemcpyHostToDevice,
@@ -1946,6 +1963,8 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
       session.gdn_conv_pending_ = 0;
     }
   }
+  if (screen)
+    FinishScreen(screens);
   batch_rows_ = rows;
   wide_rows_ = wide ? rows : 0;
   return true;

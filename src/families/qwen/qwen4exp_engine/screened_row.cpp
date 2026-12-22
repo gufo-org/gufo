@@ -89,9 +89,8 @@ std::optional<ScreenPlan> PlanScreen(const SamplerState& sampler,
   }
   if (!config.constraint)
     return plan;
-  const auto wide = config.temperature == 0.0F
-                        ? kUnmaskedGreedyTop
-                        : std::min(2 * top, kMaxScreenTop);
+  const auto wide =
+      config.temperature == 0.0F ? kUnmaskedGreedyTop : kMaxScreenTop;
   auto walk = sampler;
   for (std::size_t i = 0; i < chain.size(); ++i) {
     const auto token = static_cast<TokenId>(chain[i]);
@@ -103,9 +102,10 @@ std::optional<ScreenPlan> PlanScreen(const SamplerState& sampler,
     }
     walk.Accept(token);
     auto& row = plan.rows[i];
-    if (auto mask = walk.CachedConstraintBitmask(); mask == nullptr)
+    if (auto mask = walk.CachedConstraintBitmask(); mask == nullptr) {
       row.top = wide;
-    else if (mask->restricts)
+      plan.unmasked = plan.unmasked || !walk.ForcedToken();
+    } else if (mask->restricts)
       row.allowed = std::move(mask);
   }
   return plan;

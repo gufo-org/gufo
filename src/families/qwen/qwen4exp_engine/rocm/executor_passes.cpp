@@ -139,7 +139,6 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
                        const ScreenPlan* plan_rows) const {
   // s_.logits holds this pass's rows from here on (ScreenedPass).
   screened_rows_ = 0;
-  screened_inputs_ = nullptr;
   // Only this call's PLE layer, or its first layer hook, may start the
   // prefetch of `next`.
   struct NextHint {
@@ -346,7 +345,9 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
       checkpoints.empty() && plan == nullptr && n_logits != 0 &&
       n_logits <= kScreenRows && plan_rows->rows.size() == n_logits &&
       !prompt_layer_hook_ && !reduce_output_hook_;
-  if (screen && !PrepareScreen(session, *plan_rows, error_msg))
+  const ScreenItem screen_item{&session, plan_rows};
+  if (screen &&
+      !PrepareScreen({&screen_item, 1}, control_host_->screen, error_msg))
     return false;
   if (screen)
     logits = nullptr;
@@ -421,23 +422,16 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
     step_prefetch_ = graph && decode_prefetch_ && !speculative && n == 1;
     struct ScreenScope {
       const Executor* executor;
-      ~ScreenScope() {
-        executor->screen_inputs_ = nullptr;
-        executor->screen_selections_ = nullptr;
-      }
+      ~ScreenScope() { executor->screen_selections_ = nullptr; }
     } screen_scope{this};
-    screen_inputs_ = screen ? session.screen_inputs_ : nullptr;
     screen_selections_ = screen ? session.control_->screen : nullptr;
     if (!Run(session, key, graph, body, error_msg, true,
              plan == nullptr || fused_steer)) {
       return false;
     }
   }
-  if (screen) {
-    session.screen_pass_ = ++screen_passes_;
-    screened_rows_ = n_logits;
-    screened_inputs_ = session.screen_inputs_;
-  }
+  if (screen)
+    FinishScreen({&screen_item, 1});
   if (shared)
     selected_logits_ = session.mapped_frontier_;
   if (chain) {
@@ -699,7 +693,7 @@ bool Executor::TargetHead(std::uint32_t rows, bool packed, std::string* error,
   if (logits == nullptr)
     logits = packed ? batch_logits_ : s_.logits;
   const auto& head = model_->output();
-  if (screen_inputs_ != nullptr && !packed)
+  if (screen_selections_ != nullptr)
     return ScreenedHead(rows, logits, error);
   if (!(packed ? DenseBatch(head, s_.mixed, logits, rows, error)
                : Dense(head, s_.mixed, logits, rows, error)))
@@ -2061,8 +2055,10 @@ bool Executor::ReadVerificationRows(std::uint32_t row, std::span<float> logits,
     AssignError(error_msg, "invalid verification row");
     return false;
   }
-  if (!UnscreenRows(error_msg))
+  if (screened_rows_ != 0) {
+    AssignError(error_msg, "the pass's logit rows were screened");
     return false;
+  }
   return Check(hipMemcpyAsync(logits.data(), VerificationLogits() + row * vocab,
                               logits.size_bytes(), hipMemcpyDeviceToHost,
                               stream_),

@@ -25,6 +25,9 @@ struct ScreenPlan {
   };
   std::vector<Row> rows;            ///< one per logit row
   std::vector<std::int32_t> quiet;  ///< tokens the selections may penalize
+  /// A row's grammar mask is not cached yet: its row lists the largest
+  /// logits of every token.
+  bool unmasked{false};
 };
 
 /// The plan of the rows after each token of `chain`, which `sampler` has yet

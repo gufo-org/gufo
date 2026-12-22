@@ -1140,7 +1140,17 @@ bool Session::Evaluate(std::int32_t token, std::string* error_msg) {
 
 void Session::ExpectSelection(const sampling::SamplerState& sampler,
                               std::int32_t token) {
-  expected_selection_ = PlanScreen(sampler, std::span(&token, 1));
+  expected_selection_ = PlanSelections(sampler, std::span(&token, 1));
+}
+
+std::optional<ScreenPlan> Session::PlanSelections(
+    const sampling::SamplerState& sampler,
+    std::span<const std::int32_t> chain) {
+  auto plan = PlanScreen(sampler, chain);
+  masks_built_ = plan && plan->unmasked
+                     ? model_->mask_builder_.Build(sampler, chain)
+                     : std::shared_future<void>{};
+  return plan;
 }
 
 template<typename T>
@@ -1153,20 +1163,23 @@ std::optional<T> Session::DecideScreened(
     return selected;
   if (!sampler.HasConstraint())
     return std::nullopt;
-  // A grammar that excludes the largest logits usually allows few tokens:
-  // its mask is quick to build, and only their logits are needed.
+  // A grammar that excludes the largest logits usually allows few tokens, and
+  // only their logits are needed. Its mask was built during the pass.
+  if (masks_built_.valid())
+    masks_built_.wait();
   (void)sampler.NeedsConstraintMask();
   return select(sampler,
                 model_->executor_->ReadAllowedRow(
                     *session_, pass, row, sampler.CachedConstraintBitmask()));
 }
 
-void Session::KeepScreenedRow(std::uint64_t pass, std::uint32_t row) {
+void Session::KeepScreenedRow(std::uint64_t pass, std::uint32_t row,
+                              std::uint32_t offset) {
   logits_screened_ = pass;
   if (pass == 0)
     return;
   logits_screened_row_ = row;
-  screened_row_ = model_->executor_->ReadScreenedRow(row);
+  screened_row_ = model_->executor_->ReadScreenedRow(offset + row);
   frontier_argmax_.reset();
 }
 
@@ -2240,7 +2253,7 @@ bool Session::FinishDecode(const DecodeRequest& request,
   };
   if (!pending.speculative) {
     // The pass downloaded its row into logits_, or screened it.
-    KeepScreenedRow(pending.screened_pass, 0);
+    KeepScreenedRow(pending.screened_pass, 0, pending.batch_offset);
     draft_length_.ObserveArToken();
     // Account for completed DFlash2 cycles with no verified drafts.
     if (pending.d2_proposed) {
@@ -2304,7 +2317,7 @@ bool Session::FinishDecode(const DecodeRequest& request,
     if (verify_logits_.size() < vocab)
       verify_logits_.resize(vocab);
     const auto row = std::span(verify_logits_).first(vocab);
-    if (!exec.ReadVerificationRows(i, row, error_msg))
+    if (!exec.FullHeadRow(*session_, pending.screened_pass, i, row, error_msg))
       return std::nullopt;
     return row;
   };
@@ -2317,9 +2330,10 @@ bool Session::FinishDecode(const DecodeRequest& request,
         walk.Accept(static_cast<sampling::TokenId>(chain[i]));
       if (screened) {
         const auto index = static_cast<std::uint32_t>(i);
-        if (auto distribution = DecideScreened(ScreenedDistribution, walk,
-                                               exec.ReadScreenedRow(index),
-                                               pending.screened_pass, index))
+        if (auto distribution = DecideScreened(
+                ScreenedDistribution, walk,
+                exec.ReadScreenedRow(pending.batch_offset + index),
+                pending.screened_pass, index))
           return distribution;
         const auto row = full_row(index);
         return row ? std::optional(walk.Distribution(*row)) : std::nullopt;
@@ -2365,9 +2379,10 @@ bool Session::FinishDecode(const DecodeRequest& request,
   }
   while (!sampled && keep < k) {
     if (screened) {
-      auto token = DecideScreened(ScreenedArgmax, sampler,
-                                  exec.ReadScreenedRow(keep - 1),
-                                  pending.screened_pass, keep - 1);
+      auto token =
+          DecideScreened(ScreenedArgmax, sampler,
+                         exec.ReadScreenedRow(pending.batch_offset + keep - 1),
+                         pending.screened_pass, keep - 1);
       if (!token) {
         const auto row = full_row(keep - 1);
         if (!row)
@@ -2479,7 +2494,7 @@ bool Session::FinishDecode(const DecodeRequest& request,
     std::copy_n(verify_logits_.data() + (keep - 1) * vocab, vocab,
                 MutableLogits());
   }
-  KeepScreenedRow(pending.screened_pass, keep - 1);
+  KeepScreenedRow(pending.screened_pass, keep - 1, pending.batch_offset);
   // A drafterless session's base follows its last row, as one-token steps
   // leave it.
   hidden_base_ = MtpEnabled() || D2Enabled() ? base : base + keep - 1;
@@ -2614,7 +2629,7 @@ bool Session::DecodeStep(std::size_t max_tokens,
         !sampler.config().logprobs && !sampler.SaveDrawState().pending &&
         sampler.config().can_use_unmodified_argmax())
       mode = Mode::kVerifyShared;
-    const auto screen = PlanScreen(sampler, pending.chain);
+    const auto screen = PlanSelections(sampler, pending.chain);
     if (!exec.Forward(*session_, pending.chain, pending.chain.size(), logits,
                       mode, error_msg, {}, {}, screen ? &*screen : nullptr))
       return false;
@@ -2778,17 +2793,21 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
     }
   }
   std::vector<rocm::Executor::BatchItem> items;
+  std::vector<std::optional<ScreenPlan>> screens(requests.size());
   for (std::size_t i = 0; i < requests.size(); ++i) {
     const auto& r = requests[i];
     if (!r.session->session_->Cancelled() && !pending[i].chain.empty()) {
+      screens[i] = r.session->PlanSelections(*r.sampler, pending[i].chain);
       items.push_back({r.session->session_.get(), pending[i].chain,
-                       pending[i].speculative});
+                       pending[i].speculative,
+                       screens[i] ? &*screens[i] : nullptr});
     }
   }
   if (requests.front().session->D2Enabled())
     exec.ClearDflashFeatures(false);
   if (!items.empty() && !exec.ForwardBatch(items, error_msg))
     return false;
+  const auto screened_pass = items.empty() ? 0 : exec.ScreenedPass();
   // Greedy verification of every chain in one launch and one download, in
   // place of one GreedyMtpPredictions call (and synchronization) per
   // session. Only chains on its unpenalized route of at most seven rows
@@ -2808,7 +2827,7 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
     bool any = false;
     for (std::size_t i = 0; i < requests.size(); ++i)
       any |= batch_greedy(pending[i], requests[i]);
-    if (any && rows <= rocm::kArgmaxParts) {
+    if (any && screened_pass == 0 && rows <= rocm::kArgmaxParts) {
       predictions.resize(rows);
       if (!exec.BatchGreedyPredictions(predictions, error_msg))
         return false;
@@ -2848,7 +2867,9 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
       r.outcome->completed = true;
       continue;
     }
-    float* logits = !p.speculative       ? session.MutableLogits()
+    p.screened_pass = screened_pass;
+    float* logits = screened_pass != 0   ? nullptr
+                    : !p.speculative     ? session.MutableLogits()
                     : p.gpu_verification ? nullptr
                                          : session.verify_logits_.data();
     if (!predictions.empty() && batch_greedy(p, r))
@@ -2900,8 +2921,14 @@ bool Session::EvaluateBatchImpl(std::span<const AdvanceRequest> requests,
   if (requests.front().session->D2Enabled())
     exec.ClearDflashFeatures(false);
   std::vector<rocm::Executor::BatchItem> items;
-  for (const auto& r : requests) {
-    items.push_back({r.session->session_.get(), {&r.token, 1}, false});
+  std::vector<std::optional<ScreenPlan>> screens(requests.size());
+  for (std::size_t i = 0; i < requests.size(); ++i) {
+    auto& session = *requests[i].session;
+    screens[i] = std::exchange(session.expected_selection_, {});
+    items.push_back({session.session_.get(),
+                     {&requests[i].token, 1},
+                     false,
+                     screens[i] ? &*screens[i] : nullptr});
   }
   if (!exec.ForwardBatch(items, error_msg)) {
     return false;
@@ -2914,9 +2941,11 @@ bool Session::EvaluateBatchImpl(std::span<const AdvanceRequest> requests,
       continue;
     }
     try {
-      if (!exec.SelectBatchLogits(i, 1, session.MutableLogits(),
-                                  &outcome.error))
+      const auto screened = exec.ScreenedPass();
+      if (screened == 0 && !exec.SelectBatchLogits(
+                               i, 1, session.MutableLogits(), &outcome.error))
         continue;
+      session.KeepScreenedRow(screened, 0, static_cast<std::uint32_t>(i));
       session.D2Commit(false, session.tokens_.size(), 1,
                        static_cast<std::uint32_t>(i));
       session.hidden_base_ = static_cast<std::uint32_t>(session.tokens_.size());

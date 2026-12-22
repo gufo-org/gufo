@@ -10,6 +10,7 @@ add_library(gufo_qwen_qwen4exp_engine_host STATIC EXCLUDE_FROM_ALL
   dflash2_metadata.cpp
   distributed/tp_partition.cpp
   image_context.cpp
+  mask_builder.cpp
   screened_row.cpp
   weight_source.cpp)
 set_target_properties(gufo_qwen_qwen4exp_engine_host PROPERTIES
