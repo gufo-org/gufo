@@ -100,8 +100,7 @@ inline WeightType SmallType(GgmlType type) {
 // The tier's tiled kernels compute whole column tiles; below this width the
 // matrix-vector kernels read each weight once per row and win outright.
 inline constexpr std::uint32_t kVecBatch = 8;
-/// The widest head pass that screens (Executor::Forward's screen_top).
-inline constexpr std::uint32_t kScreenRows = kVecBatch;
+static_assert(kScreenRows <= kVecBatch);
 /// Prompt rows per SelectBlocksDeep launch: its sweep reads every key once
 /// per launch, its scratch holds kSelectDeepCandidates blocks per row.
 inline constexpr std::uint32_t kSelectDeepRows = 1024;

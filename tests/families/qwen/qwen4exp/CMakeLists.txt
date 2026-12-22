@@ -73,6 +73,14 @@ set_tests_properties(qwen4exp.dflash2_metadata PROPERTIES
   LABELS "qwen4exp;families;qwen;cpu")
 add_dependencies(qwen4exp_tests qwen4exp_dflash2_metadata_test)
 
+add_executable(qwen4exp_screened_row_test screened_row_test.cpp)
+target_include_directories(qwen4exp_screened_row_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_screened_row_test PRIVATE gufo_qwen_qwen4exp_engine_host)
+add_test(NAME qwen4exp.screened_row COMMAND qwen4exp_screened_row_test)
+set_tests_properties(qwen4exp.screened_row PROPERTIES
+  LABELS "qwen4exp;families;qwen;cpu")
+add_dependencies(qwen4exp_tests qwen4exp_screened_row_test)
+
 add_executable(qwen4exp_dflash2_policy_test dflash2_policy_test.cpp)
 target_include_directories(qwen4exp_dflash2_policy_test PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(qwen4exp_dflash2_policy_test PRIVATE gufo_qwen_qwen4exp_engine_host)

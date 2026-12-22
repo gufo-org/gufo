@@ -1,11 +1,13 @@
 // What the output head screens share (head_screen.hip.cpp over a planar
 // Q8_0 head, q6k_head_screen.hip.cpp over a planar Q6_K one): the scratch
-// words, the nomination order and the threshold launch.
+// words, the selections, the nomination order and the threshold launch.
 #pragma once
 
 #include <hip/hip_runtime.h>
 
 #include <cstdint>
+
+// The including file includes qwen4exp_mmq.h outside its namespace.
 
 namespace qwen4exp_screen {
 
@@ -14,14 +16,19 @@ constexpr int kMaxTokens = 8;
 /// exact logit is a threshold candidate.
 constexpr int kShards = 256;
 constexpr int kMaxTop = 64;
+constexpr int kKeptStride = QWEN4EXP_MMQ_SCREEN_KEPT;
+
+using Selection = qwen4exp_mmq_screen_selection;
+using Entry = qwen4exp_mmq_screen_entry;
 
 /// Device words of the screen scratch: each shard's best row per token
 /// (zero between launches: the nominee kernel takes and clears them), its
-/// exact logit, and each token's threshold.
+/// exact logit, each token's threshold and its count of kept rows.
 struct Scratch {
   unsigned long long best[kMaxTokens][kShards];
   float exact[kMaxTokens][kShards];
   float threshold[kMaxTokens];
+  unsigned count[kMaxTokens];
 };
 
 /// Order-preserving unsigned image of a float: a larger float, a larger
@@ -40,10 +47,21 @@ __device__ __forceinline__ int NominatedRow(unsigned long long key) {
   return static_cast<int>(0xFFFFFFFFu - static_cast<std::uint32_t>(key));
 }
 
-/// Bit `row` of a row mask (none without one).
-__device__ __forceinline__ bool InMask(const unsigned* __restrict__ mask,
-                                       int row) {
-  return mask != nullptr && ((mask[row / 32] >> (row % 32)) & 1u) != 0;
+/// Bits of the 32 rows from `base` (a multiple of 32) that a selection does
+/// not leave out, and of those that nominate.
+__device__ __forceinline__ std::uint32_t AllowedRows(
+    const Selection& s, const unsigned* __restrict__ masks, int rows,
+    int base) {
+  const size_t words = (rows + 31) / 32;
+  return s.allowed < 0 ? ~0u : masks[s.allowed * words + base / 32];
+}
+__device__ __forceinline__ std::uint32_t NominatingRows(
+    const Selection& s, const unsigned* __restrict__ masks, int rows,
+    int base) {
+  const size_t words = (rows + 31) / 32;
+  const std::uint32_t allowed = AllowedRows(s, masks, rows, base);
+  return s.quiet < 0 ? allowed
+                     : allowed & ~masks[s.quiet * words + base / 32];
 }
 
 /// Inputs a screen block scores together, over the same weight registers:
@@ -62,14 +80,13 @@ struct Finish {
   __device__ __forceinline__ static int Input(int lane) {
     return lane < 16 && lane % kStride == 0 ? lane / kStride : kMaxTokens;
   }
-  /// Writes the bound of `row` for input g + t to out[t's row], and keeps the
-  /// best nominee: not a NaN screen value, nor a row of `exact`.
+  /// Writes the bound of `row` for the lane's input, and keeps the best row
+  /// that nominates (not a NaN screen value).
   __device__ __forceinline__ void Row(const float (&twice)[kGroup],
                                       const float (&slack)[kGroup], int lane,
                                       int input, bool valid, int row,
                                       float margin, float* __restrict__ out,
-                                      size_t stride,
-                                      const unsigned* __restrict__ exact) {
+                                      size_t stride, bool nominates) {
     float sums[2 * kGroup];
 #pragma unroll
     for (int t = 0; t < kGroup; ++t) {
@@ -83,21 +100,20 @@ struct Finish {
     const float v = 0.5f * sum;
     out[static_cast<size_t>(input) * stride + row] =
         v + c + margin * (fabsf(v) + c);
-    if (v == v && !InMask(exact, row))
+    if (v == v && nominates)
       best = max(best, Nomination(v, row));
   }
 };
 
-/// Block t: input t's threshold, the `top`-th (or `*top_word`-th) largest
-/// nominee logit (-inf when fewer are finite).
+/// Block t: input t's threshold, the `top`-th largest nominee logit (-inf
+/// when fewer are finite), also as the kept rows' header.
 static __global__ __launch_bounds__(kShards) void ThresholdKernel(
-    Scratch* __restrict__ scratch, int top,
-    const unsigned* __restrict__ top_word) {
+    Scratch* __restrict__ scratch, const Selection* __restrict__ selections,
+    Entry* __restrict__ kept) {
   __shared__ float e[kShards];
-  if (top_word != nullptr)
-    top = static_cast<int>(
-        min(max(*top_word, 1u), static_cast<unsigned>(kMaxTop)));
   const int t = blockIdx.x;
+  const int top = static_cast<int>(
+      min(max(selections[t].top, 1u), static_cast<unsigned>(kMaxTop)));
   const int i = threadIdx.x;
   e[i] = scratch->exact[t][i];
   __syncthreads();
@@ -106,8 +122,24 @@ static __global__ __launch_bounds__(kShards) void ThresholdKernel(
   int rank = 0;
   for (int j = 0; j < kShards; ++j)
     rank += e[j] > v || (e[j] == v && j < i);
-  if (rank == top - 1)
+  if (rank == top - 1) {
     scratch->threshold[t] = v;
+    scratch->count[t] = 0;
+    kept[static_cast<size_t>(t) * kKeptStride] = {0u, v};
+  }
+}
+
+/// Appends input t's exact logit `v` of `row` when it reaches the threshold.
+/// The count passes the last slot when they do not all fit.
+__device__ __forceinline__ void Keep(Scratch* __restrict__ scratch,
+                                     Entry* __restrict__ kept, int t, int row,
+                                     float v) {
+  if (!isfinite(v) || !(v >= scratch->threshold[t]))
+    return;
+  const unsigned at = 1 + atomicAdd(&scratch->count[t], 1u);
+  if (at < static_cast<unsigned>(kKeptStride))
+    kept[static_cast<size_t>(t) * kKeptStride + at] = {
+        static_cast<std::uint32_t>(row), v};
 }
 
 }  // namespace qwen4exp_screen

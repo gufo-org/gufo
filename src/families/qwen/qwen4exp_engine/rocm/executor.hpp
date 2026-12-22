@@ -31,8 +31,10 @@
 #include "src/families/qwen/qwen4exp_engine/rocm/blaslt.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/device_model.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
+#include "src/families/qwen/qwen4exp_engine/screened_row.hpp"
 #include "src/families/qwen/qwen4exp_engine/stages.hpp"
 #include "src/families/qwen/qwen4exp_kernels/qwen4exp_ops.hpp"
+#include "src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
 #include "src/families/qwen/qwen4exp_model/ngram.hpp"
@@ -58,6 +60,9 @@ namespace gufo::models::qwen4exp::rocm {
 
 class Session;
 class SnapshotAllocator;
+
+/// The widest head pass that screens (Executor::Forward's `screen`).
+inline constexpr std::uint32_t kScreenRows = 8;
 struct ArgmaxCandidate;
 struct SnapshotHeader;
 struct SnapshotRegistry;
@@ -205,8 +210,8 @@ private:
     std::uint32_t mtp_blocks;    ///< complete predictor indexer blocks
     std::uint32_t gdn_keep;      ///< kept rows of a pending rollback, or 0
     GdnChainWords gdn_chain;     ///< the fused route's chained state
-    /// A screened head's selection width (Executor::Forward's screen_top).
-    std::uint32_t screen_top;
+    /// A screened head's selections, one per logit row.
+    qwen4exp_mmq_screen_selection screen[kScreenRows];
   };
   struct MtpState {
     __half* k_cache{nullptr};
@@ -280,7 +285,7 @@ private:
   bool chain_spec_{false};
   float* ring_allocation_{nullptr};
   /// The quantized head inputs of this session's last screened pass
-  /// (Executor::Forward's screen_top), allocated with its first one, and
+  /// (Executor::Forward's `screen`), allocated with its first one, and
   /// that pass's number (Executor::ScreenedPass).
   void* screen_inputs_{nullptr};
   std::uint64_t screen_pass_{0};
@@ -563,32 +568,30 @@ public:
   /// next chunk's, so that read overlaps this chunk's layers. The rows are
   /// used only if the next batch has exactly those tokens.
   ///
-  /// A nonzero `screen_top` says the caller reads, of each logit row, only
-  /// its `screen_top` largest logits (ties included, as top-k selection
-  /// does; 1 for a greedy argmax): a decode-sized pass may then screen the
-  /// head (DeviceModel::head_screen) when screen_top is at most
-  /// kMaxScreenTop. A screened row holds the full head's logit for every
-  /// token that can be among them (NaNs too) and -inf for the others;
-  /// ScreenedPass() names the pass, and FullHeadRow recomputes a row's full
-  /// logits. ReadVerificationRows always returns full rows. `screen_exact`
-  /// names the tokens the selection may penalize: a screened row holds their
-  /// logits too, and the `screen_top` largest of the others.
+  /// `screen` says what the caller reads of each logit row: a decode-sized
+  /// pass may then screen the head (DeviceModel::head_planar), which leaves
+  /// `logits` as it is. ScreenedPass() then names the pass, ReadScreenedRow
+  /// returns its rows and FullHeadRow a row's full logits.
+  /// ReadVerificationRows always returns full rows.
   [[nodiscard]] bool Forward(
       Session& session, std::span<const std::int32_t> tokens,
       std::uint32_t n_logits, float* logits, ForwardMode mode,
       std::string* error_msg,
       std::span<PrefillCheckpoint* const> checkpoints = {},
-      std::span<const std::int32_t> next = {}, std::uint32_t screen_top = 0,
-      std::span<const std::int32_t> screen_exact = {}) const;
-  /// The widest selection a screened head serves (Forward's screen_top):
-  /// the presets' top-k. A wider one keeps so many candidate rows in a
-  /// verification pass that the screen costs more than it saves.
-  static constexpr std::uint32_t kMaxScreenTop = 20;
+      std::span<const std::int32_t> next = {},
+      const ScreenPlan* screen = nullptr) const;
   /// The number of the last Forward if its logit rows were screened, else 0.
   /// Every Forward, ForwardWide or batch pass resets it.
   [[nodiscard]] std::uint64_t ScreenedPass() const noexcept {
     return screened_rows_ != 0 ? screen_passes_ : 0;
   }
+  /// Logit row `row` of the last Forward, a screened one.
+  [[nodiscard]] ScreenedRow ReadScreenedRow(std::uint32_t row) const;
+  /// Row `row` of `session`'s screened pass `pass` with exactly the tokens of
+  /// `mask`, or an incomplete one when they are more than it holds.
+  [[nodiscard]] ScreenedRow ReadAllowedRow(
+      const Session& session, std::uint64_t pass, std::uint32_t row,
+      std::shared_ptr<const sampling::TokenBitmask> mask) const;
   /// The full logits of row `row` of `session`'s screened pass `pass` into
   /// `logits` (vocab floats, host memory), bit for bit those of an unscreened
   /// pass. Fails once a later screened pass of the session replaced its
@@ -1015,22 +1018,51 @@ private:
   /// null without a head screen.
   void* screen_scratch_{nullptr};
   float* screen_row_{nullptr};
-  /// The screened pass's `screen_exact` tokens as row bits, on the device
-  /// (read by its graph) and in pinned staging; screen_mask_set_ while the
-  /// device bits are not all zero.
-  unsigned* screen_mask_{nullptr};
-  unsigned* screen_mask_host_{nullptr};
-  mutable bool screen_mask_set_{false};
-  /// The pass being recorded screens its head into these inputs (TargetHead).
+  /// Row masks on the device (read by the pass's graph) and in pinned
+  /// staging: the session's quiet tokens, then a cache of grammar masks.
+  unsigned* screen_masks_{nullptr};
+  unsigned* screen_masks_host_{nullptr};
+  struct ScreenSlot {
+    std::shared_ptr<const sampling::TokenBitmask> mask;
+    std::uint64_t used{0};  ///< the last plan that read it (screen_plans_)
+  };
+  mutable std::array<ScreenSlot, 24> screen_slots_;
+  mutable std::uint64_t screen_plans_{0};
+  /// Host and device views of the kept rows, how many entries of each row
+  /// the host has to clear before the next launch, and the rows' masks.
+  qwen4exp_mmq_screen_entry* screen_kept_host_{nullptr};
+  qwen4exp_mmq_screen_entry* screen_kept_{nullptr};
+  mutable std::array<std::size_t, kScreenRows> screen_used_{};
+  mutable std::array<std::shared_ptr<const sampling::TokenBitmask>, kScreenRows>
+      screen_allowed_;
+  /// Host and device views of ReadAllowedRow's tokens and logits.
+  struct ScreenList;
+  ScreenList* screen_list_host_{nullptr};
+  ScreenList* screen_list_{nullptr};
+  bool AllocateScreen(std::vector<void*>& buffers, std::string* error);
+  bool UploadScreenMask(std::size_t slot, std::string* error) const;
+  /// Sets the control block's selections and the masks and rows of a
+  /// screened pass.
+  bool PrepareScreen(Session& session, const ScreenPlan& plan,
+                     std::string* error) const;
+  /// TargetHead of a screened pass; `bounds` is its scratch row per input.
+  bool ScreenedHead(std::uint32_t rows, float* bounds,
+                    std::string* error) const;
+  /// The pass being recorded screens its head into these inputs, with these
+  /// selections (TargetHead).
   mutable void* screen_inputs_{nullptr};
-  mutable const unsigned* screen_top_word_{nullptr};
+  mutable const qwen4exp_mmq_screen_selection* screen_selections_{nullptr};
   /// Screened passes so far, and the logit rows of the last Forward if it was
   /// one (else 0) with its session's inputs.
   mutable std::uint64_t screen_passes_{0};
   mutable std::uint32_t screened_rows_{0};
   mutable const void* screened_inputs_{nullptr};
-  /// FullHeadRow's use of screen_row_.
+  /// The use of screen_row_ and screen_list_ outside passes.
   mutable std::mutex screen_row_mutex_;
+  /// The quantized head input of a session's screened row, or null when a
+  /// later screened pass replaced it.
+  const void* ScreenedInput(const Session& session, std::uint64_t pass,
+                            std::uint32_t row) const;
   /// The output head over Q6_K rows (DeviceModel::output_q6k) on int8
   /// WMMA, 32 rows per weight pass: every head row takes this one route at
   /// any batch width.

@@ -10,6 +10,7 @@ add_library(gufo_qwen_qwen4exp_engine_host STATIC EXCLUDE_FROM_ALL
   dflash2_metadata.cpp
   distributed/tp_partition.cpp
   image_context.cpp
+  screened_row.cpp
   weight_source.cpp)
 set_target_properties(gufo_qwen_qwen4exp_engine_host PROPERTIES
   POSITION_INDEPENDENT_CODE ON)
@@ -57,6 +58,7 @@ add_library(gufo_qwen_qwen4exp_engine STATIC EXCLUDE_FROM_ALL
   rocm/executor_layers.cpp
   rocm/executor_pair.cpp
   rocm/executor_passes.cpp
+  rocm/executor_screen.cpp
   rocm/stages.cpp
   runner.cpp
   ${QWEN4EXP_ENGINE_HIP_SOURCES})

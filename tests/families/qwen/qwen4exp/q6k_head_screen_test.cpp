@@ -1,8 +1,7 @@
 // The planar Q6_K output head (qwen4exp_mmq_q6_Kp_*): the conversion keeps
 // every code and scale, every width gives the Q6_K head's logits bit for bit,
-// and its screen leaves each logit exact or -inf, keeps every row that can be
-// among the `top` largest (ties included) and every masked row, returns its
-// scratch words to zero and repeats exactly.
+// and its screen (screen_case.hpp) returns the rows a selection needs with
+// their exact logits, returns its scratch words to zero and repeats exactly.
 #include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
 #include <hip/hip_runtime.h>
 
@@ -14,10 +13,13 @@
 #include <functional>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+#include "tests/families/qwen/qwen4exp/screen_case.hpp"
 
 namespace {
 
@@ -192,6 +194,8 @@ void CheckWidths(const Head& h) {
   }
 }
 
+/// `masked`: also give each input a quiet mask (its five largest logits and
+/// a spread of rows) and, from the second one on, an allowed mask.
 std::size_t CheckScreen(const Head& h, int n, Inputs kind, std::uint32_t seed,
                         int top, bool masked, void* scratch) {
   const std::string where = " n=" + std::to_string(n) +
@@ -204,69 +208,26 @@ std::size_t CheckScreen(const Head& h, int n, Inputs kind, std::uint32_t seed,
   Check(qwen4exp_mmq_q6_K_head_wmma_preq(h.q6.get(), x.get(), out.get(), h.rows,
                                          n, kCols, nullptr) == 0,
         "full head");
-  const auto all_want = Download(out.get(), count);
-  std::vector<unsigned> mask((h.rows + 31) / 32, 0);
-  if (masked) {
-    std::vector<int> order(h.rows);
-    for (int r = 0; r < h.rows; ++r)
-      order[r] = r;
-    std::partial_sort(order.begin(), order.begin() + 5, order.end(),
-                      [&](int a, int b) { return all_want[a] > all_want[b]; });
-    for (int i = 0; i < 5; ++i)
-      mask[order[i] / 32] |= 1U << (order[i] % 32);
-    for (int r = 7; r < h.rows; r += 397)
-      mask[r / 32] |= 1U << (r % 32);
-  }
-  const auto device_mask = Upload(mask);
-  const auto top_word =
-      Upload(std::vector<unsigned>{static_cast<unsigned>(top)});
-  std::vector<float> all_got;
-  // The second pass reads `top` from device memory.
+  const auto want = Download(out.get(), count);
+  const ScreenCase c(want, h.rows, n, top, masked);
+  std::size_t kept = 0;
+  // The launch reads its selections when it runs, and repeats exactly.
   for (int pass = 0; pass < 2; ++pass) {
+    c.Clear();
     Check(qwen4exp_mmq_q6_Kp_screen_head_preq(
               h.planar.get(), x.get(), out.get(), scratch, h.rows, n, kCols,
-              pass == 0 ? top : 1, pass == 0 ? nullptr : top_word.get(),
-              masked ? device_mask.get() : nullptr, nullptr) == 0,
+              c.selections(), c.masks(), c.kept(), nullptr) == 0,
           "screened head");
-    auto now = Download(out.get(), count);
-    Check(pass == 0 || std::memcmp(now.data(), all_got.data(),
-                                   now.size() * sizeof(float)) == 0,
-          "repeat differs" + where);
-    all_got = std::move(now);
+    CheckHip(hipDeviceSynchronize(), "screened head");
+    kept = c.Verify(want, where);
   }
+  c.VerifyRows(qwen4exp_mmq_q6_Kp_head_rows_preq, h.planar.get(), x.get(),
+               kCols, want, where);
   // The shards' best rows (the first words) return to zero.
   for (const auto word :
        Download(static_cast<const std::uint64_t*>(scratch), 8 * 256))
     Check(word == 0, "scratch not cleared" + where);
-  const auto in_mask = [&](int r) {
-    return (mask[r / 32] >> (r % 32) & 1U) != 0;
-  };
-  std::size_t kept = 0;
-  for (int t = 0; t < n; ++t) {
-    const float* want = all_want.data() + std::size_t{1} * t * h.rows;
-    const float* got = all_got.data() + std::size_t{1} * t * h.rows;
-    std::vector<float> finite;
-    for (int r = 0; r < h.rows; ++r)
-      if (std::isfinite(want[r]) && !in_mask(r))
-        finite.push_back(want[r]);
-    float cut = -kInf;
-    if (finite.size() >= static_cast<std::size_t>(top)) {
-      std::nth_element(finite.begin(), finite.begin() + (top - 1), finite.end(),
-                       std::greater<>());
-      cut = finite[top - 1];
-    }
-    for (int r = 0; r < h.rows; ++r) {
-      if (SameBits(got[r], want[r])) {
-        ++kept;
-        continue;
-      }
-      Check(got[r] == -kInf && !in_mask(r) && std::isfinite(want[r]) &&
-                want[r] < cut,
-            "row " + std::to_string(r) + " of input " + std::to_string(t) +
-                " lost its logit" + where);
-    }
-  }
-  return kept / n;
+  return kept;
 }
 
 void Bench(int rows) {
@@ -277,6 +238,13 @@ void Bench(int rows) {
   CheckHip(
       hipMemset(scratch.get(), 0, qwen4exp_mmq_q8_0p_screen_scratch_bytes()),
       "scratch");
+  std::map<int, Device<qwen4exp_mmq_screen_selection>> selections;
+  for (const int top : {1, 20, 64})
+    selections[top] = Upload(std::vector<qwen4exp_mmq_screen_selection>(
+        8, {static_cast<std::uint32_t>(top), -1, -1}));
+  const auto masks = Allocate<unsigned>(1);
+  const auto kept =
+      Allocate<qwen4exp_mmq_screen_entry>(8 * QWEN4EXP_MMQ_SCREEN_KEPT);
   const auto time = [&](const std::function<int()>& run) {
     for (int i = 0; i < 40; ++i) {
       Check(run() == 0, "bench launch");
@@ -309,7 +277,7 @@ void Bench(int rows) {
         std::cout << " screen" << top << "_us=" << time([&] {
           return qwen4exp_mmq_q6_Kp_screen_head_preq(
               h.planar.get(), x.get(), out.get(), scratch.get(), rows, n, kCols,
-              top, nullptr, nullptr, nullptr);
+              selections[top].get(), masks.get(), kept.get(), nullptr);
         });
     std::cout << '\n';
   }

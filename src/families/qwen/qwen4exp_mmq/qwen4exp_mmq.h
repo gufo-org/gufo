@@ -108,26 +108,53 @@ int qwen4exp_mmq_q8_0p_dense_vec_preq(const void* W, const void* X_q8,
 // Head row `row` as K / 32 Q8_0 blocks at dst.
 int qwen4exp_mmq_q8_0p_row_to_q8_0(const void* W, int M, int K, int row,
                                    void* dst, hipStream_t stream);
-// The screened head: for each of N (1-8) caller-quantized rows, every head
-// row that can be among the row's `top` (1 to
-// qwen4exp_mmq_q8_0p_screen_max_top()) largest logits gets its exact
-// qwen4exp_mmq_q8_0p_dense_vec_preq logit and every other one -inf.
+// The screened head: for each of N (1-8) caller-quantized rows, the head rows
+// that can be among its selection's `top` largest logits, with their exact
+// qwen4exp_mmq_q8_0p_dense_vec_preq logits.
+//
+// One input row's selection. `quiet` and `allowed` number row masks (M bits
+// each, whole words) of `masks`, or are -1. The rows whose bit is set in
+// `quiet` (penalized tokens: a penalty only lowers a logit) do not count
+// towards `top`; those whose bit is clear in `allowed` (tokens a grammar
+// excludes) are left out altogether. `top` is clamped to 1 to
+// qwen4exp_mmq_q8_0p_screen_max_top().
+typedef struct {
+  uint32_t top;
+  int32_t quiet;
+  int32_t allowed;
+} qwen4exp_mmq_screen_selection;
+// A kept row and its logit.
+typedef struct {
+  uint32_t row;
+  float value;
+} qwen4exp_mmq_screen_entry;
+// Entries of one input row in `kept`: a header whose value is the threshold,
+// then, in no particular order, every row that is not left out and whose
+// logit is finite and at least the threshold. When the last entry is written
+// some may be missing. The threshold is at most the `top`-th largest logit
+// that counts, and -inf when too few rows do.
+enum { QWEN4EXP_MMQ_SCREEN_KEPT = 2048 };
 // Device bytes of the scratch, zeroed once before the first launch.
 size_t qwen4exp_mmq_q8_0p_screen_scratch_bytes(void);
 // The largest `top` a screened head serves.
 int qwen4exp_mmq_q8_0p_screen_max_top(void);
-// out[t * M + m]: row t's screened logit of head row m. A non-null
-// `top_word` (device memory) holds `top` instead, read when the launch runs
-// and clamped to the served range: one captured graph serves every `top`.
-// Rows whose bit is set in `exact` (device bits of M rows, or null) always
-// get their logit and never set a threshold: a selection that penalizes
-// them reads only these rows and its `top` largest unpenalized logits.
-int qwen4exp_mmq_q8_0p_screen_head_preq(const void* W, const void* X_q8,
-                                        float* out, void* scratch, int M,
-                                        int N, int K, int top,
-                                        const unsigned* top_word,
-                                        const unsigned* exact,
-                                        hipStream_t stream);
+// kept[t * QWEN4EXP_MMQ_SCREEN_KEPT]: input row t's entries, in device or
+// mapped host memory; the launch leaves unused entries as they are. `bounds`
+// is scratch of N * M floats. `selections` (N of them) and `masks` are device
+// memory read when the launch runs: one captured graph serves every
+// selection.
+int qwen4exp_mmq_q8_0p_screen_head_preq(
+    const void* W, const void* X_q8, float* bounds, void* scratch, int M,
+    int N, int K, const qwen4exp_mmq_screen_selection* selections,
+    const unsigned* masks, qwen4exp_mmq_screen_entry* kept,
+    hipStream_t stream);
+
+// logits[i]: head row rows[i]'s qwen4exp_mmq_q8_0p_dense_vec_preq logit for
+// one caller-quantized row, for i < count; `rows` and `logits` may be mapped
+// host memory.
+int qwen4exp_mmq_q8_0p_head_rows_preq(const void* W, const void* X_q8, int M,
+                                      int K, const int32_t* rows, int count,
+                                      float* logits, hipStream_t stream);
 
 // The planar Q6_K output head (q6k_planar.hpp, q6k_head_screen.hip.cpp): an
 // M x 2048 Q6_K head (M >= 256 a multiple of 8, 128-byte aligned, gfx1151)
@@ -142,12 +169,16 @@ int qwen4exp_mmq_q6_Kp_head_preq(const void* W, const void* X_q8, float* out,
                                  int M, int N, int K, hipStream_t stream);
 // qwen4exp_mmq_q8_0p_screen_head_preq over a planar Q6_K head, with the same
 // scratch and limits.
-int qwen4exp_mmq_q6_Kp_screen_head_preq(const void* W, const void* X_q8,
-                                        float* out, void* scratch, int M,
-                                        int N, int K, int top,
-                                        const unsigned* top_word,
-                                        const unsigned* exact,
-                                        hipStream_t stream);
+int qwen4exp_mmq_q6_Kp_screen_head_preq(
+    const void* W, const void* X_q8, float* bounds, void* scratch, int M,
+    int N, int K, const qwen4exp_mmq_screen_selection* selections,
+    const unsigned* masks, qwen4exp_mmq_screen_entry* kept,
+    hipStream_t stream);
+
+// qwen4exp_mmq_q8_0p_head_rows_preq over a planar Q6_K head.
+int qwen4exp_mmq_q6_Kp_head_rows_preq(const void* W, const void* X_q8, int M,
+                                      int K, const int32_t* rows, int count,
+                                      float* logits, hipStream_t stream);
 
 // Gate/up of 9-64 tokens over expert groups the caller already wrote from
 // ids (RouterBatch; moe_route.hpp's layout, counters included). x_q8, when

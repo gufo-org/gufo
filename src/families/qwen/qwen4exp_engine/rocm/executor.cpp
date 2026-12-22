@@ -1018,19 +1018,8 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
       e->verification_penalty_host_.reserve(e->verification_penalty_capacity_);
     }
   }
-  if (model.head_planar()) {
-    // Zeroed once; every screened head leaves the words zero again.
-    e->screen_scratch_ = Alloc<std::uint8_t>(
-        a, qwen4exp_mmq_q8_0p_screen_scratch_bytes(), error_msg);
-    e->screen_row_ = Alloc<float>(a, c.vocab_size, error_msg);
-    const std::size_t words = (std::size_t{c.vocab_size} + 31) / 32;
-    e->screen_mask_ = Alloc<unsigned>(a, words, error_msg);
-    void* host = nullptr;
-    if (!Check(e->host_allocations_.Allocate(&host, words * sizeof(unsigned)),
-               "pinned screen mask", error_msg))
-      return nullptr;
-    e->screen_mask_host_ = static_cast<unsigned*>(host);
-  }
+  if (model.head_planar() && !e->AllocateScreen(a, error_msg))
+    return nullptr;
   for (void* p : a) {
     if (p == nullptr) {
       return nullptr;

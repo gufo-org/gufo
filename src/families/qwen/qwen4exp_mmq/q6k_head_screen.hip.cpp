@@ -1,8 +1,8 @@
 // The planar Q6_K output head (q6k_planar.hpp, qwen4exp_mmq.h) and its
 // screen, as head_screen.hip.cpp's for Q8_0: the codes' upper four bits
 // bound every logit, and only the rows that can be among the `top` largest
-// get the exact logit of qwen4exp_mmq_q6_K_head_wmma_preq. Every other logit
-// is -inf. The threshold and the `exact` mask follow head_screen.hip.cpp.
+// get the exact logit of qwen4exp_mmq_q6_K_head_wmma_preq. The threshold and
+// the row masks follow head_screen.hip.cpp.
 //
 // Bound. A code q = 4 hi + lo (lo in [0, 3]) is screened as 4 hi + 1.5, so
 // with x the dequantized input and s a sub-block's scale, the sub-block's
@@ -11,6 +11,7 @@
 // 32 |x_b|_1 of the exact sum (u = 2^-24), and the screen's, of nine levels,
 // within 12 u sum_b |s_b| 30.5 |x_b|_1. kRoundingSlack holds more than twice
 // both, and kBoundMargin the float arithmetic of the bound itself.
+#include "qwen4exp_mmq.h"
 #include "qwen4exp_mmq_prelude.h"
 namespace qwen4exp_mmq {
 #include "common.hpp"
@@ -22,7 +23,9 @@ namespace qwen4exp_mmq {
 namespace {
 
 namespace q6p = qwen4exp_q6p;
+using qwen4exp_screen::Entry;
 using qwen4exp_screen::kShards;
+using qwen4exp_screen::Selection;
 using ScreenScratch = qwen4exp_screen::Scratch;
 
 constexpr int kSubs = q6p::kSubs;
@@ -256,18 +259,30 @@ struct ScreenStage {
 };
 
 /// Bounds of `tokens` caller-quantized rows for kWaveRows head rows per wave,
-/// written to out[t][row]; each block's best screened row per token goes to
-/// its shard unless it is a row of `exact`. Up to two inputs stay in
-/// registers, more are staged in LDS.
+/// written to out[t][row]; each block's best nominee per token goes to its
+/// shard. One input stays in registers, more are staged in LDS.
 template <int tokens, int kWaveRows>
 __global__ __launch_bounds__(32 * kScreenWaves) void ScreenKernel(
     const uint8_t* __restrict__ w, const block_q8_1* __restrict__ input,
     float* __restrict__ out, ScreenScratch* __restrict__ scratch,
-    const unsigned* __restrict__ exact, int rows, int input_stride) {
-  constexpr bool kStaged = tokens > 2;
+    const Selection* __restrict__ selections,
+    const unsigned* __restrict__ mask_words, int rows, int input_stride) {
+  constexpr bool kStaged = tokens > 1;
   extern __shared__ int4 screen_lds[];
   auto* stage = reinterpret_cast<ScreenStage<tokens>*>(screen_lds);
   __shared__ unsigned long long block_best[kScreenWaves][tokens];
+  constexpr int kWords = (kScreenWaves * kWaveRows + 31) / 32;
+  __shared__ uint32_t nominating[tokens][kWords];
+  // The mask words of the block's rows, read before the weights: loads
+  // return in order.
+  const int block_row = blockIdx.x * kScreenWaves * kWaveRows;
+  if (threadIdx.x < tokens * kWords) {
+    const int t = threadIdx.x / kWords;
+    const int word = min(block_row, rows - 1) / 32 + threadIdx.x % kWords;
+    nominating[t][threadIdx.x % kWords] =
+        qwen4exp_screen::NominatingRows(selections[t], mask_words, rows,
+                                        min(word, (rows - 1) / 32) * 32);
+  }
   const int lane = threadIdx.x % 32;
   const int wave = threadIdx.x / 32;
   ScreenInput x[kStaged ? 1 : tokens];
@@ -283,13 +298,13 @@ __global__ __launch_bounds__(32 * kScreenWaves) void ScreenKernel(
             x[0].d[s], __int_as_float(x[0].offset[s]), x[0].norm[s], 0.0f);
       }
     }
-    __syncthreads();
   } else {
 #pragma unroll
     for (int t = 0; t < tokens; ++t)
       x[t].Load(input + t * input_stride, lane);
   }
-  const int row0 = (blockIdx.x * kScreenWaves + wave) * kWaveRows;
+  __syncthreads();
+  const int row0 = block_row + wave * kWaveRows;
   // Every row's loads first: a lane reads 38 bytes of each.
   uint4 hi[kWaveRows][2];
   uint32_t scales[kWaveRows];
@@ -307,6 +322,8 @@ __global__ __launch_bounds__(32 * kScreenWaves) void ScreenKernel(
   for (int g = 0; g < tokens; g += kGroup) {
     qwen4exp_screen::Finish<kGroup> finish;
     const int input = g + finish.Input(lane);
+    const uint32_t nominates =
+        input < tokens ? nominating[input][(row0 - block_row) / 32] >> (row0 % 32) : 0u;
 #pragma unroll
     for (int r = 0; r < kWaveRows; ++r) {
       float acc[kGroup], slack[kGroup];
@@ -348,7 +365,7 @@ __global__ __launch_bounds__(32 * kScreenWaves) void ScreenKernel(
         }
       }
       finish.Row(acc, slack, lane, input, input < tokens && row0 + r < rows,
-                 row0 + r, kBoundMargin, out, rows, exact);
+                 row0 + r, kBoundMargin, out, rows, ((nominates >> r) & 1u) != 0);
     }
     if (input < tokens)
       block_best[wave][input] = finish.best;
@@ -421,29 +438,44 @@ __global__ __launch_bounds__(32) void NomineeKernel(
   }
 }
 
+/// Block i: the exact logit of head row list[i].
+__global__ __launch_bounds__(32) void ListedRowsKernel(
+    const uint8_t* __restrict__ w, const block_q8_1* __restrict__ input,
+    const int32_t* __restrict__ list, float* __restrict__ out) {
+  __shared__ int dots[kSubs];
+  __shared__ float prods[kSubs];
+  const int lane = threadIdx.x;
+  const float v = ExactLogit(w, LaneInput(input, lane), list[blockIdx.x], lane,
+                             dots, prods);
+  if (lane == 0)
+    out[blockIdx.x] = v;
+}
+
 constexpr int kRescoreRows = 32;
 
-/// One wave per kRescoreRows head rows and input: a row of `exact`, or whose
-/// bound reaches the input's threshold (or is NaN), gets its exact logit, the
-/// others -inf.
+/// One wave per kRescoreRows head rows and input: every row not left out
+/// whose bound reaches the input's threshold (or is NaN) is computed exactly
+/// and kept when its logit reaches it too.
 __global__ __launch_bounds__(32) void RescoreKernel(
     const uint8_t* __restrict__ w, const block_q8_1* __restrict__ input,
-    float* __restrict__ all, const ScreenScratch* __restrict__ scratch,
-    const unsigned* __restrict__ exact, int rows, int input_stride) {
+    const float* __restrict__ bounds, ScreenScratch* __restrict__ scratch,
+    const Selection* __restrict__ selections,
+    const unsigned* __restrict__ mask_words, Entry* __restrict__ kept,
+    int rows, int input_stride) {
   __shared__ int dots[kSubs];
   __shared__ float prods[kSubs];
   const int lane = threadIdx.x;
   const int t = blockIdx.y;
-  float* out = all + static_cast<size_t>(t) * rows;
   const int base = blockIdx.x * kRescoreRows;
   const int row = base + lane;
-  const bool mine = row < rows;
   const bool candidate =
-      mine && (qwen4exp_screen::InMask(exact, row) ||
-               !(out[row] < scratch->threshold[t]));
-  if (mine && !candidate)
-    out[row] = -INFINITY;
+      row < rows &&
+      !(bounds[static_cast<size_t>(t) * rows + row] < scratch->threshold[t]);
   uint32_t pending = static_cast<uint32_t>(__ballot(candidate));
+  if (pending == 0)
+    return;
+  pending &=
+      qwen4exp_screen::AllowedRows(selections[t], mask_words, rows, base);
   if (pending == 0)
     return;
   const LaneInput x(input + t * input_stride, lane);
@@ -452,27 +484,29 @@ __global__ __launch_bounds__(32) void RescoreKernel(
     pending &= pending - 1;
     const float v = ExactLogit(w, x, r, lane, dots, prods);
     if (lane == 0)
-      out[r] = v;
+      qwen4exp_screen::Keep(scratch, kept, t, r, v);
   }
 }
 
 template <int tokens>
 void LaunchScreen(const uint8_t* w, const block_q8_1* x, float* out,
-                  ScreenScratch* scratch, int rows, int top,
-                  const unsigned* top_word, const unsigned* exact,
-                  hipStream_t stream) {
+                  ScreenScratch* scratch, int rows,
+                  const Selection* selections, const unsigned* masks,
+                  Entry* kept, hipStream_t stream) {
   constexpr int kWaveRows = tokens == 1 ? 8 : 4;
   constexpr int kBlockRows = kScreenWaves * kWaveRows;
-  constexpr size_t kLds = tokens > 2 ? sizeof(ScreenStage<tokens>) : 0;
+  constexpr size_t kLds = tokens > 1 ? sizeof(ScreenStage<tokens>) : 0;
   ScreenKernel<tokens, kWaveRows>
       <<<(rows + kBlockRows - 1) / kBlockRows, 32 * kScreenWaves, kLds,
-         stream>>>(w, x, out, scratch, exact, rows, kInputBlocks);
+         stream>>>(w, x, out, scratch, selections, masks, rows,
+                    kInputBlocks);
   NomineeKernel<<<dim3(kShards, tokens), 32, 0, stream>>>(w, x, scratch,
                                                           kInputBlocks);
   qwen4exp_screen::ThresholdKernel<<<tokens, kShards, 0, stream>>>(
-      scratch, top, top_word);
+      scratch, selections, kept);
   RescoreKernel<<<dim3((rows + kRescoreRows - 1) / kRescoreRows, tokens), 32, 0,
-                  stream>>>(w, x, out, scratch, exact, rows, kInputBlocks);
+                  stream>>>(w, x, out, scratch, selections, masks, kept, rows,
+                            kInputBlocks);
 }
 
 bool PlanarShape(const void* W, int M, int K) {
@@ -485,8 +519,6 @@ bool PlanarShape(const void* W, int M, int K) {
 
 }  // namespace
 }  // namespace qwen4exp_mmq
-
-#include "qwen4exp_mmq.h"
 
 using qwen4exp_mmq::block_q8_1;
 namespace screen = qwen4exp_mmq::qwen4exp_screen;
@@ -535,13 +567,27 @@ extern "C" int qwen4exp_mmq_q6_Kp_head_preq(const void* W, const void* X_q8,
   return hipGetLastError() == hipSuccess ? 0 : -3;
 }
 
+extern "C" int qwen4exp_mmq_q6_Kp_head_rows_preq(
+    const void* W, const void* X_q8, int M, int K, const int32_t* rows,
+    int count, float* logits, hipStream_t stream) {
+  if (!qwen4exp_mmq::PlanarShape(W, M, K) || X_q8 == nullptr ||
+      rows == nullptr || logits == nullptr || count < 1)
+    return -1;
+  qwen4exp_mmq::ListedRowsKernel<<<count, 32, 0, stream>>>(
+      static_cast<const uint8_t*>(W), static_cast<const block_q8_1*>(X_q8),
+      rows, logits);
+  return hipGetLastError() == hipSuccess ? 0 : -3;
+}
+
 extern "C" int qwen4exp_mmq_q6_Kp_screen_head_preq(
-    const void* W, const void* X_q8, float* out, void* scratch, int M, int N,
-    int K, int top, const unsigned* top_word, const unsigned* exact,
+    const void* W, const void* X_q8, float* bounds, void* scratch, int M,
+    int N, int K, const qwen4exp_mmq_screen_selection* selections,
+    const unsigned* masks, qwen4exp_mmq_screen_entry* kept,
     hipStream_t stream) {
   if (!qwen4exp_mmq::PlanarShape(W, M, K) || X_q8 == nullptr ||
-      out == nullptr || scratch == nullptr || N < 1 ||
-      N > qwen4exp_mmq::kMaxTokens || top < 1 || top > screen::kMaxTop)
+      bounds == nullptr || scratch == nullptr || selections == nullptr ||
+      masks == nullptr || kept == nullptr || N < 1 ||
+      N > qwen4exp_mmq::kMaxTokens)
     return -1;
   const auto* w = static_cast<const uint8_t*>(W);
   const auto* x = static_cast<const block_q8_1*>(X_q8);
@@ -549,7 +595,7 @@ extern "C" int qwen4exp_mmq_q6_Kp_screen_head_preq(
   switch (N) {
 #define GUFO_SCREEN_CASE(n)                                                    \
   case n:                                                                      \
-    qwen4exp_mmq::LaunchScreen<n>(w, x, out, s, M, top, top_word, exact,       \
+    qwen4exp_mmq::LaunchScreen<n>(w, x, bounds, s, M, selections, masks, kept, \
                                   stream);                                     \
     break;
     GUFO_SCREEN_CASE(1)

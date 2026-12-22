@@ -136,8 +136,7 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
                        std::string* error_msg,
                        std::span<PrefillCheckpoint* const> checkpoints,
                        std::span<const std::int32_t> next,
-                       std::uint32_t screen_top,
-                       std::span<const std::int32_t> screen_exact) const {
+                       const ScreenPlan* plan_rows) const {
   // s_.logits holds this pass's rows from here on (ScreenedPass).
   screened_rows_ = 0;
   screened_inputs_ = nullptr;
@@ -338,40 +337,19 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
   const bool graph = (plan == nullptr || fused_steer) && !prefill_phase &&
                      n <= kVecBatch && pool_grid <= graph_pool_grid &&
                      session.position_ >= session.VisionLayout().PrefixLength();
-  // A decode-sized head whose rows only feed a top-k selection scores the
-  // head's screen (TargetHead): key bit 38. The width reaches the device in
-  // the control block, so one graph serves every width.
-  const bool screen = screen_top != 0 && screen_top <= kMaxScreenTop &&
-                      screen_scratch_ != nullptr && !prefill_phase &&
-                      checkpoints.empty() && plan == nullptr && n_logits != 0 &&
-                      n_logits <= kScreenRows && !prompt_layer_hook_ &&
-                      !reduce_output_hook_;
-  if (screen && session.screen_inputs_ == nullptr &&
-      !Check(hip::AllocateDevice(
-                 &session.screen_inputs_,
-                 qwen4exp_mmq_q8_1_bytes(static_cast<int>(kScreenRows),
-                                         static_cast<int>(c.hidden_size))),
-             "screened head inputs", error_msg))
+  // A decode-sized head whose rows only feed top-k selections scores the
+  // head's screen (TargetHead): key bit 38. The selections reach the device
+  // in the control block, so one graph serves every one, and the rows come
+  // back as their kept entries (ReadScreenedRow), never as logits.
+  const bool screen =
+      plan_rows != nullptr && screen_scratch_ != nullptr && !prefill_phase &&
+      checkpoints.empty() && plan == nullptr && n_logits != 0 &&
+      n_logits <= kScreenRows && plan_rows->rows.size() == n_logits &&
+      !prompt_layer_hook_ && !reduce_output_hook_;
+  if (screen && !PrepareScreen(session, *plan_rows, error_msg))
     return false;
-  control_host_->screen_top = screen ? screen_top : 0;
-  if (screen && (!screen_exact.empty() || screen_mask_set_)) {
-    // Stream-ordered before the pass, whose graph reads the device bits.
-    const std::size_t words = (std::size_t{c.vocab_size} + 31) / 32;
-    std::fill_n(screen_mask_host_, words, 0u);
-    for (const auto token : screen_exact) {
-      if (token < 0 || static_cast<std::uint32_t>(token) >= c.vocab_size) {
-        AssignError(error_msg, "token out of range");
-        return false;
-      }
-      screen_mask_host_[token / 32] |= 1u << (token % 32);
-    }
-    if (!Check(hipMemcpyAsync(screen_mask_, screen_mask_host_,
-                              words * sizeof(unsigned), hipMemcpyHostToDevice,
-                              stream_),
-               "screen mask upload", error_msg))
-      return false;
-    screen_mask_set_ = !screen_exact.empty();
-  }
+  if (screen)
+    logits = nullptr;
   // Bit 39 distinguishes the session's mapped Q6_K output address from
   // ordinary verification, which must preserve the host frontier.
   const bool shared = mode == ForwardMode::kVerifyShared &&
@@ -445,11 +423,11 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
       const Executor* executor;
       ~ScreenScope() {
         executor->screen_inputs_ = nullptr;
-        executor->screen_top_word_ = nullptr;
+        executor->screen_selections_ = nullptr;
       }
     } screen_scope{this};
     screen_inputs_ = screen ? session.screen_inputs_ : nullptr;
-    screen_top_word_ = screen ? &session.control_->screen_top : nullptr;
+    screen_selections_ = screen ? session.control_->screen : nullptr;
     if (!Run(session, key, graph, body, error_msg, true,
              plan == nullptr || fused_steer)) {
       return false;
@@ -721,38 +699,8 @@ bool Executor::TargetHead(std::uint32_t rows, bool packed, std::string* error,
   if (logits == nullptr)
     logits = packed ? batch_logits_ : s_.logits;
   const auto& head = model_->output();
-  if (screen_inputs_ != nullptr && !packed) {
-    // The screened head (Forward's screen_top) of the vector route Dense
-    // takes: the same quantized rows, kept for FullHeadRow.
-    Q8Input q;
-    if (rows > kScreenRows || MatrixRows(rows) ||
-        !Quantize(s_.mixed, rows, head.cols, &q, error))
-      return false;
-    if (q.data == nullptr) {
-      AssignError(error, "screened head outside the vector route");
-      return false;
-    }
-    if (!Check(
-            hipMemcpyAsync(screen_inputs_, q.data,
-                           qwen4exp_mmq_q8_1_bytes(static_cast<int>(rows),
-                                                   static_cast<int>(head.cols)),
-                           hipMemcpyDeviceToDevice, stream_),
-            "screened head inputs", error))
-      return false;
-    const int m = static_cast<int>(head.rows);
-    const int k = static_cast<int>(head.cols);
-    const auto screen = model_->output_q6k().empty()
-                            ? qwen4exp_mmq_q8_0p_screen_head_preq
-                            : qwen4exp_mmq_q6_Kp_screen_head_preq;
-    if (screen(model_->target_head().data, q.data, logits, screen_scratch_,
-               static_cast<int>(head.rows), static_cast<int>(rows),
-               static_cast<int>(head.cols), 1, screen_top_word_, screen_mask_,
-               stream_) != 0) {
-      AssignError(error, "screened head failed");
-      return false;
-    }
-    return true;
-  }
+  if (screen_inputs_ != nullptr && !packed)
+    return ScreenedHead(rows, logits, error);
   if (!(packed ? DenseBatch(head, s_.mixed, logits, rows, error)
                : Dense(head, s_.mixed, logits, rows, error)))
     return false;
@@ -2101,61 +2049,6 @@ bool Executor::RestoreSnapshot(Session& session,
     info->hidden_rows = h.hidden_rows;
   }
   return true;
-}
-
-bool Executor::PlanarHeadRows(const void* x_q8, float* out, std::uint32_t rows,
-                              hipStream_t stream, std::string* error) const {
-  const auto& head = model_->target_head();
-  const auto project = model_->output_q6k().empty()
-                           ? qwen4exp_mmq_q8_0p_dense_vec_preq
-                           : qwen4exp_mmq_q6_Kp_head_preq;
-  if (project(head.data, x_q8, out, static_cast<int>(head.rows),
-              static_cast<int>(rows), static_cast<int>(head.cols), stream) == 0)
-    return true;
-  AssignError(error, "output head projection failed");
-  return false;
-}
-
-bool Executor::UnscreenRows(std::string* error) const {
-  if (screened_rows_ == 0)
-    return true;
-  // One launch over every row: each row of the vector route is the same at
-  // any width.
-  if (!PlanarHeadRows(screened_inputs_, s_.logits, screened_rows_, stream_,
-                      error))
-    return false;
-  screened_rows_ = 0;
-  screened_inputs_ = nullptr;
-  return true;
-}
-
-bool Executor::FullHeadRow(const Session& session, std::uint64_t pass,
-                           std::uint32_t row, std::span<float> logits,
-                           std::string* error_msg) const {
-  const auto& head = model_->output();
-  if (pass == 0 || session.screen_pass_ != pass || row >= kScreenRows ||
-      session.screen_inputs_ == nullptr || screen_row_ == nullptr ||
-      logits.size() != head.rows) {
-    AssignError(error_msg, "screened logits are no longer recoverable");
-    return false;
-  }
-  // The session's pass has completed. Cache captures read parked sessions
-  // beside other sessions' passes, which may be recording a graph on the
-  // execution stream: run beside it, one row at a time.
-  const std::lock_guard lock(screen_row_mutex_);
-  const std::size_t stride =
-      qwen4exp_mmq_q8_1_bytes(1, static_cast<int>(head.cols));
-  if (!PlanarHeadRows(static_cast<const std::uint8_t*>(session.screen_inputs_) +
-                          row * stride,
-                      screen_row_, 1, beside_stream_, error_msg))
-    return false;
-  const bool copied =
-      Check(hipMemcpyAsync(logits.data(), screen_row_, logits.size_bytes(),
-                           hipMemcpyDeviceToHost, beside_stream_),
-            "full head row download", error_msg);
-  const bool done =
-      Check(hipStreamSynchronize(beside_stream_), "full head row", error_msg);
-  return copied && done;
 }
 
 bool Executor::ReadVerificationRows(std::uint32_t row, std::span<float> logits,

@@ -22,6 +22,7 @@
 #include "src/families/qwen/qwen4exp_engine/dflash2.hpp"
 #include "src/families/qwen/qwen4exp_engine/dflash2_policy.hpp"
 #include "src/families/qwen/qwen4exp_engine/mtp_policy.hpp"
+#include "src/families/qwen/qwen4exp_engine/screened_row.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
 #include "src/families/qwen/qwen4exp_model/ngram.hpp"
@@ -356,8 +357,8 @@ public:
                               std::string* error_msg = nullptr);
   /// Announces that the caller evaluates `token` next and selects from its
   /// row with `sampler` once that has accepted it: the pass may then screen
-  /// the output head. Logits(sampler) reads such a row; any other reader
-  /// still gets the full one.
+  /// the output head. Select() reads such a row; Logits() still returns the
+  /// full one.
   void ExpectSelection(const sampling::SamplerState& sampler,
                        std::int32_t token);
   struct DecodeResult {
@@ -434,10 +435,9 @@ public:
     return valid_ && CompleteLogits(nullptr) ? std::span<const float>(logits_)
                                              : std::span<const float>{};
   }
-  /// The frontier's logits for `sampler`'s selection: a screened row as it
-  /// is when it serves the selection, the full logits otherwise.
-  [[nodiscard]] std::span<const float> Logits(
-      const sampling::SamplerState& sampler) const;
+  /// `sampler`'s next token from the frontier's logits, or from its screened
+  /// row when that decides it. Throws without logits.
+  [[nodiscard]] std::int32_t Select(sampling::SamplerState& sampler) const;
   [[nodiscard]] std::uint32_t Position() const noexcept;
   [[nodiscard]] std::uint32_t ContextSize() const noexcept;
   [[nodiscard]] std::span<const std::int32_t> Tokens() const noexcept {
@@ -624,22 +624,30 @@ private:
   std::optional<std::int32_t> frontier_argmax_;
   [[nodiscard]] float* MutableLogits() noexcept;
 
-  /// A decode step may leave the frontier's logits screened
-  /// (rocm::Executor::Forward's screen_top): logits_screened_ names that
-  /// pass, logits_screened_row_ its row, logits_screened_top_ the widest
-  /// selection they serve and logits_screened_exact_ the penalized tokens
-  /// they hold, and CompleteLogits() makes them full, also for
-  /// const readers. MutableLogits() resets logits_screened_ to 0.
+  /// A decode step may screen the frontier's logits (rocm::Executor::Forward's
+  /// `screen`): logits_screened_ then names that pass and logits_screened_row_
+  /// its row, which screened_row_ holds in place of logits_.
+  /// CompleteLogits() reads the full row, also for const readers.
+  /// MutableLogits() resets logits_screened_ to 0.
   mutable std::uint64_t logits_screened_{0};
   std::uint32_t logits_screened_row_{0};
-  std::uint32_t logits_screened_top_{0};
-  std::vector<std::int32_t> logits_screened_exact_;  ///< its exact tokens
-  /// ExpectSelection's screen for the next evaluated token.
-  std::uint32_t expected_top_{0};
-  std::vector<std::int32_t> expected_exact_;
-  /// The screened logits_ serve `sampler`'s selection.
-  [[nodiscard]] bool ScreenedLogitsServe(
-      const sampling::SamplerState& sampler) const;
+  ScreenedRow screened_row_;
+  /// Row `row` of `pass` (0: not screened) becomes the frontier.
+  void KeepScreenedRow(std::uint64_t pass, std::uint32_t row);
+  /// `select`'s choice from `screened`, row `row` of screened pass `pass`, or
+  /// from the logits of the tokens the grammar allows; nullopt when only the
+  /// full row decides.
+  template<typename T>
+  [[nodiscard]] std::optional<T> DecideScreened(
+      std::optional<T> (*select)(const sampling::SamplerState&,
+                                 const ScreenedRow&),
+      const sampling::SamplerState& sampler, const ScreenedRow& screened,
+      std::uint64_t pass, std::uint32_t row) const;
+  /// Select()'s token when the frontier is a screened row that decides it.
+  [[nodiscard]] std::optional<std::int32_t> SelectScreened(
+      sampling::SamplerState& sampler) const;
+  /// ExpectSelection's plan for the next evaluated token.
+  std::optional<ScreenPlan> expected_selection_;
   /// Replaces a screened logits_ row with the full head's; true when it is
   /// full.
   [[nodiscard]] bool CompleteLogits(std::string* error_msg) const;
