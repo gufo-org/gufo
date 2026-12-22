@@ -1248,14 +1248,18 @@ endfunction()
     # openai_chat.cpp comes from gufo_http, and the DeepSeek tool-call scanner
     # and chat template from the extension's CPU-only host target: this test
     # compiles no second copy of any of them.
-    add_executable(openai_chat_test
-      tests/serving/api/openai_chat_test.cpp
-    )
-    target_link_libraries(openai_chat_test PRIVATE gufo_core gufo_logging gufo_http
-      gufo_deepseek41flash ${GUFO_QWEN_FAMILY_LIBRARIES})
-    add_test(NAME openai_chat_test COMMAND openai_chat_test)
-    set_tests_properties(openai_chat_test PROPERTIES
-      LABELS "cpu;server;api;openai;streaming;tools")
+    gufo_add_test(openai_chat_test
+      SOURCES tests/serving/api/openai_chat_test.cpp
+        tests/serving/api/openai_chat_tool_choice_test.cpp
+        tests/serving/api/openai_chat_sampling_test.cpp
+        tests/serving/api/openai_chat_request_test.cpp
+        tests/serving/api/openai_chat_native_tools_test.cpp
+        tests/serving/api/openai_chat_responses_test.cpp
+        tests/serving/api/openai_chat_streaming_test.cpp
+      LIBS gufo_core gufo_logging gufo_http gufo_deepseek41flash
+        ${GUFO_QWEN_FAMILY_LIBRARIES}
+      LABELS cpu server api openai streaming tools
+      DISCOVER)
   endif()
 
   add_subdirectory(tests/serving/api)
