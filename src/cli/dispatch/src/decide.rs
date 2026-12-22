@@ -374,8 +374,9 @@ mod tests {
     /// Runs `run_requests` over `input` as a request file and returns the
     /// exit code and the bodies the service saw. A body `bad` fails with 2.
     fn answer(input: &[u8], jsonl: bool, crt: bool) -> (i32, Vec<Vec<u8>>) {
-        let unique =
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        // Tests run on parallel threads; the counter keeps their files apart.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = std::env::temp_dir()
             .join(format!("gufo_decide_test_{}_{unique}.jsonl", std::process::id()));
         std::fs::write(&path, input).unwrap();
