@@ -38,12 +38,19 @@ These rules keep suites small, independent and checked against contracts.
   as `<suite>.<case>`. Move an older suite with its own `main()` to doctest
   when you change it.
 - **Make every case independent.** A case must pass alone and with the rest of
-  its suite, in any order. Do not rely on state an earlier case left behind:
-  caches, registrations, files, globals. Process-wide setup goes in a
-  `gufo::test::Setup`. A check that must hold after every case goes in
-  `gufo::test::AfterEachCase`. Flags go through `gufo::test::Arguments()`.
+  its suite, in any order: check with `<suite> --order-by=rand`. Do not rely on
+  state an earlier case left behind: caches, registrations, files, globals.
+  Compare process-wide counters with their value at the start of the case. A
+  case that needs process-wide state no other case may touch first, such as a
+  cache without a reset, says so in a comment; CTest still runs it alone,
+  and a random-order run excludes it with `--test-case-exclude`.
+  Process-wide setup goes in a `gufo::test::Setup`. A check that must hold
+  after every case goes in `gufo::test::AfterEachCase`. Flags go through
+  `gufo::test::Arguments()`; doctest reads the whole command line, so suite
+  flags must not reuse its options (`-v`, `-h`, `-s`, `-e`, `--no-run`, ...).
 - **Split by topic before a source gets large.** C++ test sources fall under
-  the same 3,000-line ratchet as `src/` (`tools/ci/check-source-layout.py`).
+  the same 3,000-line ratchet as `src/`, model tests in
+  `src/models/<model>/tests/` included (`tools/ci/check-source-layout.py`).
   When a suite grows, add a source named after the topic
   (`<suite>_<topic>_test.cpp`) to the same target. Helpers used by several of
   its sources go in `<suite>_test_support.hpp`. Helpers used by several suites

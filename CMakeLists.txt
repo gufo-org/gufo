@@ -1249,9 +1249,9 @@ endfunction()
 
   add_subdirectory(tests/serving/text)
 
-  # The suite covers the DeepSeek V4.1 chat template and tool dialect, so it
-  # needs the deepseek41flash extension's host target.
-  # openai_chat.cpp comes from gufo_http: this test compiles no second copy.
+  # The chat API against fake backends, with the Qwen and test ledger tool
+  # dialects. openai_chat.cpp comes from gufo_http: this test compiles no
+  # second copy.
   gufo_add_test(openai_chat_test
     SOURCES tests/serving/api/openai_chat_test.cpp
       tests/serving/api/openai_chat_tool_choice_test.cpp

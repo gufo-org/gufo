@@ -26,5 +26,5 @@ the HTTP upgrade itself is `serving/api/websocket_upgrade.*`.
 ```sh
 cargo test -p gufo-chat-request -p gufo-http-server
 python3 tools/ci/check-rust-abi.py
-ctest --preset cpu-test -R '^(chat_request_test|http_server_test|http_request_test)$' --output-on-failure
+ctest --preset cpu-test -R '^(chat_request_test|http_server_test|http_request_test)([.].+)?$' --output-on-failure
 ```
