@@ -108,6 +108,10 @@ def select(paths, data, tier='pr', ar=False, benchmark=False, base_models=None):
         if not set(model.get('settings', {})) <= set(manifest['configurations']):
             raise ValueError('Unknown Devlab configuration for ' + key)
     validate_ctest(data)
+    for key, model in data['models'].items():
+        cap = model.get('max_jobs')
+        if cap is not None and (type(cap) is not int or cap < 1):
+            raise ValueError(f'{key}: max_jobs must be a positive integer')
     selected, resolutions = {}, []
     for path in sorted(set(paths)):
         if PurePosixPath(path).is_absolute() or '..' in PurePosixPath(path).parts:
@@ -290,6 +294,7 @@ def shard(plan, table=None, budget=SHARD_BUDGET_S):
     server-wide cache state get a server of their own. Each LLM's paired
     timing arms stay together on one device. Work then packs into jobs up to
     the budget: one LLM's pieces share a job, and service models share theirs.
+    A model's `max_jobs` caps its jobs, which may then exceed the budget.
     """
     table = table or costs()
     manifest = json.loads((HERE / 'impact.json').read_text())
@@ -304,17 +309,26 @@ def shard(plan, table=None, budget=SHARD_BUDGET_S):
         pools.setdefault(row['pool'], []).append(row)
     shards = []
     for pool, rows in pools.items():
-        # A model with max_jobs 1 keeps all its work on one device, past the budget.
-        limit = budget if models.get(pool, {}).get('max_jobs') != 1 else float('inf')
+        # The job's first server pays the cold load once.
+        cold = max((row.get('cold', 0) for row in rows), default=0)
+        ordered = sorted(rows, key=lambda row: -row['seconds'])
         jobs = []
-        for row in sorted(rows, key=lambda row: -row['seconds']):
-            job = next((job for job in jobs if job['seconds'] + row['seconds'] <= limit), None)
+        for row in ordered:
+            job = next((job for job in jobs if job['seconds'] + row['seconds'] <= budget), None)
             if job is None:
-                # The job's first server pays the cold load once.
-                job = {'rows': [], 'seconds': max((r.get('cold', 0) for r in rows), default=0)}
+                job = {'rows': [], 'seconds': cold}
                 jobs.append(job)
             job['rows'].append(row)
             job['seconds'] += row['seconds']
+        # A model with max_jobs N fetches its weights on at most N devices: past
+        # the budget, its work spreads over N jobs, each piece on the least loaded.
+        cap = models.get(pool, {}).get('max_jobs')
+        if cap and len(jobs) > cap:
+            jobs = [{'rows': [], 'seconds': cold} for _ in range(cap)]
+            for row in ordered:
+                job = min(jobs, key=lambda job: job['seconds'])
+                job['rows'].append(row)
+                job['seconds'] += row['seconds']
         for index, job in enumerate(jobs, 1):
             name = pool if len(jobs) == 1 else f'{pool}-{index}'
             parts = []
