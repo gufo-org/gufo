@@ -78,6 +78,16 @@
         "max_nodes": {
           "description": "The most machines one instance of the model is served across with tensor parallelism; 1 when absent.",
           "type": "integer", "minimum": 1
+        },
+        "package": {
+          "description": "For a Loom package (docs/internal/loom/<package>/benchmarks.json): the Hugging Face repository Gufo's loom extension serves and the revision the results measure.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["repo", "revision"],
+          "properties": {
+            "repo": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$"},
+            "revision": {"type": "string", "pattern": "^[0-9a-f]{40}$"}
+          }
         }
       },
       "not": {"required": ["highlights"]}
