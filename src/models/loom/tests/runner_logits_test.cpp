@@ -26,6 +26,8 @@ namespace {
 
 // Top-level llm_config.json members the next Fixture writes beside "chat".
 std::string g_llm_config_extra;
+// Top-level model.json members the next Fixture writes, "presets" for one.
+std::string g_card_extra;
 
 struct Run {
   std::vector<int> tokens;
@@ -48,7 +50,8 @@ public:
     std::ofstream(dir_ / "model.json")
         << R"({"schema_version":1,"programs":{},"services":{"chat":{"kind":"text"}},)"
            R"("variants":{"v":{"services":{"chat":{"config":{"llm.card":true)"
-        << (logits ? R"(,"llm.logits":false)" : "") << "}}}}}}";
+        << (logits ? R"(,"llm.logits":false)" : "") << "}}}}}"
+        << (g_card_extra.empty() ? "" : "," + g_card_extra) << "}";
     // The package's dialect (llm_config.json "chat", in a package built for
     // this SDK); Hermes JSON by default, no llm_config.json at all for "{}".
     if (chat != "{}")
@@ -1870,6 +1873,144 @@ void TestParsedCallsWhole() {
   fake::reset();
 }
 
+void TestSamplingDefaults() {
+  std::cerr << "sampling: the package's defaults\n";
+  // What a request resolves to, as the server does it: the published
+  // defaults, then server options, then the request's own fields.
+  const auto resolve = [](const std::string& card, const std::string& config,
+                          const sampling::SamplingConfig& server = {},
+                          const sampling::SamplingOverrides& given = {}) {
+    fake::reset();
+    fake::state().script = PeakScript;
+    g_card_extra = card;
+    g_llm_config_extra = config;
+    Fixture f(false, 1);
+    g_card_extra.clear();
+    g_llm_config_extra.clear();
+    const auto defaults = f.runner->Descriptor().sampling_defaults;
+    if (defaults)
+      sampling::ValidateTextSamplingDefaults(*defaults);
+    return std::pair{defaults, sampling::ResolveTextSampling(
+                                   defaults, std::nullopt, server, given)};
+  };
+  const auto preset = [](const std::string& sampling) {
+    return R"("presets":{"only":{"options":{"sampling":)" + sampling + "}}}";
+  };
+  const std::string qwen = R"({"temperature":1.0,"top_p":0.95,"top_k":20})";
+
+  // Applied, from the served preset and before llm_config.json's.
+  {
+    const auto [defaults, config] =
+        resolve(preset(qwen), R"("sampling_defaults":{"temperature":0.3})");
+    CHECK(defaults.has_value(), "published");
+    CHECK(config.temperature == 1.0F && config.top_p == 0.95F &&
+          config.top_k == 20);
+    CHECK(defaults && defaults->thinking_enabled == defaults->thinking_disabled,
+          "for every thinking mode");
+  }
+  // The preset served, not another one of the card.
+  {
+    const auto [defaults, config] = resolve(
+        R"("presets":{"other":{"options":{"sampling":{"temperature":0.1}}},)"
+        R"("chat":{"options":{"sampling":)" +
+            qwen + "}}}",
+        {});
+    CHECK(config.temperature == 1.0F && config.top_k == 20);
+  }
+  // llm_config.json's, under either name packages use.
+  for (const std::string key : {"sampling_defaults", "sampling"}) {
+    const auto [defaults, config] = resolve({}, "\"" + key + "\":" + qwen);
+    CHECK(config.temperature == 1.0F && config.top_k == 20, key);
+  }
+  // Server options win, an explicit greedy and an explicit zero included.
+  {
+    const auto [defaults, config] =
+        resolve(preset(qwen), {}, {.temperature = 0.0F, .top_k = 0},
+                {.temperature = true, .top_k = true});
+    CHECK(config.temperature == 0.0F && config.top_k == 0 &&
+          config.top_p == 0.95F);
+  }
+  // Absent: greedy, as before.
+  {
+    const auto [defaults, config] = resolve({}, {});
+    CHECK(!defaults.has_value(), "nothing to publish");
+    CHECK(config.temperature == 0.0F && config.top_k == 0 &&
+          config.top_p == 1.0F);
+  }
+  // Partly given: the others stay as without defaults. Values no request
+  // could send are left out.
+  {
+    const auto [defaults, config] =
+        resolve(preset(R"({"temperature":0.6,"top_k":-1,"top_p":"x"})"), {});
+    CHECK(config.temperature == 0.6F && config.top_k == 0 &&
+          config.top_p == 1.0F);
+  }
+  // The served preset names min_p: the package's sampler has it.
+  {
+    const auto [defaults, config] =
+        resolve(preset(R"({"temperature":1.0,"min_p":0.005})"), {});
+    CHECK(config.min_p == 0.005F, "min_p");
+  }
+  // Nothing Gufo cannot send the package's sampler is claimed: a min_p only
+  // llm_config.json names, and penalties.
+  {
+    const auto [defaults, config] =
+        resolve({}, R"("sampling":{"temperature":1.0,"min_p":0.005,)"
+                    R"("presence_penalty":1.5})");
+    CHECK(defaults && config.temperature == 1.0F);
+    CHECK(config.min_p == 0.0F && config.presence_penalty == 0.0F);
+  }
+  fake::reset();
+}
+
+void TestSamplingBody() {
+  std::cerr << "sampling: every control reaches the package\n";
+  fake::reset();
+  fake::state().script = PeakScript;
+  Fixture f(false, 1);
+  const auto bound = [&](const sampling::SamplingConfig& config) {
+    (void)f.Generate(0, config, 2);
+    return json::parse(fake::state().bound_body);
+  };
+  const auto number = [](const json::Value& body, const char* key) {
+    const auto* value = body.find(key);
+    return value != nullptr && value->is_number() ? value->as_double() : -1.0;
+  };
+  // Neutral values are sent: a field left out takes the package's default.
+  auto body =
+      bound({.temperature = 0.0F, .top_k = 0, .top_p = 1.0F, .seed = 0});
+  CHECK(number(body, "temperature") == 0.0);
+  CHECK(number(body, "top_k") == 0.0, "no limit");
+  CHECK(number(body, "top_p") == 1.0);
+  CHECK(number(body, "seed") == 0.0, "zero is a seed");
+  body = bound({.temperature = 1.0F, .top_p = 0.0F});
+  CHECK(number(body, "top_p") > 0.0 && number(body, "top_p") < 1e-30,
+        "zero is refused: the smallest value instead");
+  body = bound({.temperature = 1.0F, .top_k = 20});
+  CHECK(number(body, "top_k") == 20.0);
+  CHECK(body.find("seed") == nullptr, "no seed: the package draws one");
+  body = bound({.temperature = 1.0F, .min_p = 0.5F});
+  CHECK(body.find("min_p") == nullptr, "not to a sampler without it");
+
+  // With and without logits, a package whose sampler has min_p gets it, zero
+  // included, and stays on the device.
+  for (const bool logits : {false, true}) {
+    fake::reset();
+    fake::state().script = PeakScript;
+    g_card_extra =
+        R"("presets":{"only":{"options":{"sampling":{"min_p":0.005}}}})";
+    Fixture own(logits, 1);
+    g_card_extra.clear();
+    for (const float min_p : {0.5F, 0.0F}) {
+      (void)own.Generate(0, {.temperature = 1.0F, .min_p = min_p}, 2);
+      const auto sent = json::parse(fake::state().bound_body);
+      CHECK(number(sent, "min_p") == min_p, std::to_string(min_p));
+      CHECK(sent.find("logits") == nullptr, "sampled on the device");
+    }
+  }
+  fake::reset();
+}
+
 void TestExtraStops() {
   std::cerr << "extra stops: llm_config's extra_eos_ids end a response\n";
   for (const bool logits : {false, true}) {
@@ -1952,6 +2093,8 @@ int main() {
   TestSpeculativeNeedsDrafter();
   TestSpeculativeOff();
   TestExtraStops();
+  TestSamplingDefaults();
+  TestSamplingBody();
   TestCheckpointRelease();
   TestScannedGemma4();
   TestScannedInkling2();

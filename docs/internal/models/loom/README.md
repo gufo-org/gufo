@@ -40,6 +40,31 @@ one row and measures: runs of copying and drafting epochs are compared by
 output tokens per millisecond, and copies back off where they lose
 (`CopyGate`).
 
+Sampling defaults are the package's own: the `sampling` options of the served
+preset in `model.json`, which Loom itself gives the package's chat program,
+else `sampling_defaults` or `sampling` in `llm_config.json`. The runner
+publishes `temperature`, `top_p` and `top_k` from them in its descriptor, so
+server options and request fields override them as for every other model. Each
+request then sends its resolved values, neutral ones included: a field left out
+of a request takes the package's default, so `top_k: 0` (the whole vocabulary)
+must be sent. Packages refuse `top_p: 0`, so it's sent as the smallest value
+they accept, which also keeps only the most likely token.
+
+`min_p` is published and sent the same way when the served preset's options
+name it, as NemoChonk Nano's do (0.005): that package samples it on the device.
+Other chat programs ignore it without an error, so a request that succeeds
+proves nothing. There, `min_p` needs logits, or it's logged as ignored.
+
+Three limits:
+
+- Default penalties aren't published, because Gufo doesn't send them. The
+  package's sampler still applies its own, and the load log says so.
+- The defaults are the same with thinking off. Qwen's chat program would switch
+  to temperature 0.7 and top-p 0.8 there, but only in its code, where Gufo
+  can't read it.
+- Without a seed, the package draws one from its own request counter, so the
+  first requests after two restarts can sample the same text.
+
 ## Install and load
 
 - **Install.** `gufo model install loom-fun/<name>` resolves the package

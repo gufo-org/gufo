@@ -38,6 +38,12 @@ Useful options:
 - `--speculative off`: decode without the package's drafter. A package with
   one drafts by default.
 
+Requests that set no sampling fields use the defaults the package ships, as
+Gufo's other models use theirs. For Qwen4 35B-A3B that is temperature 1, top-p
+0.95 and top-k 20. A package that ships none answers greedily. For greedy
+output, start with `--temperature 0` or send `"temperature": 0`. The startup
+log and `/props` show the values in use.
+
 ## Platforms
 
 Loom runs on Linux and Windows, on the Strix Halo GPU, and needs no ROCm.
