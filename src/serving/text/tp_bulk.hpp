@@ -86,6 +86,9 @@ public:
   /// Hands out the frame's payload, all of it in one or several calls.
   [[nodiscard]] bool ReceivePayload(std::span<std::byte> payload,
                                     std::string* error);
+  /// Before an orderly Shutdown, on the sending side: waits until the peer
+  /// has every frame sent (`TpLink::Drain`).
+  bool Drain(std::chrono::milliseconds timeout) noexcept;
   /// Wakes both directions; every later call fails.
   void Shutdown() noexcept;
 

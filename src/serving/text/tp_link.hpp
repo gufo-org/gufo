@@ -97,6 +97,11 @@ public:
   /// Bounds each later Receive; zero waits without a limit.
   virtual void SetReceiveTimeout(std::chrono::milliseconds timeout) = 0;
   virtual void Shutdown() noexcept = 0;
+  /// Waits, at most `timeout`, until every byte sent has reached the peer, so
+  /// that closing the link does not lose the last ones. For the sending
+  /// thread, before an orderly Shutdown. False when bytes are still under way:
+  /// the time is over, or the link failed or was shut down.
+  virtual bool Drain(std::chrono::milliseconds timeout) noexcept = 0;
   /// The TCP connection that reports a lost peer.
   [[nodiscard]] virtual net::Socket watch_socket() const noexcept = 0;
   /// Every Send so far completed; false once one failed part way, which
@@ -129,6 +134,9 @@ struct TpPairing {
   /// The port rank 0 listened on (useful with port 0).
   std::uint16_t port{0};
 };
+
+/// How long an orderly end waits for the last frames to leave.
+inline constexpr std::chrono::milliseconds kTpDrainTimeout{1000};
 
 /// `GUFO_TP_CHANNEL_CONTROL` or `GUFO_TP_CHANNEL_BULK`.
 using TpChannelId = std::uint8_t;

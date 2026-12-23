@@ -6,7 +6,8 @@
 // GIDs, fake1 that cannot be opened), completion queues whose channels signal
 // an eventfd once armed, queue pairs whose sends complete at once, and an
 // asynchronous event pipe. Control hooks (gufo_fake_*) let the test queue
-// events, completions and failed creations, posts and state changes. Built with
+// events, completions and failed creations, posts and state changes, or carry
+// sends and writes to the connected queue pair after a delay. Built with
 // GUFO_FAKE_VERBS_OLD it lacks the verbs rdma-core added in 32 and 34, as an
 // old host's library does.
 
@@ -17,10 +18,12 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -41,6 +44,10 @@ namespace {
 
 // IBV_WC_REM_ACCESS_ERR
 constexpr int kStatusRemoteAccess = 10;
+// IBV_WC_RETRY_EXC_ERR
+constexpr int kStatusRetryExceeded = 12;
+// IBV_QPS_RTR, the change that names the peer
+constexpr int kStateReadyToReceive = 2;
 
 struct FakeContext {
   abi::ibv_context base;  // first: the leaf sees this
@@ -63,9 +70,15 @@ struct FakeCq {
   unsigned int unacked_completion{0};
 };
 
+struct FakeReceive {
+  std::uint64_t id;
+  std::uint64_t address;
+};
+
 struct FakeQp {
   abi::ibv_qp base;
-  std::deque<std::uint64_t> receives;
+  std::deque<FakeReceive> receives;
+  std::uint32_t peer{0};
   int unacked_async{0};
 };
 
@@ -94,18 +107,79 @@ abi::ibv_send_wr g_last_send{};
 // where libibverbs would hang.
 int g_unacked_destroys = 0;
 
+/// A send or write on its way to the connected queue pair. Its buffer stays
+/// registered while its queue pair lives; destroying that drops it.
+struct InFlight {
+  std::chrono::steady_clock::time_point due;
+  FakeQp* from;
+  abi::ibv_wc completion;
+  std::uint64_t local;
+  std::uint32_t bytes;
+  std::uint64_t remote;
+};
+std::deque<InFlight> g_wire;
+int g_wire_delay_us = -1;  // negative: sends complete at once and go nowhere
+bool g_wire_wakes = true;
+std::thread g_wire_thread;
+
 FakeCq* AsCq(abi::ibv_cq* cq) {
   return reinterpret_cast<FakeCq*>(cq);
 }
 
 /// Queues `wc` on `cq`, under g_mutex, and fires an armed notification.
-void PushLocked(FakeCq* cq, const abi::ibv_wc& wc) {
+void PushLocked(FakeCq* cq, const abi::ibv_wc& wc, bool wake = true) {
   cq->queue.push_back(wc);
-  if (cq->armed && cq->channel != nullptr) {
+  if (wake && cq->armed && cq->channel != nullptr) {
     cq->armed = false;
     cq->channel->fired = &cq->base;
     const std::uint64_t one = 1;
     (void)!::write(cq->channel->base.fd, &one, sizeof(one));
+  }
+}
+
+/// Hands `sent` to the peer's memory and completes both sides.
+void DeliverLocked(InFlight sent) {
+  const auto peer = std::ranges::find_if(g_qps, [&](const FakeQp* qp) {
+    return qp->base.qp_num == sent.from->peer;
+  });
+  const bool write = sent.completion.opcode == abi::kCompletionWrite;
+  if (peer == g_qps.end() || (!write && (*peer)->receives.empty())) {
+    sent.completion.status = kStatusRetryExceeded;
+  } else if (write) {
+    // The reader polls this word, as it would one a NIC writes.
+    __atomic_store_n(reinterpret_cast<std::uint64_t*>(sent.remote),
+                     *reinterpret_cast<const std::uint64_t*>(sent.local),
+                     __ATOMIC_RELEASE);
+  } else {
+    const FakeReceive receive = (*peer)->receives.front();
+    (*peer)->receives.pop_front();
+    std::memcpy(reinterpret_cast<void*>(receive.address),
+                reinterpret_cast<const void*>(sent.local), sent.bytes);
+    abi::ibv_wc wc{};
+    wc.wr_id = receive.id;
+    wc.opcode = abi::kCompletionReceive;
+    wc.byte_len = sent.bytes;
+    wc.qp_num = (*peer)->base.qp_num;
+    PushLocked(AsCq((*peer)->base.recv_cq), wc, g_wire_wakes);
+  }
+  PushLocked(AsCq(sent.from->base.send_cq), sent.completion);
+}
+
+void CarryWire() {
+  for (;;) {
+    {
+      std::lock_guard lock(g_mutex);
+      if (g_wire_delay_us < 0) {
+        return;
+      }
+      while (!g_wire.empty() &&
+             g_wire.front().due <= std::chrono::steady_clock::now()) {
+        const InFlight sent = g_wire.front();
+        g_wire.pop_front();
+        DeliverLocked(sent);
+      }
+    }
+    std::this_thread::sleep_for(std::chrono::microseconds(50));
   }
 }
 
@@ -142,6 +216,16 @@ int PostSend(abi::ibv_qp* qp, abi::ibv_send_wr* wr, abi::ibv_send_wr** bad) {
                   ? abi::kCompletionSend
                   : abi::kCompletionWrite;
   wc.qp_num = qp->qp_num;
+  if (g_wire_delay_us >= 0) {
+    g_wire.push_back({.due = std::chrono::steady_clock::now() +
+                             std::chrono::microseconds(g_wire_delay_us),
+                      .from = reinterpret_cast<FakeQp*>(qp),
+                      .completion = wc,
+                      .local = wr->sg_list->addr,
+                      .bytes = wr->sg_list->length,
+                      .remote = wr->wr.remote_addr});
+    return 0;
+  }
   PushLocked(AsCq(qp->send_cq), wc);
   return 0;
 }
@@ -149,7 +233,8 @@ int PostSend(abi::ibv_qp* qp, abi::ibv_send_wr* wr, abi::ibv_send_wr** bad) {
 int PostRecv(abi::ibv_qp* qp, abi::ibv_recv_wr* wr, abi::ibv_recv_wr** bad) {
   std::lock_guard lock(g_mutex);
   *bad = nullptr;
-  reinterpret_cast<FakeQp*>(qp)->receives.push_back(wr->wr_id);
+  reinterpret_cast<FakeQp*>(qp)->receives.push_back(
+      {wr->wr_id, wr->num_sge == 0 ? 0 : wr->sg_list->addr});
   return 0;
 }
 
@@ -211,7 +296,7 @@ int gufo_fake_complete_receive(std::uint32_t qp_num, int opcode,
       continue;
     }
     abi::ibv_wc wc{};
-    wc.wr_id = qp->receives.front();
+    wc.wr_id = qp->receives.front().id;
     qp->receives.pop_front();
     wc.opcode = opcode;
     wc.byte_len = bytes;
@@ -222,6 +307,29 @@ int gufo_fake_complete_receive(std::uint32_t qp_num, int opcode,
     return 0;
   }
   return -1;
+}
+
+/// From now on carries every send and 8-byte write to the connected queue pair
+/// and completes it there and here `delay_us` after its post. With `wakes` 0 an
+/// arrival is in the peer's queue without waking a waiting peer, as in the
+/// moment before its event. A negative delay ends this.
+void gufo_fake_carry_sends(int delay_us, int wakes) {
+  std::thread ended;
+  {
+    std::lock_guard lock(g_mutex);
+    const bool running = g_wire_delay_us >= 0;
+    g_wire_delay_us = delay_us;
+    g_wire_wakes = wakes != 0;
+    if (delay_us < 0) {
+      g_wire.clear();
+      ended = std::move(g_wire_thread);
+    } else if (!running) {
+      g_wire_thread = std::thread(CarryWire);
+    }
+  }
+  if (ended.joinable()) {
+    ended.join();
+  }
 }
 
 /// The next posted send completes with `status`.
@@ -484,14 +592,18 @@ int ibv_destroy_qp(abi::ibv_qp* qp) {
   if (fake->unacked_async != 0) {
     ++g_unacked_destroys;
   }
+  std::erase_if(g_wire,
+                [&](const InFlight& sent) { return sent.from == fake; });
   std::erase(g_qps, fake);
   delete fake;
   return 0;
 }
 
-int ibv_modify_qp(abi::ibv_qp* /*qp*/, abi::ibv_qp_attr* attributes,
-                  int /*mask*/) {
+int ibv_modify_qp(abi::ibv_qp* qp, abi::ibv_qp_attr* attributes, int /*mask*/) {
   std::lock_guard lock(g_mutex);
+  if (attributes->qp_state == kStateReadyToReceive) {
+    reinterpret_cast<FakeQp*>(qp)->peer = attributes->dest_qp_num;
+  }
   if (attributes->qp_state != g_fail_modify_state) {
     return 0;
   }

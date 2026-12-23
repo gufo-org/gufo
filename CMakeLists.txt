@@ -1667,6 +1667,16 @@ endfunction()
     set_tests_properties(platform_rdma_events_old_test PROPERTIES
       LABELS "cpu;platform" TIMEOUT 30 ENVIRONMENT
       "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:platform_rdma_fake_verbs_old>;LD_PRELOAD=$<TARGET_FILE:platform_rdma_fake_verbs_old>;ASAN_OPTIONS=verify_asan_link_order=0")
+    # The last frame of a TP=2 connection that closes, over the same fake.
+    add_executable(tp_link_close_test
+      tests/serving/text/tp_link_close_test.cpp)
+    target_link_libraries(tp_link_close_test PRIVATE gufo_tp_control
+      ${CMAKE_DL_LIBS})
+    add_dependencies(tp_link_close_test platform_rdma_fake_verbs_current)
+    add_test(NAME tp_link_close_test COMMAND tp_link_close_test)
+    set_tests_properties(tp_link_close_test PROPERTIES
+      LABELS "cpu;tp2" TIMEOUT 30 ENVIRONMENT
+      "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:platform_rdma_fake_verbs_current>;LD_PRELOAD=$<TARGET_FILE:platform_rdma_fake_verbs_current>;ASAN_OPTIONS=verify_asan_link_order=0")
     # The TP communicator's fatal path when the driver stops the link,
     # against the same fake (injected flushed completion and ENOTCONN).
     if(TARGET gufo_distributed_hip)
