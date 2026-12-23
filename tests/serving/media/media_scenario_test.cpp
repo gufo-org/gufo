@@ -2,7 +2,7 @@
 // routes, the FFmpeg calls and the media launches of `gufo serve`, with
 // injected runners, providers and FFmpeg programs, and compares the
 // transcript with media_scenarios.golden. The golden was recorded from the
-// C++ service and launch that the gufo-media-jobs crate replaced. `--record`
+// C++ service and launch that the gufo-media-service crate replaced. `--record`
 // prints a new one.
 //
 // Started by itself as FFmpeg or FFprobe (`GUFO_MEDIA_SCENARIO_FAKE` names a

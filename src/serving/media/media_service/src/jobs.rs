@@ -231,10 +231,23 @@ impl<H: Host> Inner<H> {
         }
     }
 
-    fn finish(&self, job: &Job<H::Payload>, status: Status, code: &[u8], message: &[u8]) {
+    /// Ends a job in one step: a reader sees it running or ended with its
+    /// files.
+    fn finish(
+        &self,
+        job: &Job<H::Payload>,
+        status: Status,
+        files: Files,
+        code: &[u8],
+        message: &[u8],
+    ) {
         let now = self.host.now();
         let mut record = job.record();
+        if status == Status::Completed {
+            record.phase = b"completed".to_vec();
+        }
         record.status = status;
+        record.files = files;
         record.error_code = code.to_vec();
         record.error_message = message.to_vec();
         record.completed_at = now;
@@ -347,21 +360,15 @@ impl<H: Host> Inner<H> {
             return self.lock();
         }
         if job.cancelled() {
-            self.finish(job, Status::Cancelled, b"cancelled", b"the job was cancelled");
+            let reason = b"the job was cancelled";
+            self.finish(job, Status::Cancelled, Files::new(), b"cancelled", reason);
             return state;
         }
         match result {
-            Ok(()) => {
-                {
-                    let mut record = job.record();
-                    record.files = files;
-                    record.phase = b"completed".to_vec();
-                }
-                self.finish(job, Status::Completed, b"", b"");
-            }
+            Ok(()) => self.finish(job, Status::Completed, files, b"", b""),
             Err(reason) => {
                 let reason = if reason.is_empty() { &b"the job failed"[..] } else { &reason };
-                self.finish(job, Status::Failed, &error_code, reason);
+                self.finish(job, Status::Failed, Files::new(), &error_code, reason);
             }
         }
         state
@@ -395,6 +402,9 @@ impl<H: Host> Store<H> {
         let worker = Arc::clone(&inner);
         let worker = std::thread::Builder::new()
             .name("media-jobs".to_owned())
+            // The runner's model code runs on this thread; give it the 8 MiB a
+            // std::thread got from glibc, not Rust's 2 MiB default.
+            .stack_size(8 << 20)
             .spawn(move || worker.work())?;
         Ok(Self { inner, worker: Some(worker) })
     }

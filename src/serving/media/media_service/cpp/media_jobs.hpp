@@ -133,7 +133,7 @@ public:
   [[nodiscard]] bool ready() const noexcept;
   [[nodiscard]] const std::string& initialization_error() const noexcept;
   /// Read without the store's lock, so health polls never wait on an expiry
-  /// sweep (#2291). A deleted job counts as running until its work returns.
+  /// sweep (#2291). A deleted running job counts until its files are gone.
   [[nodiscard]] MediaJobCounts counts() const noexcept;
 
   struct Created {

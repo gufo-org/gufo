@@ -180,6 +180,17 @@ fn the_queue_is_bounded_and_ends_with_the_store() {
 }
 
 #[test]
+fn a_runner_has_the_stack_of_a_cpp_thread() {
+    #[inline(never)]
+    fn frame() -> u8 {
+        std::hint::black_box([1u8; 3 << 20])[1]
+    }
+    let jobs = Jobs::new(1);
+    jobs.create("a", Box::new(|_| if frame() == 1 { Ok(()) } else { Err(Vec::new()) })).unwrap();
+    assert_eq!(jobs.end("a").record().status, Status::Completed);
+}
+
+#[test]
 fn a_wait_ends_with_its_time_or_when_told() {
     let jobs = Jobs::new(1);
     let (work, started, finish) = held();
