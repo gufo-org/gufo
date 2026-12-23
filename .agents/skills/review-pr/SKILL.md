@@ -370,7 +370,7 @@ its confirmation pairs already decide it.
   includes a touched file; build only the test binaries whose code paths the
   diff reaches.
 - **Find build targets.** Some CTest names are aliases. Find the real target
-  with `ctest --preset <preset> -N -V -R '^<name>$' | grep 'Test command'`.
+  with `ctest --preset <preset> -N -V -R '^<name>(\.|$)' | grep 'Test command'`.
 - **Smoke-test harnesses first.** Before a long GPU run, send one request
   through every harness you wrote: check served model names, prompt lengths
   and token caps. Wrap servers in try/finally so an aborted run leaves no

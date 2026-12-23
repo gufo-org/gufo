@@ -8,6 +8,7 @@ Validates:
 3. Syntax validity of fenced JSON code blocks.
 4. Public documentation rules from docs/AGENTS.md: title and summary, listing
    in the docs index, line budgets, filler words, issue numbers and figures.
+5. ctest commands whose name filter would silently miss doctest suites.
 """
 
 import argparse
@@ -374,6 +375,22 @@ def check_figures(repo_root: Path) -> List[str]:
     return errors
 
 
+# A doctest suite registers <name>.<case>, which '^<name>$' does not match. ctest
+# then runs the other names of a list and passes.
+EXACT_TEST_FILTER_REGEX = re.compile(r"""-R\s+(['"])\^(?:\([^()'"\\]*\)|<[^<>'"]*>)\$\1""")
+
+
+def check_test_filters(repo_root: Path) -> List[str]:
+    """Commands with a placeholder or a list of tests also select their cases."""
+    errors: List[str] = []
+    for page in find_markdown_files(repo_root):
+        for number, line in enumerate(page.read_text(encoding="utf-8").splitlines(), start=1):
+            if match := EXACT_TEST_FILTER_REGEX.search(line):
+                errors.append(f"{page.relative_to(repo_root).as_posix()}:{number}: {match.group(0)} misses suites "
+                              r"registered as <name>.<case>; end it with (\.|$)")
+    return errors
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Validate documentation integrity, links, anchors, and syntax."
@@ -399,6 +416,9 @@ def main() -> int:
     # 3. Public documentation rules and figures
     all_errors.extend(check_public_pages(repo_root))
     all_errors.extend(check_figures(repo_root))
+
+    # 4. Test commands
+    all_errors.extend(check_test_filters(repo_root))
 
     if all_errors:
         print(f"\n[check-docs] FAILED: Found {len(all_errors)} documentation errors:")

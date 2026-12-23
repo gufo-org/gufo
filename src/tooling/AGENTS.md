@@ -7,5 +7,5 @@ comparison helpers used by model tests (`logit_compare/`). Nothing in
 
 ```sh
 cargo test -p gufo-eval
-ctest --preset cpu-test -R '^(eval_http_test|http_client_parity_test)$' --output-on-failure
+ctest --preset cpu-test -R '^(eval_http_test|http_client_parity_test)(\.|$)' --output-on-failure
 ```
