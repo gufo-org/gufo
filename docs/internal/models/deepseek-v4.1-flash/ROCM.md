@@ -130,19 +130,31 @@ launch gaps make up the difference, in that order.
 
 ## Prefill
 
-Prompts run the encoder layers (0-19) over every token in 2,048-token batches
+Prompts run the encoder layers (0-19) over every token in batches of up to
+4,096 tokens when the experts are streamed and 8,192 when they are resident,
 and the decoder layers (20-39) only over the last 140 positions, as DeepInfer
 does with its V4.1 defaults (the 128-row window plus 12 rows of backtracking).
 Layer 20 still compresses every position, so the global KV and index keys are
-complete. In `gufo serve` each segment between cache stops is one such prompt,
-so a checkpoint is only taken where its windows are complete, and a restored
-prefix continues exactly as the cold request did.
+complete. A batch keeps the prompt cache's checkpoints it covers, and a
+restored prefix continues exactly as the cold request did.
 [QUALITY.md](QUALITY.md#bounded-replay) measures the replay against the full
 evaluation.
 
-A prompt with at least 8,192 uncached tokens runs in 4,096-token batches: the
-server releases the expert cache memory the wider rows need and restores it
-when the prompt ends. One prompt at a time holds the wide rows.
+A batch decodes the weights of nearly every expert, about 0.25 s whatever its
+rows, so a prompt takes as few as it can. The exception is its first batch,
+which waits for its own Engram rows while the later ones' are read ahead: it
+takes 2,048 tokens unless a wider one saves a whole batch and a timed sample
+of its rows shows that the wait is short (`ds41_decoder_first_batch`). Beside
+other sessions every batch takes 2,048 tokens, so that a new request waits for
+one of those.
+
+A streamed prompt that reads many uncached experts runs in batches of up to
+16,384 tokens: the server releases the expert cache memory the wider rows need
+and restores it when the prompt ends. One prompt at a time holds the wide rows.
+
+A layer's batch reads and writes the mHC state once. The attention's close
+computes the FFN input from the expanded state without storing that state, and
+the FFN's close expands it again in registers before adding its own update.
 
 On a fresh 20K-token document, routed FP16 kernels take about half of the
 time, dense FP16 projections a fifth, and expert read stalls, attention and
