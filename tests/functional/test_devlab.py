@@ -988,8 +988,9 @@ class GpuTestsTest(unittest.TestCase):
             self.assertEqual(merged['status'], 'passed')
             args = SimpleNamespace(authorize='success', smoke='success', benchmark=False,
                                    results=root / 'out', run_url='https://run')
-            state, _, comment = report.render_models(args, plan, merged)
+            state, description, comment = report.render_models(args, plan, merged)
             self.assertEqual(state, 'success')
+            self.assertEqual(description, 'GPU tests passed on 1 selected models; no suites or speed checks needed')
             self.assertIn('Only GPU tests', comment)
             self.assertIn('1 passed', comment)
             self.assertNotIn('missing', comment)
@@ -1003,8 +1004,8 @@ class GpuTestsTest(unittest.TestCase):
         parts = [part for row in devlab_plan.shard(plan) for part in row['parts'] if part.get('ctest')]
         self.assertEqual([part['model'] for part in parts], ['qwen27-q4'])
 
-    def run_shard(self, status):
-        plan = self.plan(self.QWEN27)
+    def run_shard(self, status, path=QWEN27):
+        plan = self.plan(path)
         plan['shards'] = devlab_plan.shard(plan)
         row = next(row for row in plan['shards'] if any(part.get('ctest') for part in row['parts']))
         calls, order = [], []
@@ -1014,7 +1015,9 @@ class GpuTestsTest(unittest.TestCase):
             if args[1].endswith('ctest_bundle.py'):
                 order.append('ctest')
                 output.mkdir(parents=True)
-                (output / 'results.json').write_text(json.dumps({'status': status, 'tests': [
+                # As ctest_bundle.py: skipped tests alone do not fail a run.
+                (output / 'results.json').write_text(json.dumps({
+                    'status': 'failed' if status == 'failed' else 'passed', 'tests': [
                     {'name': 'qwen27.target', 'status': status, 'seconds': 1.0, 'log_tail': 'boom'},
                     {'name': 'qwen27.draft', 'status': 'skipped', 'seconds': 1.0}]}))
             elif args[1].endswith('phases.py'):
@@ -1061,6 +1064,15 @@ class GpuTestsTest(unittest.TestCase):
         self.assertIn('`qwen27.target` failed', text)
         self.assertIn('boom', text)
         self.assertIn('1 skipped (`qwen27.draft`)', text)
+
+    def test_skipped_tests_alone_do_not_pass_a_gpu_tests_only_model(self):
+        path = 'tests/runtime/hip/arch_product_test.cpp'
+        item = self.run_shard('passed', path)[1]['models'][0]
+        self.assertEqual((item['correctness'], item['ctest']['status']), ('passed', 'passed'))
+        item = self.run_shard('skipped', path)[1]['models'][0]
+        self.assertEqual((item['correctness'], item['ctest']['status']), ('error', 'error'))
+        # Other models have their suites as evidence.
+        self.assertEqual(self.run_shard('skipped')[1]['models'][0]['correctness'], 'passed')
 
     def test_missing_results_never_pass(self):
         import devlab_merge

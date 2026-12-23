@@ -149,6 +149,10 @@ def execute(plan, binary, baseline, assets_path, output, report, logs, shard_id=
                                             if field in row} for row in observed['tests']]}
                 if observed.get('error'):
                     item['ctest']['error'] = observed['error']
+                elif (selection.get('gpu_tests_only') and observed['status'] == 'passed'
+                      and not any(row['status'] == 'passed' for row in observed['tests'])):
+                    # Nothing else checks this model, so skipped tests are no evidence.
+                    item['ctest'].update(status='error', error='Every selected GPU test was skipped')
                 write(report / (key + '.ctest.json'), observed)
             except Exception:
                 item['ctest'] = {'labels': selection['ctest']['labels'], 'status': 'error',

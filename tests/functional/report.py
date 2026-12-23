@@ -296,7 +296,9 @@ def render_models(args, plan, summary):
               if phases[key] and phases[key].get('revisions') == {
                   'base': plan['base'], 'head': plan['head']} else 'missing' for key in expected}
     state, description = 'success', f'{len(expected)} selected models passed correctness and speed checks'
-    if expected - untimed and all(speeds[key] == 'observations' for key in expected - untimed):
+    if expected and all(model.get('gpu_tests_only') for model in plan['models']):
+        description = f'GPU tests passed on {len(expected)} selected models; no suites or speed checks needed'
+    elif expected - untimed and all(speeds[key] == 'observations' for key in expected - untimed):
         description = f'{len(expected)} selected models passed; timing observations retained'
     if args.authorize != 'success':
         state, description = 'error', 'Authorization or planning failed'
