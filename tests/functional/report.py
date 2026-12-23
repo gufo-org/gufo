@@ -340,6 +340,8 @@ def render_models(args, plan, summary):
         model_rows = [row for row in rows if row['profile'].split('/')[0] == key]
         if model_rows:
             lines += [''] + group_table(model_rows) + failure_details(model_rows)
+        elif selection.get('gpu_tests_only'):
+            lines += ['', 'Only GPU tests: the change touches their sources, not the model or its server.']
         else:
             lines += ['', '⚠️ Correctness results are missing.']
         lines += ctest_section(item, selection)
@@ -347,7 +349,9 @@ def render_models(args, plan, summary):
             lines += ['', '⚠️ ' + short(limitation, 500)]
         if item.get('error'):
             lines += ['', 'Runner: ' + short(item['error'], ERROR_CHARS)]
-        if key in untimed:
+        if selection.get('gpu_tests_only'):
+            pass
+        elif key in untimed:
             lines += ['', 'Speed is not compared for this model: its checks have no timing arms.']
         elif phases[key] and phases[key].get('phases'):
             checks = phases[key].get('timing_checks')
