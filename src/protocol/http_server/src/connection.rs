@@ -674,12 +674,12 @@ fn reject_head(req: &Request<Incoming>, options: &ConnectionOptions) -> Option<u
     None
 }
 
-/// Reads a whole request body. Each frame must arrive within the stall
-/// timeout. Errors carry the status the request is refused with.
 /// Memory a declared body length claims before the body arrives; a longer body
 /// grows from there as it is read.
 const MAX_BODY_RESERVE: usize = 4 << 20;
 
+/// Reads a whole request body. Each frame must arrive within the stall
+/// timeout. Errors carry the status the request is refused with.
 async fn read_body(body: Incoming, limit: usize) -> Result<Bytes, u16> {
     // Growing in steps would copy a large body several times into fresh pages.
     let declared = body.size_hint().exact().and_then(|len| usize::try_from(len).ok());
