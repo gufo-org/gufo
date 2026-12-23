@@ -1042,8 +1042,9 @@ function(gufo_loom_register_tests)
   set_tests_properties(loom_package_test PROPERTIES LABELS "cpu;models;loom"
     ENVIRONMENT "TMPDIR=${tmp};TMP=${tmp};TEMP=${tmp}")
 
-  # Header against stand-ins for Loom: no library to link.
+  # A header of the shim against stand-ins for Loom.
   add_executable(loom_image_wait_test ${root}/tests/image_wait_test.cpp)
+  target_link_libraries(loom_image_wait_test PRIVATE gufo_loom)
   add_test(NAME loom_image_wait_test COMMAND loom_image_wait_test)
   set_tests_properties(loom_image_wait_test PROPERTIES
     LABELS "cpu;models;loom")
