@@ -72,10 +72,11 @@ jobs:
           chmod 1777 /tmp/gufo-ccache
           mkdir -p /tmp/gufo-rust-cache
           # The checks publish Rust objects with rsync --ignore-existing and
-          # never delete, and the restore survives Cargo.lock changes. Past
-          # 1 GiB, start over: this run then saves only what main compiles.
-          if (( $(du -sb /tmp/gufo-rust-cache | cut -f1) > 1073741824 )); then
-            echo "::notice::Rust compiler cache over 1 GiB; clearing it"
+          # never delete, the restore survives Cargo.lock changes, and rsync
+          # hides which objects are in use. So start over below the cap in
+          # tools/ci/prune_caches.py: this run saves only what main compiles.
+          if (( $(du -sb /tmp/gufo-rust-cache | cut -f1) > 400000000 )); then
+            echo "::notice::Rust compiler cache over 400 MB; clearing it"
             rm -rf /tmp/gufo-rust-cache/objects-v1
           fi
           chmod -R a+rwX /tmp/gufo-rust-cache
@@ -113,18 +114,27 @@ jobs:
         id: growth
         if: always() && contains(fromJSON('["success", "failure", "cancelled"]'), steps.compile.outcome)
         run: |
-          echo "ccache-$(python3 tools/ci/cache_growth.py check /tmp/gufo-ccache "$RUNNER_TEMP/cache-growth/ccache.json" --min-fraction 0)" >> "$GITHUB_OUTPUT"
-          echo "rust-$(python3 tools/ci/cache_growth.py check /tmp/gufo-rust-cache "$RUNNER_TEMP/cache-growth/rust.json" --min-fraction 0)" >> "$GITHUB_OUTPUT"
+          echo "ccache-$(python3 tools/ci/cache_growth.py check /tmp/gufo-ccache "$RUNNER_TEMP/cache-growth/ccache.json" --cap-for gufo-ccache-v1-)" >> "$GITHUB_OUTPUT"
+          echo "rust-$(python3 tools/ci/cache_growth.py check /tmp/gufo-rust-cache "$RUNNER_TEMP/cache-growth/rust.json" --cap-for gufo-rust-v1-)" >> "$GITHUB_OUTPUT"
+
+      - name: Check for room in the Actions cache
+        id: room
+        if: always() && steps.growth.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/ci/main_caches.py room gufo-ccache-v1- gufo-rust-v1- >> "$GITHUB_OUTPUT"
 
       - name: Save compiler cache
-        if: always() && contains(fromJSON('["success", "failure", "cancelled"]'), steps.compile.outcome) && steps.growth.outputs.ccache-save != 'false'
+        if: always() && contains(fromJSON('["success", "failure", "cancelled"]'), steps.compile.outcome) && steps.growth.outputs.ccache-save != 'false' && steps.room.outputs.save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/gufo-ccache
           key: gufo-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock') }}-${{ steps.ccache-key.outputs.epoch-week }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Save Rust compiler cache
-        if: always() && contains(fromJSON('["success", "failure", "cancelled"]'), steps.compile.outcome) && steps.growth.outputs.rust-save != 'false'
+        if: always() && contains(fromJSON('["success", "failure", "cancelled"]'), steps.compile.outcome) && steps.growth.outputs.rust-save != 'false' && steps.room.outputs.save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/gufo-rust-cache

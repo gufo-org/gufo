@@ -73,19 +73,27 @@ jobs:
           echo "Building the source as $version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+  # A release pull request reads main's compiler cache and saves none: copies in
+  # pull requests' scopes would push the repository past its cache limit.
   aur:
     name: Arch Linux package
-    needs: predict
     # Release Please pushes its branch here; a fork can pick any branch name.
     if: >-
-      ${{ !cancelled() && needs.predict.result != 'failure' &&
-          (github.event_name == 'workflow_dispatch' ||
-           (github.event_name == 'schedule' && github.repository == 'gufo-org/gufo') ||
-           (startsWith(github.head_ref, 'release-please--') &&
-            github.event.pull_request.head.repo.full_name == github.repository)) }}
+      ${{ github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-please--') &&
+          github.event.pull_request.head.repo.full_name == github.repository }}
+    cache-mode: read
     # Toolboxes has no release tags, so Dependabot cannot bump this pin; update
-    # it by hand to the new Toolboxes main commit when aur_build.yml changes.
+    # it by hand to the new Toolboxes main commit when aur_build.yml changes,
+    # here and below.
     uses: gufo-org/toolboxes/.github/workflows/aur_build.yml@ebf2ea1473daedfc547fb8a8b00a62e0ad7bb0e4 # main
     with:
-      gufo-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      gufo-ref: ${{ github.event.pull_request.head.sha }}
+
+  # Saves main's compiler cache; tools/ci/main_caches.py keeps room for it.
+  aur-main:
+    name: Arch Linux package on main
+    needs: predict
+    uses: gufo-org/toolboxes/.github/workflows/aur_build.yml@ebf2ea1473daedfc547fb8a8b00a62e0ad7bb0e4 # main
+    with:
+      gufo-ref: ${{ github.sha }}
       version: ${{ needs.predict.outputs.version }}

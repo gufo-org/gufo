@@ -1,21 +1,19 @@
 #!/usr/bin/env python3
-"""Decide whether a pull request's compiler cache is worth saving.
+"""Decide whether main saves a compiler cache again, and trim it first.
 
-A pull request restores main's compiler cache, or its own from an earlier run.
-Saving it again stores a full copy in the PR's cache scope, which is wasteful
-when the run compiled little: a rerun recompiles the same few objects in less
-time than the copy costs in the shared 10 GB budget. Past that budget GitHub
-evicts entries, main's warm caches included, and every run compiles cold. A
-save therefore needs growth of at least --min-mib and --min-fraction of the
-restored size: a 2 GiB cache is not copied for 50 MiB of new objects.
+Every save is a full copy, and past the repository's 10 GB limit GitHub evicts
+entries. Only main saves these caches, and only when its build changed them.
 
   cache_growth.py snapshot DIR STATE   record DIR's files after the restore
   cache_growth.py check DIR STATE      print save=true|false for GITHUB_OUTPUT
 
+`check --cap-for PREFIX` also trims the directory to that cache's cap in
+prune_caches.CAPS before a save, least recently used files first: ccache and
+sccache mark every entry they hit with the current time.
+
 A file counts as new when its path is absent from the snapshot or its size
-changed. Modification times are ignored: ccache touches the files it hits.
-After a restore that found nothing, every file is new. Any doubt, such as a
-missing snapshot, saves.
+changed. Modification times are ignored there. After a restore that found
+nothing, every file is new. Any doubt, such as a missing snapshot, saves.
 """
 
 from __future__ import annotations
@@ -26,8 +24,11 @@ import os
 import sys
 from pathlib import Path
 
+import prune_caches
+
 DEFAULT_MIN_MIB = 32
-DEFAULT_MIN_FRACTION = 0.1
+# ccache's counters and settings, and linux-build.yml's marker, are not entries.
+NOT_ENTRIES = {"stats", "ccache.conf", "CACHEDIR.TAG", "complete"}
 
 
 def listing(root: Path) -> dict[str, int]:
@@ -51,8 +52,27 @@ def growth(before: dict[str, int], after: dict[str, int]) -> tuple[int, int]:
     return len(changed), sum(changed)
 
 
-def decide(root: Path, state: Path, min_bytes: int,
-           min_fraction: float = 0.0) -> tuple[bool, str]:
+def is_entry(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1]
+    return name not in NOT_ENTRIES and ".tmp." not in name and not name.endswith((".lock", ".alive"))
+
+
+def trim(root: Path, cap: int) -> str:
+    """Delete the least recently used entries until the files fit the cap."""
+    files = listing(root)
+    total = sum(files.values())
+    entries = sorted((p for p in files if is_entry(p)), key=lambda p: (root / p).stat().st_mtime)
+    count = 0
+    for path in entries:
+        if total <= cap:
+            break
+        (root / path).unlink()
+        total -= files[path]
+        count += 1
+    return f"trimmed {count} files; {total / 1e6:.0f} MB left, cap {cap / 1e6:.0f} MB"
+
+
+def decide(root: Path, state: Path, min_bytes: int) -> tuple[bool, str]:
     try:
         before = json.loads(state.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
@@ -63,14 +83,10 @@ def decide(root: Path, state: Path, min_bytes: int,
     # threshold: a run cancelled before it compiled anything would otherwise
     # save an empty cache, which every later restore then picks as newest.
     count, size = growth(before, listing(root))
-    restored = sum(v for v in before.values() if isinstance(v, int))
-    threshold = max(min_bytes, int(min_fraction * restored))
     summary = f"{count} new or changed files, {size / 2**20:.1f} MiB"
-    if size >= threshold:
+    if size >= min_bytes:
         return True, f"{summary}; saving"
-    return False, (f"{summary}, below {threshold / 2**20:.1f} MiB "
-                   f"({min_fraction:.0%} of {restored / 2**20:.0f} MiB restored, "
-                   f"at least {min_bytes / 2**20:.1f} MiB); skipping the save")
+    return False, f"{summary}, below {min_bytes / 2**20:.1f} MiB; skipping the save"
 
 
 def main(argv: list[str]) -> int:
@@ -79,8 +95,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("root", type=Path)
     parser.add_argument("state", type=Path)
     parser.add_argument("--min-mib", type=float, default=DEFAULT_MIN_MIB)
-    parser.add_argument("--min-fraction", type=float, default=DEFAULT_MIN_FRACTION,
-                        help="growth needed as a fraction of the restored size")
+    parser.add_argument("--cap-for", choices=prune_caches.CAPS, metavar="PREFIX",
+                        help="trim to this cache's cap before a save")
     args = parser.parse_args(argv)
 
     if args.command == "snapshot":
@@ -90,8 +106,12 @@ def main(argv: list[str]) -> int:
         print(f"{len(files)} files, {sum(files.values()) / 2**20:.1f} MiB restored")
         return 0
 
-    save, reason = decide(args.root, args.state, int(args.min_mib * 2**20), args.min_fraction)
+    min_bytes = int(args.min_mib * 2**20)
+    save, reason = decide(args.root, args.state, min_bytes)
     print(reason, file=sys.stderr)
+    if save and args.cap_for:
+        # Leave some room for the archive's own overhead.
+        print(trim(args.root, prune_caches.CAPS[args.cap_for] * 95 // 100), file=sys.stderr)
     print(f"save={'true' if save else 'false'}")
     return 0
 

@@ -3,9 +3,10 @@
 
 Keeps main's warm caches inside the 10 GB Actions cache budget:
 
-  closed      delete a closed pull request's entries
+  closed      delete a closed pull request's entries, then evict as below
   caller      delete the caller ref's superseded per-run entries, then
-              evict other refs' entries until the total fits the budget
+              evict other refs' entries until they fit their cap and the
+              total fits the budget
   sweep       both for every ref, plus closed PRs and entries of refs
               other than main that no run used for STALE_SECONDS
 
@@ -36,6 +37,29 @@ from typing import Callable
 
 PR_REF = re.compile(r"refs/pull/([0-9]+)/")
 PER_RUN = re.compile(r"-([0-9]{8,})-([0-9]+)$")
+MB = 10**6
+# Every cache main holds, by key prefix, and the most one copy may take. It is
+# the budget of main_caches.py: main keeps two copies of each at worst, so
+# twice their sum, the other refs' cap and about 0.2 GB for the Nix actions
+# must stay below 10 GB. cache_growth.py trims the compiler caches to it.
+CAPS = {
+    "gufo-package-ccache-v1-": 300 * MB,
+    "gufo-checked-ccache-v1-": 1000 * MB,
+    "gufo-npu-designs-v2-": 25 * MB,
+    "gufo-ccache-v1-": 500 * MB,
+    "gufo-rust-v1-": 500 * MB,
+    "gufo-iron-windows-v1-": 650 * MB,
+    "gufo-windows-ccache-v2-bundle-": 300 * MB,
+    "gufo-windows-ccache-v2-checks-": 450 * MB,
+    "gufo-vcpkg-v4-": 170 * MB,
+    "gufo-npu-windows-v1-": 30 * MB,
+    "gufo-loom-runtime-windows-v1-": 15 * MB,
+    "gufo-aur-ccache-v1-": 400 * MB,
+}
+
+
+def family_of(key: str) -> str | None:
+    return next((f for f in CAPS if key.startswith(f)), None)
 
 
 @dataclass
@@ -151,6 +175,7 @@ class Pruner:
     api: Api
     protected: str = "refs/heads/main"
     budget: int = 7 * 2**30
+    others: int = 7 * 2**30
     stale: float = 2 * 86400
     recent: float = 900
     max_deletes: int = 100
@@ -183,32 +208,41 @@ class Pruner:
         return True
 
     def superseded(self, entries: list[dict]) -> list[dict]:
-        """Every entry of a per-run family except the newest run's, per ref."""
+        """Every entry but the newest of a per-run key, per ref. On main, every
+        entry but the newest of a cache, whatever hashes its key holds: main's
+        jobs restore no other."""
         best, rows = {}, []
         for entry in entries:
+            cache = family_of(entry["key"]) if entry["ref"] == self.protected else None
             match = PER_RUN.search(entry["key"])
-            if not match:
+            if cache:
+                rank = (entry["created_at"], entry["id"])
+            elif match:
+                cache, rank = entry["key"][: match.start()], (int(match.group(1)), int(match.group(2)))
+            else:
                 continue
-            family = (entry["ref"], entry["key"][: match.start()])
-            run = (int(match.group(1)), int(match.group(2)))
-            rows.append((family, run, entry))
-            best[family] = max(best.get(family, run), run)
-        chosen = [e for family, run, e in rows if run < best[family] and self.idle(e) > self.recent]
+            family = (entry["ref"], cache)
+            rows.append((family, rank, entry))
+            best[family] = max(best.get(family, rank), rank)
+        chosen = [e for family, rank, e in rows if rank < best[family] and self.idle(e) > self.recent]
         return sorted(chosen, key=lambda e: -e["size_in_bytes"])
 
     def over_budget(self, entries: list[dict]) -> list[dict]:
-        """Other refs' entries, large and idle first, until the total fits."""
+        """Other refs' entries, large and idle first, until they and the total fit."""
         live = [e for e in entries if e["id"] not in self.deleted]
         total = sum(e["size_in_bytes"] for e in live)
-        print(f"cache total {total / 2**30:.2f} GiB, budget {self.budget / 2**30:.2f} GiB")
+        others = sum(e["size_in_bytes"] for e in live if e["ref"] != self.protected)
+        print(f"cache total {total / 2**30:.2f} GiB, budget {self.budget / 2**30:.2f} GiB; "
+              f"other refs {others / 2**30:.2f} GiB, cap {self.others / 2**30:.2f} GiB")
         victims = sorted((e for e in live if e["ref"] != self.protected and self.idle(e) > self.recent),
                          key=lambda e: -e["size_in_bytes"] * self.idle(e))
         chosen = []
         for entry in victims:
-            if total <= self.budget:
+            if total <= self.budget and others <= self.others:
                 break
             chosen.append(entry)
             total -= entry["size_in_bytes"]
+            others -= entry["size_in_bytes"]
         return chosen
 
     def closed(self, pr: str) -> None:
@@ -216,6 +250,7 @@ class Pruner:
             entries = sorted(self.api.caches(ref), key=lambda e: -e["size_in_bytes"])
             if not self.remove(entries, "closed PR"):
                 return
+        self.remove(self.over_budget(self.api.caches()), "over budget")
 
     def caller(self, ref: str) -> None:
         if self.remove(self.superseded(self.api.caches(ref)), "superseded"):
@@ -245,6 +280,7 @@ def main(env: dict[str, str] = os.environ, api: Api | None = None,
         api,
         protected=env.get("PROTECTED_REF", "refs/heads/main"),
         budget=int(env.get("BUDGET_BYTES", str(7 * 2**30))),
+        others=int(env.get("OTHERS_BYTES", str(7 * 2**30))),
         stale=float(env.get("STALE_SECONDS", "172800")),
         recent=float(env.get("RECENT_SECONDS", "900")),
         max_deletes=int(env.get("MAX_DELETES", "100")),
