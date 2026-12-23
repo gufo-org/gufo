@@ -1,0 +1,147 @@
+[
+  {
+    "id": "refund",
+    "title": "Is this a refund request?",
+    "input": "Hello, I was charged two times for order 5512. Please send one of the payments back to my card. Thank you!",
+    "questions": {
+      "refund": {
+        "type": "noul",
+        "instructions": "Is the customer asking for a refund?"
+      },
+      "angry": {
+        "type": "noul",
+        "instructions": "Does the customer insult anyone?"
+      }
+    },
+    "expected": {
+      "refund": true,
+      "angry": false
+    }
+  },
+  {
+    "id": "routing",
+    "title": "Which team should answer?",
+    "input": "Since this morning the app closes as soon as I open my calendar. I reinstalled it twice and restarted the phone, but it still crashes.",
+    "questions": {
+      "team": {
+        "type": "choice",
+        "instructions": "Which team should handle this message?",
+        "criteria": {
+          "billing": "Charges, invoices and refunds",
+          "technical": "Bugs, crashes and outages",
+          "sales": "Prices and new contracts"
+        }
+      }
+    },
+    "expected": {
+      "team": "technical"
+    }
+  },
+  {
+    "id": "urgency",
+    "title": "How urgent is it?",
+    "input": "The cold room stopped cooling an hour ago and all the vaccines for tomorrow's clinic are inside. We need somebody here now.",
+    "questions": {
+      "urgency": {
+        "type": "score",
+        "instructions": "How urgent is this message?",
+        "criteria": [
+          "It can wait",
+          "This week",
+          "Today",
+          "Right now"
+        ]
+      }
+    },
+    "expected": {
+      "urgency": 3
+    }
+  },
+  {
+    "id": "review",
+    "title": "Three questions about one review",
+    "input": "The headphones sound great and the battery lasts for days. The left ear pad came off after a week, though, and the shop took ten days to send a new one.",
+    "questions": {
+      "praise": {
+        "type": "noul",
+        "instructions": "Does the reviewer praise the sound?"
+      },
+      "problem": {
+        "type": "choice",
+        "instructions": "What went wrong with the product?",
+        "criteria": {
+          "battery": "The battery",
+          "ear_pad": "An ear pad",
+          "sound": "The sound",
+          "nothing": "Nothing"
+        }
+      },
+      "rating": {
+        "type": "score",
+        "instructions": "How satisfied is the reviewer overall?",
+        "criteria": [
+          "Not at all",
+          "Partly",
+          "Completely"
+        ]
+      }
+    },
+    "expected": {
+      "praise": true,
+      "problem": "ear_pad",
+      "rating": 1
+    }
+  },
+  {
+    "id": "receipt",
+    "title": "What does the receipt show?",
+    "image": "tools/gufo/model_bench/decision/receipt.jpg",
+    "media": "A drawn receipt of an invented cafe: a total of 27.40 EUR and two card payments of that amount, stamped CHARGED TWICE.",
+    "input": "A customer sent this picture.",
+    "questions": {
+      "twice": {
+        "type": "noul",
+        "instructions": "Does the receipt in the picture show the same card payment twice?"
+      },
+      "place": {
+        "type": "choice",
+        "instructions": "What kind of business printed the receipt?",
+        "criteria": {
+          "cafe": "A cafe",
+          "garage": "A car repair shop",
+          "pharmacy": "A pharmacy"
+        }
+      }
+    },
+    "expected": {
+      "twice": true,
+      "place": "cafe"
+    }
+  },
+  {
+    "id": "voice",
+    "title": "What is in the recording?",
+    "audio": "tests/functional/fixtures/audio/clear-english-voice.wav",
+    "media": "Ten seconds of one person reading English aloud.",
+    "input": "A caller left this recording.",
+    "questions": {
+      "speech": {
+        "type": "noul",
+        "instructions": "Does a person speak in the recording?"
+      },
+      "language": {
+        "type": "choice",
+        "instructions": "Which language is spoken?",
+        "criteria": {
+          "english": "English",
+          "german": "German",
+          "italian": "Italian"
+        }
+      }
+    },
+    "expected": {
+      "speech": true,
+      "language": "english"
+    }
+  }
+]

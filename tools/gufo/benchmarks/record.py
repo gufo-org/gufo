@@ -1,8 +1,7 @@
 """Record a measurement made outside model-bench: one run and its results (`model-bench record`).
 
-Categories without a model-bench runner (embedding, reranker, ASR, TTS, image,
-video, music, 3D) measure with their own tools and record the numbers with a
-small JSON file (`"schema": "gufo-benchmark-record/1"`):
+Categories without a model-bench runner (video, music, 3D) measure with their
+own tools and record the numbers with a small JSON file (`"schema": "gufo-benchmark-record/1"`):
 
     {
       "schema": "gufo-benchmark-record/1",

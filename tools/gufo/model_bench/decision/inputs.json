@@ -1,0 +1,173 @@
+{
+  "sentences": [
+    "The customer wrote again this morning about the order they placed two weeks ago.",
+    "They attached a file and asked us to look at it before we answer.",
+    "The first message says that the card was charged two times for the same meal.",
+    "Our records show one order, one table and two payments a minute apart.",
+    "The second payment has a different reference number but the same amount.",
+    "The bank told the customer that both payments have left the account.",
+    "They are polite, but they say that the money was meant for the rent.",
+    "A colleague promised a refund on Monday and nobody has sent it yet.",
+    "The shop closes early on Friday, so the manager may not see this today.",
+    "The terminal in the front room lost its connection twice during lunch.",
+    "When the connection drops, the terminal asks the waiter to try the card again.",
+    "Two other guests reported the same problem on the same afternoon.",
+    "The payment provider says that duplicate payments return by themselves after ten days.",
+    "The customer does not want to wait ten days and asks for a faster way.",
+    "We can send the refund by hand if the manager approves the amount.",
+    "The form for a manual refund needs the reference number of the payment.",
+    "The customer gave us both numbers and a picture of the paper receipt.",
+    "The picture is clear and the total on it matches the amount in our records.",
+    "Nothing in the message suggests that the food or the service was a problem.",
+    "In fact the customer writes that the soup was very good and the staff were kind.",
+    "They have visited the shop every week since the spring and plan to come back.",
+    "The delivery address on the account is old, but no parcel is involved here.",
+    "An earlier ticket from the same person asked how to change a password.",
+    "That ticket was closed on the same day and has no link to this one.",
+    "The technical team is already looking at the terminal and its network cable.",
+    "They think that a new cable will arrive on Thursday morning.",
+    "Until then the waiters write down every payment that needs a second try.",
+    "The accountant checks this list each evening and marks the doubles.",
+    "The payment in this ticket is on the list with a question mark beside it.",
+    "Somebody should call the customer today and tell them what happens next.",
+    "A short and honest answer is better than a long one with excuses.",
+    "If the refund goes out before noon, the bank shows it on the next working day.",
+    "The customer asked us not to call during the afternoon because they are at work.",
+    "An email with the date of the refund would be enough for them.",
+    "There is no legal threat in the message and no request for extra money.",
+    "The sales team has no open offer for this account.",
+    "Please keep the reference numbers in the subject line when you reply.",
+    "The ticket stays open until the customer confirms that the money is back."
+  ],
+  "questions": {
+    "refund": {
+      "type": "noul",
+      "instructions": "Is the customer asking for a refund?"
+    },
+    "team": {
+      "type": "choice",
+      "instructions": "Which team should handle this ticket?",
+      "criteria": {
+        "billing": "Charges, payments and refunds",
+        "technical": "Terminals, networks and passwords",
+        "delivery": "Parcels and addresses",
+        "sales": "Offers and new products"
+      }
+    },
+    "urgency": {
+      "type": "score",
+      "instructions": "How urgent is this ticket?",
+      "criteria": [
+        "It can wait",
+        "This week",
+        "Today"
+      ]
+    },
+    "polite": {
+      "type": "noul",
+      "instructions": "Is the customer polite?"
+    },
+    "cause": {
+      "type": "choice",
+      "instructions": "What caused the problem?",
+      "criteria": {
+        "terminal": "The payment terminal lost its connection",
+        "staff": "A waiter made a mistake",
+        "customer": "The customer paid twice on purpose"
+      }
+    },
+    "severity": {
+      "type": "score",
+      "instructions": "How much does the problem cost the customer?",
+      "criteria": [
+        "Nothing",
+        "A small amount",
+        "A large amount"
+      ]
+    },
+    "legal": {
+      "type": "noul",
+      "instructions": "Does the customer threaten legal action?"
+    },
+    "channel": {
+      "type": "choice",
+      "instructions": "How should we answer?",
+      "criteria": {
+        "email": "Send an email",
+        "phone": "Call the customer",
+        "letter": "Send a letter"
+      }
+    },
+    "mood": {
+      "type": "score",
+      "instructions": "How satisfied is the customer with the food?",
+      "criteria": [
+        "Not satisfied",
+        "Neutral",
+        "Very satisfied"
+      ]
+    },
+    "duplicate": {
+      "type": "noul",
+      "instructions": "Were two payments made for one order?"
+    },
+    "next_step": {
+      "type": "choice",
+      "instructions": "What should happen next?",
+      "criteria": {
+        "refund": "Approve and send the refund",
+        "wait": "Wait for the bank",
+        "close": "Close the ticket"
+      }
+    },
+    "effort": {
+      "type": "score",
+      "instructions": "How much work is left for us?",
+      "criteria": [
+        "None",
+        "A few minutes",
+        "Several days"
+      ]
+    },
+    "returning": {
+      "type": "noul",
+      "instructions": "Will the customer probably come back?"
+    },
+    "object": {
+      "type": "choice",
+      "instructions": "What is the ticket about?",
+      "criteria": {
+        "payment": "A payment",
+        "parcel": "A parcel",
+        "password": "A password"
+      }
+    },
+    "evidence": {
+      "type": "score",
+      "instructions": "How well is the claim supported?",
+      "criteria": [
+        "Not at all",
+        "Partly",
+        "Fully"
+      ]
+    },
+    "parcel": {
+      "type": "noul",
+      "instructions": "Is a lost parcel the reason for this ticket?"
+    }
+  },
+  "media_questions": {
+    "image": {
+      "receipt": {
+        "type": "noul",
+        "instructions": "Does the receipt in the picture show the same card payment twice?"
+      }
+    },
+    "audio": {
+      "speech": {
+        "type": "noul",
+        "instructions": "Does a person speak in the recording?"
+      }
+    }
+  }
+}
