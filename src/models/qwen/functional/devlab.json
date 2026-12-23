@@ -67,7 +67,9 @@
           ],
           "rules": [
             "private-qwen27",
-            "shared-qwen-kernels"
+            "shared-qwen",
+            "shared-qwen-kernels",
+            "gpu-test-support"
           ],
           "environment": {
             "GUFO_MODELS_DIR": "store",
@@ -100,7 +102,6 @@
       "priority": 20,
       "paths": [
         "src/models/qwen/**",
-        "src/families/qwen/**",
         "tests/families/qwen/**"
       ],
       "owners": [
@@ -115,7 +116,11 @@
         "src/families/qwen/hip_common/**"
       ],
       "owners": [
-        "qwen27-q4"
+        "flash-next-q4",
+        "qwen4-35b-a3b-q4",
+        "qwen27-q4",
+        "tts",
+        "yue2-3b"
       ]
     }
   ]

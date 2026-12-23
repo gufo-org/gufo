@@ -94,6 +94,7 @@ Before declaring bring-up complete:
 ```sh
 python3 tools/ci/generate-infrastructure.py --check
 python3 tools/ci/check-source-layout.py
+python3 tools/ci/check-devlab-rules.py  # every tracked file, so track new ones first
 python3 tools/ci/check-extension-isolation.py --fail-on-layer-rules
 python3 tools/ci/check-extension-api.py
 python3 tools/ci/check-dependencies.py

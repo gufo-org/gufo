@@ -29,6 +29,7 @@ jobs:
           python3 tools/ci/check-runtime-libraries.py
           python3 tools/ci/check-docs.py --root .
           python3 tools/ci/check-dependencies.py
+          python3 tools/ci/check-devlab-rules.py
 
       - name: Run functional harness tests
         run: |

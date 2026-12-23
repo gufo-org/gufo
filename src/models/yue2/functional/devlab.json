@@ -54,12 +54,15 @@
         "src/models/yue2/**",
         "src/ext/audio_generation*",
         "include/gufo/ext/experimental/audio_generation.hpp",
-        "src/serving/media/media_jobs*",
-        "src/serving/media/media_service*",
-        "src/serving/media/media_serve_launch*",
         "src/serving/api/media_api*",
         "src/cli/dispatch/src/serve/media.rs",
-        "tests/functional/music_service.py"
+        "tests/functional/music_service.py",
+        "src/serving/media/**",
+        "src/ext/media_*",
+        "src/ext/frame_postprocess.hpp",
+        "src/ext/object_generation.hpp",
+        "src/ext/tts.hpp",
+        "src/serving/api/multipart.*"
       ],
       "owners": [
         "yue2-3b"

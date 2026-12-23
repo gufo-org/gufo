@@ -477,6 +477,16 @@
             echo "PASS: Documentation check clean" > $out/result.txt
           '';
 
+          devlabRulesCheck = pkgsSys.runCommand "check-devlab-rules" {
+            nativeBuildInputs = [ pkgsSys.python3 ];
+            src = self;
+          } ''
+            cd "$src"
+            mkdir -p $out
+            python3 -B tools/ci/check-devlab-rules.py
+            echo "PASS: Every tracked file has a Devlab rule" > $out/result.txt
+          '';
+
           benchmarksCheck = pkgsSys.runCommand "check-benchmarks" {
             nativeBuildInputs = [ pkgsSys.python3 pkgsSys.git ];
             src = benchmarksSource;
@@ -786,6 +796,7 @@
           static-analysis = staticAnalysisCheck;
           dependency-inventory = dependencyInventoryCheck;
           docs = docsCheck;
+          devlab-rules = devlabRulesCheck;
           benchmarks = benchmarksCheck;
           h3-manifest = h3ManifestCheck;
           h3-quality = h3QualityCheck;
