@@ -6,13 +6,14 @@
 
 namespace gufo::models::nemochonk {
 
-/// Rows of a narrow pass: of a shared one with resident experts, and the most
-/// of any with streamed ones.
+/// Rows of a narrow pass: the most of a shared one (another request could join
+/// or decodes) with resident experts, and of any with streamed ones.
 inline constexpr int kNarrowPassRows = 4096;
-/// Rows of a pass that ends its prompt, with resident experts: a prompt a
-/// little over a narrow pass runs in one pass, not in one and a short, slow
-/// rest (4,600 tokens of real text 2,790 -> 2,988 tok/s, 5,632 2,758 ->
-/// 2,889).
+/// Rows of a pass that ends its prompt when no request can join, with resident
+/// experts: a prompt a little over a narrow pass runs in one pass, not in one
+/// and a short, slow rest (4,600 tokens of real text 2,790 -> 2,988 tok/s,
+/// 5,632 2,758 -> 2,889). A shared pass stays narrow: an arrival waits for all
+/// of it.
 inline constexpr int kLastPassRows = 5632;
 /// Prompts up to this many tokens run in resident scratch: mapping the wide
 /// one takes about 0.11 s, and wide passes are about 2% faster (even at
@@ -20,9 +21,9 @@ inline constexpr int kLastPassRows = 5632;
 inline constexpr int kWideMinRows = 3 * kNarrowPassRows;
 
 /// Rows of the next pass of a prompt with `remaining` tokens left, at most
-/// `limit`: a wide pass only for more than kWideMinRows, more than
-/// kNarrowPassRows of a shared pass (limit <= resident) only to end the
-/// prompt. `resident`: rows of the resident scratch; `widest`: of any pass.
+/// `limit`: a wide pass only for more than kWideMinRows. A limit within the
+/// resident scratch, such as a shared pass's, is taken whole. `resident`: rows
+/// of the resident scratch; `widest`: of any pass.
 ///
 /// The pass has at least `cover` rows (<= remaining and limit). Serving plans
 /// a step's in-pass captures on the whole prompt, then may end the step at a
@@ -34,10 +35,8 @@ inline constexpr int kWideMinRows = 3 * kNarrowPassRows;
                                                  std::size_t resident,
                                                  std::size_t widest) {
   std::size_t rows = 0;
-  if (remaining <= resident || limit < kNarrowPassRows || widest <= resident) {
+  if (remaining <= resident || limit <= resident || widest <= resident) {
     rows = std::min({remaining, limit, resident});
-  } else if (limit <= resident) {
-    rows = kNarrowPassRows;
   } else if (remaining > kWideMinRows) {
     rows = std::min({remaining, limit, widest});
   } else {  // equal passes of whole token tiles

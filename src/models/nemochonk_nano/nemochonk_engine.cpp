@@ -2448,7 +2448,7 @@ std::size_t Engine::PromptPassRows(std::size_t remaining, std::size_t limit,
 
 std::size_t Engine::SharedPassRows() const {
   return static_cast<std::size_t>(expert_store_ ? kStreamedSharedPassRows
-                                                : kLastPassRows);
+                                                : kNarrowPassRows);
 }
 
 std::size_t Engine::PrefillPassRows(std::size_t wanted) {

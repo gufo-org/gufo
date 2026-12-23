@@ -362,8 +362,7 @@ public:
       std::size_t remaining,
       std::size_t limit = std::numeric_limits<std::size_t>::max(),
       std::size_t cover = 0) const;
-  /// Most rows of a shared prompt pass: kLastPassRows (PromptPassRows takes
-  /// kNarrowPassRows of them unless they end the prompt), or
+  /// Most rows of a shared prompt pass: kNarrowPassRows, or
   /// kStreamedSharedPassRows while the experts stream.
   [[nodiscard]] std::size_t SharedPassRows() const;
   /// Whether a pass of `rows` rows could run now. With demand mapping it maps

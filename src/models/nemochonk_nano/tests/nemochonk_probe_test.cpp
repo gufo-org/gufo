@@ -191,7 +191,7 @@ void TestPassPlan() {
                           Scratch{kNarrowPassRows, kNarrowPassRows}})
     for (const std::size_t limit :
          {std::size_t{1}, std::size_t{512}, std::size_t{2048},
-          std::size_t{kLastPassRows}, kNoLimit})
+          std::size_t{kNarrowPassRows}, std::size_t{kLastPassRows}, kNoLimit})
       for (std::size_t prompt = 1; prompt < 40000; prompt += 397) {
         const std::size_t planned =
             PlanPassRows(prompt, limit, 0, s.resident, s.widest);
@@ -207,10 +207,13 @@ void TestPassPlan() {
           }
       }
   CHECK(uncovered > 0);
-  // A shared pass grows past a narrow one only to end its prompt.
+  // A shared pass stays narrow even when a few more rows would end its prompt:
+  // an arrival waits for all of it. Alone, one pass ends that prompt.
+  constexpr std::size_t kShared = kNarrowPassRows;
   constexpr std::size_t kLast = kLastPassRows;
-  CHECK(PlanPassRows(4600, kLast, 0, kLast, 32768) == 4600);
-  CHECK(PlanPassRows(kLast + 1, kLast, 0, kLast, 32768) == kNarrowPassRows);
+  CHECK(PlanPassRows(4600, kShared, 0, kLast, 32768) == kShared);
+  CHECK(PlanPassRows(kLast + 1, kShared, 0, kLast, 32768) == kShared);
+  CHECK(PlanPassRows(4600, kNoLimit, 0, kLast, 32768) == 4600);
   CHECK(PlanPassRows(11000, kNoLimit, 0, kLast, 32768) == 5504);
   CHECK(PlanPassRows(30000, kNoLimit, 0, kLast, 32768) == 30000);
 }

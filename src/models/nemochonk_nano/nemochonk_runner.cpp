@@ -411,10 +411,9 @@ public:
     d.sampling_defaults = sampling::TextSamplingDefaults{v, v, v};
     // Prompt tokens of a pass while another request could join or decodes: an
     // arrival waits for at most one such pass (with resident experts about
-    // 1.4 s, or 2 s for one of more than 4,096 tokens, which ends its prompt;
-    // 2,048-token passes prefill 6 to 11% slower). Split by
-    // blocks so another session's decode step can run between groups (serial:
-    // one session a step).
+    // 1.4 s; 2,048-token passes prefill 6 to 11% slower). Split by blocks so
+    // another session's decode step can run between groups (serial: one
+    // session a step).
     d.scheduling = g::TextSchedulingProfile{
         .pass_tokens = engine().SharedPassRows(),
         .max_layer_groups = kMaxLayerGroups,
