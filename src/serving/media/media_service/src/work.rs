@@ -222,3 +222,20 @@ pub fn encode_content(
     task.publish(CONTENT, "video/mp4");
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{FrameWriter, Stop};
+    use std::fs;
+
+    #[test]
+    fn a_frame_that_cannot_be_written_fails() {
+        // A handle for reading fails every write, as a full disk does.
+        let path = std::env::temp_dir().join(format!("gufo-frame-writer-{}", std::process::id()));
+        fs::write(&path, "").unwrap();
+        let mut writer = FrameWriter { file: fs::File::open(&path).ok(), failure: "cannot write" };
+        assert!(writer.file.is_some());
+        assert_eq!(writer.write(&[1; 4]), Err(Stop::Failed(b"cannot write".to_vec())));
+        fs::remove_file(&path).unwrap();
+    }
+}
