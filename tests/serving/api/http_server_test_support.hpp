@@ -334,6 +334,32 @@ private:
   std::string output_{"ok"};
 };
 
+inline net::Socket ConnectTo(const std::string& host, int port) {
+  sockaddr_storage address{};
+  net::SocklenT length = 0;
+  auto* ipv4 = reinterpret_cast<sockaddr_in*>(&address);
+  auto* ipv6 = reinterpret_cast<sockaddr_in6*>(&address);
+  if (::inet_pton(AF_INET, host.c_str(), &ipv4->sin_addr) == 1) {
+    ipv4->sin_family = AF_INET;
+    ipv4->sin_port = htons(static_cast<std::uint16_t>(port));
+    length = sizeof(*ipv4);
+  } else {
+    assert(::inet_pton(AF_INET6, host.c_str(), &ipv6->sin6_addr) == 1);
+    ipv6->sin6_family = AF_INET6;
+    ipv6->sin6_port = htons(static_cast<std::uint16_t>(port));
+    length = sizeof(*ipv6);
+  }
+  const net::Socket fd = net::CreateStreamSocket(address.ss_family);
+  assert(fd != net::kInvalidSocket);
+  // Only stops a hung test; a sanitizer build takes seconds for a 30 MB body.
+  assert(net::SetSocketTimeouts(fd, 60'000));
+  if (::connect(fd, reinterpret_cast<const sockaddr*>(&address), length) != 0) {
+    net::CloseSocket(fd);
+    return net::kInvalidSocket;
+  }
+  return fd;
+}
+
 class RunningServer {
 public:
   explicit RunningServer(gufo::server::HttpServerOptions options = {},
@@ -419,26 +445,9 @@ public:
     worker.join();
   }
 
-  net::Socket Connect(const std::string& peer = "127.0.0.1") {
-    sockaddr_storage address{};
-    net::SocklenT length = 0;
-    auto* ipv4 = reinterpret_cast<sockaddr_in*>(&address);
-    auto* ipv6 = reinterpret_cast<sockaddr_in6*>(&address);
-    if (::inet_pton(AF_INET, peer.c_str(), &ipv4->sin_addr) == 1) {
-      ipv4->sin_family = AF_INET;
-      ipv4->sin_port = htons(server.port());
-      length = sizeof(*ipv4);
-    } else {
-      assert(::inet_pton(AF_INET6, peer.c_str(), &ipv6->sin6_addr) == 1);
-      ipv6->sin6_family = AF_INET6;
-      ipv6->sin6_port = htons(server.port());
-      length = sizeof(*ipv6);
-    }
-    const net::Socket fd = net::CreateStreamSocket(address.ss_family);
+  net::Socket Connect(const std::string& peer = "127.0.0.1") const {
+    const net::Socket fd = ConnectTo(peer, server.port());
     assert(fd != net::kInvalidSocket);
-    assert(net::SetSocketTimeouts(fd, 3'000));
-    assert(::connect(fd, reinterpret_cast<const sockaddr*>(&address), length) ==
-           0);
     return fd;
   }
   std::string Send(std::string_view request, bool half_close = false,
