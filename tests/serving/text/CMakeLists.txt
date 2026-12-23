@@ -29,6 +29,16 @@ gufo_add_test(chat_request_test
   LIBS gufo_http
   LABELS cpu server api openai correctness)
 
+# What the text endpoints read from sampling options, logprobs and stop
+# sequences, over loopback HTTP with a fake backend.
+gufo_add_test(sampling_request_golden_test
+  SOURCES sampling_request_golden_test.cpp
+  LIBS gufo_http
+  LABELS cpu server api openai correctness
+  TIMEOUT 60)
+target_compile_definitions(sampling_request_golden_test PRIVATE
+  GUFO_SAMPLING_REQUESTS="${CMAKE_CURRENT_SOURCE_DIR}/sampling_requests.golden")
+
 # Windows flushes each payload file on its own (no syncfs) and its file opens
 # cost milliseconds: with a 14 ms flush and a 3 ms open the suite takes about
 # 230 s, against 8 s on Linux, most of it in four long-prompt cases (grid,
