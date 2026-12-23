@@ -78,7 +78,7 @@ if(missing)
   message(FATAL_ERROR "check_ffmpeg: ${FFMPEG} lacks ${missing}")
 endif()
 
-# Encode as media_video.cpp does, then decode it back as Gufo's video input.
+# Encode as the gufo-media-service crate does, then decode it back as Gufo's video input.
 file(REMOVE_RECURSE "${WORK_DIR}")
 file(MAKE_DIRECTORY "${WORK_DIR}")
 set(clip "${WORK_DIR}/clip.mp4")

@@ -32,8 +32,8 @@
 #include "src/formats/image/image.hpp"
 #include "src/formats/json/cpp/json.hpp"
 #include "src/serving/api/api_routes.hpp"
-#include "src/serving/media/media_jobs.hpp"
-#include "src/serving/media/media_service.hpp"
+#include "src/serving/media/media_service/cpp/media_jobs.hpp"
+#include "src/serving/media/media_service/cpp/media_service.hpp"
 
 namespace {
 

@@ -56,7 +56,7 @@
 #include "src/serving/decision/cpp/decision_service.hpp"
 #include "src/serving/embed/cpp/embedding_service.hpp"
 #include "src/serving/embed/cpp/rerank_service.hpp"
-#include "src/serving/media/media_service.hpp"
+#include "src/serving/media/media_service/cpp/media_service.hpp"
 #include "src/serving/text/chat_request.hpp"
 #include "src/serving/text/sampling_request.hpp"
 #include "src/serving/text/stop_sequences.hpp"

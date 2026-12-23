@@ -330,6 +330,17 @@ checks the one it has; record it as for `embed_scenario_test`. The crates' Rust
 tests cover edge values, compositing, launch order, overlapping and cancelled
 requests, and the log's number formats.
 
+`media_scenario_test` pins what the media job service
+(`src/serving/media/media_service`) and its launches do through the C++ API
+their callers use: job states, chosen IDs, cancellation, expiry and shutdown
+with a job running; the files, metadata and errors of music, frame and 3D jobs;
+the FFmpeg arguments and failures; the counts and job answers of a running
+server; and the log, error lines and exit status of each launch. Runners are
+fakes, and the test runs itself in place of `ffmpeg` and `ffprobe`.
+`tests/serving/media/media_scenarios.golden` was recorded from the C++ code the
+crate replaced; after an intended change, record it with `--record` and list the
+changed lines in the pull request. `media_video_test` runs the real programs.
+
 `speech_request_test` checks the Rust speech request decoder
 (`src/protocol/speech_request`) through its C++ caller in
 `src/serving/api/audio_tts_api.cpp`, through `POST /v1/audio/speech` and

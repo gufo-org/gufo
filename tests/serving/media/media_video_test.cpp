@@ -2,7 +2,7 @@
 // `ffprobe`: probe, decode with resampling and scaling, the frame limit,
 // encode with copied audio and audio replacement. Skips (77) when the
 // executables are not on PATH.
-#include "src/serving/media/media_video.hpp"
+#include "src/serving/media/media_service/cpp/media_video.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -16,7 +16,7 @@
 #include <vector>
 
 #include "src/platform/os/process.hpp"
-#include "src/serving/media/media_service.hpp"
+#include "src/serving/media/media_service/cpp/media_service.hpp"
 
 namespace {
 

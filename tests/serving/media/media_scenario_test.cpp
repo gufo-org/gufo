@@ -43,8 +43,8 @@
 #include "src/serving/api/media_api.hpp"
 #include "src/serving/launch/serve_launch.hpp"
 #include "src/serving/launch/serve_launch_context.hpp"
-#include "src/serving/media/media_serve_launch.hpp"
-#include "src/serving/media/media_service.hpp"
+#include "src/serving/media/media_service/cpp/media_serve_launch.hpp"
+#include "src/serving/media/media_service/cpp/media_service.hpp"
 #include "tests/serving/api/http_server_test_support.hpp"
 #include "tests/support/serve_scenario.hpp"
 

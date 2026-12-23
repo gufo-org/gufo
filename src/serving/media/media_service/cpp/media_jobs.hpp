@@ -5,6 +5,8 @@
 // delete, TTL expiry and waiting, one directory per job and one worker.
 // Capabilities supply the work and the response shape (media_api.cpp).
 // Jobs live in memory: a restart forgets them and removes their directories.
+// The gufo-media-service crate keeps the jobs and runs the worker; this class
+// keeps each job's work and metadata.
 
 #include <chrono>
 #include <cstddef>
