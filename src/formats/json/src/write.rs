@@ -53,10 +53,29 @@ fn to_string(value: &Value, style: Style) -> Result<String, TryReserveError> {
     Ok(out)
 }
 
-fn put(out: &mut String, text: &str) -> Result<(), TryReserveError> {
-    out.try_reserve(text.len())?;
-    out.push_str(text);
-    Ok(())
+fn put(out: &mut impl Sink, text: &str) -> Result<(), TryReserveError> {
+    out.put(text)
+}
+
+/// Text that grows only when memory allows it.
+trait Sink {
+    fn put(&mut self, text: &str) -> Result<(), TryReserveError>;
+}
+
+impl Sink for String {
+    fn put(&mut self, text: &str) -> Result<(), TryReserveError> {
+        self.try_reserve(text.len())?;
+        self.push_str(text);
+        Ok(())
+    }
+}
+
+impl Sink for Vec<u8> {
+    fn put(&mut self, text: &str) -> Result<(), TryReserveError> {
+        self.try_reserve(text.len())?;
+        self.extend_from_slice(text.as_bytes());
+        Ok(())
+    }
 }
 
 /// A container being written: the items it has left and whether one was
@@ -250,18 +269,32 @@ fn shortest(value: f64, out: &mut String) -> Result<(), TryReserveError> {
     spell(sign, lead, tail, exponent.parse().unwrap_or(0), value.abs(), out)
 }
 
+/// The longest text of a `float`, as in `-1.17549435e-38`, with room to spare.
+const SINGLE_LEN: usize = 24;
+
 /// Appends `value` as `std::to_chars` writes a C++ `float`, which takes fewer
 /// digits than the same number as a double. `value` must be finite. Embedding
-/// responses hold tens of thousands of these, hence Ryu, as in libstdc++.
+/// and rerank responses hold thousands of these, hence Ryu, as in libstdc++.
 pub fn single(value: f32, out: &mut Vec<u8>) -> Result<(), TryReserveError> {
+    out.try_reserve(SINGLE_LEN)?;
     let mut buffer = ryu::Buffer::new();
     let text = buffer.format_finite(value);
+    let size = value.abs();
     // Fixed notation is never longer from 0.001 on, and Ryu, which uses it for
-    // these sizes, writes the same but for the ".0" of an integer.
-    if (0.001..1e9).contains(&value.abs()) && !text.ends_with(".0") {
-        out.try_reserve(text.len())?;
-        out.extend_from_slice(text.as_bytes());
-        return Ok(());
+    // these sizes, writes the same but for the ".0" of an integer. An integer
+    // below 100000 has no shorter spelling.
+    if (0.001..1e9).contains(&size) || size == 0.0 {
+        match text.strip_suffix(".0") {
+            None => {
+                out.extend_from_slice(text.as_bytes());
+                return Ok(());
+            }
+            Some(whole) if size < 1e5 => {
+                out.extend_from_slice(whole.as_bytes());
+                return Ok(());
+            }
+            Some(_) => {}
+        }
     }
     let text = text.strip_prefix('-').unwrap_or(text);
     let (mantissa, exponent) = text.split_once('e').unwrap_or((text, "0"));
@@ -290,11 +323,7 @@ pub fn single(value: f32, out: &mut Vec<u8>) -> Result<(), TryReserveError> {
     let digits = std::str::from_utf8(&kept[..end]).unwrap_or("0");
     let sign = if value.is_sign_negative() { "-" } else { "" };
     let (lead, tail) = digits.split_at(1);
-    let mut spelled = String::new();
-    spell(sign, lead, tail, exponent, f64::from(value.abs()), &mut spelled)?;
-    out.try_reserve(spelled.len())?;
-    out.extend_from_slice(spelled.as_bytes());
-    Ok(())
+    spell(sign, lead, tail, exponent, f64::from(size), out)
 }
 
 /// Writes a number of size `value` whose shortest digits are `lead`, one
@@ -305,7 +334,7 @@ fn spell(
     tail: &str,
     exponent: i32,
     value: f64,
-    out: &mut String,
+    out: &mut impl Sink,
 ) -> Result<(), TryReserveError> {
     let digits = lead.len() + tail.len();
     let magnitude = exponent.unsigned_abs();
@@ -386,6 +415,45 @@ mod tests {
             let mut text = Vec::new();
             single(value, &mut text).unwrap();
             assert_eq!(String::from_utf8(text).unwrap(), want);
+        }
+    }
+
+    /// Ryu's text against the digits that Rust's `{:e}` finds.
+    #[test]
+    fn single_numbers_take_the_shorter_notation() {
+        let spelled = |value: f32| {
+            let shortest = format!("{:e}", value.abs());
+            let count = shortest.split('e').next().unwrap().replace('.', "").len();
+            // Ties round to even, as in `digits`.
+            let even = format!("{:.*e}", count - 1, value.abs());
+            let text = if even.parse() == Ok(value.abs()) { even } else { shortest };
+            let (mantissa, exponent) = text.split_once('e').unwrap();
+            let (lead, tail) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+            let sign = if value.is_sign_negative() { "-" } else { "" };
+            let mut out = String::new();
+            let size = f64::from(value.abs());
+            spell(sign, lead, tail, exponent.parse().unwrap(), size, &mut out).unwrap();
+            out
+        };
+        let mut out = Vec::new();
+        let mut check = |value: f32| {
+            out.clear();
+            single(value, &mut out).unwrap();
+            assert!(out.len() <= SINGLE_LEN);
+            assert_eq!(std::str::from_utf8(&out).unwrap(), spelled(value), "{value:e}");
+        };
+        #[allow(clippy::cast_precision_loss)]
+        for whole in 0..120_000 {
+            check(whole as f32);
+            check(-(whole as f32) / 1000.0);
+        }
+        // A step that shares no factor with 2^32 reaches every exponent.
+        let mut bits = 0u32;
+        for _ in 0..200_000 {
+            bits = bits.wrapping_add(2_654_435_769);
+            if f32::from_bits(bits).is_finite() {
+                check(f32::from_bits(bits));
+            }
         }
     }
 
