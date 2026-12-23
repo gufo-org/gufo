@@ -290,6 +290,8 @@ jobs:
       - name: Check for room to save NPU designs
         id: npu-room
         if: always() && steps.npu-export.outputs.ready == 'true'
+        continue-on-error: true
+        timeout-minutes: 3
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 tools/ci/main_caches.py room gufo-npu-designs-v2- >> "$GITHUB_OUTPUT"
@@ -304,6 +306,8 @@ jobs:
       - name: Check for room to save the compiler cache
         id: room
         if: always() && steps.growth.outcome == 'success' && steps.growth.outputs.save == 'true'
+        continue-on-error: true
+        timeout-minutes: 3
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 tools/ci/main_caches.py room "$CCACHE_PREFIX-" >> "$GITHUB_OUTPUT"

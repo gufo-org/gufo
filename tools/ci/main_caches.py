@@ -221,6 +221,11 @@ def main(argv: list[str], env: dict[str, str] = os.environ, api: prune_caches.Ap
     except prune_caches.RateLimited as stop:
         print(f"::warning::{stop}; the next prune checks main's caches again")
         return 0
+    except RuntimeError as error:
+        # An unreachable API must not fail a pull request's run.
+        nightly = env.get("MODE") == "schedule"
+        print(f"::{'error' if nightly else 'warning'}::{error}")
+        return 1 if nightly else 0
     print(f"usage: main_caches.py room|seed|report, not {command!r}", file=sys.stderr)
     return 2
 

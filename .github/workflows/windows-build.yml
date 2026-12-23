@@ -59,8 +59,9 @@ jobs:
         shell: pwsh
     env:
       # Each part saves its own compiler cache. The checks part saves vcpkg,
-      # which both restore, and the bundle part the NPU and Loom caches. A release build restores main's caches and saves
-      # none: an older tag's objects would become main's newest compiler cache.
+      # which both restore, and the bundle part the NPU and Loom caches. A
+      # release build restores main's caches and saves none: an older tag's
+      # objects would become main's newest compiler cache.
       SAVE_CACHES: ${{ !inputs.release-tag }}
       # The large caches, which only main saves.
       SAVE_SHARED: ${{ !inputs.release-tag && github.ref == 'refs/heads/main' }}
@@ -352,6 +353,7 @@ jobs:
         id: iron-room
         if: steps.iron-python.outcome == 'success' && steps.iron-cache.outputs.cache-hit != 'true' && env.SAVE_SHARED == 'true' && inputs.part == 'bundle'
         continue-on-error: true
+        timeout-minutes: 3
         env:
           GH_TOKEN: ${{ github.token }}
         run: python tools/ci/main_caches.py room gufo-iron-windows-v1- >> $env:GITHUB_OUTPUT
@@ -378,6 +380,7 @@ jobs:
         id: npu-room
         if: steps.iron-python.outcome == 'success' && env.SAVE_CACHES == 'true'
         continue-on-error: true
+        timeout-minutes: 3
         env:
           GH_TOKEN: ${{ github.token }}
         run: python tools/ci/main_caches.py room >> $env:GITHUB_OUTPUT
@@ -624,6 +627,7 @@ jobs:
         id: loom-room
         if: steps.loom-runtime-stage.outputs.staged == 'true' && env.SAVE_CACHES == 'true' && inputs.part == 'bundle'
         continue-on-error: true
+        timeout-minutes: 3
         env:
           GH_TOKEN: ${{ github.token }}
         run: python tools/ci/main_caches.py room gufo-loom-runtime-windows-v1- >> $env:GITHUB_OUTPUT
@@ -931,6 +935,7 @@ jobs:
         id: room
         if: always() && env.SAVE_SHARED == 'true'
         continue-on-error: true
+        timeout-minutes: 3
         env:
           GH_TOKEN: ${{ github.token }}
         run: python tools/ci/main_caches.py room gufo-windows-ccache-v2-${{ inputs.part }}- ${{ inputs.part == 'checks' && 'gufo-vcpkg-v4-' || 'gufo-npu-windows-v1-' }} >> $env:GITHUB_OUTPUT

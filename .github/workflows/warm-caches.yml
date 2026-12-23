@@ -120,6 +120,8 @@ jobs:
       - name: Check for room in the Actions cache
         id: room
         if: always() && steps.growth.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 3
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 tools/ci/main_caches.py room gufo-ccache-v1- gufo-rust-v1- >> "$GITHUB_OUTPUT"

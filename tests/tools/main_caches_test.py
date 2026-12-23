@@ -140,6 +140,11 @@ class SeedTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("::error::starting checks.yml failed", out)
 
+    def test_an_unreadable_list_fails_only_the_nightly_run(self):
+        for command in ("seed", "report"):
+            self.assertEqual(call(command, StubGh([], listing=500), MODE="caller")[0], 0)
+            self.assertEqual(call(command, StubGh([], listing=500), MODE="schedule")[0], 1)
+
 
 class ReportTest(unittest.TestCase):
     def test_a_complete_set_passes(self):
