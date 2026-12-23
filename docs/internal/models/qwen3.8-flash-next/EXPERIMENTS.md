@@ -46,6 +46,58 @@ Same model and machine as above, each step against the revision before it.
 | 5, 10 or 20 loads in flight instead of 4 in the sparse indexer's projections | Rejected: no change at depth 4,096 (34.45–34.47 tok/s); the launch already runs beside the attention projection. |
 | Head inputs prepared by a launch of their own | Rejected: slower than each block preparing them. |
 
+## Bit-exact prefill round (December 23, 2026)
+
+UD-Q4_K_XL (`d96201`), and Qwen4 35B-A3B UD-Q4_K_XL and UD-Q8_K_XL (`400b91`),
+ROCm 10.1, gfx1151, against `main` at `f03b85cdf`. `gufo bench -n 1 -r 2`,
+alternating builds, mean of two runs, prefill tok/s:
+
+| Model | Drafter | 512 tokens | 2,048 tokens | 8,192 tokens |
+| --- | --- | ---: | ---: | ---: |
+| Qwen4 Q4 | none | 2,825 → 3,007 (+6.5%) | 3,749 → 4,101 (+9.4%) | 3,866 → 4,321 (+11.8%) |
+| Qwen4 Q4 | MTP | 2,735 → 2,902 (+6.1%) | 3,605 → 3,939 (+9.3%) | 3,693 → 4,110 (+11.3%) |
+| Qwen4 Q4 | DFlash2 | 2,821 → 2,992 (+6.1%) | 3,739 → 4,100 (+9.7%) | 3,855 → 4,310 (+11.8%) |
+| Qwen4 Q8 | none | 2,357 → 2,468 (+4.7%) | 3,489 → 3,850 (+10.4%) | 3,655 → 4,066 (+11.3%) |
+| Qwen4 Q8 | MTP | 2,277 → 2,382 (+4.6%) | 3,362 → 3,700 (+10.1%) | 3,490 → 3,873 (+11.0%) |
+| Qwen4 Q8 | DFlash2 | 2,324 → 2,458 (+5.8%) | 3,468 → 3,850 (+11.0%) | 3,641 → 4,061 (+11.6%) |
+| Flash-Next Q4 | none | 1,351 → 1,387 (+2.6%) | 1,968 → 2,053 (+4.3%) | 2,093 → 2,185 (+4.4%) |
+| Flash-Next Q4 | MTP | 1,316 → 1,355 (+3.0%) | 1,909 → 1,992 (+4.4%) | 2,019 → 2,105 (+4.3%) |
+| Flash-Next Q4 | DFlash2 | 1,345 → 1,380 (+2.6%) | 1,964 → 2,046 (+4.2%) | 2,090 → 2,181 (+4.4%) |
+
+Passes of 16 to 32,768 tokens all gain. Per-position log-likelihoods of a
+15,852-token text are the same bytes as `main`'s for all three files at batches
+of 512, 2,048 and 8,192, and 99 of 99 greedy and seeded server texts are the
+same (three files, each without a drafter, with MTP and with DFlash2). Over HTTP
+a 3,200-token prompt answers about 10% sooner on Qwen4 and 3–5% on Flash-Next;
+decode speed is unchanged. The scratch grows by 2 MiB in all. Kernel times
+below are of one 8,192-token pass, Qwen4 Q4 unless noted.
+
+| Experiment | Outcome |
+| --- | --- |
+| SSM input projection with its weights in registers (`RegWGemmKernel`): each half-wave decodes other weight rows, and a fragment serves two products, as decoded and with the half-waves swapped | **Retained** for K up to 2,560: 8.1 → 6.5 ms per launch, with the padding below and the recurrence that runs beside half of them. The 4,096- and 6,144-wide output projections stay on the staged tile: there a block's rows span 2.6 MB and address translation limits it. |
+| F16 token rows 64 halves further apart than their width | **Retained**. 4 or 5 KiB apart, the rows of a token tile share a few L2 channels. The Qwen4 SSM projection goes from 11.3 to 9.9 ms. A pass with a text LoRA keeps packed rows: the adapter's update reads them so. |
+| The mixer's F16 norm rows 128 halves further apart | **Retained**: HC up mix 1.57 → 1.18 ms per launch. This is the only scratch that grows. |
+| Routed gate/up rows left in the buckets' order, as 64-column panels the down projection reads in place | **Retained**: no scatter by slot and no gather back. Adapters on the routed experts still get slot order. |
+| Routed down rows 128 halves further apart when hidden rows are 4 KiB | **Retained** on Qwen4: the MoE combine gathers all of a token's rows at once, 4.92 → 4.50 ms. Flash-Next's 5 KiB rows gain nothing from it. |
+| W8A8 integer sums accumulated onto the bits of 1.5 × 2^23 | **Retained**: one subtraction, which dual-issues, replaces the conversion to float. Exact, since a block's sum stays below 2^22. |
+| `v_permlanex16` with the fetch-inactive bit | **Retained**: the compiler no longer copies the old register before each half-wave swap, 10–14% fewer vector instructions in those loops. |
+| W8A8 code planes permuted across the LDS banks (row XOR plane) | **Retained**: with the two changes above, HC down goes from 1.16 to 1.10 ms. |
+| Prefill recurrence in fixed registers, so that its FMAs dual-issue, with the next token's operands loaded behind the last use of this one's | **Retained**. The compiler paired only a third of the FMAs: a pair needs its operands in different register banks. |
+| The raw recurrence in two blocks of four waves per head | Rejected: 10% faster in its own bench at 48 heads, but the same in the model on Flash-Next, and slower on Qwen4: Q8 pp2048 / 4,096 / 8,192 3,859 / 4,017 / 4,034 → 3,822 / 3,959 / 3,980. |
+| Attention output projection as F16 with a half-precision context | Rejected because it changes outputs, for 0.3–0.9%. KL to the reference on Qwen4 Q4 is the same (0.016269 → 0.016266 at 2K, 0.010688 → 0.010647 at 16K). |
+| HIP waits that block instead of spinning | Rejected: the waiting thread's CPU use drops from 100% to 5% of a core, but clock, package power and speed stay the same (4,270–4,303 → 4,272–4,278). |
+| Non-temporal loads and stores of the pass's intermediates; int8 variants of the small GEMMs; hipBLASLt for these shapes; memory-bound kernels run beside the GEMMs | Rejected: no gain. |
+| Register-weight tiles for the output projections and the routed experts; 64-row router tiles; 128-row four-wave SSM blocks; raster groups of other sizes; W8A8 with rows fastest or 256-row blocks | Rejected: slower or the same. |
+| Rows padded where a kernel only writes them; more than 128 halves in the combine; padded W8A8 Q8 tiles | Rejected: only gathered reads gain from padding. |
+| Coalesced remap of prompt chunks; HC combine in chunks over reused scratch; the wide scratch kept mapped | Rejected: no gain. |
+| MTP catch-up through the prefill kernels | Not done: the catch-up is 2–3% of a pass, and a seeded replay must not depend on how prefill split the prompt, so its decode arithmetic has to stay. An exact kernel would save about 0.2–0.5%. |
+
+Under these GEMMs the GPU is limited by power, not by its peak clock: a
+sustained dense GEMM runs at about 2.2 GHz and a prefill pass at 2.7 GHz
+(140–153 W package), instead of 2.9 GHz. At that clock the projections'
+39–43 TFLOPS are 85–90% of what the matrix cores can do, so further gains there
+have to come from fewer instructions or bytes, not from better scheduling.
+
 ## TP=2 follow-ups (December 15, 2026)
 
 Measured on a Q8_0 + shared-Q8_0 MTP pair (two Strix Halo hosts, two USB4
