@@ -1,0 +1,61 @@
+//! A route's answer, before the headers every reply carries.
+
+use crate::json;
+
+pub struct Answer {
+    pub status: u16,
+    pub headers: Vec<(&'static str, Vec<u8>)>,
+    pub body: Vec<u8>,
+    /// The `code` of an error body, for the log.
+    pub error_code: Option<&'static str>,
+}
+
+impl Answer {
+    pub fn ok(body: Vec<u8>) -> Self {
+        Self { status: 200, headers: Vec::new(), body, error_code: None }
+    }
+
+    /// An error in the API's shape.
+    pub fn error(status: u16, message: &[u8], kind: &str, code: &'static str) -> Self {
+        let body = json::object(|o| {
+            o.key("error").object(|e| {
+                e.key("message").string(message);
+                e.key("type").string(kind.as_bytes());
+                e.key("code").string(code.as_bytes());
+            });
+        });
+        Self { status, headers: Vec::new(), body, error_code: Some(code) }
+    }
+
+    /// Health and readiness share this body with every model route once the
+    /// device is lost: `status` as they report it, `error` as the API does.
+    pub fn device_lost(message: &[u8]) -> Self {
+        let code = "device_lost";
+        let error = Self::error(503, message, "server_error", code);
+        let body = json::object(|o| {
+            o.key("status").string(code.as_bytes());
+            o.key("error").object(|e| {
+                e.key("message").string(message);
+                e.key("type").string(b"server_error");
+                e.key("code").string(code.as_bytes());
+            });
+        });
+        Self { body, ..error }
+    }
+
+    /// The answer to a request the transport could not read whole.
+    pub fn refused(status: u16) -> Self {
+        let client = "invalid_request_error";
+        match status {
+            413 => Self::error(413, b"request body is too large", client, "payload_too_large"),
+            431 => Self::error(
+                431,
+                b"request has more than 100 header fields",
+                client,
+                "request_header_fields_too_large",
+            ),
+            400 => Self::error(400, b"malformed request", client, "bad_request"),
+            _ => Self::error(500, b"internal server error", "internal_error", "server_exception"),
+        }
+    }
+}

@@ -2691,6 +2691,8 @@ lazily in the worker. Control characters are escaped in log lines.
 - `http_server_test`: transport framing, compatibility validation,
   sampling forwarding, request logs at the default and debug tiers, and streaming
   failures without loading a model.
+- `http_replies_test`: the whole reply of every HTTP route, for each method and
+  kind of server, with its log lines and trace, against a recording.
 - `serve_cli_test`: executable help, argument wiring and rejected configurations,
   including that `--log-level` and `-v` change the emitted log rather than only
   parsing.

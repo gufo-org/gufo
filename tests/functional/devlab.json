@@ -1138,6 +1138,7 @@
         "tests/cli/bench/bench_test.cpp",
         "tests/serving/text/component_text_cache_*",
         "tests/protocol/http_server/http_server_signals_test.cpp",
+        "tests/serving/api/http_replies*",
         "tests/serving/api/http_server_*",
         "tests/runtime/sampling/logit_sampler_test.cpp",
         "tests/serving/text/generation_parse_*",

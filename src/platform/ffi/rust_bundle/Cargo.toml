@@ -13,6 +13,7 @@ crate-type = ["staticlib"]
 test = false
 
 [dependencies]
+gufo-api = { path = "../../../serving/api/router" }
 gufo-audio = { path = "../../../serving/audio" }
 gufo-audio-decode = { path = "../../../formats/audio_decode" }
 gufo-base64 = { path = "../../../formats/base64" }

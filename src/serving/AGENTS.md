@@ -37,6 +37,9 @@ already used elsewhere under `src/`.
 - Wire formats stop at the Rust request and response crates (`src/protocol/*_request`,
   `src/protocol/chat_response`, `src/protocol/http_server`); handlers here receive
   parsed C++ values.
+- `api/router` is the HTTP router (Rust). A route it does not have runs its C++
+  handler in `api/api_routes.cpp`; the rules for moving one are in
+  `src/platform/ffi/rust_bundle/AGENTS.md`.
 
 ## Build and test
 

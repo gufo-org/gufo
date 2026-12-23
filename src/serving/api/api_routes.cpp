@@ -1,5 +1,6 @@
 #include "src/serving/api/api_routes.hpp"
 
+#include <gufo/api.h>
 #include <gufo/http.h>
 #include <gufo/http_server.h>
 
@@ -9,6 +10,7 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <concepts>
 #include <condition_variable>
 #include <csignal>
 #include <cstdint>
@@ -28,6 +30,7 @@
 #include <stop_token>
 #include <system_error>
 #include <thread>
+#include <type_traits>
 #include <utility>
 
 #include "src/families/qwen/text/chat_template.hpp"
@@ -107,6 +110,19 @@ std::string ToLower(std::string_view s) {
   return out;
 }
 
+GufoHttpSliceView Slice(std::string_view text) {
+  return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
+}
+
+/// A view of a temporary string would dangle.
+template<class T>
+  requires std::same_as<std::remove_cv_t<T>, std::string>
+GufoHttpSliceView Slice(T&&) = delete;
+
+std::string_view Text(GufoHttpSliceView bytes) {
+  return {reinterpret_cast<const char*>(bytes.data), bytes.len};
+}
+
 bool HasHeader(const HttpResponse& response, std::string_view name) {
   const std::string lowered = ToLower(name);
   return std::ranges::any_of(response.headers, [&](const auto& header) {
@@ -149,63 +165,9 @@ bool IsEventStream(const HttpResponse& response) {
   });
 }
 
-// Headers a browser may send cross-origin when its preflight names none.
-// Authorization is accepted (and ignored) so browser SDKs that always send it
-// still pass their CORS preflight.
+// As a preflight answers when it names no headers (router/src/wire.rs).
 constexpr std::string_view kDefaultCorsAllowHeaders =
     "Content-Type, Authorization, Range";
-
-// RFC 9110 5.6.2 tchar.
-bool IsTokenChar(char c) {
-  const auto u = static_cast<unsigned char>(c);
-  return std::isalnum(u) != 0 ||
-         std::string_view("!#$%&'*+-.^_`|~").find(c) != std::string_view::npos;
-}
-
-// The header names a preflight asks for (`Access-Control-Request-Headers`,
-// every field joined), normalised to "a, b, c", or nullopt when the request
-// names none or any entry is not an RFC 9110 token. Empty list elements are
-// skipped, as RFC 9110 5.6.1.2 requires of a recipient. Browser SDKs add their
-// own headers (the OpenAI SDK sends `x-stainless-*`), so echoing the checked
-// names lets every such client through without a list to keep current; the
-// wildcard `*` would not do, because it never covers Authorization.
-std::optional<std::string> RequestedCorsHeaders(const HttpRequest& req) {
-  std::string joined;
-  for (const auto& [name, value] : req.headers) {
-    if (ToLower(name) == "access-control-request-headers") {
-      joined += value;
-      joined += ',';
-    }
-  }
-  std::string out;
-  for (const auto part : std::views::split(joined, ',')) {
-    std::string_view entry(part.begin(), part.end());
-    const auto first = entry.find_first_not_of(" \t");
-    if (first == std::string_view::npos)
-      continue;
-    entry = entry.substr(first, entry.find_last_not_of(" \t") - first + 1);
-    if (!std::ranges::all_of(entry, IsTokenChar))
-      return std::nullopt;
-    if (!out.empty())
-      out += ", ";
-    out += entry;
-  }
-  if (out.empty())
-    return std::nullopt;
-  return out;
-}
-
-// The reply to a CORS preflight: 204 for every path, so each route a browser
-// calls (models, chat, audio, images, ...) passes without a route list here.
-HttpResponse PreflightResponse(const HttpRequest& req) {
-  HttpResponse resp{.status = 204, .reason = "No Content"};
-  resp.headers.emplace_back("Access-Control-Allow-Headers",
-                            RequestedCorsHeaders(req).value_or(
-                                std::string(kDefaultCorsAllowHeaders)));
-  // The allowed headers follow the request; the origin is always `*`.
-  resp.headers.emplace_back("Vary", "Access-Control-Request-Headers");
-  return resp;
-}
 
 std::vector<std::pair<std::string, std::string>> BuildResponseHeaders(
     const HttpResponse& resp) {
@@ -240,39 +202,6 @@ std::vector<GufoHttpHeaderView> ToHeaderViews(
     });
   }
   return views;
-}
-
-// Frames a response for a caller that writes the bytes itself instead of
-// handing them to the transport: status line, every header from
-// BuildResponseHeaders - so the header set has the one home the pipeline uses -
-// then Content-Length and Connection, the two fields the transport normally
-// adds. Returns the byte count, or 0 having written nothing when `buf` cannot
-// hold the whole reply. Assumes `resp` carries neither Content-Length nor
-// Connection itself - true of every answer framed here today, which are only
-// the health ones - because the transport adds both and a second copy would be
-// a duplicate header on the wire.
-std::size_t WriteAnswerBytes(const HttpResponse& resp, std::uint8_t* buf,
-                             std::size_t buf_len) {
-  std::string head =
-      "HTTP/1.1 " + std::to_string(resp.status) + " " + resp.reason + "\r\n";
-  for (const auto& [name, value] : BuildResponseHeaders(resp)) {
-    head += name;
-    head += ": ";
-    head += value;
-    head += "\r\n";
-  }
-  head += "Content-Length: " + std::to_string(resp.body.size()) +
-          "\r\nConnection: close\r\n\r\n";
-  const std::size_t total = head.size() + resp.body.size();
-  if (total > buf_len) {
-    Logger::Error("http", "event=liveness_reply_too_small bytes=" +
-                              std::to_string(total) +
-                              " capacity=" + std::to_string(buf_len));
-    return 0;
-  }
-  std::memcpy(buf, head.data(), head.size());
-  std::memcpy(buf + head.size(), resp.body.data(), resp.body.size());
-  return total;
 }
 
 // ---------------------------------------------------------------------------
@@ -360,31 +289,6 @@ HttpResponse DeviceLost() {
   body["status"] = "device_lost";
   body["error"] = std::move(error);
   return {.status = 503, .reason = "Service Unavailable", .body = body.dump()};
-}
-
-// A server that runs jobs reports them in its health and readiness bodies: a
-// job runs after its POST has answered, with no request open, so a proxy that
-// starts and stops servers on demand (llama-swap) otherwise reads a busy
-// server as idle and stops it mid-job (#2291). The counts are atomics, cheap
-// enough for the slot-free health poll.
-void AddJobCounts(json::Value& body, const VideoJobService* video,
-                  const MediaService* media) {
-  if (video == nullptr && media == nullptr)
-    return;
-  std::uint64_t queued = 0;
-  std::uint64_t running = 0;
-  if (video != nullptr) {
-    const auto counts = video->counts();
-    queued += counts.queued;
-    running += counts.running;
-  }
-  if (media != nullptr) {
-    const auto counts = media->job_counts();
-    queued += counts.queued;
-    running += counts.running;
-  }
-  body["jobs_queued"] = queued;
-  body["jobs_running"] = running;
 }
 
 HttpResponse NotImplemented(const HttpRequest&, TextGenerationBackend&) {
@@ -537,159 +441,82 @@ std::vector<std::string> ServedIds(const std::string& primary,
   return ids;
 }
 
-HttpResponse ListModels(
-    TextGenerationBackend* backend, const VideoJobService* video_jobs,
-    const TtsService* tts, const AsrService* asr, const ImageService* images,
-    const EmbeddingService* embeddings, const DecisionService* decisions,
-    const RerankService* rerank, const MediaService* media) {
-  json::Value resp = json::Value::object();
-  resp["object"] = "list";
-  json::Value data = json::Value::array();
-  for (const auto& id :
-       backend != nullptr ? backend->model_ids() : std::vector<std::string>{}) {
-    json::Value model = json::Value::object();
-    model["id"] = id;
-    model["object"] = "model";
-    model["created"] = Now();
-    model["owned_by"] = "gufo";
-    if (backend->max_context() > 0)
-      model["context_length"] =
-          static_cast<std::size_t>(backend->max_context());
-    json::Value input_modalities = json::Value::array();
-    input_modalities.push_back("text");
-    if (backend->request_capabilities().images)
-      input_modalities.push_back("image");
-    json::Value architecture = json::Value::object();
-    architecture["input_modalities"] = std::move(input_modalities);
-    model["architecture"] = std::move(architecture);
-    data.push_back(std::move(model));
+/// Passes every served model to `add`, in listing order.
+void VisitModels(TextGenerationBackend* backend,
+                 const VideoJobService* video_jobs, const TtsService* tts,
+                 const AsrService* asr, const ImageService* images,
+                 const EmbeddingService* embeddings,
+                 const DecisionService* decisions, const RerankService* rerank,
+                 const MediaService* media,
+                 const std::function<void(const GufoApiModel&)>& add) {
+  const auto add_all =
+      [&](const std::string& primary, const std::vector<std::string>& aliases,
+          std::string_view owner, std::string_view capability,
+          std::string_view gufo = {}, std::uint32_t modalities = 0) {
+        for (const auto& id : ServedIds(primary, aliases))
+          add({.id = Slice(id),
+               .owned_by = Slice(owner),
+               .context_length = 0,
+               .root = {},
+               .capability = Slice(capability),
+               .gufo = Slice(gufo),
+               .modalities = modalities});
+      };
+  if (backend != nullptr) {
+    const std::uint32_t modalities =
+        GUFO_API_TEXT |
+        (backend->request_capabilities().images ? GUFO_API_IMAGE : 0U);
+    for (const auto& id : backend->model_ids())
+      add({.id = Slice(id),
+           .owned_by = Slice("gufo"),
+           .context_length = backend->max_context(),
+           .root = {},
+           .capability = {},
+           .gufo = {},
+           .modalities = modalities});
   }
   if (video_jobs != nullptr && video_jobs->ready()) {
-    json::Value root_model = json::Value::object();
-    root_model["id"] = "minimax-h3";
-    root_model["object"] = "model";
-    root_model["created"] = Now();
-    root_model["owned_by"] = "operator-supplied-minimax";
-    root_model["capability"] = "video";
-    data.push_back(std::move(root_model));
+    const auto add_video = [&](std::string_view id, std::string_view root) {
+      add({.id = Slice(id),
+           .owned_by = Slice("operator-supplied-minimax"),
+           .context_length = 0,
+           .root = Slice(root),
+           .capability = Slice("video"),
+           .gufo = {},
+           .modalities = 0});
+    };
+    add_video("minimax-h3", {});
     for (const std::string_view preset :
          {"minimax-h3-exact", "minimax-h3-fast", "minimax-h3-aggressive",
-          "minimax-h3-dev", "minimax-h3-fullres"}) {
-      json::Value model = json::Value::object();
-      model["id"] = std::string(preset);
-      model["object"] = "model";
-      model["created"] = Now();
-      model["owned_by"] = "operator-supplied-minimax";
-      model["root"] = "minimax-h3";
-      model["capability"] = "video";
-      data.push_back(std::move(model));
-    }
+          "minimax-h3-dev", "minimax-h3-fullres"})
+      add_video(preset, "minimax-h3");
     // Configured `--served-model-name` aliases of the root model (#957).
-    for (const auto& alias : video_jobs->model_aliases()) {
-      json::Value model = json::Value::object();
-      model["id"] = alias;
-      model["object"] = "model";
-      model["created"] = Now();
-      model["owned_by"] = "operator-supplied-minimax";
-      model["root"] = "minimax-h3";
-      model["capability"] = "video";
-      data.push_back(std::move(model));
-    }
+    for (const auto& alias : video_jobs->model_aliases())
+      add_video(alias, "minimax-h3");
   }
-  if (tts != nullptr && tts->ready()) {
-    for (const auto& id : ServedIds(tts->model_id(), tts->model_aliases())) {
-      json::Value model = json::Value::object();
-      model["id"] = id;
-      model["object"] = "model";
-      model["created"] = Now();
-      model["owned_by"] = "operator-supplied-qwen";
-      model["capability"] = "audio_tts";
-      data.push_back(std::move(model));
-    }
-  }
-  if (asr != nullptr && asr->ready()) {
-    for (const auto& id : ServedIds(asr->model_id(), asr->model_aliases())) {
-      json::Value model = json::Value::object();
-      model["id"] = id;
-      model["object"] = "model";
-      model["created"] = Now();
-      model["owned_by"] = "operator-supplied-qwen";
-      model["capability"] = "audio_asr";
-      data.push_back(std::move(model));
-    }
-  }
-  if (images != nullptr) {
-    for (const auto& id :
-         ServedIds(images->model_id(), images->model_aliases())) {
-      auto model = json::Value::object();
-      model["id"] = id;
-      model["object"] = "model";
-      model["created"] = Now();
-      model["owned_by"] = "operator-supplied-qwen";
-      model["capability"] = "image";
-      data.push_back(std::move(model));
-    }
-  }
-  if (embeddings != nullptr && embeddings->ready()) {
-    for (const auto& id :
-         ServedIds(embeddings->model_id(), embeddings->model_aliases())) {
-      json::Value model = json::Value::object();
-      model["id"] = id;
-      model["object"] = "model";
-      model["created"] = Now();
-      model["owned_by"] = "operator-supplied-gemma";
-      model["capability"] = "embedding";
-      data.push_back(std::move(model));
-    }
-  }
-  if (rerank != nullptr && rerank->ready()) {
-    for (const auto& id :
-         ServedIds(rerank->model_id(), rerank->model_aliases())) {
-      json::Value model = json::Value::object();
-      model["id"] = id;
-      model["object"] = "model";
-      model["created"] = Now();
-      model["owned_by"] = "gufo";
-      model["capability"] = "rerank";
-      data.push_back(std::move(model));
-    }
-  }
-  if (media != nullptr && media->ready()) {
-    for (const auto& id :
-         ServedIds(media->model_id(), media->model_aliases())) {
-      auto model = json::Value::object();
-      model["id"] = id;
-      model["object"] = "model";
-      model["created"] = Now();
-      model["owned_by"] = "gufo";
-      model["capability"] = std::string(CapabilityName(media->capability()));
-      model["gufo"] = MediaModelJson(*media);
-      data.push_back(std::move(model));
-    }
-  }
-  for (const auto& decision_id :
-       decisions != nullptr
-           ? ServedIds(decisions->model_id(), decisions->model_aliases())
-           : std::vector<std::string>{}) {
-    auto model = json::Value::object();
-    model["id"] = decision_id;
-    model["object"] = "model";
-    model["created"] = Now();
-    model["owned_by"] = "gufo";
-    model["capability"] = "decision";
-    auto modalities = json::Value::array();
-    modalities.push_back("text");
-    if (decisions->multimodal()) {
-      modalities.push_back("image");
-      modalities.push_back("audio");
-    }
-    auto architecture = json::Value::object();
-    architecture["input_modalities"] = modalities;
-    model["architecture"] = architecture;
-    data.push_back(std::move(model));
-  }
-  resp["data"] = std::move(data);
-  return Ok(resp);
+  if (tts != nullptr && tts->ready())
+    add_all(tts->model_id(), tts->model_aliases(), "operator-supplied-qwen",
+            "audio_tts");
+  if (asr != nullptr && asr->ready())
+    add_all(asr->model_id(), asr->model_aliases(), "operator-supplied-qwen",
+            "audio_asr");
+  if (images != nullptr)
+    add_all(images->model_id(), images->model_aliases(),
+            "operator-supplied-qwen", "image");
+  if (embeddings != nullptr && embeddings->ready())
+    add_all(embeddings->model_id(), embeddings->model_aliases(),
+            "operator-supplied-gemma", "embedding");
+  if (rerank != nullptr && rerank->ready())
+    add_all(rerank->model_id(), rerank->model_aliases(), "gufo", "rerank");
+  if (media != nullptr && media->ready())
+    add_all(media->model_id(), media->model_aliases(), "gufo",
+            CapabilityName(media->capability()), MediaModelJson(*media).dump());
+  if (decisions != nullptr)
+    add_all(
+        decisions->model_id(), decisions->model_aliases(), "gufo", "decision",
+        {},
+        GUFO_API_TEXT |
+            (decisions->multimodal() ? GUFO_API_IMAGE | GUFO_API_AUDIO : 0U));
 }
 
 HttpResponse OpenAiCompletions(const HttpRequest& req,
@@ -1210,110 +1037,56 @@ HttpResponse LlamaCompletion(const HttpRequest& req,
              "invalid_prompt");
 }
 
-/// llama-server props for a single-model server: what it runs, so a client
-/// can record which model, build and settings answered it. `?model=` is
-/// accepted and not required, as in llama-server outside router mode. Fields
-/// the backend does not report are omitted rather than sent as zero.
-HttpResponse LlamaProps(const HttpRequest& req, TextGenerationBackend& b) {
-  const std::string requested = req.query_param("model");
-  json::Value resp = json::Value::object();
-  resp["model"] = requested.empty() ? b.model_id() : requested;
-  resp["model_alias"] = b.model_id();
-  resp["template"] = "";
-  resp["model_info"] = json::Value::object();
-  if (auto path = b.model_path(); !path.empty()) {
-    resp["model_path"] = std::move(path);
-  }
-  if (auto build = b.build_info(); !build.empty()) {
-    resp["build_info"] = std::move(build);
-  }
-  if (const auto sessions = b.session_states().size(); sessions > 0) {
-    resp["total_slots"] = sessions;
-  }
-  // Sessions sharing their state (#715) hold prompts up to this length; a
-  // longer one is refused with 507 insufficient_memory_permanent.
-  if (const auto shared = b.shared_state()) {
-    resp["max_prompt_tokens"] = shared->max_prompt_tokens;
-  }
-
-  // What a request without sampling fields gets.
+void VisitProps(const TextGenerationBackend& b,
+                const std::function<void(const GufoApiProps&)>& visit) {
+  const std::string model = b.model_id();
+  const std::string path = b.model_path();
+  const std::string build = b.build_info();
+  const auto shared = b.shared_state();
   const auto defaults = b.sampling_defaults();
   const auto sampling = defaults.Resolve(b.reasoning_defaults().enabled);
-  json::Value params = json::Value::object();
-  params["temperature"] = static_cast<double>(sampling.temperature);
-  params["top_k"] = static_cast<int>(sampling.top_k);
-  params["top_p"] = static_cast<double>(sampling.top_p);
-  params["min_p"] = static_cast<double>(sampling.min_p);
-  params["seed"] = static_cast<long long>(sampling.seed);
-  params["repeat_penalty"] = static_cast<double>(sampling.repeat_penalty);
-  params["repeat_last_n"] = sampling.repeat_last_n;
-  params["frequency_penalty"] = static_cast<double>(sampling.frequency_penalty);
-  params["presence_penalty"] = static_cast<double>(sampling.presence_penalty);
-  // -1 means no default limit, as in llama-server, which reports both keys.
-  const auto n_predict = defaults.max_tokens > 0
-                             ? static_cast<std::int64_t>(defaults.max_tokens)
-                             : std::int64_t{-1};
-  params["max_tokens"] = n_predict;
-  params["n_predict"] = n_predict;
-  json::Value generation = json::Value::object();
-  if (const std::size_t context = b.max_context(); context > 0) {
-    generation["n_ctx"] = context;
-  }
-  generation["params"] = std::move(params);
-  resp["default_generation_settings"] = std::move(generation);
-
-  json::Value modalities = json::Value::object();
-  modalities["vision"] = b.request_capabilities().images;
-  modalities["video"] = false;
-  modalities["audio"] = false;
-  resp["modalities"] = std::move(modalities);
-  return Ok(resp);
+  visit({.model = Slice(model),
+         .model_path = Slice(path),
+         .build_info = Slice(build),
+         .slots = b.session_states().size(),
+         .shared_state = shared.has_value(),
+         .max_prompt_tokens = shared ? shared->max_prompt_tokens : 0,
+         .context = b.max_context(),
+         .images = b.request_capabilities().images,
+         .temperature = sampling.temperature,
+         .top_k = static_cast<double>(static_cast<int>(sampling.top_k)),
+         .top_p = sampling.top_p,
+         .min_p = sampling.min_p,
+         .seed = static_cast<double>(static_cast<long long>(sampling.seed)),
+         .repeat_penalty = sampling.repeat_penalty,
+         .repeat_last_n = static_cast<double>(sampling.repeat_last_n),
+         .frequency_penalty = sampling.frequency_penalty,
+         .presence_penalty = sampling.presence_penalty,
+         .max_tokens = defaults.max_tokens});
 }
 
-/// llama-server slots, one per execution session. `task_id`, `state` and an
-/// always-empty `prompt` remain for older clients; prompt text is not exposed.
-HttpResponse LlamaSlots(const HttpRequest&, TextGenerationBackend& b) {
+void VisitSlots(const TextGenerationBackend& b,
+                const std::function<void(const GufoApiSlot&)>& visit) {
   auto sessions = b.session_states();
-  if (sessions.empty()) {
+  if (sessions.empty())
     sessions.emplace_back();
-  }
-  const std::size_t context = b.max_context();
   const std::string model = b.model_id();
-  json::Value resp = json::Value::array();
-  for (std::size_t index = 0; index < sessions.size(); ++index) {
-    const auto& session = sessions[index];
-    const std::int64_t task =
-        session.processing ? static_cast<std::int64_t>(session.request_id) : -1;
-    json::Value next_token = json::Value::object();
-    next_token["has_next_token"] = session.processing;
-    next_token["has_new_line"] = false;
-    next_token["n_remain"] =
-        session.processing ? static_cast<std::int64_t>(session.remaining_tokens)
-                           : std::int64_t{-1};
-    next_token["n_decoded"] = session.generated_tokens;
-    json::Value slot = json::Value::object();
-    slot["id"] = index;
-    slot["n_ctx"] = context;
-    slot["speculative"] = session.speculative;
-    slot["is_processing"] = session.processing;
-    slot["id_task"] = task;
-    slot["task_id"] = task;
-    slot["state"] = session.processing ? 1 : 0;
-    slot["n_prompt_tokens"] = session.prompt_tokens;
-    slot["n_prompt_tokens_cache"] = session.cached_prompt_tokens;
-    slot["n_prompt_tokens_processed"] = session.processed_prompt_tokens;
-    slot["prompt_ms"] = session.prefill_ms;
-    slot["predicted_ms"] = session.decode_ms;
-    slot["draft_rounds"] = session.draft_rounds;
-    slot["draft_proposed"] = session.draft_tokens;
-    slot["draft_accepted"] = session.draft_accepted_tokens;
-    slot["prompt"] = "";
-    slot["next_token"] = json::Value::array();
-    slot["next_token"].push_back(std::move(next_token));
-    slot["model"] = model;
-    resp.push_back(std::move(slot));
-  }
-  return Ok(resp);
+  for (const auto& session : sessions)
+    visit({.model = Slice(model),
+           .context = b.max_context(),
+           .processing = session.processing,
+           .speculative = session.speculative,
+           .request = session.request_id,
+           .prompt_tokens = session.prompt_tokens,
+           .cached_prompt_tokens = session.cached_prompt_tokens,
+           .processed_prompt_tokens = session.processed_prompt_tokens,
+           .generated_tokens = session.generated_tokens,
+           .remaining_tokens = session.remaining_tokens,
+           .prefill_ms = session.prefill_ms,
+           .decode_ms = session.decode_ms,
+           .draft_rounds = session.draft_rounds,
+           .draft_tokens = session.draft_tokens,
+           .draft_accepted_tokens = session.draft_accepted_tokens});
 }
 
 /// Context held by in-flight requests across all sessions.
@@ -1330,14 +1103,7 @@ double KvCacheUsageRatio(const TextGenerationBackend& b) {
   return static_cast<double>(used) / static_cast<double>(capacity);
 }
 
-HttpResponse PrometheusText(std::string body) {
-  return {.status = 200,
-          .reason = "OK",
-          .body = std::move(body),
-          .headers = {{"Content-Type", "text/plain; version=0.0.4"}}};
-}
-
-HttpResponse LlamaMetrics(TextGenerationBackend& b) {
+std::string LlamaMetrics(TextGenerationBackend& b) {
   // The cells are process-global, so a concurrent scrape could Show or Set
   // between this scrape's updates and its render.
   static std::mutex scrape_mutex;
@@ -1362,10 +1128,10 @@ HttpResponse LlamaMetrics(TextGenerationBackend& b) {
     metrics.prompt_state.reserved_bytes.Set(budget->used_bytes);
     metrics.prompt_state.available_bytes.Set(budget->available_bytes);
   }
-  return PrometheusText(metrics.registry.Render());
+  return metrics.registry.Render();
 }
 
-std::function<HttpResponse()> MetricsEndpoint(
+std::function<std::string()> MetricsEndpoint(
     const std::shared_ptr<TextGenerationBackend>& text,
     const std::shared_ptr<EmbeddingService>& embeddings,
     const std::shared_ptr<AsrService>& asr,
@@ -1373,11 +1139,11 @@ std::function<HttpResponse()> MetricsEndpoint(
   if (text != nullptr)
     return [text] { return LlamaMetrics(*text); };
   if (embeddings != nullptr)
-    return [embeddings] { return PrometheusText(embeddings->RenderMetrics()); };
+    return [embeddings] { return embeddings->RenderMetrics(); };
   if (asr != nullptr)
-    return [asr] { return PrometheusText(asr->RenderMetrics()); };
+    return [asr] { return asr->RenderMetrics(); };
   if (rerank != nullptr)
-    return [rerank] { return PrometheusText(rerank->RenderMetrics()); };
+    return [rerank] { return rerank->RenderMetrics(); };
   return {};
 }
 
@@ -1552,9 +1318,6 @@ void HttpServer::register_routes() {
   add("POST", "/completion", LlamaCompletion);
   add("POST", "/apply-template", HandleApplyTemplate);
   add("POST", "/tokenize", LlamaTokenize);
-  add("GET", "/props", LlamaProps);
-  add("GET", "/slots", LlamaSlots);
-  add("GET", "/v1/slots", LlamaSlots);
   // ---- gufo, experimental (--cache-events) ----
   if (auto log = cache::CheckpointEventLog::Active())
     AddCacheEventRoutes(*this, std::move(log), options_.max_connections);
@@ -1586,16 +1349,6 @@ bool HttpServer::start(std::string* error) {
       }
     }
   };
-  const auto on_device_lost = [](void* context) noexcept -> int {
-    auto* self = static_cast<HttpServer*>(context);
-    if (self == nullptr)
-      return 0;
-    try {
-      return self->device_lost() ? 1 : 0;
-    } catch (...) {
-      return 0;
-    }
-  };
   const auto on_error = [](void* context, const std::uint8_t* data,
                            std::size_t len) noexcept {
     if (context == nullptr)
@@ -1620,38 +1373,14 @@ bool HttpServer::start(std::string* error) {
           ? static_cast<std::uint64_t>(options_.keep_alive_idle_timeout.count())
           : 0;
   config.max_requests_per_connection = options_.max_requests_per_connection;
-  config.handler = on_request;
-  config.handler_context = this;
-  config.device_lost = on_device_lost;
-  config.device_lost_context = this;
-  // Answers a health poll the connection budget refused. No request slot
-  // exists on this path, so the answer reaches scheduler state only - an
-  // atomic load behind a short shared_ptr snapshot lock - and never a queue, a
-  // batch or a device call, which is what keeps it from taking work past the
-  // budget. The device tick makes the same call every 100 ms. A reply that
-  // cannot be framed returns 0 and the poll is closed unanswered; nothing may
-  // unwind into the transport's frames from here.
-  const auto liveness = [](void* context, std::uint8_t* buf,
-                           std::size_t buf_len) noexcept -> std::size_t {
-    auto* self = static_cast<HttpServer*>(context);
-    if (self == nullptr || buf == nullptr)
-      return 0;
-    try {
-      return WriteAnswerBytes(self->health_answer(), buf, buf_len);
-    } catch (...) {
-      Logger::Error("http", "event=liveness_reply_failed");
-      return 0;
-    }
-  };
-  config.liveness = liveness;
-  config.liveness_context = this;
   config.write_stall_timeout_ms =
       options_.write_stall_timeout.count() > 0
           ? static_cast<std::uint64_t>(options_.write_stall_timeout.count())
           : 0;
 
   std::string err_msg;
-  server_ = gufo_http_server_start(&config, on_error, &err_msg);
+  const GufoApiHost host = ApiHost(on_request);
+  server_ = gufo_api_server_start(&config, &host, on_error, &err_msg);
   if (server_ == nullptr) {
     if (error != nullptr) {
       *error = err_msg.empty() ? "failed to start HTTP server" : err_msg;
@@ -1720,62 +1449,6 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
     page.headers.emplace_back("Content-Type", "text/html; charset=utf-8");
     page.headers.emplace_back("Cache-Control", "no-store");
     return page;
-  }
-  // `/health` and `/ready` are the native spelling and match llama-server's
-  // `/health`. `/healthz` and `/readyz` are aliases so Kubernetes-style probe
-  // configuration works unmodified. `GET /` answers like `/health` so
-  // llama-swap's Load button and startup preload, which request the upstream
-  // root, report success once the loading gate has released (#957).
-  if (req.method == "GET" &&
-      (req.path == "/" || req.path == "/health" || req.path == "/v1/health" ||
-       req.path == "/healthz")) {
-    return health_answer();
-  }
-  if (req.method == "GET" && (req.path == "/ready" || req.path == "/v1/ready" ||
-                              req.path == "/readyz")) {
-    if (device_lost())
-      return DeviceLost();
-    const bool ready = (backend_ != nullptr && backend_->ready()) ||
-                       (video_jobs_ != nullptr && video_jobs_->ready()) ||
-                       (tts_ != nullptr && tts_->ready()) ||
-                       (asr_ != nullptr && asr_->ready()) ||
-                       (embeddings_ != nullptr && embeddings_->ready()) ||
-                       (rerank_ != nullptr && rerank_->ready()) ||
-                       (media_ != nullptr && media_->ready()) ||
-                       images_ != nullptr || decisions_ != nullptr;
-    if (!ready) {
-      return Err(503, "Service Unavailable", "model service is not ready",
-                 "server_error", "not_ready");
-    }
-    json::Value body = json::Value::object();
-    body["status"] = "ready";
-    if (backend_ != nullptr && backend_->ready()) {
-      body["model"] = backend_->model_id();
-    } else if (asr_ != nullptr && asr_->ready()) {
-      body["model"] = asr_->model_id();
-    } else if (tts_ != nullptr && tts_->ready()) {
-      body["model"] = tts_->model_id();
-    } else if (embeddings_ != nullptr && embeddings_->ready()) {
-      body["model"] = embeddings_->model_id();
-    } else if (rerank_ != nullptr && rerank_->ready()) {
-      body["model"] = rerank_->model_id();
-    } else if (media_ != nullptr && media_->ready()) {
-      body["model"] = media_->model_id();
-    } else if (decisions_ != nullptr) {
-      body["model"] = decisions_->model_id();
-    } else if (images_ != nullptr) {
-      body["model"] = images_->model_id();
-    } else {
-      body["model"] = "minimax-h3";
-    }
-    AddJobCounts(body, video_jobs_.get(), media_.get());
-    return Ok(body);
-  }
-  if (req.method == "GET" &&
-      (req.path == "/v1/models" || req.path == "/models")) {
-    return ListModels(backend_.get(), video_jobs_.get(), tts_.get(), asr_.get(),
-                      images_.get(), embeddings_.get(), decisions_.get(),
-                      rerank_.get(), media_.get());
   }
   if (req.path == "/v1/systemone") {
     if (req.method != "POST")
@@ -1899,10 +1572,6 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
       return DeviceLost();
     return response;
   }
-  if (metrics_ && req.method == "GET" &&
-      (req.path == "/metrics" || req.path == "/v1/metrics")) {
-    return metrics_();
-  }
   for (const auto& entry : routes_) {
     if (entry.first.first == req.method && entry.first.second == req.path) {
       if (req.method == "POST" && device_lost())
@@ -1914,16 +1583,139 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
              "invalid_request_error", "not_found");
 }
 
-// Health, readiness and the transport's slot-free poll all answer from here,
-// so a poller cannot read a busy server as a dead one. Loss is consulted, not
-// assumed: `device_lost()` is also where the shutdown hook fires.
-HttpResponse HttpServer::health_answer() {
-  if (device_lost())
-    return DeviceLost();
-  json::Value body = json::Value::object();
-  body["status"] = "ok";
-  AddJobCounts(body, video_jobs_.get(), media_.get());
-  return Ok(body);
+// The callbacks of the Rust routes. `context` is the server.
+GufoApiHost HttpServer::ApiHost(GufoHttpHandlerFn handle) const {
+  // Passes what() of an exception that `body` throws to `error`; `body`
+  // returns whether there was data.
+  static constexpr auto kAsk = [](void* context, GufoHttpBytesSink error,
+                                  void* out, const auto& body) noexcept -> int {
+    try {
+      return body(*static_cast<HttpServer*>(context)) ? 1 : 0;
+    } catch (const std::exception& e) {
+      const std::string_view message = e.what();
+      error(out, reinterpret_cast<const std::uint8_t*>(message.data()),
+            message.size());
+    } catch (...) {
+      static constexpr std::string_view kUnknown = "unknown server error";
+      error(out, reinterpret_cast<const std::uint8_t*>(kUnknown.data()),
+            kUnknown.size());
+    }
+    return -1;
+  };
+  GufoApiHost host{};
+  host.context = const_cast<HttpServer*>(this);
+  host.device_lost_message = Slice(kDeviceLostMessage);
+  host.handle = handle;
+  host.device_lost = [](void* context) noexcept -> int {
+    try {
+      return static_cast<HttpServer*>(context)->device_lost() ? 1 : 0;
+    } catch (...) {
+      return 0;
+    }
+  };
+  host.jobs = [](void* context, GufoApiJobs* jobs) noexcept {
+    const auto& self = *static_cast<HttpServer*>(context);
+    const auto add = [&](const auto& counts) {
+      jobs->counted = true;
+      jobs->queued += counts.queued;
+      jobs->running += counts.running;
+    };
+    if (self.video_jobs_ != nullptr)
+      add(self.video_jobs_->counts());
+    if (self.media_ != nullptr)
+      add(self.media_->job_counts());
+  };
+  host.ready = [](void* context, GufoHttpBytesSink model,
+                  GufoHttpBytesSink error, void* out) noexcept -> int {
+    return kAsk(context, error, out, [&](const HttpServer& self) {
+      const auto id = self.ready_model();
+      if (id)
+        model(out, reinterpret_cast<const std::uint8_t*>(id->data()),
+              id->size());
+      return id.has_value();
+    });
+  };
+  host.models = [](void* context, GufoApiModelFn add, GufoHttpBytesSink error,
+                   void* out) noexcept -> int {
+    return kAsk(context, error, out, [&](const HttpServer& self) {
+      VisitModels(self.backend_.get(), self.video_jobs_.get(), self.tts_.get(),
+                  self.asr_.get(), self.images_.get(), self.embeddings_.get(),
+                  self.decisions_.get(), self.rerank_.get(), self.media_.get(),
+                  [&](const GufoApiModel& model) { add(out, &model); });
+      return true;
+    });
+  };
+  if (backend_ != nullptr) {
+    host.props = [](void* context, GufoApiPropsFn visit,
+                    GufoHttpBytesSink error, void* out) noexcept -> int {
+      return kAsk(context, error, out, [&](const HttpServer& self) {
+        VisitProps(*self.backend_,
+                   [&](const GufoApiProps& props) { visit(out, &props); });
+        return true;
+      });
+    };
+    host.slots = [](void* context, GufoApiSlotFn visit, GufoHttpBytesSink error,
+                    void* out) noexcept -> int {
+      return kAsk(context, error, out, [&](const HttpServer& self) {
+        VisitSlots(*self.backend_,
+                   [&](const GufoApiSlot& slot) { visit(out, &slot); });
+        return true;
+      });
+    };
+  }
+  if (metrics_) {
+    host.metrics = [](void* context, GufoHttpBytesSink text,
+                      GufoHttpBytesSink error, void* out) noexcept -> int {
+      return kAsk(context, error, out, [&](const HttpServer& self) {
+        const std::string rendered = self.metrics_();
+        text(out, reinterpret_cast<const std::uint8_t*>(rendered.data()),
+             rendered.size());
+        return true;
+      });
+    };
+  }
+  host.log_enabled = [](void*, std::uint32_t level) noexcept -> int {
+    return Logger::Enabled(static_cast<LogLevel>(level)) ? 1 : 0;
+  };
+  // A line that cannot be written is dropped; the request goes on.
+  host.log = [](void*, std::uint32_t level, GufoHttpSliceView component,
+                GufoHttpSliceView message) noexcept {
+    try {
+      Logger::Log(static_cast<LogLevel>(level), Text(component), Text(message));
+    } catch (...) {
+    }
+  };
+  host.log_request = [](void*, const GufoApiRequestLog* log) noexcept {
+    try {
+      Logger::LogRequest(Text(log->id), Text(log->method), Text(log->path),
+                         log->status, log->duration_ms, Text(log->details),
+                         Text(log->outcome), static_cast<LogLevel>(log->level));
+    } catch (...) {
+    }
+  };
+  return host;
+}
+
+std::optional<std::string> HttpServer::ready_model() const {
+  if (backend_ != nullptr && backend_->ready())
+    return backend_->model_id();
+  if (asr_ != nullptr && asr_->ready())
+    return asr_->model_id();
+  if (tts_ != nullptr && tts_->ready())
+    return tts_->model_id();
+  if (embeddings_ != nullptr && embeddings_->ready())
+    return embeddings_->model_id();
+  if (rerank_ != nullptr && rerank_->ready())
+    return rerank_->model_id();
+  if (media_ != nullptr && media_->ready())
+    return media_->model_id();
+  if (decisions_ != nullptr)
+    return decisions_->model_id();
+  if (images_ != nullptr)
+    return images_->model_id();
+  if (video_jobs_ != nullptr && video_jobs_->ready())
+    return "minimax-h3";
+  return std::nullopt;
 }
 
 bool HttpServer::device_lost() {
@@ -1948,7 +1740,6 @@ bool HttpServer::device_lost() {
 
 void HttpServer::dispatch_request(const GufoHttpRequestView& view,
                                   GufoHttpResponder* responder) {
-  static std::atomic<std::uint64_t> next_request{0};
   const auto start_time = std::chrono::steady_clock::now();
 
   const auto view_str = [](GufoHttpSliceView slice) {
@@ -1971,7 +1762,7 @@ void HttpServer::dispatch_request(const GufoHttpRequestView& view,
   if (auto client = view_str(view.client_addr); !client.empty()) {
     req.client_id = std::move(client);
   }
-  req.request_id = "r" + std::to_string(next_request.fetch_add(1) + 1);
+  req.request_id = "r" + std::to_string(view.id);
   req.image_budget_bytes =
       RequestImageBudgetBytes(options_.max_request_body_bytes);
   bool traced = false;
@@ -2024,45 +1815,24 @@ void HttpServer::dispatch_request(const GufoHttpRequestView& view,
       };
     }
 
-    // The transport refuses a request it could not read whole; the reply
-    // carries the usual headers and log line.
-    const int rejection = view.rejection;
     const bool log_request =
         req.method == "POST" || req.method == "DELETE" ||
         req.path == "/v1/models" || req.path.ends_with("/content") ||
         req.path == "/v1/realtime" || req.path == "/v1/audio/speech/stream";
     const LogLevel request_level =
         log_request ? LogLevel::kInfo : LogLevel::kDebug;
-    if (rejection == 0 && Logger::Enabled(request_level)) {
+    if (Logger::Enabled(request_level)) {
       Logger::Log(request_level, "http",
                   "request=" + req.request_id + " event=received method=" +
                       req.method + " path=" + req.path +
                       " body_bytes=" + std::to_string(req.body.size()));
     }
 
-    HttpResponse resp;
-    if (rejection == 413) {
-      resp = Err(413, "Payload Too Large", "request body is too large",
-                 "invalid_request_error", "payload_too_large");
-    } else if (rejection == 431) {
-      resp = Err(431, "Request Header Fields Too Large",
-                 "request has more than 100 header fields",
-                 "invalid_request_error", "request_header_fields_too_large");
-    } else if (rejection == 400) {
-      resp = Err(400, "Bad Request", "malformed request",
-                 "invalid_request_error", "bad_request");
-    } else if (rejection != 0) {
-      resp = Err(500, "Internal Server Error", "internal server error",
-                 "internal_error", "server_exception");
-    } else if (req.method == "OPTIONS") {
-      resp = PreflightResponse(req);
-    } else {
-      traced = Trace::Enabled() && IsTracedRoute(req);
-      if (traced) {
-        TraceRequest(req);
-      }
-      resp = handle_request(req);
+    traced = Trace::Enabled() && IsTracedRoute(req);
+    if (traced) {
+      TraceRequest(req);
     }
+    HttpResponse resp = handle_request(req);
 
     resp.headers.emplace_back("X-Request-ID", req.request_id);
     response_status = resp.status;

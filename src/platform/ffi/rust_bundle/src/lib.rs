@@ -6,6 +6,7 @@
 
 // Linking a component keeps its `#[unsafe(no_mangle)]` C functions in the
 // static library; an unused dependency would not be linked at all.
+extern crate gufo_api;
 extern crate gufo_audio;
 extern crate gufo_audio_decode;
 extern crate gufo_base64;

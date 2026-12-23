@@ -292,6 +292,13 @@ failure, the call order and the entry points, and `http_client_golden_test`
 covers their downloads. The module flows stay with
 `extension_module_cli_test`.
 
+`http_replies_test` sends every HTTP path with every method to each kind of
+server, with recording runners, and compares the whole replies, the log lines
+and the trace with `tests/serving/api/http_replies.golden`. It also covers
+requests the transport refuses and connection reuse. Run it with `--record` to
+print a new recording after an intended change, and list the changed replies in
+the pull request.
+
 The four request tests below replaced comparisons with frozen copies of the
 C++ handlers the Rust decoders replaced. Each pins, in
 `tests/serving/api/<test>_expected.inc`, the outcome of each fixed edge body
