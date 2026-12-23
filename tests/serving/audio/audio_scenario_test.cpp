@@ -179,7 +179,7 @@ void Describe(const server::AsrService& service) {
   transcript << " serves=";
   for (const std::string_view asked :
        {"", "qwen3-asr", "qwen3-asr-1.7b", "Qwen3-ASR", "first", "second",
-        "runner-asr"})
+        "runner-asr", "a-long-primary-model-name", "a-long-second-model-name"})
     transcript << service.serves_model(asked);
   transcript << '\n';
 }
@@ -479,7 +479,7 @@ void Describe(const server::TtsService& service) {
   transcript << " serves=";
   for (const std::string_view asked :
        {"", "qwen3-tts", "qwen3-tts-12hz-1.7b-base", "first", "second",
-        "runner-tts"})
+        "runner-tts", "a-long-primary-model-name", "a-long-second-model-name"})
     transcript << service.serves_model(asked);
   transcript << '\n';
   for (const auto& voice : service.voices())
@@ -1421,6 +1421,11 @@ void Launches(const fs::path& base, bool tts) {
   full.mmproj = base / "mmproj.gguf";
   full.served_model_names = {"first", "second", "third"};
   run("everything", full, {.tokens = {"--threads", "4"}});
+  auto long_names = model("fake");
+  // Longer than a string keeps inside itself.
+  long_names.served_model_names = {"a-long-primary-model-name",
+                                   "a-long-second-model-name"};
+  run("long names", long_names);
   auto unnamed = model("fake");
   unnamed.served_model_names = {""};
   run("an empty name", unnamed);
