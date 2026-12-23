@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "src/serving/launch/serve_host/cpp/lent_check.hpp"
 #include "src/serving/launch/serve_host/cpp/serve_bytes.hpp"
 
 namespace gufo::server {
@@ -36,11 +37,14 @@ private:
 
 class MeteredLiveTranscription final : public LiveTranscription {
 public:
-  MeteredLiveTranscription(std::unique_ptr<LiveTranscription> inner,
+  /// `inner` was opened with the check of `lent`.
+  MeteredLiveTranscription(std::unique_ptr<LentCheck> lent,
+                           std::unique_ptr<LiveTranscription> inner,
                            const AudioServiceHandle& service,
                            std::uint32_t rate)
       : session_(service, GUFO_AUDIO_SESSION_LIVE),
         rate_(rate),
+        lent_(std::move(lent)),
         inner_(std::move(inner)) {}
 
   bool Push(std::span<const float> samples, const Text& on_text,
@@ -58,6 +62,7 @@ public:
 private:
   CountedSession session_;
   std::uint32_t rate_;
+  std::unique_ptr<LentCheck> lent_;
   std::unique_ptr<LiveTranscription> inner_;
 };
 
@@ -90,7 +95,10 @@ public:
   }
   bool Respond(const Settings& settings, const Callbacks& callbacks,
                Reply* reply, std::string* error) override {
-    return inner_->Respond(settings, callbacks, reply, error);
+    const LentCheck lent(callbacks.cancelled);
+    Callbacks lending = callbacks;
+    lending.cancelled = lent.get();
+    return inner_->Respond(settings, lending, reply, error);
   }
   bool TruncateReply(std::size_t samples, std::string* error) override {
     return inner_->TruncateReply(samples, error);
@@ -279,11 +287,12 @@ bool AsrService::Transcribe(const ext::TranscriptionRequest& request,
                             const ext::CancellationCheck& is_cancelled,
                             ext::TranscriptionResult* result,
                             std::string* error) {
+  const LentCheck lent(is_cancelled);
   const auto run = [&](GufoAudioReport* report) {
     report->ok =
         impl_->native
-            ? impl_->native->Transcribe(request, is_cancelled, result, error)
-            : impl_->runner(request, is_cancelled, result, error);
+            ? impl_->native->Transcribe(request, lent.get(), result, error)
+            : impl_->runner(request, lent.get(), result, error);
     if (result == nullptr)
       return;
     report->has_result = true;
@@ -309,11 +318,14 @@ std::unique_ptr<LiveTranscription> AsrService::CreateLiveTranscription(
     *error = "live transcription is not supported by this model";
     return nullptr;
   }
-  auto live = impl_->live(options, error);
+  auto lent = std::make_unique<LentCheck>(options.is_cancelled);
+  auto lending = options;
+  lending.is_cancelled = lent->get();
+  auto live = impl_->live(lending, error);
   if (live == nullptr)
     return nullptr;
   return std::make_unique<MeteredLiveTranscription>(
-      std::move(live), impl_->service, options.rate);
+      std::move(lent), std::move(live), impl_->service, options.rate);
 }
 
 bool AsrService::supports_voice() const noexcept {

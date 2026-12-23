@@ -146,6 +146,16 @@ fn a_place_is_given_up_however_the_wait_ends() {
 }
 
 #[test]
+fn a_request_cancelled_while_the_turn_comes_free_does_not_run() {
+    let gate = Gate::default();
+    let running = RefCell::new(Some(gate.enter(never).unwrap().ok().unwrap()));
+    // The first answer is from before a stop that ends the running request.
+    let stopped = || Ok(running.borrow_mut().take().is_none());
+    assert_eq!(gate.enter(stopped).unwrap().err(), Some(Refusal::Cancelled));
+    assert!(gate.enter(never).unwrap().is_ok());
+}
+
+#[test]
 fn a_cancellation_check_holds_no_lock() {
     let gate = Gate::default();
     // Entering again from the check would deadlock under the gate's lock.

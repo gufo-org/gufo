@@ -264,7 +264,8 @@ mod tests {
     #[test]
     #[allow(unsafe_code)]
     fn retained_cancel_keeps_the_shared_flag_alive() {
-        let transport = Arc::new(GufoHttpCancel::default());
+        let (_shutdown, stopped) = tokio::sync::watch::channel(false);
+        let transport = Arc::new(GufoHttpCancel::new(stopped));
         let lifetime = Arc::downgrade(&transport);
         // SAFETY: the transport owns the borrowed flag during retain, and
         // each later query uses the retained strong reference.
@@ -278,6 +279,17 @@ mod tests {
             gufo_http_cancel_release(retained);
         }
         assert!(lifetime.upgrade().is_none());
+    }
+
+    #[test]
+    fn a_server_stop_cancels_every_request_at_once() {
+        let (shutdown, stopped) = tokio::sync::watch::channel(false);
+        let requests = [(); 3].map(|()| GufoHttpCancel::new(stopped.clone()));
+        requests[0].cancel();
+        assert_eq!(requests.each_ref().map(GufoHttpCancel::is_cancelled), [true, false, false]);
+        // No connection has dropped its request yet.
+        assert!(shutdown.send(true).is_ok());
+        assert!(requests.iter().all(GufoHttpCancel::is_cancelled));
     }
 }
 

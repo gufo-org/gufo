@@ -6,6 +6,7 @@
 #include <utility>
 #include <vector>
 
+#include "src/serving/launch/serve_host/cpp/lent_check.hpp"
 #include "src/serving/launch/serve_host/cpp/serve_bytes.hpp"
 
 namespace gufo::server {
@@ -230,11 +231,12 @@ const GufoAudioService* TtsService::rust_service() const noexcept {
 bool TtsService::Synthesize(const ext::SynthesisRequest& request,
                             const ext::CancellationCheck& is_cancelled,
                             ext::SynthesisResult* result, std::string* error) {
+  const LentCheck lent(is_cancelled);
   const auto run = [&](GufoAudioReport* report) {
     report->ok =
         impl_->native
-            ? impl_->native->Synthesize(request, is_cancelled, result, error)
-            : impl_->options.runner(request, is_cancelled, result, error);
+            ? impl_->native->Synthesize(request, lent.get(), result, error)
+            : impl_->options.runner(request, lent.get(), result, error);
     if (result == nullptr)
       return;
     report->has_result = true;

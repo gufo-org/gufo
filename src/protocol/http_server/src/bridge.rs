@@ -25,18 +25,41 @@ const STREAM_CHANNEL_CAPACITY: usize = 4;
 const SSE_PING: &[u8] = b": ping\n\n";
 
 /// Shared cancellation flag. The transport and its observers own Arc refs.
-#[derive(Default)]
 pub struct GufoHttpCancel {
     cancelled: AtomicBool,
+    shutdown: watch::Receiver<bool>,
+    /// The handler was told of the server stop.
+    stop_seen: AtomicBool,
 }
 
 impl GufoHttpCancel {
+    pub(crate) fn new(shutdown: watch::Receiver<bool>) -> Self {
+        Self { cancelled: AtomicBool::new(false), shutdown, stop_seen: AtomicBool::new(false) }
+    }
+
     pub(crate) fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
     }
 
+    /// A server stop cancels every request at once. Each connection drops its
+    /// own request a little later, and one that ends first must not let
+    /// another start work.
     pub(crate) fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Acquire)
+        if self.cancelled.load(Ordering::Acquire) {
+            return true;
+        }
+        let stopped = *self.shutdown.borrow();
+        if stopped {
+            self.stop_seen.store(true, Ordering::Release);
+        }
+        stopped
+    }
+
+    /// The connection is about to close without another byte. What a handler
+    /// that saw the stop still sends must not get ahead of that. An answer
+    /// finished without seeing it is whole, and may still go out.
+    pub(crate) fn stop_seen(&self) -> bool {
+        self.stop_seen.load(Ordering::Acquire)
     }
 }
 
@@ -125,10 +148,10 @@ impl Body for ResponseBody {
                 heartbeat,
                 heartbeat_interval,
                 on_heartbeat,
+                cancel,
                 done,
                 yielded_chunk,
                 pending_abort,
-                ..
             } => {
                 if *done {
                     return Poll::Ready(None);
@@ -137,7 +160,11 @@ impl Body for ResponseBody {
                     *done = true;
                     return Poll::Ready(Some(Err(StreamAbortError)));
                 }
-                match rx.poll_recv(cx) {
+                let item = rx.poll_recv(cx);
+                if cancel.stop_seen() {
+                    return Poll::Pending;
+                }
+                match item {
                     Poll::Ready(Some(StreamItem::Chunk(bytes))) => {
                         if let Some(sleep) = heartbeat.as_mut() {
                             sleep.as_mut().reset(Instant::now() + *heartbeat_interval);

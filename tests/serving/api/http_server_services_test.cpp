@@ -599,10 +599,12 @@ TEST_CASE("A runner may keep its cancellation check after the request") {
                 {"POST /v1/rerank HTTP/1.1\r\nContent-Length: " +
                  std::to_string(body.size()) + "\r\n\r\n" + body});
   ExpectStatus(reply, 200);
-  server.stop();
-  worker.join();
   assert(kept);
   assert(!kept());
+  // A stop cancels every request, also one that has ended.
+  server.stop();
+  worker.join();
+  assert(kept());
 }
 
 TEST_CASE("A rerank request that throws and one after the device is lost") {
