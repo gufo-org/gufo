@@ -164,18 +164,22 @@ TEST_CASE("TestMediaService") {
 }
 
 TEST_CASE("TestDecisionService") {
-  auto service = std::make_shared<gufo::server::DecisionService>();
-  service->model_id = "d1-test";
-  service->model_aliases = {"d1-alias"};
-  service->multimodal = true;
   int calls = 0;
-  service->decide = [&](const gufo::json::Value& request) {
-    ++calls;
-    if (!request.contains("questions"))
-      throw std::invalid_argument("questions required");
-    return gufo::json::parse(
-        R"({"answers":{"refund":{"type":"noul","noul":0.9}},"usage":{"input_tokens":38,"output_tokens":0}})");
+  struct Runner : gufo::ext::DecisionRunner {
+    explicit Runner(int* calls) : calls(calls) {}
+    gufo::json::Value Decide(const gufo::json::Value& request) override {
+      ++*calls;
+      if (!request.contains("questions"))
+        throw std::invalid_argument("questions required");
+      return gufo::json::parse(
+          R"({"answers":{"refund":{"type":"noul","noul":0.9}},"usage":{"input_tokens":38,"output_tokens":0}})");
+    }
+    bool Multimodal() const override { return true; }
+    int* calls;
   };
+  auto service = std::make_shared<gufo::server::DecisionService>(
+      std::make_unique<Runner>(&calls), "runner", "d1-test",
+      std::vector<std::string>{"d1-alias"});
   HttpServer server("127.0.0.1", 0, nullptr, nullptr, nullptr, nullptr,
                     gufo::server::HttpServerOptions{}, nullptr, nullptr,
                     service);

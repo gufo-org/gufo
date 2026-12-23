@@ -137,14 +137,6 @@ bool gufo_embed_service_prompt(const GufoEmbedService* service,
 GufoEmbedOutcome gufo_embed_service_run(const GufoEmbedService* service,
                                         const GufoEmbedRequest* request);
 
-typedef enum GufoEmbedOpen {
-  GUFO_EMBED_OPENED = 0,
-  /* The model cannot run. */
-  GUFO_EMBED_REFUSED = 1,
-  /* The load threw a std::exception. */
-  GUFO_EMBED_THREW = 2,
-} GufoEmbedOpen;
-
 typedef struct GufoEmbedLaunch {
   GufoEmbedCapability capability;
   /* Path bytes: native on POSIX, UTF-8 on Windows. */
@@ -152,17 +144,11 @@ typedef struct GufoEmbedLaunch {
   const GufoServeBytes* served_model_names;
   size_t served_model_name_count;
   GufoServeBytes default_prompt_name;
-  /* Loads the runner of `model` and keeps it. Writes the runner's own model
-   * name when it opened, else the reason. */
-  GufoEmbedOpen (*open)(void* context, GufoServeBytes model,
-                        GufoServeWriteFn write, void* write_ctx);
-  void* open_context;
 } GufoEmbedLaunch;
 
 /* Runs the launch of `gufo serve embedding` or `gufo serve rerank`. Sets
  * `service` when the server should start; otherwise it stays null and the
- * exit status is returned after the error was reported (-1: an internal
- * failure). */
+ * exit status is returned after the error was reported. */
 int32_t gufo_embed_launch(const GufoServeHost* host,
                           const GufoEmbedLaunch* launch,
                           GufoEmbedService** service);

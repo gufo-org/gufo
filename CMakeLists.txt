@@ -791,7 +791,7 @@ add_library(gufo_http STATIC
   src/serving/audio/asr_websocket.cpp
   src/serving/audio/voice_websocket.cpp
   src/serving/audio/voice_page.cpp
-  src/serving/decision/decision_service.cpp
+  src/serving/decision/cpp/decision_service.cpp
   src/serving/audio/tts_websocket.cpp
   src/serving/text/chat_request.cpp
   src/serving/text/generation_parse/cpp/generation_parse.cpp
@@ -813,7 +813,7 @@ add_library(gufo_serve_launch STATIC
   src/serving/vision/video_serve_launch.cpp
   src/serving/media/media_serve_launch.cpp
   src/serving/embed/cpp/embed_serve_launch.cpp
-  src/serving/decision/decision_serve_launch.cpp)
+  src/serving/decision/cpp/decision_serve_launch.cpp)
 target_link_libraries(gufo_serve_launch PUBLIC gufo_http gufo_serving
   gufo_diagnostics gufo_logging gufo_core)
 
@@ -1350,6 +1350,14 @@ endfunction()
     TIMEOUT 30)
   target_compile_definitions(embed_scenario_test PRIVATE
     GUFO_EMBED_SCENARIOS="${PROJECT_SOURCE_DIR}/tests/serving/embed/embed_scenarios.golden")
+
+  gufo_add_test(decision_scenario_test
+    SOURCES tests/serving/decision/decision_scenario_test.cpp
+    LIBS gufo_serve_launch
+    LABELS cpu server http correctness
+    TIMEOUT 30)
+  target_compile_definitions(decision_scenario_test PRIVATE
+    GUFO_DECISION_SCENARIOS="${PROJECT_SOURCE_DIR}/tests/serving/decision/decision_scenarios.golden")
 
   add_executable(metrics_golden_test tests/serving/metrics/metrics_golden_test.cpp)
   target_link_libraries(metrics_golden_test PRIVATE gufo_http)

@@ -1,13 +1,15 @@
 //! The C interface, `include/gufo/embed.h`: a service behind an opaque
-//! handle, and the caller's callbacks behind [`Request`] and [`RunnerHost`].
+//! handle, and the caller's callbacks behind [`Request`].
 
 use crate::capability::Capability;
-use crate::launch::{LaunchConfig, OpenFailure, RunnerHost, launch, rerank_name};
+use crate::launch::{LaunchConfig, launch, rerank_name};
 use crate::prompts::Prompts;
 use crate::request::{Outcome, Parts, Raised, Report, Request, RunnerOutcome};
 use crate::service::Service;
 use gufo_ffi::{guard_or, input, try_box};
-use gufo_serve_host::{GufoServeBytes, GufoServeHost, GufoServeWriteFn, HostRef, ServedNames};
+use gufo_serve_host::{
+    Exit, GufoServeBytes, GufoServeHost, GufoServeWriteFn, HostRef, served_names,
+};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ffi::{c_int, c_void};
@@ -22,15 +24,11 @@ pub struct GufoEmbedService {
 /// must not become a Rust enum.
 pub type GufoEmbedCapability = u32;
 pub type GufoEmbedText = u32;
-pub type GufoEmbedOpen = u32;
 
 const TEXT_MODEL_ID: u32 = 0;
 const TEXT_ERROR: u32 = 1;
 const TEXT_DEFAULT_PROMPT_NAME: u32 = 2;
 const TEXT_METRICS: u32 = 3;
-
-const OPENED: u32 = 0;
-const THREW: u32 = 2;
 
 fn capability(value: GufoEmbedCapability) -> Option<Capability> {
     match value {
@@ -141,15 +139,6 @@ pub struct GufoEmbedLaunch {
     pub served_model_names: *const GufoServeBytes,
     pub served_model_name_count: usize,
     pub default_prompt_name: GufoServeBytes,
-    pub open: Option<
-        unsafe extern "C" fn(
-            context: *mut c_void,
-            model: GufoServeBytes,
-            write: GufoServeWriteFn,
-            write_ctx: *mut c_void,
-        ) -> GufoEmbedOpen,
-    >,
-    pub open_context: *mut c_void,
 }
 
 /// A caller's request with every callback present, for one call.
@@ -236,18 +225,6 @@ impl Request for RequestRef<'_> {
     }
 }
 
-/// Copies C byte ranges; `None` for an invalid range.
-///
-/// # Safety
-/// `items` holds `count` ranges, each as `gufo_ffi::input` requires.
-#[allow(unsafe_code)]
-unsafe fn copied(items: *const GufoServeBytes, count: usize) -> Option<Vec<Vec<u8>>> {
-    // SAFETY: as the caller guarantees.
-    let items = unsafe { input(items, count) }?;
-    // SAFETY: as the caller guarantees, for each range.
-    items.iter().map(|item| unsafe { item.get() }.map(<[u8]>::to_vec)).collect()
-}
-
 /// Creates a service; null after an internal failure.
 ///
 /// # Safety
@@ -268,7 +245,7 @@ pub unsafe extern "C" fn gufo_embed_service_new(
                 prompts.insert(prompt.name.get()?.to_vec(), prompt.prefix.get()?.to_vec());
             }
             (
-                ServedNames::new(copied(options.names, options.name_count)?),
+                served_names(options.names, options.name_count)?,
                 prompts,
                 options.default_prompt_name.get()?.to_vec(),
                 options.error.get()?.to_vec(),
@@ -437,49 +414,6 @@ pub unsafe extern "C" fn gufo_embed_service_run(
     unsafe { with(service, GufoEmbedOutcome::Internal, call) }
 }
 
-/// The launch's `open` callback.
-struct Runners<'a> {
-    open: unsafe extern "C" fn(
-        *mut c_void,
-        GufoServeBytes,
-        GufoServeWriteFn,
-        *mut c_void,
-    ) -> GufoEmbedOpen,
-    launch: &'a GufoEmbedLaunch,
-}
-
-/// Appends to the `Vec<u8>` behind `context`.
-#[allow(unsafe_code)]
-unsafe extern "C" fn append(context: *mut c_void, data: *const u8, len: usize) {
-    gufo_ffi::guard((), || {
-        // SAFETY: `Runners::open` passes this context, and its callee
-        // `len` readable bytes.
-        let (out, bytes) = unsafe { (context.cast::<Vec<u8>>().as_mut(), input(data, len)) };
-        if let (Some(out), Some(bytes)) = (out, bytes) {
-            out.extend_from_slice(bytes);
-        }
-    });
-}
-
-impl RunnerHost for Runners<'_> {
-    #[allow(unsafe_code)]
-    fn open(&self, model: &[u8]) -> Result<Vec<u8>, OpenFailure> {
-        let mut text = Vec::new();
-        let context = (&raw mut text).cast();
-        // SAFETY: the caller's callback and context, with `model` and `text`
-        // valid for the call.
-        let opened = unsafe {
-            (self.open)(self.launch.open_context, GufoServeBytes::new(model), append, context)
-        };
-        match opened {
-            OPENED => Ok(text),
-            THREW => Err(OpenFailure::Threw(text)),
-            // REFUSED, or a value outside the enum.
-            _ => Err(OpenFailure::Refused(text)),
-        }
-    }
-}
-
 /// The path C++ names with `bytes`.
 #[cfg(unix)]
 fn path(bytes: &[u8]) -> Cow<'_, Path> {
@@ -505,8 +439,7 @@ pub unsafe extern "C" fn gufo_embed_launch(
     launch: *const GufoEmbedLaunch,
     service: *mut *mut GufoEmbedService,
 ) -> i32 {
-    const INTERNAL: i32 = -1;
-    guard_or(INTERNAL, || {
+    guard_or(Exit::RETHROW.0, || {
         // SAFETY: as the caller guarantees, here and for the ranges below.
         let (host, options, service) =
             unsafe { (HostRef::from_ptr(host)?, launch.as_ref()?, service.as_mut()?) };
@@ -515,18 +448,17 @@ pub unsafe extern "C" fn gufo_embed_launch(
         let (model, names, default_prompt_name) = unsafe {
             (
                 options.model.get()?,
-                copied(options.served_model_names, options.served_model_name_count)?,
+                served_names(options.served_model_names, options.served_model_name_count)?,
                 options.default_prompt_name.get()?,
             )
         };
         let config = LaunchConfig {
             model,
             model_path: &path(model),
-            served_model_names: ServedNames::new(names),
+            served_model_names: names,
             default_prompt_name,
         };
-        let runners = Runners { open: options.open?, launch: options };
-        match self::launch(capability(options.capability)?, &host, &runners, config) {
+        match self::launch(capability(options.capability)?, &host, config) {
             Ok(loaded) => {
                 *service = try_box(GufoEmbedService { service: loaded });
                 (!service.is_null()).then_some(0)
@@ -557,6 +489,11 @@ mod tests {
         false
     }
     unsafe extern "C" fn ignore(_: *mut c_void, _: GufoServeBytes) {}
+
+    unsafe extern "C" fn append(out: *mut c_void, data: *const u8, len: usize) {
+        // SAFETY: `read` passes a `Vec<u8>`, and the service a live range.
+        unsafe { (*out.cast::<Vec<u8>>()).extend_from_slice(input(data, len).unwrap()) }
+    }
 
     fn new(options: &GufoEmbedServiceOptions) -> *mut GufoEmbedService {
         // SAFETY: the options live through the call.

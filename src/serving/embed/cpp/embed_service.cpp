@@ -6,29 +6,6 @@
 #include "src/serving/launch/serve_host/cpp/serve_bytes.hpp"
 
 namespace gufo::server {
-namespace {
-
-/// Collects what a service writes, one item per call.
-struct Sink {
-  std::vector<std::string> items;
-  core::ffi::CallbackFailure failure;
-
-  static void Write(void* context, const std::uint8_t* data,
-                    std::size_t len) noexcept {
-    core::ffi::Call<Sink>(context, [&](Sink& sink) {
-      sink.items.emplace_back(ServeText({data, len}));
-    });
-  }
-
-  void Check(bool written) const {
-    failure.Rethrow();
-    if (!written)
-      throw std::logic_error("Rust embed service failed internally");
-  }
-};
-
-}  // namespace
-
 EmbedServiceHandle::EmbedServiceHandle(GufoEmbedService* service)
     : service_(service) {
   if (!service_)
@@ -48,22 +25,24 @@ bool EmbedServiceHandle::Serves(std::string_view name) const {
 }
 
 std::string EmbedServiceHandle::Text(GufoEmbedText text) const {
-  Sink sink;
-  sink.Check(gufo_embed_service_text(service_.get(), text, Sink::Write, &sink));
+  ServeSink sink;
+  sink.Check(
+      gufo_embed_service_text(service_.get(), text, ServeSink::Write, &sink));
   return std::move(sink.items.at(0));
 }
 
 std::vector<std::string> EmbedServiceHandle::Aliases() const {
-  Sink sink;
-  sink.Check(gufo_embed_service_aliases(service_.get(), Sink::Write, &sink));
+  ServeSink sink;
+  sink.Check(
+      gufo_embed_service_aliases(service_.get(), ServeSink::Write, &sink));
   return std::move(sink.items);
 }
 
 std::optional<std::string> EmbedServiceHandle::Prompt(
     std::string_view name) const {
-  Sink sink;
+  ServeSink sink;
   const bool found = gufo_embed_service_prompt(service_.get(), ServeBytes(name),
-                                               Sink::Write, &sink);
+                                               ServeSink::Write, &sink);
   sink.failure.Rethrow();
   if (!found)
     return std::nullopt;
@@ -95,14 +74,6 @@ GufoEmbedOutcome EmbedServiceHandle::Run(GufoEmbedRequest request,
   if (outcome == GUFO_EMBED_RAISED || outcome == GUFO_EMBED_INTERNAL)
     throw std::logic_error("Rust embed service failed internally");
   return outcome;
-}
-
-std::vector<GufoServeBytes> ServedNameBytes(
-    const std::string& model_id, const std::vector<std::string>& aliases) {
-  std::vector<GufoServeBytes> names{ServeBytes(model_id)};
-  for (const auto& alias : aliases)
-    names.push_back(ServeBytes(alias));
-  return names;
 }
 
 }  // namespace gufo::server

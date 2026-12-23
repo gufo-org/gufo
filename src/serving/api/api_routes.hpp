@@ -30,7 +30,7 @@ class TtsService;
 class AsrService;
 class ImageService;
 class EmbeddingService;
-struct DecisionService;
+class DecisionService;
 class RerankService;
 class MediaService;
 class WebSocket;

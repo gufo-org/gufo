@@ -1,11 +1,26 @@
 //! `include/gufo/serve_host.h` as a [`LaunchHost`].
 
-use crate::launch::LaunchHost;
+use crate::launch::{LaunchHost, OpenFailure};
+use crate::names::ServedNames;
+use gufo_ffi::input;
 use std::ffi::c_void;
 
 pub use gufo_ffi::Text as GufoServeBytes;
 
 pub type GufoServeWriteFn = unsafe extern "C" fn(context: *mut c_void, data: *const u8, len: usize);
+
+/// As a raw integer: the C++ side writes it.
+pub type GufoServeOpen = u32;
+
+const OPENED: u32 = 0;
+const THREW: u32 = 2;
+
+type OpenFn = unsafe extern "C" fn(
+    context: *mut c_void,
+    model: GufoServeBytes,
+    write: GufoServeWriteFn,
+    write_ctx: *mut c_void,
+) -> GufoServeOpen;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -18,6 +33,14 @@ pub struct GufoServeHost {
     pub print_error: Option<unsafe extern "C" fn(context: *mut c_void, line: GufoServeBytes)>,
     pub load_started: Option<
         unsafe extern "C" fn(context: *mut c_void, kind: GufoServeBytes, artifact: GufoServeBytes),
+    >,
+    pub open_runner: Option<
+        unsafe extern "C" fn(
+            context: *mut c_void,
+            model: GufoServeBytes,
+            write: GufoServeWriteFn,
+            write_ctx: *mut c_void,
+        ) -> GufoServeOpen,
     >,
     pub load_completed: Option<unsafe extern "C" fn(context: *mut c_void, details: GufoServeBytes)>,
 }
@@ -33,6 +56,7 @@ pub struct HostRef {
     check_only: AskFn,
     print_error: TellFn,
     load_started: unsafe extern "C" fn(*mut c_void, GufoServeBytes, GufoServeBytes),
+    open_runner: OpenFn,
     load_completed: TellFn,
 }
 
@@ -53,6 +77,7 @@ impl HostRef {
             check_only: host.check_only?,
             print_error: host.print_error?,
             load_started: host.load_started?,
+            open_runner: host.open_runner?,
             load_completed: host.load_completed?,
         })
     }
@@ -91,8 +116,50 @@ impl LaunchHost for HostRef {
         }
     }
 
+    fn open_runner(&self, model: &[u8]) -> Result<Vec<u8>, OpenFailure> {
+        let mut text = Vec::new();
+        let write_ctx = (&raw mut text).cast();
+        // SAFETY: as above, with `model` and `text` valid for the call.
+        let opened = unsafe {
+            (self.open_runner)(self.context, GufoServeBytes::new(model), append, write_ctx)
+        };
+        match opened {
+            OPENED => Ok(text),
+            THREW => Err(OpenFailure::Threw(text)),
+            // GUFO_SERVE_REFUSED, or a value outside the enum.
+            _ => Err(OpenFailure::Refused(text)),
+        }
+    }
+
     fn load_completed(&self, details: &[u8]) {
         // SAFETY: as above, with a range that outlives the call.
         unsafe { (self.load_completed)(self.context, GufoServeBytes::new(details)) }
     }
+}
+
+/// Appends to the `Vec<u8>` behind `context`.
+#[allow(unsafe_code)]
+unsafe extern "C" fn append(context: *mut c_void, data: *const u8, len: usize) {
+    gufo_ffi::guard((), || {
+        // SAFETY: `open_runner` passes this context, and the C++ side `len`
+        // readable bytes.
+        let (out, bytes) = unsafe { (context.cast::<Vec<u8>>().as_mut(), input(data, len)) };
+        if let (Some(out), Some(bytes)) = (out, bytes) {
+            out.extend_from_slice(bytes);
+        }
+    });
+}
+
+/// The served names in a C array, the primary one first; `None` for an
+/// invalid range.
+///
+/// # Safety
+/// `names` holds `count` ranges, each as `gufo_ffi::input` requires.
+#[allow(unsafe_code)]
+pub unsafe fn served_names(names: *const GufoServeBytes, count: usize) -> Option<ServedNames> {
+    // SAFETY: as the caller guarantees.
+    let names = unsafe { input(names, count) }?;
+    // SAFETY: as the caller guarantees, for each range.
+    let names = names.iter().map(|name| unsafe { name.get() }.map(<[u8]>::to_vec));
+    names.collect::<Option<Vec<_>>>().map(ServedNames::new)
 }

@@ -61,10 +61,6 @@ private:
   std::unique_ptr<GufoEmbedService, Free> service_;
 };
 
-/// The served names, primary first, as the C interface takes them.
-std::vector<GufoServeBytes> ServedNameBytes(
-    const std::string& model_id, const std::vector<std::string>& aliases);
-
 }  // namespace gufo::server
 
 #endif  // GUFO_SERVING_EMBED_EMBED_SERVICE_HPP_

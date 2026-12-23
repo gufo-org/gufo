@@ -35,7 +35,7 @@
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/logging/trace.hpp"
 #include "src/serving/api/api_routes.hpp"
-#include "src/serving/decision/decision_service.hpp"
+#include "src/serving/decision/cpp/decision_service.hpp"
 #include "src/serving/embed/cpp/embedding_service.hpp"
 #include "src/serving/embed/cpp/rerank_service.hpp"
 #include "src/serving/media/media_service.hpp"

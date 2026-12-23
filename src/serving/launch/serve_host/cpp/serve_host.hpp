@@ -6,7 +6,13 @@
 // `Rethrow()`.
 #include <gufo/serve_host.h>
 
+#include <cstdint>
+#include <exception>
+#include <filesystem>
+#include <functional>
 #include <optional>
+#include <string>
+#include <utility>
 
 #include "gufo/ext/options.hpp"
 #include "src/platform/ffi/cpp/rust_callback.hpp"
@@ -16,27 +22,38 @@
 
 namespace gufo::server {
 
+/// Loads and keeps a model's runner. True with the runner's own model name in
+/// `text`, which may be empty, or false with the reason.
+using OpenServeRunner =
+    std::function<bool(const std::filesystem::path& model,
+                       ext::ParsedOptions options, std::string* text)>;
+
 class ServeHost {
 public:
-  explicit ServeHost(ServeLaunchContext& context) : context_(context) {}
+  ServeHost(ServeLaunchContext& context, OpenServeRunner open)
+      : context_(context), open_(std::move(open)) {}
   ServeHost(const ServeHost&) = delete;
   ServeHost& operator=(const ServeHost&) = delete;
 
   /// Valid while this object stays where it is.
   [[nodiscard]] GufoServeHost host();
 
-  /// The parsed provider options, for the runner; empty before the launcher
-  /// parsed them.
-  ext::ParsedOptions TakeProviderOptions();
-
-  /// Rethrows the first exception of a callback.
+  /// Rethrows the first exception of a callback other than one the launcher
+  /// was told about.
   void Rethrow() const { failure.Rethrow(); }
 
-  /// Also guards the launcher's own callbacks.
+  /// The result of a launcher that started no service. Rethrows what the
+  /// launcher left to the host.
+  [[nodiscard]] ServeResult Stopped(std::int32_t exit_code) const;
+
   core::ffi::CallbackFailure failure;
 
 private:
+  GufoServeOpen Open(GufoServeBytes model, std::string* text);
+
   ServeLaunchContext& context_;
+  OpenServeRunner open_;
+  std::exception_ptr load_error_;
   std::optional<ext::ParsedOptions> provider_options_;
   std::optional<ModelLoadLog> load_log_;
 };

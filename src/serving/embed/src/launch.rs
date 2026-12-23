@@ -4,7 +4,7 @@
 use crate::capability::{Capability, GUFO_EMBED_MAX_INPUT_TOKENS};
 use crate::prompts::{self, Prompts};
 use crate::service::Service;
-use gufo_serve_host::{Exit, LaunchHost, ServedNames, begin};
+use gufo_serve_host::{Exit, LaunchHost, OpenFailure, ServedNames, prepare, require_model};
 use std::path::Path;
 
 /// The command line of a server.
@@ -16,28 +16,19 @@ pub struct LaunchConfig<'a> {
     pub default_prompt_name: &'a [u8],
 }
 
-pub enum OpenFailure {
-    /// The model cannot run; the reason.
-    Refused(Vec<u8>),
-    /// The load raised; the exception's text.
-    Threw(Vec<u8>),
-}
-
-/// Loads model runners and keeps them for the service's requests.
-pub trait RunnerHost {
-    /// The runner's own model name, empty when it has none.
-    fn open(&self, model: &[u8]) -> Result<Vec<u8>, OpenFailure>;
-}
-
 /// Loads the model and returns the service to start, or the exit status
 /// after the error was reported.
 pub fn launch(
     capability: Capability,
     host: &impl LaunchHost,
-    runners: &impl RunnerHost,
     config: LaunchConfig<'_>,
 ) -> Result<Service, Exit> {
-    begin(host, capability.subcommand(), config.model)?;
+    let subcommand = capability.subcommand();
+    prepare(host, subcommand)?;
+    require_model(host, subcommand, config.model)?;
+    if host.check_only() {
+        return Err(Exit::CHECKED);
+    }
     let fail = |parts: &[&[u8]]| {
         host.print_error(&parts.concat());
         Exit::FAILED
@@ -50,7 +41,7 @@ pub fn launch(
             prompts::load(config.model_path).map_err(|error| fail(&[b"Error: ", &error]))?;
     }
     let mut names = config.served_model_names;
-    let runner = match runners.open(config.model) {
+    let runner = match host.open_runner(config.model) {
         Ok(runner_name) => {
             if capability == Capability::Rerank {
                 names.primary = rerank_name(names.primary, runner_name, config.model);

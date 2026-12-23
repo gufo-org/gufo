@@ -53,7 +53,7 @@
 #include "src/serving/audio/asr_service.hpp"
 #include "src/serving/audio/audio_websocket.hpp"
 #include "src/serving/audio/tts_service.hpp"
-#include "src/serving/decision/decision_service.hpp"
+#include "src/serving/decision/cpp/decision_service.hpp"
 #include "src/serving/embed/cpp/embedding_service.hpp"
 #include "src/serving/embed/cpp/rerank_service.hpp"
 #include "src/serving/media/media_service.hpp"
@@ -669,7 +669,7 @@ HttpResponse ListModels(
   }
   for (const auto& decision_id :
        decisions != nullptr
-           ? ServedIds(decisions->model_id, decisions->model_aliases)
+           ? ServedIds(decisions->model_id(), decisions->model_aliases())
            : std::vector<std::string>{}) {
     auto model = json::Value::object();
     model["id"] = decision_id;
@@ -679,7 +679,7 @@ HttpResponse ListModels(
     model["capability"] = "decision";
     auto modalities = json::Value::array();
     modalities.push_back("text");
-    if (decisions->multimodal) {
+    if (decisions->multimodal()) {
       modalities.push_back("image");
       modalities.push_back("audio");
     }
@@ -1762,7 +1762,7 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
     } else if (media_ != nullptr && media_->ready()) {
       body["model"] = media_->model_id();
     } else if (decisions_ != nullptr) {
-      body["model"] = decisions_->model_id;
+      body["model"] = decisions_->model_id();
     } else if (images_ != nullptr) {
       body["model"] = images_->model_id();
     } else {
@@ -1781,7 +1781,7 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
     if (req.method != "POST")
       return Err(405, "Method Not Allowed", "use POST", "invalid_request_error",
                  "method_not_allowed");
-    if (!decisions_ || !decisions_->decide)
+    if (!decisions_)
       return Err(503, "Service Unavailable",
                  "decision service is not configured", "server_error",
                  "decision_service_unavailable");
@@ -1795,11 +1795,11 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
     try {
       if (const auto* model = payload.find("model");
           model &&
-          (!model->is_string() || !ServesModel(*decisions_, model->str())))
+          (!model->is_string() || !decisions_->serves_model(model->str())))
         return Err(404, "Not Found", "unknown decision model",
                    "invalid_request_error", "model_not_found");
       auto result = decisions_->decide(payload);
-      result["model"] = decisions_->model_id;
+      result["model"] = decisions_->model_id();
       return Ok(result);
     } catch (const std::invalid_argument& e) {
       return Err(400, "Bad Request", e.what(), "invalid_request_error",
