@@ -15,7 +15,8 @@
     {
       "id": "deepseek41-runtime",
       "paths": [
-        "src/models/deepseek41flash/**"
+        "src/models/deepseek41flash/**",
+        "tools/models/deepseek41flash/**"
       ],
       "priority": 10,
       "profiles": [

@@ -55,20 +55,20 @@
     "sampling-defaults": {"covers": ["sampling"], "uses": ["tokenization", "framing", "limits", "scheduling", "continuation", "structured", "tool-schemas", "generation"], "status": "active", "configuration": "standard", "vision_required": false},
     "sampling-ranges": {"covers": ["sampling"], "uses": ["tokenization", "framing", "limits", "scheduling", "continuation", "structured", "tool-schemas", "generation"], "status": "active", "configuration": "standard", "vision_required": false},
     "batch": {"covers": ["scheduling", "streaming"], "uses": ["tokenization", "framing", "sampling", "limits", "continuation", "structured", "tool-schemas", "generation"], "status": "active", "configuration": "standard", "isolation": "server", "vision_required": false},
-    "long-context": {"covers": ["continuation"], "uses": ["tokenization", "framing", "sampling", "limits", "scheduling", "structured", "tool-schemas", "generation"], "status": "active", "configuration": "single-session", "vision_required": false, "tier": "release", "escalate": ["src/runtime/cache/**", "src/serving/*/continuation_*", "src/serving/*/component_text_cache.*", "src/serving/text/component_cache_metrics.hpp", "src/serving/*/text_generation_scheduler.*", "src/serving/*/text_model_runner.*", "src/models/qwen38_flash_next/continuation_*", "src/models/qwen38_flash_next/**"]},
+    "long-context": {"covers": ["continuation"], "uses": ["tokenization", "framing", "sampling", "limits", "scheduling", "structured", "tool-schemas", "generation"], "status": "active", "configuration": "single-session", "vision_required": false, "tier": "release", "escalate": ["src/runtime/cache/**", "src/serving/*/continuation_*", "src/serving/*/component_text_cache.*", "src/serving/text/component_cache_metrics.hpp", "src/serving/*/text_generation_scheduler.*", "src/serving/*/text_model_runner.*", "src/models/qwen38_flash_next/**"]},
     "state-edges": {"covers": ["limits", "tool-schemas", "tools", "vision"], "uses": ["tokenization", "framing", "sampling", "scheduling", "continuation", "structured", "generation"], "status": "active", "configuration": "standard", "vision_required": false},
     "progress": {"covers": ["limits", "scheduling", "streaming", "vision"], "uses": ["tokenization", "framing", "sampling", "continuation", "structured", "tool-schemas", "generation"], "status": "active", "configuration": "standard", "vision_required": false, "tier": "release"},
     "stream-start": {"covers": ["scheduling", "streaming"], "uses": ["tokenization", "framing", "sampling", "limits", "continuation", "structured", "tool-schemas", "generation"], "status": "active", "configuration": "standard", "vision_required": false, "tier": "release"},
     "prefill-scheduling": {"covers": ["scheduling"], "uses": ["tokenization", "framing", "sampling", "limits", "continuation", "structured", "tool-schemas", "generation"], "status": "active", "configuration": "standard", "isolation": "server", "vision_required": false, "tier": "release"},
     "metrics": {"covers": ["accounting", "streaming"], "uses": ["tokenization", "framing", "sampling", "limits", "scheduling", "continuation", "structured", "tool-schemas", "generation"], "status": "active", "configuration": "standard", "vision_required": false, "tier": "release"},
     "cache-edits": {"covers": ["continuation"], "uses": ["tokenization", "framing", "sampling", "limits", "scheduling", "structured", "tool-schemas", "generation"], "status": "active", "configuration": "standard", "isolation": "cache-fill", "vision_required": false, "tier": "release"},
-    "cache-growth": {"covers": ["continuation"], "uses": ["tokenization", "framing", "sampling", "limits", "scheduling", "structured", "tool-schemas", "generation"], "status": "active", "configuration": "standard", "isolation": "cache-fill", "vision_required": false, "tier": "release", "escalate": ["src/runtime/cache/**", "src/serving/*/continuation_*", "src/serving/*/component_text_cache.*", "src/serving/text/component_cache_metrics.hpp", "src/serving/*/text_generation_scheduler.*", "src/serving/*/text_model_runner.*", "src/models/qwen38_flash_next/continuation_*", "tests/functional/cache_growth.py"]},
-    "cache-depth": {"covers": ["continuation"], "uses": ["tokenization", "framing", "sampling", "limits", "scheduling", "structured", "tool-schemas", "generation"], "status": "active", "configuration": "single-session", "vision_required": false, "tier": "release", "escalate": ["src/runtime/cache/**", "src/serving/*/continuation_*", "src/serving/*/component_text_cache.*", "src/serving/text/component_cache_metrics.hpp", "src/serving/*/text_generation_scheduler.*", "src/serving/*/text_model_runner.*", "src/models/qwen38_flash_next/continuation_*", "src/models/qwen38_flash_next/**", "tests/functional/cache_depth.py"]},
-    "cache-stalls": {"covers": ["continuation"], "uses": ["tokenization", "framing", "sampling", "scheduling", "generation"], "status": "active", "profiles": ["flash-next-q4/off", "flash-next-q4/dflash2"], "configuration": "cache-stalls", "vision_required": false, "tier": "release", "escalate": ["src/runtime/cache/**", "src/serving/*/continuation_*", "src/serving/*/component_text_cache.*", "src/serving/text/component_cache_metrics.hpp", "src/serving/*/text_generation_scheduler.*", "src/serving/*/text_model_runner.*", "src/models/qwen38_flash_next/continuation_*", "tests/functional/cache_stalls.py"]},
-    "cache-rotation": {"covers": ["continuation"], "uses": ["tokenization", "framing", "sampling", "limits", "scheduling", "structured", "tool-schemas", "generation"], "status": "active", "configuration": "single-session", "vision_required": false, "tier": "release", "escalate": ["src/runtime/cache/**", "src/serving/*/continuation_*", "src/serving/*/component_text_cache.*", "src/serving/text/component_cache_metrics.hpp", "src/serving/*/text_generation_scheduler.*", "src/serving/*/text_model_runner.*", "src/models/qwen38_flash_next/continuation_*", "tests/functional/cache_rotation.py"]},
-    "cache-concurrency": {"covers": ["continuation", "scheduling"], "uses": ["tokenization", "framing", "sampling", "limits", "structured", "tool-schemas", "generation"], "status": "active", "configuration": "standard", "isolation": "cache-fill", "vision_required": false, "tier": "release", "escalate": ["src/runtime/cache/**", "src/serving/*/continuation_*", "src/serving/*/component_text_cache.*", "src/serving/text/component_cache_metrics.hpp", "src/serving/*/text_generation_scheduler.*", "src/serving/*/text_model_runner.*", "src/models/qwen38_flash_next/continuation_*", "tests/functional/cache_concurrency.py"]},
-    "cache-shared-prefix": {"covers": ["continuation", "scheduling"], "uses": ["tokenization", "framing", "sampling", "limits", "structured", "tool-schemas", "generation"], "status": "active", "configuration": "standard", "isolation": "cache-fill", "vision_required": false, "tier": "release", "escalate": ["src/runtime/cache/**", "src/serving/*/continuation_*", "src/serving/*/component_text_cache.*", "src/serving/text/component_cache_metrics.hpp", "src/serving/*/text_generation_scheduler.*", "src/serving/*/text_model_runner.*", "src/models/qwen38_flash_next/continuation_*", "tests/functional/cache_shared_prefix.py"]},
-    "cache-bridge": {"covers": ["continuation"], "uses": ["tokenization", "framing", "sampling", "limits", "scheduling", "structured", "tool-schemas", "generation"], "status": "active", "configuration": "cache-pressure", "vision_required": false, "tier": "release", "escalate": ["src/runtime/cache/**", "src/serving/*/continuation_*", "src/serving/*/component_text_cache.*", "src/serving/text/component_cache_metrics.hpp", "src/serving/*/text_generation_scheduler.*", "src/serving/*/text_model_runner.*", "src/models/qwen38_flash_next/continuation_*", "tests/functional/cache_bridge.py"]},
+    "cache-growth": {"covers": ["continuation"], "uses": ["tokenization", "framing", "sampling", "limits", "scheduling", "structured", "tool-schemas", "generation"], "status": "active", "configuration": "standard", "isolation": "cache-fill", "vision_required": false, "tier": "release", "escalate": ["src/runtime/cache/**", "src/serving/*/continuation_*", "src/serving/*/component_text_cache.*", "src/serving/text/component_cache_metrics.hpp", "src/serving/*/text_generation_scheduler.*", "src/serving/*/text_model_runner.*", "tests/functional/cache_growth.py"]},
+    "cache-depth": {"covers": ["continuation"], "uses": ["tokenization", "framing", "sampling", "limits", "scheduling", "structured", "tool-schemas", "generation"], "status": "active", "configuration": "single-session", "vision_required": false, "tier": "release", "escalate": ["src/runtime/cache/**", "src/serving/*/continuation_*", "src/serving/*/component_text_cache.*", "src/serving/text/component_cache_metrics.hpp", "src/serving/*/text_generation_scheduler.*", "src/serving/*/text_model_runner.*", "src/models/qwen38_flash_next/**", "tests/functional/cache_depth.py"]},
+    "cache-stalls": {"covers": ["continuation"], "uses": ["tokenization", "framing", "sampling", "scheduling", "generation"], "status": "active", "profiles": ["flash-next-q4/off", "flash-next-q4/dflash2"], "configuration": "cache-stalls", "vision_required": false, "tier": "release", "escalate": ["src/runtime/cache/**", "src/serving/*/continuation_*", "src/serving/*/component_text_cache.*", "src/serving/text/component_cache_metrics.hpp", "src/serving/*/text_generation_scheduler.*", "src/serving/*/text_model_runner.*", "tests/functional/cache_stalls.py"]},
+    "cache-rotation": {"covers": ["continuation"], "uses": ["tokenization", "framing", "sampling", "limits", "scheduling", "structured", "tool-schemas", "generation"], "status": "active", "configuration": "single-session", "vision_required": false, "tier": "release", "escalate": ["src/runtime/cache/**", "src/serving/*/continuation_*", "src/serving/*/component_text_cache.*", "src/serving/text/component_cache_metrics.hpp", "src/serving/*/text_generation_scheduler.*", "src/serving/*/text_model_runner.*", "tests/functional/cache_rotation.py"]},
+    "cache-concurrency": {"covers": ["continuation", "scheduling"], "uses": ["tokenization", "framing", "sampling", "limits", "structured", "tool-schemas", "generation"], "status": "active", "configuration": "standard", "isolation": "cache-fill", "vision_required": false, "tier": "release", "escalate": ["src/runtime/cache/**", "src/serving/*/continuation_*", "src/serving/*/component_text_cache.*", "src/serving/text/component_cache_metrics.hpp", "src/serving/*/text_generation_scheduler.*", "src/serving/*/text_model_runner.*", "tests/functional/cache_concurrency.py"]},
+    "cache-shared-prefix": {"covers": ["continuation", "scheduling"], "uses": ["tokenization", "framing", "sampling", "limits", "structured", "tool-schemas", "generation"], "status": "active", "configuration": "standard", "isolation": "cache-fill", "vision_required": false, "tier": "release", "escalate": ["src/runtime/cache/**", "src/serving/*/continuation_*", "src/serving/*/component_text_cache.*", "src/serving/text/component_cache_metrics.hpp", "src/serving/*/text_generation_scheduler.*", "src/serving/*/text_model_runner.*", "tests/functional/cache_shared_prefix.py"]},
+    "cache-bridge": {"covers": ["continuation"], "uses": ["tokenization", "framing", "sampling", "limits", "scheduling", "structured", "tool-schemas", "generation"], "status": "active", "configuration": "cache-pressure", "vision_required": false, "tier": "release", "escalate": ["src/runtime/cache/**", "src/serving/*/continuation_*", "src/serving/*/component_text_cache.*", "src/serving/text/component_cache_metrics.hpp", "src/serving/*/text_generation_scheduler.*", "src/serving/*/text_model_runner.*", "tests/functional/cache_bridge.py"]},
     "cache-compaction": {"covers": ["continuation"], "uses": ["tokenization", "framing", "sampling", "limits", "scheduling", "structured", "tool-schemas", "generation"], "status": "deferred", "configuration": "single-session", "vision_required": false},
     "cache-transforms": {"covers": ["continuation"], "uses": ["tokenization", "framing", "sampling", "limits", "scheduling", "structured", "tool-schemas", "generation"], "status": "deferred", "configuration": "standard", "vision_required": false},
     "cache-pressure": {"covers": ["continuation"], "uses": ["tokenization", "framing", "sampling", "limits", "scheduling", "structured", "tool-schemas", "generation"], "status": "deferred", "configuration": "cache-pressure", "vision_required": false},
@@ -82,7 +82,6 @@
       "paths": [
         "docs/**",
         "README.md",
-        "idea.md",
         "LICENSE",
         "NOTICE",
         "licenses/**",
@@ -99,8 +98,8 @@
     {
       "id": "qualification-metadata",
       "paths": [
-        "docs/FUNCTIONAL-IMPACT.md",
         "tests/functional/**",
+        "tools/ci/**",
         "tools/gufo/**"
       ],
       "priority": 20,
@@ -159,10 +158,44 @@
       "ignored": false
     },
     {
+      "id": "shared-serving",
+      "paths": [
+        "src/serving/**",
+        "src/ext/**",
+        "include/gufo/ext/**"
+      ],
+      "priority": 10,
+      "profiles": [
+        "qwen27-q4/off",
+        "qwen27-q4/dflash2",
+        "qwen27-q8/off",
+        "qwen27-q8/dflash2",
+        "flash-next-q4/off",
+        "flash-next-q4/dflash2",
+        "inkling-2-mini/off",
+        "inkling-2-mini/dflash2",
+        "nemochonk-nano/off",
+        "nemochonk-nano/mtp",
+        "qwen4-35b-a3b-q4/off",
+        "qwen4-35b-a3b-q4/dflash2",
+        "deepseek41/off",
+        "deepseek41/dspark"
+      ],
+      "affects": [
+        "*"
+      ],
+      "obligations": [],
+      "ignored": false
+    },
+    {
       "id": "build-and-toolchain",
       "paths": [
         "CMakeLists.txt",
         "CMakePresets.json",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "extensions.lock",
         "cmake/**",
         "flake.nix",
         "flake.lock",
