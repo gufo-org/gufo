@@ -380,7 +380,7 @@ void Routes() {
   provider = {};
 }
 
-void Concurrency() {
+void ConcurrentRequests() {
   Section("decision requests at once");
   Running serving(Launched());
   const int port = serving.http.port();
@@ -490,7 +490,7 @@ int main(int argc, char** argv) {
   Services();
   Launches(base);
   Routes();
-  Concurrency();
+  ConcurrentRequests();
   Shutdown();
   Unconfigured();
   return Finish(argc, argv, "decision_scenario_test", GUFO_DECISION_SCENARIOS);
