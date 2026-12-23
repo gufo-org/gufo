@@ -61,7 +61,6 @@ void RunImage(ImageJob& job, std::uint64_t seed, std::string_view prompt) {
         request.prompt.swap(*prompt);
     }
   } restore{job.request};
-  job.result = {};  // The previous image is encoded.
   job.request.seed = seed;
   if (!prompt.empty()) {
     restore.prompt.emplace(prompt);
@@ -108,6 +107,8 @@ GufoImageServiceJob JobCallbacks(ImageJob& job) {
             self.images->push_back({.png = {png.data, png.data + png.len},
                                     .seed = seed,
                                     .metrics = self.result.metrics});
+          // The next image can wait long for its turn.
+          self.result.image = {};
           return true;
         });
       },

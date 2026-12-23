@@ -132,7 +132,7 @@ typedef struct GufoImageServiceMetrics {
   float guidance_scale;
 } GufoImageServiceMetrics;
 
-/* The runner's image, valid until the next `run` or the end of the call. The
+/* The runner's image, valid until `image` takes its PNG or the call ends. The
  * service may write to its pixels. */
 typedef struct GufoImageServiceRendered {
   int32_t width;
@@ -151,7 +151,7 @@ typedef struct GufoImageServiceJob {
    * request's when it is not empty. */
   bool (*run)(void* context, uint64_t seed, GufoServeBytes prompt,
               GufoImageServiceRendered* out);
-  /* Takes the PNG of the image `run` returned last. */
+  /* Takes the PNG of the image `run` returned last, and may free that image. */
   bool (*image)(void* context, uint64_t seed, GufoServeBytes png);
   void (*log)(void* context, GufoServeBytes line);
 } GufoImageServiceJob;

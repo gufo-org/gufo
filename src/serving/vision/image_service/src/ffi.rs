@@ -191,6 +191,16 @@ pub struct GufoImageServiceLaunch {
 
 // ---- Borrowed inputs ----
 
+/// Collects as many items as a client sent; `None` also when memory runs out.
+fn collect<T>(items: impl ExactSizeIterator<Item = Option<T>>) -> Option<Vec<T>> {
+    let mut all = Vec::new();
+    all.try_reserve_exact(items.len()).ok()?;
+    for item in items {
+        all.push(item?);
+    }
+    Some(all)
+}
+
 /// # Safety
 /// `pixels` and its range are valid for the lifetime the caller picks.
 #[allow(unsafe_code)]
@@ -207,10 +217,9 @@ unsafe fn pixels<'a>(pixels: &GufoImageServicePixels) -> Option<Pixels<&'a [u8]>
 unsafe fn loras<'a>(data: *const GufoImageServiceLora, count: usize) -> Option<Vec<Lora<'a>>> {
     // SAFETY: as the caller guarantees, for the array and each name.
     unsafe {
-        input(data, count)?
-            .iter()
-            .map(|lora| Some(Lora { name: lora.name.get()?, scale: lora.scale }))
-            .collect()
+        let read =
+            |lora: &GufoImageServiceLora| Some(Lora { name: lora.name.get()?, scale: lora.scale });
+        collect(input(data, count)?.iter().map(read))
     }
 }
 
@@ -243,7 +252,7 @@ impl GufoImageServiceRequest {
                 background,
                 strength: self.strength,
                 guidance_scale: self.has_guidance_scale.then_some(self.guidance_scale),
-                images: images.iter().map(|image| pixels(image)).collect::<Option<_>>()?,
+                images: collect(images.iter().map(|image| pixels(image)))?,
                 init_image: optional(self.init_image)?,
                 mask: optional(self.mask)?,
                 loras: loras(self.loras, self.lora_count)?,
@@ -429,8 +438,8 @@ impl Job for JobRef {
             return Err(Raised);
         }
         // SAFETY: the caller keeps the pixels, which nothing else touches,
-        // until the next run or the end of the call. The service drops each
-        // result before it runs again.
+        // until `image` takes their PNG or the call ends. The service reads
+        // them no more once it has encoded them.
         let bytes = unsafe { output(out.rgba, out.rgba_len) }.unwrap_or_default();
         let metrics = Metrics {
             prompt_ms: out.metrics.prompt_ms,

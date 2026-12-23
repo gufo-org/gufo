@@ -40,7 +40,8 @@ pub trait Job {
     /// Generates one image with `seed`, and with `prompt` in place of the
     /// request's when given.
     fn run(&self, seed: u64, prompt: Option<&[u8]>) -> Result<Rendered<'_>, Raised>;
-    /// Takes the PNG of the image `run` returned last.
+    /// Takes the PNG of the image `run` returned last, whose pixels are gone
+    /// afterwards.
     fn image(&self, seed: u64, png: &[u8]) -> Result<(), Raised>;
     fn log(&self, line: &[u8]);
 }
