@@ -461,6 +461,10 @@ struct Store::Impl {
   std::vector<std::array<TailSource, kMaxPieces>> tail;  // per layer
   platform::PlatformFile tail_file = platform::kInvalidFile;
   platform::PlatformFile tail_direct = platform::kInvalidFile;
+  /* Reads in flight per decode prediction (Store::DecodePrefetchTasks),
+   * set at creation or by the seed's measured rate; read by the prediction
+   * thread. */
+  std::atomic<uint32_t> decode_tasks{0};
   std::vector<Slot> slots;
   /* Slot sizes: the distinct per-layer expert sizes, ascending. The builds
    * mix block types, so one largest-expert slot size wasted 14-16% of the
@@ -1062,6 +1066,8 @@ struct Store::Impl {
 Store::Store(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 Store::~Store() = default;
 
+static void set_decode_tasks(Store::Impl* store);
+
 std::unique_ptr<Store> Store::Create(const Layout& layout,
                                      const Policy& policy) {
   const char* tag = policy.log_tag.c_str();
@@ -1099,6 +1105,7 @@ std::unique_ptr<Store> Store::Create(const Layout& layout,
   if (!store)
     return nullptr;
   store->policy = policy;
+  set_decode_tasks(store);
   store->n_layer = n_layer;
   store->n_expert = layout.experts;
   store->top_k = layout.top_k;
@@ -1436,6 +1443,30 @@ void append_projection(const Store::Impl* store, uint32_t layer, uint32_t p,
  * order and reads every layer in one RunPhase, so the readers stay busy
  * across layers. Startup work: it does not count as inference in the
  * statistics. */
+/* Policy::decode_prefetch_tasks, or the 512 KiB reads the drives finish in
+ * Policy::decode_prefetch_queue_us at the seed's rate: on UD-Q4_K_XL, 24
+ * reads in flight left one drive's demand reads 20% slower per byte and
+ * the decoder 2% slower, where 8-16 made it 4-6% faster; two drives kept 24
+ * (1.5 ms at 8.2 GB/s). */
+static void set_decode_tasks(Store::Impl* store) {
+  const Policy& policy = store->policy;
+  uint32_t tasks = policy.decode_prefetch_tasks;
+  const Stats& s = store->stats;
+  if (!tasks && s.seed_read_ns && s.seed_read_bytes >= kGiB) {
+    const double rate = s.seed_read_bytes * 1e9 / s.seed_read_ns;
+    tasks = static_cast<uint32_t>(
+        std::max(1.0, std::round(rate * policy.decode_prefetch_queue_us * 1e-6 /
+                                 kBurstReadBytes)));
+    gufo::server::Logger::LogFormatted(
+        gufo::server::LogLevel::kInfo, policy.log_tag.c_str(),
+        "decode prefetch: %u reads in flight (%.2f GB/s, %u us)", tasks,
+        rate / 1e9, policy.decode_prefetch_queue_us);
+  }
+  if (!policy.decode_prefetch_experts)
+    tasks = 0;
+  store->decode_tasks.store(tasks, std::memory_order_relaxed);
+}
+
 static bool seed_cache(Store::Impl* store) {
   const uint32_t n_layer = store->n_layer;
   const char* source = store->policy.ranking_source.empty()
@@ -1545,6 +1576,7 @@ static bool seed_cache(Store::Impl* store) {
     const double read_s = std::chrono::duration<double>(t_read - t_map).count();
     store->stats.seed_read_bytes += bytes;
     store->stats.seed_read_ns += static_cast<uint64_t>(read_s * 1e9);
+    set_decode_tasks(store);
     gufo::server::Logger::LogFormatted(
         gufo::server::LogLevel::kInfo, store->policy.log_tag.c_str(),
         "expert seed (%s): cached %u of %zu experts (%zu ranked) from %.2f GiB "
@@ -1794,7 +1826,7 @@ std::shared_ptr<PrefetchJob> build_coordinated_job(
   job->layer = window_layer(window);
   job->window = window;
   job->coordinated = true;
-  job->limit = store->policy.decode_prefetch_tasks;
+  job->limit = store->decode_tasks.load(std::memory_order_relaxed);
   job->task_begin.assign(store->n_expert, 0);
   job->task_count.assign(store->n_expert, 0);
   job->row_of.assign(store->n_expert, 0);
@@ -2507,10 +2539,20 @@ bool Store::Prefetch(uint32_t layer, const int32_t* experts, uint32_t count,
   return prefetch(impl_.get(), layer, experts, count, wide);
 }
 
+double Store::ReadBytesPerSecond() const {
+  const Stats& s = impl_->stats;
+  return s.seed_read_ns ? s.seed_read_bytes * 1e9 / s.seed_read_ns : 0.0;
+}
+
+uint32_t Store::DecodePrefetchTasks() const {
+  return impl_->decode_tasks.load(std::memory_order_relaxed);
+}
+
 bool Store::Predict(uint32_t layer, hipEvent_t done, const int32_t* ids,
                     uint32_t count, bool wide, bool decode) {
   Impl* store = impl_.get();
-  if (!done || !ids || !count || layer >= store->n_layer)
+  if (!done || !ids || !count || layer >= store->n_layer ||
+      (decode && !DecodePrefetchTasks()))
     return false;
   std::lock_guard lock(store->pred_mutex);
   if (store->pred_stopping || store->pred_queue.size() >= 4)

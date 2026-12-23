@@ -176,6 +176,10 @@ bool ds41_expert_store_attach_tails(ds41_expert_store* store,
   return false;
 }
 
+bool ds41_expert_store_decode_prefetch(const ds41_expert_store* store) {
+  return store && store->store->DecodePrefetchTasks() > 0;
+}
+
 gufo::expert_stream::Store* ds41_expert_store_handle(ds41_expert_store* store) {
   return store ? store->store.get() : nullptr;
 }

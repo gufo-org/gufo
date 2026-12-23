@@ -42,6 +42,10 @@ void ds41_expert_store_destroy(ds41_expert_store* store);
  * leaves reads unchanged. */
 bool ds41_expert_store_attach_tails(ds41_expert_store* store, const char* path);
 
+/* Whether decode batches' predictions read: once the cache's seed measured
+ * the drives' rate, which sizes their reads in flight. */
+bool ds41_expert_store_decode_prefetch(const ds41_expert_store* store);
+
 /* The underlying store, which serving sizes once the sessions exist
  * (gufo::ext::TextRunnerExpertCacheClaim). */
 gufo::expert_stream::Store* ds41_expert_store_handle(ds41_expert_store* store);

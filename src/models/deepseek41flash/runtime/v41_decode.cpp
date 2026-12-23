@@ -2285,9 +2285,10 @@ bool trace_predict(ds41_decoder* d, uint32_t il, uint32_t n,
 void predict_decode(ds41_decoder* d, uint32_t il, uint32_t n) {
   const ds41_weights* w = d->engine->weights;
   const uint32_t target = il + 1;
-  if (!d->engine->expert_store || !d->next_x || d->tracing || !d->pred_ok ||
-      !d->router_stream || !w->router_bf16 || d->engine->tp ||
-      target >= d->pass_end || n > DS41_DECODER_MAX_JOINT || n > d->decode_rows)
+  if (!ds41_expert_store_decode_prefetch(d->engine->expert_store) ||
+      !d->next_x || d->tracing || !d->pred_ok || !d->router_stream ||
+      !w->router_bf16 || d->engine->tp || target >= d->pass_end ||
+      n > DS41_DECODER_MAX_JOINT || n > d->decode_rows)
     return;
   const uint32_t used = DS41_N_EXPERT_USED;
   int32_t* ids = d->pred_pinned + (size_t)target * d->capacity * used;

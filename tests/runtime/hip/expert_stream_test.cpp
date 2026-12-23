@@ -937,6 +937,17 @@ void DecodePrefetch(int32_t* routes) {
         "decode-prefetch create");
   if (!store || !done)
     return;
+  // No seed has measured the drives: decode predictions read nothing.
+  const int32_t first[] = {4, 6};
+  Check(store->ReadBytesPerSecond() == 0 && !store->DecodePrefetchTasks() &&
+            !store->Predict(1, done, first, 2, false, true),
+        "decode-prefetch needs a measured rate");
+  policy.decode_prefetch_tasks = 24;
+  store = Store::Create(m.layout, policy);
+  Check(store && store->DecodePrefetchTasks() == 24,
+        "decode-prefetch fixed reads in flight");
+  if (!store)
+    return;
   Runner run{m, *store, routes};
   Check(run.Run(0, {0, 1}), "decode-prefetch first layer");
   // Rows {4, 6} and {5, 7}: rank 0 is 4 and 5, which fill the limit of two.

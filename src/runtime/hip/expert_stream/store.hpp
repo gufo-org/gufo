@@ -106,10 +106,17 @@ struct Policy {
   uint32_t demand_stage_rows = 64;    // expert rows the demand stage holds
   uint32_t prefetch_stage_rows = 96;  // rows of the two prefetch halves
   /* A decode prediction (Store::Predict) reads at most this many uncached
-   * experts, best rank first, with at most this many 512 KiB reads in flight.
-   * Few of them are routed, so the rest must stay cheap to abandon. */
+   * experts, best rank first, with at most decode_prefetch_tasks 512 KiB
+   * reads in flight. Few of them are routed, and the next layer's demand
+   * reads queue behind the rest on the same drives. */
   uint32_t decode_prefetch_experts = 2;
-  uint32_t decode_prefetch_tasks = 24;
+  /* 0 sizes the reads in flight by the drives' measured rate (the seed's,
+   * Store::ReadBytesPerSecond): as many as they finish in
+   * decode_prefetch_queue_us, so the queue a demand read waits behind lasts
+   * the same on one drive or several. Until a rate is measured, decode
+   * predictions read nothing. */
+  uint32_t decode_prefetch_tasks = 0;
+  uint32_t decode_prefetch_queue_us = 1500;
   /* A binary routing trace (see Store::Tracing) when nonempty. */
   std::string trace_path;
   /* Prefix of log lines and errors. */
@@ -180,6 +187,16 @@ public:
    * NOCOW (`chattr +C`) directory: direct reads of copy-on-write files are
    * not direct. */
   bool AttachTails(const char* path);
+
+  /* The bulk read rate the seed measured across the model's drives, 0
+   * before it. */
+  double ReadBytesPerSecond() const;
+
+  /* Reads in flight a decode prediction may keep (Policy::
+   * decode_prefetch_tasks), 0 when decode predictions read nothing; Predict
+   * refuses them then, so a caller can skip the router pass that makes
+   * them. */
+  uint32_t DecodePrefetchTasks() const;
 
   /* Sizes the cache to the host's grant and fills it: the cache and its
    * prefetch stage take at most grant_bytes. Allocates the stage (bought on
@@ -267,8 +284,9 @@ public:
    * `decode` marks a decode batch's prediction, rows of top_k ids in rank
    * order: its reads run beside and after the demand reads but never hold
    * them back, and the layer's Prepare keeps what it routes, landed or not,
-   * and cancels the rest (Policy::decode_prefetch_experts). False when the
-   * record was refused (best effort by design). */
+   * and cancels the rest (Policy::decode_prefetch_experts), and only when
+   * DecodePrefetchTasks() is nonzero. False when the record was refused
+   * (best effort by design). */
   bool Predict(uint32_t layer, hipEvent_t done, const int32_t* ids,
                uint32_t count, bool wide, bool decode = false);
 
