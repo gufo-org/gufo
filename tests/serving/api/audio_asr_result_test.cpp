@@ -13,7 +13,7 @@
 #include <vector>
 
 #include "src/serving/api/audio_asr_api.hpp"
-#include "src/serving/audio/audio_buffer.hpp"
+#include "src/serving/audio/cpp/audio_buffer.hpp"
 
 namespace {
 

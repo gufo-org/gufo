@@ -19,7 +19,9 @@ GufoServeHost ServeHost::host() {
       .prepare_server = [](void* context,
                            GufoServeBytes subcommand) noexcept -> bool {
         return Call<ServeHost>(context, false, [&](ServeHost& self) {
-          return self.context_.PrepareServerOptions(ServeText(subcommand));
+          return self.context_.PrepareServerOptions(
+              ServeText(subcommand),
+              self.hardware_queues_ ? self.hardware_queues_() : 0);
         });
       },
       .check_only = [](void* context) noexcept -> bool {

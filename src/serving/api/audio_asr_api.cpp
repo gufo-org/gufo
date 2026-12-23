@@ -23,7 +23,7 @@
 #include "src/formats/utf8/utf8.hpp"
 #include "src/serving/api/audio_asr_result.hpp"
 #include "src/serving/api/multipart.hpp"
-#include "src/serving/audio/audio_buffer.hpp"
+#include "src/serving/audio/cpp/audio_buffer.hpp"
 
 namespace gufo::server {
 namespace {

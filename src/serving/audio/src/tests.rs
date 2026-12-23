@@ -1,0 +1,591 @@
+use crate::gate::{Gate, Refusal};
+use crate::launch::{Launch, LaunchConfig, Started, launch};
+use crate::metrics::SessionKind;
+use crate::request::{Outcome, Raised, Report, Request};
+use crate::synthesis::{Conditioning, Mode, Synthesis, SynthesisRunner, Variant};
+use crate::transcription::{Limits, Transcription, TranscriptionRunner};
+use crate::voices::{Named, Voice, VoiceSpecs};
+use gufo_serve_host::{Exit, LaunchHost, OpenFailure, ServedNames};
+use std::cell::{Cell, RefCell};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Barrier, Mutex};
+use std::thread;
+use std::time::Duration;
+
+const REPORT: Report = Report {
+    ok: true,
+    invalid: false,
+    has_result: true,
+    queue_ms: -1.0,
+    total_ms: 0.0,
+    audio_samples: 0,
+    sample_rate: 24_000,
+};
+
+struct Fake<C, R> {
+    cancelled: C,
+    run: R,
+    error: Mutex<Vec<u8>>,
+}
+
+fn fake<C, R>(cancelled: C, run: R) -> Fake<C, R>
+where
+    C: Fn() -> Result<bool, Raised>,
+    R: Fn() -> Result<Report, Raised>,
+{
+    Fake { cancelled, run, error: Mutex::default() }
+}
+
+impl<C, R> Request for Fake<C, R>
+where
+    C: Fn() -> Result<bool, Raised>,
+    R: Fn() -> Result<Report, Raised>,
+{
+    fn cancelled(&self) -> Result<bool, Raised> {
+        (self.cancelled)()
+    }
+    fn run(&self) -> Result<Report, Raised> {
+        (self.run)()
+    }
+    fn set_error(&self, message: &[u8]) {
+        *self.error.lock().unwrap() = message.to_vec();
+    }
+}
+
+fn never() -> Result<bool, Raised> {
+    Ok(false)
+}
+
+fn names(names: &[&str]) -> ServedNames {
+    ServedNames::new(names.iter().map(|name| name.as_bytes().to_vec()))
+}
+
+fn transcription(runner: TranscriptionRunner) -> Transcription {
+    Transcription::new(names(&[]), runner, Ok(()))
+}
+
+const LIMITS: Limits = Limits {
+    maximum_audio_seconds: 1,
+    default_new_tokens: 1,
+    maximum_new_tokens: 1,
+    input_sample_rate: 8_000,
+};
+
+fn voiced() -> SynthesisRunner {
+    SynthesisRunner {
+        name: Vec::new(),
+        sample_rate: 24_000,
+        variant: Variant::Base,
+        conditioning: Conditioning {
+            unconditioned: false,
+            default_voice: Vec::new(),
+            reference_audio: Mode::Optional,
+            reference_presets: true,
+            instructions: Mode::Unsupported,
+        },
+        voices: Vec::new(),
+        presets: Vec::new(),
+        concurrent: false,
+        text_streaming: false,
+    }
+}
+
+fn wait_until(reached: impl Fn() -> bool) {
+    while !reached() {
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn count(metrics: &str, sample: &str) -> Option<f64> {
+    let line = metrics.lines().find(|line| line.strip_prefix(sample).is_some())?;
+    line.rsplit(' ').next()?.parse().ok()
+}
+
+#[test]
+fn requests_get_their_turn_in_order() {
+    let gate = Gate::default();
+    let order = Mutex::new(Vec::new());
+    let polls: Vec<AtomicUsize> = (0..16).map(|_| AtomicUsize::new(0)).collect();
+    thread::scope(|scope| {
+        let first = gate.enter(never).unwrap().ok().unwrap();
+        for (place, polls) in polls.iter().enumerate() {
+            let (gate, order) = (&gate, &order);
+            scope.spawn(move || {
+                let turn = gate.enter(|| {
+                    polls.fetch_add(1, Ordering::SeqCst);
+                    Ok(false)
+                });
+                order.lock().unwrap().push(place);
+                drop(turn.unwrap().ok().unwrap());
+            });
+            wait_until(|| polls.load(Ordering::SeqCst) >= 2);
+        }
+        assert_eq!(gate.enter(never).unwrap().err(), Some(Refusal::Full));
+        drop(first);
+    });
+    assert_eq!(*order.lock().unwrap(), (0..16).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_place_is_given_up_however_the_wait_ends() {
+    let gate = Gate::default();
+    let turn = gate.enter(never).unwrap().ok().unwrap();
+    // More of each than there are places.
+    for _ in 0..20 {
+        assert_eq!(gate.enter(|| Ok(true)).unwrap().err(), Some(Refusal::Cancelled));
+        assert_eq!(gate.enter(|| Err(Raised)).err(), Some(Raised));
+        assert!(catch_unwind(AssertUnwindSafe(|| gate.enter(|| panic!("check")).err())).is_err());
+    }
+    drop(turn);
+    assert!(gate.enter(never).unwrap().is_ok());
+}
+
+#[test]
+fn a_cancellation_check_holds_no_lock() {
+    let gate = Gate::default();
+    // Entering again from the check would deadlock under the gate's lock.
+    let inner = || {
+        assert_eq!(gate.enter(|| Ok(true)).unwrap().err(), Some(Refusal::Cancelled));
+        Ok(false)
+    };
+    assert!(gate.enter(inner).unwrap().is_ok());
+}
+
+#[test]
+fn a_provider_admits_overlapping_requests_and_others_run_alone() {
+    let both = Barrier::new(2);
+    let service = transcription(TranscriptionRunner { name: Vec::new(), limits: Some(LIMITS) });
+    let meet = || {
+        both.wait();
+        Ok(REPORT)
+    };
+    thread::scope(|scope| {
+        let other = scope.spawn(|| service.run(&fake(never, meet)));
+        assert_eq!(service.run(&fake(never, meet)), Outcome::Ok);
+        assert_eq!(other.join().unwrap(), Outcome::Ok);
+    });
+
+    let service = transcription(TranscriptionRunner::default());
+    let inside = AtomicUsize::new(0);
+    let alone = || {
+        assert_eq!(inside.fetch_add(1, Ordering::SeqCst), 0);
+        thread::sleep(Duration::from_millis(1));
+        inside.fetch_sub(1, Ordering::SeqCst);
+        Ok(REPORT)
+    };
+    thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| assert_eq!(service.run(&fake(never, alone)), Outcome::Ok));
+        }
+    });
+}
+
+#[test]
+fn a_panicking_request_counts_and_frees_the_model() {
+    let service = transcription(TranscriptionRunner::default());
+    let panics = fake(never, || panic!("runner"));
+    assert!(catch_unwind(AssertUnwindSafe(|| service.run(&panics))).is_err());
+    assert_eq!(service.run(&fake(never, || Ok(REPORT))), Outcome::Ok);
+    let metrics = service.render_metrics();
+    assert_eq!(count(&metrics, "gufo_asr_requests_total{status=\"error\"}"), Some(1.0));
+    assert_eq!(count(&metrics, "gufo_asr_requests_total{status=\"ok\"}"), Some(1.0));
+    assert_eq!(count(&metrics, "gufo_asr_requests_in_flight "), Some(0.0));
+}
+
+#[test]
+fn a_failure_asks_again_whether_the_client_left() {
+    let service = transcription(TranscriptionRunner::default());
+    let failed = Report { ok: false, invalid: true, ..REPORT };
+    let left = AtomicBool::new(false);
+    let leaves = fake(
+        || Ok(left.load(Ordering::SeqCst)),
+        || {
+            left.store(true, Ordering::SeqCst);
+            Ok(failed)
+        },
+    );
+    assert_eq!(service.run(&leaves), Outcome::Failed);
+    assert_eq!(service.run(&fake(never, || Ok(failed))), Outcome::Failed);
+    // Without a result there is nobody to read the flags for.
+    let blind = Report { has_result: false, ..failed };
+    assert_eq!(service.run(&fake(never, || Ok(blind))), Outcome::Failed);
+    let asked = Cell::new(0);
+    let raises = fake(
+        || {
+            asked.set(asked.get() + 1);
+            if asked.get() == 1 { Ok(false) } else { Err(Raised) }
+        },
+        || Ok(failed),
+    );
+    assert_eq!(service.run(&raises), Outcome::Raised);
+    let metrics = service.render_metrics();
+    for (status, expected) in [("cancelled", 1.0), ("invalid", 1.0), ("error", 2.0), ("ok", 0.0)] {
+        let sample = format!("gufo_asr_requests_total{{status=\"{status}\"}}");
+        assert_eq!(count(&metrics, &sample), Some(expected), "{status}");
+    }
+}
+
+#[test]
+fn sessions_count_beyond_their_service() {
+    let service = transcription(TranscriptionRunner::default());
+    let (live, voice) =
+        (service.open_session(SessionKind::Live), service.open_session(SessionKind::Voice));
+    live.heard(8_000, 16_000);
+    live.heard(8_000, 0);
+    let metrics = service.render_metrics();
+    assert_eq!(count(&metrics, "gufo_asr_live_sessions "), Some(1.0));
+    assert_eq!(count(&metrics, "gufo_asr_voice_sessions "), Some(1.0));
+    assert_eq!(count(&metrics, "gufo_asr_audio_seconds_total{kind=\"live\"}"), Some(0.5));
+    drop(voice);
+    assert_eq!(count(&service.render_metrics(), "gufo_asr_voice_sessions "), Some(0.0));
+    drop(service);
+    live.heard(1, 1);
+}
+
+#[test]
+fn a_provider_has_limits_that_make_sense() {
+    let ready = |limits| {
+        let runner = TranscriptionRunner { name: Vec::new(), limits: Some(limits) };
+        transcription(runner).core.ready().is_ok()
+    };
+    assert!(ready(LIMITS));
+    assert!(ready(Limits { input_sample_rate: 192_000, ..LIMITS }));
+    assert!(ready(Limits { default_new_tokens: 7, maximum_new_tokens: 7, ..LIMITS }));
+    for wrong in [
+        Limits { maximum_audio_seconds: 0, ..LIMITS },
+        Limits { default_new_tokens: 0, ..LIMITS },
+        Limits { default_new_tokens: 2, ..LIMITS },
+        Limits { maximum_new_tokens: 0, ..LIMITS },
+        Limits { input_sample_rate: 7_999, ..LIMITS },
+        Limits { input_sample_rate: 192_001, ..LIMITS },
+    ] {
+        assert!(!ready(wrong), "{wrong:?}");
+    }
+}
+
+#[test]
+fn an_unready_service_keeps_an_empty_reason() {
+    let service = Transcription::new(names(&[]), TranscriptionRunner::default(), Err(Vec::new()));
+    assert_eq!(service.core.ready(), Err(&b""[..]));
+    assert!(service.core.names.primary.is_empty(), "no model, no name");
+    assert!(service.core.serves(b"qwen3-asr"));
+    let request = fake(never, || panic!("must not run"));
+    assert_eq!(service.run(&request), Outcome::NotReady);
+}
+
+#[test]
+fn a_speech_service_lists_its_voices_and_presets() {
+    let list = |runner: SynthesisRunner| {
+        let service = Synthesis::new(names(&[]), runner, Ok(()));
+        assert_eq!(service.core.ready(), Ok(()));
+        service.voices().to_vec()
+    };
+    let bytes = |names: &[&str]| names.iter().map(|name| name.as_bytes().to_vec()).collect();
+    let presets: Vec<Vec<u8>> = bytes(&["zoe", "ada"]);
+    assert_eq!(list(voiced()), [b"voice-clone"]);
+    assert_eq!(
+        list(SynthesisRunner { presets: presets.clone(), ..voiced() }),
+        [&b"ada"[..], b"voice-clone", b"zoe"]
+    );
+    let voices = bytes(&["zoe", "bob"]);
+    assert_eq!(
+        list(SynthesisRunner { presets, voices, ..voiced() }),
+        [&b"ada"[..], b"bob", b"zoe"],
+        "a preset may take a voice's name"
+    );
+    let mut plain = voiced();
+    plain.conditioning.reference_audio = Mode::Unsupported;
+    assert_eq!(list(plain), Vec::<Vec<u8>>::new());
+}
+
+#[test]
+fn speech_must_come_at_the_announced_rate() {
+    let service = Synthesis::new(names(&[]), voiced(), Ok(()));
+    let run = |report| service.run(&fake(never, || Ok(report)));
+    assert_eq!(run(REPORT), Outcome::Ok);
+    assert_eq!(run(Report { sample_rate: 8_000, ..REPORT }), Outcome::InvalidResult);
+    assert_eq!(run(Report { has_result: false, ..REPORT }), Outcome::InvalidResult);
+    assert_eq!(run(Report { ok: false, sample_rate: 0, ..REPORT }), Outcome::Failed);
+}
+
+#[test]
+fn text_streams_only_into_a_concurrent_runner() {
+    for (concurrent, text_streaming) in [(false, false), (false, true), (true, false), (true, true)]
+    {
+        let runner = SynthesisRunner { concurrent, text_streaming, ..voiced() };
+        let service = Synthesis::new(names(&[]), runner, Ok(()));
+        assert_eq!(service.text_streaming(), concurrent && text_streaming);
+    }
+}
+
+/// A directory of its own, removed when dropped.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("gufo-audio-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+    fn write(&self, name: &str, bytes: &[u8]) -> Vec<u8> {
+        let path = self.0.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path.to_str().unwrap().into()
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn named<'a>(name: &'a str, value: &'a [u8]) -> Named<'a> {
+    Named { name: name.as_bytes(), value }
+}
+
+#[test]
+fn a_voice_reads_its_text_from_an_option_a_file_or_a_sidecar() {
+    let folder = Folder::new("texts");
+    let wav = folder.write("a.wav", b"RIFF");
+    let bare = folder.write("bare.wav", b"");
+    folder.write("a.txt", b"sidecar\r\n\n");
+    let file = folder.write("said.txt", b"one\ntwo\n");
+    let missing = folder.write("gone.txt", b"");
+    std::fs::remove_file(folder.0.join("gone.txt")).unwrap();
+    let specs = VoiceSpecs {
+        voices: vec![
+            named("sidecar", &wav),
+            named("file", &wav),
+            named("literal", &wav),
+            named("missing", &wav),
+            named("bare", &bare),
+        ],
+        texts: vec![named("file", &file), named("literal", b"said\n"), named("missing", &missing)],
+        languages: vec![named("bare", b"it")],
+    };
+    let mut heard = Vec::new();
+    specs
+        .load(|voice| {
+            heard.push((voice.name.to_vec(), voice.text.clone(), voice.language.to_vec()));
+            assert_eq!(voice.wav.is_empty(), voice.name == b"bare");
+            Ok(())
+        })
+        .unwrap();
+    let expected: [(&str, &[u8], &str); 5] = [
+        ("sidecar", b"sidecar", ""),
+        ("file", b"one\ntwo", ""),
+        ("literal", b"said\n", ""),
+        ("missing", &missing, ""),
+        ("bare", b"", "it"),
+    ];
+    let expected = expected
+        .map(|(name, text, language)| (name.into(), text.to_vec(), language.as_bytes().to_vec()));
+    assert_eq!(heard, expected);
+}
+
+#[test]
+fn the_first_wrong_voice_option_is_named() {
+    let folder = Folder::new("errors");
+    let wav = folder.write("a.wav", b"");
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let load = |specs: VoiceSpecs<'_>| {
+        text(
+            &specs
+                .load(|voice| if voice.name == b"bad" { Err(b"why".into()) } else { Ok(()) })
+                .unwrap_err(),
+        )
+    };
+    let voices = |names: &[&'static str]| -> Vec<Named<'_>> {
+        names.iter().map(|name| Named { name: name.as_bytes(), value: &wav }).collect()
+    };
+    assert_eq!(
+        load(VoiceSpecs { voices: voices(&["a", "a", "bad"]), ..VoiceSpecs::default() }),
+        "duplicate --voice name 'a'"
+    );
+    assert_eq!(
+        load(VoiceSpecs { voices: voices(&["bad", "a", "a"]), ..VoiceSpecs::default() }),
+        format!("{}: why", text(&wav))
+    );
+    assert_eq!(
+        load(VoiceSpecs { voices: vec![named("a", b"/no/such.wav")], ..VoiceSpecs::default() }),
+        "cannot open voice reference /no/such.wav"
+    );
+    let (texts, languages) = (vec![named("b", b"")], vec![named("c", b"")]);
+    assert_eq!(
+        load(VoiceSpecs { voices: voices(&["a"]), texts, languages: languages.clone() }),
+        "--voice-text names unknown voice 'b'"
+    );
+    assert_eq!(
+        load(VoiceSpecs { voices: voices(&["a"]), texts: Vec::new(), languages }),
+        "--voice-lang names unknown voice 'c'"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_opens_but_does_not_read_is_an_error() {
+    let folder = Folder::new("unreadable");
+    let wav = folder.write("a.wav", b"");
+    std::fs::create_dir(folder.0.join("a.txt")).unwrap();
+    let directory = folder.0.to_str().unwrap().as_bytes();
+    for (path, unread) in [(directory, folder.0.clone()), (&wav, folder.0.join("a.txt"))] {
+        let specs = VoiceSpecs { voices: vec![named("a", path)], ..VoiceSpecs::default() };
+        let error = specs.load(|_| panic!("must not be added")).unwrap_err();
+        let expected = format!("cannot read {}: ", unread.display());
+        assert!(error.starts_with(expected.as_bytes()), "{}", String::from_utf8_lossy(&error));
+    }
+}
+
+/// Records what a launch asks for.
+struct Host {
+    speech: bool,
+    log: RefCell<Vec<String>>,
+    parses: bool,
+    prepares: bool,
+    check_only: bool,
+    opens: Result<Vec<u8>, OpenFailure>,
+    describes: bool,
+}
+
+impl Host {
+    fn say(&self, line: impl Into<String>) {
+        self.log.borrow_mut().push(line.into());
+    }
+}
+
+impl LaunchHost for Host {
+    fn parse_provider_options(&self) -> bool {
+        self.say("parse");
+        self.parses
+    }
+    fn prepare_server(&self, subcommand: &str) -> bool {
+        self.say(format!("prepare {subcommand}"));
+        self.prepares
+    }
+    fn check_only(&self) -> bool {
+        self.check_only
+    }
+    fn print_error(&self, line: &[u8]) {
+        self.say(String::from_utf8_lossy(line));
+    }
+    fn load_started(&self, kind: &str, _: &[u8]) {
+        self.say(format!("load {kind}"));
+    }
+    fn open_runner(&self, _: &[u8]) -> Result<Vec<u8>, OpenFailure> {
+        self.say("open");
+        self.opens.clone()
+    }
+    fn load_completed(&self, details: &[u8], gpu_loaded: bool) {
+        assert!(gpu_loaded);
+        self.say(String::from_utf8_lossy(details));
+    }
+}
+
+impl Launch for Host {
+    fn add_voice(&self, voice: &Voice<'_>) -> Result<(), Vec<u8>> {
+        assert!(self.speech);
+        self.say(format!("voice {}", String::from_utf8_lossy(voice.name)));
+        Ok(())
+    }
+    fn transcription_runner(&self) -> Option<TranscriptionRunner> {
+        assert!(!self.speech);
+        self.describes.then(|| TranscriptionRunner { name: b"heard".into(), limits: Some(LIMITS) })
+    }
+    fn synthesis_runner(&self) -> Option<SynthesisRunner> {
+        assert!(self.speech);
+        self.describes.then(|| SynthesisRunner { sample_rate: 0, ..voiced() })
+    }
+}
+
+fn host(speech: bool) -> Host {
+    Host {
+        speech,
+        log: RefCell::default(),
+        parses: true,
+        prepares: true,
+        check_only: false,
+        opens: Ok(Vec::new()),
+        describes: true,
+    }
+}
+
+/// How a launch ended, and what it asked for, in order.
+fn run(host: &Host, model: &[u8], context_tokens: usize) -> (Result<(), Exit>, Vec<String>) {
+    let folder = Folder::new(&format!("launch-{:?}", thread::current().id()));
+    let wav = folder.write("a.wav", b"");
+    let config = LaunchConfig {
+        speech: host.speech,
+        model,
+        served_model_names: names(&[]),
+        context_tokens,
+        voices: VoiceSpecs { voices: vec![named("a", &wav)], ..VoiceSpecs::default() },
+    };
+    let ended = launch(host, config).map(|started| {
+        assert_eq!(matches!(started, Started::Synthesis(_)), host.speech);
+    });
+    (ended, host.log.take())
+}
+
+#[test]
+fn a_transcription_launch_goes_step_by_step() {
+    let start = host(false);
+    assert_eq!(
+        run(&start, b"m", 32),
+        (
+            Ok(()),
+            ["parse", "prepare asr", "load asr", "open"]
+                .into_iter()
+                .map(String::from)
+                .chain(["model=heard sessions=1 context_tokens=32".into()])
+                .collect()
+        )
+    );
+    assert_eq!(run(&Host { parses: false, ..host(false) }, b"m", 32).1, ["parse"]);
+    let unprepared = run(&Host { prepares: false, ..host(false) }, b"", 0);
+    assert_eq!(unprepared, (Err(Exit::USAGE), vec!["parse".into(), "prepare asr".into()]));
+    let last = |host: Host, model: &[u8], context| {
+        let (ended, mut log) = run(&host, model, context);
+        (ended.unwrap_err(), log.pop().unwrap())
+    };
+    assert_eq!(
+        last(host(false), b"", 0),
+        (Exit::USAGE, "Error: --model <DIR> is required for asr server".into())
+    );
+    assert_eq!(
+        last(host(false), b"m", 31),
+        (Exit::USAGE, "Error: --context must be at least 32".into())
+    );
+    let check = Host { check_only: true, ..host(false) };
+    assert_eq!(last(check, b"m", 32), (Exit::CHECKED, "prepare asr".into()));
+    let refused = Host { opens: Err(OpenFailure::Refused(Vec::new())), ..host(false) };
+    assert_eq!(
+        last(refused, b"m", 32),
+        (Exit::FAILED, "Error enabling Qwen3-ASR service: ".into())
+    );
+    let undescribed = Host { describes: false, ..host(false) };
+    assert_eq!(last(undescribed, b"m", 32), (Exit::RETHROW, "open".into()));
+}
+
+#[test]
+fn a_speech_launch_reads_its_voices_before_the_model() {
+    let (ended, log) = run(&host(true), b"m", 1);
+    assert_eq!(ended, Err(Exit::FAILED));
+    assert_eq!(
+        log,
+        [
+            "parse",
+            "prepare tts",
+            "voice a",
+            "load tts",
+            "open",
+            "Error enabling Qwen3-TTS service: invalid TTS output sample rate"
+        ]
+    );
+    let check = Host { check_only: true, ..host(true) };
+    assert_eq!(run(&check, b"m", 1).1, ["parse", "prepare tts", "voice a"]);
+    let threw = Host { opens: Err(OpenFailure::Threw(b"what".into())), ..host(true) };
+    assert_eq!(run(&threw, b"m", 1).1.last().unwrap(), "Error loading Qwen3-TTS: what");
+}

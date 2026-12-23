@@ -5,7 +5,7 @@
 // what was heard), typed messages and function tools.
 #include <string_view>
 
-#include "src/serving/audio/audio_websocket.hpp"
+#include "src/serving/audio/cpp/audio_websocket.hpp"
 
 namespace gufo::server {
 

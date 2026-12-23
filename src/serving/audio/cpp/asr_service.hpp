@@ -11,7 +11,8 @@
 #include <vector>
 
 #include "gufo/ext/asr.hpp"
-#include "src/serving/audio/realtime_audio.hpp"
+#include "src/serving/audio/cpp/audio_service.hpp"
+#include "src/serving/audio/cpp/realtime_audio.hpp"
 
 namespace gufo::server {
 
@@ -40,10 +41,25 @@ struct AsrServiceOptions {
       voice;
 };
 
-/// Synchronous, bounded native HIP Qwen3-ASR-1.7B service.
+/// Finds the model's provider and loads its runner into `runner`, unless the
+/// options bring one. False with why, which may be empty, in `error`.
+/// `options.model_id` names a provider for a model none recognizes.
+bool OpenAsrRunner(const AsrServiceOptions& options,
+                   std::unique_ptr<ext::AsrRunner>* runner, std::string* error);
+
+/// What the service checks of `runner`. Its name points to `name`.
+GufoAsrRunner DescribeAsrRunner(const ext::AsrRunner& runner,
+                                std::string* name);
+
+/// Bounded transcription, on its callers' threads. The gufo-audio crate
+/// decides when a request runs and counts it; the runner and each request's
+/// audio and text stay here.
 class AsrService {
 public:
   explicit AsrService(AsrServiceOptions options);
+  /// Around a service gufo_audio_launch started.
+  AsrService(AudioServiceHandle service, std::unique_ptr<ext::AsrRunner> runner,
+             std::vector<std::string> model_aliases);
   ~AsrService();
 
   AsrService(const AsrService&) = delete;
@@ -81,10 +97,6 @@ public:
 
 private:
   struct Impl;
-  [[nodiscard]] bool TranscribeAdmitted(
-      const ext::TranscriptionRequest& request,
-      const ext::CancellationCheck& is_cancelled,
-      ext::TranscriptionResult* result, std::string* error);
   std::unique_ptr<Impl> impl_;
 };
 

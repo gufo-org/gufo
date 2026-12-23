@@ -259,6 +259,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1033caf0b349c518623b5396bfb2cf0bddf44f0306d543a250e5743297aafd10"
 
 [[package]]
+name = "gufo-audio"
+version = "0.0.0"
+dependencies = [
+ "gufo-ffi",
+ "gufo-metrics",
+ "gufo-serve-host",
+]
+
+[[package]]
 name = "gufo-audio-decode"
 version = "0.0.0"
 dependencies = [
@@ -521,6 +530,7 @@ version = "0.0.0"
 name = "gufo-rust"
 version = "0.0.0"
 dependencies = [
+ "gufo-audio",
  "gufo-audio-decode",
  "gufo-base64",
  "gufo-cache-manifest",

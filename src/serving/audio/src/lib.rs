@@ -1,0 +1,33 @@
+//! The transcription and speech services of `gufo serve`: readiness, the
+//! names a server answers to, one request at a time where the runner needs
+//! it, the result checks, metrics, voice presets and the launch.
+//!
+//! The model runner stays in C++, and so do a request's audio, text and
+//! results: the service asks a [`Request`] to run, on the thread it was asked
+//! on, and reads the [`Report`]. Audio and text a runner streams go from the
+//! runner to its caller without passing here, and no lock is held while a
+//! request runs. `include/gufo/audio.h` is the C interface and `cpp/` the C++
+//! side.
+#![deny(unsafe_code)]
+#![deny(clippy::undocumented_unsafe_blocks)]
+
+mod core;
+mod ffi;
+mod gate;
+mod launch;
+mod metrics;
+mod request;
+mod synthesis;
+mod transcription;
+mod voices;
+
+pub use gate::{Gate, Refusal, Turn};
+pub use launch::{Launch, LaunchConfig, Started, launch};
+pub use metrics::{Session, SessionKind};
+pub use request::{Outcome, Raised, Report, Request};
+pub use synthesis::{Conditioning, Mode, Synthesis, SynthesisRunner, Variant};
+pub use transcription::{Limits, Transcription, TranscriptionRunner};
+pub use voices::{Named, Voice, VoiceSpecs};
+
+#[cfg(test)]
+mod tests;

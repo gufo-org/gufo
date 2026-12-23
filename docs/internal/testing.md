@@ -350,6 +350,18 @@ behavior, not a contract. After an intended change, run the test with
 `--record` and list the changed lines in the pull request. It does not run on
 Windows, where the clock cannot be replaced.
 
+`audio_scenario_test` pins what the transcription and speech services
+(`src/serving/audio`) and their launches do through the C++ API their callers
+use: names, voices, limits, error texts and metrics, the order of overlapping,
+waiting and cancelled requests, the answers of `/v1/audio/*` from a running
+server with slow and leaving clients, a stop with streams open, and the log,
+error lines and exit status of each launch, with fake runners and providers.
+`tests/serving/audio/audio_scenarios.golden` was recorded from the C++ services
+the crate replaced. After an intended change, run the test with `--record` and
+list the changed lines in the pull request. The crate's Rust tests cover the
+queue's order and bound, a panicking request, voice options, launch order and
+the C ABI. The WebSocket sessions have their own golden, described above.
+
 `speech_request_test` checks the Rust speech request decoder
 (`src/protocol/speech_request`) through its C++ caller in
 `src/serving/api/audio_tts_api.cpp`, through `POST /v1/audio/speech` and

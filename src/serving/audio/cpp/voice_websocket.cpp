@@ -21,11 +21,11 @@
 #include "gufo/realtime_voice.h"
 #include "src/runtime/logging/logging.hpp"
 #include "src/serving/api/websocket_upgrade.hpp"
-#include "src/serving/audio/asr_service.hpp"
-#include "src/serving/audio/audio_buffer.hpp"
-#include "src/serving/audio/audio_stream.hpp"
-#include "src/serving/audio/audio_websocket.hpp"
-#include "src/serving/audio/voice_activity.hpp"
+#include "src/serving/audio/cpp/asr_service.hpp"
+#include "src/serving/audio/cpp/audio_buffer.hpp"
+#include "src/serving/audio/cpp/audio_stream.hpp"
+#include "src/serving/audio/cpp/audio_websocket.hpp"
+#include "src/serving/audio/cpp/voice_activity.hpp"
 
 namespace gufo::server {
 namespace {
