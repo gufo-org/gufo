@@ -271,7 +271,8 @@ struct TextRunnerDescriptor {
   sampling::TextModelPreset sampling_preset{
       sampling::TextModelPreset::kUnspecified};
   /// Prompt scheduling beside other sessions' decoding. Required: the host
-  /// rejects a runner that leaves `pass_tokens` (or any field) zero.
+  /// rejects a runner that leaves `pass_tokens`, `max_layer_groups` or
+  /// `max_yield_decode_width` zero.
   TextSchedulingProfile scheduling{};
 };
 
