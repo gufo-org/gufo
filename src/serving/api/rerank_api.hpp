@@ -4,7 +4,7 @@
 #include <string_view>
 
 #include "src/serving/api/api_routes.hpp"
-#include "src/serving/embed/rerank_service.hpp"
+#include "src/serving/embed/cpp/rerank_service.hpp"
 
 namespace gufo::server {
 

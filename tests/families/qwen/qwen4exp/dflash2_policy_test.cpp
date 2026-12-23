@@ -277,6 +277,18 @@ int main() {
   qfn::Dflash2Calibration sampled(kTable, true);
   // often a single candidate, as at the default top-p
   const auto draw = [&] { return unit(rng) < 0.4f ? 1.f : unit(rng); };
+  // A pass that splits its launches every eight rows costs more there; a
+  // stopping rule sees the step spread over the rows.
+  qfn::Dflash2PolicyTable split_table = kTable;
+  split_table.step = 2.5;
+  const qfn::Dflash2Costs split(split_table);
+  const auto extra = [&](int rows, bool stepped) {
+    return split.Verify(rows, 0, 2, stepped) - costs.Verify(rows, 0, 2);
+  };
+  REQUIRE(std::abs(extra(8, true)) < 1e-9);
+  REQUIRE(std::abs(extra(9, true) - 2.5) < 1e-9);
+  REQUIRE(std::abs(extra(10, false) - 2.5) < 1e-9);
+  REQUIRE(split.Verify(8, 0, 1) == costs.Verify(8, 0, 1));
   for (int trial = 0; trial < 20000; ++trial) {
     float a[7], b[7];
     for (int i = 0; i < 7; ++i)
@@ -304,13 +316,13 @@ int main() {
     const int nn[2] = {7, 7};
     const qfn::Dflash2Calibration* cc[2] = {&sampled, &sampled};
     int w1[2] = {}, w2[2] = {};
-    qfn::ChooseDflash2BatchWidths(2, pa, nn, cc, costs, 0, costs.Draft(2),
+    qfn::ChooseDflash2BatchWidths(2, pa, nn, cc, split, 0, split.Draft(2),
                                   false, w1);
     for (int i = 0; i < 7; ++i)
       b[i] = i <= w1[0] ? a[i] : draw();
     for (int i = 0; i < 7; ++i)
       b2[i] = i <= w1[1] ? a2[i] : draw();
-    qfn::ChooseDflash2BatchWidths(2, pb, nn, cc, costs, 0, costs.Draft(2),
+    qfn::ChooseDflash2BatchWidths(2, pb, nn, cc, split, 0, split.Draft(2),
                                   false, w2);
     REQUIRE(w2[0] == w1[0] && w2[1] == w1[1]);
   }

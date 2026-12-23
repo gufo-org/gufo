@@ -19,6 +19,14 @@ and `src/families/`). Read them before adding or changing a crate.
   leaves its A/B inconclusive, not passed: list it. A microbenchmark-only
   regression is acceptable when the end-to-end runs stay within that
   threshold; name its cause and open a follow-up issue.
+- Serving services and the launch of their `gufo serve` subcommand may move to
+  Rust, one modality at a time, as `src/serving/embed` did: request flow, result
+  checks, metrics, startup order and messages. The model runner and a request's
+  inputs and results stay C++ and are reached through callbacks. A launch uses
+  `gufo-serve-host` (`src/serving/launch/serve_host`) for provider options,
+  server preparation, errors and the load log; extend that crate rather than
+  adding a second route to `ServeLaunchContext`. Record the behavior of the
+  replaced service and launch on `main` before porting, and compare against it.
 - The engine stays C++: HIP and kernels, model runtimes, the cache (including
   durability), the scheduler and the extension API types. HTTP handlers keep
   running in C++ behind the Rust transport. When an extension API type such as

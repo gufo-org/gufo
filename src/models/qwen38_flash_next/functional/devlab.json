@@ -47,7 +47,8 @@
             "qwen4exp-kernels"
           ],
           "rules": [
-            "shared-qwen4exp"
+            "shared-qwen4exp",
+            "gpu-test-support"
           ]
         },
         {
@@ -57,7 +58,11 @@
           "rules": [
             "shared-infrastructure",
             "shared-text",
-            "unmapped-conservative-fallback"
+            "text-serving",
+            "text-optional-features",
+            "unmapped-conservative-fallback",
+            "core-gpu-tests",
+            "gpu-test-support"
           ]
         },
         {
@@ -65,7 +70,9 @@
             "qwen38-flash-next-gpu"
           ],
           "rules": [
-            "private-flash-next"
+            "private-flash-next",
+            "shared-qwen",
+            "gpu-test-support"
           ],
           "environment": {
             "GUFO_MODELS_DIR": "store"

@@ -7,6 +7,13 @@ on:
   pull_request:
     branches: [ main ]
   workflow_dispatch:
+    inputs:
+      # tools/ci/main_caches.py sets it to refill main's missing caches.
+      caches-only:
+        description: Build and save the caches; skip the Devlab model checks
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -79,7 +86,8 @@ jobs:
     needs: build
     if: >-
       github.repository == 'gufo-org/gufo' &&
-      (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
+      (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') &&
+      !inputs.caches-only
     runs-on: [ windows, strix-halo, devlab-dispatch ]
     timeout-minutes: 60
     permissions:

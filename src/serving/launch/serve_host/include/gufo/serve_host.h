@@ -1,0 +1,52 @@
+#ifndef GUFO_SERVE_HOST_H
+#define GUFO_SERVE_HOST_H
+
+/* What a `gufo serve` launcher written in Rust needs from the C++ server
+ * around it (ServeLaunchContext): the provider options, the checks and
+ * process setup every modality shares, stderr and the model load log. The
+ * launchers' own functions, such as gufo_embed_launch, take it. */
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct GufoServeBytes {
+  const uint8_t* data;
+  size_t len;
+} GufoServeBytes;
+
+typedef void (*GufoServeWriteFn)(void* context, const uint8_t* data,
+                                 size_t len);
+
+/* The callbacks run on the launching thread, during the launch only, and are
+ * noexcept. The host keeps an exception, returns the failure value, and
+ * rethrows once the launcher returned. */
+typedef struct GufoServeHost {
+  void* context;
+  /* Parses the provider options of the command line and keeps them for the
+   * runner; false after reporting a usage error. */
+  bool (*parse_provider_options)(void* context);
+  /* ServeLaunchContext::PrepareServerOptions; false after reporting a usage
+   * error. */
+  bool (*prepare_server)(void* context, GufoServeBytes subcommand);
+  /* The launch ends once every check that needs no model file passed. */
+  bool (*check_only)(void* context);
+  /* Writes one line to stderr. */
+  void (*print_error)(void* context, GufoServeBytes line);
+  /* Logs event=load_started. Without a load_completed the host logs
+   * event=load_failed once the launcher returned. */
+  void (*load_started)(void* context, GufoServeBytes kind,
+                       GufoServeBytes artifact);
+  /* Logs event=load_completed with `details`. */
+  void (*load_completed)(void* context, GufoServeBytes details);
+} GufoServeHost;
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* GUFO_SERVE_HOST_H */

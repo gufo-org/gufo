@@ -82,6 +82,7 @@ jobs:
       # keeps their objects; restore the newest compiler cache for this pinned
       # toolchain, including main's warm cache.
       - name: Restore compiler cache
+        id: ccache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/gufo-ccache
@@ -90,18 +91,18 @@ jobs:
             ${{ env.CCACHE_PREFIX }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock') }}-
             gufo-package-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock') }}-
 
+      # Only main saves compiler caches: copies in pull requests' scopes would
+      # push the repository past its limit, and GitHub evicts main's.
+      - name: Snapshot restored compiler cache
+        continue-on-error: true
+        if: github.event_name != 'pull_request' && matrix.variant != 'checked'
+        run: python3 tools/ci/cache_growth.py snapshot /tmp/gufo-ccache "$RUNNER_TEMP/cache-growth.json"
+
       - name: Prepare compiler cache
         run: |
           mkdir -p /tmp/gufo-ccache
           chmod -R a+rwX /tmp/gufo-ccache
           chmod 1777 /tmp/gufo-ccache
-
-      # A pull request saves its compiler cache only when the build added at
-      # least 32 MiB to it; otherwise it keeps no duplicate of main's cache.
-      - name: Snapshot restored compiler cache
-        continue-on-error: true
-        if: github.event_name == 'pull_request' && matrix.variant != 'checked'
-        run: python3 tools/ci/cache_growth.py snapshot /tmp/gufo-ccache "$RUNNER_TEMP/cache-growth.json"
 
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
@@ -214,6 +215,34 @@ jobs:
           python3 tools/ci/linux_artifact.py pack --package result-checked \
             --revision "$EXPECTED_REVISION" --output linux-artifacts/checked
 
+      # Cachix may serve main's package, and then the build above compiles
+      # nothing: a compiler cache that is missing, or half full from a
+      # cancelled run, would stay so. The marker names the flake.lock whose
+      # package the cache holds in full.
+      - name: Complete the compiler cache
+        id: refill
+        if: matrix.variant == 'release' && github.ref == 'refs/heads/main' && env.OWN_REVISION == 'true'
+        # The package itself is fine; the nightly cache report tells when the
+        # cache stays missing.
+        continue-on-error: true
+        timeout-minutes: 40
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          marker=/tmp/gufo-ccache/complete lock=$(sha256sum flake.lock)
+          if [[ -f $marker && $(< "$marker") == "$lock" ]]; then
+            exit 0
+          fi
+          # Without room to save the result, every push would build it again.
+          if [[ $(python3 tools/ci/main_caches.py room "$CCACHE_PREFIX-") != save=true ]]; then
+            exit 0
+          fi
+          nix build --impure --file tools/ci/linux-cache-seed.nix \
+            --no-link --print-build-logs --cores 4 --max-jobs 1
+          echo "$lock" > "$marker"
+          echo "completed=true" >> "$GITHUB_OUTPUT"
+
       # Every test target of the checked configuration, so a GPU test that no
       # hosted job runs still has to compile. A cold compiler cache compiles
       # about 1400 targets, past the package steps' limit.
@@ -244,25 +273,53 @@ jobs:
             echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Save NPU designs
+      # main saves when its build added at least 32 MiB or dropped as much
+      # that no build used for two days; otherwise the entry it restored
+      # stays. A build served by Cachix changes neither.
+      - name: Measure compiler cache growth
+        continue-on-error: true
+        id: growth
+        if: >-
+          always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' &&
+          matrix.variant != 'checked' && env.OWN_REVISION == 'true'
+        run: >-
+          python3 tools/ci/cache_growth.py check /tmp/gufo-ccache "$RUNNER_TEMP/cache-growth.json"
+          --min-mib ${{ steps.refill.outputs.completed == 'true' && '0' || '32' }}
+          --cap-for "$CCACHE_PREFIX-" >> "$GITHUB_OUTPUT"
+
+      - name: Check for room to save NPU designs
+        id: npu-room
         if: always() && steps.npu-export.outputs.ready == 'true'
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/ci/main_caches.py room gufo-npu-designs-v2- >> "$GITHUB_OUTPUT"
+
+      - name: Save NPU designs
+        if: always() && steps.npu-export.outputs.ready == 'true' && steps.npu-room.outputs.save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/gufo-npu-designs
           key: ${{ steps.npu.outputs.key }}
 
-      # An empty result, such as from a failed measurement, saves.
-      - name: Measure compiler cache growth
+      - name: Check for room to save the compiler cache
+        id: room
+        if: always() && steps.growth.outcome == 'success' && steps.growth.outputs.save == 'true'
         continue-on-error: true
-        id: growth
-        if: always() && github.event_name == 'pull_request' && matrix.variant != 'checked'
-        run: python3 tools/ci/cache_growth.py check /tmp/gufo-ccache "$RUNNER_TEMP/cache-growth.json" >> "$GITHUB_OUTPUT"
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/ci/main_caches.py room "$CCACHE_PREFIX-" >> "$GITHUB_OUTPUT"
 
+      # Saved even when a build fails, is cancelled or times out, so a cold run
+      # seeds the next one. Only a build of main's own revision may save under
+      # main.
       - name: Save compiler cache
         if: >-
-          always() && matrix.variant != 'checked' &&
-          (github.event_name == 'pull_request' && steps.growth.outputs.save != 'false' ||
-          github.event_name != 'pull_request' && env.OWN_REVISION == 'true')
+          always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' &&
+          matrix.variant != 'checked' && env.OWN_REVISION == 'true' &&
+          steps.growth.outputs.save == 'true' && steps.room.outputs.save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/gufo-ccache

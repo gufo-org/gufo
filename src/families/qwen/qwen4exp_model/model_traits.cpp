@@ -53,6 +53,10 @@ float ModelTraits::MtpAloneDropProbability() const noexcept {
   return 0.0F;
 }
 
+const MtpSurvival* ModelTraits::mtp_survival() const noexcept {
+  return nullptr;
+}
+
 LoraSites ModelTraits::TextLoraSites() const noexcept {
   return {};
 }

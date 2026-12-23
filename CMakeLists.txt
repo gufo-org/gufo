@@ -771,9 +771,10 @@ add_library(gufo_http STATIC
   src/serving/api/audio_asr_api.cpp
   src/serving/audio/asr_service.cpp
   src/serving/api/embeddings_api.cpp
-  src/serving/embed/embedding_service.cpp
+  src/serving/embed/cpp/embed_service.cpp
+  src/serving/embed/cpp/embedding_service.cpp
   src/serving/api/rerank_api.cpp
-  src/serving/embed/rerank_service.cpp
+  src/serving/embed/cpp/rerank_service.cpp
   src/serving/api/media_api.cpp
   src/serving/media/media_jobs.cpp
   src/serving/media/media_service.cpp
@@ -805,13 +806,13 @@ target_link_libraries(gufo_http PUBLIC gufo_logging gufo_ext_runtime gufo_core g
 add_library(gufo_serve_launch STATIC
   src/serving/launch/serve_launch.cpp
   src/serving/launch/serve_process.cpp
+  src/serving/launch/serve_host/cpp/serve_host.cpp
   src/serving/text/text_serve_launch.cpp
   src/serving/audio/speech_serve_launch.cpp
   src/serving/vision/image_serve_launch.cpp
   src/serving/vision/video_serve_launch.cpp
   src/serving/media/media_serve_launch.cpp
-  src/serving/embed/embedding_serve_launch.cpp
-  src/serving/embed/rerank_serve_launch.cpp
+  src/serving/embed/cpp/embed_serve_launch.cpp
   src/serving/decision/decision_serve_launch.cpp)
 target_link_libraries(gufo_serve_launch PUBLIC gufo_http gufo_serving
   gufo_diagnostics gufo_logging gufo_core)
@@ -1341,6 +1342,14 @@ endfunction()
   add_test(NAME embedding_metrics_test COMMAND embedding_metrics_test)
   set_tests_properties(embedding_metrics_test PROPERTIES
     LABELS "cpu;server;http;correctness" TIMEOUT 30)
+
+  gufo_add_test(embed_scenario_test
+    SOURCES tests/serving/embed/embed_scenario_test.cpp
+    LIBS gufo_serve_launch
+    LABELS cpu server http correctness
+    TIMEOUT 30)
+  target_compile_definitions(embed_scenario_test PRIVATE
+    GUFO_EMBED_SCENARIOS="${PROJECT_SOURCE_DIR}/tests/serving/embed/embed_scenarios.golden")
 
   add_executable(metrics_golden_test tests/serving/metrics/metrics_golden_test.cpp)
   target_link_libraries(metrics_golden_test PRIVATE gufo_http)

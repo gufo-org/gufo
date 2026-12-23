@@ -296,7 +296,9 @@ def render_models(args, plan, summary):
               if phases[key] and phases[key].get('revisions') == {
                   'base': plan['base'], 'head': plan['head']} else 'missing' for key in expected}
     state, description = 'success', f'{len(expected)} selected models passed correctness and speed checks'
-    if expected - untimed and all(speeds[key] == 'observations' for key in expected - untimed):
+    if expected and all(model.get('gpu_tests_only') for model in plan['models']):
+        description = f'GPU tests passed on {len(expected)} selected models; no suites or speed checks needed'
+    elif expected - untimed and all(speeds[key] == 'observations' for key in expected - untimed):
         description = f'{len(expected)} selected models passed; timing observations retained'
     if args.authorize != 'success':
         state, description = 'error', 'Authorization or planning failed'
@@ -340,6 +342,8 @@ def render_models(args, plan, summary):
         model_rows = [row for row in rows if row['profile'].split('/')[0] == key]
         if model_rows:
             lines += [''] + group_table(model_rows) + failure_details(model_rows)
+        elif selection.get('gpu_tests_only'):
+            lines += ['', 'Only GPU tests: the change touches their sources, not the model or its server.']
         else:
             lines += ['', '⚠️ Correctness results are missing.']
         lines += ctest_section(item, selection)
@@ -347,7 +351,9 @@ def render_models(args, plan, summary):
             lines += ['', '⚠️ ' + short(limitation, 500)]
         if item.get('error'):
             lines += ['', 'Runner: ' + short(item['error'], ERROR_CHARS)]
-        if key in untimed:
+        if selection.get('gpu_tests_only'):
+            pass
+        elif key in untimed:
             lines += ['', 'Speed is not compared for this model: its checks have no timing arms.']
         elif phases[key] and phases[key].get('phases'):
             checks = phases[key].get('timing_checks')

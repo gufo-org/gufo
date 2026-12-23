@@ -39,7 +39,8 @@ def jobs(plan, shard_id=None):
     """(selection, correctness groups, run timing, run GPU tests) per model; a shard runs only its part."""
     if shard_id is None:
         return [(selection, [group for group in plan['groups'] if group['profile'].split('/')[0] == selection['id']],
-                 selection['category'] != 'loom' and not selection.get('new'), bool(selection.get('ctest')))
+                 selection['category'] != 'loom' and not selection.get('new') and not selection.get('gpu_tests_only'),
+                 bool(selection.get('ctest')))
                 for selection in plan['models']]
     shard = next((row for row in plan.get('shards', []) if row['id'] == shard_id), None)
     if shard is None:
@@ -148,6 +149,10 @@ def execute(plan, binary, baseline, assets_path, output, report, logs, shard_id=
                                             if field in row} for row in observed['tests']]}
                 if observed.get('error'):
                     item['ctest']['error'] = observed['error']
+                elif (selection.get('gpu_tests_only') and observed['status'] == 'passed'
+                      and not any(row['status'] == 'passed' for row in observed['tests'])):
+                    # Nothing else checks this model, so skipped tests are no evidence.
+                    item['ctest'].update(status='error', error='Every selected GPU test was skipped')
                 write(report / (key + '.ctest.json'), observed)
             except Exception:
                 item['ctest'] = {'labels': selection['ctest']['labels'], 'status': 'error',

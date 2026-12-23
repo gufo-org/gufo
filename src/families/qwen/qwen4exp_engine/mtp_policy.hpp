@@ -27,6 +27,16 @@ inline constexpr float kMtpAloneGateProbability = 0.75F;
 /// expected accepted token returns.
 inline constexpr float kMtpBatchDropProbability = 0.6F;
 
+/// `fit`'s survival chance of a proposal the head gives `confidence`.
+[[nodiscard]] inline float MtpSurvivalProbability(const MtpSurvival& fit,
+                                                  float confidence,
+                                                  bool first) noexcept {
+  const float p = std::clamp(confidence, 1e-6F, 1.0F - 1e-6F);
+  const float z = fit.bias + fit.slope * std::log(p / (1.0F - p)) +
+                  (first ? fit.first : 0.0F);
+  return 1.0F / (1.0F + std::exp(-z));
+}
+
 // After two unverified drafts, a different continuation of their pair
 // from every occurrence in the prompt can signal a stray branch. Ignore
 // ambiguous pairs and the answer itself: fields in repeated records vary.
@@ -69,7 +79,9 @@ struct MtpLengthState {
   std::uint32_t failed_depths{0};
 };
 
-enum class MtpBackoff { kDefault, kSoloGreedy, kPlannedGreedy };
+/// When persistent misses return a session to AR decoding. kPatient has
+/// kSoloGreedy's threshold for any request priced at one session.
+enum class MtpBackoff { kDefault, kSoloGreedy, kPlannedGreedy, kPatient };
 
 // Length depends on committed acceptance history, never request timings.
 // Only the first rejected draft is an observed failure; its unverified tail
@@ -149,7 +161,8 @@ public:
       // history. A brief dip can otherwise suppress an entire easy span.
       // Alone, keep probing down to half the break-even acceptance rate
       // for one draft; persistent misses still trigger the full AR interval.
-      if (backoff == MtpBackoff::kSoloGreedy) {
+      if (backoff == MtpBackoff::kSoloGreedy ||
+          backoff == MtpBackoff::kPatient) {
         const auto costs = MtpCycleCosts(*costs_, context, 1);
         const float extra = (costs[1] - costs[0]) / costs[0];
         if (Probability(0) > 0.5F * extra)

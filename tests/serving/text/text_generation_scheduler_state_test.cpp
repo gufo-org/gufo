@@ -438,6 +438,95 @@ TEST_CASE("TestTokenLogprobs") {
   }
 }
 
+TEST_CASE("TestBackendRefusesWhatTheRunnerCannotHonor") {
+  auto control = std::make_shared<FakeControl>();
+  control->refuses_controls = true;
+  gufo::server::InferenceBackend backend;
+  std::string error;
+  Expect(backend.load(std::make_shared<FakeRunner>(control), &error), error);
+  gufo::sampling::SamplingConfig server;
+  server.min_p = 0.05F;
+  server.repeat_penalty = 1.1F;
+  backend.set_sampling_defaults(0, server,
+                                gufo::sampling::SamplingOverrides::All());
+  const auto refused = [&](const gufo::sampling::SamplingConfig& sampling) {
+    std::size_t count = 0;
+    const auto attempt = [&](auto call) {
+      try {
+        call();
+      } catch (const std::invalid_argument& failure) {
+        count += std::string_view(failure.what()) == "no such control" ? 1 : 0;
+      }
+    };
+    gufo::ext::ChatRequest request;
+    request.messages.emplace_back(gufo::ext::ChatRole::kUser, "Hi");
+    attempt([&] { (void)backend.chat(request, 1, sampling, {}, {}); });
+    attempt([&] { (void)backend.start_chat(request, 1, sampling, {}, false); });
+    attempt([&] {
+      (void)backend.complete("Hi", 1, sampling, {}, {}, "", {}, true, true,
+                             true);
+    });
+    attempt([&] {
+      (void)backend.start_complete("Hi", 1, sampling, {}, false, false, "", {},
+                                   false, true, true, true, {});
+    });
+    return count;
+  };
+  Expect(refused(server) == 0, "the server's own defaults refuse nothing");
+  auto request = server;
+  request.min_p = 0.2F;
+  Expect(refused(request) == 4, "min_p set by a request is refused everywhere");
+  request = server;
+  request.presence_penalty = 0.5F;
+  Expect(refused(request) == 4, "so is a penalty");
+
+  // Token counts and rendered prompts refuse what chat() refuses.
+  gufo::ext::ChatRequest format;
+  format.messages.emplace_back(gufo::ext::ChatRole::kUser, "Hi");
+  std::size_t count = 0;
+  const auto attempt = [&](auto call) {
+    try {
+      call();
+    } catch (const std::invalid_argument& failure) {
+      count += std::string_view(failure.what()) == "no such control" ? 1 : 0;
+    }
+  };
+  attempt([&] { (void)backend.count_chat_tokens(format); });
+  attempt([&] { (void)backend.render_chat_prompt(format); });
+  Expect(count == 0, "a plain request is counted and rendered");
+  format.response_format = gufo::sampling::JsonConstraint::Object();
+  attempt([&] { (void)backend.count_chat_tokens(format); });
+  attempt([&] { (void)backend.render_chat_prompt(format); });
+  Expect(count == 2, "an unsupported format is refused there too");
+}
+
+TEST_CASE("TestRawCompletionDefaultsFollowTheServerThinkingMode") {
+  // The routes resolve a raw completion's defaults for the server's thinking
+  // mode, so a preset that differs by mode must not look set by the request.
+  auto control = std::make_shared<FakeControl>();
+  control->refuses_controls = true;
+  gufo::sampling::TextSamplingValues on;
+  auto off = on;
+  off.presence_penalty = 1.5F;
+  control->sampling_defaults =
+      gufo::sampling::TextSamplingDefaults{on, on, off};
+  gufo::server::InferenceBackend backend;
+  std::string error;
+  Expect(backend.load(std::make_shared<FakeRunner>(control), &error), error);
+  backend.set_reasoning_defaults({.enabled = false});
+  const auto sampling = backend.sampling_defaults().Resolve(false);
+  Expect(sampling.presence_penalty == 1.5F, "the preset applies");
+  bool refused = false;
+  try {
+    (void)backend.complete("Hi", 1, sampling, {}, {}, "", {}, true, true, true);
+    (void)backend.start_complete("Hi", 1, sampling, {}, false, false, "", {},
+                                 false, true, true, true, {});
+  } catch (const std::invalid_argument&) {
+    refused = true;
+  }
+  Expect(!refused, "the server's own preset refuses nothing");
+}
+
 #if defined(ENGINE_ENABLE_HIP)
 TEST_CASE("TestBackendPreservesModelSamplingPreset") {
   using gufo::sampling::TextModelPreset;

@@ -138,11 +138,8 @@ def write_json(path, value):
     temporary.replace(path)
 
 
-def execution_coverage(directory, requested, defaults=None):
-    """Verify the loaded mode and actual draft work, including after restart.
-    `defaults` are the server's sampling overrides (sampling_overrides)."""
-    defaults = defaults or {}
-    greedy_default = defaults.get("temperature") == 0 or defaults.get("top_k") == 1
+def execution_coverage(directory, requested):
+    """Verify the loaded mode and actual draft work, including after restart."""
     logs = [directory / "server.log"]
     if (directory / "server-restarted.log").is_file():
         logs.append(directory / "server-restarted.log")
@@ -168,11 +165,9 @@ def execution_coverage(directory, requested, defaults=None):
             p, a = metrics.get("draft_tokens"), metrics.get("draft_tokens_accepted")
             if type(p) is not int or type(a) is not int or not 0 <= a <= p:
                 raise ValueError(f"{path.name}: missing/invalid speculative counters")
-            # Without a drafter, only a greedy constrained request's grammar
-            # forced tokens are verified (#1774).
-            greedy = row.get("greedy")
-            forced = forced_spans and row.get("constrained") and (
-                greedy if greedy is not None else greedy_default)
+            # Without a drafter, only a constrained request's grammar forced
+            # tokens are verified (#1774).
+            forced = forced_spans and row.get("constrained")
             if requested == "off" and p and not forced:
                 raise ValueError(f"{path.name}: AR request executed speculative drafts")
             proposed += p
@@ -585,7 +580,7 @@ def main():
                         else "failed")
     try:
         join_server_timings(output)
-        report["execution"] = execution_coverage(output, speculative, overrides)
+        report["execution"] = execution_coverage(output, speculative)
         if ("metrics" in selected and through_suite != "metrics"
                 and report["suites"]["metrics"]["status"] == "passed"):
             from server_metrics import validate_metrics_report

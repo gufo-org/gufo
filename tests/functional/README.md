@@ -371,19 +371,59 @@ timing baseline.
 
 `devlab_plan.py` selects owners per path using reviewed priority rules in
 `devlab.json`, then uses `impact.py` for each selected LLM's affected suites.
-Selections from separate paths are combined:
+Selections from separate paths are combined ([path rules](#path-rules)):
 
 | Changes | Automatic model coverage |
 | --- | --- |
 | Shared LLM behavior, cache, sampling | Every LLM: Flash-Next Q4/DFlash2, Qwen27 Q4/DFlash2; DeepSeek V4.1/DSpark on the full tier |
 | Shared Qwen chat template or vision | Flash-Next Q4/DFlash2 and Qwen27 Q4/DFlash2; DeepSeek V4.1 renders its own template, and hosted `openai_chat_test` covers the shared JSON-fallback tool parser |
-| Shared Qwen tokenizer or control tokens | Flash-Next Q4/DFlash2, Qwen27 Q4/DFlash2, the Qwen-Image representative and every TTS model |
+| Shared Qwen tokenizer or control tokens | Flash-Next Q4/DFlash2, Qwen4-35B-A3B Q4, Qwen27 Q4/DFlash2, the Qwen-Image representative, Qwen3-Reranker and every TTS model |
+| Shared Qwen kernels (`kernels/`, `hip_common/`) | Flash-Next Q4/DFlash2, Qwen4-35B-A3B Q4, Qwen27 Q4/DFlash2, every TTS model and YuE2 |
+| Eager Qwen layer (`eager/`) | The Qwen-Image representative, every TTS model and YuE2 |
+| Other shared Qwen code (`src/families/qwen/`) | Flash-Next Q4/DFlash2, Qwen4-35B-A3B Q4 and Qwen27 Q4/DFlash2 |
 | Private Qwen27, Flash-Next or DeepSeek implementation | That model |
-| Embedding, ASR or TTS code | Every model in the category, NPU variants included |
+| Embedding, ASR or TTS code, its serving directory and its `src/ext/` contract | Every model in the category, NPU variants included |
+| Reranker code, serving and contract | Qwen3-Reranker |
+| Two-machine (TP=2) serving, cache event routes | Flash-Next Q4/DFlash2: one device never runs them, so it checks the single-machine path beside them |
+| Extension manager (`gufo extension`, `gufo model`) | Qwen3-ASR, the quickest model: every command reads the extension store at startup |
 | Image generation code | Qwen-Image-2.1-Turbo smoke; both image models in the full tier |
 | YuE2 or the shared media jobs and audio-generation capability | YuE2-3B music suite |
-| Shared infrastructure or unmapped paths | Every model above |
-| Documentation or H3-only paths | No GPU job in this workflow |
+| Sources of the core GPU tests (`tests/runtime/hip/`, `mem/`, `cache/`, ...) | The `core-gpu` tests on Flash-Next's job, without suites, speed checks or weights |
+| Helpers of the models' GPU tests (`tests/support/`) | The GPU tests of Flash-Next, Qwen27 and EmbeddingGemma 2, without suites |
+| Shared infrastructure (shared API, launch and extension code, public headers with code, build and Cargo files) or unmapped paths | Every LLM, embedding, ASR and TTS model and the image representative; DeepSeek V4.1 on the full tier |
+| Hosted tests, tools, schemas, examples and repository configuration | No GPU job in this workflow |
+| Documentation, video, decision or H3-only paths | No GPU job in this workflow |
+
+### Path rules
+
+A rule in `devlab.core.json` or a model's `functional/devlab.json` names path
+patterns, a priority and the owners (models or categories) they select. `*`
+also matches `/`. The highest matching priority applies, and equal priorities
+contribute a union:
+
+| Priority | Rules |
+| --- | --- |
+| 5 | Defaults that select nothing: documentation and the `hosted-only` trees |
+| 10 | Shared code: every category, or the core GPU tests |
+| 15 | A serving directory: its categories |
+| 20 | One model or category; the Qwen family default; exceptions inside a directory |
+| 30 | Parts of the Qwen family with other users, and the Devlab runner itself |
+
+A path without a rule selects every category, so a new file is never missed.
+`tools/ci/check-devlab-rules.py` (hosted CI and `nix flake check`) then asks for
+a rule: it fails on a tracked file no rule matches, on a file that selects an
+LLM without a rule in `impact.json`, and on a pattern that matches no file.
+Prefer a directory pattern, and the wider owner when in doubt. A file belongs in
+`hosted-only` only if no Devlab server or runner uses it. After editing a rule,
+run:
+
+```sh
+python3 tools/ci/generate-infrastructure.py --write
+python3 tools/ci/check-devlab-rules.py
+```
+
+A rule with `"gpu_tests_only": true` runs only its owners' CTest groups that name
+it: no suites or speed checks, and no weights when those tests need none.
 
 Models listed under `disabled` in `devlab.core.json`, with a reason, are left
 out of the plan and named in the report. Remove the entry to restore the model.
@@ -472,9 +512,9 @@ first model in id order. The groups and their gating:
 
 | Label | Job | Rules |
 |---|---|---|
-| `core-gpu` | `flash-next-q4` | `shared-infrastructure`, `shared-text`, unmapped paths |
+| `core-gpu` | `flash-next-q4` | `shared-infrastructure`, `shared-text`, `text-serving`, `text-optional-features`, `core-gpu-tests`, `gpu-test-support`, unmapped paths |
 | `qwen4exp-kernels` | `flash-next-q4`; `qwen27-q4` for the shared Qwen kernels | `shared-qwen4exp`; `shared-qwen-kernels` |
-| `<model>-gpu` | the model's job | the model's own rules (`private-qwen27`, `embedding`, ...) |
+| `<model>-gpu` | the model's job | the model's own rules (`private-qwen27`, `embedding`, ...); `shared-qwen` for the three Qwen LLMs, `shared-qwen-eager` for Qwen-Image |
 | `qwen38-flash-next-gpu-slow`, `qwen27b-gpu-slow`, `deepseek41flash-gpu-slow` | the model's job | none: release runs only |
 
 Tests that always skip under CTest (they need command-line arguments or an

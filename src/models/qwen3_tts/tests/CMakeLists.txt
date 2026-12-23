@@ -69,9 +69,11 @@ endif()
 
 gufo_add_test(qwen3_tts_synthesis_hip_test
   SOURCES synthesis_hip_test.cpp
-  LIBS gufo_qwen3_tts gufo_qwen3_tts_hip
+  LIBS gufo_qwen3_tts gufo_qwen3_tts_hip gufo_test_source_path
   LABELS hip gpu models qwen3-tts quality external-model slow qwen3-tts-gpu
   SKIP_RETURN_CODE 77)
+target_compile_definitions(qwen3_tts_synthesis_hip_test PRIVATE
+  GUFO_QWEN3_TTS_SPEECH_FIXTURES="${PROJECT_SOURCE_DIR}/tests/functional/fixtures/audio")
 
 gufo_add_test(qwen3_tts_speech_decoder_hip_test
   SOURCES speech_decoder_hip_test.cpp

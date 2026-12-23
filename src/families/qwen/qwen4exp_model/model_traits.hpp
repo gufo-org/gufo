@@ -65,6 +65,24 @@ struct MtpCostTable {
   float sampled_subset[3][8];
 };
 
+/// The chance that a neural MTP proposal survives verification, given that
+/// the proposals before it did: logistic(bias + slope * logit(p) + first on
+/// the chain's first proposal), p the draft head's probability of its best
+/// token before any sampling control. Their product along the chain is its
+/// reach. The chain does not verify a later proposal whose reach is below
+/// `verify`, and ends after one whose reach is below `draft`. Beside other
+/// requests a row costs more of what the pass returns: a sampled request
+/// without a seed then takes `batch_verify` and `batch_draft`.
+struct MtpSurvival {
+  float bias;
+  float slope;
+  float first;
+  float verify;
+  float draft;
+  float batch_verify;
+  float batch_draft;
+};
+
 /// A model's DFlash2 cycle costs on gfx1151, in milliseconds, and its
 /// drafter's acceptance priors (dflash2_policy.hpp chooses verification
 /// widths with them). Fixed, never request timings: a seeded sampled request
@@ -77,6 +95,9 @@ struct Dflash2PolicyTable {
   /// sessions.
   std::array<double, 9> base;
   std::array<double, 3> slope;
+  /// What a pass of several sessions adds each time its rows pass a multiple
+  /// of eight, where its launches split.
+  double step = 0;
   /// The drafter's pass over one session's block, and each further
   /// session's.
   double draft;
@@ -186,6 +207,11 @@ public:
   /// below this and an earlier proposal remains. Default 0: every chain keeps
   /// its final proposal.
   [[nodiscard]] virtual float MtpAloneDropProbability() const noexcept;
+
+  /// The survival fit that ends the chains of sampled requests and of a
+  /// greedy request decoding alone, in place of their fixed gates. Default
+  /// null: the fixed gates.
+  [[nodiscard]] virtual const MtpSurvival* mtp_survival() const noexcept;
 
   /// The projections request adapters may target. Default: none; a model
   /// opts in once its routes are qualified with adapters.

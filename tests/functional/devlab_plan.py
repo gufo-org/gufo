@@ -14,9 +14,10 @@ from devlab_models import HERE, registry
 def timing_checks(model, reasons):
     paths = [reason['path'] for reason in reasons if reason['path']]
     build = any(path.startswith(('cmake/', '.devops/')) or path in
-                ('CMakeLists.txt', 'CMakePresets.json', 'flake.nix', 'flake.lock') for path in paths)
+                ('CMakeLists.txt', 'CMakePresets.json', 'flake.nix', 'flake.lock', 'Cargo.toml', 'Cargo.lock',
+                 'rust-toolchain.toml', 'extensions.lock') for path in paths)
     # A model's own tests (src/models/<model>/tests/) are harness, not production.
-    production = [path for path in paths if path.startswith('src/') and '/tests/' not in path]
+    production = [path for path in paths if path.startswith(('src/', 'include/')) and '/tests/' not in path]
     unknown = any(reason['rule'] == 'unmapped-conservative-fallback' for reason in reasons)
     if not production and not build and not unknown:
         return []  # Harness-only changes still measure every phase, without gating unrelated noise.
@@ -55,6 +56,13 @@ def curated(planned, suites):
 
 
 FALLBACK_RULE = 'unmapped-conservative-fallback'
+
+
+def matching_rules(path, rules):
+    """The rules of the highest priority that match the path; empty for an unmapped path."""
+    matches = [rule for rule in rules if any(fnmatch.fnmatchcase(path, pattern) for pattern in rule['paths'])]
+    priority = max((rule['priority'] for rule in matches), default=None)
+    return [rule for rule in matches if rule['priority'] == priority]
 
 
 def validate_ctest(data):
@@ -116,10 +124,7 @@ def select(paths, data, tier='pr', ar=False, benchmark=False, base_models=None):
     for path in sorted(set(paths)):
         if PurePosixPath(path).is_absolute() or '..' in PurePosixPath(path).parts:
             raise ValueError('Expected repository-relative path: ' + path)
-        matches = [rule for rule in data['rules'] if any(
-            fnmatch.fnmatchcase(path, pattern) for pattern in rule['paths'])]
-        priority = max((rule['priority'] for rule in matches), default=-1)
-        rules = [rule for rule in matches if rule['priority'] == priority] if matches else [
+        rules = matching_rules(path, data['rules']) or [
             {'id': FALLBACK_RULE, 'owners': list(data['representatives'])}]
         resolutions.append({'path': path, 'rules': [rule['id'] for rule in rules]})
         for rule in rules:
@@ -147,18 +152,21 @@ def select(paths, data, tier='pr', ar=False, benchmark=False, base_models=None):
     # only keeps image generation to one smoke-tested representative on PRs.
     result = {'schema': 2, 'tier': tier, 'suite_tier': 'full', 'paths': resolutions, 'models': [], 'groups': [],
               'deferred': [], 'release_only': [], 'out_of_scope': [], 'obligations': [],
-              'disabled': disabled, 'scope': sorted(selected), 'benchmark': benchmark,
+              'disabled': disabled, 'scope': [], 'benchmark': benchmark,
               'timing_qualification': 'paired main/candidate server phases; no averaging across requests'}
     claimed = set()
+    gpu_tests_only = {rule['id'] for rule in data['rules'] if rule.get('gpu_tests_only')}
     for key, reasons in sorted(selected.items()):
         model = data['models'][key]
+        # Paths of a gpu_tests_only rule run the model's GPU tests, never its suites or timing arms.
+        suite_reasons = [reason for reason in reasons if reason['rule'] not in gpu_tests_only]
         new = None
         if base_models is not None and key not in base_models:
             new = 'not on the base revision: no main server to time against'
         elif base_models is not None and base_models[key].get('mode') != model.get('mode'):
             new = f"{model['mode']} replaces the base revision's {base_models[key].get('mode')}: no main server to time against"
         result['models'].append({'id': key, 'category': model['category'], 'reasons': reasons,
-                                 'timing_checks': [] if new else timing_checks(model, reasons)})
+                                 'timing_checks': [] if new else timing_checks(model, suite_reasons)})
         if new:
             result['models'][-1]['new'] = new
         # The model's CTest labels (GPU tests from the checked package) run, one
@@ -169,10 +177,15 @@ def select(paths, data, tier='pr', ar=False, benchmark=False, base_models=None):
             reason['rule'] in group['rules'] for reason in reasons)], claimed)
         if chosen:
             result['models'][-1]['ctest'] = chosen
+        if not suite_reasons:
+            result['models'][-1]['gpu_tests_only'] = True
+            if not chosen:  # Another selected model already runs these labels.
+                result['models'].pop()
+            continue
         if model['category'] == 'llm':
             modes = [model['mode']] + (['off'] if ar else [])
             profiles = [key + '/' + mode for mode in modes]
-            affected = [reason['path'] for reason in reasons if reason['path']]
+            affected = [reason['path'] for reason in suite_reasons if reason['path']]
             # Benchmark-only dispatches still receive a bounded correctness plan.
             if not affected:
                 affected = ['src/models/qwen38_flash_next/engine.cpp']
@@ -195,6 +208,7 @@ def select(paths, data, tier='pr', ar=False, benchmark=False, base_models=None):
                       'music': ['music-http'], 'loom': ['loom-smoke']}[model['category']]
             result['groups'].append({'profile': key + ('/npu' if model.get('npu') else '/native'),
                                      'configuration': 'standard', 'settings': {}, 'suites': suites})
+    result['scope'] = [model['id'] for model in result['models']]
     return result
 
 
@@ -250,6 +264,8 @@ def units(plan, table, budget, isolation):
             rows.append({'label': key + '-ctest', 'pool': key if selection['category'] == 'llm' else 'services',
                          'seconds': ctest_cost(table, key, selection['ctest']['labels']),
                          'part': {'model': key, 'groups': [], 'timing': False, 'ctest': True}})
+        if selection.get('gpu_tests_only'):
+            continue
         groups = [group for group in plan['groups'] if group['profile'].split('/')[0] == key]
         if selection['category'] != 'llm':
             # One service command runs every suite; its timing arms follow on the same device.

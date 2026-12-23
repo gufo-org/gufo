@@ -450,6 +450,7 @@ def generate_impact_registry(root: Path, manifests: List[Dict[str, Any]]) -> str
         "documentation",
         "qualification-metadata",
         "shared-runtime",
+        "shared-serving",
         "build-and-toolchain",
         "qwen27-runtime",
         "flash-next-runtime",

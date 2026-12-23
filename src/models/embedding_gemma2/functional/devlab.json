@@ -30,7 +30,8 @@
             "embedding-gemma2-gpu"
           ],
           "rules": [
-            "embedding"
+            "embedding",
+            "gpu-test-support"
           ],
           "environment": {
             "GUFO_MODELS_DIR": "store"
@@ -56,8 +57,9 @@
         "tools/models/embedding_gemma2/**",
         "src/serving/*/embedding*",
         "src/protocol/embedding_request/**",
-        "src/cli/embedding*",
-        "tests/functional/embedding*"
+        "src/cli/dispatch/src/serve/embedding*",
+        "tests/functional/embedding*",
+        "src/ext/embeddings.hpp"
       ],
       "owners": [
         "embedding",

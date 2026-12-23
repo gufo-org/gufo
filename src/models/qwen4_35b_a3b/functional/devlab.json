@@ -92,7 +92,8 @@
             "qwen4-35b-a3b-gpu"
           ],
           "rules": [
-            "private-qwen4-35b-a3b"
+            "private-qwen4-35b-a3b",
+            "shared-qwen"
           ],
           "environment": {
             "GUFO_MODELS_DIR": "store"

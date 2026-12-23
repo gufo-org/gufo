@@ -249,6 +249,7 @@
               "tools/gufo"
             ];
             files = [
+              "tests/functional/fixtures/audio/clear-english-voice.wav"
               "tests/tools/benchmarks_test.py"
               "tools/ci/check-benchmarks.py"
             ];
@@ -474,6 +475,26 @@
             mkdir -p $out
             python3 tools/ci/check-docs.py --root "$src"
             echo "PASS: Documentation check clean" > $out/result.txt
+          '';
+
+          devlabRulesCheck = pkgsSys.runCommand "check-devlab-rules" {
+            nativeBuildInputs = [ pkgsSys.python3 ];
+            src = self;
+          } ''
+            cd "$src"
+            mkdir -p $out
+            python3 -B tools/ci/check-devlab-rules.py
+            echo "PASS: Every tracked file has a Devlab rule" > $out/result.txt
+          '';
+
+          cacheWorkflowsCheck = pkgsSys.runCommand "check-cache-workflows" {
+            nativeBuildInputs = [ pkgsSys.python3 ];
+            src = self;
+          } ''
+            cd "$src"
+            mkdir -p $out
+            python3 -B tests/tools/cache_workflows_test.py
+            echo "PASS: Workflows follow the cache budget" > $out/result.txt
           '';
 
           benchmarksCheck = pkgsSys.runCommand "check-benchmarks" {
@@ -785,6 +806,8 @@
           static-analysis = staticAnalysisCheck;
           dependency-inventory = dependencyInventoryCheck;
           docs = docsCheck;
+          devlab-rules = devlabRulesCheck;
+          cache-workflows = cacheWorkflowsCheck;
           benchmarks = benchmarksCheck;
           h3-manifest = h3ManifestCheck;
           h3-quality = h3QualityCheck;

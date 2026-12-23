@@ -177,6 +177,27 @@ struct InferenceBackend::Impl {
         throw std::invalid_argument("lora entry 0: no registered adapters");
       return {};
     }
+    /// Refuses a request the runner cannot honor, before any of its work. The
+    /// server's own sampling defaults, which depend on the thinking mode,
+    /// never refuse one.
+    void RequireSupported(const ChatRequest& request,
+                          sampling::SamplingConfig sampling,
+                          std::optional<bool> thinking) const {
+      const auto defaults = sampling_defaults.Resolve(thinking);
+      const sampling::SamplingConfig neutral;
+      const auto keep_own = [&](auto field) {
+        if (sampling.*field == defaults.*field)
+          sampling.*field = neutral.*field;
+      };
+      keep_own(&sampling::SamplingConfig::min_p);
+      keep_own(&sampling::SamplingConfig::repeat_penalty);
+      keep_own(&sampling::SamplingConfig::frequency_penalty);
+      keep_own(&sampling::SamplingConfig::presence_penalty);
+      if (const auto reason =
+              scheduler->runner().UnsupportedReason(request, sampling);
+          !reason.empty())
+        throw std::invalid_argument(reason);
+    }
     std::string model_id;
     std::vector<std::string> extra_model_ids;
     SamplingDefaults sampling_defaults;
@@ -1296,6 +1317,8 @@ InferenceBackend::Result InferenceBackend::complete(
     return {};
   }
   auto selection = state->Admit({});
+  state->RequireSupported({}, sampling_config,
+                          state->reasoning_defaults.enabled);
   auto prompt_tokens = state->scheduler->runner().Tokenize(prompt);
   return impl_->GenerateScheduled(
       state, std::move(prompt_tokens), request_start, max_tokens,
@@ -1322,6 +1345,7 @@ InferenceBackend::Result InferenceBackend::Impl::Chat(
     const sampling::SamplingConfig& sampling_config,
     const CancellationCheck& is_cancelled, const TokenCallback& on_token) {
   const auto request_start = Clock::now();
+  state->RequireSupported(request, sampling_config, request.reasoning.enabled);
   auto effective_sampling = sampling_config;
   auto constrained = ConstrainChatRequest(request, state->scheduler->runner(),
                                           &effective_sampling);
@@ -1370,6 +1394,8 @@ InferenceBackend::start_complete(
         cache_persist, cache_capture, lora);
   }
   auto selection = state->Admit(lora);
+  state->RequireSupported({}, sampling_config,
+                          state->reasoning_defaults.enabled);
   auto prompt_tokens = state->scheduler->runner().Tokenize(prompt);
   return Impl::Submit(
       state, std::move(prompt_tokens), max_tokens, sampling_config,
@@ -1405,6 +1431,7 @@ InferenceBackend::start_chat(const ChatRequest& request, std::size_t max_tokens,
   }
 
   auto selection = state->Admit(request.lora);
+  state->RequireSupported(request, sampling_config, request.reasoning.enabled);
   auto effective_sampling = sampling_config;
   std::optional<sampling::JsonConstraint::ToolFormat> tool_format;
   std::string tool_dialect;
@@ -1492,10 +1519,11 @@ std::optional<std::size_t> InferenceBackend::count_chat_tokens(
   if (state == nullptr) {
     return std::nullopt;
   }
-  // The same validation and preparation as chat(): an adapter selection
-  // chat() would refuse is refused here, and constrained tool or format
-  // requests add prompt text before the template is rendered.
+  // The same validation and preparation as chat(): an adapter selection or
+  // output format chat() would refuse is refused here, and constrained tool or
+  // format requests add prompt text before the template is rendered.
   (void)state->Admit(request.lora);
+  state->RequireSupported(request, {}, request.reasoning.enabled);
   auto sampling = sampling::SamplingConfig{};
   auto constrained =
       ConstrainChatRequest(request, state->scheduler->runner(), &sampling);
@@ -1512,6 +1540,7 @@ std::optional<std::string> InferenceBackend::render_chat_prompt(
   // The same validation and preparation as count_chat_tokens(), so the text
   // is what chat() would tokenize.
   (void)state->Admit(request.lora);
+  state->RequireSupported(request, {}, request.reasoning.enabled);
   auto sampling = sampling::SamplingConfig{};
   auto constrained =
       ConstrainChatRequest(request, state->scheduler->runner(), &sampling);

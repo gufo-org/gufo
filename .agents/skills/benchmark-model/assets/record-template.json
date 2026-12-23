@@ -3,7 +3,7 @@
   "model": {
     "name": "<Model name>",
     "short": "<Tab label>",
-    "category": "<embedding | reranker | asr | tts | music | image | video | 3d>",
+    "category": "<embedding | reranker | decision | asr | tts | music | image | video | 3d>",
     "summary": "<What the model is and which build is measured, in one or two sentences.>",
     "format": "<Weights format, e.g. BF16 safetensors>",
     "sources": ["src/models/<dir>/**", "src/families/<family>/<component>/**"],

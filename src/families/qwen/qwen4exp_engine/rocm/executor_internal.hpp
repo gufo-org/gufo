@@ -100,8 +100,7 @@ inline WeightType SmallType(GgmlType type) {
 // The tier's tiled kernels compute whole column tiles; below this width the
 // matrix-vector kernels read each weight once per row and win outright.
 inline constexpr std::uint32_t kVecBatch = 8;
-/// The widest head pass that screens (Executor::Forward's screen_top).
-inline constexpr std::uint32_t kScreenRows = kVecBatch;
+static_assert(kScreenRows <= kVecBatch);
 /// Prompt rows per SelectBlocksDeep launch: its sweep reads every key once
 /// per launch, its scratch holds kSelectDeepCandidates blocks per row.
 inline constexpr std::uint32_t kSelectDeepRows = 1024;
@@ -202,18 +201,26 @@ inline constexpr std::size_t kArenaRowBytesBound = std::size_t{1} << 20;
 /// maps at most a step more than its rows need.
 inline constexpr std::uint32_t kWideSetStep = 1024;
 
-// Decode weight prefetch (Executor::Prefetch), ROCm 10.1, Flash-Next UD-Q4:
-// 12 MiB of each attention output projection (16.5 MiB) during the
-// recurrence or attention, with the FFN mixer's down projection (3.5 MiB),
-// and the next attention mixer's down projection after the MoE (tg128
-// 30.5 -> 31.2 tok/s). 24 or 60 blocks, the input projections, and the
-// mixers' up projections with the router measured no better.
+// Decode weight prefetch (Executor::Prefetch), ROCm 10.1: 12 MiB of each
+// attention output projection during the recurrence or attention, with the
+// FFN mixer's down projection; the next attention mixer's down projection
+// after the MoE; and in one-token steps 4 MiB of the input projection during
+// its mixer. 6 MiB or more of it, the mixers' up projections and the shared
+// expert's measured no better.
 inline constexpr std::size_t kPrefetchOutputBytes = std::size_t{12} << 20;
 inline constexpr std::size_t kPrefetchMixerBytes = std::size_t{4} << 20;
-inline constexpr std::uint32_t kPrefetchBlocks = 16;
+inline constexpr std::size_t kPrefetchInputBytes = std::size_t{4} << 20;
+/// A one-token step whose input projection reads at most this much starts
+/// the output projection's prefetch with it instead of after it: both then
+/// fit the 32 MiB last-level cache long enough (Qwen4 UD-Q4: 25.5 MiB). A
+/// larger one evicts the prefetched rows (Qwen4 UD-Q8: 36.8 MiB, slower).
+inline constexpr std::size_t kPrefetchEarlyBytes = std::size_t{26} << 20;
+/// Hidden units per prefetch block: 5 blocks for Flash-Next, 4 for
+/// Qwen4-35B-A3B; one more or one fewer is slower on either.
+inline constexpr std::uint32_t kPrefetchBlockHidden = 512;
 inline constexpr std::size_t kStepPrefetchMixerBytes = std::size_t{8} << 20;
 inline constexpr std::size_t kStepPrefetchInputBytes = std::size_t{16} << 20;
-inline constexpr std::uint32_t kStepPrefetchBlocks = 80;
+inline constexpr std::uint32_t kStepPrefetchBlocks = 16;
 /// Head of the next projection that a fused decode mixer's idle blocks load
 /// into the cache once its down tiles are done (HcFusedMix::next).
 /// 512 KiB and 2 MiB measured the same, 3 MiB slower.
@@ -222,11 +229,13 @@ inline constexpr std::size_t kMixNextBytes = std::size_t{1} << 20;
 /// largest get their exact logit (DraftLogits). Over 3,500 real greedy
 /// drafts (code, prose, Italian, JSON, reasoning, depth 4,096) the exact
 /// argmax lay at most 5.9 below the largest sketch logit; a row outside the
-/// margin only changes a draft, never verified text.
+/// margin only changes a draft, never verified text. Sampled drafts are drawn
+/// from the same logits, which verification corrects for.
 inline constexpr float kDraftSketchMargin = 10.0F;
 /// Most routed slots HcMixQ8Fused sums as the MoE epilogue (kFusedMoeSlots).
 inline constexpr std::uint32_t kFusedMoeEpilogueSlots = 16;
 std::size_t WeightBytes(const DeviceTensor& w);
+std::size_t DecodeWeightBytes(const DeviceTensor& w);
 
 /// Memory a wide pass needs beyond its scratch set: its own K/V, indexer
 /// and checkpoint pages.

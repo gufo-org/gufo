@@ -42,8 +42,9 @@ class ImpactTest(unittest.TestCase):
             impact.validate(self.manifest, [*names, "new-suite"])
 
     def test_private_continuation_overrides_runtime_scope(self):
-        result = impact.plan(self.manifest, ["src/models/qwen38_flash_next/continuation_adapter.cpp"])
-        self.assertEqual(result["paths"][0]["rules"], ["flash-next-continuation"])
+        result = impact.plan(self.manifest, ["src/families/qwen/qwen4exp_engine/continuation_adapter.cpp"],
+                             ["flash-next-q4"])
+        self.assertEqual(result["paths"][0]["rules"], ["flash-next-continuation", "qwen4-35b-a3b-continuation"])
         self.assertEqual({row["profile"] for row in result["selected"]},
                          {"flash-next-q4/off", "flash-next-q4/dflash2"})
         names = {row["suite"] for row in result["selected"]}

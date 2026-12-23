@@ -261,7 +261,7 @@ def cmd_run(config: BenchConfig, args: argparse.Namespace) -> int:
 
 
 def cmd_run_companion(config: BenchConfig, args: argparse.Namespace) -> int:
-    """`run` for a companion or studio model (ASR, TTS, image, embedding, reranking): Gufo only."""
+    """`run` for a companion or studio model (ASR, TTS, image, embedding, reranking, decisions): Gufo only."""
     from . import companion
 
     if args.target != "gufo":

@@ -30,6 +30,20 @@ struct MtpProposal {
   float probability{0.0F};
 };
 
+/// The head's probability of its best candidate among the retained ones,
+/// before any sampling control. Top-p leaves many proposals a single token
+/// of q = 1, which no longer tells a 0.95 head from a certain one.
+inline float MtpHeadConfidence(const MtpCandidateLogits& candidates) noexcept {
+  const auto logits = std::span(candidates.logits).first(candidates.size);
+  if (logits.empty())
+    return 0.0F;
+  const float best = *std::max_element(logits.begin(), logits.end());
+  float total = 0.0F;
+  for (const float logit : logits)
+    total += std::exp(logit - best);
+  return 1.0F / total;
+}
+
 /// The proposal has bounded support; the target distribution stays complete.
 /// Integer probability masses sum to 2^24, so the exported F32 q sums to
 /// exactly one and is exactly the distribution used to draw the proposal.

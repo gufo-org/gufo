@@ -309,6 +309,64 @@ and three chat prompts (code, verbatim copy, table) keep the same cycles,
 outputs and timings in both modes; `tests/functional/prompt_lookup.py`
 passes with MTP and DFlash2.
 
+## Decode with a screened head (December 22, 2026)
+
+`main` `e355a35d8` against the screened head, weight prefetch and draft
+survival changes ([experiments](EXPERIMENTS.md#screened-head-weight-prefetch-and-draft-survival-december-22-2026)),
+UD-Q4_K_XL, release builds, gfx1151, one user.
+
+Served at the default settings (decode tok/s; greedy is the geometric mean of
+seven requests, with the same text in both builds; default sampling pools ten
+kinds of request, thinking on and off, without a seed):
+
+| Drafter | Greedy, main | Greedy | Change | Default sampling, main | Default sampling | Change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| None | 31.84 | 33.91 | +6.5% | 32.08 | 34.17 | +6.5% |
+| DFlash2 | 78.50 | 81.14 | +3.4% | 69.06 | 73.23 | +6.0% |
+| MTP | 74.47 | 76.44 | +2.6% | 65.39 | 71.51 | +9.3% |
+
+Without a drafter the default-sampling column is one 200-token request (the
+same text in both builds). The MTP default-sampling run compared `29f0ddc4c`
+with the revision before the DFlash2 width change, which MTP does not use.
+
+`gufo bench -p 2048 -n 96 -r 2 --speculative off`, means of two alternating
+runs:
+
+| Depth | main pp2048 | pp2048 | main tg96 | tg96 | Change |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 1,958 | 1,955 | 32.01 | 34.08 | +6.5% |
+| 8,192 | 1,848 | 1,843 | 31.42 | 33.46 | +6.5% |
+| 32,768 | 1,785 | 1,773 | 31.31 | 33.34 | +6.5% |
+
+GPU memory after a long prompt: 88.85 → 88.84 GiB without a drafter, 90.60 →
+90.60 with DFlash2; peak host memory is unchanged at 1.47–1.48 GiB.
+
+## Decode at depth with the two-bit head sketch (December 23, 2026)
+
+`main` `e355a35d8` against the [head sketch and sampled
+copies](EXPERIMENTS.md#two-bit-head-sketch-and-sampled-copies-december-23-2026)
+on top of the changes above, UD-Q4_K_XL, release builds, gfx1151, one user,
+`gufo serve` at its default settings. After a long prompt, a greedy request
+explains how a refrigerator works (400 tokens, decode tok/s). Every greedy text is the
+same in both builds.
+
+| Prompt tokens | AR, main | AR | DFlash2, main | DFlash2 | MTP, main | MTP |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8,517 | 31.39 | 34.35 (+9.4%) | 63.21 | 66.64 (+5.4%) | 60.05 | 63.84 (+6.3%) |
+| 35,567 | 31.34 | 34.26 (+9.3%) | 59.47 | 65.10 (+9.5%) | 53.57 | 60.48 (+12.9%) |
+| 111,048 | 31.05 | 33.92 (+9.3%) | 61.01 | 64.86 (+6.3%) | 57.96 | 60.94 (+5.2%) |
+| 297,240, YaRN | 30.35 | 33.09 (+9.0%) | 58.59 | 60.98 (+4.1%) | 53.34 | 56.91 (+6.7%) |
+
+The last row runs with `--enable-yarn --context 409600`. Prefill takes the same
+time in both builds. A request that then rewrites 60 lines of code at the
+default sampling with DFlash2 now copies like a greedy one: 109.91 → 198.66,
+159.60 → 197.33 and 108.29 → 195.51 tok/s in the first three rows (one request
+each).
+
+Four users share a queue of 48 requests with DFlash2 (average of two alternating
+rounds, total tok/s): 103.6 → 110.3 at the default sampling (+6.5%) and 112.4 →
+113.4 greedy (+0.9%).
+
 ## Loading time
 
 C1, context capacity 262144. Cold target/drafter files to HTTP readiness. The

@@ -674,17 +674,18 @@ public:
     if (qfn.position() >= max_context_) {
       return {.stop = true, .piece = {}};
     }
-    const auto logits = qfn.session().Logits();
-    if (logits.empty()) {
-      throw std::runtime_error(Named(*model_, "token selection has no logits"));
-    }
-    const auto token = static_cast<std::int32_t>(sampler.Sample(logits));
+    auto& session = qfn.session();
+    const auto token = session.Select(sampler);
+    const auto count = sampler.config().logprobs;
+    auto logprobs =
+        count ? sampling::CollectLogprobs(session.Logits(), token, count)
+              : std::nullopt;
+    session.ExpectSelection(sampler, token);
     const bool stop = EndsTurn(qfn, *model_, token);
     return {.stop = stop,
             .token = static_cast<TextRunnerToken>(token),
             .piece = stop ? std::string{} : model_->TokenText(token),
-            .logprobs = sampling::CollectLogprobs(logits, token,
-                                                  sampler.config().logprobs)};
+            .logprobs = std::move(logprobs)};
   }
 
   void Advance(TextRunnerState& state, TextRunnerToken token) const override {
@@ -811,11 +812,9 @@ public:
       TextRunnerState& state, std::size_t max_tokens,
       sampling::SamplerState& sampler,
       std::optional<std::uint32_t> plan) const {
-    // Without a drafter, a greedy constrained step still verifies the
-    // grammar's forced tokens in one pass (Session::PrepareDecode).
-    if ((!speculative_ && !(sampler.HasConstraint() &&
-                            !sampler.config().uses_random_sampling())) ||
-        max_tokens == 1) {
+    // Without a drafter, a constrained step still verifies the grammar's
+    // forced tokens in one pass (Session::PrepareDecode).
+    if ((!speculative_ && !sampler.HasConstraint()) || max_tokens == 1) {
       return TextModelRunner::DecodeStep(state, max_tokens, sampler);
     }
     if (max_tokens == 0) {

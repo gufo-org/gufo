@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CPU-only regressions for the pull request compiler cache save decision."""
+"""CPU-only regressions for main's compiler cache save decision."""
 
 import importlib.util
 import os
@@ -7,8 +7,10 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools/ci"))
 SPEC = importlib.util.spec_from_file_location(
     "cache_growth", ROOT / "tools/ci/cache_growth.py")
 GROWTH = importlib.util.module_from_spec(SPEC)
@@ -66,20 +68,21 @@ class CacheGrowthTest(unittest.TestCase):
         self.write("stats", 12)
         self.assertFalse(GROWTH.decide(self.root, self.state, 1024)[0])
 
-    def test_growth_must_reach_a_fraction_of_the_restored_size(self):
-        self.write("restored.o", 10000)
-        self.snapshot()
-        self.write("new.o", 500)
-        self.assertTrue(GROWTH.decide(self.root, self.state, 100)[0])
-        self.assertFalse(GROWTH.decide(self.root, self.state, 100, 0.1)[0])
-        self.write("more.o", 600)
-        self.assertTrue(GROWTH.decide(self.root, self.state, 100, 0.1)[0])
+    def test_trim_drops_the_least_recently_used_entries(self):
+        for age, name in enumerate(("hit.o", "recent.o", "old.o", "oldest.o", "complete")):
+            os.utime(self.write(name, 10), (1000 - age, 1000 - age))
+        GROWTH.trim(self.root, 30)
+        self.assertEqual(set(GROWTH.listing(self.root)), {"hit.o", "recent.o", "complete"})
+        GROWTH.trim(self.root, 30)
+        self.assertEqual(len(GROWTH.listing(self.root)), 3)
 
-    def test_the_fraction_never_lowers_the_floor(self):
-        self.write("restored.o", 100)
+    def test_check_trims_to_the_cap_before_a_save(self):
         self.snapshot()
-        self.write("new.o", 50)
-        self.assertFalse(GROWTH.decide(self.root, self.state, 64, 0.1)[0])
+        self.write("a.o", 60)
+        self.write("b.o", 60)
+        with mock.patch.dict(GROWTH.prune_caches.CAPS, {"gufo-ccache-v1-": 100}):
+            GROWTH.main(["check", str(self.root), str(self.state), "--min-mib", "0", "--cap-for", "gufo-ccache-v1-"])
+        self.assertEqual(len(GROWTH.listing(self.root)), 1)
 
     def test_missing_cache_directory_is_empty(self):
         self.assertEqual(GROWTH.listing(self.root / "absent"), {})

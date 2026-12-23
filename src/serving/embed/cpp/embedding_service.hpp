@@ -7,14 +7,15 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "gufo/ext/embeddings.hpp"
+#include "src/serving/embed/cpp/embed_service.hpp"
 
 namespace gufo::server {
-
-class EmbeddingRequestScope;
 
 using ext::EmbeddingBatch;
 using ext::EmbeddingInput;
@@ -56,21 +57,14 @@ struct EmbeddingServiceOptions {
   Runner runner;
 };
 
-/// Cuts `tokens` (an encoding that ends in one `<eos>`) to `max_tokens` by
-/// dropping content tokens before the `<eos>`. Returns false, leaving `tokens`
-/// unchanged, when the cut would drop an `image_token` or the end-of-image
-/// marker right after the last one.
-[[nodiscard]] bool TruncateKeepingImages(std::vector<std::uint32_t>* tokens,
-                                         std::size_t max_tokens,
-                                         std::uint32_t image_token);
+/// Loads the runner of a service: the injected one, or the one of the
+/// provider that knows `model_root`. Null with `error` when there is none.
+[[nodiscard]] std::unique_ptr<ext::EmbeddingRunner> OpenEmbeddingRunner(
+    EmbeddingServiceOptions options, std::string* error);
 
-/// Reads the `prompts` of `model_root`/config_sentence_transformers.json.
-/// A missing file yields no prompts; a malformed one fails with `error`.
-[[nodiscard]] bool LoadSentenceTransformerPrompts(
-    const std::filesystem::path& model_root,
-    std::map<std::string, std::string>* prompts, std::string* error);
-
-/// Native HIP text, image and audio embedding service.
+/// Native HIP text, image and audio embedding service: the model's runner,
+/// and the Rust service (gufo-embed) that admits, checks and counts its
+/// requests.
 class EmbeddingService {
 public:
   /// Longest accepted input in tokens, including the surrounding markers.
@@ -83,6 +77,9 @@ public:
   static constexpr std::size_t kMaxVideoSoftTokens = ext::kMaxVideoSoftTokens;
 
   explicit EmbeddingService(EmbeddingServiceOptions options);
+  /// A launched service and the runner its launch opened.
+  EmbeddingService(EmbedServiceHandle service,
+                   std::unique_ptr<ext::EmbeddingRunner> runner);
   ~EmbeddingService();
 
   EmbeddingService(const EmbeddingService&) = delete;
@@ -97,11 +94,11 @@ public:
   [[nodiscard]] std::string model_id() const;
   /// True for the primary ID or a configured alias.
   [[nodiscard]] bool serves_model(std::string_view name) const;
-  [[nodiscard]] const std::vector<std::string>& model_aliases() const;
+  [[nodiscard]] std::vector<std::string> model_aliases() const;
   [[nodiscard]] std::string backend_name() const;
-  /// The prefix registered under `name`, or nullptr.
-  [[nodiscard]] const std::string* prompt(const std::string& name) const;
-  [[nodiscard]] const std::string& default_prompt_name() const;
+  /// The prefix registered under `name`, if any.
+  [[nodiscard]] std::optional<std::string> prompt(std::string_view name) const;
+  [[nodiscard]] std::string default_prompt_name() const;
 
   /// Embeds `texts` as one request. Concurrent requests share device batches
   /// in arrival order, and a long request does not block shorter ones until
@@ -123,14 +120,10 @@ public:
   [[nodiscard]] std::string RenderMetrics() const;
 
 private:
-  struct Impl;
-  EmbeddingStatus EmbedAdmitted(const std::vector<EmbeddingInput>& inputs,
-                                const std::function<bool()>& is_cancelled,
-                                EmbeddingBatch* batch, std::string* error,
-                                const EmbeddingRequestOptions& request,
-                                std::size_t truncate_to,
-                                EmbeddingRequestScope& scope);
-  std::unique_ptr<Impl> impl_;
+  // Null when the service is not ready.
+  std::unique_ptr<ext::EmbeddingRunner> runner_;
+  EmbedServiceHandle service_;
+  bool injected_{false};
 };
 
 }  // namespace gufo::server

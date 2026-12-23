@@ -20,6 +20,11 @@ def registry():
     for rule in data['rules']:
         if not set(rule['owners']) <= owners:
             raise ValueError('Unknown owner in ' + rule['id'])
+        # Such a rule runs only the owner's CTest groups that name it.
+        for owner in rule['owners'] if rule.get('gpu_tests_only') else []:
+            groups = data['models'].get(owner, {}).get('ctest', [])
+            if not any(rule['id'] in group['rules'] for group in groups):
+                raise ValueError(f"{rule['id']}: {owner} has no CTest group naming this gpu_tests_only rule")
     for key, reason in data.get('disabled', {}).items():
         if key not in data['models'] or not reason:
             raise ValueError('Disabled models need a known id and a reason: ' + key)
@@ -35,6 +40,9 @@ def registry():
 def asset_keys(plan, data):
     keys = set()
     for selection in plan['models']:
+        # GPU tests that name no model file run without the model's weights.
+        if selection.get('gpu_tests_only') and not selection['ctest']['environment']:
+            continue
         model = data['models'][selection['id']]
         keys.add(model['asset'])
         if 'draft_asset' in model:
