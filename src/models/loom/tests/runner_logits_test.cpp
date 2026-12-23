@@ -1490,6 +1490,61 @@ void TestPackageReasoning() {
   fake::reset();
 }
 
+// Images are projected on the first prefill that needs them, and not again for
+// a turn whose row already holds them.
+void TestImageProjection() {
+  std::cerr << "images: a row that holds one does not project it again\n";
+  fake::reset();
+  fake::state().script = PeakScript;
+  Fixture f(false, 2);
+  // The byte-level fake has no image rows, and renders the whole body for
+  // this marker: the marker's bytes stand for the rows.
+  const std::string marker = "Q7shared9";
+  std::size_t end = 0;
+  const auto prepare = [&](const std::string& question) {
+    ext::ChatRequest request;
+    ext::ChatMessage user(ext::ChatRole::kUser, marker + question);
+    user.images.push_back(
+        {.bytes = std::make_shared<const std::vector<std::uint8_t>>(
+             std::vector<std::uint8_t>{1, 2, 3})});
+    request.messages = {user};
+    fake::state().media.clear();
+    auto prompt = f.runner->PreparePrompt(request);
+    CHECK(prompt.has_value());
+    const std::string text(prompt->tokens.begin(), prompt->tokens.end());
+    const auto start = text.find(marker);
+    CHECK(start != std::string::npos, text);
+    end = start + marker.size();
+    fake::state().media = {{static_cast<std::uint32_t>(start),
+                            static_cast<std::uint32_t>(marker.size())}};
+    prompt = f.runner->PreparePrompt(request);
+    CHECK(prompt.has_value());
+    return *prompt;
+  };
+  LoomSlot slot(0, f.pool);
+  loom_text_embed_decoder_t* decoder = nullptr;
+  loom_text_embed_decoder_open(f.model->embed(), &decoder);
+  LoomState state(slot, decoder);
+  const auto run = [&](const ext::TextPreparedPrompt& prompt,
+                       std::size_t offset, std::size_t stop) {
+    f.runner->SetPromptContext(state, prompt.context);
+    while (offset < stop)
+      offset += f.runner->Prefill(state, prompt.tokens, offset, stop - offset)
+                    .consumed_tokens;
+  };
+  const auto first = prepare("What is it?");
+  fake::state().projected_from.clear();
+  run(first, 0, end);
+  CHECK(!fake::state().projected_from.empty() &&
+            fake::state().projected_from.front() == 0,
+        "the first prefill projects the image");
+  fake::state().projected_from.clear();
+  const auto next = prepare("How many?");
+  run(next, end, next.tokens.size());
+  CHECK(fake::state().projected_from.empty(), "not for the text after it");
+  fake::reset();
+}
+
 // The prefix new conversations share: the leading system turns, up to where
 // the first user turn's content starts; none without system turns or tools.
 void TestSharedPrefix() {
@@ -2530,6 +2585,7 @@ int main() {
   TestCopyGate();
   TestCopyDrafts();
   TestSharedPrefix();
+  TestImageProjection();
   TestPackageReasoning();
   TestRenderAndCount();
   TestFailedModelIsLost();

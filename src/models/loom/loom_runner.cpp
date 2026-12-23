@@ -1081,11 +1081,13 @@ public:
     if (loom.context != nullptr && loom.context->has_images()) {
       // Image prompts run through the request's checked input, whose rows
       // at image positions are projected features.
-      if (!loom.context->projected) {
-        model_->Check(loom_text_embed_request_project(loom.context->request),
-                      "project images");
-        loom.context->projected = true;
-      }
+      // Only the images this row has yet to run are projected: a follow-up
+      // turn finds the earlier ones in its restored rows.
+      const auto& [image, rows] = loom.context->images.back();
+      if (offset < image + rows)
+        model_->Check(
+            loom_text_embed_project_from(loom.context->request, offset),
+            "project images");
       if (loom.slot->deferred >= 0) {
         const std::int32_t token =
             static_cast<std::int32_t>(loom.slot->deferred);

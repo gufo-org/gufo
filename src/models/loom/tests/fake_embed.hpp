@@ -77,6 +77,8 @@ struct State {
   std::function<void()> on_render;
   // Input ranges {offset, count} a prepared request reports as images.
   std::vector<std::pair<std::uint32_t, std::uint32_t>> media;
+  // The consumed positions images were projected from, per request to do so.
+  std::vector<std::size_t> projected_from;
   // Pinning a row succeeds (no capacity otherwise); the pins made.
   bool pinnable{false};
   std::uint32_t pins{0};

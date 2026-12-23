@@ -56,6 +56,10 @@ sessions may be answered differently than alone.
 One Gufo session is one Loom row. Prefill runs in chunks of the package's
 prefill capacity; there is no layered prefill.
 
+Images are projected on the first prefill that needs them, and only those that
+end after the rows a session already holds. A follow-up turn that restores its
+earlier images therefore runs no image work.
+
 A package with a drafter verifies proposals on the device. When a request's
 output repeats an earlier stretch of its context (Gufo's prompt-lookup rules,
 `speculative::PromptLookup`), the runner proposes the copied tokens instead of

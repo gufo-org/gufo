@@ -608,7 +608,6 @@ public:
   // Input ranges replaced by projected image features; images are projected
   // on the first prefill that needs them.
   std::vector<std::pair<std::size_t, std::size_t>> images;
-  mutable bool projected{false};
   // Reasoning tokens allowed before the runner closes reasoning.
   std::optional<std::size_t> reasoning_budget;
   // The prompt ends inside an open reasoning block.

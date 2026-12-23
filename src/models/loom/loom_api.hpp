@@ -49,7 +49,7 @@
   X(loom_text_embed_request_free)        \
   X(loom_text_embed_request_logits)      \
   X(loom_text_embed_request_media)       \
-  X(loom_text_embed_request_project)     \
+  X(loom_text_embed_project_from)        \
   X(loom_text_embed_row_begin)           \
   X(loom_text_embed_row_bind)            \
   X(loom_text_embed_row_decode)          \
@@ -184,7 +184,7 @@ inline const Api& LoadApi() {
 #define loom_text_embed_request_free (::gufo::loom::LoadApi().loom_text_embed_request_free)
 #define loom_text_embed_request_logits (::gufo::loom::LoadApi().loom_text_embed_request_logits)
 #define loom_text_embed_request_media (::gufo::loom::LoadApi().loom_text_embed_request_media)
-#define loom_text_embed_request_project (::gufo::loom::LoadApi().loom_text_embed_request_project)
+#define loom_text_embed_project_from (::gufo::loom::LoadApi().loom_text_embed_project_from)
 #define loom_text_embed_row_begin (::gufo::loom::LoadApi().loom_text_embed_row_begin)
 #define loom_text_embed_row_bind (::gufo::loom::LoadApi().loom_text_embed_row_bind)
 #define loom_text_embed_row_decode (::gufo::loom::LoadApi().loom_text_embed_row_decode)
