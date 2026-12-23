@@ -561,6 +561,44 @@ void TestRunnerExceptionRecovery(const std::filesystem::path& root) {
         "post-exception worker publishes content");
 }
 
+/// A runner may keep a copy of the check; after the job it says "cancelled".
+void TestKeptCancellationCheck(const std::filesystem::path& root) {
+  CancellationCheck kept;
+  bool cancelled_during = true;
+  VideoJobService service({
+      .model_root = "/models/h3",
+      .source_manifest = "/manifest.json",
+      .storage_root = root,
+      .queue_capacity = 1,
+      .artifact_ttl = std::chrono::hours(1),
+      .validate_model_inventory = false,
+      .id_factory = NextId,
+      .now = [] { return 5000; },
+      .runner =
+          [&](const VideoRequest& request, const CancellationCheck& check,
+              VideoProgress, void*, VideoTelemetry*, std::string*) {
+            kept = check;
+            cancelled_during = check();
+            std::filesystem::create_directories(
+                request.output_path.parent_path());
+            std::ofstream(request.output_path, std::ios::binary) << "video";
+            return true;
+          },
+  });
+  Check(service.ready(), service.initialization_error());
+  const auto made = service.Create(Mp4Request("kept check"));
+  Check(made.job.has_value(), "request admitted");
+  WaitUntil(
+      [&] {
+        const auto lookup = service.Get(made.job->id);
+        return lookup.job.has_value() &&
+               lookup.job->status == VideoJobStatus::kCompleted;
+      },
+      "the job did not complete");
+  Check(!cancelled_during, "the running job is not cancelled");
+  Check(kept(), "a kept check says cancelled after the job");
+}
+
 void TestRunnerOutputBoundary(const std::filesystem::path& root) {
   const std::filesystem::path external =
       root.parent_path() / "runner-output-secret.mp4";
@@ -750,6 +788,7 @@ int main() {
   TestValidation(base / "validation");
   TestRecoveryHardening(base / "recovery-hardening");
   TestRunnerExceptionRecovery(base / "runner-exception");
+  TestKeptCancellationCheck(base / "kept-check");
   TestRunnerOutputBoundary(base / "runner-output-boundary");
   TestProviderFailures(base / "provider-failures");
   std::filesystem::remove_all(base, ignored);

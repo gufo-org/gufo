@@ -836,6 +836,8 @@ struct FrameRunner final : media::FramePostprocessRunner {
   /// answer: "size", "count", "bytes", "throw".
   std::string fault;
   std::function<void()> on_frame;
+  /// The check of the last frame, which a runner may keep.
+  Cancel kept;
   bool lost{false};
 
   media::FramePostprocessCapabilities Capabilities() const override {
@@ -858,6 +860,7 @@ struct FrameRunner final : media::FramePostprocessRunner {
                << factor << " cancelled=" << (cancelled && cancelled())
                << " output=" << output->width << ':' << output->rgba.size()
                << '\n';
+    kept = cancelled;
     if (on_frame)
       on_frame();
     if (fault == "upscale") {
@@ -878,9 +881,10 @@ struct FrameRunner final : media::FramePostprocessRunner {
   }
   bool Interpolate(const ext::ImageBuffer& first,
                    const ext::ImageBuffer& second, std::span<const float> times,
-                   const ext::ParsedOptions&, const Cancel&,
+                   const ext::ParsedOptions&, const Cancel& cancelled,
                    std::vector<ext::ImageBuffer>* output,
                    std::string* error) override {
+    kept = cancelled;
     transcript << "  interpolate " << static_cast<int>(first.rgba[0]) << ".."
                << static_cast<int>(second.rgba[0]) << " at";
     for (const float time : times)
@@ -1216,6 +1220,14 @@ void AudioJobs(const fs::path& base) {
     throw std::runtime_error("the runner threw");
   };
   run("a runner that throws", job);
+  Cancel kept;
+  runner.answer = [&](const auto& request, const Cancel& cancelled,
+                      const auto& progress, auto* result, std::string* error) {
+    kept = cancelled;
+    return answer(request, cancelled, progress, result, error);
+  };
+  run("a check that is kept", job);
+  transcript << "it says after the job: " << kept() << '\n';
   transcript << "lost=" << service.device_lost();
   runner.lost = true;
   transcript << ' ' << service.device_lost() << '\n';
@@ -1370,6 +1382,23 @@ void FrameJobs(const fs::path& base) {
     });
   };
   image("image");
+  (void)UpscaleImage(service, {1, 1, {1, 2, 3, 4}}, 2, {},
+                     [] { return false; });
+  transcript << "a check kept from an image: " << runner.kept() << '\n';
+  Run(
+      "a video whose check is kept", service,
+      [&](MediaJobContext& context, std::string* error) {
+        return RunVideoUpscaleJob(service, {2, {}}, context, error);
+      },
+      true);
+  transcript << "its check: " << runner.kept() << '\n';
+  Run(
+      "an interpolation whose check is kept", service,
+      [&](MediaJobContext& context, std::string* error) {
+        return RunVideoInterpolateJob(service, {0, 2, {}}, context, error);
+      },
+      true);
+  transcript << "its check: " << runner.kept() << '\n';
   for (const char* fault :
        {"prepare", "prepare without a reason", "upscale",
         "upscale without a reason", "size", "bytes", "throw"}) {
@@ -1420,6 +1449,15 @@ void ObjectJobs(const fs::path& base) {
     return false;
   };
   run("a failure");
+  Cancel kept;
+  runner.answer = [&kept](const Cancel& cancelled, const auto&,
+                          media::ObjectGenerationResult* result, std::string*) {
+    kept = cancelled;
+    result->data = {'m'};
+    return true;
+  };
+  run("a check that is kept");
+  transcript << "it says after the job: " << kept() << '\n';
   transcript << "lost=" << service.device_lost();
   runner.lost = true;
   transcript << ' ' << service.device_lost() << '\n';

@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -15,6 +16,7 @@
 #include <vector>
 
 #include "src/formats/json/cpp/json.hpp"
+#include "src/serving/launch/serve_host/cpp/lent_check.hpp"
 #include "src/serving/media/media_service/cpp/media_abi.hpp"
 #include "src/serving/media/media_service/cpp/media_service.hpp"
 
@@ -27,22 +29,26 @@ namespace experimental = ext::experimental;
 struct Work {
   Work(MediaService& owner, MediaJobContext* running,
        const ext::CancellationCheck* check = nullptr)
-      : service(owner), job(running), is_cancelled(check) {}
+      : service(owner),
+        job(running),
+        is_cancelled(check),
+        lent(std::make_unique<LentCheck>(
+            check != nullptr ? *check : ext::CancellationCheck([running] {
+              return running->cancelled();
+            }))) {}
 
   MediaService& service;
   /// Null for a synchronous image.
   MediaJobContext* job;
   /// Asked while a synchronous image waits for the runner.
   const ext::CancellationCheck* is_cancelled;
+  /// What the runner and FFmpeg poll; they may keep a copy.
+  std::unique_ptr<LentCheck> lent;
   std::unique_lock<std::timed_mutex> held;
   /// The runner's telemetry, when it reports any.
   std::string telemetry;
   ServeSink sink;
   core::ffi::CallbackFailure failure;
-
-  [[nodiscard]] ext::CancellationCheck Cancelled() const {
-    return [this] { return job->cancelled(); };
-  }
 
   [[nodiscard]] experimental::MediaProgress Progress() const {
     return [this](std::string_view phase, std::uint64_t completed,
@@ -169,7 +175,7 @@ GufoMediaCodec Codec(Work& work) {
                                     static_cast<std::size_t>(limits.max_frames),
                                 .max_frame_pixels = limits.max_frame_pixels,
                                 .max_total_pixels = limits.max_total_pixels}},
-                          ServePathOf(raw), &decoded, error, self.Cancelled()))
+                          ServePathOf(raw), &decoded, error, self.lent->get()))
                     return false;
                   *info = {.width = decoded.width,
                            .height = decoded.height,
@@ -190,7 +196,7 @@ GufoMediaCodec Codec(Work& work) {
                                     ServePathOf(raw), width, height, fps,
                                     ServePathOf(audio_source),
                                     ServePathOf(output), error,
-                                    self.Cancelled());
+                                    self.lent->get());
                               });
           },
       .replace_audio =
@@ -202,7 +208,7 @@ GufoMediaCodec Codec(Work& work) {
                                 return self.service.video_io().ReplaceAudio(
                                     ServePathOf(video), ServePathOf(wav),
                                     ServePathOf(output), error,
-                                    self.Cancelled());
+                                    self.lent->get());
                               });
           },
   };
@@ -264,10 +270,6 @@ struct FramesWork : Work {
   std::vector<GufoMediaFrame> views{};
   std::vector<experimental::FrameScheduleEntry> schedule{};
   ext::ImageBuffer output{};
-
-  [[nodiscard]] ext::CancellationCheck Check() const {
-    return is_cancelled != nullptr ? *is_cancelled : Cancelled();
-  }
 };
 
 GufoMediaFrame Frame(const ext::ImageBuffer& image) {
@@ -333,7 +335,7 @@ GufoMediaFrames Frames(FramesWork& work) {
                   self.output.height = 0;
                   self.output.rgba.clear();
                   if (!self.service.frames()->Upscale(
-                          *self.input, factor, self.options, self.Check(),
+                          *self.input, factor, self.options, self.lent->get(),
                           &self.output, error))
                     return false;
                   *output = Frame(self.output);
@@ -350,7 +352,8 @@ GufoMediaFrames Frames(FramesWork& work) {
                   self.produced.clear();
                   if (!self.service.frames()->Interpolate(
                           self.previous, self.current, std::span(times, count),
-                          self.options, self.Check(), &self.produced, error))
+                          self.options, self.lent->get(), &self.produced,
+                          error))
                     return false;
                   self.views.clear();
                   for (const auto& frame : self.produced)
@@ -442,7 +445,7 @@ bool RunAudioJob(MediaService& service, AudioJob job, MediaJobContext& context,
                 [&](AudioWork& self, std::string* reason) {
                   auto& result = self.result;
                   if (!self.service.audio()->Generate(
-                          self.input.request, self.Cancelled(), self.Progress(),
+                          self.input.request, self.lent->get(), self.Progress(),
                           &result, reason))
                     return false;
                   self.input.request.video.reset();
@@ -530,7 +533,7 @@ bool RunObjectJob(MediaService& service,
                 [&](ObjectWork& self, std::string* reason) {
                   auto& result = self.result;
                   if (!self.service.objects()->Generate(
-                          self.request, self.Cancelled(), self.Progress(),
+                          self.request, self.lent->get(), self.Progress(),
                           &result, reason))
                     return false;
                   self.telemetry = std::move(result.telemetry_json);

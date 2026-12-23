@@ -260,6 +260,12 @@ a failure without a reason:
 a runner that throws:
   generate kind=0 prompt='a song' duration=1.5 plan=0
   model=fake-audio failed phase='queued' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'the runner threw' metadata={} files=[ ]
+a check that is kept:
+  generate kind=0 prompt='a song' duration=1.5 plan=0
+  progress=1 cancelled=0
+  model=fake-audio completed phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"complete","sample_rate":1000,"channels":2,"seconds":1.5} files=[ content ]
+  content: audio/wav 6044 f9ff4cae44081e9b
+it says after the job: 1
 lost=0 1
 === frame jobs ===
 upscale:
@@ -620,6 +626,28 @@ cancelled upscale: ok=0 the job was cancelled files: .gufo-media-job input.rgba 
 image:   prepare 2x1 denoise=3
   upscale 9 x4 cancelled=0 output=0:0
 8x4 128
+  prepare 1x1
+  upscale 1 x2 cancelled=0 output=0:0
+a check kept from an image: 1
+a video whose check is kept:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1
+  upscale 10 x2 cancelled=0 output=0:0
+  upscale 20 x2 cancelled=0 output=0:0
+  upscale 30 x2 cancelled=0 output=0:0
+  encode output.rgba 4x2 fps=10 audio='input-video' -> content frames: 10 20 30 of 96 files: .gufo-media-job input-video output.rgba
+  model=fake-frames completed phase='completed' 3/3 created=1 completed=1 ttl=60 metadata={"size":"4x2","frames":3,"fps":10} files=[ content ]
+  content: video/mp4 20 MP4 810e253edd898324
+its check: 1
+an interpolation whose check is kept:
+  decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
+  prepare 2x1
+  interpolate 10..20 at 0.5 output=0
+  interpolate 20..30 at 0.5 output=0
+  encode output.rgba 2x1 fps=20 audio='input-video' -> content frames: 10 15 20 25 30 of 40 files: .gufo-media-job input-video output.rgba
+  model=fake-frames completed phase='completed' 5/5 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":5,"source_frames":3,"fps":20,"source_fps":10} files=[ content ]
+  content: video/mp4 20 MP4 1994734e2155da4e
+its check: 1
 prepare:   prepare 2x1 denoise=3
 runtime_error: cannot plan
 prepare without a reason:   prepare 2x1 denoise=3
@@ -676,6 +704,11 @@ no data:
 a failure:
   generate prompt='chair' format= steps=4 faces=9
   model=default failed phase='queued' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'no mesh' metadata={} files=[ ]
+a check that is kept:
+  generate prompt='chair' format= steps=4 faces=9
+  model=default completed phase='completed' 0/0 created=1 completed=1 ttl=60 metadata={"format":""} files=[ content ]
+  content: application/octet-stream 1 m
+it says after the job: 1
 lost=0 1
 === ffmpeg ===
 plain: 1 4x2 fps=25 frames=3 audio=0 ''
