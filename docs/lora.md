@@ -55,8 +55,16 @@ curl -s http://127.0.0.1:8080/lora-adapters \
 
 ### Speed and cache
 
-- On Strix Halo, the built-in Qwen4-35B-A3B UD-Q4_K_XL text runner with the Q8_0 MTP head and native context can decode ready requests at different scales together, including stock. Register one rank-2 LoRA with half-precision factors targeting only mixer outputs, shared expert down projections or routed expert down projections.
-- Other configurations, including steering and multiple registrations, decode different selections in separate passes. Requests wait for each other between passes.
+- With one eligible adapter, requests at different scales, including stock,
+  decode together. This needs Strix Halo, Qwen4-35B-A3B UD-Q4_K_XL with the
+  Q8_0 MTP head and native context, and a rank-2 adapter with half-precision
+  factors that changes only `attn_output`, `ssm_out`, `ffn_down_shexp` and
+  `ffn_down_exps`. A loaded vision sidecar turns it off, and Gufo loads an
+  `mmproj` file beside the model automatically.
+- In every other configuration, including steering vectors and several
+  registered adapters, different selections decode in separate passes. While
+  an adapted request decodes, a stock request on the same server waits for its
+  pass, so its decode rate roughly halves.
 - Each selection has its own [cache](cache.md): a prompt cached with one
   selection is never reused by another. Keep a conversation on one selection.
 - Draft models (DFlash2, MTP, DSpark) keep their original weights; the adapted
