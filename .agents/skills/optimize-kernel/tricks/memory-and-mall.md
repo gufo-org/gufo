@@ -31,11 +31,12 @@
 
 ## 4. Stride padding against DRAM / L2 channel aliasing
 
-- **Mechanism:** Row pitches that are exact multiples of **2 KiB or 8 KiB** (powers of two) hit partition camping on `gfx1151`.
+- **Mechanism:** Row pitches that are exact multiples of a few KiB (**2, 4, 5, 8 and 16 KiB** measured) hit partition camping on `gfx1151`: the rows a tile gathers together share a few channels.
 - **When it wins:**
   - Adding `+64` elements (`k + 64`) to BF16 GEMM operand pitches (+69% lab TFLOPS), `+512 B` (256 halves) to 8 KiB F16 rows (`103 → 203 GB/s`, +97%), `+128 B` to residual rows, or `+32` halves to SSM outputs.
-- **Anti-patterns & reopening:** Over-padding (`+256 B` residual or `64/128/256` half SSM padding lost to `+32` halves); strided attention paths (2× slower than unpadded).
-- **Numerics:** Bit-exact (zero/ignore padding elements).
+  - **F16 rows that a kernel gathers many of at once:** `+64` halves (128 B) on a dense GEMM's activation rows (4 KiB pitch: `11.3 → 9.9 ms`; 5 KiB: `8.5 → 7.3 ms`; `64` to `192` halves do equally well), and `+128` halves (256 B) on rows of four 4 KiB streams (`1.55 → 1.21 ms`) or on the 4 KiB expert rows a combine sums per token (`4.85 → 4.46 ms`). These are 8,192-token passes; the first GEMM gained only 2% at 2,048 tokens.
+- **Anti-patterns & reopening:** Over-padding (`+256 B` residual or `64/128/256` half SSM padding lost to `+32` halves); strided attention paths (2× slower than unpadded); output rows a large GEMM only writes, tiled Q8 activations, and the same combine at a 5 KiB pitch (all within 1–2%).
+- **Numerics:** Bit-exact (zero/ignore padding elements), but every reader of the buffer needs the new stride ([numerics-and-measurement.md](numerics-and-measurement.md), section 3).
 
 ## 5. Lossless packing & precision narrowing for bandwidth-bound passes
 

@@ -10,12 +10,13 @@ Once batch size reaches `M >= 1024`, dense and MoE prefill GEMMs shift from DRAM
   - MoE `block_fold` (1-block direct WMMA accum: +3.9% prefill).
   - Drafter prefill injection (replacing int8 `12–16 TOPS` with F16 WMMA `31 TFLOPS` cut time >2× AND improved accuracy/acceptance).
 - **When INT8 / W8A8 still wins:** Specific narrow/HC shapes where F16 rows bloat traffic/error (e.g., `2048×8192` HC down) or wide-M `Q6_K` decode heads (`M = 16..32`). When keeping per-block F32 scales for bit-exactness, replicating 4 scale copies unlocks VOPD dual-issue (`128 → 45 dual + 39 single FMACs`).
+  - **Integer sum to float without a conversion:** Start each block's `iu8` accumulator at `0x4B400000`, the bits of `1.5 × 2^23`. While the sum stays below `2^22` in magnitude, the result read as a float is exactly `1.5 × 2^23 + sum`, so one subtraction, which can dual-issue, replaces `v_cvt_f32_i32` (−1 to −4% kernel time, bit-identical). Exclude that subtraction from fast-math (`#pragma clang fp reassociate(off) contract(off)`).
 - **Numerics:** Scale-folding into F16 changes rounding slightly (KL `~7e-5–1e-4`); verify against F32 oracle before keeping (chunk invariance and `spec == AR` stay exact).
 
 ## 2. Half-wave WMMA A-operand sharing & inline word-operand WMMA
 
 - **Mechanism:**
-  1. `v_wmma_f32_16x16x16_f16` reads A row `r` from only one half-wave (`r` even, `r+16` odd). Each lane decodes half a K16 fragment and exchanges the other half via `v_permlanex16(0U, ...)` — halving dequant VALU with zero weight LDS staging.
+  1. `v_wmma_f32_16x16x16_f16` reads A row `r` from only one half-wave (`r` even, `r+16` odd). Each lane decodes half a K16 fragment and exchanges the other half via `v_permlanex16` (`old = 0U`, `fi = true`) — halving dequant VALU with zero weight LDS staging.
   2. Packing 32-bit words into `struct Fragment` or inline `v_wmma_f32_16x16x16_f16` deletes 128–256 `v_bfi_b32` / `true16` packing instructions emitted by Clang 24 on `half16`.
 - **When it wins:** Quantized routed/dense prefill GEMMs (`Q5_1`/`Q8_0` loop VALU/WMMA dropped `11 → 4.6`, +22% TFLOPS; `IQ1_S`/`IQ2` −2.5–5.6%, bit-identical).
 - **Anti-patterns & reopening:** Do NOT apply `v_permlanex16` swaps to cheap coalesced `ds_load_b128` LDS activation reads — `ds_load_b128` is cheaper than 12 VALU ops (−5% to −29%). Use it to halve expensive *dequantization*, not LDS loads.
