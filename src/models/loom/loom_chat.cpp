@@ -127,8 +127,11 @@ ReasoningOptions PackageReasoning(const json::Value& chat,
     if (declared(i))
       level = i;
   if (level) {
-    reasoning.enabled.reset();
     reasoning.effort = static_cast<ReasoningEffort>(*level);
+    // "Off" became an effort. A request that turns thinking on keeps saying
+    // so: a package may not think by default.
+    if (reasoning.enabled == false)
+      reasoning.enabled.reset();
   }
   return reasoning;
 }

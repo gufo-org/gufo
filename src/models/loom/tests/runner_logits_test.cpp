@@ -1485,6 +1485,9 @@ void TestPackageReasoning() {
   CHECK(off == "low", "it always thinks: " + off);
   const auto switched = asked(toggle, {.enabled = false});
   CHECK(switched == R"(- {"enable_thinking":false})", switched);
+  // Chat Completions turns thinking on with every effort it is given.
+  const auto on = asked(toggle, {.enabled = true, .effort = Effort::kMedium});
+  CHECK(on == R"(high {"enable_thinking":true})", on);
   CHECK(asked(always, {}) == "-", "nothing asked, nothing sent");
   CHECK(effort({}, Effort::kMedium) == "medium", "no declared levels");
   fake::reset();
