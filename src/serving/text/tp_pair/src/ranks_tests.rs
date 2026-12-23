@@ -10,13 +10,18 @@ use gufo_tp_wire::abi::GufoTpLinkInfo;
 use gufo_tp_wire::transport::{Device, NAME_BYTES, Offer, Transport};
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const SECOND: Duration = Duration::from_secs(1);
+
+/// Where the listener of each of the tests' ports really listens. The system
+/// picks those ports, so nothing can take one before its rank listens on it.
+static LISTENING: LazyLock<Mutex<HashMap<u16, SocketAddr>>> = LazyLock::new(Mutex::default);
 
 /// The standard library's sockets, and the information that was logged.
 #[derive(Default)]
@@ -77,16 +82,19 @@ impl Net for Loopback {
     fn close(&self, socket: Socket) {
         if self.listeners.lock().unwrap().remove(&socket).is_none() {
             self.shut_down(socket);
+        } else {
+            LISTENING.lock().unwrap().remove(&(socket as u16));
         }
     }
     fn listen(&self, _: &[u8], port: u16, _: i32) -> Result<Socket> {
-        let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|error| error.to_string())?;
+        let listener = TcpListener::bind("127.0.0.1:0").map_err(|error| error.to_string())?;
         listener.set_nonblocking(true).expect("listener");
+        LISTENING.lock().unwrap().insert(port, listener.local_addr().expect("address"));
         self.listeners.lock().unwrap().insert(port.into(), Arc::new(listener));
         Ok(port.into())
     }
     fn local_port(&self, listener: Socket) -> u16 {
-        self.listener(listener).local_addr().expect("address").port()
+        listener as u16
     }
     fn wait_readable(&self, socket: Socket, milliseconds: i32) -> Wait {
         // Only listeners are waited for: a pending connection shows in accept.
@@ -104,7 +112,9 @@ impl Net for Loopback {
         })
     }
     fn connect(&self, _: &[u8], port: u16, _: i32) -> Result<Socket> {
-        let stream = TcpStream::connect(("127.0.0.1", port)).map_err(|error| error.to_string())?;
+        // Refused here: Windows takes two seconds to refuse a closed port.
+        let address = LISTENING.lock().unwrap().get(&port).copied().ok_or("not listening")?;
+        let stream = TcpStream::connect(address).map_err(|error| error.to_string())?;
         Ok(self.add(stream))
     }
     fn configure(&self, _: Socket) {}
@@ -198,16 +208,10 @@ impl Devices for Rank {
     }
 }
 
-/// Three ports in a row that were free a moment ago.
+/// The first of three ports that no other test uses.
 fn port() -> u16 {
-    loop {
-        let first = TcpListener::bind("127.0.0.1:0").expect("port");
-        let port = first.local_addr().expect("address").port();
-        if port < 65000 && (1..3).all(|next| TcpListener::bind(("127.0.0.1", port + next)).is_ok())
-        {
-            return port;
-        }
-    }
+    static NEXT: AtomicU16 = AtomicU16::new(20000);
+    NEXT.fetch_add(3, Ordering::Relaxed)
 }
 
 #[test]
@@ -246,7 +250,10 @@ fn ranks_move_all_connections_to_the_devices_rank_0_chose() {
         let other = scope.spawn(|| pair(1));
         [pair(0), other.join().expect("rank 1")]
     });
-    assert!(started.elapsed() < 10 * SECOND);
+    let elapsed = started.elapsed();
+    let errors = [&paired[0], &paired[1]].map(|rank| rank.as_ref().err());
+    assert_eq!(errors, [None, None], "after {elapsed:?}");
+    assert!(elapsed < 10 * SECOND, "{elapsed:?}");
     for (rank, (own, peer)) in [("left0", "right0"), ("right0", "left0")].into_iter().enumerate() {
         let decision = &paired[rank].as_ref().map_err(String::clone).expect("paired").decision;
         assert_eq!(decision.transport, Transport::Rdma);
@@ -313,13 +320,7 @@ fn a_peer_that_stalls_after_its_proof_is_given_up() {
     thread::scope(|scope| {
         for (phase, expected) in phases {
             scope.spawn(move || {
-                let error = loop {
-                    let error = stalled(&format!("127.0.0.1:{}", port()), phase);
-                    // Another test may take a port before this one listens.
-                    if !error.as_ref().is_some_and(|error| error.contains("TP listen on port")) {
-                        break error;
-                    }
-                };
+                let error = stalled(&format!("127.0.0.1:{}", port()), phase);
                 assert_eq!(error.as_deref(), Some(expected));
             });
         }
