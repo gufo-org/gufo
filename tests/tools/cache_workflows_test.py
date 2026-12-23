@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Checks the workflow files against the cache budget of tools/ci/main_caches.py.
+
+Not a CTest test: the source of the `check-tests` flake check has no .github, so
+that a workflow edit does not rebuild every test. checks.yml runs this file with
+the source-tree gates, and `nix flake check` as `cache-workflows`.
+"""
+
+import re
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools/ci"))
+import main_caches  # noqa: E402
+
+
+class WorkflowTest(unittest.TestCase):
+    """The caches, workflows and inputs must match the workflow files."""
+
+    def setUp(self):
+        self.text = {p.name: p.read_text(encoding="utf-8") for p in (ROOT / ".github/workflows").glob("*.yml")}
+
+    def test_every_seeder_can_be_started_with_its_inputs(self):
+        for seeder in main_caches.SEEDERS:
+            text = self.text[seeder.workflow]
+            self.assertIn("workflow_dispatch:", text)
+            for name, _ in seeder.inputs:
+                self.assertIn(f"      {name}:\n", text)
+                self.assertIn(f"!inputs.{name}", text)
+
+    def test_runs_that_save_on_main_never_overlap(self):
+        """The reserve covers one extra copy per cache, so one save at a time."""
+        for seeder in main_caches.SEEDERS:
+            self.assertRegex(self.text[seeder.workflow], r"(?m)^concurrency:\n(  #.*\n)*  group: ", seeder.workflow)
+
+    def test_every_save_asks_for_room(self):
+        saves = 0
+        for name, text in self.text.items():
+            self.assertIsNone(re.search(r"uses: actions/cache@", text), f"{name}: restore and save separately")
+            for step in re.split(r"\n      - (?=name:|uses:)", text):
+                if "uses: actions/cache/save@" in step:
+                    saves += 1
+                    self.assertRegex(step, r"steps\.[a-z-]*room\.outputs\.save == 'true'", name)
+        self.assertGreater(saves, 8)
+
+    def test_caps_agree(self):
+        self.assertIn(f"OTHERS_BYTES: '{main_caches.OTHERS_CAP}'", self.text["caches.yml"])
+
+
+if __name__ == "__main__":
+    sys.exit(unittest.main())

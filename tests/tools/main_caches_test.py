@@ -6,7 +6,6 @@ from datetime import datetime, timedelta, timezone
 import io
 import json
 from pathlib import Path
-import re
 import sys
 import unittest
 
@@ -221,39 +220,6 @@ class BurstTest(unittest.TestCase):
                 for n, workflow in enumerate(cache_simulation.MAIN_SAVES)]
         store = cache_simulation.simulate(runs, store=store, merged=merge + timedelta(minutes=1))
         self.check(store)
-
-
-class WorkflowTest(unittest.TestCase):
-    """The caches, workflows and inputs must match the workflow files."""
-
-    def setUp(self):
-        self.text = {p.name: p.read_text(encoding="utf-8") for p in (ROOT / ".github/workflows").glob("*.yml")}
-
-    def test_every_seeder_can_be_started_with_its_inputs(self):
-        for seeder in main_caches.SEEDERS:
-            text = self.text[seeder.workflow]
-            self.assertIn("workflow_dispatch:", text)
-            for name, _ in seeder.inputs:
-                self.assertIn(f"      {name}:\n", text)
-                self.assertIn(f"!inputs.{name}", text)
-
-    def test_runs_that_save_on_main_never_overlap(self):
-        """The reserve covers one extra copy per cache, so one save at a time."""
-        for seeder in main_caches.SEEDERS:
-            self.assertRegex(self.text[seeder.workflow], r"(?m)^concurrency:\n(  #.*\n)*  group: ", seeder.workflow)
-
-    def test_every_save_asks_for_room(self):
-        saves = 0
-        for name, text in self.text.items():
-            self.assertIsNone(re.search(r"uses: actions/cache@", text), f"{name}: restore and save separately")
-            for step in re.split(r"\n      - (?=name:|uses:)", text):
-                if "uses: actions/cache/save@" in step:
-                    saves += 1
-                    self.assertRegex(step, r"steps\.[a-z-]*room\.outputs\.save == 'true'", name)
-        self.assertGreater(saves, 8)
-
-    def test_caps_agree(self):
-        self.assertIn(f"OTHERS_BYTES: '{main_caches.OTHERS_CAP}'", self.text["caches.yml"])
 
 
 if __name__ == "__main__":

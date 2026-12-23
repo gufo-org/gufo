@@ -487,6 +487,16 @@
             echo "PASS: Every tracked file has a Devlab rule" > $out/result.txt
           '';
 
+          cacheWorkflowsCheck = pkgsSys.runCommand "check-cache-workflows" {
+            nativeBuildInputs = [ pkgsSys.python3 ];
+            src = self;
+          } ''
+            cd "$src"
+            mkdir -p $out
+            python3 -B tests/tools/cache_workflows_test.py
+            echo "PASS: Workflows follow the cache budget" > $out/result.txt
+          '';
+
           benchmarksCheck = pkgsSys.runCommand "check-benchmarks" {
             nativeBuildInputs = [ pkgsSys.python3 pkgsSys.git ];
             src = benchmarksSource;
@@ -797,6 +807,7 @@
           dependency-inventory = dependencyInventoryCheck;
           docs = docsCheck;
           devlab-rules = devlabRulesCheck;
+          cache-workflows = cacheWorkflowsCheck;
           benchmarks = benchmarksCheck;
           h3-manifest = h3ManifestCheck;
           h3-quality = h3QualityCheck;
