@@ -1,7 +1,6 @@
 #if defined(ENGINE_ENABLE_HIP)
 
 #include <hip/hip_runtime.h>
-#include <rocblas/rocblas.h>
 
 #include <algorithm>
 #include <array>
@@ -9,6 +8,9 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <gufo/ext/experimental/arch.hpp>
+#include <gufo/ext/platform/mapped_file.hpp>
+#include <gufo/ext/platform/os_info.hpp>
 #include <limits>
 #include <map>
 #include <memory>
@@ -17,19 +19,17 @@
 #include <utility>
 #include <vector>
 
-#include <gufo/ext/platform/mapped_file.hpp>
-#include <gufo/ext/platform/os_info.hpp>
-#include <gufo/ext/experimental/arch.hpp>
 #include "src/models/minimax_h3/json.hpp"
 #include "src/models/minimax_h3/video_vae.hpp"
+#include "src/models/minimax_h3/video_vae_dense.hip.hpp"
 #include "src/models/minimax_h3/video_vae_ops.hip.hpp"
+#include "src/models/minimax_h3/weight_loader.hpp"
 
 namespace gufo::minimax_h3 {
 namespace {
 
 using Clock = std::chrono::steady_clock;
 
-constexpr std::size_t kWeightStagingBytes = 16ULL << 20U;
 constexpr std::uint32_t kHidden = 2048;
 constexpr std::uint32_t kBlocks = 36;
 constexpr std::uint32_t kHeads = 32;
@@ -40,8 +40,7 @@ constexpr std::uint32_t kRegisters = 4;
 constexpr std::uint32_t kRopeHalf = 24;
 constexpr std::uint32_t kOutputPatch = 3 * 4 * 16 * 16;
 constexpr float kNormEpsilon = 1.0e-5F;
-constexpr rocblas_int kGfx1151RocblasF32CompactSolution = -386;
-constexpr rocblas_int kGfx1151RocblasF32WideSolution = -387;
+static_assert(kHeadDimension == video_vae_ops::kVaeHeadDimension);
 
 void SetError(std::string* error, std::string message) {
   if (error != nullptr) {
@@ -68,6 +67,27 @@ bool CheckLaunch(std::string_view operation, std::string* error) {
   }
   SetError(error, HipError(operation, status));
   return false;
+}
+
+bool CopyAsync(void* target, const void* source, std::size_t bytes,
+               hipMemcpyKind kind, hipStream_t stream, std::string_view label,
+               std::string* error) {
+  const hipError_t status = hipMemcpyAsync(target, source, bytes, kind, stream);
+  if (status != hipSuccess) {
+    SetError(error, HipError(label, status));
+    return false;
+  }
+  return true;
+}
+
+bool Synchronize(hipStream_t stream, std::string_view label,
+                 std::string* error) {
+  const hipError_t status = hipStreamSynchronize(stream);
+  if (status != hipSuccess) {
+    SetError(error, HipError(label, status));
+    return false;
+  }
+  return true;
 }
 
 bool ValidateTarget(int* device, std::string* error) {
@@ -194,232 +214,6 @@ const TensorDescriptor* RequireTensor(
   return descriptor;
 }
 
-bool LoadTensor(const ModelInventory& inventory,
-                const TensorDescriptor& descriptor, int device,
-                hipStream_t stream, void* staging, std::size_t staging_bytes,
-                const CancellationToken* cancellation, DeviceBuffer* output,
-                std::string* error) {
-  if (descriptor.payload_bytes > std::numeric_limits<std::size_t>::max() ||
-      !output->Allocate(static_cast<std::size_t>(descriptor.payload_bytes),
-                        error)) {
-    return false;
-  }
-  const std::filesystem::path path = inventory.model_root() / descriptor.shard;
-  std::string open_error;
-  const platform::PlatformFile file = platform::OpenReadFile(path, &open_error);
-  if (!platform::FileValid(file)) {
-    SetError(error, "cannot open MiniMax H3 VisualVAE shard " + path.string() +
-                        ": " + open_error);
-    output->Reset();
-    return false;
-  }
-  std::size_t copied = 0;
-  bool success = true;
-  while (copied < output->bytes()) {
-    if (IsCancelled(cancellation)) {
-      SetError(error, "MiniMax H3 VisualVAE weight load cancelled");
-      success = false;
-      break;
-    }
-    const std::size_t chunk = std::min(staging_bytes, output->bytes() - copied);
-    std::size_t read_bytes = 0;
-    while (read_bytes < chunk) {
-      const std::size_t result = platform::ReadFileAt(
-          file, static_cast<std::byte*>(staging) + read_bytes,
-          chunk - read_bytes, descriptor.file_offset + copied + read_bytes);
-      if (result == 0) {
-        SetError(error, "short read loading MiniMax H3 VisualVAE tensor " +
-                            descriptor.name);
-        success = false;
-        break;
-      }
-      read_bytes += static_cast<std::size_t>(result);
-    }
-    if (!success) {
-      break;
-    }
-    hipError_t status = hipSetDevice(device);
-    if (status == hipSuccess) {
-      status = hipMemcpyAsync(static_cast<std::byte*>(output->data()) + copied,
-                              staging, chunk, hipMemcpyHostToDevice, stream);
-    }
-    if (status == hipSuccess) {
-      status = hipStreamSynchronize(stream);
-    }
-    if (status != hipSuccess) {
-      SetError(error, HipError("copy MiniMax H3 VisualVAE tensor", status));
-      success = false;
-      break;
-    }
-    copied += chunk;
-  }
-  platform::CloseFile(file);
-  if (!success) {
-    output->Reset();
-  }
-  return success;
-}
-
-class F32Gemm {
-public:
-  F32Gemm() {
-    if (rocblas_create_handle(&handle_) != rocblas_status_success) {
-      handle_ = nullptr;
-      return;
-    }
-    (void)rocblas_set_atomics_mode(handle_, rocblas_atomics_not_allowed);
-  }
-  ~F32Gemm() {
-    if (handle_ != nullptr) {
-      (void)rocblas_destroy_handle(handle_);
-    }
-  }
-  F32Gemm(const F32Gemm&) = delete;
-  F32Gemm& operator=(const F32Gemm&) = delete;
-
-  bool Run(const float* weight, const float* input, float* output,
-           std::size_t batch, std::size_t rows, std::size_t columns,
-           hipStream_t stream, std::string* error) {
-    if (handle_ == nullptr || batch == 0 || rows == 0 || columns == 0 ||
-        batch >
-            static_cast<std::size_t>(std::numeric_limits<rocblas_int>::max()) ||
-        rows >
-            static_cast<std::size_t>(std::numeric_limits<rocblas_int>::max()) ||
-        columns >
-            static_cast<std::size_t>(std::numeric_limits<rocblas_int>::max()) ||
-        rocblas_set_stream(handle_, stream) != rocblas_status_success) {
-      SetError(error, "invalid MiniMax H3 VisualVAE F32 GEMM");
-      return false;
-    }
-    constexpr float alpha = 1.0F;
-    constexpr float beta = 0.0F;
-    const rocblas_int pinned =
-        (rows == kFeedForward * 2U && columns == kHidden) ||
-                (rows == kHidden && columns == kFeedForward)
-            ? kGfx1151RocblasF32WideSolution
-            : kGfx1151RocblasF32CompactSolution;
-    const auto gemm = [&](rocblas_int solution) {
-      return rocblas_gemm_ex(
-          handle_, rocblas_operation_transpose, rocblas_operation_none,
-          static_cast<rocblas_int>(rows), static_cast<rocblas_int>(batch),
-          static_cast<rocblas_int>(columns), &alpha, weight,
-          rocblas_datatype_f32_r, static_cast<rocblas_int>(columns), input,
-          rocblas_datatype_f32_r, static_cast<rocblas_int>(columns), &beta,
-          output, rocblas_datatype_f32_r, static_cast<rocblas_int>(rows),
-          output, rocblas_datatype_f32_r, static_cast<rocblas_int>(rows),
-          rocblas_datatype_f32_r, rocblas_gemm_algo_solution_index, solution,
-          0);
-    };
-    rocblas_status status =
-        gemm(pinned_unavailable_ ? 0 : pinned);
-    if (status != rocblas_status_success && !pinned_unavailable_) {
-      // The pinned indices come from one rocBLAS database (ROCm 10.1); a
-      // library without them takes its default solution instead.
-      pinned_unavailable_ = true;
-      status = gemm(0);
-    }
-    if (status != rocblas_status_success) {
-      SetError(error, "MiniMax H3 VisualVAE F32 GEMM failed: " +
-                          std::to_string(static_cast<int>(status)));
-      return false;
-    }
-    return true;
-  }
-
-private:
-  rocblas_handle handle_{nullptr};
-  bool pinned_unavailable_{false};
-};
-
-class AttentionGemm {
-public:
-  AttentionGemm() {
-    if (rocblas_create_handle(&handle_) != rocblas_status_success) {
-      handle_ = nullptr;
-      return;
-    }
-    (void)rocblas_set_atomics_mode(handle_, rocblas_atomics_not_allowed);
-  }
-  ~AttentionGemm() {
-    if (handle_ != nullptr) {
-      (void)rocblas_destroy_handle(handle_);
-    }
-  }
-  AttentionGemm(const AttentionGemm&) = delete;
-  AttentionGemm& operator=(const AttentionGemm&) = delete;
-
-  bool Scores(const float* query, const float* key, float* scores,
-              std::size_t sequence, float scale, hipStream_t stream,
-              std::string* error) {
-    if (!SetStream(sequence, stream, error)) {
-      return false;
-    }
-    constexpr float beta = 0.0F;
-    const auto rows = static_cast<rocblas_int>(sequence);
-    const auto token_stride = static_cast<rocblas_int>(kHeads * kHeadDimension);
-    const auto head_stride = static_cast<rocblas_stride>(kHeadDimension);
-    const auto score_stride = static_cast<rocblas_stride>(sequence * sequence);
-    return Check(rocblas_gemm_strided_batched_ex(
-                     handle_, rocblas_operation_transpose,
-                     rocblas_operation_none, rows, rows, kHeadDimension, &scale,
-                     key, rocblas_datatype_f32_r, token_stride, head_stride,
-                     query, rocblas_datatype_f32_r, token_stride, head_stride,
-                     &beta, scores, rocblas_datatype_f32_r, rows, score_stride,
-                     scores, rocblas_datatype_f32_r, rows, score_stride, kHeads,
-                     rocblas_datatype_f32_r, rocblas_gemm_algo_standard, 0, 0),
-                 "score", error);
-  }
-
-  bool Values(const float* value, const float* probabilities, float* output,
-              std::size_t sequence, hipStream_t stream, std::string* error) {
-    if (!SetStream(sequence, stream, error)) {
-      return false;
-    }
-    constexpr float alpha = 1.0F;
-    constexpr float beta = 0.0F;
-    const auto rows = static_cast<rocblas_int>(sequence);
-    const auto token_stride = static_cast<rocblas_int>(kHeads * kHeadDimension);
-    const auto head_stride = static_cast<rocblas_stride>(kHeadDimension);
-    const auto probability_stride =
-        static_cast<rocblas_stride>(sequence * sequence);
-    return Check(
-        rocblas_gemm_strided_batched_ex(
-            handle_, rocblas_operation_none, rocblas_operation_none,
-            kHeadDimension, rows, rows, &alpha, value, rocblas_datatype_f32_r,
-            token_stride, head_stride, probabilities, rocblas_datatype_f32_r,
-            rows, probability_stride, &beta, output, rocblas_datatype_f32_r,
-            token_stride, head_stride, output, rocblas_datatype_f32_r,
-            token_stride, head_stride, kHeads, rocblas_datatype_f32_r,
-            rocblas_gemm_algo_standard, 0, 0),
-        "value", error);
-  }
-
-private:
-  bool SetStream(std::size_t sequence, hipStream_t stream, std::string* error) {
-    if (handle_ == nullptr || sequence == 0 ||
-        sequence >
-            static_cast<std::size_t>(std::numeric_limits<rocblas_int>::max()) ||
-        rocblas_set_stream(handle_, stream) != rocblas_status_success) {
-      SetError(error, "invalid MiniMax H3 VisualVAE attention GEMM");
-      return false;
-    }
-    return true;
-  }
-
-  bool Check(rocblas_status status, std::string_view phase,
-             std::string* error) {
-    if (status == rocblas_status_success) {
-      return true;
-    }
-    SetError(error,
-             "MiniMax H3 VisualVAE attention " + std::string(phase) +
-                 " GEMM failed: " + std::to_string(static_cast<int>(status)));
-    return false;
-  }
-
-  rocblas_handle handle_{nullptr};
-};
-
 bool ReadLatentNormalization(const ModelInventory& inventory,
                              std::array<float, kH3VideoVaeLatentChannels>* mean,
                              std::array<float, kH3VideoVaeLatentChannels>* std,
@@ -485,27 +279,12 @@ bool IsFinite(std::span<const float> values, std::string* first_non_finite) {
 
 }  // namespace
 
-struct VideoVaeDecoder::Impl {
+struct VideoVaeWeights::Impl {
   const ModelInventory* inventory{nullptr};
-  GenerationGeometry geometry;
-  int output_frame_count{0};
-  int chunks{0};
-  int tile_size{0};
-  VideoVaeTileAxis y_axis;
-  VideoVaeTileAxis x_axis;
-  std::uint32_t tile_latent_height{0};
-  std::uint32_t tile_latent_width{0};
-  std::uint32_t patches{0};
-  std::uint32_t sequence{0};
-
-  int device{0};
   hipStream_t stream{nullptr};
-  void* staging{nullptr};
-  F32Gemm gemm;
-  AttentionGemm attention_gemm;
 
-  DeviceBuffer latent_mean;
-  DeviceBuffer latent_std;
+  std::array<float, kH3VideoVaeLatentChannels> latent_mean{};
+  std::array<float, kH3VideoVaeLatentChannels> latent_std{};
   DeviceBuffer post_weight;
   DeviceBuffer post_bias;
   DeviceBuffer embed_weight;
@@ -516,60 +295,25 @@ struct VideoVaeDecoder::Impl {
   DeviceBuffer final_norm_bias;
   DeviceBuffer output_weight;
   DeviceBuffer output_bias;
+  std::uint64_t bytes{0};
 
-  DeviceBuffer normalized_latent;
-  DeviceBuffer latent_rows;
-  DeviceBuffer post;
-  DeviceBuffer patch_hidden;
-  DeviceBuffer hidden;
-  DeviceBuffer norm;
-  DeviceBuffer qkv;
-  DeviceBuffer query;
-  DeviceBuffer key;
-  DeviceBuffer value;
-  DeviceBuffer attention_scores;
-  DeviceBuffer attention_heads;
-  DeviceBuffer branch;
-  DeviceBuffer fc1;
-  DeviceBuffer activated;
-  DeviceBuffer rope_cos;
-  DeviceBuffer rope_sin;
-  DeviceBuffer projected;
-  DeviceBuffer local_frames_device;
-  DeviceBuffer tile_rgb;
-
-  std::vector<float> tile_rgb_host;
-  VideoVaeTelemetry base_telemetry;
+  // After the buffers, which it writes until it is gone.
+  std::unique_ptr<WeightLoader> loader;
 
   ~Impl() {
-    if (staging != nullptr) {
-      (void)hipHostFree(staging);
-    }
     if (stream != nullptr) {
       (void)hipStreamDestroy(stream);
     }
   }
 
-  bool CopyAsync(void* target, const void* source, std::size_t bytes,
-                 hipMemcpyKind kind, std::string_view label,
-                 std::string* error) {
-    const hipError_t status =
-        hipMemcpyAsync(target, source, bytes, kind, stream);
-    if (status != hipSuccess) {
-      SetError(error, HipError(label, status));
-      return false;
-    }
-    return true;
-  }
-
   bool Load(const TensorDescriptor& descriptor, DeviceBuffer* output,
             const CancellationToken* cancellation, std::string* error) {
-    if (!LoadTensor(*inventory, descriptor, device, stream, staging,
-                    kWeightStagingBytes, cancellation, output, error)) {
+    if (!output->Allocate(static_cast<std::size_t>(descriptor.payload_bytes),
+                          error) ||
+        !loader->Load(descriptor, output->data(), cancellation, error)) {
       return false;
     }
-    base_telemetry.weight_bytes += descriptor.payload_bytes;
-    base_telemetry.cumulative_allocation_bytes += descriptor.payload_bytes;
+    bytes += descriptor.payload_bytes;
     return true;
   }
 
@@ -584,7 +328,6 @@ struct VideoVaeDecoder::Impl {
   }
 
   bool LoadWeights(const CancellationToken* cancellation, std::string* error) {
-    const auto begin = Clock::now();
     if (!LoadNamed(
             "post_quant_conv.weight",
             {kH3VideoVaeLatentChannels, kH3VideoVaeLatentChannels, 1, 1, 1},
@@ -647,14 +390,155 @@ struct VideoVaeDecoder::Impl {
                    cancellation, error)) {
       return false;
     }
-    base_telemetry.load_ms = Milliseconds(begin, Clock::now());
-    return true;
+    return loader->Finish(error) && PackWeights(error);
   }
 
-  bool AllocateRuntime(
-      const std::array<float, kH3VideoVaeLatentChannels>& mean,
-      const std::array<float, kH3VideoVaeLatentChannels>& deviation,
-      std::string* error) {
+  // Reorders the projections for the native kernels. Every tensor is packed
+  // into the previous allocation of its size, so one spare per size suffices.
+  bool PackWeights(std::string* error) {
+    using namespace video_vae_ops;
+    const auto order = [&](std::uint32_t columns, auto source,
+                           DeviceBuffer* output) {
+      std::vector<std::uint32_t> values(columns);
+      for (std::uint32_t column = 0; column < columns; ++column) {
+        values[column] = source(column);
+      }
+      return output->Allocate(columns * sizeof(std::uint32_t), error) &&
+             CopyAsync(output->data(), values.data(), output->bytes(),
+                       hipMemcpyHostToDevice, stream,
+                       "copy H3 VisualVAE weight order", error) &&
+             Synchronize(stream, "synchronize H3 VisualVAE weight order",
+                         error);
+    };
+    DeviceBuffer natural, qkv, swiglu;
+    if (!order(
+            kOutputPatch, [](std::uint32_t column) { return column; },
+            &natural) ||
+        !order(
+            kAttentionWidth * 3U,
+            [](std::uint32_t column) {
+              return PackedQkvColumn(column, kHeads);
+            },
+            &qkv) ||
+        !order(
+            kFeedForward * 2U,
+            [](std::uint32_t column) {
+              return PackedSwiGluColumn(column, kFeedForward);
+            },
+            &swiglu)) {
+      return false;
+    }
+    std::map<std::size_t, DeviceBuffer> spares;
+    const auto pack = [&](DeviceBuffer& weight, const DeviceBuffer& source,
+                          std::uint32_t columns, std::uint32_t channels) {
+      DeviceBuffer& spare = spares[weight.bytes()];
+      if (spare.bytes() == 0 && !spare.Allocate(weight.bytes(), error)) {
+        return false;
+      }
+      LaunchPackWeight(weight.As<float>(), source.As<std::uint32_t>(),
+                       spare.As<float>(), columns, channels, stream);
+      std::swap(weight, spare);
+      return CheckLaunch("pack H3 VisualVAE weight", error);
+    };
+    for (BlockWeights& block : blocks) {
+      if (!pack(block.qkv_weight, qkv, kAttentionWidth * 3U, kHidden) ||
+          !pack(block.qkv_bias, qkv, kAttentionWidth * 3U, 1) ||
+          !pack(block.output_weight, natural, kHidden, kAttentionWidth) ||
+          !pack(block.fc1_weight, swiglu, kFeedForward * 2U, kHidden) ||
+          !pack(block.fc1_bias, swiglu, kFeedForward * 2U, 1) ||
+          !pack(block.fc2_weight, natural, kHidden, kFeedForward)) {
+        return false;
+      }
+    }
+    return pack(output_weight, natural, kOutputPatch, kHidden) &&
+           Synchronize(stream, "pack H3 VisualVAE weights", error);
+  }
+};
+
+VideoVaeWeights::VideoVaeWeights(std::unique_ptr<Impl> impl)
+    : impl_(std::move(impl)) {}
+VideoVaeWeights::~VideoVaeWeights() = default;
+
+std::uint64_t VideoVaeWeights::bytes() const noexcept {
+  return impl_->bytes;
+}
+
+std::shared_ptr<const VideoVaeWeights> VideoVaeWeights::Load(
+    const ModelInventory& inventory, const CancellationToken* cancellation,
+    std::string* error) {
+  int device = 0;
+  if (!ValidateTarget(&device, error)) {
+    return nullptr;
+  }
+  auto impl = std::make_unique<Impl>();
+  const hipError_t status =
+      hipStreamCreateWithFlags(&impl->stream, hipStreamNonBlocking);
+  if (status != hipSuccess) {
+    SetError(error, HipError("create MiniMax H3 VisualVAE resources", status));
+    return nullptr;
+  }
+  impl->inventory = &inventory;
+  impl->loader = WeightLoader::Create(inventory, error);
+  if (impl->loader == nullptr ||
+      !ReadLatentNormalization(inventory, &impl->latent_mean, &impl->latent_std,
+                               error) ||
+      !impl->LoadWeights(cancellation, error)) {
+    return nullptr;
+  }
+  // The caller may drop the inventory first.
+  impl->loader.reset();
+  impl->inventory = nullptr;
+  return std::shared_ptr<const VideoVaeWeights>(
+      new VideoVaeWeights(std::move(impl)));
+}
+
+struct VideoVaeDecoder::Impl {
+  GenerationGeometry geometry;
+  int output_frame_count{0};
+  int chunks{0};
+  int tile_size{0};
+  VideoVaeTileAxis y_axis;
+  VideoVaeTileAxis x_axis;
+  std::uint32_t tile_latent_height{0};
+  std::uint32_t tile_latent_width{0};
+  std::uint32_t patches{0};
+  std::uint32_t sequence{0};
+
+  int device{0};
+  hipStream_t stream{nullptr};
+  std::shared_ptr<const VideoVaeWeights> weights;
+
+  DeviceBuffer latent_mean;
+  DeviceBuffer latent_std;
+  DeviceBuffer normalized_latent;
+  DeviceBuffer latent_rows;
+  DeviceBuffer post;
+  DeviceBuffer patch_hidden;
+  DeviceBuffer hidden;
+  DeviceBuffer norm;
+  DeviceBuffer query;
+  DeviceBuffer key;
+  DeviceBuffer value;
+  DeviceBuffer attention_heads;
+  DeviceBuffer activated;
+  DeviceBuffer rope_cos;
+  DeviceBuffer rope_sin;
+  DeviceBuffer projected;
+  DeviceBuffer local_frames_device;
+  DeviceBuffer tile_rgb;
+
+  std::vector<float> tile_rgb_host;
+  VideoVaeTelemetry base_telemetry;
+
+  ~Impl() {
+    if (stream != nullptr) {
+      (void)hipStreamDestroy(stream);
+    }
+  }
+
+  bool AllocateRuntime(std::string* error) {
+    const auto& mean = weights->impl_->latent_mean;
+    const auto& deviation = weights->impl_->latent_std;
     const std::size_t latent_elements =
         static_cast<std::size_t>(kH3VideoVaeLatentChannels) *
         geometry.temporal.video_latent_frames * geometry.latent_height *
@@ -662,6 +546,7 @@ struct VideoVaeDecoder::Impl {
     const auto f32 = [](std::size_t elements) {
       return elements * sizeof(float);
     };
+    const std::size_t packed_rows = video_vae_ops::PackedRows(sequence);
     if (!latent_mean.Allocate(f32(mean.size()), error) ||
         !latent_std.Allocate(f32(deviation.size()), error) ||
         !normalized_latent.Allocate(f32(latent_elements), error) ||
@@ -673,24 +558,15 @@ struct VideoVaeDecoder::Impl {
                                error) ||
         !hidden.Allocate(f32(static_cast<std::size_t>(sequence) * kHidden),
                          error) ||
-        !norm.Allocate(hidden.bytes(), error) ||
-        !qkv.Allocate(
-            f32(static_cast<std::size_t>(sequence) * kAttentionWidth * 3U),
-            error) ||
-        !query.Allocate(
-            f32(static_cast<std::size_t>(sequence) * kAttentionWidth), error) ||
-        !key.Allocate(query.bytes(), error) ||
-        !value.Allocate(query.bytes(), error) ||
-        !attention_scores.Allocate(
-            f32(static_cast<std::size_t>(kHeads) * sequence * sequence),
-            error) ||
-        !attention_heads.Allocate(query.bytes(), error) ||
-        !branch.Allocate(hidden.bytes(), error) ||
-        !fc1.Allocate(
-            f32(static_cast<std::size_t>(sequence) * kFeedForward * 2U),
-            error) ||
-        !activated.Allocate(
-            f32(static_cast<std::size_t>(sequence) * kFeedForward), error) ||
+        !norm.Allocate(f32(packed_rows * kHidden), error) ||
+        !query.Allocate(f32(static_cast<std::size_t>(
+                                video_vae_ops::PackedQueryRows(sequence)) *
+                            kAttentionWidth),
+                        error) ||
+        !key.Allocate(f32(packed_rows * kAttentionWidth), error) ||
+        !value.Allocate(key.bytes(), error) ||
+        !attention_heads.Allocate(key.bytes(), error) ||
+        !activated.Allocate(f32(packed_rows * kFeedForward), error) ||
         !rope_cos.Allocate(f32(static_cast<std::size_t>(sequence) * kRopeHalf),
                            error) ||
         !rope_sin.Allocate(rope_cos.bytes(), error) ||
@@ -703,11 +579,11 @@ struct VideoVaeDecoder::Impl {
                 y_axis.length * x_axis.length * 3U),
             error) ||
         !CopyAsync(latent_mean.data(), mean.data(), f32(mean.size()),
-                   hipMemcpyHostToDevice, "copy H3 VisualVAE latent mean",
-                   error) ||
+                   hipMemcpyHostToDevice, stream,
+                   "copy H3 VisualVAE latent mean", error) ||
         !CopyAsync(latent_std.data(), deviation.data(), f32(deviation.size()),
-                   hipMemcpyHostToDevice, "copy H3 VisualVAE latent deviation",
-                   error)) {
+                   hipMemcpyHostToDevice, stream,
+                   "copy H3 VisualVAE latent deviation", error)) {
       return false;
     }
     video_vae_ops::LaunchRope(rope_cos.As<float>(), rope_sin.As<float>(),
@@ -722,26 +598,12 @@ struct VideoVaeDecoder::Impl {
       return false;
     }
     tile_rgb_host.resize(tile_rgb.bytes() / sizeof(float));
-    const std::array<const DeviceBuffer*, 20> runtime = {
-        &latent_mean,
-        &latent_std,
-        &normalized_latent,
-        &latent_rows,
-        &post,
-        &patch_hidden,
-        &hidden,
-        &norm,
-        &qkv,
-        &query,
-        &key,
-        &value,
-        &attention_scores,
-        &attention_heads,
-        &branch,
-        &fc1,
-        &activated,
-        &rope_cos,
-        &rope_sin,
+    const std::array<const DeviceBuffer*, 16> runtime = {
+        &latent_mean, &latent_std, &normalized_latent,
+        &latent_rows, &post,       &patch_hidden,
+        &hidden,      &norm,       &query,
+        &key,         &value,      &attention_heads,
+        &activated,   &rope_cos,   &rope_sin,
         &projected,
     };
     std::uint64_t runtime_bytes = 0;
@@ -759,29 +621,8 @@ struct VideoVaeDecoder::Impl {
         base_telemetry.persistent_bytes + base_telemetry.scratch_bytes;
     base_telemetry.cumulative_allocation_bytes += runtime_bytes;
     base_telemetry.scratch_address =
-        reinterpret_cast<std::uintptr_t>(qkv.data());
+        reinterpret_cast<std::uintptr_t>(activated.data());
     return true;
-  }
-
-  bool Linear(const DeviceBuffer& input, const DeviceBuffer& weight,
-              const DeviceBuffer& bias, DeviceBuffer* output, std::size_t rows,
-              std::size_t input_width, std::size_t output_width,
-              std::string* error) {
-    if (!Matmul(input, weight, output, rows, input_width, output_width,
-                error)) {
-      return false;
-    }
-    video_vae_ops::LaunchAddBias(
-        output->As<float>(), bias.As<float>(), static_cast<std::uint32_t>(rows),
-        static_cast<std::uint32_t>(output_width), stream);
-    return CheckLaunch("H3 VisualVAE linear bias", error);
-  }
-
-  bool Matmul(const DeviceBuffer& input, const DeviceBuffer& weight,
-              DeviceBuffer* output, std::size_t rows, std::size_t input_width,
-              std::size_t output_width, std::string* error) {
-    return gemm.Run(weight.As<float>(), input.As<float>(), output->As<float>(),
-                    rows, output_width, input_width, stream, error);
   }
 
   bool RunTile(int chunk, int tile_y, int tile_x,
@@ -793,6 +634,13 @@ struct VideoVaeDecoder::Impl {
       return false;
     }
     const auto begin = Clock::now();
+    const VideoVaeWeights::Impl& tensors = *weights->impl_;
+    // The stream is idle here, so the copy cannot overtake queued work.
+    if (!CopyAsync(local_frames_device.data(), local_frames.data(),
+                   local_frames.size_bytes(), hipMemcpyHostToDevice, stream,
+                   "copy H3 VisualVAE selected frames", error)) {
+      return false;
+    }
     video_vae_ops::LaunchPrepareTile(
         normalized_latent.As<float>(), latent_mean.As<float>(),
         latent_std.As<float>(), latent_rows.As<float>(),
@@ -804,17 +652,22 @@ struct VideoVaeDecoder::Impl {
             kH3VideoVaeSpatialRatio,
         kH3VideoVaeChunkLatents, tile_latent_height, tile_latent_width,
         kH3VideoVaeLatentChannels, stream);
+    video_vae_ops::LaunchNarrowLinear(
+        latent_rows.As<float>(), tensors.post_weight.As<float>(),
+        tensors.post_bias.As<float>(), post.As<float>(), patches,
+        kH3VideoVaeLatentChannels, kH3VideoVaeLatentChannels, stream);
+    video_vae_ops::LaunchNarrowLinear(
+        post.As<float>(), tensors.embed_weight.As<float>(),
+        tensors.embed_bias.As<float>(), patch_hidden.As<float>(), patches,
+        kH3VideoVaeLatentChannels, kHidden, stream);
     if (!CheckLaunch("prepare H3 VisualVAE tile", error) ||
-        !Linear(latent_rows, post_weight, post_bias, &post, patches,
-                kH3VideoVaeLatentChannels, kH3VideoVaeLatentChannels, error) ||
-        !Linear(post, embed_weight, embed_bias, &patch_hidden, patches,
-                kH3VideoVaeLatentChannels, kHidden, error) ||
         !CopyAsync(hidden.data(), patch_hidden.data(), patch_hidden.bytes(),
-                   hipMemcpyDeviceToDevice, "pack H3 VisualVAE patch tokens",
-                   error) ||
+                   hipMemcpyDeviceToDevice, stream,
+                   "pack H3 VisualVAE patch tokens", error) ||
         !CopyAsync(static_cast<float*>(hidden.data()) +
                        static_cast<std::size_t>(patches) * kHidden,
-                   registers.data(), registers.bytes(), hipMemcpyDeviceToDevice,
+                   tensors.registers.data(), tensors.registers.bytes(),
+                   hipMemcpyDeviceToDevice, stream,
                    "pack H3 VisualVAE register tokens", error)) {
       return false;
     }
@@ -826,86 +679,53 @@ struct VideoVaeDecoder::Impl {
       SetError(error, HipError("pack H3 VisualVAE suffix token", status));
       return false;
     }
-    for (std::size_t block = 0; block < blocks.size(); ++block) {
+    for (std::size_t block = 0; block < tensors.blocks.size(); ++block) {
       if (IsCancelled(cancellation)) {
         SetError(error, "MiniMax H3 VisualVAE cancelled before block " +
                             std::to_string(block));
         return false;
       }
-      BlockWeights& weight = blocks[block];
+      const BlockWeights& weight = tensors.blocks[block];
       video_vae_ops::LaunchRmsNorm(hidden.As<float>(), weight.norm1.As<float>(),
                                    norm.As<float>(), sequence, kHidden,
                                    kNormEpsilon, stream);
-      if (!Matmul(norm, weight.qkv_weight, &qkv, sequence, kHidden,
-                  kAttentionWidth * 3U, error)) {
-        return false;
-      }
-      video_vae_ops::LaunchVideoQkvRope(
-          qkv.As<float>(), weight.qkv_bias.As<float>(), rope_cos.As<float>(),
+      video_vae_ops::LaunchQkvProjection(
+          norm.As<float>(), weight.qkv_weight.As<float>(),
+          weight.qkv_bias.As<float>(), rope_cos.As<float>(),
           rope_sin.As<float>(), query.As<float>(), key.As<float>(),
-          value.As<float>(), sequence, kHeads, kHeadDimension, kRopeHalf,
-          kNormEpsilon, stream);
-      if (!attention_gemm.Scores(
-              query.As<float>(), key.As<float>(), attention_scores.As<float>(),
-              sequence, 1.0F / std::sqrt(static_cast<float>(kHeadDimension)),
-              stream, error)) {
-        return false;
-      }
-      video_vae_ops::LaunchSoftmaxScoresInPlace(attention_scores.As<float>(),
-                                                sequence, kHeads, stream);
-      if (!CheckLaunch("H3 VisualVAE attention softmax", error) ||
-          !attention_gemm.Values(
-              value.As<float>(), attention_scores.As<float>(),
-              attention_heads.As<float>(), sequence, stream, error) ||
-          !Matmul(attention_heads, weight.output_weight, &branch, sequence,
-                  kAttentionWidth, kHidden, error)) {
-        return false;
-      }
-      video_vae_ops::LaunchScaleAdd(hidden.As<float>(), branch.As<float>(),
-                                    weight.output_bias.As<float>(),
-                                    weight.scale1.As<float>(), sequence,
-                                    kHidden, stream);
+          value.As<float>(), sequence, kHeads, kNormEpsilon, stream);
+      video_vae_ops::LaunchVideoAttention(
+          query.As<float>(), key.As<float>(), value.As<float>(),
+          attention_heads.As<float>(), sequence, kHeads, stream);
+      video_vae_ops::LaunchResidualProjection(
+          attention_heads.As<float>(), weight.output_weight.As<float>(),
+          weight.output_bias.As<float>(), weight.scale1.As<float>(),
+          hidden.As<float>(), sequence, kHidden, kAttentionWidth, stream);
       video_vae_ops::LaunchRmsNorm(hidden.As<float>(), weight.norm2.As<float>(),
                                    norm.As<float>(), sequence, kHidden,
                                    kNormEpsilon, stream);
-      if (!CheckLaunch("H3 VisualVAE attention residual/norm", error) ||
-          !Matmul(norm, weight.fc1_weight, &fc1, sequence, kHidden,
-                  kFeedForward * 2U, error)) {
+      video_vae_ops::LaunchSwiGluProjection(
+          norm.As<float>(), weight.fc1_weight.As<float>(),
+          weight.fc1_bias.As<float>(), activated.As<float>(), sequence,
+          kFeedForward, kHidden, stream);
+      video_vae_ops::LaunchResidualProjection(
+          activated.As<float>(), weight.fc2_weight.As<float>(),
+          weight.fc2_bias.As<float>(), weight.scale2.As<float>(),
+          hidden.As<float>(), sequence, kHidden, kFeedForward, stream);
+      if (!CheckLaunch("H3 VisualVAE block", error)) {
         return false;
       }
-      video_vae_ops::LaunchSwiGlu(fc1.As<float>(), weight.fc1_bias.As<float>(),
-                                  activated.As<float>(), sequence, kFeedForward,
-                                  stream);
-      if (!CheckLaunch("H3 VisualVAE SwiGLU", error) ||
-          !Matmul(activated, weight.fc2_weight, &branch, sequence, kFeedForward,
-                  kHidden, error)) {
-        return false;
-      }
-      video_vae_ops::LaunchScaleAdd(
-          hidden.As<float>(), branch.As<float>(), weight.fc2_bias.As<float>(),
-          weight.scale2.As<float>(), sequence, kHidden, stream);
-      if (!CheckLaunch("H3 VisualVAE MLP residual", error)) {
-        return false;
-      }
-      status = hipStreamSynchronize(stream);
-      if (status != hipSuccess) {
-        SetError(error, HipError("synchronize H3 VisualVAE block", status));
-        return false;
-      }
-      base_telemetry.dispatches += 9;
+      base_telemetry.dispatches += 8;
     }
     video_vae_ops::LaunchLayerNorm(
-        hidden.As<float>(), final_norm_weight.As<float>(),
-        final_norm_bias.As<float>(), norm.As<float>(), sequence, kHidden,
-        kNormEpsilon, stream);
-    if (!CheckLaunch("H3 VisualVAE output norm", error) ||
-        !Linear(norm, output_weight, output_bias, &projected, sequence, kHidden,
-                kOutputPatch, error)) {
-      return false;
-    }
-    if (!CopyAsync(local_frames_device.data(), local_frames.data(),
-                   local_frames.size_bytes(), hipMemcpyHostToDevice,
-                   "copy H3 VisualVAE selected frames", error)) {
+        hidden.As<float>(), tensors.final_norm_weight.As<float>(),
+        tensors.final_norm_bias.As<float>(), norm.As<float>(), sequence,
+        kHidden, kNormEpsilon, stream);
+    video_vae_ops::LaunchOutputProjection(
+        norm.As<float>(), tensors.output_weight.As<float>(),
+        tensors.output_bias.As<float>(), projected.As<float>(), sequence,
+        kOutputPatch, kHidden, stream);
+    if (!CheckLaunch("H3 VisualVAE output", error)) {
       return false;
     }
     video_vae_ops::LaunchUnpackRgb(
@@ -917,7 +737,7 @@ struct VideoVaeDecoder::Impl {
                                       x_axis.length * 3U;
     if (!CheckLaunch("unpack H3 VisualVAE RGB", error) ||
         !CopyAsync(tile_rgb_host.data(), tile_rgb.data(),
-                   tile_elements * sizeof(float), hipMemcpyDeviceToHost,
+                   tile_elements * sizeof(float), hipMemcpyDeviceToHost, stream,
                    "read H3 VisualVAE RGB tile", error)) {
       return false;
     }
@@ -929,7 +749,7 @@ struct VideoVaeDecoder::Impl {
     output->assign(
         tile_rgb_host.begin(),
         tile_rgb_host.begin() + static_cast<std::ptrdiff_t>(tile_elements));
-    base_telemetry.dispatches += 10;
+    base_telemetry.dispatches += 6;
     base_telemetry.tile_ms.push_back(Milliseconds(begin, Clock::now()));
     return true;
   }
@@ -994,8 +814,27 @@ std::unique_ptr<VideoVaeDecoder> VideoVaeDecoder::Create(
     const ModelInventory& inventory, const VideoVaeOptions& options,
     const CancellationToken* cancellation, VideoVaeTelemetry* telemetry,
     std::string* error) {
+  const auto begin = Clock::now();
+  auto weights = VideoVaeWeights::Load(inventory, cancellation, error);
+  if (weights == nullptr) {
+    return nullptr;
+  }
+  const double load_ms = Milliseconds(begin, Clock::now());
+  auto decoder =
+      Create(std::move(weights), options, cancellation, telemetry, error);
+  if (decoder != nullptr) {
+    decoder->impl_->base_telemetry.load_ms = load_ms;
+    decoder->impl_->PublishTelemetry(telemetry);
+  }
+  return decoder;
+}
+
+std::unique_ptr<VideoVaeDecoder> VideoVaeDecoder::Create(
+    std::shared_ptr<const VideoVaeWeights> weights,
+    const VideoVaeOptions& options, const CancellationToken* cancellation,
+    VideoVaeTelemetry* telemetry, std::string* error) {
   const Faults faults_before = ReadFaults();
-  if (IsCancelled(cancellation)) {
+  if (weights == nullptr || IsCancelled(cancellation)) {
     SetError(error, "MiniMax H3 VisualVAE creation cancelled");
     return nullptr;
   }
@@ -1004,7 +843,9 @@ std::unique_ptr<VideoVaeDecoder> VideoVaeDecoder::Create(
     return nullptr;
   }
   auto impl = std::make_unique<Impl>();
-  impl->inventory = &inventory;
+  impl->base_telemetry.weight_bytes = weights->bytes();
+  impl->base_telemetry.cumulative_allocation_bytes = weights->bytes();
+  impl->weights = std::move(weights);
   impl->geometry = options.geometry;
   impl->chunks = plan->chunks;
   impl->output_frame_count = plan->output_frames;
@@ -1018,25 +859,15 @@ std::unique_ptr<VideoVaeDecoder> VideoVaeDecoder::Create(
   if (!ValidateTarget(&impl->device, error)) {
     return nullptr;
   }
-  hipError_t status =
+  const hipError_t status =
       hipStreamCreateWithFlags(&impl->stream, hipStreamNonBlocking);
-  if (status == hipSuccess) {
-    status = hipHostMalloc(&impl->staging, kWeightStagingBytes,
-                           hipHostMallocDefault);
-  }
   if (status != hipSuccess) {
     SetError(error, HipError("create MiniMax H3 VisualVAE resources", status));
     return nullptr;
   }
-  std::array<float, kH3VideoVaeLatentChannels> mean{};
-  std::array<float, kH3VideoVaeLatentChannels> deviation{};
-  if (!ReadLatentNormalization(inventory, &mean, &deviation, error) ||
-      !impl->LoadWeights(cancellation, error) ||
-      !impl->AllocateRuntime(mean, deviation, error)) {
+  if (!impl->AllocateRuntime(error)) {
     return nullptr;
   }
-  (void)hipHostFree(impl->staging);
-  impl->staging = nullptr;
   const Faults faults_after = ReadFaults();
   impl->base_telemetry.minor_page_faults =
       faults_after.minor - faults_before.minor;
@@ -1087,10 +918,9 @@ bool VideoVaeDecoder::DecodeSelected(std::span<const float> normalized_latent,
     SetError(error, "invalid MiniMax H3 VisualVAE decode arguments");
     return false;
   }
-  if (!impl_->CopyAsync(impl_->normalized_latent.data(),
-                        normalized_latent.data(),
-                        normalized_latent.size_bytes(), hipMemcpyHostToDevice,
-                        "copy H3 VisualVAE normalized latent", error)) {
+  if (!CopyAsync(impl_->normalized_latent.data(), normalized_latent.data(),
+                 normalized_latent.size_bytes(), hipMemcpyHostToDevice,
+                 impl_->stream, "copy H3 VisualVAE normalized latent", error)) {
     return false;
   }
   hipError_t status = hipStreamSynchronize(impl_->stream);

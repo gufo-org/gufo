@@ -202,8 +202,9 @@ int main() {
   }
   std::vector<std::uint16_t> embedded;
   std::vector<std::uint16_t> deep;
-  if (!h3::EncodeVision(*inventory, vision, nullptr, &embedded, &deep,
-                        &error)) {
+  const auto tower = h3::LoadVisionTower(*inventory, nullptr, &error);
+  if (tower == nullptr ||
+      !h3::EncodeVision(*tower, vision, nullptr, &embedded, &deep, &error)) {
     std::cerr << "FAIL EncodeVision: " << error << '\n';
     return 1;
   }

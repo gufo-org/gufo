@@ -5,12 +5,14 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
 #include <fstream>
-#include <future>
+#include <gufo/ext/experimental/arch.hpp>
+#include <gufo/ext/experimental/rocblas_gemm.hpp>
+#include <gufo/ext/platform/mapped_file.hpp>
+#include <gufo/ext/platform/os_info.hpp>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -19,20 +21,16 @@
 #include <utility>
 #include <vector>
 
-#include <gufo/ext/platform/mapped_file.hpp>
-#include <gufo/ext/platform/os_info.hpp>
-#include <gufo/ext/experimental/arch.hpp>
-#include <gufo/ext/experimental/rocblas_gemm.hpp>
 #include "src/models/minimax_h3/denoiser.hpp"
 #include "src/models/minimax_h3/dit.hpp"
 #include "src/models/minimax_h3/dit_ops.hip.hpp"
+#include "src/models/minimax_h3/weight_loader.hpp"
 
 namespace gufo::minimax_h3 {
 namespace {
 
 using Clock = std::chrono::steady_clock;
 
-constexpr std::size_t kWeightStagingBytes = 16ULL << 20U;
 constexpr std::size_t kTimeInputWidth = 256;
 constexpr std::size_t kTimeHiddenWidth = 5376;
 constexpr std::size_t kTimeOutputWidth = 2688;
@@ -43,7 +41,6 @@ constexpr std::size_t kBlockModulationWidth =
 constexpr std::size_t kFinalModulationWidth =
     kFinalModulationSlots * kDitHiddenSize;
 constexpr std::size_t kRopeFrequencies = 16;
-constexpr std::size_t kMaximumRetainedGateRankingBytes = 512ULL << 20U;
 constexpr rocblas_int kGfx1151RocblasBf16Solution = -1162085109;
 
 void SetError(std::string* error, std::string message) {
@@ -193,73 +190,6 @@ const TensorDescriptor* RequireTensor(
     return nullptr;
   }
   return descriptor;
-}
-
-bool LoadTensor(const ModelInventory& inventory,
-                const TensorDescriptor& descriptor, int device,
-                hipStream_t stream, void* staging, std::size_t staging_bytes,
-                const CancellationToken* cancellation, DeviceBuffer* output,
-                std::string* error) {
-  if (descriptor.payload_bytes > std::numeric_limits<std::size_t>::max() ||
-      !output->Allocate(static_cast<std::size_t>(descriptor.payload_bytes),
-                        error)) {
-    return false;
-  }
-  const std::filesystem::path path = inventory.model_root() / descriptor.shard;
-  std::string open_error;
-  const platform::PlatformFile file = platform::OpenReadFile(path, &open_error);
-  if (!platform::FileValid(file)) {
-    SetError(error, "cannot open MiniMax H3 shard " + path.string() + ": " +
-                        open_error);
-    output->Reset();
-    return false;
-  }
-  const std::size_t bytes = output->bytes();
-  std::size_t copied = 0;
-  bool success = true;
-  while (copied < bytes) {
-    if (IsCancelled(cancellation)) {
-      SetError(error, "MiniMax H3 tensor load cancelled");
-      success = false;
-      break;
-    }
-    const std::size_t chunk = std::min(staging_bytes, bytes - copied);
-    std::size_t read_bytes = 0;
-    while (read_bytes < chunk) {
-      const std::size_t result = platform::ReadFileAt(
-          file, static_cast<std::byte*>(staging) + read_bytes,
-          chunk - read_bytes, descriptor.file_offset + copied + read_bytes);
-      if (result == 0) {
-        SetError(error,
-                 "short read loading MiniMax H3 tensor " + descriptor.name);
-        success = false;
-        break;
-      }
-      read_bytes += static_cast<std::size_t>(result);
-    }
-    if (!success) {
-      break;
-    }
-    hipError_t status = hipSetDevice(device);
-    if (status == hipSuccess) {
-      status = hipMemcpyAsync(static_cast<std::byte*>(output->data()) + copied,
-                              staging, chunk, hipMemcpyHostToDevice, stream);
-    }
-    if (status == hipSuccess) {
-      status = hipStreamSynchronize(stream);
-    }
-    if (status != hipSuccess) {
-      SetError(error, HipError("copy MiniMax H3 tensor", status));
-      success = false;
-      break;
-    }
-    copied += chunk;
-  }
-  platform::CloseFile(file);
-  if (!success) {
-    output->Reset();
-  }
-  return success;
 }
 
 bool ReadTensorHost(const ModelInventory& inventory,
@@ -538,52 +468,6 @@ struct RefinerWeights {
   DeviceBuffer fc2;
 };
 
-bool LoadRefinerBlock(const ModelInventory& inventory, std::size_t block,
-                      int device, hipStream_t stream, void* staging,
-                      const CancellationToken* cancellation,
-                      RefinerWeights* weights, std::uint64_t* loaded_bytes,
-                      std::string* error) {
-  const std::string prefix =
-      "token_refiner.blocks." + std::to_string(block) + ".";
-  const std::array<const TensorDescriptor*, 8> tensors = {
-      RequireTensor(inventory, prefix + "norm1.weight", DType::kBFloat16,
-                    {kDitHiddenSize}, error),
-      RequireTensor(inventory, prefix + "norm2.weight", DType::kBFloat16,
-                    {kDitHiddenSize}, error),
-      RequireTensor(inventory, prefix + "attn.qkv_proj.weight",
-                    DType::kBFloat16, {kDitAttentionWidth * 3U, kDitHiddenSize},
-                    error),
-      RequireTensor(inventory, prefix + "attn.q_norm.weight", DType::kBFloat16,
-                    {kDitHeadDimension}, error),
-      RequireTensor(inventory, prefix + "attn.k_norm.weight", DType::kBFloat16,
-                    {kDitHeadDimension}, error),
-      RequireTensor(inventory, prefix + "attn.out_proj.weight",
-                    DType::kBFloat16, {kDitHiddenSize, kDitAttentionWidth},
-                    error),
-      RequireTensor(inventory, prefix + "mlp.fc1.weight", DType::kBFloat16,
-                    {kDitFeedForwardSize * 2U, kDitHiddenSize}, error),
-      RequireTensor(inventory, prefix + "mlp.fc2.weight", DType::kBFloat16,
-                    {kDitHiddenSize, kDitFeedForwardSize}, error),
-  };
-  if (std::ranges::any_of(tensors, [](const TensorDescriptor* value) {
-        return value == nullptr;
-      })) {
-    return false;
-  }
-  const std::array<DeviceBuffer*, 8> buffers = {
-      &weights->norm1,    &weights->norm2,  &weights->qkv, &weights->query_norm,
-      &weights->key_norm, &weights->output, &weights->fc1, &weights->fc2,
-  };
-  for (std::size_t index = 0; index < tensors.size(); ++index) {
-    if (!LoadTensor(inventory, *tensors[index], device, stream, staging,
-                    kWeightStagingBytes, cancellation, buffers[index], error)) {
-      return false;
-    }
-    *loaded_bytes += tensors[index]->payload_bytes;
-  }
-  return true;
-}
-
 bool IsFinite(std::span<const float> values, std::string_view name,
               std::string* first_non_finite) {
   for (std::size_t index = 0; index < values.size(); ++index) {
@@ -597,6 +481,24 @@ bool IsFinite(std::span<const float> values, std::string_view name,
 
 }  // namespace
 
+struct DenoiserModulations {
+  // The timestep of every modulation row.
+  std::vector<float> times;
+  // One buffer per block, then the final layer's.
+  std::array<DeviceBuffer, kDitBlocks + 1U> projections;
+  std::vector<std::uint16_t> block0;
+  // Filled when a session first skips blocks.
+  std::vector<double> gate_scores;
+
+  [[nodiscard]] std::uint64_t bytes() const {
+    std::uint64_t total = 0;
+    for (const DeviceBuffer& projection : projections) {
+      total += projection.bytes();
+    }
+    return total;
+  }
+};
+
 struct DenoiserSession::Impl {
   const ModelInventory* inventory{nullptr};
   GenerationGeometry geometry;
@@ -607,8 +509,7 @@ struct DenoiserSession::Impl {
   std::vector<std::uint8_t> text_tags;
   std::vector<std::vector<std::uint32_t>> row_maps;
   std::vector<std::uint16_t> refined_text_host;
-  std::vector<std::uint16_t> block0_modulation_host;
-  std::vector<std::uint16_t> final_modulation_host;
+  std::shared_ptr<DenoiserModulations> modulations;
   std::vector<float> video_rows_host;
   std::vector<float> audio_rows_host;
   std::vector<float> condition_rows_host;
@@ -617,7 +518,6 @@ struct DenoiserSession::Impl {
 
   int device{0};
   hipStream_t stream{nullptr};
-  void* staging{nullptr};
   Bf16Gemm gemm;
   F32Gemm projection_gemm;
 
@@ -630,14 +530,14 @@ struct DenoiserSession::Impl {
   DeviceBuffer final_video_bias;
   DeviceBuffer final_audio_weight;
   DeviceBuffer final_audio_bias;
-  DeviceBuffer final_modulation;
 
   DeviceBuffer video_sample;
   DeviceBuffer audio_sample;
   DeviceBuffer condition_sample;
   DeviceBuffer projection_scratch_f32;
+  DeviceBuffer refined_text;
   DeviceBuffer hidden_device;
-  DeviceBuffer block_row_map;
+  DeviceBuffer block_row_maps;
   DeviceBuffer video_velocity_f32;
   DeviceBuffer audio_velocity_f32;
   DeviceBuffer previous_video_velocity_f32;
@@ -647,11 +547,10 @@ struct DenoiserSession::Impl {
   int active_blocks{static_cast<int>(kDitBlocks)};
   int reuse_interval{1};
   bool row_parallel_attention{true};
+  // Declared last: its readers stop before the weights are freed.
+  std::unique_ptr<WeightLoader> loader;
 
   ~Impl() {
-    if (staging != nullptr) {
-      (void)hipHostFree(staging);
-    }
     if (stream != nullptr) {
       (void)hipStreamDestroy(stream);
     }
@@ -669,14 +568,47 @@ struct DenoiserSession::Impl {
     return true;
   }
 
-  bool Load(const TensorDescriptor& descriptor, DeviceBuffer* output,
+  // Allocates and queues one tensor; loader->Finish makes it readable.
+  bool Load(std::string_view name, DType dtype,
+            std::initializer_list<std::uint64_t> shape, DeviceBuffer* output,
             const CancellationToken* cancellation, std::string* error) {
-    if (!LoadTensor(*inventory, descriptor, device, stream, staging,
-                    kWeightStagingBytes, cancellation, output, error)) {
+    const TensorDescriptor* descriptor =
+        RequireTensor(*inventory, name, dtype, shape, error);
+    if (descriptor == nullptr ||
+        !output->Allocate(static_cast<std::size_t>(descriptor->payload_bytes),
+                          error) ||
+        !loader->Load(*descriptor, output->data(), cancellation, error)) {
       return false;
     }
-    base_telemetry.cumulative_allocation_bytes += descriptor.payload_bytes;
+    base_telemetry.cumulative_allocation_bytes += descriptor->payload_bytes;
     return true;
+  }
+
+  bool LoadRefinerBlock(std::size_t block, RefinerWeights* weights,
+                        const CancellationToken* cancellation,
+                        std::string* error) {
+    const std::string prefix =
+        "token_refiner.blocks." + std::to_string(block) + ".";
+    const auto load = [&](std::string_view name,
+                          std::initializer_list<std::uint64_t> shape,
+                          DeviceBuffer* output) {
+      return Load(prefix + std::string(name), DType::kBFloat16, shape, output,
+                  cancellation, error);
+    };
+    return load("norm1.weight", {kDitHiddenSize}, &weights->norm1) &&
+           load("norm2.weight", {kDitHiddenSize}, &weights->norm2) &&
+           load("attn.qkv_proj.weight",
+                {kDitAttentionWidth * 3U, kDitHiddenSize}, &weights->qkv) &&
+           load("attn.q_norm.weight", {kDitHeadDimension},
+                &weights->query_norm) &&
+           load("attn.k_norm.weight", {kDitHeadDimension},
+                &weights->key_norm) &&
+           load("attn.out_proj.weight", {kDitHiddenSize, kDitAttentionWidth},
+                &weights->output) &&
+           load("mlp.fc1.weight", {kDitFeedForwardSize * 2U, kDitHiddenSize},
+                &weights->fc1) &&
+           load("mlp.fc2.weight", {kDitHiddenSize, kDitFeedForwardSize},
+                &weights->fc2);
   }
 
   bool RefineText(std::span<const std::uint16_t> conditioning,
@@ -688,20 +620,6 @@ struct DenoiserSession::Impl {
     const std::size_t qkv_elements = attention_elements * 3U;
     const std::size_t fc1_elements = rows * kDitFeedForwardSize * 2U;
     const std::size_t activated_elements = rows * kDitFeedForwardSize;
-
-    const TensorDescriptor* condition_weight =
-        RequireTensor(*inventory, "condition_proj.weight", DType::kBFloat16,
-                      {kDitHiddenSize, kH3TextConditionWidth}, error);
-    const TensorDescriptor* condition_bias =
-        RequireTensor(*inventory, "condition_proj.bias", DType::kBFloat16,
-                      {kDitHiddenSize}, error);
-    const TensorDescriptor* final_norm =
-        RequireTensor(*inventory, "token_refiner.final_norm.weight",
-                      DType::kBFloat16, {kDitHiddenSize}, error);
-    if (condition_weight == nullptr || condition_bias == nullptr ||
-        final_norm == nullptr) {
-      return false;
-    }
 
     DeviceBuffer source;
     DeviceBuffer hidden;
@@ -717,8 +635,10 @@ struct DenoiserSession::Impl {
     DeviceBuffer condition_weight_device;
     DeviceBuffer condition_bias_device;
     DeviceBuffer final_norm_device;
+    std::array<RefinerWeights, 2> refiner;
     DeviceBuffer reference;
     DeviceBuffer mismatch;
+    const WeightLoader::Drain drain(*loader);
     const auto bf16 = [](std::size_t elements) {
       return elements * sizeof(std::uint16_t);
     };
@@ -733,10 +653,16 @@ struct DenoiserSession::Impl {
         !branch.Allocate(bf16(hidden_elements), error) ||
         !fc1.Allocate(bf16(fc1_elements), error) ||
         !activated.Allocate(bf16(activated_elements), error) ||
-        !Load(*condition_weight, &condition_weight_device, cancellation,
-              error) ||
-        !Load(*condition_bias, &condition_bias_device, cancellation, error) ||
-        !Load(*final_norm, &final_norm_device, cancellation, error) ||
+        !Load("condition_proj.weight", DType::kBFloat16,
+              {kDitHiddenSize, kH3TextConditionWidth}, &condition_weight_device,
+              cancellation, error) ||
+        !Load("condition_proj.bias", DType::kBFloat16, {kDitHiddenSize},
+              &condition_bias_device, cancellation, error) ||
+        !Load("token_refiner.final_norm.weight", DType::kBFloat16,
+              {kDitHiddenSize}, &final_norm_device, cancellation, error) ||
+        !LoadRefinerBlock(0, &refiner[0], cancellation, error) ||
+        !LoadRefinerBlock(1, &refiner[1], cancellation, error) ||
+        !loader->Finish(error) ||
         !CopyAsync(source.data(), conditioning.data(),
                    conditioning.size_bytes(), hipMemcpyHostToDevice,
                    "copy H3 text conditioning", error)) {
@@ -763,18 +689,8 @@ struct DenoiserSession::Impl {
       return false;
     }
 
-    for (std::size_t block = 0; block < 2; ++block) {
-      if (IsCancelled(cancellation)) {
-        SetError(error, "MiniMax H3 text refinement cancelled");
-        return false;
-      }
-      RefinerWeights weights;
-      std::uint64_t loaded_bytes = 0;
-      if (!LoadRefinerBlock(*inventory, block, device, stream, staging,
-                            cancellation, &weights, &loaded_bytes, error)) {
-        return false;
-      }
-      base_telemetry.cumulative_allocation_bytes += loaded_bytes;
+    for (std::size_t block = 0; block < refiner.size(); ++block) {
+      const RefinerWeights& weights = refiner[block];
       dit_ops::LaunchRmsNorm(
           hidden.As<std::uint16_t>(), weights.norm1.As<std::uint16_t>(),
           norm.As<std::uint16_t>(), static_cast<std::uint32_t>(rows),
@@ -894,6 +810,21 @@ struct DenoiserSession::Impl {
     return true;
   }
 
+  bool BuildText(DenoiserReuse* reuse, std::span<const std::uint16_t> layer50,
+                 const CancellationToken* cancellation, std::string* error) {
+    if (reuse->row_parallel_attention != row_parallel_attention ||
+        !std::ranges::equal(reuse->layer50, layer50)) {
+      if (!RefineText(layer50, cancellation, error)) {
+        return false;
+      }
+      reuse->row_parallel_attention = row_parallel_attention;
+      reuse->layer50.assign(layer50.begin(), layer50.end());
+      reuse->refined_text = refined_text_host;
+    }
+    refined_text_host = reuse->refined_text;
+    return true;
+  }
+
   bool BuildRope(std::vector<std::uint16_t>* cosine,
                  std::vector<std::uint16_t>* sine, std::string* error) {
     const TensorDescriptor* descriptor =
@@ -928,25 +859,7 @@ struct DenoiserSession::Impl {
     return true;
   }
 
-  bool BuildTimeEmbedding(DeviceBuffer* output,
-                          const CancellationToken* cancellation,
-                          std::string* error) {
-    const TensorDescriptor* input_weight = RequireTensor(
-        *inventory, "time_embedder.proj_in.weight", DType::kFloat32,
-        {kTimeHiddenWidth, kTimeInputWidth}, error);
-    const TensorDescriptor* input_bias =
-        RequireTensor(*inventory, "time_embedder.proj_in.bias", DType::kFloat32,
-                      {kTimeHiddenWidth}, error);
-    const TensorDescriptor* output_weight = RequireTensor(
-        *inventory, "time_embedder.proj_out.weight", DType::kFloat32,
-        {kTimeOutputWidth, kTimeHiddenWidth}, error);
-    const TensorDescriptor* output_bias =
-        RequireTensor(*inventory, "time_embedder.proj_out.bias",
-                      DType::kFloat32, {kTimeOutputWidth}, error);
-    if (input_weight == nullptr || input_bias == nullptr ||
-        output_weight == nullptr || output_bias == nullptr) {
-      return false;
-    }
+  std::vector<float> ModulationTimes() const {
     std::vector<float> times(time_rows.time_rows, 0.0F);
     for (int step = 0; step < schedule.evaluations(); ++step) {
       const std::size_t index = static_cast<std::size_t>(step);
@@ -959,6 +872,12 @@ struct DenoiserSession::Impl {
           std::max(1.0F - schedule.video[index],
                    kH3KeyframeConditionTimestep);
     }
+    return times;
+  }
+
+  bool BuildTimeEmbedding(std::span<const float> times, DeviceBuffer* output,
+                          const CancellationToken* cancellation,
+                          std::string* error) {
     std::vector<float> features(time_rows.time_rows * kTimeInputWidth);
     for (std::size_t row = 0; row < time_rows.time_rows; ++row) {
       for (std::size_t index = 0; index < kTimeInputWidth / 2U; ++index) {
@@ -979,6 +898,7 @@ struct DenoiserSession::Impl {
     DeviceBuffer input_bias_device;
     DeviceBuffer output_weight_device;
     DeviceBuffer output_bias_device;
+    const WeightLoader::Drain drain(*loader);
     if (!input.Allocate(features.size() * sizeof(float), error) ||
         !hidden.Allocate(time_rows.time_rows * kTimeHiddenWidth * sizeof(float),
                          error) ||
@@ -988,10 +908,17 @@ struct DenoiserSession::Impl {
         !output->Allocate(
             time_rows.time_rows * kTimeOutputWidth * sizeof(std::uint16_t),
             error) ||
-        !Load(*input_weight, &input_weight_device, cancellation, error) ||
-        !Load(*input_bias, &input_bias_device, cancellation, error) ||
-        !Load(*output_weight, &output_weight_device, cancellation, error) ||
-        !Load(*output_bias, &output_bias_device, cancellation, error) ||
+        !Load("time_embedder.proj_in.weight", DType::kFloat32,
+              {kTimeHiddenWidth, kTimeInputWidth}, &input_weight_device,
+              cancellation, error) ||
+        !Load("time_embedder.proj_in.bias", DType::kFloat32, {kTimeHiddenWidth},
+              &input_bias_device, cancellation, error) ||
+        !Load("time_embedder.proj_out.weight", DType::kFloat32,
+              {kTimeOutputWidth, kTimeHiddenWidth}, &output_weight_device,
+              cancellation, error) ||
+        !Load("time_embedder.proj_out.bias", DType::kFloat32,
+              {kTimeOutputWidth}, &output_bias_device, cancellation, error) ||
+        !loader->Finish(error) ||
         !CopyAsync(input.data(), features.data(),
                    features.size() * sizeof(float), hipMemcpyHostToDevice,
                    "copy H3 timestep features", error)) {
@@ -1029,55 +956,110 @@ struct DenoiserSession::Impl {
     return true;
   }
 
-  bool ComputeModulation(std::string_view prefix, std::size_t output_width,
-                         const DeviceBuffer& time_embedding, bool select_plan,
-                         const CancellationToken* cancellation,
-                         std::vector<std::uint16_t>* host_output,
-                         std::string* error) {
-    const TensorDescriptor* weight = RequireTensor(
-        *inventory, std::string(prefix) + ".linear.weight", DType::kBFloat16,
-        {output_width, kTimeOutputWidth}, error);
-    const TensorDescriptor* bias =
-        RequireTensor(*inventory, std::string(prefix) + ".linear.bias",
-                      DType::kBFloat16, {output_width}, error);
-    if (weight == nullptr || bias == nullptr) {
-      return false;
-    }
-    DeviceBuffer weight_device;
-    DeviceBuffer bias_device;
-    DeviceBuffer output;
+  struct AdaLnProjection {
+    std::string prefix;
+    std::size_t output_width{0};
+    DeviceBuffer* output{nullptr};
+  };
+
+  // Applies the AdaLN projections to every timestep. The next weights are read
+  // while one projection is applied; the first projection is the widest.
+  bool ComputeModulations(std::span<const AdaLnProjection> projections,
+                          const DeviceBuffer& time_embedding,
+                          const CancellationToken* cancellation,
+                          std::string* error) {
+    struct Slot {
+      DeviceBuffer weight;
+      DeviceBuffer bias;
+      std::uint64_t loaded{0};
+    };
+    const auto begin = Clock::now();
+    const std::size_t rows = time_rows.time_rows;
+    std::array<Slot, 3> slots;
     DeviceBuffer reference;
     DeviceBuffer mismatch;
-    if (!Load(*weight, &weight_device, cancellation, error) ||
-        !Load(*bias, &bias_device, cancellation, error) ||
-        !output.Allocate(
-            time_rows.time_rows * output_width * sizeof(std::uint16_t),
-            error)) {
-      return false;
+    const WeightLoader::Drain drain(*loader);
+    const std::size_t column_bytes =
+        projections.front().output_width * sizeof(std::uint16_t);
+    for (Slot& slot : slots) {
+      if (!slot.weight.Allocate(column_bytes * kTimeOutputWidth, error) ||
+          !slot.bias.Allocate(column_bytes, error)) {
+        return false;
+      }
+      base_telemetry.cumulative_allocation_bytes +=
+          slot.weight.bytes() + slot.bias.bytes();
     }
-    base_telemetry.cumulative_allocation_bytes += output.bytes();
-    const bool gemm_ok =
-        select_plan ? gemm.Select(weight_device.As<std::uint16_t>(),
-                                  time_embedding.As<std::uint16_t>(),
-                                  output.As<std::uint16_t>(), &reference,
-                                  &mismatch, time_rows.time_rows, output_width,
-                                  kTimeOutputWidth, stream, error)
-                    : gemm.Run(weight_device.As<std::uint16_t>(),
-                               time_embedding.As<std::uint16_t>(),
-                               output.As<std::uint16_t>(), time_rows.time_rows,
-                               output_width, kTimeOutputWidth, stream, error);
-    if (!gemm_ok) {
-      return false;
+    const auto load = [&](std::size_t index) {
+      const AdaLnProjection& projection = projections[index];
+      Slot& slot = slots[index % slots.size()];
+      const TensorDescriptor* weight = RequireTensor(
+          *inventory, projection.prefix + ".linear.weight", DType::kBFloat16,
+          {projection.output_width, kTimeOutputWidth}, error);
+      const TensorDescriptor* bias =
+          RequireTensor(*inventory, projection.prefix + ".linear.bias",
+                        DType::kBFloat16, {projection.output_width}, error);
+      if (weight == nullptr || bias == nullptr ||
+          !loader->Load(*weight, slot.weight.data(), cancellation, error) ||
+          !loader->Load(*bias, slot.bias.data(), cancellation, error)) {
+        return false;
+      }
+      slot.loaded = loader->Position();
+      return true;
+    };
+    const auto synchronize = [&] {
+      const hipError_t status = hipStreamSynchronize(stream);
+      if (status != hipSuccess) {
+        SetError(error, HipError("synchronize H3 AdaLN projection", status));
+      }
+      return status == hipSuccess;
+    };
+    std::size_t selected_width = 0;
+    for (std::size_t index = 0;
+         index < std::min(slots.size(), projections.size()); ++index) {
+      if (!load(index)) {
+        return false;
+      }
     }
-    dit_ops::LaunchAddBiasBf16(output.As<std::uint16_t>(),
-                               bias_device.As<std::uint16_t>(),
-                               time_rows.time_rows, output_width, stream);
-    if (!CheckLaunch("H3 AdaLN projection bias", error)) {
-      return false;
+    for (std::size_t index = 0; index < projections.size(); ++index) {
+      const AdaLnProjection& projection = projections[index];
+      Slot& slot = slots[index % slots.size()];
+      const std::size_t width = projection.output_width;
+      if (!projection.output->Allocate(rows * width * sizeof(std::uint16_t),
+                                       error) ||
+          !loader->Wait(slot.loaded, error)) {
+        return false;
+      }
+      base_telemetry.cumulative_allocation_bytes += projection.output->bytes();
+      const auto* weight = slot.weight.As<std::uint16_t>();
+      const auto* input = time_embedding.As<std::uint16_t>();
+      auto* output = projection.output->As<std::uint16_t>();
+      if (width == selected_width
+              ? !gemm.Run(weight, input, output, rows, width, kTimeOutputWidth,
+                          stream, error)
+              : !gemm.Select(weight, input, output, &reference, &mismatch, rows,
+                             width, kTimeOutputWidth, stream, error)) {
+        return false;
+      }
+      selected_width = width;
+      dit_ops::LaunchAddBiasBf16(output, slot.bias.As<std::uint16_t>(), rows,
+                                 width, stream);
+      if (!CheckLaunch("H3 AdaLN projection bias", error) || !synchronize()) {
+        return false;
+      }
+      const std::size_t next = index + slots.size();
+      if (next < projections.size() && !load(next)) {
+        return false;
+      }
     }
-    host_output->resize(time_rows.time_rows * output_width);
-    if (!CopyAsync(host_output->data(), output.data(),
-                   host_output->size() * sizeof(std::uint16_t),
+    base_telemetry.adaln_precompute_ms = Milliseconds(begin, Clock::now());
+    return true;
+  }
+
+  bool ReadModulation(std::size_t block, std::vector<std::uint16_t>* output,
+                      std::string* error) {
+    const DeviceBuffer& projection = modulations->projections[block];
+    output->resize(projection.bytes() / sizeof(std::uint16_t));
+    if (!CopyAsync(output->data(), projection.data(), projection.bytes(),
                    hipMemcpyDeviceToHost, "read H3 AdaLN projection", error)) {
       return false;
     }
@@ -1089,350 +1071,156 @@ struct DenoiserSession::Impl {
     return true;
   }
 
-  bool BuildBlocks(const CancellationToken* cancellation, std::string* error) {
+  bool BuildModulations(DenoiserReuse* reuse,
+                        const CancellationToken* cancellation,
+                        std::string* error) {
+    std::vector<float> times = ModulationTimes();
+    if (reuse->modulations != nullptr && reuse->modulations->times == times) {
+      modulations = reuse->modulations;
+      return true;
+    }
+    reuse->modulations.reset();
     DeviceBuffer time_embedding;
-    if (!BuildTimeEmbedding(&time_embedding, cancellation, error)) {
+    if (!BuildTimeEmbedding(times, &time_embedding, cancellation, error)) {
       return false;
     }
+    modulations = std::make_shared<DenoiserModulations>();
+    modulations->times = std::move(times);
+    std::vector<AdaLnProjection> projections;
+    projections.reserve(kDitBlocks + 1U);
+    for (std::size_t block = 0; block < kDitBlocks; ++block) {
+      projections.push_back({"blocks." + std::to_string(block) + ".adaln_proj",
+                             kBlockModulationWidth,
+                             &modulations->projections[block]});
+    }
+    projections.push_back({"final_layer.adaln_proj", kFinalModulationWidth,
+                           &modulations->projections[kDitBlocks]});
+    if (!ComputeModulations(projections, time_embedding, cancellation, error) ||
+        !ReadModulation(0, &modulations->block0, error)) {
+      return false;
+    }
+    reuse->modulations = modulations;
+    return true;
+  }
+
+  bool ScoreGates(std::string* error) {
+    if (!modulations->gate_scores.empty()) {
+      return true;
+    }
+    std::vector<double> scores(kDitBlocks, 0.0);
+    std::vector<std::uint16_t> modulation;
+    for (std::size_t block = 2; block + 1 < kDitBlocks; ++block) {
+      if (!ReadModulation(block, &modulation, error)) {
+        return false;
+      }
+      const auto score =
+          DenoiserGateScore(modulation, time_rows.time_rows, error);
+      if (!score.has_value()) {
+        return false;
+      }
+      scores[block] = *score;
+    }
+    modulations->gate_scores = std::move(scores);
+    return true;
+  }
+
+  bool BuildBlocks(DenoiserReuse* reuse, const CancellationToken* cancellation,
+                   std::string* error) {
+    std::vector<std::size_t> selected_blocks;
+    if (active_blocks == static_cast<int>(kDitBlocks)) {
+      selected_blocks.resize(kDitBlocks);
+      std::iota(selected_blocks.begin(), selected_blocks.end(), 0);
+    } else {
+      if (!ScoreGates(error)) {
+        return false;
+      }
+      auto selected = SelectGateRankedDenoiserBlocks(modulations->gate_scores,
+                                                     active_blocks, error);
+      if (!selected.has_value()) {
+        return false;
+      }
+      selected_blocks = std::move(*selected);
+    }
+
+    const auto load_begin = Clock::now();
+    if (reuse->weights == nullptr ||
+        !reuse->weights->Holds(selected_blocks, row_parallel_attention)) {
+      reuse->weights.reset();
+      reuse->weights =
+          DitWeights::Load(*inventory, *loader, selected_blocks,
+                           row_parallel_attention, cancellation, error);
+      if (reuse->weights == nullptr) {
+        return false;
+      }
+      base_telemetry.cumulative_allocation_bytes += reuse->weights->bytes();
+    }
+    const auto weights = reuse->weights;
     std::vector<std::uint16_t> rope_cos;
     std::vector<std::uint16_t> rope_sin;
     if (!BuildRope(&rope_cos, &rope_sin, error)) {
       return false;
     }
-    std::vector<std::size_t> selected_blocks;
-    std::vector<std::vector<std::uint16_t>> ranked_modulations;
-    std::vector<std::uint16_t> modulation;
-    auto block_workspace = DitBlockWorkspace::Create(
+    const auto block_workspace = DitBlockWorkspace::Create(
         {.rows = layout.rows(),
          .row_parallel_attention = row_parallel_attention},
         error);
-    if (block_workspace == nullptr) {
+    if (block_workspace == nullptr ||
+        !block_workspace->PrepareRope(rope_cos, rope_sin, error)) {
       return false;
     }
-
-    if (active_blocks == static_cast<int>(kDitBlocks)) {
-      selected_blocks.resize(kDitBlocks);
-      std::iota(selected_blocks.begin(), selected_blocks.end(), 0);
-    } else {
-      std::vector<double> gate_scores(kDitBlocks, 0.0);
-      const std::size_t modulation_elements =
-          static_cast<std::size_t>(time_rows.time_rows) * kBlockModulationWidth;
-      const std::size_t ranking_candidates = kDitBlocks - 3;
-      const bool retain_modulations =
-          modulation_elements <=
-              std::numeric_limits<std::size_t>::max() /
-                  (ranking_candidates * sizeof(std::uint16_t)) &&
-          modulation_elements * ranking_candidates * sizeof(std::uint16_t) <=
-              kMaximumRetainedGateRankingBytes;
-      if (retain_modulations) {
-        ranked_modulations.resize(kDitBlocks);
-      }
-      for (std::size_t block = 2; block + 1 < kDitBlocks; ++block) {
-        if (IsCancelled(cancellation)) {
-          SetError(error, "MiniMax H3 gate ranking cancelled");
-          return false;
-        }
-        const std::string prefix =
-            "blocks." + std::to_string(block) + ".adaln_proj";
-        const auto modulation_begin = Clock::now();
-        if (!ComputeModulation(prefix, kBlockModulationWidth, time_embedding,
-                               block == 2, cancellation, &modulation, error)) {
-          return false;
-        }
-        base_telemetry.adaln_precompute_ms +=
-            Milliseconds(modulation_begin, Clock::now());
-        const auto score =
-            DenoiserGateScore(modulation, time_rows.time_rows, error);
-        if (!score.has_value()) {
-          return false;
-        }
-        gate_scores[block] = *score;
-        if (retain_modulations) {
-          ranked_modulations[block] = std::move(modulation);
-        }
-      }
-      auto selected =
-          SelectGateRankedDenoiserBlocks(gate_scores, active_blocks, error);
-      if (!selected.has_value()) {
-        return false;
-      }
-      selected_blocks = std::move(*selected);
-      if (retain_modulations) {
-        std::vector<bool> selected_mask(kDitBlocks, false);
-        for (const std::size_t block : selected_blocks) {
-          selected_mask[block] = true;
-        }
-        for (std::size_t block = 2; block + 1 < kDitBlocks; ++block) {
-          if (!selected_mask[block]) {
-            std::vector<std::uint16_t>().swap(ranked_modulations[block]);
-          }
-        }
-      }
-    }
-
-    if (active_blocks == static_cast<int>(kDitBlocks)) {
-      struct CoreLoadResult {
-        std::vector<std::unique_ptr<DitBlockSession>> sessions;
-        double load_ms{0.0};
-        std::uint64_t weight_bytes{0};
-        std::uint64_t scratch_bytes{0};
-        std::uint64_t cumulative_allocation_bytes{0};
-        std::uint64_t gemm_plan_validations{0};
-        std::string error;
-      };
-      const std::size_t rows = layout.rows();
-      const std::size_t modulation_rows =
-          static_cast<std::size_t>(time_rows.time_rows) * kDitModalities;
-      auto core_future = std::async(std::launch::async, [this, rows,
-                                                         modulation_rows,
-                                                         block_workspace,
-                                                         cancellation]() {
-        CoreLoadResult result;
-        const auto load_begin = Clock::now();
-        struct WorkerResult {
-          std::vector<std::pair<std::size_t, std::unique_ptr<DitBlockSession>>>
-              sessions;
-          std::uint64_t weight_bytes{0};
-          std::uint64_t scratch_bytes{0};
-          std::uint64_t cumulative_allocation_bytes{0};
-          std::uint64_t gemm_plan_validations{0};
-          std::string error;
-        };
-        std::atomic<std::size_t> next_block{0};
-        const auto worker = [&]() {
-          WorkerResult worker_result;
-          worker_result.sessions.reserve(kDitBlocks / 2U + 1U);
-          while (true) {
-            const std::size_t block =
-                next_block.fetch_add(1, std::memory_order_relaxed);
-            if (block >= kDitBlocks) {
-              break;
-            }
-            if (IsCancelled(cancellation)) {
-              worker_result.error = "MiniMax H3 core load cancelled";
-              break;
-            }
-            auto session = DitBlockSession::Create(
-                *inventory,
-                {.block_index = block,
-                 .rows = rows,
-                 .modulation_rows = modulation_rows,
-                 .row_parallel_attention = row_parallel_attention,
-                 .validate_gemm_plans = block == 0},
-                block_workspace, cancellation, &worker_result.error);
-            if (session == nullptr) {
-              break;
-            }
-            worker_result.weight_bytes += session->weight_bytes();
-            worker_result.scratch_bytes += session->activation_bytes();
-            worker_result.gemm_plan_validations +=
-                session->gemm_plan_validations();
-            worker_result.cumulative_allocation_bytes +=
-                session->weight_bytes() + session->activation_bytes();
-            worker_result.sessions.emplace_back(block, std::move(session));
-          }
-          return worker_result;
-        };
-        auto second_worker = std::async(std::launch::async, worker);
-        WorkerResult first = worker();
-        WorkerResult second = second_worker.get();
-        result.sessions.resize(kDitBlocks);
-        const auto merge = [&](WorkerResult* worker_result) {
-          if (result.error.empty() && !worker_result->error.empty()) {
-            result.error = std::move(worker_result->error);
-          }
-          result.weight_bytes += worker_result->weight_bytes;
-          result.scratch_bytes += worker_result->scratch_bytes;
-          result.cumulative_allocation_bytes +=
-              worker_result->cumulative_allocation_bytes;
-          result.gemm_plan_validations += worker_result->gemm_plan_validations;
-          for (auto& [block, session] : worker_result->sessions) {
-            result.sessions[block] = std::move(session);
-          }
-        };
-        merge(&first);
-        merge(&second);
-        result.load_ms = Milliseconds(load_begin, Clock::now());
-        return result;
-      });
-
-      ranked_modulations.resize(kDitBlocks);
-      for (const std::size_t block : selected_blocks) {
-        if (IsCancelled(cancellation)) {
-          SetError(error, "MiniMax H3 AdaLN precompute cancelled");
-          return false;
-        }
-        const std::string prefix =
-            "blocks." + std::to_string(block) + ".adaln_proj";
-        const auto modulation_begin = Clock::now();
-        if (!ComputeModulation(prefix, kBlockModulationWidth, time_embedding,
-                               block == 0, cancellation,
-                               &ranked_modulations[block], error)) {
-          return false;
-        }
-        base_telemetry.adaln_precompute_ms +=
-            Milliseconds(modulation_begin, Clock::now());
-      }
-      block0_modulation_host = ranked_modulations[0];
-      const auto final_begin = Clock::now();
-      if (!ComputeModulation("final_layer.adaln_proj", kFinalModulationWidth,
-                             time_embedding, true, cancellation,
-                             &final_modulation_host, error)) {
-        return false;
-      }
-      base_telemetry.adaln_precompute_ms +=
-          Milliseconds(final_begin, Clock::now());
-
-      CoreLoadResult loaded = core_future.get();
-      const bool missing_block = std::ranges::any_of(
-          loaded.sessions,
-          [](const auto& session) { return session == nullptr; });
-      if (!loaded.error.empty() || missing_block) {
-        SetError(error, loaded.error.empty()
-                            ? "MiniMax H3 core load did not return every block"
-                            : std::move(loaded.error));
-        return false;
-      }
-      base_telemetry.core_load_ms += loaded.load_ms;
-      base_telemetry.core_weight_bytes += loaded.weight_bytes;
-      base_telemetry.scratch_bytes += loaded.scratch_bytes;
-      base_telemetry.core_gemm_plan_validations += loaded.gemm_plan_validations;
-      base_telemetry.cumulative_allocation_bytes +=
-          loaded.cumulative_allocation_bytes;
-      blocks = std::move(loaded.sessions);
-      for (std::size_t index = 0; index < blocks.size(); ++index) {
-        const auto prepare_begin = Clock::now();
-        if (!blocks[index]->PrepareConstants(ranked_modulations[index],
-                                             rope_cos, rope_sin, cancellation,
-                                             error)) {
-          return false;
-        }
-        base_telemetry.core_load_ms +=
-            Milliseconds(prepare_begin, Clock::now());
-      }
-      return true;
-    }
-
     blocks.reserve(selected_blocks.size());
     for (const std::size_t block : selected_blocks) {
-      if (IsCancelled(cancellation)) {
-        SetError(error, "MiniMax H3 core load cancelled");
-        return false;
-      }
-      if (block < ranked_modulations.size() &&
-          !ranked_modulations[block].empty()) {
-        modulation = std::move(ranked_modulations[block]);
-      } else {
-        const std::string prefix =
-            "blocks." + std::to_string(block) + ".adaln_proj";
-        const auto modulation_begin = Clock::now();
-        const bool select_plan =
-            active_blocks == static_cast<int>(kDitBlocks) && block == 0;
-        if (!ComputeModulation(prefix, kBlockModulationWidth, time_embedding,
-                               select_plan, cancellation, &modulation, error)) {
-          return false;
-        }
-        base_telemetry.adaln_precompute_ms +=
-            Milliseconds(modulation_begin, Clock::now());
-      }
-      if (block == 0) {
-        block0_modulation_host = modulation;
-      }
-      const auto load_begin = Clock::now();
       auto session = DitBlockSession::Create(
-          *inventory,
           {.block_index = block,
            .rows = layout.rows(),
            .modulation_rows =
                static_cast<std::size_t>(time_rows.time_rows) * kDitModalities,
            .row_parallel_attention = row_parallel_attention,
-           .validate_gemm_plans = blocks.empty()},
-          block_workspace, cancellation, error);
-      if (session == nullptr ||
-          !session->PrepareConstants(modulation, rope_cos, rope_sin,
-                                     cancellation, error)) {
+           .validate_gemm_plans = blocks.empty(),
+           .modulation = modulations->projections[block].As<std::uint16_t>()},
+          block_workspace, weights, error);
+      if (session == nullptr) {
         return false;
       }
-      base_telemetry.core_load_ms += Milliseconds(load_begin, Clock::now());
-      base_telemetry.core_weight_bytes += session->weight_bytes();
       base_telemetry.scratch_bytes += session->activation_bytes();
       base_telemetry.core_gemm_plan_validations +=
           session->gemm_plan_validations();
-      base_telemetry.cumulative_allocation_bytes +=
-          session->weight_bytes() + session->activation_bytes();
+      base_telemetry.cumulative_allocation_bytes += session->activation_bytes();
       blocks.push_back(std::move(session));
     }
-    const auto final_begin = Clock::now();
-    if (!ComputeModulation("final_layer.adaln_proj", kFinalModulationWidth,
-                           time_embedding, true, cancellation,
-                           &final_modulation_host, error)) {
-      return false;
-    }
-    base_telemetry.adaln_precompute_ms +=
-        Milliseconds(final_begin, Clock::now());
+    base_telemetry.core_weight_bytes = weights->bytes();
+    base_telemetry.core_load_ms = Milliseconds(load_begin, Clock::now());
     return true;
   }
 
   bool LoadHeads(const CancellationToken* cancellation, std::string* error) {
-    const TensorDescriptor* video_weight =
-        RequireTensor(*inventory, "video_patch_proj.weight", DType::kFloat32,
-                      {kDitHiddenSize, kH3VideoPatchWidth}, error);
-    const TensorDescriptor* video_bias =
-        RequireTensor(*inventory, "video_patch_proj.bias", DType::kFloat32,
-                      {kDitHiddenSize}, error);
-    const TensorDescriptor* audio_weight =
-        RequireTensor(*inventory, "audio_patch_proj.weight", DType::kFloat32,
-                      {kDitHiddenSize, kH3AudioLatentChannels}, error);
-    const TensorDescriptor* audio_bias =
-        RequireTensor(*inventory, "audio_patch_proj.bias", DType::kFloat32,
-                      {kDitHiddenSize}, error);
-    const TensorDescriptor* final_norm =
-        RequireTensor(*inventory, "final_layer.norm.weight", DType::kBFloat16,
-                      {kDitHiddenSize}, error);
-    const TensorDescriptor* final_video_weight_descriptor = RequireTensor(
-        *inventory, "final_layer.video_out.weight", DType::kFloat32,
-        {kH3VideoPatchWidth, kDitHiddenSize}, error);
-    const TensorDescriptor* final_video_bias_descriptor =
-        RequireTensor(*inventory, "final_layer.video_out.bias", DType::kFloat32,
-                      {kH3VideoPatchWidth}, error);
-    const TensorDescriptor* final_audio_weight_descriptor = RequireTensor(
-        *inventory, "final_layer.audio_out.weight", DType::kFloat32,
-        {kH3AudioLatentChannels, kDitHiddenSize}, error);
-    const TensorDescriptor* final_audio_bias_descriptor =
-        RequireTensor(*inventory, "final_layer.audio_out.bias", DType::kFloat32,
-                      {kH3AudioLatentChannels}, error);
-    if (video_weight == nullptr || video_bias == nullptr ||
-        audio_weight == nullptr || audio_bias == nullptr ||
-        final_norm == nullptr || final_video_weight_descriptor == nullptr ||
-        final_video_bias_descriptor == nullptr ||
-        final_audio_weight_descriptor == nullptr ||
-        final_audio_bias_descriptor == nullptr) {
-      return false;
-    }
-    if (!Load(*video_weight, &video_patch_weight, cancellation, error) ||
-        !Load(*video_bias, &video_patch_bias, cancellation, error) ||
-        !Load(*audio_weight, &audio_patch_weight, cancellation, error) ||
-        !Load(*audio_bias, &audio_patch_bias, cancellation, error) ||
-        !Load(*final_norm, &final_norm_weight, cancellation, error) ||
-        !Load(*final_video_weight_descriptor, &final_video_weight, cancellation,
-              error) ||
-        !Load(*final_video_bias_descriptor, &final_video_bias, cancellation,
-              error) ||
-        !Load(*final_audio_weight_descriptor, &final_audio_weight, cancellation,
-              error) ||
-        !Load(*final_audio_bias_descriptor, &final_audio_bias, cancellation,
-              error) ||
-        !final_modulation.Allocate(
-            final_modulation_host.size() * sizeof(std::uint16_t), error) ||
-        !CopyAsync(final_modulation.data(), final_modulation_host.data(),
-                   final_modulation.bytes(), hipMemcpyHostToDevice,
-                   "copy H3 final modulation", error)) {
-      return false;
-    }
-    base_telemetry.cumulative_allocation_bytes += final_modulation.bytes();
-    const hipError_t status = hipStreamSynchronize(stream);
-    if (status != hipSuccess) {
-      SetError(error, HipError("synchronize H3 persistent heads", status));
+    constexpr std::uint64_t kHidden = kDitHiddenSize;
+    constexpr std::uint64_t kVideo = kH3VideoPatchWidth;
+    constexpr std::uint64_t kAudio = kH3AudioLatentChannels;
+    const auto load = [&](std::string_view name, DType dtype,
+                          std::initializer_list<std::uint64_t> shape,
+                          DeviceBuffer* output) {
+      return Load(name, dtype, shape, output, cancellation, error);
+    };
+    if (!load("video_patch_proj.weight", DType::kFloat32, {kHidden, kVideo},
+              &video_patch_weight) ||
+        !load("video_patch_proj.bias", DType::kFloat32, {kHidden},
+              &video_patch_bias) ||
+        !load("audio_patch_proj.weight", DType::kFloat32, {kHidden, kAudio},
+              &audio_patch_weight) ||
+        !load("audio_patch_proj.bias", DType::kFloat32, {kHidden},
+              &audio_patch_bias) ||
+        !load("final_layer.norm.weight", DType::kBFloat16, {kHidden},
+              &final_norm_weight) ||
+        !load("final_layer.video_out.weight", DType::kFloat32,
+              {kVideo, kHidden}, &final_video_weight) ||
+        !load("final_layer.video_out.bias", DType::kFloat32, {kVideo},
+              &final_video_bias) ||
+        !load("final_layer.audio_out.weight", DType::kFloat32,
+              {kAudio, kHidden}, &final_audio_weight) ||
+        !load("final_layer.audio_out.bias", DType::kFloat32, {kAudio},
+              &final_audio_bias) ||
+        !loader->Finish(error)) {
       return false;
     }
     return true;
@@ -1464,8 +1252,10 @@ struct DenoiserSession::Impl {
                                     error)) ||
         !projection_scratch_f32.Allocate(
             maximum_projection_rows * kDitHiddenSize * sizeof(float), error) ||
+        !refined_text.Allocate(bf16(refined_text_host.size()), error) ||
         !hidden_device.Allocate(bf16(hidden_elements), error) ||
-        !block_row_map.Allocate(layout.rows() * sizeof(std::uint32_t), error) ||
+        !block_row_maps.Allocate(
+            row_maps.size() * layout.rows() * sizeof(std::uint32_t), error) ||
         !video_velocity_f32.Allocate(video_elements * sizeof(float), error) ||
         !audio_velocity_f32.Allocate(audio_elements * sizeof(float), error) ||
         (reuse_interval > 1 && (!previous_video_velocity_f32.Allocate(
@@ -1478,13 +1268,14 @@ struct DenoiserSession::Impl {
     audio_rows_host.resize(audio_elements);
     forward_history.reserve(static_cast<std::size_t>(schedule.evaluations()) +
                             16U);
-    const std::array<const DeviceBuffer*, 10> buffers = {
+    const std::array<const DeviceBuffer*, 11> buffers = {
         &video_sample,
         &audio_sample,
         &condition_sample,
         &projection_scratch_f32,
+        &refined_text,
         &hidden_device,
-        &block_row_map,
+        &block_row_maps,
         &video_velocity_f32,
         &audio_velocity_f32,
         &previous_video_velocity_f32,
@@ -1500,7 +1291,7 @@ struct DenoiserSession::Impl {
         audio_patch_bias.bytes() + final_norm_weight.bytes() +
         final_video_weight.bytes() + final_video_bias.bytes() +
         final_audio_weight.bytes() + final_audio_bias.bytes() +
-        final_modulation.bytes() + bytes;
+        modulations->bytes() + bytes;
     base_telemetry.cumulative_allocation_bytes += bytes;
     base_telemetry.peak_live_bytes =
         base_telemetry.persistent_bytes + base_telemetry.scratch_bytes;
@@ -1534,14 +1325,24 @@ struct DenoiserSession::Impl {
     return true;
   }
 
-  // Anchor rows are frozen for the whole Euler trajectory (the reference
-  // writes them once before the loop; updates touch generated rows only),
-  // so they upload once at session creation and never see another copy.
-  bool UploadConditionRows(std::string* error) {
-    if (condition_rows_host.empty()) {
-      return true;
+  // Uploads what stays fixed for the whole Euler trajectory: the refined text,
+  // each step's modulation rows and the anchor rows (the reference writes them
+  // once before the loop; updates touch generated rows only).
+  bool UploadConstants(std::string* error) {
+    if (!CopyAsync(refined_text.data(), refined_text_host.data(),
+                   refined_text.bytes(), hipMemcpyHostToDevice,
+                   "copy H3 refined text", error)) {
+      return false;
     }
-    if (!CopyAsync(condition_sample.data(), condition_rows_host.data(),
+    for (std::size_t step = 0; step < row_maps.size(); ++step) {
+      if (!CopyAsync(StepRowMap(step), row_maps[step].data(),
+                     row_maps[step].size() * sizeof(std::uint32_t),
+                     hipMemcpyHostToDevice, "copy H3 block row map", error)) {
+        return false;
+      }
+    }
+    if (!condition_rows_host.empty() &&
+        !CopyAsync(condition_sample.data(), condition_rows_host.data(),
                    condition_rows_host.size() * sizeof(float),
                    hipMemcpyHostToDevice, "copy H3 keyframe anchor rows",
                    error)) {
@@ -1549,10 +1350,14 @@ struct DenoiserSession::Impl {
     }
     const hipError_t status = hipStreamSynchronize(stream);
     if (status != hipSuccess) {
-      SetError(error, HipError("synchronize H3 anchor upload", status));
+      SetError(error, HipError("synchronize H3 constant upload", status));
       return false;
     }
     return true;
+  }
+
+  std::uint32_t* StepRowMap(std::size_t step) {
+    return block_row_maps.As<std::uint32_t>() + step * layout.rows();
   }
 
   bool ForwardDevice(int step, const CancellationToken* cancellation,
@@ -1613,17 +1418,15 @@ struct DenoiserSession::Impl {
           static_cast<std::uint32_t>(layout.video_condition_rows),
           kDitHiddenSize, stream);
     }
-    const std::size_t text_bytes =
-        refined_text_host.size() * sizeof(std::uint16_t);
     if (!CheckLaunch("H3 patch projections", error) ||
-        !CopyAsync(hidden_device.data(), refined_text_host.data(), text_bytes,
-                   hipMemcpyHostToDevice, "copy H3 refined text", error) ||
-        !CopyAsync(block_row_map.data(),
-                   row_maps[static_cast<std::size_t>(step)].data(),
-                   block_row_map.bytes(), hipMemcpyHostToDevice,
-                   "copy H3 block row map", error)) {
+        !CopyAsync(hidden_device.data(), refined_text.data(),
+                   refined_text.bytes(), hipMemcpyDeviceToDevice,
+                   "copy H3 refined text", error)) {
       return false;
     }
+    const std::uint32_t* row_map = StepRowMap(static_cast<std::size_t>(step));
+    const auto* final_modulation =
+        modulations->projections[kDitBlocks].As<std::uint16_t>();
 
     std::uint64_t block_dispatches = 0;
     // A block consumes its input before producing the final gated residual;
@@ -1637,10 +1440,9 @@ struct DenoiserSession::Impl {
       }
       DitBlockTelemetry block_telemetry;
       if (!blocks[block]->RunPreparedDevice(
-              hidden_input, block_row_map.As<std::uint32_t>(), hidden_input,
-              static_cast<void*>(stream), block != 0,
-              block + 1U < blocks.size(), cancellation, &block_telemetry,
-              error)) {
+              hidden_input, row_map, hidden_input, static_cast<void*>(stream),
+              block != 0, block + 1U < blocks.size(), cancellation,
+              &block_telemetry, error)) {
         return false;
       }
       block_dispatches += block_telemetry.dispatches;
@@ -1648,7 +1450,7 @@ struct DenoiserSession::Impl {
 
     dit_ops::LaunchFinalAdaLn(
         hidden_input + audio_offset, final_norm_weight.As<std::uint16_t>(),
-        final_modulation.As<std::uint16_t>(), time_rows.audio_rows[step],
+        final_modulation, time_rows.audio_rows[step],
         projection_scratch_f32.As<float>(),
         static_cast<std::uint32_t>(layout.audio_target_rows), kDitHiddenSize,
         kFinalModulationSlots, 0, 1, kDitNormEpsilon, stream);
@@ -1665,7 +1467,7 @@ struct DenoiserSession::Impl {
         kH3AudioLatentChannels, stream);
     dit_ops::LaunchFinalAdaLn(
         hidden_input + video_offset, final_norm_weight.As<std::uint16_t>(),
-        final_modulation.As<std::uint16_t>(), time_rows.video_rows[step],
+        final_modulation, time_rows.video_rows[step],
         projection_scratch_f32.As<float>(),
         static_cast<std::uint32_t>(layout.video_target_rows), kDitHiddenSize,
         kFinalModulationSlots, 0, 1, kDitNormEpsilon, stream);
@@ -1740,7 +1542,7 @@ std::unique_ptr<DenoiserSession> DenoiserSession::Create(
     const ModelInventory& inventory, const DenoiserOptions& options,
     const DenoiserConditioning& conditioning,
     const CancellationToken* cancellation, DenoiserTelemetry* telemetry,
-    std::string* error) {
+    std::string* error, DenoiserReuse* reuse) {
   const auto setup_begin = Clock::now();
   const Faults faults_before = ReadFaults();
   if (options.evaluations < 2 || options.evaluations > kH3MaximumEvaluations ||
@@ -1814,27 +1616,31 @@ std::unique_ptr<DenoiserSession> DenoiserSession::Create(
   if (!ValidateTarget(&impl->device, error)) {
     return nullptr;
   }
-  hipError_t status =
+  const hipError_t status =
       hipStreamCreateWithFlags(&impl->stream, hipStreamNonBlocking);
-  if (status == hipSuccess) {
-    status = hipHostMalloc(&impl->staging, kWeightStagingBytes,
-                           hipHostMallocDefault);
-  }
   if (status != hipSuccess) {
     SetError(error, HipError("create MiniMax H3 denoiser resources", status));
     return nullptr;
   }
-  if (!impl->RefineText(conditioning.layer50, cancellation, error) ||
-      !impl->BuildBlocks(cancellation, error) ||
+  impl->loader = WeightLoader::Create(inventory, error);
+  if (impl->loader == nullptr) {
+    return nullptr;
+  }
+  DenoiserReuse unshared;
+  if (reuse == nullptr) {
+    reuse = &unshared;
+  }
+  if (!impl->BuildText(reuse, conditioning.layer50, cancellation, error) ||
+      !impl->BuildModulations(reuse, cancellation, error) ||
+      !impl->BuildBlocks(reuse, cancellation, error) ||
       !impl->LoadHeads(cancellation, error) || !impl->AllocateIo(error) ||
-      !impl->UploadConditionRows(error)) {
+      !impl->UploadConstants(error)) {
     return nullptr;
   }
   // Text refinement and modulation precomputation are complete. Inference
   // uses the blocks' shared handle and the FP32 projection handle.
   impl->gemm.Reset();
-  (void)hipHostFree(impl->staging);
-  impl->staging = nullptr;
+  impl->loader.reset();
   impl->base_telemetry.setup_ms = Milliseconds(setup_begin, Clock::now());
   const Faults faults_after = ReadFaults();
   impl->base_telemetry.minor_page_faults =
@@ -2039,7 +1845,7 @@ std::span<const std::uint16_t> DenoiserSession::block0_modulation()
     const noexcept {
   return impl_ == nullptr
              ? std::span<const std::uint16_t>{}
-             : std::span<const std::uint16_t>(impl_->block0_modulation_host);
+             : std::span<const std::uint16_t>(impl_->modulations->block0);
 }
 
 std::span<const std::uint16_t> DenoiserSession::refined_text() const noexcept {

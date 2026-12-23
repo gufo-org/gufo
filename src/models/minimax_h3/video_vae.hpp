@@ -94,6 +94,27 @@ struct VideoVaeFrameRecipe {
     std::size_t frame_count, std::span<const std::vector<float>> tiles,
     std::vector<float>* output, std::string* error = nullptr);
 
+// The decoder's weights, which serve every geometry.
+class VideoVaeWeights {
+public:
+  ~VideoVaeWeights();
+
+  VideoVaeWeights(const VideoVaeWeights&) = delete;
+  VideoVaeWeights& operator=(const VideoVaeWeights&) = delete;
+
+  [[nodiscard]] static std::shared_ptr<const VideoVaeWeights> Load(
+      const ModelInventory& inventory, const CancellationToken* cancellation,
+      std::string* error = nullptr);
+
+  [[nodiscard]] std::uint64_t bytes() const noexcept;
+
+private:
+  friend class VideoVaeDecoder;
+  struct Impl;
+  explicit VideoVaeWeights(std::unique_ptr<Impl> impl);
+  std::unique_ptr<Impl> impl_;
+};
+
 class VideoVaeDecoder {
 public:
   ~VideoVaeDecoder();
@@ -107,6 +128,10 @@ public:
       const ModelInventory& inventory, const VideoVaeOptions& options,
       const CancellationToken* cancellation, VideoVaeTelemetry* telemetry,
       std::string* error = nullptr);
+  [[nodiscard]] static std::unique_ptr<VideoVaeDecoder> Create(
+      std::shared_ptr<const VideoVaeWeights> weights,
+      const VideoVaeOptions& options, const CancellationToken* cancellation,
+      VideoVaeTelemetry* telemetry, std::string* error = nullptr);
 
   [[nodiscard]] bool Decode(std::span<const float> normalized_latent,
                             const CancellationToken* cancellation,

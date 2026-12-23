@@ -28,7 +28,6 @@ using gufo::minimax_h3::CancellationToken;
 using gufo::minimax_h3::EncodePromptLayer50;
 using gufo::minimax_h3::ModelInventory;
 using gufo::minimax_h3::PromptEmbedding;
-using gufo::minimax_h3::PromptEncoderLiveRegisteredHostBytes;
 using gufo::minimax_h3::PromptEncoderOptions;
 using gufo::minimax_h3::PromptEncoderTelemetry;
 using gufo::minimax_h3::Tokenizer;
@@ -280,7 +279,6 @@ bool CheckAnalytic() {
   CheckRmsNormKernel();
   CheckHeadNormRopeKernels();
   CheckAttentionKernel();
-  CHECK(PromptEncoderLiveRegisteredHostBytes() == 0);
   return true;
 }
 
@@ -355,8 +353,6 @@ int CheckReal() {
   CHECK(output.width == 5120);
   CHECK(telemetry.layers.size() == options.layer_count);
   CHECK(telemetry.total_dispatches == options.layer_count * 17);
-  CHECK(telemetry.live_registered_host_bytes_after == 0);
-  CHECK(PromptEncoderLiveRegisteredHostBytes() == 0);
   double layer_load_ms = 0.0;
   double layer_gpu_ms = 0.0;
   double layer_prefetch_wait_ms = 0.0;

@@ -13,6 +13,7 @@
 
 #include "src/models/minimax_h3/runtime.hpp"
 #include "src/models/minimax_h3/video_vae.hpp"
+#include "src/models/minimax_h3/video_vae_encoder.hpp"
 
 namespace gufo::minimax_h3 {
 
@@ -55,9 +56,9 @@ struct PreparedKeyframe {
 // VisualVAE encode, posterior sample with the dedicated fixed-seed stream
 // (fresh per keyframe), fp16 rounding, and per-channel normalization.
 [[nodiscard]] bool EncodeKeyframeLatent(const ModelInventory& inventory,
+                                        VideoVaeEncoder& encoder,
                                         PreparedKeyframe& keyframe,
                                         const CancellationToken* cancellation,
-                                        VideoVaeTelemetry* telemetry,
                                         std::string* error);
 
 // mixed = t * latent + (1 - t) * augmentation evaluated in float32 with the

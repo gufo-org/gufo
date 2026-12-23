@@ -268,6 +268,10 @@ bool StitchVideoVaeTiles(const VideoVaeTileAxis& y_axis,
 
 #if !defined(ENGINE_ENABLE_HIP)
 
+struct VideoVaeWeights::Impl {};
+
+VideoVaeWeights::~VideoVaeWeights() = default;
+
 struct VideoVaeDecoder::Impl {};
 
 VideoVaeDecoder::VideoVaeDecoder(std::unique_ptr<Impl> impl)
