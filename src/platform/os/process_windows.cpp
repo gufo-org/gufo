@@ -1,4 +1,5 @@
 #include "src/platform/os/process.hpp"
+#include "src/platform/os/watched_process.hpp"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -11,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -31,6 +33,8 @@ namespace {
 constexpr std::size_t kIoChunkBytes = 4U << 20U;
 constexpr int kAudioChunkSamples = 4096;
 constexpr DWORD kPollMilliseconds = 50;
+constexpr std::size_t kMaxCapturedBytes = 1U << 20U;
+constexpr const char* kTooMuchOutput = "media inspection output exceeded 1 MiB";
 
 void SetError(std::string* error, std::string message) {
   if (error != nullptr) {
@@ -134,9 +138,11 @@ Handle InheritableStandard(DWORD which) {
   return InheritableNul(GENERIC_WRITE);
 }
 
+/// `job`, when not null, holds the process and the ones it starts from their
+/// first instruction.
 bool Spawn(const char* program, std::string_view label,
            const std::vector<std::wstring>& arguments, HANDLE output,
-           Handle* process, std::string* error) {
+           Handle* process, std::string* error, HANDLE job = nullptr) {
   std::wstring line;
   AppendArgument(&line, Widen(program));
   for (const std::wstring& argument : arguments) {
@@ -156,11 +162,14 @@ bool Spawn(const char* program, std::string_view label,
   }
   std::array<HANDLE, 3> inherited = {input.get(), output, errors.get()};
   SIZE_T attribute_bytes = 0;
-  (void)InitializeProcThreadAttributeList(nullptr, 1, 0, &attribute_bytes);
+  const DWORD attribute_count = job != nullptr ? 2 : 1;
+  (void)InitializeProcThreadAttributeList(nullptr, attribute_count, 0,
+                                          &attribute_bytes);
   std::vector<unsigned char> attribute_storage(attribute_bytes);
   auto* attributes =
       reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attribute_storage.data());
-  if (!InitializeProcThreadAttributeList(attributes, 1, 0, &attribute_bytes)) {
+  if (!InitializeProcThreadAttributeList(attributes, attribute_count, 0,
+                                         &attribute_bytes)) {
     SetError(error, "cannot start " + std::string(label) + ": " +
                         WindowsMessage(GetLastError()));
     return false;
@@ -177,6 +186,9 @@ bool Spawn(const char* program, std::string_view label,
       UpdateProcThreadAttribute(
           attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited.data(),
           sizeof(inherited), nullptr, nullptr) &&
+      (job == nullptr ||
+       UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+                                 &job, sizeof(job), nullptr, nullptr)) &&
       CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE,
                      EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW, nullptr,
                      nullptr, &startup.StartupInfo, &info);
@@ -202,6 +214,98 @@ bool WaitForChild(HANDLE child, int* status, std::string* error) {
   }
   *status = static_cast<int>(code);
   return true;
+}
+
+/// A job whose processes end with its last handle, so also with this process.
+Handle CreateJob() {
+  Handle job(CreateJobObjectW(nullptr, nullptr));
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+  limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+  if (job &&
+      !SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation,
+                               &limits, sizeof(limits))) {
+    const DWORD failure = GetLastError();
+    job.Reset();
+    SetLastError(failure);
+  }
+  return job;
+}
+
+ProcessProgress Progress(HANDLE job, const std::filesystem::path& output) {
+  ProcessProgress progress;
+  JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION information{};
+  if (QueryInformationJobObject(job, JobObjectBasicAndIoAccountingInformation,
+                                &information, sizeof(information), nullptr))
+    progress.bytes_read = information.IoInfo.ReadTransferCount;
+  if (output.empty())
+    return progress;
+  // The directory shows an old size while the program has the file open.
+  const Handle file(
+      CreateFileW(output.c_str(), FILE_READ_ATTRIBUTES,
+                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                  nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+  LARGE_INTEGER size{};
+  if (file && GetFileSizeEx(file.get(), &size))
+    progress.output_bytes = static_cast<std::uint64_t>(size.QuadPart);
+  FILETIME time{};
+  if (file && GetFileTime(file.get(), nullptr, nullptr, &time))
+    progress.output_time = static_cast<std::int64_t>(
+        (std::uint64_t{time.dwHighDateTime} << 32U) | time.dwLowDateTime);
+  return progress;
+}
+
+/// Appends what the pipe holds. Returns false when `output` would grow too
+/// long.
+bool Drain(HANDLE pipe, std::string* output) {
+  std::array<char, 4096> buffer{};
+  DWORD available = 0;
+  while (PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr) &&
+         available != 0) {
+    DWORD amount = 0;
+    if (!ReadFile(pipe, buffer.data(),
+                  std::min(available, static_cast<DWORD>(buffer.size())),
+                  &amount, nullptr) ||
+        amount == 0)
+      return true;
+    if (output->size() + static_cast<std::size_t>(amount) > kMaxCapturedBytes)
+      return false;
+    output->append(buffer.data(), static_cast<std::size_t>(amount));
+  }
+  return true;
+}
+
+/// Waits until `child` ends or `watch` gives up on it, which the caller then
+/// has to stop. `stream`, when not null, is read into `captured`; `kFailed`
+/// means that it held too much, or that the wait failed.
+ProcessEnd Watch(HANDLE child, HANDLE job, const ProcessWatch& watch,
+                 HANDLE stream = nullptr, std::string* captured = nullptr) {
+  StallClock clock(watch.limits.stall, std::chrono::steady_clock::now());
+  while (true) {
+    // An anonymous pipe cannot be waited for.
+    const DWORD waited =
+        WaitForSingleObject(child, stream != nullptr ? 5 : kPollMilliseconds);
+    if (stream != nullptr && !Drain(stream, captured))
+      return ProcessEnd::kFailed;
+    if (waited == WAIT_OBJECT_0)
+      return ProcessEnd::kExited;
+    if (waited == WAIT_FAILED)
+      return ProcessEnd::kFailed;
+    if (watch.is_cancelled && watch.is_cancelled())
+      return ProcessEnd::kCancelled;
+    if (clock.Expired(Progress(job, watch.output),
+                      std::chrono::steady_clock::now()))
+      return ProcessEnd::kStalled;
+  }
+}
+
+/// Ends every process of `job`. A program without a console, as Spawn starts
+/// it, cannot be asked to end first. Returns false when `child` does not
+/// disappear.
+bool Stop(HANDLE child, HANDLE job, const ProcessLimits& limits) {
+  (void)TerminateJobObject(job, 1);
+  return WaitForSingleObject(child,
+                             static_cast<DWORD>(limits.disappear.count())) ==
+         WAIT_OBJECT_0;
 }
 
 Handle CreateOutboundPipe(const std::wstring& name) {
@@ -416,11 +520,11 @@ bool RunCapture(const char* program, std::span<const std::string> arguments_in,
     if (amount == 0) {
       break;
     }
-    if (output->size() + static_cast<std::size_t>(amount) > (1U << 20U)) {
+    if (output->size() + static_cast<std::size_t>(amount) > kMaxCapturedBytes) {
       (void)TerminateProcess(child.get(), 1);
       int ignored = 0;
       (void)WaitForChild(child.get(), &ignored, nullptr);
-      SetError(error, "media inspection output exceeded 1 MiB");
+      SetError(error, kTooMuchOutput);
       return false;
     }
     output->append(buffer.data(), static_cast<std::size_t>(amount));
@@ -435,6 +539,60 @@ bool RunCapture(const char* program, std::span<const std::string> arguments_in,
     return false;
   }
   return true;
+}
+
+ProcessResult RunWatched(const char* program,
+                         std::span<const std::string> arguments_in,
+                         const ProcessWatch& watch, std::string* captured) {
+  ProcessResult result;
+  Handle read_pipe;
+  Handle write_pipe;
+  if (captured != nullptr) {
+    captured->clear();
+    SECURITY_ATTRIBUTES inheritable{sizeof(inheritable), nullptr, TRUE};
+    HANDLE read_end = nullptr;
+    HANDLE write_end = nullptr;
+    if (!CreatePipe(&read_end, &write_end, &inheritable, 1U << 16U)) {
+      result.error = "cannot create media inspection pipe: " +
+                     WindowsMessage(GetLastError());
+      return result;
+    }
+    read_pipe = Handle(read_end);
+    write_pipe = Handle(write_end);
+    if (!SetHandleInformation(read_end, HANDLE_FLAG_INHERIT, 0)) {
+      result.error = "cannot configure media inspection pipe: " +
+                     WindowsMessage(GetLastError());
+      return result;
+    }
+  }
+  std::vector<std::wstring> arguments;
+  arguments.reserve(arguments_in.size());
+  for (const std::string& argument : arguments_in)
+    arguments.push_back(Widen(argument));
+  const Handle job = CreateJob();
+  if (!job) {
+    result.error = "cannot start " + std::string(program) + ": " +
+                   WindowsMessage(GetLastError());
+    return result;
+  }
+  Handle child;
+  if (!Spawn(program, program, arguments, write_pipe.get(), &child,
+             &result.error, job.get()))
+    return result;
+  write_pipe.Reset();
+  // Closing the job ends its processes, also when `is_cancelled` throws.
+  result.end = Watch(child.get(), job.get(), watch, read_pipe.get(), captured);
+  if (result.end != ProcessEnd::kExited) {
+    const DWORD failure = GetLastError();
+    if (result.end == ProcessEnd::kFailed)
+      result.error = captured != nullptr ? std::string(kTooMuchOutput)
+                                         : "cannot wait for media process: " +
+                                               WindowsMessage(failure);
+    (void)Stop(child.get(), job.get(), watch.limits);
+  } else if (!WaitForChild(child.get(), &result.status, &result.error)) {
+    result.end = ProcessEnd::kFailed;
+  }
+  return result;
 }
 
 bool RunMediaMux(const std::filesystem::path& destination,

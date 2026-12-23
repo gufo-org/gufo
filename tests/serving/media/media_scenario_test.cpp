@@ -898,7 +898,8 @@ struct VideoIo final : server::MediaVideoIo {
   bool Decode(const fs::path& input,
               const server::MediaVideoDecodeOptions& options,
               const fs::path& raw, server::MediaVideoInfo* out,
-              std::string* error) override {
+              std::string* error,
+              const std::function<bool()>& /*is_cancelled*/) override {
     transcript << "  decode " << Name(input) << " -> " << Name(raw)
                << " fps=" << options.fps << " max=" << options.max_width << 'x'
                << options.max_height << " limits=" << options.limits.max_frames
@@ -920,7 +921,8 @@ struct VideoIo final : server::MediaVideoIo {
   }
   bool Encode(const fs::path& raw, int width, int height, double fps,
               const fs::path& audio_source, const fs::path& output,
-              std::string* error) override {
+              std::string* error,
+              const std::function<bool()>& /*is_cancelled*/) override {
     const auto bytes = Read(raw);
     transcript << "  encode " << Name(raw) << ' ' << width << 'x' << height
                << " fps=" << fps << " audio='" << Name(audio_source) << "' -> "
@@ -940,7 +942,8 @@ struct VideoIo final : server::MediaVideoIo {
     return true;
   }
   bool ReplaceAudio(const fs::path& video, const fs::path& audio_wav,
-                    const fs::path& output, std::string* error) override {
+                    const fs::path& output, std::string* error,
+                    const std::function<bool()>& /*is_cancelled*/) override {
     transcript << "  replace audio of " << Name(video) << " by "
                << Name(audio_wav) << ' ' << fs::file_size(audio_wav) << " -> "
                << Name(output) << '\n';
@@ -1457,6 +1460,13 @@ int FakeProgram(const fs::path& directory, int argc, char** argv) {
   const auto status = Read(directory / (probe ? "probe-status" : "status"));
   if (!status.empty())
     return std::stoi(status);
+  if (fs::exists(directory / (probe ? "probe-hangs" : "hangs"))) {
+    Write(arguments.back(), "partial");
+    Write(directory / "hanging", "yes");
+    // Ends by itself, so that a failed test leaves nothing behind.
+    std::this_thread::sleep_for(60s);
+    return 9;
+  }
   if (probe) {
     std::cout << Read(directory / "probe");
     return 0;
@@ -1492,7 +1502,7 @@ void Ffmpeg(const fs::path& base, const fs::path& self) {
     Write(directory / "output", std::string(bytes, 'x'));
     server::MediaVideoInfo info;
     std::string error;
-    const bool ok = io->Decode(input, options, raw, &info, &error);
+    const bool ok = io->Decode(input, options, raw, &info, &error, {});
     transcript << name << ": " << ok << ' ' << info.width << 'x' << info.height
                << " fps=" << info.fps << " frames=" << info.frames
                << " audio=" << info.has_audio << " '"
@@ -1598,11 +1608,11 @@ void Ffmpeg(const fs::path& base, const fs::path& self) {
   const auto encode = [&](int width, int height, double fps, bool audio) {
     return [&, width, height, fps, audio](std::string* error) {
       return io->Encode(raw, width, height, fps, audio ? input : fs::path(),
-                        base / "out", error);
+                        base / "out", error, {});
     };
   };
   const auto replace = [&](std::string* error) {
-    return io->ReplaceAudio(input, base / "audio.wav", base / "out", error);
+    return io->ReplaceAudio(input, base / "audio.wav", base / "out", error, {});
   };
   run("a failed encode", encode(4, 2, 25, false));
   run("a failed audio change", replace);
@@ -1626,8 +1636,93 @@ void Ffmpeg(const fs::path& base, const fs::path& self) {
   (void)SetEnv("GUFO_FFPROBE", missing);
   start("no ffprobe", [&](std::string* error) {
     server::MediaVideoInfo info;
-    return io->Decode(input, {}, raw, &info, error);
+    return io->Decode(input, {}, raw, &info, error, {});
   });
+  (void)UnsetEnv("GUFO_MEDIA_SCENARIO_FAKE");
+  (void)UnsetEnv("GUFO_FFMPEG");
+  (void)UnsetEnv("GUFO_FFPROBE");
+}
+
+/// Video jobs whose FFmpeg hangs: it is ended, the job's files go, and the
+/// next job runs.
+void StuckFfmpeg(const fs::path& base, const fs::path& self) {
+  Section("stuck ffmpeg");
+  using gufo::platform::SetEnv;
+  using gufo::platform::UnsetEnv;
+  const auto directory = base / "stuck";
+  fs::create_directories(directory);
+  (void)SetEnv("GUFO_MEDIA_SCENARIO_FAKE", directory.string());
+  (void)SetEnv("GUFO_FFMPEG", self.string());
+  (void)SetEnv("GUFO_FFPROBE", self.string());
+  Write(directory / "probe",
+        R"({"streams":[{"codec_type":"video","width":4,"height":2,)"
+        R"("avg_frame_rate":"25/1"}]})");
+  Write(directory / "output", std::string(32, 'x'));
+  const auto hang = [&](const char* program, bool on) {
+    std::error_code ignored;
+    fs::remove(directory / "hanging", ignored);
+    if (on)
+      Write(directory / program, "yes");
+    else
+      fs::remove(directory / program, ignored);
+  };
+  const auto make = [&](std::string_view root, std::chrono::seconds stall) {
+    auto runner = std::make_unique<FrameRunner>();
+    runner->capabilities.upscale_factors = {2};
+    auto options = Options(base / root, nullptr);
+    options.video_io = server::MakeFfmpegVideoIo({.stall = stall});
+    return std::make_unique<MediaService>(std::move(runner),
+                                          std::move(options));
+  };
+  const ext::ParsedOptions options;
+  const auto work = [&options](MediaService& service) {
+    return [&service, &options](MediaJobContext& context, std::string* error) {
+      return RunVideoUpscaleJob(service, {2, options}, context, error);
+    };
+  };
+  {
+    // Which of two jobs logs first is open.
+    const Capture quiet;
+    // It stops working: not the client's fault.
+    auto service = make("stalled", 2s);
+    for (const char* program : {"probe-hangs", "hangs"}) {
+      hang(program, true);
+      Run(program, *service, work(*service), true);
+      hang(program, false);
+    }
+    Run("the next job", *service, work(*service), true);
+
+    // The client or the server gives up on it, long before the limit.
+    service = make("cancelled", 60s);
+    const auto start = [&](const std::string& suffix) {
+      hang("hangs", true);
+      const auto created = service->store().Create(
+          "job", "kind", service->model_id(), {},
+          [](const fs::path& files, std::string*) {
+            Write(files / "input-video", "upload");
+            return true;
+          },
+          work(*service), suffix);
+      while (!fs::exists(directory / "hanging"))
+        std::this_thread::sleep_for(1ms);
+      hang("hangs", false);
+      return created.job->id;
+    };
+    const auto soon = [](std::chrono::steady_clock::time_point since) {
+      return std::chrono::steady_clock::now() - since < 20s;
+    };
+    const auto id = start("deleted");
+    auto since = std::chrono::steady_clock::now();
+    (void)service->store().Delete(id);
+    Run("after a deleted job", *service, work(*service), true);
+    transcript << "  soon=" << soon(since)
+               << " its files:" << List(base / "cancelled" / id) << '\n';
+    const auto last = start("shutdown");
+    since = std::chrono::steady_clock::now();
+    service.reset();
+    transcript << "shutdown: soon=" << soon(since)
+               << " its files:" << List(base / "cancelled" / last) << '\n';
+  }
   (void)UnsetEnv("GUFO_MEDIA_SCENARIO_FAKE");
   (void)UnsetEnv("GUFO_FFMPEG");
   (void)UnsetEnv("GUFO_FFPROBE");
@@ -2091,6 +2186,7 @@ int main(int argc, char** argv) {
   FrameJobs(base);
   ObjectJobs(base);
   Ffmpeg(base, fs::absolute(argv[0]));
+  StuckFfmpeg(base, fs::absolute(argv[0]));
   Routes(base);
   AllLaunches(base);
   std::error_code ignored;

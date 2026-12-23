@@ -10,8 +10,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
+
+#include "src/platform/os/watched_process.hpp"
 
 namespace gufo::server {
 
@@ -41,34 +44,39 @@ struct MediaVideoDecodeOptions {
   MediaVideoLimits limits;
 };
 
+/// The functions ask `is_cancelled` while they wait. One that ends for it, or
+/// because its program stopped working, throws std::runtime_error: neither is
+/// a fault of the input.
 class MediaVideoIo {
 public:
   virtual ~MediaVideoIo() = default;
   /// Decodes the first video stream of `input` into `raw`. Fails with an
   /// English message for an unreadable input or one over the limits.
-  [[nodiscard]] virtual bool Decode(const std::filesystem::path& input,
-                                    const MediaVideoDecodeOptions& options,
-                                    const std::filesystem::path& raw,
-                                    MediaVideoInfo* info,
-                                    std::string* error) = 0;
+  [[nodiscard]] virtual bool Decode(
+      const std::filesystem::path& input,
+      const MediaVideoDecodeOptions& options, const std::filesystem::path& raw,
+      MediaVideoInfo* info, std::string* error,
+      const std::function<bool()>& is_cancelled) = 0;
   /// Encodes `raw` frames of `width` x `height` at `fps` as an H.264 MP4 in
   /// `output`, copying the first audio stream of `audio_source` when it is
   /// not empty.
-  [[nodiscard]] virtual bool Encode(const std::filesystem::path& raw, int width,
-                                    int height, double fps,
-                                    const std::filesystem::path& audio_source,
-                                    const std::filesystem::path& output,
-                                    std::string* error) = 0;
+  [[nodiscard]] virtual bool Encode(
+      const std::filesystem::path& raw, int width, int height, double fps,
+      const std::filesystem::path& audio_source,
+      const std::filesystem::path& output, std::string* error,
+      const std::function<bool()>& is_cancelled) = 0;
   /// Writes `video` to `output` with its audio replaced by `audio_wav`,
   /// trimmed to the shorter of the two.
   [[nodiscard]] virtual bool ReplaceAudio(
       const std::filesystem::path& video,
       const std::filesystem::path& audio_wav,
-      const std::filesystem::path& output, std::string* error) = 0;
+      const std::filesystem::path& output, std::string* error,
+      const std::function<bool()>& is_cancelled) = 0;
 };
 
-/// The `ffmpeg`/`ffprobe` subprocess implementation.
-[[nodiscard]] std::shared_ptr<MediaVideoIo> MakeFfmpegVideoIo();
+/// The `ffmpeg`/`ffprobe` subprocess implementation; tests shorten `limits`.
+[[nodiscard]] std::shared_ptr<MediaVideoIo> MakeFfmpegVideoIo(
+    const platform::ProcessLimits& limits = {});
 
 }  // namespace gufo::server
 

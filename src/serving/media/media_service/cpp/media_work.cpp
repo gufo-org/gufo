@@ -169,7 +169,7 @@ GufoMediaCodec Codec(Work& work) {
                                     static_cast<std::size_t>(limits.max_frames),
                                 .max_frame_pixels = limits.max_frame_pixels,
                                 .max_total_pixels = limits.max_total_pixels}},
-                          ServePathOf(raw), &decoded, error))
+                          ServePathOf(raw), &decoded, error, self.Cancelled()))
                     return false;
                   *info = {.width = decoded.width,
                            .height = decoded.height,
@@ -189,7 +189,8 @@ GufoMediaCodec Codec(Work& work) {
                                 return self.service.video_io().Encode(
                                     ServePathOf(raw), width, height, fps,
                                     ServePathOf(audio_source),
-                                    ServePathOf(output), error);
+                                    ServePathOf(output), error,
+                                    self.Cancelled());
                               });
           },
       .replace_audio =
@@ -200,7 +201,8 @@ GufoMediaCodec Codec(Work& work) {
                               [&](Work& self, std::string* error) {
                                 return self.service.video_io().ReplaceAudio(
                                     ServePathOf(video), ServePathOf(wav),
-                                    ServePathOf(output), error);
+                                    ServePathOf(output), error,
+                                    self.Cancelled());
                               });
           },
   };
