@@ -28,4 +28,13 @@ impl Service {
         let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
         decide()
     }
+
+    /// As `run`, but skips a request that is `cancelled` when its turn comes.
+    pub fn run_unless<T>(
+        &self,
+        cancelled: impl FnOnce() -> bool,
+        decide: impl FnOnce() -> T,
+    ) -> Option<T> {
+        self.run(|| (!cancelled()).then(decide))
+    }
 }

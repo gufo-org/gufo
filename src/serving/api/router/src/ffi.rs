@@ -131,6 +131,13 @@ pub struct GufoApiCancel {
     pub release: Option<extern "C" fn(context: *const c_void)>,
 }
 
+impl GufoApiCancel {
+    /// Whether the client gave the request up.
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.is_some_and(|cancelled| cancelled(self.context) != 0)
+    }
+}
+
 /// The inputs of a request, owned by C++.
 #[repr(C)]
 pub struct GufoApiInputs {

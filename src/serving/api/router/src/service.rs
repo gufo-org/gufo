@@ -148,7 +148,7 @@ where
     }
 
     fn cancelled(&self) -> Result<bool, gufo_embed::Raised> {
-        Ok(self.cancel.cancelled.is_some_and(|cancelled| cancelled(self.cancel.context) != 0))
+        Ok(self.cancel.is_cancelled())
     }
 
     fn run(&self) -> Result<Report<'_>, gufo_embed::Raised> {

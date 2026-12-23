@@ -1,8 +1,8 @@
 // Runs fixed scenarios through the decision service, its HTTP route and its
 // `gufo serve` launcher with an injected provider, and compares the
-// transcript with decision_scenarios.golden. The golden was recorded from the
-// C++ service that the gufo-decision crate replaced. `--record` prints a new
-// one.
+// transcript with decision_scenarios.golden. The golden was first recorded from
+// the C++ service that the gufo-decision crate replaced. `--record` prints a
+// new one.
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -24,6 +24,7 @@
 #include "src/serving/decision/cpp/decision_serve_launch.hpp"
 #include "src/serving/launch/serve_launch_context.hpp"
 #include "tests/serving/api/http_server_test_helpers.hpp"
+#include "tests/serving/api/route_answer.hpp"
 #include "tests/support/serve_scenario.hpp"
 
 namespace {
@@ -379,6 +380,25 @@ void Routes() {
   provider = {};
 }
 
+/// What the log records of a request that nobody waits for.
+void Cancelled() {
+  Section("a cancelled decision request");
+  const auto service = Launched();
+  GufoApiHost host{};
+  host.decisions = server::DecisionHost(*service);
+  server::HttpRequest request;
+  request.method = "POST";
+  request.path = "/v1/systemone";
+  request.body = R"({"do":"fail"})";
+  calls = 0;
+  for (const bool cancelled : {true, false}) {
+    request.is_cancelled = [cancelled] { return cancelled; };
+    const auto response = gufo::test::RouteAnswer(host, request);
+    transcript << "cancelled=" << cancelled << ": " << response.status << ' '
+               << response.body << " calls=" << calls << '\n';
+  }
+}
+
 void ConcurrentRequests() {
   Section("decision requests at once");
   Running serving(Launched());
@@ -416,11 +436,11 @@ void ConcurrentRequests() {
   transcript << first.get() << '\n' << second.get() << '\n';
   transcript << third.get() << '\n';
 
-  // A client that leaves, running or waiting, does not stop its request.
+  // A client that leaves does not stop its request while it runs, but one that
+  // waits gives its turn to the next.
   calls = 0;
-  const std::string body = R"({"do":"wait"})";
   std::vector<net::Socket> left;
-  for (int i = 0; i < 2; ++i) {
+  for (const std::string body : {R"({"do":"wait"})", R"({"do":"nap"})"}) {
     left.push_back(ConnectTo("127.0.0.1", port));
     SendAll(left.back(), "POST /v1/systemone HTTP/1.1\r\nContent-Length: " +
                              std::to_string(body.size()) + "\r\n\r\n" + body);
@@ -429,23 +449,21 @@ void ConcurrentRequests() {
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
   for (const auto client : left)
     net::CloseSocket(client);
+  auto next = std::async([&] { return Post(port, R"({"after":true})"); });
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
   transcript << "after two clients left: calls=" << calls;
   gate.release();
-  Until([] { return calls == 2 && running == 1; });
-  gate.release();
-  Until([] { return running == 0; });
-  transcript << ", then calls=" << calls << '\n';
-  transcript << Post(port, R"({"after":true})") << '\n';
+  const auto answer = next.get();
+  transcript << ", with the next request: calls=" << calls << '\n';
+  transcript << answer << '\n';
 }
 
 void Shutdown() {
   Section("decision shutdown");
   Running serving(Launched());
   calls = 0;
-  const std::string body = R"({"do":"wait"})";
   std::vector<net::Socket> clients;
-  for (int i = 0; i < 2; ++i) {
+  for (const std::string body : {R"({"do":"wait"})", R"({"do":"nap"})"}) {
     clients.push_back(ConnectTo("127.0.0.1", serving.http.port()));
     SendAll(clients.back(), "POST /v1/systemone HTTP/1.1\r\nContent-Length: " +
                                 std::to_string(body.size()) + "\r\n\r\n" +
@@ -453,21 +471,20 @@ void Shutdown() {
     Until([] { return running == 1; });
   }
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
-  // Stopping waits for the request that runs and for the one behind it.
+  // Stopping closes the connections and waits for the request that runs; the
+  // one behind it is skipped.
   auto stopped = std::async(std::launch::async, [&] { serving.Stop(); });
-  const bool early = stopped.wait_for(std::chrono::milliseconds(50)) ==
-                     std::future_status::ready;
-  const int begun = calls;
-  gate.release();
-  Until([] { return calls == 2 && running == 1; });
-  gate.release();
-  stopped.get();
   int answered = 0;
   for (const auto client : clients) {
     char byte;
     answered += net::Receive(client, &byte, 1) > 0;
     net::CloseSocket(client);
   }
+  const bool early = stopped.wait_for(std::chrono::milliseconds(50)) ==
+                     std::future_status::ready;
+  const int begun = calls;
+  gate.release();
+  stopped.get();
   transcript << "stopped early=" << early << " begun=" << begun
              << " calls=" << calls << " running=" << running
              << " answered=" << answered << '\n';
@@ -489,6 +506,7 @@ int main(int argc, char** argv) {
   Services();
   Launches(base);
   Routes();
+  Cancelled();
   ConcurrentRequests();
   Shutdown();
   Unconfigured();
