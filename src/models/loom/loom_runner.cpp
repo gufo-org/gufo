@@ -1101,13 +1101,15 @@ public:
         const std::size_t chunk = std::min(step, now - done);
         const std::uint64_t held =
             loom_text_embed_row_position(embed, loom.row());
+        // Qwen4 35B-A3B takes a span without a selection for a chunk that more
+        // input follows: where it continues a row, the package trims it to a
+        // block boundary on purpose. So those spans select. One that starts a
+        // row runs whole without, and a selection would change its text.
         model_->Run(loom_text_embed_row_prefill_request(
                         embed, loom.row(), loom.context->request, offset + done,
-                        chunk, 1),
+                        chunk, held > 0 ? 1 : 0),
                     "prefill");
-        // A package may consume less than it was given: without a selection,
-        // Qwen4 35B-A3B ends an image prompt that continues held rows at a
-        // block boundary.
+        // Whatever a package leaves out is submitted again.
         const std::uint64_t consumed =
             loom_text_embed_row_position(embed, loom.row()) - held;
         if (consumed == 0 || consumed > chunk)

@@ -187,7 +187,9 @@ int loom_text_embed_project_from(loom_text_embed_request_t*, size_t consumed) {
 }
 int loom_text_embed_row_prefill_request(loom_text_embed_t* e, uint32_t row,
                                         loom_text_embed_request_t* r,
-                                        size_t offset, size_t count, int) {
+                                        size_t offset, size_t count,
+                                        int select) {
+  fake::state().request_selects.push_back(select != 0);
   const std::string text = Render(r->body);
   if (offset + count > text.size())
     return 2;

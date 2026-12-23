@@ -82,6 +82,8 @@ struct State {
   // Nonzero: request input that continues a row stops at the last multiple of
   // this many tokens it reaches, as Qwen4 35B-A3B's epochs do.
   std::size_t request_block{0};
+  // Whether each span of request input asked for a selection.
+  std::vector<bool> request_selects;
   // Pinning a row succeeds (no capacity otherwise); the pins made.
   bool pinnable{false};
   std::uint32_t pins{0};

@@ -1541,10 +1541,21 @@ void TestImageProjection() {
   CHECK(!fake::state().projected_from.empty() &&
             fake::state().projected_from.front() == 0,
         "the first prefill projects the image");
+  // Epochs are 64 tokens here: later spans of this prefill continue the row.
+  std::vector<bool> selects(fake::state().request_selects.size(), true);
+  CHECK(!selects.empty());
+  if (!selects.empty())
+    selects.front() = false;
+  CHECK(fake::state().request_selects == selects,
+        "only the span that starts the row runs without a selection");
   fake::state().projected_from.clear();
+  fake::state().request_selects.clear();
   const auto next = prepare("How many?");
   run(next, end, next.tokens.size());
   CHECK(fake::state().projected_from.empty(), "not for the text after it");
+  selects.assign(fake::state().request_selects.size(), true);
+  CHECK(!selects.empty() && fake::state().request_selects == selects,
+        "a span that continues a row selects, to run whole");
 
   // An epoch that stops early leaves no token of the prompt out: the row holds
   // all but the last, which waits for its sampler.
