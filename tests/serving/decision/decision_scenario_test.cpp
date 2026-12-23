@@ -440,6 +440,40 @@ void Concurrency() {
   transcript << Post(port, R"({"after":true})") << '\n';
 }
 
+void Shutdown() {
+  Section("decision shutdown");
+  Running serving(Launched());
+  calls = 0;
+  const std::string body = R"({"do":"wait"})";
+  std::vector<net::Socket> clients;
+  for (int i = 0; i < 2; ++i) {
+    clients.push_back(ConnectTo("127.0.0.1", serving.http.port()));
+    SendAll(clients.back(), "POST /v1/systemone HTTP/1.1\r\nContent-Length: " +
+                                std::to_string(body.size()) + "\r\n\r\n" +
+                                body);
+    Until([] { return running == 1; });
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  // Stopping waits for the request that runs and for the one behind it.
+  auto stopped = std::async(std::launch::async, [&] { serving.Stop(); });
+  const bool early = stopped.wait_for(std::chrono::milliseconds(50)) ==
+                     std::future_status::ready;
+  const int begun = calls;
+  gate.release();
+  Until([] { return calls == 2 && running == 1; });
+  gate.release();
+  stopped.get();
+  int answered = 0;
+  for (const auto client : clients) {
+    char byte;
+    answered += net::Receive(client, &byte, 1) > 0;
+    net::CloseSocket(client);
+  }
+  transcript << "stopped early=" << early << " begun=" << begun
+             << " calls=" << calls << " running=" << running
+             << " answered=" << answered << '\n';
+}
+
 void Unconfigured() {
   Section("no decision service");
   Running serving(nullptr);
@@ -457,6 +491,7 @@ int main(int argc, char** argv) {
   Launches(base);
   Routes();
   Concurrency();
+  Shutdown();
   Unconfigured();
   return Finish(argc, argv, "decision_scenario_test", GUFO_DECISION_SCENARIOS);
 }

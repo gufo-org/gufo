@@ -174,5 +174,8 @@ HTTP/1.1 500 Internal Server Error {"error":{"message":"the graph failed","type"
 HTTP/1.1 500 Internal Server Error {"error":{"message":"the graph failed","type":"server_error","code":"decision_failed"}}
 after two clients left: calls=1, then calls=2
 HTTP/1.1 200 OK {"model":"first","request":{"after":true},"score":0.1,"third":0.3333333333333333}
+=== decision shutdown ===
+  create root=plain projector= context=8192 options=0
+stopped early=0 begun=1 calls=2 running=0 answered=0
 === no decision service ===
 HTTP/1.1 503 Service Unavailable {"error":{"message":"decision service is not configured","type":"server_error","code":"decision_service_unavailable"}}
