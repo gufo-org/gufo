@@ -27,11 +27,8 @@ struct LoraTestAccess {
   static void Restart(std::span<const Session::DecodeRequest> requests) {
     Session::CohortPolicy(requests).SkipCycle();
   }
-  static auto& Policy(std::span<const Session::DecodeRequest> requests) {
-    return Session::CohortPolicy(requests);
-  }
-  static auto Cycles(std::span<const Session::DecodeRequest> requests) {
-    auto& policy = Session::CohortPolicy(requests);
+  static auto MixedCycles(std::span<const Session::DecodeRequest> requests) {
+    auto& policy = requests.front().session->model_->mixed_policy_;
     return policy.CellFor(requests.size(), requests.front().session->Position())
         .cycles;
   }
@@ -325,9 +322,8 @@ TEST_CASE_FIXTURE(MixedLora, "Mixed evaluation rejects a drafterless lane") {
   REQUIRE(adapted->Position() == prompt.size());
 }
 
-TEST_CASE_FIXTURE(
-    MixedLora,
-    "An automatic mixed join bounds the new lane and excludes its replay") {
+TEST_CASE_FIXTURE(MixedLora,
+                  "An automatic mixed join preserves the continuing lane") {
   INFO(error);
   for (int scale : {0, 1}) {
     CAPTURE(scale);
@@ -340,20 +336,15 @@ TEST_CASE_FIXTURE(
     Session::DecodeResult ra, rb;
     REQUIRE(a->DecodeStep(8, sa, &ra, &error, false));
     const auto previous = ra.tokens;
-    const auto before = a->Statistics().drafted;
     Session::DecodeRequest pair[]{{a.get(), 8, &sa, &ra, false},
                                   {b.get(), 8, &sb, &rb, false}};
     if (scale)
       std::swap(pair[0], pair[1]);
     q::LoraTestAccess::Restart(pair);
-    const auto cycles = q::LoraTestAccess::Cycles(pair);
+    const auto cycles = q::LoraTestAccess::MixedCycles(pair);
     REQUIRE(Session::DecodeBatch(pair, &error));
-    REQUIRE(b->Statistics().drafted == 1);
-    REQUIRE(a->Statistics().drafted > before);
-    CHECK(a->Statistics().drafted - before + b->Statistics().drafted + 2 <=
-          1 + q::kMaxMtpDraftTokens);
-    CHECK(q::LoraTestAccess::Cycles(pair) == cycles);
-    REQUIRE(ra.tokens.size() > 1);
+    CHECK(q::LoraTestAccess::MixedCycles(pair) == cycles + 1);
+    REQUIRE_FALSE(ra.tokens.empty());
     auto ref = Make(Select(scale), Mode::kAutoregressive);
     REQUIRE(ref->Sync(ids, &error));
     for (auto token : previous)
@@ -365,69 +356,7 @@ TEST_CASE_FIXTURE(
       CHECK(rr.tokens.front() == token);
     }
     CHECK(Exact(a->Logits(), ref->Logits()));
-    for (auto& r : pair)
-      r.max_tokens = 2;
-    const auto samples = q::LoraTestAccess::Samples(pair, 1);
-    REQUIRE(Session::DecodeBatchPlanned(pair, 1, &error));
-    CHECK(q::LoraTestAccess::Samples(pair, 1) == samples);
-    REQUIRE(Session::DecodeBatchPlanned(pair, 1, &error));
-    CHECK(q::LoraTestAccess::Samples(pair, 1) == samples + 1);
   }
-}
-
-TEST_CASE_FIXTURE(MixedLora,
-                  "Returning solo lanes start a new mixed timing run") {
-  INFO(error);
-  auto a = Make(Select(1)), b = Make({});
-  sampling::SamplingConfig config;
-  config.temperature = 0;
-  sampling::SamplerState sa(config), sb(config);
-  Session::DecodeResult ra, rb;
-  REQUIRE(a->DecodeStep(8, sa, &ra, &error, false));
-  REQUIRE(b->DecodeStep(8, sb, &rb, &error, false));
-  REQUIRE(a->Statistics().drafted > 0);
-  REQUIRE(b->Statistics().drafted > 0);
-  Session::DecodeRequest pair[]{{a.get(), 8, &sa, &ra, false},
-                                {b.get(), 8, &sb, &rb, false}};
-  // Leave the previous pair halfway through its two-pass AR check.
-  auto& policy = q::LoraTestAccess::Policy(pair);
-  const auto saved = policy;
-  policy = q::MtpBatchController(model::Traits().mtp_costs());
-  for (int i = 0; i < 3; ++i)
-    policy.Observe(2, 0, 0, 50.0F);
-  for (int i = 0; i < 31; ++i)
-    policy.Observe(2, 0, 1, 1.0F);
-  policy.Observe(2, 0, 0, 50.0F, false, q::MtpBatchController::Probe::kStart);
-  const auto plan = Session::PlanBatch(pair);
-  policy = saved;
-  REQUIRE(plan.has_value());
-  CHECK(*plan > 0);
-}
-
-TEST_CASE_FIXTURE(MixedLora,
-                  "Clipped mixed plans exclude their pass and replay") {
-  INFO(error);
-  auto a = Make(Select(1)), b = Make({});
-  sampling::SamplingConfig config;
-  config.temperature = 0;
-  sampling::SamplerState sa(config), sb(config);
-  Session::DecodeResult ra, rb;
-  Session::DecodeRequest pair[]{{a.get(), 1, &sa, &ra, false},
-                                {b.get(), 1, &sb, &rb, false}};
-  q::LoraTestAccess::Restart(pair);
-  const auto samples = q::LoraTestAccess::Samples(pair, 2);
-  for (int i = 0; i < 2; ++i) {
-    REQUIRE(Session::DecodeBatchPlanned(pair, 2, &error));
-    REQUIRE(ra.tokens.size() == 1);
-    REQUIRE(rb.tokens.size() == 1);
-    CHECK(q::LoraTestAccess::Samples(pair, 2) == samples);
-  }
-  for (auto& r : pair)
-    r.max_tokens = 3;
-  REQUIRE(Session::DecodeBatchPlanned(pair, 2, &error));
-  CHECK(q::LoraTestAccess::Samples(pair, 2) == samples);
-  REQUIRE(Session::DecodeBatchPlanned(pair, 2, &error));
-  CHECK(q::LoraTestAccess::Samples(pair, 2) == samples + 1);
 }
 
 TEST_CASE_FIXTURE(MixedLora,

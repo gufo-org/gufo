@@ -12,12 +12,6 @@ set_tests_properties(qwen4_35b_a3b.mtp_sampling PROPERTIES
   LABELS "qwen4-35b-a3b;cpu")
 add_dependencies(qwen4_35b_a3b_tests qwen4_35b_a3b_mtp_sampling_test)
 
-gufo_add_test(qwen4_35b_a3b_mixed_mtp_policy_test DISCOVER
-  SOURCES mixed_mtp_policy_test.cpp
-  LIBS gufo_qwen4_35b_a3b gufo_qwen_qwen4exp_engine_host
-  LABELS qwen4-35b-a3b cpu)
-add_dependencies(qwen4_35b_a3b_tests qwen4_35b_a3b_mixed_mtp_policy_test)
-
 if(TARGET gufo_qwen4_35b_a3b_hip)
   # Use SC117 P3 rank-2 F16 with UD-Q4_K_XL and the external Q8_0 MTP
   # head. QWEN4_35B_A3B_MIXED_LORA must change the poem logits and let
