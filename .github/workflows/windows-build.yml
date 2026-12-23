@@ -631,6 +631,17 @@ jobs:
           "$PWD\build\$env:PRESET\vcpkg_installed\x64-windows-release\bin" >> $env:GITHUB_PATH
           "$PWD\build\$env:PRESET" >> $env:GITHUB_PATH
 
+      # gitlab.freedesktop.org refuses hrx-system's libdrm archive to CI at
+      # times (HTTP 429) and serves the same commit to git.
+      - name: Fetch Loom's libdrm sources with git
+        if: steps.loom-runtime.outcome == 'success' && steps.loom-runtime.outputs.cache-hit != 'true'
+        timeout-minutes: 10
+        run: |
+          cmake --build --preset $env:PRESET --target loom/src/gufo_loom_runtime-stamp/gufo_loom_runtime-download
+          if ($LASTEXITCODE -ne 0) { throw 'downloading hrx-system failed' }
+          python "$env:GUFO_PACKAGING_ROOT/tools/ci/loom_libdrm.py" "build/$env:PRESET/loom/s" "build/$env:PRESET/loom/archives"
+          if ($LASTEXITCODE -ne 0) { throw 'loom_libdrm.py failed' }
+
       # A cold Loom runtime build (a new hrx-system revision, before main
       # caches it) takes about 50 minutes on its own.
       - name: Build every CPU test

@@ -147,6 +147,12 @@ add_test(NAME main_caches_test
   WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
 set_tests_properties(main_caches_test PROPERTIES LABELS "cpu;repository" TIMEOUT 30)
 
+add_test(NAME loom_libdrm_test
+  COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/loom_libdrm_test.py
+  WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
+set_tests_properties(loom_libdrm_test PROPERTIES LABELS "cpu;repository" TIMEOUT 30)
+
 add_test(NAME check_release_build_test
   COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/check_release_build_test.py
