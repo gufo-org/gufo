@@ -225,6 +225,29 @@ TEST_CASE("TestRetryDuringCancelledStreamAlignsToItsFrontier") {
   }
 }
 
+// A replayed answer can align to more tokens than its text had. Its output
+// still ends where the shared state ends, here before the context: a runner
+// may declare fewer bytes than the whole pages its context takes.
+TEST_CASE("TestAlignedReplayEndsWithTheSharedState") {
+  auto control = std::make_shared<FakeControl>();
+  control->max_context = 16384 + 500;
+  control->shared_full_sessions = 1;
+  control->snapshots = true;
+  control->incremental_text_is_exact = true;
+  auto scheduler = MakeScheduler(control, 2);
+  const auto shared = scheduler->SharedStateSnapshot();
+  Expect(shared && shared->max_prompt_tokens == 16383,
+         "the shared state ends before the context");
+  const auto first = scheduler->Submit({1, 10}, 3, 0.0F).Wait();
+  Expect(first.tokens == ExpectedTokens(1, 3), "the answer samples 100 to 102");
+  // One token spells the three sampled ones.
+  const auto replay = scheduler->Submit({1, 10, 100101102, 7}, 0, 0.0F).Wait();
+  Expect(
+      replay.prompt_tokens == 6 && replay.tokens.size() == 16384 - 6 &&
+          replay.finish_reason == TextGenerationBackend::FinishReason::kLength,
+      "an aligned replay ends with length at the end of the shared state");
+}
+
 // /slots reads a session's prompt size and token limit while admission aligns
 // the replayed answer and rewrites both. ThreadSanitizer reports the race if
 // they are not read and written under one lock.

@@ -1141,13 +1141,15 @@ struct TextGenerationScheduler::Impl {
             request.prompt, request.prompt_context, request.lora.Selection(),
             request.cache_prefix_tokens, *chat_template))
       return;
-    // The aligned prompt stays below the context; keep its output room.
-    const auto context = runner_pool->runner().Descriptor().max_context;
+    // The aligned prompt may be longer. Its output still ends with the context
+    // or the shared state; ReserveState refuses a prompt past the latter.
+    const std::size_t max_prompt = runner_pool->MaxPromptTokens();
     // The request already holds a session: SessionSnapshot may read both.
     const std::lock_guard<std::mutex> lock(sessions->mutex);
     request.result.prompt_tokens = request.prompt.size();
     request.token_limit =
-        std::min(request.token_limit, context - request.prompt.size());
+        std::min(request.token_limit,
+                 max_prompt + 1 - std::min(request.prompt.size(), max_prompt));
   }
 
   /// A parked request resumes once its leader's checkpoint is retained, or
