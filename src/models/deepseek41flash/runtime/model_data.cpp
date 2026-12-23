@@ -2131,7 +2131,7 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
     if (e->tp) {
       e->prefill_batch = DS41_TP_PREFILL_BATCH;
     } else if (!streaming && opt->prefill_batch == 0) {
-      e->prefill_batch = DS41_RESIDENT_PREFILL_BATCH;
+      e->prefill_batch = ds41_resident_prefill_batch(available, needed);
     }
     ds41_gpu_set_resident_weight_bytes(resident);
     (void)ds41_gpu_set_model_shards(e->model->shard_fd, e->model->shard_data,

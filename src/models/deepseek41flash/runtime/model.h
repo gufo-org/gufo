@@ -83,9 +83,24 @@ inline constexpr uint32_t DS41_MAX_PREFILL_BATCH = 4096;
  * nearly every expert: 0.25 s measured on real text (UD-IQ2_XXS), less a
  * margin. */
 inline constexpr double DS41_PREFILL_PASS_NS = 0.2e9;
-/* The default batch once every expert is resident on one GPU: no expert cache
- * wants the memory. */
+/* The default batch once every expert is resident on one GPU and the scratch
+ * fits (ds41_resident_prefill_batch): no expert cache wants the memory. */
 inline constexpr uint32_t DS41_RESIDENT_PREFILL_BATCH = 8192;
+/* Batch scratch of one prefill row, rounded up from 0.6-0.65 MiB. */
+inline constexpr uint64_t DS41_PREFILL_ROW_BYTES = 704ull << 10;
+/* The widest passes of a resident engine whose scratch past
+ * DS41_FIRST_PREFILL_BATCH rows fits `available` bytes (0: unknown) beside the
+ * `needed` ones, which reserve the scratch of those first rows. */
+constexpr uint32_t ds41_resident_prefill_batch(uint64_t available,
+                                               uint64_t needed) {
+  for (uint32_t rows = DS41_RESIDENT_PREFILL_BATCH;
+       rows > DS41_FIRST_PREFILL_BATCH; rows /= 2)
+    if (available == 0 ||
+        needed + (rows - DS41_FIRST_PREFILL_BATCH) * DS41_PREFILL_ROW_BYTES <=
+            available)
+      return rows;
+  return DS41_FIRST_PREFILL_BATCH;
+}
 /* Rows of a streamed engine's wide prefill passes (ds41_decoder_map_wide).
  * Every pass reads each uncached expert its rows route to, so fewer, wider
  * passes read less; the rows borrow about 0.6 MiB each from the expert cache
