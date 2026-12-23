@@ -429,7 +429,6 @@ inline std::vector<std::string> LogLines(const std::string& log,
       lines.push_back(line);
   return lines;
 }
-}  // namespace
 
 // A runner whose capture allocations or streams can be refused on demand, to
 // reach each refusal site.
@@ -461,6 +460,7 @@ public:
     return resources;
   }
 };
+
 // Process-wide outstanding session state for one test: removes it and
 // restores the lending flag when the scope ends.
 class OutstandingStateScope final {
@@ -487,3 +487,4 @@ private:
   std::size_t bytes_;
   bool lending_;
 };
+}  // namespace
