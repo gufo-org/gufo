@@ -5,7 +5,8 @@ Keeps main's warm caches inside the 10 GB Actions cache budget:
 
   closed      delete a closed pull request's entries
   caller      delete the caller ref's superseded per-run entries, then
-              evict other refs' entries until the total fits the budget
+              evict other refs' entries until they fit their cap and the
+              total fits the budget
   sweep       both for every ref, plus closed PRs and entries of refs
               other than main that no run used for STALE_SECONDS
 
@@ -36,6 +37,8 @@ from typing import Callable
 
 PR_REF = re.compile(r"refs/pull/([0-9]+)/")
 PER_RUN = re.compile(r"-([0-9]{8,})-([0-9]+)$")
+# A cache's name and format version, and the part for the two Windows builds.
+VERSIONED = re.compile(r"gufo-[a-z-]+-v[0-9]+-(?:bundle-|checks-)?")
 
 
 @dataclass
@@ -151,6 +154,7 @@ class Pruner:
     api: Api
     protected: str = "refs/heads/main"
     budget: int = 7 * 2**30
+    others: int = 7 * 2**30
     stale: float = 2 * 86400
     recent: float = 900
     max_deletes: int = 100
@@ -182,6 +186,13 @@ class Pruner:
                 self.errors.append(f"{entry['ref']} {entry['key']}: HTTP {response.status} {response.error}")
         return True
 
+    def family(self, entry: dict, prefix: str) -> str:
+        """main's jobs restore only its current lock file's entries, so its
+        families ignore the hashes in the key; other refs may still differ."""
+        if entry["ref"] == self.protected and (match := VERSIONED.match(prefix)):
+            return match.group()
+        return prefix
+
     def superseded(self, entries: list[dict]) -> list[dict]:
         """Every entry of a per-run family except the newest run's, per ref."""
         best, rows = {}, []
@@ -189,7 +200,7 @@ class Pruner:
             match = PER_RUN.search(entry["key"])
             if not match:
                 continue
-            family = (entry["ref"], entry["key"][: match.start()])
+            family = (entry["ref"], self.family(entry, entry["key"][: match.start()]))
             run = (int(match.group(1)), int(match.group(2)))
             rows.append((family, run, entry))
             best[family] = max(best.get(family, run), run)
@@ -197,18 +208,21 @@ class Pruner:
         return sorted(chosen, key=lambda e: -e["size_in_bytes"])
 
     def over_budget(self, entries: list[dict]) -> list[dict]:
-        """Other refs' entries, large and idle first, until the total fits."""
+        """Other refs' entries, large and idle first, until they and the total fit."""
         live = [e for e in entries if e["id"] not in self.deleted]
         total = sum(e["size_in_bytes"] for e in live)
-        print(f"cache total {total / 2**30:.2f} GiB, budget {self.budget / 2**30:.2f} GiB")
+        others = sum(e["size_in_bytes"] for e in live if e["ref"] != self.protected)
+        print(f"cache total {total / 2**30:.2f} GiB, budget {self.budget / 2**30:.2f} GiB; "
+              f"other refs {others / 2**30:.2f} GiB, cap {self.others / 2**30:.2f} GiB")
         victims = sorted((e for e in live if e["ref"] != self.protected and self.idle(e) > self.recent),
                          key=lambda e: -e["size_in_bytes"] * self.idle(e))
         chosen = []
         for entry in victims:
-            if total <= self.budget:
+            if total <= self.budget and others <= self.others:
                 break
             chosen.append(entry)
             total -= entry["size_in_bytes"]
+            others -= entry["size_in_bytes"]
         return chosen
 
     def closed(self, pr: str) -> None:
@@ -245,6 +259,7 @@ def main(env: dict[str, str] = os.environ, api: Api | None = None,
         api,
         protected=env.get("PROTECTED_REF", "refs/heads/main"),
         budget=int(env.get("BUDGET_BYTES", str(7 * 2**30))),
+        others=int(env.get("OTHERS_BYTES", str(7 * 2**30))),
         stale=float(env.get("STALE_SECONDS", "172800")),
         recent=float(env.get("RECENT_SECONDS", "900")),
         max_deletes=int(env.get("MAX_DELETES", "100")),

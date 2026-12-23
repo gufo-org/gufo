@@ -63,6 +63,8 @@ jobs:
       # by the bundle part. A release build restores main's caches and saves
       # none: an older tag's objects would become main's newest compiler cache.
       SAVE_CACHES: ${{ !inputs.release-tag }}
+      # The large caches, which only main saves.
+      SAVE_SHARED: ${{ !inputs.release-tag && github.ref == 'refs/heads/main' }}
       PRESET: ${{ inputs.part == 'checks' && 'windows-cpu-test' || 'windows-release' }}
       # TheRock 10.1.0, the ROCm release the Linux build uses. The job
       # restores it from the Actions cache and downloads AMD's archive only on
@@ -208,10 +210,10 @@ jobs:
           # GITHUB_ENV applies from the next step on.
           ccache --dir "$env:RUNNER_TEMP\ccache" --zero-stats
 
-      # A pull request saves its compiler cache only when the build added at
-      # least 32 MiB to it; otherwise it keeps no duplicate of main's cache.
+      # Only main saves the large caches: copies in pull requests' scopes would
+      # push the repository past its limit, and GitHub evicts main's.
       - name: Snapshot restored compiler cache
-        if: github.event_name == 'pull_request'
+        if: env.SAVE_SHARED == 'true'
         continue-on-error: true
         run: python tools/ci/cache_growth.py snapshot "$env:RUNNER_TEMP\ccache" "$env:RUNNER_TEMP\cache-growth.json"
 
@@ -226,10 +228,10 @@ jobs:
             gufo-vcpkg-v4-${{ runner.os }}-
 
       # Port ABIs also depend on the chain-loaded TheRock toolchain, so the key
-      # covers it. A pull request also saves when it built any new archive,
-      # in case an ABI input the key misses changed.
+      # covers it. main also saves when it built any new archive, in case an
+      # ABI input the key misses changed.
       - name: Snapshot restored vcpkg binary cache
-        if: github.event_name == 'pull_request'
+        if: env.SAVE_SHARED == 'true'
         continue-on-error: true
         run: python tools/ci/cache_growth.py snapshot "$env:RUNNER_TEMP\vcpkg-archives" "$env:RUNNER_TEMP\vcpkg-growth.json"
 
@@ -359,8 +361,16 @@ jobs:
           & "$env:IRON_ROOT/Scripts/python.exe" -m pip install --no-input --disable-pip-version-check -r "$env:GUFO_PACKAGING_ROOT/tools/windows/iron-requirements.txt"
           if ($LASTEXITCODE -ne 0) { throw 'cannot install IRON' }
 
+      - name: Check for room to save IRON
+        id: iron-room
+        if: steps.iron-python.outcome == 'success' && steps.iron-cache.outputs.cache-hit != 'true' && env.SAVE_SHARED == 'true' && inputs.part == 'bundle'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/ci/main_caches.py room 700 >> $env:GITHUB_OUTPUT
+
       - name: Save IRON
-        if: steps.iron-python.outcome == 'success' && steps.iron-cache.outputs.cache-hit != 'true' && env.SAVE_CACHES == 'true' && inputs.part == 'bundle'
+        if: steps.iron-python.outcome == 'success' && steps.iron-cache.outputs.cache-hit != 'true' && env.SAVE_SHARED == 'true' && inputs.part == 'bundle' && steps.iron-room.outputs.save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.IRON_ROOT }}
@@ -374,6 +384,16 @@ jobs:
           key: gufo-npu-windows-v1-${{ steps.iron.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             gufo-npu-windows-v1-${{ steps.iron.outputs.key }}-
+
+      # Pull requests save the designs and the Loom runtime too: a few MB, under
+      # a cap for all pull requests together.
+      - name: Check for room to save compiled designs
+        id: npu-room
+        if: steps.iron-python.outcome == 'success' && env.SAVE_CACHES == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/ci/main_caches.py room 10 >> $env:GITHUB_OUTPUT
 
       - name: Compile q8gemm on cache miss
         if: inputs.part == 'bundle' && hashFiles('cmake/npu-designs/CMakeLists.txt') != '' && steps.npu-q8gemm.outputs.cache-hit != 'true'
@@ -390,7 +410,7 @@ jobs:
           Copy-Item build/npu-installed-q8gemm/bin/npu/q8gemm C:/gufo-npu/q8gemm -Recurse
 
       - name: Save compiled q8gemm
-        if: inputs.part == 'bundle' && hashFiles('cmake/npu-designs/CMakeLists.txt') != '' && steps.npu-q8gemm.outputs.cache-hit != 'true' && env.SAVE_CACHES == 'true'
+        if: inputs.part == 'bundle' && hashFiles('cmake/npu-designs/CMakeLists.txt') != '' && steps.npu-q8gemm.outputs.cache-hit != 'true' && steps.npu-room.outputs.save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: C:/gufo-npu/q8gemm
@@ -411,7 +431,7 @@ jobs:
           Copy-Item build/npu-installed-qwen3dec/bin/npu/qwen3dec C:/gufo-npu/qwen3dec -Recurse
 
       - name: Save compiled qwen3dec
-        if: inputs.part == 'bundle' && hashFiles('cmake/npu-designs/CMakeLists.txt') != '' && steps.npu-qwen3dec.outputs.cache-hit != 'true' && env.SAVE_CACHES == 'true'
+        if: inputs.part == 'bundle' && hashFiles('cmake/npu-designs/CMakeLists.txt') != '' && steps.npu-qwen3dec.outputs.cache-hit != 'true' && steps.npu-room.outputs.save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: C:/gufo-npu/qwen3dec
@@ -432,7 +452,7 @@ jobs:
           Copy-Item build/npu-installed-qwen3pre/bin/npu/qwen3pre C:/gufo-npu/qwen3pre -Recurse
 
       - name: Save compiled qwen3pre
-        if: inputs.part == 'bundle' && hashFiles('cmake/npu-designs/CMakeLists.txt') != '' && steps.npu-qwen3pre.outputs.cache-hit != 'true' && env.SAVE_CACHES == 'true'
+        if: inputs.part == 'bundle' && hashFiles('cmake/npu-designs/CMakeLists.txt') != '' && steps.npu-qwen3pre.outputs.cache-hit != 'true' && steps.npu-room.outputs.save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: C:/gufo-npu/qwen3pre
@@ -453,7 +473,7 @@ jobs:
           Copy-Item build/npu-installed-bfpgemm/bin/npu/bfpgemm C:/gufo-npu/bfpgemm -Recurse
 
       - name: Save compiled bfpgemm
-        if: inputs.part == 'bundle' && hashFiles('cmake/npu-designs/CMakeLists.txt') != '' && steps.npu-bfpgemm.outputs.cache-hit != 'true' && env.SAVE_CACHES == 'true'
+        if: inputs.part == 'bundle' && hashFiles('cmake/npu-designs/CMakeLists.txt') != '' && steps.npu-bfpgemm.outputs.cache-hit != 'true' && steps.npu-room.outputs.save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: C:/gufo-npu/bfpgemm
@@ -613,8 +633,16 @@ jobs:
           ) | Set-Content "$root/lib/pkgconfig/loom-text-embed.pc" -Encoding ascii
           "staged=true" >> $env:GITHUB_OUTPUT
 
-      - name: Save Loom runtime
+      - name: Check for room to save the Loom runtime
+        id: loom-room
         if: steps.loom-runtime-stage.outputs.staged == 'true' && env.SAVE_CACHES == 'true' && inputs.part == 'bundle'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/ci/main_caches.py room 10 >> $env:GITHUB_OUTPUT
+
+      - name: Save Loom runtime
+        if: steps.loom-runtime-stage.outputs.staged == 'true' && env.SAVE_CACHES == 'true' && inputs.part == 'bundle' && steps.loom-room.outputs.save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: C:/gufo-loom-runtime
@@ -902,26 +930,50 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+      # The archive only covers an outage of AMD's server: restoring it takes as
+      # long as downloading it. It asks for the most room, so it is what main
+      # goes without first.
+      - name: Check for room to save TheRock
+        id: therock-room
+        if: always() && steps.therock-cache.outputs.cache-hit != 'true' && steps.sdk.outputs.archive == 'ready' && env.SAVE_SHARED == 'true' && inputs.part == 'checks'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/ci/main_caches.py room 2400 >> $env:GITHUB_OUTPUT
+
       - name: Save TheRock SDK archive
-        if: always() && steps.therock-cache.outputs.cache-hit != 'true' && steps.sdk.outputs.archive == 'ready' && env.SAVE_CACHES == 'true' && inputs.part == 'checks'
+        if: always() && steps.therock-cache.outputs.cache-hit != 'true' && steps.sdk.outputs.archive == 'ready' && env.SAVE_SHARED == 'true' && inputs.part == 'checks' && steps.therock-room.outputs.save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}\therock-archive
           key: gufo-therock-v2-${{ env.SDK_TARBALL }}
 
-      # An empty result, such as from a failed measurement, saves.
+      # main saves when its build added at least 32 MiB or dropped as much
+      # that no build used for two days; otherwise the entry it restored
+      # stays. An empty result, such as from a failed measurement, saves.
       - name: Measure compiler cache growth
         id: ccache-growth
-        if: always() && github.event_name == 'pull_request' && (steps.openmp.outcome == 'success' || steps.configure.outcome == 'success')
+        if: always() && env.SAVE_SHARED == 'true' && (steps.openmp.outcome == 'success' || steps.configure.outcome == 'success')
         continue-on-error: true
-        run: python tools/ci/cache_growth.py check "$env:RUNNER_TEMP\ccache" "$env:RUNNER_TEMP\cache-growth.json" >> $env:GITHUB_OUTPUT
+        run: >-
+          python tools/ci/cache_growth.py check "$env:RUNNER_TEMP\ccache" "$env:RUNNER_TEMP\cache-growth.json"
+          --min-fraction 0 --trim-days "${{ job.status == 'success' && '2' || '0' }}" >> $env:GITHUB_OUTPUT
+
+      - name: Check for room in the Actions cache
+        id: room
+        if: always() && env.SAVE_SHARED == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/ci/main_caches.py room 0 >> $env:GITHUB_OUTPUT
 
       # Save both OpenMP and Gufo objects, even if a later stage fails. A fresh
       # key preserves this run's new entries alongside the restored set.
       - name: Save compiler cache
         if: >-
-          always() && (steps.openmp.outcome == 'success' || steps.configure.outcome == 'success') &&
-          steps.ccache-growth.outputs.save != 'false' && env.SAVE_CACHES == 'true'
+          always() && env.SAVE_SHARED == 'true' &&
+          (steps.openmp.outcome == 'success' || steps.configure.outcome == 'success') &&
+          steps.ccache-growth.outputs.save != 'false' && steps.room.outputs.save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}\ccache
@@ -932,7 +984,7 @@ jobs:
       # request saves the compiled designs above instead, so its rerun skips
       # the compilation and needs none of these.
       - name: Save NPU design cache
-        if: always() && steps.iron-python.outcome == 'success' && github.event_name != 'pull_request' && env.SAVE_CACHES == 'true'
+        if: always() && steps.iron-python.outcome == 'success' && env.SAVE_SHARED == 'true' && steps.room.outputs.save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}\npu-cache
@@ -942,21 +994,14 @@ jobs:
       # is 1 MiB. An empty result, such as from a failed measurement, saves.
       - name: Measure vcpkg binary cache growth
         id: vcpkg-growth
-        if: always() && github.event_name == 'pull_request' && steps.configure.outcome != 'skipped'
+        if: always() && env.SAVE_SHARED == 'true' && steps.configure.outcome != 'skipped'
         continue-on-error: true
         run: python tools/ci/cache_growth.py check "$env:RUNNER_TEMP\vcpkg-archives" "$env:RUNNER_TEMP\vcpkg-growth.json" --min-mib 1 --min-fraction 0 >> $env:GITHUB_OUTPUT
 
-      # A pull request saves when it built new archives. Without a measurement
-      # it saves only when nothing for its manifest and toolchain was restored,
-      # such as after it changed vcpkg.json or TheRock.
       - name: Save vcpkg binary cache
         if: >-
-          always() && steps.configure.outcome != 'skipped' && env.SAVE_CACHES == 'true' && inputs.part == 'checks' &&
-          (github.event_name != 'pull_request' ||
-          steps.vcpkg-growth.outputs.save == 'true' ||
-          steps.vcpkg-growth.outputs.save != 'false' &&
-          !startsWith(steps.vcpkg-cache.outputs.cache-matched-key,
-          format('gufo-vcpkg-v4-{0}-{1}-{2}-', runner.os, env.SDK_TARBALL, hashFiles('vcpkg.json', 'cmake/toolchains/windows-therock.cmake'))))
+          always() && steps.configure.outcome != 'skipped' && env.SAVE_SHARED == 'true' && inputs.part == 'checks' &&
+          steps.vcpkg-growth.outputs.save != 'false' && steps.room.outputs.save == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}\vcpkg-archives

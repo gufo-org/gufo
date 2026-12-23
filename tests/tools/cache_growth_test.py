@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""CPU-only regressions for the pull request compiler cache save decision."""
+"""CPU-only regressions for main's compiler cache save decision."""
 
 import importlib.util
 import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -80,6 +81,26 @@ class CacheGrowthTest(unittest.TestCase):
         self.snapshot()
         self.write("new.o", 50)
         self.assertFalse(GROWTH.decide(self.root, self.state, 64, 0.1)[0])
+
+    def test_trim_drops_only_entries_no_build_used(self):
+        now = time.time()
+        for name in ("hit.o", "recent.o", "old.o", "stats"):
+            self.write(name, 10)
+        for name, days in (("hit.o", 9), ("recent.o", 1), ("old.o", 9), ("stats", 9)):
+            os.utime(self.root / name, (now - days * 86400,) * 2)
+        self.snapshot()
+        os.utime(self.root / "hit.o", (now + 5,) * 2)
+        self.write("new.o", 10)
+        self.assertEqual(GROWTH.trim(self.root, self.state, 2, 1, now + 5)[0], 10)
+        self.assertEqual(set(GROWTH.listing(self.root)), {"hit.o", "recent.o", "new.o", "stats"})
+
+    def test_a_run_that_used_little_trims_nothing(self):
+        old = self.write("old.o", 10)
+        os.utime(old, (1, 1))
+        self.snapshot()
+        self.write("new.o", 10)  # Compiled, but proves no restored file unused.
+        self.assertEqual(GROWTH.trim(self.root, self.state, 2, 1)[0], 0)
+        self.assertTrue(old.exists())
 
     def test_missing_cache_directory_is_empty(self):
         self.assertEqual(GROWTH.listing(self.root / "absent"), {})
