@@ -139,7 +139,7 @@ pub struct GufoWsSession {
 impl GufoWsSession {
     /// Waits for the next client message. Returns `None` once the session has
     /// closed, even with messages still queued, as the C++ transport did.
-    pub(crate) fn receive(&self) -> Option<Vec<u8>> {
+    pub fn receive(&self) -> Option<Vec<u8>> {
         let mut guard = self.shared.queue.lock().ok()?;
         while guard.messages.is_empty() && !guard.closed {
             guard = self.shared.ready.wait(guard).ok()?;
@@ -152,15 +152,15 @@ impl GufoWsSession {
         Some(msg)
     }
 
-    pub(crate) fn send_text(&self, data: &[u8]) -> bool {
+    pub fn send_text(&self, data: &[u8]) -> bool {
         self.send_frame(OPCODE_TEXT, data)
     }
 
-    pub(crate) fn send_binary(&self, data: &[u8]) -> bool {
+    pub fn send_binary(&self, data: &[u8]) -> bool {
         self.send_frame(OPCODE_BINARY, data)
     }
 
-    pub(crate) fn close(&self, code: u16) {
+    pub fn close(&self, code: u16) {
         if self.shared.mark_closed() {
             let _ = write_frame(&self.runtime, &self.writer, OPCODE_CLOSE, &code.to_be_bytes());
         }
@@ -168,7 +168,7 @@ impl GufoWsSession {
 
     /// Sends `text` and closes the session with `code`; no frame of another
     /// thread goes out in between or after. False when the text did not go out.
-    pub(crate) fn send_text_and_close(&self, text: &[u8], code: u16) -> bool {
+    pub fn send_text_and_close(&self, text: &[u8], code: u16) -> bool {
         if self.shared.is_closed() {
             return false;
         }
@@ -184,7 +184,7 @@ impl GufoWsSession {
         })
     }
 
-    pub(crate) fn is_closed(&self) -> bool {
+    pub fn is_closed(&self) -> bool {
         self.shared.is_closed()
     }
 

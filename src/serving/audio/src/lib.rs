@@ -21,6 +21,7 @@ mod request;
 pub mod resample;
 mod synthesis;
 mod transcription;
+mod transcription_socket;
 pub mod voice_activity;
 mod voices;
 

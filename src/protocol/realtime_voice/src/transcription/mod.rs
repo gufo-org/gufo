@@ -1,17 +1,13 @@
 //! The `/v1/realtime?intent=transcription` protocol: committed turns are
 //! transcribed after the commit (buffered) or while their audio arrives
 //! (live), and server turn detection can commit them. The session owns all
-//! protocol state; the host owns the socket, the ASR service and the live
-//! streams and voice activity detectors behind the handles the session frees.
+//! protocol state and holds the host's live streams and detectors; the host
+//! owns the socket and the ASR service.
 
 mod config;
-pub mod ffi;
 #[cfg(test)]
 mod tests;
 mod turns;
-
-use std::ffi::c_void;
-use std::ptr::NonNull;
 
 use gufo_json::{Limits, Object, Value, parse_value};
 
@@ -19,24 +15,38 @@ use crate::session::{
     Shared, VadSettings, check_members, format_json_error, member_str, num_i64,
     previous_item_value, push_member,
 };
-pub(crate) use ffi::GufoRealtimeVadEvent as VadEvent;
 
-/// A live stream or a voice activity detector of the host.
-pub(crate) type Handle = NonNull<c_void>;
 /// Text from the runner; returns false to stop it.
-pub(crate) type OnText<'a> = &'a mut dyn FnMut(&[u8]) -> bool;
+pub type OnText<'a> = &'a mut dyn FnMut(&[u8]) -> bool;
 /// A runner call: the transcript, or the protocol's failure path.
-pub(crate) type Call = Result<String, Failure>;
+pub type Call = Result<String, Failure>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Failure {
+pub enum Failure {
     Failed(String),
     /// The runner threw this message.
     Threw(String),
+    /// The host ends the session and says why itself.
+    Raised,
 }
 
-/// The socket, the ASR service and its live streams and detectors.
-pub(crate) trait Host {
+/// Where a detector found speech to start or to stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Turn {
+    pub start: bool,
+    /// A stopped turn with too little voiced audio.
+    pub noise: bool,
+    /// The sample of the stream.
+    pub sample: u64,
+    /// `sample` in the pushed audio.
+    pub offset: usize,
+}
+
+/// The socket, the ASR service and its live streams and detectors, which end
+/// when dropped.
+pub trait Host {
+    type Live;
+    type Detector;
     fn send_text(&self, text: &str) -> bool;
     fn cancelled(&self) -> bool;
     fn serves_model(&self, name: &str) -> bool;
@@ -53,14 +63,22 @@ pub(crate) trait Host {
         on_text: OnText,
     ) -> (Call, usize, usize);
     /// Opens a live stream; `language` is the session's, possibly empty.
-    fn live_open(&self, language: &str) -> Result<Handle, String>;
-    fn live_push(&self, live: Handle, samples: &[f32], on_text: OnText) -> Call;
-    fn live_finish(&self, live: Handle, on_text: OnText) -> Call;
-    fn live_free(&self, live: Handle);
-    fn vad_open(&self, threshold: f64, silence_duration_ms: i32) -> Result<Handle, String>;
-    /// Appends the detector's events and returns whether speech continues.
-    fn vad_push(&self, vad: Handle, samples: &[f32], events: &mut Vec<VadEvent>) -> bool;
-    fn vad_free(&self, vad: Handle);
+    fn live_open(&self, language: &str) -> Result<Self::Live, Failure>;
+    fn live_push(&self, live: &mut Self::Live, samples: &[f32], on_text: OnText) -> Call;
+    fn live_finish(&self, live: Self::Live, on_text: OnText) -> Call;
+    fn detector(&self, threshold: f64, silence_duration_ms: i32) -> Self::Detector;
+    /// The turns in `samples`, and whether speech continues after them.
+    fn detect(&self, detector: &mut Self::Detector, samples: &[f32]) -> (Vec<Turn>, bool);
+}
+
+impl From<Failure> for Stop {
+    /// A failure the protocol reports as its message.
+    fn from(failure: Failure) -> Self {
+        match failure {
+            Failure::Failed(message) | Failure::Threw(message) => Self::Error(message),
+            Failure::Raised => Self::Closed,
+        }
+    }
 }
 
 /// How handling a client event ends early.
@@ -84,13 +102,12 @@ const USER_ITEM: &str = r#"{"type":"message","role":"user","status":"completed",
 /// 100 ms of PCM16 at 24 kHz.
 const MIN_COMMIT_BYTES: usize = 2400 * 2;
 
-#[derive(Clone, Copy)]
-struct Vad {
-    handle: Handle,
+struct Vad<D> {
+    detector: D,
     settings: VadSettings,
 }
 
-pub(crate) struct Session<H: Host> {
+pub struct Session<H: Host> {
     host: H,
     shared: Shared,
     supports_live: bool,
@@ -102,11 +119,11 @@ pub(crate) struct Session<H: Host> {
     /// Buffered PCM16 until the commit.
     audio: Vec<u8>,
     /// Live transcription of the next item and the bytes it consumed.
-    live: Option<Handle>,
+    live: Option<H::Live>,
     live_bytes: usize,
     /// Server turn detection; audio before speech waits in `ring` for the
     /// prefix padding.
-    vad: Option<Vad>,
+    vad: Option<Vad<H::Detector>>,
     ring: Vec<u8>,
 }
 
@@ -167,7 +184,7 @@ impl<H: Host> Session<H> {
             "input_audio_buffer.clear" => {
                 members(&["type", "event_id"])?;
                 self.clear_input();
-                self.reset_vad(self.vad.map(|vad| vad.settings))?;
+                self.reset_vad(self.vad.as_ref().map(|vad| vad.settings));
                 self.send(event("input_audio_buffer.cleared", []))
             }
             "input_audio_buffer.commit" => {
@@ -185,23 +202,16 @@ impl<H: Host> Session<H> {
     fn clear_input(&mut self) {
         self.audio.clear();
         self.live_bytes = 0;
-        if let Some(live) = self.live.take() {
-            self.host.live_free(live);
-        }
+        self.live = None;
     }
 
     /// Replaces the detector (and its waiting audio) with one of `settings`.
-    fn reset_vad(&mut self, settings: Option<VadSettings>) -> Step {
+    fn reset_vad(&mut self, settings: Option<VadSettings>) {
         self.ring.clear();
-        if let Some(vad) = self.vad.take() {
-            self.host.vad_free(vad.handle);
-        }
-        if let Some(settings) = settings {
-            let silence = settings.silence_duration_ms;
-            let handle = self.host.vad_open(settings.threshold, silence)?;
-            self.vad = Some(Vad { handle, settings });
-        }
-        Ok(())
+        self.vad = settings.map(|settings| Vad {
+            detector: self.host.detector(settings.threshold, settings.silence_duration_ms),
+            settings,
+        });
     }
 
     /// Closes the next item and transcribes it.
@@ -223,11 +233,14 @@ impl<H: Host> Session<H> {
                 sent = host.send_text(&delta(shared, &item, text));
                 sent
             });
-            host.live_free(live);
             match result {
                 Err(Failure::Threw(what)) => return Err(what.into()),
+                Err(Failure::Raised) => return Err(Stop::Closed),
                 _ if !sent => return Err(Stop::Closed),
-                result => (result, format!("live=true audio_samples={samples}")),
+                Err(Failure::Failed(message)) => {
+                    (Err(message), format!("live=true audio_samples={samples}"))
+                }
+                Ok(text) => (Ok(text), format!("live=true audio_samples={samples}")),
             }
         } else {
             let audio = std::mem::take(&mut self.audio);
@@ -246,8 +259,12 @@ impl<H: Host> Session<H> {
             let (language, prompt) = (&self.language, &self.prompt);
             match host.transcribe(&audio, language, prompt, &mut on_text) {
                 (Err(Failure::Threw(what)), ..) => return Err(what.into()),
-                (result, chunks, samples) => {
-                    (result, format!("chunks={chunks} audio_samples={samples}"))
+                (Err(Failure::Raised), ..) => return Err(Stop::Closed),
+                (Err(Failure::Failed(message)), chunks, samples) => {
+                    (Err(message), format!("chunks={chunks} audio_samples={samples}"))
+                }
+                (Ok(text), chunks, samples) => {
+                    (Ok(text), format!("chunks={chunks} audio_samples={samples}"))
                 }
             }
         };
@@ -262,7 +279,7 @@ impl<H: Host> Session<H> {
                 push_member(&mut done, "transcript", text(transcript));
                 (done, "completed")
             }
-            Err(Failure::Failed(message) | Failure::Threw(message)) => {
+            Err(message) => {
                 let code = [("code", text("transcription_failed")), ("message", text(message))];
                 let error = Value::Object(event("server_error", code));
                 let mut done = event("conversation.item.input_audio_transcription.failed", place);
@@ -283,15 +300,6 @@ impl<H: Host> Session<H> {
 
     fn send_session(&self, kind: &str) -> Step {
         self.send(event(kind, [("session", self.config.clone())]))
-    }
-}
-
-impl<H: Host> Drop for Session<H> {
-    fn drop(&mut self) {
-        self.clear_input();
-        if let Some(vad) = self.vad.take() {
-            self.host.vad_free(vad.handle);
-        }
     }
 }
 

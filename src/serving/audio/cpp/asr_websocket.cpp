@@ -1,5 +1,6 @@
-#include <gufo/realtime_voice.h>
+#include <gufo/audio.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <memory>
@@ -7,6 +8,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "src/platform/ffi/cpp/rust_callback.hpp"
@@ -14,194 +16,150 @@
 #include "src/serving/api/websocket_upgrade.hpp"
 #include "src/serving/audio/cpp/asr_service.hpp"
 #include "src/serving/audio/cpp/audio_buffer.hpp"
-#include "src/serving/audio/cpp/audio_stream.hpp"
 #include "src/serving/audio/cpp/audio_websocket.hpp"
-#include "src/serving/audio/cpp/voice_activity.hpp"
 
 namespace gufo::server {
 namespace {
 
-// The socket and the ASR service behind one Rust transcription session
-// (include/gufo/realtime_voice.h), which owns all protocol state and the
-// live streams and detectors it opens here.
+// The model behind one Rust transcription session (include/gufo/audio.h),
+// which owns the socket's protocol, its audio and its turn detection.
 struct Host {
   WebSocket& socket;
   AsrService& service;
   const std::string& request_id;
   core::ffi::CallbackFailure failure;
+
+  [[nodiscard]] ext::CancellationCheck Cancelled() const {
+    return [&socket = socket] { return socket.cancelled(); };
+  }
 };
 
 Host& Of(void* context) {
   return *static_cast<Host*>(context);
 }
 
-std::string_view View(const std::uint8_t* data, std::size_t len) {
-  return {reinterpret_cast<const char*>(data), len};
+GufoServeBytes Bytes(std::string_view text) {
+  return {.data = reinterpret_cast<const std::uint8_t*>(text.data()),
+          .len = text.size()};
 }
 
-const std::uint8_t* Data(std::string_view text) {
-  return reinterpret_cast<const std::uint8_t*>(text.data());
+std::string Text(GufoServeBytes text) {
+  return {reinterpret_cast<const char*>(text.data), text.len};
 }
 
-// Ends a runner call with its transcript (OK) or failure.
-GufoRealtimeCall Result(const GufoRealtimeRun* run, std::string_view text,
-                        GufoRealtimeCall result) {
-  run->on_result(run->call, Data(text), text.size());
-  return result;
-}
-
-// A runner call: text goes to Rust, a std::exception is THREW with what().
-template<class F>
-GufoRealtimeCall Run(void* context, const GufoRealtimeRun* run,
-                     F&& call) noexcept {
-  return Of(context).failure.Guard(GUFO_REALTIME_CALL_THREW, [&] {
-    try {
-      std::string failure;
-      const auto text = [run](std::string_view piece) {
-        return run->on_text(run->call, Data(piece), piece.size());
-      };
-      const auto transcript = call(Of(context), text, &failure);
-      return transcript ? Result(run, *transcript, GUFO_REALTIME_CALL_OK)
-                        : Result(run, failure, GUFO_REALTIME_CALL_FAILED);
-    } catch (const std::exception& exception) {
-      return Result(run, exception.what(), GUFO_REALTIME_CALL_THREW);
-    }
-  });
+std::optional<std::string> Language(GufoServeBytes language) {
+  return language.len == 0 ? std::nullopt : std::optional(Text(language));
 }
 
 LiveTranscription& Live(void* live) {
   return *static_cast<LiveTranscription*>(live);
 }
 
-VoiceActivity& Vad(void* vad) {
-  return *static_cast<VoiceActivity*>(vad);
+// A runner call. `call` returns the transcript, or nothing after it set the
+// reason; a std::exception is the reason it threw.
+template<class F>
+GufoAudioCall Run(void* context, const GufoAudioSink* sink, F&& call) noexcept {
+  return Of(context).failure.Guard(GUFO_AUDIO_CALL_RAISED, [&] {
+    const auto end = [sink](std::string_view text, GufoAudioCall result) {
+      sink->on_result(sink->call, Bytes(text));
+      return result;
+    };
+    try {
+      std::string error;
+      const auto on_text = [sink](std::string_view text) {
+        return sink->on_text(sink->call, Bytes(text));
+      };
+      const std::optional<std::string> transcript =
+          call(Of(context), on_text, &error);
+      return transcript ? end(*transcript, GUFO_AUDIO_CALL_OK)
+                        : end(error, GUFO_AUDIO_CALL_FAILED);
+    } catch (const std::exception& exception) {
+      return end(exception.what(), GUFO_AUDIO_CALL_THREW);
+    }
+  });
 }
 
-using Transcript = std::optional<std::string>;
-
-GufoRealtimeTranscriptionHost Callbacks(Host* host) {
+GufoAudioTranscriber Transcriber(Host* host) {
   return {
       .context = host,
-      .send_text =
-          [](void* c, const std::uint8_t* data, std::size_t len) noexcept {
-            return Of(c).failure.Guard(
-                false, [&] { return Of(c).socket.SendText(View(data, len)); });
-          },
-      .cancelled =
-          [](void* c) noexcept {
-            return Of(c).failure.Guard(
-                true, [&] { return Of(c).socket.cancelled(); });
-          },
-      .serves_model =
-          [](void* c, const std::uint8_t* name, std::size_t len) noexcept {
-            return Of(c).failure.Guard(false, [&] {
-              return Of(c).service.serves_model(View(name, len));
-            });
-          },
+      .supports_live = host->service.supports_live(),
+      .input_sample_rate = host->service.input_sample_rate(),
       .log_info =
-          [](void* c, const std::uint8_t* line, std::size_t len) noexcept {
-            Of(c).failure.Guard([&] {
-              Logger::Info("asr", "request=" + Of(c).request_id + " " +
-                                      std::string(View(line, len)));
+          [](void* context, GufoServeBytes line) noexcept {
+            Of(context).failure.Guard([&] {
+              Logger::Info("asr", "request=" + Of(context).request_id + " " +
+                                      Text(line));
             });
           },
       .transcribe =
-          [](void* c, const std::uint8_t* pcm16, std::size_t len,
-             GufoRealtimeVoiceBytes language, GufoRealtimeVoiceBytes prompt,
-             std::size_t* chunks, std::size_t* samples,
-             const GufoRealtimeRun* run) noexcept {
+          [](void* context, const GufoAudioClip* clip, std::size_t* chunks,
+             const GufoAudioSink* sink) noexcept {
             return Run(
-                c, run, [&](Host& host, auto text, std::string* failure) {
-                  const auto input = ResampleForTranscription(
-                      {.sample_rate = 24000,
-                       .channels = 1,
-                       .samples = DecodePcm16(View(pcm16, len))},
-                      host.service.input_sample_rate());
-                  *samples = input.samples;
-                  const std::string lang(View(language.data, language.len));
+                context, sink,
+                [&](Host& host, auto on_text,
+                    std::string* error) -> std::optional<std::string> {
+                  const std::span samples(clip->samples, clip->sample_count);
+                  const auto rate = host.service.input_sample_rate();
+                  std::vector<std::byte> wav;
+                  if (rate != 16000)
+                    wav = EncodeMonoFloatWav(samples, rate);
                   ext::TranscriptionResult result;
                   const bool ok = host.service.Transcribe(
-                      {.wav = input.wav,
-                       .context = std::string(View(prompt.data, prompt.len)),
-                       .language =
-                           lang.empty() ? std::nullopt : std::optional(lang),
+                      {.wav = wav,
+                       .context = Text(clip->prompt),
+                       .language = Language(clip->language),
                        .max_new_tokens = host.service.default_new_tokens(),
-                       .pcm16k = input.pcm16k,
-                       .on_text = text},
-                      [&host] { return host.socket.cancelled(); }, &result,
-                      failure);
+                       .pcm16k =
+                           rate == 16000 ? samples : std::span<const float>(),
+                       .on_text = on_text},
+                      host.Cancelled(), &result, error);
                   *chunks = result.chunks;
-                  return ok ? Transcript{result.text} : Transcript{};
+                  if (!ok)
+                    return std::nullopt;
+                  return std::move(result.text);
                 });
           },
       .live_open =
-          [](void* c, GufoRealtimeVoiceBytes language,
-             const GufoRealtimeRun* run) noexcept {
-            void* live = nullptr;
-            (void)Run(c, run, [&](Host& host, auto, std::string* failure) {
-              const std::string lang(View(language.data, language.len));
-              live = host.service
-                         .CreateLiveTranscription(
-                             {.rate = 24000,
-                              .language = lang.empty() ? std::nullopt
-                                                       : std::optional(lang),
-                              .is_cancelled =
-                                  [&host] { return host.socket.cancelled(); }},
-                             failure)
-                         .release();
-              return live ? Transcript{""} : Transcript{};
-            });
-            return live;
+          [](void* context, std::uint32_t rate, GufoServeBytes language,
+             void** live, const GufoAudioSink* sink) noexcept {
+            return Run(context, sink,
+                       [&](Host& host, auto,
+                           std::string* error) -> std::optional<std::string> {
+                         *live = host.service
+                                     .CreateLiveTranscription(
+                                         {.rate = rate,
+                                          .language = Language(language),
+                                          .is_cancelled = host.Cancelled()},
+                                         error)
+                                     .release();
+                         if (*live == nullptr)
+                           return std::nullopt;
+                         return "";
+                       });
           },
       .live_push =
-          [](void* c, void* live, const float* samples, std::size_t n,
-             const GufoRealtimeRun* run) noexcept {
-            return Run(c, run, [&](Host&, auto text, std::string* failure) {
-              return Live(live).Push(std::span(samples, n), text, failure)
-                         ? Transcript{""}
-                         : Transcript{};
-            });
+          [](void* context, void* live, const float* samples,
+             std::size_t sample_count, const GufoAudioSink* sink) noexcept {
+            return Run(context, sink,
+                       [&](Host&, auto on_text,
+                           std::string* error) -> std::optional<std::string> {
+                         if (!Live(live).Push(std::span(samples, sample_count),
+                                              on_text, error))
+                           return std::nullopt;
+                         return "";
+                       });
           },
       .live_finish =
-          [](void* c, void* live, const GufoRealtimeRun* run) noexcept {
-            return Run(c, run, [&](Host&, auto text, std::string* failure) {
-              return Live(live).Finish(text, failure)
-                         ? Transcript{Live(live).text()}
-                         : Transcript{};
-            });
+          [](void* context, void* live, const GufoAudioSink* sink) noexcept {
+            return Run(context, sink,
+                       [&](Host&, auto on_text,
+                           std::string* error) -> std::optional<std::string> {
+                         if (!Live(live).Finish(on_text, error))
+                           return std::nullopt;
+                         return Live(live).text();
+                       });
           },
-      .live_free = [](void*, void* live) noexcept { delete &Live(live); },
-      .vad_open =
-          [](void* c, double threshold, std::int32_t silence_duration_ms,
-             const GufoRealtimeRun* run) noexcept {
-            void* vad = nullptr;
-            (void)Run(c, run, [&](Host&, auto, std::string*) {
-              vad = new VoiceActivity(
-                  {.threshold = threshold,
-                   .silence_duration_ms = silence_duration_ms},
-                  24000);
-              return Transcript{""};
-            });
-            return vad;
-          },
-      .vad_push =
-          [](void* c, void* vad, const float* samples, std::size_t n,
-             void (*on_event)(void*, const GufoRealtimeVadEvent*),
-             void* events) noexcept {
-            return Of(c).failure.Guard(false, [&] {
-              for (const auto& event : Vad(vad).Push(std::span(samples, n))) {
-                const GufoRealtimeVadEvent out{
-                    .start = event.start,
-                    .noise = !event.start &&
-                             event.voiced_ms < VoiceActivity::kMinSpeechMs,
-                    .sample = event.sample,
-                    .offset = event.offset};
-                on_event(events, &out);
-              }
-              return Vad(vad).speaking();
-            });
-          },
-      .vad_free = [](void*, void* vad) noexcept { delete &Vad(vad); },
+      .live_free = [](void* live) noexcept { delete &Live(live); },
   };
 }
 
@@ -225,22 +183,11 @@ HttpResponse HandleAsrWebSocket(const HttpRequest& request,
                                        WebSocket& socket) {
     Host host{
         .socket = socket, .service = service, .request_id = id, .failure = {}};
-    const auto callbacks = Callbacks(&host);
-    const auto model_id = service.model_id();
-    const std::unique_ptr<GufoRealtimeTranscription,
-                          decltype(&gufo_realtime_transcription_free)>
-        session(gufo_realtime_transcription_new(
-                    Data(id), id.size(), Data(model_id), model_id.size(),
-                    service.supports_live(), &callbacks),
-                &gufo_realtime_transcription_free);
-    auto status = session ? gufo_realtime_transcription_start(session.get())
-                          : GUFO_REALTIME_VOICE_INTERNAL;
-    std::string raw;
-    while (status == GUFO_REALTIME_VOICE_OK && socket.Receive(&raw))
-      status = gufo_realtime_transcription_handle(session.get(), Data(raw),
-                                                  raw.size());
+    const auto transcriber = Transcriber(&host);
+    const bool served = gufo_audio_serve_transcription(
+        service.rust_service(), socket.session(), Bytes(id), &transcriber);
     host.failure.Rethrow();
-    if (status == GUFO_REALTIME_VOICE_INTERNAL)
+    if (!served)
       socket.Close(1011);
   });
 }

@@ -13,15 +13,15 @@ impl<H: Host> Session<H> {
             .and_then(Value::as_str)
             .and_then(|text| decode_pcm16(text, limit))
             .ok_or("invalid PCM16 audio or 120-second input buffer exceeded")?;
-        let Some(vad) = self.vad else {
+        let Some(vad) = self.vad.as_mut() else {
             return self.push(&bytes, None);
         };
         // Decoded once; the detector and the live stream share the samples.
         let arrival = samples(&bytes);
-        let mut events = Vec::new();
-        let speaking = self.host.vad_push(vad.handle, &arrival, &mut events);
+        let (turns, speaking) = self.host.detect(&mut vad.detector, &arrival);
+        let prefix_ms = vad.settings.prefix_padding_ms as usize;
         let mut cursor = 0;
-        for turn in events {
+        for turn in turns {
             let at = bytes.len().min(turn.offset.saturating_mul(2));
             let ms = num_i64((turn.sample * 1000 / u64::from(SAMPLE_RATE)) as i64);
             let (kind, key) = if turn.start {
@@ -59,7 +59,7 @@ impl<H: Host> Session<H> {
         }
         // Prefix padding plus the 60 ms that confirm a start.
         self.ring.extend_from_slice(&bytes[cursor..]);
-        let keep = (vad.settings.prefix_padding_ms as usize + 60) * SAMPLE_RATE as usize / 1000 * 2;
+        let keep = (prefix_ms + 60) * SAMPLE_RATE as usize / 1000 * 2;
         let excess = self.ring.len().saturating_sub(keep);
         self.ring.drain(..excess);
         Ok(())
@@ -79,7 +79,7 @@ impl<H: Host> Session<H> {
         {
             self.live = Some(self.host.live_open(&self.language)?);
         }
-        let Some(live) = self.live else {
+        let Some(live) = self.live.as_mut() else {
             self.audio.try_reserve(bytes.len()).map_err(|_| "out of memory")?;
             self.audio.extend_from_slice(bytes);
             return Ok(());
@@ -102,7 +102,7 @@ impl<H: Host> Session<H> {
         });
         match result {
             Ok(_) => Ok(()),
-            Err(Failure::Threw(what)) => Err(what.into()),
+            Err(failure @ (Failure::Threw(_) | Failure::Raised)) => Err(failure.into()),
             Err(Failure::Failed(failure)) => {
                 self.clear_input();
                 if !sent {

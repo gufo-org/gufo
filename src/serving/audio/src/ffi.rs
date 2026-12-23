@@ -30,7 +30,7 @@ impl GufoAudioService {
         }
     }
 
-    fn transcription(&self) -> Option<&Transcription> {
+    pub(crate) fn transcription(&self) -> Option<&Transcription> {
         match &self.service {
             Started::Transcription(service) => Some(service),
             Started::Synthesis(_) => None,

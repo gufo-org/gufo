@@ -16,6 +16,8 @@
 extern "C" {
 #endif
 
+struct GufoWsSession;
+
 typedef struct GufoAudioService GufoAudioService;
 
 typedef enum GufoAudioOutcome {
@@ -175,6 +177,65 @@ void gufo_audio_session_free(GufoAudioSession* session);
 bool gufo_audio_transcription_resample(const float* samples, size_t len,
                                        uint32_t from, uint32_t to,
                                        float* output, size_t output_len);
+
+/* How a callback of a socket session ended. */
+typedef enum GufoAudioCall {
+  GUFO_AUDIO_CALL_OK = 0,
+  /* The runner failed. */
+  GUFO_AUDIO_CALL_FAILED = 1,
+  /* The runner threw an exception with a message. */
+  GUFO_AUDIO_CALL_THREW = 2,
+  /* Ends the session; the caller rethrows its exception. */
+  GUFO_AUDIO_CALL_RAISED = 3,
+} GufoAudioCall;
+
+/* Takes the text of one callback, during that callback only. */
+typedef struct GufoAudioSink {
+  void* call;
+  /* Text of the runner; false stops it. */
+  bool (*on_text)(void* call, GufoServeBytes text);
+  /* The transcript, or the reason of a failure. */
+  void (*on_result)(void* call, GufoServeBytes text);
+} GufoAudioSink;
+
+typedef struct GufoAudioClip {
+  /* Mono, at the runner's input rate. */
+  const float* samples;
+  size_t sample_count;
+  /* Empty when the model detects it. */
+  GufoServeBytes language;
+  GufoServeBytes prompt;
+} GufoAudioClip;
+
+/* The runner behind one transcription socket. The callbacks run on the thread
+ * that serves the socket, with no lock held, and are noexcept. */
+typedef struct GufoAudioTranscriber {
+  void* context;
+  bool supports_live;
+  uint32_t input_sample_rate;
+  /* One line, without the request's name. */
+  void (*log_info)(void* context, GufoServeBytes line);
+  /* Sends cumulative text to `sink` and sets the number of audio chunks. */
+  GufoAudioCall (*transcribe)(void* context, const GufoAudioClip* clip,
+                              size_t* chunks, const GufoAudioSink* sink);
+  /* Sets `live` to a stream of audio at `rate`, or fails. */
+  GufoAudioCall (*live_open)(void* context, uint32_t rate,
+                             GufoServeBytes language, void** live,
+                             const GufoAudioSink* sink);
+  /* Send new text to `sink`. */
+  GufoAudioCall (*live_push)(void* context, void* live, const float* samples,
+                             size_t sample_count, const GufoAudioSink* sink);
+  GufoAudioCall (*live_finish)(void* context, void* live,
+                               const GufoAudioSink* sink);
+  void (*live_free)(void* live);
+} GufoAudioTranscriber;
+
+/* Serves one transcription session on the calling thread until its socket
+ * closes. False after an internal failure. */
+bool gufo_audio_serve_transcription(const GufoAudioService* service,
+                                    const struct GufoWsSession* socket,
+                                    GufoServeBytes id,
+                                    const GufoAudioTranscriber* transcriber);
 
 /* A NAME=VALUE option. */
 typedef struct GufoAudioNamed {

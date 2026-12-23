@@ -263,7 +263,9 @@ name = "gufo-audio"
 version = "0.0.0"
 dependencies = [
  "gufo-ffi",
+ "gufo-http-server",
  "gufo-metrics",
+ "gufo-realtime-voice",
  "gufo-serve-host",
 ]
 
