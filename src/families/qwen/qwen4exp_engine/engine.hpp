@@ -586,8 +586,8 @@ private:
   /// A copy from view_tokens_ (ExtendLineView) starting at `start`.
   bool AppendViewLookup(PendingDecode& pending, std::size_t start,
                         bool stop_at_eos, std::size_t minimum);
-  /// A greedy drafterless step: verifies the grammar's forced tokens after
-  /// the anchor, at most `cap` rows in all.
+  /// A step without drafts: verifies the grammar's forced tokens after the
+  /// anchor, at most `cap` rows in all.
   void AppendForcedSpan(PendingDecode& pending,
                         const sampling::SamplerState& sampler, bool stop_at_eos,
                         std::size_t cap);
@@ -650,6 +650,11 @@ private:
   /// Select()'s token when the frontier is a screened row that decides it.
   [[nodiscard]] std::optional<std::int32_t> SelectScreened(
       sampling::SamplerState& sampler) const;
+  /// The token SamplerState::Sample returns for the full row, with its draw,
+  /// when `screened` decides it (DecideScreened).
+  [[nodiscard]] std::optional<sampling::TokenId> DrawScreened(
+      sampling::SamplerState& sampler, const ScreenedRow& screened,
+      std::uint64_t pass, std::uint32_t row) const;
   /// The screen plan of the rows after each token of `chain` (PlanScreen);
   /// starts building the grammar masks it lacks.
   [[nodiscard]] std::optional<ScreenPlan> PlanSelections(

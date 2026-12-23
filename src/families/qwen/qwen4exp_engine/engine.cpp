@@ -1187,18 +1187,26 @@ std::optional<std::int32_t> Session::SelectScreened(
     sampling::SamplerState& sampler) const {
   if (logits_screened_ == 0 || sampler.config().logprobs)
     return std::nullopt;
-  std::optional<sampling::TokenId> token;
-  if (sampler.ForcedToken() || sampler.SaveDrawState().pending)
-    token = sampler.Sample(logits_);  // reads no logit
-  else if (sampler.config().temperature == 0.0F)
-    token = DecideScreened(ScreenedArgmax, sampler, screened_row_,
-                           logits_screened_, logits_screened_row_);
-  else if (const auto distribution =
-               DecideScreened(ScreenedDistribution, sampler, screened_row_,
-                              logits_screened_, logits_screened_row_))
-    token = distribution->Sample(sampler.mutable_rng_state());
+  const auto token = sampler.ForcedToken() || sampler.SaveDrawState().pending
+                         ? sampler.Sample(logits_)  // reads no logit
+                         : DrawScreened(sampler, screened_row_,
+                                        logits_screened_, logits_screened_row_);
   return token ? std::optional(static_cast<std::int32_t>(*token))
                : std::nullopt;
+}
+
+std::optional<sampling::TokenId> Session::DrawScreened(
+    sampling::SamplerState& sampler, const ScreenedRow& screened,
+    std::uint64_t pass, std::uint32_t row) const {
+  if (sampler.config().temperature == 0.0F)
+    return DecideScreened(ScreenedArgmax, sampler, screened, pass, row);
+  if (const auto forced = sampler.ForcedToken())
+    return forced;  // without a draw, as SamplerState::Sample
+  const auto distribution =
+      DecideScreened(ScreenedDistribution, sampler, screened, pass, row);
+  if (!distribution)
+    return std::nullopt;
+  return distribution->Sample(sampler.mutable_rng_state());
 }
 
 std::int32_t Session::Select(sampling::SamplerState& sampler) const {
@@ -1536,15 +1544,14 @@ void Session::AppendForcedSpan(PendingDecode& pending,
                                bool stop_at_eos, std::size_t cap) {
   // A step without drafts (an autoregressive session, or MTP backing off)
   // still verifies the grammar's forced tokens after the anchor in the same
-  // pass. Greedy verification takes the target's own choice at every row,
-  // so the kept tokens are those one-token steps would select; a sampled
-  // request keeps its one-token steps and their draws.
-  // PrepareDecode set the level for one row past a one-row pass (cap 1):
-  // the forced rows stop where one-token decode would take another level.
-  if (!MtpEnabled() && !D2Enabled())
-    cap = model_->executor_->YarnLevelRows(pending.base + 2, cap);
+  // pass. Verification makes the choice of a one-token step at every row, a
+  // sampled request's with the draw that step would make, and undoes a draw
+  // that ends the span: the reply is that of one-token steps, bit for bit.
+  // A sampled request with a drafter drafts these tokens in its own cycles,
+  // and one that reports log probabilities keeps one-token steps.
   if (cap < 2 || !sampler.HasConstraint() ||
-      sampler.config().uses_random_sampling()) {
+      (sampler.config().uses_random_sampling() &&
+       (MtpEnabled() || D2Enabled() || sampler.config().logprobs))) {
     return;
   }
   pending.grammar_cap = cap;
@@ -2379,10 +2386,10 @@ bool Session::FinishDecode(const DecodeRequest& request,
   }
   while (!sampled && keep < k) {
     if (screened) {
-      auto token =
-          DecideScreened(ScreenedArgmax, sampler,
-                         exec.ReadScreenedRow(pending.batch_offset + keep - 1),
-                         pending.screened_pass, keep - 1);
+      const auto draw = sampler.SaveDrawState();
+      auto token = DrawScreened(
+          sampler, exec.ReadScreenedRow(pending.batch_offset + keep - 1),
+          pending.screened_pass, keep - 1);
       if (!token) {
         const auto row = full_row(keep - 1);
         if (!row)
@@ -2394,10 +2401,12 @@ bool Session::FinishDecode(const DecodeRequest& request,
         result->stop = true;
         break;
       }
-      if (static_cast<std::int32_t>(*token) != chain[keep])
+      if (static_cast<std::int32_t>(*token) != chain[keep]) {
+        sampler.RestoreDrawState(draw);  // the next step repeats it
         break;
       sampler.Accept(*token);
       ++keep;
+      }
       continue;
     }
     if (gpu_greedy && !cpu_rows) {

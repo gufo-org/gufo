@@ -155,7 +155,10 @@ that checks the next token (#1774):
   that backs off to AR verifies them too.
 - AR (`--speculative off`) sessions verify up to 8 rows per pass
   (`Executor::Options::max_verify`, checked on the host with the sampler's
-  own selection) for a greedy constrained request decoding alone. The runner
+  own selection) for a constrained request decoding alone. A sampled request
+  takes each row's draw as a one-token step would and undoes the draw that
+  ends the span, so its reply does not change; with log probabilities it keeps
+  one-token steps. The runner
   sets `constrained_multi_token_decode`, so the scheduler sends only those
   requests through `DecodeStep`. Snapshots, hidden rows and the cache
   identity keep `max_speculative == 1`; admission counts the 7 rollback rows.

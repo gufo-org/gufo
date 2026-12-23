@@ -1865,7 +1865,7 @@ struct TextGenerationScheduler::Impl {
   void StepDecode(const std::shared_ptr<ScheduledRequest>& request) {
     consecutive_active_prefill_chunks = 0;
     if (multi_token_decode || (constrained_multi_token_decode &&
-                               request->runner_request.greedy_constrained())) {
+                               request->runner_request.constrained())) {
       // A batched plain advance can defer a published token for snapshot
       // capture. The multi-token step rejects a pending token, so advance it
       // first, as the plain path below does through PrepareDecode.

@@ -1385,18 +1385,10 @@ class FunctionalRunnerTest(unittest.TestCase):
             prepare("off", 7, 4)
             with self.assertRaisesRegex(ValueError, "AR request"):
                 functional.execution_coverage(root, "off")
-            # Without a drafter, a greedy constrained request verifies forced
-            # tokens; a sampled one keeps one-token steps.
-            prepare("off", 7, 4, constrained=True)
-            functional.execution_coverage(root, "off")
-            prepare("off", 7, 4, constrained=True, greedy=False)
-            with self.assertRaisesRegex(ValueError, "AR request"):
+            # Without a drafter, a constrained request verifies forced tokens.
+            for greedy in (True, False, None):
+                prepare("off", 7, 4, constrained=True, greedy=greedy)
                 functional.execution_coverage(root, "off")
-            # A request without a temperature follows the server defaults.
-            prepare("off", 7, 4, constrained=True, greedy=None)
-            with self.assertRaisesRegex(ValueError, "AR request"):
-                functional.execution_coverage(root, "off")
-            functional.execution_coverage(root, "off", {"temperature": 0.0})
             # Other drafterless runners keep one-token steps for every request.
             prepare("off", 7, 4, constrained=True, forced_spans=False)
             with self.assertRaisesRegex(ValueError, "AR request"):

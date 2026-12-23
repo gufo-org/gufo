@@ -810,11 +810,9 @@ public:
       TextRunnerState& state, std::size_t max_tokens,
       sampling::SamplerState& sampler,
       std::optional<std::uint32_t> plan) const {
-    // Without a drafter, a greedy constrained step still verifies the
-    // grammar's forced tokens in one pass (Session::PrepareDecode).
-    if ((!speculative_ && !(sampler.HasConstraint() &&
-                            !sampler.config().uses_random_sampling())) ||
-        max_tokens == 1) {
+    // Without a drafter, a constrained step still verifies the grammar's
+    // forced tokens in one pass (Session::PrepareDecode).
+    if ((!speculative_ && !sampler.HasConstraint()) || max_tokens == 1) {
       return TextModelRunner::DecodeStep(state, max_tokens, sampler);
     }
     if (max_tokens == 0) {

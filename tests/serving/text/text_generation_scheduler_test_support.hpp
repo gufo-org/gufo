@@ -747,8 +747,7 @@ public:
     if (!fake.frontier.has_value()) {
       throw std::logic_error("scheduler fake has no multi-token frontier");
     }
-    if (!control_->multi_token_decode &&
-        (!sampler.HasConstraint() || sampler.config().uses_random_sampling()))
+    if (!control_->multi_token_decode && !sampler.HasConstraint())
       throw std::logic_error(
           "host sent an unconstrained request to DecodeStep");
     const std::size_t count = std::min<std::size_t>(max_tokens, 3);
