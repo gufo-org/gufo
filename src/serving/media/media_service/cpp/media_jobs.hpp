@@ -5,6 +5,8 @@
 // delete, TTL expiry and waiting, one directory per job and one worker.
 // Capabilities supply the work and the response shape (media_api.cpp).
 // Jobs live in memory: a restart forgets them and removes their directories.
+// The gufo-media-service crate keeps the jobs and runs the worker; this class
+// keeps each job's work and metadata.
 
 #include <chrono>
 #include <cstddef>
@@ -131,7 +133,7 @@ public:
   [[nodiscard]] bool ready() const noexcept;
   [[nodiscard]] const std::string& initialization_error() const noexcept;
   /// Read without the store's lock, so health polls never wait on an expiry
-  /// sweep (#2291). A deleted job counts as running until its work returns.
+  /// sweep (#2291). A deleted running job counts until its files are gone.
   [[nodiscard]] MediaJobCounts counts() const noexcept;
 
   struct Created {

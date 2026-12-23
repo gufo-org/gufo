@@ -10,11 +10,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <memory>
 #include <string>
-
-#include "src/ext/image.hpp"
 
 namespace gufo::server {
 
@@ -72,32 +69,6 @@ public:
 
 /// The `ffmpeg`/`ffprobe` subprocess implementation.
 [[nodiscard]] std::shared_ptr<MediaVideoIo> MakeFfmpegVideoIo();
-
-/// Reads packed RGBA8 frames of one size in order.
-class RawFrameReader {
-public:
-  RawFrameReader(const std::filesystem::path& path, int width, int height);
-  /// False at the end or on a short frame.
-  [[nodiscard]] bool Next(ext::ImageBuffer* frame);
-
-private:
-  std::ifstream input_;
-  int width_;
-  int height_;
-};
-
-/// Appends packed RGBA8 frames of one size.
-class RawFrameWriter {
-public:
-  explicit RawFrameWriter(const std::filesystem::path& path);
-  [[nodiscard]] bool Write(const ext::ImageBuffer& frame);
-  [[nodiscard]] bool Close();
-  [[nodiscard]] std::size_t frames() const noexcept { return frames_; }
-
-private:
-  std::ofstream output_;
-  std::size_t frames_{0};
-};
 
 }  // namespace gufo::server
 

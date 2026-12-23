@@ -2086,7 +2086,7 @@ a restart is the only recovery.
 names are stable; the runner contracts live in
 `gufo/ext/experimental/{audio_generation,frame_postprocess,object_generation}.hpp`
 and the routes, fields and job objects may change in any release. The
-launcher (`src/serving/media/media_serve_launch.cpp`) picks the first built,
+launcher (`src/serving/media/media_service`) picks the first built,
 available provider of the capability whose probe claims `--model`, and fails
 with exit status 2 when none does. `HandleMediaApiRequest`
 (`src/serving/api/media_api.cpp`) runs before the H3 video routes, so a media

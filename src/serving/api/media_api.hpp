@@ -12,7 +12,7 @@
 #include <string_view>
 
 #include "src/formats/json/cpp/json.hpp"
-#include "src/serving/media/media_service.hpp"
+#include "src/serving/media/media_service/cpp/media_service.hpp"
 
 namespace gufo::server {
 

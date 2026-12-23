@@ -4,7 +4,9 @@
 // The service behind the experimental media routes: one loaded runner of
 // `audio_generation`, `frame_postprocess` or `object_generation`, its job
 // store and the core steps around the runner (decoding, the frame schedule,
-// encoding, WAV and MP4 output). HTTP parsing lives in
+// encoding, WAV and MP4 output). The gufo-media-service crate owns the job
+// store and those steps (include/gufo/media_service.h); these classes own the
+// runner and its inputs and results. HTTP parsing lives in
 // src/serving/api/media_api.cpp.
 
 #include <chrono>
@@ -20,8 +22,8 @@
 #include "src/ext/audio_generation.hpp"
 #include "src/ext/frame_postprocess.hpp"
 #include "src/ext/object_generation.hpp"
-#include "src/serving/media/media_jobs.hpp"
-#include "src/serving/media/media_video.hpp"
+#include "src/serving/media/media_service/cpp/media_jobs.hpp"
+#include "src/serving/media/media_service/cpp/media_video.hpp"
 
 namespace gufo::server {
 
@@ -107,7 +109,7 @@ public:
     return video_limits_;
   }
   /// Serializes runner calls: the job worker and synchronous image requests.
-  [[nodiscard]] std::mutex& runner_mutex() { return runner_mutex_; }
+  [[nodiscard]] std::timed_mutex& runner_mutex() { return runner_mutex_; }
 
 private:
   MediaService(MediaCapability capability, std::string runner_model_id,
@@ -126,7 +128,7 @@ private:
   std::vector<std::string> aliases_;
   std::shared_ptr<MediaVideoIo> video_io_;
   MediaVideoLimits video_limits_;
-  std::mutex runner_mutex_;
+  std::timed_mutex runner_mutex_;
   std::unique_ptr<MediaJobStore> store_;
 };
 
@@ -178,9 +180,6 @@ struct VideoInterpolateJob {
     MediaService& service,
     const ext::experimental::ObjectGenerationRequest& job,
     MediaJobContext& context, std::string* error);
-
-/// The media type of an object format, for example "model/gltf-binary".
-[[nodiscard]] std::string ObjectMediaType(std::string_view format);
 
 /// RIFF WAVE of frame-interleaved samples clamped to [-1, 1], as PCM16 or,
 /// with `float32`, IEEE float. Empty for a non-finite sample, a channel count

@@ -13,7 +13,7 @@
 
 #include "gufo/ext/registry.hpp"
 #include "src/serving/launch/serve_config.hpp"
-#include "src/serving/media/media_service.hpp"
+#include "src/serving/media/media_service/cpp/media_service.hpp"
 
 namespace gufo::server {
 

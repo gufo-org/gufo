@@ -780,9 +780,10 @@ add_library(gufo_http STATIC
   src/serving/api/rerank_api.cpp
   src/serving/embed/cpp/rerank_service.cpp
   src/serving/api/media_api.cpp
-  src/serving/media/media_jobs.cpp
-  src/serving/media/media_service.cpp
-  src/serving/media/media_video.cpp
+  src/serving/media/media_service/cpp/media_jobs.cpp
+  src/serving/media/media_service/cpp/media_service.cpp
+  src/serving/media/media_service/cpp/media_video.cpp
+  src/serving/media/media_service/cpp/media_work.cpp
   src/serving/api/audio_tts_api.cpp
   src/serving/audio/tts_service.cpp
   src/serving/api/video_api.cpp
@@ -815,7 +816,7 @@ add_library(gufo_serve_launch STATIC
   src/serving/audio/speech_serve_launch.cpp
   src/serving/vision/image_service/cpp/image_serve_launch.cpp
   src/serving/vision/video_serve_launch.cpp
-  src/serving/media/media_serve_launch.cpp
+  src/serving/media/media_service/cpp/media_serve_launch.cpp
   src/serving/embed/cpp/embed_serve_launch.cpp
   src/serving/decision/cpp/decision_serve_launch.cpp)
 target_link_libraries(gufo_serve_launch PUBLIC gufo_http gufo_serving
@@ -1370,6 +1371,14 @@ endfunction()
     TIMEOUT 60)
   target_compile_definitions(vision_scenario_test PRIVATE
     GUFO_VISION_SCENARIOS="${PROJECT_SOURCE_DIR}/tests/serving/vision/vision_scenarios.golden")
+
+  gufo_add_test(media_scenario_test
+    SOURCES tests/serving/media/media_scenario_test.cpp
+    LIBS gufo_serve_launch
+    LABELS cpu server http correctness
+    TIMEOUT 60)
+  target_compile_definitions(media_scenario_test PRIVATE
+    GUFO_MEDIA_SCENARIOS="${PROJECT_SOURCE_DIR}/tests/serving/media/media_scenarios.golden")
 
   add_executable(metrics_golden_test tests/serving/metrics/metrics_golden_test.cpp)
   target_link_libraries(metrics_golden_test PRIVATE gufo_http)

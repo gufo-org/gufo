@@ -14,7 +14,7 @@
 #include "src/serving/decision/cpp/decision_serve_launch.hpp"
 #include "src/serving/embed/cpp/embed_serve_launch.hpp"
 #include "src/serving/launch/serve_config.hpp"
-#include "src/serving/media/media_serve_launch.hpp"
+#include "src/serving/media/media_service/cpp/media_serve_launch.hpp"
 #include "src/serving/text/text_serve_launch.hpp"
 #include "src/serving/vision/image_service/cpp/image_serve_launch.hpp"
 #include "src/serving/vision/video_serve_launch.hpp"

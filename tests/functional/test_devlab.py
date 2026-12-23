@@ -124,7 +124,7 @@ class PlanTest(unittest.TestCase):
                          ['loom-qwen35-2b', 'loom-qwen35-2b-gguf'])
 
     def test_music_runs_its_service_with_the_decoder(self):
-        for path in ('src/models/yue2/provider.cpp', 'src/serving/media/media_jobs.cpp',
+        for path in ('src/models/yue2/provider.cpp', 'src/serving/media/media_service/src/jobs.rs',
                      'src/ext/audio_generation.hpp'):
             with self.subTest(path=path):
                 self.assertEqual(self.models(path), {'yue2-3b'})
@@ -299,7 +299,7 @@ class PlanTest(unittest.TestCase):
             ('src/ext/rerank.hpp', rerank),
             ('src/serving/embed/rerank_service.cpp', rerank),
             ('src/serving/audio/audio_buffer.cpp', asr | tts),
-            ('src/serving/media/media_video.cpp', {'yue2-3b'}),
+            ('src/serving/media/media_service/src/ffmpeg.rs', {'yue2-3b'}),
             # A crate's shared files select every category of their directory.
             ('src/serving/embed/Cargo.toml', embedding | rerank),
             ('src/serving/embed/src/rerank/service.rs', rerank),
