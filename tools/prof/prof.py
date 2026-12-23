@@ -44,14 +44,15 @@ from dataclasses import dataclass, field
 # Kernel-name substring -> pipeline stage. First match wins, so order matters.
 STAGE_MAPS: dict[str, list[tuple[str, str]]] = {
     "h3": [
-        ("WmmaAttention", "attention"),
-        ("ShortAttention", "attention"),
-        ("h3_attention_forward", "attention"),
-        ("gemm_softmax_gemm", "attention"),
-        ("PackValues", "attention: packing"),
-        ("QkvProjection", "projections/norm/rope"),
+        ("Attention", "attention"),
+        ("QueryKey", "projections/norm/rope"),
+        ("ValueProjection", "projections"),
+        ("ValueKernel", "projections"),
         ("HiddenProjection", "projections"),
+        ("ResidualKernel", "projections"),
+        ("OutputKernel", "projections"),
         ("FfnUpProjection", "projections/activation"),
+        ("SwiGluKernel", "projections/activation"),
         ("PackDense", "projections: packing"),
         ("Cijk", "projections"),
         ("GroupedQkv", "norm/rope"),

@@ -1,11 +1,24 @@
 #include <hip/hip_runtime.h>
 
+#include <algorithm>
 #include <cstring>
+#include <gufo/ext/experimental/admission_query.hpp>
 #include <gufo/ext/experimental/arch.hpp>
+#include <gufo/ext/host_budget.hpp>
 #include <memory>
 #include <string>
 
 #include "src/models/minimax_h3/runtime.hpp"
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 namespace gufo::minimax_h3 {
 
@@ -139,6 +152,26 @@ std::unique_ptr<ResidencyBackend> CreateHipResidencyBackend(
     return nullptr;
   }
   return backend;
+}
+
+bool GpuMemoryFits(std::uint64_t bytes) {
+  constexpr std::uint64_t kReserve = 4ULL << 30;
+  const auto memory = gufo::hip::QueryAdmissionMemory();
+  if (!memory) {
+    return false;
+  }
+  std::uint64_t free = memory->free_bytes;
+#if defined(_WIN32)
+  // Device memory counts against the system commit limit.
+  MEMORYSTATUSEX status{};
+  status.dwLength = sizeof(status);
+  if (GlobalMemoryStatusEx(&status)) {
+    free = std::min<std::uint64_t>(free, status.ullAvailPageFile);
+  }
+#else
+  free = std::min(free, ext::HostAvailableBytes());
+#endif
+  return free >= kReserve && free - kReserve >= bytes;
 }
 
 }  // namespace gufo::minimax_h3

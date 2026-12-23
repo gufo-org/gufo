@@ -183,6 +183,9 @@ private:
 
 [[nodiscard]] std::unique_ptr<ResidencyBackend> CreateHipResidencyBackend(
     std::string* error = nullptr);
+/// Whether `bytes` more of GPU memory can be allocated and still leave the
+/// rest of the system some room. False when the free memory cannot be read.
+[[nodiscard]] bool GpuMemoryFits(std::uint64_t bytes);
 [[nodiscard]] constexpr ResidencyMode DefaultResidencyMode() noexcept {
   return ResidencyMode::kDeviceCopy;
 }

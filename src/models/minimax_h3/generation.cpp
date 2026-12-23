@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <fstream>
+#include <future>
 #include <gufo/ext/platform/os_info.hpp>
 #include <gufo/ext/sha256.hpp>
 #include <iomanip>
@@ -644,23 +645,50 @@ bool WriteDiagnosticLatents(const std::filesystem::path& directory,
                             cancellation, error);
 }
 
-bool GenerateTextVideo(const GenerationRequest& request,
-                       const CancellationToken* cancellation,
-                       GenerationProgress progress, void* progress_opaque,
-                       GenerationTelemetry* telemetry, std::string* error) {
-  if (telemetry != nullptr) {
-    *telemetry = {};
+#if defined(ENGINE_ENABLE_HIP)
+namespace {
+
+constexpr std::uint64_t kGiB = 1ULL << 30;
+// What each phase allocates at most, workspaces included.
+constexpr std::uint64_t kPromptBytes = 8 * kGiB;
+constexpr std::uint64_t kKeyframeBytes = 12 * kGiB;
+constexpr std::uint64_t kDenoiserWeightBytes = 38 * kGiB;
+constexpr std::uint64_t kVideoVaeBytes = 11 * kGiB;
+
+// Activations grow with the rows, one per 2x2 patch of the video latent. The
+// fixed part covers the text, the audio and the keyframes.
+std::uint64_t DenoiserWorkspaceBytes(const GenerationGeometry& geometry) {
+  constexpr std::uint64_t kRowBytes = 96U << 10;
+  return 2 * kGiB +
+         kRowBytes *
+             static_cast<std::uint64_t>(geometry.temporal.video_latent_frames) *
+             static_cast<std::uint64_t>(geometry.latent_height / 2) *
+             static_cast<std::uint64_t>(geometry.latent_width / 2);
+}
+
+// Drops retained weights, cheapest to reload first, until `bytes` fit.
+void MakeRoom(std::uint64_t bytes, GenerationCache* cache) {
+  if (cache->video_vae != nullptr && !GpuMemoryFits(bytes)) {
+    cache->video_vae.reset();
   }
-#if !defined(ENGINE_ENABLE_HIP)
-  (void)request;
-  (void)cancellation;
-  (void)progress;
-  (void)progress_opaque;
-  SetError(error,
-           "MiniMax H3 generation requires a ROCm HIP-enabled build; no CPU "
-           "inference fallback is provided");
-  return false;
-#else
+  if (cache->denoiser.weights != nullptr && !GpuMemoryFits(bytes)) {
+    cache->denoiser = {};
+  }
+}
+
+bool SamePixels(std::span<const PreparedKeyframe> left,
+                std::span<const PreparedKeyframe> right) {
+  return std::ranges::equal(
+      left, right, [](const PreparedKeyframe& a, const PreparedKeyframe& b) {
+        return a.width == b.width && a.height == b.height && a.rgb == b.rgb;
+      });
+}
+
+bool Generate(const GenerationRequest& request,
+              const CancellationToken* cancellation,
+              GenerationProgress progress, void* progress_opaque,
+              GenerationTelemetry* telemetry, std::string* error,
+              GenerationCache* cache) {
   if (request.model_root.empty() || request.source_manifest.empty() ||
       request.prompt.empty() ||
       !ValidateGenerationParameters(request.parameters, error) ||
@@ -715,12 +743,25 @@ bool GenerateTextVideo(const GenerationRequest& request,
   local.inventory = inventory->telemetry();
   Report(progress, progress_opaque, "inventory", 1, 1);
 
+  if (cache->model_root != request.model_root ||
+      cache->source_manifest != request.source_manifest) {
+    *cache = {};
+    cache->model_root = request.model_root;
+    cache->source_manifest = request.source_manifest;
+  }
+
   begin = Clock::now();
-  Tokenizer tokenizer;
+  if (!cache->tokenizer.has_value()) {
+    Tokenizer loaded;
+    if (!Tokenizer::Load(request.model_root / "FL2VA/tokenizer/tokenizer.json",
+                         &loaded, error)) {
+      return false;
+    }
+    cache->tokenizer = std::move(loaded);
+  }
+  const Tokenizer& tokenizer = *cache->tokenizer;
   std::vector<std::uint32_t> tokens;
-  if (!Tokenizer::Load(request.model_root / "FL2VA/tokenizer/tokenizer.json",
-                       &tokenizer, error) ||
-      !tokenizer.EncodePrompt(request.prompt, &tokens, error) ||
+  if (!tokenizer.EncodePrompt(request.prompt, &tokens, error) ||
       tokens.empty()) {
     return false;
   }
@@ -757,7 +798,16 @@ bool GenerateTextVideo(const GenerationRequest& request,
   }
   begin = Clock::now();
   PromptEmbedding embedding;
-  if (keyframes.empty()) {
+  const bool same_prompt = cache->embedding.tokens != 0 &&
+                           cache->prompt == request.prompt &&
+                           SamePixels(cache->keyframes, keyframes);
+  if (!same_prompt) {
+    MakeRoom(kPromptBytes, cache);
+  }
+  if (same_prompt) {
+    embedding = cache->embedding;
+    keyframes = cache->keyframes;
+  } else if (keyframes.empty()) {
     if (!EncodePromptLayer50(*inventory, tokens, {}, cancellation, &embedding,
                              &local.prompt_encoder, error)) {
       return false;
@@ -808,12 +858,23 @@ bool GenerateTextVideo(const GenerationRequest& request,
         kH3VideoVaeLatentChannels *
         static_cast<std::size_t>(geometry->latent_height) *
         static_cast<std::size_t>(geometry->latent_width);
+    std::unique_ptr<VideoVaeEncoder> encoder;
     for (PreparedKeyframe& keyframe : keyframes) {
-      if (!EncodeKeyframeLatent(*inventory, keyframe, cancellation, nullptr,
+      if (!keyframe.latent.empty()) {
+        continue;
+      }
+      if (encoder == nullptr) {
+        MakeRoom(kKeyframeBytes, cache);
+        encoder =
+            VideoVaeEncoder::Create(*inventory, cancellation, nullptr, error);
+      }
+      if (encoder == nullptr ||
+          !EncodeKeyframeLatent(*inventory, *encoder, keyframe, cancellation,
                                 error)) {
         return false;
       }
     }
+    encoder.reset();
     // Request-stream consumption order (before_denoise.py): one augmentation
     // tensor per keyframe in packed order, then video, then audio.
     noise = BuildInitialNoise(
@@ -851,9 +912,17 @@ bool GenerateTextVideo(const GenerationRequest& request,
     }
     anchor_temporal = std::move(*anchors);
   }
+  if (!same_prompt) {
+    cache->prompt = request.prompt;
+    cache->keyframes = keyframes;
+    cache->embedding = embedding;
+  }
   std::vector<std::uint8_t> tags =
       !embedding.tags.empty() ? embedding.tags
                               : std::vector<std::uint8_t>(embedding.tokens, 1);
+  MakeRoom((cache->denoiser.weights == nullptr ? kDenoiserWeightBytes : 0) +
+               DenoiserWorkspaceBytes(*geometry),
+           cache);
   auto denoiser = DenoiserSession::Create(
       *inventory,
       {.geometry = *geometry,
@@ -867,9 +936,17 @@ bool GenerateTextVideo(const GenerationRequest& request,
        .tags = tags,
        .condition_rows = condition_rows,
        .anchor_temporal = anchor_temporal},
-      cancellation, &local.denoiser, error);
+      cancellation, &local.denoiser, error, &cache->denoiser);
   if (denoiser == nullptr) {
     return false;
+  }
+  // The decoder's weights load while the denoiser runs. A failure here is not
+  // final: the load is repeated below, with the denoiser's memory freed.
+  std::future<std::shared_ptr<const VideoVaeWeights>> video_weights;
+  if (cache->video_vae == nullptr && GpuMemoryFits(kVideoVaeBytes)) {
+    video_weights = std::async(std::launch::async, [&] {
+      return VideoVaeWeights::Load(*inventory, cancellation);
+    });
   }
   ProgressBridge denoiser_progress{progress, progress_opaque, "denoiser"};
   begin = Clock::now();
@@ -902,11 +979,33 @@ bool GenerateTextVideo(const GenerationRequest& request,
   }
 
   begin = Clock::now();
+  if (video_weights.valid()) {
+    cache->video_vae = video_weights.get();
+  }
+  if (cache->video_vae == nullptr) {
+    if (!GpuMemoryFits(kVideoVaeBytes)) {
+      cache->denoiser = {};
+    }
+    cache->video_vae = VideoVaeWeights::Load(*inventory, cancellation, error);
+  }
+  const double video_load_ms = Milliseconds(begin, Clock::now());
   auto video_decoder =
-      VideoVaeDecoder::Create(*inventory, {.geometry = *geometry}, cancellation,
-                              &local.video_vae, error);
+      cache->video_vae == nullptr
+          ? nullptr
+          : VideoVaeDecoder::Create(cache->video_vae, {.geometry = *geometry},
+                                    cancellation, &local.video_vae, error);
   if (video_decoder == nullptr) {
     return false;
+  }
+  AudioVaeTelemetry audio_telemetry;
+  std::string audio_error;
+  std::future<std::unique_ptr<AudioVaeDecoder>> audio_load;
+  if (parameters.decode_audio) {
+    audio_load = std::async(std::launch::async, [&] {
+      return AudioVaeDecoder::Create(
+          *inventory, geometry->temporal.audio_latent_frames, cancellation,
+          &audio_telemetry, &audio_error);
+    });
   }
   ProgressBridge video_progress{progress, progress_opaque, "video_vae"};
   VideoFrames frames;
@@ -922,6 +1021,7 @@ bool GenerateTextVideo(const GenerationRequest& request,
   if (!video_ok) {
     return false;
   }
+  local.video_vae.load_ms = video_load_ms;
   local.video_vae_ms = Milliseconds(begin, Clock::now());
   local.first_preview_ms = Milliseconds(total_begin, Clock::now());
   video_decoder.reset();
@@ -934,10 +1034,10 @@ bool GenerateTextVideo(const GenerationRequest& request,
 
   if (parameters.decode_audio) {
     begin = Clock::now();
-    auto audio_decoder = AudioVaeDecoder::Create(
-        *inventory, geometry->temporal.audio_latent_frames, cancellation,
-        &local.audio_vae, error);
+    auto audio_decoder = audio_load.get();
+    local.audio_vae = audio_telemetry;
     if (audio_decoder == nullptr) {
+      SetError(error, std::move(audio_error));
       return false;
     }
     ProgressBridge audio_progress{progress, progress_opaque, "audio_vae"};
@@ -972,6 +1072,41 @@ bool GenerateTextVideo(const GenerationRequest& request,
     *telemetry = std::move(local);
   }
   return true;
+}
+
+}  // namespace
+#endif
+
+bool GenerateTextVideo(const GenerationRequest& request,
+                       const CancellationToken* cancellation,
+                       GenerationProgress progress, void* progress_opaque,
+                       GenerationTelemetry* telemetry, std::string* error,
+                       GenerationCache* cache) {
+  if (telemetry != nullptr) {
+    *telemetry = {};
+  }
+#if !defined(ENGINE_ENABLE_HIP)
+  (void)request;
+  (void)cancellation;
+  (void)progress;
+  (void)progress_opaque;
+  (void)cache;
+  SetError(error,
+           "MiniMax H3 generation requires a ROCm HIP-enabled build; no CPU "
+           "inference fallback is provided");
+  return false;
+#else
+  GenerationCache unshared;
+  if (cache == nullptr) {
+    cache = &unshared;
+  }
+  const bool ok = Generate(request, cancellation, progress, progress_opaque,
+                           telemetry, error, cache);
+  if (!ok && !IsCancelled(cancellation)) {
+    // The next generation starts over.
+    *cache = {};
+  }
+  return ok;
 #endif
 }
 
@@ -1014,10 +1149,6 @@ std::string GenerationTelemetryJson(const GenerationTelemetry& telemetry) {
          << "  \"prompt_gpu_ms\": " << prompt_gpu_ms << ",\n"
          << "  \"prompt_peak_device_bytes\": "
          << telemetry.prompt_encoder.peak_device_bytes << ",\n"
-         << "  \"prompt_peak_registered_host_bytes\": "
-         << telemetry.prompt_encoder.peak_registered_host_bytes << ",\n"
-         << "  \"prompt_live_registered_host_bytes_after\": "
-         << telemetry.prompt_encoder.live_registered_host_bytes_after << ",\n"
          << "  \"prompt_layers\": [";
   for (std::size_t index = 0; index < telemetry.prompt_encoder.layers.size();
        ++index) {

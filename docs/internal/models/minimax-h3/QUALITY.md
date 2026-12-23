@@ -29,9 +29,44 @@ video/audio velocity value: **3,580,416 video + 13,248 audio FP32 values**.
 This is one forward with six conditioning rows and zero initial latents,
 not a full video or an independent full-resolution teacher comparison.
 Full-size attention samples have FP64-relative L2 **0.002379**.
+It predates the [kernels below](#native-projections-and-attention), whose
+attention rounds in another order.
 [Evidence, September 21, 2026](artifacts/full-resolution-kernels.json).
 
-**Remaining limits:** a separate 7,136-row real-weight block has relative
+## Native projections and attention
+
+Projections of up to 4,096 rows used rocBLAS, which adds up the FP32 products
+in another order than the native kernels. Attention rounded its keys before
+scaling the scores and moved its softmax base to the maximum of every tile; now
+the scale is part of the keys and the base moves only near overflow. Both change
+the last bit of a block. An FP64 evaluation of whole blocks, on the inputs of a
+real generation, is the reference for before → after:
+
+| Rows | Block | Relative L2 | Relative maximum error |
+| ---: | ---: | ---: | ---: |
+| 1,872 | 0 | 0.002299 → 0.002302 | 0.001377 → 0.001377 |
+| 1,872 | 25 | 0.002278 → 0.002272 | 0.001101 → 0.001101 |
+| 1,872 | 49 | 0.006026 → 0.004494 | 0.004603 → 0.005255 |
+| 7,136 | 0 | 0.008650 → 0.002634 | 0.010126 → 0.001401 |
+| 7,136 | 25 | 0.002169 → 0.002161 | 0.001983 → 0.001983 |
+| 7,136 | 49 | 0.003625 → 0.003718 | 0.001029 → 0.001029 |
+| 37,716 | 0 | 0.005109 → 0.005110 | 0.012200 → 0.012200 |
+| 37,716 | 25 | 0.002140 → 0.002130 | 0.002500 → 0.002500 |
+| 37,716 | 49 | 0.004546 → 0.003640 | 0.003831 → 0.003118 |
+
+The 37,716-row values are over 2,048 sampled rows. The large differences are
+single activations far above the others that round to the neighboring BF16
+value, not a trend. Over the 49 evaluations of `exact` the last bits add up:
+with the same seed, two 512×512 clips differ from the previous ones by 40.5 and
+46.2 dB PSNR (SSIM 0.985 and 0.992) and show the same scene and motion.
+
+The native VisualVAE projections and attention change decoded frames of the
+same latent by at most one level of 255, at least 90.6 dB PSNR. In a `dev`
+frame, 0.006% of the values change.
+
+## Remaining limits
+
+A separate 7,136-row real-weight block has relative
 maximum error **0.010417**, above the frozen small-block 0.01 ceiling;
 the optimization does not add error but this stress case is not a strict pass.
 [Attention evidence](artifacts/native-attention.json).

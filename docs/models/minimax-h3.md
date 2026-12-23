@@ -101,6 +101,7 @@ less closely than `exact`.
   and returns one frame.
 - The server runs one video at a time and queues one more; further requests
   get HTTP 429.
+- The server keeps up to about 48 GiB of weights between videos.
 
 Video jobs run in the background. The [server guide](../server/media.md#video-jobs)
 explains status, progress, downloads, cancellation and expiry.

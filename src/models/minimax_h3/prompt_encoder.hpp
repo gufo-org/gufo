@@ -25,7 +25,6 @@ inline constexpr std::size_t kPromptEncoderVocabularySize = 151936;
 
 struct PromptEncoderOptions {
   std::size_t layer_count{kPromptEncoderLayers};
-  bool prefetch_layers{true};
   bool vision_inputs{false};
   bool deepstack_inputs{false};
 };
@@ -45,8 +44,6 @@ struct PromptEncoderTelemetry {
   std::uint64_t embedding_weight_bytes{0};
   std::uint64_t activation_bytes{0};
   std::uint64_t peak_device_bytes{0};
-  std::uint64_t peak_registered_host_bytes{0};
-  std::uint64_t live_registered_host_bytes_after{0};
   std::uint64_t total_dispatches{0};
 };
 
@@ -100,8 +97,6 @@ struct KeyframePresentation {
     std::string_view prompt, const std::vector<KeyframeVision>& keyframes,
     const CancellationToken* cancellation, PromptEmbedding* output,
     PromptEncoderTelemetry* telemetry, std::string* error = nullptr);
-
-[[nodiscard]] std::uint64_t PromptEncoderLiveRegisteredHostBytes() noexcept;
 
 }  // namespace gufo::minimax_h3
 

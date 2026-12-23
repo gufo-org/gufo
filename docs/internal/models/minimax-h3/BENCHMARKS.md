@@ -1,7 +1,8 @@
 # MiniMax H3 benchmarks and memory
 
-Nix release on gfx1151. Current qualified end-to-end timing matrix is **TODO**;
-component traces and extrapolations are not complete-generation measurements.
+gfx1151, Nix release unless noted. The end-to-end timing matrix on Linux is
+**TODO**; component traces and extrapolations are not complete-generation
+measurements.
 
 2026-09-21 loading control: metadata-only HTTP readiness **0.17 s**.
 The first four real prompt-encoder layers over six tokens take **1.48 s**,
@@ -17,6 +18,20 @@ Output is byte-identical to the previous loader. No full video was generated.
 | aggressive | TODO | TODO | Approximate; full comparison TODO |
 | dev, selected frames | TODO | TODO | Bounded diagnostic only |
 
+2026-12-23, `gufo serve video` on Windows 11, ROCm 10.1, 128 GiB of which 96 for
+the GPU, one run per cell, before and after the [native kernels](QUALITY.md#native-projections-and-attention)
+and the weights kept between jobs. Steps are one of the 49 evaluations:
+
+| Request | Before | After |
+| --- | ---: | ---: |
+| `dev` 256×256, 1 s, first job | 57.2 s | 28.6 s |
+| `dev` 256×256, 1 s, repeated | 56.4 s | 3.2 s |
+| `exact` 512×512, 1 s, first job | 219.7 s | 124.8 s |
+| `exact` 512×512, 1 s, new prompt on a warm server | 219.2 s | 115.1 s |
+| `exact` 512×512, 1 s, step | 2.64 s | 1.85 s |
+| `exact-1344x768`, 1 s, step | 11.3 s | 8.2 s |
+| `exact-1344x768`, 5 s, step, estimated | 95 s | 81 s |
+
 One worker executes jobs, with one queued job. There is no parallel C>1 model
 execution; throughput/queue latency measurements are **TODO**.
 
@@ -25,7 +40,9 @@ execution; throughput/queue latency measurements are **TODO**.
 gfx1151, ROCm 7.2.3, BF16 inputs/output, 56 heads of width 128. Kernel
 measurements use the production compiler flags; real-weight block controls
 use the optimized diagnostic executable. These are component measurements,
-not complete-generation latency.
+not complete-generation latency. They predate the kernels measured on
+2026-12-23 (Windows 11, ROCm 10.1), which take 10.6, 36.7 and 1,650 ms of GPU
+time for a block of 528, 1,872 and 37,716 rows.
 
 | Sequence rows | Native attention, GPU ms | Real-weight block, GPU ms | Block wall ms |
 | --- | ---: | ---: | ---: |
@@ -75,19 +92,29 @@ This is package storage, not model RAM or GPU memory.
 | VisualVAE | 10,415,484,128 | 9.70 |
 | AudioVAE | 605,306,340 | 0.56 |
 
-The phase owner releases streams, mappings, HIP registrations, weights, and
-arenas on completion, failure, or cancellation. Component inventories and
+Each phase releases its streams, mappings, workspaces and activations on
+completion, failure, or cancellation. The generation service keeps the core
+blocks and heads, the AdaLN constants of one schedule, the VisualVAE decoder
+and the last prompt's conditioning for the next job. `gufo video` exits after
+one job. Before a phase allocates, retained weights leave, the VisualVAE first,
+until it fits with 4 GiB to spare: free GPU memory, and on Windows also the
+free commit limit, on Linux the available host memory. A failed job leaves
+nothing; a cancelled one leaves what was complete. Component inventories and
 phase peaks must not be added as though all were resident together.
+
+All weights go through the shared parallel uploader: reads continue while
+earlier tensors are packed or used, within a bounded staging buffer.
 
 1. **Prompt encoding:** the private tokenizer uses NFC, byte BPE, and the
    checkpoint's added-token rules. It inserts no chat template or vision
    framing. The encoder captures the first 50 Qwen3-VL layers before the final
-   norm. It releases the embedding after lookup and streams two layers at a
-   time, overlapping transfer with compute.
+   norm. It releases the embedding after lookup and streams the layers,
+   overlapping transfer with compute. A job with the prompt and keyframes of
+   the last one skips this phase.
 2. **Denoiser setup:** timestep arithmetic stays F32 through SiLU. Each large
-   AdaLN projection is loaded, used to precompute schedule constants, and
-   released. Core loading is bounded to two workers. Construction validates
-   BF16 GEMM plans and releases temporary validation/staging buffers.
+   AdaLN projection is applied while the next one is read, then released; only
+   the schedule's constants stay. Transformer blocks use native projections
+   and attention at every row count and validate no BLAS plans.
 3. **Denoising:** retained core blocks stay resident. One BF16 device buffer
    carries hidden states in place on one ordered stream; scratch reuses dead
    activations. Final normalization writes BF16-rounded values directly into
@@ -95,13 +122,15 @@ phase peaks must not be added as though all were resident together.
    F32 sample and velocity buffers implement Diffusers' two-stage Euler
    operation order. Reuse retains the previous video/audio velocities.
    Cancellation is checked at block and step boundaries.
-4. **VisualVAE:** fixed 256-pixel spatial tiles and seven-latent/22-frame
+4. **VisualVAE:** the weights load during denoising if they fit next to the
+   transformer. Fixed 256-pixel spatial tiles and seven-latent/22-frame
    temporal chunks preserve decoder context. Selected-frame decoding skips
    unrelated chunks and readback while retaining required model work.
-5. **AudioVAE and output:** F32 decoder convolution uses bounded im2col/GEMM;
-   left/right channels remain independent. Unused audio-encoder weights are
-   excluded. FFmpeg receives bounded RGB/PCM streams and produces H.264/AAC
-   with 24-fps video and stereo 32-kHz audio.
+5. **AudioVAE and output:** the weights load during video decoding. F32 decoder
+   convolution uses bounded im2col/GEMM; left/right channels remain
+   independent. Unused audio-encoder weights are excluded. FFmpeg receives
+   bounded RGB/PCM streams and produces H.264/AAC with 24-fps video and stereo
+   32-kHz audio.
 
 Telemetry separates inspection, tokenization, loading, AdaLN precompute,
 fresh denoiser forwards, sampler time, VAE work, media composition, faults,
