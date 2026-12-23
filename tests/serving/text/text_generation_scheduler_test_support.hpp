@@ -103,7 +103,8 @@ struct Event {
 };
 
 struct FakeControl {
-  /// UnsupportedReason refuses a response_format, min_p and penalties.
+  /// UnsupportedReason refuses a response_format, a reasoning budget, min_p
+  /// and penalties.
   bool refuses_controls{false};
   gufo::sampling::TextModelPreset sampling_preset{
       gufo::sampling::TextModelPreset::kUnspecified};
@@ -416,7 +417,8 @@ public:
       const gufo::sampling::SamplingConfig& sampling) const override {
     return control_->refuses_controls &&
                    (request.response_format != nullptr ||
-                    sampling.min_p > 0.0F || sampling.penalties_enabled())
+                    request.reasoning.budget_tokens || sampling.min_p > 0.0F ||
+                    sampling.penalties_enabled())
                ? "no such control"
                : "";
   }

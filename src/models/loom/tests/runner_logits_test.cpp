@@ -347,6 +347,26 @@ void TestUnsupportedRequests() {
         "optional calls stay on the device");
   CHECK(format_beside_tools(kHarmony, Choice::kNone).empty());
   CHECK(format_beside_tools(kHarmony, Choice::kRequired).empty());
+
+  // A reasoning budget needs the marker that ends the model's reasoning.
+  const auto budget = [](const char* chat, std::optional<bool> enabled,
+                         const char* close = "") {
+    fake::reset();
+    fake::state().reasoning_close = close;
+    fake::state().script = PeakScript;
+    Fixture f(false, 1, chat);
+    auto request = Fixture::DefaultRequest();
+    request.reasoning.budget_tokens = 16;
+    request.reasoning.enabled = enabled;
+    return f.runner->UnsupportedReason(request, {});
+  };
+  const auto unknown = budget(R"({"thinking":"toggle"})", std::nullopt);
+  CHECK(unknown.find("reasoning budget") != std::string::npos, unknown);
+  CHECK(budget(R"({"thinking":"toggle"})", false).empty(), "thinking off");
+  CHECK(budget(R"({"thinking":"never"})", std::nullopt).empty(),
+        "nothing to bound");
+  CHECK(budget(R"({"thinking":"toggle"})", std::nullopt, "</think>").empty(),
+        "a known marker bounds it");
   fake::reset();
 }
 
@@ -1488,6 +1508,9 @@ void TestPackageReasoning() {
   // Chat Completions turns thinking on with every effort it is given.
   const auto on = asked(toggle, {.enabled = true, .effort = Effort::kMedium});
   CHECK(on == R"(high {"enable_thinking":true})", on);
+  // The template decides what to do with earlier turns' reasoning.
+  const auto kept = asked(always, {.preserve_thinking = false});
+  CHECK(kept == R"(- {"preserve_thinking":false})", kept);
   CHECK(asked(always, {}) == "-", "nothing asked, nothing sent");
   CHECK(effort({}, Effort::kMedium) == "medium", "no declared levels");
   fake::reset();

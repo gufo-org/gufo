@@ -178,8 +178,8 @@ struct InferenceBackend::Impl {
       return {};
     }
     /// Refuses a request the runner cannot honor, before any of its work. The
-    /// server's own sampling defaults, which depend on the thinking mode,
-    /// never refuse one.
+    /// server's own defaults never refuse one: its reasoning budget, and its
+    /// sampling, which depends on the thinking mode.
     void RequireSupported(const ChatRequest& request,
                           sampling::SamplingConfig sampling,
                           std::optional<bool> thinking) const {
@@ -193,8 +193,14 @@ struct InferenceBackend::Impl {
       keep_own(&sampling::SamplingConfig::repeat_penalty);
       keep_own(&sampling::SamplingConfig::frequency_penalty);
       keep_own(&sampling::SamplingConfig::presence_penalty);
-      if (const auto reason =
-              scheduler->runner().UnsupportedReason(request, sampling);
+      std::optional<ChatRequest> own;
+      if (request.reasoning.budget_tokens &&
+          request.reasoning.budget_tokens == reasoning_defaults.budget_tokens) {
+        own = request;
+        own->reasoning.budget_tokens.reset();
+      }
+      if (const auto reason = scheduler->runner().UnsupportedReason(
+              own ? *own : request, sampling);
           !reason.empty())
         throw std::invalid_argument(reason);
     }

@@ -552,6 +552,17 @@ TEST_CASE("TestBackendRefusesWhatTheRunnerCannotHonor") {
   attempt([&] { (void)backend.count_chat_tokens(format); });
   attempt([&] { (void)backend.render_chat_prompt(format); });
   Expect(count == 2, "an unsupported format is refused there too");
+
+  // The server's own reasoning budget refuses nothing; another one does.
+  gufo::ext::ChatRequest budget;
+  budget.messages.emplace_back(gufo::ext::ChatRole::kUser, "Hi");
+  budget.reasoning.budget_tokens = 32;
+  backend.set_reasoning_defaults(budget.reasoning);
+  attempt([&] { (void)backend.count_chat_tokens(budget); });
+  Expect(count == 2, "the server's reasoning budget is not refused");
+  budget.reasoning.budget_tokens = 64;
+  attempt([&] { (void)backend.count_chat_tokens(budget); });
+  Expect(count == 3, "a request's reasoning budget is refused");
 }
 
 TEST_CASE("TestRawCompletionDefaultsFollowTheServerThinkingMode") {
