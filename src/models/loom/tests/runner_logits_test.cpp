@@ -2304,6 +2304,22 @@ void TestSamplingDefaults() {
   fake::reset();
 }
 
+// The host puts its own call instructions into a system message of their own
+// when the client sent none. The package's template has its own, so nothing of
+// that message reaches it, not even an empty system prompt.
+void TestInstructionMessage() {
+  std::cerr << "chat body: no system message the client did not send\n";
+  ext::ChatRequest request = Fixture::DefaultRequest();
+  const auto plain = ChatBody("m", request);
+  ext::ChatMessage added{ext::ChatRole::kSystem, ""};
+  added.framing_suffix = "If a tool is needed, respond using JSON.";
+  request.messages.insert(request.messages.begin(), added);
+  CHECK(ChatBody("m", request) == plain, ChatBody("m", request));
+  request.messages.front().content = "Be brief.";
+  const auto system = ChatBody("m", request);
+  CHECK(system.find(R"("content":"Be brief.")") != std::string::npos, system);
+}
+
 void TestSamplingBody() {
   std::cerr << "sampling: every control reaches the package\n";
   fake::reset();
@@ -2663,6 +2679,7 @@ int main() {
   TestExtraStops();
   TestExtraStopInsideDraft();
   TestSamplingDefaults();
+  TestInstructionMessage();
   TestSamplingBody();
   TestCheckpointRelease();
   TestScannedGemma4();
