@@ -1330,6 +1330,17 @@ void ServiceReplies(const fs::path& base) {
                                    {"seed", "3"},
                                    {"n", "2"},
                                    {"image", red, "0.png"}});
+    edit("a client's edit", {{"model", "image-alias"},
+                             {"prompt", "make it blue"},
+                             {"n", "1"},
+                             {"size", "64x64"},
+                             {"quality", "high"},
+                             {"output_format", "png"},
+                             {"output_compression", "80"},
+                             {"background", "opaque"},
+                             {"input_fidelity", "high"},
+                             {"seed", "1"},
+                             {"image[]", red, "0.png"}});
     edit("two references", {{"prompt", "report"},
                             {"seed", "3"},
                             {"image[]", red, "0.png"},
