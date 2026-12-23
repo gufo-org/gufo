@@ -619,7 +619,8 @@ extern "C" int qwen4exp_mmq_q6_Kp_head_sketch(const void* W, int M, int K,
 }
 
 extern "C" int qwen4exp_mmq_q6_Kp_screen_head_preq(
-    const void* W, const void* sketch, const void* X_q8, float* bounds, void* scratch, int M,
+    const void* W, const void* sketch, const void* X_q8, float* bounds,
+    void* scratch, int M,
     int N, int K, const qwen4exp_mmq_screen_selection* selections,
     const unsigned* masks, qwen4exp_mmq_screen_entry* kept,
     hipStream_t stream) {

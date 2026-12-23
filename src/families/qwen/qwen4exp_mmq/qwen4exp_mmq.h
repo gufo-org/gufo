@@ -159,7 +159,8 @@ int qwen4exp_mmq_q8_0p_screen_max_top(void);
 // memory read when the launch runs: one captured graph serves every
 // selection. `sketch` is the head's sketch, or null to scan the head itself.
 int qwen4exp_mmq_q8_0p_screen_head_preq(
-    const void* W, const void* sketch, const void* X_q8, float* bounds, void* scratch, int M,
+    const void* W, const void* sketch, const void* X_q8, float* bounds,
+    void* scratch, int M,
     int N, int K, const qwen4exp_mmq_screen_selection* selections,
     const unsigned* masks, qwen4exp_mmq_screen_entry* kept,
     hipStream_t stream);
@@ -185,7 +186,8 @@ int qwen4exp_mmq_q6_Kp_head_preq(const void* W, const void* X_q8, float* out,
 // qwen4exp_mmq_q8_0p_screen_head_preq over a planar Q6_K head, with the same
 // scratch and limits.
 int qwen4exp_mmq_q6_Kp_screen_head_preq(
-    const void* W, const void* sketch, const void* X_q8, float* bounds, void* scratch, int M,
+    const void* W, const void* sketch, const void* X_q8, float* bounds,
+    void* scratch, int M,
     int N, int K, const qwen4exp_mmq_screen_selection* selections,
     const unsigned* masks, qwen4exp_mmq_screen_entry* kept,
     hipStream_t stream);
