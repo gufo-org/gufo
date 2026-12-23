@@ -10,26 +10,22 @@
 #include <thread>
 #include <vector>
 
+#include "src/formats/json/cpp/json.hpp"
 #include "src/serving/embed/cpp/embedding_service.hpp"
 #include "tests/serving/api/http_server_test_support.hpp"
+#include "tests/serving/api/route_answer.hpp"
 #include "tests/serving/metrics/metrics_scrape.hpp"
 
 namespace {
 
 using gufo::server::EmbeddingBatch;
 using gufo::server::EmbeddingInput;
-using gufo::server::EmbeddingPart;
 using gufo::server::EmbeddingRequestOptions;
 using gufo::server::EmbeddingService;
 using gufo::server::EmbeddingServiceOptions;
 using gufo::server::EmbeddingStatus;
 using gufo::server::testing::Expect;
 using gufo::server::testing::Sample;
-using Type = EmbeddingPart::Type;
-
-EmbeddingInput Input(std::vector<EmbeddingPart> parts) {
-  return {.content = std::move(parts)};
-}
 
 enum class Shape { kGood, kEmptyVector, kNonFinite, kMissingVector };
 
@@ -82,13 +78,20 @@ public:
     worker.join();
   }
 
-  EmbeddingStatus Embed(std::vector<EmbeddingInput> inputs,
-                        bool cancelled = false) {
-    EmbeddingBatch batch;
-    std::string error;
-    return service->EmbedInputs(
-        inputs, [this, cancelled] { return cancelled || late_cancel.load(); },
-        &batch, &error);
+  /// The error code of `input`'s answer; empty for success.
+  std::string Embed(const std::string& input, bool cancelled = false) {
+    gufo::server::HttpRequest request;
+    request.method = "POST";
+    request.path = "/v1/embeddings";
+    request.body = R"({"input":)" + input + '}';
+    request.is_cancelled = [this, cancelled] {
+      return cancelled || late_cancel.load();
+    };
+    const auto response =
+        gufo::test::HandleEmbeddingsApiRequest(request, *service);
+    if (response.status == 200)
+      return {};
+    return gufo::json::parse(response.body)["error"].member_str("code");
   }
 
   std::string Scrape(std::string_view path = "/metrics") {
@@ -127,10 +130,11 @@ int main() {
   assert(fresh.find("llamacpp:") == std::string::npos);
   assert(server.Scrape("/v1/metrics") == fresh);
 
-  assert(server.Embed({Input({{Type::kText, "a"}}),
-                       Input({{Type::kText, "b"}})}) == EmbeddingStatus::kOk);
-  assert(server.Embed({Input({{Type::kText, "caption"},
-                              {Type::kImage, "x"}})}) == EmbeddingStatus::kOk);
+  assert(server.Embed(R"(["a","b"])") == "");
+  assert(
+      server.Embed(
+          R"([{"content":[{"type":"text","text":"caption"},{"type":"image_url","image_url":{"url":"data:image/png;base64,eA=="}}]}])") ==
+      "");
   auto body = server.Scrape();
   Expect(body, "gufo_embedding_requests_total{status=\"ok\"}", "2");
   Expect(body, "gufo_embedding_inputs_total{modality=\"text\"}", "3");
@@ -141,11 +145,9 @@ int main() {
   Expect(body, "gufo_embedding_request_seconds_count", "2");
   Expect(body, "gufo_embedding_requests_in_flight", "0");
 
-  assert(server.Embed({Input({{Type::kText, "a"}})}, true) ==
-         EmbeddingStatus::kCancelled);
+  assert(server.Embed(R"("a")", true) == "cancelled");
   server.status = EmbeddingStatus::kFailed;
-  assert(server.Embed({Input({{Type::kText, "a"}})}) ==
-         EmbeddingStatus::kFailed);
+  assert(server.Embed(R"("a")") == "embedding_failed");
   body = server.Scrape();
   Expect(body, "gufo_embedding_requests_total{status=\"cancelled\"}", "1");
   Expect(body, "gufo_embedding_requests_total{status=\"error\"}", "1");
@@ -153,12 +155,14 @@ int main() {
   Expect(body, "gufo_embedding_input_tokens_total", "31");
   Expect(body, "gufo_embedding_request_seconds_count", "4");
 
-  for (const auto status :
-       {EmbeddingStatus::kInputTooLong, EmbeddingStatus::kInvalidInput,
-        EmbeddingStatus::kInvalidAudioInput,
-        EmbeddingStatus::kInvalidVideoInput}) {
+  for (const auto& [status, code] :
+       std::initializer_list<std::pair<EmbeddingStatus, std::string_view>>{
+           {EmbeddingStatus::kInputTooLong, "context_length_exceeded"},
+           {EmbeddingStatus::kInvalidInput, "invalid_image_input"},
+           {EmbeddingStatus::kInvalidAudioInput, "invalid_audio_input"},
+           {EmbeddingStatus::kInvalidVideoInput, "invalid_video_input"}}) {
     server.status = status;
-    assert(server.Embed({Input({{Type::kText, "a"}})}) == status);
+    assert(server.Embed(R"("a")") == code);
   }
   server.status = EmbeddingStatus::kOk;
   body = server.Scrape();
@@ -169,9 +173,7 @@ int main() {
   for (const auto shape :
        {Shape::kEmptyVector, Shape::kNonFinite, Shape::kMissingVector}) {
     server.shape = shape;
-    assert(server.Embed(
-               {Input({{Type::kText, "a"}}), Input({{Type::kText, "b"}})}) ==
-           EmbeddingStatus::kFailed);
+    assert(server.Embed(R"(["a","b"])") == "embedding_failed");
   }
   server.shape = Shape::kGood;
   body = server.Scrape();
@@ -180,8 +182,7 @@ int main() {
   Expect(body, "gufo_embedding_input_tokens_total", "31");
 
   server.cancel_after_run = true;
-  assert(server.Embed({Input({{Type::kText, "a"}})}) ==
-         EmbeddingStatus::kCancelled);
+  assert(server.Embed(R"("a")") == "cancelled");
   server.cancel_after_run = false;
   server.late_cancel = false;
   body = server.Scrape();
@@ -192,7 +193,7 @@ int main() {
   server.throws = true;
   bool threw = false;
   try {
-    (void)server.Embed({Input({{Type::kText, "a"}})});
+    (void)server.Embed(R"("a")");
   } catch (const std::runtime_error&) {
     threw = true;
   }
@@ -206,10 +207,9 @@ int main() {
 
   // A reported wait is observed whatever the status.
   server.queue_ms = 300.0;
-  assert(server.Embed({Input({{Type::kText, "a"}})}) == EmbeddingStatus::kOk);
+  assert(server.Embed(R"("a")") == "");
   server.status = EmbeddingStatus::kFailed;
-  assert(server.Embed({Input({{Type::kText, "a"}})}) ==
-         EmbeddingStatus::kFailed);
+  assert(server.Embed(R"("a")") == "embedding_failed");
   server.status = EmbeddingStatus::kOk;
   server.queue_ms = -1.0;
   body = server.Scrape();
@@ -220,7 +220,7 @@ int main() {
   const auto fast_before = Bucket(body, "0.01");
   const auto all_before = Bucket(body, "+Inf");
   server.delay = std::chrono::milliseconds(20);
-  assert(server.Embed({Input({{Type::kText, "a"}})}) == EmbeddingStatus::kOk);
+  assert(server.Embed(R"("a")") == "");
   server.delay = std::chrono::milliseconds(0);
   body = server.Scrape();
   assert(Bucket(body, "0.01") == fast_before);
@@ -228,10 +228,8 @@ int main() {
   assert(Bucket(body, "+Inf") == all_before + 1);
 
   server.status = EmbeddingStatus::kDeviceLost;
-  assert(server.Embed({Input({{Type::kText, "a"}})}) ==
-         EmbeddingStatus::kDeviceLost);
-  assert(server.Embed({Input({{Type::kText, "a"}})}) ==
-         EmbeddingStatus::kDeviceLost);
+  assert(server.Embed(R"("a")") == "device_lost");
+  assert(server.Embed(R"("a")") == "device_lost");
   body = server.Scrape();
   Expect(body, "gufo_embedding_requests_total{status=\"device_lost\"}", "2");
   Expect(body, "gufo_device_lost_total", "1");

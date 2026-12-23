@@ -113,10 +113,6 @@ void Describe(const server::DecisionService& service) {
              << "' multimodal=" << service.multimodal() << " aliases=";
   for (const auto& alias : service.model_aliases())
     transcript << '[' << alias << ']';
-  transcript << " serves=";
-  for (const std::string_view asked :
-       {"", "first", "second", "First", "runner-name", "fake-decider"})
-    transcript << service.serves_model(asked);
   transcript << '\n';
 }
 

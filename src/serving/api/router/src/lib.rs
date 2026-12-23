@@ -1,0 +1,27 @@
+//! The HTTP routes of `gufo serve`. An axum router picks the route; a route
+//! not ported yet runs its C++ handler. Connections, bodies, limits and
+//! timeouts are the transport's, `gufo-http-server`.
+
+#![deny(unsafe_code)]
+#![deny(clippy::undocumented_unsafe_blocks)]
+
+mod app;
+mod decision;
+mod embeddings;
+mod ffi;
+mod health;
+mod host;
+mod json;
+mod llama;
+mod memory;
+mod models;
+mod reply;
+mod rerank;
+mod rerank_request;
+mod service;
+mod wire;
+
+pub use ffi::*;
+
+#[cfg(test)]
+mod tests;

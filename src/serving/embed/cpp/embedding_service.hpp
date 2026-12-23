@@ -7,7 +7,6 @@
 #include <functional>
 #include <map>
 #include <memory>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -92,30 +91,17 @@ public:
   [[nodiscard]] bool device_lost() const noexcept;
   [[nodiscard]] std::string initialization_error() const;
   [[nodiscard]] std::string model_id() const;
-  /// True for the primary ID or a configured alias.
-  [[nodiscard]] bool serves_model(std::string_view name) const;
   [[nodiscard]] std::vector<std::string> model_aliases() const;
-  [[nodiscard]] std::string backend_name() const;
-  /// The prefix registered under `name`, if any.
-  [[nodiscard]] std::optional<std::string> prompt(std::string_view name) const;
-  [[nodiscard]] std::string default_prompt_name() const;
+  [[nodiscard]] std::string_view backend_name() const;
 
-  /// Embeds `texts` as one request. Concurrent requests share device batches
-  /// in arrival order, and a long request does not block shorter ones until
-  /// it finishes. Returns `kCancelled` for a request cancelled before one of
-  /// its batches reaches the device.
-  [[nodiscard]] EmbeddingStatus Embed(const std::vector<std::string>& texts,
-                                      const std::function<bool()>& is_cancelled,
-                                      EmbeddingBatch* batch,
-                                      std::string* error = nullptr);
-
-  /// A nonzero `truncate_to` is the dimension count the caller keeps. The
-  /// call fails when an embedding's prefix of that length has no usable norm.
-  [[nodiscard]] EmbeddingStatus EmbedInputs(
-      const std::vector<EmbeddingInput>& inputs,
-      const std::function<bool()>& is_cancelled, EmbeddingBatch* batch,
-      std::string* error = nullptr, const EmbeddingRequestOptions& request = {},
-      std::size_t truncate_to = 0);
+  /// The Rust service, and the model it admits requests to; the HTTP routes
+  /// use both. The runner is null when `ready` is false.
+  [[nodiscard]] const GufoEmbedService* service() const noexcept {
+    return service_.get();
+  }
+  [[nodiscard]] ext::EmbeddingRunner* runner() const noexcept {
+    return runner_.get();
+  }
 
   [[nodiscard]] std::string RenderMetrics() const;
 

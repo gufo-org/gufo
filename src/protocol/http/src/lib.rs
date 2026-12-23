@@ -2,7 +2,7 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 pub mod multipart;
-mod request;
+pub mod request;
 
 use gufo_ffi::guard_or;
 use std::ffi::{c_int, c_void};

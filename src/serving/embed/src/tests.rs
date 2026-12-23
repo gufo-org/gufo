@@ -187,6 +187,18 @@ fn a_request_that_raises_counts_as_an_error() {
 }
 
 #[test]
+fn a_request_without_inputs_never_reaches_the_runner() {
+    let service = service(Capability::Embedding);
+    let empty = || Fake { inputs: 0, polls: Cell::new(0), device_lost: true, ..Fake::default() };
+    let fake = empty();
+    assert_eq!(run(&service, &fake), (Outcome::Ok, String::new()));
+    assert_eq!(fake.runs.get(), 0);
+    assert_eq!(requests(&service, "ok"), "1");
+    run(&service, &Fake { device_lost: true, ..Fake::default() });
+    assert_eq!(run(&service, &empty()).0, Outcome::DeviceLost);
+}
+
+#[test]
 fn a_panic_in_a_request_still_counts_it() {
     let service = service(Capability::Embedding);
     let fake = Fake { during: Some(Box::new(|| panic!("runner bug"))), ..Fake::default() };

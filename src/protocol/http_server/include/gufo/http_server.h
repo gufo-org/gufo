@@ -37,10 +37,7 @@ typedef struct GufoHttpRequestView {
   GufoHttpSliceView client_addr;
   int http11;
   const GufoHttpCancel* cancel; /* borrowed for the handler call */
-  /* Nonzero when the transport refused the request before reading it whole:
-     the HTTP status (400, 413, 431 or 500) to answer with. The body is then
-     empty and the connection closes after the response. */
-  int rejection;
+  uint64_t id; /* the request's number, which its ID, logs and trace carry */
 } GufoHttpRequestView;
 
 typedef void (*GufoHttpBytesSink)(void* context, const uint8_t* data,
@@ -54,35 +51,11 @@ typedef void (*GufoHttpHandlerFn)(void* context,
                                   const GufoHttpRequestView* request,
                                   GufoHttpResponder* responder);
 
-/* Returns nonzero when the device is lost. Polled periodically by the listener
-   and after each request. May be NULL. */
-typedef int (*GufoHttpDeviceLostFn)(void* context);
-
-/* Largest health reply a GufoHttpLivenessFn can write. The transport sizes its
-   buffer with this and the application refuses to answer rather than truncate,
-   so the two numbers must move together: the Rust side mirrors it as
-   LIVENESS_REPLY_MAX in src/protocol/http_server/src/connection.rs. Today's
-   largest reply - the device-lost 503 with its CORS headers - needs well under
-   a third of it. */
-#define GUFO_HTTP_LIVENESS_REPLY_MAX 1024
-
-/* Writes the whole health answer - status line, the application's shared
-   response headers, Content-Length, Connection: close and body - into `buf`
-   and returns its length. Called from the transport when the connection budget
-   is spent, so no request slot exists: it reaches scheduler state only - an
-   atomic load behind a short shared_ptr snapshot lock - and never a queue, a
-   batch or a device call, which is what keeps it from taking work past the
-   budget. Returns 0 having written nothing when no answer could be produced,
-   and the transport then closes the connection unanswered. A NULL callback is
-   the ordinary refusal instead, byte-identical: it is the absence of an
-   application, not a failure to answer. */
-typedef size_t (*GufoHttpLivenessFn)(void* context, uint8_t* buf,
-                                     size_t buf_len);
-
 /* Called on the request's handler thread once a WebSocket upgrade completes,
    from within gufo_http_respond_websocket. */
 typedef void (*GufoWsHandlerFn)(void* context, GufoWsSession* session);
 
+/* Passed to gufo_api_server_start (gufo/api.h). */
 typedef struct GufoHttpServerConfig {
   const uint8_t* host;
   size_t host_len;
@@ -93,16 +66,6 @@ typedef struct GufoHttpServerConfig {
   int keep_alive;
   uint64_t keep_alive_idle_timeout_ms;
   size_t max_requests_per_connection;
-  GufoHttpHandlerFn handler;
-  void* handler_context;
-  GufoHttpDeviceLostFn device_lost;
-  void* device_lost_context;
-  /* Answers a health poll that arrives with the connection budget spent.
-     Mirrored field-for-field, in order, by the #[repr(C)]
-     GufoHttpServerConfig in src/protocol/http_server/src/lib.rs: the two
-     declarations must change together. */
-  GufoHttpLivenessFn liveness;
-  void* liveness_context;
   /* How long a client may leave a response unread, with every buffer full,
      before its connection fails and its handler's writes return 0. Any
      progress restarts it. 0 selects the transport's default, 120 s. */
@@ -112,12 +75,6 @@ typedef struct GufoHttpServerConfig {
 /* Returns 1 if host is a valid numeric IPv4 or IPv6 literal (with optional
    %<scope> on IPv6), 0 otherwise. */
 int gufo_http_is_listen_address(const uint8_t* host, size_t host_len);
-
-/* Binds and listens. Returns NULL on failure and passes an error message to
-   error_sink (if non-NULL). */
-GufoHttpServer* gufo_http_server_start(const GufoHttpServerConfig* config,
-                                       GufoHttpBytesSink error_sink,
-                                       void* error_context);
 
 /* Returns the bound port (useful when config->port == 0). */
 int gufo_http_server_port(const GufoHttpServer* server);

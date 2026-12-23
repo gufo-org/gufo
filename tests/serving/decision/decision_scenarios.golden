@@ -1,7 +1,7 @@
 === decision service ===
 provider's name:
   create root=plain projector=side.gguf context=77 options=0
-  service: id='fake-decider' multimodal=0 aliases= serves=000001
+  service: id='fake-decider' multimodal=0 aliases=
   error=''
   decide {"text":"caf\u00e9","n":[1,2.5,-0.0,1e300],"nested":{"a":null}}: {"model":"the runner's own","request":{"text":"café","n":[1,2.5,-0,1e+300],"nested":{"a":null}},"score":0.1,"third":0.3333333333333333}
   decide {"do":"refuse"}: refused 'questions: is required'
@@ -11,11 +11,11 @@ provider's name:
   decide {"do":"null"}: null
 runner's name:
   create root=plain projector=side.gguf context=77 options=0
-  service: id='runner-name' multimodal=1 aliases= serves=000010
+  service: id='runner-name' multimodal=1 aliases=
   error=''
 served name:
   create root=plain projector=side.gguf context=77 options=0
-  service: id='first' multimodal=1 aliases= serves=010000
+  service: id='first' multimodal=1 aliases=
   error=''
 another model:
   error='no decision provider claims models/plain'
@@ -59,13 +59,13 @@ a provider option:
   | [INFO] [loader] event=load_completed kind=decision elapsed_ms=N monotonic_us=N model=fake-decider context_tokens=8192 rss_mib=N host_available_mib=N
   | runner unloaded
   serves
-  service: id='fake-decider' multimodal=0 aliases= serves=000001
+  service: id='fake-decider' multimodal=0 aliases=
   decide {"q":1}: {"model":"the runner's own","request":{"q":1},"score":0.1,"third":0.3333333333333333}
 quiet:
   create root=plain projector= context=8192 options=0
   | runner unloaded
   serves
-  service: id='fake-decider' multimodal=0 aliases= serves=000001
+  service: id='fake-decider' multimodal=0 aliases=
   decide {"q":1}: {"model":"the runner's own","request":{"q":1},"score":0.1,"third":0.3333333333333333}
 a bad port:
   | Error: --port must be between 0 and 65535
@@ -80,7 +80,7 @@ plain:
   | [INFO] [loader] event=load_completed kind=decision elapsed_ms=N monotonic_us=N model=fake-decider context_tokens=8192 rss_mib=N host_available_mib=N
   | runner unloaded
   serves
-  service: id='fake-decider' multimodal=0 aliases= serves=000001
+  service: id='fake-decider' multimodal=0 aliases=
   decide {"q":1}: {"model":"the runner's own","request":{"q":1},"score":0.1,"third":0.3333333333333333}
 every option:
   create root=plain projector=side.gguf context=4096 options=0
@@ -89,7 +89,7 @@ every option:
   | [INFO] [loader] event=load_completed kind=decision elapsed_ms=N monotonic_us=N model=first context_tokens=4096 rss_mib=N host_available_mib=N
   | runner unloaded
   serves
-  service: id='first' multimodal=1 aliases=[second][third] serves=011000
+  service: id='first' multimodal=1 aliases=[second][third]
   decide {"q":1}: {"model":"the runner's own","request":{"q":1},"score":0.1,"third":0.3333333333333333}
 long names:
   create root=plain projector=side.gguf context=4096 options=0
@@ -98,7 +98,7 @@ long names:
   | [INFO] [loader] event=load_completed kind=decision elapsed_ms=N monotonic_us=N model=a-served-name-longer-than-an-inline-buffer context_tokens=4096 rss_mib=N host_available_mib=N
   | runner unloaded
   serves
-  service: id='a-served-name-longer-than-an-inline-buffer' multimodal=1 aliases=[an-alias-longer-than-an-inline-buffer] serves=000000
+  service: id='a-served-name-longer-than-an-inline-buffer' multimodal=1 aliases=[an-alias-longer-than-an-inline-buffer]
   decide {"q":1}: {"model":"the runner's own","request":{"q":1},"score":0.1,"third":0.3333333333333333}
 an empty served name:
   create root=plain projector=side.gguf context=4096 options=0
@@ -107,7 +107,7 @@ an empty served name:
   | [INFO] [loader] event=load_completed kind=decision elapsed_ms=N monotonic_us=N model=runner-name context_tokens=4096 rss_mib=N host_available_mib=N
   | runner unloaded
   serves
-  service: id='runner-name' multimodal=1 aliases=[second] serves=001010
+  service: id='runner-name' multimodal=1 aliases=[second]
   decide {"q":1}: {"model":"the runner's own","request":{"q":1},"score":0.1,"third":0.3333333333333333}
 runner's name:
   create root=plain projector= context=8192 options=0
@@ -116,7 +116,7 @@ runner's name:
   | [INFO] [loader] event=load_completed kind=decision elapsed_ms=N monotonic_us=N model=runner-name context_tokens=8192 rss_mib=N host_available_mib=N
   | runner unloaded
   serves
-  service: id='runner-name' multimodal=1 aliases= serves=000010
+  service: id='runner-name' multimodal=1 aliases=
   decide {"q":1}: {"model":"the runner's own","request":{"q":1},"score":0.1,"third":0.3333333333333333}
 another model:
   | [INFO] [gpu] event=queue_budget ...

@@ -30,9 +30,15 @@ public:
   /// Additional IDs accepted from requests; `model_id` stays primary in
   /// listings and responses (#957).
   [[nodiscard]] std::vector<std::string> model_aliases() const;
-  /// True for the primary ID or a configured alias.
-  [[nodiscard]] bool serves_model(std::string_view name) const;
   [[nodiscard]] bool multimodal() const { return multimodal_; }
+
+  /// The Rust service and the model, which the HTTP route uses.
+  [[nodiscard]] const GufoDecisionService* service() const noexcept {
+    return service_.get();
+  }
+  [[nodiscard]] ext::DecisionRunner* runner() const noexcept {
+    return runner_.get();
+  }
 
   /// Answers one request once no other runs. Throws std::invalid_argument
   /// for rejected requests.

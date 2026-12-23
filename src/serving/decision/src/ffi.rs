@@ -14,6 +14,12 @@ pub struct GufoDecisionService {
     service: Service,
 }
 
+impl GufoDecisionService {
+    pub fn service(&self) -> &Service {
+        &self.service
+    }
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct GufoDecisionLaunch {
@@ -105,20 +111,6 @@ pub unsafe extern "C" fn gufo_decision_service_aliases(
     unsafe { with(service, call) }
 }
 
-/// Whether a request may ask for the model `name`.
-///
-/// # Safety
-/// `service` is null or live, and `name` valid for the call.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_decision_service_serves(
-    service: *const GufoDecisionService,
-    name: GufoServeBytes,
-) -> bool {
-    // SAFETY: as the caller guarantees.
-    unsafe { with(service, |service| Some(service.names().serves(name.get()?))) }
-}
-
 /// Calls `decide` on this thread once no other request runs.
 ///
 /// # Safety
@@ -201,8 +193,6 @@ mod tests {
             assert!(gufo_decision_service_new(null(), 0, broken).is_null());
             assert!(!gufo_decision_service_run(null(), Some(count), context));
             let service = gufo_decision_service_new(null(), 0, GufoServeBytes::new(b"m\xff"));
-            assert!(gufo_decision_service_serves(service, GufoServeBytes::new(b"m\xff")));
-            assert!(!gufo_decision_service_serves(service, broken));
             assert!(!gufo_decision_service_run(service, None, context));
             assert!(!gufo_decision_service_model_id(service, None, null_mut()));
             assert!(!gufo_decision_service_aliases(service, None, null_mut()));

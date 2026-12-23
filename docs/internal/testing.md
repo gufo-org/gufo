@@ -292,6 +292,13 @@ failure, the call order and the entry points, and `http_client_golden_test`
 covers their downloads. The module flows stay with
 `extension_module_cli_test`.
 
+`http_replies_test` sends every HTTP path with every method to each kind of
+server, with recording runners, and compares the whole replies, the log lines
+and the trace with `tests/serving/api/http_replies.golden`. It also covers
+requests the transport refuses and connection reuse. Run it with `--record` to
+print a new recording after an intended change, and list the changed replies in
+the pull request.
+
 The four request tests below replaced comparisons with frozen copies of the
 C++ handlers the Rust decoders replaced. Each pins, in
 `tests/serving/api/<test>_expected.inc`, the outcome of each fixed edge body
@@ -306,8 +313,8 @@ the pull request. When only the digest differs, run the test with `--dump` on
 both trees and compare the output to find the body.
 
 `embedding_request_test` checks the Rust embeddings request decoder
-(`src/protocol/embedding_request`) through its C++ caller in
-`src/serving/api/embeddings_api.cpp`, with a recording runner, with and
+(`src/protocol/embedding_request`) through the `/v1/embeddings` route
+(`src/serving/api/router`), with a recording runner, with and
 without checkpoint prompts. An accepted edge body pins its log line (model,
 inputs, tokens, dimensions, encoding and shape), the first embedding value,
 and the inputs and options the runner received. Bodies come from a seeded

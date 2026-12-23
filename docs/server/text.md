@@ -21,6 +21,7 @@ Anthropic Messages, plain completions and the token tools.
 | `logprobs`, `top_logprobs` | See [log probabilities](#log-probabilities). |
 | `reasoning_effort`, `chat_template_kwargs`, `reasoning_budget_tokens` | See [reasoning](#reasoning). |
 | `lora` | Adapter selection; see [LoRA and steering](../lora.md). |
+| `reasoning`, `include` | Ignored. They belong to [Responses](#responses); set the effort here with `reasoning_effort`. |
 
 `logprobs: false`, an empty `logit_bias`, `response_format: {"type":"text"}`
 and `modalities: ["text"]` are accepted. Token biases and audio output return

@@ -2182,9 +2182,10 @@ capabilities ask for. A `duration`, given or taken from the video, is at most th
 `/v1/reranking`, `/rerank` and `/reranking` (the routes llama-server serves
 and llama-swap forwards) and Cohere's `/v2/rerank` (which vLLM also serves, and
 where Cohere's SDK v2, LangChain's and LlamaIndex's `CohereRerank` and
-LiteLLM's `cohere/` provider post) share one handler, `HandleRerankApiRequest`,
-which the server calls before the route table so that a rerank-only server
-needs no text backend and the llama-server stubs do not shadow it. Without a
+LiteLLM's `cohere/` provider post) share one handler in
+`src/serving/api/router/src/rerank.rs`. The router registers it only when the
+server has a rerank service, so a rerank-only server needs no text backend and
+the llama-server stubs do not shadow it. Without a
 rerank service, a text server keeps the stubs and answers 501, and other
 servers answer 404. The in-tree model is
 [Qwen3-Reranker 0.6B](models/qwen3-reranker-0.6b/README.md)
@@ -2273,10 +2274,10 @@ for byte.
 
 The embedding service owns its own registry, built in the `gufo-embed` crate
 (`src/serving/embed/src/metrics.rs`) when the service is
-constructed, and records at `EmbeddingService::EmbedInputs`, so HTTP requests
-and extension callers count alike. The counters cover calls that reach the
-service. The readiness and device-lost gates (503) in `HttpServer` and the
-handler's 400 rejections of a malformed request body run before the service,
+constructed, and records in `Service::run`, which every request goes through.
+The counters cover calls that reach the
+service. The readiness and device-lost gates (503) and the
+route's 400 rejections of a malformed request body run before the service,
 so those answers count nowhere. A call counts once, as `ok`, `invalid`, `error`,
 `cancelled` or `device_lost`. `invalid` covers the 400-class statuses
 `kInputTooLong`, `kInvalidInput`, `kInvalidAudioInput` and
@@ -2691,6 +2692,8 @@ lazily in the worker. Control characters are escaped in log lines.
 - `http_server_test`: transport framing, compatibility validation,
   sampling forwarding, request logs at the default and debug tiers, and streaming
   failures without loading a model.
+- `http_replies_test`: the whole reply of every HTTP route, for each method and
+  kind of server, with its log lines and trace, against a recording.
 - `serve_cli_test`: executable help, argument wiring and rejected configurations,
   including that `--log-level` and `-v` change the emitted log rather than only
   parsing.

@@ -4,6 +4,7 @@
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
+mod application;
 mod bridge;
 mod connection;
 mod forwarded;
@@ -20,14 +21,14 @@ use bytes::Bytes;
 use gufo_ffi::{guard, guard_or, input};
 use http::{HeaderName, HeaderValue};
 
-pub use bridge::{GufoHttpCancel, GufoHttpResponder, GufoHttpStream};
+pub use application::{Application, BoxError, Exchange, HandlerRequest, Reply, ReplyFuture};
+pub use bridge::{GufoHttpCancel, GufoHttpResponder, GufoHttpStream, ResponseBody};
 pub use listener::GufoHttpServer;
 pub use loading::GufoLoadingResponder;
 pub use websocket::GufoWsSession;
 
 use bridge::HeartbeatCallback;
-use connection::{ConnectionOptions, HandlerCallback};
-use listener::{DeviceLostCallback, LivenessCallback};
+use connection::ConnectionOptions;
 use websocket::WsHandlerCallback;
 
 #[repr(C)]
@@ -55,21 +56,13 @@ pub struct GufoHttpRequestView {
     pub client_addr: GufoHttpSliceView,
     pub http11: c_int,
     pub cancel: *const GufoHttpCancel,
-    /// Nonzero when the transport refused the request before reading it
-    /// whole: the HTTP status (400, 413, 431 or 500) to answer with. The body
-    /// is then empty and the connection closes after the response.
-    pub rejection: c_int,
+    /// The request's number, which its ID, logs and trace carry.
+    pub id: u64,
 }
 
 pub type GufoHttpBytesSink = Option<extern "C" fn(*mut c_void, *const u8, usize)>;
 pub type GufoHttpHandlerFn =
     Option<extern "C" fn(*mut c_void, *const GufoHttpRequestView, *mut GufoHttpResponder)>;
-pub type GufoHttpDeviceLostFn = Option<extern "C" fn(*mut c_void) -> c_int>;
-/// Writes a whole health answer - status line, headers and body - into the
-/// transport's buffer and returns its byte count, or 0 having written nothing.
-/// The count is a length rather than a code, so 0 is the only way to say "no
-/// answer"; see `liveness` below.
-pub type GufoHttpLivenessFn = Option<extern "C" fn(*mut c_void, *mut u8, usize) -> usize>;
 pub type GufoWsHandlerFn = Option<extern "C" fn(*mut c_void, *mut GufoWsSession)>;
 
 #[repr(C)]
@@ -83,18 +76,6 @@ pub struct GufoHttpServerConfig {
     pub keep_alive: c_int,
     pub keep_alive_idle_timeout_ms: u64,
     pub max_requests_per_connection: usize,
-    pub handler: GufoHttpHandlerFn,
-    pub handler_context: *mut c_void,
-    pub device_lost: GufoHttpDeviceLostFn,
-    pub device_lost_context: *mut c_void,
-    /// Answers a health poll that arrives with the connection budget spent,
-    /// where no request slot exists to dispatch through. Appended last and
-    /// field-for-field ordered with `GufoHttpServerConfig` in
-    /// `include/gufo/http_server.h`: the two declarations change together.
-    /// Absent is not the same as unanswered - with no callback the transport
-    /// keeps its ordinary refusal byte-identical.
-    pub liveness: GufoHttpLivenessFn,
-    pub liveness_context: *mut c_void,
     /// How long a client may leave a response unread, with every buffer full,
     /// before its connection fails; 0 for the transport's 120 s.
     pub write_stall_timeout_ms: u64,
@@ -152,69 +133,38 @@ pub unsafe extern "C" fn gufo_http_is_listen_address(host: *const u8, host_len: 
     })
 }
 
-/// # Safety
-/// `config` must point to a valid `GufoHttpServerConfig` for the duration of
-/// this call.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_http_server_start(
-    config: *const GufoHttpServerConfig,
-    error_sink: GufoHttpBytesSink,
-    error_context: *mut c_void,
-) -> *mut GufoHttpServer {
-    guard(std::ptr::null_mut(), || {
-        if config.is_null() {
-            emit_bytes(error_sink, error_context, b"null server config");
-            return std::ptr::null_mut();
-        }
-        // SAFETY: caller guarantees `config` is non-null and valid.
-        let cfg = unsafe { &*config };
-        // SAFETY: caller guarantees `cfg.host` is valid for `cfg.host_len`.
-        let Some(host_bytes) = (unsafe { input(cfg.host, cfg.host_len) }) else {
-            emit_bytes(error_sink, error_context, b"invalid host pointer");
-            return std::ptr::null_mut();
-        };
-        let Ok(host) = std::str::from_utf8(host_bytes) else {
-            emit_bytes(error_sink, error_context, b"host is not valid UTF-8");
-            return std::ptr::null_mut();
-        };
-        let Some(handler_fn) = cfg.handler else {
-            emit_bytes(error_sink, error_context, b"missing request handler");
-            return std::ptr::null_mut();
-        };
+impl GufoHttpServer {
+    /// Binds and listens as `config` asks; the error is the message to show.
+    ///
+    /// # Safety
+    /// `config.host` must be valid for `config.host_len` bytes.
+    #[allow(unsafe_code)]
+    pub unsafe fn with_application(
+        config: &GufoHttpServerConfig,
+        application: Arc<dyn Application>,
+    ) -> Result<Self, String> {
+        // SAFETY: the caller guarantees `host` is valid for `host_len` bytes.
+        let host = unsafe { input(config.host, config.host_len) }.ok_or("invalid host pointer")?;
+        let host = std::str::from_utf8(host).map_err(|_| "host is not valid UTF-8")?;
         let options = ConnectionOptions {
-            max_request_body_bytes: cfg.max_request_body_bytes,
-            max_connections: cfg.max_connections.max(1),
-            sse_heartbeat_interval: Duration::from_millis(cfg.sse_heartbeat_interval_ms),
-            keep_alive: cfg.keep_alive != 0,
-            keep_alive_idle_timeout: Duration::from_millis(cfg.keep_alive_idle_timeout_ms),
-            max_requests_per_connection: cfg.max_requests_per_connection.max(1),
-            write_stall_timeout: match cfg.write_stall_timeout_ms {
+            max_request_body_bytes: config.max_request_body_bytes,
+            max_connections: config.max_connections.max(1),
+            sse_heartbeat_interval: Duration::from_millis(config.sse_heartbeat_interval_ms),
+            keep_alive: config.keep_alive != 0,
+            keep_alive_idle_timeout: Duration::from_millis(config.keep_alive_idle_timeout_ms),
+            max_requests_per_connection: config.max_requests_per_connection.max(1),
+            write_stall_timeout: match config.write_stall_timeout_ms {
                 0 => connection::STALL_TIMEOUT,
                 ms => Duration::from_millis(ms),
             },
-            handler: Arc::new(HandlerCallback {
-                func: handler_fn,
-                ctx: cfg.handler_context as usize,
-            }),
+            application,
         };
-        let device_lost = cfg
-            .device_lost
-            .map(|func| DeviceLostCallback { func, ctx: cfg.device_lost_context as usize });
-        let liveness =
-            cfg.liveness.map(|func| LivenessCallback { func, ctx: cfg.liveness_context as usize });
-        match GufoHttpServer::start(host, cfg.port, options, device_lost, liveness) {
-            Ok(server) => Box::into_raw(Box::new(server)),
-            Err(err) => {
-                emit_bytes(error_sink, error_context, err.as_bytes());
-                std::ptr::null_mut()
-            }
-        }
-    })
+        Self::start(host, config.port, options)
+    }
 }
 
 /// # Safety
-/// `server` must be a valid pointer returned by `gufo_http_server_start`.
+/// `server` must be a valid pointer returned by `gufo_api_server_start`.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gufo_http_server_port(server: *const GufoHttpServer) -> c_int {
@@ -228,7 +178,7 @@ pub unsafe extern "C" fn gufo_http_server_port(server: *const GufoHttpServer) ->
 }
 
 /// # Safety
-/// `server` must be a valid pointer returned by `gufo_http_server_start`.
+/// `server` must be a valid pointer returned by `gufo_api_server_start`.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gufo_http_server_run(server: *mut GufoHttpServer) -> c_int {
@@ -245,7 +195,7 @@ pub unsafe extern "C" fn gufo_http_server_run(server: *mut GufoHttpServer) -> c_
 }
 
 /// # Safety
-/// `server` must be null or a valid pointer returned by `gufo_http_server_start`.
+/// `server` must be null or a valid pointer returned by `gufo_api_server_start`.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gufo_http_server_stop(server: *mut GufoHttpServer) {
@@ -259,7 +209,7 @@ pub unsafe extern "C" fn gufo_http_server_stop(server: *mut GufoHttpServer) {
 
 gufo_ffi::export_free! {
     /// Frees a handle; null is a no-op.
-    /// `handle` comes from `gufo_http_server_start`.
+    /// `handle` comes from `gufo_api_server_start`.
     gufo_http_server_free(GufoHttpServer)
 }
 

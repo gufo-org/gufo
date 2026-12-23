@@ -42,7 +42,7 @@ impl GufoHttpCancel {
 
 /// Optional callback invoked when the Rust stream emits an SSE heartbeat ping
 /// (used by `--trace` to record the ping bytes).
-pub(crate) struct HeartbeatCallback {
+pub struct HeartbeatCallback {
     func: extern "C" fn(*mut std::ffi::c_void, *const u8, usize),
     ctx: usize,
 }
@@ -63,7 +63,7 @@ impl HeartbeatCallback {
 /// Error returned from `ResponseBody::poll_frame` when a streaming response
 /// fails mid-stream and must remain unterminated (e.g. raw PCM audio).
 #[derive(Debug)]
-pub(crate) struct StreamAbortError;
+pub struct StreamAbortError;
 
 impl fmt::Display for StreamAbortError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -73,14 +73,14 @@ impl fmt::Display for StreamAbortError {
 
 impl std::error::Error for StreamAbortError {}
 
-pub(crate) enum StreamItem {
+pub enum StreamItem {
     Chunk(Bytes),
     /// `true` = normal EOF (send terminating chunk); `false` = abort without
     /// terminating chunk.
     End(bool),
 }
 
-pub(crate) enum ResponseBody {
+pub enum ResponseBody {
     Empty,
     Full(Option<Bytes>),
     Stream {
@@ -249,7 +249,8 @@ impl GufoHttpResponder {
         self.tx.is_none()
     }
 
-    pub(crate) fn respond_buffered(
+    /// Sends the whole response; false when the client has left.
+    pub fn respond_buffered(
         &mut self,
         status: u16,
         headers: Vec<(HeaderName, HeaderValue)>,

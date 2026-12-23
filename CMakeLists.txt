@@ -775,10 +775,9 @@ add_library(gufo_http STATIC
   src/serving/api/audio_asr_api.cpp
   src/serving/audio/cpp/audio_service.cpp
   src/serving/audio/cpp/asr_service.cpp
-  src/serving/api/embeddings_api.cpp
+  src/serving/api/model_service_host.cpp
   src/serving/embed/cpp/embed_service.cpp
   src/serving/embed/cpp/embedding_service.cpp
-  src/serving/api/rerank_api.cpp
   src/serving/embed/cpp/rerank_service.cpp
   src/serving/api/media_api.cpp
   src/serving/media/media_service/cpp/media_jobs.cpp
@@ -1523,6 +1522,15 @@ endfunction()
     add_test(NAME video_jobs_scenario_test COMMAND video_jobs_scenario_test)
     set_tests_properties(video_jobs_scenario_test PROPERTIES
       LABELS "cpu;server;video;minimax-h3;queue;cancellation;correctness")
+
+    # Its video server needs the MiniMax H3 provider.
+    gufo_add_test(http_replies_test
+      SOURCES tests/serving/api/http_replies_test.cpp
+      LIBS gufo_http ${gufo_minimax_h3_test_libraries}
+      LABELS cpu server http correctness
+      TIMEOUT 60)
+    target_compile_definitions(http_replies_test PRIVATE
+      GUFO_HTTP_REPLIES="${PROJECT_SOURCE_DIR}/tests/serving/api/http_replies.golden")
 
     add_executable(video_api_test
       tests/serving/api/video_api_test.cpp

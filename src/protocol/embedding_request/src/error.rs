@@ -1,7 +1,6 @@
 //! The rejection the C++ decoder answered with, and the other failures.
 
-/// A rejected request, as `Error(status, message, code)` in
-/// src/serving/api/embeddings_api.cpp answers it.
+/// A rejected request, as src/serving/api/router/src/embeddings.rs answers it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rejection {
     pub status: i32,

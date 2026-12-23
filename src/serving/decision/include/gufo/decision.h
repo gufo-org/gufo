@@ -31,9 +31,6 @@ bool gufo_decision_service_model_id(const GufoDecisionService* service,
 /* Writes each alias in one call; false after an internal failure. */
 bool gufo_decision_service_aliases(const GufoDecisionService* service,
                                    GufoServeWriteFn write, void* write_ctx);
-/* Whether a request may ask for the model `name`. */
-bool gufo_decision_service_serves(const GufoDecisionService* service,
-                                  GufoServeBytes name);
 
 /* Calls `decide` on this thread once no other request runs. `decide` is
  * noexcept. False: it was not called, after an internal failure. */

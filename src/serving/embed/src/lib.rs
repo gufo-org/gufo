@@ -20,6 +20,7 @@ mod request;
 mod service;
 
 pub use capability::Capability;
+pub use ffi::GufoEmbedService;
 pub use launch::{LaunchConfig, launch};
 pub use prompts::Prompts;
 pub use request::{Outcome, Parts, Raised, Report, Request, RunnerOutcome};
