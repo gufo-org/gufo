@@ -223,6 +223,9 @@ none: a tag's objects must not become `main`'s newest cache.
   scripts and procedural macros: every run compiles them. If sccache cannot
   compile two test files at the start, Cargo runs without it. Release builds do not
   use it.
+  When the Loom runtime is not cached, `tools/ci/loom_libdrm.py` fetches the
+  libdrm archive hrx-system pins with git, because gitlab.freedesktop.org
+  refuses archive downloads to CI at times. The bytes and hash check are the same.
 - **The Arch Linux package check** (`arch-package.yml`) compiles the source as
   `gufo-<version>/`, and that path is part of every compiler cache key, so a
   release PR misses entries built as any other version. Nightly and after each
