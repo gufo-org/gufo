@@ -615,6 +615,16 @@ fn a_resampled_tone_keeps_its_pitch_and_level() {
 }
 
 #[test]
+fn resampling_mirrors_both_ends() {
+    let output = resample(vec![0.5, -0.25, 0.75, 0.0, -1.0, 0.25], 24_000, 16_000);
+    let expected = [-0.17015386, 0.5475233, -0.17376901, -0.42413327];
+    assert_eq!(output.len(), expected.len());
+    for (actual, expected) in output.iter().zip(expected) {
+        assert!((actual - expected).abs() < 1e-6, "{output:?}");
+    }
+}
+
+#[test]
 fn pcm16_keeps_every_value_a_float_can() {
     assert_eq!(pcm::decode(&[0, 0x80, 0xff, 0x7f, 1]), [-1.0, 32767.0 / 32768.0]);
     let encoded = pcm::encode(&[-2.0, -1.0, 0.0, 0.5, 1.0, 2.0]).unwrap();
@@ -684,8 +694,8 @@ fn a_turn_starts_with_speech_and_ends_after_silence() {
     assert!(matches!(stop[0].kind, EventKind::Stopped { voiced_ms } if voiced_ms >= 400));
     assert!((43_200..=43_680).contains(&stop[0].sample));
     assert!(!detector.speaking());
-    // A 60 ms click starts nothing; 140 ms of speech is too little for a turn.
-    assert!(detector.push(&[sound(0.06, true), sound(0.5, false)].concat()).is_empty());
+    // An 80 ms click starts nothing; 140 ms of speech is too little for a turn.
+    assert!(detector.push(&[sound(0.08, true), sound(0.5, false)].concat()).is_empty());
     let burst = detector.push(&[sound(0.14, true), sound(0.5, false)].concat());
     assert_eq!(burst.len(), 2);
     assert!(matches!(burst[1].kind,

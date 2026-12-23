@@ -1088,6 +1088,8 @@ private:
     const auto outcome = Fakes().Next("voice." + what);
     if (outcome == "throw")
       throw std::runtime_error("scripted " + what + " throw");
+    if (outcome == "throw other")
+      throw 42;
     if (outcome == "fail")
       *error = "scripted " + what + " failure";
     return outcome == "ok";
@@ -1837,13 +1839,14 @@ void VoiceChecks() {
   {
     // A reply that throws fails alone. The C++ session ended the server here.
     auto s = session();
-    Queue("voice.respond", {"throw"});
-    for (int i = 0; i < 2; ++i) {
+    Queue("voice.respond", {"throw", "throw other"});
+    for (int i = 0; i < 3; ++i) {
       s->Send(respond);
       s->Until("response.done");
     }
     s->Close();
     assert(lines({"response.done", "scripted respond throw"}) == 1);
+    assert(lines({"response.done", "internal error"}) == 1);
     assert(lines({"response.done", R"(\"status\":\"completed\")"}) == 1);
   }
 }
