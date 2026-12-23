@@ -55,4 +55,22 @@ static iree_status_t loom_text_embed_wait_for_images(
   }
 }
 
+// Lets started device work end before the projector is freed, for up to about
+// ten seconds. Loom publishes features when it submits them, so the last
+// request can be gone while the device's completion still points here.
+static void loom_text_embed_stop_images(
+    loom_serve_text_media_projector_t* projector,
+    loom_service_finite_component_t* image) {
+  for (int i = 0;
+       i < 100000 && loom_serve_text_media_projector_is_pending(projector);
+       ++i) {
+    bool progress = false;
+    iree_status_ignore(loom_serve_text_media_projector_advance(
+        projector, LOOM_RUNTIME_SERVICE_FLAG_STOPPING, &progress));
+    loom_service_finite_component_advance(image, false);
+    if (!progress)
+      loom_text_embed_pause(100);
+  }
+}
+
 #endif  // GUFO_LOOM_IMAGE_WAIT_H

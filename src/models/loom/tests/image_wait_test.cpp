@@ -23,6 +23,8 @@ iree_status_t iree_make_status(iree_status_t code, const char*) {
 bool iree_status_is_ok(iree_status_t status) {
   return status == kOk;
 }
+void iree_status_ignore(iree_status_t) {}
+constexpr int LOOM_RUNTIME_SERVICE_FLAG_STOPPING = 1;
 
 struct loom_serve_text_input_t {
   iree_host_size_t images = 0;
@@ -59,6 +61,11 @@ iree_status_t loom_serve_text_media_request_take_status(
 bool loom_serve_text_media_projector_borrows(
     const loom_serve_text_media_projector_t* projector,
     const loom_serve_text_media_request_t*) {
+  return projector->worker_turns > 0;
+}
+
+bool loom_serve_text_media_projector_is_pending(
+    const loom_serve_text_media_projector_t* projector) {
   return projector->worker_turns > 0;
 }
 
@@ -174,6 +181,19 @@ void WaitAfterDeviceFailure() {
   active = nullptr;
 }
 
+void StopWithWorkLeft(const char* name, bool device_fails) {
+  loom_serve_text_media_projector_t projector;
+  projector.device_fails = device_fails;
+  projector.worker_turns = 3;
+  loom_serve_text_media_request_t request;
+  loom_service_finite_component_t component;
+  current = &request;
+  loom_text_embed_stop_images(&projector, &component);
+  current = nullptr;
+  CHECK(projector.worker_turns == 0, name << ": freed with work left");
+  CHECK(projector.turns == 3, name << ": " << projector.turns << " turns");
+}
+
 }  // namespace
 
 int main() {
@@ -183,6 +203,8 @@ int main() {
   Wait("every image retained", 2, 2, false, kOk, 0);
   Wait("an image that cannot be decoded", 1, 0, true, kDecodeFailed, 1);
   WaitAfterDeviceFailure();
+  StopWithWorkLeft("stopped during an image", false);
+  StopWithWorkLeft("stopped during an image that fails", true);
   if (failures == 0)
     std::cout << "loom image wait: ok\n";
   return failures == 0 ? 0 : 1;
