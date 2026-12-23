@@ -32,62 +32,6 @@ private:
   std::mutex mutex_;
 };
 
-GufoEmbedOutcome OutcomeOf(RerankStatus status) {
-  switch (status) {
-    case RerankStatus::kOk:
-      return GUFO_EMBED_OK;
-    case RerankStatus::kCancelled:
-      return GUFO_EMBED_CANCELLED;
-    case RerankStatus::kInputTooLong:
-    case RerankStatus::kInvalidInput:
-    case RerankStatus::kUnsupportedInput:
-      return GUFO_EMBED_INVALID;
-    case RerankStatus::kFailed:
-      return GUFO_EMBED_FAILED;
-    case RerankStatus::kDeviceLost:
-      return GUFO_EMBED_DEVICE_LOST;
-  }
-  return GUFO_EMBED_FAILED;
-}
-
-class RerankCall : public EmbedCall {
-public:
-  RerankCall(ext::RerankRunner* runner, const RerankInput& query,
-             std::span<const RerankInput> documents,
-             const RerankRequestOptions& request,
-             const std::function<bool()>& is_cancelled, RerankScores* scores,
-             std::string* error)
-      : EmbedCall(is_cancelled, error),
-        runner_(runner),
-        query_(query),
-        documents_(documents),
-        request_(request),
-        scores_(scores) {}
-
-  void Run(GufoEmbedReport* report) override {
-    status = runner_->Rerank(query_, documents_, is_cancelled, scores_, error,
-                             request_);
-    vector_ = {scores_->scores.data(), scores_->scores.size()};
-    *report = {.outcome = OutcomeOf(status),
-               .device_lost = runner_->device_lost(),
-               .queue_ms = -1.0,
-               .token_counts = scores_->token_counts.data(),
-               .token_count_count = scores_->token_counts.size(),
-               .vectors = &vector_,
-               .vector_count = 1};
-  }
-
-  RerankStatus status{RerankStatus::kFailed};
-
-private:
-  ext::RerankRunner* runner_;
-  const RerankInput& query_;
-  std::span<const RerankInput> documents_;
-  const RerankRequestOptions& request_;
-  RerankScores* scores_;
-  GufoEmbedFloats vector_{};
-};
-
 /// Opens the runner into `runner` and starts the service around it.
 EmbedServiceHandle Start(const RerankServiceOptions& options,
                          std::unique_ptr<ext::RerankRunner>* runner) {
@@ -176,10 +120,6 @@ std::string RerankService::model_id() const {
   return service_.Text(GUFO_EMBED_TEXT_MODEL_ID);
 }
 
-bool RerankService::serves_model(std::string_view name) const {
-  return service_.Serves(name);
-}
-
 std::vector<std::string> RerankService::model_aliases() const {
   return service_.Aliases();
 }
@@ -190,33 +130,6 @@ std::string_view RerankService::backend_name() const {
 
 std::string RerankService::RenderMetrics() const {
   return service_.Text(GUFO_EMBED_TEXT_METRICS);
-}
-
-RerankStatus RerankService::Rerank(const RerankInput& query,
-                                   std::span<const RerankInput> documents,
-                                   const std::function<bool()>& is_cancelled,
-                                   RerankScores* scores, std::string* error,
-                                   const RerankRequestOptions& request) {
-  *scores = {};
-  GufoEmbedRequest counts{};
-  counts.inputs = documents.size();
-  RerankCall call(runner_.get(), query, documents, request, is_cancelled,
-                  scores, error);
-  switch (service_.Run(counts, call)) {
-    case GUFO_EMBED_OK:
-      return RerankStatus::kOk;
-    case GUFO_EMBED_CANCELLED:
-      return RerankStatus::kCancelled;
-    case GUFO_EMBED_INVALID:
-      return call.status;
-    case GUFO_EMBED_DEVICE_LOST:
-      return RerankStatus::kDeviceLost;
-    case GUFO_EMBED_FAILED:
-    case GUFO_EMBED_RAISED:
-    case GUFO_EMBED_INTERNAL:
-      break;
-  }
-  return RerankStatus::kFailed;
 }
 
 }  // namespace gufo::server

@@ -20,10 +20,6 @@ bool EmbedServiceHandle::device_lost() const noexcept {
   return gufo_embed_service_device_lost(service_.get());
 }
 
-bool EmbedServiceHandle::Serves(std::string_view name) const {
-  return gufo_embed_service_serves(service_.get(), ServeBytes(name));
-}
-
 std::string EmbedServiceHandle::Text(GufoEmbedText text) const {
   ServeSink sink;
   sink.Check(
@@ -36,44 +32,6 @@ std::vector<std::string> EmbedServiceHandle::Aliases() const {
   sink.Check(
       gufo_embed_service_aliases(service_.get(), ServeSink::Write, &sink));
   return std::move(sink.items);
-}
-
-std::optional<std::string> EmbedServiceHandle::Prompt(
-    std::string_view name) const {
-  ServeSink sink;
-  const bool found = gufo_embed_service_prompt(service_.get(), ServeBytes(name),
-                                               ServeSink::Write, &sink);
-  sink.failure.Rethrow();
-  if (!found)
-    return std::nullopt;
-  return std::move(sink.items.at(0));
-}
-
-GufoEmbedOutcome EmbedServiceHandle::Run(GufoEmbedRequest request,
-                                         EmbedCall& call) const {
-  request.context = &call;
-  request.cancelled = [](void* context) noexcept -> int {
-    return core::ffi::Call<EmbedCall>(context, -1, [](EmbedCall& call) {
-      return call.is_cancelled && call.is_cancelled() ? 1 : 0;
-    });
-  };
-  request.run = [](void* context, GufoEmbedReport* report) noexcept -> bool {
-    return core::ffi::Call<EmbedCall>(context, false, [&](EmbedCall& call) {
-      call.Run(report);
-      return true;
-    });
-  };
-  request.set_error = [](void* context, GufoServeBytes message) noexcept {
-    core::ffi::Call<EmbedCall>(context, [&](EmbedCall& call) {
-      if (call.error != nullptr)
-        *call.error = ServeText(message);
-    });
-  };
-  const auto outcome = gufo_embed_service_run(service_.get(), &request);
-  call.failure.Rethrow();
-  if (outcome == GUFO_EMBED_RAISED || outcome == GUFO_EMBED_INTERNAL)
-    throw std::logic_error("Rust embed service failed internally");
-  return outcome;
 }
 
 }  // namespace gufo::server

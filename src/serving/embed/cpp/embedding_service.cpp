@@ -34,63 +34,6 @@ private:
   std::mutex mutex_;
 };
 
-GufoEmbedOutcome OutcomeOf(EmbeddingStatus status) {
-  switch (status) {
-    case EmbeddingStatus::kOk:
-      return GUFO_EMBED_OK;
-    case EmbeddingStatus::kCancelled:
-      return GUFO_EMBED_CANCELLED;
-    case EmbeddingStatus::kInputTooLong:
-    case EmbeddingStatus::kInvalidInput:
-    case EmbeddingStatus::kInvalidAudioInput:
-    case EmbeddingStatus::kInvalidVideoInput:
-      return GUFO_EMBED_INVALID;
-    case EmbeddingStatus::kFailed:
-      return GUFO_EMBED_FAILED;
-    case EmbeddingStatus::kDeviceLost:
-      return GUFO_EMBED_DEVICE_LOST;
-  }
-  return GUFO_EMBED_FAILED;
-}
-
-class EmbeddingCall : public EmbedCall {
-public:
-  EmbeddingCall(ext::EmbeddingRunner* runner,
-                const std::vector<EmbeddingInput>& inputs,
-                const EmbeddingRequestOptions& request,
-                const std::function<bool()>& is_cancelled,
-                EmbeddingBatch* batch, std::string* error)
-      : EmbedCall(is_cancelled, error),
-        runner_(runner),
-        inputs_(inputs),
-        request_(request),
-        batch_(batch) {}
-
-  void Run(GufoEmbedReport* report) override {
-    status =
-        runner_->EmbedInputs(inputs_, is_cancelled, batch_, error, request_);
-    vectors_.reserve(batch_->embeddings.size());
-    for (const auto& values : batch_->embeddings)
-      vectors_.push_back({values.data(), values.size()});
-    *report = {.outcome = OutcomeOf(status),
-               .device_lost = runner_->device_lost(),
-               .queue_ms = batch_->queue_ms,
-               .token_counts = batch_->token_counts.data(),
-               .token_count_count = batch_->token_counts.size(),
-               .vectors = vectors_.data(),
-               .vector_count = vectors_.size()};
-  }
-
-  EmbeddingStatus status{EmbeddingStatus::kFailed};
-
-private:
-  ext::EmbeddingRunner* runner_;
-  const std::vector<EmbeddingInput>& inputs_;
-  const EmbeddingRequestOptions& request_;
-  EmbeddingBatch* batch_;
-  std::vector<GufoEmbedFloats> vectors_;
-};
-
 /// Opens the runner into `runner` and starts the service around it.
 EmbedServiceHandle Start(const EmbeddingServiceOptions& options,
                          std::unique_ptr<ext::EmbeddingRunner>* runner) {
@@ -192,10 +135,6 @@ std::string EmbeddingService::model_id() const {
   return service_.Text(GUFO_EMBED_TEXT_MODEL_ID);
 }
 
-bool EmbeddingService::serves_model(std::string_view name) const {
-  return service_.Serves(name);
-}
-
 std::vector<std::string> EmbeddingService::model_aliases() const {
   return service_.Aliases();
 }
@@ -208,75 +147,8 @@ std::string_view EmbeddingService::backend_name() const {
 #endif
 }
 
-std::optional<std::string> EmbeddingService::prompt(
-    std::string_view name) const {
-  return service_.Prompt(name);
-}
-
-std::string EmbeddingService::default_prompt_name() const {
-  return service_.Text(GUFO_EMBED_TEXT_DEFAULT_PROMPT_NAME);
-}
-
 std::string EmbeddingService::RenderMetrics() const {
   return service_.Text(GUFO_EMBED_TEXT_METRICS);
-}
-
-EmbeddingStatus EmbeddingService::Embed(
-    const std::vector<std::string>& texts,
-    const std::function<bool()>& is_cancelled, EmbeddingBatch* batch,
-    std::string* error) {
-  std::vector<EmbeddingInput> inputs;
-  inputs.reserve(texts.size());
-  for (const auto& text : texts) {
-    inputs.push_back({{{EmbeddingPart::Type::kText, text}}});
-  }
-  return EmbedInputs(inputs, is_cancelled, batch, error);
-}
-
-EmbeddingStatus EmbeddingService::EmbedInputs(
-    const std::vector<EmbeddingInput>& inputs,
-    const std::function<bool()>& is_cancelled, EmbeddingBatch* batch,
-    std::string* error, const EmbeddingRequestOptions& request,
-    std::size_t truncate_to) {
-  *batch = {};
-  GufoEmbedRequest counts{};
-  counts.inputs = inputs.size();
-  counts.truncate_to = truncate_to;
-  for (const auto& input : inputs) {
-    for (const auto& part : input.content) {
-      switch (part.type) {
-        case EmbeddingPart::Type::kText:
-          ++counts.text_parts;
-          break;
-        case EmbeddingPart::Type::kImage:
-          ++counts.image_parts;
-          break;
-        case EmbeddingPart::Type::kAudio:
-          ++counts.audio_parts;
-          break;
-        case EmbeddingPart::Type::kVideo:
-          ++counts.video_parts;
-          break;
-      }
-    }
-  }
-  EmbeddingCall call(runner_.get(), inputs, request, is_cancelled, batch,
-                     error);
-  switch (service_.Run(counts, call)) {
-    case GUFO_EMBED_OK:
-      return EmbeddingStatus::kOk;
-    case GUFO_EMBED_CANCELLED:
-      return EmbeddingStatus::kCancelled;
-    case GUFO_EMBED_INVALID:
-      return call.status;
-    case GUFO_EMBED_DEVICE_LOST:
-      return EmbeddingStatus::kDeviceLost;
-    case GUFO_EMBED_FAILED:
-    case GUFO_EMBED_RAISED:
-    case GUFO_EMBED_INTERNAL:
-      break;
-  }
-  return EmbeddingStatus::kFailed;
 }
 
 }  // namespace gufo::server

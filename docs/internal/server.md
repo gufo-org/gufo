@@ -2274,10 +2274,10 @@ for byte.
 
 The embedding service owns its own registry, built in the `gufo-embed` crate
 (`src/serving/embed/src/metrics.rs`) when the service is
-constructed, and records at `EmbeddingService::EmbedInputs`, so HTTP requests
-and extension callers count alike. The counters cover calls that reach the
-service. The readiness and device-lost gates (503) in `HttpServer` and the
-handler's 400 rejections of a malformed request body run before the service,
+constructed, and records in `Service::run`, which every request goes through.
+The counters cover calls that reach the
+service. The readiness and device-lost gates (503) and the
+route's 400 rejections of a malformed request body run before the service,
 so those answers count nowhere. A call counts once, as `ok`, `invalid`, `error`,
 `cancelled` or `device_lost`. `invalid` covers the 400-class statuses
 `kInputTooLong`, `kInvalidInput`, `kInvalidAudioInput` and

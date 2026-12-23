@@ -49,10 +49,6 @@ std::vector<std::string> DecisionService::model_aliases() const {
   return std::move(sink.items);
 }
 
-bool DecisionService::serves_model(std::string_view name) const {
-  return gufo_decision_service_serves(service_.get(), ServeBytes(name));
-}
-
 json::Value DecisionService::decide(const json::Value& request) const {
   struct State {
     ext::DecisionRunner& runner;

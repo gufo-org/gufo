@@ -50,10 +50,6 @@ float FakeScore(std::string_view document) {
   return static_cast<float>(document.size());
 }
 
-RerankInput TextInput(std::string text) {
-  return {{{EmbeddingPart::Type::kText, std::move(text)}}};
-}
-
 // The text parts of an input, joined.
 std::string Text(const RerankInput& input) {
   std::string text;
@@ -63,14 +59,6 @@ std::string Text(const RerankInput& input) {
     }
   }
   return text;
-}
-
-std::vector<RerankInput> TextInputs(std::vector<std::string> texts) {
-  std::vector<RerankInput> inputs;
-  for (auto& text : texts) {
-    inputs.push_back(TextInput(std::move(text)));
-  }
-  return inputs;
 }
 
 struct Recorder {
@@ -651,8 +639,6 @@ void TestModelName() {
   Check(aliased.status == 200, "alias accepted");
   Check(Parse(aliased).member_str("model") == "rerank-test",
         "the primary name stays in the response");
-  Check(fixture.service->serves_model("rerank-test"), "serves primary");
-  Check(!fixture.service->serves_model("rerank"), "does not serve others");
 }
 
 void TestRequestOptionsReachTheRunner() {
@@ -920,19 +906,25 @@ void TestProviderRegistration() {
         "model root passed");
   Check(service.model_id() == "provider-model", "the runner names the model");
   Check(service.backend_name() == "extension", "backend name");
-  RerankScores scores;
-  Check(service.Rerank(TextInput("q"), TextInputs({"a", "bbb"}), {}, &scores) ==
-            RerankStatus::kOk,
-        "provider rerank");
-  Check(scores.scores.size() == 2 && scores.scores[1] == 3.0F,
-        "provider scores");
-  RerankInput image = TextInput("caption");
-  image.content.push_back({EmbeddingPart::Type::kImage, "x"});
-  std::string error;
-  Check(service.Rerank(TextInput("q"), std::vector<RerankInput>{image}, {},
-                       &scores, &error) == RerankStatus::kUnsupportedInput &&
-            error.find("image") != std::string::npos,
-        "a text provider rejects an image part: " + error);
+  const auto post = [](RerankService& asked, const std::string& documents) {
+    HttpRequest request;
+    request.method = "POST";
+    request.path = "/v1/rerank";
+    request.body = R"({"query":"q","documents":)" + documents + '}';
+    return HandleRerankApiRequest(request, asked);
+  };
+  const auto scored = post(service, R"(["a","bbb"])");
+  Check(scored.status == 200 &&
+            scored.body.find(R"({"index":1,"relevance_score":3})") !=
+                std::string::npos,
+        "provider scores: " + scored.body);
+  const auto image = post(
+      service,
+      R"([{"content":[{"type":"text","text":"caption"},{"type":"image_url","image_url":{"url":"data:image/png;base64,eA=="}}]}])");
+  Check(image.status == 400 &&
+            image.body.find("unsupported_input") != std::string::npos &&
+            image.body.find("image") != std::string::npos,
+        "a text provider rejects an image part: " + image.body);
 
   RerankService named(
       {.model_root = "/models/rerank-provider-model", .model_id = "chosen"});
@@ -941,10 +933,6 @@ void TestProviderRegistration() {
   RerankService unknown({.model_root = "/models/elsewhere"});
   Check(!unknown.ready(), "no provider, not ready");
   Check(!unknown.initialization_error().empty(), "reason given");
-  RerankScores none;
-  Check(unknown.Rerank(TextInput("q"), TextInputs({"a"}), {}, &none) ==
-            RerankStatus::kFailed,
-        "a service that is not ready fails");
 }
 
 }  // namespace

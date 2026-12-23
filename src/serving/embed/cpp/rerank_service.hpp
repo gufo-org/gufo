@@ -70,8 +70,6 @@ public:
   [[nodiscard]] bool device_lost() const noexcept;
   [[nodiscard]] std::string initialization_error() const;
   [[nodiscard]] std::string model_id() const;
-  /// True for the primary ID or a configured alias.
-  [[nodiscard]] bool serves_model(std::string_view name) const;
   [[nodiscard]] std::vector<std::string> model_aliases() const;
   [[nodiscard]] std::string_view backend_name() const;
 
@@ -84,16 +82,6 @@ public:
     return runner_.get();
   }
   [[nodiscard]] std::string RenderMetrics() const;
-
-  /// Scores `documents` against `query` as one request. The runner receives
-  /// the whole request. On success `scores` holds one score and one token
-  /// count per document, all finite.
-  [[nodiscard]] RerankStatus Rerank(const RerankInput& query,
-                                    std::span<const RerankInput> documents,
-                                    const std::function<bool()>& is_cancelled,
-                                    RerankScores* scores,
-                                    std::string* error = nullptr,
-                                    const RerankRequestOptions& request = {});
 
 private:
   // Null when the service is not ready.
