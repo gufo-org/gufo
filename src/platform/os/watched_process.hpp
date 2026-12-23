@@ -3,7 +3,7 @@
 
 // Runs a media program that must not block its caller: it can be cancelled,
 // and one that stops working is ended. Implemented in process_posix.cpp and
-// process_windows.cpp.
+// process_windows.cpp, RunCapture in process.cpp.
 
 #include <algorithm>
 #include <chrono>
@@ -19,13 +19,15 @@ namespace gufo::platform {
 
 struct ProcessLimits {
   /// How long a program may read nothing and leave its output file alone. A
-  /// stopped or sleeping machine does not count.
-  std::chrono::milliseconds stall{std::chrono::seconds(60)};
+  /// stopped or sleeping machine does not count. Encoding noisy 4K video on a
+  /// quarter of a core takes two minutes between two such signs.
+  std::chrono::milliseconds stall{std::chrono::minutes(5)};
   /// Between the signal to end and the forced end (POSIX). On Windows a
   /// program without a console has no such signal and is ended at once.
   std::chrono::milliseconds grace{std::chrono::seconds(2)};
-  /// How long a killed program may take to disappear before a background
-  /// thread waits for it instead: one stuck in the kernel can take forever.
+  /// How long a killed program, on Windows with all it started, may take to
+  /// disappear. After that nothing waits for it but a background thread
+  /// (POSIX): one stuck in the kernel can take forever.
   std::chrono::milliseconds disappear{std::chrono::seconds(5)};
 };
 

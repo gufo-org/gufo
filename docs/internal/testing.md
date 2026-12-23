@@ -335,9 +335,10 @@ requests, and the log's number formats.
 their callers use: job states, chosen IDs, cancellation, expiry and shutdown
 with a job running; the files, metadata and errors of music, frame and 3D jobs;
 the FFmpeg arguments and failures; an FFmpeg that hangs, for a job that waits, is
-deleted or is running at shutdown; the counts and job answers of a running
-server; and the log, error lines and exit status of each launch. Runners are
-fakes, and the test runs itself in place of `ffmpeg` and `ffprobe`.
+deleted or is running at shutdown, and for a cancelled encode or audio change;
+the counts and job answers of a running server; and the log, error lines and
+exit status of each launch. Runners are fakes, and the test runs itself in place
+of `ffmpeg` and `ffprobe`.
 `tests/serving/media/media_scenarios.golden` was recorded from the C++ code the
 crate replaced; after an intended change, record it with `--record` and list the
 changed lines in the pull request. `media_video_test` runs the real programs.

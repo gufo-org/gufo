@@ -306,14 +306,27 @@ std::string StallMessage(const ProcessLimits& limits) {
          " s";
 }
 
-/// Ends every process of `job`. A program without a console, as Spawn starts
-/// it, cannot be asked to end first. Returns false when `child` does not
-/// disappear.
+bool IsEmpty(HANDLE job) {
+  JOBOBJECT_BASIC_ACCOUNTING_INFORMATION information{};
+  return !QueryInformationJobObject(job, JobObjectBasicAccountingInformation,
+                                    &information, sizeof(information),
+                                    nullptr) ||
+         information.ActiveProcesses == 0;
+}
+
+/// Ends every process of `job` and waits for them, as one that `child` started
+/// may still have the output file open. A program without a console, as Spawn
+/// starts it, cannot be asked to end first. Returns false when `child` does
+/// not disappear.
 bool Stop(HANDLE child, HANDLE job, const ProcessLimits& limits) {
+  const auto deadline = std::chrono::steady_clock::now() + limits.disappear;
   (void)TerminateJobObject(job, 1);
-  return WaitForSingleObject(child,
-                             static_cast<DWORD>(limits.disappear.count())) ==
-         WAIT_OBJECT_0;
+  if (WaitForSingleObject(
+          child, static_cast<DWORD>(limits.disappear.count())) != WAIT_OBJECT_0)
+    return false;
+  while (!IsEmpty(job) && std::chrono::steady_clock::now() < deadline)
+    Sleep(5);
+  return true;
 }
 
 Handle CreateOutboundPipe(const std::wstring& name) {
@@ -482,71 +495,6 @@ int RunInherited(const char* program, std::span<const std::string> arguments_in,
     return -1;
   }
   return status;
-}
-
-bool RunCapture(const char* program, std::span<const std::string> arguments_in,
-                std::string* output, std::string* error) {
-  SECURITY_ATTRIBUTES inheritable{sizeof(inheritable), nullptr, TRUE};
-  HANDLE read_end = nullptr;
-  HANDLE write_end = nullptr;
-  if (!CreatePipe(&read_end, &write_end, &inheritable, 0)) {
-    SetError(error, "cannot create media inspection pipe: " +
-                        WindowsMessage(GetLastError()));
-    return false;
-  }
-  Handle read_pipe(read_end);
-  Handle write_pipe(write_end);
-  if (!SetHandleInformation(read_end, HANDLE_FLAG_INHERIT, 0)) {
-    SetError(error, "cannot configure media inspection pipe: " +
-                        WindowsMessage(GetLastError()));
-    return false;
-  }
-  std::vector<std::wstring> arguments;
-  arguments.reserve(arguments_in.size());
-  for (const std::string& arg : arguments_in) {
-    arguments.push_back(Widen(arg));
-  }
-  Handle child;
-  if (!Spawn(program, program, arguments, write_pipe.get(), &child, error)) {
-    return false;
-  }
-  write_pipe.Reset();
-  output->clear();
-  std::array<char, 4096> buffer{};
-  while (true) {
-    DWORD amount = 0;
-    if (!ReadFile(read_pipe.get(), buffer.data(),
-                  static_cast<DWORD>(buffer.size()), &amount, nullptr)) {
-      const DWORD failure = GetLastError();
-      if (failure == ERROR_BROKEN_PIPE) {
-        break;
-      }
-      SetError(error, "cannot read media inspection output: " +
-                          WindowsMessage(failure));
-      return false;
-    }
-    if (amount == 0) {
-      break;
-    }
-    if (output->size() + static_cast<std::size_t>(amount) > kMaxCapturedBytes) {
-      (void)TerminateProcess(child.get(), 1);
-      int ignored = 0;
-      (void)WaitForChild(child.get(), &ignored, nullptr);
-      SetError(error, kTooMuchOutput);
-      return false;
-    }
-    output->append(buffer.data(), static_cast<std::size_t>(amount));
-  }
-  int status = 0;
-  if (!WaitForChild(child.get(), &status, error)) {
-    return false;
-  }
-  if (status != 0) {
-    SetError(error, std::string(program) + " exited with status " +
-                        std::to_string(status));
-    return false;
-  }
-  return true;
 }
 
 ProcessResult RunWatched(const char* program,

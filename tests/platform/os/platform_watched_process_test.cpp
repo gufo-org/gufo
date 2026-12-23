@@ -167,6 +167,25 @@ int PlayMux(std::string_view part, const std::vector<std::string>& arguments) {
   std::ofstream(arguments.back()) << "partial" << std::flush;
   if (part == "exit early")
     return 4;
+#if !defined(_WIN32)
+  if (part == "leave a child") {
+    // The child keeps the pipes open and reads nothing.
+    std::string self = std::getenv("GUFO_FFMPEG");
+    std::string as = "--as";
+    std::string child_part = "ignore the signal";
+    std::string ready = arguments.back() + ".ready";
+    char* child_arguments[] = {self.data(), as.data(), child_part.data(),
+                               ready.data(), nullptr};
+    pid_t child = -1;
+    if (posix_spawn(&child, self.c_str(), nullptr, nullptr, child_arguments,
+                    environ) != 0)
+      return 8;
+    std::ofstream(ready + ".pid") << child;
+    while (Read(ready) != "ready")
+      std::this_thread::sleep_for(1ms);
+    return 4;
+  }
+#endif
   if (part == "stop reading") {
     (void)video.get();
     Hang();
@@ -253,6 +272,15 @@ void Healthy(const Runner& run, const fs::path& root) {
   Check(outcome.result.end == ProcessEnd::kFailed &&
             outcome.result.error == "media inspection output exceeded 1 MiB",
         "more than 1 MiB");
+  std::string error;
+  Check(platform::RunCapture(run.self.c_str(), {{"--as", "echo", "a"}}, &text,
+                             &error) &&
+            text == "[a]",
+        "a captured program: " + error);
+  Check(!platform::RunCapture(run.self.c_str(), {{"--as", "exit", "3"}}, &text,
+                              &error) &&
+            error == run.self + " exited with status 3",
+        "a captured program that fails: " + error);
   const auto missing = (root / "no-such-program").string();
   const auto result = platform::RunWatched(missing.c_str(), {}, watch);
   Check(result.end == ProcessEnd::kFailed && result.status == -1 &&
@@ -405,6 +433,14 @@ void Mux(const std::string& self, const fs::path& root) {
   Check(!outcome.ok && !fs::exists(output) && outcome.took < kSoon &&
             outcome.error.starts_with("cannot stream generated media"),
         "an FFmpeg that exits early: " + outcome.error);
+#if !defined(_WIN32)
+  outcome = run("leave a child", 60s, {});
+  Check(!outcome.ok && !fs::exists(output) && outcome.took < kSoon &&
+            outcome.error.starts_with("cannot stream generated media"),
+        "an FFmpeg that leaves a child: " + outcome.error);
+  Check(Gone(std::stoi(Read(output.string() + ".ready.pid"))),
+        "the child FFmpeg left is gone");
+#endif
   outcome = run("close the input", 60s, {});
   Check(!outcome.ok && !fs::exists(output) && outcome.took < kSoon &&
             outcome.error.starts_with("cannot stream generated media"),

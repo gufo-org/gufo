@@ -861,6 +861,8 @@ after a deleted job:
   kind=kind model=fake-frames completed terminal=1 phase='completed' 1/1 created=1 completed=1 ttl=60 metadata={"size":"8x4","frames":1,"fps":25} files=[ content:video/mp4 ]
   content: video/mp4 32 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
   soon=1 its files: (gone)
+a cancelled encode: 0 'thrown: the job was cancelled' soon=1
+a cancelled audio change: 0 'thrown: the job was cancelled' soon=1
 shutdown: soon=1 its files: .gufo-media-job
 === HTTP ===
 idle /health: HTTP/1.1 200 OK {"status":"ok","jobs_queued":0,"jobs_running":0}

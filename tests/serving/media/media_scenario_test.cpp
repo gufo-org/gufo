@@ -1717,6 +1717,32 @@ void StuckFfmpeg(const fs::path& base, const fs::path& self) {
     Run("after a deleted job", *service, work(*service), true);
     transcript << "  soon=" << soon(since)
                << " its files:" << List(base / "cancelled" / id) << '\n';
+    // A program that writes the result is ended as well.
+    const auto io = server::MakeFfmpegVideoIo({.stall = 60s});
+    const auto cancel = [&](std::string_view name, const auto& call) {
+      hang("hangs", true);
+      const auto begun = std::chrono::steady_clock::now();
+      std::string error;
+      bool ok = false;
+      try {
+        ok = call(&error, [&] { return fs::exists(directory / "hanging"); });
+      } catch (const std::exception& exception) {
+        error = std::string("thrown: ") + exception.what();
+      }
+      hang("hangs", false);
+      transcript << name << ": " << ok << " '" << error
+                 << "' soon=" << soon(begun) << '\n';
+    };
+    const auto input = directory / "input";
+    const auto output = directory / "result.mp4";
+    cancel("a cancelled encode", [&](std::string* error, const auto& check) {
+      return io->Encode(input, 4, 2, 25, {}, output, error, check);
+    });
+    cancel("a cancelled audio change",
+           [&](std::string* error, const auto& check) {
+             return io->ReplaceAudio(input, input, output, error, check);
+           });
+
     const auto last = start("shutdown");
     since = std::chrono::steady_clock::now();
     service.reset();
