@@ -7,5 +7,7 @@ before generating, counting a chat's tokens or rendering its prompt, and
 answers 400 with the text. `sampling` holds only what the request set itself:
 controls left at the server's defaults are neutral, and counting and rendering
 pass neutral controls. The default accepts every request, as before.
+Of Gufo's own runners only the one for Loom packages overrides it, so servers
+with other models answer as before.
 
 Migration: none.
