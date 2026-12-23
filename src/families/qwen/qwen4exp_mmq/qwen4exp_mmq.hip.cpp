@@ -421,7 +421,7 @@ static int moe_vector_projection(int weight_type, const void* W,
       !gated && !W_b && !X_q8 &&
       (type == GGML_TYPE_Q5_1 || type == GGML_TYPE_Q8_0 ||
        type == GGML_TYPE_Q5_K || type == GGML_TYPE_Q6_K) &&
-      (K == 640 || K == 512) && n_expert_used == 1 && n_tokens > 1;
+      qwen4exp_mmq_moe_down_view(K) && n_expert_used == 1 && n_tokens > 1;
   // Over MMVQ_MAX_BATCH_SIZE tokens, gate/up keeps two counters (multi- and
   // single-token expert groups) and room for every slot in each list.
   const size_t group_bytes =
@@ -720,7 +720,7 @@ extern "C" int qwen4exp_mmq_moe_gated_down_vec(
   if (!gate || !up || !x_q8 || !ids || !gate_out || !down || !down_out ||
       !counters || m <= 0 || k <= 0 || experts_used <= 1 ||
       experts_used > 32 || experts_used > experts ||
-      m % QK8_1 != 0 || k % ggml_blck_size(gtype) != 0 ||
+      !qwen4exp_mmq_moe_down_view(m) || k % ggml_blck_size(gtype) != 0 ||
       m % ggml_blck_size(dtype) != 0 ||
       (gtype != GGML_TYPE_Q4_K && gtype != GGML_TYPE_Q5_K &&
        gtype != GGML_TYPE_Q6_K && gtype != GGML_TYPE_Q8_0) ||

@@ -552,7 +552,8 @@ bool Executor::FusedDownInput(const DeviceLayer& l) const {
   return moe_down_q8_state_ != nullptr && g.format_state == nullptr &&
          u.format_state == nullptr && d.format_state == nullptr &&
          g.type == u.type && g.rows == u.rows && g.cols == u.cols &&
-         g.experts == u.experts && g.rows <= c.expert_ff && g.rows % 32 == 0 &&
+         g.experts == u.experts && g.rows <= c.expert_ff &&
+         qwen4exp_mmq_moe_down_view(static_cast<int>(g.rows)) &&
          g.rows <= kMoeDownQ8Rows && c.num_experts_used > 1 &&
          c.num_experts_used <= 32 && d.cols == g.rows &&
          (g.type == GgmlType::kQ4_K || g.type == GgmlType::kQ5_K ||
