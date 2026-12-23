@@ -2,11 +2,13 @@
 //! opaque handle, and the host's callbacks behind [`Host`].
 
 use crate::host::{Generation, Host, HostFailed, LogLevel, Signals, Telemetry};
+use crate::launch::{self, LaunchConfig};
 use crate::model::{Output, Parameters};
 use crate::os;
 use crate::service::{Options, Refusal, Refused, Request, Service};
 use crate::snapshot::{Snapshot, Status};
 use gufo_ffi::{guard, guard_or, input, try_box};
+use gufo_serve_host::{Exit, GufoServeBytes, GufoServeHost, HostRef};
 use std::ffi::c_void;
 use std::path::Path;
 
@@ -810,6 +812,36 @@ pub unsafe extern "C" fn gufo_video_jobs_delete(
                 }
                 Err(refused) => refusal(&refused, set_error, error_ctx),
             })
+        }
+    })
+}
+
+/// Runs the launch of `gufo serve video`; true when it serves, else
+/// `exit_code` holds the status.
+///
+/// # Safety
+/// `host` is null or valid with its callbacks and context for the call, as
+/// `model` is; `exit_code` is null or writable.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_video_jobs_launch(
+    host: *const GufoServeHost,
+    model: GufoServeBytes,
+    ttl_seconds: u64,
+    exit_code: *mut i32,
+) -> bool {
+    guard_or(false, || {
+        // SAFETY: as the caller guarantees.
+        let exit_code = unsafe { exit_code.as_mut() }?;
+        *exit_code = Exit::RETHROW.0;
+        // SAFETY: as above.
+        let (host, model) = unsafe { (HostRef::from_ptr(host)?, model.get()?) };
+        match launch::launch(&host, &LaunchConfig { model, ttl_seconds }) {
+            Ok(()) => Some(true),
+            Err(exit) => {
+                *exit_code = exit.0;
+                None
+            }
         }
     })
 }

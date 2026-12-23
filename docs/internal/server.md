@@ -861,7 +861,8 @@ atomic publication.
 (image engine "Automatic1111"), SillyTavern ("Stable Diffusion WebUI") and
 llama-swap setups written for sd.cpp work unchanged. It is a separate API
 layer (`src/serving/api/sdapi.cpp`) with its own schema, responses and errors;
-it shares only the `ImageService` (`image_service.cpp`), its generation loop
+it shares only the `ImageService` (the `gufo-image-service` crate and its C++
+side, `src/serving/vision/image_service`), its generation loop
 and the Rust request decoder (`src/protocol/image_request`, with separate
 `openai.rs` and `sdapi.rs` modules) with the OpenAI routes (`image_api.cpp`).
 Neither API reads the other's

@@ -442,6 +442,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "gufo-image-service"
+version = "0.0.0"
+dependencies = [
+ "gufo-ffi",
+ "gufo-png",
+ "gufo-serve-host",
+]
+
+[[package]]
 name = "gufo-jpeg-decode"
 version = "0.0.0"
 dependencies = [
@@ -521,6 +530,7 @@ dependencies = [
  "gufo-http-client",
  "gufo-http-server",
  "gufo-image-request",
+ "gufo-image-service",
  "gufo-jpeg-decode",
  "gufo-json",
  "gufo-json-schema",
@@ -596,6 +606,7 @@ dependencies = [
  "gufo-crypto",
  "gufo-ffi",
  "gufo-json",
+ "gufo-serve-host",
 ]
 
 [[package]]

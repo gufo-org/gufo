@@ -31,6 +31,7 @@ gufo-http = { path = "../../../protocol/http" }
 gufo-http-client = { path = "../../../protocol/http_client" }
 gufo-http-server = { path = "../../../protocol/http_server" }
 gufo-image-request = { path = "../../../protocol/image_request" }
+gufo-image-service = { path = "../../../serving/vision/image_service" }
 gufo-jpeg-decode = { path = "../../../formats/jpeg_decode" }
 gufo-json = { path = "../../../formats/json" }
 gufo-json-schema = { path = "../../../runtime/constraint/json_schema" }

@@ -31,9 +31,13 @@ typedef enum GufoServeOpen {
   GUFO_SERVE_THREW = 2,
 } GufoServeOpen;
 
-/* The exit status of a launcher that ends with the exception of a callback,
- * which the host rethrows, or with a bug of its own. */
+/* A launcher's exit statuses below zero are instructions to the host, never
+ * the exit code of a process.
+ * RETHROW: it ends with the exception of a callback, which the host rethrows,
+ * or with a bug of its own. */
 #define GUFO_SERVE_EXIT_RETHROW (-1)
+/* A usage error, status 2, after which the front end prints the usage. */
+#define GUFO_SERVE_EXIT_USAGE_HELP (-2)
 
 /* The callbacks run on the launching thread, during the launch only, and are
  * noexcept. The host keeps an exception, returns the failure value, and
@@ -58,8 +62,10 @@ typedef struct GufoServeHost {
    * name when it opened, else the reason. */
   GufoServeOpen (*open_runner)(void* context, GufoServeBytes model,
                                GufoServeWriteFn write, void* write_ctx);
-  /* Logs event=load_completed with `details`. */
-  void (*load_completed)(void* context, GufoServeBytes details);
+  /* Logs event=load_completed with `details`; `gpu_loaded` is false when the
+   * weights load later. */
+  void (*load_completed)(void* context, GufoServeBytes details,
+                         bool gpu_loaded);
 } GufoServeHost;
 
 #ifdef __cplusplus

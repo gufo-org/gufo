@@ -151,7 +151,7 @@ HttpResponse Generate(const HttpRequest& request, ImageService& service,
         service);
     if (const auto* rejection = std::get_if<ImageRequestRejection>(&decoded))
       return Error(rejection->status, rejection->message);
-    const auto& [generation, count] = std::get<DecodedImageRequest>(decoded);
+    auto& [generation, count] = std::get<DecodedImageRequest>(decoded);
     ValidateImageRequest(generation);
     service.Validate(generation);
     const auto images =

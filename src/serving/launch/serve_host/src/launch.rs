@@ -15,10 +15,12 @@ pub trait LaunchHost {
     /// Loads the model's runner, which stays in C++, and returns the
     /// runner's own model name: empty when it has none.
     fn open_runner(&self, model: &[u8]) -> Result<Vec<u8>, OpenFailure>;
-    fn load_completed(&self, details: &[u8]);
+    /// `gpu_loaded` is false when the weights load later.
+    fn load_completed(&self, details: &[u8], gpu_loaded: bool);
 }
 
-/// A launch that ends without a server: its exit status.
+/// A launch that ends without a server: its exit status, or, when negative,
+/// what the host does instead of returning one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Exit(pub i32);
 
@@ -29,6 +31,8 @@ impl Exit {
     pub const USAGE: Self = Self(2);
     /// The host rethrows what `open_runner` threw.
     pub const RETHROW: Self = Self(-1);
+    /// [`Exit::USAGE`], after which the front end prints the usage.
+    pub const USAGE_HELP: Self = Self(-2);
 }
 
 /// Why a model did not load.

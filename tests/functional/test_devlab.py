@@ -363,7 +363,7 @@ class PlanTest(unittest.TestCase):
                          ['asr', 'tts-base', 'tts-custom', 'tts-design'])
         self.assertEqual(devlab_models.asset_keys(self.plan('src/models/deepseek41flash/model.cpp'), self.data),
                          ['deepseek41', 'deepseek41-dspark'])
-        self.assertEqual(devlab_models.asset_keys(self.plan('src/serving/vision/image_service.cpp'), self.data),
+        self.assertEqual(devlab_models.asset_keys(self.plan('src/serving/vision/image_service/src/service.rs'), self.data),
                          ['image-turbo'])
         self.assertEqual(devlab_models.asset_keys(self.plan('docs/server.md'), self.data), [])
         for asset in self.data['assets'].values():

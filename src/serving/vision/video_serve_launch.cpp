@@ -1,68 +1,51 @@
+// The C++ side of the launch the gufo-video-jobs crate runs: it starts the job
+// service.
 #include "src/serving/vision/video_serve_launch.hpp"
+
+#include <gufo/video_jobs.h>
 
 #include <chrono>
 #include <cstdint>
-#include <exception>
-#include <iostream>
 #include <memory>
+#include <string>
 
+#include "src/serving/launch/serve_host/cpp/serve_host.hpp"
 #include "src/serving/launch/serve_launch_context.hpp"
-#include "src/serving/launch/serve_process.hpp"
 #include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
 
 namespace gufo::server {
 std::optional<ServeResult> LaunchVideoServer(ServeLaunchContext& context,
                                              VideoServeConfig& config) {
-  if (!context.PrepareServerOptions("video")) {
-    return ServeResult{.exit_code = 2};
-  }
-
-  if (config.ttl_seconds == 0 ||
-      config.ttl_seconds >
-          static_cast<std::uint64_t>(std::chrono::seconds::max().count())) {
-    std::cerr << "Error: --ttl must be a positive duration\n";
-    return ServeResult{.exit_code = 2};
-  }
-
-  if (config.model.empty()) {
-    std::cerr << "Error: --model <DIR> is required for video server\n";
-    return ServeResult{.exit_code = 2, .print_usage = true};
-  }
-
-  if (context.check_only())
-    return ServeResult{.exit_code = 0};
-  ModelLoadLog load_log("video_inventory", config.model);
-  // A provider that throws while restart recovery checks a stored job stops
-  // the start; report it like any other startup failure.
-  try {
-    context.services().video_jobs =
-        std::make_shared<VideoJobService>(VideoJobServiceOptions{
-            .model_root = config.model,
-            .source_manifest = config.manifest,
-            .storage_root = config.root,
-            .queue_capacity = 1,
-            .artifact_ttl = std::chrono::seconds(
-                static_cast<std::chrono::seconds::rep>(config.ttl_seconds)),
-            // Video's canonical names select presets, so every supplied
-            // name is an accepted alias of the root minimax-h3 (#957).
-            .model_aliases = config.served_model_names,
-            .validate_model_inventory = true,
-            .id_factory = {},
-            .now = {},
-            .runner = {},
-        });
-  } catch (const std::exception& error) {
-    std::cerr << "Error enabling MiniMax H3 video service: " << error.what()
-              << '\n';
-    return ServeResult{.exit_code = 1};
-  }
-  if (!context.services().video_jobs->ready()) {
-    std::cerr << "Error enabling MiniMax H3 video service: "
-              << context.services().video_jobs->initialization_error() << '\n';
-    return ServeResult{.exit_code = 1};
-  }
-  load_log.Complete("model=minimax-h3 sessions=1 queue_capacity=1 weights=lazy",
-                    false);
+  ServeHost serve_host(
+      context, [&](const std::filesystem::path&, const ext::ParsedOptions&,
+                   std::string* text) {
+        context.services().video_jobs =
+            std::make_shared<VideoJobService>(VideoJobServiceOptions{
+                .model_root = config.model,
+                .source_manifest = config.manifest,
+                .storage_root = config.root,
+                .queue_capacity = 1,
+                .artifact_ttl = std::chrono::seconds(
+                    static_cast<std::chrono::seconds::rep>(config.ttl_seconds)),
+                // Video's canonical names select presets, so every supplied
+                // name is an accepted alias of the root minimax-h3 (#957).
+                .model_aliases = config.served_model_names,
+                .validate_model_inventory = true,
+                .id_factory = {},
+                .now = {},
+                .runner = {},
+            });
+        const auto& service = *context.services().video_jobs;
+        *text = service.ready() ? "" : service.initialization_error();
+        return service.ready();
+      });
+  const std::string model = ServePathBytes(config.model);
+  const GufoServeHost host = serve_host.host();
+  std::int32_t exit_code = 0;
+  if (!gufo_video_jobs_launch(&host, ServeBytes(model), config.ttl_seconds,
+                              &exit_code))
+    return serve_host.Stopped(exit_code);
+  serve_host.Rethrow();
   return std::nullopt;
 }
 

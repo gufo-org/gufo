@@ -35,6 +35,7 @@ pub fn launch(host: &impl LaunchHost, config: LaunchConfig<'_>) -> Result<Servic
     })?;
     let service = Service::new(config.served_model_names, runner_name);
     let context = format!(" context_tokens={}", config.context_tokens);
-    host.load_completed(&[b"model=", &service.names().primary[..], context.as_bytes()].concat());
+    let details = [b"model=", &service.names().primary[..], context.as_bytes()].concat();
+    host.load_completed(&details, true);
     Ok(service)
 }

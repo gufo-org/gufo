@@ -1,15 +1,10 @@
-#include "src/serving/vision/image_service.hpp"
+#include "src/serving/vision/image_service/cpp/image_service.hpp"
 
 #include <algorithm>
-#include <charconv>
-#include <chrono>
-#include <cmath>
 #include <map>
 #include <memory>
 #include <optional>
 #include <random>
-#include <set>
-#include <sstream>
 #include <stdexcept>
 #include <system_error>
 #include <variant>
@@ -21,31 +16,104 @@
 #include "src/platform/ffi/cpp/rust_callback.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/serving/api/api_routes.hpp"
+#include "src/serving/launch/serve_host/cpp/serve_bytes.hpp"
+#include "src/serving/vision/image_service/cpp/image_service_abi.hpp"
 
 namespace gufo::server {
 namespace {
 
-template<typename T>
-std::string Shortest(T value) {
-  char text[32];
-  return {text, std::to_chars(text, text + sizeof(text), value).ptr};
+/// The runner of a service that starts.
+struct ImageModel {
+  ext::ImageRunner* runner;
+  const ImageLoraOptions& loras;
+  std::optional<ext::ImageCapabilities>& capabilities;
+  std::map<std::string, ext::ImageLoraInfo, std::less<>>& lora_info;
+  core::ffi::CallbackFailure failure{};
+};
+
+/// The images of one request.
+struct ImageJob {
+  ext::ImageRunner& runner;
+  ext::ImageRequest& request;
+  const ext::CancellationCheck& is_cancelled;
+  std::vector<GeneratedImage>* images{nullptr};
+  ext::ImageResult result{};
+  core::ffi::CallbackFailure failure{};
+};
+
+void LogImage(void* /*context*/, GufoServeBytes line) noexcept {
+  try {
+    Logger::Info("image", ServeText(line));
+  } catch (...) {
+  }
 }
 
-void CheckImage(const ext::ImageBuffer& image) {
-  if (image.width <= 0 || image.height <= 0 ||
-      static_cast<std::uint64_t>(image.width) * image.height >
-          core::kMaxImagePixels ||
-      image.rgba.size() !=
-          static_cast<std::size_t>(image.width) * image.height * 4)
-    throw std::invalid_argument("invalid RGBA image dimensions");
+/// Runs `job` with the seed and the prompt of one image, and puts the
+/// request's own back.
+void RunImage(ImageJob& job, std::uint64_t seed, std::string_view prompt) {
+  struct Restore {
+    ext::ImageRequest& request;
+    std::uint64_t seed{request.seed};
+    std::optional<std::string> prompt{};
+    ~Restore() {
+      request.seed = seed;
+      if (prompt)
+        request.prompt.swap(*prompt);
+    }
+  } restore{job.request};
+  job.request.seed = seed;
+  if (!prompt.empty()) {
+    restore.prompt.emplace(prompt);
+    job.request.prompt.swap(*restore.prompt);
+  }
+  job.result = job.runner.Generate(job.request, job.is_cancelled);
 }
 
-std::string LoraList(const std::vector<ext::ImageLora>& loras) {
-  std::ostringstream list;
-  for (const auto& lora : loras)
-    if (lora.scale != 0)
-      list << (list.tellp() > 0 ? "," : "") << lora.name << ':' << lora.scale;
-  return list.tellp() > 0 ? list.str() : "none";
+GufoImageServiceJob JobCallbacks(ImageJob& job) {
+  return {
+      .context = &job,
+      .cancelled = [](void* context) noexcept -> int {
+        return core::ffi::Call<ImageJob>(context, -1, [](ImageJob& self) {
+          return self.is_cancelled && self.is_cancelled() ? 1 : 0;
+        });
+      },
+      .run = [](void* context, std::uint64_t seed, GufoServeBytes prompt,
+                GufoImageServiceRendered* out) noexcept -> bool {
+        return core::ffi::Call<ImageJob>(context, false, [&](ImageJob& self) {
+          RunImage(self, seed, ServeText(prompt));
+          auto& [image, metrics] = self.result;
+          *out = {.width = image.width,
+                  .height = image.height,
+                  .rgba = image.rgba.data(),
+                  .rgba_len = image.rgba.size(),
+                  .metrics = {
+                      .prompt_ms = metrics.prompt_ms,
+                      .denoise_ms = metrics.denoise_ms,
+                      .vae_ms = metrics.vae_ms,
+                      .total_ms = metrics.total_ms,
+                      .lora_ms = metrics.lora_ms,
+                      .resident_weight_bytes = metrics.resident_weight_bytes,
+                      .steps = metrics.steps,
+                      .has_guidance_scale = metrics.guidance_scale.has_value(),
+                      .guidance_scale = metrics.guidance_scale.value_or(0),
+                  }};
+          return true;
+        });
+      },
+      .image = [](void* context, std::uint64_t seed,
+                  GufoServeBytes png) noexcept -> bool {
+        return core::ffi::Call<ImageJob>(context, false, [&](ImageJob& self) {
+          if (self.images != nullptr)
+            self.images->push_back({.png = {png.data, png.data + png.len},
+                                    .seed = seed,
+                                    .metrics = self.result.metrics});
+          // The next image can wait long for its turn.
+          self.result.image = {};
+          return true;
+        });
+      },
+      .log = LogImage,
+  };
 }
 
 }  // namespace
@@ -59,79 +127,21 @@ ext::ImageBuffer DecodeImage(std::span<const std::uint8_t> bytes) {
 }
 
 std::vector<std::uint8_t> EncodePng(const ext::ImageBuffer& image) {
-  CheckImage(image);
-  return core::EncodePngRgba(static_cast<std::uint32_t>(image.width),
-                             static_cast<std::uint32_t>(image.height),
-                             image.rgba);
+  const GufoImageServicePixels pixels{
+      image.width, image.height, {image.rgba.data(), image.rgba.size()}};
+  ServeSink sink;
+  CheckImageService(
+      gufo_image_service_encode_png(&pixels, ServeSink::Write, &sink), sink);
+  const auto& png = sink.items.at(0);
+  return {png.begin(), png.end()};
 }
 
 void ValidateImageRequest(const ext::ImageRequest& request) {
-  if (request.prompt.size() > (64U << 10U))
-    throw std::invalid_argument("image prompt exceeds 64 KiB");
-  // 4.5 MiP admits every Qwen-Image-2.1 recommended size; the largest,
-  // 2400 x 1792, is 4.1 MiP (#1324).
-  if (request.width < 32 || request.height < 32 || request.width % 32 ||
-      request.height % 32 || request.width > 4096 || request.height > 4096 ||
-      static_cast<std::uint64_t>(request.width) * request.height > 4718592)
-    throw std::invalid_argument(
-        "image size must be multiples of 32, at most 4096 per side and "
-        "4.5 megapixels");
-  if (request.steps != 0 && (request.steps < 2 || request.steps > 100))
-    throw std::invalid_argument("image steps must be between 2 and 100");
-  if (request.images.size() > 10)
-    throw std::invalid_argument(
-        "image edits accept at most 10 reference images");
-  std::size_t pixels = 0;
-  for (const auto& image : request.images) {
-    CheckImage(image);
-    pixels += static_cast<std::size_t>(image.width) * image.height;
-  }
-  if (pixels > core::kMaxImagePixels)
-    throw std::invalid_argument(
-        "reference images exceed 32 megapixels combined");
-  if (request.negative_prompt.size() > (64U << 10U))
-    throw std::invalid_argument("negative_prompt exceeds 64 KiB");
-  if (request.guidance_scale &&
-      !(*request.guidance_scale >= 0 && *request.guidance_scale <= 100))
-    throw std::invalid_argument("guidance_scale must be from 0 to 100");
-  if (!(request.strength >= 0.01 && request.strength <= 1))
-    throw std::invalid_argument("strength must be from 0.01 to 1");
-  if (request.strength < 1 && !request.init_image)
-    throw std::invalid_argument("strength below 1 requires an input image");
-  if (request.init_image)
-    CheckImage(*request.init_image);
-  if (request.mask) {
-    const auto& mask = *request.mask;
-    if (!request.init_image)
-      throw std::invalid_argument("mask requires a start image");
-    if (mask.width != request.init_image->width ||
-        mask.height != request.init_image->height ||
-        mask.values.size() != static_cast<std::size_t>(mask.width) *
-                                  static_cast<std::size_t>(mask.height))
-      throw std::invalid_argument(
-          "mask must have the start image's size (" +
-          std::to_string(request.init_image->width) + 'x' +
-          std::to_string(request.init_image->height) + ')');
-    if (std::ranges::all_of(mask.values,
-                            [](std::uint8_t value) { return value == 0; }))
-      throw std::invalid_argument(
-          "mask selects no pixels to repaint (transparent pixels on "
-          "/v1/images/edits; white pixels on img2img, black with "
-          "inpainting_mask_invert)");
-  }
-  if (request.loras.size() > 16)
-    throw std::invalid_argument("image requests apply at most 16 LoRAs");
-  for (std::size_t i = 0; i < request.loras.size(); ++i) {
-    const auto& lora = request.loras[i];
-    if (lora.name.empty())
-      throw std::invalid_argument("LoRA name must not be empty");
-    for (std::size_t j = 0; j < i; ++j)
-      if (request.loras[j].name == lora.name)
-        throw std::invalid_argument("duplicate LoRA " + lora.name);
-    if (!std::isfinite(lora.scale) || std::abs(lora.scale) > 10)
-      throw std::invalid_argument(
-          "LoRA scale must be finite and at most 10 in magnitude");
-  }
+  const ImageRequestView view(request);
+  ServeSink sink;
+  CheckImageService(
+      gufo_image_service_check_request(view.get(), ServeSink::Write, &sink),
+      sink);
 }
 
 const ext::ImageProvider& SelectImageProvider(
@@ -204,83 +214,84 @@ ImageService::ImageService(std::shared_ptr<ext::ImageRunner> runner,
       loras_(std::move(loras)),
       steps_default_(steps_default),
       model_(std::move(runner)) {
-  if (model_id_.empty())
-    throw std::invalid_argument("image model ID must not be empty");
-  if (!model_)
-    throw std::invalid_argument("image service requires a runner");
-  capabilities_ = model_->Capabilities();
-  ValidateLoraOptions(loras_);
-  for (const auto& [name, path] : loras_.files) {
-    const auto& info = lora_info_[name] = model_->AddLora(name, path.string());
-    Logger::Info("image", "event=lora_registered name=" + name +
-                              " file=" + path.filename().string() +
-                              " format=" + info.format +
-                              " targets=" + std::to_string(info.targets) +
-                              " rank=" + std::to_string(info.min_rank) + '-' +
-                              std::to_string(info.max_rank));
-  }
+  const ImageAdaptersView adapters(loras_, true);
+  const auto names = ServedNameBytes(model_id_, model_aliases_);
+  ImageModel model{model_.get(), loras_, capabilities_, lora_info_};
+  const GufoImageServiceModel callbacks{
+      .context = &model,
+      .capabilities = [](void* context,
+                         GufoImageServiceCapabilities* out) noexcept -> bool {
+        return core::ffi::Call<ImageModel>(
+            context, false, [&](ImageModel& self) {
+              if (self.runner == nullptr)
+                throw std::invalid_argument("image service requires a runner");
+              self.capabilities = self.runner->Capabilities();
+              if (const auto& can = self.capabilities)
+                *out = {.declared = true,
+                        .edits = can->edits,
+                        .transparent_background = can->transparent_background,
+                        .guidance = can->guidance,
+                        .image_to_image = can->image_to_image,
+                        .inpainting = can->inpainting};
+              return true;
+            });
+      },
+      .add_adapter = [](void* context, std::size_t index,
+                        GufoImageServiceAdapterInfo* out) noexcept -> bool {
+        return core::ffi::Call<ImageModel>(
+            context, false, [&](ImageModel& self) {
+              const auto& [name, path] = self.loras.files.at(index);
+              const auto& info = self.lora_info[name] =
+                  self.runner->AddLora(name, path.string());
+              *out = {ServeBytes(info.format), info.targets, info.min_rank,
+                      info.max_rank};
+              return true;
+            });
+      },
+      .log = LogImage,
+  };
+  GufoImageService* service = nullptr;
+  ServeSink sink;
+  const auto status =
+      gufo_image_service_new(names.data(), names.size(), &adapters.get(),
+                             &callbacks, &service, ServeSink::Write, &sink);
+  service_.reset(service);
+  CheckImageService(status, sink, model.failure);
 }
 
-ImageService::~ImageService() = default;
-
 void ValidateLoraOptions(const ImageLoraOptions& loras) {
-  std::set<std::string_view> names;
-  for (const auto& [name, path] : loras.files) {
-    (void)path;
-    if (name.empty() || name.size() > 64 ||
-        name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrs"
-                               "tuvwxyz0123456789._-") != std::string::npos)
-      throw std::invalid_argument("LoRA name '" + name +
-                                  "' must be 1-64 of [A-Za-z0-9._-]");
-    if (!names.insert(name).second)
-      throw std::invalid_argument("duplicate --lora name '" + name + "'");
-  }
-  for (const auto& lora : loras.defaults)
-    if (!names.contains(lora.name))
-      throw std::invalid_argument("--lora-default names unknown adapter '" +
-                                  lora.name + "'");
-  ext::ImageRequest defaults;
-  defaults.loras = loras.defaults;
-  ValidateImageRequest(defaults);
+  const ImageAdaptersView adapters(loras, false);
+  ServeSink sink;
+  CheckImageService(gufo_image_service_check_adapters(&adapters.get(),
+                                                      ServeSink::Write, &sink),
+                    sink);
+}
+
+bool ImageService::serves_model(std::string_view name) const {
+  return gufo_image_service_serves(service_.get(), ServeBytes(name));
+}
+
+int ImageService::pending() const {
+  return static_cast<int>(gufo_image_service_pending(service_.get()));
 }
 
 std::vector<ImageLoraListing> ImageService::LoraListings() const {
-  std::map<std::string, int> shared;
-  for (const auto& [name, path] : loras_.files)
-    ++shared[path.filename().string()];
+  ServeSink sink;
+  sink.Check(
+      gufo_image_service_listings(service_.get(), ServeSink::Write, &sink));
   std::vector<ImageLoraListing> listings;
-  for (const auto& [name, path] : loras_.files) {
-    const auto file = path.filename().string();
-    if (shared[file] == 1)
-      listings.push_back({file, file});
-    else
-      listings.push_back({name + '/' + file, path.generic_string()});
-  }
+  for (std::size_t i = 0; i + 1 < sink.items.size(); i += 2)
+    listings.push_back(
+        {std::move(sink.items[i]), std::move(sink.items[i + 1])});
   return listings;
 }
 
 void ImageService::Validate(const Request& request) const {
-  if (!request.images.empty() && !capabilities().edits)
-    throw std::invalid_argument("model " + model_id_ +
-                                " does not support image edits");
-  if ((!request.negative_prompt.empty() ||
-       request.guidance_scale.value_or(1) > 1) &&
-      !capabilities().guidance)
-    throw std::invalid_argument(
-        "model " + model_id_ +
-        " does not support negative_prompt or guidance_scale");
-  if (request.strength < 1 && !capabilities().image_to_image)
-    throw std::invalid_argument("model " + model_id_ +
-                                " does not support image to image (strength)");
-  if (request.mask && !capabilities().inpainting)
-    throw std::invalid_argument("model " + model_id_ +
-                                " does not support inpainting (mask)");
-  if (request.background == ext::ImageBackground::kTransparent &&
-      !capabilities().transparent_background)
-    throw std::invalid_argument(
-        "model " + model_id_ +
-        " does not support transparent backgrounds; use background auto or "
-        "opaque");
+  const ImageRequestView view(request);
+  ServeSink sink;
+  CheckImageService(gufo_image_service_check_capabilities(
+                        service_.get(), view.get(), ServeSink::Write, &sink),
+                    sink);
   model_->ValidateRequest(request);
 }
 
@@ -297,27 +308,15 @@ std::vector<ext::ImageLora> ImageService::ActiveLoras() const {
 }
 
 ImageService::Result ImageService::Generate(
-    const Request& request, const CancellationCheck& cancelled) {
-  pending_.fetch_add(1, std::memory_order_relaxed);
-  const std::unique_ptr<std::atomic<int>, void (*)(std::atomic<int>*)> done(
-      &pending_, [](std::atomic<int>* pending) {
-        pending->fetch_sub(1, std::memory_order_relaxed);
-      });
-  std::unique_lock<std::timed_mutex> lock(gate_, std::defer_lock);
-  while (!lock.try_lock_for(std::chrono::milliseconds(20)))
-    if (cancelled && cancelled())
-      throw std::runtime_error("image request cancelled");
-  if (cancelled && cancelled())
-    throw std::runtime_error("image request cancelled");
-  if (!capabilities_ &&
-      request.background == ext::ImageBackground::kTransparent) {
-    auto legacy = request;
-    legacy.prompt =
-        "This is an RGBA image with transparency. " + request.prompt +
-        " The image has alpha channel and the background is transparent.";
-    return model_->Generate(legacy, cancelled);
-  }
-  return model_->Generate(request, cancelled);
+    Request request, const CancellationCheck& cancelled) {
+  const ImageRequestView view(request);
+  ImageJob job{*model_, request, cancelled};
+  const auto callbacks = JobCallbacks(job);
+  ServeSink sink;
+  CheckImageService(gufo_image_service_run(service_.get(), view.get(),
+                                           &callbacks, ServeSink::Write, &sink),
+                    sink, job.failure);
+  return std::move(job.result);
 }
 
 std::uint64_t RandomImageSeed() {
@@ -327,51 +326,20 @@ std::uint64_t RandomImageSeed() {
 }
 
 std::vector<GeneratedImage> GenerateImages(
-    ImageService& service, ext::ImageRequest request, std::size_t count,
+    ImageService& service, ext::ImageRequest& request, std::size_t count,
     std::string_view request_id, std::string_view mode,
     const ext::CancellationCheck& cancelled) {
   std::vector<GeneratedImage> images;
   images.reserve(count);
-  for (std::size_t i = 0; i < count; ++i) {
-    auto result = service.Generate(request, cancelled);
-    if (request.background == ext::ImageBackground::kOpaque) {
-      for (std::size_t p = 0; p < result.image.rgba.size(); p += 4) {
-        const int a = result.image.rgba[p + 3];
-        for (int c = 0; c < 3; ++c)
-          result.image.rgba[p + c] = static_cast<std::uint8_t>(
-              (result.image.rgba[p + c] * a + 255 * (255 - a) + 127) / 255);
-        result.image.rgba[p + 3] = 255;
-      }
-    }
-    images.push_back({.png = EncodePng(result.image),
-                      .seed = request.seed,
-                      .metrics = result.metrics});
-    std::ostringstream details;
-    details << "request=" << request_id << " event=generated mode=" << mode
-            << " seed=" << request.seed << " size=" << request.width << 'x'
-            << request.height << " references=" << request.images.size()
-            << " steps=" << result.metrics.steps;
-    if (request.init_image)
-      details << " init_image=" << request.init_image->width << 'x'
-              << request.init_image->height << " strength=" << request.strength;
-    if (request.mask)
-      details << " mask=1";
-    if (const auto scale = request.guidance_scale
-                               ? request.guidance_scale
-                               : result.metrics.guidance_scale)
-      details << " guidance_scale=" << Shortest(*scale);
-    if (!service.loras().files.empty())
-      details << " loras=" << LoraList(request.loras)
-              << " lora_ms=" << result.metrics.lora_ms;
-    details << " prompt_ms=" << result.metrics.prompt_ms
-            << " denoise_ms=" << result.metrics.denoise_ms
-            << " vae_ms=" << result.metrics.vae_ms
-            << " total_ms=" << result.metrics.total_ms
-            << " resident_weight_mib="
-            << result.metrics.resident_weight_bytes / (1024 * 1024);
-    Logger::Info("image", details.str());
-    request.seed = (request.seed + 1) & kMaxImageSeed;
-  }
+  const ImageRequestView view(request);
+  ImageJob job{*service.model_, request, cancelled, &images};
+  const auto callbacks = JobCallbacks(job);
+  ServeSink sink;
+  CheckImageService(
+      gufo_image_service_generate(service.service_.get(), view.get(), count,
+                                  ServeBytes(request_id), ServeBytes(mode),
+                                  &callbacks, ServeSink::Write, &sink),
+      sink, job.failure);
   return images;
 }
 
@@ -411,19 +379,13 @@ std::optional<ext::ImageBuffer> LoadImage(std::int32_t source,
   return DecodeImage(decoded);
 }
 
-/// OpenAI edit masks repaint transparent pixels; A1111 masks repaint white
-/// ones, by Pillow's integer luma (mode "L").
 ext::ImageMask ToMask(const ext::ImageBuffer& image, bool alpha) {
   ext::ImageMask mask{image.width, image.height, {}};
   mask.values.resize(image.rgba.size() / 4);
-  for (std::size_t i = 0; i < mask.values.size(); ++i) {
-    const auto* pixel = &image.rgba[i * 4];
-    mask.values[i] =
-        static_cast<std::uint8_t>(alpha ? 255 - pixel[3]
-                                        : (pixel[0] * 19595 + pixel[1] * 38470 +
-                                           pixel[2] * 7471 + 0x8000) >>
-                                              16);
-  }
+  if (!gufo_image_service_write_mask({image.rgba.data(), image.rgba.size()},
+                                     alpha, mask.values.data(),
+                                     mask.values.size()))
+    throw std::logic_error("Rust image service failed internally");
   return mask;
 }
 

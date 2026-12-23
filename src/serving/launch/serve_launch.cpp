@@ -24,7 +24,7 @@
 #include "src/serving/launch/serve_process.hpp"
 #include "src/serving/media/media_service.hpp"
 #include "src/serving/text/inference_backend.hpp"
-#include "src/serving/vision/image_service.hpp"
+#include "src/serving/vision/image_service/cpp/image_service.hpp"
 #include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
 
 namespace gufo::server {
