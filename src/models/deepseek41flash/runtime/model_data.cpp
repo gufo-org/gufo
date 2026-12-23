@@ -2128,6 +2128,11 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
           "streaming routed experts: %.2f GiB dense weights, %.2f GiB available unified memory",
           (double)resident / 1073741824.0, (double)available / 1073741824.0);
     }
+    if (e->tp) {
+      e->prefill_batch = DS41_TP_PREFILL_BATCH;
+    } else if (!streaming && opt->prefill_batch == 0) {
+      e->prefill_batch = DS41_RESIDENT_PREFILL_BATCH;
+    }
     ds41_gpu_set_resident_weight_bytes(resident);
     (void)ds41_gpu_set_model_shards(e->model->shard_fd, e->model->shard_data,
                                     e->model->shard_offset, e->model->shard_size,
@@ -2190,6 +2195,10 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
       ds41_release_instance_lock();
     return 1;
   }
+}
+
+uint32_t ds41_engine_prefill_batch(const ds41_engine* e) {
+  return e ? e->prefill_batch : 0;
 }
 
 bool ds41_engine_exact_prefill(const ds41_engine* e) {

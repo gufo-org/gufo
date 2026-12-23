@@ -656,9 +656,10 @@ public:
                 .batched_multi_token_decode = !tp(),
                 .batched_multi_token_decode_max_width = tp() ? 1u : 8u,
                 .prefix_reuse = true,
-                // A streamed pass split at a checkpoint reads its experts
-                // again; it keeps the checkpoints it covers instead.
-                .in_pass_checkpoint = model_->ExpertStore() != nullptr,
+                // A pass split at a checkpoint decodes the experts' weights
+                // again, and reads the uncached ones again; it keeps the
+                // checkpoints it covers instead. A TP2 pair cannot.
+                .in_pass_checkpoint = !tp(),
                 .max_in_pass_checkpoints = DS41_DECODER_MAX_CAPTURES,
             },
         .sampling_defaults = SamplingDefaults(),
@@ -776,11 +777,11 @@ public:
       return std::nullopt;
     }
     TextPreparedPrompt prepared{DeepSeekRunnerTokens(tokens), nullptr, stable};
-    // A streamed pass keeps a checkpoint it covers at no cost (in-pass
+    // A pass on one GPU keeps a checkpoint it covers at no cost (in-pass
     // checkpoints): offer one kEditTail tokens before the end, which a prompt
     // with an edited last message continues. One nearer the end would hold
     // decoder rows, or miss a prompt the edit made shorter.
-    if (model_->ExpertStore() != nullptr && tokens.size() > kEditTail)
+    if (!tp() && tokens.size() > kEditTail)
       prepared.shared_prefix_tokens = (tokens.size() - kEditTail) / 2 * 2;
     return prepared;
   }

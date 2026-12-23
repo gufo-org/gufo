@@ -498,7 +498,8 @@ int ds41_session_sync(ds41_session* s, const ds41_tokens* prompt,
     }
     /* Later batches' Engram rows are read during the batch before them. */
     const size_t width =
-        i == start ? ds41_decoder_first_batch(s->decoder) : batch;
+        i == start ? ds41_decoder_first_batch(s->decoder, prompt->v + i, n - i)
+                   : batch;
     const uint32_t count = (uint32_t)std::min(width, n - i);
     const size_t next = i + count;
     const bool last = next == n;

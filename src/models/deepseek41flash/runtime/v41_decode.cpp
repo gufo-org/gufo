@@ -18,6 +18,7 @@
 #include <future>
 #include <gufo/ext/experimental/device_lora.hpp>
 #include <gufo/ext/platform/fs.hpp>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -274,7 +275,8 @@ struct LayerState {
 };
 
 /* Batch capacity: up to the engine's prefill batch (4096 tokens by default,
- * where the routed expert tiles average 64 rows per expert), fewer when the
+ * where the routed expert tiles average 64 rows per expert, and 8192 with
+ * every expert resident), fewer when the
  * activations (about 0.6 MiB per token) would leave less than kDeviceReserve
  * of device memory free. On gfx1151 the
  * reported free memory runs about 1 GiB below MemAvailable, so this keeps
@@ -3162,24 +3164,23 @@ std::shared_ptr<SharedActivations> make_activations(ds41_engine* engine,
    * resident experts leave room for the rows one host only maps for long
    * prompts (wide prefill); wider passes cut the per-pass work and the
    * exchanges' fixed costs, and leave each row's results unchanged. */
-  a.capacity = engine->tp ? DS41_TP_PREFILL_BATCH
+  a.capacity = engine->tp ? engine->prefill_batch
                           : (uint32_t)std::clamp<uint64_t>(
                                 budget / per_token / 16 * 16, kMinCapacity,
                                 engine->prefill_batch / 16 * 16);
   a.score_rows = std::min(rows, a.capacity);
   const uint64_t cap = a.capacity;
-  /* An engine at its full default batch can run a long prompt in wider
-   * passes (DS41_WIDE_PREFILL_BATCH rows when streamed, kMaxBatch otherwise)
-   * once the expert cache has made room (ds41_decoder_map_wide). A buffer
+  /* A streamed engine at its full default batch can run a long prompt in
+   * wider passes (DS41_WIDE_PREFILL_BATCH rows) once the expert cache has
+   * made room (ds41_decoder_map_wide). A buffer
    * whose wide rows take at least a page more than its cap rows then lives in
    * an address range sized for the wide rows: the pages of its first cap rows
    * are held for good, the rest mapped only while a long prompt runs wide.
    * Phase buffers share pages in both pools, as they share the region. The
    * batch's smaller buffers are allocated wide; the score groups stay narrow.
    */
-  const uint64_t wide_cap =
-      engine->expert_store ? DS41_WIDE_PREFILL_BATCH : kMaxBatch;
-  const bool wide = ok && !engine->tp &&
+  const uint64_t wide_cap = DS41_WIDE_PREFILL_BATCH;
+  const bool wide = ok && !engine->tp && engine->expert_store &&
                     cap == engine->prefill_batch / 16 * 16 && cap < wide_cap;
   const uint64_t wcap = wide ? wide_cap : cap;
   struct Plan {
@@ -3484,9 +3485,51 @@ uint32_t ds41_decoder_batch_capacity(const ds41_decoder* d) {
   return d && d->shared ? d->shared->views.capacity : 0;
 }
 
-uint32_t ds41_decoder_first_batch(const ds41_decoder* d) {
+namespace {
+/* How long a batch would wait for the layer 1 Engram rows of tokens
+ * [begin, end) of `tokens`, which follow the decoder's history: a few of
+ * those tokens' rows are read on the pool and timed, at the pool's own
+ * concurrency. Rows in the page cache or on a fast drive cost next to
+ * nothing, a slow drive's about 0.35 ms a token. The rows read stay in the
+ * host's row cache for the batch that needs them. */
+double engram_wait_ns(ds41_decoder* d, const int* tokens, uint64_t begin,
+                      uint64_t end) {
+  constexpr uint32_t kSample = 8;
+  constexpr uint32_t kLookBack = DS41_ENGRAM_MAX_NGRAM - 1;
+  if (end <= begin)
+    return 0.0;
+  const int32_t* token_map = d->engine->weights->engram_token_map;
+  std::vector<int64_t> rows(kSample * DS41_ENGRAM_COLS);
+  std::vector<float> values((uint64_t)kSample * kEngramIn);
+  std::vector<int64_t> history;
+  for (uint32_t i = 0; i < kSample; i++) {
+    const uint64_t at = begin + (end - begin) * i / kSample;
+    history.clear();
+    for (uint64_t t = at - std::min<uint64_t>(at, kLookBack); t < at; t++)
+      history.push_back(is_image(d, tokens[t]) ? kEngramDead
+                                               : token_map[tokens[t]]);
+    int64_t hashed[DS41_N_ENGRAM_LAYER][DS41_ENGRAM_COLS];
+    engram_hash_on(d, history, tokens[at], hashed);
+    std::copy_n(hashed[0], DS41_ENGRAM_COLS,
+                rows.begin() + (std::ptrdiff_t)i * DS41_ENGRAM_COLS);
+  }
+  EngramPool& pool = d->shared->engram_pool;
+  const auto start = std::chrono::steady_clock::now();
+  if (!pool.Wait(
+          pool.Submit(d->engine, rows.data(), kSample, {.lo = values.data()})))
+    return std::numeric_limits<double>::infinity();
+  const std::chrono::duration<double, std::nano> took =
+      std::chrono::steady_clock::now() - start;
+  return took.count() / kSample * (double)(end - begin);
+}
+}  // namespace
+
+uint32_t ds41_decoder_first_batch(ds41_decoder* d, const int* tokens,
+                                  uint64_t n) {
   const uint32_t cap = ds41_decoder_batch_capacity(d);
-  if (!d || !d->shared)
+  /* A TP2 rank must not choose by its own reads: both run the same widths. */
+  if (!d || !d->shared || !d->engine || d->engine->tp ||
+      n <= DS41_FIRST_PREFILL_BATCH || cap <= DS41_FIRST_PREFILL_BATCH)
     return cap;
   const EngramAhead& ahead = d->shared->ahead;
   if (ahead.tickets[0] != 0 && ahead.owner == d && ahead.pos == d->pos)
@@ -3494,22 +3537,24 @@ uint32_t ds41_decoder_first_batch(const ds41_decoder* d) {
   /* Wide rows are mapped only for prompts that read many experts. */
   if (d->shared->wide_mapped)
     return cap;
-  if (d->engine && d->engine->expert_store) {
+  if (d->engine->expert_store) {
     const auto stats = ds41_expert_store_get_stats(d->engine->expert_store);
     if (ds41_expert_store_pass_reads(stats, cap,
                                      ds41_expert_store_read_rate(stats))
             .many)
       return cap;
   }
-  return std::min(cap, DS41_FIRST_PREFILL_BATCH);
+  /* The fewest passes, and the least first pass that leaves no more. */
+  constexpr double kPassNs = 0.2e9;
+  const uint64_t least = n - (n - 1) / cap * cap;
+  if (least <= DS41_FIRST_PREFILL_BATCH ||
+      engram_wait_ns(d, tokens, DS41_FIRST_PREFILL_BATCH, least) > kPassNs)
+    return DS41_FIRST_PREFILL_BATCH;
+  return (uint32_t)least;
 }
 
 uint64_t ds41_decoder_wide_bytes(const ds41_decoder* d, uint64_t rows) {
   return d && d->shared ? wide_extra_bytes(*d->shared, rows) : 0;
-}
-
-bool ds41_decoder_streamed(const ds41_decoder* d) {
-  return d && d->engine && d->engine->expert_store;
 }
 
 uint32_t ds41_decoder_prefill_width(const ds41_decoder* d, uint64_t remaining) {
@@ -3517,10 +3562,7 @@ uint32_t ds41_decoder_prefill_width(const ds41_decoder* d, uint64_t remaining) {
     return 0;
   /* A streamed prompt needing more than one default pass goes wide: each
    * pass it saves skips a read of the uncached experts its rows route to. */
-  const uint64_t threshold = d->engine && !d->engine->expert_store
-                                 ? kMaxBatch
-                                 : (uint64_t)d->shared->narrow.capacity + 1;
-  return ds41_decoder_wide_bytes(d, 0) && remaining >= threshold
+  return ds41_decoder_wide_bytes(d, 0) && remaining > d->shared->narrow.capacity
              ? d->shared->wide.capacity
              : ds41_decoder_batch_capacity(d);
 }
@@ -4174,7 +4216,7 @@ int ds41_decoder_eval_prompt(ds41_decoder* d, const int* tokens, uint32_t n,
 }
 
 bool ds41_decoder_in_pass_captures(const ds41_decoder* d) {
-  return ds41_decoder_streamed(d) && !d->engine->exact_prefill;
+  return d && !d->engine->tp && !d->engine->exact_prefill;
 }
 
 int ds41_decoder_set_captures(ds41_decoder* d, const uint32_t* positions,
