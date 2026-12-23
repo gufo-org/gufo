@@ -1342,6 +1342,14 @@ endfunction()
   set_tests_properties(embedding_metrics_test PROPERTIES
     LABELS "cpu;server;http;correctness" TIMEOUT 30)
 
+  gufo_add_test(embed_scenario_test
+    SOURCES tests/serving/embed/embed_scenario_test.cpp
+    LIBS gufo_serve_launch
+    LABELS cpu server http correctness
+    TIMEOUT 30)
+  target_compile_definitions(embed_scenario_test PRIVATE
+    GUFO_EMBED_SCENARIOS="${PROJECT_SOURCE_DIR}/tests/serving/embed/embed_scenarios.golden")
+
   add_executable(metrics_golden_test tests/serving/metrics/metrics_golden_test.cpp)
   target_link_libraries(metrics_golden_test PRIVATE gufo_http)
   target_compile_definitions(metrics_golden_test PRIVATE
