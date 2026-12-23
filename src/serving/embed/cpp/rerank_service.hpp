@@ -11,10 +11,9 @@
 #include <vector>
 
 #include "gufo/ext/rerank.hpp"
+#include "src/serving/embed/cpp/embed_service.hpp"
 
 namespace gufo::server {
-
-class RerankRequestScope;
 
 using ext::RerankInput;
 using ext::RerankRequestOptions;
@@ -42,13 +41,23 @@ struct RerankServiceOptions {
   Runner runner;
 };
 
-/// Serves one reranking model through a registered `RerankProvider`.
+/// Loads the runner of a service: the injected one, or the one of the
+/// provider that knows `model_root`. Null with `error` when there is none.
+[[nodiscard]] std::unique_ptr<ext::RerankRunner> OpenRerankRunner(
+    RerankServiceOptions options, std::string* error);
+
+/// Serves one reranking model through a registered `RerankProvider`: the
+/// model's runner, and the Rust service (gufo-embed) that admits, checks and
+/// counts its requests.
 class RerankService {
 public:
   /// Most documents one request may carry.
   static constexpr std::size_t kMaxDocuments = 2048;
 
   explicit RerankService(RerankServiceOptions options);
+  /// A launched service and the runner its launch opened.
+  RerankService(EmbedServiceHandle service,
+                std::unique_ptr<ext::RerankRunner> runner);
   ~RerankService();
 
   RerankService(const RerankService&) = delete;
@@ -63,7 +72,7 @@ public:
   [[nodiscard]] std::string model_id() const;
   /// True for the primary ID or a configured alias.
   [[nodiscard]] bool serves_model(std::string_view name) const;
-  [[nodiscard]] const std::vector<std::string>& model_aliases() const;
+  [[nodiscard]] std::vector<std::string> model_aliases() const;
   [[nodiscard]] std::string backend_name() const;
   [[nodiscard]] std::string RenderMetrics() const;
 
@@ -78,14 +87,10 @@ public:
                                     const RerankRequestOptions& request = {});
 
 private:
-  struct Impl;
-  RerankStatus RerankAdmitted(const RerankInput& query,
-                              std::span<const RerankInput> documents,
-                              const std::function<bool()>& is_cancelled,
-                              RerankScores* scores, std::string* error,
-                              const RerankRequestOptions& request,
-                              RerankRequestScope& scope);
-  std::unique_ptr<Impl> impl_;
+  // Null when the service is not ready.
+  std::unique_ptr<ext::RerankRunner> runner_;
+  EmbedServiceHandle service_;
+  bool injected_{false};
 };
 
 }  // namespace gufo::server

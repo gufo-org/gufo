@@ -26,8 +26,7 @@
 #include "src/platform/os/os_info.hpp"
 #include "src/serving/api/embeddings_api.hpp"
 #include "src/serving/api/rerank_api.hpp"
-#include "src/serving/embed/embedding_serve_launch.hpp"
-#include "src/serving/embed/rerank_serve_launch.hpp"
+#include "src/serving/embed/cpp/embed_serve_launch.hpp"
 #include "src/serving/launch/serve_launch_context.hpp"
 
 namespace {

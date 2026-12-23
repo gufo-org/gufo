@@ -10,7 +10,7 @@
 #include <thread>
 #include <vector>
 
-#include "src/serving/embed/embedding_service.hpp"
+#include "src/serving/embed/cpp/embedding_service.hpp"
 #include "tests/serving/api/http_server_test_support.hpp"
 #include "tests/serving/metrics/metrics_scrape.hpp"
 

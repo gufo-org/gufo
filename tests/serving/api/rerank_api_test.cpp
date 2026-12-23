@@ -18,7 +18,7 @@
 #include "gufo/ext/registry.hpp"
 #include "gufo/ext/rerank.hpp"
 #include "src/formats/json/cpp/json.hpp"
-#include "src/serving/embed/rerank_service.hpp"
+#include "src/serving/embed/cpp/rerank_service.hpp"
 
 namespace {
 

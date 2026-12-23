@@ -771,9 +771,10 @@ add_library(gufo_http STATIC
   src/serving/api/audio_asr_api.cpp
   src/serving/audio/asr_service.cpp
   src/serving/api/embeddings_api.cpp
-  src/serving/embed/embedding_service.cpp
+  src/serving/embed/cpp/embed_service.cpp
+  src/serving/embed/cpp/embedding_service.cpp
   src/serving/api/rerank_api.cpp
-  src/serving/embed/rerank_service.cpp
+  src/serving/embed/cpp/rerank_service.cpp
   src/serving/api/media_api.cpp
   src/serving/media/media_jobs.cpp
   src/serving/media/media_service.cpp
@@ -811,8 +812,7 @@ add_library(gufo_serve_launch STATIC
   src/serving/vision/image_serve_launch.cpp
   src/serving/vision/video_serve_launch.cpp
   src/serving/media/media_serve_launch.cpp
-  src/serving/embed/embedding_serve_launch.cpp
-  src/serving/embed/rerank_serve_launch.cpp
+  src/serving/embed/cpp/embed_serve_launch.cpp
   src/serving/decision/decision_serve_launch.cpp)
 target_link_libraries(gufo_serve_launch PUBLIC gufo_http gufo_serving
   gufo_diagnostics gufo_logging gufo_core)
