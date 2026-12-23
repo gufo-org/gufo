@@ -58,6 +58,8 @@ std::string String(GufoTpText text) {
 GufoTpText Lend(const std::string& text) noexcept {
   return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
 }
+// A temporary would be gone before Rust reads it.
+GufoTpText Lend(std::string&& text) = delete;
 
 net::Socket FromRust(std::int64_t socket) noexcept {
   return static_cast<net::Socket>(socket);
@@ -201,6 +203,14 @@ constexpr GufoTpNet kNet{
         [](GufoTpText message) noexcept {
           try {
             Logger::Warn("tp", String(message));
+          } catch (...) {
+            // A log line that cannot be allocated is lost.
+          }
+        },
+    .info =
+        [](GufoTpText message) noexcept {
+          try {
+            Logger::Info("tp", String(message));
           } catch (...) {
             // A log line that cannot be allocated is lost.
           }
@@ -630,13 +640,6 @@ GufoTpForeignLink Describe(RdmaLink* link) noexcept {
   };
 }
 
-GufoTpTransport Transport(const TpLinkOptions& options) noexcept {
-  return {.rdma = options.transport == TpTransport::kRdma ? std::uint8_t{1}
-                                                          : std::uint8_t{0},
-          .has_device =
-              options.rdma_device.empty() ? std::uint8_t{0} : std::uint8_t{1}};
-}
-
 GufoTpPairOptions Describe(const TpLinkOptions& options) noexcept {
   return {.bind_address = Lend(options.bind_address),
           .host = Lend(options.host),
@@ -645,152 +648,54 @@ GufoTpPairOptions Describe(const TpLinkOptions& options) noexcept {
           .proof_timeout = options.proof_timeout.count(),
           .send_timeout = options.send_timeout.count(),
           .port = options.port,
-          .transport = Transport(options)};
+          .rdma = options.transport == TpTransport::kRdma ? std::uint8_t{1}
+                                                          : std::uint8_t{0},
+          .rdma_device = Lend(options.rdma_device)};
 }
 
-/// One pairing's hooks. `settle` may throw: that crosses Rust as a failure.
-struct PairHooks {
-  /// `settle` may change its transport and `rdma_*` fields.
-  TpLinkOptions options;
-  core::ffi::CallbackFailure failure;
-
-  GufoTpHooks Describe() noexcept {
-    return {.context = this,
-            .settle = options.settle ? &Settle : nullptr,
-            .prepare_rdma = &PrepareRdma};
+/// Makes this rank's half of the RDMA link on `device`. An exception, which
+/// only an allocation raises here, becomes the error.
+int PrepareRdma(void* context, GufoTpText device, std::int64_t socket,
+                GufoTpLinkInfo* local, GufoTpForeignLink* link,
+                GufoTpSink error) noexcept {
+  auto& options = *static_cast<TpLinkOptions*>(context);
+  auto* made =
+      new (std::nothrow) RdmaLink(FromRust(socket), options.send_timeout);
+  if (made == nullptr) {
+    net::CloseSocket(FromRust(socket));
+    Tell(error, "TP connection ran out of memory");
+    return 0;
   }
-
-  static int Settle(void* context, GufoTpLink* link, GufoTpSealer* sealer,
-                    GufoTpOpener* opener, GufoTpTransport* transport,
-                    GufoTpSink error) noexcept {
-    return core::ffi::Call<PairHooks>(context, 0, [&](PairHooks& state) {
-      struct Lent {
-        TpSession session;
-        ~Lent() {
-          GufoTpSealer* lent_sealer = nullptr;
-          GufoTpOpener* lent_opener = nullptr;
-          session.Release(&lent_sealer, &lent_opener);
-        }
-      } lent{TpSession(sealer, opener)};
-      TpLink proven(link, /*owned=*/false);
-      std::string message;
-      if (!state.options.settle(proven, lent.session, state.options,
-                                &message)) {
-        Tell(error, message);
-        return 0;
-      }
-      *transport = Transport(state.options);
-      return 1;
-    });
-  }
-
-  static int PrepareRdma(void* context, std::int64_t socket,
-                         GufoTpLinkInfo* local, GufoTpForeignLink* link,
-                         GufoTpSink error) noexcept {
-    auto& options = static_cast<PairHooks*>(context)->options;
-    auto* made =
-        new (std::nothrow) RdmaLink(FromRust(socket), options.send_timeout);
-    if (made == nullptr) {
-      net::CloseSocket(FromRust(socket));
-      Tell(error, "TP connection ran out of memory");
+  std::unique_ptr<RdmaLink> owner(made);
+  return Reported(0, error, [&](std::string* message) {
+    options.rdma_device = String(device);
+    if (!owner->Prepare(options, local, message)) {
       return 0;
     }
-    std::unique_ptr<RdmaLink> owner(made);
-    return Reported(0, error, [&](std::string* message) {
-      if (!owner->Prepare(options, local, message)) {
-        return 0;
-      }
-      *link = gufo::server::Describe(owner.release());
-      return 1;
-    });
-  }
-};
-
-/// Runs gufo_tp_accept or gufo_tp_connect and takes over its handles.
-template<class F>
-bool Pair(const TpLinkOptions& options, TpPairing* pairing, std::string* error,
-          F&& call) {
-  PairHooks hooks{.options = options, .failure = {}};
-  const GufoTpPairOptions described = Describe(options);
-  GufoTpPairing paired{};
-  const bool ok = TpSucceeds(error, [&](GufoTpSink sink) {
-    return call(described, hooks.Describe(), &paired, sink);
+    *link = Describe(owner.release());
+    return 1;
   });
-  hooks.failure.Rethrow();
-  if (!ok) {
-    return false;
-  }
-  pairing->session = TpSession(paired.sealer, paired.opener);
-  pairing->port = paired.port;
-  pairing->link = std::make_unique<TpLink>(paired.link);
-  return true;
+}
+
+/// Runs gufo_tp_accept or gufo_tp_connect.
+template<class F>
+TpPairing Pair(TpLinkOptions options, std::string* error, F&& call) {
+  // The hooks name the device in `options`, so what Rust reads is a copy.
+  const std::string device = options.rdma_device;
+  GufoTpPairOptions described = Describe(options);
+  described.rdma_device = Lend(device);
+  TpPairing pairing;
+  (void)TpSucceeds(error, [&](GufoTpSink sink) {
+    pairing.reset(call(described, TpRdmaHooks(&options), sink));
+    return pairing ? 1 : 0;
+  });
+  return pairing;
 }
 
 }  // namespace
 
-TpLink::~TpLink() {
-  if (owned_) {
-    gufo_tp_link_free(handle_);
-  }
-}
-
-bool TpLink::Send(std::span<const std::uint8_t> bytes, std::string* error) {
-  return TpSucceeds(error, [&](GufoTpSink sink) {
-    return gufo_tp_link_send(handle_, bytes.data(), bytes.size(), sink);
-  });
-}
-
-bool TpLink::Receive(std::span<std::uint8_t> bytes, std::string* error) {
-  return TpSucceeds(error, [&](GufoTpSink sink) {
-    return gufo_tp_link_receive(handle_, bytes.data(), bytes.size(), sink);
-  });
-}
-
-void TpLink::SetReceiveTimeout(std::chrono::milliseconds timeout) {
-  gufo_tp_link_set_receive_timeout(handle_, timeout.count());
-}
-
-void TpLink::Shutdown() noexcept {
-  gufo_tp_link_shut_down(handle_);
-}
-
-bool TpLink::Drain(std::chrono::milliseconds timeout) noexcept {
-  return gufo_tp_link_drain(handle_, timeout.count()) != 0;
-}
-
-net::Socket TpLink::watch_socket() const noexcept {
-  return FromRust(gufo_tp_link_watch_socket(handle_));
-}
-
-bool TpLink::intact() const noexcept {
-  return gufo_tp_link_intact(handle_) != 0;
-}
-
-GufoTpLink* TpLink::Release() noexcept {
-  owned_ = false;
-  return std::exchange(handle_, nullptr);
-}
-
-TpSession::TpSession(GufoTpSealer* sealer, GufoTpOpener* opener) noexcept
-    : sealer_(sealer), opener_(opener) {}
-
-TpSession::~TpSession() {
-  gufo_tp_sealer_free(sealer_);
-  gufo_tp_opener_free(opener_);
-}
-
-TpSession::TpSession(TpSession&& other) noexcept
-    : sealer_(std::exchange(other.sealer_, nullptr)),
-      opener_(std::exchange(other.opener_, nullptr)) {}
-
-TpSession& TpSession::operator=(TpSession&& other) noexcept {
-  if (this != &other) {
-    gufo_tp_sealer_free(sealer_);
-    gufo_tp_opener_free(opener_);
-    sealer_ = std::exchange(other.sealer_, nullptr);
-    opener_ = std::exchange(other.opener_, nullptr);
-  }
-  return *this;
+GufoTpHooks TpRdmaHooks(TpLinkOptions* options) noexcept {
+  return {.context = options, .prepare_rdma = &PrepareRdma};
 }
 
 const GufoTpNet* TpNet() noexcept {
@@ -802,21 +707,8 @@ GufoTpSink TpErrorSink(std::string* error) noexcept {
 }
 
 std::string TpStatusText(int status, const std::string& message) {
-  if (!message.empty()) {
-    return message;
-  }
-  switch (status) {
-    case GUFO_TP_AUTHENTICATION:
-      return "TP frame failed its integrity check";
-    case GUFO_TP_STATE:
-      return "TP channel refused an earlier frame";
-    case GUFO_TP_MEMORY:
-      return "TP frame buffer allocation failed";
-    case GUFO_TP_STOPPED:
-      return "TP frame was not delivered";
-    default:
-      return "TP protocol failure " + std::to_string(status);
-  }
+  return message.empty() ? "TP protocol failure " + std::to_string(status)
+                         : message;
 }
 
 net::Socket TpBind(const TpLinkOptions& options, std::string* error) {
@@ -829,84 +721,32 @@ net::Socket TpBind(const TpLinkOptions& options, std::string* error) {
   return FromRust(listener);
 }
 
-bool TpListen(TpChannelId channel, const TpLinkOptions& options,
-              TpPairing* pairing, std::string* error) {
+TpPairing TpListen(TpChannelId channel, const TpLinkOptions& options,
+                   std::string* error) {
   const net::Socket listener = TpBind(options, error);
-  return listener != net::kInvalidSocket &&
-         TpAccept(channel, listener, options, pairing, error);
+  return listener == net::kInvalidSocket
+             ? nullptr
+             : TpAccept(channel, listener, options, error);
 }
 
-bool TpAccept(TpChannelId channel, net::Socket listener,
-              const TpLinkOptions& options, TpPairing* pairing,
-              std::string* error) {
-  return Pair(options, pairing, error,
+TpPairing TpAccept(TpChannelId channel, net::Socket listener,
+                   const TpLinkOptions& options, std::string* error) {
+  return Pair(options, error,
               [&](const GufoTpPairOptions& described, GufoTpHooks hooks,
-                  GufoTpPairing* paired, GufoTpSink sink) {
+                  GufoTpSink sink) {
                 return gufo_tp_accept(TpNet(), &described, hooks, channel,
-                                      ToRust(listener), paired, sink);
+                                      ToRust(listener), sink);
               });
 }
 
-bool TpConnect(TpChannelId channel, const TpLinkOptions& options,
-               TpPairing* pairing, std::string* error) {
-  return Pair(options, pairing, error,
+TpPairing TpConnect(TpChannelId channel, const TpLinkOptions& options,
+                    std::string* error) {
+  return Pair(options, error,
               [&](const GufoTpPairOptions& described, GufoTpHooks hooks,
-                  GufoTpPairing* paired, GufoTpSink sink) {
+                  GufoTpSink sink) {
                 return gufo_tp_connect(TpNet(), &described, hooks, channel,
-                                       paired, sink);
+                                       sink);
               });
-}
-
-GufoTpSink TpFramer::FrameSink(Sink* sink) noexcept {
-  return GufoTpSink{
-      sink,
-      [](void* context, const std::uint8_t* data,
-         std::size_t len) noexcept -> int {
-        auto* state = static_cast<Sink*>(context);
-        try {
-          return state->framer->link_.Send({data, len}, &state->error) ? 0 : 1;
-        } catch (...) {
-          state->error = "TP send failed";
-          return 1;
-        }
-      }};
-}
-
-GufoTpSink TpFramer::ErrorSink(Sink* sink) noexcept {
-  return TpErrorSink(&sink->error);
-}
-
-bool TpFramer::Finish(int status, Sink& sink, std::string* error) {
-  if (status == GUFO_TP_OK) {
-    return true;
-  }
-  SetError(error, TpStatusText(status, sink.error));
-  return false;
-}
-
-bool TpFramer::Receive(std::uint16_t kind, std::uint64_t* sequence,
-                       std::vector<std::uint8_t>* body, std::string* error) {
-  std::array<std::uint8_t, GUFO_TP_HEADER_BYTES> header{};
-  if (!link_.Receive(header, error)) {
-    return false;
-  }
-  std::size_t bytes = 0;
-  std::string message;
-  const auto status =
-      gufo_tp_open_header(session_.opener(), header.data(), header.size(), kind,
-                          sequence, &bytes, TpErrorSink(&message));
-  if (status != GUFO_TP_OK) {
-    SetError(error, TpStatusText(status, message));
-    return false;
-  }
-  try {
-    body->resize(bytes);
-  } catch (const std::bad_alloc&) {
-    SetError(error, "TP frame of " + std::to_string(bytes) +
-                        " bytes does not fit in memory");
-    return false;
-  }
-  return link_.Receive(*body, error);
 }
 
 }  // namespace gufo::server

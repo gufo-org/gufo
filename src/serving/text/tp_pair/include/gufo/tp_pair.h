@@ -55,11 +55,8 @@ typedef struct GufoTpNet {
   /* 1 once `data` holds bytes of the system's secure source. */
   int (*random)(uint8_t* data, size_t len);
   void (*warn)(GufoTpText message);
+  void (*info)(GufoTpText message);
 } GufoTpNet;
-
-/* A paired connection's byte stream. One thread may send while another
-   receives; gufo_tp_link_shut_down may come from any thread. */
-typedef struct GufoTpLink GufoTpLink;
 
 /* A link that C++ implements: RDMA. `free` ends it and closes its socket. */
 typedef struct GufoTpForeignLink {
@@ -77,25 +74,14 @@ typedef struct GufoTpForeignLink {
   int64_t watch_socket;
 } GufoTpForeignLink;
 
-typedef struct GufoTpTransport {
-  /* 1 for RDMA, 0 for the TCP connection itself. */
-  uint8_t rdma;
-  /* 1 when an RDMA device is named. */
-  uint8_t has_device;
-} GufoTpTransport;
-
 /* What the owner of a connection adds to pairing. */
 typedef struct GufoTpHooks {
   void* context;
-  /* Null, or runs once on the proven TCP connection, before it moves to the
-     transport left in `transport`. The handles are lent for the call. */
-  int (*settle)(void* context, GufoTpLink* link, GufoTpSealer* sealer,
-                GufoTpOpener* opener, GufoTpTransport* transport,
-                GufoTpSink error);
-  /* Makes this rank's half of the RDMA link, which owns `socket` from the
-     call on, also when it fails. */
-  int (*prepare_rdma)(void* context, int64_t socket, GufoTpLinkInfo* local,
-                      GufoTpForeignLink* link, GufoTpSink error);
+  /* Makes this rank's half of the RDMA link on `device`, which owns `socket`
+     from the call on, also when it fails. */
+  int (*prepare_rdma)(void* context, GufoTpText device, int64_t socket,
+                      GufoTpLinkInfo* local, GufoTpForeignLink* link,
+                      GufoTpSink error);
 } GufoTpHooks;
 
 typedef struct GufoTpPairOptions {
@@ -107,55 +93,38 @@ typedef struct GufoTpPairOptions {
   int64_t proof_timeout;
   int64_t send_timeout;
   uint16_t port;
-  GufoTpTransport transport;
+  /* 1: the connection moves to RDMA on `rdma_device`; 0: it stays on TCP. */
+  uint8_t rdma;
+  GufoTpText rdma_device;
 } GufoTpPairOptions;
 
-/* A paired connection; the caller frees each handle, or hands all three to
-   gufo_tp_bulk_new or gufo_tp_control_new. */
-typedef struct GufoTpPairing {
-  GufoTpLink* link;
-  GufoTpSealer* sealer;
-  GufoTpOpener* opener;
-  /* The port rank 0 listened on. */
-  uint16_t port;
-} GufoTpPairing;
+/* A paired connection, for gufo_tp_bulk_new or gufo_tp_control_new to take. */
+typedef struct GufoTpPairing GufoTpPairing;
 
 /* Rank 0's listener, or -1. */
 int64_t gufo_tp_bind(const GufoTpNet* net, const GufoTpPairOptions* options,
                      GufoTpSink error);
 /* Rank 0: accepts connections on `listener`, which this closes, until one
    proves the token. `channel` is GUFO_TP_CHANNEL_CONTROL or _BULK. */
-int gufo_tp_accept(const GufoTpNet* net, const GufoTpPairOptions* options,
-                   GufoTpHooks hooks, uint8_t channel, int64_t listener,
-                   GufoTpPairing* pairing, GufoTpSink error);
+GufoTpPairing* gufo_tp_accept(const GufoTpNet* net,
+                              const GufoTpPairOptions* options,
+                              GufoTpHooks hooks, uint8_t channel,
+                              int64_t listener, GufoTpSink error);
 /* Rank 1: connects to the host and proves the token. */
-int gufo_tp_connect(const GufoTpNet* net, const GufoTpPairOptions* options,
-                    GufoTpHooks hooks, uint8_t channel, GufoTpPairing* pairing,
-                    GufoTpSink error);
-
-int gufo_tp_link_send(const GufoTpLink* link, const uint8_t* data, size_t len,
-                      GufoTpSink error);
-/* Fills `data`. */
-int gufo_tp_link_receive(const GufoTpLink* link, uint8_t* data, size_t len,
-                         GufoTpSink error);
-void gufo_tp_link_set_receive_timeout(const GufoTpLink* link,
-                                      int64_t milliseconds);
-void gufo_tp_link_shut_down(const GufoTpLink* link);
-/* Before an orderly end: 1 once the peer has every byte sent, 0 when it does
-   not within `milliseconds`. */
-int gufo_tp_link_drain(const GufoTpLink* link, int64_t milliseconds);
-/* The TCP connection that reports a lost peer. */
-int64_t gufo_tp_link_watch_socket(const GufoTpLink* link);
-/* 0 once a send failed part way. */
-int gufo_tp_link_intact(const GufoTpLink* link);
-void gufo_tp_link_free(GufoTpLink* link);
+GufoTpPairing* gufo_tp_connect(const GufoTpNet* net,
+                               const GufoTpPairOptions* options,
+                               GufoTpHooks hooks, uint8_t channel,
+                               GufoTpSink error);
+/* The port rank 0 listened on. */
+uint16_t gufo_tp_pairing_port(const GufoTpPairing* pairing);
+void gufo_tp_pairing_free(GufoTpPairing* pairing);
 
 /* The bulk connection. One thread may send while another receives; sends go
    out in the order their callers came. */
 typedef struct GufoTpBulk GufoTpBulk;
 
-/* Takes the pairing's handles, also when it returns null. */
-GufoTpBulk* gufo_tp_bulk_new(const GufoTpPairing* pairing);
+/* Takes the pairing, also when it returns null. */
+GufoTpBulk* gufo_tp_bulk_new(GufoTpPairing* pairing);
 int gufo_tp_bulk_send(const GufoTpBulk* bulk, const GufoTpBulkHeader* header,
                       const uint8_t* payload, size_t len, GufoTpSink error);
 int gufo_tp_bulk_receive_header(const GufoTpBulk* bulk,
@@ -168,6 +137,11 @@ void gufo_tp_bulk_shut_down(const GufoTpBulk* bulk);
 /* Before an orderly end: 1 once the peer has every frame sent, 0 when it does
    not within `milliseconds`. */
 int gufo_tp_bulk_drain(const GufoTpBulk* bulk, int64_t milliseconds);
+/* Bounds each later receive; 0 waits without a limit. */
+void gufo_tp_bulk_set_receive_timeout(const GufoTpBulk* bulk,
+                                      int64_t milliseconds);
+/* The TCP connection that reports a lost peer. */
+int64_t gufo_tp_bulk_watch_socket(const GufoTpBulk* bulk);
 void gufo_tp_bulk_free(GufoTpBulk* bulk);
 
 /* The ordered control channel: commands from rank 0, responses from rank 1.
@@ -175,9 +149,9 @@ void gufo_tp_bulk_free(GufoTpBulk* bulk);
    callers came. */
 typedef struct GufoTpControl GufoTpControl;
 
-/* Takes the pairing's handles, also when it returns null. */
-GufoTpControl* gufo_tp_control_new(const GufoTpNet* net,
-                                   const GufoTpPairing* pairing, uint32_t rank);
+/* Takes the pairing, also when it returns null. */
+GufoTpControl* gufo_tp_control_new(const GufoTpNet* net, GufoTpPairing* pairing,
+                                   uint32_t rank);
 
 /* `free` is called once, after `lost` if that is called. */
 typedef struct GufoTpWatch {
@@ -247,6 +221,103 @@ void gufo_tp_broker_fail_all(const GufoTpBroker* broker, GufoTpText reason);
 /* 1 after handing over why the broker stopped, 0 while it works. */
 int gufo_tp_broker_failure(const GufoTpBroker* broker, GufoTpSink reason);
 void gufo_tp_broker_free(GufoTpBroker* broker);
+
+/* One verbs device of a rank. */
+typedef struct GufoTpDevice {
+  GufoTpText name;
+  GufoTpText node_desc;
+  /* 1 when the device's TP port is active. */
+  uint8_t active;
+} GufoTpDevice;
+
+/* 0 for a transport that was not given. */
+enum { GUFO_TP_TRANSPORT_TCP = 1, GUFO_TP_TRANSPORT_RDMA = 2 };
+
+/* What a rank brings to the choice of the transport. */
+typedef struct GufoTpOffer {
+  GufoTpText rdma_device;
+  /* Why the devices could not be listed. */
+  GufoTpText devices_error;
+  const GufoTpDevice* devices;
+  size_t device_count;
+  uint8_t transport;
+} GufoTpOffer;
+
+/* Rank 0's choice of the transport. */
+typedef struct GufoTpDecision {
+  /* RDMA: the device of rank 0 and of rank 1. */
+  GufoTpText rdma_device0;
+  GufoTpText rdma_device1;
+  /* Why TCP was chosen, or why the pair cannot start. */
+  GufoTpText text;
+  uint8_t transport;
+  uint8_t by_cable;
+  uint8_t failed;
+} GufoTpDecision;
+
+/* Sinks copy what they are given and return 0. */
+typedef struct GufoTpOfferSink {
+  void* context;
+  int (*accept)(void* context, const GufoTpOffer* offer);
+} GufoTpOfferSink;
+typedef struct GufoTpDecisionSink {
+  void* context;
+  int (*accept)(void* context, const GufoTpDecision* decision);
+} GufoTpDecisionSink;
+
+/* Selects one device of each rank; 0 after telling why there is no pair. */
+typedef int (*GufoTpSelect)(const GufoTpOffer* rank0, const GufoTpOffer* rank1,
+                            GufoTpSink device0, GufoTpSink device1,
+                            uint8_t* by_cable, GufoTpSink why);
+
+/* This rank's RDMA devices. */
+typedef struct GufoTpDevices {
+  GufoTpHooks hooks;
+  /* Hands `accept` an offer with the devices that have the TP port, or why
+     they cannot be listed; the other fields are not read. */
+  void (*list)(void* context, GufoTpOfferSink accept);
+  GufoTpSelect select;
+} GufoTpDevices;
+
+int gufo_tp_decide(const GufoTpOffer* rank0, const GufoTpOffer* rank1,
+                   GufoTpSelect select, GufoTpDecisionSink accept);
+
+/* Splits HOST:PORT, also [V6]:PORT; `host` points into `text`. 0 when either
+   part is missing. */
+int gufo_tp_split_address(GufoTpText text, GufoTpText* host, uint16_t* port);
+
+typedef struct GufoTpRankOptions {
+  /* Rank 0: ADDR:PORT to listen on, and on the two ports after it. */
+  GufoTpText bind;
+  /* Rank 1: rank 0's HOST:PORT. */
+  GufoTpText peer;
+  /* The shared secret; never sent or logged. */
+  GufoTpText token;
+  GufoTpText rdma_device;
+  int64_t pair_timeout;
+  int64_t proof_timeout;
+  int64_t send_timeout;
+  uint32_t rank;
+  uint32_t world_size;
+  /* 0 lets rank 0 choose. */
+  uint8_t transport;
+} GufoTpRankOptions;
+
+/* A rank whose connections are paired; the caller frees each handle. */
+typedef struct GufoTpRanks {
+  GufoTpControl* control;
+  GufoTpBulk* bulk;
+  /* Carries the tensor transport's bootstrap messages. */
+  GufoTpBulk* bootstrap;
+  /* The control port rank 0 listened on. */
+  uint16_t port;
+} GufoTpRanks;
+
+/* Pairs this rank's three connections. Rank 0 chooses the transport over the
+   proven control connection, and all three move to it. */
+int gufo_tp_pair_ranks(const GufoTpNet* net, const GufoTpRankOptions* options,
+                       GufoTpDevices devices, GufoTpRanks* ranks,
+                       GufoTpDecisionSink accept, GufoTpSink error);
 
 #ifdef __cplusplus
 }

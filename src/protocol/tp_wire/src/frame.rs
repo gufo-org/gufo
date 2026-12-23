@@ -228,9 +228,4 @@ impl Opener {
         self.failed = false;
         Ok(decoded)
     }
-
-    /// Ends the channel after a payload that passed its tag but not decoding.
-    pub fn refuse(&mut self) {
-        self.failed = true;
-    }
 }

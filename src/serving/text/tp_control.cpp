@@ -27,6 +27,8 @@ void SetError(std::string* error, std::string message) {
 GufoTpText Text(std::string_view text) noexcept {
   return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
 }
+// A temporary would be gone before Rust reads it.
+GufoTpText Text(std::string&& text) = delete;
 
 GufoTpText Text(std::span<const std::uint8_t> bytes) noexcept {
   return {bytes.data(), bytes.size()};
@@ -314,6 +316,20 @@ bool Received(Out* out, std::string* error, Call&& call) {
   });
 }
 
+/// Null for a pairing that failed, whose error is set.
+std::shared_ptr<TpControlChannel> Open(std::uint32_t rank, TpPairing pairing) {
+  if (!pairing) {
+    return nullptr;
+  }
+  const std::uint16_t port = gufo_tp_pairing_port(pairing.get());
+  TpControlChannel::Handle handle(
+      gufo_tp_control_new(TpNet(), pairing.release(), rank));
+  if (!handle) {
+    throw std::bad_alloc();
+  }
+  return std::make_shared<TpControlChannel>(rank, port, std::move(handle));
+}
+
 bool ValidateSampling(const TpControlCommand& command, std::string* error) {
   if (command.kind != TpControlCommandKind::kSingle) {
     return true;
@@ -362,48 +378,19 @@ bool ValidateTpControlResponse(const TpControlResponse& response,
   return true;
 }
 
-TpControlChannel::TpControlChannel(std::uint32_t rank, TpPairing pairing)
-    : rank_(rank), port_(pairing.port), handle_([&] {
-        GufoTpPairing handles{.link = pairing.link->Release(),
-                              .sealer = nullptr,
-                              .opener = nullptr,
-                              .port = pairing.port};
-        pairing.session.Release(&handles.sealer, &handles.opener);
-        return gufo_tp_control_new(TpNet(), &handles, rank);
-      }()) {
-  if (handle_ == nullptr) {
-    throw std::bad_alloc();
-  }
-}
-
 std::shared_ptr<TpControlChannel> TpControlChannel::Listen(
     const TpLinkOptions& options, std::string* error) {
-  TpPairing pairing;
-  if (!TpListen(GUFO_TP_CHANNEL_CONTROL, options, &pairing, error)) {
-    return nullptr;
-  }
-  return std::shared_ptr<TpControlChannel>(
-      new TpControlChannel(0, std::move(pairing)));
+  return Open(0, TpListen(GUFO_TP_CHANNEL_CONTROL, options, error));
 }
 
 std::shared_ptr<TpControlChannel> TpControlChannel::Accept(
     net::Socket listener, const TpLinkOptions& options, std::string* error) {
-  TpPairing pairing;
-  if (!TpAccept(GUFO_TP_CHANNEL_CONTROL, listener, options, &pairing, error)) {
-    return nullptr;
-  }
-  return std::shared_ptr<TpControlChannel>(
-      new TpControlChannel(0, std::move(pairing)));
+  return Open(0, TpAccept(GUFO_TP_CHANNEL_CONTROL, listener, options, error));
 }
 
 std::shared_ptr<TpControlChannel> TpControlChannel::Connect(
     const TpLinkOptions& options, std::string* error) {
-  TpPairing pairing;
-  if (!TpConnect(GUFO_TP_CHANNEL_CONTROL, options, &pairing, error)) {
-    return nullptr;
-  }
-  return std::shared_ptr<TpControlChannel>(
-      new TpControlChannel(1, std::move(pairing)));
+  return Open(1, TpConnect(GUFO_TP_CHANNEL_CONTROL, options, error));
 }
 
 TpControlChannel::~TpControlChannel() {

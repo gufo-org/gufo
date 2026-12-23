@@ -5,18 +5,21 @@ use crate::Result;
 use crate::broker::ResponseBroker;
 use crate::bulk::BulkSocket;
 use crate::control::ControlChannel;
+use crate::decision::{Choice, decide};
 use crate::link::Link;
 use crate::net::{Failure, NO_SOCKET, Net, Socket, Wait};
-use crate::pairing::{self, Hooks, Pairing, Settings, Transport, UnconnectedLink};
+use crate::pairing::{self, Hooks, Pairing, Settings, UnconnectedLink};
+use crate::ranks::{Devices, RankSettings, bulk_socket, pair_ranks, split_address};
 use gufo_ffi::{export_free, free_box, guard, input, output, try_box};
 use gufo_tp_wire::abi::{
     GufoTpBulkHeader, GufoTpCommand, GufoTpConfig, GufoTpLinkInfo, GufoTpResponse, GufoTpText,
 };
 use gufo_tp_wire::frame::{Opener, Sealer};
 use gufo_tp_wire::handshake::Channel;
+use gufo_tp_wire::transport::{Decision, Device, Offer, Transport};
 use gufo_tp_wire::{
-    GufoTpCommandSink, GufoTpOpener, GufoTpResponseSink, GufoTpSealer, GufoTpSink, command_from_c,
-    command_to_c, response_from_c, response_to_c,
+    GufoTpCommandSink, GufoTpResponseSink, GufoTpSink, command_from_c, command_to_c,
+    response_from_c, response_to_c,
 };
 use std::ffi::{c_int, c_void};
 use std::sync::Arc;
@@ -47,9 +50,11 @@ pub struct GufoTpNet {
     pub configure: unsafe extern "C" fn(i64),
     pub random: unsafe extern "C" fn(*mut u8, usize) -> c_int,
     pub warn: unsafe extern "C" fn(GufoTpText),
+    pub info: unsafe extern "C" fn(GufoTpText),
 }
 
-pub struct GufoTpLink(Box<dyn Link>);
+/// A paired connection.
+pub struct GufoTpPairing(Pairing);
 pub struct GufoTpBulk(BulkSocket);
 
 /// A link that C++ implements.
@@ -68,26 +73,10 @@ pub struct GufoTpForeignLink {
     pub watch_socket: i64,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct GufoTpTransport {
-    pub rdma: u8,
-    pub has_device: u8,
-}
-
-/// `GufoTpHooks`' `settle`.
-type SettleFn = unsafe extern "C" fn(
-    *mut c_void,
-    *mut GufoTpLink,
-    *mut GufoTpSealer,
-    *mut GufoTpOpener,
-    *mut GufoTpTransport,
-    GufoTpSink,
-) -> c_int;
-
 /// `GufoTpHooks`' `prepare_rdma`. The link is written only on success.
 type PrepareFn = unsafe extern "C" fn(
     *mut c_void,
+    GufoTpText,
     i64,
     *mut GufoTpLinkInfo,
     *mut GufoTpForeignLink,
@@ -98,7 +87,6 @@ type PrepareFn = unsafe extern "C" fn(
 #[derive(Clone, Copy)]
 pub struct GufoTpHooks {
     pub context: *mut c_void,
-    pub settle: Option<SettleFn>,
     pub prepare_rdma: PrepareFn,
 }
 
@@ -112,15 +100,8 @@ pub struct GufoTpPairOptions {
     pub proof_timeout: i64,
     pub send_timeout: i64,
     pub port: u16,
-    pub transport: GufoTpTransport,
-}
-
-#[repr(C)]
-pub struct GufoTpPairing {
-    pub link: *mut GufoTpLink,
-    pub sealer: *mut GufoTpSealer,
-    pub opener: *mut GufoTpOpener,
-    pub port: u16,
+    pub rdma: u8,
+    pub rdma_device: GufoTpText,
 }
 
 // ---- Text from callbacks ----
@@ -263,6 +244,11 @@ impl Net for GufoTpNet {
         // SAFETY: see above.
         unsafe { (self.warn)(GufoTpText::new(message.as_bytes())) }
     }
+
+    fn info(&self, message: &str) {
+        // SAFETY: see above.
+        unsafe { (self.info)(GufoTpText::new(message.as_bytes())) }
+    }
 }
 
 // ---- Links that C++ implements ----
@@ -336,56 +322,37 @@ impl Drop for ForeignLink {
 
 // ---- Pairing ----
 
-impl From<GufoTpTransport> for Transport {
-    fn from(c: GufoTpTransport) -> Self {
-        Self { rdma: c.rdma != 0, has_device: c.has_device != 0 }
-    }
-}
-
-/// Takes a handle's value out of the box `try_box` made for it.
-///
-/// # Safety
-/// `handle` is null or came from `try_box`, and is not used afterwards.
-unsafe fn unbox<T>(handle: *mut T) -> Option<T> {
-    // SAFETY: the caller hands over a live box.
-    (!handle.is_null()).then(|| *unsafe { Box::from_raw(handle) })
-}
-
 impl Hooks for GufoTpHooks {
     fn settles(&self) -> bool {
-        self.settle.is_some()
+        false
     }
 
     fn settle(
         &self,
-        link: Box<dyn Link>,
+        _: Box<dyn Link>,
         sealer: Sealer,
         opener: Opener,
-    ) -> Result<(Option<Transport>, Sealer, Opener)> {
-        let Some(settle) = self.settle else { return Ok((None, sealer, opener)) };
-        let mut link = GufoTpLink(link);
-        let (mut sealer, mut opener) = (GufoTpSealer(sealer), GufoTpOpener(opener));
-        let mut transport = GufoTpTransport { rdma: 0, has_device: 0 };
-        // SAFETY: the hook gets its own context and handles lent for the call.
-        checked(|error| unsafe {
-            settle(
-                self.context,
-                &raw mut link,
-                &raw mut sealer,
-                &raw mut opener,
-                &raw mut transport,
-                error,
-            )
-        })?;
-        Ok((Some(transport.into()), sealer.0, opener.0))
+    ) -> Result<(Option<Vec<u8>>, Sealer, Opener)> {
+        Ok((None, sealer, opener))
     }
 
-    fn prepare_rdma(&self, socket: Socket) -> Result<(GufoTpLinkInfo, Box<dyn UnconnectedLink>)> {
+    fn prepare_rdma(
+        &self,
+        device: &[u8],
+        socket: Socket,
+    ) -> Result<(GufoTpLinkInfo, Box<dyn UnconnectedLink>)> {
         let mut local = GufoTpLinkInfo::default();
         let mut link = std::mem::MaybeUninit::<GufoTpForeignLink>::uninit();
         // SAFETY: the hook gets its own context and writable outputs.
         checked(|error| unsafe {
-            (self.prepare_rdma)(self.context, socket, &raw mut local, link.as_mut_ptr(), error)
+            (self.prepare_rdma)(
+                self.context,
+                GufoTpText::new(device),
+                socket,
+                &raw mut local,
+                link.as_mut_ptr(),
+                error,
+            )
         })?;
         // SAFETY: a hook that succeeds has written the link.
         let link = ForeignLink(unsafe { link.assume_init() });
@@ -411,7 +378,7 @@ unsafe fn settings<'a>(c: &GufoTpPairOptions) -> Option<Settings<'a>> {
         pair_timeout: duration(c.pair_timeout),
         proof_timeout: duration(c.proof_timeout),
         send_timeout: duration(c.send_timeout),
-        transport: c.transport.into(),
+        rdma_device: if c.rdma != 0 { Some(text(c.rdma_device)?.to_vec()) } else { None },
     })
 }
 
@@ -426,27 +393,6 @@ fn report<T>(result: Result<T>, sink: GufoTpSink) -> Option<T> {
             }
         })
         .ok()
-}
-
-fn hand_out(pairing: Pairing, out: &mut GufoTpPairing) -> Result<()> {
-    let port = pairing.port;
-    let handles = GufoTpPairing {
-        link: try_box(GufoTpLink(pairing.link)),
-        sealer: try_box(GufoTpSealer(pairing.sealer)),
-        opener: try_box(GufoTpOpener(pairing.opener)),
-        port,
-    };
-    if handles.link.is_null() || handles.sealer.is_null() || handles.opener.is_null() {
-        // SAFETY: each is null or a box this call made and nobody saw.
-        unsafe {
-            free_box(handles.link);
-            free_box(handles.sealer);
-            free_box(handles.opener);
-        }
-        return Err(NO_MEMORY.to_owned());
-    }
-    *out = handles;
-    Ok(())
 }
 
 /// Rank 0's listener, or -1.
@@ -472,7 +418,7 @@ pub unsafe extern "C" fn gufo_tp_bind(
 ///
 /// # Safety
 /// As `gufo_tp_bind`; the hooks accept their context, `listener` is a
-/// listening socket this call may close, and `out` is writable.
+/// listening socket, which this call closes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gufo_tp_accept(
     net: *const GufoTpNet,
@@ -480,16 +426,15 @@ pub unsafe extern "C" fn gufo_tp_accept(
     hooks: GufoTpHooks,
     channel: u8,
     listener: i64,
-    out: *mut GufoTpPairing,
     error: GufoTpSink,
-) -> c_int {
-    gufo_ffi::guard_or(0, || {
+) -> *mut GufoTpPairing {
+    gufo_ffi::guard_or(std::ptr::null_mut(), || {
         // SAFETY: the caller guarantees each, and the options' ranges.
-        let (net, settings, out) =
-            unsafe { (net.as_ref()?, options.as_ref().and_then(|c| settings(c))?, out.as_mut()?) };
+        let (net, settings) =
+            unsafe { (net.as_ref()?, options.as_ref().and_then(|c| settings(c))?) };
         let channel = Channel::from_u8(channel)?;
         let paired = pairing::accept(net, &settings, &hooks, channel, listener);
-        report(paired.and_then(|pairing| hand_out(pairing, out)), error).map(|()| 1)
+        report(paired, error).map(|pairing| try_box(GufoTpPairing(pairing)))
     })
 }
 
@@ -503,160 +448,57 @@ pub unsafe extern "C" fn gufo_tp_connect(
     options: *const GufoTpPairOptions,
     hooks: GufoTpHooks,
     channel: u8,
-    out: *mut GufoTpPairing,
     error: GufoTpSink,
-) -> c_int {
-    gufo_ffi::guard_or(0, || {
+) -> *mut GufoTpPairing {
+    gufo_ffi::guard_or(std::ptr::null_mut(), || {
         // SAFETY: the caller guarantees each, and the options' ranges.
-        let (net, settings, out) =
-            unsafe { (net.as_ref()?, options.as_ref().and_then(|c| settings(c))?, out.as_mut()?) };
+        let (net, settings) =
+            unsafe { (net.as_ref()?, options.as_ref().and_then(|c| settings(c))?) };
         let channel = Channel::from_u8(channel)?;
         let paired = pairing::connect(net, &settings, &hooks, channel);
-        report(paired.and_then(|pairing| hand_out(pairing, out)), error).map(|()| 1)
+        report(paired, error).map(|pairing| try_box(GufoTpPairing(pairing)))
     })
 }
 
-// ---- Links ----
-
-/// Sends all of `data`.
+/// The port rank 0 listened on; 0 for rank 1.
 ///
 /// # Safety
-/// `link` is live, `data` points to `len` readable bytes, and `error`'s
-/// function accepts its context.
+/// `pairing` is live.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_tp_link_send(
-    link: *const GufoTpLink,
-    data: *const u8,
-    len: usize,
-    error: GufoTpSink,
-) -> c_int {
-    gufo_ffi::guard_or(0, || {
-        // SAFETY: the caller guarantees the link and the range.
-        let (link, bytes) = unsafe { (link.as_ref()?, input(data, len)?) };
-        report(link.0.send(bytes), error).map(|()| 1)
-    })
-}
-
-/// Fills `data`.
-///
-/// # Safety
-/// `link` is live, `data` points to `len` writable bytes, and `error`'s
-/// function accepts its context.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_tp_link_receive(
-    link: *const GufoTpLink,
-    data: *mut u8,
-    len: usize,
-    error: GufoTpSink,
-) -> c_int {
-    gufo_ffi::guard_or(0, || {
-        // SAFETY: the caller guarantees the link and the range.
-        let (link, bytes) = unsafe { (link.as_ref()?, output(data, len)?) };
-        report(link.0.receive(bytes), error).map(|()| 1)
-    })
-}
-
-/// Bounds each later receive; 0 waits without a limit.
-///
-/// # Safety
-/// `link` is live.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_tp_link_set_receive_timeout(
-    link: *const GufoTpLink,
-    milliseconds: i64,
-) {
-    guard((), || {
-        // SAFETY: the caller guarantees the link.
-        if let Some(link) = unsafe { link.as_ref() } {
-            link.0.set_receive_timeout(duration(milliseconds));
-        }
-    });
-}
-
-/// Fails both directions, from any thread.
-///
-/// # Safety
-/// `link` is live.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_tp_link_shut_down(link: *const GufoTpLink) {
-    guard((), || {
-        // SAFETY: the caller guarantees the link.
-        if let Some(link) = unsafe { link.as_ref() } {
-            link.0.shut_down();
-        }
-    });
-}
-
-/// Waits until the peer has every byte sent; 1 when it does within
-/// `milliseconds`.
-///
-/// # Safety
-/// `link` is live.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_tp_link_drain(link: *const GufoTpLink, milliseconds: i64) -> c_int {
-    guard(0, || {
-        let timeout = Duration::from_millis(u64::try_from(milliseconds).unwrap_or(0));
-        // SAFETY: the caller guarantees the connection.
-        unsafe { link.as_ref() }.is_some_and(|link| link.0.drain(timeout)).into()
-    })
-}
-
-/// The TCP connection that reports a lost peer.
-///
-/// # Safety
-/// `link` is live.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_tp_link_watch_socket(link: *const GufoTpLink) -> i64 {
-    // SAFETY: the caller guarantees the link.
-    gufo_ffi::guard_or(NO_SOCKET, || Some(unsafe { link.as_ref() }?.0.watch_socket()))
-}
-
-/// 0 once a send failed part way.
-///
-/// # Safety
-/// `link` is live.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_tp_link_intact(link: *const GufoTpLink) -> c_int {
-    // SAFETY: the caller guarantees the link.
-    gufo_ffi::guard_or(0, || Some(unsafe { link.as_ref() }?.0.intact().into()))
+pub unsafe extern "C" fn gufo_tp_pairing_port(pairing: *const GufoTpPairing) -> u16 {
+    // SAFETY: the caller guarantees the pairing.
+    gufo_ffi::guard_or(0, || Some(unsafe { pairing.as_ref() }?.0.port))
 }
 
 export_free! {
-    /// Frees a link from `gufo_tp_accept` or `gufo_tp_connect`.
-    gufo_tp_link_free(GufoTpLink)
+    /// Closes and frees a pairing that no channel took.
+    gufo_tp_pairing_free(GufoTpPairing)
 }
 
 // ---- Bulk connection ----
 
-/// The link and keys of a pairing.
-type Handles = (Box<dyn Link>, Sealer, Opener);
-
-/// Takes the pairing's handles, also when one is missing.
+/// Takes a pairing out of the box `try_box` made for it.
 ///
 /// # Safety
-/// `pairing` holds the handles of one successful pairing, not used or freed
-/// afterwards.
-unsafe fn take(pairing: *const GufoTpPairing) -> Option<Handles> {
-    // SAFETY: the caller guarantees the pairing and hands over each box.
-    let (link, sealer, opener) = unsafe {
-        let pairing = pairing.as_ref()?;
-        (unbox(pairing.link), unbox(pairing.sealer), unbox(pairing.opener))
-    };
-    Some((link?.0, sealer?.0, opener?.0))
+/// `pairing` is null or came from `gufo_tp_accept` or `gufo_tp_connect`, and
+/// is not used afterwards.
+unsafe fn take(pairing: *mut GufoTpPairing) -> Option<Pairing> {
+    // SAFETY: the caller hands over a live box.
+    (!pairing.is_null()).then(|| unsafe { Box::from_raw(pairing) }.0)
 }
 
-/// A bulk connection over `pairing`, whose handles it takes, also when it
-/// returns null.
+/// A bulk connection over `pairing`, which it takes, also when it returns
+/// null.
 ///
 /// # Safety
-/// `pairing` holds the handles of one successful pairing on the bulk
-/// channel, not used or freed afterwards.
+/// `pairing` came from a successful pairing on the bulk channel, and is not
+/// used or freed afterwards.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_tp_bulk_new(pairing: *const GufoTpPairing) -> *mut GufoTpBulk {
+pub unsafe extern "C" fn gufo_tp_bulk_new(pairing: *mut GufoTpPairing) -> *mut GufoTpBulk {
     gufo_ffi::guard_or(std::ptr::null_mut(), || {
         // SAFETY: the caller hands over the pairing.
-        let (link, sealer, opener) = unsafe { take(pairing) }?;
-        Some(try_box(GufoTpBulk(BulkSocket::new(link, sealer, opener))))
+        let pairing = unsafe { take(pairing) }?;
+        Some(try_box(GufoTpBulk(bulk_socket(pairing))))
     })
 }
 
@@ -752,6 +594,33 @@ export_free! {
     gufo_tp_bulk_free(GufoTpBulk)
 }
 
+/// Bounds each later receive; 0 waits without a limit.
+///
+/// # Safety
+/// `bulk` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_tp_bulk_set_receive_timeout(
+    bulk: *const GufoTpBulk,
+    milliseconds: i64,
+) {
+    guard((), || {
+        // SAFETY: the caller guarantees the connection.
+        if let Some(bulk) = unsafe { bulk.as_ref() } {
+            bulk.0.set_receive_timeout(duration(milliseconds));
+        }
+    });
+}
+
+/// The TCP connection that reports a lost peer.
+///
+/// # Safety
+/// `bulk` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_tp_bulk_watch_socket(bulk: *const GufoTpBulk) -> i64 {
+    // SAFETY: the caller guarantees the connection.
+    gufo_ffi::guard_or(NO_SOCKET, || Some(unsafe { bulk.as_ref() }?.0.watch_socket()))
+}
+
 // ---- Control channel ----
 
 pub struct GufoTpControl(Arc<ControlChannel>);
@@ -791,22 +660,22 @@ fn taken(status: c_int) -> bool {
     status == 0
 }
 
-/// `rank`'s control channel over `pairing`, whose handles it takes, also when
-/// it returns null.
+/// `rank`'s control channel over `pairing`, which it takes, also when it
+/// returns null.
 ///
 /// # Safety
-/// `net` lives as long as the process; `pairing` holds the handles of one
-/// successful pairing on the control channel, not used or freed afterwards.
+/// `net` lives as long as the process; `pairing` came from a successful
+/// pairing on the control channel, and is not used or freed afterwards.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gufo_tp_control_new(
     net: *const GufoTpNet,
-    pairing: *const GufoTpPairing,
+    pairing: *mut GufoTpPairing,
     rank: u32,
 ) -> *mut GufoTpControl {
     gufo_ffi::guard_or(std::ptr::null_mut(), || {
         // SAFETY: the caller hands over the pairing and guarantees the table.
-        let ((link, sealer, opener), net) = unsafe { (take(pairing)?, net.as_ref()?) };
-        let channel = ControlChannel::new(net, rank, link, sealer, opener);
+        let (pairing, net) = unsafe { (take(pairing)?, net.as_ref()?) };
+        let channel = ControlChannel::new(net, rank, pairing.link, pairing.sealer, pairing.opener);
         Some(try_box(GufoTpControl(Arc::new(channel))))
     })
 }
@@ -1140,4 +1009,314 @@ pub unsafe extern "C" fn gufo_tp_broker_failure(
 export_free! {
     /// Ends and frees a broker from `gufo_tp_broker_new`.
     gufo_tp_broker_free(GufoTpBroker)
+}
+
+// ---- A rank's three connections ----
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GufoTpDevice {
+    pub name: GufoTpText,
+    pub node_desc: GufoTpText,
+    pub active: u8,
+}
+
+/// What a rank brings to the choice of the transport.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GufoTpOffer {
+    pub rdma_device: GufoTpText,
+    pub devices_error: GufoTpText,
+    pub devices: *const GufoTpDevice,
+    pub device_count: usize,
+    pub transport: u8,
+}
+
+/// Rank 0's choice of the transport.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GufoTpDecision {
+    pub rdma_device0: GufoTpText,
+    pub rdma_device1: GufoTpText,
+    pub text: GufoTpText,
+    pub transport: u8,
+    pub by_cable: u8,
+    pub failed: u8,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GufoTpOfferSink {
+    pub context: *mut c_void,
+    pub accept: Option<unsafe extern "C" fn(*mut c_void, *const GufoTpOffer) -> c_int>,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GufoTpDecisionSink {
+    pub context: *mut c_void,
+    pub accept: Option<unsafe extern "C" fn(*mut c_void, *const GufoTpDecision) -> c_int>,
+}
+
+/// Writes the devices of rank 0 and of rank 1, and whether a cable chose them.
+pub type GufoTpSelect = unsafe extern "C" fn(
+    *const GufoTpOffer,
+    *const GufoTpOffer,
+    GufoTpSink,
+    GufoTpSink,
+    *mut u8,
+    GufoTpSink,
+) -> c_int;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GufoTpDevices {
+    pub hooks: GufoTpHooks,
+    pub list: unsafe extern "C" fn(*mut c_void, GufoTpOfferSink),
+    pub select: GufoTpSelect,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GufoTpRankOptions {
+    pub bind: GufoTpText,
+    pub peer: GufoTpText,
+    pub token: GufoTpText,
+    pub rdma_device: GufoTpText,
+    pub pair_timeout: i64,
+    pub proof_timeout: i64,
+    pub send_timeout: i64,
+    pub rank: u32,
+    pub world_size: u32,
+    pub transport: u8,
+}
+
+/// A rank whose connections to its peer are paired.
+#[repr(C)]
+pub struct GufoTpRanks {
+    pub control: *mut GufoTpControl,
+    pub bulk: *mut GufoTpBulk,
+    pub bootstrap: *mut GufoTpBulk,
+    pub port: u16,
+}
+
+const TRANSPORT_TCP: u8 = 1;
+const TRANSPORT_RDMA: u8 = 2;
+
+fn transport_from_c(code: u8) -> Option<Option<Transport>> {
+    match code {
+        0 => Some(None),
+        TRANSPORT_TCP => Some(Some(Transport::Tcp)),
+        TRANSPORT_RDMA => Some(Some(Transport::Rdma)),
+        _ => None,
+    }
+}
+
+fn transport_to_c(transport: Option<Transport>) -> u8 {
+    match transport {
+        None => 0,
+        Some(Transport::Tcp) => TRANSPORT_TCP,
+        Some(Transport::Rdma) => TRANSPORT_RDMA,
+    }
+}
+
+/// # Safety
+/// Every range in `c` is valid for the call.
+unsafe fn offer_from_c(c: &GufoTpOffer) -> Option<Offer> {
+    // SAFETY: the caller guarantees each range.
+    let text = |text: GufoTpText| Some(unsafe { text.get() }?.to_vec());
+    // SAFETY: as above.
+    let devices = unsafe { input(c.devices, c.device_count) }?;
+    Some(Offer {
+        transport: transport_from_c(c.transport)?,
+        rdma_device: text(c.rdma_device)?,
+        devices_error: text(c.devices_error)?,
+        devices: devices
+            .iter()
+            .map(|device| {
+                Some(Device {
+                    name: text(device.name)?,
+                    node_desc: text(device.node_desc)?,
+                    active: device.active != 0,
+                })
+            })
+            .collect::<Option<_>>()?,
+    })
+}
+
+/// The C view of `offer`; `devices` keeps what it points to.
+fn offer_to_c(offer: &Offer, devices: &mut Vec<GufoTpDevice>) -> GufoTpOffer {
+    devices.extend(offer.devices.iter().map(|device| GufoTpDevice {
+        name: GufoTpText::new(&device.name),
+        node_desc: GufoTpText::new(&device.node_desc),
+        active: device.active.into(),
+    }));
+    GufoTpOffer {
+        rdma_device: GufoTpText::new(&offer.rdma_device),
+        devices_error: GufoTpText::new(&offer.devices_error),
+        devices: devices.as_ptr(),
+        device_count: devices.len(),
+        transport: transport_to_c(offer.transport),
+    }
+}
+
+fn selected(select: GufoTpSelect, rank0: &Offer, rank1: &Offer) -> Result<Choice> {
+    let (mut devices0, mut devices1) = (Vec::new(), Vec::new());
+    let (view0, view1) = (offer_to_c(rank0, &mut devices0), offer_to_c(rank1, &mut devices1));
+    let mut by_cable = 0;
+    let ((chosen, second), first) = with_text(|first| {
+        with_text(|second| {
+            checked(|why| {
+                let by_cable = &raw mut by_cable;
+                // SAFETY: the views borrow the offers, which live across the
+                // call, and `by_cable` is writable.
+                unsafe { select(&raw const view0, &raw const view1, first, second, by_cable, why) }
+            })
+        })
+    });
+    chosen.map(|()| Choice {
+        device: [first.into_bytes(), second.into_bytes()],
+        by_cable: by_cable != 0,
+    })
+}
+
+fn deliver(decision: &Decision, accept: GufoTpDecisionSink) -> Option<()> {
+    let view = GufoTpDecision {
+        rdma_device0: GufoTpText::new(&decision.rdma_device[0]),
+        rdma_device1: GufoTpText::new(&decision.rdma_device[1]),
+        text: GufoTpText::new(&decision.text),
+        transport: transport_to_c(Some(decision.transport)),
+        by_cable: decision.by_cable.into(),
+        failed: decision.failed.into(),
+    };
+    // SAFETY: the view borrows `decision`, which lives across the call.
+    taken(unsafe { accept.accept?(accept.context, &raw const view) }).then_some(())
+}
+
+/// Rank 0's choice for both ranks' offers.
+///
+/// # Safety
+/// Both offers and their ranges are readable, and `select` and `accept`'s
+/// function follow the header's contract.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_tp_decide(
+    rank0: *const GufoTpOffer,
+    rank1: *const GufoTpOffer,
+    select: GufoTpSelect,
+    accept: GufoTpDecisionSink,
+) -> c_int {
+    gufo_ffi::guard_or(0, || {
+        // SAFETY: the caller guarantees both offers and their ranges.
+        let (rank0, rank1) =
+            unsafe { (offer_from_c(rank0.as_ref()?)?, offer_from_c(rank1.as_ref()?)?) };
+        let decision = decide(&rank0, &rank1, |zero, one| selected(select, zero, one));
+        deliver(&decision, accept).map(|()| 1)
+    })
+}
+
+/// Splits `HOST:PORT`; `host` borrows from `text`. 0 when a part is missing.
+///
+/// # Safety
+/// `text` is readable, and `host` and `port` are writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_tp_split_address(
+    text: GufoTpText,
+    host: *mut GufoTpText,
+    port: *mut u16,
+) -> c_int {
+    gufo_ffi::guard_or(0, || {
+        // SAFETY: the caller guarantees each.
+        let (text, host, port) = unsafe { (text.get()?, host.as_mut()?, port.as_mut()?) };
+        let (name, number) = split_address(text)?;
+        (*host, *port) = (GufoTpText::new(name), number);
+        Some(1)
+    })
+}
+
+unsafe extern "C" fn add_devices(context: *mut c_void, listed: *const GufoTpOffer) -> c_int {
+    guard(1, || {
+        // SAFETY: `list` passes the `Offer` that `Devices::list` borrows, and
+        // the callback an offer whose ranges are valid for the call.
+        let (offer, listed) = unsafe {
+            let Some(offer) = context.cast::<Offer>().as_mut() else { return 1 };
+            let Some(listed) = listed.as_ref().and_then(|c| offer_from_c(c)) else { return 1 };
+            (offer, listed)
+        };
+        (offer.devices, offer.devices_error) = (listed.devices, listed.devices_error);
+        0
+    })
+}
+
+impl Devices for GufoTpDevices {
+    fn list(&self, offer: &mut Offer) {
+        let sink = GufoTpOfferSink { context: (&raw mut *offer).cast(), accept: Some(add_devices) };
+        // SAFETY: the callback gets its own context and a sink for the call.
+        unsafe { (self.list)(self.hooks.context, sink) }
+    }
+
+    fn select(&self, rank0: &Offer, rank1: &Offer) -> Result<Choice> {
+        selected(self.select, rank0, rank1)
+    }
+
+    fn prepare_rdma(
+        &self,
+        device: &[u8],
+        socket: Socket,
+    ) -> Result<(GufoTpLinkInfo, Box<dyn UnconnectedLink>)> {
+        self.hooks.prepare_rdma(device, socket)
+    }
+}
+
+/// Pairs this rank's three connections with its peer.
+///
+/// # Safety
+/// `net` lives as long as the process, `options` and its ranges for the call;
+/// `devices`' functions follow the header's contract, `out` is writable, and
+/// each sink's function accepts its context.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_tp_pair_ranks(
+    net: *const GufoTpNet,
+    options: *const GufoTpRankOptions,
+    devices: GufoTpDevices,
+    out: *mut GufoTpRanks,
+    accept: GufoTpDecisionSink,
+    error: GufoTpSink,
+) -> c_int {
+    gufo_ffi::guard_or(0, || {
+        // SAFETY: the caller guarantees each.
+        let (net, c, out) = unsafe { (net.as_ref()?, options.as_ref()?, out.as_mut()?) };
+        // SAFETY: the caller guarantees the options' ranges.
+        let text = |text: GufoTpText| unsafe { text.get() };
+        let settings = RankSettings {
+            rank: c.rank,
+            world_size: c.world_size,
+            bind: text(c.bind)?,
+            peer: text(c.peer)?,
+            token: text(c.token)?,
+            transport: transport_from_c(c.transport)?,
+            rdma_device: text(c.rdma_device)?,
+            pair_timeout: duration(c.pair_timeout),
+            proof_timeout: duration(c.proof_timeout),
+            send_timeout: duration(c.send_timeout),
+        };
+        let ranks = report(pair_ranks(net, &settings, &devices), error)?;
+        deliver(&ranks.decision, accept)?;
+        let made = GufoTpRanks {
+            control: try_box(GufoTpControl(ranks.control)),
+            bulk: try_box(GufoTpBulk(ranks.bulk)),
+            bootstrap: try_box(GufoTpBulk(ranks.bootstrap)),
+            port: ranks.port,
+        };
+        if made.control.is_null() || made.bulk.is_null() || made.bootstrap.is_null() {
+            // SAFETY: each is null or a box this call made and nobody saw.
+            unsafe {
+                free_box(made.control);
+                free_box(made.bulk);
+                free_box(made.bootstrap);
+            }
+            return report(Err(NO_MEMORY.to_owned()), error);
+        }
+        *out = made;
+        Some(1)
+    })
 }

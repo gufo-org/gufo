@@ -16,9 +16,12 @@ pub mod frame;
 pub mod handshake;
 pub mod link;
 pub mod response;
+pub mod transport;
 pub mod wire;
 
 pub use ffi::*;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod transport_tests;

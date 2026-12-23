@@ -1,6 +1,8 @@
 #ifndef GUFO_SERVER_TP_CONTROL_HPP_
 #define GUFO_SERVER_TP_CONTROL_HPP_
 
+#include <gufo/tp_pair.h>
+
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -302,6 +304,12 @@ struct TpControlResponse {
 /// came. The channel is the Rust tp_pair component's.
 class TpControlChannel final {
 public:
+  using Handle = std::unique_ptr<GufoTpControl, TpFree<gufo_tp_control_free>>;
+
+  /// `port` is the one rank 0 listened on.
+  TpControlChannel(std::uint32_t rank, std::uint16_t port,
+                   Handle handle) noexcept
+      : rank_(rank), port_(port), handle_(handle.release()) {}
   /// Rank 0: waits up to `options.pair_timeout` for rank 1 to pair.
   [[nodiscard]] static std::shared_ptr<TpControlChannel> Listen(
       const TpLinkOptions& options, std::string* error);
@@ -353,8 +361,6 @@ public:
 
 private:
   friend class TpResponseBroker;
-
-  TpControlChannel(std::uint32_t rank, TpPairing pairing);
 
   const std::uint32_t rank_;
   const std::uint16_t port_;

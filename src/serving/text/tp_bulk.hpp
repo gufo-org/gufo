@@ -1,11 +1,15 @@
 #ifndef GUFO_SERVER_TP_BULK_HPP_
 #define GUFO_SERVER_TP_BULK_HPP_
 
+#include <gufo/tp_pair.h>
+
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <span>
 #include <string>
+#include <vector>
 
 #include "src/serving/text/tp_link.hpp"
 
@@ -58,6 +62,9 @@ struct TpBulkHeader {
 /// their callers came. The connection is the Rust tp_pair component's.
 class TpBulkSocket final {
 public:
+  using Handle = std::unique_ptr<GufoTpBulk, TpFree<gufo_tp_bulk_free>>;
+
+  explicit TpBulkSocket(Handle handle) noexcept : handle_(handle.release()) {}
   [[nodiscard]] static std::shared_ptr<TpBulkSocket> Listen(
       const TpLinkOptions& options, std::string* error);
   /// Rank 0 on a listener from TpBind, which this closes.
@@ -85,15 +92,23 @@ public:
   /// Hands out the frame's payload, all of it in one or several calls.
   [[nodiscard]] bool ReceivePayload(std::span<std::byte> payload,
                                     std::string* error);
-  /// Before an orderly Shutdown, on the sending side: waits until the peer
-  /// has every frame sent (`TpLink::Drain`).
+  /// Before an orderly Shutdown, on the sending side: waits, at most
+  /// `timeout`, until the peer has every frame sent; false when it has not.
   bool Drain(std::chrono::milliseconds timeout) noexcept;
+  /// Bootstrap messages of a tensor transport, on a connection that carries
+  /// nothing else.
+  [[nodiscard]] bool SendMessage(std::span<const std::uint8_t> message,
+                                 std::string* error);
+  [[nodiscard]] bool ReceiveMessage(std::vector<std::uint8_t>* message,
+                                    std::string* error);
+  /// Bounds each later receive; zero waits without a limit.
+  void SetReceiveTimeout(std::chrono::milliseconds timeout) noexcept;
+  /// The TCP connection, which reports a lost peer.
+  [[nodiscard]] net::Socket watch_socket() const noexcept;
   /// Wakes both directions; every later call fails.
   void Shutdown() noexcept;
 
 private:
-  explicit TpBulkSocket(TpPairing pairing);
-
   GufoTpBulk* handle_;
 };
 

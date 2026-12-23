@@ -66,20 +66,21 @@ void SplitsAddresses() {
 // router. Rank 0 also has a device on a cable to a third host.
 TpTransportOffer Host0() {
   return {.devices = {
-              {"usb4_rdma0", "tbv l=aaaa r=cccc lane=0", true},
-              {"usb4_rdma1", "tbv l=aaaa r=bbbb lane=0", true},
+              {"usb4_rdma_device_0", "tbv l=aaaa r=cccc lane=0", true},
+              {"usb4_rdma_device_1", "tbv l=aaaa r=bbbb lane=0", true},
           }};
 }
 TpTransportOffer Host1() {
-  return {.devices = {{"usb4_rdma3", "tbv l=bbbb r=aaaa lane=0", true}}};
+  return {
+      .devices = {{"usb4_rdma_device_3", "tbv l=bbbb r=aaaa lane=0", true}}};
 }
 
 void RequireRdma(const TpTransportDecision& decision, bool by_cable,
                  std::string_view what) {
   Require(decision.error.empty(), std::string(what) + ": " + decision.error);
   Require(decision.transport == TpTransport::kRdma &&
-              decision.rdma_device[0] == "usb4_rdma1" &&
-              decision.rdma_device[1] == "usb4_rdma3" &&
+              decision.rdma_device[0] == "usb4_rdma_device_1" &&
+              decision.rdma_device[1] == "usb4_rdma_device_3" &&
               decision.by_cable == by_cable,
           std::string(what) + ": RDMA on the shared cable");
 }
@@ -103,13 +104,13 @@ void DecidesTransport() {
   auto rank0 = Host0();
   auto rank1 = Host1();
   RequireRdma(DecideTpTransport(rank0, rank1), true, "no device named");
-  rank0.rdma_device = "usb4_rdma1";
+  rank0.rdma_device = "usb4_rdma_device_1";
   RequireRdma(DecideTpTransport(rank0, rank1), true, "rank 0 names one");
-  rank1.rdma_device = "usb4_rdma3";
+  rank1.rdma_device = "usb4_rdma_device_3";
   RequireRdma(DecideTpTransport(rank0, rank1), false, "both name one");
   rank0.rdma_device.clear();
   RequireRdma(DecideTpTransport(rank0, rank1), true, "rank 1 names one");
-  rank0.rdma_device = "usb4_rdma0";
+  rank0.rdma_device = "usb4_rdma_device_0";
   RequireRdma(DecideTpTransport(rank0, rank1), true,
               "named devices on different cables");
 
@@ -118,8 +119,8 @@ void DecidesTransport() {
       rank0 = Host0();
       rank1 = Host1();
       if (named) {
-        rank0.rdma_device = "usb4_rdma1";
-        rank1.rdma_device = "usb4_rdma3";
+        rank0.rdma_device = "usb4_rdma_device_1";
+        rank1.rdma_device = "usb4_rdma_device_3";
       }
       (rank == 0 ? rank0 : rank1).transport = TpTransport::kTcp;
       RequireTcp(DecideTpTransport(rank0, rank1), "--tp-transport tcp",

@@ -422,6 +422,7 @@ impl Net for Rank0 {
         true
     }
     fn warn(&self, _: &str) {}
+    fn info(&self, _: &str) {}
 }
 
 #[test]
@@ -815,6 +816,7 @@ impl Net for Closing {
         unreachable!()
     }
     fn warn(&self, _: &str) {}
+    fn info(&self, _: &str) {}
 }
 
 /// A net, what tells that a watch looks at it, and what closes the peer.

@@ -12,14 +12,6 @@ use gufo_tp_wire::handshake::{Channel, MAX_TOKEN_BYTES, MIN_TOKEN_BYTES};
 use gufo_tp_wire::link as link_info;
 use std::time::{Duration, Instant};
 
-/// How a paired connection carries its frames.
-#[derive(Debug, Clone, Copy)]
-pub struct Transport {
-    pub rdma: bool,
-    /// An RDMA device was named.
-    pub has_device: bool,
-}
-
 /// Where and how one connection of the pair is made.
 pub struct Settings<'a> {
     pub bind_address: &'a [u8],
@@ -32,7 +24,8 @@ pub struct Settings<'a> {
     pub proof_timeout: Duration,
     /// Bounds each send once paired.
     pub send_timeout: Duration,
-    pub transport: Transport,
+    /// The connection moves to RDMA on this device; `None` keeps it on TCP.
+    pub rdma_device: Option<Vec<u8>>,
 }
 
 /// An RDMA link whose queue pair is not connected yet.
@@ -43,19 +36,22 @@ pub trait UnconnectedLink {
 /// What the owner of the connection adds to pairing.
 pub trait Hooks {
     /// Runs once on the proven connection, under its frame keys, before the
-    /// connection moves to the transport it returns; `None` keeps the
-    /// settings' transport.
+    /// connection moves to the RDMA device it returns, or stays on TCP.
     fn settle(
         &self,
         link: Box<dyn Link>,
         sealer: Sealer,
         opener: Opener,
-    ) -> Result<(Option<Transport>, Sealer, Opener)>;
+    ) -> Result<(Option<Vec<u8>>, Sealer, Opener)>;
     /// Whether `settle` does anything.
     fn settles(&self) -> bool;
     /// Makes this rank's half of the RDMA link, which owns `socket` from the
     /// call on, also when it fails.
-    fn prepare_rdma(&self, socket: Socket) -> Result<(GufoTpLinkInfo, Box<dyn UnconnectedLink>)>;
+    fn prepare_rdma(
+        &self,
+        device: &[u8],
+        socket: Socket,
+    ) -> Result<(GufoTpLinkInfo, Box<dyn UnconnectedLink>)>;
 }
 
 pub struct Pairing {
@@ -66,14 +62,14 @@ pub struct Pairing {
     pub port: u16,
 }
 
-fn check(token: &[u8], transport: Transport) -> Result<()> {
+fn check(token: &[u8], rdma_device: Option<&[u8]>) -> Result<()> {
     if !(MIN_TOKEN_BYTES..=MAX_TOKEN_BYTES).contains(&token.len()) {
         return Err(format!(
             "TP token must be {MIN_TOKEN_BYTES} to {MAX_TOKEN_BYTES} bytes, not {}",
             token.len()
         ));
     }
-    if transport.rdma && !transport.has_device {
+    if rdma_device.is_some_and(<[u8]>::is_empty) {
         return Err("TP RDMA transport needs a device".to_owned());
     }
     Ok(())
@@ -81,7 +77,7 @@ fn check(token: &[u8], transport: Transport) -> Result<()> {
 
 /// Rank 0's listener, on the settings' address and port.
 pub fn bind(net: &dyn Net, settings: &Settings) -> Result<Socket> {
-    check(settings.token, settings.transport)?;
+    check(settings.token, settings.rdma_device.as_deref())?;
     if settings.bind_address.is_empty() {
         return Err("TP rank 0 needs an address to listen on".to_owned());
     }
@@ -146,7 +142,7 @@ pub fn connect(
     hooks: &dyn Hooks,
     channel: Channel,
 ) -> Result<Pairing> {
-    check(settings.token, settings.transport)?;
+    check(settings.token, settings.rdma_device.as_deref())?;
     if settings.host.is_empty() {
         return Err("TP rank 1 needs rank 0's address".to_owned());
     }
@@ -192,23 +188,21 @@ fn establish(
         link.set_receive_timeout(settings.proof_timeout);
         link
     };
-    let mut transport = settings.transport;
+    let mut device = settings.rdma_device.clone();
     if hooks.settles() {
-        let settled;
-        (settled, sealer, opener) =
+        (device, sealer, opener) =
             hooks.settle(Box::new(borrowed(socket.get())), sealer, opener)?;
-        transport = settled.unwrap_or(transport);
-        check(settings.token, transport)?;
+        check(settings.token, device.as_deref())?;
     }
-    if !transport.rdma {
+    let Some(device) = device else {
         let link = Box::new(TcpLink::new(net, socket.hand_on(), settings.send_timeout, true));
         return Ok(Pairing { link, sealer, opener, port });
-    }
+    };
     // Each rank describes its receive queue over the proven TCP connection,
     // under the session's frame keys, then both connect their queue pairs and
     // meet once more over TCP so neither sends before the other can receive.
     let socket = socket.hand_on();
-    let (local, unconnected) = hooks.prepare_rdma(socket)?;
+    let (local, unconnected) = hooks.prepare_rdma(&device, socket)?;
     let bootstrap = borrowed(socket);
     let mut send = || {
         let frame = sealer.seal(Kind::Link, 0, |out| link_info::encode(&local, out));

@@ -46,6 +46,7 @@ pub trait Net: Send + Sync {
     fn random(&self, bytes: &mut [u8]) -> bool;
     /// Writes a warning to the server log.
     fn warn(&self, message: &str);
+    fn info(&self, message: &str);
 }
 
 /// Closes its socket unless it was handed on.

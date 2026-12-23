@@ -4,6 +4,7 @@
 use crate::Result;
 use crate::frame::{self, KEPT_BYTES};
 use crate::link::Link;
+use crate::net::Socket;
 use crate::turn::Turns;
 use gufo_tp_wire::abi::GufoTpBulkHeader;
 use gufo_tp_wire::bulk;
@@ -108,6 +109,16 @@ impl BulkSocket {
             received.drop_body();
         }
         Ok(())
+    }
+
+    /// Bounds each later receive; zero waits without a limit.
+    pub fn set_receive_timeout(&self, timeout: Duration) {
+        self.link.set_receive_timeout(timeout);
+    }
+
+    /// The TCP connection that reports a lost peer.
+    pub fn watch_socket(&self) -> Socket {
+        self.link.watch_socket()
     }
 
     /// Waits until the peer has every frame sent, before an orderly end.

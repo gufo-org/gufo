@@ -29,23 +29,19 @@ GufoTpBulkHeader Describe(const TpBulkHeader& header) {
                           .bytes = header.bytes};
 }
 
-GufoTpBulk* Open(TpPairing pairing) {
-  GufoTpPairing handles{.link = pairing.link->Release(),
-                        .sealer = nullptr,
-                        .opener = nullptr,
-                        .port = pairing.port};
-  pairing.session.Release(&handles.sealer, &handles.opener);
-  GufoTpBulk* const handle = gufo_tp_bulk_new(&handles);
-  if (handle == nullptr) {
+/// Null for a pairing that failed, whose error is set.
+std::shared_ptr<TpBulkSocket> Open(TpPairing pairing) {
+  if (!pairing) {
+    return nullptr;
+  }
+  TpBulkSocket::Handle handle(gufo_tp_bulk_new(pairing.release()));
+  if (!handle) {
     throw std::bad_alloc();
   }
-  return handle;
+  return std::make_shared<TpBulkSocket>(std::move(handle));
 }
 
 }  // namespace
-
-TpBulkSocket::TpBulkSocket(TpPairing pairing)
-    : handle_(Open(std::move(pairing))) {}
 
 TpBulkSocket::~TpBulkSocket() {
   gufo_tp_bulk_free(handle_);
@@ -53,30 +49,18 @@ TpBulkSocket::~TpBulkSocket() {
 
 std::shared_ptr<TpBulkSocket> TpBulkSocket::Listen(const TpLinkOptions& options,
                                                    std::string* error) {
-  TpPairing pairing;
-  if (!TpListen(GUFO_TP_CHANNEL_BULK, options, &pairing, error)) {
-    return nullptr;
-  }
-  return std::shared_ptr<TpBulkSocket>(new TpBulkSocket(std::move(pairing)));
+  return Open(TpListen(GUFO_TP_CHANNEL_BULK, options, error));
 }
 
 std::shared_ptr<TpBulkSocket> TpBulkSocket::Accept(net::Socket listener,
                                                    const TpLinkOptions& options,
                                                    std::string* error) {
-  TpPairing pairing;
-  if (!TpAccept(GUFO_TP_CHANNEL_BULK, listener, options, &pairing, error)) {
-    return nullptr;
-  }
-  return std::shared_ptr<TpBulkSocket>(new TpBulkSocket(std::move(pairing)));
+  return Open(TpAccept(GUFO_TP_CHANNEL_BULK, listener, options, error));
 }
 
 std::shared_ptr<TpBulkSocket> TpBulkSocket::Connect(
     const TpLinkOptions& options, std::string* error) {
-  TpPairing pairing;
-  if (!TpConnect(GUFO_TP_CHANNEL_BULK, options, &pairing, error)) {
-    return nullptr;
-  }
-  return std::shared_ptr<TpBulkSocket>(new TpBulkSocket(std::move(pairing)));
+  return Open(TpConnect(GUFO_TP_CHANNEL_BULK, options, error));
 }
 
 bool TpBulkSocket::Pair(std::shared_ptr<TpBulkSocket>* rank0,
@@ -154,6 +138,38 @@ bool TpBulkSocket::ReceivePayload(std::span<std::byte> payload,
 
 bool TpBulkSocket::Drain(std::chrono::milliseconds timeout) noexcept {
   return gufo_tp_bulk_drain(handle_, timeout.count()) != 0;
+}
+
+bool TpBulkSocket::SendMessage(std::span<const std::uint8_t> message,
+                               std::string* error) {
+  return Send({.kind = TpBulkKind::kHello, .bytes = message.size()},
+              std::as_bytes(message), error);
+}
+
+bool TpBulkSocket::ReceiveMessage(std::vector<std::uint8_t>* message,
+                                  std::string* error) {
+  TpBulkHeader header;
+  if (!ReceiveHeader(&header, error)) {
+    return false;
+  }
+  message->resize(header.bytes);
+  if (!ReceivePayload(std::as_writable_bytes(std::span(*message)), error)) {
+    return false;
+  }
+  if (header.kind != TpBulkKind::kHello) {
+    SetError(error, "unexpected TP bootstrap frame");
+    return false;
+  }
+  return true;
+}
+
+void TpBulkSocket::SetReceiveTimeout(
+    std::chrono::milliseconds timeout) noexcept {
+  gufo_tp_bulk_set_receive_timeout(handle_, timeout.count());
+}
+
+net::Socket TpBulkSocket::watch_socket() const noexcept {
+  return static_cast<net::Socket>(gufo_tp_bulk_watch_socket(handle_));
 }
 
 void TpBulkSocket::Shutdown() noexcept {
