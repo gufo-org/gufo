@@ -1101,9 +1101,12 @@ private:
   /// Halves between the rows of s_.x_half. Hidden rows are 4 or 5 KiB, a
   /// pitch that puts a K stage of a whole token tile in the same few cache
   /// channels: they lie a cache line further apart (the 12288 x 2048 SSM
-  /// projection takes 9.9 instead of 11.3 ms at 8,192 tokens).
+  /// projection takes 9.9 instead of 11.3 ms at 8,192 tokens). An adapter's
+  /// update reads them packed (AddMixerInputs).
   [[nodiscard]] std::size_t HalfStride(std::size_t cols) const {
-    return cols == config().hidden_size ? cols + kHalfRowPad : cols;
+    return cols == config().hidden_size && pass_lora_ == nullptr
+               ? cols + kHalfRowPad
+               : cols;
   }
   /// Halves between the token rows of s_.xn_half: a token's four 4 KiB
   /// streams would otherwise meet every other token's in the same cache
@@ -1370,11 +1373,11 @@ private:
   /// The host-side dispatch state a pass advances. A pass that is executed
   /// and then recorded again must restore it first (Run).
   [[nodiscard]] auto DispatchState() const {
-    return std::tie(moe_pending_, defer_residual_, res_deferred_,
-                    shexp_half_ready_, q8t_src_, q8t_rows_, q8t_cols_,
-                    half_src_, half_rows_, half_cols_, half_stride_, half_bf16_,
-                    xn_half_, inject_parts_, inject_fused_, q8_slot_,
-                    xn_q8_ready_, mixed_q8_ready_, pending_combine_);
+    return std::tie(moe_pending_, expert_stride_, defer_residual_,
+                    res_deferred_, shexp_half_ready_, q8t_src_, q8t_rows_,
+                    q8t_cols_, half_src_, half_rows_, half_cols_, half_stride_,
+                    half_bf16_, xn_half_, inject_parts_, inject_fused_,
+                    q8_slot_, xn_q8_ready_, mixed_q8_ready_, pending_combine_);
   }
   /// A copy of the DispatchState values, to assign back to it.
   [[nodiscard]] auto SavedDispatch() const {
