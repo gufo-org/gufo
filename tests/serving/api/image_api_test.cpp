@@ -323,12 +323,8 @@ server::HttpRequest Generation(std::string_view body) {
   return http;
 }
 
-server::HttpRequest Edit(std::string_view background) {
-  server::HttpRequest http;
-  http.method = "POST";
-  http.path = "/v1/images/edits";
-  http.headers = {{"Content-Type", "multipart/form-data; boundary=b"}};
-  // 1x1 RGBA PNG, chunks and CRCs generated with zlib.
+// 1x1 RGBA PNG, chunks and CRCs generated with zlib.
+const std::array<unsigned char, 70>& OnePixelPng() {
   static const std::array<unsigned char, 70> png{
       0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
       0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
@@ -336,6 +332,15 @@ server::HttpRequest Edit(std::string_view background) {
       0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x38, 0x91, 0xc2, 0xd0,
       0x00, 0x00, 0x04, 0xd1, 0x01, 0xad, 0x85, 0x3c, 0x2f, 0x4d, 0x00, 0x00,
       0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82};
+  return png;
+}
+
+server::HttpRequest Edit(std::string_view background) {
+  server::HttpRequest http;
+  http.method = "POST";
+  http.path = "/v1/images/edits";
+  http.headers = {{"Content-Type", "multipart/form-data; boundary=b"}};
+  const auto& png = OnePixelPng();
   http.body =
       "--b\r\nContent-Disposition: form-data; name=\"image\"\r\n"
       "Content-Type: image/png\r\n\r\n";
@@ -470,6 +475,91 @@ void TestRequestValidation() {
           "edit forwarded");
 }
 
+// A multipart edit as AFFiNE's llm_adapter writes it: the text fields first,
+// then the reference upload as `image[]`.
+server::HttpRequest EditForm(
+    const std::vector<std::pair<std::string, std::string>>& fields) {
+  server::HttpRequest http;
+  http.method = "POST";
+  http.path = "/v1/images/edits";
+  http.headers = {{"Content-Type", "multipart/form-data; boundary=b"}};
+  for (const auto& [name, value] : fields)
+    http.body += "--b\r\nContent-Disposition: form-data; name=\"" + name +
+                 "\"\r\n\r\n" + value + "\r\n";
+  const auto& png = OnePixelPng();
+  http.body +=
+      "--b\r\nContent-Disposition: form-data; name=\"image[]\"; "
+      "filename=\"0.png\"\r\nContent-Type: image/png\r\n\r\n";
+  http.body.append(reinterpret_cast<const char*>(png.data()), png.size());
+  http.body += "\r\n--b--\r\n";
+  return http;
+}
+
+// Every member `encode_generate` and `encode_edit` write for OpenAI images is
+// accepted, and the answer has the `created` and `data[].b64_json` members
+// that `openai::images::decode` reads.
+void TestOpenAiClientContract() {
+  std::vector<ext::ImageRequest> seen;
+  server::ImageService service(
+      std::make_shared<server::CallbackImageRunner>(
+          [&](const ext::ImageRequest& request, const ext::CancellationCheck&) {
+            seen.push_back(request);
+            return ext::ImageResult{.image = Pixel(), .metrics = {}};
+          },
+          ext::ImageCapabilities{.edits = true}),
+      "gpt-image");
+  const auto check = [&](const server::HttpResponse& response,
+                         std::size_t images) {
+    Require(response.status == 200, response.body);
+    const auto body = json::parse(response.body);
+    const auto* created = body.find("created");
+    Require(created && created->is_number(), "created is a number");
+    const auto* data = body.find("data");
+    Require(data && data->is_array() && data->items().size() == images,
+            "one data item per requested image");
+    for (const auto& item : data->items())
+      Require(item.find("b64_json") && item.find("b64_json")->is_string() &&
+                  item.member_str("b64_json").starts_with("iVBORw0KGgo"),
+              "each item carries a base64 PNG in b64_json");
+  };
+  check(server::HandleImageApiRequest(
+            Generation(R"({"model":"gpt-image","prompt":"a cube","n":2,
+              "size":"256x256","quality":"high","output_format":"png",
+              "output_compression":80,"background":"opaque",
+              "input_fidelity":"high"})"),
+            service),
+        2);
+  Require(seen.back().prompt == "a cube" && seen.back().width == 256 &&
+              seen.back().height == 256,
+          "prompt and size reach the runner");
+  check(server::HandleImageApiRequest(
+            EditForm({{"model", "gpt-image"},
+                      {"prompt", "make it blue"},
+                      {"n", "1"},
+                      {"size", "256x256"},
+                      {"quality", "high"},
+                      {"output_format", "png"},
+                      {"output_compression", "80"},
+                      {"background", "opaque"},
+                      {"input_fidelity", "high"}}),
+            service),
+        1);
+  Require(seen.back().prompt == "make it blue" &&
+              seen.back().images.size() == 1,
+          "the image[] upload reaches the runner as a reference");
+  // A model name the process does not serve is refused, so the client's
+  // model must match --served-model-name or the loaded model.
+  const auto other = server::HandleImageApiRequest(
+      Generation(R"({"model":"gpt-image-2","prompt":"a cube"})"), service);
+  Require(other.status == 404, "an unserved model is refused");
+  // Only inline base64 PNG output exists; a URL response is not offered.
+  const auto url = server::HandleImageApiRequest(
+      Generation(R"({"model":"gpt-image","prompt":"a cube",
+        "response_format":"url"})"),
+      service);
+  Require(url.status == 400, "response_format url is refused");
+}
+
 void TestStepsDefault() {
   std::vector<ext::ImageRequest> seen;
   const auto runner = std::make_shared<server::CallbackImageRunner>(
@@ -513,6 +603,7 @@ int main() {
     TestRequestValidation();
     TestLegacyRequests();
     TestStepsDefault();
+    TestOpenAiClientContract();
     std::filesystem::remove_all(directory);
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
