@@ -741,6 +741,9 @@ struct TextGenerationScheduler::Impl {
                       TextGenerationBackend::FinishReason finish_reason) {
     request->result.completion_tokens = request->result.tokens.size();
     request->result.finish_reason = finish_reason;
+    // Held text may match a stop string, or a cancel arrive, after the stop.
+    if (finish_reason != TextGenerationBackend::FinishReason::kStop)
+      request->result.stop_token.reset();
     if (request->inter_token_samples > 0) {
       request->result.mean_inter_token_ms =
           request->inter_token_total.count() /
@@ -814,6 +817,7 @@ struct TextGenerationScheduler::Impl {
       }
     }
     request->result.completion_tokens = request->result.tokens.size();
+    request->result.stop_token.reset();
     LogDecodeProgress(request, true);
     RecordSessionTime(*request);
     PublishTerminal(request, std::move(failure), true);
@@ -1955,8 +1959,10 @@ struct TextGenerationScheduler::Impl {
           return false;
         request->preview_token = preview->token;
       }
-      if (preview && preview->stop)
+      if (preview && preview->stop) {
+        request->result.stop_token = preview->token;
         PublishTerminalLogprobs(request, preview->logprobs);
+      }
       request->preview_stops = preview && preview->stop;
       request->result.decode_ms += std::chrono::duration<double, std::milli>(
                                        Clock::now() - preview_start)

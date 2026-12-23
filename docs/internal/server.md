@@ -2613,7 +2613,8 @@ Each request to `/v1/chat/completions`, `/v1/completions`, `/v1/responses`,
   `prompt_tokens`, `cache` (`memory`, `disk` or `miss`), `cached_tokens`, the
   miss detail the completion log also reports, `generated_tokens`, `finish`,
   `stop_token` (the ID of the token that ended the response, from runners that
-  name it, such as Loom's),
+  name it, such as Loom's; absent when the length, a stop string, a cancel or
+  an error ended it),
   `error` when generation failed, the `prompt` decoded from its tokens with
   special tokens spelled out, and the raw `output` before reasoning and
   tool-call parsing. The parser's inputs follow: the model's `tool_dialect`,

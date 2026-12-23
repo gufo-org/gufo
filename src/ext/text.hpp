@@ -364,6 +364,7 @@ struct TextRunnerNgramRows {
 
 struct TextDecodeSelection {
   bool stop{false};
+  /// The selected token; with `stop`, the one that ended the response.
   TextRunnerToken token{0};
   std::string piece;
   std::optional<sampling::TokenLogprobs> logprobs;

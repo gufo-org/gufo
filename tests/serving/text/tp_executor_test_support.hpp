@@ -486,7 +486,7 @@ public:
     const auto logits = Logits(toy.tokens, toy.shade);
     const auto token = static_cast<TextRunnerToken>(sampler.Sample(logits));
     if (token == kEos) {
-      return {.stop = true};
+      return {.stop = true, .token = token};
     }
     return {.stop = false, .token = token, .piece = Piece(token)};
   }

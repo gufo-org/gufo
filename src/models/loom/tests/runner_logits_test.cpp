@@ -2155,8 +2155,8 @@ void TestExtraStops() {
 }
 
 // A drafted epoch may take an extra stop token and go on: the response ends
-// there, and the token named is the stop, not the row's later selection. The
-// stop is tried at every place of a verified batch.
+// there, and the token named is that stop, not a second one after it or the
+// row's later selection. The stop is tried at every place of a verified batch.
 void TestExtraStopInsideDraft() {
   std::cerr << "extra stops: one inside accepted drafts is the one named\n";
   bool passed_the_stop = false;
@@ -2164,11 +2164,12 @@ void TestExtraStopInsideDraft() {
     fake::reset();
     const std::string doc =
         "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu" +
-        std::string(shift, 'u') + "# nu xi omicron pi rho sigma tau upsilon";
+        std::string(shift, 'u') + "#% nu xi omicron pi rho sigma tau upsilon";
     fake::state().draft_depth = 3;
     fake::state().own_accepts = 3;
-    g_llm_config_extra =
-        R"("extra_eos_ids":[)" + std::to_string(static_cast<int>('#')) + "]";
+    g_llm_config_extra = R"("extra_eos_ids":[)" +
+                         std::to_string(static_cast<int>('#')) + "," +
+                         std::to_string(static_cast<int>('%')) + "]";
     Fixture f(false, 1);
     g_llm_config_extra.clear();
     ext::ChatRequest request;

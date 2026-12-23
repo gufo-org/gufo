@@ -1315,6 +1315,42 @@ TEST_CASE("BatchedMultiTokenDecodeIsOneInstruction") {
 // A runner that plans no draft count would let each rank choose its own
 // cycle width, so its steps run one token at a time: rank 0 selects and
 // advances, and rank 1 never sees a multi-token decode.
+TEST_CASE("OneTokenBatchNamesTheStop") {
+  auto toy = std::make_shared<ToyRunner>(
+      ToyOptions{.mtp = true, .width = 2, .step_plan = std::nullopt});
+  Direct direct(toy, std::make_shared<CaptureSink>());
+  auto runner = direct.runner;
+  auto first = direct.NewState();
+  auto second = direct.NewState();
+  runner->BeginRequest(7);
+  runner->BeginRequest(8);
+  runner->SetPromptContext(*first, std::make_shared<TpRequestContext>(7));
+  runner->SetPromptContext(*second, std::make_shared<TpRequestContext>(8));
+  // The toy ends every sequence of 40 tokens.
+  const std::vector<TextRunnerToken> prompt(40, 4);
+  for (auto* state : {first.get(), second.get()})
+    for (std::size_t at = 0; at < prompt.size();)
+      at += runner->Prefill(*state, prompt, at, prompt.size() - at)
+                .consumed_tokens;
+  gufo::sampling::SamplingConfig greedy;
+  greedy.temperature = 0.0F;
+  gufo::sampling::SamplerState samplers[] = {
+      gufo::sampling::SamplerState{greedy},
+      gufo::sampling::SamplerState{greedy}};
+  const gufo::server::TextRunnerDecode decodes[] = {
+      {.state = *first, .max_tokens = 5, .sampler = samplers[0]},
+      {.state = *second, .max_tokens = 5, .sampler = samplers[1]}};
+  const auto single = runner->DecodeStep(*first, 5, samplers[0]);
+  Require(single.stop && single.stop_token == kEos,
+          "the default step names the token that ended the response");
+  for (const auto& step : runner->DecodeBatch(decodes))
+    Require(!step.failure && step.stop && step.stop_token == kEos,
+            "a mirrored batch names the token, as a single step does");
+  std::string error;
+  Require(runner->EndRequest(7, &error) && runner->EndRequest(8, &error),
+          error);
+}
+
 TEST_CASE("RunnerWithoutDraftPlanDecodesSingly") {
   auto toy = std::make_shared<ToyRunner>(
       ToyOptions{.mtp = true, .width = 2, .step_plan = std::nullopt});

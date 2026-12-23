@@ -2250,6 +2250,7 @@ std::vector<TextDecodeStep> TpMirroredRunner::DecodeOneTokenBatch(
       auto& step = steps[index];
       step.stop = selection.stop;
       if (selection.stop) {
+        step.stop_token = selection.token;
         step.terminal_logprobs = std::move(selection.logprobs);
         continue;
       }

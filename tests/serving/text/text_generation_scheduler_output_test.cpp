@@ -168,8 +168,8 @@ TEST_CASE("TestHeldTextEndsTheReply") {
 
       const auto stopped = run(make(), 8);
       Expect(stopped.finish_reason == Finish::kStop &&
-                 stopped.text == "aHELD" && stopped.tokens.size() == 3 &&
-                 !stopped.piece_ends.empty() &&
+                 stopped.stop_token == 77u && stopped.text == "aHELD" &&
+                 stopped.tokens.size() == 3 && !stopped.piece_ends.empty() &&
                  stopped.piece_ends.back() == stopped.text.size(),
              "a stop token publishes the held text after the last piece");
 
@@ -182,8 +182,10 @@ TEST_CASE("TestHeldTextEndsTheReply") {
 
       const auto matched = run(make(), 8, {"EL"});
       Expect(matched.finish_reason == Finish::kStopSequence &&
-                 matched.stop_sequence == "EL" && matched.text == "aH",
-             "held text passes the stop-sequence filter");
+                 !matched.stop_token && matched.stop_sequence == "EL" &&
+                 matched.text == "aH",
+             "held text passes the stop-sequence filter, which then ends the "
+             "reply in place of the stop token");
 
       auto control = make();
       control->held_text.clear();
