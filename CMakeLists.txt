@@ -1380,6 +1380,14 @@ endfunction()
   target_compile_definitions(media_scenario_test PRIVATE
     GUFO_MEDIA_SCENARIOS="${PROJECT_SOURCE_DIR}/tests/serving/media/media_scenarios.golden")
 
+  gufo_add_test(audio_scenario_test
+    SOURCES tests/serving/audio/audio_scenario_test.cpp
+    LIBS gufo_serve_launch
+    LABELS cpu server http audio correctness
+    TIMEOUT 60)
+  target_compile_definitions(audio_scenario_test PRIVATE
+    GUFO_AUDIO_SCENARIOS="${PROJECT_SOURCE_DIR}/tests/serving/audio/audio_scenarios.golden")
+
   add_executable(metrics_golden_test tests/serving/metrics/metrics_golden_test.cpp)
   target_link_libraries(metrics_golden_test PRIVATE gufo_http)
   target_compile_definitions(metrics_golden_test PRIVATE
