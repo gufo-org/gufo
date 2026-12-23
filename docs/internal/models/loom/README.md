@@ -45,10 +45,10 @@ session:
 
 | | Longest decode gap | First token, short request | First token, long prompt |
 | --- | --- | --- | --- |
-| Qwen4 35B-A3B, full epochs (16,384) | 3.7 s | 6.0 s | 9.9 s |
-| Qwen4 35B-A3B, 4,096 | 1.0 s | 1.7 s | 10.7 s |
-| NemoChonk Nano, full epochs (5,632) | 2.0 s | 2.6 s | 15.5 s |
-| NemoChonk Nano, 4,096 | 1.5 s | 1.7 s | 16.0 s |
+| Qwen4 35B-A3B, full epochs (16,384) | 3.7 s | 6.1 s | 10.0 s |
+| Qwen4 35B-A3B, 4,096 | 1.0 s | 1.7 s | 10.8 s |
+| NemoChonk Nano, full epochs (5,632) | 2.0 s | 2.6 s | 15.4 s |
+| NemoChonk Nano, 4,096 | 1.5 s | 1.6 s | 16.0 s |
 
 Greedy text can depend on where epochs end, so a prompt processed beside other
 sessions may be answered differently than alone.
