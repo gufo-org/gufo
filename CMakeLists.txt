@@ -1424,6 +1424,13 @@ endfunction()
   set_tests_properties(websocket_queue_test PROPERTIES
     LABELS "cpu;server;audio" TIMEOUT 30)
 
+  add_executable(late_cancellation_test
+    tests/serving/audio/late_cancellation_test.cpp)
+  target_link_libraries(late_cancellation_test PRIVATE gufo_http)
+  add_test(NAME late_cancellation_test COMMAND late_cancellation_test)
+  set_tests_properties(late_cancellation_test PROPERTIES
+    LABELS "cpu;server;audio" TIMEOUT 30)
+
   add_executable(voice_clear_desync_test
     tests/serving/audio/voice_clear_desync_test.cpp)
   target_link_libraries(voice_clear_desync_test PRIVATE gufo_http)

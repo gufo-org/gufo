@@ -125,6 +125,9 @@ struct TranscriptionResult {
   bool invalid_request{false};
 };
 
+/// Polled while a call works; true asks it to stop. It is valid until that call
+/// returns, or for a stream until the stream is destroyed. The services of
+/// `gufo serve` answer true to a later poll.
 using CancellationCheck = std::function<bool()>;
 
 /// Incremental transcription of one audio stream: text is decoded while the
@@ -194,6 +197,7 @@ public:
     bool incomplete{false};
     double first_text_ms{-1}, first_audio_ms{-1}, total_ms{};
   };
+  /// Valid until Respond returns; `cancelled` is a CancellationCheck.
   struct Callbacks {
     std::function<bool(std::string_view)> on_reasoning, on_text;
     /// 24 kHz mono samples.
