@@ -216,6 +216,35 @@ fn a_raising_runner_leaves_the_model_free() {
     assert_eq!(service.generate(&request(), 1, LABEL, &job), Ok(()));
 }
 
+/// Compositing and encoding leave the model to other requests.
+#[test]
+fn the_model_is_free_while_an_image_is_encoded() {
+    struct Encoding<'a>(&'a Service);
+    impl Job for Encoding<'_> {
+        fn cancelled(&self) -> Result<bool, Raised> {
+            Ok(false)
+        }
+        fn run(&self, _: u64, _: Option<&[u8]>) -> Result<Rendered<'_>, Raised> {
+            assert_eq!(self.0.pending(), 1);
+            Ok(Rendered {
+                image: Pixels { width: 1, height: 1, bytes: vec![0; 4].leak() },
+                metrics: Metrics::default(),
+            })
+        }
+        fn image(&self, _: u64, _: &[u8]) -> Result<(), Raised> {
+            assert_eq!(self.0.pending(), 0);
+            // Leaves at its second poll unless the model is free.
+            let polls = Some(Cell::new(1));
+            let other = FakeJob { polls, pixels: vec![0; 8], ..FakeJob::default() };
+            assert!(self.0.run(&request(), 1, &other).is_ok());
+            Ok(())
+        }
+        fn log(&self, _: &[u8]) {}
+    }
+    let service = service(Some(EVERYTHING));
+    assert_eq!(service.generate(&request(), 2, LABEL, &Encoding(&service)), Ok(()));
+}
+
 #[test]
 fn an_incomplete_image_is_refused() {
     let job = FakeJob { pixels: vec![0; 7], ..FakeJob::default() };
@@ -304,6 +333,19 @@ fn bounds_hold_at_their_edges() {
     let strength = "strength must be from 0.01 to 1";
     assert_eq!(edge(&|r| r.strength = f64::NAN), strength);
     assert_eq!(edge(&|r| r.strength = 0.5), "strength below 1 requires an input image");
+    // 32 megapixels for the references together; they share their pixels here.
+    let half: &'static [u8] = vec![0; 64 << 20].leak();
+    let reference = |height: i32| {
+        let bytes = &half[..4 * 4096 * height.unsigned_abs() as usize];
+        Pixels { width: 4096, height, bytes }
+    };
+    let combined = "reference images exceed 32 megapixels combined";
+    for (heights, answer) in
+        [(vec![4096, 4096], "ok"), (vec![4096, 4096, 1], combined), (vec![1; 10], "ok")]
+    {
+        let images: Vec<_> = heights.into_iter().map(reference).collect();
+        assert_eq!(edge(&|r| r.images = images.clone()), answer);
+    }
     let scale = "LoRA scale must be finite and at most 10 in magnitude";
     for (value, answer) in
         [(10.0, "ok"), (-10.0, "ok"), (10.01, scale), (f32::NAN, scale), (f32::INFINITY, scale)]

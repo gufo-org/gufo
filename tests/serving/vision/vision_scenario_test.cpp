@@ -616,6 +616,24 @@ void Generation() {
     return Images(server::GenerateImages(legacy, opaque, 1, "r9", "edit", {}));
   });
 
+  // The caller's request is its own again, also when the second image fails.
+  const auto before = Show(full);
+  Traced("the request afterwards", *old, [&] {
+    (void)server::GenerateImages(legacy, full, 2, "r9", "edit", {});
+    return std::string(before == Show(full) ? "unchanged" : "changed");
+  });
+  old->answer = [](const auto& asked, const auto&) -> ext::ImageResult {
+    if (asked.seed == 8)
+      throw std::runtime_error("runner threw");
+    return {.image = Picture(1, 1), .metrics = {}};
+  };
+  Traced("a failure with a framed prompt", *old, [&] {
+    return Images(server::GenerateImages(legacy, full, 2, "r9", "edit", {}));
+  });
+  old->answer = {};
+  transcript << "the request after the failure: "
+             << (before == Show(full) ? "unchanged" : "changed") << '\n';
+
   bool in_range = true;
   bool varied = false;
   const auto first = server::RandomImageSeed();
