@@ -13,6 +13,7 @@
 #include <gufo/ext/experimental/host_allocations.hpp>
 #include <gufo/ext/experimental/state_memory.hpp>
 #include <gufo/ext/state.hpp>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -25,6 +26,7 @@
 #include "src/models/nemochonk_nano/hip/nemochonk_kernels.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_sparse_gemv.hpp"
 #include "src/models/nemochonk_nano/nemochonk_config.hpp"
+#include "src/models/nemochonk_nano/nemochonk_pass_plan.hpp"
 
 namespace gufo::core {
 class GgufReader;
@@ -258,18 +260,14 @@ class Engine {
 public:
   /// Most rows one prefill pass runs; longer prompts take several passes.
   static constexpr int kPassRows = 32768;
-  /// Rows of serving's shared prompt passes, while another request could
-  /// join or decodes (the runner's scheduling profile).
-  static constexpr int kSharedPassRows = 4096;
-  /// The same while the experts stream; also their cache's narrow_rows.
+  /// Rows of serving's shared prompt passes while the experts stream (another
+  /// request could join or decodes); also their cache's narrow_rows.
   static constexpr int kStreamedSharedPassRows = 2048;
-  /// Prompt passes up to this many rows use resident scratch; wider ones a
-  /// transient ScratchArena set (PrefillPassRows).
-  static constexpr int kNarrowPassRows = 4096;
-  /// Prompts up to this many tokens run in narrow passes: mapping the wide
-  /// scratch takes about 0.11 s, and wide passes are about 2% faster (even at
-  /// 12,288 tokens; 4,500 tokens 2,777 -> 2,899 tok/s without it).
-  static constexpr int kWideMinRows = 3 * kNarrowPassRows;
+  /// Pass widths of the prompt plan (nemochonk_pass_plan.hpp). kLastPassRows is
+  /// also the resident scratch's rows (kNarrowPassRows while the experts
+  /// stream); wider passes use a transient ScratchArena set (PrefillPassRows).
+  static constexpr int kNarrowPassRows = nemochonk::kNarrowPassRows;
+  static constexpr int kLastPassRows = nemochonk::kLastPassRows;
   /// Most rows one Verify runs (the token plus its drafts).
   static constexpr int kMaxVerifyRows = 8;
   /// Greedy MTP policy: up to kDraftDepth drafts, a further draft only after
@@ -357,10 +355,15 @@ public:
   /// Most rows one prompt pass runs: kPassRows, or kNarrowPassRows while
   /// the experts stream.
   [[nodiscard]] std::size_t PassLimit() const;
-  /// Rows of the next pass of a prompt with `remaining` tokens left: a wide
-  /// pass only for more than kWideMinRows.
-  [[nodiscard]] std::size_t PromptPassRows(std::size_t remaining) const;
-  /// Rows of a shared prompt pass: kSharedPassRows, or
+  /// Rows of the next pass of a prompt with `remaining` tokens left, at most
+  /// `limit` and with the `cover` rows its captures need (PlanPassRows with
+  /// this engine's scratch).
+  [[nodiscard]] std::size_t PromptPassRows(
+      std::size_t remaining,
+      std::size_t limit = std::numeric_limits<std::size_t>::max(),
+      std::size_t cover = 0) const;
+  /// Most rows of a shared prompt pass: kLastPassRows (PromptPassRows takes
+  /// kNarrowPassRows of them unless they end the prompt), or
   /// kStreamedSharedPassRows while the experts stream.
   [[nodiscard]] std::size_t SharedPassRows() const;
   /// Whether a pass of `rows` rows could run now. With demand mapping it maps

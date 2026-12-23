@@ -410,8 +410,9 @@ public:
     v.min_p = 0.005F;
     d.sampling_defaults = sampling::TextSamplingDefaults{v, v, v};
     // Prompt tokens of a pass while another request could join or decodes: an
-    // arrival waits for at most one such pass (about 1.5 s with resident
-    // experts, whose 2,048-token passes prefill 6 to 11% slower). Split by
+    // arrival waits for at most one such pass (with resident experts about
+    // 1.4 s, or 2 s for one of more than 4,096 tokens, which ends its prompt;
+    // 2,048-token passes prefill 6 to 11% slower). Split by
     // blocks so another session's decode step can run between groups (serial:
     // one session a step).
     d.scheduling = g::TextSchedulingProfile{
@@ -1062,9 +1063,14 @@ private:
   /// Engine::PassLimit() and `max_input_tokens`).
   [[nodiscard]] static std::size_t PassTokens(
       const Engine& e, std::span<const g::TextRunnerToken> prompt,
-      std::size_t offset, std::size_t max_input_tokens) {
-    return e.PromptPassRows(std::min(
-        prompt.size() - offset, std::max<std::size_t>(max_input_tokens, 1)));
+      std::size_t offset, std::size_t max_input_tokens,
+      std::span<const std::size_t> boundaries = {}) {
+    // A capture lies before the pass's end.
+    const std::size_t cover = boundaries.empty() || boundaries.back() < offset
+                                  ? 0
+                                  : boundaries.back() - offset + 1;
+    return e.PromptPassRows(prompt.size() - offset,
+                            std::max<std::size_t>(max_input_tokens, 1), cover);
   }
 
   /// One engine pass from the session's position. Logits only for the
@@ -1084,7 +1090,7 @@ private:
     if (offset >= prompt.size())
       throw std::logic_error("NemoChonk prefill has no input");
     const std::size_t n =
-        PassTokens(engine(), prompt, offset, max_input_tokens);
+        PassTokens(engine(), prompt, offset, max_input_tokens, boundaries);
     if (offset + n > max_context_)
       throw std::runtime_error("NemoChonk prompt exceeds the context");
     const auto& e0 = engine();

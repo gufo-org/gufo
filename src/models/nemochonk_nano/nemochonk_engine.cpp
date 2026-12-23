@@ -1042,20 +1042,20 @@ std::unique_ptr<Engine> Engine::Load(
       e->cp_h_last_ = Alloc<float>(cps * Config::kEmbd, "checkpoint h_last");
     }
 
-    // Prompt passes up to kNarrowPassRows rows use a resident scratch. Wider
+    // Prompt passes up to kLastPassRows rows use a resident scratch. Wider
     // ones (up to kPassRows) use a ScratchArena set mapped only while they
     // run (PrefillPassRows); without demand mapping, one allocation made for
     // the first wide pass that fits, then kept (Windows: the runtime keeps a
     // freed block for the process anyway).
     e->prefill_scratch_ = std::make_unique<Scratch>(
-        std::min(kNarrowPassRows, kPassRows), e->max_context_, true,
+        stream ? kNarrowPassRows : kLastPassRows, e->max_context_, true,
         Scratch::Carve{}, nullptr, stream);
     Check(hipMalloc(&e->prefill_scratch_->moe_scratch,
                     hipk::MoeGemmScratchBytes()),
           "MoE scratch");
     // Streamed experts keep passes narrow: the expert cache takes the memory
     // a wide pass would map.
-    if (kNarrowPassRows < kPassRows && !stream) {
+    if (!stream) {
       std::string why;
       e->prefill_arena_ = mem::ScratchArena::Reserve(kWideArenaBytes, &why);
       if (e->prefill_arena_) {
@@ -1759,6 +1759,22 @@ void Engine::MoeFfn(const DeviceBlock& b, Scratch& sc, int rows,
     Down(sc, b, b.down_shexp, rows, side_);
     Check(hipEventRecord(join_ev_, side_), "shared expert join");
   }
+  // Prompt passes with resident experts: the latent down (lat) and the shared
+  // expert run on side_ beside the router and the routed experts. A launch
+  // ends with blocks missing from its last round; the other stream's fill
+  // them.
+  const bool beside = sc.prefill && xf_f16 && !streamed && side_ != nullptr;
+  // The latent's only consumer (up) rounds it to F16: stored as F16 in lat,
+  // which down's combine writes once up has read it.
+  _Float16* const lat16 = reinterpret_cast<_Float16*>(sc.lat);
+  if (beside) {
+    Check(hipEventRecord(fork_ev_, st), "shared expert fork");
+    Check(hipStreamWaitEvent(side_, fork_ev_, 0), "shared expert fork");
+    hipk::GemmQ8(side_, b.latent_down, xs, kLdE, lat16, C::kLatent, rows);
+    Check(hipEventRecord(lat_ev_, side_), "latent down");
+    UpDownF16(side_, b.up_shexp, b.down_shexp, xf, sc.hid, sc.upd, rows);
+    Check(hipEventRecord(join_ev_, side_), "shared expert join");
+  }
   if (streamed) {
     PrepareExperts(b, sc, rows, &up_exps, &down_exps);
   } else {
@@ -1768,12 +1784,12 @@ void Engine::MoeFfn(const DeviceBlock& b, Scratch& sc, int rows,
     const auto fold = [](bool exact) {
       return exact ? hipk::ActPrecision::kF16Fold : kPrefillPrecision;
     };
-    // The latent's only consumer (up) rounds it to F16: store it as F16 in
-    // hid (free until up_shexp; down then writes the combine into lat).
     static_assert(kPrefillPrecision != hipk::ActPrecision::kF16x2,
                   "F16 latent: up at kF16 / kF16Fold");
-    _Float16* lat16 = reinterpret_cast<_Float16*>(sc.hid);
-    hipk::GemmQ8(st, b.latent_down, xs, kLdE, lat16, C::kLatent, rows);
+    if (beside)
+      Check(hipStreamWaitEvent(st, lat_ev_, 0), "latent down");
+    else
+      hipk::GemmQ8(st, b.latent_down, xs, kLdE, lat16, C::kLatent, rows);
     hipk::MoeUpGemm(st, up_exps, lat16, sc.ids, sc.h, rows, sc.moe_scratch,
                     fold(b.fold_up));
     hipk::MoeDownGemm(st, down_exps, sc.h, sc.ids, sc.wts, sc.yslot, sc.lat,
@@ -1795,7 +1811,7 @@ void Engine::MoeFfn(const DeviceBlock& b, Scratch& sc, int rows,
   if (sc.prefill)
     hipk::RmsNorm(st, sc.lat, C::kLatent, b.routed_norm, sc.latn, kLdLat,
                   C::kLatent, rows, eps, latn_f16);
-  if (side) {
+  if (side || beside) {
     Check(hipStreamWaitEvent(st, join_ev_, 0), "shared expert join");
   } else if (xf_f16) {
     UpDownF16(st, b.up_shexp, b.down_shexp, xf, sc.hid, sc.upd, rows);
@@ -2423,16 +2439,16 @@ std::size_t Engine::PassLimit() const {
                        : static_cast<std::size_t>(kPassRows);
 }
 
-std::size_t Engine::PromptPassRows(std::size_t remaining) const {
-  const std::size_t rows = std::min(remaining, PassLimit());
-  return rows > static_cast<std::size_t>(kWideMinRows)
-             ? rows
-             : std::min(rows, static_cast<std::size_t>(prefill_scratch_->rows));
+std::size_t Engine::PromptPassRows(std::size_t remaining, std::size_t limit,
+                                   std::size_t cover) const {
+  return PlanPassRows(remaining, limit, cover,
+                      static_cast<std::size_t>(prefill_scratch_->rows),
+                      PassLimit());
 }
 
 std::size_t Engine::SharedPassRows() const {
   return static_cast<std::size_t>(expert_store_ ? kStreamedSharedPassRows
-                                                : kSharedPassRows);
+                                                : kLastPassRows);
 }
 
 std::size_t Engine::PrefillPassRows(std::size_t wanted) {
