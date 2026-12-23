@@ -52,6 +52,13 @@ names the option. So does `min_p`, unless the package samples it itself.
 `tool_choice: "auto"` works with every package, but without logits the arguments
 aren't held to the tool's schema, even with `"strict": true`.
 
+A request that sets a reasoning budget gets a 400 error when Gufo doesn't know
+how the package's model ends its reasoning, unless the model answers without
+reasoning. Leave the budget out for such a package.
+
+`preserve_thinking` works with packages whose chat template has that switch,
+such as Qwen4 35B-A3B. NemoChonk Nano always keeps earlier reasoning.
+
 ## Platforms
 
 Loom runs on Linux and Windows, on the Strix Halo GPU, and needs no ROCm.

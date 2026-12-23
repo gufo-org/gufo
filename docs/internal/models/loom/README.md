@@ -183,6 +183,11 @@ Windows) when the first package opens, so Gufo runs without it otherwise.
   package built with logits. Without them, a request that asks for one gets a
   400 that names it (`UnsupportedReason`). Defaults the server was started with
   are not refused: the log says once per load that they are ignored.
+- A reasoning budget gets a 400 when the package reasons and its
+  end-of-reasoning marker is unknown (the load log says so). There,
+  `--reasoning-budget` is ignored with a log line.
+- `preserve_thinking` goes to the package's chat program. A program without that
+  switch ignores it, as NemoChonk Nano's does, which always keeps the reasoning.
 - `"strict": true` on a tool the model may choose to call also needs logits, but
   isn't refused: many clients always send it. Its arguments are unconstrained.
 - Greedy output can differ from loom-serve at near-ties, because Loom's

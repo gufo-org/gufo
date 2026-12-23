@@ -146,6 +146,14 @@ std::string ChatBody(const std::string& model, const ext::ChatRequest& request,
   body["model"] = model;
   json::Value messages = json::Value::array();
   for (const auto& message : request.messages) {
+    // A system message the host added only for its own instructions, which the
+    // package's template replaces: sent empty, it would still be rendered. To
+    // a client's own message the host appends them after a blank line; an empty
+    // one stays, as it turns off a package's default system prompt.
+    if (message.role == ext::ChatRole::kSystem && message.content.empty() &&
+        message.images.empty() && !message.framing_suffix.empty() &&
+        !message.framing_suffix.starts_with("\n\n"))
+      continue;
     json::Value out = json::Value::object();
     out["role"] = RoleName(message.role);
     out["content"] = message.images.empty() ? json::Value(message.content)
@@ -215,11 +223,14 @@ std::string ChatBody(const std::string& model, const ext::ChatRequest& request,
     // only "auto" and "none" for tool_choice, and v0.3.0 ones render every
     // value as "auto", so it is left at the default.
   }
-  if (reasoning.enabled.has_value()) {
-    json::Value kwargs = json::Value::object();
+  json::Value kwargs = json::Value::object();
+  if (reasoning.enabled.has_value())
     kwargs["enable_thinking"] = *reasoning.enabled;
+  // Whether earlier turns keep their reasoning is the template's to honor.
+  if (reasoning.preserve_thinking.has_value())
+    kwargs["preserve_thinking"] = *reasoning.preserve_thinking;
+  if (reasoning.enabled.has_value() || reasoning.preserve_thinking.has_value())
     body["chat_template_kwargs"] = std::move(kwargs);
-  }
   if (with_effort && reasoning.effort.has_value() &&
       reasoning.enabled.value_or(true))
     body["reasoning_effort"] =

@@ -347,6 +347,32 @@ void TestUnsupportedRequests() {
         "optional calls stay on the device");
   CHECK(format_beside_tools(kHarmony, Choice::kNone).empty());
   CHECK(format_beside_tools(kHarmony, Choice::kRequired).empty());
+
+  // A reasoning budget needs the marker that ends the model's reasoning.
+  const auto budget = [](const char* chat, std::optional<bool> enabled,
+                         const char* close = "") {
+    fake::reset();
+    fake::state().reasoning_close = close;
+    fake::state().script = PeakScript;
+    Fixture f(false, 1, chat);
+    auto request = Fixture::DefaultRequest();
+    request.reasoning.budget_tokens = 16;
+    request.reasoning.enabled = enabled;
+    return f.runner->UnsupportedReason(request, {});
+  };
+  const auto unknown = budget(R"({"thinking":"toggle"})", std::nullopt);
+  CHECK(unknown.find("reasoning budget") != std::string::npos, unknown);
+  CHECK(budget(R"({"thinking":"toggle"})", false).empty(), "thinking off");
+  constexpr const char* kOffByDefault =
+      R"({"thinking":"toggle","thinking_default":false})";
+  CHECK(budget(kOffByDefault, std::nullopt).empty(), "off by default");
+  CHECK(!budget(kOffByDefault, true).empty(), "turned on");
+  CHECK(!budget(R"({"thinking":"always"})", false).empty(),
+        "reasons whatever the request says");
+  CHECK(budget(R"({"thinking":"never"})", std::nullopt).empty(),
+        "nothing to bound");
+  CHECK(budget(R"({"thinking":"toggle"})", std::nullopt, "</think>").empty(),
+        "a known marker bounds it");
   fake::reset();
 }
 
@@ -1488,6 +1514,9 @@ void TestPackageReasoning() {
   // Chat Completions turns thinking on with every effort it is given.
   const auto on = asked(toggle, {.enabled = true, .effort = Effort::kMedium});
   CHECK(on == R"(high {"enable_thinking":true})", on);
+  // The template decides what to do with earlier turns' reasoning.
+  const auto kept = asked(always, {.preserve_thinking = false});
+  CHECK(kept == R"(- {"preserve_thinking":false})", kept);
   CHECK(asked(always, {}) == "-", "nothing asked, nothing sent");
   CHECK(effort({}, Effort::kMedium) == "medium", "no declared levels");
   fake::reset();
@@ -2275,6 +2304,27 @@ void TestSamplingDefaults() {
   fake::reset();
 }
 
+// The host puts its own call instructions into a system message of their own
+// when the client sent none. The package's template has its own, so nothing of
+// that message reaches it, not even an empty system prompt.
+void TestInstructionMessage() {
+  std::cerr << "chat body: no system message the client did not send\n";
+  ext::ChatRequest request = Fixture::DefaultRequest();
+  const auto plain = ChatBody("m", request);
+  ext::ChatMessage added{ext::ChatRole::kSystem, ""};
+  added.framing_suffix = "If a tool is needed, respond using JSON.";
+  request.messages.insert(request.messages.begin(), added);
+  CHECK(ChatBody("m", request) == plain, ChatBody("m", request));
+  // The client's own empty system message stays: the host appends to it.
+  auto& own = request.messages.front();
+  own.framing_suffix = "\n\n" + own.framing_suffix;
+  const auto empty = ChatBody("m", request);
+  CHECK(empty.find(R"("role":"system")") != std::string::npos, empty);
+  request.messages.front().content = "Be brief.";
+  const auto system = ChatBody("m", request);
+  CHECK(system.find(R"("content":"Be brief.")") != std::string::npos, system);
+}
+
 void TestSamplingBody() {
   std::cerr << "sampling: every control reaches the package\n";
   fake::reset();
@@ -2634,6 +2684,7 @@ int main() {
   TestExtraStops();
   TestExtraStopInsideDraft();
   TestSamplingDefaults();
+  TestInstructionMessage();
   TestSamplingBody();
   TestCheckpointRelease();
   TestScannedGemma4();
