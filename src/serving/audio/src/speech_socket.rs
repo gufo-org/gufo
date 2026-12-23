@@ -3,7 +3,7 @@
 //! thread that serves the socket. An utterance whose text arrives while it is
 //! spoken has a thread of its own, which sends the audio.
 
-use crate::callback::{Failure, GufoAudioCall, GufoAudioSink, run};
+use crate::callback::{Failure, GufoAudioCall, GufoAudioSink, model_thread, run};
 use crate::ffi::GufoAudioService;
 use crate::pcm;
 use crate::synthesis::Synthesis;
@@ -17,7 +17,7 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::thread::{Builder, Scope, ScopedJoinHandle};
+use std::thread::{Scope, ScopedJoinHandle};
 use std::time::Duration;
 
 const INVALID_AUDIO: &str = "invalid_audio";
@@ -378,7 +378,7 @@ impl Host for SocketHost<'_, '_> {
         let (socket, utterance) = (self.socket, Arc::new(Utterance::default()));
         let shared = Arc::clone(&utterance);
         let speak = move || shared.speak(socket, request);
-        match Builder::new().spawn_scoped(self.threads, speak) {
+        match model_thread().spawn_scoped(self.threads, speak) {
             Ok(thread) => {
                 self.active.replace(Some(Active { utterance, thread }));
                 Call::Ok

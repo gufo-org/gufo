@@ -20,7 +20,6 @@ use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::SeqCst};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
-use std::thread::Builder;
 use std::time::Instant;
 
 /// The audio of the protocol.
@@ -919,7 +918,7 @@ pub unsafe extern "C" fn gufo_audio_serve_conversation(
                     socket.close(INTERNAL_ERROR);
                 }
             };
-            Builder::new().spawn_scoped(threads, work).ok()?;
+            callback::model_thread().spawn_scoped(threads, work).ok()?;
             if shared.send(&shared.session.session_created()) {
                 let mut reader = Reader {
                     shared,

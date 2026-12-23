@@ -4,6 +4,13 @@
 use gufo_ffi::guard_or;
 use gufo_serve_host::GufoServeBytes;
 use std::ffi::c_void;
+use std::thread::Builder;
+
+/// A thread that runs the model. It gets the stack of a C++ thread, which is
+/// four times the default of a Rust one.
+pub(crate) fn model_thread() -> Builder {
+    Builder::new().stack_size(8 << 20)
+}
 
 /// How a callback ended, as a raw integer: the caller's value may lie outside
 /// the C enum.
