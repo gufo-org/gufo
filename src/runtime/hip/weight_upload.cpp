@@ -87,8 +87,11 @@ struct WeightUpload::State {
     // one synchronous handle.
     platform::PlatformFile direct{platform::kInvalidFile};
     std::uint32_t direct_shard{0xffffffffu};
+    // Position of the task being transferred.
+    std::uint64_t running{UINT64_MAX};
   };
   struct Task {
+    std::uint64_t position{0};
     std::uint32_t shard{0};
     std::uint64_t offset{0};
     std::size_t size{0};
@@ -110,8 +113,9 @@ struct WeightUpload::State {
   std::vector<std::jthread> readers;
   std::mutex mutex;
   std::condition_variable changed;
+  std::condition_variable completed;
   std::deque<Task> queue;
-  std::size_t pending{0};
+  std::uint64_t queued{0};
   bool stopping{false};
   std::string failure;
 
@@ -147,9 +151,25 @@ struct WeightUpload::State {
     if (failure.empty()) {
       failure = std::move(message);
     }
-    pending -= queue.size();
     queue.clear();
     changed.notify_all();
+    completed.notify_all();
+  }
+
+  void Push(Task task) {
+    // Caller holds mutex.
+    task.position = queued++;
+    queue.push_back(task);
+    changed.notify_one();
+  }
+
+  // Every task before this position is done or was dropped by a failure.
+  std::uint64_t Completed() const {
+    auto position = queue.empty() ? queued : queue.front().position;
+    for (const auto& slot : slots) {
+      position = std::min(position, slot.running);
+    }
+    return position;
   }
 
   bool EnsurePackBuffer(Slot& slot) {
@@ -273,22 +293,19 @@ struct WeightUpload::State {
         }
         task = queue.front();
         queue.pop_front();
+        slot.running = task.position;
         changed.notify_one();
       }
       auto error = Transfer(task, slot);
-      bool done = false;
       {
         std::lock_guard lock(mutex);
-        --pending;
+        slot.running = UINT64_MAX;
         if (!error.empty()) {
           Fail(std::move(error));
           continue;
         }
-        done = (pending == 0);
       }
-      if (done) {
-        changed.notify_all();
-      }
+      completed.notify_all();
     }
   }
 };
@@ -379,10 +396,8 @@ bool WeightUpload::CopyDual(std::uint32_t shard, std::uint64_t offset,
     task.destination = device ? static_cast<char*>(device) + done : nullptr;
     task.peer_destination =
         peer_device ? static_cast<char*>(peer_device) + done : nullptr;
-    s.queue.push_back(task);
-    ++s.pending;
+    s.Push(task);
     done += count;
-    s.changed.notify_one();
   }
   return s.Status(error);
 }
@@ -464,10 +479,8 @@ bool WeightUpload::CopyColumns(std::uint32_t shard, std::uint64_t offset,
     std::copy(ranges.begin(), ranges.end(), task.ranges.begin());
     task.peer_range_count = static_cast<std::uint32_t>(peer_ranges.size());
     std::copy(peer_ranges.begin(), peer_ranges.end(), task.peer_ranges.begin());
-    s.queue.push_back(task);
-    ++s.pending;
+    s.Push(task);
     done_rows += batch_rows;
-    s.changed.notify_one();
   }
   return s.Status(error);
 }
@@ -489,11 +502,20 @@ bool WeightUpload::CopyMapped(const void* source, std::size_t size,
   return false;
 }
 
-bool WeightUpload::Finish(std::string* error) {
+std::uint64_t WeightUpload::Position() const {
+  std::lock_guard lock(state_->mutex);
+  return state_->queued;
+}
+
+bool WeightUpload::Wait(std::uint64_t position, std::string* error) {
   auto& s = *state_;
   std::unique_lock lock(s.mutex);
-  s.changed.wait(lock, [&] { return s.pending == 0; });
+  s.completed.wait(lock, [&] { return s.Completed() >= position; });
   return s.Status(error);
+}
+
+bool WeightUpload::Finish(std::string* error) {
+  return Wait(Position(), error);
 }
 
 }  // namespace gufo::hip

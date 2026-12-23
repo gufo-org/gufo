@@ -124,6 +124,42 @@ The control's response PNG was approximately 1.00 MB with the libpng encoder;
 the Rust encoder that replaced it wrote 3-16% smaller files on test images.
 Compression trades response size for lower CPU latency.
 
+## Windows
+
+Strix Halo (Ryzen AI Max+ 395, gfx1151), Windows 11 Pro 10.0.26300, 96 GB
+Variable Graphics Memory; Gufo built with TheRock 10.1.0 clang-cl;
+`gufo serve image`, C1, 2026-12-23. "Before" is main `ae2856c35`, without the
+packed attention, the reuse of conditioning and the other changes recorded with
+them in [EXPERIMENTS.md](EXPERIMENTS.md). Both builds served the same request
+sequence in the order before, after, after, before; the table has the median
+stage times of the server log. The base-model rows compare one request each
+with the median of two before. The Linux tables above predate these changes.
+
+| Model | Task | Width (px) | Height (px) | Steps | Prompt (s) | Denoising (s) | VAE (s) | Total (s) | Total before (s) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Turbo | Generation | 512 | 512 | 8 | 0.101 | 3.05 | 0.16 | 3.31 | 3.79 |
+| Turbo | Generation | 1,024 | 1,024 | 8 | 0.095 | 13.40 | 0.62 | 14.12 | 19.55 |
+| Turbo | Generation, same prompt as the last request | 1,344 | 1,344 | 8 | 0.009 | 25.64 | 1.06 | 26.71 | 41.33 |
+| Turbo | Generation | 1,920 | 1,088 | 8 | 0.099 | 30.85 | 1.14 | 32.09 | 51.09 |
+| Turbo | Generation, guidance 4 | 1,024 | 1,024 | 8 | 0.129 | 26.74 | 0.55 | 27.42 | 38.29 |
+| Turbo | Edit, one reference | 1,024 | 1,024 | 8 | 1.30 | 17.05 | 0.55 | 18.91 | 31.15 |
+| Turbo | Edit, same prompt and reference as the last request | 1,024 | 1,024 | 8 | 0.018 | 15.32 | 0.55 | 15.89 | 30.41 |
+| Turbo | Edit, that reference and a second one | 1,024 | 1,024 | 8 | 1.34 | 21.26 | 0.55 | 23.16 | 41.22 |
+| Base | Generation | 1,024 | 1,024 | 40 | 0.091 | 66.15 | 0.62 | 66.87 | 94.50 |
+| Base | Edit, one reference | 1,024 | 1,024 | 40 | 1.27 | 78.32 | 0.55 | 80.15 | 129.87 |
+
+The first request after a start, which reads 28 GiB of weights from the SSD,
+takes 9.98 s instead of 11.80 s for a 512×512 Turbo image. The server uses 0.7 s
+of CPU time for a 1024×1024 Turbo image instead of 19 s, because it no longer
+spins while the GPU works.
+
+Dedicated GPU memory after a generation is 1-2% above the previous build, and
+3-4% below it after an edit with one reference. An edit with two references now
+keeps the text encoder: its peak rises from 38.6 to 42.4 GiB, and 42.4 instead of
+28.5 GiB stay allocated for the next request. With ten references the encoder
+still leaves, and Windows keeps 17.3 GiB of free commit at the lowest point
+instead of 16.0 GiB.
+
 ## LoRA adapters
 
 Adapters are merged into the weights, so denoising runs the same kernels.

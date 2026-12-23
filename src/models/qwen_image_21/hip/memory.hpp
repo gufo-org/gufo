@@ -20,12 +20,18 @@ struct DeviceMemory {
   /// Dedicated (carve-out) memory of the adapter.
   std::uint64_t dedicated{0};
   std::uint64_t host_available{0};
+  /// Commit left on Windows, which every GPU allocation counts against, even
+  /// in the carve-out. Elsewhere unlimited.
+  std::uint64_t commit_free{UINT64_MAX};
 
   /// Bytes this process can still allocate without exhausting host RAM:
   /// the DXGI headroom, bounded by the free dedicated carve-out plus
   /// available host memory minus `host_reserve`. Without DXGI: hipMemGetInfo
   /// free memory, or UINT64_MAX (no limit known) if that query failed.
   std::uint64_t Available(std::uint64_t host_reserve) const;
+  /// Available() within the free commit: room for data that is only kept to
+  /// save time. The commit limit can grow, so it refuses no request.
+  std::uint64_t Spare(std::uint64_t host_reserve) const;
   std::string Describe() const;
 };
 

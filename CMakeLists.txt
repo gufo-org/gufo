@@ -217,6 +217,9 @@ if (ENGINE_ENABLE_HIP)
   # inline/__forceinline__ noinline: the kernels then call them. Linux builds
   # inline them; /Ob2 restores the normal inliner for HIP sources.
   if (WIN32)
+    # CMake enables C++ exceptions for CXX sources only. Without /EHsc an
+    # exception leaves a HIP source without running destructors or handlers.
+    string(APPEND CMAKE_HIP_FLAGS " /EHsc")
     string(REPLACE "/Ob1" "/Ob2" CMAKE_HIP_FLAGS_RELWITHDEBINFO
       "${CMAKE_HIP_FLAGS_RELWITHDEBINFO}")
     string(REPLACE "/Ob1" "/Ob2" CMAKE_HIP_FLAGS_MINSIZEREL

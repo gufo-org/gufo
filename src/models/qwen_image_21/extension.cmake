@@ -39,6 +39,7 @@ if(TARGET gufo_qwen_image_21_hip)
     SOURCES
       hip/kernels.hip
       hip/dense.hip
+      hip/attention.hip
       hip/convolution.hip
       hip/pipeline.cpp
       hip/memory.cpp

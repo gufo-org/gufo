@@ -102,6 +102,10 @@ std::uint64_t DeviceMemory::Available(std::uint64_t host_reserve) const {
   return std::min(budget, Headroom(dedicated, used) + host);
 }
 
+std::uint64_t DeviceMemory::Spare(std::uint64_t host_reserve) const {
+  return std::min(Available(host_reserve), commit_free);
+}
+
 std::string DeviceMemory::Describe() const {
   std::ostringstream out;
   out << "hip_free_mib=" << hip_free / kMiB
@@ -113,6 +117,8 @@ std::string DeviceMemory::Describe() const {
         << " shared_usage_mib=" << nonlocal_usage / kMiB
         << " shared_budget_mib=" << nonlocal_budget / kMiB;
   out << " host_available_mib=" << host_available / kMiB;
+  if (commit_free != UINT64_MAX)
+    out << " commit_free_mib=" << commit_free / kMiB;
   return out.str();
 }
 
@@ -128,6 +134,10 @@ DeviceMemory QueryDeviceMemory() {
   }
 #if defined(_WIN32)
   memory.segments = QuerySegments(&memory);
+  MEMORYSTATUSEX status{};
+  status.dwLength = sizeof(status);
+  if (GlobalMemoryStatusEx(&status))
+    memory.commit_free = status.ullAvailPageFile;
 #endif
   memory.host_available = platform::AvailableMemoryBytes();
   return memory;

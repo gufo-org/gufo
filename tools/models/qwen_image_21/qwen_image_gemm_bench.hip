@@ -132,7 +132,8 @@ int main() {
     if (!fp32 && gufo::models::qwen_image_21::hip::DenseShape(m, k)) {
       unsigned short *packed_w, *packed_x;
       H(hipMalloc(&packed_w, w.size() * 2));
-      H(hipMalloc(&packed_x, xc * 2));
+      // Whole fragments of 16 rows, and the read-ahead of the last tile.
+      H(hipMalloc(&packed_x, (size_t(n) + 15) / 16 * 16 * k * 2 + 4096));
       for (int replica = 0; replica < replicas; ++replica)
         gufo::models::qwen_image_21::hip::PackDense16(
             static_cast<unsigned short*>(dw) + replica * wc,
