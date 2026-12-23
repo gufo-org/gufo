@@ -613,6 +613,10 @@ struct TextLoraRegistration {
   /// Nonfatal registration findings for the host log, such as a steering
   /// vector's mismatched model hint.
   std::vector<std::string> warnings;
+  /// With this LoRA as the sole registration, ready requests may decode
+  /// together at different scales, including stock. Cache identity and
+  /// installation still follow the exact selection.
+  bool mixed_decode{false};
 };
 
 struct TextLoraTerm {

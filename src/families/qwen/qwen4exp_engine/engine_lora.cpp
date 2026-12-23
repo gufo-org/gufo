@@ -85,8 +85,10 @@ ext::TextLoraRegistration Model::RegisterLora(const std::string& path) {
     sites.push_back({"output.weight",
                      rocm::Executor::OutputLoraSite(config().num_layers),
                      lora::TextLayout::Dense, head.cols, head.rows});
-  return hip::RegisterDeviceLora(*lora_model_, path, "qwen4exp", sites,
-                                 qwen::kHadamardMetadataKeys);
+  auto reg = hip::RegisterDeviceLora(*lora_model_, path, "qwen4exp", sites,
+                                     qwen::kHadamardMetadataKeys);
+  reg.mixed_decode = executor_->SupportsMixedLora(*reg.handle);
+  return reg;
 }
 
 ext::TextLoraRegistration Model::RegisterSteering(const std::string& path,

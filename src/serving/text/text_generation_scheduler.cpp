@@ -2300,7 +2300,7 @@ struct TextGenerationScheduler::Impl {
           decoding, round, decode.candidates, batch,
           [&](const auto& r) { return !decode.due_only || r->decode_due; },
           [](const auto& a, const auto& b) {
-            return a->lora.Compatible(b->lora);
+            return a->lora.DecodeCompatible(b->lora);
           },
           [&](std::size_t n) {
             return runner_pool->SelectDecodePlan(n).physical_width;
@@ -2564,7 +2564,7 @@ struct TextGenerationScheduler::Impl {
 
     const auto prepare = [&](const auto& row) {
       const auto compatible = [&](const auto& other) {
-        return row->lora.Compatible(other->lora);
+        return row->lora.DecodeCompatible(other->lora);
       };
       const auto peers = std::ranges::count_if(prefilling, compatible) +
                          std::ranges::count_if(decoding, compatible);
@@ -2581,7 +2581,7 @@ struct TextGenerationScheduler::Impl {
         chosen_prepared = true;
     for (const auto& row : decoding)
       prepare(row);
-    // A future batch of prefills cannot use the due decoder's current turn.
+    // Mix ready decoders, but never delay first output to form a mixed batch.
     return chosen_prepared &&
            std::ranges::any_of(decoding, [&](const auto& ready) {
              return ready->decode_due && chosen->lora.Compatible(ready->lora);

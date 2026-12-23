@@ -833,8 +833,7 @@ private:
   mutable std::unordered_map<std::uint64_t, FakeFrontier> frontiers_;
 };
 
-class AdapterRunner final : public FakeRunner,
-                            public gufo::ext::TextLoraCapability {
+class AdapterRunner : public FakeRunner, public gufo::ext::TextLoraCapability {
 public:
   using FakeRunner::FakeRunner;
   gufo::ext::TextLoraCapability* TextLora() override { return this; }

@@ -14,6 +14,7 @@
 
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
+#include "src/families/qwen/qwen4exp_engine/runner.hpp"
 #include "src/models/qwen4_35b_a3b/kernels/rocm/model_ops.hpp"
 #include "src/models/qwen4_35b_a3b/traits.hpp"
 #include "tests/support/doctest.hpp"
@@ -142,6 +143,19 @@ struct MixedLora {
     return lane;
   }
 };
+
+TEST_CASE_FIXTURE(MixedLora,
+                  "Mixed decode registration requires an MTP runner") {
+  REQUIRE(reg.mixed_decode);
+  for (bool mtp : {false, true}) {
+    ext::TextSpeculativeConfig config;
+    if (mtp)
+      config.backend = ext::TextSpeculativeBackend::kMtp;
+    auto runner = q::CreateQwen4expTextRunner(m, 512, config);
+    REQUIRE(runner->TextLora());
+    CHECK(runner->TextLora()->Register(path).mixed_decode == mtp);
+  }
+}
 
 TEST_CASE_FIXTURE(MixedLora,
                   "Mixed execution accepts only eligible output pairs") {

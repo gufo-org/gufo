@@ -397,7 +397,9 @@ public:
     return model_->SupportsTextLora() ? this : nullptr;
   }
   TextLoraRegistration Register(const std::string& path) override {
-    return factors_.Track([&] { return model_->RegisterLora(path); });
+    auto reg = factors_.Track([&] { return model_->RegisterLora(path); });
+    reg.mixed_decode &= use_mtp_;
+    return reg;
   }
   TextLoraRegistration RegisterSteering(const std::string& path,
                                         TextAdapterKind kind) override {
