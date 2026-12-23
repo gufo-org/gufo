@@ -239,15 +239,74 @@ fn digits(value: f64) -> Buffer {
 /// characters that read back as `value`, fixed notation on a tie with
 /// scientific (`d[.ddd]e±xx`), and the closest such spelling.
 fn shortest(value: f64, out: &mut String) -> Result<(), TryReserveError> {
-    let scientific = digits(value);
-    let scientific = scientific.text();
+    let digits = digits(value);
+    let scientific = digits.text();
     let (sign, rest) = match scientific.strip_prefix('-') {
         Some(rest) => ("-", rest),
         None => ("", scientific),
     };
     let (mantissa, exponent) = rest.split_once('e').unwrap_or((rest, "0"));
-    let exponent: i32 = exponent.parse().unwrap_or(0);
     let (lead, tail) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    spell(sign, lead, tail, exponent.parse().unwrap_or(0), value.abs(), out)
+}
+
+/// Appends `value` as `std::to_chars` writes a C++ `float`, which takes fewer
+/// digits than the same number as a double. `value` must be finite. Embedding
+/// responses hold tens of thousands of these, hence Ryu, as in libstdc++.
+pub fn single(value: f32, out: &mut Vec<u8>) -> Result<(), TryReserveError> {
+    let mut buffer = ryu::Buffer::new();
+    let text = buffer.format_finite(value);
+    // Fixed notation is never longer from 0.001 on, and Ryu, which uses it for
+    // these sizes, writes the same but for the ".0" of an integer.
+    if (0.001..1e9).contains(&value.abs()) && !text.ends_with(".0") {
+        out.try_reserve(text.len())?;
+        out.extend_from_slice(text.as_bytes());
+        return Ok(());
+    }
+    let text = text.strip_prefix('-').unwrap_or(text);
+    let (mantissa, exponent) = text.split_once('e').unwrap_or((text, "0"));
+    let whole = mantissa.find('.').unwrap_or(mantissa.len());
+    // The digits from the first to the last that is not 0, and how many
+    // zeros or whole digits stand before the point.
+    let mut kept = [b'0'; 24];
+    let (mut len, mut end, mut skipped) = (0, 1, 0);
+    for digit in mantissa.bytes().filter(|&byte| byte != b'.') {
+        if len == 0 && digit == b'0' {
+            skipped += 1;
+            continue;
+        }
+        if let Some(slot) = kept.get_mut(len) {
+            *slot = digit;
+        }
+        len += 1;
+        if digit != b'0' {
+            end = len;
+        }
+    }
+    let shift: i32 = exponent.parse().unwrap_or(0);
+    // Ryu's texts have at most 24 digits, so these fit.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+    let exponent = if len == 0 { 0 } else { shift + whole as i32 - 1 - skipped };
+    let digits = std::str::from_utf8(&kept[..end]).unwrap_or("0");
+    let sign = if value.is_sign_negative() { "-" } else { "" };
+    let (lead, tail) = digits.split_at(1);
+    let mut spelled = String::new();
+    spell(sign, lead, tail, exponent, f64::from(value.abs()), &mut spelled)?;
+    out.try_reserve(spelled.len())?;
+    out.extend_from_slice(spelled.as_bytes());
+    Ok(())
+}
+
+/// Writes a number of size `value` whose shortest digits are `lead`, one
+/// digit, and `tail`, in the shorter notation.
+fn spell(
+    sign: &str,
+    lead: &str,
+    tail: &str,
+    exponent: i32,
+    value: f64,
+    out: &mut String,
+) -> Result<(), TryReserveError> {
     let digits = lead.len() + tail.len();
     let magnitude = exponent.unsigned_abs();
     let exponent_digits = if magnitude < 100 { 2 } else { 3 };
@@ -286,7 +345,7 @@ fn shortest(value: f64, out: &mut String) -> Result<(), TryReserveError> {
         // padding the digits with zeros would not be: 2^55 is
         // 36028797018963968, not 36028797018963970. Fixed notation wins only
         // below 10^22, so the integer fits a u128.
-        return put(out, Buffer::new(format_args!("{}", value.abs() as u128)).text());
+        return put(out, Buffer::new(format_args!("{}", value as u128)).text());
     }
     put(out, lead)?;
     put(out, &tail[..whole - 1])?;
@@ -305,6 +364,29 @@ mod tests {
 
     fn number(value: f64) -> String {
         dump(&Value::Number(Number::new(value).unwrap()), Numbers::Canonical).unwrap()
+    }
+
+    /// Values from `std::to_chars(float)` of libstdc++.
+    #[test]
+    fn single_numbers_match_cpp() {
+        for (value, want) in [
+            (0.0f32, "0"),
+            (-0.0, "-0"),
+            (0.1, "0.1"),
+            (-0.333_333_34, "-0.33333334"),
+            (1e-5, "1e-05"),
+            (0.0001, "1e-04"),
+            (0.00012, "0.00012"),
+            (100_000.0, "1e+05"),
+            (123_456.0, "123456"),
+            (16_777_216.0, "16777216"),
+            (f32::MAX, "3.4028235e+38"),
+            (f32::from_bits(1), "1e-45"),
+        ] {
+            let mut text = Vec::new();
+            single(value, &mut text).unwrap();
+            assert_eq!(String::from_utf8(text).unwrap(), want);
+        }
     }
 
     #[test]
