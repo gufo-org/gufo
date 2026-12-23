@@ -64,8 +64,9 @@ impl Gate {
         }
     }
 
-    /// Waits for the model. `cancelled` runs at least once, before the
-    /// request gets its turn, and without a lock.
+    /// Waits for the model. `cancelled` runs without a lock, while the request
+    /// waits and once it has the turn: what ended the request before it may
+    /// have cancelled this one too.
     pub fn enter(
         &self,
         cancelled: impl Fn() -> Result<bool, Raised>,
@@ -81,20 +82,35 @@ impl Gate {
             Place { gate: self, ticket }
         };
         loop {
+            let turn = self.take(place.ticket);
             if cancelled()? {
                 return Ok(Err(Refusal::Cancelled));
             }
-            let mut line = self.line();
-            if !line.busy && line.waiting.front() == Some(&place.ticket) {
-                line.busy = true;
-                line.waiting.pop_front();
-                drop(line);
-                return Ok(Ok(Turn(self)));
+            if let Some(turn) = turn {
+                return Ok(Ok(turn));
             }
-            // A place that moved up since the check above is taken at once:
+            let line = self.line();
+            // A place that moved up since the attempt above is taken at once:
             // only a change after this lock was taken has to wake the wait.
-            drop(self.moved.wait_timeout(line, POLL).unwrap_or_else(PoisonError::into_inner));
+            if !line.is_next(place.ticket) {
+                drop(self.moved.wait_timeout(line, POLL).unwrap_or_else(PoisonError::into_inner));
+            }
         }
+    }
+
+    fn take(&self, ticket: u64) -> Option<Turn<'_>> {
+        let mut line = self.line();
+        line.is_next(ticket).then(|| {
+            line.busy = true;
+            line.waiting.pop_front();
+            Turn(self)
+        })
+    }
+}
+
+impl Line {
+    fn is_next(&self, ticket: u64) -> bool {
+        !self.busy && self.waiting.front() == Some(&ticket)
     }
 }
 

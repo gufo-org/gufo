@@ -79,7 +79,7 @@ impl Exchange {
     where
         F: FnOnce(&HandlerRequest, &mut GufoHttpResponder) + Send + 'static,
     {
-        let cancel = Arc::new(GufoHttpCancel::default());
+        let cancel = Arc::new(GufoHttpCancel::new(self.shutdown.clone()));
         let mut guard = CancelOnDrop { cancel: Arc::clone(&cancel), armed: true };
         let (resp_tx, resp_rx) = oneshot::channel();
         let runtime = self.runtime.clone();
@@ -122,7 +122,11 @@ impl Exchange {
                 );
             }
         });
-        match resp_rx.await {
+        let reply = resp_rx.await;
+        if guard.cancel.stop_seen() {
+            return std::future::pending().await;
+        }
+        match reply {
             Ok(resp) => {
                 guard.armed = false;
                 resp
@@ -200,5 +204,71 @@ impl HandlerRequest {
             cancel: Arc::as_ptr(&self.cancel),
             id,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::StreamItem;
+    use crate::connection::ConnectionTracker;
+    use http_body_util::BodyExt;
+    use std::sync::Mutex;
+    use tokio::sync::mpsc;
+    use tokio::time::timeout;
+
+    #[tokio::test]
+    async fn an_answer_of_a_handler_that_saw_the_stop_is_not_sent() {
+        for (stops, asks) in [(false, true), (true, false), (true, true)] {
+            let (stop, shutdown) = watch::channel(false);
+            let exchange = Exchange {
+                body: Bytes::new(),
+                rejection: None,
+                peer: None,
+                upgrade: None,
+                force_close: false,
+                sse_heartbeat_interval: Duration::ZERO,
+                runtime: Handle::current(),
+                shutdown,
+                slot: Arc::new(ConnSlot::new(Arc::new(ConnectionTracker::new()), 0)),
+            };
+            let (start, started) = std::sync::mpsc::channel();
+            let (answered, answer) = oneshot::channel();
+            let head = Request::new(()).into_parts().0;
+            let mut reply = Box::pin(exchange.run(head, move |request, responder| {
+                assert!(started.recv().is_ok());
+                assert!(!stops || stop.send(true).is_ok());
+                assert!(!asks || request.cancel.is_cancelled() == stops);
+                let _ = responder.respond_buffered(499, Vec::new(), Bytes::new());
+                assert!(answered.send(stop).is_ok());
+            }));
+            assert!(timeout(Duration::ZERO, &mut reply).await.is_err());
+            assert!(start.send(()).is_ok());
+            let _stop = answer.await.expect("the handler answers");
+            assert_eq!(timeout(Duration::ZERO, &mut reply).await.is_err(), stops && asks);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stream_sends_nothing_once_its_handler_saw_the_stop() {
+        let (stop, shutdown) = watch::channel(false);
+        let (items, rx) = mpsc::channel(4);
+        let cancel = Arc::new(GufoHttpCancel::new(shutdown));
+        let mut body = ResponseBody::Stream {
+            rx,
+            heartbeat: None,
+            heartbeat_interval: Duration::ZERO,
+            on_heartbeat: Arc::new(Mutex::new(None)),
+            cancel: Arc::clone(&cancel),
+            done: false,
+            yielded_chunk: false,
+            pending_abort: false,
+        };
+        assert!(stop.send(true).is_ok());
+        for sent in [true, false] {
+            assert!(items.try_send(StreamItem::Chunk(Bytes::from_static(b"text"))).is_ok());
+            assert_eq!(timeout(Duration::ZERO, body.frame()).await.is_ok(), sent);
+            assert!(cancel.is_cancelled());
+        }
     }
 }
