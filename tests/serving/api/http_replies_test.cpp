@@ -272,12 +272,48 @@ std::shared_ptr<server::DecisionService> Decision() {
 
 /// Tells what reached the model: the prompt "report" answers with every value
 /// of the request, any other with an image that shows the seed.
+/// Holds a job until the test lets it go on.
+struct Gate {
+  std::mutex mutex;
+  std::condition_variable changed;
+  bool closed{false};
+  bool entered{false};
+
+  bool Pass(const ext::CancellationCheck& cancelled) {
+    std::unique_lock lock(mutex);
+    entered = true;
+    changed.notify_all();
+    while (closed) {
+      if (cancelled())
+        return false;
+      changed.wait_for(lock, std::chrono::milliseconds(5));
+    }
+    return true;
+  }
+  void Close() {
+    const std::lock_guard lock(mutex);
+    closed = true;
+    entered = false;
+  }
+  void WaitEntered() {
+    std::unique_lock lock(mutex);
+    changed.wait(lock, [&] { return entered; });
+  }
+  void Open() {
+    const std::lock_guard lock(mutex);
+    closed = false;
+    changed.notify_all();
+  }
+};
+
 class ReportingImageRunner final : public ext::ImageRunner {
 public:
   explicit ReportingImageRunner(ext::ImageCapabilities capabilities)
       : capabilities_(capabilities) {}
   ext::ImageResult Generate(const ext::ImageRequest& request,
-                            const ext::CancellationCheck&) override {
+                            const ext::CancellationCheck& cancelled) override {
+    if (gate != nullptr)
+      (void)gate->Pass(cancelled);
     if (request.prompt.starts_with("report"))
       throw std::runtime_error(Report(request));
     active_ = request.loras;
@@ -301,6 +337,8 @@ public:
     return {name + "-format", name.size(), 4, 16};
   }
   std::vector<ext::ImageLora> ActiveLoras() const override { return active_; }
+
+  std::shared_ptr<Gate> gate;
 
 private:
   static std::string Report(const ext::ImageRequest& request) {
@@ -343,10 +381,11 @@ private:
 };
 
 std::shared_ptr<server::ImageService> ReportingImage(
-    ext::ImageCapabilities capabilities) {
+    ext::ImageCapabilities capabilities, std::shared_ptr<Gate> gate = {}) {
+  auto runner = std::make_shared<ReportingImageRunner>(capabilities);
+  runner->gate = std::move(gate);
   return std::make_shared<server::ImageService>(
-      std::make_shared<ReportingImageRunner>(capabilities), "image-test",
-      std::vector<std::string>{"image-alias"},
+      std::move(runner), "image-test", std::vector<std::string>{"image-alias"},
       server::ImageLoraOptions{
           .files = {{"ink", "/adapters/a/style.safetensors"},
                     {"oil", "/adapters/b/style.safetensors"},
@@ -540,40 +579,6 @@ std::shared_ptr<server::MediaService> Media(const fs::path& root) {
 
 namespace experimental = ext::experimental;
 
-/// Holds a job until the test lets it go on.
-struct Gate {
-  std::mutex mutex;
-  std::condition_variable changed;
-  bool closed{false};
-  bool entered{false};
-
-  bool Pass(const ext::CancellationCheck& cancelled) {
-    std::unique_lock lock(mutex);
-    entered = true;
-    changed.notify_all();
-    while (closed) {
-      if (cancelled())
-        return false;
-      changed.wait_for(lock, std::chrono::milliseconds(5));
-    }
-    return true;
-  }
-  void Close() {
-    const std::lock_guard lock(mutex);
-    closed = true;
-    entered = false;
-  }
-  void WaitEntered() {
-    std::unique_lock lock(mutex);
-    changed.wait(lock, [&] { return entered; });
-  }
-  void Open() {
-    const std::lock_guard lock(mutex);
-    closed = false;
-    changed.notify_all();
-  }
-};
-
 void Print(std::ostream& out, const ext::ImageBuffer& image) {
   out << image.width << 'x' << image.height;
   for (const int value : image.rgba)
@@ -711,7 +716,9 @@ private:
 /// `flag` in the request's options answers with what the model was given.
 class ReportingFrameRunner final : public experimental::FramePostprocessRunner {
 public:
-  explicit ReportingFrameRunner(bool everything) : everything_(everything) {}
+  /// The largest input is 4x3, or any when not `bounded`.
+  explicit ReportingFrameRunner(bool everything, bool bounded = true)
+      : everything_(everything), bounded_(bounded) {}
 
   experimental::FramePostprocessCapabilities Capabilities() const override {
     if (!everything_)
@@ -724,8 +731,8 @@ public:
     return {.upscale_factors = {2, 4},
             .interpolate = true,
             .max_interpolation_times = 1,
-            .max_input_width = 4,
-            .max_input_height = 3,
+            .max_input_width = bounded_ ? 4 : 0,
+            .max_input_height = bounded_ ? 3 : 0,
             .request_options = EveryOption()};
   }
   bool Prepare(int width, int height, const ext::ParsedOptions& options,
@@ -742,6 +749,8 @@ public:
   bool Upscale(const ext::ImageBuffer& input, int factor,
                const ext::ParsedOptions&, const ext::CancellationCheck&,
                ext::ImageBuffer* output, std::string*) override {
+    // This pixel stands for the loss of the device.
+    lost_ = input.rgba.front() == 66;
     output->width = input.width * factor;
     output->height = input.height * factor;
     output->rgba.assign(
@@ -767,9 +776,12 @@ public:
     return true;
   }
   std::string ModelId() const override { return "frames-test"; }
+  bool DeviceLost() const override { return lost_; }
 
 private:
   bool everything_;
+  bool bounded_;
+  std::atomic<bool> lost_{false};
 };
 
 class ReportingObjectRunner final
@@ -1843,8 +1855,9 @@ void AudioReplies(const fs::path& base) {
             std::to_string(body.size()) + "\r\n\r\n" + body);
       });
       const std::string job = "audio_000000000000000000000004";
-      // Not over HTTP, which would count request IDs.
-      while (!media->store().Get(job))
+      // Not over HTTP, which would count request IDs. The first job still
+      // runs, so this one is the only one that waits.
+      while (media->job_counts().queued == 0)
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
       music.Ask("DELETE", "/v1/audio/music/" + job);
     }
@@ -2039,6 +2052,142 @@ void ObjectReplies(const fs::path& base) {
 }
 
 // ---- Requests the transport refuses or reads in an unusual form ----
+
+/// A finished job "music" of the store with one file "content".
+void PutJob(server::MediaService& service, std::string_view id,
+            std::string media_type) {
+  const auto made = service.store().Create(
+      "audio", "music", "media-test", {}, {},
+      [media_type](server::MediaJobContext& context, std::string*) {
+        std::ofstream(context.directory() / "content", std::ios::binary)
+            << "FAKEVID 2 1 10 0\n12345678";
+        context.Publish("content", media_type);
+        return true;
+      },
+      std::string(id));
+  if (made.result != server::MediaJobResult::kOk)
+    throw std::runtime_error(made.error);
+  while (service.job_counts().queued + service.job_counts().running > 0)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+}
+
+/// Cases that need a certain state of the server.
+void StateReplies(const fs::path& base) {
+  using experimental::MediaSupport;
+  const std::string song = R"({"prompt":"a","duration":1})";
+  const auto png = [](int width, int height, std::uint8_t value) {
+    const auto bytes =
+        EncodePng({.width = width,
+                   .height = height,
+                   .rgba = std::vector<std::uint8_t>(
+                       static_cast<std::size_t>(width) * height * 4, value)});
+    return std::string(bytes.begin(), bytes.end());
+  };
+  {
+    Section("media jobs in the store");
+    experimental::AudioGenerationCapabilities able;
+    able.prompt = MediaSupport::kOptional;
+    able.video = MediaSupport::kOptional;
+    able.score_output = true;
+    able.plan_only = true;
+    able.duration = experimental::AudioDurationControl::kExact;
+    able.max_seconds = 30.0;
+    const auto gate = std::make_shared<Gate>();
+    const auto media = MediaOf(
+        std::make_unique<ReportingAudioRunner>(able, gate), base / "store");
+    const Served served(Make({.media = media}));
+    MediaClient music{.served = served, .path = "/v1/audio/music"};
+    // A job made by mistake would wait at the gate and be counted.
+    gate->Close();
+    served.Post("a bad job ID", music.path, song,
+                MediaClient::Json("X-Gufo-Job-ID: 1\r\n"));
+    served.Get("/health");
+    transcript << "job directories:";
+    for (const auto& entry : fs::directory_iterator(base / "store"))
+      if (entry.is_directory())
+        transcript << ' ' << entry.path().filename().string();
+    transcript << '\n';
+    gate->Open();
+
+    music.Post("a song", song, MediaClient::Json());
+    const std::string id = "audio_" + music.Id();
+    music.Refused("the video_id of a song",
+                  R"({"duration":1,"video_id":")" + id + "\"}");
+    PutJob(*media, "video", "video/mp4");
+    music.Refused("the video_id of a video",
+                  R"({"duration":1,"response_format":"mp4",)"
+                  R"("video_id":"audio_video","plan_only":true})");
+    music.RefusedForm("a plan in a video",
+                      {{"video", FakeVideo(2, 1, "10", true, {1}), "a.mp4"},
+                       {"response_format", "mp4"},
+                       {"plan_only", "true"}});
+    fs::remove(base / "store" / id / "content");
+    music.Read("audio_", "/content");
+    music.Read("audio_");
+  }
+  {
+    Section("a video_id for a model without video");
+    experimental::AudioGenerationCapabilities plain;
+    plain.prompt = MediaSupport::kOptional;
+    const auto media = MediaOf(
+        std::make_unique<ReportingAudioRunner>(plain, std::make_shared<Gate>()),
+        base / "no-video");
+    const Served served(Make({.media = media}));
+    PutJob(*media, "video", "video/mp4");
+    const MediaClient music{.served = served, .path = "/v1/audio/music"};
+    music.Refused("video_id", R"({"prompt":"a","video_id":"audio_video"})");
+  }
+  {
+    Section("limits of an upscaled image");
+    const Served served(
+        Make({.media = MediaOf(std::make_unique<ReportingFrameRunner>(true),
+                               base / "limits")}));
+    const MediaClient image{.served = served, .path = "/v1/images/upscale"};
+    image.RefusedForm("the largest size", {{"image", png(4, 3, 9), "a.png"}});
+    image.RefusedForm("one row more", {{"image", png(4, 4, 9), "a.png"}});
+  }
+  {
+    Section("an upscaled image over 32 megapixels");
+    const Served served(Make(
+        {.media = MediaOf(std::make_unique<ReportingFrameRunner>(true, false),
+                          base / "megapixels")}));
+    const MediaClient image{.served = served, .path = "/v1/images/upscale"};
+    // 32 Mi pixels are 2048x1024 four times as wide and high.
+    image.RefusedForm("one column more",
+                      {{"image", png(2049, 1024, 9), "a.png"}, {"scale", "4"}});
+  }
+  {
+    Section("the device is lost during a media request");
+    const Served served(
+        Make({.media = MediaOf(std::make_unique<ReportingFrameRunner>(true),
+                               base / "lost")}));
+    const MediaClient image{.served = served, .path = "/v1/images/upscale"};
+    image.RefusedForm("the loss", {{"image", png(1, 1, 66), "a.png"}});
+  }
+  {
+    Section("sdapi while an image runs");
+    const auto gate = std::make_shared<Gate>();
+    const Served served(Make({.image = ReportingImage({}, gate)}));
+    served.Post("no checkpoint", "/sdapi/v1/options",
+                R"({"sd_model_checkpoint":null})");
+    gate->Close();
+    std::string answer;
+    {
+      const std::string body = R"({"prompt":"a","seed":1})";
+      const std::jthread running([&] {
+        answer = served.Raw(
+            "POST /sdapi/v1/txt2img HTTP/1.1\r\nHost: test\r\nContent-Type: "
+            "application/json\r\nContent-Length: " +
+            std::to_string(body.size()) + "\r\n\r\n" + body);
+      });
+      gate->WaitEntered();
+      served.Get("/sdapi/v1/progress");
+      gate->Open();
+    }
+    transcript << "--- the image\n" << Visible(Stable(answer));
+    served.Get("/sdapi/v1/progress");
+  }
+}
 
 void Transport() {
   Section("transport");
@@ -2367,6 +2516,7 @@ int main(int argc, char** argv) {
   AudioReplies(base);
   FrameReplies(base);
   ObjectReplies(base);
+  StateReplies(base);
   Transport();
   Connections();
   std::clog.rdbuf(sink);

@@ -9133,6 +9133,223 @@ Connection: close\r\n
 Date: <date>\r\n
 \r\n
 {"error":{"message":"unknown parameter 'lyrics' for this route","type":"invalid_request_error","code":"unknown_parameter","param":"lyrics"}}
+=== media jobs in the store ===
+--- a bad job ID: POST /v1/audio/music
+HTTP/1.1 400 Bad Request\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: application/json\r\n
+X-Request-Id: r6637\r\n
+Content-Length: 147\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"X-Gufo-Job-ID must be 24 lowercase hex digits","type":"invalid_request_error","code":"invalid_value","param":"X-Gufo-Job-ID"}}
+--- GET /health
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6638\r\n
+Content-Length: 48\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"status":"ok","jobs_queued":0,"jobs_running":0}
+job directories:
+--- a song: POST /v1/audio/music
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: audio/wav\r\n
+Preference-Applied: wait\r\n
+Location: /v1/audio/music/audio_000000000000000000000001\r\n
+X-Request-Id: r6639\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+34\r\n
+RIFF,\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x02\x00\xe8\x03\x00\x00\xa0\x0f\x00\x00\x04\x00\x10\x00data\x08\x00\x00\x00\x00\x00\x00@\x00\xc0\xff\x7f\r\n
+0\r\n
+\r\n
+--- the video_id of a song: POST /v1/audio/music
+HTTP/1.1 400 Bad Request\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: application/json\r\n
+X-Request-Id: r6640\r\n
+Content-Length: 137\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"video_id must name a completed video job","type":"invalid_request_error","code":"invalid_value","param":"video_id"}}
+--- the video_id of a video: POST /v1/audio/music
+HTTP/1.1 400 Bad Request\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: application/json\r\n
+X-Request-Id: r6641\r\n
+Content-Length: 173\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"response_format mp4 adds the audio to a video: give video or video_id","type":"invalid_request_error","code":"invalid_value","param":"response_format"}}
+--- a plan in a video: POST /v1/audio/music
+HTTP/1.1 400 Bad Request\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: application/json\r\n
+X-Request-Id: r6642\r\n
+Content-Length: 173\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"response_format mp4 adds the audio to a video: give video or video_id","type":"invalid_request_error","code":"invalid_value","param":"response_format"}}
+--- GET /v1/audio/music/audio_000000000000000000000001/content
+HTTP/1.1 503 Service Unavailable\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: application/json\r\n
+X-Request-Id: r6643\r\n
+Content-Length: 118\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"the job content is unavailable","type":"server_error","code":"content_unavailable","param":null}}
+--- GET /v1/audio/music/audio_000000000000000000000001
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: application/json\r\n
+Location: /v1/audio/music/audio_000000000000000000000001\r\n
+X-Request-Id: r6644\r\n
+Content-Length: 451\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"id":"audio_000000000000000000000001","object":"audio.music","created_at":<time>,"status":"completed","model":"media-test","progress":100,"completed_at":<time>,"expires_at":<time>,"error":null,"gufo":{"response_format":"wav","duration":1,"finish":"truncated","seed":7,"score_format":"abc","sample_rate":1000,"channels":2,"seconds":0.002,"telemetry":{"steps_run":3},"phase":"completed","completed":1,"total":2,"files":["content","score"]}}
+=== a video_id for a model without video ===
+--- video_id: POST /v1/audio/music
+HTTP/1.1 400 Bad Request\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: application/json\r\n
+X-Request-Id: r6645\r\n
+Content-Length: 142\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"this model does not accept 'video_id'","type":"invalid_request_error","code":"unsupported_parameter","param":"video_id"}}
+=== limits of an upscaled image ===
+--- the largest size: POST /v1/images/upscale
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: application/json\r\n
+X-Request-Id: r6646\r\n
+Content-Length: 219\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"created":<time>,"data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAGCAYAAAD+Bd/7AAAAAXNSR0IArs4c6QAAACFJREFUeF7NyqERAAAMwsBeD8P+CwMLoHkRFdCu+KRZGAQjOgAzLC3u5wAAAABJRU5ErkJggg=="}],"gufo":{"size":"8x6","scale":2}}
+--- one row more: POST /v1/images/upscale
+HTTP/1.1 400 Bad Request\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: application/json\r\n
+X-Request-Id: r6647\r\n
+Content-Length: 118\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"image is larger than 4x3","type":"invalid_request_error","code":"invalid_value","param":"image"}}
+=== an upscaled image over 32 megapixels ===
+--- one column more: POST /v1/images/upscale
+HTTP/1.1 400 Bad Request\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: application/json\r\n
+X-Request-Id: r6648\r\n
+Content-Length: 131\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"the upscaled image would be too large","type":"invalid_request_error","code":"invalid_value","param":"image"}}
+=== the device is lost during a media request ===
+--- the loss: POST /v1/images/upscale
+HTTP/1.1 503 Service Unavailable\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6649\r\n
+Content-Length: 124\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"status":"device_lost","error":{"message":"GPU context lost; restart required","type":"server_error","code":"device_lost"}}
+=== sdapi while an image runs ===
+--- no checkpoint: POST /sdapi/v1/options
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: application/json\r\n
+X-Request-Id: r6650\r\n
+Content-Length: 4\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+null
+--- GET /sdapi/v1/progress
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: application/json\r\n
+X-Request-Id: r6652\r\n
+Content-Length: 205\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"progress":0,"eta_relative":0,"state":{"skipped":false,"interrupted":false,"job":"","job_count":1,"job_no":0,"job_timestamp":"0","sampling_step":0,"sampling_steps":0},"current_image":null,"textinfo":null}
+--- the image
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: application/json\r\n
+X-Request-Id: r6651\r\n
+Content-Length: 698\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"images":["iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAAXNSR0IArs4c6QAAABFJREFUeF5jZmRi/s/CwsoIAAVuARehZlpfAAAAAElFTkSuQmCC"],"parameters":{"prompt":"a","seed":1},"info":"{\"prompt\":\"a\",\"negative_prompt\":\"\",\"seed\":1,\"cfg_scale\":3.5,\"width\":1024,\"height\":1024,\"steps\":9,\"sampler_name\":\"Euler\",\"version\":\"gufo\",\"infotexts\":[\"a\\nSteps: 9, Sampler: Euler, CFG scale: 3.5, Seed: 1, Size: 1024x1024, Model: image-test, Version: gufo\"],\"all_prompts\":[\"a\"],\"all_negative_prompts\":[\"\"],\"all_seeds\":[1],\"generation_info\":[{\"seed\":1,\"steps_run\":9,\"loras\":[{\"name\":\"soft\",\"multiplier\":0.8},{\"name\":\"ink\",\"multiplier\":0.1}],\"total_ms\":12.5}]}"}
+--- GET /sdapi/v1/progress
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: application/json\r\n
+X-Request-Id: r6653\r\n
+Content-Length: 205\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"progress":0,"eta_relative":0,"state":{"skipped":false,"interrupted":false,"job":"","job_count":0,"job_no":0,"job_timestamp":"0","sampling_step":0,"sampling_steps":0},"current_image":null,"textinfo":null}
 === transport ===
 --- no host
 HTTP/1.1 200 OK\r\n
@@ -9140,7 +9357,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6637\r\n
+X-Request-Id: r6654\r\n
 Content-Length: 15\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9152,7 +9369,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6638\r\n
+X-Request-Id: r6655\r\n
 Content-Length: 15\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9164,7 +9381,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6639\r\n
+X-Request-Id: r6656\r\n
 Content-Length: 15\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9176,7 +9393,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6640\r\n
+X-Request-Id: r6657\r\n
 Content-Length: 15\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9188,7 +9405,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6641\r\n
+X-Request-Id: r6658\r\n
 Content-Length: 15\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9212,7 +9429,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6642\r\n
+X-Request-Id: r6659\r\n
 Content-Length: 15\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9224,7 +9441,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6643\r\n
+X-Request-Id: r6660\r\n
 Content-Length: 96\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9237,7 +9454,7 @@ Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
 Vary: Access-Control-Request-Headers\r\n
-X-Request-Id: r6644\r\n
+X-Request-Id: r6661\r\n
 Connection: close\r\n
 Date: <date>\r\n
 \r\n
@@ -9247,7 +9464,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6645\r\n
+X-Request-Id: r6662\r\n
 Content-Length: 96\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9259,7 +9476,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6646\r\n
+X-Request-Id: r6663\r\n
 Content-Length: 96\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9277,7 +9494,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6647\r\n
+X-Request-Id: r6664\r\n
 Content-Length: 15\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9289,7 +9506,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6648\r\n
+X-Request-Id: r6665\r\n
 Content-Length: 96\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9319,7 +9536,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6649\r\n
+X-Request-Id: r6666\r\n
 Content-Length: 15\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9331,7 +9548,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6650\r\n
+X-Request-Id: r6667\r\n
 Content-Length: 15\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9343,7 +9560,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6651\r\n
+X-Request-Id: r6668\r\n
 Content-Length: 135\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9361,7 +9578,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6652\r\n
+X-Request-Id: r6669\r\n
 Content-Length: 5\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9373,7 +9590,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6653\r\n
+X-Request-Id: r6670\r\n
 Connection: close\r\n
 Content-Length: 0\r\n
 Date: <date>\r\n
@@ -9384,7 +9601,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6654\r\n
+X-Request-Id: r6671\r\n
 Content-Length: 64\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9396,7 +9613,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6655\r\n
+X-Request-Id: r6672\r\n
 Content-Length: 107\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9408,7 +9625,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6656\r\n
+X-Request-Id: r6673\r\n
 Content-Length: 107\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9432,7 +9649,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6657\r\n
+X-Request-Id: r6674\r\n
 Content-Length: 93\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9444,7 +9661,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6658\r\n
+X-Request-Id: r6675\r\n
 Content-Length: 5\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9456,7 +9673,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6659\r\n
+X-Request-Id: r6676\r\n
 Content-Length: 107\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9468,7 +9685,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6660\r\n
+X-Request-Id: r6677\r\n
 Content-Length: 93\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9480,7 +9697,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6661\r\n
+X-Request-Id: r6678\r\n
 Connection: close\r\n
 Content-Length: 0\r\n
 Date: <date>\r\n
@@ -9491,7 +9708,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6662\r\n
+X-Request-Id: r6679\r\n
 Content-Length: 93\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9503,7 +9720,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6663\r\n
+X-Request-Id: r6680\r\n
 Content-Length: 2\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9515,7 +9732,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6664\r\n
+X-Request-Id: r6681\r\n
 Content-Length: 15\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9528,7 +9745,7 @@ Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: x-a, Authorization\r\n
 Vary: Access-Control-Request-Headers\r\n
-X-Request-Id: r6665\r\n
+X-Request-Id: r6682\r\n
 Connection: close\r\n
 Date: <date>\r\n
 \r\n
@@ -9539,7 +9756,7 @@ Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
 Vary: Access-Control-Request-Headers\r\n
-X-Request-Id: r6666\r\n
+X-Request-Id: r6683\r\n
 Connection: close\r\n
 Date: <date>\r\n
 \r\n
@@ -9549,7 +9766,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6667\r\n
+X-Request-Id: r6684\r\n
 Connection: close\r\n
 Transfer-Encoding: chunked\r\n
 Date: <date>\r\n
@@ -9566,7 +9783,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6668\r\n
+X-Request-Id: r6685\r\n
 Connection: close\r\n
 Date: <date>\r\n
 \r\n
@@ -9577,7 +9794,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6669\r\n
+X-Request-Id: r6686\r\n
 Connection: close\r\n
 Transfer-Encoding: chunked\r\n
 Date: <date>\r\n
@@ -9592,7 +9809,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6670\r\n
+X-Request-Id: r6687\r\n
 Connection: close\r\n
 Transfer-Encoding: chunked\r\n
 Date: <date>\r\n
@@ -9605,7 +9822,7 @@ Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
 Content-Type: text/event-stream\r\n
-X-Request-Id: r6671\r\n
+X-Request-Id: r6688\r\n
 Connection: close\r\n
 Transfer-Encoding: chunked\r\n
 Date: <date>\r\n
@@ -9621,7 +9838,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6672\r\n
+X-Request-Id: r6689\r\n
 Content-Length: 15\r\n
 Connection: keep-alive\r\n
 Date: <date>\r\n
@@ -9631,7 +9848,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6673\r\n
+X-Request-Id: r6690\r\n
 Content-Length: 15\r\n
 Connection: keep-alive\r\n
 Date: <date>\r\n
@@ -9641,7 +9858,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6674\r\n
+X-Request-Id: r6691\r\n
 Content-Length: 15\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9653,7 +9870,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6675\r\n
+X-Request-Id: r6692\r\n
 Content-Length: 15\r\n
 Connection: keep-alive\r\n
 Date: <date>\r\n
@@ -9663,7 +9880,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6676\r\n
+X-Request-Id: r6693\r\n
 Content-Length: 15\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9700,233 +9917,233 @@ Connection: close\r\n
 INFO] [server] event=listening monotonic_us=<time> address=http://127.0.0.1:<port> max_connections=16 max_body_bytes=4096\n
 ERROR] [chat] context exceeded\n
 ERROR] [chat] context exceeded\n
-DEBUG] [http] request=r6678 event=received method=GET path=/health body_bytes=0\n
-DEBUG] [http] request=r6678 event=completed method=GET path=/health status=200 duration_ms=<time> outcome=completed <memory>\n
-INFO] [http] request=r6679 event=received method=GET path=/v1/models body_bytes=0\n
-INFO] [http] request=r6679 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
-INFO] [http] request=r6680 event=received method=OPTIONS path=/v1/models body_bytes=0\n
-INFO] [http] request=r6680 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
-DEBUG] [http] request=r6681 event=received method=GET path=/missing body_bytes=0\n
-WARN] [http] request=r6681 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-INFO] [http] request=r6682 event=received method=DELETE path=/missing body_bytes=0\n
-WARN] [http] request=r6682 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-WARN] [http] request=r6683 event=completed method=POST path=/echo status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
-INFO] [http] request=r6684 event=received method=POST path=/tokenize body_bytes=16\n
-ERROR] [http] request=r6684 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
-INFO] [http] request=r6685 event=received method=POST path=/v1/chat/completions body_bytes=45\n
-INFO] [http] request=r6685 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
-INFO] [http] request=r6686 event=received method=POST path=/v1/chat/completions body_bytes=59\n
-INFO] [http] request=r6686 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
-INFO] [http] request=r6687 event=received method=POST path=/v1/chat/completions body_bytes=1\n
-WARN] [http] request=r6687 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
-INFO] [http] request=r6688 event=received method=POST path=/v1/messages body_bytes=74\n
-INFO] [http] request=r6688 event=completed method=POST path=/v1/messages status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
-INFO] [http] request=r6689 event=received method=POST path=/v1/responses body_bytes=14\n
-INFO] [http] request=r6689 event=completed method=POST path=/v1/responses status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
-DEBUG] [http] request=r6690 event=received method=GET path=/health body_bytes=0\n
-DEBUG] [http] request=r6690 event=completed method=GET path=/health status=200 duration_ms=<time> outcome=completed <memory>\n
-INFO] [http] request=r6691 event=received method=GET path=/v1/models body_bytes=0\n
-INFO] [http] request=r6691 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
-INFO] [http] request=r6692 event=received method=OPTIONS path=/v1/models body_bytes=0\n
-INFO] [http] request=r6692 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
-DEBUG] [http] request=r6693 event=received method=GET path=/missing body_bytes=0\n
-WARN] [http] request=r6693 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-INFO] [http] request=r6694 event=received method=DELETE path=/missing body_bytes=0\n
-WARN] [http] request=r6694 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-WARN] [http] request=r6695 event=completed method=POST path=/echo status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
-INFO] [http] request=r6696 event=received method=POST path=/tokenize body_bytes=16\n
-ERROR] [http] request=r6696 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
-INFO] [http] request=r6697 event=received method=POST path=/v1/chat/completions body_bytes=45\n
-ERROR] [http] request=r6697 event=server_exception reason=unspecified launch failure\n
-ERROR] [http] request=r6697 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
-INFO] [http] request=r6698 event=received method=POST path=/v1/chat/completions body_bytes=59\n
-ERROR] [http] request=r6698 event=server_exception reason=unspecified launch failure\n
-ERROR] [http] request=r6698 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
-INFO] [http] request=r6699 event=received method=POST path=/v1/chat/completions body_bytes=1\n
-WARN] [http] request=r6699 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
-INFO] [http] request=r6700 event=received method=POST path=/v1/messages body_bytes=74\n
-ERROR] [http] request=r6700 event=server_exception reason=unspecified launch failure\n
-ERROR] [http] request=r6700 event=completed method=POST path=/v1/messages status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
-INFO] [http] request=r6701 event=received method=POST path=/v1/responses body_bytes=14\n
-ERROR] [http] request=r6701 event=server_exception reason=unspecified launch failure\n
-ERROR] [http] request=r6701 event=completed method=POST path=/v1/responses status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
-DEBUG] [http] request=r6702 event=received method=GET path=/health body_bytes=0\n
-DEBUG] [http] request=r6702 event=completed method=GET path=/health status=200 duration_ms=<time> outcome=completed <memory>\n
-INFO] [http] request=r6703 event=received method=GET path=/v1/models body_bytes=0\n
-INFO] [http] request=r6703 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
-INFO] [http] request=r6704 event=received method=OPTIONS path=/v1/models body_bytes=0\n
-INFO] [http] request=r6704 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
-DEBUG] [http] request=r6705 event=received method=GET path=/missing body_bytes=0\n
-WARN] [http] request=r6705 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-INFO] [http] request=r6706 event=received method=DELETE path=/missing body_bytes=0\n
-WARN] [http] request=r6706 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-WARN] [http] request=r6707 event=completed method=POST path=/echo status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
-INFO] [http] request=r6708 event=received method=POST path=/tokenize body_bytes=16\n
-ERROR] [http] request=r6708 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
-INFO] [http] request=r6709 event=received method=POST path=/v1/chat/completions body_bytes=45\n
-ERROR] [http] request=r6709 event=server_exception reason=context exceeded\n
-ERROR] [http] request=r6709 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
-INFO] [http] request=r6710 event=received method=POST path=/v1/chat/completions body_bytes=59\n
-ERROR] [http] request=r6710 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=stream_error  error_code=generation_failed <memory>\n
-INFO] [http] request=r6711 event=received method=POST path=/v1/chat/completions body_bytes=1\n
-WARN] [http] request=r6711 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
-INFO] [http] request=r6712 event=received method=POST path=/v1/messages body_bytes=74\n
-ERROR] [http] request=r6712 event=completed method=POST path=/v1/messages status=200 duration_ms=<time> outcome=stream_error  error_code=generation_failed <memory>\n
-INFO] [http] request=r6713 event=received method=POST path=/v1/responses body_bytes=14\n
-ERROR] [http] request=r6713 event=server_exception reason=context exceeded\n
-ERROR] [http] request=r6713 event=completed method=POST path=/v1/responses status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
-DEBUG] [http] request=r6714 event=received method=GET path=/health body_bytes=0\n
-DEBUG] [http] request=r6714 event=completed method=GET path=/health status=200 duration_ms=<time> outcome=completed <memory>\n
-INFO] [http] request=r6715 event=received method=GET path=/v1/models body_bytes=0\n
-INFO] [http] request=r6715 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
-INFO] [http] request=r6716 event=received method=OPTIONS path=/v1/models body_bytes=0\n
-INFO] [http] request=r6716 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
-DEBUG] [http] request=r6717 event=received method=GET path=/missing body_bytes=0\n
-WARN] [http] request=r6717 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-INFO] [http] request=r6718 event=received method=DELETE path=/missing body_bytes=0\n
-WARN] [http] request=r6718 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-WARN] [http] request=r6719 event=completed method=POST path=/echo status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
-INFO] [http] request=r6720 event=received method=POST path=/tokenize body_bytes=16\n
-ERROR] [http] request=r6720 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
-INFO] [http] request=r6721 event=received method=POST path=/v1/chat/completions body_bytes=45\n
-WARN] [http] request=r6721 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=context_length_exceeded <memory>\n
-INFO] [http] request=r6722 event=received method=POST path=/v1/chat/completions body_bytes=59\n
-ERROR] [http] request=r6722 event=server_exception reason=context exceeded\n
-ERROR] [http] request=r6722 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
-INFO] [http] request=r6723 event=received method=POST path=/v1/chat/completions body_bytes=1\n
-WARN] [http] request=r6723 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
-INFO] [http] request=r6724 event=received method=POST path=/v1/messages body_bytes=74\n
-ERROR] [http] request=r6724 event=server_exception reason=context exceeded\n
-ERROR] [http] request=r6724 event=completed method=POST path=/v1/messages status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
-INFO] [http] request=r6725 event=received method=POST path=/v1/responses body_bytes=14\n
-WARN] [http] request=r6725 event=completed method=POST path=/v1/responses status=400 duration_ms=<time> outcome=completed  error_code=context_length_exceeded <memory>\n
+DEBUG] [http] request=r6695 event=received method=GET path=/health body_bytes=0\n
+DEBUG] [http] request=r6695 event=completed method=GET path=/health status=200 duration_ms=<time> outcome=completed <memory>\n
+INFO] [http] request=r6696 event=received method=GET path=/v1/models body_bytes=0\n
+INFO] [http] request=r6696 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
+INFO] [http] request=r6697 event=received method=OPTIONS path=/v1/models body_bytes=0\n
+INFO] [http] request=r6697 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
+DEBUG] [http] request=r6698 event=received method=GET path=/missing body_bytes=0\n
+WARN] [http] request=r6698 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+INFO] [http] request=r6699 event=received method=DELETE path=/missing body_bytes=0\n
+WARN] [http] request=r6699 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+WARN] [http] request=r6700 event=completed method=POST path=/echo status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
+INFO] [http] request=r6701 event=received method=POST path=/tokenize body_bytes=16\n
+ERROR] [http] request=r6701 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
+INFO] [http] request=r6702 event=received method=POST path=/v1/chat/completions body_bytes=45\n
+INFO] [http] request=r6702 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
+INFO] [http] request=r6703 event=received method=POST path=/v1/chat/completions body_bytes=59\n
+INFO] [http] request=r6703 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
+INFO] [http] request=r6704 event=received method=POST path=/v1/chat/completions body_bytes=1\n
+WARN] [http] request=r6704 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
+INFO] [http] request=r6705 event=received method=POST path=/v1/messages body_bytes=74\n
+INFO] [http] request=r6705 event=completed method=POST path=/v1/messages status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
+INFO] [http] request=r6706 event=received method=POST path=/v1/responses body_bytes=14\n
+INFO] [http] request=r6706 event=completed method=POST path=/v1/responses status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
+DEBUG] [http] request=r6707 event=received method=GET path=/health body_bytes=0\n
+DEBUG] [http] request=r6707 event=completed method=GET path=/health status=200 duration_ms=<time> outcome=completed <memory>\n
+INFO] [http] request=r6708 event=received method=GET path=/v1/models body_bytes=0\n
+INFO] [http] request=r6708 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
+INFO] [http] request=r6709 event=received method=OPTIONS path=/v1/models body_bytes=0\n
+INFO] [http] request=r6709 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
+DEBUG] [http] request=r6710 event=received method=GET path=/missing body_bytes=0\n
+WARN] [http] request=r6710 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+INFO] [http] request=r6711 event=received method=DELETE path=/missing body_bytes=0\n
+WARN] [http] request=r6711 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+WARN] [http] request=r6712 event=completed method=POST path=/echo status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
+INFO] [http] request=r6713 event=received method=POST path=/tokenize body_bytes=16\n
+ERROR] [http] request=r6713 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
+INFO] [http] request=r6714 event=received method=POST path=/v1/chat/completions body_bytes=45\n
+ERROR] [http] request=r6714 event=server_exception reason=unspecified launch failure\n
+ERROR] [http] request=r6714 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+INFO] [http] request=r6715 event=received method=POST path=/v1/chat/completions body_bytes=59\n
+ERROR] [http] request=r6715 event=server_exception reason=unspecified launch failure\n
+ERROR] [http] request=r6715 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+INFO] [http] request=r6716 event=received method=POST path=/v1/chat/completions body_bytes=1\n
+WARN] [http] request=r6716 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
+INFO] [http] request=r6717 event=received method=POST path=/v1/messages body_bytes=74\n
+ERROR] [http] request=r6717 event=server_exception reason=unspecified launch failure\n
+ERROR] [http] request=r6717 event=completed method=POST path=/v1/messages status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+INFO] [http] request=r6718 event=received method=POST path=/v1/responses body_bytes=14\n
+ERROR] [http] request=r6718 event=server_exception reason=unspecified launch failure\n
+ERROR] [http] request=r6718 event=completed method=POST path=/v1/responses status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+DEBUG] [http] request=r6719 event=received method=GET path=/health body_bytes=0\n
+DEBUG] [http] request=r6719 event=completed method=GET path=/health status=200 duration_ms=<time> outcome=completed <memory>\n
+INFO] [http] request=r6720 event=received method=GET path=/v1/models body_bytes=0\n
+INFO] [http] request=r6720 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
+INFO] [http] request=r6721 event=received method=OPTIONS path=/v1/models body_bytes=0\n
+INFO] [http] request=r6721 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
+DEBUG] [http] request=r6722 event=received method=GET path=/missing body_bytes=0\n
+WARN] [http] request=r6722 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+INFO] [http] request=r6723 event=received method=DELETE path=/missing body_bytes=0\n
+WARN] [http] request=r6723 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+WARN] [http] request=r6724 event=completed method=POST path=/echo status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
+INFO] [http] request=r6725 event=received method=POST path=/tokenize body_bytes=16\n
+ERROR] [http] request=r6725 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
+INFO] [http] request=r6726 event=received method=POST path=/v1/chat/completions body_bytes=45\n
+ERROR] [http] request=r6726 event=server_exception reason=context exceeded\n
+ERROR] [http] request=r6726 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+INFO] [http] request=r6727 event=received method=POST path=/v1/chat/completions body_bytes=59\n
+ERROR] [http] request=r6727 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=stream_error  error_code=generation_failed <memory>\n
+INFO] [http] request=r6728 event=received method=POST path=/v1/chat/completions body_bytes=1\n
+WARN] [http] request=r6728 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
+INFO] [http] request=r6729 event=received method=POST path=/v1/messages body_bytes=74\n
+ERROR] [http] request=r6729 event=completed method=POST path=/v1/messages status=200 duration_ms=<time> outcome=stream_error  error_code=generation_failed <memory>\n
+INFO] [http] request=r6730 event=received method=POST path=/v1/responses body_bytes=14\n
+ERROR] [http] request=r6730 event=server_exception reason=context exceeded\n
+ERROR] [http] request=r6730 event=completed method=POST path=/v1/responses status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+DEBUG] [http] request=r6731 event=received method=GET path=/health body_bytes=0\n
+DEBUG] [http] request=r6731 event=completed method=GET path=/health status=200 duration_ms=<time> outcome=completed <memory>\n
+INFO] [http] request=r6732 event=received method=GET path=/v1/models body_bytes=0\n
+INFO] [http] request=r6732 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
+INFO] [http] request=r6733 event=received method=OPTIONS path=/v1/models body_bytes=0\n
+INFO] [http] request=r6733 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
+DEBUG] [http] request=r6734 event=received method=GET path=/missing body_bytes=0\n
+WARN] [http] request=r6734 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+INFO] [http] request=r6735 event=received method=DELETE path=/missing body_bytes=0\n
+WARN] [http] request=r6735 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+WARN] [http] request=r6736 event=completed method=POST path=/echo status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
+INFO] [http] request=r6737 event=received method=POST path=/tokenize body_bytes=16\n
+ERROR] [http] request=r6737 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
+INFO] [http] request=r6738 event=received method=POST path=/v1/chat/completions body_bytes=45\n
+WARN] [http] request=r6738 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=context_length_exceeded <memory>\n
+INFO] [http] request=r6739 event=received method=POST path=/v1/chat/completions body_bytes=59\n
+ERROR] [http] request=r6739 event=server_exception reason=context exceeded\n
+ERROR] [http] request=r6739 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+INFO] [http] request=r6740 event=received method=POST path=/v1/chat/completions body_bytes=1\n
+WARN] [http] request=r6740 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
+INFO] [http] request=r6741 event=received method=POST path=/v1/messages body_bytes=74\n
+ERROR] [http] request=r6741 event=server_exception reason=context exceeded\n
+ERROR] [http] request=r6741 event=completed method=POST path=/v1/messages status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+INFO] [http] request=r6742 event=received method=POST path=/v1/responses body_bytes=14\n
+WARN] [http] request=r6742 event=completed method=POST path=/v1/responses status=400 duration_ms=<time> outcome=completed  error_code=context_length_exceeded <memory>\n
 --- level info
 INFO] [server] event=listening monotonic_us=<time> address=http://127.0.0.1:<port> max_connections=16 max_body_bytes=4096\n
 ERROR] [chat] context exceeded\n
 ERROR] [chat] context exceeded\n
-INFO] [http] request=r6727 event=received method=GET path=/v1/models body_bytes=0\n
-INFO] [http] request=r6727 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
-INFO] [http] request=r6728 event=received method=OPTIONS path=/v1/models body_bytes=0\n
-INFO] [http] request=r6728 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
-WARN] [http] request=r6729 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-INFO] [http] request=r6730 event=received method=DELETE path=/missing body_bytes=0\n
-WARN] [http] request=r6730 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-WARN] [http] request=r6731 event=completed method=POST path=/echo status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
-INFO] [http] request=r6732 event=received method=POST path=/tokenize body_bytes=16\n
-ERROR] [http] request=r6732 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
-INFO] [http] request=r6733 event=received method=POST path=/v1/chat/completions body_bytes=45\n
-INFO] [http] request=r6733 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
-INFO] [http] request=r6734 event=received method=POST path=/v1/chat/completions body_bytes=59\n
-INFO] [http] request=r6734 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
-INFO] [http] request=r6735 event=received method=POST path=/v1/chat/completions body_bytes=1\n
-WARN] [http] request=r6735 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
-INFO] [http] request=r6736 event=received method=POST path=/v1/messages body_bytes=74\n
-INFO] [http] request=r6736 event=completed method=POST path=/v1/messages status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
-INFO] [http] request=r6737 event=received method=POST path=/v1/responses body_bytes=14\n
-INFO] [http] request=r6737 event=completed method=POST path=/v1/responses status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
-INFO] [http] request=r6739 event=received method=GET path=/v1/models body_bytes=0\n
-INFO] [http] request=r6739 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
-INFO] [http] request=r6740 event=received method=OPTIONS path=/v1/models body_bytes=0\n
-INFO] [http] request=r6740 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
-WARN] [http] request=r6741 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-INFO] [http] request=r6742 event=received method=DELETE path=/missing body_bytes=0\n
-WARN] [http] request=r6742 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-WARN] [http] request=r6743 event=completed method=POST path=/echo status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
-INFO] [http] request=r6744 event=received method=POST path=/tokenize body_bytes=16\n
-ERROR] [http] request=r6744 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
-INFO] [http] request=r6745 event=received method=POST path=/v1/chat/completions body_bytes=45\n
-ERROR] [http] request=r6745 event=server_exception reason=unspecified launch failure\n
-ERROR] [http] request=r6745 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
-INFO] [http] request=r6746 event=received method=POST path=/v1/chat/completions body_bytes=59\n
-ERROR] [http] request=r6746 event=server_exception reason=unspecified launch failure\n
-ERROR] [http] request=r6746 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
-INFO] [http] request=r6747 event=received method=POST path=/v1/chat/completions body_bytes=1\n
-WARN] [http] request=r6747 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
-INFO] [http] request=r6748 event=received method=POST path=/v1/messages body_bytes=74\n
-ERROR] [http] request=r6748 event=server_exception reason=unspecified launch failure\n
-ERROR] [http] request=r6748 event=completed method=POST path=/v1/messages status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
-INFO] [http] request=r6749 event=received method=POST path=/v1/responses body_bytes=14\n
-ERROR] [http] request=r6749 event=server_exception reason=unspecified launch failure\n
-ERROR] [http] request=r6749 event=completed method=POST path=/v1/responses status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
-INFO] [http] request=r6751 event=received method=GET path=/v1/models body_bytes=0\n
-INFO] [http] request=r6751 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
-INFO] [http] request=r6752 event=received method=OPTIONS path=/v1/models body_bytes=0\n
-INFO] [http] request=r6752 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
-WARN] [http] request=r6753 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-INFO] [http] request=r6754 event=received method=DELETE path=/missing body_bytes=0\n
-WARN] [http] request=r6754 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-WARN] [http] request=r6755 event=completed method=POST path=/echo status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
-INFO] [http] request=r6756 event=received method=POST path=/tokenize body_bytes=16\n
-ERROR] [http] request=r6756 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
-INFO] [http] request=r6757 event=received method=POST path=/v1/chat/completions body_bytes=45\n
-ERROR] [http] request=r6757 event=server_exception reason=context exceeded\n
-ERROR] [http] request=r6757 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
-INFO] [http] request=r6758 event=received method=POST path=/v1/chat/completions body_bytes=59\n
-ERROR] [http] request=r6758 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=stream_error  error_code=generation_failed <memory>\n
-INFO] [http] request=r6759 event=received method=POST path=/v1/chat/completions body_bytes=1\n
-WARN] [http] request=r6759 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
-INFO] [http] request=r6760 event=received method=POST path=/v1/messages body_bytes=74\n
-ERROR] [http] request=r6760 event=completed method=POST path=/v1/messages status=200 duration_ms=<time> outcome=stream_error  error_code=generation_failed <memory>\n
-INFO] [http] request=r6761 event=received method=POST path=/v1/responses body_bytes=14\n
-ERROR] [http] request=r6761 event=server_exception reason=context exceeded\n
-ERROR] [http] request=r6761 event=completed method=POST path=/v1/responses status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
-INFO] [http] request=r6763 event=received method=GET path=/v1/models body_bytes=0\n
-INFO] [http] request=r6763 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
-INFO] [http] request=r6764 event=received method=OPTIONS path=/v1/models body_bytes=0\n
-INFO] [http] request=r6764 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
-WARN] [http] request=r6765 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-INFO] [http] request=r6766 event=received method=DELETE path=/missing body_bytes=0\n
-WARN] [http] request=r6766 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-WARN] [http] request=r6767 event=completed method=POST path=/echo status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
-INFO] [http] request=r6768 event=received method=POST path=/tokenize body_bytes=16\n
-ERROR] [http] request=r6768 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
-INFO] [http] request=r6769 event=received method=POST path=/v1/chat/completions body_bytes=45\n
-WARN] [http] request=r6769 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=context_length_exceeded <memory>\n
-INFO] [http] request=r6770 event=received method=POST path=/v1/chat/completions body_bytes=59\n
-ERROR] [http] request=r6770 event=server_exception reason=context exceeded\n
-ERROR] [http] request=r6770 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
-INFO] [http] request=r6771 event=received method=POST path=/v1/chat/completions body_bytes=1\n
-WARN] [http] request=r6771 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
-INFO] [http] request=r6772 event=received method=POST path=/v1/messages body_bytes=74\n
-ERROR] [http] request=r6772 event=server_exception reason=context exceeded\n
-ERROR] [http] request=r6772 event=completed method=POST path=/v1/messages status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
-INFO] [http] request=r6773 event=received method=POST path=/v1/responses body_bytes=14\n
-WARN] [http] request=r6773 event=completed method=POST path=/v1/responses status=400 duration_ms=<time> outcome=completed  error_code=context_length_exceeded <memory>\n
+INFO] [http] request=r6744 event=received method=GET path=/v1/models body_bytes=0\n
+INFO] [http] request=r6744 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
+INFO] [http] request=r6745 event=received method=OPTIONS path=/v1/models body_bytes=0\n
+INFO] [http] request=r6745 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
+WARN] [http] request=r6746 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+INFO] [http] request=r6747 event=received method=DELETE path=/missing body_bytes=0\n
+WARN] [http] request=r6747 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+WARN] [http] request=r6748 event=completed method=POST path=/echo status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
+INFO] [http] request=r6749 event=received method=POST path=/tokenize body_bytes=16\n
+ERROR] [http] request=r6749 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
+INFO] [http] request=r6750 event=received method=POST path=/v1/chat/completions body_bytes=45\n
+INFO] [http] request=r6750 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
+INFO] [http] request=r6751 event=received method=POST path=/v1/chat/completions body_bytes=59\n
+INFO] [http] request=r6751 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
+INFO] [http] request=r6752 event=received method=POST path=/v1/chat/completions body_bytes=1\n
+WARN] [http] request=r6752 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
+INFO] [http] request=r6753 event=received method=POST path=/v1/messages body_bytes=74\n
+INFO] [http] request=r6753 event=completed method=POST path=/v1/messages status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
+INFO] [http] request=r6754 event=received method=POST path=/v1/responses body_bytes=14\n
+INFO] [http] request=r6754 event=completed method=POST path=/v1/responses status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
+INFO] [http] request=r6756 event=received method=GET path=/v1/models body_bytes=0\n
+INFO] [http] request=r6756 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
+INFO] [http] request=r6757 event=received method=OPTIONS path=/v1/models body_bytes=0\n
+INFO] [http] request=r6757 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
+WARN] [http] request=r6758 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+INFO] [http] request=r6759 event=received method=DELETE path=/missing body_bytes=0\n
+WARN] [http] request=r6759 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+WARN] [http] request=r6760 event=completed method=POST path=/echo status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
+INFO] [http] request=r6761 event=received method=POST path=/tokenize body_bytes=16\n
+ERROR] [http] request=r6761 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
+INFO] [http] request=r6762 event=received method=POST path=/v1/chat/completions body_bytes=45\n
+ERROR] [http] request=r6762 event=server_exception reason=unspecified launch failure\n
+ERROR] [http] request=r6762 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+INFO] [http] request=r6763 event=received method=POST path=/v1/chat/completions body_bytes=59\n
+ERROR] [http] request=r6763 event=server_exception reason=unspecified launch failure\n
+ERROR] [http] request=r6763 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+INFO] [http] request=r6764 event=received method=POST path=/v1/chat/completions body_bytes=1\n
+WARN] [http] request=r6764 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
+INFO] [http] request=r6765 event=received method=POST path=/v1/messages body_bytes=74\n
+ERROR] [http] request=r6765 event=server_exception reason=unspecified launch failure\n
+ERROR] [http] request=r6765 event=completed method=POST path=/v1/messages status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+INFO] [http] request=r6766 event=received method=POST path=/v1/responses body_bytes=14\n
+ERROR] [http] request=r6766 event=server_exception reason=unspecified launch failure\n
+ERROR] [http] request=r6766 event=completed method=POST path=/v1/responses status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+INFO] [http] request=r6768 event=received method=GET path=/v1/models body_bytes=0\n
+INFO] [http] request=r6768 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
+INFO] [http] request=r6769 event=received method=OPTIONS path=/v1/models body_bytes=0\n
+INFO] [http] request=r6769 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
+WARN] [http] request=r6770 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+INFO] [http] request=r6771 event=received method=DELETE path=/missing body_bytes=0\n
+WARN] [http] request=r6771 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+WARN] [http] request=r6772 event=completed method=POST path=/echo status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
+INFO] [http] request=r6773 event=received method=POST path=/tokenize body_bytes=16\n
+ERROR] [http] request=r6773 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
+INFO] [http] request=r6774 event=received method=POST path=/v1/chat/completions body_bytes=45\n
+ERROR] [http] request=r6774 event=server_exception reason=context exceeded\n
+ERROR] [http] request=r6774 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+INFO] [http] request=r6775 event=received method=POST path=/v1/chat/completions body_bytes=59\n
+ERROR] [http] request=r6775 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=stream_error  error_code=generation_failed <memory>\n
+INFO] [http] request=r6776 event=received method=POST path=/v1/chat/completions body_bytes=1\n
+WARN] [http] request=r6776 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
+INFO] [http] request=r6777 event=received method=POST path=/v1/messages body_bytes=74\n
+ERROR] [http] request=r6777 event=completed method=POST path=/v1/messages status=200 duration_ms=<time> outcome=stream_error  error_code=generation_failed <memory>\n
+INFO] [http] request=r6778 event=received method=POST path=/v1/responses body_bytes=14\n
+ERROR] [http] request=r6778 event=server_exception reason=context exceeded\n
+ERROR] [http] request=r6778 event=completed method=POST path=/v1/responses status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+INFO] [http] request=r6780 event=received method=GET path=/v1/models body_bytes=0\n
+INFO] [http] request=r6780 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
+INFO] [http] request=r6781 event=received method=OPTIONS path=/v1/models body_bytes=0\n
+INFO] [http] request=r6781 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
+WARN] [http] request=r6782 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+INFO] [http] request=r6783 event=received method=DELETE path=/missing body_bytes=0\n
+WARN] [http] request=r6783 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+WARN] [http] request=r6784 event=completed method=POST path=/echo status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
+INFO] [http] request=r6785 event=received method=POST path=/tokenize body_bytes=16\n
+ERROR] [http] request=r6785 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
+INFO] [http] request=r6786 event=received method=POST path=/v1/chat/completions body_bytes=45\n
+WARN] [http] request=r6786 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=context_length_exceeded <memory>\n
+INFO] [http] request=r6787 event=received method=POST path=/v1/chat/completions body_bytes=59\n
+ERROR] [http] request=r6787 event=server_exception reason=context exceeded\n
+ERROR] [http] request=r6787 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+INFO] [http] request=r6788 event=received method=POST path=/v1/chat/completions body_bytes=1\n
+WARN] [http] request=r6788 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
+INFO] [http] request=r6789 event=received method=POST path=/v1/messages body_bytes=74\n
+ERROR] [http] request=r6789 event=server_exception reason=context exceeded\n
+ERROR] [http] request=r6789 event=completed method=POST path=/v1/messages status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+INFO] [http] request=r6790 event=received method=POST path=/v1/responses body_bytes=14\n
+WARN] [http] request=r6790 event=completed method=POST path=/v1/responses status=400 duration_ms=<time> outcome=completed  error_code=context_length_exceeded <memory>\n
 --- rerank: wrong methods, then a client that leaves
 INFO] [server] event=listening monotonic_us=<time> address=http://127.0.0.1:<port> max_connections=16 max_body_bytes=134217728\n
-INFO] [http] request=r6774 event=received method=DELETE path=/v1/rerank body_bytes=0\n
-WARN] [http] request=r6774 event=completed method=DELETE path=/v1/rerank status=405 duration_ms=<time> outcome=completed  error_code=method_not_allowed <memory>\n
-WARN] [http] request=r6775 event=completed method=GET path=/v1/rerank status=405 duration_ms=<time> outcome=completed  error_code=method_not_allowed <memory>\n
-INFO] [http] request=r6776 event=received method=POST path=/v1/rerank body_bytes=31\n
-WARN] [http] request=r6776 event=completed method=POST path=/v1/rerank status=499 duration_ms=<time> outcome=disconnected  error_code=cancelled <memory>\n
+INFO] [http] request=r6791 event=received method=DELETE path=/v1/rerank body_bytes=0\n
+WARN] [http] request=r6791 event=completed method=DELETE path=/v1/rerank status=405 duration_ms=<time> outcome=completed  error_code=method_not_allowed <memory>\n
+WARN] [http] request=r6792 event=completed method=GET path=/v1/rerank status=405 duration_ms=<time> outcome=completed  error_code=method_not_allowed <memory>\n
+INFO] [http] request=r6793 event=received method=POST path=/v1/rerank body_bytes=31\n
+WARN] [http] request=r6793 event=completed method=POST path=/v1/rerank status=499 duration_ms=<time> outcome=disconnected  error_code=cancelled <memory>\n
 --- trace
-{"time":<time>,"event":"request","request":"r6784","method":"POST","path":"/v1/chat/completions","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"}\n
-{"time":<time>,"event":"response","request":"r6784","status":200,"outcome":"completed","stream":false,"body":"{\"id\":\"chatcmpl-<id>\",\"object\":\"chat.completion\",\"created\":<time>,\"model\":\"test\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":1,\"total_tokens\":11,\"prompt_tokens_details\":{\"cached_tokens\":8},\"completion_tokens_details\":{\"reasoning_tokens\":0},\"cached_tokens\":8,\"prompt_tokens_per_second\":500,\"completion_tokens_per_second\":500,\"draft_tokens\":8,\"draft_tokens_accepted\":4,\"gufo\":{\"cache_hit\":true,\"cache_restore_bytes\":0,\"cache_snapshot_bytes\":0,\"cache_disk_queued_bytes\":0,\"cache_shared_bytes\":0,\"cache_restore_ms\":0,\"cache_snapshot_ms\":0,\"cache_disk_enqueue_ms\":0,\"cache_disk_hit\":false,\"draft_rounds\":2,\"prefill_tokens\":2,\"prefill_chunks\":0,\"active_decode_prefill_chunks\":0,\"max_prefill_chunk_tokens\":0,\"max_prefill_layer_groups\":1,\"prefill_yield_rounds\":0,\"queue_depth_at_submit\":0,\"client_queue_depth_at_submit\":0,\"resident_requests_at_admission\":0,\"requested_logical_concurrency\":1,\"physical_execution_width\":1,\"queue_ms\":0,\"shared_prefix_wait_ms\":0,\"prefill_ms\":4,\"decode_ms\":2,\"ttft_ms\":0,\"mean_inter_token_ms\":0,\"max_inter_token_ms\":0,\"execution_plan\":\"serial-c1\"}},\"timings\":{\"prompt_n\":2,\"prompt_ms\":4,\"prompt_per_token_ms\":2,\"prompt_per_second\":500,\"predicted_n\":1,\"predicted_ms\":2,\"predicted_per_token_ms\":2,\"predicted_per_second\":500,\"cache_n\":8,\"cache_restore_ms\":0,\"cache_snapshot_ms\":0,\"cache_disk_enqueue_ms\":0,\"draft_rounds\":2,\"draft_n\":8,\"draft_n_accepted\":4},\"cache_persist\":true}"}\n
-{"time":<time>,"event":"request","request":"r6785","method":"POST","path":"/v1/chat/completions","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true}"}\n
-{"time":<time>,"event":"response","request":"r6785","status":200,"outcome":"completed","stream":true,"body":"data: {\"id\":\"chatcmpl-<id>\",\"object\":\"chat.completion.chunk\",\"created\":<time>,\"model\":\"test\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-<id>\",\"object\":\"chat.completion.chunk\",\"created\":<time>,\"model\":\"test\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-<id>\",\"object\":\"chat.completion.chunk\",\"created\":<time>,\"model\":\"test\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"timings\":{\"prompt_n\":2,\"prompt_ms\":4,\"prompt_per_token_ms\":2,\"prompt_per_second\":500,\"predicted_n\":1,\"predicted_ms\":2,\"predicted_per_token_ms\":2,\"predicted_per_second\":500,\"cache_n\":8,\"cache_restore_ms\":0,\"cache_snapshot_ms\":0,\"cache_disk_enqueue_ms\":0,\"draft_rounds\":2,\"draft_n\":8,\"draft_n_accepted\":4},\"cache_persist\":true}\n\ndata: [DONE]\n\n"}\n
-{"time":<time>,"event":"request","request":"r6786","method":"POST","path":"/v1/chat/completions","body":"{"}\n
-{"time":<time>,"event":"response","request":"r6786","status":400,"outcome":"completed","stream":false,"body":"{\"error\":{\"message\":\"JSON parse error: expected object key string\",\"type\":\"invalid_request_error\",\"code\":\"parse_error\"}}"}\n
-{"time":<time>,"event":"request","request":"r6787","method":"POST","path":"/v1/messages","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":4,\"stream\":true}"}\n
-{"time":<time>,"event":"response","request":"r6787","status":200,"outcome":"completed","stream":true,"body":"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_<id>\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"test\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"input_tokens\":2,\"output_tokens\":1,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":8}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"}\n
-{"time":<time>,"event":"request","request":"r6788","method":"POST","path":"/v1/responses","body":"{\"input\":\"hi\"}"}\n
-{"time":<time>,"event":"response","request":"r6788","status":200,"outcome":"completed","stream":false,"body":"{\"id\":\"resp_<id>\",\"object\":\"response\",\"created_at\":<time>,\"model\":\"test\",\"status\":\"completed\",\"error\":null,\"incomplete_details\":null,\"usage\":{\"input_tokens\":10,\"input_tokens_details\":{\"cached_tokens\":8,\"cache_write_tokens\":2},\"output_tokens\":1,\"output_tokens_details\":{\"reasoning_tokens\":0},\"total_tokens\":11},\"output\":[{\"id\":\"msg_<id>\",\"type\":\"message\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\",\"annotations\":[],\"logprobs\":[]}],\"role\":\"assistant\"}],\"store\":false,\"parallel_tool_calls\":false,\"tool_choice\":\"none\",\"tools\":[],\"timings\":{\"prompt_n\":2,\"prompt_ms\":4,\"prompt_per_token_ms\":2,\"prompt_per_second\":500,\"predicted_n\":1,\"predicted_ms\":2,\"predicted_per_token_ms\":2,\"predicted_per_second\":500,\"cache_n\":8,\"cache_restore_ms\":0,\"cache_snapshot_ms\":0,\"cache_disk_enqueue_ms\":0,\"draft_rounds\":2,\"draft_n\":8,\"draft_n_accepted\":4},\"cache_persist\":true}"}\n
-{"time":<time>,"event":"request","request":"r6796","method":"POST","path":"/v1/chat/completions","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"}\n
-{"time":<time>,"event":"response","request":"r6796","status":500,"outcome":"failed","stream":false,"body":"{\"error\":{\"message\":\"unspecified launch failure\",\"type\":\"internal_error\",\"code\":\"server_exception\"}}"}\n
-{"time":<time>,"event":"request","request":"r6797","method":"POST","path":"/v1/chat/completions","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true}"}\n
-{"time":<time>,"event":"response","request":"r6797","status":500,"outcome":"failed","stream":false,"body":"{\"error\":{\"message\":\"unspecified launch failure\",\"type\":\"internal_error\",\"code\":\"server_exception\"}}"}\n
-{"time":<time>,"event":"request","request":"r6798","method":"POST","path":"/v1/chat/completions","body":"{"}\n
-{"time":<time>,"event":"response","request":"r6798","status":400,"outcome":"completed","stream":false,"body":"{\"error\":{\"message\":\"JSON parse error: expected object key string\",\"type\":\"invalid_request_error\",\"code\":\"parse_error\"}}"}\n
-{"time":<time>,"event":"request","request":"r6799","method":"POST","path":"/v1/messages","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":4,\"stream\":true}"}\n
-{"time":<time>,"event":"response","request":"r6799","status":500,"outcome":"failed","stream":false,"body":"{\"error\":{\"message\":\"unspecified launch failure\",\"type\":\"internal_error\",\"code\":\"server_exception\"}}"}\n
-{"time":<time>,"event":"request","request":"r6800","method":"POST","path":"/v1/responses","body":"{\"input\":\"hi\"}"}\n
-{"time":<time>,"event":"response","request":"r6800","status":500,"outcome":"failed","stream":false,"body":"{\"error\":{\"message\":\"unspecified launch failure\",\"type\":\"internal_error\",\"code\":\"server_exception\"}}"}\n
-{"time":<time>,"event":"request","request":"r6808","method":"POST","path":"/v1/chat/completions","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"}\n
-{"time":<time>,"event":"response","request":"r6808","status":500,"outcome":"failed","stream":false,"body":"{\"error\":{\"message\":\"context exceeded\",\"type\":\"internal_error\",\"code\":\"server_exception\"}}"}\n
-{"time":<time>,"event":"request","request":"r6809","method":"POST","path":"/v1/chat/completions","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true}"}\n
-{"time":<time>,"event":"response","request":"r6809","status":200,"outcome":"stream_error","stream":true,"body":"data: {\"id\":\"chatcmpl-<id>\",\"object\":\"chat.completion.chunk\",\"created\":<time>,\"model\":\"test\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-<id>\",\"object\":\"chat.completion.chunk\",\"created\":<time>,\"model\":\"test\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\ndata: {\"error\":{\"message\":\"context exceeded\",\"type\":\"server_error\",\"code\":\"generation_failed\"}}\n\ndata: [DONE]\n\n"}\n
-{"time":<time>,"event":"request","request":"r6810","method":"POST","path":"/v1/chat/completions","body":"{"}\n
-{"time":<time>,"event":"response","request":"r6810","status":400,"outcome":"completed","stream":false,"body":"{\"error\":{\"message\":\"JSON parse error: expected object key string\",\"type\":\"invalid_request_error\",\"code\":\"parse_error\"}}"}\n
-{"time":<time>,"event":"request","request":"r6811","method":"POST","path":"/v1/messages","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":4,\"stream\":true}"}\n
-{"time":<time>,"event":"response","request":"r6811","status":200,"outcome":"stream_error","stream":true,"body":"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_<id>\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"test\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\nevent: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"context exceeded\"}}\n\n"}\n
-{"time":<time>,"event":"request","request":"r6812","method":"POST","path":"/v1/responses","body":"{\"input\":\"hi\"}"}\n
-{"time":<time>,"event":"response","request":"r6812","status":500,"outcome":"failed","stream":false,"body":"{\"error\":{\"message\":\"context exceeded\",\"type\":\"internal_error\",\"code\":\"server_exception\"}}"}\n
+{"time":<time>,"event":"request","request":"r6801","method":"POST","path":"/v1/chat/completions","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"}\n
+{"time":<time>,"event":"response","request":"r6801","status":200,"outcome":"completed","stream":false,"body":"{\"id\":\"chatcmpl-<id>\",\"object\":\"chat.completion\",\"created\":<time>,\"model\":\"test\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":1,\"total_tokens\":11,\"prompt_tokens_details\":{\"cached_tokens\":8},\"completion_tokens_details\":{\"reasoning_tokens\":0},\"cached_tokens\":8,\"prompt_tokens_per_second\":500,\"completion_tokens_per_second\":500,\"draft_tokens\":8,\"draft_tokens_accepted\":4,\"gufo\":{\"cache_hit\":true,\"cache_restore_bytes\":0,\"cache_snapshot_bytes\":0,\"cache_disk_queued_bytes\":0,\"cache_shared_bytes\":0,\"cache_restore_ms\":0,\"cache_snapshot_ms\":0,\"cache_disk_enqueue_ms\":0,\"cache_disk_hit\":false,\"draft_rounds\":2,\"prefill_tokens\":2,\"prefill_chunks\":0,\"active_decode_prefill_chunks\":0,\"max_prefill_chunk_tokens\":0,\"max_prefill_layer_groups\":1,\"prefill_yield_rounds\":0,\"queue_depth_at_submit\":0,\"client_queue_depth_at_submit\":0,\"resident_requests_at_admission\":0,\"requested_logical_concurrency\":1,\"physical_execution_width\":1,\"queue_ms\":0,\"shared_prefix_wait_ms\":0,\"prefill_ms\":4,\"decode_ms\":2,\"ttft_ms\":0,\"mean_inter_token_ms\":0,\"max_inter_token_ms\":0,\"execution_plan\":\"serial-c1\"}},\"timings\":{\"prompt_n\":2,\"prompt_ms\":4,\"prompt_per_token_ms\":2,\"prompt_per_second\":500,\"predicted_n\":1,\"predicted_ms\":2,\"predicted_per_token_ms\":2,\"predicted_per_second\":500,\"cache_n\":8,\"cache_restore_ms\":0,\"cache_snapshot_ms\":0,\"cache_disk_enqueue_ms\":0,\"draft_rounds\":2,\"draft_n\":8,\"draft_n_accepted\":4},\"cache_persist\":true}"}\n
+{"time":<time>,"event":"request","request":"r6802","method":"POST","path":"/v1/chat/completions","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true}"}\n
+{"time":<time>,"event":"response","request":"r6802","status":200,"outcome":"completed","stream":true,"body":"data: {\"id\":\"chatcmpl-<id>\",\"object\":\"chat.completion.chunk\",\"created\":<time>,\"model\":\"test\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-<id>\",\"object\":\"chat.completion.chunk\",\"created\":<time>,\"model\":\"test\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-<id>\",\"object\":\"chat.completion.chunk\",\"created\":<time>,\"model\":\"test\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"timings\":{\"prompt_n\":2,\"prompt_ms\":4,\"prompt_per_token_ms\":2,\"prompt_per_second\":500,\"predicted_n\":1,\"predicted_ms\":2,\"predicted_per_token_ms\":2,\"predicted_per_second\":500,\"cache_n\":8,\"cache_restore_ms\":0,\"cache_snapshot_ms\":0,\"cache_disk_enqueue_ms\":0,\"draft_rounds\":2,\"draft_n\":8,\"draft_n_accepted\":4},\"cache_persist\":true}\n\ndata: [DONE]\n\n"}\n
+{"time":<time>,"event":"request","request":"r6803","method":"POST","path":"/v1/chat/completions","body":"{"}\n
+{"time":<time>,"event":"response","request":"r6803","status":400,"outcome":"completed","stream":false,"body":"{\"error\":{\"message\":\"JSON parse error: expected object key string\",\"type\":\"invalid_request_error\",\"code\":\"parse_error\"}}"}\n
+{"time":<time>,"event":"request","request":"r6804","method":"POST","path":"/v1/messages","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":4,\"stream\":true}"}\n
+{"time":<time>,"event":"response","request":"r6804","status":200,"outcome":"completed","stream":true,"body":"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_<id>\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"test\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"input_tokens\":2,\"output_tokens\":1,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":8}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"}\n
+{"time":<time>,"event":"request","request":"r6805","method":"POST","path":"/v1/responses","body":"{\"input\":\"hi\"}"}\n
+{"time":<time>,"event":"response","request":"r6805","status":200,"outcome":"completed","stream":false,"body":"{\"id\":\"resp_<id>\",\"object\":\"response\",\"created_at\":<time>,\"model\":\"test\",\"status\":\"completed\",\"error\":null,\"incomplete_details\":null,\"usage\":{\"input_tokens\":10,\"input_tokens_details\":{\"cached_tokens\":8,\"cache_write_tokens\":2},\"output_tokens\":1,\"output_tokens_details\":{\"reasoning_tokens\":0},\"total_tokens\":11},\"output\":[{\"id\":\"msg_<id>\",\"type\":\"message\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\",\"annotations\":[],\"logprobs\":[]}],\"role\":\"assistant\"}],\"store\":false,\"parallel_tool_calls\":false,\"tool_choice\":\"none\",\"tools\":[],\"timings\":{\"prompt_n\":2,\"prompt_ms\":4,\"prompt_per_token_ms\":2,\"prompt_per_second\":500,\"predicted_n\":1,\"predicted_ms\":2,\"predicted_per_token_ms\":2,\"predicted_per_second\":500,\"cache_n\":8,\"cache_restore_ms\":0,\"cache_snapshot_ms\":0,\"cache_disk_enqueue_ms\":0,\"draft_rounds\":2,\"draft_n\":8,\"draft_n_accepted\":4},\"cache_persist\":true}"}\n
+{"time":<time>,"event":"request","request":"r6813","method":"POST","path":"/v1/chat/completions","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"}\n
+{"time":<time>,"event":"response","request":"r6813","status":500,"outcome":"failed","stream":false,"body":"{\"error\":{\"message\":\"unspecified launch failure\",\"type\":\"internal_error\",\"code\":\"server_exception\"}}"}\n
+{"time":<time>,"event":"request","request":"r6814","method":"POST","path":"/v1/chat/completions","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true}"}\n
+{"time":<time>,"event":"response","request":"r6814","status":500,"outcome":"failed","stream":false,"body":"{\"error\":{\"message\":\"unspecified launch failure\",\"type\":\"internal_error\",\"code\":\"server_exception\"}}"}\n
+{"time":<time>,"event":"request","request":"r6815","method":"POST","path":"/v1/chat/completions","body":"{"}\n
+{"time":<time>,"event":"response","request":"r6815","status":400,"outcome":"completed","stream":false,"body":"{\"error\":{\"message\":\"JSON parse error: expected object key string\",\"type\":\"invalid_request_error\",\"code\":\"parse_error\"}}"}\n
+{"time":<time>,"event":"request","request":"r6816","method":"POST","path":"/v1/messages","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":4,\"stream\":true}"}\n
+{"time":<time>,"event":"response","request":"r6816","status":500,"outcome":"failed","stream":false,"body":"{\"error\":{\"message\":\"unspecified launch failure\",\"type\":\"internal_error\",\"code\":\"server_exception\"}}"}\n
+{"time":<time>,"event":"request","request":"r6817","method":"POST","path":"/v1/responses","body":"{\"input\":\"hi\"}"}\n
+{"time":<time>,"event":"response","request":"r6817","status":500,"outcome":"failed","stream":false,"body":"{\"error\":{\"message\":\"unspecified launch failure\",\"type\":\"internal_error\",\"code\":\"server_exception\"}}"}\n
+{"time":<time>,"event":"request","request":"r6825","method":"POST","path":"/v1/chat/completions","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"}\n
+{"time":<time>,"event":"response","request":"r6825","status":500,"outcome":"failed","stream":false,"body":"{\"error\":{\"message\":\"context exceeded\",\"type\":\"internal_error\",\"code\":\"server_exception\"}}"}\n
+{"time":<time>,"event":"request","request":"r6826","method":"POST","path":"/v1/chat/completions","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true}"}\n
+{"time":<time>,"event":"response","request":"r6826","status":200,"outcome":"stream_error","stream":true,"body":"data: {\"id\":\"chatcmpl-<id>\",\"object\":\"chat.completion.chunk\",\"created\":<time>,\"model\":\"test\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-<id>\",\"object\":\"chat.completion.chunk\",\"created\":<time>,\"model\":\"test\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\ndata: {\"error\":{\"message\":\"context exceeded\",\"type\":\"server_error\",\"code\":\"generation_failed\"}}\n\ndata: [DONE]\n\n"}\n
+{"time":<time>,"event":"request","request":"r6827","method":"POST","path":"/v1/chat/completions","body":"{"}\n
+{"time":<time>,"event":"response","request":"r6827","status":400,"outcome":"completed","stream":false,"body":"{\"error\":{\"message\":\"JSON parse error: expected object key string\",\"type\":\"invalid_request_error\",\"code\":\"parse_error\"}}"}\n
+{"time":<time>,"event":"request","request":"r6828","method":"POST","path":"/v1/messages","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":4,\"stream\":true}"}\n
+{"time":<time>,"event":"response","request":"r6828","status":200,"outcome":"stream_error","stream":true,"body":"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_<id>\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"test\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\nevent: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"context exceeded\"}}\n\n"}\n
+{"time":<time>,"event":"request","request":"r6829","method":"POST","path":"/v1/responses","body":"{\"input\":\"hi\"}"}\n
+{"time":<time>,"event":"response","request":"r6829","status":500,"outcome":"failed","stream":false,"body":"{\"error\":{\"message\":\"context exceeded\",\"type\":\"internal_error\",\"code\":\"server_exception\"}}"}\n
