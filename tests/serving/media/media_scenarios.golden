@@ -266,6 +266,7 @@ a check that is kept:
   model=fake-audio completed phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"complete","sample_rate":1000,"channels":2,"seconds":1.5} files=[ content ]
   content: audio/wav 6044 f9ff4cae44081e9b
 it says after the job: 1
+progress after the job: 0
 lost=0 1
 === frame jobs ===
 upscale:
@@ -709,6 +710,7 @@ a check that is kept:
   model=default completed phase='completed' 0/0 created=1 completed=1 ttl=60 metadata={"format":""} files=[ content ]
   content: application/octet-stream 1 m
 it says after the job: 1
+progress after the job: 0
 lost=0 1
 === ffmpeg ===
 plain: 1 4x2 fps=25 frames=3 audio=0 ''

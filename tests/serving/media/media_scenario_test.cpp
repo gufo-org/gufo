@@ -1221,13 +1221,17 @@ void AudioJobs(const fs::path& base) {
   };
   run("a runner that throws", job);
   Cancel kept;
+  media::MediaProgress progress;
   runner.answer = [&](const auto& request, const Cancel& cancelled,
-                      const auto& progress, auto* result, std::string* error) {
+                      const media::MediaProgress& running, auto* result,
+                      std::string* error) {
     kept = cancelled;
-    return answer(request, cancelled, progress, result, error);
+    progress = running;
+    return answer(request, cancelled, running, result, error);
   };
   run("a check that is kept", job);
-  transcript << "it says after the job: " << kept() << '\n';
+  transcript << "it says after the job: " << kept() << '\n'
+             << "progress after the job: " << progress("late", 1, 2) << '\n';
   transcript << "lost=" << service.device_lost();
   runner.lost = true;
   transcript << ' ' << service.device_lost() << '\n';
@@ -1450,14 +1454,18 @@ void ObjectJobs(const fs::path& base) {
   };
   run("a failure");
   Cancel kept;
-  runner.answer = [&kept](const Cancel& cancelled, const auto&,
-                          media::ObjectGenerationResult* result, std::string*) {
+  media::MediaProgress progress;
+  runner.answer = [&](const Cancel& cancelled,
+                      const media::MediaProgress& running,
+                      media::ObjectGenerationResult* result, std::string*) {
     kept = cancelled;
+    progress = running;
     result->data = {'m'};
     return true;
   };
   run("a check that is kept");
-  transcript << "it says after the job: " << kept() << '\n';
+  transcript << "it says after the job: " << kept() << '\n'
+             << "progress after the job: " << progress("late", 1, 2) << '\n';
   transcript << "lost=" << service.device_lost();
   runner.lost = true;
   transcript << ' ' << service.device_lost() << '\n';

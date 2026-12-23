@@ -2,6 +2,7 @@
 // the gufo-media-service crate reaches through the callbacks here.
 #include <gufo/media_service.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -9,6 +10,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -25,6 +27,44 @@ namespace {
 
 namespace experimental = ext::experimental;
 
+/// Lends a runner the progress callback of one job, as `LentCheck` lends the
+/// check: a copy the runner keeps does nothing once this object is gone, and
+/// returns false as for a cancelled job.
+class LentProgress {
+public:
+  explicit LentProgress(MediaJobContext* job)
+      : state_(std::make_shared<State>()) {
+    state_->job = job;
+  }
+  /// Waits for a report that runs on another thread.
+  ~LentProgress() {
+    state_->over = true;
+    const std::unique_lock lock(state_->mutex);
+    state_->job = nullptr;
+  }
+  LentProgress(const LentProgress&) = delete;
+  LentProgress& operator=(const LentProgress&) = delete;
+
+  [[nodiscard]] experimental::MediaProgress get() const {
+    return [state = state_](std::string_view phase, std::uint64_t completed,
+                            std::uint64_t total) {
+      if (state->over)
+        return false;
+      const std::shared_lock lock(state->mutex);
+      return state->job != nullptr &&
+             state->job->Progress(phase, completed, total);
+    };
+  }
+
+private:
+  struct State {
+    std::atomic<bool> over{false};
+    std::shared_mutex mutex;
+    MediaJobContext* job{nullptr};
+  };
+  std::shared_ptr<State> state_;
+};
+
 /// One call into the library, the context of all its callbacks.
 struct Work {
   Work(MediaService& owner, MediaJobContext* running,
@@ -35,7 +75,8 @@ struct Work {
         lent(std::make_unique<LentCheck>(
             check != nullptr ? *check : ext::CancellationCheck([running] {
               return running->cancelled();
-            }))) {}
+            }))),
+        progress(std::make_unique<LentProgress>(running)) {}
 
   MediaService& service;
   /// Null for a synchronous image.
@@ -44,18 +85,13 @@ struct Work {
   const ext::CancellationCheck* is_cancelled;
   /// What the runner and FFmpeg poll; they may keep a copy.
   std::unique_ptr<LentCheck> lent;
+  /// What the runner reports to; it may keep a copy as well.
+  std::unique_ptr<LentProgress> progress;
   std::unique_lock<std::timed_mutex> held;
   /// The runner's telemetry, when it reports any.
   std::string telemetry;
   ServeSink sink;
   core::ffi::CallbackFailure failure;
-
-  [[nodiscard]] experimental::MediaProgress Progress() const {
-    return [this](std::string_view phase, std::uint64_t completed,
-                  std::uint64_t total) {
-      return job->Progress(phase, completed, total);
-    };
-  }
 
   [[nodiscard]] bool Lock() {
     std::unique_lock lock(service.runner_mutex(), std::defer_lock);
@@ -445,8 +481,8 @@ bool RunAudioJob(MediaService& service, AudioJob job, MediaJobContext& context,
                 [&](AudioWork& self, std::string* reason) {
                   auto& result = self.result;
                   if (!self.service.audio()->Generate(
-                          self.input.request, self.lent->get(), self.Progress(),
-                          &result, reason))
+                          self.input.request, self.lent->get(),
+                          self.progress->get(), &result, reason))
                     return false;
                   self.input.request.video.reset();
                   self.telemetry = std::move(result.telemetry_json);
@@ -533,7 +569,7 @@ bool RunObjectJob(MediaService& service,
                 [&](ObjectWork& self, std::string* reason) {
                   auto& result = self.result;
                   if (!self.service.objects()->Generate(
-                          self.request, self.lent->get(), self.Progress(),
+                          self.request, self.lent->get(), self.progress->get(),
                           &result, reason))
                     return false;
                   self.telemetry = std::move(result.telemetry_json);
