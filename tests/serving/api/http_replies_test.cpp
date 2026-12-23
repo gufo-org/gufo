@@ -1142,6 +1142,41 @@ void LogsAndTrace(const fs::path& base) {
   transcript << Visible(ByRequest(stable(content.str())));
 }
 
+/// Members of a Chat Completions body that come from Responses: the reply, and
+/// the thinking and effort the model gets.
+void ChatReasoningObject() {
+  Section("reasoning object and include of chat completions");
+  const auto backend = std::make_shared<FakeBackend>();
+  const Served served(Make({.text = backend}));
+  const auto ask = [&](std::string_view name, std::string_view members) {
+    const int calls = backend->calls;
+    served.Post(name, "/v1/chat/completions",
+                R"({"messages":[{"role":"user","content":"hi"}],)" +
+                    std::string(members) + "}");
+    if (backend->calls == calls)
+      return;
+    const auto reasoning = backend->LastCall().chat.reasoning;
+    transcript << "thinking "
+               << (reasoning.enabled ? *reasoning.enabled ? "on" : "off"
+                                     : "unset")
+               << ", effort "
+               << (reasoning.effort
+                       ? std::to_string(static_cast<int>(*reasoning.effort))
+                       : "unset")
+               << '\n';
+  };
+  ask("effort in the object", R"("reasoning":{"effort":"low"})");
+  ask("no thinking in the object", R"("reasoning":{"effort":"none"})");
+  ask("both forms, equal",
+      R"("reasoning_effort":"low","reasoning":{"effort":"low"})");
+  ask("both forms, different",
+      R"("reasoning_effort":"high","reasoning":{"effort":"low"})");
+  ask("unknown effort", R"("reasoning":{"effort":"extreme"})");
+  ask("summary", R"("reasoning":{"effort":"low","summary":"auto"})");
+  ask("unknown member", R"("reasoning":{"effort":"low","max_tokens":9})");
+  ask("include", R"("include":["reasoning.encrypted_content"])");
+}
+
 std::map<std::string, std::string> Sections(std::istream& golden) {
   std::map<std::string, std::string> sections;
   std::string* current = nullptr;
@@ -1224,8 +1259,9 @@ int main(int argc, char** argv) {
   ServiceReplies(base);
   Transport();
   Connections();
-  std::clog.rdbuf(sink);
   LogsAndTrace(base);
+  ChatReasoningObject();
+  std::clog.rdbuf(sink);
   std::error_code ignored;
   fs::remove_all(base, ignored);
   if (argc > 1 && std::string_view(argv[1]) == "--record") {

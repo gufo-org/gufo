@@ -5346,3 +5346,110 @@ WARN] [http] request=r6465 event=completed method=POST path=/v1/rerank status=49
 {"time":<time>,"event":"response","request":"r6500","status":200,"outcome":"stream_error","stream":true,"body":"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_<id>\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"test\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\nevent: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"context exceeded\"}}\n\n"}\n
 {"time":<time>,"event":"request","request":"r6501","method":"POST","path":"/v1/responses","body":"{\"input\":\"hi\"}"}\n
 {"time":<time>,"event":"response","request":"r6501","status":500,"outcome":"failed","stream":false,"body":"{\"error\":{\"message\":\"context exceeded\",\"type\":\"internal_error\",\"code\":\"server_exception\"}}"}\n
+=== reasoning object and include of chat completions ===
+--- effort in the object: POST /v1/chat/completions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Server-Timing: ttft;dur=<time>, inter_token;dur=<time>, max_inter_token;dur=<time>\r\n
+X-Request-Id: r6502\r\n
+Content-Length: 1513\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"id":"chatcmpl-<id>","object":"chat.completion","created":<time>,"model":"test","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":1,"total_tokens":11,"prompt_tokens_details":{"cached_tokens":8},"completion_tokens_details":{"reasoning_tokens":0},"cached_tokens":8,"prompt_tokens_per_second":500,"completion_tokens_per_second":500,"draft_tokens":8,"draft_tokens_accepted":4,"gufo":{"cache_hit":true,"cache_restore_bytes":0,"cache_snapshot_bytes":0,"cache_disk_queued_bytes":0,"cache_shared_bytes":0,"cache_restore_ms":0,"cache_snapshot_ms":0,"cache_disk_enqueue_ms":0,"cache_disk_hit":false,"draft_rounds":2,"prefill_tokens":2,"prefill_chunks":0,"active_decode_prefill_chunks":0,"max_prefill_chunk_tokens":0,"max_prefill_layer_groups":1,"prefill_yield_rounds":0,"queue_depth_at_submit":0,"client_queue_depth_at_submit":0,"resident_requests_at_admission":0,"requested_logical_concurrency":1,"physical_execution_width":1,"queue_ms":0,"shared_prefix_wait_ms":0,"prefill_ms":4,"decode_ms":2,"ttft_ms":0,"mean_inter_token_ms":0,"max_inter_token_ms":0,"execution_plan":"serial-c1"}},"timings":{"prompt_n":2,"prompt_ms":4,"prompt_per_token_ms":2,"prompt_per_second":500,"predicted_n":1,"predicted_ms":2,"predicted_per_token_ms":2,"predicted_per_second":500,"cache_n":8,"cache_restore_ms":0,"cache_snapshot_ms":0,"cache_disk_enqueue_ms":0,"draft_rounds":2,"draft_n":8,"draft_n_accepted":4},"cache_persist":true}
+thinking on, effort 1
+--- no thinking in the object: POST /v1/chat/completions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Server-Timing: ttft;dur=<time>, inter_token;dur=<time>, max_inter_token;dur=<time>\r\n
+X-Request-Id: r6503\r\n
+Content-Length: 1513\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"id":"chatcmpl-<id>","object":"chat.completion","created":<time>,"model":"test","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":1,"total_tokens":11,"prompt_tokens_details":{"cached_tokens":8},"completion_tokens_details":{"reasoning_tokens":0},"cached_tokens":8,"prompt_tokens_per_second":500,"completion_tokens_per_second":500,"draft_tokens":8,"draft_tokens_accepted":4,"gufo":{"cache_hit":true,"cache_restore_bytes":0,"cache_snapshot_bytes":0,"cache_disk_queued_bytes":0,"cache_shared_bytes":0,"cache_restore_ms":0,"cache_snapshot_ms":0,"cache_disk_enqueue_ms":0,"cache_disk_hit":false,"draft_rounds":2,"prefill_tokens":2,"prefill_chunks":0,"active_decode_prefill_chunks":0,"max_prefill_chunk_tokens":0,"max_prefill_layer_groups":1,"prefill_yield_rounds":0,"queue_depth_at_submit":0,"client_queue_depth_at_submit":0,"resident_requests_at_admission":0,"requested_logical_concurrency":1,"physical_execution_width":1,"queue_ms":0,"shared_prefix_wait_ms":0,"prefill_ms":4,"decode_ms":2,"ttft_ms":0,"mean_inter_token_ms":0,"max_inter_token_ms":0,"execution_plan":"serial-c1"}},"timings":{"prompt_n":2,"prompt_ms":4,"prompt_per_token_ms":2,"prompt_per_second":500,"predicted_n":1,"predicted_ms":2,"predicted_per_token_ms":2,"predicted_per_second":500,"cache_n":8,"cache_restore_ms":0,"cache_snapshot_ms":0,"cache_disk_enqueue_ms":0,"draft_rounds":2,"draft_n":8,"draft_n_accepted":4},"cache_persist":true}
+thinking off, effort unset
+--- both forms, equal: POST /v1/chat/completions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Server-Timing: ttft;dur=<time>, inter_token;dur=<time>, max_inter_token;dur=<time>\r\n
+X-Request-Id: r6504\r\n
+Content-Length: 1513\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"id":"chatcmpl-<id>","object":"chat.completion","created":<time>,"model":"test","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":1,"total_tokens":11,"prompt_tokens_details":{"cached_tokens":8},"completion_tokens_details":{"reasoning_tokens":0},"cached_tokens":8,"prompt_tokens_per_second":500,"completion_tokens_per_second":500,"draft_tokens":8,"draft_tokens_accepted":4,"gufo":{"cache_hit":true,"cache_restore_bytes":0,"cache_snapshot_bytes":0,"cache_disk_queued_bytes":0,"cache_shared_bytes":0,"cache_restore_ms":0,"cache_snapshot_ms":0,"cache_disk_enqueue_ms":0,"cache_disk_hit":false,"draft_rounds":2,"prefill_tokens":2,"prefill_chunks":0,"active_decode_prefill_chunks":0,"max_prefill_chunk_tokens":0,"max_prefill_layer_groups":1,"prefill_yield_rounds":0,"queue_depth_at_submit":0,"client_queue_depth_at_submit":0,"resident_requests_at_admission":0,"requested_logical_concurrency":1,"physical_execution_width":1,"queue_ms":0,"shared_prefix_wait_ms":0,"prefill_ms":4,"decode_ms":2,"ttft_ms":0,"mean_inter_token_ms":0,"max_inter_token_ms":0,"execution_plan":"serial-c1"}},"timings":{"prompt_n":2,"prompt_ms":4,"prompt_per_token_ms":2,"prompt_per_second":500,"predicted_n":1,"predicted_ms":2,"predicted_per_token_ms":2,"predicted_per_second":500,"cache_n":8,"cache_restore_ms":0,"cache_snapshot_ms":0,"cache_disk_enqueue_ms":0,"draft_rounds":2,"draft_n":8,"draft_n_accepted":4},"cache_persist":true}
+thinking on, effort 1
+--- both forms, different: POST /v1/chat/completions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6505\r\n
+Content-Length: 132\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"'reasoning_effort' and 'reasoning.effort' disagree","type":"invalid_request_error","code":"invalid_reasoning"}}
+--- unknown effort: POST /v1/chat/completions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6506\r\n
+Content-Length: 154\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"reasoning_effort must be none, minimal, low, medium, high, xhigh, or max","type":"invalid_request_error","code":"invalid_reasoning"}}
+--- summary: POST /v1/chat/completions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Server-Timing: ttft;dur=<time>, inter_token;dur=<time>, max_inter_token;dur=<time>\r\n
+X-Request-Id: r6507\r\n
+Content-Length: 1513\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"id":"chatcmpl-<id>","object":"chat.completion","created":<time>,"model":"test","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":1,"total_tokens":11,"prompt_tokens_details":{"cached_tokens":8},"completion_tokens_details":{"reasoning_tokens":0},"cached_tokens":8,"prompt_tokens_per_second":500,"completion_tokens_per_second":500,"draft_tokens":8,"draft_tokens_accepted":4,"gufo":{"cache_hit":true,"cache_restore_bytes":0,"cache_snapshot_bytes":0,"cache_disk_queued_bytes":0,"cache_shared_bytes":0,"cache_restore_ms":0,"cache_snapshot_ms":0,"cache_disk_enqueue_ms":0,"cache_disk_hit":false,"draft_rounds":2,"prefill_tokens":2,"prefill_chunks":0,"active_decode_prefill_chunks":0,"max_prefill_chunk_tokens":0,"max_prefill_layer_groups":1,"prefill_yield_rounds":0,"queue_depth_at_submit":0,"client_queue_depth_at_submit":0,"resident_requests_at_admission":0,"requested_logical_concurrency":1,"physical_execution_width":1,"queue_ms":0,"shared_prefix_wait_ms":0,"prefill_ms":4,"decode_ms":2,"ttft_ms":0,"mean_inter_token_ms":0,"max_inter_token_ms":0,"execution_plan":"serial-c1"}},"timings":{"prompt_n":2,"prompt_ms":4,"prompt_per_token_ms":2,"prompt_per_second":500,"predicted_n":1,"predicted_ms":2,"predicted_per_token_ms":2,"predicted_per_second":500,"cache_n":8,"cache_restore_ms":0,"cache_snapshot_ms":0,"cache_disk_enqueue_ms":0,"draft_rounds":2,"draft_n":8,"draft_n_accepted":4},"cache_persist":true}
+thinking on, effort 1
+--- unknown member: POST /v1/chat/completions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6508\r\n
+Content-Length: 122\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"unsupported reasoning member: max_tokens","type":"invalid_request_error","code":"invalid_reasoning"}}
+--- include: POST /v1/chat/completions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Server-Timing: ttft;dur=<time>, inter_token;dur=<time>, max_inter_token;dur=<time>\r\n
+X-Request-Id: r6509\r\n
+Content-Length: 1513\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"id":"chatcmpl-<id>","object":"chat.completion","created":<time>,"model":"test","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":1,"total_tokens":11,"prompt_tokens_details":{"cached_tokens":8},"completion_tokens_details":{"reasoning_tokens":0},"cached_tokens":8,"prompt_tokens_per_second":500,"completion_tokens_per_second":500,"draft_tokens":8,"draft_tokens_accepted":4,"gufo":{"cache_hit":true,"cache_restore_bytes":0,"cache_snapshot_bytes":0,"cache_disk_queued_bytes":0,"cache_shared_bytes":0,"cache_restore_ms":0,"cache_snapshot_ms":0,"cache_disk_enqueue_ms":0,"cache_disk_hit":false,"draft_rounds":2,"prefill_tokens":2,"prefill_chunks":0,"active_decode_prefill_chunks":0,"max_prefill_chunk_tokens":0,"max_prefill_layer_groups":1,"prefill_yield_rounds":0,"queue_depth_at_submit":0,"client_queue_depth_at_submit":0,"resident_requests_at_admission":0,"requested_logical_concurrency":1,"physical_execution_width":1,"queue_ms":0,"shared_prefix_wait_ms":0,"prefill_ms":4,"decode_ms":2,"ttft_ms":0,"mean_inter_token_ms":0,"max_inter_token_ms":0,"execution_plan":"serial-c1"}},"timings":{"prompt_n":2,"prompt_ms":4,"prompt_per_token_ms":2,"prompt_per_second":500,"predicted_n":1,"predicted_ms":2,"predicted_per_token_ms":2,"predicted_per_second":500,"cache_n":8,"cache_restore_ms":0,"cache_snapshot_ms":0,"cache_disk_enqueue_ms":0,"draft_rounds":2,"draft_n":8,"draft_n_accepted":4},"cache_persist":true}
+thinking unset, effort unset

@@ -1,6 +1,7 @@
 //! Reasoning controls. Each API keeps its own rules: Chat's `thinking`,
-//! `reasoning_effort` and `chat_template_kwargs`, the shared budgets,
-//! Responses' `reasoning` and Messages' `thinking` and `output_config`.
+//! `reasoning_effort` and `chat_template_kwargs`, the `reasoning` object of
+//! Responses and Chat, the shared budgets, and Messages' `thinking` and
+//! `output_config`.
 
 use crate::draft::Reasoning;
 use crate::error::{Failure, Outcome, bad_request, compatibility, invalid};
@@ -58,6 +59,34 @@ fn or_message(result: Outcome<()>, message: &str) -> Outcome<()> {
     }
 }
 
+/// The `reasoning` object of Responses and Chat, read into fresh options:
+/// `effort` works like Chat's `reasoning_effort`.
+fn reasoning_object(body: &Value) -> Outcome<Reasoning> {
+    let mut options = Reasoning::default();
+    let Some(value) = non_null(body, "reasoning") else {
+        return Ok(options);
+    };
+    let Some(object) = value.as_object() else {
+        return invalid("'reasoning' must be an object");
+    };
+    for (key, value) in object.members() {
+        if key == "summary" {
+            continue; // Local reasoning is always sent.
+        }
+        if key != "effort" {
+            return invalid(concat(&["unsupported reasoning member: ", key])?);
+        }
+        if matches!(value, Value::Null) {
+            continue;
+        }
+        let Some(effort) = value.as_str() else {
+            return invalid("'reasoning.effort' must be a string");
+        };
+        assign_effort(&mut options, effort, true)?;
+    }
+    Ok(options)
+}
+
 /// `ParseReasoningOptions` (Chat).
 pub fn chat_options(body: &Value, options: &mut Reasoning) -> Outcome<()> {
     if let Some(thinking) = body.get("thinking") {
@@ -76,6 +105,14 @@ pub fn chat_options(body: &Value, options: &mut Reasoning) -> Outcome<()> {
         };
         or_message(assign_effort(options, effort, true), "'reasoning_effort' must be a string")?;
     }
+    let object = reasoning_object(body)?;
+    if let Some(enabled) = object.enabled {
+        assign_enabled(options, enabled)?;
+    }
+    if options.effort.is_some() && object.effort.is_some() && options.effort != object.effort {
+        return invalid("'reasoning_effort' and 'reasoning.effort' disagree");
+    }
+    options.effort = options.effort.or(object.effort);
     let Some(kwargs) = body.get("chat_template_kwargs") else {
         return Ok(());
     };
@@ -146,48 +183,11 @@ pub fn budget(body: &Value, options: &mut Reasoning) -> Outcome<()> {
     Ok(())
 }
 
-/// The Responses `reasoning` object, applied to the request's reasoning.
+/// The Responses `reasoning` object, applied over the server's defaults.
 pub fn responses(body: &Value, reasoning: &mut Reasoning) -> Outcome<()> {
-    let Some(value) = non_null(body, "reasoning") else {
-        return Ok(());
-    };
-    let Some(object) = value.as_object() else {
-        return Err(bad_request("invalid_reasoning", "'reasoning' must be an object"));
-    };
-    for (key, value) in object.members() {
-        if key == "summary" {
-            continue; // Local reasoning is always sent.
-        }
-        if key != "effort" {
-            return Err(bad_request(
-                "invalid_reasoning",
-                concat(&["unsupported reasoning member: ", key])?,
-            ));
-        }
-        if matches!(value, Value::Null) {
-            continue;
-        }
-        let mut options = Reasoning::default();
-        let result = match value.as_str() {
-            Some(effort) => assign_effort(&mut options, effort, true),
-            None => invalid(""),
-        };
-        if let Err(failure) = result {
-            let failure = match failure {
-                Failure::Invalid(error) if error.is_empty() => {
-                    Failure::Invalid("'reasoning.effort' must be a string".into())
-                }
-                other => other,
-            };
-            return Err(failure.with(400, "invalid_reasoning"));
-        }
-        if options.enabled.is_some() {
-            reasoning.enabled = options.enabled;
-        }
-        if options.effort.is_some() {
-            reasoning.effort = options.effort;
-        }
-    }
+    let options = reasoning_object(body).map_err(|f| f.with(400, "invalid_reasoning"))?;
+    reasoning.enabled = options.enabled.or(reasoning.enabled);
+    reasoning.effort = options.effort.or(reasoning.effort);
     Ok(())
 }
 
@@ -292,6 +292,113 @@ mod tests {
             decode(r#"{"reasoning_effort":7}"#),
             invalid("'reasoning_effort' must be a string")
         );
+    }
+
+    // The object alone selects what `reasoning_effort` alone does, and fails
+    // where it fails.
+    #[test]
+    fn the_chat_object_works_like_reasoning_effort() {
+        for effort in [
+            "none", "off", "minimal", "low", "medium", "high", "xhigh", "max", "extreme", "", "Low",
+        ] {
+            for rest in [
+                "",
+                r#","thinking":{"type":"enabled"}"#,
+                r#","thinking":{"type":"disabled"}"#,
+                r#","chat_template_kwargs":{"enable_thinking":true}"#,
+                r#","chat_template_kwargs":{"enable_thinking":false}"#,
+                r#","chat_template_kwargs":{"thinking_mode":"chat"}"#,
+                r#","chat_template_kwargs":{"reasoning_effort":"low"}"#,
+                r#","chat_template_kwargs":{"reasoning_effort":"none"}"#,
+                r#","reasoning_budget_tokens":5"#,
+            ] {
+                let flat = decode(&format!(r#"{{"reasoning_effort":"{effort}"{rest}}}"#));
+                let object = decode(&format!(r#"{{"reasoning":{{"effort":"{effort}"}}{rest}}}"#));
+                assert_eq!(object, flat, "{effort} {rest}");
+                let both = decode(&format!(
+                    r#"{{"reasoning":{{"effort":"{effort}"}},"reasoning_effort":"{effort}"{rest}}}"#
+                ));
+                assert_eq!(both, flat, "{effort} {rest}");
+            }
+        }
+    }
+
+    #[test]
+    fn both_chat_forms_must_agree() {
+        let both = |flat: &str, object: &str| {
+            decode(&format!(
+                r#"{{"reasoning_effort":"{flat}","reasoning":{{"effort":"{object}"}}}}"#
+            ))
+        };
+        assert_eq!(
+            both("high", "low"),
+            invalid("'reasoning_effort' and 'reasoning.effort' disagree")
+        );
+        let enabled = "reasoning controls disagree about whether thinking is enabled";
+        assert_eq!(both("none", "low"), invalid(enabled));
+        assert_eq!(both("low", "none"), invalid(enabled));
+        assert_eq!(both("off", "none").unwrap().enabled, Some(false));
+    }
+
+    #[test]
+    fn the_chat_object_takes_effort_and_summary() {
+        let unset = Reasoning::default();
+        for body in [
+            r#"{"reasoning":null}"#,
+            r#"{"reasoning":{}}"#,
+            r#"{"reasoning":{"effort":null}}"#,
+            r#"{"reasoning":{"summary":"auto"}}"#,
+        ] {
+            assert_eq!(decode(body), Ok(unset), "{body}");
+        }
+        // A null in one form leaves the other in effect.
+        for body in [
+            r#"{"reasoning":{"effort":null},"reasoning_effort":"low"}"#,
+            r#"{"reasoning":{"effort":"low"},"reasoning_effort":null}"#,
+        ] {
+            assert_eq!(decode(body).unwrap().effort, Some(host::EFFORT_LOW), "{body}");
+        }
+        for body in [r#"{"reasoning":"low"}"#, r#"{"reasoning":true}"#, r#"{"reasoning":[]}"#] {
+            assert_eq!(decode(body), invalid("'reasoning' must be an object"), "{body}");
+        }
+        assert_eq!(
+            decode(r#"{"reasoning":{"effort":1}}"#),
+            invalid("'reasoning.effort' must be a string")
+        );
+        assert_eq!(
+            decode(r#"{"reasoning":{"effort":"low","max_tokens":9}}"#),
+            invalid("unsupported reasoning member: max_tokens")
+        );
+    }
+
+    // Responses starts from the server's defaults, which its object replaces
+    // instead of conflicting with.
+    #[test]
+    fn the_responses_object_replaces_the_defaults() {
+        let read = |text: &str| {
+            let body = parse_value(text.as_bytes(), Limits::NONE).unwrap();
+            let mut options = Reasoning {
+                enabled: Some(true),
+                effort: Some(host::EFFORT_HIGH),
+                ..Reasoning::default()
+            };
+            responses(&body, &mut options).map(|()| (options.enabled, options.effort))
+        };
+        let high = Some(host::EFFORT_HIGH);
+        assert_eq!(read("{}"), Ok((Some(true), high)));
+        assert_eq!(read(r#"{"reasoning":{"effort":null}}"#), Ok((Some(true), high)));
+        assert_eq!(read(r#"{"reasoning":{"effort":"none"}}"#), Ok((Some(false), high)));
+        assert_eq!(
+            read(r#"{"reasoning":{"summary":1,"effort":"low"}}"#),
+            Ok((Some(true), Some(host::EFFORT_LOW)))
+        );
+        for (body, message) in [
+            (r#"{"reasoning":1}"#, "'reasoning' must be an object"),
+            (r#"{"reasoning":{"effort":1,"x":1}}"#, "'reasoning.effort' must be a string"),
+            (r#"{"reasoning":{"x":1,"effort":1}}"#, "unsupported reasoning member: x"),
+        ] {
+            assert_eq!(read(body), Err(bad_request("invalid_reasoning", message)), "{body}");
+        }
     }
 
     #[test]

@@ -23,8 +23,8 @@ print(reply.choices[0].message.content)
 
 Gufo ignores API keys. Text routes refuse fields they can't honor with 400
 instead of dropping them, except that Chat Completions ignores
-[`reasoning` and `include`](text.md#chat-completions). The other routes ignore
-fields they don't know, as llama.cpp and vLLM do.
+[`include`](text.md#chat-completions). The other routes ignore fields they
+don't know, as llama.cpp and vLLM do.
 [Two machines](../two-machines/README.md) can serve one model.
 
 ## Reference

@@ -19,9 +19,9 @@ Anthropic Messages, plain completions and the token tools.
 | `return_progress` | Prefill progress while streaming; see [progress](#prefill-progress). |
 | `tools`, `tool_choice`, `parallel_tool_calls`, `response_format` | See [tools and structured output](tools.md). |
 | `logprobs`, `top_logprobs` | See [log probabilities](#log-probabilities). |
-| `reasoning_effort`, `chat_template_kwargs`, `reasoning_budget_tokens` | See [reasoning](#reasoning). |
+| `reasoning_effort`, `reasoning`, `chat_template_kwargs`, `reasoning_budget_tokens` | See [reasoning](#reasoning). |
 | `lora` | Adapter selection; see [LoRA and steering](../lora.md). |
-| `reasoning`, `include` | Ignored. They belong to [Responses](#responses); set the effort here with `reasoning_effort`. |
+| `include` | Ignored. It belongs to [Responses](#responses). |
 
 `logprobs: false`, an empty `logit_bias`, `response_format: {"type":"text"}`
 and `modalities: ["text"]` are accepted. Token biases and audio output return
@@ -126,7 +126,7 @@ tools, `tool_choice` (`auto`, `any`, `tool`, `none`, with
 | Control | Chat Completions | Responses | Messages |
 | --- | --- | --- | --- |
 | Thinking off | `reasoning_effort: "none"` or `chat_template_kwargs.enable_thinking: false` | `reasoning.effort: "none"` | `thinking.type: "disabled"` |
-| Effort | `reasoning_effort` | `reasoning.effort` | `output_config.effort` |
+| Effort | `reasoning_effort` or `reasoning.effort` | `reasoning.effort` | `output_config.effort` |
 | Token budget | `reasoning_budget_tokens` | `reasoning_budget_tokens` | `thinking.budget_tokens` |
 
 Effort is `minimal`, `low`, `medium`, `high`, `xhigh` or `max`, an instruction
@@ -135,6 +135,10 @@ to the model rather than a limit. `--think`, `--reasoning-effort` and
 `0` ends reasoning at once; when it runs out, Gufo writes the model's
 end-of-thinking marker and the answer follows. The budget isn't taken out of
 `max_tokens`: leave room for the answer.
+
+Chat Completions accepts either spelling of the effort; a request with both must
+give the same one. In Chat Completions and Responses, `reasoning.summary` has no
+effect and any other member of `reasoning` returns 400.
 
 Chat Completions also accepts `thinking: {"type": "enabled"}`, the older
 `thinking_budget_tokens` and, for DeepSeek, `chat_template_kwargs.thinking_mode`.

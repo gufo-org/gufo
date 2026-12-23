@@ -467,6 +467,12 @@ Pi's native DeepSeek request shape is also accepted:
 }
 ```
 
+The `reasoning` object of the Responses API is accepted as well, with the same
+rules on both routes: `reasoning.effort` works like `reasoning_effort`,
+`reasoning.summary` is accepted without effect, and any other member, such as
+OpenRouter's `enabled`, `exclude` and `max_tokens`, returns `invalid_reasoning`.
+A Chat request may have both forms if they agree. `include` is ignored on Chat.
+
 `thinking.type` accepts `enabled` or `disabled`. DeepSeek also accepts
 `thinking_mode` (`thinking`, `chat`, or `auto`) in `chat_template_kwargs`.
 Conflicting controls return `invalid_reasoning`. In template kwargs,

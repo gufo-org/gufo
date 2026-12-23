@@ -590,6 +590,31 @@ const std::vector<Case>& ChatCases() {
        "enabled\",\"type\":\"invalid_request_error\",\"code\":\"invalid_"
        "reasoning\"}}\n"
        "log: model:m"},
+      {"chat: reasoning object over the defaults", ChatApi::kChat,
+       ThinkingServer(),
+       User(R"("hi")") + R"(,"reasoning":{"effort":"low","summary":"auto"}})",
+       "accepted model=m max=-\n"
+       "  user content=hi\n"
+       "  reasoning enabled=1 effort=1 preserve=0 budget=100\n"
+       "  sampling t=0.5\n"
+       "log: model:m"},
+      {"chat: thinking off in the reasoning object", ChatApi::kChat,
+       ThinkingServer(), User(R"("hi")") + R"(,"reasoning":{"effort":"none"}})",
+       "accepted model=m max=-\n"
+       "  user content=hi\n"
+       "  reasoning enabled=0 effort=3 preserve=0 budget=100\n"
+       "  sampling t=0.75\n"
+       "log: model:m"},
+      {"chat: conflicting reasoning object",
+       ChatApi::kChat,
+       {},
+       User(R"("hi")") +
+           R"(,"reasoning_effort":"high","reasoning":{"effort":"low"}})",
+       "rejected 400 Bad Request {\"error\":{\"message\":\"'reasoning_effort' "
+       "and 'reasoning.effort' "
+       "disagree\",\"type\":\"invalid_request_error\",\"code\":\"invalid_"
+       "reasoning\"}}\n"
+       "log: model:m"},
       {"chat: reasoning budget",
        ChatApi::kChat,
        {},
