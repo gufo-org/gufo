@@ -1,4 +1,5 @@
 #include "src/models/nemochonk_nano/hip/nemochonk_draft_head.hpp"
+#include "src/models/nemochonk_nano/hip/nemochonk_q6k.hpp"
 
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
@@ -59,6 +60,62 @@ __global__ __launch_bounds__(256) void BuildSignKernel(
     for (int i = 0; i < 32; ++i) {
       const int c = dims[w * 32 + i];
       const float v = static_cast<float>(q[c]) * __half2float(dr[c / 32]);
+      word |= (v >= 0.0f ? 1u : 0u) << i;
+      a += fabsf(v);
+    }
+    bits[static_cast<std::size_t>(w) * n + slot] = word;
+    sum += a;
+  }
+  sum = WaveSum(sum);
+  if (lane == 0)
+    scale[slot] = sum / static_cast<float>(kSignDims);
+}
+
+/// One thread per column (Q6_K).
+__global__ __launch_bounds__(256) void ColumnEnergyQ6Kernel(
+    const std::uint8_t* __restrict__ ql, const std::uint8_t* __restrict__ qh,
+    const std::int8_t* __restrict__ scales, const __half* __restrict__ d, int n,
+    int k, int ld_ql, float* __restrict__ energy, float* __restrict__ sum) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= k)
+    return;
+  const int k_qh = k / 4, k_sc = k / 16, k_sb = k / 256;
+  float e = 0.0f, m = 0.0f;
+  for (int row = 0; row < n; row += 16) {
+    const auto r = static_cast<std::size_t>(row);
+    const float v = Q6DequantElement(ql + r * ld_ql, qh + r * k_qh,
+                                     scales + r * k_sc, d + r * k_sb, i);
+    e = fmaf(v, v, e);
+    m += v;
+  }
+  energy[i] = e;
+  if (sum != nullptr)
+    sum[i] = m;
+}
+
+/// One wave per slot (Q6_K): lane l takes the row's words l, l + 32, ...
+__global__ __launch_bounds__(256) void BuildSignQ6Kernel(
+    const std::uint8_t* __restrict__ ql, const std::uint8_t* __restrict__ qh,
+    const std::int8_t* __restrict__ scales, const __half* __restrict__ d, int n,
+    int k, int ld_ql, const std::int32_t* __restrict__ dims,
+    std::uint32_t* __restrict__ bits, float* __restrict__ scale) {
+  const int lane = threadIdx.x % kWave;
+  const int slot = blockIdx.x * (blockDim.x / kWave) + threadIdx.x / kWave;
+  if (slot >= n)
+    return;
+  const int row = SignRow(slot, n);
+  const auto r = static_cast<std::size_t>(row);
+  const std::uint8_t* ql_r = ql + r * ld_ql;
+  const std::uint8_t* qh_r = qh + r * (k / 4);
+  const std::int8_t* sc_r = scales + r * (k / 16);
+  const __half* d_r = d + r * (k / 256);
+  float sum = 0.0f;
+  for (int w = lane; w < kSignDims / 32; w += kWave) {
+    std::uint32_t word = 0;
+    float a = 0.0f;
+    for (int i = 0; i < 32; ++i) {
+      const int c = dims[w * 32 + i];
+      const float v = Q6DequantElement(ql_r, qh_r, sc_r, d_r, c);
       word |= (v >= 0.0f ? 1u : 0u) << i;
       a += fabsf(v);
     }
@@ -233,6 +290,61 @@ __global__ __launch_bounds__(256) void GatherGemvQ8Kernel(
     y[j] = acc;
 }
 
+/// One wave per gathered Q6_K row; blockIdx.y picks the lane.
+__global__ __launch_bounds__(256) void GatherGemvQ6Kernel(
+    const std::uint8_t* __restrict__ ql, const std::uint8_t* __restrict__ qh,
+    const std::int8_t* __restrict__ scales, const __half* __restrict__ d, int k,
+    int ld_ql, const std::int32_t* __restrict__ rows, int m,
+    const float* __restrict__ x, int ldx, float* __restrict__ y) {
+  const int lane = threadIdx.x % kWave;
+  const int j = blockIdx.x * (blockDim.x / kWave) + threadIdx.x / kWave;
+  if (j >= m)
+    return;
+  rows += static_cast<std::size_t>(blockIdx.y) * m;
+  x += static_cast<std::size_t>(blockIdx.y) * ldx;
+  y += static_cast<std::size_t>(blockIdx.y) * m;
+  const auto row = static_cast<std::size_t>(rows[j]);
+  const int k_qh = k / 4, k_sc = k / 16, k_sb = k / 256;
+  const int lane_off = lane * 16;
+  const int ql_lane = Q6QlOffset16(lane_off);
+  const int qh_lane = Q6QhOffset16(lane_off);
+  const int ql_shift = Q6QlShift(lane_off);
+  const int qh_shift = Q6QhShift(lane_off);
+  float acc = 0.0f;
+  for (int off0 = 0; off0 < k; off0 += 512) {
+    const int off = off0 + lane_off;
+    if (off >= k)
+      break;
+    const uint4 ql4 = *reinterpret_cast<const uint4*>(
+        ql + row * ld_ql + (off0 >> 1) + ql_lane);
+    const uint4 qh4 = *reinterpret_cast<const uint4*>(
+        qh + row * k_qh + (off0 >> 2) + qh_lane);
+    const int4 q = Q6Unpack16(ql4, qh4, ql_shift, qh_shift);
+    const float scv =
+        __half2float(d[row * k_sb + (off >> 8)]) *
+        static_cast<float>(scales[row * k_sc + (off >> 4)]);
+    const float4* xp = reinterpret_cast<const float4*>(x + off);
+    const int words[4] = {q.x, q.y, q.z, q.w};
+    float s = 0.0f;
+#pragma unroll
+    for (int wi = 0; wi < 4; ++wi) {
+      const float4 xv = xp[wi];
+      const int word = words[wi];
+      s = fmaf(static_cast<float>(static_cast<std::int8_t>(word)), xv.x, s);
+      s = fmaf(static_cast<float>(static_cast<std::int8_t>(word >> 8)), xv.y,
+               s);
+      s = fmaf(static_cast<float>(static_cast<std::int8_t>(word >> 16)), xv.z,
+               s);
+      s = fmaf(static_cast<float>(static_cast<std::int8_t>(word >> 24)), xv.w,
+               s);
+    }
+    acc = fmaf(scv, s, acc);
+  }
+  acc = WaveSum(acc);
+  if (lane == 0)
+    y[j] = acc;
+}
+
 constexpr int kPickThreads = 1024;
 
 /// One block a lane: the argmax (lowest index on ties) and its softmax
@@ -313,11 +425,25 @@ void ColumnEnergy(hipStream_t s, const Q8Matrix& src, float* energy,
       src.qs, src.d, src.n, src.k, src.ldq, energy, sum);
 }
 
+void ColumnEnergy(hipStream_t s, const Q6Matrix& src, float* energy,
+                  float* sum) {
+  ColumnEnergyQ6Kernel<<<Blocks(src.k, 256), 256, 0, s>>>(
+      src.ql, src.qh, src.scales, src.d, src.n, src.k, src.ld_ql, energy, sum);
+}
+
 void BuildSignMatrix(hipStream_t s, const Q8Matrix& src,
                      const std::int32_t* dims, std::uint32_t* bits,
                      float* scale) {
   BuildSignKernel<<<Blocks(src.n, 256 / kWave), 256, 0, s>>>(
       src.qs, src.d, src.n, src.k, src.ldq, dims, bits, scale);
+}
+
+void BuildSignMatrix(hipStream_t s, const Q6Matrix& src,
+                     const std::int32_t* dims, std::uint32_t* bits,
+                     float* scale) {
+  BuildSignQ6Kernel<<<Blocks(src.n, 256 / kWave), 256, 0, s>>>(
+      src.ql, src.qh, src.scales, src.d, src.n, src.k, src.ld_ql, dims, bits,
+      scale);
 }
 
 int ChunkCount(int n) {
@@ -351,12 +477,27 @@ void GatherGemvQ8(hipStream_t s, const Q8Matrix& w, const std::int32_t* rows,
         w.qs, w.d, w.k, w.ldq, rows, m, x, 0, y);
 }
 
+void GatherGemvQ6(hipStream_t s, const Q6Matrix& w, const std::int32_t* rows,
+                  int m, const float* x, float* y) {
+  if (m > 0)
+    GatherGemvQ6Kernel<<<Blocks(m, 256 / kWave), 256, 0, s>>>(
+        w.ql, w.qh, w.scales, w.d, w.k, w.ld_ql, rows, m, x, 0, y);
+}
+
 void GatherGemvQ8Lanes(hipStream_t s, const Q8Matrix& w,
                        const std::int32_t* rows, int m, const float* x,
                        int ldx, int lanes, float* y) {
   if (m > 0 && lanes > 0)
     GatherGemvQ8Kernel<<<dim3(Blocks(m, 256 / kWave), lanes), 256, 0, s>>>(
         w.qs, w.d, w.k, w.ldq, rows, m, x, ldx, y);
+}
+
+void GatherGemvQ6Lanes(hipStream_t s, const Q6Matrix& w,
+                       const std::int32_t* rows, int m, const float* x,
+                       int ldx, int lanes, float* y) {
+  if (m > 0 && lanes > 0)
+    GatherGemvQ6Kernel<<<dim3(Blocks(m, 256 / kWave), lanes), 256, 0, s>>>(
+        w.ql, w.qh, w.scales, w.d, w.k, w.ld_ql, rows, m, x, ldx, y);
 }
 
 void ShortlistPick(hipStream_t s, const float* logits,

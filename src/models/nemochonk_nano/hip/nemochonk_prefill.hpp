@@ -123,6 +123,25 @@ void GemmQ8(hipStream_t s, const Q8Matrix& w, const float* x, int ldx,
 void GemmQ8(hipStream_t s, const Q8Matrix& w, const _Float16* x, int ldx,
             _Float16* y, int ldy, int rows, Epilogue ep);
 
+/// Q6_K counterparts of GemmQ8 / GemmQ8GdpConv (w.k a multiple of 256).
+void GemmQ6(hipStream_t s, const Q6Matrix& w, const float* x, int ldx, float* y,
+            int ldy, int rows, Epilogue ep,
+            ActPrecision p = ActPrecision::kF16);
+void GemmQ6(hipStream_t s, const Q6Matrix& w, const _Float16* x, int ldx,
+            float* y, int ldy, int rows, Epilogue ep);
+void GemmQ6(hipStream_t s, const Q6Matrix& w, const float* x, int ldx,
+            _Float16* y, int ldy, int rows);
+void GemmQ6(hipStream_t s, const Q6Matrix& w, const _Float16* x, int ldx,
+            _Float16* y, int ldy, int rows, Epilogue ep);
+void GemmQ6GdpConv(hipStream_t s, const Q6Matrix& w, const float* x, int ldx,
+                   float* proj, int ldp, const float* conv_w, float* hist,
+                   float* conv_out, int channels, int norm_channels, int rows,
+                   const RowCaptures* cap = nullptr);
+void GemmQ6GdpConv(hipStream_t s, const Q6Matrix& w, const _Float16* x, int ldx,
+                   float* proj, int ldp, const float* conv_w, float* hist,
+                   float* conv_out, int channels, int norm_channels, int rows,
+                   const RowCaptures* cap = nullptr);
+
 /// Tokens per MoE grouping pass: MoeUpGemm / MoeDownGemm calls of up to
 /// this many tokens read each expert's weights once.
 inline constexpr int kMoePassTokens = 32768;

@@ -20,15 +20,15 @@ namespace gufo::models::nemochonk {
 using Tensor = const core::GgufTensorInfo*;
 
 struct GdpWeights {
-  Tensor q, k, v, gate, out;  // Q8_0
-  Tensor alpha, beta;         // Q8_0
+  Tensor q, k, v, gate, out;  // Q8_0 or Q6_K (fused projection uniform)
+  Tensor alpha, beta;         // Q8_0 or Q6_K (same type as q/k/v/gate)
   Tensor conv;                // F32 [4, 16896]
   Tensor a, dt_bias, norm;    // F32
 };
 
 struct MqaWeights {
-  Tensor q, k, v, out;              // Q8_0
-  Tensor idx_k, idx_q_b;            // Q8_0
+  Tensor q, k, v, out;              // Q8_0 or Q6_K (q/k/v/idx_k uniform)
+  Tensor idx_k, idx_q_b;            // Q8_0 or Q6_K
   Tensor idx_k_norm, idx_k_norm_b;  // F32 [128]
   Tensor idx_q_norm, idx_q_norm_b;  // F32 [3072]
   Tensor idx_proj;                  // F32 [3072, 4]
@@ -37,15 +37,15 @@ struct MqaWeights {
 struct MoeWeights {
   Tensor router;                  // F32 [3072, 512]
   Tensor router_bias;             // F32 [512]
-  Tensor latent_down, latent_up;  // Q8_0
+  Tensor latent_down, latent_up;  // Q8_0 or Q6_K
   Tensor routed_norm;             // F32 [768]
   Tensor pre_exp_norm;            // F32 [3072]
   Tensor up_exps, down_exps;      // MXFP4
-  Tensor up_shexp, down_shexp;    // Q8_0
+  Tensor up_shexp, down_shexp;    // Q8_0 or Q6_K
 };
 
 struct DenseWeights {
-  Tensor up, down;  // Q8_0
+  Tensor up, down;  // Q8_0 or Q6_K
 };
 
 struct HcWeights {

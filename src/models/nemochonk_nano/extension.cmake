@@ -216,6 +216,20 @@ gufo_extension_target(
   LINK_LIBRARIES gufo_nemochonk_nano_hip hip::host
 )
 
+# GPU test: the Q6_K dense/head/prefill/screen kernels against CPU and GemvQ6
+# references. Random block_q6_K weights, no model.
+gufo_extension_target(
+  NAME nemochonk_nano_q6k_kernels_test
+  SOURCES tests/nemochonk_q6k_kernels_test.cpp
+  LINK_LIBRARIES gufo_nemochonk_nano_hip hip::host
+)
+if(TARGET nemochonk_nano_q6k_kernels_test)
+  add_test(NAME nemochonk_nano.q6k_kernels
+           COMMAND nemochonk_nano_q6k_kernels_test)
+  set_tests_properties(nemochonk_nano.q6k_kernels PROPERTIES
+    LABELS "gpu;hip;rdna35;nemochonk-nano;nemochonk-nano-gpu")
+endif()
+
 # GPU test: the streamed experts' kernels (GGUF layout through the expert
 # store's tables) against the resident repacked ones, bit for bit. Random
 # weights, no model.

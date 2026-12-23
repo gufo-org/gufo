@@ -7,6 +7,7 @@
 #include <stdexcept>
 
 #include "src/models/nemochonk_nano/hip/nemochonk_mega_misc.hpp"
+#include "src/models/nemochonk_nano/hip/nemochonk_q6k.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_waits.hpp"
 
 namespace gufo::models::nemochonk::hipk {
@@ -176,6 +177,32 @@ __global__ __launch_bounds__(256) void EmbedRowKernel(
       s[c * kRowDim + threadIdx.x + 256 * j] = v[j];
 }
 
+/// EmbedQ6Kernel at k = 3,072: threadIdx.x is element index within each of
+/// the 12 superblocks.
+__global__ __launch_bounds__(256) void EmbedRowQ6Kernel(
+    const std::uint8_t* __restrict__ ql, const std::uint8_t* __restrict__ qh,
+    const std::int8_t* __restrict__ scales, const __half* __restrict__ d,
+    int ld_ql, const std::int32_t* __restrict__ ids,
+    float* __restrict__ streams, int copies) {
+  const int t = blockIdx.x;
+  const std::size_t row = static_cast<std::size_t>(ids[t]);
+  const std::uint8_t* ql_row = ql + row * ld_ql;
+  const std::uint8_t* qh_row = qh + row * (kRowDim / 4);
+  const std::int8_t* sc_row = scales + row * (kRowDim / 16);
+  const __half* d_row = d + row * (kRowDim / 256);
+  float v[kRowPer];
+#pragma unroll
+  for (int j = 0; j < kRowPer; ++j) {
+    const int i = threadIdx.x + 256 * j;
+    v[j] = Q6DequantElement(ql_row, qh_row, sc_row, d_row, i);
+  }
+  float* s = streams + static_cast<std::size_t>(t) * copies * kRowDim;
+  for (int c = 0; c < copies; ++c)
+#pragma unroll
+    for (int j = 0; j < kRowPer; ++j)
+      s[c * kRowDim + threadIdx.x + 256 * j] = v[j];
+}
+
 // ---- MTP layer --------------------------------------------------------------
 
 constexpr int kMtpDim = 3072;
@@ -203,6 +230,41 @@ __global__ __launch_bounds__(256) void MtpInputKernel(
       const int i = threadIdx.x + 256 * j;
       xv[j] = __half2float(d[row * (kMtpDim / 32) + i / 32]) *
               static_cast<float>(qs[row * ldq + i]);
+      e[i] = xv[j];
+    }
+    RmsNormRegs<kMtpDim>(xv, enorm, eps, red,
+                         [&](int i, float v) { o[i] = v; });
+  } else {
+    LoadRow<kMtpDim>(h + static_cast<std::size_t>(t) * kMtpDim, xv);
+    RmsNormRegs<kMtpDim>(xv, hnorm, eps, red,
+                         [&](int i, float v) { o[kMtpDim + i] = v; });
+  }
+}
+
+/// MtpInputKernel for a Q6_K token_embd table.
+__global__ __launch_bounds__(256) void MtpInputQ6Kernel(
+    const std::uint8_t* __restrict__ ql, const std::uint8_t* __restrict__ qh,
+    const std::int8_t* __restrict__ scales, const __half* __restrict__ d,
+    int ld_ql, const std::int32_t* __restrict__ ids, float* __restrict__ emb,
+    const float* __restrict__ h, const float* __restrict__ enorm,
+    const float* __restrict__ hnorm, float* __restrict__ hid, int ld_hid,
+    float eps, MtpIds args) {
+  __shared__ float red[32];
+  const int t = blockIdx.y;
+  float* o = hid + static_cast<std::size_t>(t) * ld_hid;
+  float xv[kMtpPer];
+  if (blockIdx.x == 0) {
+    const std::size_t row =
+        static_cast<std::size_t>(ids != nullptr ? ids[t] : args.id[t]);
+    const std::uint8_t* ql_row = ql + row * ld_ql;
+    const std::uint8_t* qh_row = qh + row * (kMtpDim / 4);
+    const std::int8_t* sc_row = scales + row * (kMtpDim / 16);
+    const __half* d_row = d + row * (kMtpDim / 256);
+    float* e = emb + static_cast<std::size_t>(t) * kMtpDim;
+#pragma unroll
+    for (int j = 0; j < kMtpPer; ++j) {
+      const int i = threadIdx.x + 256 * j;
+      xv[j] = Q6DequantElement(ql_row, qh_row, sc_row, d_row, i);
       e[i] = xv[j];
     }
     RmsNormRegs<kMtpDim>(xv, enorm, eps, red,
@@ -1081,6 +1143,18 @@ bool EmbedRows(hipStream_t s, const std::int8_t* qs, const __half* d, int k,
   return true;
 }
 
+bool EmbedRowsQ6(hipStream_t s, const std::uint8_t* ql, const std::uint8_t* qh,
+                 const std::int8_t* scales, const __half* d, int k, int ld_ql,
+                 const std::int32_t* ids, int rows, float* streams,
+                 int copies) {
+  if (k != kRowDim)
+    return false;
+  if (rows > 0)
+    EmbedRowQ6Kernel<<<rows, 256, 0, s>>>(ql, qh, scales, d, ld_ql, ids,
+                                          streams, copies);
+  return true;
+}
+
 void MtpInput(hipStream_t s, const std::int8_t* qs, const __half* d, int k,
               int ldq, const std::int32_t* ids, int rows, float* emb,
               const float* h, const float* enorm, const float* hnorm,
@@ -1093,6 +1167,22 @@ void MtpInput(hipStream_t s, const std::int8_t* qs, const __half* d, int k,
     throw std::invalid_argument("nemochonk: MTP input ids");
   MtpInputKernel<<<dim3(2, rows), 256, 0, s>>>(qs, d, ldq, ids, emb, h, enorm,
                                                hnorm, hid, ld_hid, eps, args);
+}
+
+void MtpInputQ6(hipStream_t s, const std::uint8_t* ql, const std::uint8_t* qh,
+                const std::int8_t* scales, const __half* d, int k, int ld_ql,
+                const std::int32_t* ids, int rows, float* emb, const float* h,
+                const float* enorm, const float* hnorm, float* hid, int ld_hid,
+                float eps, const MtpIds& args) {
+  if (rows <= 0)
+    return;
+  if (k != kMtpDim)
+    throw std::invalid_argument("nemochonk: MTP input width");
+  if (ids == nullptr && rows > MtpIds::kMax)
+    throw std::invalid_argument("nemochonk: MTP input ids");
+  MtpInputQ6Kernel<<<dim3(2, rows), 256, 0, s>>>(
+      ql, qh, scales, d, ld_ql, ids, emb, h, enorm, hnorm, hid, ld_hid, eps,
+      args);
 }
 
 void MtpResidualNorm(hipStream_t s, const float* mx, const float* upd,

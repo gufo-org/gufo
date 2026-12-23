@@ -89,11 +89,17 @@ constexpr int kLdGdp = hipk::ActStride(Config::kGdpInner);  // GDP o
 constexpr std::size_t kPrefetchInputBytes = std::size_t{4} << 20;
 constexpr std::size_t kPrefetchTailBytes = std::size_t{8} << 20;
 
-void AddHead(hipk::PrefetchRanges& p, const hipk::Q8Matrix& w,
+void AddHead(hipk::PrefetchRanges& p, const hipk::QuantMatrix& w,
              std::size_t bytes) {
-  p.data[p.n] = w.qs;
-  p.bytes[p.n++] = std::min(
-      bytes, static_cast<std::size_t>(w.n) * static_cast<std::size_t>(w.ldq));
+  if (w.is_q6) {
+    p.data[p.n] = w.q6.ql;
+    p.bytes[p.n++] = std::min(bytes, static_cast<std::size_t>(w.q6.n) *
+                                         static_cast<std::size_t>(w.q6.ld_ql));
+    return;
+  }
+  p.data[p.n] = w.q8.qs;
+  p.bytes[p.n++] = std::min(bytes, static_cast<std::size_t>(w.q8.n) *
+                                       static_cast<std::size_t>(w.q8.ldq));
 }
 
 /// Activations of the prompt passes' matrix-core kernels.
@@ -166,22 +172,119 @@ constexpr std::uint32_t BlockSite(int layer, LoraSlot slot) {
                    : LoraSite(static_cast<std::uint32_t>(layer), slot);
 }
 
+void GemvQuant(hipStream_t st, const hipk::QuantMatrix& w, const float* x,
+               int ldx, float* y, int ldy, int rows, hipk::Epilogue ep) {
+  if (w.is_q6)
+    hipk::GemvQ6(st, w.q6, x, ldx, y, ldy, rows, ep);
+  else
+    hipk::GemvQ8(st, w.q8, x, ldx, y, ldy, rows, ep);
+}
+
+void GemmQuant(hipStream_t st, const hipk::QuantMatrix& w, const float* x,
+               int ldx, float* y, int ldy, int rows, hipk::Epilogue ep,
+               hipk::ActPrecision p = hipk::ActPrecision::kF16) {
+  if (w.is_q6)
+    hipk::GemmQ6(st, w.q6, x, ldx, y, ldy, rows, ep, p);
+  else
+    hipk::GemmQ8(st, w.q8, x, ldx, y, ldy, rows, ep, p);
+}
+
+void GemmQuant(hipStream_t st, const hipk::QuantMatrix& w, const _Float16* x,
+               int ldx, float* y, int ldy, int rows, hipk::Epilogue ep) {
+  if (w.is_q6)
+    hipk::GemmQ6(st, w.q6, x, ldx, y, ldy, rows, ep);
+  else
+    hipk::GemmQ8(st, w.q8, x, ldx, y, ldy, rows, ep);
+}
+
+void GemmQuant(hipStream_t st, const hipk::QuantMatrix& w, const float* x,
+               int ldx, _Float16* y, int ldy, int rows) {
+  if (w.is_q6)
+    hipk::GemmQ6(st, w.q6, x, ldx, y, ldy, rows);
+  else
+    hipk::GemmQ8(st, w.q8, x, ldx, y, ldy, rows);
+}
+
+void GemmQuant(hipStream_t st, const hipk::QuantMatrix& w, const _Float16* x,
+               int ldx, _Float16* y, int ldy, int rows, hipk::Epilogue ep) {
+  if (w.is_q6)
+    hipk::GemmQ6(st, w.q6, x, ldx, y, ldy, rows, ep);
+  else
+    hipk::GemmQ8(st, w.q8, x, ldx, y, ldy, rows, ep);
+}
+
+void GemmQuantGdpConv(hipStream_t st, const hipk::QuantMatrix& w,
+                      const float* x, int ldx, float* proj, int ldp,
+                      const float* conv_w, float* hist, float* conv_out,
+                      int channels, int norm_channels, int rows,
+                      const hipk::RowCaptures* cap = nullptr) {
+  if (w.is_q6)
+    hipk::GemmQ6GdpConv(st, w.q6, x, ldx, proj, ldp, conv_w, hist, conv_out,
+                        channels, norm_channels, rows, cap);
+  else
+    hipk::GemmQ8GdpConv(st, w.q8, x, ldx, proj, ldp, conv_w, hist, conv_out,
+                        channels, norm_channels, rows, cap);
+}
+
+void GemmQuantGdpConv(hipStream_t st, const hipk::QuantMatrix& w,
+                      const _Float16* x, int ldx, float* proj, int ldp,
+                      const float* conv_w, float* hist, float* conv_out,
+                      int channels, int norm_channels, int rows,
+                      const hipk::RowCaptures* cap = nullptr) {
+  if (w.is_q6)
+    hipk::GemmQ6GdpConv(st, w.q6, x, ldx, proj, ldp, conv_w, hist, conv_out,
+                        channels, norm_channels, rows, cap);
+  else
+    hipk::GemmQ8GdpConv(st, w.q8, x, ldx, proj, ldp, conv_w, hist, conv_out,
+                        channels, norm_channels, rows, cap);
+}
+
+void EmbedQuant(hipStream_t st, const hipk::QuantMatrix& w,
+                const std::int32_t* ids, int rows, float* streams,
+                int copies = 3) {
+  if (w.is_q6)
+    hipk::EmbedQ6(st, w.q6, ids, rows, streams, copies);
+  else
+    hipk::EmbedQ8(st, w.q8, ids, rows, streams, copies);
+}
+
+void MtpInputQuant(hipStream_t st, const hipk::QuantMatrix& w,
+                   const std::int32_t* ids, int rows, float* emb,
+                   const float* h, const float* enorm, const float* hnorm,
+                   float* hid, int ld_hid, float eps,
+                   const hipk::MtpIds& args = {}) {
+  if (w.is_q6)
+    hipk::MtpInputQ6(st, w.q6.ql, w.q6.qh, w.q6.scales, w.q6.d, w.q6.k,
+                     w.q6.ld_ql, ids, rows, emb, h, enorm, hnorm, hid, ld_hid,
+                     eps, args);
+  else
+    hipk::MtpInput(st, w.q8.qs, w.q8.d, w.q8.k, w.q8.ldq, ids, rows, emb, h,
+                   enorm, hnorm, hid, ld_hid, eps, args);
+}
+
 /// A prompt pass's relu2 FFN pair on F16 x: up writes hid as F16, which the
 /// down GEMM rounds its input to anyway (the same values, half the hid
 /// traffic, and the down's 192-token F16-x tile).
-void UpDownF16(hipStream_t st, const hipk::Q8Matrix& up,
-               const hipk::Q8Matrix& down, const float* x, float* hid, float* y,
-               int rows) {
+void UpDownF16(hipStream_t st, const hipk::QuantMatrix& up,
+               const hipk::QuantMatrix& down, const float* x, float* hid,
+               float* y, int rows) {
   _Float16* h16 = reinterpret_cast<_Float16*>(hid);
-  hipk::GemmQ8(st, up, reinterpret_cast<const _Float16*>(x), kLdE, h16, kLdHid,
-               rows, hipk::Epilogue::kRelu2);
-  hipk::GemmQ8(st, down, h16, kLdHid, y, kLdU, rows, hipk::Epilogue::kStore);
+  GemmQuant(st, up, reinterpret_cast<const _Float16*>(x), kLdE, h16, kLdHid,
+            rows, hipk::Epilogue::kRelu2);
+  GemmQuant(st, down, h16, kLdHid, y, kLdU, rows, hipk::Epilogue::kStore);
 }
 
 std::size_t Q8Bytes(std::size_t n, std::size_t k) {
   const std::size_t ldq =
       static_cast<std::size_t>(hipk::Q8RowStride(static_cast<int>(k)));
   return Up(n * ldq) + Up(n * k / 32 * sizeof(__half));
+}
+
+std::size_t Q6Bytes(std::size_t n, std::size_t k) {
+  const std::size_t ld_ql =
+      static_cast<std::size_t>(hipk::Q6RowStride(static_cast<int>(k)));
+  return Up(n * ld_ql) + Up(n * (k / 4)) + Up(n * (k / 16)) +
+         Up(n * (k / 256) * sizeof(__half));
 }
 
 /// The device layout of the weights: sizes first (to place them once with
@@ -212,6 +315,26 @@ public:
     m.ldq = hipk::Q8RowStride(m.k);
     m.qs = &kPlanned;
     return m;
+  }
+  hipk::Q6Matrix PlanQ6(std::size_t n, std::size_t k) {
+    static constexpr std::uint8_t kPlannedQ6{};
+    total_ += Q6Bytes(n, k);
+    hipk::Q6Matrix m;
+    m.n = static_cast<int>(n);
+    m.k = static_cast<int>(k);
+    m.ld_ql = hipk::Q6RowStride(m.k);
+    m.ql = &kPlannedQ6;
+    return m;
+  }
+  hipk::QuantMatrix PlanQuant(std::size_t n, std::size_t k,
+                              core::GgmlType type) {
+    if (type == core::GgmlType::kQ6_K)
+      return {{}, PlanQ6(n, k), true};
+    return {PlanQ8(n, k), {}, false};
+  }
+  hipk::QuantMatrix PlanQuant(Tensor t) {
+    return PlanQuant(t->ElementCount() / t->dimensions[0], t->dimensions[0],
+                     t->type);
   }
   void PlanBytes(std::size_t bytes) { total_ += Up(bytes); }
   [[nodiscard]] std::size_t total() const { return total_; }
@@ -264,6 +387,44 @@ public:
     auto m = NewQ8(n, k);
     AddQ8Rows(m, 0, t);
     return m;
+  }
+  /// A Q6_K matrix of `n` rows of `k` whose parts are filled by AddQ6Rows.
+  hipk::Q6Matrix NewQ6(int n, int k) {
+    hipk::Q6Matrix m;
+    m.n = n;
+    m.k = k;
+    m.ld_ql = hipk::Q6RowStride(k);
+    const auto rn = static_cast<std::size_t>(n);
+    m.ql = static_cast<std::uint8_t*>(Take(rn * m.ld_ql));
+    m.qh = static_cast<std::uint8_t*>(Take(rn * (k / 4)));
+    m.scales = static_cast<std::int8_t*>(Take(rn * (k / 16)));
+    m.d = static_cast<__half*>(Take(rn * (k / 256) * sizeof(__half)));
+    return m;
+  }
+  /// Rows [row0, row0 + rows of t) of `m` from Q6_K tensor `t`.
+  void AddQ6Rows(const hipk::Q6Matrix& m, int row0, Tensor t) {
+    const std::size_t blocks = t->size_bytes / 210;
+    const auto r = static_cast<std::size_t>(row0);
+    auto* ql = const_cast<std::uint8_t*>(m.ql) + r * m.ld_ql;
+    auto* qh = const_cast<std::uint8_t*>(m.qh) + r * (m.k / 4);
+    auto* scales = const_cast<std::int8_t*>(m.scales) + r * (m.k / 16);
+    auto* d = const_cast<__half*>(m.d) + r * (m.k / 256);
+    const int k = m.k, ld_ql = m.ld_ql;
+    Stage(t, [=, this](const void* raw) {
+      hipk::RepackQ6(s_, raw, ql, qh, scales, d, blocks, k, ld_ql);
+    });
+  }
+  hipk::Q6Matrix Q6(Tensor t) {
+    const int k = static_cast<int>(t->dimensions[0]);
+    const int n = static_cast<int>(t->ElementCount() / t->dimensions[0]);
+    auto m = NewQ6(n, k);
+    AddQ6Rows(m, 0, t);
+    return m;
+  }
+  hipk::QuantMatrix Quant(Tensor t) {
+    if (t->type == core::GgmlType::kQ6_K)
+      return {{}, Q6(t), true};
+    return {Q8(t), {}, false};
   }
   hipk::Mxfp4Experts Mxfp4(Tensor t, bool pairs) {
     hipk::Mxfp4Experts m;
@@ -416,25 +577,35 @@ void LoadBlock(WeightLoader& L, const BlockWeights& w, bool plan,
     }
     return L.F32(t);
   };
-  auto q8 = [&](Tensor t) -> hipk::Q8Matrix {
+  auto quant = [&](Tensor t) -> hipk::QuantMatrix {
     if (plan)
-      return L.PlanQ8(t->ElementCount() / t->dimensions[0], t->dimensions[0]);
-    return L.Q8(t);
+      return L.PlanQuant(t);
+    return L.Quant(t);
   };
   auto fused = [&](std::initializer_list<Tensor> parts,
-                   int k) -> hipk::Q8Matrix {
+                   int k) -> hipk::QuantMatrix {
+    const core::GgmlType type = (*parts.begin())->type;
     int n = 0;
     for (auto t : parts)
       n += static_cast<int>(t->ElementCount() / t->dimensions[0]);
     if (plan)
-      return L.PlanQ8(n, k);
+      return L.PlanQuant(n, k, type);
+    if (type == core::GgmlType::kQ6_K) {
+      auto m = L.NewQ6(n, k);
+      int row = 0;
+      for (auto t : parts) {
+        L.AddQ6Rows(m, row, t);
+        row += static_cast<int>(t->ElementCount() / t->dimensions[0]);
+      }
+      return {{}, m, true};
+    }
     auto m = L.NewQ8(n, k);
     int row = 0;
     for (auto t : parts) {
       L.AddQ8Rows(m, row, t);
       row += static_cast<int>(t->ElementCount() / t->dimensions[0]);
     }
-    return m;
+    return {m, {}, false};
   };
   // Down experts paired: decode reads only the pairs of nonzero inputs.
   auto mx = [&](Tensor t, bool pairs) -> hipk::Mxfp4Experts {
@@ -468,7 +639,7 @@ void LoadBlock(WeightLoader& L, const BlockWeights& w, bool plan,
   if (w.kind.mixer == Mixer::kGdp) {
     const auto& g = w.gdp;
     d.gdp_proj = fused({g.q, g.k, g.v, g.gate, g.alpha, g.beta}, C::kEmbd);
-    d.gdp_out = q8(g.out);
+    d.gdp_out = quant(g.out);
     d.gdp_conv = f32(g.conv);
     d.gdp_a = f32(g.a);
     d.gdp_dt_bias = f32(g.dt_bias);
@@ -476,8 +647,8 @@ void LoadBlock(WeightLoader& L, const BlockWeights& w, bool plan,
   } else {
     const auto& m = w.mqa;
     d.mqa_proj = fused({m.q, m.k, m.v, m.idx_k}, C::kEmbd);
-    d.mqa_out = q8(m.out);
-    d.idx_q_b = q8(m.idx_q_b);
+    d.mqa_out = quant(m.out);
+    d.idx_q_b = quant(m.idx_q_b);
     d.idx_k_norm = f32(m.idx_k_norm);
     d.idx_k_norm_b = f32(m.idx_k_norm_b);
     d.idx_q_norm = f32(m.idx_q_norm);
@@ -491,8 +662,8 @@ void LoadBlock(WeightLoader& L, const BlockWeights& w, bool plan,
   d.hc_ffn_write = f32(w.hc_ffn.write);
   d.hc_ffn_mix = f32(w.hc_ffn.mix);
   if (w.kind.ffn == Ffn::kDense) {
-    d.dense_up = q8(w.dense.up);
-    d.dense_down = q8(w.dense.down);
+    d.dense_up = quant(w.dense.up);
+    d.dense_down = quant(w.dense.down);
     return;
   }
   const auto& m = w.moe;
@@ -500,13 +671,13 @@ void LoadBlock(WeightLoader& L, const BlockWeights& w, bool plan,
   d.pre_exp_norm = f32(m.pre_exp_norm);
   d.router = dense(m.router);
   d.router_bias = f32(m.router_bias);
-  d.latent_down = q8(m.latent_down);
-  d.latent_up = q8(m.latent_up);
+  d.latent_down = quant(m.latent_down);
+  d.latent_up = quant(m.latent_up);
   d.routed_norm = f32(m.routed_norm);
   d.up_exps = mx(m.up_exps, false);
   d.down_exps = mx(m.down_exps, true);
-  d.up_shexp = q8(m.up_shexp);
-  d.down_shexp = q8(m.down_shexp);
+  d.up_shexp = quant(m.up_shexp);
+  d.down_shexp = quant(m.down_shexp);
 }
 
 /// `count` elements from `sink`, which the engine frees; null when counting.
@@ -522,13 +693,14 @@ constexpr std::size_t kScreenInputBytes = Config::kEmbd * sizeof(float);
 constexpr auto kSignWords =
     static_cast<std::size_t>(Config::kVocab) * (hipk::kSignDims / 32);
 
-/// The down matrix of a relu2 FFN, which decode reads by columns; null in a
-/// block without one.
+/// The down matrix of a relu2 FFN, which decode reads by columns (Q8_0 only);
+/// null in a block without one or when quantized as Q6_K.
 const hipk::Q8Matrix* Relu2Down(const DeviceBlock& b) {
-  const hipk::Q8Matrix* down = b.kind.ffn == Ffn::kMoe     ? &b.down_shexp
-                               : b.kind.ffn == Ffn::kDense ? &b.dense_down
+  const hipk::QuantMatrix* down = b.kind.ffn == Ffn::kMoe     ? &b.down_shexp
+                                  : b.kind.ffn == Ffn::kDense ? &b.dense_down
+                                                              : nullptr;
+  return down != nullptr && !down->empty() && !down->is_q6 ? &down->q8
                                                            : nullptr;
-  return down != nullptr && down->qs != nullptr ? down : nullptr;
 }
 
 /// Scales of `w` in the GEMMs' order (hipk::ChunkQ8Scales).
@@ -999,8 +1171,8 @@ std::unique_ptr<Engine> Engine::Load(
     const auto plan = [&](WeightLoader& P, bool stream) {
       for (std::size_t i = 0; i < w.blocks.size(); ++i)
         LoadBlock(P, w.blocks[i], true, &e->blocks_[i], stream);
-      P.PlanQ8(Config::kVocab, Config::kEmbd);  // token_embd
-      P.PlanQ8(Config::kVocab, Config::kEmbd);  // output
+      (void)P.PlanQuant(w.token_embd);  // token_embd
+      (void)P.PlanQuant(w.output);      // output
       P.PlanBytes(Bytes(w.output_norm));
       P.PlanBytes(Bytes(w.hc_head_read));
     };
@@ -1046,8 +1218,7 @@ std::unique_ptr<Engine> Engine::Load(
       WeightLoader& M = mtp_loader.emplace(*e->mtp_reader_, e->stream_);
       const Tensor eh = mtp->eh_proj;
       LoadBlock(M, mtp->block, true, &e->mtp_block_);
-      e->mtp_eh_proj_ =
-          M.PlanQ8(eh->ElementCount() / eh->dimensions[0], eh->dimensions[0]);
+      e->mtp_eh_proj_ = M.PlanQuant(eh);
       M.PlanBytes(Bytes(mtp->enorm));
       M.PlanBytes(Bytes(mtp->hnorm));
       M.PlanBytes(Bytes(mtp->shared_head_norm));
@@ -1068,8 +1239,8 @@ std::unique_ptr<Engine> Engine::Load(
       if (stream && b.kind.ffn == Ffn::kMoe)
         b.moe_layer = e->moe_layers_++;
     }
-    e->token_embd_ = L.Q8(w.token_embd);
-    e->output_ = L.Q8(w.output);
+    e->token_embd_ = L.Quant(w.token_embd);
+    e->output_ = L.Quant(w.output);
     e->output_norm_ = L.F32(w.output_norm);
     e->hc_head_read_ = L.F32(w.hc_head_read);
     L.Finish();
@@ -1097,7 +1268,7 @@ std::unique_ptr<Engine> Engine::Load(
       M.Begin(e->mtp_arena_);
       e->mtp_block_ = {};
       LoadBlock(M, mtp->block, false, &e->mtp_block_);
-      e->mtp_eh_proj_ = M.Q8(mtp->eh_proj);
+      e->mtp_eh_proj_ = M.Quant(mtp->eh_proj);
       e->mtp_enorm_ = M.F32(mtp->enorm);
       e->mtp_hnorm_ = M.F32(mtp->hnorm);
       e->mtp_head_norm_ = M.F32(mtp->shared_head_norm);
@@ -1110,9 +1281,10 @@ std::unique_ptr<Engine> Engine::Load(
     // Decode reads the scales of its wide matrices with their rows. Before the
     // buffers: a matrix whose scales do not fit keeps a second copy of them.
     for (auto& b : e->blocks_)
-      for (hipk::Q8Matrix* w :
+      for (hipk::QuantMatrix* w :
            {&b.gdp_proj, &b.mqa_proj, &b.dense_up, &b.up_shexp, &b.latent_down})
-        w->tail = hipk::PackQ8Tails(e->stream_, *w);
+        if (!w->is_q6)
+          w->q8.tail = hipk::PackQ8Tails(e->stream_, w->q8);
     std::vector<void*> none;
     hip::AllocatingSink sink(none, e->host_storage_, &why);
     e->TakeBuffers(sink, stream);
@@ -1177,14 +1349,14 @@ std::unique_ptr<Engine> Engine::Load(
 template<class F>
 void Engine::ForChunkedScales(F&& visit) {
   for (auto& b : blocks_)
-    for (hipk::Q8Matrix* w :
+    for (hipk::QuantMatrix* w :
          {&b.gdp_proj, &b.gdp_out, &b.mqa_proj, &b.mqa_out, &b.idx_q_b,
           &b.dense_up, &b.dense_down, &b.up_shexp, &b.down_shexp,
           &b.latent_down, &b.latent_up})
-      if (w->qs != nullptr)
-        visit(*w);
-  if (mtp_eh_proj_.qs != nullptr)
-    visit(mtp_eh_proj_);
+      if (!w->is_q6 && w->q8.qs != nullptr)
+        visit(w->q8);
+  if (!mtp_eh_proj_.is_q6 && mtp_eh_proj_.q8.qs != nullptr)
+    visit(mtp_eh_proj_.q8);
 }
 
 void Engine::TakeBuffers(hip::BufferSink& sink, bool stream,
@@ -1365,9 +1537,10 @@ Engine::Need Engine::Count(std::size_t weights, std::size_t mtp_weights,
   counter.mtp_loaded_ = mtp_weights != 0;
   // The scales of the released weights all have a code; the load finds out.
   for (auto& b : counter.blocks_)
-    for (hipk::Q8Matrix* w :
+    for (hipk::QuantMatrix* w :
          {&b.gdp_proj, &b.mqa_proj, &b.dense_up, &b.up_shexp, &b.latent_down})
-      w->tail = hipk::HasQ8TailRoom(*w);
+      if (!w->is_q6)
+        w->q8.tail = hipk::HasQ8TailRoom(w->q8);
   hip::CountingSink sink;
   counter.TakeBuffers(sink, stream, &sink);
 
@@ -1401,7 +1574,10 @@ void Engine::BuildSignHead() {
   // columns (1 bit a weight) and rescore the best kShortlist rows in Q8; every
   // draft is still verified against the whole Q8 head.
   std::vector<float> energy(C::kEmbd);
-  hipk::ColumnEnergy(stream_, output_, mtp_hidden_);
+  if (output_.is_q6)
+    hipk::ColumnEnergy(stream_, output_.q6, mtp_hidden_);
+  else
+    hipk::ColumnEnergy(stream_, output_.q8, mtp_hidden_);
   Check(
       hipMemcpyAsync(energy.data(), mtp_hidden_, energy.size() * sizeof(float),
                      hipMemcpyDeviceToHost, stream_),
@@ -1418,7 +1594,12 @@ void Engine::BuildSignHead() {
                        hipMemcpyHostToDevice, stream_),
         "sign head");
   Check(hipStreamSynchronize(stream_), "sign head");
-  hipk::BuildSignMatrix(stream_, output_, sign_dims_, sign_bits_, sign_scale_);
+  if (output_.is_q6)
+    hipk::BuildSignMatrix(stream_, output_.q6, sign_dims_, sign_bits_,
+                          sign_scale_);
+  else
+    hipk::BuildSignMatrix(stream_, output_.q8, sign_dims_, sign_bits_,
+                          sign_scale_);
   sign_head_ = {sign_bits_, sign_scale_, sign_dims_,
                 static_cast<int>(C::kVocab)};
   Check(hipStreamSynchronize(stream_), "sign head");
@@ -1438,7 +1619,10 @@ void Engine::BuildScreenHead() {
       {662, 3.18F},  {2186, 3.06F}, {466, 2.90F},  {1721, 2.77F}};
   std::vector<float> column(C::kEmbd), gain(C::kEmbd), mean(C::kEmbd);
   auto* energy = static_cast<float*>(screen_scratch_);
-  hipk::ColumnEnergy(stream_, output_, energy, energy + C::kEmbd);
+  if (output_.is_q6)
+    hipk::ColumnEnergy(stream_, output_.q6, energy, energy + C::kEmbd);
+  else
+    hipk::ColumnEnergy(stream_, output_.q8, energy, energy + C::kEmbd);
   Check(hipMemcpyAsync(column.data(), energy, C::kEmbd * sizeof(float),
                        hipMemcpyDeviceToHost, stream_),
         "screen head");
@@ -1466,8 +1650,11 @@ void Engine::BuildScreenHead() {
             : 1.0F;
   for (std::size_t i = 0; i < C::kEmbd; ++i)
     mean[i] *= column[i];
-  screen_head_ = hipk::BuildScreen(stream_, output_, column.data(), mean.data(),
-                                   screen_sketch_);
+  screen_head_ = output_.is_q6
+                     ? hipk::BuildScreen(stream_, output_.q6, column.data(),
+                                         mean.data(), screen_sketch_)
+                     : hipk::BuildScreen(stream_, output_.q8, column.data(),
+                                         mean.data(), screen_sketch_);
   Check(hipStreamSynchronize(stream_), "screen head");
 }
 
@@ -1640,12 +1827,12 @@ void Engine::CheckMoeFold(DeviceBlock& b) const {
       hipk::Mxfp4ScaleRange(stream_, b.down_exps, experts).FoldExact();
 }
 
-void Engine::Mm(Scratch& sc, const hipk::Q8Matrix& w, const float* x, int ldx,
-                float* y, int ldy, int rows, hipk::Epilogue ep) {
+void Engine::Mm(Scratch& sc, const hipk::QuantMatrix& w, const float* x,
+                int ldx, float* y, int ldy, int rows, hipk::Epilogue ep) {
   if (sc.prefill)
-    hipk::GemmQ8(stream_, w, x, ldx, y, ldy, rows, ep, kPrefillPrecision);
+    GemmQuant(stream_, w, x, ldx, y, ldy, rows, ep, kPrefillPrecision);
   else
-    hipk::GemvQ8(stream_, w, x, ldx, y, ldy, rows, ep);
+    GemvQuant(stream_, w, x, ldx, y, ldy, rows, ep);
 }
 
 bool Engine::SiteUpdated(const hip::DeviceLoraPlan* plan, std::uint32_t site) {
@@ -1749,21 +1936,21 @@ void Engine::FfnPair(Scratch& sc, const DeviceBlock& b, const float* x,
   }
   const auto ep = update_up ? hipk::Epilogue::kStore : hipk::Epilogue::kRelu2;
   if (x_f16)
-    hipk::GemmQ8(st, up, reinterpret_cast<const _Float16*>(x), kLdE, sc.hid,
-                 kLdHid, rows, ep);
+    GemmQuant(st, up, reinterpret_cast<const _Float16*>(x), kLdE, sc.hid,
+              kLdHid, rows, ep);
   else if (sc.prefill)
-    hipk::GemmQ8(st, up, x, kLdE, sc.hid, kLdHid, rows, ep, kPrefillPrecision);
+    GemmQuant(st, up, x, kLdE, sc.hid, kLdHid, rows, ep, kPrefillPrecision);
   else
-    hipk::GemvQ8(st, up, x, kLdE, sc.hid, kLdHid, rows, ep);
+    GemvQuant(st, up, x, kLdE, sc.hid, kLdHid, rows, ep);
   if (update_up) {
     ApplyLora(sc, lora, up_site, x, x_f16, kLdE, sc.hid, kLdHid, rows, st);
-    ApplyRelu2(sc.hid, kLdHid, up.n, rows, st);
+    ApplyRelu2(sc.hid, kLdHid, up.n(), rows, st);
   }
   if (sc.prefill) {
-    hipk::GemmQ8(st, down, sc.hid, kLdHid, sc.upd, kLdU, rows,
-                 hipk::Epilogue::kStore, kPrefillPrecision);
-  } else if (b.down_col.qs != nullptr && rows <= hipk::kColGemvTokens &&
-             b.down_col.n == down.n) {
+    GemmQuant(st, down, sc.hid, kLdHid, sc.upd, kLdU, rows,
+              hipk::Epilogue::kStore, kPrefillPrecision);
+  } else if (!down.is_q6 && b.down_col.qs != nullptr &&
+             rows <= hipk::kColGemvTokens && b.down_col.n == down.n()) {
     unsigned* const done =
         side_concurrent_ && st == stream_ ? down_done_ : nullptr;
     const unsigned blocks = hipk::ColGemvQ8(
@@ -1771,8 +1958,8 @@ void Engine::FfnPair(Scratch& sc, const DeviceBlock& b, const float* x,
     if (done != nullptr)
       down_queued_ += blocks;
   } else {
-    hipk::GemvQ8(st, down, sc.hid, kLdHid, sc.upd, kLdU, rows,
-                 hipk::Epilogue::kStore);
+    GemvQuant(st, down, sc.hid, kLdHid, sc.upd, kLdU, rows,
+              hipk::Epilogue::kStore);
   }
   ApplyLora(sc, lora, down_site, sc.hid, false, kLdHid, sc.upd, kLdU, rows, st);
 }
@@ -1813,26 +2000,31 @@ Engine::HeadCheck Engine::Head(Scratch& sc, const float* x, float* logits,
   }
   if (screened) {
     static_assert(kMaxBatchRows <= hipk::kScreenRows);
-    hipk::ScreenHead(stream_, output_, screen_head_, x, Config::kEmbd, logits,
-                     Config::kVocab, rows, screen_scratch_, *screen,
-                     update_out ? head_update_ : nullptr);
+    if (output_.is_q6)
+      hipk::ScreenHead(stream_, output_.q6, screen_head_, x, Config::kEmbd,
+                       logits, Config::kVocab, rows, screen_scratch_, *screen,
+                       update_out ? head_update_ : nullptr);
+    else
+      hipk::ScreenHead(stream_, output_.q8, screen_head_, x, Config::kEmbd,
+                       logits, Config::kVocab, rows, screen_scratch_, *screen,
+                       update_out ? head_update_ : nullptr);
     return check;
   }
   // A request's logits (its last row, in-pass checkpoint rows) read the
   // head once per few rows: the GEMV, as in decode.
-  hipk::GemvQ8(stream_, output_, x, Config::kEmbd, logits, Config::kVocab, rows,
-               update_out ? hipk::Epilogue::kAdd : hipk::Epilogue::kStore);
+  GemvQuant(stream_, output_, x, Config::kEmbd, logits, Config::kVocab, rows,
+            update_out ? hipk::Epilogue::kAdd : hipk::Epilogue::kStore);
   if (update_out)
     check = {logits, Config::kVocab};
   return check;
 }
 
-void Engine::MmRead(Scratch& sc, const hipk::Q8Matrix& w, const float* x,
+void Engine::MmRead(Scratch& sc, const hipk::QuantMatrix& w, const float* x,
                     bool x_f16, int ldx, float* y, int ldy, int rows,
                     hipk::Epilogue ep) {
   if (x_f16)
-    hipk::GemmQ8(stream_, w, reinterpret_cast<const _Float16*>(x), ldx, y, ldy,
-                 rows, ep);
+    GemmQuant(stream_, w, reinterpret_cast<const _Float16*>(x), ldx, y, ldy,
+              rows, ep);
   else
     Mm(sc, w, x, ldx, y, ldy, rows, ep);
 }
@@ -1849,8 +2041,8 @@ void Engine::MqaStoreKv(const DeviceBlock& b, Session::Mqa& m, Scratch& sc,
   } else {
     // Rows [kMqaK, kMqaRows) of the fused matrix: each output row's
     // arithmetic does not depend on which rows a call computes.
-    const hipk::Q8Matrix kv =
-        hipk::Q8Rows(b.mqa_proj, Fused::kMqaK, Fused::kMqaRows - Fused::kMqaK);
+    const hipk::QuantMatrix kv =
+        b.mqa_proj.SliceRows(Fused::kMqaK, Fused::kMqaRows - Fused::kMqaK);
     Mm(sc, kv, xa, kLdE, sc.proj + Fused::kMqaK, Fused::kMqaRows, rows,
        hipk::Epilogue::kStore);
   }
@@ -2178,7 +2370,7 @@ void Engine::BatchMixer(const DeviceBlock& b, int il, Scratch& sc, int rows,
             sc.upd, kLdU, rows, st);
 }
 
-const hipk::Q8Matrix* Engine::NextInput(const DeviceBlock& b) const {
+const hipk::QuantMatrix* Engine::NextInput(const DeviceBlock& b) const {
   if (&b < blocks_.data() || &b + 1 >= blocks_.data() + blocks_.size())
     return nullptr;  // the last block, or the MTP block
   const DeviceBlock& next = *(&b + 1);
@@ -2187,7 +2379,7 @@ const hipk::Q8Matrix* Engine::NextInput(const DeviceBlock& b) const {
 
 void Engine::PrefetchInput(const DeviceBlock& b, int rows) {
   // Wider passes have no idle DRAM there: their experts end last.
-  const hipk::Q8Matrix* const w = NextInput(b);
+  const hipk::QuantMatrix* const w = NextInput(b);
   if (!side_concurrent_ || side_ == nullptr || w == nullptr ||
       rows > hipk::kColGemvTokens)
     return;
@@ -2204,7 +2396,7 @@ void Engine::PrefetchAfterGdp(const DeviceBlock& b) {
     AddHead(p, b.dense_up, kPrefetchTailBytes);
   } else {
     AddHead(p, b.gdp_out, kPrefetchTailBytes);
-    if (const hipk::Q8Matrix* const w = NextInput(b))
+    if (const hipk::QuantMatrix* const w = NextInput(b))
       AddHead(p, *w, kPrefetchInputBytes);
   }
   hipk::Prefetch(side_, p, gdp_pairs_, ++gdp_launches_ * hipk::kGdpMegaPairs);
@@ -2225,8 +2417,8 @@ bool Engine::QueueExperts(const DeviceBlock& b, Scratch& sc, int rows,
   // one-launch router that waits on its own blocks stalls beside the GDP
   // mixer's grid.
   Route(b, sc, rows, xs, side_);
-  hipk::GemvQ8(side_, b.latent_down, xs, kLdE, sc.lat, Config::kLatent, rows,
-               hipk::Epilogue::kStore);
+  GemvQuant(side_, b.latent_down, xs, kLdE, sc.lat, Config::kLatent, rows,
+            hipk::Epilogue::kStore);
   ApplyLora(sc, lora, BlockSite(il, LoraSlot::kLatentDown), xs, false, kLdE,
             sc.lat, Config::kLatent, rows, side_);
   if (!routes_only) {
@@ -2295,8 +2487,8 @@ void Engine::RunExperts(const DeviceBlock& b, Scratch& sc, int rows,
   hipk::MoeCombineNorm(side_, sc.yslot, sc.wts, b.routed_norm, sc.latn, kLdLat,
                        config_.rms_eps, rows);
   if (add_later) {
-    hipk::GemvQ8(side_, b.latent_up, sc.latn, kLdLat, sc.lup, kLdU, rows,
-                 hipk::Epilogue::kStore);
+    GemvQuant(side_, b.latent_up, sc.latn, kLdLat, sc.lup, kLdU, rows,
+              hipk::Epilogue::kStore);
     sc.upd_add = sc.lup;
   }
   Check(hipEventRecord(lat_ev_, side_), "experts");
@@ -2347,8 +2539,8 @@ void Engine::OverlapExperts(const DeviceBlock& b, Scratch& sc, int rows,
   const float eps = config_.rms_eps;
   hipk::MoeCombineNorm(st, sc.yslot, sc.wts, b.routed_norm, p.latn, kLdLat, eps,
                        rows, hit_ids);
-  hipk::GemvQ8(st, b.latent_up, p.latn, kLdLat, p.upd, kLdU, rows,
-               hipk::Epilogue::kStore);
+  GemvQuant(st, b.latent_up, p.latn, kLdLat, p.upd, kLdU, rows,
+            hipk::Epilogue::kStore);
   Check(hipStreamWaitEvent(st, join_ev_, 0), "shared expert join");
   hipk::HcPeek2Read(st, sc.streams, rows, b.hc_attn_mix, b.hc_attn_write,
                     sc.upd2, b.hc_ffn_mix, b.hc_ffn_write, sc.upd, p.upd,
@@ -2459,8 +2651,8 @@ void Engine::MoeFfn(const DeviceBlock& b, Scratch& sc, int rows,
     PrefetchInput(b, rows);
     Check(hipStreamWaitEvent(st, lat_ev_, 0), "routed experts");
     if (sc.upd_add == nullptr)
-      hipk::GemvQ8(st, b.latent_up, sc.latn, kLdLat, sc.upd, kLdU, rows,
-                   hipk::Epilogue::kAdd);
+      GemvQuant(st, b.latent_up, sc.latn, kLdLat, sc.upd, kLdU, rows,
+                hipk::Epilogue::kAdd);
     // The deferred output (lup) was written on side_ before lat_ev_.
     ApplyLora(sc, lora, latent_site, sc.latn, false, kLdLat,
               sc.upd_add ? sc.lup : sc.upd, kLdU, rows, st);
@@ -2478,15 +2670,15 @@ void Engine::MoeFfn(const DeviceBlock& b, Scratch& sc, int rows,
   auto* lat16 = reinterpret_cast<_Float16*>(update_latent ? sc.latn : sc.lat);
   const auto latent_down = [&](hipStream_t stream) {
     if (lat16_used && !update_latent) {
-      hipk::GemmQ8(stream, b.latent_down, xs, kLdE, lat16, C::kLatent, rows);
+      GemmQuant(stream, b.latent_down, xs, kLdE, lat16, C::kLatent, rows);
       return;
     }
     if (sc.prefill)
-      hipk::GemmQ8(stream, b.latent_down, xs, kLdE, sc.lat, C::kLatent, rows,
-                   hipk::Epilogue::kStore, kPrefillPrecision);
+      GemmQuant(stream, b.latent_down, xs, kLdE, sc.lat, C::kLatent, rows,
+                hipk::Epilogue::kStore, kPrefillPrecision);
     else
-      hipk::GemvQ8(stream, b.latent_down, xs, kLdE, sc.lat, C::kLatent, rows,
-                   hipk::Epilogue::kStore);
+      GemvQuant(stream, b.latent_down, xs, kLdE, sc.lat, C::kLatent, rows,
+                hipk::Epilogue::kStore);
     ApplyLora(sc, lora, latent_down_site, xs, false, kLdE, sc.lat, C::kLatent,
               rows, stream);
     if (lat16_used)
@@ -2648,9 +2840,11 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
   if (b.kind.mixer == Mixer::kGdp && sc.log)
     log = RowLog(logs_, gdp_ordinal_[il], sc.log_side);
   const auto gdp_mega = [&](Session::Gdp& g) {
+    if (b.gdp_proj.is_q6)
+      return false;
     hipk::GdpMegaArgs a;
     a.rows = rows;
-    a.proj_w = b.gdp_proj;
+    a.proj_w = b.gdp_proj.q8;
     a.x = sc.xa;
     a.ldx = kLdE;
     a.proj = log.proj;
@@ -2678,8 +2872,8 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
     a.waits = waits_;
     // An updated output projection follows the launch.
     if (b.kind.ffn != Ffn::kNone && !gdp_out_adapted &&
-        il + 1 < static_cast<int>(blocks_.size())) {
-      a.out_w = b.gdp_out;
+        il + 1 < static_cast<int>(blocks_.size()) && !b.gdp_out.is_q6) {
+      a.out_w = b.gdp_out.q8;
       a.y = sc.upd;
       a.ldy = kLdU;
       a.streams = sc.streams;
@@ -2704,7 +2898,7 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
   // Batched lanes: the projection and every lane's conv, prep, recurrence
   // and gated norm in one launch.
   const auto gdp_batch = [&]() {
-    if (gdp_sync_ == nullptr || gdp_proj_adapted)
+    if (gdp_sync_ == nullptr || gdp_proj_adapted || b.gdp_proj.is_q6)
       return false;
     hipk::GdpBatchArgs a;
     a.rows = rows;
@@ -2714,7 +2908,7 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
       a.lane[l] = {L.s->gdp[il].conv, L.s->gdp[il].state,
                    ReplayOf(sc.replay[l], gdp_ordinal_[il]), L.row0, L.rows};
     }
-    a.proj_w = b.gdp_proj;
+    a.proj_w = b.gdp_proj.q8;
     a.x = sc.xa;
     a.ldx = kLdE;
     a.proj = log.proj;
@@ -2753,22 +2947,21 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
     bool fused = false;  // GdpDecodeFused ran prep, recurrence and norm
     if (xa_f16(il)) {
       // The projection with the conv in its epilogue.
-      hipk::GemmQ8GdpConv(st, b.gdp_proj,
-                          reinterpret_cast<const _Float16*>(sc.xa), kLdE,
-                          sc.proj, Fused::kGdpRows, b.gdp_conv, g.conv, sc.conv,
-                          C::kGdpChannels, C::kGdpQ + C::kGdpK, rows,
-                          sc.captures > 0 ? &cap : nullptr);
+      GemmQuantGdpConv(st, b.gdp_proj, reinterpret_cast<const _Float16*>(sc.xa),
+                       kLdE, sc.proj, Fused::kGdpRows, b.gdp_conv, g.conv,
+                       sc.conv, C::kGdpChannels, C::kGdpQ + C::kGdpK, rows,
+                       sc.captures > 0 ? &cap : nullptr);
     } else if (sc.prefill && !gdp_proj_adapted) {
-      hipk::GemmQ8GdpConv(st, b.gdp_proj, sc.xa, kLdE, sc.proj, Fused::kGdpRows,
-                          b.gdp_conv, g.conv, sc.conv, C::kGdpChannels,
-                          C::kGdpQ + C::kGdpK, rows,
-                          sc.captures > 0 ? &cap : nullptr);
+      GemmQuantGdpConv(st, b.gdp_proj, sc.xa, kLdE, sc.proj, Fused::kGdpRows,
+                       b.gdp_conv, g.conv, sc.conv, C::kGdpChannels,
+                       C::kGdpQ + C::kGdpK, rows,
+                       sc.captures > 0 ? &cap : nullptr);
     } else if (sc.lanes != nullptr && gdp_batch()) {
       fused = true;
     } else if (sc.lanes != nullptr && sc.log) {
-      // Logged lanes with an adapted input projection: project all rows, add
-      // the updates, then run each lane's logged recurrence on its own
-      // history and state. GdpBatchMega fuses the base projection, which an
+      // Logged lanes with an adapted or Q6_K input projection: project all
+      // rows, add the updates, then run each lane's logged recurrence on its
+      // own history and state. GdpBatchMega fuses the base projection, which an
       // adapted projection replaces.
       float* const proj = log.proj;
       Mm(sc, b.gdp_proj, sc.xa, kLdE, proj, Fused::kGdpRows, rows,
@@ -2979,8 +3172,8 @@ void Engine::FinishRows(const DeviceBlock& b, Scratch& sc,
         sc.final_rows[i].count);
   };
   each([&](std::size_t r, int n) {
-    hipk::GemmQ8(st, b.gdp_out, mixed + r * kLdGdp, kLdGdp, sc.upd + r * kLdU,
-                 kLdU, n, hipk::Epilogue::kStore);
+    GemmQuant(st, b.gdp_out, mixed + r * kLdGdp, kLdGdp, sc.upd + r * kLdU,
+              kLdU, n, hipk::Epilogue::kStore);
   });
   each([&](std::size_t r, int n) {
     float* streams = sc.streams + r * Config::kStreams * Config::kEmbd;
@@ -3012,15 +3205,14 @@ void Engine::MtpRows(Session& s, Scratch& sc, const std::int32_t* tokens,
     throw std::logic_error("nemochonk: MTP rows without their tokens");
   if (!inputs) {
     // A single token goes as a launch argument (no copy).
-    hipk::MtpInput(st, token_embd_.qs, token_embd_.d, token_embd_.k,
-                   token_embd_.ldq, tokens, rows, sc.xf, h, mtp_enorm_,
-                   mtp_hnorm_, sc.hid, kLdHid, eps, {{token}});
+    MtpInputQuant(st, token_embd_, tokens, rows, sc.xf, h, mtp_enorm_,
+                  mtp_hnorm_, sc.hid, kLdHid, eps, {{token}});
   } else {
     if (tokens == nullptr) {
       sc.CopyTokens(st, &token, 1);
       tokens = sc.tokens;
     }
-    hipk::EmbedQ8(st, token_embd_, tokens, rows, sc.xf, 1);
+    EmbedQuant(st, token_embd_, tokens, rows, sc.xf, 1);
     ApplyInputRows(s, sc.xf, 1, in0, rows);
     hipk::RmsNorm(st, sc.xf, C::kEmbd, mtp_enorm_, sc.hid, kLdHid, C::kEmbd,
                   rows, eps);
@@ -3120,7 +3312,7 @@ void Engine::Pass(Session& s, Scratch& sc, const std::int32_t* tokens_host,
   if (sc.prefill || sc.captures > 0)
     s.SettleRollback(false);
   sc.replay[0] = TakeReplay(s);
-  hipk::EmbedQ8(stream_, token_embd_, sc.tokens, rows, sc.streams);
+  EmbedQuant(stream_, token_embd_, sc.tokens, rows, sc.streams);
   if (s.lora_ != nullptr) {
     const std::uint32_t embed_site = LoraEmbeddingSite(config_.n_layers);
     if (SiteUpdated(s.lora_.get(), embed_site))
@@ -3615,7 +3807,7 @@ void Engine::LanesPass(std::span<const Lane> lanes,
   }
   try {
     sc.CopyTokens(stream_, tokens.data(), rows);
-    hipk::EmbedQ8(stream_, token_embd_, sc.tokens, rows, sc.streams);
+    EmbedQuant(stream_, token_embd_, sc.tokens, rows, sc.streams);
     if (const auto* lane_plan = lanes[0].s->lora_.get(); lane_plan) {
       const std::uint32_t embed_site = LoraEmbeddingSite(config_.n_layers);
       if (SiteUpdated(lane_plan, embed_site))
@@ -3728,15 +3920,14 @@ void Engine::LanesFollow(std::span<const Lane> lanes, std::span<const int> keep,
     const float eps = config_.rms_eps;
     const DeviceBlock& b = mtp_block_;
     hipk::CopyRegions(st, hin);
-    hipk::MtpInput(st, token_embd_.qs, token_embd_.d, token_embd_.k,
-                   token_embd_.ldq, nullptr, n, sc.xf, lane_h_, mtp_enorm_,
-                   mtp_hnorm_, sc.hid, kLdHid, eps, ids);
+    MtpInputQuant(st, token_embd_, nullptr, n, sc.xf, lane_h_, mtp_enorm_,
+                  mtp_hnorm_, sc.hid, kLdHid, eps, ids);
     Mm(sc, mtp_eh_proj_, sc.hid, kLdHid, sc.mx, kLdU, n,
        hipk::Epilogue::kStore);
     hipk::RmsNorm(st, sc.mx, kLdU, b.attn_norm, sc.xa, kLdE, C::kEmbd, n, eps);
     // MqaStoreKv's kv-only rows, then every lane's cache rows in one launch.
-    const hipk::Q8Matrix kv =
-        hipk::Q8Rows(b.mqa_proj, Fused::kMqaK, Fused::kMqaRows - Fused::kMqaK);
+    const hipk::QuantMatrix kv =
+        b.mqa_proj.SliceRows(Fused::kMqaK, Fused::kMqaRows - Fused::kMqaK);
     Mm(sc, kv, sc.xa, kLdE, sc.proj + Fused::kMqaK, Fused::kMqaRows, n,
        hipk::Epilogue::kStore);
     hipk::MqaProjEpilogueLanes(
@@ -4080,7 +4271,12 @@ void Engine::MtpDraft(Session& s, std::int32_t token, int step) {
     s.mtp_rows_ = s.pos_;
   hipk::SignScoresChunkTop(stream_, sign_head_, hid,
                            kShortlist / hipk::ChunkCount(C::kVocab), sl_ids_);
-  hipk::GatherGemvQ8(stream_, output_, sl_ids_, kShortlist, hid, sl_logits_);
+  if (output_.is_q6)
+    hipk::GatherGemvQ6(stream_, output_.q6, sl_ids_, kShortlist, hid,
+                       sl_logits_);
+  else
+    hipk::GatherGemvQ8(stream_, output_.q8, sl_ids_, kShortlist, hid,
+                       sl_logits_);
 }
 
 Engine::DraftPick Engine::MtpDraftGreedy(Session& s, std::int32_t token,
@@ -4194,9 +4390,8 @@ void Engine::MtpDraftBatch(std::span<Session* const> sessions,
       s.BackMtpRows(mpos, mpos + 1);
       lanes[static_cast<std::size_t>(r)] = {&s, r, 1, mpos};
     }
-    hipk::MtpInput(st, token_embd_.qs, token_embd_.d, token_embd_.k,
-                   token_embd_.ldq, nullptr, n, sc.xf, lane_h_, mtp_enorm_,
-                   mtp_hnorm_, sc.hid, kLdHid, eps, ids);
+    MtpInputQuant(st, token_embd_, nullptr, n, sc.xf, lane_h_, mtp_enorm_,
+                  mtp_hnorm_, sc.hid, kLdHid, eps, ids);
     Mm(sc, mtp_eh_proj_, sc.hid, kLdHid, sc.mx, kLdU, n,
        hipk::Epilogue::kStore);
     hipk::RmsNorm(st, sc.mx, kLdU, b.attn_norm, sc.xa, kLdE, C::kEmbd, n, eps);
@@ -4229,8 +4424,12 @@ void Engine::MtpDraftBatch(std::span<Session* const> sessions,
         std::min(n - r, hipk::kSignMaxLanes),
         kShortlist / hipk::ChunkCount(C::kVocab),
         sl_ids_ + static_cast<std::size_t>(r) * kShortlist, kShortlist);
-  hipk::GatherGemvQ8Lanes(st, output_, sl_ids_, kShortlist, hid, C::kEmbd, n,
-                          sl_logits_);
+  if (output_.is_q6)
+    hipk::GatherGemvQ6Lanes(st, output_.q6, sl_ids_, kShortlist, hid, C::kEmbd,
+                            n, sl_logits_);
+  else
+    hipk::GatherGemvQ8Lanes(st, output_.q8, sl_ids_, kShortlist, hid, C::kEmbd,
+                            n, sl_logits_);
 }
 
 void Engine::MtpDraftGreedyBatch(std::span<Session* const> sessions,

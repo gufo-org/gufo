@@ -67,6 +67,9 @@ struct ScreenMatrix {
 [[nodiscard]] ScreenMatrix BuildScreen(hipStream_t s, const Q8Matrix& src,
                                        const float* columns, const float* mean,
                                        void* memory);
+[[nodiscard]] ScreenMatrix BuildScreen(hipStream_t s, const Q6Matrix& src,
+                                       const float* columns, const float* mean,
+                                       void* memory);
 
 /// Most rows of one ScreenHead.
 inline constexpr int kScreenRows = 16;
@@ -78,6 +81,9 @@ inline constexpr int kScreenRows = 16;
 /// `margin` (<= 0) widens the candidates to every row that can come within
 /// it of the row's maximum (0: those that can be the maximum).
 void ScreenHead(hipStream_t s, const Q8Matrix& w, const ScreenMatrix& screen,
+                const float* x, int ldx, float* logits, int ldy, int rows,
+                void* scratch, float margin, const float* delta = nullptr);
+void ScreenHead(hipStream_t s, const Q6Matrix& w, const ScreenMatrix& screen,
                 const float* x, int ldx, float* logits, int ldy, int rows,
                 void* scratch, float margin, const float* delta = nullptr);
 

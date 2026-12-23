@@ -13,6 +13,7 @@
 #include <type_traits>
 
 #include "src/models/nemochonk_nano/hip/nemochonk_kernels.hpp"
+#include "src/models/nemochonk_nano/hip/nemochonk_q6k.hpp"
 
 namespace gufo::models::nemochonk::hipk {
 
@@ -323,6 +324,150 @@ __device__ __forceinline__ void GemvQ8Rows(
     for (int tt = 0; tt < kTokens; ++tt) {
       const float v = WaveSum(acc[r][tt]);
       if (lane == 0 && row < n && (kExact || t0 + tt < rows)) {
+        float* out = y + static_cast<std::size_t>(t0 + tt) * ldy + row;
+        if (ep == static_cast<int>(Epilogue::kAdd))
+          *out = *out + v;
+        else if (ep == static_cast<int>(Epilogue::kRelu2))
+          *out = Relu2(v);
+        else
+          *out = v;
+      }
+    }
+  }
+}
+
+/// GemvQ6Kernel's block: identical 512-value stripe and 16-value-per-lane
+/// reduction structure to GemvQ8Rows, unpacking one 16-value Q6_K sub-block
+/// per lane via 2-op SWAR bias subtraction.
+template<int kTokens, int kRows, int kWaves, bool kExact, int kK = 0>
+__device__ __forceinline__ void GemvQ6Rows(
+    int row_base, int t0, int lane, int wave, float4 (*sx)[4][kWave],
+    const std::uint8_t* __restrict__ ql, const std::uint8_t* __restrict__ qh,
+    const std::int8_t* __restrict__ scales, const __half* __restrict__ d, int n,
+    int k_arg, int ld_ql, const float* __restrict__ x, int ldx,
+    float* __restrict__ y, int ldy, int rows, int ep) {
+  const int row0 = row_base + wave * kRows;
+  const int nt = kExact ? kTokens : min(kTokens, rows - t0);
+  const int k = kK > 0 ? kK : k_arg;
+  const int k_qh = k / 4;
+  const int k_sc = k / 16;
+  const int k_sb = k / 256;
+  // Loop-invariant within-512-stripe offsets and shifts for this lane's 16
+  // elements (two 256-value superblocks per 512-value stripe).
+  const int lane_off = lane * 16;
+  const int ql_lane = Q6QlOffset16(lane_off);
+  const int qh_lane = Q6QhOffset16(lane_off);
+  const int ql_shift = Q6QlShift(lane_off);
+  const int qh_shift = Q6QhShift(lane_off);
+  float acc[kRows][kTokens] = {};
+  constexpr int kUnroll = kK > 0 ? kK / 512 : 1;
+#pragma unroll kUnroll
+  for (int off0 = 0; off0 < k; off0 += 512) {
+    const int off = off0 + lane_off;
+    if constexpr (kTokens >= 3) {
+      if (wave < kTokens && (kExact || wave < nt) && off < k) {
+        const float4* xp = reinterpret_cast<const float4*>(
+            x + static_cast<std::size_t>(t0 + wave) * ldx + off);
+#pragma unroll
+        for (int i = 0; i < 4; ++i)
+          sx[wave][i][lane] = xp[i];
+      }
+      __syncthreads();
+    }
+    if (off < k) {
+      const int ql_off = (off0 >> 1) + ql_lane;
+      const int qh_off = (off0 >> 2) + qh_lane;
+      const int sc_off = off >> 4;
+      const int sb_off = off >> 8;
+      int4 q[kRows];
+      float sc[kRows];
+#pragma unroll
+      for (int r = 0; r < kRows; ++r) {
+        const int row = min(row0 + r, n - 1);
+        const uint4 ql4 = *reinterpret_cast<const uint4*>(
+            ql + static_cast<std::size_t>(row) * ld_ql + ql_off);
+        const uint4 qh4 = *reinterpret_cast<const uint4*>(
+            qh + static_cast<std::size_t>(row) * k_qh + qh_off);
+        q[r] = Q6Unpack16(ql4, qh4, ql_shift, qh_shift);
+        sc[r] = __half2float(d[static_cast<std::size_t>(row) * k_sb + sb_off]) *
+                static_cast<float>(
+                    scales[static_cast<std::size_t>(row) * k_sc + sc_off]);
+      }
+      if constexpr (kTokens >= 3) {
+        float qw[kRows][16];
+#pragma unroll
+        for (int r = 0; r < kRows; ++r) {
+          const int w4[4] = {q[r].x, q[r].y, q[r].z, q[r].w};
+#pragma unroll
+          for (int i = 0; i < 16; ++i)
+            qw[r][i] = static_cast<float>(
+                static_cast<std::int8_t>(w4[i / 4] >> (8 * (i % 4))));
+        }
+#pragma unroll
+        for (int tt = 0; tt < kTokens; ++tt) {
+          if constexpr (!kExact) {
+            if (tt >= nt)
+              break;
+          }
+          float s[kRows] = {};
+#pragma unroll
+          for (int i = 0; i < 4; ++i) {
+            const float4 v = sx[tt][i][lane];
+#pragma unroll
+            for (int r = 0; r < kRows; ++r) {
+              s[r] = fmaf(qw[r][4 * i + 0], v.x, s[r]);
+              s[r] = fmaf(qw[r][4 * i + 1], v.y, s[r]);
+              s[r] = fmaf(qw[r][4 * i + 2], v.z, s[r]);
+              s[r] = fmaf(qw[r][4 * i + 3], v.w, s[r]);
+            }
+          }
+#pragma unroll
+          for (int r = 0; r < kRows; ++r)
+            acc[r][tt] = fmaf(sc[r], s[r], acc[r][tt]);
+        }
+      } else {
+#pragma unroll
+        for (int tt = 0; tt < kTokens; ++tt) {
+          if constexpr (!kExact) {
+            if (tt >= nt)
+              break;
+          }
+          const float4* xp = reinterpret_cast<const float4*>(
+              x + static_cast<std::size_t>(t0 + tt) * ldx + off);
+          float xv[16];
+#pragma unroll
+          for (int i = 0; i < 4; ++i) {
+            const float4 v = xp[i];
+            xv[4 * i] = v.x;
+            xv[4 * i + 1] = v.y;
+            xv[4 * i + 2] = v.z;
+            xv[4 * i + 3] = v.w;
+          }
+#pragma unroll
+          for (int r = 0; r < kRows; ++r) {
+            const int w4[4] = {q[r].x, q[r].y, q[r].z, q[r].w};
+            float s = 0.0f;
+#pragma unroll
+            for (int i = 0; i < 16; ++i) {
+              const float qv = static_cast<float>(
+                  static_cast<std::int8_t>(w4[i / 4] >> (8 * (i % 4))));
+              s = fmaf(qv, xv[i], s);
+            }
+            acc[r][tt] = fmaf(sc[r], s, acc[r][tt]);
+          }
+        }
+      }
+    }
+    if constexpr (kTokens >= 3)
+      __syncthreads();
+  }
+#pragma unroll
+  for (int r = 0; r < kRows; ++r) {
+    const int row = row0 + r;
+#pragma unroll
+    for (int tt = 0; tt < kTokens; ++tt) {
+      const float v = WaveSum(acc[r][tt]);
+      if (lane == 0 && row < n && (kExact || tt < nt)) {
         float* out = y + static_cast<std::size_t>(t0 + tt) * ldy + row;
         if (ep == static_cast<int>(Epilogue::kAdd))
           *out = *out + v;

@@ -62,6 +62,22 @@ __global__ __launch_bounds__(kWaves* kWave) void GemvQ8Kernel(
       ldy, rows, ep);
 }
 
+template<int kTokens, int kRows = kGemvRowsPerWave, int kWaves = kGemvWaves,
+         bool kExact = false, int kK = 0>
+__global__ __launch_bounds__(kWaves* kWave) void GemvQ6Kernel(
+    const std::uint8_t* __restrict__ ql, const std::uint8_t* __restrict__ qh,
+    const std::int8_t* __restrict__ scales, const __half* __restrict__ d, int n,
+    int k, int ld_ql, const float* __restrict__ x, int ldx,
+    float* __restrict__ y, int ldy, int rows, int ep) {
+  __shared__ float4 sx[kTokens >= 3 ? kTokens : 1][4][kWave];
+  GemvQ6Rows<kTokens, kRows, kWaves, kExact, kK>(
+      static_cast<int>(blockIdx.x) * kWaves * kRows,
+      static_cast<int>(blockIdx.y) * kTokens,
+      static_cast<int>(threadIdx.x) % kWave,
+      static_cast<int>(threadIdx.x) / kWave, sx, ql, qh, scales, d, n, k, ld_ql,
+      x, ldx, y, ldy, rows, ep);
+}
+
 /// grid (blocks, regions): region blockIdx.y, float4s strided by the grid.
 __global__ __launch_bounds__(256) void CopyRegionsKernel(CopyList list) {
   const int r = blockIdx.y;
@@ -170,6 +186,25 @@ __global__ __launch_bounds__(256) void EmbedQ8Kernel(
     const float v = __half2float(d[row * (k / 32) + i / 32]) *
                     static_cast<float>(qs[row * ldq + i]);
     float* s = streams + static_cast<std::size_t>(t) * copies * k;
+    for (int c = 0; c < copies; ++c)
+      s[c * k + i] = v;
+  }
+}
+
+__global__ __launch_bounds__(256) void EmbedQ6Kernel(
+    const std::uint8_t* __restrict__ ql, const std::uint8_t* __restrict__ qh,
+    const std::int8_t* __restrict__ scales, const __half* __restrict__ d, int k,
+    int ld_ql, const std::int32_t* __restrict__ ids,
+    float* __restrict__ streams, int copies) {
+  const int t = blockIdx.x;
+  const std::size_t row = static_cast<std::size_t>(ids[t]);
+  const std::uint8_t* ql_row = ql + row * ld_ql;
+  const std::uint8_t* qh_row = qh + row * (k / 4);
+  const std::int8_t* sc_row = scales + row * (k / 16);
+  const __half* d_row = d + row * (k / 256);
+  float* s = streams + static_cast<std::size_t>(t) * copies * k;
+  for (int i = threadIdx.x; i < k; i += blockDim.x) {
+    const float v = Q6DequantElement(ql_row, qh_row, sc_row, d_row, i);
     for (int c = 0; c < copies; ++c)
       s[c * k + i] = v;
   }
@@ -3189,6 +3224,38 @@ __global__ void RepackMxfp4Kernel(const std::uint8_t* __restrict__ raw,
     qs[o * 16 + i] = Mxfp4NoNegativeZero(src[1 + i]);
 }
 
+/// Raw GGML block_q6_K (210 bytes, 2-byte aligned) -> SoA (ql, qh, scales, d).
+/// One wave (32 threads) per 256-value superblock, 8 superblocks per block.
+__global__ __launch_bounds__(256) void RepackQ6Kernel(
+    const std::uint8_t* __restrict__ raw, std::uint8_t* __restrict__ ql,
+    std::uint8_t* __restrict__ qh, std::int8_t* __restrict__ scales,
+    __half* __restrict__ d, std::size_t blocks, int k, int ld_ql) {
+  const std::size_t sb =
+      static_cast<std::size_t>(blockIdx.x) * (256 / kWave) +
+      static_cast<std::size_t>(threadIdx.x / kWave);
+  if (sb >= blocks)
+    return;
+  const int lane = threadIdx.x % kWave;
+  const int bpr = k / 256;
+  const std::size_t row = sb / bpr;
+  const std::size_t blk = sb % bpr;
+  const std::uint8_t* src = raw + sb * kQ6BlockBytes;
+  auto* dst_ql =
+      reinterpret_cast<std::uint16_t*>(ql + row * ld_ql + blk * 128);
+  const auto* src_ql = reinterpret_cast<const std::uint16_t*>(src);
+  dst_ql[lane] = src_ql[lane];
+  dst_ql[lane + 32] = src_ql[lane + 32];
+  auto* dst_qh =
+      reinterpret_cast<std::uint16_t*>(qh + row * (k / 4) + blk * 64);
+  const auto* src_qh = reinterpret_cast<const std::uint16_t*>(src + 128);
+  dst_qh[lane] = src_qh[lane];
+  if (lane < 16)
+    scales[row * (k / 16) + blk * 16 + lane] =
+        static_cast<std::int8_t>(src[192 + lane]);
+  if (lane == 0)
+    d[row * bpr + blk] = *reinterpret_cast<const __half*>(src + 208);
+}
+
 /// GGUF order (expert, row, block) to Mxfp4PairIndex order.
 __global__ void RepackMxfp4PairsKernel(const std::uint8_t* __restrict__ raw,
                                        std::uint8_t* __restrict__ qs,
@@ -3341,6 +3408,66 @@ void GemvQ8(hipStream_t s, const Q8Matrix& w, const float* x, int ldx, float* y,
   }
 }
 
+void GemvQ6(hipStream_t s, const Q6Matrix& w, const float* x, int ldx, float* y,
+            int ldy, int rows, Epilogue ep) {
+  if (rows <= 0)
+    return;
+  const auto run = [&]<int kTokens, int kRows, int kWaves, bool kExact,
+                       int kK = 0>() {
+    const dim3 grid(Blocks(w.n, kWaves * kRows), Blocks(rows, kTokens));
+    GemvQ6Kernel<kTokens, kRows, kWaves, kExact, kK>
+        <<<grid, kWaves * kWave, 0, s>>>(w.ql, w.qh, w.scales, w.d, w.n, w.k,
+                                         w.ld_ql, x, ldx, y, ldy, rows,
+                                         static_cast<int>(ep));
+  };
+  const bool one_row =
+      (w.n >= 3072 && w.n <= 4736) && (rows == 1 || w.k <= 4096);
+  const auto dispatch_small = [&]<int kTokens, bool kExact>() {
+    if constexpr (kTokens <= 2) {
+      if (w.k == 3072) {
+        run.template operator()<kTokens, 1, 8, kExact, 3072>();
+        return;
+      }
+    }
+    if (one_row)
+      run.template operator()<kTokens, 1, 8, kExact>();
+    else
+      run.template operator()<kTokens, 2, 8, kExact>();
+  };
+  switch (rows) {
+    case 1:
+      dispatch_small.template operator()<1, true>();
+      break;
+    case 2:
+      dispatch_small.template operator()<2, true>();
+      break;
+    case 3:
+      if (one_row)
+        run.template operator()<3, 1, 8, true>();
+      else
+        run.template operator()<4, 2, 8, false>();
+      break;
+    case 4:
+      dispatch_small.template operator()<4, true>();
+      break;
+    case 5:
+      run.template operator()<5, 2, 8, true>();
+      break;
+    case 6:
+      run.template operator()<6, 2, 8, true>();
+      break;
+    case 7:
+      run.template operator()<7, 2, 8, true>();
+      break;
+    default:
+      if (rows % 8 == 0)
+        run.template operator()<8, 2, 8, true>();
+      else
+        run.template operator()<8, 2, 8, false>();
+      break;
+  }
+}
+
 void GemvDense(hipStream_t s, const DenseMatrix& w, const float* x, int ldx,
                float* y, int ldy, int rows) {
   if (rows <= 0)
@@ -3392,6 +3519,16 @@ void EmbedQ8(hipStream_t s, const Q8Matrix& w, const std::int32_t* ids,
   if (rows > 0)
     EmbedQ8Kernel<<<rows, 256, 0, s>>>(w.qs, w.d, w.k, w.ldq, ids, streams,
                                        copies);
+}
+
+void EmbedQ6(hipStream_t s, const Q6Matrix& w, const std::int32_t* ids,
+             int rows, float* streams, int copies) {
+  if (EmbedRowsQ6(s, w.ql, w.qh, w.scales, w.d, w.k, w.ld_ql, ids, rows,
+                  streams, copies))
+    return;
+  if (rows > 0)
+    EmbedQ6Kernel<<<rows, 256, 0, s>>>(w.ql, w.qh, w.scales, w.d, w.k, w.ld_ql,
+                                       ids, streams, copies);
 }
 
 void Add(hipStream_t s, const float* a, const float* b, float* out,
@@ -3946,6 +4083,17 @@ bool PackQ8Tails(hipStream_t s, const Q8Matrix& w) {
   ok = hipStreamSynchronize(s) == hipSuccess && ok;
   (void)hipFree(misses);
   return ok && count == 0;
+}
+
+void RepackQ6(hipStream_t s, const void* raw, std::uint8_t* ql,
+              std::uint8_t* qh, std::int8_t* scales, __half* d,
+              std::size_t blocks, int k, int ld_ql) {
+  if (k % 256 != 0)
+    throw std::logic_error("nemochonk: Q6_K rows must be multiples of 256");
+  if (blocks > 0)
+    RepackQ6Kernel<<<Blocks(blocks, 256 / kWave), 256, 0, s>>>(
+        static_cast<const std::uint8_t*>(raw), ql, qh, scales, d, blocks, k,
+        ld_ql);
 }
 
 void RepackMxfp4(hipStream_t s, const void* raw, std::uint8_t* qs,

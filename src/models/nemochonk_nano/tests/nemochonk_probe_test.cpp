@@ -3,9 +3,13 @@
 
 #include "src/models/nemochonk_nano/nemochonk_probe.hpp"
 
+#include <unistd.h>
+
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <gufo/ext/gguf_reader.hpp>
 #include <limits>
 #include <string>
@@ -177,6 +181,350 @@ void TestMtpConfig() {
   CHECK(!CheckMtpConfig(*trunk, c, &err));
 }
 
+// Writes a GGUF header whose tensors all alias offset 0 in a sparse file so
+// TrunkWeights::Bind / MtpWeights::Bind can validate full tensor tables without
+// allocating gigabytes of physical memory.
+struct SparseGguf {
+  std::filesystem::path path;
+  ~SparseGguf() {
+    if (!path.empty()) {
+      std::error_code ec;
+      std::filesystem::remove(path, ec);
+    }
+  }
+};
+
+std::unique_ptr<gufo::core::GgufReader> OpenSparseGguf(
+    const std::vector<Kv>& kvs, const std::vector<TensorSpec>& tensors,
+    SparseGguf* guard) {
+  static int seq = 0;
+  const std::filesystem::path p =
+      std::filesystem::temp_directory_path() /
+      ("nemochonk_probe_test_" + std::to_string(getpid()) + "_" +
+       std::to_string(++seq) + ".gguf");
+  guard->path = p;
+  Writer w;
+  w.Pod<char>('G');
+  w.Pod<char>('G');
+  w.Pod<char>('U');
+  w.Pod<char>('F');
+  w.Pod<std::uint32_t>(3);
+  w.Pod<std::uint64_t>(tensors.size());
+  w.Pod<std::uint64_t>(kvs.size());
+  for (const auto& kv : kvs) {
+    w.Str(kv.key);
+    w.Val(kv.value);
+  }
+  std::uint64_t max_bytes = 0;
+  for (const auto& t : tensors) {
+    w.Str(t.name);
+    w.Pod<std::uint32_t>(static_cast<std::uint32_t>(t.dims.size()));
+    for (const auto d : t.dims)
+      w.Pod(d);
+    w.Pod<std::uint32_t>(t.type);
+    w.Pod<std::uint64_t>(0);  // alias offset 0
+    max_bytes = std::max(max_bytes, t.bytes);
+  }
+  w.Pad(32);
+  {
+    std::ofstream f(p, std::ios::binary | std::ios::trunc);
+    f.write(w.bytes().data(), static_cast<std::streamsize>(w.bytes().size()));
+  }
+  std::filesystem::resize_file(p, w.bytes().size() + max_bytes);
+  std::string err;
+  auto r = gufo::core::GgufReader::OpenFile(p.string(), &err);
+  if (!r)
+    std::fprintf(stderr, "open sparse: %s\n", err.c_str());
+  return r;
+}
+
+std::uint64_t TensorBytes(std::uint32_t type,
+                          std::initializer_list<std::uint64_t> dims) {
+  std::uint64_t n = 1;
+  for (const auto d : dims)
+    n *= d;
+  switch (type) {
+    case 0:  // F32
+      return n * 4;
+    case 8:  // Q8_0
+      return (n / 32) * 34;
+    case 12:  // Q4_K
+      return (n / 256) * 144;
+    case 14:  // Q6_K
+      return (n / 256) * 210;
+    case 39:  // MXFP4
+      return (n / 32) * 17;
+    default:
+      return n * 4;
+  }
+}
+
+void AddTensor(std::vector<TensorSpec>* out, const std::string& name,
+               std::uint32_t type, std::initializer_list<std::uint64_t> dims) {
+  out->push_back(
+      {name, std::vector<std::uint64_t>(dims), type, TensorBytes(type, dims)});
+}
+
+// Builds a minimal 3-block trunk metadata: block 0 = GDP+Dense, block 1 =
+// MQA+MoE, block 2 = GDP+None.
+std::vector<Kv> SmallMeta(std::uint32_t extra_blocks = 0) {
+  auto m = ValidMeta(extra_blocks);
+  std::vector<std::uint32_t> kv = {0, 1, 0};
+  std::vector<std::uint32_t> ff = {12288, 0, 0};
+  std::vector<std::uint32_t> ffe = {0, 4096, 0};
+  for (std::uint32_t i = 0; i < extra_blocks; ++i) {
+    kv.push_back(1);
+    ff.push_back(0);
+    ffe.push_back(4096);
+  }
+  Set(&m, "nemochonk.block_count", static_cast<std::uint32_t>(kv.size()));
+  Set(&m, "nemochonk.attention.head_count_kv", U32Array{kv});
+  Set(&m, "nemochonk.feed_forward_length", U32Array{ff});
+  Set(&m, "nemochonk.expert_feed_forward_length", U32Array{ffe});
+  return m;
+}
+
+std::vector<TensorSpec> BuildSmallTrunkTensors(std::uint32_t q_type,
+                                               std::uint32_t embd_type) {
+  constexpr std::uint32_t kF32 = 0, kMx = 39;
+  using C = Config;
+  std::vector<TensorSpec> ts;
+  AddTensor(&ts, "token_embd.weight", embd_type, {C::kEmbd, C::kVocab});
+  AddTensor(&ts, "output.weight", q_type, {C::kEmbd, C::kVocab});
+  AddTensor(&ts, "output_norm.weight", kF32, {C::kEmbd});
+  AddTensor(&ts, "hc_head_read.weight", kF32, {C::kStreams});
+  auto add_hc = [&](int il, const char* stem) {
+    const std::string p = "blk." + std::to_string(il) + ".hc_" + stem;
+    AddTensor(&ts, p + "_read.weight", kF32, {C::kStreams});
+    AddTensor(&ts, p + "_write.weight", kF32, {C::kStreams});
+    AddTensor(&ts, p + "_mix.weight", kF32, {C::kStreams, C::kStreams});
+  };
+  auto add_gdp = [&](int il) {
+    const std::string p = "blk." + std::to_string(il) + ".";
+    AddTensor(&ts, p + "attn_norm.weight", kF32, {C::kEmbd});
+    add_hc(il, "attn");
+    AddTensor(&ts, p + "attn_q.weight", q_type, {C::kEmbd, C::kGdpQ});
+    AddTensor(&ts, p + "attn_k.weight", q_type, {C::kEmbd, C::kGdpK});
+    AddTensor(&ts, p + "attn_v.weight", q_type, {C::kEmbd, C::kGdpV});
+    AddTensor(&ts, p + "attn_gate.weight", q_type, {C::kEmbd, C::kGdpInner});
+    AddTensor(&ts, p + "attn_output.weight", q_type, {C::kGdpInner, C::kEmbd});
+    AddTensor(&ts, p + "ssm_alpha.weight", q_type, {C::kEmbd, C::kGdpHeads});
+    AddTensor(&ts, p + "ssm_beta.weight", q_type, {C::kEmbd, C::kGdpBeta});
+    AddTensor(&ts, p + "ssm_conv1d.weight", kF32,
+              {C::kGdpConv, C::kGdpChannels});
+    AddTensor(&ts, p + "ssm_a.weight", kF32, {C::kGdpHeads});
+    AddTensor(&ts, p + "ssm_dt.bias", kF32, {C::kGdpHeads});
+    AddTensor(&ts, p + "ssm_norm.weight", kF32, {C::kGdpInner});
+  };
+  // Block 0: GDP + Dense
+  add_gdp(0);
+  AddTensor(&ts, "blk.0.ffn_norm.weight", kF32, {C::kEmbd});
+  add_hc(0, "ffn");
+  AddTensor(&ts, "blk.0.ffn_up.weight", q_type, {C::kEmbd, C::kDenseFf});
+  AddTensor(&ts, "blk.0.ffn_down.weight", q_type, {C::kDenseFf, C::kEmbd});
+  // Block 1: MQA + MoE
+  AddTensor(&ts, "blk.1.attn_norm.weight", kF32, {C::kEmbd});
+  add_hc(1, "attn");
+  AddTensor(&ts, "blk.1.attn_q.weight", q_type, {C::kEmbd, C::kQ});
+  AddTensor(&ts, "blk.1.attn_k.weight", q_type, {C::kEmbd, C::kHeadDim});
+  AddTensor(&ts, "blk.1.attn_v.weight", q_type, {C::kEmbd, C::kHeadDim});
+  AddTensor(&ts, "blk.1.attn_output.weight", q_type, {C::kQ, C::kEmbd});
+  AddTensor(&ts, "blk.1.indexer.attn_k.weight", q_type, {C::kEmbd, C::kIdxDim});
+  AddTensor(&ts, "blk.1.indexer.attn_q_b.weight", q_type,
+            {C::kEmbd, C::kIdxDim * C::kIdxHeads});
+  AddTensor(&ts, "blk.1.indexer.k_norm.weight", kF32, {C::kIdxDim});
+  AddTensor(&ts, "blk.1.indexer.k_norm.bias", kF32, {C::kIdxDim});
+  AddTensor(&ts, "blk.1.indexer.q_norm.weight", kF32, {C::kEmbd});
+  AddTensor(&ts, "blk.1.indexer.q_norm.bias", kF32, {C::kEmbd});
+  AddTensor(&ts, "blk.1.indexer.proj.weight", kF32, {C::kEmbd, C::kIdxHeads});
+  AddTensor(&ts, "blk.1.ffn_norm.weight", kF32, {C::kEmbd});
+  add_hc(1, "ffn");
+  AddTensor(&ts, "blk.1.hc_moe_read.weight", kF32, {C::kStreams});
+  AddTensor(&ts, "blk.1.ffn_gate_inp.weight", kF32, {C::kEmbd, C::kExperts});
+  AddTensor(&ts, "blk.1.exp_probs_b.bias", kF32, {C::kExperts});
+  AddTensor(&ts, "blk.1.ffn_latent_down.weight", q_type,
+            {C::kEmbd, C::kLatent});
+  AddTensor(&ts, "blk.1.ffn_latent_up.weight", q_type, {C::kLatent, C::kEmbd});
+  AddTensor(&ts, "blk.1.ffn_routed_norm.weight", kF32, {C::kLatent});
+  AddTensor(&ts, "blk.1.ffn_pre_exp_norm.weight", kF32, {C::kEmbd});
+  AddTensor(&ts, "blk.1.ffn_up_exps.weight", kMx,
+            {C::kLatent, C::kExpertFf, C::kExperts});
+  AddTensor(&ts, "blk.1.ffn_down_exps.weight", kMx,
+            {C::kExpertFf, C::kLatent, C::kExperts});
+  AddTensor(&ts, "blk.1.ffn_up_shexp.weight", q_type, {C::kEmbd, C::kExpertFf});
+  AddTensor(&ts, "blk.1.ffn_down_shexp.weight", q_type,
+            {C::kExpertFf, C::kEmbd});
+  // Block 2: GDP + None
+  add_gdp(2);
+  return ts;
+}
+
+std::vector<TensorSpec> BuildSmallMtpTensors(std::uint32_t eh_type,
+                                             std::uint32_t mqa_q_type) {
+  constexpr std::uint32_t kF32 = 0, kQ8 = 8, kMx = 39;
+  using C = Config;
+  const std::string p = "blk.3.";
+  std::vector<TensorSpec> ts;
+  AddTensor(&ts, p + "nextn.eh_proj.weight", eh_type, {2 * C::kEmbd, C::kEmbd});
+  AddTensor(&ts, p + "nextn.enorm.weight", kF32, {C::kEmbd});
+  AddTensor(&ts, p + "nextn.hnorm.weight", kF32, {C::kEmbd});
+  AddTensor(&ts, p + "nextn.shared_head_norm.weight", kF32, {C::kEmbd});
+  AddTensor(&ts, p + "attn_norm.weight", kF32, {C::kEmbd});
+  AddTensor(&ts, p + "attn_q.weight", mqa_q_type, {C::kEmbd, C::kQ});
+  AddTensor(&ts, p + "attn_k.weight", kQ8, {C::kEmbd, C::kHeadDim});
+  AddTensor(&ts, p + "attn_v.weight", kQ8, {C::kEmbd, C::kHeadDim});
+  AddTensor(&ts, p + "attn_output.weight", kQ8, {C::kQ, C::kEmbd});
+  AddTensor(&ts, p + "indexer.attn_k.weight", kQ8, {C::kEmbd, C::kIdxDim});
+  AddTensor(&ts, p + "indexer.attn_q_b.weight", kQ8,
+            {C::kEmbd, C::kIdxDim * C::kIdxHeads});
+  AddTensor(&ts, p + "indexer.k_norm.weight", kF32, {C::kIdxDim});
+  AddTensor(&ts, p + "indexer.k_norm.bias", kF32, {C::kIdxDim});
+  AddTensor(&ts, p + "indexer.q_norm.weight", kF32, {C::kEmbd});
+  AddTensor(&ts, p + "indexer.q_norm.bias", kF32, {C::kEmbd});
+  AddTensor(&ts, p + "indexer.proj.weight", kF32, {C::kEmbd, C::kIdxHeads});
+  AddTensor(&ts, p + "ffn_norm.weight", kF32, {C::kEmbd});
+  AddTensor(&ts, p + "ffn_gate_inp.weight", kF32, {C::kEmbd, C::kExperts});
+  AddTensor(&ts, p + "exp_probs_b.bias", kF32, {C::kExperts});
+  AddTensor(&ts, p + "ffn_latent_down.weight", kQ8, {C::kEmbd, C::kLatent});
+  AddTensor(&ts, p + "ffn_latent_up.weight", kQ8, {C::kLatent, C::kEmbd});
+  AddTensor(&ts, p + "ffn_routed_norm.weight", kF32, {C::kLatent});
+  AddTensor(&ts, p + "ffn_pre_exp_norm.weight", kF32, {C::kEmbd});
+  AddTensor(&ts, p + "ffn_up_exps.weight", kMx,
+            {C::kLatent, C::kExpertFf, C::kExperts});
+  AddTensor(&ts, p + "ffn_down_exps.weight", kMx,
+            {C::kExpertFf, C::kLatent, C::kExperts});
+  AddTensor(&ts, p + "ffn_up_shexp.weight", kQ8, {C::kEmbd, C::kExpertFf});
+  AddTensor(&ts, p + "ffn_down_shexp.weight", kQ8, {C::kExpertFf, C::kEmbd});
+  return ts;
+}
+
+void TestQ6KBinding() {
+  constexpr std::uint32_t kQ8 = 8, kQ4K = 12, kQ6K = 14;
+  // 1. All-Q6_K trunk binds cleanly.
+  Config small_cfg;
+  {
+    SparseGguf g;
+    auto r =
+        OpenSparseGguf(SmallMeta(), BuildSmallTrunkTensors(kQ6K, kQ6K), &g);
+    CHECK(r != nullptr);
+    std::string why;
+    auto bound = TrunkWeights::Bind(*r, &why);
+    CHECK(bound.has_value());
+    CHECK(ProbeNemoChonkGguf(*r, &why));
+    if (bound)
+      small_cfg = bound->config;
+  }
+  // 2. Hybrid Q8_0 token_embd + Q6_K output/trunk binds cleanly.
+  {
+    SparseGguf g;
+    auto r = OpenSparseGguf(SmallMeta(), BuildSmallTrunkTensors(kQ6K, kQ8), &g);
+    CHECK(r != nullptr);
+    std::string why;
+    CHECK(TrunkWeights::Bind(*r, &why).has_value());
+  }
+  // 3. Unsupported quant type (Q4_K) on trunk is rejected with clear reason.
+  {
+    SparseGguf g;
+    auto r =
+        OpenSparseGguf(SmallMeta(), BuildSmallTrunkTensors(kQ6K, kQ4K), &g);
+    CHECK(r != nullptr);
+    std::string why;
+    CHECK(!TrunkWeights::Bind(*r, &why).has_value());
+    CHECK(why.find("Q8_0 or Q6_K") != std::string::npos);
+  }
+  // 4. Mixed Q8_0 / Q6_K inside fused GDP projection is rejected.
+  {
+    auto ts = BuildSmallTrunkTensors(kQ6K, kQ6K);
+    for (auto& t : ts)
+      if (t.name == "blk.0.ssm_alpha.weight") {
+        t.type = kQ8;
+        t.bytes = TensorBytes(kQ8, {Config::kEmbd, Config::kGdpHeads});
+      }
+    SparseGguf g;
+    auto r = OpenSparseGguf(SmallMeta(), ts, &g);
+    CHECK(r != nullptr);
+    std::string why;
+    CHECK(!TrunkWeights::Bind(*r, &why).has_value());
+    CHECK(why.find("GDP projection mixes") != std::string::npos);
+  }
+  // 5. Mixed Q8_0 / Q6_K inside fused MQA projection is rejected.
+  {
+    auto ts = BuildSmallTrunkTensors(kQ6K, kQ6K);
+    for (auto& t : ts)
+      if (t.name == "blk.1.indexer.attn_k.weight") {
+        t.type = kQ8;
+        t.bytes = TensorBytes(kQ8, {Config::kEmbd, Config::kIdxDim});
+      }
+    SparseGguf g;
+    auto r = OpenSparseGguf(SmallMeta(), ts, &g);
+    CHECK(r != nullptr);
+    std::string why;
+    CHECK(!TrunkWeights::Bind(*r, &why).has_value());
+    CHECK(why.find("MQA projection mixes") != std::string::npos);
+  }
+  // 6. Independent hybrid mix: Q8_0 embd/output + Q6_K dense FFN succeeds.
+  {
+    auto ts = BuildSmallTrunkTensors(kQ8, kQ8);
+    for (auto& t : ts) {
+      if (t.name == "blk.0.ffn_up.weight") {
+        t.type = kQ6K;
+        t.bytes = TensorBytes(kQ6K, {Config::kEmbd, Config::kDenseFf});
+      } else if (t.name == "blk.0.ffn_down.weight") {
+        t.type = kQ6K;
+        t.bytes = TensorBytes(kQ6K, {Config::kDenseFf, Config::kEmbd});
+      }
+    }
+    SparseGguf g;
+    auto r = OpenSparseGguf(SmallMeta(), ts, &g);
+    CHECK(r != nullptr);
+    std::string why;
+    auto w = TrunkWeights::Bind(*r, &why);
+    CHECK(w.has_value());
+    CHECK(w->token_embd->type == gufo::core::GgmlType::kQ8_0);
+    CHECK(w->output->type == gufo::core::GgmlType::kQ8_0);
+    CHECK(w->blocks[0].dense.up->type == gufo::core::GgmlType::kQ6_K);
+    CHECK(w->blocks[0].dense.down->type == gufo::core::GgmlType::kQ6_K);
+  }
+  // 7. MTP sidecar accepts Q8_0 and rejects Q6_K (eh_proj, block MQA, and FFN).
+  {
+    SparseGguf g;
+    auto r = OpenSparseGguf(SmallMeta(1), BuildSmallMtpTensors(kQ8, kQ8), &g);
+    CHECK(r != nullptr);
+    std::string why;
+    CHECK(MtpWeights::Bind(*r, small_cfg, &why).has_value());
+  }
+  {
+    SparseGguf g;
+    auto r = OpenSparseGguf(SmallMeta(1), BuildSmallMtpTensors(kQ6K, kQ8), &g);
+    CHECK(r != nullptr);
+    std::string why;
+    CHECK(!MtpWeights::Bind(*r, small_cfg, &why).has_value());
+    CHECK(why.find("expected Q8_0") != std::string::npos);
+  }
+  {
+    SparseGguf g;
+    auto r = OpenSparseGguf(SmallMeta(1), BuildSmallMtpTensors(kQ8, kQ6K), &g);
+    CHECK(r != nullptr);
+    std::string why;
+    CHECK(!MtpWeights::Bind(*r, small_cfg, &why).has_value());
+    CHECK(why.find("expected Q8_0") != std::string::npos);
+  }
+  {
+    auto ts = BuildSmallMtpTensors(kQ8, kQ8);
+    for (auto& t : ts)
+      if (t.name == "blk.3.ffn_up_shexp.weight") {
+        t.type = kQ6K;
+        t.bytes = TensorBytes(kQ6K, {Config::kEmbd, Config::kExpertFf});
+      }
+    SparseGguf g;
+    auto r = OpenSparseGguf(SmallMeta(1), ts, &g);
+    CHECK(r != nullptr);
+    std::string why;
+    CHECK(!MtpWeights::Bind(*r, small_cfg, &why).has_value());
+    CHECK(why.find("expected Q8_0") != std::string::npos);
+  }
+}
+
 }  // namespace
 
 // Serving sizes a step in two calls: a capture is accepted when it lies inside
@@ -258,6 +606,7 @@ int main() {
   TestValidConfig();
   TestRefusals();
   TestMtpConfig();
+  TestQ6KBinding();
   if (g_failures != 0) {
     std::fprintf(stderr, "%d failure(s)\n", g_failures);
     return 1;

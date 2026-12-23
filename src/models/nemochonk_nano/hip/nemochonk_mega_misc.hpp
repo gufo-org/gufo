@@ -59,6 +59,9 @@ bool RmsNormRows(hipStream_t s, const float* x, int ldx, const float* w,
 bool EmbedRows(hipStream_t s, const std::int8_t* qs, const __half* d, int k,
                int ldq, const std::int32_t* ids, int rows, float* streams,
                int copies);
+bool EmbedRowsQ6(hipStream_t s, const std::uint8_t* ql, const std::uint8_t* qh,
+                 const std::int8_t* scales, const __half* d, int k, int ld_ql,
+                 const std::int32_t* ids, int rows, float* streams, int copies);
 
 /// The MTP layer's input rows: EmbedQ8 of `ids` (one copy, to emb), then
 /// RmsNorm of it with enorm to hid[t][0, k) and of h[t] with hnorm to
@@ -73,6 +76,11 @@ void MtpInput(hipStream_t s, const std::int8_t* qs, const __half* d, int k,
               int ldq, const std::int32_t* ids, int rows, float* emb,
               const float* h, const float* enorm, const float* hnorm,
               float* hid, int ld_hid, float eps, const MtpIds& args = {});
+void MtpInputQ6(hipStream_t s, const std::uint8_t* ql, const std::uint8_t* qh,
+                const std::int8_t* scales, const __half* d, int k, int ld_ql,
+                const std::int32_t* ids, int rows, float* emb, const float* h,
+                const float* enorm, const float* hnorm, float* hid, int ld_hid,
+                float eps, const MtpIds& args = {});
 
 /// res = mx + upd (whole rows of ld), RmsNorm(res, w0) to out0 and
 /// RmsNorm(mx, w1) to out1, in one launch (rows of 3,072 values).

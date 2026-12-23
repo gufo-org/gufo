@@ -52,6 +52,52 @@ struct Q8Matrix {
   return k % 1024 == 0 ? k + 256 : k;
 }
 
+/// Repacked Q6_K matrix (256-value superblocks, 16-value sub-scales): lossless
+/// structure-of-arrays repack of GGML block_q6_K with aligned per-row planes.
+struct Q6Matrix {
+  const std::uint8_t* ql{nullptr};     // [n][ld_ql], k/2 bytes/row + pad
+  const std::uint8_t* qh{nullptr};     // [n][k / 4]
+  const std::int8_t* scales{nullptr};  // [n][k / 16]
+  const __half* d{nullptr};            // [n][k / 256]
+  int n{0};                            // rows (outputs)
+  int k{0};                            // columns (inputs), a multiple of 256
+  int ld_ql{0};                        // bytes between rows of ql (>= k / 2)
+  [[nodiscard]] Q6Matrix SliceRows(int row0, int rows) const {
+    const auto r = static_cast<std::size_t>(row0);
+    return {ql + r * ld_ql,
+            qh + r * (k / 4),
+            scales + r * (k / 16),
+            d + r * (k / 256),
+            rows,
+            k,
+            ld_ql};
+  }
+};
+
+/// Row stride of a repacked Q6_K `ql` plane with `k` columns: k / 2, plus 64
+/// bytes when k / 2 is a multiple of 256 to avoid DRAM channel aliasing.
+[[nodiscard]] constexpr int Q6RowStride(int k) {
+  const int half = k / 2;
+  return half % 256 == 0 ? half + 64 : half;
+}
+
+/// Tagged quantized dense weight matrix (Q8_0 or Q6_K).
+struct QuantMatrix {
+  Q8Matrix q8{};
+  Q6Matrix q6{};
+  bool is_q6{false};
+  [[nodiscard]] int n() const { return is_q6 ? q6.n : q8.n; }
+  [[nodiscard]] int k() const { return is_q6 ? q6.k : q8.k; }
+  [[nodiscard]] bool empty() const {
+    return is_q6 ? (q6.ql == nullptr) : (q8.qs == nullptr);
+  }
+  [[nodiscard]] QuantMatrix SliceRows(int row0, int rows) const {
+    if (is_q6)
+      return {{}, q6.SliceRows(row0, rows), true};
+    return {Q8Rows(q8, row0, rows), {}, false};
+  }
+};
+
 /// Repacked MXFP4 experts are stored chunk-major: block b (32 values) of
 /// row `row` of expert e sits at Mxfp4Index(e, row, b, n, kb), so each
 /// 128-value chunk of all an expert's rows is one contiguous plane (a GEMM
@@ -119,6 +165,8 @@ enum class Epilogue : int {
 
 /// y[t*ldy + r] = epilogue(sum_k W[r][k] x[t*ldx + k]) for r < w.n, t < rows.
 void GemvQ8(hipStream_t s, const Q8Matrix& w, const float* x, int ldx, float* y,
+            int ldy, int rows, Epilogue ep);
+void GemvQ6(hipStream_t s, const Q6Matrix& w, const float* x, int ldx, float* y,
             int ldy, int rows, Epilogue ep);
 
 /// Same for a dense (F32 or BF16) matrix.
@@ -194,9 +242,12 @@ void GemvDense(hipStream_t s, const DenseMatrix& w, const float* x, int ldx,
 void GemmBf16Split(hipStream_t s, const DenseMatrix& w, const float* x, int ldx,
                    float* y, int ldy, int rows);
 
-/// out[t][0..k) = dequantized row ids[t] of a Q8_0 matrix with k columns; the
-/// three hyper-connection streams start equal: streams[t][s][i] = out[t][i].
+/// out[t][0..k) = dequantized row ids[t] of a Q8_0 or Q6_K matrix with k
+/// columns; the three hyper-connection streams start equal:
+/// streams[t][s][i] = out[t][i].
 void EmbedQ8(hipStream_t s, const Q8Matrix& w, const std::int32_t* ids,
+             int rows, float* streams, int copies = 3);
+void EmbedQ6(hipStream_t s, const Q6Matrix& w, const std::int32_t* ids,
              int rows, float* streams, int copies = 3);
 
 /// Hyper-connection read: out[t] = rmsnorm(sum_s r[s] S[t][s]) * norm. A
@@ -471,6 +522,11 @@ inline constexpr int kQ8TailCols = 3072, kQ8TailBytes = 128;
 /// of BF16 weights have one). Synchronizes `s`.
 [[nodiscard]] bool PackQ8Tails(hipStream_t s, const Q8Matrix& w);
 
+/// Repacks `blocks` raw Q6_K superblocks (210 bytes each, whole rows of k
+/// columns, k % 256 == 0) into SoA (ql, qh, scales, d).
+void RepackQ6(hipStream_t s, const void* raw, std::uint8_t* ql,
+              std::uint8_t* qh, std::int8_t* scales, __half* d,
+              std::size_t blocks, int k, int ld_ql);
 /// Repacks raw MXFP4 blocks (17 bytes: E8M0, 16 nibble bytes) into SoA.
 void RepackMxfp4(hipStream_t s, const void* raw, std::uint8_t* qs,
                  std::uint8_t* e, std::size_t blocks, int n, int k);

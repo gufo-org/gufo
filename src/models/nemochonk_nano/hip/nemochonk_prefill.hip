@@ -11,6 +11,7 @@
 
 #include "src/models/nemochonk_nano/hip/nemochonk_mxfp4_raw.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_prefill.hpp"
+#include "src/models/nemochonk_nano/hip/nemochonk_q6k.hpp"
 
 #pragma clang fp contract(off)
 
@@ -235,6 +236,12 @@ struct GemmArgs {
   const std::uint8_t* wq;  // Q8 int8 rows, or MXFP4 nibbles [e][n][k/32][16]
   const std::uint8_t* ws;  // Q8 F16 scales [n][k/32], or E8M0 [e][n][k/32]
   const uint2* we2;        // optional 2-bit delta-packed E8M0 [e][n] (k == 768)
+  // Q6_K weight planes (repacked SoA).
+  const std::uint8_t* wql;
+  const std::uint8_t* wqh;
+  const std::int8_t* wsc;
+  const __half* wd6;
+  int ld_ql;
   // Streamed MoE experts: device [e] addresses in their GGUF layout
   // (nemochonk_mxfp4_raw.hpp); wq, ws and we2 are then unused.
   const void* const* wtable;
@@ -1050,6 +1057,246 @@ __global__ __launch_bounds__(NW* kWave) __attribute__((amdgpu_waves_per_eu(
     for (int m = 0; m < NA; ++m) {
       // (one fragment at a time: preparing all of them takes more registers
       // than there are)
+      asm volatile("" : "+v"(acc[m][j]));
+      Out v[8];
+      if constexpr (YH) {
+        if (ep == Epilogue::kRelu2)
+          Relu2x8(Values(acc[m][j]).v, v);
+        else
+#pragma unroll
+          for (int e = 0; e < 8; ++e)
+            v[e] = static_cast<_Float16>(acc[m][j][e]);
+      } else {
+#pragma unroll
+        for (int e = 0; e < 8; ++e)
+          v[e] = ep == Epilogue::kRelu2 ? Relu2(acc[m][j][e]) : acc[m][j][e];
+      }
+      const auto out = [&](int e) {
+        return UniformBase(reinterpret_cast<Out*>(g.y) +
+                           static_cast<std::size_t>(t0 + 16 * m + 2 * e) *
+                               g.ldy);
+      };
+      if constexpr (!YH)
+        if (ep == Epilogue::kAdd) {
+          float old[8] = {};
+          FragmentRows(m, 0, count, hi, [&](int e) {
+            old[e] = out(e).template Load<float>(off);
+          });
+#pragma unroll
+          for (int e = 0; e < 8; ++e)
+            v[e] = old[e] + v[e];
+        }
+      FragmentRows(m, 0, count, hi, [&](int e) { out(e).Store(off, v[e]); });
+    }
+  }
+}
+
+/// Q6_K Reg-W prefill GEMM: mirrors GemmQ8RegWKernel with 16-element sub-block
+/// F32 scaling (exact over any Q6_K scale range, no F16 scale overflow or
+/// subnormal loss), supporting kF16, kF16x2 (Split), XH, YH, and fused GDP
+/// ConvEpilogue.
+template<int TMW, int NW, int NA, bool Full, bool XH = false, bool Conv = false,
+         bool YH = false, bool Split = false>
+__global__ __launch_bounds__(NW* kWave) __attribute__((amdgpu_waves_per_eu(
+    Full && !Split ? kRegWWaves : 4))) void GemmQ6RegWKernel(GemmArgs g) {
+  static_assert(!(YH && Conv), "F16 output: plain epilogue");
+  static_assert(!(Split && XH), "Split requires F32 activations");
+  static_assert(!(Split && Conv), "Conv runs at kF16");
+  static_assert(!(Split && YH), "YH runs at kF16");
+  constexpr int kKc = 64, kStride = kKc + 8;  // halves
+  constexpr int kThreads = NW * kWave;
+  constexpr int kBm = 16 * TMW, kBn = NW * kWave;
+  constexpr int kPf = kBm * kKc / 8 / kThreads;
+  static_assert(kBm * kKc / 8 % kThreads == 0, "activation stage split");
+  constexpr int kPlanes = Split ? 2 : 1;
+  static_assert(2 * kPlanes * kBm * kStride * sizeof(_Float16) <= 65536, "LDS");
+  __shared__ __attribute__((aligned(16)))
+  _Float16 lds[2][kPlanes][kBm * kStride];
+  const int2 tile = PanelTile(g, kBm, kBn);
+  const int t0 = tile.x, r0 = tile.y;
+  const int count = Full ? kBm : min(kBm, g.rows - t0);
+  const int tid = threadIdx.x, lane = tid % kWave;
+  const int ln = lane & 15, hi = lane >> 4;
+  const int kb = g.k / 32, nc = g.k / kKc;
+
+  using Elem = std::conditional_t<XH, u4, f4>;
+  constexpr int kEl = XH ? 1 : 2;
+  unsigned xs[kPf];
+  int aofs[kPf];
+#pragma unroll
+  for (int p = 0; p < kPf; ++p) {
+    const int f = tid + p * kThreads;
+    const int lr = f / (kKc / 8), c8 = f % (kKc / 8);
+    xs[p] = (static_cast<unsigned>(t0 + min(lr, count - 1)) * g.ldx + c8 * 8) *
+            (XH ? sizeof(_Float16) : sizeof(float));
+    aofs[p] = lr * kStride + c8 * 8;
+  }
+  const unsigned row = min(r0 + tid, g.n - 1);
+  unsigned r_ql = row * static_cast<unsigned>(g.ld_ql);
+  unsigned r_qh = row * static_cast<unsigned>(g.k / 4);
+  unsigned r_sc = row * static_cast<unsigned>(g.k / 16);
+  unsigned r_d = row * static_cast<unsigned>(g.k / 256) * sizeof(__half);
+
+  // One 32-element quadrant b (two 16-element Q6_K sub-blocks).
+  struct WB6 {
+    uint4 ql[2];
+    uint4 qh[2];
+    unsigned short sc2;
+    unsigned short d;
+    int ql_shift;
+    int qh_shift;
+  };
+  const auto load_w = [&](int b, WB6& w) {
+    b = min(b, kb - 1);
+    const int sb = b >> 3;
+    const int half = (b >> 2) & 1;
+    const int r = b & 3;
+    const int ql_off = sb * 128 + half * 64 + (r & 1) * 32;
+    const int qh_off = sb * 64 + half * 32;
+    const UniformBase qlb(g.wql + ql_off), qhb(g.wqh + qh_off),
+        scb(g.wsc + b * 2), db(g.wd6 + sb);
+    w.ql[0] = __builtin_bit_cast(uint4, qlb.Load<u4>(r_ql));
+    w.ql[1] = __builtin_bit_cast(uint4, qlb.Load<u4>(r_ql, 16));
+    w.qh[0] = __builtin_bit_cast(uint4, qhb.Load<u4>(r_qh));
+    w.qh[1] = __builtin_bit_cast(uint4, qhb.Load<u4>(r_qh, 16));
+    w.sc2 = scb.Load<unsigned short>(r_sc);
+    w.d = db.Load<unsigned short>(r_d);
+    w.ql_shift = 4 * (r >> 1);
+    w.qh_shift = 2 * r;
+  };
+
+  Elem av[kPf][kEl];
+  const auto load_a = [&](int c) {
+    c = min(c, nc - 1);
+    const UniformBase xb(reinterpret_cast<const std::uint8_t*>(g.x) +
+                         c * kKc * (XH ? sizeof(_Float16) : sizeof(float)));
+#pragma unroll
+    for (int p = 0; p < kPf; ++p)
+#pragma unroll
+      for (int i = 0; i < kEl; ++i)
+        av[p][i] = xb.Load<Elem>(xs[p], 16 * i);
+  };
+  const auto store_a = [&](int buf) {
+#pragma unroll
+    for (int p = 0; p < kPf; ++p) {
+      if constexpr (XH) {
+        *reinterpret_cast<u4*>(&lds[buf][0][aofs[p]]) = av[p][0];
+      } else {
+        using v8h = _Float16 __attribute__((ext_vector_type(8)));
+        v8h rh, rl;
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+          const float fv = av[p][i / 4][i % 4];
+          rh[i] = static_cast<_Float16>(fv);
+          if constexpr (Split)
+            rl[i] = static_cast<_Float16>(fv - static_cast<float>(rh[i]));
+        }
+        *reinterpret_cast<u4*>(&lds[buf][0][aofs[p]]) =
+            __builtin_bit_cast(u4, rh);
+        if constexpr (Split)
+          *reinterpret_cast<u4*>(&lds[buf][1][aofs[p]]) =
+              __builtin_bit_cast(u4, rl);
+      }
+    }
+  };
+
+  v8f acc[NA][2];
+#pragma unroll
+  for (int m = 0; m < NA; ++m)
+#pragma unroll
+    for (int j = 0; j < 2; ++j)
+      acc[m][j] = v8f{0, 0, 0, 0, 0, 0, 0, 0};
+
+  const auto block = [&](int buf, int kk, const WB6& w) {
+    const float df = __half2float(__ushort_as_half(w.d));
+#pragma unroll
+    for (int k16 = 0; k16 < 2; ++k16) {
+      const std::int8_t sc_i8 =
+          static_cast<std::int8_t>((w.sc2 >> (8 * k16)) & 0xFFu);
+      const float sc_own = df * static_cast<float>(sc_i8);
+      const float sc_other = SwapHalves(sc_own);
+      const int4 q4 = Q6Unpack16(w.ql[k16], w.qh[k16], w.ql_shift, w.qh_shift);
+      uint4 q = __builtin_bit_cast(uint4, q4);
+      int kofs = ln * kStride + kk + 16 * k16;
+#pragma unroll
+      for (int m = 0; m < NA; ++m)
+        asm volatile("" : "+v"(acc[m][0]), "+v"(acc[m][1]));
+      asm volatile("" : "+v"(q.x), "+v"(q.y), "+v"(q.z), "+v"(q.w));
+      Frag own, other;
+      own.v = Q8ToHalf(q);
+      other.v = SwapHalves(own.v);
+#pragma unroll
+      for (int m = 0; m < NA; ++m) {
+        const v16h ah = *reinterpret_cast<const v16h_a16*>(
+            &lds[buf][0][m * 16 * kStride + kofs]);
+        v8f t0 = WmmaFromZero(ah, own.v);
+        v8f t1 = WmmaFromZero(ah, other.v);
+        if constexpr (Split) {
+          const v16h al = *reinterpret_cast<const v16h_a16*>(
+              &lds[buf][1][m * 16 * kStride + kofs]);
+          t0 = Wmma(al, own.v, t0);
+          t1 = Wmma(al, other.v, t1);
+        }
+#pragma unroll
+        for (int e = 0; e < 8; ++e) {
+          acc[m][0][e] = __builtin_fmaf(sc_own, t0[e], acc[m][0][e]);
+          acc[m][1][e] = __builtin_fmaf(sc_other, t1[e], acc[m][1][e]);
+        }
+      }
+    }
+  };
+
+  constexpr int kLines = kBm * (kBn / 32);
+  constexpr int kPref = (kLines + kThreads - 1) / kThreads;
+  float pref[kPref] = {};
+  if (!Conv && !YH && g.ep == static_cast<int>(Epilogue::kAdd)) {
+#pragma unroll
+    for (int i = 0; i < kPref; ++i) {
+      const int l = tid + i * kThreads;
+      if (l < kLines) {
+        const int tl = min(l / (kBn / 32), count - 1);
+        const int col = min(r0 + (l % (kBn / 32)) * 32, g.n - 1);
+        pref[i] = g.y[static_cast<std::size_t>(t0 + tl) * g.ldy + col];
+      }
+    }
+  }
+  WB6 w0, w1;
+  load_w(0, w0);
+  load_w(1, w1);
+  load_a(0);
+  store_a(0);
+  LdsBarrier();
+  for (int c = 0; c < nc; ++c) {
+    load_a(c + 1);
+    block(c & 1, 0, w0);
+    load_w(2 * c + 2, w0);
+    block(c & 1, 32, w1);
+    load_w(2 * c + 3, w1);
+    store_a((c + 1) & 1);
+    LdsBarrier();
+  }
+#pragma unroll
+  for (int i = 0; i < kPref; ++i)
+    asm volatile("" ::"v"(pref[i]));
+
+  if constexpr (Conv) {
+    if (r0 < g.cch) {
+      ConvEpilogue<NA, NW, kBm, Full>(g, acc, t0, r0, count,
+                                      reinterpret_cast<float*>(&lds[0][0][0]));
+      return;
+    }
+  }
+
+  using Out = std::conditional_t<YH, _Float16, float>;
+  const auto ep = Conv ? Epilogue::kStore : static_cast<Epilogue>(g.ep);
+#pragma unroll
+  for (int j = 0; j < 2; ++j) {
+    const int col = r0 + (tid ^ (16 * j));
+    if (col >= g.n)
+      continue;
+    unsigned off = (hi * g.ldy + col) * sizeof(Out);
+#pragma unroll
+    for (int m = 0; m < NA; ++m) {
       asm volatile("" : "+v"(acc[m][j]));
       Out v[8];
       if constexpr (YH) {
@@ -2325,6 +2572,81 @@ void DispatchQ8(hipStream_t s, const GemmArgs& g) {
     LaunchQ8RegW<8, 8>(s, g);  // 128 tokens x 256 rows, 8 waves
 }
 
+template<int TMW, int NW, bool XH, bool Conv = false, bool YH = false,
+         bool Split = false, int NA = Conv ? TMW : TMW - 1>
+void LaunchQ6RegWTail(hipStream_t s, const GemmArgs& g, int na) {
+  if constexpr (NA > 0) {
+    if (na != NA)
+      return LaunchQ6RegWTail<TMW, NW, XH, Conv, YH, Split, NA - 1>(s, g, na);
+    GemmArgs a = g;
+    a.panel = 1;
+    GemmQ6RegWKernel<TMW, NW, NA, false, XH, Conv, YH, Split>
+        <<<Blocks(g.n, NW * kWave), NW * kWave, 0, s>>>(a);
+  }
+}
+
+template<int TMW, int NW, bool XH = false, bool Conv = false, bool YH = false,
+         bool Split = false>
+void LaunchQ6RegWX(hipStream_t s, const GemmArgs& g) {
+  constexpr int kBm = 16 * TMW, kBn = NW * kWave;
+  const int full = g.rows / kBm, rem = g.rows % kBm;
+  if (full > 0) {
+    GemmArgs a = g;
+    a.rows = full * kBm;
+    a.panel = PanelTiles(a, kBm);
+    GemmQ6RegWKernel<TMW, NW, TMW, true, XH, Conv, YH, Split>
+        <<<full * Blocks(g.n, kBn), NW * kWave, 0, s>>>(a);
+  }
+  const auto tail = [&](int first, int rows) {
+    GemmArgs a = g;
+    const auto off = static_cast<std::size_t>(first);
+    if constexpr (XH)
+      a.x = reinterpret_cast<const float*>(
+          reinterpret_cast<const _Float16*>(g.x) + off * g.ldx);
+    else
+      a.x += off * g.ldx;
+    if constexpr (YH)
+      a.y = reinterpret_cast<float*>(reinterpret_cast<_Float16*>(g.y) +
+                                     off * g.ldy);
+    else
+      a.y += off * g.ldy;
+    if (a.cout != nullptr)
+      a.cout += off * g.cch;
+    a.row0 += first;
+    a.rows = rows;
+    LaunchQ6RegWTail<TMW, NW, XH, Conv, YH, Split>(s, a, Blocks(rows, 16));
+  };
+  const int first = full * kBm;
+  if (!Conv && Blocks(rem, 16) == TMW) {
+    tail(first, kBm / 2);
+    tail(first + kBm / 2, rem - kBm / 2);
+  } else if (rem > 0) {
+    tail(first, rem);
+  }
+}
+
+GemmArgs MakeQ6Args(const Q6Matrix& w, const void* x, bool xh, int ldx,
+                    void* y, int ldy, int rows, Epilogue ep) {
+  GemmArgs g{};
+  g.wql = w.ql;
+  g.wqh = w.qh;
+  g.wsc = w.scales;
+  g.wd6 = w.d;
+  g.ld_ql = w.ld_ql;
+  g.n = w.n;
+  g.k = w.k;
+  // Approximate per-row byte size for MALL PanelTiles sizing.
+  g.ldq = w.ld_ql + w.k / 4 + w.k / 16 + (w.k / 256) * 2;
+  g.x = static_cast<const float*>(x);
+  g.xh = xh ? 1 : 0;
+  g.ldx = ldx;
+  g.y = static_cast<float*>(y);
+  g.ldy = ldy;
+  g.rows = rows;
+  g.ep = static_cast<int>(ep);
+  return g;
+}
+
 // MoE up (n 4096, k 768): tiles of up to 32 tokens (16 with the hi / lo
 // split), the whole K staged once per unit of 2048 rows, waves of 2 x 16
 // rows, slots of 2 blocks, 4 slots in flight. Down (n 768, k 4096), units of
@@ -3146,6 +3468,92 @@ void GemmQ8(hipStream_t s, const Q8Matrix& w, const _Float16* x, int ldx,
   g.rows = rows;
   g.ep = static_cast<int>(ep);
   LaunchQ8RegWX<8, 8, true, false, true>(s, g);
+}
+
+void GemmQ6(hipStream_t s, const Q6Matrix& w, const float* x, int ldx, float* y,
+            int ldy, int rows, Epilogue ep, ActPrecision p) {
+  if (rows <= 0)
+    return;
+  const GemmArgs g = MakeQ6Args(w, x, false, ldx, y, ldy, rows, ep);
+  if (p == ActPrecision::kF16x2)
+    LaunchQ6RegWX<4, 8, false, false, false, true>(s, g);
+  else
+    LaunchQ6RegWX<8, 8, false, false, false, false>(s, g);
+}
+
+void GemmQ6(hipStream_t s, const Q6Matrix& w, const _Float16* x, int ldx,
+            float* y, int ldy, int rows, Epilogue ep) {
+  if (rows <= 0)
+    return;
+  const GemmArgs g = MakeQ6Args(w, x, true, ldx, y, ldy, rows, ep);
+  LaunchQ6RegWX<8, 8, true, false, false, false>(s, g);
+}
+
+void GemmQ6(hipStream_t s, const Q6Matrix& w, const float* x, int ldx,
+            _Float16* y, int ldy, int rows) {
+  if (rows <= 0)
+    return;
+  const GemmArgs g =
+      MakeQ6Args(w, x, false, ldx, y, ldy, rows, Epilogue::kStore);
+  LaunchQ6RegWX<8, 8, false, false, true, false>(s, g);
+}
+
+void GemmQ6(hipStream_t s, const Q6Matrix& w, const _Float16* x, int ldx,
+            _Float16* y, int ldy, int rows, Epilogue ep) {
+  if (rows <= 0)
+    return;
+  const GemmArgs g = MakeQ6Args(w, x, true, ldx, y, ldy, rows, ep);
+  LaunchQ6RegWX<8, 8, true, false, true, false>(s, g);
+}
+
+namespace {
+
+void GdpConvGemmQ6(hipStream_t s, const Q6Matrix& w, const void* x, bool xh,
+                   int ldx, float* proj, int ldp, const float* conv_w,
+                   float* hist, float* conv_out, int channels,
+                   int norm_channels, int rows, const RowCaptures* cap) {
+  if (rows <= 0)
+    return;
+  const bool caps = cap != nullptr && cap->n > 0;
+  GemmArgs g = MakeQ6Args(w, x, xh, ldx, proj, ldp, rows, Epilogue::kStore);
+  g.cw = conv_w;
+  g.cout = conv_out;
+  g.cch = channels;
+  g.cnorm = norm_channels;
+  if (caps) {
+    g.ncap = cap->n;
+    for (int i = 0; i < cap->n; ++i)
+      g.cap_rows[i] = cap->rows[i];
+  }
+  if (xh)
+    LaunchQ6RegWX<8, 8, true, true, false, false>(s, g);
+  else
+    LaunchQ6RegWX<8, 8, false, true, false, false>(s, g);
+  GdpConvFixKernel<<<dim3(channels / 128, Blocks(rows, 128)), 128, 0, s>>>(
+      proj, ldp, hist, conv_w, conv_out, channels, norm_channels, rows);
+  if (caps)
+    GdpConvCaptureFromKernel<<<dim3(Blocks(channels, 256), 3, cap->n), 256, 0,
+                               s>>>(proj, ldp, hist, channels, *cap);
+  GdpConvHistFromKernel<<<Blocks(channels, 256), 256, 0, s>>>(proj, ldp, hist,
+                                                              channels, rows);
+}
+
+}  // namespace
+
+void GemmQ6GdpConv(hipStream_t s, const Q6Matrix& w, const float* x, int ldx,
+                   float* proj, int ldp, const float* conv_w, float* hist,
+                   float* conv_out, int channels, int norm_channels, int rows,
+                   const RowCaptures* cap) {
+  GdpConvGemmQ6(s, w, x, false, ldx, proj, ldp, conv_w, hist, conv_out,
+                channels, norm_channels, rows, cap);
+}
+
+void GemmQ6GdpConv(hipStream_t s, const Q6Matrix& w, const _Float16* x, int ldx,
+                   float* proj, int ldp, const float* conv_w, float* hist,
+                   float* conv_out, int channels, int norm_channels, int rows,
+                   const RowCaptures* cap) {
+  GdpConvGemmQ6(s, w, x, true, ldx, proj, ldp, conv_w, hist, conv_out, channels,
+                norm_channels, rows, cap);
 }
 
 std::size_t MoeGemmScratchBytes() {

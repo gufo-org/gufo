@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "src/models/nemochonk_nano/hip/nemochonk_head_screen.hpp"
+#include "src/models/nemochonk_nano/hip/nemochonk_q6k.hpp"
 
 namespace gufo::models::nemochonk::hipk {
 
@@ -229,24 +230,69 @@ __device__ inline float ExactLogit(const std::int8_t* __restrict__ qs,
   return WaveSum(acc);
 }
 
-/// Rotates each row of the head (a block a row) and writes its codes, its
-/// scales, and the largest slacks of all rows (peaks: the bits of
-/// ScreenMatrix::slack).
-__global__ __launch_bounds__(kThreads) void ScreenBuildKernel(
-    const std::int8_t* __restrict__ qs8, const __half* __restrict__ d8, int ldq,
-    const float* __restrict__ columns, const float* __restrict__ mean,
-    std::uint32_t* __restrict__ prefix,
-    std::uint32_t* __restrict__ rest, float* __restrict__ prefix_scales,
-    float2* __restrict__ scales, std::uint32_t* __restrict__ peaks) {
-  __shared__ float a[kCols];
-  __shared__ float part[kThreads / kWave][3];
-  const int row = blockIdx.x, tid = threadIdx.x;
+/// GemvQ6's logit of `row` for x (one wave; lane 0 holds the result).
+/// Matches GemvQ6Rows's exact 512-stripe / 16-element-per-lane order bit for bit.
+__device__ inline float ExactLogitQ6(const std::uint8_t* __restrict__ ql,
+                                     const std::uint8_t* __restrict__ qh,
+                                     const std::int8_t* __restrict__ scales,
+                                     const __half* __restrict__ d, int k,
+                                     int ld_ql, int row,
+                                     const float* __restrict__ x, int lane) {
+  const int k_qh = k / 4, k_sc = k / 16, k_sb = k / 256;
+  const int lane_off = lane * 16;
+  const int ql_lane = Q6QlOffset16(lane_off);
+  const int qh_lane = Q6QhOffset16(lane_off);
+  const int ql_shift = Q6QlShift(lane_off);
+  const int qh_shift = Q6QhShift(lane_off);
+  float acc = 0.0f;
+  for (int off0 = 0; off0 < k; off0 += 512) {
+    const int off = off0 + lane_off;
+    if (off < k) {
+      const uint4 ql4 = *reinterpret_cast<const uint4*>(
+          ql + static_cast<std::size_t>(row) * ld_ql + (off0 >> 1) + ql_lane);
+      const uint4 qh4 = *reinterpret_cast<const uint4*>(
+          qh + static_cast<std::size_t>(row) * k_qh + (off0 >> 2) + qh_lane);
+      const int4 q = Q6Unpack16(ql4, qh4, ql_shift, qh_shift);
+      const float scv =
+          __half2float(
+              d[static_cast<std::size_t>(row) * k_sb + (off >> 8)]) *
+          static_cast<float>(
+              scales[static_cast<std::size_t>(row) * k_sc + (off >> 4)]);
+      const float4* xp = reinterpret_cast<const float4*>(x + off);
+      float xv[16];
+#pragma unroll
+      for (int i = 0; i < 4; ++i) {
+        const float4 v = xp[i];
+        xv[4 * i] = v.x;
+        xv[4 * i + 1] = v.y;
+        xv[4 * i + 2] = v.z;
+        xv[4 * i + 3] = v.w;
+      }
+      const int w4[4] = {q.x, q.y, q.z, q.w};
+      float s = 0.0f;
+#pragma unroll
+      for (int i = 0; i < 16; ++i) {
+        const float qv = static_cast<float>(
+            static_cast<std::int8_t>(w4[i / 4] >> (8 * (i % 4))));
+        s = fmaf(qv, xv[i], s);
+      }
+      acc = fmaf(scv, s, acc);
+    }
+  }
+  return WaveSum(acc);
+}
+
+/// Rotates one row of the head (a block a row) from `scaled(i)` and writes its
+/// codes, its scales, and the largest slacks of all rows.
+template<class Scaled>
+__device__ __forceinline__ void ScreenBuildRow(
+    float (&a)[kCols], float (&part)[kThreads / kWave][3], const Scaled& scaled,
+    const float* __restrict__ mean, int row,
+    std::uint32_t* __restrict__ prefix, std::uint32_t* __restrict__ rest,
+    float* __restrict__ prefix_scales, float2* __restrict__ scales,
+    std::uint32_t* __restrict__ peaks) {
+  const int tid = threadIdx.x;
   const int lane = tid % kWave, wave = tid / kWave;
-  const auto scaled = [&](int i) {
-    return static_cast<float>(qs8[static_cast<std::size_t>(row) * ldq + i]) *
-           __half2float(d8[static_cast<std::size_t>(row) * kWords + i / 32]) *
-           columns[i];
-  };
   float along = 0.0f;
 #pragma unroll
   for (int i = tid; i < kCols; i += kThreads)
@@ -332,6 +378,47 @@ __global__ __launch_bounds__(kThreads) void ScreenBuildKernel(
     if (!(s[0] < 1e30f) || (some && !(s[0] >= 1e-30f && h[0] > 0.0f)))
       atomicMax(&peaks[0], 0x7F800000u);  // no screen for such a head
   }
+}
+
+__global__ __launch_bounds__(kThreads) void ScreenBuildKernel(
+    const std::int8_t* __restrict__ qs8, const __half* __restrict__ d8,
+    int ldq, const float* __restrict__ columns, const float* __restrict__ mean,
+    std::uint32_t* __restrict__ prefix, std::uint32_t* __restrict__ rest,
+    float* __restrict__ prefix_scales, float2* __restrict__ scales,
+    std::uint32_t* __restrict__ peaks) {
+  __shared__ float a[kCols];
+  __shared__ float part[kThreads / kWave][3];
+  const int row = blockIdx.x;
+  const auto scaled = [&](int i) {
+    return static_cast<float>(qs8[static_cast<std::size_t>(row) * ldq + i]) *
+           __half2float(d8[static_cast<std::size_t>(row) * kWords + i / 32]) *
+           columns[i];
+  };
+  ScreenBuildRow(a, part, scaled, mean, row, prefix, rest, prefix_scales,
+                 scales, peaks);
+}
+
+__global__ __launch_bounds__(kThreads) void ScreenBuildQ6Kernel(
+    const std::uint8_t* __restrict__ ql, const std::uint8_t* __restrict__ qh,
+    const std::int8_t* __restrict__ qscales, const __half* __restrict__ d6,
+    int ld_ql, const float* __restrict__ columns,
+    const float* __restrict__ mean, std::uint32_t* __restrict__ prefix,
+    std::uint32_t* __restrict__ rest, float* __restrict__ prefix_scales,
+    float2* __restrict__ scales, std::uint32_t* __restrict__ peaks) {
+  __shared__ float a[kCols];
+  __shared__ float part[kThreads / kWave][3];
+  const int row = blockIdx.x;
+  const std::uint8_t* ql_r = ql + static_cast<std::size_t>(row) * ld_ql;
+  const std::uint8_t* qh_r =
+      qh + static_cast<std::size_t>(row) * (kCols / 4);
+  const std::int8_t* sc_r =
+      qscales + static_cast<std::size_t>(row) * (kCols / 16);
+  const __half* d_r = d6 + static_cast<std::size_t>(row) * (kCols / 256);
+  const auto scaled = [&](int i) {
+    return Q6DequantElement(ql_r, qh_r, sc_r, d_r, i) * columns[i];
+  };
+  ScreenBuildRow(a, part, scaled, mean, row, prefix, rest, prefix_scales,
+                 scales, peaks);
 }
 
 /// Rotates the inputs, rounds them, and resets the maxima and the candidate
@@ -590,6 +677,43 @@ __global__ __launch_bounds__(256) void ScreenPeakKernel(
     atomicMax(&sc->lmax[t], Key(exact));
 }
 
+template<bool kDelta>
+__global__ __launch_bounds__(256) void ScreenPeakQ6Kernel(
+    const std::uint8_t* __restrict__ ql, const std::uint8_t* __restrict__ qh,
+    const std::int8_t* __restrict__ qscales, const __half* __restrict__ d,
+    int k, int ld_ql, const float* __restrict__ x, int ldx,
+    const int2* __restrict__ best, int blocks, Scratch* __restrict__ sc,
+    const float* __restrict__ delta, int ldy) {
+  const int t = blockIdx.y;
+  const int lane = threadIdx.x % kWave, wave = threadIdx.x / kWave;
+  const int shard = blockIdx.x * (blockDim.x / kWave) + wave;
+  const int b0 = shard * kShardBlocks;
+  if (b0 >= blocks)
+    return;
+  int2 e = make_int2(__float_as_int(-INFINITY), -1);
+  if (b0 + lane < blocks && lane < kShardBlocks)
+    e = best[static_cast<std::size_t>(t) * blocks + b0 + lane];
+  float v = e.y >= 0 ? __int_as_float(e.x) : -INFINITY;
+  int vi = e.y;
+#pragma unroll
+  for (int o = 16; o > 0; o >>= 1) {
+    const float ov = __shfl_xor(v, o, kWave);
+    const int oi = __shfl_xor(vi, o, kWave);
+    if (oi >= 0 && (vi < 0 || ov > v || (ov == v && oi < vi))) {
+      v = ov;
+      vi = oi;
+    }
+  }
+  if (vi < 0)
+    return;
+  float exact = ExactLogitQ6(ql, qh, qscales, d, k, ld_ql, vi,
+                             x + static_cast<std::size_t>(t) * ldx, lane);
+  if constexpr (kDelta)
+    exact += delta[static_cast<std::size_t>(t) * ldy + vi];
+  if (lane == 0 && exact == exact)
+    atomicMax(&sc->lmax[t], Key(exact));
+}
+
 /// Rows whose first upper bound reaches their input's threshold go to the
 /// input's list (list[t]); every other logit is -inf. The threshold is an exact
 /// logit: the input's maximum is at least that, and a row whose upper bound
@@ -758,24 +882,77 @@ __global__ __launch_bounds__(256) void ScreenExactKernel(
   }
 }
 
+template<bool kDelta>
+__global__ __launch_bounds__(256) void ScreenExactQ6Kernel(
+    const std::uint8_t* __restrict__ ql, const std::uint8_t* __restrict__ qh,
+    const std::int8_t* __restrict__ qscales, const __half* __restrict__ d,
+    int n, int k, int ld_ql, const std::uint32_t* __restrict__ rest,
+    const float2* __restrict__ scales, const float* __restrict__ x, int ldx,
+    float* __restrict__ y, int ldy, const Scratch* __restrict__ sc,
+    const std::int32_t* __restrict__ list, float margin,
+    const float* __restrict__ delta) {
+  constexpr int kLaneWords = kWords / kWave;
+  const int lane = threadIdx.x % kWave;
+  const int waves = gridDim.x * (blockDim.x / kWave);
+  const int m = sc->count;
+  int held = -1;
+  std::uint32_t planes[kLaneWords][kPlanes];
+  for (int j = blockIdx.x * (blockDim.x / kWave) + threadIdx.x / kWave; j < m;
+       j += waves) {
+    const int code = list[j];
+    const int t = code / n, row = code % n;
+    const Query& q = sc->query[t];
+    if (t != held) {
+#pragma unroll
+      for (int i = 0; i < kLaneWords; ++i) {
+        const int w = lane + kWave * i;
+#pragma unroll
+        for (int b = 0; b < kPlanes; ++b)
+          planes[i][b] = q.planes[w / 4][b][w % 4];
+      }
+      held = t;
+    }
+    int s = 0;
+    const std::uint32_t* bits =
+        rest + static_cast<std::size_t>(row) * kRestWords + kSignWords;
+#pragma unroll
+    for (int i = 0; i < kLaneWords; ++i) {
+      const std::uint32_t c = bits[lane + kWave * i];
+#pragma unroll
+      for (int b = 0; b < kPlanes; ++b)
+        s += PlaneWeight(b) * __builtin_popcount(c & planes[i][b]);
+    }
+    s = 2 * WaveSum(s) - q.sum;
+    float* out = y + static_cast<std::size_t>(t) * ldy + row;
+    const float2 f = scales[row];
+    const float one = f.x > 0.0f ? *out / f.x - q.add[1] : 0.0f;
+    float bound =
+        f.y * (2.0f * one + q.delta * static_cast<float>(s) + q.add[2]);
+    if constexpr (kDelta)
+      bound += delta[static_cast<std::size_t>(t) * ldy + row];
+    float v = -INFINITY;
+    if (__builtin_amdgcn_readfirstlane(
+            bound >= Unkey(sc->lmax[t]) + margin ? 1 : 0) != 0)
+      v = ExactLogitQ6(ql, qh, qscales, d, k, ld_ql, row,
+                       x + static_cast<std::size_t>(t) * ldx, lane);
+    if constexpr (kDelta)
+      v += delta[static_cast<std::size_t>(t) * ldy + row];
+    if (lane == 0)
+      *out = v;
+  }
+}
+
 int Blocks(int n, int per) {
   return (n + per - 1) / per;
 }
 
-}  // namespace
-
-std::size_t ScreenBytes(int n, int k) {
-  return static_cast<std::size_t>(n) *
-             (k / 4 + sizeof(float) + sizeof(float2)) +
-         2 * static_cast<std::size_t>(k) * sizeof(float);
-}
-
-ScreenMatrix BuildScreen(hipStream_t s, const Q8Matrix& src,
-                         const float* columns, const float* mean,
-                         void* memory) {
-  if (src.k != kCols || src.n % kScreenBlockRows != 0)
+template<class Launch>
+ScreenMatrix BuildScreen(hipStream_t s, int src_n, int src_k,
+                         const float* columns, const float* mean, void* memory,
+                         Launch&& launch) {
+  if (src_k != kCols || src_n % kScreenBlockRows != 0)
     throw std::invalid_argument("nemochonk: screen needs k 3072");
-  const auto n = static_cast<std::size_t>(src.n);
+  const auto n = static_cast<std::size_t>(src_n);
   auto* prefix = static_cast<std::uint32_t*>(memory);
   auto* rest = prefix + n * kPrefixWords;
   auto* scales = reinterpret_cast<float2*>(rest + n * kRestWords);
@@ -791,21 +968,24 @@ ScreenMatrix BuildScreen(hipStream_t s, const Q8Matrix& src,
     v = square > 0.0 ? static_cast<float>(v / std::sqrt(square)) : 0.0f;
   void* peaks = nullptr;
   float2 slack[3] = {};
-  if (hipMalloc(&peaks, sizeof(slack)) != hipSuccess ||
-      hipMemsetAsync(peaks, 0, sizeof(slack), s) != hipSuccess ||
+  if (hipMalloc(&peaks, sizeof(slack)) != hipSuccess)
+    throw std::runtime_error("nemochonk: head screen");
+  struct PeaksGuard {
+    void* p;
+    ~PeaksGuard() { (void)hipFree(p); }
+  } peaks_guard{peaks};
+  if (hipMemsetAsync(peaks, 0, sizeof(slack), s) != hipSuccess ||
       hipMemcpyAsync(factors, columns, kCols * sizeof(float),
                      hipMemcpyHostToDevice, s) != hipSuccess ||
       hipMemcpyAsync(direction, unit.data(), kCols * sizeof(float),
                      hipMemcpyHostToDevice, s) != hipSuccess)
     throw std::runtime_error("nemochonk: head screen");
-  ScreenBuildKernel<<<src.n, kThreads, 0, s>>>(
-      src.qs, src.d, src.ldq, factors, direction, prefix, rest, prefix_scales, scales,
-      static_cast<std::uint32_t*>(peaks));
+  launch(factors, direction, prefix, rest, prefix_scales, scales,
+         static_cast<std::uint32_t*>(peaks));
   bool ok = hipGetLastError() == hipSuccess &&
             hipMemcpyAsync(slack, peaks, sizeof(slack), hipMemcpyDeviceToHost,
                            s) == hipSuccess &&
             hipStreamSynchronize(s) == hipSuccess;
-  (void)hipFree(peaks);
   // The inputs take the inverse factors.
   std::vector<float> inverse(kCols);
   for (int i = 0; i < kCols; ++i)
@@ -825,28 +1005,23 @@ ScreenMatrix BuildScreen(hipStream_t s, const Q8Matrix& src,
           factors,
           direction,
           {slack[0], slack[1], slack[2]},
-          src.n,
-          src.k};
+          src_n,
+          src_k};
 }
 
-std::size_t ScreenScratchBytes(int n, int rows) {
-  const std::size_t blocks = (n + kScreenBlockRows - 1) / kScreenBlockRows;
-  return sizeof(Scratch) +
-         2 * static_cast<std::size_t>(n) * rows * sizeof(std::int32_t) +
-         blocks * rows * sizeof(int2);
-}
-
-void ScreenHead(hipStream_t s, const Q8Matrix& w, const ScreenMatrix& screen,
-                const float* x, int ldx, float* logits, int ldy, int rows,
-                void* scratch, float margin, const float* delta) {
-  if (rows < 1 || rows > kScreenTokens || screen.n != w.n || screen.k != w.k)
+template<class LaunchPeak, class LaunchExact>
+void ScreenHeadImpl(hipStream_t s, int w_n, int w_k, const ScreenMatrix& screen,
+                    const float* x, int ldx, float* logits, int ldy, int rows,
+                    void* scratch, float margin, const float* delta,
+                    LaunchPeak&& launch_peak, LaunchExact&& launch_exact) {
+  if (rows < 1 || rows > kScreenTokens || screen.n != w_n || screen.k != w_k)
     throw std::invalid_argument("nemochonk: screened head shape");
-  const std::size_t entries = static_cast<std::size_t>(w.n) * kScreenTokens;
+  const std::size_t entries = static_cast<std::size_t>(w_n) * kScreenTokens;
   auto* sc = static_cast<Scratch*>(scratch);
   auto* left = reinterpret_cast<std::int32_t*>(sc + 1);
   auto* list = left + entries;
   auto* best = reinterpret_cast<int2*>(list + entries);
-  const int blocks = Blocks(w.n, kScreenBlockRows);
+  const int blocks = Blocks(w_n, kScreenBlockRows);
   ScreenPrepareKernel<<<rows, kThreads, 0, s>>>(
       x, ldx, screen.columns, screen.mean, screen.slack[0], screen.slack[1],
       screen.slack[2], sc);
@@ -861,21 +1036,94 @@ void ScreenHead(hipStream_t s, const Q8Matrix& w, const ScreenMatrix& screen,
     }(std::make_integer_sequence<int, kScreenTokens>());
     const int shards = Blocks(blocks, kShardBlocks);
     const dim3 peaks(Blocks(shards, 256 / kWave), rows);
-    ScreenPeakKernel<kDelta><<<peaks, 256, 0, s>>>(
-        w.qs, w.d, w.k, w.ldq, x, ldx, best, blocks, sc, delta, ldy);
-    ScreenSelectKernel<kDelta><<<dim3(rows, Blocks(w.n, 256)), 256, 0, s>>>(
-        w.n, logits, ldy, sc, left, margin, delta);
+    launch_peak.template operator()<kDelta>(peaks, best, blocks, sc);
+    ScreenSelectKernel<kDelta><<<dim3(rows, Blocks(w_n, 256)), 256, 0, s>>>(
+        w_n, logits, ldy, sc, left, margin, delta);
     ScreenRestKernel<kDelta><<<dim3(rows, kRestBlocks), kThreads, 0, s>>>(
-        w.n, screen.rest, screen.prefix_scales, screen.scales, logits, ldy, sc,
+        w_n, screen.rest, screen.prefix_scales, screen.scales, logits, ldy, sc,
         left, list, margin, delta);
-    ScreenExactKernel<kDelta><<<kExactBlocks, 256, 0, s>>>(
-        w.qs, w.d, w.n, w.k, w.ldq, screen.rest, screen.scales, x, ldx, logits,
-        ldy, sc, list, margin, delta);
+    launch_exact.template operator()<kDelta>(sc, list);
   };
   if (delta != nullptr)
     screened.template operator()<true>();
   else
     screened.template operator()<false>();
+}
+
+}  // namespace
+
+std::size_t ScreenBytes(int n, int k) {
+  return static_cast<std::size_t>(n) *
+             (k / 4 + sizeof(float) + sizeof(float2)) +
+         2 * static_cast<std::size_t>(k) * sizeof(float);
+}
+
+ScreenMatrix BuildScreen(hipStream_t s, const Q8Matrix& src,
+                         const float* columns, const float* mean,
+                         void* memory) {
+  return BuildScreen(
+      s, src.n, src.k, columns, mean, memory,
+      [&](const float* factors, const float* direction, std::uint32_t* prefix,
+          std::uint32_t* rest, float* prefix_scales, float2* scales,
+          std::uint32_t* peaks) {
+        ScreenBuildKernel<<<src.n, kThreads, 0, s>>>(
+            src.qs, src.d, src.ldq, factors, direction, prefix, rest,
+            prefix_scales, scales, peaks);
+      });
+}
+
+ScreenMatrix BuildScreen(hipStream_t s, const Q6Matrix& src,
+                         const float* columns, const float* mean,
+                         void* memory) {
+  return BuildScreen(
+      s, src.n, src.k, columns, mean, memory,
+      [&](const float* factors, const float* direction, std::uint32_t* prefix,
+          std::uint32_t* rest, float* prefix_scales, float2* scales,
+          std::uint32_t* peaks) {
+        ScreenBuildQ6Kernel<<<src.n, kThreads, 0, s>>>(
+            src.ql, src.qh, src.scales, src.d, src.ld_ql, factors, direction,
+            prefix, rest, prefix_scales, scales, peaks);
+      });
+}
+
+std::size_t ScreenScratchBytes(int n, int rows) {
+  const std::size_t blocks = (n + kScreenBlockRows - 1) / kScreenBlockRows;
+  return sizeof(Scratch) +
+         2 * static_cast<std::size_t>(n) * rows * sizeof(std::int32_t) +
+         blocks * rows * sizeof(int2);
+}
+
+void ScreenHead(hipStream_t s, const Q8Matrix& w, const ScreenMatrix& screen,
+                const float* x, int ldx, float* logits, int ldy, int rows,
+                void* scratch, float margin, const float* delta) {
+  ScreenHeadImpl(
+      s, w.n, w.k, screen, x, ldx, logits, ldy, rows, scratch, margin, delta,
+      [&]<bool kDelta>(dim3 peaks, const int2* best, int blocks, Scratch* sc) {
+        ScreenPeakKernel<kDelta><<<peaks, 256, 0, s>>>(
+            w.qs, w.d, w.k, w.ldq, x, ldx, best, blocks, sc, delta, ldy);
+      },
+      [&]<bool kDelta>(const Scratch* sc, const std::int32_t* list) {
+        ScreenExactKernel<kDelta><<<kExactBlocks, 256, 0, s>>>(
+            w.qs, w.d, w.n, w.k, w.ldq, screen.rest, screen.scales, x, ldx,
+            logits, ldy, sc, list, margin, delta);
+      });
+}
+
+void ScreenHead(hipStream_t s, const Q6Matrix& w, const ScreenMatrix& screen,
+                const float* x, int ldx, float* logits, int ldy, int rows,
+                void* scratch, float margin, const float* delta) {
+  ScreenHeadImpl(
+      s, w.n, w.k, screen, x, ldx, logits, ldy, rows, scratch, margin, delta,
+      [&]<bool kDelta>(dim3 peaks, const int2* best, int blocks, Scratch* sc) {
+        ScreenPeakQ6Kernel<kDelta><<<peaks, 256, 0, s>>>(
+            w.ql, w.qh, w.scales, w.d, w.k, w.ld_ql, x, ldx, best, blocks, sc,
+            delta, ldy);
+      },
+      [&]<bool kDelta>(const Scratch* sc, const std::int32_t* list) {
+        ScreenExactQ6Kernel<kDelta><<<kExactBlocks, 256, 0, s>>>(
+            w.ql, w.qh, w.scales, w.d, w.n, w.k, w.ld_ql, screen.rest,
+            screen.scales, x, ldx, logits, ldy, sc, list, margin, delta);
+      });
 }
 
 }  // namespace gufo::models::nemochonk::hipk

@@ -47,9 +47,14 @@ struct SignMatrix {
 /// of its values there (unless null).
 void ColumnEnergy(hipStream_t s, const Q8Matrix& src, float* energy,
                   float* sum = nullptr);
+void ColumnEnergy(hipStream_t s, const Q6Matrix& src, float* energy,
+                  float* sum = nullptr);
 
 /// The sign copy of `src`'s columns `dims` into bits and scale.
 void BuildSignMatrix(hipStream_t s, const Q8Matrix& src,
+                     const std::int32_t* dims, std::uint32_t* bits,
+                     float* scale);
+void BuildSignMatrix(hipStream_t s, const Q6Matrix& src,
                      const std::int32_t* dims, std::uint32_t* bits,
                      float* scale);
 
@@ -63,13 +68,18 @@ int ChunkCount(int n);
 void SignScoresChunkTop(hipStream_t s, const SignMatrix& w, const float* x,
                         int k, std::int32_t* ids);
 
-/// y[j] = row rows[j] of the Q8 matrix dotted with x, for j < m.
+/// y[j] = row rows[j] of the Q8 or Q6 matrix dotted with x, for j < m.
 void GatherGemvQ8(hipStream_t s, const Q8Matrix& w, const std::int32_t* rows,
                   int m, const float* x, float* y);
+void GatherGemvQ6(hipStream_t s, const Q6Matrix& w, const std::int32_t* rows,
+                  int m, const float* x, float* y);
 
-/// GatherGemvQ8 for each of `lanes` lanes: lane l's m rows rows[l m ..]
+/// GatherGemv for each of `lanes` lanes: lane l's m rows rows[l m ..]
 /// against x + l ldx, to y[l m ..].
 void GatherGemvQ8Lanes(hipStream_t s, const Q8Matrix& w,
+                       const std::int32_t* rows, int m, const float* x, int ldx,
+                       int lanes, float* y);
+void GatherGemvQ6Lanes(hipStream_t s, const Q6Matrix& w,
                        const std::int32_t* rows, int m, const float* x, int ldx,
                        int lanes, float* y);
 

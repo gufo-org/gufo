@@ -55,16 +55,16 @@ struct DeviceBlock {
   const float* hc_attn_write{};
   const float* hc_attn_mix{};
   // GDP: one fused projection [q | k | v | gate | alpha | beta].
-  hipk::Q8Matrix gdp_proj{};
-  hipk::Q8Matrix gdp_out{};
+  hipk::QuantMatrix gdp_proj{};
+  hipk::QuantMatrix gdp_out{};
   const float* gdp_conv{};
   const float* gdp_a{};
   const float* gdp_dt_bias{};
   const float* gdp_norm{};
   // MQA: one fused projection [q | k | v | indexer k].
-  hipk::Q8Matrix mqa_proj{};
-  hipk::Q8Matrix mqa_out{};
-  hipk::Q8Matrix idx_q_b{};
+  hipk::QuantMatrix mqa_proj{};
+  hipk::QuantMatrix mqa_out{};
+  hipk::QuantMatrix idx_q_b{};
   const float* idx_k_norm{};
   const float* idx_k_norm_b{};
   const float* idx_q_norm{};
@@ -77,10 +77,10 @@ struct DeviceBlock {
   const float* hc_ffn_mix{};
   const float* hc_moe_read{};
   const float* pre_exp_norm{};
-  hipk::Q8Matrix dense_up{}, dense_down{};
+  hipk::QuantMatrix dense_up{}, dense_down{};
   hipk::DenseMatrix router{};
   const float* router_bias{};
-  hipk::Q8Matrix latent_down{}, latent_up{};
+  hipk::QuantMatrix latent_down{}, latent_up{};
   const float* routed_norm{};
   hipk::Mxfp4Experts up_exps{}, down_exps{};
   /// Streamed routed experts: the expert store's layer (up_exps and
@@ -88,7 +88,7 @@ struct DeviceBlock {
   int moe_layer{-1};
   /// The expert scales keep the folded F16 weights exact (per matrix).
   bool fold_up{false}, fold_down{false};
-  hipk::Q8Matrix up_shexp{}, down_shexp{};
+  hipk::QuantMatrix up_shexp{}, down_shexp{};
   /// Column copies of the relu2 FFNs' down matrices (decode skips zero
   /// inputs): down_shexp's in MoE blocks, dense_down's in dense blocks.
   hipk::ColQ8Matrix down_col{};
@@ -700,7 +700,7 @@ private:
   void CreateExpertStore(const std::vector<BlockWeights>& blocks,
                          std::uint64_t cache_bytes);
   /// y = W x: the prefill GEMM in prompt passes, else the decode GEMV.
-  void Mm(Scratch& sc, const hipk::Q8Matrix& w, const float* x, int ldx,
+  void Mm(Scratch& sc, const hipk::QuantMatrix& w, const float* x, int ldx,
           float* y, int ldy, int rows, hipk::Epilogue ep);
   /// Values, `width` a row, that are finite exactly when the logits Head
   /// computed are (a screened row has -inf for each logit it leaves out).
@@ -714,8 +714,9 @@ private:
                  std::optional<float> screen = {},
                  const hip::DeviceLoraPlan* plan = nullptr);
   /// Mm of an HC read that holds F16 values when `x_f16` (prompt passes).
-  void MmRead(Scratch& sc, const hipk::Q8Matrix& w, const float* x, bool x_f16,
-              int ldx, float* y, int ldy, int rows, hipk::Epilogue ep);
+  void MmRead(Scratch& sc, const hipk::QuantMatrix& w, const float* x,
+              bool x_f16, int ldx, float* y, int ldy, int rows,
+              hipk::Epilogue ep);
   /// Whether `site` has at least one factor in the request's plan.
   [[nodiscard]] static bool SiteUpdated(const hip::DeviceLoraPlan* plan,
                                         std::uint32_t site);
@@ -773,7 +774,7 @@ private:
   /// follows `b`'s GDP mixer once its projection is.
   void PrefetchInput(const DeviceBlock& b, int rows);
   void PrefetchAfterGdp(const DeviceBlock& b);
-  [[nodiscard]] const hipk::Q8Matrix* NextInput(const DeviceBlock& b) const;
+  [[nodiscard]] const hipk::QuantMatrix* NextInput(const DeviceBlock& b) const;
   /// Routed + shared experts into sc.upd (shared on `xf`, F16 values when
   /// `xf_f16`; routed on `xs`).
   void MoeFfn(const DeviceBlock& b, Scratch& sc, int rows, const float* xf,
@@ -838,7 +839,7 @@ private:
     std::vector<hipEvent_t> ready;
   };
   RoutePrediction predict_;
-  hipk::Q8Matrix token_embd_{}, output_{};
+  hipk::QuantMatrix token_embd_{}, output_{};
   const float* output_norm_{};
   const float* hc_head_read_{};
   void* arena_{nullptr};
@@ -883,7 +884,7 @@ private:
   bool mtp_loaded_{false};
   std::unique_ptr<core::GgufReader> mtp_reader_;
   DeviceBlock mtp_block_{};
-  hipk::Q8Matrix mtp_eh_proj_{};
+  hipk::QuantMatrix mtp_eh_proj_{};
   const float* mtp_enorm_{};
   const float* mtp_hnorm_{};
   const float* mtp_head_norm_{};
