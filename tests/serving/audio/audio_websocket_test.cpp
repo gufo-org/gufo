@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <deque>
 #include <initializer_list>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -2373,9 +2374,17 @@ void LiveTextStreams() {
                 *error = "runner failed";
                 return false;
               }
-              const std::vector<float> audio = {0.25F};
+              const std::vector<float> audio = {
+                  text.starts_with("noise")
+                      ? std::numeric_limits<float>::quiet_NaN()
+                      : 0.25F};
               if (!request.on_audio(audio))
                 return false;
+              if (text.starts_with("short")) {
+                // The rest of the text arrives, and nobody reads it.
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                return true;
+              }
             }
             std::lock_guard<std::mutex> lock(mutex);
             spoken = text;
@@ -2425,6 +2434,21 @@ void LiveTextStreams() {
     assert(client.Event("error").member_str("message") == "runner failed");
     const auto [opcode, close] = client.Receive();
     assert(opcode == 8 && close.starts_with(std::string("\x03\xF3", 2)));
+  }
+  for (const auto& [text, message] :
+       {std::pair("noise ", "invalid_audio"),
+        std::pair("short ", "speech ended before its text input")}) {
+    Client client(server.port(), "/v1/audio/speech/stream");
+    client.Send(Client::Frame(config) +
+                Client::Frame(R"({"type":"input.text","text":")" +
+                              std::string(text) + R"("})") +
+                Client::Frame(R"({"type":"input.text","text":"unread"})") +
+                Client::Frame(R"({"type":"input.done"})"));
+    std::pair<unsigned, std::string> last, received = client.Receive();
+    for (; received.first != 8; received = client.Receive())
+      last = std::move(received);
+    assert(json::parse(last.second).member_str("message") == message);
+    assert(received.second.starts_with(std::string("\x03\xF3", 2)));
   }
   {
     Client client(server.port(), "/v1/audio/speech/stream");
