@@ -225,6 +225,35 @@ TEST_CASE("TestRetryDuringCancelledStreamAlignsToItsFrontier") {
   }
 }
 
+// /slots reads a session's prompt size and token limit while admission aligns
+// the replayed answer and rewrites both. ThreadSanitizer reports the race if
+// they are not read and written under one lock.
+TEST_CASE("TestSessionStatesDuringFrontierAlignment") {
+  for (int round = 0; round < 20; ++round) {
+    auto control = std::make_shared<FakeControl>();
+    control->snapshots = true;
+    control->incremental_text_is_exact = true;
+    auto scheduler = MakeScheduler(control, 1);
+    const auto first = scheduler->Submit({1, 10}, 1, 0.0F).Wait();
+    std::atomic<bool> stop{false};
+    std::atomic<bool> plausible{true};
+    std::jthread slots([&] {
+      while (!stop)
+        for (const auto& state : scheduler->SessionStates())
+          if (state.processing && state.prompt_tokens != 4 &&
+              state.prompt_tokens != 5)
+            plausible = false;
+    });
+    // Pieces "10" and "0" replay the text of the sampled token 100.
+    const auto replay = scheduler->Submit({1, 10, 10, 0, 7}, 1, 0.0F).Wait();
+    stop = true;
+    slots.join();
+    Expect(first.tokens == ExpectedTokens(1, 1) && replay.prompt_tokens == 4,
+           "the replay is aligned to its frontier");
+    Expect(plausible, "a session reports its prompt before or after alignment");
+  }
+}
+
 // A runner may attach a prompt context to every request (Inkling 2 passes its
 // tool names). A context that declares itself independent of the
 // tokenization, and carries no cache inputs, keeps the replayed answer
