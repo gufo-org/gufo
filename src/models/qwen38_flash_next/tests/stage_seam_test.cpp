@@ -101,6 +101,8 @@ qfn::NgramRowDecoder GgufRows(gufo::core::GgmlType type, std::uint32_t dim,
       gufo::quant::DequantizeIQ4_NL(src, dst, dim);
     } else if (type == gufo::core::GgmlType::kQ8_0) {
       gufo::quant::DequantizeQ8_0(src, dst, dim);
+    } else if (type == gufo::core::GgmlType::kQ5_0) {
+      gufo::quant::DequantizeQ5_0(src, dst, dim);
     } else {
       for (std::uint32_t i = 0; i < dim; ++i) {
         std::uint16_t bits = 0;

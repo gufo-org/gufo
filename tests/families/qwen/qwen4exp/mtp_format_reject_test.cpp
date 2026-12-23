@@ -72,15 +72,15 @@ void AddMetadata(GgufBuilder& builder, std::uint32_t block_count,
 }
 
 int main() {
-  // The draft block (index 48) stores its fused HC mixer weight in Q4_K
-  // (the case from #1933): rejected at load, and the rejection has to carry
-  // the user to --mtp-model.
+  // The draft block (index 48) stores its fused HC mixer weight in Q2_K,
+  // which the runtime does not decode: rejected at load, and the rejection
+  // has to carry the user to --mtp-model.
   GgufBuilder sidecar;
   AddMetadata(sidecar, 49, true);
   sidecar.AddTensor("blk.48.hc_attn_norm.weight", {10240, 1},
                     gufo::core::GgmlType::kF32, 0);
   sidecar.AddTensor("blk.48.hc_attn_down_inject.weight", {10240, 324},
-                    gufo::core::GgmlType::kQ4_K, 10240 * sizeof(float));
+                    gufo::core::GgmlType::kQ2_K, 10240 * sizeof(float));
   const auto sidecar_bytes = sidecar.Build(0);
 
   GgufBuilder trunk_builder;
@@ -100,10 +100,10 @@ int main() {
 
   error.clear();
   const auto bound = qfn::MtpWeights::Bind(*sidecar_reader, *trunk, &error);
-  Expect(!bound.has_value(), "a Q4_K draft mixer must be rejected");
+  Expect(!bound.has_value(), "a Q2_K draft mixer must be rejected");
   Expect(error.find("blk.48.hc_attn_down_inject.weight") != std::string::npos,
          "the rejection names the tensor: " + error);
-  Expect(error.find("Q4_K") != std::string::npos,
+  Expect(error.find("Q2_K") != std::string::npos,
          "the rejection names the format: " + error);
   Expect(error.find("--mtp-model") != std::string::npos,
          "the rejection points at --mtp-model: " + error);

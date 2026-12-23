@@ -194,7 +194,7 @@ std::vector<float> InjectRows(std::uint32_t seed, bool bf16) {
   if (!bf16)
     return rows;
   if (q::HcInjectUploadFor(gufo::core::GgmlType::kBF16) !=
-      q::HcInjectUpload::kWidenBF16)
+      q::HcInjectUpload::kWidenHost)
     throw std::runtime_error("BF16 inject rows are not widened to F32");
   std::vector<std::uint16_t> encoded(rows.size());
   for (std::size_t i = 0; i < rows.size(); ++i) {

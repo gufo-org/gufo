@@ -248,6 +248,34 @@ Experts MakeQ5_1(std::size_t e, std::size_t m, std::size_t k,
   return w;
 }
 
+/// Random Q5_0 blocks: F16 d, 32 high bits, 16 packed low nibbles. Each code
+/// is the unsigned 5-bit value minus 16, scaled by d.
+Experts MakeQ5_0(std::size_t e, std::size_t m, std::size_t k,
+                 std::uint32_t seed) {
+  Experts w;
+  const std::size_t blocks = e * m * (k / 32);
+  w.packed.resize(blocks * 22);
+  w.values.resize(e * m * k);
+  gufo::test::ParallelXorShift32Blocks(
+      blocks, seed, 18, [&](std::size_t b, std::uint32_t* state) {
+        std::uint8_t* blk = w.packed.data() + b * 22;
+        const __half d = __float2half(Uniform(state, 0.02F) + 0.03F);
+        std::memcpy(blk, &d, 2);
+        const std::uint32_t qh = NextRandom(state);
+        std::memcpy(blk + 2, &qh, 4);
+        for (int i = 0; i < 16; ++i)
+          blk[6 + i] = static_cast<std::uint8_t>(NextRandom(state) & 0xFF);
+        const float df = __half2float(d);
+        for (int j = 0; j < 32; ++j) {
+          const int low = j < 16 ? (blk[6 + j] & 0xF) : (blk[6 + j - 16] >> 4);
+          const int high_bit = static_cast<int>((qh >> j) & 1U);
+          w.values[b * 32 + j] =
+              static_cast<float>((low | (high_bit << 4)) - 16) * df;
+        }
+      });
+  return w;
+}
+
 /// Q5_1 blocks quantized from Gaussian weights as llama.cpp's
 /// quantize_row_q5_1 does (m = block minimum, d = (max - min) / 31), so the
 /// dequantized values centre on zero like a model's weights.
@@ -332,6 +360,7 @@ struct Result {
 
 const char* TypeName(q::WeightType type) {
   return type == q::WeightType::kQ4_K   ? "Q4_K"
+         : type == q::WeightType::kQ5_0 ? "Q5_0"
          : type == q::WeightType::kQ5_K ? "Q5_K"
          : type == q::WeightType::kQ5_1 ? "Q5_1"
          : type == q::WeightType::kQ6_K ? "Q6_K"
@@ -686,7 +715,8 @@ void ReportVectorAccuracy() {
     const int cols = down ? 640 : 2560;
     const int used = down ? 1 : 2;
     const std::vector<Case> cases =
-        down ? std::vector<Case>{{q::WeightType::kQ5_1, false},
+        down ? std::vector<Case>{{q::WeightType::kQ5_0, false},
+                                 {q::WeightType::kQ5_1, false},
                                  {q::WeightType::kQ5_1, true},
                                  {q::WeightType::kQ8_0, false}}
              : std::vector<Case>{{q::WeightType::kQ4_K, false},
@@ -701,6 +731,7 @@ void ReportVectorAccuracy() {
         const Experts w =
             quantized ? MakeQuantizedQ5_1(experts, rows, cols, seed)
             : type == q::WeightType::kQ4_K ? MakeQ4K(experts, rows, cols, seed)
+            : type == q::WeightType::kQ5_0 ? MakeQ5_0(experts, rows, cols, seed)
             : type == q::WeightType::kQ5_K ? MakeQ5K(experts, rows, cols, seed)
             : type == q::WeightType::kQ5_1
                 ? MakeQ5_1(experts, rows, cols, seed)
@@ -769,7 +800,8 @@ void CheckVectorGrouping(VectorShape shape) {
   constexpr std::size_t guard = 16;
   constexpr float poison = -1234567.0F;
   const std::vector<q::WeightType> formats =
-      down     ? std::vector{q::WeightType::kQ5_1, q::WeightType::kQ8_0}
+      down     ? std::vector{q::WeightType::kQ5_0, q::WeightType::kQ5_1,
+                         q::WeightType::kQ8_0}
       : narrow ? std::vector{q::WeightType::kQ4_K, q::WeightType::kQ5_K}
                : std::vector{q::WeightType::kQ4_K, q::WeightType::kQ5_K,
                              q::WeightType::kQ5_1, q::WeightType::kQ8_0};
@@ -797,9 +829,11 @@ void CheckVectorGrouping(VectorShape shape) {
   for (int rows = first_rows; rows <= last_rows; ++rows) {
     std::vector<Experts> weights, paired_weights;
     if (down) {
-      weights = {MakeQ5_1(experts, rows, cols, 17),
+      weights = {MakeQ5_0(experts, rows, cols, 13),
+                 MakeQ5_1(experts, rows, cols, 17),
                  MakeQ8_0(experts, rows, cols, 23)};
-      paired_weights = {MakeQ5_1(experts, rows, cols, 79),
+      paired_weights = {MakeQ5_0(experts, rows, cols, 73),
+                        MakeQ5_1(experts, rows, cols, 79),
                         MakeQ8_0(experts, rows, cols, 83)};
     } else {
       weights = {MakeQ4K(experts, rows, cols, 11),
@@ -1441,7 +1475,7 @@ std::size_t CountDiffs(const std::vector<__half>& a, std::size_t a_offset,
 
 /// Packed random blocks without the dequantized copy (model-sized shapes):
 /// every byte random, then sane F16 scales (Q4_K/Q5_K d and dmin; Q5_1 d and
-/// m; Q8_0 d).
+/// m; Q5_0/Q8_0 d).
 std::vector<std::uint8_t> MakePacked(q::WeightType type, std::size_t e,
                                      std::size_t m, std::size_t k,
                                      std::uint32_t seed) {
@@ -1450,6 +1484,7 @@ std::vector<std::uint8_t> MakePacked(q::WeightType type, std::size_t e,
                        type == q::WeightType::kQ6_K;
   const std::size_t block = k_quant ? 256 : 32;
   const std::size_t bytes = type == q::WeightType::kQ4_K   ? 144
+                            : type == q::WeightType::kQ5_0 ? 22
                             : type == q::WeightType::kQ5_K ? 176
                             : type == q::WeightType::kQ6_K ? 210
                             : type == q::WeightType::kQ5_1 ? 24
@@ -1475,7 +1510,8 @@ std::vector<std::uint8_t> MakePacked(q::WeightType type, std::size_t e,
           return;
         }
         std::memcpy(packed.data() + b, &dh, 2);
-        if (type != q::WeightType::kQ8_0) {
+        if (type == q::WeightType::kQ4_K || type == q::WeightType::kQ5_K ||
+            type == q::WeightType::kQ5_1) {
           const __half mh = __float2half(
               type == q::WeightType::kQ5_1 ? -16.0F * d : 0.5F * d);
           std::memcpy(packed.data() + b + 2, &mh, 2);
@@ -1667,6 +1703,135 @@ bool CheckQ6KVector() {
     // can round a near-tie code differently from the host (one code in one
     // block moves a slot's rows by ~1e-3 relative).
     ok = error / norm < 1e-6 && ok;
+    for (void* p : {static_cast<void*>(dw), static_cast<void*>(dx),
+                    static_cast<void*>(di), static_cast<void*>(dout)})
+      (void)hipFree(p);
+  }
+  return ok;
+}
+
+/// Q5_0 through the vector tier: Orca's down view (2560 x 640) at decode and
+/// verification widths, plus a shape outside the expert-ordered down route,
+/// against F64 dots over the dequantized weights and the q8_1 activations
+/// the tier consumes.
+bool CheckQ5_0Vector() {
+  struct Shape {
+    int experts, rows, cols, used;
+    std::vector<int> tokens;
+  };
+  const std::vector<Shape> shapes = {
+      {16, 2560, 640, 1, {1, 4, 10, 20, 21, 40}},
+      {4, 129, 256, 2, {1, 3, 7}},
+  };
+  bool ok = true;
+  for (const Shape& shape : shapes) {
+    for (const int tokens : shape.tokens) {
+      const std::uint32_t seed =
+          0x50000000U + static_cast<std::uint32_t>(shape.rows * 17 + tokens);
+      const Experts w = MakeQ5_0(shape.experts, shape.rows, shape.cols, seed);
+      std::uint32_t state = seed ^ 0xA5A5A5A5U;
+      std::vector<float> x(static_cast<std::size_t>(tokens) * shape.cols);
+      for (float& v : x)
+        v = Uniform(&state, 2.0F);
+      std::vector<std::int32_t> ids(static_cast<std::size_t>(tokens) *
+                                    shape.used);
+      for (std::size_t i = 0; i < ids.size(); ++i)
+        ids[i] = static_cast<std::int32_t>((5 * i + 3) % shape.experts);
+      auto* dw = Upload(w.packed);
+      auto* dx = Upload(x);
+      auto* di = Upload(ids);
+      auto* dout = Upload(std::vector<float>(ids.size() * shape.rows, 0.0F));
+      if (qwen4exp_mmq_moe_vec(static_cast<int>(q::WeightType::kQ5_0), dw, dx,
+                               di, dout, shape.rows, shape.cols, tokens,
+                               shape.experts, shape.used, nullptr) != 0)
+        throw std::runtime_error("Q5_0 vector launch failed");
+      const auto out = Download(dout, ids.size() * shape.rows);
+      const auto xq = Q8_1Activations(x);
+      double error = 0.0, norm = 0.0;
+      for (std::size_t s = 0; s < ids.size(); ++s) {
+        const float* xqr = xq.data() + (s / shape.used) * shape.cols;
+        for (int row = 0; row < shape.rows; ++row) {
+          const float* wr =
+              w.values.data() +
+              (static_cast<std::size_t>(ids[s]) * shape.rows + row) *
+                  shape.cols;
+          double ref = 0.0;
+          for (int i = 0; i < shape.cols; ++i)
+            ref += static_cast<double>(wr[i]) * xqr[i];
+          const double e = ref - out[s * shape.rows + row];
+          error += e * e;
+          norm += ref * ref;
+        }
+      }
+      std::cout << "Q5_0 vector " << shape.rows << "x" << shape.cols
+                << " tokens=" << tokens << " used=" << shape.used
+                << ": NMSE against the q8_1 activations " << error / norm
+                << '\n';
+      ok = error / norm < 1e-5 && ok;
+      for (void* p : {static_cast<void*>(dw), static_cast<void*>(dx),
+                      static_cast<void*>(di), static_cast<void*>(dout)})
+        (void)hipFree(p);
+    }
+  }
+  return ok;
+}
+
+/// Q5_0 routed MMQ (Orca's down view 2560 x 640 and gate/up view 640 x
+/// 2560) against F64 dots over the dequantized weights and the F32
+/// activations (its own gap is the q8_1 activation quantization).
+bool CheckQ5_0Mmq() {
+  struct Shape {
+    int experts, m, k, used, tokens;
+  };
+  const Shape shapes[] = {
+      {16, 2560, 640, 1, 64},
+      {16, 640, 2560, 10, 16},
+  };
+  bool ok = true;
+  for (const Shape& shape : shapes) {
+    const Experts w =
+        MakeQ5_0(shape.experts, shape.m, shape.k,
+                 0x50000000U + static_cast<std::uint32_t>(shape.m));
+    std::uint32_t state = 0x5A500000U + static_cast<std::uint32_t>(shape.m);
+    const std::size_t slots =
+        static_cast<std::size_t>(shape.tokens) * shape.used;
+    std::vector<std::int32_t> ids(slots);
+    for (std::size_t i = 0; i < slots; ++i)
+      ids[i] = static_cast<std::int32_t>((7 * i + 3) % shape.experts);
+    std::vector<float> x(static_cast<std::size_t>(shape.tokens) * shape.k);
+    for (float& v : x)
+      v = Uniform(&state, 2.0F);
+    auto* dw = Upload(w.packed);
+    auto* dx = Upload(x);
+    auto* di = Upload(ids);
+    auto* dout = Upload(std::vector<float>(slots * shape.m, 0.0F));
+    if (qwen4exp_mmq_q5_0_moe_raw(dw, dx, di, dout, shape.m, shape.k,
+                                  shape.tokens, shape.experts, shape.used,
+                                  nullptr) != 0)
+      throw std::runtime_error("Q5_0 MMQ routed GEMM failed");
+    const auto out = Download(dout, slots * shape.m);
+    double worst = 0.0, error = 0.0, norm = 0.0, scale = 0.0;
+    for (std::size_t s = 0; s < slots; ++s) {
+      const float* xr = x.data() + (s / shape.used) * shape.k;
+      for (int row = 0; row < shape.m; ++row) {
+        const float* wr =
+            w.values.data() +
+            (static_cast<std::size_t>(ids[s]) * shape.m + row) * shape.k;
+        double ref = 0.0;
+        for (int i = 0; i < shape.k; ++i)
+          ref += static_cast<double>(wr[i]) * xr[i];
+        const double e = ref - out[s * shape.m + row];
+        worst = std::max(worst, std::abs(e));
+        scale = std::max(scale, std::abs(ref));
+        error += e * e;
+        norm += ref * ref;
+      }
+    }
+    std::cout << "Q5_0 MMQ " << shape.m << "x" << shape.k
+              << " tokens=" << shape.tokens << " used=" << shape.used
+              << ": worst |MMQ - F64| " << worst << " of " << scale << ", NMSE "
+              << error / norm << '\n';
+    ok = worst < 1e-2 * scale && error / norm < 1e-4 && ok;
     for (void* p : {static_cast<void*>(dw), static_cast<void*>(dx),
                     static_cast<void*>(di), static_cast<void*>(dout)})
       (void)hipFree(p);
@@ -1890,8 +2055,8 @@ bool CheckFusedDownInput() {
   bool ok = true;
   for (const auto gate_type :
        {q::WeightType::kQ4_K, q::WeightType::kQ5_K, q::WeightType::kQ6_K}) {
-    for (const auto down_type :
-         {q::WeightType::kQ5_K, q::WeightType::kQ6_K, q::WeightType::kQ8_0}) {
+    for (const auto down_type : {q::WeightType::kQ5_0, q::WeightType::kQ5_K,
+                                 q::WeightType::kQ6_K, q::WeightType::kQ8_0}) {
       const auto gate = MakePacked(gate_type, experts, ff, hidden, 0x6A7E);
       const auto up = MakePacked(gate_type, experts, ff, hidden, 0x0B0B);
       const auto down = MakePacked(down_type, experts, hidden, ff, 0xD0E1);
@@ -1997,6 +2162,77 @@ bool CheckFusedDownInput() {
   return ok;
 }
 
+/// Orca's Q4_K gate/up and Q5_0 down shape (640 x 2560, top-10): one fused
+/// gated-down launch against the separate gate/up and down launches bit for
+/// bit, with its counters left zero.
+bool CheckFusedDownInputOrca() {
+  constexpr int experts = 32, used = 10, ff = 640, hidden = 2560;
+  const auto gate =
+      MakePacked(q::WeightType::kQ4_K, experts, ff, hidden, 0x04A1);
+  const auto up = MakePacked(q::WeightType::kQ4_K, experts, ff, hidden, 0x04A2);
+  const auto down =
+      MakePacked(q::WeightType::kQ5_0, experts, hidden, ff, 0x04A3);
+  std::uint32_t state = 0x04A4U;
+  std::vector<float> x(hidden);
+  for (float& v : x)
+    v = Uniform(&state, 2.0F);
+  std::vector<std::int32_t> ids(used);
+  for (int i = 0; i < used; ++i)
+    ids[i] = static_cast<std::int32_t>((11 * i + 3) % experts);
+  auto* dg = Upload(gate);
+  auto* du = Upload(up);
+  auto* dd = Upload(down);
+  auto* dx = Upload(x);
+  auto* di = Upload(ids);
+  void* xq = nullptr;
+  CheckHip(hipMalloc(&xq, qwen4exp_mmq_q8_1_bytes(1, hidden)),
+           "Orca fused input allocation");
+  if (qwen4exp_mmq_quantize_q8_1(dx, xq, 1, hidden, nullptr) != 0)
+    throw std::runtime_error("Orca activation quantization failed");
+  auto* counters = Upload(std::vector<std::uint32_t>(used * ff / 32, 0));
+  const std::vector<float> poison_g(used * ff, -3.0F),
+      poison_d(used * hidden, -3.0F);
+  auto* g_ref = Upload(poison_g);
+  auto* d_ref = Upload(poison_d);
+  auto* g_fused = Upload(poison_g);
+  auto* d_fused = Upload(poison_d);
+  if (qwen4exp_mmq_moe_gated_vec_preq(static_cast<int>(q::WeightType::kQ4_K),
+                                      dg, du, xq, di, g_ref, ff, hidden, 1,
+                                      experts, used, nullptr) != 0 ||
+      qwen4exp_mmq_moe_vec(static_cast<int>(q::WeightType::kQ5_0), dd, g_ref,
+                           di, d_ref, hidden, ff, used, experts, 1,
+                           nullptr) != 0)
+    throw std::runtime_error("Orca separate routed launches failed");
+  for (int round = 0; round < 2; ++round) {
+    // Twice: the first launch must leave its counters zero again.
+    if (qwen4exp_mmq_moe_gated_down_vec(
+            static_cast<int>(q::WeightType::kQ4_K), dg, du, xq, di, g_fused,
+            static_cast<int>(q::WeightType::kQ5_0), dd, d_fused, ff, hidden,
+            experts, used, counters, nullptr) != 0)
+      throw std::runtime_error("Orca fused routed launch failed");
+  }
+  CheckHip(hipDeviceSynchronize(), "Orca fused routed launches");
+  const bool same_g =
+      Download(g_ref, used * ff) == Download(g_fused, used * ff);
+  const bool same_d =
+      Download(d_ref, used * hidden) == Download(d_fused, used * hidden);
+  const auto left = Download(counters, used * ff / 32);
+  const bool cleared =
+      std::all_of(left.begin(), left.end(), [](auto c) { return c == 0; });
+  if (!same_g || !same_d || !cleared)
+    std::cerr << "Orca fused down input: gate/up "
+              << (same_g ? "same" : "differs") << ", down "
+              << (same_d ? "same" : "differs") << ", counters "
+              << (cleared ? "zero" : "left set") << '\n';
+  for (void* p : {static_cast<void*>(dg), static_cast<void*>(du),
+                  static_cast<void*>(dd), static_cast<void*>(dx),
+                  static_cast<void*>(di), xq, static_cast<void*>(counters),
+                  static_cast<void*>(g_ref), static_cast<void*>(d_ref),
+                  static_cast<void*>(g_fused), static_cast<void*>(d_fused)})
+    (void)hipFree(p);
+  return same_g && same_d && cleared;
+}
+
 }  // namespace
 
 int main() {
@@ -2025,10 +2261,17 @@ int main() {
       throw std::runtime_error("Q6_K vector rows drifted from the reference");
     if (!CheckQ6KGateUp())
       throw std::runtime_error("Q6_K gate/up vector routes failed");
+    if (!CheckQ5_0Vector())
+      throw std::runtime_error("Q5_0 vector rows drifted from the reference");
+    if (!CheckQ5_0Mmq())
+      throw std::runtime_error("Q5_0 MMQ rows drifted from the reference");
     CheckMaskedDown();
     if (!CheckFusedDownInput())
       throw std::runtime_error(
           "fused down input differs from separate launches");
+    if (!CheckFusedDownInputOrca())
+      throw std::runtime_error(
+          "Orca fused down input differs from separate launches");
     ReportVectorAccuracy();
     CheckVectorGrouping(VectorShape::kGate);
     CheckVectorGrouping(VectorShape::kNarrowGate);

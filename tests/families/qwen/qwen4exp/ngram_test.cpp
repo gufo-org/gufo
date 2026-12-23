@@ -469,6 +469,86 @@ void TestQ8Rows() {
   std::filesystem::remove(path);
 }
 
+// A Q5_0 table (Orca's PLE format): one F16 scale, a 32-bit high-bit word
+// and 16 nibble bytes per 32 values, decoded exactly through cold, cached and
+// mixed gathers.
+void TestQ5Rows() {
+  const auto path =
+      std::filesystem::temp_directory_path() / "qwen4_35b_a3b_ngram_q5.bin";
+  constexpr std::uint32_t dim = 160;
+  constexpr std::uint32_t rows = 129;
+  constexpr std::uint64_t offset = 4096 + 90;
+  const auto high_bits = [](std::uint32_t row, std::uint32_t block) {
+    // A deterministic 32-bit high-bit word with both bit halves exercised.
+    return (row * 0x9E3779B1U + block * 0x85EBCA6BU) ^ 0xA5A5A5A5U;
+  };
+  const auto nibble = [](std::uint32_t row, std::uint32_t block,
+                         std::uint32_t j) {
+    return static_cast<std::uint32_t>((row * 5 + block * 3 + j) & 0x0F);
+  };
+  const auto code = [&](std::uint32_t row, std::uint32_t block,
+                        std::uint32_t col) {
+    const std::uint32_t j = col % 16;
+    const std::uint32_t base = nibble(row, block, j);
+    const bool high = col >= 16;
+    const std::uint32_t bit =
+        (high_bits(row, block) >> (high ? 16 : 0) >> j) & 1U;
+    return base | (bit << 4);
+  };
+  {
+    std::ofstream file(path, std::ios::binary);
+    file.seekp(offset);
+    for (std::uint32_t row = 0; row < rows; ++row) {
+      for (std::uint32_t block = 0; block < dim / 32; ++block) {
+        // Exactly representable half scales: 0.5 and -2.
+        const std::uint16_t scale = row % 2 == 0 ? 0x3800 : 0xC000;
+        file.write(reinterpret_cast<const char*>(&scale), sizeof(scale));
+        const std::uint32_t qh = high_bits(row, block);
+        file.write(reinterpret_cast<const char*>(&qh), sizeof(qh));
+        for (std::uint32_t j = 0; j < 16; ++j) {
+          const std::uint32_t lo = code(row, block, j) & 0x0F;
+          const std::uint32_t hi = code(row, block, j + 16) & 0x0F;
+          file.put(static_cast<char>(lo | (hi << 4)));
+        }
+      }
+    }
+    Check(file.good(), "Q5_0 fixture written");
+  }
+  std::string error;
+  auto table =
+      OpenTable(path, offset, rows, dim, gufo::core::GgmlType::kQ5_0, &error);
+  Check(table != nullptr, error.c_str());
+  if (table) {
+    const auto gather = [&](std::span<const std::uint32_t> ids) {
+      std::vector<float> out(ids.size() * dim + 16, -123.0F);
+      Check(table->Read(ids, std::span(out).first(ids.size() * dim)),
+            "Q5_0 gather completes");
+      for (std::size_t i = 0; i < ids.size(); ++i) {
+        const float scale = ids[i] % 2 == 0 ? 0.5F : -2.0F;
+        for (std::uint32_t col = 0; col < dim; ++col) {
+          const auto block = col / 32;
+          const auto c = code(ids[i], block, col % 32);
+          const float expected =
+              static_cast<float>(static_cast<int>(c) - 16) * scale;
+          Check(out[i * dim + col] == expected, "Q5_0 exact decoded value");
+        }
+      }
+      for (std::size_t i = ids.size() * dim; i < out.size(); ++i)
+        Check(out[i] == -123.0F, "Q5_0 output guard");
+    };
+    const std::array<std::uint32_t, 6> warm{0, 7, 128, 7, 0, 32};
+    gather(warm);
+    gather(warm);
+    const std::array<std::uint32_t, 7> mixed{128, 3, 7, 64, 3, 32, 1};
+    gather(mixed);
+    std::filesystem::resize_file(path, 0);
+    gather(warm);
+    gather(mixed);
+  }
+  table.reset();
+  std::filesystem::remove(path);
+}
+
 // Widely spaced rows exercise cache eviction, including simultaneous readers
 // whose compressed rows map to the same bounded-cache slot.
 void TestDistantRows() {
@@ -1093,6 +1173,7 @@ int main() {
   TestTable();
   TestQuantizedRows();
   TestQ8Rows();
+  TestQ5Rows();
   TestDistantRows();
   TestCounters();
   TestResidentTable();

@@ -448,6 +448,10 @@ bool Executor::Experts(const DeviceTensor& w, const float* x,
         rc = qwen4exp_mmq_q5_K_moe_raw(w.data, x, ids, out, M, K, T, E, U,
                                        stream_);
         break;
+      case GgmlType::kQ5_0:
+        rc = qwen4exp_mmq_q5_0_moe_raw(w.data, x, ids, out, M, K, T, E, U,
+                                       stream_);
+        break;
       case GgmlType::kQ5_1:
         rc = qwen4exp_mmq_q5_1_moe_raw(w.data, x, ids, out, M, K, T, E, U,
                                        stream_);
@@ -558,8 +562,9 @@ bool Executor::FusedDownInput(const DeviceLayer& l) const {
          c.num_experts_used <= 32 && d.cols == g.rows &&
          (g.type == GgmlType::kQ4_K || g.type == GgmlType::kQ5_K ||
           g.type == GgmlType::kQ6_K || g.type == GgmlType::kQ8_0) &&
-         (d.type == GgmlType::kQ5_1 || d.type == GgmlType::kQ5_K ||
-          d.type == GgmlType::kQ6_K || d.type == GgmlType::kQ8_0);
+         (d.type == GgmlType::kQ5_0 || d.type == GgmlType::kQ5_1 ||
+          d.type == GgmlType::kQ5_K || d.type == GgmlType::kQ6_K ||
+          d.type == GgmlType::kQ8_0);
 }
 
 bool Executor::FusedMixer(const DeviceMixer& m, std::uint32_t n_tokens) const {
@@ -2615,6 +2620,7 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
     }
     const WeightType down_type =
         l.ffn_down_exps.type == GgmlType::kQ8_0   ? WeightType::kQ8_0
+        : l.ffn_down_exps.type == GgmlType::kQ5_0 ? WeightType::kQ5_0
         : l.ffn_down_exps.type == GgmlType::kQ5_K ? WeightType::kQ5_K
         : l.ffn_down_exps.type == GgmlType::kQ6_K ? WeightType::kQ6_K
                                                   : WeightType::kQ5_1;

@@ -75,8 +75,9 @@ bool Probe(const std::vector<Tensor>& tensors,
 void CheckExpertFormats() {
   for (const auto* role : {"gate", "up", "down"}) {
     const auto name = std::string("blk.47.ffn_") + role + "_exps.weight";
-    for (const auto type : {GgmlType::kQ4_K, GgmlType::kQ5_K, GgmlType::kQ6_K,
-                            GgmlType::kQ5_1, GgmlType::kQ8_0}) {
+    for (const auto type :
+         {GgmlType::kQ4_K, GgmlType::kQ5_0, GgmlType::kQ5_K, GgmlType::kQ6_K,
+          GgmlType::kQ5_1, GgmlType::kQ8_0}) {
       Require(Probe({{name, type}}), "supported expert format declined");
     }
     for (const auto type :
@@ -88,6 +89,13 @@ void CheckExpertFormats() {
   Require(!Probe({{"blk.0.ffn_gate_exps.weight", GgmlType::kQ4_K},
                   {"blk.47.ffn_down_exps.weight", GgmlType::kIQ3_S}}),
           "unsupported later expert missed after a supported expert");
+  // Mixed per-layer expert formats (Orca Qwen3.8-Flash-Next-Uncensored
+  // Q4_K_M ships Q4_K gate/up and Q5_0/Q8_0 down projections).
+  Require(Probe({{"blk.0.ffn_gate_exps.weight", GgmlType::kQ4_K},
+                 {"blk.0.ffn_up_exps.weight", GgmlType::kQ4_K},
+                 {"blk.0.ffn_down_exps.weight", GgmlType::kQ5_0},
+                 {"blk.1.ffn_down_exps.weight", GgmlType::kQ8_0}}),
+          "mixed Q4_K/Q5_0/Q8_0 experts declined");
 }
 
 void CheckIgnoredTensors() {
