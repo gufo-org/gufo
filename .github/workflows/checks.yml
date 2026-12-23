@@ -95,11 +95,11 @@ jobs:
           pushFilter: '(-source$|\.tar\.gz$)'
 
       # It uploads what the run builds or fetches, with no size limit of its
-      # own: a few MB with main's toolchain, but gigabytes when a pull request
-      # changes flake.lock. The compiler cache's key tells the two apart.
+      # own: a few MB with main's toolchain, but gigabytes when flake.lock
+      # changes, in a pull request or by its merge to main. The compiler
+      # cache's key tells the two apart.
       - name: Enable Magic Nix Cache
         if: >-
-          github.event_name != 'pull_request' ||
           startsWith(steps.ccache.outputs.cache-matched-key,
           format('gufo-ccache-v1-{0}-{1}-{2}-', runner.os, runner.arch, hashFiles('flake.lock')))
         uses: DeterminateSystems/magic-nix-cache-action@84c0677f58dcedf3b91f8223ce36a9ea5b3c84b7 # v15
