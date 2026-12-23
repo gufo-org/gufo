@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "loom_api.hpp"
+#include "loom_lock.hpp"
 #include "loom_package.hpp"
 
 namespace gufo::loom {
@@ -120,7 +121,8 @@ inline std::string BackendName(const ext::TextSpeculativeConfig& speculative) {
 }
 
 // One opened package; every Loom call is serialized on its mutex (recursive:
-// releasing a cache entry can release a checkpoint inside a runner call).
+// releasing a cache entry can release a checkpoint inside a runner call; fair:
+// decode epochs must not keep captures and new requests out).
 class LoomModel {
 public:
   // Gufo's own options size and complete the package: --sessions rows, each
@@ -266,7 +268,7 @@ public:
   // only valid for the same ones.
   [[nodiscard]] const std::string& Fingerprint() const { return fingerprint_; }
   [[nodiscard]] loom_text_embed_t* embed() const { return embed_; }
-  std::recursive_mutex& mutex() const { return mutex_; }
+  FairRecursiveMutex& mutex() const { return mutex_; }
 
   // Throws on a nonzero status other than `allowed`.
   int Check(int status, const char* what, int allowed = 0) const {
@@ -350,7 +352,7 @@ private:
   loom_text_embed_logits_info_t logits_{};
   std::optional<json::Value> chat_config_;
   std::vector<std::int32_t> extra_stops_;
-  mutable std::recursive_mutex mutex_;
+  mutable FairRecursiveMutex mutex_;
   struct Retained {
     loom_text_embed_checkpoint_t* checkpoint;
     // use_clock_ when it was captured or last restored.

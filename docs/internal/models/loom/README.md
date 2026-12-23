@@ -26,6 +26,17 @@ gufo serve llm --model loom-fun/<name>
 | KV memory | logs it | allocates and pages it |
 | Sampling | with logits: grammars, logprobs, min-p, penalties | otherwise, on device |
 
+Every Loom call runs under one model mutex: decode epochs, prefill, snapshot
+captures, and the tokenization and rendering that HTTP threads do to prepare a
+request. A decode loop releases it and asks for it again at once, so the mutex
+(`loom_lock.hpp`) is first come, first served: a thread that is waiting gets it
+at the next release, after one hold of each thread ahead of it.
+`std::recursive_mutex` promises no order, and there the decode loop usually won.
+Preparing a request renders up to three prompts (its own, the next turn's and
+the shared prefix's). A chat body up to 64 KiB renders them under one hold; a
+longer one releases the mutex between them, so that other sessions keep
+decoding.
+
 One Gufo session is one Loom row. Prefill runs in chunks of the package's
 prefill capacity; there is no layered prefill.
 

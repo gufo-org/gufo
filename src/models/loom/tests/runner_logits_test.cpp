@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <gufo/ext/platform/os_info.hpp>
 #include <iostream>
+#include <thread>
 
 #include "../loom_runner.cpp"  // the runner's types live in an anonymous namespace
 #include "fake_embed.hpp"
@@ -1947,7 +1948,132 @@ void TestFailedModelIsLost() {
   fake::reset();
 }
 
+// Decodes one row back to back, as the scheduler does, while `work` runs on
+// another thread from the first epoch on. Each epoch ends only once `work`
+// waits for the model's lock or is done, so no sleep or timeout decides the
+// result. Returns the epochs `work` waited for, or `limit` when it was still
+// waiting after as many.
+template<class Work>
+std::size_t EpochsBeside(Fixture& f, std::size_t limit, Work work) {
+  LoomSlot slot(0, f.pool);
+  loom_text_embed_decoder_t* decoder = nullptr;
+  loom_text_embed_decoder_open(f.model->embed(), &decoder);
+  LoomState state(slot, decoder);
+  const auto prepared = f.runner->PreparePrompt(Fixture::DefaultRequest());
+  f.runner->SetPromptContext(state, prepared->context);
+  for (std::size_t offset = 0; offset < prepared->tokens.size();)
+    offset +=
+        f.runner->Prefill(state, prepared->tokens, offset, 64).consumed_tokens;
+
+  std::atomic<bool> done{false};
+  std::thread worker;
+  std::size_t epochs = 0;
+  std::optional<std::size_t> waited;
+  fake::state().on_decode = [&] {
+    if (!worker.joinable())
+      worker = std::thread([&] {
+        work(slot);
+        done = true;
+      });
+    while (!done && f.model->mutex().waiting() == 0)
+      std::this_thread::yield();
+    if (done && !waited)
+      waited = epochs;
+    ++epochs;
+  };
+  sampling::SamplerState sampler({}, std::span<const sampling::TokenId>());
+  while (!waited && epochs < limit) {
+    const ext::TextRunnerDecode decode{state, 1000, sampler};
+    const auto steps = f.runner->DecodeBatch(std::span(&decode, 1));
+    CHECK(steps.front().failure == nullptr, "the epoch ran");
+  }
+  worker.join();
+  fake::state().on_decode = nullptr;
+  return waited.value_or(limit);
+}
+
+void TestLockIsFair() {
+  std::cerr << "lock: decode epochs let other threads in\n";
+  fake::reset();
+  fake::state().script = PeakScript;
+  fake::state().pinnable = true;
+  {
+    Fixture f(false, 2);
+    LoomAdapter adapter(f.model, 2, std::nullopt);
+    // A checkpoint capture takes the lock once, after the epoch in flight.
+    bool captured = false;
+    const auto capture = EpochsBeside(f, 50, [&](const LoomSlot& slot) {
+      std::array<std::byte, kMarkerBytes> bytes{};
+      NullStream stream;
+      captured =
+          adapter.CapturePrivate(slot, kEndpoint, bytes, stream).Wait() ==
+          cache::TransferResult::kSucceeded;
+    });
+    CHECK(captured && fake::state().pins == 1, "the row was pinned");
+    CHECK(capture == 1, "epochs: " + std::to_string(capture));
+    // A new request renders its prompt, the next turn and the shared prefix
+    // under one hold, then recalls its reasoning state without the lock.
+    auto request = Fixture::DefaultRequest();
+    request.messages.insert(request.messages.begin(),
+                            {ext::ChatRole::kSystem, "Be brief."});
+    std::shared_ptr<const ext::TextPromptContext> context;
+    const auto prepare = [&](const LoomSlot&) {
+      auto prepared = f.runner->PreparePrompt(request);
+      (void)f.runner->InitialOutputState(request);
+      // Freeing the request takes the lock again: after the count.
+      context = prepared ? std::move(prepared->context) : nullptr;
+    };
+    const auto brief = EpochsBeside(f, 50, prepare);
+    CHECK(context != nullptr, "the prompt rendered");
+    CHECK(brief == 1, "epochs: " + std::to_string(brief));
+    context.reset();
+    // A long one lets an epoch run before each of its three renders.
+    request.messages.back().content = std::string(std::size_t{65} << 10, 'x');
+    const auto extended = EpochsBeside(f, 50, prepare);
+    CHECK(context != nullptr, "the long prompt rendered");
+    CHECK(extended > 1 && extended <= 3, "epochs: " + std::to_string(extended));
+  }
+  fake::reset();
+}
+
+void TestFairMutex() {
+  std::cerr << "lock: recursion, order and handover\n";
+  FairRecursiveMutex mutex;
+  std::vector<int> order;
+  std::vector<std::thread> threads;
+  mutex.lock();
+  mutex.lock();
+  for (int i = 0; i < 4; ++i) {
+    threads.emplace_back([&, i] {
+      const std::lock_guard lock(mutex);
+      const std::lock_guard again(mutex);
+      order.push_back(i);
+    });
+    // The next thread starts once this one is queued.
+    while (mutex.waiting() != static_cast<std::size_t>(i) + 1)
+      std::this_thread::yield();
+  }
+  mutex.unlock();
+  CHECK(mutex.waiting() == 4 && order.empty(), "held until the last unlock");
+  mutex.unlock();
+  // This thread queues behind all four, though it is the one running.
+  mutex.lock();
+  CHECK(order == std::vector<int>({0, 1, 2, 3}), "arrival order");
+  mutex.unlock();
+  for (auto& thread : threads)
+    thread.join();
+  try {
+    const std::lock_guard lock(mutex);
+    throw std::runtime_error("released while unwinding");
+  } catch (const std::exception&) {
+  }
+  std::thread([&] { const std::lock_guard lock(mutex); }).join();
+  CHECK(mutex.waiting() == 0, "free again");
+}
+
 int main() {
+  TestFairMutex();
+  TestLockIsFair();
   TestDevicePathUnchanged();
   TestSpeculativeNeedsDrafter();
   TestSpeculativeOff();
