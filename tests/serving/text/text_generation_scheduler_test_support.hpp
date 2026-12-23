@@ -103,7 +103,7 @@ struct Event {
 };
 
 struct FakeControl {
-  /// UnsupportedReason refuses controls set by the request itself.
+  /// UnsupportedReason refuses a response_format, min_p and penalties.
   bool refuses_controls{false};
   gufo::sampling::TextModelPreset sampling_preset{
       gufo::sampling::TextModelPreset::kUnspecified};
@@ -412,10 +412,11 @@ public:
       : control_(std::move(control)) {}
 
   [[nodiscard]] std::string UnsupportedReason(
-      const gufo::ext::ChatRequest&,
+      const gufo::ext::ChatRequest& request,
       const gufo::sampling::SamplingConfig& sampling) const override {
     return control_->refuses_controls &&
-                   (sampling.min_p > 0.0F || sampling.penalties_enabled())
+                   (request.response_format != nullptr ||
+                    sampling.min_p > 0.0F || sampling.penalties_enabled())
                ? "no such control"
                : "";
   }

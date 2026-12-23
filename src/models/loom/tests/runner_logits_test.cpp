@@ -306,6 +306,45 @@ void TestUnsupportedRequests() {
     CHECK(reason(request, {}).empty() == f.runner->NativeToolGrammar(),
           "a required call needs a grammar for the package's syntax");
   }
+
+  // The package samples min_p itself, with and without logits.
+  for (const bool logits : {false, true}) {
+    fake::reset();
+    g_card_extra =
+        R"("presets":{"only":{"options":{"sampling":{"min_p":0.005}}}})";
+    Fixture f(logits, 1);
+    g_card_extra.clear();
+    CHECK(
+        f.runner->UnsupportedReason(Fixture::DefaultRequest(), {.min_p = 0.1F})
+            .empty(),
+        "min_p on the device");
+  }
+
+  // With logits, a format is refused where its grammar would be dropped:
+  // beside tools whose syntax is undeclared, or whose optional calls stay on
+  // the device.
+  const auto format_beside_tools = [](const char* chat,
+                                      ext::ChatRequest::ToolChoice choice) {
+    fake::reset();
+    Fixture f(true, 1, chat);
+    auto request = Fixture::DefaultRequest();
+    request.response_format = sampling::JsonConstraint::Object();
+    const bool alone = f.runner->UnsupportedReason(request, {}).empty();
+    CHECK(alone, "response_format without tools");
+    request.tools.emplace_back();
+    request.tools.back().name = "get_weather";
+    request.tool_choice = choice;
+    return f.runner->UnsupportedReason(request, {});
+  };
+  using Choice = ext::ChatRequest::ToolChoice;
+  for (const auto choice : {Choice::kAuto, Choice::kNone, Choice::kRequired})
+    CHECK(!format_beside_tools("{}", choice).empty(), "undeclared tool syntax");
+  constexpr const char* kHarmony =
+      R"({"call_format":"harmony","think_open":"<|channel|>analysis<|message|>","think_end":"<|end|>","thinking":"always"})";
+  CHECK(!format_beside_tools(kHarmony, Choice::kAuto).empty(),
+        "optional calls stay on the device");
+  CHECK(format_beside_tools(kHarmony, Choice::kNone).empty());
+  CHECK(format_beside_tools(kHarmony, Choice::kRequired).empty());
   fake::reset();
 }
 

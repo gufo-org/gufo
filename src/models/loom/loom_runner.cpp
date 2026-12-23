@@ -490,22 +490,16 @@ public:
       const sampling::SamplingConfig& sampling) const override {
     const bool logits = model_->logits().enabled;
     const char* const why =
-        logits ? "this Loom package's tool or reasoning syntax has no grammar"
-               : "this Loom package returns no logits";
+        !logits ? "this Loom package returns no logits"
+        : reasoning_ok_ && native_.tools
+            ? "this Loom package makes optional tool calls without a grammar"
+            : "this Loom package's tool or reasoning syntax has no grammar";
     const auto refuse = [&](std::string_view what) {
       return std::string(what) + " is not supported: " + why;
     };
-    const bool calls =
-        !request.tools.empty() &&
-        request.tool_choice != ext::ChatRequest::ToolChoice::kNone;
-    const bool grammar = logits && reasoning_ok_;
-    const bool tool_grammar = grammar && native_.tools.has_value();
-    if (request.response_format && !(calls ? tool_grammar : grammar))
-      return refuse("response_format");
-    if (calls && !tool_grammar &&
-        (request.tool_choice == ext::ChatRequest::ToolChoice::kRequired ||
-         !request.forced_tool_name.empty()))
-      return refuse("a required tool call");
+    if (AsksForGrammar(request) && !CanConstrain(request))
+      return refuse(request.response_format ? "response_format"
+                                            : "a required tool call");
     if (logits)
       return {};
     if (sampling.logprobs)
@@ -635,14 +629,7 @@ public:
       context->tokens = tokens;
     context->opens_reasoning = OpensReasoningLocked(tokens);
     RememberReasoning(key, context->opens_reasoning);
-    // Automatic tool use stays on the device where a lazy grammar cannot
-    // follow the model (NativeDialect::auto_on_device).
-    const bool lazy_ambiguous =
-        native_.auto_on_device &&
-        request.tool_choice == ext::ChatRequest::ToolChoice::kAuto;
-    context->constraint_ok =
-        model_->logits().enabled && reasoning_ok_ &&
-        (request.tools.empty() || (native_.tools && !lazy_ambiguous));
+    context->constraint_ok = CanConstrain(request);
     if (native_.tools)
       context->lazy_open = native_.tools->open;
     context->lazy_tools =
@@ -651,11 +638,7 @@ public:
     context->stream_calls =
         !raw_calls_.empty() && !request.tools.empty() &&
         request.tool_choice != ext::ChatRequest::ToolChoice::kNone;
-    context->shaped =
-        request.response_format != nullptr ||
-        (!request.tools.empty() &&
-         request.tool_choice == ext::ChatRequest::ToolChoice::kRequired) ||
-        !request.forced_tool_name.empty();
+    context->shaped = AsksForGrammar(request);
     if (request.reasoning.budget_tokens && !close_tokens_.empty())
       context->reasoning_budget = request.reasoning.budget_tokens;
     if (const std::size_t media =
@@ -1564,6 +1547,25 @@ private:
   }
 
   // --------------------------------------------------- host sampling ---
+
+  // Whether the request itself asks for output only a grammar can guarantee.
+  [[nodiscard]] static bool AsksForGrammar(const ext::ChatRequest& request) {
+    return request.response_format != nullptr ||
+           (!request.tools.empty() &&
+            request.tool_choice == ext::ChatRequest::ToolChoice::kRequired) ||
+           !request.forced_tool_name.empty();
+  }
+
+  // Whether this load can hold the request's output to a grammar. Automatic
+  // tool use stays on the device where a lazy grammar cannot follow the model
+  // (NativeDialect::auto_on_device).
+  [[nodiscard]] bool CanConstrain(const ext::ChatRequest& request) const {
+    const bool lazy_ambiguous =
+        native_.auto_on_device &&
+        request.tool_choice == ext::ChatRequest::ToolChoice::kAuto;
+    return model_->logits().enabled && reasoning_ok_ &&
+           (request.tools.empty() || (native_.tools && !lazy_ambiguous));
+  }
 
   [[nodiscard]] bool CanConstrain(const LoomState& loom) const {
     return model_->logits().enabled && loom.context != nullptr &&

@@ -149,10 +149,12 @@ Windows) when the first package opens, so Gufo runs without it otherwise.
 
 ## Limits
 
-- Strict tools, JSON schemas, logprobs, min-p and penalties need a package
-  built with logits. Without them, a request that asks for one gets a 400
-  that names it (`UnsupportedReason`). Defaults the server was started with are
-  not refused: the log says once per load that they are ignored.
+- JSON schemas, required or named tools, logprobs, min-p and penalties need a
+  package built with logits. Without them, a request that asks for one gets a
+  400 that names it (`UnsupportedReason`). Defaults the server was started with
+  are not refused: the log says once per load that they are ignored.
+- `"strict": true` on a tool the model may choose to call also needs logits, but
+  isn't refused: many clients always send it. Its arguments are unconstrained.
 - Greedy output can differ from loom-serve at near-ties, because Loom's
   results depend on batch shape.
 - Containers need `--security-opt seccomp=unconfined`.

@@ -48,7 +48,8 @@ Most packages return no logits, so Gufo can't constrain or score their output.
 On those, a request with `response_format`, a required or named tool,
 `logprobs` or a repetition, frequency or presence penalty gets a 400 error that
 names the option. So does `min_p`, unless the package samples it itself.
-`tool_choice: "auto"` works with every package.
+`tool_choice: "auto"` works with every package, but without logits the arguments
+aren't held to the tool's schema, even with `"strict": true`.
 
 ## Platforms
 
