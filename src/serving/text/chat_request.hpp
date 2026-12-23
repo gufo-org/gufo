@@ -24,6 +24,8 @@ struct ChatDecodeEnvironment {
   /// Chat: the name a request without "model" selects when one is optional.
   std::string model_id;
   bool accepts_images{false};
+  /// A trailing assistant message with "prefix": true may be continued.
+  bool accepts_prefix{false};
   /// Encoded bytes all images of the request may read.
   std::size_t image_budget_bytes{core::kMaxEncodedImageBytes};
   std::size_t lora_count{};

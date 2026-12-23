@@ -11,6 +11,7 @@ Anthropic Messages, plain completions and the token tools.
 | --- | --- |
 | `model` | Optional. Missing or empty selects the primary served name; another name returns 404 `model_not_found`. |
 | `messages` | `system` and `developer` messages may appear anywhere. Qwen models move them into the leading system turn, in order, so the request that adds one is prefilled again. |
+| `messages[].prefix` | `true` on the last message, an assistant message, continues it: the reply carries only the new text. NemoChonk models support it; others return 400 `unsupported_prefix`. |
 | `max_tokens`, `max_completion_tokens` | Most tokens to generate. Without either, generation runs until the model stops or the context is full. |
 | `temperature`, `top_p`, `top_k`, `min_p`, `seed` | Sampling; see [ranges](#sampling). |
 | `repeat_penalty`, `repeat_last_n`, `frequency_penalty`, `presence_penalty` | Penalties, as in llama.cpp. |

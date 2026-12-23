@@ -400,6 +400,8 @@ public:
     c.prefix_reuse = true;
     // With the mmproj (--mmproj): images in user and tool messages.
     c.supports_vision = vision_ != nullptr;
+    // The template renders a prefix assistant message without its </s>.
+    c.assistant_prefix = true;
     // Checkpoints inside a pass are captured in place (PrefillThrough), so
     // prompt passes keep their Engine::PassLimit() rows.
     c.in_pass_checkpoint = true;

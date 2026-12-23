@@ -56,6 +56,9 @@ pub struct Message {
     pub calls: Vec<Call>,
     /// The text and thought parts in order, when the content was a list.
     pub parts: Vec<Part>,
+    /// An assistant message the model continues (Mistral's `"prefix": true`):
+    /// rendered without its turn end. Only the last message may be one.
+    pub prefix: bool,
 }
 
 impl Message {
@@ -69,6 +72,7 @@ impl Message {
             images: Vec::new(),
             calls: Vec::new(),
             parts: Vec::new(),
+            prefix: false,
         }
     }
 
@@ -355,7 +359,7 @@ impl Draft {
 }
 
 pub fn emit_message(host: &mut impl Host, message: &Message) -> Outcome<()> {
-    host.emit(Op::Message, 0, message.role as i64, &[])?;
+    host.emit(Op::Message, u32::from(message.prefix), message.role as i64, &[])?;
     for (op, text) in [
         (Op::Content, &message.content),
         (Op::Name, &message.name),

@@ -95,6 +95,12 @@ pub fn decode(text: &[u8], defaults: &Defaults, host: &mut impl Host) -> Outcome
             message(item, Content::Chat, host).map_err(|f| f.with(400, "invalid_messages"))?;
         push(&mut draft.messages, decoded)?;
     }
+    if draft.messages.iter().rev().skip(1).any(|message| message.prefix) {
+        return Err(bad_request(
+            "invalid_messages",
+            "only the last message can be an assistant 'prefix' to continue",
+        ));
+    }
 
     parse_tool_controls(&body, &mut draft.tools, false, false, host)?;
     reasoning::chat_options(&body, &mut draft.reasoning)

@@ -146,7 +146,7 @@ typedef enum GufoChatOp {
   /* Keeps only the tool at [index] of all tools, current ones first. */
   GUFO_CHAT_OP_SELECT_TOOL = 34,
   /* Appends a ChatMessage. */
-  GUFO_CHAT_OP_MESSAGE = 40,      /* [int] GufoChatRole */
+  GUFO_CHAT_OP_MESSAGE = 40,      /* [index] 1: prefix, [int] GufoChatRole */
   GUFO_CHAT_OP_CONTENT = 41,      /* [text] */
   GUFO_CHAT_OP_NAME = 42,         /* [text] */
   GUFO_CHAT_OP_THOUGHT = 43,      /* [text] */

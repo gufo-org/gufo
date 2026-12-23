@@ -76,6 +76,8 @@ void Check(std::string_view name, const std::string& actual,
 // The server settings a decode runs under.
 struct Setting {
   bool images = true;
+  // The runner continues a trailing assistant "prefix" message.
+  bool prefix = false;
   gufo::ReasoningOptions defaults;
   // Provider sampling defaults, one temperature per thinking mode.
   bool provider = false;
@@ -89,6 +91,7 @@ struct Fixture {
   explicit Fixture(const Setting& setting) {
     environment.model_id = "m";
     environment.accepts_images = setting.images;
+    environment.accepts_prefix = setting.prefix;
     environment.reasoning_defaults = setting.defaults;
     environment.sampling_defaults.max_tokens = 77;
     if (setting.provider) {
@@ -161,6 +164,8 @@ std::string Describe(const tokenization::ChatMessage& message) {
   Put(out, "name", message.name);
   Put(out, "thought", message.thought);
   Put(out, "call_id", message.tool_call_id);
+  if (message.prefix)
+    out << " prefix";
   for (const auto& image : message.images) {
     out << " image@" << image.offset
         << (image.detail == tokenization::ChatMessage::ImageDetail::kLow
@@ -324,6 +329,12 @@ Setting ReasoningOffServer() {
   Setting setting;
   setting.defaults.enabled = false;
   setting.provider = true;
+  return setting;
+}
+
+Setting PrefixServer() {
+  Setting setting = ReasoningOffServer();
+  setting.prefix = true;
   return setting;
 }
 
@@ -522,6 +533,22 @@ const std::vector<Case>& ChatCases() {
        "input\",\"type\":\"invalid_request_error\",\"code\":\"invalid_"
        "messages\"}}\n"
        "log: model:m image:u"},
+      {"chat: assistant prefix", ChatApi::kChat, PrefixServer(),
+       R"({"model":"m","messages":[{"role":"user","content":"q"},{"role":"assistant","content":"Sure, here","prefix":true}]})",
+       "accepted model=m max=-\n"
+       "  user content=q\n"
+       "  assistant content=Sure, here prefix\n"
+       "  reasoning enabled=0 effort=- preserve=- budget=-\n"
+       "  sampling t=0.75\n"
+       "log: model:m"},
+      {"chat: prefix on a model without it", ChatApi::kChat,
+       ReasoningOffServer(),
+       R"({"model":"m","messages":[{"role":"user","content":"q"},{"role":"assistant","content":"Sure, here","prefix":true}]})",
+       "rejected 400 Bad Request {\"error\":{\"message\":\"this model "
+       "cannot continue an assistant message ('prefix': "
+       "true)\",\"type\":\"invalid_request_error\",\"code\":\"unsupported_"
+       "prefix\"}}\n"
+       "log: model:m"},
       {"chat: rejected strict schema",
        ChatApi::kChat,
        {},

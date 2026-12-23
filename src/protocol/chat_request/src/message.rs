@@ -125,6 +125,12 @@ pub fn message(value: &mut Value, content: Content, host: &mut impl Host) -> Out
         message.thought = thought;
     }
 
+    match value.get("prefix") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => {}
+        Some(Value::Bool(true)) if role == Role::Assistant => message.prefix = true,
+        Some(_) => return invalid("'prefix' is only valid as a boolean on assistant messages"),
+    }
+
     let Some(tool_calls) = value.get("tool_calls") else {
         return Ok(message);
     };

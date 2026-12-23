@@ -429,9 +429,12 @@ struct Decoder {
         chat.tools = {std::move(tool)};
         return;
       }
-      case GUFO_CHAT_OP_MESSAGE:
-        chat.messages.emplace_back().role = RoleFrom(event.integer);
+      case GUFO_CHAT_OP_MESSAGE: {
+        auto& message = chat.messages.emplace_back();
+        message.role = RoleFrom(event.integer);
+        message.prefix = event.index != 0;
         return;
+      }
       case GUFO_CHAT_OP_CONTENT:
         Message().content = std::move(text);
         return;
@@ -621,6 +624,7 @@ ChatDecodeEnvironment ChatEnvironment(const TextGenerationBackend& backend) {
   return {
       .model_id = backend.model_id(),
       .accepts_images = capabilities.images,
+      .accepts_prefix = capabilities.assistant_prefix,
       .lora_count = capabilities.lora_count,
       .reasoning_defaults = backend.reasoning_defaults(),
       .sampling_defaults = backend.sampling_defaults(),
@@ -660,6 +664,13 @@ std::optional<HttpResponse> DecodeChatRequest(
                                                        : GUFO_CHAT_API_MESSAGES;
   if (!Run(raw, body, defaults, decoder))
     return std::move(decoder.rejection);
+  const auto& messages = decoder.pending.chat.messages;
+  if (!environment.accepts_prefix && !messages.empty() &&
+      messages.back().prefix)
+    return ChatRejection(400,
+                         "this model cannot continue an assistant message "
+                         "('prefix': true)",
+                         "unsupported_prefix");
   *output = std::move(decoder.pending);
   return std::nullopt;
 }

@@ -386,6 +386,7 @@ public:
   struct RequestCapabilities {
     bool images{};
     std::size_t lora_count{};
+    bool assistant_prefix{};
   };
   [[nodiscard]] virtual RequestCapabilities request_capabilities() const {
     return {};

@@ -521,3 +521,65 @@ fn responses_later_thoughts_join_their_turn() {
     );
     draft.emit(&mut host).unwrap();
 }
+
+#[test]
+fn chat_last_assistant_prefix_is_continued() {
+    let mut host = Fake::default();
+    let draft = run_api(
+        Api::Chat,
+        r#"{"model":"m","messages":[{"role":"user","content":"q"},{"role":"assistant","content":"Sure, here","prefix":true}]}"#,
+        &mut host,
+    )
+    .unwrap();
+    assert_eq!(draft.messages.iter().map(|m| m.prefix).collect::<Vec<_>>(), [false, true]);
+    draft.emit(&mut host).unwrap();
+    let flags: Vec<(u32, i64)> = host
+        .events
+        .iter()
+        .filter(|event| event.0 == Op::Message)
+        .map(|event| (event.1, event.2))
+        .collect();
+    assert_eq!(flags, [(0, Role::User as i64), (1, Role::Assistant as i64)]);
+}
+
+#[test]
+fn chat_prefix_rejections() {
+    let mut host = Fake::default();
+    let cases = [
+        (
+            r#"{"model":"m","messages":[{"role":"user","content":"q","prefix":true}]}"#,
+            rejected(
+                400,
+                "invalid_messages",
+                "'prefix' is only valid as a boolean on assistant messages",
+            ),
+        ),
+        (
+            r#"{"model":"m","messages":[{"role":"assistant","content":"a","prefix":"yes"}]}"#,
+            rejected(
+                400,
+                "invalid_messages",
+                "'prefix' is only valid as a boolean on assistant messages",
+            ),
+        ),
+        (
+            r#"{"model":"m","messages":[{"role":"assistant","content":"a","prefix":true},{"role":"user","content":"q"}]}"#,
+            rejected(
+                400,
+                "invalid_messages",
+                "only the last message can be an assistant 'prefix' to continue",
+            ),
+        ),
+    ];
+    for (body, expected) in cases {
+        assert_eq!(run_api(Api::Chat, body, &mut host).unwrap_err(), expected, "{body}");
+    }
+    // false and null are the default.
+    let draft = run_api(
+        Api::Chat,
+        r#"{"model":"m","messages":[{"role":"assistant","content":"a","prefix":false},{"role":"user","content":"q","prefix":null}]}"#,
+        &mut host,
+    )
+    .unwrap();
+    assert!(draft.messages.iter().all(|m| !m.prefix));
+}
