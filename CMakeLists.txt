@@ -805,6 +805,7 @@ target_link_libraries(gufo_http PUBLIC gufo_logging gufo_ext_runtime gufo_core g
 add_library(gufo_serve_launch STATIC
   src/serving/launch/serve_launch.cpp
   src/serving/launch/serve_process.cpp
+  src/serving/launch/serve_host/cpp/serve_host.cpp
   src/serving/text/text_serve_launch.cpp
   src/serving/audio/speech_serve_launch.cpp
   src/serving/vision/image_serve_launch.cpp

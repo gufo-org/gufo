@@ -527,6 +527,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gufo-serve-host"
+version = "0.0.0"
+dependencies = [
+ "gufo-ffi",
+]
+
+[[package]]
 name = "gufo-sha1"
 version = "0.0.0"
 
