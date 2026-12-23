@@ -26,32 +26,25 @@ gufo serve llm --model loom-fun/<name>
 | KV memory | logs it | allocates and pages it |
 | Sampling | with logits: grammars, logprobs, min-p, penalties | otherwise, on device |
 
-Every Loom call runs under one model mutex: decode epochs, prefill, snapshot
-captures, and the tokenization and rendering that HTTP threads do to prepare a
-request. A decode loop releases it and asks for it again at once, so the mutex
+Calls that use the model run under one mutex: epochs, prefill and snapshot
+captures. A decode loop releases it and asks for it again at once, so the mutex
 (`loom_lock.hpp`) is first come, first served: a thread that is waiting gets it
 at the next release, after one hold of each thread ahead of it.
 `std::recursive_mutex` promises no order, and there the decode loop usually won.
-Preparing a request renders up to three prompts (its own, the next turn's and
-the shared prefix's). A chat body up to 64 KiB renders them under one hold; a
-longer one releases the mutex between them, so that other sessions keep
-decoding.
 
-A prefill epoch cannot be interrupted or split into layers, so decoding
-sessions wait for all of it. While any session decodes, a prompt therefore
-runs in epochs of at most 4,096 tokens (`kSharedPassTokens`); alone, it fills
-the package's own epoch. On gfx1151, a 43k-token prompt beside one decoding
-session:
-
-| | Longest decode gap | First token, short request | First token, long prompt |
-| --- | --- | --- | --- |
-| Qwen4 35B-A3B, full epochs (16,384) | 3.7 s | 6.1 s | 10.0 s |
-| Qwen4 35B-A3B, 4,096 | 1.0 s | 1.7 s | 10.8 s |
-| NemoChonk Nano, full epochs (5,632) | 2.0 s | 2.6 s | 15.4 s |
-| NemoChonk Nano, 4,096 | 1.5 s | 1.6 s | 16.0 s |
-
-Greedy text can depend on where epochs end, so a prompt processed beside other
-sessions may be answered differently than alone.
+Preparing a request does not take it. Tokenizing uses only the package's
+immutable tokenizer. Rendering runs the package's chat program, which shares one
+VM process with the epoch functions; that process admits one call at a time but
+is free while the device works. `loom_text_embed` therefore submits an epoch,
+waits for the device and completes the epoch as three steps, and holds a lock of
+its own (first come, first served too) for the first and last only. loom-serve
+prepares requests beside an epoch in the same way. Preparing a request renders
+up to three prompts (its own, the next turn's and the shared prefix's), each
+under one hold. Renders queue among themselves, and each decode step or short
+prompt pass lets one start, once its work is on the device: many arriving
+requests slow decoding no more than one does. During a prompt pass of 1024
+tokens or more, or with no epoch running, they follow each other freely.
+Dropping a request takes the model's mutex only once its images were projected.
 
 One Gufo session is one Loom row. Prefill runs in chunks of the package's
 prefill capacity; there is no layered prefill.

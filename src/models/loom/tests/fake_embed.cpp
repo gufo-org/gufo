@@ -7,6 +7,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string_view>
 
 #include "loom_text_embed.h"
@@ -149,9 +150,12 @@ int loom_text_embed_chat_prepare(loom_text_embed_t* e, const char* body,
                                  size_t n, int32_t* tokens, size_t capacity,
                                  size_t* out_count,
                                  loom_text_embed_request_t** out_request) {
-  if (fake::state().on_render)
-    fake::state().on_render();
-  fake::state().chat_body.assign(body, n);
+  {
+    // Renders run beside each other.
+    static std::mutex rendering;
+    std::lock_guard lock(rendering);
+    fake::state().chat_body.assign(body, n);
+  }
   const std::string text = Render(std::string(body, n));
   if (tokens) {
     for (size_t i = 0; i < text.size() && i < capacity; ++i)

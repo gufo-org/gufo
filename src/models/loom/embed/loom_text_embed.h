@@ -7,9 +7,12 @@
 // the package's kernels. The caller owns scheduling, admission and caching;
 // no Loom service, session cache or HTTP is involved.
 //
-// Calls on one handle must be serialized by the caller. Functions return 0 on
-// success; on failure they return nonzero and loom_text_embed_error() names
-// the cause.
+// The caller serializes the calls on one handle, with these exceptions, which
+// may run on any thread beside each other and beside an epoch: chat_prepare,
+// request_free of a request without projected images, tokenize, detokenize,
+// vocabulary_size and is_stop_token. Functions return 0 on success; on failure
+// they return nonzero and loom_text_embed_error() names the cause of the
+// calling thread's last failure.
 
 #ifndef LOOM_TEXT_EMBED_H_
 #define LOOM_TEXT_EMBED_H_
@@ -73,6 +76,8 @@ void loom_text_embed_info(const loom_text_embed_t* embed,
 // Renders an OpenAI chat request body with the package's chat program and
 // returns its prompt tokens (tokens may be NULL to count only), plus the
 // request's source-validated options (sampling, thinking) for row binding.
+// Beside epochs, a call with tokens waits for its moment; one without is taken
+// for part of a step (binding a row's sampling) and goes first.
 int loom_text_embed_chat_prepare(loom_text_embed_t* embed, const char* body,
                                  size_t body_size, int32_t* tokens,
                                  size_t capacity, size_t* out_count,

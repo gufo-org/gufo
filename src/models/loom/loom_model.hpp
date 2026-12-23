@@ -600,7 +600,10 @@ public:
                     loom_text_embed_request_t* request)
       : model(std::move(model)), request(request) {}
   ~LoomPromptContext() override {
-    std::lock_guard lock(model->mutex());
+    // Only a projection is the model's; the rest is the request's own.
+    std::unique_lock lock(model->mutex(), std::defer_lock);
+    if (projecting)
+      lock.lock();
     loom_text_embed_request_free(request);
   }
   std::shared_ptr<LoomModel> model;
@@ -608,6 +611,9 @@ public:
   // Input ranges replaced by projected image features; images are projected
   // on the first prefill that needs them.
   std::vector<std::pair<std::size_t, std::size_t>> images;
+  // A projection was started, whether or not it succeeded: the projector may
+  // hold the request until it is freed under the model mutex.
+  mutable bool projecting{false};
   // Reasoning tokens allowed before the runner closes reasoning.
   std::optional<std::size_t> reasoning_budget;
   // The prompt ends inside an open reasoning block.
