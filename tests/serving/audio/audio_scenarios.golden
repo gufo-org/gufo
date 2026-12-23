@@ -654,39 +654,39 @@ no model:
   exit=2 usage=0
 check without a model:
   | Error: --model <DIR> is required for asr server
-  queues=''
+  queues=unset
   exit=2 usage=0
 a bad port without a model:
   | Error: --port must be between 0 and 65535
-  queues=''
+  queues=unset
   exit=2 usage=0
 check:
   | probe fake
-  queues=''
+  queues=unset
   exit=0 usage=0
 a bad port:
   | probe fake
   | Error: --port must be between 0 and 65535
-  queues=''
+  queues=unset
   exit=2 usage=0
 an unknown option:
   | Error: unknown option: --nope
-  queues=''
+  queues=unset
   exit=2 usage=0
 an unknown option and a bad port:
   | Error: unknown option: --nope
-  queues=''
+  queues=unset
   exit=2 usage=0
 too small a context:
   | probe fake
   | [INFO] [gpu] event=queue_budget ...
   | Error: --context must be at least 32
-  queues='1'
+  queues=declared
   exit=2 usage=0
 check too small a context:
   | probe fake
   | Error: --context must be at least 32
-  queues=''
+  queues=unset
   exit=2 usage=0
 too small a context without a model:
   | [INFO] [gpu] event=queue_budget ...
@@ -701,7 +701,7 @@ the smallest context:
   | create fake context=32 projector=
   | [INFO] [loader] event=load_completed kind=asr elapsed_ms=N monotonic_us=N model=qwen3-asr-1.7b sessions=1 context_tokens=32 rss_mib=N host_available_mib=N
   | runner unloaded
-  queues='1'
+  queues=declared
   serves
   ready=1 error='' id='qwen3-asr-1.7b' backend=fake-backend tokens=256/512 seconds=1800 rate=16000 live=0 voice=0 aliases= serves=0110000
 quiet:
@@ -710,7 +710,7 @@ quiet:
   | probe fake
   | create fake context=4096 projector=
   | runner unloaded
-  queues='1'
+  queues=declared
   serves
   ready=1 error='' id='qwen3-asr-1.7b' backend=fake-backend tokens=256/512 seconds=1800 rate=16000 live=0 voice=0 aliases= serves=0110000
 everything:
@@ -722,7 +722,7 @@ everything:
   | create fake context=4096 projector=mmproj.gguf --threads=4
   | [INFO] [loader] event=load_completed kind=asr elapsed_ms=N monotonic_us=N model=first sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
   | runner unloaded
-  queues='1'
+  queues=declared
   serves
   ready=1 error='' id='first' backend=fake-backend tokens=256/512 seconds=1800 rate=16000 live=0 voice=0 aliases=[second][third] serves=0110110
 an empty name:
@@ -734,7 +734,7 @@ an empty name:
   | create fake context=4096 projector=
   | [INFO] [loader] event=load_completed kind=asr elapsed_ms=N monotonic_us=N model=qwen3-asr-1.7b sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
   | runner unloaded
-  queues='1'
+  queues=declared
   serves
   ready=1 error='' id='qwen3-asr-1.7b' backend=fake-backend tokens=256/512 seconds=1800 rate=16000 live=0 voice=0 aliases= serves=0110000
 the runner's name:
@@ -746,7 +746,7 @@ the runner's name:
   | create fake context=4096 projector=
   | [INFO] [loader] event=load_completed kind=asr elapsed_ms=N monotonic_us=N model=runner-asr sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
   | runner unloaded
-  queues='1'
+  queues=declared
   serves
   ready=1 error='' id='runner-asr' backend=fake-backend tokens=256/512 seconds=1800 rate=16000 live=0 voice=0 aliases= serves=0110001
 an empty name and the runner's:
@@ -758,7 +758,7 @@ an empty name and the runner's:
   | create fake context=4096 projector=
   | [INFO] [loader] event=load_completed kind=asr elapsed_ms=N monotonic_us=N model=runner-asr sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
   | runner unloaded
-  queues='1'
+  queues=declared
   serves
   ready=1 error='' id='runner-asr' backend=fake-backend tokens=256/512 seconds=1800 rate=16000 live=0 voice=0 aliases= serves=0110001
 a name before the runner's:
@@ -770,7 +770,7 @@ a name before the runner's:
   | create fake context=4096 projector=mmproj.gguf
   | [INFO] [loader] event=load_completed kind=asr elapsed_ms=N monotonic_us=N model=first sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
   | runner unloaded
-  queues='1'
+  queues=declared
   serves
   ready=1 error='' id='first' backend=fake-backend tokens=256/512 seconds=1800 rate=16000 live=0 voice=0 aliases=[second][third] serves=0110110
 another provider:
@@ -836,21 +836,21 @@ an unknown model with a provider's name:
   | [ERROR] [loader] event=load_failed kind=asr rss_mib=N host_available_mib=N
   exit=1 usage=0
 a probe that throws:
-  queues=''
+  queues=unset
   threw probe threw
 a probe that throws, check:
-  queues=''
+  queues=unset
   threw probe threw
 a probe that throws, no model:
   | [INFO] [gpu] event=queue_budget ...
   | Error: --model <DIR> is required for asr server
   exit=2 usage=0
 a probe that throws, a bad port:
-  queues=''
+  queues=unset
   threw probe threw
 a probe that throws, an unknown option:
   | Error: unknown option: --nope
-  queues=''
+  queues=unset
   exit=2 usage=0
 a failed load:
   | probe fake
@@ -861,7 +861,7 @@ a failed load:
   | create fake context=4096 projector=
   | Error enabling Qwen3-ASR service: weights are missing
   | [ERROR] [loader] event=load_failed kind=asr rss_mib=N host_available_mib=N
-  queues='1'
+  queues=declared
   exit=1 usage=0
 a failed load without a text:
   | probe fake
@@ -872,7 +872,7 @@ a failed load without a text:
   | create fake context=4096 projector=
   | Error enabling Qwen3-ASR service: 
   | [ERROR] [loader] event=load_failed kind=asr rss_mib=N host_available_mib=N
-  queues='1'
+  queues=declared
   exit=1 usage=0
 a load that throws:
   | probe fake
@@ -883,7 +883,7 @@ a load that throws:
   | create fake context=4096 projector=
   | Error loading Qwen3-ASR: provider threw
   | [ERROR] [loader] event=load_failed kind=asr rss_mib=N host_available_mib=N
-  queues='1'
+  queues=declared
   exit=1 usage=0
 voices:
   | probe fake
@@ -894,7 +894,7 @@ voices:
   | create fake context=1024 projector=
   | [INFO] [loader] event=load_completed kind=asr elapsed_ms=N monotonic_us=N model=qwen3-asr-1.7b sessions=1 context_tokens=1024 rss_mib=N host_available_mib=N
   | runner unloaded
-  queues='1'
+  queues=declared
   serves
   ready=1 error='' id='qwen3-asr-1.7b' backend=fake-backend tokens=256/512 seconds=1800 rate=16000 live=0 voice=0 aliases= serves=0110000
 no seconds:
@@ -907,7 +907,7 @@ no seconds:
   | Error enabling Qwen3-ASR service: ASR provider maximum audio duration must be positive
   | [ERROR] [loader] event=load_failed kind=asr rss_mib=N host_available_mib=N
   | runner unloaded
-  queues='1'
+  queues=declared
   exit=1 usage=0
 no default tokens:
   | probe fake
@@ -919,7 +919,7 @@ no default tokens:
   | Error enabling Qwen3-ASR service: ASR provider default new tokens must be between 1 and its maximum of 512
   | [ERROR] [loader] event=load_failed kind=asr rss_mib=N host_available_mib=N
   | runner unloaded
-  queues='1'
+  queues=declared
   exit=1 usage=0
 too many default tokens:
   | probe fake
@@ -931,7 +931,7 @@ too many default tokens:
   | Error enabling Qwen3-ASR service: ASR provider default new tokens must be between 1 and its maximum of 512
   | [ERROR] [loader] event=load_failed kind=asr rss_mib=N host_available_mib=N
   | runner unloaded
-  queues='1'
+  queues=declared
   exit=1 usage=0
 as many default tokens:
   | probe fake
@@ -942,7 +942,7 @@ as many default tokens:
   | create fake context=1024 projector=
   | [INFO] [loader] event=load_completed kind=asr elapsed_ms=N monotonic_us=N model=qwen3-asr-1.7b sessions=1 context_tokens=1024 rss_mib=N host_available_mib=N
   | runner unloaded
-  queues='1'
+  queues=declared
   serves
   ready=1 error='' id='qwen3-asr-1.7b' backend=fake-backend tokens=512/512 seconds=1800 rate=16000 live=0 voice=0 aliases= serves=0110000
 too low a rate:
@@ -955,7 +955,7 @@ too low a rate:
   | Error enabling Qwen3-ASR service: ASR provider input sample rate must be between 8000 and 192000 Hz
   | [ERROR] [loader] event=load_failed kind=asr rss_mib=N host_available_mib=N
   | runner unloaded
-  queues='1'
+  queues=declared
   exit=1 usage=0
 the lowest rate:
   | probe fake
@@ -966,7 +966,7 @@ the lowest rate:
   | create fake context=1024 projector=
   | [INFO] [loader] event=load_completed kind=asr elapsed_ms=N monotonic_us=N model=qwen3-asr-1.7b sessions=1 context_tokens=1024 rss_mib=N host_available_mib=N
   | runner unloaded
-  queues='1'
+  queues=declared
   serves
   ready=1 error='' id='qwen3-asr-1.7b' backend=fake-backend tokens=256/512 seconds=1800 rate=8000 live=0 voice=0 aliases= serves=0110000
 the highest rate:
@@ -978,7 +978,7 @@ the highest rate:
   | create fake context=1024 projector=
   | [INFO] [loader] event=load_completed kind=asr elapsed_ms=N monotonic_us=N model=qwen3-asr-1.7b sessions=1 context_tokens=1024 rss_mib=N host_available_mib=N
   | runner unloaded
-  queues='1'
+  queues=declared
   serves
   ready=1 error='' id='qwen3-asr-1.7b' backend=fake-backend tokens=256/512 seconds=1800 rate=192000 live=0 voice=0 aliases= serves=0110000
 too high a rate:
@@ -991,7 +991,7 @@ too high a rate:
   | Error enabling Qwen3-ASR service: ASR provider input sample rate must be between 8000 and 192000 Hz
   | [ERROR] [loader] event=load_failed kind=asr rss_mib=N host_available_mib=N
   | runner unloaded
-  queues='1'
+  queues=declared
   exit=1 usage=0
 sessions:
   | probe fake
@@ -1002,7 +1002,7 @@ sessions:
   | create fake context=1024 projector=
   | [INFO] [loader] event=load_completed kind=asr elapsed_ms=N monotonic_us=N model=qwen3-asr-1.7b sessions=1 context_tokens=1024 rss_mib=N host_available_mib=N
   | runner unloaded
-  queues='1'
+  queues=declared
   serves
   ready=1 error='' id='qwen3-asr-1.7b' backend=fake-backend tokens=256/512 seconds=1800 rate=16000 live=1 voice=1 aliases= serves=0110000
   a call: ok error='stale' text='pcm=0 wav=0 context= language=none tokens=256' invalid=00 polls=1
@@ -1086,39 +1086,39 @@ no model:
   exit=2 usage=0
 check without a model:
   | Error: --model <DIR> is required for tts server
-  queues=''
+  queues=unset
   exit=2 usage=0
 a bad port without a model:
   | Error: --port must be between 0 and 65535
-  queues=''
+  queues=unset
   exit=2 usage=0
 check:
   | probe fake
-  queues=''
+  queues=unset
   exit=0 usage=0
 a bad port:
   | probe fake
   | Error: --port must be between 0 and 65535
-  queues=''
+  queues=unset
   exit=2 usage=0
 an unknown option:
   | Error: unknown option: --nope
-  queues=''
+  queues=unset
   exit=2 usage=0
 an unknown option and a bad port:
   | Error: unknown option: --nope
-  queues=''
+  queues=unset
   exit=2 usage=0
 too small a context:
   | probe fake
   | [INFO] [gpu] event=queue_budget ...
   | Error: --context must be at least 1
-  queues='1'
+  queues=declared
   exit=2 usage=0
 check too small a context:
   | probe fake
   | Error: --context must be at least 1
-  queues=''
+  queues=unset
   exit=2 usage=0
 too small a context without a model:
   | [INFO] [gpu] event=queue_budget ...
@@ -1133,7 +1133,7 @@ the smallest context:
   | create fake context=1 projector=
   | [INFO] [loader] event=load_completed kind=tts elapsed_ms=N monotonic_us=N model=qwen3-tts-12hz-1.7b-base sessions=1 context_tokens=1 rss_mib=N host_available_mib=N
   | runner unloaded
-  queues='1'
+  queues=declared
   serves
   ready=1 error='' id='qwen3-tts-12hz-1.7b-base' backend=native-hip rate=24000 variant=0 text_streaming=0
     conditioning=00211 default='voice-clone' voices=[voice-clone] aliases= serves=011000
@@ -1143,7 +1143,7 @@ quiet:
   | probe fake
   | create fake context=4096 projector=
   | runner unloaded
-  queues='1'
+  queues=declared
   serves
   ready=1 error='' id='qwen3-tts-12hz-1.7b-base' backend=native-hip rate=24000 variant=0 text_streaming=0
     conditioning=00211 default='voice-clone' voices=[voice-clone] aliases= serves=011000
@@ -1156,7 +1156,7 @@ everything:
   | create fake context=4096 projector=mmproj.gguf --threads=4
   | [INFO] [loader] event=load_completed kind=tts elapsed_ms=N monotonic_us=N model=first sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
   | runner unloaded
-  queues='1'
+  queues=declared
   serves
   ready=1 error='' id='first' backend=native-hip rate=24000 variant=0 text_streaming=0
     conditioning=00211 default='voice-clone' voices=[voice-clone] aliases=[second][third] serves=010110
@@ -1169,7 +1169,7 @@ an empty name:
   | create fake context=4096 projector=
   | [INFO] [loader] event=load_completed kind=tts elapsed_ms=N monotonic_us=N model=qwen3-tts-12hz-1.7b-base sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
   | runner unloaded
-  queues='1'
+  queues=declared
   serves
   ready=1 error='' id='qwen3-tts-12hz-1.7b-base' backend=native-hip rate=24000 variant=0 text_streaming=0
     conditioning=00211 default='voice-clone' voices=[voice-clone] aliases= serves=011000
@@ -1182,7 +1182,7 @@ the runner's name:
   | create fake context=4096 projector=
   | [INFO] [loader] event=load_completed kind=tts elapsed_ms=N monotonic_us=N model=runner-tts sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
   | runner unloaded
-  queues='1'
+  queues=declared
   serves
   ready=1 error='' id='runner-tts' backend=native-hip rate=24000 variant=0 text_streaming=0
     conditioning=00211 default='voice-clone' voices=[voice-clone] aliases= serves=010001
@@ -1195,7 +1195,7 @@ an empty name and the runner's:
   | create fake context=4096 projector=
   | [INFO] [loader] event=load_completed kind=tts elapsed_ms=N monotonic_us=N model=runner-tts sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
   | runner unloaded
-  queues='1'
+  queues=declared
   serves
   ready=1 error='' id='runner-tts' backend=native-hip rate=24000 variant=0 text_streaming=0
     conditioning=00211 default='voice-clone' voices=[voice-clone] aliases= serves=010001
@@ -1208,7 +1208,7 @@ a name before the runner's:
   | create fake context=4096 projector=mmproj.gguf
   | [INFO] [loader] event=load_completed kind=tts elapsed_ms=N monotonic_us=N model=first sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
   | runner unloaded
-  queues='1'
+  queues=declared
   serves
   ready=1 error='' id='first' backend=native-hip rate=24000 variant=0 text_streaming=0
     conditioning=00211 default='voice-clone' voices=[voice-clone] aliases=[second][third] serves=010110
@@ -1276,21 +1276,21 @@ an unknown model with a provider's name:
   | [ERROR] [loader] event=load_failed kind=tts rss_mib=N host_available_mib=N
   exit=1 usage=0
 a probe that throws:
-  queues=''
+  queues=unset
   threw probe threw
 a probe that throws, check:
-  queues=''
+  queues=unset
   threw probe threw
 a probe that throws, no model:
   | [INFO] [gpu] event=queue_budget ...
   | Error: --model <DIR> is required for tts server
   exit=2 usage=0
 a probe that throws, a bad port:
-  queues=''
+  queues=unset
   threw probe threw
 a probe that throws, an unknown option:
   | Error: unknown option: --nope
-  queues=''
+  queues=unset
   exit=2 usage=0
 a failed load:
   | probe fake
@@ -1301,7 +1301,7 @@ a failed load:
   | create fake context=4096 projector=
   | Error enabling Qwen3-TTS service: weights are missing
   | [ERROR] [loader] event=load_failed kind=tts rss_mib=N host_available_mib=N
-  queues='1'
+  queues=declared
   exit=1 usage=0
 a failed load without a text:
   | probe fake
@@ -1312,7 +1312,7 @@ a failed load without a text:
   | create fake context=4096 projector=
   | Error enabling Qwen3-TTS service: 
   | [ERROR] [loader] event=load_failed kind=tts rss_mib=N host_available_mib=N
-  queues='1'
+  queues=declared
   exit=1 usage=0
 a load that throws:
   | probe fake
@@ -1323,7 +1323,7 @@ a load that throws:
   | create fake context=4096 projector=
   | Error loading Qwen3-TTS: provider threw
   | [ERROR] [loader] event=load_failed kind=tts rss_mib=N host_available_mib=N
-  queues='1'
+  queues=declared
   exit=1 usage=0
 voices:
   | probe fake
@@ -1334,7 +1334,7 @@ voices:
   | create fake context=4096 projector=
   | [INFO] [loader] event=load_completed kind=tts elapsed_ms=N monotonic_us=N model=qwen3-tts-12hz-1.7b-base sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
   | runner unloaded
-  queues='1'
+  queues=declared
   serves
   ready=1 error='' id='qwen3-tts-12hz-1.7b-base' backend=native-hip rate=24000 variant=0 text_streaming=0
     conditioning=00211 default='voice-clone' voices=[blank][longest][side][stereo][voice-clone][z] aliases= serves=011000
@@ -1352,7 +1352,7 @@ voice texts:
   | create fake context=4096 projector=
   | [INFO] [loader] event=load_completed kind=tts elapsed_ms=N monotonic_us=N model=qwen3-tts-12hz-1.7b-base sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
   | runner unloaded
-  queues='1'
+  queues=declared
   serves
   ready=1 error='' id='qwen3-tts-12hz-1.7b-base' backend=native-hip rate=24000 variant=0 text_streaming=0
     conditioning=00211 default='voice-clone' voices=[directory][empty][emptyfile][file][literal][voice-clone] aliases= serves=011000
@@ -1367,70 +1367,70 @@ a voice twice:
   | probe fake
   | [INFO] [gpu] event=queue_budget ...
   | Error: duplicate --voice name 'a'
-  queues='1'
+  queues=declared
   exit=2 usage=0
 a missing voice:
   | probe fake
   | [INFO] [gpu] event=queue_budget ...
   | Error: cannot open voice reference <base>/voices/missing.wav
-  queues='1'
+  queues=declared
   exit=2 usage=0
 a missing voice, check:
   | probe fake
   | Error: cannot open voice reference <base>/voices/missing.wav
-  queues=''
+  queues=unset
   exit=2 usage=0
 a missing voice and no context:
   | probe fake
   | [INFO] [gpu] event=queue_budget ...
   | Error: --context must be at least 1
-  queues='1'
+  queues=declared
   exit=2 usage=0
 voices, check:
   | probe fake
-  queues=''
+  queues=unset
   exit=0 usage=0
 empty.wav:
   | probe fake
   | [INFO] [gpu] event=queue_budget ...
   | Error: <base>/voices/empty.wav: reference audio must be a RIFF WAV
-  queues='1'
+  queues=declared
   exit=2 usage=0
 broken.wav:
   | probe fake
   | [INFO] [gpu] event=queue_budget ...
   | Error: <base>/voices/broken.wav: reference audio must be a RIFF WAV
-  queues='1'
+  queues=declared
   exit=2 usage=0
 cut.wav:
   | probe fake
   | [INFO] [gpu] event=queue_budget ...
   | Error: <base>/voices/cut.wav: reference WAV is truncated
-  queues='1'
+  queues=declared
   exit=2 usage=0
 silent.wav:
   | probe fake
   | [INFO] [gpu] event=queue_budget ...
   | Error: <base>/voices/silent.wav: reference WAV format is unsupported
-  queues='1'
+  queues=declared
   exit=2 usage=0
 long.wav:
   | probe fake
   | [INFO] [gpu] event=queue_budget ...
   | Error: <base>/voices/long.wav: reference WAV must be at most 30 seconds
-  queues='1'
+  queues=declared
   exit=2 usage=0
 texts for nobody:
   | probe fake
   | [INFO] [gpu] event=queue_budget ...
   | Error: --voice-text names unknown voice 'b'
-  queues='1'
+  queues=declared
   exit=2 usage=0
 a language for nobody:
   | probe fake
   | [INFO] [gpu] event=queue_budget ...
   | Error: --voice-lang names unknown voice 'd'
-  queues='1'
+  queues=declared
   exit=2 usage=0
 custom voices:
   | probe fake
@@ -1441,7 +1441,7 @@ custom voices:
   | create fake context=4096 projector=
   | [INFO] [loader] event=load_completed kind=tts elapsed_ms=N monotonic_us=N model=qwen3-tts-12hz-1.7b-customvoice sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
   | runner unloaded
-  queues='1'
+  queues=declared
   serves
   ready=1 error='' id='qwen3-tts-12hz-1.7b-customvoice' backend=native-hip rate=48000 variant=2 text_streaming=1
     conditioning=11001 default='' voices=[ryan][vivian] aliases= serves=010000
@@ -1455,7 +1455,7 @@ a preset for custom voices:
   | Error enabling Qwen3-TTS service: voice presets require a TTS model that supports reference presets
   | [ERROR] [loader] event=load_failed kind=tts rss_mib=N host_available_mib=N
   | runner unloaded
-  queues='1'
+  queues=declared
   exit=1 usage=0
 voice design:
   | probe fake
@@ -1466,7 +1466,7 @@ voice design:
   | create fake context=4096 projector=
   | [INFO] [loader] event=load_completed kind=tts elapsed_ms=N monotonic_us=N model=qwen3-tts-12hz-1.7b-voice-design sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
   | runner unloaded
-  queues='1'
+  queues=declared
   serves
   ready=1 error='' id='qwen3-tts-12hz-1.7b-voice-design' backend=native-hip rate=24000 variant=1 text_streaming=0
     conditioning=10002 default='voice-design' voices=[voice-design] aliases= serves=010000
@@ -1480,7 +1480,7 @@ an unsupported variant:
   | Error enabling Qwen3-TTS service: TTS provider does not support any synthesis conditioning mode
   | [ERROR] [loader] event=load_failed kind=tts rss_mib=N host_available_mib=N
   | runner unloaded
-  queues='1'
+  queues=declared
   exit=1 usage=0
 contradicting modes:
   | probe fake
@@ -1492,7 +1492,7 @@ contradicting modes:
   | Error enabling Qwen3-TTS service: TTS provider cannot require reference audio when unconditioned synthesis is enabled
   | [ERROR] [loader] event=load_failed kind=tts rss_mib=N host_available_mib=N
   | runner unloaded
-  queues='1'
+  queues=declared
   exit=1 usage=0
 no rate:
   | probe fake
@@ -1504,7 +1504,7 @@ no rate:
   | Error enabling Qwen3-TTS service: invalid TTS output sample rate
   | [ERROR] [loader] event=load_failed kind=tts rss_mib=N host_available_mib=N
   | runner unloaded
-  queues='1'
+  queues=declared
   exit=1 usage=0
 too high a rate:
   | probe fake
@@ -1516,5 +1516,5 @@ too high a rate:
   | Error enabling Qwen3-TTS service: invalid TTS output sample rate
   | [ERROR] [loader] event=load_failed kind=tts rss_mib=N host_available_mib=N
   | runner unloaded
-  queues='1'
+  queues=declared
   exit=1 usage=0

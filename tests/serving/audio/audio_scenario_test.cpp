@@ -30,6 +30,7 @@
 #include "gufo/ext/registry.hpp"
 #include "src/platform/os/env.hpp"
 #include "src/platform/os/os_info.hpp"
+#include "src/runtime/diagnostics/gpu_queues.hpp"
 #include "src/serving/api/audio_asr_api.hpp"
 #include "src/serving/api/audio_tts_api.hpp"
 #include "src/serving/audio/cpp/asr_service.hpp"
@@ -1282,6 +1283,19 @@ void RegisterProviders() {
 }
 
 constexpr const char* kQueueCap = "GPU_MAX_HW_QUEUES";
+/// Not the default of an audio launch, so that a launch which does not ask the
+/// provider shows wherever the GPU has this many queues free.
+constexpr std::uint32_t kDeclaredQueues = 3;
+
+/// The cap a launch sets for the provider that declares its queues.
+std::string DeclaredCap() {
+  namespace diagnostics = gufo::diagnostics;
+  return std::to_string(
+      diagnostics::PlanQueues(diagnostics::QueueProfile::kAudio,
+                              diagnostics::QueryQueueCensus(), nullptr,
+                              kDeclaredQueues)
+          .cap);
+}
 
 struct Launched {
   server::ServeServerConfig shared{};
@@ -1314,7 +1328,7 @@ void Serve(std::string_view name, server::SpeechServeConfig config,
            .capability = capability,
            .options = {{"--threads", ext::OptionType::kInteger, {command}, ""}},
            .available = true,
-           .hardware_queues = 1});
+           .hardware_queues = kDeclaredQueues});
       registry.AddProvider({.id = "other" + suffix,
                             .capability = capability,
                             .available = true});
@@ -1354,7 +1368,11 @@ void Serve(std::string_view name, server::SpeechServeConfig config,
   const std::string cap = queues == nullptr ? "" : queues;
   RecordLog(std::move(log), base);
   if (config.model.filename() == "fake" || cap.empty())
-    transcript << "  queues='" << cap << "'\n";
+    transcript << "  queues="
+               << (cap.empty()            ? "unset"
+                   : cap == DeclaredCap() ? "declared"
+                                          : cap)
+               << '\n';
   transcript << "  " << result << '\n' << after;
 }
 
