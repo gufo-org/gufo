@@ -116,16 +116,22 @@ bool Executor::GatedDense(const DeviceLayer& l, const float* x, float* out,
 }
 
 void Executor::PrepareHalfInput(const float* x, std::uint32_t rows,
-                                std::uint32_t cols) const {
+                                std::uint32_t cols, bool packed) const {
+  const std::size_t stride = packed ? cols : HalfStride(cols);
   if (half_src_ == x && half_rows_ == rows && half_cols_ == cols &&
-      !half_bf16_) {
+      half_stride_ == stride && !half_bf16_) {
     return;
   }
-  NarrowActivations(x, s_.x_half, false, static_cast<std::size_t>(rows) * cols,
-                    stream_);
+  if (stride == cols)
+    NarrowActivations(x, s_.x_half, false,
+                      static_cast<std::size_t>(rows) * cols, stream_);
+  else
+    NarrowActivationRows(x, static_cast<__half*>(s_.x_half), rows, cols, stride,
+                         stream_);
   half_src_ = x;
   half_rows_ = rows;
   half_cols_ = cols;
+  half_stride_ = stride;
   half_bf16_ = false;
 }
 
@@ -142,7 +148,7 @@ bool Executor::HalfRowsGemm(const DeviceTensor& w, const float* x, float* out,
   }
   PrepareHalfInput(x, rows, w.cols);
   return DenseF16Gemm(WeightsOf(w), DenseRowsOf(w), half, out, rows, w.rows,
-                      w.cols, stream_);
+                      w.cols, stream_, HalfStride(w.cols));
 }
 
 bool Executor::DenseF16Route(const DeviceTensor& w,
@@ -307,13 +313,19 @@ bool Executor::Dense(const DeviceTensor& w, const float* x, float* out,
   }
   const bool bf16 = w.type == GgmlType::kBF16;
   const hipDataType type = bf16 ? HIP_R_16BF : HIP_R_16F;
+  if (!bf16 && BlasLt::UsesOwnKernel(type, m, k)) {
+    PrepareHalfInput(x, n_tokens, w.cols);
+    return blaslt_->Gemm(w.data, s_.x_half, out, type, m, n, k, error_msg,
+                         HalfStride(w.cols));
+  }
   if (!(half_src_ == x && half_rows_ == n_tokens && half_cols_ == w.cols &&
-        half_bf16_ == bf16)) {
+        half_stride_ == w.cols && half_bf16_ == bf16)) {
     NarrowActivations(x, s_.x_half, bf16, static_cast<std::size_t>(n) * k,
                       stream_);
     half_src_ = x;
     half_rows_ = n_tokens;
     half_cols_ = w.cols;
+    half_stride_ = w.cols;
     half_bf16_ = bf16;
   }
   return blaslt_->Gemm(w.data, s_.x_half, out, type, m, n, k, error_msg);
@@ -849,7 +861,8 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
                         half_only || no_f32 ? nullptr : mixed,
                         static_cast<__half*>(s_.x_half),
                         half_only ? nullptr : s_.x_q8t, inject, n_tokens,
-                        c.hidden_size, c.hc_low_rank, stream_)) {
+                        c.hidden_size, c.hc_low_rank, stream_,
+                        HalfStride(c.hidden_size))) {
         AssignError(error_msg, "fused HC projection failed");
         return false;
       }
@@ -858,12 +871,13 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
                            fused_inject ? m.inject.f32() : nullptr, mixed,
                            extras ? static_cast<__half*>(s_.x_half) : nullptr,
                            extras ? s_.x_q8t : nullptr, inject, n_tokens,
-                           c.hidden_size, stream_);
+                           c.hidden_size, stream_, HalfStride(c.hidden_size));
     }
     if (extras) {
       half_src_ = mixed;
       half_rows_ = n_tokens;
       half_cols_ = c.hidden_size;
+      half_stride_ = HalfStride(c.hidden_size);
       half_bf16_ = false;
       if (!half_only || !fused_projection) {
         q8t_src_ = mixed;
@@ -1285,7 +1299,7 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
               rows.tokens[i] = checkpoint.tokens[i];
             return rows;
           }(),
-          side_stream_, side_start_);
+          side_stream_, side_start_, HalfStride(l.ssm_in.cols));
       if (convolved) {
         if (!Check(hipEventRecord(side_done_, side_stream_), "side stream join",
                    error_msg)) {
@@ -1651,7 +1665,7 @@ bool Executor::DefaultAttention(
           static_cast<const __half*>(s_.x_half), l.attn_q_norm.f32(),
           l.attn_k_norm.f32(), s_.q, s_.attn_gate, s.k_cache, s.v_cache,
           n_tokens, pos, c.rope_theta, c.rms_eps, heads.attn, c.hidden_size,
-          stream_, s.rope, yarn_, heads.attn_kv);
+          stream_, s.rope, yarn_, heads.attn_kv, HalfStride(c.hidden_size));
       if (!prepared) {
         AssignError(error_msg, "fused attention projection failed");
         return false;
@@ -2574,16 +2588,8 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
                   stream_);
     // The GEMMs read F16 token rows: the router's F16 GEMM (or the mix)
     // usually left them in s_.x_half already.
-    if (!(half_src_ == x && half_rows_ == n_tokens &&
-          half_cols_ == c.hidden_size && !half_bf16_)) {
-      NarrowActivations(x, s_.x_half, false,
-                        static_cast<std::size_t>(n_tokens) * c.hidden_size,
-                        stream_);
-      half_src_ = x;
-      half_rows_ = n_tokens;
-      half_cols_ = c.hidden_size;
-      half_bf16_ = false;
-    }
+    PrepareHalfInput(x, n_tokens, c.hidden_size);
+    const std::size_t x_stride = HalfStride(c.hidden_size);
     const auto* x_half = static_cast<const __half*>(s_.x_half);
     // Prefill pairs the gate/up projections and applies SwiGLU without
     // materializing the gate; decode-time batches keep separate projections.
@@ -2598,17 +2604,17 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
                                  gate_type, x_half, s_.routed_tiles,
                                  routed_wide_tiles_, s_.routed_bounds,
                                  s_.rows_token, s_.rows_slot, up_half,
-                                 expert_ff, c.hidden_size, stream_)
+                                 expert_ff, c.hidden_size, stream_, x_stride)
             : (RoutedF16Gemm(l.ffn_gate_exps.data, gate_type, x_half,
                              s_.routed_tiles, routed_n_tiles_,
                              routed_tile_rows_, s_.routed_bounds, s_.rows_token,
                              s_.rows_slot, nullptr, s_.gate_e, nullptr,
-                             expert_ff, c.hidden_size, stream_) &&
+                             expert_ff, c.hidden_size, stream_, x_stride) &&
                RoutedF16Gemm(l.ffn_up_exps.data, gate_type, x_half,
                              s_.routed_tiles, routed_n_tiles_,
                              routed_tile_rows_, s_.routed_bounds, s_.rows_token,
                              s_.rows_slot, s_.gate_e, nullptr, up_half,
-                             expert_ff, c.hidden_size, stream_));
+                             expert_ff, c.hidden_size, stream_, x_stride));
     if (!gated_ok) {
       AssignError(error_msg, "routed F16 gate/up GEMM failed");
       return false;

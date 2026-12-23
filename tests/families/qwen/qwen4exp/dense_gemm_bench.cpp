@@ -135,6 +135,21 @@ std::vector<float> FloatActivations(std::size_t count, std::uint32_t seed) {
   return x;
 }
 
+std::uint64_t Hash(const void* device, std::size_t bytes);
+
+/// Hash of columns `first`.. of [rows][m] floats: the fused SSM projection's Z
+/// rows (its raw QKV rows are kept only where a tile edge needs them).
+std::uint64_t HashColumns(const float* device, std::size_t rows, std::size_t m,
+                          std::size_t first) {
+  auto* packed = static_cast<float*>(Zeros(rows * (m - first) * 4));
+  CheckHip(hipMemcpy2D(packed, (m - first) * 4, device + first, m * 4,
+                       (m - first) * 4, rows, hipMemcpyDeviceToDevice),
+           "hipMemcpy2D");
+  const auto hash = Hash(packed, rows * (m - first) * 4);
+  CheckHip(hipFree(packed), "hipFree");
+  return hash;
+}
+
 std::uint64_t Hash(const void* device, std::size_t bytes) {
   std::vector<std::uint8_t> host(bytes);
   CheckHip(hipMemcpy(host.data(), device, bytes, hipMemcpyDeviceToHost),
@@ -813,7 +828,32 @@ int main(int argc, char** argv) try {
                       : "ssmQ8",
              ms, 2.0 * tokens * m * k,
              Hash(convolved, std::size_t{tokens} * channels * 4) ^
-                 Hash(qkvz, std::size_t{tokens} * m * 4));
+                 HashColumns(qkvz, tokens, m, channels));
+      {
+        // The same rows a cache line apart, as the executor stores them.
+        const std::size_t stride = k + 64;
+        auto* padded = static_cast<__half*>(
+            Zeros(std::size_t{tokens} * stride * sizeof(__half)));
+        CheckHip(
+            hipMemcpy2D(padded, stride * sizeof(__half), x, k * sizeof(__half),
+                        k * sizeof(__half), tokens, hipMemcpyDeviceToDevice),
+            "padded activation");
+        const double msp = MedianMs(
+            [&] {
+              if (!q::DenseF16SsmGemm(fmt, w, padded, conv_w, history, qkvz,
+                                      convolved, tokens, m, k, channels, 4,
+                                      nullptr, {}, nullptr, nullptr, stride))
+                throw std::runtime_error("DenseF16SsmGemm");
+            },
+            reps);
+        report(f16 == 2 ? "ssmC12p"
+               : f16    ? "ssmF16p"
+                        : "ssmQ8p",
+               msp, 2.0 * tokens * m * k,
+               Hash(convolved, std::size_t{tokens} * channels * 4) ^
+                   HashColumns(qkvz, tokens, m, channels));
+        CheckHip(hipFree(padded), "hipFree");
+      }
       // Plain GEMM over the same rows (no convolution).
       const double ms2 = MedianMs(
           [&] {
@@ -1086,7 +1126,7 @@ int main(int argc, char** argv) try {
         reps);
     report(m == 16384 ? "ssm" : "ssm4", ms, 2.0 * tokens * m * k,
            Hash(convolved, std::size_t{tokens} * channels * sizeof(float)) ^
-               Hash(qkvz, std::size_t{tokens} * m * sizeof(float)));
+               HashColumns(qkvz, tokens, m, channels));
     for (void* p : {static_cast<void*>(w), static_cast<void*>(x),
                     static_cast<void*>(conv_w), static_cast<void*>(history),
                     static_cast<void*>(qkvz), static_cast<void*>(convolved)})

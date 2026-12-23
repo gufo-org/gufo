@@ -1443,20 +1443,21 @@ void HcMixEpilogueVec4F16(const __half* xn, const float* gate,
                           const float* inject_w, float* mixed,
                           __half* mixed_half, void* mixed_q8, float* inject,
                           std::uint32_t n_tokens, std::uint32_t hidden,
-                          hipStream_t stream) {
+                          hipStream_t stream, std::size_t half_stride) {
+  half_stride = half_stride != 0 ? half_stride : hidden;
   if (hidden % 32 == 0) {
     hipLaunchKernelGGL((HcMixEpilogueF16Kernel<>),
                        dim3(HcInjectPartsVec4(hidden), n_tokens),
                        dim3(kThreads), 0, stream, xn, gate, inject_w, mixed,
-                       mixed_half, mixed_q8, inject, hidden);
+                       mixed_half, mixed_q8, inject, hidden, half_stride);
     return;
   }
   hipLaunchKernelGGL(HcMixEpilogueVec4Kernel<__half>,
                      dim3(HcInjectPartsVec4(hidden), n_tokens), dim3(kThreads),
                      0, stream, xn, gate, inject_w, mixed, inject, hidden);
   if (mixed_half != nullptr) {
-    NarrowActivations(mixed, mixed_half, false,
-                      static_cast<std::size_t>(n_tokens) * hidden, stream);
+    NarrowActivationRows(mixed, mixed_half, n_tokens, hidden, half_stride,
+                         stream);
   }
   if (mixed_q8 != nullptr) {
     QuantizeQ8Tiled(mixed, mixed_q8, n_tokens, hidden, stream);

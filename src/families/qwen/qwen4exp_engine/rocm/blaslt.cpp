@@ -160,7 +160,8 @@ std::unique_ptr<BlasLt::Plan> BlasLt::MakePlan(hipDataType type, int m, int n,
 }
 
 bool BlasLt::Gemm(const void* weights, const void* input, float* out,
-                  hipDataType type, int m, int n, int k, std::string* error) {
+                  hipDataType type, int m, int n, int k, std::string* error,
+                  std::size_t input_stride) {
   if (m <= 0 || n <= 0 || k <= 0) {
     AssignError(error, "hipBLASLt dimensions must be positive");
     return false;
@@ -170,7 +171,11 @@ bool BlasLt::Gemm(const void* weights, const void* input, float* out,
   // layers. Keep one K reduction for every row and prefill chunk size.
   if (OwnF16(type, k)) {
     return UnquantizedF16Gemm(weights, static_cast<const __half*>(input), out,
-                              n, m, k, stream_);
+                              n, m, k, stream_, input_stride);
+  }
+  if (input_stride != 0 && input_stride != static_cast<std::size_t>(k)) {
+    AssignError(error, "padded rows need Gufo's own F16 kernel");
+    return false;
   }
   // The library's MT32x32x64 BF16 kernel starts each 32-token tile's K loop
   // at a block rotated by the tile's index in the batch, so a token's indexer

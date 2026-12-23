@@ -37,6 +37,7 @@ set(QWEN4EXP_ENGINE_HIP_SOURCES
   rocm/kernels_select.hip.cpp
   rocm/kernels_gdn.hip.cpp
   rocm/kernels_gemm.hip.cpp
+  rocm/kernels_regw_gemm.hip.cpp
   rocm/kernels_routed_gemm.hip.cpp
   rocm/kernels_small_gemm.hip.cpp
   rocm/kernels_moe.hip.cpp

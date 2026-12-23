@@ -288,7 +288,8 @@ template<bool kMix = true>
 __global__ void HcMixEpilogueF16Kernel(const __half* xn, const float* gate,
                                        const float* inject_w, float* mixed,
                                        __half* mixed_half, void* mixed_q8,
-                                       float* inject, std::uint32_t hidden) {
+                                       float* inject, std::uint32_t hidden,
+                                       std::size_t half_stride = 0) {
   constexpr std::uint32_t kStreams = 4;
   const std::uint32_t part = blockIdx.x;
   const std::uint32_t t = blockIdx.y;
@@ -334,7 +335,8 @@ __global__ void HcMixEpilogueF16Kernel(const __half* xn, const float* gate,
     *reinterpret_cast<float4*>(mixed + static_cast<std::size_t>(t) * hidden +
                                i) = acc;
     if (mixed_half != nullptr) {
-      __half* out = mixed_half + (static_cast<std::size_t>(t) * hidden) + i;
+      __half* out =
+          mixed_half + (static_cast<std::size_t>(t) * half_stride) + i;
       *reinterpret_cast<__half2*>(out) = __floats2half2_rn(acc.x, acc.y);
       *reinterpret_cast<__half2*>(out + 2) = __floats2half2_rn(acc.z, acc.w);
     }

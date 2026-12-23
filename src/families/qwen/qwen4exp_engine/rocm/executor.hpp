@@ -1096,14 +1096,21 @@ private:
   bool GatedDense(const DeviceLayer& l, const float* x, float* out,
                   std::uint32_t n_tokens, const DeviceTensor* down,
                   std::string* error_msg, bool defer_swiglu = false) const;
-  /// Reuse or populate the F16 activation staging buffer.
-  void PrepareHalfInput(const float* x, std::uint32_t rows,
-                        std::uint32_t cols) const;
-  /// Halves s_.x_half holds beyond max_half_cols per row (HalfRowsGemm).
-  static constexpr std::size_t kHalfRowPad = 32;
-  /// DenseF16Gemm of `rows` F32 rows of x through s_.x_half: padded rows
-  /// where the GEMM reads them faster (DenseF16PaddedStride) and the staging
-  /// buffer holds them, else PrepareHalfInput's rows.
+  /// Halves s_.x_half holds beyond max_half_cols per row.
+  static constexpr std::size_t kHalfRowPad = 64;
+  /// Halves between the rows of s_.x_half. Hidden rows are 4 or 5 KiB, a
+  /// pitch that puts a K stage of a whole token tile in the same few cache
+  /// channels: they lie a cache line further apart (the 12288 x 2048 SSM
+  /// projection takes 9.9 instead of 11.3 ms at 8,192 tokens).
+  [[nodiscard]] std::size_t HalfStride(std::size_t cols) const {
+    return cols == config().hidden_size ? cols + kHalfRowPad : cols;
+  }
+  /// Reuse or populate the F16 activation staging buffer, its rows
+  /// HalfStride(cols) halves apart, or `cols` with `packed`.
+  void PrepareHalfInput(const float* x, std::uint32_t rows, std::uint32_t cols,
+                        bool packed = false) const;
+  /// DenseF16Gemm of `rows` F32 rows of x through s_.x_half, in the rows
+  /// DenseF16PaddedStride asks for or PrepareHalfInput's.
   bool HalfRowsGemm(const DeviceTensor& w, const float* x, float* out,
                     std::uint32_t rows) const;
   /// Whether a wide dense Q8_0 projection takes the F16 WMMA GEMM.
@@ -1344,9 +1351,9 @@ private:
   [[nodiscard]] auto DispatchState() const {
     return std::tie(moe_pending_, defer_residual_, res_deferred_,
                     shexp_half_ready_, q8t_src_, q8t_rows_, q8t_cols_,
-                    half_src_, half_rows_, half_cols_, half_bf16_, xn_half_,
-                    inject_parts_, inject_fused_, q8_slot_, xn_q8_ready_,
-                    mixed_q8_ready_, pending_combine_);
+                    half_src_, half_rows_, half_cols_, half_stride_, half_bf16_,
+                    xn_half_, inject_parts_, inject_fused_, q8_slot_,
+                    xn_q8_ready_, mixed_q8_ready_, pending_combine_);
   }
   /// A copy of the DispatchState values, to assign back to it.
   [[nodiscard]] auto SavedDispatch() const {
@@ -1963,6 +1970,7 @@ private:
   mutable const float* half_src_{nullptr};
   mutable std::uint32_t half_rows_{0};
   mutable std::size_t half_cols_{0};
+  mutable std::size_t half_stride_{0};
   mutable bool half_bf16_{false};
   /// Set by a combine that wrote s_.xn_half / s_.xn_q8t instead of s_.xn.
   mutable bool xn_half_{false};
