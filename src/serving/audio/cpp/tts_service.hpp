@@ -121,6 +121,8 @@ public:
   [[nodiscard]] const ext::TtsConditioningCapabilities& conditioning()
       const noexcept;
   [[nodiscard]] bool supports_text_streaming() const noexcept;
+  /// The Rust service, for a Rust session.
+  [[nodiscard]] const GufoAudioService* rust_service() const noexcept;
 
   [[nodiscard]] bool Synthesize(const ext::SynthesisRequest& request,
                                 const ext::CancellationCheck& is_cancelled,

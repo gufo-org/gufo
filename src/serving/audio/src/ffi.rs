@@ -37,7 +37,7 @@ impl GufoAudioService {
         }
     }
 
-    fn synthesis(&self) -> Option<&Synthesis> {
+    pub(crate) fn synthesis(&self) -> Option<&Synthesis> {
         match &self.service {
             Started::Synthesis(service) => Some(service),
             Started::Transcription(_) => None,

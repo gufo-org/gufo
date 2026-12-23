@@ -2,6 +2,7 @@
 //! with the runner's transcriptions and live streams behind the caller's
 //! callbacks. Everything runs on the thread that serves the socket.
 
+use crate::callback::{self, GufoAudioCall, GufoAudioSink};
 use crate::ffi::GufoAudioService;
 use crate::transcription::Transcription;
 use crate::voice_activity::{EventKind, MINIMUM_SPEECH_MS, VoiceActivity};
@@ -15,22 +16,6 @@ use std::ptr::NonNull;
 
 /// The audio of the protocol.
 const RATE: u32 = 24_000;
-
-/// How a callback ended, as a raw integer: the caller's value may lie outside
-/// the C enum.
-pub type GufoAudioCall = u32;
-
-const CALL_OK: u32 = 0;
-const CALL_FAILED: u32 = 1;
-const CALL_THREW: u32 = 2;
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoAudioSink {
-    pub call: *mut c_void,
-    pub on_text: unsafe extern "C" fn(call: *mut c_void, text: GufoServeBytes) -> bool,
-    pub on_result: unsafe extern "C" fn(call: *mut c_void, text: GufoServeBytes),
-}
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -84,42 +69,19 @@ pub struct GufoAudioTranscriber {
     pub live_free: Option<unsafe extern "C" fn(live: *mut c_void)>,
 }
 
-/// What a running call's callbacks write to.
-struct Pending<'a> {
-    on_text: OnText<'a>,
-    result: String,
-}
-
-#[allow(unsafe_code)]
-unsafe extern "C" fn on_text(call: *mut c_void, text: GufoServeBytes) -> bool {
-    guard_or(false, || {
-        // SAFETY: `call` is the `Pending` of the running call, which has no
-        // other user meanwhile, and the caller lends `text` for the call.
-        let (pending, text) = unsafe { (call.cast::<Pending>().as_mut()?, text.get()?) };
-        Some((pending.on_text)(text))
-    })
-}
-
-#[allow(unsafe_code)]
-unsafe extern "C" fn on_result(call: *mut c_void, text: GufoServeBytes) {
-    guard_or((), || {
-        // SAFETY: as in `on_text`.
-        let (pending, text) = unsafe { (call.cast::<Pending>().as_mut()?, text.str_lossy()?) };
-        pending.result = text.into_owned();
-        Some(())
-    });
-}
-
-/// Runs one callback with a sink for its text and its result.
-fn run(on_text_fn: OnText, call: impl FnOnce(*const GufoAudioSink) -> GufoAudioCall) -> Call {
-    let mut pending = Pending { on_text: on_text_fn, result: String::new() };
-    let sink = GufoAudioSink { call: (&raw mut pending).cast(), on_text, on_result };
-    match call(&raw const sink) {
-        CALL_OK => Ok(pending.result),
-        CALL_FAILED => Err(Failure::Failed(pending.result)),
-        CALL_THREW => Err(Failure::Threw(pending.result)),
-        _ => Err(Failure::Raised),
+impl From<callback::Failure> for Failure {
+    fn from(failure: callback::Failure) -> Self {
+        match failure {
+            callback::Failure::Failed(reason) => Self::Failed(reason),
+            callback::Failure::Threw(reason) => Self::Threw(reason),
+            callback::Failure::Raised => Self::Raised,
+        }
     }
+}
+
+/// Runs a callback whose sink takes text.
+fn run(on_text: OnText, call: impl FnOnce(*const GufoAudioSink) -> GufoAudioCall) -> Call {
+    callback::run(on_text, call).map_err(Failure::from)
 }
 
 /// A live stream of the caller.

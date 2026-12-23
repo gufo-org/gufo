@@ -267,6 +267,7 @@ dependencies = [
  "gufo-metrics",
  "gufo-realtime-voice",
  "gufo-serve-host",
+ "gufo-speech-stream",
 ]
 
 [[package]]
@@ -601,7 +602,6 @@ dependencies = [
 name = "gufo-speech-stream"
 version = "0.0.0"
 dependencies = [
- "gufo-ffi",
  "gufo-json",
 ]
 

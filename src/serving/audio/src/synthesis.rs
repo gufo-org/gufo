@@ -125,6 +125,11 @@ impl Synthesis {
         &self.voices
     }
 
+    /// The rate of the service's audio.
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
     /// Whether a request's text may arrive while its speech plays.
     pub fn text_streaming(&self) -> bool {
         self.text_streaming

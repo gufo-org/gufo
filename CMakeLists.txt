@@ -1413,6 +1413,13 @@ endfunction()
   add_test(NAME audio_websocket_test COMMAND audio_websocket_test)
   set_tests_properties(audio_websocket_test PROPERTIES LABELS "cpu;server;audio" TIMEOUT 30)
 
+  add_executable(speech_segmenter_test
+    tests/serving/audio/speech_segmenter_test.cpp)
+  target_link_libraries(speech_segmenter_test PRIVATE gufo_http)
+  add_test(NAME speech_segmenter_test COMMAND speech_segmenter_test)
+  set_tests_properties(speech_segmenter_test PROPERTIES
+    LABELS "cpu;server;audio" TIMEOUT 30)
+
   add_executable(voice_clear_desync_test
     tests/serving/audio/voice_clear_desync_test.cpp)
   target_link_libraries(voice_clear_desync_test PRIVATE gufo_http)

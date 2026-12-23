@@ -223,6 +223,10 @@ bool TtsService::supports_text_streaming() const noexcept {
   return gufo_audio_service_text_streaming(impl_->service.get());
 }
 
+const GufoAudioService* TtsService::rust_service() const noexcept {
+  return impl_->service.get();
+}
+
 bool TtsService::Synthesize(const ext::SynthesisRequest& request,
                             const ext::CancellationCheck& is_cancelled,
                             ext::SynthesisResult* result, std::string* error) {

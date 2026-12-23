@@ -1,5 +1,3 @@
-#include <gufo/speech_stream.h>
-
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -17,7 +15,6 @@
 #include <mutex>
 #include <numbers>
 #include <optional>
-#include <random>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -34,119 +31,13 @@
 #include "src/serving/audio/cpp/realtime_audio.hpp"
 #include "src/serving/audio/cpp/tts_service.hpp"
 #include "src/serving/audio/cpp/voice_activity.hpp"
+#include "tests/support/websocket_client.hpp"
 
 namespace {
 namespace net = gufo::net;
 using namespace gufo::server;
 namespace json = gufo::json;
-
-class Client {
-public:
-  Client(int port, std::string_view path, std::string first = {},
-         std::string_view key = "dGhlIHNhbXBsZSBub25jZQ==",
-         std::string_view authorization = "", std::string_view extra = {}) {
-    fd = net::CreateStreamSocket(AF_INET);
-    assert(fd != net::kInvalidSocket);
-    assert(net::SetSocketTimeouts(fd, 3'000));
-    sockaddr_in address{.sin_family = AF_INET, .sin_port = htons(port)};
-    assert(::inet_pton(AF_INET, "127.0.0.1", &address.sin_addr) == 1);
-    assert(::connect(fd, reinterpret_cast<sockaddr*>(&address),
-                     sizeof(address)) == 0);
-    Send("GET " + std::string(path) +
-         " HTTP/1.1\r\nHost: localhost\r\nUpgrade: other,\twebsocket\r\n"
-         "Connection: keep-alive,\tUpgrade\r\nSec-WebSocket-Version: "
-         "13\r\nSec-WebSocket-Key: " +
-         std::string(key) + "\r\n" +
-         (authorization.empty()
-              ? std::string()
-              : "Authorization: " + std::string(authorization) + "\r\n") +
-         std::string(extra) + "\r\n" + first);
-    while (!headers.ends_with("\r\n\r\n")) {
-      char c;
-      Read(&c, 1);
-      headers += c;
-    }
-  }
-  ~Client() {
-    net::ShutdownSocket(fd, net::ShutdownHow::kReadWrite);
-    net::CloseSocket(fd);
-  }
-  void Send(std::string_view bytes) {
-    while (!bytes.empty()) {
-      const auto count = net::SendNoSignal(fd, bytes.data(), bytes.size());
-      assert(count > 0);
-      bytes.remove_prefix(static_cast<std::size_t>(count));
-    }
-  }
-  static std::string Frame(std::string_view payload, unsigned opcode = 1,
-                           bool final = true, bool masked = true) {
-    std::string frame(1, static_cast<char>((final ? 128 : 0) | opcode));
-    const unsigned mask = masked ? 128 : 0;
-    if (payload.size() < 126)
-      frame += static_cast<char>(mask | payload.size());
-    else if (payload.size() <= 65535) {
-      frame += static_cast<char>(mask | 126);
-      frame += static_cast<char>(payload.size() >> 8);
-      frame += static_cast<char>(payload.size() & 255);
-    } else {
-      frame += static_cast<char>(mask | 127);
-      for (int shift = 56; shift >= 0; shift -= 8)
-        frame += static_cast<char>((payload.size() >> shift) & 255);
-    }
-    if (masked)
-      frame += "abcd";
-    for (std::size_t i = 0; i < payload.size(); ++i)
-      frame += static_cast<char>(payload[i] ^ (masked ? "abcd"[i % 4] : 0));
-    return frame;
-  }
-  void Text(std::string_view text) { Send(Frame(text)); }
-  std::pair<unsigned, std::string> Receive() {
-    std::array<unsigned char, 2> head{};
-    Read(reinterpret_cast<char*>(head.data()), 2);
-    assert((head[0] & 128) && !(head[1] & 128));
-    std::size_t size = head[1] & 127;
-    if (size >= 126) {
-      const int count = size == 126 ? 2 : 8;
-      size = 0;
-      for (int i = 0; i < count; ++i) {
-        unsigned char byte;
-        Read(reinterpret_cast<char*>(&byte), 1);
-        size = size * 256 + byte;
-      }
-    }
-    assert(size < (4U << 20));
-    std::string payload(size, '\0');
-    Read(payload.data(), payload.size());
-    return {head[0] & 15, std::move(payload)};
-  }
-  std::string Next() {
-    auto [opcode, payload] = Receive();
-    assert(opcode == 1);
-    return json::parse(payload).member_str("type");
-  }
-  json::Value Event(std::string_view type) {
-    auto [opcode, payload] = Receive();
-    assert(opcode == 1);
-    auto event = json::parse(payload);
-    if (event.member_str("type") != type)
-      std::fprintf(stderr, "expected %s, got %s\n", std::string(type).c_str(),
-                   payload.c_str());
-    assert(event.member_str("type") == type);
-    return event;
-  }
-  net::Socket fd;
-  std::string headers;
-
-private:
-  void Read(char* bytes, std::size_t size) {
-    while (size) {
-      const auto count = net::Receive(fd, bytes, size);
-      assert(count > 0);
-      bytes += count;
-      size -= static_cast<std::size_t>(count);
-    }
-  }
-};
+using Client = gufo::test::WebSocketClient;
 
 // The raw response to a JSON POST.
 std::string HttpPost(int port, std::string_view path, std::string_view body) {
@@ -196,6 +87,8 @@ std::string HttpGet(int port, std::string_view path) {
 // its pieces' text.
 class FakeLive final : public LiveTranscription {
 public:
+  FakeLive() { ++open; }
+  ~FakeLive() override { --open; }
   bool Push(std::span<const float> samples, const Text& on_text,
             std::string*) override {
     assert(!samples.empty());
@@ -207,6 +100,9 @@ public:
     return on_text(".");
   }
   const std::string& text() const override { return text_; }
+
+  // Streams a session still holds.
+  static inline std::atomic<int> open{0};
 
 private:
   std::string text_;
@@ -663,6 +559,7 @@ void RealtimeStreams() {
   }
   server.stop();
   worker.join();
+  assert(FakeLive::open == 0);
 }
 // Open WebUI 0.13 voice calls: the session.update it sends, a transcript
 // for each turn before the client asks for the reply, and deletion of turns
@@ -2355,164 +2252,93 @@ void GoldenSequences() {
                        .count()));
 }
 
-// A frozen copy of the C++ TakeSpeechSegments that the Rust speech stream
-// replaced. Delete it once Rust tests pin the expected segments.
-std::vector<std::string> FrozenTakeSpeechSegments(std::string* pending,
-                                                  std::string_view granularity,
-                                                  bool flush) {
-  std::vector<std::string> result;
-  if (granularity != "none") {
-    std::size_t start = 0;
-    for (std::size_t i = 0; i < pending->size(); ++i) {
-      const char c = (*pending)[i];
-      const bool latin =
-          c == '.' || c == '!' || c == '?' ||
-          (granularity == "clause" && (c == ',' || c == ';' || c == ':'));
-      std::size_t end = 0;
-      if (c == '\n')
-        end = i + 1;
-      if (latin && i + 1 < pending->size() &&
-          ((*pending)[i + 1] == ' ' || (*pending)[i + 1] == '\n' ||
-           (*pending)[i + 1] == '\t'))
-        end = i + 1;
-      const auto tail = std::string_view(*pending).substr(i);
-      for (const auto mark : {std::string_view("。"), std::string_view("！"),
-                              std::string_view("？"), std::string_view("।")})
-        if (tail.starts_with(mark))
-          end = i + mark.size();
-      if (granularity == "clause")
-        for (const auto mark : {std::string_view("，"), std::string_view("；"),
-                                std::string_view("："), std::string_view("،")})
-          if (tail.starts_with(mark))
-            end = i + mark.size();
-      if (end != 0) {
-        result.push_back(pending->substr(start, end - start));
-        start = end;
-        i = end - 1;
-      }
-    }
-    pending->erase(0, start);
-  }
-  if (flush && !pending->empty()) {
-    result.push_back(std::move(*pending));
-    pending->clear();
-  }
-  return result;
-}
+}  // namespace
 
-// Streams seeded random texts through the Rust speech stream's C ABI, with a
-// service that accepts every body, and compares each audio.start with the
-// frozen segmenter. Splits fall on character boundaries, as WebSocket text
-// frames must be UTF-8.
-void SegmenterMatchesFrozenCopy() {
-  using Starts = std::vector<std::pair<std::int64_t, std::string>>;
-  const auto started = std::chrono::steady_clock::now();
-  Starts actual;
-  const GufoSpeechStreamHost host{
-      .context = &actual,
-      .send_text =
-          [](void* c, const std::uint8_t* data, std::size_t len) noexcept {
-            const auto event = json::parse(
-                std::string(reinterpret_cast<const char*>(data), len));
-            if (event.member_str("type") == "audio.start")
-              static_cast<Starts*>(c)->emplace_back(
-                  static_cast<std::int64_t>(
-                      event.member_size("sentence_index")),
-                  event.member_str("sentence_text"));
+// What a transcription socket asks of its runner, and how it ends when the
+// runner throws something other than a std::exception.
+void TranscriptionSocketRequests() {
+  std::mutex mutex;
+  std::vector<std::string> seen;
+  const auto see = [&](std::string line) {
+    std::lock_guard<std::mutex> lock(mutex);
+    seen.push_back(std::move(line));
+  };
+  auto asr = std::make_shared<AsrService>(AsrServiceOptions{
+      .validate_model = false,
+      .runner =
+          [&](const gufo::ext::TranscriptionRequest& request, const auto&,
+              auto* result, auto*) {
+            if (request.context == "raise")
+              throw 7;
+            see("buffered language=" + request.language.value_or("none") +
+                " prompt=" + request.context +
+                " samples=" + std::to_string(request.pcm16k.size()) +
+                " wav=" + std::to_string(request.wav.size()));
+            // The second text is refused: it does not extend the first.
+            if (request.on_text("One"))
+              see(request.on_text("Two") ? "went on" : "stopped");
+            result->text = "One";
+            result->chunks = 2;
             return true;
           },
-      .send_binary = [](void*, const std::uint8_t*,
-                        std::size_t) noexcept { return true; },
-      .cancelled = [](void*) noexcept { return false; },
-      .log_info = [](void*, const std::uint8_t*, std::size_t) noexcept {},
-      .validate = [](void*, const std::uint8_t*, std::size_t, GufoSpeechBytesFn,
-                     void*) noexcept { return GUFO_SPEECH_CALL_OK; },
-      .synthesize = [](void*, const std::uint8_t*, std::size_t,
-                       GufoSpeechSinkFn, void*, bool*, GufoSpeechBytesFn,
-                       void*) noexcept { return GUFO_SPEECH_CALL_OK; },
+      .live =
+          [&](const gufo::ext::LiveTranscriptionOptions& options,
+              std::string*) {
+            see("live rate=" + std::to_string(options.rate) +
+                " language=" + options.language.value_or("none"));
+            return std::unique_ptr<LiveTranscription>(new FakeLive);
+          }});
+  HttpServer server("127.0.0.1", 0, nullptr, nullptr, nullptr, asr, {});
+  std::string error;
+  assert(server.start(&error));
+  std::jthread worker([&] { server.run(); });
+  const std::string append =
+      R"({"type":"input_audio_buffer.append","audio":")" +
+      EncodeAudioBase64(std::string(4800, '\0')) + "\"}";
+  const std::string commit = R"({"type":"input_audio_buffer.commit"})";
+  const auto update = [](std::string_view transcription) {
+    return R"({"type":"session.update","session":{"audio":{"input":{"transcription":)" +
+           std::string(transcription) + "}}}}";
   };
-  const GufoSpeechStreamService service{.model_id = nullptr,
-                                        .model_id_len = 0,
-                                        .sample_rate = 24000,
-                                        .task_base = false,
-                                        .task_voice_design = false,
-                                        .task_custom_voice = false};
-  const std::vector<std::string> alphabet = {
-      "a",  "B",  "z",  ".", "!",  "?",  ",",  ";", ":", " ", "\t", "\n",
-      "。", "！", "？", "।", "，", "；", "：", "،", "3", ".", "1",  "4"};
-  std::mt19937 random(1507);
-  std::size_t texts = 0, segments = 0;
-  for (const std::string granularity : {"none", "sentence", "clause"}) {
-    const std::unique_ptr<GufoSpeechStream, decltype(&gufo_speech_stream_free)>
-        stream(gufo_speech_stream_new(&service, &host),
-               &gufo_speech_stream_free);
-    const auto handle = [&](const std::string& message) {
-      if (gufo_speech_stream_handle(
-              stream.get(),
-              reinterpret_cast<const std::uint8_t*>(message.data()),
-              message.size()) != 0) {
-        std::fprintf(stderr, "speech stream closed on %s\n", message.c_str());
-        std::exit(1);
-      }
-    };
-    auto config = json::Value::object();
-    config["type"] = "session.config";
-    config["response_format"] = "pcm";
-    config["split_granularity"] = granularity;
-    handle(config.dump());
-    for (int n = 0; n < 100; ++n) {
-      std::vector<std::string> parts(1);
-      std::string pending, text;
-      Starts expected;
-      const auto take = [&](bool flush) {
-        for (auto& part :
-             FrozenTakeSpeechSegments(&pending, granularity, flush))
-          if (part.find_first_not_of(" \r\n\t") != std::string::npos)
-            expected.emplace_back(expected.size(), std::move(part));
-      };
-      const bool each_character = n < 20;
-      while (text.size() < 200 - 4) {
-        auto unit = alphabet[random() % alphabet.size()];
-        if (random() % 16 == 0)
-          unit = "3.14";
-        text += unit;
-        if (!parts.back().empty() && (each_character || random() % 24 == 0))
-          parts.emplace_back();
-        parts.back() += unit;
-      }
-      for (const auto& part : parts) {
-        pending += part;
-        take(false);
-      }
-      take(true);
-      if (expected.size() > 64)
-        continue;
-      actual.clear();
-      for (const auto& part : parts) {
-        auto message = json::Value::object();
-        message["type"] = "input.text";
-        message["text"] = part;
-        handle(message.dump());
-      }
-      handle(R"({"type":"input.done"})");
-      if (actual != expected) {
-        std::fprintf(stderr, "segments differ (%s): %s\n", granularity.c_str(),
-                     json::Value(text).dump().c_str());
-        std::exit(1);
-      }
-      ++texts;
-      segments += expected.size();
+  const auto finish = [](Client& client) {
+    std::string type;
+    while (type != "conversation.item.input_audio_transcription.completed") {
+      type = client.Next();
+      assert(type != "error");
     }
+  };
+  {
+    Client client(server.port(), "/v1/realtime?intent=transcription");
+    client.Event("session.created");
+    for (const std::string_view transcription :
+         {R"({})", R"({"language":"en"})",
+          R"({"language":"it","prompt":"Names: Gufo."})"}) {
+      client.Text(update(transcription));
+      client.Event("session.updated");
+      client.Text(append);
+      client.Text(commit);
+      finish(client);
+    }
+    client.Text(update(R"({"prompt":"raise"})"));
+    client.Event("session.updated");
+    client.Text(append);
+    client.Text(commit);
+    client.Event("input_audio_buffer.committed");
+    client.Event("conversation.item.created");
+    // No event reports it.
+    assert(client.Receive().first == 8);
   }
-  std::fprintf(stderr,
-               "segmenter differential: %zu texts, %zu segments in %lld ms\n",
-               texts, segments,
-               static_cast<long long>(
-                   std::chrono::duration_cast<std::chrono::milliseconds>(
-                       std::chrono::steady_clock::now() - started)
-                       .count()));
+  server.stop();
+  worker.join();
+  assert(FakeLive::open == 0);
+  const std::vector<std::string> expected = {
+      "live rate=24000 language=none", "live rate=24000 language=en",
+      "buffered language=it prompt=Names: Gufo. samples=1600 wav=0", "stopped"};
+  if (seen != expected)
+    for (const auto& line : seen)
+      std::fprintf(stderr, "runner saw: %s\n", line.c_str());
+  assert(seen == expected);
 }
-}  // namespace
 
 // Live text through a text-streaming runner: audio starts before
 // input.done, a runner failure is reported without waiting for the client's
@@ -2916,7 +2742,7 @@ int main() {
   RealtimeStreams();
   OpenWebUiVoiceCall();
   GoldenSequences();
-  SegmenterMatchesFrozenCopy();
+  TranscriptionSocketRequests();
   RealtimeTurnsUseProviderRate();
   LiveTextStreams();
 }

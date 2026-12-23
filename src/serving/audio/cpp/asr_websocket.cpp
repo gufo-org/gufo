@@ -2,7 +2,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <exception>
 #include <memory>
 #include <optional>
 #include <span>
@@ -17,6 +16,7 @@
 #include "src/serving/audio/cpp/asr_service.hpp"
 #include "src/serving/audio/cpp/audio_buffer.hpp"
 #include "src/serving/audio/cpp/audio_websocket.hpp"
+#include "src/serving/audio/cpp/socket_callback.hpp"
 
 namespace gufo::server {
 namespace {
@@ -38,44 +38,25 @@ Host& Of(void* context) {
   return *static_cast<Host*>(context);
 }
 
-GufoServeBytes Bytes(std::string_view text) {
-  return {.data = reinterpret_cast<const std::uint8_t*>(text.data()),
-          .len = text.size()};
-}
-
-std::string Text(GufoServeBytes text) {
-  return {reinterpret_cast<const char*>(text.data), text.len};
-}
-
 std::optional<std::string> Language(GufoServeBytes language) {
-  return language.len == 0 ? std::nullopt : std::optional(Text(language));
+  return language.len == 0 ? std::nullopt : std::optional(SocketText(language));
 }
 
 LiveTranscription& Live(void* live) {
   return *static_cast<LiveTranscription*>(live);
 }
 
-// A runner call. `call` returns the transcript, or nothing after it set the
-// reason; a std::exception is the reason it threw.
+// Runs `call(host, on_text, &error)`, whose text goes to the session.
 template<class F>
 GufoAudioCall Run(void* context, const GufoAudioSink* sink, F&& call) noexcept {
-  return Of(context).failure.Guard(GUFO_AUDIO_CALL_RAISED, [&] {
-    const auto end = [sink](std::string_view text, GufoAudioCall result) {
-      sink->on_result(sink->call, Bytes(text));
-      return result;
-    };
-    try {
-      std::string error;
-      const auto on_text = [sink](std::string_view text) {
-        return sink->on_text(sink->call, Bytes(text));
-      };
-      const std::optional<std::string> transcript =
-          call(Of(context), on_text, &error);
-      return transcript ? end(*transcript, GUFO_AUDIO_CALL_OK)
-                        : end(error, GUFO_AUDIO_CALL_FAILED);
-    } catch (const std::exception& exception) {
-      return end(exception.what(), GUFO_AUDIO_CALL_THREW);
-    }
+  Host& host = Of(context);
+  return RunSocketCall(host.failure, sink, [&](std::string* error) {
+    return call(
+        host,
+        [sink](std::string_view text) {
+          return sink->on_piece(sink->call, SocketBytes(text));
+        },
+        error);
   });
 }
 
@@ -88,7 +69,7 @@ GufoAudioTranscriber Transcriber(Host* host) {
           [](void* context, GufoServeBytes line) noexcept {
             Of(context).failure.Guard([&] {
               Logger::Info("asr", "request=" + Of(context).request_id + " " +
-                                      Text(line));
+                                      SocketText(line));
             });
           },
       .transcribe =
@@ -106,7 +87,7 @@ GufoAudioTranscriber Transcriber(Host* host) {
                   ext::TranscriptionResult result;
                   const bool ok = host.service.Transcribe(
                       {.wav = wav,
-                       .context = Text(clip->prompt),
+                       .context = SocketText(clip->prompt),
                        .language = Language(clip->language),
                        .max_new_tokens = host.service.default_new_tokens(),
                        .pcm16k =
@@ -184,8 +165,9 @@ HttpResponse HandleAsrWebSocket(const HttpRequest& request,
     Host host{
         .socket = socket, .service = service, .request_id = id, .failure = {}};
     const auto transcriber = Transcriber(&host);
-    const bool served = gufo_audio_serve_transcription(
-        service.rust_service(), socket.session(), Bytes(id), &transcriber);
+    const bool served =
+        gufo_audio_serve_transcription(service.rust_service(), socket.session(),
+                                       SocketBytes(id), &transcriber);
     host.failure.Rethrow();
     if (!served)
       socket.Close(1011);
