@@ -159,6 +159,8 @@ std::string List(const Values& values) {
 /// What each runner call costs on the test's clock.
 struct Costs {
   double prefill_token_ms{1};
+  /// Added to a pass for each token before it, as attention reads them.
+  double prefill_depth_ms{0};
   double advance_ms{10};
 };
 
@@ -198,7 +200,8 @@ public:
     Step("prefill " + std::to_string(prompt.front()) +
          " at=" + std::to_string(offset) + " n=" + std::to_string(count) +
          (groups > 1 ? " groups=" + std::to_string(groups) : ""));
-    group_ms_ = costs_.prefill_token_ms * static_cast<double>(count) /
+    group_ms_ = (costs_.prefill_token_ms * static_cast<double>(count) +
+                 costs_.prefill_depth_ms * static_cast<double>(offset)) /
                 static_cast<double>(groups);
     const double group_ms = group_ms_;
     auto step = FakeRunner::Prefill(state, prompt, offset, max_input_tokens);
@@ -854,6 +857,26 @@ void Prefill() {
     s.Results();
   }
   {
+    // The first prompt's short remainder runs beside a decoder and takes long.
+    // The second one's is split by that time.
+    Scenario s("a short pass beside a decoder counts for the next one");
+    s.control->scheduling =
+        gufo::ext::TextSchedulingProfile{.pass_tokens = 2048,
+                                         .max_layer_groups = 8,
+                                         .max_yield_decode_width = 2};
+    s.control->supports_batched_advance = true;
+    s.costs.prefill_token_ms = 0.5;
+    s.costs.prefill_depth_ms = 0.5;
+    s.Start(2, 512);
+    s.At("advance 1 #0", [&] {
+      s.Submit(2, {.prompt = 2050, .max = 1});
+      s.Submit(3, {.prompt = 2050, .max = 1});
+    });
+    s.Submit(1, {.max = 40});
+    s.UntilTerminal(1);
+    s.Results();
+  }
+  {
     Scenario s("a runner without incremental prefill");
     s.control->incremental_prefill = false;
     s.Start(2, 4);
@@ -1339,6 +1362,19 @@ void Output() {
     s.Submit(2, {.max = 4});
     s.Results();
   }
+  {
+    Scenario s("exactly as much output as allowed");
+    s.control->output_pieces = {"aaa", "bbb", "cc"};
+    s.policy.max_output_bytes_per_request = 8;
+    s.Start(1);
+    s.Submit(1, {.max = 3, .stream = true});
+    s.Results();
+    // Text held back until the end counts too.
+    s.control->output_pieces = {"aaa", "bbb", "c"};
+    s.control->held_text = "!";
+    s.Submit(2, {.max = 3, .stream = true});
+    s.Results();
+  }
 }
 
 void Counters() {
@@ -1523,6 +1559,31 @@ void SharedState() {
     s.UntilTerminal(1);
     s.Results();
     counts(s);
+  }
+  {
+    Scenario s("shutdown with a decoder paused for shared state");
+    s.control->max_context = 20480;
+    s.control->shared_full_sessions = 1;
+    s.costs.advance_ms = 1;
+    s.Start(2, 512);
+    s.runner->quiet = true;
+    std::thread stopper;
+    // Request 2 is 500 tokens behind, so it still runs when 1 pauses.
+    s.At("advance 1 #500", [&] { s.Submit(2, {.max = 0}); });
+    s.At("advance 2 #6900", [&] {
+      s.Slots();
+      counts(s);
+      stopper = std::thread([&] { s.scheduler.reset(); });
+      Until(
+          [&] {
+            return RequireFakeState(*s.runner->running.load()).cancelled();
+          },
+          "the stop");
+    });
+    s.Submit(1, {.max = 0});
+    s.UntilTerminal(1);
+    stopper.join();
+    s.Results();
   }
 }
 

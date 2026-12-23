@@ -305,6 +305,68 @@ prefill 6 at=2048 n=2
 batch [5 6]
 result 5: length tokens=[500 501 502 503 504 505] text='500501502503504505' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=batched-w2/2 ms: queue=0 ttft=1 prefill=1 decode=60 itl=215/266
 result 6: length tokens=[600] text='600' queue=1/1 residents=2 prefill=2050/2050 in 2 (max=2048 beside=2 run=1 groups=4 yields=3) plan=batched-w2/2 ms: queue=10 ttft=1075 prefill=1025 decode=10 itl=0/0
+=== a short pass beside a decoder counts for the next one ===
+submit 1
+prefill 1 at=0 n=2
+advance 1 #0
+submit 2
+submit 3
+prefill 2 at=0 n=2048 groups=4
+  yield
+advance 1 #1
+  yield
+advance 1 #2
+  yield
+advance 1 #3
+advance 1 #4
+prefill 2 at=2048 n=2
+batch [1 2]
+prefill 3 at=0 n=2048 groups=4
+  yield
+advance 1 #6
+  yield
+advance 1 #7
+  yield
+advance 1 #8
+advance 1 #9
+prefill 3 at=2048 n=2 groups=5
+  yield
+advance 1 #10
+  yield
+advance 1 #11
+  yield
+advance 1 #12
+  yield
+advance 1 #13
+batch [1 3]
+advance 1 #15
+advance 1 #16
+advance 1 #17
+advance 1 #18
+advance 1 #19
+advance 1 #20
+advance 1 #21
+advance 1 #22
+advance 1 #23
+advance 1 #24
+advance 1 #25
+advance 1 #26
+advance 1 #27
+advance 1 #28
+advance 1 #29
+advance 1 #30
+advance 1 #31
+advance 1 #32
+advance 1 #33
+advance 1 #34
+advance 1 #35
+advance 1 #36
+advance 1 #37
+advance 1 #38
+advance 1 #39
+result 1: length tokens=40 to 139 queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=batched-w2/2 ms: queue=0 ttft=1 prefill=1 decode=400 itl=115.077/1035
+result 2: length tokens=[200] text='200' queue=1/1 residents=2 prefill=2050/2050 in 2 (max=2048 beside=2 run=1 groups=4 yields=3) plan=batched-w2/2 ms: queue=10 ttft=2099 prefill=2049 decode=10 itl=0/0
+result 3: length tokens=[300] text='300' queue=2/2 residents=2 prefill=2050/2050 in 2 (max=2048 beside=2 run=1 groups=5 yields=7) plan=batched-w2/2 ms: queue=2109 ttft=4238 prefill=2049 decode=10 itl=0/0
 === a runner without incremental prefill ===
 submit 1
 prefill 1 at=0 n=2
@@ -986,6 +1048,19 @@ advance 2 #0
 advance 2 #1
 advance 2 #2
 result 2: error output_limit: text generation output byte limit exceeded
+=== exactly as much output as allowed ===
+submit 1
+prefill 1 at=0 n=2
+advance 1 #0
+advance 1 #1
+advance 1 #2
+result 1: length tokens=[100 101 102] text='aaabbbcc' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=0 ttft=2 prefill=2 decode=30 itl=10/10 buffered=8 pieces=['aaa' 'bbb' 'cc']
+submit 2
+prefill 2 at=0 n=2
+advance 2 #0
+advance 2 #1
+advance 2 #2
+result 2: length tokens=[200 201 202] text='aaabbbc!' queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-c1/1 ms: queue=0 ttft=2 prefill=2 decode=30 itl=10/10 buffered=8 pieces=['aaa' 'bbb' 'c' '!']
 === metrics and sessions of a plain and a failed request ===
 submit 1
 prefill 1 at=0 n=4
@@ -1221,3 +1296,14 @@ prefill 2 at=0 n=2
 result 1: length tokens=20478 to 20577 queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=2 prefill=2 decode=20478 itl=1.3502/3
 result 2: error memory_pressure: stopped to free shared session state for older requests
   waits=0 pauses=2 preemptions=1
+=== shutdown with a decoder paused for shared state ===
+submit 1
+prefill 1 at=0 n=2
+submit 2
+prefill 2 at=0 n=2
+  slot 0: request=1 prompt=2/2 cached=0 generated=7169 remaining=13309 prefill_ms=2 decode_ms=7169 drafts=0/0/0
+  slot 1: request=2 prompt=2/2 cached=0 generated=6901 remaining=13577 prefill_ms=2 decode_ms=6900 drafts=0/0/0
+  processing=2 deferred=0
+  waits=0 pauses=1 preemptions=0
+result 1: cancelled tokens=7169 to 7268 queue=1/1 residents=1 prefill=2/2 in 1 (max=2 beside=0 run=0 groups=1 yields=0) plan=serial-fallback/1 ms: queue=0 ttft=2 prefill=2 decode=7169 itl=1.93039/3
+result 2: cancelled tokens=6901 to 7100 queue=1/1 residents=2 prefill=2/2 in 1 (max=2 beside=1 run=1 groups=1 yields=0) plan=serial-fallback/1 ms: queue=1 ttft=4 prefill=2 decode=6901 itl=1.96623/2
