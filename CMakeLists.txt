@@ -1710,6 +1710,15 @@ endfunction()
     set_tests_properties(tp_link_close_test PROPERTIES
       LABELS "cpu;tp2" TIMEOUT 30 ENVIRONMENT
       "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:platform_rdma_fake_verbs_current>;LD_PRELOAD=$<TARGET_FILE:platform_rdma_fake_verbs_current>;ASAN_OPTIONS=verify_asan_link_order=0")
+    add_executable(tp_bulk_close_test
+      tests/serving/text/tp_bulk_close_test.cpp)
+    target_link_libraries(tp_bulk_close_test PRIVATE gufo_test_main
+      gufo_cache_fake gufo_serving ${CMAKE_DL_LIBS})
+    add_dependencies(tp_bulk_close_test platform_rdma_fake_verbs_current)
+    add_test(NAME tp_bulk_close_test COMMAND tp_bulk_close_test)
+    set_tests_properties(tp_bulk_close_test PROPERTIES
+      LABELS "cpu;tp2" TIMEOUT 30 ENVIRONMENT
+      "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:platform_rdma_fake_verbs_current>;LD_PRELOAD=$<TARGET_FILE:platform_rdma_fake_verbs_current>;ASAN_OPTIONS=verify_asan_link_order=0")
     # The TP communicator's fatal path when the driver stops the link,
     # against the same fake (injected flushed completion and ENOTCONN).
     if(TARGET gufo_distributed_hip)

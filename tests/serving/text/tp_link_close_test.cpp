@@ -34,14 +34,20 @@ using Clock = std::chrono::steady_clock;
     }                                    \
   } while (false)
 
-/// Sends arrive `delay` after their post from now on.
-void CarrySends(std::chrono::microseconds delay, bool wakes = true) {
+/// A control hook of the fake libibverbs.
+template<typename Hook>
+Hook* FakeHook(const char* name) {
   void* library = dlopen("libibverbs.so.1", RTLD_NOW | RTLD_NOLOAD);
   REQUIRE(library != nullptr, "libibverbs.so.1 is not loaded");
-  auto* carry = reinterpret_cast<void (*)(int, int)>(
-      dlsym(library, "gufo_fake_carry_sends"));
-  REQUIRE(carry != nullptr, "libibverbs.so.1 is not the fake");
-  carry(static_cast<int>(delay.count()), wakes ? 1 : 0);
+  auto* hook = reinterpret_cast<Hook*>(dlsym(library, name));
+  REQUIRE(hook != nullptr, "libibverbs.so.1 is not the fake");
+  return hook;
+}
+
+/// Sends arrive `delay` after their post from now on.
+void CarrySends(std::chrono::microseconds delay, bool wakes = true) {
+  FakeHook<void(int, int)>("gufo_fake_carry_sends")(
+      static_cast<int>(delay.count()), wakes ? 1 : 0);
 }
 
 TpLinkOptions Options() {
@@ -178,6 +184,14 @@ void DrainIsBounded() {
   drain([](auto& ranks) { ranks.rank1.reset(); }, 10s, "peer gone");
 }
 
+/// A send that completes with an error has not arrived.
+void FailedSendIsNotDrained() {
+  Ranks<TpBulkSocket> ranks;
+  FakeHook<void(int)>("gufo_fake_fail_next_send")(12);  // retries exceeded
+  REQUIRE(ranks.rank0->Send({.kind = TpBulkKind::kHello}, {}, nullptr), "send");
+  REQUIRE(!ranks.rank0->Drain(1s), "a failed send counted as arrived");
+}
+
 }  // namespace
 
 int main() {
@@ -196,6 +210,7 @@ int main() {
   run("last bulk frame arrives", LastBulkFrameArrives);
   run("arrived frame before closed peer", ArrivedFrameBeforeClosedPeer);
   run("drain is bounded", DrainIsBounded);
+  run("failed send is not drained", FailedSendIsNotDrained);
   CarrySends(-1us);
   return failed == 0 ? 0 : 1;
 }
