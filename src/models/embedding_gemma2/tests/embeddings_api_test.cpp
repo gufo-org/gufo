@@ -467,6 +467,14 @@ void TestModelAndJson() {
             !IsEmbeddingsApiPath("/v1/embeddings/") &&
             !IsEmbeddingsApiPath("/v1/chat/completions"),
         "path predicate is exact");
+  // A request without `model`, or with an empty one, is answered by the served
+  // model and the reply names it.
+  for (const char* body : {R"({"input":"x"})", R"({"model":"","input":"x"})"}) {
+    const HttpResponse response = Send(*service, body);
+    Check(response.status == 200 &&
+              Parse(response).member_str("model") == "embeddinggemma-2",
+          std::string("the served model answers: ") + body);
+  }
 }
 
 void TestLimitsAndFailures() {
