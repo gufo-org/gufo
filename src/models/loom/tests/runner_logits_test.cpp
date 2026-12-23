@@ -2091,9 +2091,11 @@ void TestFailedModelIsLost() {
 
 // Decodes one row back to back, as the scheduler does, while `work` runs on
 // another thread from the first epoch on. Each epoch ends only once `work`
-// waits for the model's lock or is done, so no sleep or timeout decides the
-// result. Returns the epochs `work` waited for, or `limit` when it was still
-// waiting after as many.
+// waits for the model's lock or is done, and each render of `work` only once
+// the decoding thread waits for it: a lock released between two renders goes to
+// an epoch, however late that thread is scheduled. So no sleep or timeout
+// decides the result. Returns the epochs `work` waited for, or `limit` when it
+// was still waiting after as many.
 template<class Work>
 std::size_t EpochsBeside(Fixture& f, std::size_t limit, Work work) {
   LoomSlot slot(0, f.pool);
@@ -2107,6 +2109,7 @@ std::size_t EpochsBeside(Fixture& f, std::size_t limit, Work work) {
         f.runner->Prefill(state, prepared->tokens, offset, 64).consumed_tokens;
 
   std::atomic<bool> done{false};
+  std::atomic<bool> decoding{true};
   std::thread worker;
   std::size_t epochs = 0;
   std::optional<std::size_t> waited;
@@ -2122,14 +2125,20 @@ std::size_t EpochsBeside(Fixture& f, std::size_t limit, Work work) {
       waited = epochs;
     ++epochs;
   };
+  fake::state().on_render = [&] {
+    while (decoding && f.model->mutex().waiting() == 0)
+      std::this_thread::yield();
+  };
   sampling::SamplerState sampler({}, std::span<const sampling::TokenId>());
   while (!waited && epochs < limit) {
     const ext::TextRunnerDecode decode{state, 1000, sampler};
     const auto steps = f.runner->DecodeBatch(std::span(&decode, 1));
     CHECK(steps.front().failure == nullptr, "the epoch ran");
   }
+  decoding = false;
   worker.join();
   fake::state().on_decode = nullptr;
+  fake::state().on_render = nullptr;
   return waited.value_or(limit);
 }
 
@@ -2168,11 +2177,12 @@ void TestLockIsFair() {
     CHECK(context != nullptr, "the prompt rendered");
     CHECK(brief == 1, "epochs: " + std::to_string(brief));
     context.reset();
-    // A long one lets an epoch run before each of its three renders.
+    // A long one takes the lock for each of its three renders, and an epoch
+    // runs before each.
     request.messages.back().content = std::string(std::size_t{65} << 10, 'x');
     const auto extended = EpochsBeside(f, 50, prepare);
     CHECK(context != nullptr, "the long prompt rendered");
-    CHECK(extended > 1 && extended <= 3, "epochs: " + std::to_string(extended));
+    CHECK(extended == 3, "epochs: " + std::to_string(extended));
   }
   fake::reset();
 }
