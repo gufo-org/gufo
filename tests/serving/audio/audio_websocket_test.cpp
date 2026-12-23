@@ -1422,6 +1422,17 @@ void LiveSpeechSequences(std::vector<std::string>* lines) {
   }
 }
 
+// A turn 40 dB under the speech of Pcm.
+std::string QuietPcm() {
+  auto echo = DecodePcm16(Pcm(0.6, true));
+  double peak = 0;
+  for (const float sample : echo)
+    peak = std::max(peak, std::abs(double(sample)));
+  for (float& sample : echo)
+    sample = float(sample * 0.012 / peak);
+  return Pcm(0.3, false) + EncodePcm16(echo) + Pcm(0.4, false);
+}
+
 // Spoken conversations: what the client hears and what the model is asked.
 void VoiceSequences(std::vector<std::string>* lines) {
   using golden::Fakes;
@@ -1636,13 +1647,7 @@ void VoiceSequences(std::vector<std::string>* lines) {
     s->Until("response.output_item.done");
     const auto item = s->LastItem();
     s->Until("response.done");
-    auto echo = DecodePcm16(Pcm(0.6, true));
-    double peak = 0;
-    for (const float sample : echo)
-      peak = std::max(peak, std::abs(double(sample)));
-    for (float& sample : echo)
-      sample = float(sample * 0.012 / peak);
-    const auto quiet = Pcm(0.3, false) + EncodePcm16(echo) + Pcm(0.4, false);
+    const auto quiet = QuietPcm();
     s->Speak(quiet);
     s->Exchange(R"({"type":"conversation.item.truncate","item_id":")" + item +
                     R"(","content_index":0,"audio_end_ms":40})",
@@ -1711,6 +1716,123 @@ void VoiceSequences(std::vector<std::string>* lines) {
     s->Until("response.output_audio_transcript.delta");
     server.http.stop();
     s->ServerGone("conversation closed");
+  }
+}
+
+// Spoken conversations again, with checks in place of a recording.
+void VoiceChecks() {
+  using golden::Queue;
+  using golden::Recorder;
+  GoldenServer server(
+      nullptr,
+      std::make_shared<AsrService>(AsrServiceOptions{
+          .validate_model = false,
+          .model_id = "voice",
+          .runner = [](const auto&, const auto&, auto*, auto*) -> bool {
+            throw 42;
+          },
+          .voice = [](std::uint32_t,
+                      std::string*) -> std::unique_ptr<VoiceConversation> {
+            return std::make_unique<golden::ScriptedVoice>(true);
+          }}));
+  std::vector<std::string> seen;
+  const auto session = [&] {
+    seen.clear();
+    auto s = std::make_unique<Recorder>(&seen, "voice", server.http.port(),
+                                        "/v1/realtime");
+    s->Read(1);  // session.created
+    return s;
+  };
+  // How many recorded lines hold all `texts`.
+  const auto lines = [&](std::initializer_list<std::string_view> texts) {
+    return std::ranges::count_if(seen, [&](const std::string& line) {
+      return std::ranges::all_of(texts, [&](std::string_view text) {
+        return line.find(text) != std::string::npos;
+      });
+    });
+  };
+  constexpr std::string_view kError = R"("{\"type\":\"error\")";
+  const std::string respond = R"({"type":"response.create"})";
+  const std::string detect =
+      R"({"type":"session.update","session":{"audio":{"input":{"turn_detection":{"type":"server_vad","silence_duration_ms":200,"create_response":false,"interrupt_response":false}}}}})";
+  const auto say = [](std::string_view text) {
+    return R"({"type":"conversation.item.create","item":{"type":"message","role":"user","content":[{"type":"input_text","text":")" +
+           std::string(text) + R"("}]}})";
+  };
+  {
+    // No reply plays when a session starts: quiet speech is a turn.
+    auto s = session();
+    s->Exchange(detect, 1);
+    s->Speak(QuietPcm());
+    s->Until("conversation.item.created");
+    s->Close();
+  }
+  {
+    // A reply that is not to be interrupted runs while the user speaks: the
+    // cancel still finds it.
+    auto s = session();
+    s->Exchange(detect, 1);
+    s->Exchange(say("wait"), 1);
+    s->Send(respond);
+    s->Until("response.output_audio_transcript.delta");
+    s->Speak(Pcm(0.3, false) + Pcm(0.6, true));
+    s->Until("input_audio_buffer.speech_started");
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    s->Send(R"({"type":"response.cancel"})");
+    s->Until("response.done");
+    s->Speak(Pcm(0.4, false));
+    s->Until("conversation.item.created");
+    s->Close();
+    assert(lines({kError}) == 0);
+  }
+  {
+    // Events that were worked on no longer count for the queue.
+    auto s = session();
+    for (int i = 0; i < 4; ++i) {
+      s->Send(R"({"type":"input_audio_buffer.append","audio":")" +
+              EncodeAudioBase64(std::string(2'880'000, '\1')) + "\"}");
+      s->Exchange(R"({"type":"input_audio_buffer.clear"})", 1);
+    }
+    s->Close();
+    assert(lines({kError}) == 0);
+    assert(lines({"input_audio_buffer.cleared"}) == 4);
+  }
+  {
+    auto s = session();
+    s->Exchange(
+        R"({"type":"session.update","session":{"output_modalities":["text"],"reasoning":{"effort":"high"}}})",
+        1);
+    s->Send(
+        R"({"type":"response.create","response":{"instructions":"Be brief."}})");
+    s->Until("response.done");
+    s->Close();
+    assert(lines({"respond ", " reasoning=1 ", "response='Be brief.'"}) == 1);
+  }
+  {
+    // A transcriber that throws no std::exception fails the transcript alone.
+    auto s = session();
+    s->Exchange(
+        R"({"type":"session.update","session":{"audio":{"input":{"transcription":{"model":"voice"}}}}})",
+        1);
+    s->Speak(Pcm(0.2, true));
+    s->Send(R"({"type":"input_audio_buffer.commit"})");
+    s->Until("conversation.item.input_audio_transcription.failed");
+    s->Send(respond);
+    s->Until("response.done");
+    s->Close();
+    assert(lines({"transcription.failed", "internal error"}) == 1);
+  }
+  {
+    // A reply that throws fails alone. The C++ session ended the server here.
+    auto s = session();
+    Queue("voice.respond", {"throw"});
+    for (int i = 0; i < 2; ++i) {
+      s->Send(respond);
+      s->Until("response.done");
+    }
+    s->Close();
+    assert(lines({"response.done", "scripted respond throw"}) == 1);
+    assert(lines({"response.done", R"(\"status\":\"completed\")"}) == 1);
   }
 }
 
@@ -2723,6 +2845,7 @@ int main() {
   RealtimeStreams();
   OpenWebUiVoiceCall();
   GoldenSequences();
+  VoiceChecks();
   TranscriptionSocketRequests();
   RealtimeTurnsUseProviderRate();
   LiveTextStreams();
