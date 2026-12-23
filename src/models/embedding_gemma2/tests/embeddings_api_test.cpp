@@ -1226,6 +1226,71 @@ void TestServiceLifecycle() {
 
 }  // namespace
 
+// The request AFFiNE's OpenAI-compatible embedding adapter sends and the
+// response fields it requires (a top-level string `model`, a `data` array
+// whose items carry a numeric `embedding`): toeverything/AFFiNE
+// crates/llm_adapter/src/protocol/openai/embedding.rs.
+void TestStrictClientContract() {
+  FakeRunner runner;
+  auto service = MakeService(&runner);
+  const auto check_shape = [&](const HttpResponse& response, std::size_t count,
+                               std::size_t width, const std::string& what) {
+    Check(response.status == 200, what + ": status: " + response.body);
+    const gufo::json::Value body = Parse(response);
+    Check(body.is_object(), what + ": body is an object");
+    const gufo::json::Value* model = body.find("model");
+    Check(model != nullptr && model->is_string() &&
+              model->str() == "embeddinggemma-2",
+          what + ": top-level string model is the served id");
+    Check(body.member_str("object") == "list", what + ": object is list");
+    const gufo::json::Value* data = body.find("data");
+    Check(data != nullptr && data->is_array() && data->items().size() == count,
+          what + ": data array has one item per input");
+    for (std::size_t i = 0; i < count; ++i) {
+      const gufo::json::Value& item = data->items()[i];
+      Check(item.member_size("index", 99) == i, what + ": index in order");
+      const gufo::json::Value* embedding = item.find("embedding");
+      Check(embedding != nullptr && FloatsOf(*embedding).size() == width,
+            what + ": embedding is a numeric array of the requested width");
+    }
+  };
+  // Without `model`, the response still names the served model.
+  check_shape(Send(*service, R"({"input":["a","b"]})"), 2, kWidth,
+              "model omitted");
+  // An empty `model` selects the loaded model, and the response names it.
+  check_shape(Send(*service, R"({"model":"","input":["a"]})"), 1, kWidth,
+              "empty model");
+  // The default encoding is float, explicit or not.
+  const HttpResponse implicit = Send(*service, R"({"input":"a"})");
+  const HttpResponse explicit_float =
+      Send(*service, R"({"input":"a","encoding_format":"float"})");
+  Check(implicit.body == explicit_float.body,
+        "encoding_format float is the default");
+  // AFFiNE's body plus a Gemini-style task_type and other unknown members
+  // gets the same answer as without them: this route ignores unknown members
+  // (docs/server/README.md).
+  const HttpResponse plain = Send(
+      *service,
+      R"({"model":"embeddinggemma-2","input":["a","b"],"encoding_format":"float","dimensions":768})");
+  const HttpResponse extra = Send(
+      *service,
+      R"({"model":"embeddinggemma-2","input":["a","b"],"encoding_format":"float","dimensions":768,"task_type":"RETRIEVAL_DOCUMENT","title":"t","output_dimensionality":512,"foo":{"bar":[1]}})");
+  check_shape(extra, 2, kWidth, "unknown fields");
+  Check(plain.body == extra.body,
+        "unknown members change neither the vectors nor the width");
+  // `dimensions` above the model's 768 is a clear 400, never a silent pass
+  // or a padded vector.
+  const HttpResponse too_wide = Send(
+      *service,
+      R"({"model":"embeddinggemma-2","input":["a"],"encoding_format":"float","dimensions":1024})");
+  ExpectError(too_wide, 400, "invalid_dimensions", "dimensions 1024");
+  Check(Parse(too_wide).find("error")->member_str("message") ==
+            "'dimensions' must be one of 128, 256, 512, or 768",
+        "message lists the accepted widths");
+  Check(Parse(too_wide).find("data") == nullptr,
+        "a rejected request returns no embeddings");
+}
+
 int main() {
   TestStringInput();
   TestArrayInputAndOrder();
@@ -1233,6 +1298,7 @@ int main() {
   TestBase64();
   TestInputValidation();
   TestModelAndJson();
+  TestStrictClientContract();
   TestLimitsAndFailures();
   TestTypedInput();
   TestNativeEmbeddings();
