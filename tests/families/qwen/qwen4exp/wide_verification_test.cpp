@@ -292,6 +292,12 @@ struct ExecutorTestAccess {
     if (exec.capturing_ || exec.side_pending_)
       throw std::runtime_error("failed pass left capture or side work pending");
   }
+  static bool FusesDownInput(const Executor& exec) {
+    const auto& layers = exec.model_->layers();
+    return std::all_of(layers.begin(), layers.end(), [&](const auto& layer) {
+      return exec.FusedDownInput(layer);
+    });
+  }
   static bool HasPendingPle(const Executor& exec) { return exec.ple_pending_; }
   /// Without default stages a decode batch takes per-session attention.
   static bool SetDefaultStages(const Executor& exec, bool on) {
@@ -1165,6 +1171,36 @@ void CheckQ6KUploadAndExecution() {
 
 }  // namespace
 
+/// Decodes single tokens with `exec`'s expert rows: widths with a down view
+/// take the fused down input, others, as a TP rank's 320, take separate
+/// launches.
+void RankExpertChecks(const Executor& exec, bool fused) {
+  const auto& c = exec.config();
+  const std::string what =
+      std::to_string(c.expert_ff) + " expert rows, single-token decode";
+  if (rocm::ExecutorTestAccess::FusesDownInput(exec) != fused)
+    throw std::runtime_error(what + " took the wrong route");
+  std::string error;
+  auto session =
+      exec.CreateSession(gufo::core::SessionMode::kAutoregressive, 64, &error);
+  if (!session)
+    Throw(what + " session", error);
+  const std::array<std::int32_t, 4> prompt{3, 20, 37, 54};
+  if (!exec.Forward(*session, prompt, 0, nullptr,
+                    Executor::ForwardMode::kPrefill, &error))
+    Throw(what + " prefill", error);
+  std::vector<float> logits(c.vocab_size);
+  for (const std::int32_t token : {11, 12, 13}) {
+    std::fill(logits.begin(), logits.end(), NAN);
+    if (!exec.Forward(*session, std::span(&token, 1), 1, logits.data(),
+                      Executor::ForwardMode::kDecode, &error))
+      Throw(what, error);
+    if (!std::all_of(logits.begin(), logits.end(),
+                     [](float v) { return std::isfinite(v); }))
+      throw std::runtime_error(what + " produced non-finite logits");
+  }
+}
+
 int main(int argc, char** argv) {
   const bool graph_only =
       argc == 2 && std::string_view(argv[1]) == "--decode-graph-only";
@@ -1172,7 +1208,10 @@ int main(int argc, char** argv) {
       argc == 2 && std::string_view(argv[1]) == "--invalid-router-only";
   const bool cancel_only =
       argc == 2 && std::string_view(argv[1]) == "--cancelled-wide-only";
-  const bool focused = graph_only || router_only || cancel_only;
+  const std::string_view rank_experts = "--expert-rows=";
+  const bool experts_only =
+      argc == 2 && std::string_view(argv[1]).starts_with(rank_experts);
+  const bool focused = graph_only || router_only || cancel_only || experts_only;
   if (argc != 1 && !focused)
     return 2;
   try {
@@ -1182,6 +1221,9 @@ int main(int argc, char** argv) {
       config.ple_eos_token = 255;
       config.indexer_top_k = 64;
     }
+    if (experts_only)
+      config.expert_ff =
+          static_cast<std::uint32_t>(std::stoul(argv[1] + rank_experts.size()));
     auto model = rocm::DeviceModelTestAccess::Build(config);
     std::string error;
     if (!focused && !model->SetDraftVocab(2048, {8000, 8001}, {}, &error))
@@ -1227,6 +1269,11 @@ int main(int argc, char** argv) {
       InvalidRouterChecks(*exec, *model);
       rocm::ExecutorTestAccess::CheckPartialRoutes(*exec);
       std::cout << "invalid expert routing rejected before GEMM\n";
+      return 0;
+    }
+    if (experts_only) {
+      RankExpertChecks(*exec, config.expert_ff >= 512);
+      std::cout << config.expert_ff << " expert rows decode\n";
       return 0;
     }
     if (cancel_only) {

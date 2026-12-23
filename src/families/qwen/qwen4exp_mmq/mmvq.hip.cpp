@@ -2737,8 +2737,7 @@ void mul_mat_vec_moe_dispatch(const void* weights, ggml_type type,
                              int input_stride, hipStream_t stream,
                              const int32_t* dst_slots) {
     // dst_slots (expert-ordered slot rows) is only used by the down view.
-    // The down views of Flash-Next (K 640) and Qwen4-35B-A3B (K 512).
-    const bool down_view = (k == 640 || k == 512) && experts_used == 1 &&
+    const bool down_view = qwen4exp_mmq_moe_down_view(k) && experts_used == 1 &&
                            tokens > 1;
     GGML_ASSERT(!dst_slots ||
                 (down_view &&

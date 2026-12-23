@@ -321,6 +321,14 @@ add_test(NAME qwen4exp.invalid_expert_routing
   COMMAND qwen4exp_wide_verification_test --invalid-router-only)
 set_tests_properties(qwen4exp.invalid_expert_routing PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;rdna35;qwen4exp-kernels")
+# Expert rows with a down view (640, 512) and without: a Flash-Next TP=2 rank
+# holds 320; 256 only checks another width.
+foreach(rows 640 512 320 256)
+  add_test(NAME qwen4exp.decode_expert_rows_${rows}
+    COMMAND qwen4exp_wide_verification_test --expert-rows=${rows})
+  set_tests_properties(qwen4exp.decode_expert_rows_${rows} PROPERTIES
+    LABELS "qwen4exp;families;qwen;hip;gpu;rdna35;qwen4exp-kernels")
+endforeach()
 # The rope phase and RMS checks compare against the scalar CPU oracle.
 target_link_libraries(qwen4exp_attention_ops_test PRIVATE
   gufo_qwen_qwen4exp_reference)
