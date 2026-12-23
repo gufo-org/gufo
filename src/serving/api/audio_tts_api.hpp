@@ -1,8 +1,10 @@
 #ifndef GUFO_SERVER_AUDIO_TTS_API_HPP_
 #define GUFO_SERVER_AUDIO_TTS_API_HPP_
 
+#include <optional>
 #include <string_view>
 
+#include "gufo/ext/tts.hpp"
 #include "src/serving/api/api_routes.hpp"
 #include "src/serving/audio/tts_service.hpp"
 
@@ -15,6 +17,9 @@ inline constexpr std::string_view kAudioTtsApiSchema = "gufo.audio-tts-api.v1";
                                                     TtsService& service);
 [[nodiscard]] HttpResponse ValidateAudioTtsRequest(const HttpRequest& request,
                                                    TtsService& service);
+[[nodiscard]] std::optional<HttpResponse> DecodeAudioTtsRequest(
+    const HttpRequest& request, TtsService& service,
+    ext::SynthesisRequest* synthesis);
 
 }  // namespace gufo::server
 

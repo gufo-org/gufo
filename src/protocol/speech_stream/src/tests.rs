@@ -16,6 +16,11 @@ enum Outcome {
 struct Fake {
     out: RefCell<Vec<String>>,
     bodies: RefCell<Vec<String>>,
+    dual_chunks: RefCell<Vec<String>>,
+    dual_finished: Cell<usize>,
+    /// What the next live start and finish return (default `Ok`).
+    dual_start: RefCell<VecDeque<Call>>,
+    dual_finish: RefCell<VecDeque<Call>>,
     logs: RefCell<Vec<String>>,
     validation: RefCell<VecDeque<Call>>,
     outcomes: RefCell<VecDeque<Outcome>>,
@@ -86,6 +91,19 @@ impl Host for Fake {
             Outcome::Throw(message) => Call::Threw(message.into()),
         }
     }
+    fn dual_track_start(&self, body: &str) -> Call {
+        self.bodies.borrow_mut().push(body.to_string());
+        self.dual_start.borrow_mut().pop_front().unwrap_or(Call::Ok)
+    }
+    fn dual_track_push(&self, text: &str) -> Call {
+        self.dual_chunks.borrow_mut().push(text.to_string());
+        let _ = self.send_binary(b"pcm");
+        Call::Ok
+    }
+    fn dual_track_finish(&self) -> Call {
+        self.dual_finished.set(self.dual_finished.get() + 1);
+        self.dual_finish.borrow_mut().pop_front().unwrap_or(Call::Ok)
+    }
 }
 
 fn session() -> Session {
@@ -95,6 +113,7 @@ fn session() -> Session {
         task_base: true,
         task_voice_design: false,
         task_custom_voice: true,
+        supports_text_streaming: true,
     })
 }
 
@@ -285,4 +304,88 @@ fn utterance_byte_cap() {
     s.handle(&host, br#"{"type":"input.done"}"#);
     assert_eq!(host.take().len(), 4);
     assert_eq!(*host.logs.borrow(), ["event=utterance_complete segments=1 input_bytes=16384"]);
+}
+
+#[test]
+fn unsplit_streamed_audio_starts_at_the_first_word() {
+    const UNSPLIT: &[u8] =
+        br#"{"type":"session.config","response_format":"pcm","stream_audio":true}"#;
+    let host = Fake::new();
+    let mut s = session();
+    assert_eq!(s.handle(&host, UNSPLIT), KEEP_READING);
+    assert!(host.take().is_empty());
+    // Whitespace alone does not start an utterance.
+    assert_eq!(s.handle(&host, br#"{"type":"input.text","text":"   "}"#), KEEP_READING);
+    assert!(host.take().is_empty());
+    assert_eq!(s.handle(&host, br#"{"type":"input.text","text":"Hello "}"#), KEEP_READING);
+    assert_eq!(host.take(), [start(0, "", "pcm"), "<pcm>".into()]);
+    assert_eq!(s.handle(&host, br#"{"type":"input.text","text":"world!"}"#), KEEP_READING);
+    assert_eq!(host.take(), ["<pcm>".to_string()]);
+    assert_eq!(s.handle(&host, br#"{"type":"input.done"}"#), KEEP_READING);
+    assert_eq!(
+        host.take(),
+        [done(0), r#"{"type":"session.done","utterance_index":0,"total_sentences":1}"#.into()]
+    );
+    assert_eq!(*host.dual_chunks.borrow(), ["   Hello ", "world!"]);
+    assert_eq!(host.dual_finished.get(), 1);
+    assert!(host.bodies.borrow()[0].contains(r#""response_format":"pcm""#));
+
+    // Split, buffered or unsupported, the utterance is synthesized whole.
+    for (supports, config) in [
+        (true, STREAM.as_bytes()),
+        (true, br#"{"type":"session.config","response_format":"pcm"}"#.as_slice()),
+        (false, UNSPLIT),
+    ] {
+        let host = Fake::new();
+        let mut s = Session::new(Service {
+            model_id: "tts".into(),
+            sample_rate: 24000,
+            task_base: true,
+            task_voice_design: false,
+            task_custom_voice: true,
+            supports_text_streaming: supports,
+        });
+        assert_eq!(s.handle(&host, config), KEEP_READING);
+        assert_eq!(s.handle(&host, br#"{"type":"input.text","text":"Hello world"}"#), KEEP_READING);
+        assert_eq!(s.handle(&host, br#"{"type":"input.done"}"#), KEEP_READING);
+        assert!(host.dual_chunks.borrow().is_empty());
+        assert_eq!(host.dual_finished.get(), 0);
+    }
+}
+
+#[test]
+fn failed_live_utterance_reports_only_the_error() {
+    const UNSPLIT: &[u8] =
+        br#"{"type":"session.config","response_format":"pcm","stream_audio":true}"#;
+    // A refused start sends the error without audio.start.
+    let host = Fake::new();
+    host.dual_start.borrow_mut().push_back(Call::Failed("busy".into()));
+    let mut s = session();
+    assert_eq!(s.handle(&host, UNSPLIT), KEEP_READING);
+    assert_eq!(s.handle(&host, br#"{"type":"input.text","text":"Hello "}"#), FAILED);
+    assert_eq!(host.take(), [error("busy")]);
+    assert!(host.dual_chunks.borrow().is_empty());
+
+    // A failed finish sends the error instead of audio.done.
+    let host = Fake::new();
+    host.dual_finish.borrow_mut().push_back(Call::Failed("stalled".into()));
+    let mut s = session();
+    assert_eq!(s.handle(&host, UNSPLIT), KEEP_READING);
+    assert_eq!(s.handle(&host, br#"{"type":"input.text","text":"Hello "}"#), KEEP_READING);
+    assert_eq!(host.take(), [start(0, "", "pcm"), "<pcm>".into()]);
+    assert_eq!(s.handle(&host, br#"{"type":"input.done"}"#), FAILED);
+    assert_eq!(host.take(), [error("stalled")]);
+
+    // Whitespace alone never starts a live utterance, so input.done ends it
+    // with no audio events and no finish.
+    let host = Fake::new();
+    let mut s = session();
+    assert_eq!(s.handle(&host, UNSPLIT), KEEP_READING);
+    assert_eq!(s.handle(&host, br#"{"type":"input.text","text":" \n "}"#), KEEP_READING);
+    assert_eq!(s.handle(&host, br#"{"type":"input.done"}"#), KEEP_READING);
+    assert_eq!(
+        host.take(),
+        [r#"{"type":"session.done","utterance_index":0,"total_sentences":0}"#.to_string()]
+    );
+    assert_eq!(host.dual_finished.get(), 0);
 }

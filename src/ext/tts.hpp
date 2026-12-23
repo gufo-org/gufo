@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -106,6 +107,14 @@ struct TtsAudioBuffer {
   std::vector<float> samples;
 };
 
+/// What `SynthesisRequest::next_text` returned.
+enum class TtsTextInput : std::uint8_t {
+  kText,
+  kWaiting,
+  kEnd,
+  kCancelled,
+};
+
 struct SynthesisRequest {
   std::string text;
   std::string speaker{"vivian"};
@@ -120,6 +129,20 @@ struct SynthesisRequest {
   /// `SampleRate()`. Returning false cancels generation. Streaming results
   /// retain codes but do not buffer the waveform.
   std::function<bool(std::span<const float>)> on_audio{};
+  /// Optional live text input, set only for a runner whose
+  /// `SupportsTextStreaming()` is true. `text` then holds the text known when
+  /// synthesis starts, possibly none, and the runner asks for the rest while
+  /// it generates audio. A call blocks until text, the end or a cancellation
+  /// arrives, or for `wait` (callers rely on it to pace their polling), and
+  /// returns `TtsTextInput::kText` with the next UTF-8 chunk in `chunk`,
+  /// `kWaiting` when none arrived, `kEnd` once the text is complete, or
+  /// `kCancelled` to stop generation. Only the thread running `Synthesize`
+  /// calls it, interleaved with `on_audio` there, and never after
+  /// `Synthesize` returns. A runner may fail a request whose
+  /// text stops arriving while generation needs it.
+  std::function<TtsTextInput(std::string* chunk,
+                             std::chrono::milliseconds wait)>
+      next_text{};
 };
 
 struct SynthesisResult {
@@ -163,6 +186,10 @@ public:
   /// The runner admits concurrent Synthesize calls itself (for example by
   /// batching them), so the service does not serialize requests.
   [[nodiscard]] virtual bool Concurrent() const { return false; }
+  /// Whether this runner honors `SynthesisRequest::next_text`, starting audio
+  /// before the whole text has arrived. A runner that is not `Concurrent()`
+  /// should not: the service holds every other request while it waits.
+  [[nodiscard]] virtual bool SupportsTextStreaming() const { return false; }
 };
 
 /// Model artifacts and capacity for a TTS runner. projector_path is an

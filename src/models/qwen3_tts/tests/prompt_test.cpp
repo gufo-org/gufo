@@ -84,6 +84,51 @@ int main() {
                                 14.0F, 16.0F, 18.0F}),
         "ICL row composition");
 
+  const std::vector<float> two_text{5.0F, 6.0F, 15.0F, 16.0F};
+  qwen3_tts::PromptOutput dual_eof;
+  Check(qwen3_tts::BuildNonIclDualTrackPrompt(
+            {
+                .hidden_size = hidden,
+                .instruction = instruction,
+                .role = role,
+                .codec = codec,
+                .text = two_text,
+                .tts_bos = tts_bos,
+                .tts_eos = tts_eos,
+                .tts_pad = tts_pad,
+                .codec_pad = codec_pad,
+            },
+            /*end_of_text=*/true, &dual_eof, &error),
+        error);
+  Check(dual_eof.tokens == 5, "dual-track prompt prefills only text[0]+bos");
+  Check(dual_eof.tts_eos == tts_eos, "dual-track stores tts_eos");
+  Check(dual_eof.embeddings ==
+            std::vector<float>({1.0F, 2.0F, 3.0F, 4.0F, 17.0F, 28.0F, 130.0F,
+                                240.0F, 55.0F, 66.0F}),
+        "dual-track prefix + text[0]+codec_bos composition");
+  Check(dual_eof.trailing_text ==
+            std::vector<float>({15.0F, 16.0F, 300.0F, 400.0F}),
+        "dual-track eof trailing_text has text[1..] + tts_eos");
+
+  qwen3_tts::PromptOutput dual_open;
+  Check(qwen3_tts::BuildNonIclDualTrackPrompt(
+            {
+                .hidden_size = hidden,
+                .instruction = instruction,
+                .role = role,
+                .codec = codec,
+                .text = text,
+                .tts_bos = tts_bos,
+                .tts_eos = tts_eos,
+                .tts_pad = tts_pad,
+                .codec_pad = codec_pad,
+            },
+            /*end_of_text=*/false, &dual_open, &error),
+        error);
+  Check(dual_open.tokens == 5, "open dual-track prefills 1 text token");
+  Check(dual_open.trailing_text.empty(),
+        "open dual-track with 1 initial token leaves trailing_text empty");
+
   std::cout << "PASS qwen3_tts_prompt_test\n";
   return 0;
 }
