@@ -1072,11 +1072,13 @@ __global__ void __launch_bounds__(NW * 32)
 // share one scale: one WMMA per scale, the signed 6-bit values as int8.
 typedef int v4i_a2 __attribute__((ext_vector_type(4), aligned(2)));
 __device__ __forceinline__ v4i q6_bytes(v4i lo, v4i hb, int r) {
-  const int m4 = 0x0F0F0F0F, m2 = 0x03030303, one = 0x01010101;
+  using v4u = unsigned int __attribute__((ext_vector_type(4)));
+  const int m4 = 0x0F0F0F0F, m2 = 0x03030303;
   const v4i q = ((lo >> (4 * (r >> 1))) & m4) | (((hb >> (2 * r)) & m2) << 4);
-  // q - 32 per byte: bit 5 set -> q & 31, else q | 0xE0
-  const v4i b5 = (q >> 5) & one;
-  return (q & 0x1F1F1F1F) | ((b5 ^ one) * 0xE0);
+  // Each byte is in [0, 63]: adding 0x60 stays in [0x60, 0x9F] (carry-free),
+  // and XOR 0x80 maps [0..63] to signed [-32..31].
+  return __builtin_bit_cast(
+      v4i, (__builtin_bit_cast(v4u, q) + 0x60606060u) ^ 0x80808080u);
 }
 template<int NW, int NTILES, int MAX_I>
 __global__ void __launch_bounds__(NW * 32)
