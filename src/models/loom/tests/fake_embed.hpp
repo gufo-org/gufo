@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace fake {
@@ -72,6 +73,8 @@ struct State {
   std::function<void()> on_decode;
   // Runs as each chat render starts, under the runner's model lock.
   std::function<void()> on_render;
+  // Input ranges {offset, count} a prepared request reports as images.
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> media;
   // Pinning a row succeeds (no capacity otherwise); the pins made.
   bool pinnable{false};
   std::uint32_t pins{0};

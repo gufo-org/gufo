@@ -171,8 +171,14 @@ void loom_text_embed_request_free(loom_text_embed_request_t* r) {
   delete r;
 }
 size_t loom_text_embed_request_media(const loom_text_embed_request_t*,
-                                     uint32_t*, uint32_t*, size_t) {
-  return 0;
+                                     uint32_t* offsets, uint32_t* counts,
+                                     size_t capacity) {
+  const auto& media = fake::state().media;
+  for (size_t i = 0; i < media.size() && i < capacity; ++i) {
+    offsets[i] = media[i].first;
+    counts[i] = media[i].second;
+  }
+  return media.size();
 }
 int loom_text_embed_request_project(loom_text_embed_request_t*) {
   return 0;
