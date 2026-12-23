@@ -2125,8 +2125,11 @@ std::size_t EpochsBeside(Fixture& f, std::size_t limit, Work work) {
       waited = epochs;
     ++epochs;
   };
-  fake::state().on_render = [&] {
-    while (decoding && f.model->mutex().waiting() == 0)
+  // The decoding thread may render too, in its first step: it cannot wait for
+  // itself.
+  fake::state().on_render = [&, self = std::this_thread::get_id()] {
+    while (std::this_thread::get_id() != self && decoding &&
+           f.model->mutex().waiting() == 0)
       std::this_thread::yield();
   };
   sampling::SamplerState sampler({}, std::span<const sampling::TokenId>());
