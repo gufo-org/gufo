@@ -92,6 +92,7 @@ struct VideoJobServiceOptions {
   /// Additional IDs accepted from requests. They behave as the root
   /// `minimax-h3` name; the preset-selecting variants stay fixed (#957).
   std::vector<std::string> model_aliases;
+  std::vector<std::string> loras;
   bool validate_model_inventory{true};
   std::function<std::string()> id_factory;
   std::function<std::int64_t()> now;

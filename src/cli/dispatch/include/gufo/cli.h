@@ -217,6 +217,8 @@ typedef struct GufoCliVideoRequest {
   GufoCliBytes report;
   bool profile;
   GufoCliBytes prompt;
+  const GufoCliBytes* loras;
+  size_t lora_count;
 } GufoCliVideoRequest;
 /* Sets `print_usage` when the usage follows the error it printed. */
 typedef int32_t (*GufoCliVideoFn)(const GufoCliVideoRequest* request,
@@ -320,6 +322,8 @@ typedef struct GufoCliServeVideo {
   GufoCliUnsigned ttl_seconds;
   const GufoCliBytes* served_model_names;
   size_t served_model_name_count;
+  const GufoCliBytes* loras;
+  size_t lora_count;
 } GufoCliServeVideo;
 
 /* `--lora-default NAME:SCALE`. */

@@ -55,7 +55,15 @@ public:
             },
         .first_frame_path = request.first_frame_path,
         .last_frame_path = request.last_frame_path,
+        .loras = {},
     };
+    for (const std::string& raw_lora : request.loras) {
+      auto parsed = gufo::minimax_h3::ParseLoraSpec(raw_lora, error);
+      if (!parsed.has_value()) {
+        return false;
+      }
+      req.loras.push_back(std::move(*parsed));
+    }
     gufo::minimax_h3::CancellationToken token;
     std::jthread watcher;
     if (is_cancelled) {

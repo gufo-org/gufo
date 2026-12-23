@@ -211,6 +211,12 @@ std::int32_t Video(const GufoCliVideoRequest* request,
   if (request->has_manifest)
     video.source_manifest = PathOf(request->manifest);
   video.prompt = Native(request->prompt);
+  if (request->loras != nullptr && request->lora_count > 0) {
+    for (const GufoCliBytes& item :
+         std::span(request->loras, request->lora_count)) {
+      video.loras.push_back(Native(item));
+    }
+  }
   options.parameters_path = PathOf(request->parameters);
   options.telemetry_path = PathOf(request->report);
   options.profile = request->profile;

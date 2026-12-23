@@ -466,6 +466,39 @@ std::optional<GenerationParameters> ResolveGenerationPreset(
                   .active_blocks = 40,
                   .reuse_interval = 3,
                   .selected_frames = {}};
+  } else if (name == "turbo" || name == "turbo-512") {
+    parameters = {.preset = "turbo-512",
+                  .internal_width = 512,
+                  .internal_height = 512,
+                  .output_width = 512,
+                  .output_height = 512,
+                  .frames = 22,
+                  .evaluations = 6,
+                  .active_blocks = 50,
+                  .reuse_interval = 1,
+                  .selected_frames = {}};
+  } else if (name == "turbo-544" || name == "turbo-960x544") {
+    parameters = {.preset = "turbo-960x544",
+                  .internal_width = 960,
+                  .internal_height = 544,
+                  .output_width = 960,
+                  .output_height = 544,
+                  .frames = 124,
+                  .evaluations = 6,
+                  .active_blocks = 50,
+                  .reuse_interval = 1,
+                  .selected_frames = {}};
+  } else if (name == "turbo-fullres" || name == "turbo-1344x768") {
+    parameters = {.preset = "turbo-1344x768",
+                  .internal_width = 1344,
+                  .internal_height = 768,
+                  .output_width = 1344,
+                  .output_height = 768,
+                  .frames = 124,
+                  .evaluations = 6,
+                  .active_blocks = 50,
+                  .reuse_interval = 1,
+                  .selected_frames = {}};
   } else if (name == "dev" || name == "development-256") {
     parameters = {.preset = "development-256",
                   .internal_width = 256,
@@ -482,7 +515,7 @@ std::optional<GenerationParameters> ResolveGenerationPreset(
   } else {
     SetError(error,
              "unknown MiniMax H3 preset; expected exact, exact-1344x768, "
-             "fast, aggressive, or dev");
+             "fast, aggressive, turbo, turbo-544, turbo-fullres, or dev");
     return std::nullopt;
   }
   return parameters;
@@ -854,6 +887,14 @@ bool GenerateTextVideo(const GenerationRequest& request,
   std::vector<std::uint8_t> tags =
       !embedding.tags.empty() ? embedding.tags
                               : std::vector<std::uint8_t>(embedding.tokens, 1);
+  LoraSet loras;
+  if (!request.loras.empty()) {
+    auto loaded_loras = LoraSet::Load(*inventory, request.loras, error);
+    if (!loaded_loras.has_value()) {
+      return false;
+    }
+    loras = std::move(*loaded_loras);
+  }
   auto denoiser = DenoiserSession::Create(
       *inventory,
       {.geometry = *geometry,
@@ -862,7 +903,8 @@ bool GenerateTextVideo(const GenerationRequest& request,
        .active_blocks = parameters.active_blocks,
        .reuse_interval = parameters.reuse_interval,
        .row_parallel_attention = parameters.row_parallel_attention,
-       .condition_video_rows = condition_rows.size() / kH3VideoPatchWidth},
+       .condition_video_rows = condition_rows.size() / kH3VideoPatchWidth,
+       .loras = loras.empty() ? nullptr : &loras},
       {.layer50 = embedding.values,
        .tags = tags,
        .condition_rows = condition_rows,

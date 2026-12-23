@@ -46,6 +46,7 @@ pub struct GufoVideoAccepted {
     pub duration_frames: i32,
     pub frames: i32,
     pub selected_frame: i32,
+    pub steps: i32,
     pub first_frame_source: u8,
     pub last_frame_source: u8,
 }

@@ -23,6 +23,7 @@
 #include "src/models/minimax_h3/attention.hip.hpp"
 #include "src/models/minimax_h3/dense.hip.hpp"
 #include "src/models/minimax_h3/dit.hpp"
+#include "src/models/minimax_h3/lora_hip.hpp"
 #include "src/models/minimax_h3/dit_ops.hip.hpp"
 
 namespace gufo::minimax_h3 {
@@ -259,8 +260,9 @@ struct LoadedWeight {
 };
 
 bool LoadWeight(const ModelInventory& inventory,
-                const TensorDescriptor& descriptor, int device,
-                hipStream_t stream, void* staging, std::size_t staging_bytes,
+                const TensorDescriptor& descriptor, const LoraSet* loras,
+                int device, hipStream_t stream, void* staging,
+                std::size_t staging_bytes,
                 const CancellationToken* cancellation, LoadedWeight* output,
                 std::string* error) {
   if (descriptor.payload_bytes > std::numeric_limits<std::size_t>::max()) {
@@ -324,6 +326,16 @@ bool LoadWeight(const ModelInventory& inventory,
   if (!success) {
     output->storage.Reset();
     return false;
+  }
+  if (loras != nullptr && !loras->empty() &&
+      descriptor.dtype == DType::kBFloat16 && descriptor.shape.size() == 2) {
+    if (!ApplyLoraToBf16Weight(loras, descriptor.name, output->storage.data(),
+                               static_cast<std::size_t>(descriptor.shape[0]),
+                               static_cast<std::size_t>(descriptor.shape[1]),
+                               device, stream, error)) {
+      output->storage.Reset();
+      return false;
+    }
   }
   output->descriptor = &descriptor;
   return true;
@@ -831,9 +843,9 @@ std::unique_ptr<DitBlockSession> DitBlockSession::Create(
           {fc2_weight, &impl->fc2_weight},
       }};
   for (const auto& [descriptor, weight] : weights) {
-    if (!LoadWeight(inventory, *descriptor, impl->device, impl->stream,
-                    impl->staging, kWeightStagingBytes, cancellation, weight,
-                    error)) {
+    if (!LoadWeight(inventory, *descriptor, options.loras, impl->device,
+                    impl->stream, impl->staging, kWeightStagingBytes,
+                    cancellation, weight, error)) {
       return nullptr;
     }
     impl->weight_bytes += descriptor->payload_bytes;
