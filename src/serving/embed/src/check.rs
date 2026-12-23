@@ -16,7 +16,7 @@ pub(crate) fn embeddings(
         if values.is_empty() {
             return Err("embedding runtime returned an empty embedding");
         }
-        if !values.iter().all(|value| value.is_finite()) {
+        if !all_finite(values) {
             return Err("embedding runtime returned a non-finite value");
         }
         let cut = truncate_to != 0 && truncate_to < values.len();
@@ -33,10 +33,16 @@ pub(crate) fn scores(report: &Report<'_>, documents: usize) -> Result<(), &'stat
     if scores.len() != documents || report.token_counts.len() != documents {
         return Err("rerank runtime returned an inconsistent result");
     }
-    if !scores.iter().all(|score| score.is_finite()) {
+    if !all_finite(scores) {
         return Err("rerank runtime returned a non-finite score");
     }
     Ok(())
+}
+
+/// Reads every value even after a bad one: without an early exit the loop
+/// vectorizes, and a result is almost always good.
+fn all_finite(values: &[f32]) -> bool {
+    values.iter().fold(true, |finite, value| finite & value.is_finite())
 }
 
 /// Whether a cut embedding can be normalized again.
