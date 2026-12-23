@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -93,6 +94,9 @@ public:
     assert(size < (4U << 20));
     std::string payload(size, '\0');
     Read(payload.data(), payload.size());
+    if ((head[0] & 15) == 8 && size >= 2)
+      close_code_ = static_cast<unsigned char>(payload[0]) * 256 +
+                    static_cast<unsigned char>(payload[1]);
     return {head[0] & 15, std::move(payload)};
   }
   std::string Next() {
@@ -117,11 +121,17 @@ private:
   void Read(char* bytes, std::size_t size) {
     while (size) {
       const auto count = net::Receive(fd, bytes, size);
-      assert(count > 0);
+      if (count <= 0) {
+        std::fprintf(stderr, "the connection %s, close code %d\n",
+                     count == 0 ? "ended" : "failed", close_code_);
+        std::abort();
+      }
       bytes += count;
       size -= static_cast<std::size_t>(count);
     }
   }
+  // Of the close frame received, for the message above.
+  int close_code_{0};
 };
 
 }  // namespace gufo::test

@@ -1608,6 +1608,9 @@ void VoiceSequences(std::vector<std::string>* lines) {
     s->Until("response.output_audio_transcript.delta");
     s->Send(append(2'880'000));
     s->Send(append(2'880'000));
+    // Refused at once by the session's reader, which then has taken both: the
+    // transport ends a session with as much still unread.
+    s->Exchange(R"({"type":"_taken"})", 1);
     s->Exchange(append(2'880'000), 1);
     s->Send(clear);
     s->Send(cancel);

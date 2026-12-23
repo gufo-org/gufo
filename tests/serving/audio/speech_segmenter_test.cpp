@@ -90,6 +90,9 @@ void SegmenterMatchesFrozenCopy() {
       "a",  "B",  "z",  ".", "!",  "?",  ",",  ";", ":", " ", "\t", "\n",
       "。", "！", "？", "।", "，", "；", "：", "،", "3", ".", "1",  "4"};
   std::mt19937 random(1507);
+  // The server refuses a client that is more than 128 messages ahead. One text
+  // stays below that, with its input.done and the session.config.
+  constexpr std::size_t kMostParts = 120;
   std::size_t texts = 0, segments = 0;
   for (const std::string granularity : {"none", "sentence", "clause"}) {
     Client client(server.port(), "/v1/audio/speech/stream");
@@ -115,7 +118,8 @@ void SegmenterMatchesFrozenCopy() {
         if (random() % 16 == 0)
           unit = "3.14";
         text += unit;
-        if (!parts.back().empty() && (each_character || random() % 24 == 0))
+        if (!parts.back().empty() && parts.size() < kMostParts &&
+            (each_character || random() % 24 == 0))
           parts.emplace_back();
         parts.back() += unit;
       }
@@ -138,6 +142,7 @@ void SegmenterMatchesFrozenCopy() {
       Starts actual;
       for (std::string type; type != "session.done";) {
         const auto [opcode, payload] = client.Receive();
+        assert(opcode != 8);
         if (opcode != 1)
           continue;
         const auto event = json::parse(payload);

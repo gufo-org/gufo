@@ -179,7 +179,9 @@ asked. It does not hold log lines. Regenerate it with
 `GUFO_AUDIO_WEBSOCKET_GOLDEN_WRITE=1` only from code whose behavior is meant to
 change, and list each difference in the PR. `speech_segmenter_test` splits
 seeded random texts over a speech socket and compares each segment with a frozen
-copy of the C++ segmenter.
+copy of the C++ segmenter. `websocket_queue_test` pins how many messages a
+client may be ahead of a session, and that a refused client still reads all it
+was sent.
 
 `gguf_header_test` checks the Rust GGUF header parser through its C++ caller,
 `GgufReader::OpenMemory`, with expected results: every metadata value type as
