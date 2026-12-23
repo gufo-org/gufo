@@ -64,7 +64,7 @@ bool Executor::AdvanceLane(Session& session, PairLane& lane,
       if (c.IsPleLayer(il) && !Ple(l, session, n, s_.res, false, error_msg,
                                    lane.start_pos != session.position_))
         return false;
-      if (!MixerInput(l, il, n, lane.normed, error_msg))
+      if (!MixerInput(l, il, n, lane.normed, lane.sparse, error_msg))
         return false;
       if (l.linear
               ? !LinearAttention(l, session.linear_[il], s_.mixed, s_.block_out,

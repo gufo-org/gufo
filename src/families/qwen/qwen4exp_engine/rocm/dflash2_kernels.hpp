@@ -142,7 +142,8 @@ inline std::size_t TopKWorkspace(int rows, int n) {
   return static_cast<std::size_t>(rows) * ((n + 31) / 32);
 }
 /// out[r][c] = head row ids[r][c] (rows in `fmt`) . h[r] (F16 [rows][embd]),
-/// c < kShortlist. A `planar` head (fmt kQ8_0) is in q8_planar.hpp's layout.
+/// c < kShortlist. A `planar` head (fmt kQ8_0 or kQ6_K) is in q8_planar.hpp's
+/// or q6k_planar.hpp's layout.
 void Rescore(hipStream_t s, const Shape& sh, const void* head, RowFormat fmt,
              bool planar, const _Float16* h, const int* ids, int rows,
              float* out);
@@ -170,9 +171,12 @@ struct SelectSeq {
   const float* sf;    // [7][16][256] S[ids]
   const float* pf;    // [7][16][256] P[ids]
   const float* pa;    // [256] P[anchor]
-  int* tokens;        // [7]
-  float* conf;        // [7]
-  unsigned* mass;     // [7][16] (greedy: the softmax masses)
+  // Results, in memory the host reads.
+  int* tokens;      // [7]
+  float* conf;      // [7]
+  float* head;      // [7] max softmax(score), whatever the temperature
+  int* candidates;  // [7][16] ids
+  unsigned* mass;   // [7][16] (greedy: the softmax masses)
   int n;
   float temperature;  // 0: greedy
   float top_p;

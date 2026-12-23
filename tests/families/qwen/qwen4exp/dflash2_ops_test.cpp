@@ -548,8 +548,10 @@ double CheckDequantRows(int type, std::mt19937& rng) {
 
 // d2::Select's sampled proposals: per draft, the 16 masses sum to 2^24,
 // the drawn candidate is where the running mass passes u * 2^24, and its
-// confidence is its mass; greedy picks are candidates with a confidence in
-// (0, 1]. Returns the violations.
+// confidence is its mass; greedy picks are candidates whose confidence, in
+// (0, 1], is the head's. The head's confidence ignores the sampling controls:
+// the first position, whose scores do not depend on a draw, has the same one
+// at every temperature. Returns the violations.
 int CheckSelect(std::mt19937& rng) {
   constexpr int K = d2::kTopK, R = d2::kRank, N = 7;
   std::normal_distribution<float> nd(0.f, 1.f);
@@ -573,13 +575,18 @@ int CheckSelect(std::mt19937& rng) {
   };
   void *dv = up(vals), *di = up(ids), *dh = up(hid), *ds = up(sf), *dp = up(pf),
        *da = up(pa);
-  int* dtok;
-  float* dconf;
-  unsigned* dmass;
-  Hip(hipMalloc(reinterpret_cast<void**>(&dtok), N * 4));
-  Hip(hipMalloc(reinterpret_cast<void**>(&dconf), N * 4));
-  Hip(hipMalloc(reinterpret_cast<void**>(&dmass), N * K * 4));
+  // The results land in host memory, as the drafter reads them.
+  struct Results {
+    int tok[N];
+    float conf[N], head[N];
+    int candidates[N * K];
+    unsigned mass[N * K];
+  };
+  Results* out;
+  Hip(hipHostMalloc(reinterpret_cast<void**>(&out), sizeof(Results),
+                    hipHostMallocMapped | hipHostMallocCoherent));
   int bad = 0;
+  float first = 0.f;
   for (const float temp : {0.f, 0.6f, 1.f, 1.5f}) {
     d2::SelectBatch b{};
     b.count = 1;
@@ -590,22 +597,27 @@ int CheckSelect(std::mt19937& rng) {
     q.sf = static_cast<const float*>(ds);
     q.pf = static_cast<const float*>(dp);
     q.pa = static_cast<const float*>(da);
-    q.tokens = dtok;
-    q.conf = dconf;
-    q.mass = dmass;
+    q.tokens = out->tok;
+    q.conf = out->conf;
+    q.head = out->head;
+    q.candidates = out->candidates;
+    q.mass = out->mass;
     q.n = N;
     q.temperature = temp;
     q.top_p = temp == 1.f ? 0.9f : 1.f;
     q.min_p = temp == 1.5f ? 0.05f : 0.f;
     for (float& u : q.u)
       u = uni(rng);
+    std::memset(out, 0x5A, sizeof(Results));
     d2::Select(nullptr, 0.f, b);
-    std::vector<int> tok(N);
-    std::vector<float> conf(N);
-    std::vector<unsigned> mass(N * K);
-    Hip(hipMemcpy(tok.data(), dtok, N * 4, hipMemcpyDeviceToHost));
-    Hip(hipMemcpy(conf.data(), dconf, N * 4, hipMemcpyDeviceToHost));
-    Hip(hipMemcpy(mass.data(), dmass, N * K * 4, hipMemcpyDeviceToHost));
+    Hip(hipStreamSynchronize(nullptr));
+    const auto& tok = out->tok;
+    const auto& conf = out->conf;
+    const auto& mass = out->mass;
+    bad += !std::equal(ids.begin(), ids.end(), out->candidates);
+    if (temp == 0.f)
+      first = out->head[0];
+    bad += out->head[0] != first;
     for (int j = 0; j < N; ++j) {
       int pick = -1;
       for (int c = 0; c < K; ++c)
@@ -615,7 +627,7 @@ int CheckSelect(std::mt19937& rng) {
       if (pick < 0)
         continue;
       if (temp == 0.f) {
-        bad += !(conf[j] > 0.f && conf[j] <= 1.f);
+        bad += !(conf[j] > 0.f && conf[j] <= 1.f) || conf[j] != out->head[j];
         continue;
       }
       std::uint64_t total = 0, before = 0;
@@ -631,9 +643,9 @@ int CheckSelect(std::mt19937& rng) {
       bad += conf[j] != static_cast<float>(mass[j * K + pick]) / 16777216.f;
     }
   }
-  for (void* p : {dv, di, dh, ds, dp, da, static_cast<void*>(dtok),
-                  static_cast<void*>(dconf), static_cast<void*>(dmass)})
+  for (void* p : {dv, di, dh, ds, dp, da})
     (void)hipFree(p);
+  (void)hipHostFree(out);
   return bad;
 }
 
@@ -719,8 +731,9 @@ int CheckTable(const d2::Shape& sh, int type, std::mt19937& rng) {
   std::vector<int> gi(gv.size());
   Hip(hipMemcpy(tab.data(), dtab, tab.size() * 4, hipMemcpyDeviceToHost));
   int bad = 0;
-  if (type == 8) {
-    // The planar head (qwen4exp_mmq_q8_0p_convert) rescores bit for bit.
+  if (type == 8 || qwen4exp_mmq_q6_Kp_convertible(dq8, vocab, k) != 0) {
+    // The planar head (qwen4exp_mmq_{q8_0p,q6_Kp}_convert) rescores bit for
+    // bit.
     void *dp, *dtab_p, *dlist, *dlist_p;
     const std::size_t list = static_cast<std::size_t>(rows) * d2::kShortlist;
     Hip(hipMalloc(&dp, q8.size()));
@@ -728,15 +741,16 @@ int CheckTable(const d2::Shape& sh, int type, std::mt19937& rng) {
     Hip(hipMalloc(&dlist, list * 4));
     Hip(hipMalloc(&dlist_p, list * 4));
     Hip(hipMemcpy(dp, q8.data(), q8.size(), hipMemcpyHostToDevice));
-    if (qwen4exp_mmq_q8_0p_convert(dp, vocab, k, nullptr) != 0)
+    if ((type == 8 ? qwen4exp_mmq_q8_0p_convert(dp, vocab, k, nullptr)
+                   : qwen4exp_mmq_q6_Kp_convert(dp, vocab, k, nullptr)) != 0)
       ++bad;
-    d2::RescoreTable(nullptr, sh, dp, d2::RowFormat::kQ8_0, true,
+    d2::RescoreTable(nullptr, sh, dp, HeadFormat(type), true,
                      static_cast<const _Float16*>(dh), tb,
                      static_cast<float*>(dtab_p));
-    d2::Rescore(nullptr, sh, dq8, d2::RowFormat::kQ8_0, false,
+    d2::Rescore(nullptr, sh, dq8, HeadFormat(type), false,
                 static_cast<const _Float16*>(dh), static_cast<const int*>(dli),
                 rows, static_cast<float*>(dlist));
-    d2::Rescore(nullptr, sh, dp, d2::RowFormat::kQ8_0, true,
+    d2::Rescore(nullptr, sh, dp, HeadFormat(type), true,
                 static_cast<const _Float16*>(dh), static_cast<const int*>(dli),
                 rows, static_cast<float*>(dlist_p));
     std::vector<float> tp(tab.size()), la(list), lb(list);

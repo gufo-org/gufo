@@ -60,29 +60,44 @@ constexpr qwen4exp::MtpCostTable kMtpCosts{
         },
 };
 
+// Fit to full seven-draft chains at 15,200 positions of 24 prompts (code,
+// prose, tables, mathematics, five languages; thinking on and off), half
+// decoded greedily and half with the default sampling, 2026-12-22. The
+// greedy and the sampled fits agree within 0.1 on every weight. A verified row
+// costs about 4.1 ms and a draft step 1.35 ms, against 14.5 ms per token: 4.1
+// / 14.5 = 0.28 to verify, and 5.45 / (0.8 * 14.5) = 0.47 to draft on, with 0.8
+// the usual acceptance of the next proposal.
+constexpr qwen4exp::MtpSurvival kMtpSurvival{.bias = -0.345F,
+                                             .slope = 0.466F,
+                                             .first = 0.55F,
+                                             .verify = 0.28F,
+                                             .draft = 0.47F,
+                                             .batch_verify = 0.40F,
+                                             .batch_draft = 0.60F};
+
 // incoai's DFlash2 drafter, gfx1151, Q4 target. Costs measured with HTTP
-// decode at short context (2026-12-01): a verification pass over `rows` rows
-// of `sessions` sessions, and the drafter's pass over the sessions' blocks. A
-// session's one-row step is an ordinary decode; each further row adds the
-// experts it routes to (fewer new ones as the union fills). Priors measured
-// with every draft verified (8 chat prompts x 400 tokens and 4 three-turn
-// conversations, greedy, smoothed to rise with the bin). The sampled prior
-// is measured at the default sampling (2026-12-09): 12 other prompts, 512
-// tokens thinking on and 384 off, every draft verified (8,563 observed
-// drafts, the kept ones and the first rejected), pooled where a later bin fell
-// below an earlier one. Sampled positions are binned by their top candidate's
-// probability; at the default top-p most of them are a single candidate (the
-// last bin, 88% kept; the former prior's 0.96 verified too far).
+// decode at short context: a verification pass over `rows` rows of `sessions`
+// sessions, and the drafter's pass over the sessions' blocks. A session's
+// one-row step is an ordinary decode; each further row adds the experts it
+// routes to (fewer new ones as the union fills). One session's costs are the
+// mean cycles of 2,200 served cycles (2026-12-22, adaptive widths), several
+// sessions' fit 2,600 cycles of 2, 3, 4, 6 and 8 users (2026-12-23, rms
+// 0.4-1.3 ms); 5 and 7 are interpolated. Priors measured on 2026-12-22 with
+// every draft verified: 20 prompts (chat, code, maths, tool calls; English,
+// German and Spanish) x 320 tokens, thinking on and off, greedy and at the
+// default sampling of each mode.
 constexpr qwen4exp::Dflash2PolicyTable kDflash2Policy{
-    .one = {0.0, 31.6, 37.0, 41.7, 45.9, 50.0, 53.5, 58.3, 63.0},
-    .base = {0.0, 31.6, 46.8, 53.4, 65.0, 76.7, 85.6, 94.5, 95.5},
-    .slope = {4.8, 4.5, 4.15},
+    .one = {0.0, 29.3, 34.7, 39.0, 42.6, 47.1, 51.2, 55.7, 59.2},
+    .base = {0.0, 29.3, 38.9, 49.2, 57.5, 64.6, 71.5, 76.2, 80.7},
+    .slope = {4.1, 3.5, 3.3},
+    .step = 3.0,
     .draft = 2.2,
     .draft_per_session = 0.6,
-    .greedy_prior = {0.10, 0.34, 0.19, 0.30, 0.39, 0.50, 0.54, 0.62, 0.71, 0.85,
-                     0.89, 0.93, 0.96, 0.99},
-    .sampled_prior = {0.33, 0.33, 0.36, 0.41, 0.42, 0.47, 0.51, 0.55, 0.57,
-                      0.69, 0.69, 0.69, 0.78, 0.88},
+    .greedy_prior = {0.18, 0.18, 0.22, 0.24, 0.34, 0.45, 0.49, 0.54, 0.66, 0.75,
+                     0.84, 0.91, 0.94, 0.99},
+    .sampled_prior = {0.29, 0.29, 0.37, 0.38, 0.44, 0.48, 0.48, 0.53, 0.59,
+                      0.72, 0.80, 0.85, 0.93, 0.99},
+    .long_run_rate = true,
 };
 
 class FlashNextTraits final : public qwen4exp::ModelTraits {
@@ -108,6 +123,10 @@ public:
   [[nodiscard]] const qwen4exp::MtpCostTable& mtp_costs()
       const noexcept override {
     return kMtpCosts;
+  }
+  [[nodiscard]] const qwen4exp::MtpSurvival* mtp_survival()
+      const noexcept override {
+    return &kMtpSurvival;
   }
   [[nodiscard]] const qwen4exp::Dflash2PolicyTable& dflash2_policy()
       const noexcept override {

@@ -677,17 +677,11 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
                                        (slot[i] - subset_rows) * vocab;
   };
   const Scratch base = s_;
-  // Rows that only want a greedy token read the prefix through its two-bit
-  // sketch, as one-session drafts do (DraftLogits).
-  bool greedy_subset = subset_rows != 0;
-  for (std::uint32_t i = 0; i < n; ++i)
-    if (slot[i] < subset_rows && (items[i].output.candidates != nullptr ||
-                                  items[i].output.token == nullptr))
-      greedy_subset = false;
+  // The prefix is read through its two-bit sketch, as one-session drafts
+  // read it (DraftLogits): a request proposes the same tokens in any batch.
   const auto prefix_logits = [&](float* staged) {
     bool sketched = false;
-    if (greedy_subset &&
-        !DraftSketchLogits(base.mixed, subset_rows, staged, &sketched, error))
+    if (!DraftSketchLogits(base.mixed, subset_rows, staged, &sketched, error))
       return false;
     return sketched ||
            DenseBatch(prefix_head, base.mixed, staged, subset_rows, error);
@@ -735,40 +729,18 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
     for (std::uint32_t i = 0; i < n; ++i) {
       if (!items[i].session->CheckCancellation(nullptr))
         continue;
-      const auto rows = rows_of(i);
-      const std::int32_t* table =
-          slot[i] < subset_rows ? items[i].session->mtp_.draft_ids : nullptr;
-      const std::uint32_t table_rows = items[i].session->mtp_.draft_table_rows;
-      const auto count = std::min<std::size_t>(rows, kMtpCandidates);
-      if (items[i].output.candidates == nullptr) {
-        // The token and its confidence (float bits) land in ids[0..1].
-        Argmax(logits_of(i), s_.mtp_argmax, s_.mtp_token, 1, rows, stream_);
-        ArgmaxConfidence(logits_of(i), s_.mtp_token, rows, stream_);
-        if (table != nullptr)
-          RemapDraftIds(reinterpret_cast<std::uint32_t*>(s_.mtp_token), 1,
-                        static_cast<std::uint32_t>(prefix), table, table_rows,
-                        stream_);
-        if (!Check(hipMemcpyAsync(batch_candidates_host_[i].ids.data(),
-                                  s_.mtp_token, 2 * sizeof(std::int32_t),
-                                  hipMemcpyDeviceToHost, stream_),
-                   error))
-          return false;
-        continue;
-      }
-      MtpTopCandidates(logits_of(i), s_.mtp_ids, s_.mtp_scratch_ids,
-                       s_.mtp_scores, rows, stream_);
-      if (table != nullptr)
-        RemapDraftIds(s_.mtp_ids, static_cast<std::uint32_t>(count),
-                      static_cast<std::uint32_t>(prefix), table, table_rows,
-                      stream_);
-      if (!Check(hipMemcpyAsync(batch_candidates_host_ + i, s_.mtp_ids,
-                                offsetof(MtpCandidateLogits, logits) +
-                                    count * sizeof(float),
-                                hipMemcpyDeviceToHost, stream_),
-                 error)) {
-        return false;
-      }
-      batch_candidates_host_[i].size = count;
+      const auto ids =
+          slot[i] < subset_rows ? DraftRows(*items[i].session) : DraftIds{};
+      // The token and its confidence (float bits) land in ids[0..1].
+      if (items[i].output.candidates == nullptr)
+        SelectDraftToken(logits_of(i), s_.mtp_argmax,
+                         reinterpret_cast<std::int32_t*>(
+                             batch_candidates_host_[i].ids.data()),
+                         rows_of(i), ids, stream_);
+      else
+        SelectDraftCandidates(logits_of(i), s_.mtp_scratch_ids,
+                              batch_candidates_host_ + i, rows_of(i), ids,
+                              stream_);
     }
     return true;
   };
@@ -1217,7 +1189,6 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
   selected_logits_ = nullptr;
   wide_rows_ = 0;
   screened_rows_ = 0;
-  screened_inputs_ = nullptr;
   lora_failed_rows_.clear();
   DropReadyQ8();
   const Config& c = config();
@@ -1242,6 +1213,7 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
   for (const auto& item : items) {
     if (item.session == nullptr)
       continue;
+    item.session->screen_pass_ = 0;
     if (!MaterializeGdn(*item.session, error,
                         !chain_gdn || item.session->gdn_pending_ != 0))
       return false;
@@ -1295,6 +1267,16 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
   if (rows > scratch_rows_) {
     return Fail(error, "decode batch exceeds executor capacity");
   }
+  // Up to kScreenRows rows take the head's decode route, which screens
+  // (Forward's `screen`).
+  std::vector<ScreenItem> screens;
+  if (screen_scratch_ != nullptr && plan == nullptr && !wide &&
+      rows <= kScreenRows && !reduce_output_hook_)
+    for (const auto& item : items)
+      if (item.screen != nullptr &&
+          item.screen->rows.size() == item.tokens.size())
+        screens.push_back({item.session, item.screen});
+  const bool screen = screens.size() == items.size();
   if (!AnyActive(items))
     return true;
   for (const auto& item : items) {
@@ -1431,6 +1413,9 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
       }
     }
   }
+  // The rows' selections go up with the first session's control block.
+  if (screen && !PrepareScreen(screens, batch_controls_[0].screen, error))
+    return false;
   if (c.ple_layer >= 0) {
     if (ngram_ == nullptr ||
         !ngram_->StartRead(std::span(host_rows_).first(rows * c.ple_heads),
@@ -1523,6 +1508,11 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
       }
       ~BatchMixerRows() { executor->batch_mixer_rows_ = false; }
     } batch_mixer_rows{this};
+    struct ScreenScope {
+      const Executor* executor;
+      ~ScreenScope() { executor->screen_selections_ = nullptr; }
+    } screen_scope{this};
+    screen_selections_ = screen ? items[0].session->control_->screen : nullptr;
     for (std::size_t i = 0; i < items.size(); ++i) {
       if (!Check(hipMemcpyAsync(items[i].session->control_, batch_controls_ + i,
                                 sizeof(Session::Control), hipMemcpyHostToDevice,
@@ -1946,6 +1936,8 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
       session.gdn_conv_pending_ = 0;
     }
   }
+  if (screen)
+    FinishScreen(screens);
   batch_rows_ = rows;
   wide_rows_ = wide ? rows : 0;
   return true;

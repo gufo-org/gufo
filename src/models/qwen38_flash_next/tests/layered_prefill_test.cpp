@@ -126,6 +126,15 @@ int main(int argc, char** argv) {
       passed = Check("AR,batched_3", ar, batched) && passed;
       passed = Check("MTP,batched_3", with_mtp, batched) && passed;
     }
+    // Without log-probabilities the decoder's passes screen their logit rows;
+    // the prompt's first token must not come from them.
+    {
+      auto screened = test;
+      screened.layer_groups = 8;
+      screened.top_logprobs.reset();
+      passed = Check("AR,screened", ar, screened) && passed;
+      passed = Check("MTP,screened", with_mtp, screened) && passed;
+    }
     // With the cache, passes also capture prompt checkpoints in place.
     for (const bool cache_prompt : {false, true}) {
       for (const std::size_t groups : {8u, 3u}) {

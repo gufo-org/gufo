@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "src/families/qwen/hip_common/rope.hpp"
+#include "src/families/qwen/qwen4exp_engine/mtp_sampling.hpp"
 #include "src/families/qwen/qwen4exp_kernels/hc_mix.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
@@ -645,9 +646,7 @@ struct GdnPending {
 /// of `z`, waits for `z_ready` when it is set. Returns false when that wait
 /// cannot be queued. `convolved`
 /// consumes convolution rows already in conv_scratch; it requires null
-/// speculative snapshots. Fused decode can prefetch `next_output_weights`.
-/// The weights must be 16-byte aligned, with 8192 readable bytes
-/// per token/head pair (round the total pair count up to a multiple of 8).
+/// speculative snapshots.
 /// With `tail.weights` the last GdnZTail::kRows are absent from each `z`
 /// row. This requires fused decode with 2..8 tokens and F16 alpha/beta.
 bool GatedDeltaNet(const float* qkv, std::uint32_t qkv_stride, const float* z,
@@ -664,7 +663,6 @@ bool GatedDeltaNet(const float* qkv, std::uint32_t qkv_stride, const float* z,
                    std::uint32_t out_half_stride = 0, void* out_q8_1 = nullptr,
                    hipEvent_t z_ready = nullptr, void* fused_state = nullptr,
                    GdnAlphaBeta projection = {}, GdnPending pending = {},
-                   const void* next_output_weights = nullptr,
                    GdnZTail tail = {});
 
 /// Bytes of the zeroed device state GatedDeltaNet's `fused_state` points to.
@@ -1115,14 +1113,21 @@ struct ArgmaxCandidate {
   float value;
   std::int32_t index;
 };
-/// Full-vocabulary argmax into out[t], with the lowest index winning ties.
-/// Matches std::max_element, including NaNs. Scratch holds
-/// n_tokens * kArgmaxParts candidates.
-void Argmax(const float* logits, ArgmaxCandidate* scratch, std::int32_t* out,
-            std::uint32_t n_tokens, std::uint32_t vocab, hipStream_t stream);
-/// row[1] = float bits of softmax(logits)[row[0]] over `vocab` entries.
-void ArgmaxConfidence(const float* logits, std::int32_t* row,
-                      std::uint32_t vocab, hipStream_t stream);
+/// The tokens of a draft head's rows: rows below `prefix` are token IDs, row
+/// prefix + i is table[i]. Empty slots (-1) and rows past the table are
+/// UINT32_MAX.
+struct DraftIds {
+  std::uint32_t prefix{UINT32_MAX};
+  const std::int32_t* table{nullptr};
+  std::uint32_t table_rows{0};
+};
+/// The token of the largest of `rows` draft logits into out[0], the lowest row
+/// winning ties (std::max_element's choice, NaNs included), and the float bits
+/// of its softmax probability into out[1]. `out` may be mapped host memory;
+/// scratch holds kArgmaxParts candidates.
+void SelectDraftToken(const float* logits, ArgmaxCandidate* scratch,
+                      std::int32_t* out, std::uint32_t rows,
+                      const DraftIds& ids, hipStream_t stream);
 
 /// Gather selected IDs and their original logits from independent rows.
 /// The caller checks finite values only for the verification prefix it visits.
@@ -1184,25 +1189,16 @@ void SketchQ4K(const void* q4k, void* codes, void* scales, void* row_scales,
 void MaskDraftLogits(float* logits, const std::int32_t* table, std::uint32_t n,
                      hipStream_t stream);
 
-/// Draft head rows back to token IDs: ids[i] >= prefix (a row of the
-/// table_rows-row table) becomes table[ids[i] - prefix]; prefix rows are
-/// already token IDs. A row past the table becomes UINT32_MAX, as an empty
-/// slot (-1) does.
-void RemapDraftIds(std::uint32_t* ids, std::uint32_t n, std::uint32_t prefix,
-                   const std::int32_t* table, std::uint32_t table_rows,
-                   hipStream_t stream);
-
 /// Number of IDs in each of the two selection buffers.
 std::uint32_t MtpCandidateWorkspaceSize(std::uint32_t vocab);
 
-/// Exact MTP top-64 selection, descending score with lowest-token-ID ties.
-/// Nonfinite scores become -infinity. Both ID buffers have room for
-/// MtpCandidateWorkspaceSize(vocab); scores receives min(vocab, 64) values.
-/// Scores may reuse the ID workspace starting at offset 64.
-/// All candidate operations are graph-safe.
-void MtpTopCandidates(const float* logits, std::uint32_t* ids,
-                      std::uint32_t* scratch_ids, float* scores,
-                      std::uint32_t vocab, hipStream_t stream);
+/// The kMtpCandidates largest finite logits of `rows` (at most 262,144) draft
+/// head rows with their tokens, in descending order, the lowest row first among
+/// equal ones; fewer when fewer are finite. `out` is host memory the device
+/// maps; scratch holds a word per 256 rows.
+void SelectDraftCandidates(const float* logits, std::uint32_t* scratch,
+                           MtpCandidateLogits* out, std::uint32_t rows,
+                           const DraftIds& ids, hipStream_t stream);
 
 }  // namespace gufo::models::qwen4exp::rocm
 

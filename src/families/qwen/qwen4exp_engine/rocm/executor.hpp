@@ -31,8 +31,10 @@
 #include "src/families/qwen/qwen4exp_engine/rocm/blaslt.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/device_model.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
+#include "src/families/qwen/qwen4exp_engine/screened_row.hpp"
 #include "src/families/qwen/qwen4exp_engine/stages.hpp"
 #include "src/families/qwen/qwen4exp_kernels/qwen4exp_ops.hpp"
+#include "src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
 #include "src/families/qwen/qwen4exp_model/ngram.hpp"
@@ -58,6 +60,9 @@ namespace gufo::models::qwen4exp::rocm {
 
 class Session;
 class SnapshotAllocator;
+
+/// The widest head pass that screens (Executor::Forward's `screen`).
+inline constexpr std::uint32_t kScreenRows = 8;
 struct ArgmaxCandidate;
 struct SnapshotHeader;
 struct SnapshotRegistry;
@@ -205,8 +210,8 @@ private:
     std::uint32_t mtp_blocks;    ///< complete predictor indexer blocks
     std::uint32_t gdn_keep;      ///< kept rows of a pending rollback, or 0
     GdnChainWords gdn_chain;     ///< the fused route's chained state
-    /// A screened head's selection width (Executor::Forward's screen_top).
-    std::uint32_t screen_top;
+    /// A screened head's selections, one per logit row.
+    qwen4exp_mmq_screen_selection screen[kScreenRows];
   };
   struct MtpState {
     __half* k_cache{nullptr};
@@ -280,7 +285,7 @@ private:
   bool chain_spec_{false};
   float* ring_allocation_{nullptr};
   /// The quantized head inputs of this session's last screened pass
-  /// (Executor::Forward's screen_top), allocated with its first one, and
+  /// (Executor::Forward's `screen`), allocated with its first one, and
   /// that pass's number (Executor::ScreenedPass).
   void* screen_inputs_{nullptr};
   std::uint64_t screen_pass_{0};
@@ -563,32 +568,32 @@ public:
   /// next chunk's, so that read overlaps this chunk's layers. The rows are
   /// used only if the next batch has exactly those tokens.
   ///
-  /// A nonzero `screen_top` says the caller reads, of each logit row, only
-  /// its `screen_top` largest logits (ties included, as top-k selection
-  /// does; 1 for a greedy argmax): a decode-sized pass may then screen the
-  /// head (DeviceModel::head_screen) when screen_top is at most
-  /// kMaxScreenTop. A screened row holds the full head's logit for every
-  /// token that can be among them (NaNs too) and -inf for the others;
-  /// ScreenedPass() names the pass, and FullHeadRow recomputes a row's full
-  /// logits. ReadVerificationRows always returns full rows. `screen_exact`
-  /// names the tokens the selection may penalize: a screened row holds their
-  /// logits too, and the `screen_top` largest of the others.
+  /// `screen` says what the caller reads of each logit row: a decode-sized
+  /// pass may then screen the head (DeviceModel::head_planar), which leaves
+  /// `logits` as it is. ScreenedPass then names the pass, ReadScreenedRow
+  /// returns its rows and FullHeadRow a row's full logits; nothing else
+  /// reads them.
   [[nodiscard]] bool Forward(
       Session& session, std::span<const std::int32_t> tokens,
       std::uint32_t n_logits, float* logits, ForwardMode mode,
       std::string* error_msg,
       std::span<PrefillCheckpoint* const> checkpoints = {},
-      std::span<const std::int32_t> next = {}, std::uint32_t screen_top = 0,
-      std::span<const std::int32_t> screen_exact = {}) const;
-  /// The widest selection a screened head serves (Forward's screen_top):
-  /// the presets' top-k. A wider one keeps so many candidate rows in a
-  /// verification pass that the screen costs more than it saves.
-  static constexpr std::uint32_t kMaxScreenTop = 20;
-  /// The number of the last Forward if its logit rows were screened, else 0.
-  /// Every Forward, ForwardWide or batch pass resets it.
-  [[nodiscard]] std::uint64_t ScreenedPass() const noexcept {
-    return screened_rows_ != 0 ? screen_passes_ : 0;
+      std::span<const std::int32_t> next = {},
+      const ScreenPlan* screen = nullptr) const;
+  /// The number of `session`'s last pass if its logit rows were screened, else
+  /// 0. A prefill pass runs peers' passes between its layer groups
+  /// (PrefillYield), so another session's pass may have ended last.
+  [[nodiscard]] static std::uint64_t ScreenedPass(
+      const Session& session) noexcept {
+    return session.screen_pass_;
   }
+  /// Logit row `row` of the last pass, a screened one (in batch order).
+  [[nodiscard]] ScreenedRow ReadScreenedRow(std::uint32_t row) const;
+  /// Row `row` of `session`'s screened pass `pass` with exactly the tokens of
+  /// `mask`, or an incomplete one when they are more than it holds.
+  [[nodiscard]] ScreenedRow ReadAllowedRow(
+      const Session& session, std::uint64_t pass, std::uint32_t row,
+      std::shared_ptr<const sampling::TokenBitmask> mask) const;
   /// The full logits of row `row` of `session`'s screened pass `pass` into
   /// `logits` (vocab floats, host memory), bit for bit those of an unscreened
   /// pass. Fails once a later screened pass of the session replaced its
@@ -651,10 +656,12 @@ public:
     Session* session;
     std::span<const std::int32_t> tokens;
     bool speculative;
+    const ScreenPlan* screen{nullptr};  ///< as Forward's
   };
   /// Packs independent decode chains for shared projections. Every chain
   /// keeps its own recurrent/KV state and the decode arithmetic (<=8 rows).
-  /// Logit rows remain in batch order until SelectBatchLogits is called.
+  /// Logit rows remain in batch order until SelectBatchLogits is called, or
+  /// are screened (ScreenedPass) when every item has a plan and they are few.
   [[nodiscard]] bool ForwardBatch(std::span<const BatchItem> items,
                                   std::string* error_msg) const;
   [[nodiscard]] bool SelectBatchLogits(std::uint32_t offset, std::uint32_t rows,
@@ -1002,31 +1009,76 @@ private:
   /// its projections take the planar routes. Copies of the head tensor (the
   /// draft tables) are Q8_0 rows.
   [[nodiscard]] bool PlanarHead(const DeviceTensor& w) const noexcept {
-    return &w == &model_->output() && model_->head_planar();
+    return &w == &model_->output() && model_->head_planar() &&
+           model_->output_q6k().empty();
   }
-  /// Rewrites the screened rows of the last Forward in s_.logits with the
-  /// full head's logits (ReadVerificationRows).
-  bool UnscreenRows(std::string* error) const;
+  /// The planar head's full logits of `rows` quantized rows.
+  bool PlanarHeadRows(const void* x_q8, float* out, std::uint32_t rows,
+                      hipStream_t stream, std::string* error) const;
   /// The screen's scratch words and one full row of logits (FullHeadRow);
   /// null without a head screen.
   void* screen_scratch_{nullptr};
   float* screen_row_{nullptr};
-  /// The screened pass's `screen_exact` tokens as row bits, on the device
-  /// (read by its graph) and in pinned staging; screen_mask_set_ while the
-  /// device bits are not all zero.
-  unsigned* screen_mask_{nullptr};
-  unsigned* screen_mask_host_{nullptr};
-  mutable bool screen_mask_set_{false};
-  /// The pass being recorded screens its head into these inputs (TargetHead).
-  mutable void* screen_inputs_{nullptr};
-  mutable const unsigned* screen_top_word_{nullptr};
-  /// Screened passes so far, and the logit rows of the last Forward if it was
-  /// one (else 0) with its session's inputs.
+  /// Row masks on the device (read by the pass's graph) and in pinned
+  /// staging: each session's quiet tokens, then a cache of grammar masks.
+  unsigned* screen_masks_{nullptr};
+  unsigned* screen_masks_host_{nullptr};
+  struct ScreenSlot {
+    std::shared_ptr<const sampling::TokenBitmask> mask;
+    std::uint64_t used{0};  ///< the last plan that read it (screen_plans_)
+  };
+  mutable std::array<ScreenSlot, 24> screen_slots_;
+  mutable std::uint64_t screen_plans_{0};
+  /// Host and device views of the kept rows, how many entries of each row
+  /// the host has to clear before the next launch, and the rows' masks.
+  qwen4exp_mmq_screen_entry* screen_kept_host_{nullptr};
+  qwen4exp_mmq_screen_entry* screen_kept_{nullptr};
+  mutable std::array<std::size_t, kScreenRows> screen_used_{};
+  mutable std::array<std::shared_ptr<const sampling::TokenBitmask>, kScreenRows>
+      screen_allowed_;
+  /// Host and device views of ReadAllowedRow's tokens and logits.
+  struct ScreenList;
+  ScreenList* screen_list_host_{nullptr};
+  ScreenList* screen_list_{nullptr};
+  bool AllocateScreen(std::vector<void*>& buffers, std::string* error);
+  bool UploadScreenMask(std::size_t slot, std::string* error) const;
+  /// A session of a screened pass: its rows follow the previous one's.
+  struct ScreenItem {
+    Session* session;
+    const ScreenPlan* plan;
+  };
+  /// Sets `selections` (a pass's control block) and the masks, rows and input
+  /// copies of a screened pass.
+  bool PrepareScreen(std::span<const ScreenItem> items,
+                     qwen4exp_mmq_screen_selection* selections,
+                     std::string* error) const;
+  bool PrepareScreenRow(std::uint32_t i, const ScreenPlan::Row& row,
+                        std::int32_t quiet, float penalty,
+                        qwen4exp_mmq_screen_selection* selections,
+                        std::string* error) const;
+  /// Numbers the completed pass, whose rows are then readable.
+  void FinishScreen(std::span<const ScreenItem> items) const;
+  /// TargetHead of a screened pass; `bounds` is its scratch row per input.
+  bool ScreenedHead(std::uint32_t rows, float* bounds,
+                    std::string* error) const;
+  /// The pass being recorded screens its head with these selections and
+  /// keeps its inputs for each session (TargetHead).
+  mutable const qwen4exp_mmq_screen_selection* screen_selections_{nullptr};
+  struct ScreenInputs {
+    void* to;
+    std::uint32_t row, rows;
+  };
+  mutable std::vector<ScreenInputs> screen_copies_;
+  /// Screened passes so far, and the logit rows of the last pass if it was
+  /// one (else 0).
   mutable std::uint64_t screen_passes_{0};
   mutable std::uint32_t screened_rows_{0};
-  mutable const void* screened_inputs_{nullptr};
-  /// FullHeadRow's use of screen_row_.
+  /// The use of screen_row_ and screen_list_ outside passes.
   mutable std::mutex screen_row_mutex_;
+  /// The quantized head input of a session's screened row, or null when a
+  /// later screened pass replaced it.
+  const void* ScreenedInput(const Session& session, std::uint64_t pass,
+                            std::uint32_t row) const;
   /// The output head over Q6_K rows (DeviceModel::output_q6k) on int8
   /// WMMA, 32 rows per weight pass: every head row takes this one route at
   /// any batch width.
@@ -1146,11 +1198,15 @@ private:
                         std::string* error_msg, bool last_only,
                         bool projections_ready, bool project_output,
                         PassCheckpoints checkpoints) const;
-  /// Queues reads of the first `bytes` of each weight on prefetch_stream_
+  /// Queues reads of the first `bytes` of each weight on side_stream_
   /// once the main stream reaches this point (decode passes only).
   void Prefetch(std::uint32_t n_tokens, const DeviceTensor* a,
                 std::size_t a_bytes, const DeviceTensor* b = nullptr,
                 std::size_t b_bytes = 0) const;
+  /// Whether a pass prefetches a layer's output projection beside its
+  /// `input` projection (kPrefetchEarlyBytes).
+  [[nodiscard]] static bool PrefetchOutputEarly(const DeviceTensor& input,
+                                                std::uint32_t n_tokens);
   /// Orders the main stream after the queued prefetches.
   void JoinPrefetch() const;
   /// Expands a live BF16 residual (`rows` rows of s_) back to s_.res.
@@ -1169,6 +1225,9 @@ private:
                      const ext::qwen::qwen4exp::MoeRouting& routing,
                      const float* x, float* out, std::uint32_t n_tokens,
                      std::string* error_msg) const;
+  /// Whether a two-row MTP catch-up may run only its last row through an
+  /// all-Q8_0 routed expert set (one row rounds as two do).
+  bool TailExpertsQ8(const DeviceLayer& l) const;
   /// The shared expert's rows into s_.shexp_out, on stream_.
   /// Whether layer l's shared expert may run on the side stream beside the
   /// routed experts at n_tokens rows: Q8_0 projections, or decode rows of
@@ -1204,19 +1263,19 @@ private:
   /// groups it holds, in group order; draft_table_rows values in all.
   bool DraftTableLogits(const Session& session, const float* x, float* logits,
                         std::string* error_msg) const;
-  /// Small-head draft logits: prefix rows, then the table rows with empty
-  /// slots at -infinity.
-  /// With `sketch` (a greedy draft: only its argmax and confidence are
-  /// read), the prefix rows near the argmax are exact and the rest come
-  /// from DeviceModel::draft_sketch().
-  /// The Q4_K draft prefix's logits of `rows` (1-8) greedy draft rows, rows
+  /// The Q4_K draft prefix's logits of `rows` (1-8) draft rows, rows
   /// draft_output().rows apart, through its two-bit sketch (DraftLogits'
   /// route for each row); *sketched stays false, with nothing launched, for
   /// a head without one.
   bool DraftSketchLogits(const float* x, std::uint32_t rows, float* logits,
                          bool* sketched, std::string* error_msg) const;
+  /// Small-head draft logits: prefix rows, then the table rows with empty
+  /// slots at -infinity. The prefix rows near the largest logit are exact;
+  /// the rest come from DeviceModel::draft_sketch() when the head has one.
   bool DraftLogits(const Session& session, const float* x, float* logits,
-                   bool sketch, std::string* error_msg) const;
+                   std::string* error_msg) const;
+  /// The tokens of the session's small draft head rows.
+  [[nodiscard]] DraftIds DraftRows(const Session& draft) const noexcept;
   /// Selects the greedy token or compact candidates from MTP draft logits.
   /// With `draft`, the logits come from that session's small head and the
   /// returned IDs are remapped to token IDs.
@@ -1236,8 +1295,9 @@ private:
                    bool embeddings_ready = false,
                    float* shared_logits = nullptr) const;
   /// Trunk layer `il`'s mixer input: the residual mixed into s_.mixed.
+  /// `sparse`: the pass's attention layers select their key blocks.
   bool MixerInput(const DeviceLayer& l, std::uint32_t il, std::uint32_t rows,
-                  bool normed, std::string* error_msg) const;
+                  bool normed, bool sparse, std::string* error_msg) const;
   /// The layer from its mixer's output to its MoE output, both in
   /// s_.block_out. `defer_epilogue` lets a decode pass leave the MoE epilogue
   /// to the combine that follows.
@@ -1473,6 +1533,10 @@ private:
   /// The stream kernels are queued on. Overlapped work swaps in side_stream_
   /// for its launches and joins back through side_done_ (JoinSide).
   mutable hipStream_t stream_{nullptr};
+  /// Work beside the main stream: the shared expert and the weight prefetch.
+  /// They share one stream because `gufo serve llm` runs on two hardware
+  /// queues; with a third stream a decode graph's branches collide on them
+  /// and the prefetch waits for the kernels it should run beside.
   hipStream_t side_stream_{nullptr};
   hipEvent_t side_start_{nullptr};
   hipEvent_t side_done_{nullptr};
@@ -1484,13 +1548,11 @@ private:
   mutable bool side_pending_{false};  ///< side_done_ not yet waited on
   /// The weights the kernel after the next fused decode mixer reads.
   mutable const DeviceTensor* mix_next_{nullptr};
-  /// Decode weight prefetch (Prefetch): a read-only side stream that warms
-  /// the last-level cache with the weights a later kernel of the pass reads,
-  /// while short latency-bound kernels leave DRAM idle.
-  hipStream_t prefetch_stream_{nullptr};
+  /// Decode weight prefetch (Prefetch): read-only side stream launches that
+  /// warm the last-level cache with the weights a later kernel of the pass
+  /// reads, while short latency-bound kernels leave DRAM idle.
   hipEvent_t prefetch_fork_{nullptr};
   /// The next decode step's first weights, read while the host samples.
-  hipStream_t step_stream_{nullptr};
   hipEvent_t step_fork_{nullptr};
   mutable bool step_prefetch_{false};
   hipEvent_t prefetch_done_{nullptr};
@@ -1502,9 +1564,8 @@ private:
   [[nodiscard]] bool MaterializeGdnOn(const Session& session,
                                       std::string* error_msg, bool chain,
                                       hipStream_t stream) const;
-  /// Enabled with decode_overlap_ at creation; Run can suppress weight
-  /// prefetch for one pass without serializing the shared expert.
-  mutable bool decode_prefetch_{false};
+  /// Enabled with decode_overlap_ at creation.
+  bool decode_prefetch_{false};
   /// Whether 1-8-row decode passes overlap the shared expert and, for
   /// eligible sparse layers, QKV with the indexer. The cost of the two
   /// cross-stream dependencies per fork depends on the runtime. On Linux/ROCm
@@ -1612,12 +1673,10 @@ private:
     float* mtp_eproj;
     float* mtp_res;
     ArgmaxCandidate* mtp_argmax;
-    std::int32_t* mtp_token;
     /// Expert IDs (all zero) of the Q4_K draft head's rows.
     std::int32_t* draft_head_ids;
     std::uint32_t* mtp_ids;
     std::uint32_t* mtp_scratch_ids;
-    float* mtp_scores;
   };
   mutable Scratch s_{};
   /// Carves the buffers with a row per pass token for `rows` rows with

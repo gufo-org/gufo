@@ -35,8 +35,7 @@ void mul_mat_vec_q8p_dispatch(const void* weights, const block_q8_1* input,
 // hold 2 + this many words.
 constexpr int kMmvqSketchMaxRows = 8;
 
-// mul_mat_vec_q4k_sketch_dispatch for 1..kMmvqSketchMaxRows rows at K = 2048:
-// each row's logits equal its one-row launch's. counters[2 + t] holds row t's
+// mul_mat_vec_q4k_sketch_dispatch for 1..kMmvqSketchMaxRows rows: each row's logits equal its one-row launch's. counters[2 + t] holds row t's
 // largest sketch logit during the launch, counters[1] the exit count.
 void mul_mat_vec_q4k_sketch_rows_dispatch(
     const void* codes, const void* scales, const float* row_scales,

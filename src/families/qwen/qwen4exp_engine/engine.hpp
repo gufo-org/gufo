@@ -21,7 +21,9 @@
 #include "src/families/qwen/draft_vocab/draft_vocab.hpp"
 #include "src/families/qwen/qwen4exp_engine/dflash2.hpp"
 #include "src/families/qwen/qwen4exp_engine/dflash2_policy.hpp"
+#include "src/families/qwen/qwen4exp_engine/mask_builder.hpp"
 #include "src/families/qwen/qwen4exp_engine/mtp_policy.hpp"
+#include "src/families/qwen/qwen4exp_engine/screened_row.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
 #include "src/families/qwen/qwen4exp_model/ngram.hpp"
@@ -267,6 +269,7 @@ private:
   std::unique_ptr<rocm::Executor> executor_;
   std::shared_ptr<qwen::vision::Encoder> vision_;
   MtpBatchController batch_policy_;
+  MaskBuilder mask_builder_;
   /// MTP drafts may use the small head (draft_vocab.hpp).
   bool draft_subset_{false};
   /// Special tokens at the start of every session's draft table.
@@ -354,6 +357,12 @@ public:
       std::string* error_msg = nullptr, double* capture_ms = nullptr);
   [[nodiscard]] bool Evaluate(std::int32_t token,
                               std::string* error_msg = nullptr);
+  /// Announces that the caller evaluates `token` next and selects from its
+  /// row with `sampler` once that has accepted it: the pass may then screen
+  /// the output head. Select() reads such a row; Logits() still returns the
+  /// full one.
+  void ExpectSelection(const sampling::SamplerState& sampler,
+                       std::int32_t token);
   struct DecodeResult {
     std::vector<std::int32_t> tokens;
     bool stop{false};
@@ -428,6 +437,9 @@ public:
     return valid_ && CompleteLogits(nullptr) ? std::span<const float>(logits_)
                                              : std::span<const float>{};
   }
+  /// `sampler`'s next token from the frontier's logits, or from its screened
+  /// row when that decides it. Throws without logits.
+  [[nodiscard]] std::int32_t Select(sampling::SamplerState& sampler) const;
   [[nodiscard]] std::uint32_t Position() const noexcept;
   [[nodiscard]] std::uint32_t ContextSize() const noexcept;
   [[nodiscard]] std::span<const std::int32_t> Tokens() const noexcept {
@@ -560,6 +572,10 @@ private:
                      std::optional<std::uint32_t> batch_drafts = {},
                      std::uint32_t occupancy = 1);
   static void AppendDraft(PendingDecode& pending);
+  /// Whether the chain ends before its next neural proposal. Decided before
+  /// the proposal is drawn: a sampled chain's length may depend only on the
+  /// tokens already in it.
+  static bool SkipsDraft(PendingDecode& pending);
   /// Whether the chain ends after its latest neural proposal.
   static bool GateStops(const PendingDecode& pending);
   /// Appends copies within the prepared budget, stopping at EOG when enabled.
@@ -567,11 +583,12 @@ private:
   bool AppendLookup(PendingDecode& pending, bool stop_at_eos,
                     std::size_t minimum = 1, bool require_resume = false,
                     bool long_match = false);
+  static void AppendCopied(PendingDecode& pending, std::int32_t token);
   /// A copy from view_tokens_ (ExtendLineView) starting at `start`.
   bool AppendViewLookup(PendingDecode& pending, std::size_t start,
                         bool stop_at_eos, std::size_t minimum);
-  /// A greedy drafterless step: verifies the grammar's forced tokens after
-  /// the anchor, at most `cap` rows in all.
+  /// A step without drafts: verifies the grammar's forced tokens after the
+  /// anchor, at most `cap` rows in all.
   void AppendForcedSpan(PendingDecode& pending,
                         const sampling::SamplerState& sampler, bool stop_at_eos,
                         std::size_t cap);
@@ -610,19 +627,43 @@ private:
   std::optional<std::int32_t> frontier_argmax_;
   [[nodiscard]] float* MutableLogits() noexcept;
 
-  /// A decode step may leave the frontier's logits screened
-  /// (rocm::Executor::Forward's screen_top): logits_screened_ names that
-  /// pass, logits_screened_row_ its row, logits_screened_top_ the widest
-  /// selection they serve and logits_screened_exact_ the penalized tokens
-  /// they hold, and CompleteLogits() makes them full, also for
-  /// const readers. MutableLogits() resets logits_screened_ to 0.
+  /// A decode step may screen the frontier's logits (rocm::Executor::Forward's
+  /// `screen`): logits_screened_ then names that pass and logits_screened_row_
+  /// its row, which screened_row_ holds in place of logits_.
+  /// CompleteLogits() reads the full row, also for const readers.
+  /// MutableLogits() resets logits_screened_ to 0.
   mutable std::uint64_t logits_screened_{0};
   std::uint32_t logits_screened_row_{0};
-  std::uint32_t logits_screened_top_{0};
-  std::vector<std::int32_t> logits_screened_exact_;  ///< its exact tokens
-  /// The screened logits_ serve `sampler`'s selection.
-  [[nodiscard]] bool ScreenedLogitsServe(
-      const sampling::SamplerState& sampler) const;
+  ScreenedRow screened_row_;
+  /// This session's row `row` of `pass` (0: not screened), `offset` rows into
+  /// a batch, becomes the frontier.
+  void KeepScreenedRow(std::uint64_t pass, std::uint32_t row,
+                       std::uint32_t offset = 0);
+  /// `select`'s choice from `screened`, row `row` of screened pass `pass`, or
+  /// from the logits of the tokens the grammar allows; nullopt when only the
+  /// full row decides.
+  template<typename T>
+  [[nodiscard]] std::optional<T> DecideScreened(
+      std::optional<T> (*select)(const sampling::SamplerState&,
+                                 const ScreenedRow&),
+      const sampling::SamplerState& sampler, const ScreenedRow& screened,
+      std::uint64_t pass, std::uint32_t row) const;
+  /// Select()'s token when the frontier is a screened row that decides it.
+  [[nodiscard]] std::optional<std::int32_t> SelectScreened(
+      sampling::SamplerState& sampler) const;
+  /// The token SamplerState::Sample returns for the full row, with its draw,
+  /// when `screened` decides it (DecideScreened).
+  [[nodiscard]] std::optional<sampling::TokenId> DrawScreened(
+      sampling::SamplerState& sampler, const ScreenedRow& screened,
+      std::uint64_t pass, std::uint32_t row) const;
+  /// The screen plan of the rows after each token of `chain` (PlanScreen);
+  /// starts building the grammar masks it lacks.
+  [[nodiscard]] std::optional<ScreenPlan> PlanSelections(
+      const sampling::SamplerState& sampler,
+      std::span<const std::int32_t> chain);
+  std::shared_future<void> masks_built_;  ///< those masks
+  /// ExpectSelection's plan for the next evaluated token.
+  std::optional<ScreenPlan> expected_selection_;
   /// Replaces a screened logits_ row with the full head's; true when it is
   /// full.
   [[nodiscard]] bool CompleteLogits(std::string* error_msg) const;
@@ -664,10 +705,13 @@ private:
   std::uint32_t copy_rows_{0};
   /// Whole copies accepted in a row at copy_rows_ (two widen it).
   std::uint32_t copy_streak_{0};
-  /// DFlash2: the request's recent share of accepted copied tokens (decayed
-  /// per copy). Below one half, a new copy source must match as long as a
-  /// sampled one before it replaces the drafter's proposal.
+  /// The request's recent share of accepted copied tokens (decayed per copy).
+  /// Below one half, a new copy source no longer replaces a sampled request's
+  /// neural proposal, and with DFlash2 a greedy one's only at the length a
+  /// sampled one needs.
   float copy_trust_{1.0F};
+  /// The request has verified a copy.
+  bool copied_{false};
   SpeculativeStats stats_;
   std::shared_ptr<const qwen::vision::Prompt> image_prompt_;
   [[nodiscard]] std::span<const std::uint8_t> ImageIdentity(

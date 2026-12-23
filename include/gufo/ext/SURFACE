@@ -145,10 +145,12 @@ src/families/qwen/npu/qwen3_prefill.hpp
 src/families/qwen/qwen4exp_engine/dflash2.hpp
 src/families/qwen/qwen4exp_engine/dflash2_policy.hpp
 src/families/qwen/qwen4exp_engine/engine.hpp
+src/families/qwen/qwen4exp_engine/mask_builder.hpp
 src/families/qwen/qwen4exp_engine/mtp_costs.hpp
 src/families/qwen/qwen4exp_engine/mtp_policy.hpp
 src/families/qwen/qwen4exp_engine/primitives.hpp
 src/families/qwen/qwen4exp_engine/runner.hpp
+src/families/qwen/qwen4exp_engine/screened_row.hpp
 src/families/qwen/qwen4exp_engine/stages.hpp
 src/families/qwen/qwen4exp_engine/weight_source.hpp
 src/families/qwen/qwen4exp_kernels/hc_mix.hpp

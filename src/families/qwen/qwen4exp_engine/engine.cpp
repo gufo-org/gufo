@@ -12,6 +12,7 @@
 #include <numeric>
 #include <optional>
 #include <type_traits>
+#include <utility>
 
 #include "src/families/qwen/draft_vocab/draft_vocab.hpp"
 #include "src/families/qwen/qwen4exp_engine/distributed/tp_partition.hpp"
@@ -296,15 +297,14 @@ std::shared_ptr<Model> Model::Load(
       m->draft_subset_ = true;
     }
   }
-  // Speculative decode steps (Session::DecodeStep, which serving runs only
-  // with a drafter) screen the output head for greedy and top-k selections
-  // (Executor::Forward's screen_top): its planar layout, in its own bytes.
+  // Decode steps (Session::DecodeStep, and Evaluate after ExpectSelection)
+  // screen the output head for greedy and top-k selections
+  // (Executor::Forward's `screen`): its planar layout, in its own bytes.
   // The conversion follows every load-time copy of its rows (draft tables,
   // the drafter's Q2_K head); the drafter rescores the planar rows.
   std::string planar_error;
-  const bool planar_head = (m->device_->has_mtp() || dflash) &&
-                           m->builtin_traversal_ &&
-                           m->device_->PlanarHeadEligible(&planar_error);
+  const bool planar_head =
+      m->builtin_traversal_ && m->device_->PlanarHeadEligible(&planar_error);
   if (!planar_error.empty()) {
     AssignError(error_msg, planar_error);
     return nullptr;
@@ -670,6 +670,7 @@ void Session::ResetDraftPolicy() {
   copy_rows_ = 0;
   copy_streak_ = 0;
   copy_trust_ = 1.0F;
+  copied_ = false;
   // Sampled widths learn within the request only: a seeded request replays
   // the same widths, and so the same text, whatever ran before it.
   ResetSampledDraftPolicy();
@@ -944,10 +945,13 @@ bool Session::Feed(std::span<const std::int32_t> tokens, std::string* error_msg,
         rest.size()));
     if (D2Enabled())
       exec.ClearDflashFeatures(prefill);
+    // Only a decoded token's row feeds an announced selection.
+    const auto screen =
+        prefill ? std::nullopt : std::exchange(expected_selection_, {});
     if (!exec.Forward(*session_, chunk_rows, 1, MutableLogits(), mode,
-                      error_msg, views, next)) {
+                      error_msg, views, next, screen ? &*screen : nullptr))
       return false;
-    }
+    KeepScreenedRow(exec.ScreenedPass(*session_), 0);
     for (auto* view : views)
       D2CheckpointWindow(*view, tokens_.size());
     // The checkpoints' consumers read (and release) their storage beside
@@ -1092,6 +1096,7 @@ bool Session::SyncImpl(
   copy_rows_ = 0;
   copy_streak_ = 0;
   copy_trust_ = 1.0F;
+  copied_ = false;
   ResetSampledDraftPolicy();
   if (!valid_)
     Reset();
@@ -1135,73 +1140,10 @@ bool Session::Evaluate(std::int32_t token, std::string* error_msg) {
   return ok;
 }
 
-namespace {
-/// How many of each logit row's largest unpenalized entries the request's
-/// selection reads (rocm::Executor::Forward's screen_top), besides its
-/// penalized tokens (ScreenExact), or 0 when it reads more: 1 for a greedy
-/// argmax; top-k sampling reads its candidates (row.rs collect), never the
-/// rest of the row. Forced tokens (a reasoning budget) read no logits.
-std::uint32_t ScreenTop(const sampling::SamplerState& sampler) {
-  const auto& config = sampler.config();
-  if (config.constraint || config.logprobs)
-    return 0;
-  if (config.temperature == 0.0F)
-    return 1;
-  if (config.top_k <= 0)
-    return 0;
-  const auto top =
-      std::max<std::size_t>(static_cast<std::size_t>(config.top_k),
-                            std::max<std::size_t>(config.min_keep, 1));
-  return top <= rocm::Executor::kMaxScreenTop ? static_cast<std::uint32_t>(top)
-                                              : 0;
-}
-
-/// The tokens a step's selections may penalize, ascending: the sampler's,
-/// and the step's chain, which its later rows accept first.
-std::vector<std::int32_t> ScreenExact(const sampling::SamplerState& sampler,
-                                      std::span<const std::int32_t> chain) {
-  std::vector<std::int32_t> tokens;
-  if (!sampler.config().penalties_enabled())
-    return tokens;
-  tokens.reserve(sampler.penalties().size() + chain.size());
-  for (const auto& penalty : sampler.penalties())
-    tokens.push_back(static_cast<std::int32_t>(penalty.token));
-  tokens.insert(tokens.end(), chain.begin(), chain.end());
-  std::ranges::sort(tokens);
-  tokens.erase(std::unique(tokens.begin(), tokens.end()), tokens.end());
-  return tokens;
-}
-}  // namespace
-
-bool Session::ScreenedLogitsServe(const sampling::SamplerState& sampler) const {
-  const auto top = ScreenTop(sampler);
-  if (top == 0 || top > logits_screened_top_)
-    return false;
-  if (!sampler.config().penalties_enabled())
-    return true;
-  return std::ranges::all_of(sampler.penalties(), [&](const auto& penalty) {
-    return std::ranges::binary_search(logits_screened_exact_,
-                                      static_cast<std::int32_t>(penalty.token));
-  });
-}
-
-bool Session::CompleteLogits(std::string* error_msg) const {
-  if (logits_screened_ == 0)
-    return true;
-  if (!model_->executor_->FullHeadRow(*session_, logits_screened_,
-                                      logits_screened_row_, logits_, error_msg))
-    return false;
-  logits_screened_ = 0;
-  return true;
-}
-
 struct Session::PendingDecode {
   std::vector<std::int32_t> chain;
-  /// The step's target pass was screened (rocm::Executor::ScreenedPass),
-  /// for selections of at most screened_top entries.
+  /// The step's target pass was screened (rocm::Executor::ScreenedPass).
   std::uint64_t screened_pass{0};
-  std::uint32_t screened_top{0};
-  std::vector<std::int32_t> screened_exact;  ///< and their penalized tokens
   /// This chain's rows of a batch's greedy predictions
   /// (Executor::BatchGreedyPredictions), or null.
   const rocm::ArgmaxCandidate* batch_predictions{nullptr};
@@ -1219,6 +1161,11 @@ struct Session::PendingDecode {
   /// Greedy and decoding alone (the gate is kMtpAloneGateProbability).
   bool alone{false};
   float draft_confidence{1.0F};
+  /// The model's survival fit when it replaces the gates, and the chain's
+  /// reach under it.
+  const MtpSurvival* survival{nullptr};
+  bool batched{false};  ///< priced beside other requests
+  float reach{1.0F};
   std::optional<sampling::SamplerState> draft_sampler;
   std::uint64_t draft_rng{0};
   MtpCandidateLogits candidates;
@@ -1244,6 +1191,11 @@ struct Session::PendingDecode {
   /// the index in view_tokens_.
   std::size_t lookup_start{0};
   bool lookup_view{false};
+  /// The step may copy numbered prompt lines without their numbers.
+  bool view{false};
+  /// A sampled request whose copies have mostly been kept matches new
+  /// sources as a greedy one does.
+  bool copying{false};
   /// Identical copy budget in isolated and batched execution; zero on the
   /// request's first speculative step.
   std::size_t lookup_cap{0};
@@ -1260,9 +1212,26 @@ struct Session::PendingDecode {
   std::uint32_t batch_offset{0};
 };
 
+bool Session::SkipsDraft(PendingDecode& pending) {
+  if (pending.survival == nullptr)
+    return false;
+  const bool first = pending.chain.size() == 1;
+  pending.reach *= MtpSurvivalProbability(
+      *pending.survival,
+      pending.sampled ? MtpHeadConfidence(pending.candidates)
+                      : pending.draft_confidence,
+      first);
+  return !first &&
+         pending.reach < (pending.batched ? pending.survival->batch_verify
+                                          : pending.survival->verify);
+}
+
 bool Session::GateStops(const PendingDecode& pending) {
   if (!pending.gated)
     return false;
+  if (pending.survival != nullptr)
+    return pending.reach < (pending.batched ? pending.survival->batch_draft
+                                            : pending.survival->draft);
   return pending.sampled
              ? pending.proposals.back().probability < kMtpSampledGateProbability
              : pending.draft_confidence < pending.gate;
@@ -1309,6 +1278,21 @@ std::size_t Session::SampledLookupSourceEnd() {
   return request_start;
 }
 
+void Session::AppendCopied(PendingDecode& pending, std::int32_t token) {
+  pending.chain.push_back(token);
+  if (!pending.sampled)
+    return;
+  // A point-mass proposal: accepted with the target's p(token), and a
+  // rejection resamples from the target with the token removed.
+  MtpProposal proposal;
+  proposal.ids[0] = static_cast<sampling::TokenId>(token);
+  proposal.probabilities[0] = 1.0F;
+  proposal.size = 1;
+  proposal.token = proposal.ids[0];
+  proposal.probability = 1.0F;
+  pending.proposals.push_back(proposal);
+}
+
 bool Session::AppendLookup(PendingDecode& pending, bool stop_at_eos,
                            std::size_t minimum, bool require_resume,
                            bool long_match) {
@@ -1319,22 +1303,20 @@ bool Session::AppendLookup(PendingDecode& pending, bool stop_at_eos,
   if (stop_at_eos && model_->IsStopToken(pending.chain.back())) {
     return false;
   }
-  auto match = lookup_.Find(tokens_, pending.chain,
-                            pending.sampled || long_match
-                                ? speculative::PromptLookup<>::kSampledMinMatch
-                                : speculative::PromptLookup<>::kMinMatch,
-                            require_resume);
+  const std::size_t shortest =
+      long_match || (pending.sampled && !pending.copying)
+          ? speculative::PromptLookup<>::kSampledMinMatch
+          : speculative::PromptLookup<>::kMinMatch;
+  auto match = lookup_.Find(tokens_, pending.chain, shortest, require_resume);
   // A greedy copy of numbered prompt lines finds them without their numbers;
   // the longer match wins. Before any neural draft (chain = anchor), a view
   // copy only resumes one: a diff copying numbered lines marks each line,
   // and a fresh view match there displaced better MTP drafts.
   bool view = false;
-  if (!pending.sampled && !view_tokens_.empty()) {
+  if (pending.view && !view_tokens_.empty()) {
     const auto viewed = view_lookup_.FindIn(
         std::span<const std::int32_t>(view_tokens_), tokens_, pending.chain,
-        long_match ? speculative::PromptLookup<>::kSampledMinMatch
-                   : speculative::PromptLookup<>::kMinMatch,
-        [](std::size_t) { return true; },
+        shortest, [](std::size_t) { return true; },
         require_resume || pending.chain.size() == 1);
     if (viewed.length > match.length) {
       match = viewed;
@@ -1378,18 +1360,7 @@ bool Session::AppendLookup(PendingDecode& pending, bool stop_at_eos,
     const std::int32_t token =
         splice ? spliced[count]
                : (at < history ? tokens_[at] : pending.chain[at - history]);
-    pending.chain.push_back(token);
-    if (pending.sampled) {
-      // A point-mass proposal: accepted with the target's p(token), and a
-      // rejection resamples from the target with the token removed.
-      MtpProposal proposal;
-      proposal.ids[0] = static_cast<sampling::TokenId>(token);
-      proposal.probabilities[0] = 1.0F;
-      proposal.size = 1;
-      proposal.token = proposal.ids[0];
-      proposal.probability = 1.0F;
-      pending.proposals.push_back(proposal);
-    }
+    AppendCopied(pending, token);
     if (stop_at_eos && model_->IsStopToken(token)) {
       ++count;
       break;
@@ -1415,7 +1386,7 @@ bool Session::AppendViewLookup(PendingDecode& pending, std::size_t start,
   std::size_t count = 0;
   while (count < available) {
     const std::int32_t token = view_tokens_[start + count++];
-    pending.chain.push_back(token);
+    AppendCopied(pending, token);
     if (stop_at_eos && model_->IsStopToken(token))
       break;
   }
@@ -1494,15 +1465,14 @@ void Session::AppendForcedSpan(PendingDecode& pending,
                                bool stop_at_eos, std::size_t cap) {
   // A step without drafts (an autoregressive session, or MTP backing off)
   // still verifies the grammar's forced tokens after the anchor in the same
-  // pass. Greedy verification takes the target's own choice at every row,
-  // so the kept tokens are those one-token steps would select; a sampled
-  // request keeps its one-token steps and their draws.
-  // PrepareDecode set the level for one row past a one-row pass (cap 1):
-  // the forced rows stop where one-token decode would take another level.
-  if (!MtpEnabled() && !D2Enabled())
-    cap = model_->executor_->YarnLevelRows(pending.base + 2, cap);
+  // pass. Verification makes the choice of a one-token step at every row, a
+  // sampled request's with the draw that step would make, and undoes a draw
+  // that ends the span: the reply is that of one-token steps, bit for bit.
+  // A sampled request with a drafter drafts these tokens in its own cycles,
+  // and one that reports log probabilities keeps one-token steps.
   if (cap < 2 || !sampler.HasConstraint() ||
-      sampler.config().uses_random_sampling()) {
+      (sampler.config().uses_random_sampling() &&
+       (MtpEnabled() || D2Enabled() || sampler.config().logprobs))) {
     return;
   }
   pending.grammar_cap = cap;
@@ -1788,15 +1758,19 @@ void Session::D2ProposeBatch(std::span<const DecodeRequest> requests,
                            std::span(rq).subspan(first, n - first));
   for (int g = 0; g < n; ++g)
     ConstrainDflash2Drafts(rq[g], *requests[who[g]].sampler);
-  // A sampled session's width depends on its own drafts alone, as when it
-  // decodes alone: a seeded request then replays the same text in any batch.
-  // Its rows are fixed rows of the greedy sessions' joint widths.
-  std::array<int, Dflash2::kMaxSessions> widths{}, greedy{};
+  // A seeded session's width depends on its own drafts alone, as when it
+  // decodes alone: it then replays the same text in any batch. Its rows are
+  // fixed rows of the other sessions' joint widths. Without a seed a sampled
+  // session is planned jointly too: priced as if it decoded alone, a draft
+  // costs a batch about twice what it returns at the margin.
+  std::array<int, Dflash2::kMaxSessions> widths{}, shared{};
   int joint = 0;
+  bool draws = false;
   for (int g = 0; g < n; ++g) {
     const auto& p = pending[who[g]];
-    if (!p.sampled) {
-      greedy[joint++] = g;
+    if (!p.sampled || requests[who[g]].sampler->config().seed < 0) {
+      draws |= p.sampled;
+      shared[joint++] = g;
       continue;
     }
     // The rule it takes alone, with its own calibration and rate.
@@ -1817,33 +1791,37 @@ void Session::D2ProposeBatch(std::span<const DecodeRequest> requests,
         leader{}, slot{};
     std::array<const Dflash2Calibration*, Dflash2::kMaxSessions> cal{};
     const auto session_of = [&](int j) -> const Session& {
-      return *requests[who[greedy[j]]].session;
+      return *requests[who[shared[j]]].session;
     };
     const int planned = GroupDflash2Copies(
         joint,
         [&](int a, int b) {
           const auto &x = session_of(a), &y = session_of(b);
-          return SameDflash2Drafts(rq[greedy[a]], rq[greedy[b]]) &&
+          return !pending[who[shared[a]]].sampled &&
+                 !pending[who[shared[b]]].sampled &&
+                 SameDflash2Drafts(rq[shared[a]], rq[shared[b]]) &&
                  std::ranges::equal(x.LoraIdentity(), y.LoraIdentity()) &&
                  std::ranges::equal(x.tokens_, y.tokens_);
         },
         leader.data(), slot.data(), copies.data());
     std::uint32_t context = 0;
     for (int j = 0; j < joint; ++j)
-      context = std::max<std::uint32_t>(context, pending[who[greedy[j]]].base);
+      context = std::max<std::uint32_t>(context, pending[who[shared[j]]].base);
     for (int k = 0; k < planned; ++k) {
-      const int g = greedy[leader[k]];
+      const int g = shared[leader[k]];
       conf[k] = rq[g].top.data();
       count[k] = rq[g].n;
-      cal[k] = &requests[who[g]].session->D2Calibration();
+      auto& own = *requests[who[g]].session;
+      cal[k] =
+          pending[who[g]].sampled ? &own.d2_cal_sampled_ : &own.D2Calibration();
     }
-    const Dflash2Costs& costs = requests[who[greedy[0]]].session->d2_costs_;
+    const Dflash2Costs& costs = requests[who[shared[0]]].session->d2_costs_;
     ChooseDflash2BatchWidths(planned, conf.data(), count.data(), cal.data(),
-                             costs, context, costs.Draft(n), true,
+                             costs, context, costs.Draft(n), !draws,
                              joint_widths.data(), fixed_rows, fixed_sessions,
                              copies.data());
     for (int j = 0; j < joint; ++j)
-      widths[greedy[j]] = joint_widths[slot[j]];
+      widths[shared[j]] = joint_widths[slot[j]];
   }
   for (int g = 0; g < n; ++g) {
     auto& session = *requests[who[g]].session;
@@ -1876,11 +1854,17 @@ bool Session::PrepareDecode(const DecodeRequest& request,
   };
   rocm::Executor& exec = *model_->executor_;
   const std::size_t room = ContextSize() - tokens_.size();
-  const std::size_t cap =
-      std::min<std::size_t>({max_tokens, room, exec.max_speculative()});
+  // Every row of a pass keeps the YaRN level that one-token decode gives it,
+  // so the pass ends where the next row takes another level. The text then
+  // does not depend on how many rows a cycle verifies.
+  const auto level_rows = [&](std::size_t rows) {
+    return exec.YarnLevelRows(tokens_.size() + 1, rows);
+  };
+  const std::size_t cap = level_rows(
+      std::min<std::size_t>({max_tokens, room, exec.max_speculative()}));
   if (exec.DynamicYarn() &&
-      !exec.SetYarnFactor(
-          *session_, exec.YarnLevelFor(tokens_.size() + cap + 1), error_msg)) {
+      !exec.SetYarnFactor(*session_, exec.YarnLevelFor(tokens_.size() + 1),
+                          error_msg)) {
     return false;
   }
   // Head eligibility is speculative::DraftSubsetAllowed. Sampled cohorts are
@@ -1923,16 +1907,16 @@ bool Session::PrepareDecode(const DecodeRequest& request,
     result->stop = true;
     return true;
   }
-  // A screened frontier serves only a selection as narrow as its own.
-  if (logits_screened_ != 0 && !ScreenedLogitsServe(sampler) &&
-      !CompleteLogits(error_msg))
-    return false;
   const bool reuse = frontier_argmax_ &&
                      sampler.config().can_use_unmodified_argmax() &&
                      !sampler.SaveDrawState().pending;
-  const auto anchor = reuse
-                          ? *frontier_argmax_
-                          : static_cast<std::int32_t>(sampler.Sample(logits_));
+  auto selected = reuse ? frontier_argmax_ : SelectScreened(sampler);
+  if (!selected) {
+    if (!CompleteLogits(error_msg))
+      return false;
+    selected = static_cast<std::int32_t>(sampler.Sample(logits_));
+  }
+  const auto anchor = *selected;
   auto anchor_logprobs =
       sampling::CollectLogprobs(logits_, anchor, sampler.config().logprobs);
   if (is_stop(anchor)) {
@@ -1953,9 +1937,9 @@ bool Session::PrepareDecode(const DecodeRequest& request,
     // chose no drafts. A request without a plan, alone or beside a sampled
     // peer, may still verify forced tokens, within max_speculative with MTP.
     if (!batch_drafts)
-      AppendForcedSpan(
-          *pending, sampler, stop_at_eos,
-          std::min<std::size_t>({max_tokens, room, exec.max_verify()}));
+      AppendForcedSpan(*pending, sampler, stop_at_eos,
+                       level_rows(std::min<std::size_t>(
+                           {max_tokens, room, exec.max_verify()})));
     return true;
   }
 
@@ -1975,15 +1959,21 @@ bool Session::PrepareDecode(const DecodeRequest& request,
   pending->width = width;
   pending->gated = true;
   pending->alone = !sampled && !batch_drafts && occupancy <= 1;
-  // YaRN chooses a rotation per pass. Even earlier width decisions can
-  // move a retained row across a level change, so keep the original policy
-  // for the whole scaled session, including its initial native positions.
-  if (pending->alone && session_->pinned_frontier_ && !exec.DynamicYarn() &&
-      !request.drafts && !sampler.HasConstraint() &&
-      sampler.config().can_use_unmodified_argmax())
+  if (pending->alone && session_->pinned_frontier_ && !request.drafts &&
+      !sampler.HasConstraint() && sampler.config().can_use_unmodified_argmax())
     pending->backoff_mode = MtpBackoff::kSoloGreedy;
   pending->gate =
       pending->alone ? kMtpAloneGateProbability : kMtpGateProbability;
+  // A seeded request stops by the same rule in any batch.
+  if (!d2 && (sampled || pending->alone)) {
+    pending->survival = model_->traits().mtp_survival();
+    pending->batched = occupancy > 1 && sampler.config().seed < 0;
+    const auto priced = pending->policy_concurrency != 0
+                            ? pending->policy_concurrency
+                            : model_->DecodeConcurrency();
+    if (pending->survival != nullptr && priced <= 1)
+      pending->backoff_mode = MtpBackoff::kPatient;
+  }
   pending->base = base;
   pending->grammar_cap = cap;
   pending->speculative = true;
@@ -2016,9 +2006,14 @@ bool Session::PrepareDecode(const DecodeRequest& request,
       } else {
         lookup_.Extend(tokens_, true);
       }
+      // What earlier requests left scanned must not change a seeded one.
+      pending->view = sampler.config().seed < 0;
+      if (pending->view)
+        ExtendLineView();
     } else {
       lookup_.Extend(tokens_, false);
       ExtendLineView();
+      pending->view = true;
     }
   }
   // A session decoding alone may verify a copy wider than the MTP
@@ -2033,21 +2028,21 @@ bool Session::PrepareDecode(const DecodeRequest& request,
                                       sampler, exec.max_copy_rows())));
   const std::size_t wide_rows =
       pending->wide
-          ? std::min<std::size_t>(
+          ? level_rows(std::min<std::size_t>(
                 {max_tokens, room, exec.max_copy_rows(),
-                 std::max<std::size_t>(copy_rows_, exec.max_speculative())})
+                 std::max<std::size_t>(copy_rows_, exec.max_speculative())}))
           : 0;
   if (wide_rows > pending->lookup_cap)
     pending->lookup_cap = wide_rows;
-  // A sampled copy can skip the neural head only after an accepted copy
-  // established its source and a full sampled match still holds. New or
-  // short matches retain the neural proposal: replacing it based only on
-  // shared syntax previously regressed an identical Pi code write by 9%.
-  // DFlash2's drafts are cheap and good: once the request's copies mostly
-  // fail (copy_trust_), a new 12..23-token match no longer displaces them
-  // (thinking-heavy copy prompts +5.5%; resumed copies keep their rule).
-  if (AppendLookup(*pending, stop_at_eos, 3, sampled,
-                   d2 && copy_trust_ < 0.5F)) {
+  // A sampled copy replaces the neural proposal at a long match, and once the
+  // request has kept most of its copies, where a greedy one does. After copies
+  // that mostly failed (copy_trust_) it only continues an established one, and
+  // with DFlash2, whose drafts are cheap and good, a greedy request needs the
+  // long match too (thinking-heavy copy prompts +5.5%).
+  const bool trusted = copy_trust_ >= 0.5F;
+  pending->copying = copied_ && trusted;
+  if (AppendLookup(*pending, stop_at_eos, 3, sampled && !trusted,
+                   d2 && !trusted)) {
     return defer_head || d2 || DraftCatchUp(anchor, false, error_msg);
   }
   pending->lookup_cap = std::min(pending->lookup_cap, cap);
@@ -2134,6 +2129,12 @@ bool Session::PrepareDecode(const DecodeRequest& request,
           break;
         }
       }
+      if (SkipsDraft(*pending)) {
+        if (sampler.HasConstraint())
+          (void)AppendGrammarDraft(*pending, sampler, stop_at_eos, 1);
+        pending->width = pending->chain.size();
+        break;
+      }
       AppendDraft(*pending);
       if (stop_at_eos && model_->IsStopToken(pending->chain.back())) {
         pending->width = pending->chain.size();
@@ -2195,11 +2196,8 @@ bool Session::FinishDecode(const DecodeRequest& request,
     return request.stop_at_eos && model_->IsStopToken(token);
   };
   if (!pending.speculative) {
-    // The pass downloaded its row into logits_.
-    logits_screened_ = pending.screened_pass;
-    logits_screened_row_ = 0;
-    logits_screened_top_ = pending.screened_top;
-    logits_screened_exact_ = pending.screened_exact;
+    // The pass downloaded its row into logits_, or screened it.
+    KeepScreenedRow(pending.screened_pass, 0, pending.batch_offset);
     draft_length_.ObserveArToken();
     // Account for completed DFlash2 cycles with no verified drafts.
     if (pending.d2_proposed) {
@@ -2214,11 +2212,12 @@ bool Session::FinishDecode(const DecodeRequest& request,
   }
   sampler.Accept(static_cast<sampling::TokenId>(anchor));
   std::array<rocm::ArgmaxCandidate, rocm::Executor::kWideRows - 1> greedy{};
+  const bool screened = pending.screened_pass != 0;
   const bool shared = exec.SharedVerification(*session_);
   const bool next = shared && k <= 3;
   if (gpu_greedy && pending.batch_predictions != nullptr) {
     std::copy_n(pending.batch_predictions, k - 1, greedy.begin());
-  } else if (gpu_greedy &&
+  } else if (gpu_greedy && !screened &&
              !exec.GreedyMtpPredictions(
                  std::span(greedy).first(next ? k : k - 1), sampler,
                  std::span(chain).subspan(1), error_msg, next)) {
@@ -2241,7 +2240,7 @@ bool Session::FinishDecode(const DecodeRequest& request,
   std::array<std::span<const sampling::LogitCandidate>,
              rocm::Executor::kWideRows - 1>
       candidates{};
-  if (gpu_verification && !gpu_greedy) {
+  if (gpu_verification && !gpu_greedy && !screened) {
     // Accepting the anchor may activate a tool grammar, reasoning budget,
     // or exceed the bounded penalty workspace. Keep the complete-row path.
     if (!rocm::Executor::CanCompactMtpVerification(sampler) ||
@@ -2255,6 +2254,17 @@ bool Session::FinishDecode(const DecodeRequest& request,
       return false;
     }
   }
+  // The full logits of row `i` of a screened pass, for a selection its
+  // screened row does not decide.
+  const auto full_row =
+      [&](std::uint32_t i) -> std::optional<std::span<const float>> {
+    if (verify_logits_.size() < vocab)
+      verify_logits_.resize(vocab);
+    const auto row = std::span(verify_logits_).first(vocab);
+    if (!exec.FullHeadRow(*session_, pending.screened_pass, i, row, error_msg))
+      return std::nullopt;
+    return row;
+  };
   if (sampled) {
     // Target rows are evaluated with the draft prefix accepted on a copy.
     auto walk = sampler;
@@ -2262,6 +2272,16 @@ bool Session::FinishDecode(const DecodeRequest& request,
         [&](std::size_t i) -> std::optional<sampling::SamplingDistribution> {
       if (i > 0)
         walk.Accept(static_cast<sampling::TokenId>(chain[i]));
+      if (screened) {
+        const auto index = static_cast<std::uint32_t>(i);
+        if (auto distribution = DecideScreened(
+                ScreenedDistribution, walk,
+                exec.ReadScreenedRow(pending.batch_offset + index),
+                pending.screened_pass, index))
+          return distribution;
+        const auto row = full_row(index);
+        return row ? std::optional(walk.Distribution(*row)) : std::nullopt;
+      }
       if (gpu_verification && !cpu_rows) {
         auto compact =
             walk.TryDistributionFromCandidates(candidates[i], kMtpCandidates);
@@ -2302,6 +2322,30 @@ bool Session::FinishDecode(const DecodeRequest& request,
     }
   }
   while (!sampled && keep < k) {
+    if (screened) {
+      const auto draw = sampler.SaveDrawState();
+      auto token = DrawScreened(
+          sampler, exec.ReadScreenedRow(pending.batch_offset + keep - 1),
+          pending.screened_pass, keep - 1);
+      if (!token) {
+        const auto row = full_row(keep - 1);
+        if (!row)
+          return false;
+        token = sampler.Sample(*row);
+      }
+      if (is_stop(static_cast<std::int32_t>(*token))) {
+        stop_token = static_cast<std::int32_t>(*token);
+        result->stop = true;
+        break;
+      }
+      if (static_cast<std::int32_t>(*token) != chain[keep]) {
+        sampler.RestoreDrawState(draw);  // the next step repeats it
+        break;
+      }
+      sampler.Accept(*token);
+      ++keep;
+      continue;
+    }
     if (gpu_greedy && !cpu_rows) {
       const auto& prediction = greedy[keep - 1];
       if (!std::isfinite(prediction.value)) {
@@ -2360,14 +2404,16 @@ bool Session::FinishDecode(const DecodeRequest& request,
           *stop_token, sampler.config().logprobs);
   }
   D2Commit(false, base, keep, pending.batch_offset);
-  float* row = gpu_verification && !cpu_rows ? MutableLogits() : nullptr;
+  float* row =
+      gpu_verification && !cpu_rows && !screened ? MutableLogits() : nullptr;
   if (!exec.Rollback(*session_, keep, error_msg, shared ? nullptr : row))
     return false;
   if (shared && row)
     logits_ = {row + (keep - 1) * vocab, vocab};
   // Both greedy paths choose the first finite maximum.
-  if (session_->pinned_frontier_ && gpu_greedy && !cpu_rows && !result->stop &&
-      (keep < k || next) && sampler.config().can_use_unmodified_argmax() &&
+  if (session_->pinned_frontier_ && gpu_greedy && !screened && !cpu_rows &&
+      !result->stop && (keep < k || next) &&
+      sampler.config().can_use_unmodified_argmax() &&
       std::isfinite(greedy[keep - 1].value))
     frontier_argmax_ = greedy[keep - 1].index;
   if (pending.d2) {
@@ -2390,20 +2436,11 @@ bool Session::FinishDecode(const DecodeRequest& request,
         .Observe(std::min(keep, 1 + pending.d2_drafts), pending.d2_drafts,
                  base);
   }
-  if (!gpu_verification || cpu_rows) {
+  if (!screened && (!gpu_verification || cpu_rows)) {
     std::copy_n(verify_logits_.data() + (keep - 1) * vocab, vocab,
                 MutableLogits());
   }
-  if (cpu_rows) {
-    // ReadVerificationRows returns full rows.
-    logits_screened_ = 0;
-  } else {
-    // The pass's rows, downloaded by the pass itself or by Rollback.
-    logits_screened_ = pending.screened_pass;
-    logits_screened_row_ = keep - 1;
-    logits_screened_top_ = pending.screened_top;
-    logits_screened_exact_ = pending.screened_exact;
-  }
+  KeepScreenedRow(pending.screened_pass, keep - 1, pending.batch_offset);
   // A drafterless session's base follows its last row, as one-token steps
   // leave it.
   hidden_base_ = MtpEnabled() || D2Enabled() ? base : base + keep - 1;
@@ -2426,6 +2463,7 @@ bool Session::FinishDecode(const DecodeRequest& request,
   if (pending.lookup != 0) {
     (pending.lookup_view ? view_lookup_ : lookup_)
         .Observe(pending.lookup_start, pending.lookup, keep - 1 - mtp_accepted);
+    copied_ = copied_ || mtp_accepted == mtp_drafts;
     if (mtp_accepted == mtp_drafts)  // the copy was reached
       copy_trust_ = 0.7F * copy_trust_ +
                     0.3F * static_cast<float>(keep - 1 - mtp_accepted) /
@@ -2538,13 +2576,11 @@ bool Session::DecodeStep(std::size_t max_tokens,
         !sampler.config().logprobs && !sampler.SaveDrawState().pending &&
         sampler.config().can_use_unmodified_argmax())
       mode = Mode::kVerifyShared;
-    pending.screened_top = ScreenTop(sampler);
-    pending.screened_exact = ScreenExact(sampler, pending.chain);
+    const auto screen = PlanSelections(sampler, pending.chain);
     if (!exec.Forward(*session_, pending.chain, pending.chain.size(), logits,
-                      mode, error_msg, {}, {}, pending.screened_top,
-                      pending.screened_exact))
+                      mode, error_msg, {}, {}, screen ? &*screen : nullptr))
       return false;
-    pending.screened_pass = exec.ScreenedPass();
+    pending.screened_pass = exec.ScreenedPass(*session_);
   }
   const bool ok = FinishDecode(request, pending, error_msg);
   valid_ = ok;
@@ -2645,6 +2681,13 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
           continue;
         }
       }
+      if (SkipsDraft(p)) {
+        if (requests[i].sampler->HasConstraint())
+          (void)session.AppendGrammarDraft(p, *requests[i].sampler,
+                                           requests[i].stop_at_eos, 1);
+        p.width = p.chain.size();
+        continue;
+      }
       AppendDraft(p);
       if (requests[i].stop_at_eos &&
           session.model_->IsStopToken(p.chain.back())) {
@@ -2697,11 +2740,14 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
     }
   }
   std::vector<rocm::Executor::BatchItem> items;
+  std::vector<std::optional<ScreenPlan>> screens(requests.size());
   for (std::size_t i = 0; i < requests.size(); ++i) {
     const auto& r = requests[i];
     if (!r.session->session_->Cancelled() && !pending[i].chain.empty()) {
+      screens[i] = r.session->PlanSelections(*r.sampler, pending[i].chain);
       items.push_back({r.session->session_.get(), pending[i].chain,
-                       pending[i].speculative});
+                       pending[i].speculative,
+                       screens[i] ? &*screens[i] : nullptr});
     }
   }
   if (requests.front().session->D2Enabled())
@@ -2727,7 +2773,9 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
     bool any = false;
     for (std::size_t i = 0; i < requests.size(); ++i)
       any |= batch_greedy(pending[i], requests[i]);
-    if (any && rows <= rocm::kArgmaxParts) {
+    const bool screened =
+        !items.empty() && exec.ScreenedPass(*items.front().session) != 0;
+    if (any && !screened && rows <= rocm::kArgmaxParts) {
       predictions.resize(rows);
       if (!exec.BatchGreedyPredictions(predictions, error_msg))
         return false;
@@ -2767,7 +2815,9 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
       r.outcome->completed = true;
       continue;
     }
-    float* logits = !p.speculative       ? session.MutableLogits()
+    p.screened_pass = exec.ScreenedPass(*session.session_);
+    float* logits = p.screened_pass != 0 ? nullptr
+                    : !p.speculative     ? session.MutableLogits()
                     : p.gpu_verification ? nullptr
                                          : session.verify_logits_.data();
     if (!predictions.empty() && batch_greedy(p, r))
@@ -2819,8 +2869,20 @@ bool Session::EvaluateBatchImpl(std::span<const AdvanceRequest> requests,
   if (requests.front().session->D2Enabled())
     exec.ClearDflashFeatures(false);
   std::vector<rocm::Executor::BatchItem> items;
-  for (const auto& r : requests) {
-    items.push_back({r.session->session_.get(), {&r.token, 1}, false});
+  std::vector<std::optional<ScreenPlan>> screens(requests.size());
+  for (std::size_t i = 0; i < requests.size(); ++i) {
+    auto& session = *requests[i].session;
+    if (exec.DynamicYarn() &&
+        !exec.SetYarnFactor(*session.session_,
+                            exec.YarnLevelFor(session.tokens_.size() + 1),
+                            error_msg)) {
+      return false;
+    }
+    screens[i] = std::exchange(session.expected_selection_, {});
+    items.push_back({session.session_.get(),
+                     {&requests[i].token, 1},
+                     false,
+                     screens[i] ? &*screens[i] : nullptr});
   }
   if (!exec.ForwardBatch(items, error_msg)) {
     return false;
@@ -2833,9 +2895,11 @@ bool Session::EvaluateBatchImpl(std::span<const AdvanceRequest> requests,
       continue;
     }
     try {
-      if (!exec.SelectBatchLogits(i, 1, session.MutableLogits(),
-                                  &outcome.error))
+      const auto screened = exec.ScreenedPass(*session.session_);
+      if (screened == 0 && !exec.SelectBatchLogits(
+                               i, 1, session.MutableLogits(), &outcome.error))
         continue;
+      session.KeepScreenedRow(screened, 0, static_cast<std::uint32_t>(i));
       session.D2Commit(false, session.tokens_.size(), 1,
                        static_cast<std::uint32_t>(i));
       session.hidden_base_ = static_cast<std::uint32_t>(session.tokens_.size());

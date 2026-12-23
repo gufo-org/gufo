@@ -1649,9 +1649,8 @@ void TextRunnerPool::Request::Advance() {
   impl_->state_reusable = true;
 }
 
-bool TextRunnerPool::Request::greedy_constrained() const noexcept {
-  return impl_ && impl_->sampler.HasConstraint() &&
-         !impl_->sampler.config().uses_random_sampling();
+bool TextRunnerPool::Request::constrained() const noexcept {
+  return impl_ && impl_->sampler.HasConstraint();
 }
 
 TextDecodeStep TextRunnerPool::Request::DecodeStep(std::size_t max_tokens) {
