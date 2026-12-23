@@ -5,20 +5,21 @@ Past the repository's 10 GB, GitHub evicts the least recently used entries,
 whatever branch they belong to, and it offers no way to pin one. main's caches
 therefore survive only while the total stays below the limit:
 
-  main's newest entries + one refresh of each + other refs' cap < LIMIT
+  2 x the caps of main's caches + other refs' cap + the Nix actions < LIMIT
 
-  room [MB]  run before each save: print whether it keeps that promise. A
-             save adding an entry that main does not hold yet, or that is not
-             refreshed per run, passes the space it needs
-  seed       start main's workflows that save a cache main lost, for example
-             one unused for 7 days, which GitHub removes at any total
-  report     write main's entries and the total to the job summary
+prune_caches.CAPS holds the caps. The sum is constant, so main can always
+refresh its caches: a refusal lasts only until the next prune.
 
-`room` reserves space for a second copy of every cache that main refreshes, so
-all of main's jobs may pass the check at the same moment and still fit; each
-workflow's concurrency group keeps two of its runs from saving at once. A
-refused refresh loses little: the entry it would replace stays. If the caches
-cannot be listed, nothing is saved.
+  room [PREFIX...]  run before each save: print whether it keeps that promise.
+                    main names the caches it is about to save
+  seed              start main's workflows that save a cache main lost, for
+                    example one unused for 7 days, which GitHub removes at any
+                    total
+  report            write main's entries and the total to the job summary
+
+main saves a cache only while it holds at most one copy, and never while the
+copies still allowed would not fit, such as before a prune has removed what
+other refs held. If the caches cannot be listed, nothing is saved.
 """
 
 from __future__ import annotations
@@ -34,17 +35,12 @@ import prune_caches
 MAIN = "refs/heads/main"
 GB = 10**9
 LIMIT = 10 * GB
-# For what appears between the listing and the save, and for the few MB that
-# the Nix cache actions write without asking.
-MARGIN = GB // 2
 # What refs other than main may hold together; prune_caches.py enforces it too.
 OTHERS_CAP = GB // 2
-# The largest entry they may save: many jobs can ask at once, before any of
-# their saves shows, and MARGIN covers 20 of these.
+# The largest entry they may save. Many jobs can ask at once, before any of
+# their saves shows; the budget's slack covers 20 of these.
 OTHERS_ENTRY = 25 * 10**6
-# TheRock's archive is 1.6 GB and saves no time, so it waits for the most room:
-# its own, and IRON's in case both are saved at once.
-THEROCK_MB = 2400
+COPIES = 2
 
 
 @dataclass(frozen=True)
@@ -60,8 +56,9 @@ SEEDERS = (
     Seeder("warm-caches.yml", ("gufo-ccache-v1-", "gufo-rust-v1-")),
     # The input leaves out the model checks on the Devlab runner.
     Seeder("devlab-windows.yml",
-           ("gufo-therock-v2-", "gufo-iron-windows-v1-", "gufo-windows-ccache-v2-bundle-",
-            "gufo-windows-ccache-v2-checks-", "gufo-vcpkg-v4-", "gufo-loom-runtime-windows-v1-"),
+           ("gufo-iron-windows-v1-", "gufo-windows-ccache-v2-bundle-",
+            "gufo-windows-ccache-v2-checks-", "gufo-vcpkg-v4-", "gufo-npu-windows-v1-",
+            "gufo-loom-runtime-windows-v1-"),
            (("caches-only", "true"),)),
     Seeder("arch-package.yml", ("gufo-aur-ccache-v1-",)),
 )
@@ -82,28 +79,36 @@ def newest(entries: list[dict]) -> dict[str, dict]:
     return held
 
 
-def refresh(entries: list[dict]) -> int:
-    """Space for a second copy of each cache that main saves per run."""
-    return size([e for e in newest(entries).values() if prune_caches.PER_RUN.search(e["key"])])
+def copies(entries: list[dict]) -> dict[str, int]:
+    """How many copies of each cache main holds."""
+    held = [prune_caches.family_of(e["key"]) for e in entries if e["ref"] == MAIN]
+    return {family: held.count(family) for family in FAMILIES}
 
 
-def room(entries: list[dict], ref: str, needed: int = 0) -> bool:
-    if size(entries) + refresh(entries) + needed > LIMIT - MARGIN:
+def committed(entries: list[dict]) -> int:
+    """The total once main has saved every copy it is still allowed."""
+    return size(entries) + sum(max(0, COPIES - n) * prune_caches.CAPS[family]
+                               for family, n in copies(entries).items())
+
+
+def room(entries: list[dict], ref: str, saving: tuple[str, ...] = ()) -> bool:
+    if committed(entries) > LIMIT:
         return False
-    others = size([e for e in entries if e["ref"] != MAIN])
-    return ref == MAIN or needed <= OTHERS_ENTRY and others + needed <= OTHERS_CAP
+    if ref == MAIN:
+        return all(copies(entries)[family] < COPIES for family in saving)
+    return size([e for e in entries if e["ref"] != MAIN]) + OTHERS_ENTRY <= OTHERS_CAP
 
 
 def missing(seeder: Seeder, entries: list[dict]) -> list[str]:
-    lost = [f for f in seeder.families if f not in newest(entries)]
-    if not room(entries, MAIN, THEROCK_MB * 10**6):
-        lost = [f for f in lost if f != "gufo-therock-v2-"]  # A run would not save it.
-    return lost
+    return [f for f in seeder.families if f not in newest(entries)]
 
 
-def blocked(runs: list[dict], now: datetime, cooldown: float) -> str | None:
-    """Why no new run should start, given the workflow's runs on main."""
+def blocked(runs: list[dict], now: datetime, cooldown: float, own: int = 0) -> str | None:
+    """Why no new run should start, given the workflow's runs on main. A new
+    run cancels an active one, so any but the finishing run `own` forbids it."""
     for run in runs:
+        if run["id"] == own:
+            continue
         if run["status"] != "completed":
             return "a run on main is active"
         age = (now - parse_time(run["created_at"])).total_seconds()
@@ -116,8 +121,11 @@ def parse_time(stamp: str) -> datetime:
     return datetime.fromisoformat(stamp.replace("Z", "+00:00"))
 
 
-def seed(api: prune_caches.Api, entries: list[dict], now: datetime, cooldown: float) -> int:
+def seed(api: prune_caches.Api, entries: list[dict], now: datetime, cooldown: float, own: int = 0) -> int:
     errors = 0
+    if not room(entries, MAIN):
+        print("main has no room to save a cache; starting nothing")
+        return 0
     for seeder in SEEDERS:
         lost = missing(seeder, entries)
         if not lost:
@@ -128,7 +136,7 @@ def seed(api: prune_caches.Api, entries: list[dict], now: datetime, cooldown: fl
             print(f"::error::listing {seeder.workflow} runs failed: HTTP {response.status} {response.error}")
             errors += 1
             continue
-        reason = blocked(json.loads(response.body)["workflow_runs"], now, cooldown)
+        reason = blocked(json.loads(response.body)["workflow_runs"], now, cooldown, own)
         names = ", ".join(f"{f}*" for f in lost)
         if reason:
             print(f"main lacks {names}; not starting {seeder.workflow}: {reason}")
@@ -157,13 +165,16 @@ def report(entries: list[dict], now: datetime) -> tuple[str, list[str]]:
             continue
         used = (now - parse_time(entry["last_accessed_at"])).total_seconds() / 3600
         lines.append(f"| `{family}*` | {entry['size_in_bytes'] / 1e6:.0f} | {entry['created_at'][:16]} | {used:.0f} h ago |")
-    lines += ["", f"main {main / GB:.2f} GB, other refs {(total - main) / GB:.2f} GB, total {total / GB:.2f} GB "
-              f"of {LIMIT / GB:.0f} GB; {refresh(entries) / GB:.2f} GB kept free for refreshing main's entries.", ""]
+    lines += ["", f"main {main / GB:.2f} GB, other refs {(total - main) / GB:.2f} GB, total {total / GB:.2f} GB; "
+              f"{committed(entries) / GB:.2f} GB of {LIMIT / GB:.0f} GB once main has refreshed every cache.", ""]
     problems = [f"main lacks its {family}* cache" for family in FAMILIES if family not in held]
     if total - main > OTHERS_CAP:
         problems.append(f"refs other than main hold {(total - main) / GB:.2f} GB, above their {OTHERS_CAP / GB:.1f} GB")
-    if total > LIMIT - MARGIN:
-        problems.append(f"the caches total {total / GB:.2f} GB; past {LIMIT / GB:.0f} GB GitHub evicts main's")
+    if not room(entries, MAIN):
+        problems.append(f"main has no room to save: its caches could take the total to {committed(entries) / GB:.2f} GB")
+    for family, entry in held.items():
+        if entry["size_in_bytes"] > prune_caches.CAPS[family]:
+            problems.append(f"{entry['key']} is above its cap of {prune_caches.CAPS[family] / 1e6:.0f} MB")
     return "\n".join(lines), problems
 
 
@@ -174,12 +185,15 @@ def main(argv: list[str], env: dict[str, str] = os.environ, api: prune_caches.Ap
                                   retry_seconds=float(env.get("RETRY_SECONDS", "60")))
     now = now or datetime.now(timezone.utc)
     if command == "room":
-        needed = int(argv[1]) if len(argv) > 1 else 0
+        saving = tuple(argv[1:])
+        if unknown := [f for f in saving if f not in FAMILIES]:
+            print(f"::error::not caches of main: {unknown}", file=sys.stderr)
+            return 2
         try:
             entries = api.caches()
-            save = room(entries, env["GITHUB_REF"], needed * 10**6)
-            print(f"caches total {size(entries) / GB:.2f} GB, {refresh(entries) / GB:.2f} GB kept free for "
-                  f"main's refreshes, {needed} MB needed: {'save' if save else 'no room'}", file=sys.stderr)
+            save = room(entries, env["GITHUB_REF"], saving)
+            print(f"caches total {size(entries) / GB:.2f} GB, {committed(entries) / GB:.2f} GB with main's refreshes; "
+                  f"copies on main {copies(entries)}: {'save' if save else 'no room'}", file=sys.stderr)
         except (prune_caches.RateLimited, RuntimeError, ValueError) as error:
             print(f"::warning::cannot list the caches, so this job saves none: {error}", file=sys.stderr)
             save = False
@@ -188,7 +202,10 @@ def main(argv: list[str], env: dict[str, str] = os.environ, api: prune_caches.Ap
     try:
         entries = api.caches()
         if command == "seed":
-            return seed(api, entries, now, float(env.get("COOLDOWN_SECONDS", "10800")))
+            # In a push run the prune is the last job, so the run may be
+            # replaced; a dispatched one still tests on Devlab.
+            own = int(env["GITHUB_RUN_ID"]) if env.get("GITHUB_EVENT_NAME") == "push" else 0
+            return seed(api, entries, now, float(env.get("COOLDOWN_SECONDS", "10800")), own)
         if command == "report":
             text, problems = report(entries, now)
             print(text)

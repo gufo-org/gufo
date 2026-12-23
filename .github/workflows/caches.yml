@@ -4,7 +4,8 @@ name: Actions caches
 # evicts the least recently used entries once the budget is full, and a pull
 # request can restore only its own entries and main's.
 #
-# - A closed pull request's entries are deleted: nothing can restore them.
+# - A closed pull request's entries are deleted: nothing can restore them. Other
+#   refs' entries above their cap go too.
 # - A caller prunes its own ref after saving: per-run keys end in
 #   -<run id>-<attempt>, and only the newest entry of each family survives.
 #   It then evicts other refs' entries, large and idle ones first, until they
@@ -85,12 +86,13 @@ jobs:
       - name: Prune Actions caches
         run: python3 tools/ci/prune_caches.py
 
+      # Before the refill, which may replace the run this job is part of.
+      - name: Report main's caches
+        if: ${{ !cancelled() }}
+        run: python3 tools/ci/main_caches.py report
+
       # Pull requests save no large caches, so they compile cold while main
       # lacks one. Starts the workflow that saves it, on main.
       - name: Refill main's evicted caches
         if: ${{ !cancelled() }}
         run: python3 tools/ci/main_caches.py seed
-
-      - name: Report main's caches
-        if: ${{ !cancelled() }}
-        run: python3 tools/ci/main_caches.py report

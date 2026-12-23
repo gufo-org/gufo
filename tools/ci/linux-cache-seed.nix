@@ -1,6 +1,6 @@
 # The release package's build under another derivation, installing nothing.
-# linux-build.yml builds it on main when the compiler cache was evicted and
-# Cachix already serves the package: the compile commands are the package's
+# linux-build.yml builds it on main when the compiler cache is not complete, as
+# Cachix may already serve the package: the compile commands are the package's
 # own, so the objects it caches are the ones pull requests look up.
 let
   candidate = builtins.getFlake "git+file://${toString ../..}";

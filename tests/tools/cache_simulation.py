@@ -13,23 +13,26 @@ import io
 import main_caches
 import prune_caches
 
-# Sizes in MB: main's live copies as measured in December 2026, rounded up, and
-# what a pull request saves when it changed the inputs.
+# MB main's caches start with after a cold build and gain per push. Each push
+# gains enough to save again, several times what most pushes really add.
+GROWTH = 40
 MAIN_SAVES = {
-    "Repository checks": {"gufo-package-ccache-v1-h": 300, "gufo-checked-ccache-v1-h": 1000},
-    "Compiler cache warming": {"gufo-ccache-v1-h": 420, "gufo-rust-v1-h": 440},
-    "Windows validation": {"gufo-windows-ccache-v2-bundle-h": 360, "gufo-windows-ccache-v2-checks-h": 630,
-                           "gufo-vcpkg-v4-h": 160, "gufo-npu-windows-v1-h": 16},
-    "Arch Linux package": {"gufo-aur-ccache-v1": 350},
+    "Repository checks": {"gufo-package-ccache-v1-": 260, "gufo-checked-ccache-v1-": 950},
+    "Compiler cache warming": {"gufo-ccache-v1-": 410, "gufo-rust-v1-": 313},
+    "Windows validation": {"gufo-windows-ccache-v2-bundle-": 230, "gufo-windows-ccache-v2-checks-": 410,
+                           "gufo-vcpkg-v4-": 152, "gufo-npu-windows-v1-": 16},
+    "Arch Linux package": {"gufo-aur-ccache-v1-": 340},
 }
 MAIN_ONCE = {
-    "Repository checks": {"gufo-npu-designs-v2-h": (20, 25)},
-    "Windows validation": {"gufo-therock-v2-h": (1630, main_caches.THEROCK_MB), "gufo-iron-windows-v1-h": (610, 700),
-                           "gufo-loom-runtime-windows-v1-h": (9, 10)},
+    "Repository checks": {"gufo-npu-designs-v2-": 20},
+    "Windows validation": {"gufo-iron-windows-v1-": 602, "gufo-loom-runtime-windows-v1-": 9},
 }
+# The Nix installer and Magic Nix Cache actions' own entries.
+NIX_ACTIONS = 138
+RUST_RESET = 400  # warm-caches.yml starts the Rust cache over past this.
 PR_SAVES = {
-    "Windows validation": {"gufo-npu-output-windows-v1-": (3, 10), "gufo-loom-runtime-windows-v1-": (9, 10)},
-    "Linux validation": {"gufo-npu-designs-v2-": (20, 25)},
+    "Windows validation": {"gufo-npu-output-windows-v1-": 3, "gufo-loom-runtime-windows-v1-": 9},
+    "Linux validation": {"gufo-npu-designs-v2-": 20},
 }
 # A run asks for room this long before its saves become visible at its end.
 UPLOAD = timedelta(minutes=3)
@@ -44,6 +47,7 @@ class Store:
 
     def __init__(self):
         self.entries, self.ids, self.now = [], 0, None
+        self.last_save = {}
         self.aged, self.evicted, self.peak, self.refused, self.saved = [], [], 0, 0, 0
 
     def add(self, ref, key, mb):
@@ -53,6 +57,8 @@ class Store:
         self.entries.append(dict(id=self.ids, ref=ref, key=key, size_in_bytes=mb * 10**6,
                                  created_at=text(self.now), last_accessed_at=text(self.now)))
         self.saved += 1
+        if ref == main_caches.MAIN:
+            self.last_save[prune_caches.family_of(key)] = self.now
         self.peak = max(self.peak, main_caches.size(self.entries))
         while main_caches.size(self.entries) > main_caches.LIMIT:
             self.evict(min(self.entries, key=lambda e: e["last_accessed_at"]))
@@ -62,7 +68,7 @@ class Store:
         self.evicted.append(entry)
 
     def touch(self, ref):
-        for family, entry in main_caches.newest(self.entries).items():
+        for entry in [*main_caches.newest(self.entries).values(), *(e for e in self.entries if "nix" in e["key"])]:
             entry["last_accessed_at"] = max(entry["last_accessed_at"], text(self.now))
 
     def caches(self, ref=None):
@@ -76,10 +82,15 @@ class Store:
         return prune_caches.Response(204, {}, "")
 
 
-def simulate(runs, others_mb=0):
-    """runs: (workflow, ref, start, end, run id). others_mb: a careless save
-    that every pull request run attempts as well."""
-    store, queue, order = Store(), [], 0
+def simulate(runs, careless=0, store=None, merged=None):
+    """runs: (workflow, ref, start, end, run id). careless: MB of a large save
+    that every pull request run attempts as well. merged: when a pull request
+    closes, which prunes other refs."""
+    queue, order = [], 0
+    if store is None:
+        store = Store()
+        store.now = min(r[2] for r in runs)
+        store.add(main_caches.MAIN, "determinatesystem-nix", NIX_ACTIONS)
 
     def at(when, action, *args):
         nonlocal order
@@ -87,18 +98,37 @@ def simulate(runs, others_mb=0):
         # At the same instant, a finished run's saves are visible to the next.
         heapq.heappush(queue, (when, action != store.add, order, action, args))
 
-    def ask(visible, ref, key, mb, needed):
+    def grown(family, start):
+        held = main_caches.newest(store.entries).get(family)
+        mb = held["size_in_bytes"] // 10**6 if held else 0
+        if not held or family == "gufo-rust-v1-" and mb > RUST_RESET:
+            return start
+        return min(mb + GROWTH, prune_caches.CAPS[family] * 95 // 10**8)
+
+    def ask_main(visible, families, run):
         # Toolboxes' workflow saves the AUR cache without asking.
-        if key.startswith("gufo-aur-") or main_caches.room(store.entries, ref, needed * 10**6):
-            at(visible, store.add, ref, key, mb)
+        if "gufo-aur-ccache-v1-" in families or main_caches.room(store.entries, main_caches.MAIN, tuple(families)):
+            for family, start in families.items():
+                at(visible, store.add, main_caches.MAIN, f"{family}h-{run}-1", grown(family, start))
         else:
             store.refused += 1
 
-    def prune(ref):
+    def ask_once(visible, family, mb):
+        if family not in main_caches.newest(store.entries) and main_caches.room(
+                store.entries, main_caches.MAIN, (family,)):
+            at(visible, store.add, main_caches.MAIN, family + "h", mb)
+
+    def ask_other(visible, ref, key, mb):
+        if main_caches.room(store.entries, ref) and mb * 10**6 <= main_caches.OTHERS_ENTRY:
+            at(visible, store.add, ref, key, mb)
+
+    def prune(act, *args):
         pruner = prune_caches.Pruner(store, others=main_caches.OTHERS_CAP, now=store.now)
         with contextlib.redirect_stdout(io.StringIO()):
-            pruner.caller(ref)
+            getattr(pruner, act)(*args)
 
+    if merged:
+        at(merged, prune, "closed", "1")
     finished = {}
     for workflow, ref, start, end, run in sorted(runs, key=lambda r: r[2]):
         # Each workflow's concurrency group starts a run only once the
@@ -108,16 +138,16 @@ def simulate(runs, others_mb=0):
         at(start, store.touch, ref)
         asked = max(start, end - UPLOAD)
         if ref == main_caches.MAIN:
-            for prefix, mb in MAIN_SAVES.get(workflow, {}).items():
-                at(asked, ask, end, ref, f"{prefix}-{run}-1", mb, 0)
-            for key, (mb, needed) in MAIN_ONCE.get(workflow, {}).items():
-                at(asked, ask, end, ref, key, mb, needed)
+            for family, mb in MAIN_SAVES.get(workflow, {}).items():
+                at(asked, ask_main, end, {family: mb}, run)
+            for family, mb in MAIN_ONCE.get(workflow, {}).items():
+                at(asked, ask_once, end, family, mb)
         else:
-            for prefix, (mb, needed) in PR_SAVES.get(workflow, {}).items():
-                at(asked, ask, end, ref, f"{prefix}{run}", mb, needed)
-            if others_mb:
-                at(asked, ask, end, ref, f"gufo-careless-{run}-1", others_mb, others_mb)
-        at(end + timedelta(minutes=1), prune, ref)
+            for prefix, mb in PR_SAVES.get(workflow, {}).items():
+                at(asked, ask_other, end, ref, f"{prefix}{run}", mb)
+            if careless:
+                at(asked, ask_other, end, ref, f"gufo-careless-{run}-1", careless)
+        at(end + timedelta(minutes=1), prune, "caller", ref)
     while queue:
         store.now, _, _, action, args = heapq.heappop(queue)
         for entry in [e for e in store.entries

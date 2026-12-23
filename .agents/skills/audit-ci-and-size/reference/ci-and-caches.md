@@ -47,20 +47,19 @@ On-demand reference for [SKILL.md](../SKILL.md). Synthesizes proven Gufo mechani
 ### 2.2 Rust `sccache`
 
 - **Per-build sandbox snapshots:** Nix derivations run under isolated build users; each derivation uses a private `sccache` snapshot and atomically publishes new objects via `rsync --ignore-existing` into `/tmp/gufo-rust-cache/objects-v1`.
-- **>1 GiB reset in `warm-caches.yml`:** Because `rsync --ignore-existing` only appends and restore prefixes survive `Cargo.lock` updates, `warm-caches.yml` checks `du -sb /tmp/gufo-rust-cache > 1073741824` before building and wipes `objects-v1` so `main` saves a compact cache.
+- **400 MB reset in `warm-caches.yml`:** `rsync --ignore-existing` only appends and hides which objects are in use, so past 400 MB `warm-caches.yml` wipes `objects-v1` before building and `main` saves a compact cache under its 500 MB cap.
 - **Windows Cargo target reuse:** Point `cargo test --workspace --locked --profile checked --no-fail-fast` at CMake's Cargo target directory so dependencies built during CMake are reused directly.
 
 ### 2.3 Windows caches & release builds
 
 | Cache Family | Key Inputs | Save Policy | Notes |
 | --- | --- | --- | --- |
-| `gufo-therock-v2` (~1.55 GB) | Exact TheRock SDK tarball SHA-256 | `main` only, on miss | Covers an AMD download outage; restoring takes as long as downloading (measured), so it saves no time. |
 | `gufo-iron-windows-v1` (~0.57 GB) | Exact IRON pins | `main` only, on miss | Python/MLIR-AIE toolchain. |
 | `gufo-npu-output-windows-v1` | NPU design sources + IRON pins | On miss only | Compiled xclbins/streams; PR reruns skip compile. |
 | `gufo-npu-windows-v1` | IRON pins + run | `main` only (**never** PR) | Saves ~100 MiB/PR since PRs already cache outputs on miss. |
 | `gufo-loom-runtime-windows-v1` | TheRock hash + `src/models/loom/runtime.cmake` + `embed/**` | On miss only | Saves ~25/28 min & avoids upstream download outages; configure **fails hard** if CMake misses `pkg-config` (never silent fallback). Do *not* add ccache inside the Loom sub-build (negative ROI — forces a 50-min cold rebuild for rare bumps). |
 | `gufo-vcpkg-v4` | `vcpkg.json` + TheRock + toolchain + run | `main` only, when a new port was built | ~150 MB. |
-| `gufo-windows-ccache` | Toolchain + `part` (`bundle` vs `checks`) + run | `main` only, on growth or trim ≥ 32 MiB | Split by `part` for parallel `bundle`/`checks` jobs. |
+| `gufo-windows-ccache` | Toolchain + `part` (`bundle` vs `checks`) + run | `main` only, on growth ≥ 32 MiB | Split by `part` for parallel `bundle`/`checks` jobs. |
 
 - **Windows releases (`.github/workflows/windows-release.yml`):** Run on Gufo's `main` ref to restore `main`'s warm caches in parallel `bundle` + `checks` jobs (~15–20 min instead of 77 min), while **saving zero caches** so older release tags never overwrite `main`.
 
@@ -71,16 +70,17 @@ On-demand reference for [SKILL.md](../SKILL.md). Synthesizes proven Gufo mechani
 GitHub Actions enforces a hard **10 GB** repository cache cap with silent LRU eviction across all refs and no pinning. `main`'s caches must **never** be evicted, however many PRs are in flight; this invariant outranks PR rerun speed. See `docs/internal/ci.md` (Caches). The rules:
 
 1. **Split restore and save (`if: always()`) + inner step timeouts:** Always put a step `timeout-minutes` well below the job `timeout-minutes` (e.g., 32 inside 40 min, 45 inside 60 min, 80 inside 120 min) so even timed-out or failing cold builds save progress and seed their rerun.
-2. **Only `main` saves large caches, and every save asks for room:** `tools/ci/main_caches.py room [MB]` reserves a second copy of each cache `main` refreshes and caps all other refs at 0.5 GB together (25 MB per entry). "Each PR saves only a little" is not a bound: 20 PRs add up. Include writers that cannot ask (Magic Nix Cache, reusable workflows of other repositories; cap the latter with `cache-mode: read`). `tests/tools/cache_simulation.py` replays bursts through the real scripts.
+2. **Only `main` saves large caches, under fixed caps:** `CAPS` in `tools/ci/prune_caches.py` bounds each cache, `main` holds at most two copies, and all other refs share 0.5 GB (25 MB per entry), so the worst case is a constant below 10 GB. `tools/ci/main_caches.py room` guards every save. "Each PR saves only a little" is not a bound: 20 PRs add up. Do not compare the live total plus a reserve with the limit: once caches grow, that refuses `main`'s refreshes forever. Include writers that cannot ask (Magic Nix Cache, reusable workflows of other repositories; stop the latter in PRs with `cache-mode: read`). `tests/tools/cache_simulation.py` replays bursts through the real scripts; check the time since each cache's last save as well as evictions.
    - `tools/ci/cache_growth.py snapshot`/`check` save only on ≥ 32 MiB of new or resized files (ignoring `mtime`), also on empty restores, so cancelled runs compiling nothing cannot save empty directories over `main`.
-   - `check --trim-days 2` drops entries no `main` build hit for two days (ccache updates `mtime` on hits); otherwise caches accumulate every past revision's objects.
+   - `check --cap-for` drops the least recently used entries before a save (ccache and sccache update `mtime` on hits); otherwise caches accumulate every past revision's objects.
+   - Do not cache a download that restores no faster: TheRock's 1.6 GB archive took 92 s cached and 86 s uncached.
 3. **Never poison `main` from dispatched runs (`OWN_REVISION`):** In workflows like `.github/workflows/linux-build.yml`, allow saving to `main`'s cache scope only when `inputs.revision == github.sha`.
 4. **Active budget pruning (`.github/workflows/caches.yml` + `tools/ci/prune_caches.py`):**
    - Runs on PR close (`pull_request_target: closed`, sparse checkout, zero PR code execution), after cache-saving workflows (`caller`), and nightly (`sweep`).
    - Keeps only the newest `-<run_id>-<attempt>` per `(ref, family)`, deletes closed-PR caches immediately, deletes non-`main` caches idle > 2 days, and enforces the other refs' 0.5 GB cap and a **7 GiB** soft cap.
    - **Protections:** Never deletes `refs/heads/main`; respects a 15-minute `RECENT_SECONDS = 900` guard against deleting in-flight downloads.
    - **Rate-limit resilience:** Ranks budget victims by `size_in_bytes * idle_seconds` (evicting huge idle compiler caches instead of thousands of tiny Magic Nix Cache `.narinfo` entries), spaces deletes 1 s apart, caps at `MAX_DELETES = 100`, retries HTTP 429 / rate-limit 403 up to 240 s (`Retry-After` → `X-RateLimit-Reset` when remaining == 0 → exponential backoff), warns cleanly on retry exhaustion, ignores 404, and fails hard on permission 403.
-   - `main_caches.py seed` restarts the workflow that saves a cache `main` lost, and `report` writes entries and total to the job summary; the nightly run fails on a missing cache. Register every new `main` cache in `SEEDERS`.
+   - `main_caches.py seed` restarts the workflow that saves a cache `main` lost, and `report` writes entries and total to the job summary; the nightly run fails on a missing cache. Register every new `main` cache in `CAPS` and `SEEDERS`.
 
 ---
 

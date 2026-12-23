@@ -6,10 +6,10 @@ import os
 from pathlib import Path
 import sys
 import tempfile
-import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools/ci"))
 SPEC = importlib.util.spec_from_file_location(
     "cache_growth", ROOT / "tools/ci/cache_growth.py")
 GROWTH = importlib.util.module_from_spec(SPEC)
@@ -67,40 +67,13 @@ class CacheGrowthTest(unittest.TestCase):
         self.write("stats", 12)
         self.assertFalse(GROWTH.decide(self.root, self.state, 1024)[0])
 
-    def test_growth_must_reach_a_fraction_of_the_restored_size(self):
-        self.write("restored.o", 10000)
-        self.snapshot()
-        self.write("new.o", 500)
-        self.assertTrue(GROWTH.decide(self.root, self.state, 100)[0])
-        self.assertFalse(GROWTH.decide(self.root, self.state, 100, 0.1)[0])
-        self.write("more.o", 600)
-        self.assertTrue(GROWTH.decide(self.root, self.state, 100, 0.1)[0])
-
-    def test_the_fraction_never_lowers_the_floor(self):
-        self.write("restored.o", 100)
-        self.snapshot()
-        self.write("new.o", 50)
-        self.assertFalse(GROWTH.decide(self.root, self.state, 64, 0.1)[0])
-
-    def test_trim_drops_only_entries_no_build_used(self):
-        now = time.time()
-        for name in ("hit.o", "recent.o", "old.o", "stats"):
-            self.write(name, 10)
-        for name, days in (("hit.o", 9), ("recent.o", 1), ("old.o", 9), ("stats", 9)):
-            os.utime(self.root / name, (now - days * 86400,) * 2)
-        self.snapshot()
-        os.utime(self.root / "hit.o", (now + 5,) * 2)
-        self.write("new.o", 10)
-        self.assertEqual(GROWTH.trim(self.root, self.state, 2, 1, now + 5)[0], 10)
-        self.assertEqual(set(GROWTH.listing(self.root)), {"hit.o", "recent.o", "new.o", "stats"})
-
-    def test_a_run_that_used_little_trims_nothing(self):
-        old = self.write("old.o", 10)
-        os.utime(old, (1, 1))
-        self.snapshot()
-        self.write("new.o", 10)  # Compiled, but proves no restored file unused.
-        self.assertEqual(GROWTH.trim(self.root, self.state, 2, 1)[0], 0)
-        self.assertTrue(old.exists())
+    def test_trim_drops_the_least_recently_used_entries(self):
+        for age, name in enumerate(("hit.o", "recent.o", "old.o", "oldest.o", "complete")):
+            os.utime(self.write(name, 10), (1000 - age, 1000 - age))
+        GROWTH.trim(self.root, 30)
+        self.assertEqual(set(GROWTH.listing(self.root)), {"hit.o", "recent.o", "complete"})
+        GROWTH.trim(self.root, 30)
+        self.assertEqual(len(GROWTH.listing(self.root)), 3)
 
     def test_missing_cache_directory_is_empty(self):
         self.assertEqual(GROWTH.listing(self.root / "absent"), {})

@@ -59,45 +59,56 @@ recently used entries of any branch, and none can be pinned. `main`'s caches are
 what every pull request restores, so the total must never reach the limit,
 however many pull requests are open:
 
-- Only `main` saves the compiler, Rust, vcpkg, TheRock and IRON caches. A pull
-  request's rerun starts from `main`'s copy again.
-- Every save first runs `tools/ci/main_caches.py room`. It saves only while the
-  total, a second copy of each cache `main` refreshes and the new entry stay
-  below 9.5 GB. All of `main`'s jobs can then save at once. A refused refresh
-  keeps the entry `main` has. If the caches cannot be listed, nothing is saved.
+- Only `main` saves the compiler, Rust, vcpkg and IRON caches. A pull request's
+  rerun starts from `main`'s copy again.
+- Every cache of `main` has a cap, in `CAPS` in `tools/ci/prune_caches.py`, and
+  `main` holds at most two copies of it: the newest, and the one before until
+  the next prune. Twice the caps, 0.5 GB for all other refs and about 0.2 GB for
+  the Nix actions come to 9.4 GB.
+- Every save first runs `tools/ci/main_caches.py room`, which refuses a third
+  copy, and any save while the copies `main` may still add would not fit. The
+  bound is constant, so `main` can always refresh again after the next prune. If
+  the caches cannot be listed, nothing is saved.
 - Refs other than `main` may hold 0.5 GB together, in entries of at most 25 MB:
   compiled NPU designs and the Loom runtime.
-- Two writers cannot ask. The Magic Nix Cache is off in pull requests that
-  change `flake.lock`, where it could upload gigabytes. The Arch Linux build
-  lives in Toolboxes: it reads only in pull requests (`cache-mode: read`), and
-  the second copy kept free covers its save on `main`.
+- Two writers cannot ask. The Magic Nix Cache could upload gigabytes when
+  `flake.lock` changes, so it stays off, on `main` too, until `main` has a
+  compiler cache for the new lock file. The Arch Linux build lives in Toolboxes:
+  it reads only in pull requests (`cache-mode: read`), and the budget counts its
+  copies on `main`.
 - `main`'s workflows each have a concurrency group, so two runs never save the
   same cache at once.
 
 `tests/tools/main_caches_test.py` replays an hour with 60 active pull requests
-and 12 pushes through these scripts and expects no eviction. A new cache of
-`main` needs an entry in `SEEDERS` in `main_caches.py`, and every save step must
-check for room; the test fails otherwise.
+and 12 pushes, caches at their caps, and the recovery from an evicted set
+through these scripts. It expects no eviction and that `main` keeps refreshing.
+A new cache of `main` needs a cap and an entry in `SEEDERS` in `main_caches.py`,
+and every save step must check for room; the test fails otherwise.
 
 GitHub also deletes entries unused for 7 days, and a flawed change can still lose
-one. After each prune, `main_caches.py seed` starts the workflow on `main` that
-saves a missing cache, at most every 3 hours, and `main_caches.py report` lists
-`main`'s entries and the total in the job summary. The nightly run fails when a
-cache is missing or a bound is passed. Cachix already holds `main`'s package by
-then, so `linux-build.yml` compiles it again
-(`tools/ci/linux-cache-seed.nix`) to refill the package cache.
+one. After each prune, `main_caches.py report` lists `main`'s entries and the
+total in the job summary, and `main_caches.py seed` starts the workflow on `main`
+that saves a missing cache, at most every 3 hours and never while another run of
+it is active. The nightly run fails when a cache is missing or above its cap, or
+when `main` has no room to save.
+
+Cachix may already serve `main`'s package, and then its build fills no compiler
+cache. `linux-build.yml` therefore marks the package cache as complete for a
+`flake.lock`, and without the marker compiles the package's sources once more
+(`tools/ci/linux-cache-seed.nix`). The other caches complete themselves: their
+builds compile on every push, so the run after a cancelled one adds what is
+missing.
 
 `caches.yml` prunes what is no longer needed:
 
 - After each run, only the newest per-run entry (keys ending in
-  `-<run id>-<attempt>`) of each key per branch or PR remains. On `main` the
-  toolchain hashes in the key do not count, so a `flake.lock` update replaces
-  the old entries.
+  `-<run id>-<attempt>`) of each key per branch or PR remains. On `main` only
+  the newest entry of each cache does, whatever hashes its key holds.
 - Then entries of refs other than `main` are deleted, largest and longest
   idle first (size times idle time), until they hold at most 0.5 GB and the
   cache is below 7 GiB. Thousands of tiny Magic Nix Cache entries go last.
   `main`'s entries are never deleted this way.
-- A closed PR's entries are deleted. Nightly, every ref is swept again, and
+- A closed PR's entries are deleted, and other refs' above their cap. Nightly, every ref is swept again, and
   entries of other refs that no run has used for 2 days are deleted.
 - An entry created or restored in the last 15 minutes is never pruned, since a
   concurrent run may be downloading it.
@@ -112,23 +123,26 @@ then, so `linux-build.yml` compiles it again
 
 Which runs save each cache:
 
-| Cache | Key | `main` | Pull requests | Expected size |
-| --- | --- | --- | --- | --- |
-| TheRock SDK | Exact content | On a miss, with 2.4 GB of room | Never | 1.6 GB |
-| IRON | Exact content | On a miss, with 0.7 GB of room | Never | 0.6 GB |
-| Compiled NPU designs, Loom runtime | Exact content | On a miss | On a miss, which means the PR changed the inputs | 0.03 GB |
-| `gufo-vcpkg` | Manifest, TheRock SDK and toolchain file, per run | When the run built a new archive | Never | 0.15 GB |
-| Windows NPU design cache (`gufo-npu-windows`) | IRON pins, per run | When a design was compiled | Never; the compiled designs above cover the rerun | 0.02 GB |
-| `gufo-ccache`, `gufo-rust` | Toolchain, per run | `warm-caches.yml`, on growth | Never | 0.8 GB |
-| `gufo-package-ccache`, `gufo-checked-ccache` | Toolchain, per run | `linux-build.yml`, on growth | Never | 1.2 GB |
-| `gufo-windows-ccache` (bundle, checks) | Toolchain, per run | On growth | Never | 0.3 GB |
-| `gufo-aur-ccache` | Per run | Nightly and after a release | Never | 0.35 GB |
+| Cache | Key | `main` | Pull requests | Cap |
+| --- | --- | --- | --- | ---: |
+| IRON | Exact content | On a miss | Never | 650 MB |
+| Linux NPU designs, Loom runtime | Exact content | On a miss | On a miss, which means the PR changed the inputs | 25 MB, 15 MB |
+| `gufo-vcpkg` | Manifest, TheRock SDK and toolchain file, per run | When the run built a new archive | Never | 170 MB |
+| Windows NPU design cache (`gufo-npu-windows`) | IRON pins, per run | When a design was compiled | Never; it saves the compiled designs (`gufo-npu-output-windows`) for its rerun | 30 MB |
+| `gufo-ccache`, `gufo-rust` | Toolchain, per run | `warm-caches.yml`, on growth | Never | 500 MB each |
+| `gufo-package-ccache`, `gufo-checked-ccache` | Toolchain, per run | `linux-build.yml`, on growth | Never | 300 MB, 1000 MB |
+| `gufo-windows-ccache` (bundle, checks) | Toolchain, per run | On growth | Never | 300 MB, 450 MB |
+| `gufo-aur-ccache` | Per run | Nightly and after a release | Never | 400 MB |
 
-That is about 5.1 GB, 2.9 GB of it refreshed per run. "On growth" means the run
-added at least 32 MiB, or dropped as much: ccache marks every entry it hits, so
-`cache_growth.py check --trim-days 2` deletes the ones no build of `main` used
-for two days. Without that, `main`'s caches keep the objects of every past
-revision and several times their useful size.
+"On growth" means the run added at least 32 MiB. Before the save,
+`cache_growth.py check --cap-for` deletes the least recently used files until the
+cache fits its cap: ccache marks every entry it hits with the current time. The
+caps leave some room above what one build of `main` uses. The Rust cache does
+not record hits, so past 400 MB `warm-caches.yml` starts it over.
+
+The TheRock SDK is not cached: restoring its 1.6 GB took as long as downloading
+it (92 s against 86 s, median of 30 jobs). The download is retried and checked
+against its SHA-256.
 
 The Linux package caches hold HIP objects as well as C and C++ ones. ccache
 alone tracks only the host pass of a HIP compile (and ccache 4.13.6 recorded
@@ -183,13 +197,13 @@ none: a tag's objects must not become `main`'s newest cache.
   settings and sandbox paths, and run no tests. Their objects are therefore the
   cache entries a PR's checks look up. The workflow pulls from Cachix and never
   pushes, and a newer push to `main` cancels its run after saving what it
-  compiled. The Rust cache only ever gains objects, so past 1 GiB the workflow
-  clears it before building.
+  compiled. The Rust cache only ever gains objects, so
+  past 400 MB the workflow clears it before building.
 - **Linux package builds** use the package compiler cache and Cachix. Main's
   warming job exists because PR builds don't push to Cachix. Only a build of
   `main`'s own revision receives the Cachix token and pushes; Devlab builds of
   PR merge commits and runs on other refs only pull.
-- **Windows builds** cache the SDK archive, IRON, NPU designs, the Loom runtime,
+- **Windows builds** cache IRON, NPU designs, the Loom runtime,
   the compiler cache and the vcpkg binary cache.
 - **The Arch Linux package check** (`arch-package.yml`) compiles the source as
   `gufo-<version>/`, and that path is part of every compiler cache key, so a
