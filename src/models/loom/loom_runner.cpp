@@ -1099,11 +1099,22 @@ public:
           std::max<std::size_t>(model_->info().prefill_capacity, 1);
       for (std::size_t done = 0; done < now;) {
         const std::size_t chunk = std::min(step, now - done);
+        const std::uint64_t held =
+            loom_text_embed_row_position(embed, loom.row());
         model_->Run(loom_text_embed_row_prefill_request(
                         embed, loom.row(), loom.context->request, offset + done,
-                        chunk, 0),
+                        chunk, 1),
                     "prefill");
-        done += chunk;
+        // A package may consume less than it was given: without a selection,
+        // Qwen4 35B-A3B ends an image prompt that continues held rows at a
+        // block boundary.
+        const std::uint64_t consumed =
+            loom_text_embed_row_position(embed, loom.row()) - held;
+        if (consumed == 0 || consumed > chunk)
+          throw std::runtime_error("loom: prefill consumed " +
+                                   std::to_string(consumed) + " of " +
+                                   std::to_string(chunk) + " tokens");
+        done += static_cast<std::size_t>(consumed);
       }
       loom.slot->deferred =
           last ? static_cast<std::int64_t>(prompt.back()) : -1;

@@ -1542,6 +1542,19 @@ void TestImageProjection() {
   const auto next = prepare("How many?");
   run(next, end, next.tokens.size());
   CHECK(fake::state().projected_from.empty(), "not for the text after it");
+
+  // An epoch that stops early leaves no token of the prompt out: the row holds
+  // all but the last, which waits for its sampler.
+  fake::state().request_block = 32;
+  const std::string tail = "How many, and which of them is the largest one?";
+  const auto longer = prepare(tail + tail);
+  f.runner->ReconcileComponentState(state, 0);
+  run(longer, 0, end);
+  run(longer, end, longer.tokens.size());
+  CHECK(loom_text_embed_row_position(f.model->embed(), 0) ==
+            longer.tokens.size() - 1,
+        std::to_string(loom_text_embed_row_position(f.model->embed(), 0)) +
+            " of " + std::to_string(longer.tokens.size()));
   fake::reset();
 }
 

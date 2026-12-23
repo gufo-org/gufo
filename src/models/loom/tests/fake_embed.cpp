@@ -191,6 +191,11 @@ int loom_text_embed_row_prefill_request(loom_text_embed_t* e, uint32_t row,
   const std::string text = Render(r->body);
   if (offset + count > text.size())
     return 2;
+  if (const auto block = fake::state().request_block; block && offset) {
+    const std::size_t end = (offset + count) / block * block;
+    if (end > offset)
+      count = end - offset;
+  }
   std::vector<int32_t> tokens;
   for (const char c : text.substr(offset, count))
     tokens.push_back(static_cast<unsigned char>(c));

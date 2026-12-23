@@ -2112,11 +2112,14 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_row_prefill_request(
                    ? loom_serve_text_media_request_input(request->media)
                    : NULL,
   };
+  const uint64_t held = loom_text_embed_row_position(embed, row);
   iree_status_t status =
       loom_serve_text_model_epoch(embed->model, 1, &span);
   if (iree_status_is_ok(status) && request->media) {
-    loom_serve_text_media_request_consume(request->media, offset + count);
-    request->media_from = offset + count;
+    const size_t end =
+        offset + (size_t)(loom_text_embed_row_position(embed, row) - held);
+    loom_serve_text_media_request_consume(request->media, end);
+    request->media_from = end;
   }
   if (iree_status_is_ok(status) && select) {
     status = loom_text_embed_collect_logits(embed, &row, 1);

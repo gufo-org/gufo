@@ -86,7 +86,8 @@ void loom_text_embed_request_free(loom_text_embed_request_t* request);
 // tokens, which the row already holds; it does nothing while their features
 // are at hand. prefill_request then consumes request input
 // [offset, offset + count) on a row, features included, selecting the next
-// token when select is nonzero.
+// token when select is nonzero. The package may consume fewer tokens: the
+// row's position tells how many, and the caller submits the rest again.
 size_t loom_text_embed_request_media(const loom_text_embed_request_t* request,
                                      uint32_t* offsets, uint32_t* counts,
                                      size_t capacity);
