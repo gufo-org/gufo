@@ -270,6 +270,9 @@ void Launches(const fs::path& base) {
   provider.multimodal = true;
   provider.id = "runner-name";
   run("every option", config);
+  config.served_model_names = {"a-served-name-longer-than-an-inline-buffer",
+                               "an-alias-longer-than-an-inline-buffer"};
+  run("long names", config);
   config.served_model_names = {"", "second"};
   run("an empty served name", config);
   run("runner's name", model);

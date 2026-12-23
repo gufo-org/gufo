@@ -738,6 +738,9 @@ void EmbeddingLaunches(const fs::path& base) {
   prompted.served_model_names = {"first", "second", "third"};
   prompted.default_prompt_name = "query";
   run("names and a prompt", prompted);
+  prompted.served_model_names = {"a-served-name-longer-than-an-inline-buffer",
+                                 "an-alias-longer-than-an-inline-buffer"};
+  run("long names", prompted);
   prompted.served_model_names = {""};
   run("an empty served name", prompted);
   prompted.default_prompt_name = "nope";
@@ -777,6 +780,9 @@ void RerankLaunches(const fs::path& base) {
   auto named = model;
   named.served_model_names = {"first", "second"};
   run("served names", named);
+  named.served_model_names = {"a-served-name-longer-than-an-inline-buffer",
+                              "an-alias-longer-than-an-inline-buffer"};
+  run("long names", named);
   named.served_model_names = {""};
   run("an empty served name", named);
   provider = {};

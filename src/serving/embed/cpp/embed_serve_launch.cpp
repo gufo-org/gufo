@@ -36,8 +36,9 @@ std::optional<ServeResult> Launch(ServeLaunchContext& context,
                          return runner != nullptr;
                        });
   const std::string model_bytes = ServePathBytes(model);
-  const auto name_bytes =
-      ServedNameBytes(PrimaryModelName(names), ModelAliases(names));
+  const std::string model_id = PrimaryModelName(names);
+  const auto aliases = ModelAliases(names);
+  const auto name_bytes = ServedNameBytes(model_id, aliases);
   launch.model = ServeBytes(model_bytes);
   launch.served_model_names = name_bytes.data();
   launch.served_model_name_count = name_bytes.size();
