@@ -184,7 +184,7 @@ std::vector<std::string> RerankService::model_aliases() const {
   return service_.Aliases();
 }
 
-std::string RerankService::backend_name() const {
+std::string_view RerankService::backend_name() const {
   return injected_ ? "custom" : "extension";
 }
 

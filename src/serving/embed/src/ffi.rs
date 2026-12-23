@@ -20,6 +20,18 @@ pub struct GufoEmbedService {
     service: Service,
 }
 
+impl From<Service> for GufoEmbedService {
+    fn from(service: Service) -> Self {
+        Self { service }
+    }
+}
+
+impl GufoEmbedService {
+    pub fn service(&self) -> &Service {
+        &self.service
+    }
+}
+
 /// A C enum the caller passes, as a raw integer: a value outside the enum
 /// must not become a Rust enum.
 pub type GufoEmbedCapability = u32;

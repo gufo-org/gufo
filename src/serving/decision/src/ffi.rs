@@ -14,6 +14,12 @@ pub struct GufoDecisionService {
     service: Service,
 }
 
+impl GufoDecisionService {
+    pub fn service(&self) -> &Service {
+        &self.service
+    }
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct GufoDecisionLaunch {

@@ -1,7 +1,5 @@
 // The rerank routes and service against an injected runner: no model files, no
 // device and no socket. The test calls the HTTP handler directly.
-#include "src/serving/api/rerank_api.hpp"
-
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -19,20 +17,21 @@
 #include "gufo/ext/rerank.hpp"
 #include "src/formats/json/cpp/json.hpp"
 #include "src/serving/embed/cpp/rerank_service.hpp"
+#include "tests/serving/api/route_answer.hpp"
 
 namespace {
 
 using gufo::ext::EmbeddingPart;
-using gufo::server::HandleRerankApiRequest;
 using gufo::server::HttpRequest;
 using gufo::server::HttpResponse;
-using gufo::server::IsRerankApiPath;
 using gufo::server::RerankInput;
 using gufo::server::RerankRequestOptions;
 using gufo::server::RerankScores;
 using gufo::server::RerankService;
 using gufo::server::RerankServiceOptions;
 using gufo::server::RerankStatus;
+using gufo::test::HandleRerankApiRequest;
+using gufo::test::IsRerankApiPath;
 
 [[noreturn]] void Fail(const std::string& message) {
   std::cerr << "FAIL rerank_api_test: " << message << '\n';
@@ -699,13 +698,16 @@ void TestStatusMapping() {
   const auto too_long = fixture.Post("/v1/rerank", body);
   Check(too_long.body.find("document at index 1") != std::string::npos,
         "failed_index named");
-  // An index outside the request is not repeated to the client.
-  fixture.recorder.failed_index = 99;
-  const auto stray = fixture.Post("/v1/rerank", body);
-  ExpectError(stray, 400, "context_length_exceeded", "stray failed_index");
-  Check(stray.body.find("index") == std::string::npos &&
-            stray.body.find("99") == std::string::npos,
-        "out-of-range index withheld: " + stray.body);
+  // An index outside the request is not repeated to the client; the request
+  // holds two documents.
+  for (const std::size_t outside : {2, 99}) {
+    fixture.recorder.failed_index = outside;
+    const auto stray = fixture.Post("/v1/rerank", body);
+    ExpectError(stray, 400, "context_length_exceeded", "stray failed_index");
+    Check(stray.body.find("index") == std::string::npos &&
+              stray.body.find(std::to_string(outside)) == std::string::npos,
+          "out-of-range index withheld: " + stray.body);
+  }
   fixture.recorder.status = RerankStatus::kFailed;
   Check(fixture.Post("/v1/rerank", body).body.find("stub runner status") !=
             std::string::npos,

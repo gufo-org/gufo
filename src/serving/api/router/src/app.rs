@@ -1,10 +1,12 @@
 //! The router, and what every request shares: its number, log lines and
 //! headers.
 
-use crate::ffi::{GUFO_API_LOG_DEBUG, GUFO_API_LOG_ERROR, GUFO_API_LOG_INFO, GufoApiRequestLog};
+use crate::ffi::{
+    GUFO_API_LOG_DEBUG, GUFO_API_LOG_ERROR, GUFO_API_LOG_INFO, GufoApiCancel, GufoApiRequestLog,
+};
 use crate::host::{Host, Raised, view};
 use crate::reply::Answer;
-use crate::{health, llama, models, wire};
+use crate::{decision, embeddings, health, llama, models, rerank, wire};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
@@ -13,10 +15,12 @@ use axum::routing::{MethodRouter, any};
 use bytes::Bytes;
 use gufo_http_server::{
     Application, Exchange, GufoHttpResponder, HandlerRequest, Reply, ReplyFuture, ResponseBody,
+    gufo_http_cancel_is_cancelled,
 };
 use http::Method;
 use http::request::Parts;
 use http_body_util::BodyExt;
+use std::ffi::{c_int, c_void};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -29,8 +33,64 @@ fn next_request() -> u64 {
     NEXT_REQUEST.fetch_add(1, Ordering::Relaxed) + 1
 }
 
+/// A request as a route sees it.
+pub struct Call<'a> {
+    pub method: &'a str,
+    pub path: &'a str,
+    pub query: &'a str,
+    pub body: &'a [u8],
+    pub cancel: GufoApiCancel,
+}
+
 /// Answers a request on a blocking thread: the callbacks may take locks.
-type Route = fn(&Host, &HandlerRequest) -> Result<Answer, Raised>;
+pub type Route = fn(&Host, &Call<'_>) -> Result<Answer, Raised>;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Methods {
+    /// GET alone; the C++ route table answers other methods.
+    Get,
+    /// Every method; the route refuses those it does not take.
+    Any,
+}
+
+type Entry = (&'static [&'static str], Methods, Route);
+
+/// The Rust routes of a server.
+fn routes(host: &Host) -> Vec<Entry> {
+    let mut routes: Vec<Entry> = vec![
+        (&["/", "/health", "/v1/health", "/healthz"], Methods::Get, health::health),
+        (&["/ready", "/v1/ready", "/readyz"], Methods::Get, health::ready),
+        (&["/v1/models", "/models"], Methods::Get, models::models),
+        (&["/v1/systemone"], Methods::Any, decision::decide),
+    ];
+    if host.has_metrics() {
+        routes.push((&["/metrics", "/v1/metrics"], Methods::Get, health::metrics));
+    }
+    if host.has_text() {
+        routes.push((&["/props"], Methods::Get, llama::props));
+        routes.push((&["/slots", "/v1/slots"], Methods::Get, llama::slots));
+    }
+    // Without the service the C++ route table answers these.
+    if host.embeddings().is_some() {
+        let paths = &["/v1/embeddings", "/embeddings", "/embedding"];
+        routes.push((paths, Methods::Any, embeddings::embeddings));
+    }
+    if host.rerank().is_some() {
+        let paths = &["/v1/rerank", "/v1/reranking", "/rerank", "/reranking", "/v2/rerank"];
+        routes.push((paths, Methods::Any, rerank::rerank));
+    }
+    routes
+}
+
+/// Runs the Rust route of a request, if it has one.
+pub fn answer_call(host: &Host, call: &Call<'_>) -> Option<Result<Answer, Raised>> {
+    routes(host)
+        .into_iter()
+        .find(|(paths, methods, _)| {
+            paths.contains(&call.path) && (*methods == Methods::Any || call.method == "GET")
+        })
+        .map(|(_, _, route)| route(host, call))
+}
 
 /// The exchange travels through the router beside the request, so its body is
 /// neither wrapped nor copied.
@@ -45,6 +105,18 @@ fn log_level(method: &str, path: &str) -> u32 {
     if info { GUFO_API_LOG_INFO } else { GUFO_API_LOG_DEBUG }
 }
 
+extern "C" fn cancelled(context: *const c_void) -> c_int {
+    // SAFETY: the context is the request's flag, alive while a route runs.
+    #[allow(unsafe_code)]
+    unsafe {
+        gufo_http_cancel_is_cancelled(context.cast())
+    }
+}
+
+fn request_cancel(request: &HandlerRequest) -> GufoApiCancel {
+    GufoApiCancel { cancelled: Some(cancelled), context: request.cancel().cast() }
+}
+
 /// Runs a Rust route: logs, answers and logs again, as the C++ dispatch does
 /// for its handlers.
 fn answer(
@@ -52,7 +124,7 @@ fn answer(
     request: &HandlerRequest,
     responder: &mut GufoHttpResponder,
     refused: bool,
-    route: impl FnOnce(&Host, &HandlerRequest) -> Result<Answer, Raised>,
+    route: impl FnOnce(&Host, &Call<'_>) -> Result<Answer, Raised>,
 ) {
     let start = Instant::now();
     let id = format!("r{}", next_request());
@@ -64,14 +136,14 @@ fn answer(
             format!("request={id} event=received method={method} path={path} body_bytes={bytes}");
         host.log(level, "http", line.as_bytes());
     }
-    let log_request = |status: u16, details: &str, outcome: &str, level: u32| {
+    let log_request = |status: u16, details: &[u8], outcome: &str, level: u32| {
         host.log_request(&GufoApiRequestLog {
             id: view(id.as_bytes()),
             method: view(method.as_bytes()),
             path: view(path.as_bytes()),
             status: i32::from(status),
             duration_ms: start.elapsed().as_secs_f64() * 1e3,
-            details: view(details.as_bytes()),
+            details: view(details),
             outcome: view(outcome.as_bytes()),
             level,
         });
@@ -80,15 +152,25 @@ fn answer(
         let headers = wire::header_list(&answer, &id);
         responder.respond_buffered(answer.status, headers, Bytes::from(answer.body))
     };
-    match route(host, request) {
-        Ok(answer) => {
+    let call = Call {
+        method,
+        path,
+        query: request.query(),
+        body: request.body(),
+        cancel: request_cancel(request),
+    };
+    match route(host, &call) {
+        Ok(mut answer) => {
             let _ = host.device_lost();
             let status = answer.status;
-            let details = answer.error_code.map(|code| format!(" error_code={code}"));
+            let mut details = std::mem::take(&mut answer.details);
+            if let Some(code) = answer.error_code {
+                details.extend_from_slice(format!(" error_code={code}").as_bytes());
+            }
             let connected = send(responder, answer);
             if status >= 400 || !connected || host.log_enabled(level) {
                 let outcome = if connected { "completed" } else { "disconnected" };
-                log_request(status, details.as_deref().unwrap_or_default(), outcome, level);
+                log_request(status, &details, outcome, level);
             }
         }
         Err(Raised(message)) => {
@@ -97,7 +179,7 @@ fn answer(
             line.extend_from_slice(&message);
             host.log(GUFO_API_LOG_ERROR, "http", &line);
             let answer = Answer::error(500, &message, "internal_error", "server_exception");
-            log_request(500, "error_code=server_exception", "failed", GUFO_API_LOG_INFO);
+            log_request(500, b"error_code=server_exception", "failed", GUFO_API_LOG_INFO);
             send(responder, answer);
         }
     }
@@ -141,12 +223,12 @@ async fn fallback(State(host): State<Arc<Host>>, request: Request) -> Response {
     }
 }
 
-/// A route for GET alone. It is registered for every method, because axum
-/// would answer HEAD with it and other methods with 405; those requests go to
+/// A route, registered for every method: axum would answer HEAD with a GET
+/// route and other methods with 405. A method the route does not take goes to
 /// the C++ route table, which answers 404.
-fn get(route: Route) -> MethodRouter<Arc<Host>> {
+fn handler(methods: Methods, route: Route) -> MethodRouter<Arc<Host>> {
     any(move |State(host): State<Arc<Host>>, request: Request| async move {
-        if request.method() != Method::GET {
+        if methods == Methods::Get && request.method() != Method::GET {
             return fallback(State(host), request).await;
         }
         let (head, Some(exchange)) = take_exchange(request) else { return no_exchange() };
@@ -166,20 +248,10 @@ impl Api {
     pub fn new(host: Host) -> Self {
         let host = Arc::new(host);
         let mut router = Router::new().fallback(fallback);
-        let mut add = |paths: &[&str], route: Route| {
+        for (paths, methods, route) in routes(&host) {
             for path in paths {
-                router = std::mem::take(&mut router).route(path, get(route));
+                router = router.route(path, handler(methods, route));
             }
-        };
-        add(&["/", "/health", "/v1/health", "/healthz"], health::health);
-        add(&["/ready", "/v1/ready", "/readyz"], health::ready);
-        add(&["/v1/models", "/models"], models::models);
-        if host.has_metrics() {
-            add(&["/metrics", "/v1/metrics"], health::metrics);
-        }
-        if host.has_text() {
-            add(&["/props"], llama::props);
-            add(&["/slots", "/v1/slots"], llama::slots);
         }
         Self { router: router.with_state(Arc::clone(&host)), host }
     }
@@ -202,7 +274,7 @@ impl Application for Api {
         if refused.is_some() || head.method == Method::OPTIONS {
             let host = Arc::clone(&self.host);
             let reply = exchange.run(head, move |request, responder| {
-                answer(&host, request, responder, refused.is_some(), |_, request| {
+                answer(&host, request, responder, refused.is_some(), |_, _| {
                     Ok(refused.map_or_else(|| wire::preflight(request.headers()), Answer::refused))
                 });
             });

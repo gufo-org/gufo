@@ -1,19 +1,28 @@
 //! Limits, timeouts and shutdown hold alike for a route answered in Rust and
 //! one that falls through to C++. `http_replies_test` covers the replies.
 
-use crate::app::Api;
-use crate::ffi::{GufoApiHost, GufoApiJobs, GufoApiModelFn, GufoApiRequestLog};
-use crate::host::{Host, view};
+use crate::app::{Api, Call, answer_call};
+use crate::ffi::{
+    GUFO_API_RUN_OK, GufoApiCancel, GufoApiDecisionRunner, GufoApiFloats, GufoApiHost,
+    GufoApiInputs, GufoApiJobs, GufoApiModelFn, GufoApiModelRunner, GufoApiReport,
+    GufoApiRequestLog,
+};
+use crate::host::{Host, Raised, view};
+use crate::reply::Answer;
 use bytes::Bytes;
+use gufo_embed::{Capability, GufoEmbedService, Prompts, Service};
+use gufo_embedding_request::GufoEmbeddingOptions;
 use gufo_http_server::{
     GufoHttpBytesSink, GufoHttpRequestView, GufoHttpResponder, GufoHttpServer,
     GufoHttpServerConfig, GufoHttpSliceView, gufo_http_server_port, gufo_http_server_run,
     gufo_http_server_stop,
 };
+use gufo_serve_host::ServedNames;
 use std::ffi::{c_int, c_void};
 use std::hint::black_box;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -118,6 +127,48 @@ extern "C" fn log_enabled(_: *mut c_void, _: u32) -> c_int {
 extern "C" fn log(_: *mut c_void, _: u32, _: GufoHttpSliceView, _: GufoHttpSliceView) {}
 extern "C" fn log_request(_: *mut c_void, _: *const GufoApiRequestLog) {}
 
+const NO_MODEL: GufoApiModelRunner = GufoApiModelRunner {
+    service: std::ptr::null(),
+    context: std::ptr::null_mut(),
+    backend: GufoHttpSliceView { data: std::ptr::null(), len: 0 },
+    inputs_new: None,
+    inputs_free: None,
+    add_input: None,
+    add_part: None,
+    embed: None,
+    rerank: None,
+};
+
+/// A host without services.
+fn table(context: *mut c_void) -> GufoApiHost {
+    GufoApiHost {
+        context,
+        device_lost_message: view(b"lost"),
+        handle: Some(handle),
+        device_lost: Some(device_lost),
+        jobs: Some(jobs),
+        ready: Some(ready),
+        models: Some(models),
+        props: None,
+        slots: None,
+        metrics: None,
+        embeddings: NO_MODEL,
+        rerank: NO_MODEL,
+        embedding_defaults: GufoEmbeddingOptions::default(),
+        decisions: GufoApiDecisionRunner {
+            service: std::ptr::null(),
+            context: std::ptr::null_mut(),
+            parse: None,
+            free: None,
+            model: None,
+            decide: None,
+        },
+        log_enabled: Some(log_enabled),
+        log: Some(log),
+        log_request: Some(log_request),
+    }
+}
+
 struct Server {
     server: Arc<GufoHttpServer>,
     gate: Arc<Gate>,
@@ -133,21 +184,7 @@ impl Server {
 
     fn with_body_limit(max_connections: usize, max_request_body_bytes: usize) -> Self {
         let gate = Arc::new(Gate::default());
-        let table = GufoApiHost {
-            context: Arc::as_ptr(&gate).cast_mut().cast(),
-            device_lost_message: view(b"lost"),
-            handle: Some(handle),
-            device_lost: Some(device_lost),
-            jobs: Some(jobs),
-            ready: Some(ready),
-            models: Some(models),
-            props: None,
-            slots: None,
-            metrics: None,
-            log_enabled: Some(log_enabled),
-            log: Some(log),
-            log_request: Some(log_request),
-        };
+        let table = table(Arc::as_ptr(&gate).cast_mut().cast());
         let address = "127.0.0.1";
         let config = GufoHttpServerConfig {
             host: address.as_ptr(),
@@ -342,4 +379,158 @@ fn announced_bodies_that_never_arrive_use_no_memory() {
         drop(clients);
         assert_eq!(server.status_when_free(path), 200, "{path}");
     }
+}
+
+#[allow(unsafe_code)]
+extern "C" fn flagged(context: *mut c_void) -> c_int {
+    // SAFETY: the context is the test's flag.
+    c_int::from(unsafe { &*context.cast::<AtomicBool>() }.load(Ordering::Relaxed))
+}
+extern "C" fn new_inputs() -> *mut GufoApiInputs {
+    std::ptr::NonNull::dangling().as_ptr()
+}
+extern "C" fn no_inputs() -> *mut GufoApiInputs {
+    std::ptr::null_mut()
+}
+extern "C" fn free_inputs(_: *mut GufoApiInputs) {}
+extern "C" fn add_input(_: *mut GufoApiInputs) -> c_int {
+    0
+}
+extern "C" fn add_part(
+    _: *mut GufoApiInputs,
+    _: u32,
+    _: GufoHttpSliceView,
+    _: GufoHttpSliceView,
+) -> c_int {
+    0
+}
+
+type EmbedFn = unsafe extern "C" fn(
+    *mut c_void,
+    *mut GufoApiInputs,
+    *const GufoEmbeddingOptions,
+    GufoApiCancel,
+    *mut GufoApiReport,
+    GufoHttpBytesSink,
+    *mut c_void,
+) -> c_int;
+
+const VALUES: &[f32] = &[0.5];
+struct Vectors([GufoApiFloats; 1]);
+// SAFETY: the pointer is to a constant.
+#[allow(unsafe_code)]
+unsafe impl Sync for Vectors {}
+static VECTORS: Vectors = Vectors([GufoApiFloats { data: VALUES.as_ptr(), len: 1 }]);
+
+/// Fills `report` with one embedding.
+#[allow(unsafe_code)]
+fn answer(report: *mut GufoApiReport) -> c_int {
+    // SAFETY: the route passes a live report.
+    let report = unsafe { &mut *report };
+    report.status = GUFO_API_RUN_OK;
+    report.values = VECTORS.0.as_ptr();
+    report.values_len = 1;
+    report.token_counts = &raw const ONE_TOKEN;
+    report.token_counts_len = 1;
+    1
+}
+static ONE_TOKEN: usize = 1;
+
+extern "C" fn answers(
+    _: *mut c_void,
+    _: *mut GufoApiInputs,
+    _: *const GufoEmbeddingOptions,
+    _: GufoApiCancel,
+    report: *mut GufoApiReport,
+    _: GufoHttpBytesSink,
+    _: *mut c_void,
+) -> c_int {
+    answer(report)
+}
+
+extern "C" fn answers_and_loses_device(
+    context: *mut c_void,
+    _: *mut GufoApiInputs,
+    _: *const GufoEmbeddingOptions,
+    _: GufoApiCancel,
+    report: *mut GufoApiReport,
+    _: GufoHttpBytesSink,
+    _: *mut c_void,
+) -> c_int {
+    // SAFETY: the context is the test's flag.
+    #[allow(unsafe_code)]
+    unsafe { &*context.cast::<AtomicBool>() }.store(true, Ordering::Relaxed);
+    answer(report)
+}
+
+extern "C" fn throws(
+    _: *mut c_void,
+    _: *mut GufoApiInputs,
+    _: *const GufoEmbeddingOptions,
+    _: GufoApiCancel,
+    _: *mut GufoApiReport,
+    error: GufoHttpBytesSink,
+    out: *mut c_void,
+) -> c_int {
+    error.unwrap()(out, b"runner broke".as_ptr(), 12);
+    -1
+}
+
+fn embed_service(runner: Result<(), Vec<u8>>) -> GufoEmbedService {
+    let names = ServedNames::new([b"m".to_vec()]);
+    Service::new(Capability::Embedding, names, Prompts::default(), runner).into()
+}
+
+#[allow(unsafe_code)]
+fn embed(service: &GufoEmbedService, run: EmbedFn, inputs_new: NewFn) -> Result<Answer, Raised> {
+    let lost = AtomicBool::new(false);
+    let context: *mut c_void = std::ptr::from_ref(&lost).cast_mut().cast();
+    let mut table = table(context);
+    table.device_lost = Some(flagged);
+    table.embeddings = GufoApiModelRunner {
+        service,
+        context,
+        inputs_new: Some(inputs_new),
+        inputs_free: Some(free_inputs),
+        add_input: Some(add_input),
+        add_part: Some(add_part),
+        embed: Some(run),
+        ..NO_MODEL
+    };
+    // SAFETY: the callbacks are static, and the flag outlives the host.
+    let host = unsafe { Host::new(&table) }.unwrap();
+    let cancel = GufoApiCancel { cancelled: None, context: std::ptr::null() };
+    let body = br#"{"input":"a"}"#;
+    let call = Call { method: "POST", path: "/v1/embeddings", query: "", body, cancel };
+    answer_call(&host, &call).unwrap()
+}
+
+type NewFn = extern "C" fn() -> *mut GufoApiInputs;
+
+#[test]
+fn a_device_lost_during_a_request_replaces_its_answer() {
+    let service = embed_service(Ok(()));
+    let answer = embed(&service, answers, new_inputs).unwrap();
+    assert_eq!(answer.status, 200, "{}", String::from_utf8_lossy(&answer.body));
+    let answer = embed(&service, answers_and_loses_device, new_inputs).unwrap();
+    assert_eq!((answer.status, answer.error_code), (503, Some("device_lost")));
+}
+
+#[test]
+fn a_service_without_a_runner_is_not_called() {
+    let service = embed_service(Err(b"no model".to_vec()));
+    let answer = embed(&service, throws, no_inputs).unwrap();
+    assert_eq!((answer.status, answer.error_code), (503, Some("embedding_service_unavailable")));
+}
+
+#[test]
+fn a_failed_runner_keeps_its_message_and_counts() {
+    let service = embed_service(Ok(()));
+    for (inputs, message) in [(no_inputs as NewFn, "std::bad_alloc"), (new_inputs, "runner broke")]
+    {
+        let Err(Raised(text)) = embed(&service, throws, inputs) else { panic!("{message}") };
+        assert_eq!(String::from_utf8_lossy(&text), message);
+    }
+    let metrics = service.service().render_metrics();
+    assert!(metrics.contains("requests_total{status=\"error\"} 1"), "{metrics}");
 }

@@ -2182,9 +2182,10 @@ capabilities ask for. A `duration`, given or taken from the video, is at most th
 `/v1/reranking`, `/rerank` and `/reranking` (the routes llama-server serves
 and llama-swap forwards) and Cohere's `/v2/rerank` (which vLLM also serves, and
 where Cohere's SDK v2, LangChain's and LlamaIndex's `CohereRerank` and
-LiteLLM's `cohere/` provider post) share one handler, `HandleRerankApiRequest`,
-which the server calls before the route table so that a rerank-only server
-needs no text backend and the llama-server stubs do not shadow it. Without a
+LiteLLM's `cohere/` provider post) share one handler in
+`src/serving/api/router/src/rerank.rs`. The router registers it only when the
+server has a rerank service, so a rerank-only server needs no text backend and
+the llama-server stubs do not shadow it. Without a
 rerank service, a text server keeps the stubs and answers 501, and other
 servers answer 404. The in-tree model is
 [Qwen3-Reranker 0.6B](models/qwen3-reranker-0.6b/README.md)

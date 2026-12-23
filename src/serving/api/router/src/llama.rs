@@ -1,11 +1,11 @@
 //! llama-server's `/props` and `/slots`, on servers with a text model.
 
+use crate::app::Call;
 use crate::ffi::{GufoApiProps, GufoApiSlot};
 use crate::host::{Host, Raised, bytes};
 use crate::json::{self, Json};
 use crate::reply::Answer;
 use gufo_http::request::{Lookup, query_param};
-use gufo_http_server::HandlerRequest;
 
 fn props_body(props: &GufoApiProps, requested: &[u8]) -> Vec<u8> {
     let own = bytes(&props.model);
@@ -73,8 +73,8 @@ fn limit(json: &mut Json, some: bool, count: usize) {
 /// `model` is accepted and not required, as in llama-server outside router
 /// mode. Fields the model does not report are left out rather than sent as
 /// zero.
-pub fn props(host: &Host, request: &HandlerRequest) -> Result<Answer, Raised> {
-    let requested = match query_param(request.query().as_bytes(), b"model") {
+pub fn props(host: &Host, request: &Call<'_>) -> Result<Answer, Raised> {
+    let requested = match query_param(request.query.as_bytes(), b"model") {
         Lookup::Found(model) => model,
         Lookup::Missing => Vec::new(),
         Lookup::NoMemory => return Err(Raised(b"std::bad_alloc".to_vec())),
@@ -119,7 +119,7 @@ fn slot_entry(list: &mut Json, id: usize, slot: &GufoApiSlot) {
 }
 
 /// One entry per execution session.
-pub fn slots(host: &Host, _request: &HandlerRequest) -> Result<Answer, Raised> {
+pub fn slots(host: &Host, _request: &Call<'_>) -> Result<Answer, Raised> {
     let mut outcome = Ok(true);
     let mut body = Json::default();
     body.array(|list| {

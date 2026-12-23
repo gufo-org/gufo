@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "src/formats/json/cpp/json.hpp"
+#include "tests/serving/api/route_answer.hpp"
 #include "tests/support/model_api_test_support.hpp"
 
 namespace {
@@ -32,10 +33,10 @@ using gufo::server::EmbeddingRequestOptions;
 using gufo::server::EmbeddingService;
 using gufo::server::EmbeddingServiceOptions;
 using gufo::server::EmbeddingStatus;
-using gufo::server::HandleEmbeddingsApiRequest;
 using gufo::server::HttpRequest;
 using gufo::server::HttpResponse;
-using gufo::server::IsEmbeddingsApiPath;
+using gufo::test::HandleEmbeddingsApiRequest;
+using gufo::test::IsEmbeddingsApiPath;
 
 constexpr std::size_t kWidth = 768;
 

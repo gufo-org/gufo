@@ -200,7 +200,7 @@ std::vector<std::string> EmbeddingService::model_aliases() const {
   return service_.Aliases();
 }
 
-std::string EmbeddingService::backend_name() const {
+std::string_view EmbeddingService::backend_name() const {
 #if defined(ENGINE_ENABLE_HIP)
   return injected_ ? "custom" : "hip";
 #else

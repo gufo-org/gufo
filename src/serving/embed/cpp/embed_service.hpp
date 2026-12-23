@@ -52,6 +52,10 @@ public:
   /// this sets. Rethrows what the call threw.
   GufoEmbedOutcome Run(GufoEmbedRequest request, EmbedCall& call) const;
 
+  [[nodiscard]] const GufoEmbedService* get() const noexcept {
+    return service_.get();
+  }
+
 private:
   struct Free {
     void operator()(GufoEmbedService* service) const noexcept {

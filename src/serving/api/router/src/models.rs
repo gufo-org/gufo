@@ -1,10 +1,10 @@
 //! `/v1/models` and `/models`.
 
+use crate::app::Call;
 use crate::ffi::{GUFO_API_AUDIO, GUFO_API_IMAGE, GUFO_API_TEXT, GufoApiModel};
 use crate::host::{Host, Raised, bytes};
 use crate::json::Json;
 use crate::reply::Answer;
-use gufo_http_server::HandlerRequest;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn entry(list: &mut Json, model: &GufoApiModel, created: f64) {
@@ -42,7 +42,7 @@ fn entry(list: &mut Json, model: &GufoApiModel, created: f64) {
     });
 }
 
-pub fn models(host: &Host, _request: &HandlerRequest) -> Result<Answer, Raised> {
+pub fn models(host: &Host, _request: &Call<'_>) -> Result<Answer, Raised> {
     #[allow(clippy::cast_precision_loss)]
     let created =
         SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |now| now.as_secs() as f64);

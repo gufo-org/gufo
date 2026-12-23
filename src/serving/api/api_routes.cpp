@@ -10,7 +10,6 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
-#include <concepts>
 #include <condition_variable>
 #include <csignal>
 #include <cstdint>
@@ -30,7 +29,6 @@
 #include <stop_token>
 #include <system_error>
 #include <thread>
-#include <type_traits>
 #include <utility>
 
 #include "src/families/qwen/text/chat_template.hpp"
@@ -44,11 +42,10 @@
 #include "src/serving/api/audio_asr_api.hpp"
 #include "src/serving/api/audio_tts_api.hpp"
 #include "src/serving/api/cache_events_api.hpp"
-#include "src/serving/api/embeddings_api.hpp"
 #include "src/serving/api/image_api.hpp"
 #include "src/serving/api/media_api.hpp"
+#include "src/serving/api/model_service_host.hpp"
 #include "src/serving/api/openai_chat.hpp"
-#include "src/serving/api/rerank_api.hpp"
 #include "src/serving/api/responses_logprobs.hpp"
 #include "src/serving/api/sdapi.hpp"
 #include "src/serving/api/video_api.hpp"
@@ -108,19 +105,6 @@ std::string ToLower(std::string_view s) {
     c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
   }
   return out;
-}
-
-GufoHttpSliceView Slice(std::string_view text) {
-  return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
-}
-
-/// A view of a temporary string would dangle.
-template<class T>
-  requires std::same_as<std::remove_cv_t<T>, std::string>
-GufoHttpSliceView Slice(T&&) = delete;
-
-std::string_view Text(GufoHttpSliceView bytes) {
-  return {reinterpret_cast<const char*>(bytes.data), bytes.len};
 }
 
 bool HasHeader(const HttpResponse& response, std::string_view name) {
@@ -1450,38 +1434,6 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
     page.headers.emplace_back("Cache-Control", "no-store");
     return page;
   }
-  if (req.path == "/v1/systemone") {
-    if (req.method != "POST")
-      return Err(405, "Method Not Allowed", "use POST", "invalid_request_error",
-                 "method_not_allowed");
-    if (!decisions_)
-      return Err(503, "Service Unavailable",
-                 "decision service is not configured", "server_error",
-                 "decision_service_unavailable");
-    json::Value payload;
-    try {
-      payload = json::parse(req.body);
-    } catch (const std::exception& e) {
-      return Err(400, "Bad Request", e.what(), "invalid_request_error",
-                 "invalid_json");
-    }
-    try {
-      if (const auto* model = payload.find("model");
-          model &&
-          (!model->is_string() || !decisions_->serves_model(model->str())))
-        return Err(404, "Not Found", "unknown decision model",
-                   "invalid_request_error", "model_not_found");
-      auto result = decisions_->decide(payload);
-      result["model"] = decisions_->model_id();
-      return Ok(result);
-    } catch (const std::invalid_argument& e) {
-      return Err(400, "Bad Request", e.what(), "invalid_request_error",
-                 "invalid_request");
-    } catch (const std::exception& e) {
-      return Err(500, "Internal Server Error", e.what(), "server_error",
-                 "decision_failed");
-    }
-  }
   if (req.path == "/v1/images/generations" || req.path == "/v1/images/edits") {
     if (!images_)
       return Err(503, "Service Unavailable", "image service is not configured",
@@ -1541,37 +1493,6 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
     }
     return HandleAudioAsrApiRequest(req, *asr_);
   }
-  // Handled before the route table. An embedding-only server has no text
-  // backend, and the stub route below must not shadow the service when a
-  // backend exists.
-  if (embeddings_ != nullptr && IsEmbeddingsApiPath(req.path)) {
-    if (device_lost())
-      return DeviceLost();
-    if (!embeddings_->ready()) {
-      return Err(503, "Service Unavailable",
-                 "EmbeddingGemma 2 service is not ready", "server_error",
-                 "embedding_service_unavailable");
-    }
-    auto response = HandleEmbeddingsApiRequest(req, *embeddings_);
-    // The request that finds the device lost runs the shutdown hook.
-    if (device_lost())
-      return DeviceLost();
-    return response;
-  }
-  // Likewise: without a rerank service the llama-server stubs below answer.
-  if (rerank_ != nullptr && IsRerankApiPath(req.path)) {
-    if (device_lost())
-      return DeviceLost();
-    if (!rerank_->ready()) {
-      return Err(503, "Service Unavailable", "rerank service is not ready",
-                 "server_error", "rerank_service_unavailable");
-    }
-    auto response = HandleRerankApiRequest(req, *rerank_);
-    // The request that finds the device lost runs the shutdown hook.
-    if (device_lost())
-      return DeviceLost();
-    return response;
-  }
   for (const auto& entry : routes_) {
     if (entry.first.first == req.method && entry.first.second == req.path) {
       if (req.method == "POST" && device_lost())
@@ -1585,23 +1506,6 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
 
 // The callbacks of the Rust routes. `context` is the server.
 GufoApiHost HttpServer::ApiHost(GufoHttpHandlerFn handle) const {
-  // Passes what() of an exception that `body` throws to `error`; `body`
-  // returns whether there was data.
-  static constexpr auto kAsk = [](void* context, GufoHttpBytesSink error,
-                                  void* out, const auto& body) noexcept -> int {
-    try {
-      return body(*static_cast<HttpServer*>(context)) ? 1 : 0;
-    } catch (const std::exception& e) {
-      const std::string_view message = e.what();
-      error(out, reinterpret_cast<const std::uint8_t*>(message.data()),
-            message.size());
-    } catch (...) {
-      static constexpr std::string_view kUnknown = "unknown server error";
-      error(out, reinterpret_cast<const std::uint8_t*>(kUnknown.data()),
-            kUnknown.size());
-    }
-    return -1;
-  };
   GufoApiHost host{};
   host.context = const_cast<HttpServer*>(this);
   host.device_lost_message = Slice(kDeviceLostMessage);
@@ -1627,17 +1531,18 @@ GufoApiHost HttpServer::ApiHost(GufoHttpHandlerFn handle) const {
   };
   host.ready = [](void* context, GufoHttpBytesSink model,
                   GufoHttpBytesSink error, void* out) noexcept -> int {
-    return kAsk(context, error, out, [&](const HttpServer& self) {
+    const auto& self = *static_cast<const HttpServer*>(context);
+    return Ask(error, out, [&] {
       const auto id = self.ready_model();
       if (id)
-        model(out, reinterpret_cast<const std::uint8_t*>(id->data()),
-              id->size());
+        Pass(model, out, *id);
       return id.has_value();
     });
   };
   host.models = [](void* context, GufoApiModelFn add, GufoHttpBytesSink error,
                    void* out) noexcept -> int {
-    return kAsk(context, error, out, [&](const HttpServer& self) {
+    const auto& self = *static_cast<const HttpServer*>(context);
+    return Ask(error, out, [&] {
       VisitModels(self.backend_.get(), self.video_jobs_.get(), self.tts_.get(),
                   self.asr_.get(), self.images_.get(), self.embeddings_.get(),
                   self.decisions_.get(), self.rerank_.get(), self.media_.get(),
@@ -1648,7 +1553,8 @@ GufoApiHost HttpServer::ApiHost(GufoHttpHandlerFn handle) const {
   if (backend_ != nullptr) {
     host.props = [](void* context, GufoApiPropsFn visit,
                     GufoHttpBytesSink error, void* out) noexcept -> int {
-      return kAsk(context, error, out, [&](const HttpServer& self) {
+      const auto& self = *static_cast<const HttpServer*>(context);
+      return Ask(error, out, [&] {
         VisitProps(*self.backend_,
                    [&](const GufoApiProps& props) { visit(out, &props); });
         return true;
@@ -1656,7 +1562,8 @@ GufoApiHost HttpServer::ApiHost(GufoHttpHandlerFn handle) const {
     };
     host.slots = [](void* context, GufoApiSlotFn visit, GufoHttpBytesSink error,
                     void* out) noexcept -> int {
-      return kAsk(context, error, out, [&](const HttpServer& self) {
+      const auto& self = *static_cast<const HttpServer*>(context);
+      return Ask(error, out, [&] {
         VisitSlots(*self.backend_,
                    [&](const GufoApiSlot& slot) { visit(out, &slot); });
         return true;
@@ -1666,14 +1573,20 @@ GufoApiHost HttpServer::ApiHost(GufoHttpHandlerFn handle) const {
   if (metrics_) {
     host.metrics = [](void* context, GufoHttpBytesSink text,
                       GufoHttpBytesSink error, void* out) noexcept -> int {
-      return kAsk(context, error, out, [&](const HttpServer& self) {
-        const std::string rendered = self.metrics_();
-        text(out, reinterpret_cast<const std::uint8_t*>(rendered.data()),
-             rendered.size());
+      const auto& self = *static_cast<const HttpServer*>(context);
+      return Ask(error, out, [&] {
+        Pass(text, out, self.metrics_());
         return true;
       });
     };
   }
+  host.embedding_defaults = EmbeddingDefaults();
+  if (embeddings_ != nullptr)
+    host.embeddings = EmbeddingHost(*embeddings_);
+  if (rerank_ != nullptr)
+    host.rerank = RerankHost(*rerank_);
+  if (decisions_ != nullptr)
+    host.decisions = DecisionHost(*decisions_);
   host.log_enabled = [](void*, std::uint32_t level) noexcept -> int {
     return Logger::Enabled(static_cast<LogLevel>(level)) ? 1 : 0;
   };

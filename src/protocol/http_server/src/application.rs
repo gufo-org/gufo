@@ -171,6 +171,12 @@ impl HandlerRequest {
         &self.body
     }
 
+    /// The flag that is set once the client gives the request up; valid while
+    /// the request is.
+    pub fn cancel(&self) -> *const GufoHttpCancel {
+        Arc::as_ptr(&self.cancel)
+    }
+
     /// Passes the request to `call` in its C form, valid for that call.
     pub fn with_view<R>(&self, id: u64, call: impl FnOnce(&GufoHttpRequestView) -> R) -> R {
         let headers: Vec<GufoHttpHeaderView> = self

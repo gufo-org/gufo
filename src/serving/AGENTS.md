@@ -40,6 +40,10 @@ already used elsewhere under `src/`.
 - `api/router` is the HTTP router (Rust). A route it does not have runs its C++
   handler in `api/api_routes.cpp`; the rules for moving one are in
   `src/platform/ffi/rust_bundle/AGENTS.md`.
+- `api/model_service_host` connects the router to the C++ services whose routes
+  are in Rust (embeddings, rerank, decisions). It passes values and holds no
+  request rules. Tests call such a route without a server through
+  `tests/serving/api/route_answer.hpp`.
 
 ## Build and test
 

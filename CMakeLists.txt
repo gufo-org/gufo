@@ -775,10 +775,9 @@ add_library(gufo_http STATIC
   src/serving/api/audio_asr_api.cpp
   src/serving/audio/cpp/audio_service.cpp
   src/serving/audio/cpp/asr_service.cpp
-  src/serving/api/embeddings_api.cpp
+  src/serving/api/model_service_host.cpp
   src/serving/embed/cpp/embed_service.cpp
   src/serving/embed/cpp/embedding_service.cpp
-  src/serving/api/rerank_api.cpp
   src/serving/embed/cpp/rerank_service.cpp
   src/serving/api/media_api.cpp
   src/serving/media/media_service/cpp/media_jobs.cpp

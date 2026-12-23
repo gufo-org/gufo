@@ -34,6 +34,14 @@ public:
   [[nodiscard]] bool serves_model(std::string_view name) const;
   [[nodiscard]] bool multimodal() const { return multimodal_; }
 
+  /// The Rust service and the model, which the HTTP route uses.
+  [[nodiscard]] const GufoDecisionService* service() const noexcept {
+    return service_.get();
+  }
+  [[nodiscard]] ext::DecisionRunner* runner() const noexcept {
+    return runner_.get();
+  }
+
   /// Answers one request once no other runs. Throws std::invalid_argument
   /// for rejected requests.
   [[nodiscard]] json::Value decide(const json::Value& request) const;

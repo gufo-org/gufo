@@ -5,6 +5,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "gufo/decision.h"
+#include "gufo/embed.h"
+#include "gufo/embedding_request.h"
 #include "gufo/http_server.h"
 
 #ifdef __cplusplus
@@ -100,6 +103,111 @@ typedef void (*GufoApiModelFn)(void* out, const GufoApiModel* model);
 typedef void (*GufoApiPropsFn)(void* out, const GufoApiProps* props);
 typedef void (*GufoApiSlotFn)(void* out, const GufoApiSlot* slot);
 
+/* Whether the client gave the request up; asked while a service works. */
+typedef struct GufoApiCancel {
+  int (*cancelled)(const void* context);
+  const void* context;
+} GufoApiCancel;
+
+/* The inputs of a request, owned by C++. */
+typedef struct GufoApiInputs GufoApiInputs;
+
+/* Kinds of an input's part, as gufo::ext::EmbeddingPart::Type. */
+#define GUFO_API_PART_TEXT 0u
+#define GUFO_API_PART_IMAGE 1u
+#define GUFO_API_PART_AUDIO 2u
+#define GUFO_API_PART_VIDEO 3u
+
+/* Longest embedding input in tokens and most documents to rerank. */
+#define GUFO_API_MAX_INPUT_TOKENS 8192
+#define GUFO_API_MAX_DOCUMENTS 2048
+
+/* How a model runner ended. */
+#define GUFO_API_RUN_OK 0u
+#define GUFO_API_RUN_CANCELLED 1u
+#define GUFO_API_RUN_TOO_LONG 2u
+#define GUFO_API_RUN_INVALID 3u
+#define GUFO_API_RUN_INVALID_AUDIO 4u
+#define GUFO_API_RUN_INVALID_VIDEO 5u
+#define GUFO_API_RUN_UNSUPPORTED 6u
+#define GUFO_API_RUN_FAILED 7u
+#define GUFO_API_RUN_DEVICE_LOST 8u
+
+typedef struct GufoApiFloats {
+  const float* data;
+  size_t len;
+} GufoApiFloats;
+
+/* What a runner returned. Its memory belongs to the inputs of the call, until
+   the next call with them. */
+typedef struct GufoApiReport {
+  uint32_t status;
+  /* The runner lost its device, whatever the status says. */
+  bool device_lost;
+  /* Time blocked behind other requests; negative when not reported. */
+  double queue_ms;
+  size_t failed_index;
+  GufoHttpSliceView message;
+  /* An embedding per input, or the scores of all documents as one entry. */
+  const GufoApiFloats* values;
+  size_t values_len;
+  const size_t* token_counts;
+  size_t token_counts_len;
+} GufoApiReport;
+
+/* The Rust service of an embedding or rerank model, and its runner. */
+typedef struct GufoApiModelRunner {
+  /* NULL without such a model. */
+  const GufoEmbedService* service;
+  /* What runs the model; not called while the service is not ready. */
+  void* context;
+  GufoHttpSliceView backend;
+  /* NULL when out of memory. */
+  GufoApiInputs* (*inputs_new)(void);
+  void (*inputs_free)(GufoApiInputs* inputs);
+  /* 0, or -1 when out of memory. */
+  int (*add_input)(GufoApiInputs* inputs);
+  /* Appends a part to the last input; its value is `prefix` and `value`. */
+  int (*add_part)(GufoApiInputs* inputs, uint32_t kind,
+                  GufoHttpSliceView prefix, GufoHttpSliceView value);
+  /* One of the two is set. They return 1 with `report`, or -1 with `error`. */
+  int (*embed)(void* context, GufoApiInputs* inputs,
+               const GufoEmbeddingOptions* options, GufoApiCancel cancel,
+               GufoApiReport* report, GufoHttpBytesSink error, void* out);
+  /* The first input is the query. */
+  int (*rerank)(void* context, GufoApiInputs* inputs,
+                GufoHttpSliceView instruction, bool truncate,
+                GufoApiCancel cancel, GufoApiReport* report,
+                GufoHttpBytesSink error, void* out);
+} GufoApiModelRunner;
+
+/* A decision request after parsing, owned by C++. */
+typedef struct GufoApiDecision GufoApiDecision;
+
+/* Outcomes of GufoApiDecisionRunner.decide. */
+#define GUFO_API_DECIDE_ANSWERED 1
+#define GUFO_API_DECIDE_INVALID_REQUEST 2
+#define GUFO_API_DECIDE_FAILED 3
+
+/* The Rust service of a decision model, and its runner. */
+typedef struct GufoApiDecisionRunner {
+  /* NULL without a decision model. */
+  const GufoDecisionService* service;
+  void* context;
+  /* 1 with `request`, or -1 with `error` when `body` is not JSON. */
+  int (*parse)(GufoHttpSliceView body, GufoApiDecision** request,
+               GufoHttpBytesSink error, void* out);
+  void (*free)(GufoApiDecision* request);
+  /* The model it asks for: 1 with `name`, 0 without one, -1 when the name is
+     not a string. */
+  int (*model)(const GufoApiDecision* request, GufoHttpSliceView* name);
+  /* Answers as `model`; `reply` receives the response's JSON, or the message
+     of another outcome. */
+  int (*decide)(void* context, const GufoApiDecision* request,
+                GufoHttpSliceView model, GufoHttpBytesSink reply,
+                GufoHttpBytesSink error, void* out);
+} GufoApiDecisionRunner;
+
 typedef struct GufoApiHost {
   void* context;
   /* What a lost device answers. */
@@ -124,6 +232,10 @@ typedef struct GufoApiHost {
   /* Renders the Prometheus text. NULL without metrics: no route then. */
   int (*metrics)(void* context, GufoHttpBytesSink text, GufoHttpBytesSink error,
                  void* out);
+  GufoApiModelRunner embeddings;
+  GufoApiModelRunner rerank;
+  GufoEmbeddingOptions embedding_defaults;
+  GufoApiDecisionRunner decisions;
   int (*log_enabled)(void* context, uint32_t level);
   void (*log)(void* context, uint32_t level, GufoHttpSliceView component,
               GufoHttpSliceView message);
@@ -137,6 +249,20 @@ GufoHttpServer* gufo_api_server_start(const GufoHttpServerConfig* config,
                                       const GufoApiHost* host,
                                       GufoHttpBytesSink error_sink,
                                       void* error_context);
+
+/* Whole answer of a route, before the headers every reply carries. `headers`
+   lists names and values by turns. */
+typedef void (*GufoApiAnswerFn)(void* out, int status,
+                                const GufoHttpSliceView* headers,
+                                size_t headers_len, GufoHttpSliceView body,
+                                GufoHttpSliceView log_details);
+
+/* Answers a request without a connection, for tests; Gufo itself does not
+   call it. Returns 0 when no Rust route takes the path. */
+int gufo_api_answer(const GufoApiHost* host, GufoHttpSliceView method,
+                    GufoHttpSliceView path, GufoHttpSliceView body,
+                    GufoApiCancel cancel, GufoApiAnswerFn answer,
+                    GufoHttpBytesSink error, void* out);
 
 #ifdef __cplusplus
 }

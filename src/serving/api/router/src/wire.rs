@@ -52,6 +52,7 @@ pub fn preflight(headers: &HeaderMap) -> Answer {
             ("Vary", b"Access-Control-Request-Headers".to_vec()),
         ],
         body: Vec::new(),
+        details: Vec::new(),
         error_code: None,
     }
 }

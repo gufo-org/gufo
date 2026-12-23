@@ -42,8 +42,12 @@ impl Json {
     pub fn string(&mut self, text: &[u8]) -> &mut Self {
         self.separate();
         self.out.push(b'"');
-        for &byte in text {
-            match byte {
+        let mut rest = text;
+        while let Some(at) =
+            rest.iter().position(|&byte| byte < 0x20 || matches!(byte, b'"' | b'\\'))
+        {
+            self.out.extend_from_slice(&rest[..at]);
+            match rest[at] {
                 b'"' => self.out.extend_from_slice(b"\\\""),
                 b'\\' => self.out.extend_from_slice(b"\\\\"),
                 0x08 => self.out.extend_from_slice(b"\\b"),
@@ -51,10 +55,11 @@ impl Json {
                 b'\n' => self.out.extend_from_slice(b"\\n"),
                 b'\r' => self.out.extend_from_slice(b"\\r"),
                 b'\t' => self.out.extend_from_slice(b"\\t"),
-                0..0x20 => self.out.extend_from_slice(format!("\\u{byte:04x}").as_bytes()),
-                _ => self.out.push(byte),
+                byte => self.out.extend_from_slice(format!("\\u{byte:04x}").as_bytes()),
             }
+            rest = &rest[at + 1..];
         }
+        self.out.extend_from_slice(rest);
         self.out.push(b'"');
         self
     }
@@ -71,9 +76,50 @@ impl Json {
         self.raw(text.as_deref().unwrap_or("null").as_bytes())
     }
 
-    #[allow(clippy::cast_precision_loss)]
     pub fn count(&mut self, value: usize) -> &mut Self {
-        self.number(value as f64)
+        self.raw(value.to_string().as_bytes())
+    }
+
+    /// A C++ `float`, which takes fewer digits than a double.
+    pub fn float(&mut self, value: f32) -> &mut Self {
+        self.separate();
+        if !value.is_finite() || gufo_json::single(value, &mut self.out).is_err() {
+            self.out.extend_from_slice(b"null");
+        }
+        self
+    }
+
+    pub fn floats(&mut self, values: &[f32]) -> &mut Self {
+        // Most take 11 or 12 characters and a comma.
+        self.out.reserve(values.len() * 13);
+        self.array(|list| {
+            for &value in values {
+                list.float(value);
+            }
+        })
+    }
+
+    /// Little-endian IEEE-754 binary32 as a base64 string, `OpenAI`'s format.
+    pub fn base64(&mut self, values: &[f32]) -> &mut Self {
+        let bytes: Vec<u8> = values.iter().flat_map(|value| value.to_le_bytes()).collect();
+        self.separate();
+        self.out.push(b'"');
+        let start = self.out.len();
+        self.out.resize(start + gufo_base64::encoded_len(bytes.len()).unwrap_or(0), 0);
+        gufo_base64::encode(&bytes, &mut self.out[start..]);
+        self.out.push(b'"');
+        self
+    }
+
+    /// Starts an object that `close` ends.
+    pub fn open(&mut self) -> &mut Self {
+        self.separate();
+        self.out.push(b'{');
+        self
+    }
+
+    pub fn close(&mut self) {
+        self.out.push(b'}');
     }
 
     /// Appends a value that is JSON already.

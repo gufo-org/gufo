@@ -95,7 +95,16 @@ public:
   /// True for the primary ID or a configured alias.
   [[nodiscard]] bool serves_model(std::string_view name) const;
   [[nodiscard]] std::vector<std::string> model_aliases() const;
-  [[nodiscard]] std::string backend_name() const;
+  [[nodiscard]] std::string_view backend_name() const;
+
+  /// The Rust service, and the model it admits requests to; the HTTP routes
+  /// use both. The runner is null when `ready` is false.
+  [[nodiscard]] const GufoEmbedService* service() const noexcept {
+    return service_.get();
+  }
+  [[nodiscard]] ext::EmbeddingRunner* runner() const noexcept {
+    return runner_.get();
+  }
   /// The prefix registered under `name`, if any.
   [[nodiscard]] std::optional<std::string> prompt(std::string_view name) const;
   [[nodiscard]] std::string default_prompt_name() const;

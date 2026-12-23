@@ -5,10 +5,10 @@
 //! which request the upstream root, report success once the loading gate has
 //! released (#957).
 
+use crate::app::Call;
 use crate::host::{Host, Raised};
 use crate::json::{self, Json};
 use crate::reply::Answer;
-use gufo_http_server::HandlerRequest;
 
 /// A server that runs jobs reports them: a job runs after its POST has
 /// answered, with no request open, so a proxy that starts and stops servers on
@@ -35,11 +35,11 @@ pub fn answer(host: &Host) -> Answer {
     }))
 }
 
-pub fn health(host: &Host, _request: &HandlerRequest) -> Result<Answer, Raised> {
+pub fn health(host: &Host, _request: &Call<'_>) -> Result<Answer, Raised> {
     Ok(answer(host))
 }
 
-pub fn ready(host: &Host, _request: &HandlerRequest) -> Result<Answer, Raised> {
+pub fn ready(host: &Host, _request: &Call<'_>) -> Result<Answer, Raised> {
     if host.device_lost() {
         return Ok(Answer::device_lost(host.device_lost_message()));
     }
@@ -53,7 +53,7 @@ pub fn ready(host: &Host, _request: &HandlerRequest) -> Result<Answer, Raised> {
     })))
 }
 
-pub fn metrics(host: &Host, _request: &HandlerRequest) -> Result<Answer, Raised> {
+pub fn metrics(host: &Host, _request: &Call<'_>) -> Result<Answer, Raised> {
     let mut answer = Answer::ok(host.metrics()?);
     answer.headers.push(("Content-Type", b"text/plain; version=0.0.4".to_vec()));
     Ok(answer)

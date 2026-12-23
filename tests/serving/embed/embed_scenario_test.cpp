@@ -20,10 +20,9 @@
 
 #include "gufo/ext/registry.hpp"
 #include "src/platform/os/os_info.hpp"
-#include "src/serving/api/embeddings_api.hpp"
-#include "src/serving/api/rerank_api.hpp"
 #include "src/serving/embed/cpp/embed_serve_launch.hpp"
 #include "src/serving/launch/serve_launch_context.hpp"
+#include "tests/serving/api/route_answer.hpp"
 #include "tests/support/serve_scenario.hpp"
 
 namespace {
@@ -467,7 +466,8 @@ void EmbeddingRoutes() {
     request.body = std::move(body);
     request.is_cancelled = std::move(cancelled);
     try {
-      Answer(name, server::HandleEmbeddingsApiRequest(request, embed.service));
+      Answer(name,
+             gufo::test::HandleEmbeddingsApiRequest(request, embed.service));
     } catch (const std::exception& thrown) {
       transcript << name << ": threw " << thrown.what() << '\n';
     }
@@ -505,7 +505,7 @@ void EmbeddingRoutes() {
   server::HttpRequest get;
   get.method = "GET";
   get.path = "/v1/embeddings";
-  Answer("GET", server::HandleEmbeddingsApiRequest(get, embed.service));
+  Answer("GET", gufo::test::HandleEmbeddingsApiRequest(get, embed.service));
   embed.runner = Returns(EmbeddingStatus::kInputTooLong, "");
   post("too long", R"({"input":["a","b"]})");
   for (const auto status :
@@ -540,7 +540,7 @@ void RerankRoutes() {
     request.body = std::move(body);
     request.is_cancelled = std::move(cancelled);
     try {
-      Answer(name, server::HandleRerankApiRequest(request, rank.service));
+      Answer(name, gufo::test::HandleRerankApiRequest(request, rank.service));
     } catch (const std::exception& thrown) {
       transcript << name << ": threw " << thrown.what() << '\n';
     }

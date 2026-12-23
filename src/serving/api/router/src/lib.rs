@@ -6,6 +6,8 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 mod app;
+mod decision;
+mod embeddings;
 mod ffi;
 mod health;
 mod host;
@@ -13,6 +15,9 @@ mod json;
 mod llama;
 mod models;
 mod reply;
+mod rerank;
+mod rerank_request;
+mod service;
 mod wire;
 
 pub use ffi::*;

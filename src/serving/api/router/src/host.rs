@@ -1,8 +1,12 @@
 //! The callbacks of `GufoApiHost` as safe calls.
 
+use crate::decision::Decider;
 use crate::ffi::{
     GufoApiHost, GufoApiJobs, GufoApiModel, GufoApiProps, GufoApiRequestLog, GufoApiSlot,
 };
+use crate::reply::Answer;
+use crate::service::Model;
+use gufo_embedding_request::GufoEmbeddingOptions;
 use gufo_ffi::guard;
 use gufo_http_server::{
     GufoHttpBytesSink, GufoHttpRequestView, GufoHttpResponder, GufoHttpSliceView,
@@ -36,7 +40,7 @@ struct Out<'a, T: ?Sized> {
 #[allow(unsafe_code)]
 unsafe fn visit<T, F: FnMut(&T)>(out: *mut c_void, value: *const T) {
     guard((), || {
-        // SAFETY: the caller passes back the pointer `Host::ask` gave it, and
+        // SAFETY: the caller passes back the pointer `ask` gave it, and
         // a value valid for this call.
         let (out, value) = unsafe { (&mut *out.cast::<Out<'_, F>>(), value.as_ref()) };
         if let Some(value) = value {
@@ -46,30 +50,50 @@ unsafe fn visit<T, F: FnMut(&T)>(out: *mut c_void, value: *const T) {
 }
 
 #[allow(unsafe_code)]
-extern "C" fn visit_value<T, F: FnMut(&T)>(out: *mut c_void, value: *const T) {
-    // SAFETY: `Host::ask` pairs this function with an `Out<F>`.
+extern "C" fn value_visitor<T, F: FnMut(&T)>(out: *mut c_void, value: *const T) {
+    // SAFETY: `ask` pairs this function with an `Out<F>`.
     unsafe { visit::<T, F>(out, value) }
 }
 
 #[allow(unsafe_code)]
-extern "C" fn visit_bytes<F: FnMut(&GufoHttpSliceView)>(
+extern "C" fn bytes_visitor<F: FnMut(&GufoHttpSliceView)>(
     out: *mut c_void,
     data: *const u8,
     len: usize,
 ) {
-    // SAFETY: as for `visit_value`; the view is a local.
+    // SAFETY: as for `value_visitor`; the view is a local.
     unsafe { visit::<GufoHttpSliceView, F>(out, &GufoHttpSliceView { data, len }) }
 }
 
 #[allow(unsafe_code)]
 extern "C" fn keep_error<F>(out: *mut c_void, data: *const u8, len: usize) {
     guard((), || {
-        // SAFETY: `Host::ask` pairs this function with an `Out<F>`, and the
+        // SAFETY: `ask` pairs this function with an `Out<F>`, and the
         // message is valid for this call.
         let (out, message) =
             unsafe { (&mut *out.cast::<Out<'_, F>>(), gufo_ffi::input(data, len)) };
         out.error = message.unwrap_or_default().to_vec();
     });
+}
+
+/// The callback that passes bytes to a visitor of `_visitor`'s type.
+pub fn visit_bytes<F: FnMut(&GufoHttpSliceView)>(_visitor: &F) -> GufoHttpBytesSink {
+    Some(bytes_visitor::<F>)
+}
+
+/// Runs a data callback with `visitor` behind its `out`; false when there was
+/// no data. The callback `call` passes on must be the sink
+/// for this visitor.
+pub fn ask<F>(
+    visitor: &mut F,
+    call: impl FnOnce(GufoHttpBytesSink, *mut c_void) -> i32,
+) -> Result<bool, Raised> {
+    let mut out = Out { visit: visitor, error: Vec::new() };
+    match call(Some(keep_error::<F>), (&raw mut out).cast()) {
+        1 => Ok(true),
+        0 => Ok(false),
+        _ => Err(Raised(out.error)),
+    }
 }
 
 pub struct Host {
@@ -140,20 +164,6 @@ impl Host {
         jobs
     }
 
-    /// Runs a data callback with `visitor` behind its `out`; false when there
-    /// was no data.
-    fn ask<F>(
-        visitor: &mut F,
-        call: impl FnOnce(GufoHttpBytesSink, *mut c_void) -> i32,
-    ) -> Result<bool, Raised> {
-        let mut out = Out { visit: visitor, error: Vec::new() };
-        match call(Some(keep_error::<F>), (&raw mut out).cast()) {
-            1 => Ok(true),
-            0 => Ok(false),
-            _ => Err(Raised(out.error)),
-        }
-    }
-
     fn ask_bytes<F: FnMut(&GufoHttpSliceView)>(
         &self,
         callback: Option<
@@ -167,9 +177,9 @@ impl Host {
         mut visitor: F,
     ) -> Result<bool, Raised> {
         let Some(callback) = callback else { return Ok(false) };
-        Self::ask(&mut visitor, |error, out| {
+        ask(&mut visitor, |error, out| {
             // SAFETY: the sinks match `out`.
-            unsafe { callback(self.table.context, Some(visit_bytes::<F>), error, out) }
+            unsafe { callback(self.table.context, Some(bytes_visitor::<F>), error, out) }
         })
     }
 
@@ -188,26 +198,66 @@ impl Host {
 
     pub fn models<F: FnMut(&GufoApiModel)>(&self, mut visitor: F) -> Result<bool, Raised> {
         let Some(call) = self.table.models else { return Ok(false) };
-        Self::ask(&mut visitor, |error, out| {
+        ask(&mut visitor, |error, out| {
             // SAFETY: the sinks match `out`.
-            unsafe { call(self.table.context, Some(visit_value::<GufoApiModel, F>), error, out) }
+            unsafe { call(self.table.context, Some(value_visitor::<GufoApiModel, F>), error, out) }
         })
     }
 
     pub fn props<F: FnMut(&GufoApiProps)>(&self, mut visitor: F) -> Result<bool, Raised> {
         let Some(call) = self.table.props else { return Ok(false) };
-        Self::ask(&mut visitor, |error, out| {
+        ask(&mut visitor, |error, out| {
             // SAFETY: the sinks match `out`.
-            unsafe { call(self.table.context, Some(visit_value::<GufoApiProps, F>), error, out) }
+            unsafe { call(self.table.context, Some(value_visitor::<GufoApiProps, F>), error, out) }
         })
     }
 
     pub fn slots<F: FnMut(&GufoApiSlot)>(&self, mut visitor: F) -> Result<bool, Raised> {
         let Some(call) = self.table.slots else { return Ok(false) };
-        Self::ask(&mut visitor, |error, out| {
+        ask(&mut visitor, |error, out| {
             // SAFETY: the sinks match `out`.
-            unsafe { call(self.table.context, Some(visit_value::<GufoApiSlot, F>), error, out) }
+            unsafe { call(self.table.context, Some(value_visitor::<GufoApiSlot, F>), error, out) }
         })
+    }
+
+    pub fn embeddings(&self) -> Option<Model<'_>> {
+        // SAFETY: `new` requires a valid table.
+        unsafe { Model::new(&self.table.embeddings) }
+    }
+
+    pub fn rerank(&self) -> Option<Model<'_>> {
+        // SAFETY: as above.
+        unsafe { Model::new(&self.table.rerank) }
+    }
+
+    pub fn decisions(&self) -> Option<Decider<'_>> {
+        // SAFETY: as above.
+        unsafe { Decider::new(&self.table.decisions) }
+    }
+
+    pub fn embedding_defaults(&self) -> GufoEmbeddingOptions {
+        self.table.embedding_defaults
+    }
+
+    /// Runs `route` on a model that is ready, or answers why it does not.
+    /// The request that finds the device lost runs the shutdown hook.
+    pub fn with_model(
+        &self,
+        model: Option<Model<'_>>,
+        (not_ready, code): (&str, &'static str),
+        route: impl FnOnce(Model<'_>) -> Result<Answer, Raised>,
+    ) -> Result<Answer, Raised> {
+        if self.device_lost() {
+            return Ok(Answer::device_lost(self.device_lost_message()));
+        }
+        let Some(model) = model.filter(|model| model.service.ready().is_ok()) else {
+            return Ok(Answer::error(503, not_ready.as_bytes(), "server_error", code));
+        };
+        let answer = route(model)?;
+        if self.device_lost() {
+            return Ok(Answer::device_lost(self.device_lost_message()));
+        }
+        Ok(answer)
     }
 
     pub fn log_enabled(&self, level: u32) -> bool {

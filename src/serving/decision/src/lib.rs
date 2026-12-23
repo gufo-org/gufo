@@ -11,6 +11,7 @@ mod ffi;
 mod launch;
 mod service;
 
+pub use ffi::GufoDecisionService;
 pub use launch::{LaunchConfig, launch};
 pub use service::Service;
 
