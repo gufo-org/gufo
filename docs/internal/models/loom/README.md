@@ -26,16 +26,21 @@ gufo serve llm --model loom-fun/<name>
 | KV memory | logs it | allocates and pages it |
 | Sampling | with logits: grammars, logprobs, min-p, penalties | otherwise, on device |
 
-Every Loom call runs under one model mutex: decode epochs, prefill, snapshot
-captures, and the tokenization and rendering that HTTP threads do to prepare a
-request. A decode loop releases it and asks for it again at once, so the mutex
+Calls that use the model run under one mutex: epochs, prefill and snapshot
+captures. A decode loop releases it and asks for it again at once, so the mutex
 (`loom_lock.hpp`) is first come, first served: a thread that is waiting gets it
 at the next release, after one hold of each thread ahead of it.
 `std::recursive_mutex` promises no order, and there the decode loop usually won.
-Preparing a request renders up to three prompts (its own, the next turn's and
-the shared prefix's). A chat body up to 64 KiB renders them under one hold; a
-longer one releases the mutex between them, so that other sessions keep
-decoding.
+
+Preparing a request does not take it. Tokenizing uses only the package's
+immutable tokenizer. Rendering runs the package's chat program, which shares one
+VM process with the epoch functions; that process admits one call at a time but
+is free while the device works. `loom_text_embed` therefore submits an epoch,
+waits for the device and completes the epoch as three steps, and holds a lock of
+its own (first come, first served too) for the first and last only. loom-serve
+prepares requests beside an epoch in the same way. Preparing a request renders
+up to three prompts (its own, the next turn's and the shared prefix's), each
+under one hold.
 
 A prefill epoch cannot be interrupted or split into layers, so decoding
 sessions wait for all of it. While any session decodes, a prompt therefore

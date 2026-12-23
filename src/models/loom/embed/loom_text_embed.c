@@ -20,6 +20,7 @@
 #endif
 
 #include "iree/base/api.h"
+#include "iree/base/threading/notification.h"
 #include "iree/base/internal/json.h"
 #include "iree/base/internal/path.h"
 #include "iree/tokenizer/tokenizer.h"
@@ -146,8 +147,12 @@ struct loom_text_embed_t {
   uint32_t rows;
   uint32_t draft_depth;
   uint64_t request_serial;
+  // Turns on the package's VM process, which epochs and the chat program share
+  // (loom_text_embed_source_lock): the next one to hand out, the one it is.
+  iree_atomic_uint32_t source_next;
+  iree_atomic_uint32_t source_turn;
+  iree_notification_t source_free;
   char model_id[256];
-  char error[2048];
   // ABI 2: logits. The package declares "llm.logits"; the handle may be
   // opened with it on, which rewrites the card (a private copy in card_dir)
   // and leaves the package's own files untouched.
@@ -226,8 +231,44 @@ static int loom_text_embed_fail(char* error, size_t error_size,
   return 2;
 }
 
-#define EMBED_RETURN(embed, expr) \
-  return loom_text_embed_fail((embed)->error, sizeof((embed)->error), (expr))
+// The calling thread's last error: calls on one handle may overlap.
+static IREE_THREAD_LOCAL char loom_text_embed_last_error[2048];
+
+#define EMBED_RETURN(embed, expr)                 \
+  return loom_text_embed_fail(                    \
+      loom_text_embed_last_error,                 \
+      ((void)(embed), sizeof(loom_text_embed_last_error)), (expr))
+
+typedef struct loom_text_embed_turn_t {
+  loom_text_embed_t* embed;
+  uint32_t turn;
+} loom_text_embed_turn_t;
+
+static bool loom_text_embed_is_turn(void* arg) {
+  const loom_text_embed_turn_t* wait = (const loom_text_embed_turn_t*)arg;
+  return iree_atomic_load(&wait->embed->source_turn,
+                          iree_memory_order_acquire) == wait->turn;
+}
+
+// Takes the package's VM process, first come, first served. Loom runs the chat
+// program (rendering, output parsing) and the epoch functions in one process
+// that admits one call at a time, but leaves it free while the device works
+// (loom_serve_text_begin_preparation in Loom's service). Held for one VM call
+// or one render, never across a device wait.
+static void loom_text_embed_source_lock(loom_text_embed_t* embed) {
+  loom_text_embed_turn_t wait = {
+      .embed = embed,
+      .turn = iree_atomic_fetch_add(&embed->source_next, 1,
+                                    iree_memory_order_relaxed),
+  };
+  iree_notification_await(&embed->source_free, loom_text_embed_is_turn, &wait,
+                          iree_infinite_timeout());
+}
+
+static void loom_text_embed_source_unlock(loom_text_embed_t* embed) {
+  iree_atomic_fetch_add(&embed->source_turn, 1, iree_memory_order_release);
+  iree_notification_post(&embed->source_free, IREE_ALL_WAITERS);
+}
 
 // Loom streams weights through io_uring with pinned staging buffers. A stock
 // Linux host's RLIMIT_MEMLOCK (8 MiB) caps how much it can pin; since Loom
@@ -620,6 +661,7 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_open_ex(
   }
   memset(embed, 0, sizeof(*embed));
   embed->allocator = allocator;
+  iree_notification_initialize(&embed->source_free);
   const bool elastic =
       options->struct_size >= offsetof(loom_text_embed_options_ex_t, elastic) +
                                   sizeof(options->elastic) &&
@@ -679,12 +721,14 @@ LOOM_TEXT_EMBED_EXPORT void loom_text_embed_close(loom_text_embed_t* embed) {
   if (embed->host) loom_runtime_host_release(embed->host);
   loom_text_embed_remove_card(embed);
   free(embed->package_dir);
+  iree_notification_deinitialize(&embed->source_free);
   iree_allocator_free(embed->allocator, embed);
 }
 
 LOOM_TEXT_EMBED_EXPORT const char* loom_text_embed_error(
     const loom_text_embed_t* embed) {
-  return embed->error;
+  (void)embed;
+  return loom_text_embed_last_error;
 }
 
 static iree_host_size_t loom_text_embed_max_spans(
@@ -781,7 +825,6 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_chat_prepare(
   if (!iree_status_is_ok(status)) EMBED_RETURN(embed, status);
   memset(request, 0, sizeof(*request));
   request->embed = embed;
-  request->serial = embed->request_serial + 1;
   iree_string_builder_initialize(embed->allocator, &request->response);
   iree_string_builder_initialize(embed->allocator, &request->tools);
   request->body = (char*)(request + 1);
@@ -802,6 +845,8 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_chat_prepare(
   }
   const loom_serve_model_configuration_t* configuration =
       loom_text_embed_config(embed);
+  loom_text_embed_source_lock(embed);
+  request->serial = embed->request_serial + 1;
   status = loom_serve_text_chat_initialize(
       loom_serve_text_model_chat_policy(embed->model), configuration->name,
       iree_make_string_view(request->body, body_size), ++embed->request_serial,
@@ -858,6 +903,7 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_chat_prepare(
       loom_serve_text_chat_deinitialize(&request->chat);
     }
   }
+  loom_text_embed_source_unlock(embed);
   if (!iree_status_is_ok(status) || !out_request) {
     if (iree_status_is_ok(status)) {
       loom_serve_text_chat_deinitialize(&request->chat);
@@ -1132,7 +1178,9 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_row_begin(
   if (iree_status_is_ok(status) && request) {
     status = loom_text_embed_set_logit_row(embed, row, request);
     if (iree_status_is_ok(status)) {
+      loom_text_embed_source_lock(embed);
       status = loom_serve_text_row_bind_request(handle, request->chat.options);
+      loom_text_embed_source_unlock(embed);
     }
   }
   EMBED_RETURN(embed, status);
@@ -1154,8 +1202,10 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_row_bind(
     const loom_text_embed_request_t* request) {
   iree_status_t status = loom_text_embed_set_logit_row(embed, row, request);
   if (iree_status_is_ok(status)) {
+    loom_text_embed_source_lock(embed);
     status = loom_serve_text_row_bind_request(loom_text_embed_row(embed, row),
                                               request->chat.options);
+    loom_text_embed_source_unlock(embed);
   }
   EMBED_RETURN(embed, status);
 }
@@ -1173,6 +1223,44 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_row_reset(loom_text_embed_t* embed,
   EMBED_RETURN(embed, loom_serve_text_row_reset(loom_text_embed_row(embed, row)));
 }
 
+// loom_serve_text_model_epoch (output_limits NULL) or _verify, with the VM
+// process free while the device runs the epoch.
+static iree_status_t loom_text_embed_run_epoch(
+    loom_text_embed_t* embed, iree_host_size_t count,
+    const loom_serve_text_span_t* spans, const uint32_t* output_limits,
+    loom_serve_text_result_t* results) {
+  loom_runtime_execution_frontier_t frontier;
+  loom_text_embed_source_lock(embed);
+  iree_status_t status = loom_serve_text_model_submit_epoch(
+      embed->model, count, spans, output_limits, NULL, NULL, &frontier);
+  loom_text_embed_source_unlock(embed);
+  IREE_RETURN_IF_ERROR(status);
+  IREE_RETURN_IF_ERROR(loom_runtime_execution_drain(embed->model->execution));
+  loom_text_embed_source_lock(embed);
+  status = loom_serve_text_model_complete_epoch(embed->model, results);
+  loom_text_embed_source_unlock(embed);
+  return status;
+}
+
+// loom_serve_text_row_prefill, or _decode without tokens, in the same way.
+static iree_status_t loom_text_embed_run_step(loom_text_embed_t* embed,
+                                              loom_serve_text_row_t* row,
+                                              iree_host_size_t count,
+                                              const int32_t* tokens) {
+  loom_runtime_execution_frontier_t frontier;
+  loom_text_embed_source_lock(embed);
+  iree_status_t status =
+      tokens ? loom_serve_text_row_submit_prefill(row, count, tokens, &frontier)
+             : loom_serve_text_row_submit_decode(row, &frontier);
+  loom_text_embed_source_unlock(embed);
+  IREE_RETURN_IF_ERROR(status);
+  IREE_RETURN_IF_ERROR(loom_runtime_execution_drain(embed->model->execution));
+  loom_text_embed_source_lock(embed);
+  status = loom_serve_text_row_complete_step(row);
+  loom_text_embed_source_unlock(embed);
+  return status;
+}
+
 LOOM_TEXT_EMBED_EXPORT int loom_text_embed_row_prefill(
     loom_text_embed_t* embed, uint32_t row, const int32_t* tokens,
     size_t count) {
@@ -1180,7 +1268,7 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_row_prefill(
   iree_status_t status = iree_ok_status();
   for (size_t offset = 0; offset < count && iree_status_is_ok(status);) {
     const size_t chunk = iree_min(count - offset, embed->prefill_capacity);
-    status = loom_serve_text_row_prefill(handle, chunk, tokens + offset);
+    status = loom_text_embed_run_step(embed, handle, chunk, tokens + offset);
     offset += chunk;
   }
   if (iree_status_is_ok(status) && count) {
@@ -1192,8 +1280,8 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_row_prefill(
 
 LOOM_TEXT_EMBED_EXPORT int loom_text_embed_row_decode(loom_text_embed_t* embed,
                                                       uint32_t row) {
-  iree_status_t status =
-      loom_serve_text_row_decode(loom_text_embed_row(embed, row));
+  iree_status_t status = loom_text_embed_run_step(
+      embed, loom_text_embed_row(embed, row), 1, NULL);
   if (iree_status_is_ok(status)) {
     status = loom_text_embed_collect_logits(embed, &row, 1);
   }
@@ -1248,7 +1336,7 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_decode_batch(
     };
   }
   iree_status_t status =
-      loom_serve_text_model_epoch(embed->model, count, spans);
+      loom_text_embed_run_epoch(embed, count, spans, NULL, NULL);
   if (iree_status_is_ok(status)) {
     status = loom_text_embed_collect_logits(embed, rows, count);
   }
@@ -1279,7 +1367,7 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_decode_batch_tokens(
     };
   }
   iree_status_t status =
-      loom_serve_text_model_epoch(embed->model, count, spans);
+      loom_text_embed_run_epoch(embed, count, spans, NULL, NULL);
   if (iree_status_is_ok(status)) {
     status = loom_text_embed_collect_logits(embed, rows, count);
   }
@@ -1346,8 +1434,8 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_verify_batch_drafts(
     };
   }
   memset(results, 0, sizeof(results[0]) * count);
-  iree_status_t status = loom_serve_text_model_verify(
-      embed->model, count, spans, output_limits, NULL, results);
+  iree_status_t status = loom_text_embed_run_epoch(
+      embed, count, spans, output_limits, results);
   if (iree_status_is_ok(status)) {
     for (size_t i = 0; i < count; ++i) {
       counts[i] = results[i].output_count;
@@ -1471,8 +1559,10 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_output_feed(
             : LOOM_SERVE_TEXT_CHAT_OUTPUT_STREAMING;
   while (iree_status_is_ok(status)) {
     loom_serve_text_chat_output_t output = {0};
+    loom_text_embed_source_lock(embed);
     status = loom_serve_text_chat_output_next(&request->chat, response, phase,
                                               embed->allocator, &output);
+    loom_text_embed_source_unlock(embed);
     if (!iree_status_is_ok(status) || !output.advanced) break;
     if (output.kind == LOOM_SERVE_TEXT_CHAT_OUTPUT_HIDDEN) continue;
     const bool reasoning = output.kind == LOOM_SERVE_TEXT_CHAT_OUTPUT_REASONING;
@@ -1543,10 +1633,12 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_output_tools(
     loom_serve_text_chat_scratch_t scratch;
     loom_serve_text_chat_scratch_initialize(embed->allocator, &scratch);
     loom_serve_text_chat_completion_t completion = {0};
+    loom_text_embed_source_lock(embed);
     iree_status_t status = loom_serve_text_chat_complete(
         &request->chat, iree_string_builder_view(&request->response),
         truncated != 0, request->serial, &calls, &scratch, embed->allocator,
         &completion);
+    loom_text_embed_source_unlock(embed);
     if (iree_status_is_ok(status) && calls.count) {
       status =
           loom_serve_text_tool_calls_write_json(&calls, false, &request->tools);
@@ -2114,7 +2206,7 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_row_prefill_request(
   };
   const uint64_t held = loom_text_embed_row_position(embed, row);
   iree_status_t status =
-      loom_serve_text_model_epoch(embed->model, 1, &span);
+      loom_text_embed_run_epoch(embed, 1, &span, NULL, NULL);
   if (iree_status_is_ok(status) && request->media) {
     const size_t end =
         offset + (size_t)(loom_text_embed_row_position(embed, row) - held);

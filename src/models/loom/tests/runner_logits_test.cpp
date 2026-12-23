@@ -2447,11 +2447,9 @@ void TestFailedModelIsLost() {
 
 // Decodes one row back to back, as the scheduler does, while `work` runs on
 // another thread from the first epoch on. Each epoch ends only once `work`
-// waits for the model's lock or is done, and each render of `work` only once
-// the decoding thread waits for it: a lock released between two renders goes to
-// an epoch, however late that thread is scheduled. So no sleep or timeout
-// decides the result. Returns the epochs `work` waited for, or `limit` when it
-// was still waiting after as many.
+// waits for the model's lock or is done, so no sleep or timeout decides the
+// result. Returns the epochs `work` waited for, or `limit` when it was still
+// waiting after as many.
 template<class Work>
 std::size_t EpochsBeside(Fixture& f, std::size_t limit, Work work) {
   LoomSlot slot(0, f.pool);
@@ -2465,7 +2463,6 @@ std::size_t EpochsBeside(Fixture& f, std::size_t limit, Work work) {
         f.runner->Prefill(state, prepared->tokens, offset, 64).consumed_tokens;
 
   std::atomic<bool> done{false};
-  std::atomic<bool> decoding{true};
   std::thread worker;
   std::size_t epochs = 0;
   std::optional<std::size_t> waited;
@@ -2481,23 +2478,14 @@ std::size_t EpochsBeside(Fixture& f, std::size_t limit, Work work) {
       waited = epochs;
     ++epochs;
   };
-  // The decoding thread may render too, in its first step: it cannot wait for
-  // itself.
-  fake::state().on_render = [&, self = std::this_thread::get_id()] {
-    while (std::this_thread::get_id() != self && decoding &&
-           f.model->mutex().waiting() == 0)
-      std::this_thread::yield();
-  };
   sampling::SamplerState sampler({}, std::span<const sampling::TokenId>());
   while (!waited && epochs < limit) {
     const ext::TextRunnerDecode decode{state, 1000, sampler};
     const auto steps = f.runner->DecodeBatch(std::span(&decode, 1));
     CHECK(steps.front().failure == nullptr, "the epoch ran");
   }
-  decoding = false;
   worker.join();
   fake::state().on_decode = nullptr;
-  fake::state().on_render = nullptr;
   return waited.value_or(limit);
 }
 
@@ -2520,28 +2508,48 @@ void TestLockIsFair() {
     });
     CHECK(captured && fake::state().pins == 1, "the row was pinned");
     CHECK(capture == 1, "epochs: " + std::to_string(capture));
-    // A new request renders its prompt, the next turn and the shared prefix
-    // under one hold, then recalls its reasoning state without the lock.
+  }
+  fake::reset();
+}
+
+// Requests are prepared, counted, tokenized and freed while an epoch runs:
+// none of it waits for the epoch in flight.
+void TestPreparesBesideEpochs() {
+  std::cerr << "lock: preparing a request does not wait for an epoch\n";
+  fake::reset();
+  fake::state().script = PeakScript;
+  {
+    Fixture f(false, 2);
     auto request = Fixture::DefaultRequest();
     request.messages.insert(request.messages.begin(),
                             {ext::ChatRole::kSystem, "Be brief."});
-    std::shared_ptr<const ext::TextPromptContext> context;
-    const auto prepare = [&](const LoomSlot&) {
-      auto prepared = f.runner->PreparePrompt(request);
-      (void)f.runner->InitialOutputState(request);
-      // Freeing the request takes the lock again: after the count.
-      context = prepared ? std::move(prepared->context) : nullptr;
+    const auto beside = [&](const char* what, auto work) {
+      bool worked = false;
+      const auto epochs =
+          EpochsBeside(f, 50, [&](const LoomSlot&) { worked = work(); });
+      CHECK(worked, std::string(what) + " returned a result");
+      CHECK(epochs == 0,
+            std::string(what) + " waited: " + std::to_string(epochs));
     };
-    const auto brief = EpochsBeside(f, 50, prepare);
-    CHECK(context != nullptr, "the prompt rendered");
-    CHECK(brief == 1, "epochs: " + std::to_string(brief));
-    context.reset();
-    // A long one takes the lock for each of its three renders, and an epoch
-    // runs before each.
+    const auto prepare = [&] {
+      const auto prepared = f.runner->PreparePrompt(request);
+      (void)f.runner->InitialOutputState(request);
+      return prepared && !prepared->tokens.empty();
+    };
+    beside("a short prompt", prepare);
+    beside("counting", [&] {
+      return f.runner->CountPromptTokens(request).value_or(0) > 0;
+    });
+    beside("a template", [&] {
+      return !f.runner->RenderPrompt(request).value_or("").empty();
+    });
+    beside("tokenizing", [&] {
+      const auto tokens = f.runner->Tokenize("some text");
+      return f.runner->Decode(tokens) == "some text";
+    });
+    beside("the vocabulary", [&] { return f.runner->VocabularySize() > 0; });
     request.messages.back().content = std::string(std::size_t{65} << 10, 'x');
-    const auto extended = EpochsBeside(f, 50, prepare);
-    CHECK(context != nullptr, "the long prompt rendered");
-    CHECK(extended == 3, "epochs: " + std::to_string(extended));
+    beside("a long prompt", prepare);
   }
   fake::reset();
 }
@@ -2595,6 +2603,7 @@ int main() {
   TestFairMutex();
   TestSharedPassesAreShorter();
   TestLockIsFair();
+  TestPreparesBesideEpochs();
   TestDevicePathUnchanged();
   TestSpeculativeNeedsDrafter();
   TestSpeculativeOff();

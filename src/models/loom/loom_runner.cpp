@@ -322,6 +322,7 @@ public:
       }
     }
     close_tokens_ = DiscoverReasoningClose();
+    can_close_ = !close_tokens_.empty();
     const char* source = close_tokens_.empty() ? "probe" : "template";
     if (close_tokens_.empty())
       ProbeReasoningClose();
@@ -341,7 +342,7 @@ public:
     std::fprintf(stderr, "loom: reasoning close %s (%s)\n",
                  close_tokens_.empty()
                      ? "unknown; reasoning budgets are not enforced"
-                     : ("'" + DecodeLocked(close_tokens_) + "'").c_str(),
+                     : ("'" + DecodeTokens(close_tokens_) + "'").c_str(),
                  source);
     if (model_->logits().enabled) {
       // Host sampling applies Gufo's grammars to the model's own tokens, so
@@ -352,7 +353,7 @@ public:
         reasoning_ok_ = true;
       } else {
         reasoning_ok_ = close_tokens_.empty() ||
-                        Trimmed(DecodeLocked(close_tokens_)) == "</think>";
+                        Trimmed(DecodeTokens(close_tokens_)) == "</think>";
       }
       std::fprintf(stderr,
                    "loom: logits on (%u floats per row); native tool calls: "
@@ -478,7 +479,6 @@ public:
 
   // The package's stop token or one of its extra ones (LoomModel::ExtraStop).
   [[nodiscard]] bool IsStopToken(std::uint32_t id) const {
-    std::lock_guard lock(model_->mutex());
     const auto token = static_cast<std::int32_t>(id);
     return loom_text_embed_is_stop_token(model_->embed(), token) != 0 ||
            model_->ExtraStop(token);
@@ -514,7 +514,6 @@ public:
   }
 
   [[nodiscard]] std::uint32_t VocabularySize() const override {
-    std::lock_guard lock(model_->mutex());
     return static_cast<std::uint32_t>(
         loom_text_embed_vocabulary_size(model_->embed()));
   }
@@ -537,7 +536,6 @@ public:
 
   [[nodiscard]] std::vector<TextRunnerToken> Tokenize(
       std::string_view text) const override {
-    std::lock_guard lock(model_->mutex());
     std::vector<std::int32_t> tokens(text.size() + 16);
     std::size_t count = 0;
     model_->Check(
@@ -581,17 +579,16 @@ public:
     const auto& context =
         dynamic_cast<const LoomPromptContext&>(*prepared->context);
     const auto& tokens = prepared->tokens;
-    std::lock_guard lock(model_->mutex());
     std::string text;
     std::size_t from = 0;
     for (const auto& [offset, count] : context.images) {
-      text += DecodeLocked(std::vector<std::int32_t>(
+      text += DecodeTokens(std::vector<std::int32_t>(
           tokens.begin() + static_cast<std::ptrdiff_t>(from),
           tokens.begin() + static_cast<std::ptrdiff_t>(offset)));
       text += "<image>";
       from = offset + count;
     }
-    return text + DecodeLocked(std::vector<std::int32_t>(
+    return text + DecodeTokens(std::vector<std::int32_t>(
                       tokens.begin() + static_cast<std::ptrdiff_t>(from),
                       tokens.end()));
   }
@@ -600,12 +597,12 @@ public:
   // renders the next turn to find the stable cache prefix. Gufo asks for the
   // initial output state right after preparing the same request, so the
   // prompt's reasoning state is remembered by body: each render of a long
-  // conversation tokenizes all of it under the model mutex.
+  // conversation tokenizes all of it. Rendering takes no model mutex: the
+  // library lets the package's chat program run beside an epoch.
   [[nodiscard]] std::optional<ext::TextPreparedPrompt> PrepareWith(
       const ext::ChatRequest& request, bool next_turn) const {
     std::string body = Body(request);
     const auto key = BodyKey(body);
-    std::unique_lock lock(model_->mutex());
     std::vector<std::int32_t> tokens(model_->info().context_capacity);
     std::size_t count = 0;
     loom_text_embed_request_t* handle = nullptr;
@@ -629,7 +626,7 @@ public:
     tokens.resize(count);
     if (model_->draft_depth() > 0)
       context->tokens = tokens;
-    context->opens_reasoning = OpensReasoningLocked(tokens);
+    context->opens_reasoning = OpensReasoning(tokens);
     RememberReasoning(key, context->opens_reasoning);
     context->constraint_ok = CanConstrain(request);
     if (native_.tools)
@@ -641,7 +638,7 @@ public:
         !raw_calls_.empty() && !request.tools.empty() &&
         request.tool_choice != ext::ChatRequest::ToolChoice::kNone;
     context->shaped = AsksForGrammar(request);
-    if (request.reasoning.budget_tokens && !close_tokens_.empty())
+    if (request.reasoning.budget_tokens && can_close_)
       context->reasoning_budget = request.reasoning.budget_tokens;
     if (const std::size_t media =
             loom_text_embed_request_media(handle, nullptr, nullptr, 0)) {
@@ -678,16 +675,11 @@ public:
     // prompt cache keeps a checkpoint where a render of only those (and a
     // placeholder user turn) departs from this prompt.
     std::size_t shared = 0;
-    // Other sessions decode between the renders of a long conversation: each
-    // holds the model mutex for tens of milliseconds. A short one renders in
-    // a few, less than it would wait for another epoch before each render.
-    if (body.size() > kHeldRenderBytes)
-      lock.unlock();
     if (next_turn && !request.messages.empty()) {
       ext::ChatRequest next = request;
       next.messages.emplace_back(ext::ChatRole::kAssistant, "\x01");
       next.messages.emplace_back(ext::ChatRole::kUser, "\x01");
-      stable = CommonPrefix(next, with_effort, tokens, count, lock);
+      stable = CommonPrefix(next, with_effort, tokens, count);
       std::size_t leading = 0;
       while (leading < request.messages.size() &&
              (request.messages[leading].role == ext::ChatRole::kSystem ||
@@ -698,7 +690,7 @@ public:
         ext::ChatRequest head = request;
         head.messages.resize(leading);
         head.messages.emplace_back(ext::ChatRole::kUser, "\x01");
-        shared = CommonPrefix(head, with_effort, tokens, count, lock);
+        shared = CommonPrefix(head, with_effort, tokens, count);
       }
     }
     return ext::TextPreparedPrompt{
@@ -720,18 +712,13 @@ public:
 
   // How many leading tokens of `tokens` (`count` of them) a render of
   // `request` shares; zero when the package refuses it. `with_effort` is
-  // whether the prompt rendered with the request's reasoning effort. Takes
-  // `lock` (the model mutex) for the render only, unless the caller holds it.
+  // whether the prompt rendered with the request's reasoning effort.
   [[nodiscard]] std::size_t CommonPrefix(
       const ext::ChatRequest& request, bool with_effort,
-      const std::vector<std::int32_t>& tokens, std::size_t count,
-      std::unique_lock<FairRecursiveMutex>& lock) const {
+      const std::vector<std::int32_t>& tokens, std::size_t count) const {
     const std::string body = Body(request, with_effort);
     std::vector<std::int32_t> other(model_->info().context_capacity);
     std::size_t other_count = 0;
-    const bool held = lock.owns_lock();
-    if (!held)
-      lock.lock();
     std::size_t common = 0;
     if (loom_text_embed_chat_prepare(model_->embed(), body.data(), body.size(),
                                      other.data(), other.size(), &other_count,
@@ -740,8 +727,6 @@ public:
       while (common < limit && tokens[common] == other[common])
         ++common;
     }
-    if (!held)
-      lock.unlock();
     return common;
   }
 
@@ -857,10 +842,10 @@ public:
   }
 
   // Whether the prompt ends inside an open "<think>" block.
-  bool OpensReasoningLocked(const std::vector<std::int32_t>& tokens) const {
+  bool OpensReasoning(const std::vector<std::int32_t>& tokens) const {
     if (tokens.empty())
       return false;
-    std::string text = DecodeLocked(std::vector<std::int32_t>(
+    std::string text = DecodeTokens(std::vector<std::int32_t>(
         tokens.end() - std::min<std::size_t>(tokens.size(), 4), tokens.end()));
     while (!text.empty() &&
            std::isspace(static_cast<unsigned char>(text.back())))
@@ -877,8 +862,7 @@ public:
 
   [[nodiscard]] std::string Decode(
       std::span<const TextRunnerToken> tokens) const override {
-    std::lock_guard lock(model_->mutex());
-    return DecodeLocked(
+    return DecodeTokens(
         std::vector<std::int32_t>(tokens.begin(), tokens.end()));
   }
 
@@ -1502,7 +1486,7 @@ public:
   }
 
 private:
-  std::string DecodeLocked(const std::vector<std::int32_t>& tokens) const {
+  std::string DecodeTokens(const std::vector<std::int32_t>& tokens) const {
     if (tokens.empty())
       return {};
     std::string text(16 * tokens.size() + 64, '\0');
@@ -2098,7 +2082,7 @@ private:
                                          tokens.size(), &count, nullptr) != 0)
           continue;
         tokens.resize(count);
-        const std::string text = DecodeLocked(tokens);
+        const std::string text = DecodeTokens(tokens);
         const auto thought = text.find(kThought);
         const auto answer = text.find(kAnswer);
         if (thought == std::string::npos || answer == std::string::npos ||
@@ -2135,7 +2119,7 @@ private:
                                          tokens.size(), &count, nullptr) != 0)
           return {};
         tokens.resize(count);
-        rendered[on] = DecodeLocked(tokens);
+        rendered[on] = DecodeTokens(tokens);
       }
       const std::string& off = rendered[0];
       const std::string& on = rendered[1];
@@ -2179,6 +2163,7 @@ private:
       return;
     tokens.resize(count);
     close_tokens_ = std::move(tokens);
+    can_close_ = true;
   }
 
   // Packages whose templates show neither a reasoning close nor a way to turn
@@ -2264,6 +2249,9 @@ private:
   std::uint32_t width_;
   // Guarded by the model mutex; learned from output when templates hide it.
   mutable std::vector<std::int32_t> close_tokens_;
+  // close_tokens_ is set: prompts are prepared without the model mutex, under
+  // which a response can still teach the runner its close.
+  mutable std::atomic<bool> can_close_{false};
   std::size_t ram_cache_bytes_{0};
   std::optional<ImageLayout> images_;
   loom_text_embed_memory_t memory_{};
@@ -2289,8 +2277,6 @@ private:
   // Whether the log already said what this load does not enforce (WarnOnce).
   mutable std::atomic<bool> unenforced_grammar_{false};
   mutable std::atomic<bool> unenforced_controls_{false};
-  // The longest chat body whose renders share one hold of the model mutex.
-  static constexpr std::size_t kHeldRenderBytes = std::size_t{64} << 10;
   // Prompt tokens per prefill epoch while other sessions decode, below the
   // package's own capacity: an epoch cannot be split, so they wait for all of
   // it. About 1 s on Qwen4 35B-A3B and 1.5 s on NemoChonk Nano (gfx1151).

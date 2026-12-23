@@ -600,7 +600,10 @@ public:
                     loom_text_embed_request_t* request)
       : model(std::move(model)), request(request) {}
   ~LoomPromptContext() override {
-    std::lock_guard lock(model->mutex());
+    // Only projected images are the model's; the rest is the request's own.
+    std::unique_lock lock(model->mutex(), std::defer_lock);
+    if (has_images())
+      lock.lock();
     loom_text_embed_request_free(request);
   }
   std::shared_ptr<LoomModel> model;

@@ -73,8 +73,6 @@ struct State {
   std::uint32_t opened_spans{0};
   // Runs as each decode epoch starts, under the runner's model lock.
   std::function<void()> on_decode;
-  // Runs as each chat render starts, under the runner's model lock.
-  std::function<void()> on_render;
   // Input ranges {offset, count} a prepared request reports as images.
   std::vector<std::pair<std::uint32_t, std::uint32_t>> media;
   // The consumed positions images were projected from, per request to do so.

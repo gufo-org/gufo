@@ -7,9 +7,12 @@
 // the package's kernels. The caller owns scheduling, admission and caching;
 // no Loom service, session cache or HTTP is involved.
 //
-// Calls on one handle must be serialized by the caller. Functions return 0 on
-// success; on failure they return nonzero and loom_text_embed_error() names
-// the cause.
+// The caller serializes the calls on one handle, with these exceptions, which
+// may run on any thread beside each other and beside an epoch: chat_prepare,
+// request_free of a request without projected images, tokenize, detokenize,
+// vocabulary_size and is_stop_token. Functions return 0 on success; on failure
+// they return nonzero and loom_text_embed_error() names the cause of the
+// calling thread's last failure.
 
 #ifndef LOOM_TEXT_EMBED_H_
 #define LOOM_TEXT_EMBED_H_
