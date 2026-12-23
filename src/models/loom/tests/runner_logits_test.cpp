@@ -251,6 +251,103 @@ void TestRepetitionPenalty() {
   CHECK(host.epochs_host >= 5);
 }
 
+// A request for what the load cannot enforce is refused, and says why; what
+// the package or the host can honor is not.
+void TestUnsupportedRequests() {
+  std::cerr << "unsupported: what the package cannot honor is refused\n";
+  for (const bool logits : {false, true}) {
+    fake::reset();
+    Fixture f(logits, 1);
+    const auto reason = [&](const ext::ChatRequest& request,
+                            const sampling::SamplingConfig& sampling) {
+      return f.runner->UnsupportedReason(request, sampling);
+    };
+    const auto refused = [&](const std::string& why, const char* what) {
+      CHECK(why.empty() == logits, std::string(what) + ": " + why);
+      CHECK(logits || why.find("returns no logits") != std::string::npos,
+            std::string(what) + " names the cause: " + why);
+    };
+    const auto plain = Fixture::DefaultRequest();
+    CHECK(reason(plain, {}).empty(), "a plain request");
+
+    auto request = plain;
+    request.response_format = sampling::JsonConstraint::Object();
+    refused(reason(request, {}), "response_format");
+
+    sampling::SamplingConfig config;
+    config.logprobs = 0;
+    refused(reason(plain, config), "logprobs");
+    config = {};
+    config.min_p = 0.1F;
+    refused(reason(plain, config), "min_p");
+    for (const auto penalty : {&sampling::SamplingConfig::repeat_penalty,
+                               &sampling::SamplingConfig::frequency_penalty,
+                               &sampling::SamplingConfig::presence_penalty}) {
+      config = {};
+      config.*penalty = 1.5F;
+      refused(reason(plain, config), "a penalty");
+    }
+    config = {};
+    config.temperature = 0.7F;
+    config.top_p = 0.9F;
+    config.top_k = 5;
+    config.seed = 3;
+    CHECK(reason(plain, config).empty(), "what the device samples");
+
+    // Tools the model may use need no grammar; a call it must make does.
+    request = plain;
+    request.tools.emplace_back();
+    request.tools.back().name = "get_weather";
+    CHECK(reason(request, {}).empty(), "tool_choice auto");
+    request.tool_choice = ext::ChatRequest::ToolChoice::kNone;
+    CHECK(reason(request, {}).empty(), "tool_choice none");
+    request.tool_choice = ext::ChatRequest::ToolChoice::kRequired;
+    CHECK(logits || !reason(request, {}).empty(), "tool_choice required");
+    CHECK(reason(request, {}).empty() == f.runner->NativeToolGrammar(),
+          "a required call needs a grammar for the package's syntax");
+  }
+
+  // The package samples min_p itself, with and without logits.
+  for (const bool logits : {false, true}) {
+    fake::reset();
+    g_card_extra =
+        R"("presets":{"only":{"options":{"sampling":{"min_p":0.005}}}})";
+    Fixture f(logits, 1);
+    g_card_extra.clear();
+    CHECK(
+        f.runner->UnsupportedReason(Fixture::DefaultRequest(), {.min_p = 0.1F})
+            .empty(),
+        "min_p on the device");
+  }
+
+  // With logits, a format is refused where its grammar would be dropped:
+  // beside tools whose syntax is undeclared, or whose optional calls stay on
+  // the device.
+  const auto format_beside_tools = [](const char* chat,
+                                      ext::ChatRequest::ToolChoice choice) {
+    fake::reset();
+    Fixture f(true, 1, chat);
+    auto request = Fixture::DefaultRequest();
+    request.response_format = sampling::JsonConstraint::Object();
+    const bool alone = f.runner->UnsupportedReason(request, {}).empty();
+    CHECK(alone, "response_format without tools");
+    request.tools.emplace_back();
+    request.tools.back().name = "get_weather";
+    request.tool_choice = choice;
+    return f.runner->UnsupportedReason(request, {});
+  };
+  using Choice = ext::ChatRequest::ToolChoice;
+  for (const auto choice : {Choice::kAuto, Choice::kNone, Choice::kRequired})
+    CHECK(!format_beside_tools("{}", choice).empty(), "undeclared tool syntax");
+  constexpr const char* kHarmony =
+      R"({"call_format":"harmony","think_open":"<|channel|>analysis<|message|>","think_end":"<|end|>","thinking":"always"})";
+  CHECK(!format_beside_tools(kHarmony, Choice::kAuto).empty(),
+        "optional calls stay on the device");
+  CHECK(format_beside_tools(kHarmony, Choice::kNone).empty());
+  CHECK(format_beside_tools(kHarmony, Choice::kRequired).empty());
+  fake::reset();
+}
+
 void TestMinP() {
   std::cerr << "min_p: tokens below min_p * p_max are dropped\n";
   fake::reset();
@@ -2246,6 +2343,7 @@ int main() {
   TestLogprobs();
   TestRepetitionPenalty();
   TestMinP();
+  TestUnsupportedRequests();
   TestSeedStream();
   TestJsonGrammar();
   TestToolChoiceRequired();

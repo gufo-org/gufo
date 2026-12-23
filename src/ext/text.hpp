@@ -717,6 +717,19 @@ public:
   /// overrides this need not override ToolFormat(). The host rejects a runner
   /// whose identity is neither built in nor registered at load.
   [[nodiscard]] virtual std::string ToolDialectId() const;
+  /// Why this model cannot honor what `request` asks for, or empty. The server
+  /// asks before generating, counting a chat's tokens or rendering its prompt,
+  /// and answers 400 with it, so a client never mistakes ignored options for
+  /// honored ones. `sampling` holds the controls the request set itself; those
+  /// left at the server's defaults are neutral, as all are when counting or
+  /// rendering. A raw completion passes a request without messages.
+  [[nodiscard]] virtual std::string UnsupportedReason(
+      const ChatRequest& request,
+      const sampling::SamplingConfig& sampling) const {
+    static_cast<void>(request);
+    static_cast<void>(sampling);
+    return {};
+  }
   [[nodiscard]] std::shared_ptr<const sampling::TokenConstraint> BindConstraint(
       std::shared_ptr<const sampling::JsonConstraint> grammar) const;
   std::size_t PrepareConstraintVocabulary() const;
