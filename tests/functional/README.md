@@ -386,12 +386,14 @@ Selections from separate paths are combined ([path rules](#path-rules)):
 | Reranker code, serving and contract | Qwen3-Reranker |
 | Two-machine (TP=2) serving, cache event routes | Flash-Next Q4/DFlash2: one device never runs them, so it checks the single-machine path beside them |
 | Extension manager (`gufo extension`, `gufo model`) | Qwen3-ASR, the quickest model: every command reads the extension store at startup |
+| Shared service host (`src/serving/launch/serve_host/`) | Same as shared infrastructure, plus Qwen3-Reranker and YuE2: every modality's launch may run through it |
 | Image generation code | Qwen-Image-2.1-Turbo smoke; both image models in the full tier |
 | YuE2 or the shared media jobs and audio-generation capability | YuE2-3B music suite |
 | Sources of the core GPU tests (`tests/runtime/hip/`, `mem/`, `cache/`, ...) | The `core-gpu` tests on Flash-Next's job, without suites, speed checks or weights |
 | Helpers of the models' GPU tests (`tests/support/`) | The GPU tests of Flash-Next, Qwen27 and EmbeddingGemma 2, without suites |
 | Shared infrastructure (shared API, launch and extension code, public headers with code, build and Cargo files) or unmapped paths | Every LLM, embedding, ASR and TTS model and the image representative; DeepSeek V4.1 on the full tier |
-| Hosted tests, tools, schemas, examples and repository configuration | No GPU job in this workflow |
+| `devlab-linux.yml` and the `linux-build.yml` it calls | Same as shared infrastructure |
+| Other workflows, hosted tests, the planner's own tests, tools, schemas, examples and repository configuration | No GPU job in this workflow |
 | Documentation, video, decision or H3-only paths | No GPU job in this workflow |
 
 ### Path rules
@@ -414,7 +416,8 @@ A path without a rule selects every category, so a new file is never missed.
 a rule: it fails on a tracked file no rule matches, on a file that selects an
 LLM without a rule in `impact.json`, and on a pattern that matches no file.
 Prefer a directory pattern, and the wider owner when in doubt. A file belongs in
-`hosted-only` only if no Devlab server or runner uses it. After editing a rule,
+`hosted-only` only if no Devlab server or runner uses it. Workflows
+are listed one by one, so a new one needs a choice. After editing a rule,
 run:
 
 ```sh

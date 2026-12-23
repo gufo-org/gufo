@@ -111,7 +111,8 @@
         "src/protocol/speech_request/**",
         "src/protocol/speech_stream/**",
         "tests/functional/tts_service.py",
-        "src/ext/tts.hpp"
+        "src/ext/tts.hpp",
+        "src/cli/dispatch/cpp/speak_shim.cpp"
       ],
       "owners": [
         "tts",

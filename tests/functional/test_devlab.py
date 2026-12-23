@@ -240,6 +240,70 @@ class PlanTest(unittest.TestCase):
                 self.assertEqual(plan['paths'][0]['rules'], ['shared-infrastructure'])
                 self.assertTrue(all(model['timing_checks'] for model in plan['models']))
 
+    def test_service_changes_select_no_llm(self):
+        shims = 'src/cli/dispatch/'
+        for path, category in [
+            (shims + 'src/serve/image.rs', {'image'}),
+            (shims + 'src/serve/speech.rs', {'asr', 'tts'}),
+            (shims + 'cpp/speak_shim.cpp', {'tts'}),
+            (shims + 'cpp/decision_shim.cpp', set()),
+            (shims + 'src/serve/decision.rs', set()),
+            (shims + 'src/serve/video.rs', set()),
+            # Only the services' hosted tests include it, no GPU test.
+            ('tests/support/serve_scenario.hpp', set()),
+            # The hosted jobs and the plan job run the planner's own tests.
+            ('tests/functional/test_devlab.py', set())]:
+            with self.subTest(path=path):
+                self.assertEqual({model['category'] for model in self.plan(path)['models']}, category)
+
+    def test_launch_and_command_line_files_keep_every_llm(self):
+        root = devlab_models.HERE.parents[1]
+        llms = self.models('src/runtime/sampling/sampling.cpp')
+        everything = self.models('CMakeLists.txt')
+        # Files of one modality other than text, which no LLM command line or launch runs.
+        shims = 'src/cli/dispatch/'
+        other = {shims + 'cpp/decision_shim.cpp', shims + 'cpp/speak_shim.cpp',
+                 *(f'{shims}src/serve/{name}.rs' for name in
+                   ('decision', 'embedding', 'image', 'media', 'rerank', 'speech', 'video'))}
+        # Sampling options run on Flash-Next alone (text-optional-features).
+        narrowed = other | {shims + 'src/sampling.rs'}
+        files = {path.relative_to(root).as_posix() for folder in ('src/serving/launch', shims)
+                 for path in (root / folder).rglob('*') if path.is_file()}
+        self.assertLessEqual(narrowed, files)
+        for path in sorted(files - narrowed):
+            with self.subTest(path=path):
+                self.assertLessEqual(everything, self.models(path))
+        for path in sorted(other):
+            with self.subTest(path=path):
+                self.assertFalse(llms & self.models(path))
+        # Other code an LLM routes, builds or is tested through.
+        for path in ('src/serving/api/api_routes.cpp', 'src/formats/png/src/lib.rs', 'Cargo.toml', 'Cargo.lock',
+                     'src/platform/ffi/rust_bundle/src/lib.rs', 'tests/functional/runner.py'):
+            with self.subTest(path=path):
+                self.assertLessEqual(llms, self.models(path))
+        # The reranker launches through the service host, and so does each service that moves to Rust.
+        self.assertEqual(self.models('src/serving/launch/serve_host/src/launch.rs'),
+                         everything | {'qwen3-reranker-0.6b', 'yue2-3b'})
+
+    def test_only_workflows_devlab_runs_select_models(self):
+        """The Linux validation workflow and the build it calls; the rest cannot change what Devlab tests."""
+        root = devlab_models.HERE.parents[1]
+        if not (root / '.github').exists():
+            self.skipTest('no .github in this source tree')
+        everything = self.models('CMakeLists.txt')
+        used, called = set(), {'.github/workflows/devlab-linux.yml'}
+        while called:
+            used |= called
+            called = {path for file in called
+                      for path in re.findall(r'uses: \./(\S+)', (root / file).read_text(encoding='utf-8'))} - used
+            # Pruning runs after the build and only deletes caches.
+            called.discard('.github/workflows/caches.yml')
+        self.assertIn('.github/workflows/linux-build.yml', used)
+        for file in sorted(path for path in (root / '.github').rglob('*') if path.is_file()):
+            path = file.relative_to(root).as_posix()
+            with self.subTest(path=path):
+                self.assertEqual(self.models(path), everything if path in used else set())
+
     def test_public_headers_with_code_are_not_hosted_only(self):
         # "hosted-only" takes include/gufo/ext/ because its headers forward to src/.
         root = devlab_models.HERE.parents[1]

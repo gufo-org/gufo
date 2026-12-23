@@ -72,7 +72,8 @@
         "src/serving/*/sdapi*",
         "src/protocol/image_request/**",
         "tests/functional/image_service.py",
-        "src/ext/image.hpp"
+        "src/ext/image.hpp",
+        "src/cli/dispatch/src/serve/image.rs"
       ],
       "owners": [
         "image"
