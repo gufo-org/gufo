@@ -54,6 +54,16 @@ impl Gate {
         self.line.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Wakes the waiting requests after a change to `line`. Nobody waiting
+    /// saves the system call.
+    fn moved(&self, line: MutexGuard<'_, Line>) {
+        let waiting = !line.waiting.is_empty();
+        drop(line);
+        if waiting {
+            self.moved.notify_all();
+        }
+    }
+
     /// Waits for the model. `cancelled` runs at least once, before the
     /// request gets its turn, and without a lock.
     pub fn enter(
@@ -90,14 +100,16 @@ impl Gate {
 
 impl Drop for Place<'_> {
     fn drop(&mut self) {
-        self.gate.line().waiting.retain(|&ticket| ticket != self.ticket);
-        self.gate.moved.notify_all();
+        let mut line = self.gate.line();
+        line.waiting.retain(|&ticket| ticket != self.ticket);
+        self.gate.moved(line);
     }
 }
 
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
-        self.0.line().busy = false;
-        self.0.moved.notify_all();
+        let mut line = self.0.line();
+        line.busy = false;
+        self.0.moved(line);
     }
 }
