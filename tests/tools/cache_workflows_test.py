@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks the workflow files against the cache budget of tools/ci/main_caches.py.
+"""Checks the workflow files against the cache budget and the packaging tools.
 
 Not a CTest test: the source of the `check-tests` flake check has no .github, so
 that a workflow edit does not rebuild every test. checks.yml runs this file with
@@ -7,7 +7,10 @@ the source-tree gates, and `nix flake check` as `cache-workflows`.
 """
 
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -52,6 +55,30 @@ class WorkflowTest(unittest.TestCase):
 
     def test_caps_agree(self):
         self.assertIn(f"OTHERS_BYTES: '{main_caches.OTHERS_CAP}'", self.text["caches.yml"])
+
+
+class ReleasePackagingTest(unittest.TestCase):
+    """A Windows release runs its packaging tools from a partial checkout, which no pull request run uses."""
+
+    def test_the_partial_checkout_holds_what_the_packaging_tools_need(self):
+        text = (ROOT / ".github/workflows/windows-build.yml").read_text(encoding="utf-8")
+        listed = re.search(r"(?m)^          path: build/gufo-packaging\n(?:          #.*\n)*"
+                           r"          sparse-checkout: \|\n((?:            \S+\n)+)", text)
+        self.assertIsNotNone(listed)
+        paths = listed.group(1).split()
+        tools = set(re.findall(r"\$env:GUFO_PACKAGING_ROOT/([\w./-]+)", text))
+        tests = re.findall(r'\$env:GUFO_PACKAGING_ROOT/tests/tools" -p (\w+\.py)', text)
+        self.assertIn("tools/windows/stage_bundle.py", tools)
+        self.assertIn("windows_bundle_test.py", tests)
+        for used in tools:
+            self.assertTrue(any(f"{used}/".startswith(f"{path}/") for path in paths), used)
+        with tempfile.TemporaryDirectory() as tmp:
+            for path in paths:
+                shutil.copytree(ROOT / path, Path(tmp) / path)
+            for test in tests:
+                run = subprocess.run([sys.executable, Path(tmp) / "tests/tools" / test],
+                                     cwd=tmp, capture_output=True, text=True)
+                self.assertEqual(run.returncode, 0, run.stderr)
 
 
 if __name__ == "__main__":

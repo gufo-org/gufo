@@ -94,20 +94,23 @@ jobs:
           repository: ${{ inputs.release-tag && 'gufo-org/gufo' || github.repository }}
           ref: ${{ inputs.release-tag && format('refs/tags/{0}', inputs.release-tag) || github.ref }}
 
-      # The executable stays at the release tag. Packaging tools may be newer
-      # (for example, repairing a missing runtime in an already released ZIP).
+      # The executable stays at the release tag. The packaging tools are main's,
+      # so a packaging fix needs no new tag.
       - name: Check out release packaging tools
         if: inputs.release-tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: gufo-org/gufo
-          ref: main
+          # main's head, or the branch a trial run was started from.
+          ref: ${{ github.sha }}
           path: build/gufo-packaging
+          # The bundle checks read src/platform/os/runtime_libraries.json.
           sparse-checkout: |
             tools/windows
             tools/ci
             tests/tools
             licenses
+            src/platform/os
           persist-credentials: false
 
       - name: Select release packaging tools
@@ -612,7 +615,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'extension dependencies are missing from the vcpkg manifest' }
           # ccache cannot cache objects that write a shared /Zi PDB: embed
           # the debug info in each object instead (/Z7).
-          cmake --preset $env:PRESET -DBUILD_TESTING=ON "-DCMAKE_HIP_COMPILER_ROCM_ROOT=$env:SDK_ROOT" `
+          # The published ZIP ships no assertions or debug checks; the bundle
+          # for Devlab and the CPU checks keep them.
+          $testing = if ($env:GUFO_RELEASE_VERSION -and $env:PRESET -eq 'windows-release') { 'OFF' } else { 'ON' }
+          cmake --preset $env:PRESET "-DBUILD_TESTING=$testing" "-DCMAKE_HIP_COMPILER_ROCM_ROOT=$env:SDK_ROOT" `
             -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded `
             -DOpenMP_CXX_LIB_NAMES=libomp "-DOpenMP_libomp_LIBRARY=$PWD/build/openmp/runtime/src/libomp.lib" `
             "-DOpenMP_CXX_INCLUDE_DIR=$PWD/build/openmp/runtime/src" "-DXRT_DIR=$env:XRT_DIR" `
@@ -643,18 +649,31 @@ jobs:
         if: inputs.part == 'bundle'
         timeout-minutes: 75
         run: |
-          $targets = @('gufo', 'gufo-server', 'gpu_queues_test', 'bandwidth_test', 'allocation_benchmark_test')
+          $targets = @('gufo', 'gufo-server')
+          $tests = @('gpu_queues_test', 'bandwidth_test', 'allocation_benchmark_test')
           # Release tags from before the in-tree NPU designs have no such target.
           if (Select-String -Quiet -Pattern 'npu_designs' -Path cmake/GufoNpuDesigns.cmake -ErrorAction SilentlyContinue) {
             # The on-device design checks run in Devlab (devlab-windows.yml).
-            $targets += 'npu_designs', 'npu_device_test', 'npu_bfp_device_test', 'npu_qwen3dec_device_test'
+            $targets += 'npu_designs'
+            $tests += 'npu_device_test', 'npu_bfp_device_test', 'npu_qwen3dec_device_test'
           }
           # The bundle carries the video decoder's CPU test.
           if (Test-Path build/windows-release/gufo-video-libraries.txt) {
-            $targets += 'embedding_gemma2_video_processor_test'
+            $tests += 'embedding_gemma2_video_processor_test'
           }
+          if (-not $env:GUFO_RELEASE_VERSION) { $targets += $tests }
           cmake --build --preset windows-release --parallel $env:NUMBER_OF_PROCESSORS --target @targets
           if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+          if ($env:GUFO_RELEASE_VERSION) {
+            # The programs that check the ZIP exist only in a test build. They
+            # are not shipped, and gufo.exe must stay the release build.
+            $release = (Get-FileHash build/windows-release/gufo.exe).Hash
+            cmake -DBUILD_TESTING=ON build/windows-release
+            if ($LASTEXITCODE -ne 0) { throw 'test configure failed' }
+            cmake --build --preset windows-release --parallel $env:NUMBER_OF_PROCESSORS --target @tests
+            if ($LASTEXITCODE -ne 0) { throw 'test build failed' }
+            if ((Get-FileHash build/windows-release/gufo.exe).Hash -ne $release) { throw 'the test build replaced gufo.exe' }
+          }
           ccache --show-stats
 
       # Lay out the library as the Nix package does (.devops/nix/hrx/loom-runtime.nix).
@@ -906,9 +925,10 @@ jobs:
           Copy-Item src\models\deepseek41flash\LICENSE.ds4 "$dist\third-party"
           if (Test-Path "$bundle\npu") { Copy-Item "$bundle\npu" $dist -Recurse }
           # gufo.exe's closure within the validated bundle: the GPU tests'
-          # extra DLLs stay out of the release.
+          # extra DLLs stay out of the release. The SDK comes last, only so
+          # that the check knows the libraries the bundle left out.
           python "$env:GUFO_PACKAGING_ROOT/tools/windows/stage_bundle.py" --output $dist --source . `
-            --gufo "$bundle\gufo.exe" --root "$dist\gufo.exe" --search $dist --search $bundle
+            --gufo "$bundle\gufo.exe" --root "$dist\gufo.exe" --search $dist --search $bundle --search "$env:SDK_ROOT\bin"
           if ($LASTEXITCODE -ne 0) { throw 'cannot stage the release runtime' }
           $archive = "$env:RUNNER_TEMP\gufo-$env:RELEASE_TAG-windows-x86_64.zip"
           # Windows' libarchive tar supports ZIP64 for the HIP runtime. Pack
@@ -929,6 +949,8 @@ jobs:
           }
           python "$env:GUFO_PACKAGING_ROOT/tools/windows/check_bundle.py" $extracted
           if ($LASTEXITCODE -ne 0) { throw 'release ZIP has unshipped DLL dependencies' }
+          python "$env:GUFO_PACKAGING_ROOT/tools/ci/check-release-build.py" "$extracted/gufo.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'release ZIP ships a test build' }
           # Use an external CPU harness beside the extracted release DLLs.
           # Tests and fixtures stay out of the published ZIP.
           if (Test-Path "$bundle/embedding_gemma2_video_processor_test.exe") {
