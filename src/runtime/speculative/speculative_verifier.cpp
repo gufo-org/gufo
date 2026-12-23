@@ -534,12 +534,17 @@ SpeculativeVerifier::ProcessVerificationChunk(
   }
   auto& accepted_count = prepared.accepted_count;
   sampling::TokenId correction_token = 0;
+  // The last row this target lets the step serve (served_rows): its token,
+  // drafted or not, is the step's next token.
+  const auto ends_step = [&](std::size_t local_row) {
+    return local_row + 1 == verification.served_rows;
+  };
   for (; accepted_count < std::min(num_draft, chunk_end); ++accepted_count) {
     const auto local_row = accepted_count - chunk_begin;
     if (!prepared.sampled) {
       correction_token = verification.predictions[local_row];
       if (correction_token != proposal.tokens[accepted_count] ||
-          IsStopToken(correction_token, eos_id)) {
+          IsStopToken(correction_token, eos_id) || ends_step(local_row)) {
         break;
       }
       continue;
@@ -550,7 +555,7 @@ SpeculativeVerifier::ProcessVerificationChunk(
       // without drawing random numbers or constructing a proposal distribution.
       const auto target_token = select_row(local_row);
       if (target_token != proposal.tokens[accepted_count] ||
-          IsStopToken(target_token, eos_id)) {
+          IsStopToken(target_token, eos_id) || ends_step(local_row)) {
         correction_token = target_token;
         break;
       }
@@ -565,7 +570,8 @@ SpeculativeVerifier::ProcessVerificationChunk(
           local_row, proposal.tokens[accepted_count], candidate_ids,
           candidate_probabilities, draft_probability, working_sampler);
       if (decision.accepted) {
-        if (IsStopToken(proposal.tokens[accepted_count], eos_id)) {
+        if (IsStopToken(proposal.tokens[accepted_count], eos_id) ||
+            ends_step(local_row)) {
           correction_token = proposal.tokens[accepted_count];
           break;
         }
@@ -583,7 +589,8 @@ SpeculativeVerifier::ProcessVerificationChunk(
         target_distribution.probability(proposal.tokens[accepted_count]);
     if (working_sampler.Uniform() * draft_probability < target_probability) {
       working_sampler.Accept(proposal.tokens[accepted_count]);
-      if (IsStopToken(proposal.tokens[accepted_count], eos_id)) {
+      if (IsStopToken(proposal.tokens[accepted_count], eos_id) ||
+          ends_step(local_row)) {
         correction_token = proposal.tokens[accepted_count];
         break;
       }

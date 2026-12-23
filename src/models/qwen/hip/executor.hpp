@@ -89,6 +89,29 @@ struct QwenGpuMemoryUsage {
   }
 };
 
+class QwenGpuModel;
+
+/// Whether prefill of these weights takes the FP16 route of a low-bit target.
+[[nodiscard]] bool UseQwen27bFp16Prefill(
+    const models::QwenModelWeights& weights);
+
+/// Mixture of Quants (https://doi.org/10.20944/preprints202610.2435.v1).
+/// When `enabled`, the loaded 4-bit model is the base plane and a 4-bit
+/// residual plane of what it misses of the 8-bit model is built at load
+/// (BuildMixtureOfQuantsResidual), so base + residual approximates the 8-bit
+/// weights. Single-sequence decode runs each step on the base and recomputes
+/// it on base + residual when the base's top-1 minus top-2 probability is
+/// below `threshold`. A speculative verification gates every row it serves
+/// with `verify_threshold`: it serves the rows before the first uncertain one,
+/// and the next verification starts there on base + residual. Prefill, decoding
+/// several sequences together, and adapted or steered requests always read base
+/// + residual.
+struct QwenMixtureOfQuants {
+  bool enabled{false};
+  float threshold{0.5F};
+  float verify_threshold{0.1F};
+};
+
 /// Immutable GPU-visible Qwen model resources shared by executor sessions.
 class QwenGpuModel {
 public:
@@ -104,10 +127,14 @@ public:
   QwenGpuModel(QwenGpuModel&&) = delete;
   QwenGpuModel& operator=(QwenGpuModel&&) = delete;
 
+  /// With `mixture_of_quants.enabled`, `moq_reference` is the 8-bit GGUF of
+  /// the same model; it is read only during the call.
   [[nodiscard]] static std::shared_ptr<const QwenGpuModel> CreateFromGguf(
       std::shared_ptr<const core::GgufReader> reader,
       std::string* error_msg = nullptr,
-      std::shared_ptr<models::qwen::vision::Encoder> vision = {});
+      std::shared_ptr<models::qwen::vision::Encoder> vision = {},
+      QwenMixtureOfQuants mixture_of_quants = {},
+      const core::GgufReader* moq_reference = nullptr);
 
   [[nodiscard]] const std::shared_ptr<models::qwen::vision::Encoder>&
   VisionEncoder() const noexcept {
@@ -131,6 +158,14 @@ public:
   [[nodiscard]] const DeviceLoraModel& LoraModel() const noexcept {
     return lora_model_;
   }
+  /// Mixture of Quants settings, and the residual planes (the model's
+  /// layout; null when it is off).
+  [[nodiscard]] const QwenMixtureOfQuants& MixtureOfQuants() const noexcept {
+    return mixture_of_quants_;
+  }
+  [[nodiscard]] const models::QwenModelWeights* MoqResidual() const noexcept {
+    return mixture_of_quants_.enabled ? &moq_residual_ : nullptr;
+  }
 
 private:
   // Keep the mapped GGUF storage alive until every registered region is
@@ -141,6 +176,8 @@ private:
   std::vector<QwenGpuWeightRegion> weight_regions_;
   std::shared_ptr<models::qwen::vision::Encoder> vision_;
   DeviceLoraModel lora_model_;
+  QwenMixtureOfQuants mixture_of_quants_;
+  models::QwenModelWeights moq_residual_;
 };
 
 class QwenGpuSnapshot final {
@@ -301,6 +338,11 @@ public:
   [[nodiscard]] QwenRecurrentStateIo BeginRecurrentWrite();
   /// Buffer indices of the most recent BeginRecurrentWrite, for graph keys.
   [[nodiscard]] std::uint64_t RecurrentIoIdentity() const noexcept;
+  /// True while the live recurrent buffers are the pinned rollback point, so
+  /// the next pass writes the other pair and leaves them as they are.
+  [[nodiscard]] bool LiveRecurrentPinned() const noexcept {
+    return has_saved_state_ && live_recurrent_ == saved_recurrent_;
+  }
   [[nodiscard]] bool BeginSsmReplayCapture();
   void DisableSsmReplayCapture();
   void MarkSsmReplayPosition(std::uint32_t position) noexcept;
@@ -635,6 +677,42 @@ public:
   [[nodiscard]] static QwenGpuMemoryUsage EstimateMemoryUsage(
       const core::ModelConfig& config, std::uint32_t max_context,
       QwenExecutionPolicy policy = QwenExecutionPolicy::Production());
+  /// Device bytes each executor adds under --moq: the recurrent state backup
+  /// and the residual projections' scratch.
+  [[nodiscard]] static std::size_t MixtureOfQuantsBytes(
+      const core::ModelConfig& config,
+      QwenExecutionPolicy policy = QwenExecutionPolicy::Production());
+  /// Mixture of Quants counts since the executor was created: gated steps
+  /// (a decoded token or a verification chunk) and those recomputed on base +
+  /// residual, and the last gated step's base margin and outcome.
+  struct MoqCounters {
+    std::uint64_t steps{0};
+    std::uint64_t recomputed{0};
+    float last_margin{0.0F};
+    bool last_recomputed{false};
+  };
+  [[nodiscard]] const MoqCounters& GetMoqCounters() const noexcept {
+    return moq_counters_;
+  }
+  /// Mixture of Quants: read base + residual without gating (several
+  /// sequences decoding together).
+  void SetMoqForceFull(bool force) noexcept { moq_force_full_ = force; }
+  /// Rows of the last verification chunk its caller may serve; 0 is all.
+  /// Mixture of Quants stops before the first uncertain row, which the next
+  /// step then starts from on base + residual.
+  [[nodiscard]] std::size_t VerificationServedRows() const noexcept {
+    return moq_served_rows_;
+  }
+  /// Mixture of Quants: gate every row of a verification chunk (sampled
+  /// acceptance can serve any row) rather than the rows a greedy acceptance
+  /// serves.
+  void SetMoqGateAllRows(bool all) noexcept { moq_gate_all_rows_ = all; }
+  /// Mixture of Quants: the gate's threshold (0 never recomputes, 1 always),
+  /// for measurement tools; serving takes it from the model.
+  void SetMoqThreshold(float threshold) noexcept {
+    moq_threshold_ = threshold;
+    moq_verify_threshold_ = threshold;
+  }
   [[nodiscard]] const std::shared_ptr<gufo::mem::StateAccount>& state_account()
       const noexcept {
     return arena_.state_account();
@@ -735,11 +813,49 @@ private:
   std::unique_ptr<DeviceLoraPlan> lora_, retired_lora_;
   const detail::HipGraphCaptureKey graph_key_;
   detail::HipGraphDecodeExecutor graph_executor_;
+  // Mixture of Quants (QwenMixtureOfQuants): the residual plane's weights,
+  // the decode graph of a base + residual step, scratch for one residual
+  // projection, and a copy of the recurrent state a step (a token or a
+  // verification chunk) starts from, put back when it is recomputed.
+  const models::QwenModelWeights* moq_residual_{nullptr};
+  detail::HipGraphDecodeExecutor moq_graph_executor_;
+  bool moq_full_pass_{false};
+  float* moq_residual_scratch_{nullptr};
+  float moq_threshold_{0.0F};
+  float moq_verify_threshold_{0.0F};
+  bool moq_force_full_{false};
+  bool moq_gate_all_rows_{true};
+  MoqCounters moq_counters_;
+  std::size_t moq_served_rows_{0};
+  // The position the last verification chunk found uncertain and left to the
+  // next step.
+  std::optional<std::uint32_t> moq_full_at_;
+  float* moq_conv_backup_{nullptr};
+  void* moq_deltanet_backup_{nullptr};
+  std::size_t moq_conv_bytes_{0};
+  std::size_t moq_deltanet_bytes_{0};
+  float* moq_margin_device_{nullptr};
+  float* moq_margin_host_{nullptr};  // pinned, one per verification row
+  // Margins of `rows` contiguous device rows, on the host.
+  const float* MoqMargins(const float* device_rows, std::size_t rows);
+  void RecordMoqGate(float margin, std::size_t rows, bool recomputed);
+  bool TakeMoqFullAt(std::uint32_t pos) noexcept;
+  void BindMixtureOfQuants();
+  void FreeMixtureOfQuants() noexcept;
+  // Whether the last verification chunk read base + residual.
+  bool moq_chunk_full_{false};
+  void CopyMoqState(bool restore);
+  tokenization::TokenId MoqForwardToken(tokenization::TokenId token_id,
+                                        std::uint32_t pos);
+  std::vector<tokenization::TokenId> MoqVerificationChunk(
+      std::span<const tokenization::TokenId> candidate_tokens,
+      std::uint32_t start_pos, bool capture_logits);
   // The decode step of a steering-only plan, keyed by the plan's steering
   // identity, so toggling between stock and steered requests keeps both.
   detail::HipGraphDecodeExecutor steered_graph_executor_;
   void ResetGraphs() noexcept {
     graph_executor_.Reset();
+    moq_graph_executor_.Reset();
     steered_graph_executor_.Reset();
   }
   models::qwen::vision::DeviceInput vision_input_;

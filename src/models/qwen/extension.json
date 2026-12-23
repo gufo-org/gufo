@@ -135,6 +135,28 @@
         "qwen27-q4"
       ],
       "help": "DFlash2 draft model path for speculative decoding"
+    },
+    {
+      "name": "--moq",
+      "type": "boolean",
+      "commands": [
+        "serve"
+      ],
+      "providers": [
+        "qwen27-q4"
+      ],
+      "help": "Mixture of Quants: serve the 4-bit model with a residual plane built at load from the 8-bit model (qwen27-q8, installed beside it); a request decoding alone reads the 4-bit base and recomputes uncertain steps on base + residual, and everything else reads base + residual"
+    },
+    {
+      "name": "--moq-threshold",
+      "type": "number",
+      "commands": [
+        "serve"
+      ],
+      "providers": [
+        "qwen27-q4"
+      ],
+      "help": "Mixture of Quants: recompute a step on base + residual when a token's top-1 minus top-2 probability on the base is below this (0 to 1; 1 always recomputes; default 0.5 per token and 0.1 per speculatively verified token)"
     }
   ],
   "targets": {

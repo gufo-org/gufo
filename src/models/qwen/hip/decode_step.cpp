@@ -29,6 +29,17 @@ void EmitDecodeRouteTelemetry(const models::QwenModelWeights& weights,
   }
 }
 
+// Adds the residual plane's projection of `x` to `y` (Mixture of Quants).
+void AddResidualProjection(const models::QwenTensorRef& residual,
+                           const float* x, float* y, std::size_t rows,
+                           std::size_t cols, float* scratch,
+                           hipStream_t stream) {
+  if (residual.empty())
+    return;
+  LaunchGEMV(residual.data, residual.type, x, scratch, rows, cols, stream);
+  LaunchResidualAdd(y, scratch, y, rows, stream);
+}
+
 template<bool Adapted>
 void ExecuteDecodeStepImpl(QwenGpuArena& arena,
                            const models::QwenModelWeights& weights,
@@ -37,7 +48,8 @@ void ExecuteDecodeStepImpl(QwenGpuArena& arena,
                            bool compute_logits,
                            QwenRecurrentStateIo recurrent_state,
                            models::qwen::vision::DeviceInput* image_input,
-                           const DeviceLoraPlan* lora) {
+                           const DeviceLoraPlan* lora,
+                           const QwenResidualPlane* residual) {
   const auto* rope = image_input != nullptr ? image_input->rope() : nullptr;
   (void)token_id;
   const auto& config = weights.config;
@@ -69,6 +81,13 @@ void ExecuteDecodeStepImpl(QwenGpuArena& arena,
   LaunchEmbeddingLookup(weights.token_embd.data, weights.token_embd.type,
                         d_in_token, decode_scratch.hidden.data(), hidden_size,
                         arena.stream);
+  if (residual != nullptr && !residual->weights->token_embd.empty()) {
+    const auto& embd = residual->weights->token_embd;
+    LaunchEmbeddingLookup(embd.data, embd.type, d_in_token, residual->scratch,
+                          hidden_size, arena.stream);
+    LaunchResidualAdd(decode_scratch.hidden.data(), residual->scratch,
+                      decode_scratch.hidden.data(), hidden_size, arena.stream);
+  }
 
   if (image_input != nullptr)
     image_input->Inject(decode_scratch.hidden.data(), pos, 1, hidden_size, 1,
@@ -80,6 +99,8 @@ void ExecuteDecodeStepImpl(QwenGpuArena& arena,
   bool normed_ready = false;
   for (std::uint32_t l = 0; l < config.num_layers; ++l) {
     const auto& layer = weights.layers[l];
+    const auto* res = residual ? &residual->weights->layers[l] : nullptr;
+    float* const res_scratch = residual ? residual->scratch : nullptr;
     const auto route_plan = ResolveQwenLayerRoute(
         policy, QwenExecutionMode::kDecode, layer.is_full_attention);
     const gufo::models::qwen::HipModuleContext module_ctx(
@@ -108,6 +129,16 @@ void ExecuteDecodeStepImpl(QwenGpuArena& arena,
           decode_scratch.normed.data(), ssm_scratch.qkv.data(),
           attention_scratch.k.data(), attention_scratch.v.data(),
           q_projection_size, kv_size, hidden_size, arena.stream);
+      if (res) {
+        const float* x = decode_scratch.normed.data();
+        AddResidualProjection(res->attn_q, x, ssm_scratch.qkv.data(),
+                              q_projection_size, hidden_size, res_scratch,
+                              arena.stream);
+        AddResidualProjection(res->attn_k, x, attention_scratch.k.data(),
+                              kv_size, hidden_size, res_scratch, arena.stream);
+        AddResidualProjection(res->attn_v, x, attention_scratch.v.data(),
+                              kv_size, hidden_size, res_scratch, arena.stream);
+      }
       if constexpr (Adapted)
         AddInputs(*lora, l, decode_scratch.normed.data(), 1,
                   {{kLoraAttnQ, ssm_scratch.qkv.data()},
@@ -196,6 +227,10 @@ void ExecuteDecodeStepImpl(QwenGpuArena& arena,
       gufo::models::qwen::QuantGemm(
           module_ctx, layer.attn_output, ssm_scratch.out.first(attention_size),
           hidden_size, attention_size, attention_scratch.output);
+      if (res)
+        AddResidualProjection(res->attn_output, ssm_scratch.out.data(),
+                              attention_scratch.output.data(), hidden_size,
+                              attention_size, res_scratch, arena.stream);
     } else {
       // SSM path
 
@@ -207,6 +242,21 @@ void ExecuteDecodeStepImpl(QwenGpuArena& arena,
           ssm_scratch.gate.data(), ssm_scratch.alpha.data(),
           ssm_scratch.beta.data(), hidden_size, ssm_qkv_size, ssm_inner_size,
           time_step_rank, arena.stream);
+      if (res) {
+        const float* x = decode_scratch.normed.data();
+        AddResidualProjection(res->attn_qkv, x, ssm_scratch.qkv.data(),
+                              ssm_qkv_size, hidden_size, res_scratch,
+                              arena.stream);
+        AddResidualProjection(res->attn_gate, x, ssm_scratch.gate.data(),
+                              ssm_inner_size, hidden_size, res_scratch,
+                              arena.stream);
+        AddResidualProjection(res->ssm_alpha, x, ssm_scratch.alpha.data(),
+                              time_step_rank, hidden_size, res_scratch,
+                              arena.stream);
+        AddResidualProjection(res->ssm_beta, x, ssm_scratch.beta.data(),
+                              time_step_rank, hidden_size, res_scratch,
+                              arena.stream);
+      }
       // The recurrence captures replay rows, so these add first.
       if constexpr (Adapted)
         AddInputs(*lora, l, decode_scratch.normed.data(), 1,
@@ -231,6 +281,10 @@ void ExecuteDecodeStepImpl(QwenGpuArena& arena,
       LaunchGEMV(layer.ssm_out.data, layer.ssm_out.type, ssm_scratch.out.data(),
                  attention_scratch.output.data(), hidden_size, ssm_inner_size,
                  arena.stream);
+      if (res)
+        AddResidualProjection(res->ssm_out, ssm_scratch.out.data(),
+                              attention_scratch.output.data(), hidden_size,
+                              ssm_inner_size, res_scratch, arena.stream);
     }
     if constexpr (Adapted) {
       lora->Add(LoraSite(l, kLoraMixerOut), ssm_scratch.out.data(),
@@ -255,7 +309,9 @@ void ExecuteDecodeStepImpl(QwenGpuArena& arena,
       }
     }
 
-    if (Adapted && HasFfnInputs(*lora, l)) {
+    // Unfused when an adapter or the residual adds to gate and up before
+    // the activation.
+    if ((Adapted && HasFfnInputs(*lora, l)) || res) {
       const auto width = config.intermediate_size;
       const auto* x = decode_scratch.normed.data();
       auto* gate = ffn_scratch.gate.data();
@@ -264,13 +320,24 @@ void ExecuteDecodeStepImpl(QwenGpuArena& arena,
                  hidden_size, arena.stream);
       LaunchGEMV(layer.ffn_up.data, layer.ffn_up.type, x, up, width,
                  hidden_size, arena.stream);
-      AddInputs(*lora, l, x, 1, {{kLoraFfnGate, gate}, {kLoraFfnUp, up}},
-                arena.stream);
+      if (res) {
+        AddResidualProjection(res->ffn_gate, x, gate, width, hidden_size,
+                              res_scratch, arena.stream);
+        AddResidualProjection(res->ffn_up, x, up, width, hidden_size,
+                              res_scratch, arena.stream);
+      }
+      if (Adapted && HasFfnInputs(*lora, l))
+        AddInputs(*lora, l, x, 1, {{kLoraFfnGate, gate}, {kLoraFfnUp, up}},
+                  arena.stream);
       LaunchBatchedSwiGLUActivation(gate, up, ffn_scratch.activation.data(),
                                     nullptr, width, arena.stream);
       LaunchGEMV(layer.ffn_down.data, layer.ffn_down.type,
                  ffn_scratch.activation.data(), ffn_scratch.out.data(),
                  hidden_size, width, arena.stream);
+      if (res)
+        AddResidualProjection(res->ffn_down, ffn_scratch.activation.data(),
+                              ffn_scratch.out.data(), hidden_size, width,
+                              res_scratch, arena.stream);
     } else {
       const auto ffn_view = gufo::models::qwen::MakeFfnView(layer, config);
       gufo::models::qwen::FfnForward(
@@ -327,6 +394,11 @@ void ExecuteDecodeStepImpl(QwenGpuArena& arena,
     LaunchGEMV(weights.output.data, weights.output.type,
                decode_scratch.normed.data(), decode_scratch.logits.data(),
                vocab_size, hidden_size, arena.stream);
+    if (residual)
+      AddResidualProjection(residual->weights->output,
+                            decode_scratch.normed.data(),
+                            decode_scratch.logits.data(), vocab_size,
+                            hidden_size, residual->scratch, arena.stream);
 
     // 5. Parallel GPU Argmax
     LaunchBatchedGPUArgmax(decode_scratch.logits.data(), d_out_token, 1,
@@ -343,10 +415,11 @@ void ExecuteDecodeStep(QwenGpuArena& arena,
                        tokenization::TokenId token_id, std::uint32_t pos,
                        bool compute_logits,
                        QwenRecurrentStateIo recurrent_state,
-                       models::qwen::vision::DeviceInput* image_input) {
+                       models::qwen::vision::DeviceInput* image_input,
+                       const QwenResidualPlane* residual) {
   ExecuteDecodeStepImpl<false>(arena, weights, policy, token_id, pos,
                                compute_logits, recurrent_state, image_input,
-                               nullptr);
+                               nullptr, residual);
 }
 void ExecuteSteeredDecodeStep(QwenGpuArena& arena,
                               const models::QwenModelWeights& weights,
@@ -355,10 +428,11 @@ void ExecuteSteeredDecodeStep(QwenGpuArena& arena,
                               bool compute_logits,
                               QwenRecurrentStateIo recurrent_state,
                               models::qwen::vision::DeviceInput* image_input,
-                              const DeviceLoraPlan& steering) {
+                              const DeviceLoraPlan& steering,
+                              const QwenResidualPlane* residual) {
   ExecuteDecodeStepImpl<false>(arena, weights, policy, token_id, pos,
                                compute_logits, recurrent_state, image_input,
-                               &steering);
+                               &steering, residual);
 }
 void ExecuteAdaptedDecodeStep(QwenGpuArena& arena,
                               const models::QwenModelWeights& weights,
@@ -367,10 +441,11 @@ void ExecuteAdaptedDecodeStep(QwenGpuArena& arena,
                               bool compute_logits,
                               QwenRecurrentStateIo recurrent_state,
                               models::qwen::vision::DeviceInput* image_input,
-                              const DeviceLoraPlan& lora) {
+                              const DeviceLoraPlan& lora,
+                              const QwenResidualPlane* residual) {
   ExecuteDecodeStepImpl<true>(arena, weights, policy, token_id, pos,
                               compute_logits, recurrent_state, image_input,
-                              &lora);
+                              &lora, residual);
 }
 
 }  // namespace gufo::hip

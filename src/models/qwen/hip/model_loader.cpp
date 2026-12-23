@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "src/families/qwen/kernels/ops/gemm.hpp"
+#include "src/models/qwen/hip/detail/moq_planes.hpp"
 #include "src/models/qwen/hip/executor.hpp"
 
 namespace gufo::hip {
@@ -327,7 +328,9 @@ std::size_t QwenGpuModel::GetResidentBytes() const noexcept {
 
 std::shared_ptr<const QwenGpuModel> QwenGpuModel::CreateFromGguf(
     std::shared_ptr<const core::GgufReader> reader, std::string* error_msg,
-    std::shared_ptr<models::qwen::vision::Encoder> vision) {
+    std::shared_ptr<models::qwen::vision::Encoder> vision,
+    QwenMixtureOfQuants mixture_of_quants,
+    const core::GgufReader* moq_reference) {
   if (reader == nullptr) {
     if (error_msg != nullptr) {
       *error_msg = "GGUF reader must not be null";
@@ -349,6 +352,24 @@ std::shared_ptr<const QwenGpuModel> QwenGpuModel::CreateFromGguf(
       tokenization::QwenTokenizer::CreateFromGguf(*reader, error_msg);
   if (!tokenizer)
     return nullptr;
+
+  std::optional<models::QwenModelWeights> moq_reference_weights;
+  if (mixture_of_quants.enabled) {
+    if (moq_reference == nullptr) {
+      if (error_msg != nullptr)
+        *error_msg = "--moq needs the 8-bit model";
+      return nullptr;
+    }
+    if (!UseQwen27bFp16Prefill(*weights_opt)) {
+      if (error_msg != nullptr)
+        *error_msg = "--moq needs the 4-bit Qwen3.8-27B GGUF as its base";
+      return nullptr;
+    }
+    moq_reference_weights =
+        models::QwenModelWeights::LoadFromGguf(*moq_reference, error_msg);
+    if (!moq_reference_weights.has_value())
+      return nullptr;
+  }
 
   std::vector<QwenGpuWeightRegion> weight_regions;
   if (!CreateWeightRegions(*reader, weight_regions, error_msg)) {
@@ -380,11 +401,24 @@ std::shared_ptr<const QwenGpuModel> QwenGpuModel::CreateFromGguf(
     return nullptr;
   }
 
+  // Mixture of Quants: the residual plane is built against the 4-bit tensors
+  // now in device memory.
+  models::QwenModelWeights moq_residual;
+  if (moq_reference_weights.has_value() &&
+      !BuildMixtureOfQuantsResidual(*weights_opt, *moq_reference_weights,
+                                    moq_residual, weight_regions, error_msg)) {
+    ReleaseWeightRegions(weight_regions);
+    return nullptr;
+  }
+
   std::shared_ptr<const tokenization::QwenTokenizer> shared_tokenizer(
       std::move(tokenizer));
-  return std::make_shared<const QwenGpuModel>(
+  auto model = std::make_shared<QwenGpuModel>(
       std::move(reader), std::move(*weights_opt), std::move(shared_tokenizer),
       std::move(weight_regions), std::move(vision));
+  model->mixture_of_quants_ = mixture_of_quants;
+  model->moq_residual_ = std::move(moq_residual);
+  return model;
 }
 
 std::unique_ptr<QwenGpuExecutor> QwenGpuExecutor::Create(

@@ -122,6 +122,36 @@ def run(binary, model, mode, backend, sampling=None):
     return traces
 
 
+def check_moq_options(binary, model):
+    """--moq-threshold needs --moq and a value from 0 to 1, and --moq needs the
+    8-bit model beside the 4-bit one; all are checked before the weights
+    load."""
+    with tempfile.TemporaryDirectory() as directory:
+        alone = Path(directory) / Path(model).name
+        alone.symlink_to(Path(model).resolve())
+        cases = (
+            (model, ["--moq-threshold", "0.5"], "--moq-threshold requires --moq"),
+            (model, ["--moq", "--moq-threshold", "1.5"],
+             "--moq-threshold must be from 0 to 1"),
+            (model, ["--moq", "--moq-threshold", "-0.1"],
+             "--moq-threshold must be from 0 to 1"),
+            (alone, ["--moq"], "install qwen27-q8"),
+        )
+        for path, flags, message in cases:
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
+            result = subprocess.run(
+                [binary, "serve", "--host", "127.0.0.1", "--port", str(port),
+                 "llm", "--model", str(path), *flags],
+                text=True, capture_output=True, timeout=120)
+            if (result.returncode == 0
+                    or message not in result.stdout + result.stderr):
+                raise AssertionError(
+                    f"Mixture of Quants options not rejected: {flags}")
+    print("Qwen Mixture of Quants option checks passed")
+
+
 def check_default_sampling(binary, model):
     # Without sampling flags the model defaults sample, so the seed matters;
     # an explicit temperature of 0 stays greedy for any seed.
@@ -390,6 +420,8 @@ def main():
     if not all(path and Path(path).is_file() for path in required):
         print("Qwen27B CLI test is missing a selected model artifact")
         return 77
+    if args.scope == "all":
+        check_moq_options(binary, model)
     if args.scope in ("all", "sampling"):
         check_default_sampling(binary, model)
         check_sampling(binary, model, artifacts[1], policies, args.backend)

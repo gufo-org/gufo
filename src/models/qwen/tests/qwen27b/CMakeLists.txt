@@ -37,6 +37,11 @@ if (ENGINE_ENABLE_HIP)
     "hip;gpu;external-model;correctness;qwen27b-gpu-slow")
   target_link_libraries(qwen27b_text_lora_test PRIVATE gufo_serving)
   set_tests_properties(qwen27b_text_lora_test PROPERTIES RUN_SERIAL TRUE)
+  # Mixture of Quants: KL of --moq and the 4-bit model from the 8-bit model
+  # on teacher-forced documents (a measurement, run by hand).
+  add_executable(qwen27b_moq_quality EXCLUDE_FROM_ALL moq_quality.cpp)
+  target_link_libraries(qwen27b_moq_quality PRIVATE gufo_core
+    ${GUFO_QWEN_LIBRARIES})
   add_executable(qwen27b_continuation_adapter_test EXCLUDE_FROM_ALL
     continuation_adapter_test.cpp continuation_fault.cpp)
   target_link_libraries(qwen27b_continuation_adapter_test PRIVATE

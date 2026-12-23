@@ -50,11 +50,33 @@ void LaunchProjection(const models::QwenTensorRef& weight, const float* input,
   }
 }
 
+// Mixture of Quants: one layer of the residual plane and scratch for one
+// projection's output (see QwenResidualPlane).
+struct ResidualLayer {
+  const models::QwenLayerWeights* layer{nullptr};
+  float* scratch{nullptr};
+};
+
+// Adds the residual plane's projection of `input` to `output`.
+void AddResidualProjection(const models::QwenTensorRef& residual,
+                           const float* input, float* output,
+                           std::size_t batch_size, std::size_t output_size,
+                           std::size_t input_size, float* scratch,
+                           hipStream_t stream) {
+  if (residual.empty())
+    return;
+  LaunchProjection(residual, input, scratch, batch_size, output_size,
+                   input_size, stream);
+  LaunchBatchedResidualAdd(output, scratch, output, batch_size, output_size,
+                           stream);
+}
+
 void LaunchFfnActivation(const models::QwenLayerWeights& layer,
                          const QwenGpuScratchView& scratch,
                          std::size_t batch_size, std::size_t intermediate_size,
                          std::size_t hidden_size, const DeviceLoraPlan* lora,
-                         std::uint32_t layer_index, hipStream_t stream) {
+                         std::uint32_t layer_index, hipStream_t stream,
+                         ResidualLayer residual = {}) {
   const bool adapted = lora && HasFfnInputs(*lora, layer_index);
   const auto& gate = layer.ffn_gate;
   const auto& up = layer.ffn_up;
@@ -63,8 +85,9 @@ void LaunchFfnActivation(const models::QwenLayerWeights& layer,
                              gate.type == core::GgmlType::kQ6_K ||
                              gate.type == core::GgmlType::kIQ4_XS ||
                              gate.type == core::GgmlType::kQ8_0;
-  if (!adapted && batch_size >= 2 && intermediate_size == 17408 &&
-      hidden_size == 5120 && packed_format && gate.type == up.type &&
+  if (!adapted && !residual.layer && batch_size >= 2 &&
+      intermediate_size == 17408 && hidden_size == 5120 && packed_format &&
+      gate.type == up.type &&
       gate.num_elements == intermediate_size * hidden_size &&
       up.num_elements == gate.num_elements) {
     const std::size_t matrix_bytes = gate.EncodedSizeBytes();
@@ -95,6 +118,15 @@ void LaunchFfnActivation(const models::QwenLayerWeights& layer,
                    batch_size, intermediate_size, hidden_size, stream);
   LaunchProjection(up, scratch.decode.normed.data(), scratch.ffn.up.data(),
                    batch_size, intermediate_size, hidden_size, stream);
+  if (residual.layer) {
+    AddResidualProjection(residual.layer->ffn_gate,
+                          scratch.decode.normed.data(), scratch.ffn.gate.data(),
+                          batch_size, intermediate_size, hidden_size,
+                          residual.scratch, stream);
+    AddResidualProjection(residual.layer->ffn_up, scratch.decode.normed.data(),
+                          scratch.ffn.up.data(), batch_size, intermediate_size,
+                          hidden_size, residual.scratch, stream);
+  }
   if (adapted)
     AddInputs(*lora, layer_index, scratch.decode.normed.data(), batch_size,
               {{kLoraFfnGate, scratch.ffn.gate.data()},
@@ -116,12 +148,14 @@ struct SsmControls {
 SsmControls LaunchSsmControls(
     const models::QwenLayerWeights& layer, const QwenGpuScratchView& scratch,
     std::size_t batch_size, std::size_t time_step_rank, std::size_t hidden_size,
-    const DeviceLoraPlan* lora, std::uint32_t layer_index, hipStream_t stream) {
+    const DeviceLoraPlan* lora, std::uint32_t layer_index, hipStream_t stream,
+    ResidualLayer residual = {}) {
   const auto& alpha = layer.ssm_alpha;
   const auto& beta = layer.ssm_beta;
   const bool packable =
-      !lora || (lora->sites[LoraSite(layer_index, kLoraSsmAlpha)].empty() &&
-                lora->sites[LoraSite(layer_index, kLoraSsmBeta)].empty());
+      !residual.layer &&
+      (!lora || (lora->sites[LoraSite(layer_index, kLoraSsmAlpha)].empty() &&
+                 lora->sites[LoraSite(layer_index, kLoraSsmBeta)].empty()));
   if (packable && time_step_rank == 48 && hidden_size == 5120 &&
       alpha.type == core::GgmlType::kQ8_0 && beta.type == alpha.type &&
       alpha.num_elements == time_step_rank * hidden_size &&
@@ -146,6 +180,16 @@ SsmControls LaunchSsmControls(
                    hidden_size, stream);
   LaunchProjection(beta, scratch.decode.normed.data(), scratch.ssm.beta.data(),
                    batch_size, time_step_rank, hidden_size, stream);
+  if (residual.layer) {
+    AddResidualProjection(residual.layer->ssm_alpha,
+                          scratch.decode.normed.data(),
+                          scratch.ssm.alpha.data(), batch_size, time_step_rank,
+                          hidden_size, residual.scratch, stream);
+    AddResidualProjection(residual.layer->ssm_beta,
+                          scratch.decode.normed.data(), scratch.ssm.beta.data(),
+                          batch_size, time_step_rank, hidden_size,
+                          residual.scratch, stream);
+  }
   return {scratch.ssm.alpha.data(), scratch.ssm.beta.data(), time_step_rank};
 }
 
@@ -241,6 +285,9 @@ std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatchImpl(
   const auto& config = weights.config;
   auto& arena = coordinator->arena_;
   const auto scratch = arena.GetScratchView(batch_size);
+  // Mixture of Quants: sequences decoded together read base + residual.
+  const models::QwenModelWeights* const residual = coordinator->moq_residual_;
+  float* const residual_scratch = coordinator->moq_residual_scratch_;
   const std::size_t hidden_size = config.hidden_size;
   const std::size_t intermediate_size = config.intermediate_size;
   const std::size_t vocab_size = config.vocab_size;
@@ -271,6 +318,15 @@ std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatchImpl(
                                scratch.decode.prompt_tokens.data(),
                                scratch.decode.hidden.data(), batch_size,
                                hidden_size, arena.stream);
+  if (residual != nullptr && !residual->token_embd.empty()) {
+    LaunchBatchedEmbeddingLookup(
+        residual->token_embd.data, residual->token_embd.type,
+        scratch.decode.prompt_tokens.data(), residual_scratch, batch_size,
+        hidden_size, arena.stream);
+    LaunchBatchedResidualAdd(scratch.decode.hidden.data(), residual_scratch,
+                             scratch.decode.hidden.data(), batch_size,
+                             hidden_size, arena.stream);
+  }
   for (std::size_t row = 0; row < items.size(); ++row) {
     items[row].executor->vision_input_.Inject(
         scratch.decode.hidden.data() + row * hidden_size, items[row].position,
@@ -304,6 +360,19 @@ std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatchImpl(
       LaunchProjection(layer.attn_v, scratch.decode.normed.data(),
                        scratch.attention.v.data(), batch_size, kv_size,
                        hidden_size, arena.stream);
+      if (residual) {
+        const auto& res = residual->layers[layer_index];
+        const float* x = scratch.decode.normed.data();
+        AddResidualProjection(res.attn_q, x, scratch.ssm.qkv.data(), batch_size,
+                              q_projection_size, hidden_size, residual_scratch,
+                              arena.stream);
+        AddResidualProjection(res.attn_k, x, scratch.attention.k.data(),
+                              batch_size, kv_size, hidden_size,
+                              residual_scratch, arena.stream);
+        AddResidualProjection(res.attn_v, x, scratch.attention.v.data(),
+                              batch_size, kv_size, hidden_size,
+                              residual_scratch, arena.stream);
+      }
       if constexpr (Adapted)
         AddInputs(*coordinator->lora_, layer_index,
                   scratch.decode.normed.data(), batch_size,
@@ -365,6 +434,11 @@ std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatchImpl(
       LaunchProjection(layer.attn_output, scratch.ssm.out.data(),
                        scratch.attention.output.data(), batch_size, hidden_size,
                        attention_size, arena.stream);
+      if (residual)
+        AddResidualProjection(
+            residual->layers[layer_index].attn_output, scratch.ssm.out.data(),
+            scratch.attention.output.data(), batch_size, hidden_size,
+            attention_size, residual_scratch, arena.stream);
     } else {
       LaunchProjection(layer.attn_qkv, scratch.decode.normed.data(),
                        scratch.ssm.qkv.data(), batch_size, ssm_qkv_size,
@@ -372,10 +446,22 @@ std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatchImpl(
       LaunchProjection(layer.attn_gate, scratch.decode.normed.data(),
                        scratch.ssm.gate.data(), batch_size, ssm_inner_size,
                        hidden_size, arena.stream);
+      if (residual) {
+        const auto& res = residual->layers[layer_index];
+        const float* x = scratch.decode.normed.data();
+        AddResidualProjection(res.attn_qkv, x, scratch.ssm.qkv.data(),
+                              batch_size, ssm_qkv_size, hidden_size,
+                              residual_scratch, arena.stream);
+        AddResidualProjection(res.attn_gate, x, scratch.ssm.gate.data(),
+                              batch_size, ssm_inner_size, hidden_size,
+                              residual_scratch, arena.stream);
+      }
       const auto controls = LaunchSsmControls(
           layer, scratch, batch_size, time_step_rank, hidden_size,
           Adapted ? coordinator->lora_.get() : nullptr, layer_index,
-          arena.stream);
+          arena.stream,
+          {residual ? &residual->layers[layer_index] : nullptr,
+           residual_scratch});
       if constexpr (Adapted)
         AddInputs(*coordinator->lora_, layer_index,
                   scratch.decode.normed.data(), batch_size,
@@ -402,6 +488,11 @@ std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatchImpl(
       LaunchProjection(layer.ssm_out, scratch.ssm.out.data(),
                        scratch.attention.output.data(), batch_size, hidden_size,
                        ssm_inner_size, arena.stream);
+      if (residual)
+        AddResidualProjection(
+            residual->layers[layer_index].ssm_out, scratch.ssm.out.data(),
+            scratch.attention.output.data(), batch_size, hidden_size,
+            ssm_inner_size, residual_scratch, arena.stream);
     }
     if constexpr (Adapted) {
       coordinator->lora_->Add(LoraSite(layer_index, kLoraMixerOut),
@@ -423,13 +514,19 @@ std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatchImpl(
                          scratch.decode.normed.data(), nullptr, batch_size,
                          hidden_size, 1e-6F, arena.stream);
 
-    LaunchFfnActivation(layer, scratch, batch_size, intermediate_size,
-                        hidden_size,
-                        Adapted ? coordinator->lora_.get() : nullptr,
-                        layer_index, arena.stream);
+    LaunchFfnActivation(
+        layer, scratch, batch_size, intermediate_size, hidden_size,
+        Adapted ? coordinator->lora_.get() : nullptr, layer_index, arena.stream,
+        {residual ? &residual->layers[layer_index] : nullptr,
+         residual_scratch});
     LaunchProjection(layer.ffn_down, scratch.ffn.activation.data(),
                      scratch.ffn.out.data(), batch_size, hidden_size,
                      intermediate_size, arena.stream);
+    if (residual)
+      AddResidualProjection(residual->layers[layer_index].ffn_down,
+                            scratch.ffn.activation.data(),
+                            scratch.ffn.out.data(), batch_size, hidden_size,
+                            intermediate_size, residual_scratch, arena.stream);
     if constexpr (Adapted) {
       coordinator->lora_->Add(LoraSite(layer_index, kLoraFfnDown),
                               scratch.ffn.activation.data(),
@@ -465,6 +562,11 @@ std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatchImpl(
   LaunchProjection(weights.output, scratch.decode.normed.data(),
                    coordinator->d_verification_logits_, batch_size, vocab_size,
                    hidden_size, arena.stream);
+  if (residual)
+    AddResidualProjection(residual->output, scratch.decode.normed.data(),
+                          coordinator->d_verification_logits_, batch_size,
+                          vocab_size, hidden_size, residual_scratch,
+                          arena.stream);
   LaunchBatchedGPUArgmax(coordinator->d_verification_logits_,
                          scratch.decode.prompt_tokens.data(), batch_size,
                          vocab_size, scratch.ffn.out, arena.stream);
@@ -555,6 +657,14 @@ QwenGpuExecutor::ForwardVerificationBatchImpl(
   auto& coordinator = *items.front().executor;
   auto& arena_ = coordinator.arena_;
   const auto& weights_ = coordinator.weights_;
+  // Mixture of Quants: a recompute adds the residual plane, as do several
+  // sessions verified together and adapted or steered verification.
+  const bool moq_full = coordinator.moq_full_pass_ ||
+                        coordinator.moq_force_full_ || items.size() > 1 ||
+                        Adapted;
+  const models::QwenModelWeights* const residual_ =
+      moq_full ? coordinator.moq_residual_ : nullptr;
+  float* const residual_scratch = coordinator.moq_residual_scratch_;
   const auto& config = weights_.config;
   const bool capture_prompt_hidden_ = coordinator.capture_prompt_hidden_;
   const auto policy = coordinator.policy_.Fingerprint();
@@ -621,6 +731,8 @@ QwenGpuExecutor::ForwardVerificationBatchImpl(
       HIP_CHECK(hipStreamSynchronize(executor.arena_.stream));
     executor.replaying_ssm_state_ = false;
     executor.last_verification_rows_ = item.tokens.size();
+    // Rows a commit replays use the arithmetic of this pass.
+    executor.moq_chunk_full_ = residual_ != nullptr;
     executor.h_verification_hidden_.clear();
     executor.h_verification_logits_.clear();
   }
@@ -685,6 +797,15 @@ QwenGpuExecutor::ForwardVerificationBatchImpl(
       weights_.token_embd.data, weights_.token_embd.type,
       scratch.decode.prompt_tokens.data(), scratch.decode.hidden.data(),
       batch_size, hidden_size, arena_.stream);
+  if (residual_ != nullptr && !residual_->token_embd.empty()) {
+    LaunchBatchedEmbeddingLookup(
+        residual_->token_embd.data, residual_->token_embd.type,
+        scratch.decode.prompt_tokens.data(), residual_scratch, batch_size,
+        hidden_size, arena_.stream);
+    LaunchBatchedResidualAdd(scratch.decode.hidden.data(), residual_scratch,
+                             scratch.decode.hidden.data(), batch_size,
+                             hidden_size, arena_.stream);
+  }
   for (std::size_t index = 0; index < items.size(); ++index) {
     items[index].executor->vision_input_.Inject(
         scratch.decode.hidden.data() + offsets[index] * hidden_size,
@@ -718,6 +839,19 @@ QwenGpuExecutor::ForwardVerificationBatchImpl(
       LaunchProjection(layer.attn_v, scratch.decode.normed.data(),
                        scratch.attention.v.data(), batch_size, kv_size,
                        hidden_size, arena_.stream);
+      if (residual_) {
+        const auto& res = residual_->layers[layer_index];
+        const float* x = scratch.decode.normed.data();
+        AddResidualProjection(res.attn_q, x, scratch.ssm.qkv.data(), batch_size,
+                              q_projection_size, hidden_size, residual_scratch,
+                              arena_.stream);
+        AddResidualProjection(res.attn_k, x, scratch.attention.k.data(),
+                              batch_size, kv_size, hidden_size,
+                              residual_scratch, arena_.stream);
+        AddResidualProjection(res.attn_v, x, scratch.attention.v.data(),
+                              batch_size, kv_size, hidden_size,
+                              residual_scratch, arena_.stream);
+      }
       if constexpr (Adapted)
         AddInputs(*coordinator.lora_, layer_index, scratch.decode.normed.data(),
                   batch_size,
@@ -850,6 +984,11 @@ QwenGpuExecutor::ForwardVerificationBatchImpl(
       LaunchProjection(layer.attn_output, scratch.ssm.out.data(),
                        scratch.attention.output.data(), batch_size, hidden_size,
                        attention_size, arena_.stream);
+      if (residual_)
+        AddResidualProjection(
+            residual_->layers[layer_index].attn_output, scratch.ssm.out.data(),
+            scratch.attention.output.data(), batch_size, hidden_size,
+            attention_size, residual_scratch, arena_.stream);
     } else {
       LaunchProjection(layer.attn_qkv, scratch.decode.normed.data(),
                        scratch.ssm.qkv.data(), batch_size, ssm_qkv_size,
@@ -857,10 +996,22 @@ QwenGpuExecutor::ForwardVerificationBatchImpl(
       LaunchProjection(layer.attn_gate, scratch.decode.normed.data(),
                        scratch.ssm.gate.data(), batch_size, ssm_inner_size,
                        hidden_size, arena_.stream);
+      if (residual_) {
+        const auto& res = residual_->layers[layer_index];
+        const float* x = scratch.decode.normed.data();
+        AddResidualProjection(res.attn_qkv, x, scratch.ssm.qkv.data(),
+                              batch_size, ssm_qkv_size, hidden_size,
+                              residual_scratch, arena_.stream);
+        AddResidualProjection(res.attn_gate, x, scratch.ssm.gate.data(),
+                              batch_size, ssm_inner_size, hidden_size,
+                              residual_scratch, arena_.stream);
+      }
       const auto controls = LaunchSsmControls(
           layer, scratch, batch_size, time_step_rank, hidden_size,
           Adapted ? coordinator.lora_.get() : nullptr, layer_index,
-          arena_.stream);
+          arena_.stream,
+          {residual_ ? &residual_->layers[layer_index] : nullptr,
+           residual_scratch});
       if constexpr (Adapted)
         AddInputs(*coordinator.lora_, layer_index, scratch.decode.normed.data(),
                   batch_size,
@@ -886,6 +1037,11 @@ QwenGpuExecutor::ForwardVerificationBatchImpl(
       LaunchProjection(layer.ssm_out, scratch.ssm.out.data(),
                        scratch.attention.output.data(), batch_size, hidden_size,
                        ssm_inner_size, arena_.stream);
+      if (residual_)
+        AddResidualProjection(
+            residual_->layers[layer_index].ssm_out, scratch.ssm.out.data(),
+            scratch.attention.output.data(), batch_size, hidden_size,
+            ssm_inner_size, residual_scratch, arena_.stream);
     }
     if constexpr (Adapted) {
       coordinator.lora_->Add(LoraSite(layer_index, kLoraMixerOut),
@@ -907,13 +1063,19 @@ QwenGpuExecutor::ForwardVerificationBatchImpl(
                          scratch.decode.normed.data(), nullptr, batch_size,
                          hidden_size, 1e-6F, arena_.stream);
 
-    LaunchFfnActivation(layer, scratch, batch_size, intermediate_size,
-                        hidden_size,
-                        Adapted ? coordinator.lora_.get() : nullptr,
-                        layer_index, arena_.stream);
+    LaunchFfnActivation(
+        layer, scratch, batch_size, intermediate_size, hidden_size,
+        Adapted ? coordinator.lora_.get() : nullptr, layer_index, arena_.stream,
+        {residual_ ? &residual_->layers[layer_index] : nullptr,
+         residual_scratch});
     LaunchProjection(layer.ffn_down, scratch.ffn.activation.data(),
                      scratch.ffn.out.data(), batch_size, hidden_size,
                      intermediate_size, arena_.stream);
+    if (residual_)
+      AddResidualProjection(residual_->layers[layer_index].ffn_down,
+                            scratch.ffn.activation.data(),
+                            scratch.ffn.out.data(), batch_size, hidden_size,
+                            intermediate_size, residual_scratch, arena_.stream);
     if constexpr (Adapted) {
       coordinator.lora_->Add(LoraSite(layer_index, kLoraFfnDown),
                              scratch.ffn.activation.data(),
@@ -979,6 +1141,10 @@ QwenGpuExecutor::ForwardVerificationBatchImpl(
                        hidden_size, 1e-6F, arena_.stream);
   LaunchProjection(weights_.output, scratch.decode.normed.data(), logits_buffer,
                    batch_size, vocab_size, hidden_size, arena_.stream);
+  if (residual_)
+    AddResidualProjection(residual_->output, scratch.decode.normed.data(),
+                          logits_buffer, batch_size, vocab_size, hidden_size,
+                          residual_scratch, arena_.stream);
   auto* const d_out_tokens = scratch.decode.prompt_tokens.data();
   LaunchBatchedGPUArgmax(logits_buffer, d_out_tokens, batch_size, vocab_size,
                          scratch.ffn.out, arena_.stream);

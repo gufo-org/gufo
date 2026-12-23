@@ -41,8 +41,32 @@ most when the answer repeats code or text the model has already seen.
 
 With greedy decoding, DFlash2 produces exactly the AR output. With sampling,
 both modes follow the same distribution, but the same seed gives different
-text. Thinking and sampling defaults are set per request; see
+text. Neither holds exactly with [`--moq`](#mixture-of-quants). Thinking and
+sampling defaults are set per request; see
 [reasoning controls](../server/text.md#reasoning).
+
+## Mixture of Quants
+
+[Mixture of Quants](https://doi.org/10.20944/preprints202610.2435.v1) serves
+the Q4 model and falls back to Q8 accuracy where Q4 is unsure. It builds a
+4-bit residual of what Q4 misses at load, so install `qwen27-q8` too:
+
+```sh
+gufo serve llm --model qwen27-q4 --moq
+```
+
+A request decoding alone recomputes a token on Q4 + residual when its top
+choice leads the runner-up by less than `--moq-threshold` in probability
+(default 0.5; 0.1 for the tokens of a DFlash2 draft, where the next
+verification starts at the uncertain token). Prefill, requests decoded
+together, LoRA adapters and steering always read Q4 + residual. Requests
+decoded together are slower than on Q8, so use `qwen27-q8` to serve several
+at once.
+
+Which tokens read the residual depends on how a request is decoded. Under
+`--moq`, the same greedy request can give different text with and without
+DFlash2, or alone and beside other requests, and sampled output does not follow
+exactly the same distribution in each case. The weights take about 31 GiB.
 
 ## Text adapters
 

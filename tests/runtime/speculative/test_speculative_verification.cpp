@@ -577,6 +577,56 @@ void TestFullAcceptanceProducesTargetBonusToken() {
          "full acceptance statistics");
 }
 
+// A target that lets a chunk serve only its first rows ends the step on the
+// last of them, which is its next token.
+void TestServedRowsEndTheStep() {
+  constexpr TokenId eos_id = 900;
+  class PartialTarget final : public ScriptedTargetExecutor {
+  public:
+    using ScriptedTargetExecutor::ScriptedTargetExecutor;
+    std::size_t served_rows{0};
+    gufo::speculative::VerificationChunkResult ForwardVerificationChunk(
+        std::span<const TokenId> tokens, std::uint32_t position,
+        bool capture_hidden, bool capture_logits) override {
+      auto result = ScriptedTargetExecutor::ForwardVerificationChunk(
+          tokens, position, capture_hidden, capture_logits);
+      result.served_rows = served_rows;
+      return result;
+    }
+  };
+  struct Case {
+    std::vector<TokenId> draft;
+    std::size_t served;
+    std::vector<TokenId> emitted;
+    std::size_t accepted;
+  };
+  const std::vector<TokenId> prompt = {1, 2, 3};
+  for (const auto& c :
+       {Case{{11, 12, 13}, 2, {11, 12}, 1}, Case{{11, 12, 13}, 1, {11}, 0},
+        Case{{11, 12, 13}, 3, {11, 12, 13}, 2},
+        Case{{11, 12, 13}, 0, {11, 12, 13, 14}, 3},
+        Case{{11, 99, 13}, 2, {11, 12}, 1}}) {
+    PartialTarget target({10, 11, 12, 13, 14}, eos_id);
+    target.served_rows = c.served;
+    auto backend =
+        std::make_unique<gufo::speculative::MockDraftBackend>(c.draft);
+    gufo::speculative::SpeculativeOptions options;
+    options.use_batched_verification = true;
+    gufo::speculative::SpeculativeVerifier verifier(target, std::move(backend),
+                                                    options);
+    const auto current = verifier.Prime(prompt);
+    std::vector<TokenId> sequence{1, 2, 3, current};
+    const auto step = verifier.VerifyStep(sequence, 3, current, eos_id, 8);
+    Expect(step.emitted_tokens == c.emitted,
+           "served rows bound the emitted tokens");
+    Expect(step.draft_count == 3 && step.accepted_count == c.accepted,
+           "the last served token is the step's next token");
+    std::vector<TokenId> state{1, 2, 3, current};
+    state.insert(state.end(), c.emitted.begin(), c.emitted.end() - 1);
+    Expect(target.State() == state, "a cut step commits its served rows");
+  }
+}
+
 void TestHiddenAwareBackendReceivesCommittedTargetState() {
   constexpr TokenId eos_id = 900;
   ScriptedTargetExecutor target({10, 11, 12}, eos_id);
@@ -1620,6 +1670,7 @@ int main() {
   TestSpeculativeStats();
   TestStopTokensFollowTargetVocabulary();
   TestFullAcceptanceProducesTargetBonusToken();
+  TestServedRowsEndTheStep();
   TestPartialRejectionRestoresAndReplaysState();
   TestImmediateRejectionRestoresGreedyState();
   TestHiddenAwareBackendReceivesCommittedTargetState();
