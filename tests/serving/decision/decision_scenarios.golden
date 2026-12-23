@@ -174,6 +174,10 @@ null: HTTP/1.1 200 OK {"model":"first","request":null,"score":0.1,"third":0.3333
 {"model":3,"do":"fail"}: HTTP/1.1 404 Not Found {"error":{"message":"unknown decision model","type":"invalid_request_error","code":"model_not_found"}}
 /health: HTTP/1.1 200 OK {"status":"ok"}
 /metrics: HTTP/1.1 404 Not Found {"error":{"message":"no route for this path","type":"invalid_request_error","code":"not_found"}}
+=== a cancelled decision request ===
+  create root=plain projector= context=8192 options=0
+cancelled=1: 499 {"error":{"message":"decision request cancelled","type":"invalid_request_error","code":"cancelled"}} calls=0
+cancelled=0: 500 {"error":{"message":"the graph failed","type":"server_error","code":"decision_failed"}} calls=1
 === decision requests at once ===
   create root=plain projector= context=8192 options=0
 own answers=80 calls=80 most at once=1
@@ -181,10 +185,10 @@ while one runs: calls=1
 HTTP/1.1 200 OK {"model":"first","request":{"do":"wait"},"score":0.1,"third":0.3333333333333333}
 HTTP/1.1 500 Internal Server Error {"error":{"message":"the graph failed","type":"server_error","code":"decision_failed"}}
 HTTP/1.1 500 Internal Server Error {"error":{"message":"the graph failed","type":"server_error","code":"decision_failed"}}
-after two clients left: calls=1, then calls=2
+after two clients left: calls=1, with the next request: calls=2
 HTTP/1.1 200 OK {"model":"first","request":{"after":true},"score":0.1,"third":0.3333333333333333}
 === decision shutdown ===
   create root=plain projector= context=8192 options=0
-stopped early=0 begun=1 calls=2 running=0 answered=0
+stopped early=0 begun=1 calls=1 running=0 answered=0
 === no decision service ===
 HTTP/1.1 503 Service Unavailable {"error":{"message":"decision service is not configured","type":"server_error","code":"decision_service_unavailable"}}

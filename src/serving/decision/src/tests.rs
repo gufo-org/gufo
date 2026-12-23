@@ -4,7 +4,7 @@ use crate::{LaunchConfig, Service, launch};
 use gufo_serve_host::{Exit, LaunchHost, OpenFailure, ServedNames};
 use std::cell::RefCell;
 use std::sync::Barrier;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 fn names(names: &[&str]) -> ServedNames {
     ServedNames::new(names.iter().map(|name| name.as_bytes().to_vec()))
@@ -41,6 +41,29 @@ fn a_panicking_request_gives_its_turn_back() {
     }));
     assert!(caught.is_err());
     assert_eq!(service.run(|| 7), 7);
+}
+
+#[test]
+fn a_request_cancelled_while_it_waits_gives_its_turn_away() {
+    let service = Service::new(names(&["m"]), Vec::new());
+    let (running, left) = (AtomicBool::new(false), AtomicBool::new(false));
+    let cancelled = || {
+        assert!(!running.load(Ordering::SeqCst), "asked before its turn");
+        left.load(Ordering::SeqCst)
+    };
+    std::thread::scope(|scope| {
+        let waiting = service.run(|| {
+            running.store(true, Ordering::SeqCst);
+            let waiting = scope.spawn(|| service.run_unless(cancelled, || 7));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            left.store(true, Ordering::SeqCst);
+            running.store(false, Ordering::SeqCst);
+            waiting
+        });
+        assert_eq!(waiting.join().unwrap(), None);
+    });
+    left.store(false, Ordering::SeqCst);
+    assert_eq!(service.run_unless(cancelled, || 7), Some(7));
 }
 
 /// Records what a launch does.

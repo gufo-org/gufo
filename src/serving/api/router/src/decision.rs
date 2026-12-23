@@ -3,7 +3,7 @@
 
 use crate::app::Call;
 use crate::ffi::{
-    GUFO_API_DECIDE_ANSWERED, GUFO_API_DECIDE_INVALID_REQUEST, GufoApiDecision,
+    GUFO_API_DECIDE_ANSWERED, GUFO_API_DECIDE_INVALID_REQUEST, GufoApiCancel, GufoApiDecision,
     GufoApiDecisionRunner,
 };
 use crate::host::{Host, Raised, ask, bytes, view, visit_bytes};
@@ -76,23 +76,34 @@ impl<'a> Decider<'a> {
         Err(Raised(b"no decision parser".to_vec()))
     }
 
-    /// Answers `request` once no other runs: the outcome and its text.
-    fn decide(self, request: &Parsed<'_>) -> Result<(i32, Vec<u8>), Raised> {
+    /// Answers `request` once no other runs: the outcome and its text, or
+    /// `None` when its client has left by then.
+    fn decide(
+        self,
+        request: &Parsed<'_>,
+        cancel: &GufoApiCancel,
+    ) -> Result<Option<(i32, Vec<u8>)>, Raised> {
         let model = view(&self.service.names().primary);
         let mut text = Ok(Vec::new());
         let mut outcome = 0;
         let mut visitor = |part: &GufoHttpSliceView| text = copy(bytes(part));
         let sink = visit_bytes(&visitor);
-        self.service.run(|| {
-            ask(&mut visitor, |error, out| {
-                // SAFETY: see the impl; `request` is live.
-                outcome = self.runner.decide.map_or(0, |decide| unsafe {
-                    decide(self.runner.context, request.handle, model, sink, error, out)
-                });
-                outcome.min(1)
-            })
-        })?;
-        Ok((outcome, text?))
+        let Some(called) = self.service.run_unless(
+            || cancel.is_cancelled(),
+            || {
+                ask(&mut visitor, |error, out| {
+                    // SAFETY: see the impl; `request` is live.
+                    outcome = self.runner.decide.map_or(0, |decide| unsafe {
+                        decide(self.runner.context, request.handle, model, sink, error, out)
+                    });
+                    outcome.min(1)
+                })
+            },
+        ) else {
+            return Ok(None);
+        };
+        called?;
+        Ok(Some((outcome, text?)))
     }
 }
 
@@ -116,7 +127,9 @@ pub fn decide(host: &Host, call: &Call<'_>) -> Result<Answer, Raised> {
     if !request.is_served_by(decider.service) {
         return Ok(Answer::error(404, b"unknown decision model", client, "model_not_found"));
     }
-    let (outcome, text) = decider.decide(&request)?;
+    let Some((outcome, text)) = decider.decide(&request, &call.cancel)? else {
+        return Ok(Answer::error(499, b"decision request cancelled", client, "cancelled"));
+    };
     match outcome {
         GUFO_API_DECIDE_ANSWERED => Ok(Answer::ok(text)),
         GUFO_API_DECIDE_INVALID_REQUEST => {
