@@ -178,6 +178,12 @@ public:
   }
   [[nodiscard]] bool HasMtp() const noexcept;
   [[nodiscard]] bool HasDflash2() const noexcept { return dflash_ != nullptr; }
+  /// DFlash2 cycle costs: the GPU architecture's figures with this model's
+  /// data and its quantities, computed at load (Dflash2Costs).
+  [[nodiscard]] Dflash2Costs Dflash2CostModel() const {
+    return {traits().dflash2_costs(), d2_model_costs_,
+            traits().dflash2_priors().long_run_rate};
+  }
   /// Trunk tensors the official GGUF keeps in F32 but this artifact stores
   /// as Q8_0 (see `ExpandedQ8_0Tensors`). The official MTP sidecar ships its
   /// inject as Q8_0, so the draft block is not counted.
@@ -253,6 +259,8 @@ private:
   std::unique_ptr<ModelWeights> weights_;
   std::unique_ptr<MtpWeights> mtp_weights_;
   std::unique_ptr<Dflash2> dflash_;
+  /// The model's quantities for DFlash2 costs (Dflash2ModelCostsOf).
+  Dflash2ModelCosts d2_model_costs_;
   /// Opens the DFlash2 drafter at `path` over the trunk's embedding and head
   /// rows (dflash2_attach.cpp). Needs the device model and weight source;
   /// `planar_head`: output() becomes planar (MakeHeadPlanar) after it.
@@ -736,9 +744,9 @@ private:
   /// requests; sampled per request, so a seeded request replays the same
   /// widths).
   Dflash2::State d2_{};
-  Dflash2Costs d2_costs_{model_->traits().dflash2_policy()};
-  Dflash2Calibration d2_cal_{model_->traits().dflash2_policy(), false};
-  Dflash2Calibration d2_cal_sampled_{model_->traits().dflash2_policy(), true};
+  Dflash2Costs d2_costs_{model_->Dflash2CostModel()};
+  Dflash2Calibration d2_cal_{model_->traits().dflash2_priors(), false};
+  Dflash2Calibration d2_cal_sampled_{model_->traits().dflash2_priors(), true};
   Dflash2Rate d2_rate_{d2_costs_};
   Dflash2Rate d2_rate_sampled_{d2_costs_};
   /// P(every DFlash2 draft survives | its calibrated estimate), observed on
@@ -761,7 +769,7 @@ private:
   /// Sampled widths learn within the request only.
   void ResetSampledDraftPolicy() {
     d2_cal_sampled_ =
-        Dflash2Calibration{model_->traits().dflash2_policy(), true};
+        Dflash2Calibration{model_->traits().dflash2_priors(), true};
     d2_rate_sampled_ = Dflash2Rate{d2_costs_};
     d2_chain_cal_sampled_ = Dflash2Calibration{Dflash2ChainPrior()};
     d2_free_sampled_ = Dflash2ChainRatio{};

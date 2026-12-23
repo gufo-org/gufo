@@ -117,16 +117,18 @@ read the same K/V rows.
   read: 5.81 against 5.50.
 - Widths: a session's own widths maximise its long-run rate
   (`ChooseDflash2WidthAtRate`, `Dflash2Rate`;
-  `Dflash2PolicyTable::long_run_rate`) instead of each cycle's tokens per
+  `Dflash2Priors::long_run_rate`) instead of each cycle's tokens per
   cost. Traces of every position's acceptance (all drafts
   verified, one token kept per step) replay any width rule offline with the
   measured costs; the replay matched measured runs within 0.5 tokens/s and
   priced the rate rule at +1.1 %, measured +1.3 % greedy and +1.6 % sampled
   (5 seeds; Q8_0 target). With a perfect width the same traces give 113.7 tokens/s against
   95.7: the drafter's top probability, not the rule, limits the width. The
-  priors and costs are measured on the UD-Q4_K_XL target
-  (`ModelTraits::dflash2_policy`, `src/models/qwen4_35b_a3b/traits.cpp`);
-  several sessions' costs are Flash-Next's, scaled.
+  priors and cost data are measured on the UD-Q4_K_XL target
+  (`src/models/qwen4_35b_a3b/qwen4_35b_a3b_dflash2_priors.inc` and
+  `qwen4_35b_a3b_dflash2_costs.inc`); one session's verification costs are
+  computed at load from the weights and the GPU architecture's figures
+  (`Dflash2Costs`, `src/families/qwen/qwen4exp_engine/gfx1151_dflash2_arch.inc`).
 - Disk cache: a cached state holds the drafter's encoded window, which its
   weights produce, so with DFlash2 the compatibility identity carries
   `draft_backend=qfn-dflash2-v1` and the drafter artifact's fingerprint

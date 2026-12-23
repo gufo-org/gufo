@@ -71,27 +71,27 @@ constexpr qwen4exp::MtpSurvival kMtpSurvival{.bias = -0.68F,
                                              .batch_verify = 0.40F,
                                              .batch_draft = 0.60F};
 
-// RadixArk's DFlash2 drafter (Q4_K_M), gfx1151, UD-Q4_K_XL target. One
-// session's costs are the mean cycles of served requests at short context
-// (2026-12-22, 2,500 cycles, adaptive widths): 17.0, 18.9, 20.7, 22.4, 24.3,
-// 26.1, 27.6 and 29.7 ms for 1..8 rows, 1.6 ms of them the drafter's pass.
-// Several sessions' costs fit 5,400 served cycles of 2, 3, 4, 6 and 8 users
-// (2026-12-23, rms 0.3-0.9 ms); 5 and 7 are interpolated. Priors measured on
+// RadixArk's DFlash2 drafter (Q4_K_M), UD-Q4_K_XL target. Cost data
+// (qwen4_35b_a3b_dflash2_costs.inc, Dflash2CostTable in field order:
+// expert_sharing, base, slope, step, draft, draft_per_session). One session's
+// passes are computed (Dflash2Costs); its expert sharing 0.79 is fit with the
+// gfx1151 figures to served cycles at short context (2026-12-22, 2,500 cycles,
+// adaptive widths: 17.0, 18.9, 20.7, 22.4, 24.3, 26.1, 27.6 and 29.7 ms for
+// 1..8 rows, 1.6 ms of them the drafter's pass; within 0.5 ms), close to the
+// 0.77 its routing traces give, and absorbs what the computed pass leaves
+// out. Several sessions' costs, measured on gfx1151, fit 5,400 served cycles
+// of 2, 3, 4, 6 and 8 users (2026-12-23, rms 0.3-0.9 ms); 5 and 7 are
+// interpolated.
+constexpr qwen4exp::Dflash2CostTable kDflash2Costs{
+#include "src/models/qwen4_35b_a3b/qwen4_35b_a3b_dflash2_costs.inc"
+};
+// Priors and width rule (qwen4_35b_a3b_dflash2_priors.inc, Dflash2Priors in
+// field order: greedy_prior, sampled_prior, long_run_rate), measured on
 // 2026-12-22 with every draft verified: 20 prompts (chat, code, maths, tool
-// calls; English, German and Spanish) x 320 tokens, thinking on and off,
-// greedy and at the default sampling of each mode.
-constexpr qwen4exp::Dflash2PolicyTable kDflash2Policy{
-    .one = {0.0, 15.4, 17.3, 19.1, 20.8, 22.7, 24.5, 26.0, 28.1},
-    .base = {0.0, 15.4, 19.3, 23.3, 26.9, 30.0, 32.7, 36.5, 40.2},
-    .slope = {1.8, 1.6, 1.65},
-    .step = 2.5,
-    .draft = 1.6,
-    .draft_per_session = 0.49,
-    .greedy_prior = {0.10, 0.10, 0.17, 0.25, 0.36, 0.45, 0.53, 0.63, 0.72, 0.83,
-                     0.91, 0.95, 0.97, 0.995},
-    .sampled_prior = {0.14, 0.14, 0.21, 0.29, 0.37, 0.43, 0.49, 0.60, 0.69,
-                      0.81, 0.89, 0.94, 0.97, 0.995},
-    .long_run_rate = true,
+// calls; English, German and Spanish) x 320 tokens, thinking on and off, greedy
+// and at the default sampling of each mode.
+constexpr qwen4exp::Dflash2Priors kDflash2Priors{
+#include "src/models/qwen4_35b_a3b/qwen4_35b_a3b_dflash2_priors.inc"
 };
 
 class Qwen4Traits final : public qwen4exp::ModelTraits {
@@ -133,9 +133,13 @@ public:
   [[nodiscard]] float MtpAloneDropProbability() const noexcept override {
     return 0.3F;
   }
-  [[nodiscard]] const qwen4exp::Dflash2PolicyTable& dflash2_policy()
+  [[nodiscard]] const qwen4exp::Dflash2CostTable& dflash2_costs()
       const noexcept override {
-    return kDflash2Policy;
+    return kDflash2Costs;
+  }
+  [[nodiscard]] const qwen4exp::Dflash2Priors& dflash2_priors()
+      const noexcept override {
+    return kDflash2Priors;
   }
   // 2026-12-07: prefill +2.0% at 8K and 32K; against llama.cpp 1.1.1 on the
   // CPU (10,230 rows) mean KL 0.016435 -> 0.016269 (paired 95% interval

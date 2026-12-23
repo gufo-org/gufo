@@ -181,10 +181,12 @@ in one launch, radix top-k, the candidate-path selector).
   per-session acceptance calibration (priors measured on this drafter with
   every draft verified, updated by every observed draft), gives each prefix's
   survival; the width maximises the session's long-run tokens per cost
-  (`ChooseDflash2WidthAtRate`) with a fixed measured table of verification
-  costs by rows, sessions and context (this model's
-  `ModelTraits::dflash2_policy`, `src/models/qwen38_flash_next/traits.cpp`) (never timings, so seeded
-  sampled requests replay). Context costs little here: at 30K tokens a
+  (`ChooseDflash2WidthAtRate`) with fixed verification costs by rows, sessions
+  and context: one session's computed at load from the weights and the GPU
+  architecture's figures (`Dflash2Costs`,
+  `src/families/qwen/qwen4exp_engine/gfx1151_dflash2_arch.inc`), several
+  sessions' measured (`src/models/qwen38_flash_next/qwen38_flash_next_dflash2_costs.inc`;
+  never timings, so seeded sampled requests replay). Context costs little here: at 30K tokens a
   session's verification pass takes about 1 ms more at any width. Batched steps add rows one at a time to the
   session most likely to keep them, with at most 32 / sessions drafts each. A
   seeded sampled request keeps the width it takes alone. Beside a sampled

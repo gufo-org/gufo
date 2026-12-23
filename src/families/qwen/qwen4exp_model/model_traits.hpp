@@ -83,25 +83,34 @@ struct MtpSurvival {
   float batch_draft;
 };
 
-/// A model's DFlash2 cycle costs on gfx1151, in milliseconds, and its
-/// drafter's acceptance priors (dflash2_policy.hpp chooses verification
-/// widths with them). Fixed, never request timings: a seeded sampled request
-/// replays the same widths.
-struct Dflash2PolicyTable {
-  /// One session's verification pass over 1..8 rows ([0] unused).
-  std::array<double, 9> one;
-  /// Passes of several sessions: `s` sessions of one row each ([s], s =
-  /// 1..8; [0] unused), then each further row at up to 3, 4 and more
-  /// sessions.
+/// A model's DFlash2 cost data, in milliseconds where measured
+/// (dflash2_policy.hpp prices verification widths with it and the GPU
+/// architecture's figures, Dflash2ArchCosts). Each model keeps it in a
+/// data-only file of its own (<model>_dflash2_costs.inc, in field order).
+/// Fixed, never request timings: a seeded sampled request replays the same
+/// widths.
+struct Dflash2CostTable {
+  /// How much one session's consecutive rows share routed experts: r rows
+  /// read as many distinct experts as r^a independent rows would.
+  double expert_sharing;
+  /// Passes of several sessions, measured on gfx1151: `s` sessions of one
+  /// row each ([s], s = 1..8; [0] unused), then each further row at up to 3,
+  /// 4 and more sessions.
   std::array<double, 9> base;
   std::array<double, 3> slope;
   /// What a pass of several sessions adds each time its rows pass a multiple
   /// of eight, where its launches split.
-  double step = 0;
+  double step;
   /// The drafter's pass over one session's block, and each further
   /// session's.
   double draft;
   double draft_per_session;
+};
+
+/// A model's DFlash2 acceptance priors and width rule: properties of the model
+/// and its drafter, not of the machine. Each model keeps them in a data-only
+/// file of its own (<model>_dflash2_priors.inc, in field order).
+struct Dflash2Priors {
   /// P(accepted | the drafter's top probability) per calibration bin (tenths
   /// below 0.9, then up to 0.95, 0.98, 0.99, 0.998 and above), measured with
   /// every draft verified: greedy, and at the model's sampling defaults.
@@ -154,9 +163,12 @@ public:
   /// This model's measured MTP cycle costs (mtp_policy.hpp prices drafts
   /// with them).
   [[nodiscard]] virtual const MtpCostTable& mtp_costs() const noexcept = 0;
-  /// This model's DFlash2 costs and priors (dflash2_policy.hpp), used when a
-  /// drafter is attached.
-  [[nodiscard]] virtual const Dflash2PolicyTable& dflash2_policy()
+  /// This model's DFlash2 cost data (dflash2_policy.hpp), used when a drafter
+  /// is attached.
+  [[nodiscard]] virtual const Dflash2CostTable& dflash2_costs()
+      const noexcept = 0;
+  /// This model's DFlash2 acceptance priors and width rule.
+  [[nodiscard]] virtual const Dflash2Priors& dflash2_priors()
       const noexcept = 0;
   /// Whether wide prefill passes keep the hyper-connection residual as BF16
   /// between their combines (half the combine traffic; Loom's layout), a

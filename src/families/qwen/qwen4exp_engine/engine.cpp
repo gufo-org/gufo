@@ -348,6 +348,13 @@ std::shared_ptr<Model> Model::Load(
     exec.dflash2_layers = m->dflash_->TargetLayers();
     exec.dflash2_mixed = m->dflash_->feature() == Dflash2::Feature::kMixedRead;
   }
+  m->d2_model_costs_ = Dflash2ModelCostsOf(*m->weights_);
+  if (m->dflash_ && !m->d2_model_costs_.Valid()) {
+    AssignError(error_msg,
+                "DFlash2 costs: the model's weights or "
+                "configuration give no valid quantities");
+    return nullptr;
+  }
   exec.bf16_prefill_residual = options.traits->bf16_prefill_residual();
   exec.ops = options.ops;
   exec.text_lora = m->SupportsTextLora();
@@ -605,7 +612,7 @@ Session::Session(std::shared_ptr<Model> model,
       draft_vocab_(speculative::kDraftVocabExtraRows - model_->draft_specials_),
       d2_adapted_(
           std::make_unique<hip::SelectionFeedback<D2Estimates>>(D2Estimates{
-              Dflash2Calibration{model_->traits().dflash2_policy(), false},
+              Dflash2Calibration{model_->traits().dflash2_priors(), false},
               Dflash2Calibration{Dflash2ChainPrior()},
               Dflash2Rate{d2_costs_}})) {
   if (!session_->pinned_frontier_)

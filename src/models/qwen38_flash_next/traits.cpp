@@ -75,29 +75,26 @@ constexpr qwen4exp::MtpSurvival kMtpSurvival{.bias = -0.345F,
                                              .batch_verify = 0.40F,
                                              .batch_draft = 0.60F};
 
-// incoai's DFlash2 drafter, gfx1151, Q4 target. Costs measured with HTTP
-// decode at short context: a verification pass over `rows` rows of `sessions`
-// sessions, and the drafter's pass over the sessions' blocks. A session's
-// one-row step is an ordinary decode; each further row adds the experts it
-// routes to (fewer new ones as the union fills). One session's costs are the
-// mean cycles of 2,200 served cycles (2026-12-22, adaptive widths), several
-// sessions' fit 2,600 cycles of 2, 3, 4, 6 and 8 users (2026-12-23, rms
-// 0.4-1.3 ms); 5 and 7 are interpolated. Priors measured on 2026-12-22 with
-// every draft verified: 20 prompts (chat, code, maths, tool calls; English,
-// German and Spanish) x 320 tokens, thinking on and off, greedy and at the
-// default sampling of each mode.
-constexpr qwen4exp::Dflash2PolicyTable kDflash2Policy{
-    .one = {0.0, 29.3, 34.7, 39.0, 42.6, 47.1, 51.2, 55.7, 59.2},
-    .base = {0.0, 29.3, 38.9, 49.2, 57.5, 64.6, 71.5, 76.2, 80.7},
-    .slope = {4.1, 3.5, 3.3},
-    .step = 3.0,
-    .draft = 2.2,
-    .draft_per_session = 0.6,
-    .greedy_prior = {0.18, 0.18, 0.22, 0.24, 0.34, 0.45, 0.49, 0.54, 0.66, 0.75,
-                     0.84, 0.91, 0.94, 0.99},
-    .sampled_prior = {0.29, 0.29, 0.37, 0.38, 0.44, 0.48, 0.48, 0.53, 0.59,
-                      0.72, 0.80, 0.85, 0.93, 0.99},
-    .long_run_rate = true,
+// incoai's DFlash2 drafter, Q4 target. Cost data
+// (qwen38_flash_next_dflash2_costs.inc, Dflash2CostTable in field order:
+// expert_sharing, base, slope, step, draft, draft_per_session). One session's
+// passes are computed (Dflash2Costs); its expert sharing 0.81 is fit with the
+// gfx1151 figures to 2,200 served cycles at short context (2026-12-22, adaptive
+// widths: 29.3, 34.7, 39.0, 42.6, 47.1, 51.2, 55.7 and 59.2 ms for 1..8 rows;
+// within 0.8 ms), close to the 0.82 its routing traces give, and absorbs what
+// the computed pass leaves out. Several sessions' costs, measured on gfx1151
+// with HTTP decode, fit 2,600 cycles of 2, 3, 4, 6 and 8 users (2026-12-23,
+// rms 0.4-1.3 ms); 5 and 7 are interpolated.
+constexpr qwen4exp::Dflash2CostTable kDflash2Costs{
+#include "src/models/qwen38_flash_next/qwen38_flash_next_dflash2_costs.inc"
+};
+// Priors and width rule (qwen38_flash_next_dflash2_priors.inc, Dflash2Priors in
+// field order: greedy_prior, sampled_prior, long_run_rate), measured on
+// 2026-12-22 with every draft verified: 20 prompts (chat, code, maths, tool
+// calls; English, German and Spanish) x 320 tokens, thinking on and off, greedy
+// and at the default sampling of each mode.
+constexpr qwen4exp::Dflash2Priors kDflash2Priors{
+#include "src/models/qwen38_flash_next/qwen38_flash_next_dflash2_priors.inc"
 };
 
 class FlashNextTraits final : public qwen4exp::ModelTraits {
@@ -128,9 +125,13 @@ public:
       const noexcept override {
     return &kMtpSurvival;
   }
-  [[nodiscard]] const qwen4exp::Dflash2PolicyTable& dflash2_policy()
+  [[nodiscard]] const qwen4exp::Dflash2CostTable& dflash2_costs()
       const noexcept override {
-    return kDflash2Policy;
+    return kDflash2Costs;
+  }
+  [[nodiscard]] const qwen4exp::Dflash2Priors& dflash2_priors()
+      const noexcept override {
+    return kDflash2Priors;
   }
   // Qualified with MTP and DFlash2 in
   // tests/families/qwen/qwen4exp/text_lora_test.cpp.

@@ -5,29 +5,31 @@
 // them in one target pass whose cost grows with W. The width maximises the
 // expected emitted tokens per cost (ChooseDflash2Width), or the session's
 // long-run rate (ChooseDflash2WidthAtRate; the model's choice,
-// Dflash2PolicyTable::long_run_rate): the drafter's probability of its top
+// Dflash2Priors::long_run_rate): the drafter's probability of its top
 // candidate at each position, mapped through an acceptance calibration that
 // keeps learning from the outcomes, gives the chance that a prefix survives.
-// The costs are the model's fixed table (ModelTraits::dflash2_policy), never
-// request timings, so a seeded sampled request replays the same widths
-// (MtpLengthController's rule). None of this
-// changes a greedy token: verification is exact. A sampled width must also
-// leave the distribution exact: whether a draft is verified may depend only
-// on what was known before it was drawn (the earlier drafts and its
-// position's distribution). Choosing by the drawn token's own probability,
-// or looking past a draft at later positions (whose distributions follow
-// from it), favours the drafter's likely tokens (exact enumeration: up to 5%
-// total variation on a three-token toy), so sampled widths stop at the first
-// width that does not pay.
+// The costs are fixed (Dflash2Costs: the GPU architecture's figures and the
+// model's data), never request timings, so a seeded sampled request replays the
+// same widths (MtpLengthController's rule). None of this changes a greedy
+// token: verification is exact. A sampled width must also leave the
+// distribution exact: whether a draft is verified may depend only on what was
+// known before it was drawn (the earlier drafts and its position's
+// distribution). Choosing by the drawn token's own probability, or looking past
+// a draft at later positions (whose distributions follow from it), favours the
+// drafter's likely tokens (exact enumeration: up to 5% total variation on a
+// three-token toy), so sampled widths stop at the first width that does not
+// pay.
 #pragma once
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 
 #include "src/families/qwen/qwen4exp_engine/dflash2.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
+#include "src/families/qwen/qwen4exp_model/weights.hpp"
 
 namespace gufo::models::qwen4exp {
 
@@ -36,12 +38,12 @@ namespace gufo::models::qwen4exp {
 class Dflash2Calibration {
 public:
   static constexpr std::size_t kBins = 14;
-  /// The model's measured priors (Dflash2PolicyTable): greedy or sampled.
+  /// The model's measured priors (Dflash2Priors): greedy or sampled.
   /// Positions are binned by the drafter's probability of its best candidate
   /// (Dflash2::Request::top).
-  Dflash2Calibration(const Dflash2PolicyTable& table, bool sampled)
-      : Dflash2Calibration(sampled ? table.sampled_prior : table.greedy_prior) {
-  }
+  Dflash2Calibration(const Dflash2Priors& priors, bool sampled)
+      : Dflash2Calibration(sampled ? priors.sampled_prior
+                                   : priors.greedy_prior) {}
   explicit Dflash2Calibration(const std::array<double, kBins>& prior) {
     for (std::size_t b = 0; b < kBins; ++b) {
       seen_[b] = kPriorWeight;
@@ -103,16 +105,73 @@ private:
   double observed_{1.0}, estimated_{1.0};
 };
 
-/// Cycle costs in milliseconds: the model's table (Dflash2PolicyTable), a
-/// verification pass over `rows` rows of `sessions` sessions and the
-/// drafter's pass over the sessions' blocks. Context costs little (GDN layers
-/// and sparse attention): at 30K tokens one session's pass takes about 1 ms
-/// more at any width, four sessions' a few ms (Flash-Next's term, every
-/// model's).
+/// A GPU architecture's figures for DFlash2 costs: decode bandwidth (GB/s),
+/// vector throughput (TFLOPS; passes of a few rows run on the vector units)
+/// and the fixed time of one pass (ms). Each architecture keeps them in a
+/// data-only file of its own (<arch>_dflash2_arch.inc, in field order).
+struct Dflash2ArchCosts {
+  double bandwidth;
+  double tflops;
+  double pass_ms;
+};
+
+// gfx1151 (Strix Halo). Bandwidth and pass time are fit to both models'
+// served one-session cycles at short context (Qwen4 and Flash-Next,
+// 2026-12-22; within 0.8 ms at every width), the bandwidth inside the
+// repository's measured decode-GEMV range and the throughput its VALU figure
+// (.agents/skills/optimize-kernel/tricks/rdna35-hardware.md: 210-239 GB/s,
+// 25.8-29.4 TFLOPS). Other architectures (gfx1150) use these until they have
+// measurements of their own.
+inline constexpr Dflash2ArchCosts kGfx1151Dflash2Arch{
+#include "src/families/qwen/qwen4exp_engine/gfx1151_dflash2_arch.inc"
+};
+static_assert(kGfx1151Dflash2Arch.bandwidth > 0 &&
+                  kGfx1151Dflash2Arch.tflops > 0 &&
+                  kGfx1151Dflash2Arch.pass_ms >= 0,
+              "DFlash2 architecture costs must be positive");
+
+/// The architecture's figures the engine uses, chosen in one place.
+inline const Dflash2ArchCosts& Dflash2Arch() noexcept {
+  return kGfx1151Dflash2Arch;
+}
+
+/// A model's quantities for DFlash2 costs, computed from its weights and
+/// configuration at load (Dflash2ModelCostsOf).
+struct Dflash2ModelCosts {
+  double dense_bytes = 0;   ///< read once per pass: all but routed experts
+  double expert_bytes = 0;  ///< one routed expert in every layer
+  double state_bytes = 0;   ///< one session's recurrent (GDN) state
+  double weights = 0;       ///< weights one row multiplies (dense + top-k)
+  double experts = 0;
+  double top_k = 0;
+  [[nodiscard]] bool Valid() const noexcept {
+    return dense_bytes > 0 && expert_bytes > 0 && state_bytes >= 0 &&
+           weights > 0 && top_k > 0 && experts >= top_k;
+  }
+};
+
+/// The model's quantities from its bound weights.
+[[nodiscard]] Dflash2ModelCosts Dflash2ModelCostsOf(
+    const ModelWeights& weights);
+
+/// Cycle costs in milliseconds: a verification pass over `rows` rows of
+/// `sessions` sessions, and the drafter's pass over the sessions' blocks.
+/// One session's pass is computed from the architecture's figures and the
+/// model's quantities: the fixed time, reading the dense weights, every
+/// distinct routed expert (r rows route like r^a independent rows, a the
+/// model's expert sharing) and the recurrent state once, and two operations
+/// per weight a row multiplies. Several sessions' passes and the drafter's
+/// come from the model's measured data (Dflash2CostTable). Context costs
+/// little (GDN layers and sparse attention): at 30K tokens one session's pass
+/// takes about 1 ms more at any width, four sessions' a few ms (Flash-Next's
+/// term, every model's).
 class Dflash2Costs {
 public:
   static constexpr int kMaxRows = 64;
-  explicit Dflash2Costs(const Dflash2PolicyTable& table) : t_(&table) {}
+  /// `long_run_rate` is the model's width rule (Dflash2Priors).
+  Dflash2Costs(const Dflash2CostTable& table, const Dflash2ModelCosts& model,
+               bool long_run_rate, const Dflash2ArchCosts& arch = Dflash2Arch())
+      : t_(&table), model_(model), arch_(arch), long_run_rate_(long_run_rate) {}
   /// Without `stepped` the table's step is spread over the rows, for a search
   /// that ends at the first row that does not pay.
   [[nodiscard]] double Verify(int rows, std::uint32_t context = 0,
@@ -121,7 +180,7 @@ public:
     rows = std::max(rows, sessions);
     double ms;
     if (sessions == 1 && rows <= 8) {
-      ms = t_->one[rows];  // one session: measured per width
+      ms = One(rows);
     } else {
       // sessions x one row, then the per-row slope of a batch
       const double slope = t_->slope[sessions <= 3 ? 0 : sessions == 4 ? 1 : 2];
@@ -137,10 +196,24 @@ public:
     return t_->draft + t_->draft_per_session * (std::max(sessions, 1) - 1);
   }
   /// Whether a session's width maximises its long-run rate.
-  [[nodiscard]] bool long_run_rate() const { return t_->long_run_rate; }
+  [[nodiscard]] bool long_run_rate() const { return long_run_rate_; }
 
 private:
-  const Dflash2PolicyTable* t_;
+  /// One session's pass over `rows` rows (1..8).
+  [[nodiscard]] double One(int rows) const {
+    const double miss = model_.top_k / model_.experts;
+    const double distinct =
+        (1 - std::pow(1 - miss, std::pow(rows, t_->expert_sharing))) / miss;
+    const double bytes = model_.dense_bytes +
+                         model_.expert_bytes * model_.top_k * distinct +
+                         model_.state_bytes;
+    return arch_.pass_ms + bytes / (arch_.bandwidth * 1e6) +
+           rows * 2 * model_.weights / (arch_.tflops * 1e9);
+  }
+  const Dflash2CostTable* t_;
+  Dflash2ModelCosts model_;
+  Dflash2ArchCosts arch_;
+  bool long_run_rate_;
 };
 
 /// The number of drafts (0 .. n) to verify after drafting n, given each
