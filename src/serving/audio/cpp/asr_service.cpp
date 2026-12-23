@@ -271,6 +271,10 @@ std::string AsrService::RenderMetrics() const {
   return impl_->service.Text(GUFO_AUDIO_TEXT_METRICS);
 }
 
+const GufoAudioService* AsrService::rust_service() const noexcept {
+  return impl_->service.get();
+}
+
 bool AsrService::Transcribe(const ext::TranscriptionRequest& request,
                             const ext::CancellationCheck& is_cancelled,
                             ext::TranscriptionResult* result,

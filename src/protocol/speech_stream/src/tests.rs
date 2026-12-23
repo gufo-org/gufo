@@ -389,3 +389,15 @@ fn failed_live_utterance_reports_only_the_error() {
     );
     assert_eq!(host.dual_finished.get(), 0);
 }
+
+#[test]
+fn a_raised_call_ends_the_session_without_an_event() {
+    let host = Fake::new();
+    host.validation.borrow_mut().push_back(Call::Raised);
+    assert_eq!(session().handle(&host, STREAM.as_bytes()), END);
+    let mut s = session();
+    assert_eq!(s.handle(&host, STREAM.as_bytes()), KEEP_READING);
+    host.validation.borrow_mut().push_back(Call::Raised);
+    assert_eq!(s.handle(&host, br#"{"type":"input.text","text":"One. Two."}"#), END);
+    assert!(host.take().is_empty());
+}

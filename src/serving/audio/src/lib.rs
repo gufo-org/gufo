@@ -11,14 +11,22 @@
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
+mod callback;
 mod core;
 mod ffi;
 mod gate;
 mod launch;
 mod metrics;
+pub mod pcm;
 mod request;
+pub mod resample;
+mod speech_socket;
 mod synthesis;
+mod text_queue;
 mod transcription;
+mod transcription_socket;
+pub mod voice_activity;
+mod voice_socket;
 mod voices;
 
 pub use gate::{Gate, Refusal, Turn};

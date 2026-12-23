@@ -8,5 +8,8 @@ license.workspace = true
 
 [dependencies]
 gufo-ffi = { path = "../../platform/ffi" }
+gufo-http-server = { path = "../../protocol/http_server" }
 gufo-metrics = { path = "../metrics" }
+gufo-realtime-voice = { path = "../../protocol/realtime_voice" }
 gufo-serve-host = { path = "../launch/serve_host" }
+gufo-speech-stream = { path = "../../protocol/speech_stream" }

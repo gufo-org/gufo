@@ -2,7 +2,6 @@
 """Registration errors must fail before Cargo silently omits a component."""
 import importlib.util
 from pathlib import Path
-import re
 import shutil
 import tempfile
 import tomllib
@@ -40,9 +39,12 @@ class RegistrationTest(unittest.TestCase):
         self.assertTrue(any('workspace members differ' in error for error in checker.check(self.root)))
 
     def test_unlinked_crate(self):
-        path = self.root / 'src/platform/ffi/rust_bundle/Cargo.toml'
-        path.write_text(re.sub(r'^gufo-realtime-voice = .*$', '', path.read_text(), flags=re.M))
-        self.assertTrue(any('not linked' in error for error in checker.check(self.root)))
+        target = self.root / 'src/protocol/unlinked/Cargo.toml'
+        target.parent.mkdir()
+        target.write_text('[package]\nname = "unlinked"\n')
+        path = self.root / 'Cargo.toml'
+        path.write_text(path.read_text().replace('members = [', 'members = ["src/protocol/unlinked", ', 1))
+        self.assertEqual(checker.check(self.root), ["crates not linked through gufo-rust: {'unlinked'}"])
 
     def test_missing_extern(self):
         path = self.root / 'src/platform/ffi/rust_bundle/src/lib.rs'

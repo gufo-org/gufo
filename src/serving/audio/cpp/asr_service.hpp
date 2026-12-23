@@ -80,6 +80,8 @@ public:
   [[nodiscard]] std::uint32_t input_sample_rate() const;
 
   [[nodiscard]] std::string RenderMetrics() const;
+  /// The Rust service, for a Rust session.
+  [[nodiscard]] const GufoAudioService* rust_service() const noexcept;
 
   [[nodiscard]] bool Transcribe(const ext::TranscriptionRequest& request,
                                 const ext::CancellationCheck& is_cancelled,

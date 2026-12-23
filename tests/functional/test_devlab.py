@@ -330,7 +330,7 @@ class PlanTest(unittest.TestCase):
             ('src/serving/api/audio_asr_api.cpp', {'qwen3-asr', 'qwen3-asr-npu'}),
             # The WebSocket protocols' Rust homes and the shared turn detector (#1507).
             ('src/protocol/realtime_voice/src/session.rs', {'qwen3-asr', 'qwen3-asr-npu'}),
-            ('src/serving/audio/cpp/voice_activity.hpp', {'qwen3-asr', 'qwen3-asr-npu'}),
+            ('src/serving/audio/src/voice_activity.rs', {'qwen3-asr', 'qwen3-asr-npu'}),
             ('src/protocol/speech_stream/src/lib.rs',
              {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'}),
             ('src/models/qwen3_tts/hip/synthesis_runtime.cpp', {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'}),

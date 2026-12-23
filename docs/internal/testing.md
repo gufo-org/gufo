@@ -188,10 +188,14 @@ symphonia PCM and numerical resampler checks remain.
 
 `audio_websocket_test` also compares ASR and TTS WebSocket sessions with
 `tests/serving/audio/audio_websocket_golden.jsonl`, generated on `main` before the Rust
-ports: every frame in and out, the close code, the `asr` and `tts` log lines
-and what the scripted fakes were asked. Regenerate it with
+ports: every frame in and out, the close code and what the scripted fakes were
+asked. It does not hold log lines. Regenerate it with
 `GUFO_AUDIO_WEBSOCKET_GOLDEN_WRITE=1` only from code whose behavior is meant to
-change, and list each difference in the PR.
+change, and list each difference in the PR. `speech_segmenter_test` splits
+seeded random texts over a speech socket and compares each segment with a frozen
+copy of the C++ segmenter. `websocket_queue_test` pins how many messages a
+client may be ahead of a session, and that a refused client still reads all it
+was sent.
 
 `gguf_header_test` checks the Rust GGUF header parser through its C++ caller,
 `GgufReader::OpenMemory`, with expected results: every metadata value type as

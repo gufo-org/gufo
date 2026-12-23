@@ -263,8 +263,11 @@ name = "gufo-audio"
 version = "0.0.0"
 dependencies = [
  "gufo-ffi",
+ "gufo-http-server",
  "gufo-metrics",
+ "gufo-realtime-voice",
  "gufo-serve-host",
+ "gufo-speech-stream",
 ]
 
 [[package]]
@@ -518,7 +521,6 @@ name = "gufo-realtime-voice"
 version = "0.0.0"
 dependencies = [
  "gufo-base64",
- "gufo-ffi",
  "gufo-json",
 ]
 
@@ -557,10 +559,8 @@ dependencies = [
  "gufo-media-service",
  "gufo-metrics",
  "gufo-png",
- "gufo-realtime-voice",
  "gufo-safetensors",
  "gufo-speech-request",
- "gufo-speech-stream",
  "gufo-tokenizer-json",
  "gufo-tp-wire",
  "gufo-video-jobs",
@@ -599,7 +599,6 @@ dependencies = [
 name = "gufo-speech-stream"
 version = "0.0.0"
 dependencies = [
- "gufo-ffi",
  "gufo-json",
 ]
 

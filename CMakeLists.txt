@@ -796,7 +796,6 @@ add_library(gufo_http STATIC
   src/protocol/websocket/cpp/websocket.cpp
   src/serving/audio/cpp/asr_websocket.cpp
   src/serving/audio/cpp/voice_websocket.cpp
-  src/serving/audio/cpp/voice_page.cpp
   src/serving/decision/cpp/decision_service.cpp
   src/serving/audio/cpp/tts_websocket.cpp
   src/serving/text/chat_request.cpp
@@ -1412,6 +1411,19 @@ endfunction()
     GUFO_AUDIO_WEBSOCKET_GOLDEN="${PROJECT_SOURCE_DIR}/tests/serving/audio/audio_websocket_golden.jsonl")
   add_test(NAME audio_websocket_test COMMAND audio_websocket_test)
   set_tests_properties(audio_websocket_test PROPERTIES LABELS "cpu;server;audio" TIMEOUT 30)
+
+  add_executable(speech_segmenter_test
+    tests/serving/audio/speech_segmenter_test.cpp)
+  target_link_libraries(speech_segmenter_test PRIVATE gufo_http)
+  add_test(NAME speech_segmenter_test COMMAND speech_segmenter_test)
+  set_tests_properties(speech_segmenter_test PROPERTIES
+    LABELS "cpu;server;audio" TIMEOUT 30)
+  add_executable(websocket_queue_test
+    tests/serving/audio/websocket_queue_test.cpp)
+  target_link_libraries(websocket_queue_test PRIVATE gufo_http)
+  add_test(NAME websocket_queue_test COMMAND websocket_queue_test)
+  set_tests_properties(websocket_queue_test PROPERTIES
+    LABELS "cpu;server;audio" TIMEOUT 30)
 
   add_executable(voice_clear_desync_test
     tests/serving/audio/voice_clear_desync_test.cpp)
