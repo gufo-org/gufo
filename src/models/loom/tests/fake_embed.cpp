@@ -29,6 +29,7 @@ int Argmax(const float* row) {
 }  // namespace fake
 
 struct loom_text_embed_t {
+  std::uint32_t draft_depth{0};
   struct Row {
     std::uint64_t extent{0};
     std::uint64_t position{0};
@@ -95,6 +96,12 @@ int loom_text_embed_open_ex(const loom_text_embed_options_ex_t* o,
   const std::uint32_t rows = o->base.rows ? o->base.rows : 4;
   const std::uint32_t spans = std::max(rows, o->span_capacity);
   fake::state().opened_spans = spans;
+  ++fake::state().opens;
+  if (o->undrafted && !fake::state().undrafted_error.empty()) {
+    std::snprintf(error, error_size, "%s",
+                  fake::state().undrafted_error.c_str());
+    return 2;
+  }
   if (spans < fake::state().reject_spans_below) {
     std::snprintf(error, error_size,
                   "compilation.c:70: INVALID_ARGUMENT; head.loom:1:1: "
@@ -104,6 +111,8 @@ int loom_text_embed_open_ex(const loom_text_embed_options_ex_t* o,
   auto* e = new loom_text_embed_t;
   e->rows.resize(rows);
   e->logits = o->logits != 0 && fake::state().declares_logits;
+  e->draft_depth = o->undrafted ? 0 : fake::state().draft_depth;
+  fake::state().opened_undrafted = o->undrafted != 0;
   *out = e;
   return 0;
 }
@@ -126,7 +135,7 @@ void loom_text_embed_info(const loom_text_embed_t* e,
   i->prefill_capacity = 64;
   i->rows = static_cast<std::uint32_t>(e->rows.size());
   i->max_epoch_spans = i->rows;
-  i->draft_depth = fake::state().draft_depth;
+  i->draft_depth = e->draft_depth;
 }
 void loom_text_embed_logits_info(const loom_text_embed_t* e,
                                  loom_text_embed_logits_info_t* i) {
@@ -405,6 +414,9 @@ int loom_text_embed_verify_batch(loom_text_embed_t* e, const uint32_t* rows,
                                  uint32_t* consumed) {
   return loom_text_embed_verify_batch_drafts(e, rows, count, limits, nullptr,
                                              nullptr, tokens, counts, consumed);
+}
+uint32_t loom_text_embed_row_proposals(const loom_text_embed_t*, uint32_t) {
+  return fake::state().proposals;
 }
 // The fake drafter proposes nothing the model keeps, or `own_accepts` tokens
 // it keeps; copied proposals are verified greedily against the scripted model,

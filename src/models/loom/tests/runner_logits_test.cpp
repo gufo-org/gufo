@@ -1578,8 +1578,8 @@ void TestToolChoiceNone() {
   fake::reset();
 }
 
-// --speculative off: a package with a drafter decodes undrafted epochs, and
-// no step reports a draft.
+// --speculative off: a package with a drafter opens without it and decodes
+// undrafted epochs, and no step reports a draft.
 void TestSpeculativeOff() {
   std::cerr << "speculative off: the package's drafter stays idle\n";
   fake::reset();
@@ -1589,10 +1589,16 @@ void TestSpeculativeOff() {
     Fixture drafted(false, 2);
     CHECK(drafted.model->draft_depth() == 3,
           "the package's drafter by default");
+    CHECK(!fake::state().opened_undrafted &&
+              drafted.runner->Descriptor().draft_limit == 3,
+          "loaded, and reported to the host");
   }
   fake::state().draft_depth = 3;
   Fixture off(false, 2, {}, true);
   CHECK(off.model->draft_depth() == 0, "off: no drafted step");
+  CHECK(fake::state().opened_undrafted &&
+            off.runner->Descriptor().draft_limit == 0,
+        "off: the drafter is not loaded");
   auto slot = std::make_unique<LoomSlot>(0, off.pool);
   loom_text_embed_decoder_t* decoder = nullptr;
   loom_text_embed_decoder_open(off.model->embed(), &decoder);
@@ -1622,6 +1628,69 @@ void TestSpeculativeOff() {
   fake::reset();
 }
 
+// A package that needs its drafter to open still serves with --speculative
+// off, undrafted; memory that ran out is not tried again with more.
+void TestUndraftedFallback() {
+  std::cerr << "speculative off: a package that needs its drafter keeps it\n";
+  fake::reset();
+  fake::state().script = PeakScript;
+  fake::state().draft_depth = 3;
+  fake::state().undrafted_error = "prepare.loom: INVALID_ARGUMENT; depth";
+  {
+    Fixture off(false, 2, {}, true);
+    CHECK(fake::state().opens == 2 && !fake::state().opened_undrafted,
+          "opened again with the drafter");
+    CHECK(off.model->draft_depth() == 0 &&
+              off.runner->Descriptor().draft_limit == 0,
+          "which stays unused");
+  }
+  fake::reset();
+  fake::state().draft_depth = 3;
+  fake::state().undrafted_error = "pool.c: RESOURCE_EXHAUSTED; no memory";
+  bool refused = false;
+  try {
+    Fixture off(false, 2, {}, true);
+  } catch (const std::runtime_error& error) {
+    refused = std::string_view(error.what()).find("RESOURCE_EXHAUSTED") !=
+              std::string_view::npos;
+  }
+  CHECK(refused && fake::state().opens == 1, "out of memory: refused at once");
+  fake::reset();
+}
+
+// A drafted step counts the tokens the drafter proposed, not its full depth;
+// a package that does not say counts as the full depth.
+void TestDraftCounts() {
+  std::cerr << "draft counts: what the drafter proposed\n";
+  for (const std::uint32_t said : {0u, 2u, 7u, UINT32_MAX}) {
+    fake::reset();
+    fake::state().script = PeakScript;
+    fake::state().draft_depth = 7;
+    fake::state().proposals = said;
+    Fixture f(false, 1);
+    LoomSlot slot(0, f.pool);
+    loom_text_embed_decoder_t* decoder = nullptr;
+    loom_text_embed_decoder_open(f.model->embed(), &decoder);
+    LoomState state(slot, decoder);
+    auto prepared = f.runner->PreparePrompt(Fixture::DefaultRequest());
+    f.runner->SetPromptContext(state, prepared->context);
+    for (std::size_t offset = 0; offset < prepared->tokens.size();)
+      offset += f.runner->Prefill(state, prepared->tokens, offset, 64)
+                    .consumed_tokens;
+    sampling::SamplerState sampler({}, std::span<const sampling::TokenId>());
+    const ext::TextRunnerDecode decode{state, 16, sampler};
+    const auto steps = f.runner->DecodeBatch(std::span(&decode, 1));
+    if (steps.front().failure)
+      std::rethrow_exception(steps.front().failure);
+    CHECK(steps.front().draft_rounds == 1 &&
+              steps.front().draft_tokens == std::min(said, 7u),
+          "proposed " + std::to_string(said) + ", counted " +
+              std::to_string(steps.front().draft_tokens));
+  }
+  fake::reset();
+}
+
+// The cache keys checkpoints by the GPU Loom's driver names, without HIP.
 void TestDeviceArch() {
   std::cerr << "device: the architecture comes from Loom's driver\n";
   fake::reset();
@@ -2394,6 +2463,8 @@ int main() {
   TestDevicePathUnchanged();
   TestSpeculativeNeedsDrafter();
   TestSpeculativeOff();
+  TestUndraftedFallback();
+  TestDraftCounts();
   TestDeviceArch();
   TestExtraStops();
   TestExtraStopInsideDraft();

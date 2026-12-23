@@ -67,6 +67,12 @@ one row and measures: runs of copying and drafting epochs are compared by
 output tokens per millisecond, and copies back off where they lose
 (`CopyGate`).
 
+`--speculative off` opens the package with a draft depth of zero, so Loom loads
+no drafter and reserves no draft state. A package whose programs cannot run that
+way opens with its drafter and decodes without it. An adaptive drafter may
+propose fewer tokens than its depth, so draft statistics count the candidates
+Loom reports for each row, not the depth.
+
 Sampling defaults are the package's own: the `sampling` options of the served
 preset in `model.json`, which Loom itself gives the package's chat program,
 else `sampling_defaults` or `sampling` in `llm_config.json`. The runner

@@ -182,13 +182,15 @@ public:
     embed_options.logits = DeclaresLogits(path);
     // A disk tier stores checkpoint images, which need elastic state.
     embed_options.elastic = checkpoint_images;
+    // --speculative off leaves the drafter's weights and state out: loaded but
+    // idle, it still takes memory and slows every decoded token.
+    embed_options.undrafted = options.speculative.off;
     char error[2048] = {};
     const auto open = [&] {
       error[0] = 0;
       return loom_text_embed_open_ex(&embed_options, &embed_, error,
                                      sizeof(error));
     };
-    int status = open();
     // Loom's compiler can reject a package's kernels at a small span count
     // that a wider one compiles (Qwen4 35B-A3B at 3 or 4 sessions: TARGET/034
     // in head_q6_k_wmma_m32). One epoch never holds more spans than rows, so
@@ -196,14 +198,35 @@ public:
     // multiple of 8.
     const std::uint32_t rows = embed_options.base.rows;
     const std::uint32_t wider = (rows + 7) / 8 * 8;
-    if (status != 0 && wider > rows &&
-        std::string_view(error).find("TARGET/") != std::string_view::npos) {
-      Warn(std::string("the package's kernels do not compile for ") +
-           std::to_string(rows) + " sessions (" + error +
-           "); opening with room for " + std::to_string(wider));
-      embed_options.span_capacity = wider;
-      status = open();
-    }
+    const auto open_wide = [&] {
+      int status = open();
+      if (status != 0 && wider > rows && embed_options.span_capacity == 0 &&
+          std::string_view(error).find("TARGET/") != std::string_view::npos) {
+        Warn(std::string("the package's kernels do not compile for ") +
+             std::to_string(rows) + " sessions (" + error +
+             "); opening with room for " + std::to_string(wider));
+        embed_options.span_capacity = wider;
+        status = open();
+      }
+      return status;
+    };
+    // A package whose programs need their drafter still serves with it loaded
+    // and idle. Not when memory ran out: the drafter only takes more.
+    const auto open_undrafted = [&] {
+      int status = open_wide();
+      if (status != 0 && embed_options.undrafted &&
+          std::string_view(error).find("RESOURCE_EXHAUSTED") ==
+              std::string_view::npos) {
+        const std::string why = error;
+        embed_options.undrafted = 0;
+        status = open_wide();
+        if (status == 0)
+          Warn("the package does not open without its drafter (" + why +
+               "); it stays loaded, unused");
+      }
+      return status;
+    };
+    int status = open_undrafted();
     if (status != 0 && embed_options.logits) {
       // A package whose state cannot return rows still serves, as before.
       std::fprintf(stderr,
@@ -211,7 +234,8 @@ public:
                    "device\n",
                    error);
       embed_options.logits = 0;
-      status = open();
+      embed_options.undrafted = options.speculative.off;
+      status = open_undrafted();
     }
     if (status != 0)
       throw std::runtime_error(std::string("loom: ") + error);
@@ -226,17 +250,15 @@ public:
           " needs a drafter, and this package has none; give one with " +
           DraftOption(options.speculative));
     }
-    // --speculative off decodes without the package's drafter.
     draft_depth_ = options.speculative.off ? 0 : info_.draft_depth;
-    if (options.speculative.off && info_.draft_depth)
-      std::fprintf(stderr,
-                   "loom: --speculative off: decoding without the package's "
-                   "drafter\n");
     loom_text_embed_logits_info(embed_, &logits_);
     chat_config_ = LoadChatConfig(path);
     extra_stops_ = LoadExtraStops(path);
     LoadSamplingDefaults(path, preset);
     fingerprint_ = PackageFingerprint(path, preset);
+    // State saved without the drafter does not hold the drafter's part.
+    if (embed_options.undrafted)
+      fingerprint_ += ":undrafted";
   }
   ~LoomModel() {
     for (auto& [id, retained] : checkpoints_)
@@ -248,7 +270,7 @@ public:
 
   [[nodiscard]] const loom_text_embed_info_t& info() const { return info_; }
   /// Verified tokens per drafted step: the package's, or zero when the
-  /// package has no drafter or --speculative off turned it off.
+  /// package has no drafter or --speculative off left it out.
   [[nodiscard]] std::uint32_t draft_depth() const { return draft_depth_; }
   // The package's chat dialect: the "chat" object of its llm_config.json,
   // when it has one.
@@ -278,8 +300,8 @@ public:
   // The compiler target of the GPU Loom opens, such as "gfx1151"; empty when
   // its driver did not say.
   [[nodiscard]] const std::string& device_arch() const { return device_arch_; }
-  // The package's manifest and programs (and the preset): persisted state is
-  // only valid for the same ones.
+  // The package's manifest and programs (and the preset, and whether its
+  // drafter is loaded): persisted state is only valid for the same ones.
   [[nodiscard]] const std::string& Fingerprint() const { return fingerprint_; }
   [[nodiscard]] loom_text_embed_t* embed() const { return embed_; }
   FairRecursiveMutex& mutex() const { return mutex_; }

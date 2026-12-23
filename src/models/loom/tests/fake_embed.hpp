@@ -38,6 +38,13 @@ struct State {
   std::uint32_t draft_depth{0};
   // Tokens the package's own drafter gets right in each step without copies.
   std::uint32_t own_accepts{0};
+  // What the drafter reports it proposed per drafted step.
+  std::uint32_t proposals{UINT32_MAX};
+  // The package cannot open without its drafter, failing with this error.
+  std::string undrafted_error;
+  // How the last open that succeeded was asked for, and how many were tried.
+  bool opened_undrafted{false};
+  std::uint32_t opens{0};
   // What the fake chat program renders for the placeholder tool call.
   std::string tool_call_text{
       "<tool_call>\n{\"name\": \"qprobe\", \"arguments\": {\"zz\": "

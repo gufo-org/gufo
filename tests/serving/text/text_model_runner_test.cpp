@@ -28,6 +28,7 @@
 #include "src/platform/os/env.hpp"
 #include "src/platform/os/os_info.hpp"
 #include "src/runtime/mem/ledger.hpp"
+#include "src/serving/text/speculative_settings.hpp"
 #include "tests/runtime/cache/fake_adapter.hpp"
 #include "tests/runtime/constraint/typed_tagged_syntax.hpp"
 #include "tests/serving/metrics/metrics_values.hpp"
@@ -2169,7 +2170,27 @@ void ExpertCacheClaimBoundsTheAutomaticBudget() {
          "a store without a share keeps the automatic budget");
 }
 
+// The load log names the drafter that runs, whoever chose it.
+void SpeculationLogNamesTheDrafter() {
+  using gufo::server::SpeculationLogFields;
+  gufo::ext::TextSpeculativeConfig config;
+  Expect(SpeculationLogFields(config, std::nullopt) ==
+             "speculative=off draft_limit=7",
+         "no speculation");
+  Expect(SpeculationLogFields(config, 0) == "speculative=off draft_limit=0",
+         "a runner that does not draft");
+  Expect(SpeculationLogFields(config, 5) == "speculative=package draft_limit=5",
+         "a package's own drafter");
+  config.backend = gufo::ext::TextSpeculativeBackend::kDFlash;
+  config.max_draft_tokens = 4;
+  config.draft_policy = "adaptive";
+  Expect(SpeculationLogFields(config, std::nullopt) ==
+             "speculative=dflash2 draft_limit=4 draft_policy=adaptive",
+         "a selected backend");
+}
+
 int main() {
+  SpeculationLogNamesTheDrafter();
   LegacyResourceClaimAggregateKeepsItsFields();
   ExpertCacheClaimBoundsTheAutomaticBudget();
   TestPromptCountingValidatesCapabilitiesBeforeInference();

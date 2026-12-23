@@ -167,4 +167,28 @@ void ApplySpeculativeSettings(const SpeculativeSettings& settings,
   }
 }
 
+std::string SpeculationLogFields(const ext::TextSpeculativeConfig& config,
+                                 std::optional<std::uint32_t> runner_limit) {
+  std::string backend = "off";
+  switch (config.backend) {
+    case ext::TextSpeculativeBackend::kDFlash:
+      backend = "dflash2";
+      break;
+    case ext::TextSpeculativeBackend::kDSpark:
+      backend = "dspark";
+      break;
+    case ext::TextSpeculativeBackend::kMtp:
+      backend = "mtp";
+      break;
+    case ext::TextSpeculativeBackend::kDisabled:
+      if (runner_limit.value_or(0) != 0)
+        backend = "package";
+      break;
+  }
+  return "speculative=" + backend + " draft_limit=" +
+         std::to_string(runner_limit.value_or(config.max_draft_tokens)) +
+         (config.draft_policy.empty() ? std::string()
+                                      : " draft_policy=" + config.draft_policy);
+}
+
 }  // namespace gufo::server

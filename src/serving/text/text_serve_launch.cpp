@@ -697,11 +697,6 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
                << " frequency_penalty=" << effective_sampling.frequency_penalty
                << " presence_penalty=" << effective_sampling.presence_penalty;
   Logger::Info("sampling", sampling_log.str());
-  const char* speculation =
-      speculative_config.backend == TextSpeculativeBackend::kDFlash ? "dflash2"
-      : speculative_config.backend == TextSpeculativeBackend::kDSpark ? "dspark"
-      : speculative_config.backend == TextSpeculativeBackend::kMtp    ? "mtp"
-                                                                      : "off";
   std::string served_names;
   if (const auto ids = backend->model_ids(); ids.size() > 1) {
     served_names = " served_names=" + ids.front();
@@ -711,12 +706,8 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
   load_log.Complete(
       "model=" + backend->model_id() +
           " sessions=" + std::to_string(context.server().session_count) +
-          " context_tokens=" + std::to_string(backend->max_context()) +
-          " speculative=" + speculation + " draft_limit=" +
-          std::to_string(loaded_speculative.max_draft_tokens) +
-          (loaded_speculative.draft_policy.empty()
-               ? std::string()
-               : " draft_policy=" + loaded_speculative.draft_policy) +
+          " context_tokens=" + std::to_string(backend->max_context()) + " " +
+          SpeculationLogFields(loaded_speculative, backend->draft_limit()) +
           " disk_cache=" +
           (config.cache_disk_directory.empty() ? "off" : "enabled") +
           served_names,

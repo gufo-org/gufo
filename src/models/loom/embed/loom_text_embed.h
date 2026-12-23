@@ -194,6 +194,11 @@ int loom_text_embed_verify_batch_drafts(
     loom_text_embed_t* embed, const uint32_t* rows, size_t count,
     const uint32_t* limits, const int32_t* drafts, const uint32_t* draft_counts,
     int32_t* tokens, uint32_t* counts, uint32_t* consumed);
+// Tokens the package's drafter proposed for the row in its last verified
+// epoch: it may stop short of draft_depth. UINT32_MAX when the package does not
+// report them, zero when the row did not draft.
+uint32_t loom_text_embed_row_proposals(const loom_text_embed_t* embed,
+                                       uint32_t row);
 
 // Row checkpoints: the exact consumed state of a row, sharing its device
 // pages (copy-on-write) until released. Restoring replaces a row's state.
@@ -279,6 +284,9 @@ typedef struct loom_text_embed_options_ex_t {
   // Nonzero: the spans one epoch holds (at least rows, at most the package's
   // prefill capacity). Zero: one span per row.
   uint32_t span_capacity;
+  // Nonzero opens the package without its drafter (draft_depth 0): neither the
+  // drafter's weights nor its state are loaded.
+  uint32_t undrafted;
 } loom_text_embed_options_ex_t;
 
 int loom_text_embed_open_ex(const loom_text_embed_options_ex_t* options,
