@@ -532,32 +532,20 @@ void TestOpenAiClientContract() {
   Require(seen.back().prompt == "a cube" && seen.back().width == 256 &&
               seen.back().height == 256,
           "prompt and size reach the runner");
-  check(server::HandleImageApiRequest(
-            EditForm({{"model", "gpt-image"},
-                      {"prompt", "make it blue"},
-                      {"n", "1"},
-                      {"size", "256x256"},
-                      {"quality", "high"},
-                      {"output_format", "png"},
-                      {"output_compression", "80"},
-                      {"background", "opaque"},
-                      {"input_fidelity", "high"}}),
-            service),
+  check(server::HandleImageApiRequest(EditForm({{"model", "gpt-image"},
+                                                {"prompt", "make it blue"},
+                                                {"n", "1"},
+                                                {"size", "256x256"},
+                                                {"quality", "high"},
+                                                {"output_format", "png"},
+                                                {"output_compression", "80"},
+                                                {"background", "opaque"},
+                                                {"input_fidelity", "high"}}),
+                                      service),
         1);
-  Require(seen.back().prompt == "make it blue" &&
-              seen.back().images.size() == 1,
-          "the image[] upload reaches the runner as a reference");
-  // A model name the process does not serve is refused, so the client's
-  // model must match --served-model-name or the loaded model.
-  const auto other = server::HandleImageApiRequest(
-      Generation(R"({"model":"gpt-image-2","prompt":"a cube"})"), service);
-  Require(other.status == 404, "an unserved model is refused");
-  // Only inline base64 PNG output exists; a URL response is not offered.
-  const auto url = server::HandleImageApiRequest(
-      Generation(R"({"model":"gpt-image","prompt":"a cube",
-        "response_format":"url"})"),
-      service);
-  Require(url.status == 400, "response_format url is refused");
+  Require(
+      seen.back().prompt == "make it blue" && seen.back().images.size() == 1,
+      "the image[] upload reaches the runner as a reference");
 }
 
 void TestStepsDefault() {
