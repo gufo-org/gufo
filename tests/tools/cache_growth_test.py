@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/ci"))
@@ -74,6 +75,14 @@ class CacheGrowthTest(unittest.TestCase):
         self.assertEqual(set(GROWTH.listing(self.root)), {"hit.o", "recent.o", "complete"})
         GROWTH.trim(self.root, 30)
         self.assertEqual(len(GROWTH.listing(self.root)), 3)
+
+    def test_check_trims_to_the_cap_before_a_save(self):
+        self.snapshot()
+        self.write("a.o", 60)
+        self.write("b.o", 60)
+        with mock.patch.dict(GROWTH.prune_caches.CAPS, {"gufo-ccache-v1-": 100}):
+            GROWTH.main(["check", str(self.root), str(self.state), "--min-mib", "0", "--cap-for", "gufo-ccache-v1-"])
+        self.assertEqual(len(GROWTH.listing(self.root)), 1)
 
     def test_missing_cache_directory_is_empty(self):
         self.assertEqual(GROWTH.listing(self.root / "absent"), {})
