@@ -767,13 +767,14 @@ if (ENGINE_ENABLE_HIP)
 endif()
 
 add_library(gufo_http STATIC
-  src/serving/audio/audio_buffer.cpp
+  src/serving/audio/cpp/audio_buffer.cpp
   src/serving/api/image_api.cpp
   src/serving/vision/image_service/cpp/image_service.cpp
   src/serving/vision/image_service/cpp/image_service_abi.cpp
   src/serving/api/sdapi.cpp
   src/serving/api/audio_asr_api.cpp
-  src/serving/audio/asr_service.cpp
+  src/serving/audio/cpp/audio_service.cpp
+  src/serving/audio/cpp/asr_service.cpp
   src/serving/api/embeddings_api.cpp
   src/serving/embed/cpp/embed_service.cpp
   src/serving/embed/cpp/embedding_service.cpp
@@ -785,7 +786,7 @@ add_library(gufo_http STATIC
   src/serving/media/media_service/cpp/media_video.cpp
   src/serving/media/media_service/cpp/media_work.cpp
   src/serving/api/audio_tts_api.cpp
-  src/serving/audio/tts_service.cpp
+  src/serving/audio/cpp/tts_service.cpp
   src/serving/api/video_api.cpp
   src/serving/vision/video_jobs/cpp/video_jobs.cpp
   src/serving/api/api_routes.cpp
@@ -793,11 +794,11 @@ add_library(gufo_http STATIC
   src/serving/api/multipart.cpp
   src/serving/api/websocket_upgrade.cpp
   src/protocol/websocket/cpp/websocket.cpp
-  src/serving/audio/asr_websocket.cpp
-  src/serving/audio/voice_websocket.cpp
-  src/serving/audio/voice_page.cpp
+  src/serving/audio/cpp/asr_websocket.cpp
+  src/serving/audio/cpp/voice_websocket.cpp
+  src/serving/audio/cpp/voice_page.cpp
   src/serving/decision/cpp/decision_service.cpp
-  src/serving/audio/tts_websocket.cpp
+  src/serving/audio/cpp/tts_websocket.cpp
   src/serving/text/chat_request.cpp
   src/serving/text/generation_parse/cpp/generation_parse.cpp
   src/serving/api/openai_chat.cpp
@@ -813,7 +814,7 @@ add_library(gufo_serve_launch STATIC
   src/serving/launch/serve_process.cpp
   src/serving/launch/serve_host/cpp/serve_host.cpp
   src/serving/text/text_serve_launch.cpp
-  src/serving/audio/speech_serve_launch.cpp
+  src/serving/audio/cpp/speech_serve_launch.cpp
   src/serving/vision/image_service/cpp/image_serve_launch.cpp
   src/serving/vision/video_serve_launch.cpp
   src/serving/media/media_service/cpp/media_serve_launch.cpp

@@ -6,7 +6,7 @@
 
 #include "gufo/ext/tts.hpp"
 #include "src/serving/api/api_routes.hpp"
-#include "src/serving/audio/tts_service.hpp"
+#include "src/serving/audio/cpp/tts_service.hpp"
 
 namespace gufo::server {
 

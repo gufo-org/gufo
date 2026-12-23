@@ -4,7 +4,7 @@
 #include <string_view>
 
 #include "src/serving/api/api_routes.hpp"
-#include "src/serving/audio/asr_service.hpp"
+#include "src/serving/audio/cpp/asr_service.hpp"
 
 namespace gufo::server {
 

@@ -15,7 +15,7 @@
 #include <string_view>
 #include <vector>
 
-#include "src/serving/audio/audio_stream.hpp"
+#include "src/serving/audio/cpp/audio_stream.hpp"
 
 namespace {
 

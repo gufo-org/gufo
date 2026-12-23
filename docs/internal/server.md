@@ -2304,8 +2304,8 @@ Batching happens inside the extension's runner, so the service has no device
 batch to time and exports no per-batch histogram; the runner reports the
 request's queue wait instead.
 
-The ASR service owns its registry the same way, built in `AsrMetrics`
-(`src/serving/audio/asr_metrics.hpp`) when the service is constructed. It records
+The ASR service owns its registry the same way, built in `Metrics`
+(`src/serving/audio/src/metrics.rs`) when the service is constructed. It records
 in `AsrService::Transcribe` and where the service creates realtime sessions, so
 the HTTP and WebSocket paths and extension callers count alike. A `Transcribe`
 call counts once. It ends `ok`, `cancelled` when it fails and the caller's

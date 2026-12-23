@@ -12,7 +12,8 @@
 #include <vector>
 
 #include "gufo/ext/tts.hpp"
-#include "src/serving/audio/audio_buffer.hpp"
+#include "src/serving/audio/cpp/audio_buffer.hpp"
+#include "src/serving/audio/cpp/audio_service.hpp"
 
 namespace gufo::server {
 
@@ -65,10 +66,38 @@ struct TtsServiceOptions {
   bool supports_text_streaming{false};
 };
 
-/// Synchronous, bounded native HIP Qwen3-TTS service.
+/// Finds the model's provider, loads its runner into `runner` and completes
+/// `options` from it, unless they bring a runner. False with why, which may
+/// be empty, in `error`.
+bool OpenTtsRunner(TtsServiceOptions& options,
+                   std::unique_ptr<ext::TtsRunner>* runner, std::string* error);
+
+/// A speech runner as the service checks it, with the ranges it points to.
+struct TtsRunnerFacts {
+  TtsRunnerFacts(const TtsServiceOptions& options,
+                 const ext::TtsRunner* runner);
+  TtsRunnerFacts(const TtsRunnerFacts&) = delete;
+  TtsRunnerFacts& operator=(const TtsRunnerFacts&) = delete;
+
+  GufoTtsRunner runner{};
+
+private:
+  std::string name_;
+  ext::TtsConditioningCapabilities conditioning_;
+  std::vector<GufoServeBytes> voices_;
+  std::vector<GufoServeBytes> presets_;
+};
+
+/// Bounded speech synthesis, on its callers' threads. The gufo-audio crate
+/// decides when a request runs and checks its result; the runner, the voice
+/// presets and each request's text and audio stay here.
 class TtsService {
 public:
   explicit TtsService(TtsServiceOptions options);
+  /// Around a service gufo_audio_launch started from `options`, which
+  /// OpenTtsRunner completed.
+  TtsService(AudioServiceHandle service, TtsServiceOptions options,
+             std::unique_ptr<ext::TtsRunner> runner);
   ~TtsService();
 
   TtsService(const TtsService&) = delete;

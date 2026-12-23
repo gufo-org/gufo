@@ -18,7 +18,7 @@
 #include "gufo/ext/registry.hpp"
 #include "src/formats/json/cpp/json.hpp"
 #include "src/serving/api/audio_asr_result.hpp"
-#include "src/serving/audio/audio_buffer.hpp"
+#include "src/serving/audio/cpp/audio_buffer.hpp"
 
 namespace gufo::cli {
 namespace {

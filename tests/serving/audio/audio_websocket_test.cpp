@@ -28,12 +28,12 @@
 #include "src/platform/os/net.hpp"
 #include "src/serving/api/api_routes.hpp"
 #include "src/serving/api/websocket_upgrade.hpp"
-#include "src/serving/audio/asr_service.hpp"
-#include "src/serving/audio/audio_buffer.hpp"
-#include "src/serving/audio/audio_stream.hpp"
-#include "src/serving/audio/realtime_audio.hpp"
-#include "src/serving/audio/tts_service.hpp"
-#include "src/serving/audio/voice_activity.hpp"
+#include "src/serving/audio/cpp/asr_service.hpp"
+#include "src/serving/audio/cpp/audio_buffer.hpp"
+#include "src/serving/audio/cpp/audio_stream.hpp"
+#include "src/serving/audio/cpp/realtime_audio.hpp"
+#include "src/serving/audio/cpp/tts_service.hpp"
+#include "src/serving/audio/cpp/voice_activity.hpp"
 
 namespace {
 namespace net = gufo::net;

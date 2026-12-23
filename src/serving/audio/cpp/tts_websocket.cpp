@@ -20,8 +20,8 @@
 #include "src/runtime/logging/logging.hpp"
 #include "src/serving/api/audio_tts_api.hpp"
 #include "src/serving/api/websocket_upgrade.hpp"
-#include "src/serving/audio/audio_stream.hpp"
-#include "src/serving/audio/audio_websocket.hpp"
+#include "src/serving/audio/cpp/audio_stream.hpp"
+#include "src/serving/audio/cpp/audio_websocket.hpp"
 
 namespace gufo::server {
 namespace {

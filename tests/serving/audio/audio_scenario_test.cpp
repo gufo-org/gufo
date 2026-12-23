@@ -32,10 +32,10 @@
 #include "src/platform/os/os_info.hpp"
 #include "src/serving/api/audio_asr_api.hpp"
 #include "src/serving/api/audio_tts_api.hpp"
-#include "src/serving/audio/asr_service.hpp"
-#include "src/serving/audio/audio_buffer.hpp"
-#include "src/serving/audio/speech_serve_launch.hpp"
-#include "src/serving/audio/tts_service.hpp"
+#include "src/serving/audio/cpp/asr_service.hpp"
+#include "src/serving/audio/cpp/audio_buffer.hpp"
+#include "src/serving/audio/cpp/speech_serve_launch.hpp"
+#include "src/serving/audio/cpp/tts_service.hpp"
 #include "src/serving/launch/serve_launch_context.hpp"
 #include "tests/serving/api/http_server_test_helpers.hpp"
 #include "tests/support/serve_scenario.hpp"
@@ -462,10 +462,14 @@ void Describe(const server::TtsService& service) {
              << " rate=" << service.sample_rate()
              << " variant=" << static_cast<int>(service.variant())
              << " text_streaming=" << service.supports_text_streaming()
-             << "\n    conditioning=" << cond.unconditioned
-             << cond.require_voice << static_cast<int>(cond.reference_audio)
-             << cond.reference_presets << static_cast<int>(cond.instructions)
-             << " default='" << cond.default_voice << "' voices=";
+             << "\n   ";
+  // Nothing asks a service that is not ready.
+  if (service.ready())
+    transcript << " conditioning=" << cond.unconditioned << cond.require_voice
+               << static_cast<int>(cond.reference_audio)
+               << cond.reference_presets << static_cast<int>(cond.instructions)
+               << " default='" << cond.default_voice << "'";
+  transcript << " voices=";
   for (const auto& voice : service.voices())
     transcript << '[' << voice << ']';
   transcript << " aliases=";
@@ -1343,7 +1347,6 @@ void Serve(std::string_view name, server::SpeechServeConfig config,
         std::swap(transcript, outer);
         after = outer.str();
       }
-      std::clog << "launch returned\n";
     }
     log = capture.str();
   }

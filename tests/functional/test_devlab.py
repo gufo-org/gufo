@@ -330,7 +330,7 @@ class PlanTest(unittest.TestCase):
             ('src/serving/api/audio_asr_api.cpp', {'qwen3-asr', 'qwen3-asr-npu'}),
             # The WebSocket protocols' Rust homes and the shared turn detector (#1507).
             ('src/protocol/realtime_voice/src/session.rs', {'qwen3-asr', 'qwen3-asr-npu'}),
-            ('src/serving/audio/voice_activity.hpp', {'qwen3-asr', 'qwen3-asr-npu'}),
+            ('src/serving/audio/cpp/voice_activity.hpp', {'qwen3-asr', 'qwen3-asr-npu'}),
             ('src/protocol/speech_stream/src/lib.rs',
              {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'}),
             ('src/models/qwen3_tts/hip/synthesis_runtime.cpp', {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'}),
@@ -362,7 +362,7 @@ class PlanTest(unittest.TestCase):
             ('src/ext/embeddings.hpp', embedding | rerank),  # Rerank documents are EmbeddingParts.
             ('src/ext/rerank.hpp', rerank),
             ('src/serving/embed/rerank_service.cpp', rerank),
-            ('src/serving/audio/audio_buffer.cpp', asr | tts),
+            ('src/serving/audio/cpp/audio_buffer.cpp', asr | tts),
             ('src/serving/media/media_service/src/ffmpeg.rs', {'yue2-3b'}),
             # A crate's shared files select every category of their directory.
             ('src/serving/embed/Cargo.toml', embedding | rerank),

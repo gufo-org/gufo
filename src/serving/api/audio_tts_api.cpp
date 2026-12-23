@@ -19,8 +19,8 @@
 #include "src/ext/tts.hpp"
 #include "src/formats/json/cpp/json.hpp"
 #include "src/platform/ffi/cpp/rust_callback.hpp"
-#include "src/serving/audio/audio_buffer.hpp"
-#include "src/serving/audio/audio_stream.hpp"
+#include "src/serving/audio/cpp/audio_buffer.hpp"
+#include "src/serving/audio/cpp/audio_stream.hpp"
 
 namespace gufo::server {
 namespace {
