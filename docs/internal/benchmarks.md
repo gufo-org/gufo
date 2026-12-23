@@ -402,7 +402,10 @@ python3 tools/bench/model-bench.py --model <model> --gufo result/bin/gufo \
 The examples below need `ffmpeg`; `nix develop -c` provides it. The first run
 creates `<docs>/benchmarks.json`. The driver refuses a picture
 or recording that adds no input tokens, because a server may ignore a field it
-does not know. An extension with two models has one directory, and one file,
+does not know. It also sends each `unsupported` request once: the server must
+refuse it with an HTTP 4xx or ignore the file, so the reason cannot hide a failure.
+A model whose context is too short for a text request marks that point, and
+`memory` leaves the request out. An extension with two models has one directory, and one file,
 for each.
 
 After the timed requests, the `requests` table also asks the model a few

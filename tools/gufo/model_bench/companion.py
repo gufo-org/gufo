@@ -1054,6 +1054,26 @@ def decide(url: str, body: dict[str, Any]) -> tuple[Response, int]:
     return response, int(reply.get("usage", {}).get("input_tokens", 0))
 
 
+def ignores_media(url: str, root: Path, inputs: dict[str, Any], point: dict[str, Any], case: int, tokens: int) -> bool:
+    """Whether the point's picture or recording added no input tokens: a server may ignore a field it does not know."""
+    if point["workload"] == "text":
+        return False
+    return tokens <= decide(url, decision_request(root, inputs, point, case, media=False))[1]
+
+
+def check_unsupported(url: str, root: Path, inputs: dict[str, Any], point: dict[str, Any], case: int) -> None:
+    """Send a point marked `unsupported` once: the server must refuse it (HTTP 4xx) or ignore its picture or
+    recording. A failure (HTTP 5xx) or an answer is no missing feature, and stops the run."""
+    try:
+        _, tokens = decide(url, decision_request(root, inputs, point, case))
+    except RuntimeError as error:
+        if 400 <= getattr(error.__cause__, "code", 0) < 500:
+            return
+        raise
+    if not ignores_media(url, root, inputs, point, case, tokens):
+        raise SystemExit(f"the model answers {point}; remove its `unsupported` reason from bench.json")
+
+
 def decision_points(table: TableSpec) -> list[tuple[dict[str, Any], str | None]]:
     """The table's points as (params, why the model does not support it or None)."""
     return [({k: v for k, v in point.items() if k != "unsupported"}, point.get("unsupported"))
@@ -1141,12 +1161,22 @@ def run_decision(session: Session, table: TableSpec) -> None:
     examples = decision_examples(session) if session.samples else []
     if examples and ffmpeg() is None:
         raise SystemExit("the examples need ffmpeg on PATH (run in `nix develop`), or pass --no-samples")
-    without = {params["workload"]: reason for params, reason in decision_points(table) if reason}
+    media = {params["workload"]: reason for params, reason in decision_points(table) if params["workload"] != "text"}
+    for example, path in examples:
+        kind = next((k for k in EXAMPLE_MEDIA if k in example), None)
+        if kind and kind not in media:  # its point shows that the server reads the file
+            raise SystemExit(f"example {example['id']!r}: the {table.id} table has no {kind} point")
+        if kind and media[kind]:
+            if example["set"] == "custom":
+                raise SystemExit(f"example {example['id']!r} has an input the model does not take: {media[kind]}")
+            example["unsupported"] = media[kind]
     server = session.server(table, variant, "requests")
     results, sizes, answered, case = [], [], [], 0
     with server:
         for params, unsupported in decision_points(table):
             if unsupported:
+                case += 1
+                check_unsupported(server.base_url, session.root, inputs, params, case)
                 results.append({"params": params, "status": "unsupported", "reason": unsupported})
                 continue
             walls, tokens = [], 0
@@ -1158,11 +1188,9 @@ def run_decision(session: Session, table: TableSpec) -> None:
             workload, questions = params["workload"], params["questions"]
             if not tokens:
                 raise SystemExit(f"{table.id}: the response has no usage.input_tokens")
-            if workload != "text":  # a server may ignore a field it does not know
-                _, bare = decide(server.base_url, decision_request(session.root, inputs, params, case, media=False))
-                if tokens <= bare:
-                    raise SystemExit(f"{table.id}: the server ignored the {workload} input; give its point "
-                                     "an `unsupported` reason in bench.json")
+            if ignores_media(server.base_url, session.root, inputs, params, case, tokens):
+                raise SystemExit(f"{table.id}: the server ignored the {workload} input; give its point "
+                                 "an `unsupported` reason in bench.json")
             wall = median(walls)
             results.append({"params": params, "status": "measured", "metrics": {
                 "request_median_s": metric(wall), "decisions_per_s": metric(questions / wall, 1),
@@ -1171,10 +1199,7 @@ def run_decision(session: Session, table: TableSpec) -> None:
             sizes.append(f"{label}: {tokens}")
             print(f"{table.id} {label}: {wall * 1000:.1f} ms, {tokens} input tokens")
         for example, path in examples:  # after every timed request
-            reason = next((without[k] for k in EXAMPLE_MEDIA if k in example and k in without), None)
-            if reason and example["set"] == "custom":
-                raise SystemExit(f"example {example['id']!r} has an input the model does not take: {reason}")
-            answered.append(({**example, "unsupported": reason} if reason else
+            answered.append((example if "unsupported" in example else
                              answer_example(server.base_url, example, path), path))
     wait_process_exit(server)
     run_id = session.record(table, suite_of(table), results, server.command, [
@@ -1187,6 +1212,12 @@ def run_decision(session: Session, table: TableSpec) -> None:
 
 def run_decision_memory(session: Session, table: TableSpec, inputs: dict[str, Any], variant: str | None) -> None:
     shapes = {"text": [(4096, 1), (512, 16)], "image": [(32, 1)], "audio": [(32, 1)]}
+    # A text request the model cannot take (a short context) is left out; the other one fills the row.
+    skipped = {(p["input_words"], p["questions"]) for t in session.config.tables() if t.base == "requests"
+               for p, reason in decision_points(t) if reason and p["workload"] == "text"}
+    shapes["text"] = [s for s in shapes["text"] if s not in skipped]
+    if not shapes["text"]:
+        raise SystemExit(f"{table.id}: the requests table marks both text requests of this row unsupported")
     results, before, command = [], [], []
     for params, unsupported in decision_points(table):
         workload = params["workload"]
@@ -1208,8 +1239,8 @@ def run_decision_memory(session: Session, table: TableSpec, inputs: dict[str, An
     session.record(table, suite_of(table), results, command, [
         "peak device-global hipMemGetInfo used (total - free), sampled every 100 ms, minus the use before each "
         f"row's server started (GiB: {', '.join(before)})",
-        "text is three rounds of the 4,096-word request and the 16-question one; image and audio are three "
-        "requests each"])
+        f"text is three rounds of {' and '.join(f'{w:,} words with {q} question' + 's' * (q > 1) for w, q in shapes['text'])}"
+        "; image and audio are three requests each"])
 
 
 RUNNERS: dict[str, Callable[[Session, TableSpec], None]] = {

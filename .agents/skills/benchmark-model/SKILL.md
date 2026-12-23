@@ -666,7 +666,8 @@ prose.
 `tools/gufo/model_bench/decision/` to `/v1/systemone`, one warm-up and ten
 timed requests per row; start from the `bench.json` there and keep its points,
 since they are the canonical cells. Give a point of an input the model does
-not take an `"unsupported"` reason; the row shows `N/A`. Never report an
+not take, or a text too long for its context, an `"unsupported"` reason; the
+row shows `N/A`. The runner checks that the server refuses it. Never report an
 accuracy here. The table then stores the standard examples, and the author's
 `examples` from `bench.json`, with the model's real answers in `samples/`;
 never edit an answer. The extension command and the example format are in
@@ -682,9 +683,15 @@ Before the run, suggest custom examples to the model's author:
    a recording of its own. For a sensitive-data detector: a prompt with made-up
    personal data, a harmless prompt that looks similar, and a picture of a
    document. Include at least one case where the right answer is no, so the
-   examples do not only show hits.
-3. Add them to `bench.json` only after the author agrees. Never adjust an
+   examples do not only show hits. Invent every name, number and secret, also
+   in a picture, and use only material that may be published: draw the picture,
+   or ask the author for one of their own.
+3. Add them to `bench.json`, with their files under `artifacts/examples/`, only
+   after the author agrees, and commit them before the run. Never adjust an
    example or its expected answer after seeing the model's output.
+4. After the run, show the author the stored answers and ask before you publish
+   them. Publish the whole set or none of it: never drop an example because the
+   model missed it.
 
 With no author to ask, as in an unattended run, list the suggestions in the
 report and run only the standard set.

@@ -87,8 +87,8 @@ def _decision_problems(sample: dict[str, Any], runs: Any) -> list[str]:
     if runs is not None and sample.get("run") not in runs:
         problems.append(f"run: {sample.get('run')!r} is no run of benchmarks.json; run the `requests` table again")
     if "unsupported" in sample:
-        if not _text(sample["unsupported"], MAX_MEDIA_TEXT) or "answers" in sample:
-            problems.append("unsupported: a reason, without answers")
+        if not _text(sample["unsupported"], MAX_MEDIA_TEXT) or "answers" in sample or "media" not in sample:
+            problems.append("unsupported: a reason, without answers, for an example with a picture or recording")
         return problems
     answers, questions = sample.get("answers"), sample.get("questions")
     if not isinstance(answers, dict) or not isinstance(questions, dict) or set(answers) != set(questions):

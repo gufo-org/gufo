@@ -1655,17 +1655,22 @@ class CompanionRunnerTest(unittest.TestCase):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(source.read_bytes()[:16])
 
-    def _decision_run(self, directory: Path, *, ignores_pictures: bool = False, examples: list | None = None) -> dict:
+    def _decision_run(self, directory: Path, *, ignores_pictures: bool = False, examples: list | None = None,
+                      audio_status: int = 400, max_words: int = 4096, edit=lambda tables: None) -> dict:
         """`model-bench run` of an extension's decision model without audio, against a stub server."""
         from gufo.model_bench import companion
 
         class Stub(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                if "files" in body:
-                    raise AssertionError("audio was declared unsupported")
+                status = audio_status if "files" in body else 400 if len(body["state"].split()) > max_words else 200
+                if status != 200:
+                    self.send_response(status)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 tokens = len(body["state"].split()) + 8 * len(body["questions"])
-                tokens += 0 if ignores_pictures else 1024 * len(body.get("images", []))
+                tokens += 0 if ignores_pictures else 1024 * len(body.get("images", []) + body.get("files", []))
                 if "expected" in json.dumps(body):
                     raise AssertionError("the server saw an expected answer")
                 reply = json.dumps({"answers": {k: {"type": q["type"], "noul": 0.25} for k, q in body["questions"].items()},
@@ -1681,6 +1686,7 @@ class CompanionRunnerTest(unittest.TestCase):
         config = json.loads((ROOT / companion.DECISION_INPUTS / "bench.json").read_text(encoding="utf-8"))
         for table in ("requests", "memory"):
             config["tables"][table]["points"][-1]["unsupported"] = "Takes text and pictures only."
+        edit(config["tables"])
         config["examples"] = examples or []
         (directory / "bench.json").write_text(json.dumps(config), encoding="utf-8")
         view = load_config(ROOT, "demo", bench_dir=directory)
@@ -1723,6 +1729,26 @@ class CompanionRunnerTest(unittest.TestCase):
         note = document["runs"][requests["results"][0]["run"]]["notes"][1]
         self.assertIn("text, 512 words, 16 questions: 640", note)
 
+    def test_an_unsupported_row_must_be_refused(self):
+        with tempfile.TemporaryDirectory() as scratch, self.assertRaisesRegex(RuntimeError, "HTTP 500"):
+            self._decision_run(Path(scratch), audio_status=500)
+        with tempfile.TemporaryDirectory() as scratch, self.assertRaisesRegex(SystemExit, "the model answers"):
+            self._decision_run(Path(scratch), audio_status=200)
+
+    def test_a_short_context_model_fills_the_memory_row(self):
+        def short(tables):
+            tables["requests"]["points"][2]["unsupported"] = "The context holds 2,048 tokens."
+
+        with tempfile.TemporaryDirectory() as scratch:
+            document = self._decision_run(Path(scratch), max_words=512, edit=short)
+        memory = next(s for s in document["suites"] if s["id"] == "memory")["results"][0]
+        self.assertEqual(memory["status"], "measured")
+        self.assertIn("three rounds of 512 words with 16 questions;", document["runs"][memory["run"]]["notes"][1])
+
+    def test_a_media_example_needs_its_point(self):
+        with tempfile.TemporaryDirectory() as scratch, self.assertRaisesRegex(SystemExit, "no audio point"):
+            self._decision_run(Path(scratch), examples=[], edit=lambda tables: tables["requests"]["points"].pop())
+
     CUSTOM = {"id": "card", "title": "Personal data in a picture", "input": "Attached.", "image": "card.png",
               "media": "An invented identity card.", "expected": {"personal": True},
               "questions": {"personal": {"type": "noul", "instructions": "Does it show personal data?"}}}
@@ -1757,6 +1783,8 @@ class CompanionRunnerTest(unittest.TestCase):
                 lambda s, all_: all_.remove(s["urgency"])))
             self.assertIn("is no run of benchmarks.json", problems(lambda s, _: s["card"].update(run="other")))
             self.assertIn("the server's answer to each question", problems(lambda s, _: s["card"]["answers"].clear()))
+            self.assertIn("for an example with a picture or recording", problems(
+                lambda s, _: (s["refund"].pop("answers"), s["refund"].update(unsupported="Fails."))))
             self.assertIn("a file name in samples/", problems(lambda s, _: s["card"].update(image="../card.webp")))
         self.assertEqual(bench.samples_problems(directory, None, REGISTRY), [])  # a model without examples yet
 
