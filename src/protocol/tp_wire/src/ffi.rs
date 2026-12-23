@@ -56,12 +56,12 @@ pub struct GufoTpResponseSink {
 }
 
 pub struct GufoTpHandshake(Handshake);
-pub struct GufoTpSealer(Sealer);
-pub struct GufoTpOpener(Opener);
+pub struct GufoTpSealer(pub Sealer);
+pub struct GufoTpOpener(pub Opener);
 
 impl GufoTpSink {
     /// Calls the sink; `false` when it is missing or stops.
-    fn send(&self, bytes: &[u8]) -> bool {
+    pub fn send(&self, bytes: &[u8]) -> bool {
         let Some(write) = self.write else { return false };
         // SAFETY: the caller of the exported function supplied a sink whose
         // function accepts `context` and a byte range valid for the call.

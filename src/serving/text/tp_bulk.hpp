@@ -4,10 +4,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <mutex>
 #include <span>
 #include <string>
-#include <vector>
 
 #include "src/serving/text/tp_link.hpp"
 
@@ -56,7 +54,8 @@ struct TpBulkHeader {
 /// loads, and rank 0's releases, which its cache issues from destructors and
 /// so cannot wait behind the control channel's instructions. It pairs and
 /// tags its frames as the control channel does, under its own keys. One
-/// thread may send and another receive at once; sends are serialized.
+/// thread may send and another receive at once; sends go out in the order
+/// their callers came. The connection is the Rust tp_pair component's.
 class TpBulkSocket final {
 public:
   [[nodiscard]] static std::shared_ptr<TpBulkSocket> Listen(
@@ -95,13 +94,7 @@ public:
 private:
   explicit TpBulkSocket(TpPairing pairing);
 
-  std::unique_ptr<TpLink> link_;
-  TpSession session_;
-  std::mutex send_mutex_;
-  // Receive side: the verified payload of the current frame.
-  std::vector<std::uint8_t> body_;
-  std::vector<std::uint8_t> payload_;
-  std::size_t payload_offset_{0};
+  GufoTpBulk* handle_;
 };
 
 }  // namespace gufo::server

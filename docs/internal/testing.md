@@ -409,6 +409,20 @@ a CPU build checks only the refusals.
 crate replaced; after an intended change, record it with `--record` in a HIP
 build and list the changed lines in the pull request.
 
+`tp_pair_scenario_test` pins how the two ranks of a TP=2 pair behave towards
+each other over loopback: pairing with strangers, wrong tokens and versions,
+the control handshake and messages, a peer lost at each step, the peer watch,
+the response broker, the bulk connection, killed and stopped processes, the
+transport decision and `PairTpRanks`. It records the error each rank reports.
+`tests/serving/text/tp_pair_scenarios.golden` was recorded from the C++ that
+`src/serving/text/tp_pair` replaces. After an intended change, run the test
+with `--record` and list the changed lines in the pull request. To check that
+two builds work together, run one with `--peer 0 PORT` and the other with
+`--peer 1 PORT`; they exchange every message type. The crate's Rust tests cover
+the order of waiting senders, their release when the connection ends, and that
+no receive reads past its frame. `tp_link_bench` (built with
+`-DGUFO_BUILD_TOOLS=ON`) times control round trips and bulk transfers.
+
 `speech_request_test` checks the Rust speech request decoder
 (`src/protocol/speech_request`) through its C++ caller in
 `src/serving/api/audio_tts_api.cpp`, through `POST /v1/audio/speech` and

@@ -1,9 +1,8 @@
 #include "src/serving/text/tp_bulk.hpp"
 
-#include <gufo/tp_wire.h>
+#include <gufo/tp_pair.h>
 
 #include <array>
-#include <cstring>
 #include <new>
 #include <thread>
 #include <utility>
@@ -30,30 +29,38 @@ GufoTpBulkHeader Describe(const TpBulkHeader& header) {
                           .bytes = header.bytes};
 }
 
-struct PayloadTarget {
-  std::vector<std::uint8_t>* payload;
-  std::string* error;
-};
-
-int CopyPayload(void* context, const std::uint8_t* data,
-                std::size_t len) noexcept {
-  auto* target = static_cast<PayloadTarget*>(context);
-  try {
-    target->payload->assign(data, data + len);
-    return 0;
-  } catch (const std::bad_alloc&) {
-    *target->error = "TP bulk payload does not fit in memory";
-    return 1;
+/// Runs a gufo_tp_bulk_* call that returns 0 after reporting its error.
+template<class F>
+bool Succeeds(std::string* error, F&& call) {
+  std::string message;
+  if (call(TpErrorSink(&message)) != 0) {
+    return true;
   }
+  SetError(error, message.empty() ? std::string("TP bulk connection failed")
+                                  : std::move(message));
+  return false;
+}
+
+GufoTpBulk* Open(TpPairing pairing) {
+  GufoTpPairing handles{.link = pairing.link->Release(),
+                        .sealer = nullptr,
+                        .opener = nullptr,
+                        .port = pairing.port};
+  pairing.session.Release(&handles.sealer, &handles.opener);
+  GufoTpBulk* const handle = gufo_tp_bulk_new(&handles);
+  if (handle == nullptr) {
+    throw std::bad_alloc();
+  }
+  return handle;
 }
 
 }  // namespace
 
 TpBulkSocket::TpBulkSocket(TpPairing pairing)
-    : link_(std::move(pairing.link)), session_(std::move(pairing.session)) {}
+    : handle_(Open(std::move(pairing))) {}
 
 TpBulkSocket::~TpBulkSocket() {
-  Shutdown();
+  gufo_tp_bulk_free(handle_);
 }
 
 std::shared_ptr<TpBulkSocket> TpBulkSocket::Listen(const TpLinkOptions& options,
@@ -121,55 +128,22 @@ bool TpBulkSocket::Pair(std::shared_ptr<TpBulkSocket>* rank0,
 bool TpBulkSocket::Send(const TpBulkHeader& header,
                         std::span<const std::byte> payload,
                         std::string* error) {
-  if (header.bytes != payload.size()) {
-    SetError(error, "TP bulk header size does not match its payload");
-    return false;
-  }
   const auto described = Describe(header);
-  const std::lock_guard<std::mutex> lock(send_mutex_);
-  TpFramer framer(*link_, session_);
-  const bool sent = framer.Send(
-      [&](GufoTpSink frame, GufoTpSink sink) {
-        return gufo_tp_seal_bulk(
-            session_.sealer(), &described,
-            reinterpret_cast<const std::uint8_t*>(payload.data()),
-            payload.size(), frame, sink);
-      },
-      error);
-  if (!sent && !link_->intact()) {
-    // The peer would read the next frame from inside the cut one.
-    link_->Shutdown();
-  }
-  return sent;
+  return Succeeds(error, [&](GufoTpSink sink) {
+    return gufo_tp_bulk_send(
+        handle_, &described,
+        reinterpret_cast<const std::uint8_t*>(payload.data()), payload.size(),
+        sink);
+  });
 }
 
 bool TpBulkSocket::ReceiveHeader(TpBulkHeader* header, std::string* error) {
-  if (payload_offset_ != payload_.size()) {
-    SetError(error, "TP bulk payload was not consumed");
-    link_->Shutdown();
-    return false;
-  }
-  TpFramer framer(*link_, session_);
-  std::uint64_t sequence = 0;
-  if (!framer.Receive(GUFO_TP_FRAME_BULK, &sequence, &body_, error)) {
-    return false;
-  }
   GufoTpBulkHeader opened{};
-  std::string message;
-  PayloadTarget target{&payload_, &message};
-  const auto status = gufo_tp_open_bulk(
-      session_.opener(), body_.data(), body_.size(), &opened,
-      GufoTpSink{&target, &CopyPayload}, TpErrorSink(&message));
-  if (body_.capacity() > (16U << 20)) {
-    std::vector<std::uint8_t>().swap(body_);
-  }
-  if (status != GUFO_TP_OK) {
-    payload_.clear();
-    SetError(error, "TP bulk frame: " + TpStatusText(status, message));
-    link_->Shutdown();
+  if (!Succeeds(error, [&](GufoTpSink sink) {
+        return gufo_tp_bulk_receive_header(handle_, &opened, sink);
+      })) {
     return false;
   }
-  payload_offset_ = 0;
   *header = TpBulkHeader{.kind = static_cast<TpBulkKind>(opened.kind),
                          .state = opened.state,
                          .component = opened.component,
@@ -183,29 +157,19 @@ bool TpBulkSocket::ReceiveHeader(TpBulkHeader* header, std::string* error) {
 
 bool TpBulkSocket::ReceivePayload(std::span<std::byte> payload,
                                   std::string* error) {
-  if (payload.size() > payload_.size() - payload_offset_) {
-    SetError(error, "TP bulk payload read past the frame");
-    return false;
-  }
-  if (payload.empty()) {
-    return true;
-  }
-  std::memcpy(payload.data(), payload_.data() + payload_offset_,
-              payload.size());
-  payload_offset_ += payload.size();
-  if (payload_offset_ == payload_.size() && payload_.capacity() > (16U << 20)) {
-    std::vector<std::uint8_t>().swap(payload_);
-    payload_offset_ = 0;
-  }
-  return true;
+  return Succeeds(error, [&](GufoTpSink sink) {
+    return gufo_tp_bulk_receive_payload(
+        handle_, reinterpret_cast<std::uint8_t*>(payload.data()),
+        payload.size(), sink);
+  });
 }
 
 bool TpBulkSocket::Drain(std::chrono::milliseconds timeout) noexcept {
-  return link_->Drain(timeout);
+  return gufo_tp_bulk_drain(handle_, timeout.count()) != 0;
 }
 
 void TpBulkSocket::Shutdown() noexcept {
-  link_->Shutdown();
+  gufo_tp_bulk_shut_down(handle_);
 }
 
 }  // namespace gufo::server

@@ -1,6 +1,7 @@
 #ifndef GUFO_SERVER_TP_LINK_HPP_
 #define GUFO_SERVER_TP_LINK_HPP_
 
+#include <gufo/tp_pair.h>
 #include <gufo/tp_wire.h>
 
 #include <chrono>
@@ -13,6 +14,7 @@
 #include <span>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "src/platform/os/net.hpp"
@@ -83,30 +85,42 @@ struct TpLinkOptions {
       settle;
 };
 
-/// A paired connection's byte stream. One thread may send while another
-/// receives; Shutdown may come from any thread and fails both directions.
-class TpLink {
+/// A paired connection's byte stream, a handle of the Rust tp_pair component.
+/// One thread may send while another receives; Shutdown may come from any
+/// thread and fails both directions.
+class TpLink final {
 public:
-  virtual ~TpLink() = default;
+  /// `owned`: free the handle with the link; otherwise it is only lent.
+  explicit TpLink(GufoTpLink* handle, bool owned = true) noexcept
+      : handle_(handle), owned_(owned) {}
+  ~TpLink();
+  TpLink(const TpLink&) = delete;
+  TpLink& operator=(const TpLink&) = delete;
+
   /// Sends all of `bytes`, waiting at most the link's send timeout.
-  [[nodiscard]] virtual bool Send(std::span<const std::uint8_t> bytes,
-                                  std::string* error) = 0;
+  [[nodiscard]] bool Send(std::span<const std::uint8_t> bytes,
+                          std::string* error);
   /// Receives exactly `bytes.size()` bytes.
-  [[nodiscard]] virtual bool Receive(std::span<std::uint8_t> bytes,
-                                     std::string* error) = 0;
+  [[nodiscard]] bool Receive(std::span<std::uint8_t> bytes, std::string* error);
   /// Bounds each later Receive; zero waits without a limit.
-  virtual void SetReceiveTimeout(std::chrono::milliseconds timeout) = 0;
-  virtual void Shutdown() noexcept = 0;
+  void SetReceiveTimeout(std::chrono::milliseconds timeout);
+  void Shutdown() noexcept;
   /// Waits, at most `timeout`, until every byte sent has reached the peer, so
   /// that closing the link does not lose the last ones. For the sending
   /// thread, before an orderly Shutdown. False when bytes are still under way:
   /// the time is over, or the link failed or was shut down.
-  virtual bool Drain(std::chrono::milliseconds timeout) noexcept = 0;
+  bool Drain(std::chrono::milliseconds timeout) noexcept;
   /// The TCP connection that reports a lost peer.
-  [[nodiscard]] virtual net::Socket watch_socket() const noexcept = 0;
+  [[nodiscard]] net::Socket watch_socket() const noexcept;
   /// Every Send so far completed; false once one failed part way, which
   /// leaves the peer reading a cut frame.
-  [[nodiscard]] virtual bool intact() const noexcept = 0;
+  [[nodiscard]] bool intact() const noexcept;
+  /// Hands the handle to the caller.
+  [[nodiscard]] GufoTpLink* Release() noexcept;
+
+private:
+  GufoTpLink* handle_;
+  bool owned_;
 };
 
 /// The frame keys of a paired channel.
@@ -122,6 +136,11 @@ public:
 
   [[nodiscard]] GufoTpSealer* sealer() const noexcept { return sealer_; }
   [[nodiscard]] GufoTpOpener* opener() const noexcept { return opener_; }
+  /// Hands both keys to the caller.
+  void Release(GufoTpSealer** sealer, GufoTpOpener** opener) noexcept {
+    *sealer = std::exchange(sealer_, nullptr);
+    *opener = std::exchange(opener_, nullptr);
+  }
 
 private:
   GufoTpSealer* sealer_{nullptr};

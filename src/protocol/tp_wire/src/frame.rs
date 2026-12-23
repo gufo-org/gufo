@@ -13,7 +13,9 @@
 
 use crate::error::{Error, Result};
 use crate::wire::Writer;
-use gufo_crypto::hmac::{HmacKey, TAG_BYTES, equal_constant_time};
+use gufo_crypto::hmac::{HmacKey, equal_constant_time};
+
+pub use gufo_crypto::hmac::TAG_BYTES;
 
 pub const HEADER_BYTES: usize = 24;
 const FRAME_MAGIC: u32 = 0x3146_5054; // "TPF1"

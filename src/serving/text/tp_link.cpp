@@ -7,9 +7,11 @@
 #include <deque>
 #include <mutex>
 #include <new>
+#include <string_view>
 #include <thread>
 #include <utility>
 
+#include "src/platform/ffi/cpp/rust_callback.hpp"
 #include "src/platform/os/os_info.hpp"
 #include "src/platform/os/rdma.hpp"
 #include "src/runtime/logging/logging.hpp"
@@ -41,106 +43,167 @@ int AppendText(void* context, const std::uint8_t* data,
   }
 }
 
-/// Keepalive after one idle minute, then every ten seconds: a dead host is
-/// reported about two minutes after it stops answering. Large buffers carry
-/// a checkpoint notice at the link's rate over its latency.
-void Configure(net::Socket socket) {
-  net::ConfigureStream(socket, 16 << 20, 60, 10, 6);
+void Tell(GufoTpSink sink, std::string_view text) noexcept {
+  (void)sink.write(sink.context,
+                   reinterpret_cast<const std::uint8_t*>(text.data()),
+                   text.size());
 }
 
-/// The TCP connection as the frame stream.
-class TcpLink final : public TpLink {
-public:
-  /// `owned`: close the socket with the link; a borrowed socket is only
-  /// read and written.
-  TcpLink(net::Socket socket, std::chrono::milliseconds send_timeout,
-          bool owned = true)
-      : socket_(socket), owned_(owned) {
-    // SO_SNDTIMEO bounds each send call, so a peer that stops reading fails
-    // the sender instead of blocking it.
-    (void)net::SetSocketTimeouts(socket_, Milliseconds(send_timeout));
-    (void)net::SetReceiveTimeout(socket_, 0);
-  }
-  ~TcpLink() override {
-    if (owned_) {
-      Shutdown();
-      net::CloseSocket(socket_);
-    }
-  }
+std::string String(GufoTpText text) {
+  return text.len == 0
+             ? std::string()
+             : std::string(reinterpret_cast<const char*>(text.data), text.len);
+}
 
-  bool Send(std::span<const std::uint8_t> bytes, std::string* error) override {
-    while (!bytes.empty()) {
-      if (shut_.load(std::memory_order_acquire)) {
-        broken_.store(true, std::memory_order_release);
-        SetError(error, "TP connection is shut down");
-        return false;
-      }
-      const auto sent = net::SendNoSignal(socket_, bytes.data(), bytes.size());
-      if (sent > 0) {
-        bytes = bytes.subspan(static_cast<std::size_t>(sent));
-        continue;
-      }
-      const auto failure = net::LastSocketFailure();
-      if (sent < 0 && failure == net::SocketFailure::kInterrupted) {
-        continue;
-      }
-      broken_.store(true, std::memory_order_release);
-      SetError(error, sent < 0 && failure == net::SocketFailure::kTimedOut
-                          ? std::string("TP send timed out: the peer stopped "
-                                        "reading")
-                          : net::SocketErrorText("TP send"));
-      return false;
-    }
+GufoTpText Lend(const std::string& text) noexcept {
+  return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
+}
+
+net::Socket FromRust(std::int64_t socket) noexcept {
+  return static_cast<net::Socket>(socket);
+}
+
+std::int64_t ToRust(net::Socket socket) noexcept {
+  return static_cast<std::int64_t>(socket);
+}
+
+/// Runs a gufo_tp_* call that returns 0 after reporting its error.
+template<class F>
+bool Succeeds(std::string* error, F&& call) {
+  std::string message;
+  if (call(TpErrorSink(&message)) != 0) {
     return true;
   }
+  SetError(error, message.empty() ? std::string("TP connection failed")
+                                  : std::move(message));
+  return false;
+}
 
-  bool Receive(std::span<std::uint8_t> bytes, std::string* error) override {
-    while (!bytes.empty()) {
-      const auto received = net::Receive(socket_, bytes.data(), bytes.size());
-      if (received > 0) {
-        bytes = bytes.subspan(static_cast<std::size_t>(received));
-        continue;
-      }
-      const auto failure = net::LastSocketFailure();
-      if (received < 0 && failure == net::SocketFailure::kInterrupted &&
-          !shut_.load(std::memory_order_acquire)) {
-        continue;
-      }
-      SetError(error, received == 0
-                          ? std::string("TP peer closed the connection")
-                      : failure == net::SocketFailure::kTimedOut
-                          ? std::string("TP receive timed out")
-                          : net::SocketErrorText("TP receive"));
-      return false;
+/// Runs a callback that reports its error; an exception, which only an
+/// allocation raises here, becomes one.
+template<class R, class F>
+R Reported(R failed, GufoTpSink error, F&& call) noexcept {
+  try {
+    std::string message;
+    const R result = call(&message);
+    if (result == failed) {
+      Tell(error, message);
     }
-    return true;
+    return result;
+  } catch (...) {
+    Tell(error, "TP connection ran out of memory");
+    return failed;
   }
+}
 
-  void SetReceiveTimeout(std::chrono::milliseconds timeout) override {
-    (void)net::SetReceiveTimeout(socket_, Milliseconds(timeout));
+int FailureCode() noexcept {
+  switch (net::LastSocketFailure()) {
+    case net::SocketFailure::kInterrupted:
+      return GUFO_TP_SOCKET_INTERRUPTED;
+    case net::SocketFailure::kTimedOut:
+      return GUFO_TP_SOCKET_TIMED_OUT;
+    case net::SocketFailure::kOther:
+      break;
   }
+  return GUFO_TP_SOCKET_OTHER;
+}
 
-  void Shutdown() noexcept override {
-    if (!shut_.exchange(true, std::memory_order_acq_rel)) {
-      (void)net::ShutdownSocket(socket_, net::ShutdownHow::kReadWrite);
-    }
-  }
-
-  /// The kernel delivers what was sent after the socket closes.
-  bool Drain(std::chrono::milliseconds /*timeout*/) noexcept override {
-    return intact() && !shut_.load(std::memory_order_acquire);
-  }
-
-  net::Socket watch_socket() const noexcept override { return socket_; }
-  bool intact() const noexcept override {
-    return !broken_.load(std::memory_order_acquire);
-  }
-
-private:
-  const net::Socket socket_;
-  const bool owned_;
-  std::atomic<bool> shut_{false};
-  std::atomic<bool> broken_{false};
+/// The sockets of the Rust side.
+constexpr GufoTpNet kNet{
+    .send = [](std::int64_t socket, const std::uint8_t* data, std::size_t len,
+               int* failure) noexcept -> std::int64_t {
+      const auto sent = net::SendNoSignal(FromRust(socket), data, len);
+      if (sent < 0) {
+        *failure = FailureCode();
+      }
+      return sent;
+    },
+    .receive = [](std::int64_t socket, std::uint8_t* data, std::size_t len,
+                  int* failure) noexcept -> std::int64_t {
+      const auto received = net::Receive(FromRust(socket), data, len);
+      if (received < 0) {
+        *failure = FailureCode();
+      }
+      return received;
+    },
+    .error_text =
+        [](GufoTpText operation, GufoTpSink text) noexcept {
+          // Copying the name could change the error: read it first.
+          const auto* name = reinterpret_cast<const char*>(operation.data);
+          char bounded[32] = {};
+          std::memcpy(bounded, name,
+                      std::min(operation.len, sizeof(bounded) - 1));
+          try {
+            Tell(text, net::SocketErrorText(bounded));
+          } catch (...) {
+            Tell(text, bounded);
+          }
+        },
+    .set_timeouts =
+        [](std::int64_t socket, int milliseconds) noexcept {
+          (void)net::SetSocketTimeouts(FromRust(socket), milliseconds);
+        },
+    .set_receive_timeout =
+        [](std::int64_t socket, int milliseconds) noexcept {
+          (void)net::SetReceiveTimeout(FromRust(socket), milliseconds);
+        },
+    .shut_down =
+        [](std::int64_t socket) noexcept {
+          (void)net::ShutdownSocket(FromRust(socket),
+                                    net::ShutdownHow::kReadWrite);
+        },
+    .close =
+        [](std::int64_t socket) noexcept {
+          net::CloseSocket(FromRust(socket));
+        },
+    .listen = [](GufoTpText address, std::uint16_t port, int backlog,
+                 GufoTpSink error) noexcept -> std::int64_t {
+      return Reported<std::int64_t>(-1, error, [&](std::string* message) {
+        return ToRust(net::ListenTcp(String(address), port, backlog, message));
+      });
+    },
+    .local_port = [](std::int64_t listener) noexcept -> std::uint16_t {
+      return net::LocalPort(FromRust(listener));
+    },
+    .wait_readable = [](std::int64_t socket, int milliseconds) noexcept -> int {
+      switch (net::WaitReadable(FromRust(socket), milliseconds)) {
+        case net::WaitResult::kReady:
+          return 1;
+        case net::WaitResult::kTimeout:
+          return 0;
+        case net::WaitResult::kError:
+          break;
+      }
+      return -1;
+    },
+    .accept = [](std::int64_t listener) noexcept -> std::int64_t {
+      return ToRust(net::AcceptConnection(FromRust(listener)));
+    },
+    .connect = [](GufoTpText host, std::uint16_t port, int milliseconds,
+                  GufoTpSink error) noexcept -> std::int64_t {
+      return Reported<std::int64_t>(-1, error, [&](std::string* message) {
+        return ToRust(
+            net::ConnectTcp(String(host), port, milliseconds, message));
+      });
+    },
+    // Keepalive after one idle minute, then every ten seconds: a dead host is
+    // reported about two minutes after it stops answering. Large buffers
+    // carry a checkpoint notice at the link's rate over its latency.
+    .configure =
+        [](std::int64_t socket) noexcept {
+          net::ConfigureStream(FromRust(socket), 16 << 20, 60, 10, 6);
+        },
+    .random = [](std::uint8_t* data, std::size_t len) noexcept -> int {
+      return platform::FillRandomBytes({data, len}) ? 1 : 0;
+    },
+    .warn =
+        [](GufoTpText message) noexcept {
+          try {
+            Logger::Warn("tp", String(message));
+          } catch (...) {
+            // A log line that cannot be allocated is lost.
+          }
+        },
 };
 
 /// The frame stream over a reliable-connected queue pair.
@@ -152,7 +215,7 @@ private:
 /// word with an RDMA write after each quarter of its ring, and the sender
 /// waits for room. Writes and sends complete on the send queue, which the
 /// sending and the receiving thread share under `post_mutex_`.
-class RdmaLink final : public TpLink {
+class RdmaLink final {
 public:
   static constexpr std::uint32_t kSendSlots = 16;
   static constexpr std::uint32_t kCreditSlots = 16;
@@ -162,7 +225,7 @@ public:
   RdmaLink(net::Socket watch, std::chrono::milliseconds send_timeout)
       : watch_(watch), send_timeout_(send_timeout) {}
 
-  ~RdmaLink() override {
+  ~RdmaLink() {
     Shutdown();
     // The queue pair goes before the memory it may still touch.
     queue_.reset();
@@ -236,7 +299,7 @@ public:
     return queue_->Connect(remote, error);
   }
 
-  bool Send(std::span<const std::uint8_t> bytes, std::string* error) override {
+  bool Send(std::span<const std::uint8_t> bytes, std::string* error) {
     const auto deadline = Clock::now() + send_timeout_;
     while (!bytes.empty()) {
       const std::size_t chunk = std::min<std::size_t>(
@@ -288,7 +351,7 @@ public:
     return true;
   }
 
-  bool Receive(std::span<std::uint8_t> bytes, std::string* error) override {
+  bool Receive(std::span<std::uint8_t> bytes, std::string* error) {
     while (!bytes.empty()) {
       if (current_ == nullptr && !NextBuffer(error)) {
         return false;
@@ -309,11 +372,11 @@ public:
     return true;
   }
 
-  void SetReceiveTimeout(std::chrono::milliseconds timeout) override {
+  void SetReceiveTimeout(std::chrono::milliseconds timeout) {
     receive_timeout_ = timeout;
   }
 
-  void Shutdown() noexcept override {
+  void Shutdown() noexcept {
     if (!shut_.exchange(true, std::memory_order_acq_rel)) {
       if (queue_) {
         queue_->Interrupt();
@@ -323,7 +386,7 @@ public:
   }
 
   /// Destroying the queue pair drops sends the peer has not acknowledged.
-  bool Drain(std::chrono::milliseconds timeout) noexcept override {
+  bool Drain(std::chrono::milliseconds timeout) noexcept {
     const auto deadline = Clock::now() + timeout;
     while (intact() && !shut_.load(std::memory_order_acquire)) {
       {
@@ -343,8 +406,8 @@ public:
     return false;
   }
 
-  net::Socket watch_socket() const noexcept override { return watch_; }
-  bool intact() const noexcept override {
+  net::Socket watch_socket() const noexcept { return watch_; }
+  bool intact() const noexcept {
     return !broken_.load(std::memory_order_acquire);
   }
 
@@ -514,254 +577,198 @@ private:
   std::uint64_t consumed_{0}, reported_{0};
 };
 
-/// The bootstrap connection while the ranks prove the token: raw bytes, all
-/// of them by `deadline`. The socket timeout is re-armed to the time left
-/// before every call, so a peer that trickles bytes cannot stretch it.
-struct RawIo {
-  net::Socket socket;
-  Clock::time_point deadline;
-  /// The last failure was the deadline passing (not a refusal).
-  bool timed_out{false};
-  /// Rank 1: rank 0's hello arrived, so rank 0 is working on this
-  /// connection and a new one would race it.
-  bool answered{false};
-  /// Rank 1: how far the deadline may move once rank 0 answered.
-  Clock::time_point cap{Clock::time_point::min()};
+GufoTpForeignLink Describe(RdmaLink* link) noexcept {
+  return GufoTpForeignLink{
+      .context = link,
+      .connect = [](void* context, const GufoTpLinkInfo* peer,
+                    GufoTpSink error) noexcept -> int {
+        return Reported(0, error, [&](std::string* message) {
+          return static_cast<RdmaLink*>(context)->Connect(*peer, message) ? 1
+                                                                          : 0;
+        });
+      },
+      .send = [](void* context, const std::uint8_t* data, std::size_t len,
+                 GufoTpSink error) noexcept -> int {
+        return Reported(0, error, [&](std::string* message) {
+          return static_cast<RdmaLink*>(context)->Send({data, len}, message)
+                     ? 1
+                     : 0;
+        });
+      },
+      .receive = [](void* context, std::uint8_t* data, std::size_t len,
+                    GufoTpSink error) noexcept -> int {
+        return Reported(0, error, [&](std::string* message) {
+          return static_cast<RdmaLink*>(context)->Receive({data, len}, message)
+                     ? 1
+                     : 0;
+        });
+      },
+      .set_receive_timeout =
+          [](void* context, std::int64_t milliseconds) noexcept {
+            static_cast<RdmaLink*>(context)->SetReceiveTimeout(
+                std::chrono::milliseconds(milliseconds));
+          },
+      .shut_down =
+          [](void* context) noexcept {
+            static_cast<RdmaLink*>(context)->Shutdown();
+          },
+      .drain = [](void* context, std::int64_t milliseconds) noexcept -> int {
+        return static_cast<RdmaLink*>(context)->Drain(
+                   std::chrono::milliseconds(milliseconds))
+                   ? 1
+                   : 0;
+      },
+      .intact = [](void* context) noexcept -> int {
+        return static_cast<RdmaLink*>(context)->intact() ? 1 : 0;
+      },
+      .free =
+          [](void* context) noexcept {
+            delete static_cast<RdmaLink*>(context);
+          },
+      .watch_socket = ToRust(link->watch_socket()),
+  };
+}
 
-  bool Arm(std::string* error) {
-    const auto left =
-        std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
-    if (left.count() <= 0) {
-      timed_out = true;
-      SetError(error, "TP peer did not answer in time");
-      return false;
-    }
-    (void)net::SetSocketTimeouts(socket, Milliseconds(left));
-    return true;
+GufoTpTransport Transport(const TpLinkOptions& options) noexcept {
+  return {.rdma = options.transport == TpTransport::kRdma ? std::uint8_t{1}
+                                                          : std::uint8_t{0},
+          .has_device =
+              options.rdma_device.empty() ? std::uint8_t{0} : std::uint8_t{1}};
+}
+
+GufoTpPairOptions Describe(const TpLinkOptions& options) noexcept {
+  return {.bind_address = Lend(options.bind_address),
+          .host = Lend(options.host),
+          .token = Lend(options.token),
+          .pair_timeout = options.pair_timeout.count(),
+          .proof_timeout = options.proof_timeout.count(),
+          .send_timeout = options.send_timeout.count(),
+          .port = options.port,
+          .transport = Transport(options)};
+}
+
+/// One pairing's hooks. `settle` may throw: that crosses Rust as a failure.
+struct PairHooks {
+  /// `settle` may change its transport and `rdma_*` fields.
+  TpLinkOptions options;
+  core::ffi::CallbackFailure failure;
+
+  GufoTpHooks Describe() noexcept {
+    return {.context = this,
+            .settle = options.settle ? &Settle : nullptr,
+            .prepare_rdma = &PrepareRdma};
   }
 
-  bool Send(std::span<const std::uint8_t> bytes, std::string* error) {
-    while (!bytes.empty()) {
-      if (!Arm(error)) {
-        return false;
+  static int Settle(void* context, GufoTpLink* link, GufoTpSealer* sealer,
+                    GufoTpOpener* opener, GufoTpTransport* transport,
+                    GufoTpSink error) noexcept {
+    return core::ffi::Call<PairHooks>(context, 0, [&](PairHooks& state) {
+      struct Lent {
+        TpSession session;
+        ~Lent() {
+          GufoTpSealer* lent_sealer = nullptr;
+          GufoTpOpener* lent_opener = nullptr;
+          session.Release(&lent_sealer, &lent_opener);
+        }
+      } lent{TpSession(sealer, opener)};
+      TpLink proven(link, /*owned=*/false);
+      std::string message;
+      if (!state.options.settle(proven, lent.session, state.options,
+                                &message)) {
+        Tell(error, message);
+        return 0;
       }
-      const auto sent = net::SendNoSignal(socket, bytes.data(), bytes.size());
-      if (sent > 0) {
-        bytes = bytes.subspan(static_cast<std::size_t>(sent));
-      } else if (const auto failure = net::LastSocketFailure();
-                 !(sent < 0 && failure == net::SocketFailure::kInterrupted)) {
-        timed_out = sent < 0 && failure == net::SocketFailure::kTimedOut;
-        SetError(error, timed_out
-                            ? std::string("TP peer did not answer in time")
-                            : net::SocketErrorText("TP send"));
-        return false;
-      }
-    }
-    return true;
+      *transport = Transport(state.options);
+      return 1;
+    });
   }
 
-  bool Receive(std::span<std::uint8_t> bytes, std::string* error) {
-    while (!bytes.empty()) {
-      if (!Arm(error)) {
-        return false;
-      }
-      const auto received = net::Receive(socket, bytes.data(), bytes.size());
-      if (received > 0) {
-        bytes = bytes.subspan(static_cast<std::size_t>(received));
-      } else if (received == 0) {
-        SetError(error, "TP peer closed the connection");
-        return false;
-      } else if (const auto failure = net::LastSocketFailure();
-                 failure != net::SocketFailure::kInterrupted) {
-        timed_out = failure == net::SocketFailure::kTimedOut;
-        SetError(error, timed_out
-                            ? std::string("TP peer did not answer in time")
-                            : net::SocketErrorText("TP receive"));
-        return false;
-      }
+  static int PrepareRdma(void* context, std::int64_t socket,
+                         GufoTpLinkInfo* local, GufoTpForeignLink* link,
+                         GufoTpSink error) noexcept {
+    auto& options = static_cast<PairHooks*>(context)->options;
+    auto* made =
+        new (std::nothrow) RdmaLink(FromRust(socket), options.send_timeout);
+    if (made == nullptr) {
+      net::CloseSocket(FromRust(socket));
+      Tell(error, "TP connection ran out of memory");
+      return 0;
     }
-    return true;
+    std::unique_ptr<RdmaLink> owner(made);
+    return Reported(0, error, [&](std::string* message) {
+      if (!owner->Prepare(options, local, message)) {
+        return 0;
+      }
+      *link = gufo::server::Describe(owner.release());
+      return 1;
+    });
   }
 };
 
-/// What every rank checks before it touches the network.
-bool CheckOptions(const TpLinkOptions& options, std::string* error) {
-  if (options.token.size() < GUFO_TP_MIN_TOKEN_BYTES ||
-      options.token.size() > GUFO_TP_MAX_TOKEN_BYTES) {
-    SetError(error, "TP token must be " +
-                        std::to_string(GUFO_TP_MIN_TOKEN_BYTES) + " to " +
-                        std::to_string(GUFO_TP_MAX_TOKEN_BYTES) +
-                        " bytes, not " + std::to_string(options.token.size()));
-    return false;
-  }
-  if (options.transport == TpTransport::kRdma && options.rdma_device.empty()) {
-    SetError(error, "TP RDMA transport needs a device");
-    return false;
-  }
-  return true;
-}
-
-struct Handshake {
-  GufoTpHandshake* handle{nullptr};
-  ~Handshake() { gufo_tp_handshake_free(handle); }
-};
-
-bool Check(GufoTpStatus status, const std::string& message, const char* what,
-           std::string* error) {
-  if (status == GUFO_TP_OK) {
-    return true;
-  }
-  SetError(error, std::string(what) + ": " + TpStatusText(status, message));
-  return false;
-}
-
-/// Proves the token in both directions over `socket`; rank 0 answers only a
-/// peer that proved it first.
-bool Prove(TpChannelId channel, std::uint8_t rank, RawIo& io,
-           const TpLinkOptions& options, TpSession* session,
-           std::string* error) {
-  std::array<std::uint8_t, GUFO_TP_NONCE_BYTES> nonce{};
-  if (!platform::FillRandomBytes(nonce)) {
-    SetError(error, "TP nonce generation failed");
-    return false;
-  }
-  std::string message;
-  Handshake handshake{gufo_tp_handshake_new(
-      channel, rank,
-      reinterpret_cast<const std::uint8_t*>(options.token.data()),
-      options.token.size(), nonce.data(), TpErrorSink(&message))};
-  if (handshake.handle == nullptr) {
-    SetError(error, message.empty() ? "TP handshake setup failed" : message);
-    return false;
-  }
-  std::array<std::uint8_t, GUFO_TP_HELLO_BYTES> hello{}, peer_hello{};
-  std::array<std::uint8_t, GUFO_TP_PROOF_BYTES> proof{};
-  (void)gufo_tp_handshake_hello(handshake.handle, hello.data());
-  const auto check_peer_hello = [&] {
-    return Check(
-        gufo_tp_handshake_peer_hello(handshake.handle, peer_hello.data(),
-                                     peer_hello.size(), TpErrorSink(&message)),
-        message, "TP pairing", error);
-  };
-  if (rank == 1) {
-    if (!io.Send(hello, error) || !io.Receive(peer_hello, error)) {
-      return false;
-    }
-    io.answered = true;
-    // Rank 0 now gives this connection its proof timeout; rank 1 does too,
-    // however long it waited to be accepted.
-    io.deadline = std::max(
-        io.deadline, std::min(Clock::now() + options.proof_timeout, io.cap));
-    if (!check_peer_hello() ||
-        !Check(gufo_tp_handshake_proof(handshake.handle, proof.data(),
-                                       TpErrorSink(&message)),
-               message, "TP pairing", error) ||
-        !io.Send(proof, error)) {
-      return false;
-    }
-    std::string closed;
-    if (!io.Receive(proof, &closed)) {
-      SetError(error, io.timed_out
-                          ? closed
-                          : "TP rank 0 refused this rank's token (" + closed +
-                                "): both ranks need the same token");
-      return false;
-    }
-  } else {
-    if (!io.Receive(peer_hello, error) || !check_peer_hello() ||
-        !io.Send(hello, error) || !io.Receive(proof, error)) {
-      return false;
-    }
-  }
-  if (!Check(gufo_tp_handshake_check_proof(handshake.handle, proof.data(),
-                                           proof.size(), TpErrorSink(&message)),
-             message, "TP pairing", error)) {
-    return false;
-  }
-  if (rank == 0 &&
-      (!Check(gufo_tp_handshake_proof(handshake.handle, proof.data(),
-                                      TpErrorSink(&message)),
-              message, "TP pairing", error) ||
-       !io.Send(proof, error))) {
-    return false;
-  }
-  GufoTpSealer* sealer = nullptr;
-  GufoTpOpener* opener = nullptr;
-  if (!Check(gufo_tp_handshake_finish(handshake.handle, &sealer, &opener,
-                                      TpErrorSink(&message)),
-             message, "TP pairing", error)) {
-    return false;
-  }
-  *session = TpSession(sealer, opener);
-  return true;
-}
-
-/// Moves a proven connection onto its transport, once `settle` (when set)
-/// had its say over it. Owns `socket` from the call on, and has closed it
-/// when it returns false.
-bool Establish(std::uint8_t rank, net::Socket socket,
-               const TpLinkOptions& given, TpPairing* pairing,
-               std::string* error) {
-  TpLinkOptions options = given;
-  if (options.settle) {
-    TcpLink proven(socket, options.proof_timeout, /*owned=*/false);
-    proven.SetReceiveTimeout(options.proof_timeout);
-    if (!options.settle(proven, pairing->session, options, error) ||
-        !CheckOptions(options, error)) {
-      net::CloseSocket(socket);
-      return false;
-    }
-  }
-  if (options.transport == TpTransport::kTcp) {
-    pairing->link = std::make_unique<TcpLink>(socket, options.send_timeout);
-    return true;
-  }
-  auto link = std::make_unique<RdmaLink>(socket, options.send_timeout);
-  GufoTpLinkInfo local{};
-  if (!link->Prepare(options, &local, error)) {
-    return false;
-  }
-  // Each rank describes its receive queue over the proven TCP connection,
-  // under the session's frame keys, then both connect their queue pairs and
-  // meet once more over TCP so neither sends before the other can receive.
-  TcpLink bootstrap(socket, options.proof_timeout, /*owned=*/false);
-  bootstrap.SetReceiveTimeout(options.proof_timeout);
-  TpFramer framer(bootstrap, pairing->session);
-  GufoTpLinkInfo peer{};
-  std::uint64_t sequence = 0;
-  std::vector<std::uint8_t> body;
-  std::string message;
-  const auto send = [&] {
-    return framer.Send(
-        [&](GufoTpSink frame, GufoTpSink sink) {
-          return gufo_tp_seal_link(pairing->session.sealer(), &local, frame,
-                                   sink);
-        },
-        error);
-  };
-  const auto receive = [&] {
-    return framer.Receive(GUFO_TP_FRAME_LINK, &sequence, &body, error) &&
-           Check(gufo_tp_open_link(pairing->session.opener(), body.data(),
-                                   body.size(), &peer, TpErrorSink(&message)),
-                 message, "TP RDMA link", error);
-  };
-  bool ok = rank == 0 ? receive() && send() : send() && receive();
-  if (!ok && error != nullptr) {
-    *error += " (RDMA link setup)";
-  }
-  ok = ok && link->Connect(peer, error);
-  std::array<std::uint8_t, 1> ready{1};
-  RawIo io{socket, Clock::now() + options.proof_timeout};
-  ok = ok && io.Send(ready, error) && io.Receive(ready, error);
-  // The link owns the socket from here on, also when it failed.
+/// Runs gufo_tp_accept or gufo_tp_connect and takes over its handles.
+template<class F>
+bool Pair(const TpLinkOptions& options, TpPairing* pairing, std::string* error,
+          F&& call) {
+  PairHooks hooks{.options = options, .failure = {}};
+  const GufoTpPairOptions described = Describe(options);
+  GufoTpPairing paired{};
+  const bool ok = Succeeds(error, [&](GufoTpSink sink) {
+    return call(described, hooks.Describe(), &paired, sink);
+  });
+  hooks.failure.Rethrow();
   if (!ok) {
     return false;
   }
-  pairing->link = std::move(link);
+  pairing->session = TpSession(paired.sealer, paired.opener);
+  pairing->port = paired.port;
+  pairing->link = std::make_unique<TpLink>(paired.link);
   return true;
 }
 
 }  // namespace
+
+TpLink::~TpLink() {
+  if (owned_) {
+    gufo_tp_link_free(handle_);
+  }
+}
+
+bool TpLink::Send(std::span<const std::uint8_t> bytes, std::string* error) {
+  return Succeeds(error, [&](GufoTpSink sink) {
+    return gufo_tp_link_send(handle_, bytes.data(), bytes.size(), sink);
+  });
+}
+
+bool TpLink::Receive(std::span<std::uint8_t> bytes, std::string* error) {
+  return Succeeds(error, [&](GufoTpSink sink) {
+    return gufo_tp_link_receive(handle_, bytes.data(), bytes.size(), sink);
+  });
+}
+
+void TpLink::SetReceiveTimeout(std::chrono::milliseconds timeout) {
+  gufo_tp_link_set_receive_timeout(handle_, timeout.count());
+}
+
+void TpLink::Shutdown() noexcept {
+  gufo_tp_link_shut_down(handle_);
+}
+
+bool TpLink::Drain(std::chrono::milliseconds timeout) noexcept {
+  return gufo_tp_link_drain(handle_, timeout.count()) != 0;
+}
+
+net::Socket TpLink::watch_socket() const noexcept {
+  return FromRust(gufo_tp_link_watch_socket(handle_));
+}
+
+bool TpLink::intact() const noexcept {
+  return gufo_tp_link_intact(handle_) != 0;
+}
+
+GufoTpLink* TpLink::Release() noexcept {
+  owned_ = false;
+  return std::exchange(handle_, nullptr);
+}
 
 TpSession::TpSession(GufoTpSealer* sealer, GufoTpOpener* opener) noexcept
     : sealer_(sealer), opener_(opener) {}
@@ -808,14 +815,13 @@ std::string TpStatusText(int status, const std::string& message) {
 }
 
 net::Socket TpBind(const TpLinkOptions& options, std::string* error) {
-  if (!CheckOptions(options, error)) {
-    return net::kInvalidSocket;
-  }
-  if (options.bind_address.empty()) {
-    SetError(error, "TP rank 0 needs an address to listen on");
-    return net::kInvalidSocket;
-  }
-  return net::ListenTcp(options.bind_address, options.port, 8, error);
+  const GufoTpPairOptions described = Describe(options);
+  std::int64_t listener = -1;
+  (void)Succeeds(error, [&](GufoTpSink sink) {
+    listener = gufo_tp_bind(&kNet, &described, sink);
+    return listener == -1 ? 0 : 1;
+  });
+  return FromRust(listener);
 }
 
 bool TpListen(TpChannelId channel, const TpLinkOptions& options,
@@ -828,98 +834,22 @@ bool TpListen(TpChannelId channel, const TpLinkOptions& options,
 bool TpAccept(TpChannelId channel, net::Socket listener,
               const TpLinkOptions& options, TpPairing* pairing,
               std::string* error) {
-  struct Closer {
-    net::Socket socket;
-    ~Closer() { net::CloseSocket(socket); }
-  } closer{listener};
-  pairing->port = net::LocalPort(listener);
-  const auto deadline = Clock::now() + options.pair_timeout;
-  std::string last_refusal;
-  for (;;) {
-    const auto left =
-        std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
-    if (left.count() <= 0) {
-      SetError(error,
-               "TP rank 1 did not pair within the timeout" +
-                   (last_refusal.empty()
-                        ? std::string()
-                        : " (last refused connection: " + last_refusal + ")"));
-      return false;
-    }
-    const auto ready = net::WaitReadable(listener, Milliseconds(left));
-    if (ready == net::WaitResult::kTimeout) {
-      continue;
-    }
-    if (ready == net::WaitResult::kError) {
-      SetError(error, net::SocketErrorText("TP accept"));
-      return false;
-    }
-    const net::Socket socket = net::AcceptConnection(listener);
-    if (socket == net::kInvalidSocket) {
-      // Reset before it was accepted, or out of descriptors: the latter
-      // keeps the listener readable, so pause instead of spinning.
-      std::this_thread::sleep_for(std::chrono::milliseconds(10));
-      continue;
-    }
-    Configure(socket);
-    // A connection that does not prove the token in time is dropped; the
-    // next one gets its own chance. The whole proof shares one deadline.
-    RawIo io{socket, std::min(Clock::now() + options.proof_timeout, deadline)};
-    std::string refusal;
-    if (!Prove(channel, 0, io, options, &pairing->session, &refusal)) {
-      Logger::Warn("tp", "event=tp_pairing_refused reason=\"" + refusal + "\"");
-      last_refusal = refusal;
-      net::CloseSocket(socket);
-      continue;
-    }
-    if (!Establish(0, socket, options, pairing, error)) {
-      return false;
-    }
-    return true;
-  }
+  return Pair(options, pairing, error,
+              [&](const GufoTpPairOptions& described, GufoTpHooks hooks,
+                  GufoTpPairing* paired, GufoTpSink sink) {
+                return gufo_tp_accept(&kNet, &described, hooks, channel,
+                                      ToRust(listener), paired, sink);
+              });
 }
 
 bool TpConnect(TpChannelId channel, const TpLinkOptions& options,
                TpPairing* pairing, std::string* error) {
-  if (!CheckOptions(options, error)) {
-    return false;
-  }
-  if (options.host.empty()) {
-    SetError(error, "TP rank 1 needs rank 0's address");
-    return false;
-  }
-  const auto deadline = Clock::now() + options.pair_timeout;
-  for (;;) {
-    net::Socket socket = net::kInvalidSocket;
-    for (;;) {
-      std::string failure;
-      socket = net::ConnectTcp(options.host, options.port, 1000, &failure);
-      if (socket != net::kInvalidSocket) {
-        break;
-      }
-      if (Clock::now() >= deadline) {
-        SetError(error, "TP rank 0 is not reachable: " + failure);
-        return false;
-      }
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-    Configure(socket);
-    // Rank 0 proves one connection at a time, each for up to proof_timeout,
-    // so this one may wait behind strangers; when rank 0 has not started on
-    // it in time, connect again until the pairing deadline. Once rank 0
-    // answered, a timeout or a refused token fails at once.
-    RawIo io{socket,
-             std::min(Clock::now() + options.proof_timeout * 3, deadline)};
-    io.cap = deadline;
-    if (!Prove(channel, 1, io, options, &pairing->session, error)) {
-      net::CloseSocket(socket);
-      if (io.timed_out && !io.answered && Clock::now() < deadline) {
-        continue;
-      }
-      return false;
-    }
-    return Establish(1, socket, options, pairing, error);
-  }
+  return Pair(options, pairing, error,
+              [&](const GufoTpPairOptions& described, GufoTpHooks hooks,
+                  GufoTpPairing* paired, GufoTpSink sink) {
+                return gufo_tp_connect(&kNet, &described, hooks, channel,
+                                       paired, sink);
+              });
 }
 
 GufoTpSink TpFramer::FrameSink(Sink* sink) noexcept {

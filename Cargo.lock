@@ -629,6 +629,7 @@ dependencies = [
  "gufo-speech-request",
  "gufo-text-launch",
  "gufo-tokenizer-json",
+ "gufo-tp-pair",
  "gufo-tp-wire",
  "gufo-video-jobs",
  "gufo-video-request",
@@ -683,6 +684,14 @@ version = "0.0.0"
 dependencies = [
  "gufo-ffi",
  "gufo-json",
+]
+
+[[package]]
+name = "gufo-tp-pair"
+version = "0.0.0"
+dependencies = [
+ "gufo-ffi",
+ "gufo-tp-wire",
 ]
 
 [[package]]

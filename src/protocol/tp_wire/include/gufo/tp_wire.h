@@ -10,7 +10,7 @@ extern "C" {
 
 /* The C interface of the Rust TP=2 wire protocol: the token handshake, the
    authenticated frames of a paired channel, and the codecs of what they
-   carry. src/serving/text/tp_control.cpp and tp_bulk.cpp move the bytes.
+   carry. src/serving/text/tp_pair and tp_control.cpp move the bytes.
 
    Pairing: each rank makes a handshake with its rank (rank 1 connects, rank 0
    listens), the channel, the shared token and a fresh nonce. Both send their

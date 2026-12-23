@@ -1,8 +1,8 @@
 //! The TP=2 wire protocol between two Gufo ranks: the token handshake, framed
 //! and authenticated messages, and the codecs of what they carry (commands,
 //! responses, each rank's configuration, bulk frames and RDMA link
-//! descriptions). Byte transports stay in C++; see include/gufo/tp_wire.h and
-//! src/serving/text/tp_control.cpp.
+//! descriptions). The connections are src/serving/text/tp_pair and, for the
+//! control channel, src/serving/text/tp_control.cpp; see include/gufo/tp_wire.h.
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
