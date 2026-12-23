@@ -31,7 +31,6 @@
 #include "src/serving/audio/cpp/audio_stream.hpp"
 #include "src/serving/audio/cpp/realtime_audio.hpp"
 #include "src/serving/audio/cpp/tts_service.hpp"
-#include "src/serving/audio/cpp/voice_activity.hpp"
 #include "tests/support/websocket_client.hpp"
 
 namespace {
@@ -270,47 +269,6 @@ std::string Pcm(double seconds, bool loud) {
     samples[i] = noise + (loud ? 0.3F * std::sin(0.11F * float(i)) : 0.0F);
   }
   return EncodePcm16(samples);
-}
-void VoiceActivityDetects() {
-  VoiceActivity vad({.threshold = 0.5, .silence_duration_ms = 300}, 24000);
-  auto samples = [](const std::string& pcm) {
-    std::vector<float> out(pcm.size() / 2);
-    for (std::size_t i = 0; i < out.size(); ++i)
-      out[i] = float(std::int16_t(std::uint16_t(
-                   static_cast<unsigned char>(pcm[2 * i]) |
-                   (static_cast<unsigned char>(pcm[2 * i + 1]) << 8)))) /
-               32768.0F;
-    return out;
-  };
-  assert(vad.Push(samples(Pcm(1.0, false))).empty());
-  const auto start = vad.Push(samples(Pcm(0.5, true)));
-  assert(start.size() == 1 && start[0].start);
-  // The first voiced frame, within one frame of the tone's onset.
-  assert(start[0].sample >= 24000 && start[0].sample <= 24000 + 480);
-  assert(vad.speaking());
-  const auto stop = vad.Push(samples(Pcm(0.5, false)));
-  assert(stop.size() == 1 && !stop[0].start);
-  assert(stop[0].sample >= 36000 + 7200 && stop[0].sample <= 36000 + 7680);
-  assert(!vad.speaking());
-  // A 60 ms click starts nothing; 140 ms of speech is too little for a turn.
-  assert(vad.Push(samples(Pcm(0.06, true) + Pcm(0.5, false))).empty());
-  const auto burst = vad.Push(samples(Pcm(0.14, true) + Pcm(0.5, false)));
-  assert(burst.size() == 2 && burst[1].voiced_ms < VoiceActivity::kMinSpeechMs);
-  // While the reply plays, quiet speech (its echo) starts no turn; loud
-  // speech does.
-  vad.Guard(true);
-  std::vector<float> quiet(12000);
-  for (std::size_t i = 0; i < quiet.size(); ++i)
-    quiet[i] = 0.01F * std::sin(0.11F * float(i));
-  assert(vad.Push(quiet).empty());
-  assert(vad.Push(samples(Pcm(0.3, true))).size() == 1);
-  // Steady loud noise is the floor, not speech.
-  VoiceActivity steady({}, 24000);
-  bool started = false;
-  for (int i = 0; i < 20; ++i)
-    for (const auto& event : steady.Push(samples(Pcm(0.25, true))))
-      started = started || (event.start && event.sample > 24000 * 4);
-  assert(!started);
 }
 // Live transcription and spoken conversations of a model that hears and
 // speaks, against fake streams.
@@ -2467,7 +2425,6 @@ void LiveTextStreams() {
 int main() {
   ListeningClientIsNotIdle();
   WebSocketHoldsConnectionSlot();
-  VoiceActivityDetects();
   std::atomic<int> tts_calls{0}, asr_calls{0};
   std::atomic<bool> entered{false}, cancelled{false};
   auto tts = std::make_shared<TtsService>(TtsServiceOptions{

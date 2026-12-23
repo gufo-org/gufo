@@ -8,14 +8,13 @@
 #include <string>
 #include <string_view>
 #include <utility>
-#include <vector>
 
 #include "src/platform/ffi/cpp/rust_callback.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/serving/api/websocket_upgrade.hpp"
 #include "src/serving/audio/cpp/asr_service.hpp"
-#include "src/serving/audio/cpp/audio_buffer.hpp"
 #include "src/serving/audio/cpp/audio_websocket.hpp"
+#include "src/serving/audio/cpp/clip_transcription.hpp"
 #include "src/serving/audio/cpp/socket_callback.hpp"
 
 namespace gufo::server {
@@ -36,10 +35,6 @@ struct Host {
 
 Host& Of(void* context) {
   return *static_cast<Host*>(context);
-}
-
-std::optional<std::string> Language(GufoServeBytes language) {
-  return language.len == 0 ? std::nullopt : std::optional(SocketText(language));
 }
 
 LiveTranscription& Live(void* live) {
@@ -75,30 +70,19 @@ GufoAudioTranscriber Transcriber(Host* host) {
       .transcribe =
           [](void* context, const GufoAudioClip* clip, std::size_t* chunks,
              const GufoAudioSink* sink) noexcept {
-            return Run(
-                context, sink,
-                [&](Host& host, auto on_text,
-                    std::string* error) -> std::optional<std::string> {
-                  const std::span samples(clip->samples, clip->sample_count);
-                  const auto rate = host.service.input_sample_rate();
-                  std::vector<std::byte> wav;
-                  if (rate != 16000)
-                    wav = EncodeMonoFloatWav(samples, rate);
-                  ext::TranscriptionResult result;
-                  const bool ok = host.service.Transcribe(
-                      {.wav = wav,
-                       .context = SocketText(clip->prompt),
-                       .language = Language(clip->language),
-                       .max_new_tokens = host.service.default_new_tokens(),
-                       .pcm16k =
-                           rate == 16000 ? samples : std::span<const float>(),
-                       .on_text = on_text},
-                      host.Cancelled(), &result, error);
-                  *chunks = result.chunks;
-                  if (!ok)
-                    return std::nullopt;
-                  return std::move(result.text);
-                });
+            return Run(context, sink,
+                       [&](Host& host, auto on_text,
+                           std::string* error) -> std::optional<std::string> {
+                         ext::TranscriptionResult result;
+                         const bool ok = TranscribeClip(
+                             host.service, *clip,
+                             host.service.default_new_tokens(), on_text,
+                             host.Cancelled(), &result, error);
+                         *chunks = result.chunks;
+                         if (!ok)
+                           return std::nullopt;
+                         return std::move(result.text);
+                       });
           },
       .live_open =
           [](void* context, std::uint32_t rate, GufoServeBytes language,
@@ -109,7 +93,7 @@ GufoAudioTranscriber Transcriber(Host* host) {
                          *live = host.service
                                      .CreateLiveTranscription(
                                          {.rate = rate,
-                                          .language = Language(language),
+                                          .language = ClipLanguage(language),
                                           .is_cancelled = host.Cancelled()},
                                          error)
                                      .release();

@@ -26,6 +26,7 @@ mod text_queue;
 mod transcription;
 mod transcription_socket;
 pub mod voice_activity;
+mod voice_socket;
 mod voices;
 
 pub use gate::{Gate, Refusal, Turn};

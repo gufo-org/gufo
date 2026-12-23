@@ -521,7 +521,6 @@ name = "gufo-realtime-voice"
 version = "0.0.0"
 dependencies = [
  "gufo-base64",
- "gufo-ffi",
  "gufo-json",
 ]
 

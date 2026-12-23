@@ -15,8 +15,8 @@ Most crates have no C++ facade: serving calls their C ABI and builds its own
 types (`serving/text/chat_request.*` over `chat_request`, `serving/api/openai_chat.cpp`
 over `chat_response`). `websocket/cpp/` wraps a session and the handshake key;
 the HTTP upgrade itself is `serving/api/websocket_upgrade.*`. `speech_stream/` and
-the transcription session of `realtime_voice/` have no C ABI: the Rust sessions in
-`serving/audio/src/` use them directly.
+`realtime_voice/` have no C ABI: the Rust sessions in `serving/audio/src/` use them
+directly.
 
 ## Boundaries
 

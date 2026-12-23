@@ -1,17 +1,4 @@
-// A self-contained browser client of the realtime conversation WebSocket:
-// microphone capture (with the browser's echo cancellation and noise
-// suppression), hands-free turns detected by the server or push to talk,
-// streamed reply speech and transcript, interruption (cancel and truncate to
-// what was heard), typed messages and function tools.
-#include <string_view>
-
-#include "src/serving/audio/cpp/audio_websocket.hpp"
-
-namespace gufo::server {
-
-std::string_view VoicePage() {
-  // Raw literals in pieces under MSVC's 16 KiB limit per literal.
-  return R"html(<!doctype html>
+<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -88,8 +75,7 @@ microphone open while the reply plays, so I can talk over it</label>
 <form id="typed"><input id="text" placeholder="Type a message" disabled>
 <button id="send" disabled>Send</button></form>
 </main>
-)html"
-         R"html(<script>
+<script>
 "use strict";
 const $ = (id) => document.getElementById(id);
 const RATE = 24000;
@@ -197,8 +183,7 @@ function interrupt(cancel = true) {
   play = { item: null, start: 0, end: 0, sources: [] };
 }
 
-)html"
-         R"html(function session() {
+function session() {
   let tools = [];
   const text = $("tools").value.trim();
   if (text) {
@@ -344,7 +329,3 @@ $("typed").onsubmit = (f) => {
 </script>
 </body>
 </html>
-)html";
-}
-
-}  // namespace gufo::server

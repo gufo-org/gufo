@@ -6,7 +6,7 @@ use crate::request::{Outcome, Raised, Report, Request};
 use crate::resample::resample;
 use crate::synthesis::{Conditioning, Mode, Synthesis, SynthesisRunner, Variant};
 use crate::transcription::{Limits, Transcription, TranscriptionRunner};
-use crate::voice_activity::{Event, EventKind, VoiceActivity};
+use crate::voice_activity::{Event, EventKind, MINIMUM_SPEECH_MS, VoiceActivity};
 use crate::voices::{Named, Voice, VoiceSpecs};
 use gufo_serve_host::{Exit, LaunchHost, OpenFailure, ServedNames};
 use std::cell::{Cell, RefCell};
@@ -655,4 +655,55 @@ fn speech_starts_and_stops_with_its_level() {
         assert_eq!(detector.push(&echo).is_empty(), guarded);
         assert_eq!(detector.speaking(), !guarded);
     }
+}
+
+/// Faint noise for `seconds`, with a loud tone in it or not.
+fn sound(seconds: f64, loud: bool) -> Vec<f32> {
+    let mut state = 1u32;
+    (0..(seconds * 24_000.0) as usize)
+        .map(|i| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let noise = ((state >> 8) as f32 / (1 << 24) as f32 - 0.5) * 0.002;
+            noise + if loud { 0.3 * (0.11 * i as f32).sin() } else { 0.0 }
+        })
+        .collect()
+}
+
+#[test]
+fn a_turn_starts_with_speech_and_ends_after_silence() {
+    let mut detector = VoiceActivity::new(0.5, 300, 24_000);
+    assert!(detector.push(&sound(1.0, false)).is_empty());
+    let start = detector.push(&sound(0.5, true));
+    assert_eq!(start.len(), 1);
+    assert_eq!(start[0].kind, EventKind::Started);
+    // The first voiced frame, within one frame of the tone's onset.
+    assert!((24_000..=24_480).contains(&start[0].sample));
+    assert!(detector.speaking());
+    let stop = detector.push(&sound(0.5, false));
+    assert_eq!(stop.len(), 1);
+    assert!(matches!(stop[0].kind, EventKind::Stopped { voiced_ms } if voiced_ms >= 400));
+    assert!((43_200..=43_680).contains(&stop[0].sample));
+    assert!(!detector.speaking());
+    // A 60 ms click starts nothing; 140 ms of speech is too little for a turn.
+    assert!(detector.push(&[sound(0.06, true), sound(0.5, false)].concat()).is_empty());
+    let burst = detector.push(&[sound(0.14, true), sound(0.5, false)].concat());
+    assert_eq!(burst.len(), 2);
+    assert!(matches!(burst[1].kind,
+        EventKind::Stopped { voiced_ms } if voiced_ms < MINIMUM_SPEECH_MS));
+    // While the reply plays, quiet speech (its echo) starts no turn; loud
+    // speech does.
+    detector.guard(true);
+    let quiet: Vec<f32> = (0..12_000).map(|i| 0.01 * (0.11 * i as f32).sin()).collect();
+    assert!(detector.push(&quiet).is_empty());
+    assert_eq!(detector.push(&sound(0.3, true)).len(), 1);
+}
+
+#[test]
+fn steady_loud_noise_is_no_speech() {
+    let mut detector = VoiceActivity::new(0.5, 500, 24_000);
+    let late: Vec<Event> = (0..20)
+        .flat_map(|_| detector.push(&sound(0.25, true)))
+        .filter(|event| event.kind == EventKind::Started && event.sample > 4 * 24_000)
+        .collect();
+    assert!(late.is_empty(), "{late:?}");
 }
