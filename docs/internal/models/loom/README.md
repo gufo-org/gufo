@@ -21,7 +21,7 @@ gufo serve llm --model loom-fun/<name>
 | APIs, scheduling, which sessions step together | ✓ | |
 | Prefix cache policy (component cache) | ✓ | checkpoints and images it stores |
 | Chat rendering, tokenizer, output parsing | | package programs |
-| Tool-call parsing | Qwen XML, Hermes, Gemma 4, Inkling 2 and Mistral calls, as they stream | other formats, at the end of the response |
+| Tool-call parsing | Qwen XML, Hermes, Gemma 4, Inkling 2, Mistral and GLM calls, as they stream | other formats, at the end of the response |
 | Kernels: prefill chunks, packed decode epochs, drafted verify | | ✓ |
 | KV memory | logs it | allocates and pages it |
 | Sampling | with logits: grammars, logprobs, min-p, penalties | otherwise, on device |
@@ -190,10 +190,11 @@ Windows) when the first package opens, so Gufo runs without it otherwise.
   switch ignores it, as NemoChonk Nano's does, which always keeps the reasoning.
 - `"strict": true` on a tool the model may choose to call also needs logits, but
   isn't refused: many clients always send it. Its arguments are unconstrained.
-- Without a grammar (`EnforcesToolArguments`), Gufo's parsers keep an argument
-  that fits none of its declared types: JSON as written, other text as a string.
-  A number outside the range of a double, such as `1e400`, also becomes a
-  string. Text that isn't JSON where the call's own syntax needs it (Hermes, Gemma 4,
+- Without a grammar (`EnforcesToolArguments`), and always for GLM calls, whose
+  grammar can't enforce every schema, Gufo's parsers keep an argument that fits
+  none of its declared types: JSON as written, other text as a string. A number
+  outside the range of a double, such as `1e400`, also becomes a string. Text
+  that isn't JSON where the call's own syntax needs it (Hermes, Gemma 4,
   Inkling 2, Mistral) still loses the call, as do `1e400` in a Hermes call, an
   argument given twice with different values and, after an unclosed backtick
   quote, a Qwen call that doesn't fit its schema.

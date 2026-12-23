@@ -218,10 +218,11 @@ struct ScannedFormat {
   std::string_view id;
   std::string_view trigger;
 };
-inline constexpr std::array<ScannedFormat, 3> kScannedFormats{{
+inline constexpr std::array<ScannedFormat, 4> kScannedFormats{{
     {"gemma4", "loom-gemma4", ""},
     {"inkling2", "loom-inkling2", "<|content_invoke_tool_json|>"},
     {"mistral", "loom-mistral", ""},
+    {"glm", "loom-glm", ""},
 }};
 
 const ScannedFormat* FindScannedFormat(std::string_view call_format) {
@@ -399,7 +400,11 @@ public:
   // declared types; the calls still reach the client.
   [[nodiscard]] bool EnforcesToolArguments(
       const ext::ChatRequest& request) const override {
-    return CanConstrain(request);
+    // A grammar admits any JSON under a schema it cannot compile, such as
+    // `oneOf`. GLM's tags carry no type for the parser to go by, and its calls
+    // always reached the client whatever they held.
+    return CanConstrain(request) &&
+           !(scanned_syntax_ && scanned_syntax_->tagged);
   }
 
   // The grammar's view of the model's own tokens (see loom_dialect.hpp):

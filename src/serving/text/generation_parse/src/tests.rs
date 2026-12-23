@@ -1075,6 +1075,27 @@ fn unenforced_dialect_values_keep_the_call() {
             assert!(out.contains(&format!("final call 0 t {want}")), "{text}: {out:?}");
         }
     }
+    // An untyped null is null where the schema has both; under a grammar, and
+    // where the schema has only strings, it is text.
+    let kind = |kind: &str| {
+        let schema = format!(r#"{{"type":"object","properties":{{"v":{{"type":{kind}}}}}}}"#);
+        vec![Tool::new("t".to_owned(), schema.as_bytes()).unwrap()]
+    };
+    let declared = std::mem::take(&mut config.tools);
+    config.markup.untyped_values = true;
+    for (schema, unenforced, want) in [
+        (r#"["string","null"]"#, true, "null"),
+        (r#"["string","null"]"#, false, r#""null""#),
+        (r#""string""#, true, r#""null""#),
+    ] {
+        config.tools = kind(schema);
+        config.markup.unenforced_values = unenforced;
+        let (out, error) = check(&config, "<call:t>v:=«null»;</call>");
+        assert_eq!(error, None);
+        let want = format!(r#"{{"v":{want}}}"#);
+        assert_eq!(out[2], format!("tools {:?}", [("t", want, true)]), "{schema}");
+    }
+    config.tools = declared;
     // Under a grammar the same value still rejects the call.
     config.markup.untyped_values = false;
     config.markup.unenforced_values = false;

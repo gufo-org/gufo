@@ -60,6 +60,8 @@ fn lists(root: &Value, property: &Value, value: &Value) -> Option<bool> {
 /// With `unenforced`, no grammar held the values to the schema, so one that
 /// fits no declared type is kept as written instead of rejecting the call.
 /// Text that is no JSON value then becomes a string (`arguments_json`).
+/// An untyped `null` under a nullable string is then null, as Loom's own reader
+/// (tool_xml.c) and the Qwen parser read it.
 fn read_arguments(
     tools: &[Tool],
     name: &[u8],
@@ -77,7 +79,11 @@ fn read_arguments(
             && let Some(property) = property(properties, &argument.name)
         {
             if untyped {
-                if may_be_string(root, property) {
+                let null = unenforced
+                    && !is_string
+                    && trim(value) == b"null"
+                    && accepts(root, property, &Value::Null)?;
+                if may_be_string(root, property) && !null {
                     is_string = true;
                 } else {
                     match try_parse_json(trim(value))? {
