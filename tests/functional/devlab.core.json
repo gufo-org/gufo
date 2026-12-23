@@ -37,7 +37,10 @@
         "src/serving/*/video*",
         "src/ext/video.hpp",
         "src/serving/decision/**",
-        "src/ext/decision.hpp"
+        "src/ext/decision.hpp",
+        "src/cli/dispatch/cpp/decision_shim.cpp",
+        "src/cli/dispatch/src/serve/decision.rs",
+        "src/cli/dispatch/src/serve/video.rs"
       ],
       "owners": []
     },
@@ -49,7 +52,8 @@
         "src/serving/*/audio_websocket*",
         "tests/serving/audio/audio_websocket*",
         "tests/functional/fixtures/audio/**",
-        "src/serving/api/websocket_upgrade.*"
+        "src/serving/api/websocket_upgrade.*",
+        "src/cli/dispatch/src/serve/speech.rs"
       ],
       "owners": [
         "asr",
@@ -105,6 +109,30 @@
         "qwen3-asr-npu",
         "qwen3-tts-custom-npu"
       ]
+    },
+    {
+      "id": "service-host",
+      "priority": 20,
+      "paths": [
+        "src/serving/launch/serve_host/**"
+      ],
+      "owners": [
+        "embedding",
+        "asr",
+        "tts",
+        "image",
+        "qwen3-reranker-0.6b"
+      ]
+    },
+    {
+      "id": "planner-tests",
+      "priority": 20,
+      "paths": [
+        "tests/functional/test_devlab.py",
+        "tests/functional/test_impact.py",
+        "tests/functional/test_report.py"
+      ],
+      "owners": []
     },
     {
       "id": "shared-qwen",
@@ -215,7 +243,8 @@
         "tests/serving/text/text_model_runner_test.cpp",
         "tests/runtime/logging/trace_test.cpp",
         "tests/support/*.py",
-        "tests/support/cli_command_line.*"
+        "tests/support/cli_command_line.*",
+        "tests/support/serve_scenario.hpp"
       ],
       "owners": []
     },
@@ -234,7 +263,8 @@
         "flake.nix",
         "flake.lock",
         ".devops/**",
-        ".github/**",
+        ".github/workflows/devlab-linux.yml",
+        ".github/workflows/linux-build.yml",
         "version.txt",
         "tests/functional/devlab*",
         "tests/functional/service_phases.py",
@@ -308,7 +338,26 @@
         ".release-please-manifest.json",
         "release-please-config.json",
         "rustfmt.toml",
-        "vcpkg.json"
+        "vcpkg.json",
+        ".github/ISSUE_TEMPLATE/**",
+        ".github/actionlint.yaml",
+        ".github/dependabot.yml",
+        ".github/pull_request_template.md",
+        ".github/workflows/arch-package.yml",
+        ".github/workflows/benchmarks-website.yml",
+        ".github/workflows/caches.yml",
+        ".github/workflows/checks.yml",
+        ".github/workflows/devlab-comment.yml",
+        ".github/workflows/devlab-windows.yml",
+        ".github/workflows/docs-website.yml",
+        ".github/workflows/pr-title.yml",
+        ".github/workflows/release-please.yml",
+        ".github/workflows/release-summary.yml",
+        ".github/workflows/review-guide.yml",
+        ".github/workflows/review-guide-comment.yml",
+        ".github/workflows/warm-caches.yml",
+        ".github/workflows/windows-build.yml",
+        ".github/workflows/windows-release.yml"
       ],
       "owners": []
     },

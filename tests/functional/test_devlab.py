@@ -240,6 +240,46 @@ class PlanTest(unittest.TestCase):
                 self.assertEqual(plan['paths'][0]['rules'], ['shared-infrastructure'])
                 self.assertTrue(all(model['timing_checks'] for model in plan['models']))
 
+    def test_service_changes_select_no_llm(self):
+        llms = self.models('src/runtime/sampling/sampling.cpp')
+        shims = 'src/cli/dispatch/'
+        for path, category in [
+            ('src/serving/launch/serve_host/src/launch.rs', {'embedding', 'rerank', 'asr', 'tts', 'image'}),
+            (shims + 'src/serve/image.rs', {'image'}),
+            (shims + 'src/serve/speech.rs', {'asr', 'tts'}),
+            (shims + 'cpp/speak_shim.cpp', {'tts'}),
+            (shims + 'cpp/decision_shim.cpp', set()),
+            (shims + 'src/serve/decision.rs', set()),
+            # Only the services' hosted tests include it, no GPU test.
+            ('tests/support/serve_scenario.hpp', set()),
+            # The hosted jobs and the plan job run the planner's own tests.
+            ('tests/functional/test_devlab.py', set())]:
+            with self.subTest(path=path):
+                self.assertEqual({model['category'] for model in self.plan(path)['models']}, category)
+        # What an LLM also starts, routes or builds through keeps every model.
+        for path in ('src/serving/launch/serve_launch.cpp', 'src/serving/launch/serve_config.hpp',
+                     'src/serving/api/api_routes.cpp', 'src/formats/png/src/lib.rs', 'CMakeLists.txt', 'Cargo.toml',
+                     'Cargo.lock', 'src/platform/ffi/rust_bundle/src/lib.rs', shims + 'src/serve/mod.rs',
+                     shims + 'src/serve/text.rs', 'tests/functional/runner.py'):
+            with self.subTest(path=path):
+                self.assertLessEqual(llms, self.models(path))
+
+    def test_only_workflows_devlab_runs_select_models(self):
+        """The Linux validation workflow and the build it calls; the rest cannot change what Devlab tests."""
+        root = devlab_models.HERE.parents[1]
+        if not (root / '.github').exists():
+            self.skipTest('no .github in this source tree')
+        everything = self.models('CMakeLists.txt')
+        linux = root / '.github/workflows/devlab-linux.yml'
+        called = set(re.findall(r'uses: \./(\S+)', linux.read_text(encoding='utf-8')))
+        # Pruning runs after the build and only deletes caches.
+        used = {'.github/workflows/devlab-linux.yml'} | called - {'.github/workflows/caches.yml'}
+        self.assertIn('.github/workflows/linux-build.yml', used)
+        for file in sorted(path for path in (root / '.github').rglob('*') if path.is_file()):
+            path = file.relative_to(root).as_posix()
+            with self.subTest(path=path):
+                self.assertEqual(self.models(path), everything if path in used else set())
+
     def test_public_headers_with_code_are_not_hosted_only(self):
         # "hosted-only" takes include/gufo/ext/ because its headers forward to src/.
         root = devlab_models.HERE.parents[1]
