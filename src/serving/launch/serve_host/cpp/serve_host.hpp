@@ -30,8 +30,15 @@ using OpenServeRunner =
 
 class ServeHost {
 public:
-  ServeHost(ServeLaunchContext& context, OpenServeRunner open)
-      : context_(context), open_(std::move(open)) {}
+  /// `hardware_queues` finds the hardware queues the model's provider asks for,
+  /// 0 for the default. It runs once, right before the server options are set
+  /// up, and not after a provider option error: the first HIP call fixes the
+  /// queue count, so the provider has to be known by then.
+  ServeHost(ServeLaunchContext& context, OpenServeRunner open,
+            std::function<std::uint32_t()> hardware_queues = {})
+      : context_(context),
+        open_(std::move(open)),
+        hardware_queues_(std::move(hardware_queues)) {}
   ServeHost(const ServeHost&) = delete;
   ServeHost& operator=(const ServeHost&) = delete;
 
@@ -57,6 +64,7 @@ private:
 
   ServeLaunchContext& context_;
   OpenServeRunner open_;
+  std::function<std::uint32_t()> hardware_queues_;
   std::exception_ptr load_error_;
   std::optional<ext::ParsedOptions> provider_options_;
   std::optional<ModelLoadLog> load_log_;
