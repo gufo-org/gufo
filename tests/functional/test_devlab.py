@@ -151,14 +151,22 @@ class PlanTest(unittest.TestCase):
 
     def test_shared_qwen_covers_its_consumers(self):
         # DeepSeek has its own tokenizer and template, and no shared-Qwen profile.
-        # Qwen-Image takes the tokenizer and Qwen3-TTS the control tokens.
+        # Qwen-Image and the reranker take the tokenizer, Qwen3-TTS the control
+        # tokens; speech and music link the kernels, and no LLM the eager layer.
         text = {'flash-next-q4', 'qwen4-35b-a3b-q4', 'qwen27-q4'}
         tts = {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'}
         for path, expected in [('src/families/qwen/text/chat_template.hpp', text),
                                ('src/families/qwen/vision/encoder.hip', text),
-                               ('src/families/qwen/text/tokenizer.cpp', text | {'qwen-image-turbo'} | tts),
+                               ('src/families/qwen/draft_vocab/draft_vocab.hpp', text),
+                               ('src/families/qwen/config/qwen_config.cpp', text),
+                               ('src/families/qwen/new_library/file.cpp', text),
+                               ('src/families/qwen/kernels/gemv.hip', text | tts | {'yue2-3b'}),
+                               ('src/families/qwen/hip_common/rope.hpp', text | tts | {'yue2-3b'}),
+                               ('src/families/qwen/eager/eager_ops.hip', tts | {'qwen-image-turbo', 'yue2-3b'}),
+                               ('src/families/qwen/text/tokenizer.cpp',
+                                text | tts | {'qwen-image-turbo', 'qwen3-reranker-0.6b'}),
                                ('src/families/qwen/control_tokens/control_tokens.hpp',
-                                text | {'qwen-image-turbo'} | tts)]:
+                                text | tts | {'qwen-image-turbo', 'qwen3-reranker-0.6b'})]:
             with self.subTest(path=path):
                 self.assertEqual(self.models(path), expected)
 

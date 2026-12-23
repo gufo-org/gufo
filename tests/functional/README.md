@@ -377,7 +377,10 @@ Selections from separate paths are combined ([path rules](#path-rules)):
 | --- | --- |
 | Shared LLM behavior, cache, sampling | Every LLM: Flash-Next Q4/DFlash2, Qwen27 Q4/DFlash2; DeepSeek V4.1/DSpark on the full tier |
 | Shared Qwen chat template or vision | Flash-Next Q4/DFlash2 and Qwen27 Q4/DFlash2; DeepSeek V4.1 renders its own template, and hosted `openai_chat_test` covers the shared JSON-fallback tool parser |
-| Shared Qwen tokenizer or control tokens | Flash-Next Q4/DFlash2, Qwen27 Q4/DFlash2, the Qwen-Image representative and every TTS model |
+| Shared Qwen tokenizer or control tokens | Flash-Next Q4/DFlash2, Qwen4-35B-A3B Q4, Qwen27 Q4/DFlash2, the Qwen-Image representative, Qwen3-Reranker and every TTS model |
+| Shared Qwen kernels (`kernels/`, `hip_common/`) | Flash-Next Q4/DFlash2, Qwen4-35B-A3B Q4, Qwen27 Q4/DFlash2, every TTS model and YuE2 |
+| Eager Qwen layer (`eager/`) | The Qwen-Image representative, every TTS model and YuE2 |
+| Other shared Qwen code (`src/families/qwen/`) | Flash-Next Q4/DFlash2, Qwen4-35B-A3B Q4 and Qwen27 Q4/DFlash2 |
 | Private Qwen27, Flash-Next or DeepSeek implementation | That model |
 | Embedding, ASR or TTS code, its serving directory and its `src/ext/` contract | Every model in the category, NPU variants included |
 | Reranker code, serving and contract | Qwen3-Reranker |
@@ -403,8 +406,8 @@ contribute a union:
 | 5 | Defaults that select nothing: documentation and the `hosted-only` trees |
 | 10 | Shared code: every category, or the core GPU tests |
 | 15 | A serving directory: its categories |
-| 20 | One model or category; exceptions inside a directory |
-| 30 | Shared Qwen families and the Devlab runner itself |
+| 20 | One model or category; the Qwen family default; exceptions inside a directory |
+| 30 | Parts of the Qwen family with other users, and the Devlab runner itself |
 
 A path without a rule selects every category, so a new file is never missed.
 `tools/ci/check-devlab-rules.py` (hosted CI and `nix flake check`) then asks for

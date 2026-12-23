@@ -47,8 +47,7 @@
       "paths": [
         "src/models/qwen/hip/dflash/**",
         "src/models/qwen/hip/dflash.hpp",
-        "src/models/qwen/dflash_*",
-        "src/families/qwen/kernels/dflash_kernels.*"
+        "src/models/qwen/dflash_*"
       ],
       "priority": 20,
       "profiles": [

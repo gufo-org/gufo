@@ -917,7 +917,6 @@
       "priority": 20,
       "paths": [
         "src/models/qwen/**",
-        "src/families/qwen/**",
         "tests/families/qwen/**"
       ],
       "owners": [
@@ -1058,10 +1057,9 @@
     },
     {
       "id": "shared-qwen",
-      "priority": 30,
+      "priority": 20,
       "paths": [
-        "src/families/qwen/text/chat_template.*",
-        "src/families/qwen/vision/**"
+        "src/families/qwen/**"
       ],
       "owners": [
         "flash-next-q4",
@@ -1081,7 +1079,8 @@
         "qwen4-35b-a3b-q4",
         "qwen27-q4",
         "image",
-        "tts"
+        "tts",
+        "qwen3-reranker-0.6b"
       ]
     },
     {
@@ -1409,6 +1408,18 @@
       ]
     },
     {
+      "id": "shared-qwen-eager",
+      "priority": 30,
+      "paths": [
+        "src/families/qwen/eager/**"
+      ],
+      "owners": [
+        "image",
+        "tts",
+        "yue2-3b"
+      ]
+    },
+    {
       "id": "shared-qwen-kernels",
       "priority": 30,
       "paths": [
@@ -1416,7 +1427,11 @@
         "src/families/qwen/hip_common/**"
       ],
       "owners": [
-        "qwen27-q4"
+        "flash-next-q4",
+        "qwen4-35b-a3b-q4",
+        "qwen27-q4",
+        "tts",
+        "yue2-3b"
       ]
     },
     {

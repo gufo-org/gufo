@@ -26,7 +26,7 @@
       "id": "qwen4-35b-a3b-runtime",
       "paths": [
         "src/models/qwen4_35b_a3b/**",
-        "src/families/qwen/qwen4exp_*/**",
+        "src/families/qwen/**",
         "tests/families/qwen/qwen4exp/**"
       ],
       "priority": 10,

@@ -16,7 +16,7 @@
       "id": "flash-next-runtime",
       "paths": [
         "src/models/qwen38_flash_next/**",
-        "src/families/qwen/qwen4exp_*/**",
+        "src/families/qwen/**",
         "tests/families/qwen/qwen4exp/**"
       ],
       "priority": 10,
