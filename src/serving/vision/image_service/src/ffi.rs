@@ -19,6 +19,18 @@ pub struct GufoImageService {
     service: Service,
 }
 
+impl From<Service> for GufoImageService {
+    fn from(service: Service) -> Self {
+        Self { service }
+    }
+}
+
+impl GufoImageService {
+    pub fn service(&self) -> &Service {
+        &self.service
+    }
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GufoImageServiceStatus {

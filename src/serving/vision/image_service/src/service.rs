@@ -51,6 +51,8 @@ pub struct Service {
     names: ServedNames,
     capabilities: Option<Capabilities>,
     adapters: Vec<Adapter>,
+    /// Names and scales a request without adapters gets, in order.
+    defaults: Vec<(Vec<u8>, f32)>,
     pub(crate) gate: Gate,
 }
 
@@ -82,7 +84,14 @@ impl Service {
                 .concat(),
             );
         }
-        Ok(Self { names, capabilities, adapters: adapters.files, gate: Gate::default() })
+        let defaults = adapters.defaults.iter().map(|lora| (lora.name.to_vec(), lora.scale));
+        Ok(Self {
+            names,
+            capabilities,
+            defaults: defaults.collect(),
+            adapters: adapters.files,
+            gate: Gate::default(),
+        })
     }
 
     pub fn names(&self) -> &ServedNames {
@@ -97,6 +106,14 @@ impl Service {
     /// Requests that wait for the model or hold it.
     pub fn pending(&self) -> usize {
         self.gate.pending()
+    }
+
+    pub fn adapters(&self) -> &[Adapter] {
+        &self.adapters
+    }
+
+    pub fn default_adapters(&self) -> &[(Vec<u8>, f32)] {
+        &self.defaults
     }
 
     pub fn listings(&self) -> Vec<Listing> {

@@ -6,7 +6,7 @@ use crate::ffi::{
 };
 use crate::host::{Host, Raised, view};
 use crate::reply::Answer;
-use crate::{decision, embeddings, health, llama, models, rerank, wire};
+use crate::{decision, embeddings, health, images, llama, models, rerank, sdapi, wire};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
@@ -35,9 +35,13 @@ fn next_request() -> u64 {
 
 /// A request as a route sees it.
 pub struct Call<'a> {
+    /// As the log and `X-Request-Id` call it.
+    pub id: &'a str,
     pub method: &'a str,
     pub path: &'a str,
     pub query: &'a str,
+    /// Empty without the header.
+    pub content_type: &'a [u8],
     pub body: &'a [u8],
     pub cancel: GufoApiCancel,
 }
@@ -79,7 +83,23 @@ fn routes(host: &Host) -> Vec<Entry> {
         let paths = &["/v1/rerank", "/v1/reranking", "/rerank", "/reranking", "/v2/rerank"];
         routes.push((paths, Methods::Any, rerank::rerank));
     }
+    if host.images().is_some() {
+        routes.push((
+            &["/v1/images/generations", "/v1/images/edits"],
+            Methods::Any,
+            images::images,
+        ));
+        routes.push((&["/sdapi/v1/", "/sdapi/v1/{*route}"], Methods::Any, sdapi::sdapi));
+    }
     routes
+}
+
+/// Whether the router's `pattern` takes `path`.
+fn takes(pattern: &str, path: &str) -> bool {
+    match pattern.split_once("{*") {
+        Some((prefix, _)) => path.len() > prefix.len() && path.starts_with(prefix),
+        None => path == pattern,
+    }
 }
 
 /// Runs the Rust route of a request, if it has one.
@@ -87,7 +107,8 @@ pub fn answer_call(host: &Host, call: &Call<'_>) -> Option<Result<Answer, Raised
     routes(host)
         .into_iter()
         .find(|(paths, methods, _)| {
-            paths.contains(&call.path) && (*methods == Methods::Any || call.method == "GET")
+            paths.iter().any(|path| takes(path, call.path))
+                && (*methods == Methods::Any || call.method == "GET")
         })
         .map(|(_, _, route)| route(host, call))
 }
@@ -174,9 +195,14 @@ fn answer(
         responder.respond_buffered(answer.status, headers, Bytes::from(answer.body))
     };
     let call = Call {
+        id: &id,
         method,
         path,
         query: request.query(),
+        content_type: request
+            .headers()
+            .get(http::header::CONTENT_TYPE)
+            .map_or(b"", http::HeaderValue::as_bytes),
         body: request.body(),
         cancel: request_cancel(request),
     };

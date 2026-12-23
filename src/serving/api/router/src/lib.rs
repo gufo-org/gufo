@@ -11,13 +11,16 @@ mod embeddings;
 mod ffi;
 mod health;
 mod host;
+mod images;
 mod json;
 mod llama;
 mod memory;
 mod models;
+mod painter;
 mod reply;
 mod rerank;
 mod rerank_request;
+mod sdapi;
 mod service;
 mod wire;
 

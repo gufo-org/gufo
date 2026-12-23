@@ -9,6 +9,7 @@ use gufo_ffi::guard;
 use gufo_http_server::{
     GufoHttpBytesSink, GufoHttpHandlerFn, GufoHttpServer, GufoHttpServerConfig, GufoHttpSliceView,
 };
+use gufo_image_service::GufoImageService;
 use std::ffi::{c_int, c_void};
 use std::sync::Arc;
 
@@ -245,6 +246,140 @@ pub struct GufoApiDecisionRunner {
     >,
 }
 
+/// An image request and its images, owned by C++.
+#[repr(C)]
+pub struct GufoApiImage {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct GufoApiPixels {
+    pub width: i32,
+    pub height: i32,
+    pub data: *mut u8,
+    pub len: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GufoApiImageLora {
+    pub name: GufoHttpSliceView,
+    pub scale: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GufoApiImageOptions {
+    pub prompt: GufoHttpSliceView,
+    pub negative_prompt: GufoHttpSliceView,
+    pub width: i32,
+    pub height: i32,
+    pub steps: i32,
+    pub background: u32,
+    pub strength: f64,
+    pub has_guidance: bool,
+    pub guidance_scale: f32,
+    pub loras: *const GufoApiImageLora,
+    pub loras_len: usize,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GufoApiImageMetrics {
+    pub prompt_ms: f64,
+    pub denoise_ms: f64,
+    pub vae_ms: f64,
+    pub total_ms: f64,
+    pub lora_ms: f64,
+    pub resident_weight_bytes: usize,
+    pub steps: i32,
+    pub has_guidance: bool,
+    pub guidance_scale: f32,
+}
+
+pub const GUFO_API_IMAGE_OK: u32 = 0;
+pub const GUFO_API_IMAGE_INVALID: u32 = 1;
+pub const GUFO_API_IMAGE_NO_GPU_MEMORY: u32 = 2;
+pub const GUFO_API_IMAGE_FAILED: u32 = 3;
+pub const GUFO_API_IMAGE_NOT_BASE64: u32 = 4;
+pub const GUFO_API_IMAGE_DEVICE_LOST: u32 = 5;
+pub const GUFO_API_IMAGE_UNKNOWN: u32 = 6;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GufoApiImageAdapter {
+    pub name: GufoHttpSliceView,
+    pub format: GufoHttpSliceView,
+    pub targets: usize,
+    pub min_rank: i32,
+    pub max_rank: i32,
+    pub default_scale: *const f32,
+    pub active_scale: *const f32,
+}
+
+pub type GufoApiImageAdapterFn =
+    Option<unsafe extern "C" fn(out: *mut c_void, adapter: *const GufoApiImageAdapter)>;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GufoApiImageRunner {
+    pub service: *const GufoImageService,
+    pub context: *mut c_void,
+    pub steps_default: i32,
+    pub image_new: Option<unsafe extern "C" fn() -> *mut GufoApiImage>,
+    pub image_free: Option<unsafe extern "C" fn(image: *mut GufoApiImage)>,
+    pub load: Option<
+        unsafe extern "C" fn(
+            image: *mut GufoApiImage,
+            source: i32,
+            bytes: GufoHttpSliceView,
+            pixels: *mut GufoApiPixels,
+            error: GufoHttpBytesSink,
+            out: *mut c_void,
+        ) -> u32,
+    >,
+    pub start_from_upload: Option<unsafe extern "C" fn(image: *mut GufoApiImage) -> bool>,
+    pub set: Option<
+        unsafe extern "C" fn(
+            image: *mut GufoApiImage,
+            options: *const GufoApiImageOptions,
+            error: GufoHttpBytesSink,
+            out: *mut c_void,
+        ) -> u32,
+    >,
+    pub validate: Option<
+        unsafe extern "C" fn(
+            context: *mut c_void,
+            image: *const GufoApiImage,
+            error: GufoHttpBytesSink,
+            out: *mut c_void,
+        ) -> u32,
+    >,
+    pub run: Option<
+        unsafe extern "C" fn(
+            context: *mut c_void,
+            image: *mut GufoApiImage,
+            seed: u64,
+            prompt: GufoHttpSliceView,
+            cancel: GufoApiCancel,
+            pixels: *mut GufoApiPixels,
+            metrics: *mut GufoApiImageMetrics,
+            error: GufoHttpBytesSink,
+            out: *mut c_void,
+        ) -> u32,
+    >,
+    pub lost: Option<unsafe extern "C" fn(context: *mut c_void) -> bool>,
+    pub adapters: Option<
+        unsafe extern "C" fn(
+            context: *mut c_void,
+            adapter: GufoApiImageAdapterFn,
+            error: GufoHttpBytesSink,
+            out: *mut c_void,
+        ) -> c_int,
+    >,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct GufoApiHost {
@@ -297,6 +432,7 @@ pub struct GufoApiHost {
     pub rerank: GufoApiModelRunner,
     pub embedding_defaults: GufoEmbeddingOptions,
     pub decisions: GufoApiDecisionRunner,
+    pub images: GufoApiImageRunner,
     pub log_enabled: Option<unsafe extern "C" fn(context: *mut c_void, level: u32) -> c_int>,
     pub log: Option<
         unsafe extern "C" fn(
@@ -369,6 +505,7 @@ pub unsafe extern "C" fn gufo_api_answer(
     host: *const GufoApiHost,
     method: GufoHttpSliceView,
     path: GufoHttpSliceView,
+    content_type: GufoHttpSliceView,
     body: GufoHttpSliceView,
     cancel: GufoApiCancel,
     answer: GufoApiAnswerFn,
@@ -381,9 +518,11 @@ pub unsafe extern "C" fn gufo_api_answer(
         let (Some(host), Some(answer), Some(error)) = (host, answer, error) else { return -1 };
         let text = |view| std::str::from_utf8(bytes(view)).unwrap_or("");
         let call = Call {
+            id: "",
             method: text(&method),
             path: text(&path),
             query: "",
+            content_type: bytes(&content_type),
             body: bytes(&body),
             cancel,
         };

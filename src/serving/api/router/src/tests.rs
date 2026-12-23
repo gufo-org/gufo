@@ -3,21 +3,23 @@
 
 use crate::app::{Api, Call, answer_call};
 use crate::ffi::{
-    GUFO_API_RUN_INVALID, GUFO_API_RUN_OK, GufoApiCancel, GufoApiDecisionRunner, GufoApiFloats,
-    GufoApiHost, GufoApiInputs, GufoApiJobs, GufoApiModelFn, GufoApiModelRunner, GufoApiReport,
-    GufoApiRequestLog,
+    GUFO_API_IMAGE_OK, GUFO_API_RUN_INVALID, GUFO_API_RUN_OK, GufoApiCancel, GufoApiDecisionRunner,
+    GufoApiFloats, GufoApiHost, GufoApiImage, GufoApiImageMetrics, GufoApiImageOptions,
+    GufoApiImageRunner, GufoApiInputs, GufoApiJobs, GufoApiModelFn, GufoApiModelRunner,
+    GufoApiPixels, GufoApiReport, GufoApiRequestLog,
 };
 use crate::host::{Host, Raised, view};
 use crate::reply::Answer;
 use bytes::Bytes;
 use gufo_embed::{Capability, GufoEmbedService, Prompts, Service};
 use gufo_embedding_request::GufoEmbeddingOptions;
-use gufo_ffi::testing::{OneRefusal, refuse_nth};
+use gufo_ffi::testing::{OneRefusal, pause_refusal, refuse_nth};
 use gufo_http_server::{
     GufoHttpBytesSink, GufoHttpRequestView, GufoHttpResponder, GufoHttpServer,
     GufoHttpServerConfig, GufoHttpSliceView, gufo_http_server_port, gufo_http_server_run,
     gufo_http_server_stop,
 };
+use gufo_image_service::GufoImageService;
 use gufo_serve_host::ServedNames;
 use std::ffi::{c_int, c_void};
 use std::hint::black_box;
@@ -163,6 +165,20 @@ fn table(context: *mut c_void) -> GufoApiHost {
             free: None,
             model: None,
             decide: None,
+        },
+        images: GufoApiImageRunner {
+            service: std::ptr::null(),
+            context: std::ptr::null_mut(),
+            steps_default: 0,
+            image_new: None,
+            image_free: None,
+            load: None,
+            start_from_upload: None,
+            set: None,
+            validate: None,
+            run: None,
+            lost: None,
+            adapters: None,
         },
         log_enabled: Some(log_enabled),
         log: Some(log),
@@ -507,7 +523,9 @@ fn embed(service: &GufoEmbedService, run: EmbedFn, inputs_new: NewFn) -> Result<
     let cancel =
         GufoApiCancel { cancelled: None, context: std::ptr::null(), retain: None, release: None };
     let body = br#"{"input":"a"}"#;
-    let call = Call { method: "POST", path: "/v1/embeddings", query: "", body, cancel };
+    let (id, content_type) = ("", &b""[..]);
+    let (method, path) = ("POST", "/v1/embeddings");
+    let call = Call { id, method, path, query: "", content_type, body, cancel };
     answer_call(&host, &call).unwrap()
 }
 
@@ -633,6 +651,43 @@ extern "C" fn scores_many(
     1
 }
 
+/// Answers a request again and again, with another of its blocks refused each
+/// time, which must raise; returns how many blocks there were.
+fn refuse_each(host: &Host, path: &str, body: &str, status: u16) -> usize {
+    let cancel =
+        GufoApiCancel { cancelled: None, context: std::ptr::null(), retain: None, release: None };
+    let call = Call {
+        id: "",
+        method: "POST",
+        path,
+        query: "",
+        content_type: b"application/json",
+        body: body.as_bytes(),
+        cancel,
+    };
+    let run = || match answer_call(host, &call).unwrap() {
+        Ok(answer) => (answer.status, answer.body),
+        Err(Raised(text)) => (0, text),
+    };
+    let whole = run();
+    let start = &body[..body.len().min(60)];
+    assert_eq!(whole.0, status, "{start}: {}", String::from_utf8_lossy(&whole.1));
+    for nth in 1.. {
+        let ((status, text), refused) = refuse_nth(nth, run);
+        if !refused {
+            assert_eq!((status, text.len()), (whole.0, whole.1.len()), "{start}");
+            // `created` is the time.
+            assert!(text == whole.1 || path.starts_with("/v1/images"), "{start}");
+            return nth - 1;
+        }
+        let raised = status == 0 && text == b"std::bad_alloc";
+        // A parser that finds no memory says so in its own error.
+        let refused = status >= 400 && text.windows(14).any(|part| part == b"std::bad_alloc");
+        assert!(raised || refused, "{path} {start}, block {nth}: {status}");
+    }
+    unreachable!()
+}
+
 /// Rust ends the process when an allocation that cannot fail is refused. Each
 /// request runs here again and again, with another of its blocks refused each
 /// time, and must raise.
@@ -691,32 +746,7 @@ fn a_refused_allocation_raises_and_does_not_end_the_server() {
         // SAFETY: the callbacks are static; count and services outlive the host.
         #[allow(unsafe_code)]
         let host = unsafe { Host::new(&table) }.unwrap();
-        let cancel = GufoApiCancel {
-            cancelled: None,
-            context: std::ptr::null(),
-            retain: None,
-            release: None,
-        };
-        let call = Call { method: "POST", path, query: "", body: body.as_bytes(), cancel };
-        let run = || match answer_call(&host, &call).unwrap() {
-            Ok(answer) => (answer.status, answer.body),
-            Err(Raised(text)) => (0, text),
-        };
-        let whole = run();
-        let start = &body[..body.len().min(60)];
-        assert_eq!(whole.0, status, "{start}: {}", String::from_utf8_lossy(&whole.1));
-        for nth in 1.. {
-            let ((status, text), refused) = refuse_nth(nth, run);
-            if !refused {
-                assert!((status, &text) == (whole.0, &whole.1), "{start}");
-                break;
-            }
-            refusals += 1;
-            let raised = status == 0 && text == b"std::bad_alloc";
-            // A parser that finds no memory says so in its own error.
-            let refused = status >= 400 && text.windows(14).any(|part| part == b"std::bad_alloc");
-            assert!(raised || refused, "{start}, block {nth}: {status}");
-        }
+        refusals += refuse_each(&host, path, body, status);
     };
     for (run, body, count, status) in &embeddings {
         check("/v1/embeddings", *run, body, *count, *status);
@@ -725,4 +755,232 @@ fn a_refused_allocation_raises_and_does_not_end_the_server() {
         check("/v1/rerank", embeds_many, body, *count, *status);
     }
     assert!(refusals > 100, "{refusals}");
+}
+
+const SIDE: i32 = 256;
+static PIXELS: [u8; 4 * 256 * 256] = [7; 4 * 256 * 256];
+
+struct NoAdapters;
+
+impl gufo_image_service::Model for NoAdapters {
+    fn capabilities(
+        &self,
+    ) -> Result<Option<gufo_image_service::Capabilities>, gufo_image_service::Raised> {
+        Ok(Some(gufo_image_service::Capabilities {
+            edits: true,
+            transparent_background: true,
+            guidance: true,
+            image_to_image: true,
+            inpainting: true,
+        }))
+    }
+
+    fn add_adapter(
+        &self,
+        _: usize,
+    ) -> Result<gufo_image_service::AdapterInfo, gufo_image_service::Raised> {
+        Err(gufo_image_service::Raised)
+    }
+
+    fn log(&self, _: &[u8]) {}
+}
+
+/// The handle is the memory of the pixels, which the service may change.
+extern "C" fn new_image() -> *mut GufoApiImage {
+    let mut memory = Vec::new();
+    if memory.try_reserve_exact(PIXELS.len()).is_err() {
+        return std::ptr::null_mut();
+    }
+    memory.extend_from_slice(&PIXELS);
+    Box::into_raw(memory.into_boxed_slice()).cast()
+}
+
+#[allow(unsafe_code)]
+unsafe extern "C" fn free_image(image: *mut GufoApiImage) {
+    // SAFETY: `new_image` made it.
+    drop(unsafe { Box::from_raw(image.cast::<[u8; PIXELS.len()]>()) });
+}
+
+#[allow(unsafe_code)]
+unsafe extern "C" fn load_image(
+    image: *mut GufoApiImage,
+    _: i32,
+    _: GufoHttpSliceView,
+    pixels: *mut GufoApiPixels,
+    _: GufoHttpBytesSink,
+    _: *mut c_void,
+) -> u32 {
+    // SAFETY: the caller passes valid pointers.
+    unsafe {
+        *pixels =
+            GufoApiPixels { width: SIDE, height: SIDE, data: image.cast(), len: PIXELS.len() };
+    }
+    GUFO_API_IMAGE_OK
+}
+
+extern "C" fn set_image(
+    _: *mut GufoApiImage,
+    _: *const GufoApiImageOptions,
+    _: GufoHttpBytesSink,
+    _: *mut c_void,
+) -> u32 {
+    GUFO_API_IMAGE_OK
+}
+
+extern "C" fn validate_image(
+    _: *mut c_void,
+    _: *const GufoApiImage,
+    _: GufoHttpBytesSink,
+    _: *mut c_void,
+) -> u32 {
+    GUFO_API_IMAGE_OK
+}
+
+#[allow(unsafe_code)]
+unsafe extern "C" fn run_image(
+    _: *mut c_void,
+    image: *mut GufoApiImage,
+    _: u64,
+    _: GufoHttpSliceView,
+    _: GufoApiCancel,
+    pixels: *mut GufoApiPixels,
+    _: *mut GufoApiImageMetrics,
+    error: GufoHttpBytesSink,
+    out: *mut c_void,
+) -> u32 {
+    // SAFETY: as above.
+    unsafe {
+        load_image(image, 0, view(b""), pixels, error, out);
+    }
+    // The png crate grows its buffer without asking; the service bounds the
+    // image instead. The copy of the PNG falls into the same pause.
+    pause_refusal(true);
+    GUFO_API_IMAGE_OK
+}
+
+/// The service logs each image once it is encoded and handed over.
+extern "C" fn log_image(_: *mut c_void, _: u32, _: GufoHttpSliceView, _: GufoHttpSliceView) {
+    pause_refusal(false);
+}
+
+extern "C" fn always(_: *const c_void) -> c_int {
+    1
+}
+
+extern "C" fn lost(_: *mut c_void) -> bool {
+    true
+}
+
+extern "C" fn working(_: *mut c_void) -> bool {
+    false
+}
+
+/// The loss stops the server, which cancels every request: one that waited
+/// must still name the loss, not the cancellation.
+#[test]
+fn a_lost_device_comes_before_the_cancellation_of_an_image_request() {
+    let service: GufoImageService = gufo_image_service::Service::new(
+        ServedNames::new([b"m".to_vec()]),
+        gufo_image_service::Adapters::default(),
+        &NoAdapters,
+    )
+    .unwrap()
+    .into();
+    let headers =
+        HeaderMap::from_iter([(CONTENT_TYPE, HeaderValue::from_static("application/json"))]);
+    for (state, status, text) in [
+        (lost as extern "C" fn(*mut c_void) -> bool, 503, "lost"),
+        (working, 500, "image request cancelled"),
+    ] {
+        let mut table = table(std::ptr::null_mut());
+        table.images = GufoApiImageRunner {
+            service: &raw const service,
+            steps_default: 4,
+            image_new: Some(new_image),
+            image_free: Some(free_image),
+            set: Some(set_image),
+            validate: Some(validate_image),
+            // Neither request reaches the runner.
+            run: None,
+            lost: Some(state),
+            ..table.images
+        };
+        // SAFETY: the callbacks are static, and the service outlives the host.
+        #[allow(unsafe_code)]
+        let host = unsafe { Host::new(&table) }.unwrap();
+        for path in ["/v1/images/generations", "/sdapi/v1/txt2img"] {
+            let call = Call {
+                id: "",
+                method: "POST",
+                path,
+                query: "",
+                headers: &headers,
+                body: br#"{"prompt":"a"}"#,
+                cancel: GufoApiCancel {
+                    cancelled: Some(always),
+                    context: std::ptr::null(),
+                    retain: None,
+                    release: None,
+                },
+            };
+            let answer = answer_call(&host, &call).unwrap().unwrap();
+            let body = String::from_utf8(answer.body).unwrap();
+            assert_eq!(answer.status, status, "{path} {body}");
+            assert!(body.contains(text), "{path} {body}");
+            assert_eq!(body.contains("device_lost"), status == 503, "{path} {body}");
+        }
+    }
+}
+
+#[test]
+fn a_refused_allocation_raises_in_the_image_routes() {
+    let service: GufoImageService = gufo_image_service::Service::new(
+        ServedNames::new([b"m".to_vec()]),
+        gufo_image_service::Adapters::default(),
+        &NoAdapters,
+    )
+    .unwrap()
+    .into();
+    let mut table = table(std::ptr::null_mut());
+    table.log = Some(log_image);
+    table.images = GufoApiImageRunner {
+        service: &raw const service,
+        steps_default: 4,
+        image_new: Some(new_image),
+        image_free: Some(free_image),
+        load: Some(load_image),
+        set: Some(set_image),
+        validate: Some(validate_image),
+        run: Some(run_image),
+        ..table.images
+    };
+    // SAFETY: the callbacks are static, and the service outlives the host.
+    #[allow(unsafe_code)]
+    let host = unsafe { Host::new(&table) }.unwrap();
+    let long = "y".repeat(5_000);
+    let sizes = r#""width":256,"height":256,"seed":1"#;
+    let texts = format!(r#""prompt":"{long}","negative_prompt":"{long}""#);
+    let mut refusals = 0;
+    for (path, body, status) in [
+        (
+            "/v1/images/generations",
+            format!(r#"{{"prompt":"{long}","size":"256x256","n":2,"seed":1}}"#),
+            200,
+        ),
+        ("/v1/images/generations", format!(r#"{{"prompt":"a","size":"{long}"}}"#), 400),
+        ("/v1/images/generations", format!(r#"{{"prompt":"a","model":"{long}"}}"#), 404),
+        ("/sdapi/v1/txt2img", format!(r#"{{{texts},{sizes},"batch_size":2}}"#), 200),
+        ("/sdapi/v1/txt2img", format!(r#"{{"prompt":"a","{long}":1,{sizes}}}"#), 200),
+        ("/sdapi/v1/txt2img", format!(r#"{{"prompt":"{long}"#), 400),
+        ("/sdapi/v1/txt2img", format!(r#"{{"prompt":"a","lora":[{{"{long}":1}}]}}"#), 400),
+        (
+            "/sdapi/v1/img2img",
+            format!(r#"{{{texts},{sizes},"init_images":["{long}"],"denoising_strength":0.5}}"#),
+            200,
+        ),
+        ("/sdapi/v1/options", format!(r#"{{"sd_model_checkpoint":"m","a":"{long}"}}"#), 200),
+    ] {
+        refusals += refuse_each(&host, path, &body, status);
+    }
+    assert!(refusals > 40, "{refusals}");
 }

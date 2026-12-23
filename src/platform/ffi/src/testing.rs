@@ -91,11 +91,12 @@ const SOME: usize = 1024;
 thread_local! {
     /// Blocks of `SOME` bytes or more until one is refused; 0 refuses none.
     static LEFT: Cell<usize> = const { Cell::new(0) };
+    static PAUSED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Whether this thread may have a block of `size` bytes.
 fn allowed(size: usize) -> bool {
-    if size < SOME {
+    if size < SOME || PAUSED.try_with(Cell::get) == Ok(true) {
         return true;
     }
     // A thread that is ending is past any test.
@@ -129,6 +130,12 @@ unsafe impl GlobalAlloc for OneRefusal {
     }
 }
 
+/// Neither counts nor refuses this thread's blocks while paused, for code that
+/// cannot do without them.
+pub fn pause_refusal(paused: bool) {
+    PAUSED.set(paused);
+}
+
 /// Runs `call` with its `nth` block of 1 KiB or more refused, counted from 1,
 /// and tells whether it asked for so many.
 pub fn refuse_nth<R>(nth: usize, call: impl FnOnce() -> R) -> (R, bool) {
@@ -136,6 +143,7 @@ pub fn refuse_nth<R>(nth: usize, call: impl FnOnce() -> R) -> (R, bool) {
     impl Drop for Lift {
         fn drop(&mut self) {
             LEFT.set(0);
+            PAUSED.set(false);
         }
     }
     LEFT.set(nth);

@@ -315,6 +315,8 @@ dependencies = [
  "gufo-ffi",
  "gufo-http",
  "gufo-http-server",
+ "gufo-image-request",
+ "gufo-image-service",
  "gufo-json",
  "gufo-serve-host",
  "http",

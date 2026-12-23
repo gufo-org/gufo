@@ -13,6 +13,7 @@
 #include "src/serving/api/model_service_host.hpp"
 #include "src/serving/embed/cpp/embedding_service.hpp"
 #include "src/serving/embed/cpp/rerank_service.hpp"
+#include "src/serving/vision/image_service/cpp/image_service.hpp"
 
 namespace gufo::test {
 
@@ -67,9 +68,10 @@ inline std::optional<server::HttpResponse> FindRouteAnswer(
         return cancelled && cancelled() ? 1 : 0;
       },
       &request, nullptr, nullptr};
+  const std::string content_type = request.header("content-type");
   const int answered = gufo_api_answer(
       &host, server::Slice(request.method), server::Slice(request.path),
-      server::Slice(request.body), cancel,
+      server::Slice(content_type), server::Slice(request.body), cancel,
       [](void* context, int status, const GufoHttpSliceView* headers,
          std::size_t headers_len, GufoHttpSliceView body,
          GufoHttpSliceView log_details) {
@@ -135,6 +137,24 @@ inline server::HttpResponse HandleRerankApiRequest(
   GufoApiHost host{};
   host.rerank = server::RerankHost(service);
   return RouteAnswer(host, request);
+}
+
+/// Every image route: OpenAI's and A1111's.
+inline server::HttpResponse HandleImageRoute(const server::HttpRequest& request,
+                                             server::ImageService& service) {
+  GufoApiHost host{};
+  host.images = server::ImageHost(service);
+  return RouteAnswer(host, request);
+}
+
+/// Whether an image server has a Rust route for `path`.
+inline bool IsImagePath(std::string_view path, server::ImageService& service) {
+  GufoApiHost host{};
+  host.images = server::ImageHost(service);
+  server::HttpRequest request;
+  request.method = "HEAD";
+  request.path = path;
+  return FindRouteAnswer(host, request).has_value();
 }
 
 }  // namespace gufo::test

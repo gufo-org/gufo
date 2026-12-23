@@ -9,6 +9,7 @@
 #include "gufo/embed.h"
 #include "gufo/embedding_request.h"
 #include "gufo/http_server.h"
+#include "gufo/image_service.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -213,6 +214,111 @@ typedef struct GufoApiDecisionRunner {
                 GufoHttpBytesSink error, void* out);
 } GufoApiDecisionRunner;
 
+/* An image request: its images, and what the runner made of them. */
+typedef struct GufoApiImage GufoApiImage;
+
+/* RGBA pixels, or one byte per pixel for a mask; they belong to the
+   GufoApiImage and stay until it is freed or the next image runs. */
+typedef struct GufoApiPixels {
+  int32_t width;
+  int32_t height;
+  uint8_t* data;
+  size_t len;
+} GufoApiPixels;
+
+typedef struct GufoApiImageLora {
+  GufoHttpSliceView name;
+  float scale;
+} GufoApiImageLora;
+
+/* The values of a request besides its images. */
+typedef struct GufoApiImageOptions {
+  GufoHttpSliceView prompt;
+  GufoHttpSliceView negative_prompt;
+  int32_t width;
+  int32_t height;
+  int32_t steps;
+  /* 0 auto, 1 opaque, 2 transparent. */
+  uint32_t background;
+  double strength;
+  bool has_guidance;
+  float guidance_scale;
+  const GufoApiImageLora* loras;
+  size_t loras_len;
+} GufoApiImageOptions;
+
+typedef struct GufoApiImageMetrics {
+  double prompt_ms;
+  double denoise_ms;
+  double vae_ms;
+  double total_ms;
+  double lora_ms;
+  size_t resident_weight_bytes;
+  int32_t steps;
+  bool has_guidance;
+  float guidance_scale;
+} GufoApiImageMetrics;
+
+/* Why a call of the image runner has no result. */
+#define GUFO_API_IMAGE_OK 0u
+#define GUFO_API_IMAGE_INVALID 1u
+#define GUFO_API_IMAGE_NO_GPU_MEMORY 2u
+#define GUFO_API_IMAGE_FAILED 3u
+/* Inline text that is not base64; only from `load`. */
+#define GUFO_API_IMAGE_NOT_BASE64 4u
+/* The device is lost, whatever the runner said; only from `run`. */
+#define GUFO_API_IMAGE_DEVICE_LOST 5u
+/* An exception without a message. */
+#define GUFO_API_IMAGE_UNKNOWN 6u
+
+/* An adapter of the image service, for the list of adapters. */
+typedef struct GufoApiImageAdapter {
+  GufoHttpSliceView name;
+  GufoHttpSliceView format;
+  size_t targets;
+  int32_t min_rank;
+  int32_t max_rank;
+  /* NULL when the adapter is not in the set. */
+  const float* default_scale;
+  const float* active_scale;
+} GufoApiImageAdapter;
+
+typedef void (*GufoApiImageAdapterFn)(void* out,
+                                      const GufoApiImageAdapter* adapter);
+
+/* The Rust image service and its runner. The calls return a
+   GUFO_API_IMAGE_* value and pass the message of a failure to `error`. */
+typedef struct GufoApiImageRunner {
+  /* NULL without an image model. */
+  const GufoImageService* service;
+  void* context;
+  /* The steps of a request that names none; 0 leaves them to the model. */
+  int32_t steps_default;
+  /* NULL when out of memory. */
+  GufoApiImage* (*image_new)(void);
+  void (*image_free)(GufoApiImage* image);
+  /* Decodes an image of a GufoImageSource kind and keeps it. */
+  uint32_t (*load)(GufoApiImage* image, int32_t source, GufoHttpSliceView bytes,
+                   GufoApiPixels* pixels, GufoHttpBytesSink error, void* out);
+  /* Makes the first upload the start image. False without an upload. */
+  bool (*start_from_upload)(GufoApiImage* image);
+  uint32_t (*set)(GufoApiImage* image, const GufoApiImageOptions* options,
+                  GufoHttpBytesSink error, void* out);
+  /* The provider's own check. */
+  uint32_t (*validate)(void* context, const GufoApiImage* image,
+                       GufoHttpBytesSink error, void* out);
+  /* One image. A `prompt` that is not empty replaces the request's. */
+  uint32_t (*run)(void* context, GufoApiImage* image, uint64_t seed,
+                  GufoHttpSliceView prompt, GufoApiCancel cancel,
+                  GufoApiPixels* pixels, GufoApiImageMetrics* metrics,
+                  GufoHttpBytesSink error, void* out);
+  /* Whether the device is lost. No later request may reach the runner then. */
+  bool (*lost)(void* context);
+  /* The registered adapters in their order. Returns 1, or -1 with `error`. */
+  int (*adapters)(void* context, GufoApiImageAdapterFn adapter,
+                  GufoHttpBytesSink error, void* out);
+} GufoApiImageRunner;
+
 typedef struct GufoApiHost {
   void* context;
   /* What a lost device answers. */
@@ -241,6 +347,7 @@ typedef struct GufoApiHost {
   GufoApiModelRunner rerank;
   GufoEmbeddingOptions embedding_defaults;
   GufoApiDecisionRunner decisions;
+  GufoApiImageRunner images;
   int (*log_enabled)(void* context, uint32_t level);
   void (*log)(void* context, uint32_t level, GufoHttpSliceView component,
               GufoHttpSliceView message);
@@ -265,9 +372,9 @@ typedef void (*GufoApiAnswerFn)(void* out, int status,
 /* Answers a request without a connection, for tests; Gufo itself does not
    call it. Returns 0 when no Rust route takes the path. */
 int gufo_api_answer(const GufoApiHost* host, GufoHttpSliceView method,
-                    GufoHttpSliceView path, GufoHttpSliceView body,
-                    GufoApiCancel cancel, GufoApiAnswerFn answer,
-                    GufoHttpBytesSink error, void* out);
+                    GufoHttpSliceView path, GufoHttpSliceView content_type,
+                    GufoHttpSliceView body, GufoApiCancel cancel,
+                    GufoApiAnswerFn answer, GufoHttpBytesSink error, void* out);
 
 #ifdef __cplusplus
 }

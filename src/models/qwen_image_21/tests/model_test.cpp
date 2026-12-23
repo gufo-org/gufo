@@ -11,6 +11,7 @@
 #include "src/formats/json/cpp/json.hpp"
 #include "src/models/qwen_image_21/tokenizer.hpp"
 #include "src/models/qwen_image_21/weights.hpp"
+#include "tests/serving/api/route_answer.hpp"
 #include "tests/support/model_api_test_support.hpp"
 
 int main(int argc, char** argv) {
@@ -220,7 +221,7 @@ int main(int argc, char** argv) {
   http.body =
       R"({"model":"image-test","prompt":"a red cube","size":"256x256","n":2,"seed":41,"style":"vivid"})";
   // Unknown members such as DALL-E 3's `style` are ignored.
-  const auto response = gufo::server::HandleImageApiRequest(http, service);
+  const auto response = gufo::test::HandleImageRoute(http, service);
   assert(response.status == 200 && calls == 2);
   const auto json = gufo::json::parse(response.body);
   assert(json.find("data")->size() == 2);
@@ -232,18 +233,18 @@ int main(int argc, char** argv) {
         R"({"prompt":"a red cube","stream":true})",
         R"({"prompt":"a red cube","size":"256x256junk"})"}) {
     http.body = body;
-    assert(gufo::server::HandleImageApiRequest(http, service).status == 400);
+    assert(gufo::test::HandleImageRoute(http, service).status == 400);
   }
   http.body = R"({"prompt":"a red cube","model":"unknown"})";
-  assert(gufo::server::HandleImageApiRequest(http, service).status == 404);
+  assert(gufo::test::HandleImageRoute(http, service).status == 404);
   // A repeated --served-model-name alias generates an image (#957).
   http.body =
       R"({"prompt":"a red cube","model":"image-alias","size":"256x256","seed":43})";
-  const auto aliased = gufo::server::HandleImageApiRequest(http, service);
+  const auto aliased = gufo::test::HandleImageRoute(http, service);
   assert(aliased.status == 200 && calls == 3);
   assert(gufo::json::parse(aliased.body).find("data")->size() == 1);
   http.body = R"({"prompt":"a red cube","model":"image-typo"})";
-  assert(gufo::server::HandleImageApiRequest(http, service).status == 404);
+  assert(gufo::test::HandleImageRoute(http, service).status == 404);
   http.path = "/v1/images/edits";
   http.headers = {
       {"Content-Type", "multipart/form-data; boundary=\"boundary\""}};
@@ -260,10 +261,10 @@ int main(int argc, char** argv) {
     http.body += "\r\n--boundary\r\nContent-Disposition: form-data; name=\"" +
                  std::string(name) + "\"\r\n\r\n" + value;
   http.body += "\r\n--boundary--\r\n";
-  assert(gufo::server::HandleImageApiRequest(http, service).status == 200 &&
+  assert(gufo::test::HandleImageRoute(http, service).status == 200 &&
          calls == 4);
   http.body.resize(http.body.size() - 8);
-  assert(gufo::server::HandleImageApiRequest(http, service).status == 400);
+  assert(gufo::test::HandleImageRoute(http, service).status == 400);
   int turbo_calls = 0;
   std::vector<Request> turbo_requests;
   gufo::server::ImageService turbo_service(
@@ -282,18 +283,15 @@ int main(int argc, char** argv) {
   for (const auto* body : {R"({"prompt":"cube","size":"256x256"})",
                            R"({"prompt":"cube","steps":8,"size":"256x256"})"}) {
     http.body = body;
-    assert(gufo::server::HandleImageApiRequest(http, turbo_service).status ==
-           200);
+    assert(gufo::test::HandleImageRoute(http, turbo_service).status == 200);
   }
   assert(turbo_calls == 2);
   for (const int steps : {0, 2, 7, 9, 40, 100}) {
     http.body = "{\"prompt\":\"cube\",\"steps\":" + std::to_string(steps) + "}";
-    assert(gufo::server::HandleImageApiRequest(http, turbo_service).status ==
-           400);
+    assert(gufo::test::HandleImageRoute(http, turbo_service).status == 400);
   }
   http.path = "/v1/images/edits";
-  assert(gufo::server::HandleImageApiRequest(http, turbo_service).status ==
-         400);
+  assert(gufo::test::HandleImageRoute(http, turbo_service).status == 400);
   assert(turbo_calls == 2);
   // Editing shares the ordered-reference path, including RGBA, masks,
   // background controls and independent outputs; only the schedule differs.
@@ -330,8 +328,7 @@ int main(int argc, char** argv) {
       {255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255}};
   for (const int steps : {-1, 8}) {
     http.body = edit_body({image, mask}, steps, "transparent", 2);
-    const auto edited =
-        gufo::server::HandleImageApiRequest(http, turbo_service);
+    const auto edited = gufo::test::HandleImageRoute(http, turbo_service);
     assert(edited.status == 200);
     assert(gufo::json::parse(edited.body).find("data")->size() == 2);
     for (std::size_t i = turbo_requests.size() - 2; i < turbo_requests.size();
@@ -346,23 +343,19 @@ int main(int argc, char** argv) {
     }
   }
   http.body = edit_body(std::vector<Image>(10, image), 8, "opaque", 1);
-  assert(gufo::server::HandleImageApiRequest(http, turbo_service).status ==
-         200);
+  assert(gufo::test::HandleImageRoute(http, turbo_service).status == 200);
   assert(turbo_requests.back().images.size() == 10);
   assert(turbo_requests.back().background ==
          gufo::ext::ImageBackground::kOpaque);
   const auto accepted = turbo_calls;
   for (const int steps : {0, 7, 9, 40}) {
     http.body = edit_body({image}, steps, "auto", 1);
-    assert(gufo::server::HandleImageApiRequest(http, turbo_service).status ==
-           400);
+    assert(gufo::test::HandleImageRoute(http, turbo_service).status == 400);
   }
   http.body = edit_body(std::vector<Image>(11, image), 8, "auto", 1);
-  assert(gufo::server::HandleImageApiRequest(http, turbo_service).status ==
-         400);
+  assert(gufo::test::HandleImageRoute(http, turbo_service).status == 400);
   http.body = edit_body({}, 8, "auto", 1);
-  assert(gufo::server::HandleImageApiRequest(http, turbo_service).status ==
-         400);
+  assert(gufo::test::HandleImageRoute(http, turbo_service).status == 400);
   assert(turbo_calls == accepted);
   // Adapters: registered by name only (a callback runner opens no files).
   std::vector<Lora> seen;
@@ -380,7 +373,7 @@ int main(int argc, char** argv) {
   const auto generate = [&](const std::string& loras) {
     http.body = R"({"prompt":"a red cube","size":"256x256")" +
                 (loras.empty() ? "" : ",\"loras\":" + loras) + "}";
-    return gufo::server::HandleImageApiRequest(http, adapters).status;
+    return gufo::test::HandleImageRoute(http, adapters).status;
   };
   const std::vector<Lora> defaults{{"style", 0.8F}};
   const std::vector<Lora> both{{"ink", 0.8F}, {"style", 1}};
@@ -411,11 +404,11 @@ int main(int argc, char** argv) {
       }),
       "image-test", {}, std::move(seventeen));
   http.body = R"({"prompt":"a red cube","loras":)" + many + "]}";
-  const auto over = gufo::server::HandleImageApiRequest(http, capped);
+  const auto over = gufo::test::HandleImageRoute(http, capped);
   assert(over.status == 400 &&
          over.body.find("at most 16") != std::string::npos);
   http.body = R"({"prompt":"a red cube","loras":[{"name":"unknown"}]})";
-  assert(gufo::server::HandleImageApiRequest(http, adapters)
+  assert(gufo::test::HandleImageRoute(http, adapters)
              .body.find("unknown LoRA adapter: unknown") != std::string::npos);
   // Multipart edits carry `loras` as a JSON field.
   http.path = "/v1/images/edits";
@@ -431,13 +424,13 @@ int main(int argc, char** argv) {
     http.body += "\r\n--boundary\r\nContent-Disposition: form-data; name=\"" +
                  std::string(name) + "\"\r\n\r\n" + value;
   http.body += "\r\n--boundary--\r\n";
-  assert(gufo::server::HandleImageApiRequest(http, adapters).status == 200 &&
+  assert(gufo::test::HandleImageRoute(http, adapters).status == 200 &&
          seen == negative);
   http.method = "GET";
   http.path = "/sdapi/v1/loras";
   http.headers = {};
   http.body.clear();
-  const auto listed = gufo::server::HandleImageLorasRequest(http, adapters);
+  const auto listed = gufo::test::HandleImageRoute(http, adapters);
   assert(listed.status == 200);
   const auto list = gufo::json::parse(listed.body);
   assert(list.is_array() && list.size() == 2);
@@ -456,7 +449,7 @@ int main(int argc, char** argv) {
   assert(style.find("active_scale")->is_null() &&
          ink.find("active_scale")->is_null());
   http.method = "POST";
-  assert(gufo::server::HandleImageLorasRequest(http, adapters).status == 405);
+  assert(gufo::test::HandleImageRoute(http, adapters).status == 405);
   // Adapters sharing a file name keep unique selection paths, as in
   // stable-diffusion.cpp, and show their full paths.
   gufo::server::ImageService same_file(
@@ -468,8 +461,8 @@ int main(int argc, char** argv) {
                  {"c", "/x/c.safetensors"}},
        .defaults = {}});
   http.method = "GET";
-  const auto shared = gufo::json::parse(
-      gufo::server::HandleImageLorasRequest(http, same_file).body);
+  const auto shared =
+      gufo::json::parse(gufo::test::HandleImageRoute(http, same_file).body);
   assert(shared.size() == 3);
   assert(shared.items()[0].member_str("path") == "a/lora.safetensors" &&
          shared.items()[0].member_str("display_path") ==
@@ -625,17 +618,17 @@ int main(int argc, char** argv) {
   http.headers = {{"Content-Type", "application/json"}};
   // Defaults stay the unguided full-strength generation.
   http.body = R"({"prompt":"a red cube","size":"256x256","seed":1})";
-  assert(gufo::server::HandleImageApiRequest(http, guided).status == 200);
+  assert(gufo::test::HandleImageRoute(http, guided).status == 200);
   assert(!captured.guidance_scale && captured.negative_prompt.empty() &&
          captured.strength == 1 && !captured.init_image);
   // Unknown members stay ignored, including the earlier nested form.
   http.body =
       R"({"prompt":"a red cube","size":"256x256","negative_prompt":"blurry","guidance_scale":2.5,"cfg_scale":7,"gufo":{"guidance":9}})";
-  assert(gufo::server::HandleImageApiRequest(http, guided).status == 200);
+  assert(gufo::test::HandleImageRoute(http, guided).status == 200);
   assert(captured.guidance_scale == 2.5F &&
          captured.negative_prompt == "blurry");
   http.body = R"({"prompt":"a red cube","negative_prompt":"blurry"})";
-  assert(gufo::server::HandleImageApiRequest(http, guided).status == 200);
+  assert(gufo::test::HandleImageRoute(http, guided).status == 200);
   assert(!captured.guidance_scale && ResolveGuidance(captured) == 1);
   // A base64 start image on generations; size auto keeps its canvas.
   const auto encoded = gufo::core::EncodeBase64(png);
@@ -643,7 +636,7 @@ int main(int argc, char** argv) {
        {encoded, std::string("data:image/png;base64,") + encoded}) {
     http.body =
         R"({"prompt":"a red cube","strength":0.5,"image":")" + source + R"("})";
-    assert(gufo::server::HandleImageApiRequest(http, guided).status == 200);
+    assert(gufo::test::HandleImageRoute(http, guided).status == 200);
     assert(captured.strength == 0.5 && captured.init_image &&
            captured.init_image->rgba == image.rgba && captured.images.empty());
     // A 2x2 start image rounds to the smallest 32-pixel canvas.
@@ -658,7 +651,7 @@ int main(int argc, char** argv) {
         R"({"prompt":"a","strength":0.5,"image":"https://example.com/x.png"})",
         R"({"prompt":"a","strength":0.5,"image":"not base64"})"}) {
     http.body = body;
-    assert(gufo::server::HandleImageApiRequest(http, guided).status == 400);
+    assert(gufo::test::HandleImageRoute(http, guided).status == 400);
   }
   // Multipart: with strength below 1 the first uploaded image is the start
   // image; scalar fields arrive as plain form fields.
@@ -686,26 +679,26 @@ int main(int argc, char** argv) {
                             {"guidance_scale", "3"},
                             {"negative_prompt", "blurry"},
                             {"style", "vivid"}});
-  assert(gufo::server::HandleImageApiRequest(http, guided).status == 200);
+  assert(gufo::test::HandleImageRoute(http, guided).status == 200);
   assert(captured.strength == 0.5 && captured.init_image &&
          captured.images.empty() && captured.guidance_scale == 3.0F &&
          captured.negative_prompt == "blurry" && captured.width == 256);
   // At full strength the image stays a reference.
   http.body = edit_form(
       1, {{"prompt", "a red cube"}, {"size", "256x256"}, {"strength", "1"}});
-  assert(gufo::server::HandleImageApiRequest(http, guided).status == 200);
+  assert(gufo::test::HandleImageRoute(http, guided).status == 200);
   assert(captured.images.size() == 1 && !captured.init_image);
   // Start image and references together: below full strength the first
   // image starts the denoise, the others stay references, and size auto
   // keeps the start image's canvas.
   http.body = edit_form(
       3, {{"prompt", "a"}, {"strength", "0.6"}, {"negative_prompt", "blurry"}});
-  assert(gufo::server::HandleImageApiRequest(http, guided).status == 200);
+  assert(gufo::test::HandleImageRoute(http, guided).status == 200);
   assert(captured.strength == 0.6 && captured.init_image &&
          captured.images.size() == 2 && captured.width == 32 &&
          captured.height == 32 && captured.negative_prompt == "blurry");
   http.body = edit_form(0, {{"prompt", "a"}, {"strength", "0.5"}});
-  assert(gufo::server::HandleImageApiRequest(http, guided).status == 400);
+  assert(gufo::test::HandleImageRoute(http, guided).status == 400);
   // An edit mask (OpenAI: transparent repaints) makes the first image the
   // start image at full strength too; the others stay references.
   const auto masked_form = [&](int images,
@@ -718,7 +711,7 @@ int main(int argc, char** argv) {
     return part + "\r\n" + edit_form(images, fields);
   };
   http.body = masked_form(2, png, {{"prompt", "a"}, {"size", "256x256"}});
-  assert(gufo::server::HandleImageApiRequest(http, guided).status == 200);
+  assert(gufo::test::HandleImageRoute(http, guided).status == 200);
   assert(captured.strength == 1 && captured.init_image &&
          captured.images.size() == 1 && captured.mask &&
          captured.mask->width == 2 &&
@@ -729,10 +722,10 @@ int main(int argc, char** argv) {
   const auto wide = EncodePng(Image{4, 2, std::vector<std::uint8_t>(32, 0)});
   for (const auto* mask : {&opaque, &wide}) {
     http.body = masked_form(1, *mask, {{"prompt", "a"}});
-    assert(gufo::server::HandleImageApiRequest(http, guided).status == 400);
+    assert(gufo::test::HandleImageRoute(http, guided).status == 400);
   }
   http.body = edit_form(1, {{"prompt", "a"}, {"guidance_scale", "x"}});
-  assert(gufo::server::HandleImageApiRequest(http, guided).status == 400);
+  assert(gufo::test::HandleImageRoute(http, guided).status == 400);
   // A provider without the capabilities refuses the fields instead of
   // dropping them; one that runs out of device memory answers 503.
   gufo::server::ImageService plain(
@@ -743,24 +736,24 @@ int main(int argc, char** argv) {
           gufo::ext::ImageCapabilities{.edits = true}),
       "image-test");
   http.body = edit_form(1, {{"prompt", "a"}, {"strength", "0.5"}});
-  assert(gufo::server::HandleImageApiRequest(http, plain).status == 400);
+  assert(gufo::test::HandleImageRoute(http, plain).status == 400);
   http.body = masked_form(1, png, {{"prompt", "a"}});
-  assert(gufo::server::HandleImageApiRequest(http, plain).status == 400);
+  assert(gufo::test::HandleImageRoute(http, plain).status == 400);
   http.path = "/v1/images/generations";
   http.headers = {{"Content-Type", "application/json"}};
   for (const auto* body : {R"({"prompt":"a","negative_prompt":"blurry"})",
                            R"({"prompt":"a","guidance_scale":2})"}) {
     http.body = body;
-    assert(gufo::server::HandleImageApiRequest(http, plain).status == 400);
+    assert(gufo::test::HandleImageRoute(http, plain).status == 400);
   }
   http.body = R"({"prompt":"a","guidance_scale":1,"size":"256x256"})";
-  assert(gufo::server::HandleImageApiRequest(http, plain).status == 200);
+  assert(gufo::test::HandleImageRoute(http, plain).status == 200);
   gufo::server::ImageService exhausted(
       qwen_runner([&](const Request&, const CancellationCheck&) -> Result {
         throw gufo::ext::ImageResourceError("out of GPU memory");
       }),
       "image-test");
-  const auto refused = gufo::server::HandleImageApiRequest(http, exhausted);
+  const auto refused = gufo::test::HandleImageRoute(http, exhausted);
   assert(refused.status == 503 &&
          refused.body.find("insufficient_gpu_memory") != std::string::npos);
   std::cout << "Qwen-Image image and schedule contracts passed\n";

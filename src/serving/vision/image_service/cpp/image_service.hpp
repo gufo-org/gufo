@@ -145,6 +145,9 @@ public:
   Result Generate(Request request, const CancellationCheck& cancelled);
   /// Generations waiting for or holding the model.
   int pending() const;
+  /// The Rust service and the model behind it, for the Rust routes.
+  const GufoImageService* service() const { return service_.get(); }
+  ext::ImageRunner& runner() const { return *model_; }
   /// The model's GPU context failed; the server must restart.
   bool device_lost() const { return model_ && model_->DeviceLost(); }
 

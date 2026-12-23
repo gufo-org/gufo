@@ -1587,6 +1587,8 @@ GufoApiHost HttpServer::ApiHost(GufoHttpHandlerFn handle) const {
     host.rerank = RerankHost(*rerank_);
   if (decisions_ != nullptr)
     host.decisions = DecisionHost(*decisions_);
+  if (images_)
+    host.images = ImageHost(*images_);
   host.log_enabled = [](void*, std::uint32_t level) noexcept -> int {
     return Logger::Enabled(static_cast<LogLevel>(level)) ? 1 : 0;
   };

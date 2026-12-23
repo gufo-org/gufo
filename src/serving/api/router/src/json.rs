@@ -148,21 +148,28 @@ impl Json {
     }
 
     /// Little-endian IEEE-754 binary32 as a base64 string, `OpenAI`'s format.
-    pub fn base64(&mut self, mut values: impl ExactSizeIterator<Item = f32>) -> &mut Self {
+    /// Opens a string and adds zeros for `len` bytes in base64; returns where
+    /// they start, or nothing when memory is refused.
+    fn base64_space(&mut self, len: usize) -> Option<usize> {
         self.separate();
         self.put(b"\"");
-        let Some(len) =
-            values.len().checked_mul(4).and_then(gufo_base64::encoded_len).filter(|&len| {
-                self.reserve(len);
-                !self.refused
-            })
+        let encoded = gufo_base64::encoded_len(len)?;
+        self.reserve(encoded);
+        if self.refused {
+            return None;
+        }
+        let at = self.out.len();
+        // Within the space reserved above.
+        self.out.resize(at + encoded, 0);
+        Some(at)
+    }
+
+    pub fn base64(&mut self, mut values: impl ExactSizeIterator<Item = f32>) -> &mut Self {
+        let Some(mut at) = values.len().checked_mul(4).and_then(|len| self.base64_space(len))
         else {
             self.refused = true;
             return self;
         };
-        let mut at = self.out.len();
-        // Within the space reserved above.
-        self.out.resize(at + len, 0);
         // A multiple of 3 bytes, so only the last piece is padded.
         let mut bytes = [0; 3072];
         // `zip` asks for a slot first, so no value is taken without one.
@@ -179,6 +186,17 @@ impl Json {
             gufo_base64::encode(&bytes[..used], &mut self.out[at..end]);
             at = end;
         }
+        self.put(b"\"");
+        self
+    }
+
+    /// Bytes as a base64 string.
+    pub fn base64_bytes(&mut self, bytes: &[u8]) -> &mut Self {
+        let Some(at) = self.base64_space(bytes.len()) else {
+            self.refused = true;
+            return self;
+        };
+        gufo_base64::encode(bytes, &mut self.out[at..]);
         self.put(b"\"");
         self
     }
