@@ -890,6 +890,107 @@ TEST_CASE("SharedConstraintFailureFailsRequest") {
           verdicts[3] + " / " + verdicts[4]);
 }
 
+/// A channel with no free slot while a decode is in flight, as when rank 1
+/// waits in the decode's forward and reads nothing: a cache instruction then
+/// waits until rank 0's scope ends. `stuck` reports one that waited too long.
+class FullChannel final : public TpInstructionSink, public TpCallScope {
+public:
+  void Synchronize(std::uint64_t, TpInstruction,
+                   const std::function<void()>& local) override {
+    local();
+  }
+  bool Send(std::uint64_t, TpInstruction instruction, std::uint64_t* index,
+            std::string*) override {
+    std::unique_lock<std::mutex> lock(mutex_);
+    if (index != nullptr)
+      *index = next_;
+    ++next_;
+    if (instruction.op == TpInstructionOp::kDecode) {
+      in_flight_ = true;
+    } else if (instruction.op == TpInstructionOp::kReconcile &&
+               !free_.wait_for(lock, std::chrono::seconds(5),
+                               [this] { return !in_flight_ || stuck; })) {
+      stuck = true;
+    }
+    return true;
+  }
+  bool Begin(std::uint64_t, std::string*) override { return true; }
+  bool End(std::uint64_t, std::string*) override {
+    Release();
+    return true;
+  }
+  void Abort(std::string) noexcept override { Release(); }
+  std::atomic<bool> stuck{false};
+
+private:
+  void Release() noexcept {
+    {
+      const std::lock_guard<std::mutex> lock(mutex_);
+      in_flight_ = false;
+    }
+    free_.notify_all();
+  }
+  std::mutex mutex_;
+  std::condition_variable free_;
+  std::uint64_t next_{0};
+  bool in_flight_{false};
+};
+
+// Cache instructions hold the runner's lock while they wait for a channel
+// slot, and rank 1 frees none until rank 0 joins the decode it was sent. Rank
+// 0 must therefore not take that lock between sending a constrained decode
+// and joining it. The window is short, so many decodes race the cache threads.
+TEST_CASE("CacheOpsDuringConstrainedDecodeDoNotDeadlock") {
+  auto toy = std::make_shared<ToyRunner>(
+      ToyOptions{.mtp = true,
+                 .decode_hook =
+                     [] {
+                       throw gufo::sampling::ConstraintRuntimeError(
+                           "ends the decode, leaving the state as it was");
+                     },
+                 .constraint = true});
+  auto channel = std::make_shared<FullChannel>();
+  Direct direct(toy, channel, channel);
+  auto state = direct.NewState();
+  std::vector<std::unique_ptr<TextRunnerState>> cached;
+  for (int i = 0; i < 4; ++i)
+    cached.push_back(direct.NewState());
+  direct.runner->BeginRequest(3, true);
+  direct.runner->SetPromptContext(*state,
+                                  std::make_shared<TpRequestContext>(3));
+  gufo::sampling::SamplingConfig constrained;
+  constrained.constraint = gufo::server::tp_detail::RebuildConstraint(
+      {.response_format_json = R"({"type":"json_object"})"}, *toy);
+  gufo::sampling::SamplerState sampler(constrained);
+
+  std::atomic<bool> done{false};
+  std::vector<std::thread> captures;
+  for (auto& slot : cached) {
+    captures.emplace_back([&, slot = slot.get()] {
+      while (!done.load())
+        direct.runner->ReconcileComponentState(*slot, 0);
+    });
+  }
+  int decodes = 0;
+  for (int i = 0; i < 2000 && !channel->stuck.load(); ++i) {
+    try {
+      (void)direct.runner->DecodeStep(*state, 4, sampler);
+    } catch (const gufo::sampling::ConstraintRuntimeError&) {
+      ++decodes;
+    }
+  }
+  done = true;
+  for (auto& capture : captures)
+    capture.join();
+  Require(!channel->stuck.load(),
+          "rank 0 joins decode " + std::to_string(decodes) +
+              " while a cache instruction waits for a channel slot");
+  Require(decodes == 2000 && direct.runner->Failure().empty(),
+          "every decode ran and the pair stays up");
+  std::string error;
+  Require(direct.runner->EndRequest(3, &error), error);
+}
+
 // A constraint's runtime failure where no constraint is shared (here a
 // prefill, which samples nothing) may be one rank's alone: each rank aborts
 // its scope and breaks the pair.
