@@ -50,10 +50,10 @@ impl VoiceSpecs<'_> {
             }
             let wav_path = native(path);
             let wav =
-                read(&wav_path).ok_or_else(|| [b"cannot open voice reference ", path].concat())?;
+                read(&wav_path)?.ok_or_else(|| [b"cannot open voice reference ", path].concat())?;
             let text = match find(&self.texts, name) {
-                Some(index) => spoken(self.texts[index].value),
-                None => read_text(&wav_path.with_extension("txt")).unwrap_or_default(),
+                Some(index) => spoken(self.texts[index].value)?,
+                None => read_text(&wav_path.with_extension("txt"))?.unwrap_or_default(),
             };
             let language =
                 find(&self.languages, name).map_or(&b""[..], |index| self.languages[index].value);
@@ -73,15 +73,17 @@ impl VoiceSpecs<'_> {
 }
 
 /// The text of a `--voice-text` value: a file's, or the value itself.
-fn spoken(value: &[u8]) -> Vec<u8> {
+fn spoken(value: &[u8]) -> Result<Vec<u8>, Vec<u8>> {
     let path = native(value);
-    let file = path.is_file().then(|| read_text(&path)).flatten();
-    file.unwrap_or_else(|| value.to_vec())
+    let file = if path.is_file() { read_text(&path)? } else { None };
+    Ok(file.unwrap_or_else(|| value.to_vec()))
 }
 
 /// A file without its trailing line ends, or `None` when it does not open.
-fn read_text(path: &Path) -> Option<Vec<u8>> {
-    let mut text = read(path)?;
+fn read_text(path: &Path) -> Result<Option<Vec<u8>>, Vec<u8>> {
+    let Some(mut text) = read(path)? else {
+        return Ok(None);
+    };
     if cfg!(windows) {
         // Line ends as other systems write them.
         let mut rest = text.iter().copied().peekable();
@@ -96,16 +98,21 @@ fn read_text(path: &Path) -> Option<Vec<u8>> {
     while matches!(text.last(), Some(b'\n' | b'\r')) {
         text.pop();
     }
-    Some(text)
+    Ok(Some(text))
 }
 
 /// A file's bytes, or `None` when it does not open. One that opens but does
-/// not read, such as a directory, gives what it has, and its content is then
-/// refused.
-fn read(path: &Path) -> Option<Vec<u8>> {
+/// not read to its end, such as a directory, is an error: a part of a
+/// recording or of its text would give another voice.
+fn read(path: &Path) -> Result<Option<Vec<u8>>, Vec<u8>> {
+    let Ok(mut file) = File::open(path) else {
+        return Ok(None);
+    };
     let mut bytes = Vec::new();
-    let _ = File::open(path).ok()?.read_to_end(&mut bytes);
-    Some(bytes)
+    match file.read_to_end(&mut bytes) {
+        Ok(_) => Ok(Some(bytes)),
+        Err(error) => Err(format!("cannot read {}: {error}", path.display()).into_bytes()),
+    }
 }
 
 /// The path C++ names with `bytes`.

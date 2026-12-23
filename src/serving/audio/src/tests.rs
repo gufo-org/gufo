@@ -424,6 +424,21 @@ fn the_first_wrong_voice_option_is_named() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_file_that_opens_but_does_not_read_is_an_error() {
+    let folder = Folder::new("unreadable");
+    let wav = folder.write("a.wav", b"");
+    std::fs::create_dir(folder.0.join("a.txt")).unwrap();
+    let directory = folder.0.to_str().unwrap().as_bytes();
+    for (path, unread) in [(directory, folder.0.clone()), (&wav, folder.0.join("a.txt"))] {
+        let specs = VoiceSpecs { voices: vec![named("a", path)], ..VoiceSpecs::default() };
+        let error = specs.load(|_| panic!("must not be added")).unwrap_err();
+        let expected = format!("cannot read {}: ", unread.display());
+        assert!(error.starts_with(expected.as_bytes()), "{}", String::from_utf8_lossy(&error));
+    }
+}
+
 /// Records what a launch asks for.
 struct Host {
     speech: bool,
