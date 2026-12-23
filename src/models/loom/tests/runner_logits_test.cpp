@@ -1585,8 +1585,10 @@ void TestSpeculativeOff() {
   fake::reset();
   fake::state().script = PeakScript;
   fake::state().draft_depth = 3;
+  std::string drafted_state;
   {
     Fixture drafted(false, 2);
+    drafted_state = drafted.model->Fingerprint();
     CHECK(drafted.model->draft_depth() == 3,
           "the package's drafter by default");
     CHECK(!fake::state().opened_undrafted &&
@@ -1599,6 +1601,8 @@ void TestSpeculativeOff() {
   CHECK(fake::state().opened_undrafted &&
             off.runner->Descriptor().draft_limit == 0,
         "off: the drafter is not loaded");
+  CHECK(off.model->Fingerprint() != drafted_state,
+        "off: state saved without the drafter has its own key");
   auto slot = std::make_unique<LoomSlot>(0, off.pool);
   loom_text_embed_decoder_t* decoder = nullptr;
   loom_text_embed_decoder_open(off.model->embed(), &decoder);
@@ -1635,9 +1639,15 @@ void TestUndraftedFallback() {
   fake::reset();
   fake::state().script = PeakScript;
   fake::state().draft_depth = 3;
+  const std::string drafted_state = Fixture(false, 2).model->Fingerprint();
+  fake::reset();
+  fake::state().script = PeakScript;
+  fake::state().draft_depth = 3;
   fake::state().undrafted_error = "prepare.loom: INVALID_ARGUMENT; depth";
   {
     Fixture off(false, 2, {}, true);
+    CHECK(off.model->Fingerprint() == drafted_state,
+          "its state is the drafter's, and so is its key");
     CHECK(fake::state().opens == 2 && !fake::state().opened_undrafted,
           "opened again with the drafter");
     CHECK(off.model->draft_depth() == 0 &&
