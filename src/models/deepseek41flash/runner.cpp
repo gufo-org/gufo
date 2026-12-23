@@ -178,9 +178,7 @@ public:
       const auto stats = store->GetStats();
       if (!Worthwhile(stats, remaining, bytes,
                       available < need ? need - available : 0))
-        return !ds41_expert_store_pass_reads(stats, model_->PrefillBatch(),
-                                             ds41_expert_store_read_rate(stats))
-                    .measured;
+        return !ds41_expert_store_pass_wait(stats).measured;
     }
     const std::uint64_t released =
         store && available < need ? store->Release(need - available) : 0;
@@ -278,35 +276,28 @@ private:
 
   // Whether wide passes for the `remaining` rows of a prompt save more than
   // their `bytes` of rows cost, with `evicted` bytes of the expert cache given
-  // back for them. Wide passes save the reads a prompt's default passes
-  // repeat: the experts its rows route to that the cache does not hold. A
-  // cache that holds most of what prompts route (UD-IQ2_XXS on a 128 GiB
-  // Strix Halo: 2.0-2.6 MiB read per prompt row, 6.8 on the first, cold
-  // prompt) leaves too few to pay for the rows, which also take the pages the
-  // cache and the page cache would use; one that misses much more
-  // (UD-Q4_K_XL streamed on 192 GiB: 17-20 MiB per row) gains. Such a model
-  // still keeps default passes where the rows cost more than twice the read
-  // wait they could save: their mapping at what this host charged for new GPU
-  // pages (the wide rows' own maps, else the expert cache's), and the evicted
-  // experts mapped and read again as later misses need them. A 128 GiB Strix
-  // Halo serving from GTT makes GPU pages at 0.6-0.8 GB/s.
+  // back for them. Each default pass they replace would have read the uncached
+  // experts its rows route to again, and decoded nearly all experts' weights
+  // again: with 92 of UD-IQ2_XXS's 146 GiB cached a pass waits 3.5-3.9 s for
+  // reads, and wide passes saved 3.9, 7.7 and 9.9 s on prompts of 5.4K, 8.2K
+  // and 12.9K tokens. The rows cost their mapping, at what this host charged
+  // for new GPU pages (the wide rows' own maps, else the expert cache's), and
+  // the evicted experts mapped and read again as later misses need them. That
+  // is little where memory is free, and more than a prompt saves on a 128 GiB
+  // Strix Halo whose cache holds all of it: its GTT makes GPU pages at 0.6-0.8
+  // GB/s.
   bool Worthwhile(const expert_stream::Stats& stats, std::uint64_t remaining,
                   std::uint64_t bytes, std::uint64_t evicted) const {
-    // The measured wait bounds the saving from above: it comes mostly from
-    // the first, cold passes, and a pass admits what it reuses, so later
-    // passes repeat fewer reads.
+    // Evicted experts also slow the reply behind the prompt.
     constexpr double kCostMargin = 2.0;
-    const double read_rate = ds41_expert_store_read_rate(stats);
-    const std::uint32_t narrow =
-        std::max<std::uint32_t>(model_->PrefillBatch(), 1);
-    const auto reads = ds41_expert_store_pass_reads(stats, narrow, read_rate);
-    const double narrow_passes =
-        static_cast<double>((remaining + narrow - 1) / narrow);
-    const double wide_passes = static_cast<double>(
-        (remaining + DS41_WIDE_PREFILL_BATCH - 1) / DS41_WIDE_PREFILL_BATCH);
-    const double saved_ns = reads.wait_ns_per_row *
-                            static_cast<double>(remaining) *
-                            (1.0 - wide_passes / narrow_passes);
+    const auto passes = [remaining](std::uint64_t rows) {
+      return static_cast<double>((remaining + rows - 1) / rows);
+    };
+    const double pass_ns =
+        ds41_expert_store_pass_wait(stats).ns + DS41_PREFILL_PASS_NS;
+    const double saved_ns =
+        pass_ns * (passes(std::max<std::uint32_t>(model_->PrefillBatch(), 1)) -
+                   passes(DS41_WIDE_PREFILL_BATCH));
     const double map_rate =
         map_ns_ ? static_cast<double>(map_bytes_) / static_cast<double>(map_ns_)
         : stats.map_ns ? static_cast<double>(stats.map_bytes) /
@@ -314,15 +305,20 @@ private:
                        : 0.0;
     const double cost_ns =
         (map_rate > 0 ? static_cast<double>(bytes + evicted) / map_rate : 0.0) +
-        static_cast<double>(evicted) / read_rate;
-    const bool worth = reads.many && saved_ns > kCostMargin * cost_ns;
+        static_cast<double>(evicted) / ds41_expert_store_read_rate(stats);
+    // A cache of nearly every expert keeps its slots: its passes read little,
+    // which the drive hides behind the Engram rows, and the replies miss what
+    // it gives back (UD-Q2_K_XL, 95% cached, a 58K-token prompt: 124.0 s wide
+    // and 123.3 s not, then replies 5-10% slower).
+    const bool complete =
+        stats.cache_bytes >= stats.total_expert_bytes / 10 * 9;
+    const bool worth = !complete && saved_ns > kCostMargin * cost_ns;
     if (!worth)
       server::Logger::Info("prefill",
                            "event=wide_prefill_skip remaining_tokens=" +
-                               std::to_string(remaining) + " measured_rows=" +
-                               std::to_string(stats.narrow_tokens) +
-                               " read_mib_per_row=" +
-                               std::to_string(reads.bytes_per_row / 1048576.0) +
+                               std::to_string(remaining) + " measured_passes=" +
+                               std::to_string(stats.narrow_passes) +
+                               " pass_ms=" + std::to_string(pass_ns / 1e6) +
                                " saved_ms=" + std::to_string(saved_ns / 1e6) +
                                " cost_ms=" + std::to_string(cost_ns / 1e6) +
                                " wide_bytes=" + std::to_string(bytes) +

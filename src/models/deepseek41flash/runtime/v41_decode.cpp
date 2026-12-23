@@ -3534,23 +3534,25 @@ uint32_t ds41_decoder_first_batch(ds41_decoder* d, const int* tokens,
   const EngramAhead& ahead = d->shared->ahead;
   if (ahead.tickets[0] != 0 && ahead.owner == d && ahead.pos == d->pos)
     return cap;
-  /* Wide rows are mapped only for prompts that read many experts. */
-  if (d->shared->wide_mapped)
-    return cap;
-  if (d->engine->expert_store) {
-    const auto stats = ds41_expert_store_get_stats(d->engine->expert_store);
-    if (ds41_expert_store_pass_reads(stats, cap,
-                                     ds41_expert_store_read_rate(stats))
-            .many)
-      return cap;
-  }
   /* The fewest passes, and the least first pass that leaves no more. */
-  constexpr double kPassNs = 0.2e9;
   const uint64_t least = n - (n - 1) / cap * cap;
-  if (least <= DS41_FIRST_PREFILL_BATCH ||
-      engram_wait_ns(d, tokens, DS41_FIRST_PREFILL_BATCH, least) > kPassNs)
+  if (least <= DS41_FIRST_PREFILL_BATCH)
     return DS41_FIRST_PREFILL_BATCH;
-  return (uint32_t)least;
+  double pass_ns = DS41_PREFILL_PASS_NS;
+  if (d->engine->expert_store)
+    pass_ns += ds41_expert_store_pass_wait(
+                   ds41_expert_store_get_stats(d->engine->expert_store))
+                   .ns;
+  /* A narrow first pass hides at most its own compute of that wait: the
+   * drive that reads the rows also reads the experts. */
+  constexpr double kRowNs = 0.55e6;
+  constexpr double kHidden =
+      DS41_PREFILL_PASS_NS + DS41_FIRST_PREFILL_BATCH * kRowNs;
+  return pass_ns >= kHidden ||
+                 engram_wait_ns(d, tokens, DS41_FIRST_PREFILL_BATCH, least) <
+                     pass_ns
+             ? (uint32_t)least
+             : DS41_FIRST_PREFILL_BATCH;
 }
 
 uint64_t ds41_decoder_wide_bytes(const ds41_decoder* d, uint64_t rows) {

@@ -259,36 +259,19 @@ double ds41_expert_store_read_rate(const ds41_expert_store_stats& stats) {
                             : kDefaultReadBytesPerNs;
 }
 
-ds41_expert_pass_reads ds41_expert_store_pass_reads(
-    const ds41_expert_store_stats& stats, uint32_t pass_rows,
-    double read_bytes_per_ns) {
-  constexpr uint64_t kMinMeasuredRows = 256;
-  constexpr double kManyReadBytesPerRow = 12.0 * (1u << 20);
-  constexpr double kManyReadRows = 2048.0;
-  ds41_expert_pass_reads reads;
-  double width = std::max(pass_rows, 1u);
-  if (stats.narrow_tokens >= kMinMeasuredRows && stats.narrow_passes) {
-    const auto rows = static_cast<double>(stats.narrow_tokens);
-    reads.measured = true;
-    reads.bytes_per_row = static_cast<double>(stats.narrow_bytes_read) / rows;
-    reads.wait_ns_per_row =
-        static_cast<double>(stats.narrow_read_wait_ns) / rows;
-    width = rows / static_cast<double>(stats.narrow_passes);
-  } else if (stats.cache_bytes < stats.total_expert_bytes) {
-    /* Nothing measured yet: a cache that misses a third of the experts or
-     * more tells enough by its coverage (UD-Q4_K_XL on 192 GiB misses 40%:
-     * 13.6 MiB a row of a 2,048-row pass, against 17-20 measured). The skew
-     * factor keeps the estimate under what cold passes read. */
-    constexpr double kColdMinMissShare = 1.0 / 3.0;
-    constexpr double kColdSkewFactor = 0.25;
-    const auto total = static_cast<double>(stats.total_expert_bytes);
-    const double miss = 1.0 - static_cast<double>(stats.cache_bytes) / total;
-    if (miss >= kColdMinMissShare) {
-      reads.bytes_per_row = kColdSkewFactor * miss * total / width;
-      reads.wait_ns_per_row = reads.bytes_per_row / read_bytes_per_ns;
-    }
-  }
-  reads.many = reads.bytes_per_row * std::max(width, kManyReadRows) >=
-               kManyReadBytesPerRow * kManyReadRows;
-  return reads;
+ds41_expert_pass_wait ds41_expert_store_pass_wait(
+    const ds41_expert_store_stats& stats) {
+  if (stats.narrow_passes)
+    return {true, static_cast<double>(stats.narrow_read_wait_ns) /
+                      static_cast<double>(stats.narrow_passes)};
+  /* The ranking seeds the most routed experts first, so a pass reads about a
+   * quarter of the bytes the cache misses (UD-IQ2_XXS missing 37%: 13.5 GiB
+   * estimated, 13 measured; UD-Q2_K_XL missing 5%: 2.2 and 1.8). */
+  constexpr double kPassShare = 0.25;
+  if (stats.cache_bytes >= stats.total_expert_bytes)
+    return {};
+  return {false, kPassShare *
+                     static_cast<double>(stats.total_expert_bytes -
+                                         stats.cache_bytes) /
+                     ds41_expert_store_read_rate(stats)};
 }

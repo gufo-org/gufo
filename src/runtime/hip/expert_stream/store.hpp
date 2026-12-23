@@ -96,9 +96,9 @@ struct Policy {
    * tokens (decode) evict within their size class; larger ones may take
    * larger classes' slots. */
   uint32_t recent_rows = 16;
-  /* Rows of a default (narrow) prompt pass. Batches of more than
-   * recent_rows and at most narrow_rows tokens feed the narrow prompt
-   * counters of Stats. */
+  /* Rows of a default (narrow) prompt pass. Batches of a quarter of
+   * narrow_rows up to narrow_rows tokens feed the narrow prompt counters of
+   * Stats: shorter ones route to too few experts to tell what a pass reads. */
   uint32_t narrow_rows = 2048;
   /* Batches of at least sweep_tokens adopt a prefill-scale prefetch. */
   uint32_t sweep_tokens = 1024;

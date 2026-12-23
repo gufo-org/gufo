@@ -79,9 +79,12 @@ inline constexpr uint32_t DS41_FIRST_PREFILL_BATCH = 2048;
  * prefill instead of 1.4 s (prefill-scheduling). */
 inline constexpr uint32_t DS41_SHARED_PREFILL_BATCH = 2048;
 inline constexpr uint32_t DS41_MAX_PREFILL_BATCH = 4096;
-/* The default batch once every expert is resident on one GPU: a pass costs
- * about 0.25 s whatever its rows, as it decodes the weights of nearly every
- * expert, and no expert cache wants the memory. */
+/* What a prompt pass costs whatever its rows, as it decodes the weights of
+ * nearly every expert: 0.25 s measured on real text (UD-IQ2_XXS), less a
+ * margin. */
+inline constexpr double DS41_PREFILL_PASS_NS = 0.2e9;
+/* The default batch once every expert is resident on one GPU: no expert cache
+ * wants the memory. */
 inline constexpr uint32_t DS41_RESIDENT_PREFILL_BATCH = 8192;
 /* Rows of a streamed engine's wide prefill passes (ds41_decoder_map_wide).
  * Every pass reads each uncached expert its rows route to, so fewer, wider
@@ -342,11 +345,11 @@ void ds41_decoder_destroy(ds41_decoder* decoder);
 uint32_t ds41_decoder_batch_capacity(const ds41_decoder* decoder);
 /* Rows of the next batch of a prompt whose `n` remaining tokens are at the
  * decoder's position: the batch capacity when the batch before it read its
- * Engram rows ahead, or when its passes read many uncached experts (one more
- * pass would read them again). Otherwise the batch waits for its own Engram
- * rows, so it takes DS41_FIRST_PREFILL_BATCH rows and the next ones are read
- * during it, unless more rows save the prompt a whole pass and wait for less
- * than that pass costs: this then reads a few of those rows and times them. */
+ * Engram rows ahead. Otherwise the batch waits for its own Engram rows, so it
+ * takes DS41_FIRST_PREFILL_BATCH rows and the next ones are read during it,
+ * unless more rows save the prompt a whole pass and that pass, its reads of
+ * uncached experts included, costs more than what reading ahead can hide:
+ * this then reads a few of those rows and times them. */
 uint32_t ds41_decoder_first_batch(ds41_decoder* decoder, const int* tokens,
                                   uint64_t n);
 /* Wide prefill rows. A streamed engine at the default batch reserves its

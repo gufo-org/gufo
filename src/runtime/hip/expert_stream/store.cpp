@@ -304,6 +304,12 @@ struct Entry {
   double protect = 1;
 };
 
+/* Whether a batch counts as a default prompt pass (Policy::narrow_rows). */
+bool narrow_pass(const Policy& policy, uint32_t n_tokens) {
+  return n_tokens > policy.recent_rows && n_tokens <= policy.narrow_rows &&
+         uint64_t{n_tokens} * 4 >= policy.narrow_rows;
+}
+
 double protect_of(double uses, double max_class) {
   if (uses < 1.0)
     return 1.0;
@@ -2051,7 +2057,7 @@ bool prepare(Store::Impl* store, uint32_t layer, const int32_t* routes,
   ++store->tick;
   if (layer == 0) {
     store->stats.tokens += n_tokens;
-    if (n_tokens > policy.recent_rows && n_tokens <= policy.narrow_rows) {
+    if (narrow_pass(policy, n_tokens)) {
       ++store->stats.narrow_passes;
       store->stats.narrow_tokens += n_tokens;
     }
@@ -2307,8 +2313,7 @@ bool prepare(Store::Impl* store, uint32_t layer, const int32_t* routes,
       return abandon();
     }
     store->stats.read_wait_ns += store->readers->last_wait_ns();
-    const bool narrow =
-        n_tokens > policy.recent_rows && n_tokens <= policy.narrow_rows;
+    const bool narrow = narrow_pass(policy, n_tokens);
     if (narrow) {
       store->stats.narrow_read_wait_ns += store->readers->last_wait_ns();
       store->stats.narrow_bytes_read += demand_bytes;
