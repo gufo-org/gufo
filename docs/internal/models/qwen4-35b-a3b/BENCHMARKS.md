@@ -101,6 +101,16 @@ alternating rounds: 205.7 → 211.0 at the default sampling (+2.6%) and 215.7 �
 greedy (+2.3%). MTP, one round with `--context 65536`: 177.1 → 191.4 (+8.1%) and
 201.7 → 203.3 (+0.8%).
 
+UD-Q8_K_XL, one user, `gufo serve` at its default settings, against `main`.
+Greedy is the geometric mean of the requests of at least 100 tokens (10, same
+text in both builds); default sampling covers ten kinds of request, eight times
+each, pooled, with the average change over kinds.
+
+| Drafter | Greedy, main | Greedy | Default sampling, main | Default sampling |
+| --- | ---: | ---: | ---: | ---: |
+| DFlash2 | 99.95 | 103.92 (+4.0%) | 99.34 | 108.93 (+9.5% ± 1.3) |
+| MTP | 102.51 | 105.35 (+2.8%) | 99.82 | 112.52 (+11.9% ± 1.3) |
+
 ## Batched decode series, December 13, 2026
 
 UD-Q4_K_XL with the built-in MTP head and the Q8_0 MTP file (`--sessions 8 --context 262144`), gfx1151 at
