@@ -38,7 +38,7 @@ the job runs it:
 ```sh
 nix develop -c env ASAN_OPTIONS=detect_stack_use_after_return=1 \
   UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
-  ctest --preset cpu-sanitizer -R '^<test>$' --output-on-failure
+  ctest --preset cpu-sanitizer -R '^<test>(\.|$)' --output-on-failure
 ```
 
 Preset definitions, build options and repository mechanics are in
@@ -642,7 +642,7 @@ On a Windows development host, the same focused check is:
 ```powershell
 cmake -S tests/extensions/fixture -B build/windows-extensions -A x64 -T ClangCL
 cmake --build build/windows-extensions --config RelWithDebInfo --parallel 4 --target extension_runtime_test extension_role_test ext_runtime_neutral_contracts_test
-ctest --test-dir build/windows-extensions -C RelWithDebInfo --output-on-failure --no-tests=error --timeout 60 -R '^(extension_runtime_test|extension_role_test|ext_runtime_neutral_contracts_test)$'
+ctest --test-dir build/windows-extensions -C RelWithDebInfo --output-on-failure --no-tests=error --timeout 60 -R '^(extension_runtime_test|extension_role_test|ext_runtime_neutral_contracts_test)(\.|$)'
 ```
 
 Qualify performance with a `BUILD_TESTING=OFF` artifact: test-preset binaries

@@ -226,6 +226,7 @@
             files = [
               ".clang-format"
               "CMakeLists.txt"
+              "CMakePresets.json"
               "rust-toolchain.toml"
               "Cargo.toml"
               "Cargo.lock"

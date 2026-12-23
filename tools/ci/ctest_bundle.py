@@ -63,6 +63,12 @@ def registered(build):
                       for match in TOKEN.findall(line)]
             if len(tokens) >= 2:
                 commands[tokens[0]] = tokens[1:]
+    # A doctest suite that is not built yet is one test <prefix>.NOT_BUILT
+    # (cmake/GufoDiscoverTests.cmake).
+    for path in Path(build).rglob('*_cases*_include.cmake'):
+        values = dict(re.findall(r'^set\(GUFO_DISCOVER_(PREFIX|EXECUTABLE) \[==\[(.*)\]==\]\)$', path.read_text(), re.M))
+        if len(values) == 2:
+            commands[values['PREFIX'] + '.NOT_BUILT'] = [values['EXECUTABLE']]
     return commands
 
 
@@ -72,10 +78,12 @@ def selected(build, labels):
     commands = registered(build)
     rows = []
     for test in listed(build, labels):
-        command = test.get('command') or commands.get(test['name']) or []
+        command = test.get('command') or commands.get(test['name'])
+        if not command:
+            raise ValueError(f"{test['name']}: CTest has no command for it, so the bundle would miss it")
         test = {**test, 'command': command}
-        executable = Path(command[0]).resolve() if command else None
-        if executable is None or not executable.is_relative_to(build):
+        executable = Path(command[0]).resolve()
+        if not executable.is_relative_to(build):
             continue
         rows.append((test, executable))
     return rows

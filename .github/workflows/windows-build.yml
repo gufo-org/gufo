@@ -769,7 +769,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'gufo --version failed' }
           & $gufo diagnose --section platform
           if ($LASTEXITCODE -ne 0) { throw 'gufo diagnose --section platform failed' }
-          ctest --test-dir build/windows-release --output-on-failure --no-tests=error --timeout 60 -R '^(gpu_queues_test|bandwidth_test|allocation_benchmark_test)$'
+          ctest --test-dir build/windows-release --output-on-failure --no-tests=error --timeout 60 -R '^(gpu_queues_test|bandwidth_test|allocation_benchmark_test)(\.|$)'
           if ($LASTEXITCODE -ne 0) { throw 'diagnostics tests failed' }
 
       # Everything gufo.exe loads, so the Devlab runner downloads one artifact

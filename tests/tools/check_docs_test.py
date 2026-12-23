@@ -164,6 +164,14 @@ class CheckDocsTest(unittest.TestCase):
         self.assertEqual(sum("budget" in error for error in errors), 1, errors)
         self.assertTrue(any("exceed the 120-line budget" in error for error in errors), errors)
 
+    def test_test_filters_also_select_doctest_cases(self):
+        good = ("ctest -R '^<test>(\\.|$)'\nctest -R '^(a|b)([.].+)?$'\nctest -R '^<suite>\\.<case>$'\n"
+                "ctest -R '^one_test$'\nctest -R '^(a\\.one|a\\.two)$'\n")
+        self.assertEqual(self.tree({"a.md": good}, DOCS.check_test_filters), [])
+        errors = self.tree({"a.md": good + "ctest -R '^(a|b)$'\n", "AGENTS.md": "ctest -R '^<test-name>$' -V\n"},
+                           DOCS.check_test_filters)
+        self.assertEqual(len(errors), 2, errors)
+
     def test_figures_embed_the_canonical_style(self):
         style = ".fig-bg { fill: #eceee6; }\n"
         svg = ('<svg xmlns="http://www.w3.org/2000/svg" width="760" height="100" viewBox="0 0 760 100" '

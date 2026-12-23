@@ -44,6 +44,15 @@ add_test(NAME review_risk_test
   WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
 set_tests_properties(review_risk_test PROPERTIES
   LABELS "cpu;repository" TIMEOUT 60)
+# Its launchers are shell scripts; the bundle is built and run on Linux only.
+if(NOT WIN32)
+  add_test(NAME ctest_bundle_test
+    COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/ctest_bundle_test.py
+    WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
+  set_tests_properties(ctest_bundle_test PROPERTIES
+    LABELS "cpu;repository" TIMEOUT 60)
+endif()
 # Unit tests only: checks.yml and nix flake check run the script on the whole tree.
 add_test(NAME check_devlab_rules_test
   COMMAND ${Python3_EXECUTABLE}
