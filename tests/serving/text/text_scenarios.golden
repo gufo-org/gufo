@@ -666,6 +666,40 @@ a bind without a port and no token:
   | Error: --tp-bind needs ADDR:PORT, with PORT from 1 to 65533
   exit=2 usage=0
   reserve=4294967296 trace=0 events=0 backend=0
+=== text without tp ===
+rank 0:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: this build has no TP=2 support
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+rank 0, checked:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+rank 1:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: this build has no TP=2 support
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+rank 1, checked:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+a wrong address:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: this build has no TP=2 support
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+a wrong address, checked:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+no token:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: TP=2 requires --tp-token-file
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+no token, checked:
+  | Error: TP=2 requires --tp-token-file
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
 === text load ===
 plain:
   | [INFO] [gpu] event=queue_budget ...

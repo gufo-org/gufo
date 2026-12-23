@@ -18,6 +18,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -262,6 +263,13 @@ std::string Masked(std::string text, int port) {
   // Which connection notices a lost peer first is a race.
   text = std::regex_replace(text, std::regex("reason=TP [^\\n]*"),
                             "reason=TP ...");
+  // Each standard library has its own spelling of this error.
+  const auto missing =
+      std::make_error_code(std::errc::no_such_file_or_directory).message();
+  const std::string_view golden = "No such file or directory";
+  for (auto at = text.find(missing); at != std::string::npos;
+       at = text.find(missing, at + golden.size()))
+    text.replace(at, missing.size(), golden);
   const auto from = ':' + std::to_string(port);
   for (auto at = text.find(from); at != std::string::npos; at = text.find(from))
     text.replace(at, from.size(), ":PORT");
@@ -606,6 +614,35 @@ void TpRefusals(const fs::path& base) {
   });
 #endif
 }
+
+#if !defined(GUFO_HAS_TP2)
+/// A build that cannot run a pair does not read the addresses. It refuses
+/// every pair before the model loads, but not under `--check`.
+void WithoutTp(const fs::path& base) {
+  using Config = server::TextServeConfig;
+  Section("text without tp");
+  const auto pair = [&](const std::string& name, auto edit) {
+    for (const bool check_only : {false, true}) {
+      Config config;
+      config.model = (base / "model.gguf").generic_string();
+      config.tp_world_size = 2;
+      config.tp_options_given = true;
+      config.tp_bind = "192.0.2.1:29600";
+      config.tp_token_file = "tp.token";
+      edit(config);
+      Launch(name + (check_only ? ", checked" : ""), base, config,
+             {.check_only = check_only});
+    }
+  };
+  pair("rank 0", [](Config&) {});
+  pair("rank 1", [](Config& c) {
+    c.tp_rank = 1;
+    c.tp_peer = std::exchange(c.tp_bind, "");
+  });
+  pair("a wrong address", [](Config& c) { c.tp_bind = "host"; });
+  pair("no token", [](Config& c) { c.tp_token_file.clear(); });
+}
+#endif
 
 std::string Get(int port, const std::string& path) {
   const auto response =
@@ -1031,6 +1068,9 @@ int main(int argc, char** argv) {
   RegisterRunners();
   Refusals(base);
   TpRefusals(base);
+#if !defined(GUFO_HAS_TP2)
+  WithoutTp(base);
+#endif
 #if defined(ENGINE_ENABLE_HIP)
   // A build without HIP cannot load a model by its path, not even this one.
   Loads(base);
