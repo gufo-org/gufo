@@ -13,6 +13,7 @@
 #include <gufo/ext/experimental/host_allocations.hpp>
 #include <gufo/ext/experimental/state_memory.hpp>
 #include <gufo/ext/state.hpp>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -25,6 +26,7 @@
 #include "src/models/nemochonk_nano/hip/nemochonk_kernels.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_sparse_gemv.hpp"
 #include "src/models/nemochonk_nano/nemochonk_config.hpp"
+#include "src/models/nemochonk_nano/nemochonk_pass_plan.hpp"
 
 namespace gufo::core {
 class GgufReader;
@@ -258,12 +260,14 @@ class Engine {
 public:
   /// Most rows one prefill pass runs; longer prompts take several passes.
   static constexpr int kPassRows = 32768;
-  /// Rows of serving's shared prompt passes, while another request could
-  /// join or decodes (the runner's scheduling profile).
-  static constexpr int kSharedPassRows = 2048;
-  /// Prompt passes up to this many rows use resident scratch; wider ones a
-  /// transient ScratchArena set (PrefillPassRows).
-  static constexpr int kNarrowPassRows = 4096;
+  /// Rows of serving's shared prompt passes while the experts stream (another
+  /// request could join or decodes); also their cache's narrow_rows.
+  static constexpr int kStreamedSharedPassRows = 2048;
+  /// Pass widths of the prompt plan (nemochonk_pass_plan.hpp). kLastPassRows is
+  /// also the resident scratch's rows (kNarrowPassRows while the experts
+  /// stream); wider passes use a transient ScratchArena set (PrefillPassRows).
+  static constexpr int kNarrowPassRows = nemochonk::kNarrowPassRows;
+  static constexpr int kLastPassRows = nemochonk::kLastPassRows;
   /// Most rows one Verify runs (the token plus its drafts).
   static constexpr int kMaxVerifyRows = 8;
   /// Greedy MTP policy: up to kDraftDepth drafts, a further draft only after
@@ -351,6 +355,16 @@ public:
   /// Most rows one prompt pass runs: kPassRows, or kNarrowPassRows while
   /// the experts stream.
   [[nodiscard]] std::size_t PassLimit() const;
+  /// Rows of the next pass of a prompt with `remaining` tokens left, at most
+  /// `limit` and with the `cover` rows its captures need (PlanPassRows with
+  /// this engine's scratch).
+  [[nodiscard]] std::size_t PromptPassRows(
+      std::size_t remaining,
+      std::size_t limit = std::numeric_limits<std::size_t>::max(),
+      std::size_t cover = 0) const;
+  /// Most rows of a shared prompt pass: kNarrowPassRows, or
+  /// kStreamedSharedPassRows while the experts stream.
+  [[nodiscard]] std::size_t SharedPassRows() const;
   /// Whether a pass of `rows` rows could run now. With demand mapping it maps
   /// nothing; without, it allocates the wide scratch (then kept) if it fits.
   [[nodiscard]] bool PreparePassRows(std::size_t rows);
@@ -496,6 +510,14 @@ private:
   };
   [[nodiscard]] StateLayout DeclareState() const;
   [[nodiscard]] Scratch& PrefillScratch(int rows);
+  /// Sets the rows of the pass whose final streams are read: without the MTP
+  /// head, the logit rows and the in-pass checkpoints'.
+  void FinalRows(Scratch& sc, int rows, int logit_rows) const;
+  /// The last block after its mixer (whose normed output is `mixed`) for
+  /// sc.final_rows only.
+  void FinishRows(const DeviceBlock& b, Scratch& sc, const _Float16* mixed);
+  /// Waits, asleep, for everything a prompt pass queued on stream_.
+  void FinishPrefill(const char* what);
   [[nodiscard]] bool WideFits() const;
   /// Without demand mapping: allocates and carves wide_block_ (false when
   /// the device refuses it).
@@ -641,6 +663,7 @@ private:
   void* wide_block_{nullptr};
   std::size_t wide_bytes_{0};  // its size (0: no wide passes)
   hipEvent_t cancel_ev_[2]{};  // pacing of the cancellation points
+  hipEvent_t pass_ev_{};       // the end of a prompt pass (FinishPrefill)
   std::unique_ptr<Scratch> decode_scratch_;
 
   // MTP head (sidecar).
