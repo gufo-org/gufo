@@ -588,6 +588,8 @@ struct Provider {
 } provider;
 
 struct FakeEmbedder : gufo::ext::EmbeddingRunner {
+  // In the log, so that a failed launch shows what it unloads and when.
+  ~FakeEmbedder() override { std::clog << "runner unloaded\n"; }
   EmbeddingStatus EmbedInputs(const std::vector<EmbeddingInput>& inputs,
                               const Cancel&, EmbeddingBatch* batch,
                               std::string* error,
@@ -601,6 +603,7 @@ struct FakeEmbedder : gufo::ext::EmbeddingRunner {
 };
 
 struct FakeReranker : gufo::ext::RerankRunner {
+  ~FakeReranker() override { std::clog << "runner unloaded\n"; }
   RerankStatus Rerank(const RerankInput& query,
                       std::span<const RerankInput> documents,
                       const Cancel& cancelled, RerankScores* scores,
@@ -618,7 +621,7 @@ template<typename Runner, typename Base, typename Options>
 std::unique_ptr<Base> Create(const Options& options, std::string* error) {
   transcript << "  create root="
              << (options.model_root.empty() ? "none" : "set")
-             << " options=" << options.provider_options.empty() << '\n';
+             << " options=" << options.provider_options.size() << '\n';
   if (provider.throws)
     throw std::runtime_error("provider threw");
   if (!provider.create) {
@@ -642,6 +645,8 @@ void Serve(std::string_view name, Config config, Launch launch,
   std::string after;
   {
     gufo::ext::Registry registry;
+    registry.BeginExtension({.name = "fake-extension"});
+    registry.AddProvider({.id = "fake"});
     server::ServeLaunchContext context(
         registry, std::move(shared),
         {.command = rerank ? "serve rerank" : "serve embedding",
@@ -694,6 +699,9 @@ void Serve(std::string_view name, Config config, Launch launch,
       log, std::regex(R"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d )"), "");
   log =
       std::regex_replace(log, std::regex(R"((\w+_(?:mib|ms|us))=\d+)"), "$1=N");
+  // Other processes' queues can add a warning.
+  log = std::regex_replace(
+      log, std::regex(R"([^\n]*event=queue_budget_exceeded[^\n]*\n)"), "");
   log = std::regex_replace(log, std::regex(R"(event=queue_budget[^\n]*)"),
                            "event=queue_budget ...");
   // GPU memory fields depend on the build and the driver.
@@ -731,6 +739,7 @@ void EmbeddingLaunches(const fs::path& base) {
   run("check without a model", {}, {}, true);
   run("check", model("plain"), {}, true);
   run("unknown provider option", model("plain"), {}, false, {"--nope"});
+  run("a provider option", model("plain"), {}, false, {"--provider", "fake"});
   server::ServeServerConfig shared;
   shared.log_level = server::LogLevel::kError;
   run("quiet", model("plain"), shared);
@@ -786,6 +795,7 @@ void RerankLaunches(const fs::path& base) {
   run("no model", {});
   run("check", model, {}, true);
   run("unknown provider option", model, {}, false, {"--nope"});
+  run("a provider option", model, {}, false, {"--provider", "fake"});
   server::ServeServerConfig shared;
   shared.host = "bad";
   run("a bad host", model, shared);

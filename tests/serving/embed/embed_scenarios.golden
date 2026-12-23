@@ -434,6 +434,12 @@ check:
 unknown provider option:
   | Error: unknown option: --nope
   exit=2 usage=0
+a provider option:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/plain rss_mib=N host_available_mib=N
+  | Error enabling EmbeddingGemma 2 service: embedding service requires the HIP backend
+  | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+  exit=1 usage=0
 quiet:
   | Error enabling EmbeddingGemma 2 service: embedding service requires the HIP backend
   | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
@@ -544,8 +550,20 @@ check:
 unknown provider option:
   | Error: unknown option: --nope
   exit=2 usage=0
-quiet:
+a provider option:
   create root=set options=1
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/plain rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_completed kind=embedding_gemma2 elapsed_ms=N monotonic_us=N model=embeddinggemma-2 context_tokens=8192 rss_mib=N host_available_mib=N
+  | runner unloaded
+  serves
+  service: ready=1 id='embeddinggemma-2' aliases= backend=hip error='' serves=00001000
+  status=0 error='' lost=0
+  status=0 error='' lost=1
+  status=7 error='embedding device lost' lost=1
+quiet:
+  create root=set options=0
+  | runner unloaded
   serves
   service: ready=1 id='embeddinggemma-2' aliases= backend=hip error='' serves=00001000
   status=0 error='' lost=0
@@ -555,10 +573,11 @@ a bad port:
   | Error: --port must be between 0 and 65535
   exit=2 usage=0
 plain:
-  create root=set options=1
+  create root=set options=0
   | [INFO] [gpu] event=queue_budget ...
   | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/plain rss_mib=N host_available_mib=N
   | [INFO] [loader] event=load_completed kind=embedding_gemma2 elapsed_ms=N monotonic_us=N model=embeddinggemma-2 context_tokens=8192 rss_mib=N host_available_mib=N
+  | runner unloaded
   serves
   service: ready=1 id='embeddinggemma-2' aliases= backend=hip error='' serves=00001000
   status=0 error='' lost=0
@@ -601,51 +620,56 @@ number:
   | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
   exit=1 usage=0
 null:
-  create root=set options=1
+  create root=set options=0
   | [INFO] [gpu] event=queue_budget ...
   | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/null rss_mib=N host_available_mib=N
   | [INFO] [loader] event=load_completed kind=embedding_gemma2 elapsed_ms=N monotonic_us=N model=embeddinggemma-2 context_tokens=8192 rss_mib=N host_available_mib=N
+  | runner unloaded
   serves
   service: ready=1 id='embeddinggemma-2' aliases= backend=hip error='' serves=00001000
   status=0 error='' lost=0
   status=0 error='' lost=1
   status=7 error='embedding device lost' lost=1
 list:
-  create root=set options=1
+  create root=set options=0
   | [INFO] [gpu] event=queue_budget ...
   | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/list rss_mib=N host_available_mib=N
   | [INFO] [loader] event=load_completed kind=embedding_gemma2 elapsed_ms=N monotonic_us=N model=embeddinggemma-2 context_tokens=8192 rss_mib=N host_available_mib=N
+  | runner unloaded
   serves
   service: ready=1 id='embeddinggemma-2' aliases= backend=hip error='' serves=00001000
   status=0 error='' lost=0
   status=0 error='' lost=1
   status=7 error='embedding device lost' lost=1
 names and a prompt:
-  create root=set options=1
+  create root=set options=0
   | [INFO] [gpu] event=queue_budget ...
   | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/prompts rss_mib=N host_available_mib=N
   | [INFO] [loader] event=load_completed kind=embedding_gemma2 elapsed_ms=N monotonic_us=N model=first context_tokens=8192 rss_mib=N host_available_mib=N
+  | runner unloaded
   serves
   service: ready=1 id='first' aliases=[second][third] backend=hip error='' serves=00000000
   status=0 error='' lost=0
   status=0 error='' lost=1
   status=7 error='embedding device lost' lost=1
 an empty served name:
-  create root=set options=1
+  create root=set options=0
   | [INFO] [gpu] event=queue_budget ...
   | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/prompts rss_mib=N host_available_mib=N
   | [INFO] [loader] event=load_completed kind=embedding_gemma2 elapsed_ms=N monotonic_us=N model=embeddinggemma-2 context_tokens=8192 rss_mib=N host_available_mib=N
+  | runner unloaded
   serves
   service: ready=1 id='embeddinggemma-2' aliases= backend=hip error='' serves=00001000
   status=0 error='' lost=0
   status=0 error='' lost=1
   status=7 error='embedding device lost' lost=1
 an unknown prompt:
-  create root=set options=1
+  create root=set options=0
   | [INFO] [gpu] event=queue_budget ...
   | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/prompts rss_mib=N host_available_mib=N
   | Error enabling EmbeddingGemma 2 service: --default-prompt-name 'nope' is not a prompt of this model
   | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+  | runner unloaded
   exit=1 usage=0
 another model:
   | [INFO] [gpu] event=queue_budget ...
@@ -654,14 +678,14 @@ another model:
   | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
   exit=1 usage=0
 a failed load:
-  create root=set options=1
+  create root=set options=0
   | [INFO] [gpu] event=queue_budget ...
   | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/plain rss_mib=N host_available_mib=N
   | Error enabling EmbeddingGemma 2 service: embedding encoder failed to load: weights are missing
   | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
   exit=1 usage=0
 a load that throws:
-  create root=set options=1
+  create root=set options=0
   | [INFO] [gpu] event=queue_budget ...
   | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/plain rss_mib=N host_available_mib=N
   | Error loading EmbeddingGemma 2: provider threw
@@ -677,44 +701,59 @@ check:
 unknown provider option:
   | Error: unknown option: --nope
   exit=2 usage=0
-a bad host:
-  | Error: --host must be an IPv4 or IPv6 address
-  exit=2 usage=0
-directory name:
+a provider option:
   create root=set options=1
   | [INFO] [gpu] event=queue_budget ...
   | [INFO] [loader] event=load_started kind=rerank artifact=<base>/plain rss_mib=N host_available_mib=N
   | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=plain rss_mib=N host_available_mib=N
+  | runner unloaded
+  serves
+  service: ready=1 id='plain' aliases= backend=extension error='' serves=00000000
+  status=0 error='' lost=0
+  status=0 error='' lost=1
+  status=6 error='rerank device lost' lost=1
+a bad host:
+  | Error: --host must be an IPv4 or IPv6 address
+  exit=2 usage=0
+directory name:
+  create root=set options=0
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=rerank artifact=<base>/plain rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=plain rss_mib=N host_available_mib=N
+  | runner unloaded
   serves
   service: ready=1 id='plain' aliases= backend=extension error='' serves=00000000
   status=0 error='' lost=0
   status=0 error='' lost=1
   status=6 error='rerank device lost' lost=1
 runner name:
-  create root=set options=1
+  create root=set options=0
   | [INFO] [gpu] event=queue_budget ...
   | [INFO] [loader] event=load_started kind=rerank artifact=<base>/plain rss_mib=N host_available_mib=N
   | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=runner-name rss_mib=N host_available_mib=N
+  | runner unloaded
   serves
   service: ready=1 id='runner-name' aliases= backend=extension error='' serves=00000000
   status=0 error='' lost=0
   status=0 error='' lost=1
   status=6 error='rerank device lost' lost=1
 served names:
-  create root=set options=1
+  create root=set options=0
   | [INFO] [gpu] event=queue_budget ...
   | [INFO] [loader] event=load_started kind=rerank artifact=<base>/plain rss_mib=N host_available_mib=N
   | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=first rss_mib=N host_available_mib=N
+  | runner unloaded
   serves
   service: ready=1 id='first' aliases=[second] backend=extension error='' serves=00000000
   status=0 error='' lost=0
   status=0 error='' lost=1
   status=6 error='rerank device lost' lost=1
 an empty served name:
-  create root=set options=1
+  create root=set options=0
   | [INFO] [gpu] event=queue_budget ...
   | [INFO] [loader] event=load_started kind=rerank artifact=<base>/plain rss_mib=N host_available_mib=N
   | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=runner-name rss_mib=N host_available_mib=N
+  | runner unloaded
   serves
   service: ready=1 id='runner-name' aliases= backend=extension error='' serves=00000000
   status=0 error='' lost=0
@@ -733,14 +772,14 @@ incomplete files:
   | [ERROR] [loader] event=load_failed kind=rerank rss_mib=N host_available_mib=N
   exit=1 usage=0
 a failed load:
-  create root=set options=1
+  create root=set options=0
   | [INFO] [gpu] event=queue_budget ...
   | [INFO] [loader] event=load_started kind=rerank artifact=<base>/plain rss_mib=N host_available_mib=N
   | Error enabling rerank service: rerank model failed to load: weights are missing
   | [ERROR] [loader] event=load_failed kind=rerank rss_mib=N host_available_mib=N
   exit=1 usage=0
 a load that throws:
-  create root=set options=1
+  create root=set options=0
   | [INFO] [gpu] event=queue_budget ...
   | [INFO] [loader] event=load_started kind=rerank artifact=<base>/plain rss_mib=N host_available_mib=N
   | Error loading rerank model: provider threw
