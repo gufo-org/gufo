@@ -111,13 +111,17 @@ rejects a release unless:
   by Gufo serving this extension on a `gfx1151` host.
 
 Measure from a gufo checkout. `docs/artifacts/bench.json` describes the
-tables; change its points, model id and labels to match your model:
+tables; change its points, model id and labels to match your model. A decision
+model starts from gufo's
+[`tools/gufo/model_bench/decision/bench.json`](../../tools/gufo/model_bench/decision/bench.json)
+instead:
 
 ```sh
 python3 tools/bench/model-bench.py --model template-model \
   --bench-dir /path/to/extension/docs --weights /path/to/weights \
   --gufo result/bin/gufo \
-  --extension template_model=0.1.0@<40-character commit> run
+  --extension template_model=0.1.0@<40-character commit> run --target gufo \
+  --drop-caches "python3 tools/bench/bench-model.py evict /path/to/weights/*"
 python3 tools/bench/model-bench.py --model template-model \
   --bench-dir /path/to/extension/docs render
 ```

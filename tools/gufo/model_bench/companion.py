@@ -1,4 +1,4 @@
-"""Companion and studio categories: ASR, TTS, image, embedding and reranking, over HTTP.
+"""Companion and studio categories: ASR, TTS, image, embedding, reranking and decisions, over HTTP.
 
 `model-bench run` measures each table of a non-LLM model's bench.json with
 a fresh Gufo server (one model process on the host) and files the results the
@@ -40,6 +40,7 @@ from typing import Any, Callable
 
 from gufo import benchmarks as bench
 from gufo.benchmarks.record import RECORD_SCHEMA, apply_record
+from gufo.benchmarks.samples import EXAMPLE_FIELDS, MAX_CUSTOM_EXAMPLES, example_problems
 
 from . import store
 from .config import BenchConfig, TableSpec
@@ -50,9 +51,11 @@ print = functools.partial(print, flush=True)
 MODEL_ALIAS = "bench"
 CLIENT_ID = "model-bench"
 REQUEST_TIMEOUT = 1800.0
-SAMPLES_SCHEMA = "gufo-benchmark-samples/1"
+SAMPLES_SCHEMA = bench.SAMPLES_SCHEMA
 # The English recording the repository may publish (tests/functional/fixtures/audio/README.md).
 SPEECH_FIXTURE = Path("tests/functional/fixtures/audio/clear-english-voice.wav")
+# The decision requests' text, questions and picture (README.md there).
+DECISION_INPUTS = Path("tools/gufo/model_bench/decision")
 
 
 # ----- HTTP -----------------------------------------------------------------
@@ -385,12 +388,24 @@ class Session:
         server.command = self.command(variant, server.port, **kwargs)
         return server
 
+    def new_extension_document(self) -> dict[str, Any] | None:
+        """An extension's first benchmarks.json, with every table of bench.json as an empty suite, so
+        one table can be filed before the others; None for Gufo's own models, whose file needs
+        `model` fields (summary, sources) written by hand first."""
+        if getattr(self.config, "extension", None) is None:
+            return None
+        document = store.new_document(self.config)
+        document["engines"]["gufo"] = {"name": "Gufo", "role": "subject"}
+        document["suites"] = [{**suite_of(table), "results": []} for table in self.config.tables()]
+        print(f"new {store.path(self.config)}; fill in model.name, class, summary and format")
+        return document
+
     def record(self, table: TableSpec, suite: dict[str, Any], results: list[dict[str, Any]],
                command: list[str], notes: list[str]) -> str | None:
         """File one table's results as `model-bench record` does; returns the run id."""
         path = store.path(self.config)
         evidence_dir = self.config.evidence_dir
-        document = bench.read(path, evidence_dir) if path.exists() else None
+        document = bench.read(path, evidence_dir) if path.exists() else self.new_extension_document()
         if document is not None:
             stored = next((s for s in document["suites"] if s["id"] == suite["id"]), None)
             if stored is not None and any(stored.get(k) != suite.get(k) for k in ("fixed", "axes", "metrics")):
@@ -426,8 +441,12 @@ class Session:
 
     def save_sample(self, sample: dict[str, Any]) -> None:
         """Add or replace one sample (by id) in samples.json; files it no longer names are removed."""
+        self.save_samples([sample], lambda s: s["id"] == sample["id"])
+
+    def save_samples(self, samples: list[dict[str, Any]], replaced: Callable[[dict[str, Any]], bool]) -> None:
+        """Write `samples` in place of the stored ones `replaced` accepts."""
         manifest = self.manifest()
-        manifest["samples"] = [s for s in manifest["samples"] if s["id"] != sample["id"]] + [sample]
+        manifest["samples"] = [s for s in manifest["samples"] if not replaced(s)] + samples
         manifest["samples"].sort(key=lambda s: s["id"])
         named = {s[k] for s in manifest["samples"] for k in ("audio", "image") if k in s}
         for path in self.manifest_path.parent.glob("*"):
@@ -435,7 +454,8 @@ class Session:
                 path.unlink()
         self.manifest_path.parent.mkdir(parents=True, exist_ok=True)
         self.manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        print(f"sample {sample['id']}: {self.manifest_path}")
+        for sample in samples:
+            print(f"sample {sample['id']}: {self.manifest_path}")
 
     def captions(self, pcm: bytes, rate: int, tag: str) -> dict[str, Any]:
         """Live captions of a recording: realtime deltas, timed as a listener sees them.
@@ -555,12 +575,14 @@ def run_loading(session: Session, table: TableSpec) -> None:
             f"{session.data['gufo'].get('readiness', '/ready')}"])
 
 
-def run_memory(session: Session, table: TableSpec, workload: Callable[[str], None], variant: str | None) -> None:
-    """Peak device-global memory over one workload, from a server started for it."""
+def peak_memory(session: Session, table: TableSpec, workload: Callable[[str], None], variant: str | None,
+                tag: str = "memory") -> tuple[float, float, list[str]]:
+    """(peak, use before the server started) of device-global memory in GiB over one workload, and the
+    command of the server started for it."""
     if session.hip is None:
         raise SystemExit("memory needs hipMemGetInfo from the Gufo binary's libamdhip64 (Linux)")
     idle = session.hip.used_gib()
-    server = session.server(table, variant, "memory")
+    server = session.server(table, variant, tag)
     with server:
         with Sampler(session.hip, server_pid(server)) as sampler:
             workload(server.base_url)
@@ -568,12 +590,18 @@ def run_memory(session: Session, table: TableSpec, workload: Callable[[str], Non
     peak = sampler.device_peak
     if peak is None or idle is None:
         raise SystemExit(f"{table.id}: hipMemGetInfo returned nothing")
+    return peak, idle, server.command
+
+
+def run_memory(session: Session, table: TableSpec, workload: Callable[[str], None], variant: str | None) -> None:
+    """Peak device-global memory over one workload, from a server started for it."""
+    peak, idle, command = peak_memory(session, table, workload, variant)
     label = table.spec["workload"]
     # The server's own footprint: a small model's peak is otherwise mostly what else uses the GPU.
     session.record(table, suite_of(table), [{
         "params": {"workload": label}, "status": "measured",
         "metrics": {"peak_device_memory_bytes": metric(round((peak - idle) * 2 ** 30))}}],
-        server.command, [f"peak device-global hipMemGetInfo used (total - free), sampled every 100 ms, minus the "
+        command, [f"peak device-global hipMemGetInfo used (total - free), sampled every 100 ms, minus the "
                          f"{idle:.2f} GiB in use before the server started"])
 
 
@@ -987,8 +1015,237 @@ def run_rerank(session: Session, table: TableSpec) -> None:
         f"{session.reps(spec, 3)} timed rounds per cell"])
 
 
+# ----- decisions ------------------------------------------------------------
+
+def decision_request(root: Path, inputs: dict[str, Any], point: dict[str, Any], case: int,
+                     media: bool = True) -> dict[str, Any]:
+    """The `/v1/systemone` body of a canonical point: `input_words` words of the ticket and the first
+    `questions` questions, or the picture or recording with its own question.
+
+    The case number opens the text and differs per request, so no server can answer from the
+    previous request's state. `media=False` leaves the picture or recording out.
+    """
+    workload, words, count = point["workload"], int(point["input_words"]), int(point["questions"])
+    text = f"Ticket {100000 + case}.".split()
+    ticket = " ".join(inputs["sentences"]).split()
+    while len(text) < words:
+        text += ticket[:words - len(text)]
+    questions = inputs["questions"] if workload == "text" else inputs["media_questions"][workload]
+    if count > len(questions):
+        raise SystemExit(f"decision inputs have {len(questions)} {workload} questions, not {count}")
+    body: dict[str, Any] = {"model": MODEL_ALIAS, "state": " ".join(text),
+                            "questions": dict(list(questions.items())[:count])}
+    if media and workload == "image":
+        data = (root / DECISION_INPUTS / "receipt.jpg").read_bytes()
+        body["images"] = ["data:image/jpeg;base64," + base64.b64encode(data).decode()]
+    if media and workload == "audio":
+        data = (root / SPEECH_FIXTURE).read_bytes()
+        body["files"] = ["data:audio/wav;base64," + base64.b64encode(data).decode()]
+    return body
+
+
+def decide(url: str, body: dict[str, Any]) -> tuple[Response, int]:
+    """One request with an answer to every question (`response.json()["answers"]`), and its input tokens."""
+    response = post_json(url + "/v1/systemone", body)
+    reply = response.json()
+    answers = reply.get("answers")
+    if not isinstance(answers, dict) or set(answers) != set(body["questions"]):
+        raise RuntimeError(f"/v1/systemone: expected answers to {sorted(body['questions'])}, got {reply!r:.400}")
+    return response, int(reply.get("usage", {}).get("input_tokens", 0))
+
+
+def ignores_media(url: str, root: Path, inputs: dict[str, Any], point: dict[str, Any], case: int, tokens: int) -> bool:
+    """Whether the point's picture or recording added no input tokens: a server may ignore a field it does not know."""
+    if point["workload"] == "text":
+        return False
+    return tokens <= decide(url, decision_request(root, inputs, point, case, media=False))[1]
+
+
+def check_unsupported(url: str, root: Path, inputs: dict[str, Any], point: dict[str, Any], case: int) -> None:
+    """Send a point marked `unsupported` once: the server must refuse it (HTTP 4xx) or ignore its picture or
+    recording. A failure (HTTP 5xx) or an answer is no missing feature, and stops the run."""
+    try:
+        _, tokens = decide(url, decision_request(root, inputs, point, case))
+    except RuntimeError as error:
+        if 400 <= getattr(error.__cause__, "code", 0) < 500:
+            return
+        raise
+    if not ignores_media(url, root, inputs, point, case, tokens):
+        raise SystemExit(f"the model answers {point}; remove its `unsupported` reason from bench.json")
+
+
+def decision_points(table: TableSpec) -> list[tuple[dict[str, Any], str | None]]:
+    """The table's points as (params, why the model does not support it or None)."""
+    return [({k: v for k, v in point.items() if k != "unsupported"}, point.get("unsupported"))
+            for point in table.spec["points"]]
+
+
+# Example files a server is sent: their type, and the largest one.
+EXAMPLE_MEDIA = {"image": {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"},
+                 "audio": {".wav": "audio/wav"}}
+EXAMPLE_MEDIA_LIMIT = 2 << 20
+
+
+def decision_examples(session: Session) -> list[tuple[dict[str, Any], Path | None]]:
+    """The standard examples and the model's own (`examples` in bench.json), each with its media file.
+
+    A standard file is relative to the repository, an author's to the model
+    directory, which it cannot leave.
+    """
+    standard = json.loads((session.root / DECISION_INPUTS / "examples.json").read_text(encoding="utf-8"))
+    custom = session.data.get("examples", [])
+    if not isinstance(custom, list) or len(custom) > MAX_CUSTOM_EXAMPLES:
+        raise SystemExit(f"bench.json examples: a list of at most {MAX_CUSTOM_EXAMPLES}")
+    out: list[tuple[dict[str, Any], Path | None]] = []
+    seen: set[str] = set()
+    for kind, base, examples in (("standard", session.root, standard), ("custom", session.config.model_dir, custom)):
+        for index, example in enumerate(examples):
+            at = f"bench.json examples[{index}]" if kind == "custom" else f"standard example {index}"
+            problems = example_problems(example)
+            if not problems and set(example) - EXAMPLE_FIELDS:
+                problems = [f"unknown fields {sorted(set(example) - EXAMPLE_FIELDS)}; the runner writes the answers"]
+            if not problems and example["id"] in seen:
+                problems = [f"id: {example['id']!r} is taken"]
+            if problems:
+                raise SystemExit(f"{at}: " + "; ".join(problems))
+            seen.add(example["id"])
+            path = None
+            for field in EXAMPLE_MEDIA.keys() & example.keys():
+                path = (base / str(example[field])).resolve()
+                if not path.is_relative_to(base.resolve()) or not path.is_file():
+                    raise SystemExit(f"{at}.{field}: {example[field]!r} is no file inside the benchmark directory")
+                if path.suffix.lower() not in EXAMPLE_MEDIA[field] or path.stat().st_size > EXAMPLE_MEDIA_LIMIT:
+                    raise SystemExit(f"{at}.{field}: one of {', '.join(EXAMPLE_MEDIA[field])}, "
+                                     f"at most {EXAMPLE_MEDIA_LIMIT >> 20} MiB")
+            out.append(({"kind": "decision", "set": kind, **example}, path))
+    return out
+
+
+def answer_example(url: str, example: dict[str, Any], path: Path | None) -> dict[str, Any]:
+    """The example with the answers the server returns; it never sees `expected`."""
+    body: dict[str, Any] = {"model": MODEL_ALIAS, "state": example["input"], "questions": example["questions"]}
+    if path is not None:
+        field = "image" if "image" in example else "audio"
+        data = base64.b64encode(path.read_bytes()).decode()
+        body["images" if field == "image" else "files"] = [
+            f"data:{EXAMPLE_MEDIA[field][path.suffix.lower()]};base64,{data}"]
+    response, _ = decide(url, body)
+    return {**example, "answers": response.json()["answers"]}
+
+
+def save_examples(session: Session, answered: list[tuple[dict[str, Any], Path | None]], run_id: str | None) -> None:
+    """Store the answered examples as samples of `run_id`, with a compressed copy of each file sent."""
+    samples = []
+    for example, path in answered:
+        sample = {**example, "run": run_id}
+        if path is not None and "answers" in sample:
+            field, suffix, args = (("image", ".webp", ["-c:v", "libwebp", "-quality", "82", "-frames:v", "1"])
+                                   if "image" in sample else ("audio", ".opus", ["-c:a", "libopus", "-b:a", "32k"]))
+            sample[field] = f"decision-{sample['id']}{suffix}"
+            encode(path, session.manifest_path.parent / sample[field], args)
+        elif path is not None:  # not sent: nothing to show
+            sample = {k: v for k, v in sample.items() if k not in EXAMPLE_MEDIA}
+        samples.append(sample)
+    session.save_samples(samples, lambda s: s["kind"] == "decision")
+    if problems := bench.samples_problems(session.config.model_dir):
+        raise SystemExit("\n".join(problems))
+
+
+def run_decision(session: Session, table: TableSpec) -> None:
+    inputs = json.loads((session.root / DECISION_INPUTS / "inputs.json").read_text(encoding="utf-8"))
+    variant = table.spec.get("variant")
+    if table.base == "memory":
+        return run_decision_memory(session, table, inputs, variant)
+    spec = table.spec
+    warmups, repetitions = session.warmups(spec), session.reps(spec, 10)
+    examples = decision_examples(session) if session.samples else []
+    if examples and ffmpeg() is None:
+        raise SystemExit("the examples need ffmpeg on PATH (run in `nix develop`), or pass --no-samples")
+    media = {params["workload"]: reason for params, reason in decision_points(table) if params["workload"] != "text"}
+    for example, path in examples:
+        kind = next((k for k in EXAMPLE_MEDIA if k in example), None)
+        if kind and kind not in media:  # its point shows that the server reads the file
+            raise SystemExit(f"example {example['id']!r}: the {table.id} table has no {kind} point")
+        if kind and media[kind]:
+            if example["set"] == "custom":
+                raise SystemExit(f"example {example['id']!r} has an input the model does not take: {media[kind]}")
+            example["unsupported"] = media[kind]
+    server = session.server(table, variant, "requests")
+    results, sizes, answered, case = [], [], [], 0
+    with server:
+        for params, unsupported in decision_points(table):
+            if unsupported:
+                case += 1
+                check_unsupported(server.base_url, session.root, inputs, params, case)
+                results.append({"params": params, "status": "unsupported", "reason": unsupported})
+                continue
+            walls, tokens = [], 0
+            for index in range(warmups + repetitions):
+                case += 1
+                response, tokens = decide(server.base_url, decision_request(session.root, inputs, params, case))
+                if index >= warmups:
+                    walls.append(response.wall_s)
+            workload, questions = params["workload"], params["questions"]
+            if not tokens:
+                raise SystemExit(f"{table.id}: the response has no usage.input_tokens")
+            if ignores_media(server.base_url, session.root, inputs, params, case, tokens):
+                raise SystemExit(f"{table.id}: the server ignored the {workload} input; give its point "
+                                 "an `unsupported` reason in bench.json")
+            wall = median(walls)
+            results.append({"params": params, "status": "measured", "metrics": {
+                "request_median_s": metric(wall), "decisions_per_s": metric(questions / wall, 1),
+                "input_tok_s": metric(tokens / wall, 0)}})
+            label = f"{workload}, {params['input_words']} words, {questions} question{'s' if questions > 1 else ''}"
+            sizes.append(f"{label}: {tokens}")
+            print(f"{table.id} {label}: {wall * 1000:.1f} ms, {tokens} input tokens")
+        for example, path in examples:  # after every timed request
+            answered.append((example if "unsupported" in example else
+                             answer_example(server.base_url, example, path), path))
+    wait_process_exit(server)
+    run_id = session.record(table, suite_of(table), results, server.command, [
+        f"requests of {DECISION_INPUTS}, a different ticket number in each; one at a time, median of "
+        f"{repetitions} after {warmups} warm-up per row",
+        "input tokens per request (usage.input_tokens): " + "; ".join(sizes)])
+    if examples:
+        save_examples(session, answered, run_id)
+
+
+def run_decision_memory(session: Session, table: TableSpec, inputs: dict[str, Any], variant: str | None) -> None:
+    shapes = {"text": [(4096, 1), (512, 16)], "image": [(32, 1)], "audio": [(32, 1)]}
+    # A text request the model cannot take (a short context) is left out; the other one fills the row.
+    skipped = {(p["input_words"], p["questions"]) for t in session.config.tables() if t.base == "requests"
+               for p, reason in decision_points(t) if reason and p["workload"] == "text"}
+    shapes["text"] = [s for s in shapes["text"] if s not in skipped]
+    if not shapes["text"]:
+        raise SystemExit(f"{table.id}: the requests table marks both text requests of this row unsupported")
+    results, before, command = [], [], []
+    for params, unsupported in decision_points(table):
+        workload = params["workload"]
+        if unsupported:
+            results.append({"params": params, "status": "unsupported", "reason": unsupported})
+            continue
+
+        def requests(url: str) -> None:
+            for case in range(3):
+                for words, questions in shapes[workload]:
+                    decide(url, decision_request(session.root, inputs, {
+                        "workload": workload, "input_words": words, "questions": questions}, case))
+
+        peak, idle, command = peak_memory(session, table, requests, variant, f"memory-{workload}")
+        results.append({"params": params, "status": "measured",
+                        "metrics": {"peak_device_memory_bytes": metric(round((peak - idle) * 2 ** 30))}})
+        before.append(f"{workload} {idle:.2f}")
+        print(f"{table.id} {workload}: {peak - idle:.2f} GiB")
+    session.record(table, suite_of(table), results, command, [
+        "peak device-global hipMemGetInfo used (total - free), sampled every 100 ms, minus the use before each "
+        f"row's server started (GiB: {', '.join(before)})",
+        f"text is three rounds of {' and '.join(f'{w:,} words with {q} question' + 's' * (q > 1) for w, q in shapes['text'])}"
+        "; image and audio are three requests each"])
+
+
 RUNNERS: dict[str, Callable[[Session, TableSpec], None]] = {
     "asr": run_asr, "tts": run_tts, "image": run_image, "embedding": run_embedding, "reranker": run_rerank,
+    "decision": run_decision,
 }
 
 

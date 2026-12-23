@@ -249,6 +249,7 @@
               "tools/gufo"
             ];
             files = [
+              "tests/functional/fixtures/audio/clear-english-voice.wav"
               "tests/tools/benchmarks_test.py"
               "tools/ci/check-benchmarks.py"
             ];
