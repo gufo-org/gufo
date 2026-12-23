@@ -1447,6 +1447,49 @@ void TestCopyDrafts() {
   fake::reset();
 }
 
+// Reasoning levels a package does not declare become the nearest one it has;
+// a package that always thinks gets its lowest when thinking is turned off.
+void TestPackageReasoning() {
+  std::cerr << "reasoning: levels in the package's terms\n";
+  const std::string always = R"({"thinking":"always","reasoning_instructions":)"
+                             R"({"low":"l","high":"h","max":"m"}})";
+  const std::string toggle =
+      R"({"thinking":"toggle","thinking_off_efforts":["off","minimal"],)"
+      R"("reasoning_instructions":{"low":"l","high":"h","xhigh":"x"}})";
+  // The effort and the thinking switch the chat program is asked for.
+  const auto asked = [](const std::string& chat, ReasoningOptions reasoning) {
+    fake::reset();
+    Fixture f(false, 1, chat);
+    ext::ChatRequest request;
+    request.messages.emplace_back(ext::ChatRole::kUser, "Hi");
+    request.reasoning = reasoning;
+    CHECK(f.runner->PreparePrompt(request).has_value());
+    const auto body = json::parse(fake::state().chat_body);
+    const auto* kwargs = body.find("chat_template_kwargs");
+    return body.member_str("reasoning_effort", "-") +
+           (kwargs == nullptr ? "" : " " + kwargs->dump());
+  };
+  using Effort = ReasoningEffort;
+  const auto effort = [&](const std::string& chat, Effort level) {
+    return asked(chat, {.effort = level});
+  };
+  CHECK(effort(always, Effort::kMinimal) == "low");
+  CHECK(effort(always, Effort::kLow) == "low");
+  CHECK(effort(always, Effort::kMedium) == "high");
+  CHECK(effort(always, Effort::kXHigh) == "max");
+  CHECK(effort(toggle, Effort::kMinimal) == "minimal",
+        "the package's own way to turn thinking off");
+  CHECK(effort(toggle, Effort::kMedium) == "high");
+  CHECK(effort(toggle, Effort::kMax) == "xhigh");
+  const auto off = asked(always, {.enabled = false});
+  CHECK(off == "low", "it always thinks: " + off);
+  const auto switched = asked(toggle, {.enabled = false});
+  CHECK(switched == R"(- {"enable_thinking":false})", switched);
+  CHECK(asked(always, {}) == "-", "nothing asked, nothing sent");
+  CHECK(effort({}, Effort::kMedium) == "medium", "no declared levels");
+  fake::reset();
+}
+
 // The prefix new conversations share: the leading system turns, up to where
 // the first user turn's content starts; none without system turns or tools.
 void TestSharedPrefix() {
@@ -2487,6 +2530,7 @@ int main() {
   TestCopyGate();
   TestCopyDrafts();
   TestSharedPrefix();
+  TestPackageReasoning();
   TestRenderAndCount();
   TestFailedModelIsLost();
   TestLogprobs();

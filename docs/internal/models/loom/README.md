@@ -73,6 +73,12 @@ way opens with its drafter and decodes without it. An adaptive drafter may
 propose fewer tokens than its depth, so draft statistics count the candidates
 Loom reports for each row, not the depth.
 
+Reasoning effort is translated to the levels a package declares
+(`chat.reasoning_instructions` in `llm_config.json`): a level it lacks becomes
+the next higher one it has, else its highest. A package with `"thinking":
+"always"`, such as NemoChonk Nano, cannot turn thinking off; a request that
+does gets its lowest level, as on Gufo's native engine.
+
 Sampling defaults are the package's own: the `sampling` options of the served
 preset in `model.json`, which Loom itself gives the package's chat program,
 else `sampling_defaults` or `sampling` in `llm_config.json`. The runner

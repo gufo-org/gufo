@@ -53,6 +53,8 @@ struct State {
   std::string reasoning_close{"</think>"};
   // The body of the last request bound to a row: its sampling.
   std::string bound_body;
+  // The body of the last chat render.
+  std::string chat_body;
   // The document a request naming Q7copy9 renders in its prompt.
   std::string copy_text;
   // The output reader withholds tool calls from this marker on, as
