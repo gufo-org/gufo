@@ -79,12 +79,18 @@ def main():
     # as in Gufo's observer.
     branch = [""]
 
-    def replace(name, tensor, channel_first=False):
+    def load(name):
+        # Gufo fills the condition rows of the first step in a separate pass.
         path = args.native / f"{name}.f32"
-        if not args.teacher_force or not path.exists():
+        prefix, first, boundary = name.partition("dit.0.")
+        condition = args.native / f"{prefix}condition.{boundary}.f32"
+        paths = [condition, path] if first and condition.exists() else [path]
+        return np.concatenate([np.fromfile(p, dtype=np.float32) for p in paths])
+
+    def replace(name, tensor, channel_first=False):
+        if not args.teacher_force or not (args.native / f"{name}.f32").exists():
             return tensor
-        array = np.fromfile(path, dtype=np.float32)
-        value = torch.from_numpy(array.copy())
+        value = torch.from_numpy(load(name))
         if channel_first:
             height, width = tensor.shape[-2:]
             value = value.reshape(tensor.shape[0], height, width, tensor.shape[1])
@@ -122,7 +128,7 @@ def main():
                 value = value[:, :, 0]
             value = value.permute(0, 2, 3, 1)
         actual = value.detach().float().cpu().numpy().reshape(-1)
-        native = np.fromfile(source, dtype=np.float32)
+        native = load(name)
         actual.tofile(args.output / f"{name}.f32")
         if actual.size != native.size:
             records[name] = {"shape_mismatch": [native.size, actual.size]}
@@ -192,6 +198,7 @@ def main():
         return value
 
     pipe._encode_vae_image = compare_encoded_image
+    target_rows = (width // 16) * (height // 16)
     for i, layer in enumerate(pipe.transformer.transformer_blocks):
         def dit_input(module, inputs, kwargs, i=i):
             kwargs = dict(kwargs)
@@ -203,10 +210,12 @@ def main():
             kwargs["modulation"] = replace(f"{branch[0]}dit.{step[0]}.modulation", kwargs["modulation"])
             return inputs, kwargs
         layer.register_forward_pre_hook(dit_input, with_kwargs=True)
+        # Nothing reads the condition rows of the last block.
+        rows = target_rows if layer is pipe.transformer.transformer_blocks[-1] else 0
         layer.register_forward_hook(
-            lambda module, inputs, out, i=i: compare(f"dit.{step[0]}.block.{i}", out)
+            lambda module, inputs, out, i=i, rows=rows: compare(
+                f"dit.{step[0]}.block.{i}", (out[0] if isinstance(out, tuple) else out)[:, -rows:])
         )
-    target_rows = (width // 16) * (height // 16)
     pipe.transformer.proj_out.register_forward_hook(
         lambda module, inputs, out: compare(f"dit.{step[0]}.output", out[:, -target_rows:])
     )

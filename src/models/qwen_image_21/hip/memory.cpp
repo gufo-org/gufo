@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <gufo/ext/experimental/state_memory.hpp>
+#include <gufo/ext/host_budget.hpp>
 #include <gufo/ext/platform/os_info.hpp>
 #include <sstream>
 
@@ -102,6 +103,12 @@ std::uint64_t DeviceMemory::Available(std::uint64_t host_reserve) const {
   return std::min(budget, Headroom(dedicated, used) + host);
 }
 
+std::uint64_t DeviceMemory::Spare(std::uint64_t host_reserve) const {
+  const std::uint64_t host =
+      host_free == UINT64_MAX ? UINT64_MAX : Headroom(host_free, host_reserve);
+  return std::min({Available(host_reserve), commit_free, host});
+}
+
 std::string DeviceMemory::Describe() const {
   std::ostringstream out;
   out << "hip_free_mib=" << hip_free / kMiB
@@ -113,6 +120,10 @@ std::string DeviceMemory::Describe() const {
         << " shared_usage_mib=" << nonlocal_usage / kMiB
         << " shared_budget_mib=" << nonlocal_budget / kMiB;
   out << " host_available_mib=" << host_available / kMiB;
+  if (commit_free != UINT64_MAX)
+    out << " commit_free_mib=" << commit_free / kMiB;
+  if (host_free != UINT64_MAX)
+    out << " host_free_mib=" << host_free / kMiB;
   return out.str();
 }
 
@@ -128,6 +139,12 @@ DeviceMemory QueryDeviceMemory() {
   }
 #if defined(_WIN32)
   memory.segments = QuerySegments(&memory);
+  MEMORYSTATUSEX status{};
+  status.dwLength = sizeof(status);
+  if (GlobalMemoryStatusEx(&status))
+    memory.commit_free = status.ullAvailPageFile;
+#else
+  memory.host_free = ext::HostAvailableBytes();
 #endif
   memory.host_available = platform::AvailableMemoryBytes();
   return memory;

@@ -12,10 +12,13 @@
 #include <vector>
 
 #include "src/families/qwen/eager/blas.hpp"
-#include "src/families/qwen/eager/eager_attention.hpp"
 #include "src/models/qwen_image_21/lora.hpp"
 #include "src/models/qwen_image_21/model.hpp"
 #include "src/models/qwen_image_21/weights.hpp"
+
+namespace gufo::hip {
+class WeightUpload;
+}
 
 namespace gufo::models::qwen_image_21::hip {
 
@@ -23,34 +26,50 @@ void Check(hipError_t status);
 
 // Model-private operators; callers supply validated dimensions and buffers.
 bool DenseShape(int channels, int inner);
-// Columns must be a multiple of 16.
+// Pads to whole 16-row fragments. Columns must be a multiple of 16.
 void PackDense16(const std::uint16_t* input, std::uint16_t* output, int rows,
                  int cols, hipStream_t stream);
+// The last tile of a projection reads up to 1.5 KiB past its packed input.
 bool DenseBf16(const std::uint16_t* weights, const std::uint16_t* input,
                std::uint16_t* output, int rows, int channels, int inner,
                hipStream_t stream);
+// Projection of 4096 channels into the value blocks of 128-wide heads;
+// `stride` counts 16-row blocks per head.
+void DenseValues(const std::uint16_t* weights, const std::uint16_t* input,
+                 std::uint16_t* output, int stride, int rows, int channels,
+                 hipStream_t stream);
 // All inputs and the output use PackDense16 layout.
 bool DenseSwiGlu(const std::uint16_t* gate, const std::uint16_t* up,
                  const std::uint16_t* input, std::uint16_t* output, int rows,
                  int channels, int inner, hipStream_t stream);
-bool Convolve3Shape(int channels, int output_channels);
-// Weights use PackDense16 layout.
-bool Convolve3(const std::uint16_t* input, const std::uint16_t* weights,
-               const std::uint16_t* bias, std::uint16_t* output, int height,
-               int width, int channels, int output_channels, hipStream_t stream,
-               int stride = 1, int padding = 1, int upscale = 1);
-bool ExpandConvolution3(const std::uint16_t* input, std::uint16_t* output,
-                        int height, int width, int channels, int stride,
-                        int padding, int upscale, int output_width, int start,
-                        int count, hipStream_t stream);
-void ReorderHeads(const std::uint16_t* input, std::uint16_t* output, int rows,
-                  int heads, int kv_heads, int dim, bool inverse,
-                  hipStream_t stream);
-// Fused attention is shared with the other Qwen models.
-using qwen::eager::FusedAttention128;
-using qwen::eager::FusedAttention128Segmented;
+/// kHalf pads the right and bottom edges only, kDouble repeats every pixel.
+enum class Sampling { kSame, kHalf, kDouble };
+/// Square 1x1 and 3x3 kernels of the VAE.
+bool ConvolutionShape(int channels, int outputs, int kernel);
+int ConvolutionColumns(int channels, int kernel);
+// Orders trained weights by tap; PackDense16 of the result, with
+// ConvolutionColumns columns, is what Convolve reads.
+void OrderConvolution(const std::uint16_t* weights, std::uint16_t* output,
+                      int outputs, int channels, int kernel,
+                      hipStream_t stream);
+/// Values of an image in the blocks that 3x3 kernels read.
+constexpr std::size_t ImageBlockValues(int height, int width, int channels) {
+  return (static_cast<std::size_t>(height) + 2) * (width + 2) *
+         ((channels + 15) / 16 * 16);
+}
+// `gamma` applies the RMS norm and SiLU as well.
+void PackImage(const std::uint16_t* input, const std::uint16_t* gamma,
+               std::uint16_t* output, int height, int width, int channels,
+               hipStream_t stream);
+/// Rows that 1x1 kernels read at least; smaller images need spare rows.
+constexpr int kConvolveRows = 64;
+// `input` holds image blocks for 3x3 kernels and plain rows for 1x1 kernels.
+// `bias` and `residual` are optional.
+bool Convolve(const std::uint16_t* input, const std::uint16_t* weights,
+              const std::uint16_t* bias, const std::uint16_t* residual,
+              std::uint16_t* output, int height, int width, int channels,
+              int outputs, int kernel, Sampling sampling, hipStream_t stream);
 using qwen::eager::Gemm;
-using qwen::eager::KeySegments;
 // weight[rows x cols] += scale * up[rows x rank] * down[rank x cols]; FP32,
 // row-major.
 void LoraLowRank(hipblasHandle_t blas, float* weight, const float* up,
@@ -70,15 +89,33 @@ struct Matrix {
   Matrix Reshape(int r, int c) const;
 };
 
+struct ConvOptions {
+  /// RMS norm and SiLU ahead of a 3x3 kernel.
+  std::string norm{};
+  /// Added to the output.
+  Matrix residual{};
+  Sampling sampling{Sampling::kSame};
+};
+
 enum class Norm { kLayer, kRms, kZeroRms, kVae };
 enum class Activation { kSilu, kGeluTanh, kGelu, kIdentity };
 void NormalizeRows(const std::uint16_t* input, std::uint16_t* output,
                    const std::uint16_t* weight, const std::uint16_t* bias,
                    int rows, int cols, Norm kind, float epsilon,
                    hipStream_t stream, bool silu = false);
+// The rotated channel pairs: (2i, 2i + 1) in the diffusion transformer, and
+// (i, i + 64) with every operation rounded to BF16 in the text encoder.
+enum class RotaryPairs { kAdjacent, kSplit };
+// Writes query or key blocks of 128-wide heads: `stride` counts blocks per
+// head, `pitch` values per block.
 void NormalizeRotary128(const std::uint16_t* input, std::uint16_t* output,
                         const std::uint16_t* weight, const float* frequencies,
-                        int rows, int heads, float epsilon, hipStream_t stream);
+                        int rows, int heads, int stride, int pitch,
+                        float epsilon, RotaryPairs pairs, hipStream_t stream);
+// Splits fused QKV rows of 16 x 72 channels into the blocks of Attention72.
+void RotaryHeads72(const std::uint16_t* input, std::uint16_t* queries,
+                   std::uint16_t* keys, const float* frequencies, int rows,
+                   hipStream_t stream);
 
 class Runtime {
 public:
@@ -87,9 +124,14 @@ public:
   Runtime(const Runtime&) = delete;
   Runtime& operator=(const Runtime&) = delete;
   Matrix New(int rows, int cols);
+  /// PackDense16 layout, or head blocks in the layout of attention.hpp; keys
+  /// count the columns of their values too.
+  Matrix NewPacked(int rows, int cols);
   Matrix Upload(std::span<const float> values, int rows, int cols);
   /// FP32 rotary tables; logical storage uses two BF16-sized slots per float.
   Matrix UploadFloat(std::span<const float> values, int rows, int cols);
+  /// Key counts for HeadAttention.
+  Matrix UploadLimits(std::span<const int> limits);
   Matrix Weight(std::string_view name);
   /// Replace the adapter terms by target name. Weights whose terms change
   /// are dropped and rebuild from the checkpoint originals on next use. Returns
@@ -103,37 +145,42 @@ public:
   bool UploadMissing(std::string_view prefix) { return UploadGroup(prefix); }
   Matrix Linear(const Matrix& x, const std::string& name);
   Matrix Normalize(const Matrix& x, Norm kind, const std::string& weight = {},
-                   float epsilon = 1e-6F, bool silu = false);
+                   float epsilon = 1e-6F);
   Matrix Activate(const Matrix& x, Activation activation);
-  Matrix SwiGlu(const Matrix& gate, const Matrix& up);
   Matrix GatedLinear(const Matrix& x, const std::string& gate,
                      const std::string& up);
   Matrix Add(const Matrix& a, const Matrix& b);
   Matrix ModulationFactors(const Matrix& mod, bool gates);
-  Matrix Modulate(const Matrix& x, const Matrix& mod, int part, int prefix,
-                  const Matrix* residual = nullptr);
-  Matrix NormalizeModulate(const Matrix& x, const Matrix& mod, int part,
-                           int prefix);
-  Matrix Rope(const Matrix& x, int heads, int dim, const Matrix& frequencies,
-              int mode);
-  Matrix NormalizeRope(const Matrix& x, const std::string& weight, int heads,
-                       const Matrix& frequencies);
-  Matrix Attention(const Matrix& q, const Matrix& k, const Matrix& v, int heads,
-                   int kv_heads, int dim,
-                   const std::vector<int>& key_limits = {});
+  /// residual + x * mod for one row of modulation factors.
+  Matrix Modulate(const Matrix& x, const Matrix& mod, int part,
+                  const Matrix& residual);
+  /// Packed LayerNorm(x) * mod.
+  Matrix NormalizeModulate(const Matrix& x, const Matrix& mod, int part);
+  /// One head as wide as its rows.
+  Matrix Attention(const Matrix& q, const Matrix& k, const Matrix& v);
   Matrix Concat(std::span<const Matrix> matrices);
-  /// 32-head, 128-dim head-major copy of a row-major K or V matrix.
-  Matrix HeadLayout(const Matrix& x);
-  /// Rows [0, rows) of head-major key/value buffers (per-head stride:
-  /// keys.rows).
-  struct HeadKeys {
-    Matrix keys, values;
+  /// At least `rows` rows; the added ones hold arbitrary values.
+  Matrix Pad(const Matrix& x, int rows);
+  struct HeadNames {
+    std::string q, k, v, q_norm, k_norm;
+  };
+  /// Project 4096-wide rows to normalized, rotated queries and keys and to
+  /// values, stored from `row` (a multiple of 16) of the NewPacked buffers.
+  void ProjectHeads(const Matrix& x, const HeadNames& names,
+                    const Matrix& frequencies, RotaryPairs pairs,
+                    const Matrix& queries, const Matrix& keys, int row);
+  /// Leading rows of a key/value buffer.
+  struct KeyRows {
+    Matrix keys;
     int rows{0};
   };
-  /// Attention of row-major queries over the concatenated segments without
-  /// copying them; limits as in Attention.
-  Matrix SegmentedAttention(const Matrix& q, std::span<const HeadKeys> segments,
-                            const std::vector<int>& key_limits = {});
+  /// Packed attention of queries [start, start + count), `start` a multiple of
+  /// 16, over the concatenated spans. Query i sees its first `limits` keys.
+  Matrix HeadAttention(const Matrix& queries, int start, int count,
+                       std::span<const KeyRows> spans,
+                       const Matrix& limits = {});
+  /// Attention of the vision encoder over fused QKV rows.
+  Matrix VisionAttention(const Matrix& qkv, const Matrix& frequencies);
   std::size_t CachedBytes() const;
   /// Bytes of a weight group that are not resident yet.
   std::size_t MissingBytes(std::string_view prefix) const;
@@ -142,7 +189,7 @@ public:
   Matrix ReplaceRows(const Matrix& x, const Matrix& values,
                      std::span<const int> positions, bool add);
   Matrix Conv(const Matrix& x, int height, int width, const std::string& name,
-              int stride = 1, int padding = 1, int upscale = 1);
+              const ConvOptions& options = {});
   Matrix DownShortcut(const Matrix& x, int height, int width, int out_channels,
                       int temporal, int spatial);
   Matrix UpShortcut(const Matrix& x, int height, int width, int out_channels,
@@ -158,19 +205,23 @@ public:
                      std::span<const float> stddev, bool encode);
   Matrix VisionPosition(const Matrix& x, int height, int width);
   std::vector<float> Download(const Matrix& matrix);
+  /// RGBA bytes to pixels in [-1, 1] and back.
+  Matrix UploadPixels(std::span<const std::uint8_t> rgba);
+  std::vector<std::uint8_t> DownloadPixels(const Matrix& pixels);
   void Observe(const Observer& observer, std::string_view name,
                const Matrix& matrix);
   void Synchronize();
   /// Drop a resident weight component (e.g. the text encoder after the
   /// prompts are encoded); it reloads on next use. Also trims the pool.
   void Evict(std::string_view prefix);
+  /// Release the upload threads and buffers kept between weight groups.
+  void EndUploads();
   /// Return cached pool blocks to HIP. Freed tensors otherwise stay cached
   /// (up to 8 GB) and push the next phase into shared (host) memory.
   void Trim();
-  /// Upper bound of freed blocks kept for reuse (default 8 GB).
+  /// Bounds the freed blocks kept for reuse (default 8 GB). Shrinking it
+  /// needs an idle stream.
   void SetCacheLimit(std::size_t bytes);
-  /// Copy `source` into rows [row, row + source.rows) of `destination`.
-  void CopyRows(const Matrix& destination, int row, const Matrix& source);
   std::size_t WeightBytes() const { return weight_bytes_; }
   hipStream_t stream() const { return stream_; }
 
@@ -184,6 +235,8 @@ private:
   std::map<std::string, Matrix, std::less<>> device_weights_;
   std::map<std::string, std::vector<LoraTerm>, std::less<>> loras_;
   std::vector<std::string_view> prefetched_groups_;
+  // Kept between consecutive groups, until EndUploads or Trim.
+  std::unique_ptr<gufo::hip::WeightUpload> uploader_;
   Matrix packed_source_, packed_input_;
   std::size_t weight_bytes_{0};
   // Pinned buffers for weight uploads; see Runtime::UploadMapped.
@@ -195,6 +248,7 @@ private:
   };
   Matrix Raw(std::size_t bytes);
   Matrix PackedInput(const Matrix& x);
+  void CopyToDevice(void* device, const void* host, std::size_t bytes);
   void UploadMapped(void* device, const void* host, std::size_t bytes);
   StagedWeight Stage(const qwen_image_21::Weight& w);
   bool UploadGroup(std::string_view prefix);

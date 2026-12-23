@@ -37,8 +37,9 @@ Relevant files under the pinned Diffusers `src/diffusers/`:
 The text encoder output is **before final RMSNorm**. Images use the trained
 Qwen3-VL spatial order, interleaved mRoPE and all three DeepStack taps. Condition
 images retain RGBA for the VAE and are composited over white for Qwen3-VL.
-Condition tokens use timestep zero; only their K/V is retained after the first
-denoising step. Every request starts with separate caches and RNG.
+Condition tokens use timestep zero, so that their K/V is computed once per
+request, or taken from the previous request where the encoder tokens and
+reference images start the same. Every request has its own RNG.
 The raw system prompt is `Comprehend and analyze the provided prompt.`; its
 14-token prefix is removed from the encoder output, as in the pinned pipeline.
 The repository README recommends 2048² output, while this Diffusers revision

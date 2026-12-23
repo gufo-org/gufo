@@ -25,6 +25,7 @@ namespace {
 using hip::Activation;
 using hip::Matrix;
 using hip::Norm;
+using hip::RotaryPairs;
 using hip::Runtime;
 using Clock = std::chrono::steady_clock;
 
@@ -58,10 +59,6 @@ Observer Prefixed(const Observer& observer, std::string prefix) {
     return observer.Wants(prefix + std::string(name));
   };
   return result;
-}
-
-Matrix Concat(Runtime& rt, std::initializer_list<Matrix> values) {
-  return rt.Concat(std::span(values.begin(), values.size()));
 }
 
 struct Visual {
@@ -130,11 +127,7 @@ Visual EncodeVision(Runtime& rt, const Image& image,
     const auto p = prefix + "blocks." + std::to_string(layer);
     const auto norm = rt.Normalize(x, Norm::kLayer, p + ".norm1");
     const auto qkv = rt.Linear(norm, p + ".attn.qkv");
-    const auto q = rt.Rope(rt.Columns(qkv, 0, 1152), 16, 72, rope, 1);
-    const auto k = rt.Rope(rt.Columns(qkv, 1152, 1152), 16, 72, rope, 1);
-    const auto v = rt.Columns(qkv, 2304, 1152);
-    x = rt.Add(x,
-               rt.Linear(rt.Attention(q, k, v, 16, 16, 72), p + ".attn.proj"));
+    x = rt.Add(x, rt.Linear(rt.VisionAttention(qkv, rope), p + ".attn.proj"));
     x = rt.Add(x, rt.Linear(rt.Activate(rt.Linear(rt.Normalize(x, Norm::kLayer,
                                                                p + ".norm2"),
                                                   p + ".mlp.linear_fc1"),
@@ -169,8 +162,40 @@ struct EncodedPrompt {
   std::size_t drop{0};
 };
 
+/// Leading encoder tokens that two prompts share. Only whole, equal reference
+/// images count.
+std::size_t CommonTokens(const EncodedPrompt& a, const EncodedPrompt& b) {
+  const std::size_t length = std::min(a.ids.size(), b.ids.size());
+  std::size_t common = 0, image = 0;
+  while (common < length && a.ids[common] == b.ids[common]) {
+    if (a.ids[common] != 151655) {
+      ++common;
+      continue;
+    }
+    const auto &x = a.images.at(image), &y = b.images.at(image);
+    if (x.width != y.width || x.height != y.height || x.rgba != y.rgba)
+      break;
+    common += static_cast<std::size_t>(x.height / 32) * (x.width / 32);
+    ++image;
+  }
+  return common;
+}
+
+// Spare rows in the caches of a prompt with reference images, for longer
+// prompts about the same images.
+constexpr int kSpareRows = 256;
+
+/// The text encoder's caches after its last prompt. No row sees a later one,
+/// so the next prompt continues after the tokens they share.
+struct EncoderCache {
+  EncodedPrompt prompt;
+  std::vector<Visual> visuals;
+  Matrix hidden;  // Includes the rows that the prompt drops.
+  std::array<Matrix, 36> keys;
+};
+
 EncodedPrompt EncodePrompt(Runtime& rt, const Tokenizer& tokenizer,
-                           const Request& request,
+                           const Request& request, EncoderCache& cache,
                            const CancellationCheck& cancelled,
                            const Observer& observer) {
   EncodedPrompt output;
@@ -200,7 +225,6 @@ EncodedPrompt EncodePrompt(Runtime& rt, const Tokenizer& tokenizer,
   const auto raw_ids = tokenizer.Encode(text);
   std::vector<int> image_positions;
   std::vector<std::array<int, 3>> positions;
-  std::vector<Visual> visuals;
   std::size_t image_index = 0;
   int position = 0;
   for (const auto id : raw_ids) {
@@ -221,72 +245,102 @@ EncodedPrompt EncodePrompt(Runtime& rt, const Tokenizer& tokenizer,
         positions.push_back({position, position + y, position + x});
       }
     position += std::max(h, w);
-    visuals.push_back(EncodeVision(rt, image, cancelled, observer));
   }
   if (image_index != output.images.size())
     throw std::logic_error("image prompt layout mismatch");
   if (output.ids.size() > 16384)
     throw std::invalid_argument("image prompt exceeds 16384 encoder tokens");
   output.drop = tokenizer.Encode(kSystem).size();
+  const int rows = static_cast<int>(output.ids.size());
+  const int common = static_cast<int>(CommonTokens(cache.prompt, output));
+  if (common == rows && cache.prompt.ids.size() == output.ids.size())
+    return cache.prompt;
+  std::vector<Visual> visuals;
+  std::size_t image_rows = 0;
+  for (std::size_t i = 0; i < output.images.size(); ++i) {
+    visuals.push_back(
+        image_positions[image_rows] < common
+            ? cache.visuals[i]
+            : EncodeVision(rt, output.images[i], cancelled, observer));
+    image_rows += visuals.back().embedded.rows;
+  }
+  // Continue at a whole block of the packed caches.
+  const int first =
+      cache.keys[0].rows < rows ? 0 : std::min(common, rows - 1) / 16 * 16;
+  const int count = rows - first;
   const std::string prefix = "text_encoder.model.language_model.";
-  auto x = rt.Embed(rt.Weight(prefix + "embed_tokens.weight"), output.ids);
+  auto x = rt.Embed(rt.Weight(prefix + "embed_tokens.weight"),
+                    std::span(output.ids).subspan(first));
+  std::erase_if(image_positions, [&](int row) { return row < first; });
+  for (int& row : image_positions)
+    row -= first;
   std::array<Matrix, 3> deep;
-  if (!visuals.empty()) {
-    std::vector<Matrix> embeds;
-    for (const auto& v : visuals)
-      embeds.push_back(v.embedded);
-    x = rt.ReplaceRows(x, rt.Concat(embeds), image_positions, false);
-    for (int i = 0; i < 3; ++i) {
-      embeds.clear();
+  if (!image_positions.empty()) {
+    // The remaining rows are the last ones of all images.
+    const auto gather = [&](auto part) {
+      std::vector<Matrix> parts;
       for (const auto& v : visuals)
-        embeds.push_back(v.deep[i]);
-      deep[i] = rt.Concat(embeds);
+        parts.push_back(part(v));
+      const auto all = rt.Concat(parts);
+      const int wanted = static_cast<int>(image_positions.size());
+      return all.Slice(all.rows - wanted, wanted);
+    };
+    x = rt.ReplaceRows(x, gather([](const Visual& v) { return v.embedded; }),
+                       image_positions, false);
+    for (int i = 0; i < 3; ++i)
+      deep[i] = gather([i](const Visual& v) { return v.deep[i]; });
+  }
+  std::vector<float> frequencies(static_cast<std::size_t>(count) * 128);
+  for (int pair = 0; pair < 64; ++pair) {
+    const int axis = pair < 60 ? pair % 3 : 0;
+    const float period = std::pow(5000000.0F, pair / 64.0F);
+    for (int row = 0; row < count; ++row) {
+      const float angle = positions[first + row][axis] / period;
+      auto* out = &frequencies[(static_cast<std::size_t>(row) * 64 + pair) * 2];
+      out[0] = std::cos(angle);
+      out[1] = std::sin(angle);
     }
   }
-  std::vector<float> frequencies(output.ids.size() * 128);
-  for (std::size_t token = 0; token < positions.size(); ++token)
-    for (int pair = 0; pair < 64; ++pair) {
-      const int axis = pair < 60 ? pair % 3 : 0;
-      const float angle =
-          positions[token][axis] / std::pow(5000000.0F, pair / 64.0F);
-      frequencies[(token * 64 + pair) * 2] = std::cos(angle);
-      frequencies[(token * 64 + pair) * 2 + 1] = std::sin(angle);
-    }
-  const auto rope = rt.UploadFloat(frequencies, x.rows, 128);
-  std::vector<int> limits(x.rows);
-  std::iota(limits.begin(), limits.end(), 1);
+  const auto rope = rt.UploadFloat(frequencies, count, 128);
+  std::vector<int> seen(rows);
+  std::iota(seen.begin(), seen.end(), 1);
+  const auto limits = rt.UploadLimits(seen);
+  if (first == 0)
+    for (auto& keys : cache.keys)
+      keys =
+          rt.NewPacked(rows + (visuals.empty() ? 0 : kSpareRows), 2 * 8 * 128);
+  const auto queries = rt.NewPacked(cache.keys[0].rows, 32 * 128);
   rt.Observe(observer, "text.embedding", x);
   for (int layer = 0; layer < 36; ++layer) {
     Cancel(cancelled);
     const auto p = prefix + "layers." + std::to_string(layer);
-    const auto norm = rt.Normalize(x, Norm::kRms, p + ".input_layernorm");
-    const auto q = rt.Rope(rt.Normalize(rt.Linear(norm, p + ".self_attn.q_proj")
-                                            .Reshape(x.rows * 32, 128),
-                                        Norm::kRms, p + ".self_attn.q_norm")
-                               .Reshape(x.rows, 4096),
-                           32, 128, rope, 2);
-    const auto k = rt.Rope(
-        rt.Normalize(
-              rt.Linear(norm, p + ".self_attn.k_proj").Reshape(x.rows * 8, 128),
-              Norm::kRms, p + ".self_attn.k_norm")
-            .Reshape(x.rows, 1024),
-        8, 128, rope, 2);
-    const auto v = rt.Linear(norm, p + ".self_attn.v_proj");
-    x = rt.Add(x, rt.Linear(rt.Attention(q, k, v, 32, 8, 128, limits),
-                            p + ".self_attn.o_proj"));
-    const auto norm2 =
-        rt.Normalize(x, Norm::kRms, p + ".post_attention_layernorm");
-    x = rt.Add(x, rt.Linear(rt.SwiGlu(rt.Linear(norm2, p + ".mlp.gate_proj"),
-                                      rt.Linear(norm2, p + ".mlp.up_proj")),
+    const auto attention = p + ".self_attn.";
+    rt.ProjectHeads(
+        rt.Normalize(x, Norm::kRms, p + ".input_layernorm"),
+        {attention + "q_proj", attention + "k_proj", attention + "v_proj",
+         attention + "q_norm", attention + "k_norm"},
+        rope, RotaryPairs::kSplit, queries, cache.keys[layer], first);
+    const Runtime::KeyRows context{cache.keys[layer], rows};
+    x = rt.Add(x, rt.Linear(rt.HeadAttention(queries, first, count,
+                                             {&context, 1}, limits),
+                            attention + "o_proj"));
+    x = rt.Add(x, rt.Linear(rt.GatedLinear(
+                                rt.Normalize(x, Norm::kRms,
+                                             p + ".post_attention_layernorm"),
+                                p + ".mlp.gate_proj", p + ".mlp.up_proj"),
                             p + ".mlp.down_proj"));
-    if (layer < 3 && !visuals.empty())
+    if (layer < 3 && !image_positions.empty())
       x = rt.ReplaceRows(x, deep[layer], image_positions, true);
     rt.Observe(observer, "text.block." + std::to_string(layer), x);
   }
   // The diffusion checkpoint expects pre-final-norm hidden states.
-  output.hidden = x.Slice(static_cast<int>(output.drop),
-                          x.rows - static_cast<int>(output.drop));
+  cache.hidden =
+      first ? rt.Concat(std::array{cache.hidden.Slice(0, first), x}) : x;
+  output.hidden = cache.hidden.Slice(static_cast<int>(output.drop),
+                                     rows - static_cast<int>(output.drop));
   rt.Observe(observer, "text.output", output.hidden);
+  cache.prompt = output;
+  cache.visuals = std::move(visuals);
   return output;
 }
 
@@ -294,12 +348,11 @@ Matrix VaeResidual(Runtime& rt, const Matrix& x, int height, int width,
                    const std::string& name, const Weights& weights) {
   Matrix shortcut = x;
   if (weights.Contains(name + ".conv_shortcut.weight"))
-    shortcut = rt.Conv(x, height, width, name + ".conv_shortcut", 1, 0);
-  auto h = rt.Conv(rt.Normalize(x, Norm::kVae, name + ".norm1", 1e-6F, true),
-                   height, width, name + ".conv1");
-  h = rt.Conv(rt.Normalize(h, Norm::kVae, name + ".norm2", 1e-6F, true), height,
-              width, name + ".conv2");
-  return rt.Add(h, shortcut);
+    shortcut = rt.Conv(x, height, width, name + ".conv_shortcut");
+  const auto h =
+      rt.Conv(x, height, width, name + ".conv1", {.norm = name + ".norm1"});
+  return rt.Conv(h, height, width, name + ".conv2",
+                 {.norm = name + ".norm2", .residual = shortcut});
 }
 
 Matrix VaeMid(Runtime& rt, const Matrix& x, int height, int width,
@@ -307,12 +360,12 @@ Matrix VaeMid(Runtime& rt, const Matrix& x, int height, int width,
   auto h = VaeResidual(rt, x, height, width, p + ".resnets.0", weights);
   const int channels = h.cols;
   auto qkv = rt.Conv(rt.Normalize(h, Norm::kVae, p + ".attentions.0.norm"),
-                     height, width, p + ".attentions.0.to_qkv", 1, 0);
-  auto attention = rt.Attention(
-      rt.Columns(qkv, 0, channels), rt.Columns(qkv, channels, channels),
-      rt.Columns(qkv, channels * 2, channels), 1, 1, channels);
-  h = rt.Add(h,
-             rt.Conv(attention, height, width, p + ".attentions.0.proj", 1, 0));
+                     height, width, p + ".attentions.0.to_qkv");
+  auto attention = rt.Attention(rt.Columns(qkv, 0, channels),
+                                rt.Columns(qkv, channels, channels),
+                                rt.Columns(qkv, channels * 2, channels));
+  h = rt.Conv(attention, height, width, p + ".attentions.0.proj",
+              {.residual = h});
   return VaeResidual(rt, h, height, width, p + ".resnets.1", weights);
 }
 
@@ -326,11 +379,8 @@ std::array<float, 64> VaeConstants(const Weights& weights, const char* key) {
 
 Matrix EncodeVae(Runtime& rt, const Weights& weights, const Image& image,
                  const CancellationCheck& cancelled, const Observer& observer) {
-  std::vector<float> input(image.rgba.size());
-  for (std::size_t i = 0; i < input.size(); ++i)
-    input[i] = static_cast<float>(image.rgba[i]) / 255.0F * 2.0F - 1.0F;
   int height = image.height, width = image.width;
-  auto x = rt.Conv(rt.Upload(input, height * width, 4), height, width,
+  auto x = rt.Conv(rt.UploadPixels(image.rgba), height, width,
                    "vae.encoder.conv_in");
   rt.Observe(observer, "vae.encoder.input", x);
   constexpr std::array<int, 5> channels{96, 192, 384, 768, 768};
@@ -346,17 +396,19 @@ Matrix EncodeVae(Runtime& rt, const Weights& weights, const Image& image,
     if (block < 4) {
       // ZeroPad2d((0,1,0,1)) followed by valid stride-2 convolution.
       // The output has H/2 by W/2, unlike symmetric padding.
-      x = rt.Conv(x, height, width, p + ".downsampler.resample.1", 2, -1);
+      x = rt.Conv(x, height, width, p + ".downsampler.resample.1",
+                  {.residual = skip, .sampling = hip::Sampling::kHalf});
       height /= 2;
       width /= 2;
+    } else {
+      x = rt.Add(x, skip);
     }
-    x = rt.Add(x, skip);
     rt.Observe(observer, "vae.encoder.block." + std::to_string(block), x);
   }
   x = VaeMid(rt, x, height, width, "vae.encoder.mid_block", weights);
-  x = rt.Conv(rt.Normalize(x, Norm::kVae, "vae.encoder.norm_out", 1e-6F, true),
-              height, width, "vae.encoder.conv_out");
-  x = rt.Conv(x, height, width, "vae.quant_conv", 1, 0);
+  x = rt.Conv(x, height, width, "vae.encoder.conv_out",
+              {.norm = "vae.encoder.norm_out"});
+  x = rt.Conv(x, height, width, "vae.quant_conv");
   x = rt.Columns(x, 0, 64);
   x = rt.LatentScale(x, VaeConstants(weights, "latents_mean"),
                      VaeConstants(weights, "latents_std"), true);
@@ -369,7 +421,7 @@ Image DecodeVae(Runtime& rt, const Weights& weights, const Matrix& latent,
                 const Observer& observer) {
   auto x = rt.LatentScale(latent, VaeConstants(weights, "latents_mean"),
                           VaeConstants(weights, "latents_std"), false);
-  x = rt.Conv(x, height, width, "vae.post_quant_conv", 1, 0);
+  x = rt.Conv(x, height, width, "vae.post_quant_conv");
   x = rt.Conv(x, height, width, "vae.decoder.conv_in");
   x = VaeMid(rt, x, height, width, "vae.decoder.mid_block", weights);
   rt.Observe(observer, "vae.decoder.mid", x);
@@ -386,56 +438,47 @@ Image DecodeVae(Runtime& rt, const Weights& weights, const Matrix& latent,
                       p + ".resnets." + std::to_string(layer), weights);
     if (block < 4) {
       // The first and only image frame skips all temporal convolutions.
-      x = rt.Conv(x, height, width, p + ".upsampler.resample.1", 1, 1, 2);
+      x = rt.Conv(x, height, width, p + ".upsampler.resample.1",
+                  {.residual = skip, .sampling = hip::Sampling::kDouble});
       height *= 2;
       width *= 2;
-      x = rt.Add(x, skip);
     }
     rt.Observe(observer, "vae.decoder.block." + std::to_string(block), x);
   }
-  x = rt.Conv(rt.Normalize(x, Norm::kVae, "vae.decoder.norm_out", 1e-6F, true),
-              height, width, "vae.decoder.conv_out");
+  x = rt.Conv(x, height, width, "vae.decoder.conv_out",
+              {.norm = "vae.decoder.norm_out"});
   rt.Observe(observer, "vae.decoded", x);
   if (x.cols != 4)
     throw std::runtime_error("expected RGBA VAE output");
-  const auto pixels = rt.Download(x);
-  Image image{width, height, std::vector<std::uint8_t>(pixels.size())};
-  for (std::size_t i = 0; i < pixels.size(); ++i) {
-    if (!std::isfinite(pixels[i]))
-      throw std::runtime_error("nonfinite image output");
-    // Diffusers divides and adds in the VAE dtype before converting to FP32.
-    const float v = Bf16(Bf16(std::clamp(pixels[i], -1.0F, 1.0F) / 2) + 0.5F);
-    image.rgba[i] = static_cast<std::uint8_t>(std::nearbyint(v * 255));
-  }
-  return image;
+  return {width, height, rt.DownloadPixels(x)};
 }
 
+/// Text tokens and reference patches ahead of the target. Block-causal
+/// condition rows never attend to the target and use the timestep-zero
+/// modulation, so one pass caches their keys and values for every step.
 struct DiffusionContext {
+  EncodedPrompt prompt;
   Matrix prefix;
-  Matrix rope;
-  std::vector<int> limits;
-  std::array<Matrix, 32> keys, values;
+  int rows{0};
+  Matrix rope;              // Condition rows, then target rows.
+  std::vector<int> limits;  // Keys seen by every condition row.
+  std::array<Matrix, 32> keys;
+  // Leading rows whose keys and values an earlier request left in `keys`.
+  int filled_rows{0};
   // Leading condition rows taken from `base`'s caches instead of `prefix`.
   // Block-causal rows never see later tokens, so a prefix that is identical
   // in both prompts (the reference images before the prompt text) has
-  // identical K/V for the negative pass. `rope` and `limits` cover only the
-  // own rows; limits count keys in the full sequence.
+  // identical K/V for the negative pass. `rows`, `rope` and `limits` cover
+  // only the own rows; limits count keys in the full sequence.
   const DiffusionContext* base{nullptr};
   int shared_rows{0};
-  // Prefill already filled keys/values; every step then runs target rows.
-  bool prefilled{false};
 };
 
 /// Leading encoder tokens shared by two prompts with the same references,
 /// ending after the last shared reference image; 0 without one. The
-/// remaining tail is never empty.
+/// template's text after the images keeps the remaining tail non-empty.
 int SharedConditionTokens(const EncodedPrompt& a, const EncodedPrompt& b) {
-  const std::size_t length =
-      std::min(a.ids.size() - a.drop, b.ids.size() - b.drop);
-  std::size_t common = 0;
-  while (common + 1 < length &&
-         a.ids[a.drop + common] == b.ids[b.drop + common])
-    ++common;
+  const std::size_t common = CommonTokens(a, b) - a.drop;
   std::size_t shared = 0;
   for (std::size_t i = 0; i < common; ++i)
     if (a.ids[a.drop + i] == 151655 &&
@@ -444,29 +487,59 @@ int SharedConditionTokens(const EncodedPrompt& a, const EncodedPrompt& b) {
   return static_cast<int>(shared);
 }
 
+/// The transformer's text rows of a prompt, in passes of one size. BLAS picks
+/// its kernel by the number of rows, whose sums round differently, and rows
+/// that two prompts share must not depend on the rest of either prompt.
+Matrix ProjectText(Runtime& rt, const Matrix& hidden) {
+  constexpr int kRows = 256;
+  const auto rows =
+      rt.Normalize(hidden, Norm::kZeroRms, "transformer.txt_in.text_norm");
+  std::vector<Matrix> parts;
+  for (int start = 0; start < rows.rows; start += kRows) {
+    const int count = std::min(kRows, rows.rows - start);
+    parts.push_back(
+        rt.Linear(rt.Activate(rt.Linear(rt.Pad(rows.Slice(start, count), kRows),
+                                        "transformer.txt_in.in_layer"),
+                              Activation::kGeluTanh),
+                  "transformer.txt_in.out_layer")
+            .Slice(0, count));
+  }
+  return parts.size() == 1 ? parts[0] : rt.Concat(parts);
+}
+
+/// Continues the context of an earlier prompt, or `base` for the negative
+/// prompt, after the condition tokens they share.
 DiffusionContext PrepareDiffusion(Runtime& rt, const Weights& weights,
                                   const EncodedPrompt& prompt, int height,
                                   int width, const CancellationCheck& cancelled,
                                   const Observer& observer,
-                                  const DiffusionContext* base = nullptr,
-                                  int shared_tokens = 0) {
+                                  DiffusionContext earlier,
+                                  const DiffusionContext* base = nullptr) {
+  const int length = prompt.hidden.rows;
+  int shared_tokens = 0;
+  if (base)
+    shared_tokens = SharedConditionTokens(base->prompt, prompt);
+  else if (!earlier.prompt.ids.empty())
+    shared_tokens =
+        static_cast<int>(CommonTokens(earlier.prompt, prompt) - prompt.drop);
+  if (!base && shared_tokens < 16) {
+    // Not even one block of the packed caches.
+    earlier = {};
+    shared_tokens = 0;
+  }
   DiffusionContext context;
+  context.prompt = prompt;
   context.base = shared_tokens ? base : nullptr;
-  auto text = rt.Linear(
-      rt.Activate(rt.Linear(rt.Normalize(prompt.hidden, Norm::kZeroRms,
-                                         "transformer.txt_in.text_norm"),
-                            "transformer.txt_in.in_layer"),
-                  Activation::kGeluTanh),
-      "transformer.txt_in.out_layer");
+  Matrix text;
+  if (shared_tokens < length)
+    text = ProjectText(rt, prompt.hidden);
   std::vector<Matrix> parts;
   std::vector<std::array<int, 3>> positions;
   int position = 0;
   int cursor = 0;
+  int shared_rows = 0;
   std::size_t image_index = 0;
-  const int length = text.rows;
   while (cursor < length) {
-    if (cursor == shared_tokens)
-      context.shared_rows = static_cast<int>(positions.size());
     const bool shared = cursor < shared_tokens;
     if (prompt.ids[prompt.drop + cursor] == 151655) {
       const auto& image = prompt.images.at(image_index++);
@@ -498,32 +571,48 @@ DiffusionContext PrepareDiffusion(Runtime& rt, const Weights& weights,
       if (!shared)
         parts.push_back(text.Slice(start, cursor - start));
     }
+    if (shared)
+      shared_rows = static_cast<int>(positions.size());
   }
-  if (shared_tokens && (!context.base || shared_tokens >= length ||
-                        context.shared_rows > context.base->prefix.rows))
-    throw std::logic_error("invalid shared condition prefix");
-  context.prefix = rt.Concat(parts);
-  const int end = static_cast<int>(positions.size()) + height * width;
+  if (base) {
+    context.shared_rows = shared_rows;
+    if (shared_tokens >= length || shared_rows > base->rows)
+      throw std::logic_error("invalid shared condition prefix");
+  } else if (shared_rows) {
+    parts.insert(parts.begin(), earlier.prefix.Slice(0, shared_rows));
+  }
+  context.prefix = parts.size() == 1 ? parts[0] : rt.Concat(parts);
+  context.rows = context.prefix.rows;
+  if (!base && earlier.keys[0].rows >= context.rows) {
+    context.keys = std::move(earlier.keys);
+    // The end of a longer prompt must not stay behind the last row.
+    context.filled_rows = earlier.rows == context.rows
+                              ? shared_rows
+                              : std::min(shared_rows, context.rows - 1);
+  }
   for (int y = 0; y < height; ++y)
-    for (int x = 0; x < width; ++x) {
+    for (int x = 0; x < width; ++x)
       positions.push_back(
           {position, y - (height - height / 2), x - (width - width / 2)});
-      context.limits.push_back(end);
-    }
   if (context.shared_rows) {
     positions.erase(positions.begin(), positions.begin() + context.shared_rows);
     context.limits.erase(context.limits.begin(),
                          context.limits.begin() + context.shared_rows);
   }
+  std::array<int, 64> axes;
+  std::array<float, 64> periods;
+  for (int pair = 0; pair < 64; ++pair) {
+    const int axis = pair < 8 ? 0 : (pair < 36 ? 1 : 2);
+    const int first = axis == 0 ? 0 : (axis == 1 ? 8 : 36);
+    const int count = axis == 0 ? 8 : 28;
+    axes[pair] = axis;
+    periods[pair] =
+        std::pow(10000.0F, static_cast<float>(pair - first) / count);
+  }
   std::vector<float> rope(positions.size() * 128);
   for (std::size_t row = 0; row < positions.size(); ++row)
     for (int pair = 0; pair < 64; ++pair) {
-      const int axis = pair < 8 ? 0 : (pair < 36 ? 1 : 2);
-      const int first = axis == 0 ? 0 : (axis == 1 ? 8 : 36);
-      const int count = axis == 0 ? 8 : 28;
-      const float angle =
-          positions[row][axis] /
-          std::pow(10000.0F, static_cast<float>(pair - first) / count);
+      const float angle = positions[row][axes[pair]] / periods[pair];
       rope[(row * 64 + pair) * 2] = std::cos(angle);
       rope[(row * 64 + pair) * 2 + 1] = std::sin(angle);
     }
@@ -553,7 +642,7 @@ int RowsOf(const EncodedPrompt& prompt, std::size_t begin, std::size_t end) {
   return rows;
 }
 
-/// GPU memory a large request still needs after the text encoder left:
+/// GPU memory a large request still needs after its prompts are encoded:
 /// missing DiT/VAE weights, both condition caches, the larger of the prefill
 /// and per-step working sets, the bounded pool cache and a margin.
 std::uint64_t LargeRequestBytes(const Runtime& rt, const EncodedPrompt& prompt,
@@ -575,29 +664,25 @@ std::uint64_t LargeRequestBytes(const Runtime& rt, const EncodedPrompt& prompt,
          cache * kCacheRow + std::max(prefill, step) + (2ULL << 30) +
          (1ULL << 30);
 }
+// Between requests this also covers the conditioning kept for the next one.
 constexpr std::size_t kDefaultCacheBytes = 8ULL << 30;
 constexpr std::size_t kLargeRequestCacheBytes = 2ULL << 30;
 
-/// Fill the condition K/V caches before the first step, without the target
-/// rows. Block-causal condition rows never attend to the target and use the
-/// timestep-zero modulation, so this matches the joint first step; 4096-row
-/// chunks bound the temporaries of multi-reference prompts (a joint first
-/// step over 38k rows holds about 6 GB). Cached blocks of the growing key
-/// spans are returned after every layer.
-void Prefill(Runtime& rt, DiffusionContext& context, float sigma,
-             const CancellationCheck& cancelled) {
-  constexpr int kChunk = 4096;
-  const int rows = context.prefix.rows;
-  std::vector<std::pair<int, int>> chunks;
-  for (int start = 0; start < rows; start += kChunk)
-    chunks.emplace_back(start, std::min(kChunk, rows - start));
-  // The fused attention kernel needs at least 128 query rows.
-  if (chunks.size() > 1 && chunks.back().second < 128) {
-    chunks[chunks.size() - 2].second += chunks.back().second;
-    chunks.pop_back();
-  }
-  if (rows < 1 || (context.shared_rows && !context.base->prefilled))
-    throw std::logic_error("invalid condition prefill");
+/// Whether the conditioning can stay beside the temporaries of a request.
+bool RoomForConditioning(const Runtime& rt) {
+  return hip::QueryDeviceMemory().Spare(kHostReserveBytes) + rt.CachedBytes() >=
+         2 * kDefaultCacheBytes;
+}
+
+/// Modulation of one step: row 0 for the timestep, which the target uses, and
+/// row 1 for timestep zero, which the condition uses.
+struct StepModulation {
+  Matrix linear;
+  Matrix factors;
+  Matrix output;
+};
+
+StepModulation Modulation(Runtime& rt, float sigma) {
   const float timestep = Bf16(Bf16(sigma * 1000.0F) / 1000.0F);
   std::vector<float> time(512);
   for (int row = 0; row < 2; ++row)
@@ -613,165 +698,145 @@ void Prefill(Runtime& rt, DiffusionContext& context, float sigma,
                     "transformer.time_text_embed.timestep_embedder.linear_1"),
           Activation::kSilu),
       "transformer.time_text_embed.timestep_embedder.linear_2");
-  const auto factors =
-      rt.ModulationFactors(rt.Linear(rt.Activate(temb, Activation::kSilu),
-                                     "transformer.modulation.1"),
-                           true);
-  auto x = rt.Concat(std::array{context.prefix});
-  const int shared = context.shared_rows;
-  for (int layer = 0; layer < 32; ++layer) {
-    Cancel(cancelled);
-    const auto p = "transformer.transformer_blocks." + std::to_string(layer);
-    // Image rows attend to their whole image block, which can extend past a
-    // chunk: first project every chunk, then attend.
-    auto queries = rt.New(rows, 4096), keys = rt.New(rows, 4096),
-         values = rt.New(rows, 4096);
-    for (const auto [start, count] : chunks) {
-      const auto rope = context.rope.Slice(start, count);
-      // Every row is a condition row: modulation part with timestep zero.
-      const auto norm =
-          rt.NormalizeModulate(x.Slice(start, count), factors, 0, count);
-      rt.CopyRows(queries, start,
-                  rt.NormalizeRope(rt.Linear(norm, p + ".attn.to_q"),
-                                   p + ".attn.norm_q", 32, rope));
-      rt.CopyRows(keys, start,
-                  rt.NormalizeRope(rt.Linear(norm, p + ".attn.to_k"),
-                                   p + ".attn.norm_k", 32, rope));
-      rt.CopyRows(values, start, rt.Linear(norm, p + ".attn.to_v"));
-    }
-    // The caches stay in the attention kernel's head-major layout, so later
-    // steps read them in place (no per-step concatenation or reordering).
-    auto head_keys = rt.HeadLayout(keys), head_values = rt.HeadLayout(values);
-    keys = {};
-    values = {};
-    // The last layer's condition outputs are never read.
-    for (const auto [start, count] :
-         layer == 31 ? decltype(chunks){} : chunks) {
-      const std::vector<int> limits(context.limits.begin() + start,
-                                    context.limits.begin() + start + count);
-      const int span = *std::max_element(limits.begin(), limits.end()) - shared;
-      std::vector<Runtime::HeadKeys> segments;
-      if (shared)
-        segments.push_back(
-            {context.base->keys[layer], context.base->values[layer], shared});
-      segments.push_back({head_keys, head_values, span});
-      const auto chunk = x.Slice(start, count);
-      const auto attention = rt.Linear(
-          rt.SegmentedAttention(queries.Slice(start, count), segments, limits),
-          p + ".attn.to_out.0");
-      auto out = rt.Modulate(attention, factors, 1, count, &chunk);
-      const auto norm2 = rt.NormalizeModulate(out, factors, 2, count);
-      const auto mlp = rt.Linear(
-          rt.GatedLinear(norm2, p + ".img_mlp.gate_layer", p + ".img_mlp.proj"),
-          p + ".img_mlp.out");
-      out = rt.Modulate(mlp, factors, 3, count, &out);
-      rt.CopyRows(x, start, out);
-    }
-    context.keys[layer] = std::move(head_keys);
-    context.values[layer] = std::move(head_values);
-    rt.Trim();
-  }
-  context.prefilled = true;
+  const auto activated = rt.Activate(temb, Activation::kSilu);
+  auto linear = rt.Linear(activated, "transformer.modulation.1");
+  auto factors = rt.ModulationFactors(linear, true);
+  return {std::move(linear), std::move(factors),
+          rt.ModulationFactors(
+              rt.Linear(activated, "transformer.norm_out.linear"), false)};
 }
 
-Matrix Denoise(Runtime& rt, DiffusionContext& context, const Matrix& latent,
-               float sigma, int step, const CancellationCheck& cancelled,
-               const Observer& observer) {
-  const int prefix = step == 0 && !context.prefilled ? context.prefix.rows : 0;
-  auto x = rt.Linear(latent, "transformer.img_in");
-  if (prefix)
-    x = Concat(rt, {context.prefix, x});
-  const auto rope = prefix
-                        ? context.rope
-                        : context.rope.Slice(context.prefix.rows, latent.rows);
-  const float timestep = Bf16(Bf16(sigma * 1000.0F) / 1000.0F);
-  std::vector<float> time(512);
-  for (int row = 0; row < 2; ++row)
-    for (int i = 0; i < 128; ++i) {
-      const float angle = (row == 0 ? timestep * 1000 : 0) *
-                          std::exp(-std::log(10000.0F) * i / 128.0F);
-      time[row * 256 + i] = std::cos(angle);
-      time[row * 256 + 128 + i] = std::sin(angle);
-    }
-  auto temb = rt.Linear(
-      rt.Activate(
-          rt.Linear(rt.Upload(time, 2, 256),
-                    "transformer.time_text_embed.timestep_embedder.linear_1"),
-          Activation::kSilu),
-      "transformer.time_text_embed.timestep_embedder.linear_2");
-  auto activated = rt.Activate(temb, Activation::kSilu);
-  const auto modulation = rt.Linear(activated, "transformer.modulation.1");
-  rt.Observe(observer, "dit." + std::to_string(step) + ".input", x);
-  rt.Observe(observer, "dit." + std::to_string(step) + ".modulation",
-             modulation);
-  const auto factors = rt.ModulationFactors(modulation, true);
+std::string BlockName(int layer) {
+  return "transformer.transformer_blocks." + std::to_string(layer);
+}
+
+Runtime::HeadNames BlockHeads(const std::string& block) {
+  const auto name = block + ".attn.";
+  return {name + "to_q", name + "to_k", name + "to_v", name + "norm_q",
+          name + "norm_k"};
+}
+
+/// The rest of a transformer block after its attention.
+Matrix FinishBlock(Runtime& rt, const std::string& block, const Matrix& x,
+                   const Matrix& attention, const Matrix& factors) {
+  const auto hidden = rt.Modulate(
+      rt.Linear(attention, block + ".attn.to_out.0"), factors, 1, x);
+  const auto mlp = rt.Linear(
+      rt.GatedLinear(rt.NormalizeModulate(hidden, factors, 2),
+                     block + ".img_mlp.gate_layer", block + ".img_mlp.proj"),
+      block + ".img_mlp.out");
+  return rt.Modulate(mlp, factors, 3, hidden);
+}
+
+/// Fill the condition K/V caches before the first step, except the rows of an
+/// earlier request. Chunks bound the temporaries of multi-reference prompts.
+void Prefill(Runtime& rt, DiffusionContext& context,
+             const StepModulation& modulation,
+             const CancellationCheck& cancelled, const Observer& observer) {
+  constexpr int kChunk = 4096, kRemainder = 512;
+  const int rows = context.rows;
+  if (rows < 1 || !context.prefix.data ||
+      (context.shared_rows && !context.base->keys.back().data))
+    throw std::logic_error("invalid condition prefill");
+  rt.Observe(observer, "condition.input", context.prefix);
+  if (context.filled_rows == rows)
+    return;
+  const int first = context.filled_rows / 16 * 16;
+  std::vector<Matrix> chunks;
+  // Every chunk reads all weights, so a short remainder joins the last one.
+  for (int start = first; start < rows; start += chunks.back().rows)
+    chunks.push_back(context.prefix.Slice(
+        start, rows - start <= kChunk + kRemainder ? rows - start : kChunk));
+  if (first == 0)
+    for (auto& keys : context.keys)
+      keys = rt.NewPacked(
+          rows +
+              (context.base || context.prompt.images.empty() ? 0 : kSpareRows),
+          8192);
+  const auto factors = modulation.factors.Slice(1, 1);
+  const auto limits = rt.UploadLimits(context.limits);
+  const auto queries = rt.NewPacked(context.keys[0].rows, 4096);
   for (int layer = 0; layer < 32; ++layer) {
     Cancel(cancelled);
-    const auto p = "transformer.transformer_blocks." + std::to_string(layer);
-    const auto norm = rt.NormalizeModulate(x, factors, 0, prefix);
-    const auto q = rt.NormalizeRope(rt.Linear(norm, p + ".attn.to_q"),
-                                    p + ".attn.norm_q", 32, rope);
-    auto k = rt.NormalizeRope(rt.Linear(norm, p + ".attn.to_k"),
-                              p + ".attn.norm_k", 32, rope);
-    auto v = rt.Linear(norm, p + ".attn.to_v");
-    Matrix attended;
-    if (context.prefilled) {
-      // Head-major caches read in place: shared reference rows, own
-      // condition rows, then this step's target rows.
-      std::vector<Runtime::HeadKeys> segments;
-      if (context.shared_rows)
-        segments.push_back({context.base->keys[layer],
-                            context.base->values[layer], context.shared_rows});
-      segments.push_back(
-          {context.keys[layer], context.values[layer], context.prefix.rows});
-      segments.push_back({rt.HeadLayout(k), rt.HeadLayout(v), latent.rows});
-      attended = rt.SegmentedAttention(q, segments);
-    } else if (prefix) {
-      // Copy only prefix rows: a view would pin full target K/V for all layers.
-      context.keys[layer] = rt.Concat(std::array{k.Slice(0, prefix)});
-      context.values[layer] = rt.Concat(std::array{v.Slice(0, prefix)});
-      if (context.shared_rows) {
-        k = Concat(
-            rt, {context.base->keys[layer].Slice(0, context.shared_rows), k});
-        v = Concat(
-            rt, {context.base->values[layer].Slice(0, context.shared_rows), v});
-      }
-    } else if (context.shared_rows) {
-      k = Concat(rt, {context.base->keys[layer].Slice(0, context.shared_rows),
-                      context.keys[layer], k});
-      v = Concat(rt, {context.base->values[layer].Slice(0, context.shared_rows),
-                      context.values[layer], v});
-    } else {
-      k = Concat(rt, {context.keys[layer], k});
-      v = Concat(rt, {context.values[layer], v});
+    const auto block = BlockName(layer);
+    const auto& keys = context.keys[layer];
+    // Image rows attend to their whole image block, which can extend past a
+    // chunk: first project every chunk, then attend.
+    for (std::size_t i = 0; i < chunks.size(); ++i) {
+      const int start = first + static_cast<int>(i) * kChunk;
+      rt.ProjectHeads(rt.NormalizeModulate(chunks[i], factors, 0),
+                      BlockHeads(block),
+                      context.rope.Slice(start, chunks[i].rows),
+                      RotaryPairs::kAdjacent, queries, keys, start);
     }
-    if (!context.prefilled)
-      attended = rt.Attention(q, k, v, 32, 32, 128,
-                              prefix ? context.limits : std::vector<int>{});
-    const auto attention = rt.Linear(attended, p + ".attn.to_out.0");
-    x = rt.Modulate(attention, factors, 1, prefix, &x);
-    const auto norm2 = rt.NormalizeModulate(x, factors, 2, prefix);
-    const auto mlp = rt.Linear(
-        rt.GatedLinear(norm2, p + ".img_mlp.gate_layer", p + ".img_mlp.proj"),
-        p + ".img_mlp.out");
-    x = rt.Modulate(mlp, factors, 3, prefix, &x);
-    rt.Observe(
-        observer,
-        "dit." + std::to_string(step) + ".block." + std::to_string(layer), x);
+    // The last layer's condition outputs are never read.
+    if (layer == 31)
+      break;
+    std::vector<Runtime::KeyRows> spans;
+    if (context.shared_rows)
+      spans.push_back({context.base->keys[layer], context.shared_rows});
+    spans.push_back({keys, rows});
+    for (std::size_t i = 0; i < chunks.size(); ++i)
+      chunks[i] = FinishBlock(
+          rt, block, chunks[i],
+          rt.HeadAttention(queries, first + static_cast<int>(i) * kChunk,
+                           chunks[i].rows, spans, limits),
+          factors);
+    if (const auto name = "condition.block." + std::to_string(layer);
+        observer.Wants(name))
+      rt.Observe(observer, name, rt.Concat(chunks));
   }
-  const auto scale = rt.Linear(activated, "transformer.norm_out.linear");
-  rt.Observe(observer, "dit." + std::to_string(step) + ".output_scale", scale);
-  x = rt.NormalizeModulate(x.Slice(prefix, latent.rows),
-                           rt.ModulationFactors(scale, false), 0, 0);
-  rt.Observe(observer, "dit." + std::to_string(step) + ".output_norm", x);
-  x = rt.Linear(x, "transformer.proj_out");
-  rt.Observe(observer, "dit." + std::to_string(step) + ".output", x);
+}
+
+Matrix Denoise(Runtime& rt, const DiffusionContext& context,
+               const Matrix& latent, const StepModulation& modulation, int step,
+               const CancellationCheck& cancelled, const Observer& observer) {
+  const auto name = "dit." + std::to_string(step);
+  auto x = rt.Linear(latent, "transformer.img_in");
+  rt.Observe(observer, name + ".input", x);
+  rt.Observe(observer, name + ".modulation", modulation.linear);
+  const auto rope = context.rope.Slice(context.rows, latent.rows);
+  const auto factors = modulation.factors.Slice(0, 1);
+  const auto queries = rt.NewPacked(latent.rows, 4096);
+  const auto keys = rt.NewPacked(latent.rows, 8192);
+  for (int layer = 0; layer < 32; ++layer) {
+    Cancel(cancelled);
+    const auto block = BlockName(layer);
+    rt.ProjectHeads(rt.NormalizeModulate(x, factors, 0), BlockHeads(block),
+                    rope, RotaryPairs::kAdjacent, queries, keys, 0);
+    // Shared reference rows, own condition rows, then the target rows.
+    std::vector<Runtime::KeyRows> spans;
+    if (context.shared_rows)
+      spans.push_back({context.base->keys[layer], context.shared_rows});
+    spans.push_back({context.keys[layer], context.rows});
+    spans.push_back({keys, latent.rows});
+    x = FinishBlock(rt, block, x,
+                    rt.HeadAttention(queries, 0, latent.rows, spans), factors);
+    rt.Observe(observer, name + ".block." + std::to_string(layer), x);
+  }
+  x = rt.Linear(rt.NormalizeModulate(x, modulation.output.Slice(0, 1), 0),
+                "transformer.proj_out");
+  rt.Observe(observer, name + ".output", x);
   return x;
 }
 
 }  // namespace
 
 struct Model::Impl {
+  /// The conditioning of a request. The next one often repeats its prompt or
+  /// its reference images.
+  struct Conditioning {
+    EncoderCache encoder;
+    DiffusionContext context;
+    std::size_t Bytes() const {
+      std::size_t values = 0;
+      for (const auto& keys : encoder.keys)
+        values += static_cast<std::size_t>(keys.rows) * keys.cols;
+      for (const auto& keys : context.keys)
+        values += static_cast<std::size_t>(keys.rows) * keys.cols;
+      return values * 2;
+    }
+  };
   Weights weights;
   Tokenizer tokenizer;
   // The runtime's adapter terms point into these patches.
@@ -784,6 +849,7 @@ struct Model::Impl {
   // Published by a completed switch.
   std::vector<Lora> active;
   mutable std::mutex active_mutex;
+  Conditioning conditioning;  // Of the last request, under `mutex`.
   std::atomic<bool> lost{false};
   explicit Impl(const std::filesystem::path& root)
       : weights(root), tokenizer(root), runtime(weights) {}
@@ -818,6 +884,7 @@ double Model::Impl::SelectLoras(const std::vector<Lora>& requested,
     active.clear();
   }
   installed.reset();
+  conditioning = {};
   try {
     const auto rebuild = runtime.SetLoras(std::move(terms));
     // Stream the dropped weights from the files in bounded batches, as on
@@ -836,6 +903,7 @@ double Model::Impl::SelectLoras(const std::vector<Lora>& requested,
     runtime.Synchronize();
   } catch (...) {
     (void)hipStreamSynchronize(runtime.stream());
+    runtime.EndUploads();
     throw;
   }
   installed = selected;
@@ -887,15 +955,12 @@ Result Model::Generate(const Request& request,
     throw std::runtime_error("Qwen-Image GPU context lost; restart the server");
   Cancel(cancelled);
   const auto total_start = Clock::now();
+  auto& rt = impl_->runtime;
+  rt.SetCacheLimit(kDefaultCacheBytes);
   const double lora_ms = impl_->SelectLoras(request.loras, cancelled);
   const auto start = Clock::now();
-  auto& rt = impl_->runtime;
   Result result;
   result.metrics.lora_ms = lora_ms;
-  struct CacheLimitReset {
-    Runtime& rt;
-    ~CacheLimitReset() { rt.SetCacheLimit(kDefaultCacheBytes); }
-  } cache_limit_reset{rt};
   const auto Log = [](const std::string& line) {
     server::Logger::Info("image", line);
   };
@@ -921,9 +986,13 @@ Result Model::Generate(const Request& request,
                                "; use fewer or smaller reference images");
     }
   };
+  // Failed requests leave no conditioning.
+  auto conditioning = std::exchange(impl_->conditioning, {});
+  if (observer.write || !RoomForConditioning(rt))
+    conditioning = {};
   try {
-    const auto prompt =
-        EncodePrompt(rt, impl_->tokenizer, request, cancelled, observer);
+    const auto prompt = EncodePrompt(rt, impl_->tokenizer, request,
+                                     conditioning.encoder, cancelled, observer);
     const int height = request.height / 16, width = request.width / 16;
     // True CFG: a second prompt; its boundaries are observed under
     // "negative.".
@@ -935,27 +1004,32 @@ Result Model::Generate(const Request& request,
       Request text;
       text.prompt = request.negative_prompt;
       text.images = request.images;
-      negative = EncodePrompt(rt, impl_->tokenizer, text, cancelled,
-                              negative_observer);
+      negative = EncodePrompt(rt, impl_->tokenizer, text, conditioning.encoder,
+                              cancelled, negative_observer);
     }
     // Every DiT condition row keeps 32 layers of K and V (512 KiB per row).
-    // With several references these caches outgrow the memory beside all
-    // weights, so the text encoder (16 GB) leaves until the next request.
+    // With several references these caches can outgrow the memory beside all
+    // weights; the text encoder (16 GB) then leaves until the next request.
     const int condition_rows = ConditionRows(prompt);
     report("encoded");
     const bool large = condition_rows > kReleaseEncoderRows;
     if (large) {
-      rt.Evict("text_encoder.model.language_model.");
-      rt.Evict("text_encoder.model.visual.");
-      // Freed temporaries stay cached up to this bound (8 GB otherwise).
-      rt.SetCacheLimit(kLargeRequestCacheBytes);
       // Refuse before the caches fill instead of failing inside a kernel:
       // an exhausted shared segment ends in a launch failure or a driver
       // reset, not in an allocation error.
       const auto need = LargeRequestBytes(
           rt, prompt, negative ? &*negative : nullptr, height * width);
-      const auto memory = hip::QueryDeviceMemory();
-      const auto available = memory.Available(kHostReserveBytes);
+      auto memory = hip::QueryDeviceMemory();
+      auto available = memory.Available(kHostReserveBytes);
+      if (memory.Spare(kHostReserveBytes) < need + kDefaultCacheBytes) {
+        conditioning = {};
+        rt.Evict("text_encoder.model.language_model.");
+        rt.Evict("text_encoder.model.visual.");
+        // Freed temporaries stay cached up to this bound (8 GB otherwise).
+        rt.SetCacheLimit(kLargeRequestCacheBytes);
+        memory = hip::QueryDeviceMemory();
+        available = memory.Available(kHostReserveBytes);
+      }
       Log("event=memory_check need_mib=" + std::to_string(need >> 20) +
           " available_mib=" + std::to_string(available >> 20) + " " +
           memory.Describe());
@@ -969,15 +1043,15 @@ Result Model::Generate(const Request& request,
     }
     std::optional<DiffusionContext> context;
     context.emplace(PrepareDiffusion(rt, impl_->weights, prompt, height, width,
-                                     cancelled, observer));
+                                     cancelled, observer,
+                                     std::exchange(conditioning.context, {})));
     std::optional<DiffusionContext> negative_context;
     if (guided) {
       // The references before the prompt text share their K/V with the
       // positive pass; only the negative text rows get their own cache.
       negative_context.emplace(
           PrepareDiffusion(rt, impl_->weights, *negative, height, width,
-                           cancelled, negative_observer, &*context,
-                           SharedConditionTokens(prompt, *negative)));
+                           cancelled, negative_observer, {}, &*context));
       negative.reset();
     }
     const bool img2img = request.init_image && request.strength < 1;
@@ -992,6 +1066,8 @@ Result Model::Generate(const Request& request,
       init_latent = EncodeVae(rt, impl_->weights, *init_image, cancelled,
                               Prefixed(observer, "init."));
     }
+    // The first request streams the decoder right after the transformer.
+    rt.UploadMissing("vae.decoder.");
     // Drop cached encoder and VAE-encoder temporaries before the caches fill.
     rt.Trim();
     result.metrics.prompt_ms = Milliseconds(start);
@@ -1030,22 +1106,21 @@ Result Model::Generate(const Request& request,
       latent = rt.NoiseMix(latent, init_latent, sigmas[0]);
       rt.Observe(observer, "init.latent", latent);
     }
-    if (large) {
-      // Condition caches in head-major layout, filled chunk by chunk.
-      Prefill(rt, *context, sigmas[0], cancelled);
-      if (negative_context)
-        Prefill(rt, *negative_context, sigmas[0], cancelled);
-      report("prefilled");
-    }
+    auto modulation = Modulation(rt, sigmas[0]);
+    Prefill(rt, *context, modulation, cancelled, observer);
+    if (negative_context)
+      Prefill(rt, *negative_context, modulation, cancelled, negative_observer);
+    report("prefilled");
     for (int step = 0; step < run_steps; ++step) {
       if (large)
         GuardMemory(step);
-      auto velocity = Denoise(rt, *context, latent, sigmas[step], step,
-                              cancelled, observer);
+      if (step)
+        modulation = Modulation(rt, sigmas[step]);
+      auto velocity =
+          Denoise(rt, *context, latent, modulation, step, cancelled, observer);
       if (guided) {
-        const auto negative =
-            Denoise(rt, *negative_context, latent, sigmas[step], step,
-                    cancelled, negative_observer);
+        const auto negative = Denoise(rt, *negative_context, latent, modulation,
+                                      step, cancelled, negative_observer);
         velocity = rt.Guidance(velocity, negative, guidance);
         rt.Observe(observer, "dit." + std::to_string(step) + ".guided",
                    velocity);
@@ -1063,10 +1138,14 @@ Result Model::Generate(const Request& request,
     }
     rt.Synchronize();
     result.metrics.denoise_ms = Milliseconds(denoise_start);
-    // The condition caches and DiT temporaries are done; give the VAE
-    // decoder their memory.
+    // The DiT temporaries are done; give the VAE decoder their memory. The
+    // condition caches stay when it has plenty.
     negative_context.reset();
+    conditioning.context = std::move(*context);
     context.reset();
+    const auto kept = conditioning.Bytes();
+    if (observer.write || kept > kDefaultCacheBytes || !RoomForConditioning(rt))
+      conditioning = {};
     rt.Trim();
     report("denoised");
     const auto vae_start = Clock::now();
@@ -1077,11 +1156,16 @@ Result Model::Generate(const Request& request,
     result.metrics.resident_weight_bytes = rt.WeightBytes();
     result.metrics.steps = run_steps;
     result.metrics.guidance_scale = guidance;
+    if (conditioning.context.rows) {
+      rt.SetCacheLimit(kDefaultCacheBytes - kept);
+      impl_->conditioning = std::move(conditioning);
+    }
     return result;
   } catch (const std::exception& error) {
     // All launches on this request's stream must finish before temporary
     // buffers return to the pool and the next request starts.
     const auto status = hipStreamSynchronize(rt.stream());
+    rt.EndUploads();
     // A failed HIP or hipBLAS(Lt) call leaves this process unable to run
     // later requests (they fail with "unspecified launch failure").
     const std::string_view what = error.what();
@@ -1091,6 +1175,7 @@ Result Model::Generate(const Request& request,
     throw;
   } catch (...) {
     (void)hipStreamSynchronize(rt.stream());
+    rt.EndUploads();
     throw;
   }
 }
