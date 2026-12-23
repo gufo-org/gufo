@@ -406,8 +406,9 @@ int loom_text_embed_verify_batch(loom_text_embed_t* e, const uint32_t* rows,
   return loom_text_embed_verify_batch_drafts(e, rows, count, limits, nullptr,
                                              nullptr, tokens, counts, consumed);
 }
-// The fake drafter proposes nothing the model keeps; copied proposals are
-// verified greedily against the scripted model, as on device.
+// The fake drafter proposes nothing the model keeps, or `own_accepts` tokens
+// it keeps; copied proposals are verified greedily against the scripted model,
+// as on device.
 int loom_text_embed_verify_batch_drafts(
     loom_text_embed_t* e, const uint32_t* rows, size_t count,
     const uint32_t* limits, const int32_t* drafts, const uint32_t* draft_counts,
@@ -422,6 +423,11 @@ int loom_text_embed_verify_batch_drafts(
             ? std::min(
                   {draft_counts[i], fake::state().draft_depth, limits[i] - 1})
             : 0;
+    const uint32_t own =
+        proposed == 0 && limits[i]
+            ? std::min({fake::state().own_accepts, fake::state().draft_depth,
+                        limits[i] - 1})
+            : 0;
     uint32_t n = 0;
     for (;;) {
       const int token = r.pending;
@@ -432,6 +438,8 @@ int loom_text_embed_verify_batch_drafts(
       epoch.exported.push_back(r.valid);
       tokens[16 * i + n] = r.pending;
       ++n;
+      if (n <= own)
+        continue;
       if (n > proposed || r.pending != drafts[16 * i + n - 1])
         break;
     }

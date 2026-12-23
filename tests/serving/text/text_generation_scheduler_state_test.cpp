@@ -326,15 +326,17 @@ TEST_CASE("TestIgnoreEosIsRequestScoped") {
   const auto normal = scheduler->Submit({1}, 4, sampling).Wait();
   Expect(normal.tokens.empty() &&
              normal.finish_reason ==
-                 gufo::server::TextGenerationBackend::FinishReason::kStop,
-         "normal request stops at EOS");
+                 gufo::server::TextGenerationBackend::FinishReason::kStop &&
+             normal.stop_token == 77u,
+         "normal request stops at EOS and names the token");
   TextGenerationScheduler::RequestMetadata metadata;
   metadata.stop_at_eos = false;
   const auto ignored =
       scheduler->Submit({2}, 4, sampling, {}, false, metadata).Wait();
   Expect(ignored.tokens.size() == 4 &&
              ignored.finish_reason ==
-                 gufo::server::TextGenerationBackend::FinishReason::kLength,
+                 gufo::server::TextGenerationBackend::FinishReason::kLength &&
+             !ignored.stop_token,
          "ignore-EOS request reaches its exact token limit");
   const auto restored = scheduler->Submit({3}, 4, sampling).Wait();
   Expect(restored.tokens.empty() &&

@@ -655,15 +655,15 @@ public:
                                    {*fake.frontier, -0.25}, {}})
                              : std::nullopt;
     if (control_->stop_after && fake.decode_count >= *control_->stop_after)
-      return {.stop = true, .logprobs = probabilities};
+      return {.stop = true, .token = 77, .logprobs = probabilities};
     if (control_->eos_after && fake.decode_count >= *control_->eos_after &&
         fake.stop_at_eos())
-      return {.stop = true};
+      return {.stop = true, .token = 77};
     if (!control_->output_pieces.empty()) {
       const auto index =
           static_cast<std::size_t>(*fake.frontier - fake.label * 100);
       if (index >= control_->output_pieces.size())
-        return {.stop = true};
+        return {.stop = true, .token = 77};
       return {.token = *fake.frontier,
               .piece = control_->output_pieces[index],
               .logprobs = probabilities};
@@ -769,6 +769,7 @@ public:
       auto selection = SelectNext(state, sampler);
       if (selection.stop) {
         step.stop = true;
+        step.stop_token = selection.token;
         step.terminal_logprobs = selection.logprobs;
         break;
       }

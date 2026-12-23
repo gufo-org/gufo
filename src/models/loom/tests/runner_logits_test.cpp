@@ -36,6 +36,7 @@ struct Run {
   std::string text;
   std::vector<std::string> pieces;  // per selection, as Gufo streams them
   bool stopped{false};
+  std::optional<TextRunnerToken> stop_token;
   std::size_t lookup{0}, lookup_accepted{0};
   std::size_t epochs_host{0}, epochs_device{0}, exported{0};
 };
@@ -120,6 +121,7 @@ public:
         ++n;
       }
       run.stopped = step.stop;
+      run.stop_token = step.stop_token;
       run.lookup += step.lookup_tokens;
       run.lookup_accepted += step.lookup_accepted_tokens;
       if (step.selections.empty() && !step.stop)
@@ -2141,12 +2143,57 @@ void TestExtraStops() {
           "an extra stop is a stop token");
     const auto run = f.Generate(0, {}, 24);
     CHECK(run.stopped, "the response stops");
+    CHECK(run.stop_token == static_cast<TextRunnerToken>(stop),
+          "and names the token");
     CHECK(
         run.tokens == std::vector<int>(free_run.begin(), free_run.begin() + at),
         std::string(logits ? "logits" : "device") +
             ": the same tokens up to the stop: " +
             std::to_string(run.tokens.size()) + " of " + std::to_string(at));
   }
+  fake::reset();
+}
+
+// A drafted epoch may take an extra stop token and go on: the response ends
+// there, and the token named is that stop, not a second one after it or the
+// row's later selection. The stop is tried at every place of a verified batch.
+void TestExtraStopInsideDraft() {
+  std::cerr << "extra stops: one inside accepted drafts is the one named\n";
+  bool passed_the_stop = false;
+  for (std::size_t shift = 0; shift < 4; ++shift) {
+    fake::reset();
+    const std::string doc =
+        "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu" +
+        std::string(shift, 'u') + "#% nu xi omicron pi rho sigma tau upsilon";
+    fake::state().draft_depth = 3;
+    fake::state().own_accepts = 3;
+    g_llm_config_extra = R"("extra_eos_ids":[)" +
+                         std::to_string(static_cast<int>('#')) + "," +
+                         std::to_string(static_cast<int>('%')) + "]";
+    Fixture f(false, 1);
+    g_llm_config_extra.clear();
+    ext::ChatRequest request;
+    request.messages.emplace_back(ext::ChatRole::kUser, "Q7copy9");
+    const int base =
+        static_cast<int>(f.runner->PreparePrompt(request)->tokens.size());
+    fake::state().script = [doc, base](int last, int position, float* out) {
+      PeakScript(last, position, out);
+      const int index = position - base;
+      if (index < 0 || index >= static_cast<int>(doc.size()))
+        return;
+      for (int v = 0; v < fake::kBytes; ++v)
+        out[v] = -20.0F;
+      out[static_cast<unsigned char>(doc[index])] = 5.0F;
+    };
+    const auto run = f.Generate(0, {}, 400, request);
+    const auto stop = std::ranges::find(run.tokens, static_cast<int>('#'));
+    passed_the_stop |= stop != run.tokens.end() && stop + 1 != run.tokens.end();
+    CHECK(run.stopped && run.text == doc.substr(0, doc.find('#')),
+          "the response ends before it: " + run.text);
+    CHECK(run.stop_token == static_cast<TextRunnerToken>('#'),
+          "the stop is named");
+  }
+  CHECK(passed_the_stop, "a row went on after its stop");
   fake::reset();
 }
 
@@ -2329,6 +2376,7 @@ int main() {
   TestSpeculativeNeedsDrafter();
   TestSpeculativeOff();
   TestExtraStops();
+  TestExtraStopInsideDraft();
   TestSamplingDefaults();
   TestSamplingBody();
   TestCheckpointRelease();
