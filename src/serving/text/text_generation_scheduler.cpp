@@ -699,7 +699,8 @@ struct TextGenerationScheduler::Impl {
       if (request == nullptr) {
         continue;
       }
-      // Identity, prompt size and limit are fixed before admission.
+      // Identity is fixed before admission. Prompt size and limit change once
+      // more, under this mutex (AlignToLiveFrontier).
       const std::size_t generated =
           request->live_generated_tokens.load(std::memory_order_relaxed);
       state.processing = true;
@@ -1140,11 +1141,15 @@ struct TextGenerationScheduler::Impl {
             request.prompt, request.prompt_context, request.lora.Selection(),
             request.cache_prefix_tokens, *chat_template))
       return;
-    // The aligned prompt stays below the context; keep its output room.
-    const auto context = runner_pool->runner().Descriptor().max_context;
+    // The aligned prompt may be longer. Its output still ends with the context
+    // or the shared state; ReserveState refuses a prompt past the latter.
+    const std::size_t max_prompt = runner_pool->MaxPromptTokens();
+    // The request already holds a session: SessionSnapshot may read both.
+    const std::lock_guard<std::mutex> lock(sessions->mutex);
     request.result.prompt_tokens = request.prompt.size();
     request.token_limit =
-        std::min(request.token_limit, context - request.prompt.size());
+        std::min(request.token_limit,
+                 max_prompt + 1 - std::min(request.prompt.size(), max_prompt));
   }
 
   /// A parked request resumes once its leader's checkpoint is retained, or
@@ -3212,7 +3217,9 @@ TextGenerationScheduler::Request TextGenerationScheduler::Submit(
   // Snapshot for the admission log: once the block below unlocks, the
   // scheduler thread owns the request and moves `prompt` out of it, so any
   // later read of the vector would race even though the shared_ptr survives.
+  // Admission may also lower the token limit.
   std::size_t admitted_prompt_tokens = 0;
+  const std::size_t admitted_token_limit = request->token_limit;
   const auto reserve_prompt = [&] {
     // Sample outstanding promises before host headroom: a request can commit
     // its rows and release its charge during the sample without freeing them.
@@ -3366,7 +3373,7 @@ TextGenerationScheduler::Request TextGenerationScheduler::Submit(
             " queued=" + std::to_string(decision_queued) +
             " client_queued=" + std::to_string(decision_client_queued) +
             " prompt_tokens=" + std::to_string(admitted_prompt_tokens) +
-            " max_tokens=" + std::to_string(request->token_limit));
+            " max_tokens=" + std::to_string(admitted_token_limit));
   }
   auto handle = std::make_unique<Request::Impl>(std::move(request));
   handle->trace = std::move(trace);
