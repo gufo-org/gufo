@@ -1663,6 +1663,29 @@ bool DeviceModel::MakeHeadPlanar(std::string* error_msg) {
     return false;
   }
   head_planar_ = true;
+  const int rows = static_cast<int>(head.rows);
+  const int cols = static_cast<int>(head.cols);
+  const std::size_t bytes = qwen4exp_mmq_head_sketch_bytes(rows, cols);
+  if (bytes == 0)
+    return true;
+  void* sketch = nullptr;
+  if (hipMalloc(&sketch, bytes) != hipSuccess) {
+    if (error_msg != nullptr)
+      *error_msg = "device allocation failed for the output head sketch";
+    return false;
+  }
+  allocations_.push_back(sketch);
+  bytes_ += bytes;
+  const int status = (output_q6k_.empty() ? qwen4exp_mmq_q8_0p_head_sketch
+                                          : qwen4exp_mmq_q6_Kp_head_sketch)(
+      head.data, rows, cols, sketch, nullptr);
+  if (status < 0) {
+    if (error_msg != nullptr)
+      *error_msg = "output head sketch failed";
+    return false;
+  }
+  if (status == 0)
+    head_sketch_ = sketch;
   return true;
 }
 

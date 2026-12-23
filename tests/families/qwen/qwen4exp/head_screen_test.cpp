@@ -85,7 +85,7 @@ struct Head {
   std::uint32_t rows, cols;
   std::vector<std::uint8_t> q8;                        // block_q8_0 rows
   std::unique_ptr<std::uint8_t, DeviceDelete> device;  // Q8_0
-  std::unique_ptr<std::uint8_t, DeviceDelete> planar;
+  std::unique_ptr<std::uint8_t, DeviceDelete> planar, sketch;
 };
 
 /// Decodes the planar row `row` to Q8_0 blocks and checks its error codes.
@@ -185,6 +185,17 @@ Head MakeHead(std::uint32_t rows, std::uint32_t cols, std::uint32_t seed) {
            "planar upload");
   CHECK(qwen4exp_mmq_q8_0p_convert(h.planar.get(), rows, cols, nullptr) == 0,
         "planar conversion");
+  // Only the screened widths have a sketch.
+  const std::size_t sketch_bytes = qwen4exp_mmq_head_sketch_bytes(
+      static_cast<int>(rows), static_cast<int>(cols));
+  CHECK((sketch_bytes != 0) == (cols == 2048 || cols == 2560),
+        "head sketch size");
+  if (sketch_bytes != 0) {
+    h.sketch.reset(Allocate<std::uint8_t>(sketch_bytes).release());
+    CHECK(qwen4exp_mmq_q8_0p_head_sketch(h.planar.get(), rows, cols,
+                                         h.sketch.get(), nullptr) == 0,
+          "head sketch");
+  }
   std::vector<std::uint8_t> p(h.q8.size());
   CheckHip(hipMemcpy(p.data(), h.planar.get(), p.size(), hipMemcpyDeviceToHost),
            "planar download");
@@ -265,12 +276,14 @@ void CheckCase(const Head& h, std::uint32_t n, Inputs kind, std::uint32_t seed,
   const ScreenCase c(want, static_cast<int>(h.rows), static_cast<int>(n), top,
                      masked);
   std::size_t kept = 0;
-  // The launch reads its selections when it runs, and repeats exactly.
-  for (int pass = 0; pass < 2; ++pass) {
+  // The launch reads its selections when it runs, and keeps the same rows
+  // whether it scans the head or its sketch.
+  for (int pass = 0; pass < 4; ++pass) {
     c.Clear();
     CHECK(qwen4exp_mmq_q8_0p_screen_head_preq(
-              h.planar.get(), xq.get(), full.get(), scratch, h.rows, n, h.cols,
-              c.selections(), c.masks(), c.kept(), nullptr) == 0,
+              h.planar.get(), pass < 2 ? nullptr : h.sketch.get(), xq.get(),
+              full.get(), scratch, h.rows, n, h.cols, c.selections(), c.masks(),
+              c.kept(), nullptr) == 0,
           "screened head");
     CheckHip(hipDeviceSynchronize(), "screened head");
     kept = c.Verify(want, where);
@@ -545,10 +558,11 @@ void Bench(std::uint32_t rows, std::uint32_t cols) {
     const auto time = [&](int route) {
       constexpr int kReps = 50;
       const auto run = [&] {
-        if (route == 2)
+        if (route >= 2)
           (void)qwen4exp_mmq_q8_0p_screen_head_preq(
-              h.planar.get(), xq.get(), out.get(), scratch.get(), rows, n, cols,
-              selections.get(), masks.get(), kept.get(), nullptr);
+              h.planar.get(), route == 2 ? nullptr : h.sketch.get(), xq.get(),
+              out.get(), scratch.get(), rows, n, cols, selections.get(),
+              masks.get(), kept.get(), nullptr);
         else if (route == 1)
           (void)qwen4exp_mmq_q8_0p_dense_vec_preq(
               h.planar.get(), xq.get(), out.get(), rows, n, cols, nullptr);
@@ -572,10 +586,11 @@ void Bench(std::uint32_t rows, std::uint32_t cols) {
     const double full = time(0);
     const double planar = time(1);
     const double screen = time(2);
+    const double sketch = time(3);
     std::cout << "bench rows=" << rows << " K=" << cols << " N=" << n
               << (kind == Inputs::kFlat ? " flat" : " peaked") << " top=" << top
               << " full_us=" << full << " planar_us=" << planar
-              << " screened_us=" << screen << '\n';
+              << " screened_us=" << screen << " sketch_us=" << sketch << '\n';
   }
 }
 

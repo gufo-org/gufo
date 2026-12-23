@@ -94,7 +94,7 @@ float Value(const std::uint8_t* row, int i) {
 struct Head {
   int rows;
   std::vector<std::uint8_t> host;
-  Device<std::uint8_t> q6, planar;
+  Device<std::uint8_t> q6, planar, sketch;
   const std::uint8_t* Row(int r) const {
     return host.data() + std::size_t{kRowBytes} * r;
   }
@@ -102,7 +102,7 @@ struct Head {
 
 /// Random codes and scales of both signs; rows 11 and 12 repeat row 10.
 Head MakeHead(int rows, std::uint32_t seed) {
-  Head h{rows, {}, nullptr, nullptr};
+  Head h{rows, {}, nullptr, nullptr, nullptr};
   h.host.resize(std::size_t{kRowBytes} * rows);
   Random r{seed};
   for (std::size_t b = 0; b < h.host.size(); b += kBlockBytes) {
@@ -121,6 +121,11 @@ Head MakeHead(int rows, std::uint32_t seed) {
       qwen4exp_mmq_q6_Kp_convertible(h.planar.get(), rows, kCols) == 1 &&
           qwen4exp_mmq_q6_Kp_convert(h.planar.get(), rows, kCols, nullptr) == 0,
       "planar conversion");
+  h.sketch =
+      Allocate<std::uint8_t>(qwen4exp_mmq_head_sketch_bytes(rows, kCols));
+  Check(qwen4exp_mmq_q6_Kp_head_sketch(h.planar.get(), rows, kCols,
+                                       h.sketch.get(), nullptr) == 0,
+        "head sketch");
   return h;
 }
 
@@ -211,12 +216,14 @@ std::size_t CheckScreen(const Head& h, int n, Inputs kind, std::uint32_t seed,
   const auto want = Download(out.get(), count);
   const ScreenCase c(want, h.rows, n, top, masked);
   std::size_t kept = 0;
-  // The launch reads its selections when it runs, and repeats exactly.
-  for (int pass = 0; pass < 2; ++pass) {
+  // The launch reads its selections when it runs, and keeps the same rows
+  // whether it scans the head or its sketch.
+  for (int pass = 0; pass < 4; ++pass) {
     c.Clear();
     Check(qwen4exp_mmq_q6_Kp_screen_head_preq(
-              h.planar.get(), x.get(), out.get(), scratch, h.rows, n, kCols,
-              c.selections(), c.masks(), c.kept(), nullptr) == 0,
+              h.planar.get(), pass < 2 ? nullptr : h.sketch.get(), x.get(),
+              out.get(), scratch, h.rows, n, kCols, c.selections(), c.masks(),
+              c.kept(), nullptr) == 0,
           "screened head");
     CheckHip(hipDeviceSynchronize(), "screened head");
     kept = c.Verify(want, where);
@@ -273,12 +280,20 @@ void Bench(int rows) {
                                                        kCols, nullptr);
                  });
     if (n <= 8)
-      for (const int top : {1, 20, 64})
-        std::cout << " screen" << top << "_us=" << time([&] {
-          return qwen4exp_mmq_q6_Kp_screen_head_preq(
-              h.planar.get(), x.get(), out.get(), scratch.get(), rows, n, kCols,
-              selections[top].get(), masks.get(), kept.get(), nullptr);
-        });
+      for (const auto [top, sketched] : {std::pair{1, false},
+                                         {20, false},
+                                         {64, false},
+                                         {1, true},
+                                         {20, true},
+                                         {64, true}})
+        std::cout << (sketched ? " sketch" : " screen") << top
+                  << "_us=" << time([&] {
+                       return qwen4exp_mmq_q6_Kp_screen_head_preq(
+                           h.planar.get(), sketched ? h.sketch.get() : nullptr,
+                           x.get(), out.get(), scratch.get(), rows, n, kCols,
+                           selections[top].get(), masks.get(), kept.get(),
+                           nullptr);
+                     });
     std::cout << '\n';
   }
 }

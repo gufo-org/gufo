@@ -146,33 +146,55 @@ static __global__ __launch_bounds__(kShards) void ThresholdKernel(
 }
 
 /// The head rows of one wave of the exact launch, a row per lane. A wave
-/// computes its candidates one after the other. A wide selection has many,
+/// computes the candidates of every input one after the other, each for all
+/// of them: neighbouring inputs share many. A wide selection has many,
 /// most of them among the low (common) tokens: its waves take rows spread
 /// over the whole head. A greedy one has few, and reads its bounds faster in
 /// neighbouring rows.
 struct RescoreWave {
-  int first, step;
-  __device__ __forceinline__ RescoreWave(const Selection& s, int wave,
-                                         int waves)
-      : first(s.top > 1 ? wave : 32 * wave), step(s.top > 1 ? waves : 1) {}
+  int first{0}, step{1};
+  /// Bit t: the lane's row is a candidate of input t, one that is not left out
+  /// and has a bound that reaches the threshold (or is NaN).
+  std::uint32_t inputs{0};
+  /// Lanes with a candidate.
+  std::uint32_t pending{0};
+
+  __device__ __forceinline__ RescoreWave(
+      int tokens, const float* __restrict__ bounds,
+      const Selection* __restrict__ selections,
+      const unsigned* __restrict__ masks, const float* __restrict__ thresholds,
+      int rows, int wave, int waves, int lane) {
+    bool wide = false;
+    for (int t = 0; t < tokens; ++t)
+      wide = wide || selections[t].top > 1;
+    first = wide ? wave : 32 * wave;
+    step = wide ? waves : 1;
+    const int row = Row(lane);
+    for (int t = 0; t < tokens; ++t) {
+      const bool candidate =
+          row < rows &&
+          !(bounds[static_cast<size_t>(t) * rows + row] < thresholds[t]);
+      inputs |= static_cast<std::uint32_t>(candidate) << t;
+    }
+    if (static_cast<std::uint32_t>(__ballot(inputs != 0)) == 0)
+      return;
+    for (int t = 0; t < tokens; ++t)
+      if ((inputs >> t & 1u) != 0 && selections[t].allowed >= 0 &&
+          (AllowedRows(selections[t], masks, rows, row / 32 * 32) >>
+               (row % 32) &
+           1u) == 0)
+        inputs &= ~(1u << t);
+    pending = static_cast<std::uint32_t>(__ballot(inputs != 0));
+  }
   __device__ __forceinline__ int Row(int lane) const {
     return first + lane * step;
   }
-  /// The lanes whose row is not left out and has a bound that reaches the
-  /// threshold (or is NaN).
-  __device__ __forceinline__ std::uint32_t Candidates(
-      const float* __restrict__ bounds, const Selection& s,
-      const unsigned* __restrict__ masks, float threshold, int rows,
-      int lane) const {
-    const int row = Row(lane);
-    bool candidate = row < rows && !(bounds[row] < threshold);
-    if (static_cast<std::uint32_t>(__ballot(candidate)) == 0)
-      return 0;
-    if (s.allowed >= 0)
-      candidate = candidate &&
-                  (AllowedRows(s, masks, rows, row / 32 * 32) >> (row % 32) &
-                   1u) != 0;
-    return static_cast<std::uint32_t>(__ballot(candidate));
+  /// The next candidate row, with the inputs it is a candidate of.
+  __device__ __forceinline__ int Next(std::uint32_t* of) {
+    const int at = __builtin_ctz(pending);
+    pending &= pending - 1;
+    *of = __builtin_amdgcn_readlane(inputs, at);
+    return Row(at);
   }
 };
 

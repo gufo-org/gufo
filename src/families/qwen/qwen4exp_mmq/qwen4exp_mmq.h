@@ -108,6 +108,17 @@ int qwen4exp_mmq_q8_0p_dense_vec_preq(const void* W, const void* X_q8,
 // Head row `row` as K / 32 Q8_0 blocks at dst.
 int qwen4exp_mmq_q8_0p_row_to_q8_0(const void* W, int M, int K, int row,
                                    void* dst, hipStream_t stream);
+// The two-bit sketch of a planar head (head_sketch.hpp), which its screen
+// scans instead of the head's upper bits. Returns 0, 1 when the head has none
+// (values that are not finite, or only tiny ones), or < 0; its size is 0 for a
+// shape without one (K other than 2048 and 2560). Synchronizes
+// `stream`.
+size_t qwen4exp_mmq_head_sketch_bytes(int M, int K);
+int qwen4exp_mmq_q8_0p_head_sketch(const void* W, int M, int K, void* sketch,
+                                   hipStream_t stream);
+int qwen4exp_mmq_q6_Kp_head_sketch(const void* W, int M, int K, void* sketch,
+                                   hipStream_t stream);
+
 // The screened head: for each of N (1-8) caller-quantized rows, the head rows
 // that can be among its selection's `top` largest logits, with their exact
 // qwen4exp_mmq_q8_0p_dense_vec_preq logits.
@@ -146,9 +157,9 @@ int qwen4exp_mmq_q8_0p_screen_max_top(void);
 // mapped host memory; the launch leaves unused entries as they are. `bounds`
 // is scratch of N * M floats. `selections` (N of them) and `masks` are device
 // memory read when the launch runs: one captured graph serves every
-// selection.
+// selection. `sketch` is the head's sketch, or null to scan the head itself.
 int qwen4exp_mmq_q8_0p_screen_head_preq(
-    const void* W, const void* X_q8, float* bounds, void* scratch, int M,
+    const void* W, const void* sketch, const void* X_q8, float* bounds, void* scratch, int M,
     int N, int K, const qwen4exp_mmq_screen_selection* selections,
     const unsigned* masks, qwen4exp_mmq_screen_entry* kept,
     hipStream_t stream);
@@ -174,7 +185,7 @@ int qwen4exp_mmq_q6_Kp_head_preq(const void* W, const void* X_q8, float* out,
 // qwen4exp_mmq_q8_0p_screen_head_preq over a planar Q6_K head, with the same
 // scratch and limits.
 int qwen4exp_mmq_q6_Kp_screen_head_preq(
-    const void* W, const void* X_q8, float* bounds, void* scratch, int M,
+    const void* W, const void* sketch, const void* X_q8, float* bounds, void* scratch, int M,
     int N, int K, const qwen4exp_mmq_screen_selection* selections,
     const unsigned* masks, qwen4exp_mmq_screen_entry* kept,
     hipStream_t stream);

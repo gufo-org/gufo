@@ -276,10 +276,15 @@ public:
   /// False on a HIP failure too (error_msg set).
   [[nodiscard]] bool PlanarHeadEligible(std::string* error_msg) const;
   /// Rewrites an eligible target_head() in place as a planar head, which
-  /// every head projection then reads (Executor::Dense), and its screen:
-  /// the same bytes. After every load-time copy of its rows.
+  /// every head projection then reads (Executor::Dense), and adds the sketch
+  /// its screen scans. After every load-time copy of its rows.
   [[nodiscard]] bool MakeHeadPlanar(std::string* error_msg);
   [[nodiscard]] bool head_planar() const noexcept { return head_planar_; }
+  /// The planar head's two-bit sketch, which its screen scans; null when the
+  /// head has none.
+  [[nodiscard]] const void* head_sketch() const noexcept {
+    return head_sketch_;
+  }
   const DeviceMixer& hc_head() const noexcept { return hc_head_; }
   const std::vector<DeviceLayer>& layers() const noexcept { return layers_; }
   [[nodiscard]] bool has_mtp() const noexcept { return has_mtp_; }
@@ -327,6 +332,7 @@ private:
   DeviceTensor draft_output_;
   DraftSketch draft_sketch_;
   bool head_planar_{false};
+  void* head_sketch_{nullptr};
   DeviceTensor draft_source_;
   std::size_t draft_source_bytes_{0};
   std::vector<std::int32_t> draft_specials_;

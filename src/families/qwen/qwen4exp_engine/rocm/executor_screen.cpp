@@ -190,9 +190,9 @@ bool Executor::ScreenedHead(std::uint32_t rows, float* bounds,
   const auto screen = model_->output_q6k().empty()
                           ? qwen4exp_mmq_q8_0p_screen_head_preq
                           : qwen4exp_mmq_q6_Kp_screen_head_preq;
-  if (screen(model_->target_head().data, q.data, bounds, screen_scratch_,
-             static_cast<int>(head.rows), n, k, screen_selections_,
-             screen_masks_, screen_kept_, stream_) == 0)
+  if (screen(model_->target_head().data, model_->head_sketch(), q.data, bounds,
+             screen_scratch_, static_cast<int>(head.rows), n, k,
+             screen_selections_, screen_masks_, screen_kept_, stream_) == 0)
     return true;
   AssignError(error, "screened head failed");
   return false;
