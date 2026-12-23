@@ -76,6 +76,8 @@ void loom_text_embed_info(const loom_text_embed_t* embed,
 // Renders an OpenAI chat request body with the package's chat program and
 // returns its prompt tokens (tokens may be NULL to count only), plus the
 // request's source-validated options (sampling, thinking) for row binding.
+// Beside epochs, a call with tokens waits for its moment; one without is taken
+// for part of a step (binding a row's sampling) and goes first.
 int loom_text_embed_chat_prepare(loom_text_embed_t* embed, const char* body,
                                  size_t body_size, int32_t* tokens,
                                  size_t capacity, size_t* out_count,

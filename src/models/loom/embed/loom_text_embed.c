@@ -125,6 +125,24 @@ static void loom_text_embed_remove_directory(const char* path) {
 #endif
 }
 
+// A first come, first served lock: the next turn to hand out, the one it is.
+typedef struct loom_text_embed_turns_t {
+  iree_atomic_uint32_t next;
+  iree_atomic_uint32_t current;
+  iree_notification_t passed;
+} loom_text_embed_turns_t;
+
+// What the device does, as far as renders care.
+typedef enum loom_text_embed_device_e {
+  LOOM_TEXT_EMBED_DEVICE_IDLE = 0,
+  // A decode step or a short prompt pass that lets one more render start.
+  LOOM_TEXT_EMBED_DEVICE_STEPS = 1,
+  // The same once its render has started.
+  LOOM_TEXT_EMBED_DEVICE_STEPS_ON = 2,
+  // A long prompt pass, far longer than a render: any number may start.
+  LOOM_TEXT_EMBED_DEVICE_PREFILLS = 3,
+} loom_text_embed_device_t;
+
 struct loom_text_embed_t {
   iree_allocator_t allocator;
   loom_runtime_host_t* host;
@@ -148,10 +166,17 @@ struct loom_text_embed_t {
   uint32_t draft_depth;
   uint64_t request_serial;
   // Turns on the package's VM process, which epochs and the chat program share
-  // (loom_text_embed_source_lock): the next one to hand out, the one it is.
-  iree_atomic_uint32_t source_next;
-  iree_atomic_uint32_t source_turn;
-  iree_notification_t source_free;
+  // (loom_text_embed_source_lock).
+  loom_text_embed_turns_t source;
+  // Turns among renders, taken before the source's: only one render at a time
+  // waits for the VM process, so an epoch waits for one, not for all of them.
+  loom_text_embed_turns_t renders;
+  // What decides when a render may start (loom_text_embed_render_lock): the
+  // device's state (loom_text_embed_device_t) with the signal that it changed,
+  // and when an epoch or output parsing last left the VM process.
+  iree_atomic_int32_t device;
+  iree_notification_t device_changed;
+  iree_atomic_int64_t source_used;
   char model_id[256];
   // ABI 2: logits. The package declares "llm.logits"; the handle may be
   // opened with it on, which rewrites the card (a private copy in card_dir)
@@ -240,34 +265,116 @@ static IREE_THREAD_LOCAL char loom_text_embed_last_error[2048];
       ((void)(embed), sizeof(loom_text_embed_last_error)), (expr))
 
 typedef struct loom_text_embed_turn_t {
-  loom_text_embed_t* embed;
+  loom_text_embed_turns_t* turns;
   uint32_t turn;
 } loom_text_embed_turn_t;
 
 static bool loom_text_embed_is_turn(void* arg) {
   const loom_text_embed_turn_t* wait = (const loom_text_embed_turn_t*)arg;
-  return iree_atomic_load(&wait->embed->source_turn,
+  return iree_atomic_load(&wait->turns->current,
                           iree_memory_order_acquire) == wait->turn;
+}
+
+static void loom_text_embed_take_turn(loom_text_embed_turns_t* turns) {
+  loom_text_embed_turn_t wait = {
+      .turns = turns,
+      .turn =
+          iree_atomic_fetch_add(&turns->next, 1, iree_memory_order_relaxed),
+  };
+  iree_notification_await(&turns->passed, loom_text_embed_is_turn, &wait,
+                          iree_infinite_timeout());
+}
+
+static void loom_text_embed_pass_turn(loom_text_embed_turns_t* turns) {
+  iree_atomic_fetch_add(&turns->current, 1, iree_memory_order_release);
+  iree_notification_post(&turns->passed, IREE_ALL_WAITERS);
 }
 
 // Takes the package's VM process, first come, first served. Loom runs the chat
 // program (rendering, output parsing) and the epoch functions in one process
 // that admits one call at a time, but leaves it free while the device works
-// (loom_serve_text_begin_preparation in Loom's service). Held for one VM call
-// or one render, never across a device wait.
+// (loom_serve_text_begin_preparation in Loom's service). Held for one epoch
+// call, one render or the parsing of one piece of output, never across a
+// device wait.
 static void loom_text_embed_source_lock(loom_text_embed_t* embed) {
-  loom_text_embed_turn_t wait = {
-      .embed = embed,
-      .turn = iree_atomic_fetch_add(&embed->source_next, 1,
-                                    iree_memory_order_relaxed),
-  };
-  iree_notification_await(&embed->source_free, loom_text_embed_is_turn, &wait,
-                          iree_infinite_timeout());
+  loom_text_embed_take_turn(&embed->source);
 }
 
 static void loom_text_embed_source_unlock(loom_text_embed_t* embed) {
-  iree_atomic_fetch_add(&embed->source_turn, 1, iree_memory_order_release);
-  iree_notification_post(&embed->source_free, IREE_ALL_WAITERS);
+  iree_atomic_store(&embed->source_used, iree_time_now(),
+                    iree_memory_order_relaxed);
+  loom_text_embed_pass_turn(&embed->source);
+}
+
+static void loom_text_embed_set_device(loom_text_embed_t* embed,
+                                       loom_text_embed_device_t device) {
+  iree_atomic_store(&embed->device, device, iree_memory_order_release);
+  iree_notification_post(&embed->device_changed, IREE_ALL_WAITERS);
+}
+
+// Waits for the submitted epoch; renders may use the VM process meanwhile.
+static iree_status_t loom_text_embed_drain(loom_text_embed_t* embed,
+                                           loom_text_embed_device_t device) {
+  loom_text_embed_set_device(embed, device);
+  iree_status_t status = loom_runtime_execution_drain(embed->model->execution);
+  loom_text_embed_set_device(embed, LOOM_TEXT_EMBED_DEVICE_IDLE);
+  return status;
+}
+
+typedef struct loom_text_embed_device_wait_t {
+  loom_text_embed_t* embed;
+  int32_t seen;
+} loom_text_embed_device_wait_t;
+
+static bool loom_text_embed_device_changed(void* arg) {
+  const loom_text_embed_device_wait_t* wait =
+      (const loom_text_embed_device_wait_t*)arg;
+  return iree_atomic_load(&wait->embed->device, iree_memory_order_acquire) !=
+         wait->seen;
+}
+
+// Takes the VM process for a render. A render at the wrong moment makes decoding
+// wait, so each step lets one start, once its work is on the device, however
+// many wait. A long prompt pass lets any number start, one at a time. With
+// the device idle, a render starts once epochs and output parsing left the
+// process alone for QUIET: a shorter pause is the host's part of a running
+// step. The time only decides when a render starts, never whether calls exclude
+// each other: the turns do that.
+#define LOOM_TEXT_EMBED_QUIET_NS ((iree_duration_t)2000000)
+static void loom_text_embed_render_lock(loom_text_embed_t* embed) {
+  loom_text_embed_take_turn(&embed->renders);
+  for (;;) {
+    loom_text_embed_device_wait_t wait = {
+        .embed = embed,
+        .seen = iree_atomic_load(&embed->device, iree_memory_order_acquire),
+    };
+    if (wait.seen == LOOM_TEXT_EMBED_DEVICE_PREFILLS) break;
+    if (wait.seen == LOOM_TEXT_EMBED_DEVICE_STEPS) {
+      int32_t expected = wait.seen;
+      if (iree_atomic_compare_exchange_strong(
+              &embed->device, &expected, LOOM_TEXT_EMBED_DEVICE_STEPS_ON,
+              iree_memory_order_acq_rel, iree_memory_order_acquire)) {
+        break;
+      }
+      continue;
+    }
+    iree_timeout_t timeout = iree_infinite_timeout();
+    if (wait.seen == LOOM_TEXT_EMBED_DEVICE_IDLE) {
+      const iree_time_t quiet =
+          iree_atomic_load(&embed->source_used, iree_memory_order_relaxed) +
+          LOOM_TEXT_EMBED_QUIET_NS;
+      if (iree_time_now() >= quiet) break;
+      timeout = iree_make_deadline(quiet);
+    }
+    iree_notification_await(&embed->device_changed,
+                            loom_text_embed_device_changed, &wait, timeout);
+  }
+  loom_text_embed_take_turn(&embed->source);
+}
+
+static void loom_text_embed_render_unlock(loom_text_embed_t* embed) {
+  loom_text_embed_pass_turn(&embed->source);
+  loom_text_embed_pass_turn(&embed->renders);
 }
 
 // Loom streams weights through io_uring with pinned staging buffers. A stock
@@ -661,7 +768,9 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_open_ex(
   }
   memset(embed, 0, sizeof(*embed));
   embed->allocator = allocator;
-  iree_notification_initialize(&embed->source_free);
+  iree_notification_initialize(&embed->source.passed);
+  iree_notification_initialize(&embed->renders.passed);
+  iree_notification_initialize(&embed->device_changed);
   const bool elastic =
       options->struct_size >= offsetof(loom_text_embed_options_ex_t, elastic) +
                                   sizeof(options->elastic) &&
@@ -721,7 +830,9 @@ LOOM_TEXT_EMBED_EXPORT void loom_text_embed_close(loom_text_embed_t* embed) {
   if (embed->host) loom_runtime_host_release(embed->host);
   loom_text_embed_remove_card(embed);
   free(embed->package_dir);
-  iree_notification_deinitialize(&embed->source_free);
+  iree_notification_deinitialize(&embed->device_changed);
+  iree_notification_deinitialize(&embed->renders.passed);
+  iree_notification_deinitialize(&embed->source.passed);
   iree_allocator_free(embed->allocator, embed);
 }
 
@@ -845,7 +956,13 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_chat_prepare(
   }
   const loom_serve_model_configuration_t* configuration =
       loom_text_embed_config(embed);
-  loom_text_embed_source_lock(embed);
+  // Without tokens a step reads its own sampling options: ahead of the renders
+  // that wait, as its other calls are.
+  if (tokens) {
+    loom_text_embed_render_lock(embed);
+  } else {
+    loom_text_embed_source_lock(embed);
+  }
   request->serial = embed->request_serial + 1;
   status = loom_serve_text_chat_initialize(
       loom_serve_text_model_chat_policy(embed->model), configuration->name,
@@ -903,7 +1020,11 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_chat_prepare(
       loom_serve_text_chat_deinitialize(&request->chat);
     }
   }
-  loom_text_embed_source_unlock(embed);
+  if (tokens) {
+    loom_text_embed_render_unlock(embed);
+  } else {
+    loom_text_embed_source_unlock(embed);
+  }
   if (!iree_status_is_ok(status) || !out_request) {
     if (iree_status_is_ok(status)) {
       loom_serve_text_chat_deinitialize(&request->chat);
@@ -1235,12 +1356,17 @@ static iree_status_t loom_text_embed_run_epoch(
       embed->model, count, spans, output_limits, NULL, NULL, &frontier);
   loom_text_embed_source_unlock(embed);
   IREE_RETURN_IF_ERROR(status);
-  IREE_RETURN_IF_ERROR(loom_runtime_execution_drain(embed->model->execution));
+  IREE_RETURN_IF_ERROR(
+      loom_text_embed_drain(embed, LOOM_TEXT_EMBED_DEVICE_STEPS));
   loom_text_embed_source_lock(embed);
   status = loom_serve_text_model_complete_epoch(embed->model, results);
   loom_text_embed_source_unlock(embed);
   return status;
 }
+
+// Prompt tokens from which a pass counts as long to waiting renders: a quarter
+// of a second on Qwen4 35B-A3B (gfx1151), where a render of 200 kB takes 4 ms.
+#define LOOM_TEXT_EMBED_LONG_PASS_TOKENS 1024
 
 // loom_serve_text_row_prefill, or _decode without tokens, in the same way.
 static iree_status_t loom_text_embed_run_step(loom_text_embed_t* embed,
@@ -1254,7 +1380,10 @@ static iree_status_t loom_text_embed_run_step(loom_text_embed_t* embed,
              : loom_serve_text_row_submit_decode(row, &frontier);
   loom_text_embed_source_unlock(embed);
   IREE_RETURN_IF_ERROR(status);
-  IREE_RETURN_IF_ERROR(loom_runtime_execution_drain(embed->model->execution));
+  IREE_RETURN_IF_ERROR(loom_text_embed_drain(
+      embed, tokens && count >= LOOM_TEXT_EMBED_LONG_PASS_TOKENS
+                 ? LOOM_TEXT_EMBED_DEVICE_PREFILLS
+                 : LOOM_TEXT_EMBED_DEVICE_STEPS));
   loom_text_embed_source_lock(embed);
   status = loom_serve_text_row_complete_step(row);
   loom_text_embed_source_unlock(embed);
@@ -1557,12 +1686,11 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_output_feed(
   const loom_serve_text_chat_output_phase_t phase =
       final ? LOOM_SERVE_TEXT_CHAT_OUTPUT_COMPLETE
             : LOOM_SERVE_TEXT_CHAT_OUTPUT_STREAMING;
+  loom_text_embed_source_lock(embed);
   while (iree_status_is_ok(status)) {
     loom_serve_text_chat_output_t output = {0};
-    loom_text_embed_source_lock(embed);
     status = loom_serve_text_chat_output_next(&request->chat, response, phase,
                                               embed->allocator, &output);
-    loom_text_embed_source_unlock(embed);
     if (!iree_status_is_ok(status) || !output.advanced) break;
     if (output.kind == LOOM_SERVE_TEXT_CHAT_OUTPUT_HIDDEN) continue;
     const bool reasoning = output.kind == LOOM_SERVE_TEXT_CHAT_OUTPUT_REASONING;
@@ -1587,6 +1715,7 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_output_feed(
       status = loom_text_embed_append(out, capacity, out_size, output.text);
     }
   }
+  loom_text_embed_source_unlock(embed);
   if (iree_status_is_ok(status) && final) {
     if (request->reasoning_open) {
       status = loom_text_embed_append(out, capacity, out_size,
