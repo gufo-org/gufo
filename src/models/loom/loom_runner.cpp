@@ -429,6 +429,7 @@ public:
                     std::max<std::size_t>(model_->info().prefill_capacity, 1),
                 .max_layer_groups = 1,
                 .max_yield_decode_width = 1,
+                .shared_pass_tokens = kSharedPassTokens,
             },
     };
   }
@@ -2263,6 +2264,10 @@ private:
   mutable std::atomic<bool> unenforced_controls_{false};
   // The longest chat body whose renders share one hold of the model mutex.
   static constexpr std::size_t kHeldRenderBytes = std::size_t{64} << 10;
+  // Prompt tokens per prefill epoch while other sessions decode, below the
+  // package's own capacity: an epoch cannot be split, so they wait for all of
+  // it. About 1 s on Qwen4 35B-A3B and 1.5 s on NemoChonk Nano (gfx1151).
+  static constexpr std::size_t kSharedPassTokens = 4096;
   // Whether recently prepared prompts end inside reasoning, by the SHA-256 of
   // their chat body (InitialOutputState). Under a mutex of its own, taken
   // last, so that asking does not wait for an epoch.

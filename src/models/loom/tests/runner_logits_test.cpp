@@ -2287,6 +2287,16 @@ void TestLockIsFair() {
   fake::reset();
 }
 
+void TestSharedPassesAreShorter() {
+  std::cerr << "scheduling: decoders wait for shorter prefill epochs\n";
+  fake::reset();
+  Fixture f(false, 1);
+  const auto scheduling = f.runner->Descriptor().scheduling;
+  CHECK(scheduling.pass_tokens == f.model->info().prefill_capacity,
+        "a prompt alone fills the package's epoch");
+  CHECK(scheduling.shared_pass_tokens == 4096, "beside decoders, 4,096");
+}
+
 void TestFairMutex() {
   std::cerr << "lock: recursion, order and handover\n";
   FairRecursiveMutex mutex;
@@ -2324,6 +2334,7 @@ void TestFairMutex() {
 
 int main() {
   TestFairMutex();
+  TestSharedPassesAreShorter();
   TestLockIsFair();
   TestDevicePathUnchanged();
   TestSpeculativeNeedsDrafter();

@@ -134,6 +134,8 @@ public:
       std::span<const PrefillingRequest> prefilling) const;
 
 private:
+  /// What one pass covers beside decoders.
+  [[nodiscard]] std::size_t SharedPassTokens() const;
   [[nodiscard]] std::size_t LayerGroups(const PrefillRate& rate,
                                         const PrefillingRequest& request) const;
   [[nodiscard]] bool Short(const PrefillingRequest& request) const noexcept {

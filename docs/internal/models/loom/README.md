@@ -37,6 +37,22 @@ the shared prefix's). A chat body up to 64 KiB renders them under one hold; a
 longer one releases the mutex between them, so that other sessions keep
 decoding.
 
+A prefill epoch cannot be interrupted or split into layers, so decoding
+sessions wait for all of it. While any session decodes, a prompt therefore
+runs in epochs of at most 4,096 tokens (`kSharedPassTokens`); alone, it fills
+the package's own epoch. On gfx1151, a 43k-token prompt beside one decoding
+session:
+
+| | Longest decode gap | First token, short request | First token, long prompt |
+| --- | --- | --- | --- |
+| Qwen4 35B-A3B, full epochs (16,384) | 3.7 s | 6.0 s | 9.9 s |
+| Qwen4 35B-A3B, 4,096 | 1.0 s | 1.7 s | 10.7 s |
+| NemoChonk Nano, full epochs (5,632) | 2.0 s | 2.6 s | 15.5 s |
+| NemoChonk Nano, 4,096 | 1.5 s | 1.7 s | 16.0 s |
+
+Greedy text can depend on where epochs end, so a prompt processed beside other
+sessions may be answered differently than alone.
+
 One Gufo session is one Loom row. Prefill runs in chunks of the package's
 prefill capacity; there is no layered prefill.
 

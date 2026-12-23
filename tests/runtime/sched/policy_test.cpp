@@ -78,6 +78,32 @@ void FreeSessionBoundsLonePasses() {
   assert(!work.max_tokens);
 }
 
+void SharedPassesAreShorter() {
+  // A runner that cannot split a pass gives decoders shorter passes, and only
+  // them: a prompt with nobody to stall keeps the full width.
+  TextSchedulingProfile profile{.pass_tokens = 16384,
+                                .shared_pass_tokens = 4096};
+  const std::vector<PrefillingRequest> prefilling{{.remaining_tokens = 40000}};
+  const std::vector<DecodingRequest> waiting{{.due = false, .started = true}};
+  const auto beside = [&](const TextSchedulingProfile& chosen) {
+    const Policy policy({.profile = chosen, .incremental_prefill = true});
+    return Prefill(
+        policy.Next({.prefilling = prefilling, .decoding = waiting}));
+  };
+  auto work = beside(profile);
+  assert(work.beside_decoders && work.max_tokens == 4096u &&
+         work.layer_groups == 1);
+  const Policy policy({.profile = profile, .incremental_prefill = true});
+  work =
+      Prefill(policy.Next({.prefilling = prefilling, .admission_open = true}));
+  assert(!work.beside_decoders && work.max_tokens == 16384u);
+  // Unset, or wider than a full pass: the full width.
+  for (const std::size_t shared : {0, 20000}) {
+    profile.shared_pass_tokens = shared;
+    assert(beside(profile).max_tokens == 16384u);
+  }
+}
+
 void WaitingPeersBoundPrefill() {
   // A short prompt goes before a long one, which does not bound its unit.
   const std::vector<PrefillingRequest> short_peer{{.remaining_tokens = 9000},
@@ -442,6 +468,7 @@ int main() {
   Preconditions();
   LonePromptKeepsFullPasses();
   FreeSessionBoundsLonePasses();
+  SharedPassesAreShorter();
   WaitingPeersBoundPrefill();
   DecodersBoundPrefillUntilDue();
   DecodersWithoutPrefill();
