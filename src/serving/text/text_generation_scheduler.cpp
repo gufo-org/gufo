@@ -2233,17 +2233,17 @@ struct TextGenerationScheduler::Impl {
       bool published = true;
       try {
         CheckPreviewResult(item.request, step);
+        for (const auto& selection : step.selections) {
+          if (!PublishDecodedSelection(item.request, selection)) {
+            published = false;
+            break;
+          }
+          if (item.request->stop_filter.stopped())
+            break;
+        }
       } catch (...) {
         CompleteFailure(item.request, std::current_exception());
         continue;
-      }
-      for (const auto& selection : step.selections) {
-        if (!PublishDecodedSelection(item.request, selection)) {
-          published = false;
-          break;
-        }
-        if (item.request->stop_filter.stopped())
-          break;
       }
       item.request->result.decode_ms +=
           std::chrono::duration<double, std::milli>(Clock::now() -

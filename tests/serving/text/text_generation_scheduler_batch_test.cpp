@@ -458,6 +458,46 @@ TEST_CASE("TestBatchCompletionFailureIsolation") {
          "a batch peer finishes after another lane's completion error");
 }
 
+// Publishing a decoded token can throw, here from the text of its logprobs.
+// Only the request it belongs to may fail.
+TEST_CASE("TestBatchPublicationFailureIsolation") {
+  class ThrowingRunner final : public FakeRunner {
+  public:
+    using FakeRunner::FakeRunner;
+    std::string Decode(std::span<const TextRunnerToken> tokens) const override {
+      if (tokens.size() == 1 && tokens.front() == ExpectedTokens(1, 1).front())
+        throw std::runtime_error("injected decode failure");
+      return FakeRunner::Decode(tokens);
+    }
+  };
+  auto control = std::make_shared<FakeControl>();
+  control->multi_token_decode = true;
+  control->batched_multi_token_decode = true;
+  control->supports_batched_advance = true;
+  control->block_prefill_label = 1;
+  auto scheduler = std::make_unique<TextGenerationScheduler>(
+      std::make_shared<TextRunnerPool>(
+          std::make_shared<ThrowingRunner>(control), 2),
+      TextSchedulerPolicy{});
+  gufo::sampling::SamplingConfig sampling;
+  sampling.logprobs = 1;
+  auto failed = scheduler->Submit({1}, 12, sampling);
+  control->WaitForPrefill(1);
+  auto healthy = scheduler->Submit({2}, 12, 0.0F);
+  control->ReleasePrefill();
+  bool reported = false;
+  try {
+    (void)failed.Wait();
+  } catch (const std::runtime_error& error) {
+    reported = std::string_view(error.what()) == "injected decode failure";
+  }
+  Expect(reported, "a batch member reports its own publication error");
+  const auto result = healthy.Wait();
+  Expect(result.tokens == ExpectedTokens(2, 12) &&
+             result.execution_plan == "batched-w2",
+         "a batch peer finishes after another member's publication error");
+}
+
 TEST_CASE("TestBatchDeviceLossFailsSuccessfulPeers") {
   for (const bool speculative : {false, true}) {
     auto control = std::make_shared<FakeControl>();
