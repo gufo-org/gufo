@@ -136,6 +136,7 @@ bool Session::InstallLora(
   copy_rows_ = 0;
   copy_streak_ = 0;
   copy_trust_ = 1.0F;
+  copied_ = false;
   ResetSampledDraftPolicy();
   return invalidated;
 }

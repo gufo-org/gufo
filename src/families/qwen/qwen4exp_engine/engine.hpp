@@ -583,6 +583,7 @@ private:
   bool AppendLookup(PendingDecode& pending, bool stop_at_eos,
                     std::size_t minimum = 1, bool require_resume = false,
                     bool long_match = false);
+  static void AppendCopied(PendingDecode& pending, std::int32_t token);
   /// A copy from view_tokens_ (ExtendLineView) starting at `start`.
   bool AppendViewLookup(PendingDecode& pending, std::size_t start,
                         bool stop_at_eos, std::size_t minimum);
@@ -704,10 +705,13 @@ private:
   std::uint32_t copy_rows_{0};
   /// Whole copies accepted in a row at copy_rows_ (two widen it).
   std::uint32_t copy_streak_{0};
-  /// DFlash2: the request's recent share of accepted copied tokens (decayed
-  /// per copy). Below one half, a new copy source must match as long as a
-  /// sampled one before it replaces the drafter's proposal.
+  /// The request's recent share of accepted copied tokens (decayed per copy).
+  /// Below one half, a new copy source no longer replaces a sampled request's
+  /// neural proposal, and with DFlash2 a greedy one's only at the length a
+  /// sampled one needs.
   float copy_trust_{1.0F};
+  /// The request has verified a copy.
+  bool copied_{false};
   SpeculativeStats stats_;
   std::shared_ptr<const qwen::vision::Prompt> image_prompt_;
   [[nodiscard]] std::span<const std::uint8_t> ImageIdentity(

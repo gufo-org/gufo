@@ -670,6 +670,7 @@ void Session::ResetDraftPolicy() {
   copy_rows_ = 0;
   copy_streak_ = 0;
   copy_trust_ = 1.0F;
+  copied_ = false;
   // Sampled widths learn within the request only: a seeded request replays
   // the same widths, and so the same text, whatever ran before it.
   ResetSampledDraftPolicy();
@@ -1095,6 +1096,7 @@ bool Session::SyncImpl(
   copy_rows_ = 0;
   copy_streak_ = 0;
   copy_trust_ = 1.0F;
+  copied_ = false;
   ResetSampledDraftPolicy();
   if (!valid_)
     Reset();
@@ -1280,6 +1282,11 @@ struct Session::PendingDecode {
   /// the index in view_tokens_.
   std::size_t lookup_start{0};
   bool lookup_view{false};
+  /// The step may copy numbered prompt lines without their numbers.
+  bool view{false};
+  /// A sampled request whose copies have mostly been kept matches new
+  /// sources as a greedy one does.
+  bool copying{false};
   /// Identical copy budget in isolated and batched execution; zero on the
   /// request's first speculative step.
   std::size_t lookup_cap{0};
@@ -1359,6 +1366,21 @@ std::size_t Session::SampledLookupSourceEnd() {
   return request_start;
 }
 
+void Session::AppendCopied(PendingDecode& pending, std::int32_t token) {
+  pending.chain.push_back(token);
+  if (!pending.sampled)
+    return;
+  // A point-mass proposal: accepted with the target's p(token), and a
+  // rejection resamples from the target with the token removed.
+  MtpProposal proposal;
+  proposal.ids[0] = static_cast<sampling::TokenId>(token);
+  proposal.probabilities[0] = 1.0F;
+  proposal.size = 1;
+  proposal.token = proposal.ids[0];
+  proposal.probability = 1.0F;
+  pending.proposals.push_back(proposal);
+}
+
 bool Session::AppendLookup(PendingDecode& pending, bool stop_at_eos,
                            std::size_t minimum, bool require_resume,
                            bool long_match) {
@@ -1369,22 +1391,20 @@ bool Session::AppendLookup(PendingDecode& pending, bool stop_at_eos,
   if (stop_at_eos && model_->IsStopToken(pending.chain.back())) {
     return false;
   }
-  auto match = lookup_.Find(tokens_, pending.chain,
-                            pending.sampled || long_match
-                                ? speculative::PromptLookup<>::kSampledMinMatch
-                                : speculative::PromptLookup<>::kMinMatch,
-                            require_resume);
+  const std::size_t shortest =
+      long_match || (pending.sampled && !pending.copying)
+          ? speculative::PromptLookup<>::kSampledMinMatch
+          : speculative::PromptLookup<>::kMinMatch;
+  auto match = lookup_.Find(tokens_, pending.chain, shortest, require_resume);
   // A greedy copy of numbered prompt lines finds them without their numbers;
   // the longer match wins. Before any neural draft (chain = anchor), a view
   // copy only resumes one: a diff copying numbered lines marks each line,
   // and a fresh view match there displaced better MTP drafts.
   bool view = false;
-  if (!pending.sampled && !view_tokens_.empty()) {
+  if (pending.view && !view_tokens_.empty()) {
     const auto viewed = view_lookup_.FindIn(
         std::span<const std::int32_t>(view_tokens_), tokens_, pending.chain,
-        long_match ? speculative::PromptLookup<>::kSampledMinMatch
-                   : speculative::PromptLookup<>::kMinMatch,
-        [](std::size_t) { return true; },
+        shortest, [](std::size_t) { return true; },
         require_resume || pending.chain.size() == 1);
     if (viewed.length > match.length) {
       match = viewed;
@@ -1428,18 +1448,7 @@ bool Session::AppendLookup(PendingDecode& pending, bool stop_at_eos,
     const std::int32_t token =
         splice ? spliced[count]
                : (at < history ? tokens_[at] : pending.chain[at - history]);
-    pending.chain.push_back(token);
-    if (pending.sampled) {
-      // A point-mass proposal: accepted with the target's p(token), and a
-      // rejection resamples from the target with the token removed.
-      MtpProposal proposal;
-      proposal.ids[0] = static_cast<sampling::TokenId>(token);
-      proposal.probabilities[0] = 1.0F;
-      proposal.size = 1;
-      proposal.token = proposal.ids[0];
-      proposal.probability = 1.0F;
-      pending.proposals.push_back(proposal);
-    }
+    AppendCopied(pending, token);
     if (stop_at_eos && model_->IsStopToken(token)) {
       ++count;
       break;
@@ -1465,7 +1474,7 @@ bool Session::AppendViewLookup(PendingDecode& pending, std::size_t start,
   std::size_t count = 0;
   while (count < available) {
     const std::int32_t token = view_tokens_[start + count++];
-    pending.chain.push_back(token);
+    AppendCopied(pending, token);
     if (stop_at_eos && model_->IsStopToken(token))
       break;
   }
@@ -2076,9 +2085,14 @@ bool Session::PrepareDecode(const DecodeRequest& request,
       } else {
         lookup_.Extend(tokens_, true);
       }
+      // What earlier requests left scanned must not change a seeded one.
+      pending->view = sampler.config().seed < 0;
+      if (pending->view)
+        ExtendLineView();
     } else {
       lookup_.Extend(tokens_, false);
       ExtendLineView();
+      pending->view = true;
     }
   }
   // A session decoding alone may verify a copy wider than the MTP
@@ -2099,15 +2113,15 @@ bool Session::PrepareDecode(const DecodeRequest& request,
           : 0;
   if (wide_rows > pending->lookup_cap)
     pending->lookup_cap = wide_rows;
-  // A sampled copy can skip the neural head only after an accepted copy
-  // established its source and a full sampled match still holds. New or
-  // short matches retain the neural proposal: replacing it based only on
-  // shared syntax previously regressed an identical Pi code write by 9%.
-  // DFlash2's drafts are cheap and good: once the request's copies mostly
-  // fail (copy_trust_), a new 12..23-token match no longer displaces them
-  // (thinking-heavy copy prompts +5.5%; resumed copies keep their rule).
-  if (AppendLookup(*pending, stop_at_eos, 3, sampled,
-                   d2 && copy_trust_ < 0.5F)) {
+  // A sampled copy replaces the neural proposal at a long match, and once the
+  // request has kept most of its copies, where a greedy one does. After copies
+  // that mostly failed (copy_trust_) it only continues an established one, and
+  // with DFlash2, whose drafts are cheap and good, a greedy request needs the
+  // long match too (thinking-heavy copy prompts +5.5%).
+  const bool trusted = copy_trust_ >= 0.5F;
+  pending->copying = copied_ && trusted;
+  if (AppendLookup(*pending, stop_at_eos, 3, sampled && !trusted,
+                   d2 && !trusted)) {
     return defer_head || d2 || DraftCatchUp(anchor, false, error_msg);
   }
   pending->lookup_cap = std::min(pending->lookup_cap, cap);
@@ -2528,6 +2542,7 @@ bool Session::FinishDecode(const DecodeRequest& request,
   if (pending.lookup != 0) {
     (pending.lookup_view ? view_lookup_ : lookup_)
         .Observe(pending.lookup_start, pending.lookup, keep - 1 - mtp_accepted);
+    copied_ = copied_ || mtp_accepted == mtp_drafts;
     if (mtp_accepted == mtp_drafts)  // the copy was reached
       copy_trust_ = 0.7F * copy_trust_ +
                     0.3F * static_cast<float>(keep - 1 - mtp_accepted) /
