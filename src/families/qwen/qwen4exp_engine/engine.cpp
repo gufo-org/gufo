@@ -1925,11 +1925,17 @@ bool Session::PrepareDecode(const DecodeRequest& request,
   };
   rocm::Executor& exec = *model_->executor_;
   const std::size_t room = ContextSize() - tokens_.size();
-  const std::size_t cap =
-      std::min<std::size_t>({max_tokens, room, exec.max_speculative()});
+  // Every row of a pass keeps the YaRN level that one-token decode gives it,
+  // so the pass ends where the next row takes another level. The text then
+  // does not depend on how many rows a cycle verifies.
+  const auto level_rows = [&](std::size_t rows) {
+    return exec.YarnLevelRows(tokens_.size() + 1, rows);
+  };
+  const std::size_t cap = level_rows(
+      std::min<std::size_t>({max_tokens, room, exec.max_speculative()}));
   if (exec.DynamicYarn() &&
-      !exec.SetYarnFactor(
-          *session_, exec.YarnLevelFor(tokens_.size() + cap + 1), error_msg)) {
+      !exec.SetYarnFactor(*session_, exec.YarnLevelFor(tokens_.size() + 1),
+                          error_msg)) {
     return false;
   }
   // Head eligibility is speculative::DraftSubsetAllowed. Sampled cohorts are
@@ -2002,9 +2008,9 @@ bool Session::PrepareDecode(const DecodeRequest& request,
     // chose no drafts. A request without a plan, alone or beside a sampled
     // peer, may still verify forced tokens, within max_speculative with MTP.
     if (!batch_drafts)
-      AppendForcedSpan(
-          *pending, sampler, stop_at_eos,
-          std::min<std::size_t>({max_tokens, room, exec.max_verify()}));
+      AppendForcedSpan(*pending, sampler, stop_at_eos,
+                       level_rows(std::min<std::size_t>(
+                           {max_tokens, room, exec.max_verify()})));
     return true;
   }
 
@@ -2024,17 +2030,13 @@ bool Session::PrepareDecode(const DecodeRequest& request,
   pending->width = width;
   pending->gated = true;
   pending->alone = !sampled && !batch_drafts && occupancy <= 1;
-  // YaRN chooses a rotation per pass. Even earlier width decisions can
-  // move a retained row across a level change, so keep the original policy
-  // for the whole scaled session, including its initial native positions.
-  if (pending->alone && session_->pinned_frontier_ && !exec.DynamicYarn() &&
-      !request.drafts && !sampler.HasConstraint() &&
-      sampler.config().can_use_unmodified_argmax())
+  if (pending->alone && session_->pinned_frontier_ && !request.drafts &&
+      !sampler.HasConstraint() && sampler.config().can_use_unmodified_argmax())
     pending->backoff_mode = MtpBackoff::kSoloGreedy;
   pending->gate =
       pending->alone ? kMtpAloneGateProbability : kMtpGateProbability;
   // A sampled request stops by the same rule in any batch.
-  if (!d2 && !exec.DynamicYarn() && (sampled || pending->alone)) {
+  if (!d2 && (sampled || pending->alone)) {
     pending->survival = model_->traits().mtp_survival();
     const auto priced = pending->policy_concurrency != 0
                             ? pending->policy_concurrency
@@ -2091,9 +2093,9 @@ bool Session::PrepareDecode(const DecodeRequest& request,
                                       sampler, exec.max_copy_rows())));
   const std::size_t wide_rows =
       pending->wide
-          ? std::min<std::size_t>(
+          ? level_rows(std::min<std::size_t>(
                 {max_tokens, room, exec.max_copy_rows(),
-                 std::max<std::size_t>(copy_rows_, exec.max_speculative())})
+                 std::max<std::size_t>(copy_rows_, exec.max_speculative())}))
           : 0;
   if (wide_rows > pending->lookup_cap)
     pending->lookup_cap = wide_rows;
@@ -2404,9 +2406,9 @@ bool Session::FinishDecode(const DecodeRequest& request,
       if (static_cast<std::int32_t>(*token) != chain[keep]) {
         sampler.RestoreDrawState(draw);  // the next step repeats it
         break;
+      }
       sampler.Accept(*token);
       ++keep;
-      }
       continue;
     }
     if (gpu_greedy && !cpu_rows) {
@@ -2934,6 +2936,12 @@ bool Session::EvaluateBatchImpl(std::span<const AdvanceRequest> requests,
   std::vector<std::optional<ScreenPlan>> screens(requests.size());
   for (std::size_t i = 0; i < requests.size(); ++i) {
     auto& session = *requests[i].session;
+    if (exec.DynamicYarn() &&
+        !exec.SetYarnFactor(*session.session_,
+                            exec.YarnLevelFor(session.tokens_.size() + 1),
+                            error_msg)) {
+      return false;
+    }
     screens[i] = std::exchange(session.expected_selection_, {});
     items.push_back({session.session_.get(),
                      {&requests[i].token, 1},
