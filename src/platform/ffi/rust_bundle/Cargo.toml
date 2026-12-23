@@ -30,6 +30,7 @@ gufo-http-client = { path = "../../../protocol/http_client" }
 gufo-http-server = { path = "../../../protocol/http_server" }
 gufo-image-request = { path = "../../../protocol/image_request" }
 gufo-jpeg-decode = { path = "../../../formats/jpeg_decode" }
+gufo-webp-decode = { path = "../../../formats/webp_decode" }
 gufo-json = { path = "../../../formats/json" }
 gufo-json-schema = { path = "../../../runtime/constraint/json_schema" }
 gufo-logit-sampler = { path = "../../../runtime/sampling/logit_sampler" }

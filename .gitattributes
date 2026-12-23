@@ -20,5 +20,6 @@ tests/fixtures/multipart/*.form binary
 *.f32 binary
 *.png binary
 *.jpg binary
+*.webp binary
 # Model source manifests are hashed against a compiled SHA-256 at runtime.
 *.source-manifest.json text eol=lf

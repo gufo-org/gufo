@@ -32,6 +32,7 @@ REQUIRED_SHIPPED_COMPONENTS = {
     "tokio, bytes, socket2 (Rust crates)",
     "rustls, rustls-webpki, ring, tokio-rustls, rustls-native-certs (Rust crates)",
     "png (Rust crate)",
+    "image-webp, byteorder-lite, quick-error (Rust crates)",
     "Rust standard library and crates",
     "symphonia (Rust crates)",
     "zune-jpeg, zune-core (Rust crates)",

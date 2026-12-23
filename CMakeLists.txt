@@ -1250,6 +1250,8 @@ endfunction()
 
   add_subdirectory(tests/formats/jpeg_decode)
 
+  add_subdirectory(tests/formats/webp_decode)
+
   add_subdirectory(tests/formats/audio_decode)
 
   add_subdirectory(tests/formats/wav_decode)
