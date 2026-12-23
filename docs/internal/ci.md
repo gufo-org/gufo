@@ -65,7 +65,7 @@ however many pull requests are open:
   `main` holds at most two copies of it: the newest, and the one before until
   the next prune. Twice the caps, 0.5 GB for all other refs and about 0.2 GB for
   the Nix actions come to 9.0 GB. IRON has only one copy in that sum, since its
-  key changes only with its pins; the save then needs 0.65 GB more, 9.6 GB.
+  key changes only with its pins; the save then needs 0.65 GB more, 9.65 GB.
 - The prune deletes any other `gufo-*` entry of `main` above 25 MB, such as a
   retired cache: give a new cache a cap first. Except in a pull request's own
   runs, `caches.yml` uses `main`'s current scripts, so an older run that is still
@@ -75,7 +75,7 @@ however many pull requests are open:
   bound is constant, so `main` can always refresh again after the next prune. If
   the caches cannot be listed, nothing is saved.
 - Refs other than `main` may hold 0.5 GB together, in entries of at most 25 MB:
-  compiled NPU designs and the Loom runtime.
+  compiled NPU designs.
 - Two writers cannot ask. The Magic Nix Cache could upload gigabytes when
   `flake.lock` changes, so it stays off, on `main` too, until `main` has a
   compiler cache for the new lock file. The Arch Linux build lives in Toolboxes:
@@ -132,7 +132,8 @@ Which runs save each cache:
 | Cache | Key | `main` | Pull requests | Cap |
 | --- | --- | --- | --- | ---: |
 | IRON | Exact content | On a miss | Never | 650 MB |
-| Linux NPU designs, Loom runtime | Exact content | On a miss | On a miss, which means the PR changed the inputs | 25 MB, 15 MB |
+| Linux NPU designs | Exact content | On a miss | On a miss, which means the PR changed the inputs | 25 MB |
+| Windows Loom libraries (`gufo-loom-upstream-windows`) | Exact content | On a miss | Never | 40 MB |
 | `gufo-vcpkg` | Manifest, TheRock SDK and toolchain file, per run | When the run built a new archive | Never | 200 MB |
 | Windows NPU design cache (`gufo-npu-windows`) | IRON pins, per run | When a design was compiled | Never; it saves the compiled designs (`gufo-npu-output-windows`) for its rerun | 30 MB |
 | `gufo-ccache`, `gufo-rust` | Toolchain, per run | `warm-caches.yml`, on growth | Never | 550 MB, 650 MB |
@@ -214,8 +215,14 @@ none: a tag's objects must not become `main`'s newest cache.
   warming job exists because PR builds don't push to Cachix. Only a build of
   `main`'s own revision receives the Cachix token and pushes; Devlab builds of
   PR merge commits and runs on other refs only pull.
-- **Windows builds** cache IRON, NPU designs, the Loom runtime,
+- **Windows builds** cache IRON, NPU designs, the Loom libraries,
   the compiler cache, the Rust cache and the vcpkg binary cache.
+  The Loom libraries (`src/models/loom/upstream`, about 45 minutes to build)
+  have their own build step and are saved right after it, so a merge that
+  cancels the run later loses nothing. The shim in `embed/` is not part of
+  their key: every run compiles it in seconds, and the libraries are saved only
+  after it has linked and loaded with them. Only `main` saves them, so a pull
+  request that changes their key builds them again on every push.
   Cargo compiles through a pinned sccache. The CPU checks and the package build
   the same crates with the same commands, and `GUFO_CARGO_TARGET_DIR` gives both
   the same target directory path, which sccache's keys include, so they share one
@@ -223,7 +230,7 @@ none: a tag's objects must not become `main`'s newest cache.
   scripts and procedural macros: every run compiles them. If sccache cannot
   compile two test files at the start, Cargo runs without it. Release builds do not
   use it.
-  When the Loom runtime is not cached, `tools/ci/loom_libdrm.py` fetches the
+  When the Loom libraries are not cached, `tools/ci/loom_libdrm.py` fetches the
   libdrm archive hrx-system pins with git, because gitlab.freedesktop.org
   refuses archive downloads to CI at times. The bytes and hash check are the same.
 - **The Arch Linux package check** (`arch-package.yml`) compiles the source as

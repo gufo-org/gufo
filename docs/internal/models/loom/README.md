@@ -176,6 +176,11 @@ Windows) when the first package opens, so Gufo runs without it otherwise.
 - **Build.** `runtime.cmake` uses a `loom-text-embed` pkg-config module when
   one exists (Nix: `.#loom-runtime`). Otherwise it builds the pinned
   hrx-system release with `ExternalProject`.
+- **Two halves.** `upstream/` builds the hrx-system libraries (3600 steps) and
+  exports them with their headers and link order; `embed/` compiles the shim
+  against that export. Changing `embed/` rebuilds the shim only. A new library
+  the shim links goes into `upstream/loom_upstream.cmake`.
+  `-DGUFO_LOOM_UPSTREAM=<export>` reuses an export.
 - **Install location.** The library goes to `<prefix>/lib/gufo` on Linux, or
   beside `gufo.exe` on Windows.
 

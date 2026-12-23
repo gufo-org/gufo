@@ -437,8 +437,8 @@ jobs:
           restore-keys: |
             gufo-npu-windows-v1-${{ steps.iron.outputs.key }}-
 
-      # Pull requests save the designs and the Loom runtime too: a few MB, under
-      # a cap for all pull requests together.
+      # Pull requests save the designs too: small, under a cap for all pull
+      # requests together.
       - name: Check for room to save compiled designs
         id: npu-room
         if: steps.iron-python.outcome == 'success' && env.SAVE_CACHES == 'true'
@@ -541,23 +541,18 @@ jobs:
           path: external-extension
           persist-credentials: false
 
-      # Building the Loom runtime from hrx-system takes most of the build step,
-      # and HRX's configure downloads pinned sources, one of them from a host
-      # without a mirror. A cached library takes the loom-text-embed
-      # pkg-config path in src/models/loom/runtime.cmake instead.
-      - name: Restore Loom runtime
-        id: loom-runtime
-        if: hashFiles('src/models/loom/runtime.cmake') != ''
+      # Building hrx-system's libraries takes most of the build step, and HRX's
+      # configure downloads pinned sources, one of them from a host without a
+      # mirror. src/models/loom/runtime.cmake builds the embedding shim against
+      # a cached export of them, so the key leaves the shim (embed/) out. The
+      # libraries take in the C++ headers of the runner's Visual Studio.
+      - name: Restore Loom libraries
+        id: loom-upstream
+        if: hashFiles('src/models/loom/upstream/loom_upstream.cmake') != ''
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: C:/gufo-loom-runtime
-          key: gufo-loom-runtime-windows-v1-${{ env.SDK_SHA256 }}-${{ hashFiles('src/models/loom/runtime.cmake', 'src/models/loom/embed/**') }}
-
-      - name: Use cached Loom runtime
-        if: steps.loom-runtime.outputs.cache-hit == 'true'
-        run: |
-          "PKG_CONFIG_PATH=C:/gufo-loom-runtime/lib/pkgconfig" >> $env:GITHUB_ENV
-          "GUFO_LOOM_RUNTIME_CACHED=1" >> $env:GITHUB_ENV
+          path: C:/gufo-loom-upstream
+          key: gufo-loom-upstream-windows-v1-${{ env.SDK_SHA256 }}-${{ env.VCToolsVersion }}-${{ hashFiles('src/models/loom/runtime.cmake', 'src/models/loom/upstream/**', 'src/models/loom/embed/loom_msvc_stl.cmake') }}
 
       # Step limits stay below the job's 120 minutes so the cache saves at the
       # end still run after a slow or cold build.
@@ -586,6 +581,7 @@ jobs:
         timeout-minutes: 40
         env:
           EXTERNAL_EXTENSION_REPO: ${{ inputs.extension-repo }}
+          LOOM_CACHED: ${{ steps.loom-upstream.outputs.cache-hit }}
         run: |
           $identity = @("-DGUFO_EXTENSIONS_FROM_LOCK=OFF")
           if ($env:GUFO_RELEASE_VERSION) {
@@ -611,6 +607,8 @@ jobs:
           # The CPU tests' Python scripts run under the interpreter with their modules.
           $python = @()
           if ($env:TEST_PYTHON) { $python = @("-DPython3_EXECUTABLE=$env:TEST_PYTHON") }
+          $loom = @()
+          if ($env:LOOM_CACHED -eq 'true') { $loom = @('-DGUFO_LOOM_UPSTREAM=C:/gufo-loom-upstream') }
           python "$env:GUFO_PACKAGING_ROOT/tools/windows/check_extension_packages.py" @packageArgs
           if ($LASTEXITCODE -ne 0) { throw 'extension dependencies are missing from the vcpkg manifest' }
           # ccache cannot cache objects that write a shared /Zi PDB: embed
@@ -623,27 +621,56 @@ jobs:
             -DOpenMP_CXX_LIB_NAMES=libomp "-DOpenMP_libomp_LIBRARY=$PWD/build/openmp/runtime/src/libomp.lib" `
             "-DOpenMP_CXX_INCLUDE_DIR=$PWD/build/openmp/runtime/src" "-DXRT_DIR=$env:XRT_DIR" `
             "-DGUFO_CARGO_TARGET_DIR=$PWD/build/cargo" `
-            @npu @python @identity
+            @npu @python @loom @identity
           if ($LASTEXITCODE -ne 0) { throw 'configure failed' }
-          if ($env:GUFO_LOOM_RUNTIME_CACHED -and -not (Select-String -Quiet -SimpleMatch 'GUFO_LOOM_PC_FOUND:INTERNAL=1' "build/$env:PRESET/CMakeCache.txt")) {
-            throw 'configure did not take the cached Loom runtime'
-          }
           "$PWD\build\$env:PRESET\vcpkg_installed\x64-windows-release\bin" >> $env:GITHUB_PATH
           "$PWD\build\$env:PRESET" >> $env:GITHUB_PATH
 
       # gitlab.freedesktop.org refuses hrx-system's libdrm archive to CI at
       # times (HTTP 429) and serves the same commit to git.
       - name: Fetch Loom's libdrm sources with git
-        if: steps.loom-runtime.outcome == 'success' && steps.loom-runtime.outputs.cache-hit != 'true'
+        if: steps.loom-upstream.outcome == 'success' && steps.loom-upstream.outputs.cache-hit != 'true'
+        # Without it, hrx-system downloads the archive itself.
+        continue-on-error: true
         timeout-minutes: 10
         run: |
-          cmake --build --preset $env:PRESET --target loom/src/gufo_loom_runtime-stamp/gufo_loom_runtime-download
+          cmake --build --preset $env:PRESET --target loom/src/gufo_loom_upstream-stamp/gufo_loom_upstream-download
           if ($LASTEXITCODE -ne 0) { throw 'downloading hrx-system failed' }
           python "$env:GUFO_PACKAGING_ROOT/tools/ci/loom_libdrm.py" "build/$env:PRESET/loom/s" "build/$env:PRESET/loom/archives"
           if ($LASTEXITCODE -ne 0) { throw 'loom_libdrm.py failed' }
 
-      # A cold Loom runtime build (a new hrx-system revision, before main
-      # caches it) takes about 50 minutes on its own.
+      # On its own, about 45 minutes, and saved at once: a merge that cancels
+      # the rest of this run on main must not throw the libraries away.
+      - name: Build Loom libraries
+        id: loom-upstream-build
+        if: steps.loom-upstream.outcome == 'success' && steps.loom-upstream.outputs.cache-hit != 'true'
+        timeout-minutes: 75
+        run: |
+          cmake --build --preset $env:PRESET --parallel $env:NUMBER_OF_PROCESSORS --target gufo_loom_upstream
+          if ($LASTEXITCODE -ne 0) { throw 'building the Loom libraries failed' }
+          # Only libraries the shim links and loads with may be saved.
+          cmake --build --preset $env:PRESET --target gufo_loom_runtime
+          if ($LASTEXITCODE -ne 0) { throw 'building the Loom shim failed' }
+          python -c "import ctypes, sys; print(ctypes.CDLL(sys.argv[1]).loom_text_embed_close)" "$PWD/build/$env:PRESET/loom/e/loom_text_embed.dll"
+          if ($LASTEXITCODE -ne 0) { throw 'the Loom runtime does not load' }
+          Copy-Item -Recurse "build/$env:PRESET/loom/u" C:/gufo-loom-upstream
+
+      - name: Check for room to save the Loom libraries
+        id: loom-room
+        if: steps.loom-upstream-build.outcome == 'success' && env.SAVE_SHARED == 'true' && inputs.part == 'bundle'
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/ci/main_caches.py room gufo-loom-upstream-windows-v1- >> $env:GITHUB_OUTPUT
+
+      - name: Save Loom libraries
+        if: steps.loom-upstream-build.outcome == 'success' && env.SAVE_SHARED == 'true' && inputs.part == 'bundle' && steps.loom-room.outputs.save == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: C:/gufo-loom-upstream
+          key: ${{ steps.loom-upstream.outputs.cache-primary-key }}
+
       - name: Build every CPU test
         id: build-checks
         if: inputs.part == 'checks'
@@ -686,49 +713,6 @@ jobs:
             if ((Get-FileHash build/windows-release/gufo.exe).Hash -ne $release) { throw 'the test build replaced gufo.exe' }
           }
           ccache --show-stats
-
-      # Lay out the library as the Nix package does (.devops/nix/hrx/loom-runtime.nix).
-      - name: Stage Loom runtime
-        id: loom-runtime-stage
-        if: steps.loom-runtime.outcome == 'success' && steps.loom-runtime.outputs.cache-hit != 'true'
-        run: |
-          $built = "build/$env:PRESET/loom"
-          if (-not (Test-Path "$built/b/loom_text_embed.dll")) {
-            "Release without the Loom runtime build; nothing to cache."
-            exit 0
-          }
-          $version = (Select-String -Path src/models/loom/runtime.cmake -Pattern '^set\(GUFO_LOOM_HRX_VERSION (\S+)\)').Matches[0].Groups[1].Value
-          if (-not $version) { throw 'cannot read GUFO_LOOM_HRX_VERSION' }
-          $root = 'C:/gufo-loom-runtime'
-          New-Item -ItemType Directory -Force -Path "$root/lib/pkgconfig", "$root/share/licenses/loom-runtime" | Out-Null
-          Copy-Item "$built/b/loom_text_embed.dll" "$root/lib"
-          Copy-Item "$built/s/LICENSE" "$root/share/licenses/loom-runtime/LICENSE"
-          @(
-            "prefix=$root"
-            'libdir=${prefix}/lib'
-            ''
-            'Name: loom-text-embed'
-            'Description: Loom text model layer for Gufo, built from hrx-system'
-            "Version: $version"
-            'Libs: -L${libdir} -lloom_text_embed'
-          ) | Set-Content "$root/lib/pkgconfig/loom-text-embed.pc" -Encoding ascii
-          "staged=true" >> $env:GITHUB_OUTPUT
-
-      - name: Check for room to save the Loom runtime
-        id: loom-room
-        if: steps.loom-runtime-stage.outputs.staged == 'true' && env.SAVE_CACHES == 'true' && inputs.part == 'bundle'
-        continue-on-error: true
-        timeout-minutes: 3
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python tools/ci/main_caches.py room gufo-loom-runtime-windows-v1- >> $env:GITHUB_OUTPUT
-
-      - name: Save Loom runtime
-        if: steps.loom-runtime-stage.outputs.staged == 'true' && env.SAVE_CACHES == 'true' && inputs.part == 'bundle' && steps.loom-room.outputs.save == 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: C:/gufo-loom-runtime
-          key: ${{ steps.loom-runtime.outputs.cache-primary-key }}
 
       # Built with -k 0 above, so a failed build also skips this.
       - name: Run CPU checks

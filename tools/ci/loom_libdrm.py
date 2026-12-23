@@ -28,7 +28,9 @@ def git_archive(repository, commit, prefix):
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
         def git(*arguments):
             return subprocess.run(
-                ["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "-c", "tar.umask=0002", *arguments],
+                # A stalled transfer ends by itself: on Windows the timeout below
+                # does not stop git's helper processes.
+                ["git", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "-c", "tar.umask=0002", *arguments],
                 cwd=directory, check=True, stdout=subprocess.PIPE, timeout=180).stdout
         git("init", "--quiet")
         git("fetch", "--quiet", "--depth", "1", repository, commit)
@@ -40,7 +42,11 @@ def localize(source, out):
     lock = source / "MODULE.cmake.lock"
     text = lock.read_bytes().decode()
     replaced = 0
-    for name, url, repository, commit, prefix in ENTRY.findall(text):
+    entries = ENTRY.findall(text)
+    if not entries:
+        print("::warning::loom_libdrm.py: no gitlab.freedesktop.org archive in MODULE.cmake.lock; "
+              "update the pattern, or drop this step if hrx-system no longer uses one")
+    for name, url, repository, commit, prefix in entries:
         try:
             expected = re.search(rf'set\(IREE_DEP_{name}_SHA256 "([0-9a-f]{{64}})"\)', text)[1]
             archive = git_archive(f"{repository}.git", commit, prefix)
@@ -61,5 +67,4 @@ def localize(source, out):
 
 
 if __name__ == "__main__":
-    if localize(Path(sys.argv[1]), Path(sys.argv[2])) == 0:
-        print("no archive replaced")
+    localize(Path(sys.argv[1]), Path(sys.argv[2]))

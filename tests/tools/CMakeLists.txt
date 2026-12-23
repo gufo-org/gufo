@@ -159,6 +159,12 @@ add_test(NAME check_release_build_test
   WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
 set_tests_properties(check_release_build_test PROPERTIES LABELS "cpu;repository" TIMEOUT 30)
 
+add_test(NAME loom_upstream_export_test
+  COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/loom_upstream_export_test.py
+  WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
+set_tests_properties(loom_upstream_export_test PROPERTIES LABELS "cpu;repository" TIMEOUT 60)
+
 add_test(NAME extension_distribution_test
   COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/extension_distribution_test.py

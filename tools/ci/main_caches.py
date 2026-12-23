@@ -62,7 +62,7 @@ SEEDERS = (
     Seeder("devlab-windows.yml",
            ("gufo-iron-windows-v1-", "gufo-windows-ccache-v2-bundle-",
             "gufo-windows-ccache-v2-checks-", "gufo-windows-rust-v1-", "gufo-vcpkg-v4-",
-            "gufo-npu-windows-v1-", "gufo-loom-runtime-windows-v1-"),
+            "gufo-npu-windows-v1-", "gufo-loom-upstream-windows-v1-"),
            (("caches-only", "true"),)),
     Seeder("arch-package.yml", ("gufo-aur-ccache-v1-",)),
 )

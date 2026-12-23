@@ -25,13 +25,13 @@ MAIN_SAVES = {
 }
 MAIN_ONCE = {
     "Repository checks": {"gufo-npu-designs-v2-": 20},
-    "Windows validation": {"gufo-iron-windows-v1-": 602, "gufo-loom-runtime-windows-v1-": 9},
+    "Windows validation": {"gufo-iron-windows-v1-": 602, "gufo-loom-upstream-windows-v1-": 30},
 }
 # The Nix installer and Magic Nix Cache actions' own entries.
 NIX_ACTIONS = 138
 RUST_RESET = 585  # warm-caches.yml starts the Rust cache over past this.
 PR_SAVES = {
-    "Windows validation": {"gufo-npu-output-windows-v1-": 3, "gufo-loom-runtime-windows-v1-": 9},
+    "Windows validation": {"gufo-npu-output-windows-v1-": 3},
     "Linux validation": {"gufo-npu-designs-v2-": 20},
 }
 # A run asks for room this long before its saves become visible at its end.
