@@ -1,14 +1,8 @@
 # Mixed LoRA decode batches
 
-Additive: `TextLoraRegistration::mixed_decode` (`gufo/ext/text.hpp`,
-`src/ext/text.hpp`) is a new member, false by default. A provider sets it when
-its decode batches accept requests at different scales of this LoRA, including
-stock.
+The new member `TextLoraRegistration::mixed_decode` (`gufo/ext/text.hpp`, `src/ext/text.hpp`) defaults to false. A provider sets it when its decode batches accept text-only requests at different scales of this LoRA, including stock.
 
-Semantics. The host uses it only while the LoRA is the sole registration, and
-ignores it on a steering vector. It then groups ready requests of any scale in
-one decode batch. Each state keeps its installed selection, and prefill waits,
-shared prefixes and cache entries still require the exact selection.
+The host uses it only while the LoRA is the sole registration and ignores it on a steering vector. It groups ready requests of any scale if they have no prompt context or their context declares itself tokenization-independent. Other contexts, including image inputs, stay in separate batches by exact selection. Each state keeps its installed selection, and prefill waits, shared prefixes and cache entries still require the exact selection.
 
 Migration: none. The member is appended after the existing ones, so positional
 and designated initialization keep compiling after rebuilding. Existing

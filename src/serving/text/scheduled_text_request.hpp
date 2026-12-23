@@ -102,6 +102,16 @@ struct ScheduledRequest {
   std::vector<TextRunnerToken> prompt;
   std::shared_ptr<const TextPromptContext> prompt_context;
   RequestLora lora;
+  // A row with input positions stays outside its mixed group. The scheduler
+  // compares every peer with the first row, so a text row must never bridge
+  // an image and a different scale.
+  bool separate_decode{false};
+  bool DecodeCompatible(const ScheduledRequest& other) const {
+    if (separate_decode || other.separate_decode)
+      return separate_decode && other.separate_decode &&
+             lora.Compatible(other.lora);
+    return lora.DecodeCompatible(other.lora);
+  }
   const TextPromptContext* CacheInputs() const {
     return lora.Inputs(prompt_context.get());
   }

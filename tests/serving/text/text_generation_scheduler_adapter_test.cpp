@@ -376,7 +376,10 @@ TEST_CASE("TestSharedPrefixWaitKeepsSelectionsApart") {
     if (same_selection) {
       follower_metadata.lora = registry.Admit({});
     } else {
-      auto context = std::make_shared<gufo::ext::TextPromptContext>();
+      struct TextContext final : gufo::ext::TextPromptContext {
+        bool TokenizationIndependent() const override { return true; }
+      };
+      auto context = std::make_shared<TextContext>();
       context->cache_identity = leader_inputs.Inputs(nullptr)->cache_identity;
       follower_metadata.prompt_context = std::move(context);
       // Explicit stock joins the leader's decode group.
@@ -479,6 +482,42 @@ TEST_CASE("Mixed peers prepare without holding the first decode") {
   CHECK(std::ranges::any_of(control->AdvanceBatches(), [](const auto& batch) {
     return batch.size() == 2;
   }));
+}
+
+TEST_CASE("Image rows prepare and decode only with their exact selection") {
+  using namespace gufo;
+  auto control = std::make_shared<FakeControl>();
+  control->accepts_prompt_context = true;
+  control->multi_token_decode = true;
+  control->supports_batched_advance = true;
+  control->max_batch_width = 3;
+  control->block_prefill_label = 1;
+  auto runner = std::make_shared<MixedAdapterRunner>(control);
+  server::TextLoraRegistry registry(*runner, {{{"a", 1}}, false});
+  TextGenerationScheduler scheduler(
+      std::make_shared<TextRunnerPool>(runner, 3));
+  auto submit = [&](TextRunnerToken label, float value, bool image) {
+    TextRequestMetadata meta{};
+    const ext::TextLoraScale scale{0, value};
+    meta.lora = registry.Admit(std::span(&scale, 1));
+    if (image) {
+      auto input = std::make_shared<ext::TextPromptContext>();
+      input->cache_prefixes = {{1, {}}};
+      input->cache_identity = {42};
+      meta.prompt_context = std::move(input);
+    }
+    return scheduler.Submit({label, 10, 11}, 12, 0.f, {}, false,
+                            std::move(meta));
+  };
+  auto text = submit(1, 1, false);
+  control->WaitForPrefill(1);
+  auto image = submit(2, 0, true);
+  auto peer = submit(3, 1, true);
+  control->ReleasePrefill();
+  for (auto* row : {&text, &image, &peer})
+    REQUIRE(row->Wait().completion_tokens == 12);
+  CHECK(control->batch_preparations.load() == 0);
+  CHECK(control->AdvanceBatches().empty());
 }
 
 TEST_CASE("Yielded mixed decode retains the parked selection") {

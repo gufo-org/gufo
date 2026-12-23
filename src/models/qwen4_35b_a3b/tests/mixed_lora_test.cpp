@@ -154,6 +154,35 @@ TEST_CASE_FIXTURE(MixedLora,
   }
 }
 
+TEST_CASE_FIXTURE(MixedLora, "Mixed decode follows the restored image layout") {
+  INFO(error);
+  REQUIRE(reg.mixed_decode);
+  auto stock = Make({}), adapted = Make(Select(1)), peer = Make(Select(1));
+  auto& state = q::LoraTestAccess::State(*adapted);
+  auto& base = q::LoraTestAccess::State(*stock);
+  // A vision-capable slot has a descriptor even while serving text.
+  state.PrepareVision(exec.stream());
+  std::cout << "vision sidecar loaded=" << bool(m->VisionEncoder()) << '\n';
+  const auto text = adapted->SaveSnapshot(&error);
+  REQUIRE(text);
+  const Session::AdvanceRequest pair[]{{stock.get(), 101},
+                                       {adapted.get(), 103}};
+  REQUIRE(Session::EvaluateBatch(pair, &error));
+
+  // Restored image positions survive even when no pixels need encoding.
+  state.RestoreVisionLayout({{{0, 2, 2}}}, exec.stream());
+  Exec::LoraBatch exact;
+  REQUIRE(exact.Include(state));
+  REQUIRE(exact.Include(q::LoraTestAccess::State(*peer)));
+  CHECK_FALSE(exact.Include(base));
+  Exec::LoraBatch reverse;
+  REQUIRE(reverse.Include(base));
+  CHECK_FALSE(reverse.Include(state));
+
+  REQUIRE(adapted->RestoreSnapshot(*text, &error));
+  REQUIRE(Session::EvaluateBatch(pair, &error));
+}
+
 TEST_CASE_FIXTURE(MixedLora,
                   "Mixed execution accepts only eligible output pairs") {
   REQUIRE(exec.SupportsMixedLora(*reg.handle));

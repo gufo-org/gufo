@@ -352,7 +352,7 @@ std::shared_ptr<Model> Model::Load(
   exec.bf16_prefill_residual = options.traits->bf16_prefill_residual();
   exec.ops = options.ops;
   exec.text_lora = m->SupportsTextLora();
-  exec.mixed_lora = exec.text_lora && m->builtin_traversal_ && !m->vision_ &&
+  exec.mixed_lora = exec.text_lora && m->builtin_traversal_ &&
                     options.traits->TextLoraSites().mixed_decode;
   if (options.tp_communicator != nullptr) {
     auto reduce = gufo::distributed::MakeTpAllReduce(options.tp_communicator);
