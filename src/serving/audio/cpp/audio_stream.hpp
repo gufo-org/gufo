@@ -28,18 +28,6 @@ inline std::string EncodePcm16(std::span<const float> samples) {
   return bytes;
 }
 
-// Mono floats of little-endian PCM16 bytes.
-inline std::vector<float> DecodePcm16(std::string_view bytes) {
-  std::vector<float> samples(bytes.size() / 2);
-  for (std::size_t i = 0; i < samples.size(); ++i) {
-    const auto bits = static_cast<std::uint16_t>(
-        static_cast<unsigned char>(bytes[2 * i]) |
-        (static_cast<unsigned char>(bytes[2 * i + 1]) << 8));
-    samples[i] = static_cast<std::int16_t>(bits) / 32768.0F;
-  }
-  return samples;
-}
-
 inline std::string EncodeAudioBase64(std::string_view bytes) {
   return core::EncodeBase64(bytes);
 }

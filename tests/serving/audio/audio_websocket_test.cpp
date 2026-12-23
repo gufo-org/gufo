@@ -39,6 +39,18 @@ using namespace gufo::server;
 namespace json = gufo::json;
 using Client = gufo::test::WebSocketClient;
 
+// Mono floats of little-endian PCM16 bytes.
+std::vector<float> DecodePcm16(std::string_view bytes) {
+  std::vector<float> samples(bytes.size() / 2);
+  for (std::size_t i = 0; i < samples.size(); ++i) {
+    const auto bits = static_cast<std::uint16_t>(
+        static_cast<unsigned char>(bytes[2 * i]) |
+        (static_cast<unsigned char>(bytes[2 * i + 1]) << 8));
+    samples[i] = static_cast<std::int16_t>(bits) / 32768.0F;
+  }
+  return samples;
+}
+
 // The raw response to a JSON POST.
 std::string HttpPost(int port, std::string_view path, std::string_view body) {
   const net::Socket fd = net::CreateStreamSocket(AF_INET);

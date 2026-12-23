@@ -70,15 +70,6 @@ bool WebSocket::SendBinary(std::string_view bytes) {
              bytes.size()) != 0;
 }
 
-bool WebSocket::SendTextAndClose(std::string_view text, std::uint16_t code) {
-  if (session_ == nullptr) {
-    return false;
-  }
-  return gufo_ws_session_send_text_and_close(
-             session_, reinterpret_cast<const std::uint8_t*>(text.data()),
-             text.size(), code) != 0;
-}
-
 void WebSocket::Close(std::uint16_t code) {
   if (session_ != nullptr) {
     gufo_ws_session_close(session_, code);
