@@ -341,6 +341,15 @@ fakes, and the test runs itself in place of `ffmpeg` and `ffprobe`.
 crate replaced; after an intended change, record it with `--record` and list the
 changed lines in the pull request. `media_video_test` runs the real programs.
 
+`text_generation_scheduler_scenario_test` records what the text scheduler
+(`src/serving/text/text_generation_scheduler`) does in scripted situations: the
+order of prefill passes and decode steps, refusals, results, times and metrics,
+with a fake runner and a clock the test moves.
+`tests/serving/text/text_generation_scheduler_scenarios.golden` holds today's
+behavior, not a contract. After an intended change, run the test with
+`--record` and list the changed lines in the pull request. It does not run on
+Windows, where the clock cannot be replaced.
+
 `speech_request_test` checks the Rust speech request decoder
 (`src/protocol/speech_request`) through its C++ caller in
 `src/serving/api/audio_tts_api.cpp`, through `POST /v1/audio/speech` and

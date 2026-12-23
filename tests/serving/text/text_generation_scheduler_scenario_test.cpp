@@ -12,7 +12,12 @@
 // call starts. What a scenario submits, cancels or breaks is therefore
 // ordered with the scheduler's own work, without sleeps.
 //
-// --record prints the transcript.
+// The transcript shows what the scheduler does today, not what it must do.
+// When a change alters it on purpose, record it again with --record and
+// explain the changed lines in the pull request.
+//
+// Not on Windows: its standard library reads the clock inline, so a test
+// cannot replace it.
 
 #include <pthread.h>
 
@@ -20,6 +25,7 @@
 #include <ctime>
 
 #include "tests/serving/text/text_generation_scheduler_test_support.hpp"
+#include "tests/support/serve_scenario.hpp"
 
 namespace {
 
@@ -101,8 +107,8 @@ namespace {
 using Clock = TextGenerationScheduler::Clock;
 using std::chrono::milliseconds;
 
+using gufo::test::transcript;
 std::mutex transcript_mutex;
-std::ostringstream transcript;
 
 void Line(const std::string& text) {
   const std::lock_guard lock(transcript_mutex);
@@ -168,7 +174,8 @@ public:
 
   std::multimap<std::string, std::function<void()>> script;
   bool log_idle{false};
-  bool log_prepare{false};
+  /// The sessions prepared for a batch, however often.
+  mutable std::set<const gufo::cache::Slot*> prepared;
   bool decode_throws{false};
   mutable std::atomic<TextRunnerState*> running{nullptr};
   /// Held while the test's thread submits, so an action never sees a
@@ -246,8 +253,7 @@ public:
   }
 
   void PrepareBatchExecution(TextRunnerState& state) const override {
-    if (log_prepare)
-      Step("prepare " + std::to_string(RequireFakeState(state).label));
+    prepared.insert(&RequireFakeState(state).slot);
     FakeRunner::PrepareBatchExecution(state);
   }
 
@@ -355,7 +361,7 @@ struct Ask {
 class Scenario {
 public:
   explicit Scenario(const std::string& name) {
-    Line("=== " + name);
+    gufo::test::Section(name);
     control->incremental_text_is_exact = true;
     control->max_context = 8192;
   }
@@ -615,7 +621,8 @@ public:
       out << " logprobs=" << result.logprobs.size();
     if (!result.prefill_fallback_reason.empty())
       out << " fallback=" << result.prefill_fallback_reason;
-    if (result.max_buffered_output_bytes != 0)
+    // With logprobs, the bytes depend on the layout of their structures.
+    if (result.max_buffered_output_bytes != 0 && result.logprobs.empty())
       out << " buffered=" << result.max_buffered_output_bytes;
   }
 
@@ -873,6 +880,7 @@ void Fairness() {
   }
   {
     Scenario s("a long prompt ages past shorter ones");
+    s.policy.max_pending_requests_per_client = 8;
     s.Start(2, 4);
     s.At("prefill 1 at=0 n=4", [&] {
       for (TextRunnerToken label : {2, 3, 4, 5, 6, 7})
@@ -913,9 +921,10 @@ void Batches() {
     s.control->multi_token_decode = true;
     s.control->batched_multi_token_decode = true;
     s.Start(5);
-    s.runner->log_prepare = true;
     MetricsDelta metrics;
     crowd(s, "prefill 1 at=0 n=2");
+    Line("  sessions prepared for batches=" +
+         std::to_string(s.runner->prepared.size()));
     metrics.Print();
   }
   {
@@ -966,6 +975,7 @@ void Batches() {
 void Cancellation() {
   {
     Scenario s("cancelled while queued");
+    s.policy.max_pending_requests_per_client = 8;
     s.Start(1);
     s.At("prefill 1 at=0 n=2", [&] {
       s.Submit(2);
@@ -1184,8 +1194,8 @@ void Errors() {
     s.Results();
   }
   {
-    // Decoding one row's token text for its logprobs fails. The other rows'
-    // steps already ran, and they fail with it.
+    // Decoding one row's token text for its logprobs fails. Only that request
+    // ends with the error; the other rows' steps are published.
     Scenario s("one row of a batch of steps cannot be published");
     s.control->supports_batched_advance = true;
     s.control->multi_token_decode = true;
@@ -1516,53 +1526,6 @@ void SharedState() {
   }
 }
 
-using Sections = std::map<std::string, std::string>;
-
-Sections Split(std::istream& text) {
-  Sections sections;
-  std::string* current = nullptr;
-  for (std::string line; std::getline(text, line);) {
-    if (line.starts_with("=== "))
-      current = &sections[line];
-    else if (current != nullptr)
-      *current += line + '\n';
-  }
-  return sections;
-}
-
-int Compare(std::istream& golden) {
-  const auto expected = Split(golden);
-  std::istringstream recorded(transcript.str());
-  const auto actual = Split(recorded);
-  int failures = 0;
-  for (const auto& [name, unused] : expected)
-    if (!actual.contains(name)) {
-      std::cerr << name << " was not recorded\n";
-      ++failures;
-    }
-  for (const auto& [name, text] : actual) {
-    const auto found = expected.find(name);
-    std::istringstream want_lines(found == expected.end() ? "" : found->second);
-    std::istringstream got_lines(text);
-    for (int number = 1;; ++number) {
-      std::string want = "<end>";
-      std::string got = "<end>";
-      const bool more_want = static_cast<bool>(std::getline(want_lines, want));
-      const bool more_got = static_cast<bool>(std::getline(got_lines, got));
-      if (!more_want && !more_got)
-        break;
-      if (more_want != more_got || want != got) {
-        std::cerr << name << " differs at line " << number
-                  << "\n  expected: " << (more_want ? want : "<end>")
-                  << "\n  actual:   " << (more_got ? got : "<end>") << '\n';
-        ++failures;
-        break;
-      }
-    }
-  }
-  return failures;
-}
-
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1580,16 +1543,7 @@ int main(int argc, char** argv) {
   ShutdownWaiting();
   Prefixes();
   SharedState();
-  if (argc > 1 && std::string_view(argv[1]) == "--record") {
-    std::cout << transcript.str();
-    return 0;
-  }
-  std::ifstream golden(GUFO_TEXT_SCHEDULER_SCENARIOS, std::ios::binary);
-  if (const int failures = Compare(golden); failures != 0) {
-    std::cerr << "text_generation_scheduler_scenario_test: " << failures
-              << " section(s) differ\n";
-    return 1;
-  }
-  std::cout << "text_generation_scheduler_scenario_test: ok\n";
-  return 0;
+  return gufo::test::Finish(argc, argv,
+                            "text_generation_scheduler_scenario_test",
+                            GUFO_TEXT_SCHEDULER_SCENARIOS);
 }
