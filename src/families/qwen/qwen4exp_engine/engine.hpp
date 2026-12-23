@@ -481,7 +481,12 @@ public:
   [[nodiscard]] NgramTotals NgramRowTotals() const noexcept;
 
   /// Compatibility version; bump on payload or inference arithmetic changes.
+#if defined(GUFO_QWEN4_KV8)
+  // "KV8", revision 1. Also partitions disk and live adapter identities.
+  static constexpr std::uint32_t kSnapshotPayloadVersion = 0x4b563801U;
+#else
   static constexpr std::uint32_t kSnapshotPayloadVersion = 21;
+#endif
   /// Bytes a snapshot of the current context occupies.
   [[nodiscard]] std::uint64_t SnapshotBytes() const;
   [[nodiscard]] std::uint64_t PrefillCheckpointBytes(

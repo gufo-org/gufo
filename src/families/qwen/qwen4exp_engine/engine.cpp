@@ -4,6 +4,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <gufo/ext/experimental/device_lora.hpp>
 #include <gufo/ext/host.hpp>
@@ -115,6 +116,20 @@ std::shared_ptr<Model> Model::Load(
     AssignError(error_msg, "qwen4exp model traits and operators are required");
     return nullptr;
   }
+#if defined(GUFO_QWEN4_KV8)
+  if (options.traits->geometry() != kQwen4_35B_A3BGeometry || stages ||
+      weights || options.tp_communicator ||
+      !options.dflash_model_path.empty()) {
+    AssignError(error_msg,
+                "KV8 requires built-in single-device Qwen4-35B-A3B "
+                "GGUF with optional MTP, not DFlash2");
+    return nullptr;
+  }
+  if (options.rope_scaling && options.rope_scaling->Enabled()) {
+    AssignError(error_msg, "KV8 does not support YaRN");
+    return nullptr;
+  }
+#endif
   std::shared_ptr<Model> m(new Model(options));
   if (options.decode_concurrency == 0 || options.decode_concurrency > 8) {
     AssignError(error_msg, "decode concurrency must be between one and eight");
@@ -171,6 +186,12 @@ std::shared_ptr<Model> Model::Load(
       !options.traits->AcceptsWeights(*m->weights_, nullptr, error_msg)) {
     return nullptr;
   }
+#if defined(GUFO_QWEN4_KV8)
+  if (m->weights_->config.rope_scaling.Enabled()) {
+    AssignError(error_msg, "KV8 requires native RoPE weights");
+    return nullptr;
+  }
+#endif
   if (options.rope_scaling.has_value()) {
     if (!ValidateRopeScaling(*options.rope_scaling,
                              m->weights_->config.context_length, error_msg)) {
@@ -363,6 +384,12 @@ std::shared_ptr<Model> Model::Load(
   if (!m->executor_) {
     return nullptr;
   }
+#if defined(GUFO_QWEN4_KV8)
+  std::fprintf(stderr,
+               "[Qwen4] KV8 active: int8 + fp16 scale, 34 B/32, "
+               "544 B per K or V row, native RoPE, MTP=%s\n",
+               m->mtp_weights_ ? "on" : "off");
+#endif
   return m;
 }
 

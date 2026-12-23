@@ -199,6 +199,9 @@ bool Session::RestoreSnapshotImpl(std::span<const std::uint8_t> payload,
   std::memcpy(&header, payload.data(), sizeof(header));
   if (header.magic != (lora_identity.empty() ? kSessionSnapshotMagic
                                              : kLoraSnapshotMagic) ||
+#if defined(GUFO_QWEN4_KV8)
+      header.yarn_factor != 1.0F ||
+#endif
       header.version != kSnapshotPayloadVersion) {
     AssignError(error_msg, "session snapshot format is not supported");
     return false;

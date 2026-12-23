@@ -1,6 +1,10 @@
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels_common.hip.hpp"
 
+#if defined(GUFO_QWEN4_KV8)
+#include "src/families/qwen/qwen4exp_engine/rocm/kv8_device.hpp"
+#endif
+
 // qwen4exp kernels: q/gate unpacking, RoPE, KV stores, indexer key pooling,
 // selection compaction, and full attention (WMMA); block selection is in
 // kernels_select.hip.cpp. They follow the layouts and
@@ -118,8 +122,13 @@ __global__ void PrepareAttentionKernel(
         gate[std::size_t(t) * width + head * d + tid] =
             row[head * 2 * d + d + tid];
       else
+#if defined(GUFO_QWEN4_KV8)
+        Kv8Write(v_cache, std::size_t(pos) * kv_width + head * d + tid,
+                 row[2 * width + kv_width + head * d + tid]);
+#else
         v_cache[std::size_t(pos) * kv_width + head * d + tid] =
             __float2half(row[2 * width + kv_width + head * d + tid]);
+#endif
     }
   }
   __syncthreads();
@@ -150,20 +159,44 @@ __global__ void PrepareAttentionKernel(
         q[std::size_t(t) * width + head * d + tid] = lo;
         q[std::size_t(t) * width + head * d + tid + half] = hi;
       } else {
+#if defined(GUFO_QWEN4_KV8)
+        // Each pair has one owner. Reassemble full waves even when the
+        // rotary split falls inside a quantization group.
+        norm[j][tid] = lo;
+        norm[j][tid + half] = hi;
+#else
         k_cache[std::size_t(pos) * kv_width + head * d + tid] =
             __float2half(lo);
         k_cache[std::size_t(pos) * kv_width + head * d + tid + half] =
             __float2half(hi);
+#endif
       }
     }
     if (tid >= rotary && tid < d) {
       if (query)
         q[std::size_t(t) * width + head * d + tid] = norm[j][tid];
+#if defined(GUFO_QWEN4_KV8)
+      // Non-rotary K channels already reside in norm.
+#else
       else
         k_cache[std::size_t(pos) * kv_width + head * d + tid] =
             __float2half(norm[j][tid]);
+#endif
     }
   }
+#if defined(GUFO_QWEN4_KV8)
+  if (first + live > heads) {
+    __syncthreads();
+#pragma unroll
+    for (std::uint32_t j = 0; j < kHeadsPerBlock; ++j) {
+      if (j < live && first + j >= heads && tid < d) {
+        const auto head = first + j - heads;
+        Kv8Write(k_cache, std::size_t(pos) * kv_width + head * d + tid,
+                 norm[j][tid]);
+      }
+    }
+  }
+#endif
 }
 
 template<bool kYarn, bool kRows = false>
@@ -209,8 +242,13 @@ __global__ void StoreKvKernel(const float* src, __half* cache,
                               const std::uint32_t* start_pos) {
   const std::uint32_t t = blockIdx.x;
   for (std::uint32_t i = threadIdx.x; i < row_dim; i += blockDim.x) {
+#if defined(GUFO_QWEN4_KV8)
+    Kv8Write(cache, std::size_t(*start_pos + t) * row_dim + i,
+             src[std::size_t(t) * row_dim + i]);
+#else
     cache[static_cast<std::size_t>(*start_pos + t) * row_dim + i] =
         __float2half(src[static_cast<std::size_t>(t) * row_dim + i]);
+#endif
   }
 }
 
@@ -309,6 +347,12 @@ __global__ void RerotateKeysKernel(
     std::uint32_t row_width, std::uint32_t head_dim, std::uint32_t rotary,
     std::uint32_t pos_stride, float theta, const qwen::vision::DeviceRope* rope,
     [[maybe_unused]] YarnRope from, [[maybe_unused]] YarnRope to) {
+#if defined(GUFO_QWEN4_KV8)
+  // Dynamic YaRN is disabled by the host. Never treat packed trunk/MTP
+  // keys as FP16 if invoked accidentally; pooled index keys remain FP16.
+  if (pos_stride == 1)
+    __builtin_trap();
+#endif
   const std::uint32_t r = blockIdx.x, h = blockIdx.y, p = threadIdx.x;
   const std::uint32_t half = rotary / 2;
   const float base =
@@ -438,18 +482,33 @@ __global__ void AttentionKernel(
   // context row (eight dims per lane); the partials are summed at the end.
   float acc[kGroup][8] = {};
   const std::size_t kv_stride = static_cast<std::size_t>(kv_heads) * d;
+#if defined(GUFO_QWEN4_KV8)
+  // Keep the batch compressed until each row is consumed. Four lanes
+  // share a group; fold head and lane into a byte offset once per block.
+  using Kv8Bytes = signed char __attribute__((ext_vector_type(8)));
+  struct AttentionRow {
+    Kv8Bytes values;
+    _Float16 scale;
+  };
+  const std::size_t row_bytes = (kv_stride / 32) * 34;
+  const std::size_t group = ((kvh * d + lane * 8) / 32) * 34;
+  const auto* k_head = reinterpret_cast<const signed char*>(k_cache) + group;
+  const auto* v_head = reinterpret_cast<const signed char*>(v_cache) + group;
+#else
+  using AttentionRow = uint4;
   const __half* k_head = k_cache + kvh * d;
   const __half* v_head = v_cache + kvh * d;
+#endif
 
-  // Rows are read eight contiguous halves per lane, one 16-byte load, so a
-  // wave reads a whole 256-wide row at once. A wave issues the rows of
+  // Each lane reads eight channels; a wave covers one 256-wide row.
+  // A wave issues the rows of
   // `kBatch` consecutive keys of its 32 before using any, so their loads
   // overlap instead of each waiting out its own latency. Empty lanes read
   // the last key's row and are never used; a batch with no key at all is
   // skipped (returns false).
   constexpr std::uint32_t kBatch = 8;
-  const auto load_batch = [&](const __half* head, std::uint32_t base,
-                              uint4* rows) {
+  const auto load_batch = [&](decltype(k_head) head, std::uint32_t base,
+                              AttentionRow* rows) {
     bool any = false;
 #pragma unroll
     for (std::uint32_t b = 0; b < kBatch; ++b) {
@@ -461,11 +520,29 @@ __global__ void AttentionKernel(
 #pragma unroll
     for (std::uint32_t b = 0; b < kBatch; ++b) {
       const std::uint32_t j = min(keys[base + b], n_kv - 1);
+#if defined(GUFO_QWEN4_KV8)
+      const auto* block = head + j * row_bytes;
+      // A 34-byte stride guarantees only two-byte alignment, not eight.
+      __builtin_memcpy(&rows[b].values, block + (lane % 4) * 8, 8);
+      __builtin_memcpy(&rows[b].scale, block + 32, 2);
+#else
       rows[b] = *reinterpret_cast<const uint4*>(
           head + (static_cast<std::size_t>(j) * kv_stride) + (lane * 8));
+#endif
     }
     return true;
   };
+#if defined(GUFO_QWEN4_KV8)
+  const auto unpack8 = [](const AttentionRow& packed, float* out8) {
+    using Half8 = _Float16 __attribute__((ext_vector_type(8)));
+    const Half8 h =
+        __builtin_convertvector(packed.values, Half8) * packed.scale;
+#pragma unroll
+    for (std::uint32_t j = 0; j < 8; ++j) {
+      out8[j] = static_cast<float>(h[j]);
+    }
+  };
+#else
   const auto unpack8 = [](const uint4& packed, float* out8) {
     const auto* h2 = reinterpret_cast<const __half2*>(&packed);
 #pragma unroll
@@ -475,6 +552,7 @@ __global__ void AttentionKernel(
       out8[2 * j + 1] = f.y;
     }
   };
+#endif
 
   // One tile: lane i holds key position keys[i] (n_kv marks an empty lane).
   // Scores: wave w takes keys 32w..32w+31, a wave-wide dot product per key.
@@ -547,7 +625,7 @@ __global__ void AttentionKernel(
     for (std::uint32_t g = 0; g < kGroup; ++g)
       s_mine[g] = -INFINITY;
     for (std::uint32_t k0 = 0; k0 < 32; k0 += kBatch) {
-      uint4 rows[kBatch];
+      AttentionRow rows[kBatch];
       if (!load_batch(k_head, (wave * 32) + k0, rows)) {
         continue;
       }
@@ -603,7 +681,7 @@ __global__ void AttentionKernel(
     }
     __syncthreads();
     for (std::uint32_t k0 = 0; k0 < 32; k0 += kBatch) {
-      uint4 rows[kBatch];
+      AttentionRow rows[kBatch];
       if (!load_batch(v_head, (wave * 32) + k0, rows)) {
         continue;
       }
@@ -1265,22 +1343,53 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
   static_assert(kKRegs * 256 == kKeys * (kHeadDim / 8), "K stages evenly");
   const std::uint32_t v_key = lane % kKeys;
   const std::uint32_t v_slice = (tid / kKeys) * (kVRegs * 8);
+#if defined(GUFO_QWEN4_KV8)
+  // All slices start on an eight-channel boundary and stay within one
+  // group. Only the expanded registers, never packed memory, are uint4.
+  const std::size_t head_offset = static_cast<std::size_t>(kv_head) * kHeadDim;
+  const auto load_kv8 = [](const __half* cache, std::size_t index) {
+    using Bytes8 = signed char __attribute__((ext_vector_type(8)));
+    using Half8 = _Float16 __attribute__((ext_vector_type(8)));
+    const auto* block =
+        reinterpret_cast<const signed char*>(cache) + (index / 32) * 34;
+    Bytes8 values;
+    _Float16 scale;
+    __builtin_memcpy(&values, block + index % 32, 8);
+    __builtin_memcpy(&scale, block + 32, 2);
+    const Half8 h = __builtin_convertvector(values, Half8) * scale;
+    uint4 result;
+    __builtin_memcpy(&result, &h, sizeof(h));
+    return result;
+  };
+#else
   const auto* v_base =
       v_cache + (static_cast<std::size_t>(kv_head) * kHeadDim) + v_slice;
   const auto* k_base = k_cache + (static_cast<std::size_t>(kv_head) * kHeadDim);
+#endif
 
   const auto load_v = [&](const Tile& tile, uint4* dst) {
     const std::uint32_t key_position = tile_key(tile, v_key);
     const bool live = key_position < context_end;
+#if defined(GUFO_QWEN4_KV8)
+    const std::size_t offset =
+        head_offset + v_slice +
+        static_cast<std::size_t>(key_position) * kKvWidth;
+#else
     const auto* src =
         v_base + (static_cast<std::size_t>(live ? key_position : 0) * kKvWidth);
+#endif
 #pragma unroll
     for (std::uint32_t j = 0; j < kVRegs; ++j) {
+#if defined(GUFO_QWEN4_KV8)
+      dst[j] =
+          live ? load_kv8(v_cache, offset + j * 8) : make_uint4(0u, 0u, 0u, 0u);
+#else
       dst[j] = live ? *reinterpret_cast<const uint4*>(src + (j * 8))
                     : make_uint4(0u, 0u, 0u, 0u);
+#endif
     }
   };
-  // Coalesced: a wave reads one key row's 512 contiguous bytes.
+  // Coalesced: a wave reads one contiguous key row.
   const auto load_k = [&](const Tile& tile, uint4* dst) {
 #pragma unroll
     for (std::uint32_t n = 0; n < kKRegs; ++n) {
@@ -1288,11 +1397,17 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
       const std::uint32_t key_position = tile_key(tile, idx / (kHeadDim / 8));
       const std::uint32_t d8 = (idx % (kHeadDim / 8)) * 8;
       const bool live = key_position < context_end;
+#if defined(GUFO_QWEN4_KV8)
+      const std::size_t offset =
+          head_offset + d8 + static_cast<std::size_t>(key_position) * kKvWidth;
+      dst[n] = live ? load_kv8(k_cache, offset) : make_uint4(0u, 0u, 0u, 0u);
+#else
       dst[n] =
           live ? *reinterpret_cast<const uint4*>(
                      k_base +
                      (static_cast<std::size_t>(key_position) * kKvWidth) + d8)
                : make_uint4(0u, 0u, 0u, 0u);
+#endif
     }
   };
 

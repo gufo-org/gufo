@@ -1,6 +1,7 @@
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 
 #include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/kv8_layout.hpp"
 #include "src/platform/os/module.hpp"
 #include "src/runtime/hip/arch.hpp"
 
@@ -641,6 +642,20 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
     AssignError(error_msg, "executor needs an operator table");
     return nullptr;
   }
+#if defined(GUFO_QWEN4_KV8)
+  // Snapshots describe trunk and draft with a single logical KV width.
+  const auto& trunk = model.trunk_heads();
+  const auto& draft = model.draft_heads();
+  if (trunk.attn_dim % 32 || draft.attn_dim % 32 ||
+      trunk.AttentionKvDim() != draft.AttentionKvDim()) {
+    AssignError(error_msg, "KV8 requires aligned heads and equal KV widths");
+    return nullptr;
+  }
+  if (model.config().rope_scaling.Enabled()) {
+    AssignError(error_msg, "KV8 does not support YaRN key re-rotation");
+    return nullptr;
+  }
+#endif
   if (model.tp_world_size() > 1 &&
       (!options.all_reduce || !options.start_reduce || !options.finish_reduce ||
        !options.reduce_status)) {
@@ -1994,7 +2009,7 @@ Executor::SessionStateLayout Executor::DeclareSessionState(
   const MixerHeads& heads = model_->trunk_heads();
   SessionStateLayout layout(kKvTileRows);
   auto& state = layout.state;
-  const std::size_t kv_row = heads.AttentionKvDim() * sizeof(__half);
+  const std::size_t kv_row = KvCacheRowBytes(heads.AttentionKvDim());
   const std::size_t index_bytes =
       std::size_t{IndexerCapacity(c, options_.max_batch, max_context)} *
       c.indexer_head_dim * sizeof(float);
@@ -2050,7 +2065,7 @@ Executor::SessionStateLayout Executor::DeclareSessionState(
         std::size_t{std::max(options_.max_speculative, max_copy_rows())} *
         c.HcDim() * sizeof(float));
     layout.mtp =
-        attention(model_->draft_heads().AttentionKvDim() * sizeof(__half));
+        attention(KvCacheRowBytes(model_->draft_heads().AttentionKvDim()));
     layout.mtp_h = state.Fixed(std::size_t{c.HcDim()} * sizeof(float));
     if (!model_->draft_output().empty()) {
       layout.mtp_draft_rows = state.Fixed(

@@ -33,6 +33,12 @@ ContinuationLayout::ContinuationLayout(const Config& c, bool mtp,
       c.ssm_num_k_heads % trunk_shards || c.ssm_num_v_heads % trunk_shards ||
       c.num_kv_heads % trunk_shards)
     throw std::invalid_argument("invalid qwen4exp continuation geometry");
+#if defined(GUFO_QWEN4_KV8)
+  if (trunk_shards != 1 || draft_window_bytes || c.rope_scaling.Enabled() ||
+      c.MatchGeometry() != kQwen4_35B_A3BGeometry || c.num_kv_heads != 2 ||
+      c.head_dim != 256)
+    throw std::invalid_argument("unsupported KV8 continuation geometry");
+#endif
   // This rank's trunk heads, as the device model keeps them.
   const std::size_t key_dim =
       std::size_t{c.ssm_num_k_heads / trunk_shards} * c.ssm_head_dim;
@@ -40,6 +46,13 @@ ContinuationLayout::ContinuationLayout(const Config& c, bool mtp,
   const std::size_t conv_channels = 2 * key_dim + value_heads * c.ssm_head_dim;
   const std::size_t kv_dim =
       std::size_t{c.num_kv_heads / trunk_shards} * c.head_dim;
+  const auto kv_bytes = [](std::size_t values) {
+#if defined(GUFO_QWEN4_KV8)
+    return values / 32 * 34;
+#else
+    return values * 2;
+#endif
+  };
   // Every pass pools the indexer blocks it completes, so a frontier keeps at
   // most one incomplete block of raw keys.
   raw_capacity_ = std::min(context, std::max(ratio_ - 1, 1U));
@@ -67,8 +80,8 @@ ContinuationLayout::ContinuationLayout(const Config& c, bool mtp,
       add(ContinuationPart::kRecurrent, 0,
           value_heads * c.ssm_head_dim * c.ssm_head_dim * sizeof(float), layer);
     } else {
-      add(ContinuationPart::kKey, kv_dim * 2, 0, layer);
-      add(ContinuationPart::kValue, kv_dim * 2, 0, layer);
+      add(ContinuationPart::kKey, kv_bytes(kv_dim), 0, layer);
+      add(ContinuationPart::kValue, kv_bytes(kv_dim), 0, layer);
       add(ContinuationPart::kPooledKeys, std::size_t{c.indexer_head_dim} * 2, 0,
           layer);
       add(ContinuationPart::kRawKeys, 0,
@@ -80,8 +93,8 @@ ContinuationLayout::ContinuationLayout(const Config& c, bool mtp,
     add(ContinuationPart::kPleHistory, 0,
         std::size_t{c.PleConvHistory()} * c.HcDim() * sizeof(float));
   if (mtp) {
-    add(ContinuationPart::kDraftKey, std::size_t{c.AttentionKvDim()} * 2, 0);
-    add(ContinuationPart::kDraftValue, std::size_t{c.AttentionKvDim()} * 2, 0);
+    add(ContinuationPart::kDraftKey, kv_bytes(c.AttentionKvDim()), 0);
+    add(ContinuationPart::kDraftValue, kv_bytes(c.AttentionKvDim()), 0);
     add(ContinuationPart::kDraftPooledKeys, std::size_t{c.indexer_head_dim} * 2,
         0);
     add(ContinuationPart::kDraftRawKeys, 0,

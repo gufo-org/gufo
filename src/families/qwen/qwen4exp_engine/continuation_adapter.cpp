@@ -41,8 +41,13 @@ bool Pool(ContinuationPart part) {
   return part == ContinuationPart::kPooledKeys ||
          part == ContinuationPart::kDraftPooledKeys;
 }
+#if defined(GUFO_QWEN4_KV8)
+constexpr std::uint32_t kMetadataVersion = Session::kSnapshotPayloadVersion;
+#else
+constexpr std::uint32_t kMetadataVersion = 2;
+#endif
 struct Metadata {
-  std::uint32_t version{2};
+  std::uint32_t version{kMetadataVersion};
   std::uint32_t target{}, draft{}, blocks{}, draft_blocks{}, hidden_base{};
   std::uint32_t residual_valid{}, image_bytes{};
   NgramHistory ngram;
@@ -269,7 +274,8 @@ ContinuationAdapter::ContinuationAdapter(std::shared_ptr<Model> model,
     for (unsigned i = 0; i < 4; ++i)
       identity_.push_back(static_cast<std::uint8_t>(value >> (8 * i)));
   };
-  put(2);  // Private components attest the target checkpoint boundary.
+  // Private components attest the target checkpoint boundary.
+  put(kMetadataVersion);
   put(Session::kSnapshotPayloadVersion);
   put(context);
   // (a DFlash2 session's components are the autoregressive ones and its
@@ -911,6 +917,10 @@ cache::Completion ContinuationAdapter::CopyRowsOut(const cache::Slot& slot,
   const auto row = component.descriptor.row_bytes;
   if (!row || first > end || end > rows || bytes.size() != (end - first) * row)
     throw std::invalid_argument("invalid qwen4exp row capture");
+#if defined(GUFO_QWEN4_KV8)
+  if (RotatedKeys(component.part) && native.yarn_factor_ != 1.0F)
+    throw std::logic_error("KV8 cannot re-rotate cached keys");
+#endif
   auto* source =
       bytes.empty()
           ? nullptr
@@ -1063,7 +1073,8 @@ bool ContinuationAdapter::Validate(
   auto& session = *state.session;
   auto& native = *session.session_;
   auto policy = session.draft_length_;
-  if (metadata.version != 2 || metadata.hidden_base > metadata.target ||
+  if (metadata.version != kMetadataVersion ||
+      metadata.hidden_base > metadata.target ||
       metadata.target - metadata.hidden_base >
           model_->executor_->max_speculative() ||
       metadata.residual_valid > 1 ||
