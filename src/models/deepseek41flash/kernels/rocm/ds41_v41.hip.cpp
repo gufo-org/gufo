@@ -2527,11 +2527,18 @@ __device__ __forceinline__ float dpp_f32(float v) {
   return __int_as_float(__builtin_amdgcn_update_dpp(0, __float_as_int(v), kCtrl,
                                                     0xf, 0xf, false));
 }
+/* One instruction a step: through fmaxf each step also copied its permuted
+ * operand and quieted both. Every lane must be active. */
 __device__ __forceinline__ float max16(float v) {
-  v = fmaxf(v, dpp_f32<0xb1>(v));
-  v = fmaxf(v, dpp_f32<0x4e>(v));
-  v = fmaxf(v, dpp_f32<0x141>(v));
-  return fmaxf(v, dpp_f32<0x140>(v));
+  asm("v_max_f32_dpp %0, %0, %0 quad_perm:[1,0,3,2] row_mask:0xf bank_mask:0xf"
+      : "+v"(v));
+  asm("v_max_f32_dpp %0, %0, %0 quad_perm:[2,3,0,1] row_mask:0xf bank_mask:0xf"
+      : "+v"(v));
+  asm("v_max_f32_dpp %0, %0, %0 row_half_mirror row_mask:0xf bank_mask:0xf"
+      : "+v"(v));
+  asm("v_max_f32_dpp %0, %0, %0 row_mirror row_mask:0xf bank_mask:0xf"
+      : "+v"(v));
+  return v;
 }
 
 constexpr uint32_t kAttnRope = 64;  // the fused rotations' rope_dim
@@ -2539,28 +2546,52 @@ constexpr uint32_t kAttnRows = 16;
 constexpr uint32_t kAttnMaxTopk = 512;       // attention_f16_kernel's k
 constexpr uint32_t kAttnRowPitch = 512 + 8;  // halves per staged KV row
 constexpr uint32_t kAttnProbPitch = 16 + 8;  // halves per probability row
-typedef _Float16 attn_half16 __attribute__((ext_vector_type(16)));
 typedef _Float16 attn_half2 __attribute__((ext_vector_type(2)));
 typedef float attn_float8 __attribute__((ext_vector_type(8)));
+/* A lane's 16 FP16 values of a matrix-core operand, two a word: as words,
+ * packing two rows' values takes one permute (as halves, real-true16 moved
+ * each value through its own register half). */
+typedef uint32_t attn_frag __attribute__((ext_vector_type(8)));
 
-__device__ __forceinline__ attn_half16 lds_half16(const _Float16* p) {
+__device__ __forceinline__ attn_float8 attn_wmma(attn_frag a, attn_frag b,
+                                                 attn_float8 c) {
+  typedef _Float16 half16 __attribute__((ext_vector_type(16)));
+  return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(
+      __builtin_bit_cast(half16, a), __builtin_bit_cast(half16, b), c);
+}
+
+/* p (the same for every lane) held in scalar registers, so a load at p[lane
+ * offset] takes no vector arithmetic: the compiler otherwise adds the lane's
+ * offset to the array's base first and each row's offset to that sum. */
+template<typename T>
+using attn_global = const __attribute__((address_space(1))) T;
+template<typename T>
+__device__ __forceinline__ attn_global<T>* uniform_ptr(const T* p) {
+  auto* g = (attn_global<T>*)p;
+  asm("" : "+s"(g));
+  return g;
+}
+
+__device__ __forceinline__ uint32_t attn_pack(float lo, float hi) {
+  return __builtin_bit_cast(uint32_t, attn_half2{static_cast<_Float16>(lo),
+                                                 static_cast<_Float16>(hi)});
+}
+
+__device__ __forceinline__ attn_frag lds_frag(const _Float16* p) {
   const uint4 a = reinterpret_cast<const uint4*>(p)[0],
               b = reinterpret_cast<const uint4*>(p)[1];
-  const uint32_t w[8] = {a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w};
-  return __builtin_bit_cast(attn_half16, w);
+  return attn_frag{a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w};
 }
 
 /* The opposite half-wave's copy of a fragment. Fetch-inactive and
  * bound-control are set so the permute keeps no old destination value (every
  * lane is active here) and needs no register copied for it. */
-__device__ __forceinline__ attn_half16 swap_halves(attn_half16 v) {
-  uint32_t w[8];
-  __builtin_memcpy(w, &v, sizeof(w));
+__device__ __forceinline__ attn_frag swap_halves(attn_frag v) {
 #pragma unroll
   for (int i = 0; i < 8; i++)
-    w[i] = __builtin_amdgcn_permlanex16(w[i], w[i], 0x76543210u, 0xfedcba98u,
+    v[i] = __builtin_amdgcn_permlanex16(v[i], v[i], 0x76543210u, 0xfedcba98u,
                                         true, true);
-  return __builtin_bit_cast(attn_half16, w);
+  return v;
 }
 
 /* A workgroup barrier that waits for the LDS accesses only (__syncthreads
@@ -2611,9 +2642,11 @@ __global__ __launch_bounds__(256)
   const uint32_t n_window = p - lo + 1;
   const uint32_t n_comp = min(k, comp_len(p, ratio));
 
-  __shared__ uint32_t
-      fp4_pairs[256];  // code byte -> its two E2M1 values as FP16
-  __shared__ uint16_t e4m3_half[256];  // scale byte -> FP16
+  /* Code byte -> its two E2M1 values times 2^8 as FP16. An E4M3 scale byte b
+   * read as the FP16 bits b << 7 is the scale times 2^-8 (the exponent biases
+   * differ by 8; subnormals too), and every product is exact, so the scales
+   * need no table. */
+  __shared__ uint32_t fp4_pairs[256];
   /* The token's compressed row indices: a tile's rows then cost no chain
    * of dependent global loads (index, then the row's bytes). */
   __shared__ uint32_t comp_idx[kAttnMaxTopk];
@@ -2623,6 +2656,8 @@ __global__ __launch_bounds__(256)
   __shared__ float part[4][ROWS][HEADS + 1];
   __shared__ float softmax_rescale[HEADS];
   __shared__ float softmax_den[HEADS];
+  /* The last tile in which one of heads 16 hb .. + 15 raised its maximum. */
+  __shared__ int32_t softmax_moved[2];
 
   /* The window's positions lo .. p fill the first window tiles (chunk row
    * pos - pos0 when the position is in this batch, else ring slot
@@ -2633,18 +2668,19 @@ __global__ __launch_bounds__(256)
   const uint32_t window_tiles = (n_window + ROWS - 1) / ROWS;
   const uint32_t tiles = window_tiles + (n_comp + ROWS - 1) / ROWS;
   {
-    const _Float16 lo_value = (_Float16)e2m1_value(tid),
-                   hi_value = (_Float16)e2m1_value(tid >> 4);
+    const _Float16 lo_value = (_Float16)(e2m1_value(tid) * 256.0f),
+                   hi_value = (_Float16)(e2m1_value(tid >> 4) * 256.0f);
     fp4_pairs[tid] = (uint32_t)__builtin_bit_cast(uint16_t, lo_value) |
                      (uint32_t)__builtin_bit_cast(uint16_t, hi_value) << 16;
-    e4m3_half[tid] = __builtin_bit_cast(uint16_t, (_Float16)e4m3_value(tid));
     for (uint32_t i = tid; i < n_comp; i += 256)
       comp_idx[i] = idx[i];
+    if (tid < 2)
+      softmax_moved[tid] = -1;
   }
 
   /* Q fragments (B operand: lane = head, 16 dimensions per step). */
   const uint32_t qk_heads = 16 * (wave % 2), qk_dim = 128 * (wave / 2);
-  attn_half16 qf[8];
+  attn_frag qf[8];
   {
     const uint64_t q_head = (uint64_t)token * heads + head0 + qk_heads + l16;
     const uint8_t* qmix =
@@ -2665,10 +2701,7 @@ __global__ __launch_bounds__(256)
       const uint32_t d0 = qk_dim + 16 * i;
       if constexpr (kQRope) {
         if (d0 < TAIL) {
-          const auto* src =
-              reinterpret_cast<const uint4*>(qmix + (uint64_t)d0 * 2);
-          reinterpret_cast<uint4*>(&qf[i])[0] = src[0];
-          reinterpret_cast<uint4*>(&qf[i])[1] = src[1];
+          qf[i] = lds_frag(reinterpret_cast<const _Float16*>(qmix) + d0);
           continue;
         }
       }
@@ -2696,8 +2729,8 @@ __global__ __launch_bounds__(256)
         }
       }
 #pragma unroll
-      for (uint32_t j = 0; j < 16; j++)
-        qf[i][j] = (_Float16)v[j];
+      for (uint32_t j = 0; j < 8; j++)
+        qf[i][j] = attn_pack(v[2 * j], v[2 * j + 1]);
     }
   }
   /* Softmax state of the heads this half-wave owns (4 wave + 2 jj + h). */
@@ -2716,57 +2749,63 @@ __global__ __launch_bounds__(256)
   __syncthreads();
 
   /* Staging: two floats of window rows, (code byte, scale byte) of
-   * compressed rows. */
+   * compressed rows. A window row's address is the same for every lane, so
+   * it is scalar arithmetic. The compressed rows' stay 32-bit vector offsets
+   * from the uniform bases (a context's rows stay far below 4 GiB): reading
+   * their indices into scalar registers was 15% slower. */
   uint2 raw[ROWS];
   const auto fetch = [&](uint32_t tile) {
     if (tile < window_tiles) {
 #pragma unroll
       for (uint32_t r = 0; r < ROWS; r++) {
         const uint32_t pos = lo + min(tile * ROWS + r, n_window - 1);
-        const float* base = pos < pos0 ? ring : chunk;
-        const uint32_t at =
-            (pos < pos0 ? pos & (window - 1) : pos - pos0) * DIM + 2 * tid;
-        raw[r] = *reinterpret_cast<const uint2*>(base + at);
+        const auto at = (int32_t)(pos - pos0);
+        const float* row = at < 0 ? ring + (uint64_t)(pos & (window - 1)) * DIM
+                                  : chunk + (uint64_t)(uint32_t)at * DIM;
+        const uint64_t pair =
+            uniform_ptr(reinterpret_cast<const uint64_t*>(row))[tid];
+        raw[r] = make_uint2((uint32_t)pair, (uint32_t)(pair >> 32));
       }
     } else {
       const uint32_t c0 = (tile - window_tiles) * ROWS;
 #pragma unroll
       for (uint32_t r = 0; r < ROWS; r++) {
-        /* 32-bit offsets from the uniform bases (a context's rows stay far
-         * below 4 GiB). */
         const uint32_t row = comp_idx[min(c0 + r, n_comp - 1)];
         raw[r] = make_uint2(comp.codes[row * (DIM / 2) + tid],
                             comp.scales[row * (DIM / 16) + tid / 8]);
       }
     }
   };
-  /* The tile's columns 2 t (even) and 2 t + 1 (odd) as B operands. */
-  attn_half16 col_even, col_odd;
-  const auto put = [&](uint32_t r, uint32_t pair) {
-    const attn_half2 v = __builtin_bit_cast(attn_half2, pair);
-    col_even[r] = v.x;
-    col_odd[r] = v.y;
-    *reinterpret_cast<uint32_t*>(&kv_row[r * kAttnRowPitch + 2 * tid]) = pair;
+  /* The tile's columns 2 t (even) and 2 t + 1 (odd) as B operands, and its
+   * rows' values of both in LDS. */
+  attn_frag col_even, col_odd;
+  const auto put = [&](uint32_t r, uint32_t pair0, uint32_t pair1) {
+    col_even[r / 2] = __builtin_amdgcn_perm(pair1, pair0, 0x05040100u);
+    col_odd[r / 2] = __builtin_amdgcn_perm(pair1, pair0, 0x07060302u);
+    auto* at = reinterpret_cast<uint32_t*>(&kv_row[2 * tid]);
+    at[r * (kAttnRowPitch / 2)] = pair0;
+    at[(r + 1) * (kAttnRowPitch / 2)] = pair1;
   };
   /* One branch per tile, not per row. */
   const auto store = [&](uint32_t tile) {
     if (tile < window_tiles) {
+      const auto pair = [&](uint32_t r) {
+        return attn_pack(__uint_as_float(raw[r].x), __uint_as_float(raw[r].y));
+      };
 #pragma unroll
-      for (uint32_t r = 0; r < ROWS; r++) {
-        const _Float16 a = (_Float16)__uint_as_float(raw[r].x),
-                       b = (_Float16)__uint_as_float(raw[r].y);
-        put(r, (uint32_t)__builtin_bit_cast(uint16_t, a) |
-                   (uint32_t)__builtin_bit_cast(uint16_t, b) << 16);
-      }
+      for (uint32_t r = 0; r < ROWS; r += 2)
+        put(r, pair(r), pair(r + 1));
     } else {
+      const auto pair = [&](uint32_t r) {
+        const _Float16 sc =
+            __builtin_bit_cast(_Float16, (uint16_t)(raw[r].y << 7));
+        return __builtin_bit_cast(
+            uint32_t, __builtin_bit_cast(attn_half2, fp4_pairs[raw[r].x]) *
+                          attn_half2{sc, sc});
+      };
 #pragma unroll
-      for (uint32_t r = 0; r < ROWS; r++) {
-        const _Float16 sc = __builtin_bit_cast(_Float16, e4m3_half[raw[r].y]);
-        const attn_half2 v =
-            __builtin_bit_cast(attn_half2, fp4_pairs[raw[r].x]) *
-            attn_half2{sc, sc};
-        put(r, __builtin_bit_cast(uint32_t, v));
-      }
+      for (uint32_t r = 0; r < ROWS; r += 2)
+        put(r, pair(r), pair(r + 1));
     }
   };
 
@@ -2789,9 +2828,8 @@ __global__ __launch_bounds__(256)
       attn_float8 s = attn_float8{};
 #pragma unroll
       for (uint32_t i = 0; i < 8; i++)
-        s = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(
-            lds_half16(&kv_row[l16 * kAttnRowPitch + qk_dim + 16 * i]), qf[i],
-            s);
+        s = attn_wmma(lds_frag(&kv_row[l16 * kAttnRowPitch + qk_dim + 16 * i]),
+                      qf[i], s);
       /* Accumulator element e of a lane is (row 2 e + lane / 16, head lane %
        * 16). */
 #pragma unroll
@@ -2823,33 +2861,38 @@ __global__ __launch_bounds__(256)
 #pragma clang fp reassociate(off) contract(off)
         soft_den[jj] = __builtin_fmaf(soft_den[jj], factor, last) + part_sum;
       }
-      soft_max[jj] = m_new;
-      if (l16 == 0)
+      if (l16 == 0) {
         softmax_rescale[head] = factor;
+        if (m_new != soft_max[jj])
+          softmax_moved[head / 16] = tile;
+      }
+      soft_max[jj] = m_new;
       probs[head * kAttnProbPitch + l16] = (_Float16)e;
     }
     lds_barrier();
 
     /* Output: probabilities (A operand: lane = head) by the staged columns. */
     {
-      const attn_half16 cols[4] = {col_even, col_odd, swap_halves(col_even),
-                                   swap_halves(col_odd)};
+      const attn_frag cols[4] = {col_even, col_odd, swap_halves(col_even),
+                                 swap_halves(col_odd)};
 #pragma unroll
       for (uint32_t hb = 0; hb < 2; hb++) {
-        const attn_half16 pa =
-            lds_half16(&probs[(16 * hb + l16) * kAttnProbPitch]);
-        float factor[8];
-#pragma unroll
-        for (uint32_t e = 0; e < 8; e++)
-          factor[e] = softmax_rescale[16 * hb + 2 * e + h];
-#pragma unroll
-        for (uint32_t c = 0; c < 4; c++) {
+        const attn_frag pa = lds_frag(&probs[(16 * hb + l16) * kAttnProbPitch]);
+        /* With every maximum unchanged the factors are all 1. */
+        if (softmax_moved[hb] == tile) {
+          float factor[8];
 #pragma unroll
           for (uint32_t e = 0; e < 8; e++)
-            acc[4 * hb + c][e] *= factor[e];
-          acc[4 * hb + c] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(
-              pa, cols[c], acc[4 * hb + c]);
+            factor[e] = softmax_rescale[16 * hb + 2 * e + h];
+#pragma unroll
+          for (uint32_t c = 0; c < 4; c++)
+#pragma unroll
+            for (uint32_t e = 0; e < 8; e++)
+              acc[4 * hb + c][e] *= factor[e];
         }
+#pragma unroll
+        for (uint32_t c = 0; c < 4; c++)
+          acc[4 * hb + c] = attn_wmma(pa, cols[c], acc[4 * hb + c]);
       }
     }
     /* The next store overwrites kv_row and the next softmax probs. */
