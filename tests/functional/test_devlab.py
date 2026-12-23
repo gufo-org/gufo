@@ -244,6 +244,14 @@ class PlanTest(unittest.TestCase):
                 with self.subTest(path=path):
                     self.assertNotIn('hosted-only', self.plan(path)['paths'][0]['rules'])
 
+    def test_harness_modules_are_not_hosted_only(self):
+        # Suites also import modules from tools/, which "hosted-only" takes otherwise.
+        root = devlab_models.HERE.parents[1]
+        for module in run_module.harness_files():
+            path = module.relative_to(root).as_posix()
+            with self.subTest(path=path):
+                self.assertTrue(self.models(path) & self.models('src/runtime/sampling/sampling.cpp'))
+
     def test_category_and_fixture_ownership(self):
         for path, expected in [
             ('src/models/embedding_gemma2/hip/ops.hip', {'embedding-gemma2', 'embedding-gemma2-npu'}),

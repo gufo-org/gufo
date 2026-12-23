@@ -1114,7 +1114,9 @@
       "id": "functional-text",
       "priority": 10,
       "paths": [
-        "tests/functional/**"
+        "tests/functional/**",
+        "tools/gufo/__init__.py",
+        "tools/gufo/control_tokens.py"
       ],
       "owners": [
         "llm"
