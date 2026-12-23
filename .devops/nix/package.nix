@@ -117,6 +117,7 @@ let
   hasExtensionSdk = builtins.pathExists (sourceRoot + "/cmake/GufoExtensionSdk.cmake");
   # Revisions before compressed, DWARF-free device code have no check for it.
   hasDeviceCodeCheck = builtins.pathExists (sourceRoot + "/tools/ci/check-device-code.py");
+  hasReleaseBuildCheck = builtins.pathExists (sourceRoot + "/tools/ci/check-release-build.py");
   # The check and the bundle reader it imports; the production source has no tools.
   deviceCodeCheck = lib.cleanSourceWith {
     src = sourceRoot + "/tools/ci";
@@ -338,6 +339,9 @@ stdenv.mkDerivation ({
     # Shipped GPU code: compressed offload bundles, no DWARF.
     python3 ${deviceCodeCheck}/check-device-code.py $out \
       --bundler ${rocmPackages.llvm.clang}/bin/clang-offload-bundler
+  '' + lib.optionalString (releaseVersion != null && !checked && hasReleaseBuildCheck) ''
+    # Shipped programs: no assertions or debug checks.
+    python3 ${sourceRoot + "/tools/ci/check-release-build.py"} $out/bin
   '' + lib.optionalString (loomRuntime != null) ''
     # The package carries its own libloom_text_embed (see postFixup); the
     # extension SDK, which pins the build inputs, may name the Loom runtime.
