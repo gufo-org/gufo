@@ -1234,7 +1234,7 @@ bool Executor::CarveRowScratch(
                       bytes(T * hc_dim * sizeof(std::uint16_t)))
                 : nullptr;
   s.xn = f32(T * hc_dim);
-  s.xn_half = static_cast<__half*>(bytes(T * hc_dim * sizeof(__half)));
+  s.xn_half = static_cast<__half*>(bytes(T * XnHalfStride() * sizeof(__half)));
   s.xn_q8t = bytes(Q8TiledBytes(T, hc_dim));
   s.lo = f32(T * c.hc_low_rank);
   s.mixed = f32(T * hidden);

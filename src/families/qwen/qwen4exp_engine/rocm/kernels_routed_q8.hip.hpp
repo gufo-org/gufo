@@ -228,9 +228,13 @@ __launch_bounds__(256) __global__
     const int t = t_local + flat / kRows;
     const int r = r_block + flat % kRows;
     if (t < bucket_rows && r < m_i) {
-      const std::int32_t dst = rows_out[bucket_begin + t];
+      const std::int32_t dst =
+          rows_out != nullptr ? rows_out[bucket_begin + t] : 0;
       if (dst >= 0) {
-        const auto offset = static_cast<std::size_t>(dst) * m + r;
+        const auto offset = rows_out != nullptr
+                                ? static_cast<std::size_t>(dst) * m + r
+                                : RoutedPanelAt(bucket_begin, bucket_rows,
+                                                t_local, t - t_local, r, m);
         const int src = (flat / kRows) * kPairStride + flat % kRows;
         if (m % 2 == 0 && r + 1 < m_i) {
           *reinterpret_cast<__half2*>(out + offset) =

@@ -1105,6 +1105,20 @@ private:
   [[nodiscard]] std::size_t HalfStride(std::size_t cols) const {
     return cols == config().hidden_size ? cols + kHalfRowPad : cols;
   }
+  /// Halves between the token rows of s_.xn_half: a token's four 4 KiB
+  /// streams would otherwise meet every other token's in the same cache
+  /// channels as the mixer gathers 64 columns of 128 tokens (Qwen4-35B-A3B,
+  /// 8,192 tokens: 1.55 to 1.21 ms).
+  [[nodiscard]] std::size_t XnHalfPad() const {
+    const Config& c = config();
+    return c.hc_count == 4 && c.hidden_size % 128 == 0 &&
+                   c.hidden_size <= kMaxKnownHidden
+               ? 128
+               : 0;
+  }
+  [[nodiscard]] std::size_t XnHalfStride() const {
+    return config().HcDim() + XnHalfPad();
+  }
   /// Reuse or populate the F16 activation staging buffer, its rows
   /// HalfStride(cols) halves apart, or `cols` with `packed`.
   void PrepareHalfInput(const float* x, std::uint32_t rows, std::uint32_t cols,

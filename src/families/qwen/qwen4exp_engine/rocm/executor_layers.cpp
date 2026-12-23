@@ -630,7 +630,7 @@ void Executor::Combine(float* res, const float* gamma, std::uint32_t n_tokens,
             gamma, s_.xn_half, s_.xn_q8t, n_tokens, c.hidden_size, c.hc_count,
             c.rms_eps, stream_, deferred ? s_.block_out : nullptr,
             deferred ? s_.hc_defer_w : nullptr, s_.inject, fused_w, res16,
-            res16_live_, steer)) {
+            res16_live_, steer, XnHalfPad())) {
       inject_fused_ = fused_w;
       if (res16 != nullptr)
         res16_live_ = true;
@@ -661,11 +661,12 @@ void Executor::Combine(float* res, const float* gamma, std::uint32_t n_tokens,
     // The FFN combine that follows rereads this block output (42 MB at
     // 4,096 tokens) instead of this combine writing the residual and the
     // next reading it back (168 MB each).
-    res_deferred_ = HcCombineF16(
-        res, s_.block_out, s_.inject, inject_parts_, gamma, s_.xn_half,
-        s_.xn_q8t, n_tokens, c.hidden_size, c.hc_count, c.rms_eps, stream_,
-        defer_now ? s_.hc_defer_w : nullptr, s_.inject,
-        defer_now ? fused_inject : nullptr, read16 ? s_.res16 : nullptr, steer);
+    res_deferred_ =
+        HcCombineF16(res, s_.block_out, s_.inject, inject_parts_, gamma,
+                     s_.xn_half, s_.xn_q8t, n_tokens, c.hidden_size, c.hc_count,
+                     c.rms_eps, stream_, defer_now ? s_.hc_defer_w : nullptr,
+                     s_.inject, defer_now ? fused_inject : nullptr,
+                     read16 ? s_.res16 : nullptr, steer, XnHalfPad());
     if (res_deferred_)
       inject_fused_ = fused_inject;
     return;
@@ -862,16 +863,16 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
                         static_cast<__half*>(s_.x_half),
                         half_only ? nullptr : s_.x_q8t, inject, n_tokens,
                         c.hidden_size, c.hc_low_rank, stream_,
-                        HalfStride(c.hidden_size))) {
+                        HalfStride(c.hidden_size), XnHalfPad())) {
         AssignError(error_msg, "fused HC projection failed");
         return false;
       }
     } else {
-      HcMixEpilogueVec4F16(s_.xn_half, s_.hc_gate,
-                           fused_inject ? m.inject.f32() : nullptr, mixed,
-                           extras ? static_cast<__half*>(s_.x_half) : nullptr,
-                           extras ? s_.x_q8t : nullptr, inject, n_tokens,
-                           c.hidden_size, stream_, HalfStride(c.hidden_size));
+      HcMixEpilogueVec4F16(
+          s_.xn_half, s_.hc_gate, fused_inject ? m.inject.f32() : nullptr,
+          mixed, extras ? static_cast<__half*>(s_.x_half) : nullptr,
+          extras ? s_.x_q8t : nullptr, inject, n_tokens, c.hidden_size, stream_,
+          HalfStride(c.hidden_size), XnHalfPad());
     }
     if (extras) {
       half_src_ = mixed;
@@ -2598,13 +2599,18 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
         l.ffn_gate_exps.type == GgmlType::kQ8_0   ? WeightType::kQ8_0
         : l.ffn_gate_exps.type == GgmlType::kQ5_K ? WeightType::kQ5_K
                                                   : WeightType::kQ4_K;
+    // The paired rows stay in expert order for the down projection, unless an
+    // adapter reads them by slot or their padded buckets outgrow the scratch.
+    const bool in_place =
+        routed_wide_tiles_ != 0 && !lora && expert_ff % 64 == 0 &&
+        RoutedCompactRows(slots, c.num_experts) <= std::size_t{2} * slots;
     const bool gated_ok =
         routed_wide_tiles_ != 0
-            ? RoutedGatedF16Gemm(l.ffn_gate_exps.data, l.ffn_up_exps.data,
-                                 gate_type, x_half, s_.routed_tiles,
-                                 routed_wide_tiles_, s_.routed_bounds,
-                                 s_.rows_token, s_.rows_slot, up_half,
-                                 expert_ff, c.hidden_size, stream_, x_stride)
+            ? RoutedGatedF16Gemm(
+                  l.ffn_gate_exps.data, l.ffn_up_exps.data, gate_type, x_half,
+                  s_.routed_tiles, routed_wide_tiles_, s_.routed_bounds,
+                  s_.rows_token, in_place ? nullptr : s_.rows_slot, up_half,
+                  expert_ff, c.hidden_size, stream_, x_stride)
             : (RoutedF16Gemm(l.ffn_gate_exps.data, gate_type, x_half,
                              s_.routed_tiles, routed_n_tiles_,
                              routed_tile_rows_, s_.routed_bounds, s_.rows_token,
@@ -2638,7 +2644,7 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
             : q6k_down ? routed_down_tiles_
                        : routed_n_tiles_,
             wide_down || q6k_down ? 128 : routed_tile_rows_, s_.routed_bounds,
-            s_.rows_slot, s_.rows_slot, nullptr, nullptr,
+            in_place ? nullptr : s_.rows_slot, s_.rows_slot, nullptr, nullptr,
             reinterpret_cast<__half*>(s_.down_e), c.hidden_size, expert_ff,
             stream_)) {
       AssignError(error_msg, "routed F16 down GEMM failed");

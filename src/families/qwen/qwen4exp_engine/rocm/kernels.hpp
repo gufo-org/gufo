@@ -158,7 +158,8 @@ void HcMixEpilogueVec4F16(const __half* xn, const float* gate,
                           const float* inject_w, float* mixed,
                           __half* mixed_half, void* mixed_q8, float* inject,
                           std::uint32_t n_tokens, std::uint32_t hidden,
-                          hipStream_t stream, std::size_t half_stride = 0);
+                          hipStream_t stream, std::size_t half_stride = 0,
+                          std::size_t xn_pad = 0);
 
 /// res[t][s][i] += block_out[t][i] * 2*sigmoid(inject[t][s] / streams), and
 /// when `gamma` is non-null also the next mixer's grouped RMSNorm of the
@@ -195,7 +196,9 @@ bool HcCombineQ8_1(float* res, const float* block_out, const float* inject,
 /// The combines above take an optional `steer`: the steering term of the
 /// block output's write, applied to the row as the combine reads it. A
 /// deferring HcCombineF16 also stores the steered row over block_out for
-/// the combine that settles the update.
+/// the combine that settles the update. The F16 combines and the mixers that
+/// read their rows leave `xn_pad` halves after each token's norm row (four
+/// streams of whole 128-wide chunks only).
 bool HcCombineF16(float* res, const float* block_out, const float* inject,
                   std::uint32_t inject_parts, const float* gamma, __half* xn,
                   void* xn_q8, std::uint32_t n_tokens, std::uint32_t hidden,
@@ -203,7 +206,7 @@ bool HcCombineF16(float* res, const float* block_out, const float* inject,
                   float* defer_w = nullptr, float* inject_out = nullptr,
                   const float* inject_w = nullptr,
                   const std::uint16_t* res16 = nullptr,
-                  const hip::SteeringTerm& steer = {});
+                  const hip::SteeringTerm& steer = {}, std::size_t xn_pad = 0);
 /// res16 (BF16 bits of `count` residual values, count % 4 == 0) as F32.
 void ExpandRes16(const std::uint16_t* src, float* dst, std::size_t count,
                  hipStream_t stream);
@@ -234,7 +237,7 @@ bool HcCombineMoeF16(
     const float* prior_out = nullptr, const float* prior_w = nullptr,
     float* inject_out = nullptr, const float* inject_w = nullptr,
     std::uint16_t* res16 = nullptr, bool res16_in = false,
-    const hip::SteeringTerm& steer = {});
+    const hip::SteeringTerm& steer = {}, std::size_t xn_pad = 0);
 
 /// x[i] = silu(x[i] * scale), in place over `count` floats.
 void SiluScale(float* x, float scale, std::size_t count, hipStream_t stream);
@@ -356,7 +359,7 @@ bool HcMixF16Gemm(const void* up, const __half* low_rank, const __half* xn,
                   const float* inject_w, float* mixed, __half* mixed_half,
                   void* mixed_q8, float* inject, std::uint32_t n_tokens,
                   std::uint32_t hidden, std::uint32_t rank, hipStream_t stream,
-                  std::size_t half_stride = 0);
+                  std::size_t half_stride = 0, std::size_t xn_pad = 0);
 /// F16 activation rows [batch][k], Q8_0 weights dequantized to F16 in LDS,
 /// F32 accumulation. out is [batch][m]. Unsupported shapes launch nothing.
 bool UnquantizedF16Gemm(const void* w, const __half* x, float* out,
@@ -450,6 +453,8 @@ void RoutedCompact(const std::int32_t* ids, const std::uint32_t* counts,
 /// bits.
 /// Q4_K and Q5_K need k % 256 == 0, Q5_1 and Q8_0 k % 64 == 0; other types
 /// and tile widths return false. `x_stride` halves separate x's rows (0: k).
+/// 128-row tiles without `rows_in` read the rows RoutedGatedF16Gemm left in
+/// place.
 bool RoutedF16Gemm(const void* w, WeightType type, const __half* x,
                    const std::int32_t* tiles, std::uint32_t n_tiles,
                    std::uint32_t tile_rows, const std::int32_t* pad_bounds,
@@ -462,6 +467,8 @@ bool RoutedF16Gemm(const void* w, WeightType type, const __half* x,
 /// routing layout as RoutedF16Gemm, with 128 token rows per tile. The two
 /// projections share one launch and never materialize the gate output;
 /// every row equals the separate gate and up launches bit for bit.
+/// Without `rows_out` (m % 64 == 0) the rows stay in the buckets' order, each
+/// tile as 64-column panels (RoutedPanelAt), RoutedCompactRows rows in all.
 bool RoutedGatedF16Gemm(const void* gate, const void* up, WeightType type,
                         const __half* x, const std::int32_t* tiles,
                         std::uint32_t n_tiles, const std::int32_t* pad_bounds,

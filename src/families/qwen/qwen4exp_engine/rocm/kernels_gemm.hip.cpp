@@ -624,7 +624,7 @@ __launch_bounds__(256) __global__ void DenseF16GEMMKernel(
     float* conv_out = nullptr, AttentionProjectionOutput attention = {},
     PassCheckpoints checkpoint_rows = {}, std::size_t input_stride = 0,
     std::uint32_t first_row_tile = 0, std::uint32_t conv_channels = 0,
-    std::size_t mixed_stride = 0) {
+    std::size_t mixed_stride = 0, std::size_t xn_pad = 0) {
   static_assert(WM * WN == 8, "256 threads is 8 waves");
   static_assert(BM % (16 * WM) == 0 && BN % (16 * WN) == 0);
   static_assert(!(kBf16 && kHalfWeights));
@@ -1131,8 +1131,8 @@ __launch_bounds__(256) __global__ void DenseF16GEMMKernel(
         return;
 #pragma unroll
       for (unsigned stream = 0; stream < 4; ++stream)
-        raw[stream] = *reinterpret_cast<const uint2*>(xn + token * m +
-                                                      stream * hidden + h);
+        raw[stream] = *reinterpret_cast<const uint2*>(
+            xn + token * (m + xn_pad) + stream * hidden + h);
     };
     uint2 xn_next[4] = {};
     load_xn(0, xn_next);
@@ -1355,12 +1355,12 @@ void LaunchDense(dim3 grid, dim3 block, hipStream_t stream, const void* w,
                  AttentionProjectionOutput attention = {},
                  PassCheckpoints checkpoint_rows = {},
                  std::size_t input_stride = 0, std::uint32_t first_row_tile = 0,
-                 std::uint32_t conv_channels = 0,
-                 std::size_t mixed_stride = 0) {
+                 std::uint32_t conv_channels = 0, std::size_t mixed_stride = 0,
+                 std::size_t xn_pad = 0) {
   hipLaunchKernelGGL(kKernel, grid, block, 0, stream, w, x, y, batch, m, k, xn,
                      mixed_half, mixed_q8, conv_w, conv_out, attention,
                      checkpoint_rows, input_stride, first_row_tile,
-                     conv_channels, mixed_stride);
+                     conv_channels, mixed_stride, xn_pad);
 }
 
 /// Runs `launch.template operator()<kW>()` for the weight rows' storage: 0
@@ -1478,7 +1478,7 @@ bool HcMixF16Gemm(const void* up, const __half* low_rank, const __half* xn,
                   const float* inject_w, float* mixed, __half* mixed_half,
                   void* mixed_q8, float* inject, std::uint32_t n_tokens,
                   std::uint32_t hidden, std::uint32_t rank, hipStream_t stream,
-                  std::size_t half_stride) {
+                  std::size_t half_stride, std::size_t xn_pad) {
   half_stride = half_stride != 0 ? half_stride : hidden;
   if (n_tokens < 96 || hidden == 0 || hidden % 64 != 0 || rank == 0 ||
       rank % 32 != 0 || up == nullptr || low_rank == nullptr || xn == nullptr ||
@@ -1493,18 +1493,21 @@ bool HcMixF16Gemm(const void* up, const __half* low_rank, const __half* xn,
     LaunchDense<DenseKernel<0, 256, 128, 1, 4, 2, 32, true>>(
         grid, dim3(kThreads), stream, up, low_rank, mixed, n_tokens, 4 * hidden,
         rank, xn, mixed_half, mixed_q8, nullptr, nullptr,
-        AttentionProjectionOutput{}, PassCheckpoints{}, 0, 0, 0, half_stride);
+        AttentionProjectionOutput{}, PassCheckpoints{}, 0, 0, 0, half_stride,
+        xn_pad);
   } else {
     LaunchDense<DenseKernel<0, 256, 128, 1, 4, 2, 8, true>>(
         grid, dim3(kThreads), stream, up, low_rank, mixed, n_tokens, 4 * hidden,
         rank, xn, mixed_half, mixed_q8, nullptr, nullptr,
-        AttentionProjectionOutput{}, PassCheckpoints{}, 0, 0, 0, half_stride);
+        AttentionProjectionOutput{}, PassCheckpoints{}, 0, 0, 0, half_stride,
+        xn_pad);
   }
   if (inject_w != nullptr) {
     const dim3 inject_grid(HcInjectPartsVec4(hidden), n_tokens);
     hipLaunchKernelGGL((HcMixEpilogueF16Kernel<false>), inject_grid,
                        dim3(kThreads), 0, stream, xn, nullptr, inject_w,
-                       nullptr, nullptr, nullptr, inject, hidden);
+                       nullptr, nullptr, nullptr, inject, hidden,
+                       std::size_t{0}, xn_pad);
   }
   return true;
 }
