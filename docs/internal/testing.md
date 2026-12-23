@@ -311,6 +311,13 @@ list the changed lines in the pull request. The crate's Rust tests cover the
 result checks, prompt files, launch order, overlapping requests, a panicking
 request and the C ABI.
 
+`decision_scenario_test` does the same for the decision service
+(`src/serving/decision`): `gufo decide`'s calls, each launch, `/v1/systemone`
+over a real connection, requests that overlap and clients that leave. Its golden
+is `tests/serving/decision/decision_scenarios.golden`, with one transcript for
+every backend. Both tests record and compare through
+`tests/support/serve_scenario.hpp`.
+
 `speech_request_test` checks the Rust speech request decoder
 (`src/protocol/speech_request`) through its C++ caller in
 `src/serving/api/audio_tts_api.cpp`, through `POST /v1/audio/speech` and

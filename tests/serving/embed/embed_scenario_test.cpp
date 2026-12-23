@@ -3,17 +3,13 @@
 // providers, and compares the transcript with embed_scenarios.golden. The
 // golden was recorded from the C++ services that the gufo-embed crate
 // replaced. `--record` prints a new one.
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <functional>
 #include <iostream>
 #include <limits>
-#include <map>
 #include <memory>
-#include <regex>
 #include <span>
 #include <sstream>
 #include <stdexcept>
@@ -28,6 +24,7 @@
 #include "src/serving/api/rerank_api.hpp"
 #include "src/serving/embed/cpp/embed_serve_launch.hpp"
 #include "src/serving/launch/serve_launch_context.hpp"
+#include "tests/support/serve_scenario.hpp"
 
 namespace {
 
@@ -42,6 +39,11 @@ using gufo::ext::RerankInput;
 using gufo::ext::RerankRequestOptions;
 using gufo::ext::RerankScores;
 using gufo::ext::RerankStatus;
+using gufo::test::Finish;
+using gufo::test::RecordLog;
+using gufo::test::Section;
+using gufo::test::transcript;
+using gufo::test::Write;
 using Cancel = std::function<bool()>;
 using Type = EmbeddingPart::Type;
 
@@ -53,12 +55,6 @@ constexpr bool kHip = false;
 
 constexpr float kNan = std::numeric_limits<float>::quiet_NaN();
 constexpr float kInf = std::numeric_limits<float>::infinity();
-
-std::ostringstream transcript;
-
-void Section(std::string_view name) {
-  transcript << "=== " << name << " ===\n";
-}
 
 /// Metrics without the samples that depend on the clock.
 std::string Stable(const std::string& metrics) {
@@ -693,32 +689,8 @@ void Serve(std::string_view name, Config config, Launch launch,
   }
   std::cerr.rdbuf(cerr);
   std::clog.rdbuf(clog);
-  std::string log = captured.str();
-  // The clock, this machine's memory and queues, and the scratch directory.
-  log = std::regex_replace(
-      log, std::regex(R"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d )"), "");
-  log =
-      std::regex_replace(log, std::regex(R"((\w+_(?:mib|ms|us))=\d+)"), "$1=N");
-  // Other processes' queues can add a warning.
-  log = std::regex_replace(
-      log, std::regex(R"([^\n]*event=queue_budget_exceeded[^\n]*\n)"), "");
-  log = std::regex_replace(log, std::regex(R"(event=queue_budget[^\n]*)"),
-                           "event=queue_budget ...");
-  // GPU memory fields depend on the build and the driver.
-  log = std::regex_replace(log, std::regex(R"( (?:gpu|gtt)_\w+=N)"), "");
-  std::ranges::replace(log, '\\', '/');
-  const std::string root = base.generic_string();
-  for (auto at = log.find(root); at != std::string::npos; at = log.find(root))
-    log.replace(at, root.size(), "<base>");
-  std::istringstream lines(log);
-  for (std::string line; std::getline(lines, line);)
-    transcript << "  | " << line << '\n';
+  RecordLog(captured.str(), base);
   transcript << "  " << result << '\n' << after;
-}
-
-void Write(const fs::path& path, std::string_view text) {
-  fs::create_directories(path.parent_path());
-  std::ofstream(path, std::ios::binary) << text;
 }
 
 void EmbeddingLaunches(const fs::path& base) {
@@ -840,53 +812,6 @@ void RegisterProviders() {
                                      gufo::ext::RerankRunnerOptions>});
 }
 
-/// The sections of a golden, by name.
-std::map<std::string, std::string> Sections(std::istream& golden) {
-  std::map<std::string, std::string> sections;
-  std::string* current = nullptr;
-  for (std::string line; std::getline(golden, line);) {
-    if (line.ends_with('\r'))
-      line.pop_back();
-    if (line.starts_with("=== "))
-      current = &sections[line];
-    else if (current != nullptr)
-      *current += line + '\n';
-  }
-  return sections;
-}
-
-int Compare(std::istream& golden) {
-  const auto expected = Sections(golden);
-  std::istringstream recorded(transcript.str());
-  int failures = 0;
-  for (const auto& [name, actual] : Sections(recorded)) {
-    const auto found = expected.find(name);
-    if (found == expected.end()) {
-      std::cerr << name << " has no expected transcript\n";
-      ++failures;
-      continue;
-    }
-    std::istringstream want_lines(found->second);
-    std::istringstream got_lines(actual);
-    for (int number = 1;; ++number) {
-      std::string want;
-      std::string got;
-      const bool more_want = static_cast<bool>(std::getline(want_lines, want));
-      const bool more_got = static_cast<bool>(std::getline(got_lines, got));
-      if (!more_want && !more_got)
-        break;
-      if (more_want != more_got || want != got) {
-        std::cerr << name << " differs at line " << number
-                  << "\n  expected: " << (more_want ? want : "<end>")
-                  << "\n  actual:   " << (more_got ? got : "<end>") << '\n';
-        ++failures;
-        break;
-      }
-    }
-  }
-  return failures;
-}
-
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -903,15 +828,5 @@ int main(int argc, char** argv) {
   RerankLaunches(base);
   std::error_code ignored;
   fs::remove_all(base, ignored);
-  if (argc > 1 && std::string_view(argv[1]) == "--record") {
-    std::cout << transcript.str();
-    return 0;
-  }
-  std::ifstream golden(GUFO_EMBED_SCENARIOS, std::ios::binary);
-  if (const int failures = Compare(golden); failures != 0) {
-    std::cerr << "embed_scenario_test: " << failures << " section(s) differ\n";
-    return 1;
-  }
-  std::cout << "embed_scenario_test: ok\n";
-  return 0;
+  return Finish(argc, argv, "embed_scenario_test", GUFO_EMBED_SCENARIOS);
 }

@@ -1351,6 +1351,14 @@ endfunction()
   target_compile_definitions(embed_scenario_test PRIVATE
     GUFO_EMBED_SCENARIOS="${PROJECT_SOURCE_DIR}/tests/serving/embed/embed_scenarios.golden")
 
+  gufo_add_test(decision_scenario_test
+    SOURCES tests/serving/decision/decision_scenario_test.cpp
+    LIBS gufo_serve_launch
+    LABELS cpu server http correctness
+    TIMEOUT 30)
+  target_compile_definitions(decision_scenario_test PRIVATE
+    GUFO_DECISION_SCENARIOS="${PROJECT_SOURCE_DIR}/tests/serving/decision/decision_scenarios.golden")
+
   add_executable(metrics_golden_test tests/serving/metrics/metrics_golden_test.cpp)
   target_link_libraries(metrics_golden_test PRIVATE gufo_http)
   target_compile_definitions(metrics_golden_test PRIVATE
