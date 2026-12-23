@@ -67,7 +67,8 @@
           ],
           "rules": [
             "private-qwen27",
-            "shared-qwen-kernels"
+            "shared-qwen-kernels",
+            "gpu-test-support"
           ],
           "environment": {
             "GUFO_MODELS_DIR": "store",

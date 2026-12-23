@@ -110,7 +110,8 @@
         "src/serving/*/audio_tts*",
         "src/protocol/speech_request/**",
         "src/protocol/speech_stream/**",
-        "tests/functional/tts_service.py"
+        "tests/functional/tts_service.py",
+        "src/ext/tts.hpp"
       ],
       "owners": [
         "tts",

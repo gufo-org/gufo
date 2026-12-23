@@ -59,7 +59,9 @@
         "src/serving/*/voice_*",
         "src/cli/transcribe*",
         "src/protocol/realtime_voice/**",
-        "tests/functional/asr_service.py"
+        "tests/functional/asr_service.py",
+        "src/ext/asr.hpp",
+        "src/serving/api/multipart.*"
       ],
       "owners": [
         "asr",

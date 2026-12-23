@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -173,7 +174,7 @@ class PlanTest(unittest.TestCase):
             plan = self.plan(path)
             planned = {group['profile'].split('/')[0] for group in plan['groups']}
             for model in plan['models']:
-                if model['category'] == 'llm':
+                if model['category'] == 'llm' and not model.get('gpu_tests_only'):
                     with self.subTest(path=path, model=model['id']):
                         self.assertIn(model['id'], planned)
 
@@ -212,7 +213,36 @@ class PlanTest(unittest.TestCase):
                          {'flash-next-q4', 'qwen27-q4', 'inkling-2-mini', 'nemochonk-nano', 'qwen4-35b-a3b-q4'})
         self.assertEqual(self.models('tests/serving/audio/audio_websocket_test.cpp'),
                          {'qwen3-asr', 'qwen3-asr-npu'} | {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'})
-        self.assertEqual(self.models('tests/cli/unlisted_test.cpp'), self.models('CMakeLists.txt'))
+        self.assertEqual(self.models('tests/cli/unlisted_test.cpp'), set())
+        for path in ('tools/bench/model-bench.py', 'schemas/benchmarks.schema.json', 'vcpkg.json',
+                     'examples/extension_template/extension.json', 'include/gufo/ext/tts.hpp',
+                     'src/tooling/eval/src/lib.rs', 'src/serving/decision/decision_service.cpp',
+                     'src/serving/vision/video_jobs/src/lib.rs', 'src/ext/video.hpp'):
+            with self.subTest(path=path):
+                self.assertEqual(self.models(path), set())
+
+    def test_shared_api_and_build_paths_select_every_model_by_rule(self):
+        # An explicit rule, not the fallback; Cargo and extension changes gate speed like a build change.
+        for path in ('src/serving/api/api_routes.cpp', 'src/serving/launch/serve_launch.cpp',
+                     'src/serving/metrics/src/lib.rs', 'src/ext/runtime.cpp', 'include/gufo/ext/registry.hpp',
+                     'Cargo.lock', 'rust-toolchain.toml', 'extensions.lock'):
+            with self.subTest(path=path):
+                plan = self.plan(path)
+                self.assertEqual({model['id'] for model in plan['models']}, self.models('CMakeLists.txt'))
+                self.assertEqual(plan['paths'][0]['rules'], ['shared-infrastructure'])
+                self.assertTrue(all(model['timing_checks'] for model in plan['models']))
+
+    def test_public_headers_with_code_are_not_hosted_only(self):
+        # "hosted-only" takes include/gufo/ext/ because its headers forward to src/.
+        root = devlab_models.HERE.parents[1]
+        forwarding = re.compile(r'\s*(//.*|#\s*(pragma once|include|if|ifdef|ifndef|else|endif)\b.*)?')
+        for header in sorted((root / 'include/gufo/ext').rglob('*')):
+            if header.suffix not in ('.hpp', '.h', '.def'):
+                continue
+            path = header.relative_to(root).as_posix()
+            if not all(forwarding.fullmatch(line) for line in header.read_text(encoding='utf-8').splitlines()):
+                with self.subTest(path=path):
+                    self.assertNotIn('hosted-only', self.plan(path)['paths'][0]['rules'])
 
     def test_category_and_fixture_ownership(self):
         for path, expected in [
@@ -232,6 +262,35 @@ class PlanTest(unittest.TestCase):
             self.assertEqual(self.models(path), expected)
         self.assertEqual(self.models('docs/server.md'), set())
         self.assertEqual(self.models('src/models/minimax_h3/runtime.cpp'), set())
+
+    def test_serving_and_contract_paths_select_their_category(self):
+        llms = self.models('src/runtime/sampling/sampling.cpp')
+        asr = {'qwen3-asr', 'qwen3-asr-npu'}
+        tts = {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'}
+        embedding = {'embedding-gemma2', 'embedding-gemma2-npu'}
+        rerank = {'qwen3-reranker-0.6b'}
+        for path, expected in [
+            ('src/serving/text/inference_backend.cpp', llms),
+            ('src/ext/text.hpp', llms),
+            # Two-machine serving and the cache event routes never run on one
+            # Devlab device; one LLM covers the single-machine path beside them.
+            ('src/serving/text/tp_executor.cpp', {'flash-next-q4'}),
+            ('src/serving/api/cache_events_api.cpp', {'flash-next-q4'}),
+            ('src/ext/tts.hpp', tts | {'yue2-3b'}),  # Music returns TtsAudioBuffer.
+            ('src/ext/asr.hpp', asr),
+            ('src/ext/image.hpp', {'qwen-image-turbo'}),
+            ('src/ext/embeddings.hpp', embedding | rerank),  # Rerank documents are EmbeddingParts.
+            ('src/ext/rerank.hpp', rerank),
+            ('src/serving/embed/rerank_service.cpp', rerank),
+            ('src/serving/audio/audio_buffer.cpp', asr | tts),
+            ('src/serving/media/media_video.cpp', {'yue2-3b'}),
+            # A crate's shared files select every category of their directory.
+            ('src/serving/embed/Cargo.toml', embedding | rerank),
+            ('src/serving/embed/src/rerank/service.rs', rerank),
+            ('src/serving/vision/src/lib.rs', {'qwen-image-turbo'}),
+            ('src/ext/extension_manager/src/store.rs', {'qwen3-asr'})]:
+            with self.subTest(path=path):
+                self.assertEqual(self.models(path), expected)
 
     def test_npu_variants_run_beside_their_models(self):
         plan = self.plan('src/platform/npu/host_ops.cpp')
@@ -863,6 +922,73 @@ class GpuTestsTest(unittest.TestCase):
         plan = self.plan('tests/functional/devlab_run.py', data=devlab_models.registry())
         self.assertFalse([model['id'] for model in plan['models'] if model.get('ctest')])
         self.assertIn('qwen27-q4', [model['id'] for model in plan['models']])
+
+    def test_gpu_test_sources_run_gpu_tests_without_suites(self):
+        data = devlab_models.registry()
+        plan = self.plan('tests/runtime/hip/arch_product_test.cpp', data=data)
+        self.assertEqual([(model['id'], model['ctest']['labels'], model['timing_checks']) for model in plan['models']],
+                         [('flash-next-q4', ['core-gpu'], [])])
+        self.assertEqual(plan['groups'], [])
+        # The labels' tests need no weights, so none download.
+        self.assertEqual(devlab_models.asset_keys(plan, data), [])
+        plan['shards'] = devlab_plan.shard(plan)
+        self.assertEqual([[(part['model'], part['groups'], part['timing'], part['ctest']) for part in row['parts']]
+                          for row in plan['shards']], [[('flash-next-q4', [], False, True)]])
+        self.assertEqual([job[1:] for job in devlab_run.jobs(plan)], [([], False, True)])
+        # Helpers of the models' weight-backed tests run those too.
+        plan = self.plan('tests/support/hip_device_buffer.hpp', data=data)
+        self.assertEqual({model['id'] for model in plan['models']}, {'flash-next-q4', 'qwen27-q4', 'embedding-gemma2'})
+        self.assertIn('qwen27', devlab_models.asset_keys(plan, data))
+        # Another path's suites and speed checks see their own paths only.
+        mixed = self.plan('tests/runtime/hip/arch_product_test.cpp', 'src/models/qwen38_flash_next/engine.cpp',
+                          'src/models/qwen3_asr/config.cpp', data=data)
+        alone = self.plan('src/models/qwen38_flash_next/engine.cpp', 'src/models/qwen3_asr/config.cpp', data=data)
+        self.assertEqual(mixed['groups'], alone['groups'])
+        flash = next(model for model in mixed['models'] if model['id'] == 'flash-next-q4')
+        self.assertEqual(flash['ctest']['labels'], ['core-gpu', 'qwen38-flash-next-gpu'])
+        self.assertNotIn('gpu_tests_only', flash)
+
+    def test_every_core_gpu_test_source_directory_runs_them(self):
+        root = devlab_models.HERE.parents[1]
+        for listing in sorted((root / 'tests').rglob('CMakeLists.txt')):
+            if 'core-gpu' in listing.read_text(encoding='utf-8'):
+                path = listing.relative_to(root).as_posix()
+                with self.subTest(path=path):
+                    self.assertIn('core-gpu', self.labels(path).get('flash-next-q4', []))
+
+    def test_gpu_tests_only_rules_need_a_group(self):
+        data = devlab_models.registry()
+        rules = [{**rule, 'owners': ['qwen3-asr']} if rule['id'] == 'core-gpu-tests' else rule for rule in data['rules']]
+        with patch('devlab_models.json.loads', return_value={**data, 'rules': rules}):
+            with self.assertRaisesRegex(ValueError, 'core-gpu-tests: qwen3-asr has no CTest group'):
+                devlab_models.registry()
+
+    def test_a_gpu_tests_only_model_reports_its_tests(self):
+        import devlab_merge
+        plan = self.plan('tests/runtime/hip/arch_product_test.cpp', data=devlab_models.registry())
+        plan['shards'] = devlab_plan.shard(plan)
+        self.assertEqual(len(plan['shards']), 1)
+        observed = {'labels': ['core-gpu'], 'status': 'passed', 'tests': [
+            {'name': 'arch_product_test', 'status': 'passed', 'seconds': 1.0}]}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shard = root / 'in/shards' / plan['shards'][0]['id']
+            shard.mkdir(parents=True)
+            (shard / 'summary.json').write_text(json.dumps({'status': 'passed', 'groups': [], 'models': [
+                {'id': 'flash-next-q4', 'correctness': 'passed', 'timing': 'skipped', 'ctest': observed}]}))
+            merged = devlab_merge.merge(plan, root / 'in', root / 'out')
+            self.assertEqual(merged['status'], 'passed')
+            args = SimpleNamespace(authorize='success', smoke='success', benchmark=False,
+                                   results=root / 'out', run_url='https://run')
+            state, _, comment = report.render_models(args, plan, merged)
+            self.assertEqual(state, 'success')
+            self.assertIn('Only GPU tests', comment)
+            self.assertIn('1 passed', comment)
+            self.assertNotIn('missing', comment)
+            # A shard that never reported still fails.
+            shutil.rmtree(shard)
+            merged = devlab_merge.merge(plan, root / 'in', root / 'out')
+            self.assertEqual(report.render_models(args, plan, merged)[0], 'error')
 
     def test_one_shard_runs_the_tests_where_the_weights_are(self):
         plan = self.plan(self.QWEN27)

@@ -44,8 +44,11 @@
       "priority": 20,
       "paths": [
         "src/models/qwen3_reranker/**",
-        "src/cli/serve/rerank*",
-        "tests/functional/rerank_service.py"
+        "src/cli/dispatch/src/serve/rerank*",
+        "tests/functional/rerank_service.py",
+        "src/ext/rerank.hpp",
+        "src/ext/embeddings.hpp",
+        "src/serving/*/rerank*"
       ],
       "owners": [
         "qwen3-reranker-0.6b"
