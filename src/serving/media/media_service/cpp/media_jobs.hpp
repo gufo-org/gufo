@@ -152,8 +152,7 @@ public:
   [[nodiscard]] MediaJobResult File(std::string_view id, std::string_view name,
                                     MediaJobFile* file);
   /// Forgets the job and cancels it. A queued job's files go at once; a
-  /// running job's go when its work returns, which for a step that does not
-  /// poll cancellation (an FFmpeg encode) can be after this returns.
+  /// running job's go when its work returns, which can be after this returns.
   [[nodiscard]] std::optional<MediaJobSnapshot> Delete(std::string_view id);
   /// Waits until the job is terminal, `deadline` passes or `stop` returns
   /// true; returns the job as it is then, or nullopt once it is gone.

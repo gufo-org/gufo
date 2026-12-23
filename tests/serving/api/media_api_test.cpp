@@ -118,7 +118,8 @@ public:
   bool Decode(const std::filesystem::path& input,
               const MediaVideoDecodeOptions& options,
               const std::filesystem::path& raw, MediaVideoInfo* info,
-              std::string* error) override {
+              std::string* error,
+              const std::function<bool()>& /*is_cancelled*/) override {
     FakeHeader header;
     if (!ReadFake(input, &header)) {
       *error = "not a video";
@@ -141,8 +142,8 @@ public:
   }
   bool Encode(const std::filesystem::path& raw, int width, int height,
               double fps, const std::filesystem::path& audio_source,
-              const std::filesystem::path& output,
-              std::string* error) override {
+              const std::filesystem::path& output, std::string* error,
+              const std::function<bool()>& /*is_cancelled*/) override {
     (void)error;
     ++encodes;
     std::ifstream input(raw, std::ios::binary);
@@ -155,8 +156,8 @@ public:
   }
   bool ReplaceAudio(const std::filesystem::path& video,
                     const std::filesystem::path& audio_wav,
-                    const std::filesystem::path& output,
-                    std::string* error) override {
+                    const std::filesystem::path& output, std::string* error,
+                    const std::function<bool()>& /*is_cancelled*/) override {
     (void)error;
     std::ifstream input(video, std::ios::binary);
     std::string bytes((std::istreambuf_iterator<char>(input)), {});

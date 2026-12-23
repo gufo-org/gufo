@@ -7,6 +7,7 @@ add_library(gufo_platform STATIC
   mapped_file.cpp
   net.cpp
   shutdown_signal.cpp
+  process.cpp
   publish.cpp
   os_info.cpp
   program_path.cpp
