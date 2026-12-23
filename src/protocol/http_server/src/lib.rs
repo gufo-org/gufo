@@ -551,6 +551,30 @@ pub unsafe extern "C" fn gufo_ws_session_send_binary(
     })
 }
 
+/// Sends a text frame and closes the session, with no frame of another thread
+/// in between or after.
+///
+/// # Safety
+/// `session` must be valid; `data` must be valid for `len` bytes.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_ws_session_send_text_and_close(
+    session: *mut GufoWsSession,
+    data: *const u8,
+    len: usize,
+    code: u16,
+) -> c_int {
+    guard_or(0, || {
+        if session.is_null() {
+            return None;
+        }
+        // SAFETY: caller guarantees `data` is valid for `len`.
+        let slice = unsafe { input(data, len) }?;
+        // SAFETY: caller guarantees `session` is valid.
+        Some(c_int::from(unsafe { &*session }.send_text_and_close(slice, code)))
+    })
+}
+
 /// # Safety
 /// `session` must be null or valid.
 #[allow(unsafe_code)]

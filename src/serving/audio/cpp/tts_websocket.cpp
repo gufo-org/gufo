@@ -97,9 +97,8 @@ struct Host {
   TtsService& service;
   const std::string& request_id;
   core::ffi::CallbackFailure failure;
-  // The synthesis thread of a live utterance sends audio while the session's
-  // thread sends events.
-  std::mutex send_mutex{};
+  // The synthesis thread of a live utterance sends audio while this thread
+  // sends events; the socket writes one frame at a time.
   std::shared_ptr<DualTrackQueue> dual_queue{};
   std::thread dual_worker{};
   // Set while the session ends the utterance itself, whose failure it does
@@ -122,16 +121,6 @@ struct Host {
     dual_queue.reset();
   }
 
-  bool SendText(std::string_view text) {
-    std::lock_guard<std::mutex> lock(send_mutex);
-    return socket.SendText(text);
-  }
-
-  bool SendBinary(std::string_view bytes) {
-    std::lock_guard<std::mutex> lock(send_mutex);
-    return socket.SendBinary(bytes);
-  }
-
   // Reports a failed live utterance at once, as the session would on its
   // next call, and closes the socket, which ends the session's wait for a
   // message. The session's own report then finds the socket closed.
@@ -141,10 +130,8 @@ struct Host {
     json::Value event = json::Value::object();
     event["type"] = "error";
     event["message"] = message;
-    // One lock, so no event from the session's thread lands in between.
-    std::lock_guard<std::mutex> lock(send_mutex);
-    (void)socket.SendText(event.dump());
-    socket.Close(1011);
+    // One call, so no event from the session's thread lands in between.
+    (void)socket.SendTextAndClose(event.dump(), 1011);
   }
 
   std::string TakeDualError() {
@@ -199,12 +186,13 @@ GufoSpeechStreamHost Callbacks(Host* host) {
       .send_text =
           [](void* c, const std::uint8_t* data, std::size_t len) noexcept {
             return Of(c).failure.Guard(
-                false, [&] { return Of(c).SendText(View(data, len)); });
+                false, [&] { return Of(c).socket.SendText(View(data, len)); });
           },
       .send_binary =
           [](void* c, const std::uint8_t* data, std::size_t len) noexcept {
-            return Of(c).failure.Guard(
-                false, [&] { return Of(c).SendBinary(View(data, len)); });
+            return Of(c).failure.Guard(false, [&] {
+              return Of(c).socket.SendBinary(View(data, len));
+            });
           },
       .cancelled =
           [](void* c) noexcept {
@@ -298,7 +286,7 @@ GufoSpeechStreamHost Callbacks(Host* host) {
                       invalid_audio = true;
                       return false;
                     }
-                    if (!host.SendBinary(bytes)) {
+                    if (!host.socket.SendBinary(bytes)) {
                       disconnected = true;
                       return false;
                     }

@@ -185,6 +185,11 @@ int gufo_ws_session_send_text(GufoWsSession* session, const uint8_t* data,
                               size_t len);
 int gufo_ws_session_send_binary(GufoWsSession* session, const uint8_t* data,
                                 size_t len);
+/* Sends a text frame and closes the session with `code`; no frame of another
+ * thread goes out in between or after. 0 when the text did not go out. */
+int gufo_ws_session_send_text_and_close(GufoWsSession* session,
+                                        const uint8_t* data, size_t len,
+                                        uint16_t code);
 void gufo_ws_session_close(GufoWsSession* session, uint16_t code);
 int gufo_ws_session_is_closed(const GufoWsSession* session);
 

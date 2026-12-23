@@ -27,6 +27,9 @@ public:
   bool Receive(std::string* text);
   bool SendText(std::string_view text);
   bool SendBinary(std::string_view bytes);
+  // Sends `text` and closes; no frame of another thread goes out in between or
+  // after.
+  bool SendTextAndClose(std::string_view text, std::uint16_t code);
   void Close(std::uint16_t code = 1000);
   bool cancelled() const;
 
