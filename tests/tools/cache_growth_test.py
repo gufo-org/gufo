@@ -97,6 +97,19 @@ class CacheGrowthTest(unittest.TestCase):
             self.assertEqual(out.getvalue().strip(), expected)
         self.assertEqual(len(GROWTH.listing(self.root)), 1)
 
+    def test_a_build_that_outgrows_its_cap_warns(self):
+        for used, warnings in ((("new.o",), 0), (("new.o", "old.o"), 1)):
+            for name in ("old.o", "new.o"):
+                os.utime(self.write(name, 60), (1, 1))
+            self.snapshot()
+            os.utime(self.state, (1000, 1000))
+            for name in used:
+                os.utime(self.root / name, (2000, 2000))
+            err = io.StringIO()
+            with mock.patch.dict(GROWTH.prune_caches.CAPS, {"gufo-ccache-v1-": 100}), contextlib.redirect_stderr(err):
+                GROWTH.main(["check", str(self.root), str(self.state), "--cap-for", "gufo-ccache-v1-"])
+            self.assertEqual(err.getvalue().count("::warning::"), warnings)
+
     def test_missing_cache_directory_is_empty(self):
         self.assertEqual(GROWTH.listing(self.root / "absent"), {})
 

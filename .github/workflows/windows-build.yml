@@ -224,10 +224,11 @@ jobs:
       # Cargo compiles through sccache once it has compiled two test files: its
       # server also starts when the cache directory is unusable, and the crates'
       # C files would fail then. Without sccache Cargo compiles as usual.
-      # Release builds use neither: their profile shares no objects with these.
+      # Release builds use neither, so nothing cached goes into a release.
       - name: Set up sccache for Rust
         if: ${{ !inputs.release-tag }}
         continue-on-error: true
+        timeout-minutes: 5
         env:
           SCCACHE_VERSION: v0.22.0
           SCCACHE_SHA256: 4a66f4175d9492f1b8912113713a4656521f90b9b3cd0189e2ce0f5ccd16ce7d

@@ -64,7 +64,7 @@ however many pull requests are open:
 - Every cache of `main` has a cap, in `CAPS` in `tools/ci/prune_caches.py`, and
   `main` holds at most two copies of it: the newest, and the one before until
   the next prune. Twice the caps, 0.5 GB for all other refs and about 0.2 GB for
-  the Nix actions come to 8.9 GB. IRON has only one copy in that sum, since its
+  the Nix actions come to 9.0 GB. IRON has only one copy in that sum, since its
   key changes only with its pins; the save then needs 0.65 GB more, 9.6 GB.
 - The prune deletes any other `gufo-*` entry of `main` above 25 MB, such as a
   retired cache: give a new cache a cap first. Except in a pull request's own
@@ -137,8 +137,8 @@ Which runs save each cache:
 | Windows NPU design cache (`gufo-npu-windows`) | IRON pins, per run | When a design was compiled | Never; it saves the compiled designs (`gufo-npu-output-windows`) for its rerun | 30 MB |
 | `gufo-ccache`, `gufo-rust` | Toolchain, per run | `warm-caches.yml`, on growth | Never | 550 MB, 650 MB |
 | `gufo-package-ccache`, `gufo-checked-ccache` | Toolchain, per run | `linux-build.yml`, on growth | Never | 360 MB, 770 MB |
-| `gufo-windows-ccache` (bundle, checks) | Toolchain, per run | On growth | Never | 180 MB, 210 MB |
-| `gufo-windows-rust` | Rust toolchain, per run | The checks build, on growth | Never | 290 MB |
+| `gufo-windows-ccache` (bundle, checks) | Toolchain, per run | On growth | Never | 180 MB, 220 MB |
+| `gufo-windows-rust` | Rust toolchain, per run | The checks build, on growth | Never | 300 MB |
 | `gufo-aur-ccache` | Per run | Nightly and after a release | Never | 500 MB |
 
 "On growth" means the run added at least 32 MiB, or restored more than the cap,
@@ -147,8 +147,9 @@ such as after the cap was lowered. Before the save,
 cache fits its cap: ccache marks every entry it hits with the current time. The
 Linux Rust cache does not record hits, so past 90% of its cap `warm-caches.yml`
 starts it over. Keep the cap of each compiler cache at least 25% above what one build
-of `main` uses, as seen in a run that started without a cache. The Rust reset
-must stay above that size too, or every run compiles from nothing.
+of `main` uses, as seen in a run that started without a cache. A job warns when
+the trim deletes files its own build used: the build has outgrown the cap. The
+Rust reset must stay above that size too, or every run compiles from nothing.
 
 The TheRock SDK is not cached: restoring its 1.6 GB took as long as downloading
 it (92 s against 86 s, median of 30 jobs). The download is retried and checked

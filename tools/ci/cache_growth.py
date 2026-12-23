@@ -58,18 +58,23 @@ def is_entry(path: str) -> bool:
     return name not in NOT_ENTRIES and ".tmp." not in name and not name.endswith((".lock", ".alive"))
 
 
-def trim(root: Path, cap: int) -> str:
-    """Delete the least recently used entries until the files fit the cap."""
+def trim(root: Path, cap: int, since: float = float("inf")) -> str:
+    """Delete the least recently used entries until the files fit the cap. Warn
+    when one was used after `since`: the next run compiles it again."""
     files = listing(root)
     total = sum(files.values())
     entries = sorted((p for p in files if is_entry(p)), key=lambda p: (root / p).stat().st_mtime)
-    count = 0
+    count = needed = 0
     for path in entries:
         if total <= cap:
             break
+        needed += (root / path).stat().st_mtime > since
         (root / path).unlink()
         total -= files[path]
         count += 1
+    if needed:
+        print(f"::warning::{needed} files this run used do not fit the cache's cap of {cap / 1e6:.0f} MB; "
+              "raise it in prune_caches.CAPS", file=sys.stderr)
     return f"trimmed {count} files; {total / 1e6:.0f} MB left, cap {cap / 1e6:.0f} MB"
 
 
@@ -114,7 +119,8 @@ def main(argv: list[str]) -> int:
     print(reason, file=sys.stderr)
     if save and args.cap_for:
         # Leave some room for the archive's own overhead.
-        print(trim(args.root, prune_caches.CAPS[args.cap_for] * 95 // 100), file=sys.stderr)
+        since = args.state.stat().st_mtime if args.state.exists() else float("inf")
+        print(trim(args.root, prune_caches.CAPS[args.cap_for] * 95 // 100, since), file=sys.stderr)
     print(f"save={'true' if save else 'false'}")
     return 0
 
