@@ -91,6 +91,10 @@ struct ComponentCacheResources {
   // Optional: the part of the committed backing given back to the host under
   // memory pressure and not committed again yet; it holds no payload.
   std::function<std::size_t()> surrendered_backing_bytes;
+  // Optional: the part of the committed backing that sessions borrowed (see
+  // set_shed) and still hold; no capture can use it. While it is not zero,
+  // serving returns what idle sessions map well beyond their rows.
+  std::function<std::size_t()> lent_backing_bytes;
   // Optional: the payload capacity the backing can grow to, below the budget
   // by the share kept for index and metadata.
   std::function<std::size_t()> backing_capacity_bytes;

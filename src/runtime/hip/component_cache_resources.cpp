@@ -465,6 +465,9 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
   result->surrendered_backing_bytes = [backing]() -> std::size_t {
     return backing->pool ? backing->pool->SurrenderedBytes() : 0;
   };
+  result->lent_backing_bytes = [backing]() -> std::size_t {
+    return backing->pool ? backing->pool->LentPages() * mem::kPageBytes : 0;
+  };
   result->backing_capacity_bytes = [backing]() -> std::size_t {
     return backing->pool ? backing->payload_capacity : 0;
   };

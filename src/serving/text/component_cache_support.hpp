@@ -222,7 +222,21 @@ inline bool ReturnsPage(const cache::Checkpoint& checkpoint,
 using SessionTails =
     std::vector<std::pair<std::shared_ptr<mem::StateAccount>, std::size_t>>;
 
-// Returns the pages past those tokens to the state page pool.
+// Tokens past its live frontier whose pages an idle session keeps; null when
+// it keeps every page. A starved pool needs them all. While the cache's pages
+// are lent, the rows sessions map ahead stay (the models' 8192): each turn
+// would only map them again.
+inline std::optional<std::size_t> IdleSpareTokens(
+    const cache::ComponentCacheResources& resources) {
+  if (resources.state_starved && resources.state_starved())
+    return 0;
+  if (resources.lent_backing_bytes && resources.lent_backing_bytes())
+    return 8192;
+  return std::nullopt;
+}
+
+// Returns the pages past those tokens to the state page pool, or to the cache
+// when it lent them.
 inline void TrimTails(const SessionTails& tails) {
   const auto start = Clock::now();
   std::size_t bytes = 0, sessions = 0;
@@ -623,6 +637,7 @@ inline std::string BackingFields(
          std::to_string(resources.committed_backing_bytes()) +
          " backing_surrendered_bytes=" +
          bytes(resources.surrendered_backing_bytes) +
+         " backing_lent_bytes=" + bytes(resources.lent_backing_bytes) +
          " backing_capacity_bytes=" + bytes(resources.backing_capacity_bytes) +
          " backing_limited=" + (limit ? limit : "none");
 }

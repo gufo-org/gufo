@@ -303,6 +303,67 @@ TEST_CASE("IdleFrontierCaptureReturnsBeforeCopyAndAdmissionWaits") {
   assert(replay->cached_tokens() == frontier.size());
   replay->Invalidate();
 }
+// The tick right after a request finds its frontier capture still running. It
+// waits for the capture and then returns the session's tail: requests that
+// follow each other closely may leave no later tick to do it (#2351).
+TEST_CASE("IdleTrimWaitsForTheFrontierCapture") {
+  constexpr std::size_t kPage = mem::kPageBytes;
+  struct TailRunner final : Runner {
+    std::shared_ptr<mem::StateAccount> account =
+        std::make_shared<mem::StateAccount>();
+    std::unique_ptr<ComponentCacheResources> CreateComponentCacheResources(
+        cache::ResourceLedger& ledger, std::size_t ram) const override {
+      auto resources = Runner::CreateComponentCacheResources(ledger, ram);
+      resources->lent_backing_bytes = [] { return std::size_t{1}; };
+      return resources;
+    }
+    std::unique_ptr<TextRunnerState> BindComponentState(
+        cache::Adapter& adapter, cache::Slot& slot) const override {
+      auto state = Runner::BindComponentState(adapter, slot);
+      dynamic_cast<State&>(*state).account = account;
+      return state;
+    }
+  };
+  auto runner = std::make_shared<TailRunner>();
+  auto& account = *runner->account;
+  // One page per row.
+  account.AddRegion({.row_bytes = kPage, .rows = 1 << 14}, 1,
+                    [&account](std::size_t rows) {
+                      if (account.mapped_bytes() > rows * kPage)
+                        account.OnUnmap(account.mapped_bytes() - rows * kPage);
+                    });
+  {
+    ComponentTextCache cache(runner, 1, 1 << 22, {});
+    const std::vector<TextRunnerToken> prompt{1, 2, 3};
+    const std::vector<TextRunnerToken> frontier{1, 2, 3, 4};
+    auto lease = cache.Acquire(prompt, {}, {}, true, 0, true);
+    (void)runner->Prefill(dynamic_cast<TextRunnerState&>(lease->state()),
+                          prompt, 0, prompt.size());
+    runner->Advance(dynamic_cast<TextRunnerState&>(lease->state()), 4);
+    assert(account.OnMap(10000 * kPage));
+    std::binary_semaphore entered(0), finish(0);
+    std::atomic<unsigned> binds{};
+    runner->on_bind = [&] {
+      if (binds.fetch_add(1) == 0) {
+        entered.release();
+        finish.acquire();
+      }
+    };
+    (void)lease->Commit({}, {}, frontier);
+    entered.acquire();
+    auto idle = std::async(std::launch::async, [&] {
+      return cache.RelieveHostPressure({.available = std::uint64_t{64} << 30});
+    });
+    const auto waiting = idle.wait_for(std::chrono::milliseconds(20));
+    const auto mapped = account.mapped_bytes();
+    finish.release();
+    assert(waiting == std::future_status::timeout);
+    assert(mapped == 10000 * kPage);
+    assert(idle.get() == 0);
+    assert(account.mapped_bytes() == (frontier.size() + 8192) * kPage);
+    account.OnUnmap(account.mapped_bytes());
+  }
+}
 TEST_CASE("IdleFrontierSetupRefusalKeepsTheCompletedLiveExecution") {
   auto runner = std::make_shared<Runner>();
   ComponentTextCache cache(runner, 1, 1 << 22, {});

@@ -1674,26 +1674,27 @@ struct ComponentTextCache::Impl {
         lock, std::min(deadline, now + std::chrono::milliseconds(20)));
     return true;
   }
-  // Returns what idle sessions map past their live frontiers, such as an
-  // older, longer conversation's rows, while the state pool is short and has
-  // no way to get pages (#2351). Loses no state. Call only while no work runs:
-  // an unmap waits for the device.
+  // Returns what idle sessions map past their live frontiers, such as an older
+  // conversation's rows, while pages are short (IdleSpareTokens, #2351). Loses
+  // no state. Call only while no work runs: an unmap waits for the device.
   void ReturnIdleTails() {
-    if (!resources->state_starved || !resources->state_starved())
+    const auto spare = IdleSpareTokens(*resources);
+    if (!spare)
       return;
     SessionTails tails;
     {
-      const std::lock_guard lock(mutex);
-      // A frontier being captured still reads its slot: the next idle tick.
-      if (std::ranges::any_of(entries,
-                              [](const auto& e) { return e->frontier_active; }))
-        return;
-      // As in ReclaimState: only behind a live frontier, and never rows a
-      // disk write reads in place.
+      std::unique_lock lock(mutex);
+      // A frontier being captured still reads its slot. Admission waits for
+      // it too; left to a later tick, close requests would never get one.
+      frontier_ready.wait(lock, [this] {
+        return std::ranges::none_of(
+            entries, [](const auto& e) { return e->frontier_active; });
+      });
+      // As ReclaimState: behind live frontiers, never rows a disk write reads.
       for (auto& entry : entries)
         if (entry->account && entry->live && !entry->busy && !entry->reserved)
           tails.emplace_back(entry->account,
-                             std::max({entry->live_tokens.size(),
+                             std::max({entry->live_tokens.size() + *spare,
                                        entry->account->need_tokens(),
                                        ObservedWrites(*entry).tokens}));
     }

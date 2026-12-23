@@ -90,12 +90,23 @@ evicted and its pages stay in the pool.
 
 A pool below 256 free pages with no free block, no page to borrow and no room
 to reclaim is **starved** (`PagePoolStats::starved`): it retries every 250 ms,
-and writers make pages on their own threads. Sessions that do not share a cap
-keep every page they mapped, also those only an older, longer conversation
-used. While the pool is starved, the idle scheduler returns the pages past each
-live frontier to it, by the rules of the first step of a
-[reclaim](#shared-session-state): a session without a live frontier keeps its
-pages, and so do rows a disk write still reads. No conversation is lost.
+and writers make pages on their own threads.
+
+Sessions that do not share a cap keep every page they mapped, also those only
+an older, longer conversation used. On a short host many of those pages are
+the RAM cache's, **lent** to the session (see [below](#ram-cache-on-state-pages)):
+after five 150K-token prompts, Flash-Next sessions held 7.2 GB of an 8 GiB
+cache, and later 15K-token conversations found no room for a checkpoint
+(#2351). So the idle scheduler returns pages past each live frontier, by the
+rules of the first step of a [reclaim](#shared-session-state): a session
+without a live frontier keeps its pages, and so do rows a disk write still
+reads. No conversation is lost.
+
+- While the pool is starved, all of them go.
+- While any cache page is lent, those past the 8,192 rows sessions map ahead
+  go. A normal turn stays within them, so it has nothing to unmap or map again.
+
+Lent pages return to the cache, the others to the pool.
 `event=session_tails_released` logs the bytes, sessions and time.
 
 A page recycled from a released region is zeroed before reuse, as new pages

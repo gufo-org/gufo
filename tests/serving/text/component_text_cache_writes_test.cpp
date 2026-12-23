@@ -279,6 +279,7 @@ TEST_CASE("RamRefusalNamesRamOrDiskStep") {
             " ledger_ram_bytes=") != std::string::npos);
     assert(refused[0].find(" backing_committed_bytes=4096 "
                            "backing_surrendered_bytes=1024 "
+                           "backing_lent_bytes=2048 "
                            "backing_capacity_bytes=8192 "
                            "backing_limited=host_reserve") !=
            std::string::npos);
@@ -2170,25 +2171,29 @@ TEST_CASE("SharedStateReserveCreditsContinuedFrontier") {
 }
 // Without a cap, idle sessions keep what they mapped for longer, older
 // conversations. When the state pool is short and cannot get pages, an idle
-// tick returns what lies past each live frontier, and only that (#2351).
-TEST_CASE("IdleReturnsSessionTailsToAStarvedPool") {
+// tick returns what lies past each live frontier, and only that. While the
+// cache's pages are lent, it returns what lies past the rows sessions map
+// ahead (#2351).
+TEST_CASE("IdleReturnsSessionTailsWhilePagesAreShort") {
   constexpr std::size_t kPage = mem::kPageBytes;
   static constexpr mem::RegionShape kShape{.row_bytes = kPage / 1000,
-                                           .rows = 8000};
+                                           .rows = 40000};
   class TailRunner final : public Runner {
   public:
     bool starved{};
+    std::size_t lent{};
     mutable std::map<const cache::Slot*, std::shared_ptr<mem::StateAccount>>
         accounts;
     TextRunnerDescriptor Descriptor() const override {
       auto descriptor = Runner::Descriptor();
-      descriptor.max_context = 8000;
+      descriptor.max_context = 40000;
       return descriptor;
     }
     std::unique_ptr<ComponentCacheResources> CreateComponentCacheResources(
         cache::ResourceLedger& ledger, std::size_t ram) const override {
       auto resources = Runner::CreateComponentCacheResources(ledger, ram);
       resources->state_starved = [this] { return starved; };
+      resources->lent_backing_bytes = [this] { return lent; };
       return resources;
     }
     std::unique_ptr<TextRunnerState> BindComponentState(
@@ -2224,25 +2229,39 @@ TEST_CASE("IdleReturnsSessionTailsToAStarvedPool") {
       auto& state = dynamic_cast<State&>(lease->state());
       live = state.account;
       runner->adapter->Append(state.slot, conversation, conversation);
-      // Eight pages from an older conversation; this one needs five.
-      assert(live->OnMap(8 * kPage));
+      // Thirty pages from an older conversation; this one needs five.
+      assert(live->OnMap(30 * kPage));
       // Not idle: a session at work keeps its pages.
       runner->starved = true;
+      runner->lent = kPage;
       (void)idle();
-      assert(live->mapped_bytes() == 8 * kPage);
+      assert(live->mapped_bytes() == 30 * kPage);
       (void)lease->Commit(conversation, {}, conversation);
     }
-    // Idle, and the pool has pages or can get them: nothing changes.
+    // Idle, the pool has pages or can get them, and none is the cache's:
+    // nothing changes.
     runner->starved = false;
+    runner->lent = 0;
     (void)idle();
-    assert(live->mapped_bytes() == 8 * kPage);
+    assert(live->mapped_bytes() == 30 * kPage);
+    // Sessions hold pages of the cache: all but the rows mapped ahead go, so
+    // the ticks after later turns have nothing to unmap.
+    runner->lent = kPage;
+    assert(LogLines(CaptureCacheLog([&] { (void)idle(); }),
+                    "event=session_tails_released")
+               .size() == 1);
+    assert(live->mapped_bytes() == 14 * kPage);  // 5000 + 8192 rows.
+    assert(LogLines(CaptureCacheLog([&] { (void)idle(); }),
+                    "event=session_tails_released")
+               .empty());
+    assert(live->mapped_bytes() == 14 * kPage);
     // Short: the tail goes, reported by the event, not as host memory.
     runner->starved = true;
     const auto log = CaptureCacheLog([&] { assert(idle() == 0); });
     assert(live->mapped_bytes() == 5 * kPage);
     const auto lines = LogLines(log, "event=session_tails_released");
     assert(lines.size() == 1);
-    assert(lines[0].find(" bytes=" + std::to_string(3 * kPage) +
+    assert(lines[0].find(" bytes=" + std::to_string(9 * kPage) +
                          " sessions=1 ") != std::string::npos);
     // Nothing left past the frontier: later ticks do and log nothing.
     assert(LogLines(CaptureCacheLog([&] { (void)idle(); }),
