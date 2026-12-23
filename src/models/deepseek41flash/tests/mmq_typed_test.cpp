@@ -1112,6 +1112,49 @@ bool DenseF16Case(const TypeCase& t, int M, int N, int K, int groups,
   return e < 2e-3 && same;
 }
 
+/* A token's outputs do not depend on the tiles a launch puts it in: N tokens
+ * at once (whole tiles, tiles widened by the remainder, or a tile of its own
+ * for it) give what launches of 48 give, bit for bit. */
+bool DenseWidthCase(const TypeCase& t, int N, std::mt19937& rng) {
+  constexpr int M = 512, K = 1280, kStep = 48;
+  const auto w =
+      RandomBlocks(t, static_cast<std::size_t>(M) * K / t.block_values, rng);
+  std::normal_distribution<float> normal;
+  std::vector<float> x(static_cast<std::size_t>(N) * K);
+  for (auto& v : x)
+    v = normal(rng);
+  auto* dw = Device(w);
+  auto* dx = Device(x);
+  uint16_t* x16 = nullptr;
+  const std::size_t n_out = static_cast<std::size_t>(N) * M;
+  float *whole = nullptr, *parts = nullptr;
+  (void)Alloc(&x16, sizeof(uint16_t) * x.size());
+  (void)Alloc(&whole, sizeof(float) * n_out);
+  (void)Alloc(&parts, sizeof(float) * n_out);
+  bool ok = ds41_v41_to_half(dx, x16, x.size()) == 0;
+  for (const bool half : {false, true}) {
+    const uint32_t io = half ? DS41_V41_DENSE_X_HALF : 0;
+    const auto at = [&](int token) {
+      const std::size_t first = static_cast<std::size_t>(token) * K;
+      return half ? static_cast<const void*>(x16 + first) : dx + first;
+    };
+    ok =
+        ok && ds41_v41_dense_f16(t.type, dw, at(0), whole, M, N, K, 1, io) == 0;
+    for (int token = 0; ok && token < N; token += kStep)
+      ok = ds41_v41_dense_f16(t.type, dw, at(token),
+                              parts + static_cast<std::size_t>(token) * M, M,
+                              std::min(kStep, N - token), K, 1, io) == 0;
+    ok = ok && Host(whole, n_out) == Host(parts, n_out);
+  }
+  std::printf("dense f16 %-8s N=%d against launches of %d: %s\n", t.name, N,
+              kStep, ok ? "identical" : "DIFFERS");
+  for (void* p :
+       {static_cast<void*>(dw), static_cast<void*>(dx), static_cast<void*>(x16),
+        static_cast<void*>(whole), static_cast<void*>(parts)})
+    (void)hipFree(p);
+  return ok;
+}
+
 /* The FP16 matrix-core routed kernel against the FP32-activation expert
  * GEMV: the gate/up pair with its SwiGLU store (FP16 or FP32) over
  * per-token inputs, and the single projection over per-slot inputs. */
@@ -1562,6 +1605,8 @@ int main(int argc, char** argv) {
       ok = DenseF16Case(t, 512, 300, 2304, 1, rng) && ok;
       ok = DenseF16Case(t, 1024, 37, 512, 1, rng) && ok;
       ok = DenseF16Case(t, 256, 130, 512, 4, rng) && ok;
+      for (const int n : {128, 129, 140, 144, 145, 300, 524})
+        ok = DenseWidthCase(t, n, rng) && ok;
     }
     if (t.type == 8 || t.type == 13 || t.type == 14) {
       ok = GemvCase(t, 300, 1280, 0, rng) && ok;
@@ -1610,6 +1655,8 @@ int main(int argc, char** argv) {
   ok = DenseF16Case(kQ4K, 256, 37, 1280, 1, rng) && ok;
   ok = DenseF16Case(kQ4K, 512, 300, 2304, 1, rng) && ok;
   ok = DenseF16Case(kQ4K, 256, 130, 512, 4, rng) && ok;
+  for (const int n : {128, 129, 140, 144, 145, 300, 524})
+    ok = DenseWidthCase(kQ4K, n, rng) && ok;
   for (const auto& t : kExpertOnlyTypes) {
     ok = MoeVecCase(t, 256, 1024, 1, 6, rng) && ok;
     ok = MoeVecCase(t, 128, 2304, 6, 1, rng) && ok;

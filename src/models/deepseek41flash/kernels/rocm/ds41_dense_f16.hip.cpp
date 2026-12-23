@@ -16,9 +16,10 @@
  * per-block scale arithmetic beside the matrix-core products; the products
  * accumulate in FP32.
  *
- * A workgroup takes 256 weight rows and 128 tokens: each of its 16 waves
- * holds 16 rows as the B operand (lane = weight row) against eight 16-token
- * tiles, so each staged activation tile feeds 256 rows. A K16
+ * A workgroup takes 256 weight rows and 128 tokens, or 144 where a batch's
+ * last tiles take its remainder (dense_launch): each of its 16 waves
+ * holds 16 rows as the B operand (lane = weight row) against eight (nine)
+ * 16-token tiles, so each staged activation tile feeds 256 rows. A K16
  * step covers two 8-value groups of a 32-value sub-block; each half-wave
  * loads and decodes one of them (half h: group 2 e + h of step e) and takes
  * the other from the opposite half with permlanex16, so half 1 holds every
@@ -44,7 +45,7 @@ typedef float float8 __attribute__((ext_vector_type(8)));
 typedef uint32_t u32x4 __attribute__((ext_vector_type(4)));
 
 constexpr int kRows = 256;  // weight rows per workgroup, 16 per wave
-constexpr int kTile = 128;  // tokens per workgroup
+constexpr int kTile = 128;  // tokens per workgroup (kTile + 16 when widened)
 constexpr int kThreads = kRows * 2;
 constexpr int kStageK = 64;      // activation values per LDS stage
 constexpr int kPitch = kStageK;  // halves per token row in LDS
@@ -421,14 +422,14 @@ struct QRope {};
  * of Y (float, or _Float16 rounded from the float result). Row blocks past
  * the first matrix's m rows take a second [m2][k] matrix w2 of one group
  * on the same rows of x, into out2. */
-template<typename F, bool kFull, typename X, typename Y>
+template<typename F, bool kFull, typename X, typename Y, int kTokens = kTile>
 __global__ __launch_bounds__(kThreads) void dense_f16_kernel(
     const uint8_t* __restrict__ w, const X* __restrict__ x, Y* __restrict__ out,
-    uint32_t m, uint32_t n, uint32_t k, uint32_t groups, uint32_t tile0,
+    uint32_t m, uint32_t n, uint32_t k, uint32_t groups, uint32_t token0,
     const uint8_t* __restrict__ w2, Y* __restrict__ out2, uint32_t m2,
     uint32_t row_blocks, uint32_t tiles, uint32_t chunk_rows,
     uint32_t chunk_tiles) {
-  __shared__ __attribute__((aligned(16))) _Float16 act[2][kTile * kPitch];
+  __shared__ __attribute__((aligned(16))) _Float16 act[2][kTokens * kPitch];
   const int tid = threadIdx.x, wave = tid / 32, lane = tid % 32, h = lane / 16;
   const uint64_t row_bytes = (uint64_t)k / 256 * F::kBlockBytes;
   /* Workgroups run in index order: group, then chunks of chunk_tiles token
@@ -458,11 +459,12 @@ __global__ __launch_bounds__(kThreads) void dense_f16_kernel(
   const bool row_live = block * kRows + wave * 16 < m;  // wave-uniform
   const uint8_t* wr =
       w + ((uint64_t)z * m + (row_live ? row : m - 1)) * row_bytes;
-  const uint32_t t0 = (tile0 + tile) * kTile;
+  const uint32_t t0 = token0 + tile * kTokens;
+  constexpr int kTiles = kTokens / 16;
   /* Live 16-token tiles; a runtime count even for full tiles, since a
    * constant one makes the compiler hoist every fragment load and spill. */
   const uint32_t rows16 = (n - t0 + 15) / 16;
-  const int live = (int)(rows16 < 8 ? rows16 : 8);
+  const int live = (int)(rows16 < kTiles ? rows16 : kTiles);
   const uint64_t x_stride = (uint64_t)groups * k;
 
   /* Activation staging: a quarter of a stage row (16 values) of one token
@@ -471,46 +473,65 @@ __global__ __launch_bounds__(kThreads) void dense_f16_kernel(
    * is of vector types: arrays of uint4 went to scratch memory. */
   constexpr int kPer = kStageK * kTile / kThreads;
   constexpr int kVec = kPer * sizeof(X) / 16;  // 16-byte loads per stage
-  constexpr int kAhead = sizeof(X) == 2 ? 4 : 2;
+  constexpr int kAhead = sizeof(X) == 2 && kTokens == kTile ? 4 : 2;
   const uint32_t st = tid % kTile, sh = tid / kTile;
   const X* xs = kFull || t0 + st < n
                     ? x + (t0 + st) * x_stride + (uint64_t)z * k + kPer * sh
                     : nullptr;
+  /* The rows past kTile (kTokens > kTile): one 16-byte chunk of a stage row
+   * per thread. */
+  constexpr int kMore = kTokens - kTile;
+  static_assert(kMore == 0 || kMore == 16, "one more 16-token tile at most");
+  constexpr int kMoreVec = kMore ? sizeof(X) / 2 : 0;
+  const uint32_t more_row = kTile + tid % 16, more_col = 8 * (tid / 16);
+  const X* xm =
+      kMore && tid < 128 && t0 + more_row < n
+          ? x + (t0 + more_row) * x_stride + (uint64_t)z * k + more_col
+          : nullptr;
   _Float16* as0 = act[0];
   _Float16* as1 = act[1];
-  u32x4 ring[kAhead][kVec];
-  const auto fetch = [&](u32x4(&slot)[kVec], uint32_t k0) {
+  u32x4 ring[kAhead][kVec + kMoreVec];
+  const auto fetch = [&](u32x4(&slot)[kVec + kMoreVec], uint32_t k0) {
     if (kFull || xs) {
 #pragma unroll
       for (int c = 0; c < kVec; ++c)
         slot[c] = reinterpret_cast<const u32x4*>(xs + k0)[c];
     }
+    if (kMore && xm) {
+#pragma unroll
+      for (int c = 0; c < kMoreVec; ++c)
+        slot[kVec + c] = reinterpret_cast<const u32x4*>(xm + k0)[c];
+    }
+  };
+  /* The 8 values of 16-byte words v (FP32: v[0], v[1]) into row `row`. */
+  const auto put = [&](_Float16* as, int row, int col, const u32x4* v) {
+    if constexpr (sizeof(X) == 2) {
+      *reinterpret_cast<u32x4*>(as + act_at(row, col)) = v[0];
+    } else {
+      const float4 a = __builtin_bit_cast(float4, v[0]),
+                   b = __builtin_bit_cast(float4, v[1]);
+      *reinterpret_cast<half8*>(as + act_at(row, col)) =
+          half8{(_Float16)a.x, (_Float16)a.y, (_Float16)a.z, (_Float16)a.w,
+                (_Float16)b.x, (_Float16)b.y, (_Float16)b.z, (_Float16)b.w};
+    }
   };
   /* Stage g stores into buffer g & 1 while stage g-1 still reads the other
    * one: one barrier per stage instead of two. */
   int g = 0;
-  const auto store = [&](const u32x4(&slot)[kVec]) {
+  const auto store = [&](const u32x4(&slot)[kVec + kMoreVec]) {
+    _Float16* as = (g & 1) ? as1 : as0;
     if (kFull || xs) {
-      _Float16* as = (g & 1) ? as1 : as0;
 #pragma unroll
-      for (int c = 0; c < kPer / 8; ++c) {
-        if constexpr (sizeof(X) == 2) {
-          *reinterpret_cast<u32x4*>(as + act_at(st, kPer * sh + 8 * c)) =
-              slot[c];
-        } else {
-          const float4 a = __builtin_bit_cast(float4, slot[2 * c]),
-                       b = __builtin_bit_cast(float4, slot[2 * c + 1]);
-          *reinterpret_cast<half8*>(as + act_at(st, kPer * sh + 8 * c)) =
-              half8{(_Float16)a.x, (_Float16)a.y, (_Float16)a.z, (_Float16)a.w,
-                    (_Float16)b.x, (_Float16)b.y, (_Float16)b.z, (_Float16)b.w};
-        }
-      }
+      for (int c = 0; c < kPer / 8; ++c)
+        put(as, st, kPer * sh + 8 * c, &slot[c * (int)sizeof(X) / 2]);
     }
+    if (kMore && xm)
+      put(as, more_row, more_col, &slot[kVec]);
   };
 
-  float8 acc[8];
+  float8 acc[kTiles];
 #pragma unroll
-  for (int t = 0; t < 8; ++t)
+  for (int t = 0; t < kTiles; ++t)
     acc[t] = float8{};
 
   const uint32_t blocks = k / 256;
@@ -566,7 +587,7 @@ __global__ __launch_bounds__(kThreads) void dense_f16_kernel(
             return __builtin_bit_cast(half16, v);
           };
 #pragma unroll
-          for (int t = 0; t < 8; ++t)
+          for (int t = 0; t < kTiles; ++t)
             if (t < live)
               acc[t] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(b, frag(t),
                                                                   acc[t]);
@@ -584,7 +605,7 @@ __global__ __launch_bounds__(kThreads) void dense_f16_kernel(
   const uint64_t out_stride = (uint64_t)groups * m;
   const uint32_t row0 = row - lane % 16;
 #pragma unroll
-  for (int t = 0; t < 8; ++t) {
+  for (int t = 0; t < kTiles; ++t) {
     if (t >= live || !row_live)
       continue;
     const uint32_t token = t0 + t * 16 + lane % 16;
@@ -662,23 +683,33 @@ int dense_launch(const DenseArgs& a, const DenseChunks* order) {
   const auto* xt = static_cast<const X*>(a.x);
   auto* yt = static_cast<Y*>(a.out);
   auto* y2 = static_cast<Y*>(a.out2);
-  const uint32_t full = a.n / kTile, blocks = (a.m + kRows - 1) / kRows +
-                                              (a.m2 + kRows - 1) / kRows;
-  if (full) {
-    const uint64_t row_bytes = (uint64_t)a.k / 256 * F::kBlockBytes;
+  const uint32_t blocks =
+      (a.m + kRows - 1) / kRows + (a.m2 + kRows - 1) / kRows;
+  const uint64_t row_bytes = (uint64_t)a.k / 256 * F::kBlockBytes;
+  /* Launches `tiles` tiles of kTokens tokens from token `first` on. */
+  const auto launch = [&]<bool kFull, int kTokens>(uint32_t first,
+                                                   uint32_t tiles) {
     const DenseChunks c =
-        order ? *order
-              : dense_chunks(kRows * row_bytes,
-                             (uint64_t)kTile * a.k * sizeof(X), blocks, full);
-    dense_f16_kernel<F, true, X, Y>
-        <<<dim3(blocks * full * a.groups), kThreads>>>(
-            a.w, xt, yt, a.m, a.n, a.k, a.groups, 0, a.w2, y2, a.m2, blocks,
-            full, std::min(c.rows, blocks), std::min(c.tiles, full));
-  }
-  if (a.n % kTile)
-    dense_f16_kernel<F, false, X, Y><<<dim3(blocks * a.groups), kThreads>>>(
-        a.w, xt, yt, a.m, a.n, a.k, a.groups, full, a.w2, y2, a.m2, blocks, 1,
-        blocks, 1);
+        order
+            ? *order
+            : dense_chunks(kRows * row_bytes,
+                           (uint64_t)kTokens * a.k * sizeof(X), blocks, tiles);
+    dense_f16_kernel<F, kFull, X, Y, kTokens>
+        <<<dim3(blocks * tiles * a.groups), kThreads>>>(
+            a.w, xt, yt, a.m, a.n, a.k, a.groups, first, a.w2, y2, a.m2, blocks,
+            tiles, std::min(c.rows, blocks), std::min(c.tiles, tiles));
+  };
+  /* The tokens past the last whole tile widen as many of the last tiles by 16
+   * tokens each as take them, when there are enough: a tile of their own
+   * would decode every weight once more for them. */
+  const uint32_t full = a.n / kTile, rest = a.n % kTile,
+                 wide = (rest + 15) / 16 <= full ? (rest + 15) / 16 : 0;
+  if (full > wide)
+    launch.template operator()<true, kTile>(0, full - wide);
+  if (wide)
+    launch.template operator()<false, kTile + 16>((full - wide) * kTile, wide);
+  else if (rest)
+    launch.template operator()<false, kTile>(full * kTile, 1);
   return hipGetLastError() == hipSuccess ? 0 : 1;
 }
 
