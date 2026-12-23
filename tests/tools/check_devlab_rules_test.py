@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit and repository coverage for tools/ci/check-devlab-rules.py."""
+"""Unit coverage for tools/ci/check-devlab-rules.py; hosted CI runs the script itself on the full tree."""
 
 import contextlib
 import importlib.util
@@ -91,13 +91,6 @@ class DevlabRulesTest(unittest.TestCase):
         data = RULES.devlab_models.registry()
         self.assertLessEqual({"hosted-only", "shared-infrastructure"}, {rule["id"] for rule in data["rules"]})
         self.assertIn("shared-serving", {rule["id"] for rule in RULES.suite_manifest()["rules"]})
-
-    def test_repository_files_have_rules(self):
-        # The CPU build's source tree is a subset of the repository, so patterns
-        # may match nothing here; the script itself checks them on the full tree.
-        models, suites = RULES.unmapped(RULES.tracked_files(ROOT), RULES.devlab_models.registry(),
-                                        RULES.suite_manifest())
-        self.assertEqual((models, suites), ([], []))
 
 
 if __name__ == "__main__":

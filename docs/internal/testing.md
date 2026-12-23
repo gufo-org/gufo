@@ -502,7 +502,7 @@ python3 tools/ci/check-source-layout.py
 
 ## Devlab rule check
 
-`tools/ci/check-devlab-rules.py` (CTest `check_devlab_rules_test`) fails when a
+`tools/ci/check-devlab-rules.py` (unit tests: CTest `check_devlab_rules_test`) fails when a
 tracked file matches no rule in `tests/functional/devlab.json`, when a file that
 selects an LLM matches none in `impact.json`, or when a pattern matches no file.
 A file without a rule makes every pull request that touches it run every model.

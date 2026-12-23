@@ -44,7 +44,7 @@ add_test(NAME review_risk_test
   WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
 set_tests_properties(review_risk_test PROPERTIES
   LABELS "cpu;repository" TIMEOUT 60)
-# Every tracked file has a Devlab rule (tests/functional/devlab.json).
+# Unit tests only: checks.yml and nix flake check run the script on the whole tree.
 add_test(NAME check_devlab_rules_test
   COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/check_devlab_rules_test.py
