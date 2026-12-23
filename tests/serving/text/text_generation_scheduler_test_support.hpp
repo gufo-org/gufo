@@ -658,7 +658,7 @@ public:
       return {.stop = true, .logprobs = probabilities};
     if (control_->eos_after && fake.decode_count >= *control_->eos_after &&
         fake.stop_at_eos())
-      return {.stop = true};
+      return {.stop = true, .token = 77};
     if (!control_->output_pieces.empty()) {
       const auto index =
           static_cast<std::size_t>(*fake.frontier - fake.label * 100);

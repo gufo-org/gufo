@@ -388,6 +388,8 @@ void WriteGenerationTrace(GenerationTrace trace,
   }
   record["generated_tokens"] = result.tokens.size();
   record["finish"] = FinishName(result);
+  if (result.stop_token)
+    record["stop_token"] = static_cast<std::uint64_t>(*result.stop_token);
   if (!result.stop_sequence.empty()) {
     record["stop_sequence"] = Trace::Text(result.stop_sequence);
   }
@@ -1719,6 +1721,7 @@ struct TextGenerationScheduler::Impl {
     if (request->preview_token && request->preview_token != selection.token)
       throw std::runtime_error("first-token preview disagrees with decoding");
     if (selection.stop) {
+      request->result.stop_token = selection.token;
       PublishTerminalLogprobs(request, selection.logprobs);
       request->result.decode_ms +=
           std::chrono::duration<double, std::milli>(Clock::now() - decode_start)
@@ -1927,6 +1930,7 @@ struct TextGenerationScheduler::Impl {
         return;
       }
       if (step.stop) {
+        request->result.stop_token = step.stop_token;
         PublishTerminalLogprobs(request, step.terminal_logprobs);
         CompleteSuccess(request, TextGenerationBackend::FinishReason::kStop);
         return;
@@ -2249,6 +2253,7 @@ struct TextGenerationScheduler::Impl {
           CompleteSuccess(item.request,
                           TextGenerationBackend::FinishReason::kStopSequence);
         } else if (step.stop) {
+          item.request->result.stop_token = step.stop_token;
           PublishTerminalLogprobs(item.request, step.terminal_logprobs);
           CompleteSuccess(item.request,
                           TextGenerationBackend::FinishReason::kStop);

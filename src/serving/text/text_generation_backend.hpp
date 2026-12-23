@@ -270,6 +270,8 @@ public:
     std::size_t cache_checkpoint_tokens{0};
     FinishReason finish_reason{FinishReason::kStop};
     std::string stop_sequence;
+    /// The token that ended a kStop response, when the runner names it.
+    std::optional<tokenization::TokenId> stop_token;
     bool incremental_prefill_supported{false};
     bool cache_hit{false};
     bool cache_disk_hit{false};

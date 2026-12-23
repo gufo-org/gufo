@@ -380,6 +380,9 @@ struct TextDecodeStep {
   std::optional<sampling::TokenLogprobs> terminal_logprobs;
   TextExecutionPlan execution_plan{};
   std::exception_ptr failure{};
+  /// With `stop`: the token that ended the response, for the request log. Unset
+  /// when the runner does not say.
+  std::optional<TextRunnerToken> stop_token;
 };
 
 class TextRunnerState : public ContinuationState {

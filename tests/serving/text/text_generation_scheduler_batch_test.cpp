@@ -124,6 +124,12 @@ TEST_CASE("TestGenerationTraceRecordsPromptAndOutput") {
       failed = true;
     }
   }
+  control->throw_advance_label = std::nullopt;
+  control->eos_after = 0;
+  {
+    const Trace::RequestScope scope("r44");
+    (void)scheduler->Submit({5}, 2, sampling).Wait();
+  }
   Trace::Close();
   Expect(failed, "the injected runner failure reaches the consumer");
 
@@ -135,7 +141,7 @@ TEST_CASE("TestGenerationTraceRecordsPromptAndOutput") {
     }
   }
   fs::remove(path);
-  Expect(records.size() == 2, "one generation record per request");
+  Expect(records.size() == 3, "one generation record per request");
   const auto& record = records.front();
   Expect(record.member_str("event") == "generation" &&
              record.member_str("request") == "r42",
@@ -159,7 +165,12 @@ TEST_CASE("TestGenerationTraceRecordsPromptAndOutput") {
              record.member_str("finish") == "length" &&
              record.find("error") == nullptr,
          "the record carries the cache outcome and finish");
-  const auto& failure = records.back();
+  Expect(record.find("stop_token") == nullptr,
+         "a response cut by its limit has no stop token");
+  Expect(records.back().member_str("finish") == "stop" &&
+             records.back().member_size("stop_token") == 77,
+         "a stopped one records which token ended it");
+  const auto& failure = records[1];
   Expect(failure.member_str("request") == "r43" &&
              failure.member_str("prompt") == "9" &&
              failure.member_str("error") == "injected scheduler runner failure",
