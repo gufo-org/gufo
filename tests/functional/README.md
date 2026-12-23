@@ -386,7 +386,7 @@ Selections from separate paths are combined ([path rules](#path-rules)):
 | Reranker code, serving and contract | Qwen3-Reranker |
 | Two-machine (TP=2) serving, cache event routes | Flash-Next Q4/DFlash2: one device never runs them, so it checks the single-machine path beside them |
 | Extension manager (`gufo extension`, `gufo model`) | Qwen3-ASR, the quickest model: every command reads the extension store at startup |
-| Shared service host (`src/serving/launch/serve_host/`) | Every embedding, ASR and TTS model, Qwen3-Reranker and the image representative; no LLM |
+| Shared service host (`src/serving/launch/serve_host/`) | Same as shared infrastructure, plus Qwen3-Reranker and YuE2: every modality's launch may run through it |
 | Image generation code | Qwen-Image-2.1-Turbo smoke; both image models in the full tier |
 | YuE2 or the shared media jobs and audio-generation capability | YuE2-3B music suite |
 | Sources of the core GPU tests (`tests/runtime/hip/`, `mem/`, `cache/`, ...) | The `core-gpu` tests on Flash-Next's job, without suites, speed checks or weights |

@@ -112,16 +112,13 @@
     },
     {
       "id": "service-host",
-      "priority": 20,
+      "priority": 10,
       "paths": [
         "src/serving/launch/serve_host/**"
       ],
       "owners": [
-        "embedding",
-        "asr",
-        "tts",
-        "image",
-        "qwen3-reranker-0.6b"
+        "qwen3-reranker-0.6b",
+        "yue2-3b"
       ]
     },
     {
