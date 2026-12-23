@@ -104,6 +104,12 @@
       "better": "higher",
       "description": "Scored documents per wall second, summed over concurrent requests."
     },
+    "decisions_per_s": {
+      "label": "Decisions",
+      "unit": "decisions/s",
+      "better": "higher",
+      "description": "Questions answered per wall second, summed over concurrent requests."
+    },
     "rtf": {
       "label": "Real-time factor",
       "unit": "x",
@@ -298,6 +304,11 @@
       "type": "integer",
       "description": "Documents scored by one rerank request."
     },
+    "questions": {
+      "label": "Questions per request",
+      "type": "integer",
+      "description": "Questions one decision request asks about its input."
+    },
     "audio_s": {
       "label": "Audio length",
       "unit": "s",
@@ -439,6 +450,22 @@
       },
       "highlights": [
         {"suite": "requests", "metric": "wall_s", "params": {"documents": 40, "concurrency": 1}, "label": "40-document request"}
+      ]
+    },
+    "decision": {
+      "label": "Decisions",
+      "required": ["requests", "loading", "memory"],
+      "examples": ["refund", "routing", "urgency", "review", "receipt", "voice"],
+      "description": "Tracks the latency of served decision requests, the questions answered per second and the input token throughput over input length and questions per request, for text, one 1024×1024 picture and a 10 s recording, plus loading time and peak memory per kind of input. Every model answers the same requests, made of the question types decision models share (`noul`, `choice`, `score`); a kind of input the model does not take is `unsupported`. Input tokens per request differ between models and are in the run's notes. Requests run one at a time: Gufo serializes the calls of a decision model, so concurrent requests queue. No accuracy is reported. Re-measure when the backbone, a media encoder, question packing or the readout change. Measured over HTTP on release binaries. Memory is peak device-global HIP memory in use (`peak_device_memory_bytes`): one resident server process owns the model, and on unified memory device-global use is the footprint that competes with other processes.",
+      "suites": {
+        "requests": {"axes": ["workload", "input_words", "questions"], "metrics": ["request_median_s", "decisions_per_s", "input_tok_s"], "fixed": {"concurrency": 1}, "points": [{"workload": "text", "input_words": 32, "questions": 1}, {"workload": "text", "input_words": 512, "questions": 1}, {"workload": "text", "input_words": 4096, "questions": 1}, {"workload": "text", "input_words": 512, "questions": 16}, {"workload": "image", "input_words": 32, "questions": 1}, {"workload": "audio", "input_words": 32, "questions": 1}]},
+        "loading": {"axes": ["model_variant"], "metrics": ["load_ready_s"], "grid": {"model_variant": "$variants"}},
+        "memory": {"axes": ["workload"], "metrics": ["peak_device_memory_bytes"], "grid": {"workload": ["text", "image", "audio"]}}
+      },
+      "highlights": [
+        {"suite": "requests", "metric": "request_median_s", "params": {"workload": "text", "input_words": 512, "questions": 1}, "label": "One decision, 512 words"},
+        {"suite": "requests", "metric": "decisions_per_s", "params": {"workload": "text", "input_words": 512, "questions": 16}, "label": "16 questions per request"},
+        {"suite": "requests", "metric": "input_tok_s", "params": {"workload": "text", "input_words": 4096, "questions": 1}, "label": "Reading 4,096 words"}
       ]
     },
     "asr": {

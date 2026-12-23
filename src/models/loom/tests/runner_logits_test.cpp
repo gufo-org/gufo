@@ -251,6 +251,103 @@ void TestRepetitionPenalty() {
   CHECK(host.epochs_host >= 5);
 }
 
+// A request for what the load cannot enforce is refused, and says why; what
+// the package or the host can honor is not.
+void TestUnsupportedRequests() {
+  std::cerr << "unsupported: what the package cannot honor is refused\n";
+  for (const bool logits : {false, true}) {
+    fake::reset();
+    Fixture f(logits, 1);
+    const auto reason = [&](const ext::ChatRequest& request,
+                            const sampling::SamplingConfig& sampling) {
+      return f.runner->UnsupportedReason(request, sampling);
+    };
+    const auto refused = [&](const std::string& why, const char* what) {
+      CHECK(why.empty() == logits, std::string(what) + ": " + why);
+      CHECK(logits || why.find("returns no logits") != std::string::npos,
+            std::string(what) + " names the cause: " + why);
+    };
+    const auto plain = Fixture::DefaultRequest();
+    CHECK(reason(plain, {}).empty(), "a plain request");
+
+    auto request = plain;
+    request.response_format = sampling::JsonConstraint::Object();
+    refused(reason(request, {}), "response_format");
+
+    sampling::SamplingConfig config;
+    config.logprobs = 0;
+    refused(reason(plain, config), "logprobs");
+    config = {};
+    config.min_p = 0.1F;
+    refused(reason(plain, config), "min_p");
+    for (const auto penalty : {&sampling::SamplingConfig::repeat_penalty,
+                               &sampling::SamplingConfig::frequency_penalty,
+                               &sampling::SamplingConfig::presence_penalty}) {
+      config = {};
+      config.*penalty = 1.5F;
+      refused(reason(plain, config), "a penalty");
+    }
+    config = {};
+    config.temperature = 0.7F;
+    config.top_p = 0.9F;
+    config.top_k = 5;
+    config.seed = 3;
+    CHECK(reason(plain, config).empty(), "what the device samples");
+
+    // Tools the model may use need no grammar; a call it must make does.
+    request = plain;
+    request.tools.emplace_back();
+    request.tools.back().name = "get_weather";
+    CHECK(reason(request, {}).empty(), "tool_choice auto");
+    request.tool_choice = ext::ChatRequest::ToolChoice::kNone;
+    CHECK(reason(request, {}).empty(), "tool_choice none");
+    request.tool_choice = ext::ChatRequest::ToolChoice::kRequired;
+    CHECK(logits || !reason(request, {}).empty(), "tool_choice required");
+    CHECK(reason(request, {}).empty() == f.runner->NativeToolGrammar(),
+          "a required call needs a grammar for the package's syntax");
+  }
+
+  // The package samples min_p itself, with and without logits.
+  for (const bool logits : {false, true}) {
+    fake::reset();
+    g_card_extra =
+        R"("presets":{"only":{"options":{"sampling":{"min_p":0.005}}}})";
+    Fixture f(logits, 1);
+    g_card_extra.clear();
+    CHECK(
+        f.runner->UnsupportedReason(Fixture::DefaultRequest(), {.min_p = 0.1F})
+            .empty(),
+        "min_p on the device");
+  }
+
+  // With logits, a format is refused where its grammar would be dropped:
+  // beside tools whose syntax is undeclared, or whose optional calls stay on
+  // the device.
+  const auto format_beside_tools = [](const char* chat,
+                                      ext::ChatRequest::ToolChoice choice) {
+    fake::reset();
+    Fixture f(true, 1, chat);
+    auto request = Fixture::DefaultRequest();
+    request.response_format = sampling::JsonConstraint::Object();
+    const bool alone = f.runner->UnsupportedReason(request, {}).empty();
+    CHECK(alone, "response_format without tools");
+    request.tools.emplace_back();
+    request.tools.back().name = "get_weather";
+    request.tool_choice = choice;
+    return f.runner->UnsupportedReason(request, {});
+  };
+  using Choice = ext::ChatRequest::ToolChoice;
+  for (const auto choice : {Choice::kAuto, Choice::kNone, Choice::kRequired})
+    CHECK(!format_beside_tools("{}", choice).empty(), "undeclared tool syntax");
+  constexpr const char* kHarmony =
+      R"({"call_format":"harmony","think_open":"<|channel|>analysis<|message|>","think_end":"<|end|>","thinking":"always"})";
+  CHECK(!format_beside_tools(kHarmony, Choice::kAuto).empty(),
+        "optional calls stay on the device");
+  CHECK(format_beside_tools(kHarmony, Choice::kNone).empty());
+  CHECK(format_beside_tools(kHarmony, Choice::kRequired).empty());
+  fake::reset();
+}
+
 void TestMinP() {
   std::cerr << "min_p: tokens below min_p * p_max are dropped\n";
   fake::reset();
@@ -2091,9 +2188,11 @@ void TestFailedModelIsLost() {
 
 // Decodes one row back to back, as the scheduler does, while `work` runs on
 // another thread from the first epoch on. Each epoch ends only once `work`
-// waits for the model's lock or is done, so no sleep or timeout decides the
-// result. Returns the epochs `work` waited for, or `limit` when it was still
-// waiting after as many.
+// waits for the model's lock or is done, and each render of `work` only once
+// the decoding thread waits for it: a lock released between two renders goes to
+// an epoch, however late that thread is scheduled. So no sleep or timeout
+// decides the result. Returns the epochs `work` waited for, or `limit` when it
+// was still waiting after as many.
 template<class Work>
 std::size_t EpochsBeside(Fixture& f, std::size_t limit, Work work) {
   LoomSlot slot(0, f.pool);
@@ -2107,6 +2206,7 @@ std::size_t EpochsBeside(Fixture& f, std::size_t limit, Work work) {
         f.runner->Prefill(state, prepared->tokens, offset, 64).consumed_tokens;
 
   std::atomic<bool> done{false};
+  std::atomic<bool> decoding{true};
   std::thread worker;
   std::size_t epochs = 0;
   std::optional<std::size_t> waited;
@@ -2122,14 +2222,23 @@ std::size_t EpochsBeside(Fixture& f, std::size_t limit, Work work) {
       waited = epochs;
     ++epochs;
   };
+  // The decoding thread may render too, in its first step: it cannot wait for
+  // itself.
+  fake::state().on_render = [&, self = std::this_thread::get_id()] {
+    while (std::this_thread::get_id() != self && decoding &&
+           f.model->mutex().waiting() == 0)
+      std::this_thread::yield();
+  };
   sampling::SamplerState sampler({}, std::span<const sampling::TokenId>());
   while (!waited && epochs < limit) {
     const ext::TextRunnerDecode decode{state, 1000, sampler};
     const auto steps = f.runner->DecodeBatch(std::span(&decode, 1));
     CHECK(steps.front().failure == nullptr, "the epoch ran");
   }
+  decoding = false;
   worker.join();
   fake::state().on_decode = nullptr;
+  fake::state().on_render = nullptr;
   return waited.value_or(limit);
 }
 
@@ -2168,11 +2277,12 @@ void TestLockIsFair() {
     CHECK(context != nullptr, "the prompt rendered");
     CHECK(brief == 1, "epochs: " + std::to_string(brief));
     context.reset();
-    // A long one lets an epoch run before each of its three renders.
+    // A long one takes the lock for each of its three renders, and an epoch
+    // runs before each.
     request.messages.back().content = std::string(std::size_t{65} << 10, 'x');
     const auto extended = EpochsBeside(f, 50, prepare);
     CHECK(context != nullptr, "the long prompt rendered");
-    CHECK(extended > 1 && extended <= 3, "epochs: " + std::to_string(extended));
+    CHECK(extended == 3, "epochs: " + std::to_string(extended));
   }
   fake::reset();
 }
@@ -2233,6 +2343,7 @@ int main() {
   TestLogprobs();
   TestRepetitionPenalty();
   TestMinP();
+  TestUnsupportedRequests();
   TestSeedStream();
   TestJsonGrammar();
   TestToolChoiceRequired();

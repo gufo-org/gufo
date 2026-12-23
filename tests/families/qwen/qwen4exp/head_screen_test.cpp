@@ -2,12 +2,11 @@
 // every code and scale and writes valid error codes, refuses (unchanged) a
 // head whose scales leave no code bits, and every planar route (the vector
 // and matrix widths, W8A8 batches, row export) gives the Q8_0 head's results
-// bit for bit. Its screen (qwen4exp_mmq_q8_0p_screen_head_preq): for every
-// width 1-8, every logit is -inf or the full head's logit bit for bit, every
-// row that can be among a row's `top` largest (ties included) keeps its
-// logit, the shards' scratch words return to zero, and repeated launches
-// agree. Also checks the property the executor relies on to recompute one
-// screened row: each row of an N-row full head launch equals its one-row
+// bit for bit. Its screen (qwen4exp_mmq_q8_0p_screen_head_preq), for every
+// width 1-8, returns the rows a selection needs with the full head's logits
+// bit for bit (screen_case.hpp) and its scratch words to zero, and repeated
+// launches agree. Also checks the property the executor relies on to recompute
+// one screened row: each row of an N-row full head launch equals its one-row
 // launch.
 #include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
 #include <hip/hip_runtime.h>
@@ -28,6 +27,7 @@
 #include <vector>
 
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
+#include "tests/families/qwen/qwen4exp/screen_case.hpp"
 
 namespace {
 
@@ -85,7 +85,7 @@ struct Head {
   std::uint32_t rows, cols;
   std::vector<std::uint8_t> q8;                        // block_q8_0 rows
   std::unique_ptr<std::uint8_t, DeviceDelete> device;  // Q8_0
-  std::unique_ptr<std::uint8_t, DeviceDelete> planar;
+  std::unique_ptr<std::uint8_t, DeviceDelete> planar, sketch;
 };
 
 /// Decodes the planar row `row` to Q8_0 blocks and checks its error codes.
@@ -185,6 +185,17 @@ Head MakeHead(std::uint32_t rows, std::uint32_t cols, std::uint32_t seed) {
            "planar upload");
   CHECK(qwen4exp_mmq_q8_0p_convert(h.planar.get(), rows, cols, nullptr) == 0,
         "planar conversion");
+  // Only the screened widths have a sketch.
+  const std::size_t sketch_bytes = qwen4exp_mmq_head_sketch_bytes(
+      static_cast<int>(rows), static_cast<int>(cols));
+  CHECK((sketch_bytes != 0) == (cols == 2048 || cols == 2560),
+        "head sketch size");
+  if (sketch_bytes != 0) {
+    h.sketch.reset(Allocate<std::uint8_t>(sketch_bytes).release());
+    CHECK(qwen4exp_mmq_q8_0p_head_sketch(h.planar.get(), rows, cols,
+                                         h.sketch.get(), nullptr) == 0,
+          "head sketch");
+  }
   std::vector<std::uint8_t> p(h.q8.size());
   CheckHip(hipMemcpy(p.data(), h.planar.get(), p.size(), hipMemcpyDeviceToHost),
            "planar download");
@@ -236,11 +247,10 @@ bool SameBits(float a, float b) {
 }
 
 struct Stats {
-  std::size_t rows{0}, candidates{0}, worst{0};
+  std::size_t rows{0}, kept{0};
 };
 
-/// `masked`: also pass an `exact` mask holding each row's few largest full
-/// head logits and a spread of other rows, as penalized tokens.
+/// `masked`: also with quiet and allowed row masks (ScreenCase).
 void CheckCase(const Head& h, std::uint32_t n, Inputs kind, std::uint32_t seed,
                int top, bool masked, void* scratch, Stats* stats) {
   const auto x = MakeInputs(h, n, kind, seed);
@@ -252,107 +262,43 @@ void CheckCase(const Head& h, std::uint32_t n, Inputs kind, std::uint32_t seed,
         "quantize");
   const std::size_t total = std::size_t{n} * h.rows;
   auto full = Allocate<float>(total);
-  auto screened = Allocate<float>(total);
   CHECK(qwen4exp_mmq_q8_0_dense_vec_preq(h.device.get(), nullptr, xq.get(),
                                          full.get(), h.rows, n, h.cols,
                                          nullptr) == 0,
         "full head");
-  std::vector<float> want(total), got(total), again(total);
+  std::vector<float> want(total);
   CheckHip(hipMemcpy(want.data(), full.get(), total * 4, hipMemcpyDeviceToHost),
            "full download");
-  std::vector<unsigned> mask((h.rows + 31) / 32, 0);
-  const auto set = [&](std::uint32_t r) { mask[r / 32] |= 1u << (r % 32); };
-  const auto in_mask = [&](std::uint32_t r) {
-    return masked && ((mask[r / 32] >> (r % 32)) & 1u) != 0;
-  };
-  if (masked) {
-    for (std::uint32_t r = 7; r < h.rows; r += 397)
-      set(r);
-    for (std::uint32_t t = 0; t < n; ++t) {
-      std::vector<std::uint32_t> order(h.rows);
-      for (std::uint32_t r = 0; r < h.rows; ++r)
-        order[r] = r;
-      const float* w = &want[std::size_t{t} * h.rows];
-      std::partial_sort(order.begin(), order.begin() + 5, order.end(),
-                        [&](std::uint32_t a, std::uint32_t b) {
-                          return w[a] > w[b] || (w[a] == w[b] && a < b);
-                        });
-      for (int i = 0; i < 5; ++i)
-        set(order[i]);
-    }
-  }
-  auto device_mask = Allocate<unsigned>(mask.size());
-  CheckHip(hipMemcpy(device_mask.get(), mask.data(), mask.size() * 4,
-                     hipMemcpyHostToDevice),
-           "mask");
-  // The second pass reads `top` from device memory.
-  auto top_word = Allocate<unsigned>(1);
-  const auto top_value = static_cast<unsigned>(top);
-  CheckHip(hipMemcpy(top_word.get(), &top_value, sizeof(top_value),
-                     hipMemcpyHostToDevice),
-           "top word");
-  for (int pass = 0; pass < 2; ++pass) {
-    CHECK(qwen4exp_mmq_q8_0p_screen_head_preq(
-              h.planar.get(), xq.get(), screened.get(), scratch, h.rows, n,
-              h.cols, pass == 0 ? top : 1, pass == 0 ? nullptr : top_word.get(),
-              masked ? device_mask.get() : nullptr, nullptr) == 0,
-          "screened head");
-    CheckHip(hipMemcpy(pass == 0 ? got.data() : again.data(), screened.get(),
-                       total * 4, hipMemcpyDeviceToHost),
-             "screened download");
-  }
   const std::string where =
-      "N=" + std::to_string(n) + " K=" + std::to_string(h.cols) +
+      " N=" + std::to_string(n) + " K=" + std::to_string(h.cols) +
       " case=" + std::to_string(static_cast<int>(kind)) +
       " top=" + std::to_string(top) + (masked ? " masked" : "");
-  for (std::size_t i = 0; i < total; ++i)
-    CHECK(SameBits(got[i], again[i]), "repeat differs " + where);
-  const std::size_t scratch_bytes = qwen4exp_mmq_q8_0p_screen_scratch_bytes();
-  std::vector<std::uint8_t> words(scratch_bytes);
-  CheckHip(
-      hipMemcpy(words.data(), scratch, scratch_bytes, hipMemcpyDeviceToHost),
-      "scratch download");
-  // The shards' best rows (the first words) return to zero.
-  constexpr std::size_t kBest = 8 * 256 * 8;
-  for (std::size_t i = 0; i < kBest; ++i)
-    CHECK(words[i] == 0, "scratch not cleared " + where);
-  for (std::uint32_t t = 0; t < n; ++t) {
-    const float* w = &want[std::size_t{t} * h.rows];
-    const float* g = &got[std::size_t{t} * h.rows];
-    // The top-th largest finite logit outside the mask (-inf when fewer are
-    // finite).
-    std::vector<float> finite;
-    for (std::uint32_t r = 0; r < h.rows; ++r)
-      if (std::isfinite(w[r]) && !in_mask(r))
-        finite.push_back(w[r]);
-    float cut = -std::numeric_limits<float>::infinity();
-    if (finite.size() >= static_cast<std::size_t>(top)) {
-      std::nth_element(finite.begin(), finite.begin() + (top - 1), finite.end(),
-                       std::greater<>());
-      cut = finite[top - 1];
-    }
-    std::size_t kept = 0;
-    for (std::uint32_t r = 0; r < h.rows; ++r) {
-      if (g[r] == -std::numeric_limits<float>::infinity() &&
-          !SameBits(g[r], w[r])) {
-        // Pruned: outside the mask, provably below the top-th largest logit.
-        CHECK(!in_mask(r) && std::isfinite(w[r]) && w[r] < cut,
-              "pruned a possible top row " + std::to_string(r) + " " + where);
-        continue;
-      }
-      ++kept;
-      CHECK(SameBits(g[r], w[r]), "candidate logit differs at row " +
-                                      std::to_string(r) + ": " +
-                                      std::to_string(g[r]) + " vs " +
-                                      std::to_string(w[r]) + " " + where);
-    }
-    if (kind == Inputs::kTies)
-      for (int dup = 10; dup <= 12; ++dup)
-        CHECK(SameBits(g[dup], w[dup]), "tie row pruned " + where);
-    stats->rows += 1;
-    stats->candidates += kept;
-    stats->worst = std::max(stats->worst, kept);
+  const ScreenCase c(want, static_cast<int>(h.rows), static_cast<int>(n), top,
+                     masked);
+  std::size_t kept = 0;
+  // The launch reads its selections when it runs, and keeps the same rows
+  // whether it scans the head or its sketch.
+  for (int pass = 0; pass < 4; ++pass) {
+    c.Clear();
+    CHECK(qwen4exp_mmq_q8_0p_screen_head_preq(
+              h.planar.get(), pass < 2 ? nullptr : h.sketch.get(), xq.get(),
+              full.get(), scratch, h.rows, n, h.cols, c.selections(), c.masks(),
+              c.kept(), nullptr) == 0,
+          "screened head");
+    CheckHip(hipDeviceSynchronize(), "screened head");
+    kept = c.Verify(want, where);
   }
+  c.VerifyRows(qwen4exp_mmq_q8_0p_head_rows_preq, h.planar.get(), xq.get(),
+               static_cast<int>(h.cols), want, where);
+  // The shards' best rows (the first words) return to zero.
+  std::vector<std::uint64_t> words(std::size_t{8} * 256);
+  CheckHip(
+      hipMemcpy(words.data(), scratch, words.size() * 8, hipMemcpyDeviceToHost),
+      "scratch download");
+  CHECK(std::ranges::all_of(words, [](auto w) { return w == 0; }),
+        "scratch not cleared" + where);
+  stats->rows += n;
+  stats->kept += kept * n;
 }
 
 /// Each row of an N-row full head launch equals its one-row launch.
@@ -586,11 +532,16 @@ void Bench(std::uint32_t rows, std::uint32_t cols) {
   CheckHip(
       hipMemset(scratch.get(), 0, qwen4exp_mmq_q8_0p_screen_scratch_bytes()),
       "scratch");
+  auto masks = Allocate<unsigned>(1);
+  auto kept = Allocate<qwen4exp_mmq_screen_entry>(std::size_t{8} *
+                                                  QWEN4EXP_MMQ_SCREEN_KEPT);
   for (const auto [n, kind, top] :
-       {std::tuple{1U, Inputs::kPeaked, 1}, std::tuple{4U, Inputs::kPeaked, 1},
-        std::tuple{8U, Inputs::kPeaked, 1}, std::tuple{1U, Inputs::kPeaked, 20},
-        std::tuple{8U, Inputs::kPeaked, 20}, std::tuple{1U, Inputs::kFlat, 1},
-        std::tuple{8U, Inputs::kFlat, 1}}) {
+       {std::tuple{1U, Inputs::kPeaked, 1}, std::tuple{2U, Inputs::kPeaked, 1},
+        std::tuple{3U, Inputs::kPeaked, 1}, std::tuple{4U, Inputs::kPeaked, 1},
+        std::tuple{5U, Inputs::kPeaked, 1}, std::tuple{6U, Inputs::kPeaked, 1},
+        std::tuple{7U, Inputs::kPeaked, 1}, std::tuple{8U, Inputs::kPeaked, 1},
+        std::tuple{1U, Inputs::kPeaked, 20},
+        std::tuple{8U, Inputs::kPeaked, 20}}) {
     const auto x = MakeInputs(h, n, kind, 5);
     auto dx = Allocate<float>(x.size());
     CheckHip(hipMemcpy(dx.get(), x.data(), x.size() * 4, hipMemcpyHostToDevice),
@@ -598,13 +549,20 @@ void Bench(std::uint32_t rows, std::uint32_t cols) {
     auto xq = Allocate<std::uint8_t>(qwen4exp_mmq_q8_1_bytes(n, cols));
     (void)qwen4exp_mmq_quantize_q8_1(dx.get(), xq.get(), n, cols, nullptr);
     auto out = Allocate<float>(std::size_t{n} * rows);
+    const std::vector<qwen4exp_mmq_screen_selection> want(
+        n, {static_cast<std::uint32_t>(top), -1, -1});
+    auto selections = Allocate<qwen4exp_mmq_screen_selection>(n);
+    CheckHip(hipMemcpy(selections.get(), want.data(), n * sizeof(want[0]),
+                       hipMemcpyHostToDevice),
+             "selections");
     const auto time = [&](int route) {
       constexpr int kReps = 50;
       const auto run = [&] {
-        if (route == 2)
+        if (route >= 2)
           (void)qwen4exp_mmq_q8_0p_screen_head_preq(
-              h.planar.get(), xq.get(), out.get(), scratch.get(), rows, n, cols,
-              top, nullptr, nullptr, nullptr);
+              h.planar.get(), route == 2 ? nullptr : h.sketch.get(), xq.get(),
+              out.get(), scratch.get(), rows, n, cols, selections.get(),
+              masks.get(), kept.get(), nullptr);
         else if (route == 1)
           (void)qwen4exp_mmq_q8_0p_dense_vec_preq(
               h.planar.get(), xq.get(), out.get(), rows, n, cols, nullptr);
@@ -628,10 +586,11 @@ void Bench(std::uint32_t rows, std::uint32_t cols) {
     const double full = time(0);
     const double planar = time(1);
     const double screen = time(2);
+    const double sketch = time(3);
     std::cout << "bench rows=" << rows << " K=" << cols << " N=" << n
               << (kind == Inputs::kFlat ? " flat" : " peaked") << " top=" << top
               << " full_us=" << full << " planar_us=" << planar
-              << " screened_us=" << screen << '\n';
+              << " screened_us=" << screen << " sketch_us=" << sketch << '\n';
   }
 }
 
@@ -670,10 +629,9 @@ int main(int argc, char** argv) {
               CheckCase(h, n, kind, 1000 * n + static_cast<std::uint32_t>(kind),
                         top, masked, scratch.get(), &stats);
           std::cout << "K=" << cols << " case=" << static_cast<int>(kind)
-                    << " top=" << top << " rows=" << stats.rows
-                    << " mean candidates="
-                    << stats.candidates / std::max<std::size_t>(stats.rows, 1)
-                    << " worst=" << stats.worst << '\n';
+                    << " top=" << top << " rows=" << stats.rows << " mean kept="
+                    << stats.kept / std::max<std::size_t>(stats.rows, 1)
+                    << '\n';
         }
       }
     }

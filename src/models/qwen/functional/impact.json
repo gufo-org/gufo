@@ -26,7 +26,8 @@
       "id": "qwen27-runtime",
       "paths": [
         "src/models/qwen/**",
-        "src/families/qwen/**"
+        "src/families/qwen/**",
+        "tests/families/qwen/**"
       ],
       "priority": 10,
       "profiles": [
@@ -46,8 +47,7 @@
       "paths": [
         "src/models/qwen/hip/dflash/**",
         "src/models/qwen/hip/dflash.hpp",
-        "src/models/qwen/dflash_*",
-        "src/families/qwen/kernels/dflash_kernels.*"
+        "src/models/qwen/dflash_*"
       ],
       "priority": 20,
       "profiles": [

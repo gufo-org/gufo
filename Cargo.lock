@@ -317,6 +317,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gufo-embed"
+version = "0.0.0"
+dependencies = [
+ "gufo-ffi",
+ "gufo-json",
+ "gufo-metrics",
+ "gufo-serve-host",
+]
+
+[[package]]
 name = "gufo-embedding-request"
 version = "0.0.0"
 dependencies = [
@@ -492,6 +502,7 @@ dependencies = [
  "gufo-chat-response",
  "gufo-cli",
  "gufo-crypto",
+ "gufo-embed",
  "gufo-embedding-request",
  "gufo-extension-manager",
  "gufo-generation-parse",
@@ -524,6 +535,13 @@ version = "0.0.0"
 dependencies = [
  "gufo-ffi",
  "gufo-json",
+]
+
+[[package]]
+name = "gufo-serve-host"
+version = "0.0.0"
+dependencies = [
+ "gufo-ffi",
 ]
 
 [[package]]

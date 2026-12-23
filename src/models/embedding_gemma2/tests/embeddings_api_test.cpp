@@ -9,11 +9,9 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iostream>
-#include <map>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -38,8 +36,6 @@ using gufo::server::HandleEmbeddingsApiRequest;
 using gufo::server::HttpRequest;
 using gufo::server::HttpResponse;
 using gufo::server::IsEmbeddingsApiPath;
-using gufo::server::LoadSentenceTransformerPrompts;
-using gufo::server::TruncateKeepingImages;
 
 constexpr std::size_t kWidth = 768;
 
@@ -993,28 +989,6 @@ void TestImageSoftTokens() {
         "a video budget does not change the image default");
 }
 
-// The native path's cut for inputs with images: 2 = <bos>, 1 = <eos>,
-// 9 = image placeholder, 8 = end-of-image marker, 5 = text.
-void TestTruncateKeepingImages() {
-  using Tokens = std::vector<std::uint32_t>;
-  Tokens text{2, 5, 5, 5, 5, 5, 1};
-  Check(TruncateKeepingImages(&text, 4, 9) && text == Tokens{2, 5, 5, 1},
-        "a text-only encoding keeps its first tokens and <eos>");
-  Tokens image{2, 5, 9, 9, 8, 5, 5, 5, 1};
-  Check(
-      TruncateKeepingImages(&image, 6, 9) && image == Tokens{2, 5, 9, 9, 8, 1},
-      "a cut right after the end-of-image marker keeps the image");
-  Tokens marker{2, 5, 9, 9, 8, 5, 5, 5, 1};
-  Check(!TruncateKeepingImages(&marker, 5, 9) &&
-            marker == Tokens{2, 5, 9, 9, 8, 5, 5, 5, 1},
-        "a cut that would drop the end-of-image marker refuses unchanged");
-  Tokens inside{2, 9, 9, 9, 8, 5, 1};
-  Check(!TruncateKeepingImages(&inside, 3, 9), "a cut inside an image refuses");
-  Tokens fits{2, 9, 8, 1};
-  Check(TruncateKeepingImages(&fits, 4, 9) && fits == Tokens{2, 9, 8, 1},
-        "an encoding within the limit is unchanged");
-}
-
 // #723: checkpoint prompts selected per request or by a server default.
 std::unique_ptr<EmbeddingService> MakePromptService(FakeRunner* runner,
                                                     std::string default_name) {
@@ -1130,50 +1104,6 @@ void TestPromptNames() {
             unknown_default->initialization_error().find("missing") !=
                 std::string::npos,
         "an unknown default prompt fails startup");
-
-  const auto dir =
-      std::filesystem::temp_directory_path() /
-      ("embedding_prompts_" +
-       std::to_string(
-           std::chrono::steady_clock::now().time_since_epoch().count()));
-  std::filesystem::create_directories(dir);
-  std::map<std::string, std::string> prompts{{"stale", "x"}};
-  std::string error;
-  Check(
-      LoadSentenceTransformerPrompts(dir, &prompts, &error) && prompts.empty(),
-      "a checkpoint without the file has no prompts");
-  {
-    std::ofstream out(dir / "config_sentence_transformers.json");
-    out << R"({"default_prompt_name":null,"prompts":{"query":"q: ","document":"d: "}})";
-  }
-  Check(LoadSentenceTransformerPrompts(dir, &prompts, &error) &&
-            prompts.size() == 2 && prompts.at("query") == "q: " &&
-            prompts.at("document") == "d: ",
-        "prompts load from config_sentence_transformers.json");
-  {
-    std::ofstream out(dir / "config_sentence_transformers.json");
-    out << R"({"prompts":{"query":3}})";
-  }
-  Check(!LoadSentenceTransformerPrompts(dir, &prompts, &error) &&
-            error.find("query") != std::string::npos,
-        "a non-string prompt is refused");
-  {
-    std::ofstream out(dir / "config_sentence_transformers.json");
-    out << R"({"prompts":["q: "]})";
-  }
-  Check(!LoadSentenceTransformerPrompts(dir, &prompts, &error) &&
-            error.find("must be an object") != std::string::npos,
-        "a non-object prompts table is refused");
-  {
-    std::ofstream out(dir / "config_sentence_transformers.json");
-    out << R"({"prompts":)";
-  }
-  error.clear();
-  Check(
-      !LoadSentenceTransformerPrompts(dir, &prompts, &error) &&
-          error.find("config_sentence_transformers.json") != std::string::npos,
-      "malformed JSON is refused with the path");
-  std::filesystem::remove_all(dir);
 }
 
 void TestCancellation() {
@@ -1308,7 +1238,6 @@ int main() {
   TestNativeEmbeddings();
   TestNativeReferenceFixture();
   TestTruncate();
-  TestTruncateKeepingImages();
   TestImageSoftTokens();
   TestPromptNames();
   TestCancellation();

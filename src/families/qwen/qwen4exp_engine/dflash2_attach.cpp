@@ -39,18 +39,19 @@ bool Model::OpenDflash2(const std::string& path, bool planar_head,
           "output head";
     return false;
   }
-  dflash_ = Dflash2::Open(
-      path,
-      {.token_embd = embd.data,
-       .output = head.data,
-       .embd_bf16 = embd_bf16,
-       .head_q6k = head_q6k,
-       .width = static_cast<int>(c.hidden_size),
-       .layers = static_cast<int>(c.num_layers),
-       .vocab = static_cast<int>(c.vocab_size),
-       .prefix = d2_subset_ ? static_cast<int>(draft_prefix_) : 0,
-       .output_planar = planar_head && head.data == device_->output().data},
-      error_msg);
+  dflash_ =
+      Dflash2::Open(path,
+                    {.token_embd = embd.data,
+                     .output = head.data,
+                     .embd_bf16 = embd_bf16,
+                     .head_q6k = head_q6k,
+                     .width = static_cast<int>(c.hidden_size),
+                     .layers = static_cast<int>(c.num_layers),
+                     .vocab = static_cast<int>(c.vocab_size),
+                     .prefix = d2_subset_ ? static_cast<int>(draft_prefix_) : 0,
+                     .output_planar = planar_head &&
+                                      head.data == device_->target_head().data},
+                    error_msg);
   return dflash_ != nullptr;
 }
 

@@ -133,6 +133,11 @@ void Check(const std::shared_ptr<q::Model>& model) {
   std::vector<std::int32_t> prompt(256);
   for (std::size_t i = 0; i < prompt.size(); ++i)
     prompt[i] = pattern[i % pattern.size()];
+  // Drafts of the repeated sentence are kept whole. Those of prose are cut:
+  // their chains end by the head's own estimate, which is sometimes wrong.
+  const auto prose = model->Tokenize(
+      "The history of the lighthouse begins in 1782, when the harbour master "
+      "wrote a long letter to the council. In it he complained that");
   std::string error;
   Require(session.Sync(prompt, &error), error);
   auto sampler = Greedy(session);
@@ -150,7 +155,7 @@ void Check(const std::shared_ptr<q::Model>& model) {
             "checkpoint changed the frontier");
   };
   bool partial = false, full = false;
-  for (const auto budget : {16, 16, 16, 16, 16, 16, 3, 2, 1, 4, 8}) {
+  const auto step_and_capture = [&](int budget) {
     q::Session::DecodeResult step;
     const auto before = session.Statistics();
     Require(session.DecodeStep(budget, sampler, &step, &error, false), error);
@@ -179,8 +184,15 @@ void Check(const std::shared_ptr<q::Model>& model) {
     if (cut && !partial)
       restore();
     partial |= cut;
-  }
-  Require(partial && full, "missing partial or full draft acceptance");
+  };
+  for (const auto budget : {16, 16, 16, 16, 16, 16, 3, 2, 1, 4, 8})
+    step_and_capture(budget);
+  Require(full, "no draft was kept whole");
+  Require(session.Sync(prose, &error), error);
+  sampler = Greedy(session);
+  for (int step = 0; step < 48; ++step)
+    step_and_capture(16);
+  Require(partial, "no draft was cut");
   restore();
   auto& restored = adapter.GetSession(*destination);
   // Reusing a prefix starts a new request on both slots. The live request's

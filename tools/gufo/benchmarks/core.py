@@ -1438,7 +1438,9 @@ def comparison_notices(document: dict[str, Any], registry: dict[str, Any]) -> li
             def met(cell: dict[str, Any]) -> bool:
                 if any(k not in axes and have.get(k) != v for k, v in cell.items()):
                     return False  # a fixed value of the suite other than the cell's
-                return _cell_result(document, suite, {k: v for k, v in cell.items() if k in axes}) is not None
+                # An unsupported cell is settled: the model cannot fill it (a decision model without audio).
+                return _cell_result(document, suite, {k: v for k, v in cell.items() if k in axes},
+                                    ("measured", "unsupported")) is not None
 
             todo = [cell for cell in cells if not met(cell)]
             if todo:

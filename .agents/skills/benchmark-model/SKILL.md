@@ -1,6 +1,6 @@
 ---
 name: benchmark-model
-description: Measure every retained number in a Gufo model's BENCHMARKS.md on RDNA 3.5 hardware (gfx1151 Strix Halo, gfx1150 Strix Point) over HTTP, run the same workload against the reference project's OpenAI-compatible server (llama.cpp, audio.cpp, ...), record every result in the model's benchmarks.json for any model category (LLM, embedding, reranker, ASR, TTS, music, image, video, 3D), and report the gain per cell.
+description: Measure every retained number in a Gufo model's BENCHMARKS.md on RDNA 3.5 hardware (gfx1151 Strix Halo, gfx1150 Strix Point) over HTTP, run the same workload against the reference project's OpenAI-compatible server (llama.cpp, audio.cpp, ...), record every result in the model's benchmarks.json for any model category (LLM, embedding, reranker, decision, ASR, TTS, music, image, video, 3D), and report the gain per cell.
 metadata:
   origin: gufo
 ---
@@ -11,8 +11,8 @@ Fill or refresh `docs/internal/models/<model>/BENCHMARKS.md` and its
 `benchmarks.json` for one model. Which suites are required, how they are
 measured and which external project is the comparison baseline depend on the
 model category (`model.category`, a profile of
-`schemas/benchmark-metrics.json`): LLM, ASR, TTS, image, embedding and
-reranker models with an `artifacts/bench.json` run through the model-bench
+`schemas/benchmark-metrics.json`): LLM, ASR, TTS, image, embedding,
+reranker and decision models with an `artifacts/bench.json` run through the model-bench
 driver below; video, music and 3D use their own tools and `model-bench record`. Read the model's `README.md`, `BENCHMARKS.md` and
 `QUALITY.md` first, then [docs/internal/benchmarks.md](../../../docs/internal/benchmarks.md)
 for methodology. Follow the user's machine, time and Git instructions.
@@ -608,6 +608,7 @@ results with a `reason`; never a guessed number.
 | --- | --- | --- | --- |
 | `embedding` | `embeddinggemma-2` | `requests`, `loading`, `memory` | llama.cpp (TODO) |
 | `reranker` | `qwen3-reranker-0.6b` | `requests`, `loading`, `memory` | llama.cpp `--reranking` |
+| `decision` | none in-tree (extensions: d1-Omni-2B, Clef) | `requests`, `loading`, `memory` | none yet |
 | `asr` | `qwen3-asr` | `single-request`, `multi-request`, `loading`, `memory` | audio.cpp |
 | `tts` | `qwen3-tts` | `single-request`, `multi-request`, `loading`, `memory` | audio.cpp |
 | `music` | `yue2` | `single-request`, `loading`, `memory` | none yet |
@@ -623,7 +624,7 @@ For every category, **loading** is cold model files to the first successful
 readiness probe (`load_ready_s`, axis `model_variant`; say when it is
 metadata-only readiness); **memory** is the peak during the suite's workload,
 the metric the profile requires: `peak_device_memory_bytes` for one resident
-server process (LLM, embedding, reranker, ASR, TTS), `peak_resident_bytes`
+server process (LLM, embedding, reranker, decision, ASR, TTS), `peak_resident_bytes`
 for generators that load components per phase (music, image, video, 3D).
 The companion runner records `peak_device_memory_bytes` as the server's own
 footprint, the peak device-global use minus the use before the server started
@@ -655,6 +656,45 @@ trip of the whole request), `input_tok_s` (shown as ktok/s), optionally
 one warm-up, three timed requests per row. Reference: llama.cpp `--reranking` on the same
 payload with a ubatch that holds a whole pair; Q8_0 weights are stated in the
 prose.
+
+### Decision
+
+`requests`: axes `workload` (`text`, `image`, `audio`), `input_words`,
+`questions`, fixed `concurrency` 1; metrics `request_median_s`,
+`decisions_per_s` (questions over the median request), `input_tok_s`.
+`memory`: one row per `workload`. The runner sends the checked-in requests of
+`tools/gufo/model_bench/decision/` to `/v1/systemone`, one warm-up and ten
+timed requests per row; start from the `bench.json` there and keep its points,
+since they are the canonical cells. Give a point of an input the model does
+not take, or a text too long for its context, an `"unsupported"` reason; the
+row shows `N/A`. The runner checks that the server refuses it. Never report an
+accuracy here. The table then stores the standard examples, and the author's
+`examples` from `bench.json`, with the model's real answers in `samples/`;
+never edit an answer. The extension command and the example format are in
+[decision models](../../../docs/internal/benchmarks.md#decision-models).
+
+Before the run, suggest custom examples to the model's author:
+
+1. Read the model card, the README and the extension's description to find out
+   what the model is specialized in. If it is general purpose, say so, and
+   suggest custom examples only if they add something to the standard set.
+2. Propose two to four concrete examples for that purpose, each with its
+   input, its questions, the expected answers and whether it needs a picture or
+   a recording of its own. For a sensitive-data detector: a prompt with made-up
+   personal data, a harmless prompt that looks similar, and a picture of a
+   document. Include at least one case where the right answer is no, so the
+   examples do not only show hits. Invent every name, number and secret, also
+   in a picture, and use only material that may be published: draw the picture,
+   or ask the author for one of their own.
+3. Add them to `bench.json`, with their files under `artifacts/examples/`, only
+   after the author agrees, and commit them before the run. Never adjust an
+   example or its expected answer after seeing the model's output.
+4. After the run, show the author the stored answers and ask before you publish
+   them. Publish the whole set or none of it: never drop an example because the
+   model missed it.
+
+With no author to ask, as in an unattended run, list the suggestions in the
+report and run only the standard set.
 
 ### ASR (audio to text)
 

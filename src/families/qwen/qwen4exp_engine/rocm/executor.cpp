@@ -626,10 +626,6 @@ Executor::~Executor() {
   }
   if (side_stream_ != nullptr)
     (void)hipStreamDestroy(side_stream_);
-  if (prefetch_stream_ != nullptr)
-    (void)hipStreamDestroy(prefetch_stream_);
-  if (step_stream_ != nullptr)
-    (void)hipStreamDestroy(step_stream_);
   if (beside_stream_ != nullptr)
     (void)hipStreamDestroy(beside_stream_);
   if (stream_ != nullptr) {
@@ -732,14 +728,10 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
              "side stream fork event", error_msg) ||
       !Check(hipEventCreateWithFlags(&e->side_done_, hipEventDisableTiming),
              "side stream join event", error_msg) ||
-      !Check(hipStreamCreate(&e->prefetch_stream_), "prefetch stream",
-             error_msg) ||
       !Check(hipEventCreateWithFlags(&e->prefetch_fork_, hipEventDisableTiming),
              "prefetch fork event", error_msg) ||
       !Check(hipEventCreateWithFlags(&e->prefetch_done_, hipEventDisableTiming),
              "prefetch join event", error_msg) ||
-      !Check(hipStreamCreate(&e->step_stream_), "step prefetch stream",
-             error_msg) ||
       !Check(hipEventCreateWithFlags(&e->step_fork_, hipEventDisableTiming),
              "step prefetch event", error_msg) ||
       !Check(hipStreamCreateWithFlags(&e->beside_stream_, hipStreamNonBlocking),
@@ -974,8 +966,6 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
                    model.layers()[0].hc_ffn.down.type == GgmlType::kQ8_0;
   if (model.has_mtp() || e->dflash2()) {
     s.mtp_argmax = Alloc<ArgmaxCandidate>(a, kArgmaxParts, error_msg);
-    // The draft token and its confidence (float bits), one host transfer.
-    s.mtp_token = Alloc<std::int32_t>(a, 2, error_msg);
     s.draft_head_ids = Alloc<std::int32_t>(a, kDraftHeadRows, error_msg);
     const auto candidate_ids = std::max<std::size_t>(
         MtpCandidateWorkspaceSize(c.vocab_size),
@@ -983,9 +973,8 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
             sizeof(PenaltyArgmaxCandidate) / sizeof(std::uint32_t));
     s.mtp_ids = Alloc<std::uint32_t>(a, candidate_ids, error_msg);
     s.mtp_scratch_ids = Alloc<std::uint32_t>(a, candidate_ids, error_msg);
-    // Final selection consumes intermediate IDs before writing its scores.
-    // Pack those scores behind the 64 returned IDs for one host transfer.
-    s.mtp_scores = reinterpret_cast<float*>(s.mtp_ids + kMtpCandidates);
+    // The draft head's selection writes these from the device
+    // (SelectDraftToken, SelectDraftCandidates).
     if (!Check(e->host_allocations_.Allocate(&e->mtp_token_host_,
                                              2 * sizeof(std::int32_t)),
                "pinned draft token", error_msg) ||
@@ -995,8 +984,6 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
       return nullptr;
     }
     std::construct_at(e->mtp_candidates_host_);
-    e->mtp_candidates_host_->size =
-        std::min<std::size_t>(c.vocab_size, kMtpCandidates);
     const auto rows = std::min<std::size_t>(7, e->options_.max_speculative - 1);
     if (rows != 0) {
       e->verification_ids_ = Alloc<std::uint32_t>(
@@ -1026,19 +1013,8 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
       e->verification_penalty_host_.reserve(e->verification_penalty_capacity_);
     }
   }
-  if (model.head_planar()) {
-    // Zeroed once; every screened head leaves the words zero again.
-    e->screen_scratch_ = Alloc<std::uint8_t>(
-        a, qwen4exp_mmq_q8_0p_screen_scratch_bytes(), error_msg);
-    e->screen_row_ = Alloc<float>(a, c.vocab_size, error_msg);
-    const std::size_t words = (std::size_t{c.vocab_size} + 31) / 32;
-    e->screen_mask_ = Alloc<unsigned>(a, words, error_msg);
-    void* host = nullptr;
-    if (!Check(e->host_allocations_.Allocate(&host, words * sizeof(unsigned)),
-               "pinned screen mask", error_msg))
-      return nullptr;
-    e->screen_mask_host_ = static_cast<unsigned*>(host);
-  }
+  if (model.head_planar() && !e->AllocateScreen(a, error_msg))
+    return nullptr;
   for (void* p : a) {
     if (p == nullptr) {
       return nullptr;
@@ -1070,7 +1046,7 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
                          typeid(*options.stages) == typeid(fn::Stages);
     e->lazy_rollback_ = e->default_stages_;
     if (e->halo_mtp_ && e->default_stages_ && model.has_mtp() &&
-        c.hidden_size == 2048 && c.vocab_size == 248320) {
+        c.vocab_size == 248320) {
       // GreedyMtpPredictions handles at most seven drafts per call.
       void* mapped = nullptr;
       if (!Check(e->host_allocations_.Allocate(
@@ -1083,8 +1059,8 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
       e->greedy_mapped_ = static_cast<ArgmaxCandidate*>(mapped);
     }
     if (e->halo_mtp_ && e->default_stages_ && model.has_mtp() &&
-        model.tp_world_size() == 1 && c.hidden_size == 2048 &&
-        c.hc_count == 4 && model.token_embd().type == GgmlType::kQ8_0 &&
+        model.tp_world_size() == 1 && c.hc_count == 4 &&
+        model.token_embd().type == GgmlType::kQ8_0 &&
         !model.token_embd().format_state) {
       const auto& fc = model.mtp().nextn_fc_embedding;
       if (fc.type == GgmlType::kQ8_0 && !fc.format_state && fc.rows == hidden &&
@@ -1581,7 +1557,7 @@ bool Executor::AppendDraftRows(Session& session, std::uint32_t first,
   const auto& output = model_->draft_source();
   const std::size_t row_bytes = model_->output_row_bytes();
   // The tables hold Q8_0 rows: a planar head's rows convert back.
-  const bool planar = &output == &model_->output() && model_->head_planar();
+  const bool planar = PlanarHead(output);
   for (std::size_t i = 0; i < ids.size(); ++i) {
     if (ids[i] < 0 || static_cast<std::uint32_t>(ids[i]) >= output.rows) {
       AssignError(error_msg, "draft table token out of range");
@@ -1739,16 +1715,17 @@ bool Executor::DraftTableLogits(const Session& session, const float* x,
 }
 
 bool Executor::DraftLogits(const Session& session, const float* x,
-                           float* logits, bool use_sketch,
-                           std::string* error_msg) const {
+                           float* logits, std::string* error_msg) const {
   const auto& prefix = model_->draft_output();
   const auto& sketch = model_->draft_sketch();
-  if (use_sketch && sketch.codes != nullptr && prefix.type == GgmlType::kQ4_K &&
+  if (sketch.codes != nullptr && prefix.type == GgmlType::kQ4_K &&
       prefix.format_state == nullptr) {
     // Exact logits for the rows that can hold the argmax, sketch logits for
     // the rest (DeviceModel::SetDraftVocab): the argmax is the dense head's,
     // and the confidence gate sums sketch terms for the tail (0.2% of
-    // measured gate decisions differed from the dense head's).
+    // measured gate decisions differed from the dense head's). A sampled
+    // proposal is drawn from these logits: verification corrects for any
+    // distribution it came from.
     Q8Input q;
     if (!Quantize(x, 1, prefix.cols, &q, error_msg))
       return false;
@@ -1772,7 +1749,7 @@ bool Executor::DraftSketchLogits(const float* x, std::uint32_t rows,
   const auto& prefix = model_->draft_output();
   const auto& sketch = model_->draft_sketch();
   if (sketch.codes == nullptr || prefix.type != GgmlType::kQ4_K ||
-      prefix.format_state != nullptr || prefix.cols != 2048 || rows == 0 ||
+      prefix.format_state != nullptr || rows == 0 ||
       rows + 2 >
           static_cast<std::uint32_t>(qwen4exp_mmq_q4_K_sketch_counters()))
     return true;
@@ -2056,8 +2033,7 @@ Executor::SessionStateLayout Executor::DeclareSessionState(
     layout.lora_scratch = state.Fixed(hip::kLoraScratchBytes);
   if (mode == core::SessionMode::kSpeculative) {
     if (halo_mtp_ && default_stages_ && has_mtp() &&
-        model_->tp_world_size() == 1 && c.hidden_size == 2048 &&
-        c.vocab_size == 248320) {
+        model_->tp_world_size() == 1 && c.vocab_size == 248320) {
       const auto& head = model_->output_q6k();
       const bool direct = !head.empty() && head.cols == c.hidden_size &&
                           head.rows == c.vocab_size &&

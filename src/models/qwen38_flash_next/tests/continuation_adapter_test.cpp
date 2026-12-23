@@ -51,8 +51,8 @@ void Reject(F&& call) {
   Require(rejected, "invalid adapter operation was accepted");
 }
 constexpr std::uint32_t kYarnContext = 5120;
-// Measured on the repeated-text prompt: 0.31 with native cached keys, 0.72 when
-// scaled keys are cached as they are, 0 for a byte-exact restore.
+// The mean over the steps on the repeated-text prompt: 0.18 after a restore,
+// 0.24 between two splits of the prompt, 0 for a byte-exact restore.
 constexpr double kYarnLogitBound = 0.5;
 // Rows a drafterless pass verifies (kGrammarVerifyRows).
 constexpr std::size_t kGrammarSpan = 8;
@@ -274,47 +274,60 @@ void CheckDynamicYarn(const std::shared_ptr<qfn::Model>& model, bool mtp) {
   const auto scaled = Capture(adapter, *slot, streams);
   Require(Capture(adapter, *slot, streams, true).bytes == scaled.bytes,
           "mapped and staged key captures differ");
-  for (const auto& component : adapter.Components()) {
-    const auto rows = native.positions[component.id.value - 1].valid_rows;
-    if (!component.row_bytes || !rows)
-      continue;
-    const auto& before = native.bytes[component.id.value - 1];
-    const auto& after = scaled.bytes[component.id.value - 1];
-    if (std::memcmp(before.data(), after.data(), before.size()) == 0)
-      continue;
-    const auto width = component.row_bytes / sizeof(__half);
-    const auto* a = reinterpret_cast<const __half*>(before.data());
-    const auto* b = reinterpret_cast<const __half*>(after.data());
-    for (cache::Rows row = 0; row < rows; ++row, a += width, b += width) {
-      float peak = 0.0F, difference = 0.0F;
-      for (std::size_t i = 0; i < width; ++i) {
-        const float x = __half2float(a[i]), y = __half2float(b[i]);
-        peak = std::max(peak, std::fabs(x));
-        difference = std::max(difference, std::fabs(x - y));
+  // The largest difference of a cached row's values, relative to its peak.
+  const auto apart = [&](const auto& before, const auto& after) {
+    float worst = 0.0F;
+    for (const auto& component : adapter.Components()) {
+      const auto id = component.id.value - 1;
+      const auto rows = before.positions[id].valid_rows;
+      if (!component.row_bytes || !rows)
+        continue;
+      const auto width = component.row_bytes / sizeof(__half);
+      const auto* a = reinterpret_cast<const __half*>(before.bytes[id].data());
+      const auto* b = reinterpret_cast<const __half*>(after.bytes[id].data());
+      for (cache::Rows row = 0; row < rows; ++row, a += width, b += width) {
+        float peak = 0.0F, difference = 0.0F;
+        for (std::size_t i = 0; i < width; ++i) {
+          const float x = __half2float(a[i]), y = __half2float(b[i]);
+          peak = std::max(peak, std::fabs(x));
+          difference = std::max(difference, std::fabs(x - y));
+        }
+        if (difference > 0.0F)
+          worst = std::max(worst, difference / peak);
       }
-      Require(difference <= peak / 512.0F,
-              "cached keys left the native rotation");
     }
-  }
+    return worst;
+  };
+  Require(apart(native, scaled) <= 1.0F / 512.0F,
+          "cached keys left the native rotation");
   auto restored = adapter.CreateSlot(guard);
   Load(adapter, *restored, scaled, streams);
   Require(adapter.Validate(*restored, scaled.positions),
           "dynamic YaRN restore rejected");
   auto& resumed = adapter.GetSession(*restored);
-  // The round trip through the native rotation costs about one F16 ulp per
-  // key, so compare forced steps by distance rather than by exact tokens.
-  double worst = 0.0;
-  for (std::size_t i = 0; i < 16; ++i) {
+  // The first step rotates the restored keys to the session's factor, and a
+  // capture rotates them back: a key left at another factor would not match.
+  // Each rotation costs about one F16 ulp.
+  Require(source.Evaluate(prompt[0], &error), error);
+  Require(resumed.Evaluate(prompt[0], &error), error);
+  const auto round_trip = apart(scaled, Capture(adapter, *restored, streams));
+  std::cout << "dynamic YaRN restore: keys apart " << round_trip << "\n";
+  Require(round_trip <= 1.0F / 512.0F, "restored keys left their factor");
+  // Another prompt split moves a sensitive token's logits by 0.6 to 0.8, so
+  // average the steps.
+  constexpr std::size_t kSteps = 16;
+  double distance = 0.0;
+  for (std::size_t i = 1; i <= kSteps; ++i) {
     Require(source.Evaluate(prompt[i], &error), error);
     Require(resumed.Evaluate(prompt[i], &error), error);
     const auto a = source.Logits(), b = resumed.Logits();
     double total = 0.0;
     for (std::size_t j = 0; j < a.size(); ++j)
       total += std::fabs(static_cast<double>(a[j]) - b[j]);
-    worst = std::max(worst, total / static_cast<double>(a.size()));
+    distance += total / static_cast<double>(a.size()) / kSteps;
   }
-  std::cout << "dynamic YaRN restore: mean logit distance " << worst << "\n";
-  Require(worst < kYarnLogitBound, "restored session left its factor");
+  std::cout << "dynamic YaRN restore: mean logit distance " << distance << "\n";
+  Require(distance < kYarnLogitBound, "restored session left its factor");
 
   auto saved = model->CreateSession(mode, kYarnContext, &error);
   auto loaded = model->CreateSession(mode, kYarnContext, &error);
@@ -332,7 +345,8 @@ void CheckDynamicYarn(const std::shared_ptr<qfn::Model>& model, bool mtp) {
 // A drafterless session verifies grammar forced tokens in one pass
 // (Session::AppendForcedSpan). Near a dynamic YaRN level boundary the pass
 // must stop there, so every row keeps the factor one-token decode gives it:
-// same tokens and the same logprobs as one-token steps.
+// same tokens and the same logprobs as one-token steps. A sampled request
+// takes the draws of one-token steps too, also after a rejected token.
 void CheckDynamicYarnForcedSpan(const std::shared_ptr<qfn::Model>& model) {
   const auto mode = gufo::core::SessionMode::kAutoregressive;
   std::string error;
@@ -356,54 +370,150 @@ void CheckDynamicYarnForcedSpan(const std::shared_ptr<qfn::Model>& model) {
   config.temperature = 0.0F;
   config.logprobs = 0;
   config.constraint = std::move(constraint);
-  // One-token decode of the row at position p takes YarnLevelFor(p + 2),
-  // which reaches level 2 (original context 2048) at p = 2047. Prompts
-  // ending shortly before it put the reply's forced spans across it.
+  // Hot enough to spell the enum with other tokens than the drafted ones.
+  auto sampled = config;
+  sampled.logprobs.reset();
+  sampled.temperature = 2.0F;
+  // The row at position p takes YarnLevelFor(p + 1), which reaches level 2
+  // (original context 2048) at p = 2048. Prompts ending shortly before it put
+  // the reply's forced spans across it.
+  struct Reply {
+    std::vector<sampling::TokenLogprobs> rows;
+    std::vector<std::int32_t> tokens;
+    std::uint64_t rng{0};
+    std::size_t widest{0};
+    std::uint64_t rejected{0};
+  };
   std::size_t clamped = 0;
+  std::uint64_t redrawn = 0;
   for (std::size_t length = 2016; length < 2048; length += 2) {
     std::vector<std::int32_t> prompt(length);
     for (std::size_t i = 0; i < prompt.size(); ++i)
       prompt[i] = pattern[i % pattern.size()];
     const std::vector<sampling::TokenId> history(prompt.begin(), prompt.end());
-    const auto decode = [&](std::size_t budget, std::size_t* widest) {
+    const auto decode = [&](const sampling::SamplingConfig& request,
+                            std::size_t budget) {
       auto session = model->CreateSession(mode, kYarnContext, &error);
       Require(session && session->Sync(prompt, &error), error);
-      sampling::SamplerState sampler(config, history);
-      std::vector<sampling::TokenLogprobs> rows;
+      sampling::SamplerState sampler(request, history);
+      Reply reply;
       for (std::size_t steps = 512; steps != 0; --steps) {
-        const std::size_t anchor = prompt.size() + rows.size();
+        const std::size_t anchor = prompt.size() + reply.tokens.size();
         qfn::Session::DecodeResult step;
         Require(session->DecodeStep(budget, sampler, &step, &error), error);
-        *widest = std::max(*widest, step.tokens.size());
+        reply.widest = std::max(reply.widest, step.tokens.size());
         // A multi-token step within a full span of the boundary was clamped.
-        clamped += step.tokens.size() > 1 && anchor + 1 < 2047 &&
-                   anchor + kGrammarSpan > 2047;
-        Require(step.logprobs.size() == step.tokens.size(),
+        clamped += step.tokens.size() > 1 && anchor + 1 < 2048 &&
+                   anchor + kGrammarSpan > 2048;
+        Require(!request.logprobs || step.logprobs.size() == step.tokens.size(),
                 "forced span logprobs");
-        rows.insert(rows.end(), step.logprobs.begin(), step.logprobs.end());
-        if (step.stop)
-          return rows;
+        reply.rows.insert(reply.rows.end(), step.logprobs.begin(),
+                          step.logprobs.end());
+        reply.tokens.insert(reply.tokens.end(), step.tokens.begin(),
+                            step.tokens.end());
+        if (step.stop) {
+          const auto& stats = session->Statistics();
+          reply.rng = sampler.rng_state();
+          reply.rejected = stats.drafted - stats.accepted;
+          return reply;
+        }
       }
       throw std::runtime_error("forced span fixture did not stop");
     };
-    std::size_t span_width = 0, step_width = 0;
-    const auto spanned = decode(32, &span_width);
-    const auto stepped = decode(1, &step_width);
-    Require(span_width > 1 && step_width == 1,
+    const std::string at = "prompt " + std::to_string(length);
+    const auto spanned = decode(config, 32);
+    const auto stepped = decode(config, 1);
+    Require(spanned.widest > 1 && stepped.widest == 1,
             "fixture did not verify forced tokens in one pass");
-    Require(spanned.size() == stepped.size(),
-            "forced span changed the reply length");
-    for (std::size_t i = 0; i < spanned.size(); ++i) {
-      Require(spanned[i].selected.token == stepped[i].selected.token &&
-                  spanned[i].selected.logprob == stepped[i].selected.logprob,
-              "prompt " + std::to_string(length) + " row " + std::to_string(i) +
-                  ": a forced span took another YaRN factor than one-token "
-                  "decode");
+    Require(spanned.tokens == stepped.tokens,
+            at + ": a forced span changed the reply");
+    for (std::size_t i = 0; i < spanned.rows.size(); ++i) {
+      Require(
+          spanned.rows[i].selected.logprob == stepped.rows[i].selected.logprob,
+          at + " row " + std::to_string(i) +
+              ": a forced span took another YaRN factor than one-token "
+              "decode");
     }
+    sampled.seed = static_cast<std::int64_t>(length);
+    const auto drawn = decode(sampled, 32);
+    const auto single = decode(sampled, 1);
+    Require(drawn.widest > 1 && single.widest == 1,
+            "a sampled request did not verify forced tokens in one pass");
+    Require(drawn.tokens == single.tokens && drawn.rng == single.rng,
+            at + ": a forced span changed a sampled reply or its draws");
+    redrawn += drawn.rejected;
   }
+  Require(redrawn > 0, "no sampled forced span was rejected");
   Require(clamped > 0, "no forced span reached the YaRN level boundary");
   std::cout << "dynamic YaRN forced spans: " << clamped
             << " steps at the level boundary\n";
+}
+// Every row takes the YaRN level that one-token decode gives it, whatever the
+// width of its pass: a drafting session and one-token steps in a batch write
+// the text of a session alone, with its logprobs, across a level boundary.
+void CheckDynamicYarnWidths(const std::shared_ptr<qfn::Model>& model) {
+  constexpr std::size_t kTokens = 32;
+  std::string error;
+  const auto pattern = model->Tokenize(
+      "The quick brown fox jumps over the lazy dog. Strix Halo executes this "
+      "deterministic benchmark sequence. ");
+  sampling::SamplingConfig config;
+  config.temperature = 0.0F;
+  config.logprobs = 0;
+  using Rows = std::vector<sampling::TokenLogprobs>;
+  std::uint64_t accepted = 0;
+  for (std::size_t length = 2032; length < 2048; length += 5) {
+    std::vector<std::int32_t> prompt(length);
+    for (std::size_t i = 0; i < prompt.size(); ++i)
+      prompt[i] = pattern[(i * 7) % pattern.size()];
+    const std::vector<sampling::TokenId> history(prompt.begin(), prompt.end());
+    const auto open = [&](gufo::core::SessionMode mode) {
+      auto session = model->CreateSession(mode, kYarnContext, &error);
+      Require(session && session->Sync(prompt, &error), error);
+      return session;
+    };
+    const auto decode = [&](qfn::Session& session, std::size_t budget) {
+      sampling::SamplerState sampler(config, history);
+      Rows rows;
+      while (rows.size() < kTokens) {
+        qfn::Session::DecodeResult step;
+        Require(session.DecodeStep(std::min(budget, kTokens - rows.size()),
+                                   sampler, &step, &error, false),
+                error);
+        rows.insert(rows.end(), step.logprobs.begin(), step.logprobs.end());
+      }
+      return rows;
+    };
+    const auto same = [&](const Rows& a, const Rows& b, const char* what) {
+      for (std::size_t i = 0; i < kTokens; ++i)
+        Require(a[i].selected.token == b[i].selected.token &&
+                    a[i].selected.logprob == b[i].selected.logprob,
+                "prompt " + std::to_string(length) + " row " +
+                    std::to_string(i) + ": " + what);
+    };
+    const auto alone =
+        decode(*open(gufo::core::SessionMode::kAutoregressive), 1);
+    auto drafting = open(gufo::core::SessionMode::kSpeculative);
+    same(alone, decode(*drafting, 32),
+         "a drafting session took another YaRN level than one-token decode");
+    accepted += drafting->Statistics().accepted;
+    // One-token steps in a batch: the tokens of the reply, then its frontier.
+    auto a = open(gufo::core::SessionMode::kAutoregressive);
+    auto b = open(gufo::core::SessionMode::kAutoregressive);
+    auto single = open(gufo::core::SessionMode::kAutoregressive);
+    for (const auto& row : alone) {
+      const auto token = static_cast<std::int32_t>(row.selected.token);
+      std::array<qfn::Session::BatchOutcome, 2> outcomes;
+      const std::array<qfn::Session::AdvanceRequest, 2> requests{
+          qfn::Session::AdvanceRequest{a.get(), token, &outcomes[0]},
+          qfn::Session::AdvanceRequest{b.get(), token, &outcomes[1]}};
+      Require(qfn::Session::EvaluateBatch(requests, &error), error);
+      Require(single->Evaluate(token, &error), error);
+      SameLogits(*single, *a);
+      SameLogits(*single, *b);
+    }
+  }
+  Require(accepted > 0, "the drafting session accepted no draft");
 }
 void CheckSlotReuse(const std::shared_ptr<qfn::Model>& model, bool mtp) {
   const auto mode = mtp ? gufo::core::SessionMode::kSpeculative
@@ -1346,6 +1456,7 @@ int main(int argc, char** argv) {
         Require(bool(model), error);
         CheckDynamicYarn(model, false);
         CheckDynamicYarn(model, true);
+        CheckDynamicYarnWidths(model);
       }
       // Served without a drafter, as autoregressive serving loads it.
       auto model = qfn::Model::Load(

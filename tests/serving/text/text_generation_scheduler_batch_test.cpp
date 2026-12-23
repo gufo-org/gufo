@@ -189,8 +189,8 @@ TEST_CASE("TestMultiTokenDecodePublishesDraftMetricsAndDisablesPrefixReuse") {
 }
 
 // #1774: a runner without multi-token decode takes multi-token steps only for
-// greedy constrained requests decoding alone; others keep one-token steps.
-TEST_CASE("TestConstrainedMultiTokenDecodeRoutesGreedyConstrainedRequests") {
+// constrained requests decoding alone; others keep one-token steps.
+TEST_CASE("TestConstrainedMultiTokenDecodeRoutesConstrainedRequests") {
   auto control = std::make_shared<FakeControl>();
   control->structured_output = true;
   control->constrained_multi_token_decode = true;
@@ -218,8 +218,12 @@ TEST_CASE("TestConstrainedMultiTokenDecodeRoutesGreedyConstrainedRequests") {
   sampled.temperature = 0.7F;
   sampled.seed = 3;
   const auto drawn = scheduler->Submit({1}, 2, sampled).Wait();
-  Expect(drawn.tokens == ExpectedTokens(1, 2) && drawn.draft_rounds == 0,
-         "a sampled constrained request keeps one-token steps");
+  Expect(drawn.tokens == ExpectedTokens(1, 2) && drawn.draft_rounds == 1,
+         "a sampled constrained request decodes through DecodeStep");
+  sampled.constraint = nullptr;
+  const auto free = scheduler->Submit({1}, 2, sampled).Wait();
+  Expect(free.tokens == ExpectedTokens(1, 2) && free.draft_rounds == 0,
+         "a sampled unconstrained request keeps one-token steps");
 }
 
 // Constrained requests' multi-token steps publish their previewed first

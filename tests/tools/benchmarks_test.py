@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import copy
+import http.server
 import importlib.util
 import io
 import json
@@ -13,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -75,7 +77,7 @@ class RegistryTest(unittest.TestCase):
 
     def test_every_category_has_a_profile(self):
         self.assertEqual(set(REGISTRY["profiles"]),
-                         {"llm", "embedding", "reranker", "asr", "tts", "music", "image", "video", "3d"})
+                         {"llm", "embedding", "reranker", "decision", "asr", "tts", "music", "image", "video", "3d"})
 
     def test_peak_memory_uses_the_subject_on_the_default_platform(self):
         document = json.loads((ROOT / "docs/internal/models/qwen3.8-flash-next/benchmarks.json").read_text(encoding="utf-8"))
@@ -1621,33 +1623,213 @@ class CompanionRunnerTest(unittest.TestCase):
                 for table, spec in config["tables"].items():
                     self.assertTrue({"title", "axes", "metrics"} <= set(spec), f"{path}: {table}")
 
+    def test_decision_requests_are_the_same_for_every_model(self):
+        from gufo.model_bench import companion
+
+        inputs = json.loads((ROOT / companion.DECISION_INPUTS / "inputs.json").read_text(encoding="utf-8"))
+        points = REGISTRY["profiles"]["decision"]["suites"]["requests"]["points"]
+        for point in points:
+            with self.subTest(point=point):
+                body = companion.decision_request(ROOT, inputs, point, 7, media=False)
+                self.assertEqual(len(body["state"].split()), point["input_words"])
+                self.assertEqual(len(body["questions"]), point["questions"])
+                self.assertTrue({q["type"] for q in body["questions"].values()} <= {"noul", "choice", "score"})
+                other = companion.decision_request(ROOT, inputs, point, 8, media=False)
+                self.assertEqual(body["state"].split()[2:], other["state"].split()[2:])
+                self.assertNotEqual(body["state"].split()[:2], other["state"].split()[:2])
+        picture = companion.decision_request(ROOT, inputs, points[4], 1)["images"]
+        self.assertTrue(picture[0].startswith("data:image/jpeg;base64,/9j/"))
+        # The bench.json a new decision model starts from measures the canonical cells.
+        config = json.loads((ROOT / companion.DECISION_INPUTS / "bench.json").read_text(encoding="utf-8"))
+        suites = REGISTRY["profiles"]["decision"]["suites"]
+        self.assertEqual(set(config["tables"]), set(suites))
+        for table, spec in config["tables"].items():
+            self.assertEqual((spec["axes"], spec["metrics"], spec["fixed"]),
+                             (suites[table]["axes"], suites[table]["metrics"], suites[table].get("fixed", {})))
+        self.assertEqual(config["tables"]["requests"]["points"], points)
+        self.assertEqual([p["workload"] for p in config["tables"]["memory"]["points"]],
+                         suites["memory"]["grid"]["workload"])
+
+    @staticmethod
+    def _encode(source: Path, target: Path, _args: list) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(source.read_bytes()[:16])
+
+    def _decision_run(self, directory: Path, *, ignores_pictures: bool = False, examples: list | None = None,
+                      audio_status: int = 400, max_words: int = 4096, edit=lambda tables: None) -> dict:
+        """`model-bench run` of an extension's decision model without audio, against a stub server."""
+        from gufo.model_bench import companion
+
+        class Stub(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                status = audio_status if "files" in body else 400 if len(body["state"].split()) > max_words else 200
+                if status != 200:
+                    self.send_response(status)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                tokens = len(body["state"].split()) + 8 * len(body["questions"])
+                tokens += 0 if ignores_pictures else 1024 * len(body.get("images", []) + body.get("files", []))
+                if "expected" in json.dumps(body):
+                    raise AssertionError("the server saw an expected answer")
+                reply = json.dumps({"answers": {k: {"type": q["type"], "noul": 0.25} for k, q in body["questions"].items()},
+                                    "usage": {"input_tokens": tokens, "output_tokens": 0}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(reply)))
+                self.end_headers()
+                self.wfile.write(reply)
+
+            def log_message(self, *_):
+                pass
+
+        config = json.loads((ROOT / companion.DECISION_INPUTS / "bench.json").read_text(encoding="utf-8"))
+        for table in ("requests", "memory"):
+            config["tables"][table]["points"][-1]["unsupported"] = "Takes text and pictures only."
+        edit(config["tables"])
+        config["examples"] = examples or []
+        (directory / "bench.json").write_text(json.dumps(config), encoding="utf-8")
+        view = load_config(ROOT, "demo", bench_dir=directory)
+        view.__dict__["extension"] = {"name": "demo", "version": "0.1.0", "revision": "c" * 40}
+        view.files = {"weights": {"default": directory}, "mmproj": {"default": directory}}
+        with mock.patch.object(companion.HipMemory, "for_binary", return_value=mock.Mock(used_gib=lambda: 1.0)):
+            session = companion.Session(
+                view, gufo_binary=Path("gufo"), source={"revision": "a" * 40, "dirty": False},
+                fingerprint={"fingerprintId": HOST, "canonical": {"gpuArchitecture": "gfx1151", "cpuModel": CPU}},
+                log_dir=directory, patch_id=None, repetitions=2, warmup=1, drop_caches=None,
+                samples=examples is not None,
+                asr_weights=None)
+        with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Stub) as stub:
+            threading.Thread(target=stub.serve_forever, daemon=True).start()
+            server = mock.MagicMock(base_url=f"http://127.0.0.1:{stub.server_port}", command=["gufo", "serve"],
+                                    process=None)
+            try:
+                with mock.patch.object(session, "server", return_value=server), \
+                        mock.patch.object(companion, "ffmpeg", return_value="ffmpeg"), \
+                        mock.patch.object(companion, "encode", side_effect=self._encode), \
+                        mock.patch.object(companion, "wait_process_exit"), redirect_stdout(io.StringIO()):
+                    for table in ("requests", "memory"):
+                        companion.run_table(session, view.table(table))
+            finally:
+                stub.shutdown()
+        return bench.load(directory / "benchmarks.json")
+
+    def test_a_decision_model_without_audio_fills_the_profile(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            document = self._decision_run(Path(scratch))
+        self.assertEqual(bench.validate(document, REGISTRY, require_sources=False), [])
+        # The first run creates the file; only the loading table, not run here, is still to do.
+        self.assertTrue(all(n.startswith(("loading:", "required suite 'loading'"))
+                            for n in bench.notices(document, REGISTRY)), bench.notices(document, REGISTRY))
+        requests = next(s for s in document["suites"] if s["id"] == "requests")
+        table = bench.render_suite(document, REGISTRY, requests)
+        self.assertIn("| audio | 32 | 1 | N/A | N/A | N/A |", table)
+        self.assertEqual([r["status"] for r in requests["results"]], ["measured"] * 5 + ["unsupported"])
+        self.assertTrue(all(h["points"][0]["result"] for h in bench.highlights(document, REGISTRY)))
+        note = document["runs"][requests["results"][0]["run"]]["notes"][1]
+        self.assertIn("text, 512 words, 16 questions: 640", note)
+
+    def test_an_unsupported_row_must_be_refused(self):
+        with tempfile.TemporaryDirectory() as scratch, self.assertRaisesRegex(RuntimeError, "HTTP 500"):
+            self._decision_run(Path(scratch), audio_status=500)
+        with tempfile.TemporaryDirectory() as scratch, self.assertRaisesRegex(SystemExit, "the model answers"):
+            self._decision_run(Path(scratch), audio_status=200)
+
+    def test_a_short_context_model_fills_the_memory_row(self):
+        def short(tables):
+            tables["requests"]["points"][2]["unsupported"] = "The context holds 2,048 tokens."
+
+        with tempfile.TemporaryDirectory() as scratch:
+            document = self._decision_run(Path(scratch), max_words=512, edit=short)
+        memory = next(s for s in document["suites"] if s["id"] == "memory")["results"][0]
+        self.assertEqual(memory["status"], "measured")
+        self.assertIn("three rounds of 512 words with 16 questions;", document["runs"][memory["run"]]["notes"][1])
+
+    def test_a_media_example_needs_its_point(self):
+        with tempfile.TemporaryDirectory() as scratch, self.assertRaisesRegex(SystemExit, "no audio point"):
+            self._decision_run(Path(scratch), examples=[], edit=lambda tables: tables["requests"]["points"].pop())
+
+    CUSTOM = {"id": "card", "title": "Personal data in a picture", "input": "Attached.", "image": "card.png",
+              "media": "An invented identity card.", "expected": {"personal": True},
+              "questions": {"personal": {"type": "noul", "instructions": "Does it show personal data?"}}}
+
+    def test_examples_are_stored_with_the_servers_answers(self):
+        standard = json.loads((ROOT / "tools/gufo/model_bench/decision/examples.json").read_text(encoding="utf-8"))
+        self.assertEqual([e["id"] for e in standard], REGISTRY["profiles"]["decision"]["examples"])
+        self.assertEqual({q["type"] for e in standard for q in e["questions"].values()}, {"noul", "choice", "score"})
+        with tempfile.TemporaryDirectory() as scratch:
+            directory = Path(scratch)
+            (directory / "card.png").write_bytes(b"\x89PNG")
+            document = self._decision_run(directory, examples=[self.CUSTOM])
+            self.assertEqual(bench.samples_problems(directory, document, REGISTRY), [])
+            manifest = json.loads((directory / "samples/samples.json").read_text(encoding="utf-8"))
+            stored = {s["id"]: s for s in manifest["samples"]}
+            self.assertEqual(set(stored), {e["id"] for e in standard} | {"card"})
+            self.assertEqual(stored["card"], {
+                "kind": "decision", "set": "custom", **self.CUSTOM, "image": "decision-card.webp",
+                "answers": {"personal": {"type": "noul", "noul": 0.25}}, "run": stored["refund"]["run"]})
+            self.assertIn(stored["card"]["run"], document["runs"])
+            # A recording the model does not take is listed with the reason, and no file or answer.
+            self.assertEqual(stored["voice"]["unsupported"], "Takes text and pictures only.")
+            self.assertFalse({"answers", "audio"} & set(stored["voice"]))
+
+            def problems(change) -> str:
+                edited = copy.deepcopy(manifest)
+                change({s["id"]: s for s in edited["samples"]}, edited["samples"])
+                (directory / "samples/samples.json").write_text(json.dumps(edited), encoding="utf-8")
+                return "\n".join(bench.samples_problems(directory, document, REGISTRY))
+
+            self.assertIn("lacks the standard examples urgency", problems(
+                lambda s, all_: all_.remove(s["urgency"])))
+            self.assertIn("is no run of benchmarks.json", problems(lambda s, _: s["card"].update(run="other")))
+            self.assertIn("the server's answer to each question", problems(lambda s, _: s["card"]["answers"].clear()))
+            self.assertIn("for an example with a picture or recording", problems(
+                lambda s, _: (s["refund"].pop("answers"), s["refund"].update(unsupported="Fails."))))
+            self.assertIn("a file name in samples/", problems(lambda s, _: s["card"].update(image="../card.webp")))
+        self.assertEqual(bench.samples_problems(directory, None, REGISTRY), [])  # a model without examples yet
+
+    def test_custom_examples_have_limits(self):
+        cases = {"inside the benchmark directory": {"image": "../card.png"},
+                 "input: 1 to 2000": {"input": "x" * 2001},
+                 "expected.personal: true or false": {"expected": {"personal": "yes"}},
+                 "the runner writes the answers": {"answers": {"personal": {"noul": 1.0}}},
+                 "is taken": {"id": "refund"}}
+        for message, change in cases.items():
+            with self.subTest(message), tempfile.TemporaryDirectory() as scratch:
+                (Path(scratch) / "card.png").write_bytes(b"\x89PNG")
+                with self.assertRaisesRegex(SystemExit, message):
+                    self._decision_run(Path(scratch), examples=[{**self.CUSTOM, **change}])
+
+    def test_an_ignored_picture_is_not_a_measurement(self):
+        with tempfile.TemporaryDirectory() as scratch, self.assertRaisesRegex(SystemExit, "ignored the image input"):
+            self._decision_run(Path(scratch), ignores_pictures=True)
+
     def test_samples_check(self):
-        check = _check_benchmarks()
         with tempfile.TemporaryDirectory() as scratch:
             model = Path(scratch)
-            self.assertEqual(check.samples_problems(model), [])
+            self.assertEqual(bench.samples_problems(model), [])
             folder = model / "samples"
             folder.mkdir()
             (folder / "a.opus").write_bytes(b"x")
             (folder / "stray.wav").write_bytes(b"x")
-            manifest = {"schema": check.SAMPLES_SCHEMA, "samples": [
+            manifest = {"schema": bench.SAMPLES_SCHEMA, "samples": [
                 {"id": "a", "kind": "transcription", "audio": "a.opus", "words": [{"text": "It", "t": 1.2}]},
                 {"id": "b", "kind": "image", "image": "missing.webp"},
                 {"id": "c", "kind": "speech", "audio": "c.wav"}]}
             (folder / "samples.json").write_text(json.dumps(manifest))
-            problems = "\n".join(check.samples_problems(model))
+            problems = "\n".join(bench.samples_problems(model))
             self.assertIn("samples/missing.webp does not exist", problems)
             self.assertIn("ending .opus", problems)
             self.assertIn("stray.wav", problems)
             manifest["samples"] = manifest["samples"][:1]
             (folder / "stray.wav").unlink()
             (folder / "samples.json").write_text(json.dumps(manifest))
-            self.assertEqual(check.samples_problems(model), [])
+            self.assertEqual(bench.samples_problems(model), [])
 
     def test_in_tree_samples_are_valid(self):
-        check = _check_benchmarks()
         for model in sorted((ROOT / "docs/internal/models").glob("*/samples")):
-            self.assertEqual(check.samples_problems(model.parent), [], model)
+            document = bench.load(model.parent / "benchmarks.json")
+            self.assertEqual(bench.samples_problems(model.parent, document, REGISTRY), [], model)
 
 
 if __name__ == "__main__":

@@ -64,9 +64,11 @@ Attention, indexer, DeltaNet head and PLE n-gram shapes are the same.
   launches and an F16 SwiGLU.
 - The model file's MTP block of UD-Q8_K_XL is BF16, routed experts and HC
   mixers too; those are re-encoded as Q8_0 at upload.
-- The Q6_K output head is kept as stored: every head row runs
-  `qwen4exp_mmq_q6_K_dense_vec_preq` in launches of up to eight rows, so a row's
-  logits do not depend on the batch width. A Q8_0 re-encoding of it feeds
+- The Q6_K output head keeps its codes, stored with the upper four bits apart.
+  Whole rows run `qwen4exp_mmq_q6_K_dense_vec_preq` in launches of up to eight
+  rows, so a row's logits do not depend on the batch width; screened rows get
+  the same logits for the tokens the two-bit sketch (`head_sketch.hpp`) lets
+  through. A Q8_0 re-encoding of it feeds
   only the MTP draft-vocabulary tables.
 
 ## Text adapters
@@ -114,9 +116,9 @@ read the same K/V rows.
   Flash-Next's drafters are non-causal). Causal against non-causal, mixed
   read: 5.81 against 5.50.
 - Widths: a session's own widths maximise its long-run rate
-  (`ChooseDflash2WidthAtRate`, `Dflash2Rate`; this model's
+  (`ChooseDflash2WidthAtRate`, `Dflash2Rate`;
   `Dflash2PolicyTable::long_run_rate`) instead of each cycle's tokens per
-  cost, which Flash-Next keeps. Traces of every position's acceptance (all drafts
+  cost. Traces of every position's acceptance (all drafts
   verified, one token kept per step) replay any width rule offline with the
   measured costs; the replay matched measured runs within 0.5 tokens/s and
   priced the rate rule at +1.1 %, measured +1.3 % greedy and +1.6 % sampled
@@ -155,7 +157,10 @@ that checks the next token (#1774):
   that backs off to AR verifies them too.
 - AR (`--speculative off`) sessions verify up to 8 rows per pass
   (`Executor::Options::max_verify`, checked on the host with the sampler's
-  own selection) for a greedy constrained request decoding alone. The runner
+  own selection) for a constrained request decoding alone. A sampled request
+  takes each row's draw as a one-token step would and undoes the draw that
+  ends the span, so its reply does not change; with log probabilities it keeps
+  one-token steps. The runner
   sets `constrained_multi_token_decode`, so the scheduler sends only those
   requests through `DecodeStep`. Snapshots, hidden rows and the cache
   identity keep `max_speculative == 1`; admission counts the 7 rollback rows.

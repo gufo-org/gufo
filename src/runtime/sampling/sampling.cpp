@@ -984,8 +984,8 @@ TokenId SamplerState::Sample(std::span<const float> logits) {
       throw std::invalid_argument("pending sample exceeds vocabulary");
     }
     const auto token = *pending_sample_;
-    if (config_.constraint &&
-        !config_.constraint->Allowed(constraint_state_)->at(token))
+    // One query: the whole mask of a permissive state takes milliseconds.
+    if (!AllowsToken(token))
       throw ConstraintRuntimeError("pending sample violates JSON constraint");
     pending_sample_.reset();
     return token;

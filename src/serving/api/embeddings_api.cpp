@@ -137,6 +137,8 @@ const std::uint8_t* Bytes(std::string_view text) {
 struct Decoder {
   EmbeddingService& service;
   std::vector<EmbeddingInput> inputs;
+  // The prompt the request uses; the decoder reads it until it returns.
+  std::optional<std::string> prefix;
   std::optional<HttpResponse> rejection;
   core::ffi::CallbackFailure failure;
 };
@@ -152,11 +154,11 @@ constexpr GufoEmbeddingHost kHost{
                  const std::uint8_t** prefix,
                  std::size_t* prefix_len) noexcept -> int {
       return core::ffi::Call<Decoder>(context, -1, [&](Decoder& decoder) {
-        const std::string* found = decoder.service.prompt(Text(name, len));
-        if (found == nullptr)
+        decoder.prefix = decoder.service.prompt(Text(name, len));
+        if (!decoder.prefix)
           return 0;
-        *prefix = Bytes(*found);
-        *prefix_len = found->size();
+        *prefix = Bytes(*decoder.prefix);
+        *prefix_len = decoder.prefix->size();
         return 1;
       });
     },
@@ -217,9 +219,12 @@ HttpResponse Embed(const HttpRequest& request, EmbeddingService& service,
       .video_max_frames = defaults.video.max_frames,
       .video_fps = defaults.video.fps,
   };
-  Decoder decoder{
-      .service = service, .inputs = {}, .rejection = {}, .failure = {}};
-  const std::string& prompt_name = service.default_prompt_name();
+  Decoder decoder{.service = service,
+                  .inputs = {},
+                  .prefix = {},
+                  .rejection = {},
+                  .failure = {}};
+  const std::string prompt_name = service.default_prompt_name();
   const auto status = gufo_embedding_decode(
       Bytes(request.body), request.body.size(), Bytes(prompt_name),
       prompt_name.size(), &decoded, &kHost, &decoder);

@@ -1,0 +1,787 @@
+=== embedding service ===
+service: ready=1 id='embed-test' aliases=[embed-alias][embed-"quoted"] backend=custom error='' serves=01100000
+# HELP gufo_device_lost_total Confirmed GPU context losses
+# TYPE gufo_device_lost_total counter
+gufo_device_lost_total 0
+# HELP gufo_embedding_requests_total Embedding requests by outcome, where invalid means the service rejected the request as malformed or too long
+# TYPE gufo_embedding_requests_total counter
+gufo_embedding_requests_total{status="ok"} 0
+gufo_embedding_requests_total{status="error"} 0
+gufo_embedding_requests_total{status="cancelled"} 0
+gufo_embedding_requests_total{status="invalid"} 0
+gufo_embedding_requests_total{status="device_lost"} 0
+# HELP gufo_embedding_inputs_total Embedding input parts received, by modality, including parts the service later rejects
+# TYPE gufo_embedding_inputs_total counter
+gufo_embedding_inputs_total{modality="text"} 0
+gufo_embedding_inputs_total{modality="image"} 0
+gufo_embedding_inputs_total{modality="audio"} 0
+gufo_embedding_inputs_total{modality="video"} 0
+# HELP gufo_embedding_input_tokens_total Tokens embedded by successful requests, after truncation
+# TYPE gufo_embedding_input_tokens_total counter
+gufo_embedding_input_tokens_total 0
+# HELP gufo_embedding_request_seconds Time from admission to the end of an embedding request
+# TYPE gufo_embedding_request_seconds histogram
+gufo_embedding_request_seconds_bucket{le="0.005"} <time>
+gufo_embedding_request_seconds_bucket{le="0.01"} <time>
+gufo_embedding_request_seconds_bucket{le="0.025"} <time>
+gufo_embedding_request_seconds_bucket{le="0.05"} <time>
+gufo_embedding_request_seconds_bucket{le="0.1"} <time>
+gufo_embedding_request_seconds_bucket{le="0.25"} <time>
+gufo_embedding_request_seconds_bucket{le="0.5"} <time>
+gufo_embedding_request_seconds_bucket{le="1"} <time>
+gufo_embedding_request_seconds_bucket{le="2.5"} <time>
+gufo_embedding_request_seconds_bucket{le="5"} <time>
+gufo_embedding_request_seconds_bucket{le="10"} <time>
+gufo_embedding_request_seconds_bucket{le="30"} <time>
+gufo_embedding_request_seconds_bucket{le="+Inf"} <time>
+gufo_embedding_request_seconds_sum <time>
+gufo_embedding_request_seconds_count 0
+# HELP gufo_embedding_queue_seconds Seconds an embedding request spent blocked behind other requests inside the runner, summed over every wait including those between its batches; observed only when the runner reports it
+# TYPE gufo_embedding_queue_seconds histogram
+gufo_embedding_queue_seconds_bucket{le="0.001"} 0
+gufo_embedding_queue_seconds_bucket{le="0.01"} 0
+gufo_embedding_queue_seconds_bucket{le="0.05"} 0
+gufo_embedding_queue_seconds_bucket{le="0.1"} 0
+gufo_embedding_queue_seconds_bucket{le="0.25"} 0
+gufo_embedding_queue_seconds_bucket{le="0.5"} 0
+gufo_embedding_queue_seconds_bucket{le="1"} 0
+gufo_embedding_queue_seconds_bucket{le="2.5"} 0
+gufo_embedding_queue_seconds_bucket{le="5"} 0
+gufo_embedding_queue_seconds_bucket{le="10"} 0
+gufo_embedding_queue_seconds_bucket{le="30"} 0
+gufo_embedding_queue_seconds_bucket{le="60"} 0
+gufo_embedding_queue_seconds_bucket{le="120"} 0
+gufo_embedding_queue_seconds_bucket{le="300"} 0
+gufo_embedding_queue_seconds_bucket{le="600"} 0
+gufo_embedding_queue_seconds_bucket{le="1200"} 0
+gufo_embedding_queue_seconds_bucket{le="+Inf"} 0
+gufo_embedding_queue_seconds_sum 0
+gufo_embedding_queue_seconds_count 0
+# HELP gufo_embedding_requests_in_flight Embedding requests admitted and not finished
+# TYPE gufo_embedding_requests_in_flight gauge
+gufo_embedding_requests_in_flight 0
+two texts: status=0 calls=1 vectors=2 failed_index=0 queue_ms=-1 error='' lost=0 | gufo_embedding_requests_total{status="ok"} 1 | gufo_embedding_inputs_total{modality="text"} 2 | gufo_embedding_input_tokens_total 8 | gufo_embedding_request_seconds_count 1
+every modality: status=0 calls=1 vectors=1 failed_index=0 queue_ms=-1 error='' lost=0 | gufo_embedding_requests_total{status="ok"} 2 | gufo_embedding_inputs_total{modality="text"} 3 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 17 | gufo_embedding_request_seconds_count 2
+no inputs: status=0 calls=0 vectors=0 failed_index=0 queue_ms=-1 error='' lost=0 | gufo_embedding_requests_total{status="ok"} 3 | gufo_embedding_inputs_total{modality="text"} 3 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 17 | gufo_embedding_request_seconds_count 3
+cancelled before: status=1 calls=0 vectors=0 failed_index=0 queue_ms=-1 error='embedding request cancelled' lost=0 | gufo_embedding_requests_total{status="ok"} 3 | gufo_embedding_requests_total{status="cancelled"} 1 | gufo_embedding_inputs_total{modality="text"} 4 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 17 | gufo_embedding_request_seconds_count 4
+cancelled after: status=1 calls=1 vectors=1 failed_index=0 queue_ms=-1 error='embedding request cancelled' lost=0 | gufo_embedding_requests_total{status="ok"} 3 | gufo_embedding_requests_total{status="cancelled"} 2 | gufo_embedding_inputs_total{modality="text"} 5 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 17 | gufo_embedding_request_seconds_count 5
+polls that never cancel: status=0 calls=1 vectors=1 failed_index=0 queue_ms=-1 error='' lost=0 | gufo_embedding_requests_total{status="ok"} 4 | gufo_embedding_requests_total{status="cancelled"} 2 | gufo_embedding_inputs_total{modality="text"} 6 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 20 | gufo_embedding_request_seconds_count 6
+cancelled without inputs: status=0 calls=0 vectors=0 failed_index=0 queue_ms=-1 error='' lost=0 | gufo_embedding_requests_total{status="ok"} 5 | gufo_embedding_requests_total{status="cancelled"} 2 | gufo_embedding_inputs_total{modality="text"} 6 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 20 | gufo_embedding_request_seconds_count 7
+cancellation throws: threw=cancel threw calls=0 vectors=0 failed_index=0 queue_ms=-1 error='' lost=0 | gufo_embedding_requests_total{status="ok"} 5 | gufo_embedding_requests_total{status="error"} 1 | gufo_embedding_requests_total{status="cancelled"} 2 | gufo_embedding_inputs_total{modality="text"} 7 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 20 | gufo_embedding_request_seconds_count 8
+cancellation throws after the run: threw=late cancel threw calls=1 vectors=1 failed_index=0 queue_ms=-1 error='' lost=0 | gufo_embedding_requests_total{status="ok"} 5 | gufo_embedding_requests_total{status="error"} 2 | gufo_embedding_requests_total{status="cancelled"} 2 | gufo_embedding_inputs_total{modality="text"} 8 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 20 | gufo_embedding_request_seconds_count 9
+runner cancelled: status=1 calls=1 vectors=0 failed_index=1 queue_ms=300 error='runner cancelled' lost=0 | gufo_embedding_requests_total{status="ok"} 5 | gufo_embedding_requests_total{status="error"} 2 | gufo_embedding_requests_total{status="cancelled"} 3 | gufo_embedding_inputs_total{modality="text"} 10 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 20 | gufo_embedding_request_seconds_count 10 | gufo_embedding_queue_seconds_bucket{le="0.5"} 1 | gufo_embedding_queue_seconds_bucket{le="1"} 1 | gufo_embedding_queue_seconds_bucket{le="2.5"} 1 | gufo_embedding_queue_seconds_bucket{le="5"} 1 | gufo_embedding_queue_seconds_bucket{le="10"} 1 | gufo_embedding_queue_seconds_bucket{le="30"} 1 | gufo_embedding_queue_seconds_bucket{le="60"} 1 | gufo_embedding_queue_seconds_bucket{le="120"} 1 | gufo_embedding_queue_seconds_bucket{le="300"} 1 | gufo_embedding_queue_seconds_bucket{le="600"} 1 | gufo_embedding_queue_seconds_bucket{le="1200"} 1 | gufo_embedding_queue_seconds_bucket{le="+Inf"} 1 | gufo_embedding_queue_seconds_sum 0.3 | gufo_embedding_queue_seconds_count 1
+runner too long: status=2 calls=1 vectors=0 failed_index=1 queue_ms=300 error='runner too long' lost=0 | gufo_embedding_requests_total{status="ok"} 5 | gufo_embedding_requests_total{status="error"} 2 | gufo_embedding_requests_total{status="cancelled"} 3 | gufo_embedding_requests_total{status="invalid"} 1 | gufo_embedding_inputs_total{modality="text"} 12 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 20 | gufo_embedding_request_seconds_count 11 | gufo_embedding_queue_seconds_bucket{le="0.5"} 2 | gufo_embedding_queue_seconds_bucket{le="1"} 2 | gufo_embedding_queue_seconds_bucket{le="2.5"} 2 | gufo_embedding_queue_seconds_bucket{le="5"} 2 | gufo_embedding_queue_seconds_bucket{le="10"} 2 | gufo_embedding_queue_seconds_bucket{le="30"} 2 | gufo_embedding_queue_seconds_bucket{le="60"} 2 | gufo_embedding_queue_seconds_bucket{le="120"} 2 | gufo_embedding_queue_seconds_bucket{le="300"} 2 | gufo_embedding_queue_seconds_bucket{le="600"} 2 | gufo_embedding_queue_seconds_bucket{le="1200"} 2 | gufo_embedding_queue_seconds_bucket{le="+Inf"} 2 | gufo_embedding_queue_seconds_sum 0.6 | gufo_embedding_queue_seconds_count 2
+runner invalid: status=3 calls=1 vectors=0 failed_index=1 queue_ms=300 error='runner invalid' lost=0 | gufo_embedding_requests_total{status="ok"} 5 | gufo_embedding_requests_total{status="error"} 2 | gufo_embedding_requests_total{status="cancelled"} 3 | gufo_embedding_requests_total{status="invalid"} 2 | gufo_embedding_inputs_total{modality="text"} 14 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 20 | gufo_embedding_request_seconds_count 12 | gufo_embedding_queue_seconds_bucket{le="0.5"} 3 | gufo_embedding_queue_seconds_bucket{le="1"} 3 | gufo_embedding_queue_seconds_bucket{le="2.5"} 3 | gufo_embedding_queue_seconds_bucket{le="5"} 3 | gufo_embedding_queue_seconds_bucket{le="10"} 3 | gufo_embedding_queue_seconds_bucket{le="30"} 3 | gufo_embedding_queue_seconds_bucket{le="60"} 3 | gufo_embedding_queue_seconds_bucket{le="120"} 3 | gufo_embedding_queue_seconds_bucket{le="300"} 3 | gufo_embedding_queue_seconds_bucket{le="600"} 3 | gufo_embedding_queue_seconds_bucket{le="1200"} 3 | gufo_embedding_queue_seconds_bucket{le="+Inf"} 3 | gufo_embedding_queue_seconds_sum 0.8999999999999999 | gufo_embedding_queue_seconds_count 3
+runner audio: status=4 calls=1 vectors=0 failed_index=1 queue_ms=300 error='runner audio' lost=0 | gufo_embedding_requests_total{status="ok"} 5 | gufo_embedding_requests_total{status="error"} 2 | gufo_embedding_requests_total{status="cancelled"} 3 | gufo_embedding_requests_total{status="invalid"} 3 | gufo_embedding_inputs_total{modality="text"} 16 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 20 | gufo_embedding_request_seconds_count 13 | gufo_embedding_queue_seconds_bucket{le="0.5"} 4 | gufo_embedding_queue_seconds_bucket{le="1"} 4 | gufo_embedding_queue_seconds_bucket{le="2.5"} 4 | gufo_embedding_queue_seconds_bucket{le="5"} 4 | gufo_embedding_queue_seconds_bucket{le="10"} 4 | gufo_embedding_queue_seconds_bucket{le="30"} 4 | gufo_embedding_queue_seconds_bucket{le="60"} 4 | gufo_embedding_queue_seconds_bucket{le="120"} 4 | gufo_embedding_queue_seconds_bucket{le="300"} 4 | gufo_embedding_queue_seconds_bucket{le="600"} 4 | gufo_embedding_queue_seconds_bucket{le="1200"} 4 | gufo_embedding_queue_seconds_bucket{le="+Inf"} 4 | gufo_embedding_queue_seconds_sum 1.2 | gufo_embedding_queue_seconds_count 4
+runner video: status=5 calls=1 vectors=0 failed_index=1 queue_ms=300 error='runner video' lost=0 | gufo_embedding_requests_total{status="ok"} 5 | gufo_embedding_requests_total{status="error"} 2 | gufo_embedding_requests_total{status="cancelled"} 3 | gufo_embedding_requests_total{status="invalid"} 4 | gufo_embedding_inputs_total{modality="text"} 18 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 20 | gufo_embedding_request_seconds_count 14 | gufo_embedding_queue_seconds_bucket{le="0.5"} 5 | gufo_embedding_queue_seconds_bucket{le="1"} 5 | gufo_embedding_queue_seconds_bucket{le="2.5"} 5 | gufo_embedding_queue_seconds_bucket{le="5"} 5 | gufo_embedding_queue_seconds_bucket{le="10"} 5 | gufo_embedding_queue_seconds_bucket{le="30"} 5 | gufo_embedding_queue_seconds_bucket{le="60"} 5 | gufo_embedding_queue_seconds_bucket{le="120"} 5 | gufo_embedding_queue_seconds_bucket{le="300"} 5 | gufo_embedding_queue_seconds_bucket{le="600"} 5 | gufo_embedding_queue_seconds_bucket{le="1200"} 5 | gufo_embedding_queue_seconds_bucket{le="+Inf"} 5 | gufo_embedding_queue_seconds_sum 1.5 | gufo_embedding_queue_seconds_count 5
+runner failed: status=6 calls=1 vectors=0 failed_index=1 queue_ms=300 error='runner failed' lost=0 | gufo_embedding_requests_total{status="ok"} 5 | gufo_embedding_requests_total{status="error"} 3 | gufo_embedding_requests_total{status="cancelled"} 3 | gufo_embedding_requests_total{status="invalid"} 4 | gufo_embedding_inputs_total{modality="text"} 20 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 20 | gufo_embedding_request_seconds_count 15 | gufo_embedding_queue_seconds_bucket{le="0.5"} 6 | gufo_embedding_queue_seconds_bucket{le="1"} 6 | gufo_embedding_queue_seconds_bucket{le="2.5"} 6 | gufo_embedding_queue_seconds_bucket{le="5"} 6 | gufo_embedding_queue_seconds_bucket{le="10"} 6 | gufo_embedding_queue_seconds_bucket{le="30"} 6 | gufo_embedding_queue_seconds_bucket{le="60"} 6 | gufo_embedding_queue_seconds_bucket{le="120"} 6 | gufo_embedding_queue_seconds_bucket{le="300"} 6 | gufo_embedding_queue_seconds_bucket{le="600"} 6 | gufo_embedding_queue_seconds_bucket{le="1200"} 6 | gufo_embedding_queue_seconds_bucket{le="+Inf"} 6 | gufo_embedding_queue_seconds_sum 1.8 | gufo_embedding_queue_seconds_count 6
+runner failed silently, no wait: status=6 calls=1 vectors=0 failed_index=1 queue_ms=0 error='' lost=0 | gufo_embedding_requests_total{status="ok"} 5 | gufo_embedding_requests_total{status="error"} 4 | gufo_embedding_requests_total{status="cancelled"} 3 | gufo_embedding_requests_total{status="invalid"} 4 | gufo_embedding_inputs_total{modality="text"} 21 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 20 | gufo_embedding_request_seconds_count 16 | gufo_embedding_queue_seconds_bucket{le="0.001"} 1 | gufo_embedding_queue_seconds_bucket{le="0.01"} 1 | gufo_embedding_queue_seconds_bucket{le="0.05"} 1 | gufo_embedding_queue_seconds_bucket{le="0.1"} 1 | gufo_embedding_queue_seconds_bucket{le="0.25"} 1 | gufo_embedding_queue_seconds_bucket{le="0.5"} 7 | gufo_embedding_queue_seconds_bucket{le="1"} 7 | gufo_embedding_queue_seconds_bucket{le="2.5"} 7 | gufo_embedding_queue_seconds_bucket{le="5"} 7 | gufo_embedding_queue_seconds_bucket{le="10"} 7 | gufo_embedding_queue_seconds_bucket{le="30"} 7 | gufo_embedding_queue_seconds_bucket{le="60"} 7 | gufo_embedding_queue_seconds_bucket{le="120"} 7 | gufo_embedding_queue_seconds_bucket{le="300"} 7 | gufo_embedding_queue_seconds_bucket{le="600"} 7 | gufo_embedding_queue_seconds_bucket{le="1200"} 7 | gufo_embedding_queue_seconds_bucket{le="+Inf"} 7 | gufo_embedding_queue_seconds_sum 1.8 | gufo_embedding_queue_seconds_count 7
+runner throws: threw=runner threw calls=1 vectors=0 failed_index=0 queue_ms=5 error='' lost=0 | gufo_embedding_requests_total{status="ok"} 5 | gufo_embedding_requests_total{status="error"} 5 | gufo_embedding_requests_total{status="cancelled"} 3 | gufo_embedding_requests_total{status="invalid"} 4 | gufo_embedding_inputs_total{modality="text"} 22 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 20 | gufo_embedding_request_seconds_count 17 | gufo_embedding_queue_seconds_bucket{le="0.001"} 1 | gufo_embedding_queue_seconds_bucket{le="0.01"} 1 | gufo_embedding_queue_seconds_bucket{le="0.05"} 1 | gufo_embedding_queue_seconds_bucket{le="0.1"} 1 | gufo_embedding_queue_seconds_bucket{le="0.25"} 1 | gufo_embedding_queue_seconds_bucket{le="0.5"} 7 | gufo_embedding_queue_seconds_bucket{le="1"} 7 | gufo_embedding_queue_seconds_bucket{le="2.5"} 7 | gufo_embedding_queue_seconds_bucket{le="5"} 7 | gufo_embedding_queue_seconds_bucket{le="10"} 7 | gufo_embedding_queue_seconds_bucket{le="30"} 7 | gufo_embedding_queue_seconds_bucket{le="60"} 7 | gufo_embedding_queue_seconds_bucket{le="120"} 7 | gufo_embedding_queue_seconds_bucket{le="300"} 7 | gufo_embedding_queue_seconds_bucket{le="600"} 7 | gufo_embedding_queue_seconds_bucket{le="1200"} 7 | gufo_embedding_queue_seconds_bucket{le="+Inf"} 7 | gufo_embedding_queue_seconds_sum 1.8 | gufo_embedding_queue_seconds_count 7
+runner throws a number: threw something else calls=1 vectors=0 failed_index=0 queue_ms=-1 error='' lost=0 | gufo_embedding_requests_total{status="ok"} 5 | gufo_embedding_requests_total{status="error"} 6 | gufo_embedding_requests_total{status="cancelled"} 3 | gufo_embedding_requests_total{status="invalid"} 4 | gufo_embedding_inputs_total{modality="text"} 23 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 20 | gufo_embedding_request_seconds_count 18 | gufo_embedding_queue_seconds_bucket{le="0.001"} 1 | gufo_embedding_queue_seconds_bucket{le="0.01"} 1 | gufo_embedding_queue_seconds_bucket{le="0.05"} 1 | gufo_embedding_queue_seconds_bucket{le="0.1"} 1 | gufo_embedding_queue_seconds_bucket{le="0.25"} 1 | gufo_embedding_queue_seconds_bucket{le="0.5"} 7 | gufo_embedding_queue_seconds_bucket{le="1"} 7 | gufo_embedding_queue_seconds_bucket{le="2.5"} 7 | gufo_embedding_queue_seconds_bucket{le="5"} 7 | gufo_embedding_queue_seconds_bucket{le="10"} 7 | gufo_embedding_queue_seconds_bucket{le="30"} 7 | gufo_embedding_queue_seconds_bucket{le="60"} 7 | gufo_embedding_queue_seconds_bucket{le="120"} 7 | gufo_embedding_queue_seconds_bucket{le="300"} 7 | gufo_embedding_queue_seconds_bucket{le="600"} 7 | gufo_embedding_queue_seconds_bucket{le="1200"} 7 | gufo_embedding_queue_seconds_bucket{le="+Inf"} 7 | gufo_embedding_queue_seconds_sum 1.8 | gufo_embedding_queue_seconds_count 7
+a vector missing: status=6 calls=1 vectors=1 failed_index=0 queue_ms=-1 error='embedding runtime returned an inconsistent batch' lost=0 | gufo_embedding_requests_total{status="ok"} 5 | gufo_embedding_requests_total{status="error"} 7 | gufo_embedding_requests_total{status="cancelled"} 3 | gufo_embedding_requests_total{status="invalid"} 4 | gufo_embedding_inputs_total{modality="text"} 25 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 20 | gufo_embedding_request_seconds_count 19 | gufo_embedding_queue_seconds_bucket{le="0.001"} 1 | gufo_embedding_queue_seconds_bucket{le="0.01"} 1 | gufo_embedding_queue_seconds_bucket{le="0.05"} 1 | gufo_embedding_queue_seconds_bucket{le="0.1"} 1 | gufo_embedding_queue_seconds_bucket{le="0.25"} 1 | gufo_embedding_queue_seconds_bucket{le="0.5"} 7 | gufo_embedding_queue_seconds_bucket{le="1"} 7 | gufo_embedding_queue_seconds_bucket{le="2.5"} 7 | gufo_embedding_queue_seconds_bucket{le="5"} 7 | gufo_embedding_queue_seconds_bucket{le="10"} 7 | gufo_embedding_queue_seconds_bucket{le="30"} 7 | gufo_embedding_queue_seconds_bucket{le="60"} 7 | gufo_embedding_queue_seconds_bucket{le="120"} 7 | gufo_embedding_queue_seconds_bucket{le="300"} 7 | gufo_embedding_queue_seconds_bucket{le="600"} 7 | gufo_embedding_queue_seconds_bucket{le="1200"} 7 | gufo_embedding_queue_seconds_bucket{le="+Inf"} 7 | gufo_embedding_queue_seconds_sum 1.8 | gufo_embedding_queue_seconds_count 7
+a token count missing: status=6 calls=1 vectors=2 failed_index=0 queue_ms=-1 error='embedding runtime returned an inconsistent batch' lost=0 | gufo_embedding_requests_total{status="ok"} 5 | gufo_embedding_requests_total{status="error"} 8 | gufo_embedding_requests_total{status="cancelled"} 3 | gufo_embedding_requests_total{status="invalid"} 4 | gufo_embedding_inputs_total{modality="text"} 27 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 20 | gufo_embedding_request_seconds_count 20 | gufo_embedding_queue_seconds_bucket{le="0.001"} 1 | gufo_embedding_queue_seconds_bucket{le="0.01"} 1 | gufo_embedding_queue_seconds_bucket{le="0.05"} 1 | gufo_embedding_queue_seconds_bucket{le="0.1"} 1 | gufo_embedding_queue_seconds_bucket{le="0.25"} 1 | gufo_embedding_queue_seconds_bucket{le="0.5"} 7 | gufo_embedding_queue_seconds_bucket{le="1"} 7 | gufo_embedding_queue_seconds_bucket{le="2.5"} 7 | gufo_embedding_queue_seconds_bucket{le="5"} 7 | gufo_embedding_queue_seconds_bucket{le="10"} 7 | gufo_embedding_queue_seconds_bucket{le="30"} 7 | gufo_embedding_queue_seconds_bucket{le="60"} 7 | gufo_embedding_queue_seconds_bucket{le="120"} 7 | gufo_embedding_queue_seconds_bucket{le="300"} 7 | gufo_embedding_queue_seconds_bucket{le="600"} 7 | gufo_embedding_queue_seconds_bucket{le="1200"} 7 | gufo_embedding_queue_seconds_bucket{le="+Inf"} 7 | gufo_embedding_queue_seconds_sum 1.8 | gufo_embedding_queue_seconds_count 7
+a vector too many: status=6 calls=1 vectors=3 failed_index=0 queue_ms=-1 error='embedding runtime returned an inconsistent batch' lost=0 | gufo_embedding_requests_total{status="ok"} 5 | gufo_embedding_requests_total{status="error"} 9 | gufo_embedding_requests_total{status="cancelled"} 3 | gufo_embedding_requests_total{status="invalid"} 4 | gufo_embedding_inputs_total{modality="text"} 29 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 20 | gufo_embedding_request_seconds_count 21 | gufo_embedding_queue_seconds_bucket{le="0.001"} 1 | gufo_embedding_queue_seconds_bucket{le="0.01"} 1 | gufo_embedding_queue_seconds_bucket{le="0.05"} 1 | gufo_embedding_queue_seconds_bucket{le="0.1"} 1 | gufo_embedding_queue_seconds_bucket{le="0.25"} 1 | gufo_embedding_queue_seconds_bucket{le="0.5"} 7 | gufo_embedding_queue_seconds_bucket{le="1"} 7 | gufo_embedding_queue_seconds_bucket{le="2.5"} 7 | gufo_embedding_queue_seconds_bucket{le="5"} 7 | gufo_embedding_queue_seconds_bucket{le="10"} 7 | gufo_embedding_queue_seconds_bucket{le="30"} 7 | gufo_embedding_queue_seconds_bucket{le="60"} 7 | gufo_embedding_queue_seconds_bucket{le="120"} 7 | gufo_embedding_queue_seconds_bucket{le="300"} 7 | gufo_embedding_queue_seconds_bucket{le="600"} 7 | gufo_embedding_queue_seconds_bucket{le="1200"} 7 | gufo_embedding_queue_seconds_bucket{le="+Inf"} 7 | gufo_embedding_queue_seconds_sum 1.8 | gufo_embedding_queue_seconds_count 7
+an empty vector: status=6 calls=1 vectors=2 failed_index=0 queue_ms=-1 error='embedding runtime returned an empty embedding' lost=0 | gufo_embedding_requests_total{status="ok"} 5 | gufo_embedding_requests_total{status="error"} 10 | gufo_embedding_requests_total{status="cancelled"} 3 | gufo_embedding_requests_total{status="invalid"} 4 | gufo_embedding_inputs_total{modality="text"} 31 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 20 | gufo_embedding_request_seconds_count 22 | gufo_embedding_queue_seconds_bucket{le="0.001"} 1 | gufo_embedding_queue_seconds_bucket{le="0.01"} 1 | gufo_embedding_queue_seconds_bucket{le="0.05"} 1 | gufo_embedding_queue_seconds_bucket{le="0.1"} 1 | gufo_embedding_queue_seconds_bucket{le="0.25"} 1 | gufo_embedding_queue_seconds_bucket{le="0.5"} 7 | gufo_embedding_queue_seconds_bucket{le="1"} 7 | gufo_embedding_queue_seconds_bucket{le="2.5"} 7 | gufo_embedding_queue_seconds_bucket{le="5"} 7 | gufo_embedding_queue_seconds_bucket{le="10"} 7 | gufo_embedding_queue_seconds_bucket{le="30"} 7 | gufo_embedding_queue_seconds_bucket{le="60"} 7 | gufo_embedding_queue_seconds_bucket{le="120"} 7 | gufo_embedding_queue_seconds_bucket{le="300"} 7 | gufo_embedding_queue_seconds_bucket{le="600"} 7 | gufo_embedding_queue_seconds_bucket{le="1200"} 7 | gufo_embedding_queue_seconds_bucket{le="+Inf"} 7 | gufo_embedding_queue_seconds_sum 1.8 | gufo_embedding_queue_seconds_count 7
+a non-finite value: status=6 calls=1 vectors=1 failed_index=0 queue_ms=-1 error='embedding runtime returned a non-finite value' lost=0 | gufo_embedding_requests_total{status="ok"} 5 | gufo_embedding_requests_total{status="error"} 11 | gufo_embedding_requests_total{status="cancelled"} 3 | gufo_embedding_requests_total{status="invalid"} 4 | gufo_embedding_inputs_total{modality="text"} 32 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 20 | gufo_embedding_request_seconds_count 23 | gufo_embedding_queue_seconds_bucket{le="0.001"} 1 | gufo_embedding_queue_seconds_bucket{le="0.01"} 1 | gufo_embedding_queue_seconds_bucket{le="0.05"} 1 | gufo_embedding_queue_seconds_bucket{le="0.1"} 1 | gufo_embedding_queue_seconds_bucket{le="0.25"} 1 | gufo_embedding_queue_seconds_bucket{le="0.5"} 7 | gufo_embedding_queue_seconds_bucket{le="1"} 7 | gufo_embedding_queue_seconds_bucket{le="2.5"} 7 | gufo_embedding_queue_seconds_bucket{le="5"} 7 | gufo_embedding_queue_seconds_bucket{le="10"} 7 | gufo_embedding_queue_seconds_bucket{le="30"} 7 | gufo_embedding_queue_seconds_bucket{le="60"} 7 | gufo_embedding_queue_seconds_bucket{le="120"} 7 | gufo_embedding_queue_seconds_bucket{le="300"} 7 | gufo_embedding_queue_seconds_bucket{le="600"} 7 | gufo_embedding_queue_seconds_bucket{le="1200"} 7 | gufo_embedding_queue_seconds_bucket{le="+Inf"} 7 | gufo_embedding_queue_seconds_sum 1.8 | gufo_embedding_queue_seconds_count 7
+a non-finite value: status=6 calls=1 vectors=1 failed_index=0 queue_ms=-1 error='embedding runtime returned a non-finite value' lost=0 | gufo_embedding_requests_total{status="ok"} 5 | gufo_embedding_requests_total{status="error"} 12 | gufo_embedding_requests_total{status="cancelled"} 3 | gufo_embedding_requests_total{status="invalid"} 4 | gufo_embedding_inputs_total{modality="text"} 33 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 20 | gufo_embedding_request_seconds_count 24 | gufo_embedding_queue_seconds_bucket{le="0.001"} 1 | gufo_embedding_queue_seconds_bucket{le="0.01"} 1 | gufo_embedding_queue_seconds_bucket{le="0.05"} 1 | gufo_embedding_queue_seconds_bucket{le="0.1"} 1 | gufo_embedding_queue_seconds_bucket{le="0.25"} 1 | gufo_embedding_queue_seconds_bucket{le="0.5"} 7 | gufo_embedding_queue_seconds_bucket{le="1"} 7 | gufo_embedding_queue_seconds_bucket{le="2.5"} 7 | gufo_embedding_queue_seconds_bucket{le="5"} 7 | gufo_embedding_queue_seconds_bucket{le="10"} 7 | gufo_embedding_queue_seconds_bucket{le="30"} 7 | gufo_embedding_queue_seconds_bucket{le="60"} 7 | gufo_embedding_queue_seconds_bucket{le="120"} 7 | gufo_embedding_queue_seconds_bucket{le="300"} 7 | gufo_embedding_queue_seconds_bucket{le="600"} 7 | gufo_embedding_queue_seconds_bucket{le="1200"} 7 | gufo_embedding_queue_seconds_bucket{le="+Inf"} 7 | gufo_embedding_queue_seconds_sum 1.8 | gufo_embedding_queue_seconds_count 7
+a non-finite value: status=6 calls=1 vectors=1 failed_index=0 queue_ms=-1 error='embedding runtime returned a non-finite value' lost=0 | gufo_embedding_requests_total{status="ok"} 5 | gufo_embedding_requests_total{status="error"} 13 | gufo_embedding_requests_total{status="cancelled"} 3 | gufo_embedding_requests_total{status="invalid"} 4 | gufo_embedding_inputs_total{modality="text"} 34 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 20 | gufo_embedding_request_seconds_count 25 | gufo_embedding_queue_seconds_bucket{le="0.001"} 1 | gufo_embedding_queue_seconds_bucket{le="0.01"} 1 | gufo_embedding_queue_seconds_bucket{le="0.05"} 1 | gufo_embedding_queue_seconds_bucket{le="0.1"} 1 | gufo_embedding_queue_seconds_bucket{le="0.25"} 1 | gufo_embedding_queue_seconds_bucket{le="0.5"} 7 | gufo_embedding_queue_seconds_bucket{le="1"} 7 | gufo_embedding_queue_seconds_bucket{le="2.5"} 7 | gufo_embedding_queue_seconds_bucket{le="5"} 7 | gufo_embedding_queue_seconds_bucket{le="10"} 7 | gufo_embedding_queue_seconds_bucket{le="30"} 7 | gufo_embedding_queue_seconds_bucket{le="60"} 7 | gufo_embedding_queue_seconds_bucket{le="120"} 7 | gufo_embedding_queue_seconds_bucket{le="300"} 7 | gufo_embedding_queue_seconds_bucket{le="600"} 7 | gufo_embedding_queue_seconds_bucket{le="1200"} 7 | gufo_embedding_queue_seconds_bucket{le="+Inf"} 7 | gufo_embedding_queue_seconds_sum 1.8 | gufo_embedding_queue_seconds_count 7
+empty before non-finite: status=6 calls=1 vectors=2 failed_index=0 queue_ms=-1 error='embedding runtime returned an empty embedding' lost=0 | gufo_embedding_requests_total{status="ok"} 5 | gufo_embedding_requests_total{status="error"} 14 | gufo_embedding_requests_total{status="cancelled"} 3 | gufo_embedding_requests_total{status="invalid"} 4 | gufo_embedding_inputs_total{modality="text"} 36 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 20 | gufo_embedding_request_seconds_count 26 | gufo_embedding_queue_seconds_bucket{le="0.001"} 1 | gufo_embedding_queue_seconds_bucket{le="0.01"} 1 | gufo_embedding_queue_seconds_bucket{le="0.05"} 1 | gufo_embedding_queue_seconds_bucket{le="0.1"} 1 | gufo_embedding_queue_seconds_bucket{le="0.25"} 1 | gufo_embedding_queue_seconds_bucket{le="0.5"} 7 | gufo_embedding_queue_seconds_bucket{le="1"} 7 | gufo_embedding_queue_seconds_bucket{le="2.5"} 7 | gufo_embedding_queue_seconds_bucket{le="5"} 7 | gufo_embedding_queue_seconds_bucket{le="10"} 7 | gufo_embedding_queue_seconds_bucket{le="30"} 7 | gufo_embedding_queue_seconds_bucket{le="60"} 7 | gufo_embedding_queue_seconds_bucket{le="120"} 7 | gufo_embedding_queue_seconds_bucket{le="300"} 7 | gufo_embedding_queue_seconds_bucket{le="600"} 7 | gufo_embedding_queue_seconds_bucket{le="1200"} 7 | gufo_embedding_queue_seconds_bucket{le="+Inf"} 7 | gufo_embedding_queue_seconds_sum 1.8 | gufo_embedding_queue_seconds_count 7
+a prefix without a norm: status=6 calls=1 vectors=1 failed_index=0 queue_ms=-1 error='embedding cannot be truncated to the requested size' lost=0 | gufo_embedding_requests_total{status="ok"} 5 | gufo_embedding_requests_total{status="error"} 15 | gufo_embedding_requests_total{status="cancelled"} 3 | gufo_embedding_requests_total{status="invalid"} 4 | gufo_embedding_inputs_total{modality="text"} 37 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 20 | gufo_embedding_request_seconds_count 27 | gufo_embedding_queue_seconds_bucket{le="0.001"} 1 | gufo_embedding_queue_seconds_bucket{le="0.01"} 1 | gufo_embedding_queue_seconds_bucket{le="0.05"} 1 | gufo_embedding_queue_seconds_bucket{le="0.1"} 1 | gufo_embedding_queue_seconds_bucket{le="0.25"} 1 | gufo_embedding_queue_seconds_bucket{le="0.5"} 7 | gufo_embedding_queue_seconds_bucket{le="1"} 7 | gufo_embedding_queue_seconds_bucket{le="2.5"} 7 | gufo_embedding_queue_seconds_bucket{le="5"} 7 | gufo_embedding_queue_seconds_bucket{le="10"} 7 | gufo_embedding_queue_seconds_bucket{le="30"} 7 | gufo_embedding_queue_seconds_bucket{le="60"} 7 | gufo_embedding_queue_seconds_bucket{le="120"} 7 | gufo_embedding_queue_seconds_bucket{le="300"} 7 | gufo_embedding_queue_seconds_bucket{le="600"} 7 | gufo_embedding_queue_seconds_bucket{le="1200"} 7 | gufo_embedding_queue_seconds_bucket{le="+Inf"} 7 | gufo_embedding_queue_seconds_sum 1.8 | gufo_embedding_queue_seconds_count 7
+a prefix with a norm: status=0 calls=1 vectors=1 failed_index=0 queue_ms=-1 error='' lost=0 | gufo_embedding_requests_total{status="ok"} 6 | gufo_embedding_requests_total{status="error"} 15 | gufo_embedding_requests_total{status="cancelled"} 3 | gufo_embedding_requests_total{status="invalid"} 4 | gufo_embedding_inputs_total{modality="text"} 38 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 21 | gufo_embedding_request_seconds_count 28 | gufo_embedding_queue_seconds_bucket{le="0.001"} 1 | gufo_embedding_queue_seconds_bucket{le="0.01"} 1 | gufo_embedding_queue_seconds_bucket{le="0.05"} 1 | gufo_embedding_queue_seconds_bucket{le="0.1"} 1 | gufo_embedding_queue_seconds_bucket{le="0.25"} 1 | gufo_embedding_queue_seconds_bucket{le="0.5"} 7 | gufo_embedding_queue_seconds_bucket{le="1"} 7 | gufo_embedding_queue_seconds_bucket{le="2.5"} 7 | gufo_embedding_queue_seconds_bucket{le="5"} 7 | gufo_embedding_queue_seconds_bucket{le="10"} 7 | gufo_embedding_queue_seconds_bucket{le="30"} 7 | gufo_embedding_queue_seconds_bucket{le="60"} 7 | gufo_embedding_queue_seconds_bucket{le="120"} 7 | gufo_embedding_queue_seconds_bucket{le="300"} 7 | gufo_embedding_queue_seconds_bucket{le="600"} 7 | gufo_embedding_queue_seconds_bucket{le="1200"} 7 | gufo_embedding_queue_seconds_bucket{le="+Inf"} 7 | gufo_embedding_queue_seconds_sum 1.8 | gufo_embedding_queue_seconds_count 7
+a prefix past the end: status=0 calls=1 vectors=1 failed_index=0 queue_ms=-1 error='' lost=0 | gufo_embedding_requests_total{status="ok"} 7 | gufo_embedding_requests_total{status="error"} 15 | gufo_embedding_requests_total{status="cancelled"} 3 | gufo_embedding_requests_total{status="invalid"} 4 | gufo_embedding_inputs_total{modality="text"} 39 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 22 | gufo_embedding_request_seconds_count 29 | gufo_embedding_queue_seconds_bucket{le="0.001"} 1 | gufo_embedding_queue_seconds_bucket{le="0.01"} 1 | gufo_embedding_queue_seconds_bucket{le="0.05"} 1 | gufo_embedding_queue_seconds_bucket{le="0.1"} 1 | gufo_embedding_queue_seconds_bucket{le="0.25"} 1 | gufo_embedding_queue_seconds_bucket{le="0.5"} 7 | gufo_embedding_queue_seconds_bucket{le="1"} 7 | gufo_embedding_queue_seconds_bucket{le="2.5"} 7 | gufo_embedding_queue_seconds_bucket{le="5"} 7 | gufo_embedding_queue_seconds_bucket{le="10"} 7 | gufo_embedding_queue_seconds_bucket{le="30"} 7 | gufo_embedding_queue_seconds_bucket{le="60"} 7 | gufo_embedding_queue_seconds_bucket{le="120"} 7 | gufo_embedding_queue_seconds_bucket{le="300"} 7 | gufo_embedding_queue_seconds_bucket{le="600"} 7 | gufo_embedding_queue_seconds_bucket{le="1200"} 7 | gufo_embedding_queue_seconds_bucket{le="+Inf"} 7 | gufo_embedding_queue_seconds_sum 1.8 | gufo_embedding_queue_seconds_count 7
+a tiny prefix: status=0 calls=1 vectors=1 failed_index=0 queue_ms=-1 error='' lost=0 | gufo_embedding_requests_total{status="ok"} 8 | gufo_embedding_requests_total{status="error"} 15 | gufo_embedding_requests_total{status="cancelled"} 3 | gufo_embedding_requests_total{status="invalid"} 4 | gufo_embedding_inputs_total{modality="text"} 40 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 23 | gufo_embedding_request_seconds_count 30 | gufo_embedding_queue_seconds_bucket{le="0.001"} 1 | gufo_embedding_queue_seconds_bucket{le="0.01"} 1 | gufo_embedding_queue_seconds_bucket{le="0.05"} 1 | gufo_embedding_queue_seconds_bucket{le="0.1"} 1 | gufo_embedding_queue_seconds_bucket{le="0.25"} 1 | gufo_embedding_queue_seconds_bucket{le="0.5"} 7 | gufo_embedding_queue_seconds_bucket{le="1"} 7 | gufo_embedding_queue_seconds_bucket{le="2.5"} 7 | gufo_embedding_queue_seconds_bucket{le="5"} 7 | gufo_embedding_queue_seconds_bucket{le="10"} 7 | gufo_embedding_queue_seconds_bucket{le="30"} 7 | gufo_embedding_queue_seconds_bucket{le="60"} 7 | gufo_embedding_queue_seconds_bucket{le="120"} 7 | gufo_embedding_queue_seconds_bucket{le="300"} 7 | gufo_embedding_queue_seconds_bucket{le="600"} 7 | gufo_embedding_queue_seconds_bucket{le="1200"} 7 | gufo_embedding_queue_seconds_bucket{le="+Inf"} 7 | gufo_embedding_queue_seconds_sum 1.8 | gufo_embedding_queue_seconds_count 7
+a huge prefix: status=0 calls=1 vectors=1 failed_index=0 queue_ms=-1 error='' lost=0 | gufo_embedding_requests_total{status="ok"} 9 | gufo_embedding_requests_total{status="error"} 15 | gufo_embedding_requests_total{status="cancelled"} 3 | gufo_embedding_requests_total{status="invalid"} 4 | gufo_embedding_inputs_total{modality="text"} 41 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 24 | gufo_embedding_request_seconds_count 31 | gufo_embedding_queue_seconds_bucket{le="0.001"} 1 | gufo_embedding_queue_seconds_bucket{le="0.01"} 1 | gufo_embedding_queue_seconds_bucket{le="0.05"} 1 | gufo_embedding_queue_seconds_bucket{le="0.1"} 1 | gufo_embedding_queue_seconds_bucket{le="0.25"} 1 | gufo_embedding_queue_seconds_bucket{le="0.5"} 7 | gufo_embedding_queue_seconds_bucket{le="1"} 7 | gufo_embedding_queue_seconds_bucket{le="2.5"} 7 | gufo_embedding_queue_seconds_bucket{le="5"} 7 | gufo_embedding_queue_seconds_bucket{le="10"} 7 | gufo_embedding_queue_seconds_bucket{le="30"} 7 | gufo_embedding_queue_seconds_bucket{le="60"} 7 | gufo_embedding_queue_seconds_bucket{le="120"} 7 | gufo_embedding_queue_seconds_bucket{le="300"} 7 | gufo_embedding_queue_seconds_bucket{le="600"} 7 | gufo_embedding_queue_seconds_bucket{le="1200"} 7 | gufo_embedding_queue_seconds_bucket{le="+Inf"} 7 | gufo_embedding_queue_seconds_sum 1.8 | gufo_embedding_queue_seconds_count 7
+device lost: status=7 calls=1 vectors=0 failed_index=1 queue_ms=1500 error='lost' lost=1 | gufo_device_lost_total 1 | gufo_embedding_requests_total{status="ok"} 9 | gufo_embedding_requests_total{status="error"} 15 | gufo_embedding_requests_total{status="cancelled"} 3 | gufo_embedding_requests_total{status="invalid"} 4 | gufo_embedding_requests_total{status="device_lost"} 1 | gufo_embedding_inputs_total{modality="text"} 42 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 24 | gufo_embedding_request_seconds_count 32 | gufo_embedding_queue_seconds_bucket{le="0.001"} 1 | gufo_embedding_queue_seconds_bucket{le="0.01"} 1 | gufo_embedding_queue_seconds_bucket{le="0.05"} 1 | gufo_embedding_queue_seconds_bucket{le="0.1"} 1 | gufo_embedding_queue_seconds_bucket{le="0.25"} 1 | gufo_embedding_queue_seconds_bucket{le="0.5"} 7 | gufo_embedding_queue_seconds_bucket{le="1"} 7 | gufo_embedding_queue_seconds_bucket{le="2.5"} 8 | gufo_embedding_queue_seconds_bucket{le="5"} 8 | gufo_embedding_queue_seconds_bucket{le="10"} 8 | gufo_embedding_queue_seconds_bucket{le="30"} 8 | gufo_embedding_queue_seconds_bucket{le="60"} 8 | gufo_embedding_queue_seconds_bucket{le="120"} 8 | gufo_embedding_queue_seconds_bucket{le="300"} 8 | gufo_embedding_queue_seconds_bucket{le="600"} 8 | gufo_embedding_queue_seconds_bucket{le="1200"} 8 | gufo_embedding_queue_seconds_bucket{le="+Inf"} 8 | gufo_embedding_queue_seconds_sum 3.3 | gufo_embedding_queue_seconds_count 8
+after the loss: status=7 calls=0 vectors=0 failed_index=0 queue_ms=-1 error='embedding device lost' lost=1 | gufo_device_lost_total 1 | gufo_embedding_requests_total{status="ok"} 9 | gufo_embedding_requests_total{status="error"} 15 | gufo_embedding_requests_total{status="cancelled"} 3 | gufo_embedding_requests_total{status="invalid"} 4 | gufo_embedding_requests_total{status="device_lost"} 2 | gufo_embedding_inputs_total{modality="text"} 42 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 24 | gufo_embedding_request_seconds_count 33 | gufo_embedding_queue_seconds_bucket{le="0.001"} 1 | gufo_embedding_queue_seconds_bucket{le="0.01"} 1 | gufo_embedding_queue_seconds_bucket{le="0.05"} 1 | gufo_embedding_queue_seconds_bucket{le="0.1"} 1 | gufo_embedding_queue_seconds_bucket{le="0.25"} 1 | gufo_embedding_queue_seconds_bucket{le="0.5"} 7 | gufo_embedding_queue_seconds_bucket{le="1"} 7 | gufo_embedding_queue_seconds_bucket{le="2.5"} 8 | gufo_embedding_queue_seconds_bucket{le="5"} 8 | gufo_embedding_queue_seconds_bucket{le="10"} 8 | gufo_embedding_queue_seconds_bucket{le="30"} 8 | gufo_embedding_queue_seconds_bucket{le="60"} 8 | gufo_embedding_queue_seconds_bucket{le="120"} 8 | gufo_embedding_queue_seconds_bucket{le="300"} 8 | gufo_embedding_queue_seconds_bucket{le="600"} 8 | gufo_embedding_queue_seconds_bucket{le="1200"} 8 | gufo_embedding_queue_seconds_bucket{le="+Inf"} 8 | gufo_embedding_queue_seconds_sum 3.3 | gufo_embedding_queue_seconds_count 8
+after the loss, no inputs: status=7 calls=0 vectors=0 failed_index=0 queue_ms=-1 error='embedding device lost' lost=1 | gufo_device_lost_total 1 | gufo_embedding_requests_total{status="ok"} 9 | gufo_embedding_requests_total{status="error"} 15 | gufo_embedding_requests_total{status="cancelled"} 3 | gufo_embedding_requests_total{status="invalid"} 4 | gufo_embedding_requests_total{status="device_lost"} 3 | gufo_embedding_inputs_total{modality="text"} 42 | gufo_embedding_inputs_total{modality="image"} 2 | gufo_embedding_inputs_total{modality="audio"} 1 | gufo_embedding_inputs_total{modality="video"} 1 | gufo_embedding_input_tokens_total 24 | gufo_embedding_request_seconds_count 34 | gufo_embedding_queue_seconds_bucket{le="0.001"} 1 | gufo_embedding_queue_seconds_bucket{le="0.01"} 1 | gufo_embedding_queue_seconds_bucket{le="0.05"} 1 | gufo_embedding_queue_seconds_bucket{le="0.1"} 1 | gufo_embedding_queue_seconds_bucket{le="0.25"} 1 | gufo_embedding_queue_seconds_bucket{le="0.5"} 7 | gufo_embedding_queue_seconds_bucket{le="1"} 7 | gufo_embedding_queue_seconds_bucket{le="2.5"} 8 | gufo_embedding_queue_seconds_bucket{le="5"} 8 | gufo_embedding_queue_seconds_bucket{le="10"} 8 | gufo_embedding_queue_seconds_bucket{le="30"} 8 | gufo_embedding_queue_seconds_bucket{le="60"} 8 | gufo_embedding_queue_seconds_bucket{le="120"} 8 | gufo_embedding_queue_seconds_bucket{le="300"} 8 | gufo_embedding_queue_seconds_bucket{le="600"} 8 | gufo_embedding_queue_seconds_bucket{le="1200"} 8 | gufo_embedding_queue_seconds_bucket{le="+Inf"} 8 | gufo_embedding_queue_seconds_sum 3.3 | gufo_embedding_queue_seconds_count 8
+# HELP gufo_device_lost_total Confirmed GPU context losses
+# TYPE gufo_device_lost_total counter
+gufo_device_lost_total 1
+# HELP gufo_embedding_requests_total Embedding requests by outcome, where invalid means the service rejected the request as malformed or too long
+# TYPE gufo_embedding_requests_total counter
+gufo_embedding_requests_total{status="ok"} 9
+gufo_embedding_requests_total{status="error"} 15
+gufo_embedding_requests_total{status="cancelled"} 3
+gufo_embedding_requests_total{status="invalid"} 4
+gufo_embedding_requests_total{status="device_lost"} 3
+# HELP gufo_embedding_inputs_total Embedding input parts received, by modality, including parts the service later rejects
+# TYPE gufo_embedding_inputs_total counter
+gufo_embedding_inputs_total{modality="text"} 42
+gufo_embedding_inputs_total{modality="image"} 2
+gufo_embedding_inputs_total{modality="audio"} 1
+gufo_embedding_inputs_total{modality="video"} 1
+# HELP gufo_embedding_input_tokens_total Tokens embedded by successful requests, after truncation
+# TYPE gufo_embedding_input_tokens_total counter
+gufo_embedding_input_tokens_total 24
+# HELP gufo_embedding_request_seconds Time from admission to the end of an embedding request
+# TYPE gufo_embedding_request_seconds histogram
+gufo_embedding_request_seconds_bucket{le="0.005"} <time>
+gufo_embedding_request_seconds_bucket{le="0.01"} <time>
+gufo_embedding_request_seconds_bucket{le="0.025"} <time>
+gufo_embedding_request_seconds_bucket{le="0.05"} <time>
+gufo_embedding_request_seconds_bucket{le="0.1"} <time>
+gufo_embedding_request_seconds_bucket{le="0.25"} <time>
+gufo_embedding_request_seconds_bucket{le="0.5"} <time>
+gufo_embedding_request_seconds_bucket{le="1"} <time>
+gufo_embedding_request_seconds_bucket{le="2.5"} <time>
+gufo_embedding_request_seconds_bucket{le="5"} <time>
+gufo_embedding_request_seconds_bucket{le="10"} <time>
+gufo_embedding_request_seconds_bucket{le="30"} <time>
+gufo_embedding_request_seconds_bucket{le="+Inf"} <time>
+gufo_embedding_request_seconds_sum <time>
+gufo_embedding_request_seconds_count 34
+# HELP gufo_embedding_queue_seconds Seconds an embedding request spent blocked behind other requests inside the runner, summed over every wait including those between its batches; observed only when the runner reports it
+# TYPE gufo_embedding_queue_seconds histogram
+gufo_embedding_queue_seconds_bucket{le="0.001"} 1
+gufo_embedding_queue_seconds_bucket{le="0.01"} 1
+gufo_embedding_queue_seconds_bucket{le="0.05"} 1
+gufo_embedding_queue_seconds_bucket{le="0.1"} 1
+gufo_embedding_queue_seconds_bucket{le="0.25"} 1
+gufo_embedding_queue_seconds_bucket{le="0.5"} 7
+gufo_embedding_queue_seconds_bucket{le="1"} 7
+gufo_embedding_queue_seconds_bucket{le="2.5"} 8
+gufo_embedding_queue_seconds_bucket{le="5"} 8
+gufo_embedding_queue_seconds_bucket{le="10"} 8
+gufo_embedding_queue_seconds_bucket{le="30"} 8
+gufo_embedding_queue_seconds_bucket{le="60"} 8
+gufo_embedding_queue_seconds_bucket{le="120"} 8
+gufo_embedding_queue_seconds_bucket{le="300"} 8
+gufo_embedding_queue_seconds_bucket{le="600"} 8
+gufo_embedding_queue_seconds_bucket{le="1200"} 8
+gufo_embedding_queue_seconds_bucket{le="+Inf"} 8
+gufo_embedding_queue_seconds_sum 3.3
+gufo_embedding_queue_seconds_count 8
+# HELP gufo_embedding_requests_in_flight Embedding requests admitted and not finished
+# TYPE gufo_embedding_requests_in_flight gauge
+gufo_embedding_requests_in_flight 0
+default id: ready=1 id='embeddinggemma-2' aliases= backend=custom error='' serves=00001000
+default prompt 'query' query='q: ' document='d: ' Query=none empty=none
+unknown default prompt: ready=0 id='embeddinggemma-2' aliases= backend=custom error='--default-prompt-name 'missing' is not a prompt of this model' serves=00001000
+call when not ready: status=6 calls=0 vectors=0 failed_index=0 queue_ms=-1 error='--default-prompt-name 'missing' is not a prompt of this model' lost=0 | gufo_embedding_requests_total{status="error"} 1 | gufo_embedding_request_seconds_count 1
+no inputs when not ready: status=6 calls=0 vectors=0 failed_index=0 queue_ms=-1 error='--default-prompt-name 'missing' is not a prompt of this model' lost=0 | gufo_embedding_requests_total{status="error"} 2 | gufo_embedding_request_seconds_count 2
+invalid model: ready=0 id='embeddinggemma-2' aliases= backend=custom error='embedding service requires a valid model directory' serves=00001000
+call on an invalid model: status=6 calls=0 vectors=0 failed_index=0 queue_ms=-1 error='embedding service requires a valid model directory' lost=0 | gufo_embedding_requests_total{status="error"} 1 | gufo_embedding_request_seconds_count 1
+=== rerank service ===
+service: ready=1 id='rerank-test' aliases=[rerank-alias] backend=custom error='' serves=00000110
+# HELP gufo_device_lost_total Confirmed GPU context losses
+# TYPE gufo_device_lost_total counter
+gufo_device_lost_total 0
+# HELP gufo_rerank_requests_total Rerank requests by outcome, where invalid means the runner rejected the request as malformed or too long
+# TYPE gufo_rerank_requests_total counter
+gufo_rerank_requests_total{status="ok"} 0
+gufo_rerank_requests_total{status="error"} 0
+gufo_rerank_requests_total{status="cancelled"} 0
+gufo_rerank_requests_total{status="invalid"} 0
+gufo_rerank_requests_total{status="device_lost"} 0
+# HELP gufo_rerank_documents_total Documents received by the service, including those later rejected
+# TYPE gufo_rerank_documents_total counter
+gufo_rerank_documents_total 0
+# HELP gufo_rerank_input_tokens_total Tokens evaluated by successful requests, after truncation
+# TYPE gufo_rerank_input_tokens_total counter
+gufo_rerank_input_tokens_total 0
+# HELP gufo_rerank_request_seconds Time from admission to the end of a rerank request
+# TYPE gufo_rerank_request_seconds histogram
+gufo_rerank_request_seconds_bucket{le="0.005"} <time>
+gufo_rerank_request_seconds_bucket{le="0.01"} <time>
+gufo_rerank_request_seconds_bucket{le="0.025"} <time>
+gufo_rerank_request_seconds_bucket{le="0.05"} <time>
+gufo_rerank_request_seconds_bucket{le="0.1"} <time>
+gufo_rerank_request_seconds_bucket{le="0.25"} <time>
+gufo_rerank_request_seconds_bucket{le="0.5"} <time>
+gufo_rerank_request_seconds_bucket{le="1"} <time>
+gufo_rerank_request_seconds_bucket{le="2.5"} <time>
+gufo_rerank_request_seconds_bucket{le="5"} <time>
+gufo_rerank_request_seconds_bucket{le="10"} <time>
+gufo_rerank_request_seconds_bucket{le="30"} <time>
+gufo_rerank_request_seconds_bucket{le="+Inf"} <time>
+gufo_rerank_request_seconds_sum <time>
+gufo_rerank_request_seconds_count 0
+# HELP gufo_rerank_requests_in_flight Rerank requests admitted and not finished
+# TYPE gufo_rerank_requests_in_flight gauge
+gufo_rerank_requests_in_flight 0
+two documents: status=0 calls=1 scores=2 failed_index=0 error='' lost=0 | gufo_rerank_requests_total{status="ok"} 1 | gufo_rerank_documents_total 2 | gufo_rerank_input_tokens_total 8 | gufo_rerank_request_seconds_count 1
+no documents: status=0 calls=0 scores=0 failed_index=0 error='' lost=0 | gufo_rerank_requests_total{status="ok"} 2 | gufo_rerank_documents_total 2 | gufo_rerank_input_tokens_total 8 | gufo_rerank_request_seconds_count 2
+cancelled before: status=1 calls=0 scores=0 failed_index=0 error='rerank request cancelled' lost=0 | gufo_rerank_requests_total{status="ok"} 2 | gufo_rerank_requests_total{status="cancelled"} 1 | gufo_rerank_documents_total 3 | gufo_rerank_input_tokens_total 8 | gufo_rerank_request_seconds_count 3
+cancelled after: status=1 calls=1 scores=1 failed_index=0 error='rerank request cancelled' lost=0 | gufo_rerank_requests_total{status="ok"} 2 | gufo_rerank_requests_total{status="cancelled"} 2 | gufo_rerank_documents_total 4 | gufo_rerank_input_tokens_total 8 | gufo_rerank_request_seconds_count 4
+polls that never cancel: status=0 calls=1 scores=1 failed_index=0 error='' lost=0 | gufo_rerank_requests_total{status="ok"} 3 | gufo_rerank_requests_total{status="cancelled"} 2 | gufo_rerank_documents_total 5 | gufo_rerank_input_tokens_total 11 | gufo_rerank_request_seconds_count 5
+cancellation throws: threw=cancel threw calls=0 scores=0 failed_index=0 error='' lost=0 | gufo_rerank_requests_total{status="ok"} 3 | gufo_rerank_requests_total{status="error"} 1 | gufo_rerank_requests_total{status="cancelled"} 2 | gufo_rerank_documents_total 6 | gufo_rerank_input_tokens_total 11 | gufo_rerank_request_seconds_count 6
+runner cancelled: status=1 calls=1 scores=0 failed_index=1 error='runner cancelled' lost=0 | gufo_rerank_requests_total{status="ok"} 3 | gufo_rerank_requests_total{status="error"} 1 | gufo_rerank_requests_total{status="cancelled"} 3 | gufo_rerank_documents_total 8 | gufo_rerank_input_tokens_total 11 | gufo_rerank_request_seconds_count 7
+runner too long: status=2 calls=1 scores=0 failed_index=1 error='runner too long' lost=0 | gufo_rerank_requests_total{status="ok"} 3 | gufo_rerank_requests_total{status="error"} 1 | gufo_rerank_requests_total{status="cancelled"} 3 | gufo_rerank_requests_total{status="invalid"} 1 | gufo_rerank_documents_total 10 | gufo_rerank_input_tokens_total 11 | gufo_rerank_request_seconds_count 8
+runner invalid: status=3 calls=1 scores=0 failed_index=1 error='runner invalid' lost=0 | gufo_rerank_requests_total{status="ok"} 3 | gufo_rerank_requests_total{status="error"} 1 | gufo_rerank_requests_total{status="cancelled"} 3 | gufo_rerank_requests_total{status="invalid"} 2 | gufo_rerank_documents_total 12 | gufo_rerank_input_tokens_total 11 | gufo_rerank_request_seconds_count 9
+runner unsupported: status=4 calls=1 scores=0 failed_index=1 error='runner unsupported' lost=0 | gufo_rerank_requests_total{status="ok"} 3 | gufo_rerank_requests_total{status="error"} 1 | gufo_rerank_requests_total{status="cancelled"} 3 | gufo_rerank_requests_total{status="invalid"} 3 | gufo_rerank_documents_total 14 | gufo_rerank_input_tokens_total 11 | gufo_rerank_request_seconds_count 10
+runner failed: status=5 calls=1 scores=0 failed_index=1 error='runner failed' lost=0 | gufo_rerank_requests_total{status="ok"} 3 | gufo_rerank_requests_total{status="error"} 2 | gufo_rerank_requests_total{status="cancelled"} 3 | gufo_rerank_requests_total{status="invalid"} 3 | gufo_rerank_documents_total 16 | gufo_rerank_input_tokens_total 11 | gufo_rerank_request_seconds_count 11
+runner throws: threw=runner threw calls=1 scores=0 failed_index=0 error='' lost=0 | gufo_rerank_requests_total{status="ok"} 3 | gufo_rerank_requests_total{status="error"} 3 | gufo_rerank_requests_total{status="cancelled"} 3 | gufo_rerank_requests_total{status="invalid"} 3 | gufo_rerank_documents_total 17 | gufo_rerank_input_tokens_total 11 | gufo_rerank_request_seconds_count 12
+a score missing: status=5 calls=1 scores=1 failed_index=0 error='rerank runtime returned an inconsistent result' lost=0 | gufo_rerank_requests_total{status="ok"} 3 | gufo_rerank_requests_total{status="error"} 4 | gufo_rerank_requests_total{status="cancelled"} 3 | gufo_rerank_requests_total{status="invalid"} 3 | gufo_rerank_documents_total 19 | gufo_rerank_input_tokens_total 11 | gufo_rerank_request_seconds_count 13
+a token count missing: status=5 calls=1 scores=2 failed_index=0 error='rerank runtime returned an inconsistent result' lost=0 | gufo_rerank_requests_total{status="ok"} 3 | gufo_rerank_requests_total{status="error"} 5 | gufo_rerank_requests_total{status="cancelled"} 3 | gufo_rerank_requests_total{status="invalid"} 3 | gufo_rerank_documents_total 21 | gufo_rerank_input_tokens_total 11 | gufo_rerank_request_seconds_count 14
+a non-finite score: status=5 calls=1 scores=2 failed_index=0 error='rerank runtime returned a non-finite score' lost=0 | gufo_rerank_requests_total{status="ok"} 3 | gufo_rerank_requests_total{status="error"} 6 | gufo_rerank_requests_total{status="cancelled"} 3 | gufo_rerank_requests_total{status="invalid"} 3 | gufo_rerank_documents_total 23 | gufo_rerank_input_tokens_total 11 | gufo_rerank_request_seconds_count 15
+a non-finite score: status=5 calls=1 scores=2 failed_index=0 error='rerank runtime returned a non-finite score' lost=0 | gufo_rerank_requests_total{status="ok"} 3 | gufo_rerank_requests_total{status="error"} 7 | gufo_rerank_requests_total{status="cancelled"} 3 | gufo_rerank_requests_total{status="invalid"} 3 | gufo_rerank_documents_total 25 | gufo_rerank_input_tokens_total 11 | gufo_rerank_request_seconds_count 16
+a non-finite score: status=5 calls=1 scores=2 failed_index=0 error='rerank runtime returned a non-finite score' lost=0 | gufo_rerank_requests_total{status="ok"} 3 | gufo_rerank_requests_total{status="error"} 8 | gufo_rerank_requests_total{status="cancelled"} 3 | gufo_rerank_requests_total{status="invalid"} 3 | gufo_rerank_documents_total 27 | gufo_rerank_input_tokens_total 11 | gufo_rerank_request_seconds_count 17
+device lost: status=6 calls=1 scores=0 failed_index=0 error='lost' lost=1 | gufo_device_lost_total 1 | gufo_rerank_requests_total{status="ok"} 3 | gufo_rerank_requests_total{status="error"} 8 | gufo_rerank_requests_total{status="cancelled"} 3 | gufo_rerank_requests_total{status="invalid"} 3 | gufo_rerank_requests_total{status="device_lost"} 1 | gufo_rerank_documents_total 28 | gufo_rerank_input_tokens_total 11 | gufo_rerank_request_seconds_count 18
+after the loss: status=6 calls=0 scores=0 failed_index=0 error='rerank device lost' lost=1 | gufo_device_lost_total 1 | gufo_rerank_requests_total{status="ok"} 3 | gufo_rerank_requests_total{status="error"} 8 | gufo_rerank_requests_total{status="cancelled"} 3 | gufo_rerank_requests_total{status="invalid"} 3 | gufo_rerank_requests_total{status="device_lost"} 2 | gufo_rerank_documents_total 28 | gufo_rerank_input_tokens_total 11 | gufo_rerank_request_seconds_count 19
+after the loss, no documents: status=6 calls=0 scores=0 failed_index=0 error='rerank device lost' lost=1 | gufo_device_lost_total 1 | gufo_rerank_requests_total{status="ok"} 3 | gufo_rerank_requests_total{status="error"} 8 | gufo_rerank_requests_total{status="cancelled"} 3 | gufo_rerank_requests_total{status="invalid"} 3 | gufo_rerank_requests_total{status="device_lost"} 3 | gufo_rerank_documents_total 28 | gufo_rerank_input_tokens_total 11 | gufo_rerank_request_seconds_count 20
+# HELP gufo_device_lost_total Confirmed GPU context losses
+# TYPE gufo_device_lost_total counter
+gufo_device_lost_total 1
+# HELP gufo_rerank_requests_total Rerank requests by outcome, where invalid means the runner rejected the request as malformed or too long
+# TYPE gufo_rerank_requests_total counter
+gufo_rerank_requests_total{status="ok"} 3
+gufo_rerank_requests_total{status="error"} 8
+gufo_rerank_requests_total{status="cancelled"} 3
+gufo_rerank_requests_total{status="invalid"} 3
+gufo_rerank_requests_total{status="device_lost"} 3
+# HELP gufo_rerank_documents_total Documents received by the service, including those later rejected
+# TYPE gufo_rerank_documents_total counter
+gufo_rerank_documents_total 28
+# HELP gufo_rerank_input_tokens_total Tokens evaluated by successful requests, after truncation
+# TYPE gufo_rerank_input_tokens_total counter
+gufo_rerank_input_tokens_total 11
+# HELP gufo_rerank_request_seconds Time from admission to the end of a rerank request
+# TYPE gufo_rerank_request_seconds histogram
+gufo_rerank_request_seconds_bucket{le="0.005"} <time>
+gufo_rerank_request_seconds_bucket{le="0.01"} <time>
+gufo_rerank_request_seconds_bucket{le="0.025"} <time>
+gufo_rerank_request_seconds_bucket{le="0.05"} <time>
+gufo_rerank_request_seconds_bucket{le="0.1"} <time>
+gufo_rerank_request_seconds_bucket{le="0.25"} <time>
+gufo_rerank_request_seconds_bucket{le="0.5"} <time>
+gufo_rerank_request_seconds_bucket{le="1"} <time>
+gufo_rerank_request_seconds_bucket{le="2.5"} <time>
+gufo_rerank_request_seconds_bucket{le="5"} <time>
+gufo_rerank_request_seconds_bucket{le="10"} <time>
+gufo_rerank_request_seconds_bucket{le="30"} <time>
+gufo_rerank_request_seconds_bucket{le="+Inf"} <time>
+gufo_rerank_request_seconds_sum <time>
+gufo_rerank_request_seconds_count 20
+# HELP gufo_rerank_requests_in_flight Rerank requests admitted and not finished
+# TYPE gufo_rerank_requests_in_flight gauge
+gufo_rerank_requests_in_flight 0
+default id: ready=1 id='rerank' aliases= backend=custom error='' serves=00000001
+id from the directory: ready=1 id='some-reranker' aliases= backend=custom error='' serves=00000000
+id from a trailing slash: ready=1 id='rerank' aliases= backend=custom error='' serves=00000001
+invalid model: ready=0 id='' aliases= backend=custom error='rerank service requires a valid model directory' serves=10000000
+call on an invalid model: status=5 calls=0 scores=0 failed_index=0 error='rerank service requires a valid model directory' lost=0 | gufo_rerank_requests_total{status="error"} 1 | gufo_rerank_request_seconds_count 1
+=== embedding routes ===
+one text: 200 OK {Content-Type: application/json} {X-Gufo-Schema: gufo.embeddings-api.v1} {X-Gufo-Embedding-Backend: custom}
+  body: {"object":"list","data":[{"object":"embedding","index":0,"embedding":[3,0.1,-0.3,0.33333334]}],"model":"embed-test","usage":{"prompt_tokens":5,"total_tokens":5}}
+  log: model=embed-test inputs=1 prompt_tokens=5 dimensions=4 encoding_format=float
+two texts: 200 OK {Content-Type: application/json} {X-Gufo-Schema: gufo.embeddings-api.v1} {X-Gufo-Embedding-Backend: custom}
+  body: {"object":"list","data":[{"object":"embedding","index":0,"embedding":[3,0.1,-0.3,0.33333334]},{"object":"embedding","index":1,"embedding":[3,0.1,-0.3,0.33333334]}],"model":"embed-test","usage":{"prompt_tokens":10,"total_tokens":10}}
+  log: model=embed-test inputs=2 prompt_tokens=10 dimensions=4 encoding_format=float
+many texts: 400 Bad Request {Content-Type: application/json}
+  body: {"error":{"message":"'dimensions' must be one of 128, 256, 512, or 768","type":"invalid_request_error","code":"invalid_dimensions","param":null}}
+  log: 
+dimensions: 400 Bad Request {Content-Type: application/json}
+  body: {"error":{"message":"'dimensions' must be one of 128, 256, 512, or 768","type":"invalid_request_error","code":"invalid_dimensions","param":null}}
+  log: 
+dimensions past the width: 400 Bad Request {Content-Type: application/json}
+  body: {"error":{"message":"'dimensions' must be one of 128, 256, 512, or 768","type":"invalid_request_error","code":"invalid_dimensions","param":null}}
+  log: 
+dimensions zero: 400 Bad Request {Content-Type: application/json}
+  body: {"error":{"message":"'dimensions' must be one of 128, 256, 512, or 768","type":"invalid_request_error","code":"invalid_dimensions","param":null}}
+  log: 
+dimensions negative: 400 Bad Request {Content-Type: application/json}
+  body: {"error":{"message":"'dimensions' must be one of 128, 256, 512, or 768","type":"invalid_request_error","code":"invalid_dimensions","param":null}}
+  log: 
+base64: 200 OK {Content-Type: application/json} {X-Gufo-Schema: gufo.embeddings-api.v1} {X-Gufo-Embedding-Backend: custom}
+  body: {"object":"list","data":[{"object":"embedding","index":0,"embedding":"AABAQM3MzD2amZm+q6qqPg=="},{"object":"embedding","index":1,"embedding":"AABAQM3MzD2amZm+q6qqPg=="}],"model":"embed-test","usage":{"prompt_tokens":10,"total_tokens":10}}
+  log: model=embed-test inputs=2 prompt_tokens=10 dimensions=4 encoding_format=base64
+base64 with dimensions: 400 Bad Request {Content-Type: application/json}
+  body: {"error":{"message":"'dimensions' must be one of 128, 256, 512, or 768","type":"invalid_request_error","code":"invalid_dimensions","param":null}}
+  log: 
+unknown encoding: 400 Bad Request {Content-Type: application/json}
+  body: {"error":{"message":"'encoding_format' must be \"float\" or \"base64\"","type":"invalid_request_error","code":"invalid_encoding_format","param":null}}
+  log: 
+token array: 400 Bad Request {Content-Type: application/json}
+  body: {"error":{"message":"token-array input is not supported; send strings","type":"invalid_request_error","code":"unsupported_input","param":null}}
+  log: 
+token arrays: 400 Bad Request {Content-Type: application/json}
+  body: {"error":{"message":"token-array input is not supported; send strings","type":"invalid_request_error","code":"unsupported_input","param":null}}
+  log: 
+empty text: 400 Bad Request {Content-Type: application/json}
+  body: {"error":{"message":"'input' must not contain empty strings","type":"invalid_request_error","code":"empty_input","param":null}}
+  log: 
+empty list: 400 Bad Request {Content-Type: application/json}
+  body: {"error":{"message":"'input' must not be an empty array","type":"invalid_request_error","code":"empty_input","param":null}}
+  log: 
+an empty text in a list: 400 Bad Request {Content-Type: application/json}
+  body: {"error":{"message":"'input' must not contain empty strings","type":"invalid_request_error","code":"empty_input","param":null}}
+  log: 
+no input: 400 Bad Request {Content-Type: application/json}
+  body: {"error":{"message":"'input' or 'content' is required","type":"invalid_request_error","code":"missing_input","param":null}}
+  log: 
+not JSON: 400 Bad Request {Content-Type: application/json}
+  body: {"error":{"message":"JSON parse error: unexpected end of input","type":"invalid_request_error","code":"parse_error","param":null}}
+  log: 
+empty body: 400 Bad Request {Content-Type: application/json}
+  body: {"error":{"message":"JSON parse error: unexpected end of input","type":"invalid_request_error","code":"parse_error","param":null}}
+  log: 
+wrong model: 404 Not Found {Content-Type: application/json}
+  body: {"error":{"message":"requested embedding model is not loaded","type":"invalid_request_error","code":"model_not_found","param":null}}
+  log: 
+prompt: 200 OK {Content-Type: application/json} {X-Gufo-Schema: gufo.embeddings-api.v1} {X-Gufo-Embedding-Backend: custom}
+  body: {"object":"list","data":[{"object":"embedding","index":0,"embedding":[3,0.1,-0.3,0.33333334]}],"model":"embed-test","usage":{"prompt_tokens":5,"total_tokens":5}}
+  log: model=embed-test inputs=1 prompt_tokens=5 dimensions=4 encoding_format=float
+unknown prompt: 400 Bad Request {Content-Type: application/json}
+  body: {"error":{"message":"unknown prompt_name 'nope'","type":"invalid_request_error","code":"invalid_prompt_name","param":null}}
+  log: 
+native: 200 OK {Content-Type: application/json} {X-Gufo-Schema: gufo.embeddings-api.v1} {X-Gufo-Embedding-Backend: custom}
+  body: [{"index":0,"embedding":[[3,0.1,-0.3,0.33333334]]}]
+  log: model=embed-test inputs=1 prompt_tokens=5 dimensions=4 encoding_format=float shape=llama.cpp
+native list: 200 OK {Content-Type: application/json} {X-Gufo-Schema: gufo.embeddings-api.v1} {X-Gufo-Embedding-Backend: custom}
+  body: [{"index":0,"embedding":[[3,0.1,-0.3,0.33333334]]},{"index":1,"embedding":[[3,0.1,-0.3,0.33333334]]}]
+  log: model=embed-test inputs=2 prompt_tokens=10 dimensions=4 encoding_format=float shape=llama.cpp
+cancelled: 499 Client Closed Request {Content-Type: application/json}
+  body: {"error":{"message":"embedding request cancelled","type":"invalid_request_error","code":"cancelled","param":null}}
+  log: 
+cancelled during the run: 499 Client Closed Request {Content-Type: application/json}
+  body: {"error":{"message":"embedding request cancelled","type":"invalid_request_error","code":"cancelled","param":null}}
+  log: 
+GET: 405 Method Not Allowed {Content-Type: application/json}
+  body: {"error":{"message":"HTTP method is not supported for this embeddings endpoint","type":"invalid_request_error","code":"method_not_allowed","param":null}}
+  log: 
+too long: 400 Bad Request {Content-Type: application/json}
+  body: {"error":{"message":"input at index 1 exceeds the 8192-token context window","type":"invalid_request_error","code":"context_length_exceeded","param":null}}
+  log: 
+runner status: 400 Bad Request {Content-Type: application/json}
+  body: {"error":{"message":"the runner's text","type":"invalid_request_error","code":"invalid_image_input","param":null}}
+  log: 
+runner status without a text: 400 Bad Request {Content-Type: application/json}
+  body: {"error":{"message":"invalid embedding input","type":"invalid_request_error","code":"invalid_image_input","param":null}}
+  log: 
+runner status: 400 Bad Request {Content-Type: application/json}
+  body: {"error":{"message":"the runner's text","type":"invalid_request_error","code":"invalid_audio_input","param":null}}
+  log: 
+runner status without a text: 400 Bad Request {Content-Type: application/json}
+  body: {"error":{"message":"","type":"invalid_request_error","code":"invalid_audio_input","param":null}}
+  log: 
+runner status: 400 Bad Request {Content-Type: application/json}
+  body: {"error":{"message":"the runner's text","type":"invalid_request_error","code":"invalid_video_input","param":null}}
+  log: 
+runner status without a text: 400 Bad Request {Content-Type: application/json}
+  body: {"error":{"message":"","type":"invalid_request_error","code":"invalid_video_input","param":null}}
+  log: 
+runner status: 500 Internal Server Error {Content-Type: application/json}
+  body: {"error":{"message":"the runner's text","type":"server_error","code":"embedding_failed","param":null}}
+  log: 
+runner status without a text: 500 Internal Server Error {Content-Type: application/json}
+  body: {"error":{"message":"embedding failed","type":"server_error","code":"embedding_failed","param":null}}
+  log: 
+no prefix norm: 400 Bad Request {Content-Type: application/json}
+  body: {"error":{"message":"'dimensions' must be one of 128, 256, 512, or 768","type":"invalid_request_error","code":"invalid_dimensions","param":null}}
+  log: 
+runner throws: threw runner threw
+device lost: 503 Service Unavailable {Content-Type: application/json}
+  body: {"error":{"message":"GPU device lost; restart the server","type":"server_error","code":"device_lost","param":null}}
+  log: 
+after the loss: 503 Service Unavailable {Content-Type: application/json}
+  body: {"error":{"message":"GPU device lost; restart the server","type":"server_error","code":"device_lost","param":null}}
+  log: 
+ | gufo_device_lost_total 1 | gufo_embedding_requests_total{status="ok"} 6 | gufo_embedding_requests_total{status="error"} 3 | gufo_embedding_requests_total{status="cancelled"} 2 | gufo_embedding_requests_total{status="invalid"} 7 | gufo_embedding_requests_total{status="device_lost"} 2 | gufo_embedding_inputs_total{modality="text"} 46 | gufo_embedding_input_tokens_total 45 | gufo_embedding_request_seconds_count 20
+=== rerank routes ===
+documents: 200 OK {Content-Type: application/json} {X-Gufo-Schema: gufo.rerank-api.v1} {X-Gufo-Rerank-Backend: custom}
+  body: {"model":"rerank-test","object":"list","usage":{"prompt_tokens":13,"total_tokens":13},"results":[{"index":1,"relevance_score":1.3333334},{"index":2,"relevance_score":0.6666667},{"index":0,"relevance_score":0.33333334}]}
+  log: model=rerank-test documents=3 results=3 prompt_tokens=13 shape=jina
+top_n: 200 OK {Content-Type: application/json} {X-Gufo-Schema: gufo.rerank-api.v1} {X-Gufo-Rerank-Backend: custom}
+  body: {"model":"rerank-test","object":"list","usage":{"prompt_tokens":13,"total_tokens":13},"results":[{"index":1,"relevance_score":1.3333334,"document":{"text":"abcd"}}]}
+  log: model=rerank-test documents=3 results=1 prompt_tokens=13 shape=jina
+texts: 200 OK {Content-Type: application/json} {X-Gufo-Schema: gufo.rerank-api.v1} {X-Gufo-Rerank-Backend: custom}
+  body: [{"index":1,"score":0.6666667,"text":"bc"},{"index":0,"score":0.33333334,"text":"a"}]
+  log: model=rerank-test documents=2 results=2 prompt_tokens=7 shape=tei
+no documents: 400 Bad Request {Content-Type: application/json}
+  body: {"error":{"message":"\"documents\" must be a non-empty array of strings or objects","type":"invalid_request_error","code":"invalid_documents","param":null}}
+  log: 
+wrong model: 404 Not Found {Content-Type: application/json}
+  body: {"error":{"message":"requested rerank model is not loaded","type":"invalid_request_error","code":"model_not_found","param":null}}
+  log: 
+the most documents: 200 OK {Content-Type: application/json} {X-Gufo-Schema: gufo.rerank-api.v1} {X-Gufo-Rerank-Backend: custom}
+  body: {"model":"rerank-test","object":"list","usage":{"prompt_tokens":6144,"total_tokens":6144},"results":[{"index":0,"relevance_score":0.33333334}]}
+  log: model=rerank-test documents=2048 results=1 prompt_tokens=6144 shape=jina
+too many documents: 400 Bad Request {Content-Type: application/json}
+  body: {"error":{"message":"a request takes at most 2048 documents","type":"invalid_request_error","code":"too_many_documents","param":null}}
+  log: 
+cancelled: 499 Client Closed Request {Content-Type: application/json}
+  body: {"error":{"message":"rerank request cancelled","type":"invalid_request_error","code":"cancelled","param":null}}
+  log: 
+runner status: 400 Bad Request {Content-Type: application/json}
+  body: {"error":{"message":"document at index 2 exceeds the model's context window","type":"invalid_request_error","code":"context_length_exceeded","param":null}}
+  log: 
+runner status: 400 Bad Request {Content-Type: application/json}
+  body: {"error":{"message":"the runner's text","type":"invalid_request_error","code":"invalid_input","param":null}}
+  log: 
+runner status: 400 Bad Request {Content-Type: application/json}
+  body: {"error":{"message":"the runner's text","type":"invalid_request_error","code":"unsupported_input","param":null}}
+  log: 
+runner status: 500 Internal Server Error {Content-Type: application/json}
+  body: {"error":{"message":"the runner's text","type":"server_error","code":"rerank_failed","param":null}}
+  log: 
+runner status: 503 Service Unavailable {Content-Type: application/json}
+  body: {"error":{"message":"GPU device lost; restart the server","type":"server_error","code":"device_lost","param":null}}
+  log: 
+runner status: 503 Service Unavailable {Content-Type: application/json}
+  body: {"error":{"message":"GPU device lost; restart the server","type":"server_error","code":"device_lost","param":null}}
+  log: 
+ | gufo_device_lost_total 1 | gufo_rerank_requests_total{status="ok"} 4 | gufo_rerank_requests_total{status="error"} 1 | gufo_rerank_requests_total{status="cancelled"} 1 | gufo_rerank_requests_total{status="invalid"} 3 | gufo_rerank_requests_total{status="device_lost"} 2 | gufo_rerank_documents_total 2074 | gufo_rerank_input_tokens_total 6177 | gufo_rerank_request_seconds_count 11
+=== embedding launch (CPU) ===
+no model:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for embedding server
+  exit=2 usage=0
+check without a model:
+  | Error: --model <DIR> is required for embedding server
+  exit=2 usage=0
+check:
+  exit=0 usage=0
+unknown provider option:
+  | Error: unknown option: --nope
+  exit=2 usage=0
+a provider option:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/plain rss_mib=N host_available_mib=N
+  | Error enabling EmbeddingGemma 2 service: embedding service requires the HIP backend
+  | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+  exit=1 usage=0
+quiet:
+  | Error enabling EmbeddingGemma 2 service: embedding service requires the HIP backend
+  | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+  exit=1 usage=0
+a bad port:
+  | Error: --port must be between 0 and 65535
+  exit=2 usage=0
+plain:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/plain rss_mib=N host_available_mib=N
+  | Error enabling EmbeddingGemma 2 service: embedding service requires the HIP backend
+  | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+  exit=1 usage=0
+malformed:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/malformed rss_mib=N host_available_mib=N
+  | Error: <base>/malformed/config_sentence_transformers.json: JSON parse error: unexpected end of input
+  | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+  exit=1 usage=0
+empty:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/empty rss_mib=N host_available_mib=N
+  | Error: <base>/empty/config_sentence_transformers.json: JSON parse error: unexpected end of input
+  | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+  exit=1 usage=0
+duplicate:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/duplicate rss_mib=N host_available_mib=N
+  | Error: <base>/duplicate/config_sentence_transformers.json: JSON parse error: duplicate object key
+  | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+  exit=1 usage=0
+trailing:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/trailing rss_mib=N host_available_mib=N
+  | Error: <base>/trailing/config_sentence_transformers.json: JSON parse error: trailing input
+  | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+  exit=1 usage=0
+array:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/array rss_mib=N host_available_mib=N
+  | Error: <base>/array/config_sentence_transformers.json: 'prompts' must be an object
+  | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+  exit=1 usage=0
+number:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/number rss_mib=N host_available_mib=N
+  | Error: <base>/number/config_sentence_transformers.json: prompt 'query' must be a string
+  | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+  exit=1 usage=0
+null:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/null rss_mib=N host_available_mib=N
+  | Error enabling EmbeddingGemma 2 service: embedding service requires the HIP backend
+  | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+  exit=1 usage=0
+list:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/list rss_mib=N host_available_mib=N
+  | Error enabling EmbeddingGemma 2 service: embedding service requires the HIP backend
+  | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+  exit=1 usage=0
+names and a prompt:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/prompts rss_mib=N host_available_mib=N
+  | Error enabling EmbeddingGemma 2 service: embedding service requires the HIP backend
+  | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+  exit=1 usage=0
+an empty served name:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/prompts rss_mib=N host_available_mib=N
+  | Error enabling EmbeddingGemma 2 service: embedding service requires the HIP backend
+  | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+  exit=1 usage=0
+an unknown prompt:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/prompts rss_mib=N host_available_mib=N
+  | Error enabling EmbeddingGemma 2 service: embedding service requires the HIP backend
+  | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+  exit=1 usage=0
+another model:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/plain rss_mib=N host_available_mib=N
+  | Error enabling EmbeddingGemma 2 service: embedding service requires the HIP backend
+  | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+  exit=1 usage=0
+a failed load:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/plain rss_mib=N host_available_mib=N
+  | Error enabling EmbeddingGemma 2 service: embedding service requires the HIP backend
+  | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+  exit=1 usage=0
+a load that throws:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/plain rss_mib=N host_available_mib=N
+  | Error enabling EmbeddingGemma 2 service: embedding service requires the HIP backend
+  | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+  exit=1 usage=0
+=== embedding launch (HIP) ===
+no model:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for embedding server
+  exit=2 usage=0
+check without a model:
+  | Error: --model <DIR> is required for embedding server
+  exit=2 usage=0
+check:
+  exit=0 usage=0
+unknown provider option:
+  | Error: unknown option: --nope
+  exit=2 usage=0
+a provider option:
+  create root=set options=1
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/plain rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_completed kind=embedding_gemma2 elapsed_ms=N monotonic_us=N model=embeddinggemma-2 context_tokens=8192 rss_mib=N host_available_mib=N
+  | runner unloaded
+  serves
+  service: ready=1 id='embeddinggemma-2' aliases= backend=hip error='' serves=00001000
+  status=0 error='' lost=0
+  status=0 error='' lost=1
+  status=7 error='embedding device lost' lost=1
+quiet:
+  create root=set options=0
+  | runner unloaded
+  serves
+  service: ready=1 id='embeddinggemma-2' aliases= backend=hip error='' serves=00001000
+  status=0 error='' lost=0
+  status=0 error='' lost=1
+  status=7 error='embedding device lost' lost=1
+a bad port:
+  | Error: --port must be between 0 and 65535
+  exit=2 usage=0
+plain:
+  create root=set options=0
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/plain rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_completed kind=embedding_gemma2 elapsed_ms=N monotonic_us=N model=embeddinggemma-2 context_tokens=8192 rss_mib=N host_available_mib=N
+  | runner unloaded
+  serves
+  service: ready=1 id='embeddinggemma-2' aliases= backend=hip error='' serves=00001000
+  status=0 error='' lost=0
+  status=0 error='' lost=1
+  status=7 error='embedding device lost' lost=1
+malformed:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/malformed rss_mib=N host_available_mib=N
+  | Error: <base>/malformed/config_sentence_transformers.json: JSON parse error: unexpected end of input
+  | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+  exit=1 usage=0
+empty:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/empty rss_mib=N host_available_mib=N
+  | Error: <base>/empty/config_sentence_transformers.json: JSON parse error: unexpected end of input
+  | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+  exit=1 usage=0
+duplicate:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/duplicate rss_mib=N host_available_mib=N
+  | Error: <base>/duplicate/config_sentence_transformers.json: JSON parse error: duplicate object key
+  | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+  exit=1 usage=0
+trailing:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/trailing rss_mib=N host_available_mib=N
+  | Error: <base>/trailing/config_sentence_transformers.json: JSON parse error: trailing input
+  | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+  exit=1 usage=0
+array:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/array rss_mib=N host_available_mib=N
+  | Error: <base>/array/config_sentence_transformers.json: 'prompts' must be an object
+  | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+  exit=1 usage=0
+number:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/number rss_mib=N host_available_mib=N
+  | Error: <base>/number/config_sentence_transformers.json: prompt 'query' must be a string
+  | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+  exit=1 usage=0
+null:
+  create root=set options=0
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/null rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_completed kind=embedding_gemma2 elapsed_ms=N monotonic_us=N model=embeddinggemma-2 context_tokens=8192 rss_mib=N host_available_mib=N
+  | runner unloaded
+  serves
+  service: ready=1 id='embeddinggemma-2' aliases= backend=hip error='' serves=00001000
+  status=0 error='' lost=0
+  status=0 error='' lost=1
+  status=7 error='embedding device lost' lost=1
+list:
+  create root=set options=0
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/list rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_completed kind=embedding_gemma2 elapsed_ms=N monotonic_us=N model=embeddinggemma-2 context_tokens=8192 rss_mib=N host_available_mib=N
+  | runner unloaded
+  serves
+  service: ready=1 id='embeddinggemma-2' aliases= backend=hip error='' serves=00001000
+  status=0 error='' lost=0
+  status=0 error='' lost=1
+  status=7 error='embedding device lost' lost=1
+names and a prompt:
+  create root=set options=0
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/prompts rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_completed kind=embedding_gemma2 elapsed_ms=N monotonic_us=N model=first context_tokens=8192 rss_mib=N host_available_mib=N
+  | runner unloaded
+  serves
+  service: ready=1 id='first' aliases=[second][third] backend=hip error='' serves=00000000
+  status=0 error='' lost=0
+  status=0 error='' lost=1
+  status=7 error='embedding device lost' lost=1
+an empty served name:
+  create root=set options=0
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/prompts rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_completed kind=embedding_gemma2 elapsed_ms=N monotonic_us=N model=embeddinggemma-2 context_tokens=8192 rss_mib=N host_available_mib=N
+  | runner unloaded
+  serves
+  service: ready=1 id='embeddinggemma-2' aliases= backend=hip error='' serves=00001000
+  status=0 error='' lost=0
+  status=0 error='' lost=1
+  status=7 error='embedding device lost' lost=1
+an unknown prompt:
+  create root=set options=0
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/prompts rss_mib=N host_available_mib=N
+  | Error enabling EmbeddingGemma 2 service: --default-prompt-name 'nope' is not a prompt of this model
+  | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+  | runner unloaded
+  exit=1 usage=0
+another model:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/plain rss_mib=N host_available_mib=N
+  | Error enabling EmbeddingGemma 2 service: embedding provider not available for model: <base>/plain
+  | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+  exit=1 usage=0
+a failed load:
+  create root=set options=0
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/plain rss_mib=N host_available_mib=N
+  | Error enabling EmbeddingGemma 2 service: embedding encoder failed to load: weights are missing
+  | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+  exit=1 usage=0
+a load that throws:
+  create root=set options=0
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/plain rss_mib=N host_available_mib=N
+  | Error loading EmbeddingGemma 2: provider threw
+  | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+  exit=1 usage=0
+=== rerank launch ===
+no model:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for rerank server
+  exit=2 usage=0
+check:
+  exit=0 usage=0
+unknown provider option:
+  | Error: unknown option: --nope
+  exit=2 usage=0
+a provider option:
+  create root=set options=1
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=rerank artifact=<base>/plain rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=plain rss_mib=N host_available_mib=N
+  | runner unloaded
+  serves
+  service: ready=1 id='plain' aliases= backend=extension error='' serves=00000000
+  status=0 error='' lost=0
+  status=0 error='' lost=1
+  status=6 error='rerank device lost' lost=1
+a bad host:
+  | Error: --host must be an IPv4 or IPv6 address
+  exit=2 usage=0
+directory name:
+  create root=set options=0
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=rerank artifact=<base>/plain rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=plain rss_mib=N host_available_mib=N
+  | runner unloaded
+  serves
+  service: ready=1 id='plain' aliases= backend=extension error='' serves=00000000
+  status=0 error='' lost=0
+  status=0 error='' lost=1
+  status=6 error='rerank device lost' lost=1
+runner name:
+  create root=set options=0
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=rerank artifact=<base>/plain rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=runner-name rss_mib=N host_available_mib=N
+  | runner unloaded
+  serves
+  service: ready=1 id='runner-name' aliases= backend=extension error='' serves=00000000
+  status=0 error='' lost=0
+  status=0 error='' lost=1
+  status=6 error='rerank device lost' lost=1
+served names:
+  create root=set options=0
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=rerank artifact=<base>/plain rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=first rss_mib=N host_available_mib=N
+  | runner unloaded
+  serves
+  service: ready=1 id='first' aliases=[second] backend=extension error='' serves=00000000
+  status=0 error='' lost=0
+  status=0 error='' lost=1
+  status=6 error='rerank device lost' lost=1
+an empty served name:
+  create root=set options=0
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=rerank artifact=<base>/plain rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=runner-name rss_mib=N host_available_mib=N
+  | runner unloaded
+  serves
+  service: ready=1 id='runner-name' aliases= backend=extension error='' serves=00000000
+  status=0 error='' lost=0
+  status=0 error='' lost=1
+  status=6 error='rerank device lost' lost=1
+another model:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=rerank artifact=<base>/plain rss_mib=N host_available_mib=N
+  | Error enabling rerank service: rerank provider not available for model: <base>/plain
+  | [ERROR] [loader] event=load_failed kind=rerank rss_mib=N host_available_mib=N
+  exit=1 usage=0
+incomplete files:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=rerank artifact=<base>/plain rss_mib=N host_available_mib=N
+  | Error enabling rerank service: rerank model artifacts are incomplete: tokenizer.json is missing
+  | [ERROR] [loader] event=load_failed kind=rerank rss_mib=N host_available_mib=N
+  exit=1 usage=0
+a failed load:
+  create root=set options=0
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=rerank artifact=<base>/plain rss_mib=N host_available_mib=N
+  | Error enabling rerank service: rerank model failed to load: weights are missing
+  | [ERROR] [loader] event=load_failed kind=rerank rss_mib=N host_available_mib=N
+  exit=1 usage=0
+a load that throws:
+  create root=set options=0
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=rerank artifact=<base>/plain rss_mib=N host_available_mib=N
+  | Error loading rerank model: provider threw
+  | [ERROR] [loader] event=load_failed kind=rerank rss_mib=N host_available_mib=N
+  exit=1 usage=0

@@ -1093,9 +1093,6 @@ void CheckFusedDecode(std::uint32_t tokens, bool rollback) {
            "upload F16 alpha/beta weights");
   std::vector<std::vector<float>> reference;
   std::vector<std::uint8_t> reference_q8;
-  // The second F16 pass can read exactly the available projection prefix.
-  HipBuffer<std::uint8_t> next(std::size_t{tokens} * kVHeads * 8192);
-  CheckHip(hipMemset(next.get(), 0xA5, next.bytes()), "projection prefix");
   // At both width limits, compare the deferred Z rows with a complete
   // vector projection. Poison the corresponding original rows before use.
   const bool split = rollback && (tokens == 2 || tokens == 8);
@@ -1194,7 +1191,7 @@ void CheckFusedDecode(std::uint32_t tokens, bool rollback) {
             false, kEps, nullptr, nullptr, {}, 0, d_q8.get(), nullptr,
             route == 0 ? nullptr : fused.get(),
             project && !reference_pass ? projection : q::GdnAlphaBeta{}, {},
-            route == 6 ? next.get() : nullptr, deferred))
+            deferred))
       throw std::runtime_error("fused GDN decode launch failed");
     CheckHip(hipDeviceSynchronize(), "fused GDN synchronization");
     std::vector<std::vector<float>> results;

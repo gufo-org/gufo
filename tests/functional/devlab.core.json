@@ -33,7 +33,11 @@
         "tests/cli/video/**",
         "tests/serving/api/video_*",
         "tests/serving/vision/video_*",
-        "src/protocol/video_request/**"
+        "src/protocol/video_request/**",
+        "src/serving/*/video*",
+        "src/ext/video.hpp",
+        "src/serving/decision/**",
+        "src/ext/decision.hpp"
       ],
       "owners": []
     },
@@ -44,7 +48,8 @@
         "src/serving/*/audio_stream*",
         "src/serving/*/audio_websocket*",
         "tests/serving/audio/audio_websocket*",
-        "tests/functional/fixtures/audio/**"
+        "tests/functional/fixtures/audio/**",
+        "src/serving/api/websocket_upgrade.*"
       ],
       "owners": [
         "asr",
@@ -103,10 +108,9 @@
     },
     {
       "id": "shared-qwen",
-      "priority": 30,
+      "priority": 20,
       "paths": [
-        "src/families/qwen/text/chat_template.*",
-        "src/families/qwen/vision/**"
+        "src/families/qwen/**"
       ],
       "owners": [
         "flash-next-q4",
@@ -140,7 +144,20 @@
         "qwen4-35b-a3b-q4",
         "qwen27-q4",
         "image",
-        "tts"
+        "tts",
+        "qwen3-reranker-0.6b"
+      ]
+    },
+    {
+      "id": "shared-qwen-eager",
+      "priority": 30,
+      "paths": [
+        "src/families/qwen/eager/**"
+      ],
+      "owners": [
+        "image",
+        "tts",
+        "yue2-3b"
       ]
     },
     {
@@ -155,7 +172,6 @@
         "src/serving/*/component_text*",
         "src/serving/*/continuation*",
         "src/serving/*/openai*",
-        "src/serving/*/messages*",
         "src/serving/*/response*",
         "src/serving/*/stop_sequences*",
         "src/serving/*/generation_parse*",
@@ -163,7 +179,6 @@
         "src/cli/dispatch/src/sampling.rs",
         "src/serving/text/sampling_request.hpp",
         "src/serving/*/chat*",
-        "src/serving/*/token*",
         "src/serving/*/tool*",
         "src/serving/*/json*"
       ],
@@ -175,7 +190,9 @@
       "id": "functional-text",
       "priority": 10,
       "paths": [
-        "tests/functional/**"
+        "tests/functional/**",
+        "tools/gufo/__init__.py",
+        "tools/gufo/control_tokens.py"
       ],
       "owners": [
         "llm"
@@ -196,7 +213,9 @@
         "tests/cli/serve/serve_test.py",
         "tests/serving/text/text_generation_scheduler_*",
         "tests/serving/text/text_model_runner_test.cpp",
-        "tests/runtime/logging/trace_test.cpp"
+        "tests/runtime/logging/trace_test.cpp",
+        "tests/support/*.py",
+        "tests/support/cli_command_line.*"
       ],
       "owners": []
     },
@@ -219,7 +238,20 @@
         "version.txt",
         "tests/functional/devlab*",
         "tests/functional/service_phases.py",
-        "tests/functional/requirements.txt"
+        "tests/functional/requirements.txt",
+        "src/ext/**",
+        "src/serving/api/**",
+        "src/serving/launch/**",
+        "src/serving/metrics/**",
+        "include/gufo/ext/core_options.def",
+        "include/gufo/ext/host.hpp",
+        "include/gufo/ext/options.hpp",
+        "include/gufo/ext/registry.hpp",
+        "include/gufo/ext/version.hpp",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "extensions.lock"
       ],
       "owners": [
         "llm",
@@ -238,7 +270,11 @@
         "tests/functional/requirements.txt",
         "tools/ci/linux_artifact.py",
         "tools/ci/devlab_artifact.py",
-        "tools/ci/linux-checked.nix"
+        "tools/ci/linux-checked.nix",
+        "tools/ci/ctest_bundle.py",
+        "tools/ci/runtime_bundle.py",
+        "tools/ci/vendor-runtime-loads.json",
+        "tools/ci/linux-baseline.nix"
       ],
       "owners": [
         "llm",
@@ -249,6 +285,136 @@
         "embedding-gemma2-npu",
         "qwen3-asr-npu",
         "qwen3-tts-custom-npu"
+      ]
+    },
+    {
+      "id": "hosted-only",
+      "priority": 5,
+      "paths": [
+        "tests/**",
+        "tools/**",
+        "schemas/**",
+        "examples/**",
+        "src/tooling/**",
+        "include/gufo/ext/**",
+        "assets/**",
+        ".agents/**",
+        ".claude/**",
+        ".clang-format",
+        ".clang-tidy",
+        ".envrc",
+        ".gitattributes",
+        ".gitignore",
+        ".release-please-manifest.json",
+        "release-please-config.json",
+        "rustfmt.toml",
+        "vcpkg.json"
+      ],
+      "owners": []
+    },
+    {
+      "id": "text-serving",
+      "priority": 15,
+      "paths": [
+        "src/serving/text/**",
+        "src/ext/text*",
+        "src/ext/continuation.hpp"
+      ],
+      "owners": [
+        "llm"
+      ]
+    },
+    {
+      "id": "text-optional-features",
+      "priority": 20,
+      "paths": [
+        "src/serving/text/tp_*",
+        "src/ext/text_tp.*",
+        "src/serving/api/cache_events*"
+      ],
+      "owners": [
+        "flash-next-q4"
+      ]
+    },
+    {
+      "id": "embed-serving",
+      "priority": 15,
+      "paths": [
+        "src/serving/embed/**"
+      ],
+      "owners": [
+        "embedding",
+        "embedding-gemma2-npu",
+        "qwen3-reranker-0.6b"
+      ]
+    },
+    {
+      "id": "audio-serving",
+      "priority": 15,
+      "paths": [
+        "src/serving/audio/**"
+      ],
+      "owners": [
+        "asr",
+        "tts",
+        "qwen3-asr-npu",
+        "qwen3-tts-custom-npu"
+      ]
+    },
+    {
+      "id": "vision-serving",
+      "priority": 15,
+      "paths": [
+        "src/serving/vision/**"
+      ],
+      "owners": [
+        "image"
+      ]
+    },
+    {
+      "id": "extension-manager",
+      "priority": 20,
+      "paths": [
+        "src/ext/extension_manager/**"
+      ],
+      "owners": [
+        "qwen3-asr"
+      ]
+    },
+    {
+      "id": "core-gpu-tests",
+      "priority": 10,
+      "gpu_tests_only": true,
+      "paths": [
+        "tests/runtime/hip/**",
+        "tests/runtime/mem/**",
+        "tests/runtime/cache/**",
+        "tests/runtime/distributed/**",
+        "tests/runtime/lora/**",
+        "tests/runtime/speculative/**",
+        "tests/cli/CMakeLists.txt",
+        "tests/cli/serve_provider_options_test.cpp",
+        "tools/ci/check-device-code.py",
+        "tools/ci/check-kernel-resources.py"
+      ],
+      "owners": [
+        "flash-next-q4"
+      ]
+    },
+    {
+      "id": "gpu-test-support",
+      "priority": 10,
+      "gpu_tests_only": true,
+      "paths": [
+        "tests/support/**",
+        "tests/fixtures/*.hpp",
+        "tests/extensions/CMakeLists.txt",
+        "tests/extensions/qwen_flash_next_public_test.cpp"
+      ],
+      "owners": [
+        "flash-next-q4",
+        "qwen27-q4",
+        "embedding-gemma2"
       ]
     }
   ]

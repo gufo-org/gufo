@@ -28,11 +28,11 @@ the `<!-- bench:<id> -->` markers from it. Workloads and table layouts are
 declared in `docs/internal/models/<model>/artifacts/bench.json`; the
 `benchmark-model` skill in `.agents/skills` describes the procedure.
 
-Companion and studio models (ASR, TTS, image, embedding, reranking) run
-through the same driver with `--weights` set to their snapshot directories,
-for Gufo only; `tools/bench/bench-model.py <model>` finds the weights, unloads
-llama-swap, waits for the GPU to cool and contains each table. Their tables
-also write [samples](#samples).
+Companion and studio models (ASR, TTS, image, embedding, reranking,
+decisions) run through the same driver with `--weights` set to their snapshot
+directory or GGUF, for Gufo only; `tools/bench/bench-model.py <model>` finds the weights, unloads
+llama-swap, waits for the GPU to cool and contains each table. ASR, TTS,
+image and decision tables also write [samples](#samples).
 
 Reference runtimes are explicitly selected Nix packages, excluded from Gufo,
 the normal development shell and hosted checks:
@@ -88,9 +88,11 @@ can hear and see the output the numbers belong to. They live in
 website syncs both from `main`:
 
 - `samples.json` (`"schema": "gufo-benchmark-samples/1"`) lists each sample:
-  its `id`, `kind` (`transcription`, `speech` or `image`), file (`audio` or
-  `image`), what produced it (input text, prompt, seed, steps, size, variant)
-  and its timings.
+  its `id`, `kind` (`transcription`, `speech`, `image` or `decision`), file
+  (`audio` or `image`), what produced it (input text, prompt, seed, steps,
+  size, variant) and its timings. A `decision` sample is an
+  [example](#decision-models) with its questions and answers. A page must
+  escape every text in the file.
 - Audio is Opus (32 kb/s for a recording, 48 kb/s for generated speech) and
   images WebP at quality 82, so a model's samples stay under 2 MiB.
 - `words` are live captions: each word with the time, from the start of the
@@ -228,9 +230,9 @@ library behind it and the driver is `tools/gufo/benchmarks/` (standard
 library only).
 
 To add an LLM, run the driver once to create the file, then fill in
-`model`. Categories without a model-bench runner (embedding, reranker, ASR,
-TTS, music, image, video, 3D) measure with their own tooling and add each run
-with `model-bench.py --model <model> record --input <file>`: a
+`model`. Categories without a model-bench runner (music, video, 3D) measure
+with their own tooling and add each run with
+`model-bench.py --model <model> record --input <file>`: a
 `gufo-benchmark-record/1` file naming the engine, run date, command and notes,
 new suites and results. `record` takes a Gufo run's commit, `dirty` and code
 `patch_id` from the checkout and the host from `gufo diagnose --fingerprint
@@ -302,6 +304,9 @@ per-model setting, an axis of the model's suites rather than of the profile's
 cells, so each model counts at the steps its serving command uses (Qwen-Image
 2.1 at 40, its Turbo variant at 8).
 
+A canonical cell a model cannot fill is `unsupported` with its reason, and
+the check counts it as settled.
+
 Speculative decoding is one suite family whatever the drafter:
 `single-drafter` and `multi-drafter` (or their `-<variant>` suites), with the
 drafter technology in `fixed.drafter` and `mode` = `ar` | `drafter` in multi
@@ -345,6 +350,107 @@ reads not measured yet, never another drafter's numbers. Without
 suite measured. Extensions derive them the same way: a hand-picked list
 cannot be compared with another model's. `gufo.benchmarks.highlights` returns
 each with its points and results.
+
+### Decision models
+
+Decision models (`gufo serve decision`) define their own request and response
+shapes, so the `decision` profile measures what they share: `POST
+/v1/systemone` with a text `state`, `noul`, `choice` and `score` questions,
+and optionally a picture (`images`) or a recording (`files`). Every model
+answers the same requests, from
+[`tools/gufo/model_bench/decision/`](../../tools/gufo/model_bench/decision/README.md):
+
+| `workload` | `input_words` | `questions` |
+| --- | ---: | ---: |
+| `text` | 32, 512, 4,096 | 1 |
+| `text` | 512 | 16 |
+| `image`: 32 words and a 1024×1024 picture | 32 | 1 |
+| `audio`: 32 words and a 10 s recording | 32 | 1 |
+
+Each row reports the median request, the questions answered per second and the
+input token throughput. Size is in words because one text gives each model a
+different token count; the run's notes list the tokens of each request. A
+ticket number at the start of the text differs in every request, so a prompt
+cache cannot answer it. There is no concurrency axis: Gufo serializes the
+calls of a decision model, so concurrent requests queue and add no throughput.
+There is no accuracy metric either: no fixed set is fair to models trained on
+different question types. Report accuracy in the model's `QUALITY.md`.
+
+`memory` has one row per kind of input: the server's peak over the longest
+text request and the 16-question one, or over a request with a picture or a
+recording. A box, a video or another question type is a suite of the model's
+own, outside the comparison.
+
+To measure an extension's model, copy
+`tools/gufo/model_bench/decision/bench.json` to `<docs>/artifacts/bench.json`
+in the extension and fill in the names. For a kind of input the model does not
+take, add the reason to its point in `requests` and `memory`:
+
+```json
+{"workload": "audio", "input_words": 32, "questions": 1, "unsupported": "The model takes text and pictures."}
+```
+
+Then, from a Gufo checkout, with the extension installed:
+
+```sh
+python3 tools/bench/model-bench.py --model <model> --gufo result/bin/gufo \
+  --bench-dir <extension>/docs --extension NAME=VERSION@REVISION \
+  --weights MODEL.gguf --mmproj MMPROJ.gguf \
+  run --target gufo --drop-caches "python3 tools/bench/bench-model.py evict MODEL.gguf MMPROJ.gguf"
+```
+
+The examples below need `ffmpeg`; `nix develop -c` provides it. The first run
+creates `<docs>/benchmarks.json`. The driver refuses a picture
+or recording that adds no input tokens, because a server may ignore a field it
+does not know. It also sends each `unsupported` request once: the server must
+refuse it with an HTTP 4xx or ignore the file, so the reason cannot hide a failure.
+A model whose context is too short for a text request marks that point, and
+`memory` leaves the request out. An extension with two models has one directory, and one file,
+for each.
+
+After the timed requests, the `requests` table also asks the model a few
+**examples** and stores them as [samples](#samples), so readers can see what a
+decision model answers. They prove nothing in general, so nothing is counted
+or averaged over them and no highlight comes from them.
+
+- **Standard examples** are the six in
+  `tools/gufo/model_bench/decision/examples.json`: four texts, a picture and a
+  recording. Every decision model has them; one whose input the model does not
+  take is listed as `unsupported`.
+- **Custom examples**, at most six, are optional and chosen by the model's
+  author to show what the model is specialized in. They go in `examples` in
+  `bench.json`:
+
+```json
+{
+  "id": "badge",
+  "title": "Personal data in a picture",
+  "input": "A user wants to post this picture.",
+  "image": "artifacts/examples/badge.png",
+  "media": "A drawn badge of an invented person, with name, address and phone number.",
+  "questions": {"personal": {"type": "noul", "instructions": "Does the picture show personal data?"}},
+  "expected": {"personal": true}
+}
+```
+
+An example holds up to 2,000 characters of text, eight questions and one file
+of up to 2 MiB: an `image` (JPEG, PNG or WebP) or an `audio` recording (WAV),
+as a path inside the benchmark directory. Commit it before you measure. Use
+only material you may publish, and invent any personal or secret data in it.
+`expected`, optional, is the answer you expect, written before the run: `true`
+or `false` for `noul`, an option for `choice`, a level's number from 0 for
+`score`. The model never sees it. An answer matches when a `noul` is on the
+expected side of 0.5, a `choice` is the same option, or a `score`, which may be
+fractional, rounds to the expected level.
+
+Choose two to four examples of what the model is for, with at least one where
+the right answer is no, so they do not only show hits. Do not change an example
+or its expected answer after seeing the model's output.
+
+Each stored entry (`"kind": "decision"`) adds the `set` (`standard` or
+`custom`), the `run` in `benchmarks.json` that answered and the `answers`
+exactly as the server returned them. Never write or edit answers by hand; run
+the table again.
 
 ### Schema versions
 

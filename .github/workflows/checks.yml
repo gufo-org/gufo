@@ -29,6 +29,8 @@ jobs:
           python3 tools/ci/check-runtime-libraries.py
           python3 tools/ci/check-docs.py --root .
           python3 tools/ci/check-dependencies.py
+          python3 tools/ci/check-devlab-rules.py
+          python3 tests/tools/cache_workflows_test.py
 
       - name: Run functional harness tests
         run: |
@@ -46,6 +48,7 @@ jobs:
       # Restore and save separately: the combined action saves only after a
       # successful job, so a cold run that times out would never seed a cache.
       - name: Restore compiler cache
+        id: ccache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/gufo-ccache
@@ -62,6 +65,8 @@ jobs:
             gufo-rust-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             gufo-rust-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'rust-toolchain.toml') }}-
 
+      # Restored only: warm-caches.yml saves both caches on main, and copies in
+      # pull requests' scopes would push the repository past its limit.
       - name: Prepare compiler cache
         shell: bash
         run: |
@@ -71,16 +76,6 @@ jobs:
           mkdir -p /tmp/gufo-rust-cache
           chmod -R a+rwX /tmp/gufo-rust-cache
           chmod 1777 /tmp/gufo-rust-cache
-
-      # A pull request saves its compiler caches only when the run added at
-      # least 32 MiB to them; otherwise a rerun restores the same copy and
-      # recompiles little, and the PR keeps no duplicate of main's cache.
-      - name: Snapshot restored compiler caches
-        continue-on-error: true
-        if: github.event_name == 'pull_request'
-        run: |
-          python3 tools/ci/cache_growth.py snapshot /tmp/gufo-ccache "$RUNNER_TEMP/cache-growth/ccache.json"
-          python3 tools/ci/cache_growth.py snapshot /tmp/gufo-rust-cache "$RUNNER_TEMP/cache-growth/rust.json"
 
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
@@ -101,14 +96,20 @@ jobs:
           skipPush: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}
           pushFilter: '(-source$|\.tar\.gz$)'
 
+      # It uploads what the run builds or fetches, with no size limit of its
+      # own: a few MB with main's toolchain, but gigabytes when flake.lock
+      # changes, in a pull request or by its merge to main. The compiler
+      # cache's key tells the two apart.
       - name: Enable Magic Nix Cache
+        if: >-
+          startsWith(steps.ccache.outputs.cache-matched-key,
+          format('gufo-ccache-v1-{0}-{1}-{2}-', runner.os, runner.arch, hashFiles('flake.lock')))
         uses: DeterminateSystems/magic-nix-cache-action@84c0677f58dcedf3b91f8223ce36a9ea5b3c84b7 # v15
         with:
           use-flakehub: false
           use-gha-cache: true
 
-      # Stop below the job limit so the caches below still save what a cold
-      # or slow run compiled; the rerun then starts warm. Cold runs take about
+      # Stop below the job limit so a slow run still ends with its log. Cold runs take about
       # 25 minutes and warm ones about 16.
       - name: Run CPU and repository checks
         id: check
@@ -116,43 +117,10 @@ jobs:
         run: |
           nix flake check --print-build-logs --cores "$(nproc)" --max-jobs 2
 
-      # An empty result, such as from a failed measurement, saves.
-      - name: Measure compiler cache growth
-        continue-on-error: true
-        id: growth
-        if: always() && github.event_name == 'pull_request' && contains(fromJSON('["success", "failure", "cancelled"]'), steps.check.outcome)
-        run: |
-          echo "ccache-$(python3 tools/ci/cache_growth.py check /tmp/gufo-ccache "$RUNNER_TEMP/cache-growth/ccache.json")" >> "$GITHUB_OUTPUT"
-          # Rust objects are only ever added. Past 1 GiB, keep the restored
-          # entry; warm-caches.yml starts main's over again at that size.
-          if (( $(du -sb /tmp/gufo-rust-cache | cut -f1) > 1073741824 )); then
-            echo "rust-save=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "rust-$(python3 tools/ci/cache_growth.py check /tmp/gufo-rust-cache "$RUNNER_TEMP/cache-growth/rust.json")" >> "$GITHUB_OUTPUT"
-          fi
-
-      # Only pull requests save here. On main every check comes from Cachix
-      # and compiles nothing, and a newer empty entry would supersede the one
-      # warm-caches.yml saves; that workflow owns main's compiler caches.
-      - name: Save compiler cache
-        if: always() && github.event_name == 'pull_request' && contains(fromJSON('["success", "failure", "cancelled"]'), steps.check.outcome) && steps.growth.outputs.ccache-save != 'false'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /tmp/gufo-ccache
-          key: gufo-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock') }}-${{ steps.ccache-key.outputs.epoch-week }}-${{ github.run_id }}-${{ github.run_attempt }}
-
-      - name: Save Rust compiler cache
-        if: always() && github.event_name == 'pull_request' && contains(fromJSON('["success", "failure", "cancelled"]'), steps.check.outcome) && steps.growth.outputs.rust-save != 'false'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /tmp/gufo-rust-cache
-          key: gufo-rust-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock', 'rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
-
   # Populate the shared production-package cache on main for later builds:
   # the package in Cachix, which pull requests substitute as their timing
   # baseline, and both compiler caches. The checked build exists for its
-  # compiler cache alone: pull requests restore it, and one that recompiles
-  # little saves no copy of its own.
+  # compiler cache alone, which pull requests restore.
   cache-package:
     name: Warm Linux package cache
     if: github.event_name != 'pull_request'

@@ -299,6 +299,18 @@ the crate's Rust tests cover audio sniffing, media markers, number edges, the
 C ABI and, under a failing allocator, the parse rejection and `NO_MEMORY`
 instead of an abort.
 
+`embed_scenario_test` pins what the embedding and rerank services
+(`src/serving/embed`) do through the C++ API their callers use: statuses, error
+texts and metrics of each request path, the HTTP answers built on them, and the
+log, error lines and exit status of each launch, with fake runners and
+providers. `tests/serving/embed/embed_scenarios.golden` was recorded from the
+C++ services the crate replaced. The embedding launch has one section per
+backend, and a build checks the one it has. After an intended change, run the
+test with `--record` in both a CPU and a GPU build, keep both sections, and
+list the changed lines in the pull request. The crate's Rust tests cover the
+result checks, prompt files, launch order, overlapping requests, a panicking
+request and the C ABI.
+
 `speech_request_test` checks the Rust speech request decoder
 (`src/protocol/speech_request`) through its C++ caller in
 `src/serving/api/audio_tts_api.cpp`, through `POST /v1/audio/speech` and
@@ -498,6 +510,18 @@ stale entries; it never raises a cap.
 
 ```sh
 python3 tools/ci/check-source-layout.py
+```
+
+## Devlab rule check
+
+`tools/ci/check-devlab-rules.py` (unit tests: CTest `check_devlab_rules_test`) fails when a
+tracked file matches no rule in `tests/functional/devlab.json`, when a file that
+selects an LLM matches none in `impact.json`, or when a pattern matches no file.
+A file without a rule makes every pull request that touches it run every model.
+See [path rules](../../tests/functional/README.md#path-rules) for choosing one.
+
+```sh
+python3 tools/ci/check-devlab-rules.py
 ```
 
 ## Boundary and link-graph gates

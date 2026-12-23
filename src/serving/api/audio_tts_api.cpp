@@ -222,7 +222,8 @@ constexpr GufoSpeechHost kHost{
 };
 
 HttpResponse Speech(const HttpRequest& request, TtsService& service,
-                    bool validate_only = false) {
+                    bool validate_only = false,
+                    ext::SynthesisRequest* decoded_out = nullptr) {
   // The Rust decoder checks the body and reports its strings; the
   // conditioning and the request defaults go in, the decoded values come out.
   const auto& cond = service.conditioning();
@@ -263,7 +264,7 @@ HttpResponse Speech(const HttpRequest& request, TtsService& service,
     return std::move(*decoder.rejection);
   if (status != GUFO_SPEECH_ACCEPTED)
     throw std::logic_error("speech decoder failed");
-  if (validate_only)
+  if (validate_only && decoded_out == nullptr)
     return {};
   const bool pcm = decoded.pcm != 0;
   const bool sse = decoded.sse != 0;
@@ -313,6 +314,10 @@ HttpResponse Speech(const HttpRequest& request, TtsService& service,
               .repetition_penalty = decoded.repetition_penalty,
           },
   };
+  if (decoded_out != nullptr) {
+    *decoded_out = std::move(synthesis);
+    return {};
+  }
   if (pcm) {
     auto log = std::make_shared<HttpResponse::StreamLog>();
     HttpResponse response;
@@ -435,6 +440,16 @@ HttpResponse Speech(const HttpRequest& request, TtsService& service,
 HttpResponse ValidateAudioTtsRequest(const HttpRequest& request,
                                      TtsService& service) {
   return Speech(request, service, true);
+}
+
+std::optional<HttpResponse> DecodeAudioTtsRequest(
+    const HttpRequest& request, TtsService& service,
+    ext::SynthesisRequest* synthesis) {
+  HttpResponse response = Speech(request, service, true, synthesis);
+  if (response.status != 200) {
+    return response;
+  }
+  return std::nullopt;
 }
 
 bool IsAudioTtsApiPath(std::string_view path) noexcept {

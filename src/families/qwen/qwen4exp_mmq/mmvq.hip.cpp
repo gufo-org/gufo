@@ -2342,31 +2342,32 @@ __launch_bounds__(32, 1) static __global__ void mul_mat_vec_q4k_rescore(
   }
 }
 
-// mul_mat_vec_sketch2 for `inputs` rows at K = 2048 (two groups per lane):
-// one pass over the sketch for every row, each row's logits formed exactly
-// as the one-row kernel forms them, and row t's largest logit in
-// max_words[t].
-template<int inputs>
+// mul_mat_vec_sketch2 for `inputs` rows, `steps` groups per lane: one pass
+// over the sketch for every row, each row's logits formed exactly as the
+// one-row kernel forms them, and row t's largest logit in max_words[t].
+template<int inputs, int steps>
 __launch_bounds__(32 * kSketchWaves) static __global__
     void mul_mat_vec_sketch2_rows(const uint2* __restrict__ codes,
                                   const uint8_t* __restrict__ scales,
                                   const float* __restrict__ row_scales,
                                   const block_q8_1* __restrict__ input,
                                   float* __restrict__ output,
-                                  uint32_t* __restrict__ max_words, int rows,
-                                  int input_stride, int output_stride) {
-  constexpr int kGroups = 2;
-  constexpr int groups = 32 * kGroups;
+                                  uint32_t* __restrict__ max_words,
+                                  int group_count, int rows, int input_stride,
+                                  int output_stride) {
+  // Two full groups per lane need no partial-group checks.
+  const int groups = steps == 2 ? 64 : group_count;
   __shared__ float block_max[kSketchWaves][inputs];
   const int lane = threadIdx.x % 32;
   const int wave = threadIdx.x / 32;
-  int xq[inputs][kGroups][8];
-  float xd[inputs][kGroups], xs[inputs][kGroups];
+  int xq[inputs][steps][8];
+  float xd[inputs][steps], xs[inputs][steps];
 #pragma unroll
   for (int t = 0; t < inputs; ++t) {
 #pragma unroll
-    for (int g = 0; g < kGroups; ++g) {
-      const block_q8_1& x = input[t * input_stride + lane + 32 * g];
+    for (int g = 0; g < steps; ++g) {
+      const int gi = lane + 32 * g;
+      const block_q8_1& x = input[t * input_stride + (gi < groups ? gi : 0)];
       __builtin_memcpy(xq[t][g], x.qs, sizeof(xq[t][g]));
       xd[t][g] = __low2float(x.ds);
       xs[t][g] = __high2float(x.ds);
@@ -2385,8 +2386,10 @@ __launch_bounds__(32 * kSketchWaves) static __global__
     float acc[inputs] = {};
     const float row_scale = row_scales[row];
 #pragma unroll
-    for (int g = 0; g < kGroups; ++g) {
+    for (int g = 0; g < steps; ++g) {
       const int gi = lane + 32 * g;
+      if (gi >= groups)
+        break;
       const uint2 c = codes[static_cast<size_t>(row) * groups + gi];
       const float dw =
           row_scale *
@@ -2486,7 +2489,8 @@ void mul_mat_vec_q4k_sketch_rows_dispatch(
     const void* weights, const block_q8_1* input, float* output,
     uint32_t* counters, int k, int rows, int tokens, int input_stride,
     int output_stride, float margin, hipStream_t stream) {
-  GGML_ASSERT(k == 2048 && tokens >= 1 &&
+  const int groups = k / 32;
+  GGML_ASSERT(k % QK_K == 0 && groups <= 32 * kSketchGroups && tokens >= 1 &&
               tokens <= kMmvqSketchMaxRows);
   constexpr int rows_per_block = kSketchRowsPerWave * kSketchWaves;
   const int blocks = (rows + rows_per_block - 1) / rows_per_block;
@@ -2496,13 +2500,18 @@ void mul_mat_vec_q4k_sketch_rows_dispatch(
     const int n = min(4, tokens - t0);
     const auto launch = [&](auto width) {
       constexpr int kInputs = decltype(width)::value;
-      mul_mat_vec_sketch2_rows<kInputs>
-          <<<blocks, 32 * kSketchWaves, 0, stream>>>(
-              static_cast<const uint2*>(codes),
-              static_cast<const uint8_t*>(scales), row_scales,
-              input + t0 * input_stride,
-              output + static_cast<size_t>(t0) * output_stride,
-              max_words + t0, rows, input_stride, output_stride);
+      const auto run = [&](auto kernel) {
+        kernel<<<blocks, 32 * kSketchWaves, 0, stream>>>(
+            static_cast<const uint2*>(codes),
+            static_cast<const uint8_t*>(scales), row_scales,
+            input + t0 * input_stride,
+            output + static_cast<size_t>(t0) * output_stride, max_words + t0,
+            groups, rows, input_stride, output_stride);
+      };
+      if (groups == 64)
+        run(mul_mat_vec_sketch2_rows<kInputs, 2>);
+      else
+        run(mul_mat_vec_sketch2_rows<kInputs, kSketchGroups>);
     };
     switch (n) {
       case 1: launch(std::integral_constant<int, 1>{}); break;

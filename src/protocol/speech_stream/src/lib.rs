@@ -47,6 +47,8 @@ pub type GufoSpeechSynthesizeFn = unsafe extern "C" fn(
     GufoSpeechBytesFn,
     *mut c_void,
 ) -> GufoSpeechCall;
+pub type GufoSpeechFinishFn =
+    unsafe extern "C" fn(*mut c_void, GufoSpeechBytesFn, *mut c_void) -> GufoSpeechCall;
 
 #[repr(C)]
 pub struct GufoSpeechStreamService {
@@ -56,6 +58,7 @@ pub struct GufoSpeechStreamService {
     pub task_base: bool,
     pub task_voice_design: bool,
     pub task_custom_voice: bool,
+    pub supports_text_streaming: bool,
 }
 
 #[repr(C)]
@@ -68,6 +71,9 @@ pub struct GufoSpeechStreamHost {
     pub log_info: Option<GufoSpeechBytesFn>,
     pub validate: Option<GufoSpeechValidateFn>,
     pub synthesize: Option<GufoSpeechSynthesizeFn>,
+    pub dual_track_start: Option<GufoSpeechValidateFn>,
+    pub dual_track_push: Option<GufoSpeechValidateFn>,
+    pub dual_track_finish: Option<GufoSpeechFinishFn>,
 }
 
 /// A `GufoSpeechStreamHost` whose callbacks are all present.
@@ -150,6 +156,33 @@ impl Host for CHost {
             synthesize(context, data, len, on_audio, audio, chunked, set_error, error)
         })
     }
+
+    fn dual_track_start(&self, body: &str) -> Call {
+        let Some(start) = self.0.dual_track_start else {
+            return Call::Failed("dual_track is not supported by this host".into());
+        };
+        let (context, data, len) = (self.0.context, body.as_ptr(), body.len());
+        // SAFETY: as above; the error string outlives the call.
+        with_error(|error| unsafe { start(context, data, len, set_error, error) })
+    }
+
+    fn dual_track_push(&self, text: &str) -> Call {
+        let Some(push) = self.0.dual_track_push else {
+            return Call::Failed("dual_track is not supported by this host".into());
+        };
+        let (context, data, len) = (self.0.context, text.as_ptr(), text.len());
+        // SAFETY: as above; the error string outlives the call.
+        with_error(|error| unsafe { push(context, data, len, set_error, error) })
+    }
+
+    fn dual_track_finish(&self) -> Call {
+        let Some(finish) = self.0.dual_track_finish else {
+            return Call::Failed("dual_track is not supported by this host".into());
+        };
+        let context = self.0.context;
+        // SAFETY: as above; the error string outlives the call.
+        with_error(|error| unsafe { finish(context, set_error, error) })
+    }
 }
 
 /// Creates a session, or returns null on invalid input.
@@ -170,12 +203,17 @@ pub unsafe extern "C" fn gufo_speech_stream_new(
         else {
             return std::ptr::null_mut();
         };
+        let dual_ok = !service.supports_text_streaming
+            || (host.dual_track_start.is_some()
+                && host.dual_track_push.is_some()
+                && host.dual_track_finish.is_some());
         let complete = host.send_text.is_some()
             && host.send_binary.is_some()
             && host.cancelled.is_some()
             && host.log_info.is_some()
             && host.validate.is_some()
-            && host.synthesize.is_some();
+            && host.synthesize.is_some()
+            && dual_ok;
         // SAFETY: the caller provides `model_id_len` readable bytes.
         let model_id = unsafe { input(service.model_id, service.model_id_len) };
         let (true, Some(model_id)) = (complete, model_id) else {
@@ -187,6 +225,7 @@ pub unsafe extern "C" fn gufo_speech_stream_new(
             task_base: service.task_base,
             task_voice_design: service.task_voice_design,
             task_custom_voice: service.task_custom_voice,
+            supports_text_streaming: service.supports_text_streaming,
         });
         Box::into_raw(Box::new(GufoSpeechStream { inner, host: CHost(*host) }))
     })
