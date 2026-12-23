@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <random>
 #include <vector>
@@ -85,8 +86,8 @@ bool Case(uint32_t n, int rows, std::mt19937& rng) {
        ds41_v41_hc_collapse_norm(src, pre, norm_w, want_xn, kHc, kDim, eps,
                                  n) == 0 &&
        ds41_v41_hc_state_pass(expand ? y : nullptr, x, r, post, comb, h, got_h,
-                              pre, norm_w, got_xn, fn, got_mix, kHc, kDim, eps,
-                              n) == 0 &&
+                              pre, norm_w, got_xn, nullptr, fn, got_mix, kHc,
+                              kDim, eps, n) == 0 &&
        hipDeviceSynchronize() == hipSuccess;
   if (!ok) {
     std::printf("hc state pass n=%u rows=%d: launch failed\n", n, rows);
@@ -105,6 +106,85 @@ bool Case(uint32_t n, int rows, std::mt19937& rng) {
                    want_mix, got_mix, want_xn, got_xn})
     (void)hipFree(p);
   return pass;
+}
+
+/* An attention close that stores no state and the deferred FFN close behind
+ * it against the two closes that pass the state through memory: identical
+ * state, mixes and rows, with the FP16 rows to_half would give. */
+bool DeferredCase(uint32_t n, std::mt19937& rng) {
+  constexpr uint32_t kRows = 6;
+  const float eps = 1e-6f;
+  const std::size_t dims = (std::size_t)n * kDim, state = dims * kHc;
+  const auto h0 = Random(state, -2.0f, 2.0f, rng);
+  float *h = Device(h0), *got_h = Device(h0),
+        *h2 = Device(std::vector<float>(state)),
+        *y0 = Device(Random(dims, -2.0f, 2.0f, rng)),
+        *y = Device(Random(dims, -2.0f, 2.0f, rng)),
+        *x = Device(Random(dims * kRows, -2.0f, 2.0f, rng)),
+        *norm_w = Device(Random(kDim, 0.5f, 1.5f, rng)),
+        *fn =
+            Device(Random((std::size_t)kMix * kHc * kDim, -0.05f, 0.05f, rng));
+  float *post[2], *comb[2], *pre[2], *want_mix[2], *got_mix[2], *want_xn[2],
+      *got_xn[2];
+  uint16_t *want_half[2], *got_half[2];
+  for (int i = 0; i < 2; i++) {
+    post[i] = Device(Random((std::size_t)n * kHc, 0.0f, 2.0f, rng));
+    comb[i] = Device(Random((std::size_t)n * kHc * kHc, 0.0f, 1.0f, rng));
+    pre[i] = Device(Random((std::size_t)n * kHc, 0.0f, 1.0f, rng));
+    for (float** p : {&want_mix[i], &got_mix[i]})
+      *p = Device(std::vector<float>((std::size_t)n * kMix));
+    for (float** p : {&want_xn[i], &got_xn[i]})
+      *p = Device(std::vector<float>(dims));
+    for (uint16_t** p : {&want_half[i], &got_half[i]})
+      (void)hipMalloc(p, dims * sizeof(uint16_t));
+  }
+  const bool ok =
+      ds41_v41_hc_state_pass(y0, nullptr, 0, post[0], comb[0], h, h2, pre[0],
+                             norm_w, want_xn[0], nullptr, fn, want_mix[0], kHc,
+                             kDim, eps, n) == 0 &&
+      ds41_v41_hc_state_pass(y, x, kRows, post[1], comb[1], h2, h, pre[1],
+                             norm_w, want_xn[1], nullptr, fn, want_mix[1], kHc,
+                             kDim, eps, n) == 0 &&
+      ds41_v41_hc_state_pass(y0, nullptr, 0, post[0], comb[0], got_h, nullptr,
+                             pre[0], norm_w, got_xn[0], got_half[0], fn,
+                             got_mix[0], kHc, kDim, eps, n) == 0 &&
+      ds41_v41_hc_state_pass_deferred(y0, post[0], comb[0], y, x, kRows,
+                                      post[1], comb[1], got_h, pre[1], norm_w,
+                                      got_xn[1], got_half[1], fn, got_mix[1],
+                                      kHc, kDim, eps, n) == 0 &&
+      ds41_v41_to_half(want_xn[0], want_half[0], dims) == 0 &&
+      ds41_v41_to_half(want_xn[1], want_half[1], dims) == 0 &&
+      hipDeviceSynchronize() == hipSuccess;
+  bool same = ok;
+  const auto equal = [&](const void* a, const void* b, std::size_t bytes) {
+    std::vector<uint8_t> x(bytes), y(bytes);
+    (void)hipMemcpy(x.data(), a, bytes, hipMemcpyDeviceToHost);
+    (void)hipMemcpy(y.data(), b, bytes, hipMemcpyDeviceToHost);
+    return x == y;
+  };
+  if (ok) {
+    same = equal(h, got_h, state * sizeof(float));
+    for (int i = 0; i < 2; i++)
+      same = same &&
+             equal(want_mix[i], got_mix[i],
+                   (std::size_t)n * kMix * sizeof(float)) &&
+             equal(want_xn[i], got_xn[i], dims * sizeof(float)) &&
+             equal(want_half[i], got_half[i], dims * sizeof(uint16_t));
+  }
+  std::printf("hc deferred closes n=%u: %s\n", n,
+              !ok    ? "launch failed"
+              : same ? "identical"
+                     : "FAIL");
+  for (float* p : {h, got_h, h2, y0, y, x, norm_w, fn})
+    (void)hipFree(p);
+  for (int i = 0; i < 2; i++) {
+    for (float* p : {post[i], comb[i], pre[i], want_mix[i], got_mix[i],
+                     want_xn[i], got_xn[i]})
+      (void)hipFree(p);
+    (void)hipFree(want_half[i]);
+    (void)hipFree(got_half[i]);
+  }
+  return ok && same;
 }
 
 /* Tokens in one launch against one launch per token: identical mixes, pre,
@@ -336,19 +416,101 @@ bool RouterFusedCase(uint32_t n, std::mt19937& rng) {
   return ok && same;
 }
 
+/* Times one layer's two closes of n tokens, the attention's and the FFN's
+ * with six routed rows, and hashes the state, mixes and collapsed rows they
+ * leave, for comparing kernel builds. */
+void Bench(uint32_t n, std::mt19937& rng) {
+  const float eps = 1e-6f;
+  const std::size_t state = (std::size_t)n * kHc * kDim;
+  /* A repeated random pattern. */
+  const auto fill = [&](std::size_t count, float lo, float hi) {
+    const auto pattern =
+        Random(std::min<std::size_t>(count, 1u << 20), lo, hi, rng);
+    std::vector<float> v(count);
+    for (std::size_t i = 0; i < count; ++i)
+      v[i] = pattern[(i + i / pattern.size() * 7919) % pattern.size()];
+    return Device(v);
+  };
+  float *h = fill(state, -2.0f, 2.0f),
+        *h2 = fill(state, 0.0f, 1.0f),  // keeps the random sequence
+            *attn = fill((std::size_t)n * kDim, -2.0f, 2.0f),
+        *sd = fill((std::size_t)n * kDim, -2.0f, 2.0f),
+        *down6 = fill((std::size_t)n * 6 * kDim, -2.0f, 2.0f),
+        *post = fill((std::size_t)n * kHc, 0.0f, 0.5f),
+        *comb = fill((std::size_t)n * kHc * kHc, 0.0f, 0.25f),
+        *pre = fill((std::size_t)n * kHc, 0.0f, 1.0f),
+        *norm_w = fill(kDim, 0.5f, 1.5f),
+        *fn = fill((std::size_t)kMix * kHc * kDim, -0.05f, 0.05f),
+        *mixes = fill((std::size_t)n * kMix, 0.0f, 1.0f),
+        *xn = fill((std::size_t)n * kDim, 0.0f, 1.0f);
+  uint16_t* half = nullptr;
+  (void)hipMalloc(&half, (std::size_t)n * kDim * sizeof(uint16_t));
+  uint64_t hash = 1469598103934665603ull;
+  const auto add = [&](const void* p, std::size_t bytes) {
+    std::vector<uint32_t> v(bytes / 4);
+    (void)hipMemcpy(v.data(), p, bytes, hipMemcpyDeviceToHost);
+    for (const uint32_t w : v)
+      hash = (hash ^ w) * 1099511628211ull;
+  };
+  const auto layer = [&](bool hashed) {
+    int rc =
+        ds41_v41_hc_state_pass(attn, nullptr, 0, post, comb, h, nullptr, pre,
+                               norm_w, xn, half, fn, mixes, kHc, kDim, eps, n);
+    if (hashed) {
+      add(xn, (std::size_t)n * kDim * 4);
+      add(half, (std::size_t)n * kDim * 2);
+      add(mixes, (std::size_t)n * kMix * 4);
+    }
+    rc |= ds41_v41_hc_state_pass_deferred(attn, post, comb, sd, down6, 6, post,
+                                          comb, h, pre, norm_w, nullptr, half,
+                                          fn, mixes, kHc, kDim, eps, n);
+    if (hashed) {
+      add(h, state * 4);
+      add(half, (std::size_t)n * kDim * 2);
+      add(mixes, (std::size_t)n * kMix * 4);
+    }
+    return rc;
+  };
+  int rc = layer(true);
+  hipEvent_t start, stop;
+  (void)hipEventCreate(&start);
+  (void)hipEventCreate(&stop);
+  constexpr int kReps = 20;
+  (void)hipEventRecord(start);
+  for (int i = 0; i < kReps; ++i)
+    rc |= layer(false);
+  (void)hipEventRecord(stop);
+  (void)hipEventSynchronize(stop);
+  float ms = 0.0f;
+  (void)hipEventElapsedTime(&ms, start, stop);
+  std::printf("hc closes n=%u %.3f ms a layer hash %016llx%s\n", n, ms / kReps,
+              (unsigned long long)hash, rc ? " FAILED" : "");
+  for (float* p :
+       {h, h2, attn, sd, down6, post, comb, pre, norm_w, fn, mixes, xn})
+    (void)hipFree(p);
+  (void)hipFree(half);
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
   int devices = 0;
   if (hipGetDeviceCount(&devices) != hipSuccess || devices == 0) {
     std::printf("no HIP device\n");
     return 77;
   }
   std::mt19937 rng(41);
+  /* --bench N: timing and output hash only. */
+  if (argc == 3 && !std::strcmp(argv[1], "--bench")) {
+    Bench((uint32_t)std::atoi(argv[2]), rng);
+    return 0;
+  }
   bool ok = true;
   for (uint32_t n : {16u, 37u})
     for (int rows : {-1, 0, 6})
       ok = Case(n, rows, rng) && ok;
+  for (uint32_t n : {16u, 37u})
+    ok = DeferredCase(n, rng) && ok;
   for (uint32_t n : {2u, 5u, 6u, 9u, 16u})
     ok = MixCase(n, rng) && ok;
   /* Up to 16 tokens take the split kernels, more the one-block form. */

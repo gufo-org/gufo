@@ -344,13 +344,27 @@ int ds41_v41_hc_collapse_norm(const float* h, const float* pre,
 /* Batched hc_mixes and hc_collapse_norm over one read of the state: with y,
  * the state is first ds41_v41_hc_expand_sum(x, y, rows, h, post, comb) and
  * stored to h_out, otherwise it is h. mixes come from fn, xn from pre and
- * norm_w. Returns 1 for hc != 4, dim not a multiple of 256 up to 8192, or
- * rows without y. */
+ * norm_w; xn_half gets xn's rows as ds41_v41_to_half rounds them. xn or
+ * xn_half may be NULL. Without rows h_out may be NULL as well: the expanded
+ * state is then left to ds41_v41_hc_state_pass_deferred. Returns 1 for hc !=
+ * 4, dim not a multiple of 256 up to 8192, or rows without y or h_out. */
 int ds41_v41_hc_state_pass(const float* y, const float* x, uint32_t rows,
                            const float* post, const float* comb, const float* h,
                            float* h_out, const float* pre, const float* norm_w,
-                           float* xn, const float* fn, float* mixes,
-                           uint32_t hc, uint32_t dim, float eps, uint32_t n);
+                           float* xn, uint16_t* xn_half, const float* fn,
+                           float* mixes, uint32_t hc, uint32_t dim, float eps,
+                           uint32_t n);
+/* The FFN close after an attention close (y0, post0, comb0) that stored no
+ * state: h holds the state both start from and is left as
+ * ds41_v41_hc_state_pass(y, x, rows, ...) would leave it after that close had
+ * stored its own, bit for bit, without writing and reading that state (4 dim
+ * floats a token each way). dim up to 5120. */
+int ds41_v41_hc_state_pass_deferred(
+    const float* y0, const float* post0, const float* comb0, const float* y,
+    const float* x, uint32_t rows, const float* post, const float* comb,
+    float* h, const float* pre, const float* norm_w, float* xn,
+    uint16_t* xn_half, const float* fn, float* mixes, uint32_t hc, uint32_t dim,
+    float eps, uint32_t n);
 /* ds41_v41_hc_state_pass's FFN close with y the sum of its routed rows
  * already taken (ds41_v41_slot_sum; a TP2 rank's gathered sums): the kernel
  * the routed-row form runs, so the state and mixes match it bit for bit. */

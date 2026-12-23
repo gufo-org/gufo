@@ -866,23 +866,62 @@ __global__ __launch_bounds__(256) void hc_mixes_rows_kernel(
   }
 }
 
+/* Stream c of a token's expanded state at four channels: post_c y + sum_a
+ * comb[a, c] h_a, in this order. Both state passes compute it, and the FFN
+ * close may repeat what the attention close left unstored, so the order may
+ * not follow either kernel's surroundings. */
+__device__ __forceinline__ float4 hc_expand4(const float* post,
+                                             const float* comb, uint32_t c,
+                                             const float4& y,
+                                             const float4 (&h)[4]) {
+  const float pc = post[c];
+  float4 v = make_float4(pc * y.x, pc * y.y, pc * y.z, pc * y.w);
+#pragma unroll
+  for (uint32_t a = 0; a < 4; a++) {
+    const float w = comb[a * 4 + c];
+    v.x = __builtin_fmaf(w, h[a].x, v.x);
+    v.y = __builtin_fmaf(w, h[a].y, v.y);
+    v.z = __builtin_fmaf(w, h[a].z, v.z);
+    v.w = __builtin_fmaf(w, h[a].w, v.w);
+  }
+  return v;
+}
+
+/* Four channels of a normed row: FP32 into xn and rounded to FP16 (as
+ * to_half_kernel) into half, whichever are set. */
+__device__ __forceinline__ void store_row4(float* xn, _Float16* half,
+                                           uint64_t at, const float4& v) {
+  typedef _Float16 half4_t __attribute__((ext_vector_type(4)));
+  if (xn)
+    *reinterpret_cast<float4*>(xn + at) = v;
+  if (half)
+    *reinterpret_cast<half4_t*>(half + at) =
+        half4_t{(_Float16)v.x, (_Float16)v.y, (_Float16)v.z, (_Float16)v.w};
+}
+
 /* Batched pass over the mHC state (hc = 4) of kMixTokens tokens per block,
  * each thread taking two 4-channel groups of every copy: with kExpand the
  * state is first expanded, s = post y + comb^T h with y = y + sum_r x[r]
- * (as hc_expand_sum_kernel), and stored to h_out;
+ * (as hc_expand_sum_kernel), and stored to h_out (when set);
  * then the mixes of s (as hc_mixes_rows_kernel) and the collapse
  * weight * RMSNorm(sum_c pre_c s_c) come from the same registers, so the
  * state is read once. */
 /* MoE close (rows > 0): T = 1 keeps state registers within budget (zero
  * spills) and uses non-temporal loads/stores on the streaming state buffers so
- * the 2 MiB `fn` matrix stays resident in MALL cache. */
+ * the 2 MiB `fn` matrix stays resident in MALL cache. With kDeferred the
+ * attention close before it stored no state: h still holds the state that
+ * pass read, which is first expanded with its y0, post0 and comb0, and h_out
+ * may be h (a thread writes only the channels it has read). */
+template<bool kDeferred>
 __global__ __launch_bounds__(640) void hc_state_pass_moe_kernel(
     const float* __restrict__ y, const float* __restrict__ x, uint32_t rows,
     const float* __restrict__ post, const float* __restrict__ comb,
-    const float* __restrict__ h, float* __restrict__ h_out,
+    const float* __restrict__ y0, const float* __restrict__ post0,
+    const float* __restrict__ comb0, const float* h, float* h_out,
     const float* __restrict__ pre, const float* __restrict__ norm_w,
-    float* __restrict__ xn, const float* __restrict__ fn,
-    float* __restrict__ mixes, uint32_t dim, uint32_t tokens, float eps) {
+    float* __restrict__ xn, _Float16* __restrict__ xn_half,
+    const float* __restrict__ fn, float* __restrict__ mixes, uint32_t dim,
+    uint32_t tokens, float eps) {
   constexpr uint32_t HC = 4, MIX = 24, G = 2;
   const uint32_t tok = blockIdx.x, groups = dim / 4, n = HC * dim;
   if (tok >= tokens)
@@ -916,16 +955,22 @@ __global__ __launch_bounds__(640) void hc_state_pass_moe_kernel(
 #pragma unroll
     for (uint32_t a = 0; a < HC; a++)
       hv[a] = ld4_nt(ht + a * groups + q);
+    if constexpr (kDeferred) {
+      const float4 y0v =
+          ld4_nt(reinterpret_cast<const float4*>(y0 + (uint64_t)tok * dim) + q);
+      float4 sv[HC];
+#pragma unroll
+      for (uint32_t c = 0; c < HC; c++)
+        sv[c] = hc_expand4(post0 + (uint64_t)tok * HC,
+                           comb0 + (uint64_t)tok * HC * HC, c, y0v, hv);
+#pragma unroll
+      for (uint32_t c = 0; c < HC; c++)
+        hv[c] = sv[c];
+    }
 #pragma unroll
     for (uint32_t c = 0; c < HC; c++) {
-      const float pc = post[(uint64_t)tok * HC + c];
-      float4 v = make_float4(pc * yv.x, pc * yv.y, pc * yv.z, pc * yv.w);
-#pragma unroll
-      for (uint32_t a = 0; a < HC; a++) {
-        const float w = comb[(uint64_t)tok * HC * HC + a * HC + c];
-        v.x += w * hv[a].x, v.y += w * hv[a].y, v.z += w * hv[a].z,
-            v.w += w * hv[a].w;
-      }
+      const float4 v = hc_expand4(post + (uint64_t)tok * HC,
+                                  comb + (uint64_t)tok * HC * HC, c, yv, hv);
       st[g][c] = v;
       st4_nt(
           reinterpret_cast<float4*>(h_out + (uint64_t)tok * n) + c * groups + q,
@@ -968,9 +1013,9 @@ __global__ __launch_bounds__(640) void hc_state_pass_moe_kernel(
   for (uint32_t g = 0; g < G; g++) {
     const uint32_t q = threadIdx.x + g * blockDim.x;
     const float4 w = reinterpret_cast<const float4*>(norm_w)[q], v = col[g];
-    reinterpret_cast<float4*>(xn + (uint64_t)tok * dim)[q] =
-        make_float4(w.x * (v.x * scale), w.y * (v.y * scale),
-                    w.z * (v.z * scale), w.w * (v.w * scale));
+    store_row4(xn, xn_half, (uint64_t)tok * dim + 4 * q,
+               make_float4(w.x * (v.x * scale), w.y * (v.y * scale),
+                           w.z * (v.z * scale), w.w * (v.w * scale)));
   }
   __syncthreads();
 #pragma unroll 1
@@ -1014,8 +1059,8 @@ template<bool kExpand>
 __global__ __launch_bounds__(1024) void hc_state_pass_kernel(
     const float* y, const float* x, uint32_t rows, const float* post,
     const float* comb, const float* h, float* h_out, const float* pre,
-    const float* norm_w, float* xn, const float* fn, float* mixes, uint32_t dim,
-    uint32_t tokens, float eps) {
+    const float* norm_w, float* xn, _Float16* xn_half, const float* fn,
+    float* mixes, uint32_t dim, uint32_t tokens, float eps) {
   constexpr uint32_t T = kMixTokens, HC = 4, MIX = 24, G = 2;
   constexpr uint32_t V = T * (MIX + 2);  // per token: the mix dots, the state
                                          // and the collapse sums of squares
@@ -1042,18 +1087,14 @@ __global__ __launch_bounds__(1024) void hc_state_pass_kernel(
         for (uint32_t a = 0; a < HC; a++)
           hv[a] = ht[a * groups + q];
 #pragma unroll
-        for (uint32_t c = 0; c < HC; c++) {
-          const float pc = post[tok * HC + c];
-          float4 v = make_float4(pc * yv.x, pc * yv.y, pc * yv.z, pc * yv.w);
+        for (uint32_t c = 0; c < HC; c++)
+          st[t][g][c] =
+              hc_expand4(post + tok * HC, comb + tok * HC * HC, c, yv, hv);
+        if (live && h_out) {
 #pragma unroll
-          for (uint32_t a = 0; a < HC; a++) {
-            const float w = comb[tok * HC * HC + a * HC + c];
-            v.x += w * hv[a].x, v.y += w * hv[a].y, v.z += w * hv[a].z,
-                v.w += w * hv[a].w;
-          }
-          st[t][g][c] = v;
-          if (live)
-            reinterpret_cast<float4*>(h_out + tok * n)[c * groups + q] = v;
+          for (uint32_t c = 0; c < HC; c++)
+            reinterpret_cast<float4*>(h_out + tok * n)[c * groups + q] =
+                st[t][g][c];
         }
       } else {
 #pragma unroll
@@ -1139,9 +1180,9 @@ __global__ __launch_bounds__(1024) void hc_state_pass_kernel(
       const uint32_t q = threadIdx.x + g * blockDim.x;
       const float4 w = reinterpret_cast<const float4*>(norm_w)[q],
                    v = col[t][g];
-      reinterpret_cast<float4*>(xn + (uint64_t)(t0 + t) * dim)[q] =
-          make_float4(w.x * (v.x * scale), w.y * (v.y * scale),
-                      w.z * (v.z * scale), w.w * (v.w * scale));
+      store_row4(xn, xn_half, (uint64_t)(t0 + t) * dim + 4 * q,
+                 make_float4(w.x * (v.x * scale), w.y * (v.y * scale),
+                             w.z * (v.z * scale), w.w * (v.w * scale)));
     }
   }
 }
@@ -4388,25 +4429,43 @@ extern "C" int ds41_v41_hc_sinkhorn(const float* mixes, const float* scale,
 extern "C" int ds41_v41_hc_state_pass(
     const float* y, const float* x, uint32_t rows, const float* post,
     const float* comb, const float* h, float* h_out, const float* pre,
-    const float* norm_w, float* xn, const float* fn, float* mixes, uint32_t hc,
-    uint32_t dim, float eps, uint32_t n) {
-  if (hc != 4 || dim % 256 != 0 || dim / 8 > 1024 || (rows && !y))
+    const float* norm_w, float* xn, uint16_t* xn_half, const float* fn,
+    float* mixes, uint32_t hc, uint32_t dim, float eps, uint32_t n) {
+  if (hc != 4 || dim % 256 != 0 || dim / 8 > 1024 || (rows && (!y || !h_out)))
     return 1;
   if (n == 0)
     return 0;
+  auto* half = reinterpret_cast<_Float16*>(xn_half);
   const dim3 grid((n + kMixTokens - 1) / kMixTokens);
   if (y && rows > 0 && dim / 8 <= 640)
-    hc_state_pass_moe_kernel<<<n, dim / 8>>>(y, x, rows, post, comb, h, h_out,
-                                             pre, norm_w, xn, fn, mixes, dim, n,
-                                             eps);
+    hc_state_pass_moe_kernel<false>
+        <<<n, dim / 8>>>(y, x, rows, post, comb, nullptr, nullptr, nullptr, h,
+                         h_out, pre, norm_w, xn, half, fn, mixes, dim, n, eps);
   else if (y)
     hc_state_pass_kernel<true><<<grid, dim / 8>>>(y, x, rows, post, comb, h,
-                                                  h_out, pre, norm_w, xn, fn,
-                                                  mixes, dim, n, eps);
+                                                  h_out, pre, norm_w, xn, half,
+                                                  fn, mixes, dim, n, eps);
   else
-    hc_state_pass_kernel<false><<<grid, dim / 8>>>(
-        y, x, 0, post, comb, h, h_out, pre, norm_w, xn, fn, mixes, dim, n, eps);
+    hc_state_pass_kernel<false><<<grid, dim / 8>>>(y, x, 0, post, comb, h,
+                                                   h_out, pre, norm_w, xn, half,
+                                                   fn, mixes, dim, n, eps);
   return launch_ok("hc state pass");
+}
+
+extern "C" int ds41_v41_hc_state_pass_deferred(
+    const float* y0, const float* post0, const float* comb0, const float* y,
+    const float* x, uint32_t rows, const float* post, const float* comb,
+    float* h, const float* pre, const float* norm_w, float* xn,
+    uint16_t* xn_half, const float* fn, float* mixes, uint32_t hc, uint32_t dim,
+    float eps, uint32_t n) {
+  if (hc != 4 || dim % 256 != 0 || dim / 8 > 640 || !y0 || !y)
+    return 1;
+  if (n == 0)
+    return 0;
+  hc_state_pass_moe_kernel<true><<<n, dim / 8>>>(
+      y, x, rows, post, comb, y0, post0, comb0, h, h, pre, norm_w, xn,
+      reinterpret_cast<_Float16*>(xn_half), fn, mixes, dim, n, eps);
+  return launch_ok("hc deferred state pass");
 }
 
 extern "C" int ds41_v41_hc_state_pass_summed(const float* y, const float* post,
@@ -4422,14 +4481,14 @@ extern "C" int ds41_v41_hc_state_pass_summed(const float* y, const float* post,
     return 0;
   /* The kernel ds41_v41_hc_state_pass takes for routed rows, with none. */
   if (dim / 8 <= 640)
-    hc_state_pass_moe_kernel<<<n, dim / 8>>>(y, nullptr, 0, post, comb, h,
-                                             h_out, pre, norm_w, xn, fn, mixes,
-                                             dim, n, eps);
+    hc_state_pass_moe_kernel<false><<<n, dim / 8>>>(
+        y, nullptr, 0, post, comb, nullptr, nullptr, nullptr, h, h_out, pre,
+        norm_w, xn, nullptr, fn, mixes, dim, n, eps);
   else
     hc_state_pass_kernel<true>
         <<<dim3((n + kMixTokens - 1) / kMixTokens), dim / 8>>>(
-            y, nullptr, 0, post, comb, h, h_out, pre, norm_w, xn, fn, mixes,
-            dim, n, eps);
+            y, nullptr, 0, post, comb, h, h_out, pre, norm_w, xn, nullptr, fn,
+            mixes, dim, n, eps);
   return launch_ok("hc state pass");
 }
 

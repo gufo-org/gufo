@@ -790,6 +790,9 @@ struct ds41_decoder : Activations {
   LayerState layer[DS41_N_LAYER];
   float* freq_plain = nullptr;
   float* freq_compress = nullptr;
+  /* The FP16 rows of xn while a state pass has left them (block()), or null.
+   */
+  const uint16_t* xn_half = nullptr;
 
   int comp_layer = -1;
   /* Positions whose encoder window rings prompt evaluations keep aside
@@ -1656,11 +1659,17 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
                            gemv_slices(wqa->type, m, k), n))
       return false;
   } else if (n > d->decode_rows && dense_f16_pair(wqa, wkv, n)) {
-    /* FP16 rows of xn (rounded as the kernel would stage them) in o, idle
-     * until the attention writes it: half the bytes per staged tile. */
-    auto* x16 = reinterpret_cast<uint16_t*>(d->o);
-    if (ds41_v41_to_half(d->xn, x16, (uint64_t)n * wqa->dim[0]) ||
-        !run_dense_f16_pair(d, wqa, d->qa, wkv, d->kv, x16, n,
+    /* FP16 rows of xn (rounded as the kernel would stage them), half the
+     * bytes per staged tile: the state pass's, else in o, idle until the
+     * attention writes it. */
+    const uint16_t* x16 = d->xn_half;
+    if (!x16) {
+      auto* half = reinterpret_cast<uint16_t*>(d->o);
+      if (ds41_v41_to_half(d->xn, half, (uint64_t)n * wqa->dim[0]))
+        return false;
+      x16 = half;
+    }
+    if (!run_dense_f16_pair(d, wqa, d->qa, wkv, d->kv, x16, n,
                             DS41_V41_DENSE_X_HALF))
       return false;
   } else if (!linear_pair(d, wqa, d->qa, wkv, d->kv, d->xn, n)) {
@@ -2320,14 +2329,18 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n,
   const bool f16_gate =
       !small && gate_type == up_type && routed_f16_type(gate_type);
   const bool f16_down = !small && routed_f16_down_type(down_type);
-  /* FP16 copies of the input and of the SwiGLU rows, in the buffers the
-   * unfused path uses for the gate and up rows. The routed FP16 gate/up
+  /* FP16 copies of the input (unless the state pass left one) and of the
+   * SwiGLU rows, in the buffers the unfused path uses for the gate and up
+   * rows. The routed FP16 gate/up
    * and the shared expert's dense projections share the input copy. */
-  auto* x16 = reinterpret_cast<uint16_t*>(d->g6);
+  const uint16_t* x16 =
+      d->xn_half ? d->xn_half : reinterpret_cast<const uint16_t*>(d->g6);
   auto* mid16 = reinterpret_cast<uint16_t*>(d->u6);
   auto* mid16_own = tp ? reinterpret_cast<uint16_t*>(mid) : mid16;
   bool mid_half = false;
-  if (f16_gate && ds41_v41_to_half(d->xn, x16, (uint64_t)n * kDim))
+  if (f16_gate && !d->xn_half &&
+      ds41_v41_to_half(d->xn, reinterpret_cast<uint16_t*>(d->g6),
+                       (uint64_t)n * kDim))
     return false;
   const uint16_t* shared_x16 = f16_gate ? x16 : nullptr;
   /* A TP2 prefill pass sends the shared SwiGLU rows while the routed gate
@@ -2849,6 +2862,14 @@ uint32_t ffn_rows(const ds41_decoder* d) {
 /* Tokens from which block() fuses the batched state passes. */
 constexpr uint32_t kStatePassTokens = 16;
 
+/* Whether layer il's attention of n batched rows reads xn as FP32 rows
+ * beside their FP16 copy: its compressor and indexer projections do. */
+bool attention_reads_f32(const ds41_layer_weights* l, uint32_t il, uint32_t n) {
+  return (ds41_layer_compress_ratio(il) &&
+          (ds41_layer_is_kv_source(il) || ds41_layer_is_index_source(il))) ||
+         !dense_f16_pair(l->attn_q_a, l->attn_kv, n);
+}
+
 /* Runs layer il on n rows. `then`, when set, is layer il + 1, which runs
  * next on the same h: a batch then closes with that layer's attention state
  * pass (mixes and xn) on the expanded state, and *mixed tells the next call
@@ -2871,18 +2892,47 @@ bool block(ds41_decoder* d, uint32_t il, int prev, int next, uint32_t n,
                                   post, comb, kHc, DS41_N_HC_SINKHORN_ITER,
                                   DS41_HC_EPS, n) == 0;
     };
+    /* When the next layer's attention follows this FFN's close, the
+     * attention's close leaves its expanded state unwritten and the FFN's
+     * redoes that expand in registers, over h in place: each layer then
+     * writes and reads the state once instead of twice. h2, where that state
+     * would go, holds the attention's output instead, and each state pass's
+     * xn as FP16 rows for the projections. */
+    const bool deferred = then && !d->engine->tp;
+    const uint64_t rows_floats = (uint64_t)n * kDim;
+    auto* const ffn_half = reinterpret_cast<uint16_t*>(d->h2 + rows_floats);
+    auto* const attn_half =
+        reinterpret_cast<uint16_t*>(d->h2 + 2 * rows_floats);
+    struct Outputs {
+      ds41_decoder* d;
+      float* attn_out = d->attn_out;
+      ~Outputs() {
+        d->attn_out = attn_out;
+        d->xn_half = nullptr;
+      }
+    } outputs{d};
+    if (d->engine->tp)
+      d->xn_half = nullptr;
+    else if (n > d->decode_rows)
+      d->xn_half = attn_half;
+    if (deferred)
+      d->attn_out = d->h2;
     if (!(entered ||
           ds41_v41_hc_state_pass(nullptr, nullptr, 0, nullptr, nullptr, d->h,
                                  nullptr, d->pre[prev], f32(d, l->attn_norm),
-                                 d->xn, f32(d, l->hc_attn_fn), d->mixes, kHc,
-                                 kDim, eps, n) == 0) ||
+                                 d->xn, d->xn_half ? attn_half : nullptr,
+                                 f32(d, l->hc_attn_fn), d->mixes, kHc, kDim,
+                                 eps, n) == 0) ||
         !sinkhorn(l->hc_attn_scale, l->hc_attn_base, d->pre[next], d->post,
                   d->comb) ||
-        !adapted_attention(d, il, n, joint) ||
-        ds41_v41_hc_state_pass(d->attn_out, nullptr, 0, d->post, d->comb, d->h,
-                               d->h2, d->pre[next], f32(d, l->ffn_norm), d->xn,
-                               f32(d, l->hc_ffn_fn), d->mixes, kHc, kDim, eps,
-                               n) ||
+        !adapted_attention(d, il, n, joint))
+      return false;
+    d->xn_half = deferred ? ffn_half : nullptr;
+    if (ds41_v41_hc_state_pass(
+            d->attn_out, nullptr, 0, d->post, d->comb, d->h,
+            deferred ? nullptr : d->h2, d->pre[next], f32(d, l->ffn_norm),
+            d->xn, deferred ? ffn_half : nullptr, f32(d, l->hc_ffn_fn),
+            d->mixes, kHc, kDim, eps, n) ||
         !sinkhorn(l->hc_ffn_scale, l->hc_ffn_base, d->pre[prev], d->ffn_post,
                   d->ffn_comb) ||
         !moe(d, il, n))
@@ -2925,10 +2975,15 @@ bool block(ds41_decoder* d, uint32_t il, int prev, int next, uint32_t n,
                   d->sd, d->ffn_post, d->ffn_comb, d->h2, d->h, d->pre[prev],
                   f32(d, then->attn_norm), d->xn, f32(d, then->hc_attn_fn),
                   d->mixes, kHc, kDim, eps, n)
-            : ds41_v41_hc_state_pass(
-                  d->sd, d->down6, DS41_N_EXPERT_USED, d->ffn_post, d->ffn_comb,
-                  d->h2, d->h, d->pre[prev], f32(d, then->attn_norm), d->xn,
-                  f32(d, then->hc_attn_fn), d->mixes, kHc, kDim, eps, n))
+            : ds41_v41_hc_state_pass_deferred(
+                  d->attn_out, d->post, d->comb, d->sd, d->down6,
+                  DS41_N_EXPERT_USED, d->ffn_post, d->ffn_comb, d->h,
+                  d->pre[prev], f32(d, then->attn_norm),
+                  attention_reads_f32(then, il + 1, n) || n <= d->decode_rows
+                      ? d->xn
+                      : nullptr,
+                  attn_half, f32(d, then->hc_attn_fn), d->mixes, kHc, kDim, eps,
+                  n))
       return false;
     *mixed = true;
     return true;
@@ -3771,8 +3826,8 @@ bool replay_boundary(ds41_decoder* d, uint32_t il, int prev, uint32_t skip,
       skip >= kStatePassTokens
           ? ds41_v41_hc_state_pass(nullptr, nullptr, 0, nullptr, nullptr, d->h,
                                    nullptr, d->pre[prev], f32(d, l->attn_norm),
-                                   d->xn, f32(d, l->hc_attn_fn), d->mixes, kHc,
-                                   kDim, DS41_RMS_EPS, skip) == 0
+                                   d->xn, nullptr, f32(d, l->hc_attn_fn),
+                                   d->mixes, kHc, kDim, DS41_RMS_EPS, skip) == 0
           : ds41_v41_hc_collapse_norm(d->h, d->pre[prev], f32(d, l->attn_norm),
                                       d->xn, kHc, kDim, DS41_RMS_EPS,
                                       skip) == 0;
