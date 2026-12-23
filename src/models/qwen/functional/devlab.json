@@ -67,6 +67,7 @@
           ],
           "rules": [
             "private-qwen27",
+            "shared-qwen",
             "shared-qwen-kernels",
             "gpu-test-support"
           ],

@@ -48,7 +48,8 @@
             "qwen-image-gpu"
           ],
           "rules": [
-            "image"
+            "image",
+            "shared-qwen-eager"
           ]
         }
       ]

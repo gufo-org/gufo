@@ -514,7 +514,7 @@ first model in id order. The groups and their gating:
 |---|---|---|
 | `core-gpu` | `flash-next-q4` | `shared-infrastructure`, `shared-text`, `text-serving`, `text-optional-features`, `core-gpu-tests`, `gpu-test-support`, unmapped paths |
 | `qwen4exp-kernels` | `flash-next-q4`; `qwen27-q4` for the shared Qwen kernels | `shared-qwen4exp`; `shared-qwen-kernels` |
-| `<model>-gpu` | the model's job | the model's own rules (`private-qwen27`, `embedding`, ...) |
+| `<model>-gpu` | the model's job | the model's own rules (`private-qwen27`, `embedding`, ...); `shared-qwen` for the three Qwen LLMs, `shared-qwen-eager` for Qwen-Image |
 | `qwen38-flash-next-gpu-slow`, `qwen27b-gpu-slow`, `deepseek41flash-gpu-slow` | the model's job | none: release runs only |
 
 Tests that always skip under CTest (they need command-line arguments or an

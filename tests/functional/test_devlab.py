@@ -964,6 +964,12 @@ class GpuTestsTest(unittest.TestCase):
         self.assertEqual(flash['ctest']['labels'], ['core-gpu', 'qwen38-flash-next-gpu'])
         self.assertNotIn('gpu_tests_only', flash)
 
+    def test_shared_qwen_code_runs_its_users_gpu_tests(self):
+        self.assertEqual(self.labels('src/families/qwen/draft_vocab/draft_vocab.hpp'), {
+            'flash-next-q4': ['qwen38-flash-next-gpu'], 'qwen27-q4': ['qwen27b-gpu'],
+            'qwen4-35b-a3b-q4': ['qwen4-35b-a3b-gpu']})
+        self.assertEqual(self.labels('src/families/qwen/eager/eager_ops.hip'), {'qwen-image-turbo': ['qwen-image-gpu']})
+
     def test_every_core_gpu_test_source_directory_runs_them(self):
         root = devlab_models.HERE.parents[1]
         for listing in sorted((root / 'tests').rglob('CMakeLists.txt')):

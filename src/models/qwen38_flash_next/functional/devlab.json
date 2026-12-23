@@ -71,6 +71,7 @@
           ],
           "rules": [
             "private-flash-next",
+            "shared-qwen",
             "gpu-test-support"
           ],
           "environment": {

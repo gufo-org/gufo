@@ -391,6 +391,7 @@
           ],
           "rules": [
             "private-flash-next",
+            "shared-qwen",
             "gpu-test-support"
           ],
           "environment": {
@@ -451,6 +452,7 @@
           ],
           "rules": [
             "private-qwen27",
+            "shared-qwen",
             "shared-qwen-kernels",
             "gpu-test-support"
           ],
@@ -565,7 +567,8 @@
             "qwen-image-gpu"
           ],
           "rules": [
-            "image"
+            "image",
+            "shared-qwen-eager"
           ]
         }
       ]
@@ -862,7 +865,8 @@
             "qwen4-35b-a3b-gpu"
           ],
           "rules": [
-            "private-qwen4-35b-a3b"
+            "private-qwen4-35b-a3b",
+            "shared-qwen"
           ],
           "environment": {
             "GUFO_MODELS_DIR": "store"
