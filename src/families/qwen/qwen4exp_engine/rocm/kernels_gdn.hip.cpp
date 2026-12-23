@@ -815,20 +815,16 @@ __global__ void GdnEpilogueKernel(const float* raw, const float* z,
 /// 4-7 after odd ones (wave w takes token w % 4). Each instance writes one
 /// GdnOutput layout; kRaw writes the unnormalized rows to `out` and reads no
 /// z, so the recurrence need not wait for the Z rows (GdnRawEpilogueKernel
-/// finishes them with the same arithmetic). Its kSplit blocks of a head have
-/// four waves each, which load q, k and v alike and finish every window.
+/// finishes them with the same arithmetic).
 constexpr int kGdnPrefillWaves = 8;
 /// Passes from this many tokens split the recurrence from its epilogue when
 /// the Z rows arrive on a side stream (GatedDeltaNet).
 constexpr std::uint32_t kGdnRawMinTokens = 2048;
-/// Blocks per head of the raw recurrence: two of four waves spread 48 heads
-/// evenly over the workgroup processors (10% faster; 32 heads run the same).
-constexpr int kGdnRawSplit = 2;
 
 enum class GdnOutput { kF32, kF32Q8_1, kHalf, kQ8, kRaw };
 
-template<GdnOutput kOutput, int kSplit = 1>
-__launch_bounds__(kGdnPrefillWaves / kSplit * 32) __global__
+template<GdnOutput kOutput>
+__launch_bounds__(kGdnPrefillWaves * 32) __global__
     void GdnPrefillKernel(const float* conv_out, const float* alpha_beta,
                           const float* a, const float* dt, const float* z,
                           std::uint32_t z_stride, const float* norm_w,
@@ -837,12 +833,8 @@ __launch_bounds__(kGdnPrefillWaves / kSplit * 32) __global__
                           std::uint32_t out_half_stride, std::uint32_t n_tokens,
                           std::uint32_t k_heads, std::uint32_t v_heads,
                           float eps, GdnCheckpoint checkpoint) {
-  // kSplit blocks share a head (grid.y), each owning d / kSplit of its
-  // independent state rows; a row's arithmetic is the same at any split.
-  static_assert(kSplit == 1 || kOutput == GdnOutput::kRaw,
-                "a fused epilogue normalizes whole heads");
   constexpr int kRows = kGdnRows;
-  constexpr int kWaves = kGdnPrefillWaves / kSplit;
+  constexpr int kWaves = kGdnPrefillWaves;
   constexpr int d = kGdnDim;
   constexpr int kKeysPerLane = 32;
   constexpr int kVec = kKeysPerLane / 4;
@@ -851,10 +843,9 @@ __launch_bounds__(kGdnPrefillWaves / kSplit * 32) __global__
   constexpr int kW = kGdnWindow;
   constexpr int kAhead = kGdnWindowsAhead;
   constexpr int kPerLane = d / 32;
-  static_assert(kRows >= 1 && kRowsPerWave * kWaves * kSplit == d,
-                "the blocks of a head cover its rows");
-  static_assert(2 * kW == kWaves * kSplit,
-                "one load wave per token for q/k and v");
+  static_assert(kRows >= 1 && kRowsPerWave * kWaves == d,
+                "the waves cover the head's rows");
+  static_assert(2 * kW == kWaves, "one load wave per token for q/k and v");
   static_assert(d == 32 * 4, "one float4 of q, k, v or z per lane and token");
   // kRaw runs beside the side stream's Z projection: raising the wave
   // priority keeps the serial recurrence from queuing behind its WMMA waves.
@@ -872,32 +863,29 @@ __launch_bounds__(kGdnPrefillWaves / kSplit * 32) __global__
   const int last = static_cast<int>(n_tokens) - 1;
   const int n_windows = (static_cast<int>(n_tokens) + kW - 1) / kW;
 
-  // Row rr of this lane within the block's rows, which start at first_row.
-  constexpr int kBlockRows = d / kSplit;
-  const int first_row = static_cast<int>(blockIdx.y) * kBlockRows;
+  // Row rr of this lane.
   const auto row_local = [&](int rr) {
     return wave * kRowsPerWave + rr * (32 / kLanesPerRow) + row_group;
   };
 
-  // q and k rows, the block's v rows and the three scales per token in two
-  // window slots; the raw output rows and z in four (see `window`).
+  // q, k and v rows and the three scales per token in two window slots; the
+  // raw output rows and z in four (see `window`).
   __shared__ float4 s_qk[2][2][kW][d / 4];
-  __shared__ float4 s_v[2][kW][kBlockRows / 4];
+  __shared__ float4 s_v[2][kW][d / 4];
   __shared__ float s_norm[2][kW][3];
   // The decays and betas of two blocks of 32 tokens. One wave computes a
   // block at once: a softplus is a long dependent chain however few of the
   // lanes need it, and every wave would wait for it at each window's barrier.
   constexpr int kGateRows = 32;
   __shared__ float2 s_gate[2 * kGateRows];
-  __shared__ __attribute__((aligned(16))) float s_o[4][kW][kBlockRows];
+  __shared__ __attribute__((aligned(16))) float s_o[4][kW][d];
   __shared__ float4 s_z[4][kW][d / 4];
 
   // The lane's state rows, and where a state of the head keeps them.
   GdnKeys s[kRows][2];
   const auto state_row = [&](float* base, int rr) {
-    return reinterpret_cast<float4*>(base + (static_cast<std::size_t>(h) * d +
-                                             first_row + row_local(rr)) *
-                                                d) +
+    return reinterpret_cast<float4*>(
+               base + (static_cast<std::size_t>(h) * d + row_local(rr)) * d) +
            vec0;
   };
 #pragma unroll
@@ -914,11 +902,10 @@ __launch_bounds__(kGdnPrefillWaves / kSplit * 32) __global__
   };
 
   const bool qk_wave = wave < kW;
-  const bool v_wave = kSplit > 1 || !qk_wave;
   const int load_token = wave % kW;
   // q or v, then k or z: float4 `lane` of the token's rows.
-  const float* v_src = conv_out + (2 * k_heads + h) * d + first_row + lane * 4;
-  const float* src0 = qk_wave ? conv_out + kh * d + lane * 4 : v_src;
+  const float* src0 =
+      conv_out + (qk_wave ? kh : 2 * k_heads + h) * d + lane * 4;
   const float* src1 = qk_wave ? src0 + k_heads * d : z + h * d + lane * 4;
   const std::size_t stride1 = qk_wave ? channels : z_stride;
   const float a_h = a[h];
@@ -930,7 +917,6 @@ __launch_bounds__(kGdnPrefillWaves / kSplit * 32) __global__
   struct Window {
     float4 x0;
     float4 x1;
-    float4 v;
   };
   Window r0;
   Window r1;
@@ -940,8 +926,6 @@ __launch_bounds__(kGdnPrefillWaves / kSplit * 32) __global__
     r.x0 = *reinterpret_cast<const float4*>(src0 + t * channels);
     if (kOutput != GdnOutput::kRaw || qk_wave)
       r.x1 = *reinterpret_cast<const float4*>(src1 + t * stride1);
-    if constexpr (kSplit > 1)
-      r.v = *reinterpret_cast<const float4*>(v_src + t * channels);
   };
   const auto commit_window = [&](const Window& r, int w) {
     const int lds = w & 1;
@@ -973,10 +957,8 @@ __launch_bounds__(kGdnPrefillWaves / kSplit * 32) __global__
             rsqrtf(qs + eps) * rsqrtf(static_cast<float>(d));
         s_norm[lds][load_token][2] = kq;
       }
-    }
-    if (v_wave) {
-      if (lane < kBlockRows / 4)
-        s_v[lds][load_token][lane] = kSplit > 1 ? r.v : r.x0;
+    } else {
+      s_v[lds][load_token][lane] = r.x0;
       if constexpr (kOutput != GdnOutput::kRaw)
         s_z[w & 3][load_token][lane] = r.x1;
     }
@@ -1013,12 +995,9 @@ __launch_bounds__(kGdnPrefillWaves / kSplit * 32) __global__
       return;
     }
     if constexpr (kOutput == GdnOutput::kRaw) {
-      // This block's rows.
-      if (lane < kBlockRows / 4)
-        reinterpret_cast<float4*>(
-            out + ((static_cast<std::size_t>(t) * v_heads) + h) * d +
-            first_row)[lane] =
-            reinterpret_cast<const float4*>(s_o[slot][load_token])[lane];
+      reinterpret_cast<float4*>(
+          out + ((static_cast<std::size_t>(t) * v_heads) + h) * d)[lane] =
+          reinterpret_cast<const float4*>(s_o[slot][load_token])[lane];
       return;
     }
     const auto* zrow = reinterpret_cast<const float*>(s_z[slot][load_token]);
@@ -1140,7 +1119,7 @@ __launch_bounds__(kGdnPrefillWaves / kSplit * 32) __global__
           load_gates(block + 1);
         }
         lds_barrier();
-        if (w > 0 && (kSplit > 1 || epilogue_group == ((w - 1) & 1)))
+        if (w > 0 && epilogue_group == ((w - 1) & 1))
           epilogue(w - 1);
       }
       step(w * kW + tl);
@@ -1157,7 +1136,7 @@ __launch_bounds__(kGdnPrefillWaves / kSplit * 32) __global__
     window(w + 1, r1, r0);
   }
   lds_barrier();
-  if (kSplit > 1 || epilogue_group == ((n_windows - 1) & 1))
+  if (epilogue_group == ((n_windows - 1) & 1))
     epilogue(n_windows - 1);
   store_state(state);
 }
@@ -2013,12 +1992,11 @@ bool GatedDeltaNet(const float* qkv, std::uint32_t qkv_stride, const float* z,
       // and gate its raw rows once they arrive. Shorter passes keep the
       // fused kernel: there the separate epilogue costs more than the
       // overlap saves (1k-token prompts 0.8% slower on the server).
-      hipLaunchKernelGGL((GdnPrefillKernel<GdnOutput::kRaw, kGdnRawSplit>),
-                         dim3(v_heads, kGdnRawSplit),
-                         dim3(kGdnPrefillWaves / kGdnRawSplit * 32), 0, stream,
-                         conv_scratch, alpha_beta, a, dt, z, z_stride, norm_w,
-                         state, raw, nullptr, nullptr, nullptr, 0, n_tokens,
-                         k_heads, v_heads, eps, checkpoint);
+      hipLaunchKernelGGL(GdnPrefillKernel<GdnOutput::kRaw>, dim3(v_heads),
+                         dim3(kGdnPrefillWaves * 32), 0, stream, conv_scratch,
+                         alpha_beta, a, dt, z, z_stride, norm_w, state, raw,
+                         nullptr, nullptr, nullptr, 0, n_tokens, k_heads,
+                         v_heads, eps, checkpoint);
       if (hipStreamWaitEvent(stream, z_ready, 0) != hipSuccess)
         return false;
       const std::uint32_t rows = n_tokens * v_heads;
