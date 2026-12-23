@@ -747,7 +747,7 @@ if(NOT WIN32)
   target_link_libraries(gufo_serving PUBLIC gufo_tp_control gufo_tp_peer_store
     gufo_distributed_host)
   # `gufo serve llm --tp-world-size 2` (inference_backend.cpp,
-  # text_serve_launch.cpp).
+  # text/launch).
   target_compile_definitions(gufo_serving PUBLIC GUFO_HAS_TP2=1)
 endif()
 # The executable's own objects carried production NDEBUG, the test binaries that
@@ -811,13 +811,17 @@ add_library(gufo_serve_launch STATIC
   src/serving/launch/serve_launch.cpp
   src/serving/launch/serve_process.cpp
   src/serving/launch/serve_host/cpp/serve_host.cpp
-  src/serving/text/text_serve_launch.cpp
+  src/serving/text/launch/cpp/text_serve_launch.cpp
   src/serving/audio/cpp/speech_serve_launch.cpp
   src/serving/vision/image_service/cpp/image_serve_launch.cpp
   src/serving/vision/video_serve_launch.cpp
   src/serving/media/media_service/cpp/media_serve_launch.cpp
   src/serving/embed/cpp/embed_serve_launch.cpp
   src/serving/decision/cpp/decision_serve_launch.cpp)
+if(NOT WIN32)
+  target_sources(gufo_serve_launch PRIVATE
+    src/serving/text/launch/cpp/tp_launch.cpp)
+endif()
 target_link_libraries(gufo_serve_launch PUBLIC gufo_http gufo_serving
   gufo_diagnostics gufo_logging gufo_core)
 

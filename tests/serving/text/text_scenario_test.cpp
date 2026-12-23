@@ -38,7 +38,7 @@
 #include "src/serving/api/api_routes.hpp"
 #include "src/serving/launch/serve_launch_context.hpp"
 #include "src/serving/text/inference_backend.hpp"
-#include "src/serving/text/text_serve_launch.hpp"
+#include "src/serving/text/launch/cpp/text_serve_launch.hpp"
 #include "tests/fixtures/gguf_builder.hpp"
 #include "tests/serving/api/http_server_test_helpers.hpp"
 #include "tests/serving/text/component_text_cache_test_support.hpp"
