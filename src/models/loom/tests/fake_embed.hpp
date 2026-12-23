@@ -61,6 +61,8 @@ struct State {
   std::uint32_t opened_spans{0};
   // Runs as each decode epoch starts, under the runner's model lock.
   std::function<void()> on_decode;
+  // Runs as each chat render starts, under the runner's model lock.
+  std::function<void()> on_render;
   // Pinning a row succeeds (no capacity otherwise); the pins made.
   bool pinnable{false};
   std::uint32_t pins{0};
