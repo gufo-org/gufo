@@ -167,8 +167,8 @@ typedef struct GufoApiModelRunner {
   /* What runs the model; not called while the service is not ready. */
   void* context;
   GufoHttpSliceView backend;
-  /* NULL when out of memory. */
-  GufoApiInputs* (*inputs_new)(void);
+  /* Has room for `expected` inputs; NULL when out of memory. */
+  GufoApiInputs* (*inputs_new)(size_t expected);
   void (*inputs_free)(GufoApiInputs* inputs);
   /* 0, or -1 when out of memory. */
   int (*add_input)(GufoApiInputs* inputs);

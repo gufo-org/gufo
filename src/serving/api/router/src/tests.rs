@@ -391,10 +391,10 @@ extern "C" fn flagged(context: *mut c_void) -> c_int {
     // SAFETY: the context is the test's flag.
     c_int::from(unsafe { &*context.cast::<AtomicBool>() }.load(Ordering::Relaxed))
 }
-extern "C" fn new_inputs() -> *mut GufoApiInputs {
+extern "C" fn new_inputs(_: usize) -> *mut GufoApiInputs {
     std::ptr::NonNull::dangling().as_ptr()
 }
-extern "C" fn no_inputs() -> *mut GufoApiInputs {
+extern "C" fn no_inputs(_: usize) -> *mut GufoApiInputs {
     std::ptr::null_mut()
 }
 extern "C" fn free_inputs(_: *mut GufoApiInputs) {}
@@ -511,7 +511,7 @@ fn embed(service: &GufoEmbedService, run: EmbedFn, inputs_new: NewFn) -> Result<
     answer_call(&host, &call).unwrap()
 }
 
-type NewFn = extern "C" fn() -> *mut GufoApiInputs;
+type NewFn = extern "C" fn(usize) -> *mut GufoApiInputs;
 
 #[test]
 fn a_device_lost_during_a_request_replaces_its_answer() {

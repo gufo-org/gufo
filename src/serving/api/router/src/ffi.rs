@@ -164,7 +164,7 @@ pub struct GufoApiModelRunner {
     pub service: *const GufoEmbedService,
     pub context: *mut c_void,
     pub backend: GufoHttpSliceView,
-    pub inputs_new: Option<unsafe extern "C" fn() -> *mut GufoApiInputs>,
+    pub inputs_new: Option<unsafe extern "C" fn(expected: usize) -> *mut GufoApiInputs>,
     pub inputs_free: Option<unsafe extern "C" fn(inputs: *mut GufoApiInputs)>,
     pub add_input: Option<unsafe extern "C" fn(inputs: *mut GufoApiInputs) -> c_int>,
     pub add_part: Option<

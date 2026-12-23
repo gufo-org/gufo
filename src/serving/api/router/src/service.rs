@@ -236,9 +236,10 @@ impl<'a> Model<'a> {
         bytes(&self.runner.backend)
     }
 
-    pub fn inputs(self) -> Result<Inputs<'a>, Raised> {
+    /// A list with room for `expected` inputs; it takes more.
+    pub fn inputs(self, expected: usize) -> Result<Inputs<'a>, Raised> {
         // SAFETY: see the impl.
-        match self.runner.inputs_new.map(|new| unsafe { new() }) {
+        match self.runner.inputs_new.map(|new| unsafe { new(expected) }) {
             Some(handle) if !handle.is_null() => {
                 Ok(Inputs { runner: self.runner, handle, count: 0, parts: Parts::default() })
             }

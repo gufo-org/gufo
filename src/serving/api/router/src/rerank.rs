@@ -111,12 +111,12 @@ fn results(
 fn score(model: Model<'_>, call: &Call<'_>) -> Result<Answer, Stop> {
     let root = parse(call.body)?;
     let request = read(&root, |name| model.service.names().serves(name.as_bytes()))?;
-    let mut inputs = model.inputs()?;
+    let documents = request.documents.len();
+    let mut inputs = model.inputs(documents + 1)?;
     add(&mut inputs, &request.query)?;
     for document in &request.documents {
         add(&mut inputs, document)?;
     }
-    let documents = request.documents.len();
     let ran = model.rerank(&mut inputs, request.instruction, request.truncate, call.cancel)?;
     let scored = match ran {
         Ok(scored) => scored,

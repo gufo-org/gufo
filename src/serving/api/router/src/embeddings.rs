@@ -142,7 +142,7 @@ fn embed(host: &Host, model: Model<'_>, call: &Call<'_>) -> Result<Answer, Raise
     let mut options = host.embedding_defaults();
     options.native = u8::from(call.path != "/v1/embeddings");
     let prompt = &model.service.prompts().default_name;
-    let mut decoder = Decoder { model, inputs: model.inputs()?, raised: None };
+    let mut decoder = Decoder { model, inputs: model.inputs(0)?, raised: None };
     let decoded = decode(call.body, prompt, options, &mut decoder);
     if let Some(raised) = decoder.raised {
         return Err(raised);

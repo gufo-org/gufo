@@ -2,7 +2,6 @@
 
 #include <functional>
 #include <memory>
-#include <new>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -111,8 +110,14 @@ GufoApiModelRunner CommonRunner(const Service& service) {
   host.service = service.service();
   host.context = service.runner();
   host.backend = Slice(service.backend_name());
-  host.inputs_new = []() noexcept -> GufoApiInputs* {
-    return new (std::nothrow) GufoApiInputs;
+  host.inputs_new = [](std::size_t expected) noexcept -> GufoApiInputs* {
+    try {
+      auto inputs = std::make_unique<GufoApiInputs>();
+      inputs->items.reserve(expected);
+      return inputs.release();
+    } catch (...) {
+      return nullptr;
+    }
   };
   host.inputs_free = [](GufoApiInputs* inputs) noexcept { delete inputs; };
   host.add_input = [](GufoApiInputs* inputs) noexcept -> int {
