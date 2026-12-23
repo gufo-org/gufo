@@ -1331,6 +1331,7 @@
         ".github/workflows/release-summary.yml",
         ".github/workflows/review-guide.yml",
         ".github/workflows/review-guide-comment.yml",
+        ".github/workflows/sanitizer.yml",
         ".github/workflows/warm-caches.yml",
         ".github/workflows/windows-build.yml",
         ".github/workflows/windows-release.yml"

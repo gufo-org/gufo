@@ -212,7 +212,7 @@ int loom_text_embed_output_feed(loom_text_embed_request_t* r, const char* text,
   const std::string_view kMarker = fake::state().call_marker;
   if (!fake::state().withhold_calls) {
     *out_size = std::min(n, capacity);
-    std::memcpy(out, text, *out_size);
+    std::copy_n(text, *out_size, out);
     return 0;
   }
   r->response.append(text, n);

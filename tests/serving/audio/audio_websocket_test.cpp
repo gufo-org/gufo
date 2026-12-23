@@ -298,10 +298,33 @@ private:
   std::string last_;
 };
 
+// Routes a test adds get a reference to the server's text backend, so those
+// servers need one, though the routes never use it.
+class UnusedBackend final : public TextGenerationBackend {
+public:
+  using TextGenerationBackend::chat;
+  using TextGenerationBackend::complete;
+  std::string model_id() const override { return "unused"; }
+  bool ready() const override { return false; }
+  Result complete(std::string_view, std::size_t,
+                  const gufo::sampling::SamplingConfig&,
+                  const CancellationCheck&, const TokenCallback&,
+                  std::string_view, const std::vector<std::string>&, bool, bool,
+                  bool) override {
+    std::abort();
+  }
+  Result chat(const ChatRequest&, std::size_t,
+              const gufo::sampling::SamplingConfig&, const CancellationCheck&,
+              const TokenCallback&) override {
+    std::abort();
+  }
+  std::size_t count_tokens(std::string_view) const override { std::abort(); }
+};
+
 // A client that only listens to streamed output stays connected while the
 // server sends binary frames.
 void ListeningClientIsNotIdle() {
-  HttpServer server("127.0.0.1", 0, nullptr);
+  HttpServer server("127.0.0.1", 0, std::make_shared<UnusedBackend>());
   server.add("GET", "/ws-stream", [](const HttpRequest& req, auto&) {
     return UpgradeWebSocket(req, [](WebSocket& socket) {
       for (int i = 0; i < 10; ++i) {
@@ -330,8 +353,8 @@ void ListeningClientIsNotIdle() {
 // An upgraded session keeps its connection slot until it ends, so open
 // WebSockets count toward the connection limit like any request in progress.
 void WebSocketHoldsConnectionSlot() {
-  HttpServer server("127.0.0.1", 0, nullptr, nullptr, nullptr, nullptr,
-                    {.max_connections = 1});
+  HttpServer server("127.0.0.1", 0, std::make_shared<UnusedBackend>(), nullptr,
+                    nullptr, nullptr, {.max_connections = 1});
   server.add("GET", "/ws-echo", [](const HttpRequest& req, auto&) {
     return UpgradeWebSocket(req, [](WebSocket& socket) {
       std::string text;

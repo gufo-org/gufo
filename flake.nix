@@ -550,8 +550,12 @@
 
           # As mkRustCheck: compileOnly builds both trees with the check's
           # compiler, flags and paths, so its ccache entries are the check's.
-          mkTestCheck = { compileOnly ? false }: pkgsSys.runCommand
-            (if compileOnly then "check-tests-compile" else "check-tests") {
+          # sanitizer: the cpu-sanitizer preset's build and the same tests,
+          # which .github/workflows/sanitizer.yml runs every night. Line tables
+          # alone (-g1) serve its reports and keep the build tree at 11 GB, of
+          # the 14 GB a hosted machine guarantees; full debug info takes 12.6 GB.
+          mkTestCheck = { compileOnly ? false, sanitizer ? false }: pkgsSys.runCommand
+            (if sanitizer then "check-tests-sanitizer" else if compileOnly then "check-tests-compile" else "check-tests") {
             nativeBuildInputs = [
               pkgsSys.stdenv.cc
               pkgsSys.ccache
@@ -609,23 +613,29 @@
             fi
 
             mkdir -p build && cd build
-            cmake "$src" -GNinja $ccache_launcher -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_TESTING=ON -DENGINE_ENABLE_HIP=OFF
+            cmake "$src" -GNinja $ccache_launcher ${
+              if sanitizer then "-DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG=-g1 -DGUFO_ENABLE_SANITIZERS=ON" else "-DCMAKE_BUILD_TYPE=RelWithDebInfo"
+            } -DBUILD_TESTING=ON -DENGINE_ENABLE_HIP=OFF
             cmake --build . --parallel "$NIX_BUILD_CORES"
+          '' + pkgsSys.lib.optionalString sanitizer ''
+            # UBSan only prints by default; a finding must fail its test.
+            export ASAN_OPTIONS=detect_stack_use_after_return=1
+            export UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
           '' + pkgsSys.lib.optionalString (!compileOnly) ''
             test_jobs="$NIX_BUILD_CORES"
             if [[ "$test_jobs" -eq 0 || "$test_jobs" -gt 4 ]]; then test_jobs=4; fi
             # benchmarks_test reads every model's results under docs/, which
             # this source leaves out so that doc edits do not rebuild the tests;
             # checks.benchmarks runs it on those files.
-            ctest --output-on-failure --parallel "$test_jobs" --timeout 120 \
+            ctest --output-on-failure --parallel "$test_jobs" --timeout ${if sanitizer then "900" else "120"} \
               --label-exclude h3-qualification --exclude-regex '^(serving_bench_test|benchmarks_test)$'
 
             # Build the real CPU lock-mode executable, using the same source
             # and toolchain. This does not replace shipped HIP qualification.
-          '' + ''
+          '' + pkgsSys.lib.optionalString (!sanitizer) ''
             cmake "$src" -B ../lock-build -GNinja $ccache_launcher -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_TESTING=OFF -DENGINE_ENABLE_HIP=OFF -DGUFO_EXTENSIONS_FROM_LOCK=ON
             cmake --build ../lock-build --target gufo --parallel "$NIX_BUILD_CORES"
-          '' + pkgsSys.lib.optionalString (!compileOnly) ''
+          '' + pkgsSys.lib.optionalString (!compileOnly && !sanitizer) ''
             ../lock-build/gufo diagnose --section extensions --json
             ../lock-build/gufo --version | grep -Fx 'Extension selection: lock'
           '' + ''
@@ -816,6 +826,8 @@
           # Compiler-cache warmers, outside `nix flake check`; see packages.
           rust-compile = mkRustCheck { compileOnly = true; };
           tests-compile = mkTestCheck { compileOnly = true; };
+          # Nightly, outside `nix flake check`; see packages.
+          tests-sanitizer = mkTestCheck { sanitizer = true; };
           model-sync =
             assert import ./.devops/nix/model-sync-tests.nix {
               pkgs = pkgsSys;
@@ -892,7 +904,7 @@
       checks = forAllSystems (system:
         builtins.removeAttrs allChecks.${system} [
           "h3-manifest" "h3-quality" "h3-ml-quality" "static-analysis"
-          "rust-compile" "tests-compile"
+          "rust-compile" "tests-compile" "tests-sanitizer"
         ]);
 
       packages = forAllSystems (
@@ -909,6 +921,8 @@
           # to Cachix: no workflow that pushes builds them.
           check-rust-compile = allChecks.${system}.rust-compile;
           check-tests-compile = allChecks.${system}.tests-compile;
+          # check-tests with AddressSanitizer and UndefinedBehaviorSanitizer.
+          check-tests-sanitizer = allChecks.${system}.tests-sanitizer;
           # Official artifacts select this output from a tagged source. The
           # default package remains visibly developmental on moving branches.
           release = base.override { inherit releaseVersion; extensionsFromLock = true; };

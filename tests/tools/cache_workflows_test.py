@@ -6,11 +6,13 @@ that a workflow edit does not rebuild every test. checks.yml runs this file with
 the source-tree gates, and `nix flake check` as `cache-workflows`.
 """
 
+import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -73,6 +75,43 @@ class WorkflowTest(unittest.TestCase):
 
     def test_caps_agree(self):
         self.assertIn(f"OTHERS_BYTES: '{main_caches.OTHERS_CAP}'", self.text["caches.yml"])
+
+
+class SanitizerReportTest(unittest.TestCase):
+    """A failed night opens one issue; only that job may write, and only issues."""
+
+    def setUp(self):
+        text = (ROOT / ".github/workflows/sanitizer.yml").read_text(encoding="utf-8")
+        self.head, jobs = text.split("\njobs:\n")
+        self.suite, self.report = jobs.split("\n  report:\n")
+
+    def test_only_the_report_may_write_and_only_issues(self):
+        self.assertIn("\npermissions: {}\n", self.head)
+        for job, allowed in ((self.suite, "contents: read"), (self.report, "issues: write")):
+            self.assertEqual(re.findall(r"(?m)^    permissions:\n((?:      .*\n)+)", job), [f"      {allowed}\n"])
+        self.assertNotIn("uses:", self.report)
+
+    def test_it_reports_failed_scheduled_runs_only(self):
+        self.assertIn("\n    if: failure() && needs.cpu-suite.result == 'failure' && github.event_name == 'schedule'\n",
+                      self.report)
+        # A step's time limit fails the job; the job's own would cancel it.
+        job, step = (int(re.search(rf"(?m)^{indent}timeout-minutes: (\d+)", self.suite)[1]) for indent in ("    ", "        "))
+        self.assertLess(step, job)
+
+    def test_the_script_uses_no_expressions_and_one_issue(self):
+        script = self.report.split("        run: |\n")[1]
+        self.assertNotIn("${{", script)
+        for open_issue, expected in (("", "repos/o/r/issues -f title="), ("7", "repos/o/r/issues/7/comments -f body=")):
+            with tempfile.TemporaryDirectory() as tmp:
+                gh = Path(tmp) / "gh"
+                gh.write_text(f'#!/bin/sh\ncase "$*" in *"--method GET"*) echo "{open_issue}";; *) echo "$*" >> "{tmp}/calls";; esac\n')
+                gh.chmod(0o755)
+                subprocess.run(["bash", "-e", "-c", textwrap.dedent(script)], check=True, env={
+                    **os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "REPOSITORY": "o/r", "RUN_URL": "https://run"})
+                calls = (Path(tmp) / "calls").read_text().splitlines()
+            self.assertEqual(len(calls), 1)
+            self.assertIn(expected, calls[0])
+            self.assertIn("https://run", calls[0])
 
 
 class ReleasePackagingTest(unittest.TestCase):
