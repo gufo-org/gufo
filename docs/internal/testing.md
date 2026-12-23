@@ -500,6 +500,18 @@ stale entries; it never raises a cap.
 python3 tools/ci/check-source-layout.py
 ```
 
+## Devlab rule check
+
+`tools/ci/check-devlab-rules.py` (CTest `check_devlab_rules_test`) fails when a
+tracked file matches no rule in `tests/functional/devlab.json`, when a file that
+selects an LLM matches none in `impact.json`, or when a pattern matches no file.
+A file without a rule makes every pull request that touches it run every model.
+See [path rules](../../tests/functional/README.md#path-rules) for choosing one.
+
+```sh
+python3 tools/ci/check-devlab-rules.py
+```
+
 ## Boundary and link-graph gates
 
 Two repository gates describe which layer may reach which; both are

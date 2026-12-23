@@ -44,6 +44,13 @@ add_test(NAME review_risk_test
   WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
 set_tests_properties(review_risk_test PROPERTIES
   LABELS "cpu;repository" TIMEOUT 60)
+# Every tracked file has a Devlab rule (tests/functional/devlab.json).
+add_test(NAME check_devlab_rules_test
+  COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/check_devlab_rules_test.py
+  WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
+set_tests_properties(check_devlab_rules_test PROPERTIES
+  LABELS "cpu;repository" TIMEOUT 60)
 add_test(NAME extension_isolation_report
   COMMAND ${Python3_EXECUTABLE}
     ${PROJECT_SOURCE_DIR}/tools/ci/check-extension-isolation.py --mode report
