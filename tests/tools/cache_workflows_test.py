@@ -45,6 +45,11 @@ class WorkflowTest(unittest.TestCase):
                     self.assertRegex(step, r"steps\.[a-z-]*room\.outputs\.save == 'true'", name)
         self.assertGreater(saves, 8)
 
+    def test_prunes_of_main_use_its_current_caps(self):
+        """An older run of main would delete a cache its own CAPS lacks."""
+        checkout = self.text["caches.yml"].split("- name: Check out the prune script")[1].split("- name:")[0]
+        self.assertIn("ref: ${{ github.event_name != 'pull_request' && 'refs/heads/main' || '' }}", checkout)
+
     def test_caps_agree(self):
         self.assertIn(f"OTHERS_BYTES: '{main_caches.OTHERS_CAP}'", self.text["caches.yml"])
 

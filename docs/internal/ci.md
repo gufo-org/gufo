@@ -67,7 +67,9 @@ however many pull requests are open:
   the Nix actions come to 9.1 GB. IRON has only one copy in that sum, since its
   key changes only with its pins; the save then needs 0.65 GB more, 9.7 GB.
 - The prune deletes any other `gufo-*` entry of `main` above 25 MB, such as a
-  retired cache: give a new cache a cap first.
+  retired cache: give a new cache a cap first. Except in a pull request's own
+  runs, `caches.yml` uses `main`'s current scripts, so an older run that is still
+  finishing does not delete a cache added since.
 - Every save first runs `tools/ci/main_caches.py room`, which refuses a third
   copy, and any save while the copies `main` may still add would not fit. The
   bound is constant, so `main` can always refresh again after the next prune. If

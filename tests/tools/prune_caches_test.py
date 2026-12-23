@@ -167,7 +167,8 @@ class SelectionTest(unittest.TestCase):
         main = "refs/heads/main"
         rows = [entry(1, main, "gufo-therock-v2-sdk.tar.gz", 1550), entry(2, main, "gufo-rust-v1-a-12345678-1", 400),
                 entry(3, main, "gufo-npu-output-windows-v1-a", 1), entry(4, main, "determinatesystem-nix", 80),
-                entry(5, main, "gufo-new-v1-a", 100, hours_ago=0.1)]
+                entry(5, main, "gufo-new-v1-a", 100, hours_ago=0.1),
+                entry(6, "refs/heads/topic", "gufo-new-v1-a", 100)]
         for env in ({"MODE": "caller", "CALLER_REF": main}, {"MODE": "schedule"}):
             stub = StubGh(rows)
             code, _ = run_main(api(stub)[0], BUDGET_BYTES=str(10**10), **env)

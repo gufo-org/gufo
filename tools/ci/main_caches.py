@@ -38,7 +38,8 @@ LIMIT = 10 * GB
 # What refs other than main may hold together; prune_caches.py enforces it too.
 OTHERS_CAP = GB // 2
 # The largest entry they may save. Many jobs can ask at once, before any of
-# their saves shows; the budget's slack covers 20 of these.
+# their saves shows; the budget's slack covers 10 of these even while main
+# holds two copies of IRON.
 OTHERS_ENTRY = 25 * 10**6
 COPIES = 2
 # IRON's key is its pins, so main saves it only when they change. Its second
