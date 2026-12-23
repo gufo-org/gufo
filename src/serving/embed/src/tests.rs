@@ -304,7 +304,8 @@ impl LaunchHost for Server {
     fn load_started(&self, kind: &str, artifact: &[u8]) {
         self.say(format!("started {kind} {}", text(artifact)));
     }
-    fn load_completed(&self, details: &[u8]) {
+    fn load_completed(&self, details: &[u8], gpu_loaded: bool) {
+        assert!(gpu_loaded);
         self.say(format!("completed {}", text(details)));
     }
     fn open_runner(&self, _: &[u8]) -> Result<Vec<u8>, OpenFailure> {

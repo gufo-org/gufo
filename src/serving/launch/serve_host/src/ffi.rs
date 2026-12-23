@@ -42,7 +42,9 @@ pub struct GufoServeHost {
             write_ctx: *mut c_void,
         ) -> GufoServeOpen,
     >,
-    pub load_completed: Option<unsafe extern "C" fn(context: *mut c_void, details: GufoServeBytes)>,
+    pub load_completed: Option<
+        unsafe extern "C" fn(context: *mut c_void, details: GufoServeBytes, gpu_loaded: bool),
+    >,
 }
 
 type AskFn = unsafe extern "C" fn(*mut c_void) -> bool;
@@ -57,7 +59,7 @@ pub struct HostRef {
     print_error: TellFn,
     load_started: unsafe extern "C" fn(*mut c_void, GufoServeBytes, GufoServeBytes),
     open_runner: OpenFn,
-    load_completed: TellFn,
+    load_completed: unsafe extern "C" fn(*mut c_void, GufoServeBytes, bool),
 }
 
 impl HostRef {
@@ -131,9 +133,9 @@ impl LaunchHost for HostRef {
         }
     }
 
-    fn load_completed(&self, details: &[u8]) {
+    fn load_completed(&self, details: &[u8], gpu_loaded: bool) {
         // SAFETY: as above, with a range that outlives the call.
-        unsafe { (self.load_completed)(self.context, GufoServeBytes::new(details)) }
+        unsafe { (self.load_completed)(self.context, GufoServeBytes::new(details), gpu_loaded) }
     }
 }
 

@@ -85,7 +85,8 @@ impl LaunchHost for Server {
         self.say("open".to_owned());
         self.runner.clone().map_or(Ok(b"runner".to_vec()), Err)
     }
-    fn load_completed(&self, details: &[u8]) {
+    fn load_completed(&self, details: &[u8], gpu_loaded: bool) {
+        assert!(gpu_loaded);
         self.say(format!("completed {}", text(details)));
     }
 }

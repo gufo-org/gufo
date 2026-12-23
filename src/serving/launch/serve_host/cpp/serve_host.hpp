@@ -38,6 +38,10 @@ public:
   /// Valid while this object stays where it is.
   [[nodiscard]] GufoServeHost host();
 
+  /// The parsed provider options, empty when the launcher parsed none. Valid
+  /// until the runner opens, which takes them.
+  [[nodiscard]] const ext::ParsedOptions& provider_options() const;
+
   /// Rethrows the first exception of a callback other than one the launcher
   /// was told about.
   void Rethrow() const { failure.Rethrow(); }
