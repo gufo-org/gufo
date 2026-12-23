@@ -205,7 +205,11 @@ impl Metrics {
                     (audio, parts.audio),
                     (video, parts.video),
                 ] {
-                    cell.value.add_u64(count as u64);
+                    // Overlapping requests share the counters: write only
+                    // those that move.
+                    if count != 0 {
+                        cell.value.add_u64(count as u64);
+                    }
                 }
             }
             Received::Documents(cell) => cell.value.add_u64(inputs as u64),
