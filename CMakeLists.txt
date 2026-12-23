@@ -1524,6 +1524,15 @@ endfunction()
     set_tests_properties(video_jobs_scenario_test PROPERTIES
       LABELS "cpu;server;video;minimax-h3;queue;cancellation;correctness")
 
+    # Its video server needs the MiniMax H3 provider.
+    gufo_add_test(http_replies_test
+      SOURCES tests/serving/api/http_replies_test.cpp
+      LIBS gufo_http ${gufo_minimax_h3_test_libraries}
+      LABELS cpu server http correctness
+      TIMEOUT 60)
+    target_compile_definitions(http_replies_test PRIVATE
+      GUFO_HTTP_REPLIES="${PROJECT_SOURCE_DIR}/tests/serving/api/http_replies.golden")
+
     add_executable(video_api_test
       tests/serving/api/video_api_test.cpp
       src/serving/api/video_api.cpp
