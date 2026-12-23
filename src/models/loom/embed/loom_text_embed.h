@@ -81,14 +81,18 @@ void loom_text_embed_request_free(loom_text_embed_request_t* request);
 
 // Images of a prepared request (image_url parts in the body). media returns
 // the input ranges [offset, offset + count) that each image's projected
-// features replace, in order, and their number. project runs the package's
-// image component on them; prefill_request then consumes request input
+// features replace, in order, and their number. project_from runs the
+// package's image component on those that end after the first `consumed`
+// tokens, which the row already holds; it does nothing while their features
+// are at hand. prefill_request then consumes request input
 // [offset, offset + count) on a row, features included, selecting the next
-// token when select is nonzero.
+// token when select is nonzero. The package may consume fewer tokens: the
+// row's position tells how many, and the caller submits the rest again.
 size_t loom_text_embed_request_media(const loom_text_embed_request_t* request,
                                      uint32_t* offsets, uint32_t* counts,
                                      size_t capacity);
-int loom_text_embed_request_project(loom_text_embed_request_t* request);
+int loom_text_embed_project_from(loom_text_embed_request_t* request,
+                                 size_t consumed);
 int loom_text_embed_row_prefill_request(loom_text_embed_t* embed, uint32_t row,
                                         loom_text_embed_request_t* request,
                                         size_t offset, size_t count,

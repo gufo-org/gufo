@@ -603,7 +603,7 @@ public:
   // conversation tokenizes all of it under the model mutex.
   [[nodiscard]] std::optional<ext::TextPreparedPrompt> PrepareWith(
       const ext::ChatRequest& request, bool next_turn) const {
-    std::string body = ChatBody(model_->info().model_id, request);
+    std::string body = Body(request);
     const auto key = BodyKey(body);
     std::unique_lock lock(model_->mutex());
     std::vector<std::int32_t> tokens(model_->info().context_capacity);
@@ -617,7 +617,7 @@ public:
       // A package without this effort level: Gufo's other runners ignore
       // an effort they do not support, so render without it.
       with_effort = false;
-      body = ChatBody(model_->info().model_id, request, false);
+      body = Body(request, false);
       status = loom_text_embed_chat_prepare(model_->embed(), body.data(),
                                             body.size(), tokens.data(),
                                             tokens.size(), &count, &handle);
@@ -710,6 +710,14 @@ public:
     };
   }
 
+  // The body the package's chat program renders for `request`.
+  [[nodiscard]] std::string Body(const ext::ChatRequest& request,
+                                 bool with_effort = true) const {
+    const auto& chat = model_->chat_config();
+    return ChatBody(model_->info().model_id, request, with_effort,
+                    chat ? &*chat : nullptr);
+  }
+
   // How many leading tokens of `tokens` (`count` of them) a render of
   // `request` shares; zero when the package refuses it. `with_effort` is
   // whether the prompt rendered with the request's reasoning effort. Takes
@@ -718,8 +726,7 @@ public:
       const ext::ChatRequest& request, bool with_effort,
       const std::vector<std::int32_t>& tokens, std::size_t count,
       std::unique_lock<FairRecursiveMutex>& lock) const {
-    const std::string body =
-        ChatBody(model_->info().model_id, request, with_effort);
+    const std::string body = Body(request, with_effort);
     std::vector<std::int32_t> other(model_->info().context_capacity);
     std::size_t other_count = 0;
     const bool held = lock.owns_lock();
@@ -797,8 +804,7 @@ public:
       placeholder->messages.emplace_back(ext::ChatRole::kUser, ".");
     }
     const auto& rendered = placeholder ? *placeholder : request;
-    std::optional<bool> opens =
-        RecalledReasoning(BodyKey(ChatBody(model_->info().model_id, rendered)));
+    std::optional<bool> opens = RecalledReasoning(BodyKey(Body(rendered)));
     if (!opens) {
       const auto prepared = PrepareWith(rendered, false);
       const auto* context =
@@ -1075,11 +1081,13 @@ public:
     if (loom.context != nullptr && loom.context->has_images()) {
       // Image prompts run through the request's checked input, whose rows
       // at image positions are projected features.
-      if (!loom.context->projected) {
-        model_->Check(loom_text_embed_request_project(loom.context->request),
-                      "project images");
-        loom.context->projected = true;
-      }
+      // Only the images this row has yet to run are projected: a follow-up
+      // turn finds the earlier ones in its restored rows.
+      const auto& [image, rows] = loom.context->images.back();
+      if (offset < image + rows)
+        model_->Check(
+            loom_text_embed_project_from(loom.context->request, offset),
+            "project images");
       if (loom.slot->deferred >= 0) {
         const std::int32_t token =
             static_cast<std::int32_t>(loom.slot->deferred);
@@ -1091,11 +1099,24 @@ public:
           std::max<std::size_t>(model_->info().prefill_capacity, 1);
       for (std::size_t done = 0; done < now;) {
         const std::size_t chunk = std::min(step, now - done);
+        const std::uint64_t held =
+            loom_text_embed_row_position(embed, loom.row());
+        // Qwen4 35B-A3B takes a span without a selection for a chunk that more
+        // input follows: where it continues a row, the package trims it to a
+        // block boundary on purpose. So those spans select. One that starts a
+        // row runs whole without, and a selection would change its text.
         model_->Run(loom_text_embed_row_prefill_request(
                         embed, loom.row(), loom.context->request, offset + done,
-                        chunk, 0),
+                        chunk, held > 0 ? 1 : 0),
                     "prefill");
-        done += chunk;
+        // Whatever a package leaves out is submitted again.
+        const std::uint64_t consumed =
+            loom_text_embed_row_position(embed, loom.row()) - held;
+        if (consumed == 0 || consumed > chunk)
+          throw std::runtime_error("loom: prefill consumed " +
+                                   std::to_string(consumed) + " of " +
+                                   std::to_string(chunk) + " tokens");
+        done += static_cast<std::size_t>(consumed);
       }
       loom.slot->deferred =
           last ? static_cast<std::int64_t>(prompt.back()) : -1;
@@ -2068,7 +2089,7 @@ private:
         request.messages.emplace_back(ext::ChatRole::kUser, "Thanks.");
       request.reasoning.enabled = true;
       try {
-        const auto body = ChatBody(model_->info().model_id, request);
+        const auto body = Body(request);
         std::lock_guard lock(model_->mutex());
         std::vector<std::int32_t> tokens(model_->info().context_capacity);
         std::size_t count = 0;
@@ -2105,7 +2126,7 @@ private:
         ext::ChatRequest request;
         request.messages.emplace_back(ext::ChatRole::kUser, "Hi.");
         request.reasoning.enabled = on == 1;
-        const auto body = ChatBody(model_->info().model_id, request);
+        const auto body = Body(request);
         std::lock_guard lock(model_->mutex());
         std::vector<std::int32_t> tokens(model_->info().context_capacity);
         std::size_t count = 0;
@@ -2170,7 +2191,7 @@ private:
     request.reasoning.enabled = true;
     std::string body;
     try {
-      body = ChatBody(model_->info().model_id, request);
+      body = Body(request);
     } catch (const std::exception&) {
       return;
     }

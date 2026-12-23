@@ -56,6 +56,10 @@ sessions may be answered differently than alone.
 One Gufo session is one Loom row. Prefill runs in chunks of the package's
 prefill capacity; there is no layered prefill.
 
+Images are projected on the first prefill that needs them, and only those that
+end after the rows a session already holds. A follow-up turn that restores its
+earlier images therefore runs no image work.
+
 A package with a drafter verifies proposals on the device. When a request's
 output repeats an earlier stretch of its context (Gufo's prompt-lookup rules,
 `speculative::PromptLookup`), the runner proposes the copied tokens instead of
@@ -72,6 +76,12 @@ no drafter and reserves no draft state. A package whose programs cannot run that
 way opens with its drafter and decodes without it. An adaptive drafter may
 propose fewer tokens than its depth, so draft statistics count the candidates
 Loom reports for each row, not the depth.
+
+Reasoning effort is translated to the levels a package declares
+(`chat.reasoning_instructions` in `llm_config.json`): a level it lacks becomes
+the next higher one it has, else its highest. A package with `"thinking":
+"always"`, such as NemoChonk Nano, cannot turn thinking off; a request that
+does gets its lowest level, as on Gufo's native engine.
 
 Sampling defaults are the package's own: the `sampling` options of the served
 preset in `model.json`, which Loom itself gives the package's chat program,

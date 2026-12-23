@@ -178,6 +178,9 @@ struct loom_text_embed_request_t {
   loom_serve_text_input_t input;
   bool has_input;
   loom_serve_text_media_request_t* media;
+  // The first input position whose features media still holds: running the
+  // input releases them image by image.
+  size_t media_from;
   // Generated text so far, and whether a reasoning span is open on output.
   iree_string_builder_t response;
   // The body asked for logits ("logits": true).
@@ -868,21 +871,26 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_chat_prepare(
   return 0;
 }
 
+static void loom_text_embed_release_media(loom_text_embed_request_t* request) {
+  if (request->embed->projector) {
+    while (!loom_serve_text_media_projector_cancel(request->embed->projector,
+                                                   request->media)) {
+      bool progress = false;
+      iree_status_ignore(loom_serve_text_media_projector_advance(
+          request->embed->projector, 0, &progress));
+      loom_text_embed_pause(100);
+    }
+  }
+  iree_status_ignore(loom_serve_text_media_request_take_status(request->media));
+  loom_serve_text_media_request_free(request->media);
+  request->media = NULL;
+}
+
 LOOM_TEXT_EMBED_EXPORT void loom_text_embed_request_free(
     loom_text_embed_request_t* request) {
   if (!request) return;
   if (request->media) {
-    if (request->embed->projector) {
-      while (!loom_serve_text_media_projector_cancel(request->embed->projector,
-                                                     request->media)) {
-        bool progress = false;
-        iree_status_ignore(loom_serve_text_media_projector_advance(
-            request->embed->projector, 0, &progress));
-        loom_text_embed_pause(100);
-      }
-    }
-    iree_status_ignore(loom_serve_text_media_request_take_status(request->media));
-    loom_serve_text_media_request_free(request->media);
+    loom_text_embed_release_media(request);
   }
   if (request->has_input) {
     loom_serve_text_input_deinitialize(&request->input,
@@ -2014,10 +2022,15 @@ LOOM_TEXT_EMBED_EXPORT size_t loom_text_embed_request_media(
   return count;
 }
 
-LOOM_TEXT_EMBED_EXPORT int loom_text_embed_request_project(
-    loom_text_embed_request_t* request) {
+LOOM_TEXT_EMBED_EXPORT int loom_text_embed_project_from(
+    loom_text_embed_request_t* request, size_t consumed) {
   loom_text_embed_t* embed = request->embed;
-  if (!request->has_input || request->media) return 0;
+  if (!request->has_input) return 0;
+  if (request->media) {
+    if (consumed >= request->media_from) return 0;
+    // An earlier start than before: its features are gone.
+    loom_text_embed_release_media(request);
+  }
   // Prepare the image component on first use.
   loom_service_finite_model_t* image_model = NULL;
   iree_status_t status = iree_ok_status();
@@ -2053,7 +2066,8 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_request_project(
   while (iree_status_is_ok(status)) {
     status = loom_serve_text_media_request_take_status(request->media);
     if (!iree_status_is_ok(status)) break;
-    if (loom_serve_text_media_request_bind(request->media, &request->input, 0))
+    if (loom_serve_text_media_request_bind(request->media, &request->input,
+                                           consumed))
       break;
     if (!offered) {
       offered = loom_serve_text_media_projector_offer(embed->projector,
@@ -2068,6 +2082,10 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_request_project(
   }
   if (iree_status_is_ok(status)) {
     loom_serve_text_media_request_begin(request->media);
+    request->media_from = consumed;
+  } else if (request->media) {
+    // Nothing usable: the next call starts over.
+    loom_text_embed_release_media(request);
   }
   EMBED_RETURN(embed, status);
 }
@@ -2094,10 +2112,14 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_row_prefill_request(
                    ? loom_serve_text_media_request_input(request->media)
                    : NULL,
   };
+  const uint64_t held = loom_text_embed_row_position(embed, row);
   iree_status_t status =
       loom_serve_text_model_epoch(embed->model, 1, &span);
   if (iree_status_is_ok(status) && request->media) {
-    loom_serve_text_media_request_consume(request->media, offset + count);
+    const size_t end =
+        offset + (size_t)(loom_text_embed_row_position(embed, row) - held);
+    loom_serve_text_media_request_consume(request->media, end);
+    request->media_from = end;
   }
   if (iree_status_is_ok(status) && select) {
     status = loom_text_embed_collect_logits(embed, &row, 1);

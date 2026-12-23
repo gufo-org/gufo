@@ -1447,6 +1447,131 @@ void TestCopyDrafts() {
   fake::reset();
 }
 
+// Reasoning levels a package does not declare become the nearest one it has;
+// a package that always thinks gets its lowest when thinking is turned off.
+void TestPackageReasoning() {
+  std::cerr << "reasoning: levels in the package's terms\n";
+  const std::string always = R"({"thinking":"always","reasoning_instructions":)"
+                             R"({"low":"l","high":"h","max":"m"}})";
+  const std::string toggle =
+      R"({"thinking":"toggle","thinking_off_efforts":["off","minimal"],)"
+      R"("reasoning_instructions":{"low":"l","high":"h","xhigh":"x"}})";
+  // The effort and the thinking switch the chat program is asked for.
+  const auto asked = [](const std::string& chat, ReasoningOptions reasoning) {
+    fake::reset();
+    Fixture f(false, 1, chat);
+    ext::ChatRequest request;
+    request.messages.emplace_back(ext::ChatRole::kUser, "Hi");
+    request.reasoning = reasoning;
+    CHECK(f.runner->PreparePrompt(request).has_value());
+    const auto body = json::parse(fake::state().chat_body);
+    const auto* kwargs = body.find("chat_template_kwargs");
+    return body.member_str("reasoning_effort", "-") +
+           (kwargs == nullptr ? "" : " " + kwargs->dump());
+  };
+  using Effort = ReasoningEffort;
+  const auto effort = [&](const std::string& chat, Effort level) {
+    return asked(chat, {.effort = level});
+  };
+  CHECK(effort(always, Effort::kMinimal) == "low");
+  CHECK(effort(always, Effort::kLow) == "low");
+  CHECK(effort(always, Effort::kMedium) == "high");
+  CHECK(effort(always, Effort::kXHigh) == "max");
+  CHECK(effort(toggle, Effort::kMinimal) == "minimal",
+        "the package's own way to turn thinking off");
+  CHECK(effort(toggle, Effort::kMedium) == "high");
+  CHECK(effort(toggle, Effort::kMax) == "xhigh");
+  const auto off = asked(always, {.enabled = false});
+  CHECK(off == "low", "it always thinks: " + off);
+  const auto switched = asked(toggle, {.enabled = false});
+  CHECK(switched == R"(- {"enable_thinking":false})", switched);
+  // Chat Completions turns thinking on with every effort it is given.
+  const auto on = asked(toggle, {.enabled = true, .effort = Effort::kMedium});
+  CHECK(on == R"(high {"enable_thinking":true})", on);
+  CHECK(asked(always, {}) == "-", "nothing asked, nothing sent");
+  CHECK(effort({}, Effort::kMedium) == "medium", "no declared levels");
+  fake::reset();
+}
+
+// Images are projected on the first prefill that needs them, and not again for
+// a turn whose row already holds them.
+void TestImageProjection() {
+  std::cerr << "images: a row that holds one does not project it again\n";
+  fake::reset();
+  fake::state().script = PeakScript;
+  Fixture f(false, 2);
+  // The byte-level fake has no image rows, and renders the whole body for
+  // this marker: the marker's bytes stand for the rows.
+  const std::string marker = "Q7shared9";
+  std::size_t end = 0;
+  const auto prepare = [&](const std::string& question) {
+    ext::ChatRequest request;
+    ext::ChatMessage user(ext::ChatRole::kUser, marker + question);
+    user.images.push_back(
+        {.bytes = std::make_shared<const std::vector<std::uint8_t>>(
+             std::vector<std::uint8_t>{1, 2, 3})});
+    request.messages = {user};
+    fake::state().media.clear();
+    auto prompt = f.runner->PreparePrompt(request);
+    CHECK(prompt.has_value());
+    const std::string text(prompt->tokens.begin(), prompt->tokens.end());
+    const auto start = text.find(marker);
+    CHECK(start != std::string::npos, text);
+    end = start + marker.size();
+    fake::state().media = {{static_cast<std::uint32_t>(start),
+                            static_cast<std::uint32_t>(marker.size())}};
+    prompt = f.runner->PreparePrompt(request);
+    CHECK(prompt.has_value());
+    return *prompt;
+  };
+  LoomSlot slot(0, f.pool);
+  loom_text_embed_decoder_t* decoder = nullptr;
+  loom_text_embed_decoder_open(f.model->embed(), &decoder);
+  LoomState state(slot, decoder);
+  const auto run = [&](const ext::TextPreparedPrompt& prompt,
+                       std::size_t offset, std::size_t stop) {
+    f.runner->SetPromptContext(state, prompt.context);
+    while (offset < stop)
+      offset += f.runner->Prefill(state, prompt.tokens, offset, stop - offset)
+                    .consumed_tokens;
+  };
+  const auto first = prepare("What is it?");
+  fake::state().projected_from.clear();
+  run(first, 0, end);
+  CHECK(!fake::state().projected_from.empty() &&
+            fake::state().projected_from.front() == 0,
+        "the first prefill projects the image");
+  // Epochs are 64 tokens here: later spans of this prefill continue the row.
+  std::vector<bool> selects(fake::state().request_selects.size(), true);
+  CHECK(!selects.empty());
+  if (!selects.empty())
+    selects.front() = false;
+  CHECK(fake::state().request_selects == selects,
+        "only the span that starts the row runs without a selection");
+  fake::state().projected_from.clear();
+  fake::state().request_selects.clear();
+  const auto next = prepare("How many?");
+  run(next, end, next.tokens.size());
+  CHECK(fake::state().projected_from.empty(), "not for the text after it");
+  selects.assign(fake::state().request_selects.size(), true);
+  CHECK(!selects.empty() && fake::state().request_selects == selects,
+        "a span that continues a row selects, to run whole");
+
+  // An epoch that stops early leaves no token of the prompt out: the row holds
+  // all but the last, which waits for its sampler.
+  fake::state().request_block = 32;
+  const std::string tail = "How many, and which of them is the largest one?";
+  const auto longer = prepare(tail + tail);
+  f.runner->ReconcileComponentState(state, 0);
+  run(longer, 0, end);
+  run(longer, end, longer.tokens.size());
+  CHECK(loom_text_embed_row_position(f.model->embed(), 0) ==
+            longer.tokens.size() - 1,
+        std::to_string(loom_text_embed_row_position(f.model->embed(), 0)) +
+            " of " + std::to_string(longer.tokens.size()));
+  fake::reset();
+}
+
 // The prefix new conversations share: the leading system turns, up to where
 // the first user turn's content starts; none without system turns or tools.
 void TestSharedPrefix() {
@@ -2487,6 +2612,8 @@ int main() {
   TestCopyGate();
   TestCopyDrafts();
   TestSharedPrefix();
+  TestImageProjection();
+  TestPackageReasoning();
   TestRenderAndCount();
   TestFailedModelIsLost();
   TestLogprobs();

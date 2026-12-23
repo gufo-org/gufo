@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace fake {
@@ -52,6 +53,8 @@ struct State {
   std::string reasoning_close{"</think>"};
   // The body of the last request bound to a row: its sampling.
   std::string bound_body;
+  // The body of the last chat render.
+  std::string chat_body;
   // The document a request naming Q7copy9 renders in its prompt.
   std::string copy_text;
   // The output reader withholds tool calls from this marker on, as
@@ -72,6 +75,15 @@ struct State {
   std::function<void()> on_decode;
   // Runs as each chat render starts, under the runner's model lock.
   std::function<void()> on_render;
+  // Input ranges {offset, count} a prepared request reports as images.
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> media;
+  // The consumed positions images were projected from, per request to do so.
+  std::vector<std::size_t> projected_from;
+  // Nonzero: request input that continues a row stops at the last multiple of
+  // this many tokens it reaches, as Qwen4 35B-A3B's epochs do.
+  std::size_t request_block{0};
+  // Whether each span of request input asked for a selection.
+  std::vector<bool> request_selects;
   // Pinning a row succeeds (no capacity otherwise); the pins made.
   bool pinnable{false};
   std::uint32_t pins{0};

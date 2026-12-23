@@ -151,6 +151,7 @@ int loom_text_embed_chat_prepare(loom_text_embed_t* e, const char* body,
                                  loom_text_embed_request_t** out_request) {
   if (fake::state().on_render)
     fake::state().on_render();
+  fake::state().chat_body.assign(body, n);
   const std::string text = Render(std::string(body, n));
   if (tokens) {
     for (size_t i = 0; i < text.size() && i < capacity; ++i)
@@ -171,16 +172,36 @@ void loom_text_embed_request_free(loom_text_embed_request_t* r) {
   delete r;
 }
 size_t loom_text_embed_request_media(const loom_text_embed_request_t*,
-                                     uint32_t*, uint32_t*, size_t) {
+                                     uint32_t* offsets, uint32_t* counts,
+                                     size_t capacity) {
+  const auto& media = fake::state().media;
+  for (size_t i = 0; i < media.size() && i < capacity; ++i) {
+    offsets[i] = media[i].first;
+    counts[i] = media[i].second;
+  }
+  return media.size();
+}
+int loom_text_embed_project_from(loom_text_embed_request_t*, size_t consumed) {
+  fake::state().projected_from.push_back(consumed);
   return 0;
 }
-int loom_text_embed_request_project(loom_text_embed_request_t*) {
-  return 0;
-}
-int loom_text_embed_row_prefill_request(loom_text_embed_t*, uint32_t,
-                                        loom_text_embed_request_t*, size_t,
-                                        size_t, int) {
-  return 2;
+int loom_text_embed_row_prefill_request(loom_text_embed_t* e, uint32_t row,
+                                        loom_text_embed_request_t* r,
+                                        size_t offset, size_t count,
+                                        int select) {
+  fake::state().request_selects.push_back(select != 0);
+  const std::string text = Render(r->body);
+  if (offset + count > text.size())
+    return 2;
+  if (const auto block = fake::state().request_block; block && offset) {
+    const std::size_t end = (offset + count) / block * block;
+    if (end > offset)
+      count = end - offset;
+  }
+  std::vector<int32_t> tokens;
+  for (const char c : text.substr(offset, count))
+    tokens.push_back(static_cast<unsigned char>(c));
+  return loom_text_embed_row_prefill(e, row, tokens.data(), tokens.size());
 }
 // Text passes through. With withhold_calls, as a package's reader: tool
 // syntax from the call marker on is withheld, and so is a tail that may still
