@@ -86,6 +86,7 @@ public:
   // The response wrote a native call marker: from it on, its raw text goes
   // to Gufo's parser instead of the package's output reader.
   bool raw_calls{false};
+  MistralRespell respell;
   // Whether the raw output is inside the model's reasoning markers.
   bool raw_reasoning{false};
 
@@ -217,9 +218,10 @@ struct ScannedFormat {
   std::string_view id;
   std::string_view trigger;
 };
-inline constexpr std::array<ScannedFormat, 2> kScannedFormats{{
+inline constexpr std::array<ScannedFormat, 3> kScannedFormats{{
     {"gemma4", "loom-gemma4", ""},
     {"inkling2", "loom-inkling2", "<|content_invoke_tool_json|>"},
+    {"mistral", "loom-mistral", ""},
 }};
 
 const ScannedFormat* FindScannedFormat(std::string_view call_format) {
@@ -235,6 +237,10 @@ const Syntax& ScannedSyntax(std::size_t index) {
   static const auto syntaxes = [] {
     std::vector<Syntax> all;
     for (const auto& format : kScannedFormats) {
+      if (format.call_format == kMistralFormat) {
+        all.push_back(MistralStreamSyntax());
+        continue;
+      }
       json::Value chat = json::Value::object();
       chat["call_format"] = std::string(format.call_format);
       all.push_back(*NativeDialectOf(chat).tools);
@@ -319,6 +325,9 @@ public:
         // hands it starts there.
         raw_calls_ = scanned_syntax_->open;
         raw_trigger_ = std::string(scanned->trigger);
+        respell_mistral_ = format == kMistralFormat;
+        if (respell_mistral_)
+          raw_calls_ = kMistralCalls;
       }
     }
     close_tokens_ = DiscoverReasoningClose();
@@ -795,6 +804,7 @@ public:
     loom.lookup.Clear();
     loom.lookup.BeginRequest();
     loom.raw_calls = false;
+    loom.respell = {};
     loom.raw_reasoning = loom.reasoning;
     loom.ResetHost();
     model_->Check(loom_text_embed_decoder_reset(loom.decoder), "decoder");
@@ -1856,7 +1866,9 @@ private:
     if (loom.raw_calls) {
       // A stop token's text (a request that ignores EOS) stays out, as the
       // package's reader keeps it out.
-      loom.piece = IsStopToken(static_cast<std::uint32_t>(token)) ? "" : raw;
+      loom.piece = IsStopToken(static_cast<std::uint32_t>(token)) ? ""
+                   : respell_mistral_ ? loom.respell.Feed(raw)
+                                      : raw;
       loom.produced = true;
       return loom.piece;
     }
@@ -1931,8 +1943,13 @@ private:
     }
     // A reader that let the marker through in this token released it already.
     const std::string_view calls = std::string_view(loom.tail).substr(at);
-    if (!std::string_view(loom.piece).ends_with(calls))
-      loom.piece += calls;
+    if (std::string_view(loom.piece).ends_with(calls))
+      loom.piece.resize(loom.piece.size() - calls.size());
+    // Only the control token opens a call: a marker spelled by several
+    // ordinary tokens is prose, and stays as written.
+    const bool control = calls.size() <= size;
+    loom.piece += respell_mistral_ && control ? loom.respell.Feed(calls)
+                                              : std::string(calls);
     loom.emitted = true;
     loom.raw_calls = true;
   }
@@ -2011,6 +2028,10 @@ private:
       return;
     // Raw calls were streamed whole; Gufo's parser reads them.
     if (loom.raw_calls) {
+      // The start of a Mistral header the model never completed is text; one
+      // the token limit cut is dropped, as below.
+      if (eos)
+        step.selections.back().piece += loom.respell.Take();
       loom.flushed = true;
       return;
     }
@@ -2023,8 +2044,13 @@ private:
                                               capacity, size);
         });
     if (parsed && !json.empty()) {
-      tail += scanned_syntax_ ? WriteCalls(*scanned_syntax_, json)
-                              : ToolMarkup(json, qwen_calls_);
+      // A request without calls gets them as text; Mistral's syntax is
+      // respelled for the host's parser only, never for a client.
+      const bool native =
+          scanned_syntax_ && (loom.context->stream_calls ||
+                              !(respell_mistral_ || scanned_syntax_->tagged));
+      tail += native ? WriteCalls(*scanned_syntax_, json)
+                     : ToolMarkup(json, qwen_calls_);
     } else if (!parsed || eos) {
       // The package's reader withheld call syntax its parser rejected or
       // found no call in (a marker spelled in prose, a malformed call): the
@@ -2302,6 +2328,8 @@ private:
   std::string dialect_id_;
   std::string raw_trigger_;
   std::optional<Syntax> scanned_syntax_;
+  // The raw text's control tokens are respelled for the host (MistralRespell).
+  bool respell_mistral_{false};
   std::string think_open_;
   std::string think_end_;
   // Whether the log already said what this load does not enforce (WarnOnce).

@@ -338,6 +338,121 @@ inline ext::ScannedToolArgument Argument(std::string key, json::Value value) {
 
 }  // namespace scan
 
+// Mistral calls, [TOOL_CALLS]NAME[ARGS]{...} or, with an id,
+// [TOOL_CALLS]NAME[CALL_ID]ID[ARGS]{...}, where each bracketed marker is one
+// control token. The host looks for calls only from a '<', so the raw text
+// carries a call's header under other names, and without the id.
+inline constexpr std::string_view kMistralFormat = "mistral";
+inline constexpr std::string_view kMistralCalls = "[TOOL_CALLS]";
+
+inline Syntax MistralStreamSyntax() {
+  return {
+      .open = "<[TOOL_CALLS]>",
+      .name_suffix = "<[ARGS]>",
+      .close = "",
+      .name_delimiters = "<",
+  };
+}
+
+// Respells call headers only. The same control tokens in prose, in a header
+// that never completes or inside an argument's string (a model that writes
+// about its own format) are text, and stay as written.
+class MistralRespell {
+public:
+  // `raw` is the text of whole tokens: a marker that ordinary tokens spell
+  // piece by piece is not one of these, and stays as written.
+  std::string Feed(std::string_view raw) {
+    std::string out;
+    while (!raw.empty()) {
+      if (raw.starts_with(kMistralCalls) && !in_string_) {
+        out += Take();
+        in_ = In::kName;
+        Hold(&raw, kMistralCalls.size());
+        continue;
+      }
+      if (in_ == In::kName && raw.starts_with(kId)) {
+        in_ = In::kId;
+        Hold(&raw, kId.size());
+        continue;
+      }
+      if ((in_ == In::kName || in_ == In::kId) && !name_.empty() &&
+          raw.starts_with(kArgs)) {
+        in_ = In::kOpen;
+        Hold(&raw, kArgs.size());
+        continue;
+      }
+      const char c = raw.front();
+      const bool space = std::isspace(static_cast<unsigned char>(c)) != 0;
+      if (in_ == In::kOpen && c == '{') {
+        out += "<[TOOL_CALLS]>" + name_ + "<[ARGS]>";
+        held_.clear();
+        name_.clear();
+        in_ = In::kArguments;
+      }
+      if (in_ == In::kText || in_ == In::kArguments) {
+        if (in_ == In::kArguments)
+          Track(c);
+        out += c;
+        raw.remove_prefix(1);
+        continue;
+      }
+      Hold(&raw, 1);
+      if (in_ == In::kName)
+        name_ += c;
+      // Not a header: a name or an id holds no space and ends soon, and only
+      // the arguments' brace follows [ARGS].
+      if (in_ == In::kOpen ? !space
+                           : space || c == '<' || held_.size() > kMaxHeader)
+        out += Take();
+    }
+    return out;
+  }
+
+  // The start of a header, as written, when the text ends inside it.
+  std::string Take() {
+    in_ = In::kText;
+    depth_ = 0;
+    name_.clear();
+    return std::exchange(held_, {});
+  }
+
+private:
+  enum class In { kText, kName, kId, kOpen, kArguments };
+  static constexpr std::string_view kArgs = "[ARGS]";
+  static constexpr std::string_view kId = "[CALL_ID]";
+  static constexpr std::size_t kMaxHeader = 512;
+
+  void Hold(std::string_view* raw, std::size_t size) {
+    held_ += raw->substr(0, size);
+    raw->remove_prefix(size);
+  }
+
+  // Follows the arguments' JSON to the brace that closes them.
+  void Track(char c) {
+    if (in_string_) {
+      if (escaped_)
+        escaped_ = false;
+      else if (c == '\\')
+        escaped_ = true;
+      else if (c == '"')
+        in_string_ = false;
+    } else if (c == '"') {
+      in_string_ = true;
+    } else if (c == '{' || c == '[') {
+      ++depth_;
+    } else if ((c == '}' || c == ']') && --depth_ == 0) {
+      in_ = In::kText;
+    }
+  }
+
+  In in_{In::kText};
+  std::string held_;
+  std::string name_;
+  std::size_t depth_{0};
+  bool in_string_{false};
+  bool escaped_{false};
+};
+
 // Reads every call of `syntax` (JSON-shaped arguments) in `text`, which starts
 // at the first of `markers`: the host's ToolDialect::scan_tool_calls
 // contract. Text between calls is content; a call that is not well formed is

@@ -2198,6 +2198,145 @@ void TestScannedInkling2() {
   fake::reset();
 }
 
+// Mistral calls stream as the model writes them, under marker names the host
+// looks for. Only the control tokens open one; a call's id is left out.
+void TestMistralCalls() {
+  std::cerr << "mistral: native calls stream through the registered dialect\n";
+  CHECK(kScannedFormats[2].call_format == "mistral");
+  const auto scripted = [](int base, std::string plan) {
+    return [base, plan](int last, int position, float* out) {
+      PeakScript(last, position, out);
+      const int index = position - base;
+      if (index < 0)
+        return;
+      for (int v = 0; v < fake::kBytes; ++v)
+        out[v] = -20.0F;
+      out[index < static_cast<int>(plan.size())
+              ? static_cast<unsigned char>(plan[index])
+              : fake::kEos] = 5.0F;
+    };
+  };
+  const auto run = [&](const std::string& plan) {
+    fake::reset();
+    fake::state().withhold_calls = true;
+    fake::state().call_marker = "[TOOL_CALLS]";
+    fake::state().controls = {
+        {1, "[TOOL_CALLS]"}, {2, "[ARGS]"}, {3, "[CALL_ID]"}};
+    Fixture f(false, 2,
+              R"({"call_format":"mistral","call_marker":"[TOOL_CALLS]",)"
+              R"("think_open":"[THINK]","think_end":"[/THINK]"})");
+    CHECK(f.runner->ToolDialectId() == "loom-mistral",
+          "Mistral packages parse their own dialect");
+    ext::ChatRequest request = Fixture::DefaultRequest();
+    request.tools.push_back(
+        {.name = "get_weather", .parameters_json = R"({"type":"object"})"});
+    const auto prompt = f.runner->PreparePrompt(request);
+    CHECK(prompt.has_value());
+    fake::state().script =
+        scripted(static_cast<int>(prompt->tokens.size()), plan);
+    return f.Generate(0, {}, 400, request);
+  };
+  const std::string paris = R"({"city": "Paris", "note": "[ARGS] <b>"})";
+  const std::string rome = R"({"city": "Rome"})";
+  const auto calls = run("ok \1get_weather\2" + paris +
+                         "\1get_weather\3"
+                         "ab12\2" +
+                         rome);
+  CHECK(calls.text == "ok <[TOOL_CALLS]>get_weather<[ARGS]>" + paris +
+                          "<[TOOL_CALLS]>get_weather<[ARGS]>" + rome,
+        calls.text);
+  std::size_t city = 0;
+  for (std::string streamed; city < calls.pieces.size(); ++city) {
+    streamed += calls.pieces[city];
+    if (streamed.find("Paris") != std::string::npos)
+      break;
+  }
+  CHECK(city + 10 < calls.pieces.size(),
+        "arguments stream before the calls end");
+  const Syntax syntax = MistralStreamSyntax();
+  const std::string_view marker = syntax.open;
+  std::vector<ext::ScannedToolCall> parsed;
+  std::vector<std::pair<std::size_t, std::size_t>> spans;
+  ScanCalls(syntax, calls.text, {&marker, 1}, &parsed, &spans, false);
+  CHECK(parsed.size() == 2 && parsed[0].name == "get_weather" &&
+            parsed[0].arguments.size() == 2 &&
+            parsed[0].arguments[1].value == "[ARGS] <b>" &&
+            parsed[1].name == "get_weather" && parsed[1].complete,
+        "the host reads both calls");
+
+  const std::string prose = "It writes [TOOL_CALLS] and [ARGS]. ";
+  const auto spelled = run(prose + "\1get_weather\2" + rome);
+  CHECK(spelled.text == prose + "<[TOOL_CALLS]>get_weather<[ARGS]>" + rome,
+        "a spelled marker stays prose: " + spelled.text);
+
+  // Control tokens that open no call stay as written: in a string argument
+  // (a model that writes about its own format), in prose and in a header that
+  // never completes, whose id must not swallow the next call.
+  const std::string call = "<[TOOL_CALLS]>get_weather<[ARGS]>";
+  const auto quoted = run(
+      "\1get_weather\2{\"city\": \"\1f\3x\2{ \\\" }\"}\1get_weather\2" + rome);
+  CHECK(quoted.text ==
+            call + R"({"city": "[TOOL_CALLS]f[CALL_ID]x[ARGS]{ \" }"})" + call +
+                rome,
+        quoted.text);
+  const auto cut_header = run("\1f\3ab12\1get_weather\2" + rome);
+  CHECK(cut_header.text == "[TOOL_CALLS]f[CALL_ID]ab12" + call + rome,
+        cut_header.text);
+  const auto named = run("\1 opens a call, \2 its arguments, \1f\2.");
+  CHECK(named.text ==
+            "[TOOL_CALLS] opens a call, [ARGS] its arguments, "
+            "[TOOL_CALLS]f[ARGS].",
+        named.text);
+  CHECK(run("Write \1").text == "Write [TOOL_CALLS]",
+        "a header the response ends in is text");
+
+  // Without calls to parse the client never sees the respelled markers.
+  MistralRespell respell;
+  std::string fed;
+  for (const std::string_view token :
+       {"[TOOL_CALLS]", "f", "[ARGS]", "{\"a\"", ":[1,", "{}]}", " [ARGS]"})
+    fed += respell.Feed(token);
+  CHECK(fed == "<[TOOL_CALLS]>f<[ARGS]>{\"a\":[1,{}]} [ARGS]", fed);
+  fake::reset();
+}
+
+// tool_choice "none": a call the model writes anyway is text, spelled as the
+// host's JSON dialect does and never with the parser's own marker names.
+void TestUnaskedMistralCall() {
+  std::cerr << "mistral: an unasked call is plain text\n";
+  fake::reset();
+  fake::state().withhold_calls = true;
+  fake::state().call_marker = "[TOOL_CALLS]";
+  fake::state().tools_json =
+      R"([{"function":{"name":"f","arguments":"{\"a\":1}"}}])";
+  Fixture f(false, 2,
+            R"({"call_format":"mistral","call_marker":"[TOOL_CALLS]"})");
+  ext::ChatRequest request = Fixture::DefaultRequest();
+  request.tools.push_back(
+      {.name = "f", .parameters_json = R"({"type":"object"})"});
+  request.tool_choice = ext::ChatRequest::ToolChoice::kNone;
+  const auto prompt = f.runner->PreparePrompt(request);
+  CHECK(prompt.has_value());
+  const std::string plan = "[TOOL_CALLS]f[ARGS]{\"a\":1}";
+  fake::state().script = [base = static_cast<int>(prompt->tokens.size()), plan](
+                             int last, int position, float* out) {
+    PeakScript(last, position, out);
+    const int index = position - base;
+    if (index < 0)
+      return;
+    for (int v = 0; v < fake::kBytes; ++v)
+      out[v] = -20.0F;
+    out[index < static_cast<int>(plan.size())
+            ? static_cast<unsigned char>(plan[index])
+            : fake::kEos] = 5.0F;
+  };
+  const auto text = f.Generate(0, {}, 100, request).text;
+  CHECK(text.find(R"("arguments":{"a":1})") != std::string::npos &&
+            text.find("<[") == std::string::npos,
+        text);
+  fake::reset();
+}
+
 // Under pool pressure the least recently used checkpoint goes first: a
 // prefix every request restores outlives ones captured after it.
 void TestCheckpointRelease() {
@@ -2779,6 +2918,8 @@ int main() {
   TestSamplingDefaults();
   TestInstructionMessage();
   TestSamplingBody();
+  TestMistralCalls();
+  TestUnaskedMistralCall();
   TestCheckpointRelease();
   TestScannedGemma4();
   TestScannedInkling2();
