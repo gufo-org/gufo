@@ -363,6 +363,10 @@ default sampling with DFlash2 now copies like a greedy one: 109.91 → 198.66,
 159.60 → 197.33 and 108.29 → 195.51 tok/s in the first three rows (one request
 each).
 
+Four users share a queue of 48 requests with DFlash2 (average of two alternating
+rounds, total tok/s): 103.6 → 110.3 at the default sampling (+6.5%) and 112.4 →
+113.4 greedy (+0.9%).
+
 ## Loading time
 
 C1, context capacity 262144. Cold target/drafter files to HTTP readiness. The

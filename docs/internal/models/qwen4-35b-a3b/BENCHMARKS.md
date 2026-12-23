@@ -96,6 +96,11 @@ Every greedy text is the same in both builds.
 67.54, 65.56, 65.54 and 65.30 tok/s with UD-Q4_K_XL; 51.27, 50.32, 50.31 and
 50.18 with UD-Q8_K_XL.
 
+Four users share a queue of 72 requests (total tok/s). DFlash2, average of two
+alternating rounds: 205.7 → 211.0 at the default sampling (+2.6%) and 215.7 → 220.6
+greedy (+2.3%). MTP, one round with `--context 65536`: 177.1 → 191.4 (+8.1%) and
+201.7 → 203.3 (+0.8%).
+
 ## Batched decode series, December 13, 2026
 
 UD-Q4_K_XL with the built-in MTP head and the Q8_0 MTP file (`--sessions 8 --context 262144`), gfx1151 at
