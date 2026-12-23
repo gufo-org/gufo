@@ -1181,7 +1181,11 @@ bool Executor::ForwardWide(Session& session,
                            std::span<const std::int32_t> tokens,
                            std::string* error) const {
   const BatchItem item{&session, tokens, true};
-  return ForwardBatchImpl(std::span(&item, 1), true, error);
+  if (!ForwardBatchImpl(std::span(&item, 1), true, error))
+    return false;
+  // A cancelled pass stops between layers and still returns: its rows, K/V
+  // and recurrent state are incomplete, and the logits are an earlier pass's.
+  return !session.Cancelled() || Fail(error, "generation cancelled");
 }
 
 bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
