@@ -14,6 +14,7 @@ pub enum Error {
 /// A WebP whose RIFF header and dimensions have been read. A malformed
 /// container can still fail when the pixel data is decoded.
 pub struct Webp<'a> {
+    bytes: &'a [u8],
     decoder: Option<WebPDecoder<Cursor<&'a [u8]>>>,
     width: u32,
     height: u32,
@@ -52,7 +53,7 @@ fn header_dimensions(bytes: &[u8]) -> Result<(u32, u32), Error> {
             if header >> 29 != 0 {
                 return Err(Error::Invalid);
             }
-            Ok(((1 + header) & 0x3fff, (1 + (header >> 14)) & 0x3fff))
+            Ok((1 + (header & 0x3fff), 1 + ((header >> 14) & 0x3fff)))
         }
         b"VP8X" => {
             if data.len() < 10 {
@@ -64,17 +65,46 @@ fn header_dimensions(bytes: &[u8]) -> Result<(u32, u32), Error> {
     }
 }
 
+/// Copies the lossy image of an extended (VP8X) file into a file of its own.
+/// The caller drops alpha, so ALPH is never decoded, and the copy's size comes
+/// from the VP8 header: image-webp allocates and decodes that size before it
+/// compares it with the canvas, which alone passed the caller's pixel limit.
+fn simple_lossy(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+    let mut offset = 12;
+    loop {
+        let header =
+            bytes.get(offset..).and_then(<[u8]>::first_chunk::<8>).ok_or(Error::Invalid)?;
+        let size = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
+        let padded = (size as usize).checked_add(8 + (size as usize & 1)).ok_or(Error::Invalid)?;
+        if header[..4] != *b"VP8 " {
+            offset = offset.checked_add(padded).ok_or(Error::Invalid)?;
+            continue;
+        }
+        // A missing last byte or padding byte is left to the decoder.
+        let end = offset.saturating_add(padded).min(bytes.len());
+        let chunk = &bytes[offset..end];
+        let riff_size = size.checked_add(12 + (size & 1)).ok_or(Error::Invalid)?;
+        let mut simple = Vec::new();
+        simple.try_reserve_exact(12 + chunk.len()).map_err(|_| Error::Internal)?;
+        simple.extend_from_slice(b"RIFF");
+        simple.extend_from_slice(&riff_size.to_le_bytes());
+        simple.extend_from_slice(b"WEBP");
+        simple.extend_from_slice(chunk);
+        return Ok(simple);
+    }
+}
+
 pub fn open(bytes: &[u8]) -> Result<Webp<'_>, Error> {
     match WebPDecoder::new(Cursor::new(bytes)) {
         Ok(decoder) => {
             let (width, height) = decoder.dimensions();
-            Ok(Webp { decoder: Some(decoder), width, height })
+            Ok(Webp { bytes, decoder: Some(decoder), width, height })
         }
         Err(_) => {
             // WebPGetInfo could report dimensions before a malformed animation
             // was rejected. Preserve that ordering for the C++ pixel-limit check.
             let (width, height) = header_dimensions(bytes)?;
-            Ok(Webp { decoder: None, width, height })
+            Ok(Webp { bytes, decoder: None, width, height })
         }
     }
 }
@@ -95,6 +125,15 @@ impl Webp<'_> {
         let mut decoder = self.decoder.take().ok_or(Error::Invalid)?;
         if decoder.is_animated() {
             return Err(Error::Invalid);
+        }
+        if decoder.is_lossy() && self.bytes.get(12..16) == Some(b"VP8X") {
+            let simple = simple_lossy(self.bytes)?;
+            let mut decoder =
+                WebPDecoder::new(Cursor::new(simple.as_slice())).map_err(|_| Error::Invalid)?;
+            if decoder.dimensions() != (self.width, self.height) {
+                return Err(Error::Invalid);
+            }
+            return decoder.read_image(rgb).map_err(|_| Error::Invalid);
         }
         let output_len = decoder.output_buffer_size().ok_or(Error::Internal)?;
         if decoder.has_alpha() {
@@ -151,6 +190,17 @@ mod tests {
         let encoded = encode_rgb(&rgba, 3, 2, ColorType::Rgba8);
         let webp = open(&encoded).unwrap();
         let mut decoded = [0; 18];
+        webp.decode_rgb8(&mut decoded).unwrap();
+        assert_eq!(decoded, rgb);
+    }
+
+    #[test]
+    fn decodes_a_lossless_image_16384_pixels_wide() {
+        let rgb = [7, 8, 9].repeat(16_384);
+        let encoded = encode_rgb(&rgb, 16_384, 1, ColorType::Rgb8);
+        let webp = open(&encoded).unwrap();
+        assert_eq!(webp.size(), (16_384, 1));
+        let mut decoded = vec![0; rgb.len()];
         webp.decode_rgb8(&mut decoded).unwrap();
         assert_eq!(decoded, rgb);
     }

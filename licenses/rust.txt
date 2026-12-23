@@ -2891,7 +2891,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==============================================================================
-image-webp 0.2.4 (MIT OR Apache-2.0), https://github.com/image-rs/image-webp
+image-webp 0.2.5 (MIT OR Apache-2.0), https://github.com/image-rs/image-webp
 License file: LICENSE-MIT
 ==============================================================================
 MIT License

@@ -10,7 +10,8 @@ extern "C" {
 
 typedef enum GufoWebpStatus {
   GUFO_WEBP_OK = 0,
-  /* The bytes are not a valid, complete WebP image. */
+  /* The bytes are not a WebP still image that decodes. A wrong RIFF size, or
+     a few missing bytes at the end that no pixel needs, are accepted. */
   GUFO_WEBP_INVALID = 1,
   /* A caller bug (null pointer, wrong output length) or a decoder bug. */
   GUFO_WEBP_INTERNAL = 2,

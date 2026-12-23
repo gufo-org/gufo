@@ -8,4 +8,7 @@ license.workspace = true
 
 [dependencies]
 gufo-ffi = { path = "../../platform/ffi" }
-image-webp = { version = "=0.2.4", default-features = false }
+image-webp = { version = "=0.2.5", default-features = false }
+
+[dev-dependencies]
+gufo-ffi = { path = "../../platform/ffi", features = ["testing"] }

@@ -103,6 +103,21 @@ TEST_CASE("Lossless alpha is dropped and RGBA output is opaque") {
   CHECK(rgba.rgba == expected_rgba);
 }
 
+TEST_CASE("Extended lossy WebP without its flagged ALPH chunk decodes") {
+  // libwebp ignores the alpha flag when the chunk is missing.
+  const auto simple = ReadFixture("webp_lossy.webp");
+  const std::uint8_t header[] = {
+      'R', 'I', 'F', 'F', 0, 0,    0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8',
+      'X', 10,  0,   0,   0, 0x10, 0, 0, 0,   127, 0,   0,   127, 0,   0};
+  Bytes extended(std::begin(header), std::end(header));
+  extended.insert(extended.end(), simple.begin() + 12, simple.end());
+  extended[4] = static_cast<std::uint8_t>(extended.size() - 8);
+  const auto image = gufo::core::DecodeImage(extended);
+  CHECK(image.width == 128);
+  CHECK(image.height == 128);
+  CHECK(Digest(image.pixels) == 0x562fd48d46333365ULL);
+}
+
 TEST_CASE("Animated WebP retains the current invalid-image error") {
   // WebPGetInfo can read the canvas, but the simple RGB decoder used by the
   // core interface does not decode an ANIM/ANMF container.
