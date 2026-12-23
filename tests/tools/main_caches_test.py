@@ -85,7 +85,7 @@ class RoomTest(unittest.TestCase):
                    for _ in range(1 if f == iron else 2)]
         entries += [entry(PR, "gufo-x", main_caches.OTHERS_CAP // MB), entry(main_caches.MAIN, "nix", 200)]
         self.assertTrue(main_caches.room(entries, main_caches.MAIN, (iron,)))
-        entries.append(entry(main_caches.MAIN, "gufo-unknown", 400))
+        entries.append(entry(main_caches.MAIN, "gufo-unknown", 450))
         self.assertTrue(main_caches.room(entries, main_caches.MAIN))
         self.assertFalse(main_caches.room(entries, main_caches.MAIN, (iron,)))
 
