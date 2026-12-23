@@ -78,6 +78,24 @@ runs:
 GPU memory after a long prompt: UD-Q4_K_XL with MTP 39.53 → 39.56 GiB,
 UD-Q8_K_XL 53.29 → 53.28.
 
+## Decode at depth with the two-bit head sketch, December 23, 2026
+
+`main` `e355a35d8` against the [head sketch and sampled copies](EXPERIMENTS.md)
+on top of the changes above, UD-Q4_K_XL, measured like [Flash-Next's
+table](../qwen3.8-flash-next/BENCHMARKS.md#decode-at-depth-with-the-two-bit-head-sketch-december-23-2026).
+Every greedy text is the same in both builds.
+
+| Prompt tokens | AR, main | AR | DFlash2, main | DFlash2 | MTP, main | MTP |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8,528 | 57.76 | 64.40 (+11.5%) | 93.36 | 99.74 (+6.8%) | 103.40 | 106.27 (+2.8%) |
+| 35,578 | 58.47 | 64.95 (+11.1%) | 110.40 | 119.83 (+8.5%) | 111.79 | 119.22 (+6.6%) |
+| 111,059 | 57.58 | 63.88 (+10.9%) | 105.32 | 114.39 (+8.6%) | 103.46 | 109.62 (+6.0%) |
+| 297,251 | 55.48 | 61.28 (+10.5%) | 88.09 | 99.15 (+12.6%) | | |
+
+`gufo bench -p 64 -n 128 --speculative off` at depths 0, 2,048, 4,096 and 8,192:
+67.54, 65.56, 65.54 and 65.30 tok/s with UD-Q4_K_XL; 51.27, 50.32, 50.31 and
+50.18 with UD-Q8_K_XL.
+
 ## Batched decode series, December 13, 2026
 
 UD-Q4_K_XL with the built-in MTP head and the Q8_0 MTP file (`--sessions 8 --context 262144`), gfx1151 at

@@ -341,6 +341,28 @@ runs:
 GPU memory after a long prompt: 88.85 → 88.84 GiB without a drafter, 90.60 →
 90.60 with DFlash2; peak host memory is unchanged at 1.47–1.48 GiB.
 
+## Decode at depth with the two-bit head sketch (December 23, 2026)
+
+`main` `e355a35d8` against the [head sketch and sampled
+copies](EXPERIMENTS.md#two-bit-head-sketch-and-sampled-copies-december-23-2026)
+on top of the changes above, UD-Q4_K_XL, release builds, gfx1151, one user,
+`gufo serve` at its default settings. After a long prompt, a greedy request
+explains how a refrigerator works (400 tokens, decode tok/s). Every greedy text is the
+same in both builds.
+
+| Prompt tokens | AR, main | AR | DFlash2, main | DFlash2 | MTP, main | MTP |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8,517 | 31.39 | 34.35 (+9.4%) | 63.21 | 66.64 (+5.4%) | 60.05 | 63.84 (+6.3%) |
+| 35,567 | 31.34 | 34.26 (+9.3%) | 59.47 | 65.10 (+9.5%) | 53.57 | 60.48 (+12.9%) |
+| 111,048 | 31.05 | 33.92 (+9.3%) | 61.01 | 64.86 (+6.3%) | 57.96 | 60.94 (+5.2%) |
+| 297,240, YaRN | 30.35 | 33.09 (+9.0%) | 58.59 | 60.98 (+4.1%) | 53.34 | 56.91 (+6.7%) |
+
+The last row runs with `--enable-yarn --context 409600`. Prefill takes the same
+time in both builds. A request that then rewrites 60 lines of code at the
+default sampling with DFlash2 now copies like a greedy one: 109.91 → 198.66,
+159.60 → 197.33 and 108.29 → 195.51 tok/s in the first three rows (one request
+each).
+
 ## Loading time
 
 C1, context capacity 262144. Cold target/drafter files to HTTP readiness. The

@@ -64,9 +64,11 @@ Attention, indexer, DeltaNet head and PLE n-gram shapes are the same.
   launches and an F16 SwiGLU.
 - The model file's MTP block of UD-Q8_K_XL is BF16, routed experts and HC
   mixers too; those are re-encoded as Q8_0 at upload.
-- The Q6_K output head is kept as stored: every head row runs
-  `qwen4exp_mmq_q6_K_dense_vec_preq` in launches of up to eight rows, so a row's
-  logits do not depend on the batch width. A Q8_0 re-encoding of it feeds
+- The Q6_K output head keeps its codes, stored with the upper four bits apart.
+  Whole rows run `qwen4exp_mmq_q6_K_dense_vec_preq` in launches of up to eight
+  rows, so a row's logits do not depend on the batch width; screened rows get
+  the same logits for the tokens the two-bit sketch (`head_sketch.hpp`) lets
+  through. A Q8_0 re-encoding of it feeds
   only the MTP draft-vocabulary tables.
 
 ## Text adapters

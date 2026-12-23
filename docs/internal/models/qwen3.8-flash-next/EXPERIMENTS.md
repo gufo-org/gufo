@@ -29,7 +29,22 @@ ones without a drafter.
 | Fixed gates retuned (0.5–0.95) | Rejected: at most +1.4%. |
 | Three, four, five or eight server queues instead of two | Rejected: no gain; the third stream's launches interleave with the first's. |
 | Prefetching both the QKV projection and the block index in sparse layers, or the index alone | Rejected: slower than the QKV projection alone. |
-| Two-bit screen, or bounds from a subspace of the head | Rejected: too many rows survive. |
+| Worst-case bounds from two bits per code, or from a subspace of the head | Rejected: too many rows survive. |
+
+## Two-bit head sketch and sampled copies (December 23, 2026)
+
+Same model and machine as above, each step against the revision before it.
+
+| Experiment | Outcome |
+| --- | --- |
+| The screen scans a dithered two-bit sketch of the head (2.25 bits per value, 179 MB more GPU memory) instead of the upper four bits of its codes | **Retained**. Rounding with a known random offset per column makes a row's error a sum of independent terms. The bound holds for each row and input except with a probability of at most 2^-50, instead of always. Rows that pass get their exact logits from the head as before. Greedy head time for 1, 2, 4 and 8 rows: 1,601 → 813, 1,612 → 840, 1,654 → 1,027 and 2,210 → 1,529 µs; top-20 rows gain at every width too. On 540 recorded head inputs every selection is the same. Served: AR 34.15 → 35.14 tok/s (+2.9%), DFlash2 +0.6–1.6%, MTP +1.0–1.4%, with the same 29 texts. |
+| Sampled requests that copy from the prompt as greedy ones do once most of their copied tokens are kept: matches of 12 tokens instead of 24, no draft before the copy, and numbered prompt lines without a seed | **Retained**. On copying prompts without thinking, default sampling was 10.7% slower than greedy with DFlash2 and is now 0.2% slower; with MTP 5.2% and 0.4%. Renaming a variable goes from 117.6 to 171.9 tok/s with DFlash2. |
+| Grammar-forced tokens of sampled requests verified in one pass without a drafter | **Retained**: tool calls at the default sampling gain 0–27%, with the same seeded text. |
+| Every row of a pass at the YaRN level that one-token decode gives it | **Retained** as a fix: past the native context a greedy text could depend on how many rows a cycle verified. |
+| Draft lengths of several users at once: DFlash2's batch costs measured again (2,600 cycles of 2 to 8 users, with the 3 ms a pass adds at every eighth row), and sampled requests without a seed priced by the batch, not as if alone, with DFlash2 and MTP | **Retained**. Beside others, a verified row has to return about 0.4 tokens to pay, not the 0.2–0.3 it does alone. Default sampling in two alternating rounds of 48 requests: DFlash2 106.6 → 109.4 tok/s for four users (+2.6%), 133.8 → 134.1 for eight; MTP 99.1 → 100.8 for four (+1.7%). A second eight-user run of 72 requests gave 132.4 → 134.5. Greedy with four users: 113.5 → 114.0. Seeded requests keep the lengths they take alone, so their text does not depend on the batch. |
+| The first 1.3–10 MB of the chosen experts' down weights read ahead by the last blocks of the one-row gate/up launch | Rejected: AR 35.10 → 34.40–35.05 tok/s, and slower at every setting on Qwen4 Q4. |
+| 5, 10 or 20 loads in flight instead of 4 in the sparse indexer's projections | Rejected: no change at depth 4,096 (34.45–34.47 tok/s); the launch already runs beside the attention projection. |
+| Head inputs prepared by a launch of their own | Rejected: slower than each block preparing them. |
 
 ## TP=2 follow-ups (December 15, 2026)
 

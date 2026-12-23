@@ -58,11 +58,12 @@ The context (committed tokens plus the chain so far) is matched against the
 session's own earlier tokens by its last three tokens; when the best of the 16
 most recent occurrences matches at least 12 tokens back for greedy requests
 or 24 for sampled requests, the tokens that followed it fill the rest of the
-chain and drafting stops. Greedy requests can
-bypass the neural head when a match supplies at least three copies. Sampled
-requests first make a neural proposal, then look for a copy extending it;
-a repeated prefix alone can poorly predict new code or field values.
-Their copy sources end at the request's starting context. Earlier parts of
+chain and drafting stops. Requests bypass the neural head when a match supplies
+at least three copies. A sampled request that has kept most of its copied tokens
+matches 12 tokens back too. One that has lost most of them drafts first, then
+looks for a copy extending the draft: a repeated prefix alone can poorly predict
+new code or field values. Copy sources of sampled requests end at the request's
+starting context. Earlier parts of
 the same new answer are not indexed for sampled copying; they become eligible
 context on the next request. Greedy requests can also copy their current answer.
 The request's first speculative step skips lookup to avoid delaying its first
@@ -185,7 +186,10 @@ in one launch, radix top-k, the candidate-path selector).
   `ModelTraits::dflash2_policy`, `src/models/qwen38_flash_next/traits.cpp`) (never timings, so seeded
   sampled requests replay). Context costs little here: at 30K tokens a
   session's verification pass takes about 1 ms more at any width. Batched steps add rows one at a time to the
-  session most likely to keep them, with at most 32 / sessions drafts each.
+  session most likely to keep them, with at most 32 / sessions drafts each. A
+  seeded sampled request keeps the width it takes alone. Beside a sampled
+  request without a seed, the steps end at the first row that does not pay, so
+  that no width depends on a later draw.
 - **Cache.** DFlash2 sessions use the autoregressive continuation components
   plus `kDraftWindow`: the last 2,048 encoded rows (10 MiB). An in-pass
   checkpoint's window is encoded into its checkpoint slot from the pass's
