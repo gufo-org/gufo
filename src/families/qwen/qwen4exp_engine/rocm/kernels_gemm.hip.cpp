@@ -207,6 +207,11 @@ __launch_bounds__(256) __global__ void W8A8BlockedWmmaGEMMKernel(
     }
   };
 
+  // Neighbouring lanes write the same row of every K block's plane, all in
+  // one bank; moving each plane's rows spreads the lanes served together.
+  const auto code_swizzle = [](int kb) {
+    return ((kb & 1) << 1) | ((kb & 2) << 2);
+  };
   const auto commit_stage = [&]() {
 #pragma unroll
     for (int p = 0; p < kPrefetch; ++p) {
@@ -227,13 +232,13 @@ __launch_bounds__(256) __global__ void W8A8BlockedWmmaGEMMKernel(
           q1[m] = qwen4exp_q8p::Codes(static_cast<std::uint32_t>(hi[m]),
                                       static_cast<std::uint32_t>(lo[m]), true);
         }
-        s_a[kk][rs][rl] = q0;
-        s_a[kk][rs][16 + rl] = q1;
+        s_a[kk][rs][rl ^ code_swizzle(kk)] = q0;
+        s_a[kk][rs][16 + (rl ^ code_swizzle(kk))] = q1;
         s_dw[kk][rs][(rl % 2 == 0) ? (rl / 2) : (8 + (rl / 2))] =
             __half2float(qwen4exp_q8p::Scale(r_scale[p])) * r_dw[p];
       } else {
-        s_a[kk][rs][rl] = r_q0[p];
-        s_a[kk][rs][16 + rl] = r_q1[p];
+        s_a[kk][rs][rl ^ code_swizzle(kk)] = r_q0[p];
+        s_a[kk][rs][16 + (rl ^ code_swizzle(kk))] = r_q1[p];
         s_dw[kk][rs][(rl % 2 == 0) ? (rl / 2) : (8 + (rl / 2))] = r_dw[p];
       }
     }
@@ -264,8 +269,8 @@ __launch_bounds__(256) __global__ void W8A8BlockedWmmaGEMMKernel(
 #pragma unroll
       for (int i = 0; i < kWaveRowTiles; ++i) {
         const int rs = (wave_row * kWaveRowTiles) + i;
-        a0[i] = s_a[kb][rs][sub_lane];
-        a1[i] = s_a[kb][rs][16 + sub_lane];
+        a0[i] = s_a[kb][rs][sub_lane ^ code_swizzle(kb)];
+        a1[i] = s_a[kb][rs][16 + (sub_lane ^ code_swizzle(kb))];
         const float4 lo =
             *reinterpret_cast<const float4*>(&s_dw[kb][rs][half_id * 8]);
         const float4 up =
