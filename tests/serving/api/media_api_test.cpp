@@ -2,8 +2,6 @@
 // container: no model, no FFmpeg, no device and no socket. Covers request
 // mapping, every 400 before inference, the job lifecycle, cancellation,
 // `Prefer: wait` and content types.
-#include "src/serving/api/media_api.hpp"
-
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -32,6 +30,7 @@
 #include "src/formats/image/image.hpp"
 #include "src/formats/json/cpp/json.hpp"
 #include "src/serving/api/api_routes.hpp"
+#include "src/serving/api/media_model.hpp"
 #include "src/serving/api/model_service_host.hpp"
 #include "src/serving/media/media_service/cpp/media_jobs.hpp"
 #include "src/serving/media/media_service/cpp/media_service.hpp"
@@ -432,10 +431,16 @@ void ExpectError(const HttpResponse& response, int status,
 
 json::Value WaitJob(MediaService& service, const std::string& path,
                     const std::string& id) {
-  const auto job = service.store().Wait(
-      id, std::chrono::steady_clock::now() + std::chrono::seconds(20), {});
-  Check(job.has_value(), "job exists: " + id);
-  return Json(Get(service, path + "/" + id));
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(20);
+  for (;;) {
+    auto job = Json(Get(service, path + "/" + id));
+    const auto status = job.member_str("status");
+    if ((status != "queued" && status != "in_progress") ||
+        std::chrono::steady_clock::now() > deadline)
+      return job;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
 }
 
 void CheckCounts(const MediaService& service, std::uint64_t queued,

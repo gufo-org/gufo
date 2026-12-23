@@ -731,6 +731,7 @@ fn header_map(views: &[GufoHttpSliceView]) -> HeaderMap {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gufo_api_answer(
     host: *const GufoApiHost,
+    id: GufoHttpSliceView,
     method: GufoHttpSliceView,
     path: GufoHttpSliceView,
     headers: *const GufoHttpSliceView,
@@ -749,7 +750,7 @@ pub unsafe extern "C" fn gufo_api_answer(
         let Some(headers) = (unsafe { gufo_ffi::input(headers, headers_len) }) else { return -1 };
         let text = |view| std::str::from_utf8(bytes(view)).unwrap_or("");
         let call = Call {
-            id: "",
+            id: text(&id),
             method: text(&method),
             path: text(&path),
             query: "",

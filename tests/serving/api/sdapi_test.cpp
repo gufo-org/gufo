@@ -96,7 +96,7 @@ void RequireError(const server::HttpResponse& response, int status,
 std::string PngBase64(int width, int height) {
   ext::ImageBuffer image{width, height, {}};
   image.rgba.assign(static_cast<std::size_t>(width) * height * 4, 128);
-  return core::EncodeBase64(server::EncodePng(image));
+  return core::EncodeBase64(gufo::test::EncodePng(image));
 }
 
 /// Black on the left, white from column `white` (default `width / 2`).
@@ -109,7 +109,7 @@ std::string MaskBase64(int width, int height, int white = -1) {
     for (int x = 0; x < white; ++x)
       for (int c = 0; c < 3; ++c)
         image.rgba[(static_cast<std::size_t>(y) * width + x) * 4 + c] = 0;
-  return core::EncodeBase64(server::EncodePng(image));
+  return core::EncodeBase64(gufo::test::EncodePng(image));
 }
 
 void TestTxt2Img() {

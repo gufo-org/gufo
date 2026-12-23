@@ -30,12 +30,11 @@
 #include "src/formats/base64/cpp/base64.hpp"
 #include "src/platform/crypto/sha256.hpp"
 #include "src/platform/os/os_info.hpp"
-#include "src/serving/api/image_api.hpp"
-#include "src/serving/api/sdapi.hpp"
 #include "src/serving/launch/serve_launch.hpp"
 #include "src/serving/launch/serve_launch_context.hpp"
 #include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
 #include "tests/serving/api/http_server_test_support.hpp"
+#include "tests/serving/api/route_answer.hpp"
 #include "tests/support/serve_scenario.hpp"
 
 namespace {
@@ -237,13 +236,8 @@ void Construction() {
            {"", "Qwen-Image-2.1", "one", "two", "One", "qwen-image-21"})
         out << service.serves_model(asked);
       out << " steps=" << service.steps_default()
-          << " pending=" << service.pending()
           << " lost=" << service.device_lost();
-      for (const auto& listing : service.LoraListings())
-        out << " listing=" << listing.path << '|' << listing.display_path;
-      for (const std::string_view asked : {"style", "Style", ""})
-        out << ' ' << service.HasLora(asked);
-      if (service.HasLora("style")) {
+      if (!loras.files.empty()) {
         const auto& info = service.lora_info("style");
         out << " info=" << info.format << ',' << info.targets << ','
             << info.min_rank << ',' << info.max_rank;
@@ -306,423 +300,11 @@ void Construction() {
   check("16 defaults", many);
 }
 
-void Bounds() {
-  Section("image request bounds");
-  auto runner = std::make_shared<FakeRunner>();
-  const server::ImageService full(runner, "full");
-  auto none = std::make_shared<FakeRunner>();
-  none->capabilities = ext::ImageCapabilities{};
-  const server::ImageService bare(none, "bare");
-  auto old = std::make_shared<FakeRunner>();
-  old->capabilities.reset();
-  const server::ImageService legacy(old, "legacy");
-  using Edit = std::function<void(ext::ImageRequest&)>;
-  const auto check = [&](std::string_view name, const Edit& edit) {
-    ext::ImageRequest request;
-    request.prompt = "p";
-    edit(request);
-    Record(name, [&] {
-      server::ValidateImageRequest(request);
-      return std::string("ok");
-    });
-    for (const auto* service : {&full, &bare, &legacy})
-      transcript << "  " << service->model_id() << ": " << Outcome([&] {
-        service->Validate(request);
-        return std::string("ok");
-      }) << '\n';
-  };
-  check("defaults", [](auto&) {});
-  for (const std::size_t size : {65536U, 65537U}) {
-    check("prompt bytes", [&](auto& r) { r.prompt.assign(size, 'a'); });
-    check("negative bytes",
-          [&](auto& r) { r.negative_prompt.assign(size, 'a'); });
-  }
-  for (const auto& [width, height] : {std::pair{32, 32},
-                                      {31, 32},
-                                      {0, 32},
-                                      {-32, 32},
-                                      {32, 48},
-                                      {4096, 1152},
-                                      {4096, 1184},
-                                      {4128, 32},
-                                      {32, 4128},
-                                      {2400, 1792},
-                                      {std::numeric_limits<int>::min(), 32}})
-    check("size " + std::to_string(width) + 'x' + std::to_string(height),
-          [&](auto& r) {
-            r.width = width;
-            r.height = height;
-          });
-  for (const int steps : {-1, 0, 1, 2, 100, 101})
-    check("steps " + std::to_string(steps), [&](auto& r) { r.steps = steps; });
-  for (const std::size_t count : {1U, 10U, 11U})
-    check("references",
-          [&](auto& r) { r.images.assign(count, Picture(2, 2)); });
-  check("reference without pixels", [](auto& r) { r.images.push_back({}); });
-  check("reference with missing bytes", [](auto& r) {
-    r.images.push_back(Picture(2, 2));
-    r.images.back().rgba.pop_back();
-  });
-  check("reference with a negative size", [](auto& r) {
-    r.images.push_back(Picture(2, 2));
-    r.images.back().width = r.images.back().height = -2;
-  });
-  check("reference past the limit", [](auto& r) {
-    r.images.push_back({.width = 65536, .height = 65536, .rgba = {}});
-  });
-  check("references past the limit together", [](auto& r) {
-    ext::ImageBuffer half{4096, 4097, {}};
-    half.rgba.resize(std::size_t{4096} * 4097 * 4);
-    r.images.assign(2, half);
-  });
-  for (const float scale : {0.0F, 1.0F, 1.5F, 100.0F, 100.1F, -0.5F, kNan})
-    check("guidance", [&](auto& r) { r.guidance_scale = scale; });
-  for (const double strength :
-       {0.01, 0.009, 0.5, 1.0, 1.1, std::numeric_limits<double>::quiet_NaN()}) {
-    check("strength alone", [&](auto& r) { r.strength = strength; });
-    check("strength", [&](auto& r) {
-      r.strength = strength;
-      r.init_image = Picture(4, 4);
-    });
-  }
-  check("a bad start image", [](auto& r) {
-    r.init_image = Picture(4, 4);
-    r.init_image->rgba.clear();
-  });
-  const ext::ImageMask mask{4, 3, std::vector<std::uint8_t>(12, 1)};
-  check("mask alone", [&](auto& r) { r.mask = mask; });
-  const auto masked = [&](std::string_view name, const Edit& edit) {
-    check(name, [&](auto& r) {
-      r.init_image = Picture(4, 3);
-      r.mask = mask;
-      edit(r);
-    });
-  };
-  masked("mask", [](auto&) {});
-  masked("mask of another width", [](auto& r) { r.mask->width = 3; });
-  masked("mask of another height", [](auto& r) { r.mask->height = 4; });
-  masked("mask with missing bytes", [](auto& r) { r.mask->values.pop_back(); });
-  masked("empty mask", [](auto& r) { r.mask->values.assign(12, 0); });
-  masked("one pixel", [](auto& r) {
-    r.mask->values.assign(12, 0);
-    r.mask->values.back() = 1;
-  });
-  check("transparent",
-        [](auto& r) { r.background = ext::ImageBackground::kTransparent; });
-  check("opaque",
-        [](auto& r) { r.background = ext::ImageBackground::kOpaque; });
-  check("refused by the runner", [](auto& r) { r.prompt = "refused"; });
-  check("a runner that fails", [](auto& r) { r.prompt = "broken"; });
-  check("adapter without a name", [](auto& r) { r.loras = {{"", 1}}; });
-  check("adapter twice", [](auto& r) { r.loras = {{"a", 1}, {"a", 2}}; });
-  check("adapter scale", [](auto& r) { r.loras = {{"a", 11}}; });
-  check("adapter scale order",
-        [](auto& r) { r.loras = {{"a", kNan}, {"a", 1}}; });
-  for (const int count : {16, 17})
-    check("adapters", [&](auto& r) {
-      for (int i = 0; i < count; ++i)
-        r.loras.push_back({"l" + std::to_string(i), 1});
-    });
-  check("several problems", [](auto& r) {
-    r.width = 1;
-    r.steps = 1;
-    r.strength = 7;
-    r.background = ext::ImageBackground::kTransparent;
-    r.images.assign(1, Picture(2, 2));
-  });
-}
-
-std::string Images(const std::vector<server::GeneratedImage>& images) {
-  std::ostringstream out;
-  out << images.size() << " images";
-  for (const auto& image : images)
-    out << " [seed=" << image.seed << " png=" << image.png.size() << ':'
-        << Hash(image.png)
-        << " pixels=" << Hash(server::DecodeImage(image.png).rgba)
-        << " steps=" << image.metrics.steps
-        << " total=" << image.metrics.total_ms << ']';
-  return out.str();
-}
-
-void Generation() {
-  Section("image generation");
-  auto runner = std::make_shared<FakeRunner>();
-  server::ImageService service(runner, "one");
-  server::ImageService adapted(runner, "one", {}, [] {
-    const Capture quiet;
-    return Adapters();
-  }());
-  const auto run = [&](std::string_view name, server::ImageService& on,
-                       ext::ImageRequest request, std::size_t count = 1,
-                       const Cancel& cancelled = {}) {
-    Traced(name, *runner, [&] {
-      return Images(server::GenerateImages(on, request, count, "r9", "generate",
-                                           cancelled));
-    });
-  };
-  ext::ImageRequest request;
-  request.prompt = "a cat";
-  request.width = 64;
-  request.height = 96;
-  request.seed = 7;
-  run("one", service, request);
-  run("three", service, request, 3);
-  run("none", service, request, 0);
-  request.seed = server::kMaxImageSeed;
-  run("the last seed", service, request, 2);
-  request.seed = 7;
-
-  auto opaque = request;
-  opaque.background = ext::ImageBackground::kOpaque;
-  run("opaque", service, opaque, 2);
-  // Every color and alpha.
-  runner->answer = [&](const auto&, const auto&) {
-    ext::ImageBuffer image{256, 256, {}};
-    for (int alpha = 0; alpha < 256; ++alpha)
-      for (int color = 0; color < 256; ++color)
-        for (const int value : {color, 255 - color, color / 2, alpha})
-          image.rgba.push_back(static_cast<std::uint8_t>(value));
-    return ext::ImageResult{.image = std::move(image),
-                            .metrics = runner->metrics};
-  };
-  run("every alpha, opaque", service, opaque);
-  run("every alpha", service, request);
-  runner->answer = {};
-
-  auto full = request;
-  full.background = ext::ImageBackground::kTransparent;
-  full.images = {Picture(2, 2), Picture(3, 1)};
-  full.init_image = Picture(4, 3);
-  full.mask = ext::ImageMask{4, 3, std::vector<std::uint8_t>(12, 255)};
-  for (const double strength : {0.6, 1.0, 1.0 / 3, 0.01}) {
-    full.strength = strength;
-    run("everything", service, full);
-  }
-  full.loras = {{"style", 0.8F}, {"solo", 0}, {"other", -1.0F / 3}};
-  run("adapters", adapted, full);
-  full.loras = {{"solo", 0}};
-  run("adapters off", adapted, full);
-  full.loras.clear();
-  run("no adapters", adapted, full);
-  for (const float scale : {0.0F, 1.0F, 4.5F, 0.1F, 1.0F / 3, 100.0F, 0.001F,
-                            0.0001F, 0.00012F, 1e-10F}) {
-    auto guided = request;
-    guided.guidance_scale = scale;
-    run("guidance", service, guided);
-  }
-  const auto kept = runner->metrics;
-  runner->metrics.guidance_scale = 2.5F;
-  run("the runner's guidance", service, request);
-  for (const double value :
-       {0.0, -0.0, 1e-5, 0.0001, 0.00012345678, 123456.0, 1234567.0, 999999.5,
-        999999.4, 1e21, 1e100, 12.5, 0.1 + 0.2, 100.0, -3.25,
-        std::numeric_limits<double>::infinity()}) {
-    runner->metrics = kept;
-    runner->metrics.prompt_ms = value;
-    runner->metrics.lora_ms = value;
-    run("a metric", adapted, request);
-  }
-  runner->metrics = kept;
-  {
-    const auto level = server::Logger::Level();
-    server::Logger::SetLevel(server::LogLevel::kWarn);
-    run("quiet", service, request);
-    server::Logger::SetLevel(level);
-  }
-
-  const std::pair<std::string_view, ext::ImageBuffer> images[] = {
-      {"an empty image", {}},
-      {"missing bytes", {.width = 2, .height = 2, .rgba = {1, 2, 3, 4}}},
-      {"a negative size", {.width = -1, .height = -1, .rgba = {1, 2, 3, 4}}},
-  };
-  for (const auto& [name, image] : images) {
-    runner->answer = [&](const auto&, const auto&) {
-      return ext::ImageResult{.image = image, .metrics = {}};
-    };
-    run(name, service, request, 2);
-  }
-  runner->answer = [](const auto& asked, const auto&) -> ext::ImageResult {
-    if (asked.seed == 8)
-      throw ext::ImageResourceError("too big now");
-    return {.image = Picture(1, 1), .metrics = {}};
-  };
-  run("the second one does not fit", service, request, 3);
-  runner->answer = [](const auto&, const auto&) -> ext::ImageResult {
-    throw std::runtime_error("runner threw");
-  };
-  run("a runner that throws", service, request);
-  runner->answer = [](const auto&, const auto&) -> ext::ImageResult {
-    throw std::invalid_argument("runner refused");
-  };
-  run("a runner that refuses", service, request);
-  runner->answer = [](const auto&, const auto&) -> ext::ImageResult {
-    throw 7;
-  };
-  run("a runner that throws a number", service, request);
-  runner->answer = {};
-  run("after the failures", service, request);
-  transcript << "pending=" << service.pending() << '\n';
-
-  // Cancellation.
-  const auto after = [](int polls) -> Cancel {
-    return [left = std::make_shared<int>(polls)] { return (*left)-- <= 0; };
-  };
-  run("cancelled before", service, request, 2, after(0));
-  run("cancelled before the second", service, request, 3, after(1));
-  run("polls that never cancel", service, request, 1, after(9));
-  run("a poll that throws", service, request, 1,
-      []() -> bool { throw std::invalid_argument("poll threw"); });
-  runner->answer = [](const auto&, const Cancel& cancelled) {
-    transcript << "  cancelled=" << (cancelled ? cancelled() : false) << '\n';
-    return ext::ImageResult{.image = Picture(1, 1), .metrics = {}};
-  };
-  run("the runner polls", service, request, 1, after(1));
-  runner->answer = {};
-
-  // One generation without the loop.
-  Traced("generate", *runner, [&] {
-    const auto result = service.Generate(request, {});
-    return std::to_string(result.image.width) + 'x' +
-           std::to_string(result.image.height) + ' ' + Hash(result.image.rgba);
-  });
-  Traced("generate an unusable image", *runner, [&] {
-    runner->answer = [](const auto&, const auto&) {
-      return ext::ImageResult{};
-    };
-    const auto result = service.Generate(request, {});
-    runner->answer = {};
-    return std::to_string(result.image.width);
-  });
-  transcript << "lost=" << service.device_lost();
-  runner->lost = true;
-  transcript << " lost=" << service.device_lost();
-  runner->lost = false;
-  transcript << " lost=" << service.device_lost() << '\n';
-
-  // The device is lost while a request runs. The runner sees none after it.
-  const auto loses = [&](std::string_view name, std::size_t count,
-                         bool finishes) {
-    runner->answer = [&, finishes](const auto& asked, const auto&) {
-      runner->lost = asked.seed == 8;
-      if (runner->lost && !finishes)
-        throw std::invalid_argument("the driver failed");
-      return ext::ImageResult{.image = Picture(1, 1), .metrics = {}};
-    };
-    run(name, service, request, count);
-    runner->answer = {};
-    run("after the loss", service, request);
-    run("cancelled after the loss", service, request, 1, after(0));
-    runner->lost = false;
-  };
-  loses("the second one loses the device", 3, false);
-  loses("the last one finishes as the device is lost", 2, true);
-
-  // A runner without declared capabilities gets the historical framing.
-  auto old = std::make_shared<FakeRunner>();
-  old->capabilities.reset();
-  server::ImageService legacy(old, "legacy");
-  full.loras.clear();
-  Traced("transparent without capabilities", *old, [&] {
-    return Images(server::GenerateImages(legacy, full, 2, "r9", "edit", {}));
-  });
-  Traced("generate transparent without capabilities", *old, [&] {
-    const auto before = Show(full);
-    (void)legacy.Generate(full, {});
-    return std::string(before == Show(full) ? "unchanged" : "changed");
-  });
-  Traced("opaque without capabilities", *old, [&] {
-    return Images(server::GenerateImages(legacy, opaque, 1, "r9", "edit", {}));
-  });
-
-  // The caller's request is its own again, also when the second image fails.
-  const auto before = Show(full);
-  Traced("the request afterwards", *old, [&] {
-    (void)server::GenerateImages(legacy, full, 2, "r9", "edit", {});
-    return std::string(before == Show(full) ? "unchanged" : "changed");
-  });
-  old->answer = [](const auto& asked, const auto&) -> ext::ImageResult {
-    if (asked.seed == 8)
-      throw std::runtime_error("runner threw");
-    return {.image = Picture(1, 1), .metrics = {}};
-  };
-  Traced("a failure with a framed prompt", *old, [&] {
-    return Images(server::GenerateImages(legacy, full, 2, "r9", "edit", {}));
-  });
-  old->answer = {};
-  transcript << "the request after the failure: "
-             << (before == Show(full) ? "unchanged" : "changed") << '\n';
-
-  bool in_range = true;
-  bool varied = false;
-  const auto first = server::RandomImageSeed();
-  for (int i = 0; i < 200; ++i) {
-    const auto seed = server::RandomImageSeed();
-    in_range = in_range && seed <= server::kMaxImageSeed;
-    varied = varied || seed != first;
-  }
-  transcript << "random seeds: in range=" << in_range << " varied=" << varied
-             << '\n';
-}
-
-/// Requests from several threads: one at a time, and a waiting one can leave.
-void Serialization() {
-  Section("image serialization");
-  auto runner = std::make_shared<FakeRunner>();
-  server::ImageService service(runner, "one");
-  std::binary_semaphore entered{0};
-  std::binary_semaphore release{0};
-  std::atomic<int> running{0};
-  std::atomic<int> most{0};
-  runner->answer = [&](const auto&, const auto&) {
-    most = std::max(most.load(), ++running);
-    entered.release();
-    release.acquire();
-    --running;
-    return ext::ImageResult{.image = Picture(1, 1), .metrics = {}};
-  };
-  const auto generate = [&](const Cancel& cancelled) {
-    return Outcome([&] {
-      (void)service.Generate({}, cancelled);
-      return std::string("ok");
-    });
-  };
-  auto first = std::async(std::launch::async, [&] { return generate({}); });
-  entered.acquire();
-  transcript << "running: pending=" << service.pending() << '\n';
-  std::atomic<bool> gone{false};
-  std::atomic<int> polls{0};
-  auto second = std::async(std::launch::async, [&] {
-    return generate([&] {
-      ++polls;
-      return gone.load();
-    });
-  });
-  auto third = std::async(std::launch::async, [&] { return generate({}); });
-  while (polls < 2 || service.pending() < 3)
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-  transcript << "waiting: pending=" << service.pending() << '\n';
-  const auto left = std::chrono::steady_clock::now();
-  gone = true;
-  transcript << "second: " << second.get() << '\n';
-  transcript << "left quickly="
-             << (std::chrono::steady_clock::now() - left <
-                 std::chrono::seconds(2))
-             << " pending=" << service.pending() << '\n';
-  release.release();
-  transcript << "first: " << first.get() << '\n';
-  entered.acquire();
-  transcript << "third runs: pending=" << service.pending() << '\n';
-  release.release();
-  transcript << "third: " << third.get() << '\n';
-  transcript << "done: pending=" << service.pending()
-             << " most at once=" << most << '\n';
-}
-
 // ---- Images ----
 
 void Files() {
   Section("image files");
-  const auto png = server::EncodePng(Picture(6, 5));
+  const auto png = gufo::test::EncodePng(Picture(6, 5));
   const auto decode = [](std::string_view name,
                          std::vector<std::uint8_t> bytes) {
     Record(name, [&] {
@@ -738,25 +320,12 @@ void Files() {
   decode("truncated", {png.begin(), png.begin() + 40});
   decode("past the limit",
          std::vector<std::uint8_t>(std::size_t{20} * 1024 * 1024 + 1, 1));
-  const auto encode = [](std::string_view name, const ext::ImageBuffer& image) {
-    Record(name, [&] {
-      const auto bytes = server::EncodePng(image);
-      return std::to_string(bytes.size()) + ' ' + Hash(bytes);
-    });
-  };
-  encode("encode", Picture(6, 5));
-  encode("encode an empty image", {});
-  encode("encode missing bytes", {.width = 2, .height = 2, .rgba = {1}});
-  // The PNG format's own limit, past the pixel check.
-  ext::ImageBuffer wide{1000001, 1, {}};
-  wide.rgba.resize(std::size_t{1000001} * 4);
-  encode("encode a wide image", wide);
 }
 
 // ---- Routes ----
 
 std::string Encoded(const ext::ImageBuffer& image) {
-  return gufo::core::EncodeBase64(server::EncodePng(image));
+  return gufo::core::EncodeBase64(gufo::test::EncodePng(image));
 }
 
 void Routes() {
@@ -781,10 +350,7 @@ void Routes() {
       request.headers = {{"Content-Type", type}};
       request.request_id = "r1";
       request.is_cancelled = cancelled;
-      const auto response =
-          server::IsSdapiPath(path)
-              ? server::HandleSdapiRequest(request, *service)
-              : server::HandleImageApiRequest(request, *service);
+      const auto response = gufo::test::HandleImageRoute(request, *service);
       std::ostringstream out;
       out << response.status << ' ' << response.reason;
       for (const auto& [key, value] : response.headers)
@@ -821,7 +387,7 @@ void Routes() {
         return body + "--" + boundary + "--\r\n";
       };
   const auto file = [](const ext::ImageBuffer& image) {
-    const auto png = server::EncodePng(image);
+    const auto png = gufo::test::EncodePng(image);
     return std::string(png.begin(), png.end());
   };
   const std::string type = "multipart/form-data; boundary=" + boundary;
@@ -886,6 +452,118 @@ void Routes() {
 }
 
 /// A real server around the service: the lost device and the readiness.
+/// Sends a request and records the status line and the body of its reply.
+void Send(int port, std::string_view name, const std::string& path,
+          const std::string& body) {
+  namespace net = gufo::net;
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_port = htons(static_cast<std::uint16_t>(port));
+  (void)::inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+  const net::Socket fd = net::CreateStreamSocket(AF_INET);
+  (void)net::SetSocketTimeouts(fd, 5'000);
+  std::string response;
+  if (::connect(fd, reinterpret_cast<const sockaddr*>(&address),
+                sizeof(address)) == 0) {
+    const std::string request =
+        (body.empty() ? "GET " : "POST ") + path +
+        " HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: " +
+        std::to_string(body.size()) + "\r\n\r\n" + body;
+    (void)net::SendNoSignal(fd, request.data(), request.size());
+    char buffer[4096];
+    for (;;) {
+      const auto count = net::Receive(fd, buffer, sizeof(buffer));
+      if (count <= 0)
+        break;
+      response.append(buffer, static_cast<std::size_t>(count));
+    }
+  }
+  net::CloseSocket(fd);
+  const auto end = response.find("\r\n\r\n");
+  auto text = end == std::string::npos ? response : response.substr(end + 4);
+  if (const auto at = text.find("\"created\":"); at != std::string::npos)
+    text.erase(at + 10, text.find_first_of(",}", at) - at - 10);
+  transcript << name << ": " << response.substr(0, response.find("\r\n")) << ' '
+             << text << '\n';
+}
+
+/// A device lost while images are made, and the errors that a loss replaces.
+void LostDevice() {
+  Section("a device lost while images are made");
+  auto runner = std::make_shared<FakeRunner>();
+  auto service = std::make_shared<server::ImageService>(runner, "one");
+  std::string log;
+  {
+    const Capture captured;
+    server::HttpServer http("127.0.0.1", 0, nullptr, nullptr, nullptr, nullptr,
+                            {}, service);
+    std::string error;
+    if (!http.start(&error))
+      throw std::runtime_error(error);
+    std::jthread worker([&] { http.run(false); });
+    const auto ask = [&](std::string_view name, const std::string& count,
+                         const std::function<void(std::uint64_t)>& make) {
+      runner->answer = [&](const auto& asked, const auto&) {
+        make(asked.seed);
+        return ext::ImageResult{.image = Picture(1, 1), .metrics = {}};
+      };
+      for (const std::string path :
+           {"/v1/images/generations", "/sdapi/v1/txt2img"}) {
+        const auto before = runner->seen.size();
+        runner->lost = false;
+        Send(http.port(), name, path,
+             R"({"prompt":"a","seed":5,)" +
+                 std::string(path.starts_with("/v1") ? "\"n\":"
+                                                     : "\"batch_size\":") +
+                 count + "}");
+        transcript << "  runs=" << runner->seen.size() - before << '\n';
+        Send(http.port(), "  after it", path, R"({"prompt":"a","seed":5})");
+        transcript << "  runs=" << runner->seen.size() - before << '\n';
+      }
+      runner->lost = false;
+    };
+    for (const bool lost : {false, true}) {
+      const std::string state = lost ? " and the device is lost" : "";
+      ask("invalid_argument" + state, "1", [&](std::uint64_t) {
+        runner->lost = lost;
+        throw std::invalid_argument("the driver failed: argument");
+      });
+      ask("ImageResourceError" + state, "1", [&](std::uint64_t) {
+        runner->lost = lost;
+        throw ext::ImageResourceError("the driver failed: resource");
+      });
+      ask("runtime_error" + state, "1", [&](std::uint64_t) {
+        runner->lost = lost;
+        throw std::runtime_error("the driver failed: runtime");
+      });
+      ask("no exception type" + state, "1", [&](std::uint64_t) {
+        runner->lost = lost;
+        throw 5;
+      });
+    }
+    ask("the second of three loses the device", "3", [&](std::uint64_t seed) {
+      runner->lost = seed == 6;
+      if (seed == 6)
+        throw std::runtime_error("the driver failed: second");
+    });
+    ask("lost between two images", "3",
+        [&](std::uint64_t seed) { runner->lost = seed == 6; });
+    ask("the last of two finishes as the device is lost", "2",
+        [&](std::uint64_t seed) { runner->lost = seed == 6; });
+    http.stop();
+    worker.join();
+    log = captured.str();
+  }
+  std::istringstream lines(log);
+  static const std::regex request("request=r[0-9]+");
+  for (std::string line; std::getline(lines, line);)
+    if (const auto at = line.find("] [image] "); at != std::string::npos)
+      transcript << "  | "
+                 << std::regex_replace(line.substr(line.rfind('[', at)),
+                                       request, "request=<id>")
+                 << '\n';
+}
+
 void Server() {
   Section("image server");
   auto runner = std::make_shared<FakeRunner>();
@@ -900,36 +578,7 @@ void Server() {
   std::jthread worker([&] { http.run(false); });
   const auto send = [&](std::string_view name, const std::string& path,
                         const std::string& body) {
-    namespace net = gufo::net;
-    sockaddr_in address{};
-    address.sin_family = AF_INET;
-    address.sin_port = htons(static_cast<std::uint16_t>(http.port()));
-    (void)::inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
-    const net::Socket fd = net::CreateStreamSocket(AF_INET);
-    (void)net::SetSocketTimeouts(fd, 5'000);
-    std::string response;
-    if (::connect(fd, reinterpret_cast<const sockaddr*>(&address),
-                  sizeof(address)) == 0) {
-      const std::string request =
-          (body.empty() ? "GET " : "POST ") + path +
-          " HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: " +
-          std::to_string(body.size()) + "\r\n\r\n" + body;
-      (void)net::SendNoSignal(fd, request.data(), request.size());
-      char buffer[4096];
-      for (;;) {
-        const auto count = net::Receive(fd, buffer, sizeof(buffer));
-        if (count <= 0)
-          break;
-        response.append(buffer, static_cast<std::size_t>(count));
-      }
-    }
-    net::CloseSocket(fd);
-    const auto end = response.find("\r\n\r\n");
-    auto text = end == std::string::npos ? response : response.substr(end + 4);
-    if (const auto at = text.find("\"created\":"); at != std::string::npos)
-      text.erase(at + 10, text.find_first_of(",}", at) - at - 10);
-    transcript << name << ": " << response.substr(0, response.find("\r\n"))
-               << ' ' << text << '\n';
+    Send(http.port(), name, path, body);
   };
   const std::string body = R"({"prompt":"a","seed":5})";
   send("health", "/health", "");
@@ -1284,11 +933,9 @@ int main(int argc, char** argv) {
       ("gufo-vision-scenario-" + std::to_string(gufo::platform::ProcessId()));
   Write(base / "encoder.gguf", "x");
   Construction();
-  Bounds();
-  Generation();
-  Serialization();
   Files();
   Routes();
+  LostDevice();
   Server();
   ImageLaunches(base);
   VideoLaunches(base);

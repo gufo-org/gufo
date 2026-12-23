@@ -114,7 +114,12 @@ impl Job for FakeJob {
         self.runs.borrow_mut().push((seed, prompt.map(text)));
         // Leaked: the trait borrows the pixels from the job.
         let bytes = self.pixels.clone().leak();
-        let metrics = Metrics { steps: 4, total_ms: 12.5, ..Metrics::default() };
+        let metrics = Metrics {
+            steps: 4,
+            total_ms: 12.5,
+            resident_weight_bytes: 1000 << 20,
+            ..Metrics::default()
+        };
         Ok(Rendered { image: Pixels { width: 2, height: 1, bytes }, metrics })
     }
     fn image(&self, seed: u64, png: &[u8]) -> Result<(), Raised> {
@@ -138,7 +143,7 @@ fn seeds_advance_and_wrap_below_2_to_the_53() {
     assert_eq!(
         job.lines.borrow()[1],
         "request=r1 event=generated mode=generate seed=0 size=64x32 references=0 steps=4 \
-         prompt_ms=0 denoise_ms=0 vae_ms=0 total_ms=12.5 resident_weight_mib=0"
+         prompt_ms=0 denoise_ms=0 vae_ms=0 total_ms=12.5 resident_weight_mib=1000"
     );
 }
 

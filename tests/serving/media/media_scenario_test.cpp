@@ -40,12 +40,12 @@
 #include "src/platform/crypto/sha256.hpp"
 #include "src/platform/os/env.hpp"
 #include "src/platform/os/os_info.hpp"
-#include "src/serving/api/media_api.hpp"
 #include "src/serving/launch/serve_launch.hpp"
 #include "src/serving/launch/serve_launch_context.hpp"
 #include "src/serving/media/media_service/cpp/media_serve_launch.hpp"
 #include "src/serving/media/media_service/cpp/media_service.hpp"
 #include "tests/serving/api/http_server_test_support.hpp"
+#include "tests/serving/api/route_answer.hpp"
 #include "tests/support/serve_scenario.hpp"
 
 namespace {
@@ -61,7 +61,6 @@ using gufo::test::Section;
 using gufo::test::transcript;
 using gufo::test::Write;
 using server::MediaJobContext;
-using server::MediaJobStatus;
 using server::MediaJobStore;
 using server::MediaService;
 using Cancel = ext::CancellationCheck;
@@ -144,12 +143,33 @@ std::string List(const fs::path& directory) {
   return out;
 }
 
+/// A job as its route shows it. The route gives no media types: the files' own
+/// routes do.
+struct JobView {
+  std::string id;
+  std::string status;
+  std::string model;
+  std::int64_t created_at{0};
+  std::int64_t completed_at{0};
+  std::int64_t expires_at{0};
+  std::string phase;
+  std::int64_t completed{0};
+  std::int64_t total{0};
+  std::string error_code;
+  std::string error_message;
+  json::Value metadata = json::Value::object();
+  std::vector<std::string> files;
+
+  bool terminal() const {
+    return status != "queued" && status != "in_progress";
+  }
+};
+
 /// `real_clock` hides the times and keeps the TTL.
-std::string Show(const server::MediaJobSnapshot& job, bool real_clock = false) {
+std::string Show(const JobView& job, bool real_clock = false) {
   std::ostringstream out;
-  out << job.id << " kind=" << job.kind << " model=" << job.model << ' '
-      << ToString(job.status) << " terminal=" << IsTerminal(job.status)
-      << " phase='" << job.phase << "' " << job.completed << '/' << job.total;
+  out << job.id << " model=" << job.model << ' ' << job.status << " phase='"
+      << job.phase << "' " << job.completed << '/' << job.total;
   if (real_clock)
     out << " created=" << (job.created_at > 0)
         << " completed=" << (job.completed_at >= job.created_at)
@@ -160,10 +180,76 @@ std::string Show(const server::MediaJobSnapshot& job, bool real_clock = false) {
   if (!job.error_code.empty() || !job.error_message.empty())
     out << " error=" << job.error_code << " '" << job.error_message << '\'';
   out << " metadata=" << job.metadata.dump() << " files=[";
-  for (const auto& [name, type] : job.files)
-    out << ' ' << name << ':' << type;
+  for (const auto& name : job.files)
+    out << ' ' << name;
   out << " ]";
   return out.str();
+}
+
+/// Nothing when the route finds no job.
+std::optional<JobView> Find(const MediaJobStore& store, std::string_view id) {
+  if (!store.ready())
+    return std::nullopt;
+  const auto response = gufo::test::HandleJobRoute(store, "GET", id);
+  if (response.status == 404)
+    return std::nullopt;
+  if (response.status != 200)
+    throw std::runtime_error(response.body);
+  const auto body = json::parse(response.body);
+  const auto count = [](const json::Value& value) {
+    return static_cast<std::int64_t>(value.as_double());
+  };
+  const auto field = [&](const char* name) { return *body.find(name); };
+  JobView job;
+  job.id = field("id").str();
+  job.status = field("status").str();
+  job.model = field("model").str();
+  job.created_at = count(field("created_at"));
+  job.completed_at = count(field("completed_at"));
+  job.expires_at = count(field("expires_at"));
+  if (const auto error = field("error"); !error.is_null()) {
+    job.error_code = error.member_str("code");
+    job.error_message = error.member_str("message");
+  }
+  const auto own = field("gufo");
+  for (const auto& [name, value] : own.members()) {
+    if (name == "phase")
+      job.phase = value.str();
+    else if (name == "completed")
+      job.completed = count(value);
+    else if (name == "total")
+      job.total = count(value);
+    else if (name == "files")
+      for (const auto& file : value.items())
+        job.files.push_back(file.str());
+    else
+      job.metadata[name] = value;
+  }
+  return job;
+}
+
+/// Whether the route deleted the job.
+bool Delete(const MediaJobStore& store, std::string_view id) {
+  return gufo::test::HandleJobRoute(store, "DELETE", id).status == 200;
+}
+
+void DeleteFound(const MediaJobStore& store, std::string_view id) {
+  if (!Delete(store, id))
+    throw std::runtime_error("no such job");
+}
+
+/// The job once it ended. Its log line is written by then: the last look takes
+/// the store's lock, which the worker holds until it logged.
+JobView Ended(const MediaJobStore& store, std::string_view id) {
+  for (int i = 0; i < 20'000; ++i) {
+    const auto job = Find(store, id);
+    if (!job)
+      throw std::runtime_error("no such job");
+    if (job->terminal())
+      return Find(store, id).value();
+    std::this_thread::sleep_for(1ms);
+  }
+  throw std::runtime_error("the job did not end within 20 s");
 }
 
 std::string_view Name(server::MediaJobResult result) {
@@ -237,7 +323,7 @@ struct Store {
                                         std::string suffix = {},
                                         server::MediaStage stage = {},
                                         json::Value metadata = {}) {
-    return store.Create("job", "kind", "model", std::move(metadata), stage,
+    return store.Create("job", "object", "model", std::move(metadata), stage,
                         std::move(work), std::move(suffix));
   }
   std::string Counts() const {
@@ -246,14 +332,11 @@ struct Store {
            " running=" + std::to_string(counts.running);
   }
   std::string Get(std::string_view id) {
-    const auto job = store.Get(id);
+    const auto job = Find(store, id);
     return job ? Show(*job) : "none";
   }
   /// Waits for the end of a job; its log line is written by then.
-  std::string End(std::string_view id) {
-    (void)store.Wait(id, std::chrono::steady_clock::now() + 20s, {});
-    return Get(id);
-  }
+  std::string End(std::string_view id) { return Show(Ended(store, id)); }
   std::string File(std::string_view id, std::string_view name) {
     server::MediaJobFile file;
     const auto result = store.File(id, name, &file);
@@ -272,7 +355,10 @@ struct Store {
 
 std::string Show(const server::MediaJobStore::Created& created) {
   return std::string(Name(created.result)) + " '" + created.error + "' " +
-         (created.job ? Show(*created.job) : "no job");
+         (created.job ? created.job->id + " created=" +
+                            std::to_string(created.job->created_at) +
+                            " metadata=" + created.job->metadata.dump()
+                      : "no job");
 }
 
 bool Nothing(MediaJobContext&, std::string*) {
@@ -349,7 +435,7 @@ void Jobs(const fs::path& base) {
         "held"));
     static_cast<void>(jobs.End("job_held"));
     transcript << "its input is freed: " << input.expired() << '\n';
-    static_cast<void>(jobs.store.Delete("job_held"));
+    DeleteFound(jobs.store, "job_held");
 
     // Failures.
     transcript << "metadata that is no object: "
@@ -463,12 +549,10 @@ void Queue(const fs::path& base) {
     // An ID the store holds is reported only when the queue has room.
     transcript << "b again: " << Show(jobs.Create(Nothing, "b")) << '\n';
 
-    const auto deleted = jobs.store.Delete("job_b");
-    transcript << "delete b: " << (deleted ? Show(*deleted) : "none") << ' '
+    transcript << "delete b: " << Delete(jobs.store, "job_b") << ' '
                << jobs.Counts() << " directory:" << List(jobs.root / "job_b")
                << '\n';
-    transcript << "delete b again: " << jobs.store.Delete("job_b").has_value()
-               << '\n';
+    transcript << "delete b again: " << Delete(jobs.store, "job_b") << '\n';
     // The queue filled while the input was staged.
     transcript << "filled while staging: "
                << Show(jobs.Create(Nothing, "e",
@@ -481,28 +565,10 @@ void Queue(const fs::path& base) {
                                    }))
                << " directory:" << List(jobs.root / "job_e") << '\n';
 
-    // Waits.
-    const auto now = std::chrono::steady_clock::now;
-    const auto wait = [&](std::string_view id, auto deadline,
-                          std::function<bool()> stop = {}) {
-      const auto job = jobs.store.Wait(id, deadline, stop);
-      return job ? std::string(ToString(job->status)) : "gone";
-    };
-    transcript << "wait past its deadline: " << wait("job_a", now()) << '\n'
-               << "wait until stopped: "
-               << wait("job_a", now() + 20s, [] { return true; }) << '\n'
-               << "wait for no job: " << wait("job_z", now() + 20s) << '\n';
-    int polls = 0;
-    transcript << "wait polls its stop: "
-               << wait("job_a", now() + 20s, [&] { return ++polls == 3; })
-               << " polls=" << polls << '\n';
-    auto waiting = std::async(std::launch::async,
-                              [&] { return wait("job_a", now() + 20s); });
     // The running job goes from the list now and from the disk later.
-    const auto running = jobs.store.Delete("job_a");
-    transcript << "delete a: " << (running ? Show(*running) : "none") << ' '
+    transcript << "delete a: " << Delete(jobs.store, "job_a") << ' '
                << jobs.Counts() << " directory:" << List(jobs.root / "job_a")
-               << "\nthe waiter: " << waiting.get() << '\n'
+               << '\n'
                << "get a: " << jobs.Get("job_a") << '\n'
                << "a while its files remain: "
                << Name(jobs.Create(Nothing, "a").result) << '\n';
@@ -536,8 +602,7 @@ void Expiry(const fs::path& base) {
     (void)jobs.End("job_" + std::string(id));
     ++jobs.now;
   }
-  // Their times are 1000 to 1004, the TTL 10 s. Every call but Delete and
-  // counts sweeps.
+  // Their times are 1000 to 1004, the TTL 10 s. Every request sweeps.
   jobs.now = 1009;
   transcript << "before: " << jobs.Get("job_a") << '\n';
   jobs.now = 1010;
@@ -551,9 +616,8 @@ void Expiry(const fs::path& base) {
              << '\n';
   transcript << "the new c: " << jobs.End("job_c") << '\n';
   jobs.now = 1014;
-  const auto deleted = jobs.store.Delete("job_e");
-  transcript << "delete does not sweep: " << (deleted ? Show(*deleted) : "none")
-             << '\n';
+  transcript << "delete at the expiry: " << Delete(jobs.store, "job_e")
+             << List(jobs.root / "job_e") << '\n';
 }
 
 void Shutdown(const fs::path& base) {
@@ -643,14 +707,15 @@ void RandomIds(const fs::path& base) {
   MediaJobStore store({.root = base / "random", .id_factory = {}, .now = {}});
   std::vector<std::string> ids;
   for (int i = 0; i < 3; ++i) {
-    const auto job = store.Create("audio", "k", "m", {}, {}, Nothing).job;
+    const auto job = store.Create("audio", "object", "m", {}, {}, Nothing).job;
     transcript << std::regex_match(job->id, std::regex("audio_[0-9a-f]{24}"));
     ids.push_back(job->id);
-    (void)store.Wait(job->id, std::chrono::steady_clock::now() + 20s, {});
+    (void)Ended(store, job->id);
   }
   std::ranges::sort(ids);
   transcript << " distinct=" << (std::ranges::adjacent_find(ids) == ids.end())
-             << ' ' << Show(*store.Get(ids.front()), true).substr(30) << '\n';
+             << ' ' << Show(Find(store, ids.front()).value(), true).substr(30)
+             << '\n';
 }
 
 // ---- WAV and media types ----
@@ -864,7 +929,8 @@ struct ObjectRunner final : media::ObjectGenerationRunner {
         result->data = {'g', 'l', 0, 255};
         return true;
       };
-  bool lost{false};
+  // The test sets it while the server runs.
+  std::atomic<bool> lost{false};
   /// Off while other threads write the transcript.
   bool record{true};
 
@@ -969,7 +1035,7 @@ void Run(std::string_view name, MediaService& service, server::MediaWork work,
   transcript << name << ":\n";
   auto& store = service.store();
   const auto created = store.Create(
-      "job", "kind", service.model_id(), {},
+      "job", "object", service.model_id(), {},
       [&](const fs::path& directory, std::string*) {
         if (video_input)
           Write(directory / "input-video", "upload");
@@ -978,13 +1044,12 @@ void Run(std::string_view name, MediaService& service, server::MediaWork work,
       std::move(work), suffix);
   if (!created.job)
     throw std::runtime_error(created.error);
-  const auto job =
-      store.Wait(created.job->id, std::chrono::steady_clock::now() + 20s, {});
-  auto shown = Show(*job, true);
+  const auto job = Ended(store, created.job->id);
+  auto shown = Show(job, true);
   transcript << "  " << shown.substr(shown.find(' ') + 1) << '\n';
-  for (const auto& [file, type] : job->files) {
+  for (const auto& file : job.files) {
     server::MediaJobFile found;
-    if (store.File(job->id, file, &found) != server::MediaJobResult::kOk) {
+    if (store.File(job.id, file, &found) != server::MediaJobResult::kOk) {
       transcript << "  " << file << " cannot be read\n";
       continue;
     }
@@ -1275,7 +1340,7 @@ void FrameJobs(const fs::path& base) {
   auto gate = std::make_shared<Gate>();
   runner.on_frame = [gate] { gate->Enter(); };
   (void)service.store().Create(
-      "job", "kind", "model", {}, {},
+      "job", "object", "model", {}, {},
       [&service](MediaJobContext& context, std::string* error) {
         const bool ok = RunVideoUpscaleJob(service, {2, {}}, context, error);
         transcript << "cancelled upscale: ok=" << ok << ' ' << *error
@@ -1291,7 +1356,7 @@ void FrameJobs(const fs::path& base) {
                        [&] { return ++polls == 3; });
     return "upscaled";
   });
-  (void)service.store().Delete("job_cancelled");
+  DeleteFound(service.store(), "job_cancelled");
   gate->Open();
   Until([&] { return service.job_counts().running == 0; });
   runner.on_frame = {};
@@ -1697,7 +1762,7 @@ void StuckFfmpeg(const fs::path& base, const fs::path& self) {
     const auto start = [&](const std::string& suffix) {
       hang("hangs", true);
       const auto created = service->store().Create(
-          "job", "kind", service->model_id(), {},
+          "job", "object", service->model_id(), {},
           [](const fs::path& files, std::string*) {
             Write(files / "input-video", "upload");
             return true;
@@ -1713,7 +1778,7 @@ void StuckFfmpeg(const fs::path& base, const fs::path& self) {
     };
     const auto id = start("deleted");
     auto since = std::chrono::steady_clock::now();
-    (void)service->store().Delete(id);
+    DeleteFound(service->store(), id);
     Run("after a deleted job", *service, work(*service), true);
     transcript << "  soon=" << soon(since)
                << " its files:" << List(base / "cancelled" / id) << '\n';

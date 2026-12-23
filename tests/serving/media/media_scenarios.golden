@@ -1,10 +1,10 @@
 === jobs ===
 ready=1 error='' queued=0 running=0 root: .lock
 create: stage: files: .gufo-media-job input queued=0 running=0
-ok '' job_one kind=kind model=model queued terminal=0 phase='queued' 0/0 created=1000 completed=0 expires=0 metadata={"seed":1,"name":"a"} files=[ ]
+ok '' job_one created=1000 metadata={"seed":1,"name":"a"}
 work: in job_one cancelled=0 files: .gufo-media-job input error=''
 progress=1
-end: job_one kind=kind model=model completed terminal=1 phase='completed' 1/4 created=1000 completed=1005 expires=1015 metadata={"seed":2,"name":"a","added":[]} files=[ absent:text/none content:text/plain ]
+end: job_one model=model completed phase='completed' 1/4 created=1000 completed=1005 expires=1015 metadata={"seed":2,"name":"a","added":[]} files=[ absent content ]
 kept: .gufo-media-job content
 file 'content': ok job_one/content text/plain 11
 file 'absent': io_error
@@ -13,91 +13,86 @@ file '': not_found
 file of no job: not_found
 the same ID: exists 'job job_one already exists' no job
 its input is freed: 1
-metadata that is no object: ok '' job_made1 kind=kind model=model queued terminal=0 phase='queued' 0/0 created=1005 completed=0 expires=0 metadata={} files=[ ]
-failed: job_made1 kind=kind model=model failed terminal=1 phase='queued' 0/0 created=1005 completed=1005 expires=1015 error=generation_failed 'the reason' metadata={} files=[ ]
+metadata that is no object: ok '' job_made1 created=1005 metadata={}
+failed: job_made1 model=model failed phase='queued' 0/0 created=1005 completed=1005 expires=1015 error=generation_failed 'the reason' metadata={} files=[ ]
 kept: .gufo-media-job
 file: not_ready
-no reason: job_made2 kind=kind model=model failed terminal=1 phase='queued' 0/0 created=1005 completed=1005 expires=1015 error=generation_failed 'the job failed' metadata={} files=[ ]
-a code: job_made3 kind=kind model=model failed terminal=1 phase='queued' 0/0 created=1005 completed=1005 expires=1015 error=invalid_input 'bad video' metadata={} files=[ ]
-an empty code: job_made4 kind=kind model=model failed terminal=1 phase='queued' 0/0 created=1005 completed=1005 expires=1015 error= 'the job failed' metadata={} files=[ ]
-throws: job_made5 kind=kind model=model failed terminal=1 phase='queued' 0/0 created=1005 completed=1005 expires=1015 error=generation_failed 'thrown' metadata={} files=[ ]
-throws nothing known: job_made6 kind=kind model=model failed terminal=1 phase='queued' 0/0 created=1005 completed=1005 expires=1015 error=generation_failed 'unknown failure' metadata={} files=[ ]
-throws an empty message: job_made7 kind=kind model=model failed terminal=1 phase='queued' 0/0 created=1005 completed=1005 expires=1015 error=generation_failed 'the job failed' metadata={} files=[ ]
+no reason: job_made2 model=model failed phase='queued' 0/0 created=1005 completed=1005 expires=1015 error=generation_failed 'the job failed' metadata={} files=[ ]
+a code: job_made3 model=model failed phase='queued' 0/0 created=1005 completed=1005 expires=1015 error=invalid_input 'bad video' metadata={} files=[ ]
+an empty code: job_made4 model=model failed phase='queued' 0/0 created=1005 completed=1005 expires=1015 metadata={} files=[ ]
+throws: job_made5 model=model failed phase='queued' 0/0 created=1005 completed=1005 expires=1015 error=generation_failed 'thrown' metadata={} files=[ ]
+throws nothing known: job_made6 model=model failed phase='queued' 0/0 created=1005 completed=1005 expires=1015 error=generation_failed 'unknown failure' metadata={} files=[ ]
+throws an empty message: job_made7 model=model failed phase='queued' 0/0 created=1005 completed=1005 expires=1015 error=generation_failed 'the job failed' metadata={} files=[ ]
 refused stage: stage_failed 'no space' no job
 its directory: (gone)
 stage that throws: stage_failed 'stage threw' no job
 after both: queued=0 running=0
 a directory of the same name: exists 'job job_foreign already exists' no job
 an ID below no directory: 1
-  | [INFO] [media] job=job_one event=queued kind=kind model=model
+  | [INFO] [media] job=job_one event=queued kind=object model=model
   | [INFO] [media] job=job_one event=finished state=completed
-  | [INFO] [media] job=job_held event=queued kind=kind model=model
+  | [INFO] [media] job=job_held event=queued kind=object model=model
   | [INFO] [media] job=job_held event=finished state=completed
-  | [INFO] [media] job=job_made1 event=queued kind=kind model=model
+  | [INFO] [media] job=job_made1 event=queued kind=object model=model
   | [INFO] [media] job=job_made1 event=finished state=failed
-  | [INFO] [media] job=job_made2 event=queued kind=kind model=model
+  | [INFO] [media] job=job_made2 event=queued kind=object model=model
   | [INFO] [media] job=job_made2 event=finished state=failed
-  | [INFO] [media] job=job_made3 event=queued kind=kind model=model
+  | [INFO] [media] job=job_made3 event=queued kind=object model=model
   | [INFO] [media] job=job_made3 event=finished state=failed
-  | [INFO] [media] job=job_made4 event=queued kind=kind model=model
+  | [INFO] [media] job=job_made4 event=queued kind=object model=model
   | [INFO] [media] job=job_made4 event=finished state=failed
-  | [INFO] [media] job=job_made5 event=queued kind=kind model=model
+  | [INFO] [media] job=job_made5 event=queued kind=object model=model
   | [INFO] [media] job=job_made5 event=finished state=failed
-  | [INFO] [media] job=job_made6 event=queued kind=kind model=model
+  | [INFO] [media] job=job_made6 event=queued kind=object model=model
   | [INFO] [media] job=job_made6 event=finished state=failed
-  | [INFO] [media] job=job_made7 event=queued kind=kind model=model
+  | [INFO] [media] job=job_made7 event=queued kind=object model=model
   | [INFO] [media] job=job_made7 event=finished state=failed
 after the store: .lock job_foreign job_made1 job_made2 job_made3 job_made4 job_made5 job_made6 job_made7 job_one
 === queue and cancellation ===
-running: job_a kind=kind model=model in_progress terminal=0 phase='half' 1/2 created=1000 completed=0 expires=0 metadata={} files=[ ]
+running: job_a model=model in_progress phase='half' 1/2 created=1000 completed=0 expires=0 metadata={} files=[ ]
 queued=0 running=1
 file of a running job: not_ready
-b: ok '' job_b kind=kind model=model queued terminal=0 phase='queued' 0/0 created=1000 completed=0 expires=0 metadata={} files=[ ]
-c: ok '' job_c kind=kind model=model queued terminal=0 phase='queued' 0/0 created=1000 completed=0 expires=0 metadata={} files=[ ]
+b: ok '' job_b created=1000 metadata={}
+c: ok '' job_c created=1000 metadata={}
 file of a queued job: not_ready
 d: queue_full 'the media job queue is full' no job staged=0 directory: (gone)
 b again: queue_full 'the media job queue is full' no job
-delete b: job_b kind=kind model=model queued terminal=0 phase='queued' 0/0 created=1000 completed=0 expires=0 metadata={} files=[ ] queued=1 running=1 directory: (gone)
+delete b: 1 queued=1 running=1 directory: (gone)
 delete b again: 0
-filled while staging: b with room: ok '' job_b kind=kind model=model queued terminal=0 phase='queued' 0/0 created=1000 completed=0 expires=0 metadata={} files=[ ]
+filled while staging: b with room: ok '' job_b created=1000 metadata={}
 queue_full 'the media job queue is full' no job directory: (gone)
-wait past its deadline: in_progress
-wait until stopped: in_progress
-wait for no job: gone
-wait polls its stop: in_progress polls=3
-delete a: job_a kind=kind model=model in_progress terminal=0 phase='half' 1/2 created=1000 completed=0 expires=0 metadata={} files=[ ] queued=2 running=1 directory: .gufo-media-job content
-the waiter: gone
+delete a: 1 queued=2 running=1 directory: .gufo-media-job content
 get a: none
 a while its files remain: queue_full
 running job: cancelled=1 progress=0 directory: .gufo-media-job content
-c: job_c kind=kind model=model completed terminal=1 phase='completed' 0/0 created=1000 completed=1000 expires=1010 metadata={} files=[ ]
-b: job_b kind=kind model=model completed terminal=1 phase='completed' 0/0 created=1000 completed=1000 expires=1010 metadata={} files=[ ]
+c: job_c model=model completed phase='completed' 0/0 created=1000 completed=1000 expires=1010 metadata={} files=[ ]
+b: job_b model=model completed phase='completed' 0/0 created=1000 completed=1000 expires=1010 metadata={} files=[ ]
 saw the cancellation=1 a: (gone) queued=0 running=0
-a: ok '' job_a kind=kind model=model queued terminal=0 phase='queued' 0/0 created=1000 completed=0 expires=0 metadata={} files=[ ]
-a: job_a kind=kind model=model completed terminal=1 phase='completed' 0/0 created=1000 completed=1000 expires=1010 metadata={} files=[ ]
-  | [INFO] [media] job=job_a event=queued kind=kind model=model
-  | [INFO] [media] job=job_b event=queued kind=kind model=model
-  | [INFO] [media] job=job_c event=queued kind=kind model=model
-  | [INFO] [media] job=job_b event=queued kind=kind model=model
+a: ok '' job_a created=1000 metadata={}
+a: job_a model=model completed phase='completed' 0/0 created=1000 completed=1000 expires=1010 metadata={} files=[ ]
+  | [INFO] [media] job=job_a event=queued kind=object model=model
+  | [INFO] [media] job=job_b event=queued kind=object model=model
+  | [INFO] [media] job=job_c event=queued kind=object model=model
+  | [INFO] [media] job=job_b event=queued kind=object model=model
   | [INFO] [media] job=job_a event=finished state=in_progress
   | [INFO] [media] job=job_c event=finished state=completed
   | [INFO] [media] job=job_b event=finished state=completed
-  | [INFO] [media] job=job_a event=queued kind=kind model=model
+  | [INFO] [media] job=job_a event=queued kind=object model=model
   | [INFO] [media] job=job_a event=finished state=completed
 === expiry ===
-before: job_a kind=kind model=model completed terminal=1 phase='completed' 0/0 created=1000 completed=1000 expires=1010 metadata={} files=[ content:text/plain ]
+before: job_a model=model completed phase='completed' 0/0 created=1000 completed=1000 expires=1010 metadata={} files=[ content ]
 get at the expiry: none (gone)
 file at the expiry: not_found (gone)
-create on an expired ID: ok '' job_c kind=kind model=model queued terminal=0 phase='queued' 0/0 created=1012 completed=0 expires=0 metadata={} files=[ ]
-the new c: job_c kind=kind model=model completed terminal=1 phase='completed' 0/0 created=1012 completed=1012 expires=1022 metadata={} files=[ ]
-delete does not sweep: job_e kind=kind model=model completed terminal=1 phase='completed' 0/0 created=1004 completed=1004 expires=1014 metadata={} files=[ content:text/plain ]
+create on an expired ID: ok '' job_c created=1012 metadata={}
+the new c: job_c model=model completed phase='completed' 0/0 created=1012 completed=1012 expires=1022 metadata={} files=[ ]
+delete at the expiry: 0 (gone)
 === shutdown ===
 before: queued=1 running=1 released=0
 released=1 root: .lock job_queued job_running
 running: .gufo-media-job
 queued: .gufo-media-job
-  | [INFO] [media] job=job_running event=queued kind=kind model=model
-  | [INFO] [media] job=job_queued event=queued kind=kind model=model
+  | [INFO] [media] job=job_running event=queued kind=object model=model
+  | [INFO] [media] job=job_queued event=queued kind=object model=model
   | [INFO] [media] job=job_running event=finished state=cancelled
 the next store: .lock file job_foreign
 check: 0 media job root <base>/shutdown is in use by process N; give each server its own --root
@@ -106,7 +101,7 @@ check a free root: 1
 check creates the root: 1 .lock
 a root below a file: 0 cannot create media job root <base>/plain-file/r
 === random IDs ===
-111 distinct=1  kind=k model=m completed terminal=1 phase='completed' 0/0 created=1 completed=1 ttl=3600 metadata={} files=[ ]
+111 distinct=1  model=m completed phase='completed' 0/0 created=1 completed=1 ttl=3600 metadata={} files=[ ]
 === WAV ===
 mono: 68 524946463c00000057415645666d7420100000000100010080bb00000077010002001000646174611800000000000000ff7f0180ff7f0180004000c00100ffffcd0c0000 92 524946465400000057415645666d7420100000000300010080bb000000ee020004002000646174613000000000000000000000800000803f000080bf0000803f000080bf0000003f000000bf00018037
 stereo: 68 524946463c00000057415645666d7420100000000100020044ac000010b1020004001000646174611800000000000000ff7f0180ff7f0180004000c00100ffffcd0c0000 92 524946465400000057415645666d7420100000000300020044ac00002062050008002000646174613000000000000000000000800000803f000080bf0000803f000080bf0000003f000000bf00018037
@@ -149,122 +144,122 @@ a root in use: object_generation model=default ready=0 serves=01010 rate=0x0 run
 wav:
   generate kind=0 prompt='a song' duration=1.5 plan=0
   progress=1 cancelled=0
-  kind=kind model=fake-audio completed terminal=1 phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"complete","sample_rate":1000,"channels":2,"seconds":1.5} files=[ content:audio/wav ]
+  model=fake-audio completed phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"complete","sample_rate":1000,"channels":2,"seconds":1.5} files=[ content ]
   content: audio/wav 6044 f9ff4cae44081e9b
 float wav:
   generate kind=0 prompt='a song' duration=1.5 plan=0
   progress=1 cancelled=0
-  kind=kind model=fake-audio completed terminal=1 phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"complete","sample_rate":1000,"channels":2,"seconds":1.5} files=[ content:audio/wav ]
+  model=fake-audio completed phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"complete","sample_rate":1000,"channels":2,"seconds":1.5} files=[ content ]
   content: audio/wav 12044 07c52a56c6057c71
 score, seed and telemetry:
   generate kind=0 prompt='a song' duration=1.5 plan=0
   progress=1 cancelled=0
-  kind=kind model=fake-audio completed terminal=1 phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"truncated","seed":18446744073709551616,"score_format":"abc","sample_rate":1000,"channels":2,"seconds":1.5} files=[ content:audio/wav score:text/plain; charset=utf-8 ]
+  model=fake-audio completed phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"truncated","seed":18446744073709551616,"score_format":"abc","sample_rate":1000,"channels":2,"seconds":1.5} files=[ content score ]
   content: audio/wav 6044 f9ff4cae44081e9b
   score: text/plain; charset=utf-8 8 X:1.K:C.
 telemetry that is no object:
   generate kind=0 prompt='a song' duration=1.5 plan=0
   progress=1 cancelled=0
-  kind=kind model=fake-audio completed terminal=1 phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"complete","sample_rate":1000,"channels":2,"seconds":1.5} files=[ content:audio/wav ]
+  model=fake-audio completed phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"complete","sample_rate":1000,"channels":2,"seconds":1.5} files=[ content ]
   content: audio/wav 6044 f9ff4cae44081e9b
 broken telemetry:
   generate kind=0 prompt='a song' duration=1.5 plan=0
   progress=1 cancelled=0
-  kind=kind model=fake-audio completed terminal=1 phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"complete","sample_rate":1000,"channels":2,"seconds":1.5} files=[ content:audio/wav ]
+  model=fake-audio completed phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"complete","sample_rate":1000,"channels":2,"seconds":1.5} files=[ content ]
   content: audio/wav 6044 f9ff4cae44081e9b
 rate and channels of the runner:
   generate kind=0 prompt='a song' duration=1.5 plan=0
   progress=1 cancelled=0
-  kind=kind model=fake-audio completed terminal=1 phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"complete","seed":7,"sample_rate":1000,"channels":2,"seconds":1.5} files=[ content:audio/wav ]
+  model=fake-audio completed phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"complete","seed":7,"sample_rate":1000,"channels":2,"seconds":1.5} files=[ content ]
   content: audio/wav 6044 f9ff4cae44081e9b
 another rate:
   generate kind=0 prompt='a song' duration=1.5 plan=0
   progress=1 cancelled=0
-  kind=kind model=fake-audio completed terminal=1 phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"complete","sample_rate":48000,"channels":2,"seconds":0.03125} files=[ content:audio/wav ]
+  model=fake-audio completed phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"complete","sample_rate":48000,"channels":2,"seconds":0.03125} files=[ content ]
   content: audio/wav 6044 8768f56c79628d83
 plan only:
   generate kind=0 prompt='a song' duration=1.5 plan=1
   progress=1 cancelled=0
-  kind=kind model=fake-audio completed terminal=1 phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"complete","seed":5,"score_format":"abc","telemetry":{"steps":3}} files=[ content:text/plain; charset=utf-8 score:text/plain; charset=utf-8 ]
+  model=fake-audio completed phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"complete","seed":5,"score_format":"abc","telemetry":{"steps":3}} files=[ content score ]
   content: text/plain; charset=utf-8 4 X:1.
   score: text/plain; charset=utf-8 4 X:1.
 plan only without a score:
   generate kind=0 prompt='a song' duration=1.5 plan=1
   progress=1 cancelled=0
-  kind=kind model=fake-audio failed terminal=1 phase='sing' 3/4 created=1 completed=1 ttl=60 error=generation_failed 'the model returned no score' metadata={} files=[ ]
+  model=fake-audio failed phase='sing' 3/4 created=1 completed=1 ttl=60 error=generation_failed 'the model returned no score' metadata={} files=[ ]
 no samples:
   generate kind=0 prompt='a song' duration=1.5 plan=0
   progress=1 cancelled=0
-  kind=kind model=fake-audio failed terminal=1 phase='sing' 3/4 created=1 completed=1 ttl=60 error=generation_failed 'the model returned invalid audio' metadata={} files=[ ]
+  model=fake-audio failed phase='sing' 3/4 created=1 completed=1 ttl=60 error=generation_failed 'the model returned invalid audio' metadata={} files=[ ]
 half a frame:
   generate kind=0 prompt='a song' duration=1.5 plan=0
   progress=1 cancelled=0
-  kind=kind model=fake-audio failed terminal=1 phase='sing' 3/4 created=1 completed=1 ttl=60 error=generation_failed 'the model returned invalid audio' metadata={} files=[ ]
+  model=fake-audio failed phase='sing' 3/4 created=1 completed=1 ttl=60 error=generation_failed 'the model returned invalid audio' metadata={} files=[ ]
 other channels:
   generate kind=0 prompt='a song' duration=1.5 plan=0
   progress=1 cancelled=0
-  kind=kind model=fake-audio failed terminal=1 phase='sing' 3/4 created=1 completed=1 ttl=60 error=generation_failed 'the model returned invalid audio' metadata={} files=[ ]
+  model=fake-audio failed phase='sing' 3/4 created=1 completed=1 ttl=60 error=generation_failed 'the model returned invalid audio' metadata={} files=[ ]
 a rate too high:
   generate kind=0 prompt='a song' duration=1.5 plan=0
   progress=1 cancelled=0
-  kind=kind model=fake-audio failed terminal=1 phase='sing' 3/4 created=1 completed=1 ttl=60 error=generation_failed 'the model returned invalid audio' metadata={} files=[ ]
+  model=fake-audio failed phase='sing' 3/4 created=1 completed=1 ttl=60 error=generation_failed 'the model returned invalid audio' metadata={} files=[ ]
 not a number:
   generate kind=0 prompt='a song' duration=1.5 plan=0
   progress=1 cancelled=0
-  kind=kind model=fake-audio failed terminal=1 phase='sing' 3/4 created=1 completed=1 ttl=60 error=generation_failed 'the model returned non-finite audio or audio too long for WAV' metadata={} files=[ ]
+  model=fake-audio failed phase='sing' 3/4 created=1 completed=1 ttl=60 error=generation_failed 'the model returned non-finite audio or audio too long for WAV' metadata={} files=[ ]
 video:
   decode input-video -> video.rgba fps=4 max=64x32 limits=3600,8294400,268435456
   generate kind=0 prompt='a song' duration=0.3 plan=0 video=10fps 2x1:79488488398f5f5a 2x1:8f20243961ba021b 2x1:9fb5227c1e0d65f9
   progress=1 cancelled=0
-  kind=kind model=fake-audio completed terminal=1 phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"complete","sample_rate":1000,"channels":2,"seconds":1.5} files=[ content:audio/wav ]
+  model=fake-audio completed phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"complete","sample_rate":1000,"channels":2,"seconds":1.5} files=[ content ]
   content: audio/wav 6044 f9ff4cae44081e9b
 video with a duration:
   decode input-video -> video.rgba fps=4 max=64x32 limits=3600,8294400,268435456
   generate kind=0 prompt='a song' duration=2 plan=0 video=10fps 2x1:79488488398f5f5a 2x1:8f20243961ba021b 2x1:9fb5227c1e0d65f9
   progress=1 cancelled=0
-  kind=kind model=fake-audio completed terminal=1 phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"complete","sample_rate":1000,"channels":2,"seconds":1.5} files=[ content:audio/wav ]
+  model=fake-audio completed phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"complete","sample_rate":1000,"channels":2,"seconds":1.5} files=[ content ]
   content: audio/wav 6044 f9ff4cae44081e9b
 mp4:
   decode input-video -> video.rgba fps=4 max=64x32 limits=3600,8294400,268435456
   generate kind=0 prompt='a song' duration=0.3 plan=0 video=10fps 2x1:79488488398f5f5a 2x1:8f20243961ba021b 2x1:9fb5227c1e0d65f9
   progress=1 cancelled=0
   replace audio of input-video by audio.wav 6044 -> content
-  kind=kind model=fake-audio completed terminal=1 phase='completed' 0/0 created=1 completed=1 ttl=60 metadata={"finish":"complete","sample_rate":1000,"channels":2,"seconds":1.5} files=[ content:video/mp4 ]
+  model=fake-audio completed phase='completed' 0/0 created=1 completed=1 ttl=60 metadata={"finish":"complete","sample_rate":1000,"channels":2,"seconds":1.5} files=[ content ]
   content: video/mp4 14 MP4 with audio
 a failed encode:
   decode input-video -> video.rgba fps=4 max=64x32 limits=3600,8294400,268435456
   generate kind=0 prompt='a song' duration=0.3 plan=0 video=10fps 2x1:79488488398f5f5a 2x1:8f20243961ba021b 2x1:9fb5227c1e0d65f9
   progress=1 cancelled=0
   replace audio of input-video by audio.wav 6044 -> content
-  kind=kind model=fake-audio failed terminal=1 phase='encode' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'ffmpeg exited with status 1' metadata={} files=[ ]
+  model=fake-audio failed phase='encode' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'ffmpeg exited with status 1' metadata={} files=[ ]
 a failed decode:
   decode input-video -> video.rgba fps=4 max=64x32 limits=3600,8294400,268435456
-  kind=kind model=fake-audio failed terminal=1 phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'not a video' metadata={} files=[ ]
+  model=fake-audio failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'not a video' metadata={} files=[ ]
 a decode that throws:
   decode input-video -> video.rgba fps=4 max=64x32 limits=3600,8294400,268435456
-  kind=kind model=fake-audio failed terminal=1 phase='decode' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'the codec threw' metadata={} files=[ ]
+  model=fake-audio failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'the codec threw' metadata={} files=[ ]
 a video that ends early:
   decode input-video -> video.rgba fps=4 max=64x32 limits=3600,8294400,268435456
   generate kind=0 prompt='a song' duration=0.3 plan=0 video=10fps 2x1:79488488398f5f5a 2x1:8f20243961ba021b
   progress=1 cancelled=0
-  kind=kind model=fake-audio completed terminal=1 phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"complete","sample_rate":1000,"channels":2,"seconds":1.5} files=[ content:audio/wav ]
+  model=fake-audio completed phase='completed' 3/4 created=1 completed=1 ttl=60 metadata={"finish":"complete","sample_rate":1000,"channels":2,"seconds":1.5} files=[ content ]
   content: audio/wav 6044 f9ff4cae44081e9b
 a video too long:
   decode input-video -> video.rgba fps=4 max=64x32 limits=3600,8294400,268435456
-  kind=kind model=fake-audio failed terminal=1 phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the video is 60.000000 seconds long: duration must be at most 30.000000 seconds' metadata={} files=[ ]
+  model=fake-audio failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the video is 60.000000 seconds long: duration must be at most 30.000000 seconds' metadata={} files=[ ]
 a video the runner refuses:
   decode input-video -> video.rgba fps=4 max=64x32 limits=3600,8294400,268435456
   validate duration=0.3 frames=3
-  kind=kind model=fake-audio failed terminal=1 phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the video is 0.300000 seconds long: not this one' metadata={} files=[ ]
+  model=fake-audio failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the video is 0.300000 seconds long: not this one' metadata={} files=[ ]
 a failed generation:
   generate kind=0 prompt='a song' duration=1.5 plan=0
-  kind=kind model=fake-audio failed terminal=1 phase='queued' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'out of memory' metadata={} files=[ ]
+  model=fake-audio failed phase='queued' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'out of memory' metadata={} files=[ ]
 a failure without a reason:
   generate kind=0 prompt='a song' duration=1.5 plan=0
-  kind=kind model=fake-audio failed terminal=1 phase='queued' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'the job failed' metadata={} files=[ ]
+  model=fake-audio failed phase='queued' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'the job failed' metadata={} files=[ ]
 a runner that throws:
   generate kind=0 prompt='a song' duration=1.5 plan=0
-  kind=kind model=fake-audio failed terminal=1 phase='queued' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'the runner threw' metadata={} files=[ ]
+  model=fake-audio failed phase='queued' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'the runner threw' metadata={} files=[ ]
 lost=0 1
 === frame jobs ===
 upscale:
@@ -274,7 +269,7 @@ upscale:
   upscale 20 x2 cancelled=0 output=0:0
   upscale 30 x2 cancelled=0 output=0:0
   encode output.rgba 4x2 fps=10 audio='input-video' -> content frames: 10 20 30 of 96 files: .gufo-media-job input-video output.rgba
-  kind=kind model=fake-frames completed terminal=1 phase='completed' 3/3 created=1 completed=1 ttl=60 metadata={"size":"4x2","frames":3,"fps":10} files=[ content:video/mp4 ]
+  model=fake-frames completed phase='completed' 3/3 created=1 completed=1 ttl=60 metadata={"size":"4x2","frames":3,"fps":10} files=[ content ]
   content: video/mp4 20 MP4 810e253edd898324
 upscale by 4:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
@@ -283,7 +278,7 @@ upscale by 4:
   upscale 20 x4 cancelled=0 output=0:0
   upscale 30 x4 cancelled=0 output=0:0
   encode output.rgba 8x4 fps=10 audio='input-video' -> content frames: 10 20 30 of 384 files: .gufo-media-job input-video output.rgba
-  kind=kind model=fake-frames completed terminal=1 phase='completed' 3/3 created=1 completed=1 ttl=60 metadata={"size":"8x4","frames":3,"fps":10} files=[ content:video/mp4 ]
+  model=fake-frames completed phase='completed' 3/3 created=1 completed=1 ttl=60 metadata={"size":"8x4","frames":3,"fps":10} files=[ content ]
   content: video/mp4 20 MP4 8c57739b3cc42e38
 20 fps:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
@@ -291,7 +286,7 @@ upscale by 4:
   interpolate 10..20 at 0.5 output=0
   interpolate 20..30 at 0.5 output=0
   encode output.rgba 2x1 fps=20 audio='input-video' -> content frames: 10 15 20 25 30 of 40 files: .gufo-media-job input-video output.rgba
-  kind=kind model=fake-frames completed terminal=1 phase='completed' 5/5 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":5,"source_frames":3,"fps":20,"source_fps":10} files=[ content:video/mp4 ]
+  model=fake-frames completed phase='completed' 5/5 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":5,"source_frames":3,"fps":20,"source_fps":10} files=[ content ]
   content: video/mp4 20 MP4 1994734e2155da4e
 25 fps:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
@@ -299,7 +294,7 @@ upscale by 4:
   interpolate 10..20 at 0.4 0.8 output=0
   interpolate 20..30 at 0.2 0.6 output=0
   encode output.rgba 2x1 fps=25 audio='input-video' -> content frames: 10 14 18 22 26 30 of 48 files: .gufo-media-job input-video output.rgba
-  kind=kind model=fake-frames completed terminal=1 phase='completed' 6/6 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":6,"source_frames":3,"fps":25,"source_fps":10} files=[ content:video/mp4 ]
+  model=fake-frames completed phase='completed' 6/6 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":6,"source_frames":3,"fps":25,"source_fps":10} files=[ content ]
   content: video/mp4 20 MP4 d7c25d558aab2eca
 2x:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
@@ -307,7 +302,7 @@ upscale by 4:
   interpolate 10..20 at 0.5 output=0
   interpolate 20..30 at 0.5 output=0
   encode output.rgba 2x1 fps=20 audio='input-video' -> content frames: 10 15 20 25 30 of 40 files: .gufo-media-job input-video output.rgba
-  kind=kind model=fake-frames completed terminal=1 phase='completed' 5/5 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":5,"source_frames":3,"fps":20,"source_fps":10} files=[ content:video/mp4 ]
+  model=fake-frames completed phase='completed' 5/5 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":5,"source_frames":3,"fps":20,"source_fps":10} files=[ content ]
   content: video/mp4 20 MP4 1994734e2155da4e
 4x:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
@@ -317,7 +312,7 @@ upscale by 4:
   interpolate 20..30 at 0.25 0.5 output=0
   interpolate 20..30 at 0.75 output=0
   encode output.rgba 2x1 fps=40 audio='input-video' -> content frames: 10 13 15 18 20 23 25 28 30 of 72 files: .gufo-media-job input-video output.rgba
-  kind=kind model=fake-frames completed terminal=1 phase='completed' 9/9 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":9,"source_frames":3,"fps":40,"source_fps":10} files=[ content:video/mp4 ]
+  model=fake-frames completed phase='completed' 9/9 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":9,"source_frames":3,"fps":40,"source_fps":10} files=[ content ]
   content: video/mp4 20 MP4 7eadd042b03833a1
 2.5x:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
@@ -325,20 +320,20 @@ upscale by 4:
   interpolate 10..20 at 0.4 0.8 output=0
   interpolate 20..30 at 0.2 0.6 output=0
   encode output.rgba 2x1 fps=25 audio='input-video' -> content frames: 10 14 18 22 26 30 of 48 files: .gufo-media-job input-video output.rgba
-  kind=kind model=fake-frames completed terminal=1 phase='completed' 6/6 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":6,"source_frames":3,"fps":25,"source_fps":10} files=[ content:video/mp4 ]
+  model=fake-frames completed phase='completed' 6/6 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":6,"source_frames":3,"fps":25,"source_fps":10} files=[ content ]
   content: video/mp4 20 MP4 d7c25d558aab2eca
 the source rate:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
-  kind=kind model=fake-frames failed terminal=1 phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the target frame rate must exceed the source rate of 10.000000 fps' metadata={} files=[ ]
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the target frame rate must exceed the source rate of 10.000000 fps' metadata={} files=[ ]
 below the source rate:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
-  kind=kind model=fake-frames failed terminal=1 phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the target frame rate must exceed the source rate of 10.000000 fps' metadata={} files=[ ]
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the target frame rate must exceed the source rate of 10.000000 fps' metadata={} files=[ ]
 neither:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
-  kind=kind model=fake-frames failed terminal=1 phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the target frame rate must exceed the source rate of 10.000000 fps' metadata={} files=[ ]
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the target frame rate must exceed the source rate of 10.000000 fps' metadata={} files=[ ]
 241 fps:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
-  kind=kind model=fake-frames failed terminal=1 phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the target frame rate 241.000000 fps is above 240 fps' metadata={} files=[ ]
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the target frame rate 241.000000 fps is above 240 fps' metadata={} files=[ ]
 240 fps:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
   prepare 2x1 denoise=3
@@ -367,7 +362,7 @@ neither:
   interpolate 20..30 at 0.875 0.916667 output=0
   interpolate 20..30 at 0.958333 output=0
   encode output.rgba 2x1 fps=240 audio='input-video' -> content frames: 10 10 11 11 12 12 13 13 13 14 14 15 15 15 16 16 17 17 18 18 18 19 19 20 20 20 21 21 22 22 23 23 23 24 24 25 25 25 26 26 27 27 28 28 28 29 29 30 30 of 392 files: .gufo-media-job input-video output.rgba
-  kind=kind model=fake-frames completed terminal=1 phase='completed' 49/49 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":49,"source_frames":3,"fps":240,"source_fps":10} files=[ content:video/mp4 ]
+  model=fake-frames completed phase='completed' 49/49 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":49,"source_frames":3,"fps":240,"source_fps":10} files=[ content ]
   content: video/mp4 20 MP4 12a11d92263125db
 not a number:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
@@ -375,7 +370,7 @@ not a number:
   interpolate 10..20 at 0.5 output=0
   interpolate 20..30 at 0.5 output=0
   encode output.rgba 2x1 fps=20 audio='input-video' -> content frames: 10 15 20 25 30 of 40 files: .gufo-media-job input-video output.rgba
-  kind=kind model=fake-frames completed terminal=1 phase='completed' 5/5 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":5,"source_frames":3,"fps":20,"source_fps":10} files=[ content:video/mp4 ]
+  model=fake-frames completed phase='completed' 5/5 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":5,"source_frames":3,"fps":20,"source_fps":10} files=[ content ]
   content: video/mp4 20 MP4 1994734e2155da4e
 upscale: no audio:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
@@ -384,7 +379,7 @@ upscale: no audio:
   upscale 20 x2 cancelled=0 output=0:0
   upscale 30 x2 cancelled=0 output=0:0
   encode output.rgba 4x2 fps=10 audio='' -> content frames: 10 20 30 of 96 files: .gufo-media-job input-video output.rgba
-  kind=kind model=fake-frames completed terminal=1 phase='completed' 3/3 created=1 completed=1 ttl=60 metadata={"size":"4x2","frames":3,"fps":10} files=[ content:video/mp4 ]
+  model=fake-frames completed phase='completed' 3/3 created=1 completed=1 ttl=60 metadata={"size":"4x2","frames":3,"fps":10} files=[ content ]
   content: video/mp4 20 MP4 810e253edd898324
 interpolate: no audio:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
@@ -392,7 +387,7 @@ interpolate: no audio:
   interpolate 10..20 at 0.5 output=0
   interpolate 20..30 at 0.5 output=0
   encode output.rgba 2x1 fps=20 audio='' -> content frames: 10 15 20 25 30 of 40 files: .gufo-media-job input-video output.rgba
-  kind=kind model=fake-frames completed terminal=1 phase='completed' 5/5 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":5,"source_frames":3,"fps":20,"source_fps":10} files=[ content:video/mp4 ]
+  model=fake-frames completed phase='completed' 5/5 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":5,"source_frames":3,"fps":20,"source_fps":10} files=[ content ]
   content: video/mp4 20 MP4 1994734e2155da4e
 upscale: a fractional rate:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
@@ -401,7 +396,7 @@ upscale: a fractional rate:
   upscale 20 x2 cancelled=0 output=0:0
   upscale 30 x2 cancelled=0 output=0:0
   encode output.rgba 4x2 fps=29.97 audio='input-video' -> content frames: 10 20 30 of 96 files: .gufo-media-job input-video output.rgba
-  kind=kind model=fake-frames completed terminal=1 phase='completed' 3/3 created=1 completed=1 ttl=60 metadata={"size":"4x2","frames":3,"fps":29.97002997002997} files=[ content:video/mp4 ]
+  model=fake-frames completed phase='completed' 3/3 created=1 completed=1 ttl=60 metadata={"size":"4x2","frames":3,"fps":29.97002997002997} files=[ content ]
   content: video/mp4 20 MP4 810e253edd898324
 interpolate: a fractional rate:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
@@ -409,64 +404,64 @@ interpolate: a fractional rate:
   interpolate 10..20 at 0.5 output=0
   interpolate 20..30 at 0.5 output=0
   encode output.rgba 2x1 fps=59.9401 audio='input-video' -> content frames: 10 15 20 25 30 of 40 files: .gufo-media-job input-video output.rgba
-  kind=kind model=fake-frames completed terminal=1 phase='completed' 5/5 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":5,"source_frames":3,"fps":59.94005994005994,"source_fps":29.97002997002997} files=[ content:video/mp4 ]
+  model=fake-frames completed phase='completed' 5/5 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":5,"source_frames":3,"fps":59.94005994005994,"source_fps":29.97002997002997} files=[ content ]
   content: video/mp4 20 MP4 1994734e2155da4e
 upscale: too wide:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
-  kind=kind model=fake-frames failed terminal=1 phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the video is 65x1; this model accepts at most 64x48' metadata={} files=[ ]
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the video is 65x1; this model accepts at most 64x48' metadata={} files=[ ]
 interpolate: too wide:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
-  kind=kind model=fake-frames failed terminal=1 phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the video is 65x1; this model accepts at most 64x48' metadata={} files=[ ]
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the video is 65x1; this model accepts at most 64x48' metadata={} files=[ ]
 upscale: too high:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
-  kind=kind model=fake-frames failed terminal=1 phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the video is 2x49; this model accepts at most 64x48' metadata={} files=[ ]
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the video is 2x49; this model accepts at most 64x48' metadata={} files=[ ]
 interpolate: too high:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
-  kind=kind model=fake-frames failed terminal=1 phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the video is 2x49; this model accepts at most 64x48' metadata={} files=[ ]
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the video is 2x49; this model accepts at most 64x48' metadata={} files=[ ]
 upscale: no decoded frames:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
   prepare 64x48 denoise=3
-  kind=kind model=fake-frames failed terminal=1 phase='upscale' 0/3601 created=1 completed=1 ttl=60 error=generation_failed 'the decoded video ended early' metadata={} files=[ ]
+  model=fake-frames failed phase='upscale' 0/3601 created=1 completed=1 ttl=60 error=generation_failed 'the decoded video ended early' metadata={} files=[ ]
 interpolate: no decoded frames:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
   prepare 64x48 denoise=3
-  kind=kind model=fake-frames failed terminal=1 phase='decode' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'the decoded video is empty' metadata={} files=[ ]
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'the decoded video is empty' metadata={} files=[ ]
 upscale: frames that end early:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
   prepare 2x1 denoise=3
   upscale 10 x2 cancelled=0 output=0:0
   upscale 20 x2 cancelled=0 output=0:0
-  kind=kind model=fake-frames failed terminal=1 phase='upscale' 2/3 created=1 completed=1 ttl=60 error=generation_failed 'the decoded video ended early' metadata={} files=[ ]
+  model=fake-frames failed phase='upscale' 2/3 created=1 completed=1 ttl=60 error=generation_failed 'the decoded video ended early' metadata={} files=[ ]
 interpolate: frames that end early:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
   prepare 2x1 denoise=3
   interpolate 10..20 at 0.5 output=0
-  kind=kind model=fake-frames failed terminal=1 phase='interpolate' 3/5 created=1 completed=1 ttl=60 error=generation_failed 'the decoded video ended early' metadata={} files=[ ]
+  model=fake-frames failed phase='interpolate' 3/5 created=1 completed=1 ttl=60 error=generation_failed 'the decoded video ended early' metadata={} files=[ ]
 upscale: one frame:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
   prepare 2x1 denoise=3
   upscale 10 x2 cancelled=0 output=0:0
   encode output.rgba 4x2 fps=10 audio='input-video' -> content frames: 10 of 32 files: .gufo-media-job input-video output.rgba
-  kind=kind model=fake-frames completed terminal=1 phase='completed' 1/1 created=1 completed=1 ttl=60 metadata={"size":"4x2","frames":1,"fps":10} files=[ content:video/mp4 ]
+  model=fake-frames completed phase='completed' 1/1 created=1 completed=1 ttl=60 metadata={"size":"4x2","frames":1,"fps":10} files=[ content ]
   content: video/mp4 20 MP4 b9b07dd4e7718454
 interpolate: one frame:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
   prepare 2x1 denoise=3
   encode output.rgba 2x1 fps=20 audio='input-video' -> content frames: 10 of 8 files: .gufo-media-job input-video output.rgba
-  kind=kind model=fake-frames completed terminal=1 phase='completed' 1/1 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":1,"source_frames":1,"fps":20,"source_fps":10} files=[ content:video/mp4 ]
+  model=fake-frames completed phase='completed' 1/1 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":1,"source_frames":1,"fps":20,"source_fps":10} files=[ content ]
   content: video/mp4 20 MP4 79488488398f5f5a
 upscale: zero frames:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
   prepare 2x1 denoise=3
   encode output.rgba 4x2 fps=10 audio='input-video' -> content frames: of 0 files: .gufo-media-job input-video output.rgba
-  kind=kind model=fake-frames completed terminal=1 phase='completed' 0/0 created=1 completed=1 ttl=60 metadata={"size":"4x2","frames":0,"fps":10} files=[ content:video/mp4 ]
+  model=fake-frames completed phase='completed' 0/0 created=1 completed=1 ttl=60 metadata={"size":"4x2","frames":0,"fps":10} files=[ content ]
   content: video/mp4 20 MP4 e3b0c44298fc1c14
 upscale: decode:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
-  kind=kind model=fake-frames failed terminal=1 phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'not a video' metadata={} files=[ ]
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'not a video' metadata={} files=[ ]
 interpolate: decode:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
-  kind=kind model=fake-frames failed terminal=1 phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'not a video' metadata={} files=[ ]
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'not a video' metadata={} files=[ ]
 upscale: encode:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
   prepare 2x1 denoise=3
@@ -474,61 +469,61 @@ upscale: encode:
   upscale 20 x2 cancelled=0 output=0:0
   upscale 30 x2 cancelled=0 output=0:0
   encode output.rgba 4x2 fps=10 audio='input-video' -> content frames: 10 20 30 of 96 files: .gufo-media-job input-video output.rgba
-  kind=kind model=fake-frames failed terminal=1 phase='encode' 3/3 created=1 completed=1 ttl=60 error=generation_failed 'ffmpeg exited with status 1' metadata={} files=[ ]
+  model=fake-frames failed phase='encode' 3/3 created=1 completed=1 ttl=60 error=generation_failed 'ffmpeg exited with status 1' metadata={} files=[ ]
 interpolate: encode:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
   prepare 2x1 denoise=3
   interpolate 10..20 at 0.5 output=0
   interpolate 20..30 at 0.5 output=0
   encode output.rgba 2x1 fps=20 audio='input-video' -> content frames: 10 15 20 25 30 of 40 files: .gufo-media-job input-video output.rgba
-  kind=kind model=fake-frames failed terminal=1 phase='encode' 5/5 created=1 completed=1 ttl=60 error=generation_failed 'ffmpeg exited with status 1' metadata={} files=[ ]
+  model=fake-frames failed phase='encode' 5/5 created=1 completed=1 ttl=60 error=generation_failed 'ffmpeg exited with status 1' metadata={} files=[ ]
 upscale: decode throws:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
-  kind=kind model=fake-frames failed terminal=1 phase='decode' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'the codec threw' metadata={} files=[ ]
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'the codec threw' metadata={} files=[ ]
 interpolate: decode throws:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
-  kind=kind model=fake-frames failed terminal=1 phase='decode' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'the codec threw' metadata={} files=[ ]
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'the codec threw' metadata={} files=[ ]
 upscale: prepare:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
   prepare 2x1 denoise=3
-  kind=kind model=fake-frames failed terminal=1 phase='decode' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'cannot plan' metadata={} files=[ ]
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'cannot plan' metadata={} files=[ ]
 interpolate: prepare:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
   prepare 2x1 denoise=3
-  kind=kind model=fake-frames failed terminal=1 phase='decode' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'cannot plan' metadata={} files=[ ]
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'cannot plan' metadata={} files=[ ]
 upscale: prepare without a reason:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
   prepare 2x1 denoise=3
-  kind=kind model=fake-frames failed terminal=1 phase='decode' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'the job failed' metadata={} files=[ ]
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'the job failed' metadata={} files=[ ]
 interpolate: prepare without a reason:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
   prepare 2x1 denoise=3
-  kind=kind model=fake-frames failed terminal=1 phase='decode' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'the job failed' metadata={} files=[ ]
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'the job failed' metadata={} files=[ ]
 upscale: upscale:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
   prepare 2x1 denoise=3
   upscale 10 x2 cancelled=0 output=0:0
-  kind=kind model=fake-frames failed terminal=1 phase='upscale' 0/3 created=1 completed=1 ttl=60 error=generation_failed 'no memory' metadata={} files=[ ]
+  model=fake-frames failed phase='upscale' 0/3 created=1 completed=1 ttl=60 error=generation_failed 'no memory' metadata={} files=[ ]
 interpolate: upscale:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
   prepare 2x1 denoise=3
   interpolate 10..20 at 0.5 output=0
   interpolate 20..30 at 0.5 output=0
   encode output.rgba 2x1 fps=20 audio='input-video' -> content frames: 10 15 20 25 30 of 40 files: .gufo-media-job input-video output.rgba
-  kind=kind model=fake-frames completed terminal=1 phase='completed' 5/5 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":5,"source_frames":3,"fps":20,"source_fps":10} files=[ content:video/mp4 ]
+  model=fake-frames completed phase='completed' 5/5 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":5,"source_frames":3,"fps":20,"source_fps":10} files=[ content ]
   content: video/mp4 20 MP4 1994734e2155da4e
 upscale: upscale without a reason:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
   prepare 2x1 denoise=3
   upscale 10 x2 cancelled=0 output=0:0
-  kind=kind model=fake-frames failed terminal=1 phase='upscale' 0/3 created=1 completed=1 ttl=60 error=generation_failed 'the job failed' metadata={} files=[ ]
+  model=fake-frames failed phase='upscale' 0/3 created=1 completed=1 ttl=60 error=generation_failed 'the job failed' metadata={} files=[ ]
 interpolate: upscale without a reason:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
   prepare 2x1 denoise=3
   interpolate 10..20 at 0.5 output=0
   interpolate 20..30 at 0.5 output=0
   encode output.rgba 2x1 fps=20 audio='input-video' -> content frames: 10 15 20 25 30 of 40 files: .gufo-media-job input-video output.rgba
-  kind=kind model=fake-frames completed terminal=1 phase='completed' 5/5 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":5,"source_frames":3,"fps":20,"source_fps":10} files=[ content:video/mp4 ]
+  model=fake-frames completed phase='completed' 5/5 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":5,"source_frames":3,"fps":20,"source_fps":10} files=[ content ]
   content: video/mp4 20 MP4 1994734e2155da4e
 upscale: interpolate:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
@@ -537,33 +532,33 @@ upscale: interpolate:
   upscale 20 x2 cancelled=0 output=0:0
   upscale 30 x2 cancelled=0 output=0:0
   encode output.rgba 4x2 fps=10 audio='input-video' -> content frames: 10 20 30 of 96 files: .gufo-media-job input-video output.rgba
-  kind=kind model=fake-frames completed terminal=1 phase='completed' 3/3 created=1 completed=1 ttl=60 metadata={"size":"4x2","frames":3,"fps":10} files=[ content:video/mp4 ]
+  model=fake-frames completed phase='completed' 3/3 created=1 completed=1 ttl=60 metadata={"size":"4x2","frames":3,"fps":10} files=[ content ]
   content: video/mp4 20 MP4 810e253edd898324
 interpolate: interpolate:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
   prepare 2x1 denoise=3
   interpolate 10..20 at 0.5 output=0
-  kind=kind model=fake-frames failed terminal=1 phase='interpolate' 1/5 created=1 completed=1 ttl=60 error=generation_failed 'no memory' metadata={} files=[ ]
+  model=fake-frames failed phase='interpolate' 1/5 created=1 completed=1 ttl=60 error=generation_failed 'no memory' metadata={} files=[ ]
 upscale: size:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
   prepare 2x1 denoise=3
   upscale 10 x2 cancelled=0 output=0:0
-  kind=kind model=fake-frames failed terminal=1 phase='upscale' 0/3 created=1 completed=1 ttl=60 error=generation_failed 'the model returned a frame of the wrong size' metadata={} files=[ ]
+  model=fake-frames failed phase='upscale' 0/3 created=1 completed=1 ttl=60 error=generation_failed 'the model returned a frame of the wrong size' metadata={} files=[ ]
 interpolate: size:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
   prepare 2x1 denoise=3
   interpolate 10..20 at 0.5 output=0
-  kind=kind model=fake-frames failed terminal=1 phase='interpolate' 1/5 created=1 completed=1 ttl=60 error=generation_failed 'the model returned a frame of the wrong size' metadata={} files=[ ]
+  model=fake-frames failed phase='interpolate' 1/5 created=1 completed=1 ttl=60 error=generation_failed 'the model returned a frame of the wrong size' metadata={} files=[ ]
 upscale: bytes:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
   prepare 2x1 denoise=3
   upscale 10 x2 cancelled=0 output=0:0
-  kind=kind model=fake-frames failed terminal=1 phase='upscale' 0/3 created=1 completed=1 ttl=60 error=generation_failed 'the model returned a frame of the wrong size' metadata={} files=[ ]
+  model=fake-frames failed phase='upscale' 0/3 created=1 completed=1 ttl=60 error=generation_failed 'the model returned a frame of the wrong size' metadata={} files=[ ]
 interpolate: bytes:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
   prepare 2x1 denoise=3
   interpolate 10..20 at 0.5 output=0
-  kind=kind model=fake-frames failed terminal=1 phase='interpolate' 1/5 created=1 completed=1 ttl=60 error=generation_failed 'the model returned a frame of the wrong size' metadata={} files=[ ]
+  model=fake-frames failed phase='interpolate' 1/5 created=1 completed=1 ttl=60 error=generation_failed 'the model returned a frame of the wrong size' metadata={} files=[ ]
 upscale: count:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
   prepare 2x1 denoise=3
@@ -571,25 +566,25 @@ upscale: count:
   upscale 20 x2 cancelled=0 output=0:0
   upscale 30 x2 cancelled=0 output=0:0
   encode output.rgba 4x2 fps=10 audio='input-video' -> content frames: 10 20 30 of 96 files: .gufo-media-job input-video output.rgba
-  kind=kind model=fake-frames completed terminal=1 phase='completed' 3/3 created=1 completed=1 ttl=60 metadata={"size":"4x2","frames":3,"fps":10} files=[ content:video/mp4 ]
+  model=fake-frames completed phase='completed' 3/3 created=1 completed=1 ttl=60 metadata={"size":"4x2","frames":3,"fps":10} files=[ content ]
   content: video/mp4 20 MP4 810e253edd898324
 interpolate: count:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
   prepare 2x1 denoise=3
   interpolate 10..20 at 0.5 output=0
-  kind=kind model=fake-frames failed terminal=1 phase='interpolate' 1/5 created=1 completed=1 ttl=60 error=generation_failed 'the model returned the wrong number of frames' metadata={} files=[ ]
+  model=fake-frames failed phase='interpolate' 1/5 created=1 completed=1 ttl=60 error=generation_failed 'the model returned the wrong number of frames' metadata={} files=[ ]
 upscale: throw:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
   prepare 2x1 denoise=3
   upscale 10 x2 cancelled=0 output=0:0
-  kind=kind model=fake-frames failed terminal=1 phase='upscale' 0/3 created=1 completed=1 ttl=60 error=generation_failed 'the runner threw' metadata={} files=[ ]
+  model=fake-frames failed phase='upscale' 0/3 created=1 completed=1 ttl=60 error=generation_failed 'the runner threw' metadata={} files=[ ]
 interpolate: throw:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
   prepare 2x1 denoise=3
   interpolate 10..20 at 0.5 output=0
   interpolate 20..30 at 0.5 output=0
   encode output.rgba 2x1 fps=20 audio='input-video' -> content frames: 10 15 20 25 30 of 40 files: .gufo-media-job input-video output.rgba
-  kind=kind model=fake-frames completed terminal=1 phase='completed' 5/5 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":5,"source_frames":3,"fps":20,"source_fps":10} files=[ content:video/mp4 ]
+  model=fake-frames completed phase='completed' 5/5 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":5,"source_frames":3,"fps":20,"source_fps":10} files=[ content ]
   content: video/mp4 20 MP4 1994734e2155da4e
 frames at the limit:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3,8,40
@@ -598,25 +593,25 @@ frames at the limit:
   upscale 20 x2 cancelled=0 output=0:0
   upscale 30 x2 cancelled=0 output=0:0
   encode output.rgba 4x2 fps=10 audio='input-video' -> content frames: 10 20 30 of 96 files: .gufo-media-job input-video output.rgba
-  kind=kind model=fake-frames completed terminal=1 phase='completed' 3/3 created=1 completed=1 ttl=60 metadata={"size":"4x2","frames":3,"fps":10} files=[ content:video/mp4 ]
+  model=fake-frames completed phase='completed' 3/3 created=1 completed=1 ttl=60 metadata={"size":"4x2","frames":3,"fps":10} files=[ content ]
   content: video/mp4 20 MP4 810e253edd898324
 frames too large:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3,8,40
-  kind=kind model=fake-frames failed terminal=1 phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the output frames would be too large' metadata={} files=[ ]
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the output frames would be too large' metadata={} files=[ ]
 a video at the limit:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3,8,40
   prepare 2x1
   interpolate 10..20 at 0.111111 0.222222 0.333333 0.444444 0.555556 0.666667 0.777778 0.888889 output=0
   interpolate 20..30 at 0.111111 0.222222 0.333333 0.444444 0.555556 0.666667 0.777778 0.888889 output=0
   encode output.rgba 2x1 fps=90 audio='input-video' -> content frames: 10 11 12 13 14 16 17 18 19 20 21 22 23 24 26 27 28 29 30 of 152 files: .gufo-media-job input-video output.rgba
-  kind=kind model=fake-frames completed terminal=1 phase='completed' 19/19 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":19,"source_frames":3,"fps":90,"source_fps":10} files=[ content:video/mp4 ]
+  model=fake-frames completed phase='completed' 19/19 created=1 completed=1 ttl=60 metadata={"size":"2x1","frames":19,"source_frames":3,"fps":90,"source_fps":10} files=[ content ]
   content: video/mp4 20 MP4 8e7c80d9dbcd9327
 a video too large:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3,8,40
-  kind=kind model=fake-frames failed terminal=1 phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the output video would be too large' metadata={} files=[ ]
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the output video would be too large' metadata={} files=[ ]
 too many frames:
   decode input-video -> input.rgba fps=0 max=0x0 limits=3,8,40
-  kind=kind model=fake-frames failed terminal=1 phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the output video would be too large' metadata={} files=[ ]
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=invalid_input 'the output video would be too large' metadata={} files=[ ]
   decode input-video -> input.rgba fps=0 max=0x0 limits=3600,8294400,2147483648
   prepare 2x1
   upscale 10 x2 cancelled=0 output=0:0
@@ -648,39 +643,39 @@ runtime_error: the runner threw
 model=default
 glb:
   generate prompt='chair' format=glb steps=4 faces=9
-  kind=kind model=default completed terminal=1 phase='completed' 1/1 created=1 completed=1 ttl=60 metadata={"format":"glb"} files=[ content:model/gltf-binary ]
+  model=default completed phase='completed' 1/1 created=1 completed=1 ttl=60 metadata={"format":"glb"} files=[ content ]
   content: model/gltf-binary 4 gl..
 stl with a seed:
   generate prompt='chair' format=stl steps=4 faces=9
   cancelled=0
-  kind=kind model=default completed terminal=1 phase='completed' 0/0 created=1 completed=1 ttl=60 metadata={"format":"stl","seed":11,"telemetry":{"faces":12}} files=[ content:model/stl ]
+  model=default completed phase='completed' 0/0 created=1 completed=1 ttl=60 metadata={"format":"stl","seed":11,"telemetry":{"faces":12}} files=[ content ]
   content: model/stl 100000 2c4b101169bf328c
 format 'gltf':
   generate prompt='chair' format=gltf steps=4 faces=9
   cancelled=0
-  kind=kind model=default completed terminal=1 phase='completed' 0/0 created=1 completed=1 ttl=60 metadata={"format":"gltf","seed":11,"telemetry":{"faces":12}} files=[ content:model/gltf+json ]
+  model=default completed phase='completed' 0/0 created=1 completed=1 ttl=60 metadata={"format":"gltf","seed":11,"telemetry":{"faces":12}} files=[ content ]
   content: model/gltf+json 100000 2c4b101169bf328c
 format 'obj':
   generate prompt='chair' format=obj steps=4 faces=9
   cancelled=0
-  kind=kind model=default completed terminal=1 phase='completed' 0/0 created=1 completed=1 ttl=60 metadata={"format":"obj","seed":11,"telemetry":{"faces":12}} files=[ content:model/obj ]
+  model=default completed phase='completed' 0/0 created=1 completed=1 ttl=60 metadata={"format":"obj","seed":11,"telemetry":{"faces":12}} files=[ content ]
   content: model/obj 100000 2c4b101169bf328c
 format 'GLB':
   generate prompt='chair' format=GLB steps=4 faces=9
   cancelled=0
-  kind=kind model=default completed terminal=1 phase='completed' 0/0 created=1 completed=1 ttl=60 metadata={"format":"GLB","seed":11,"telemetry":{"faces":12}} files=[ content:application/octet-stream ]
+  model=default completed phase='completed' 0/0 created=1 completed=1 ttl=60 metadata={"format":"GLB","seed":11,"telemetry":{"faces":12}} files=[ content ]
   content: application/octet-stream 100000 2c4b101169bf328c
 format '':
   generate prompt='chair' format= steps=4 faces=9
   cancelled=0
-  kind=kind model=default completed terminal=1 phase='completed' 0/0 created=1 completed=1 ttl=60 metadata={"format":"","seed":11,"telemetry":{"faces":12}} files=[ content:application/octet-stream ]
+  model=default completed phase='completed' 0/0 created=1 completed=1 ttl=60 metadata={"format":"","seed":11,"telemetry":{"faces":12}} files=[ content ]
   content: application/octet-stream 100000 2c4b101169bf328c
 no data:
   generate prompt='chair' format= steps=4 faces=9
-  kind=kind model=default failed terminal=1 phase='queued' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'the model returned no object' metadata={} files=[ ]
+  model=default failed phase='queued' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'the model returned no object' metadata={} files=[ ]
 a failure:
   generate prompt='chair' format= steps=4 faces=9
-  kind=kind model=default failed terminal=1 phase='queued' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'no mesh' metadata={} files=[ ]
+  model=default failed phase='queued' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'no mesh' metadata={} files=[ ]
 lost=0 1
 === ffmpeg ===
 plain: 1 4x2 fps=25 frames=3 audio=0 ''
@@ -847,18 +842,18 @@ no ffmpeg: 0 'ffmpeg is not available: cannot start <b'
 no ffprobe: 0 'the video cannot be read: cannot start <'
 === stuck ffmpeg ===
 probe-hangs:
-  kind=kind model=fake-frames failed terminal=1 phase='decode' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'ffprobe made no progress for 2 s' metadata={} files=[ ]
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'ffprobe made no progress for 2 s' metadata={} files=[ ]
 hangs:
-  kind=kind model=fake-frames failed terminal=1 phase='decode' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'ffmpeg made no progress for 2 s' metadata={} files=[ ]
+  model=fake-frames failed phase='decode' 0/0 created=1 completed=1 ttl=60 error=generation_failed 'ffmpeg made no progress for 2 s' metadata={} files=[ ]
 the next job:
   prepare 4x2
   upscale 120 x2 cancelled=0 output=0:0
-  kind=kind model=fake-frames completed terminal=1 phase='completed' 1/1 created=1 completed=1 ttl=60 metadata={"size":"8x4","frames":1,"fps":25} files=[ content:video/mp4 ]
+  model=fake-frames completed phase='completed' 1/1 created=1 completed=1 ttl=60 metadata={"size":"8x4","frames":1,"fps":25} files=[ content ]
   content: video/mp4 32 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 after a deleted job:
   prepare 4x2
   upscale 120 x2 cancelled=0 output=0:0
-  kind=kind model=fake-frames completed terminal=1 phase='completed' 1/1 created=1 completed=1 ttl=60 metadata={"size":"8x4","frames":1,"fps":25} files=[ content:video/mp4 ]
+  model=fake-frames completed phase='completed' 1/1 created=1 completed=1 ttl=60 metadata={"size":"8x4","frames":1,"fps":25} files=[ content ]
   content: video/mp4 32 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
   soon=1 its files: (gone)
 a cancelled encode: 0 'thrown: the job was cancelled' soon=1

@@ -42,12 +42,10 @@
 #include "src/serving/api/audio_asr_api.hpp"
 #include "src/serving/api/audio_tts_api.hpp"
 #include "src/serving/api/cache_events_api.hpp"
-#include "src/serving/api/image_api.hpp"
-#include "src/serving/api/media_api.hpp"
+#include "src/serving/api/media_model.hpp"
 #include "src/serving/api/model_service_host.hpp"
 #include "src/serving/api/openai_chat.hpp"
 #include "src/serving/api/responses_logprobs.hpp"
-#include "src/serving/api/sdapi.hpp"
 #include "src/serving/api/video_api.hpp"
 #include "src/serving/api/websocket_upgrade.hpp"
 #include "src/serving/audio/cpp/asr_service.hpp"
@@ -60,6 +58,7 @@
 #include "src/serving/text/chat_request.hpp"
 #include "src/serving/text/sampling_request.hpp"
 #include "src/serving/text/stop_sequences.hpp"
+#include "src/serving/vision/image_service/cpp/image_service.hpp"
 #include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
 
 namespace gufo::server {
@@ -1434,16 +1433,10 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
     page.headers.emplace_back("Cache-Control", "no-store");
     return page;
   }
-  if (req.path == "/v1/images/generations" || req.path == "/v1/images/edits") {
-    if (!images_)
-      return Err(503, "Service Unavailable", "image service is not configured",
-                 "server_error", "image_service_unavailable");
-    return HandleImageApiRequest(req, *images_);
-  }
-  // An image server answers every A1111 route; a text server keeps the 501
-  // stubs of the route table.
-  if (images_ != nullptr && IsSdapiPath(req.path))
-    return HandleSdapiRequest(req, *images_);
+  // With an image model the Rust routes answer these.
+  if (req.path == "/v1/images/generations" || req.path == "/v1/images/edits")
+    return Err(503, "Service Unavailable", "image service is not configured",
+               "server_error", "image_service_unavailable");
   if (req.path == "/v1/audio/speech/stream") {
     if (!tts_ || !tts_->ready())
       return Err(503, "Service Unavailable", "TTS is not configured",
@@ -1455,19 +1448,6 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
       return Err(503, "Service Unavailable", "ASR is not configured",
                  "server_error", "asr_service_unavailable");
     return HandleAsrWebSocket(req, *asr_);
-  }
-  // Before the video routes: /v1/videos/upscale and /v1/videos/interpolate
-  // belong to a media server.
-  if (media_ != nullptr && IsMediaApiPath(req.path)) {
-    if (device_lost())
-      return DeviceLost();
-    if (!media_->ready())
-      return Err(503, "Service Unavailable", "media service is not ready",
-                 "server_error", "media_service_unavailable");
-    auto response = HandleMediaApiRequest(req, *media_);
-    if (device_lost())
-      return DeviceLost();
-    return response;
   }
   if (IsVideoApiPath(req.path)) {
     if (video_jobs_ == nullptr || !video_jobs_->ready()) {

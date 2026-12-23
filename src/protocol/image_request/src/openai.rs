@@ -1,9 +1,9 @@
 //! `/v1/images/generations` and `/v1/images/edits`, in the check order of
-//! `HandleImageApiRequest` in image_api.cpp. As in the other
+//! the C++ image handler of Gufo 0.37. As in the other
 //! OpenAI-compatible servers, unknown members are ignored.
 
 use crate::fields::{Fields, Item};
-use crate::{GufoImageOptions, Host, Loras, Outcome, Source, bad_request, loras, rejected, size};
+use crate::{Host, ImageOptions, Loras, Outcome, Source, bad_request, loras, rejected, size};
 use gufo_json::Value;
 
 /// `kMaxImageSeed`: seeds are exact in a JSON double.
@@ -22,7 +22,7 @@ pub fn decode(
     fields: Fields<'_>,
     uploads: Option<Uploads<'_>>,
     loras: &Loras<'_>,
-    options: &mut GufoImageOptions,
+    options: &mut ImageOptions,
     host: &mut impl Host,
 ) -> Outcome<()> {
     if fields.find("prompt").is_none() {

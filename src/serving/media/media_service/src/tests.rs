@@ -208,6 +208,30 @@ fn a_wait_ends_with_its_time_or_when_told() {
 }
 
 #[test]
+fn a_wait_asks_until_told_to_stop_and_ends_with_a_deleted_job() {
+    let jobs = Jobs::new(1);
+    let (work, started, finish) = held();
+    jobs.create("a", work).unwrap();
+    started.recv().unwrap();
+    let polls = Cell::new(0);
+    let third = || polls.replace(polls.get() + 1) == 2;
+    let job = jobs.store.wait(b"a", Duration::from_secs(20), third).unwrap();
+    assert_eq!((job.record().status, polls.get()), (Status::InProgress, 3));
+    std::thread::scope(|scope| {
+        let (asked, on_ask) = mpsc::channel();
+        let store = &jobs.store;
+        let waiting = scope.spawn(move || {
+            store.wait(b"a", Duration::from_secs(20), || asked.send(()).is_err()).is_none()
+        });
+        on_ask.recv().unwrap();
+        jobs.store.delete(b"a").unwrap();
+        // The job still runs.
+        assert!(waiting.join().unwrap());
+        finish.send(()).unwrap();
+    });
+}
+
+#[test]
 fn a_start_removes_only_what_a_store_marked() {
     let root = Directory::new();
     for name in ["old", "other"] {

@@ -3,7 +3,8 @@
 
 // A job store that is not tied to one capability: create, status, files,
 // delete, TTL expiry and waiting, one directory per job and one worker.
-// Capabilities supply the work and the response shape (media_api.cpp).
+// Capabilities supply the work and the response shape (the routes in
+// src/serving/api/router/src/media.rs).
 // Jobs live in memory: a restart forgets them and removes their directories.
 // The gufo-media-service crate keeps the jobs and runs the worker; this class
 // keeps each job's work and metadata.
@@ -25,43 +26,18 @@ struct GufoMediaJobs;
 
 namespace gufo::server {
 
-enum class MediaJobStatus : std::uint8_t {
-  kQueued,
-  kInProgress,
-  kCompleted,
-  kFailed,
-  kCancelled,
-};
-
-[[nodiscard]] std::string_view ToString(MediaJobStatus status) noexcept;
-
 /// Whether a store could take `root` now: it can be created and no live
 /// store holds it. Launchers call this before loading a model; the store
 /// itself still takes the lock.
 [[nodiscard]] bool CheckMediaJobRoot(const std::filesystem::path& root,
                                      std::string* error);
-[[nodiscard]] bool IsTerminal(MediaJobStatus status) noexcept;
 
-/// A job as clients see it.
-struct MediaJobSnapshot {
+/// A job the store took.
+struct MediaJob {
   std::string id;
-  /// The route family, for example "music"; a job is only visible there.
-  std::string kind;
-  MediaJobStatus status{MediaJobStatus::kQueued};
-  std::string model;
   std::int64_t created_at{0};
-  std::int64_t completed_at{0};
-  std::int64_t expires_at{0};
-  std::string phase;
-  std::uint64_t completed{0};
-  /// 0 means unknown.
-  std::uint64_t total{0};
-  std::string error_code;
-  std::string error_message;
-  /// The kind's own public fields.
+  /// The kind's own public fields, as the job was queued.
   json::Value metadata = json::Value::object();
-  /// Published file name to media type.
-  std::map<std::string, std::string, std::less<>> files;
 };
 
 /// What running work sees: its directory, cancellation and progress.
@@ -142,7 +118,7 @@ public:
 
   struct Created {
     MediaJobResult result{MediaJobResult::kIoError};
-    std::optional<MediaJobSnapshot> job;
+    std::optional<MediaJob> job;
     std::string error;
   };
   /// IDs are `<prefix>_<24 hex digits>`; `suffix` chooses the digits, random
@@ -151,18 +127,9 @@ public:
                                std::string model, json::Value metadata,
                                const MediaStage& stage, MediaWork work,
                                std::string suffix = {});
-  [[nodiscard]] std::optional<MediaJobSnapshot> Get(std::string_view id);
   /// A completed job's published file.
   [[nodiscard]] MediaJobResult File(std::string_view id, std::string_view name,
                                     MediaJobFile* file);
-  /// Forgets the job and cancels it. A queued job's files go at once; a
-  /// running job's go when its work returns, which can be after this returns.
-  [[nodiscard]] std::optional<MediaJobSnapshot> Delete(std::string_view id);
-  /// Waits until the job is terminal, `deadline` passes or `stop` returns
-  /// true; returns the job as it is then, or nullopt once it is gone.
-  [[nodiscard]] std::optional<MediaJobSnapshot> Wait(
-      std::string_view id, std::chrono::steady_clock::time_point deadline,
-      const std::function<bool()>& stop);
 
 private:
   struct Impl;

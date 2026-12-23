@@ -287,6 +287,15 @@ typedef struct GufoApiImageAdapter {
 typedef void (*GufoApiImageAdapterFn)(void* out,
                                       const GufoApiImageAdapter* adapter);
 
+typedef enum GufoApiImageSource {
+  GUFO_API_IMAGE_UPLOAD = 0, /* raw form bytes; appended to the images */
+  GUFO_API_IMAGE_INLINE = 1, /* base64 or data URL text; the start image */
+  /* The mask of an edit (raw form bytes; transparent repaints) or of img2img
+     (base64 or data URL text; white repaints). */
+  GUFO_API_IMAGE_MASK_UPLOAD = 2,
+  GUFO_API_IMAGE_MASK_INLINE = 3,
+} GufoApiImageSource;
+
 /* The Rust image service and its runner. The calls return a
    GUFO_API_IMAGE_* value and pass the message of a failure to `error`. */
 typedef struct GufoApiImageRunner {
@@ -298,7 +307,7 @@ typedef struct GufoApiImageRunner {
   /* NULL when out of memory. */
   GufoApiImage* (*image_new)(void);
   void (*image_free)(GufoApiImage* image);
-  /* Decodes an image of a GufoImageSource kind and keeps it. */
+  /* Decodes an image of a GufoApiImageSource kind and keeps it. */
   uint32_t (*load)(GufoApiImage* image, int32_t source, GufoHttpSliceView bytes,
                    GufoApiPixels* pixels, GufoHttpBytesSink error, void* out);
   /* Makes the first upload the start image. False without an upload. */
@@ -533,13 +542,13 @@ typedef void (*GufoApiAnswerFn)(void* out, int status,
                                 GufoHttpSliceView log_details);
 
 /* Answers a request without a connection, for tests; Gufo itself does not
-   call it. `headers` lists names and values by turns. Returns 0 when no Rust
-   route takes the path. */
-int gufo_api_answer(const GufoApiHost* host, GufoHttpSliceView method,
-                    GufoHttpSliceView path, const GufoHttpSliceView* headers,
-                    size_t headers_len, GufoHttpSliceView body,
-                    GufoApiCancel cancel, GufoApiAnswerFn answer,
-                    GufoHttpBytesSink error, void* out);
+   call it. `id` is the request ID in the log; `headers` lists names and values
+   by turns. Returns 0 when no Rust route takes the path. */
+int gufo_api_answer(const GufoApiHost* host, GufoHttpSliceView id,
+                    GufoHttpSliceView method, GufoHttpSliceView path,
+                    const GufoHttpSliceView* headers, size_t headers_len,
+                    GufoHttpSliceView body, GufoApiCancel cancel,
+                    GufoApiAnswerFn answer, GufoHttpBytesSink error, void* out);
 
 #ifdef __cplusplus
 }

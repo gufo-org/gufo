@@ -49,4 +49,6 @@ pub(crate) fn invalid<T>(message: impl Into<Vec<u8>>) -> Result<T, Failure> {
 }
 
 #[cfg(test)]
+mod recorded;
+#[cfg(test)]
 mod tests;

@@ -66,22 +66,6 @@ bool LockRoot(const std::filesystem::path& root, platform::FileLock* lock,
   return false;
 }
 
-MediaJobStatus StatusOf(GufoMediaJobStatus status) {
-  switch (status) {
-    case GUFO_MEDIA_JOB_QUEUED:
-      return MediaJobStatus::kQueued;
-    case GUFO_MEDIA_JOB_IN_PROGRESS:
-      return MediaJobStatus::kInProgress;
-    case GUFO_MEDIA_JOB_COMPLETED:
-      return MediaJobStatus::kCompleted;
-    case GUFO_MEDIA_JOB_FAILED:
-      return MediaJobStatus::kFailed;
-    case GUFO_MEDIA_JOB_CANCELLED:
-      return MediaJobStatus::kCancelled;
-  }
-  throw std::logic_error("unknown media job status");
-}
-
 MediaJobResult ResultOf(GufoMediaJobResult result) {
   switch (result) {
     case GUFO_MEDIA_JOB_OK:
@@ -141,42 +125,24 @@ private:
 
 /// Receives a job.
 struct Received {
-  std::optional<MediaJobSnapshot> job;
+  std::optional<MediaJob> job;
   core::ffi::CallbackFailure failure;
 
   static void Job(void* context, const GufoMediaJob* job) noexcept {
     core::ffi::Call<Received>(context, [&](Received& self) {
       auto& payload = *static_cast<Payload*>(job->payload);
-      const auto text = [](GufoServeBytes bytes) {
-        return std::string(ServeText(bytes));
-      };
-      MediaJobSnapshot snapshot{
-          .id = text(job->id),
-          .kind = text(job->kind),
-          .status = StatusOf(job->status),
-          .model = text(job->model),
-          .created_at = job->created_at,
-          .completed_at = job->completed_at,
-          .expires_at = job->expires_at,
-          .phase = text(job->phase),
-          .completed = job->completed,
-          .total = job->total,
-          .error_code = text(job->error_code),
-          .error_message = text(job->error_message),
-          .metadata = {},
-          .files = {},
-      };
-      for (const auto& file : std::span(job->files, job->file_count))
-        snapshot.files.emplace(text(file.name), text(file.media_type));
+      MediaJob made{.id = std::string(ServeText(job->id)),
+                    .created_at = job->created_at,
+                    .metadata = {}};
       {
         const std::lock_guard lock(payload.mutex);
-        snapshot.metadata = payload.metadata;
+        made.metadata = payload.metadata;
       }
-      self.job = std::move(snapshot);
+      self.job = std::move(made);
     });
   }
 
-  std::optional<MediaJobSnapshot> Take(GufoMediaJobResult result) {
+  std::optional<MediaJob> Take(GufoMediaJobResult result) {
     failure.Rethrow();
     // Throws for a result that is no answer.
     return ResultOf(result) == MediaJobResult::kOk ? std::move(job)
@@ -253,28 +219,6 @@ bool WriteMetadata(void*, void* payload_ptr, GufoServeWriteFn write,
 bool CheckMediaJobRoot(const std::filesystem::path& root, std::string* error) {
   platform::FileLock lock;
   return LockRoot(root, &lock, error);
-}
-
-std::string_view ToString(MediaJobStatus status) noexcept {
-  switch (status) {
-    case MediaJobStatus::kQueued:
-      return "queued";
-    case MediaJobStatus::kInProgress:
-      return "in_progress";
-    case MediaJobStatus::kCompleted:
-      return "completed";
-    case MediaJobStatus::kFailed:
-      return "failed";
-    case MediaJobStatus::kCancelled:
-      return "cancelled";
-  }
-  return "failed";
-}
-
-bool IsTerminal(MediaJobStatus status) noexcept {
-  return status == MediaJobStatus::kCompleted ||
-         status == MediaJobStatus::kFailed ||
-         status == MediaJobStatus::kCancelled;
 }
 
 struct MediaJobStore::Impl {
@@ -388,14 +332,6 @@ MediaJobStore::Created MediaJobStore::Create(
           .error = SinkText(error)};
 }
 
-std::optional<MediaJobSnapshot> MediaJobStore::Get(std::string_view id) {
-  if (!impl_->jobs)
-    return std::nullopt;
-  Received received;
-  return received.Take(gufo_media_jobs_get(impl_->jobs.get(), ServeBytes(id),
-                                           Received::Job, &received));
-}
-
 MediaJobResult MediaJobStore::File(std::string_view id, std::string_view name,
                                    MediaJobFile* file) {
   if (!impl_->jobs)
@@ -417,38 +353,6 @@ MediaJobResult MediaJobStore::File(std::string_view id, std::string_view name,
       &found);
   found.failure.Rethrow();
   return ResultOf(result);
-}
-
-std::optional<MediaJobSnapshot> MediaJobStore::Delete(std::string_view id) {
-  if (!impl_->jobs)
-    return std::nullopt;
-  Received received;
-  return received.Take(gufo_media_jobs_delete(impl_->jobs.get(), ServeBytes(id),
-                                              Received::Job, &received));
-}
-
-std::optional<MediaJobSnapshot> MediaJobStore::Wait(
-    std::string_view id, std::chrono::steady_clock::time_point deadline,
-    const std::function<bool()>& stop) {
-  if (!impl_->jobs)
-    return std::nullopt;
-  using Stop = Borrowed<std::function<bool()>>;
-  Stop stopping{stop, {}};
-  const auto left = std::chrono::ceil<std::chrono::milliseconds>(
-      deadline - std::chrono::steady_clock::now());
-  Received received;
-  const auto result = gufo_media_jobs_wait(
-      impl_->jobs.get(), ServeBytes(id),
-      static_cast<std::uint64_t>(std::max<std::int64_t>(0, left.count())),
-      &stopping,
-      stop ? [](void* context) noexcept {
-        // A broken check stops the wait.
-        return core::ffi::Call<Stop>(context, true,
-                                     [](Stop& self) { return self.function(); });
-      } : static_cast<bool (*)(void*) noexcept>(nullptr),
-      Received::Job, &received);
-  stopping.failure.Rethrow();
-  return received.Take(result);
 }
 
 }  // namespace gufo::server

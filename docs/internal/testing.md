@@ -440,8 +440,8 @@ edges, the voice fallback, callback order, the C ABI and, under a failing
 allocator, the parse rejection instead of an abort.
 
 `image_request_test` checks the Rust image request decoder
-(`src/protocol/image_request`) through its C++ callers in
-`src/serving/api/image_api.cpp` and `sdapi.cpp`, for `/v1/images/generations`,
+(`src/protocol/image_request`) through the routes in
+`src/serving/api/router/src/{images,sdapi}.rs`, for `/v1/images/generations`,
 `/v1/images/edits`, `/sdapi/v1/txt2img` and `/sdapi/v1/img2img`, with a
 recording runner. The settings cover every capability with shared adapter
 file names and a default adapter, no capabilities and no adapters, and edits

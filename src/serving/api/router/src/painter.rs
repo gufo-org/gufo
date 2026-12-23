@@ -11,7 +11,7 @@ use crate::ffi::{
 use crate::host::{Host, ask, view, visit_value};
 use crate::memory::copy;
 use gufo_http_server::{GufoHttpBytesSink, GufoHttpSliceView};
-use gufo_image_request::{Api, Failure, GufoImageLora, GufoImageOptions, Loras, Outcome, Source};
+use gufo_image_request::{Api, Failure, ImageLora, ImageOptions, Loras, Outcome, Source};
 use gufo_image_service::{
     Background, Job, Label, Lora, Metrics, Pixels, Raised, Rendered, Request, Service, check,
 };
@@ -142,7 +142,7 @@ struct Decoder<'a> {
     canvas: Canvas<'a>,
     prompt: Vec<u8>,
     negative_prompt: Vec<u8>,
-    loras: Vec<GufoImageLora>,
+    loras: Vec<ImageLora>,
     fault: Option<Fault>,
 }
 
@@ -182,7 +182,7 @@ impl gufo_image_request::Host for Decoder<'_> {
         Ok(Some((pixels.width, pixels.height)))
     }
 
-    fn accept(&mut self, prompt: &[u8], negative: &[u8], loras: &[GufoImageLora]) -> Outcome<()> {
+    fn accept(&mut self, prompt: &[u8], negative: &[u8], loras: &[ImageLora]) -> Outcome<()> {
         self.prompt = copy(prompt).map_err(|_| Failure::NoMemory)?;
         self.negative_prompt = copy(negative).map_err(|_| Failure::NoMemory)?;
         self.loras.try_reserve_exact(loras.len()).map_err(|_| Failure::NoMemory)?;
@@ -368,7 +368,7 @@ impl<'a> Painter<'a> {
         api: Api,
         request: &Call<'_>,
         decoder: &mut Decoder<'_>,
-    ) -> Result<GufoImageOptions, Fault> {
+    ) -> Result<ImageOptions, Fault> {
         let files = self.service.adapters();
         let names: Vec<&[u8]> = files.iter().map(|adapter| &adapter.name[..]).collect();
         // sdapi selects adapters by listing path, OpenAI by name.
@@ -379,7 +379,7 @@ impl<'a> Painter<'a> {
         let paths: Vec<&[u8]> = listings.iter().map(|listing| &listing.path[..]).collect();
         // The defaults of `ext::ImageRequest`.
         let mut options =
-            GufoImageOptions { width: 1024, height: 1024, strength: 1.0, ..Default::default() };
+            ImageOptions { width: 1024, height: 1024, strength: 1.0, ..Default::default() };
         let loras = Loras { names: &names, paths: &paths };
         let decoded = gufo_image_request::decode(
             api,
@@ -423,11 +423,7 @@ impl<'a> Painter<'a> {
     }
 
     /// The defaults, then what the request names.
-    fn adapters(
-        self,
-        defaults: bool,
-        named: &[GufoImageLora],
-    ) -> Result<Vec<(Vec<u8>, f32)>, Fault> {
+    fn adapters(self, defaults: bool, named: &[ImageLora]) -> Result<Vec<(Vec<u8>, f32)>, Fault> {
         let mut out = if defaults { self.service.default_adapters().to_vec() } else { Vec::new() };
         out.try_reserve_exact(named.len()).map_err(|_| no_memory())?;
         let files = self.service.adapters();
@@ -445,7 +441,7 @@ impl<'a> Painter<'a> {
         call_: &Call<'_>,
         canvas: &Canvas<'_>,
         asked: &Asked,
-        options: &GufoImageOptions,
+        options: &ImageOptions,
     ) -> Result<Vec<Image>, Fault> {
         let mut loras = Vec::new();
         loras.try_reserve_exact(asked.loras.len()).map_err(|_| no_memory())?;

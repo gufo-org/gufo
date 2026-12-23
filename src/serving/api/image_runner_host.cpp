@@ -1,4 +1,3 @@
-#include <gufo/image_request.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -49,14 +48,15 @@ std::uint32_t Sorted(GufoHttpBytesSink error, void* out,
 }
 
 bool IsMask(std::int32_t source) {
-  return source == GUFO_IMAGE_MASK_UPLOAD || source == GUFO_IMAGE_MASK_INLINE;
+  return source == GUFO_API_IMAGE_MASK_UPLOAD ||
+         source == GUFO_API_IMAGE_MASK_INLINE;
 }
 
 /// An upload's bytes, or base64 or a data URL inline; URLs are never fetched.
 /// Nullopt for inline text that is not base64.
 std::optional<ext::ImageBuffer> Decode(std::int32_t source,
                                        GufoHttpSliceView bytes) {
-  if (source == GUFO_IMAGE_UPLOAD || source == GUFO_IMAGE_MASK_UPLOAD)
+  if (source == GUFO_API_IMAGE_UPLOAD || source == GUFO_API_IMAGE_MASK_UPLOAD)
     return DecodeImage(std::span(bytes.data, bytes.len));
   const auto text = Text(bytes);
   if (text.starts_with("data:"))
@@ -104,12 +104,12 @@ GufoApiImageRunner ImageHost(const ImageService& service) {
         mask.values.resize(loaded->rgba.size() / 4);
         if (!gufo_image_service_write_mask(
                 {loaded->rgba.data(), loaded->rgba.size()},
-                source == GUFO_IMAGE_MASK_UPLOAD, mask.values.data(),
+                source == GUFO_API_IMAGE_MASK_UPLOAD, mask.values.data(),
                 mask.values.size()))
           throw std::logic_error("Rust image service failed internally");
         *pixels = {mask.width, mask.height, mask.values.data(),
                    mask.values.size()};
-      } else if (source == GUFO_IMAGE_UPLOAD) {
+      } else if (source == GUFO_API_IMAGE_UPLOAD) {
         *pixels = PixelsOf(request.images.emplace_back(std::move(*loaded)));
       } else {
         *pixels = PixelsOf(request.init_image.emplace(std::move(*loaded)));

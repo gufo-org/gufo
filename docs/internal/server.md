@@ -862,11 +862,11 @@ atomic publication.
 (`examples/server/routes_sdapi.cpp`), so A1111 clients such as Open WebUI
 (image engine "Automatic1111"), SillyTavern ("Stable Diffusion WebUI") and
 llama-swap setups written for sd.cpp work unchanged. It is a separate API
-layer (`src/serving/api/sdapi.cpp`) with its own schema, responses and errors;
-it shares only the `ImageService` (the `gufo-image-service` crate and its C++
-side, `src/serving/vision/image_service`), its generation loop
-and the Rust request decoder (`src/protocol/image_request`, with separate
-`openai.rs` and `sdapi.rs` modules) with the OpenAI routes (`image_api.cpp`).
+layer (`src/serving/api/router/src/sdapi.rs`) with its own schema, responses and errors;
+it shares only the image service (`src/serving/vision/image_service`) with its
+generation loop, the image inputs and adapters (`painter.rs`) and the request
+decoder (`src/protocol/image_request`, with separate `openai.rs` and `sdapi.rs`
+modules) with the OpenAI routes (`images.rs`).
 Neither API reads the other's
 fields: `cfg_scale` or `lora` on `/v1/images/*`, and `guidance_scale`,
 `loras` or `size` on `/sdapi/v1/*`, are unknown fields and ignored.
@@ -2099,9 +2099,9 @@ names are stable; the runner contracts live in
 and the routes, fields and job objects may change in any release. The
 launcher (`src/serving/media/media_service`) picks the first built,
 available provider of the capability whose probe claims `--model`, and fails
-with exit status 2 when none does. `HandleMediaApiRequest`
-(`src/serving/api/media_api.cpp`) runs before the H3 video routes, so a media
-server answers `/v1/videos/upscale` and `/v1/videos/interpolate` while
+with exit status 2 when none does. The Rust routes
+(`src/serving/api/router/src/media.rs`) come before the H3 video routes, so a
+media server answers `/v1/videos/upscale` and `/v1/videos/interpolate` while
 `/v1/videos` and `/v1/videos/{id}` stay with `gufo serve video`.
 
 | Capability | Route | Kind | Result |

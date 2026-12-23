@@ -338,7 +338,8 @@ class PlanTest(unittest.TestCase):
              {'qwen3-asr', 'qwen3-asr-npu'} | {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'}),
             ('src/platform/npu/bfp_gemm.cpp', NPU_MODELS),
             ('src/models/qwen_image_21/hip/denoise.hip', {'qwen-image-turbo'}),
-            ('src/serving/api/image_api.cpp', {'qwen-image-turbo'})]:
+            ('src/serving/api/router/src/painter.rs', {'qwen-image-turbo'}),
+            ('src/serving/api/router/src/images.rs', {'qwen-image-turbo'})]:
             self.assertEqual(self.models(path), expected)
         self.assertEqual(self.models('docs/server.md'), set())
         self.assertEqual(self.models('src/models/minimax_h3/runtime.cpp'), set())

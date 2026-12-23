@@ -15,26 +15,6 @@
 
 namespace gufo::server {
 
-/// An `ext::ImageRequest`, without a copy of its pixels.
-class ImageRequestView {
-public:
-  explicit ImageRequestView(const ext::ImageRequest& request);
-  ImageRequestView(const ImageRequestView&) = delete;
-  ImageRequestView& operator=(const ImageRequestView&) = delete;
-
-  [[nodiscard]] const GufoImageServiceRequest* get() const { return &view_; }
-
-private:
-  // Its own: a job lends its runner the request with another prompt while Rust
-  // still reads this one.
-  std::string prompt_;
-  std::vector<GufoImageServicePixels> images_;
-  GufoImageServicePixels init_image_{};
-  GufoImageServicePixels mask_{};
-  std::vector<GufoImageServiceLora> loras_;
-  GufoImageServiceRequest view_{};
-};
-
 /// The adapters of a server.
 class ImageAdaptersView {
 public:
