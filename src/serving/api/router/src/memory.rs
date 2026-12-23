@@ -17,12 +17,6 @@ pub fn copy(bytes: &[u8]) -> Result<Vec<u8>, Raised> {
     Ok(out)
 }
 
-pub fn add<T>(list: &mut Vec<T>, item: T) -> Result<(), Raised> {
-    list.try_reserve(1).map_err(|_| no_memory())?;
-    list.push(item);
-    Ok(())
-}
-
 struct Text(Vec<u8>);
 
 impl std::fmt::Write for Text {

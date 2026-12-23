@@ -5,7 +5,7 @@ use crate::ffi::{
     GUFO_API_PART_AUDIO, GUFO_API_PART_IMAGE, GUFO_API_PART_TEXT, GUFO_API_PART_VIDEO,
 };
 use crate::host::Raised;
-use crate::memory::{add, no_memory, text};
+use crate::memory::{no_memory, text};
 use crate::reply::Answer;
 use gufo_json::{Limits, Object, Value, ValueError, parse_value};
 use std::fmt::Display;
@@ -63,15 +63,37 @@ impl<'a> Part<'a> {
     }
 }
 
-pub type Input<'a> = Vec<Part<'a>>;
+/// The parts of a query or document. Nearly all have one, which is kept here
+/// to spare a block for each of up to `MAX_DOCUMENTS` documents.
+#[derive(Debug, Default)]
+pub struct Input<'a> {
+    first: Option<Part<'a>>,
+    more: Vec<Part<'a>>,
+}
 
-fn is_empty(input: &Input<'_>) -> bool {
-    input.iter().all(|part| part.prefix.is_empty() && part.value.is_empty())
+impl<'a> Input<'a> {
+    pub fn parts(&self) -> impl Iterator<Item = &Part<'a>> {
+        self.first.iter().chain(&self.more)
+    }
+
+    fn add(&mut self, part: Part<'a>) -> Result<(), Raised> {
+        if self.first.is_none() {
+            self.first = Some(part);
+            return Ok(());
+        }
+        self.more.try_reserve(1).map_err(|_| no_memory())?;
+        self.more.push(part);
+        Ok(())
+    }
+
+    fn is_empty(&self) -> bool {
+        self.parts().all(|part| part.prefix.is_empty() && part.value.is_empty())
+    }
 }
 
 /// The text parts of `input`; joined, TEI's `return_text` returns them.
 pub fn texts_of<'a>(input: &'a Input<'_>) -> impl Iterator<Item = &'a [u8]> {
-    let texts = input.iter().filter(|part| part.kind == GUFO_API_PART_TEXT);
+    let texts = input.parts().filter(|part| part.kind == GUFO_API_PART_TEXT);
     texts.map(|part| part.value.as_bytes())
 }
 
@@ -147,11 +169,11 @@ fn parts_of<'a>(content: &'a Value, what: &str) -> Checked<Input<'a>> {
             "invalid_parameter_type",
         );
     };
-    let mut input = Input::new();
+    let mut input = Input::default();
     for item in items {
-        add(&mut input, content_part(item)?)?;
+        input.add(content_part(item)?)?;
     }
-    if is_empty(&input) {
+    if input.is_empty() {
         return refuse(format_args!("{what} 'content' must not be empty"), "empty_input");
     }
     Ok(input)
@@ -183,7 +205,7 @@ fn append_strings<'a>(
     };
     for item in items {
         let Some(part) = item.as_str().and_then(part) else { return Ok(false) };
-        add(input, part)?;
+        input.add(part)?;
     }
     Ok(!items.is_empty())
 }
@@ -195,9 +217,9 @@ fn append_strings<'a>(
 /// such as `video`, is rejected.
 fn input_of<'a>(value: &'a Value, what: &str) -> Checked<Input<'a>> {
     let kind = "invalid_parameter_type";
-    let mut input = Input::new();
+    let mut input = Input::default();
     if let Value::String(text) = value {
-        add(&mut input, Part::new(GUFO_API_PART_TEXT, text))?;
+        input.add(Part::new(GUFO_API_PART_TEXT, text))?;
         return Ok(input);
     }
     if let Value::Object(object) = value {
@@ -302,7 +324,7 @@ fn read_inputs(root: &Object) -> Checked<Request<'_>> {
         return refuse("\"query\" must be provided", "missing_query");
     };
     let query = input_of(query, "'query'")?;
-    if is_empty(&query) {
+    if query.is_empty() {
         return refuse("'query' must not be empty", "empty_query");
     }
     let sent = optional(root, "documents").or_else(|| optional(root, "texts"));

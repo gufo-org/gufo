@@ -13,13 +13,14 @@ use crate::reply::Answer;
 use crate::rerank_request::{Input, Request, Stop, parse, read, texts_of};
 use crate::service::{Inputs, Model, Refusal, Refused};
 use gufo_json::{Numbers, Value};
-use std::cmp::Ordering;
 
 const SCHEMA: &[u8] = b"gufo.rerank-api.v1";
 
 fn add(inputs: &mut Inputs<'_>, input: &Input<'_>) -> Result<(), Raised> {
     inputs.add_input()?;
-    input.iter().try_for_each(|part| inputs.add_part(part.kind, part.prefix, part.value.as_bytes()))
+    input
+        .parts()
+        .try_for_each(|part| inputs.add_part(part.kind, part.prefix, part.value.as_bytes()))
 }
 
 /// The error of a status other than success.
@@ -69,17 +70,28 @@ fn sent_document(entry: &mut Json, sent: &Value) -> Result<(), Raised> {
     Ok(())
 }
 
+/// A number that is smaller the higher the finite `score` is, and among equal
+/// scores the lower the document's `index`, its low half. Sorting these takes
+/// neither a second block nor a look at the scores.
+fn rank(score: f32, index: u32) -> u64 {
+    // Adding 0 turns -0, which equals 0, into it.
+    let bits = (score + 0.0).to_bits();
+    let falling = if score < 0.0 { bits } else { !bits & (u32::MAX >> 1) };
+    u64::from(falling) << 32 | u64::from(index)
+}
+
 fn results(
     json: &mut Json,
     request: &Request<'_>,
     scores: &[f32],
-    order: &[usize],
+    order: &[u64],
 ) -> Result<(), Raised> {
     // `{"index":1234,"relevance_score":-0.12345678},` and a little more.
     json.reserve(order.len() * 48);
     let mut done = Ok(());
     json.array(|list| {
-        for &index in order {
+        for &rank in order {
+            let index = (rank & u64::from(u32::MAX)) as usize;
             list.object(|entry| {
                 entry.key("index").count(index);
                 entry.key(if request.tei { "score" } else { "relevance_score" });
@@ -118,12 +130,8 @@ fn score(model: Model<'_>, call: &Call<'_>) -> Result<Answer, Stop> {
     // Highest score first; equal scores keep their input order.
     let mut order = Vec::new();
     order.try_reserve_exact(documents).map_err(|_| no_memory())?;
-    order.extend(0..documents);
-    // Sorts in place; the service has refused scores that are not finite.
-    order.sort_unstable_by(|&left, &right| {
-        let by_score = scores[right].partial_cmp(&scores[left]).unwrap_or(Ordering::Equal);
-        by_score.then(left.cmp(&right))
-    });
+    order.extend((0u32..).zip(&scores[..documents]).map(|(index, &score)| rank(score, index)));
+    order.sort_unstable();
     order.truncate(request.top_n);
 
     let id = model.id();
@@ -176,4 +184,30 @@ pub fn rerank(host: &Host, call: &Call<'_>) -> Result<Answer, Raised> {
             }
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranks_order_as_scores_do() {
+        let tiny = f32::from_bits(1);
+        let mut scores =
+            vec![0.0, -0.0, 1.0, -1.0, 0.5, 0.5, tiny, -tiny, f32::MAX, f32::MIN, 1e-20, -3.5, 0.0];
+        let mut bits = 7u32;
+        scores.extend((0..5000).filter_map(|_| {
+            bits = bits.wrapping_mul(2_891_336_453).wrapping_add(12_345);
+            Some(f32::from_bits(bits)).filter(|score| score.is_finite())
+        }));
+        let mut want: Vec<usize> = (0..scores.len()).collect();
+        // Stable, so equal scores keep their order.
+        want.sort_by(|&left, &right| scores[right].partial_cmp(&scores[left]).unwrap());
+        let mut order: Vec<u64> =
+            (0u32..).zip(&scores).map(|(index, &score)| rank(score, index)).collect();
+        order.sort_unstable();
+        let order: Vec<usize> =
+            order.iter().map(|rank| (rank & u64::from(u32::MAX)) as usize).collect();
+        assert_eq!(order, want);
+    }
 }
