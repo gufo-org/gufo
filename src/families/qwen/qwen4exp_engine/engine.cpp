@@ -91,6 +91,7 @@ void ConstrainDflash2Drafts(Dflash2::Request& rq,
 
 Model::Model(const ModelOptions& options)
     : batch_policy_(options.traits->mtp_costs()),
+      mixed_policy_(options.traits->mtp_costs()),
       draft_prefix_(options.traits->DraftVocabPrefix()),
       lora_model_(std::make_unique<hip::DeviceLoraModel>()),
       adapted_batch_policy_(
@@ -351,6 +352,8 @@ std::shared_ptr<Model> Model::Load(
   exec.bf16_prefill_residual = options.traits->bf16_prefill_residual();
   exec.ops = options.ops;
   exec.text_lora = m->SupportsTextLora();
+  exec.mixed_lora = exec.text_lora && m->builtin_traversal_ && !m->vision_ &&
+                    options.traits->TextLoraSites().mixed_decode;
   if (options.tp_communicator != nullptr) {
     auto reduce = gufo::distributed::MakeTpAllReduce(options.tp_communicator);
     exec.all_reduce = std::move(reduce.reduce);
@@ -682,6 +685,16 @@ std::uint32_t Session::ContextSize() const noexcept {
   return session_->max_context();
 }
 
+void Session::RestoreCatchUp() noexcept {
+  // Checkpoints omit timing history. A prompt normally trails by one row,
+  // but a longer replay could belong to any mixed plan.
+  catch_up_ = {};
+  const std::size_t draft = model_->executor_->MtpPosition(*session_);
+  if (MtpEnabled() && tokens_.size() > draft + 1 &&
+      model_->traits().TextLoraSites().mixed_decode)
+    catch_up_.origin = CatchUp::kUnknown;
+}
+
 void Session::Reset() {
   ResetImpl(false);
 }
@@ -699,6 +712,7 @@ void Session::ResetImpl(bool reuse_scratch) {
   ClearLineView();
   ResetThinkCloseCache();
   hidden_base_ = 0;
+  catch_up_ = {};
   draft_length_.Reset();
   d2_.first = d2_.valid = d2_.pending = 0;
   model_->executor_->MtpRewind(*session_, 0);
@@ -965,6 +979,7 @@ bool Session::Feed(std::span<const std::int32_t> tokens, std::string* error_msg,
         tokens_.size() + n -
         std::min<std::size_t>(kept, exec.max_speculative()));
     tokens_.insert(tokens_.end(), chunk_rows.begin(), chunk_rows.end());
+    catch_up_ = {};
     for (auto i = next_boundary; i < last_boundary; ++i) {
       const auto* capture = live ? nullptr : captures[i - next_boundary].get();
       const auto started = std::chrono::steady_clock::now();
@@ -2547,6 +2562,8 @@ bool Session::DecodeStep(std::size_t max_tokens,
     pending.screened_pass = exec.ScreenedPass();
   }
   const bool ok = FinishDecode(request, pending, error_msg);
+  if (ok)
+    catch_up_ = {};
   valid_ = ok;
   return ok;
 }
@@ -2563,9 +2580,13 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
     return r.outcome->completed;
   }
   auto& exec = *requests.front().session->model_->executor_;
-  auto& policy = requests.front().session->BatchPolicy();
-  const std::optional<std::uint32_t> batch_drafts =
-      plan != nullptr ? *plan : PlanBatch(requests);
+  auto& policy = CohortPolicy(requests);
+  const bool mixed =
+      &policy == &requests.front().session->model_->mixed_policy_;
+  const auto choice = plan ? BatchPlan{*plan} : ChooseBatch(requests);
+  const auto batch_drafts = choice.drafts;
+  const auto supplied = plan && mixed ? batch_drafts.value_or(0) : 0U;
+  bool off_plan = choice.opening;
   std::uint32_t batch_context = 0;
   for (const auto& r : requests)
     batch_context = std::max(batch_context, r.session->Position());
@@ -2578,6 +2599,19 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
               r, &pending[i], &r.outcome->error, true, batch_drafts,
               static_cast<std::uint32_t>(requests.size())))
         pending[i] = {};
+      auto& p = pending[i];
+      // A caller can supply a cap larger than a lane's remaining
+      // budget. The prepared width includes the anchor.
+      if (supplied && p.width <= supplied)
+        off_plan = true;
+      if (choice.opening && p.speculative && p.lookup == 0) {
+        constexpr std::size_t first = 2;  // Anchor plus one proposal.
+        const auto limit = r.session->draft_length_.ExploredDepth()
+                               ? 1 + kMaxMtpDraftTokens - first
+                               : first;
+        p.width = std::min(p.width, limit);
+        p.gate = kMtpAloneGateProbability;
+      }
     } catch (const std::exception& exception) {
       r.outcome->error = exception.what();
       r.outcome->exception = std::current_exception();
@@ -2654,7 +2688,10 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
       if (session.AppendLookup(p, requests[i].stop_at_eos))
         continue;
       if (GateStops(p)) {
+        // Verify the first proposal of a mixed pair even below the
+        // discard threshold. This needs no additional predictor round.
         if (batch_drafts && !p.sampled &&
+            (!choice.mixed_pair || p.chain.size() > 2) &&
             p.draft_confidence < kMtpBatchDropProbability) {
           // Without proposals left the anchor decodes as an ordinary step;
           // the catch-up already wrote its predictor row.
@@ -2670,6 +2707,20 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
       if (p.chain.size() < p.width)
         bodies.push_back({requests[i].session->session_.get(),
                           std::span<const std::int32_t>(&p.draft, 1), -1});
+    }
+    if (choice.mixed_pair && !choice.opening && heads.size() == 2 &&
+        bodies.size() == 1) {
+      // When only one draft depth has been observed, allow at most as
+      // many extra predictor rounds as the pair has already shared.
+      const auto i =
+          bodies.front().session == requests.front().session->session_.get()
+              ? 0U
+              : 1U;
+      if (requests[i].session->draft_length_.ExploredDepth() == 1) {
+        auto& p = pending[i];
+        const auto shared = p.chain.size() - 1;
+        p.width = std::min(p.width, p.chain.size() + shared);
+      }
     }
     if (!bodies.empty() && !exec.MtpForwardBatch(bodies, error_msg))
       return false;
@@ -2791,17 +2842,38 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
       }
     }
   }
-  const bool used_lookup =
-      std::ranges::any_of(pending, [](const auto& p) { return p.lookup != 0; });
-  if (used_lookup)
-    policy.SkipCycle();
-  if (!used_lookup && batch_drafts && items.size() == requests.size() &&
+  // Mark every survivor only after we know whether the whole pass counts.
+  // Neither the off-plan pass nor its replay measures a neural width.
+  off_plan |= std::ranges::any_of(pending, [mixed](const auto& p) {
+    return p.lookup != 0 || (mixed && p.grammar_draft != 0);
+  });
+  const bool timed =
+      batch_drafts && !off_plan && items.size() == requests.size() &&
       std::ranges::all_of(requests,
-                          [](const auto& r) { return r.outcome->completed; })) {
+                          [](const auto& r) { return r.outcome->completed; });
+  CatchUp next;
+  if (mixed)
+    next = timed ? CatchUp{CatchUp::kMixed, *batch_drafts}
+                 : CatchUp{CatchUp::kUnknown};
+  bool transition = false;
+  bool same_drafts = true;
+  for (std::size_t i = 0; i < requests.size(); ++i) {
+    const auto& r = requests[i];
+    if (!r.outcome->completed || pending[i].chain.empty())
+      continue;
+    auto& previous = r.session->catch_up_;
+    transition |= previous.origin != next.origin;
+    same_drafts &= previous.drafts == next.drafts;
+    previous = next;
+  }
+  if (transition || off_plan || (mixed && !timed))
+    policy.SkipCycle();
+  if (timed) {
     const auto ms = std::chrono::duration<float, std::milli>(
                         std::chrono::steady_clock::now() - cycle_start)
                         .count();
-    policy.Observe(requests.size(), batch_context, *batch_drafts, ms);
+    policy.Observe(requests.size(), batch_context, *batch_drafts, ms,
+                   same_drafts, choice.probe);
   }
   return true;
 }
@@ -2840,6 +2912,7 @@ bool Session::EvaluateBatchImpl(std::span<const AdvanceRequest> requests,
                        static_cast<std::uint32_t>(i));
       session.hidden_base_ = static_cast<std::uint32_t>(session.tokens_.size());
       session.tokens_.push_back(requests[i].token);
+      session.catch_up_ = {};
       outcome.completed = true;
     } catch (const std::exception& exception) {
       outcome.error = exception.what();

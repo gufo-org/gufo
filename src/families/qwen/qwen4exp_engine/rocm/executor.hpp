@@ -408,6 +408,7 @@ public:
     bool bf16_prefill_residual{false};
     /// Reserve a rank vector per verification row in adapter-capable slots.
     bool text_lora{false};
+    bool mixed_lora{false};
     /// TP=2: exchanges `bytes` of this rank's partial sum at `data` with the
     /// peer and adds the peer's partial in place, queued on `stream` without
     /// waiting (see gufo::distributed::MakeTpAllReduce). Required, with
@@ -647,6 +648,19 @@ public:
     return 2 * layer + (moe ? 1 : 0);
   }
 
+  [[nodiscard]] bool SupportsMixedLora(const ext::TextLoraHandle&) const;
+  // Check the whole cohort before changing session state. Equivalent plans
+  // may use different registrations, but a mixed pass needs one handle.
+  struct LoraBatch {
+    bool Include(const Session&);
+    const hip::DeviceLoraPlan* plan{};
+    bool mixed{false};
+
+  private:
+    bool empty_{true};
+    bool can_mix_{true};
+  };
+
   struct BatchItem {
     Session* session;
     std::span<const std::int32_t> tokens;
@@ -760,6 +774,9 @@ public:
     /// Draft through the small head (the output() prefix plus the
     /// session's draft table) when the model has one.
     bool draft_subset{false};
+    /// A singleton predictor pass still belongs to a batch. Cancellation
+    /// drops that member without failing the batch's other chains.
+    bool batch_member{false};
   };
   struct MtpHeadItem {
     Session* session;
@@ -1267,9 +1284,9 @@ private:
   bool FinishLaneSum(PairLane& lane, std::string* error_msg) const;
   void EnterLane(const PairLane& lane) const;
   void LeaveLane(PairLane& lane) const;
-  bool MtpBody(Session& session, std::uint32_t n, std::uint32_t pos, bool token,
-               bool candidates, std::string* error_msg, std::uint32_t pool_grid,
-               const float* hidden_source, MtpTrace* trace, bool kv_only,
+  bool MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
+               const MtpOutput& output, std::string* error_msg,
+               std::uint32_t pool_grid, const float* hidden_source,
                bool draft_subset, float* embedding, bool reuse_embedding) const;
   /// Runs `body` eagerly, or as the session's captured graph for `key`
   /// when `graph` is set. A prefix may leave its work queued so the host
@@ -1351,6 +1368,16 @@ private:
   /// scalar pass's MTP catch-up and draft passes inside a layer yield;
   /// LoraAt never applies it to the draft block (Layer::kMtp).
   mutable const hip::DeviceLoraPlan* pass_lora_{nullptr};
+  // Nonempty only for mixed target passes. Offsets count tokens, not sessions.
+  struct LoraRun {
+    const hip::DeviceLoraPlan* plan;
+    std::uint32_t first, rows;
+  };
+  mutable std::span<const LoraRun> lora_runs_;
+  void AddLoraRows(std::uint32_t site, const float* x, float* y,
+                   std::uint32_t rows, hip::LowRankRegime regime) const;
+  void AddLoraSlots(std::uint32_t site, const float* x, float* y,
+                    std::uint32_t slots, const int* ids) const;
   static hip::LowRankRegime LoraRegime(std::uint32_t rows);
   static constexpr std::uint32_t kSharedLoraMask =
       (1U << kLoraSharedGate) | (1U << kLoraSharedUp) | (1U << kLoraSharedDown);
@@ -1372,14 +1399,17 @@ private:
              bool fuse = false)
         : executor(executor),
           saved(executor.pass_lora_),
+          saved_lora_runs(executor.lora_runs_),
           saved_fuse(executor.fuse_steer_),
           saved_steer(executor.steer_) {
       executor.pass_lora_ = plan;
+      executor.lora_runs_ = {};
       executor.fuse_steer_ = fuse && executor.FusesSteering(plan);
       executor.steer_ = {};
     }
     ~PassLora() {
       executor.pass_lora_ = saved;
+      executor.lora_runs_ = saved_lora_runs;
       executor.fuse_steer_ = saved_fuse;
       executor.steer_ = saved_steer;
     }
@@ -1387,6 +1417,7 @@ private:
     PassLora& operator=(const PassLora&) = delete;
     const Executor& executor;
     const hip::DeviceLoraPlan* saved;
+    std::span<const LoraRun> saved_lora_runs;
     bool saved_fuse;
     hip::SteeringTerm saved_steer;
   };

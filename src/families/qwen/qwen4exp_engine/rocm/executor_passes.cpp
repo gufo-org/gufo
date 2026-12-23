@@ -2436,8 +2436,8 @@ bool Executor::MtpForward(Session& session,
     AssignError(error_msg, "invalid MTP session or token");
     return false;
   }
-  if (!session.CheckCancellation(error_msg))
-    return false;
+  if (!session.CheckCancellation(output.batch_member ? nullptr : error_msg))
+    return output.batch_member;
   if (!session.mtp_enabled_) {
     AssignError(error_msg, "no MTP block loaded");
     return false;
@@ -2533,10 +2533,9 @@ bool Executor::MtpForward(Session& session,
       *tag = -1;  // A failed pass may already have overwritten this slot.
   }
   const auto body = [&] {
-    return MtpBody(session, n, pos, output.token != nullptr,
-                   output.candidates != nullptr, error_msg,
-                   graph ? graph_pool : pool, hidden_source, output.trace,
-                   output.kv_only, subset, embedding, reuse);
+    return MtpBody(session, n, pos, output, error_msg,
+                   graph ? graph_pool : pool, hidden_source, subset, embedding,
+                   reuse);
   };
   PinnedInputGuard pinned_inputs{this, stream_};
   if (!Run(session, key, graph && !direct_token, body, error_msg, true,
@@ -2560,10 +2559,13 @@ bool Executor::MtpForward(Session& session,
 }
 
 bool Executor::MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
-                       bool token, bool candidates, std::string* error_msg,
+                       const MtpOutput& output, std::string* error_msg,
                        std::uint32_t pool_grid, const float* hidden_source,
-                       MtpTrace* trace, bool kv_only, bool draft_subset,
-                       float* embedding, bool reuse_embedding) const {
+                       bool draft_subset, float* embedding,
+                       bool reuse_embedding) const {
+  const bool token = output.token != nullptr;
+  const bool candidates = output.candidates != nullptr;
+  auto* trace = output.trace;
   UseYarn(session);
   const Config& c = config();
   const DeviceLayer& l = model_->mtp();
@@ -2653,7 +2655,7 @@ bool Executor::MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
       control_host_->hidden_row >= 0 && n > 2 && n <= kVecBatch
           ? n - 2
           : (last_only && n >= 224 ? (n - 96) / 128 * 128 : 0U);
-  const bool cache_only = kv_only && !l.attn_qkv.empty();
+  const bool cache_only = output.kv_only && !l.attn_qkv.empty();
   if (!HcMixBatch(l.hc_attn, s_.mtp_res, false, s_.mixed,
                   cache_only ? nullptr : s_.inject, n, error_msg)) {
     return false;
@@ -2735,7 +2737,12 @@ bool Executor::MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
           trace == nullptr ? &l.hc_ffn : nullptr);
   if (trace && !copy_trace(s_.mtp_res + tail_last, trace->attention))
     return false;
-  if (!session.CheckCancellation(error_msg))
+  // Finish a batch member's short body even on cancellation. This keeps
+  // a capture complete and lets Run check launch and drain errors. The
+  // batch drops the cancelled chain before proposing or verifying again.
+  if (output.batch_member)
+    (void)session.CheckCancellation(nullptr);
+  else if (!session.CheckCancellation(error_msg))
     return false;
   if (!HcMix(l.hc_ffn, s_.mtp_res, true, s_.mixed, s_.inject, tail_rows,
              error_msg) ||

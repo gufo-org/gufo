@@ -2290,8 +2290,8 @@ bool Executor::SharedExpertRows(const DeviceLayer& l, const float* x,
   if (!Dense(l.shexp_down, s_.shexp_up, s_.shexp_out, n_tokens, error_msg))
     return false;
   if (lora)
-    pass_lora_->Add(*lora, s_.shexp_up, s_.shexp_out, n_tokens,
-                    LoraRegime(n_tokens), stream_);
+    AddLoraRows(*lora, s_.shexp_up, s_.shexp_out, n_tokens,
+                LoraRegime(n_tokens));
   return ClearPeerSharedExpert(l, s_.shexp_out, n_tokens, error_msg);
 }
 
@@ -2659,8 +2659,7 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
       return false;
     }
     if (lora)
-      pass_lora_->AddIndexed(*lora, s_.gate_e, s_.down_e, slots,
-                             {s_.ids, nullptr, nullptr}, stream_);
+      AddLoraSlots(*lora, s_.gate_e, s_.down_e, slots, s_.ids);
   } else {
     if (!gated_ready_ &&
         !GatedExperts(l.ffn_gate_exps, l.ffn_up_exps, x, s_.ids, s_.gate_e,
@@ -2685,8 +2684,7 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
       return false;
     }
     if (lora)
-      pass_lora_->AddIndexed(*lora, s_.gate_e, s_.down_e, slots,
-                             {s_.ids, nullptr, nullptr}, stream_);
+      AddLoraSlots(*lora, s_.gate_e, s_.down_e, slots, s_.ids);
   }
   // The epilogue reads the shared expert's output.
   if (!JoinSide(error_msg))

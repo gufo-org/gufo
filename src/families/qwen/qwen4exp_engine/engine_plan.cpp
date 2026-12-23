@@ -37,7 +37,23 @@ std::optional<std::uint32_t> Session::PlanDecode(
                                        model_->options_.max_draft_tokens);
 }
 
+MtpBatchController& Session::CohortPolicy(
+    std::span<const DecodeRequest> requests) {
+  auto& first = *requests.front().session;
+  auto& mixed = first.model_->mixed_policy_;
+  for (const auto& r : requests)
+    if (!hip::DeviceLoraPlan::Compatible(first.session_->lora_.get(),
+                                         r.session->session_->lora_.get()))
+      return mixed;
+  return first.BatchPolicy();
+}
+
 std::optional<std::uint32_t> Session::PlanBatch(
+    std::span<const DecodeRequest> requests) {
+  return ChooseBatch(requests).drafts;
+}
+
+Session::BatchPlan Session::ChooseBatch(
     std::span<const DecodeRequest> requests) {
   if (requests.size() < 2 || requests.size() > 8 ||
       !std::ranges::all_of(requests,
@@ -49,7 +65,7 @@ std::optional<std::uint32_t> Session::PlanBatch(
       std::ranges::any_of(requests, [](const auto& r) {
         return r.sampler->config().uses_random_sampling();
       }))
-    return std::nullopt;
+    return {};
   const auto& exec = *requests.front().session->model_->executor_;
   std::array<MtpBatchController::Row, 8> rows{};
   std::uint32_t batch_context = 0;
@@ -63,8 +79,34 @@ std::optional<std::uint32_t> Session::PlanBatch(
                    (cap != 0)};
     batch_context = std::max(batch_context, r.session->Position());
   }
-  return requests.front().session->BatchPolicy().Choose(
-      std::span(rows).first(requests.size()), batch_context);
+  auto& policy = CohortPolicy(requests);
+  BatchPlan plan;
+  plan.mixed_pair =
+      requests.size() == 2 &&
+      &policy == &requests.front().session->model_->mixed_policy_ &&
+      std::ranges::all_of(requests, [](const auto& r) {
+        return !r.drafts && !r.sampler->HasConstraint() &&
+               r.sampler->config().temperature == 0.0F;
+      });
+  // With no acceptance history, one proposal supplies the first
+  // observation. Let a continuing peer use the rest of the block.
+  if (plan.mixed_pair && rows[0].budget && rows[1].budget &&
+      (!rows[0].acceptance->ExploredDepth() ||
+       !rows[1].acceptance->ExploredDepth())) {
+    plan.opening = true;
+    plan.drafts = std::min(rows[0].budget, rows[1].budget);
+  } else {
+    // Observe resets the streak after an origin change. Already account
+    // for the pending reset when two experienced lanes join.
+    const bool returning =
+        plan.mixed_pair && std::ranges::any_of(requests, [](const auto& r) {
+          return r.session->catch_up_.origin != CatchUp::kMixed;
+        });
+    plan.drafts =
+        policy.Choose(std::span(rows).first(requests.size()), batch_context,
+                      plan.mixed_pair ? &plan.probe : nullptr, returning);
+  }
+  return plan;
 }
 
 }  // namespace gufo::models::qwen4exp

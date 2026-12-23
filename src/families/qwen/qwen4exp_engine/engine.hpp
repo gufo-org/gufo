@@ -267,6 +267,8 @@ private:
   std::unique_ptr<rocm::Executor> executor_;
   std::shared_ptr<qwen::vision::Encoder> vision_;
   MtpBatchController batch_policy_;
+  // A mixed pass must never train its first lane's timing history.
+  MtpBatchController mixed_policy_;
   /// MTP drafts may use the small head (draft_vocab.hpp).
   bool draft_subset_{false};
   /// Special tokens at the start of every session's draft table.
@@ -410,8 +412,9 @@ public:
   [[nodiscard]] static bool DecodeBatchPlanned(
       std::span<const DecodeRequest> requests,
       std::optional<std::uint32_t> plan, std::string* error_msg = nullptr);
-  /// The draft count a batch of these requests would share, from measured
-  /// cycle timings; none when its members plan alone (sampled, no drafter).
+  /// Shared draft cap, or none when the members plan alone (sampled,
+  /// no drafter). For a mixed pair the cap does not encode the per-lane
+  /// opening limits and confidence gates used only by DecodeBatch.
   [[nodiscard]] static std::optional<std::uint32_t> PlanBatch(
       std::span<const DecodeRequest> requests);
   struct AdvanceRequest {
@@ -592,6 +595,14 @@ private:
   /// Shared by the model's sessions, so decode calls on one model are
   /// serialized, as for the stock policy.
   [[nodiscard]] MtpBatchController& BatchPolicy() const;
+  static MtpBatchController& CohortPolicy(std::span<const DecodeRequest>);
+  struct BatchPlan {
+    std::optional<std::uint32_t> drafts;
+    bool mixed_pair{false};
+    bool opening{false};
+    MtpBatchController::Probe probe{MtpBatchController::Probe::kNone};
+  };
+  static BatchPlan ChooseBatch(std::span<const DecodeRequest> requests);
   /// The greedy DFlash2 calibration and long-run rate of this session's
   /// target.
   [[nodiscard]] Dflash2Calibration& D2Calibration();
@@ -630,6 +641,13 @@ private:
   float draft_confidence_{1.0F};  ///< the head's probability of draft_token_
   std::vector<float> verify_logits_;
   std::uint32_t hidden_base_{0};  ///< first position whose hidden row is kept
+  // A deferred chain can outlive the controller's last observation.
+  struct CatchUp {
+    enum Origin { kHomogeneous, kMixed, kUnknown } origin{kHomogeneous};
+    std::uint32_t drafts{0};  // Shared plan for kMixed, including zero.
+  };
+  CatchUp catch_up_;
+  void RestoreCatchUp() noexcept;
   MtpLengthController draft_length_;
   /// Index of tokens_ for prompt lookup (single-session MTP drafts).
   speculative::PromptLookup<> lookup_;

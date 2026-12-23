@@ -41,7 +41,7 @@ bool Session::RunIsolatedBatch(std::span<const Request> requests,
   std::array<speculative::PromptLookup<>::State, 8> lookup_states{};
   std::vector<Request> active;
   active.reserve(requests.size());
-  const Session* first = nullptr;
+  rocm::Executor::LoraBatch lora;
   for (std::size_t i = 0; i < requests.size(); ++i) {
     const auto& r = requests[i];
     auto& outcome = outcomes[i];
@@ -65,12 +65,10 @@ bool Session::RunIsolatedBatch(std::span<const Request> requests,
         valid = valid && r.sampler != requests[j].sampler &&
                 r.result != requests[j].result;
     }
-    // One pass shares the target projections: the same model and
-    // equivalent adapter selections.
-    if (valid && first &&
-        (r.session->model_ != first->model_ ||
-         !hip::DeviceLoraPlan::Compatible(first->session_->lora_.get(),
-                                          r.session->session_->lora_.get())))
+    auto candidate = lora;
+    if (valid && ((!active.empty() &&
+                   r.session->model_ != active.front().session->model_) ||
+                  !candidate.Include(*r.session->session_)))
       valid = false;
     if (!valid) {
       outcome.error = "invalid or non-independent batch request";
@@ -86,7 +84,7 @@ bool Session::RunIsolatedBatch(std::span<const Request> requests,
     }
     if (!r.session->session_->CheckCancellation(&outcome.error))
       continue;
-    first = r.session;
+    lora = candidate;
     if constexpr (std::is_same_v<Request, DecodeRequest>) {
       draws[i] = r.sampler->SaveDrawState();
       lookup_states[i] = r.session->lookup_.Save();
