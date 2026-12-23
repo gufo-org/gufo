@@ -190,6 +190,20 @@ if(TARGET nemochonk_nano_stream_kernels_test)
     LABELS "gpu;hip;rdna35;nemochonk-nano;nemochonk-nano-gpu")
 endif()
 
+# GPU test: the prompt passes' GDP recurrence against the plain one, bit for
+# bit. Random inputs, no model.
+gufo_extension_target(
+  NAME nemochonk_nano_recurrence_test
+  SOURCES tests/nemochonk_recurrence_test.cpp
+  LINK_LIBRARIES gufo_nemochonk_nano_hip hip::host
+)
+if(TARGET nemochonk_nano_recurrence_test)
+  add_test(NAME nemochonk_nano.recurrence
+           COMMAND nemochonk_nano_recurrence_test)
+  set_tests_properties(nemochonk_nano.recurrence PROPERTIES
+    LABELS "gpu;hip;rdna35;nemochonk-nano;nemochonk-nano-gpu")
+endif()
+
 # Host test of coupled (Gumbel-max) sampling: token frequencies against
 # softmax over the min-p set, independence across positions and seeds, the
 # uniforms, and the draft pick. No GPU or model.

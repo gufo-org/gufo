@@ -2333,6 +2333,40 @@ struct AttnLds<false> {
 static_assert(sizeof(AttnLds<true>) <= 65536, "LDS");
 static_assert(sizeof(AttnLds<false>) * 3 <= 131072, "3 blocks/WGP LDS");
 
+/// max(x, x of lane l ^ N) and x + x of lane l ^ N (N < 16), x computed by the
+/// last vector instruction (the hint: without it the instruction issues
+/// early and holds the ALU for every wave of its SIMD).
+template<int N>
+__device__ __forceinline__ float MaxXorLane(float x) {
+  float y;
+  asm("s_delay_alu instid0(VALU_DEP_1)\n\t"
+      "v_max_f32_dpp %0, %1, %1 row_xmask:%2"
+      : "=v"(y)
+      : "v"(x), "i"(N));
+  return y;
+}
+template<int N>
+__device__ __forceinline__ float SumXorLane(float x) {
+  float y;
+  asm("s_delay_alu instid0(VALU_DEP_1)\n\t"
+      "v_add_f32_dpp %0, %1, %1 row_xmask:%2"
+      : "=v"(y)
+      : "v"(x), "i"(N));
+  return y;
+}
+
+/// expf(x) for x <= 0, bit for bit: the device library's steps without its
+/// overflow check.
+__device__ __forceinline__ float ExpNonPositive(float x) {
+  constexpr float kLog2e = 0x1.715476p+0f, kLog2eLow = 0x1.4ae0bep-26f;
+  const float p = x * kLog2e;
+  const float r = __builtin_fmaf(x, kLog2eLow, __builtin_fmaf(x, kLog2e, -p));
+  const float e = __builtin_rintf(p);
+  const float y = __builtin_ldexpf(__builtin_amdgcn_exp2f((p - e) + r),
+                                   static_cast<int>(e));
+  return x < -0x1.9d1dap+6f ? 0.0f : y;
+}
+
 /// One query token per block of 8 waves; its 16 heads are the M rows of
 /// every WMMA (one shared K/V head). Keys are taken in blocks of 64 by their
 /// index j in the token's key list (key j itself when dense), so the blocks,
@@ -2357,15 +2391,10 @@ __global__ __launch_bounds__(256) void AttentionPrefillKernel(
   const int t = blockIdx.x;
   const int tid = threadIdx.x, lane = tid % kWave, wave = tid / kWave;
   const int ln = lane & 15, hi = lane >> 4;
-  const int n = sel != nullptr ? count[t] : pos0 + t + 1;
-  const std::int32_t* ids =
-      sel != nullptr ? sel + static_cast<std::size_t>(t) * sel_ld : nullptr;
-  const auto key_of = [&](int j) {
-    j = min(j, n - 1);  // padding keys: valid rows, weight 0
-    return ids != nullptr ? ids[j] : j;
-  };
-  const auto kh = reinterpret_cast<const _Float16*>(kc);
-  const auto vh = reinterpret_cast<const _Float16*>(vc);
+  const int n = __builtin_amdgcn_readfirstlane(
+      sel != nullptr ? count[t] : pos0 + t + 1);
+  const UniformBase ids(sel + static_cast<std::size_t>(t) * sel_ld);
+  using i4 = int __attribute__((ext_vector_type(4)));
 
   {  // Q hi / lo
     const float* qr = q + static_cast<std::size_t>(t) * ldq;
@@ -2391,13 +2420,9 @@ __global__ __launch_bounds__(256) void AttentionPrefillKernel(
   float m_run = -INFINITY, l_run = 0.0f;
   // S role.
   const int kt = wave & 3, dh = wave >> 2;
-  // V load role: 8 consecutive lanes (vdc = lane & 7) read 128 B (64 halves)
-  // contiguously from the same key pair vkp = tid >> 3 (0..31); 4 passes cover
-  // all 256 dims.
-  const int vdc = lane & 7;
-  const int vkp = tid >> 3;      // 0..31 (wave * 4 + (lane >> 3))
-  const int vc_base = vkp >> 2;  // 8-half key chunk (0..7)
-  const int vsub = (vkp & 3) * 2;
+  // V role: 8 consecutive lanes read 64 dims (128 B) of the eight keys
+  // 8 vo .. 8 vo + 7, 8 dims from vd a lane.
+  const int vo = tid / 8 % 8, vd = tid / 64 * 64 + lane % 8 * 8;
   // PV role: dim tiles 2 wave, 2 wave + 1.
   // O = o + ol / 2048: P's low halves are scaled by 2^11 into their own
   // accumulator (unscaled they would be F16 subnormals for small p).
@@ -2407,36 +2432,79 @@ __global__ __launch_bounds__(256) void AttentionPrefillKernel(
   const int nb = (n + kKeyBlock - 1) / kKeyBlock;
   LdsBarrier();
 
+  // A block's keys and values are loaded a block ahead, the keys once the
+  // last block's scores are made and the values once its V^T is stored, so
+  // the softmax and P V hide the loads; the key list another block ahead
+  // (Split has no registers for that: each block at its start).
+  // Padding keys have weight 0 but are the last key's row: the matrix cores'
+  // rounding depends on a product's value even when its weight is zero.
+  const UniformBase kr(kc + dh * 128), vr(vc);
+  constexpr unsigned kRowBytes = kHeadDim * sizeof(_Float16);
+  const int last = sel != nullptr ? sel[static_cast<std::size_t>(t) * sel_ld +
+                                        n - 1]
+                                  : n - 1;
+  int kn = 0;
+  i4 vn[2];
+  const auto list_k = [&](int b) __attribute__((always_inline)) {
+    const int j = min(b, nb - 1) * kKeyBlock + kt * 16 + ln;
+    unsigned o = min(j, n - 1) * sizeof(int);
+    kn = sel != nullptr ? ids.Load<int>(o) : min(j, n - 1);
+  };
+  const auto list_v = [&](int b) __attribute__((always_inline)) {
+    const int jb = min(b, nb - 1) * kKeyBlock, j = jb + vo * 8;
+    if (sel != nullptr) {
+      unsigned o = j * sizeof(int);
+      vn[0] = ids.Load<i4>(o);
+      vn[1] = ids.Load<i4>(o, sizeof(i4));
+    } else {
+      vn[0] = i4{j, j + 1, j + 2, j + 3};
+      vn[1] = i4{j + 4, j + 5, j + 6, j + 7};
+    }
+    if (jb + kKeyBlock > n) {
+#pragma unroll
+      for (int i = 0; i < 8; ++i)
+        vn[i / 4][i % 4] = j + i < n ? vn[i / 4][i % 4] : last;
+    }
+  };
+  v16h kb[8];
+  u4 va[8];
+  const auto load_k = [&]() __attribute__((always_inline)) {
+    unsigned o = kn * kRowBytes;
+#pragma unroll
+    for (int st = 0; st < 8; ++st)
+      kb[st] = kr.Load<v16h_a16>(o, st * sizeof(v16h));
+  };
+  const auto load_v = [&]() __attribute__((always_inline)) {
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+      unsigned o = vn[i / 4][i % 4] * kRowBytes + vd * sizeof(_Float16);
+      va[i] = vr.Load<u4>(o);
+    }
+  };
+  const auto load_block = [&](int b) __attribute__((always_inline)) {
+    list_k(b);
+    list_v(b);
+    load_k();
+    load_v();
+  };
+  if constexpr (!Split) {
+    load_block(0);
+    list_k(1);
+    list_v(1);
+  }
+
   for (int b = 0; b < nb; ++b) {
     const int j0 = b * kKeyBlock;
-    // Coalesced V block loads: 8 lanes read 64 contiguous halves (128 B) of
-    // key 2*vkp + r across 4 chunks of 64 dims.
-    const std::size_t vk0 =
-        static_cast<std::size_t>(key_of(j0 + 2 * vkp + 0)) * kHeadDim;
-    const std::size_t vk1 =
-        static_cast<std::size_t>(key_of(j0 + 2 * vkp + 1)) * kHeadDim;
-    uint4 va[4][2];
-#pragma unroll
-    for (int ch = 0; ch < 4; ++ch) {
-      const int d0 = ch * 64 + vdc * 8;
-      va[ch][0] = *reinterpret_cast<const uint4*>(vh + vk0 + d0);
-      va[ch][1] = *reinterpret_cast<const uint4*>(vh + vk1 + d0);
-    }
+    if constexpr (Split)
+      load_block(b);
     // S partial of key tile kt over dims dh*128..+128.
     {
-      const _Float16* kr =
-          kh + static_cast<std::size_t>(key_of(j0 + kt * 16 + ln)) * kHeadDim +
-          dh * 128;
-      v16h kb[8];
-#pragma unroll
-      for (int st = 0; st < 8; ++st)
-        kb[st] = *reinterpret_cast<const v16h_a16*>(kr + st * 16);
-      v8f acc = zero, accl = zero;
+      v8f acc, accl = zero;
 #pragma unroll
       for (int st = 0; st < 8; ++st) {
         const int d = dh * 128 + st * 16;
         const v16h a = *reinterpret_cast<const v16h_a16*>(&L.qh[ln][d]);
-        acc = Wmma(a, kb[st], acc);
+        acc = st == 0 ? WmmaFromZero(a, kb[st]) : Wmma(a, kb[st], acc);
         if constexpr (Split) {
           const v16h al = *reinterpret_cast<const v16h_a16*>(&L.ql[ln][d]);
           accl = Wmma(al, kb[st], accl);
@@ -2447,29 +2515,33 @@ __global__ __launch_bounds__(256) void AttentionPrefillKernel(
         L.u.s[dh][2 * e + hi][kt * 16 + ln] =
             Split ? acc[e] + accl[e] * (1.0f / 2048.0f) : acc[e];
     }
+    if constexpr (!Split) {
+      load_k();
+      list_k(b + 2);
+    }
     LdsBarrier();
     // Online softmax.
     float sv[4];
 #pragma unroll
     for (int c = 0; c < 4; ++c) {
       const int kk = sk * 4 + c;
-      const float v = (L.u.s[0][sh][kk] + L.u.s[1][sh][kk]) * (1.0f / 16.0f);
-      sv[c] = j0 + kk < n ? v : -INFINITY;
+      sv[c] = (L.u.s[0][sh][kk] + L.u.s[1][sh][kk]) * (1.0f / 16.0f);
+    }
+    if (j0 + kKeyBlock > n) {
+#pragma unroll
+      for (int c = 0; c < 4; ++c)
+        sv[c] = j0 + sk * 4 + c < n ? sv[c] : -INFINITY;
     }
     float bm = fmaxf(fmaxf(sv[0], sv[1]), fmaxf(sv[2], sv[3]));
-#pragma unroll
-    for (int x = 8; x > 0; x >>= 1)
-      bm = fmaxf(bm, __shfl_xor(bm, x, kWave));
+    bm = MaxXorLane<1>(MaxXorLane<2>(MaxXorLane<4>(MaxXorLane<8>(bm))));
     const float m_new = fmaxf(m_run, bm);
-    const float corr = expf(m_run - m_new);
+    const float corr = ExpNonPositive(m_run - m_new);
     float pv[4];
 #pragma unroll
     for (int c = 0; c < 4; ++c)
-      pv[c] = expf(sv[c] - m_new);
+      pv[c] = ExpNonPositive(sv[c] - m_new);
     float bs = ((pv[0] + pv[1]) + pv[2]) + pv[3];
-#pragma unroll
-    for (int x = 8; x > 0; x >>= 1)
-      bs = bs + __shfl_xor(bs, x, kWave);
+    bs = SumXorLane<1>(SumXorLane<2>(SumXorLane<4>(SumXorLane<8>(bs))));
     l_run = l_run * corr + bs;
     m_run = m_new;
     LdsBarrier();  // scores read: P and (for !Split) V^T overwrite u.s
@@ -2498,19 +2570,18 @@ __global__ __launch_bounds__(256) void AttentionPrefillKernel(
     // V^T store with bank-conflict-free 8-half chunk XOR swizzle:
     // chunk c = k >> 3 stored at c ^ (d & 7) ^ ((d >> 3) & 7).
 #pragma unroll
-    for (int ch = 0; ch < 4; ++ch) {
-      using v8h = _Float16 __attribute__((ext_vector_type(8)));
-      using h2 = _Float16 __attribute__((ext_vector_type(2)));
-      const v8h v0 = __builtin_bit_cast(v8h, va[ch][0]);
-      const v8h v1 = __builtin_bit_cast(v8h, va[ch][1]);
-      const int d0 = ch * 64 + vdc * 8;
-      const int sw_base = vc_base ^ vdc;
+    for (int i = 0; i < 8; ++i) {
+      u4 r;  // dim vd + i of the eight keys
 #pragma unroll
-      for (int i = 0; i < 8; ++i) {
-        const int sw = sw_base ^ i;
-        *reinterpret_cast<h2*>(&vt_arr[d0 + i][sw * 8 + vsub]) =
-            h2{v0[i], v1[i]};
-      }
+      for (int p = 0; p < 4; ++p)
+        r[p] = __builtin_amdgcn_perm(va[2 * p + 1][i / 2], va[2 * p][i / 2],
+                                     i % 2 == 0 ? 0x05040100u : 0x07060302u);
+      *reinterpret_cast<u4*>(
+          &vt_arr[vd + i][(vo ^ (lane % 8) ^ i) * 8]) = r;
+    }
+    if constexpr (!Split) {
+      load_v();
+      list_v(b + 2);
     }
     LdsBarrier();
     // O = O c + P V.
