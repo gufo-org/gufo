@@ -327,15 +327,38 @@ TEST_CASE("TestStockSchedulerWithIdleRegistration") {
          "speculative preparation");
 }
 
+// Only this runner opts in. AdapterRunner still rejects mixed batches.
+class MixedAdapterRunner final : public AdapterRunner {
+public:
+  using AdapterRunner::AdapterRunner;
+  gufo::ext::TextLoraRegistration Register(const std::string& path) override {
+    auto reg = AdapterRunner::Register(path);
+    reg.mixed_decode = true;
+    return reg;
+  }
+  // The host must ignore the opt-in on a steering vector.
+  gufo::ext::TextLoraRegistration RegisterSteering(
+      const std::string& path, gufo::ext::TextAdapterKind kind) override {
+    auto reg = AdapterRunner::RegisterSteering(path, kind);
+    reg.mixed_decode = true;
+    return reg;
+  }
+  void AdvanceBatch(std::span<const TextRunnerAdvance> rows) const override {
+    FakeRunner::AdvanceBatch(rows);
+  }
+};
+
 // An arrival parks behind a prefilling leader only when both run the same
 // adapter selection: a stock arrival whose provider inputs carry the adapted
-// leader's input bytes prefills without waiting.
+// leader's input bytes prefills without waiting. Sharing decode passes across
+// selections does not change that.
 TEST_CASE("TestSharedPrefixWaitKeepsSelectionsApart") {
-  auto run = [](bool same_selection) {
+  auto run = [](bool mixed, bool same_selection) {
     auto control = SharedPrefixControl(true);
     control->block_prefill_label = 1;
     control->accepts_prompt_context = true;
-    auto runner = std::make_shared<AdapterRunner>(control);
+    const auto runner = mixed ? std::make_shared<MixedAdapterRunner>(control)
+                              : std::make_shared<AdapterRunner>(control);
     gufo::ext::TextLoraOptions options;
     options.files.push_back({"a", 1});
     gufo::server::TextLoraRegistry registry(*runner, options);
@@ -356,6 +379,11 @@ TEST_CASE("TestSharedPrefixWaitKeepsSelectionsApart") {
       auto context = std::make_shared<gufo::ext::TextPromptContext>();
       context->cache_identity = leader_inputs.Inputs(nullptr)->cache_identity;
       follower_metadata.prompt_context = std::move(context);
+      // Explicit stock joins the leader's decode group.
+      if (mixed) {
+        const gufo::ext::TextLoraScale off{0, 0};
+        follower_metadata.lora = registry.Admit(std::span(&off, 1));
+      }
     }
     auto follower = scheduler.Submit(prompt, 2, 0.f, {}, false,
                                      std::move(follower_metadata));
@@ -363,29 +391,17 @@ TEST_CASE("TestSharedPrefixWaitKeepsSelectionsApart") {
     Expect(leader.Wait().prefill_tokens == 1300, "the leader prefills");
     return follower.Wait();
   };
-  const auto same = run(true);
-  Expect(same.cached_prompt_tokens == 1299 && same.prefill_tokens == 1 &&
-             same.shared_prefix_wait_ms > 0.0,
-         "a same-selection arrival restores the leader's checkpoint");
-  const auto stock = run(false);
-  Expect(stock.cached_prompt_tokens == 0 && stock.prefill_tokens == 1300 &&
-             stock.shared_prefix_wait_ms == 0.0,
-         "a stock arrival does not wait for an adapted leader");
+  for (const bool mixed : {false, true}) {
+    const auto same = run(mixed, true);
+    Expect(same.cached_prompt_tokens == 1299 && same.prefill_tokens == 1 &&
+               same.shared_prefix_wait_ms > 0.0,
+           "a same-selection arrival restores the leader's checkpoint");
+    const auto stock = run(mixed, false);
+    Expect(stock.cached_prompt_tokens == 0 && stock.prefill_tokens == 1300 &&
+               stock.shared_prefix_wait_ms == 0.0,
+           "a stock arrival does not wait for an adapted leader");
+  }
 }
-
-// Only this runner opts in. AdapterRunner still rejects mixed batches.
-class MixedAdapterRunner final : public AdapterRunner {
-public:
-  using AdapterRunner::AdapterRunner;
-  gufo::ext::TextLoraRegistration Register(const std::string& path) override {
-    auto reg = AdapterRunner::Register(path);
-    reg.mixed_decode = true;
-    return reg;
-  }
-  void AdvanceBatch(std::span<const TextRunnerAdvance> rows) const override {
-    FakeRunner::AdvanceBatch(rows);
-  }
-};
 
 TEST_CASE("Mixed decode groups leave selection identity exact") {
   using namespace gufo;
@@ -406,15 +422,22 @@ TEST_CASE("Mixed decode groups leave selection identity exact") {
     CHECK_FALSE(stock.Compatible(a));
     CHECK_FALSE(a.Compatible(reduced));
     CHECK(a.Selection() != reduced.Selection());
+    CHECK(a.Selection() != stock.Selection());
     CHECK(a.DecodeCompatible(stock) == !multiple);
     CHECK(stock.DecodeCompatible(reduced) == !multiple);
     CHECK(reduced.DecodeCompatible(a) == !multiple);
     CHECK_FALSE(a.DecodeCompatible({}));
+    CHECK_FALSE(server::RequestLora({}, nullptr).DecodeCompatible(a));
     if (multiple) {
       CHECK_FALSE(stock.DecodeCompatible(request(other)));
       CHECK_FALSE(a.DecodeCompatible(request(other)));
     }
   }
+  server::TextLoraRegistry steering(
+      runner, {{{"s", 1, ext::TextAdapterKind::kSteeringAblation}}, false});
+  CHECK_FALSE(server::RequestLora(steering.Admit({}), nullptr)
+                  .DecodeCompatible(server::RequestLora(
+                      steering.Admit(std::span(&off, 1)), nullptr)));
   AdapterRunner strict(control);
   server::TextLoraRegistry registry(strict, {{{"a", 1}}, false});
   CHECK_FALSE(server::RequestLora(registry.Admit({}), nullptr)
