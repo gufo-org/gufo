@@ -162,6 +162,8 @@ struct loom_text_embed_t {
   // The package's image component and its projector, when it has vision.
   loom_service_finite_component_t* image;
   loom_serve_text_media_projector_t* projector;
+  // The projector gave up on device work; it serves no further image.
+  bool projector_failed;
   // Maximum distinct rows in one epoch (the model's submission budget).
   iree_host_size_t span_capacity;
   iree_host_size_t prefill_capacity;
@@ -1046,8 +1048,9 @@ static void loom_text_embed_release_media(loom_text_embed_request_t* request) {
     while (!loom_serve_text_media_projector_cancel(request->embed->projector,
                                                    request->media)) {
       bool progress = false;
-      iree_status_ignore(loom_serve_text_media_projector_advance(
-          request->embed->projector, 0, &progress));
+      iree_status_ignore(loom_text_embed_advance_images(
+          request->embed->projector, &request->embed->projector_failed,
+          &progress));
       loom_text_embed_pause(100);
     }
   }
@@ -2285,9 +2288,9 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_project_from(
         &request->chat, embed->allocator, &request->media);
   }
   if (iree_status_is_ok(status)) {
-    status = loom_text_embed_wait_for_images(embed->projector, request->media,
-                                             &request->input, consumed,
-                                             embed->image);
+    status = loom_text_embed_wait_for_images(
+        embed->projector, &embed->projector_failed, request->media,
+        &request->input, consumed, embed->image);
   }
   if (iree_status_is_ok(status)) {
     loom_serve_text_media_request_begin(request->media);

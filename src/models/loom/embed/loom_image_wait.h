@@ -5,13 +5,32 @@
 #ifndef GUFO_LOOM_IMAGE_WAIT_H
 #define GUFO_LOOM_IMAGE_WAIT_H
 
+// Advances the projector and records in `failed` when it gives up. That is
+// final in Loom: the failed device work stays with the image component, and
+// every later advance reports success without progress.
+static iree_status_t loom_text_embed_advance_images(
+    loom_serve_text_media_projector_t* projector, bool* failed,
+    bool* progress) {
+  iree_status_t status =
+      loom_serve_text_media_projector_advance(projector, 0, progress);
+  if (!iree_status_is_ok(status))
+    *failed = true;
+  return status;
+}
+
 // Offers, seals and advances the projection window until every image of the
 // request that ends after `consumed` has published its features.
 static iree_status_t loom_text_embed_wait_for_images(
-    loom_serve_text_media_projector_t* projector,
+    loom_serve_text_media_projector_t* projector, bool* failed,
     loom_serve_text_media_request_t* media,
     const loom_serve_text_input_t* input, iree_host_size_t consumed,
     loom_service_finite_component_t* image) {
+  if (*failed) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "image input is unavailable until the model is "
+                            "loaded again: an earlier image failed on the "
+                            "device");
+  }
   bool offered = false;
   for (;;) {
     iree_status_t status = loom_serve_text_media_request_take_status(media);
@@ -28,7 +47,7 @@ static iree_status_t loom_text_embed_wait_for_images(
       loom_serve_text_media_projector_start(projector);
     }
     bool progress = false;
-    status = loom_serve_text_media_projector_advance(projector, 0, &progress);
+    status = loom_text_embed_advance_images(projector, failed, &progress);
     loom_service_finite_component_advance(image, false);
     if (!iree_status_is_ok(status))
       return status;

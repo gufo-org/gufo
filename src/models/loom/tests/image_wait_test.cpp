@@ -3,13 +3,23 @@
 // the stand-ins below, whose "worker" is a count of turns: no threads, no
 // timing, no GPU.
 #include <cstddef>
+#include <initializer_list>
 #include <iostream>
 #include <utility>
 
 namespace {
 
 using iree_host_size_t = std::size_t;
-enum iree_status_t { kOk, kDecodeFailed, kNoProgress };
+enum iree_status_t {
+  kOk,
+  kDecodeFailed,
+  kDeviceFailed,
+  IREE_STATUS_FAILED_PRECONDITION,
+  kNoProgress
+};
+iree_status_t iree_make_status(iree_status_t code, const char*) {
+  return code;
+}
 bool iree_status_is_ok(iree_status_t status) {
   return status == kOk;
 }
@@ -30,6 +40,7 @@ struct loom_serve_text_media_projector_t {
   iree_host_size_t selected = 0;
   int worker_turns = 0;  // turns until the worker returns the request
   bool fail = false;
+  bool device_fails = false;
   int turns = 0;
   int windows = 0;
 };
@@ -89,6 +100,11 @@ iree_status_t loom_serve_text_media_projector_advance(
     return kNoProgress;
   if (projector->worker_turns == 0 || --projector->worker_turns > 0)
     return kOk;
+  if (projector->device_fails) {
+    // Final, as in Loom: from now on it neither reports nor does anything.
+    projector->window = 0;
+    return kDeviceFailed;
+  }
   *progress = true;
   if (projector->fail) {
     current->status = kDecodeFailed;
@@ -121,13 +137,14 @@ void Wait(const char* name, iree_host_size_t images, iree_host_size_t consumed,
   loom_serve_text_media_projector_t projector;
   projector.fail = fail;
   loom_serve_text_media_request_t request;
+  bool failed = false;
   loom_service_finite_component_t component;
   const loom_serve_text_input_t input{images};
   active = &projector;
   current = &request;
   binds = binds_while_borrowed = offers_unbound = 0;
   const auto status = loom_text_embed_wait_for_images(
-      &projector, &request, &input, consumed, &component);
+      &projector, &failed, &request, &input, consumed, &component);
   active = nullptr;
   current = nullptr;
   CHECK(status == expected, name << ": status " << status);
@@ -139,6 +156,22 @@ void Wait(const char* name, iree_host_size_t images, iree_host_size_t consumed,
                                         << " times while the worker reads it");
 }
 
+void WaitAfterDeviceFailure() {
+  loom_serve_text_media_projector_t projector;
+  projector.device_fails = true;
+  bool failed = false;
+  loom_service_finite_component_t component;
+  const loom_serve_text_input_t input{1};
+  active = &projector;
+  for (const auto expected : {kDeviceFailed, IREE_STATUS_FAILED_PRECONDITION}) {
+    loom_serve_text_media_request_t request;
+    const auto status = loom_text_embed_wait_for_images(
+        &projector, &failed, &request, &input, 0, &component);
+    CHECK(status == expected, "after a device failure: status " << status);
+  }
+  active = nullptr;
+}
+
 }  // namespace
 
 int main() {
@@ -147,6 +180,7 @@ int main() {
   Wait("a retained first image", 3, 1, false, kOk, 1);
   Wait("every image retained", 2, 2, false, kOk, 0);
   Wait("an image that cannot be decoded", 1, 0, true, kDecodeFailed, 1);
+  WaitAfterDeviceFailure();
   if (failures == 0)
     std::cout << "loom image wait: ok\n";
   return failures == 0 ? 0 : 1;
