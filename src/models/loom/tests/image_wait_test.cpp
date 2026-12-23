@@ -24,6 +24,11 @@ bool iree_status_is_ok(iree_status_t status) {
   return status == kOk;
 }
 void iree_status_ignore(iree_status_t) {}
+using iree_time_t = long long;
+iree_time_t now = 0;  // nanoseconds, moved by the pauses alone
+iree_time_t iree_time_now() {
+  return now;
+}
 constexpr int LOOM_RUNTIME_SERVICE_FLAG_STOPPING = 1;
 
 struct loom_serve_text_input_t {
@@ -126,7 +131,9 @@ bool loom_service_finite_component_advance(loom_service_finite_component_t*,
                                            bool) {
   return false;
 }
-void loom_text_embed_pause(unsigned) {}
+void loom_text_embed_pause(unsigned microseconds) {
+  now += microseconds * 1000ll;
+}
 
 #include "../embed/loom_image_wait.h"
 
@@ -188,10 +195,22 @@ void StopWithWorkLeft(const char* name, bool device_fails) {
   loom_serve_text_media_request_t request;
   loom_service_finite_component_t component;
   current = &request;
-  loom_text_embed_stop_images(&projector, &component);
+  const bool stopped = loom_text_embed_stop_images(&projector, &component);
   current = nullptr;
+  CHECK(stopped, name << ": reported as still working");
   CHECK(projector.worker_turns == 0, name << ": freed with work left");
   CHECK(projector.turns == 3, name << ": " << projector.turns << " turns");
+}
+
+void StopWithStuckWork() {
+  loom_serve_text_media_projector_t projector;
+  projector.worker_turns = 1000;  // more than the stand-in's turns
+  loom_service_finite_component_t component;
+  const iree_time_t start = now;
+  CHECK(!loom_text_embed_stop_images(&projector, &component),
+        "stuck work: reported as ended");
+  CHECK(now - start == 10'000'000'000,
+        "stuck work: gave up after " << (now - start) << " ns");
 }
 
 }  // namespace
@@ -205,6 +224,7 @@ int main() {
   WaitAfterDeviceFailure();
   StopWithWorkLeft("stopped during an image", false);
   StopWithWorkLeft("stopped during an image that fails", true);
+  StopWithStuckWork();
   if (failures == 0)
     std::cout << "loom image wait: ok\n";
   return failures == 0 ? 0 : 1;

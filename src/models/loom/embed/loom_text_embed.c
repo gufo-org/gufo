@@ -802,8 +802,10 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_open(
 
 LOOM_TEXT_EMBED_EXPORT void loom_text_embed_close(loom_text_embed_t* embed) {
   if (!embed) return;
-  if (embed->projector) {
-    loom_text_embed_stop_images(embed->projector, embed->image);
+  // A projector whose work does not end is leaked: a late completion would
+  // otherwise write to freed memory.
+  if (embed->projector &&
+      loom_text_embed_stop_images(embed->projector, embed->image)) {
     loom_serve_text_media_projector_free(embed->projector);
   }
   if (embed->image) {
