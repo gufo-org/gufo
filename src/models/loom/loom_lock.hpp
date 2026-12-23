@@ -1,4 +1,4 @@
-// The lock every Loom call of a model runs under.
+// The lock Loom calls that use a model's state run under.
 #ifndef GUFO_LOOM_LOCK_HPP_
 #define GUFO_LOOM_LOCK_HPP_
 
@@ -14,8 +14,8 @@ namespace gufo::loom {
 //
 // The scheduler releases the lock after each epoch and takes it again at once
 // for the next one. std::recursive_mutex lets it: the waiter it wakes finds
-// the lock taken again, so a checkpoint capture or a prompt being prepared on
-// another thread can wait for seconds beside decoding requests. Here unlock()
+// the lock taken again, so a checkpoint capture on another thread can wait for
+// seconds beside decoding requests. Here unlock()
 // makes the first waiter the owner before anyone else can take the lock, so a
 // thread waits for the current holder and the threads that queued before it.
 // Without waiters, no thread is woken and nothing is handed over.

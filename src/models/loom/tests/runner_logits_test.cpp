@@ -2550,6 +2550,27 @@ void TestPreparesBesideEpochs() {
     beside("the vocabulary", [&] { return f.runner->VocabularySize() > 0; });
     request.messages.back().content = std::string(std::size_t{65} << 10, 'x');
     beside("a long prompt", prepare);
+    // An image request waits for no epoch either while nothing projected it.
+    request.messages.back().content = "What is this?";
+    request.messages.back().images.push_back(
+        {.bytes = std::make_shared<const std::vector<std::uint8_t>>(4, 1)});
+    const auto with_image = [&](auto work) {
+      return [&, work] {
+        fake::state().media = {{0, 1}};
+        const bool worked = work();
+        fake::state().media.clear();
+        return worked;
+      };
+    };
+    beside("an image prompt", with_image([&] {
+             const auto prepared = f.runner->PreparePrompt(request);
+             return prepared &&
+                    dynamic_cast<const LoomPromptContext&>(*prepared->context)
+                        .has_images();
+           }));
+    beside("counting an image prompt", with_image([&] {
+             return f.runner->CountPromptTokens(request).value_or(0) > 0;
+           }));
   }
   fake::reset();
 }

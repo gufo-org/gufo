@@ -1068,10 +1068,12 @@ public:
       // Only the images this row has yet to run are projected: a follow-up
       // turn finds the earlier ones in its restored rows.
       const auto& [image, rows] = loom.context->images.back();
-      if (offset < image + rows)
+      if (offset < image + rows) {
+        loom.context->projecting = true;
         model_->Check(
             loom_text_embed_project_from(loom.context->request, offset),
             "project images");
+      }
       if (loom.slot->deferred >= 0) {
         const std::int32_t token =
             static_cast<std::int32_t>(loom.slot->deferred);
