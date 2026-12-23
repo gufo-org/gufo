@@ -4,6 +4,7 @@
  * ranking that warms the cache and histogram files. */
 #include "expert_store.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -249,4 +250,44 @@ ds41_expert_store_stats ds41_expert_store_get_stats(
 void ds41_expert_store_log(const ds41_expert_store* store) {
   if (store)
     store->store->Log();
+}
+
+double ds41_expert_store_read_rate(const ds41_expert_store_stats& stats) {
+  constexpr double kDefaultReadBytesPerNs = 2.0;
+  return stats.seed_read_ns ? static_cast<double>(stats.seed_read_bytes) /
+                                  static_cast<double>(stats.seed_read_ns)
+                            : kDefaultReadBytesPerNs;
+}
+
+ds41_expert_pass_reads ds41_expert_store_pass_reads(
+    const ds41_expert_store_stats& stats, uint32_t pass_rows,
+    double read_bytes_per_ns) {
+  constexpr uint64_t kMinMeasuredRows = 256;
+  constexpr double kManyReadBytesPerRow = 12.0 * (1u << 20);
+  constexpr double kManyReadRows = 2048.0;
+  ds41_expert_pass_reads reads;
+  double width = std::max(pass_rows, 1u);
+  if (stats.narrow_tokens >= kMinMeasuredRows && stats.narrow_passes) {
+    const auto rows = static_cast<double>(stats.narrow_tokens);
+    reads.measured = true;
+    reads.bytes_per_row = static_cast<double>(stats.narrow_bytes_read) / rows;
+    reads.wait_ns_per_row =
+        static_cast<double>(stats.narrow_read_wait_ns) / rows;
+    width = rows / static_cast<double>(stats.narrow_passes);
+  } else if (stats.cache_bytes < stats.total_expert_bytes) {
+    /* Nothing measured yet: a cache of at most half of the experts misses
+     * enough of them for its coverage to tell (UD-Q4_K_XL on 192 GiB). The
+     * skew factor keeps the estimate under what cold passes read. */
+    constexpr double kColdMinMissShare = 0.5;
+    constexpr double kColdSkewFactor = 0.25;
+    const auto total = static_cast<double>(stats.total_expert_bytes);
+    const double miss = 1.0 - static_cast<double>(stats.cache_bytes) / total;
+    if (miss >= kColdMinMissShare) {
+      reads.bytes_per_row = kColdSkewFactor * miss * total / width;
+      reads.wait_ns_per_row = reads.bytes_per_row / read_bytes_per_ns;
+    }
+  }
+  reads.many = reads.bytes_per_row * std::max(width, kManyReadRows) >=
+               kManyReadBytesPerRow * kManyReadRows;
+  return reads;
 }

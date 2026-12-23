@@ -2051,8 +2051,10 @@ bool prepare(Store::Impl* store, uint32_t layer, const int32_t* routes,
   ++store->tick;
   if (layer == 0) {
     store->stats.tokens += n_tokens;
-    if (n_tokens > policy.recent_rows && n_tokens <= policy.narrow_rows)
+    if (n_tokens > policy.recent_rows && n_tokens <= policy.narrow_rows) {
+      ++store->stats.narrow_passes;
       store->stats.narrow_tokens += n_tokens;
+    }
   }
   const uint64_t now = store->clock[layer];
   std::vector<uint8_t>& missing = store->missing;

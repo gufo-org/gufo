@@ -115,4 +115,22 @@ ds41_expert_store_stats ds41_expert_store_get_stats(
     const ds41_expert_store* store);
 void ds41_expert_store_log(const ds41_expert_store* store);
 
+/* The uncached experts a prompt's default passes read, per row. */
+struct ds41_expert_pass_reads {
+  /* 256 rows of default passes were measured. Before that, the rates are
+   * estimated when the cache holds at most half of the experts, else zero. */
+  bool measured = false;
+  double bytes_per_row = 0.0;
+  double wait_ns_per_row = 0.0;  // waiting for the reads
+  /* The reads are many: at least 12 MiB per row of a 2,048-row pass, and in
+   * proportion less per row of a wider one, whose rows share more experts. */
+  bool many = false;
+};
+/* `pass_rows` is the default pass; `read_bytes_per_ns` the drive's rate. */
+ds41_expert_pass_reads ds41_expert_store_pass_reads(
+    const ds41_expert_store_stats& stats, uint32_t pass_rows,
+    double read_bytes_per_ns);
+/* What the drive delivered for the cache's seed, or a default rate. */
+double ds41_expert_store_read_rate(const ds41_expert_store_stats& stats);
+
 #endif  // GUFO_MODELS_DEEPSEEK_V41_FLASH_RUNTIME_EXPERT_STORE_H_

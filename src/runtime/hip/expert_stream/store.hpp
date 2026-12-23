@@ -122,9 +122,10 @@ struct Stats {
   uint64_t total_expert_bytes = 0;
   uint64_t prefetch_bytes = 0;          // staged by background prefetch jobs
   uint64_t prefetch_dropped_bytes = 0;  // prefetched bytes no prepare consumed
-  /* Narrow prompt passes (Policy::narrow_rows): their tokens, the expert
-   * bytes their layers read (on demand or adopted from a prefetch) and the
-   * time they waited for demand reads. */
+  /* Narrow prompt passes (Policy::narrow_rows): how many, their tokens, the
+   * expert bytes their layers read (on demand or adopted from a prefetch) and
+   * the time they waited for demand reads. */
+  uint64_t narrow_passes = 0;
   uint64_t narrow_tokens = 0;
   uint64_t narrow_bytes_read = 0;
   uint64_t narrow_read_wait_ns = 0;

@@ -3436,14 +3436,14 @@ uint32_t ds41_decoder_first_batch(const ds41_decoder* d) {
   const EngramAhead& ahead = d->shared->ahead;
   if (ahead.tickets[0] != 0 && ahead.owner == d && ahead.pos == d->pos)
     return cap;
-  /* As WidePrefill's measure: measured narrow passes reading at least this
-   * much per row. */
-  constexpr uint64_t kMinMeasuredRows = 256;
-  constexpr uint64_t kManyReadBytesPerRow = uint64_t{12} << 20;
+  /* Wide rows are mapped only for prompts that read many experts. */
+  if (d->shared->wide_mapped)
+    return cap;
   if (d->engine && d->engine->expert_store) {
     const auto stats = ds41_expert_store_get_stats(d->engine->expert_store);
-    if (stats.narrow_tokens >= kMinMeasuredRows &&
-        stats.narrow_bytes_read >= kManyReadBytesPerRow * stats.narrow_tokens)
+    if (ds41_expert_store_pass_reads(stats, cap,
+                                     ds41_expert_store_read_rate(stats))
+            .many)
       return cap;
   }
   return std::min(cap, DS41_FIRST_PREFILL_BATCH);
