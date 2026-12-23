@@ -484,7 +484,7 @@ impl AsyncRead for TrackedStream {
         let res = Pin::new(&mut self.inner).poll_read(cx, buf);
         if let Poll::Ready(Ok(())) = &res {
             let newly_read = &buf.filled()[before..];
-            if let Some(pos) = newly_read.windows(4).position(|w| w == b"\r\n\r\n")
+            if let Some(pos) = memchr::memmem::find(newly_read, b"\r\n\r\n")
                 && pos + 4 < newly_read.len()
             {
                 self.pipelined.store(true, Ordering::Release);
@@ -676,9 +676,18 @@ fn reject_head(req: &Request<Incoming>, options: &ConnectionOptions) -> Option<u
 
 /// Reads a whole request body. Each frame must arrive within the stall
 /// timeout. Errors carry the status the request is refused with.
+/// Memory a declared body length claims before the body arrives; a longer body
+/// grows from there as it is read.
+const MAX_BODY_RESERVE: usize = 4 << 20;
+
 async fn read_body(body: Incoming, limit: usize) -> Result<Bytes, u16> {
-    let mut body = Limited::new(body, limit);
+    // Growing in steps would copy a large body several times into fresh pages.
+    let declared = body.size_hint().exact().and_then(|len| usize::try_from(len).ok());
     let mut out: Vec<u8> = Vec::new();
+    if out.try_reserve(declared.unwrap_or(0).min(MAX_BODY_RESERVE)).is_err() {
+        return Err(500);
+    }
+    let mut body = Limited::new(body, limit);
     loop {
         let frame = match tokio::time::timeout(STALL_TIMEOUT, body.frame()).await {
             Err(_) => return Err(400),

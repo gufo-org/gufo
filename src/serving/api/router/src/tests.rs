@@ -128,6 +128,10 @@ struct Server {
 #[allow(unsafe_code)]
 impl Server {
     fn start(max_connections: usize) -> Self {
+        Self::with_body_limit(max_connections, 1024)
+    }
+
+    fn with_body_limit(max_connections: usize, max_request_body_bytes: usize) -> Self {
         let gate = Arc::new(Gate::default());
         let table = GufoApiHost {
             context: Arc::as_ptr(&gate).cast_mut().cast(),
@@ -149,7 +153,7 @@ impl Server {
             host: address.as_ptr(),
             host_len: address.len(),
             port: 0,
-            max_request_body_bytes: 1024,
+            max_request_body_bytes,
             max_connections,
             sse_heartbeat_interval_ms: 1000,
             keep_alive: 1,
@@ -301,5 +305,41 @@ fn stopping_waits_for_running_handlers() {
         run.join().unwrap();
         assert_eq!(server.gate.state.lock().unwrap().served, 1, "{path}");
         drop(client);
+    }
+}
+
+/// Resident memory of this process.
+#[cfg(target_os = "linux")]
+fn resident_kib() -> usize {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let line = status.lines().find_map(|line| line.strip_prefix("VmRSS:")).unwrap();
+    line.trim().trim_end_matches(" kB").parse().unwrap()
+}
+
+#[test]
+fn announced_bodies_that_never_arrive_use_no_memory() {
+    const CLIENTS: usize = 128;
+    for path in ROUTES {
+        let server = Server::with_body_limit(CLIENTS, 128 << 20);
+        let announce =
+            format!("POST {path} HTTP/1.1\r\nHost: t\r\nContent-Length: {}\r\n\r\n", 128 << 20);
+        #[cfg(target_os = "linux")]
+        let before = resident_kib();
+        let clients: Vec<_> = (0..CLIENTS).map(|_| server.send(&announce)).collect();
+        // The limit counts them all, so one more is refused.
+        let start = Instant::now();
+        while status(server.get(path)) != 503 {
+            assert!(start.elapsed() < LONG, "{path}");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        // Their buffers claim 512 MiB of address space.
+        #[cfg(target_os = "linux")]
+        {
+            let grown = resident_kib().saturating_sub(before);
+            println!("{path}: {CLIENTS} clients, {grown} KiB resident");
+            assert!(grown < 64 << 10, "{path}: {grown} KiB");
+        }
+        drop(clients);
+        assert_eq!(server.status_when_free(path), 200, "{path}");
     }
 }
