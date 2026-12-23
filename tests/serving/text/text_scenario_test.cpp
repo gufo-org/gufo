@@ -552,6 +552,34 @@ void TpRefusals(const fs::path& base) {
   check("rank 0 without a bind", [](Config& c) { c.tp_bind.clear(); });
   check("rank 0 with a peer", [](Config& c) { c.tp_peer = "a:1"; });
   check("rank 1 with a bind", [](Config& c) { c.tp_rank = 1; });
+  check("no token", [](Config& c) { c.tp_token_file.clear(); });
+  for (const auto* transport : {"tcp", "rdma", "usb"})
+    check("transport " + std::string(transport),
+          [&](Config& c) { c.tp_transport = transport; });
+  for (const std::uint32_t port : {0U, 255U, 256U})
+    check("device port " + std::to_string(port),
+          [&](Config& c) { c.tp_rdma_port = port; });
+  for (const std::uint32_t gid : {0U, 255U, 256U})
+    check("gid " + std::to_string(gid),
+          [&](Config& c) { c.tp_gid_index = gid; });
+  check("lora", [](Config& c) { c.lora.files = {{.path = "a.gguf"}}; });
+  check("lora off", [](Config& c) { c.lora.init_without_apply = true; });
+  // Each fault beside every later one.
+  const std::vector<std::function<void(Config&)>> faults{
+      [](Config& c) { c.tp_token_file.clear(); },
+      [](Config& c) { c.tp_transport = "usb"; },
+      [](Config& c) { c.tp_rdma_port = 0; },
+      [](Config& c) { c.tp_gid_index = 256; },
+      [](Config& c) { c.lora.init_without_apply = true; }};
+  for (std::size_t first = 0; first < faults.size(); ++first) {
+    check("from fault " + std::to_string(first), [&](Config& c) {
+      for (std::size_t i = first; i < faults.size(); ++i)
+        faults[i](c);
+    });
+  }
+#if defined(GUFO_HAS_TP2)
+  // A build that cannot pair leaves the addresses unread.
+  Section("text tp addresses");
   for (const auto* address :
        {"host", ":29600", "host:", "host:0", "host:65533", "host:65534",
         "host:x", "[::1]:29600", "::1:29600", "host:29600 "}) {
@@ -572,18 +600,11 @@ void TpRefusals(const fs::path& base) {
         "every address, port " + std::to_string(port),
         [](Config& c) { c.tp_bind = "0.0.0.0:29600"; }, port);
   }
-  check("no token", [](Config& c) { c.tp_token_file.clear(); });
-  for (const auto* transport : {"tcp", "rdma", "usb"})
-    check("transport " + std::string(transport),
-          [&](Config& c) { c.tp_transport = transport; });
-  for (const std::uint32_t port : {0U, 255U, 256U})
-    check("device port " + std::to_string(port),
-          [&](Config& c) { c.tp_rdma_port = port; });
-  for (const std::uint32_t gid : {0U, 255U, 256U})
-    check("gid " + std::to_string(gid),
-          [&](Config& c) { c.tp_gid_index = gid; });
-  check("lora", [](Config& c) { c.lora.files = {{.path = "a.gguf"}}; });
-  check("lora off", [](Config& c) { c.lora.init_without_apply = true; });
+  check("a bind without a port and no token", [](Config& c) {
+    c.tp_bind = "host";
+    c.tp_token_file.clear();
+  });
+#endif
 }
 
 std::string Get(int port, const std::string& path) {
@@ -649,6 +670,7 @@ void Loads(const fs::path& base) {
     c.served_model_names = {"a-served-name-longer-than-an-inline-buffer",
                             "an-alias-longer-than-an-inline-buffer"};
   });
+  launch("one served name", [](Config& c) { c.served_model_names = {"only"}; });
   launch("its own runtime",
          [&](Config& c) { c.model = (base / "no-hip.gguf").generic_string(); });
   launch("the RAM cache off", [](Config& c) { c.cache_ram.enabled = false; });

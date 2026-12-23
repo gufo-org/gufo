@@ -484,6 +484,70 @@ rank 1 with a bind:
   | Error: TP rank 1 takes --tp-peer HOST:PORT and no --tp-bind
   exit=2 usage=0
   reserve=4294967296 trace=0 events=0 backend=0
+no token:
+  | Error: TP=2 requires --tp-token-file
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+transport tcp:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+transport rdma:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+transport usb:
+  | Error: --tp-transport must be tcp or rdma
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+device port 0:
+  | Error: --tp-rdma-port must be between 1 and 255
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+device port 255:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+device port 256:
+  | Error: --tp-rdma-port must be between 1 and 255
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+gid 0:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+gid 255:
+  exit=0 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+gid 256:
+  | Error: --tp-gid-index must be at most 255
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+lora:
+  | Error: TP=2 does not serve LoRA adapters yet
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+lora off:
+  | Error: TP=2 does not serve LoRA adapters yet
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+from fault 0:
+  | Error: TP=2 requires --tp-token-file
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+from fault 1:
+  | Error: --tp-transport must be tcp or rdma
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+from fault 2:
+  | Error: --tp-rdma-port must be between 1 and 255
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+from fault 3:
+  | Error: --tp-gid-index must be at most 255
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+from fault 4:
+  | Error: TP=2 does not serve LoRA adapters yet
+  exit=2 usage=0
+  reserve=4294967296 trace=0 events=0 backend=0
+=== text tp addresses ===
 bind host:
   | Error: --tp-bind needs ADDR:PORT, with PORT from 1 to 65533
   exit=2 usage=0
@@ -598,47 +662,8 @@ its address, port 29603:
 every address, port 29603:
   exit=0 usage=0
   reserve=4294967296 trace=0 events=0 backend=0
-no token:
-  | Error: TP=2 requires --tp-token-file
-  exit=2 usage=0
-  reserve=4294967296 trace=0 events=0 backend=0
-transport tcp:
-  exit=0 usage=0
-  reserve=4294967296 trace=0 events=0 backend=0
-transport rdma:
-  exit=0 usage=0
-  reserve=4294967296 trace=0 events=0 backend=0
-transport usb:
-  | Error: --tp-transport must be tcp or rdma
-  exit=2 usage=0
-  reserve=4294967296 trace=0 events=0 backend=0
-device port 0:
-  | Error: --tp-rdma-port must be between 1 and 255
-  exit=2 usage=0
-  reserve=4294967296 trace=0 events=0 backend=0
-device port 255:
-  exit=0 usage=0
-  reserve=4294967296 trace=0 events=0 backend=0
-device port 256:
-  | Error: --tp-rdma-port must be between 1 and 255
-  exit=2 usage=0
-  reserve=4294967296 trace=0 events=0 backend=0
-gid 0:
-  exit=0 usage=0
-  reserve=4294967296 trace=0 events=0 backend=0
-gid 255:
-  exit=0 usage=0
-  reserve=4294967296 trace=0 events=0 backend=0
-gid 256:
-  | Error: --tp-gid-index must be at most 255
-  exit=2 usage=0
-  reserve=4294967296 trace=0 events=0 backend=0
-lora:
-  | Error: TP=2 does not serve LoRA adapters yet
-  exit=2 usage=0
-  reserve=4294967296 trace=0 events=0 backend=0
-lora off:
-  | Error: TP=2 does not serve LoRA adapters yet
+a bind without a port and no token:
+  | Error: --tp-bind needs ADDR:PORT, with PORT from 1 to 65533
   exit=2 usage=0
   reserve=4294967296 trace=0 events=0 backend=0
 === text load ===
@@ -732,6 +757,24 @@ long names:
   provider options: (0)
   reserve=4294967296 trace=0 events=0 backend=1
   names: 'a-served-name-longer-than-an-inline-buffer' 'an-alias-longer-than-an-inline-buffer' path=<base>/model.gguf build='' context=4096 sessions=1
+  max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
+  reasoning=unset effort=unset preserve=unset budget=unset
+one served name:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=text artifact=<base>/model.gguf rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_phase phase=sessions rss_mib=N host_available_mib=N
+  | [INFO] [cache] schema=component-cache-v1 event=device_identity ...
+  | [INFO] [cache] schema=component-cache-v1 event=configured ...
+  | [INFO] [sampling] event=defaults thinking=auto temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=-1 repeat_penalty=1 repeat_last_n=64 frequency_penalty=0 presence_penalty=0
+  | [INFO] [loader] event=load_completed kind=text elapsed_ms=N monotonic_us=N model=only sessions=1 context_tokens=4096 speculative=off draft_limit=7 disk_cache=off rss_mib=N host_available_mib=N
+  serves
+  runner: model=<base>/model.gguf reader=1 context=0 sessions=1 yarn=0 mmproj=''
+  draft: disabled off=0 model='' max=7 min=1 policy='' dflash=0
+  cache: ram=1,0 disk='',8589934592,0,0
+  lora: init_without_apply=0
+  provider options: (0)
+  reserve=4294967296 trace=0 events=0 backend=1
+  names: 'only' path=<base>/model.gguf build='' context=4096 sessions=1
   max_tokens=0 [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0] [0 0 1 0 0 -1 1 64 0 0]
   reasoning=unset effort=unset preserve=unset budget=unset
 its own runtime:
