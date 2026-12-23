@@ -2115,8 +2115,9 @@ bool GatedDeltaNetBatch(const GdnBatchItem* items, std::uint32_t count,
                         std::uint32_t v_heads, float eps, hipStream_t stream,
                         const float* out_base, void* out_q8_1,
                         void* fused_state) {
-  if (items == nullptr || count == 0 || count > 8 || max_tokens == 0 ||
-      max_tokens > kSsmConvTokensPerThread ||
+  static_assert(kDecodeRows <= kSsmConvTokensPerThread);
+  if (items == nullptr || count == 0 || count > kDecodeSessions ||
+      max_tokens == 0 || max_tokens > kDecodeRows ||
       (out_q8_1 != nullptr && out_base == nullptr))
     return false;
   const auto channels = (2 * k_heads + v_heads) * kGdnDim;

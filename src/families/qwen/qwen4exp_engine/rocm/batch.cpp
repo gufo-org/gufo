@@ -15,12 +15,7 @@
 namespace gufo::models::qwen4exp::rocm {
 namespace {
 
-constexpr std::uint32_t kBatchSessions = 8;
-constexpr std::uint32_t kDecodeRows = 8;
-static_assert(kBatchSessions * kDecodeRows <=
-              hip::kLoraScratchFloats / hip::kLowRankMaxRank);
-static_assert(kBatchSessions * kDecodeRows <= Executor::kHookParkedRows,
-              "a batched decode inside a layer hook must fit the parked rows");
+constexpr std::uint32_t kBatchSessions = kDecodeSessions;
 
 bool UnpaddedQ8(std::uint32_t k) noexcept {
   return k % 32 == 0 &&
@@ -144,26 +139,12 @@ void Executor::UseScratch(const Scratch& scratch) const {
 }
 
 bool Executor::AllocateBatch(std::string* error) const {
-  // Batched passes verify at most max_speculative rows per session; an
-  // autoregressive session's grammar rows (max_verify) run alone.
   return batch_logits_ != nullptr ||
          Check(hip::AllocateDevice(
                    &batch_logits_,
-                   static_cast<std::size_t>(kBatchSessions) *
-                       std::min(kDecodeRows, options_.max_speculative) *
-                       config().vocab_size * sizeof(float)),
+                   BatchLogitRows() * config().vocab_size * sizeof(float)),
                error);
 }
-
-static_assert(kBatchSessions == Executor::kAttentionBatchSessions &&
-                  kBatchSessions * kDecodeRows <= Executor::kAttentionBatchRows,
-              "batched attention tables cover every decode batch");
-// TargetHead updates every packed head row in the SmallRows regime, which
-// stages rows * rank floats in the session's adapter scratch.
-static_assert(std::size_t{kBatchSessions} * kDecodeRows *
-                      hip::kLowRankMaxRank <=
-                  hip::kLoraScratchFloats,
-              "packed output-head adapter rows fit the adapter scratch");
 
 bool Executor::HcMixBatch(const DeviceMixer& m, const float* res, bool normed,
                           float* mixed, float* inject, std::uint32_t rows,
@@ -572,7 +553,7 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
                         std::string* error) const {
   selected_logits_ = nullptr;
   if (!has_mtp() || items.empty() || items.size() > kBatchSessions ||
-      items.size() > options_.max_batch) {
+      items.size() > scratch_rows_) {
     return Fail(error, "invalid MTP head batch");
   }
   for (std::size_t i = 0; i < items.size(); ++i) {
@@ -652,12 +633,8 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
   // Rows are kSmall apart; each scores its own table's width.
   const std::size_t kSmall = prefix + widest_table;
   // The prefix projection lands in the buffer's tail, then moves to its rows.
-  // The buffer (AllocateBatch) holds max_logit_rows vocabulary rows per
-  // session, at least two with MTP: room for tables that hold every draft
-  // extension group, so a request keeps its head whatever shares the batch.
-  const std::size_t capacity = std::size_t{kBatchSessions} *
-                               std::min(kDecodeRows, options_.max_logit_rows) *
-                               vocab;
+  // Use the actual allocation, not the possibly larger grammar-logit cap.
+  const std::size_t capacity = BatchLogitRows() * vocab;
   if (subset_rows != 0 &&
       subset_rows * (kSmall + prefix) + (n - subset_rows) * vocab > capacity)
     subset_rows = 0;
@@ -677,14 +654,20 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
                                        (slot[i] - subset_rows) * vocab;
   };
   const Scratch base = s_;
-  // The prefix is read through its two-bit sketch, as one-session drafts
-  // read it (DraftLogits): a request proposes the same tokens in any batch.
+  // The Q4_K sketch, decode quantization slots and dense fallback take
+  // eight rows per launch. Tile just this projection, not the sessions:
+  // every prefix keeps its one-request sketch and the same packed stride.
   const auto prefix_logits = [&](float* staged) {
-    bool sketched = false;
-    if (!DraftSketchLogits(base.mixed, subset_rows, staged, &sketched, error))
-      return false;
-    return sketched ||
-           DenseBatch(prefix_head, base.mixed, staged, subset_rows, error);
+    for (std::uint32_t r = 0; r < subset_rows; r += kDecodeRows) {
+      const auto count = std::min(kDecodeRows, subset_rows - r);
+      const auto* input = base.mixed + std::size_t{r} * prefix_head.cols;
+      auto* output = staged + r * prefix;
+      bool sketched = false;
+      if (!DraftSketchLogits(input, count, output, &sketched, error) ||
+          (!sketched && !DenseBatch(prefix_head, input, output, count, error)))
+        return false;
+    }
+    return true;
   };
   const auto body = [&]() {
     if (!AnyActive(items))
@@ -1046,13 +1029,16 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
     return Moe(l, x, out, rows, error);
   const auto& c = config();
   const Scratch base = s_;
-  // The router, its selection and the routed kernels' groupings in one
-  // launch (RouterBatch) when the experts take the vector route below.
-  const bool vec_experts = (l.ffn_gate_exps.type == core::GgmlType::kQ4_K ||
+  // The target's 128 x top-8 fits both grouped projections. If a wider
+  // top-k exceeds the slot limit, keep the full router and shared expert
+  // but use the MoeExperts loop below for the private projections.
+  const bool vec_experts = rows <= kRouteRows &&
+                           rows * c.num_experts_used <= kRouterBatchSlots &&
+                           (l.ffn_gate_exps.type == core::GgmlType::kQ4_K ||
                             l.ffn_gate_exps.type == core::GgmlType::kQ5_K) &&
                            l.ffn_up_exps.type == l.ffn_gate_exps.type;
   const bool routed =
-      vec_experts && rows <= kRouteRows && l.router.format_state == nullptr &&
+      vec_experts && l.router.format_state == nullptr &&
       l.router.rows == c.num_experts + 1 &&
       (l.router.type == core::GgmlType::kF32 ||
        l.router.type == core::GgmlType::kF16 ||
@@ -1084,7 +1070,6 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
       overlap && vec_experts && moe_side_q8_ != nullptr && q8t_src_ == x &&
       q8t_rows_ == rows && q8t_cols_ == c.hidden_size &&
       l.shexp_up.cols == c.hidden_size && l.shexp_gate.cols == c.hidden_size &&
-      rows <= kRouteRows &&
       qwen4exp_mmq_q8_1_bytes(static_cast<int>((rows + kDecodeRows - 1) /
                                                kDecodeRows * kDecodeRows),
                               static_cast<int>(l.shexp_down.cols)) <=
@@ -1296,7 +1281,7 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
   const Config& c = config();
   if (items.empty() || items.size() > kBatchSessions ||
       (wide && items.size() != 1)) {
-    return Fail(error, "decode batch must contain 1..8 sessions");
+    return Fail(error, "decode batch must contain 1..16 sessions");
   }
   // Batched GatedDeltaNet launches chain each request's recurrent state as
   // the single-request decode route does (GdnBatchItem::ring); every other
@@ -1363,7 +1348,8 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
     sparse[i] = c.compress_ratio > 0 && end > c.indexer_top_k;
     complete[i] = c.compress_ratio > 0 ? end / c.compress_ratio : 0;
   }
-  if (rows > scratch_rows_) {
+  if (rows > scratch_rows_ || rows > BatchLogitRows() ||
+      (dflash2() && rows > kWideRows)) {
     return Fail(error, "decode batch exceeds executor capacity");
   }
   // Up to kScreenRows rows take the head's decode route, which screens
@@ -1563,10 +1549,7 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
   }
   if (batch_attention && !AllocateBatchAttention(error))
     return false;
-  const std::size_t attn_table_bytes =
-      kAttentionBatchRows * sizeof(AttentionBatchRow) +
-      std::size_t{c.num_layers} * kAttentionBatchSessions *
-          sizeof(AttentionBatchSession);
+  const std::size_t attn_table_bytes = BatchAttentionSize().table;
   if (batch_attention) {
     auto* table_rows = static_cast<AttentionBatchRow*>(attn_batch_host_);
     auto* table_sessions = reinterpret_cast<AttentionBatchSession*>(
@@ -2145,7 +2128,7 @@ bool Executor::WaitDeferredRows(std::string* error) const {
 bool Executor::BatchGreedyPredictions(std::span<ArgmaxCandidate> predictions,
                                       std::string* error) const {
   const auto rows = static_cast<std::uint32_t>(predictions.size());
-  if (rows == 0 || rows > batch_rows_ || rows > kArgmaxParts ||
+  if (rows == 0 || rows > batch_rows_ || rows > kDecodeBatchRows ||
       s_.mtp_ids == nullptr)
     return Fail(error, "invalid batched greedy verification request");
   const auto vocab = config().vocab_size;

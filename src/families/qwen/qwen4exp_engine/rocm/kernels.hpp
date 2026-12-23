@@ -24,6 +24,13 @@
 /// pointers in their GGUF encoding.
 namespace gufo::models::qwen4exp::rocm {
 
+// Sessions are indexed by the GDN activity mask; rows within a session
+// are bounded by the decode kernels and the seven rollback prefixes.
+inline constexpr std::uint32_t kDecodeSessions = 16;
+inline constexpr std::uint32_t kDecodeRows = 8;
+inline constexpr std::uint32_t kDecodeBatchRows = kDecodeSessions * kDecodeRows;
+static_assert(kDecodeSessions < 32);
+
 /// Stable per-prefix rollback addresses. Growing the depth does not move
 /// existing buffers or invalidate graphs captured for a smaller batch.
 struct RollbackRows {
@@ -714,7 +721,7 @@ struct GdnBatchItem {
   GdnChainWords chain{};
 };
 
-/// Runs the decode arithmetic for 1–8 independent requests of 1–8 rows,
+/// Runs the decode arithmetic for 1–16 independent requests of 1–8 rows,
 /// 128-wide heads and four convolution taps. `items` is device-accessible;
 /// inactive requests are untouched. The caller zeros their output rows.
 /// A non-null `out_q8_1` also receives every output row's unpadded Q8_1
@@ -1058,7 +1065,9 @@ bool IndexerDecodeFused(const IndexerFusedArgs& args, hipStream_t stream);
 
 /// Bytes of the zeroed device state RouterBatch takes.
 std::size_t RouterBatchStateBytes();
-/// A 9-64-token decode batch's router in one launch: the logits [t][m] as
+// Shared-memory limit of the slot-order kernel, not a row limit.
+inline constexpr std::uint32_t kRouterBatchSlots = 1024;
+/// A 9-128-token decode batch's router in one launch: the logits [t][m] as
 /// SmallGemmWholeRows writes them, ids and weights as RouterTopK selects
 /// them, the gate/up expert groups of qwen4exp_mmq_moe_gated_vec_routed and
 /// the down projection's slot order and runs of

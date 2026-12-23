@@ -1969,34 +1969,37 @@ bool Executor::DefaultAttention(
   return !project_output || Dense(l.attn_out, s_.ctx, out, n_tokens, error_msg);
 }
 
+Executor::AttentionBytes Executor::BatchAttentionSize() const {
+  const Config& c = config();
+  constexpr std::size_t rows = kAttentionBatchRows;
+  return {rows * sizeof(AttentionBatchRow) + std::size_t{c.num_layers} *
+                                                 kAttentionBatchSessions *
+                                                 sizeof(AttentionBatchSession),
+          rows * c.num_heads * kAttnSplits * (c.head_dim + 2) * sizeof(float),
+          c.compress_ratio == 0 ? 0
+                                : rows * (c.indexer_top_k / c.compress_ratio) *
+                                      sizeof(std::uint32_t),
+          rows * sizeof(std::uint32_t)};
+}
+
 bool Executor::AllocateBatchAttention(std::string* error) const {
   if (attn_batch_table_ != nullptr)
     return true;
-  const Config& c = config();
-  const std::size_t table_bytes =
-      kAttentionBatchRows * sizeof(AttentionBatchRow) +
-      std::size_t{c.num_layers} * kAttentionBatchSessions *
-          sizeof(AttentionBatchSession);
-  const std::size_t partial_floats = std::size_t{kAttentionBatchRows} *
-                                     c.num_heads * kAttnSplits *
-                                     (c.head_dim + 2);
-  const std::size_t list_words =
-      std::size_t{kAttentionBatchRows} * (c.indexer_top_k / c.compress_ratio);
+  const auto size = BatchAttentionSize();
   void* host = nullptr;
   void* table = nullptr;
   void* partials = nullptr;
   void* lists = nullptr;
   void* counts = nullptr;
-  if (!Check(host_allocations_.Allocate(&host, table_bytes),
+  if (!Check(host_allocations_.Allocate(&host, size.table),
              "batched attention table staging", error) ||
-      !Check(hip::AllocateDevice(&table, table_bytes),
-             "batched attention table", error) ||
-      !Check(hip::AllocateDevice(&partials, partial_floats * sizeof(float)),
+      !Check(hip::AllocateDevice(&table, size.table), "batched attention table",
+             error) ||
+      !Check(hip::AllocateDevice(&partials, size.partials),
              "batched attention partials", error) ||
-      !Check(hip::AllocateDevice(&lists, list_words * sizeof(std::uint32_t)),
-             "batched attention lists", error) ||
-      !Check(hip::AllocateDevice(&counts,
-                                 kAttentionBatchRows * sizeof(std::uint32_t)),
+      !Check(hip::AllocateDevice(&lists, size.lists), "batched attention lists",
+             error) ||
+      !Check(hip::AllocateDevice(&counts, size.counts),
              "batched attention counts", error)) {
     (void)hipFree(table);
     (void)hipFree(partials);

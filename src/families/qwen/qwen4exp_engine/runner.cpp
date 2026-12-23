@@ -272,9 +272,8 @@ private:
 // Beside decoders, prompts keep the 4,096-row pass and split it into layer
 // groups: one pass takes about 2.1 s, a decode step about 34 ms.
 constexpr std::size_t kMaxPrefillLayerGroups = 8;
-// Every batched plan runs inside a layer hook (Executor::kHookParkedRows),
-// so each round decodes all decoders at once rather than one in turn.
-constexpr std::size_t kMaxBatchWidth = 8;
+static_assert(DecodeConcurrencyForSessions(kMaxDecodeSessions + 1) ==
+              kMaxDecodeSessions);
 
 class Qwen4expTextRunner final : public HipTextModelRunner,
                                  public TextLoraCapability,
@@ -370,7 +369,7 @@ public:
                 .multi_token_decode = speculative_,
                 .batched_multi_token_decode = speculative_,
                 .batched_multi_token_decode_max_width =
-                    speculative_ ? kMaxBatchWidth : 0u,
+                    speculative_ ? model_->MaxBatchWidth() : 0u,
                 .prefix_reuse = true,
                 // Under TP=2, both ranks would have to capture the same
                 // points (Session::PrefillCheckpointBytes).
@@ -388,7 +387,7 @@ public:
             TextSchedulingProfile{
                 .pass_tokens = model_->PrefillCapacity(),
                 .max_layer_groups = kMaxPrefillLayerGroups,
-                .max_yield_decode_width = kMaxBatchWidth,
+                .max_yield_decode_width = model_->MaxBatchWidth(),
             },
     };
   }
@@ -454,7 +453,7 @@ public:
   [[nodiscard]] std::vector<TextExecutionPlan> SupportedPlans() const override {
     std::vector<TextExecutionPlan> plans{
         {.kind = TextExecutionPlanKind::kSerial, .physical_width = 1}};
-    for (std::size_t width = 2; width <= kMaxBatchWidth; ++width) {
+    for (std::size_t width = 2; width <= model_->MaxBatchWidth(); ++width) {
       plans.push_back(
           {.kind = TextExecutionPlanKind::kBatched, .physical_width = width});
     }
@@ -766,7 +765,8 @@ public:
       return std::nullopt;
     return RequireQwen4expState(state).session().PlanDecode(
         max_tokens, sampler,
-        static_cast<std::uint32_t>(std::clamp<std::size_t>(occupancy, 1, 8)));
+        std::min(DecodeConcurrencyForSessions(occupancy),
+                 model_->MaxBatchWidth()));
   }
 
   [[nodiscard]] TextDecodeStep DecodeStepPlanned(
@@ -1162,7 +1162,8 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
               use_dflash ? options.speculative.draft_model_path : std::string{},
           .vision_model_path = options.vision_model_path,
           .decode_concurrency =
-              DecodeConcurrencyForSessions(options.session_count),
+              std::min(DecodeConcurrencyForSessions(options.session_count),
+                       DecodeSessionLimit(traits.geometry(), use_dflash)),
           .rope_scaling = rope_scaling,
           .traits = &traits,
           .ops = &ops,

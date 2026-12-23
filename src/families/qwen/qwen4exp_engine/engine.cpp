@@ -117,8 +117,11 @@ std::shared_ptr<Model> Model::Load(
     return nullptr;
   }
   std::shared_ptr<Model> m(new Model(options));
-  if (options.decode_concurrency == 0 || options.decode_concurrency > 8) {
-    AssignError(error_msg, "decode concurrency must be between one and eight");
+  const auto limit = DecodeSessionLimit(options.traits->geometry(),
+                                        !options.dflash_model_path.empty());
+  if (options.decode_concurrency == 0 || options.decode_concurrency > limit) {
+    AssignError(error_msg,
+                "decode concurrency must be in 1.." + std::to_string(limit));
     return nullptr;
   }
   if (options.max_draft_tokens == 0) {
@@ -2794,7 +2797,7 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
       any |= batch_greedy(pending[i], requests[i]);
     const bool screened =
         !items.empty() && exec.ScreenedPass(*items.front().session) != 0;
-    if (any && !screened && rows <= rocm::kArgmaxParts) {
+    if (any && !screened && rows <= rocm::kDecodeBatchRows) {
       predictions.resize(rows);
       if (!exec.BatchGreedyPredictions(predictions, error_msg))
         return false;
