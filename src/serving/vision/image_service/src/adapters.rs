@@ -1,0 +1,67 @@
+//! The adapters a server registers at startup.
+
+use crate::request::{Lora, check_loras};
+use crate::{Failure, invalid};
+
+/// One `--lora`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Adapter {
+    pub name: Vec<u8>,
+    /// The last component of `path`.
+    pub file: Vec<u8>,
+    /// With forward slashes.
+    pub path: Vec<u8>,
+}
+
+/// The registered adapters and the ones a request gets when it names none.
+#[derive(Debug, Clone, Default)]
+pub struct Adapters<'a> {
+    pub files: Vec<Adapter>,
+    pub defaults: Vec<Lora<'a>>,
+}
+
+impl Adapters<'_> {
+    /// Checks names and defaults; reads no file.
+    pub fn check(&self) -> Result<(), Failure> {
+        let allowed = |byte: &u8| byte.is_ascii_alphanumeric() || b"._-".contains(byte);
+        for (index, Adapter { name, .. }) in self.files.iter().enumerate() {
+            if !(1..=64).contains(&name.len()) || !name.iter().all(allowed) {
+                return invalid(
+                    [b"LoRA name '", &name[..], b"' must be 1-64 of [A-Za-z0-9._-]"].concat(),
+                );
+            }
+            if self.files[..index].iter().any(|earlier| earlier.name == *name) {
+                return invalid([b"duplicate --lora name '", &name[..], b"'"].concat());
+            }
+        }
+        for Lora { name, .. } in &self.defaults {
+            if !self.files.iter().any(|adapter| adapter.name == *name) {
+                return invalid([b"--lora-default names unknown adapter '", *name, b"'"].concat());
+            }
+        }
+        check_loras(&self.defaults)
+    }
+}
+
+/// How `GET /sdapi/v1/loras` lists an adapter, as stable-diffusion.cpp does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listing {
+    /// What selects it: the file name, or `NAME/file name` when several
+    /// adapters share that.
+    pub path: Vec<u8>,
+    /// The file name, or the whole path when shared.
+    pub display_path: Vec<u8>,
+}
+
+/// One listing per adapter, in their order.
+pub fn listings(files: &[Adapter]) -> Vec<Listing> {
+    let shared = |file: &[u8]| files.iter().filter(|adapter| adapter.file == file).count() > 1;
+    let listing = |Adapter { name, file, path }: &Adapter| {
+        if shared(file) {
+            Listing { path: [&name[..], b"/", file].concat(), display_path: path.clone() }
+        } else {
+            Listing { path: file.clone(), display_path: file.clone() }
+        }
+    };
+    files.iter().map(listing).collect()
+}

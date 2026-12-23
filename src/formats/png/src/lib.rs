@@ -9,7 +9,10 @@ use std::ffi::c_void;
 
 use gufo_ffi::{guard, guard_or};
 
-use decode::{Error, Format};
+use decode::Format;
+
+pub use decode::Error;
+pub use encode::encode_rgba8;
 
 /// `GUFO_PNG_RGB8` and `GUFO_PNG_RGBA8`.
 const FORMAT_RGB8: u32 = 0;
