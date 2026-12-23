@@ -98,13 +98,28 @@ struct SpeechLaunch {
   }
 };
 
-template<typename Specs>
-std::vector<GufoAudioNamed> NamedBytes(const Specs& specs) {
+using Specs = std::vector<std::pair<std::string, std::string>>;
+
+/// `specs` with their values, which name files, as paths cross the C
+/// interface. The command line keeps them in the native encoding.
+template<typename Native>
+Specs WithPathBytes(const Native& specs) {
+  Specs paths;
+  for (const auto& [name, value] : specs)
+    paths.emplace_back(name, ServePathBytes(std::filesystem::path(value)));
+  return paths;
+}
+
+/// The ranges point into `specs`, which must outlive every use of the result.
+template<typename Named>
+std::vector<GufoAudioNamed> NamedBytes(const Named& specs) {
   std::vector<GufoAudioNamed> named;
   for (const auto& [name, value] : specs)
     named.push_back({ServeBytes(name), ServeBytes(value)});
   return named;
 }
+template<typename Named>
+std::vector<GufoAudioNamed> NamedBytes(const Named&&) = delete;
 
 }  // namespace
 
@@ -125,8 +140,10 @@ std::optional<ServeResult> LaunchSpeechServer(ServeLaunchContext& context,
   const std::vector<std::string> aliases =
       ModelAliases(config.served_model_names);
   const auto names = ServedNameBytes(primary, aliases);
-  const auto voices = NamedBytes(config.voice_specs);
-  const auto texts = NamedBytes(config.voice_text_specs);
+  const Specs voice_paths = WithPathBytes(config.voice_specs);
+  const Specs text_paths = WithPathBytes(config.voice_text_specs);
+  const auto voices = NamedBytes(voice_paths);
+  const auto texts = NamedBytes(text_paths);
   const auto languages = NamedBytes(config.voice_lang_specs);
   const GufoAudioLaunch launch{
       .speech = config.tts,

@@ -1566,6 +1566,10 @@ void TtsLaunches(const fs::path& base) {
   Write(voices / "text.txt", "From\na file.\n");
   Write(voices / "empty.txt", "");
   Write(voices / "empty.wav", "");
+  // In the code page of a Western Windows, so that the path has a native form.
+  const auto accented = voices / u8"caf\u00e9.wav";
+  Write(accented, Wav(240, 24000));
+  Write(voices / u8"caf\u00e9.txt", "From a caf\u00e9.");
   Write(voices / "broken.wav", "not a WAV");
   Write(voices / "cut.wav", Wav(240, 24000).substr(0, 100));
   Write(voices / "silent.wav", Wav(0, 24000));
@@ -1604,6 +1608,9 @@ void TtsLaunches(const fs::path& base) {
        {"empty", ""},
        {"emptyfile", file("empty.txt")},
        {"directory", "."}});
+  run("an accented path",
+      {{"side", accented.string()}, {"file", file("plain.wav")}},
+      {{"file", (voices / u8"caf\u00e9.txt").string()}});
   run("a voice twice", {{"a", file("plain.wav")}, {"a", file("missing.wav")}});
   run("a missing voice", {{"a", file("missing.wav")}});
   run("a missing voice, check", {{"a", file("missing.wav")}}, {}, {},

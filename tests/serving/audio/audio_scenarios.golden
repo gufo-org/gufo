@@ -1388,6 +1388,21 @@ voice texts:
 a file.' embedding_only=0 language=''
     preset literal: rate=24000 channels=1 samples=240 text='Spoken words.
 ' embedding_only=0 language=''
+an accented path:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=tts artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=
+  | [INFO] [loader] event=load_completed kind=tts elapsed_ms=N monotonic_us=N model=qwen3-tts-12hz-1.7b-base sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  serves
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-base' backend=native-hip rate=24000 variant=0 text_streaming=0
+    conditioning=00211 default='voice-clone' voices=[file][side][voice-clone] aliases= serves=01100000
+    preset file: rate=24000 channels=1 samples=240 text='From a café.' embedding_only=0 language=''
+    preset side: rate=24000 channels=1 samples=240 text='From a café.' embedding_only=0 language=''
 a voice twice:
   | probe fake
   | [INFO] [gpu] event=queue_budget ...
