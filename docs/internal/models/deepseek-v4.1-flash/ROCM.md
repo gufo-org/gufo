@@ -69,8 +69,9 @@ sets its policy:
   Prefill batches of 1,024 tokens or more predict every layer. Single tokens
   and verification batches predict only in a layer that missed, where the GPU
   waits anyway, on that layer's state with the next layer's pre-mix and norm.
-  They read at most two experts, 24 reads at a time, after the layer's own
-  reads are taken. The next layer keeps what it routes, even reads in flight,
+  They read at most two experts, after the layer's own reads are taken, with
+  as many 512 KiB reads in flight as the drives finish in 1.5 ms at the rate
+  measured while filling the cache (14 on one drive, 23 on two). The next layer keeps what it routes, even reads in flight,
   and drops the rest without waiting.
 
 `MODEL.gguf.expert-tails`, written by
