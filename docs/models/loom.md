@@ -53,7 +53,8 @@ names the option. So does `min_p`, unless the package samples it itself.
 aren't held to the tool's schema, even with `"strict": true`.
 
 A request that sets a reasoning budget gets a 400 error when Gufo doesn't know
-how the package's model ends its reasoning, unless thinking is off.
+how the package's model ends its reasoning, unless the model answers without
+reasoning. Leave the budget out for such a package.
 
 `preserve_thinking` works with packages whose chat template has that switch,
 such as Qwen4 35B-A3B. NemoChonk Nano always keeps earlier reasoning.
