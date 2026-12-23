@@ -318,6 +318,18 @@ is `tests/serving/decision/decision_scenarios.golden`, with one transcript for
 every backend. Both tests record and compare through
 `tests/support/serve_scenario.hpp`.
 
+`vision_scenario_test` pins what the image service
+(`src/serving/vision/image_service`) and the image and video launches do
+through the C++ API their callers use: request bounds, capabilities, adapters,
+seeds, pixels, log lines, the order of overlapping and cancelled requests, the
+answers of both image APIs from a running server, and the log, error lines and
+exit status of each launch, with fake runners and providers.
+`tests/serving/vision/vision_scenarios.golden` was recorded from the C++ code
+the crates replaced. The video launch has one section per backend, and a build
+checks the one it has; record it as for `embed_scenario_test`. The crates' Rust
+tests cover edge values, compositing, launch order, overlapping and cancelled
+requests, and the log's number formats.
+
 `speech_request_test` checks the Rust speech request decoder
 (`src/protocol/speech_request`) through its C++ caller in
 `src/serving/api/audio_tts_api.cpp`, through `POST /v1/audio/speech` and

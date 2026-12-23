@@ -8,9 +8,10 @@
 extern "C" {
 #endif
 
-/* The C interface of the Rust image request decoder. src/serving/vision/
-   image_service.cpp builds the ext::ImageRequest from what it reports, and
-   answers its model and image calls, for the OpenAI and sdapi routes. */
+/* The C interface of the Rust image request decoder.
+   src/serving/vision/image_service/cpp/image_service.cpp builds the
+   ext::ImageRequest from what it reports, and answers its model and image
+   calls, for the OpenAI and sdapi routes. */
 
 typedef enum GufoImageDecode {
   GUFO_IMAGE_ACCEPTED = 0,

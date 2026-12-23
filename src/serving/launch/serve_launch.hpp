@@ -16,7 +16,7 @@
 #include "src/serving/launch/serve_config.hpp"
 #include "src/serving/media/media_serve_launch.hpp"
 #include "src/serving/text/text_serve_launch.hpp"
-#include "src/serving/vision/image_serve_launch.hpp"
+#include "src/serving/vision/image_service/cpp/image_serve_launch.hpp"
 #include "src/serving/vision/video_serve_launch.hpp"
 
 namespace gufo::server {

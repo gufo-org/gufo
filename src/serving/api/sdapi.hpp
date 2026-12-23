@@ -8,7 +8,7 @@
 
 #include <string_view>
 
-#include "src/serving/vision/image_service.hpp"
+#include "src/serving/vision/image_service/cpp/image_service.hpp"
 
 namespace gufo::server {
 

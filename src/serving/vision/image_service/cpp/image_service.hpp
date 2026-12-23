@@ -2,19 +2,21 @@
 #define GUFO_SERVER_IMAGE_SERVICE_HPP_
 
 // Image serving shared by the HTTP API layers (OpenAI `image_api`, A1111
-// `sdapi`): provider selection, adapters, request bounds, PNG coding and the
-// generation loop. The API layers own their payloads and never share them.
+// `sdapi`). The gufo-image-service crate beside this directory holds the
+// service: names, request bounds, capabilities, adapters, one generation at a
+// time, compositing, PNG coding and the log. This side selects and owns the
+// model runner and keeps every image. The API layers own their payloads and
+// never share them.
 
 #include <gufo/image_request.h>
+#include <gufo/image_service.h>
 
-#include <algorithm>
-#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
-#include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -93,6 +95,12 @@ struct ImageLoraListing {
   std::string display_path;
 };
 
+struct GeneratedImage {
+  std::vector<std::uint8_t> png;
+  std::uint64_t seed{0};
+  ext::ImageMetrics metrics;
+};
+
 class ImageService {
 public:
   using Request = ext::ImageRequest;
@@ -103,14 +111,9 @@ public:
                         std::string model_id = "Qwen-Image-2.1",
                         std::vector<std::string> model_aliases = {},
                         ImageLoraOptions loras = {}, int steps_default = 0);
-  ~ImageService();
   const std::string& model_id() const { return model_id_; }
   /// True for the primary ID or a configured alias (#957).
-  bool serves_model(std::string_view name) const {
-    return name == model_id_ ||
-           std::find(model_aliases_.begin(), model_aliases_.end(),
-                     std::string(name)) != model_aliases_.end();
-  }
+  bool serves_model(std::string_view name) const;
   const std::vector<std::string>& model_aliases() const {
     return model_aliases_;
   }
@@ -128,13 +131,24 @@ public:
   /// Empty for a CallbackImageRunner (no files are read).
   const ext::ImageLoraInfo& lora_info(std::string_view name) const;
   std::vector<ext::ImageLora> ActiveLoras() const;
-  Result Generate(const Request& request, const CancellationCheck& cancelled);
-  /// `Generate` calls waiting for or holding the model.
-  int pending() const { return pending_.load(std::memory_order_relaxed); }
+  /// One image, straight from the runner.
+  Result Generate(Request request, const CancellationCheck& cancelled);
+  /// Generations waiting for or holding the model.
+  int pending() const;
   /// The model's GPU context failed; the server must restart.
   bool device_lost() const { return model_ && model_->DeviceLost(); }
 
 private:
+  friend std::vector<GeneratedImage> GenerateImages(
+      ImageService& service, ext::ImageRequest& request, std::size_t count,
+      std::string_view request_id, std::string_view mode,
+      const ext::CancellationCheck& cancelled);
+  struct Free {
+    void operator()(GufoImageService* service) const noexcept {
+      gufo_image_service_free(service);
+    }
+  };
+
   std::string model_id_;
   std::vector<std::string> model_aliases_;
   ImageLoraOptions loras_;
@@ -142,8 +156,7 @@ private:
   std::map<std::string, ext::ImageLoraInfo, std::less<>> lora_info_;
   std::shared_ptr<ext::ImageRunner> model_;
   std::optional<ext::ImageCapabilities> capabilities_;
-  std::timed_mutex gate_;
-  std::atomic<int> pending_{0};
+  std::unique_ptr<GufoImageService, Free> service_;
 };
 
 /// Seeds are exact in a JSON double: [0, 2^53).
@@ -158,12 +171,6 @@ std::vector<std::uint8_t> EncodePng(const ext::ImageBuffer& image);
 /// Host bounds every API applies before the service and provider checks;
 /// throws `std::invalid_argument`.
 void ValidateImageRequest(const ext::ImageRequest& request);
-
-struct GeneratedImage {
-  std::vector<std::uint8_t> png;
-  std::uint64_t seed{0};
-  ext::ImageMetrics metrics;
-};
 
 /// A request body decoded by the Rust image request decoder
 /// (src/protocol/image_request), with the number of images it asks for.
@@ -184,9 +191,10 @@ std::variant<DecodedImageRequest, ImageRequestRejection> DecodeImageRequest(
 
 /// Runs `count` generations of `request`, the seed advancing by one per
 /// image, and logs each one under `request_id` with `mode`. The request must
-/// already have passed `ValidateImageRequest` and `ImageService::Validate`.
+/// already have passed `ValidateImageRequest` and `ImageService::Validate`; it
+/// is the same again when this returns.
 std::vector<GeneratedImage> GenerateImages(
-    ImageService& service, ext::ImageRequest request, std::size_t count,
+    ImageService& service, ext::ImageRequest& request, std::size_t count,
     std::string_view request_id, std::string_view mode,
     const ext::CancellationCheck& cancelled);
 

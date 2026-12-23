@@ -766,7 +766,8 @@ endif()
 add_library(gufo_http STATIC
   src/serving/audio/audio_buffer.cpp
   src/serving/api/image_api.cpp
-  src/serving/vision/image_service.cpp
+  src/serving/vision/image_service/cpp/image_service.cpp
+  src/serving/vision/image_service/cpp/image_service_abi.cpp
   src/serving/api/sdapi.cpp
   src/serving/api/audio_asr_api.cpp
   src/serving/audio/asr_service.cpp
@@ -809,7 +810,7 @@ add_library(gufo_serve_launch STATIC
   src/serving/launch/serve_host/cpp/serve_host.cpp
   src/serving/text/text_serve_launch.cpp
   src/serving/audio/speech_serve_launch.cpp
-  src/serving/vision/image_serve_launch.cpp
+  src/serving/vision/image_service/cpp/image_serve_launch.cpp
   src/serving/vision/video_serve_launch.cpp
   src/serving/media/media_serve_launch.cpp
   src/serving/embed/cpp/embed_serve_launch.cpp

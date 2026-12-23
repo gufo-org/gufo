@@ -60,9 +60,9 @@ HttpResponse HandleImageApiRequest(const HttpRequest& request,
     auto body = json::Value::object();
     body["created"] = static_cast<double>(std::time(nullptr));
     auto data = json::Value::array();
-    for (auto& image : GenerateImages(
-             service, std::move(generation), count, request.request_id,
-             edit ? "edit" : "generate", request.is_cancelled)) {
+    for (auto& image :
+         GenerateImages(service, generation, count, request.request_id,
+                        edit ? "edit" : "generate", request.is_cancelled)) {
       auto item = json::Value::object();
       item["b64_json"] = core::EncodeBase64(image.png);
       data.push_back(std::move(item));

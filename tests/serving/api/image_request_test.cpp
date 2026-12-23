@@ -28,7 +28,7 @@
 #include "src/serving/api/api_routes.hpp"
 #include "src/serving/api/image_api.hpp"
 #include "src/serving/api/sdapi.hpp"
-#include "src/serving/vision/image_service.hpp"
+#include "src/serving/vision/image_service/cpp/image_service.hpp"
 #include "tests/serving/api/pinned_outcomes.hpp"
 
 namespace {

@@ -5,7 +5,7 @@
 // `POST /v1/images/edits`. The A1111 API is in `sdapi.hpp`; both share only
 // the `ImageService`.
 
-#include "src/serving/vision/image_service.hpp"
+#include "src/serving/vision/image_service/cpp/image_service.hpp"
 
 namespace gufo::server {
 

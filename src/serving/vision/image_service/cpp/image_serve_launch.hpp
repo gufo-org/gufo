@@ -9,7 +9,7 @@
 #include <vector>
 
 #include "src/serving/launch/serve_config.hpp"
-#include "src/serving/vision/image_service.hpp"
+#include "src/serving/vision/image_service/cpp/image_service.hpp"
 
 namespace gufo::server {
 
