@@ -684,6 +684,50 @@ int WideChecks(const Executor& exec) {
   return failures == 0 ? 0 : 1;
 }
 
+/// A wide verification cancelled between two layers must fail, as a cancelled
+/// narrow pass does: the caller would otherwise verify its chain against an
+/// earlier pass's rows and keep the half-written state.
+void WideCancellationChecks(const Executor& exec) {
+  const auto vocab = exec.config().vocab_size;
+  std::string error;
+  for (const std::uint32_t n : {9U, 16U, 32U}) {
+    std::vector<std::int32_t> chain(n);
+    for (std::uint32_t t = 0; t < n; ++t)
+      chain[t] = static_cast<std::int32_t>((t * 40503U + 7) % (vocab - 2));
+    // Polls of a whole pass, then a cancellation at a middle one, the first
+    // and the last of them.
+    unsigned whole = 0;
+    for (const unsigned part : {0U, 2U, 1U, 4U}) {
+      auto session = exec.CreateSession(gufo::core::SessionMode::kSpeculative,
+                                        256, &error);
+      if (!session)
+        Throw("wide cancellation session", error);
+      std::vector<float> logits(vocab);
+      const std::array<std::int32_t, 4> prompt{3, 7, 11, 19};
+      if (!exec.Forward(*session, prompt, 1, logits.data(),
+                        Executor::ForwardMode::kPrefill, &error))
+        Throw("wide cancellation prefill", error);
+      const unsigned at = part == 1 ? 1 : std::max(1U, whole * part / 4);
+      unsigned polls = 0;
+      session->SetCancellationCheck([&] { return ++polls == at && part != 0; });
+      error.clear();
+      const bool ok = exec.ForwardWide(*session, chain, &error);
+      if (part == 0) {
+        if (!ok || polls < 4)
+          Throw("an uncancelled wide pass failed", error);
+        whole = polls;
+      } else if (ok || polls < at) {
+        throw std::runtime_error(
+            "a cancelled wide pass of " + std::to_string(n) +
+            " rows was reported as complete (poll " + std::to_string(at) +
+            " of " + std::to_string(whole) + ")");
+      }
+    }
+    std::cout << "wide rows=" << n << ": cancelled passes fail (" << whole
+              << " polls)\n";
+  }
+}
+
 /// A decode batch whose sessions are all past the sparse budget, or all
 /// before it, runs their attention in one launch per kernel. Every session's
 /// logits, and the state later passes read (K/V, indexer ring and pooled
@@ -1126,7 +1170,9 @@ int main(int argc, char** argv) {
       argc == 2 && std::string_view(argv[1]) == "--decode-graph-only";
   const bool router_only =
       argc == 2 && std::string_view(argv[1]) == "--invalid-router-only";
-  const bool focused = graph_only || router_only;
+  const bool cancel_only =
+      argc == 2 && std::string_view(argv[1]) == "--cancelled-wide-only";
+  const bool focused = graph_only || router_only || cancel_only;
   if (argc != 1 && !focused)
     return 2;
   try {
@@ -1183,10 +1229,15 @@ int main(int argc, char** argv) {
       std::cout << "invalid expert routing rejected before GEMM\n";
       return 0;
     }
+    if (cancel_only) {
+      WideCancellationChecks(*exec);
+      return 0;
+    }
     if (graph_only) {
       DecodeGraphChecks(*exec);
       return 0;
     }
+    WideCancellationChecks(*exec);
     CheckQ6KUploadAndExecution();
     if (WideChecks(*exec) != 0)
       return 1;
