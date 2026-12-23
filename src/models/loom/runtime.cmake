@@ -52,6 +52,13 @@ else()
   endif()
   find_package(Python3 3.12 REQUIRED COMPONENTS Interpreter)
   include(ExternalProject)
+  # hrx-system downloads libdrm for five files, from a host without a mirror
+  # that rate-limits CI. These are the same files; see the README.md there.
+  set(_gufo_loom_libdrm "${CMAKE_CURRENT_LIST_DIR}/upstream/vendor/libdrm")
+  set(_gufo_loom_libdrm_revision e2c41a720363911c04606ce0f4417e2d55630352)
+  if(NOT GUFO_LOOM_HRX_REVISION STREQUAL _gufo_loom_libdrm_revision)
+    message(FATAL_ERROR "loom: compare ${_gufo_loom_libdrm} with the libdrm that hrx-system ${GUFO_LOOM_HRX_REVISION} pins, then update the revision checked here")
+  endif()
   # Short paths: HRX's deepest build outputs need about 170 characters.
   set(_gufo_loom_root "${CMAKE_BINARY_DIR}/loom")
   set(GUFO_LOOM_LIBRARY "${_gufo_loom_root}/b/${_gufo_loom_name}")
@@ -70,6 +77,9 @@ else()
     -DLOOM_TARGET_ALL_AMD_GPU=ON
     # Packages may ship C++ program sources (input format 'cxx').
     -DLOOM_IMPORT_CXX=ON
+    # The one download without a mirror; see upstream/vendor/libdrm/README.md.
+    -DFETCHCONTENT_SOURCE_DIR_LIBDRM_HEADERS=${CMAKE_CURRENT_LIST_DIR}/upstream/vendor/libdrm
+    -DFETCHCONTENT_SOURCE_DIR_LIBDRM_HEADERS=${_gufo_loom_libdrm}
     -DIREE_CMAKE_TRY_FILE=${CMAKE_CURRENT_LIST_DIR}/embed/loom_text_embed.cmake)
   if(WIN32)
     list(APPEND _gufo_loom_args

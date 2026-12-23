@@ -3,6 +3,8 @@
 *.jinja text eol=lf
 tests/fixtures/** text eol=lf
 src/models/*/tests/**/fixtures/** text eol=lf
+# Checked against the hashes of the archive they come from.
+src/models/loom/upstream/vendor/libdrm/** -text
 # Compressed fixtures are binary (zip CRLF bytes must survive).
 *.npz binary
 *.mp4 binary
