@@ -363,6 +363,12 @@ void TestUnsupportedRequests() {
   const auto unknown = budget(R"({"thinking":"toggle"})", std::nullopt);
   CHECK(unknown.find("reasoning budget") != std::string::npos, unknown);
   CHECK(budget(R"({"thinking":"toggle"})", false).empty(), "thinking off");
+  constexpr const char* kOffByDefault =
+      R"({"thinking":"toggle","thinking_default":false})";
+  CHECK(budget(kOffByDefault, std::nullopt).empty(), "off by default");
+  CHECK(!budget(kOffByDefault, true).empty(), "turned on");
+  CHECK(!budget(R"({"thinking":"always"})", false).empty(),
+        "reasons whatever the request says");
   CHECK(budget(R"({"thinking":"never"})", std::nullopt).empty(),
         "nothing to bound");
   CHECK(budget(R"({"thinking":"toggle"})", std::nullopt, "</think>").empty(),
