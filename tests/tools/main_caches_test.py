@@ -19,7 +19,7 @@ import prune_caches  # noqa: E402
 NOW = datetime(2026, 12, 23, 12, tzinfo=timezone.utc)
 MB = 10**6
 PR = "refs/pull/7/merge"
-ONCE = ("gufo-iron-windows-v1-", "gufo-npu-designs-v2-", "gufo-loom-runtime-windows-v1-")
+ONCE = ("gufo-iron-windows-v1-", "gufo-npu-designs-v2-", "gufo-loom-upstream-windows-v1-")
 
 
 def stamp(hours):
@@ -220,7 +220,7 @@ class BurstTest(unittest.TestCase):
                 ("gufo-windows-ccache-v2-checks-h-51212191947-1", 628), ("gufo-iron-windows-v1-h", 602),
                 ("gufo-rust-v1-h-51291247290-1", 434), ("gufo-ccache-v1-h-51291247290-1", 408),
                 ("gufo-windows-ccache-v2-bundle-h-51212191947-1", 353), ("gufo-vcpkg-v4-h-51212191947-1", 152),
-                ("gufo-npu-designs-v2-h", 20), ("gufo-loom-runtime-windows-v1-h", 9),
+                ("gufo-npu-designs-v2-h", 20), ("gufo-loom-upstream-windows-v1-h", 9),
                 ("determinatesystem-nix", cache_simulation.NIX_ACTIONS))]
             + [entry(f"refs/pull/{n}/merge", "gufo-therock-v2-x", 1626, 2) for n in range(4)]
             + [entry(f"refs/pull/{n}/merge", "gufo-windows-ccache-v2-checks-h-51293878755-1", 705, 2)

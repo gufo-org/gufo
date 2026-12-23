@@ -53,6 +53,24 @@ class WorkflowTest(unittest.TestCase):
         checkout = self.text["caches.yml"].split("- name: Check out the prune script")[1].split("- name:")[0]
         self.assertIn("ref: ${{ github.event_name != 'pull_request' && 'refs/heads/main' || '' }}", checkout)
 
+    def test_loom_is_saved_right_after_its_build_and_only_by_main(self):
+        text = self.text["windows-build.yml"]
+        steps = re.split(r"\n      - (?=name:|uses:)", text)
+        names = [step.split("\n")[0].removeprefix("name: ") for step in steps]
+        build = names.index("Build Loom libraries")
+        self.assertEqual(names[build + 1:build + 3],
+                         ["Check for room to save the Loom libraries", "Save Loom libraries"])
+        self.assertLess(build, names.index("Build application and test binaries"))
+        self.assertIn("env.SAVE_SHARED == 'true'", steps[build + 2])
+        # A library that the shim cannot link or load must not be saved.
+        self.assertLess(steps[build].index("--target gufo_loom_runtime"), steps[build].index("Copy-Item"))
+        self.assertLess(steps[build].index("ctypes.CDLL"), steps[build].index("Copy-Item"))
+        key = re.search(r"key: gufo-loom-upstream-windows-v1-(.*)", text)[1]
+        for part in ("SDK_SHA256", "VCToolsVersion", "'src/models/loom/runtime.cmake'", "'src/models/loom/upstream/**'",
+                     "'src/models/loom/embed/loom_msvc_stl.cmake'"):
+            self.assertIn(part, key)
+        self.assertNotIn("embed/**", key)
+
     def test_caps_agree(self):
         self.assertIn(f"OTHERS_BYTES: '{main_caches.OTHERS_CAP}'", self.text["caches.yml"])
 

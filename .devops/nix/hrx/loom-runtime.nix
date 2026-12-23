@@ -33,6 +33,9 @@ let
   };
 
   embed = ../../../src/models/loom/embed;
+  # Named one by one: nothing else in that directory is an input.
+  upstreamCmake = ../../../src/models/loom/upstream/loom_upstream.cmake;
+  exportUpstream = ../../../src/models/loom/upstream/export_upstream.py;
 
   # Every download pinned in MODULE.cmake.lock and Loom's ISA XML descriptor,
   # fetched once so the configure step can run without network access.
@@ -56,45 +59,73 @@ let
     outputHashAlgo = "sha256";
     outputHash = "sha256-eeC2UsCLc/YnFjla0q2FXIM0uXOLPkjBdrbkxG5HU1Q=";
   };
+
+  # Every hrx-system library the shim links, with their headers: 3600 compile
+  # steps that depend on the release alone, never on Gufo's shim in embed/.
+  upstream = clangStdenv.mkDerivation {
+    pname = "loom-upstream";
+    inherit version src;
+
+    postPatch = ''
+      python3 ${./hrx-deps.py} rewrite . ${deps}
+    '';
+
+    nativeBuildInputs = [
+      cmake
+      ninja
+      git
+      python3
+    ];
+
+    cmakeFlags = [
+      "-DCMAKE_BUILD_TYPE=Release"
+      # Loom's static libraries link into the shared embedding library.
+      "-DCMAKE_POSITION_INDEPENDENT_CODE=ON"
+      "-DIREE_ENABLE_POSITION_INDEPENDENT_CODE=ON"
+      "-DIREE_BUILD_TESTS=OFF"
+      "-DIREE_ENABLE_WERROR_FLAG=OFF"
+      "-DLIBHRX_BUILD=OFF"
+      "-DIREE_HAL_DRIVER_AMD_XDNA=OFF"
+      "-DLOOM_TARGET_ALL_AMD_GPU=ON"
+      # Packages may ship C++ program sources (input format 'cxx').
+      "-DLOOM_IMPORT_CXX=ON"
+      # HRX's CMake includes this file once its targets exist.
+      "-DIREE_CMAKE_TRY_FILE=${upstreamCmake}"
+    ];
+
+    # The export reads the link command's response file.
+    ninjaFlags = [ "-d" "keeprsp" "loom_upstream" ];
+
+    installPhase = ''
+      runHook preInstall
+      python3 ${exportUpstream} .. . $out ${revision}
+      runHook postInstall
+    '';
+
+    # The archives go into the shim's link exactly as HRX built them.
+    dontFixup = true;
+  };
 in
 clangStdenv.mkDerivation {
   pname = "loom-runtime";
-  inherit version src;
-
-  postPatch = ''
-    python3 ${./hrx-deps.py} rewrite . ${deps}
-  '';
+  inherit version;
+  src = embed;
 
   nativeBuildInputs = [
     cmake
     ninja
-    git
-    python3
   ];
 
   cmakeFlags = [
     "-DCMAKE_BUILD_TYPE=Release"
-    # Loom's static libraries link into the shared embedding library.
-    "-DCMAKE_POSITION_INDEPENDENT_CODE=ON"
-    "-DIREE_ENABLE_POSITION_INDEPENDENT_CODE=ON"
-    "-DIREE_BUILD_TESTS=OFF"
-    "-DIREE_ENABLE_WERROR_FLAG=OFF"
-    "-DLIBHRX_BUILD=OFF"
-    "-DIREE_HAL_DRIVER_AMD_XDNA=OFF"
-    "-DLOOM_TARGET_ALL_AMD_GPU=ON"
-    # Packages may ship C++ program sources (input format 'cxx').
-    "-DLOOM_IMPORT_CXX=ON"
-    # HRX's CMake includes this file once its targets exist.
-    "-DIREE_CMAKE_TRY_FILE=${embed}/loom_text_embed.cmake"
+    "-DLOOM_UPSTREAM=${upstream}"
   ];
-
-  ninjaFlags = [ "loom_text_embed" ];
 
   installPhase = ''
     runHook preInstall
     install -Dm755 libloom_text_embed.so $out/lib/libloom_text_embed.so
     install -Dm644 ${embed}/loom_text_embed.h $out/include/loom_text_embed.h
-    install -Dm644 $src/LICENSE $out/share/licenses/loom-runtime/LICENSE
+    install -Dm644 ${upstream}/LICENSE $out/share/licenses/loom-runtime/LICENSE
     mkdir -p $out/lib/pkgconfig
     cat > $out/lib/pkgconfig/loom-text-embed.pc <<EOF
     prefix=$out
@@ -107,7 +138,7 @@ clangStdenv.mkDerivation {
     runHook postInstall
   '';
 
-  passthru = { inherit deps revision; };
+  passthru = { inherit deps revision upstream; };
 
   meta = {
     description = "Loom ${version} text model runtime for Gufo's loom extension";

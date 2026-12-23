@@ -53,6 +53,16 @@ class LoomLibdrmTest(unittest.TestCase):
         self.assertEqual((replaced, after), (0, before))
         self.assertIn("::warning::", output)
 
+    def test_a_lock_file_without_the_archive_warns(self):
+        with tempfile.TemporaryDirectory() as directory:
+            lock = Path(directory) / "MODULE.cmake.lock"
+            lock.write_text(OTHER)
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(loom_libdrm.localize(Path(directory), Path(directory) / "out"), 0)
+            self.assertEqual(lock.read_text(), OTHER)
+        self.assertIn("::warning::", output.getvalue())
+
 
 if __name__ == "__main__":
     sys.exit(unittest.main())
