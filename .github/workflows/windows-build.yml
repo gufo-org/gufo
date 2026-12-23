@@ -205,6 +205,65 @@ jobs:
         continue-on-error: true
         run: python tools/ci/cache_growth.py snapshot "$env:RUNNER_TEMP\ccache" "$env:RUNNER_TEMP\cache-growth.json"
 
+      # One Rust cache for both parts: they compile the same crates with the same
+      # commands, in one target directory path. sccache keys on that path.
+      - name: Restore Rust compiler cache
+        if: ${{ !inputs.release-tag }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\sccache-store
+          key: gufo-windows-rust-v1-${{ hashFiles('rust-toolchain.toml') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            gufo-windows-rust-v1-${{ hashFiles('rust-toolchain.toml') }}-
+
+      - name: Snapshot restored Rust compiler cache
+        if: env.SAVE_SHARED == 'true' && inputs.part == 'checks'
+        continue-on-error: true
+        run: python tools/ci/cache_growth.py snapshot "$env:RUNNER_TEMP\sccache-store" "$env:RUNNER_TEMP\rust-growth.json"
+
+      # Cargo compiles through sccache once it has compiled two test files: its
+      # server also starts when the cache directory is unusable, and the crates'
+      # C files would fail then. Without sccache Cargo compiles as usual.
+      # Release builds use neither: their profile shares no objects with these.
+      - name: Set up sccache for Rust
+        if: ${{ !inputs.release-tag }}
+        continue-on-error: true
+        env:
+          SCCACHE_VERSION: v0.22.0
+          SCCACHE_SHA256: 4a66f4175d9492f1b8912113713a4656521f90b9b3cd0189e2ce0f5ccd16ce7d
+        run: |
+          $name = "sccache-$env:SCCACHE_VERSION-x86_64-pc-windows-msvc"
+          $archive = "$env:RUNNER_TEMP\sccache.zip"
+          curl.exe --fail --location --retry 3 --no-progress-meter --output $archive `
+            "https://github.com/mozilla/sccache/releases/download/$env:SCCACHE_VERSION/$name.zip"
+          if ($LASTEXITCODE -ne 0) { throw 'cannot download sccache' }
+          $sha = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
+          if ($sha -ne $env:SCCACHE_SHA256) { throw "sccache has sha256 $sha, expected $env:SCCACHE_SHA256" }
+          Expand-Archive $archive "$env:RUNNER_TEMP\sccache"
+          $sccache = "$env:RUNNER_TEMP\sccache\$name\sccache.exe"
+          $settings = @{
+            SCCACHE_DIR = "$env:RUNNER_TEMP\sccache-store"
+            SCCACHE_CACHE_SIZE = '1G'
+            SCCACHE_IDLE_TIMEOUT = '0'
+            SCCACHE_IGNORE_SERVER_IO_ERROR = '1'
+          }
+          foreach ($setting in $settings.GetEnumerator()) {
+            Set-Item "env:$($setting.Key)" $setting.Value
+            "$($setting.Key)=$($setting.Value)" >> $env:GITHUB_ENV
+          }
+          New-Item -ItemType Directory -Force $env:SCCACHE_DIR | Out-Null
+          & $sccache --start-server
+          if ($LASTEXITCODE -ne 0) { throw 'the sccache server did not start' }
+          $trial = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\sccache-trial"
+          'pub fn trial() {}' > "$trial\trial.rs"
+          & $sccache rustc --crate-name trial --crate-type lib --emit=link --out-dir "$trial" "$trial\trial.rs"
+          if ($LASTEXITCODE -ne 0) { throw 'sccache cannot compile Rust' }
+          'int trial;' > "$trial\trial.c"
+          & $sccache cl /nologo /c "$trial\trial.c" "/Fo$trial\trial.obj"
+          if ($LASTEXITCODE -ne 0) { throw 'sccache cannot compile C' }
+          & $sccache --zero-stats | Out-Null
+          "RUSTC_WRAPPER=$sccache" >> $env:GITHUB_ENV
+
       - name: Restore vcpkg binary cache
         id: vcpkg-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -556,6 +615,7 @@ jobs:
             -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded `
             -DOpenMP_CXX_LIB_NAMES=libomp "-DOpenMP_libomp_LIBRARY=$PWD/build/openmp/runtime/src/libomp.lib" `
             "-DOpenMP_CXX_INCLUDE_DIR=$PWD/build/openmp/runtime/src" "-DXRT_DIR=$env:XRT_DIR" `
+            "-DGUFO_CARGO_TARGET_DIR=$PWD/build/cargo" `
             @npu @python @identity
           if ($LASTEXITCODE -ne 0) { throw 'configure failed' }
           if ($env:GUFO_LOOM_RUNTIME_CACHED -and -not (Select-String -Quiet -SimpleMatch 'GUFO_LOOM_PC_FOUND:INTERNAL=1' "build/$env:PRESET/CMakeCache.txt")) {
@@ -676,7 +736,7 @@ jobs:
         if: ${{ !cancelled() && inputs.part == 'checks' && steps.build-checks.outcome == 'success' }}
         timeout-minutes: 15
         run: |
-          $env:CARGO_TARGET_DIR = "$PWD\build\windows-cpu-test\src\platform\ffi\rust_bundle\cargo"
+          $env:CARGO_TARGET_DIR = "$PWD\build\cargo"
           # libopus for audio_decode's tests, from vcpkg.
           $env:LIB = "$PWD\build\windows-cpu-test\vcpkg_installed\x64-windows-release\lib;$env:LIB"
           cargo test --workspace --locked --profile checked --no-fail-fast
@@ -921,6 +981,13 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+      - name: Report Rust compiler cache
+        if: always() && env.RUSTC_WRAPPER != ''
+        continue-on-error: true
+        run: |
+          & $env:RUSTC_WRAPPER --show-stats
+          & $env:RUSTC_WRAPPER --stop-server | Out-Null
+
       # main saves when its build added at least 32 MiB; otherwise the entry it
       # restored stays.
       - name: Measure compiler cache growth
@@ -931,6 +998,15 @@ jobs:
           python tools/ci/cache_growth.py check "$env:RUNNER_TEMP\ccache" "$env:RUNNER_TEMP\cache-growth.json"
           --cap-for gufo-windows-ccache-v2-${{ inputs.part }}- >> $env:GITHUB_OUTPUT
 
+      # The checks part compiles every crate the bundle does, and the tests'.
+      - name: Measure Rust compiler cache growth
+        id: rust-growth
+        if: always() && env.SAVE_SHARED == 'true' && inputs.part == 'checks' && env.RUSTC_WRAPPER != ''
+        continue-on-error: true
+        run: >-
+          python tools/ci/cache_growth.py check "$env:RUNNER_TEMP\sccache-store" "$env:RUNNER_TEMP\rust-growth.json"
+          --cap-for gufo-windows-rust-v1- >> $env:GITHUB_OUTPUT
+
       - name: Check for room in the Actions cache
         id: room
         if: always() && env.SAVE_SHARED == 'true'
@@ -938,7 +1014,7 @@ jobs:
         timeout-minutes: 3
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python tools/ci/main_caches.py room gufo-windows-ccache-v2-${{ inputs.part }}- ${{ inputs.part == 'checks' && 'gufo-vcpkg-v4-' || 'gufo-npu-windows-v1-' }} >> $env:GITHUB_OUTPUT
+        run: python tools/ci/main_caches.py room gufo-windows-ccache-v2-${{ inputs.part }}- ${{ inputs.part == 'checks' && 'gufo-vcpkg-v4- gufo-windows-rust-v1-' || 'gufo-npu-windows-v1-' }} >> $env:GITHUB_OUTPUT
 
       # Save both OpenMP and Gufo objects, even if a later stage fails. A fresh
       # key preserves this run's new entries alongside the restored set.
@@ -951,6 +1027,15 @@ jobs:
         with:
           path: ${{ runner.temp }}\ccache
           key: gufo-windows-ccache-v2-${{ inputs.part }}-${{ env.SDK_TARBALL }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Save Rust compiler cache
+        if: >-
+          always() && env.SAVE_SHARED == 'true' && inputs.part == 'checks' &&
+          steps.rust-growth.outputs.save == 'true' && steps.room.outputs.save == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\sccache-store
+          key: gufo-windows-rust-v1-${{ hashFiles('rust-toolchain.toml') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       # Saved even when the build fails or times out, so a rerun keeps every
       # design that finished; IRON drops failed compilations itself. A pull

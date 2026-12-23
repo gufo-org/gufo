@@ -64,8 +64,8 @@ however many pull requests are open:
 - Every cache of `main` has a cap, in `CAPS` in `tools/ci/prune_caches.py`, and
   `main` holds at most two copies of it: the newest, and the one before until
   the next prune. Twice the caps, 0.5 GB for all other refs and about 0.2 GB for
-  the Nix actions come to 9.1 GB. IRON has only one copy in that sum, since its
-  key changes only with its pins; the save then needs 0.65 GB more, 9.7 GB.
+  the Nix actions come to 8.9 GB. IRON has only one copy in that sum, since its
+  key changes only with its pins; the save then needs 0.65 GB more, 9.6 GB.
 - The prune deletes any other `gufo-*` entry of `main` above 25 MB, such as a
   retired cache: give a new cache a cap first. Except in a pull request's own
   runs, `caches.yml` uses `main`'s current scripts, so an older run that is still
@@ -137,14 +137,16 @@ Which runs save each cache:
 | Windows NPU design cache (`gufo-npu-windows`) | IRON pins, per run | When a design was compiled | Never; it saves the compiled designs (`gufo-npu-output-windows`) for its rerun | 30 MB |
 | `gufo-ccache`, `gufo-rust` | Toolchain, per run | `warm-caches.yml`, on growth | Never | 550 MB, 650 MB |
 | `gufo-package-ccache`, `gufo-checked-ccache` | Toolchain, per run | `linux-build.yml`, on growth | Never | 360 MB, 770 MB |
-| `gufo-windows-ccache` (bundle, checks) | Toolchain, per run | On growth | Never | 300 MB, 450 MB |
+| `gufo-windows-ccache` (bundle, checks) | Toolchain, per run | On growth | Never | 180 MB, 210 MB |
+| `gufo-windows-rust` | Rust toolchain, per run | The checks build, on growth | Never | 290 MB |
 | `gufo-aur-ccache` | Per run | Nightly and after a release | Never | 500 MB |
 
-"On growth" means the run added at least 32 MiB. Before the save,
+"On growth" means the run added at least 32 MiB, or restored more than the cap,
+such as after the cap was lowered. Before the save,
 `cache_growth.py check --cap-for` deletes the least recently used files until the
 cache fits its cap: ccache marks every entry it hits with the current time. The
-Rust cache does not record hits, so past 90% of its cap `warm-caches.yml` starts
-it over. Keep the cap of each compiler cache at least 25% above what one build
+Linux Rust cache does not record hits, so past 90% of its cap `warm-caches.yml`
+starts it over. Keep the cap of each compiler cache at least 25% above what one build
 of `main` uses, as seen in a run that started without a cache. The Rust reset
 must stay above that size too, or every run compiles from nothing.
 
@@ -212,7 +214,14 @@ none: a tag's objects must not become `main`'s newest cache.
   `main`'s own revision receives the Cachix token and pushes; Devlab builds of
   PR merge commits and runs on other refs only pull.
 - **Windows builds** cache IRON, NPU designs, the Loom runtime,
-  the compiler cache and the vcpkg binary cache.
+  the compiler cache, the Rust cache and the vcpkg binary cache.
+  Cargo compiles through a pinned sccache. The CPU checks and the package build
+  the same crates with the same commands, and `GUFO_CARGO_TARGET_DIR` gives both
+  the same target directory path, which sccache's keys include, so they share one
+  cache that only the checks save. sccache cannot cache test programs, build
+  scripts and procedural macros: every run compiles them. If sccache cannot
+  compile two test files at the start, Cargo runs without it. Release builds do not
+  use it.
 - **The Arch Linux package check** (`arch-package.yml`) compiles the source as
   `gufo-<version>/`, and that path is part of every compiler cache key, so a
   release PR misses entries built as any other version. Nightly and after each

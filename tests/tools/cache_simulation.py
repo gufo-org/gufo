@@ -20,7 +20,7 @@ MAIN_SAVES = {
     "Repository checks": {"gufo-package-ccache-v1-": 268, "gufo-checked-ccache-v1-": 585},
     "Compiler cache warming": {"gufo-ccache-v1-": 415, "gufo-rust-v1-": 439},
     "Windows validation": {"gufo-windows-ccache-v2-bundle-": 120, "gufo-windows-ccache-v2-checks-": 160,
-                           "gufo-vcpkg-v4-": 152, "gufo-npu-windows-v1-": 16},
+                           "gufo-windows-rust-v1-": 225, "gufo-vcpkg-v4-": 152, "gufo-npu-windows-v1-": 16},
     "Arch Linux package": {"gufo-aur-ccache-v1-": 349},
 }
 MAIN_ONCE = {

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """CPU-only regressions for main's compiler cache save decision."""
 
+import contextlib
 import importlib.util
+import io
 import os
 from pathlib import Path
 import sys
@@ -82,6 +84,17 @@ class CacheGrowthTest(unittest.TestCase):
         self.write("b.o", 60)
         with mock.patch.dict(GROWTH.prune_caches.CAPS, {"gufo-ccache-v1-": 100}):
             GROWTH.main(["check", str(self.root), str(self.state), "--min-mib", "0", "--cap-for", "gufo-ccache-v1-"])
+        self.assertEqual(len(GROWTH.listing(self.root)), 1)
+
+    def test_a_cache_above_a_lowered_cap_is_saved_without_growth(self):
+        for name in ("a.o", "b.o"):
+            self.write(name, 60)
+        self.snapshot()
+        for expected in ("save=true", "save=false"):
+            out = io.StringIO()
+            with mock.patch.dict(GROWTH.prune_caches.CAPS, {"gufo-ccache-v1-": 100}), contextlib.redirect_stdout(out):
+                GROWTH.main(["check", str(self.root), str(self.state), "--cap-for", "gufo-ccache-v1-"])
+            self.assertEqual(out.getvalue().strip(), expected)
         self.assertEqual(len(GROWTH.listing(self.root)), 1)
 
     def test_missing_cache_directory_is_empty(self):

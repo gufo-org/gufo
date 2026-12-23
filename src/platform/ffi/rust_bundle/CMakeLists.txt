@@ -4,7 +4,11 @@ find_program(RUSTC_EXECUTABLE rustc REQUIRED)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${PROJECT_SOURCE_DIR}/rust-toolchain.toml")
 
-set(cargo_target_dir "${CMAKE_CURRENT_BINARY_DIR}/cargo")
+# CI gives every build tree the same path, so that they can share a Rust
+# compiler cache, which keys on it.
+set(GUFO_CARGO_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/cargo" CACHE PATH "Cargo's target directory")
+mark_as_advanced(GUFO_CARGO_TARGET_DIR)
+set(cargo_target_dir "${GUFO_CARGO_TARGET_DIR}")
 # Test builds keep debug assertions and overflow checks, like their C++
 # assertions; shipped builds (BUILD_TESTING=OFF) use the unchecked profiles.
 if(BUILD_TESTING)

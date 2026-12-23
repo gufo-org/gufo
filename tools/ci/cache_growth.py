@@ -9,7 +9,8 @@ entries. Only main saves these caches, and only when its build changed them.
 
 `check --cap-for PREFIX` also trims the directory to that cache's cap in
 prune_caches.CAPS before a save, least recently used files first: ccache and
-sccache mark every entry they hit with the current time.
+sccache mark every entry they hit with the current time. A directory above the
+cap, such as after the cap was lowered, is trimmed and saved without growth.
 
 A file counts as new when its path is absent from the snapshot or its size
 changed. Modification times are ignored there. After a restore that found
@@ -108,6 +109,8 @@ def main(argv: list[str]) -> int:
 
     min_bytes = int(args.min_mib * 2**20)
     save, reason = decide(args.root, args.state, min_bytes)
+    if not save and args.cap_for and sum(listing(args.root).values()) > prune_caches.CAPS[args.cap_for]:
+        save, reason = True, "above its cap; saving a trimmed copy"
     print(reason, file=sys.stderr)
     if save and args.cap_for:
         # Leave some room for the archive's own overhead.
