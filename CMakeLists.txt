@@ -1225,6 +1225,16 @@ endfunction()
   set_tests_properties(tp_serve_options_test PROPERTIES
     LABELS "cpu;tp2;cli" TIMEOUT 30)
 
+  # Pairing, control channel, broker, bulk connection and transport decision
+  # against a transcript recorded from the C++ they replaced.
+  gufo_add_test(tp_pair_scenario_test
+    SOURCES tests/serving/text/tp_pair_scenario_test.cpp
+    LIBS gufo_serving
+    LABELS cpu tp2 correctness
+    TIMEOUT 60)
+  target_compile_definitions(tp_pair_scenario_test PRIVATE
+    GUFO_TP_PAIR_SCENARIOS="${PROJECT_SOURCE_DIR}/tests/serving/text/tp_pair_scenarios.golden")
+
   # Two hosts, so never run by CTest: pairing, control latency and bulk
   # throughput of a TP=2 pair over TCP or RDMA.
   if (GUFO_BUILD_TOOLS)

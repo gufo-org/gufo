@@ -1,0 +1,1058 @@
+=== pairing options ===
+no address: rank 0 error: TP rank 0 needs an address to listen on
+no address: rank 1 error: TP rank 1 needs rank 0's address
+token of 0 bytes: rank 0 error: TP token must be 32 to 4096 bytes, not 0
+token of 0 bytes: rank 1 error: TP token must be 32 to 4096 bytes, not 0
+token of 31 bytes: rank 0 error: TP token must be 32 to 4096 bytes, not 31
+token of 31 bytes: rank 1 error: TP token must be 32 to 4096 bytes, not 31
+token of 4097 bytes: rank 0 error: TP token must be 32 to 4096 bytes, not 4097
+token of 4097 bytes: rank 1 error: TP token must be 32 to 4096 bytes, not 4097
+rdma without a device: rank 0 error: TP RDMA transport needs a device
+rdma without a device: rank 1 error: TP RDMA transport needs a device
+a foreign address: cannot listen on 192.0.2.1:0: bind/listen: Cannot assign requested address
+a port in use: cannot listen on 127.0.0.1:<port>: bind/listen: <EADDRINUSE>
+nobody listens: error: TP rank 0 is not reachable: cannot connect to 127.0.0.1:<port>: connect: <ECONNREFUSED>
+nobody connects: error: TP rank 1 did not pair within the timeout
+=== rank 0 pairing ===
+rank 0, a stranger that closes at once
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP peer closed the connection"
+  stranger saw nothing
+  rank 0 error: TP rank 1 did not pair within the timeout (last refused connection: TP peer closed the connection)
+rank 0, a stranger that closes at once
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP peer closed the connection"
+  stranger saw nothing
+  rank 0 ok
+  rank 1 ok
+rank 0, a stranger that resets
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP receive: <ECONNRESET>"
+  stranger saw nothing
+  rank 0 ok
+  rank 1 ok
+rank 0, a hello cut short
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP peer closed the connection"
+  stranger saw 0 bytes, then closed
+  rank 0 ok
+  rank 1 ok
+rank 0, a silent stranger
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP peer did not answer in time"
+  stranger saw 0 bytes, then closed
+  rank 0 ok
+  rank 1 ok
+rank 0, another protocol
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP peer is not a Gufo TP rank"
+  stranger saw 0 bytes, then closed
+  rank 0 ok
+  rank 1 ok
+rank 0, version 31
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 32 here, 31 on the peer: run the same Gufo on both ranks"
+  stranger saw 0 bytes, then closed
+  rank 0 ok
+  rank 1 ok
+rank 0, version 33
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 32 here, 33 on the peer: run the same Gufo on both ranks"
+  stranger saw 0 bytes, then closed
+  rank 0 error: TP rank 1 did not pair within the timeout (last refused connection: TP pairing: TP protocol version 32 here, 33 on the peer: run the same Gufo on both ranks)
+rank 0, version 288 (high byte)
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 32 here, 288 on the peer: run the same Gufo on both ranks"
+  stranger saw 0 bytes, then closed
+  rank 0 ok
+  rank 1 ok
+rank 0, the bulk channel
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP peer connected to the control port from its bulk channel"
+  stranger saw 0 bytes, then closed
+  rank 0 ok
+  rank 1 ok
+rank 0, an unknown channel
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP peer connected to the control port from its unknown channel"
+  stranger saw 0 bytes, then closed
+  rank 0 ok
+  rank 1 ok
+rank 0, another rank 0
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP peer is rank 0, as is this rank"
+  stranger saw 0 bytes, then closed
+  rank 0 ok
+  rank 1 ok
+rank 0, rank 5
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP peer is rank 5, as is this rank"
+  stranger saw 0 bytes, then closed
+  rank 0 ok
+  rank 1 ok
+rank 0, a guessed proof
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP peer does not hold the token"
+  stranger saw 40 bytes, then closed
+  rank 0 ok
+  rank 1 ok
+rank 0, another token
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP peer does not hold the token"
+  stranger saw 0 bytes, then closed
+  rank 0 ok
+  rank 1 ok
+rank 0, a stranger that leaves after the hellos
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP peer closed the connection"
+  stranger saw the hello
+  rank 0 ok
+  rank 1 ok
+rank 0, a proof cut short
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP peer closed the connection"
+  stranger saw 0 bytes, then closed
+  rank 0 ok
+  rank 1 ok
+rank 0, a proof that never comes
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP peer did not answer in time"
+  stranger saw 40 bytes, then closed
+  rank 0 ok
+  rank 1 ok
+rank 0, trickled bytes
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP peer did not answer in time"
+  stranger saw its bytes accepted
+  rank 0 ok
+  rank 1 ok
+rank 0, eight refused connections
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 32 here, 30 on the peer: run the same Gufo on both ranks"
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 32 here, 30 on the peer: run the same Gufo on both ranks"
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 32 here, 30 on the peer: run the same Gufo on both ranks"
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 32 here, 30 on the peer: run the same Gufo on both ranks"
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 32 here, 30 on the peer: run the same Gufo on both ranks"
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 32 here, 30 on the peer: run the same Gufo on both ranks"
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 32 here, 30 on the peer: run the same Gufo on both ranks"
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP protocol version 32 here, 30 on the peer: run the same Gufo on both ranks"
+  stranger saw eight refusals
+  rank 0 ok
+  rank 1 ok
+rank 0, a proof in single bytes
+  stranger saw rank 0's proof
+  rank 0 ok
+=== rank 1 pairing ===
+rank 1, closed at once
+  rank 0 saw a hello
+  rank 1 error: TP peer closed the connection
+rank 1, reset
+  rank 0 saw a hello
+  rank 1 error: TP receive: <ECONNRESET>
+rank 1, a hello cut short
+  rank 0 saw a hello, 0 bytes, then closed
+  rank 1 error: TP peer closed the connection
+rank 1, another protocol
+  rank 0 saw a hello, 0 bytes, then closed
+  rank 1 error: TP pairing: TP peer is not a Gufo TP rank
+rank 1, version 31
+  rank 0 saw a hello, 0 bytes, then closed
+  rank 1 error: TP pairing: TP protocol version 32 here, 31 on the peer: run the same Gufo on both ranks
+rank 1, version 33
+  rank 0 saw a hello, 0 bytes, then closed
+  rank 1 error: TP pairing: TP protocol version 32 here, 33 on the peer: run the same Gufo on both ranks
+rank 1, the bulk channel
+  rank 0 saw a hello, 0 bytes, then closed
+  rank 1 error: TP pairing: TP peer connected to the control port from its bulk channel
+rank 1, another rank 1
+  rank 0 saw a hello, 0 bytes, then closed
+  rank 1 error: TP pairing: TP peer is rank 1, as is this rank
+rank 1, refused after its proof
+  rank 0 saw a hello, 32 bytes, then closed
+  rank 1 error: TP rank 0 refused this rank's token (TP peer closed the connection): both ranks need the same token
+rank 1, a wrong proof
+  rank 0 saw a good proof, 0 bytes, then closed
+  rank 1 error: TP pairing: TP peer does not hold the token
+rank 1, a proof cut short
+  rank 0 saw a good proof
+  rank 1 error: TP rank 0 refused this rank's token (TP peer closed the connection): both ranks need the same token
+rank 1, no proof in time
+  rank 0 saw 32 bytes, then closed
+  rank 1 error: TP peer did not answer in time
+rank 1, a rank 0 that never answers
+  rank 0 saw 3 connections
+  rank 1 error: TP peer did not answer in time
+rank 1, a rank 0 that answers late
+  rank 0 saw two connections
+  rank 1 ok
+rank 0 starts late: rank 0 ok, rank 1 ok
+=== control handshake ===
+a command before the handshake: error: TP control command role is invalid
+receiving before the handshake: error: TP control command role is invalid
+a response before the handshake: error: TP control response role is invalid
+receiving a response before the handshake: error: TP control response role is invalid
+world size 1: error: TP control configuration is invalid
+the other rank: error: TP control configuration is invalid
+rank 2: error: TP control configuration is invalid
+no context: error: TP control configuration is invalid
+no chunk: error: TP control configuration is invalid
+no sessions: error: TP control configuration is invalid
+MTP without drafts: error: TP control configuration is invalid
+then rank 0 ok, rank 1 ok
+rows 24 and 24, ranks 0 and 1, world 2, rank 1's port 0
+a second handshake: error: TP control configuration is invalid
+rows 0 and 0 agree on 0 and 0
+rows 0 and 9 agree on 9 and 9
+rows 8 and 0 agree on 8 and 8
+rows 8 and 9 agree on 8 and 8
+context
+  rank 0 error: TP control configuration mismatch: context 4096 here, 2048 on the peer
+  rank 1 error: TP control configuration mismatch: context 2048 here, 4096 on the peer
+chunk
+  rank 0 error: TP control configuration mismatch: prefill chunk 512 here, 256 on the peer
+  rank 1 error: TP control configuration mismatch: prefill chunk 256 here, 512 on the peer
+MTP
+  rank 0 error: TP control configuration mismatch: MTP 1 here, 0 on the peer
+  rank 1 error: TP control configuration mismatch: MTP 0 here, 1 on the peer
+drafts
+  rank 0 error: TP control configuration mismatch: draft tokens 7 here, 3 on the peer
+  rank 1 error: TP control configuration mismatch: draft tokens 3 here, 7 on the peer
+sessions
+  rank 0 error: TP control configuration mismatch: sessions 2 here, 1 on the peer
+  rank 1 error: TP control configuration mismatch: sessions 1 here, 2 on the peer
+vision
+  rank 0 error: TP control configuration mismatch: vision (--mmproj) 0 here, 1 on the peer
+  rank 1 error: TP control configuration mismatch: vision (--mmproj) 1 here, 0 on the peer
+YaRN
+  rank 0 error: TP control configuration mismatch: YaRN (--enable-yarn) 0 here, 1 on the peer
+  rank 1 error: TP control configuration mismatch: YaRN (--enable-yarn) 1 here, 0 on the peer
+disk
+  rank 0 error: TP control configuration mismatch: disk cache bytes (--cache-disk-*) 8589934592 here, 0 on the peer
+  rank 1 error: TP control configuration mismatch: disk cache bytes (--cache-disk-*) 0 here, 8589934592 on the peer
+model
+  rank 0 error: TP control configuration mismatch: the ranks loaded different model files (weights, MTP or draft model, or vision encoder --mmproj)
+  rank 1 error: TP control configuration mismatch: the ranks loaded different model files (weights, MTP or draft model, or vision encoder --mmproj)
+everything
+  rank 0 error: TP control configuration mismatch: context 4096 here, 1 on the peer, prefill chunk 512 here, 1 on the peer, MTP 1 here, 0 on the peer, draft tokens 7 here, 1 on the peer, sessions 2 here, 1 on the peer, vision (--mmproj) 0 here, 1 on the peer, YaRN (--enable-yarn) 0 here, 1 on the peer, disk cache bytes (--cache-disk-*) 8589934592 here, 0 on the peer, the ranks loaded different model files (weights, MTP or draft model, or vision encoder --mmproj)
+  rank 1 error: TP control configuration mismatch: context 1 here, 4096 on the peer, prefill chunk 1 here, 512 on the peer, MTP 0 here, 1 on the peer, draft tokens 1 here, 7 on the peer, sessions 1 here, 2 on the peer, vision (--mmproj) 1 here, 0 on the peer, YaRN (--enable-yarn) 1 here, 0 on the peer, disk cache bytes (--cache-disk-*) 0 here, 8589934592 on the peer, the ranks loaded different model files (weights, MTP or draft model, or vision encoder --mmproj)
+rank 0, a peer that closes: error: TP peer closed the connection
+  a second try: error: TP peer closed the connection
+rank 0, a silent peer: error: the peer's TP configuration did not arrive within 300 ms (it may still be loading)
+  a second try: error: TP connection is shut down
+rank 0, a header cut short: error: TP peer closed the connection
+  a second try: error: TP peer closed the connection
+rank 0, a body cut short: error: TP peer closed the connection
+  a second try: error: TP peer closed the connection
+rank 0, a changed tag: error: TP control configuration: TP frame failed its integrity check
+  a second try: error: the peer's TP configuration did not arrive within 300 ms (it may still be loading)
+rank 0, another kind of frame: error: TP frame is not of the kind expected here
+  a second try: error: TP channel refused an earlier frame
+rank 0, no frame at all: error: TP frame header is invalid
+  a second try: error: TP channel refused an earlier frame
+rank 1, a peer that closes: error: TP peer closed the connection
+  a second try: error: TP peer closed the connection
+rank 1, a silent peer: error: the peer's TP configuration did not arrive within 300 ms (it may still be loading)
+  a second try: error: TP connection is shut down
+rank 1, a header cut short: error: TP peer closed the connection
+  a second try: error: TP peer closed the connection
+rank 1, a body cut short: error: TP peer closed the connection
+  a second try: error: TP peer closed the connection
+rank 1, a changed tag: error: TP control configuration: TP frame failed its integrity check
+  a second try: error: the peer's TP configuration did not arrive within 300 ms (it may still be loading)
+rank 1, another kind of frame: error: TP frame is not of the kind expected here
+  a second try: error: TP channel refused an earlier frame
+rank 1, no frame at all: error: TP frame header is invalid
+  a second try: error: TP channel refused an earlier frame
+rank 0 configuration kind=1 sequence=0 payload=80[4:02 9:10 13:02 16:07 20:01 24:02 36:40 40:abababababababababababababababababababababababababababababababab 76:02]
+rank 1 configuration kind=1 sequence=0 payload=80[0:01 4:02 9:10 13:02 16:07 20:01 24:02 36:18 40:abababababababababababababababababababababababababababababababab 76:02]
+=== control messages ===
+rank 1 sends a command: error: TP control command role is invalid
+rank 0 receives a command: error: TP control command role is invalid
+rank 1 receives into nothing: error: TP control command role is invalid
+rank 0 sends a response: error: TP control response role is invalid
+rank 1 receives a response: error: TP control response role is invalid
+rank 0 receives into nothing: error: TP control response role is invalid
+a prompt past the context: error: TP control command exceeds the negotiated context
+invalid sampling: error: TP control request sampling is invalid: sampling top-p must be in [0, 1]
+an invalid seed: error: TP control request sampling is invalid: sampling seed must be -1 or nonnegative
+a request without a sequence: ok
+a result without a sequence: ok
+command kind=1 sequence=7 max=4 cache=1/2 client=probe tokens=10,11,12, context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none
+command kind=1 sequence=8 max=4 cache=1/2 client=probe tokens=10,11,12, context=4[0:01 2:02ff] eos=0 constrained=1 sampling=0.8,40,0.9,0.05,2,7,1.1,32,0.2,-0.3,0 source={"type":"json_object"},1,0,0,1,2 tool=lookup|Look up.|{"a":1}|{"b":2} tool=empty||| budget=4096,1
+command kind=2 sequence=7 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none op=12 index=1 state=3 token=0 offset=0 count=0 prompt=0 digest=0 rng=0 pending=-1 component=0 private=0 rows=0-0 key=0/0 drafts=0/0 plan=0/0/0
+command kind=2 sequence=7 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none op=2 index=2 state=1 token=0 offset=512 count=512 prompt=2054 digest=0 rng=0 pending=-1 component=0 private=0 rows=0-0 key=0/0 drafts=0/0 plan=1024/3078/257
+command kind=2 sequence=7 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none op=3 index=3 state=0 token=248068 offset=0 count=0 prompt=0 digest=0 rng=0 pending=-1 component=0 private=0 rows=0-0 key=0/0 drafts=0/0 plan=0/0/0
+command kind=2 sequence=7 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none op=4 index=4 state=0 token=0 offset=0 count=8 prompt=0 digest=0 rng=81985529216486895 pending=248067 component=0 private=0 rows=0-0 key=0/0 drafts=0/5 plan=0/0/0
+command kind=2 sequence=0 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none op=11 index=5 state=0 token=0 offset=0 count=0 prompt=0 digest=0 rng=0 pending=-1 component=0 private=0 rows=0-0 key=0/0 drafts=0/0 plan=0/0/0 member=7,2,9,0,0,-1,0 member=8,0,11,0,0,-1,0
+command kind=2 sequence=0 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none op=15 index=6 state=0 token=0 offset=0 count=0 prompt=0 digest=0 rng=0 pending=-1 component=0 private=0 rows=0-0 key=0/0 drafts=4/0 plan=0/0/0 member=7,2,0,8,5,3,0 member=8,0,0,1,0,-1,0
+command kind=2 sequence=0 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none op=16 index=7 state=3 token=0 offset=0 count=0 prompt=0 digest=0 rng=0 pending=-1 component=0 private=0 rows=0-0 key=0/0 drafts=0/0 plan=0/0/0 position=1:2048 position=2:0
+command kind=2 sequence=0 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none op=20 index=8 state=2 token=0 offset=0 count=0 prompt=0 digest=0 rng=0 pending=-1 component=3 private=0 rows=256-384 key=81985529216486895/64 drafts=0/0 plan=0/0/0
+command kind=2 sequence=0 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none op=19 index=9 state=3 token=0 offset=0 count=0 prompt=0 digest=0 rng=0 pending=-1 component=2 private=1 rows=16-32 key=77/0 drafts=0/0 plan=0/0/0
+command kind=2 sequence=0 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none op=18 index=10 state=3 token=0 offset=0 count=0 prompt=0 digest=0 rng=0 pending=-1 component=0 private=0 rows=2048-0 key=0/0 drafts=0/0 plan=0/0/0
+command kind=2 sequence=0 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none op=1 index=11 state=0 token=0 offset=0 count=0 prompt=0 digest=0 rng=0 pending=-1 component=0 private=0 rows=0-0 key=0/0 drafts=0/0 plan=0/0/0
+command kind=2 sequence=7 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none op=5 index=12 state=0 token=0 offset=0 count=3 prompt=0 digest=18446744073709551615 rng=0 pending=-1 component=0 private=0 rows=0-0 key=0/0 drafts=0/0 plan=0/0/0
+command kind=3 sequence=0 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none
+response kind=2 sequence=0 index=7 tokens= drafts=0/0 cached=0 snapshot=0 error=
+response kind=2 sequence=7 index=8 tokens= drafts=0/0 cached=0 snapshot=0 error=restore failed
+response kind=1 sequence=7 index=0 tokens=1,2,300000, drafts=5/9 cached=2 snapshot=1099511627776 error=
+response kind=1 sequence=8 index=0 tokens= drafts=0/0 cached=0 snapshot=0 error=worker failed
+wire command kind=2 sequence=7 payload=113[0:07 8:01 12:04 16:01 20:02 24:03 28:05 36:0a 40:0b 44:0c 48:70726f6265 63:803f 77:ffffffffffffffff 87:803f40]
+wire command kind=2 sequence=8 payload=232[0:08 8:01 12:04 16:01 20:02 24:03 28:05 32:04 36:0a 40:0b 44:0c 48:70726f626501 55:02ffcdcc4c3f28 65:6666663fcdcc4c3d02 81:07 89:cdcc8c3f20 101:cdcc4c3e9a9999be01 113:0f 117:16 121:7b2274797065223a226a736f6e5f6f626a656374227d09 147:02 151:02 155:06 159:6c6f6f6b757008 169:4c6f6f6b2075702e07 181:7b2261223a317d07 192:7b2262223a327d05 203:656d707479 221:10 228:01]
+wire command kind=2 sequence=7 payload=132[0:07 8:02 12:0c 16:01 24:03 60:ffffffff]
+wire command kind=2 sequence=7 payload=132[0:07 8:02 12:02 16:02 24:01 33:02 37:02 40:0608 60:ffffffff 113:04 116:060c 120:0101]
+wire command kind=2 sequence=7 payload=132[0:07 8:02 12:03 16:03 28:04c903 60:ffffffff]
+wire command kind=2 sequence=7 payload=132[0:07 8:02 12:04 16:04 36:08 52:efcdab896745230103c903 124:05]
+wire command kind=2 sequence=0 payload=204[8:02 12:0b 16:05 60:ffffffff 128:02 132:07 140:02 144:09 160:ffffffff 168:08 180:0b 196:ffffffff]
+wire command kind=2 sequence=0 payload=204[8:02 12:0f 16:06 60:ffffffff 108:04 128:02 132:07 140:02 148:08 152:05 160:03 168:08 184:01 196:ffffffff]
+wire command kind=2 sequence=0 payload=156[8:02 12:10 16:07 24:03 60:ffffffff 104:02 108:01 113:08 120:02]
+wire command kind=2 sequence=0 payload=132[8:02 12:14 16:08 24:02 60:ffffffff03 73:01 80:8001 88:efcdab896745230140]
+wire command kind=2 sequence=0 payload=132[8:02 12:13 16:09 24:03 60:ffffffff02 68:01 72:10 80:20 88:4d]
+wire command kind=2 sequence=0 payload=132[8:02 12:12 16:0a 24:03 60:ffffffff 73:08]
+wire command kind=2 sequence=0 payload=132[8:02 12:01 16:0b 60:ffffffff]
+wire command kind=2 sequence=7 payload=132[0:07 8:02 12:05 16:0c 36:03 44:ffffffffffffffff 60:ffffffff]
+wire command kind=2 sequence=0 payload=12[8:03]
+wire response kind=3 sequence=0 payload=24[8:02 12:07]
+wire response kind=3 sequence=7 payload=38[0:07 8:02 12:08 20:0e 24:726573746f7265206661696c6564]
+wire response kind=3 sequence=7 payload=60[0:07 8:01 12:03 16:09 24:05 32:02 41:01 44:01 48:02 52:e09304]
+wire response kind=3 sequence=8 payload=61[0:08 8:01 44:0d 48:776f726b6572206661696c6564]
+=== control loss ===
+rank 0, a peer that closes
+  error: TP peer closed the connection
+  error: TP peer closed the connection
+rank 0, a peer that resets
+  error: TP receive: <ECONNRESET>
+  error: TP peer closed the connection
+rank 0, a message, then a close
+  response kind=2 sequence=7 index=1 tokens= drafts=0/0 cached=0 snapshot=0 error=
+  error: TP peer closed the connection
+rank 0, two messages at once, then a close
+  response kind=2 sequence=7 index=1 tokens= drafts=0/0 cached=0 snapshot=0 error=
+  response kind=2 sequence=7 index=2 tokens= drafts=0/0 cached=0 snapshot=0 error=
+  error: TP peer closed the connection
+rank 0, a message and half of the next
+  response kind=2 sequence=7 index=1 tokens= drafts=0/0 cached=0 snapshot=0 error=
+  error: TP peer closed the connection
+rank 0, a message in single bytes
+  response kind=2 sequence=7 index=1 tokens= drafts=0/0 cached=0 snapshot=0 error=
+  error: TP peer closed the connection
+rank 0, a header cut short
+  error: TP peer closed the connection
+  error: TP peer closed the connection
+rank 0, a message changed in flight
+  error: TP frame failed its integrity check
+  error: TP channel refused an earlier frame
+rank 0, a message sent twice
+  response kind=2 sequence=7 index=1 tokens= drafts=0/0 cached=0 snapshot=0 error=
+  error: TP frame failed its integrity check
+rank 0, a lost message
+  error: TP frame failed its integrity check
+  error: TP peer closed the connection
+rank 0, another kind of frame
+  error: TP frame is not of the kind expected here
+  error: TP channel refused an earlier frame
+rank 0, a length past the limit
+  error: TP frame length is invalid
+  error: TP channel refused an earlier frame
+rank 1, a peer that closes
+  error: TP peer closed the connection
+  error: TP peer closed the connection
+rank 1, a peer that resets
+  error: TP receive: <ECONNRESET>
+  error: TP peer closed the connection
+rank 1, a message, then a close
+  command kind=2 sequence=7 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none op=3 index=1 state=0 token=5 offset=0 count=0 prompt=0 digest=0 rng=0 pending=-1 component=0 private=0 rows=0-0 key=0/0 drafts=0/0 plan=0/0/0
+  error: TP peer closed the connection
+rank 1, two messages at once, then a close
+  command kind=2 sequence=7 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none op=3 index=1 state=0 token=5 offset=0 count=0 prompt=0 digest=0 rng=0 pending=-1 component=0 private=0 rows=0-0 key=0/0 drafts=0/0 plan=0/0/0
+  command kind=2 sequence=7 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none op=3 index=2 state=0 token=5 offset=0 count=0 prompt=0 digest=0 rng=0 pending=-1 component=0 private=0 rows=0-0 key=0/0 drafts=0/0 plan=0/0/0
+  error: TP peer closed the connection
+rank 1, a message and half of the next
+  command kind=2 sequence=7 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none op=3 index=1 state=0 token=5 offset=0 count=0 prompt=0 digest=0 rng=0 pending=-1 component=0 private=0 rows=0-0 key=0/0 drafts=0/0 plan=0/0/0
+  error: TP peer closed the connection
+rank 1, a message in single bytes
+  command kind=2 sequence=7 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none op=3 index=1 state=0 token=5 offset=0 count=0 prompt=0 digest=0 rng=0 pending=-1 component=0 private=0 rows=0-0 key=0/0 drafts=0/0 plan=0/0/0
+  error: TP peer closed the connection
+rank 1, a header cut short
+  error: TP peer closed the connection
+  error: TP peer closed the connection
+rank 1, a message changed in flight
+  error: TP frame failed its integrity check
+  error: TP channel refused an earlier frame
+rank 1, a message sent twice
+  command kind=2 sequence=7 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none op=3 index=1 state=0 token=5 offset=0 count=0 prompt=0 digest=0 rng=0 pending=-1 component=0 private=0 rows=0-0 key=0/0 drafts=0/0 plan=0/0/0
+  error: TP frame failed its integrity check
+rank 1, a lost message
+  error: TP frame failed its integrity check
+  error: TP peer closed the connection
+rank 1, another kind of frame
+  error: TP frame is not of the kind expected here
+  error: TP channel refused an earlier frame
+rank 1, a length past the limit
+  error: TP frame length is invalid
+  error: TP channel refused an earlier frame
+rank 1, a prompt past the context
+  error: TP control command exceeds the negotiated context
+  command kind=2 sequence=7 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none op=3 index=2 state=0 token=5 offset=0 count=0 prompt=0 digest=0 rng=0 pending=-1 component=0 private=0 rows=0-0 key=0/0 drafts=0/0 plan=0/0/0
+  error: TP peer closed the connection
+sending after a close: TP send: <EPIPE> (TP control channel closed)
+  then: error: TP control channel is closed
+sending after a reset: TP send: <ECONNRESET> (TP control channel closed)
+  then: error: TP control channel is closed
+rank 0 interrupted while receiving: error: TP peer closed the connection
+  a second receiver: error: TP control channel is closed
+  then: error: TP control channel is closed
+  the peer saw 0 bytes, then closed
+rank 1 interrupted while receiving: error: TP peer closed the connection
+  a second receiver: error: TP control channel is closed
+  then: error: TP control channel is closed
+  the peer saw 0 bytes, then closed
+a send that times out: error: TP send timed out: the peer stopped reading (TP control channel closed)
+  a waiting sender: error: TP control channel is closed
+  a waiting sender: error: TP control channel is closed
+  a waiting sender: error: TP control channel is closed
+a send interrupted: error: TP connection is shut down (TP control channel closed)
+  a waiting sender: error: TP control channel is closed
+  a waiting sender: error: TP control channel is closed
+  a waiting sender: error: TP control channel is closed
+a send whose peer resets: error: TP send: <ECONNRESET> (TP control channel closed)
+  a waiting sender: error: TP control channel is closed
+  a waiting sender: error: TP control channel is closed
+  a waiting sender: error: TP control channel is closed
+rank 1 reads 62914673 bytes
+  then 113
+  then 113
+  then 113
+a send read late: ok
+  a waiting sender: ok
+  a waiting sender: ok
+  a waiting sender: ok
+=== peer watch ===
+nothing happens: 0 calls
+the peer closes: 1 calls
+  TP control peer went away before the handshake: peer closed the connection
+the peer resets: 1 calls
+  TP control peer went away before the handshake: connection failed: <ECONNRESET>
+the peer stops sending: 1 calls
+  TP control peer went away before the handshake: peer closed the connection
+the peer's configuration arrives early: 0 calls
+handshake under a watch: ok
+the peer closes after the handshake: 0 calls
+the callback frees the channel: TP control peer went away before the handshake: peer closed the connection
+=== response broker ===
+no channel: TP response broker requires a rank-zero channel and capacity
+rank 1: TP response broker requires a rank-zero channel and capacity
+no capacity: TP response broker requires a rank-zero channel and capacity
+registrations
+  wait without an acknowledgement: error: TP cache acknowledgement is not registered
+  cancel without one: error: TP cache acknowledgement is not registered
+  acknowledgement of an unknown request: error: TP cache acknowledgement cannot be registered: 
+  request 5: ok
+  request 5 again: error: TP response sequence is already registered
+  request 6: ok
+  request 7: error: TP response broker capacity is exhausted
+  acknowledgement: ok
+  a second one: error: TP cache acknowledgement cannot be registered: 
+  cancel it: ok
+  cancel request 6: ok
+  cancel request 6 again: error: TP response sequence is not registered
+  wait for request 6: error: TP response sequence is not registered
+  wait into nothing: error: TP response output is null
+  failure: none
+answers out of order
+  wait: ok
+  response kind=1 sequence=5 index=0 tokens=5, drafts=0/0 cached=0 snapshot=0 error=
+  wait: ok
+  response kind=1 sequence=6 index=0 tokens=6, drafts=0/0 cached=0 snapshot=0 error=
+  again: error: TP response sequence is not registered
+  failure: none
+acknowledgements
+  success: ok
+  error text now ''
+  refusal: error: restore failed
+  failure: none
+an unexpected acknowledgement
+  request 5: error: TP cache acknowledgement is unknown or duplicate
+  register: error: TP cache acknowledgement is unknown or duplicate
+  instruction: error: TP cache acknowledgement cannot be registered: TP cache acknowledgement is unknown or duplicate
+  failure: TP cache acknowledgement is unknown or duplicate
+an acknowledgement of another index
+  wait: error: TP cache acknowledgement is unknown or duplicate
+  failure: TP cache acknowledgement is unknown or duplicate
+a result before the acknowledgement
+  wait: error: TP final response arrived before cache acknowledgement was consumed
+  failure: TP final response arrived before cache acknowledgement was consumed
+an unknown result
+  request 5: error: TP response sequence is unknown or duplicate: 8
+  failure: TP response sequence is unknown or duplicate: 8
+a result sent twice
+  failure: TP response sequence is unknown or duplicate: 5
+a result before its command went out
+  cancel: error: TP response arrived before command send completed: 5
+  failure: TP response arrived before command send completed: 5
+an acknowledgement before its instruction went out
+  cancel: error: TP cache acknowledgement arrived before its instruction was sent
+  failure: TP cache acknowledgement arrived before its instruction was sent
+waiters when rank 1 leaves
+  response: error: TP worker response receive failed: TP peer closed the connection
+  acknowledgement: error: TP worker response receive failed: TP peer closed the connection
+  failure: TP worker response receive failed: TP peer closed the connection
+waiters when rank 0 stops
+  response: error: rank 0 stops
+  rank 0 sends: error: TP control channel is closed
+  rank 1 receives: error: TP peer closed the connection
+  failure: rank 0 stops
+=== bulk connection ===
+ok, ok: kind=5 state=1 component=2 private=1 transfer=3 rows=4-5 bytes=0 same
+ok, ok: kind=5 state=1 component=2 private=1 transfer=3 rows=4-5 bytes=0 same
+ok, ok: kind=5 state=1 component=2 private=1 transfer=3 rows=4-5 bytes=1 same
+ok, ok: kind=5 state=1 component=2 private=1 transfer=3 rows=4-5 bytes=1 same
+ok, ok: kind=5 state=1 component=2 private=1 transfer=3 rows=4-5 bytes=4096 same
+ok, ok: kind=5 state=1 component=2 private=1 transfer=3 rows=4-5 bytes=4096 same
+ok, ok: kind=5 state=1 component=2 private=1 transfer=3 rows=4-5 bytes=3145728 same
+ok, ok: kind=5 state=1 component=2 private=1 transfer=3 rows=4-5 bytes=3145728 same
+ok, ok: kind=5 state=1 component=2 private=1 transfer=3 rows=4-5 bytes=41943040 same
+ok, ok: kind=5 state=1 component=2 private=1 transfer=3 rows=4-5 bytes=41943040 same
+kind=4 state=0 component=0 private=0 transfer=1 rows=0-0 bytes=10 7[1:bb7733efab66] 3[0:22de9a] 
+kind=4 state=0 component=0 private=0 transfer=2 rows=0-0 bytes=20 7[1:bb7733efab66] 7[0:22de9a5611cd89] 6[0:4501bc7834f0] 
+kind=4 state=0 component=0 private=0 transfer=3 rows=0-0 bytes=30 7[1:bb7733efab66] 7[0:22de9a5611cd89] 7[0:4501bc7834f0ac] 7[0:6723df9b5712ce] 2[0:8a46] 
+past the frame: error: TP bulk payload read past the frame
+a wrong size: error: TP bulk header size does not match its payload
+too large: error: TP bulk frame is invalid
+a payload left unread: error: TP bulk payload was not consumed
+  sending then: error: TP connection is shut down
+wire frame kind=4 sequence=0 payload=52[0:05 4:01 8:02 12:01 16:03 24:04 32:05 40:04 48:01 51:09]
+a peer that closes
+  error: TP peer closed the connection
+  error: TP peer closed the connection
+a peer that resets
+  error: TP receive: <ECONNRESET>
+  error: TP peer closed the connection
+shutdown while receiving
+  error: TP peer closed the connection
+  error: TP peer closed the connection
+a frame changed in flight
+  error: TP bulk frame: TP frame failed its integrity check
+  error: TP peer closed the connection
+a frame cut short
+  error: TP peer closed the connection
+  error: TP peer closed the connection
+another kind of frame
+  error: TP frame is not of the kind expected here
+  error: TP channel refused an earlier frame
+a send that times out: error: TP send timed out: the peer stopped reading
+  a waiting sender: error: TP connection is shut down
+  a waiting sender: error: TP connection is shut down
+  a waiting sender: error: TP connection is shut down
+a send shut down: error: TP connection is shut down
+  a waiting sender: error: TP connection is shut down
+  a waiting sender: error: TP connection is shut down
+  a waiting sender: error: TP connection is shut down
+a send whose peer resets: error: TP send: <ECONNRESET>
+  a waiting sender: error: TP connection is shut down
+  a waiting sender: error: TP connection is shut down
+  a waiting sender: error: TP connection is shut down
+a bulk rank 1 on the control port
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP peer connected to the control port from its bulk channel"
+  rank 0 error: TP rank 1 did not pair within the timeout (last refused connection: TP pairing: TP peer connected to the control port from its bulk channel)
+  rank 1 error: TP peer closed the connection
+=== two processes ===
+rank 0
+  paired rows=24
+  kind=7 state=0 component=0 private=0 transfer=0 rows=0-0 bytes=5242880 same
+  kind=4 state=0 component=0 private=0 transfer=9 rows=0-0 bytes=0 same
+  kind=7 state=0 component=0 private=0 transfer=1 rows=0-0 bytes=5242880 same
+  kind=4 state=0 component=0 private=0 transfer=9 rows=0-0 bytes=0 same
+  kind=7 state=0 component=0 private=0 transfer=2 rows=0-0 bytes=5242880 same
+  kind=4 state=0 component=0 private=0 transfer=9 rows=0-0 bytes=0 same
+  response kind=2 sequence=0 index=7 tokens= drafts=0/0 cached=0 snapshot=0 error=
+  response kind=2 sequence=7 index=8 tokens= drafts=0/0 cached=0 snapshot=0 error=restore failed
+  response kind=1 sequence=7 index=0 tokens=1,2,300000, drafts=5/9 cached=2 snapshot=1099511627776 error=
+  response kind=1 sequence=8 index=0 tokens= drafts=0/0 cached=0 snapshot=0 error=worker failed
+  exit 0
+rank 1
+  paired rows=24
+  kind=7 state=0 component=0 private=0 transfer=0 rows=0-0 bytes=5242880 same
+  kind=4 state=0 component=0 private=0 transfer=9 rows=0-0 bytes=0 same
+  kind=7 state=0 component=0 private=0 transfer=1 rows=0-0 bytes=5242880 same
+  kind=4 state=0 component=0 private=0 transfer=9 rows=0-0 bytes=0 same
+  kind=7 state=0 component=0 private=0 transfer=2 rows=0-0 bytes=5242880 same
+  kind=4 state=0 component=0 private=0 transfer=9 rows=0-0 bytes=0 same
+  command kind=1 sequence=7 max=4 cache=1/2 client=probe tokens=10,11,12, context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none
+  command kind=1 sequence=8 max=4 cache=1/2 client=probe tokens=10,11,12, context=4[0:01 2:02ff] eos=0 constrained=1 sampling=0.8,40,0.9,0.05,2,7,1.1,32,0.2,-0.3,0 source={"type":"json_object"},1,0,0,1,2 tool=lookup|Look up.|{"a":1}|{"b":2} tool=empty||| budget=4096,1
+  command kind=2 sequence=7 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none op=12 index=1 state=3 token=0 offset=0 count=0 prompt=0 digest=0 rng=0 pending=-1 component=0 private=0 rows=0-0 key=0/0 drafts=0/0 plan=0/0/0
+  command kind=2 sequence=7 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none op=2 index=2 state=1 token=0 offset=512 count=512 prompt=2054 digest=0 rng=0 pending=-1 component=0 private=0 rows=0-0 key=0/0 drafts=0/0 plan=1024/3078/257
+  command kind=2 sequence=7 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none op=3 index=3 state=0 token=248068 offset=0 count=0 prompt=0 digest=0 rng=0 pending=-1 component=0 private=0 rows=0-0 key=0/0 drafts=0/0 plan=0/0/0
+  command kind=2 sequence=7 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none op=4 index=4 state=0 token=0 offset=0 count=8 prompt=0 digest=0 rng=81985529216486895 pending=248067 component=0 private=0 rows=0-0 key=0/0 drafts=0/5 plan=0/0/0
+  command kind=2 sequence=0 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none op=11 index=5 state=0 token=0 offset=0 count=0 prompt=0 digest=0 rng=0 pending=-1 component=0 private=0 rows=0-0 key=0/0 drafts=0/0 plan=0/0/0 member=7,2,9,0,0,-1,0 member=8,0,11,0,0,-1,0
+  command kind=2 sequence=0 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none op=15 index=6 state=0 token=0 offset=0 count=0 prompt=0 digest=0 rng=0 pending=-1 component=0 private=0 rows=0-0 key=0/0 drafts=4/0 plan=0/0/0 member=7,2,0,8,5,3,0 member=8,0,0,1,0,-1,0
+  command kind=2 sequence=0 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none op=16 index=7 state=3 token=0 offset=0 count=0 prompt=0 digest=0 rng=0 pending=-1 component=0 private=0 rows=0-0 key=0/0 drafts=0/0 plan=0/0/0 position=1:2048 position=2:0
+  command kind=2 sequence=0 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none op=20 index=8 state=2 token=0 offset=0 count=0 prompt=0 digest=0 rng=0 pending=-1 component=3 private=0 rows=256-384 key=81985529216486895/64 drafts=0/0 plan=0/0/0
+  command kind=2 sequence=0 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none op=19 index=9 state=3 token=0 offset=0 count=0 prompt=0 digest=0 rng=0 pending=-1 component=2 private=1 rows=16-32 key=77/0 drafts=0/0 plan=0/0/0
+  command kind=2 sequence=0 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none op=18 index=10 state=3 token=0 offset=0 count=0 prompt=0 digest=0 rng=0 pending=-1 component=0 private=0 rows=2048-0 key=0/0 drafts=0/0 plan=0/0/0
+  command kind=2 sequence=0 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none op=1 index=11 state=0 token=0 offset=0 count=0 prompt=0 digest=0 rng=0 pending=-1 component=0 private=0 rows=0-0 key=0/0 drafts=0/0 plan=0/0/0
+  command kind=2 sequence=7 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none op=5 index=12 state=0 token=0 offset=0 count=3 prompt=0 digest=18446744073709551615 rng=0 pending=-1 component=0 private=0 rows=0-0 key=0/0 drafts=0/0 plan=0/0/0
+  command kind=3 sequence=0 max=0 cache=0/0 client= tokens= context=0[] eos=1 constrained=0 sampling=0,0,1,0,0,-1,1,64,0,0,none
+  end: TP peer closed the connection
+  exit 0
+rank 1 gets SIGKILL
+  control: error: TP peer closed the connection
+  bulk: error: TP peer closed the connection
+rank 1 gets SIGTERM
+  control: error: TP peer closed the connection
+  bulk: error: TP peer closed the connection
+rank 1 gets SIGSTOP
+  control send: error: TP send timed out: the peer stopped reading (TP control channel closed)
+  control: error: TP peer closed the connection
+  bulk: error: TP peer closed the connection
+a receive with signals: ok
+=== addresses ===
+'host:1' is host 1
+'host:65535' is host 65535
+'host:65536' refused unset 9
+'host:0' refused unset 9
+'host:' refused unset 9
+':80' refused unset 9
+'host' refused unset 9
+'' refused unset 9
+'[::1]:80' is ::1 80
+'[]:80' refused unset 9
+'::1:80' is ::1 80
+'[::1]' refused unset 9
+'host:8 0' refused unset 9
+'host:+80' refused unset 9
+'host:-1' refused unset 9
+'a:b:80' is a:b 80
+'host:00080' is host 80
+'host:99999999999999999999' refused unset 9
+'[host:80' is [host 80
+']:80' is ] 80
+=== transport decisions ===
+nothing and nothing
+  none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: no devices)' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: no devices)'
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: no devices)'
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: no devices)'
+nothing and no verbs
+  none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: no devices); rank 1 lists no RDMA devices: libibverbs is not installed' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: no devices); rank 1 lists no RDMA devices: libibverbs is not installed'
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: no devices); rank 1 lists no RDMA devices: libibverbs is not installed'
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: no devices); rank 1 lists no RDMA devices: libibverbs is not installed'
+nothing and one device
+  none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: a (no node_desc, active))' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: a (no node_desc, active))'
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: a (no node_desc, active))'
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: a (no node_desc, active))'
+nothing and a named device
+  none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: a (no node_desc, active))' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: a (no node_desc, active))'
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: a (no node_desc, active))'
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: a (no node_desc, active))'
+nothing and a missing device
+  none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 1; pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: a (no node_desc, active))' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 1; pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: a (no node_desc, active))'
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 1; pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: a (no node_desc, active))'
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 1; pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: a (no node_desc, active))'
+nothing and a device that is down
+  none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: a (no node_desc, down))' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: a (no node_desc, down))'
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: a (no node_desc, down))'
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: a (no node_desc, down))'
+no verbs and nothing
+  none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: no devices); rank 0 lists no RDMA devices: libibverbs is not installed' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: no devices); rank 0 lists no RDMA devices: libibverbs is not installed'
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: no devices); rank 0 lists no RDMA devices: libibverbs is not installed'
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: no devices); rank 0 lists no RDMA devices: libibverbs is not installed'
+no verbs and no verbs
+  none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: no devices); rank 0 lists no RDMA devices: libibverbs is not installed; rank 1 lists no RDMA devices: libibverbs is not installed' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: no devices); rank 0 lists no RDMA devices: libibverbs is not installed; rank 1 lists no RDMA devices: libibverbs is not installed'
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: no devices); rank 0 lists no RDMA devices: libibverbs is not installed; rank 1 lists no RDMA devices: libibverbs is not installed'
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: no devices); rank 0 lists no RDMA devices: libibverbs is not installed; rank 1 lists no RDMA devices: libibverbs is not installed'
+no verbs and one device
+  none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: a (no node_desc, active)); rank 0 lists no RDMA devices: libibverbs is not installed' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: a (no node_desc, active)); rank 0 lists no RDMA devices: libibverbs is not installed'
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: a (no node_desc, active)); rank 0 lists no RDMA devices: libibverbs is not installed'
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: a (no node_desc, active)); rank 0 lists no RDMA devices: libibverbs is not installed'
+no verbs and a named device
+  none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: a (no node_desc, active)); rank 0 lists no RDMA devices: libibverbs is not installed' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: a (no node_desc, active)); rank 0 lists no RDMA devices: libibverbs is not installed'
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: a (no node_desc, active)); rank 0 lists no RDMA devices: libibverbs is not installed'
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: a (no node_desc, active)); rank 0 lists no RDMA devices: libibverbs is not installed'
+no verbs and a missing device
+  none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 1; pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: a (no node_desc, active)); rank 0 lists no RDMA devices: libibverbs is not installed' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 1; pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: a (no node_desc, active)); rank 0 lists no RDMA devices: libibverbs is not installed'
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 1; pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: a (no node_desc, active)); rank 0 lists no RDMA devices: libibverbs is not installed'
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 1; pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: a (no node_desc, active)); rank 0 lists no RDMA devices: libibverbs is not installed'
+no verbs and a device that is down
+  none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: a (no node_desc, down)); rank 0 lists no RDMA devices: libibverbs is not installed' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: a (no node_desc, down)); rank 0 lists no RDMA devices: libibverbs is not installed'
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: a (no node_desc, down)); rank 0 lists no RDMA devices: libibverbs is not installed'
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: no devices; rank 1: a (no node_desc, down)); rank 0 lists no RDMA devices: libibverbs is not installed'
+one device and nothing
+  none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: no devices)' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: no devices)'
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: no devices)'
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: no devices)'
+one device and no verbs
+  none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: no devices); rank 1 lists no RDMA devices: libibverbs is not installed' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: no devices); rank 1 lists no RDMA devices: libibverbs is not installed'
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: no devices); rank 1 lists no RDMA devices: libibverbs is not installed'
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: no devices); rank 1 lists no RDMA devices: libibverbs is not installed'
+one device and one device
+  none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, active))' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, active))'
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, active))'
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, active))'
+one device and a named device
+  none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, active))' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, active))'
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, active))'
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, active))'
+one device and a missing device
+  none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 1; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, active))' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 1; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, active))'
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 1; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, active))'
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 1; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, active))'
+one device and a device that is down
+  none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, down))' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, down))'
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, down))'
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, down))'
+a named device and nothing
+  none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: no devices)' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: no devices)'
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: no devices)'
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: no devices)'
+a named device and no verbs
+  none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: no devices); rank 1 lists no RDMA devices: libibverbs is not installed' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: no devices); rank 1 lists no RDMA devices: libibverbs is not installed'
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: no devices); rank 1 lists no RDMA devices: libibverbs is not installed'
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: no devices); rank 1 lists no RDMA devices: libibverbs is not installed'
+a named device and one device
+  none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, active))' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, active))'
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, active))'
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, active))'
+a named device and a named device
+  none/none: rdma devices=a,a cable=0 reason='' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: rdma devices=a,a cable=0 reason='' error=''
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: rdma devices=a,a cable=0 reason='' error=''
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: rdma devices=a,a cable=0 reason='' error=''
+a named device and a missing device
+  none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 1; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, active))' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 1; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, active))'
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 1; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, active))'
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 1; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, active))'
+a named device and a device that is down
+  none/none: rdma devices=a,a cable=0 reason='' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: rdma devices=a,a cable=0 reason='' error=''
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: rdma devices=a,a cable=0 reason='' error=''
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: rdma devices=a,a cable=0 reason='' error=''
+a missing device and nothing
+  none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 0; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: no devices)' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 0; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: no devices)'
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 0; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: no devices)'
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 0; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: no devices)'
+a missing device and no verbs
+  none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 0; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: no devices); rank 1 lists no RDMA devices: libibverbs is not installed' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 0; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: no devices); rank 1 lists no RDMA devices: libibverbs is not installed'
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 0; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: no devices); rank 1 lists no RDMA devices: libibverbs is not installed'
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 0; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: no devices); rank 1 lists no RDMA devices: libibverbs is not installed'
+a missing device and one device
+  none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 0; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, active))' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 0; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, active))'
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 0; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, active))'
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 0; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, active))'
+a missing device and a named device
+  none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 0; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, active))' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 0; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, active))'
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 0; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, active))'
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 0; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, active))'
+a missing device and a missing device
+  none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 0; --tp-rdma-device b is not on rank 1; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, active))' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 0; --tp-rdma-device b is not on rank 1; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, active))'
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 0; --tp-rdma-device b is not on rank 1; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, active))'
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 0; --tp-rdma-device b is not on rank 1; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, active))'
+a missing device and a device that is down
+  none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 0; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, down))' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 0; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, down))'
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 0; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, down))'
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 0; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, active); rank 1: a (no node_desc, down))'
+a device that is down and nothing
+  none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, down); rank 1: no devices)' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, down); rank 1: no devices)'
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, down); rank 1: no devices)'
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, down); rank 1: no devices)'
+a device that is down and no verbs
+  none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, down); rank 1: no devices); rank 1 lists no RDMA devices: libibverbs is not installed' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, down); rank 1: no devices); rank 1 lists no RDMA devices: libibverbs is not installed'
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, down); rank 1: no devices); rank 1 lists no RDMA devices: libibverbs is not installed'
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, down); rank 1: no devices); rank 1 lists no RDMA devices: libibverbs is not installed'
+a device that is down and one device
+  none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, down); rank 1: a (no node_desc, active))' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, down); rank 1: a (no node_desc, active))'
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, down); rank 1: a (no node_desc, active))'
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, down); rank 1: a (no node_desc, active))'
+a device that is down and a named device
+  none/none: rdma devices=a,a cable=0 reason='' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: rdma devices=a,a cable=0 reason='' error=''
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: rdma devices=a,a cable=0 reason='' error=''
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: rdma devices=a,a cable=0 reason='' error=''
+a device that is down and a missing device
+  none/none: tcp devices=, cable=0 reason='no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 1; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, down); rank 1: a (no node_desc, active))' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 1; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, down); rank 1: a (no node_desc, active))'
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 1; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, down); rank 1: a (no node_desc, active))'
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: tcp devices=, cable=0 reason='' error='--tp-transport rdma found no RDMA device pair: no RDMA device pair shares a cable with both ports active (node_desc "tbv l=... r=..."); --tp-rdma-device b is not on rank 1; pass each rank its device with --tp-rdma-device (rank 0: a (no node_desc, down); rank 1: a (no node_desc, active))'
+a device that is down and a device that is down
+  none/none: rdma devices=a,a cable=0 reason='' error=''
+  none/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  none/rdma: rdma devices=a,a cable=0 reason='' error=''
+  tcp/none: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/tcp: tcp devices=, cable=0 reason='--tp-transport tcp' error=''
+  tcp/rdma: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out'
+  rdma/none: rdma devices=a,a cable=0 reason='' error=''
+  rdma/tcp: tcp devices=, cable=0 reason='' error='TP rank 0 was given --tp-transport rdma, rank 1 tcp: give both ranks the same one, or leave it out'
+  rdma/rdma: rdma devices=a,a cable=0 reason='' error=''
+=== pairing three connections ===
+rank 2: error: --tp-rank must be below --tp-world-size
+rank 0 at '': error: --tp-bind needs ADDR:PORT, with PORT below 65534
+rank 0 at '127.0.0.1': error: --tp-bind needs ADDR:PORT, with PORT below 65534
+rank 0 at '127.0.0.1:<port>': error: --tp-bind needs ADDR:PORT, with PORT below 65534
+rank 1 at '': error: --tp-peer needs HOST:PORT, with PORT below 65534
+rank 1 at '127.0.0.1': error: --tp-peer needs HOST:PORT, with PORT below 65534
+rank 1 at '127.0.0.1:<port>': error: --tp-peer needs HOST:PORT, with PORT below 65534
+port 0 in use: error: TP listen on port <port> failed: cannot listen on 127.0.0.1:<port>: bind/listen: <EADDRINUSE>
+  the first port again: ok
+port 1 in use: error: TP listen on port <port> failed: cannot listen on 127.0.0.1:<port>: bind/listen: <EADDRINUSE>
+  the first port again: ok
+port 2 in use: error: TP listen on port <port> failed: cannot listen on 127.0.0.1:<port>: bind/listen: <EADDRINUSE>
+  the first port again: ok
+both ranks
+  log: [INFO] [tp] event=tp_pair_waiting bind=127.0.0.1:<port>
+  log: [INFO] [tp] event=tp_paired rank=0 transport=tcp reason="--tp-transport tcp"
+  log: [INFO] [tp] event=tp_paired rank=1 transport=tcp reason="--tp-transport tcp"
+  rank 0 of 2 transport tcp pair 720000 ms, load 3600000 ms, runner 0/2, watch socket, lock unset
+  rank 1 of 2 transport tcp pair 720000 ms, load 3600000 ms, runner 1/2, watch socket, lock unset
+  bootstrap: rank 0 ok 1[0:04], rank 1 ok 3[0:010203]
+  bootstrap: rank 0 ok 3[0:05 2:06], rank 1 ok 0[]
+  rank 1 left: error: TP peer closed the connection 0[]
+rank 0, a peer that leaves
+  log: [INFO] [tp] event=tp_pair_waiting bind=127.0.0.1:<port>
+  rank 1 saw end after 0 bytes
+  error: TP control channel: TP receive: <ECONNRESET>
+rank 0, a peer that closes
+  log: [INFO] [tp] event=tp_pair_waiting bind=127.0.0.1:<port>
+  rank 1 saw end after 0 bytes
+  error: TP control channel: TP peer closed the connection
+rank 0, an offer cut short
+  log: [INFO] [tp] event=tp_pair_waiting bind=127.0.0.1:<port>
+  rank 1 saw end after 0 bytes
+  error: TP control channel: unexpected TP transport frame
+rank 0, another frame kind
+  log: [INFO] [tp] event=tp_pair_waiting bind=127.0.0.1:<port>
+  rank 1 saw end after 0 bytes
+  error: TP control channel: unexpected TP transport frame
+rank 0, another magic
+  log: [INFO] [tp] event=tp_pair_waiting bind=127.0.0.1:<port>
+  rank 1 saw end after 0 bytes
+  error: TP control channel: unexpected TP transport frame
+rank 0, an unknown transport
+  log: [INFO] [tp] event=tp_pair_waiting bind=127.0.0.1:<port>
+  rank 1 saw end after 0 bytes
+  error: TP control channel: TP rank 1 sent an invalid transport offer
+rank 0, too many devices
+  log: [INFO] [tp] event=tp_pair_waiting bind=127.0.0.1:<port>
+  rank 1 saw end after 0 bytes
+  error: TP control channel: TP rank 1 sent an invalid transport offer
+rank 0, an offer of rdma
+  log: [INFO] [tp] event=tp_pair_waiting bind=127.0.0.1:<port>
+  rank 1 saw kind=4 sequence=0 payload=704[0:01 40:9002 48:4754504401 56:01 192:54502072616e6b20302077617320676976656e202d2d74702d7472616e73706f7274207463702c2072616e6b20312072646d613a206769766520626f74682072616e6b73207468652073616d65206f6e652c206f72206c65617665206974206f7574]
+  error: TP control channel: TP rank 0 was given --tp-transport tcp, rank 1 rdma: give both ranks the same one, or leave it out
+rank 0, a configuration instead
+  log: [INFO] [tp] event=tp_pair_waiting bind=127.0.0.1:<port>
+  rank 1 saw end after 0 bytes
+  error: TP control channel: TP frame is not of the kind expected here
+rank 1, a peer that leaves
+  rank 0 saw kind=4 sequence=0 payload=2816[0:01 40:d00a 48:4754504f01 64:615f6e616d65645f646576696365]
+  error: TP control channel: TP peer closed the connection
+rank 1, a refusal
+  rank 0 saw kind=4 sequence=0 payload=2816[0:01 40:d00a 48:4754504f01 64:615f6e616d65645f646576696365]
+  error: TP control channel: rank 0 says no
+rank 1, a refusal of full length
+  rank 0 saw kind=4 sequence=0 payload=2816[0:01 40:d00a 48:4754504f01 64:615f6e616d65645f646576696365]
+  error: TP control channel: zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz
+rank 1, a decision without a transport
+  rank 0 saw kind=4 sequence=0 payload=2816[0:01 40:d00a 48:4754504f01 64:615f6e616d65645f646576696365]
+  error: TP control channel: TP rank 0 sent an invalid transport decision
+rank 1, an unknown transport
+  rank 0 saw kind=4 sequence=0 payload=2816[0:01 40:d00a 48:4754504f01 64:615f6e616d65645f646576696365]
+  error: TP control channel: TP rank 0 sent an invalid transport decision
+rank 1, an unknown failure
+  rank 0 saw kind=4 sequence=0 payload=2816[0:01 40:d00a 48:4754504f01 64:615f6e616d65645f646576696365]
+  error: TP control channel: TP rank 0 sent an invalid transport decision
+rank 1, the other transport
+  rank 0 saw kind=4 sequence=0 payload=2816[0:01 40:d00a 48:4754504f01 64:615f6e616d65645f646576696365]
+  error: TP control channel: TP rank 0 chose --tp-transport rdma, this rank was given tcp
+rank 1, an offer instead
+  rank 0 saw kind=4 sequence=0 payload=2816[0:01 40:d00a 48:4754504f01 64:615f6e616d65645f646576696365]
+  error: TP control channel: unexpected TP transport frame
+rank 0, a stranger on each later port
+  log: [INFO] [tp] event=tp_pair_waiting bind=127.0.0.1:<port>
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP peer connected to the bulk port from its control channel"
+  log: [WARN] [tp] event=tp_pairing_refused reason="TP pairing: TP peer connected to the bulk port from its control channel"
+  log: [INFO] [tp] event=tp_paired rank=0 transport=tcp reason="--tp-transport tcp"
+  ok
