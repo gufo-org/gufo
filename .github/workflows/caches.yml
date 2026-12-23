@@ -72,11 +72,14 @@ jobs:
       MAX_DELETES: '100'
       RETRY_SECONDS: '240'
     steps:
-      # Only the cache scripts: under pull_request_target these are the base
-      # branch's copies, never the pull request's.
+      # Only the cache scripts. Outside a pull request's own runs these are
+      # main's current copies: a run of main that started before a cache was
+      # added or renamed must not delete the new one as unknown. Under
+      # pull_request_target they are never the pull request's.
       - name: Check out the prune script
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event_name != 'pull_request' && 'refs/heads/main' || '' }}
           persist-credentials: false
           sparse-checkout: |
             tools/ci/prune_caches.py
