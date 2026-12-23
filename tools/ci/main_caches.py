@@ -5,7 +5,7 @@ Past the repository's 10 GB, GitHub evicts the least recently used entries,
 whatever branch they belong to, and it offers no way to pin one. main's caches
 therefore survive only while the total stays below the limit:
 
-  2 x the caps of main's caches + other refs' cap + the Nix actions < LIMIT
+  2 x the caps of main's caches (IRON once) + other refs' cap + the Nix actions < LIMIT
 
 prune_caches.CAPS holds the caps. The sum is constant, so main can always
 refresh its caches: a refusal lasts only until the next prune.
@@ -41,6 +41,9 @@ OTHERS_CAP = GB // 2
 # their saves shows; the budget's slack covers 20 of these.
 OTHERS_ENTRY = 25 * 10**6
 COPIES = 2
+# IRON's key is its pins, so main saves it only when they change. Its second
+# copy is not reserved: room() asks for that space when the time comes.
+SINGLE = ("gufo-iron-windows-v1-",)
 
 
 @dataclass(frozen=True)
@@ -87,15 +90,17 @@ def copies(entries: list[dict]) -> dict[str, int]:
 
 def committed(entries: list[dict]) -> int:
     """The total once main has saved every copy it is still allowed."""
-    return size(entries) + sum(max(0, COPIES - n) * prune_caches.CAPS[family]
+    return size(entries) + sum(max(0, (1 if family in SINGLE else COPIES) - n) * prune_caches.CAPS[family]
                                for family, n in copies(entries).items())
 
 
 def room(entries: list[dict], ref: str, saving: tuple[str, ...] = ()) -> bool:
-    if committed(entries) > LIMIT:
+    held = copies(entries)
+    unreserved = sum(prune_caches.CAPS[f] for f in saving if f in SINGLE and held[f]) if ref == MAIN else 0
+    if committed(entries) + unreserved > LIMIT:
         return False
     if ref == MAIN:
-        return all(copies(entries)[family] < COPIES for family in saving)
+        return all(held[family] < COPIES for family in saving)
     return size([e for e in entries if e["ref"] != MAIN]) + OTHERS_ENTRY <= OTHERS_CAP
 
 

@@ -63,6 +63,7 @@ def call(command, stub, **env):
 
 class RoomTest(unittest.TestCase):
     def test_the_budget_holds_two_copies_of_everything(self):
+        """Also of IRON, whose second copy committed() leaves out."""
         nix_actions = 200 * MB
         self.assertEqual(set(main_caches.FAMILIES), set(prune_caches.CAPS))
         self.assertLessEqual(2 * sum(prune_caches.CAPS.values()) + main_caches.OTHERS_CAP + nix_actions
@@ -76,6 +77,17 @@ class RoomTest(unittest.TestCase):
             second = dict(next(e for e in full if e["key"].startswith(family)))
             self.assertFalse(main_caches.room(full + [second], main_caches.MAIN, (family,)))
             self.assertTrue(main_caches.room(full + [second], main_caches.MAIN))
+
+    def test_new_iron_pins_find_room_beside_the_old_copy(self):
+        iron = "gufo-iron-windows-v1-"
+        # Two copies of everything else, each at its cap.
+        entries = [dict(e, size_in_bytes=prune_caches.CAPS[f]) for e, f in zip(main_set(), main_caches.FAMILIES)
+                   for _ in range(1 if f == iron else 2)]
+        entries += [entry(PR, "gufo-x", main_caches.OTHERS_CAP // MB), entry(main_caches.MAIN, "nix", 200)]
+        self.assertTrue(main_caches.room(entries, main_caches.MAIN, (iron,)))
+        entries.append(entry(main_caches.MAIN, "gufo-unknown", 400))
+        self.assertTrue(main_caches.room(entries, main_caches.MAIN))
+        self.assertFalse(main_caches.room(entries, main_caches.MAIN, (iron,)))
 
     def test_other_refs_share_one_cap(self):
         cap, largest = main_caches.OTHERS_CAP // MB, main_caches.OTHERS_ENTRY // MB
@@ -161,11 +173,11 @@ class ReportTest(unittest.TestCase):
 
 
     def test_no_room_and_oversized_entries_are_reported(self):
-        big = [e if not e["key"].startswith("gufo-rust") else dict(e, size_in_bytes=600 * MB) for e in main_set()]
+        big = [e if not e["key"].startswith("gufo-rust") else dict(e, size_in_bytes=700 * MB) for e in main_set()]
         code, out = call("report", StubGh(big + [entry(main_caches.MAIN, "gufo-unknown", 6000)]), MODE="schedule")
         self.assertEqual(code, 1)
         self.assertIn("main has no room to save", out)
-        self.assertIn("above its cap of 500 MB", out)
+        self.assertIn("above its cap of 650 MB", out)
 
 
 class BurstTest(unittest.TestCase):
@@ -193,7 +205,7 @@ class BurstTest(unittest.TestCase):
         # At worst every other run waits for the prune of a superseded copy.
         self.assertLessEqual(store.refused, store.saved)
         checked = main_caches.newest(store.entries)["gufo-checked-ccache-v1-"]
-        self.assertEqual(checked["size_in_bytes"], prune_caches.CAPS["gufo-checked-ccache-v1-"] * 95 // 100)
+        self.assertEqual(checked["size_in_bytes"], prune_caches.CAPS["gufo-checked-ccache-v1-"] * 95 // 10**8 * MB)
         self.assertLess(store.now - min(store.last_save[f] for w in cache_simulation.MAIN_SAVES.values() for f in w),
                         timedelta(minutes=35))
 
