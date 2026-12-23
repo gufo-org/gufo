@@ -13,6 +13,7 @@ mod health;
 mod host;
 mod json;
 mod llama;
+mod memory;
 mod models;
 mod reply;
 mod rerank;

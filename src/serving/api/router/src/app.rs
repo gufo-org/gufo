@@ -197,9 +197,13 @@ fn answer(
         Err(Raised(message)) => {
             let message = if message.is_empty() { b"generation failed".to_vec() } else { message };
             let mut line = format!("request={id} event=server_exception reason=").into_bytes();
-            line.extend_from_slice(&message);
+            if line.try_reserve_exact(message.len()).is_ok() {
+                line.extend_from_slice(&message);
+            }
             host.log(GUFO_API_LOG_ERROR, "http", &line);
-            let answer = Answer::error(500, &message, "internal_error", "server_exception");
+            let (kind, code) = ("internal_error", "server_exception");
+            let answer = Answer::error_from(500, &message, kind, code)
+                .unwrap_or_else(|Raised(text)| Answer::error(500, &text, kind, code));
             log_request(500, b"error_code=server_exception", "failed", GUFO_API_LOG_INFO);
             send(responder, answer);
         }

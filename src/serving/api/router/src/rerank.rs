@@ -8,31 +8,14 @@
 use crate::app::Call;
 use crate::host::{Host, Raised};
 use crate::json::Json;
+use crate::memory::no_memory;
 use crate::reply::Answer;
-use crate::rerank_request::{Input, Request, parse, read, text_of};
-use crate::service::{Inputs, Model, Refusal, Refused, no_memory};
+use crate::rerank_request::{Input, Request, Stop, parse, read, texts_of};
+use crate::service::{Inputs, Model, Refusal, Refused};
 use gufo_json::{Numbers, Value};
 use std::cmp::Ordering;
 
 const SCHEMA: &[u8] = b"gufo.rerank-api.v1";
-
-/// Why a request ends before its scores.
-enum Stop {
-    Refused(Box<Answer>),
-    Raised(Raised),
-}
-
-impl From<Box<Answer>> for Stop {
-    fn from(answer: Box<Answer>) -> Self {
-        Self::Refused(answer)
-    }
-}
-
-impl From<Raised> for Stop {
-    fn from(raised: Raised) -> Self {
-        Self::Raised(raised)
-    }
-}
 
 fn add(inputs: &mut Inputs<'_>, input: &Input<'_>) -> Result<(), Raised> {
     inputs.add_input()?;
@@ -40,13 +23,15 @@ fn add(inputs: &mut Inputs<'_>, input: &Input<'_>) -> Result<(), Raised> {
 }
 
 /// The error of a status other than success.
-fn refusal(refused: &Refused, documents: usize) -> Answer {
-    let or = |fallback: &str| match refused.message.as_slice() {
-        [] => fallback.as_bytes().to_vec(),
-        message => message.to_vec(),
+fn refusal(refused: &Refused, documents: usize) -> Result<Answer, Raised> {
+    let or = |fallback: &'static [u8]| match refused.message.as_slice() {
+        [] => fallback,
+        message => message,
     };
     match refused.why {
-        Refusal::Cancelled => Answer::service_error(499, b"rerank request cancelled", "cancelled"),
+        Refusal::Cancelled => {
+            Ok(Answer::service_error(499, b"rerank request cancelled", "cancelled"))
+        }
         Refusal::TooLong => {
             let which = if refused.failed_index < documents {
                 format!("document at index {}", refused.failed_index)
@@ -54,18 +39,18 @@ fn refusal(refused: &Refused, documents: usize) -> Answer {
                 "a document".to_string()
             };
             let text = format!("{which} exceeds the model's context window");
-            Answer::service_error(400, text.as_bytes(), "context_length_exceeded")
+            Ok(Answer::service_error(400, text.as_bytes(), "context_length_exceeded"))
         }
         Refusal::Invalid | Refusal::InvalidAudio | Refusal::InvalidVideo => {
-            Answer::service_error(400, &or("invalid rerank input"), "invalid_input")
+            Answer::service_error_from(400, or(b"invalid rerank input"), "invalid_input")
         }
         Refusal::Unsupported => {
-            Answer::service_error(400, &or("unsupported rerank input"), "unsupported_input")
+            Answer::service_error_from(400, or(b"unsupported rerank input"), "unsupported_input")
         }
         Refusal::DeviceLost => {
-            Answer::service_error(503, b"GPU device lost; restart the server", "device_lost")
+            Ok(Answer::service_error(503, b"GPU device lost; restart the server", "device_lost"))
         }
-        Refusal::Failed => Answer::service_error(500, &or("rerank failed"), "rerank_failed"),
+        Refusal::Failed => Answer::service_error_from(500, or(b"rerank failed"), "rerank_failed"),
     }
 }
 
@@ -90,6 +75,8 @@ fn results(
     scores: &[f32],
     order: &[usize],
 ) -> Result<(), Raised> {
+    // `{"index":1234,"relevance_score":-0.12345678},` and a little more.
+    json.reserve(order.len() * 48);
     let mut done = Ok(());
     json.array(|list| {
         for &index in order {
@@ -98,7 +85,7 @@ fn results(
                 entry.key(if request.tei { "score" } else { "relevance_score" });
                 entry.float(scores[index]);
                 if request.return_text {
-                    entry.key("text").string(text_of(&request.documents[index]).as_bytes());
+                    entry.key("text").strings(texts_of(&request.documents[index]));
                 }
                 if request.return_documents && done.is_ok() {
                     done = sent_document(entry, &request.sent[index]);
@@ -121,7 +108,7 @@ fn score(model: Model<'_>, call: &Call<'_>) -> Result<Answer, Stop> {
     let ran = model.rerank(&mut inputs, request.instruction, request.truncate, call.cancel)?;
     let scored = match ran {
         Ok(scored) => scored,
-        Err(refused) => return Ok(refusal(&refused, documents)),
+        Err(refused) => return Ok(refusal(&refused, documents)?),
     };
     let scores = scored.values().next().unwrap_or_default();
     if scores.len() < documents {
@@ -129,9 +116,13 @@ fn score(model: Model<'_>, call: &Call<'_>) -> Result<Answer, Stop> {
     }
     let tokens: usize = scored.token_counts.iter().sum();
     // Highest score first; equal scores keep their input order.
-    let mut order: Vec<usize> = (0..documents).collect();
-    order.sort_by(|&left, &right| {
-        scores[right].partial_cmp(&scores[left]).unwrap_or(Ordering::Equal)
+    let mut order = Vec::new();
+    order.try_reserve_exact(documents).map_err(|_| no_memory())?;
+    order.extend(0..documents);
+    // Sorts in place; the service has refused scores that are not finite.
+    order.sort_unstable_by(|&left, &right| {
+        let by_score = scores[right].partial_cmp(&scores[left]).unwrap_or(Ordering::Equal);
+        by_score.then(left.cmp(&right))
     });
     order.truncate(request.top_n);
 
@@ -148,7 +139,7 @@ fn score(model: Model<'_>, call: &Call<'_>) -> Result<Answer, Stop> {
         results(&mut body, &request, scores, &order)?;
         body.close();
     }
-    let mut answer = Answer::ok(body.into_bytes());
+    let mut answer = Answer::ok(body.into_bytes()?);
     answer.headers = vec![
         ("Content-Type", b"application/json".to_vec()),
         ("X-Gufo-Schema", SCHEMA.to_vec()),

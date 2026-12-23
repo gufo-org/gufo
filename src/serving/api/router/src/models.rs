@@ -54,5 +54,6 @@ pub fn models(host: &Host, _request: &Call<'_>) -> Result<Answer, Raised> {
             outcome = host.models(|model| entry(list, model, created));
         });
     });
-    outcome.map(|_| Answer::ok(body.into_bytes()))
+    outcome?;
+    Ok(Answer::ok(body.into_bytes()?))
 }

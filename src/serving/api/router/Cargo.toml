@@ -24,4 +24,5 @@ http-body-util = { version = "=0.1.3", default-features = false }
 tower-service = { version = "=0.3.3", default-features = false }
 
 [dev-dependencies]
+gufo-ffi = { path = "../../../platform/ffi", features = ["testing"] }
 gufo-serve-host = { path = "../../launch/serve_host" }

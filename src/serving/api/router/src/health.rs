@@ -29,10 +29,14 @@ pub fn answer(host: &Host) -> Answer {
     if host.device_lost() {
         return Answer::device_lost(host.device_lost_message());
     }
-    Answer::ok(json::object(|body| {
-        body.key("status").string(b"ok");
-        job_counts(host, body);
-    }))
+    // A few counts: without memory for them, the status alone answers a poll.
+    Answer::ok(
+        json::object(|body| {
+            body.key("status").string(b"ok");
+            job_counts(host, body);
+        })
+        .unwrap_or_default(),
+    )
 }
 
 pub fn health(host: &Host, _request: &Call<'_>) -> Result<Answer, Raised> {
@@ -50,7 +54,7 @@ pub fn ready(host: &Host, _request: &Call<'_>) -> Result<Answer, Raised> {
         body.key("status").string(b"ready");
         body.key("model").string(&model);
         job_counts(host, body);
-    })))
+    })?))
 }
 
 pub fn metrics(host: &Host, _request: &Call<'_>) -> Result<Answer, Raised> {

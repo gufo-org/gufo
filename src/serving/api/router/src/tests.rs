@@ -3,8 +3,8 @@
 
 use crate::app::{Api, Call, answer_call};
 use crate::ffi::{
-    GUFO_API_RUN_OK, GufoApiCancel, GufoApiDecisionRunner, GufoApiFloats, GufoApiHost,
-    GufoApiInputs, GufoApiJobs, GufoApiModelFn, GufoApiModelRunner, GufoApiReport,
+    GUFO_API_RUN_INVALID, GUFO_API_RUN_OK, GufoApiCancel, GufoApiDecisionRunner, GufoApiFloats,
+    GufoApiHost, GufoApiInputs, GufoApiJobs, GufoApiModelFn, GufoApiModelRunner, GufoApiReport,
     GufoApiRequestLog,
 };
 use crate::host::{Host, Raised, view};
@@ -12,6 +12,7 @@ use crate::reply::Answer;
 use bytes::Bytes;
 use gufo_embed::{Capability, GufoEmbedService, Prompts, Service};
 use gufo_embedding_request::GufoEmbeddingOptions;
+use gufo_ffi::testing::{OneRefusal, refuse_nth};
 use gufo_http_server::{
     GufoHttpBytesSink, GufoHttpRequestView, GufoHttpResponder, GufoHttpServer,
     GufoHttpServerConfig, GufoHttpSliceView, gufo_http_server_port, gufo_http_server_run,
@@ -305,6 +306,10 @@ fn refused_requests_reach_no_handler() {
     for path in ROUTES {
         let large = format!("POST {path} HTTP/1.1\r\nHost: t\r\nContent-Length: 1025\r\n\r\n");
         assert_eq!(status(server.send(&large)), 413, "{path}");
+        // The unread body cannot be told from a next request.
+        let kept = large.replace("Host: t", "Host: t\r\nConnection: keep-alive");
+        let reply = read(server.send(&kept)).to_lowercase();
+        assert!(reply.contains("\r\nconnection: close\r\n"), "{path}: {reply}");
         let fields = "X-A: 1\r\n".repeat(101);
         let many = format!("GET {path} HTTP/1.1\r\nHost: t\r\n{fields}\r\n");
         assert_eq!(status(server.send(&many)), 431, "{path}");
@@ -534,4 +539,190 @@ fn a_failed_runner_keeps_its_message_and_counts() {
     }
     let metrics = service.service().render_metrics();
     assert!(metrics.contains("requests_total{status=\"error\"} 1"), "{metrics}");
+}
+
+#[global_allocator]
+static ALLOCATOR: OneRefusal = OneRefusal;
+
+const MANY: usize = 600;
+static MANY_VALUES: [f32; MANY] = [0.123_456_78; MANY];
+static MANY_TOKENS: [usize; MANY] = [1; MANY];
+static LONG_TEXT: [u8; 20_000] = [b'x'; 20_000];
+struct Shared<T>(T);
+// SAFETY: the pointers are to constants.
+#[allow(unsafe_code)]
+unsafe impl<T> Sync for Shared<T> {}
+static MANY_VECTORS: Shared<[GufoApiFloats; MANY]> =
+    Shared([GufoApiFloats { data: MANY_VALUES.as_ptr(), len: 160 }; MANY]);
+static SCORES: Shared<[GufoApiFloats; 2]> = Shared([
+    GufoApiFloats { data: MANY_VALUES.as_ptr(), len: 1 },
+    GufoApiFloats { data: MANY_VALUES.as_ptr(), len: MANY },
+]);
+
+/// As many embeddings as the context says.
+extern "C" fn embeds_many(
+    context: *mut c_void,
+    _: *mut GufoApiInputs,
+    _: *const GufoEmbeddingOptions,
+    _: GufoApiCancel,
+    report: *mut GufoApiReport,
+    _: GufoHttpBytesSink,
+    _: *mut c_void,
+) -> c_int {
+    // SAFETY: the context is the test's count, and the report is live.
+    #[allow(unsafe_code)]
+    let (report, count) = unsafe { (&mut *report, *context.cast::<usize>()) };
+    report.status = GUFO_API_RUN_OK;
+    report.values = MANY_VECTORS.0.as_ptr();
+    report.values_len = count;
+    report.token_counts = MANY_TOKENS.as_ptr();
+    report.token_counts_len = count;
+    1
+}
+
+/// Refuses the input with a long text.
+extern "C" fn refuses_at_length(
+    _: *mut c_void,
+    _: *mut GufoApiInputs,
+    _: *const GufoEmbeddingOptions,
+    _: GufoApiCancel,
+    report: *mut GufoApiReport,
+    _: GufoHttpBytesSink,
+    _: *mut c_void,
+) -> c_int {
+    // SAFETY: the route passes a live report.
+    #[allow(unsafe_code)]
+    let report = unsafe { &mut *report };
+    report.status = GUFO_API_RUN_INVALID;
+    report.message = GufoHttpSliceView { data: LONG_TEXT.as_ptr(), len: LONG_TEXT.len() };
+    1
+}
+
+extern "C" fn throws_at_length(
+    _: *mut c_void,
+    _: *mut GufoApiInputs,
+    _: *const GufoEmbeddingOptions,
+    _: GufoApiCancel,
+    _: *mut GufoApiReport,
+    error: GufoHttpBytesSink,
+    out: *mut c_void,
+) -> c_int {
+    error.unwrap()(out, LONG_TEXT.as_ptr(), LONG_TEXT.len());
+    -1
+}
+
+/// One score per document, of which the context tells the count: 1 or `MANY`.
+extern "C" fn scores_many(
+    context: *mut c_void,
+    _: *mut GufoApiInputs,
+    _: GufoHttpSliceView,
+    _: bool,
+    _: GufoApiCancel,
+    report: *mut GufoApiReport,
+    _: GufoHttpBytesSink,
+    _: *mut c_void,
+) -> c_int {
+    // SAFETY: as in `embeds_many`.
+    #[allow(unsafe_code)]
+    let (report, count) = unsafe { (&mut *report, *context.cast::<usize>()) };
+    report.status = GUFO_API_RUN_OK;
+    report.values = &raw const SCORES.0[usize::from(count > 1)];
+    report.values_len = 1;
+    report.token_counts = MANY_TOKENS.as_ptr();
+    report.token_counts_len = count;
+    1
+}
+
+/// Rust ends the process when an allocation that cannot fail is refused. Each
+/// request runs here again and again, with another of its blocks refused each
+/// time, and must raise.
+#[test]
+fn a_refused_allocation_raises_and_does_not_end_the_server() {
+    let list = |item: &str| vec![item; MANY].join(",");
+    let long = "y".repeat(20_000);
+    let strings = list("\"a\"");
+    let texts = format!("{{\"text\":[{strings}]}}");
+    let parts = list(r#"{"type":"text","text":"a\n"}"#);
+    let embeddings = [
+        (embeds_many as EmbedFn, format!(r#"{{"input":[{strings}]}}"#), MANY, 200),
+        (embeds_many, format!(r#"{{"input":[{strings}],"encoding_format":"base64"}}"#), MANY, 200),
+        (embeds_many, format!(r#"{{"input":[{strings}],"dimensions":128}}"#), MANY, 200),
+        (embeds_many, format!(r#"{{"input":"a","{long}":1}}"#), 1, 200),
+        (embeds_many, format!(r#"{{"input":"a","encoding_format":"{long}"}}"#), 1, 400),
+        (refuses_at_length, r#"{"input":"a"}"#.to_string(), 1, 400),
+        (throws_at_length, r#"{"input":"a"}"#.to_string(), 1, 0),
+    ];
+    let rerank = [
+        (format!(r#"{{"query":"q","documents":[{strings}],"return_documents":true}}"#), MANY, 200),
+        (format!(r#"{{"query":"q","texts":[{strings}],"return_text":true}}"#), MANY, 200),
+        (format!(r#"{{"query":{texts},"documents":[{texts}],"return_documents":true}}"#), 1, 200),
+        (
+            format!(r#"{{"query":"q","texts":[{{"content":[{parts}]}}],"return_text":true}}"#),
+            1,
+            200,
+        ),
+        (format!(r#"{{"query":"q","documents":[{{"{long}":1}}]}}"#), 1, 400),
+        (format!(r#"{{"query":{{"content":[{{"type":"{long}"}}]}},"documents":["a"]}}"#), 1, 400),
+        (format!(r#"{{"model":"{long}","query":"q","documents":["a"]}}"#), 1, 404),
+        (format!(r#"{{"query":"{long}"#), 1, 400),
+    ];
+    let mut refusals = 0;
+    let mut check = |path: &str, embed: EmbedFn, body: &str, count: usize, status: u16| {
+        let context = std::ptr::from_ref(&count).cast_mut().cast();
+        let service = |capability| -> GufoEmbedService {
+            let names = ServedNames::new([b"m".to_vec()]);
+            Service::new(capability, names, Prompts::default(), Ok(())).into()
+        };
+        let services = (service(Capability::Embedding), service(Capability::Rerank));
+        let runner = |service| GufoApiModelRunner {
+            service,
+            context,
+            inputs_new: Some(new_inputs),
+            inputs_free: Some(free_inputs),
+            add_input: Some(add_input),
+            add_part: Some(add_part),
+            embed: Some(embed),
+            rerank: Some(scores_many),
+            ..NO_MODEL
+        };
+        let mut table = table(context);
+        table.embeddings = runner(&raw const services.0);
+        table.rerank = runner(&raw const services.1);
+        // SAFETY: the callbacks are static; count and services outlive the host.
+        #[allow(unsafe_code)]
+        let host = unsafe { Host::new(&table) }.unwrap();
+        let cancel = GufoApiCancel {
+            cancelled: None,
+            context: std::ptr::null(),
+            retain: None,
+            release: None,
+        };
+        let call = Call { method: "POST", path, query: "", body: body.as_bytes(), cancel };
+        let run = || match answer_call(&host, &call).unwrap() {
+            Ok(answer) => (answer.status, answer.body),
+            Err(Raised(text)) => (0, text),
+        };
+        let whole = run();
+        let start = &body[..body.len().min(60)];
+        assert_eq!(whole.0, status, "{start}: {}", String::from_utf8_lossy(&whole.1));
+        for nth in 1.. {
+            let ((status, text), refused) = refuse_nth(nth, run);
+            if !refused {
+                assert!((status, &text) == (whole.0, &whole.1), "{start}");
+                break;
+            }
+            refusals += 1;
+            let raised = status == 0 && text == b"std::bad_alloc";
+            // A parser that finds no memory says so in its own error.
+            let refused = status >= 400 && text.windows(14).any(|part| part == b"std::bad_alloc");
+            assert!(raised || refused, "{start}, block {nth}: {status}");
+        }
+    };
+    for (run, body, count, status) in &embeddings {
+        check("/v1/embeddings", *run, body, *count, *status);
+    }
+    for (body, count, status) in &rerank {
+        check("/v1/rerank", embeds_many, body, *count, *status);
+    }
+    assert!(refusals > 100, "{refusals}");
 }

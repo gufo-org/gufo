@@ -4,6 +4,7 @@ use crate::decision::Decider;
 use crate::ffi::{
     GufoApiHost, GufoApiJobs, GufoApiModel, GufoApiProps, GufoApiRequestLog, GufoApiSlot,
 };
+use crate::memory::copy;
 use crate::reply::Answer;
 use crate::service::Model;
 use gufo_embedding_request::GufoEmbeddingOptions;
@@ -72,7 +73,7 @@ extern "C" fn keep_error<F>(out: *mut c_void, data: *const u8, len: usize) {
         // message is valid for this call.
         let (out, message) =
             unsafe { (&mut *out.cast::<Out<'_, F>>(), gufo_ffi::input(data, len)) };
-        out.error = message.unwrap_or_default().to_vec();
+        out.error = copy(message.unwrap_or_default()).unwrap_or_else(|Raised(text)| text);
     });
 }
 

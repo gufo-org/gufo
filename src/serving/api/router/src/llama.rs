@@ -7,7 +7,7 @@ use crate::json::{self, Json};
 use crate::reply::Answer;
 use gufo_http::request::{Lookup, query_param};
 
-fn props_body(props: &GufoApiProps, requested: &[u8]) -> Vec<u8> {
+fn props_body(props: &GufoApiProps, requested: &[u8]) -> Result<Vec<u8>, Raised> {
     let own = bytes(&props.model);
     json::object(|o| {
         o.key("model").string(if requested.is_empty() { own } else { requested });
@@ -79,9 +79,9 @@ pub fn props(host: &Host, request: &Call<'_>) -> Result<Answer, Raised> {
         Lookup::Missing => Vec::new(),
         Lookup::NoMemory => return Err(Raised(b"std::bad_alloc".to_vec())),
     };
-    let mut body = Vec::new();
+    let mut body = Ok(Vec::new());
     host.props(|props| body = props_body(props, &requested))?;
-    Ok(Answer::ok(body))
+    Ok(Answer::ok(body?))
 }
 
 /// `task_id`, `state` and an always-empty `prompt` remain for older clients;
@@ -129,5 +129,6 @@ pub fn slots(host: &Host, _request: &Call<'_>) -> Result<Answer, Raised> {
             id += 1;
         });
     });
-    outcome.map(|_| Answer::ok(body.into_bytes()))
+    outcome?;
+    Ok(Answer::ok(body.into_bytes()?))
 }

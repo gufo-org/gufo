@@ -6,8 +6,9 @@ use crate::ffi::{
 };
 use crate::host::{Host, Raised};
 use crate::json::Json;
+use crate::memory::no_memory;
 use crate::reply::Answer;
-use crate::service::{Inputs, Model, Refusal, Refused, no_memory};
+use crate::service::{Inputs, Model, Refusal, Refused};
 use gufo_embedding_request::{Failure, GufoEmbeddingPart, Outcome, decode};
 
 const SCHEMA: &[u8] = b"gufo.embeddings-api.v1";
@@ -57,14 +58,12 @@ impl gufo_embedding_request::Host for Decoder<'_> {
     }
 }
 
-/// Matryoshka truncation keeps the leading components and renormalizes them.
-/// The service has already checked that the prefix has a usable norm.
-#[allow(clippy::cast_possible_truncation)]
-fn truncate_and_normalize(full: &[f32], dimensions: usize) -> Vec<f32> {
-    let kept = &full[..dimensions];
+/// The factor that renormalizes a vector's leading components, which
+/// Matryoshka truncation keeps. The service has already checked that they have
+/// a usable norm.
+fn renormalize(kept: &[f32]) -> f64 {
     let sum: f64 = kept.iter().fold(0.0, |sum, &x| sum + f64::from(x) * f64::from(x));
-    let scale = 1.0 / sum.sqrt();
-    kept.iter().map(|&x| (f64::from(x) * scale) as f32).collect()
+    1.0 / sum.sqrt()
 }
 
 struct Shape {
@@ -74,16 +73,20 @@ struct Shape {
     dimensions: usize,
 }
 
+fn item(list: &mut Json, index: usize, full: &[f32], shape: &Shape) {
+    if shape.dimensions == 0 || shape.dimensions >= full.len() {
+        return entry(list, index, full.iter().copied(), shape);
+    }
+    let kept = &full[..shape.dimensions];
+    let scale = renormalize(kept);
+    #[allow(clippy::cast_possible_truncation)]
+    let values = kept.iter().map(|&x| (f64::from(x) * scale) as f32);
+    entry(list, index, values, shape);
+}
+
 /// One item. llama.cpp's native form nests the pooled vector in a one-element
 /// list.
-fn item(list: &mut Json, index: usize, full: &[f32], shape: &Shape) {
-    let truncated;
-    let values = if shape.dimensions != 0 && shape.dimensions < full.len() {
-        truncated = truncate_and_normalize(full, shape.dimensions);
-        &truncated
-    } else {
-        full
-    };
+fn entry(list: &mut Json, index: usize, values: impl ExactSizeIterator<Item = f32>, shape: &Shape) {
     list.object(|o| {
         if shape.native {
             o.key("index").count(index).key("embedding").array(|nested| {
@@ -101,35 +104,37 @@ fn item(list: &mut Json, index: usize, full: &[f32], shape: &Shape) {
 }
 
 /// The error of a status other than success.
-fn refusal(refused: &Refused) -> Answer {
-    let or = |fallback: &str| match refused.message.as_slice() {
-        [] => fallback.as_bytes().to_vec(),
-        message => message.to_vec(),
+fn refusal(refused: &Refused) -> Result<Answer, Raised> {
+    let or = |fallback: &'static [u8]| match refused.message.as_slice() {
+        [] => fallback,
+        message => message,
     };
     match refused.why {
         Refusal::Cancelled => {
-            Answer::service_error(499, b"embedding request cancelled", "cancelled")
+            Ok(Answer::service_error(499, b"embedding request cancelled", "cancelled"))
         }
         Refusal::TooLong => {
             let index = refused.failed_index;
             let text = format!(
                 "input at index {index} exceeds the {MAX_INPUT_TOKENS}-token context window"
             );
-            Answer::service_error(400, text.as_bytes(), "context_length_exceeded")
+            Ok(Answer::service_error(400, text.as_bytes(), "context_length_exceeded"))
         }
         Refusal::Invalid | Refusal::Unsupported => {
-            Answer::service_error(400, &or("invalid embedding input"), "invalid_image_input")
+            Answer::service_error_from(400, or(b"invalid embedding input"), "invalid_image_input")
         }
         Refusal::InvalidAudio => {
-            Answer::service_error(400, &refused.message, "invalid_audio_input")
+            Answer::service_error_from(400, &refused.message, "invalid_audio_input")
         }
         Refusal::InvalidVideo => {
-            Answer::service_error(400, &refused.message, "invalid_video_input")
+            Answer::service_error_from(400, &refused.message, "invalid_video_input")
         }
         Refusal::DeviceLost => {
-            Answer::service_error(503, b"GPU device lost; restart the server", "device_lost")
+            Ok(Answer::service_error(503, b"GPU device lost; restart the server", "device_lost"))
         }
-        Refusal::Failed => Answer::service_error(500, &or("embedding failed"), "embedding_failed"),
+        Refusal::Failed => {
+            Answer::service_error_from(500, or(b"embedding failed"), "embedding_failed")
+        }
     }
 }
 
@@ -146,7 +151,11 @@ fn embed(host: &Host, model: Model<'_>, call: &Call<'_>) -> Result<Answer, Raise
         Ok(options) => options,
         Err(Failure::Rejected(rejection)) => {
             let status = u16::try_from(rejection.status).unwrap_or(500);
-            return Ok(Answer::service_error(status, rejection.message.as_bytes(), rejection.code));
+            return Answer::service_error_from(
+                status,
+                rejection.message.as_bytes(),
+                rejection.code,
+            );
         }
         Err(Failure::NoMemory) => return Err(no_memory()),
         Err(_) => return Err(Raised(b"embedding decoder failed".to_vec())),
@@ -159,7 +168,7 @@ fn embed(host: &Host, model: Model<'_>, call: &Call<'_>) -> Result<Answer, Raise
     let inputs = decoder.inputs.count;
     let results = match model.embed(&mut decoder.inputs, &options, call.cancel)? {
         Ok(results) => results,
-        Err(refused) => return Ok(refusal(&refused)),
+        Err(refused) => return refusal(&refused),
     };
     let tokens: usize = results.token_counts.iter().sum();
     let width = results.values().next().map_or(0, <[f32]>::len);
@@ -178,7 +187,7 @@ fn embed(host: &Host, model: Model<'_>, call: &Call<'_>) -> Result<Answer, Raise
         });
         body.close();
     }
-    let mut answer = Answer::ok(body.into_bytes());
+    let mut answer = Answer::ok(body.into_bytes()?);
     answer.headers = vec![
         ("Content-Type", b"application/json".to_vec()),
         ("X-Gufo-Schema", SCHEMA.to_vec()),

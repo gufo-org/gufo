@@ -1,5 +1,6 @@
 //! A route's answer, before the headers every reply carries.
 
+use crate::host::Raised;
 use crate::json;
 
 #[derive(Debug)]
@@ -18,20 +19,47 @@ impl Answer {
         Self { status: 200, headers: Vec::new(), body, details: Vec::new(), error_code: None }
     }
 
-    /// An error in the API's shape.
+    /// An error in the API's shape, whose `message` is one of the server's
+    /// fixed texts.
     pub fn error(status: u16, message: &[u8], kind: &str, code: &'static str) -> Self {
+        Self::error_from(status, message, kind, code).unwrap_or_else(|_| Self::without_body(status))
+    }
+
+    /// The reply left when not even a short text finds memory.
+    fn without_body(status: u16) -> Self {
+        Self { status, ..Self::ok(Vec::new()) }
+    }
+
+    /// An error whose `message` may repeat a part of the request.
+    pub fn error_from(
+        status: u16,
+        message: &[u8],
+        kind: &str,
+        code: &'static str,
+    ) -> Result<Self, Raised> {
         let body = json::object(|o| {
             o.key("error").object(|e| {
                 e.key("message").string(message);
                 e.key("type").string(kind.as_bytes());
                 e.key("code").string(code.as_bytes());
             });
-        });
-        Self { status, headers: Vec::new(), body, details: Vec::new(), error_code: Some(code) }
+        })?;
+        Ok(Self { status, headers: Vec::new(), body, details: Vec::new(), error_code: Some(code) })
     }
 
-    /// An error of the embedding and rerank routes.
+    /// An error of the embedding and rerank routes with a fixed text.
     pub fn service_error(status: u16, message: &[u8], code: &'static str) -> Self {
+        Self::service_error_from(status, message, code)
+            .unwrap_or_else(|_| Self::without_body(status))
+    }
+
+    /// As `service_error`, for a `message` that may repeat a part of the
+    /// request.
+    pub fn service_error_from(
+        status: u16,
+        message: &[u8],
+        code: &'static str,
+    ) -> Result<Self, Raised> {
         let body = json::object(|o| {
             o.key("error").object(|e| {
                 e.key("message").string(message);
@@ -44,9 +72,9 @@ impl Answer {
                 e.key("code").string(code.as_bytes());
                 e.key("param").raw(b"null");
             });
-        });
+        })?;
         let headers = vec![("Content-Type", b"application/json".to_vec())];
-        Self { status, headers, body, details: Vec::new(), error_code: Some(code) }
+        Ok(Self { status, headers, body, details: Vec::new(), error_code: Some(code) })
     }
 
     /// Health and readiness share this body with every model route once the
@@ -61,7 +89,8 @@ impl Answer {
                 e.key("type").string(b"server_error");
                 e.key("code").string(code.as_bytes());
             });
-        });
+        })
+        .unwrap_or_default();
         Self { body, ..error }
     }
 

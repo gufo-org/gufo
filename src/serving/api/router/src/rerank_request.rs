@@ -4,24 +4,46 @@
 use crate::ffi::{
     GUFO_API_PART_AUDIO, GUFO_API_PART_IMAGE, GUFO_API_PART_TEXT, GUFO_API_PART_VIDEO,
 };
+use crate::host::Raised;
+use crate::memory::{add, no_memory, text};
 use crate::reply::Answer;
 use gufo_json::{Limits, Object, Value, ValueError, parse_value};
+use std::fmt::Display;
 
 /// Most documents one request may carry, as `RerankService::kMaxDocuments`.
 pub const MAX_DOCUMENTS: usize = crate::ffi::GUFO_API_MAX_DOCUMENTS;
 
-/// A refusal of the request.
-type Checked<T> = Result<T, Box<Answer>>;
+/// Why a request ends before its scores.
+#[derive(Debug)]
+pub enum Stop {
+    Refused(Box<Answer>),
+    Raised(Raised),
+}
 
-fn refuse<T>(message: &str, code: &'static str) -> Checked<T> {
-    Err(Box::new(Answer::service_error(400, message.as_bytes(), code)))
+impl From<Box<Answer>> for Stop {
+    fn from(answer: Box<Answer>) -> Self {
+        Self::Refused(answer)
+    }
+}
+
+impl From<Raised> for Stop {
+    fn from(raised: Raised) -> Self {
+        Self::Raised(raised)
+    }
+}
+
+type Checked<T> = Result<T, Stop>;
+
+fn refuse<T>(message: impl Display, code: &'static str) -> Checked<T> {
+    let answer = Answer::service_error_from(400, &text(message)?, code)?;
+    Err(Stop::Refused(Box::new(answer)))
 }
 
 pub fn parse(body: &[u8]) -> Checked<Value> {
     match parse_value(body, Limits::NONE) {
         Ok(value) => Ok(value),
         Err(ValueError::Rejected(reason)) => {
-            refuse(&format!("JSON parse error: {reason}"), "parse_error")
+            refuse(format_args!("JSON parse error: {reason}"), "parse_error")
         }
         Err(_) => refuse("std::bad_alloc", "parse_error"),
     }
@@ -47,9 +69,10 @@ fn is_empty(input: &Input<'_>) -> bool {
     input.iter().all(|part| part.prefix.is_empty() && part.value.is_empty())
 }
 
-/// The text parts of `input`, joined, as TEI's `return_text` returns them.
-pub fn text_of(input: &Input<'_>) -> String {
-    input.iter().filter(|part| part.kind == GUFO_API_PART_TEXT).map(|part| part.value).collect()
+/// The text parts of `input`; joined, TEI's `return_text` returns them.
+pub fn texts_of<'a>(input: &'a Input<'_>) -> impl Iterator<Item = &'a [u8]> {
+    let texts = input.iter().filter(|part| part.kind == GUFO_API_PART_TEXT);
+    texts.map(|part| part.value.as_bytes())
 }
 
 /// The member's value, or `None` when it is absent or null.
@@ -95,7 +118,9 @@ fn content_part<'a>(part: &'a Value) -> Checked<Part<'a>> {
                 .filter(|url| !url.is_empty());
             match url {
                 Some(url) => Ok(Part::new(value, url)),
-                None => refuse(&format!("{medium} parts require '{name}': {{'url': '...'}}"), kind),
+                None => {
+                    refuse(format_args!("{medium} parts require '{name}': {{'url': '...'}}"), kind)
+                }
             }
         }
         "input_video" => match media_source(part, "input_video", false) {
@@ -106,7 +131,9 @@ fn content_part<'a>(part: &'a Value) -> Checked<Part<'a>> {
             Some(source) => Ok(Part::new(GUFO_API_PART_AUDIO, source)),
             None => refuse("audio parts require 'input_audio': {'data' or 'url': '...'}", kind),
         },
-        other => refuse(&format!("unsupported rerank content type: {other}"), "unsupported_input"),
+        other => {
+            refuse(format_args!("unsupported rerank content type: {other}"), "unsupported_input")
+        }
     }
 }
 
@@ -116,13 +143,16 @@ fn content_part<'a>(part: &'a Value) -> Checked<Part<'a>> {
 fn parts_of<'a>(content: &'a Value, what: &str) -> Checked<Input<'a>> {
     let Some(items) = content.as_array().filter(|items| !items.is_empty()) else {
         return refuse(
-            &format!("{what} 'content' must be a non-empty array"),
+            format_args!("{what} 'content' must be a non-empty array"),
             "invalid_parameter_type",
         );
     };
-    let input = items.iter().map(content_part).collect::<Checked<Input<'_>>>()?;
+    let mut input = Input::new();
+    for item in items {
+        add(&mut input, content_part(item)?)?;
+    }
     if is_empty(&input) {
-        return refuse(&format!("{what} 'content' must not be empty"), "empty_input");
+        return refuse(format_args!("{what} 'content' must not be empty"), "empty_input");
     }
     Ok(input)
 }
@@ -146,18 +176,16 @@ fn append_strings<'a>(
     member: &'a Value,
     part: fn(&'a str) -> Option<Part<'a>>,
     input: &mut Input<'a>,
-) -> bool {
-    let mut append = |item: &'a Value| match item.as_str().and_then(part) {
-        Some(part) => {
-            input.push(part);
-            true
-        }
-        None => false,
+) -> Result<bool, Raised> {
+    let items = match member {
+        Value::Array(items) => items.as_slice(),
+        item => std::slice::from_ref(item),
     };
-    match member {
-        Value::Array(items) => !items.is_empty() && items.iter().all(append),
-        item => append(item),
+    for item in items {
+        let Some(part) = item.as_str().and_then(part) else { return Ok(false) };
+        add(input, part)?;
     }
+    Ok(!items.is_empty())
 }
 
 /// A query or document: a string; llama-server's `{"text": ..., "image": ...}`
@@ -169,7 +197,7 @@ fn input_of<'a>(value: &'a Value, what: &str) -> Checked<Input<'a>> {
     let kind = "invalid_parameter_type";
     let mut input = Input::new();
     if let Value::String(text) = value {
-        input.push(Part::new(GUFO_API_PART_TEXT, text));
+        add(&mut input, Part::new(GUFO_API_PART_TEXT, text))?;
         return Ok(input);
     }
     if let Value::Object(object) = value {
@@ -177,7 +205,7 @@ fn input_of<'a>(value: &'a Value, what: &str) -> Checked<Input<'a>> {
         if let Some(content) = optional(object, "content") {
             if set().any(|(key, _)| key != "content") {
                 return refuse(
-                    &format!("{what} takes 'text' and 'image' or 'content', not both"),
+                    format_args!("{what} takes 'text' and 'image' or 'content', not both"),
                     kind,
                 );
             }
@@ -185,22 +213,28 @@ fn input_of<'a>(value: &'a Value, what: &str) -> Checked<Input<'a>> {
         }
         if let Some((key, _)) = set().find(|(key, _)| key != "text" && key != "image") {
             return refuse(
-                &format!(
+                format_args!(
                     "{what} member '{key}' is not supported; send videos and audio as 'content' parts"
                 ),
                 "unsupported_input",
             );
         }
         let (text, image) = (optional(object, "text"), optional(object, "image"));
-        if text.is_some_and(|text| !append_strings(text, text_part, &mut input)) {
+        if let Some(text) = text
+            && !append_strings(text, text_part, &mut input)?
+        {
             return refuse(
-                &format!("{what} 'text' must be a string or a non-empty array of strings"),
+                format_args!("{what} 'text' must be a string or a non-empty array of strings"),
                 kind,
             );
         }
-        if image.is_some_and(|image| !append_strings(image, image_part, &mut input)) {
+        if let Some(image) = image
+            && !append_strings(image, image_part, &mut input)?
+        {
             return refuse(
-                &format!("{what} 'image' must be a non-empty string or a non-empty array of them"),
+                format_args!(
+                    "{what} 'image' must be a non-empty string or a non-empty array of them"
+                ),
                 kind,
             );
         }
@@ -209,7 +243,7 @@ fn input_of<'a>(value: &'a Value, what: &str) -> Checked<Input<'a>> {
         }
     }
     refuse(
-        &format!(
+        format_args!(
             "{what} must be a string or an object with 'text' and 'image' members or a 'content' array"
         ),
         kind,
@@ -235,16 +269,13 @@ fn boolean(root: &Object, name: &str) -> Checked<bool> {
     match optional(root, name) {
         None => Ok(false),
         Some(Value::Bool(value)) => Ok(*value),
-        Some(_) => refuse(&format!("'{name}' must be a boolean"), "invalid_parameter_type"),
+        Some(_) => refuse(format_args!("'{name}' must be a boolean"), "invalid_parameter_type"),
     }
 }
 
 /// `serves` tells whether a name is one of the loaded model's. As in
 /// llama.cpp, unknown members are ignored.
-pub fn read<'a>(
-    root: &'a Value,
-    serves: impl FnOnce(&str) -> bool,
-) -> Result<Request<'a>, Box<Answer>> {
+pub fn read<'a>(root: &'a Value, serves: impl FnOnce(&str) -> bool) -> Checked<Request<'a>> {
     let Value::Object(root) = root else {
         return refuse("request body must be a JSON object", "invalid_request_body");
     };
@@ -254,7 +285,7 @@ pub fn read<'a>(
         Some(Value::String(model)) => {
             if !model.is_empty() && !serves(model) {
                 let message = b"requested rerank model is not loaded";
-                return Err(Box::new(Answer::service_error(404, message, "model_not_found")));
+                return Err(Box::new(Answer::service_error(404, message, "model_not_found")).into());
             }
         }
         Some(_) => return refuse("'model' must be a string", "invalid_parameter_type"),
@@ -283,12 +314,15 @@ fn read_inputs(root: &Object) -> Checked<Request<'_>> {
     };
     if sent.len() > MAX_DOCUMENTS {
         return refuse(
-            &format!("a request takes at most {MAX_DOCUMENTS} documents"),
+            format_args!("a request takes at most {MAX_DOCUMENTS} documents"),
             "too_many_documents",
         );
     }
-    let documents =
-        sent.iter().map(|item| input_of(item, "each document")).collect::<Checked<Vec<_>>>()?;
+    let mut documents = Vec::new();
+    documents.try_reserve_exact(sent.len()).map_err(|_| no_memory())?;
+    for item in sent {
+        documents.push(input_of(item, "each document")?);
+    }
     let mut top_n = documents.len();
     if let Some(value) = optional(root, "top_n") {
         let Some(number) =

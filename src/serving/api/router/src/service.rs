@@ -9,16 +9,12 @@ use crate::ffi::{
     GufoApiReport,
 };
 use crate::host::{Raised, ask, bytes, view};
+use crate::memory::{copy, no_memory};
 use gufo_embed::{Outcome, Parts, Report, Request, RunnerOutcome, Service};
 use gufo_embedding_request::GufoEmbeddingOptions;
 use gufo_http_server::{GufoHttpBytesSink, GufoHttpSliceView};
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
-
-/// libstdc++'s `std::bad_alloc::what()`.
-pub fn no_memory() -> Raised {
-    Raised(b"std::bad_alloc".to_vec())
-}
 
 /// Why a request has no result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,7 +127,7 @@ struct Run<F> {
     report: Cell<Option<GufoApiReport>>,
     raised: RefCell<Option<Raised>>,
     /// The service's reason, which replaces the runner's.
-    error: RefCell<Option<Vec<u8>>>,
+    error: RefCell<Option<Result<Vec<u8>, Raised>>>,
 }
 
 #[allow(unsafe_code)]
@@ -187,7 +183,13 @@ where
             )
         };
         // SAFETY: as above, for each vector.
-        let vectors = values.iter().map(|floats| unsafe { items(floats.data, floats.len) });
+        let slices = values.iter().map(|floats| unsafe { items(floats.data, floats.len) });
+        let mut vectors = Vec::new();
+        if vectors.try_reserve_exact(values.len()).is_err() {
+            *self.raised.borrow_mut() = Some(no_memory());
+            return Err(gufo_embed::Raised);
+        }
+        vectors.extend(slices);
         Ok(Report {
             outcome: match report.status {
                 GUFO_API_RUN_OK => RunnerOutcome::Ok,
@@ -203,12 +205,12 @@ where
             device_lost: report.device_lost,
             queue_ms: report.queue_ms,
             token_counts,
-            vectors: vectors.collect(),
+            vectors,
         })
     }
 
     fn set_error(&self, message: &[u8]) {
-        *self.error.borrow_mut() = Some(message.to_vec());
+        *self.error.borrow_mut() = Some(copy(message));
     }
 }
 
@@ -297,9 +299,11 @@ impl<'a> Model<'a> {
         Ok(Err(Refused {
             why,
             failed_index: report.map_or(0, |report| report.failed_index),
-            message: reason
-                .or_else(|| report.map(|report| bytes(&report.message).to_vec()))
-                .unwrap_or_default(),
+            message: match (reason, report) {
+                (Some(reason), _) => reason?,
+                (None, Some(report)) => copy(bytes(&report.message))?,
+                (None, None) => Vec::new(),
+            },
         }))
     }
 

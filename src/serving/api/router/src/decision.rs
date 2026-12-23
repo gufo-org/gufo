@@ -7,6 +7,7 @@ use crate::ffi::{
     GufoApiDecisionRunner,
 };
 use crate::host::{Host, Raised, ask, bytes, view, visit_bytes};
+use crate::memory::copy;
 use crate::reply::Answer;
 use gufo_decision::Service;
 use gufo_http_server::GufoHttpSliceView;
@@ -78,9 +79,9 @@ impl<'a> Decider<'a> {
     /// Answers `request` once no other runs: the outcome and its text.
     fn decide(self, request: &Parsed<'_>) -> Result<(i32, Vec<u8>), Raised> {
         let model = view(&self.service.names().primary);
-        let mut text = Vec::new();
+        let mut text = Ok(Vec::new());
         let mut outcome = 0;
-        let mut visitor = |part: &GufoHttpSliceView| text = bytes(part).to_vec();
+        let mut visitor = |part: &GufoHttpSliceView| text = copy(bytes(part));
         let sink = visit_bytes(&visitor);
         self.service.run(|| {
             ask(&mut visitor, |error, out| {
@@ -91,7 +92,7 @@ impl<'a> Decider<'a> {
                 outcome.min(1)
             })
         })?;
-        Ok((outcome, text))
+        Ok((outcome, text?))
     }
 }
 
@@ -110,15 +111,17 @@ pub fn decide(host: &Host, call: &Call<'_>) -> Result<Answer, Raised> {
     };
     let request = match decider.parse(call.body) {
         Ok(request) => request,
-        Err(Raised(text)) => return Ok(Answer::error(400, &text, client, "invalid_json")),
+        Err(Raised(text)) => return Answer::error_from(400, &text, client, "invalid_json"),
     };
     if !request.is_served_by(decider.service) {
         return Ok(Answer::error(404, b"unknown decision model", client, "model_not_found"));
     }
     let (outcome, text) = decider.decide(&request)?;
-    Ok(match outcome {
-        GUFO_API_DECIDE_ANSWERED => Answer::ok(text),
-        GUFO_API_DECIDE_INVALID_REQUEST => Answer::error(400, &text, client, "invalid_request"),
-        _ => Answer::error(500, &text, "server_error", "decision_failed"),
-    })
+    match outcome {
+        GUFO_API_DECIDE_ANSWERED => Ok(Answer::ok(text)),
+        GUFO_API_DECIDE_INVALID_REQUEST => {
+            Answer::error_from(400, &text, client, "invalid_request")
+        }
+        _ => Answer::error_from(500, &text, "server_error", "decision_failed"),
+    }
 }

@@ -2,66 +2,99 @@
 //! passes text that is not UTF-8 through unchanged, which `gufo_json::Value`
 //! cannot hold.
 
+use crate::host::Raised;
+use crate::memory::no_memory;
 use gufo_json::{Number, Numbers, Value};
 
+/// The text grows only as memory allows. After a refused allocation it is
+/// incomplete, and `into_bytes` raises.
 #[derive(Default)]
 pub struct Json {
     out: Vec<u8>,
+    refused: bool,
 }
 
 impl Json {
+    /// Makes room for `bytes` more, which spares growing in steps.
+    pub fn reserve(&mut self, bytes: usize) -> &mut Self {
+        self.refused |= self.out.try_reserve(bytes).is_err();
+        self
+    }
+
+    fn put(&mut self, bytes: &[u8]) {
+        if self.out.try_reserve(bytes.len()).is_ok() {
+            self.out.extend_from_slice(bytes);
+        } else {
+            self.refused = true;
+        }
+    }
+
     fn separate(&mut self) {
         if !matches!(self.out.last(), None | Some(b'{' | b'[' | b':')) {
-            self.out.push(b',');
+            self.put(b",");
         }
     }
 
     pub fn object(&mut self, members: impl FnOnce(&mut Self)) -> &mut Self {
-        self.separate();
-        self.out.push(b'{');
+        self.open();
         members(self);
-        self.out.push(b'}');
+        self.close();
         self
     }
 
     pub fn array(&mut self, items: impl FnOnce(&mut Self)) -> &mut Self {
         self.separate();
-        self.out.push(b'[');
+        self.put(b"[");
         items(self);
-        self.out.push(b']');
+        self.put(b"]");
         self
     }
 
-    /// Starts a member; its value follows.
+    /// Starts a member; its value follows. `key` needs no escapes.
     pub fn key(&mut self, key: &str) -> &mut Self {
-        self.string(key.as_bytes());
-        self.out.push(b':');
+        debug_assert!(key.bytes().all(|byte| byte >= 0x20 && !matches!(byte, b'"' | b'\\')));
+        self.reserve(key.len() + 4);
+        self.separate();
+        self.put(b"\"");
+        self.put(key.as_bytes());
+        self.put(b"\":");
         self
     }
 
     pub fn string(&mut self, text: &[u8]) -> &mut Self {
+        self.strings(std::iter::once(text))
+    }
+
+    /// One string of the `parts`, joined.
+    pub fn strings<'a>(&mut self, parts: impl Iterator<Item = &'a [u8]>) -> &mut Self {
         self.separate();
-        self.out.push(b'"');
+        self.put(b"\"");
+        for part in parts {
+            self.escape(part);
+        }
+        self.put(b"\"");
+        self
+    }
+
+    fn escape(&mut self, text: &[u8]) {
         let mut rest = text;
         while let Some(at) =
             rest.iter().position(|&byte| byte < 0x20 || matches!(byte, b'"' | b'\\'))
         {
-            self.out.extend_from_slice(&rest[..at]);
+            self.put(&rest[..at]);
             match rest[at] {
-                b'"' => self.out.extend_from_slice(b"\\\""),
-                b'\\' => self.out.extend_from_slice(b"\\\\"),
-                0x08 => self.out.extend_from_slice(b"\\b"),
-                0x0c => self.out.extend_from_slice(b"\\f"),
-                b'\n' => self.out.extend_from_slice(b"\\n"),
-                b'\r' => self.out.extend_from_slice(b"\\r"),
-                b'\t' => self.out.extend_from_slice(b"\\t"),
-                byte => self.out.extend_from_slice(format!("\\u{byte:04x}").as_bytes()),
+                b'"' => self.put(b"\\\""),
+                b'\\' => self.put(b"\\\\"),
+                0x08 => self.put(b"\\b"),
+                0x0c => self.put(b"\\f"),
+                b'\n' => self.put(b"\\n"),
+                b'\r' => self.put(b"\\r"),
+                b'\t' => self.put(b"\\t"),
+                byte => self.put(format!("\\u{byte:04x}").as_bytes()),
             }
             rest = &rest[at + 1..];
         }
-        self.out.extend_from_slice(rest);
-        self.out.push(b'"');
-        self
+        self.put(rest);
     }
 
     pub fn bool(&mut self, value: bool) -> &mut Self {
@@ -77,65 +110,104 @@ impl Json {
     }
 
     pub fn count(&mut self, value: usize) -> &mut Self {
-        self.raw(value.to_string().as_bytes())
+        let mut digits = [0; 20];
+        let (mut start, mut rest) = (digits.len(), value);
+        loop {
+            start -= 1;
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                digits[start] = b'0' + (rest % 10) as u8;
+            }
+            rest /= 10;
+            if rest == 0 {
+                break;
+            }
+        }
+        self.raw(&digits[start..])
     }
 
     /// A C++ `float`, which takes fewer digits than a double.
     pub fn float(&mut self, value: f32) -> &mut Self {
         self.separate();
-        if !value.is_finite() || gufo_json::single(value, &mut self.out).is_err() {
-            self.out.extend_from_slice(b"null");
+        if value.is_finite() {
+            self.refused |= gufo_json::single(value, &mut self.out).is_err();
+        } else {
+            self.put(b"null");
         }
         self
     }
 
-    pub fn floats(&mut self, values: &[f32]) -> &mut Self {
+    pub fn floats(&mut self, values: impl ExactSizeIterator<Item = f32>) -> &mut Self {
         // Most take 11 or 12 characters and a comma.
-        self.out.reserve(values.len() * 13);
+        self.reserve(values.len().saturating_mul(13));
         self.array(|list| {
-            for &value in values {
+            for value in values {
                 list.float(value);
             }
         })
     }
 
     /// Little-endian IEEE-754 binary32 as a base64 string, `OpenAI`'s format.
-    pub fn base64(&mut self, values: &[f32]) -> &mut Self {
-        let bytes: Vec<u8> = values.iter().flat_map(|value| value.to_le_bytes()).collect();
+    pub fn base64(&mut self, mut values: impl ExactSizeIterator<Item = f32>) -> &mut Self {
         self.separate();
-        self.out.push(b'"');
-        let start = self.out.len();
-        self.out.resize(start + gufo_base64::encoded_len(bytes.len()).unwrap_or(0), 0);
-        gufo_base64::encode(&bytes, &mut self.out[start..]);
-        self.out.push(b'"');
+        self.put(b"\"");
+        let Some(len) =
+            values.len().checked_mul(4).and_then(gufo_base64::encoded_len).filter(|&len| {
+                self.reserve(len);
+                !self.refused
+            })
+        else {
+            self.refused = true;
+            return self;
+        };
+        let mut at = self.out.len();
+        // Within the space reserved above.
+        self.out.resize(at + len, 0);
+        // A multiple of 3 bytes, so only the last piece is padded.
+        let mut bytes = [0; 3072];
+        // `zip` asks for a slot first, so no value is taken without one.
+        loop {
+            let mut used = 0;
+            for (slot, value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(&mut values) {
+                *slot = value.to_le_bytes();
+                used += 4;
+            }
+            if used == 0 {
+                break;
+            }
+            let end = at + gufo_base64::encoded_len(used).unwrap_or(0);
+            gufo_base64::encode(&bytes[..used], &mut self.out[at..end]);
+            at = end;
+        }
+        self.put(b"\"");
         self
     }
 
     /// Starts an object that `close` ends.
     pub fn open(&mut self) -> &mut Self {
         self.separate();
-        self.out.push(b'{');
+        self.put(b"{");
         self
     }
 
     pub fn close(&mut self) {
-        self.out.push(b'}');
+        self.put(b"}");
     }
 
     /// Appends a value that is JSON already.
     pub fn raw(&mut self, json: &[u8]) -> &mut Self {
         self.separate();
-        self.out.extend_from_slice(json);
+        self.put(json);
         self
     }
 
-    pub fn into_bytes(self) -> Vec<u8> {
-        self.out
+    pub fn into_bytes(self) -> Result<Vec<u8>, Raised> {
+        if self.refused { Err(no_memory()) } else { Ok(self.out) }
     }
 }
 
 /// An object's bytes.
-pub fn object(members: impl FnOnce(&mut Json)) -> Vec<u8> {
+pub fn object(members: impl FnOnce(&mut Json)) -> Result<Vec<u8>, Raised> {
     let mut json = Json::default();
     json.object(members);
     json.into_bytes()
@@ -151,7 +223,7 @@ mod tests {
         let mut json = Json::default();
         json.string(text.as_bytes());
         let shared = gufo_json::dump(&Value::String(text), Numbers::Canonical).unwrap();
-        assert_eq!(json.into_bytes(), shared.into_bytes());
+        assert_eq!(json.into_bytes().unwrap(), shared.into_bytes());
     }
 
     #[test]
@@ -162,7 +234,38 @@ mod tests {
             });
             o.key("b").string(b"\xff,");
             o.key("c").string(b"").key("d").count(3);
-        });
+        })
+        .unwrap();
         assert_eq!(json, b"{\"a\":[1,-0.5,true,[],{}],\"b\":\"\xff,\",\"c\":\"\",\"d\":3}");
+    }
+
+    #[test]
+    fn counts_and_joined_strings() {
+        let mut json = Json::default();
+        json.array(|list| {
+            for value in [0, 9, 10, 4_294_967_296, usize::MAX] {
+                list.count(value);
+            }
+            list.strings([b"a\"".as_slice(), b"", b"\n"].into_iter());
+        });
+        let max = usize::MAX;
+        let want = format!("[0,9,10,4294967296,{max},\"a\\\"\\n\"]");
+        assert_eq!(json.into_bytes().unwrap(), want.as_bytes());
+    }
+
+    /// Lengths around the pieces that are encoded at a time.
+    #[test]
+    fn base64_in_pieces() {
+        for len in [0usize, 1, 2, 3, 767, 768, 769, 1536, 2000] {
+            #[allow(clippy::cast_precision_loss)]
+            let values: Vec<f32> = (0..len).map(|i| i as f32 * 0.37 - 5.0).collect();
+            let bytes: Vec<u8> = values.iter().flat_map(|value| value.to_le_bytes()).collect();
+            let mut want = vec![0; gufo_base64::encoded_len(bytes.len()).unwrap()];
+            gufo_base64::encode(&bytes, &mut want);
+            let mut json = Json::default();
+            json.base64(values.into_iter());
+            let text = json.into_bytes().unwrap();
+            assert_eq!(text[1..text.len() - 1], want, "{len} values");
+        }
     }
 }
