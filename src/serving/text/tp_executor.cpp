@@ -902,6 +902,9 @@ public:
   [[nodiscard]] cache::Identity CompatibilityIdentity() const override {
     return identity_;
   }
+  [[nodiscard]] std::optional<std::string> DeviceArch() const override {
+    return inner_->DeviceArch();
+  }
   [[nodiscard]] std::unique_ptr<cache::Slot> CreateSlot(
       cache::MutationGuard& guard) override {
     auto slot = inner_->CreateSlot(guard);
