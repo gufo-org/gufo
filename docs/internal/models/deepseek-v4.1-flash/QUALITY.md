@@ -54,8 +54,10 @@ weights and Engram:
 
 The oracle's perplexity with either Engram is within 0.5% on both texts.
 
-Batched logits are bit-identical between 2,048- and 4,096-token batches: the
-FP16 prefill kernels sum in weight-row order regardless of the batch.
+Batched logits are bit-identical between 2,048-, 4,096- and 8,192-token
+batches: the FP16 prefill kernels sum in weight-row order regardless of the
+batch. `--batch` with `--out` holds a batch's logits in host memory (2.1 GB at
+4,096 tokens), so cap a streamed engine's cache with `--expert-cache-bytes`.
 
 ## Bounded replay
 
