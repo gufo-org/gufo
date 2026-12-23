@@ -16,6 +16,7 @@
 
 #include "src/models/qwen3_tts/hip/synthesis_runtime.hpp"
 #include "tests/support/model_path.hpp"
+#include "tests/support/source_path.hpp"
 
 int main(int argc, char** argv) {
   namespace tts = gufo::models::qwen3_tts;
@@ -445,7 +446,8 @@ int main(int argc, char** argv) {
         assert(config->variant == tts::ModelVariant::kBase);
         greedy_live.speaker_embedding_only = true;
         const std::filesystem::path fixture_wav =
-            std::filesystem::path(GUFO_QWEN3_TTS_SPEECH_FIXTURES) /
+            std::filesystem::path(
+                gufo::testing::SourcePath(GUFO_QWEN3_TTS_SPEECH_FIXTURES)) /
             "clear-english-voice.wav";
         std::ifstream wav_in(fixture_wav, std::ios::binary);
         std::vector<char> wav_bytes((std::istreambuf_iterator<char>(wav_in)),
