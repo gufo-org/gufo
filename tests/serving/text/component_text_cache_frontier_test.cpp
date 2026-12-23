@@ -660,6 +660,47 @@ TEST_CASE("InterruptedPrefillRetainsOnlyItsEntryFrontier") {
     resumed.Invalidate();
   }
 }
+// A decode pass cancelled part way leaves a state no one can continue. The
+// prompt's checkpoint was captured before that pass and must outlive it. When
+// the prompt ends on the alignment, the complete prompt is its only
+// checkpoint, still unpublished when the pass starts (#2395).
+TEST_CASE("CancelledDecodePassKeepsThePromptCheckpoint") {
+  class CancelledDecode final : public Runner {
+  public:
+    void Advance(TextRunnerState& state, TextRunnerToken token) const override {
+      Runner::Advance(state, token);
+      if (std::exchange(armed, false))
+        throw std::runtime_error("generation cancelled");
+    }
+    mutable bool armed{};
+  };
+  for (const std::size_t length : {8U, 9U, 10U, 11U}) {
+    CAPTURE(length);
+    auto runner = std::make_shared<CancelledDecode>();
+    runner->alignment = 4;
+    TextRunnerPool pool(runner, 1);
+    std::vector<TextRunnerToken> prompt(length);
+    std::iota(prompt.begin(), prompt.end(), 10);
+    auto request = pool.Acquire(prompt);
+    Finish(request);
+    (void)request.SelectNext();
+    runner->armed = true;
+    CHECK_THROWS_WITH_AS(request.Advance(), "generation cancelled",
+                         std::runtime_error);
+    CHECK(request.Cancel().snapshot_bytes > 0);
+
+    prompt.insert(prompt.end(), {500, 501, 502});
+    auto resumed = pool.Acquire(prompt);
+    CHECK(resumed.cached_prompt_tokens() == 8);
+    Finish(resumed);
+    const auto token = Generate(resumed);
+    resumed.Invalidate();
+    auto cold = pool.Acquire(prompt, sampling::SamplingConfig{}, {}, {}, false);
+    Finish(cold);
+    CHECK(Generate(cold) == token);
+    cold.Invalidate();
+  }
+}
 // A runner whose later pass is cancelled returns the passes before it, as
 // their separate steps would have (Qwen27). A step that then stops at an
 // in-pass prompt target keeps that capture, as a step ending there does.
