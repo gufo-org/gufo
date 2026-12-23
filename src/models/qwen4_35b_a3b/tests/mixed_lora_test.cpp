@@ -42,6 +42,7 @@ struct LoraTestAccess {
   }
   static auto& State(Session& session) { return *session.session_; }
   static auto& Executor(Model& model) { return *model.executor_; }
+  static bool& MixedDecoded(Model& model) { return model.mixed_decoded_; }
 };
 namespace rocm {
 struct ExecutorTestAccess {
@@ -264,6 +265,10 @@ TEST_CASE_FIXTURE(MixedLora,
   auto partial = std::make_shared<ext::TextLoraSelection>(*Select(1));
   partial->front().multipliers.front() *= .25F;
   verify({Select(1), partial, {}}, {2, 7, 4});
+  // Eight lanes and more rows than one 32-row projection chunk.
+  verify(
+      {{}, Select(1), Select(.5F), {}, Select(1), Select(1), Select(-.5F), {}},
+      {7, 5, 8, 6, 7, 3, 8, 4});
   std::cout << compared << " packed, rollback and continuation logits exact\n";
 }
 
@@ -511,6 +516,39 @@ TEST_CASE_FIXTURE(MixedLora,
     CHECK(replay == 0);
     CHECK(clean == 1);
   }
+}
+
+TEST_CASE_FIXTURE(MixedLora,
+                  "A restored stock chain keeps stock timing without mixing") {
+  INFO(error);
+  auto& decoded = q::LoraTestAccess::MixedDecoded(*m);
+  const bool saved = decoded;
+  for (const bool mixed : {false, true}) {
+    CAPTURE(mixed);
+    auto a = Make({}), b = Make({});
+    const auto ids = m->Tokenize("1, 2, 3, 4, 5, 6, 7, 8, 9,");
+    REQUIRE(a->Sync(ids, &error));
+    sampling::SamplingConfig config;
+    config.temperature = 0;
+    sampling::SamplerState sa(config), sb(config);
+    Session::DecodeResult ra, rb;
+    const Session::DecodeRequest pair[]{{a.get(), 8, &sa, &ra, false},
+                                        {b.get(), 8, &sb, &rb, false}};
+    q::LoraTestAccess::Restart(pair);
+    for (int i = 0; i < 2; ++i)
+      REQUIRE(Session::DecodeBatchPlanned(pair, 0, &error));
+    REQUIRE(a->DecodeStep(8, sa, &ra, &error, false));
+    REQUIRE(ra.tokens.size() > 1);
+    const auto snapshot = a->SaveSnapshot(&error);
+    REQUIRE(snapshot);
+    a->Reset();
+    decoded = mixed;
+    REQUIRE(a->RestoreSnapshot(*snapshot, &error));
+    const auto samples = q::LoraTestAccess::Samples(pair);
+    REQUIRE(Session::DecodeBatchPlanned(pair, 0, &error));
+    CHECK(q::LoraTestAccess::Samples(pair) == samples + (mixed ? 0 : 1));
+  }
+  decoded = saved;
 }
 
 TEST_CASE_FIXTURE(MixedLora,

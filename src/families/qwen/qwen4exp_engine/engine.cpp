@@ -687,11 +687,11 @@ std::uint32_t Session::ContextSize() const noexcept {
 
 void Session::RestoreCatchUp() noexcept {
   // Checkpoints omit timing history. A prompt normally trails by one row,
-  // but a longer replay could belong to any mixed plan.
+  // but a longer replay could belong to any mixed plan. Before the model's
+  // first mixed pass the stock timing must not change.
   catch_up_ = {};
   const std::size_t draft = model_->executor_->MtpPosition(*session_);
-  if (MtpEnabled() && tokens_.size() > draft + 1 &&
-      model_->traits().TextLoraSites().mixed_decode)
+  if (model_->mixed_decoded_ && MtpEnabled() && tokens_.size() > draft + 1)
     catch_up_.origin = CatchUp::kUnknown;
 }
 
@@ -2852,9 +2852,11 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
       std::ranges::all_of(requests,
                           [](const auto& r) { return r.outcome->completed; });
   CatchUp next;
-  if (mixed)
+  if (mixed) {
+    requests.front().session->model_->mixed_decoded_ = true;
     next = timed ? CatchUp{CatchUp::kMixed, *batch_drafts}
                  : CatchUp{CatchUp::kUnknown};
+  }
   bool transition = false;
   bool same_drafts = true;
   for (std::size_t i = 0; i < requests.size(); ++i) {

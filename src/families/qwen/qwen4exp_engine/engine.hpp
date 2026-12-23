@@ -269,6 +269,8 @@ private:
   MtpBatchController batch_policy_;
   // A mixed pass must never train its first lane's timing history.
   MtpBatchController mixed_policy_;
+  /// Set by the first mixed pass; a restored chain can then be a mixed one.
+  bool mixed_decoded_{false};
   /// MTP drafts may use the small head (draft_vocab.hpp).
   bool draft_subset_{false};
   /// Special tokens at the start of every session's draft table.
