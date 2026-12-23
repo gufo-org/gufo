@@ -414,9 +414,8 @@ public:
   [[nodiscard]] static bool DecodeBatchPlanned(
       std::span<const DecodeRequest> requests,
       std::optional<std::uint32_t> plan, std::string* error_msg = nullptr);
-  /// Shared draft cap, or none when the members plan alone (sampled,
-  /// no drafter). For a mixed pair the cap does not encode the per-lane
-  /// opening limits and confidence gates used only by DecodeBatch.
+  /// The draft count a batch of these requests would share, from measured
+  /// cycle timings; none when its members plan alone (sampled, no drafter).
   [[nodiscard]] static std::optional<std::uint32_t> PlanBatch(
       std::span<const DecodeRequest> requests);
   struct AdvanceRequest {
@@ -598,13 +597,6 @@ private:
   /// serialized, as for the stock policy.
   [[nodiscard]] MtpBatchController& BatchPolicy() const;
   static MtpBatchController& CohortPolicy(std::span<const DecodeRequest>);
-  struct BatchPlan {
-    std::optional<std::uint32_t> drafts;
-    bool mixed_pair{false};
-    bool opening{false};
-    MtpBatchController::Probe probe{MtpBatchController::Probe::kNone};
-  };
-  static BatchPlan ChooseBatch(std::span<const DecodeRequest> requests);
   /// The greedy DFlash2 calibration and long-run rate of this session's
   /// target.
   [[nodiscard]] Dflash2Calibration& D2Calibration();

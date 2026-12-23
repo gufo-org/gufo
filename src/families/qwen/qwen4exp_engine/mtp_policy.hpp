@@ -18,11 +18,13 @@ inline constexpr std::uint32_t kMaxMtpDraftTokens = 7;
 /// one.
 inline constexpr float kMtpGateProbability = 0.85F;
 inline constexpr float kMtpSampledGateProbability = 0.95F;
-/// Greedy gate for a request decoding alone or sharing a bounded
-/// opening block with a new mixed peer.
+/// The greedy gate of a request decoding alone (no planned batch, no other
+/// request in the pass): its drafts and verification rows are cheap enough
+/// that proposals down to this probability still pay for themselves.
 inline constexpr float kMtpAloneGateProbability = 0.75F;
-/// A jointly planned greedy batch normally drops a final proposal below
-/// this probability. Automatic mixed pairs keep the first proposal.
+/// In a jointly planned greedy batch a final proposal below this
+/// probability is not verified: its row costs a C8 cycle more than the
+/// expected accepted token returns.
 inline constexpr float kMtpBatchDropProbability = 0.6F;
 
 // After two unverified drafts, a different continuation of their pair
@@ -101,10 +103,6 @@ public:
         cap,
         std::max({1U, BestLength(cap, context, concurrency, sampled_subset),
                   state_.probe_depth}));
-  }
-
-  [[nodiscard]] std::uint32_t ExploredDepth() const noexcept {
-    return state_.explored_depth;
   }
 
   [[nodiscard]] float ExpectedTokens(std::uint32_t drafts) const noexcept {
@@ -257,16 +255,8 @@ public:
     std::uint32_t budget;
   };
 
-  // Only an automatic mixed pair opts in. A caller-supplied width or a
-  // budget-limited winner must not start a hold on the following pass.
-  enum class Probe { kNone, kStart, kFollowUp };
-
   [[nodiscard]] std::uint32_t Choose(std::span<const Row> rows,
-                                     std::uint32_t context,
-                                     Probe* mixed_pair = nullptr,
-                                     bool returning = false) const noexcept {
-    if (mixed_pair)
-      *mixed_pair = Probe::kNone;
+                                     std::uint32_t context) const noexcept {
     if (rows.empty() || rows.size() > 8)
       return 0;
     const auto& cell = CellFor(rows.size(), context);
@@ -275,28 +265,13 @@ public:
       cap = std::min(cap, row.budget);
     if (cap == 0)
       return 0;
-    // Count opportunities for calibration across short mixed runs,
-    // but begin a measurement only after the current run is stable.
-    const bool stable = !returning && last_concurrency_ == rows.size() &&
+    // Periodic headless cycles measure the actual AR alternative, including
+    // predictor catch-up. The next cycle can then resume speculation.
+    const bool stable = last_concurrency_ == rows.size() &&
                         last_context_bin_ == ContextBin(context) &&
                         stable_cycles_ >= 2;
-    const auto clock = mixed_pair ? cell.steady : cell.cycles;
-    // Interleaved pairs may each pay for a transition. Allow one retry
-    // if the follow-up also produced no comparable measurement.
-    if (mixed_pair && stable && pending_ != Probe::kNone &&
-        cell.last_drafts <= cap) {
-      if (pending_ == Probe::kStart)
-        *mixed_pair = Probe::kFollowUp;
-      return cell.last_drafts;
-    }
-    // A mixed control repeats only when its first pass could not be timed.
-    const bool ar_tick =
-        mixed_pair ? (clock != 0 && clock % 32 == 0) : clock % 32 < 2;
-    if (stable && (cell.samples[0] == 0 || ar_tick)) {
-      if (mixed_pair && ar_tick)
-        *mixed_pair = Probe::kStart;
+    if (stable && (cell.samples[0] == 0 || cell.cycles % 32 < 2))
       return 0;
-    }
     // Copies may leave all neural costs unmeasured. Qualify the cheapest
     // width before widening: transitions include the previous catch-up,
     // and the first usable sample can still contain lazy allocation work.
@@ -319,19 +294,15 @@ public:
         best = width;
       }
     }
-    // Explore even if AR currently wins. Give a mixed pair its first
-    // interval at the measured prices before probing wider.
-    if (clock % 16 == 2 && (!mixed_pair || (stable && clock > 2))) {
-      if (mixed_pair && best < cap)
-        *mixed_pair = Probe::kStart;
-      return std::min(cap, best + 1);
-    }
-    // Qualify a new width with two usable samples. A smaller cap
-    // cannot supply another sample of the same width.
-    const auto probe_phase = clock % 16;
+    // Bounded exploration learns wider costs and conditional acceptance;
+    // it also lets an AR-only batch detect a change in the workload.
+    if (cell.cycles % 16 == 2)
+      return std::min(cap, std::max(1U, best + 1));
+    // The transition's catch-up is excluded by Observe. Hold a new probe
+    // for two usable samples so its measured cost can inform the next choice.
+    const auto probe_phase = cell.cycles % 16;
     if (stable && (probe_phase == 3 || probe_phase == 4) &&
-        cell.last_drafts != 0 && cell.samples[cell.last_drafts] < 2 &&
-        (!mixed_pair || cell.last_drafts <= cap))
+        cell.last_drafts != 0 && cell.samples[cell.last_drafts] < 2)
       return std::min(cap, cell.last_drafts);
     return best;
   }
@@ -339,15 +310,13 @@ public:
   /// Lookup can widen verification and shorten neural drafting. Neither
   /// that cycle nor its following catch-up measures a neural width's cost.
   void SkipCycle() noexcept {
-    pending_ = Probe::kNone;
     last_concurrency_ = 0;
     stable_cycles_ = 0;
   }
 
   void Observe(std::size_t concurrency, std::uint32_t context,
-               std::uint32_t drafts, float ms, bool same_drafts = true,
-               Probe probe = Probe::kNone) noexcept {
-    pending_ = Probe::kNone;
+               std::uint32_t drafts, float ms,
+               bool same_drafts = true) noexcept {
     if (concurrency == 0 || concurrency > 8 || drafts > kMaxMtpDraftTokens ||
         !std::isfinite(ms) || ms <= 0)
       return;
@@ -358,17 +327,12 @@ public:
     last_concurrency_ = concurrency;
     last_context_bin_ = bin;
     auto& cell = CellFor(concurrency, context);
-    // The first two observations establish stability for the next
-    // choice. Carry the remaining count across interruptions in this bin.
-    if (stable_cycles_ > 2)
-      ++cell.steady;
     // Catch-up belongs to the preceding chain. A transition from seven
     // proposals to three still replays the longer chain, so it cannot
     // measure the steady cost of three proposals (or of plain decoding).
-    // An intervening pair can already have primed this cell at the new
+    // An intervening batch may already have primed this cell at the new
     // width. Check the returning lanes too, preserving occupancy stability.
     if (!same_cohort || drafts != cell.last_drafts || !same_drafts) {
-      pending_ = probe;
       cell.last_drafts = drafts;
       ++cell.cycles;
       return;
@@ -392,7 +356,6 @@ private:
     std::array<unsigned, 8> samples{};
     std::uint64_t cycles{0};
     std::uint32_t last_drafts{0};
-    std::uint32_t steady{0};
   };
   static unsigned ContextBin(std::uint32_t context) noexcept {
     unsigned bin = 0;
@@ -412,7 +375,6 @@ private:
   std::size_t last_concurrency_{0};
   unsigned last_context_bin_{0};
   unsigned stable_cycles_{0};
-  Probe pending_{Probe::kNone};
 };
 
 }  // namespace gufo::models::qwen4exp
