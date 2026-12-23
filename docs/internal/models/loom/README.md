@@ -65,7 +65,7 @@ smallest value it accepts, which also keeps only the most likely token.
 name it, as NemoChonk Nano's do (0.005): that package samples it on the device.
 A chat program without it ignores it without an error, so a request that
 succeeds proves nothing. Where the preset doesn't name it, `min_p` needs logits,
-or it's logged as ignored, even if the package's sampler has it.
+or a request that sets it is refused, even if the package's sampler has it.
 
 Four limits:
 
@@ -150,8 +150,9 @@ Windows) when the first package opens, so Gufo runs without it otherwise.
 ## Limits
 
 - Strict tools, JSON schemas, logprobs, min-p and penalties need a package
-  built with logits. Without them, requests are served unconstrained, and
-  the log says so once per load, the first time a request needs them.
+  built with logits. Without them, a request that asks for one gets a 400
+  that names it (`UnsupportedReason`). Defaults the server was started with are
+  not refused: the log says once per load that they are ignored.
 - Greedy output can differ from loom-serve at near-ties, because Loom's
   results depend on batch shape.
 - Containers need `--security-opt seccomp=unconfined`.

@@ -103,6 +103,8 @@ struct Event {
 };
 
 struct FakeControl {
+  /// UnsupportedReason refuses controls set by the request itself.
+  bool refuses_controls{false};
   gufo::sampling::TextModelPreset sampling_preset{
       gufo::sampling::TextModelPreset::kUnspecified};
   std::optional<gufo::sampling::TextSamplingDefaults> sampling_defaults;
@@ -408,6 +410,15 @@ class FakeRunner : public TextModelRunner {
 public:
   explicit FakeRunner(std::shared_ptr<FakeControl> control)
       : control_(std::move(control)) {}
+
+  [[nodiscard]] std::string UnsupportedReason(
+      const gufo::ext::ChatRequest&,
+      const gufo::sampling::SamplingConfig& sampling) const override {
+    return control_->refuses_controls &&
+                   (sampling.min_p > 0.0F || sampling.penalties_enabled())
+               ? "no such control"
+               : "";
+  }
 
   [[nodiscard]] TextRunnerDescriptor Descriptor() const override {
     return {

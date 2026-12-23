@@ -482,6 +482,41 @@ public:
            model_->ExtraStop(token);
   }
 
+  // What the request asks for and this load cannot enforce: grammars, log
+  // probabilities and penalties need the logits the package does not return,
+  // a tool grammar also a call syntax Gufo knows.
+  [[nodiscard]] std::string UnsupportedReason(
+      const ext::ChatRequest& request,
+      const sampling::SamplingConfig& sampling) const override {
+    const bool logits = model_->logits().enabled;
+    const char* const why =
+        logits ? "this Loom package's tool or reasoning syntax has no grammar"
+               : "this Loom package returns no logits";
+    const auto refuse = [&](std::string_view what) {
+      return std::string(what) + " is not supported: " + why;
+    };
+    const bool calls =
+        !request.tools.empty() &&
+        request.tool_choice != ext::ChatRequest::ToolChoice::kNone;
+    const bool grammar = logits && reasoning_ok_;
+    const bool tool_grammar = grammar && native_.tools.has_value();
+    if (request.response_format && !(calls ? tool_grammar : grammar))
+      return refuse("response_format");
+    if (calls && !tool_grammar &&
+        (request.tool_choice == ext::ChatRequest::ToolChoice::kRequired ||
+         !request.forced_tool_name.empty()))
+      return refuse("a required tool call");
+    if (logits)
+      return {};
+    if (sampling.logprobs)
+      return refuse("logprobs");
+    if (sampling.min_p > 0.0F && !model_->device_min_p())
+      return refuse("min_p");
+    if (sampling.penalties_enabled())
+      return refuse("a repetition, frequency or presence penalty");
+    return {};
+  }
+
   [[nodiscard]] std::uint32_t VocabularySize() const override {
     std::lock_guard lock(model_->mutex());
     return static_cast<std::uint32_t>(

@@ -251,6 +251,64 @@ void TestRepetitionPenalty() {
   CHECK(host.epochs_host >= 5);
 }
 
+// A request for what the load cannot enforce is refused, and says why; what
+// the package or the host can honor is not.
+void TestUnsupportedRequests() {
+  std::cerr << "unsupported: what the package cannot honor is refused\n";
+  for (const bool logits : {false, true}) {
+    fake::reset();
+    Fixture f(logits, 1);
+    const auto reason = [&](const ext::ChatRequest& request,
+                            const sampling::SamplingConfig& sampling) {
+      return f.runner->UnsupportedReason(request, sampling);
+    };
+    const auto refused = [&](const std::string& why, const char* what) {
+      CHECK(why.empty() == logits, std::string(what) + ": " + why);
+      CHECK(logits || why.find("returns no logits") != std::string::npos,
+            std::string(what) + " names the cause: " + why);
+    };
+    const auto plain = Fixture::DefaultRequest();
+    CHECK(reason(plain, {}).empty(), "a plain request");
+
+    auto request = plain;
+    request.response_format = sampling::JsonConstraint::Object();
+    refused(reason(request, {}), "response_format");
+
+    sampling::SamplingConfig config;
+    config.logprobs = 0;
+    refused(reason(plain, config), "logprobs");
+    config = {};
+    config.min_p = 0.1F;
+    refused(reason(plain, config), "min_p");
+    for (const auto penalty : {&sampling::SamplingConfig::repeat_penalty,
+                               &sampling::SamplingConfig::frequency_penalty,
+                               &sampling::SamplingConfig::presence_penalty}) {
+      config = {};
+      config.*penalty = 1.5F;
+      refused(reason(plain, config), "a penalty");
+    }
+    config = {};
+    config.temperature = 0.7F;
+    config.top_p = 0.9F;
+    config.top_k = 5;
+    config.seed = 3;
+    CHECK(reason(plain, config).empty(), "what the device samples");
+
+    // Tools the model may use need no grammar; a call it must make does.
+    request = plain;
+    request.tools.emplace_back();
+    request.tools.back().name = "get_weather";
+    CHECK(reason(request, {}).empty(), "tool_choice auto");
+    request.tool_choice = ext::ChatRequest::ToolChoice::kNone;
+    CHECK(reason(request, {}).empty(), "tool_choice none");
+    request.tool_choice = ext::ChatRequest::ToolChoice::kRequired;
+    CHECK(logits || !reason(request, {}).empty(), "tool_choice required");
+    CHECK(reason(request, {}).empty() == f.runner->NativeToolGrammar(),
+          "a required call needs a grammar for the package's syntax");
+  }
+  fake::reset();
+}
+
 void TestMinP() {
   std::cerr << "min_p: tokens below min_p * p_max are dropped\n";
   fake::reset();
@@ -2246,6 +2304,7 @@ int main() {
   TestLogprobs();
   TestRepetitionPenalty();
   TestMinP();
+  TestUnsupportedRequests();
   TestSeedStream();
   TestJsonGrammar();
   TestToolChoiceRequired();
