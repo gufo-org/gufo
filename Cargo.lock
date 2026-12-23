@@ -317,6 +317,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gufo-decision"
+version = "0.0.0"
+dependencies = [
+ "gufo-ffi",
+ "gufo-serve-host",
+]
+
+[[package]]
 name = "gufo-embed"
 version = "0.0.0"
 dependencies = [
@@ -502,6 +510,7 @@ dependencies = [
  "gufo-chat-response",
  "gufo-cli",
  "gufo-crypto",
+ "gufo-decision",
  "gufo-embed",
  "gufo-embedding-request",
  "gufo-extension-manager",

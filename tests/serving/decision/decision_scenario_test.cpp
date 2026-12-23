@@ -21,14 +21,10 @@
 
 #include "gufo/ext/registry.hpp"
 #include "src/platform/os/os_info.hpp"
+#include "src/serving/decision/cpp/decision_serve_launch.hpp"
 #include "src/serving/launch/serve_launch_context.hpp"
 #include "tests/serving/api/http_server_test_helpers.hpp"
 #include "tests/support/serve_scenario.hpp"
-#if __has_include("src/serving/decision/cpp/decision_serve_launch.hpp")
-#include "src/serving/decision/cpp/decision_serve_launch.hpp"
-#else
-#include "src/serving/decision/decision_serve_launch.hpp"
-#endif
 
 namespace {
 
@@ -113,28 +109,14 @@ std::unique_ptr<gufo::ext::DecisionRunner> Create(
 }
 
 void Describe(const server::DecisionService& service) {
-  const auto describe = [](const auto& decisions) {
-    if constexpr (requires { decisions.multimodal(); })
-      transcript << " id='" << decisions.model_id()
-                 << "' multimodal=" << decisions.multimodal() << " aliases=";
-    else
-      transcript << " id='" << decisions.model_id
-                 << "' multimodal=" << decisions.multimodal << " aliases=";
-    const auto aliases = [&] {
-      if constexpr (requires { decisions.model_aliases(); })
-        return decisions.model_aliases();
-      else
-        return decisions.model_aliases;
-    }();
-    for (const auto& alias : aliases)
-      transcript << '[' << alias << ']';
-  };
-  transcript << "  service:";
-  describe(service);
+  transcript << "  service: id='" << service.model_id()
+             << "' multimodal=" << service.multimodal() << " aliases=";
+  for (const auto& alias : service.model_aliases())
+    transcript << '[' << alias << ']';
   transcript << " serves=";
   for (const std::string_view asked :
        {"", "first", "second", "First", "runner-name", "fake-decider"})
-    transcript << ServesModel(service, asked);
+    transcript << service.serves_model(asked);
   transcript << '\n';
 }
 

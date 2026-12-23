@@ -17,7 +17,7 @@
 #include "src/serving/api/api_routes.hpp"
 #include "src/serving/audio/asr_service.hpp"
 #include "src/serving/audio/tts_service.hpp"
-#include "src/serving/decision/decision_service.hpp"
+#include "src/serving/decision/cpp/decision_service.hpp"
 #include "src/serving/embed/cpp/embedding_service.hpp"
 #include "src/serving/embed/cpp/rerank_service.hpp"
 #include "src/serving/launch/serve_launch_context.hpp"

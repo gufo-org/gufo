@@ -791,7 +791,7 @@ add_library(gufo_http STATIC
   src/serving/audio/asr_websocket.cpp
   src/serving/audio/voice_websocket.cpp
   src/serving/audio/voice_page.cpp
-  src/serving/decision/decision_service.cpp
+  src/serving/decision/cpp/decision_service.cpp
   src/serving/audio/tts_websocket.cpp
   src/serving/text/chat_request.cpp
   src/serving/text/generation_parse/cpp/generation_parse.cpp
@@ -813,7 +813,7 @@ add_library(gufo_serve_launch STATIC
   src/serving/vision/video_serve_launch.cpp
   src/serving/media/media_serve_launch.cpp
   src/serving/embed/cpp/embed_serve_launch.cpp
-  src/serving/decision/decision_serve_launch.cpp)
+  src/serving/decision/cpp/decision_serve_launch.cpp)
 target_link_libraries(gufo_serve_launch PUBLIC gufo_http gufo_serving
   gufo_diagnostics gufo_logging gufo_core)
 

@@ -11,7 +11,7 @@
 
 #include "gufo/ext/registry.hpp"
 #include "src/serving/audio/speech_serve_launch.hpp"
-#include "src/serving/decision/decision_serve_launch.hpp"
+#include "src/serving/decision/cpp/decision_serve_launch.hpp"
 #include "src/serving/embed/cpp/embed_serve_launch.hpp"
 #include "src/serving/launch/serve_config.hpp"
 #include "src/serving/media/media_serve_launch.hpp"

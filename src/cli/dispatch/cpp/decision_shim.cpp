@@ -12,7 +12,7 @@
 #include "gufo/ext/options.hpp"
 #include "src/cli/cli_host.hpp"
 #include "src/formats/json/cpp/json.hpp"
-#include "src/serving/decision/decision_service.hpp"
+#include "src/serving/decision/cpp/decision_service.hpp"
 
 struct GufoCliDecisionService {
   std::shared_ptr<gufo::server::DecisionService> service;

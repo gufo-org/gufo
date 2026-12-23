@@ -224,7 +224,7 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(self.models('tests/cli/unlisted_test.cpp'), set())
         for path in ('tools/bench/model-bench.py', 'schemas/benchmarks.schema.json', 'vcpkg.json',
                      'examples/extension_template/extension.json', 'include/gufo/ext/tts.hpp',
-                     'src/tooling/eval/src/lib.rs', 'src/serving/decision/decision_service.cpp',
+                     'src/tooling/eval/src/lib.rs', 'src/serving/decision/cpp/decision_service.cpp',
                      'src/serving/vision/video_jobs/src/lib.rs', 'src/ext/video.hpp'):
             with self.subTest(path=path):
                 self.assertEqual(self.models(path), set())
