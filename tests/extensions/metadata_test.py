@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Bounded production-CMake metadata contracts and independent schema checks."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import copy
+import io
 import json
 import os
 import importlib.util
@@ -441,7 +443,19 @@ if __name__ == "__main__":
     parser.add_argument("--diagnostics", type=Path)
     args = parser.parse_args()
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(SchemaTests if args.schema else ConfigureTests)
-    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    # Nearly all the time goes into a few hundred CMake processes, so two tests
+    # run at once (PROCESSORS 2 in CTest). The start line names a test that hangs.
+    def run(test):
+        os.write(2, f"start {test.id()}\n".encode())
+        output = io.StringIO()
+        result = unittest.TextTestRunner(stream=output, verbosity=2).run(test)
+        os.write(2, output.getvalue().encode())
+        return test.id(), result.wasSuccessful() and result.testsRun == 1
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(run, suite))
+    failed = [name for name, passed in results if not passed]
+    print(f"{len(results)} tests, {len(failed)} failed", *failed, sep="\n  ", file=sys.stderr)
     if args.diagnostics:
         args.diagnostics.write_text(json.dumps(DIAGNOSTICS, indent=2) + "\n")
-    sys.exit(not result.wasSuccessful())
+    sys.exit(bool(failed) or not results)

@@ -127,14 +127,21 @@ if(NOT GUFO_EXTENSION_FIXTURE)
       message(FATAL_ERROR "${discovery_script}: register every case as `    def test_<name>(self):`")
     endif()
     list(TRANSFORM discovery_cases REPLACE "^    def test_([a-z0-9_]+)\\(self\\):.*$" "\\1")
+    # The cases start from one check of the compiler instead of one each.
+    set(discovery_compiler_check ${CMAKE_CURRENT_BINARY_DIR}/discovery-compiler-check)
+    add_test(NAME extension_discovery.compiler_check COMMAND ${Python3_EXECUTABLE}
+      ${discovery_script} --compiler-check ${discovery_compiler_check})
+    set_tests_properties(extension_discovery.compiler_check PROPERTIES LABELS "cpu;extensions" TIMEOUT 120
+      FIXTURES_SETUP extension_discovery_compiler_check
+      ENVIRONMENT "CXX=${CMAKE_CXX_COMPILER}")
     foreach(case IN LISTS discovery_cases)
       add_test(NAME extension_discovery.${case} COMMAND ${Python3_EXECUTABLE}
         ${discovery_script} DiscoveryTests.test_${case})
       # Nested projects configure and build; Windows needs the headroom.
       # They use the build's own compiler instead of whichever one CMake finds.
       set_tests_properties(extension_discovery.${case} PROPERTIES LABELS "cpu;extensions" TIMEOUT 300
-        SKIP_RETURN_CODE 77
-        ENVIRONMENT "CXX=${CMAKE_CXX_COMPILER};GUFO_PKG_CONFIG_EXECUTABLE=${PKG_CONFIG_EXECUTABLE}")
+        SKIP_RETURN_CODE 77 FIXTURES_REQUIRED extension_discovery_compiler_check
+        ENVIRONMENT "CXX=${CMAKE_CXX_COMPILER};GUFO_DISCOVERY_COMPILER_CHECK=${discovery_compiler_check};GUFO_PKG_CONFIG_EXECUTABLE=${PKG_CONFIG_EXECUTABLE}")
     endforeach()
     add_test(NAME extension_api_policy_test COMMAND ${Python3_EXECUTABLE}
       ${PROJECT_SOURCE_DIR}/tests/tools/check_extension_api_test.py)
