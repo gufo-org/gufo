@@ -19,6 +19,11 @@ struct TextSchedulingProfile {
   /// Sessions one decode step between layer groups may batch. Each round
   /// steps every decoder once, in as many steps as this width needs.
   std::size_t max_yield_decode_width{1};
+  /// Prompt tokens one pass covers while other sessions decode, for a runner
+  /// that cannot split a pass into layer groups: they wait for a whole pass,
+  /// so a shorter one stalls them less and gives the prompt its first token
+  /// later. Zero, or more than `pass_tokens`, keeps `pass_tokens`.
+  std::size_t shared_pass_tokens{0};
 
   bool operator==(const TextSchedulingProfile&) const = default;
 };
