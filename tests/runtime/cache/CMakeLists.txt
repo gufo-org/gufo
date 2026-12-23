@@ -129,7 +129,7 @@ add_test(NAME cache_tiered_oracle_separate_test
   COMMAND cache_tiered_test oracle-separate)
 set_tests_properties(cache_tiered_test cache_tiered_oracle_test
   cache_tiered_oracle_separate_test PROPERTIES
-  LABELS "cpu;cache" TIMEOUT 30)
+  LABELS "cpu;cache" TIMEOUT 120)
 if (WIN32)
   # Windows has no syncfs: every published file is flushed on its own, and
   # file opens and stats cost milliseconds on a hosted runner's NTFS. With

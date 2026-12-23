@@ -375,7 +375,7 @@ private:
 template<class Send>
 std::optional<std::chrono::steady_clock::duration> UntilStalledSendFails(
     Send send) {
-  for (int attempt = 0; attempt < 8; ++attempt) {
+  for (int attempt = 0; attempt < 64; ++attempt) {
     const auto started = std::chrono::steady_clock::now();
     if (!send()) {
       return std::chrono::steady_clock::now() - started;
@@ -491,7 +491,10 @@ void BulkConnection() {
     // connection, cut inside a frame, refuses every later send.
     std::shared_ptr<TpBulkSocket> rank0, rank1;
     PairBulk(&rank0, &rank1, std::chrono::milliseconds(300));
-    std::vector<std::byte> payload(60 << 20);
+    // Small, so that the limit below measures the send timeout and not the
+    // authentication, which is slow in a sanitizer build on a busy machine.
+    // The attempts together exceed what the socket buffers take.
+    std::vector<std::byte> payload(2 << 20);
     const auto failed = UntilStalledSendFails([&] {
       return rank0->Send({.kind = TpBulkKind::kLive, .bytes = payload.size()},
                          payload, &error);
@@ -500,6 +503,8 @@ void BulkConnection() {
     // until the link applies its own.
     Require(failed && *failed < std::chrono::milliseconds(1500),
             "a TP bulk send to a peer that stopped reading times out");
+    Require(error.find("the peer stopped reading") != std::string::npos,
+            "a TP bulk send fails for the full buffers: " + error);
     const bool later = rank0->Send({.kind = TpBulkKind::kRelease}, {}, &error);
     Require(!later && error.find("shut down") != std::string::npos,
             "a TP bulk connection cut inside a frame refuses later sends: " +

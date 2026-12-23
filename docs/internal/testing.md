@@ -29,6 +29,18 @@ nix develop -c cmake --build --preset cpu-sanitizer
 nix develop -c ctest --preset cpu-sanitizer --output-on-failure
 ```
 
+`sanitizer.yml` runs the CPU suite in the `cpu-sanitizer` configuration on `main`
+every night, or by hand: `nix build .#check-tests-sanitizer`. It leaves out the
+same tests as the hosted CPU suite [below](#hosted-versus-local-checks). There an undefined-behavior
+finding fails its test; with the preset it only prints. To repeat one test as
+the job runs it:
+
+```sh
+nix develop -c env ASAN_OPTIONS=detect_stack_use_after_return=1 \
+  UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+  ctest --preset cpu-sanitizer -R '^<test>$' --output-on-failure
+```
+
 Preset definitions, build options and repository mechanics are in
 [development](development.md). Formatting and the Python
 documentation/dependency checks run on the editing host without building Gufo;
@@ -81,7 +93,9 @@ the release profile. CMake invokes Cargo on every build, leaving incremental
 rebuild decisions to Cargo, and links the native system libraries that the
 configured `rustc` reports for its standard library. The C++
 sanitizer preset does not instrument the Rust library; it uses the development
-profile when configured as Debug.
+profile when configured as Debug. Rust code that reads freed C++ memory directly
+is therefore not reported; an access through `memcpy` and similar functions is,
+and so is a heap error found when memory is freed.
 
 A port is first proved against a **frozen oracle**, a copy of the C++ it
 replaced, as `src/platform/ffi/rust_bundle/AGENTS.md` describes. Once the port

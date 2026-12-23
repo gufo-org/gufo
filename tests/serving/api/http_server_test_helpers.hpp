@@ -157,7 +157,8 @@ inline net::Socket ConnectTo(const std::string& host, int port) {
   }
   const net::Socket fd = net::CreateStreamSocket(address.ss_family);
   assert(fd != net::kInvalidSocket);
-  assert(net::SetSocketTimeouts(fd, 3'000));
+  // Only stops a hung test; a sanitizer build takes seconds for a 30 MB body.
+  assert(net::SetSocketTimeouts(fd, 60'000));
   if (::connect(fd, reinterpret_cast<const sockaddr*>(&address), length) != 0) {
     net::CloseSocket(fd);
     return net::kInvalidSocket;
