@@ -285,6 +285,16 @@ crate's Rust tests cover the check order, the body view the C++ helpers get,
 the C ABI and, under a failing allocator, `NO_MEMORY` instead of an abort for
 copies of large values.
 
+`sampling_request_golden_test` pins how the text endpoints read sampling
+options, logprobs and stop sequences. It posts bodies to a server with a fake
+backend on Chat Completions, Completions, Responses, Messages and
+`/completion`: numbers at the edges, null, wrong types, unsupported, unknown and
+duplicate members, every pair of wrong members for the error order, and the
+server's defaults by thinking mode. The status, error and resulting options must
+match `sampling_requests.golden`, recorded from the C++ readers before
+`src/protocol/chat_request` took over the checks; a changed line is a changed
+behavior. `--record` prints a new golden. It runs in the CPU suite.
+
 The Rust `gufo extension` and `gufo model` commands
 (`src/ext/extension_manager`) were proven against frozen copies of the C++
 they replaced when they shipped; the crate's Rust tests now cover the check
@@ -389,6 +399,31 @@ the crate replaced. After an intended change, run the test with `--record` and
 list the changed lines in the pull request. The crate's Rust tests cover the
 queue's order and bound, a panicking request, voice options, launch order and
 the C ABI. The WebSocket sessions have their own golden, described above.
+
+`text_scenario_test` pins the launch of `gufo serve llm`
+(`src/serving/text/launch`): which options it refuses, in what order and words,
+and the log, error lines and exit status of each launch. A HIP build also loads
+fake models and runs TP=2 ranks as processes of their own, which covers
+drafters, request defaults, the port while a model loads and how each rank ends;
+a CPU build checks only the refusals.
+`tests/serving/text/text_scenarios.golden` was recorded from the C++ code the
+crate replaced; after an intended change, record it with `--record` in a HIP
+build and list the changed lines in the pull request.
+
+`tp_pair_scenario_test` pins how the two ranks of a TP=2 pair behave towards
+each other over loopback: pairing with strangers, wrong tokens and versions,
+the control handshake and messages, a peer lost at each step, the peer watch,
+the response broker, the bulk connection, killed and stopped processes, the
+transport decision and `PairTpRanks`. It records the error each rank reports.
+`tests/serving/text/tp_pair_scenarios.golden` was recorded from the C++ that
+`src/serving/text/tp_pair` replaces. After an intended change, run the test
+with `--record` and list the changed lines in the pull request. To check that
+two builds work together, run one with `--peer 0 PORT` and the other with
+`--peer 1 PORT`; they exchange every message type. The crate's Rust tests cover
+the order of waiting senders, their release when the connection ends, that no
+receive reads past its frame, and concurrent requests over one response
+broker. `tp_link_bench` (built with
+`-DGUFO_BUILD_TOOLS=ON`) times control round trips and bulk transfers.
 
 `speech_request_test` checks the Rust speech request decoder
 (`src/protocol/speech_request`) through its C++ caller in

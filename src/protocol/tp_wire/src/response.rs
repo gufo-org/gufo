@@ -8,6 +8,9 @@ use std::borrow::Cow;
 pub const KIND_RESULT: u8 = 1;
 pub const KIND_ACKNOWLEDGEMENT: u8 = 2;
 
+/// The payload of a successful acknowledgement, the smallest response.
+pub const SMALLEST_BYTES: usize = 24;
+
 const MAX_TOKENS: usize = 1 << 20;
 const MAX_ERROR_BYTES: usize = 1 << 20;
 

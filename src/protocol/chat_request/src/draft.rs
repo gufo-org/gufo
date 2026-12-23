@@ -211,6 +211,9 @@ pub struct Draft {
     pub max_tokens: Option<u64>,
     pub stream: Option<bool>,
     pub include_usage: Option<bool>,
+    /// Chat: the alternatives per token, or none for no logprobs.
+    pub logprobs: Option<Option<u32>>,
+    pub stops: Vec<String>,
     pub cache_prompt: Option<bool>,
     pub cache_persist: Option<bool>,
     pub cache_capture: Option<bool>,
@@ -229,6 +232,8 @@ impl Draft {
             max_tokens: None,
             stream: None,
             include_usage: None,
+            logprobs: None,
+            stops: Vec::new(),
             cache_prompt: None,
             cache_persist: None,
             cache_capture: None,
@@ -285,6 +290,12 @@ impl Draft {
         if let Some(value) = self.max_tokens {
             let value = i64::try_from(value).map_err(|_| crate::error::Failure::Internal)?;
             host.emit(Op::MaxTokens, 0, value, &[])?;
+        }
+        if let Some(count) = self.logprobs {
+            host.emit(Op::Logprobs, 0, count.map_or(-1, i64::from), &[])?;
+        }
+        for stop in &self.stops {
+            host.emit(Op::Stop, 0, 0, stop.as_bytes())?;
         }
         let flags = [
             (Op::Stream, self.stream),

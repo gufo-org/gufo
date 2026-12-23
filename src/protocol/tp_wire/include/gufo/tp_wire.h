@@ -10,7 +10,7 @@ extern "C" {
 
 /* The C interface of the Rust TP=2 wire protocol: the token handshake, the
    authenticated frames of a paired channel, and the codecs of what they
-   carry. src/serving/text/tp_control.cpp and tp_bulk.cpp move the bytes.
+   carry. src/serving/text/tp_pair and tp_control.cpp move the bytes.
 
    Pairing: each rank makes a handshake with its rank (rank 1 connects, rank 0
    listens), the channel, the shared token and a fresh nonce. Both send their
@@ -24,10 +24,13 @@ extern "C" {
    network both hosts trust.
 
    A frame is GUFO_TP_HEADER_BYTES of header, then the body the opener reports
-   (payload and tag). Read the header, call gufo_tp_open_header, read the
-   body, then call the open function of the expected kind. After any refusal
-   the opener refuses every later frame. A sealer or opener is used by one call
-   at a time; the two may be used concurrently. */
+   (payload and tag). Only Rust opens frames: it reads the header, then the
+   body, and decodes it as the expected kind. After any refusal the opener
+   refuses every later frame. A sealer or opener is used by one call at a time;
+   the two may be used concurrently.
+
+   The handshake, seal and free functions exist for the C++ tests, which use
+   them to play an old or hostile peer; gufo itself runs that part in Rust. */
 
 enum {
   GUFO_TP_NONCE_BYTES = 32,
@@ -41,7 +44,7 @@ enum {
 /* gufo_tp_handshake_new channels. */
 enum { GUFO_TP_CHANNEL_CONTROL = 1, GUFO_TP_CHANNEL_BULK = 2 };
 
-/* gufo_tp_open_header kinds. */
+/* The kinds of a frame, in its header. */
 enum {
   GUFO_TP_FRAME_HELLO = 1,
   GUFO_TP_FRAME_COMMAND = 2,
@@ -306,31 +309,6 @@ GufoTpStatus gufo_tp_seal_bulk(GufoTpSealer* sealer,
                                const GufoTpBulkHeader* header,
                                const uint8_t* payload, size_t len,
                                GufoTpSink frame, GufoTpSink error);
-GufoTpStatus gufo_tp_seal_link(GufoTpSealer* sealer,
-                               const GufoTpLinkInfo* value, GufoTpSink frame,
-                               GufoTpSink error);
-
-/* Reads a header that must be of kind (GUFO_TP_FRAME_*); reports its sequence
-   and the body bytes that follow. */
-GufoTpStatus gufo_tp_open_header(GufoTpOpener* opener, const uint8_t* header,
-                                 size_t len, uint16_t kind, uint64_t* sequence,
-                                 size_t* body_bytes, GufoTpSink error);
-GufoTpStatus gufo_tp_open_config(GufoTpOpener* opener, const uint8_t* body,
-                                 size_t len, GufoTpConfig* out,
-                                 GufoTpSink error);
-GufoTpStatus gufo_tp_open_command(GufoTpOpener* opener, const uint8_t* body,
-                                  size_t len, GufoTpCommandSink accept,
-                                  GufoTpSink error);
-GufoTpStatus gufo_tp_open_response(GufoTpOpener* opener, const uint8_t* body,
-                                   size_t len, GufoTpResponseSink accept,
-                                   GufoTpSink error);
-/* Calls payload once with the frame's payload, also when it is empty. */
-GufoTpStatus gufo_tp_open_bulk(GufoTpOpener* opener, const uint8_t* body,
-                               size_t len, GufoTpBulkHeader* header,
-                               GufoTpSink payload, GufoTpSink error);
-GufoTpStatus gufo_tp_open_link(GufoTpOpener* opener, const uint8_t* body,
-                               size_t len, GufoTpLinkInfo* out,
-                               GufoTpSink error);
 
 #ifdef __cplusplus
 }

@@ -1,18 +1,17 @@
 #ifndef GUFO_SERVER_TP_CONTROL_HPP_
 #define GUFO_SERVER_TP_CONTROL_HPP_
 
+#include <gufo/tp_pair.h>
+
 #include <array>
-#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -301,9 +300,16 @@ struct TpControlResponse {
 /// pairing receives have no timeout: a worker waits for its next command, and
 /// rank 0's reader for its next response, for as long as the server stays
 /// idle. TCP keepalive still reports a peer whose host died; sends are
-/// bounded by the link's send timeout.
+/// bounded by the link's send timeout, and go out in the order their callers
+/// came. The channel is the Rust tp_pair component's.
 class TpControlChannel final {
 public:
+  using Handle = std::unique_ptr<GufoTpControl, TpFree<gufo_tp_control_free>>;
+
+  /// `port` is the one rank 0 listened on.
+  TpControlChannel(std::uint32_t rank, std::uint16_t port,
+                   Handle handle) noexcept
+      : rank_(rank), port_(port), handle_(handle.release()) {}
   /// Rank 0: waits up to `options.pair_timeout` for rank 1 to pair.
   [[nodiscard]] static std::shared_ptr<TpControlChannel> Listen(
       const TpLinkOptions& options, std::string* error);
@@ -354,27 +360,13 @@ public:
   [[nodiscard]] std::uint32_t world_size() const noexcept;
 
 private:
-  TpControlChannel(std::uint32_t rank, TpPairing pairing);
-
-  [[nodiscard]] bool Usable(std::string* error) const;
-  /// Closes the channel after a send that failed part way.
-  [[nodiscard]] bool Sent(bool ok, std::string* error);
-  void StopPeerWatch() noexcept;
+  friend class TpResponseBroker;
 
   const std::uint32_t rank_;
   const std::uint16_t port_;
-  std::unique_ptr<TpLink> link_;
-  TpSession session_;
+  GufoTpControl* handle_;
   std::uint32_t world_size_{1};
-  std::uint32_t max_context_{0};
   std::uint32_t decode_rows_{0};
-  bool handshaken_{false};
-  std::mutex send_mutex_;
-  std::mutex receive_mutex_;
-  std::atomic<bool> interrupted_{false};
-  std::atomic<bool> stop_peer_watch_{false};
-  std::thread peer_watch_;
-  std::vector<std::uint8_t> receive_body_;
 };
 
 /// Rank-zero response owner. The dedicated reader routes final responses by
@@ -412,8 +404,7 @@ public:
   [[nodiscard]] std::string Failure() const;
 
 private:
-  struct Impl;
-  std::unique_ptr<Impl> impl_;
+  GufoTpBroker* handle_;
 };
 
 /// Fills `bytes` from the operating system's random source.

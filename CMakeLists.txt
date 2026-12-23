@@ -747,7 +747,7 @@ if(NOT WIN32)
   target_link_libraries(gufo_serving PUBLIC gufo_tp_control gufo_tp_peer_store
     gufo_distributed_host)
   # `gufo serve llm --tp-world-size 2` (inference_backend.cpp,
-  # text_serve_launch.cpp).
+  # text/launch).
   target_compile_definitions(gufo_serving PUBLIC GUFO_HAS_TP2=1)
 endif()
 # The executable's own objects carried production NDEBUG, the test binaries that
@@ -798,6 +798,7 @@ add_library(gufo_http STATIC
   src/serving/decision/cpp/decision_service.cpp
   src/serving/audio/cpp/tts_websocket.cpp
   src/serving/text/chat_request.cpp
+  src/serving/text/sampling_request.cpp
   src/serving/text/generation_parse/cpp/generation_parse.cpp
   src/serving/api/openai_chat.cpp
 )
@@ -811,13 +812,17 @@ add_library(gufo_serve_launch STATIC
   src/serving/launch/serve_launch.cpp
   src/serving/launch/serve_process.cpp
   src/serving/launch/serve_host/cpp/serve_host.cpp
-  src/serving/text/text_serve_launch.cpp
+  src/serving/text/launch/cpp/text_serve_launch.cpp
   src/serving/audio/cpp/speech_serve_launch.cpp
   src/serving/vision/image_service/cpp/image_serve_launch.cpp
   src/serving/vision/video_serve_launch.cpp
   src/serving/media/media_service/cpp/media_serve_launch.cpp
   src/serving/embed/cpp/embed_serve_launch.cpp
   src/serving/decision/cpp/decision_serve_launch.cpp)
+if(NOT WIN32)
+  target_sources(gufo_serve_launch PRIVATE
+    src/serving/text/launch/cpp/tp_launch.cpp)
+endif()
 target_link_libraries(gufo_serve_launch PUBLIC gufo_http gufo_serving
   gufo_diagnostics gufo_logging gufo_core)
 
@@ -1220,6 +1225,16 @@ endfunction()
   set_tests_properties(tp_serve_options_test PROPERTIES
     LABELS "cpu;tp2;cli" TIMEOUT 30)
 
+  # Pairing, control channel, broker, bulk connection and transport decision
+  # against a transcript recorded from the C++ they replaced.
+  gufo_add_test(tp_pair_scenario_test
+    SOURCES tests/serving/text/tp_pair_scenario_test.cpp
+    LIBS gufo_serving
+    LABELS cpu tp2 correctness
+    TIMEOUT 60)
+  target_compile_definitions(tp_pair_scenario_test PRIVATE
+    GUFO_TP_PAIR_SCENARIOS="${PROJECT_SOURCE_DIR}/tests/serving/text/tp_pair_scenarios.golden")
+
   # Two hosts, so never run by CTest: pairing, control latency and bulk
   # throughput of a TP=2 pair over TCP or RDMA.
   if (GUFO_BUILD_TOOLS)
@@ -1386,6 +1401,14 @@ endfunction()
     TIMEOUT 60)
   target_compile_definitions(audio_scenario_test PRIVATE
     GUFO_AUDIO_SCENARIOS="${PROJECT_SOURCE_DIR}/tests/serving/audio/audio_scenarios.golden")
+
+  gufo_add_test(text_scenario_test
+    SOURCES tests/serving/text/text_scenario_test.cpp
+    LIBS gufo_serve_launch gufo_cache_fake
+    LABELS cpu server http correctness
+    TIMEOUT 90)
+  target_compile_definitions(text_scenario_test PRIVATE
+    GUFO_TEXT_SCENARIOS="${PROJECT_SOURCE_DIR}/tests/serving/text/text_scenarios.golden")
 
   add_executable(metrics_golden_test tests/serving/metrics/metrics_golden_test.cpp)
   target_link_libraries(metrics_golden_test PRIVATE gufo_http)
@@ -1702,6 +1725,15 @@ endfunction()
     add_dependencies(tp_link_close_test platform_rdma_fake_verbs_current)
     add_test(NAME tp_link_close_test COMMAND tp_link_close_test)
     set_tests_properties(tp_link_close_test PROPERTIES
+      LABELS "cpu;tp2" TIMEOUT 30 ENVIRONMENT
+      "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:platform_rdma_fake_verbs_current>;LD_PRELOAD=$<TARGET_FILE:platform_rdma_fake_verbs_current>;ASAN_OPTIONS=verify_asan_link_order=0")
+    add_executable(tp_bulk_close_test
+      tests/serving/text/tp_bulk_close_test.cpp)
+    target_link_libraries(tp_bulk_close_test PRIVATE gufo_test_main
+      gufo_cache_fake gufo_serving ${CMAKE_DL_LIBS})
+    add_dependencies(tp_bulk_close_test platform_rdma_fake_verbs_current)
+    add_test(NAME tp_bulk_close_test COMMAND tp_bulk_close_test)
+    set_tests_properties(tp_bulk_close_test PROPERTIES
       LABELS "cpu;tp2" TIMEOUT 30 ENVIRONMENT
       "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:platform_rdma_fake_verbs_current>;LD_PRELOAD=$<TARGET_FILE:platform_rdma_fake_verbs_current>;ASAN_OPTIONS=verify_asan_link_order=0")
     # The TP communicator's fatal path when the driver stops the link,

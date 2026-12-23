@@ -37,7 +37,7 @@ static_assert(kTpPeerStoreFlushBound < kTpPeerStoreLockWait &&
 
 /// The `--tp-*` options of `gufo serve llm`.
 struct TpServeOptions {
-  /// `--tp-world-size`; `CheckTpOptions` allows only 2.
+  /// `--tp-world-size`; the launch allows only 2 (gufo-text-launch).
   std::uint32_t world_size{2};
   std::uint32_t rank{0};
   /// Rank 0: `ADDR:PORT` to listen on. Rank 0 also listens on PORT+1 and

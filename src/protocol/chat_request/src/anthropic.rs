@@ -4,7 +4,7 @@
 //! `ReadTextMessages`), `system` and `messages`.
 
 use crate::Defaults;
-use crate::chat::{field, parse_body, thinking_argument};
+use crate::chat::{parse_body, thinking_argument};
 use crate::content::{anthropic_image, read_text_content};
 use crate::draft::{Draft, Message, Role, ToolChoice, Tools};
 use crate::error::{Failure, Outcome, bad_request, compatibility, invalid};
@@ -13,6 +13,7 @@ use crate::host::{Host, HostField};
 use crate::message::{historical, role_from};
 use crate::reasoning;
 use crate::responses::compatible;
+use crate::stops;
 use crate::tool_choice::parse_tool_controls;
 use gufo_json::access::member_str;
 use gufo_json::{Object, Value};
@@ -415,7 +416,12 @@ pub fn decode(text: &[u8], defaults: &Defaults, host: &mut impl Host) -> Outcome
             other => other,
         },
     )?;
-    field(host, HostField::StopSequences, 0, body.get("stop_sequences"))?;
+    draft.stops = stops::take(stops::Format::Anthropic, body.get_mut("stop_sequences")).map_err(
+        |failure| match failure {
+            Failure::Invalid(error) => compatibility(error),
+            other => other,
+        },
+    )?;
     draft.stream = Some(body.get("stream").and_then(Value::as_bool) == Some(true));
     // An empty name is answered under the primary name, as a missing one is.
     if let Some(model) = body.get("model").and_then(Value::as_str).filter(|m| !m.is_empty()) {

@@ -36,7 +36,7 @@
     "tool-reasoning": {"covers": ["continuation", "framing", "tools"], "uses": ["tokenization", "sampling", "limits", "scheduling", "structured", "tool-schemas", "generation"], "status": "active", "configuration": "standard", "vision_required": false, "tier": "release"},
     "tool-streaming": {"covers": ["limits", "streaming", "tools"], "uses": ["tokenization", "framing", "sampling", "scheduling", "continuation", "structured", "tool-schemas", "generation"], "status": "active", "configuration": "standard", "vision_required": false},
     "reasoning-separator": {"covers": ["continuation", "framing", "structured"], "uses": ["tokenization", "sampling", "limits", "scheduling", "tool-schemas", "generation"], "status": "active", "configuration": "standard", "vision_required": false, "tier": "release"},
-    "reasoning-budget": {"covers": ["framing", "sampling", "streaming"], "uses": ["tokenization", "limits", "scheduling", "continuation", "generation"], "status": "active", "configuration": "standard", "vision_required": false, "tier": "release", "escalate": ["src/runtime/sampling/sampling.*", "src/runtime/speculative/**", "src/serving/text/sampling_request.hpp", "tests/functional/reasoning_budget.py"]},
+    "reasoning-budget": {"covers": ["framing", "sampling", "streaming"], "uses": ["tokenization", "limits", "scheduling", "continuation", "generation"], "status": "active", "configuration": "standard", "vision_required": false, "tier": "release", "escalate": ["src/runtime/sampling/sampling.*", "src/runtime/speculative/**", "src/serving/text/sampling_request.*", "tests/functional/reasoning_budget.py"]},
     "tools": {"covers": ["tool-schemas", "tools"], "uses": ["tokenization", "framing", "sampling", "limits", "scheduling", "continuation", "structured", "generation"], "status": "active", "configuration": "standard", "vision_required": false},
     "auto-tools": {"covers": ["tool-schemas", "tools"], "uses": ["tokenization", "framing", "sampling", "limits", "scheduling", "continuation", "structured", "generation"], "status": "active", "configuration": "standard", "vision_required": false, "tier": "release"},
     "tool-edges": {"covers": ["tool-schemas", "tools"], "uses": ["tokenization", "framing", "sampling", "limits", "scheduling", "continuation", "structured", "generation"], "status": "active", "configuration": "standard", "vision_required": false, "tier": "release"},
@@ -343,7 +343,7 @@
         "src/runtime/sampling/sampling.*",
         "src/runtime/sampling/text_sampling_defaults.hpp",
         "src/cli/dispatch/src/sampling.rs",
-        "src/serving/text/sampling_request.hpp"
+        "src/serving/text/sampling_request.*"
       ],
       "priority": 20,
       "profiles": [

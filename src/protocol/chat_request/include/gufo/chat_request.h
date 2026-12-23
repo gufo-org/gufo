@@ -119,6 +119,10 @@ typedef enum GufoChatOp {
   GUFO_CHAT_OP_MAX_TOKENS = 1,    /* [int] */
   GUFO_CHAT_OP_STREAM = 2,        /* [int] 0 or 1 */
   GUFO_CHAT_OP_INCLUDE_USAGE = 3, /* [int] */
+  /* Appends one stop sequence. */
+  GUFO_CHAT_OP_STOP = 4, /* [text] */
+  /* Chat: SamplingConfig::logprobs, [int] or GUFO_CHAT_UNSET. */
+  GUFO_CHAT_OP_LOGPROBS = 5,
   /* ChatRequest fields, each assigned. */
   GUFO_CHAT_OP_CACHE_PROMPT = 10,    /* [int] */
   GUFO_CHAT_OP_CACHE_PERSIST = 11,   /* [int] */
@@ -184,15 +188,8 @@ typedef struct GufoChatEvent {
 typedef enum GufoChatHostField {
   /* Chat: ParseResponseFormat(response_format) and its description. */
   GUFO_CHAT_FIELD_RESPONSE_FORMAT = 0,
-  /* Chat: ParseStopSequences(stop, kOpenAi). */
-  GUFO_CHAT_FIELD_STOP = 1,
-  /* Chat: ParseSamplingConfig on the body view; argument is the thinking mode
-     (GUFO_CHAT_UNSET, 0 or 1). */
-  GUFO_CHAT_FIELD_SAMPLING = 2,
-  /* Chat: ParseLogprobs on the body view. */
-  GUFO_CHAT_FIELD_LOGPROBS = 3,
   /* Responses: ReadCompatibilityOptions, then ParseResponsesLogprobs, on the
-     body view; argument is the thinking mode. */
+     body view; argument is the thinking mode (GUFO_CHAT_UNSET, 0 or 1). */
   GUFO_CHAT_FIELD_RESPONSES_OPTIONS = 4,
   /* Responses: ParseResponseFormat(text.format, responses) and its
      description. */
@@ -200,8 +197,6 @@ typedef enum GufoChatHostField {
   /* Messages: ReadCompatibilityOptions on the body view; argument is the
      thinking mode. */
   GUFO_CHAT_FIELD_MESSAGES_OPTIONS = 6,
-  /* Messages: ParseStopSequences(stop_sequences, kAnthropic). */
-  GUFO_CHAT_FIELD_STOP_SEQUENCES = 7,
 } GufoChatHostField;
 
 /* host_field results; any other value is a failure the caller recorded. */
@@ -214,6 +209,33 @@ typedef struct GufoChatMessage {
   void* state;
   void (*set)(void* state, const uint8_t* data, size_t len);
 } GufoChatMessage;
+
+/* The sampling options a request sets: a field counts only with its bit in
+   set. They passed every check that does not need the server's defaults. */
+typedef struct GufoChatSampling {
+  uint32_t set;
+  float temperature;
+  float top_p;
+  float min_p;
+  float repeat_penalty;
+  float frequency_penalty;
+  float presence_penalty;
+  int32_t top_k;
+  uint64_t min_keep;
+  uint64_t repeat_last_n;
+  int64_t seed;
+} GufoChatSampling;
+
+#define GUFO_CHAT_SET_TEMPERATURE (1u << 0)
+#define GUFO_CHAT_SET_TOP_K (1u << 1)
+#define GUFO_CHAT_SET_TOP_P (1u << 2)
+#define GUFO_CHAT_SET_MIN_P (1u << 3)
+#define GUFO_CHAT_SET_MIN_KEEP (1u << 4)
+#define GUFO_CHAT_SET_SEED (1u << 5)
+#define GUFO_CHAT_SET_REPEAT_PENALTY (1u << 6)
+#define GUFO_CHAT_SET_REPEAT_LAST_N (1u << 7)
+#define GUFO_CHAT_SET_FREQUENCY_PENALTY (1u << 8)
+#define GUFO_CHAT_SET_PRESENCE_PENALTY (1u << 9)
 
 /* Every callback is noexcept. read_image and compile_schema return 0, 1 after
    passing their failure's message to error (a 400 rejection), or another
@@ -229,6 +251,10 @@ typedef struct GufoChatHost {
                         const GufoChatMessage* error);
   int (*host_field)(void* context, GufoChatHostField field, int32_t argument,
                     const uint8_t* json, size_t len);
+  /* Chat: applies the options to the server's defaults for the thinking mode
+     (GUFO_CHAT_UNSET, 0 or 1) and checks the result; returns as host_field. */
+  int (*sampling)(void* context, int32_t thinking,
+                  const GufoChatSampling* options);
   /* Called only after the whole body is accepted; nonzero stops. */
   int (*emit)(void* context, const GufoChatEvent* event);
   void (*reject)(void* context, const GufoChatRejection* rejection);
@@ -239,6 +265,54 @@ typedef struct GufoChatHost {
 GufoChatDecode gufo_chat_decode(GufoChatApi api, const uint8_t* body,
                                 size_t len, const GufoChatDefaults* defaults,
                                 const GufoChatHost* host, void* context);
+
+/* The option checks for callers that hold a parsed body. */
+
+/* The type of a JSON value. */
+typedef enum GufoChatKind {
+  GUFO_CHAT_KIND_NULL = 1,
+  GUFO_CHAT_KIND_BOOL = 2,
+  GUFO_CHAT_KIND_NUMBER = 3,
+  GUFO_CHAT_KIND_STRING = 4,
+  GUFO_CHAT_KIND_ARRAY = 5,
+  GUFO_CHAT_KIND_OBJECT = 6,
+} GufoChatKind;
+
+/* One member of a request body. kind is a GufoChatKind. flag is a bool's
+   value, 1 for an array of one or more items that are all strings and 1 for
+   an empty object; number is a number's value. */
+typedef struct GufoChatMember {
+  GufoChatBytes name;
+  int32_t kind;
+  int32_t flag;
+  double number;
+} GufoChatMember;
+
+/* Receives a rejection, valid during the call only. */
+typedef void (*GufoChatReject)(void* context,
+                               const GufoChatRejection* rejection);
+
+/* Reads the sampling options of a body with these members, in order. Fills
+   *out on GUFO_CHAT_ACCEPTED only; reject gets the reason of a
+   GUFO_CHAT_REJECTED. */
+GufoChatDecode gufo_chat_read_sampling(const GufoChatMember* members,
+                                       size_t count, GufoChatSampling* out,
+                                       void* context, GufoChatReject reject);
+
+/* The same for logprobs: *out is the alternatives per token, or
+   GUFO_CHAT_UNSET for no logprobs. chat is 1 for the members Chat Completions
+   has ("logprobs" and "top_logprobs") and 0 for raw Completions ("logprobs"
+   is the count). */
+GufoChatDecode gufo_chat_read_logprobs(const GufoChatMember* members,
+                                       size_t count, int32_t chat, int64_t* out,
+                                       void* context, GufoChatReject reject);
+
+/* Checks a value of "stop", or with anthropic 1 of "stop_sequences": its
+   GufoChatKind and the byte length of the string or of each array item, -1
+   for an item that is not a string. */
+GufoChatDecode gufo_chat_check_stops(int32_t anthropic, int32_t kind,
+                                     const int64_t* lengths, size_t count,
+                                     void* context, GufoChatReject reject);
 
 #ifdef __cplusplus
 }
