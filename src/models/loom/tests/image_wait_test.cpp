@@ -148,6 +148,7 @@ void Wait(const char* name, iree_host_size_t images, iree_host_size_t consumed,
   active = nullptr;
   current = nullptr;
   CHECK(status == expected, name << ": status " << status);
+  CHECK(!failed, name << ": later images would be refused");
   CHECK(projector.windows == windows,
         name << ": " << projector.windows << " windows");
   CHECK(binds > 0 && offers_unbound == 0, name << ": offered before bound");
@@ -163,7 +164,8 @@ void WaitAfterDeviceFailure() {
   loom_service_finite_component_t component;
   const loom_serve_text_input_t input{1};
   active = &projector;
-  for (const auto expected : {kDeviceFailed, IREE_STATUS_FAILED_PRECONDITION}) {
+  for (const auto expected : {kDeviceFailed, IREE_STATUS_FAILED_PRECONDITION,
+                              IREE_STATUS_FAILED_PRECONDITION}) {
     loom_serve_text_media_request_t request;
     const auto status = loom_text_embed_wait_for_images(
         &projector, &failed, &request, &input, 0, &component);
