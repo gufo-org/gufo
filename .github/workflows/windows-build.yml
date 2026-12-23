@@ -736,8 +736,11 @@ jobs:
           New-Item -ItemType Directory -Force -Path $temp | Out-Null
           $env:TMP = $temp
           $env:TEMP = $temp
+          # The extension tests compile through ccache too; count those alone.
+          ccache --zero-stats | Out-Null
           ctest --preset windows-cpu-ci
           $checkExit = $LASTEXITCODE
+          ccache --show-stats
           if (Test-Path build/windows-cpu-test/Testing/Temporary/LastTest.log) {
             Get-Content build/windows-cpu-test/Testing/Temporary/LastTest.log |
               Select-String 'discovery timing:'
