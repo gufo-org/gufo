@@ -27,9 +27,8 @@ static iree_status_t loom_text_embed_wait_for_images(
     loom_service_finite_component_t* image) {
   if (*failed) {
     return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
-                            "image input is unavailable until the model is "
-                            "loaded again: an earlier image failed on the "
-                            "device");
+                            "image input is unavailable until Gufo restarts: "
+                            "an earlier image failed on the device");
   }
   bool offered = false;
   for (;;) {
