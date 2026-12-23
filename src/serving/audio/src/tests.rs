@@ -1,9 +1,12 @@
 use crate::gate::{Gate, Refusal};
 use crate::launch::{Launch, LaunchConfig, Started, launch};
 use crate::metrics::SessionKind;
+use crate::pcm;
 use crate::request::{Outcome, Raised, Report, Request};
+use crate::resample::resample;
 use crate::synthesis::{Conditioning, Mode, Synthesis, SynthesisRunner, Variant};
 use crate::transcription::{Limits, Transcription, TranscriptionRunner};
+use crate::voice_activity::{Event, EventKind, VoiceActivity};
 use crate::voices::{Named, Voice, VoiceSpecs};
 use gufo_serve_host::{Exit, LaunchHost, OpenFailure, ServedNames};
 use std::cell::{Cell, RefCell};
@@ -588,4 +591,68 @@ fn a_speech_launch_reads_its_voices_before_the_model() {
     assert_eq!(run(&check, b"m", 1).1, ["parse", "prepare tts", "voice a"]);
     let threw = Host { opens: Err(OpenFailure::Threw(b"what".into())), ..host(true) };
     assert_eq!(run(&threw, b"m", 1).1.last().unwrap(), "Error loading Qwen3-TTS: what");
+}
+
+#[test]
+fn a_resampled_tone_keeps_its_pitch_and_level() {
+    let tone = |rate: u32, len: usize| -> Vec<f32> {
+        let step = std::f64::consts::TAU * 440.0 / f64::from(rate);
+        (0..len).map(|index| (step * index as f64).sin() as f32 * 0.5).collect()
+    };
+    for (from, to) in [(24_000, 16_000), (44_100, 16_000), (8_000, 48_000)] {
+        let output = resample(tone(from, from as usize), from, to);
+        assert_eq!(output.len(), to as usize);
+        // The ends mirror the input, which bends a tone.
+        for (index, (actual, expected)) in
+            output.iter().zip(tone(to, to as usize)).enumerate().skip(200).take(to as usize - 400)
+        {
+            assert!((actual - expected).abs() < 0.002, "{from} to {to} at {index}");
+        }
+    }
+    assert_eq!(resample(vec![0.25], 24_000, 16_000), [0.25]);
+    assert_eq!(resample(vec![0.25, 0.5], 16_000, 16_000), [0.25, 0.5]);
+    assert_eq!(resample(Vec::new(), 24_000, 16_000), Vec::<f32>::new());
+}
+
+#[test]
+fn pcm16_keeps_every_value_a_float_can() {
+    assert_eq!(pcm::decode(&[0, 0x80, 0xff, 0x7f, 1]), [-1.0, 32767.0 / 32768.0]);
+    let encoded = pcm::encode(&[-2.0, -1.0, 0.0, 0.5, 1.0, 2.0]).unwrap();
+    let values: Vec<i16> =
+        encoded.as_chunks().0.iter().map(|&bytes| i16::from_le_bytes(bytes)).collect();
+    assert_eq!(values, [-32767, -32767, 0, 16383, 32767, 32767]);
+    assert_eq!(pcm::encode(&[0.0, f32::NAN]), None);
+    assert_eq!(pcm::encode(&[f32::INFINITY]), None);
+}
+
+#[test]
+fn speech_starts_and_stops_with_its_level() {
+    const RATE: usize = 16_000;
+    let loud = |ms: usize, level: f32| -> Vec<f32> {
+        (0..RATE * ms / 1000).map(|i| if i % 2 == 0 { level } else { -level }).collect()
+    };
+    let stream = [loud(1000, 0.0), loud(400, 0.3), loud(1000, 0.0)].concat();
+    let events = [
+        Event { kind: EventKind::Started, sample: 16_000, offset: 16_000 },
+        Event { kind: EventKind::Stopped { voiced_ms: 400 }, sample: 30_400, offset: 30_400 },
+    ];
+    assert_eq!(VoiceActivity::new(0.5, 500, RATE as u32).push(&stream), events);
+
+    // The same stream in uneven pieces: offsets are then within a piece.
+    let mut detector = VoiceActivity::new(0.5, 500, RATE as u32);
+    let pieces: Vec<Event> = stream.chunks(777).flat_map(|piece| detector.push(piece)).collect();
+    assert_eq!(
+        pieces.iter().map(|event| (event.kind, event.sample)).collect::<Vec<_>>(),
+        events.map(|event| (event.kind, event.sample))
+    );
+    assert!(pieces.iter().all(|event| event.offset <= 777) && !detector.speaking());
+
+    // A reply's echo at -40 dBFS starts a turn only when nothing plays.
+    let echo = [loud(1000, 0.0), loud(400, 0.01)].concat();
+    for guarded in [false, true] {
+        let mut detector = VoiceActivity::new(0.5, 500, RATE as u32);
+        detector.guard(guarded);
+        assert_eq!(detector.push(&echo).is_empty(), guarded);
+        assert_eq!(detector.speaking(), !guarded);
+    }
 }

@@ -5,6 +5,7 @@ use crate::core::Core;
 use crate::launch::{Launch, LaunchConfig, Started, launch};
 use crate::metrics::{Session, SessionKind};
 use crate::request::{Outcome, Raised, Report, Request};
+use crate::resample::{resample_into, resampled_len};
 use crate::synthesis::{Conditioning, Mode, Synthesis, SynthesisRunner, Variant};
 use crate::transcription::{Limits, Transcription, TranscriptionRunner};
 use crate::voices::{Named, Voice, VoiceSpecs};
@@ -574,6 +575,35 @@ gufo_ffi::export_free! {
     gufo_audio_session_free(GufoAudioSession)
 }
 
+/// Resamples one channel of transcription audio into `output`.
+///
+/// # Safety
+/// `samples` and `output` hold `len` and `output_len` floats and do not
+/// overlap.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_audio_transcription_resample(
+    samples: *const f32,
+    len: usize,
+    from: u32,
+    to: u32,
+    output: *mut f32,
+    output_len: usize,
+) -> bool {
+    guard(false, || {
+        // SAFETY: as the caller guarantees.
+        let ranges = unsafe { (input(samples, len), gufo_ffi::output(output, output_len)) };
+        let (Some(samples), Some(output)) = ranges else {
+            return false;
+        };
+        if from == 0 || to == 0 || output.len() != resampled_len(samples.len(), from, to) {
+            return false;
+        }
+        resample_into(samples, from, to, output);
+        true
+    })
+}
+
 /// The launch callbacks, all present, for one launch.
 struct LaunchRef {
     host: HostRef,
@@ -829,6 +859,29 @@ mod tests {
             gufo_audio_session_heard(null(), 1, 1);
             gufo_audio_session_free(session);
         }
+    }
+
+    #[test]
+    fn a_resample_needs_its_exact_length() {
+        let input = [0.5f32; 3];
+        let mut output = [0f32; 3];
+        let mut run = |len, from, to, output_len| {
+            // SAFETY: both ranges are at least as long as the lengths given.
+            unsafe {
+                gufo_audio_transcription_resample(
+                    input.as_ptr(),
+                    len,
+                    from,
+                    to,
+                    output.as_mut_ptr(),
+                    output_len,
+                )
+            }
+        };
+        assert!(run(3, 24_000, 16_000, 2));
+        assert!(run(0, 24_000, 16_000, 0));
+        assert!(!run(3, 24_000, 16_000, 3));
+        assert!(!run(3, 0, 16_000, 2) && !run(3, 24_000, 0, 0));
     }
 
     #[test]

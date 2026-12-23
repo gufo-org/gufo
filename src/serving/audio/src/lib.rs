@@ -16,9 +16,12 @@ mod ffi;
 mod gate;
 mod launch;
 mod metrics;
+pub mod pcm;
 mod request;
+pub mod resample;
 mod synthesis;
 mod transcription;
+pub mod voice_activity;
 mod voices;
 
 pub use gate::{Gate, Refusal, Turn};

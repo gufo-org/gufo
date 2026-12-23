@@ -169,6 +169,12 @@ void gufo_audio_session_heard(const GufoAudioSession* session, size_t samples,
                               uint32_t rate);
 void gufo_audio_session_free(GufoAudioSession* session);
 
+/* Resamples one channel of transcription audio from `from` to `to` Hz into
+ * `output`, whose length must be `len` * `to` / `from`, rounded up. False when
+ * a length or a rate is wrong, or after an internal failure. */
+bool gufo_audio_transcription_resample(const float* samples, size_t len, uint32_t from,
+                         uint32_t to, float* output, size_t output_len);
+
 /* A NAME=VALUE option. */
 typedef struct GufoAudioNamed {
   GufoServeBytes name;
