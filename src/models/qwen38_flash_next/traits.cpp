@@ -71,22 +71,26 @@ constexpr qwen4exp::MtpSurvival kMtpSurvival{.bias = -0.345F,
                                              .slope = 0.466F,
                                              .first = 0.55F,
                                              .verify = 0.28F,
-                                             .draft = 0.47F};
+                                             .draft = 0.47F,
+                                             .batch_verify = 0.40F,
+                                             .batch_draft = 0.60F};
 
 // incoai's DFlash2 drafter, gfx1151, Q4 target. Costs measured with HTTP
-// decode at short context (2026-12-01): a verification pass over `rows` rows
-// of `sessions` sessions, and the drafter's pass over the sessions' blocks. A
-// session's one-row step is an ordinary decode; each further row adds the
-// experts it routes to (fewer new ones as the union fills). One session's
-// costs are the mean cycles of served requests at short context (2026-12-22,
-// 2,200 cycles, adaptive widths). Priors measured the same day with every
-// draft verified: 20 prompts (chat, code, maths, tool calls; English, German
-// and Spanish) x 320 tokens, thinking on and off, greedy and at the default
-// sampling of each mode.
+// decode at short context: a verification pass over `rows` rows of `sessions`
+// sessions, and the drafter's pass over the sessions' blocks. A session's
+// one-row step is an ordinary decode; each further row adds the experts it
+// routes to (fewer new ones as the union fills). One session's costs are the
+// mean cycles of 2,200 served cycles (2026-12-22, adaptive widths), several
+// sessions' fit 2,600 cycles of 2, 3, 4, 6 and 8 users (2026-12-23, rms
+// 0.4-1.3 ms); 5 and 7 are interpolated. Priors measured on 2026-12-22 with
+// every draft verified: 20 prompts (chat, code, maths, tool calls; English,
+// German and Spanish) x 320 tokens, thinking on and off, greedy and at the
+// default sampling of each mode.
 constexpr qwen4exp::Dflash2PolicyTable kDflash2Policy{
     .one = {0.0, 29.3, 34.7, 39.0, 42.6, 47.1, 51.2, 55.7, 59.2},
-    .base = {0.0, 29.3, 46.8, 53.4, 65.0, 76.7, 85.6, 94.5, 95.5},
-    .slope = {4.8, 4.5, 4.15},
+    .base = {0.0, 29.3, 38.9, 49.2, 57.5, 64.6, 71.5, 76.2, 80.7},
+    .slope = {4.1, 3.5, 3.3},
+    .step = 3.0,
     .draft = 2.2,
     .draft_per_session = 0.6,
     .greedy_prior = {0.18, 0.18, 0.22, 0.24, 0.34, 0.45, 0.49, 0.54, 0.66, 0.75,

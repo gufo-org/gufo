@@ -113,8 +113,10 @@ class Dflash2Costs {
 public:
   static constexpr int kMaxRows = 64;
   explicit Dflash2Costs(const Dflash2PolicyTable& table) : t_(&table) {}
+  /// Without `stepped` the table's step is spread over the rows, for a search
+  /// that ends at the first row that does not pay.
   [[nodiscard]] double Verify(int rows, std::uint32_t context = 0,
-                              int sessions = 1) const {
+                              int sessions = 1, bool stepped = true) const {
     sessions = std::clamp(sessions, 1, 8);
     rows = std::max(rows, sessions);
     double ms;
@@ -123,7 +125,9 @@ public:
     } else {
       // sessions x one row, then the per-row slope of a batch
       const double slope = t_->slope[sessions <= 3 ? 0 : sessions == 4 ? 1 : 2];
-      ms = t_->base[sessions] + slope * (rows - sessions);
+      ms = t_->base[sessions] + slope * (rows - sessions) +
+           t_->step * (stepped ? (rows - 1) / 8 - (sessions - 1) / 8
+                               : (rows - sessions) / 8.0);
     }
     const double k = std::min<double>(context, 262144) / 4096.0;
     ms += k * (0.1 * sessions + 0.02 * (rows - sessions));
@@ -258,7 +262,8 @@ inline void ChooseDflash2BatchWidths(
   }
   int rows = all - fixed_sessions + fixed_rows;
   double expect = rows;
-  double best_rate = expect / (draft_ms + costs.Verify(rows, context, all));
+  double best_rate =
+      expect / (draft_ms + costs.Verify(rows, context, all, lookahead));
   int steps = 0, best_steps = 0;
   for (;;) {
     int pick = -1;
@@ -279,7 +284,8 @@ inline void ChooseDflash2BatchWidths(
     order[steps++] = pick;
     rows += copy(pick);
     expect += gain * copy(pick);
-    const double rate = expect / (draft_ms + costs.Verify(rows, context, all));
+    const double rate =
+        expect / (draft_ms + costs.Verify(rows, context, all, lookahead));
     if (rate > best_rate) {
       best_rate = rate;
       best_steps = steps;

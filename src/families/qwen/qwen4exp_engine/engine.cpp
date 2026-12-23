@@ -1256,6 +1256,7 @@ struct Session::PendingDecode {
   /// The model's survival fit when it replaces the gates, and the chain's
   /// reach under it.
   const MtpSurvival* survival{nullptr};
+  bool batched{false};  ///< priced beside other requests
   float reach{1.0F};
   std::optional<sampling::SamplerState> draft_sampler;
   std::uint64_t draft_rng{0};
@@ -1312,14 +1313,17 @@ bool Session::SkipsDraft(PendingDecode& pending) {
       pending.sampled ? MtpHeadConfidence(pending.candidates)
                       : pending.draft_confidence,
       first);
-  return !first && pending.reach < pending.survival->verify;
+  return !first &&
+         pending.reach < (pending.batched ? pending.survival->batch_verify
+                                          : pending.survival->verify);
 }
 
 bool Session::GateStops(const PendingDecode& pending) {
   if (!pending.gated)
     return false;
   if (pending.survival != nullptr)
-    return pending.reach < pending.survival->draft;
+    return pending.reach < (pending.batched ? pending.survival->batch_draft
+                                            : pending.survival->draft);
   return pending.sampled
              ? pending.proposals.back().probability < kMtpSampledGateProbability
              : pending.draft_confidence < pending.gate;
@@ -1846,15 +1850,19 @@ void Session::D2ProposeBatch(std::span<const DecodeRequest> requests,
                            std::span(rq).subspan(first, n - first));
   for (int g = 0; g < n; ++g)
     ConstrainDflash2Drafts(rq[g], *requests[who[g]].sampler);
-  // A sampled session's width depends on its own drafts alone, as when it
-  // decodes alone: a seeded request then replays the same text in any batch.
-  // Its rows are fixed rows of the greedy sessions' joint widths.
-  std::array<int, Dflash2::kMaxSessions> widths{}, greedy{};
+  // A seeded session's width depends on its own drafts alone, as when it
+  // decodes alone: it then replays the same text in any batch. Its rows are
+  // fixed rows of the other sessions' joint widths. Without a seed a sampled
+  // session is planned jointly too: priced as if it decoded alone, a draft
+  // costs a batch about twice what it returns at the margin.
+  std::array<int, Dflash2::kMaxSessions> widths{}, shared{};
   int joint = 0;
+  bool draws = false;
   for (int g = 0; g < n; ++g) {
     const auto& p = pending[who[g]];
-    if (!p.sampled) {
-      greedy[joint++] = g;
+    if (!p.sampled || requests[who[g]].sampler->config().seed < 0) {
+      draws |= p.sampled;
+      shared[joint++] = g;
       continue;
     }
     // The rule it takes alone, with its own calibration and rate.
@@ -1875,33 +1883,37 @@ void Session::D2ProposeBatch(std::span<const DecodeRequest> requests,
         leader{}, slot{};
     std::array<const Dflash2Calibration*, Dflash2::kMaxSessions> cal{};
     const auto session_of = [&](int j) -> const Session& {
-      return *requests[who[greedy[j]]].session;
+      return *requests[who[shared[j]]].session;
     };
     const int planned = GroupDflash2Copies(
         joint,
         [&](int a, int b) {
           const auto &x = session_of(a), &y = session_of(b);
-          return SameDflash2Drafts(rq[greedy[a]], rq[greedy[b]]) &&
+          return !pending[who[shared[a]]].sampled &&
+                 !pending[who[shared[b]]].sampled &&
+                 SameDflash2Drafts(rq[shared[a]], rq[shared[b]]) &&
                  std::ranges::equal(x.LoraIdentity(), y.LoraIdentity()) &&
                  std::ranges::equal(x.tokens_, y.tokens_);
         },
         leader.data(), slot.data(), copies.data());
     std::uint32_t context = 0;
     for (int j = 0; j < joint; ++j)
-      context = std::max<std::uint32_t>(context, pending[who[greedy[j]]].base);
+      context = std::max<std::uint32_t>(context, pending[who[shared[j]]].base);
     for (int k = 0; k < planned; ++k) {
-      const int g = greedy[leader[k]];
+      const int g = shared[leader[k]];
       conf[k] = rq[g].top.data();
       count[k] = rq[g].n;
-      cal[k] = &requests[who[g]].session->D2Calibration();
+      auto& own = *requests[who[g]].session;
+      cal[k] =
+          pending[who[g]].sampled ? &own.d2_cal_sampled_ : &own.D2Calibration();
     }
-    const Dflash2Costs& costs = requests[who[greedy[0]]].session->d2_costs_;
+    const Dflash2Costs& costs = requests[who[shared[0]]].session->d2_costs_;
     ChooseDflash2BatchWidths(planned, conf.data(), count.data(), cal.data(),
-                             costs, context, costs.Draft(n), true,
+                             costs, context, costs.Draft(n), !draws,
                              joint_widths.data(), fixed_rows, fixed_sessions,
                              copies.data());
     for (int j = 0; j < joint; ++j)
-      widths[greedy[j]] = joint_widths[slot[j]];
+      widths[shared[j]] = joint_widths[slot[j]];
   }
   for (int g = 0; g < n; ++g) {
     auto& session = *requests[who[g]].session;
@@ -2044,9 +2056,10 @@ bool Session::PrepareDecode(const DecodeRequest& request,
     pending->backoff_mode = MtpBackoff::kSoloGreedy;
   pending->gate =
       pending->alone ? kMtpAloneGateProbability : kMtpGateProbability;
-  // A sampled request stops by the same rule in any batch.
+  // A seeded request stops by the same rule in any batch.
   if (!d2 && (sampled || pending->alone)) {
     pending->survival = model_->traits().mtp_survival();
+    pending->batched = occupancy > 1 && sampler.config().seed < 0;
     const auto priced = pending->policy_concurrency != 0
                             ? pending->policy_concurrency
                             : model_->DecodeConcurrency();
