@@ -102,6 +102,10 @@ typedef struct GufoMediaJobsHost {
   /* Frees a payload; called once for each. */
   void (*release)(void* context, void* payload);
   void (*log)(void* context, bool warning, GufoServeBytes text);
+  /* Writes the public fields of a payload as a JSON object, in one piece.
+   * Returns false after writing why not. */
+  bool (*metadata)(void* context, void* payload, GufoServeWriteFn write,
+                   void* write_ctx);
 } GufoMediaJobsHost;
 
 typedef struct GufoMediaJobsOptions {

@@ -23,5 +23,12 @@ mod os;
 mod wav;
 mod work;
 
+pub use ffi::jobs::{
+    GufoMediaJobRequest, GufoMediaJobResult, GufoMediaJobRun, GufoMediaJobs, GufoMediaJobsHost,
+    GufoMediaJobsOptions, JobView, gufo_media_jobs_create, gufo_media_jobs_free,
+    gufo_media_jobs_new,
+};
+pub use jobs::{Files, Record, Refusal, Status};
+
 #[cfg(test)]
 mod tests;

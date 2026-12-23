@@ -231,6 +231,23 @@ bool RunStage(void* context, GufoServeBytes directory,
   });
 }
 
+bool WriteMetadata(void*, void* payload_ptr, GufoServeWriteFn write,
+                   void* write_ctx) noexcept {
+  try {
+    auto& payload = *static_cast<Payload*>(payload_ptr);
+    std::string text;
+    {
+      const std::lock_guard lock(payload.mutex);
+      text = payload.metadata.dump();
+    }
+    WriteText(write, write_ctx, text);
+    return true;
+  } catch (const std::exception& exception) {
+    WriteText(write, write_ctx, exception.what());
+    return false;
+  }
+}
+
 }  // namespace
 
 bool CheckMediaJobRoot(const std::filesystem::path& root, std::string* error) {
@@ -304,6 +321,7 @@ MediaJobStore::MediaJobStore(MediaJobStoreOptions options)
             } catch (...) {
             }
           },
+      .metadata = WriteMetadata,
   };
   impl_->jobs.reset(gufo_media_jobs_new(&store_options, &host));
   if (!impl_->jobs)
@@ -314,6 +332,10 @@ MediaJobStore::~MediaJobStore() = default;
 
 bool MediaJobStore::ready() const noexcept {
   return impl_->initialization_error.empty();
+}
+
+const GufoMediaJobs* MediaJobStore::jobs() const noexcept {
+  return impl_->jobs.get();
 }
 
 const std::string& MediaJobStore::initialization_error() const noexcept {

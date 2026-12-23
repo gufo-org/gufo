@@ -4,6 +4,7 @@ use crate::decision::Decider;
 use crate::ffi::{
     GufoApiHost, GufoApiJobs, GufoApiModel, GufoApiProps, GufoApiRequestLog, GufoApiSlot,
 };
+use crate::media_runner::Media;
 use crate::memory::copy;
 use crate::painter::Painter;
 use crate::reply::Answer;
@@ -248,6 +249,11 @@ impl Host {
     pub fn images(&self) -> Option<Painter<'_>> {
         // SAFETY: as above.
         unsafe { Painter::new(&self.table.images) }
+    }
+
+    pub fn media(&self) -> Option<Media<'_>> {
+        // SAFETY: as above.
+        unsafe { Media::new(&self.table.media) }
     }
 
     pub fn embedding_defaults(&self) -> GufoEmbeddingOptions {

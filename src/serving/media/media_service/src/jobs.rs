@@ -42,11 +42,11 @@ pub enum Status {
 }
 
 impl Status {
-    fn is_terminal(self) -> bool {
+    pub fn is_terminal(self) -> bool {
         matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
     }
 
-    fn name(self) -> &'static [u8] {
+    pub fn name(self) -> &'static [u8] {
         match self {
             Self::Queued => b"queued",
             Self::InProgress => b"in_progress",
@@ -85,6 +85,23 @@ pub struct Record {
     pub error_code: Vec<u8>,
     pub error_message: Vec<u8>,
     pub files: Files,
+}
+
+impl Record {
+    /// Of a new job.
+    pub fn queued() -> Self {
+        Self {
+            status: Status::Queued,
+            completed_at: 0,
+            expires_at: 0,
+            phase: b"queued".to_vec(),
+            completed: 0,
+            total: 0,
+            error_code: Vec::new(),
+            error_message: Vec::new(),
+            files: Files::new(),
+        }
+    }
 }
 
 pub struct Job<P> {
@@ -471,17 +488,7 @@ impl<H: Host> Store<H> {
             payload: job.payload,
             directory,
             cancel: AtomicBool::new(false),
-            record: Mutex::new(Record {
-                status: Status::Queued,
-                completed_at: 0,
-                expires_at: 0,
-                phase: b"queued".to_vec(),
-                completed: 0,
-                total: 0,
-                error_code: Vec::new(),
-                error_message: Vec::new(),
-                files: Files::new(),
-            }),
+            record: Mutex::new(Record::queued()),
         });
         let mut state = inner.lock();
         if state.queue.len() >= inner.queue_capacity {

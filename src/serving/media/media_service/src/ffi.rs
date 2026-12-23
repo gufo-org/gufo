@@ -1,7 +1,7 @@
 //! What every part of the C interface, `include/gufo/media_service.h`, shares:
 //! the text a callback writes and the statuses.
 
-mod jobs;
+pub(crate) mod jobs;
 mod service;
 mod work;
 

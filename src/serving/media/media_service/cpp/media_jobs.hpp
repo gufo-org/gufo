@@ -21,6 +21,8 @@
 
 #include "src/formats/json/cpp/json.hpp"
 
+struct GufoMediaJobs;
+
 namespace gufo::server {
 
 enum class MediaJobStatus : std::uint8_t {
@@ -131,6 +133,8 @@ public:
   MediaJobStore& operator=(const MediaJobStore&) = delete;
 
   [[nodiscard]] bool ready() const noexcept;
+  /// The store in Rust, which the HTTP routes use; null unless ready.
+  [[nodiscard]] const GufoMediaJobs* jobs() const noexcept;
   [[nodiscard]] const std::string& initialization_error() const noexcept;
   /// Read without the store's lock, so health polls never wait on an expiry
   /// sweep (#2291). A deleted running job counts until its files are gone.

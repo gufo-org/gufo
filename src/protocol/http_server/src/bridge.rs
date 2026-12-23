@@ -324,6 +324,24 @@ impl GufoHttpResponder {
         tx.send(response).is_ok()
     }
 
+    /// Sends a response whose body `write` hands over in pieces, each when the
+    /// client has room for it; its writer returns false once the client has
+    /// left. The response counts as whole when `write` returns. False when the
+    /// client has left.
+    pub fn respond_stream(
+        &mut self,
+        status: u16,
+        headers: Vec<(HeaderName, HeaderValue)>,
+        write: impl FnOnce(&mut dyn FnMut(&[u8]) -> bool),
+    ) -> bool {
+        let Some(mut stream) = self.respond_stream_begin(status, headers, false, false, None)
+        else {
+            return false;
+        };
+        write(&mut |data| stream.write(data));
+        stream.finish(true)
+    }
+
     pub(crate) fn respond_stream_begin(
         &mut self,
         status: u16,

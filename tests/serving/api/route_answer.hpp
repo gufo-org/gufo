@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "src/serving/api/api_routes.hpp"
 #include "src/serving/api/model_service_host.hpp"
@@ -68,10 +69,14 @@ inline std::optional<server::HttpResponse> FindRouteAnswer(
         return cancelled && cancelled() ? 1 : 0;
       },
       &request, nullptr, nullptr};
-  const std::string content_type = request.header("content-type");
+  std::vector<GufoHttpSliceView> headers;
+  for (const auto& [name, value] : request.headers) {
+    headers.push_back(server::Slice(name));
+    headers.push_back(server::Slice(value));
+  }
   const int answered = gufo_api_answer(
       &host, server::Slice(request.method), server::Slice(request.path),
-      server::Slice(content_type), server::Slice(request.body), cancel,
+      headers.data(), headers.size(), server::Slice(request.body), cancel,
       [](void* context, int status, const GufoHttpSliceView* headers,
          std::size_t headers_len, GufoHttpSliceView body,
          GufoHttpSliceView log_details) {

@@ -383,7 +383,7 @@ impl<'a> Painter<'a> {
         let loras = Loras { names: &names, paths: &paths };
         let decoded = gufo_image_request::decode(
             api,
-            request.content_type,
+            request.content_type(),
             request.body,
             &loras,
             &mut options,

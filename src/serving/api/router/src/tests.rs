@@ -5,8 +5,8 @@ use crate::app::{Api, Call, answer_call};
 use crate::ffi::{
     GUFO_API_IMAGE_OK, GUFO_API_RUN_INVALID, GUFO_API_RUN_OK, GufoApiCancel, GufoApiDecisionRunner,
     GufoApiFloats, GufoApiHost, GufoApiImage, GufoApiImageMetrics, GufoApiImageOptions,
-    GufoApiImageRunner, GufoApiInputs, GufoApiJobs, GufoApiModelFn, GufoApiModelRunner,
-    GufoApiPixels, GufoApiReport, GufoApiRequestLog,
+    GufoApiImageRunner, GufoApiInputs, GufoApiJobs, GufoApiMediaRunner, GufoApiModelFn,
+    GufoApiModelRunner, GufoApiPixels, GufoApiReport, GufoApiRequestLog,
 };
 use crate::host::{Host, Raised, view};
 use crate::reply::Answer;
@@ -21,6 +21,8 @@ use gufo_http_server::{
 };
 use gufo_image_service::GufoImageService;
 use gufo_serve_host::ServedNames;
+use http::header::CONTENT_TYPE;
+use http::{HeaderMap, HeaderValue};
 use std::ffi::{c_int, c_void};
 use std::hint::black_box;
 use std::io::{ErrorKind, Read, Write};
@@ -130,6 +132,22 @@ extern "C" fn log_enabled(_: *mut c_void, _: u32) -> c_int {
 extern "C" fn log(_: *mut c_void, _: u32, _: GufoHttpSliceView, _: GufoHttpSliceView) {}
 extern "C" fn log_request(_: *mut c_void, _: *const GufoApiRequestLog) {}
 
+pub const NO_MEDIA: GufoApiMediaRunner = GufoApiMediaRunner {
+    context: std::ptr::null_mut(),
+    jobs: std::ptr::null(),
+    capability: 0,
+    facts: None,
+    serves: None,
+    decode_image: None,
+    image_free: None,
+    decode_audio: None,
+    audio_free: None,
+    create_audio: None,
+    create_upscale: None,
+    create_interpolate: None,
+    create_object: None,
+    upscale: None,
+};
 const NO_MODEL: GufoApiModelRunner = GufoApiModelRunner {
     service: std::ptr::null(),
     context: std::ptr::null_mut(),
@@ -143,7 +161,7 @@ const NO_MODEL: GufoApiModelRunner = GufoApiModelRunner {
 };
 
 /// A host without services.
-fn table(context: *mut c_void) -> GufoApiHost {
+pub fn table(context: *mut c_void) -> GufoApiHost {
     GufoApiHost {
         context,
         device_lost_message: view(b"lost"),
@@ -166,6 +184,7 @@ fn table(context: *mut c_void) -> GufoApiHost {
             model: None,
             decide: None,
         },
+        media: NO_MEDIA,
         images: GufoApiImageRunner {
             service: std::ptr::null(),
             context: std::ptr::null_mut(),
@@ -523,9 +542,9 @@ fn embed(service: &GufoEmbedService, run: EmbedFn, inputs_new: NewFn) -> Result<
     let cancel =
         GufoApiCancel { cancelled: None, context: std::ptr::null(), retain: None, release: None };
     let body = br#"{"input":"a"}"#;
-    let (id, content_type) = ("", &b""[..]);
+    let (id, headers) = ("", &HeaderMap::new());
     let (method, path) = ("POST", "/v1/embeddings");
-    let call = Call { id, method, path, query: "", content_type, body, cancel };
+    let call = Call { id, method, path, query: "", headers, body, cancel };
     answer_call(&host, &call).unwrap()
 }
 
@@ -537,14 +556,17 @@ fn a_device_lost_during_a_request_replaces_its_answer() {
     let answer = embed(&service, answers, new_inputs).unwrap();
     assert_eq!(answer.status, 200, "{}", String::from_utf8_lossy(&answer.body));
     let answer = embed(&service, answers_and_loses_device, new_inputs).unwrap();
-    assert_eq!((answer.status, answer.error_code), (503, Some("device_lost")));
+    assert_eq!((answer.status, answer.error_code), (503, Some("device_lost".into())));
 }
 
 #[test]
 fn a_service_without_a_runner_is_not_called() {
     let service = embed_service(Err(b"no model".to_vec()));
     let answer = embed(&service, throws, no_inputs).unwrap();
-    assert_eq!((answer.status, answer.error_code), (503, Some("embedding_service_unavailable")));
+    assert_eq!(
+        (answer.status, answer.error_code),
+        (503, Some("embedding_service_unavailable".into()))
+    );
 }
 
 #[test]
@@ -653,15 +675,19 @@ extern "C" fn scores_many(
 
 /// Answers a request again and again, with another of its blocks refused each
 /// time, which must raise; returns how many blocks there were.
-fn refuse_each(host: &Host, path: &str, body: &str, status: u16) -> usize {
+pub fn refuse_each(host: &Host, path: &str, body: &str, status: u16) -> usize {
     let cancel =
         GufoApiCancel { cancelled: None, context: std::ptr::null(), retain: None, release: None };
+    let mut headers = HeaderMap::new();
+    let form = body.starts_with("--x\r\n");
+    let content_type = if form { "multipart/form-data; boundary=x" } else { "application/json" };
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
     let call = Call {
         id: "",
         method: "POST",
         path,
         query: "",
-        content_type: b"application/json",
+        headers: &headers,
         body: body.as_bytes(),
         cancel,
     };

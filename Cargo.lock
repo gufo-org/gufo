@@ -318,6 +318,7 @@ dependencies = [
  "gufo-image-request",
  "gufo-image-service",
  "gufo-json",
+ "gufo-media-service",
  "gufo-serve-host",
  "http",
  "http-body-util",

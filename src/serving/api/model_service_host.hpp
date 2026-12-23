@@ -16,6 +16,7 @@ namespace gufo::server {
 class DecisionService;
 class EmbeddingService;
 class ImageService;
+class MediaService;
 class RerankService;
 
 inline GufoHttpSliceView Slice(std::string_view text) {
@@ -58,6 +59,7 @@ GufoApiModelRunner EmbeddingHost(const EmbeddingService& service);
 GufoApiModelRunner RerankHost(const RerankService& service);
 GufoApiDecisionRunner DecisionHost(const DecisionService& service);
 GufoApiImageRunner ImageHost(const ImageService& service);
+GufoApiMediaRunner MediaHost(MediaService& service);
 /// What a request without options gets.
 GufoEmbeddingOptions EmbeddingDefaults();
 

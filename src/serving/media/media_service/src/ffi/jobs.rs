@@ -1,12 +1,12 @@
 //! The job store behind an opaque handle.
 
 use super::{Writer, accepted, lend};
-use crate::jobs::{Host, Job, NewJob, Refusal, Running, Status, Store};
+use crate::jobs::{Host, Job, NewJob, Record, Refusal, Running, Status, Store};
 use crate::os;
 use gufo_ffi::{export_free, guard, guard_or, try_box};
 use gufo_serve_host::{GufoServeBytes, GufoServeWriteFn};
 use std::ffi::c_void;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -87,6 +87,12 @@ type RunFn = unsafe extern "C" fn(
 ) -> bool;
 type ReleaseFn = unsafe extern "C" fn(context: *mut c_void, payload: *mut c_void);
 type LogFn = unsafe extern "C" fn(context: *mut c_void, warning: bool, text: GufoServeBytes);
+type MetadataFn = unsafe extern "C" fn(
+    context: *mut c_void,
+    payload: *mut c_void,
+    write: GufoServeWriteFn,
+    write_ctx: *mut c_void,
+) -> bool;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -96,6 +102,7 @@ pub struct GufoMediaJobsHost {
     pub run: Option<RunFn>,
     pub release: Option<ReleaseFn>,
     pub log: Option<LogFn>,
+    pub metadata: Option<MetadataFn>,
 }
 
 #[repr(C)]
@@ -139,6 +146,7 @@ struct HostRef {
     run: RunFn,
     release: ReleaseFn,
     log: LogFn,
+    metadata: MetadataFn,
 }
 
 #[allow(unsafe_code)]
@@ -262,6 +270,75 @@ impl Host for HostRef {
 /// The store behind the C handle.
 pub struct GufoMediaJobs(Store<HostRef>);
 
+/// A job of the store, for the routes in Rust.
+pub struct JobView<'a> {
+    host: &'a HostRef,
+    job: Arc<Job<Payload>>,
+}
+
+impl JobView<'_> {
+    pub fn id(&self) -> &[u8] {
+        &self.job.id
+    }
+
+    pub fn kind(&self) -> &[u8] {
+        &self.job.kind
+    }
+
+    pub fn model(&self) -> &[u8] {
+        &self.job.model
+    }
+
+    /// Unix seconds.
+    pub fn created_at(&self) -> i64 {
+        self.job.created_at
+    }
+
+    /// The part that changes, as it is now.
+    pub fn record(&self) -> Record {
+        self.job.record().clone()
+    }
+
+    /// The kind's own public fields, a JSON object, or why there are none.
+    pub fn metadata(&self) -> Result<Vec<u8>, Vec<u8>> {
+        let (host, payload) = (self.host, self.job.payload.payload);
+        // SAFETY: the host's callback and context; the job keeps its payload.
+        #[allow(unsafe_code)]
+        accepted(|write, context| unsafe { (host.metadata)(host.context, payload, write, context) })
+    }
+}
+
+impl GufoMediaJobs {
+    fn view(&self, job: Option<Arc<Job<Payload>>>) -> Option<JobView<'_>> {
+        job.map(|job| JobView { host: self.0.host(), job })
+    }
+
+    pub fn get(&self, id: &[u8]) -> Option<JobView<'_>> {
+        self.view(self.0.get(id))
+    }
+
+    /// The path and media type of a file that a completed job published.
+    pub fn file(&self, id: &[u8], name: &[u8]) -> Result<(PathBuf, Vec<u8>), Refusal> {
+        self.0.file(id, name).map(|(path, media_type, _)| (path, media_type))
+    }
+
+    /// Forgets the job and cancels it.
+    pub fn delete(&self, id: &[u8]) -> Option<JobView<'_>> {
+        self.view(self.0.delete(id))
+    }
+
+    /// Waits until the job ended, `timeout` passed or `stop` returned true;
+    /// `None` once the job is gone.
+    pub fn wait(
+        &self,
+        id: &[u8],
+        timeout: Duration,
+        stop: impl Fn() -> bool,
+    ) -> Option<JobView<'_>> {
+        self.view(self.0.wait(id, timeout, stop))
+    }
+}
+
 /// Reports a job, borrowed for the call.
 #[allow(unsafe_code)]
 fn report(emit: Option<GufoMediaJobFn>, context: *mut c_void, job: &Job<Payload>) {
@@ -340,6 +417,7 @@ pub unsafe extern "C" fn gufo_media_jobs_new(
             run: host.run?,
             release: host.release?,
             log: host.log?,
+            metadata: host.metadata?,
         };
         let store = Store::new(host, root, options.queue_capacity, options.ttl_seconds).ok()?;
         Some(try_box(GufoMediaJobs(store)))

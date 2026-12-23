@@ -46,7 +46,7 @@ pub fn images(host: &Host, call: &Call<'_>) -> Result<Answer, Raised> {
         let id = &service.names().primary[..];
         return invalid(&[b"model ", id, b" does not support image edits"].concat());
     }
-    if !edit && !call.content_type.starts_with(b"application/json") {
+    if !edit && !call.content_type().starts_with(b"application/json") {
         return invalid(b"image generations require application/json");
     }
     let (api, mode) = if edit { (Api::Edit, "edit") } else { (Api::Generation, "generate") };
