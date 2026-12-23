@@ -29,9 +29,9 @@ std::optional<ServeResult> LaunchDecisionServer(ServeLaunchContext& context,
         return runner != nullptr;
       });
   const std::string model = ServePathBytes(config.model);
-  const auto names =
-      ServedNameBytes(PrimaryModelName(config.served_model_names),
-                      ModelAliases(config.served_model_names));
+  const std::string model_id = PrimaryModelName(config.served_model_names);
+  const auto aliases = ModelAliases(config.served_model_names);
+  const auto names = ServedNameBytes(model_id, aliases);
   const GufoDecisionLaunch launch{.model = ServeBytes(model),
                                   .served_model_names = names.data(),
                                   .served_model_name_count = names.size(),

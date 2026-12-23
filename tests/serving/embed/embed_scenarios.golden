@@ -507,6 +507,12 @@ names and a prompt:
   | Error enabling EmbeddingGemma 2 service: embedding service requires the HIP backend
   | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
   exit=1 usage=0
+long names:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/prompts rss_mib=N host_available_mib=N
+  | Error enabling EmbeddingGemma 2 service: embedding service requires the HIP backend
+  | [ERROR] [loader] event=load_failed kind=embedding_gemma2 rss_mib=N host_available_mib=N
+  exit=1 usage=0
 an empty served name:
   | [INFO] [gpu] event=queue_budget ...
   | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/prompts rss_mib=N host_available_mib=N
@@ -652,6 +658,17 @@ names and a prompt:
   status=0 error='' lost=0
   status=0 error='' lost=1
   status=7 error='embedding device lost' lost=1
+long names:
+  create root=set options=0
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=embedding_gemma2 artifact=<base>/prompts rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_completed kind=embedding_gemma2 elapsed_ms=N monotonic_us=N model=a-served-name-longer-than-an-inline-buffer context_tokens=8192 rss_mib=N host_available_mib=N
+  | runner unloaded
+  serves
+  service: ready=1 id='a-served-name-longer-than-an-inline-buffer' aliases=[an-alias-longer-than-an-inline-buffer] backend=hip error='' serves=00000000
+  status=0 error='' lost=0
+  status=0 error='' lost=1
+  status=7 error='embedding device lost' lost=1
 an empty served name:
   create root=set options=0
   | [INFO] [gpu] event=queue_budget ...
@@ -745,6 +762,17 @@ served names:
   | runner unloaded
   serves
   service: ready=1 id='first' aliases=[second] backend=extension error='' serves=00000000
+  status=0 error='' lost=0
+  status=0 error='' lost=1
+  status=6 error='rerank device lost' lost=1
+long names:
+  create root=set options=0
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=rerank artifact=<base>/plain rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_completed kind=rerank elapsed_ms=N monotonic_us=N model=a-served-name-longer-than-an-inline-buffer rss_mib=N host_available_mib=N
+  | runner unloaded
+  serves
+  service: ready=1 id='a-served-name-longer-than-an-inline-buffer' aliases=[an-alias-longer-than-an-inline-buffer] backend=extension error='' serves=00000000
   status=0 error='' lost=0
   status=0 error='' lost=1
   status=6 error='rerank device lost' lost=1

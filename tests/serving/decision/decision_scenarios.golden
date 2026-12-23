@@ -91,6 +91,15 @@ every option:
   serves
   service: id='first' multimodal=1 aliases=[second][third] serves=011000
   decide {"q":1}: {"model":"the runner's own","request":{"q":1},"score":0.1,"third":0.3333333333333333}
+long names:
+  create root=plain projector=side.gguf context=4096 options=0
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=decision artifact=<base>/plain rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_completed kind=decision elapsed_ms=N monotonic_us=N model=a-served-name-longer-than-an-inline-buffer context_tokens=4096 rss_mib=N host_available_mib=N
+  | runner unloaded
+  serves
+  service: id='a-served-name-longer-than-an-inline-buffer' multimodal=1 aliases=[an-alias-longer-than-an-inline-buffer] serves=000000
+  decide {"q":1}: {"model":"the runner's own","request":{"q":1},"score":0.1,"third":0.3333333333333333}
 an empty served name:
   create root=plain projector=side.gguf context=4096 options=0
   | [INFO] [gpu] event=queue_budget ...

@@ -41,7 +41,8 @@ inline std::filesystem::path ServePathOf(GufoServeBytes bytes) {
       reinterpret_cast<const char8_t*>(text.data()), text.size()));
 }
 
-/// The served names, primary first, as the C interface takes them.
+/// The served names, primary first, as the C interface takes them. The ranges
+/// point into both arguments, which must outlive every use of the result.
 inline std::vector<GufoServeBytes> ServedNameBytes(
     const std::string& model_id, const std::vector<std::string>& aliases) {
   std::vector<GufoServeBytes> names{ServeBytes(model_id)};
@@ -49,6 +50,12 @@ inline std::vector<GufoServeBytes> ServedNameBytes(
     names.push_back(ServeBytes(alias));
   return names;
 }
+std::vector<GufoServeBytes> ServedNameBytes(
+    const std::string&&, const std::vector<std::string>&) = delete;
+std::vector<GufoServeBytes> ServedNameBytes(
+    const std::string&, const std::vector<std::string>&&) = delete;
+std::vector<GufoServeBytes> ServedNameBytes(
+    const std::string&&, const std::vector<std::string>&&) = delete;
 
 /// Collects what a Rust service writes, one item per call.
 struct ServeSink {
