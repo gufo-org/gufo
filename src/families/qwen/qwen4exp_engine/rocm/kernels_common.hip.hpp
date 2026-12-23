@@ -737,15 +737,13 @@ __device__ __forceinline__ std::size_t RoutedPanelAt(int bucket_begin,
 
 constexpr std::uint32_t kHalfMagic = 0x64646464U;  // 1024.0 high bytes
 
-/// Lane i receives lane i ^ 16's value (XorLane(v, 16)) without tying the
-/// result to v: every lane is active, so the instruction's old operand is
-/// never read and needs no copy of v.
+/// Lane i receives lane i ^ 16's value (XorLane(v, 16)). Every lane is active,
+/// so fetching inactive lanes changes nothing, but it tells the compiler that
+/// the old value is never read: no register copy precedes the swap.
 __device__ __forceinline__ std::uint32_t SwapHalves(std::uint32_t v) {
-  std::uint32_t old;
-  asm("" : "=v"(old));
   return static_cast<std::uint32_t>(
-      __builtin_amdgcn_permlanex16(static_cast<int>(old), static_cast<int>(v),
-                                   0x76543210, 0xfedcba98, false, false));
+      __builtin_amdgcn_permlanex16(0, static_cast<int>(v), 0x76543210,
+                                   0xfedcba98, /*fi=*/true, /*bc=*/false));
 }
 
 /// Four halves from four code bytes: 1024 + q as F16, minus `magic` (1024,
