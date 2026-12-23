@@ -126,6 +126,11 @@ public:
     }
   }
 
+  /// The kernel delivers what was sent after the socket closes.
+  bool Drain(std::chrono::milliseconds /*timeout*/) noexcept override {
+    return intact() && !shut_.load(std::memory_order_acquire);
+  }
+
   net::Socket watch_socket() const noexcept override { return socket_; }
   bool intact() const noexcept override {
     return !broken_.load(std::memory_order_acquire);
@@ -317,6 +322,27 @@ public:
     }
   }
 
+  /// Destroying the queue pair drops sends the peer has not acknowledged.
+  bool Drain(std::chrono::milliseconds timeout) noexcept override {
+    const auto deadline = Clock::now() + timeout;
+    while (intact() && !shut_.load(std::memory_order_acquire)) {
+      {
+        const std::lock_guard<std::mutex> lock(post_mutex_);
+        if (!ReapLocked(nullptr)) {
+          return false;
+        }
+        if (sends_in_flight_ == 0) {
+          return true;
+        }
+      }
+      if (Clock::now() >= deadline || net::PeerClosed(watch_, 0, nullptr)) {
+        return false;
+      }
+      std::this_thread::sleep_for(std::chrono::microseconds(20));
+    }
+    return false;
+  }
+
   net::Socket watch_socket() const noexcept override { return watch_; }
   bool intact() const noexcept override {
     return !broken_.load(std::memory_order_acquire);
@@ -371,6 +397,7 @@ private:
                               ? Clock::time_point::max()
                               : Clock::now() + receive_timeout_;
     std::array<platform::rdma::Completion, 16> done{};
+    bool peer_closed = false;
     while (arrived_.empty()) {
       if (shut_.load(std::memory_order_acquire)) {
         return Fail("TP connection is shut down", error);
@@ -385,6 +412,9 @@ private:
       }
       if (found > 0) {
         break;
+      }
+      if (peer_closed) {
+        return Fail("TP peer closed the connection", error);
       }
       const auto now = Clock::now();
       if (now >= deadline) {
@@ -404,7 +434,9 @@ private:
         case platform::rdma::Wait::kInterrupted:
           return Fail("TP connection is shut down", error);
         case platform::rdma::Wait::kPeerClosed:
-          return Fail("TP peer closed the connection", error);
+          // Its last frame may have arrived since the poll above.
+          peer_closed = true;
+          break;
         case platform::rdma::Wait::kError:
           return Fail(error != nullptr ? *error : "", error);
       }

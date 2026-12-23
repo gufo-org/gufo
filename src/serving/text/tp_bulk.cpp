@@ -200,6 +200,10 @@ bool TpBulkSocket::ReceivePayload(std::span<std::byte> payload,
   return true;
 }
 
+bool TpBulkSocket::Drain(std::chrono::milliseconds timeout) noexcept {
+  return link_->Drain(timeout);
+}
+
 void TpBulkSocket::Shutdown() noexcept {
   link_->Shutdown();
 }

@@ -581,13 +581,20 @@ bool TpControlChannel::SendCommand(const TpControlCommand& command,
     return false;
   }
   TpFramer framer(*link_, session_);
-  return Sent(framer.Send(
-                  [&](GufoTpSink frame, GufoTpSink sink) {
-                    return gufo_tp_seal_command(session_.sealer(),
-                                                &view.command, frame, sink);
-                  },
-                  error),
-              error);
+  if (!Sent(framer.Send(
+                [&](GufoTpSink frame, GufoTpSink sink) {
+                  return gufo_tp_seal_command(session_.sealer(), &view.command,
+                                              frame, sink);
+                },
+                error),
+            error)) {
+    return false;
+  }
+  if (command.kind == TpControlCommandKind::kGoodbye) {
+    // The last command: this rank exits next, and rank 1 must still get it.
+    (void)link_->Drain(kTpDrainTimeout);
+  }
+  return true;
 }
 
 bool TpControlChannel::ReceiveCommand(TpControlCommand* command,

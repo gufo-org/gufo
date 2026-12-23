@@ -488,6 +488,7 @@ public:
     if (stopping_.exchange(true)) {
       return;
     }
+    (void)socket_->Drain(kTpDrainTimeout);
     socket_->Shutdown();
     if (reader_.joinable()) {
       reader_.join();
