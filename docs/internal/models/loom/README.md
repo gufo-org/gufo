@@ -51,6 +51,38 @@ one row and measures: runs of copying and drafting epochs are compared by
 output tokens per millisecond, and copies back off where they lose
 (`CopyGate`).
 
+Sampling defaults are the package's own: the `sampling` options of the served
+preset in `model.json`, which Loom itself gives the package's chat program,
+else `sampling_defaults` or `sampling` in `llm_config.json`. The runner
+publishes `temperature`, `top_p` and `top_k` from them in its descriptor, so
+server options and request fields override them as for every other model. Each
+request then sends its resolved values, neutral ones included: a field left out
+of a request takes the package's default, so `top_k: 0` (the whole vocabulary)
+must be sent. Qwen's chat program refuses `top_p: 0`, so it's sent as the
+smallest value it accepts, which also keeps only the most likely token.
+
+`min_p` is published and sent the same way when the served preset's options
+name it, as NemoChonk Nano's do (0.005): that package samples it on the device.
+A chat program without it ignores it without an error, so a request that
+succeeds proves nothing. Where the preset doesn't name it, `min_p` needs logits,
+or it's logged as ignored, even if the package's sampler has it.
+
+Four limits:
+
+- Default penalties aren't published, because Gufo doesn't send them. The
+  package's sampler still applies its own, and the load log says so.
+- The defaults are the same with thinking off. Qwen's chat program switches to
+  temperature 0.7 and top-p 0.8 when a request turns thinking off, for the
+  fields the request leaves out. The body that binds a row's sampling names no
+  thinking mode and always sets them, so that switch never applies. `model.json`
+  and `llm_config.json` don't state these values; the sampling record
+  `loom_text_embed_chat_prepare` returns for such a request holds them, but Gufo
+  doesn't read it.
+- `gufo prompt` and `gufo chat` don't use a runner's defaults, so they stay
+  greedy unless `--temperature` is given.
+- Without a seed, the package draws one from its own request counter, so the
+  first requests after two restarts can sample the same text.
+
 ## Install and load
 
 - **Install.** `gufo model install loom-fun/<name>` resolves the package

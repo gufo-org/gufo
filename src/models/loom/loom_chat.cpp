@@ -1,7 +1,9 @@
 #include "loom_chat.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <exception>
+#include <limits>
 
 namespace gufo::loom {
 
@@ -178,7 +180,8 @@ std::string ChatBody(const std::string& model, const ext::ChatRequest& request,
 
 // A request body that only carries sampling, for row binding.
 std::string SamplingBody(const std::string& model,
-                         const sampling::SamplingConfig& config, bool logits) {
+                         const sampling::SamplingConfig& config, bool logits,
+                         bool min_p) {
   json::Value body = json::Value::object();
   body["model"] = model;
   json::Value message = json::Value::object();
@@ -188,9 +191,15 @@ std::string SamplingBody(const std::string& model,
   messages.push_back(std::move(message));
   body["messages"] = std::move(messages);
   body["temperature"] = static_cast<double>(config.temperature);
-  body["top_p"] = static_cast<double>(config.top_p);
-  if (config.top_k > 0)
-    body["top_k"] = config.top_k;
+  // Packages refuse a top_p of zero, which for Gufo keeps the most likely token
+  // alone; so does the smallest value they accept.
+  body["top_p"] = static_cast<double>(
+      std::max(config.top_p, std::numeric_limits<float>::min()));
+  // Zero is sent too: it keeps the whole vocabulary, while a field left out
+  // takes the package's own default.
+  body["top_k"] = config.top_k;
+  if (min_p)
+    body["min_p"] = static_cast<double>(config.min_p);
   if (config.seed >= 0)
     body["seed"] = config.seed;
   if (logits)

@@ -422,6 +422,7 @@ public:
                 .batched_multi_token_decode_max_width = width_,
                 .prefix_reuse = true,
             },
+        .sampling_defaults = model_->sampling_defaults(),
         .scheduling =
             {
                 .pass_tokens =
@@ -1535,9 +1536,9 @@ private:
   }
 
   // Controls the device sampler does not implement: they need the logit row.
-  [[nodiscard]] static bool StaticNeed(const sampling::SamplingConfig& config) {
+  [[nodiscard]] bool StaticNeed(const sampling::SamplingConfig& config) const {
     return config.logprobs.has_value() || config.penalties_enabled() ||
-           config.min_p > 0.0F;
+           (config.min_p > 0.0F && !model_->device_min_p());
   }
 
   // Whether this request samples on the host when it needs to: logits are on
@@ -1612,7 +1613,8 @@ private:
                   const sampling::SamplingConfig& config) const {
     auto* embed = model_->embed();
     std::string body = SamplingBody(model_->info().model_id, config,
-                                    loom.flag && model_->logits().enabled);
+                                    loom.flag && model_->logits().enabled,
+                                    model_->device_min_p());
     if (body != loom.bound) {
       std::size_t count = 0;
       loom_text_embed_request_t* request = nullptr;
@@ -1636,7 +1638,9 @@ private:
       Unconstrain(loom, sampler);
     if (!model_->logits().enabled && StaticNeed(sampler.config()))
       WarnOnce(unenforced_controls_, "this package returns no logits",
-               "logprobs, min_p and repetition penalties are ignored");
+               model_->device_min_p()
+                   ? "logprobs and repetition penalties are ignored"
+                   : "logprobs, min_p and repetition penalties are ignored");
     EnsureExtentLocked(loom, 2);
     const bool hosted = HostedLocked(loom, sampler.config());
     const bool consuming = loom.slot->deferred >= 0;

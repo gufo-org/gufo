@@ -20,6 +20,7 @@
 #include <gufo/ext/sha256.hpp>
 #include <gufo/ext/text.hpp>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -233,6 +234,7 @@ public:
     loom_text_embed_logits_info(embed_, &logits_);
     chat_config_ = LoadChatConfig(path);
     extra_stops_ = LoadExtraStops(path);
+    LoadSamplingDefaults(path, preset);
     fingerprint_ = PackageFingerprint(path, preset);
   }
   ~LoomModel() {
@@ -260,6 +262,14 @@ public:
   [[nodiscard]] bool ExtraStop(std::int32_t id) const {
     return std::ranges::find(extra_stops_, id) != extra_stops_.end();
   }
+  // The package's own sampling defaults, for requests and server options that
+  // set none; none when the package names none.
+  [[nodiscard]] const std::optional<sampling::TextSamplingDefaults>&
+  sampling_defaults() const {
+    return sampling_defaults_;
+  }
+  // The package's own sampler has min_p.
+  [[nodiscard]] bool device_min_p() const { return device_min_p_; }
   // The logits capability of this load (enabled: rows can be read).
   [[nodiscard]] const loom_text_embed_logits_info_t& logits() const {
     return logits_;
@@ -349,6 +359,8 @@ private:
   loom_text_embed_t* embed_{nullptr};
   loom_text_embed_info_t info_{};
   std::uint32_t draft_depth_{0};
+  std::optional<sampling::TextSamplingDefaults> sampling_defaults_;
+  bool device_min_p_{false};
   loom_text_embed_logits_info_t logits_{};
   std::optional<json::Value> chat_config_;
   std::vector<std::int32_t> extra_stops_;
@@ -419,11 +431,101 @@ private:
     return ids;
   }
 
-  // The card declares "llm.logits" (the package carries the readback).
+  static std::optional<json::Value> ReadJson(const fs::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    if (!in)
+      return std::nullopt;
+    const std::string text((std::istreambuf_iterator<char>(in)), {});
+    try {
+      return json::parse(text);
+    } catch (const std::exception&) {
+      return std::nullopt;
+    }
+  }
+
+  // What the package samples with when a request says nothing: the "sampling"
+  // options of the served preset, which Loom gives its chat program, else
+  // llm_config.json's "sampling_defaults" or "sampling". The same for every
+  // thinking mode: a chat program that changes them when thinking is off
+  // (Qwen's) does so in code. Only the controls Gufo sends the package's
+  // device sampler are published: its default of any other stays in force
+  // there. Every sampler takes temperature, top_p and top_k. min_p counts as
+  // supported when the served preset names it, because a chat program without
+  // it ignores a request's silently; llm_config.json proves nothing, as no
+  // program reads it.
+  void LoadSamplingDefaults(const std::string& path,
+                            const std::string& preset) {
+    const auto manifest = ManifestPath(path);
+    if (!manifest)
+      return;
+    const auto object = [](const json::Value* parent,
+                           const std::string& key) -> const json::Value* {
+      const auto* child = parent != nullptr && parent->is_object()
+                              ? parent->find(key)
+                              : nullptr;
+      return child != nullptr && child->is_object() ? child : nullptr;
+    };
+    const auto card = ReadJson(*manifest);
+    const auto config = ReadJson(manifest->parent_path() / "llm_config.json");
+    const auto* presets = object(card ? &*card : nullptr, "presets");
+    const json::Value* served = nullptr;
+    if (!preset.empty())
+      served = object(presets, preset);
+    else if (presets != nullptr && presets->members().size() == 1)
+      served = &presets->members().front().second;
+    const auto* options = object(object(served, "options"), "sampling");
+    if (const auto* min_p =
+            options != nullptr ? options->find("min_p") : nullptr)
+      device_min_p_ = min_p->is_number();
+    const auto* given = options;
+    for (const char* key : {"sampling_defaults", "sampling"})
+      if (given == nullptr)
+        given = object(config ? &*config : nullptr, key);
+    if (given == nullptr)
+      return;
+
+    sampling::TextSamplingValues values;
+    const auto read = [&](const char* key, double low, double high, auto set) {
+      const auto* value = given->find(key);
+      if (value == nullptr || value->is_null())
+        return;
+      const double number = value->is_number() ? value->as_double() : -1.0;
+      if (number >= low && number <= high)
+        set(number);
+      else
+        Warn(std::string("ignoring the package's default ") + key + " " +
+             value->dump());
+    };
+    read("temperature", 0.0, 100.0,
+         [&](double v) { values.temperature = static_cast<float>(v); });
+    read("top_p", 0.0, 1.0,
+         [&](double v) { values.top_p = static_cast<float>(v); });
+    read("top_k", 0.0, std::numeric_limits<std::int32_t>::max(),
+         [&](double v) { values.top_k = static_cast<std::int32_t>(v); });
+    if (device_min_p_)
+      read("min_p", 0.0, 1.0,
+           [&](double v) { values.min_p = static_cast<float>(v); });
+    for (const auto& [key, neutral] :
+         {std::pair{"presence_penalty", 0.0},
+          std::pair{"frequency_penalty", 0.0}, std::pair{"repeat_penalty", 1.0},
+          std::pair{"repetition_penalty", 1.0}})
+      if (const auto* value = options != nullptr ? options->find(key) : nullptr;
+          value != nullptr && value->is_number() &&
+          value->as_double() != neutral)
+        std::fprintf(stderr,
+                     "loom: the package's own sampler applies its default %s "
+                     "%s; Gufo does not report it\n",
+                     key, value->dump().c_str());
+    if (values != sampling::TextSamplingValues{})
+      sampling_defaults_ =
+          sampling::TextSamplingDefaults{values, values, values};
+  }
+
   static void Warn(const std::string& message) {
     ext::Host{}.Log(ext::LogLevel::kWarn, "loom", message);
   }
 
+  // The card declares "llm.logits" (the package carries the readback).
   static bool DeclaresLogits(const std::string& path) {
     const auto manifest = ManifestPath(path);
     if (!manifest)

@@ -21,9 +21,10 @@ std::string ChatBody(const std::string& model, const ext::ChatRequest& request,
                      bool with_effort = true);
 // `logits` adds the package's documented request key ("logits": true), which
 // makes the row's selecting spans leave their full logit row.
+// `min_p` sends that control too, for packages whose sampler has it.
 std::string SamplingBody(const std::string& model,
                          const sampling::SamplingConfig& config,
-                         bool logits = false);
+                         bool logits = false, bool min_p = false);
 std::string ToolMarkup(std::string_view calls_json, bool qwen = false);
 
 }  // namespace gufo::loom

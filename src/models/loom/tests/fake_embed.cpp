@@ -311,6 +311,7 @@ int loom_text_embed_row_bind(loom_text_embed_t* e, uint32_t row,
   if (r.flag != request->logits)
     r.valid = false;
   r.flag = request->logits;
+  fake::state().bound_body = request->body;
   return 0;
 }
 void loom_text_embed_row_end(loom_text_embed_t* e, uint32_t row) {
