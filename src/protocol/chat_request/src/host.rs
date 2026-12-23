@@ -2,6 +2,7 @@
 //! implementation over the C callbacks of `GufoChatHost`.
 
 use crate::error::{Failure, Outcome};
+use crate::sampling::GufoChatSampling;
 use gufo_ffi::pointer;
 use std::ffi::{c_int, c_void};
 
@@ -13,6 +14,8 @@ pub enum Op {
     MaxTokens = 1,
     Stream = 2,
     IncludeUsage = 3,
+    Stop = 4,
+    Logprobs = 5,
     CachePrompt = 10,
     CachePersist = 11,
     ReturnProgress = 12,
@@ -53,13 +56,9 @@ pub enum Op {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostField {
     ResponseFormat = 0,
-    Stop = 1,
-    Sampling = 2,
-    Logprobs = 3,
     ResponsesOptions = 4,
     TextFormat = 5,
     MessagesOptions = 6,
-    StopSequences = 7,
 }
 
 /// `GufoChatRole`: `tokenization::ChatRole`.
@@ -93,6 +92,9 @@ pub trait Host {
     fn compile_schema(&mut self, json: &[u8]) -> Outcome<()>;
     /// Runs the helper for `field` on `json`, or on an absent value.
     fn field(&mut self, field: HostField, argument: i32, json: Option<&[u8]>) -> Outcome<()>;
+    /// Applies the request's sampling options to the defaults of the thinking
+    /// mode and checks the result.
+    fn sampling(&mut self, thinking: i32, options: &GufoChatSampling) -> Outcome<()>;
     fn emit(&mut self, op: Op, index: u32, integer: i64, text: &[u8]) -> Outcome<()>;
 }
 
@@ -150,6 +152,13 @@ pub struct GufoChatHost {
             len: usize,
         ) -> c_int,
     >,
+    pub sampling: Option<
+        unsafe extern "C" fn(
+            context: *mut c_void,
+            thinking: i32,
+            options: *const GufoChatSampling,
+        ) -> c_int,
+    >,
     pub emit:
         Option<unsafe extern "C" fn(context: *mut c_void, event: *const GufoChatEvent) -> c_int>,
     pub reject:
@@ -178,6 +187,17 @@ unsafe extern "C" fn set_message(state: *mut c_void, data: *const u8, len: usize
     })
 }
 
+/// A rejection that borrows its texts.
+pub fn rejection(status: i32, code: &str, message: &str) -> GufoChatRejection {
+    GufoChatRejection {
+        status,
+        code: pointer(code.as_bytes()),
+        code_len: code.len(),
+        message: pointer(message.as_bytes()),
+        message_len: message.len(),
+    }
+}
+
 /// The callbacks, each verified present, with the context they take.
 pub struct Callbacks {
     context: *mut c_void,
@@ -192,6 +212,7 @@ pub struct Callbacks {
     compile_schema:
         unsafe extern "C" fn(*mut c_void, *const u8, usize, *const GufoChatMessage) -> c_int,
     host_field: unsafe extern "C" fn(*mut c_void, HostField, i32, *const u8, usize) -> c_int,
+    sampling: unsafe extern "C" fn(*mut c_void, i32, *const GufoChatSampling) -> c_int,
     emit: unsafe extern "C" fn(*mut c_void, *const GufoChatEvent) -> c_int,
     reject: unsafe extern "C" fn(*mut c_void, *const GufoChatRejection),
 }
@@ -205,6 +226,7 @@ impl Callbacks {
             read_image: host.read_image?,
             compile_schema: host.compile_schema?,
             host_field: host.host_field?,
+            sampling: host.sampling?,
             emit: host.emit?,
             reject: host.reject?,
         })
@@ -212,13 +234,7 @@ impl Callbacks {
 
     #[allow(unsafe_code)]
     pub fn reject(&mut self, status: i32, code: &str, message: &str) {
-        let rejection = GufoChatRejection {
-            status,
-            code: pointer(code.as_bytes()),
-            code_len: code.len(),
-            message: pointer(message.as_bytes()),
-            message_len: message.len(),
-        };
+        let rejection = rejection(status, code, message);
         // SAFETY: the caller of `gufo_chat_decode` allows calling its
         // callbacks with `context` until it returns; `rejection` and its
         // bytes outlive the call.
@@ -281,6 +297,16 @@ impl Host for Callbacks {
         // SAFETY: as in `reject`; `json` outlives the call.
         match unsafe { (self.host_field)(self.context, field, argument, pointer(json), json.len()) }
         {
+            HOST_OK => Ok(()),
+            HOST_REJECTED => Err(Failure::HostRejected),
+            _ => Err(Failure::Stopped),
+        }
+    }
+
+    #[allow(unsafe_code)]
+    fn sampling(&mut self, thinking: i32, options: &GufoChatSampling) -> Outcome<()> {
+        // SAFETY: as in `reject`; `options` outlives the call.
+        match unsafe { (self.sampling)(self.context, thinking, options) } {
             HOST_OK => Ok(()),
             HOST_REJECTED => Err(Failure::HostRejected),
             _ => Err(Failure::Stopped),

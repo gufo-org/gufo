@@ -5,6 +5,7 @@ use super::*;
 use crate::draft::{Message, Role};
 use crate::error::{Outcome, Rejection};
 use crate::host::{HostField, Op};
+use crate::sampling;
 
 #[derive(Default)]
 struct Fake {
@@ -12,6 +13,7 @@ struct Fake {
     fail_url: Option<&'static str>,
     reject_field: Option<HostField>,
     fields: Vec<(HostField, i32, Option<String>)>,
+    sampling: Vec<(i32, GufoChatSampling)>,
     schemas: Vec<String>,
     events: Vec<(Op, u32, i64, Vec<u8>)>,
 }
@@ -37,6 +39,10 @@ impl Host for Fake {
         if self.reject_field == Some(field) {
             return Err(Failure::HostRejected);
         }
+        Ok(())
+    }
+    fn sampling(&mut self, thinking: i32, options: &GufoChatSampling) -> Outcome<()> {
+        self.sampling.push((thinking, *options));
         Ok(())
     }
     fn emit(&mut self, op: Op, index: u32, integer: i64, text: &[u8]) -> Outcome<()> {
@@ -85,17 +91,12 @@ fn chat_decodes_in_order_and_calls_the_helpers() {
     );
     assert_eq!(host.schemas.len(), 1);
     let fields: Vec<_> = host.fields.iter().map(|(field, _, _)| *field).collect();
-    assert_eq!(
-        fields,
-        [HostField::ResponseFormat, HostField::Stop, HostField::Sampling, HostField::Logprobs]
-    );
+    assert_eq!(fields, [HostField::ResponseFormat]);
     assert_eq!(host.fields[0].2, None);
-    assert_eq!(
-        host.fields[2].2.as_deref(),
-        Some(
-            r#"{"model":"m","messages":null,"tools":null,"tool_choice":{"type":"function","function":{"name":"f"}},"max_tokens":2.0,"temperature":1.50,"input":null}"#
-        )
-    );
+    let options =
+        GufoChatSampling { set: sampling::SET_TEMPERATURE, temperature: 1.5, ..Default::default() };
+    assert_eq!(host.sampling, [(-1, options)]);
+    assert_eq!(draft.logprobs, Some(None));
 }
 
 #[test]
@@ -380,6 +381,7 @@ fn caller_errors_are_internal() {
         read_image: None,
         compile_schema: None,
         host_field: None,
+        sampling: None,
         emit: None,
         reject: None,
     };

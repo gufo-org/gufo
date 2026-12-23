@@ -44,32 +44,10 @@ struct TokenPiece {
   operator std::string_view() const { return text; }
 };
 
-inline std::optional<SamplingRequestError> ParseLogprobs(
-    const json::Value& body, bool chat, sampling::SamplingConfig* config) {
-  config->logprobs.reset();
-  const auto* enabled = body.find("logprobs");
-  if (chat) {
-    if (enabled && !enabled->is_null() && !enabled->is_bool())
-      return SamplingRequestError{"'logprobs' must be a boolean",
-                                  "invalid_logprobs"};
-    std::uint32_t count = 0;
-    if (auto error = detail::ReadSamplingInteger(body, "top_logprobs", 0U, 20U,
-                                                 &count, true))
-      return error;
-    if (enabled && enabled->as_bool())
-      config->logprobs = count;
-    else if (count)
-      return SamplingRequestError{"'top_logprobs' requires 'logprobs': true",
-                                  "invalid_top_logprobs"};
-  } else if (enabled && !enabled->is_null()) {
-    std::uint32_t count = 0;
-    if (auto error = detail::ReadSamplingInteger(body, "logprobs", 0U, 20U,
-                                                 &count, true))
-      return error;
-    config->logprobs = count;
-  }
-  return std::nullopt;
-}
+/// Reads the logprobs options of Chat Completions (`chat`) or raw
+/// Completions; the checks are in src/protocol/chat_request.
+[[nodiscard]] std::optional<SamplingRequestError> ParseLogprobs(
+    const json::Value& body, bool chat, sampling::SamplingConfig* config);
 
 /// Correct byte-fallback tokens against the last four sampled token pieces,
 /// independently for every alternative (vLLM v0.32.0 LogprobsProcessor).

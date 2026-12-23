@@ -2702,6 +2702,8 @@ lazily in the worker. Control characters are escaped in log lines.
   V4.1's tool dialect and chat template, built with that extension.
 - `chat_request_test`: the Rust request decoder for Chat Completions, Responses
   and Messages through its C++ caller: expected requests, rejections and calls.
+- `sampling_request_golden_test`: sampling options, logprobs and stop sequences of
+  every text endpoint over HTTP, against a golden file.
 - `embedding_request_test`: the Rust embeddings request decoder through its C++
   caller, against a frozen copy of the C++ handler it replaced.
 - `speech_request_test`: the Rust speech request decoder through its C++

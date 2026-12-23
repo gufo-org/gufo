@@ -798,6 +798,7 @@ add_library(gufo_http STATIC
   src/serving/decision/cpp/decision_service.cpp
   src/serving/audio/cpp/tts_websocket.cpp
   src/serving/text/chat_request.cpp
+  src/serving/text/sampling_request.cpp
   src/serving/text/generation_parse/cpp/generation_parse.cpp
   src/serving/api/openai_chat.cpp
 )

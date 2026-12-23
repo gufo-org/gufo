@@ -1,6 +1,6 @@
 gufo_add_test(logprobs_test
   SOURCES logprobs_test.cpp
-  LIBS gufo_core
+  LIBS gufo_http
   LABELS cpu server api openai)
 
 # Expected results of the generation parser over the corpus in
