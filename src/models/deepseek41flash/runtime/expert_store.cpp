@@ -275,10 +275,11 @@ ds41_expert_pass_reads ds41_expert_store_pass_reads(
         static_cast<double>(stats.narrow_read_wait_ns) / rows;
     width = rows / static_cast<double>(stats.narrow_passes);
   } else if (stats.cache_bytes < stats.total_expert_bytes) {
-    /* Nothing measured yet: a cache of at most half of the experts misses
-     * enough of them for its coverage to tell (UD-Q4_K_XL on 192 GiB). The
-     * skew factor keeps the estimate under what cold passes read. */
-    constexpr double kColdMinMissShare = 0.5;
+    /* Nothing measured yet: a cache that misses a third of the experts or
+     * more tells enough by its coverage (UD-Q4_K_XL on 192 GiB misses 40%:
+     * 13.6 MiB a row of a 2,048-row pass, against 17-20 measured). The skew
+     * factor keeps the estimate under what cold passes read. */
+    constexpr double kColdMinMissShare = 1.0 / 3.0;
     constexpr double kColdSkewFactor = 0.25;
     const auto total = static_cast<double>(stats.total_expert_bytes);
     const double miss = 1.0 - static_cast<double>(stats.cache_bytes) / total;

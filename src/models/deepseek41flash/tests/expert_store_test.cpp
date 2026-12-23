@@ -115,9 +115,59 @@ bool ReadRows(const int32_t* device, uint32_t rows, std::vector<int32_t>& out) {
                    hipMemcpyDeviceToHost) == hipSuccess;
 }
 
+/* Which prompts count as reading many experts (wide and single passes), from
+ * what the builds read: whatever the default pass, before and after passes
+ * were measured. */
+bool PassReads() {
+  constexpr double kGiB = 1024.0 * 1024.0 * 1024.0, kMiB = 1024.0 * 1024.0;
+  struct Case {
+    const char* name;
+    double cache_gib, total_gib;  // before any pass
+    uint32_t passes, rows;        // measured passes and their width
+    double mib_per_row;           // and their reads
+    bool measured, many;
+  };
+  constexpr Case kCases[] = {
+      {"UD-Q4_K_XL cold, 192 GiB", 160, 268.9, 0, 0, 0, false, true},
+      {"UD-Q4_K_XL cold, 38% cached", 101.3, 268.9, 0, 0, 0, false, true},
+      {"UD-IQ2_XXS cold, 45 GiB", 45, 146.1, 0, 0, 0, false, true},
+      {"UD-IQ2_XXS cold, 92 GiB", 92, 146.1, 0, 0, 0, false, false},
+      {"UD-Q2_K_XL cold, 92 GiB", 92, 178, 0, 0, 0, false, false},
+      {"UD-Q2_K_XL cold, 170 GiB", 170, 178, 0, 0, 0, false, false},
+      {"UD-Q4_K_XL, 2,048-row passes", 160, 268.9, 3, 2048, 17, true, true},
+      {"UD-Q4_K_XL, 4,096-row passes", 160, 268.9, 3, 4096, 10, true, true},
+      {"UD-IQ2_XXS, 2,048-row passes", 92, 146.1, 3, 2048, 6.8, true, false},
+      {"UD-IQ2_XXS, 4,096-row passes", 92, 146.1, 3, 4096, 3.5, true, false},
+      {"UD-IQ2_XXS, short prompts", 92, 146.1, 9, 300, 11, true, false},
+      {"too few rows measured", 170, 178, 1, 200, 50, false, false},
+  };
+  bool ok = true;
+  for (const Case& c : kCases) {
+    ds41_expert_store_stats stats;
+    stats.cache_bytes = static_cast<uint64_t>(c.cache_gib * kGiB);
+    stats.total_expert_bytes = static_cast<uint64_t>(c.total_gib * kGiB);
+    stats.narrow_passes = c.passes;
+    stats.narrow_tokens = uint64_t{c.passes} * c.rows;
+    stats.narrow_bytes_read = static_cast<uint64_t>(
+        c.mib_per_row * kMiB * static_cast<double>(stats.narrow_tokens));
+    for (const uint32_t pass : {2048u, 4096u}) {
+      const auto reads = ds41_expert_store_pass_reads(stats, pass, 3.4);
+      if (reads.measured != c.measured || reads.many != c.many) {
+        std::fprintf(stderr, "pass reads: %s, default pass %u: %s, %s\n",
+                     c.name, pass, reads.measured ? "measured" : "estimated",
+                     reads.many ? "many" : "few");
+        ok = false;
+      }
+    }
+  }
+  return ok;
+}
+
 }  // namespace
 
 int main() {
+  if (!PassReads())
+    return 1;
   int devices = 0;
   if (hipGetDeviceCount(&devices) != hipSuccess || devices == 0)
     return 77;

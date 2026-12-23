@@ -1113,8 +1113,8 @@ bool DenseF16Case(const TypeCase& t, int M, int N, int K, int groups,
 }
 
 /* A token's outputs do not depend on the tiles a launch puts it in: N tokens
- * at once (whole tiles, tiles widened by the remainder, or a tile of its own
- * for it) give what launches of 48 give, bit for bit. */
+ * at once (whole tiles, one widened tile, or a tile of its own for the
+ * remainder) give what launches of 48 give, bit for bit. */
 bool DenseWidthCase(const TypeCase& t, int N, std::mt19937& rng) {
   constexpr int M = 512, K = 1280, kStep = 48;
   const auto w =

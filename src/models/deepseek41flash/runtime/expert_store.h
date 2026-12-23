@@ -118,7 +118,8 @@ void ds41_expert_store_log(const ds41_expert_store* store);
 /* The uncached experts a prompt's default passes read, per row. */
 struct ds41_expert_pass_reads {
   /* 256 rows of default passes were measured. Before that, the rates are
-   * estimated when the cache holds at most half of the experts, else zero. */
+   * estimated when the cache misses at least a third of the experts, else
+   * zero. */
   bool measured = false;
   double bytes_per_row = 0.0;
   double wait_ns_per_row = 0.0;  // waiting for the reads

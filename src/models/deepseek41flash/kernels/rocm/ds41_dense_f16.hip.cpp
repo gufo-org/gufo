@@ -16,8 +16,8 @@
  * per-block scale arithmetic beside the matrix-core products; the products
  * accumulate in FP32.
  *
- * A workgroup takes 256 weight rows and 128 tokens, or 144 where a batch's
- * last tiles take its remainder (dense_launch): each of its 16 waves
+ * A workgroup takes 256 weight rows and 128 tokens (144 for a batch of 129 to
+ * 144, dense_launch): each of its 16 waves
  * holds 16 rows as the B operand (lane = weight row) against eight (nine)
  * 16-token tiles, so each staged activation tile feeds 256 rows. A K16
  * step covers two 8-value groups of a 32-value sub-block; each half-wave
@@ -699,17 +699,19 @@ int dense_launch(const DenseArgs& a, const DenseChunks* order) {
             a.w, xt, yt, a.m, a.n, a.k, a.groups, first, a.w2, y2, a.m2, blocks,
             tiles, std::min(c.rows, blocks), std::min(c.tiles, tiles));
   };
-  /* The tokens past the last whole tile widen as many of the last tiles by 16
-   * tokens each as take them, when there are enough: a tile of their own
-   * would decode every weight once more for them. */
-  const uint32_t full = a.n / kTile, rest = a.n % kTile,
-                 wide = (rest + 15) / 16 <= full ? (rest + 15) / 16 : 0;
-  if (full > wide)
-    launch.template operator()<true, kTile>(0, full - wide);
-  if (wide)
-    launch.template operator()<false, kTile + 16>((full - wide) * kTile, wide);
-  else if (rest)
-    launch.template operator()<false, kTile>(full * kTile, 1);
+  /* One whole tile and up to 16 tokens more, as a prompt's decoder replay takes
+   * (140 rows), run as one wider tile: a second tile would decode every weight
+   * again for them. Larger batches keep whole tiles and one for the rest:
+   * widening their last tiles instead was up to 9% slower under load. */
+  const uint32_t full = a.n / kTile, rest = a.n % kTile;
+  if (full == 1 && rest && rest <= 16) {
+    launch.template operator()<false, kTile + 16>(0, 1);
+  } else {
+    if (full)
+      launch.template operator()<true, kTile>(0, full);
+    if (rest)
+      launch.template operator()<false, kTile>(full * kTile, 1);
+  }
   return hipGetLastError() == hipSuccess ? 0 : 1;
 }
 
