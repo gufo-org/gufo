@@ -678,13 +678,18 @@ fn reject_head(req: &Request<Incoming>, options: &ConnectionOptions) -> Option<u
 /// grows from there as it is read.
 const MAX_BODY_RESERVE: usize = 4 << 20;
 
+/// What to reserve for a body whose length the client may have declared.
+fn body_reserve(declared: Option<u64>) -> usize {
+    let declared = declared.and_then(|len| usize::try_from(len).ok()).unwrap_or(0);
+    declared.min(MAX_BODY_RESERVE)
+}
+
 /// Reads a whole request body. Each frame must arrive within the stall
 /// timeout. Errors carry the status the request is refused with.
 async fn read_body(body: Incoming, limit: usize) -> Result<Bytes, u16> {
     // Growing in steps would copy a large body several times into fresh pages.
-    let declared = body.size_hint().exact().and_then(|len| usize::try_from(len).ok());
     let mut out: Vec<u8> = Vec::new();
-    if out.try_reserve(declared.unwrap_or(0).min(MAX_BODY_RESERVE)).is_err() {
+    if out.try_reserve(body_reserve(body.size_hint().exact())).is_err() {
         return Err(500);
     }
     let mut body = Limited::new(body, limit);
@@ -781,6 +786,13 @@ pub(crate) fn json_error(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_declared_length_claims_little_memory() {
+        assert_eq!(body_reserve(None), 0);
+        assert_eq!(body_reserve(Some(100)), 100);
+        assert_eq!(body_reserve(Some(128 << 20)), 4 << 20);
+    }
 
     #[tokio::test]
     async fn stalled_client_fails_the_write() {

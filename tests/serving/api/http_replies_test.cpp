@@ -6,6 +6,8 @@
 // `--record` prints a new one.
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -211,6 +213,31 @@ std::shared_ptr<server::RerankService> Rerank() {
               out->scores.push_back(static_cast<float>(size));
               out->token_counts.push_back(size + 2);
             }
+            return server::RerankStatus::kOk;
+          },
+  });
+}
+
+/// Sets `started`, and scores only once the client has gone.
+std::shared_ptr<server::RerankService> PatientRerank(
+    std::atomic<bool>& started) {
+  return std::make_shared<server::RerankService>(server::RerankServiceOptions{
+      .model_root = {},
+      .provider_options = {},
+      .validate_model = false,
+      .model_id = "rerank-test",
+      .model_aliases = {},
+      .runner =
+          [&started](const server::RerankInput&,
+                     std::span<const server::RerankInput> documents,
+                     const server::RerankRequestOptions&,
+                     const std::function<bool()>& cancelled,
+                     server::RerankScores* out, std::string*) {
+            started = true;
+            while (!cancelled())
+              std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            out->scores.assign(documents.size(), 1.0F);
+            out->token_counts.assign(documents.size(), 1);
             return server::RerankStatus::kOk;
           },
   });
@@ -1081,6 +1108,21 @@ void LogsAndTrace(const fs::path& base) {
       }
     }))));
   }
+  transcript << "--- rerank: wrong methods, then a client that leaves\n";
+  transcript << Visible(ByRequest(stable(capture(LogLevel::kInfo, [&] {
+    std::atomic<bool> started{false};
+    const Served served(Make({.rerank = PatientRerank(started)}));
+    (void)served.Raw("DELETE /v1/rerank HTTP/1.1\r\n\r\n");
+    (void)served.Raw("GET /v1/rerank HTTP/1.1\r\n\r\n");
+    const std::string body = R"({"query":"q","documents":["a"]})";
+    const std::string request = "POST /v1/rerank HTTP/1.1\r\nContent-Length: " +
+                                std::to_string(body.size()) + "\r\n\r\n" + body;
+    const net::Socket fd = ConnectTo("127.0.0.1", served.server->port());
+    (void)net::SendNoSignal(fd, request.data(), request.size());
+    while (!started)
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    net::CloseSocket(fd);
+  }))));
   transcript << "--- trace\n";
   if (const auto error = server::Trace::Open(trace.string()))
     throw std::runtime_error(*error);
