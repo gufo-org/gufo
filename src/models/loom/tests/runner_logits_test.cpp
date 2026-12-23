@@ -1622,6 +1622,14 @@ void TestSpeculativeOff() {
   fake::reset();
 }
 
+void TestDeviceArch() {
+  std::cerr << "device: the architecture comes from Loom's driver\n";
+  fake::reset();
+  Fixture f(false, 1);
+  const LoomAdapter adapter(f.model, 1, std::nullopt);
+  CHECK(adapter.DeviceArch() == "gfx1151", "the fake driver's GPU");
+}
+
 // The calls ScanCalls reads from `text` with the Gemma 4 syntax.
 std::vector<ext::ScannedToolCall> ScanScanned(
     std::size_t index, std::string_view text, bool partial,
@@ -2386,6 +2394,7 @@ int main() {
   TestDevicePathUnchanged();
   TestSpeculativeNeedsDrafter();
   TestSpeculativeOff();
+  TestDeviceArch();
   TestExtraStops();
   TestExtraStopInsideDraft();
   TestSamplingDefaults();

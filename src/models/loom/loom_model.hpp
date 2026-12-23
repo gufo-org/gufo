@@ -151,6 +151,7 @@ public:
     else
       Warn(std::string("cannot read the GPU from the Loom driver (") +
            gpu_error + ")");
+    device_arch_ = gpu.target;
     package_ = package::Resolve(path, overrides, gpu, kRuntimeSdk);
     const std::string preset = package_.preset;
     if (!package_.note.empty())
@@ -274,6 +275,9 @@ public:
   [[nodiscard]] const loom_text_embed_logits_info_t& logits() const {
     return logits_;
   }
+  // The compiler target of the GPU Loom opens, such as "gfx1151"; empty when
+  // its driver did not say.
+  [[nodiscard]] const std::string& device_arch() const { return device_arch_; }
   // The package's manifest and programs (and the preset): persisted state is
   // only valid for the same ones.
   [[nodiscard]] const std::string& Fingerprint() const { return fingerprint_; }
@@ -359,6 +363,7 @@ private:
   loom_text_embed_t* embed_{nullptr};
   loom_text_embed_info_t info_{};
   std::uint32_t draft_depth_{0};
+  std::string device_arch_;
   std::optional<sampling::TextSamplingDefaults> sampling_defaults_;
   bool device_min_p_{false};
   loom_text_embed_logits_info_t logits_{};
