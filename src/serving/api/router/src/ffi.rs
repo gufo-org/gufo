@@ -127,6 +127,8 @@ pub const GUFO_API_DECIDE_FAILED: c_int = 3;
 pub struct GufoApiCancel {
     pub cancelled: Option<extern "C" fn(context: *const c_void) -> c_int>,
     pub context: *const c_void,
+    pub retain: Option<extern "C" fn(context: *const c_void) -> *const c_void>,
+    pub release: Option<extern "C" fn(context: *const c_void)>,
 }
 
 /// The inputs of a request, owned by C++.

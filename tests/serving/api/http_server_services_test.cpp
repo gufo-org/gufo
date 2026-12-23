@@ -569,3 +569,80 @@ TEST_CASE("TestEmbeddingService") {
     worker.join();
   }
 }
+
+TEST_CASE("A runner may keep its cancellation check after the request") {
+  std::function<bool()> kept;
+  const auto rerank = std::make_shared<gufo::server::RerankService>(
+      gufo::server::RerankServiceOptions{
+          .validate_model = false,
+          .model_id = "rerank-test",
+          .runner =
+              [&](const gufo::server::RerankInput&,
+                  std::span<const gufo::server::RerankInput> documents,
+                  const gufo::server::RerankRequestOptions&,
+                  const std::function<bool()>& is_cancelled,
+                  gufo::server::RerankScores* scores, std::string*) {
+                kept = is_cancelled;
+                scores->scores.assign(documents.size(), 1.0F);
+                scores->token_counts.assign(documents.size(), 1);
+                return gufo::server::RerankStatus::kOk;
+              },
+      });
+  HttpServer server("127.0.0.1", 0, nullptr, nullptr, nullptr, nullptr, {},
+                    nullptr, nullptr, nullptr, rerank);
+  std::string error;
+  assert(server.start(&error));
+  std::jthread worker([&] { server.run(false); });
+  const std::string body = R"({"query":"q","documents":["a"]})";
+  const std::string reply =
+      SendParts("127.0.0.1", server.port(),
+                {"POST /v1/rerank HTTP/1.1\r\nContent-Length: " +
+                 std::to_string(body.size()) + "\r\n\r\n" + body});
+  ExpectStatus(reply, 200);
+  server.stop();
+  worker.join();
+  assert(kept);
+  assert(!kept());
+}
+
+TEST_CASE("A rerank request that throws and one after the device is lost") {
+  int calls = 0;
+  const auto rerank = std::make_shared<gufo::server::RerankService>(
+      gufo::server::RerankServiceOptions{
+          .validate_model = false,
+          .model_id = "rerank-test",
+          .runner =
+              [&](const gufo::server::RerankInput&,
+                  std::span<const gufo::server::RerankInput>,
+                  const gufo::server::RerankRequestOptions&,
+                  const std::function<bool()>&, gufo::server::RerankScores*,
+                  std::string*) {
+                if (++calls == 1)
+                  throw std::runtime_error("the runner broke");
+                return gufo::server::RerankStatus::kDeviceLost;
+              },
+      });
+  HttpServer server("127.0.0.1", 0, nullptr, nullptr, nullptr, nullptr, {},
+                    nullptr, nullptr, nullptr, rerank);
+  std::string error;
+  assert(server.start(&error));
+  std::jthread worker([&] { server.run(false); });
+  const auto post = [&] {
+    const std::string body = R"({"query":"q","documents":["a"]})";
+    return SendParts("127.0.0.1", server.port(),
+                     {"POST /v1/rerank HTTP/1.1\r\nContent-Length: " +
+                      std::to_string(body.size()) + "\r\n\r\n" + body});
+  };
+  const std::string thrown = post();
+  ExpectStatus(thrown, 500);
+  assert(thrown.find(R"("message":"the runner broke")") != std::string::npos);
+  // The request that finds the loss and the next one answer alike.
+  for (int i = 0; i < 2; ++i) {
+    const std::string lost = post();
+    ExpectStatus(lost, 503);
+    assert(lost.find(R"("status":"device_lost")") != std::string::npos);
+  }
+  assert(calls == 2);
+  server.stop();
+  worker.join();
+}

@@ -66,7 +66,7 @@ inline std::optional<server::HttpResponse> FindRouteAnswer(
             static_cast<const server::HttpRequest*>(context)->is_cancelled;
         return cancelled && cancelled() ? 1 : 0;
       },
-      &request};
+      &request, nullptr, nullptr};
   const int answered = gufo_api_answer(
       &host, server::Slice(request.method), server::Slice(request.path),
       server::Slice(request.body), cancel,

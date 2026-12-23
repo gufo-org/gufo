@@ -1,6 +1,7 @@
 #include "src/serving/api/model_service_host.hpp"
 
 #include <functional>
+#include <memory>
 #include <new>
 #include <span>
 #include <stdexcept>
@@ -133,7 +134,14 @@ GufoApiModelRunner CommonRunner(const Service& service) {
 }
 
 std::function<bool()> Cancellation(GufoApiCancel cancel) {
-  return [cancel] { return cancel.cancelled(cancel.context) != 0; };
+  if (cancel.retain == nullptr)
+    return [cancel] { return cancel.cancelled(cancel.context) != 0; };
+  // A runner may keep a copy of the check after the request ends.
+  const std::shared_ptr<const void> held(cancel.retain(cancel.context),
+                                         cancel.release);
+  return [cancelled = cancel.cancelled, held] {
+    return cancelled(held.get()) != 0;
+  };
 }
 
 }  // namespace

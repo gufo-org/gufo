@@ -499,7 +499,8 @@ fn embed(service: &GufoEmbedService, run: EmbedFn, inputs_new: NewFn) -> Result<
     };
     // SAFETY: the callbacks are static, and the flag outlives the host.
     let host = unsafe { Host::new(&table) }.unwrap();
-    let cancel = GufoApiCancel { cancelled: None, context: std::ptr::null() };
+    let cancel =
+        GufoApiCancel { cancelled: None, context: std::ptr::null(), retain: None, release: None };
     let body = br#"{"input":"a"}"#;
     let call = Call { method: "POST", path: "/v1/embeddings", query: "", body, cancel };
     answer_call(&host, &call).unwrap()

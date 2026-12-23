@@ -103,10 +103,15 @@ typedef void (*GufoApiModelFn)(void* out, const GufoApiModel* model);
 typedef void (*GufoApiPropsFn)(void* out, const GufoApiProps* props);
 typedef void (*GufoApiSlotFn)(void* out, const GufoApiSlot* slot);
 
-/* Whether the client gave the request up; asked while a service works. */
+/* Whether the client gave the request up; asked while a service works. The
+   context is valid during the request, and beyond it while a reference that
+   `retain` returned is not given back to `release`. Both are NULL for a context
+   that outlives every use. */
 typedef struct GufoApiCancel {
   int (*cancelled)(const void* context);
   const void* context;
+  const void* (*retain)(const void* context);
+  void (*release)(const void* context);
 } GufoApiCancel;
 
 /* The inputs of a request, owned by C++. */

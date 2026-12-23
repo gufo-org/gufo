@@ -15,7 +15,7 @@ use axum::routing::{MethodRouter, any};
 use bytes::Bytes;
 use gufo_http_server::{
     Application, Exchange, GufoHttpResponder, HandlerRequest, Reply, ReplyFuture, ResponseBody,
-    gufo_http_cancel_is_cancelled,
+    gufo_http_cancel_is_cancelled, gufo_http_cancel_release, gufo_http_cancel_retain,
 };
 use http::Method;
 use http::request::Parts;
@@ -113,8 +113,29 @@ extern "C" fn cancelled(context: *const c_void) -> c_int {
     }
 }
 
+extern "C" fn retain(context: *const c_void) -> *const c_void {
+    // SAFETY: as for `cancelled`.
+    #[allow(unsafe_code)]
+    unsafe {
+        gufo_http_cancel_retain(context.cast()).cast()
+    }
+}
+
+extern "C" fn release(context: *const c_void) {
+    // SAFETY: the context is a reference that `retain` returned.
+    #[allow(unsafe_code)]
+    unsafe {
+        gufo_http_cancel_release(context.cast());
+    }
+}
+
 fn request_cancel(request: &HandlerRequest) -> GufoApiCancel {
-    GufoApiCancel { cancelled: Some(cancelled), context: request.cancel().cast() }
+    GufoApiCancel {
+        cancelled: Some(cancelled),
+        context: request.cancel().cast(),
+        retain: Some(retain),
+        release: Some(release),
+    }
 }
 
 /// Runs a Rust route: logs, answers and logs again, as the C++ dispatch does
