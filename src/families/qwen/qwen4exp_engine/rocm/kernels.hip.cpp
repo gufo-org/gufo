@@ -792,7 +792,7 @@ __global__ void HcCombineMoeF16Kernel(
     float eps, const float* prior_out, const float* prior_w,
     const float* inject_w, float* inject_out, const ResIn* res_src,
     std::uint32_t n_tokens, hip::SteeringTerm steer = {},
-    std::size_t xn_pad = 0) {
+    std::size_t xn_pad = 0, std::size_t expert_stride = 0) {
   constexpr std::uint32_t kStreams = 4;
   // kHalves tokens per block, one per 256-thread part: the parts read the
   // same gamma and inject weights at the same time, so all but the first
@@ -827,7 +827,8 @@ __global__ void HcCombineMoeF16Kernel(
   // The block output: sum of the weighted expert rows plus the gated shared
   // expert, per hidden chunk.
   const float g = SigmoidF(gate[static_cast<std::size_t>(t) * gate_stride]);
-  const __half* rows = expert_out + static_cast<std::size_t>(t) * used * hidden;
+  const __half* rows =
+      expert_out + static_cast<std::size_t>(t) * used * expert_stride;
   // A steered row is built whole (the same arithmetic as below) before the
   // residual pass, which reads it from these registers. Its projection reads
   // the row back from shared memory in SteerKernel's order (SteerRowScale).
@@ -843,8 +844,7 @@ __global__ void HcCombineMoeF16Kernel(
 #pragma unroll 8
         for (std::uint32_t k = 0; k < used; ++k) {
           const float wk = weights[t * used + k];
-          const float4 e =
-              Load4(rows + static_cast<std::size_t>(k) * hidden + i);
+          const float4 e = Load4(rows + k * expert_stride + i);
           b.x = __fmaf_rn(wk, e.x, b.x);
           b.y = __fmaf_rn(wk, e.y, b.y);
           b.z = __fmaf_rn(wk, e.z, b.z);
@@ -904,7 +904,7 @@ __global__ void HcCombineMoeF16Kernel(
 #pragma unroll 8
       for (std::uint32_t k = 0; k < used; ++k) {
         const float wk = weights[t * used + k];
-        const float4 e = Load4(rows + static_cast<std::size_t>(k) * hidden + i);
+        const float4 e = Load4(rows + k * expert_stride + i);
         b.x = __fmaf_rn(wk, e.x, b.x);
         b.y = __fmaf_rn(wk, e.y, b.y);
         b.z = __fmaf_rn(wk, e.z, b.z);
@@ -1770,7 +1770,9 @@ bool HcCombineMoeF16(float* res, const __half* expert_out, const float* weights,
                      const float* prior_out, const float* prior_w,
                      float* inject_out, const float* inject_w,
                      std::uint16_t* res16, bool res16_in,
-                     const hip::SteeringTerm& steer, std::size_t xn_pad) {
+                     const hip::SteeringTerm& steer, std::size_t xn_pad,
+                     std::size_t expert_stride) {
+  expert_stride = expert_stride != 0 ? expert_stride : hidden;
   if (streams != 4 || hidden % 128 != 0 || hidden > 3 * 4 * kThreads ||
       (gamma != nullptr && xn_q8 == nullptr) ||
       (inject_w != nullptr && (gamma == nullptr || prior_out == nullptr))) {
@@ -1799,7 +1801,7 @@ bool HcCombineMoeF16(float* res, const __half* expert_out, const float* weights,
                            weights, shared_out, gate, gate_stride, used, inject,
                            inject_parts, gamma, xn, xn_q8, hidden, eps,
                            prior_out, prior_w, inject_w, inject_out, in,
-                           n_tokens, steer, xn_pad);
+                           n_tokens, steer, xn_pad, expert_stride);
       };
   // A BF16 residual (res16) receives the update; it is read from res16 or,
   // the first time in a pass, from the F32 rows.

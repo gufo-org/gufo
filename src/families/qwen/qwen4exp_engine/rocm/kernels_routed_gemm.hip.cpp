@@ -576,7 +576,8 @@ __launch_bounds__(256) __global__
                              const std::int32_t* __restrict__ rows_in,
                              const std::int32_t* __restrict__ rows_out,
                              __half* __restrict__ out, std::size_t m,
-                             std::size_t k, std::size_t x_stride) {
+                             std::size_t k, std::size_t x_stride,
+                             std::size_t out_stride) {
   constexpr int BN = 128;
   constexpr int BK = 2;  // K32 blocks per stage
   constexpr int kTokTiles = BN / 16;
@@ -889,7 +890,7 @@ __launch_bounds__(256) __global__
       if (dst < 0)
         continue;
       const __half* src = scratch + (tr * kOutStride) + (chunk * 8);
-      __half* o = out + (static_cast<std::size_t>(dst) * m) + r;
+      __half* o = out + (static_cast<std::size_t>(dst) * out_stride) + r;
       if (m % 8 == 0) {
         *reinterpret_cast<uint4*>(o) = *reinterpret_cast<const uint4*>(src);
       } else {
@@ -1256,8 +1257,9 @@ bool RoutedF16Gemm(const void* w, WeightType type, const __half* x,
                    const std::int32_t* rows_in, const std::int32_t* rows_out,
                    const float* swiglu_gate, float* out, __half* out_half,
                    std::size_t m, std::size_t k, hipStream_t stream,
-                   std::size_t x_stride) {
+                   std::size_t x_stride, std::size_t out_stride) {
   x_stride = x_stride != 0 ? x_stride : k;
+  out_stride = out_stride != 0 ? out_stride : m;
   const std::size_t block_elems =
       (type == WeightType::kQ4_K || type == WeightType::kQ5_K ||
        type == WeightType::kQ6_K)
@@ -1265,7 +1267,7 @@ bool RoutedF16Gemm(const void* w, WeightType type, const __half* x,
           : 64;
   if (m == 0 || k == 0 || k % block_elems != 0 || n_tiles == 0 ||
       (out_half == nullptr) == (out == nullptr) ||
-      (rows_in == nullptr && tile_rows != 128)) {
+      ((rows_in == nullptr || out_stride != m) && tile_rows != 128)) {
     return false;
   }
   switch (tile_rows) {
@@ -1291,7 +1293,7 @@ bool RoutedF16Gemm(const void* w, WeightType type, const __half* x,
         return false;
       hipLaunchKernelGGL(kernel, grid, dim3(kThreads), 0, stream, w, x, tiles,
                          pad_bounds, rows_in, rows_out, out_half, m, k,
-                         x_stride);
+                         x_stride, out_stride);
       return true;
     }
     default:

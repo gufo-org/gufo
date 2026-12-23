@@ -1119,6 +1119,13 @@ private:
   [[nodiscard]] std::size_t XnHalfStride() const {
     return config().HcDim() + XnHalfPad();
   }
+  /// Halves between the routed down projection's F16 rows. The combine
+  /// gathers every expert row of a token at once; 4 KiB apart they share
+  /// their cache channels (Qwen4-35B-A3B, 8,192 tokens: 4.85 to 4.46 ms).
+  [[nodiscard]] std::size_t PaddedExpertStride() const {
+    const std::size_t hidden = config().hidden_size;
+    return hidden % 2048 == 0 ? hidden + 128 : hidden;
+  }
   /// Reuse or populate the F16 activation staging buffer, its rows
   /// HalfStride(cols) halves apart, or `cols` with `packed`.
   void PrepareHalfInput(const float* x, std::uint32_t rows, std::uint32_t cols,
@@ -1986,6 +1993,8 @@ private:
   mutable std::size_t half_cols_{0};
   mutable std::size_t half_stride_{0};
   mutable bool half_bf16_{false};
+  /// Halves between the F16 expert rows the last MoeExperts left in s_.down_e.
+  mutable std::size_t expert_stride_{0};
   /// Set by a combine that wrote s_.xn_half / s_.xn_q8t instead of s_.xn.
   mutable bool xn_half_{false};
   /// Partial sums per inject logit the last HcMix left in s_.inject.

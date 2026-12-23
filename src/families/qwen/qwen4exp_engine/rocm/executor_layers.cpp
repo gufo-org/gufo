@@ -630,7 +630,7 @@ void Executor::Combine(float* res, const float* gamma, std::uint32_t n_tokens,
             gamma, s_.xn_half, s_.xn_q8t, n_tokens, c.hidden_size, c.hc_count,
             c.rms_eps, stream_, deferred ? s_.block_out : nullptr,
             deferred ? s_.hc_defer_w : nullptr, s_.inject, fused_w, res16,
-            res16_live_, steer, XnHalfPad())) {
+            res16_live_, steer, XnHalfPad(), expert_stride_)) {
       inject_fused_ = fused_w;
       if (res16 != nullptr)
         res16_live_ = true;
@@ -644,7 +644,7 @@ void Executor::Combine(float* res, const float* gamma, std::uint32_t n_tokens,
     MoeEpilogueVec4F16(down, s_.weights, s_.shexp_out,
                        s_.router + c.num_experts, c.num_experts + 1,
                        s_.block_out, n_tokens, c.num_experts_used,
-                       c.hidden_size, stream_);
+                       c.hidden_size, stream_, expert_stride_);
   }
   const bool defer_now = xn_half_ && defer && c.hc_count == 4;
   // A deferring F16 combine only reads the residual: it may stay BF16.
@@ -2636,7 +2636,9 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
     // Q6_K rows take the 128-row tiles at every width (routed_down_tiles_).
     const bool q6k_down = !wide_down && down_type == WeightType::kQ6_K;
     // The down projection's rows are F16 too: the epilogue reads half the
-    // bytes of the largest routed intermediate.
+    // bytes of the largest routed intermediate. An adapter updates them
+    // packed.
+    expert_stride_ = wide_down && !lora ? PaddedExpertStride() : c.hidden_size;
     if (!RoutedF16Gemm(
             l.ffn_down_exps.data, down_type, up_half,
             q6k_down ? s_.routed_tiles + routed_n_tiles_ : s_.routed_tiles,
@@ -2646,7 +2648,7 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
             wide_down || q6k_down ? 128 : routed_tile_rows_, s_.routed_bounds,
             in_place ? nullptr : s_.rows_slot, s_.rows_slot, nullptr, nullptr,
             reinterpret_cast<__half*>(s_.down_e), c.hidden_size, expert_ff,
-            stream_)) {
+            stream_, 0, expert_stride_)) {
       AssignError(error_msg, "routed F16 down GEMM failed");
       return false;
     }
@@ -2724,7 +2726,7 @@ void Executor::MoeEpilogueRows(float* out, std::uint32_t n_tokens,
       MoeEpilogueVec4F16(reinterpret_cast<const __half*>(s_.down_e), s_.weights,
                          s_.shexp_out, s_.router + c.num_experts,
                          c.num_experts + 1, out, n_tokens, used, c.hidden_size,
-                         stream_);
+                         stream_, expert_stride_);
     }
   } else if (MatrixRows(n_tokens)) {
     MoeEpilogueVec4(s_.down_e, s_.weights, s_.shexp_out,

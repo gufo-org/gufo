@@ -44,6 +44,18 @@ __device__ __forceinline__ int32x8_t WmmaI8(int32x4_t a, int32x4_t b,
   return __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, a, true, b, c, true);
 }
 
+/// Bits of 1.5 * 2^23: an integer sum below 2^22 accumulated onto them leaves
+/// the bits of 1.5 * 2^23 + sum, whose bias one subtraction takes off exactly.
+/// Unlike the conversion it replaces, the subtraction dual-issues.
+constexpr int kFloatBias = 0x4B400000;
+
+/// float(sum) of a K32 block's integer sum (at most 32 * 128 * 128)
+/// accumulated onto kFloatBias.
+__device__ __forceinline__ float UnbiasedSum(int biased) {
+#pragma clang fp reassociate(off) contract(off)
+  return __builtin_bit_cast(float, biased) - 12582912.0F;
+}
+
 // Preserve the separate scale/SiLU kernel's F32 intermediates before narrowing.
 // Without these compiler boundaries, fused F16 output can round differently.
 __device__ __forceinline__ float HcScaledSilu(float value) {
@@ -277,15 +289,16 @@ __launch_bounds__(256) __global__ void W8A8BlockedWmmaGEMMKernel(
         const float dx = s_dx[kb][ts][sub_lane];
 #pragma unroll
         for (int i = 0; i < kWaveRowTiles; ++i) {
-          int32x8_t c = {0, 0, 0, 0, 0, 0, 0, 0};
+          int32x8_t c = {kFloatBias, kFloatBias, kFloatBias, kFloatBias,
+                         kFloatBias, kFloatBias, kFloatBias, kFloatBias};
           c = WmmaI8(a0[i], b0, c);
           c = WmmaI8(a1[i], b1, c);
 #pragma unroll
           for (int l = 0; l < 8; ++l) {
             // The order fast-math compiled (dw * dx) * c to, written out
             // so W8A8TailKernel can repeat it: (dx * c), then one FMA.
-            acc[i][j][l] = __fmaf_rn(__fmul_rn(dx, static_cast<float>(c[l])),
-                                     dw[i][l], acc[i][j][l]);
+            acc[i][j][l] = __fmaf_rn(__fmul_rn(dx, UnbiasedSum(c[l])), dw[i][l],
+                                     acc[i][j][l]);
           }
         }
       }

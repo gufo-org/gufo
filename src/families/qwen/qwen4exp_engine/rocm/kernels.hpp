@@ -227,7 +227,8 @@ void HcApplyDeferred(float* res, const float* block_out, const float* w,
 /// to `inject_out`, as HcMixF16Gemm would from the F16 norm; they may
 /// replace this combine's own `inject` logits. A non-null `res16` takes the
 /// updated residual as BF16 (wide prefill); it is read from res16 when
-/// `res16_in`, else from res.
+/// `res16_in`, else from res. The expert rows are `expert_stride` halves
+/// apart (0: hidden).
 bool HcCombineMoeF16(
     float* res, const __half* expert_out, const float* weights,
     const float* shared_out, const float* gate, std::uint32_t gate_stride,
@@ -237,7 +238,8 @@ bool HcCombineMoeF16(
     const float* prior_out = nullptr, const float* prior_w = nullptr,
     float* inject_out = nullptr, const float* inject_w = nullptr,
     std::uint16_t* res16 = nullptr, bool res16_in = false,
-    const hip::SteeringTerm& steer = {}, std::size_t xn_pad = 0);
+    const hip::SteeringTerm& steer = {}, std::size_t xn_pad = 0,
+    std::size_t expert_stride = 0);
 
 /// x[i] = silu(x[i] * scale), in place over `count` floats.
 void SiluScale(float* x, float scale, std::size_t count, hipStream_t stream);
@@ -454,14 +456,14 @@ void RoutedCompact(const std::int32_t* ids, const std::uint32_t* counts,
 /// Q4_K and Q5_K need k % 256 == 0, Q5_1 and Q8_0 k % 64 == 0; other types
 /// and tile widths return false. `x_stride` halves separate x's rows (0: k).
 /// 128-row tiles without `rows_in` read the rows RoutedGatedF16Gemm left in
-/// place.
+/// place; they also take an `out_stride` in halves (0: m).
 bool RoutedF16Gemm(const void* w, WeightType type, const __half* x,
                    const std::int32_t* tiles, std::uint32_t n_tiles,
                    std::uint32_t tile_rows, const std::int32_t* pad_bounds,
                    const std::int32_t* rows_in, const std::int32_t* rows_out,
                    const float* swiglu_gate, float* out, __half* out_half,
                    std::size_t m, std::size_t k, hipStream_t stream,
-                   std::size_t x_stride = 0);
+                   std::size_t x_stride = 0, std::size_t out_stride = 0);
 
 /// Paired Q4_K/Q5_K gate/up GEMM with SwiGLU and F16 output. Uses the same
 /// routing layout as RoutedF16Gemm, with 128 token rows per tile. The two
@@ -1100,12 +1102,14 @@ void MoeEpilogueVec4(const float* expert_out, const float* weights,
                      std::uint32_t gate_stride, float* out,
                      std::uint32_t n_tokens, std::uint32_t k, std::uint32_t dim,
                      hipStream_t stream);
-/// MoeEpilogueVec4 over F16 expert rows.
+/// MoeEpilogueVec4 over F16 expert rows `expert_stride` halves apart
+/// (0: dim).
 void MoeEpilogueVec4F16(const __half* expert_out, const float* weights,
                         const float* shared, const float* gate,
                         std::uint32_t gate_stride, float* out,
                         std::uint32_t n_tokens, std::uint32_t k,
-                        std::uint32_t dim, hipStream_t stream);
+                        std::uint32_t dim, hipStream_t stream,
+                        std::size_t expert_stride = 0);
 
 /// dst[t] = *row < 0 ? alt[t] : base[*row + t] (rows of `width` floats).
 void MtpHidden(const float* base, const float* alt, const std::int32_t* row,
