@@ -4,6 +4,7 @@ As of December 23, 2026.
 
 | Change | Outcome |
 | --- | --- |
+| Bit-exact prefill round, December 23 | **Retained**: [Flash-Next's changes](../qwen3.8-flash-next/EXPERIMENTS.md#bit-exact-prefill-round-december-23-2026), which gain more here because the 2,048-wide rows were a 4 KiB pitch apart. pp2048 / pp8192: UD-Q4_K_XL 3,749 → 4,101 / 3,866 → 4,321, UD-Q8_K_XL 3,489 → 3,850 / 3,655 → 4,066, with the same logits, texts and decode speed. |
 | The head screen scans a dithered two-bit sketch instead of the codes' upper four bits, December 23 | **Retained**: [Flash-Next's sketch](../qwen3.8-flash-next/EXPERIMENTS.md#two-bit-head-sketch-and-sampled-copies-december-23-2026), 143 MB more GPU memory here. Greedy head time for 1, 2, 4 and 8 rows: 1,244 → 653, 1,306 → 659, 1,324 → 693 and 1,507 → 927 µs. Served with the same 29 texts: AR 65.15 → 67.8 tok/s (+4.1%), UD-Q8_K_XL 49.75 → 51.39 (+3.3%), MTP +2.3–2.9%, DFlash2 +2.2–3.4%. |
 | Sampled requests that copy from the prompt as greedy ones do, December 23 | **Retained**: [Flash-Next's change](../qwen3.8-flash-next/EXPERIMENTS.md#two-bit-head-sketch-and-sampled-copies-december-23-2026). On copying prompts without thinking, default sampling goes from 4.6% slower than greedy to 0.6% with MTP, and from 2.2% slower to level with DFlash2. With thinking, DFlash2 gains 5.2% ± 3 (173.0 → 182.0 tok/s, 40 samples each). |
 | Grammar-forced tokens of sampled requests verified in one pass without a drafter, December 23 | **Retained**: tool calls at the default sampling gain 0–27%, with the same seeded text. |

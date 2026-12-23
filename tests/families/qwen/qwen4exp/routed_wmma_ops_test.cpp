@@ -1503,6 +1503,51 @@ std::vector<__half> RoutedDown(const Routing& r, const void* w,
   return host;
 }
 
+/// The prefill executor's route: activation rows and down outputs apart by
+/// more than their width, and gate/up rows left in the buckets' order as
+/// panels, which the down projection reads in place. Returns the down rows
+/// by slot; throws if a launch writes between them.
+std::vector<__half> PanelDown(const Routing& r, const void* gate,
+                              const void* up, q::WeightType gate_type,
+                              const void* down, q::WeightType down_type,
+                              const std::vector<__half>& x, std::size_t first,
+                              std::size_t m, std::size_t k, std::size_t used) {
+  constexpr std::size_t kPad = 64;
+  const __half poison = __float2half(-7.0F);
+  const std::size_t n_tokens = r.slots / used;
+  std::vector<__half> padded(n_tokens * (k + kPad), poison);
+  for (std::size_t t = 0; t < n_tokens; ++t)
+    std::copy_n(x.begin() + static_cast<std::ptrdiff_t>((first + t) * k), k,
+                padded.begin() + static_cast<std::ptrdiff_t>(t * (k + kPad)));
+  std::uint32_t n = 0;
+  auto* tiles = r.Tiles(128, &n);
+  auto* d_x = Upload(padded);
+  auto* panels = Upload(std::vector<__half>(
+      q::RoutedCompactRows(r.slots, r.counts.size()) * m, poison));
+  auto* out = Upload(std::vector<__half>(r.slots * (k + kPad), poison));
+  if (!q::RoutedGatedF16Gemm(gate, up, gate_type, d_x, tiles, n, r.d_bounds,
+                             r.d_rows_token, nullptr, panels, m, k, nullptr,
+                             k + kPad) ||
+      !q::RoutedF16Gemm(down, down_type, panels, tiles, n, 128, r.d_bounds,
+                        nullptr, r.d_rows_slot, nullptr, nullptr, out, k, m,
+                        nullptr, 0, k + kPad))
+    throw std::runtime_error("panel route rejected");
+  CheckHip(hipDeviceSynchronize(), "panel route");
+  const auto host = Download(out, r.slots * (k + kPad));
+  std::vector<__half> rows(r.slots * k);
+  for (std::size_t s = 0; s < r.slots; ++s) {
+    const auto row = host.begin() + static_cast<std::ptrdiff_t>(s * (k + kPad));
+    std::copy_n(row, k, rows.begin() + static_cast<std::ptrdiff_t>(s * k));
+    for (std::size_t i = k; i < k + kPad; ++i)
+      if (std::memcmp(&row[static_cast<std::ptrdiff_t>(i)], &poison, 2) != 0)
+        throw std::runtime_error("panel route wrote between output rows");
+  }
+  for (void* p : {static_cast<void*>(tiles), static_cast<void*>(d_x),
+                  static_cast<void*>(panels), static_cast<void*>(out)})
+    (void)hipFree(p);
+  return rows;
+}
+
 /// A prompt row's expert outputs must not depend on the pass that computes
 /// it: the wide prefill pass (paired gate/up and down, 128-row tiles over
 /// every token) against short passes over some tokens alone (up to eight
@@ -1564,6 +1609,11 @@ bool CheckPassRoutes(q::WeightType gate_type, q::WeightType down_type,
   const bool q6k = down_type == q::WeightType::kQ6_K;
   const auto down_tile = [&](std::uint32_t tile) { return q6k ? 128U : tile; };
   const auto wide_down = RoutedDown(all, d_down, down_type, d_act, k, m, 128);
+  ok = CountDiffs(wide_down, 0,
+                  PanelDown(all, d_gate, d_up, gate_type, d_down, down_type, x,
+                            0, m, k, used),
+                  k, name + " slot rows vs panels") == 0 &&
+       ok;
   for (std::uint32_t tile : {16U, 48U}) {
     if (q6k) {
       if (q::RoutedF16Gemm(d_down, down_type, d_act, nullptr, 1, tile,
@@ -1612,6 +1662,11 @@ bool CheckPassRoutes(q::WeightType gate_type, q::WeightType down_type,
                       RoutedDown(part, d_down, down_type,
                                  d_act + first * used * m, k, m, 128),
                       k, what + " wide down") == 0 &&
+           ok;
+      ok = CountDiffs(wide_down, first * used,
+                      PanelDown(part, d_gate, d_up, gate_type, d_down,
+                                down_type, x, first, m, k, used),
+                      k, what + " panels") == 0 &&
            ok;
     }
   }

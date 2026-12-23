@@ -168,22 +168,21 @@ __global__ void MoeEpilogueKernel(const float* expert_out, const float* weights,
 /// `ExpertT` is float, or __half when the routed down projection wrote its
 /// rows as F16.
 template<typename ExpertT>
-__global__ void MoeEpilogueVec4Kernel(const ExpertT* expert_out,
-                                      const float* weights,
-                                      const float* shared_out,
-                                      const float* gate,
-                                      std::uint32_t gate_stride, float* out,
-                                      std::uint32_t k, std::uint32_t dim) {
+__global__ void MoeEpilogueVec4Kernel(
+    const ExpertT* expert_out, const float* weights, const float* shared_out,
+    const float* gate, std::uint32_t gate_stride, float* out, std::uint32_t k,
+    std::uint32_t dim, std::size_t expert_stride) {
   const std::uint32_t t = blockIdx.y;
   const std::uint32_t i = (blockIdx.x * blockDim.x + threadIdx.x) * 4;
   if (i >= dim) {
     return;
   }
   float4 acc{0.0F, 0.0F, 0.0F, 0.0F};
-  const ExpertT* rows = expert_out + static_cast<std::size_t>(t) * k * dim + i;
+  const ExpertT* rows =
+      expert_out + static_cast<std::size_t>(t) * k * expert_stride + i;
   for (std::uint32_t s = 0; s < k; ++s) {
     const float w = weights[t * k + s];
-    const float4 v = Load4(rows + static_cast<std::size_t>(s) * dim);
+    const float4 v = Load4(rows + s * expert_stride);
     acc.x += w * v.x;
     acc.y += w * v.y;
     acc.z += w * v.z;
@@ -1077,18 +1076,19 @@ void MoeEpilogueVec4(const float* expert_out, const float* weights,
   hipLaunchKernelGGL(MoeEpilogueVec4Kernel<float>,
                      dim3(Blocks(dim / 4), n_tokens), dim3(kThreads), 0, stream,
                      expert_out, weights, shared, gate, gate_stride, out, k,
-                     dim);
+                     dim, std::size_t{dim});
 }
 
 void MoeEpilogueVec4F16(const __half* expert_out, const float* weights,
                         const float* shared, const float* gate,
                         std::uint32_t gate_stride, float* out,
                         std::uint32_t n_tokens, std::uint32_t k,
-                        std::uint32_t dim, hipStream_t stream) {
+                        std::uint32_t dim, hipStream_t stream,
+                        std::size_t expert_stride) {
   hipLaunchKernelGGL(MoeEpilogueVec4Kernel<__half>,
                      dim3(Blocks(dim / 4), n_tokens), dim3(kThreads), 0, stream,
                      expert_out, weights, shared, gate, gate_stride, out, k,
-                     dim);
+                     dim, expert_stride != 0 ? expert_stride : dim);
 }
 
 void MtpHidden(const float* base, const float* alt, const std::int32_t* row,

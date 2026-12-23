@@ -81,7 +81,7 @@ Executor::Scratch Executor::RowScratch(const Scratch& b, std::uint32_t offset,
   if (s.res16 != nullptr)
     s.res16 += r * c.HcDim();
   s.xn += r * c.HcDim();
-  s.xn_half += r * c.HcDim();
+  s.xn_half += r * XnHalfStride();
   s.lo += r * c.hc_low_rank;
   s.hc_gate += r * c.HcDim();
   s.mixed += r * c.hidden_size;

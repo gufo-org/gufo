@@ -28,10 +28,11 @@ public:
   /// GEMM or reading model data. Gemm uses the same exact-shape plan.
   [[nodiscard]] bool Prepare(hipDataType type, int m, int n, int k,
                              std::string* error_msg);
-  /// Row-major out[n][m] = input[n][k] * weights[m][k]^T.
+  /// Row-major out[n][m] = input[n][k] * weights[m][k]^T. `input_stride`
+  /// separates input rows (0: k) and needs an F16 kernel of our own.
   [[nodiscard]] bool Gemm(const void* weights, const void* input, float* out,
                           hipDataType type, int m, int n, int k,
-                          std::string* error_msg);
+                          std::string* error_msg, std::size_t input_stride = 0);
   /// Gemm through the library kernel even where Gemm runs its own kernel
   /// (benchmarks compare the two).
   [[nodiscard]] bool LibraryGemm(const void* weights, const void* input,

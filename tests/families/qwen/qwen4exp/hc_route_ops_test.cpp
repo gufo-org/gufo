@@ -11,7 +11,9 @@
 // second wide pass of 96, at the head, middle and tail of the reference.
 // Every row of every intermediate the next operator reads must match bit
 // for bit. The reference outputs' hashes are printed so a change of the
-// wide route's arithmetic is visible across builds.
+// wide route's arithmetic is visible across builds. The executor keeps the
+// F16 rows of a pass apart by more than their width; the chain with such
+// gaps must give the same rows and leave the gaps alone.
 //
 // The chain runs once more with BF16 inject rows as Upload stores them:
 // widened to F32, so they take the same fused inject kernels. A separate
@@ -143,6 +145,33 @@ std::vector<std::uint8_t> Bytes(HipBuffer<T>* buffer, std::size_t count) {
   return bytes;
 }
 
+/// Halves between consecutive F16 rows beyond their width.
+struct Gaps {
+  std::size_t norm = 0, mixed = 0, experts = 0;
+};
+constexpr int kGapByte = 0x5A;
+
+/// Rows of `width` halves, `gap` apart, without the gaps, which must still
+/// hold kGapByte.
+std::vector<std::uint8_t> PackedRows(HipBuffer<__half>* buffer,
+                                     std::size_t rows, std::size_t width,
+                                     std::size_t gap) {
+  const auto all = Bytes(buffer, rows * (width + gap));
+  std::vector<std::uint8_t> packed;
+  packed.reserve(rows * width * sizeof(__half));
+  for (std::size_t r = 0; r < rows; ++r) {
+    const auto row = all.begin() + static_cast<std::ptrdiff_t>(
+                                       r * (width + gap) * sizeof(__half));
+    const auto end = row + static_cast<std::ptrdiff_t>(width * sizeof(__half));
+    packed.insert(packed.end(), row, end);
+    if (!std::all_of(end,
+                     end + static_cast<std::ptrdiff_t>(gap * sizeof(__half)),
+                     [](std::uint8_t b) { return b == kGapByte; }))
+      throw std::runtime_error("a kernel wrote between padded rows");
+  }
+  return packed;
+}
+
 /// Row t's 32-wide blocks of a tiled Q8 buffer (K = cols): each block's
 /// 32 codes followed by its scale, so rows of passes with different tile
 /// offsets compare directly.
@@ -256,15 +285,15 @@ void Mixer(Weights* w, HipBuffer<__half>* xn, HipBuffer<std::uint8_t>* xq,
            HipBuffer<__half>* lo, HipBuffer<float>* lo_f32,
            HipBuffer<float>* gate, HipBuffer<float>* mixed,
            HipBuffer<__half>* mixed_half, HipBuffer<std::uint8_t>* mixed_q8,
-           HipBuffer<float>* inject) {
+           HipBuffer<float>* inject, const Gaps& gaps) {
   const std::size_t lo_count = std::size_t{n} * kRank;
   if (n >= 96) {
     if (!q::HcDownF16Gemm(w->down.get(), xq->get(), lo->get(), n, 320, 10240,
                           nullptr) ||
-        !q::HcMixF16Gemm(w->up.get(), lo->get(), xn->get(),
-                         inject_done ? nullptr : inject_w, mixed->get(),
-                         mixed_half->get(), mixed_q8->get(), inject->get(), n,
-                         kHidden, kRank, nullptr))
+        !q::HcMixF16Gemm(
+            w->up.get(), lo->get(), xn->get(), inject_done ? nullptr : inject_w,
+            mixed->get(), mixed_half->get(), mixed_q8->get(), inject->get(), n,
+            kHidden, kRank, nullptr, kHidden + gaps.mixed, gaps.norm))
       throw std::runtime_error("fused HC mixer rejected");
     return;
   }
@@ -278,21 +307,22 @@ void Mixer(Weights* w, HipBuffer<__half>* xn, HipBuffer<std::uint8_t>* xq,
     throw std::runtime_error("F16 HC up rejected");
   q::HcMixEpilogueVec4F16(xn->get(), gate->get(), inject_w, mixed->get(),
                           mixed_half->get(), mixed_q8->get(), inject->get(), n,
-                          kHidden, nullptr);
+                          kHidden, nullptr, kHidden + gaps.mixed, gaps.norm);
 }
 
 /// Attention combine (deferring), FFN mixer, fused MoE FFN combine (owing
 /// the deferred update) and the next attention mixer over reference rows
 /// [first, first + n), as Executor::Combine / HcMix order them.
-Pass RunPass(const Inputs& in, Weights* w, std::uint32_t first,
-             std::uint32_t n) {
+Pass RunPass(const Inputs& in, Weights* w, std::uint32_t first, std::uint32_t n,
+             const Gaps& gaps = {}) {
   const std::uint32_t parts = q::HcInjectPartsVec4(kHidden);
   const bool wide = n >= 96;
   const std::size_t rows = std::size_t{n} * kDim;
   const std::size_t inject_count = std::size_t{n} * kStreams * parts;
   HipBuffer<float> res(rows), attn_out(std::size_t{n} * kHidden);
   HipBuffer<float> inject(inject_count), defer_w(std::size_t{n} * kStreams);
-  HipBuffer<__half> experts(std::size_t{n} * kUsed * kHidden);
+  const std::size_t expert_stride = kHidden + gaps.experts;
+  HipBuffer<__half> experts(std::size_t{n} * kUsed * expert_stride);
   HipBuffer<float> weights(std::size_t{n} * kUsed);
   HipBuffer<float> shared(std::size_t{n} * kHidden), gate_logit(n);
   UploadRows(&res, in.res, std::size_t{first} * kDim, rows);
@@ -300,8 +330,13 @@ Pass RunPass(const Inputs& in, Weights* w, std::uint32_t first,
              std::size_t{n} * kHidden);
   UploadRows(&inject, in.inject, std::size_t{first} * kStreams * parts,
              inject_count);
-  UploadRows(&experts, in.experts, std::size_t{first} * kUsed * kHidden,
-             std::size_t{n} * kUsed * kHidden);
+  std::vector<__half> expert_rows(std::size_t{n} * kUsed * expert_stride,
+                                  __float2half(1e4F));
+  for (std::size_t r = 0; r < std::size_t{n} * kUsed; ++r)
+    std::copy_n(in.experts.data() +
+                    (std::size_t{first} * kUsed + r) * std::size_t{kHidden},
+                kHidden, expert_rows.data() + r * expert_stride);
+  UploadRows(&experts, expert_rows, 0, expert_rows.size());
   UploadRows(&weights, in.weights, std::size_t{first} * kUsed,
              std::size_t{n} * kUsed);
   UploadRows(&shared, in.shared, std::size_t{first} * kHidden,
@@ -310,11 +345,15 @@ Pass RunPass(const Inputs& in, Weights* w, std::uint32_t first,
 
   const std::size_t xq_bytes = q::Q8TiledBytes(n, kDim);
   const std::size_t mq_bytes = q::Q8TiledBytes(n, kHidden);
-  HipBuffer<__half> xn(rows), lo(std::size_t{n} * kRank);
+  HipBuffer<__half> xn(std::size_t{n} * (kDim + gaps.norm)),
+      lo(std::size_t{n} * kRank);
   HipBuffer<std::uint8_t> xq(xq_bytes), mq(mq_bytes);
   HipBuffer<float> lo_f32(std::size_t{n} * kRank), gate(rows);
   HipBuffer<float> mixed(std::size_t{n} * kHidden);
-  HipBuffer<__half> mixed_half(std::size_t{n} * kHidden);
+  HipBuffer<__half> mixed_half(std::size_t{n} * (kHidden + gaps.mixed));
+  CheckHip(hipMemset(xn.get(), kGapByte, xn.bytes()), "mark gaps");
+  CheckHip(hipMemset(mixed_half.get(), kGapByte, mixed_half.bytes()),
+           "mark gaps");
   CheckHip(hipMemset(xq.get(), 0, xq_bytes), "clear Q8");
   CheckHip(hipMemset(mq.get(), 0, mq_bytes), "clear Q8");
 
@@ -326,17 +365,18 @@ Pass RunPass(const Inputs& in, Weights* w, std::uint32_t first,
   if (!q::HcCombineF16(res.get(), attn_out.get(), inject.get(), parts,
                        w->gamma_ffn.get(), xn.get(), xq.get(), n, kHidden,
                        kStreams, kEps, nullptr, defer_w.get(), inject.get(),
-                       wide ? w->inject_ffn.get() : nullptr))
+                       wide ? w->inject_ffn.get() : nullptr, nullptr, {},
+                       gaps.norm))
     throw std::runtime_error("deferring HC combine rejected");
   Mixer(w, &xn, &xq, w->inject_ffn.get(), wide, n, &lo, &lo_f32, &gate, &mixed,
-        &mixed_half, &mq, &inject);
+        &mixed_half, &mq, &inject, gaps);
   CheckHip(hipDeviceSynchronize(), "FFN mixer");
   p.defer_w = Bytes(&defer_w, std::size_t{n} * kStreams);
-  p.ffn_xn = Bytes(&xn, rows);
+  p.ffn_xn = PackedRows(&xn, n, kDim, gaps.norm);
   p.ffn_xq = Bytes(&xq, xq_bytes);
   p.ffn_lo = Bytes(&lo, std::size_t{n} * kRank);
   p.ffn_mixed = Bytes(&mixed, std::size_t{n} * kHidden);
-  p.ffn_half = Bytes(&mixed_half, std::size_t{n} * kHidden);
+  p.ffn_half = PackedRows(&mixed_half, n, kHidden, gaps.mixed);
   p.ffn_mq = Bytes(&mq, mq_bytes);
   p.ffn_inject = Bytes(&inject, inject_count);
 
@@ -350,17 +390,18 @@ Pass RunPass(const Inputs& in, Weights* w, std::uint32_t first,
                           w->gamma_attn.get(), xn.get(), xq.get(), n, kHidden,
                           kStreams, kEps, nullptr, attn_out.get(),
                           defer_w.get(), inject.get(),
-                          wide ? w->inject_attn.get() : nullptr))
+                          wide ? w->inject_attn.get() : nullptr, nullptr, false,
+                          {}, gaps.norm, expert_stride))
     throw std::runtime_error("fused MoE HC combine rejected");
   Mixer(w, &xn, &xq, w->inject_attn.get(), wide, n, &lo, &lo_f32, &gate, &mixed,
-        &mixed_half, &mq, &inject);
+        &mixed_half, &mq, &inject, gaps);
   CheckHip(hipDeviceSynchronize(), "attention mixer");
   p.res = Bytes(&res, rows);
-  p.attn_xn = Bytes(&xn, rows);
+  p.attn_xn = PackedRows(&xn, n, kDim, gaps.norm);
   p.attn_xq = Bytes(&xq, xq_bytes);
   p.attn_lo = Bytes(&lo, std::size_t{n} * kRank);
   p.attn_mixed = Bytes(&mixed, std::size_t{n} * kHidden);
-  p.attn_half = Bytes(&mixed_half, std::size_t{n} * kHidden);
+  p.attn_half = PackedRows(&mixed_half, n, kHidden, gaps.mixed);
   p.attn_mq = Bytes(&mq, mq_bytes);
   p.attn_inject = Bytes(&inject, inject_count);
   return p;
@@ -501,6 +542,14 @@ std::size_t CheckLayerRoutes(std::uint32_t n, bool bf16_inject) {
                 << " rows from " << first << '\n';
       failures += differ;
     }
+  }
+  for (const std::uint32_t rows : {9U, 95U, 96U, n}) {
+    const Pass candidate = RunPass(in, &w, n - rows, rows,
+                                   {.norm = 128, .mixed = 64, .experts = 128});
+    const std::size_t differ = Compare(reference, candidate);
+    std::cout << (differ == 0 ? "  exact" : "  DIFFERS") << ": last " << rows
+              << " rows, padded\n";
+    failures += differ;
   }
   return failures;
 }
