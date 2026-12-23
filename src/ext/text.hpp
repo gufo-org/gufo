@@ -274,6 +274,11 @@ struct TextRunnerDescriptor {
   /// rejects a runner that leaves `pass_tokens`, `max_layer_groups` or
   /// `max_yield_decode_width` zero.
   TextSchedulingProfile scheduling{};
+  /// Tokens a step drafts at most, from a runner that chooses its drafter
+  /// itself (a model package that brings one drafts without --speculative);
+  /// zero when that runner does not draft. Missing: the speculative options
+  /// the runner was created with say it.
+  std::optional<std::uint32_t> draft_limit;
 };
 
 /// Experimental: a runner that streams mixture-of-experts weights through

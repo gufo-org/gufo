@@ -180,6 +180,11 @@ public:
       return image_components_;
     return std::span(&kEndpointDescriptor, 1);
   }
+  // From Loom's own driver: asking HIP would open the GPU a second time in a
+  // process that never uses HIP.
+  [[nodiscard]] std::optional<std::string> DeviceArch() const override {
+    return model_->device_arch();
+  }
   [[nodiscard]] cache::Identity CompatibilityIdentity() const override {
     std::string id = std::string("loom-text-2:") + model_->info().model_id;
     if (images_)

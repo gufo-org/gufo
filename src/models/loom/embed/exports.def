@@ -42,6 +42,7 @@ EXPORTS
   loom_text_embed_row_position
   loom_text_embed_row_prefill
   loom_text_embed_row_prefill_request
+  loom_text_embed_row_proposals
   loom_text_embed_row_reset
   loom_text_embed_row_restore
   loom_text_embed_row_token

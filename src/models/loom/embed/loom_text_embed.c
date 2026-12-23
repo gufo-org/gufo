@@ -134,6 +134,8 @@ struct loom_text_embed_t {
   bool has_resolved;
   // Reserved consumed-position high-water per row; zero when unreserved.
   uint64_t* extents;
+  // Candidates each row's last verified epoch presented (row_proposals).
+  uint32_t* proposals;
   loom_serve_text_model_t* model;
   // The package's image component and its projector, when it has vision.
   loom_service_finite_component_t* image;
@@ -507,12 +509,20 @@ static iree_status_t loom_text_embed_open_model(
   snprintf(embed->model_id, sizeof(embed->model_id), "%.*s",
            (int)configuration->name.size, configuration->name.data);
   embed->prefill_capacity = text->prefill_capacity;
-  embed->draft_depth = (uint32_t)text->draft_depth;
+  const bool undrafted =
+      ex->struct_size >= offsetof(loom_text_embed_options_ex_t, undrafted) +
+                             sizeof(ex->undrafted) &&
+      ex->undrafted;
+  embed->draft_depth = undrafted ? 0 : (uint32_t)text->draft_depth;
   embed->rows = options->rows ? options->rows : (uint32_t)text->rows;
   IREE_RETURN_IF_ERROR(iree_allocator_malloc(
       embed->allocator, sizeof(uint64_t) * embed->rows,
       (void**)&embed->extents));
   memset(embed->extents, 0, sizeof(uint64_t) * embed->rows);
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc(
+      embed->allocator, sizeof(uint32_t) * embed->rows,
+      (void**)&embed->proposals));
+  memset(embed->proposals, 0, sizeof(uint32_t) * embed->rows);
   // One span per resident row (or the caller's count), up to the epoch's
   // input positions. The storage program sizes its per-span regions (logits
   // slots) by it.
@@ -547,7 +557,7 @@ static iree_status_t loom_text_embed_open_model(
                                ? loom_runtime_memory_pool_limit(memory_pool)
                                : 0,
       .span_capacity = embed->span_capacity,
-      .draft_depth = text->draft_depth,
+      .draft_depth = embed->draft_depth,
       .kernel_sanitizer = {.type = LOOMC_STRUCTURE_TYPE_SANITIZER_OPTIONS,
                            .structure_size = sizeof(loomc_sanitizer_options_t)},
       .weights_path = text->weights,
@@ -657,6 +667,7 @@ LOOM_TEXT_EMBED_EXPORT void loom_text_embed_close(loom_text_embed_t* embed) {
   }
   iree_allocator_free(embed->allocator, embed->logit_rows);
   iree_allocator_free(embed->allocator, embed->logit_flag);
+  iree_allocator_free(embed->allocator, embed->proposals);
   iree_allocator_free(embed->allocator, embed->extents);
   if (embed->has_resolved) {
     loom_serve_model_configuration_deinitialize(&embed->resolved);
@@ -1333,10 +1344,16 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_verify_batch_drafts(
     for (size_t i = 0; i < count; ++i) {
       counts[i] = results[i].output_count;
       consumed[i] = results[i].consumed_count;
+      embed->proposals[rows[i]] = limits[i] ? results[i].proposal_count : 0;
       memcpy(tokens + 16 * i, results[i].tokens, sizeof(results[i].tokens));
     }
   }
   EMBED_RETURN(embed, status);
+}
+
+LOOM_TEXT_EMBED_EXPORT uint32_t loom_text_embed_row_proposals(
+    const loom_text_embed_t* embed, uint32_t row) {
+  return row < embed->rows ? embed->proposals[row] : 0;
 }
 
 struct loom_text_embed_decoder_t {

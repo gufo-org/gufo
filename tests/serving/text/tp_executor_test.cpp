@@ -1396,4 +1396,20 @@ TEST_CASE("RunnerWithoutDraftPlanDecodesSingly") {
           error);
 }
 
+// The pair's cache keys checkpoints by the GPU the model's own adapter names.
+TEST_CASE("PairAdapterNamesItsRunnersDevice") {
+  for (const std::optional<std::string> arch :
+       {std::optional<std::string>{}, std::optional<std::string>{"gfx1150"}}) {
+    Direct direct(std::make_shared<ToyRunner>(
+        ToyOptions{.cache = true, .device_arch = arch}));
+    gufo::cache::ResourceLedger ledger{gufo::cache::ResourceLimits{
+        std::size_t{1} << 40, std::size_t{1} << 40, std::size_t{1} << 40,
+        std::size_t{1} << 40}};
+    const auto resources =
+        direct.runner->CreateComponentCacheResources(ledger, 0);
+    Require(resources->adapter->DeviceArch() == arch,
+            "the pair adapter hides the runner's architecture");
+  }
+}
+
 }  // namespace

@@ -118,6 +118,8 @@ struct ToyOptions {
   bool fail_restore_once{false};
   /// Row bytes the cache can retain; small values force eviction.
   std::size_t cache_row_bytes{std::size_t{1} << 24};
+  /// The architecture the runner's adapter names; missing: the cache asks HIP.
+  std::optional<std::string> device_arch;
   std::function<void()> capture_hook;
   /// Runs before every prefill chunk.
   std::function<void()> prefill_hook;
@@ -187,6 +189,9 @@ public:
       : FakeAdapter(64),
         options_(options),
         on_invalidate_(std::move(on_invalidate)) {}
+  [[nodiscard]] std::optional<std::string> DeviceArch() const override {
+    return options_.device_arch;
+  }
   /// Resets come from the cache or a state; both are the same model call.
   bool Invalidate(gufo::cache::Slot& slot) noexcept override {
     try {

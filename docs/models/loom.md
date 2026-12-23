@@ -35,8 +35,9 @@ Useful options:
 - `--sessions N` and `--context N`: how many requests run at once, and how
   long each can be.
 - `--cache-disk DIR`: keep the prompt cache across restarts.
-- `--speculative off`: decode without the package's drafter. A package with
-  one drafts by default.
+- `--speculative off`: load the package without its drafter, which also saves
+  the drafter's memory. A package with one drafts by default; the load log then
+  says `speculative=package`.
 
 Requests that set no sampling fields use the defaults the package ships, as
 Gufo's other models use theirs. For Qwen4 35B-A3B that is temperature 1, top-p

@@ -1,3 +1,4 @@
+#include "src/serving/text/device_identity.hpp"
 #include "tests/serving/text/component_text_cache_test_support.hpp"
 #include "tests/support/doctest.hpp"
 
@@ -1970,4 +1971,28 @@ TEST_CASE("IndivisibleInputsAreNotSplit") {
     assert(failed);
     request.Invalidate();
   }
+}
+
+// An adapter that names its GPU is keyed by that architecture; one that does
+// not is keyed by HIP's answer.
+TEST_CASE("AdapterNamesItsOwnDevice") {
+  class OwnRuntime final : public cache::testing::FakeAdapter {
+  public:
+    explicit OwnRuntime(std::string arch) : arch_(std::move(arch)) {}
+    [[nodiscard]] std::optional<std::string> DeviceArch() const override {
+      return arch_;
+    }
+
+  private:
+    std::string arch_;
+  };
+  const auto text = [](const cache::Identity& identity) {
+    return std::string(identity.begin(), identity.end());
+  };
+  const OwnRuntime halo("gfx1151"), point("gfx1150"), silent("");
+  const auto base = text(halo.CompatibilityIdentity());
+  assert(text(OnThisDevice(halo)) == base);
+  assert(text(OnThisDevice(point)) == base + "device_arch=gfx1150\n");
+  assert(text(OnThisDevice(silent)) == base + "device_arch=unknown\n");
+  assert(!cache::testing::FakeAdapter().DeviceArch());
 }

@@ -431,6 +431,7 @@ public:
                 .max_yield_decode_width = 1,
                 .shared_pass_tokens = kSharedPassTokens,
             },
+        .draft_limit = model_->draft_depth(),
     };
   }
 
@@ -1450,7 +1451,10 @@ public:
           loom.lookup.Observe(copy_starts[k], copied[k], accepted);
         } else if (limits[k]) {
           step.draft_rounds = 1;
-          step.draft_tokens = depth;
+          // A drafter may stop short of its depth; a package that does not say
+          // how far it went counts as having gone all the way.
+          step.draft_tokens =
+              std::min(depth, loom_text_embed_row_proposals(embed, rows[k]));
           step.draft_accepted_tokens = accepted;
         }
         FinishLocked(loom, step, decodes[active[k]].max_tokens);

@@ -63,6 +63,7 @@
   X(loom_text_embed_row_position)        \
   X(loom_text_embed_row_prefill)         \
   X(loom_text_embed_row_prefill_request) \
+  X(loom_text_embed_row_proposals)       \
   X(loom_text_embed_row_reset)           \
   X(loom_text_embed_row_restore)         \
   X(loom_text_embed_row_token)           \
@@ -197,6 +198,7 @@ inline const Api& LoadApi() {
 #define loom_text_embed_row_position (::gufo::loom::LoadApi().loom_text_embed_row_position)
 #define loom_text_embed_row_prefill (::gufo::loom::LoadApi().loom_text_embed_row_prefill)
 #define loom_text_embed_row_prefill_request (::gufo::loom::LoadApi().loom_text_embed_row_prefill_request)
+#define loom_text_embed_row_proposals (::gufo::loom::LoadApi().loom_text_embed_row_proposals)
 #define loom_text_embed_row_reset (::gufo::loom::LoadApi().loom_text_embed_row_reset)
 #define loom_text_embed_row_restore (::gufo::loom::LoadApi().loom_text_embed_row_restore)
 #define loom_text_embed_row_token (::gufo::loom::LoadApi().loom_text_embed_row_token)

@@ -79,6 +79,13 @@ void RequireDraftModel(std::string_view backend,
 void ApplySpeculativeSettings(const SpeculativeSettings& settings,
                               ext::TextSpeculativeConfig* config);
 
+/// The load log's speculation fields, `speculative=... draft_limit=...`, for a
+/// model loaded with `config`. `runner_limit` is the runner's own
+/// `TextRunnerDescriptor::draft_limit`: with no backend selected, a runner that
+/// drafts with the drafter its model package brings reads `package`.
+std::string SpeculationLogFields(const ext::TextSpeculativeConfig& config,
+                                 std::optional<std::uint32_t> runner_limit);
+
 }  // namespace gufo::server
 
 #endif  // GUFO_SERVING_TEXT_SPECULATIVE_SETTINGS_HPP_
