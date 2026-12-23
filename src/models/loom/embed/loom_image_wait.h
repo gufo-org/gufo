@@ -1,0 +1,40 @@
+// The wait for one request's images, apart from loom_text_embed.c so that
+// tests/image_wait_test.cpp can run it against stand-ins for Loom. The includer
+// declares Loom's functions and loom_text_embed_pause first.
+
+#ifndef GUFO_LOOM_IMAGE_WAIT_H
+#define GUFO_LOOM_IMAGE_WAIT_H
+
+// Offers, seals and advances the projection window until every image of the
+// request that ends after `consumed` has published its features.
+static iree_status_t loom_text_embed_wait_for_images(
+    loom_serve_text_media_projector_t* projector,
+    loom_serve_text_media_request_t* media,
+    const loom_serve_text_input_t* input, iree_host_size_t consumed,
+    loom_service_finite_component_t* image) {
+  bool offered = false;
+  for (;;) {
+    iree_status_t status = loom_serve_text_media_request_take_status(media);
+    if (!iree_status_is_ok(status))
+      return status;
+    // Binding rewrites the span fields that Loom's codec worker reads for its
+    // memory forecast, so leave them alone until the worker is done.
+    if (!loom_serve_text_media_projector_borrows(projector, media) &&
+        loom_serve_text_media_request_bind(media, input, consumed)) {
+      return status;
+    }
+    if (!offered) {
+      offered = loom_serve_text_media_projector_offer(projector, media, 0);
+      loom_serve_text_media_projector_start(projector);
+    }
+    bool progress = false;
+    status = loom_serve_text_media_projector_advance(projector, 0, &progress);
+    loom_service_finite_component_advance(image, false);
+    if (!iree_status_is_ok(status))
+      return status;
+    if (!progress)
+      loom_text_embed_pause(100);
+  }
+}
+
+#endif  // GUFO_LOOM_IMAGE_WAIT_H

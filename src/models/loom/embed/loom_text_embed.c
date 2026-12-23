@@ -69,6 +69,9 @@ static void loom_text_embed_pause(unsigned microseconds) {
 #endif
 }
 
+// Uses the Loom declarations and loom_text_embed_pause above.
+#include "loom_image_wait.h"
+
 static char* loom_text_embed_strndup(const char* text, size_t length) {
   char* copy = (char*)malloc(length + 1);
   if (copy) {
@@ -2281,25 +2284,10 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_project_from(
     status = loom_serve_text_media_request_allocate(
         &request->chat, embed->allocator, &request->media);
   }
-  // Offer, seal and advance the projection window until every image of the
-  // request has published its features.
-  bool offered = false;
-  while (iree_status_is_ok(status)) {
-    status = loom_serve_text_media_request_take_status(request->media);
-    if (!iree_status_is_ok(status)) break;
-    if (loom_serve_text_media_request_bind(request->media, &request->input,
-                                           consumed))
-      break;
-    if (!offered) {
-      offered = loom_serve_text_media_projector_offer(embed->projector,
-                                                      request->media, 0);
-      loom_serve_text_media_projector_start(embed->projector);
-    }
-    bool progress = false;
-    status = loom_serve_text_media_projector_advance(embed->projector, 0,
-                                                     &progress);
-    loom_service_finite_component_advance(embed->image, false);
-    if (!progress) loom_text_embed_pause(100);
+  if (iree_status_is_ok(status)) {
+    status = loom_text_embed_wait_for_images(embed->projector, request->media,
+                                             &request->input, consumed,
+                                             embed->image);
   }
   if (iree_status_is_ok(status)) {
     loom_serve_text_media_request_begin(request->media);

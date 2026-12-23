@@ -1042,6 +1042,12 @@ function(gufo_loom_register_tests)
   set_tests_properties(loom_package_test PROPERTIES LABELS "cpu;models;loom"
     ENVIRONMENT "TMPDIR=${tmp};TMP=${tmp};TEMP=${tmp}")
 
+  # Header against stand-ins for Loom: no library to link.
+  add_executable(loom_image_wait_test ${root}/tests/image_wait_test.cpp)
+  add_test(NAME loom_image_wait_test COMMAND loom_image_wait_test)
+  set_tests_properties(loom_image_wait_test PROPERTIES
+    LABELS "cpu;models;loom")
+
   # The test compiles the runner itself (its types are file-local) and takes
   # the rest from gufo_loom.
   add_executable(loom_runner_logits_test ${root}/tests/runner_logits_test.cpp
