@@ -5,10 +5,15 @@
 // Header-only: the services do not link the launch code.
 #include <gufo/serve_host.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
+
+#include "src/platform/ffi/cpp/rust_callback.hpp"
 
 namespace gufo::server {
 
@@ -35,6 +40,35 @@ inline std::filesystem::path ServePathOf(GufoServeBytes bytes) {
   return std::filesystem::path(std::u8string(
       reinterpret_cast<const char8_t*>(text.data()), text.size()));
 }
+
+/// The served names, primary first, as the C interface takes them.
+inline std::vector<GufoServeBytes> ServedNameBytes(
+    const std::string& model_id, const std::vector<std::string>& aliases) {
+  std::vector<GufoServeBytes> names{ServeBytes(model_id)};
+  for (const auto& alias : aliases)
+    names.push_back(ServeBytes(alias));
+  return names;
+}
+
+/// Collects what a Rust service writes, one item per call.
+struct ServeSink {
+  std::vector<std::string> items;
+  core::ffi::CallbackFailure failure;
+
+  static void Write(void* context, const std::uint8_t* data,
+                    std::size_t len) noexcept {
+    core::ffi::Call<ServeSink>(context, [&](ServeSink& sink) {
+      sink.items.emplace_back(ServeText({data, len}));
+    });
+  }
+
+  /// Throws unless the call that wrote here succeeded.
+  void Check(bool written) const {
+    failure.Rethrow();
+    if (!written)
+      throw std::logic_error("Rust serving service failed internally");
+  }
+};
 
 }  // namespace gufo::server
 

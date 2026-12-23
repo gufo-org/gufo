@@ -9,6 +9,8 @@ mod ffi;
 mod launch;
 mod names;
 
-pub use ffi::{GufoServeBytes, GufoServeHost, GufoServeWriteFn, HostRef};
-pub use launch::{Exit, LaunchHost, begin};
+pub use ffi::{
+    GufoServeBytes, GufoServeHost, GufoServeOpen, GufoServeWriteFn, HostRef, served_names,
+};
+pub use launch::{Exit, LaunchHost, OpenFailure, prepare, require_model};
 pub use names::ServedNames;

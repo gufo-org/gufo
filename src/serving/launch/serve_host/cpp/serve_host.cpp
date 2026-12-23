@@ -1,6 +1,7 @@
 #include "src/serving/launch/serve_host/cpp/serve_host.hpp"
 
 #include <iostream>
+#include <stdexcept>
 #include <utility>
 
 namespace gufo::server {
@@ -38,6 +39,18 @@ GufoServeHost ServeHost::host() {
                                      ServePathOf(artifact));
             });
           },
+      .open_runner = [](void* context, GufoServeBytes model,
+                        GufoServeWriteFn write,
+                        void* write_ctx) noexcept -> GufoServeOpen {
+        return Call<ServeHost>(context, GUFO_SERVE_REFUSED,
+                               [&](ServeHost& self) {
+                                 std::string text;
+                                 const auto opened = self.Open(model, &text);
+                                 const auto bytes = ServeBytes(text);
+                                 write(write_ctx, bytes.data, bytes.len);
+                                 return opened;
+                               });
+      },
       .load_completed =
           [](void* context, GufoServeBytes details) noexcept {
             Call<ServeHost>(context, [&](ServeHost& self) {
@@ -48,9 +61,28 @@ GufoServeHost ServeHost::host() {
   };
 }
 
-ext::ParsedOptions ServeHost::TakeProviderOptions() {
+GufoServeOpen ServeHost::Open(GufoServeBytes model, std::string* text) {
   auto options = std::exchange(provider_options_, std::nullopt);
-  return options ? std::move(*options) : ext::ParsedOptions{};
+  try {
+    const bool opened =
+        open_(ServePathOf(model),
+              options ? std::move(*options) : ext::ParsedOptions{}, text);
+    return opened ? GUFO_SERVE_OPENED : GUFO_SERVE_REFUSED;
+  } catch (const std::exception& error) {
+    load_error_ = std::current_exception();
+    *text = error.what();
+    return GUFO_SERVE_THREW;
+  }
+}
+
+ServeResult ServeHost::Stopped(std::int32_t exit_code) const {
+  Rethrow();
+  if (exit_code == GUFO_SERVE_EXIT_RETHROW) {
+    if (load_error_)
+      std::rethrow_exception(load_error_);
+    throw std::logic_error("Rust serve launch failed internally");
+  }
+  return ServeResult{.exit_code = exit_code};
 }
 
 }  // namespace gufo::server
