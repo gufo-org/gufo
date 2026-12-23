@@ -846,6 +846,9 @@ void SharedPages() {
   assert(ledger.Totals().mapped_bytes == mapped);
   assert(ledger.Totals().lendable_bytes ==
          before.lendable_bytes + 3 * kPageBytes);
+  // Evicting the checkpoint would return just those.
+  for (std::size_t p = 0; p < 5; ++p)
+    assert(parked[p]->page()->Mapped() == (p < 2));
   assert(a->Ensure(frontier, &error));
   FillRows<<<dim3(64, 1), 256>>>(a_words, 0, row_bytes / 4, frontier, 0xccu);
   Check(hipDeviceSynchronize(), "refill a");
@@ -1019,6 +1022,39 @@ void RefaultBrake() {
   }
 }
 
+// A pool below its low watermark that can neither create nor borrow a page
+// says so (serving then trims idle sessions), and no longer once it needs
+// none or gets some.
+void Starved() {
+  auto& ledger = StateLedger::Process();
+  std::atomic<bool> room{false};
+  PagePool pool(
+      0, [&](std::uint64_t) { return room.load(); },
+      [] { return std::uint64_t{0}; }, kPageBytes);
+  const auto wait = [&](auto&& done) {
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (!done(pool.Stats())) {
+      assert(std::chrono::steady_clock::now() < deadline);
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+  };
+  // Nothing is promised, so the pool wants no page.
+  assert(!pool.Stats().starved);
+  ledger.AddReserved(4 * kPageBytes);
+  wait([](const auto& stats) { return stats.starved; });
+  assert(pool.Stats().free_pages == 0);
+  ledger.RemoveReserved(4 * kPageBytes);
+  wait([](const auto& stats) { return !stats.starved; });
+  ledger.AddReserved(4 * kPageBytes);
+  wait([](const auto& stats) { return stats.starved; });
+  room = true;
+  wait([](const auto& stats) { return stats.free_pages == 4; });
+  assert(!pool.Stats().starved);
+  ledger.RemoveReserved(4 * kPageBytes);
+  pool.Stop();
+}
+
 }  // namespace
 
 int main() {
@@ -1047,6 +1083,7 @@ int main() {
   SharedSegments();
   Lending();
   RefaultBrake();
+  Starved();
   const auto stats =
       PagePool::ForDevice(0)->Stats();  // after Stop: counters only
   std::printf(

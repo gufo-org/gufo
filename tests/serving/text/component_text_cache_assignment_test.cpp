@@ -222,6 +222,91 @@ TEST_CASE("SessionShedKeepsTheRestoringCheckpoint") {
   // until then.
   assert(runner->shedding->shed());
 }
+// The state pool sheds checkpoints to get pages for its sessions. One whose
+// payloads all sit in storage that cannot reach a session (pinned host memory,
+// or pages the session that wrote them still maps) frees nothing: it stays and
+// restores, and the shed reports that nothing could go (#2351).
+TEST_CASE("SessionShedKeepsCheckpointsThatReturnNoPage") {
+  struct ShedRunner final : Runner {
+    mutable std::function<bool()> shed;
+    // Payloads allocated while `pin` is set return no page while they are in
+    // `pinned`; with `copy` unset they stay borrowed from their slot.
+    mutable std::set<const void*> pinned;
+    bool pin{}, copy{true};
+    std::unique_ptr<ComponentCacheResources> CreateComponentCacheResources(
+        cache::ResourceLedger& ledger, std::size_t ram) const override {
+      auto resources = Runner::CreateComponentCacheResources(ledger, ram);
+      resources->allocate = [this, allocate = resources->allocate](
+                                const cache::PayloadRequest& request) {
+        auto buffer = allocate(request);
+        if (pin)
+          pinned.insert(buffer.bytes.data());
+        if (copy) {
+          buffer.borrow = {};
+          buffer.allocation = nullptr;
+        }
+        return buffer;
+      };
+      resources->set_shed = [this](std::function<bool()> callback) {
+        shed = std::move(callback);
+      };
+      resources->returns_page = [this](const void* owner) {
+        return !pinned.contains(owner);
+      };
+      return resources;
+    }
+  };
+  auto runner = std::make_shared<ShedRunner>();
+  ComponentTextCache cache(runner, 2, 1 << 22, {});
+  const auto prompt = [](TextRunnerToken first) {
+    std::vector<TextRunnerToken> tokens(40);
+    std::iota(tokens.begin(), tokens.end(), first);
+    return tokens;
+  };
+  const auto capture = [&](const std::vector<TextRunnerToken>& tokens) {
+    auto lease = cache.Acquire(tokens, {}, {}, true, 0, true);
+    assert(!lease->cache_hit());
+    auto& state = dynamic_cast<State&>(lease->state());
+    runner->adapter->Append(state.slot, tokens, tokens);
+    assert(lease->TryReserveSnapshot(lease->CaptureBytes(), tokens.size(),
+                                     false, SnapshotPurpose::kContinuation,
+                                     {}));
+    assert(lease->PublishSnapshot(tokens, lease->Capture(), false));
+    return lease;
+  };
+  const auto restored = [&](const std::vector<TextRunnerToken>& tokens) {
+    auto lease = cache.Acquire(tokens, {}, {}, true, 0, true);
+    const auto cached = lease->cached_tokens();
+    lease->Invalidate();
+    return cached;
+  };
+  const auto kept = prompt(10), yielding = prompt(100);
+  runner->pin = true;
+  capture(kept)->Invalidate();
+  runner->pin = false;
+  capture(yielding)->Invalidate();
+  assert(!runner->pinned.empty() && runner->shed);
+  // The older checkpoint would go first; it returns nothing.
+  assert(runner->shed());
+  assert(restored(yielding) == 0);
+  assert(restored(kept) == kept.size());
+  for (int i = 0; i < 3; ++i)
+    assert(!runner->shed());
+  assert(restored(kept) == kept.size());
+  // Once its session maps the pages no more, they do come back.
+  runner->pinned.clear();
+  assert(runner->shed());
+  assert(restored(kept) == 0);
+  assert(!runner->shed());
+  // Rows still borrowed from their slot hold backing for a later copy, which
+  // an eviction returns.
+  runner->pin = true;
+  runner->copy = false;
+  auto writer = capture(prompt(200));
+  assert(runner->shed());
+  assert(!runner->shed());
+  writer->Invalidate();
+}
 // A provider that shares row storage instead of copying it: a checkpoint's
 // rows take no pool backing and no borrow, stay valid when their slot moves
 // on, and a restore takes them in place without a load.

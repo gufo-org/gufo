@@ -784,6 +784,52 @@ void RetryCopyReplacesItsNearbySource() {
   distant.source = other;
   assert(!f.policy.Reclaim(distant));
 }
+// The session page pool sheds checkpoints to get pages back. One whose pages
+// would not come back stays, whatever its rank, and with none left that helps
+// nothing is evicted (#2351).
+void ReclaimKeepsRecordsThatReturnNoMemory() {
+  PressureFixture f;
+  std::vector<CheckpointId> added;
+  for (Token first = 1; first <= 4; ++first)
+    added.push_back(f.Add(Conversation(first, 16)));
+  std::vector<Token> incoming{99, 99, 99, 99, 99, 99, 99, 99, 99};
+  RetentionRequest request{incoming, {1}, {}};
+  std::map<Token, std::size_t> asked;
+  std::set<Token> returning{2, 4};
+  request.returns_memory = [&](const Checkpoint& checkpoint) {
+    const auto first = checkpoint.Tokens().front();
+    ++asked[first];
+    return returning.contains(first);
+  };
+  const auto evicts = [&](std::size_t conversation) {
+    asked.clear();
+    assert(f.policy.Reclaim(request));
+    assert(f.log.events.back().checkpoint == added[conversation - 1]);
+    for (const auto& [first, count] : asked)
+      assert(count == 1);
+  };
+  // The oldest goes first; here the oldest that returns memory.
+  evicts(2);
+  evicts(4);
+  asked.clear();
+  const auto events = f.log.events.size();
+  assert(!f.policy.Reclaim(request));
+  assert(f.log.events.size() == events);
+  assert(asked == (std::map<Token, std::size_t>{{1, 1}, {3, 1}}));
+  assert(f.Cached(Conversation(1, 16)) == 16);
+  assert(f.Cached(Conversation(3, 16)) == 16);
+  // A protected record is not asked about.
+  returning = {1, 3};
+  const std::array keep{added[0]};
+  request.protected_checkpoints = keep;
+  evicts(3);
+  assert(!asked.contains(1));
+  // Without the check every record is a candidate, as before.
+  request.protected_checkpoints = {};
+  request.returns_memory = {};
+  evicts(1);
+  assert(!f.policy.Reclaim(request));
+}
 void ResumedRetryReclaimsCoveredHistory() {
   PressureFixture f;
   const auto old = Conversation(1, 16);
@@ -1739,6 +1785,7 @@ int main() {
   ReusedCheapCheckpointKeepsRecency();
   PersistingCheckpointIsNotAVictim();
   RetryCopyReplacesItsNearbySource();
+  ReclaimKeepsRecordsThatReturnNoMemory();
   ResumedRetryReclaimsCoveredHistory();
   ShortRetryKeepsItsOwnEditHistory();
   LongResumedRetryReclaimsOnlyOwnAncestors();

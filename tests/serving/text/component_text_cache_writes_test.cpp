@@ -279,6 +279,7 @@ TEST_CASE("RamRefusalNamesRamOrDiskStep") {
             " ledger_ram_bytes=") != std::string::npos);
     assert(refused[0].find(" backing_committed_bytes=4096 "
                            "backing_surrendered_bytes=1024 "
+                           "backing_lent_bytes=2048 "
                            "backing_capacity_bytes=8192 "
                            "backing_limited=host_reserve") !=
            std::string::npos);
@@ -2167,6 +2168,121 @@ TEST_CASE("SharedStateReserveCreditsContinuedFrontier") {
   }
   assert(ledger.ChargedBytes() == 0);
   ledger.SetPromiseCap(0);
+}
+// Without a cap, idle sessions keep what they mapped for longer, older
+// conversations. When the state pool is short and cannot get pages, an idle
+// tick returns what lies past each live frontier, and only that. While the
+// cache's pages are lent, it returns what lies past the rows sessions map
+// ahead (#2351).
+TEST_CASE("IdleReturnsSessionTailsWhilePagesAreShort") {
+  constexpr std::size_t kPage = mem::kPageBytes;
+  static constexpr mem::RegionShape kShape{.row_bytes = kPage / 1000,
+                                           .rows = 40000};
+  class TailRunner final : public Runner {
+  public:
+    bool starved{};
+    std::size_t lent{};
+    mutable std::map<const cache::Slot*, std::shared_ptr<mem::StateAccount>>
+        accounts;
+    TextRunnerDescriptor Descriptor() const override {
+      auto descriptor = Runner::Descriptor();
+      descriptor.max_context = 40000;
+      return descriptor;
+    }
+    std::unique_ptr<ComponentCacheResources> CreateComponentCacheResources(
+        cache::ResourceLedger& ledger, std::size_t ram) const override {
+      auto resources = Runner::CreateComponentCacheResources(ledger, ram);
+      resources->state_starved = [this] { return starved; };
+      resources->lent_backing_bytes = [this] { return lent; };
+      return resources;
+    }
+    std::unique_ptr<TextRunnerState> BindComponentState(
+        cache::Adapter& adapter, cache::Slot& slot) const override {
+      auto state = Runner::BindComponentState(adapter, slot);
+      auto& account = accounts[&slot];
+      if (!account) {
+        account = std::make_shared<mem::StateAccount>();
+        account->AddRegion(kShape, 1, [raw = account.get()](std::size_t rows) {
+          const auto keep = mem::RegionPageBytes(kShape, rows);
+          if (raw->mapped_bytes() > keep)
+            raw->OnUnmap(raw->mapped_bytes() - keep);
+        });
+      }
+      dynamic_cast<State&>(*state).account = account;
+      return state;
+    }
+  };
+  auto& ledger = mem::StateLedger::Process();
+  assert(ledger.ChargedBytes() == 0 && ledger.PromiseCap() == 0);
+  {
+    auto runner = std::make_shared<TailRunner>();
+    ComponentTextCache cache(runner, 2, 0, std::nullopt, false, 0, false);
+    assert(!cache.shared_state());
+    const auto idle = [&] {
+      return cache.RelieveHostPressure({.available = std::uint64_t{64} << 30});
+    };
+    std::vector<TextRunnerToken> conversation(5000);
+    std::iota(conversation.begin(), conversation.end(), 100);
+    std::shared_ptr<mem::StateAccount> live;
+    {
+      auto lease = cache.Acquire(conversation, {}, {}, true, 0, true);
+      auto& state = dynamic_cast<State&>(lease->state());
+      live = state.account;
+      runner->adapter->Append(state.slot, conversation, conversation);
+      // Thirty pages from an older conversation; this one needs five.
+      assert(live->OnMap(30 * kPage));
+      // Not idle: a session at work keeps its pages.
+      runner->starved = true;
+      runner->lent = kPage;
+      (void)idle();
+      assert(live->mapped_bytes() == 30 * kPage);
+      (void)lease->Commit(conversation, {}, conversation);
+    }
+    // Idle, the pool has pages or can get them, and none is the cache's:
+    // nothing changes.
+    runner->starved = false;
+    runner->lent = 0;
+    (void)idle();
+    assert(live->mapped_bytes() == 30 * kPage);
+    // Sessions hold pages of the cache: all but the rows mapped ahead go, so
+    // the ticks after later turns have nothing to unmap.
+    runner->lent = kPage;
+    assert(LogLines(CaptureCacheLog([&] { (void)idle(); }),
+                    "event=session_tails_released")
+               .size() == 1);
+    assert(live->mapped_bytes() == 14 * kPage);  // 5000 + 8192 rows.
+    assert(LogLines(CaptureCacheLog([&] { (void)idle(); }),
+                    "event=session_tails_released")
+               .empty());
+    assert(live->mapped_bytes() == 14 * kPage);
+    // Short: the tail goes, reported by the event, not as host memory.
+    runner->starved = true;
+    const auto log = CaptureCacheLog([&] { assert(idle() == 0); });
+    assert(live->mapped_bytes() == 5 * kPage);
+    const auto lines = LogLines(log, "event=session_tails_released");
+    assert(lines.size() == 1);
+    assert(lines[0].find(" bytes=" + std::to_string(9 * kPage) +
+                         " sessions=1 ") != std::string::npos);
+    // Nothing left past the frontier: later ticks do and log nothing.
+    assert(LogLines(CaptureCacheLog([&] { (void)idle(); }),
+                    "event=session_tails_released")
+               .empty());
+    assert(live->mapped_bytes() == 5 * kPage);
+    // The frontier is still live: the next turn continues it.
+    auto next = conversation;
+    next.push_back(7);
+    auto lease = cache.Acquire(next, {}, {}, true, 0, true);
+    assert(lease->cached_tokens() == conversation.size());
+    assert(!lease->restored_snapshot_bytes());
+    // A session without a live frontier may lend its rows to checkpoints:
+    // its pages stay.
+    lease->Invalidate();
+    lease.reset();
+    assert(live->OnMap(3 * kPage));
+    (void)idle();
+    assert(live->mapped_bytes() == 8 * kPage);
+  }
+  assert(ledger.ChargedBytes() == 0);
 }
 // Only selected handles that can change the arithmetic advance the cache tag.
 TEST_CASE("AdaptedIdentityNamesFactorNumerics") {

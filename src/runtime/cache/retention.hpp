@@ -129,6 +129,10 @@ struct RetentionRequest {
   // it, so byte pressure reclaims those before any other conversation's
   // (see RetentionPolicy::Victim).
   bool supersedes_prefixes{false};
+  // Byte pressure only: evict no record this refuses, because removing it
+  // would not return the memory the caller needs. Null accepts every record.
+  // Asked at most once per record and selection, under caller serialization.
+  std::function<bool(const Checkpoint&)> returns_memory{};
 };
 // Caller serializes policy, index and history operations. Ledger and index
 // outlive this object; sink, if present, does too. Callbacks/sinks cannot
