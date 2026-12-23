@@ -2315,6 +2315,11 @@ void TestInstructionMessage() {
   added.framing_suffix = "If a tool is needed, respond using JSON.";
   request.messages.insert(request.messages.begin(), added);
   CHECK(ChatBody("m", request) == plain, ChatBody("m", request));
+  // The client's own empty system message stays: the host appends to it.
+  auto& own = request.messages.front();
+  own.framing_suffix = "\n\n" + own.framing_suffix;
+  const auto empty = ChatBody("m", request);
+  CHECK(empty.find(R"("role":"system")") != std::string::npos, empty);
   request.messages.front().content = "Be brief.";
   const auto system = ChatBody("m", request);
   CHECK(system.find(R"("content":"Be brief.")") != std::string::npos, system);

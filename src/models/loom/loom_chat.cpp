@@ -146,10 +146,13 @@ std::string ChatBody(const std::string& model, const ext::ChatRequest& request,
   body["model"] = model;
   json::Value messages = json::Value::array();
   for (const auto& message : request.messages) {
-    // A system message the host added only for its own call instructions, which
-    // the package's template replaces: sent empty, it would still be rendered.
+    // A system message the host added only for its own instructions, which the
+    // package's template replaces: sent empty, it would still be rendered. To
+    // a client's own message the host appends them after a blank line; an empty
+    // one stays, as it turns off a package's default system prompt.
     if (message.role == ext::ChatRole::kSystem && message.content.empty() &&
-        message.images.empty() && !message.framing_suffix.empty())
+        message.images.empty() && !message.framing_suffix.empty() &&
+        !message.framing_suffix.starts_with("\n\n"))
       continue;
     json::Value out = json::Value::object();
     out["role"] = RoleName(message.role);
