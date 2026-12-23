@@ -2,16 +2,24 @@
 #![allow(unsafe_code)]
 
 use crate::Result;
+use crate::broker::ResponseBroker;
 use crate::bulk::BulkSocket;
+use crate::control::ControlChannel;
 use crate::link::Link;
 use crate::net::{Failure, NO_SOCKET, Net, Socket, Wait};
 use crate::pairing::{self, Hooks, Pairing, Settings, Transport, UnconnectedLink};
 use gufo_ffi::{export_free, free_box, guard, input, output, try_box};
-use gufo_tp_wire::abi::{GufoTpBulkHeader, GufoTpLinkInfo, GufoTpText};
+use gufo_tp_wire::abi::{
+    GufoTpBulkHeader, GufoTpCommand, GufoTpConfig, GufoTpLinkInfo, GufoTpResponse, GufoTpText,
+};
 use gufo_tp_wire::frame::{Opener, Sealer};
 use gufo_tp_wire::handshake::Channel;
-use gufo_tp_wire::{GufoTpOpener, GufoTpSealer, GufoTpSink};
+use gufo_tp_wire::{
+    GufoTpCommandSink, GufoTpOpener, GufoTpResponseSink, GufoTpSealer, GufoTpSink, command_from_c,
+    command_to_c, response_from_c, response_to_c,
+};
 use std::ffi::{c_int, c_void};
+use std::sync::Arc;
 use std::time::Duration;
 
 pub const GUFO_TP_SOCKET_INTERRUPTED: c_int = 1;
@@ -33,6 +41,7 @@ pub struct GufoTpNet {
     pub listen: unsafe extern "C" fn(GufoTpText, u16, c_int, GufoTpSink) -> i64,
     pub local_port: unsafe extern "C" fn(i64) -> u16,
     pub wait_readable: unsafe extern "C" fn(i64, c_int) -> c_int,
+    pub peer_closed: unsafe extern "C" fn(i64, c_int, GufoTpSink) -> c_int,
     pub accept: unsafe extern "C" fn(i64) -> i64,
     pub connect: unsafe extern "C" fn(GufoTpText, u16, c_int, GufoTpSink) -> i64,
     pub configure: unsafe extern "C" fn(i64),
@@ -220,6 +229,13 @@ impl Net for GufoTpNet {
         }
     }
 
+    fn peer_closed(&self, socket: Socket, milliseconds: i32) -> Option<String> {
+        // SAFETY: see above.
+        let (closed, reason) =
+            with_text(|reason| unsafe { (self.peer_closed)(socket, milliseconds, reason) });
+        (closed != 0).then_some(reason)
+    }
+
     fn accept(&self, listener: Socket) -> Socket {
         // SAFETY: see above.
         unsafe { (self.accept)(listener) }
@@ -403,8 +419,11 @@ unsafe fn settings<'a>(c: &GufoTpPairOptions) -> Option<Settings<'a>> {
 fn report<T>(result: Result<T>, sink: GufoTpSink) -> Option<T> {
     result
         .map_err(|error| {
-            // A failing error sink changes nothing: the return value tells.
-            let _ = sink.send(error.as_bytes());
+            // An empty error leaves the caller's own, and a failing error sink
+            // changes nothing: the return value tells.
+            if !error.is_empty() {
+                let _ = sink.send(error.as_bytes());
+            }
         })
         .ok()
 }
@@ -609,6 +628,23 @@ export_free! {
 
 // ---- Bulk connection ----
 
+/// The link and keys of a pairing.
+type Handles = (Box<dyn Link>, Sealer, Opener);
+
+/// Takes the pairing's handles, also when one is missing.
+///
+/// # Safety
+/// `pairing` holds the handles of one successful pairing, not used or freed
+/// afterwards.
+unsafe fn take(pairing: *const GufoTpPairing) -> Option<Handles> {
+    // SAFETY: the caller guarantees the pairing and hands over each box.
+    let (link, sealer, opener) = unsafe {
+        let pairing = pairing.as_ref()?;
+        (unbox(pairing.link), unbox(pairing.sealer), unbox(pairing.opener))
+    };
+    Some((link?.0, sealer?.0, opener?.0))
+}
+
 /// A bulk connection over `pairing`, whose handles it takes, also when it
 /// returns null.
 ///
@@ -618,12 +654,9 @@ export_free! {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gufo_tp_bulk_new(pairing: *const GufoTpPairing) -> *mut GufoTpBulk {
     gufo_ffi::guard_or(std::ptr::null_mut(), || {
-        // SAFETY: the caller guarantees the pairing and hands over each box.
-        let (link, sealer, opener) = unsafe {
-            let pairing = pairing.as_ref()?;
-            (unbox(pairing.link), unbox(pairing.sealer), unbox(pairing.opener))
-        };
-        Some(try_box(GufoTpBulk(BulkSocket::new(link?.0, sealer?.0, opener?.0))))
+        // SAFETY: the caller hands over the pairing.
+        let (link, sealer, opener) = unsafe { take(pairing) }?;
+        Some(try_box(GufoTpBulk(BulkSocket::new(link, sealer, opener))))
     })
 }
 
@@ -717,4 +750,394 @@ pub unsafe extern "C" fn gufo_tp_bulk_drain(bulk: *const GufoTpBulk, millisecond
 export_free! {
     /// Ends and frees a connection from `gufo_tp_bulk_new`.
     gufo_tp_bulk_free(GufoTpBulk)
+}
+
+// ---- Control channel ----
+
+pub struct GufoTpControl(Arc<ControlChannel>);
+pub struct GufoTpBroker(ResponseBroker);
+
+/// Who hears of a peer that went away.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GufoTpWatch {
+    pub context: *mut c_void,
+    pub lost: unsafe extern "C" fn(*mut c_void, GufoTpText),
+    pub free: unsafe extern "C" fn(*mut c_void),
+}
+
+/// Owns a watch's context until its thread ends.
+struct Lost(GufoTpWatch);
+
+// SAFETY: the context is made for the watch's thread, which alone uses it.
+unsafe impl Send for Lost {}
+
+impl Lost {
+    fn tell(self, reason: &str) {
+        // SAFETY: the context is live until `free`, which `drop` calls after.
+        unsafe { (self.0.lost)(self.0.context, GufoTpText::new(reason.as_bytes())) }
+    }
+}
+
+impl Drop for Lost {
+    fn drop(&mut self) {
+        // SAFETY: this is the context's only owner, and nothing uses it later.
+        unsafe { (self.0.free)(self.0.context) }
+    }
+}
+
+/// A sink's answer: 0 for a value it took.
+fn taken(status: c_int) -> bool {
+    status == 0
+}
+
+/// `rank`'s control channel over `pairing`, whose handles it takes, also when
+/// it returns null.
+///
+/// # Safety
+/// `net` lives as long as the process; `pairing` holds the handles of one
+/// successful pairing on the control channel, not used or freed afterwards.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_tp_control_new(
+    net: *const GufoTpNet,
+    pairing: *const GufoTpPairing,
+    rank: u32,
+) -> *mut GufoTpControl {
+    gufo_ffi::guard_or(std::ptr::null_mut(), || {
+        // SAFETY: the caller hands over the pairing and guarantees the table.
+        let ((link, sealer, opener), net) = unsafe { (take(pairing)?, net.as_ref()?) };
+        let channel = ControlChannel::new(net, rank, link, sealer, opener);
+        Some(try_box(GufoTpControl(Arc::new(channel))))
+    })
+}
+
+/// Calls `watch.lost` once if the peer goes away before the handshake.
+///
+/// # Safety
+/// `control` is live; `watch`'s functions accept its context from any thread.
+/// The context is freed, also when this fails.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_tp_control_watch_peer(
+    control: *const GufoTpControl,
+    watch: GufoTpWatch,
+    error: GufoTpSink,
+) -> c_int {
+    gufo_ffi::guard_or(0, || {
+        let lost = Lost(watch);
+        // SAFETY: the caller guarantees the channel.
+        let control = unsafe { control.as_ref() }?;
+        report(control.0.watch_peer(move |reason| lost.tell(&reason)), error).map(|()| 1)
+    })
+}
+
+/// Exchanges and compares both ranks' configurations.
+///
+/// # Safety
+/// `control` is live, `config` readable, `decode_rows` writable, and
+/// `error`'s function accepts its context.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_tp_control_handshake(
+    control: *const GufoTpControl,
+    config: *const GufoTpConfig,
+    timeout: i64,
+    decode_rows: *mut u32,
+    error: GufoTpSink,
+) -> c_int {
+    gufo_ffi::guard_or(0, || {
+        // SAFETY: the caller guarantees each.
+        let (control, config, decode_rows) =
+            unsafe { (control.as_ref()?, config.as_ref()?, decode_rows.as_mut()?) };
+        *decode_rows = report(control.0.handshake(config, duration(timeout)), error)?.decode_rows;
+        Some(1)
+    })
+}
+
+/// Whether this rank may send a command with `prompt_tokens` tokens now.
+///
+/// # Safety
+/// `control` is live, and `error`'s function accepts its context.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_tp_control_check_command(
+    control: *const GufoTpControl,
+    prompt_tokens: usize,
+    error: GufoTpSink,
+) -> c_int {
+    gufo_ffi::guard_or(0, || {
+        // SAFETY: the caller guarantees the channel.
+        let control = unsafe { control.as_ref() }?;
+        report(control.0.check_command(prompt_tokens), error).map(|()| 1)
+    })
+}
+
+/// Rank 0: sends a command.
+///
+/// # Safety
+/// `control` is live, `command` and its ranges readable, and `error`'s
+/// function accepts its context.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_tp_control_send_command(
+    control: *const GufoTpControl,
+    command: *const GufoTpCommand,
+    error: GufoTpSink,
+) -> c_int {
+    gufo_ffi::guard_or(0, || {
+        // SAFETY: the caller guarantees the channel, the command and its
+        // ranges.
+        let (control, command) = unsafe { (control.as_ref()?, command_from_c(command.as_ref()?)?) };
+        report(control.0.send_command(&command), error).map(|()| 1)
+    })
+}
+
+/// Rank 1: waits for the next command and hands it to `accept`. When that
+/// returns nonzero, this fails without an error of its own.
+///
+/// # Safety
+/// `control` is live, and each sink's function accepts its context.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_tp_control_receive_command(
+    control: *const GufoTpControl,
+    accept: GufoTpCommandSink,
+    error: GufoTpSink,
+) -> c_int {
+    gufo_ffi::guard_or(0, || {
+        // SAFETY: the caller guarantees the channel.
+        let control = unsafe { control.as_ref() }?;
+        let deliver = accept.accept?;
+        let received = control.0.receive_command(|command| {
+            let mut tools = Vec::new();
+            let view = command_to_c(command, &mut tools);
+            // SAFETY: the view borrows `command` and `tools`, which live
+            // across the call.
+            taken(unsafe { deliver(accept.context, &raw const view) })
+        });
+        report(received, error).map(|()| 1)
+    })
+}
+
+/// Rank 1: sends a response.
+///
+/// # Safety
+/// `control` is live, `response` and its ranges readable, and `error`'s
+/// function accepts its context.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_tp_control_send_response(
+    control: *const GufoTpControl,
+    response: *const GufoTpResponse,
+    error: GufoTpSink,
+) -> c_int {
+    gufo_ffi::guard_or(0, || {
+        // SAFETY: the caller guarantees the channel, the response and its
+        // ranges.
+        let (control, response) =
+            unsafe { (control.as_ref()?, response_from_c(response.as_ref()?)?) };
+        report(control.0.send_response(&response), error).map(|()| 1)
+    })
+}
+
+/// Rank 0: as `gufo_tp_control_receive_command`, for the next response.
+///
+/// # Safety
+/// As `gufo_tp_control_receive_command`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_tp_control_receive_response(
+    control: *const GufoTpControl,
+    accept: GufoTpResponseSink,
+    error: GufoTpSink,
+) -> c_int {
+    gufo_ffi::guard_or(0, || {
+        // SAFETY: the caller guarantees the channel.
+        let control = unsafe { control.as_ref() }?;
+        let deliver = accept.accept?;
+        let received = control.0.receive_response(|response| {
+            let view = response_to_c(response);
+            // SAFETY: the view borrows `response`, which lives across the call.
+            taken(unsafe { deliver(accept.context, &raw const view) })
+        });
+        report(received, error).map(|()| 1)
+    })
+}
+
+/// Ends the channel, from any thread: every wait and later call fails.
+///
+/// # Safety
+/// `control` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_tp_control_interrupt(control: *const GufoTpControl) {
+    guard((), || {
+        // SAFETY: the caller guarantees the channel.
+        if let Some(control) = unsafe { control.as_ref() } {
+            control.0.interrupt();
+        }
+    });
+}
+
+export_free! {
+    /// Lets go of a channel from `gufo_tp_control_new`, which ends once no
+    /// broker holds it.
+    gufo_tp_control_free(GufoTpControl)
+}
+
+// ---- Response broker ----
+
+/// Rank 0's response broker over `control`, which it keeps; routes at most
+/// `capacity` results at once.
+///
+/// # Safety
+/// `control` is live, and `error`'s function accepts its context.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_tp_broker_new(
+    control: *const GufoTpControl,
+    capacity: usize,
+    error: GufoTpSink,
+) -> *mut GufoTpBroker {
+    gufo_ffi::guard_or(std::ptr::null_mut(), || {
+        // SAFETY: the caller guarantees the channel.
+        let control = unsafe { control.as_ref() }?;
+        let broker = report(ResponseBroker::new(Arc::clone(&control.0), capacity), error)?;
+        Some(try_box(GufoTpBroker(broker)))
+    })
+}
+
+/// Awaits instruction `index`'s acknowledgement; sequence 0 is no request's.
+///
+/// # Safety
+/// `broker` is live, and `error`'s function accepts its context.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_tp_broker_register_instruction(
+    broker: *const GufoTpBroker,
+    sequence: u64,
+    index: u64,
+    error: GufoTpSink,
+) -> c_int {
+    gufo_ffi::guard_or(0, || {
+        // SAFETY: the caller guarantees the broker.
+        let broker = unsafe { broker.as_ref() }?;
+        report(broker.0.register_instruction(sequence, index), error).map(|()| 1)
+    })
+}
+
+/// Waits for the awaited acknowledgement; rank 1's refusal is the error.
+///
+/// # Safety
+/// As `gufo_tp_broker_register_instruction`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_tp_broker_wait_for_instruction(
+    broker: *const GufoTpBroker,
+    error: GufoTpSink,
+) -> c_int {
+    gufo_ffi::guard_or(0, || {
+        // SAFETY: the caller guarantees the broker.
+        let broker = unsafe { broker.as_ref() }?;
+        report(broker.0.wait_for_instruction(), error).map(|()| 1)
+    })
+}
+
+/// Withdraws the acknowledgement of an instruction that was never sent.
+///
+/// # Safety
+/// As `gufo_tp_broker_register_instruction`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_tp_broker_cancel_instruction(
+    broker: *const GufoTpBroker,
+    error: GufoTpSink,
+) -> c_int {
+    gufo_ffi::guard_or(0, || {
+        // SAFETY: the caller guarantees the broker.
+        let broker = unsafe { broker.as_ref() }?;
+        report(broker.0.cancel_instruction(), error).map(|()| 1)
+    })
+}
+
+/// Awaits the result of request `sequence`.
+///
+/// # Safety
+/// As `gufo_tp_broker_register_instruction`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_tp_broker_register_response(
+    broker: *const GufoTpBroker,
+    sequence: u64,
+    error: GufoTpSink,
+) -> c_int {
+    gufo_ffi::guard_or(0, || {
+        // SAFETY: the caller guarantees the broker.
+        let broker = unsafe { broker.as_ref() }?;
+        report(broker.0.register_response(sequence), error).map(|()| 1)
+    })
+}
+
+/// Withdraws the result of a request that was never sent.
+///
+/// # Safety
+/// As `gufo_tp_broker_register_instruction`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_tp_broker_cancel_response(
+    broker: *const GufoTpBroker,
+    sequence: u64,
+    error: GufoTpSink,
+) -> c_int {
+    gufo_ffi::guard_or(0, || {
+        // SAFETY: the caller guarantees the broker.
+        let broker = unsafe { broker.as_ref() }?;
+        report(broker.0.cancel_response(sequence), error).map(|()| 1)
+    })
+}
+
+/// Waits for the result of request `sequence` and hands it to `accept`.
+///
+/// # Safety
+/// `broker` is live, and each sink's function accepts its context.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_tp_broker_wait_for_response(
+    broker: *const GufoTpBroker,
+    sequence: u64,
+    accept: GufoTpResponseSink,
+    error: GufoTpSink,
+) -> c_int {
+    gufo_ffi::guard_or(0, || {
+        // SAFETY: the caller guarantees the broker.
+        let broker = unsafe { broker.as_ref() }?;
+        let deliver = accept.accept?;
+        let reply = report(broker.0.wait_for_response(sequence), error)?;
+        let view = response_to_c(&reply.response());
+        // SAFETY: the view borrows `reply`, which lives across the call.
+        taken(unsafe { deliver(accept.context, &raw const view) }).then_some(1)
+    })
+}
+
+/// Ends the broker and its channel over `reason`, and waits for its reader.
+///
+/// # Safety
+/// `broker` is live and `reason` readable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_tp_broker_fail_all(broker: *const GufoTpBroker, reason: GufoTpText) {
+    guard((), || {
+        // SAFETY: the caller guarantees the broker and the text.
+        if let Some(broker) = unsafe { broker.as_ref() } {
+            // SAFETY: as above.
+            let reason = unsafe { reason.str_lossy() }.unwrap_or_default();
+            broker.0.fail_all(reason.into_owned());
+        }
+    });
+}
+
+/// 1 after handing over why the broker stopped, 0 while it works.
+///
+/// # Safety
+/// `broker` is live, and `reason`'s function accepts its context.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_tp_broker_failure(
+    broker: *const GufoTpBroker,
+    reason: GufoTpSink,
+) -> c_int {
+    gufo_ffi::guard_or(0, || {
+        // SAFETY: the caller guarantees the broker.
+        let failure = unsafe { broker.as_ref() }?.0.failure()?;
+        let _ = reason.send(failure.as_bytes());
+        Some(1)
+    })
+}
+
+export_free! {
+    /// Ends and frees a broker from `gufo_tp_broker_new`.
+    gufo_tp_broker_free(GufoTpBroker)
 }

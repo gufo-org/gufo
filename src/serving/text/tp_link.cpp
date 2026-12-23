@@ -67,18 +67,6 @@ std::int64_t ToRust(net::Socket socket) noexcept {
   return static_cast<std::int64_t>(socket);
 }
 
-/// Runs a gufo_tp_* call that returns 0 after reporting its error.
-template<class F>
-bool Succeeds(std::string* error, F&& call) {
-  std::string message;
-  if (call(TpErrorSink(&message)) != 0) {
-    return true;
-  }
-  SetError(error, message.empty() ? std::string("TP connection failed")
-                                  : std::move(message));
-  return false;
-}
-
 /// Runs a callback that reports its error; an exception, which only an
 /// allocation raises here, becomes one.
 template<class R, class F>
@@ -175,6 +163,19 @@ constexpr GufoTpNet kNet{
           break;
       }
       return -1;
+    },
+    .peer_closed = [](std::int64_t socket, int milliseconds,
+                      GufoTpSink reason) noexcept -> int {
+      try {
+        std::string text;
+        if (!net::PeerClosed(FromRust(socket), milliseconds, &text)) {
+          return 0;
+        }
+        Tell(reason, text);
+      } catch (...) {
+        // A reason that cannot be allocated is lost, not the end itself.
+      }
+      return 1;
     },
     .accept = [](std::int64_t listener) noexcept -> std::int64_t {
       return ToRust(net::AcceptConnection(FromRust(listener)));
@@ -712,7 +713,7 @@ bool Pair(const TpLinkOptions& options, TpPairing* pairing, std::string* error,
   PairHooks hooks{.options = options, .failure = {}};
   const GufoTpPairOptions described = Describe(options);
   GufoTpPairing paired{};
-  const bool ok = Succeeds(error, [&](GufoTpSink sink) {
+  const bool ok = TpSucceeds(error, [&](GufoTpSink sink) {
     return call(described, hooks.Describe(), &paired, sink);
   });
   hooks.failure.Rethrow();
@@ -734,13 +735,13 @@ TpLink::~TpLink() {
 }
 
 bool TpLink::Send(std::span<const std::uint8_t> bytes, std::string* error) {
-  return Succeeds(error, [&](GufoTpSink sink) {
+  return TpSucceeds(error, [&](GufoTpSink sink) {
     return gufo_tp_link_send(handle_, bytes.data(), bytes.size(), sink);
   });
 }
 
 bool TpLink::Receive(std::span<std::uint8_t> bytes, std::string* error) {
-  return Succeeds(error, [&](GufoTpSink sink) {
+  return TpSucceeds(error, [&](GufoTpSink sink) {
     return gufo_tp_link_receive(handle_, bytes.data(), bytes.size(), sink);
   });
 }
@@ -792,6 +793,10 @@ TpSession& TpSession::operator=(TpSession&& other) noexcept {
   return *this;
 }
 
+const GufoTpNet* TpNet() noexcept {
+  return &kNet;
+}
+
 GufoTpSink TpErrorSink(std::string* error) noexcept {
   return GufoTpSink{error, &AppendText};
 }
@@ -817,8 +822,8 @@ std::string TpStatusText(int status, const std::string& message) {
 net::Socket TpBind(const TpLinkOptions& options, std::string* error) {
   const GufoTpPairOptions described = Describe(options);
   std::int64_t listener = -1;
-  (void)Succeeds(error, [&](GufoTpSink sink) {
-    listener = gufo_tp_bind(&kNet, &described, sink);
+  (void)TpSucceeds(error, [&](GufoTpSink sink) {
+    listener = gufo_tp_bind(TpNet(), &described, sink);
     return listener == -1 ? 0 : 1;
   });
   return FromRust(listener);
@@ -837,7 +842,7 @@ bool TpAccept(TpChannelId channel, net::Socket listener,
   return Pair(options, pairing, error,
               [&](const GufoTpPairOptions& described, GufoTpHooks hooks,
                   GufoTpPairing* paired, GufoTpSink sink) {
-                return gufo_tp_accept(&kNet, &described, hooks, channel,
+                return gufo_tp_accept(TpNet(), &described, hooks, channel,
                                       ToRust(listener), paired, sink);
               });
 }
@@ -847,7 +852,7 @@ bool TpConnect(TpChannelId channel, const TpLinkOptions& options,
   return Pair(options, pairing, error,
               [&](const GufoTpPairOptions& described, GufoTpHooks hooks,
                   GufoTpPairing* paired, GufoTpSink sink) {
-                return gufo_tp_connect(&kNet, &described, hooks, channel,
+                return gufo_tp_connect(TpNet(), &described, hooks, channel,
                                        paired, sink);
               });
 }

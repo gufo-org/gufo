@@ -217,7 +217,7 @@ fn establish(
     let mut receive = || {
         let mut body = Vec::new();
         frame::receive(&bootstrap, &mut opener, Kind::Link, 0, &mut body)?;
-        let opened = opener.body(&body).and_then(|(_, payload)| link_info::decode(payload));
+        let opened = opener.open(&body, |payload, _| link_info::decode(payload));
         opened.map_err(|error| format!("TP RDMA link: {}", error.message()))
     };
     let exchanged = if rank == 0 {

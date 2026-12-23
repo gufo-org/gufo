@@ -306,31 +306,16 @@ GufoTpStatus gufo_tp_seal_bulk(GufoTpSealer* sealer,
                                const GufoTpBulkHeader* header,
                                const uint8_t* payload, size_t len,
                                GufoTpSink frame, GufoTpSink error);
-GufoTpStatus gufo_tp_seal_link(GufoTpSealer* sealer,
-                               const GufoTpLinkInfo* value, GufoTpSink frame,
-                               GufoTpSink error);
 
 /* Reads a header that must be of kind (GUFO_TP_FRAME_*); reports its sequence
    and the body bytes that follow. */
 GufoTpStatus gufo_tp_open_header(GufoTpOpener* opener, const uint8_t* header,
                                  size_t len, uint16_t kind, uint64_t* sequence,
                                  size_t* body_bytes, GufoTpSink error);
-GufoTpStatus gufo_tp_open_config(GufoTpOpener* opener, const uint8_t* body,
-                                 size_t len, GufoTpConfig* out,
-                                 GufoTpSink error);
-GufoTpStatus gufo_tp_open_command(GufoTpOpener* opener, const uint8_t* body,
-                                  size_t len, GufoTpCommandSink accept,
-                                  GufoTpSink error);
-GufoTpStatus gufo_tp_open_response(GufoTpOpener* opener, const uint8_t* body,
-                                   size_t len, GufoTpResponseSink accept,
-                                   GufoTpSink error);
 /* Calls payload once with the frame's payload, also when it is empty. */
 GufoTpStatus gufo_tp_open_bulk(GufoTpOpener* opener, const uint8_t* body,
                                size_t len, GufoTpBulkHeader* header,
                                GufoTpSink payload, GufoTpSink error);
-GufoTpStatus gufo_tp_open_link(GufoTpOpener* opener, const uint8_t* body,
-                               size_t len, GufoTpLinkInfo* out,
-                               GufoTpSink error);
 
 #ifdef __cplusplus
 }

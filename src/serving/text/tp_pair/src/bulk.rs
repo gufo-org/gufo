@@ -75,7 +75,7 @@ impl BulkSocket {
             bulk::HEADER_BYTES,
             &mut received.body,
         )?;
-        let opened = received.opener.body(&received.body).and_then(|(_, payload)| {
+        let opened = received.opener.open(&received.body, |payload, _| {
             bulk::decode(payload).map(|(header, payload)| (header, payload.len()))
         });
         match opened {
@@ -85,7 +85,6 @@ impl BulkSocket {
                 Ok(header)
             }
             Err(error) => {
-                received.opener.refuse();
                 received.drop_body();
                 self.shut_down();
                 Err(format!("TP bulk frame: {}", error.message()))

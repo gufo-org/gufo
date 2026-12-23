@@ -419,8 +419,9 @@ transport decision and `PairTpRanks`. It records the error each rank reports.
 with `--record` and list the changed lines in the pull request. To check that
 two builds work together, run one with `--peer 0 PORT` and the other with
 `--peer 1 PORT`; they exchange every message type. The crate's Rust tests cover
-the order of waiting senders, their release when the connection ends, and that
-no receive reads past its frame. `tp_link_bench` (built with
+the order of waiting senders, their release when the connection ends, that no
+receive reads past its frame, and concurrent requests over one response
+broker. `tp_link_bench` (built with
 `-DGUFO_BUILD_TOOLS=ON`) times control round trips and bulk transfers.
 
 `speech_request_test` checks the Rust speech request decoder

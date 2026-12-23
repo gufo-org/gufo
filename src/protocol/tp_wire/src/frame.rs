@@ -157,11 +157,12 @@ pub struct Opener {
     counter: u64,
     header: Option<([u8; HEADER_BYTES], Header)>,
     failed: bool,
+    lost: bool,
 }
 
 impl Opener {
     pub(crate) fn new(key: HmacKey) -> Self {
-        Self { key, counter: 0, header: None, failed: false }
+        Self { key, counter: 0, header: None, failed: false, lost: false }
     }
 
     fn fail<T>(&mut self, error: Error) -> Result<T> {
@@ -180,8 +181,20 @@ impl Opener {
                 self.header = Some((bytes.try_into().unwrap(), header));
                 Ok((header, header.length as usize + TAG_BYTES))
             }
-            Err(error) => self.fail(error),
+            Err(error) => {
+                self.lost = true;
+                self.fail(error)
+            }
         }
+    }
+
+    /// Fails once a header was refused: where the next frame starts is
+    /// unknown, so nothing more can be read.
+    pub fn expects_header(&self) -> Result<()> {
+        if self.lost {
+            return Err(Error::State("TP channel refused an earlier frame"));
+        }
+        Ok(())
     }
 
     /// Checks the tag of the frame whose header came last, and returns its
@@ -199,6 +212,21 @@ impl Opener {
         }
         self.counter += 1;
         Ok((header, payload))
+    }
+
+    /// Checks the tag like `body` and decodes the payload with `decode`. The
+    /// counter has moved past the frame, so the channel ends unless the
+    /// payload decodes, also when `decode` panics.
+    pub fn open<T>(
+        &mut self,
+        body: &[u8],
+        decode: impl FnOnce(&[u8], Header) -> Result<T>,
+    ) -> Result<T> {
+        let (header, payload) = self.body(body)?;
+        self.failed = true;
+        let decoded = decode(payload, header)?;
+        self.failed = false;
+        Ok(decoded)
     }
 
     /// Ends the channel after a payload that passed its tag but not decoding.

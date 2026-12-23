@@ -250,6 +250,21 @@ private:
 GufoTpSink TpErrorSink(std::string* error) noexcept;
 /// A status other than GUFO_TP_OK as text, preferring the sink's message.
 [[nodiscard]] std::string TpStatusText(int status, const std::string& message);
+/// Runs a gufo_tp_* call that returns 0 after reporting its error.
+template<typename Call>
+[[nodiscard]] bool TpSucceeds(std::string* error, Call&& call) {
+  std::string message;
+  if (call(TpErrorSink(&message)) != 0) {
+    return true;
+  }
+  if (error != nullptr) {
+    *error = message.empty() ? std::string("TP connection failed")
+                             : std::move(message);
+  }
+  return false;
+}
+/// The sockets of the Rust side, from src/platform/os/net.hpp.
+[[nodiscard]] const GufoTpNet* TpNet() noexcept;
 
 }  // namespace gufo::server
 

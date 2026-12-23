@@ -9,9 +9,10 @@
 extern "C" {
 #endif
 
-/* The C interface of the Rust side of a TP=2 pair: pairing, the TCP link and
-   the bulk connection. src/serving/text/tp_link.cpp supplies the sockets and
-   the RDMA link and wraps the rest.
+/* The C interface of the Rust side of a TP=2 pair: pairing, the TCP link,
+   the control channel with rank 0's response broker, and the bulk connection.
+   src/serving/text/tp_link.cpp supplies the sockets and the RDMA link and
+   wraps the rest.
 
    Functions that can fail return 1, or 0 after handing the reason to `error`.
    A callback that fails does the same. Callbacks never unwind. Sockets are
@@ -43,6 +44,9 @@ typedef struct GufoTpNet {
   uint16_t (*local_port)(int64_t listener);
   /* 1 readable, 0 timed out, -1 failed. */
   int (*wait_readable)(int64_t socket, int milliseconds);
+  /* 1 after handing over how the peer closed or reset the connection, 0 when
+     it did not in time. Takes no bytes that arrived. */
+  int (*peer_closed)(int64_t socket, int milliseconds, GufoTpSink reason);
   int64_t (*accept)(int64_t listener);
   int64_t (*connect)(GufoTpText host, uint16_t port, int milliseconds,
                      GufoTpSink error);
@@ -107,7 +111,7 @@ typedef struct GufoTpPairOptions {
 } GufoTpPairOptions;
 
 /* A paired connection; the caller frees each handle, or hands all three to
-   gufo_tp_bulk_new. */
+   gufo_tp_bulk_new or gufo_tp_control_new. */
 typedef struct GufoTpPairing {
   GufoTpLink* link;
   GufoTpSealer* sealer;
@@ -165,6 +169,84 @@ void gufo_tp_bulk_shut_down(const GufoTpBulk* bulk);
    not within `milliseconds`. */
 int gufo_tp_bulk_drain(const GufoTpBulk* bulk, int64_t milliseconds);
 void gufo_tp_bulk_free(GufoTpBulk* bulk);
+
+/* The ordered control channel: commands from rank 0, responses from rank 1.
+   One thread may send while another receives; sends go out in the order their
+   callers came. */
+typedef struct GufoTpControl GufoTpControl;
+
+/* Takes the pairing's handles, also when it returns null. */
+GufoTpControl* gufo_tp_control_new(const GufoTpNet* net,
+                                   const GufoTpPairing* pairing, uint32_t rank);
+
+/* `free` is called once, after `lost` if that is called. */
+typedef struct GufoTpWatch {
+  void* context;
+  void (*lost)(void* context, GufoTpText reason);
+  void (*free)(void* context);
+} GufoTpWatch;
+
+/* Calls `lost` once, from a thread of its own, if the peer goes away before
+   gufo_tp_control_handshake. It may free the channel. */
+int gufo_tp_control_watch_peer(const GufoTpControl* control, GufoTpWatch watch,
+                               GufoTpSink error);
+/* Exchanges and compares the ranks' configurations. The peer's must arrive
+   within `timeout`, or the connection is shut down. `decode_rows` receives the
+   narrower of the ranks' decode widths, 0 for no limit. */
+int gufo_tp_control_handshake(const GufoTpControl* control,
+                              const GufoTpConfig* config, int64_t timeout,
+                              uint32_t* decode_rows, GufoTpSink error);
+/* Whether this rank may send a command with `prompt_tokens` tokens now;
+   gufo_tp_control_send_command checks it too. */
+int gufo_tp_control_check_command(const GufoTpControl* control,
+                                  size_t prompt_tokens, GufoTpSink error);
+int gufo_tp_control_send_command(const GufoTpControl* control,
+                                 const GufoTpCommand* command,
+                                 GufoTpSink error);
+/* Hands the next command to `accept`. When that returns nonzero, this fails
+   without reporting an error, and the channel takes no more frames. */
+int gufo_tp_control_receive_command(const GufoTpControl* control,
+                                    GufoTpCommandSink accept, GufoTpSink error);
+int gufo_tp_control_send_response(const GufoTpControl* control,
+                                  const GufoTpResponse* response,
+                                  GufoTpSink error);
+int gufo_tp_control_receive_response(const GufoTpControl* control,
+                                     GufoTpResponseSink accept,
+                                     GufoTpSink error);
+/* From any thread: every wait and later call fails. */
+void gufo_tp_control_interrupt(const GufoTpControl* control);
+/* The channel ends once no broker holds it either. */
+void gufo_tp_control_free(GufoTpControl* control);
+
+/* Rank 0's owner of the responses: its reader routes each result to the
+   request awaiting it, and each acknowledgement to its instruction. */
+typedef struct GufoTpBroker GufoTpBroker;
+
+GufoTpBroker* gufo_tp_broker_new(const GufoTpControl* control, size_t capacity,
+                                 GufoTpSink error);
+/* Sequence 0: an instruction that belongs to no request. */
+int gufo_tp_broker_register_instruction(const GufoTpBroker* broker,
+                                        uint64_t sequence, uint64_t index,
+                                        GufoTpSink error);
+/* Rank 1's refusal of the instruction is the error. */
+int gufo_tp_broker_wait_for_instruction(const GufoTpBroker* broker,
+                                        GufoTpSink error);
+int gufo_tp_broker_cancel_instruction(const GufoTpBroker* broker,
+                                      GufoTpSink error);
+int gufo_tp_broker_register_response(const GufoTpBroker* broker,
+                                     uint64_t sequence, GufoTpSink error);
+int gufo_tp_broker_cancel_response(const GufoTpBroker* broker,
+                                   uint64_t sequence, GufoTpSink error);
+int gufo_tp_broker_wait_for_response(const GufoTpBroker* broker,
+                                     uint64_t sequence,
+                                     GufoTpResponseSink accept,
+                                     GufoTpSink error);
+/* Every wait and later call fails with the first reason; returns once the
+   reader ended. */
+void gufo_tp_broker_fail_all(const GufoTpBroker* broker, GufoTpText reason);
+/* 1 after handing over why the broker stopped, 0 while it works. */
+int gufo_tp_broker_failure(const GufoTpBroker* broker, GufoTpSink reason);
+void gufo_tp_broker_free(GufoTpBroker* broker);
 
 #ifdef __cplusplus
 }

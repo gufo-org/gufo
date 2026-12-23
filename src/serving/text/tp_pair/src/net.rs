@@ -34,6 +34,9 @@ pub trait Net: Send + Sync {
     fn listen(&self, address: &[u8], port: u16, backlog: i32) -> crate::Result<Socket>;
     fn local_port(&self, listener: Socket) -> u16;
     fn wait_readable(&self, socket: Socket, milliseconds: i32) -> Wait;
+    /// Waits for the peer to close or reset the connection, without taking
+    /// bytes that arrive; returns how it ended.
+    fn peer_closed(&self, socket: Socket, milliseconds: i32) -> Option<String>;
     /// A pending connection, or `NO_SOCKET`.
     fn accept(&self, listener: Socket) -> Socket;
     fn connect(&self, host: &[u8], port: u16, milliseconds: i32) -> crate::Result<Socket>;

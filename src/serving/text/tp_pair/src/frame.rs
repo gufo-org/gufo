@@ -24,12 +24,13 @@ pub fn receive(
     smallest: usize,
     body: &mut Vec<u8>,
 ) -> Result<Header> {
+    let text = |error: gufo_tp_wire::error::Error| error.message().to_owned();
+    opener.expects_header().map_err(text)?;
     let mut first = [0u8; HEADER_BYTES + TAG_BYTES + MAX_SMALLEST];
     let first = &mut first[..HEADER_BYTES + TAG_BYTES + smallest];
     let received = link.receive_some(first, HEADER_BYTES)?;
     let (header, early) = first[..received].split_at(HEADER_BYTES);
-    let (header, bytes) =
-        opener.header(header, kind).map_err(|error| error.message().to_owned())?;
+    let (header, bytes) = opener.header(header, kind).map_err(text)?;
     // Only growth is zeroed: the receive overwrites the rest.
     if body.len() < bytes {
         if body.try_reserve_exact(bytes - body.len()).is_err() {

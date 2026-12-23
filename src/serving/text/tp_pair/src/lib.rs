@@ -1,19 +1,24 @@
 //! The connections between the two ranks of a TP=2 pair: how they find and
-//! prove each other, the byte stream their frames travel on, and the bulk
-//! connection. `gufo-tp-wire` owns the frames; sockets come from
-//! src/platform/os/net.hpp through a callback table, and the RDMA link stays
-//! in C++. See include/gufo/tp_pair.h.
+//! prove each other, the byte stream their frames travel on, the control
+//! channel with rank 0's response broker, and the bulk connection.
+//! `gufo-tp-wire` owns the frames; sockets come from src/platform/os/net.hpp
+//! through a callback table, and the RDMA link stays in C++. See
+//! include/gufo/tp_pair.h.
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
+pub mod broker;
 pub mod bulk;
+pub mod control;
 mod ffi;
 pub mod frame;
 pub mod link;
+mod mismatch;
 pub mod net;
 pub mod pairing;
 mod proof;
 pub mod turn;
+mod watch;
 
 pub use ffi::*;
 

@@ -16,7 +16,7 @@ pub mod frame;
 pub mod handshake;
 pub mod link;
 pub mod response;
-mod wire;
+pub mod wire;
 
 pub use ffi::*;
 

@@ -29,18 +29,6 @@ GufoTpBulkHeader Describe(const TpBulkHeader& header) {
                           .bytes = header.bytes};
 }
 
-/// Runs a gufo_tp_bulk_* call that returns 0 after reporting its error.
-template<class F>
-bool Succeeds(std::string* error, F&& call) {
-  std::string message;
-  if (call(TpErrorSink(&message)) != 0) {
-    return true;
-  }
-  SetError(error, message.empty() ? std::string("TP bulk connection failed")
-                                  : std::move(message));
-  return false;
-}
-
 GufoTpBulk* Open(TpPairing pairing) {
   GufoTpPairing handles{.link = pairing.link->Release(),
                         .sealer = nullptr,
@@ -129,7 +117,7 @@ bool TpBulkSocket::Send(const TpBulkHeader& header,
                         std::span<const std::byte> payload,
                         std::string* error) {
   const auto described = Describe(header);
-  return Succeeds(error, [&](GufoTpSink sink) {
+  return TpSucceeds(error, [&](GufoTpSink sink) {
     return gufo_tp_bulk_send(
         handle_, &described,
         reinterpret_cast<const std::uint8_t*>(payload.data()), payload.size(),
@@ -139,7 +127,7 @@ bool TpBulkSocket::Send(const TpBulkHeader& header,
 
 bool TpBulkSocket::ReceiveHeader(TpBulkHeader* header, std::string* error) {
   GufoTpBulkHeader opened{};
-  if (!Succeeds(error, [&](GufoTpSink sink) {
+  if (!TpSucceeds(error, [&](GufoTpSink sink) {
         return gufo_tp_bulk_receive_header(handle_, &opened, sink);
       })) {
     return false;
@@ -157,7 +145,7 @@ bool TpBulkSocket::ReceiveHeader(TpBulkHeader* header, std::string* error) {
 
 bool TpBulkSocket::ReceivePayload(std::span<std::byte> payload,
                                   std::string* error) {
-  return Succeeds(error, [&](GufoTpSink sink) {
+  return TpSucceeds(error, [&](GufoTpSink sink) {
     return gufo_tp_bulk_receive_payload(
         handle_, reinterpret_cast<std::uint8_t*>(payload.data()),
         payload.size(), sink);
