@@ -2270,8 +2270,8 @@ in its `+Inf` bucket and in `_count` but leaves it out of `_sum`.
 `tests/fixtures/metrics/text_server.golden` pins the text server's body byte
 for byte.
 
-The embedding service owns its own registry, built in
-`EmbeddingMetrics` (`src/serving/embed/embedding_metrics.hpp`) when the service is
+The embedding service owns its own registry, built in the `gufo-embed` crate
+(`src/serving/embed/src/metrics.rs`) when the service is
 constructed, and records at `EmbeddingService::EmbedInputs`, so HTTP requests
 and extension callers count alike. The counters cover calls that reach the
 service. The readiness and device-lost gates (503) in `HttpServer` and the
@@ -2332,8 +2332,8 @@ gauge for the session's lifetime, so every path that destroys the session
 releases it. The ASR path does not detect a lost device, so an ASR server
 exports no `gufo_device_lost_total`.
 
-The rerank service owns its registry the same way, built in `RerankMetrics`
-(`src/serving/embed/rerank_metrics.hpp`) when the service is constructed, and
+The rerank service owns its registry the same way, built in the same module when
+the service is constructed, and
 records at `RerankService::Rerank`, so HTTP requests and extension callers
 count alike. The counters cover calls that reach the service; the readiness and
 device-lost gates (503) and the handler's 400 rejections run before it, so

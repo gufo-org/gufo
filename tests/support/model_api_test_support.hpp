@@ -15,7 +15,7 @@
 #include "src/serving/audio/asr_service.hpp"
 #include "src/serving/audio/audio_stream.hpp"
 #include "src/serving/audio/tts_service.hpp"
-#include "src/serving/embed/embedding_service.hpp"
+#include "src/serving/embed/cpp/embedding_service.hpp"
 
 namespace gufo::test {
 
