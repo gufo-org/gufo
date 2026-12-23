@@ -298,6 +298,14 @@ ProcessEnd Watch(HANDLE child, HANDLE job, const ProcessWatch& watch,
   }
 }
 
+std::string StallMessage(const ProcessLimits& limits) {
+  return "FFmpeg made no progress for " +
+         std::to_string(
+             std::chrono::duration_cast<std::chrono::seconds>(limits.stall)
+                 .count()) +
+         " s";
+}
+
 /// Ends every process of `job`. A program without a console, as Spawn starts
 /// it, cannot be asked to end first. Returns false when `child` does not
 /// disappear.
@@ -603,6 +611,21 @@ bool RunMediaMux(const std::filesystem::path& destination,
                  int channels, int sample_rate,
                  const std::function<bool()>& is_cancelled,
                  MuxProcessTelemetry* telemetry, std::string* error) {
+  return RunMediaMux(destination, rgb24, frame_count, input_width, input_height,
+                     output_width, output_height, fps, channel_major_pcm,
+                     samples, channels, sample_rate, is_cancelled, telemetry,
+                     error, ProcessLimits{});
+}
+
+bool RunMediaMux(const std::filesystem::path& destination,
+                 std::span<const std::uint8_t> rgb24, int frame_count,
+                 int input_width, int input_height, int output_width,
+                 int output_height, int fps,
+                 std::span<const float> channel_major_pcm, int samples,
+                 int channels, int sample_rate,
+                 const std::function<bool()>& is_cancelled,
+                 MuxProcessTelemetry* telemetry, std::string* error,
+                 const ProcessLimits& limits) {
   if (telemetry != nullptr) {
     *telemetry = {};
   }
@@ -681,8 +704,14 @@ bool RunMediaMux(const std::filesystem::path& destination,
       Widen(destination.string()),
   };
 
+  const Handle job = CreateJob();
+  if (!job) {
+    SetError(error, "cannot start FFmpeg: " + WindowsMessage(GetLastError()));
+    return false;
+  }
   Handle child;
-  if (!Spawn(FfmpegProgram(), "FFmpeg", arguments, nullptr, &child, error)) {
+  if (!Spawn(FfmpegProgram(), "FFmpeg", arguments, nullptr, &child, error,
+             job.get())) {
     std::error_code ec;
     std::filesystem::remove(destination, ec);
     return false;
@@ -749,15 +778,28 @@ bool RunMediaMux(const std::filesystem::path& destination,
     audio_pipe.Reset();
   });
 
+  // A writer that gives up sets `stop`; one that waits notices the end of
+  // FFmpeg itself.
+  const ProcessEnd end =
+      Watch(child.get(), job.get(),
+            {.output = destination,
+             .is_cancelled =
+                 [&] {
+                   return stop.load(std::memory_order_acquire) ||
+                          (is_cancelled && is_cancelled());
+                 },
+             .limits = limits});
+  int status = 0;
+  bool waited = true;
+  if (end != ProcessEnd::kExited) {
+    stop.store(true, std::memory_order_release);
+    waited = Stop(child.get(), job.get(), limits);
+  }
   video_thread.join();
   audio_thread.join();
+  waited = waited && WaitForChild(child.get(), &status, error);
 
   const bool cancelled = is_cancelled && is_cancelled();
-  if (stop.load(std::memory_order_acquire) || cancelled) {
-    (void)TerminateProcess(child.get(), 1);
-  }
-  int status = 0;
-  const bool waited = WaitForChild(child.get(), &status, error);
   if (telemetry != nullptr) {
     telemetry->video_bytes = written_video;
     telemetry->audio_bytes = written_audio;
@@ -766,13 +808,18 @@ bool RunMediaMux(const std::filesystem::path& destination,
     telemetry->cancelled = cancelled;
   }
   std::error_code filesystem_error;
-  if (!waited) {
+  if (!waited && end == ProcessEnd::kExited) {
     std::filesystem::remove(destination, filesystem_error);
     return false;
   }
   if (cancelled) {
     std::filesystem::remove(destination, filesystem_error);
     SetError(error, "MiniMax H3 media mux cancelled");
+    return false;
+  }
+  if (end == ProcessEnd::kStalled) {
+    std::filesystem::remove(destination, filesystem_error);
+    SetError(error, StallMessage(limits));
     return false;
   }
   const DWORD writer_error =

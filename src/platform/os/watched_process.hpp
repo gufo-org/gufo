@@ -13,6 +13,8 @@
 #include <span>
 #include <string>
 
+#include "src/platform/os/process.hpp"
+
 namespace gufo::platform {
 
 struct ProcessLimits {
@@ -58,6 +60,20 @@ struct ProcessResult {
                                        std::span<const std::string> arguments,
                                        const ProcessWatch& watch,
                                        std::string* captured = nullptr);
+
+/// RunMediaMux with other limits, for tests. The caller holds all frames and
+/// samples, so FFmpeg always has something to do and the stall limit applies
+/// from its start to its end.
+[[nodiscard]] bool RunMediaMux(const std::filesystem::path& destination,
+                               std::span<const std::uint8_t> rgb24,
+                               int frame_count, int input_width,
+                               int input_height, int output_width,
+                               int output_height, int fps,
+                               std::span<const float> channel_major_pcm,
+                               int samples, int channels, int sample_rate,
+                               const std::function<bool()>& is_cancelled,
+                               MuxProcessTelemetry* telemetry,
+                               std::string* error, const ProcessLimits& limits);
 
 /// What shows that a program works. Bytes it writes are left out: a stuck one
 /// may repeat a message.

@@ -1,9 +1,12 @@
 // Programs that hang, ignore the signal to end, leave a child behind or print
-// too much, run by RunWatched. This program plays them: started with
-// `--as <part> [argument...]` it is one of them. A part that hangs gives up
-// after a minute, so a failed check leaves nothing running for long.
+// too much, run by RunWatched, and an FFmpeg that stops reading, run by
+// RunMediaMux. This program plays them: started with `--as <part>
+// [argument...]`, or with the part in GUFO_TEST_MUX, it is one of them. A part
+// that hangs gives up after a minute, so a failed check leaves nothing running
+// for long.
 #include <chrono>
 #include <csignal>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -17,6 +20,7 @@
 #include <thread>
 #include <vector>
 
+#include "src/platform/os/env.hpp"
 #include "src/platform/os/watched_process.hpp"
 
 #if !defined(_WIN32)
@@ -145,6 +149,41 @@ int Play(std::string_view part, const std::vector<std::string>& arguments) {
   }
 #endif
   return 7;
+}
+
+/// Plays FFmpeg for RunMediaMux.
+int PlayMux(std::string_view part, const std::vector<std::string>& arguments) {
+  std::vector<fs::path> inputs;
+  for (std::size_t i = 0; i + 1 < arguments.size(); ++i) {
+    if (arguments[i] != "-i")
+      continue;
+    std::string input = arguments[i + 1];
+    if (input.starts_with("pipe:"))
+      input = "/dev/fd/" + input.substr(5);
+    inputs.emplace_back(input);
+  }
+  std::ifstream video(inputs.at(0), std::ios::binary);
+  std::ifstream audio(inputs.at(1), std::ios::binary);
+  std::ofstream(arguments.back()) << "partial" << std::flush;
+  if (part == "exit early")
+    return 4;
+  if (part == "stop reading") {
+    (void)video.get();
+    Hang();
+  }
+  if (part == "close the input") {
+    video.close();
+#if !defined(_WIN32)
+    ::close(STDIN_FILENO);
+#endif
+    Hang();
+  }
+  const std::string frames(std::istreambuf_iterator<char>(video), {});
+  const std::string samples(std::istreambuf_iterator<char>(audio), {});
+  if (part == "never finish")
+    Hang();
+  std::ofstream(arguments.back()) << frames.size() << ' ' << samples.size();
+  return 0;
 }
 
 struct Outcome {
@@ -330,12 +369,70 @@ void Signals(const Runner& run, const fs::path& root) {
 }
 #endif
 
+void Mux(const std::string& self, const fs::path& root) {
+  (void)platform::SetEnv("GUFO_FFMPEG", self);
+  // More video than a pipe holds.
+  constexpr int kFrames = 8;
+  constexpr int kWidth = 1024;
+  constexpr int kHeight = 1024;
+  constexpr int kSamples = 1000;
+  const std::vector<std::uint8_t> frames(std::size_t{kFrames} * kWidth *
+                                         kHeight * 3);
+  const std::vector<float> samples(std::size_t{kSamples} * 2);
+  const auto output = root / "mux.mp4";
+  struct MuxOutcome {
+    bool ok{false};
+    std::string error;
+    Clock::duration took{};
+  };
+  const auto run = [&](const char* part, std::chrono::milliseconds stall,
+                       const std::function<bool()>& is_cancelled) {
+    (void)platform::SetEnv("GUFO_TEST_MUX", part);
+    MuxOutcome outcome;
+    const auto start = Clock::now();
+    outcome.ok = platform::RunMediaMux(
+        output, frames, kFrames, kWidth, kHeight, kWidth, kHeight, 24, samples,
+        kSamples, 2, 48000, is_cancelled, nullptr, &outcome.error,
+        {.stall = stall, .grace = 100ms, .disappear = 5s});
+    outcome.took = Clock::now() - start;
+    (void)platform::UnsetEnv("GUFO_TEST_MUX");
+    return outcome;
+  };
+  auto outcome = run("finish", 10s, {});
+  Check(outcome.ok && Read(output) == std::to_string(frames.size()) + " 8000",
+        "a mux: " + outcome.error);
+  outcome = run("exit early", 10s, {});
+  Check(!outcome.ok && !fs::exists(output) && outcome.took < kSoon &&
+            outcome.error.starts_with("cannot stream generated media"),
+        "an FFmpeg that exits early: " + outcome.error);
+  outcome = run("close the input", 60s, {});
+  Check(!outcome.ok && !fs::exists(output) && outcome.took < kSoon &&
+            outcome.error.starts_with("cannot stream generated media"),
+        "an FFmpeg that closes its input: " + outcome.error);
+  for (const char* part : {"stop reading", "never finish"}) {
+    outcome = run(part, 1s, {});
+    Check(!outcome.ok && !fs::exists(output) && outcome.took >= 1s &&
+              outcome.took < kSoon &&
+              outcome.error == "FFmpeg made no progress for 1 s",
+          std::string(part) + ": " + outcome.error);
+    const auto start = Clock::now();
+    outcome = run(part, 60s, [&] { return Clock::now() - start > 300ms; });
+    Check(!outcome.ok && !fs::exists(output) && outcome.took < kSoon &&
+              outcome.error == "MiniMax H3 media mux cancelled",
+          std::string(part) + ", cancelled: " + outcome.error);
+  }
+  (void)platform::UnsetEnv("GUFO_FFMPEG");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   const std::vector<std::string> arguments(argv + 1, argv + argc);
   if (arguments.size() >= 2 && arguments[0] == "--as")
     return Play(arguments[1], {arguments.begin() + 2, arguments.end()});
+  if (const char* part = std::getenv("GUFO_TEST_MUX");
+      part != nullptr && *part != '\0')
+    return PlayMux(part, arguments);
   const auto root = fs::temp_directory_path() /
                     ("gufo-watched-process-" +
                      std::to_string(Clock::now().time_since_epoch().count()));
@@ -345,6 +442,7 @@ int main(int argc, char** argv) {
   Healthy(run, root);
   SlowButWorking(run, root);
   Stuck(run);
+  Mux(run.self, root);
 #if !defined(_WIN32)
   Signals(run, root);
 #endif

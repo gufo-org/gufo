@@ -264,6 +264,14 @@ ProcessEnd Watch(pid_t child, const EndEvent& event, const ProcessWatch& watch,
   }
 }
 
+std::string StallMessage(const ProcessLimits& limits) {
+  return "FFmpeg made no progress for " +
+         std::to_string(
+             std::chrono::duration_cast<std::chrono::seconds>(limits.stall)
+                 .count()) +
+         " s";
+}
+
 /// Ends `child`, whose status is uncollected, and the rest of its group, and
 /// collects the status. Returns false when it does not disappear; a thread of
 /// its own then waits for it.
@@ -512,6 +520,21 @@ bool RunMediaMux(const std::filesystem::path& destination,
                  int channels, int sample_rate,
                  const std::function<bool()>& is_cancelled,
                  MuxProcessTelemetry* telemetry, std::string* error) {
+  return RunMediaMux(destination, rgb24, frame_count, input_width, input_height,
+                     output_width, output_height, fps, channel_major_pcm,
+                     samples, channels, sample_rate, is_cancelled, telemetry,
+                     error, ProcessLimits{});
+}
+
+bool RunMediaMux(const std::filesystem::path& destination,
+                 std::span<const std::uint8_t> rgb24, int frame_count,
+                 int input_width, int input_height, int output_width,
+                 int output_height, int fps,
+                 std::span<const float> channel_major_pcm, int samples,
+                 int channels, int sample_rate,
+                 const std::function<bool()>& is_cancelled,
+                 MuxProcessTelemetry* telemetry, std::string* error,
+                 const ProcessLimits& limits) {
   if (telemetry != nullptr) {
     *telemetry = {};
   }
@@ -613,8 +636,7 @@ bool RunMediaMux(const std::filesystem::path& destination,
   }
   pid_t child = -1;
   if (code == 0) {
-    code = posix_spawnp(&child, FfmpegProgram(), &actions, nullptr,
-                        arguments.data(), environ);
+    code = SpawnGroup(&child, FfmpegProgram(), &actions, arguments.data());
   }
   (void)posix_spawn_file_actions_destroy(&actions);
   CloseFd(&video_pipe[0]);
@@ -626,13 +648,13 @@ bool RunMediaMux(const std::filesystem::path& destination,
     SetError(error, "cannot start FFmpeg: " + std::string(std::strerror(code)));
     return false;
   }
+  const EndEvent event(child);
+  int status = 0;
   if (!MakeNonBlocking(video_pipe[1], error) ||
       !MakeNonBlocking(audio_pipe[1], error)) {
     CloseFd(&video_pipe[1]);
     CloseFd(&audio_pipe[1]);
-    (void)kill(child, SIGTERM);
-    int ignored = 0;
-    (void)WaitForChild(child, &ignored, nullptr);
+    (void)Stop(child, event, limits, &status);
     std::filesystem::remove(destination, filesystem_error);
     return false;
   }
@@ -646,9 +668,7 @@ bool RunMediaMux(const std::filesystem::path& destination,
   if (!EnsureSigpipeIgnored(error)) {
     CloseFd(&video_pipe[1]);
     CloseFd(&audio_pipe[1]);
-    (void)kill(child, SIGTERM);
-    int ignored = 0;
-    (void)WaitForChild(child, &ignored, nullptr);
+    (void)Stop(child, event, limits, &status);
     std::filesystem::remove(destination, filesystem_error);
     return false;
   }
@@ -721,15 +741,29 @@ bool RunMediaMux(const std::filesystem::path& destination,
     }
     CloseFd(&audio_pipe[1]);
   });
+  // A writer that gives up sets `stop`.
+  const ProcessEnd end =
+      Watch(child, event,
+            {.output = destination,
+             .is_cancelled =
+                 [&] {
+                   return stop.load(std::memory_order_acquire) ||
+                          (is_cancelled && is_cancelled());
+                 },
+             .limits = limits});
+  bool waited = false;
+  if (end == ProcessEnd::kExited) {
+    // A child that FFmpeg left must not keep the pipes open for the writers.
+    (void)kill(-child, SIGKILL);
+    waited = WaitForChild(child, &status, error);
+  } else {
+    stop.store(true, std::memory_order_release);
+    waited = Stop(child, event, limits, &status);
+  }
   video_thread.join();
   audio_thread.join();
 
   const bool cancelled = is_cancelled && is_cancelled();
-  if (stop.load(std::memory_order_acquire) || cancelled) {
-    (void)kill(child, SIGTERM);
-  }
-  int status = 0;
-  const bool waited = WaitForChild(child, &status, error);
   if (telemetry != nullptr) {
     telemetry->video_bytes = written_video;
     telemetry->audio_bytes = written_audio;
@@ -738,13 +772,18 @@ bool RunMediaMux(const std::filesystem::path& destination,
         waited && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
     telemetry->cancelled = cancelled;
   }
-  if (!waited) {
+  if (!waited && end == ProcessEnd::kExited) {
     std::filesystem::remove(destination, filesystem_error);
     return false;
   }
   if (cancelled) {
     std::filesystem::remove(destination, filesystem_error);
     SetError(error, "MiniMax H3 media mux cancelled");
+    return false;
+  }
+  if (end == ProcessEnd::kStalled) {
+    std::filesystem::remove(destination, filesystem_error);
+    SetError(error, StallMessage(limits));
     return false;
   }
   const int writer_error = video_error.load(std::memory_order_acquire) != 0
