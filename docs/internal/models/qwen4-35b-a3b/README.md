@@ -241,3 +241,39 @@ As of December 2026, against `main` at 8 sessions, 22 languages with
 - Seeded sampling at one session rose 3.3% [2.6, 4.0] (400 request pairs).
 - Eight concurrent seeded requests in mixed languages rose 3.3% [2.7, 3.9].
   Each request's text was the same alone and in the batch.
+
+## Experimental expert sharing between local processes (Linux, ROCm)
+
+By default each process uploads its own experts. To share the file-backed
+routed expert matrices on one GPU, use the same executable, device, immutable
+GGUF files and draft settings in every process. Use a fresh, private directory
+per group. The processes must trust each other: HIP handles allow writes,
+although the engine treats these weights as immutable. Never expose the
+manifest or use this across trust boundaries.
+
+```sh
+export GUFO_EXPERT_IPC_DIR=$(mktemp -d)
+GUFO_EXPERT_IPC_ROLE=owner gufo serve llm --model "$GGUF" --host 127.0.0.1 --port 8081 &
+owner=$!
+# Wait for /ready on port 8081 to return HTTP 200 before starting readers.
+GUFO_EXPERT_IPC_ROLE=reader gufo serve llm --model "$GGUF" --host 127.0.0.1 --port 8082 &
+reader=$!
+```
+
+Compare `event=expert_ipc` counts and bytes in both logs. Only the owner
+uploads and clears the tails. Other tensors, session state and scratch are
+not shared by this feature. Reported logical weight bytes include imports;
+plan for the **sum** of per-process outstanding state as contexts grow.
+No tensor parallelism. Stop and wait for readers before stopping the owner:
+normal owner teardown waits for readers. If the owner dies unexpectedly,
+stop all readers and recreate the group in a new directory. Do not reuse
+an old manifest. Unset both variables for the default path.
+
+To check GPU reads, tail padding and rejection of a mismatched tensor without
+loading a model, run from the source root on a Linux HIP host:
+
+```sh
+work=$(mktemp -d)
+hipcc -std=c++20 -I. tests/families/qwen/qwen4exp/expert_ipc_test.hip -o "$work/check"
+timeout 60 "$work/check" "$work"  # one expected tensor mismatch per reader
+```

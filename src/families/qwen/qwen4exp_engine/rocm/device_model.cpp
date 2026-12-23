@@ -7,7 +7,11 @@
 #include <bit>
 #include <cassert>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+#if defined(__linux__)
+#include "src/families/qwen/qwen4exp_engine/rocm/expert_ipc.hpp"
+#endif
 #include <gufo/ext/experimental/ggml_dequant.hpp>
 #include <gufo/ext/experimental/managed_alloc.hpp>
 #include <gufo/ext/experimental/weight_upload.hpp>
@@ -81,6 +85,7 @@ struct Uploader {
   /// This rank's share of a TP split; null or one rank loads every weight.
   const distributed::TpPartition* partition{nullptr};
   const Config* config{nullptr};
+  ExpertIpc* ipc{nullptr};
 
   [[nodiscard]] bool Measuring() const noexcept { return weights == nullptr; }
 
@@ -286,22 +291,44 @@ struct Uploader {
     }
     const std::size_t size = t.SizeBytes();
     void* ptr = nullptr;
-    if (Allocate(&ptr, size + kTailMargin) != hipSuccess) {
-      FailAllocation(t.name, size + kTailMargin);
-      return d;
+    bool upload = true;
+#if defined(__linux__)
+    const bool shared = ipc && t.experts > 1 && t.shard != kHostShard;
+    if (shared) {
+      requested += size + kTailMargin;
+      const std::size_t idx = std::size_t(shard_base) + t.shard;
+      if (idx >= shards.size() ||
+          !ipc->bind(shards[idx].file_descriptor, t.file_offset,
+                     size + kTailMargin, static_cast<std::uint64_t>(t.type),
+                     t.cols, t.rows, t.experts, &ptr)) {
+        Fail("expert IPC failed for " + std::string(t.name));
+        return d;
+      }
+      upload = ipc->owner;
+    } else
+#endif
+    {
+      if (Allocate(&ptr, size + kTailMargin) != hipSuccess) {
+        FailAllocation(t.name, size + kTailMargin);
+        return d;
+      }
+      if (Measuring())
+        return d;
+      allocations.push_back(ptr);
     }
-    if (Measuring()) {
-      return d;
+    bytes += size + kTailMargin;  // logical bytes, including imports
+    if (upload) {
+      if (!Source(t, size, ptr)) {
+        Fail("upload failed for " + std::string(t.name) +
+             (error != nullptr ? ": " + *error : std::string()));
+        return d;
+      }
+      if (hipMemsetAsync(static_cast<std::uint8_t*>(ptr) + size, 0, kTailMargin,
+                         nullptr) != hipSuccess) {
+        Fail("tail clear failed for " + std::string(t.name));
+        return d;
+      }
     }
-    allocations.push_back(ptr);
-    bytes += size + kTailMargin;
-    if (!Source(t, size, ptr)) {
-      Fail("upload failed for " + std::string(t.name) +
-           (error != nullptr ? ": " + *error : std::string()));
-      return d;
-    }
-    (void)hipMemsetAsync(static_cast<std::uint8_t*>(ptr) + size, 0, kTailMargin,
-                         nullptr);
     d.data = ptr;
     d.type = t.type;
     d.cols = static_cast<std::uint32_t>(t.cols);
@@ -1804,6 +1831,25 @@ std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
   std::vector<Conversion> conversions;
   Uploader up{*stager,   &weights,          conversions,     m->allocations_,
               m->bytes_, m->max_half_cols_, m->max_q8_cols_, error_msg};
+  const char* path = std::getenv("GUFO_EXPERT_IPC_DIR");
+  if (path || std::getenv("GUFO_EXPERT_IPC_ROLE")) {
+#if defined(__linux__)
+    const char* role = std::getenv("GUFO_EXPERT_IPC_ROLE");
+    const std::string_view mode = role ? role : "";
+    m->expert_ipc_ = std::make_shared<ExpertIpc>();
+    if (!path || split || (mode != "owner" && mode != "reader") ||
+        !m->expert_ipc_->start(path, mode == "owner")) {
+      if (error_msg)
+        *error_msg = "invalid expert IPC setup (single GPU owner/reader only)";
+      return nullptr;
+    }
+    up.ipc = m->expert_ipc_.get();
+#else
+    if (error_msg)
+      *error_msg = "expert IPC requires Linux";
+    return nullptr;
+#endif
+  }
   up.measured = measured;
   up.source = source;
   up.shards = shards;
@@ -1869,6 +1915,13 @@ std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
     if (!duplicate)
       platform::ReleaseMappedPages(shards[i].data, shards[i].size);
   }
+#if defined(__linux__)
+  if (up.ipc && !up.ipc->finish()) {
+    if (error_msg)
+      *error_msg = "failed to finalize expert IPC";
+    return nullptr;
+  }
+#endif
   return m;
 }
 

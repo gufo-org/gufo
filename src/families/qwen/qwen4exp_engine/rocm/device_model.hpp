@@ -26,6 +26,7 @@ struct TpPartition;
 }  // namespace gufo::models::qwen4exp::distributed
 
 namespace gufo::models::qwen4exp::rocm {
+class ExpertIpc;
 
 /// One weight resident in device memory, still in its GGUF encoding, or in
 /// the encoding its weight source describes by `format_state` (Tensor).
@@ -344,6 +345,7 @@ private:
   MixerHeads trunk_heads_;
   std::uint32_t tp_rank_{0};
   std::uint32_t tp_world_size_{1};
+  std::shared_ptr<ExpertIpc> expert_ipc_;
   std::vector<void*> allocations_;
   std::size_t bytes_{0};
   std::size_t max_half_cols_{1};
