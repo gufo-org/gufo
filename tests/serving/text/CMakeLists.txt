@@ -73,3 +73,15 @@ gufo_add_test(text_generation_scheduler_test
   LIBS gufo_cache_fake gufo_http gufo_llm_cli gufo_serving
   LABELS cpu server scheduler queue state lifecycle cancellation
   DISCOVER)
+
+# Defines steady_clock::now() and pthread_cond_clockwait() of its own, so it
+# is an executable of its own and runs with libstdc++ only.
+if(NOT WIN32)
+  gufo_add_test(text_generation_scheduler_scenario_test
+    SOURCES text_generation_scheduler_scenario_test.cpp
+    LIBS gufo_cache_fake gufo_http gufo_llm_cli gufo_serving
+    LABELS cpu server scheduler queue state lifecycle cancellation
+    TIMEOUT 30)
+  target_compile_definitions(text_generation_scheduler_scenario_test PRIVATE
+    GUFO_TEXT_SCHEDULER_SCENARIOS="${CMAKE_CURRENT_SOURCE_DIR}/text_generation_scheduler_scenarios.golden")
+endif()
