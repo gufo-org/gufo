@@ -635,11 +635,12 @@ struct DenseChunks {
  * DRAM. A batch sweeps the weights
  * once per token tile, so a matrix larger than the cache is taken in row
  * chunks that stay cached across the tiles, each with the activations it
- * rereads: all of them when they are small and a chunk holds eight row
- * blocks (attn_q_b), a few tiles for a matrix of several caches (the Engram
- * projection). Matrices that fit, and attn_output_b, whose activations are
- * as large as its weights, were slower in every chunking and keep one row
- * chunk per tile. The order does not change any result. */
+ * rereads, a few MiB of token tiles at a time: when a chunk holds eight row
+ * blocks (attn_q_b; -20% at 4,096 and 8,192 tokens against one row chunk per
+ * tile) or the matrix is several caches (the Engram projection). Matrices
+ * that fit, and attn_output_b, whose activations are as large as its weights,
+ * were slower in every chunking and keep one row chunk per tile. The order
+ * does not change any result. */
 DenseChunks dense_chunks(uint64_t block_bytes, uint64_t tile_bytes,
                          uint32_t blocks, uint32_t tiles) {
   constexpr uint64_t kCache = 32ull << 20, kRowChunk = 5ull << 20,
@@ -649,11 +650,8 @@ DenseChunks dense_chunks(uint64_t block_bytes, uint64_t tile_bytes,
     return (uint32_t)std::min<uint64_t>(count,
                                         std::max<uint64_t>(1, budget / unit));
   };
-  if (weights <= kCache)
-    return {blocks, 1};
-  if (tile_bytes * tiles <= kCache / 4 && block_bytes * 8 <= kRowChunk)
-    return {fit(kRowChunk, block_bytes, blocks), tiles};
-  if (weights >= 2 * kCache)
+  if (weights > kCache &&
+      (block_bytes * 8 <= kRowChunk || weights >= 2 * kCache))
     return {fit(kRowChunk, block_bytes, blocks),
             fit(kTileChunk, tile_bytes, tiles)};
   return {blocks, 1};
