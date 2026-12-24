@@ -88,7 +88,7 @@ fn send_file(mut file: File, write: &mut dyn FnMut(&[u8]) -> bool) {
 pub type Route = for<'a> fn(&'a Host, &'a Call<'a>) -> Result<Answered<'a>, Raised>;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Methods {
+pub enum Methods {
     /// GET alone; the C++ route table answers other methods.
     Get,
     /// POST alone, as `Get`.
@@ -109,7 +109,7 @@ impl Methods {
     }
 }
 
-type Entry = (&'static [&'static str], Methods, Route);
+pub type Entry = (&'static [&'static str], Methods, Route);
 
 const RERANK: &[&str] = &["/v1/rerank", "/v1/reranking", "/rerank", "/reranking", "/v2/rerank"];
 
@@ -124,7 +124,7 @@ const REALTIME: &[&str] = &["/v1/realtime"];
 
 const TRANSCRIPTIONS: &[&str] = &["/v1/audio/transcriptions"];
 
-fn routes(host: &Host) -> Vec<Entry> {
+pub fn routes(host: &Host) -> Vec<Entry> {
     let mut routes: Vec<Entry> = vec![
         (&["/", "/health", "/v1/health", "/healthz"], Methods::Get, health::health),
         (&["/ready", "/v1/ready", "/readyz"], Methods::Get, health::ready),
@@ -588,9 +588,14 @@ pub struct Api {
 
 impl Api {
     pub fn new(host: Host) -> Self {
+        let routes = routes(&host);
+        Self::with_routes(host, routes)
+    }
+
+    pub fn with_routes(host: Host, routes: Vec<Entry>) -> Self {
         let host = Arc::new(host);
         let mut router = Router::new().fallback(fallback);
-        for (paths, methods, route) in routes(&host) {
+        for (paths, methods, route) in routes {
             for path in paths {
                 router = router.route(path, handler(methods, route));
             }

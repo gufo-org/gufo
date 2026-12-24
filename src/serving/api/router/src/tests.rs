@@ -1,7 +1,7 @@
 //! Limits, timeouts and shutdown hold alike for a route answered in Rust and
 //! one that falls through to C++. `http_replies_test` covers the replies.
 
-use crate::app::{Api, Call, answer_call, route_of};
+use crate::app::{Api, Call, Entry, answer_call, route_of, routes};
 use crate::ffi::{
     GUFO_API_IMAGE_OK, GUFO_API_RUN_INVALID, GUFO_API_RUN_OK, GufoApiCacheEvents, GufoApiCancel,
     GufoApiDecisionRunner, GufoApiFloats, GufoApiHost, GufoApiImage, GufoApiImageMetrics,
@@ -255,7 +255,7 @@ pub fn table(context: *mut c_void) -> GufoApiHost {
     }
 }
 
-struct Server {
+pub struct Server {
     server: Arc<GufoHttpServer>,
     gate: Arc<Gate>,
     port: u16,
@@ -277,25 +277,42 @@ impl Server {
         max_connections: usize,
         max_request_body_bytes: usize,
     ) -> Self {
+        Self::open(handle, &[], |config| {
+            config.max_connections = max_connections;
+            config.max_request_body_bytes = max_request_body_bytes;
+        })
+    }
+
+    /// A server that also has the routes `extra`.
+    pub fn open(
+        handle: GufoHttpHandlerFn,
+        extra: &[Entry],
+        configure: impl FnOnce(&mut GufoHttpServerConfig),
+    ) -> Self {
         let gate = Arc::new(Gate::default());
         let table = GufoApiHost { handle, ..table(Arc::as_ptr(&gate).cast_mut().cast()) };
         let address = "127.0.0.1";
-        let config = GufoHttpServerConfig {
+        let mut config = GufoHttpServerConfig {
             host: address.as_ptr(),
             host_len: address.len(),
             port: 0,
-            max_request_body_bytes,
-            max_connections,
+            max_request_body_bytes: 1024,
+            max_connections: 4,
             sse_heartbeat_interval_ms: 1000,
             keep_alive: 1,
             keep_alive_idle_timeout_ms: 200,
             max_requests_per_connection: 3,
             write_stall_timeout_ms: 0,
         };
+        configure(&mut config);
         // SAFETY: the callbacks are static, and `Server` keeps the gate.
         let host = unsafe { Host::new(&table) }.unwrap();
+        let mut routes = routes(&host);
+        routes.extend_from_slice(extra);
         // SAFETY: the address is a static string.
-        let server = unsafe { GufoHttpServer::with_application(&config, Arc::new(Api::new(host))) };
+        let server = unsafe {
+            GufoHttpServer::with_application(&config, Arc::new(Api::with_routes(host, routes)))
+        };
         let server = Arc::new(server.unwrap());
         // SAFETY: the server is alive; so for the calls below.
         let port = unsafe { gufo_http_server_port(Arc::as_ptr(&server)) };
@@ -312,7 +329,7 @@ impl Server {
         unsafe { gufo_http_server_stop(Arc::as_ptr(&self.server).cast_mut()) };
     }
 
-    fn send(&self, request: &str) -> TcpStream {
+    pub fn send(&self, request: &str) -> TcpStream {
         let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
         stream.set_read_timeout(Some(LONG)).unwrap();
         stream.write_all(request.as_bytes()).unwrap();
@@ -347,7 +364,7 @@ impl Drop for Server {
 }
 
 /// Everything until the connection closes.
-fn read(mut stream: TcpStream) -> String {
+pub fn read(mut stream: TcpStream) -> String {
     let mut reply = Vec::new();
     if let Err(error) = stream.read_to_end(&mut reply) {
         assert_eq!(error.kind(), ErrorKind::ConnectionReset);

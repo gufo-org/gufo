@@ -58,4 +58,6 @@ mod text_tests;
 #[cfg(test)]
 mod transcription_tests;
 #[cfg(test)]
+mod transport_tests;
+#[cfg(test)]
 mod video_tests;
