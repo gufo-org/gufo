@@ -78,7 +78,7 @@ pub(crate) trait Host {
     /// Answers one JSON request body with the loaded service.
     fn decide(&self, service: &decide::DecisionService, body: &[u8]) -> decide::DecisionResponse;
     fn decide_close(&self, service: decide::DecisionService);
-    fn transcribe(&self, registry: &Registry, request: &transcribe::Request) -> i32;
+    fn transcribe(&self, registry: &Registry, request: transcribe::Request) -> i32;
     /// Probes a speech provider after the Rust command validation.
     fn speak_provider(&self, model: &[u8]) -> Option<speak::Provider>;
     /// Runs the selected provider's speech driver.
@@ -555,7 +555,7 @@ mod tests {
             unreachable!("the recorder rejects service creation")
         }
         fn decide_close(&self, _: decide::DecisionService) {}
-        fn transcribe(&self, _: &Registry, request: &transcribe::Request) -> i32 {
+        fn transcribe(&self, _: &Registry, request: transcribe::Request) -> i32 {
             self.calls.borrow_mut().push(format!("{request:?}"));
             12
         }

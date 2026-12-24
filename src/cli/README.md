@@ -29,7 +29,7 @@ src/cli/
 ├── diagnose/             # C++ measurements and benchmarks behind `gufo diagnose`
 ├── prompt/               # remaining C++ `gufo prompt` & `gufo chat` implementation
 ├── serve/                # serve request to `ServeConfig` translation shim; src/serving/launch runs the server
-├── transcribe/           # remaining C++ `gufo transcribe` implementation
+├── transcribe/           # model side of `gufo transcribe`
 └── video/                # remaining C++ `gufo video` implementation
 ```
 

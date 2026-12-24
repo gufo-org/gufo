@@ -1,15 +1,10 @@
 #include "src/cli/program_host.hpp"
 
-#include <charconv>
 #include <cstdint>
-#include <cstdio>
-#include <iostream>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <system_error>
-#include <utility>
 
 #include "gufo/cli.h"
 #include "src/cli/bench/bench.hpp"
@@ -156,31 +151,6 @@ std::int32_t Bench(GufoCliRegistry* registry,
   return code;
 }
 
-std::int32_t Transcribe(GufoCliRegistry* registry,
-                        const GufoCliTranscribeRequest* request) noexcept {
-  const int code = gufo::cli::RunTranscribe(
-      registry->registry,
-      {.model = PathOf(request->model),
-       .mmproj = PathOf(request->mmproj),
-       .audio = PathOf(request->audio),
-       .language = Native(request->language),
-       .context = Native(request->prompt),
-       .format = Native(request->format),
-       .maximum_tokens =
-           request->max_tokens.set
-               ? std::optional<std::size_t>(request->max_tokens.value)
-               : std::nullopt,
-       .capacity = request->context,
-       .repeat = request->repeat,
-       .warmup = request->warmup,
-       .live = request->live,
-       .positionals = Strings(request->positionals, request->positional_count),
-       .provider_options =
-           Strings(request->provider_options, request->provider_option_count)});
-  Flush();
-  return code;
-}
-
 }  // namespace
 
 // Windows passes argv in the ANSI code page, while the dispatcher and the
@@ -212,7 +182,7 @@ std::int32_t GufoCliWithHost(void* context, GufoCliRunFn run) noexcept {
       .close_registry = gufo::cli::CloseRegistry,
       .provider_options = gufo::cli::ListProviderOptions,
       .parse_float = gufo::cli::ParseFloat,
-      .transcribe = Transcribe,
+      .transcribe = &gufo::cli::kTranscribeHost,
       .video_preset = gufo::cli::VideoPreset,
       .video_describe = gufo::cli::VideoDescribe,
       .video_generate = gufo::cli::VideoGenerate,

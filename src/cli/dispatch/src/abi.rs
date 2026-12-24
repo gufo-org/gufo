@@ -18,11 +18,11 @@ use crate::parser::Implied;
 use crate::prompt::{GufoCliTextRequest, TextCommand};
 use crate::provider::Declared;
 use crate::serve::GufoCliServeRequest;
-use crate::values::{GufoCliUnsigned, unsigned};
+use crate::transcribe_host::{GufoCliTranscribeHost, HostEngine};
 use crate::video_host::{
     self, Generation, GufoCliVideoDescribeFn, GufoCliVideoGenerateFn, GufoCliVideoPresetFn,
 };
-use crate::{bench, decide, prompt, serve, speak, transcribe};
+use crate::{bench, decide, prompt, serve, speak, transcribe, transcription};
 use gufo_video_parameters::Parameters;
 
 /// `GufoCliBytes`: a byte range borrowed for the call.
@@ -104,25 +104,6 @@ pub type GufoCliDecisionFn = Option<
 pub type GufoCliDecisionCloseFn = Option<unsafe extern "C" fn(service: *mut c_void)>;
 
 #[repr(C)]
-pub struct GufoCliTranscribeRequest {
-    pub model: GufoCliBytes,
-    pub mmproj: GufoCliBytes,
-    pub audio: GufoCliBytes,
-    pub language: GufoCliBytes,
-    pub prompt: GufoCliBytes,
-    pub format: GufoCliBytes,
-    pub max_tokens: GufoCliUnsigned,
-    pub context: u64,
-    pub repeat: u64,
-    pub warmup: u64,
-    pub live: bool,
-    pub positionals: *const GufoCliBytes,
-    pub positional_count: usize,
-    pub provider_options: *const GufoCliBytes,
-    pub provider_option_count: usize,
-}
-
-#[repr(C)]
 pub struct GufoCliSpeakRequest {
     pub model: GufoCliBytes,
     pub mmproj: GufoCliBytes,
@@ -164,9 +145,6 @@ pub type GufoCliSpeakDriverFn = Option<
     unsafe extern "C" fn(provider: GufoCliBytes, request: *const GufoCliSpeakRequest) -> i32,
 >;
 
-pub type GufoCliTranscribeFn = Option<
-    unsafe extern "C" fn(registry: *mut c_void, request: *const GufoCliTranscribeRequest) -> i32,
->;
 pub type GufoCliServeFn = Option<
     unsafe extern "C" fn(
         registry: *mut c_void,
@@ -240,7 +218,7 @@ pub struct GufoCliHost {
     pub close_registry: GufoCliCloseRegistryFn,
     pub provider_options: GufoCliProviderOptionsFn,
     pub parse_float: GufoCliParseFloatFn,
-    pub transcribe: GufoCliTranscribeFn,
+    pub transcribe: *const GufoCliTranscribeHost,
     pub video_preset: GufoCliVideoPresetFn,
     pub video_describe: GufoCliVideoDescribeFn,
     pub video_generate: GufoCliVideoGenerateFn,
@@ -745,30 +723,11 @@ impl Host for CheckedHost<'_> {
         // SAFETY: the service was returned by `decide_create` and is closed once.
         unsafe { close(service.0) }
     }
-    fn transcribe(&self, registry: &Registry, request: &transcribe::Request) -> i32 {
-        let positionals = owned_texts(&request.positionals);
-        let options = owned_texts(&request.provider_options);
-        let request = GufoCliTranscribeRequest {
-            model: GufoCliBytes::new(&request.model),
-            mmproj: GufoCliBytes::new(&request.mmproj),
-            audio: GufoCliBytes::new(&request.audio),
-            language: GufoCliBytes::new(&request.language),
-            prompt: GufoCliBytes::new(&request.prompt),
-            format: GufoCliBytes::new(&request.format),
-            max_tokens: unsigned(request.max_tokens),
-            context: request.context,
-            repeat: request.repeat,
-            warmup: request.warmup,
-            live: request.live,
-            positionals: positionals.as_ptr(),
-            positional_count: positionals.len(),
-            provider_options: options.as_ptr(),
-            provider_option_count: options.len(),
-        };
-        flush();
-        let run = self.host.transcribe.expect("checked by run_command_line");
-        // SAFETY: as in `decide`.
-        unsafe { run(registry.0, &request) }
+    fn transcribe(&self, registry: &Registry, request: transcribe::Request) -> i32 {
+        // SAFETY: run_command_line checked the table, which stays valid for
+        // the call, as the registry does.
+        let mut engine = unsafe { HostEngine::new(&*self.host.transcribe, registry.0) };
+        transcription::run(&mut engine, request)
     }
     fn speak_provider(&self, model: &[u8]) -> Option<speak::Provider> {
         let probe = self.host.probe_speak.expect("checked by run_command_line");
@@ -893,7 +852,10 @@ impl Host for CheckedHost<'_> {
     }
 }
 
-fn complete(host: &GufoCliHost) -> bool {
+/// # Safety
+/// The tables the host points to are null or readable.
+#[allow(unsafe_code)]
+unsafe fn complete(host: &GufoCliHost) -> bool {
     host.stderr_is_terminal.is_some()
         && host.list_extensions.is_some()
         && host.disable_extension_modules.is_some()
@@ -906,7 +868,8 @@ fn complete(host: &GufoCliHost) -> bool {
         && host.decide_create.is_some()
         && host.decide_stream.is_some()
         && host.decide_close.is_some()
-        && host.transcribe.is_some()
+        // SAFETY: as the caller guarantees.
+        && unsafe { host.transcribe.as_ref() }.is_some_and(GufoCliTranscribeHost::complete)
         && host.probe_speak.is_some()
         && host.speak_driver.is_some()
         && host.video_preset.is_some()
@@ -930,7 +893,8 @@ fn complete(host: &GufoCliHost) -> bool {
 unsafe fn run(args: &[&[u8]], host: *const GufoCliHost) -> Option<i32> {
     // SAFETY: as the caller guarantees.
     let host = unsafe { host.as_ref() }?;
-    if !complete(host) {
+    // SAFETY: as the caller guarantees.
+    if !unsafe { complete(host) } {
         return None;
     }
     // SAFETY: as the caller guarantees.
@@ -1115,9 +1079,6 @@ mod tests {
         };
     }
     unsafe extern "C" fn decide_close(_: *mut c_void) {}
-    unsafe extern "C" fn transcribe(_: *mut c_void, _: *const GufoCliTranscribeRequest) -> i32 {
-        21
-    }
     unsafe extern "C" fn probe_speak(
         _: GufoCliBytes,
         context: *mut c_void,
@@ -1262,7 +1223,7 @@ mod tests {
             decide_create: Some(decide_create),
             decide_stream: Some(decide),
             decide_close: Some(decide_close),
-            transcribe: Some(transcribe),
+            transcribe: &raw const crate::transcribe_host::tests::TABLE,
             probe_speak: Some(probe_speak),
             speak_driver: Some(speak_driver),
             video_preset: Some(video_preset),
@@ -1311,7 +1272,7 @@ mod tests {
             ),
             9
         );
-        assert_eq!(call(&[b"gufo", b"transcribe", b"x.wav"], &host()), 21);
+        assert_eq!(call(&[b"gufo", b"transcribe", b"x.wav"], &host()), 2);
         assert_eq!(
             call(
                 &[

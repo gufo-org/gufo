@@ -128,25 +128,93 @@ typedef void (*GufoCliDecisionFn)(GufoCliDecisionService* service,
                                   GufoCliDecisionResultWithTimingFn result);
 typedef void (*GufoCliDecisionCloseFn)(GufoCliDecisionService* service);
 
-typedef struct GufoCliTranscribeRequest {
-  GufoCliBytes model;
-  GufoCliBytes mmproj;
-  GufoCliBytes audio;
+/* The speech recognition model of one `gufo transcribe`. */
+typedef struct GufoCliTranscriber GufoCliTranscriber;
+
+typedef struct GufoCliTranscribeModel {
+  uint64_t default_new_tokens;
+  bool supports_live;
+  double load_ms;
+} GufoCliTranscribeModel;
+
+/* An empty language: the model detects it. */
+typedef struct GufoCliTranscribeOptions {
   GufoCliBytes language;
-  GufoCliBytes prompt;
-  GufoCliBytes format;
-  GufoCliUnsigned max_tokens;
-  uint64_t context;
-  uint64_t repeat;
-  uint64_t warmup;
-  bool live;
-  const GufoCliBytes* positionals;
-  size_t positional_count;
-  const GufoCliBytes* provider_options;
-  size_t provider_option_count;
-} GufoCliTranscribeRequest;
-typedef int32_t (*GufoCliTranscribeFn)(GufoCliRegistry* registry,
-                                       const GufoCliTranscribeRequest* request);
+  GufoCliBytes context;
+  uint64_t maximum_new_tokens;
+} GufoCliTranscribeOptions;
+
+/* The texts stay readable until the model runs again or is freed. */
+typedef struct GufoCliTranscript {
+  GufoCliBytes backend;
+  GufoCliBytes language;
+  GufoCliBytes text;
+  size_t audio_samples;
+  uint32_t sample_rate;
+  size_t mel_frames;
+  size_t audio_tokens;
+  size_t prompt_tokens;
+  size_t generated_tokens;
+  size_t chunks;
+  double decode_audio_ms;
+  double feature_extraction_ms;
+  double audio_encoder_ms;
+  double text_decoder_ms;
+  double total_ms;
+} GufoCliTranscript;
+
+/* Takes a text, which is lent for the call. */
+typedef void (*GufoCliTranscribeTextFn)(void* context, GufoCliBytes text);
+
+/* `gufo transcribe` calls these in this order, from one thread. A call that
+   fails gives `result` the reason. */
+typedef struct GufoCliTranscribeHost {
+  /* Reads the provider options; null when they are wrong. */
+  GufoCliTranscriber* (*create)(GufoCliRegistry* registry,
+                                const GufoCliBytes* options,
+                                size_t option_count, void* context,
+                                GufoCliTranscribeTextFn result);
+  /* Loads the model. Returns 0, or the exit code after giving `result` the
+     whole message. */
+  int32_t (*load)(GufoCliTranscriber* transcriber, GufoCliBytes model,
+                  GufoCliBytes mmproj, uint64_t capacity,
+                  GufoCliTranscribeModel* loaded, void* context,
+                  GufoCliTranscribeTextFn result);
+  /* Transcribes an audio file, which reaches the model as it is. */
+  bool (*run)(GufoCliTranscriber* transcriber, GufoCliBytes file,
+              const GufoCliTranscribeOptions* options,
+              GufoCliTranscript* transcript, void* context,
+              GufoCliTranscribeTextFn result);
+  /* Gives `result` the timestamps and other facts of the last run, as a JSON
+     object without the counts of its transcript. */
+  bool (*facts)(GufoCliTranscriber* transcriber, void* context,
+                GufoCliTranscribeTextFn result);
+  /* Decodes an audio file for a live transcription. */
+  bool (*live_audio)(GufoCliTranscriber* transcriber, GufoCliBytes file,
+                     size_t* samples, uint32_t* rate, void* context,
+                     GufoCliTranscribeTextFn result);
+  bool (*live_open)(GufoCliTranscriber* transcriber,
+                    const GufoCliTranscribeOptions* options, void* context,
+                    GufoCliTranscribeTextFn result);
+  /* Hears `count` samples of the decoded audio from `begin`. `on_text` takes
+     new text; Ctrl-C stops the model after it. */
+  bool (*live_push)(GufoCliTranscriber* transcriber, size_t begin, size_t count,
+                    void* context, GufoCliTranscribeTextFn on_text,
+                    GufoCliTranscribeTextFn result);
+  bool (*live_finish)(GufoCliTranscriber* transcriber, void* context,
+                      GufoCliTranscribeTextFn on_text,
+                      GufoCliTranscribeTextFn result);
+  /* The whole live transcript, valid until the next call. */
+  GufoCliBytes (*live_text)(GufoCliTranscriber* transcriber);
+  void (*free)(GufoCliTranscriber* transcriber);
+  /* While on, Ctrl-C asks the model to stop. Turning it on forgets an earlier
+     Ctrl-C. */
+  void (*catch_interrupt)(bool on);
+  bool (*interrupted)(void);
+  /* Gives `result` a path as C++ prints it. */
+  void (*native)(GufoCliBytes path, void* context,
+                 GufoCliTranscribeTextFn result);
+} GufoCliTranscribeHost;
 
 typedef struct GufoCliSpeakRequest {
   GufoCliBytes model;
@@ -683,7 +751,7 @@ typedef struct GufoCliHost {
   GufoCliCloseRegistryFn close_registry;
   GufoCliProviderOptionsFn provider_options;
   GufoCliParseFloatFn parse_float;
-  GufoCliTranscribeFn transcribe;
+  const GufoCliTranscribeHost* transcribe;
   GufoCliVideoPresetFn video_preset;
   GufoCliVideoDescribeFn video_describe;
   GufoCliVideoGenerateFn video_generate;
