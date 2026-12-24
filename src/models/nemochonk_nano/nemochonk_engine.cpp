@@ -2853,21 +2853,23 @@ void Engine::DecodeBatch(std::span<Session* const> sessions,
   }
   const bool screened = sc.screen && screen_head_.first != nullptr;
   sc.screen.reset();
+  // Every session's rows in one launch.
+  static_assert(2 * kMaxDecodeBatch <= hipk::CopyList::kMax);
+  hipk::CopyList kept;
+  const auto keep = [&kept](const float* src, float* dst, int floats) {
+    kept.src[kept.n] = src;
+    kept.dst[kept.n] = dst;
+    kept.floats[kept.n++] = static_cast<unsigned>(floats);
+  };
   for (const Lane& L : lanes) {
-    Check(hipMemcpyAsync(
-              L.s->logits_,
-              batch_logits_ + static_cast<std::size_t>(L.row0) * C::kVocab,
-              C::kVocab * sizeof(float), hipMemcpyDeviceToDevice, stream_),
-          "batch logits");
+    const auto row = static_cast<std::size_t>(L.row0);
+    keep(batch_logits_ + row * C::kVocab, L.s->logits_, C::kVocab);
     L.s->logits_screened_ = screened;
     L.s->logits_margin_ = screened ? *screen : 0.0f;
     if (screened && !mtp_loaded_)  // with MTP, LaneFollow keeps h_last_
-      Check(hipMemcpyAsync(L.s->screen_x_.get(),
-                           sc.xh + static_cast<std::size_t>(L.row0) * C::kEmbd,
-                           C::kEmbd * sizeof(float), hipMemcpyDeviceToDevice,
-                           stream_),
-            "screen head input");
+      keep(sc.xh + row * C::kEmbd, L.s->screen_x_.get(), C::kEmbd);
   }
+  hipk::CopyRegions(stream_, kept);
   // As after a one-row Decode (MtpFollow with keep 1).
   if (mtp_loaded_ && !LanesFollowOne(lanes))
     for (const Lane& L : lanes)

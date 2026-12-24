@@ -396,7 +396,7 @@ __global__ __launch_bounds__(kThreads) void ScreenKernel(
   const float f = scales[row].x;
   // The loop's body stays below the 32 KB instruction cache (12 bytes a
   // plane word).
-  constexpr int kChunk = kT <= 3 ? kSteps : kT <= 6 ? kSteps / 2 : kSteps / 3;
+  constexpr int kChunk = kT <= 3 ? kSteps : kT == 4 ? kSteps / 2 : kSteps / 3;
   static_assert(kSteps % kChunk == 0);
   int count[kT][kPlanes] = {};
 #pragma nounroll
