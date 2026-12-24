@@ -520,6 +520,58 @@ TEST_CASE("Image rows prepare and decode only with their exact selection") {
   CHECK(control->AdvanceBatches().empty());
 }
 
+TEST_CASE("Image and text rows of one adapted selection share a pass") {
+  using namespace gufo;
+  // A context without token positions, such as a request's tools, counts as
+  // text.
+  struct TextContext final : ext::TextPromptContext {
+    bool TokenizationIndependent() const override { return true; }
+  };
+  struct Peer {
+    float scale;
+    bool image, shares;
+  };
+  for (const auto [scale, image, shares] :
+       {Peer{1, true, true}, Peer{.5F, true, false}, Peer{.5F, false, true}}) {
+    CAPTURE(scale);
+    CAPTURE(image);
+    auto control = std::make_shared<FakeControl>();
+    control->accepts_prompt_context = true;
+    control->multi_token_decode = true;
+    control->supports_batched_advance = true;
+    control->block_prefill_label = 1;
+    auto runner = std::make_shared<MixedAdapterRunner>(control);
+    server::TextLoraRegistry registry(*runner, {{{"a", 1}}, false});
+    TextGenerationScheduler scheduler(
+        std::make_shared<TextRunnerPool>(runner, 2));
+    auto submit = [&](TextRunnerToken label, float value,
+                      std::shared_ptr<ext::TextPromptContext> input) {
+      TextRequestMetadata meta{};
+      const ext::TextLoraScale scale{0, value};
+      meta.lora = registry.Admit(std::span(&scale, 1));
+      meta.prompt_context = std::move(input);
+      return scheduler.Submit({label, 10, 11}, 12, 0.f, {}, false,
+                              std::move(meta));
+    };
+    auto text = submit(1, 1, nullptr);
+    control->WaitForPrefill(1);
+    std::shared_ptr<ext::TextPromptContext> input;
+    if (image) {
+      input = std::make_shared<ext::TextPromptContext>();
+      input->cache_prefixes = {{1, {}}};
+      input->cache_identity = {42};
+    } else {
+      input = std::make_shared<TextContext>();
+    }
+    auto peer = submit(2, scale, std::move(input));
+    control->ReleasePrefill();
+    for (auto* row : {&text, &peer})
+      REQUIRE(row->Wait().completion_tokens == 12);
+    CHECK((control->batch_preparations.load() > 0) == shares);
+    CHECK(control->AdvanceBatches().empty() != shares);
+  }
+}
+
 TEST_CASE("Yielded mixed decode retains the parked selection") {
   using namespace gufo;
   auto control = std::make_shared<FakeControl>();

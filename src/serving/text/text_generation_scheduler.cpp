@@ -2299,7 +2299,7 @@ struct TextGenerationScheduler::Impl {
       detail::TakeCompatibleDecoders(
           decoding, round, decode.candidates, batch,
           [&](const auto& r) { return !decode.due_only || r->decode_due; },
-          [](const auto& a, const auto& b) { return a->DecodeCompatible(*b); },
+          detail::DecodeGroups(*decoding.front(), decoding),
           [&](std::size_t n) {
             return runner_pool->SelectDecodePlan(n).physical_width;
           });
@@ -2560,9 +2560,11 @@ struct TextGenerationScheduler::Impl {
       return true;
     }
 
+    const auto& chosen = prefilling[next];
+    const detail::DecodeGroups groups(*chosen, prefilling, decoding);
     const auto prepare = [&](const auto& row) {
       const auto compatible = [&](const auto& other) {
-        return row->DecodeCompatible(*other);
+        return groups(row, other);
       };
       const auto peers = std::ranges::count_if(prefilling, compatible) +
                          std::ranges::count_if(decoding, compatible);
@@ -2572,7 +2574,6 @@ struct TextGenerationScheduler::Impl {
       row->runner_request.PrepareBatchExecution();
       return true;
     };
-    const auto& chosen = prefilling[next];
     bool chosen_prepared = false;
     for (const auto& row : prefilling)
       if (prepare(row) && row == chosen)
@@ -2582,9 +2583,7 @@ struct TextGenerationScheduler::Impl {
     // Mix ready decoders, but never delay first output to form a mixed batch.
     return chosen_prepared &&
            std::ranges::any_of(decoding, [&](const auto& ready) {
-             return ready->decode_due &&
-                    chosen->separate_decode == ready->separate_decode &&
-                    chosen->lora.Compatible(ready->lora);
+             return ready->decode_due && groups.SameSelection(chosen, ready);
            });
   }
 
@@ -3119,11 +3118,7 @@ TextGenerationScheduler::Request TextGenerationScheduler::Submit(
       impl_->runner_pool->capacity() == 1 ? "serial-c1" : "serial-fallback";
   request->prompt = std::move(prompt);
   request->prompt_context = std::move(metadata.prompt_context);
-  request->separate_decode =
-      metadata.lora && metadata.lora->decode_group && request->prompt_context &&
-      !request->prompt_context->TokenizationIndependent();
-  request->lora =
-      RequestLora(std::move(metadata.lora), request->prompt_context.get());
+  request->SetLora(std::move(metadata.lora));
   request->cache_prompt = metadata.cache_prompt;
   request->cache_persist = metadata.cache_persist;
   request->cache_capture = metadata.cache_capture;
