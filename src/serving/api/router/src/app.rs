@@ -5,7 +5,7 @@ use crate::ffi::{
     GUFO_API_LOG_DEBUG, GUFO_API_LOG_ERROR, GUFO_API_LOG_INFO, GufoApiCancel, GufoApiRequestLog,
 };
 use crate::host::{Host, Raised, view};
-use crate::reply::Answer;
+use crate::reply::{Answer, Answered, Ended};
 use crate::{decision, embeddings, health, images, llama, media, models, rerank, sdapi, wire};
 use axum::Router;
 use axum::body::Body;
@@ -79,7 +79,7 @@ fn send_file(mut file: File, write: &mut dyn FnMut(&[u8]) -> bool) {
 }
 
 /// Answers a request on a blocking thread: the callbacks may take locks.
-pub type Route = fn(&Host, &Call<'_>) -> Result<Answer, Raised>;
+pub type Route = for<'a> fn(&'a Host, &'a Call<'a>) -> Result<Answered<'a>, Raised>;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Methods {
@@ -156,7 +156,7 @@ fn takes(pattern: &str, path: &str) -> bool {
 }
 
 /// Runs the Rust route of a request, if it has one.
-pub fn answer_call(host: &Host, call: &Call<'_>) -> Option<Result<Answer, Raised>> {
+pub fn answer_call<'a>(host: &'a Host, call: &'a Call<'a>) -> Option<Result<Answered<'a>, Raised>> {
     routes(host)
         .into_iter()
         .find(|(paths, methods, _)| {
@@ -219,7 +219,7 @@ fn answer(
     request: &HandlerRequest,
     responder: &mut GufoHttpResponder,
     refused: bool,
-    route: impl FnOnce(&Host, &Call<'_>) -> Result<Answer, Raised>,
+    route: impl for<'a> FnOnce(&'a Host, &'a Call<'a>) -> Result<Answered<'a>, Raised>,
 ) {
     let start = Instant::now();
     let id = format!("r{}", next_request());
@@ -243,13 +243,25 @@ fn answer(
             level,
         });
     };
-    let send = |responder: &mut GufoHttpResponder, answer: Answer| {
+    let send = |responder: &mut GufoHttpResponder, answer: Answered<'_>| {
         let headers = wire::header_list(&answer, &id);
         if let Some(file) = answer.file {
-            return responder
-                .respond_stream(answer.status, headers, |write| send_file(file, write));
+            return responder.respond_stream(answer.status, headers, false, |write| {
+                send_file(file, write);
+                true
+            });
         }
         responder.respond_buffered(answer.status, headers, Bytes::from(answer.body))
+    };
+    let log_raised = |message: Vec<u8>, status: u16, outcome: &str| {
+        let message = if message.is_empty() { b"generation failed".to_vec() } else { message };
+        let mut line = format!("request={id} event=server_exception reason=").into_bytes();
+        if line.try_reserve_exact(message.len()).is_ok() {
+            line.extend_from_slice(&message);
+        }
+        host.log(GUFO_API_LOG_ERROR, "http", &line);
+        log_request(status, b"error_code=server_exception", outcome, GUFO_API_LOG_INFO);
+        message
     };
     let call = Call {
         id: &id,
@@ -262,29 +274,48 @@ fn answer(
     };
     match route(host, &call) {
         Ok(mut answer) => {
-            let _ = host.device_lost();
             let status = answer.status;
-            let mut details = std::mem::take(&mut answer.details);
-            if let Some(code) = answer.error_code.take() {
-                details.extend_from_slice(format!(" error_code={code}").as_bytes());
-            }
-            let connected = send(responder, answer);
-            if status >= 400 || !connected || host.log_enabled(level) {
-                let outcome = if connected { "completed" } else { "disconnected" };
-                log_request(status, &details, outcome, level);
+            if let Some(stream) = answer.stream.take() {
+                let headers = wire::header_list(&answer, &id);
+                let mut ended = Ok(Ended::default());
+                let connected = responder.respond_stream(status, headers, stream.events, |write| {
+                    ended = (stream.run)(write);
+                    let _ = host.device_lost();
+                    ended.as_ref().is_ok_and(|end| end.error_code.is_none() || end.error_sent)
+                });
+                match ended {
+                    Err(Raised(message)) => {
+                        log_raised(message, status, "stream_error");
+                    }
+                    Ok(Ended { mut details, error_code, .. }) => {
+                        let mut outcome = if connected { "completed" } else { "disconnected" };
+                        if let Some(code) = error_code {
+                            outcome = "stream_error";
+                            details.extend_from_slice(format!(" error_code={code}").as_bytes());
+                        }
+                        if !connected || host.log_enabled(level) {
+                            log_request(status, &details, outcome, level);
+                        }
+                    }
+                }
+            } else {
+                let _ = host.device_lost();
+                let mut details = std::mem::take(&mut answer.details);
+                if let Some(code) = answer.error_code.take() {
+                    details.extend_from_slice(format!(" error_code={code}").as_bytes());
+                }
+                let connected = send(responder, answer);
+                if status >= 400 || !connected || host.log_enabled(level) {
+                    let outcome = if connected { "completed" } else { "disconnected" };
+                    log_request(status, &details, outcome, level);
+                }
             }
         }
         Err(Raised(message)) => {
-            let message = if message.is_empty() { b"generation failed".to_vec() } else { message };
-            let mut line = format!("request={id} event=server_exception reason=").into_bytes();
-            if line.try_reserve_exact(message.len()).is_ok() {
-                line.extend_from_slice(&message);
-            }
-            host.log(GUFO_API_LOG_ERROR, "http", &line);
+            let message = log_raised(message, 500, "failed");
             let (kind, code) = ("internal_error", "server_exception");
             let answer = Answer::error_from(500, &message, kind, code)
                 .unwrap_or_else(|Raised(text)| Answer::error(500, &text, kind, code));
-            log_request(500, b"error_code=server_exception", "failed", GUFO_API_LOG_INFO);
             send(responder, answer);
         }
     }

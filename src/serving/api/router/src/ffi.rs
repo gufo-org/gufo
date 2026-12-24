@@ -766,6 +766,19 @@ pub unsafe extern "C" fn gufo_api_answer(
                 {
                     return -1;
                 }
+                if let Some(stream) = reply.stream.take() {
+                    let ended = (stream.run)(&mut |piece| {
+                        reply.body.extend_from_slice(piece);
+                        true
+                    });
+                    match ended {
+                        Ok(ended) => reply.details = ended.details,
+                        Err(Raised(message)) => {
+                            error(out, message.as_ptr(), message.len());
+                            return -1;
+                        }
+                    }
+                }
                 let headers: Vec<_> = reply
                     .headers
                     .iter()

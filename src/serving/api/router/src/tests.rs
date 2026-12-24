@@ -9,7 +9,7 @@ use crate::ffi::{
     GufoApiModelRunner, GufoApiPixels, GufoApiReport, GufoApiRequestLog,
 };
 use crate::host::{Host, Raised, view};
-use crate::reply::Answer;
+use crate::reply::{Answer, Answered};
 use bytes::Bytes;
 use gufo_embed::{Capability, GufoEmbedService, Prompts, Service};
 use gufo_embedding_request::GufoEmbeddingOptions;
@@ -545,7 +545,7 @@ fn embed(service: &GufoEmbedService, run: EmbedFn, inputs_new: NewFn) -> Result<
     let (id, headers) = ("", &HeaderMap::new());
     let (method, path) = ("POST", "/v1/embeddings");
     let call = Call { id, method, path, query: "", headers, body, cancel };
-    answer_call(&host, &call).unwrap()
+    answer_call(&host, &call).unwrap().map(Answered::whole)
 }
 
 type NewFn = extern "C" fn(usize) -> *mut GufoApiInputs;
