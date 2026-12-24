@@ -84,7 +84,7 @@ class RegistryTest(unittest.TestCase):
         low, high = bench.peak_memory_range(document)
         suite = next(s for s in document["suites"] if s["id"] == "memory")
         expected = [r["metrics"]["peak_device_memory_bytes"]["value"] for r in suite["results"]
-                    if r["engine"] == "gufo" and bench.result_platform(document, r) == "Strix Halo"]
+                    if r["engine"] == "gufo" and bench.result_platform(document, r) == bench.default_platform(document)]
         self.assertEqual((low, high), (min(expected), max(expected)))
         unmeasured = json.loads((ROOT / "docs/internal/models/yue2/benchmarks.json").read_text(encoding="utf-8"))
         self.assertIsNone(bench.peak_memory_range(unmeasured))
@@ -1353,6 +1353,7 @@ class ComparisonTest(unittest.TestCase):
 
         config = load_config(ROOT, "qwen3.8-flash-next")
         self.assertIn("single-drafter-mtp-tp2", tables(config))  # bench.json measures MTP
+        config.__dict__["platform"] = "Strix Halo"  # the pair's platform; the card's default is another
         self.assertIn("| 258,048 | — | 1659.22 | — | — | 36.48 | — |", render_table(config, "single-ar-tp2"))
         self.assertIn("| 258,048 | — | 1642.23 | — |", render_table(config, "single-drafter-mtp-tp2"))
         document = bench.load(ROOT / "docs" / "internal" / "models" / "qwen3.8-flash-next" / "benchmarks.json")

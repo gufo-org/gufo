@@ -89,13 +89,14 @@ another location. Images work the same way as for
 
 ## Performance
 
-As of October 18, 2026, on Strix Halo:
+As of December 24, 2026, on Gorgon Halo:
 
 | Workload | Speed |
 | --- | --- |
-| Prefill, AR | 1,801.01 tokens/s |
-| Decode, one user, MTP | up to 116.93 tokens/s |
-| Decode, 8 concurrent users, MTP | 245.81 tokens/s in total |
+| Prefill, AR | 1,610 to 1,742 tokens/s |
+| Decode, one user, DFlash2, new text | 48 to 59 tokens/s |
+| Decode, one user, DFlash2, copied text | up to 176 tokens/s |
+| Decode, 8 concurrent users, DFlash2, new text | 182 tokens/s in total |
 
 As of December 1, 2026, on eight chat prompts with thinking on, DFlash2
 decodes 5% faster than MTP for one greedy user, 11% faster with default
