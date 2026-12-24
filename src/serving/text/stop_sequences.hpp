@@ -10,8 +10,6 @@
 #include <utility>
 #include <vector>
 
-#include "src/formats/json/cpp/json.hpp"
-
 namespace gufo::server {
 
 inline constexpr std::size_t kMaxStopSequences = 64;
@@ -34,14 +32,6 @@ inline void ValidateStopSequences(const std::vector<std::string>& sequences,
       throw std::invalid_argument("stop sequences exceed the total byte limit");
   }
 }
-
-enum class StopSequenceFormat { kOpenAi, kAnthropic };
-
-/// Reads a stop value; the checks are in src/protocol/chat_request. `output`
-/// counts only without an error.
-[[nodiscard]] std::optional<std::string> ParseStopSequences(
-    const json::Value* value, StopSequenceFormat format,
-    std::vector<std::string>* output);
 
 /// Matches raw accepted output, retaining only a possible stop prefix.
 /// The first completed match wins; ties at the same end prefer the longer

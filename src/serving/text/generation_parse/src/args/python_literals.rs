@@ -2,9 +2,13 @@
 //! sometimes write Python's True, False and None where the schema asks for a
 //! JSON boolean or null.
 
+use crate::config::Error;
+
 /// Rewrites those words outside JSON string literals.
-pub fn to_json(value: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(value.len());
+pub fn to_json(value: &[u8]) -> Result<Vec<u8>, Error> {
+    // Every word is as long as its replacement.
+    let mut out = Vec::new();
+    out.try_reserve_exact(value.len())?;
     let mut in_string = false;
     let mut i = 0;
     while i < value.len() {
@@ -37,7 +41,7 @@ pub fn to_json(value: &[u8]) -> Vec<u8> {
         });
         i = word_end;
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -45,9 +49,9 @@ mod tests {
     #[test]
     fn rewrites_words_outside_strings() {
         assert_eq!(
-            super::to_json(b"[True, \"True\", None_x, False]"),
+            super::to_json(b"[True, \"True\", None_x, False]").unwrap(),
             b"[true, \"True\", None_x, false]".to_vec()
         );
-        assert_eq!(super::to_json(b"\"a\\\"None\" None"), b"\"a\\\"None\" null".to_vec());
+        assert_eq!(super::to_json(b"\"a\\\"None\" None").unwrap(), b"\"a\\\"None\" null".to_vec());
     }
 }

@@ -344,6 +344,19 @@ struct GenerationStream::Host {
   std::vector<GufoGenerationRange> ranges;
 };
 
+GenerationParse::GenerationParse(const GenerationSetup& setup)
+    : host_(std::make_unique<GenerationStream::Host>(setup)) {}
+
+GenerationParse::~GenerationParse() = default;
+
+const GufoGenerationConfig& GenerationParse::config() const {
+  return host_->config;
+}
+
+void GenerationParse::Rethrow() const {
+  host_->failure.Rethrow();
+}
+
 GenerationStream::GenerationStream(const GenerationSetup& setup)
     : host_(std::make_unique<Host>(setup)) {
   const auto status = gufo_generation_new(&host_->config, &handle_);

@@ -1,7 +1,7 @@
 // Checks DecodeChatRequest, the C++ caller of the Rust chat request decoder
 // (src/protocol/chat_request), and the three fragment shims openai_chat_test
-// calls (ParseOpenAiResponseControls, ParseAnthropicToolControls,
-// ParseOpenAiResponseMessage). A fake environment serves fixed model names,
+// calls (DecodeResponseControls, DecodeAnthropicToolControls,
+// DecodeResponseItem). A fake environment serves fixed model names,
 // fails chosen image URLs, rejects chosen schemas and logs every model check,
 // image read, schema compile and compatibility check. Each case gives the
 // expected request (the fields that differ from their defaults) or rejection
@@ -29,7 +29,6 @@
 #include <vector>
 
 #include "src/formats/json/cpp/json.hpp"
-#include "src/serving/api/openai_chat.hpp"
 
 namespace {
 
@@ -957,8 +956,8 @@ std::string Fragment(bool anthropic, std::string_view text) {
   ChatRequest chat = Seed();
   const Value body = gufo::json::parse(text);
   const auto rejection =
-      anthropic ? gufo::server::ParseAnthropicToolControls(body, &chat)
-                : gufo::server::ParseOpenAiResponseControls(body, &chat);
+      anthropic ? gufo::server::DecodeAnthropicToolControls(body, &chat)
+                : gufo::server::DecodeResponseControls(body, &chat);
   return (rejection ? Describe(*rejection) + "\n" : std::string("accepted\n")) +
          Describe(chat);
 }
@@ -968,7 +967,7 @@ std::string Item(std::string_view text) {
   message.content = "unchanged";
   gufo::core::ImageReadBudget budget;
   std::string error;
-  const bool accepted = gufo::server::ParseOpenAiResponseMessage(
+  const bool accepted = gufo::server::DecodeResponseItem(
       gufo::json::parse(text), &message, budget, &error);
   return (accepted ? "accepted" : "rejected " + error) + "\n" +
          Describe(message);

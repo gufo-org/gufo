@@ -7,9 +7,11 @@
 
 #include "gufo/audio.h"
 #include "gufo/chat_request.h"
+#include "gufo/chat_response.h"
 #include "gufo/decision.h"
 #include "gufo/embed.h"
 #include "gufo/embedding_request.h"
+#include "gufo/generation_parse.h"
 #include "gufo/http_server.h"
 #include "gufo/image_service.h"
 #include "gufo/media_service.h"
@@ -573,6 +575,12 @@ typedef struct GufoApiCompletion {
   bool cache_prompt;
   bool cache_persist;
   bool cache_capture;
+  /* Only `start_completion` reads the rest. */
+  bool stream;
+  bool return_progress;
+  bool ignore_eos;
+  bool has_logprobs;
+  uint32_t top_logprobs;
 } GufoApiCompletion;
 
 typedef struct GufoApiCompleted {
@@ -609,8 +617,84 @@ typedef struct GufoApiCaller {
 #define GUFO_API_CHAT_COUNT_MESSAGES 2u
 #define GUFO_API_CHAT_RENDER 3u
 
-/* The text model. Each call but `serves_model` calls `ended` once, except
- * `complete`, which calls `completed` instead when it ends OK. */
+/* A request that the text model has admitted, with its result. */
+typedef struct GufoApiGeneration GufoApiGeneration;
+
+/* The API whose chat bodies `start_chat` reads. */
+#define GUFO_API_BODY_CHAT 0u
+#define GUFO_API_BODY_RESPONSES 1u
+#define GUFO_API_BODY_MESSAGES 2u
+
+typedef struct GufoApiToolNamespace {
+  GufoHttpSliceView tool;
+  GufoHttpSliceView name;
+} GufoApiToolNamespace;
+
+/* What the reply needs to know of a started request. Its views and `parse`
+ * stay valid until the generation is released. */
+typedef struct GufoApiStarted {
+  /* Belongs to the caller, who gives it back to `release`. */
+  GufoApiGeneration* generation;
+  GufoHttpSliceView model;
+  bool stream;
+  bool include_usage;
+  bool return_progress;
+  bool cache_persist;
+  bool parallel_tool_calls;
+  bool has_logprobs;
+  uint32_t top_logprobs;
+  /* GUFO_GENERATION_TOOL_CHOICE_* */
+  uint32_t tool_choice;
+  GufoHttpSliceView forced_tool;
+  /* The declared tools as JSON. */
+  const GufoHttpSliceView* tools;
+  size_t tools_len;
+  const GufoApiToolNamespace* namespaces;
+  size_t namespaces_len;
+  /* How the model writes reasoning and tool calls. NULL for a completion. */
+  const GufoGenerationConfig* parse;
+} GufoApiStarted;
+
+typedef struct GufoApiLogprob {
+  GufoHttpSliceView token;
+  double logprob;
+} GufoApiLogprob;
+
+/* The chosen token first, then the alternatives. */
+typedef struct GufoApiTokenLogprobs {
+  const GufoApiLogprob* entries;
+  size_t len;
+} GufoApiTokenLogprobs;
+
+/* What `run` reports while the model writes. False cancels the request. */
+typedef struct GufoApiGenerationEvents {
+  void* call;
+  /* At most once, before the others: the request runs, or waits for long. */
+  bool (*start)(void* call);
+  /* `logprobs` is NULL without them. */
+  bool (*piece)(void* call, GufoHttpSliceView text,
+                const GufoApiTokenLogprobs* logprobs);
+  /* NULL when nobody asked for progress. */
+  bool (*progress)(void* call, size_t total, size_t cached, size_t processed,
+                   int64_t time_ms);
+} GufoApiGenerationEvents;
+
+/* Valid until the generation is released. */
+typedef struct GufoApiGenerated {
+  GufoHttpSliceView text;
+  GufoHttpSliceView stop_sequence;
+  GufoChatFinishReason finish_reason;
+  bool cancelled;
+  const GufoApiTokenLogprobs* logprobs;
+  size_t logprobs_len;
+  const GufoChatMetrics* metrics;
+  GufoHttpSliceView log_details;
+  /* A completion's token counts as JSON. */
+  GufoHttpSliceView usage;
+} GufoApiGenerated;
+
+/* The text model. Each call with an `ended` calls it once, except `complete`,
+ * which calls `completed` instead when it ends OK. */
 typedef struct GufoApiTextRunner {
   /* NULL without a text model: the routes then do not exist. */
   void* context;
@@ -631,6 +715,30 @@ typedef struct GufoApiTextRunner {
                     GufoApiTextEndedFn ended, void* out);
   void (*replace_lora)(void* context, const GufoApiLora* lora, size_t len,
                        GufoApiTextEndedFn ended, void* out);
+  /* Reads a chat body and admits its request. Fills `started` when it ends
+   * OK. */
+  void (*start_chat)(void* context, const GufoApiCaller* caller, uint32_t api,
+                     GufoHttpSliceView body, GufoApiCancel cancel,
+                     GufoApiStarted* started, GufoApiTextEndedFn ended,
+                     void* out);
+  /* Admits a completion. `started` as for `start_chat`; `model` is the
+   * server's own. */
+  void (*start_completion)(void* context, const GufoApiCaller* caller,
+                           const GufoApiCompletion* request,
+                           GufoApiCancel cancel, GufoApiStarted* started,
+                           GufoApiTextEndedFn ended, void* out);
+  /* Runs the request to its end, on one thread at a time. Without `events`
+   * only the result counts. Fills `generated` when it ends OK. */
+  void (*run)(GufoApiGeneration* generation,
+              const GufoApiGenerationEvents* events,
+              GufoApiGenerated* generated, GufoApiTextEndedFn ended, void* out);
+  /* Adds the result of `run` to the server's metrics. */
+  void (*record)(const GufoApiGeneration* generation);
+  /* Says why a callback of `parse` stopped the parser. */
+  void (*parse_failure)(GufoApiGeneration* generation, GufoApiTextEndedFn ended,
+                        void* out);
+  void (*cancel)(GufoApiGeneration* generation);
+  void (*release)(GufoApiGeneration* generation);
 } GufoApiTextRunner;
 
 typedef struct GufoApiHost {
@@ -672,7 +780,8 @@ typedef struct GufoApiHost {
                         GufoHttpSliceView method, GufoHttpSliceView path,
                         GufoHttpSliceView body);
   void (*trace_response)(void* context, GufoHttpSliceView id, int status,
-                         GufoHttpSliceView outcome, GufoHttpSliceView body);
+                         GufoHttpSliceView outcome, bool stream,
+                         GufoHttpSliceView body);
   int (*log_enabled)(void* context, uint32_t level);
   void (*log)(void* context, uint32_t level, GufoHttpSliceView component,
               GufoHttpSliceView message);
@@ -710,8 +819,8 @@ typedef void (*GufoApiAnswerFn)(void* out, const GufoApiAnswer* answer);
 int gufo_api_answer(const GufoApiHost* host, GufoHttpSliceView id,
                     GufoHttpSliceView method, GufoHttpSliceView path,
                     const GufoHttpSliceView* headers, size_t headers_len,
-                    GufoHttpSliceView body, GufoApiCancel cancel,
-                    GufoApiAnswerFn answer,
+                    GufoHttpSliceView body, GufoHttpSliceView client,
+                    GufoApiCancel cancel, GufoApiAnswerFn answer,
                     bool (*write)(void* out, GufoHttpSliceView piece),
                     GufoHttpBytesSink error, void* out);
 

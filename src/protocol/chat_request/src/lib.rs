@@ -1,7 +1,7 @@
 //! Decodes Chat Completions, Responses and Messages request bodies into the
 //! request C++ builds (`ChatRequest`), with the checks, check order, error
 //! messages and image reads of the C++ decoders it replaces
-//! (src/serving/api/openai_chat.cpp and api_routes.cpp at Gufo 0.35). The
+//! (openai_chat.cpp and api_routes.cpp of Gufo 0.35). The
 //! grammar compiler, the runtime's check of the sampling options and the
 //! compatibility check of Responses and Messages stay C++ and run through the
 //! host (`GufoChatHost`); see include/gufo/chat_request.h.
@@ -187,7 +187,6 @@ pub enum Api {
     ResponseControls,
     ResponseItem,
     AnthropicTools,
-    Lora,
 }
 
 impl Api {
@@ -199,7 +198,6 @@ impl Api {
             3 => Self::ResponseControls,
             4 => Self::ResponseItem,
             5 => Self::AnthropicTools,
-            6 => Self::Lora,
             _ => return None,
         })
     }
@@ -229,11 +227,6 @@ pub fn decode(
         Api::ResponseItem => {
             let mut draft = fragment()?;
             responses::decode_item(body, &mut draft, host).map(|()| draft)
-        }
-        Api::Lora => {
-            let mut draft = fragment()?;
-            draft.read_lora(&chat::parse_body(body)?, defaults.lora_count)?;
-            Ok(draft)
         }
         Api::AnthropicTools => {
             let mut draft = fragment()?;

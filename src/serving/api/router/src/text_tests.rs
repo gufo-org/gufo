@@ -12,7 +12,7 @@ use gufo_chat_request::GufoChatSampling;
 use gufo_http_server::GufoHttpSliceView;
 use std::ffi::{c_int, c_void};
 
-fn end(end: u32, text: &[u8]) -> GufoApiTextEnded {
+pub fn end(end: u32, text: &[u8]) -> GufoApiTextEnded {
     GufoApiTextEnded {
         end,
         text: view(text),
@@ -39,11 +39,11 @@ fn end_as_told(text: &[u8], ended: GufoApiTextEndedFn, out: *mut c_void) {
     ended(out, &end(how, text));
 }
 
-extern "C" fn serves(_: *mut c_void, name: GufoHttpSliceView) -> c_int {
+pub extern "C" fn serves(_: *mut c_void, name: GufoHttpSliceView) -> c_int {
     c_int::from(bytes(&name) == b"m")
 }
 
-extern "C" fn check(
+pub extern "C" fn check(
     _: *mut c_void,
     options: *const GufoChatSampling,
     ended: GufoApiTextEndedFn,
@@ -158,6 +158,7 @@ fn host() -> Host {
         chat: Some(chat),
         list_lora: Some(list),
         replace_lora: Some(replace),
+        ..GufoApiTextRunner::NONE
     };
     // SAFETY: the callbacks are static and do not use their context.
     #[allow(unsafe_code)]
@@ -218,8 +219,11 @@ fn a_refused_allocation_raises_in_the_adapter_listing() {
         body: b"",
         cancel,
     };
-    let run = || answer_call(&host, &call).unwrap();
-    assert!(run().unwrap().body.starts_with(br#"[{"id":1,"path":"ppp"#));
+    // The route itself: the table of routes has a fixed size.
+    let run = || crate::text::lora_adapters(&host, &call);
+    assert!(
+        answer_call(&host, &call).unwrap().unwrap().body.starts_with(br#"[{"id":1,"path":"ppp"#)
+    );
     let mut refusals = 0;
     while let (answer, true) = refuse_nth(refusals + 1, run) {
         assert_eq!(answer.unwrap_err().0, b"std::bad_alloc");

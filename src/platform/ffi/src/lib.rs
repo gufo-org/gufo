@@ -42,6 +42,11 @@ pub fn try_box<T>(value: T) -> *mut T {
 pub fn try_lossy(bytes: &[u8]) -> Result<String, TryReserveError> {
     let mut out = String::new();
     out.try_reserve_exact(bytes.len())?;
+    // Text is almost always valid, and this check is much faster.
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        out.push_str(text);
+        return Ok(out);
+    }
     for chunk in bytes.utf8_chunks() {
         let invalid = if chunk.invalid().is_empty() { "" } else { "\u{fffd}" };
         out.try_reserve(chunk.valid().len() + invalid.len())?;

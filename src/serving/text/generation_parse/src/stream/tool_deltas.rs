@@ -6,6 +6,7 @@ use crate::args::Call;
 use crate::args::json_out::arguments_json;
 use crate::config::Error;
 use crate::events::{Event, Sink};
+use crate::text::copy_text;
 use gufo_json::Numbers;
 
 #[derive(Debug)]
@@ -24,14 +25,14 @@ impl ToolDeltas {
     pub fn update(&mut self, calls: &[Call], sink: &mut dyn Sink) -> Result<(), Error> {
         for (index, call) in calls.iter().enumerate() {
             let arguments = match &call.partial_arguments {
-                Some(partial) => partial.clone(),
+                Some(partial) => copy_text(partial)?,
                 None => arguments_json(&call.arguments, Numbers::AsParsed)?,
             };
             let added = index == self.sent.len();
             if added {
                 self.sent.try_reserve(1)?;
                 self.sent.push(Sent {
-                    name: call.name.clone(),
+                    name: copy_text(&call.name)?,
                     arguments: String::new(),
                     complete: false,
                 });

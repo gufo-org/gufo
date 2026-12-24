@@ -15,6 +15,13 @@ pub struct Json {
 }
 
 impl Json {
+    /// Continues the unfinished JSON `start`, with room for `bytes` more.
+    pub fn after(start: &[u8], bytes: usize) -> Self {
+        let mut json = Self::default();
+        json.reserve(start.len() + bytes).put(start);
+        json
+    }
+
     /// Makes room for `bytes` more, which spares growing in steps.
     pub fn reserve(&mut self, bytes: usize) -> &mut Self {
         self.refused |= self.out.try_reserve(bytes).is_err();
@@ -58,6 +65,13 @@ impl Json {
         self.put(b"\"");
         self.put(key.as_bytes());
         self.put(b"\":");
+        self
+    }
+
+    /// `key` for a name that needs escapes.
+    pub fn text_key(&mut self, key: &[u8]) -> &mut Self {
+        self.string(key);
+        self.put(b":");
         self
     }
 
@@ -206,6 +220,11 @@ impl Json {
         self.separate();
         self.put(b"{");
         self
+    }
+
+    /// Opens an object that nothing separates from the text before it.
+    pub fn open_first(&mut self) {
+        self.put(b"{");
     }
 
     pub fn close(&mut self) {

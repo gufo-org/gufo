@@ -4,11 +4,9 @@
 // status line, header order, bodies, event framing, refused requests, log
 // lines and trace records. The golden was recorded from the C++ handlers.
 // `--record` prints a new one.
-#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -20,9 +18,7 @@
 #include <limits>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <optional>
-#include <regex>
 #include <span>
 #include <sstream>
 #include <stdexcept>
@@ -41,6 +37,7 @@
 #include "src/serving/vision/image_service/cpp/image_service.hpp"
 #include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
 #include "tests/serving/api/http_replies_models.hpp"
+#include "tests/serving/api/http_replies_server.hpp"
 #include "tests/serving/api/http_server_test_helpers.hpp"
 
 namespace {
@@ -50,147 +47,6 @@ using namespace gufo::http_replies;
 namespace ext = gufo::ext;
 namespace fs = std::filesystem;
 namespace server = gufo::server;
-
-void Section(std::string_view name) {
-  transcript << "=== " << name << " ===\n";
-}
-
-std::string Replace(std::string text, const char* pattern,
-                    const char* replacement) {
-  return std::regex_replace(text, std::regex(pattern), replacement);
-}
-
-/// Control and non-ASCII bytes as \xNN; a line feed also breaks the line.
-std::string Visible(std::string_view bytes) {
-  static constexpr char kHex[] = "0123456789abcdef";
-  std::string out;
-  for (const char c : bytes) {
-    const auto byte = static_cast<unsigned char>(c);
-    if (c == '\n') {
-      out += "\\n\n";
-    } else if (c == '\r') {
-      out += "\\r";
-    } else if (byte < 0x20 || byte >= 0x7f) {
-      out += "\\x";
-      out += kHex[byte >> 4U];
-      out += kHex[byte & 15U];
-    } else {
-      out += c;
-    }
-  }
-  if (!out.empty() && !out.ends_with('\n'))
-    out += '\n';
-  return out;
-}
-
-/// Without the values that depend on the clock or a random generator.
-std::string Stable(std::string text) {
-  text = Replace(std::move(text), "\r\n([Dd])ate: [^\r]*", "\r\n$1ate: <date>");
-  text = Replace(
-      std::move(text),
-      R"re((created|created_at|completed_at|expires_at)(\\?"):[0-9]{9,}(\.[0-9]+)?)re",
-      "$1$2:<time>");
-  text = Replace(std::move(text), ";dur=[0-9.e-]+", ";dur=<time>");
-  text = Replace(std::move(text),
-                 "(chatcmpl-|cmpl-|resp_|msg_|call_|rs_|fc_)[a-z0-9]{12,20}\\b",
-                 "$1<id>");
-  return text;
-}
-
-/// Everything the server sends until it closes; a reset is part of the reply.
-std::string Exchange(int port, std::string_view request,
-                     bool half_close = false) {
-  const net::Socket fd = ConnectTo("127.0.0.1", port);
-  (void)net::SendNoSignal(fd, request.data(), request.size());
-  if (half_close)
-    net::ShutdownSocket(fd, net::ShutdownHow::kWrite);
-  std::string response;
-  std::array<char, 4096> buffer{};
-  for (;;) {
-    const auto count = net::Receive(fd, buffer.data(), buffer.size());
-    if (count < 0)
-      response += "<reset>";
-    if (count <= 0)
-      break;
-    response.append(buffer.data(), static_cast<std::size_t>(count));
-  }
-  net::CloseSocket(fd);
-  return response;
-}
-
-struct Served {
-  explicit Served(std::unique_ptr<HttpServer> selected)
-      : server(std::move(selected)) {
-    std::string error;
-    if (!server->start(&error))
-      throw std::runtime_error(error);
-    worker = std::jthread([this] { server->run(false); });
-  }
-  ~Served() {
-    server->stop();
-    worker.join();
-  }
-  Served(const Served&) = delete;
-  Served& operator=(const Served&) = delete;
-
-  std::string Raw(std::string_view request, bool half_close = false) const {
-    return Exchange(server->port(), request, half_close);
-  }
-
-  void Ask(std::string_view name, std::string_view request,
-           bool half_close = false) const {
-    transcript << "--- " << name << '\n'
-               << Visible(Stable(Raw(request, half_close)));
-  }
-  /// Records only whether the reply to a request that fails while it streams
-  /// is cut. Whether its header leaves before that varies from run to run.
-  void Cut(std::string_view name, std::string_view target,
-           std::string_view body, std::string_view headers = {}) const {
-    const std::string reply =
-        Raw("POST " + std::string(target) + " HTTP/1.1\r\nHost: test\r\n" +
-            std::string(headers) + "Content-Length: " +
-            std::to_string(body.size()) + "\r\n\r\n" + std::string(body));
-    transcript << "--- " << name << '\n'
-               << (reply.ends_with("\r\n0\r\n\r\n") ? "complete" : "cut")
-               << '\n';
-  }
-  void Get(std::string_view target, std::string_view headers = {}) const {
-    Ask("GET " + std::string(target), "GET " + std::string(target) +
-                                          " HTTP/1.1\r\nHost: test\r\n" +
-                                          std::string(headers) + "\r\n");
-  }
-  void Post(
-      std::string_view name, std::string_view target, std::string_view body,
-      std::string_view headers = "Content-Type: application/json\r\n") const {
-    Ask(std::string(name) + ": POST " + std::string(target),
-        "POST " + std::string(target) + " HTTP/1.1\r\nHost: test\r\n" +
-            std::string(headers) + "Content-Length: " +
-            std::to_string(body.size()) + "\r\n\r\n" + std::string(body));
-  }
-
-  std::unique_ptr<HttpServer> server;
-  std::jthread worker;
-};
-
-struct Services {
-  std::shared_ptr<server::TextGenerationBackend> text;
-  std::shared_ptr<server::VideoJobService> video;
-  std::shared_ptr<server::TtsService> tts;
-  std::shared_ptr<server::AsrService> asr;
-  std::shared_ptr<server::ImageService> image;
-  std::shared_ptr<server::EmbeddingService> embedding;
-  std::shared_ptr<server::DecisionService> decision;
-  std::shared_ptr<server::RerankService> rerank;
-  std::shared_ptr<server::MediaService> media;
-};
-
-std::unique_ptr<HttpServer> Make(const Services& services,
-                                 server::HttpServerOptions options = {}) {
-  return std::make_unique<HttpServer>(
-      "127.0.0.1", 0, services.text, services.video, services.tts, services.asr,
-      std::move(options), services.image, services.embedding, services.decision,
-      services.rerank, services.media);
-}
 
 // ---- One fake service of each kind ----
 
@@ -2453,43 +2309,8 @@ void Connections() {
 
 // ---- Log lines and trace records ----
 
-/// The lines grouped by request. A client may have its reply, and send the
-/// next request, before the server logs that the first one completed.
-std::string ByRequest(const std::string& text) {
-  static const std::regex id(R"re(request"?[=:]"?r([0-9]+))re");
-  std::vector<std::pair<int, std::string>> lines;
-  std::istringstream input(text);
-  for (std::string line; std::getline(input, line);) {
-    std::smatch match;
-    const bool found = std::regex_search(line, match, id);
-    lines.emplace_back(found ? std::stoi(match[1]) : 0, line + '\n');
-  }
-  std::ranges::stable_sort(lines, {}, &std::pair<int, std::string>::first);
-  std::string out;
-  for (const auto& [unused, line] : lines)
-    out += line;
-  return out;
-}
-
 void LogsAndTrace(const fs::path& base) {
   Section("logs");
-  const auto stable = [](std::string text) {
-    text = Replace(std::move(text),
-                   "(^|\n)[^\n]*?(TRACE|DEBUG|INFO|WARN|ERROR)", "$1$2");
-    text =
-        Replace(std::move(text),
-                "(duration_ms|synthesis_ms|monotonic_us)=[0-9.]+", "$1=<time>");
-    text =
-        Replace(std::move(text), "127\\.0\\.0\\.1:[0-9]+", "127.0.0.1:<port>");
-    text =
-        Replace(std::move(text), "\"(ts|time|timestamp)\":(\"[^\"]*\"|[0-9.]+)",
-                "\"$1\":<time>");
-    // The memory figures end a line of a completed request.
-    text = Replace(std::move(text),
-                   " (rss|mem|memory|ram|vram|gtt|host|gpu)[a-z_]*=[^\n]*",
-                   " <memory>");
-    return Stable(std::move(text));
-  };
   const auto requests = [](const Served& served) {
     const std::string body = R"({"messages":[{"role":"user","content":"hi"}])";
     const auto post = [&](std::string_view path, std::string_view text) {
@@ -2513,22 +2334,12 @@ void LogsAndTrace(const fs::path& base) {
     post("/v1/messages", body + R"(,"max_tokens":4,"stream":true})");
     post("/v1/responses", R"({"input":"hi"})");
   };
-  const auto capture = [&](LogLevel level, const std::function<void()>& run) {
-    const LogLevel previous = Logger::Level();
-    Logger::SetLevel(level);
-    std::ostringstream output;
-    auto* sink = std::clog.rdbuf(output.rdbuf());
-    run();
-    std::clog.rdbuf(sink);
-    Logger::SetLevel(previous);
-    return output.str();
-  };
   server::HttpServerOptions options;
   options.max_request_body_bytes = 4096;
   const fs::path trace = base / "trace.jsonl";
   for (const auto level : {LogLevel::kDebug, LogLevel::kInfo}) {
     transcript << "--- level " << LogLevelName(level) << '\n';
-    transcript << Visible(ByRequest(stable(capture(level, [&] {
+    transcript << Visible(ByRequest(StableLog(Capture(level, [&] {
       const auto backend = std::make_shared<FakeBackend>();
       const Served served(Make({.text = backend}, options));
       requests(served);
@@ -2539,7 +2350,7 @@ void LogsAndTrace(const fs::path& base) {
     }))));
   }
   transcript << "--- rerank: wrong methods, then a client that leaves\n";
-  transcript << Visible(ByRequest(stable(capture(LogLevel::kInfo, [&] {
+  transcript << Visible(ByRequest(StableLog(Capture(LogLevel::kInfo, [&] {
     std::atomic<bool> started{false};
     std::atomic<bool> left{false};
     const Served served(Make({.rerank = PatientRerank(started, left)}));
@@ -2560,7 +2371,7 @@ void LogsAndTrace(const fs::path& base) {
   for (const std::string stream : {"false", "true"}) {
     transcript << "--- transcription: a client that leaves, stream=" << stream
                << '\n';
-    transcript << Visible(ByRequest(stable(capture(LogLevel::kInfo, [&] {
+    transcript << Visible(ByRequest(StableLog(Capture(LogLevel::kInfo, [&] {
       std::atomic<bool> started{false};
       std::atomic<bool> left{false};
       const Served served(Make({.asr = PatientAsr(started, left)}));
@@ -2599,7 +2410,7 @@ void LogsAndTrace(const fs::path& base) {
     }
   };
   transcript << "--- text routes that fail\n";
-  transcript << Visible(ByRequest(stable(capture(LogLevel::kInfo, [&] {
+  transcript << Visible(ByRequest(StableLog(Capture(LogLevel::kInfo, [&] {
     const auto backend = std::make_shared<PlainBackend>();
     const Served served(Make({.text = backend}));
     fail(served, *backend);
@@ -2619,11 +2430,11 @@ void LogsAndTrace(const fs::path& base) {
     net::CloseSocket(fd);
     backend->finished.acquire();
   };
-  transcript << Visible(ByRequest(stable(capture(LogLevel::kInfo, leave))));
+  transcript << Visible(ByRequest(StableLog(Capture(LogLevel::kInfo, leave))));
   transcript << "--- trace\n";
   if (const auto error = server::Trace::Open(trace.string()))
     throw std::runtime_error(*error);
-  (void)capture(LogLevel::kInfo, [&] {
+  (void)Capture(LogLevel::kInfo, [&] {
     const auto backend = std::make_shared<FakeBackend>();
     const Served served(Make({.text = backend}, options));
     requests(served);
@@ -2632,7 +2443,7 @@ void LogsAndTrace(const fs::path& base) {
       requests(served);
     }
   });
-  (void)capture(LogLevel::kInfo, [&] {
+  (void)Capture(LogLevel::kInfo, [&] {
     const auto backend = std::make_shared<PlainBackend>();
     const Served served(Make({.text = backend}));
     fail(served, *backend);
@@ -2642,55 +2453,7 @@ void LogsAndTrace(const fs::path& base) {
   std::ifstream recorded(trace, std::ios::binary);
   std::ostringstream content;
   content << recorded.rdbuf();
-  transcript << Visible(ByRequest(stable(content.str())));
-}
-
-std::map<std::string, std::string> Sections(std::istream& golden) {
-  std::map<std::string, std::string> sections;
-  std::string* current = nullptr;
-  for (std::string line; std::getline(golden, line);) {
-    if (line.ends_with('\r'))
-      line.pop_back();
-    if (line.starts_with("=== "))
-      current = &sections[line];
-    else if (current != nullptr)
-      *current += line + '\n';
-  }
-  return sections;
-}
-
-int Compare(std::istream& golden) {
-  auto expected = Sections(golden);
-  std::istringstream recorded(transcript.str());
-  int failures = 0;
-  for (const auto& [name, actual] : Sections(recorded)) {
-    std::istringstream want_lines(expected[name]);
-    std::istringstream got_lines(actual);
-    expected.erase(name);
-    std::string request;
-    for (int number = 1;; ++number) {
-      std::string want;
-      std::string got;
-      const bool more_want = static_cast<bool>(std::getline(want_lines, want));
-      const bool more_got = static_cast<bool>(std::getline(got_lines, got));
-      if (!more_want && !more_got)
-        break;
-      if (want.starts_with("--- "))
-        request = want;
-      if (more_want != more_got || want != got) {
-        std::cerr << name << ' ' << request << " differs at line " << number
-                  << "\n  expected: " << (more_want ? want : "<end>")
-                  << "\n  actual:   " << (more_got ? got : "<end>") << '\n';
-        ++failures;
-        break;
-      }
-    }
-  }
-  for (const auto& [name, unused] : expected) {
-    std::cerr << name << " was not recorded\n";
-    ++failures;
-  }
-  return failures;
+  transcript << Visible(ByRequest(StableLog(content.str())));
 }
 
 }  // namespace

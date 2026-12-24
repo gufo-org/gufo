@@ -22,12 +22,13 @@ use gufo_ffi::{guard, guard_or, input};
 use http::{HeaderName, HeaderValue};
 
 pub use application::{Application, BoxError, Exchange, HandlerRequest, Reply, ReplyFuture};
-pub use bridge::{GufoHttpCancel, GufoHttpResponder, GufoHttpStream, ResponseBody};
+pub use bridge::{
+    GufoHttpCancel, GufoHttpResponder, GufoHttpStream, HeartbeatCallback, ResponseBody,
+};
 pub use listener::GufoHttpServer;
 pub use loading::GufoLoadingResponder;
 pub use websocket::GufoWsSession;
 
-use bridge::HeartbeatCallback;
 use connection::ConnectionOptions;
 use websocket::WsHandlerCallback;
 

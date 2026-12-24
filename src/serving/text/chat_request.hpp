@@ -71,9 +71,6 @@ std::optional<HttpResponse> DecodeChatRequest(
     ChatApi api, std::string_view body,
     const ChatDecodeEnvironment& environment, DecodedChatRequest* output);
 
-std::optional<HttpResponse> DecodeLora(std::string_view body, std::size_t count,
-                                       std::vector<ext::TextLoraScale>* output);
-
 /// The Responses controls of `body` applied to `chat`, which keeps its value
 /// on a rejection (ParseOpenAiResponseControls).
 std::optional<HttpResponse> DecodeResponseControls(const json::Value& body,
@@ -87,7 +84,7 @@ bool DecodeResponseItem(const json::Value& item,
                         tokenization::ChatMessage* message,
                         core::ImageReadBudget& budget, std::string* error);
 
-/// The rejection body Error (openai_chat.cpp) and Err (api_routes.cpp) share.
+/// The body of a rejected request.
 HttpResponse ChatRejection(int status, std::string message,
                            std::string_view code);
 

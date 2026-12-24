@@ -14,10 +14,12 @@ bytes = { version = "=1.10.1", default-features = false, features = ["std"] }
 gufo-audio = { path = "../../audio" }
 gufo-base64 = { path = "../../../formats/base64" }
 gufo-chat-request = { path = "../../../protocol/chat_request" }
+gufo-chat-response = { path = "../../../protocol/chat_response" }
 gufo-decision = { path = "../../decision" }
 gufo-embed = { path = "../../embed" }
 gufo-embedding-request = { path = "../../../protocol/embedding_request" }
 gufo-ffi = { path = "../../../platform/ffi" }
+gufo-generation-parse = { path = "../../text/generation_parse" }
 gufo-http = { path = "../../../protocol/http" }
 gufo-http-server = { path = "../../../protocol/http_server" }
 gufo-image-request = { path = "../../../protocol/image_request" }

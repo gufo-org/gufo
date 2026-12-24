@@ -13,8 +13,10 @@
 // can stop, lie or vanish at any point. Transcripts never show a token.
 
 #include <gufo/tp_wire.h>
+#include <netinet/in.h>
 #include <signal.h>
 #include <spawn.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -159,6 +161,23 @@ net::Socket Bind(TpLinkOptions* options) {
   }
   options->port = net::LocalPort(listener);
   return listener;
+}
+
+std::uint16_t FreePorts(int count);
+
+/// Holds a port on which nobody listens. The sections run side by side, so
+/// another one could be given a port that was only closed.
+net::Socket BindWithoutListening(TpLinkOptions* options) {
+  const auto socket = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  if (socket < 0 || ::bind(socket, reinterpret_cast<const sockaddr*>(&address),
+                           sizeof(address)) != 0) {
+    Broken("bind without listening: " + std::string(std::strerror(errno)));
+  }
+  options->port = net::LocalPort(socket);
+  return socket;
 }
 
 // ---- Raw ranks ----
@@ -559,6 +578,7 @@ void OptionChecks() {
   (void)TpBind(options, &error);
   Say("a port in use: " + error);
   net::CloseSocket(taken);
+  const auto silent = BindWithoutListening(&options);
   options.pair_timeout = milliseconds(250);
   const auto started = Clock::now();
   Say("nobody listens: " +
@@ -566,6 +586,7 @@ void OptionChecks() {
   if (Clock::now() - started < milliseconds(250)) {
     Say("rank 1 gave up early");
   }
+  net::CloseSocket(silent);
   options.bind_address = "127.0.0.1";
   options.port = 0;
   Say("nobody connects: " +
@@ -858,7 +879,7 @@ void Rank1Pairing() {
       quick);
   // Rank 0 starts after rank 1.
   auto options = Options();
-  net::CloseSocket(Bind(&options));
+  options.port = FreePorts(1);
   std::string error1, error0;
   auto connecting = std::async(std::launch::async, [&] {
     return TpControlChannel::Connect(options, &error1);
@@ -2200,6 +2221,8 @@ void Processes() {
       std::string why;
       const bool ok = control->SendCommand(large, &why);
       Say("  control send: " + Outcome(ok, why));
+      // Its reader must see the shutdown before the kill resets the stream.
+      control_wait.wait();
       child.Signal(SIGKILL);
     }
     Say("  control: " + control_wait.get());

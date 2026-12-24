@@ -5,7 +5,9 @@
 
 #include <cstddef>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include "src/formats/json/cpp/json.hpp"
 #include "src/serving/api/api_routes.hpp"
@@ -27,6 +29,17 @@ std::optional<HttpResponse> DecodeServerChat(ChatApi api, std::string_view body,
                                              std::size_t image_budget_bytes,
                                              TextGenerationBackend& backend,
                                              DecodedChatRequest* decoded);
+
+/// A completion's options as the backend takes them.
+struct CompletionOptions {
+  std::size_t max_tokens{0};
+  sampling::SamplingConfig sampling;
+  std::vector<std::string> stops;
+  std::vector<ext::TextLoraScale> lora;
+};
+/// Throws when the sampling options do not fit the server's defaults.
+CompletionOptions ReadCompletion(TextGenerationBackend& backend,
+                                 const GufoApiCompletion& request);
 
 /// Token counts and speeds of a completion, as `usage` reports them.
 json::Value UsageJson(const TextGenerationBackend::Result& result);

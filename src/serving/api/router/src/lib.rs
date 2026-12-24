@@ -6,15 +6,19 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 mod app;
+mod chat;
+mod completions;
 mod decision;
 mod embeddings;
 mod ffi;
 mod form;
+mod generation;
 mod health;
 mod host;
 mod images;
 mod json;
 mod llama;
+mod logprobs;
 mod media;
 mod media_request;
 mod media_runner;
@@ -31,10 +35,13 @@ mod stod;
 mod text;
 mod text_model;
 mod transcription;
+mod utf8;
 mod wire;
 
 pub use ffi::*;
 
+#[cfg(test)]
+mod generation_tests;
 #[cfg(test)]
 mod media_tests;
 #[cfg(test)]

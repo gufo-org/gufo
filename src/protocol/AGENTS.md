@@ -12,8 +12,8 @@ plain values behind a small C ABI; serving code sees C++ values, never JSON.
 | `*_request/`, `chat_response/` | Request parsers and the chat response writer for chat, embeddings, images, video and speech |
 
 Most crates have no C++ facade: serving calls their C ABI and builds its own
-types (`serving/text/chat_request.*` over `chat_request`, `serving/api/openai_chat.cpp`
-over `chat_response`). `websocket/cpp/` wraps a session and the handshake key;
+types (`serving/text/chat_request.*` over `chat_request`). The Rust routes in
+`serving/api/router/` use `chat_response` directly. `websocket/cpp/` wraps a session and the handshake key;
 the HTTP upgrade itself is `serving/api/websocket_upgrade.*`. `speech_stream/` and
 `realtime_voice/` have no C ABI: the Rust sessions in `serving/audio/src/` use them
 directly.

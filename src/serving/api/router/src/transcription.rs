@@ -592,7 +592,7 @@ fn transcribe<'a>(transcriber: Transcriber<'a>, call: &'a Call<'a>) -> Checked<A
         return whole(transcriber, &mut clip, &options, call, decode_ms);
     }
     let run =
-        move |write: &mut Write<'_>| run_stream(transcriber, &mut clip, &options, call, write);
+        move |write: &mut Write<'_>| Ok(run_stream(transcriber, &mut clip, &options, call, write)?);
     Ok(Answered {
         headers: vec![
             ("Content-Type", b"text/event-stream".to_vec()),
@@ -601,7 +601,7 @@ fn transcribe<'a>(transcriber: Transcriber<'a>, call: &'a Call<'a>) -> Checked<A
             ("X-Gufo-Schema", SCHEMA.to_vec()),
             ("X-Gufo-ASR-Backend", transcriber.backend().to_vec()),
         ],
-        stream: Some(Stream { events: true, run: Box::new(run) }),
+        stream: Some(Stream { events: true, defer: false, run: Box::new(run) }),
         ..Answer::ok(Vec::new())
     })
 }

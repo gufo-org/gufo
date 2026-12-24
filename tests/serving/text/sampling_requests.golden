@@ -1578,51 +1578,24 @@ default logprobs 21:
   [responses,messages,completion] 400 invalid_request: request field 'logprobs' is not supported on this endpoint
 === called from C++ ===
 null => ok
-null chat => ok
-null raw => ok
 [] => ok
-[] chat => ok
-[] raw => ok
 [1] => ok
-[1] chat => ok
-[1] raw => ok
 "x" => ok
-"x" chat => ok
-"x" raw => ok
 1 => ok
-1 chat => ok
-1 raw => ok
 {} => ok
-{} chat => ok
-{} raw => ok
 temperature nan => invalid_temperature: 'temperature' must be a finite number
 top_k nan => invalid_top_k: 'top_k' must be an integer between 0 and 2147483647
 seed nan => invalid_seed: 'seed' must be an integer between -1 and 9007199254740991
 mirostat nan => invalid_sampling: 'mirostat' must be a finite number
 dry_allowed_length nan => invalid_sampling: 'dry_allowed_length' must be a finite number
-nan raw => invalid_logprobs: 'logprobs' must be an integer between 0 and 20
 temperature inf => invalid_temperature: 'temperature' must be a finite number
 top_k inf => invalid_top_k: 'top_k' must be an integer between 0 and 2147483647
 seed inf => invalid_seed: 'seed' must be an integer between -1 and 9007199254740991
 mirostat inf => invalid_sampling: 'mirostat' must be a finite number
 dry_allowed_length inf => invalid_sampling: 'dry_allowed_length' must be a finite number
-inf raw => invalid_logprobs: 'logprobs' must be an integer between 0 and 20
 temperature -inf => invalid_temperature: 'temperature' must be a finite number
 top_k -inf => invalid_top_k: 'top_k' must be an integer between 0 and 2147483647
 seed -inf => invalid_seed: 'seed' must be an integer between -1 and 9007199254740991
 mirostat -inf => invalid_sampling: 'mirostat' must be a finite number
 dry_allowed_length -inf => invalid_sampling: 'dry_allowed_length' must be a finite number
--inf raw => invalid_logprobs: 'logprobs' must be an integer between 0 and 20
 no output => invalid_sampling: sampling output must not be null
-stop null => ok
-stop "a" => ok stop=<a>
-stop ["a","b"] => ok stop=<a>,<b>
-stop ["a",1] => stop sequences must be strings
-stop ["a",""] => stop sequences must contain 1 to 4096 UTF-8 bytes
-stop absent => ok
-stop null => 'stop_sequences' must be an array of strings
-stop "a" => 'stop_sequences' must be an array of strings
-stop ["a","b"] => ok stop=<a>,<b>
-stop ["a",1] => stop sequences must be strings
-stop ["a",""] => stop sequences must contain 1 to 4096 UTF-8 bytes
-stop absent => ok

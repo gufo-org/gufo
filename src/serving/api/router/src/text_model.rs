@@ -117,7 +117,7 @@ extern "C" fn on_end<T, V>(out: *mut c_void, ended: *const GufoApiTextEnded) {
 }
 
 /// A runner that did not say how its call ended.
-fn silent() -> Stop {
+pub fn silent() -> Stop {
     Stop::Threw(Raised(b"the text model did not answer".to_vec()))
 }
 
@@ -134,7 +134,7 @@ pub struct Caller<'a> {
 }
 
 impl Caller<'_> {
-    fn views(self) -> GufoApiCaller {
+    pub fn views(self) -> GufoApiCaller {
         GufoApiCaller { request_id: view(self.id.as_bytes()), client: view(self.client.as_bytes()) }
     }
 }
@@ -150,6 +150,15 @@ impl<'a> TextModel<'a> {
     /// concurrent calls from any thread.
     pub unsafe fn new(runner: &'a GufoApiTextRunner) -> Option<Self> {
         (!runner.context.is_null()).then_some(Self { runner })
+    }
+
+    pub fn runner(self) -> &'a GufoApiTextRunner {
+        self.runner
+    }
+
+    /// Runs a call that ends without a value.
+    pub fn ended(call: impl FnOnce(GufoApiTextEndedFn, *mut c_void)) -> Result<(), Stop> {
+        Self::run(&mut no_value::<()>, &mut |_| Ok(()), call)
     }
 
     pub fn lora_count(self) -> usize {
@@ -183,19 +192,16 @@ impl<'a> TextModel<'a> {
         })
     }
 
-    /// `read` makes the answer while the result's views are valid.
-    pub fn complete<T>(
-        self,
-        caller: Caller<'_>,
+    /// Lends `request` to `call` as the C interface names it.
+    pub fn lend<T>(
         request: &Completion,
-        cancel: GufoApiCancel,
-        read: impl FnOnce(&GufoApiCompleted) -> Result<T, Raised>,
+        call: impl FnOnce(&GufoApiCompletion) -> Result<T, Stop>,
     ) -> Result<T, Stop> {
-        let call = self.runner.complete.ok_or_else(silent)?;
         // At most four, so not sized by the request.
         let stops: Vec<_> = request.stops.iter().map(|stop| view(stop.as_bytes())).collect();
         let lora = adapters(&request.lora)?;
-        let completion = GufoApiCompletion {
+        let streaming = &request.streaming;
+        call(&GufoApiCompletion {
             prompt: view(request.prompt.as_bytes()),
             max_tokens: request.max_tokens.unwrap_or(0),
             sampling: &raw const request.sampling,
@@ -206,36 +212,54 @@ impl<'a> TextModel<'a> {
             cache_prompt: request.cache_prompt,
             cache_persist: request.cache_persist,
             cache_capture: request.cache_capture,
-        };
-        let caller = caller.views();
-        let (mut read, mut answer) = (Some(read), None);
-        let stopped = Self::run(
-            &mut |completed: &GufoApiCompleted| {
-                answer = read.take().map(|read| read(completed));
-            },
-            &mut |_| Ok(()),
-            |ended, out| {
-                let completed = on_value::<(), GufoApiCompleted>;
-                // SAFETY: as for `serves`; the request and what it names
-                // outlive the call.
-                unsafe {
-                    call(
-                        self.runner.context,
-                        &raw const caller,
-                        &raw const completion,
-                        cancel,
-                        completed,
-                        ended,
-                        out,
-                    );
-                }
-            },
-        );
-        match (answer, stopped) {
-            (Some(answer), _) => answer.map_err(Stop::Threw),
-            (None, Err(stop)) => Err(stop),
-            (None, Ok(())) => Err(silent()),
-        }
+            stream: streaming.stream,
+            return_progress: streaming.return_progress,
+            ignore_eos: streaming.ignore_eos,
+            has_logprobs: streaming.logprobs.is_some(),
+            top_logprobs: streaming.logprobs.unwrap_or(0),
+        })
+    }
+
+    /// `read` makes the answer while the result's views are valid.
+    pub fn complete<T>(
+        self,
+        caller: Caller<'_>,
+        request: &Completion,
+        cancel: GufoApiCancel,
+        read: impl FnOnce(&GufoApiCompleted) -> Result<T, Raised>,
+    ) -> Result<T, Stop> {
+        let call = self.runner.complete.ok_or_else(silent)?;
+        Self::lend(request, |completion| {
+            let caller = caller.views();
+            let (mut read, mut answer) = (Some(read), None);
+            let stopped = Self::run(
+                &mut |completed: &GufoApiCompleted| {
+                    answer = read.take().map(|read| read(completed));
+                },
+                &mut |_| Ok(()),
+                |ended, out| {
+                    let completed = on_value::<(), GufoApiCompleted>;
+                    // SAFETY: as for `serves`; the request and what it names
+                    // outlive the call.
+                    unsafe {
+                        call(
+                            self.runner.context,
+                            &raw const caller,
+                            std::ptr::from_ref(completion),
+                            cancel,
+                            completed,
+                            ended,
+                            out,
+                        );
+                    }
+                },
+            );
+            match (answer, stopped) {
+                (Some(answer), _) => answer.map_err(Stop::Threw),
+                (None, Err(stop)) => Err(stop),
+                (None, Ok(())) => Err(silent()),
+            }
+        })
     }
 
     /// `read` gets the text's tokens.

@@ -10,13 +10,44 @@ use std::fs::File;
 pub type Write<'w> = dyn FnMut(&[u8]) -> bool + Send + 'w;
 
 /// Makes a body and sends it piece by piece.
-pub type Run<'a> = dyn FnOnce(&mut Write<'_>) -> Result<Ended, Raised> + 'a;
+pub type Run<'a> = dyn FnOnce(&mut Write<'_>) -> Result<Ended, Broken> + 'a;
+
+/// Why a streamed body was never finished.
+pub enum Broken {
+    Raised(Raised),
+    /// Nothing was sent yet: this goes out in the stream's place.
+    Instead(Box<Answer>),
+}
+
+impl From<Raised> for Broken {
+    fn from(raised: Raised) -> Self {
+        Self::Raised(raised)
+    }
+}
 
 /// A body made while it is sent.
 pub struct Stream<'a> {
     /// Server-sent events, kept alive with pings.
     pub events: bool,
+    /// Sends the headers with the first piece, so that `run` can still fail
+    /// with an answer of its own.
+    pub defer: bool,
     pub run: Box<Run<'a>>,
+}
+
+impl<'a> Stream<'a> {
+    /// Its answer as server-sent events.
+    pub fn answer(self) -> Answered<'a> {
+        Answered {
+            headers: vec![
+                ("Content-Type", b"text/event-stream".to_vec()),
+                ("Cache-Control", b"no-cache".to_vec()),
+                ("X-Accel-Buffering", b"no".to_vec()),
+            ],
+            stream: Some(self),
+            ..Answer::ok(Vec::new())
+        }
+    }
 }
 
 impl Debug for Stream<'_> {
