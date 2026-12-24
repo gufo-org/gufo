@@ -57,6 +57,25 @@
       "rocmVersion": "10.1.0",
       "schemaVersion": "1.0.0",
       "platform": "Strix Halo"
+    },
+    "914f7efccd1edfece16bc6745195677d233044db1514a6baa3c44184798dba37": {
+      "cppStandard": "C++20",
+      "cpuArchitecture": "x86_64",
+      "cpuLogicalCores": 32,
+      "cpuModel": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+      "cpuPhysicalCores": 16,
+      "cxxCompiler": "GCC 16.2.0",
+      "gpuArchitecture": "gfx1151",
+      "gpuComputeUnits": 40,
+      "gpuDriver": "amdgpu",
+      "gpuName": "AMD Radeon 8060S Graphics",
+      "gpuPciId": "1002:1586",
+      "kernelRelease": "7.3.8",
+      "memoryTotalBytes": 134304423936,
+      "memoryType": "LPDDR5X (Unified)",
+      "rocmVersion": "10.1.0",
+      "schemaVersion": "1.0.0",
+      "platform": "Strix Halo"
     }
   },
   "engines": {
@@ -874,6 +893,110 @@
         "file cache reset before each launch with the supplied --drop-caches command",
         "readiness = HTTP 200 on /ready"
       ]
+    },
+    "llama.cpp-2026-12-19-630552ef9-single-ar": {
+      "engine": "llama.cpp",
+      "version": "b2404-630552ef9",
+      "date": "2026-12-19",
+      "host": "914f7efccd1edfece16bc6745195677d233044db1514a6baa3c44184798dba37",
+      "command": [
+        "llama-server",
+        "-m",
+        "NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf",
+        "-c",
+        "133760",
+        "-np",
+        "1",
+        "--port",
+        "60363",
+        "--host",
+        "127.0.0.1",
+        "--alias",
+        "bench",
+        "-ngl",
+        "999",
+        "-fa",
+        "on",
+        "--cache-reuse",
+        "0",
+        "--jinja",
+        "--reasoning",
+        "off",
+        "--cache-ram",
+        "0"
+      ],
+      "notes": [
+        "llama.cpp: llama-server version: 1.2.0-dev (build 2404, commit 630552ef9)",
+        "pp2048/tg128; depth is a cached conversation prefix of synthetic text, one text cut at every depth (8-token reply); measured turn task is recorded per row; tolerance max(32, 0.500%) on cache_n and prompt_n; actual counts per sample in rows",
+        "synthetic text: 1.172 tokens/word, template overhead 15 tokens",
+        "warm-up: 1 discarded request(s) of the timed shape at each depth before its 1 timed repetition(s)",
+        "measured with the model-bench driver at 33cd6ed5, whose AR workload, warm-up and timing are the ones of the Gufo runs of 2026-12-24; platform power profile not recorded"
+      ]
+    },
+    "llama.cpp-2026-12-19-630552ef9-multi-ar-ar": {
+      "engine": "llama.cpp",
+      "version": "b2404-630552ef9",
+      "date": "2026-12-19",
+      "host": "914f7efccd1edfece16bc6745195677d233044db1514a6baa3c44184798dba37",
+      "notes": [
+        "llama-server version: 1.2.0-dev (build 2404, commit 630552ef9)",
+        "llama-server -m NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf -c 4096 -np 1 --port 58013 --host 127.0.0.1 --alias bench -ngl 999 -fa on --cache-reuse 0 --jinja --reasoning off --cache-ram 0",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort",
+        "measured with the model-bench driver at 33cd6ed5, whose AR workload, warm-up and timing are the ones of the Gufo runs of 2026-12-24; platform power profile not recorded"
+      ]
+    },
+    "llama.cpp-2026-12-19-630552ef9-multi-ar-ar-2": {
+      "engine": "llama.cpp",
+      "version": "b2404-630552ef9",
+      "date": "2026-12-19",
+      "host": "914f7efccd1edfece16bc6745195677d233044db1514a6baa3c44184798dba37",
+      "notes": [
+        "llama-server version: 1.2.0-dev (build 2404, commit 630552ef9)",
+        "llama-server -m NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf -c 8192 -np 2 --port 50501 --host 127.0.0.1 --alias bench -ngl 999 -fa on --cache-reuse 0 --jinja --reasoning off --cache-ram 0",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C2 on this server before timing, each prepared like the timed cohort",
+        "measured with the model-bench driver at 33cd6ed5, whose AR workload, warm-up and timing are the ones of the Gufo runs of 2026-12-24; platform power profile not recorded"
+      ]
+    },
+    "llama.cpp-2026-12-19-630552ef9-multi-ar-ar-3": {
+      "engine": "llama.cpp",
+      "version": "b2404-630552ef9",
+      "date": "2026-12-19",
+      "host": "914f7efccd1edfece16bc6745195677d233044db1514a6baa3c44184798dba37",
+      "notes": [
+        "llama-server version: 1.2.0-dev (build 2404, commit 630552ef9)",
+        "llama-server -m NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf -c 16384 -np 4 --port 58907 --host 127.0.0.1 --alias bench -ngl 999 -fa on --cache-reuse 0 --jinja --reasoning off --cache-ram 0",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C4 on this server before timing, each prepared like the timed cohort",
+        "measured with the model-bench driver at 33cd6ed5, whose AR workload, warm-up and timing are the ones of the Gufo runs of 2026-12-24; platform power profile not recorded"
+      ]
+    },
+    "llama.cpp-2026-12-19-630552ef9-multi-ar-ar-4": {
+      "engine": "llama.cpp",
+      "version": "b2404-630552ef9",
+      "date": "2026-12-19",
+      "host": "914f7efccd1edfece16bc6745195677d233044db1514a6baa3c44184798dba37",
+      "notes": [
+        "llama-server version: 1.2.0-dev (build 2404, commit 630552ef9)",
+        "llama-server -m NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf -c 24576 -np 6 --port 41067 --host 127.0.0.1 --alias bench -ngl 999 -fa on --cache-reuse 0 --jinja --reasoning off --cache-ram 0",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C6 on this server before timing, each prepared like the timed cohort",
+        "measured with the model-bench driver at 33cd6ed5, whose AR workload, warm-up and timing are the ones of the Gufo runs of 2026-12-24; platform power profile not recorded"
+      ]
+    },
+    "llama.cpp-2026-12-19-630552ef9-multi-ar-ar-5": {
+      "engine": "llama.cpp",
+      "version": "b2404-630552ef9",
+      "date": "2026-12-19",
+      "host": "914f7efccd1edfece16bc6745195677d233044db1514a6baa3c44184798dba37",
+      "notes": [
+        "llama-server version: 1.2.0-dev (build 2404, commit 630552ef9)",
+        "llama-server -m NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf -c 32768 -np 8 --port 44423 --host 127.0.0.1 --alias bench -ngl 999 -fa on --cache-reuse 0 --jinja --reasoning off --cache-ram 0",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C8 on this server before timing, each prepared like the timed cohort",
+        "measured with the model-bench driver at 33cd6ed5, whose AR workload, warm-up and timing are the ones of the Gufo runs of 2026-12-24; platform power profile not recorded"
+      ]
     }
   },
   "suites": [
@@ -1340,56 +1463,160 @@
           "params": {
             "depth": 0
           },
-          "status": "todo"
+          "status": "measured",
+          "run": "llama.cpp-2026-12-19-630552ef9-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 322.42,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 28.45,
+              "sd": null,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "llama.cpp",
           "params": {
             "depth": 4096
           },
-          "status": "todo"
+          "status": "measured",
+          "run": "llama.cpp-2026-12-19-630552ef9-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 315.88,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 28.1,
+              "sd": null,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "llama.cpp",
           "params": {
             "depth": 8192
           },
-          "status": "todo"
+          "status": "measured",
+          "run": "llama.cpp-2026-12-19-630552ef9-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 311.46,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 27.83,
+              "sd": null,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "llama.cpp",
           "params": {
             "depth": 12288
           },
-          "status": "todo"
+          "status": "measured",
+          "run": "llama.cpp-2026-12-19-630552ef9-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 307.29,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 27.67,
+              "sd": null,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "llama.cpp",
           "params": {
             "depth": 16384
           },
-          "status": "todo"
+          "status": "measured",
+          "run": "llama.cpp-2026-12-19-630552ef9-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 301.8,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 27.47,
+              "sd": null,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "llama.cpp",
           "params": {
             "depth": 32768
           },
-          "status": "todo"
+          "status": "measured",
+          "run": "llama.cpp-2026-12-19-630552ef9-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 277.71,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 26.83,
+              "sd": null,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "llama.cpp",
           "params": {
             "depth": 65536
           },
-          "status": "todo"
+          "status": "measured",
+          "run": "llama.cpp-2026-12-19-630552ef9-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 238.97,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 25.77,
+              "sd": null,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "llama.cpp",
           "params": {
             "depth": 131072
           },
-          "status": "todo"
+          "status": "measured",
+          "run": "llama.cpp-2026-12-19-630552ef9-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 190.58,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 24.01,
+              "sd": null,
+              "n": 1
+            }
+          }
         }
       ]
     },
@@ -2343,7 +2570,9 @@
             "depth": 0,
             "workload": "mixed"
           },
-          "status": "todo"
+          "status": "unsupported",
+          "reason": "llama.cpp 630552ef9 greedy MTP output differs from its own AR output at 7 of the 8 depths up to 131,072 tokens (mixed text), so its MTP speed is not compared",
+          "declared": true
         },
         {
           "engine": "llama.cpp",
@@ -2351,7 +2580,9 @@
             "depth": 0,
             "workload": "repetitive"
           },
-          "status": "todo"
+          "status": "unsupported",
+          "reason": "llama.cpp 630552ef9 greedy MTP output differs from its own AR output at 7 of the 8 depths up to 131,072 tokens (mixed text), so its MTP speed is not compared",
+          "declared": true
         },
         {
           "engine": "llama.cpp",
@@ -2359,7 +2590,9 @@
             "depth": 4096,
             "workload": "mixed"
           },
-          "status": "todo"
+          "status": "unsupported",
+          "reason": "llama.cpp 630552ef9 greedy MTP output differs from its own AR output at 7 of the 8 depths up to 131,072 tokens (mixed text), so its MTP speed is not compared",
+          "declared": true
         },
         {
           "engine": "llama.cpp",
@@ -2367,7 +2600,9 @@
             "depth": 4096,
             "workload": "repetitive"
           },
-          "status": "todo"
+          "status": "unsupported",
+          "reason": "llama.cpp 630552ef9 greedy MTP output differs from its own AR output at 7 of the 8 depths up to 131,072 tokens (mixed text), so its MTP speed is not compared",
+          "declared": true
         },
         {
           "engine": "llama.cpp",
@@ -2375,7 +2610,9 @@
             "depth": 8192,
             "workload": "mixed"
           },
-          "status": "todo"
+          "status": "unsupported",
+          "reason": "llama.cpp 630552ef9 greedy MTP output differs from its own AR output at 7 of the 8 depths up to 131,072 tokens (mixed text), so its MTP speed is not compared",
+          "declared": true
         },
         {
           "engine": "llama.cpp",
@@ -2383,7 +2620,9 @@
             "depth": 8192,
             "workload": "repetitive"
           },
-          "status": "todo"
+          "status": "unsupported",
+          "reason": "llama.cpp 630552ef9 greedy MTP output differs from its own AR output at 7 of the 8 depths up to 131,072 tokens (mixed text), so its MTP speed is not compared",
+          "declared": true
         },
         {
           "engine": "llama.cpp",
@@ -2391,7 +2630,9 @@
             "depth": 12288,
             "workload": "mixed"
           },
-          "status": "todo"
+          "status": "unsupported",
+          "reason": "llama.cpp 630552ef9 greedy MTP output differs from its own AR output at 7 of the 8 depths up to 131,072 tokens (mixed text), so its MTP speed is not compared",
+          "declared": true
         },
         {
           "engine": "llama.cpp",
@@ -2399,7 +2640,9 @@
             "depth": 12288,
             "workload": "repetitive"
           },
-          "status": "todo"
+          "status": "unsupported",
+          "reason": "llama.cpp 630552ef9 greedy MTP output differs from its own AR output at 7 of the 8 depths up to 131,072 tokens (mixed text), so its MTP speed is not compared",
+          "declared": true
         },
         {
           "engine": "llama.cpp",
@@ -2407,7 +2650,9 @@
             "depth": 16384,
             "workload": "mixed"
           },
-          "status": "todo"
+          "status": "unsupported",
+          "reason": "llama.cpp 630552ef9 greedy MTP output differs from its own AR output at 7 of the 8 depths up to 131,072 tokens (mixed text), so its MTP speed is not compared",
+          "declared": true
         },
         {
           "engine": "llama.cpp",
@@ -2415,7 +2660,9 @@
             "depth": 16384,
             "workload": "repetitive"
           },
-          "status": "todo"
+          "status": "unsupported",
+          "reason": "llama.cpp 630552ef9 greedy MTP output differs from its own AR output at 7 of the 8 depths up to 131,072 tokens (mixed text), so its MTP speed is not compared",
+          "declared": true
         },
         {
           "engine": "llama.cpp",
@@ -2423,7 +2670,9 @@
             "depth": 32768,
             "workload": "mixed"
           },
-          "status": "todo"
+          "status": "unsupported",
+          "reason": "llama.cpp 630552ef9 greedy MTP output differs from its own AR output at 7 of the 8 depths up to 131,072 tokens (mixed text), so its MTP speed is not compared",
+          "declared": true
         },
         {
           "engine": "llama.cpp",
@@ -2431,7 +2680,9 @@
             "depth": 32768,
             "workload": "repetitive"
           },
-          "status": "todo"
+          "status": "unsupported",
+          "reason": "llama.cpp 630552ef9 greedy MTP output differs from its own AR output at 7 of the 8 depths up to 131,072 tokens (mixed text), so its MTP speed is not compared",
+          "declared": true
         },
         {
           "engine": "llama.cpp",
@@ -2439,7 +2690,9 @@
             "depth": 65536,
             "workload": "mixed"
           },
-          "status": "todo"
+          "status": "unsupported",
+          "reason": "llama.cpp 630552ef9 greedy MTP output differs from its own AR output at 7 of the 8 depths up to 131,072 tokens (mixed text), so its MTP speed is not compared",
+          "declared": true
         },
         {
           "engine": "llama.cpp",
@@ -2447,7 +2700,9 @@
             "depth": 65536,
             "workload": "repetitive"
           },
-          "status": "todo"
+          "status": "unsupported",
+          "reason": "llama.cpp 630552ef9 greedy MTP output differs from its own AR output at 7 of the 8 depths up to 131,072 tokens (mixed text), so its MTP speed is not compared",
+          "declared": true
         },
         {
           "engine": "llama.cpp",
@@ -2455,7 +2710,9 @@
             "depth": 131072,
             "workload": "mixed"
           },
-          "status": "todo"
+          "status": "unsupported",
+          "reason": "llama.cpp 630552ef9 greedy MTP output differs from its own AR output at 7 of the 8 depths up to 131,072 tokens (mixed text), so its MTP speed is not compared",
+          "declared": true
         },
         {
           "engine": "llama.cpp",
@@ -2463,7 +2720,69 @@
             "depth": 131072,
             "workload": "repetitive"
           },
-          "status": "todo"
+          "status": "unsupported",
+          "reason": "llama.cpp 630552ef9 greedy MTP output differs from its own AR output at 7 of the 8 depths up to 131,072 tokens (mixed text), so its MTP speed is not compared",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 262144,
+            "workload": "mixed"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 630552ef9 greedy MTP output differs from its own AR output at 7 of the 8 depths up to 131,072 tokens (mixed text), so its MTP speed is not compared",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 262144,
+            "workload": "repetitive"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 630552ef9 greedy MTP output differs from its own AR output at 7 of the 8 depths up to 131,072 tokens (mixed text), so its MTP speed is not compared",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 524288,
+            "workload": "mixed"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 630552ef9 greedy MTP output differs from its own AR output at 7 of the 8 depths up to 131,072 tokens (mixed text), so its MTP speed is not compared",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 524288,
+            "workload": "repetitive"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 630552ef9 greedy MTP output differs from its own AR output at 7 of the 8 depths up to 131,072 tokens (mixed text), so its MTP speed is not compared",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 1000000,
+            "workload": "mixed"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 630552ef9 greedy MTP output differs from its own AR output at 7 of the 8 depths up to 131,072 tokens (mixed text), so its MTP speed is not compared",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 1000000,
+            "workload": "repetitive"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 630552ef9 greedy MTP output differs from its own AR output at 7 of the 8 depths up to 131,072 tokens (mixed text), so its MTP speed is not compared",
+          "declared": true
         }
       ]
     },
@@ -2629,35 +2948,70 @@
           "params": {
             "concurrency": 1
           },
-          "status": "todo"
+          "status": "measured",
+          "run": "llama.cpp-2026-12-19-630552ef9-multi-ar-ar",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 28.448345028640595,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "llama.cpp",
           "params": {
             "concurrency": 2
           },
-          "status": "todo"
+          "status": "measured",
+          "run": "llama.cpp-2026-12-19-630552ef9-multi-ar-ar-2",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 48.961457674419634,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "llama.cpp",
           "params": {
             "concurrency": 4
           },
-          "status": "todo"
+          "status": "measured",
+          "run": "llama.cpp-2026-12-19-630552ef9-multi-ar-ar-3",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 78.96274367679388,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "llama.cpp",
           "params": {
             "concurrency": 6
           },
-          "status": "todo"
+          "status": "measured",
+          "run": "llama.cpp-2026-12-19-630552ef9-multi-ar-ar-4",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 100.86468178971407,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "llama.cpp",
           "params": {
             "concurrency": 8
           },
-          "status": "todo"
+          "status": "measured",
+          "run": "llama.cpp-2026-12-19-630552ef9-multi-ar-ar-5",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 111.00159448707807,
+              "n": 1
+            }
+          }
         }
       ]
     },
@@ -3071,7 +3425,9 @@
             "workload": "mixed",
             "mode": "drafter"
           },
-          "status": "todo"
+          "status": "unsupported",
+          "reason": "llama.cpp 630552ef9 greedy MTP output differs from its own AR output at 7 of the 8 depths up to 131,072 tokens (mixed text), so its MTP speed is not compared",
+          "declared": true
         },
         {
           "engine": "llama.cpp",
@@ -3080,7 +3436,9 @@
             "workload": "repetitive",
             "mode": "drafter"
           },
-          "status": "todo"
+          "status": "unsupported",
+          "reason": "llama.cpp 630552ef9 greedy MTP output differs from its own AR output at 7 of the 8 depths up to 131,072 tokens (mixed text), so its MTP speed is not compared",
+          "declared": true
         },
         {
           "engine": "llama.cpp",
@@ -3089,7 +3447,9 @@
             "workload": "mixed",
             "mode": "drafter"
           },
-          "status": "todo"
+          "status": "unsupported",
+          "reason": "llama.cpp 630552ef9 greedy MTP output differs from its own AR output at 7 of the 8 depths up to 131,072 tokens (mixed text), so its MTP speed is not compared",
+          "declared": true
         },
         {
           "engine": "llama.cpp",
@@ -3098,7 +3458,9 @@
             "workload": "repetitive",
             "mode": "drafter"
           },
-          "status": "todo"
+          "status": "unsupported",
+          "reason": "llama.cpp 630552ef9 greedy MTP output differs from its own AR output at 7 of the 8 depths up to 131,072 tokens (mixed text), so its MTP speed is not compared",
+          "declared": true
         },
         {
           "engine": "llama.cpp",
@@ -3107,7 +3469,9 @@
             "workload": "mixed",
             "mode": "drafter"
           },
-          "status": "todo"
+          "status": "unsupported",
+          "reason": "llama.cpp 630552ef9 greedy MTP output differs from its own AR output at 7 of the 8 depths up to 131,072 tokens (mixed text), so its MTP speed is not compared",
+          "declared": true
         },
         {
           "engine": "llama.cpp",
@@ -3116,7 +3480,9 @@
             "workload": "repetitive",
             "mode": "drafter"
           },
-          "status": "todo"
+          "status": "unsupported",
+          "reason": "llama.cpp 630552ef9 greedy MTP output differs from its own AR output at 7 of the 8 depths up to 131,072 tokens (mixed text), so its MTP speed is not compared",
+          "declared": true
         },
         {
           "engine": "llama.cpp",
@@ -3125,7 +3491,9 @@
             "workload": "mixed",
             "mode": "drafter"
           },
-          "status": "todo"
+          "status": "unsupported",
+          "reason": "llama.cpp 630552ef9 greedy MTP output differs from its own AR output at 7 of the 8 depths up to 131,072 tokens (mixed text), so its MTP speed is not compared",
+          "declared": true
         },
         {
           "engine": "llama.cpp",
@@ -3134,7 +3502,9 @@
             "workload": "repetitive",
             "mode": "drafter"
           },
-          "status": "todo"
+          "status": "unsupported",
+          "reason": "llama.cpp 630552ef9 greedy MTP output differs from its own AR output at 7 of the 8 depths up to 131,072 tokens (mixed text), so its MTP speed is not compared",
+          "declared": true
         },
         {
           "engine": "llama.cpp",
@@ -3143,7 +3513,9 @@
             "workload": "mixed",
             "mode": "drafter"
           },
-          "status": "todo"
+          "status": "unsupported",
+          "reason": "llama.cpp 630552ef9 greedy MTP output differs from its own AR output at 7 of the 8 depths up to 131,072 tokens (mixed text), so its MTP speed is not compared",
+          "declared": true
         },
         {
           "engine": "llama.cpp",
@@ -3152,7 +3524,9 @@
             "workload": "repetitive",
             "mode": "drafter"
           },
-          "status": "todo"
+          "status": "unsupported",
+          "reason": "llama.cpp 630552ef9 greedy MTP output differs from its own AR output at 7 of the 8 depths up to 131,072 tokens (mixed text), so its MTP speed is not compared",
+          "declared": true
         }
       ]
     },
