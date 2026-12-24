@@ -168,6 +168,22 @@ inline std::size_t FixedCheckpointBytes(
   return bytes;
 }
 
+// The most tokens a checkpoint can hold within `budget`. An upper bound: it
+// ignores the metadata the ledger already charges and other conversations.
+inline std::size_t CoveredTokens(
+    std::span<const cache::ComponentDescriptor> components,
+    std::size_t budget) {
+  const auto fixed = FixedCheckpointBytes(components);
+  std::size_t per_token = 0;
+  for (const auto& d : components)
+    if (d.kind == cache::ComponentKind::kAppendRows)
+      per_token += d.row_bytes;
+  if (budget <= fixed)
+    return 0;
+  return per_token ? (budget - fixed) / per_token
+                   : std::numeric_limits<std::size_t>::max();
+}
+
 // A checkpoint larger than the RAM budget is captured for disk only, so an
 // explicit budget that cannot hold one of the whole context stops holding
 // a long conversation's checkpoints in RAM past `covered_tokens`. Rows grow
@@ -184,7 +200,7 @@ inline void WarnBudgetBelowContext(
       per_token += d.row_bytes;
   if (!per_token || !context)
     return;
-  const auto covered = budget > fixed ? (budget - fixed) / per_token : 0;
+  const auto covered = CoveredTokens(components, budget);
   if (covered >= context)
     return;
   Logger::Warn(
