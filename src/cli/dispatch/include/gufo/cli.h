@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "gufo/extension_manager.h"
+#include "gufo/video_parameters.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -182,45 +183,44 @@ typedef int32_t (*GufoCliSpeakDriverFn)(GufoCliBytes provider,
                                         const GufoCliSpeakRequest* request);
 
 /* An `int` override; `set` false keeps the preset's value. */
-typedef struct GufoCliVideoOverride {
-  bool set;
-  int32_t value;
-} GufoCliVideoOverride;
-
-/* `prompt` is the positionals joined with spaces. Without `has_manifest`,
-   the pinned source manifest; empty report paths derive from the output. */
+/* `parameters` is null after an `error`, which may be empty. */
+typedef void (*GufoCliVideoPresetResultFn)(
+    void* context, const GufoVideoParameters* parameters, GufoCliBytes error);
+/* The preset's parameters. */
+typedef void (*GufoCliVideoPresetFn)(GufoCliBytes name, void* context,
+                                     GufoCliVideoPresetResultFn result);
+/* A report with status 0, or an error, which may be empty. */
+typedef void (*GufoCliVideoResultFn)(void* context, int32_t status,
+                                     GufoCliBytes text);
+/* Checks the parameters and gives their report. */
+typedef void (*GufoCliVideoDescribeFn)(const GufoVideoParameters* parameters,
+                                       uint64_t seed,
+                                       GufoCliBytes prompt_sha256,
+                                       void* context,
+                                       GufoCliVideoResultFn result);
+/* `gufo video` after the preset and the overrides. `prompt` is the
+   positionals joined with spaces. Without `has_manifest`, the pinned source
+   manifest. */
 typedef struct GufoCliVideoRequest {
   GufoCliBytes model;
   GufoCliBytes output;
-  GufoCliBytes preset;
   GufoCliBytes first_frame;
   GufoCliBytes last_frame;
-  uint64_t seed;
-  GufoCliVideoOverride width;
-  GufoCliVideoOverride height;
-  GufoCliVideoOverride output_width;
-  GufoCliVideoOverride output_height;
-  GufoCliVideoOverride frames;
-  GufoCliVideoOverride steps;
-  GufoCliVideoOverride blocks;
-  GufoCliVideoOverride reuse;
-  GufoCliBytes kernel;
-  bool has_selected_frames;
-  GufoCliBytes selected_frames;
   GufoCliBytes frames_dir;
   GufoCliBytes latents_dir;
-  bool no_audio;
-  bool no_mux;
   bool has_manifest;
   GufoCliBytes manifest;
-  GufoCliBytes parameters;
-  GufoCliBytes report;
-  bool profile;
   GufoCliBytes prompt;
+  uint64_t seed;
+  bool profile;
+  GufoVideoParameters parameters;
 } GufoCliVideoRequest;
-/* Sets `print_usage` when the usage follows the error it printed. */
-typedef int32_t (*GufoCliVideoFn)(const GufoCliVideoRequest* request,
-                                  bool* print_usage);
+/* Generates the video and gives the telemetry report, or an error with the
+   exit code: 130 after SIGINT or SIGTERM. The model stays loaded while
+   `result` runs. */
+typedef void (*GufoCliVideoGenerateFn)(const GufoCliVideoRequest* request,
+                                       void* context,
+                                       GufoCliVideoResultFn result);
 
 /* `NAME=VALUE`, as `--voice` and `--lora` give it. */
 typedef struct GufoCliServePair {
@@ -684,7 +684,9 @@ typedef struct GufoCliHost {
   GufoCliProviderOptionsFn provider_options;
   GufoCliParseFloatFn parse_float;
   GufoCliTranscribeFn transcribe;
-  GufoCliVideoFn video;
+  GufoCliVideoPresetFn video_preset;
+  GufoCliVideoDescribeFn video_describe;
+  GufoCliVideoGenerateFn video_generate;
   GufoCliParseFloatFn parse_float_chars;
   /* `PrepareServeProcess`, before `gufo serve` reads its command line. */
   GufoCliPrintFn prepare_serve_process;

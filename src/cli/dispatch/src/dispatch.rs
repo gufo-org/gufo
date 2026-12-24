@@ -7,11 +7,14 @@ use std::path::PathBuf;
 
 use gufo_extension_manager::DRAFT_OPTIONS;
 
+use gufo_video_parameters::Parameters;
+
 use crate::args::os_string;
 use crate::help::{print_help, unknown_command, usage_error as top_level_error};
 use crate::parser::{self, Implied};
 use crate::prompt::TextCommand;
 use crate::provider::Declared;
+use crate::video_host::Generation;
 use crate::{bench, decide, diagnose, probe, prompt, serve, speak, transcribe, video};
 
 /// A command written in Rust over a typed host call.
@@ -80,8 +83,22 @@ pub(crate) trait Host {
     fn speak_provider(&self, model: &[u8]) -> Option<speak::Provider>;
     /// Runs the selected provider's speech driver.
     fn speak_driver(&self, provider: &speak::Provider, request: &speak::Request) -> i32;
-    /// The exit code, and whether the usage follows the error printed.
-    fn video(&self, request: &video::Request) -> (i32, bool);
+    /// The parameters of a video preset, or an error, which may be empty.
+    fn video_preset(&self, name: &[u8]) -> Result<Parameters, Vec<u8>>;
+    /// The report of valid parameters, or an error, which may be empty.
+    fn video_describe(
+        &self,
+        parameters: &Parameters,
+        seed: u64,
+        prompt_sha256: &str,
+    ) -> Result<Vec<u8>, Vec<u8>>;
+    /// Generates the video: the telemetry report, or the exit code and an
+    /// error.
+    fn video_generate(
+        &self,
+        generation: &Generation,
+        handle: &mut dyn FnMut(crate::video_host::Reply) -> i32,
+    ) -> i32;
     /// `PrepareServeProcess`, before `gufo serve` reads its command line.
     fn prepare_serve_process(&self);
     /// Runs the server; the exit code, and whether the usage follows the
@@ -400,6 +417,12 @@ mod tests {
         calls: RefCell<Vec<String>>,
     }
 
+    /// Where a `gufo video` run of this test writes its parameter report.
+    fn video_report(test: &str) -> String {
+        let name = format!("gufo-dispatch-{test}-{}.json", std::process::id());
+        std::env::temp_dir().join(name).to_string_lossy().into_owned()
+    }
+
     fn text(args: &[&[u8]]) -> String {
         args.iter().map(|arg| String::from_utf8_lossy(arg)).collect::<Vec<_>>().join(" ")
     }
@@ -543,9 +566,20 @@ mod tests {
             self.calls.borrow_mut().push(format!("{request:?}"));
             13
         }
-        fn video(&self, request: &video::Request) -> (i32, bool) {
-            self.calls.borrow_mut().push(format!("{request:?}"));
-            (14, false)
+        fn video_preset(&self, name: &[u8]) -> Result<Parameters, Vec<u8>> {
+            self.calls.borrow_mut().push(format!("preset {}", String::from_utf8_lossy(name)));
+            Ok(Parameters::default())
+        }
+        fn video_describe(&self, _: &Parameters, _: u64, _: &str) -> Result<Vec<u8>, Vec<u8>> {
+            Ok(b"{}".to_vec())
+        }
+        fn video_generate(
+            &self,
+            generation: &Generation,
+            handle: &mut dyn FnMut(crate::video_host::Reply) -> i32,
+        ) -> i32 {
+            self.calls.borrow_mut().push(format!("{generation:?}"));
+            handle(Err((14, b"stop".to_vec())))
         }
         fn parse_float_chars(&self, text: &[u8]) -> Option<f32> {
             self.parse_float(text)
@@ -680,13 +714,17 @@ mod tests {
             run(&["gufo", "speak", "-m", "m", "-o", "out.wav", "--temperature", "0.5", "hi"]);
         assert_eq!(code, 13);
         assert!(calls[1].contains("temperature: 0.5") && calls[1].contains("top_k: 128"));
-        let (code, calls) = run(&["gufo", "video", "-m", "m", "a", "cat", "--frames", "39"]);
+        let report = video_report("routes");
+        let video = ["gufo", "video", "-o", "a.mp4", "--parameters", &report];
+        let (code, calls) = run(&[&video[..], &["-m", "m", "a", "cat", "--frames", "39"]].concat());
         assert_eq!(code, 14);
-        assert_eq!(&calls[1..3], ["open", "close"]);
+        assert_eq!(&calls[1..4], ["open", "close", "preset exact"]);
         assert!(
-            calls[3].contains("frames: Some(39)")
-                && calls[3].contains("prompt: [97, 32, 99, 97, 116]")
+            calls[4].contains(" frames: 39") && calls[4].contains("prompt: [97, 32, 99, 97, 116]"),
+            "{}",
+            calls[4]
         );
+        std::fs::remove_file(&report).unwrap();
         // Parse errors and help stop before the host call.
         assert_eq!(run(&["gufo", "decide", "--nope"]).0, 2);
         assert_eq!(run(&["gufo", "speak", "--top-k", "x"]).0, 2);
@@ -855,9 +893,12 @@ mod tests {
             assert!(calls.iter().any(|call| call.contains(&draft)), "{args:?}: {calls:?}");
         }
         // A command without the options is untouched rather than rejected.
-        let (code, calls) = run(&["gufo", "video", "--model=d", "a cat"]);
+        let report = video_report("draft");
+        let (code, calls) =
+            run(&["gufo", "video", "--model=d", "-o", "a.mp4", "--parameters", &report, "a cat"]);
         assert_eq!(code, 14);
-        assert!(!calls[3].contains("/store/d"), "{}", calls[3]);
+        assert!(!calls[4].contains("/store/d"), "{}", calls[4]);
+        std::fs::remove_file(&report).unwrap();
         let (code, calls) = run(&["gufo", "decide", "--model=d", "--jsonl"]);
         assert_eq!(code, 11);
         assert!(calls[1].contains(&format!("mmproj: {:?}", b"/store/d/mmproj.gguf")));

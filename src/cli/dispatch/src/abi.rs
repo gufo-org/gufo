@@ -19,7 +19,11 @@ use crate::prompt::{GufoCliTextRequest, TextCommand};
 use crate::provider::Declared;
 use crate::serve::GufoCliServeRequest;
 use crate::values::{GufoCliUnsigned, unsigned};
-use crate::{bench, decide, prompt, serve, speak, transcribe, video};
+use crate::video_host::{
+    self, Generation, GufoCliVideoDescribeFn, GufoCliVideoGenerateFn, GufoCliVideoPresetFn,
+};
+use crate::{bench, decide, prompt, serve, speak, transcribe};
+use gufo_video_parameters::Parameters;
 
 /// `GufoCliBytes`: a byte range borrowed for the call.
 pub use gufo_ffi::Text as GufoCliBytes;
@@ -160,50 +164,8 @@ pub type GufoCliSpeakDriverFn = Option<
     unsafe extern "C" fn(provider: GufoCliBytes, request: *const GufoCliSpeakRequest) -> i32,
 >;
 
-/// An `int` override; `set` false keeps the preset's value.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct GufoCliVideoOverride {
-    pub set: bool,
-    pub value: i32,
-}
-
-#[repr(C)]
-pub struct GufoCliVideoRequest {
-    pub model: GufoCliBytes,
-    pub output: GufoCliBytes,
-    pub preset: GufoCliBytes,
-    pub first_frame: GufoCliBytes,
-    pub last_frame: GufoCliBytes,
-    pub seed: u64,
-    pub width: GufoCliVideoOverride,
-    pub height: GufoCliVideoOverride,
-    pub output_width: GufoCliVideoOverride,
-    pub output_height: GufoCliVideoOverride,
-    pub frames: GufoCliVideoOverride,
-    pub steps: GufoCliVideoOverride,
-    pub blocks: GufoCliVideoOverride,
-    pub reuse: GufoCliVideoOverride,
-    pub kernel: GufoCliBytes,
-    pub has_selected_frames: bool,
-    pub selected_frames: GufoCliBytes,
-    pub frames_dir: GufoCliBytes,
-    pub latents_dir: GufoCliBytes,
-    pub no_audio: bool,
-    pub no_mux: bool,
-    pub has_manifest: bool,
-    pub manifest: GufoCliBytes,
-    pub parameters: GufoCliBytes,
-    pub report: GufoCliBytes,
-    pub profile: bool,
-    pub prompt: GufoCliBytes,
-}
-
 pub type GufoCliTranscribeFn = Option<
     unsafe extern "C" fn(registry: *mut c_void, request: *const GufoCliTranscribeRequest) -> i32,
->;
-pub type GufoCliVideoFn = Option<
-    unsafe extern "C" fn(request: *const GufoCliVideoRequest, print_usage: *mut bool) -> i32,
 >;
 pub type GufoCliServeFn = Option<
     unsafe extern "C" fn(
@@ -279,7 +241,9 @@ pub struct GufoCliHost {
     pub provider_options: GufoCliProviderOptionsFn,
     pub parse_float: GufoCliParseFloatFn,
     pub transcribe: GufoCliTranscribeFn,
-    pub video: GufoCliVideoFn,
+    pub video_preset: GufoCliVideoPresetFn,
+    pub video_describe: GufoCliVideoDescribeFn,
+    pub video_generate: GufoCliVideoGenerateFn,
     pub parse_float_chars: GufoCliParseFloatFn,
     pub prepare_serve_process: GufoCliPrintFn,
     pub serve: GufoCliServeFn,
@@ -373,10 +337,6 @@ impl CheckedHost<'_> {
 
 fn owned_texts(args: &[Vec<u8>]) -> Vec<GufoCliBytes> {
     args.iter().map(|arg| GufoCliBytes::new(arg)).collect()
-}
-
-fn video_override(value: Option<i32>) -> GufoCliVideoOverride {
-    GufoCliVideoOverride { set: value.is_some(), value: value.unwrap_or(0) }
 }
 
 /// Collects the options `provider_options` reports.
@@ -853,49 +813,32 @@ impl Host for CheckedHost<'_> {
         // SAFETY: the provider ID and request ranges outlive the call.
         unsafe { run(GufoCliBytes::new(&provider.id), &request) }
     }
-    fn video(&self, request: &video::Request) -> (i32, bool) {
-        let text = |bytes: &Vec<u8>| GufoCliBytes::new(bytes);
-        let optional = |bytes: &Option<Vec<u8>>| match bytes {
-            Some(bytes) => (true, GufoCliBytes::new(bytes)),
-            None => (false, GufoCliBytes::EMPTY),
-        };
-        let (has_selected_frames, selected_frames) = optional(&request.selected_frames);
-        let (has_manifest, manifest) = optional(&request.manifest);
-        let request = GufoCliVideoRequest {
-            model: text(&request.model),
-            output: text(&request.output),
-            preset: text(&request.preset),
-            first_frame: text(&request.first_frame),
-            last_frame: text(&request.last_frame),
-            seed: request.seed,
-            width: video_override(request.width),
-            height: video_override(request.height),
-            output_width: video_override(request.output_width),
-            output_height: video_override(request.output_height),
-            frames: video_override(request.frames),
-            steps: video_override(request.steps),
-            blocks: video_override(request.blocks),
-            reuse: video_override(request.reuse),
-            kernel: text(&request.kernel),
-            has_selected_frames,
-            selected_frames,
-            frames_dir: text(&request.frames_dir),
-            latents_dir: text(&request.latents_dir),
-            no_audio: request.no_audio,
-            no_mux: request.no_mux,
-            has_manifest,
-            manifest,
-            parameters: text(&request.parameters),
-            report: text(&request.report),
-            profile: request.profile,
-            prompt: text(&request.prompt),
-        };
+    fn video_preset(&self, name: &[u8]) -> Result<Parameters, Vec<u8>> {
         flush();
-        let run = self.host.video.expect("checked by run_command_line");
-        let mut print_usage = false;
-        // SAFETY: as in `decide`; `print_usage` outlives the call.
-        let code = unsafe { run(&request, &mut print_usage) };
-        (code, print_usage)
+        let call = self.host.video_preset.expect("checked by run_command_line");
+        // SAFETY: the host's callback.
+        unsafe { video_host::preset(call, name) }
+    }
+    fn video_describe(
+        &self,
+        parameters: &Parameters,
+        seed: u64,
+        prompt_sha256: &str,
+    ) -> Result<Vec<u8>, Vec<u8>> {
+        flush();
+        let call = self.host.video_describe.expect("checked by run_command_line");
+        // SAFETY: the host's callback.
+        unsafe { video_host::describe(call, parameters, seed, prompt_sha256) }
+    }
+    fn video_generate(
+        &self,
+        generation: &Generation,
+        handle: &mut dyn FnMut(video_host::Reply) -> i32,
+    ) -> i32 {
+        flush();
+        let call = self.host.video_generate.expect("checked by run_command_line");
+        // SAFETY: the host's callback.
+        unsafe { video_host::generate(call, generation, handle) }
     }
     fn resolve_models(&self, args: &[&[u8]], missing: bool) -> Result<Resolved, i32> {
         let mut resolved =
@@ -966,7 +909,9 @@ fn complete(host: &GufoCliHost) -> bool {
         && host.transcribe.is_some()
         && host.probe_speak.is_some()
         && host.speak_driver.is_some()
-        && host.video.is_some()
+        && host.video_preset.is_some()
+        && host.video_describe.is_some()
+        && host.video_generate.is_some()
         && host.parse_float_chars.is_some()
         && host.prepare_serve_process.is_some()
         && host.serve.is_some()
@@ -1193,10 +1138,50 @@ mod tests {
         assert_eq!(request.temperature, 0.25);
         request.top_k
     }
-    unsafe extern "C" fn video(_: *const GufoCliVideoRequest, print_usage: *mut bool) -> i32 {
-        // SAFETY: the out parameter of the call.
-        unsafe { *print_usage = true };
-        2
+    unsafe extern "C" fn video_preset(
+        name: GufoCliBytes,
+        context: *mut c_void,
+        result: video_host::GufoCliVideoPresetResultFn,
+    ) {
+        // SAFETY: the name is lent for the call.
+        let name = unsafe { name.get() };
+        let known = name == Some(b"dev");
+        let error: &[u8] = if name == Some(b"silent") { b"" } else { b"no preset" };
+        let parameters =
+            Parameters { frames: 22, selected_frames: vec![0, 11], ..Parameters::default() };
+        let lent = parameters.lend();
+        let pointer = if known { &raw const lent } else { std::ptr::null() };
+        // SAFETY: the callback and context of this call.
+        unsafe { result.unwrap()(context, pointer, GufoCliBytes::new(error)) };
+    }
+    unsafe extern "C" fn video_describe(
+        parameters: *const gufo_video_parameters::GufoVideoParameters,
+        seed: u64,
+        sha256: GufoCliBytes,
+        context: *mut c_void,
+        result: video_host::GufoCliVideoResultFn,
+    ) {
+        // SAFETY: the parameters and the hash are lent for the call.
+        let (parameters, sha256) =
+            unsafe { (Parameters::read(&*parameters).unwrap(), sha256.get()) };
+        assert_eq!((parameters.frames, parameters.selected_frames), (22, vec![0, 11]));
+        assert_eq!((seed, sha256.unwrap().len()), (7, 64));
+        // SAFETY: the callback and context of this call.
+        unsafe { result.unwrap()(context, 0, GufoCliBytes::new(b"{}")) };
+    }
+    unsafe extern "C" fn video_generate(
+        request: *const video_host::GufoCliVideoRequest,
+        context: *mut c_void,
+        result: video_host::GufoCliVideoResultFn,
+    ) {
+        // SAFETY: the request is lent for the call.
+        let request = unsafe { &*request };
+        // SAFETY: as above.
+        let texts = unsafe { (request.output.get(), request.prompt.get(), request.model.get()) };
+        assert_eq!(texts, (Some(&b"a.mp4"[..]), Some(&b"p q"[..]), Some(&b"."[..])));
+        assert_eq!((request.has_manifest, request.seed, request.parameters.frames), (false, 7, 22));
+        // SAFETY: the callback and context of this call.
+        unsafe { result.unwrap()(context, 130, GufoCliBytes::new(b"cancelled")) };
     }
     unsafe extern "C" fn serve(
         _: *mut c_void,
@@ -1280,7 +1265,9 @@ mod tests {
             transcribe: Some(transcribe),
             probe_speak: Some(probe_speak),
             speak_driver: Some(speak_driver),
-            video: Some(video),
+            video_preset: Some(video_preset),
+            video_describe: Some(video_describe),
+            video_generate: Some(video_generate),
             parse_float_chars: Some(float),
             prepare_serve_process: Some(print),
             serve: Some(serve),
@@ -1343,7 +1330,17 @@ mod tests {
             ),
             -3
         );
+        // An unknown preset stops the command; the known one generates.
         assert_eq!(call(&[b"gufo", b"video", b"p"], &host()), 2);
+        // A refusal without a reason only prints the help.
+        assert_eq!(call(&[b"gufo", b"video", b"--preset=silent", b"p"], &host()), 0);
+        let report = std::env::temp_dir().join(format!("gufo-abi-{}.json", std::process::id()));
+        let path = report.to_string_lossy().into_owned();
+        let video: [&[u8]; 6] = [b"gufo", b"video", b"--preset=dev", b"--seed=7", b"-m", b"."];
+        let output: [&[u8]; 6] = [b"-o", b"a.mp4", b"--parameters", path.as_bytes(), b"p", b"q"];
+        assert_eq!(call(&[video, output].concat(), &host()), 130);
+        assert_eq!(std::fs::read(&report).unwrap(), b"{}");
+        std::fs::remove_file(&report).unwrap();
         assert_eq!(
             call(&[b"gufo", b"serve", b"-p", b"7", b"rerank", b"--served-model-name=a"], &host()),
             8
@@ -1368,7 +1365,7 @@ mod tests {
         missing.disable_extension_modules = None;
         assert_eq!(call(&[b"gufo", b"serve"], &missing), 1);
         let mut missing = host();
-        missing.video = None;
+        missing.video_generate = None;
         assert_eq!(call(&[b"gufo", b"serve"], &missing), 1);
         let mut unset = host();
         unset.extension_host = std::ptr::null();

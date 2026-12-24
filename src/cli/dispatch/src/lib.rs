@@ -24,12 +24,14 @@ mod probe;
 mod program;
 mod prompt;
 mod provider;
+mod report_file;
 mod sampling;
 mod serve;
 mod speak;
 mod transcribe;
 mod values;
 mod video;
+mod video_host;
 
 pub use abi::{GufoCliBytes, GufoCliHost};
 pub use parse_abi::gufo_cli_parse_command;

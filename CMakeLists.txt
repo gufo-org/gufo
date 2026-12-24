@@ -1533,7 +1533,8 @@ endfunction()
       tests/cli/video/video_test.cpp
       src/cli/video/video.cpp
     )
-    target_link_libraries(video_cli_test PRIVATE gufo_core ${gufo_minimax_h3_test_libraries} gufo_ext_runtime)
+    target_link_libraries(video_cli_test PRIVATE gufo_cli_host gufo_core
+      ${gufo_minimax_h3_test_libraries} gufo_ext_runtime)
     gufo_target_extensions(video_cli_test EXTENSIONS ${gufo_selected_extensions})
     add_test(NAME video_cli_test COMMAND video_cli_test)
     set_tests_properties(video_cli_test PROPERTIES

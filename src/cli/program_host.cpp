@@ -181,47 +181,6 @@ std::int32_t Transcribe(GufoCliRegistry* registry,
   return code;
 }
 
-std::optional<int> Override(GufoCliVideoOverride value) {
-  return value.set ? std::optional<int>(value.value) : std::nullopt;
-}
-
-std::int32_t Video(const GufoCliVideoRequest* request,
-                   bool* print_usage) noexcept {
-  auto arguments = gufo::cli::DefaultVideoArguments();
-  auto& [options, overrides] = arguments;
-  auto& video = options.request;
-  video.model_root = PathOf(request->model);
-  video.output_path = PathOf(request->output);
-  video.first_frame_path = PathOf(request->first_frame);
-  video.last_frame_path = PathOf(request->last_frame);
-  video.seed = request->seed;
-  video.frames_directory = PathOf(request->frames_dir);
-  video.latents_directory = PathOf(request->latents_dir);
-  if (request->has_manifest)
-    video.source_manifest = PathOf(request->manifest);
-  video.prompt = Native(request->prompt);
-  options.parameters_path = PathOf(request->parameters);
-  options.telemetry_path = PathOf(request->report);
-  options.profile = request->profile;
-  overrides.preset = Native(request->preset);
-  if (request->has_selected_frames)
-    overrides.selected_frames = Native(request->selected_frames);
-  overrides.kernel = Native(request->kernel);
-  overrides.width = Override(request->width);
-  overrides.height = Override(request->height);
-  overrides.output_width = Override(request->output_width);
-  overrides.output_height = Override(request->output_height);
-  overrides.frames = Override(request->frames);
-  overrides.steps = Override(request->steps);
-  overrides.blocks = Override(request->blocks);
-  overrides.reuse = Override(request->reuse);
-  overrides.no_audio = request->no_audio;
-  overrides.no_mux = request->no_mux;
-  const int code = gufo::cli::RunVideo(std::move(arguments), print_usage);
-  Flush();
-  return code;
-}
-
 }  // namespace
 
 // Windows passes argv in the ANSI code page, while the dispatcher and the
@@ -254,7 +213,9 @@ std::int32_t GufoCliWithHost(void* context, GufoCliRunFn run) noexcept {
       .provider_options = gufo::cli::ListProviderOptions,
       .parse_float = gufo::cli::ParseFloat,
       .transcribe = Transcribe,
-      .video = Video,
+      .video_preset = gufo::cli::VideoPreset,
+      .video_describe = gufo::cli::VideoDescribe,
+      .video_generate = gufo::cli::VideoGenerate,
       .parse_float_chars = gufo::cli::ParseFloatChars,
       .prepare_serve_process = PrepareServe,
       .serve = Serve,
