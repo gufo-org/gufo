@@ -825,8 +825,9 @@ presets and numerical qualification are documented in the
 Create requests accept both `application/json` and OpenAI-client-compatible
 `multipart/form-data`; duplicate form fields, malformed boundaries, unsupported
 media types, and reference-image parts fail explicitly.
-`src/protocol/video_request` decodes the body; C++ keeps the preset,
-output-format and keyframe checks, which need the provider.
+`src/protocol/video_request` decodes the body and the video route in
+`src/serving/api/router` checks the output format; it asks the C++ provider
+about the preset, its parameters and the keyframes.
 Optional `first_frame` and `last_frame` anchors condition generation on a
 keyframe, alone or together: a base64 PNG, JPEG or WebP data URL in JSON, or a
 file part in multipart. Remote URLs are not fetched. With an anchor, `size`
@@ -1511,8 +1512,8 @@ first is primary. Text routes report the ID the request named; the other
 modalities report the primary ID, with video aliases acting as the root
 `minimax-h3`. Every `gufo serve` modality accepts the repeated option, so
 llama-swap `aliases:` entries can reach the process unchanged.
-Requests naming another model return 404, except on audio and video routes,
-which answer `400 invalid_model`. On text, embedding and rerank routes, a
+Requests naming another model return 404, except on transcription, speech and
+`/v1/videos`, which answer `400 invalid_model`. On text, embedding and rerank routes, a
 missing or empty `model` selects the primary ID, as in llama-server.
 
 ## Errors
@@ -1522,10 +1523,9 @@ Return an OpenAI-style error object:
 ```json
 {
   "error": {
-    "message": "Unsupported field: logit_bias",
+    "message": "request field 'logit_bias' is not supported",
     "type": "invalid_request_error",
-    "param": "logit_bias",
-    "code": "unsupported_parameter"
+    "code": "unsupported_sampling"
   }
 }
 ```
@@ -2256,9 +2256,9 @@ and service without a socket, and `TestRerankService` in
 
 `/metrics` renders a registry that lives in Rust (`src/serving/metrics`, wrapped
 for C++ by `src/serving/metrics/cpp/metrics.hpp`) in the Prometheus text format. A process
-serves one model class, and `HttpServer` answers `GET /metrics` and
+serves one model class, and the server answers `GET /metrics` and
 `GET /v1/metrics` from that class's registry. `MetricsEndpoint` in
-`src/serving/api/api_routes.cpp` picks the registry once, from the text backend, then the
+`src/serving/api/model_facts_host.cpp` picks the registry once, from the text backend, then the
 embedding service, then the ASR service, then the rerank service. A server
 with none of them, such as the TTS, image, video and decision servers, answers
 404.
@@ -2325,7 +2325,7 @@ cancellation check is true afterwards, `invalid` when it fails with
 `result.invalid_audio` or `result.invalid_request` set without cancellation,
 or `error` otherwise,
 including a service that is not ready. The counters cover calls that reach the
-service. The readiness gate (503) in `HttpServer` and the handlers' 400
+service. The readiness gate (503) and the routes' 400
 rejections of a malformed request run before the service, so those answers
 count nowhere.
 
@@ -2721,8 +2721,8 @@ lazily in the worker. Control characters are escaped in log lines.
   caller, against a frozen copy of the C++ handler it replaced.
 - `image_request_test`: the Rust image request decoder through its OpenAI and
   sdapi callers, against frozen copies of the C++ handlers it replaced.
-- `video_request_test`: the Rust video request decoder through its C++
-  caller, against a frozen copy of the C++ handler it replaced.
+- `http_video_replies_test`: the video routes over HTTP, against replies
+  recorded from the C++ handler they replaced.
 - Per-model serving tests: greedy/sampled decoding, batching, cache reuse and
   cancellation. Use the affected model's benchmark README for commands and limits.
 

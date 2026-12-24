@@ -2,7 +2,6 @@
 //! [`Exchange`] carries what the transport knows of the request besides its
 //! head. [`Exchange::run`] is the one hop to a blocking thread.
 
-use std::ffi::c_int;
 use std::future::Future;
 use std::net::IpAddr;
 use std::pin::Pin;
@@ -11,7 +10,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http::request::Parts;
-use http::{Method, Request, Response, StatusCode, Version};
+use http::{Method, Request, Response, StatusCode};
 use http_body_util::combinators::UnsyncBoxBody;
 use hyper::upgrade::OnUpgrade;
 use tokio::runtime::Handle;
@@ -19,7 +18,6 @@ use tokio::sync::{oneshot, watch};
 
 use crate::bridge::{GufoHttpCancel, GufoHttpResponder, ResponseBody};
 use crate::connection::{ConnSlot, json_error};
-use crate::{GufoHttpHeaderView, GufoHttpRequestView, GufoHttpSliceView};
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub type Reply = Response<UnsyncBoxBody<Bytes, BoxError>>;
@@ -150,10 +148,6 @@ pub struct HandlerRequest {
     cancel: Arc<GufoHttpCancel>,
 }
 
-fn slice(bytes: &[u8]) -> GufoHttpSliceView {
-    GufoHttpSliceView { data: bytes.as_ptr(), len: bytes.len() }
-}
-
 impl HandlerRequest {
     pub fn method(&self) -> &str {
         self.head.method.as_str()
@@ -185,31 +179,6 @@ impl HandlerRequest {
     /// the request is.
     pub fn cancel(&self) -> *const GufoHttpCancel {
         Arc::as_ptr(&self.cancel)
-    }
-
-    /// Passes the request to `call` in its C form, valid for that call.
-    pub fn with_view<R>(&self, id: u64, call: impl FnOnce(&GufoHttpRequestView) -> R) -> R {
-        let headers: Vec<GufoHttpHeaderView> = self
-            .head
-            .headers
-            .iter()
-            .map(|(name, value)| GufoHttpHeaderView {
-                name: slice(name.as_str().as_bytes()),
-                value: slice(value.as_bytes()),
-            })
-            .collect();
-        call(&GufoHttpRequestView {
-            method: slice(self.method().as_bytes()),
-            path: slice(self.path().as_bytes()),
-            query: slice(self.query().as_bytes()),
-            body: slice(&self.body),
-            headers: if headers.is_empty() { std::ptr::null() } else { headers.as_ptr() },
-            headers_len: headers.len(),
-            client_addr: slice(self.client.as_bytes()),
-            http11: c_int::from(self.head.version == Version::HTTP_11),
-            cancel: Arc::as_ptr(&self.cancel),
-            id,
-        })
     }
 }
 

@@ -7,10 +7,9 @@
   "consumers": [],
   "checks": [
     "http_replies_test",
-    "video_api_test",
+    "http_video_replies_test",
     "video_cli_test",
     "video_jobs_test",
-    "video_jobs_scenario_test",
-    "video_request_test"
+    "video_jobs_scenario_test"
   ]
 }

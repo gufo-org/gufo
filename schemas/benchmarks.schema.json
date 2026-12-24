@@ -45,6 +45,10 @@
           "description": "The platform tables and highlights show by default (Strix Halo when absent).",
           "$ref": "#/$defs/text"
         },
+        "reference_platform": {
+          "description": "Another platform whose reference-engine results the default platform's tables compare with; the hosts keep their own platform.",
+          "$ref": "#/$defs/text"
+        },
         "notes": {"type": "array", "items": {"type": "string"}},
         "sources": {"type": "array", "items": {"$ref": "#/$defs/text"}, "uniqueItems": true},
         "variants": {

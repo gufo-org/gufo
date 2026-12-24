@@ -1,3 +1,4 @@
+#include "tests/support/chat_decode_support.hpp"
 #include "tests/support/doctest.hpp"
 #include "tests/support/openai_chat_test_support.hpp"
 
@@ -345,7 +346,7 @@ DialectResult RunExternalDialect(const std::vector<std::string>& pieces,
   if (responses) {
     gufo::server::ChatRequest chat;
     chat.reasoning.enabled = true;
-    Expect(!gufo::server::DecodeResponseControls(body, &chat),
+    Expect(!gufo::test::DecodeResponseControls(body, &chat),
            "external dialect fixture has valid Responses controls");
     const auto response = gufo::test::CreateOpenAiResponse(
         Request(body.dump()), backend, chat, 512, {}, stream);

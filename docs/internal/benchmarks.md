@@ -204,6 +204,12 @@ own platform. The check rejects a subject result and its `compare` reference
 at the same params that share no platform. Highlights show the model's
 default platform.
 
+A card may opt in to one exception: `model.reference_platform` names the
+platform its reference engine was measured on when that is not the default.
+Those reference results then stand in the default platform's tables and gains.
+Use it only for platforms of close performance, and say in the card where each
+engine ran; every host still records its own platform.
+
 Each table shows one platform. `<!-- bench:<suite> -->` renders the default
 platform; results on another platform render only in
 `<!-- bench:<suite>@<platform-slug> -->` (for example
@@ -326,8 +332,9 @@ drafter their TP=2 tables run, because a pair refuses DFlash2. When
 check also reads the model's `src/models/*/extension.json` and fails when a
 default-installed component that the provider names in
 `serving.draft_options` has no matching `model.drafter`, or when the model's
-`sources` match no manifest. A `bench.json` that measures another drafter
-names its drafter tables `<kind>-drafter-<drafter>` too, so model-bench never
+`sources` match no manifest. A model with a `package` may name the drafter
+the package brings, which no manifest lists. A `bench.json` that measures
+another drafter names its drafter tables `<kind>-drafter-<drafter>` too, so model-bench never
 stores them in the canonical suites; it is a notice for now. TODO: it becomes
 an error after the DFlash2 re-measurement campaign, once every `bench.json`
 measures its model's served drafter. A device comparison
@@ -342,9 +349,10 @@ highlights show one variant, `model.default_variant` or else the first
 listed: a required id `R` resolves to the suite `R`, else to that variant's
 `R-<variant>`, and a card whose suite that variant lacks reads not measured
 yet rather than showing another variant. For an LLM they are the prefill and
-decode curves over the canonical depths, aggregate decode at 8 users and the
-drafter decode curve, which shows the served drafter only: unmeasured, it
-reads not measured yet, never another drafter's numbers. Without
+decode curves over the canonical depths and aggregate decode at 8 users. A
+model that serves a drafter shows them with it, as users run it: `drafted`
+names the suite and params that replace the AR ones. Unmeasured, they read not
+measured yet, never another drafter's or the AR numbers. Without
 `max_context` (an extension's /1 file), a curve runs over the grid depths the
 suite measured. Extensions derive them the same way: a hand-picked list
 cannot be compared with another model's. `gufo.benchmarks.highlights` returns

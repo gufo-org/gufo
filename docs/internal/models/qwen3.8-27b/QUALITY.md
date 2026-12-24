@@ -346,16 +346,19 @@ fixed before interpreting any numerical difference.
 
 ## Benchmark method
 
-All Gufo rows refreshed October 19, 2026 on `11813e51` (#660, rebased on
-`23fd87dc`); llama.cpp retains September 23 measurements. One warmed sample per
-point, greedy, thinking off, `performance` platform profile.
-Single-user rows use pp2048/tg128 and cached depths 0–128K. Each mode creates
+Gufo Q4 rows were refreshed December 24, 2026 on `33cb475f`; Q8 rows date from
+October 19 on `11813e51` (#660, rebased on `23fd87dc`); llama.cpp retains
+September 23 measurements. One warmed sample per point, greedy, thinking off,
+`performance` platform profile or CPU governor.
+Single-user rows use pp2048/tg128 and cached depths of 4K–252K (Q4) or
+0–128K (Q8). Each mode creates
 its own eight-token prefix reply; histories can differ across engines.
-Concurrency uses the older short-prompt corpus, not matching pp2048 prompts;
-its C1 is not directly comparable to single-user d0. AR uses repetitive text;
-DFlash2 uses mixed/repetitive cases. Rates sum individual decode rates.
-Loading uses cold files (`POSIX_FADV_DONTNEED`, zero resident pages checked
-with `mincore`), C1/DFlash2/capacity 262144; memory uses C1/AR peak HIP
+Q4 concurrency uses the pp2048 prompts. In the December 24 run, every AR and
+DFlash2 concurrency completion matches the Gufo AR C1 output. Q8 concurrency uses the older
+short-prompt corpus, so its C1 is not directly comparable to single-user d0.
+Q8 AR uses repetitive text; DFlash2 uses mixed/repetitive cases. Rates sum individual decode rates.
+Loading uses cold files (`POSIX_FADV_DONTNEED`, checked with `mincore` for Q8
+and with a random-read latency probe for Q4), C1/DFlash2/capacity 262144; memory uses C1/AR peak HIP
 allocation. Commands, hashes and counts remain in [artifacts](artifacts/bench.json)
 and the [benchmark workflow](../../../../.agents/skills/benchmark-model/SKILL.md).
 

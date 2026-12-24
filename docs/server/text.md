@@ -25,7 +25,9 @@ Anthropic Messages, plain completions and the token tools.
 
 `logprobs: false`, an empty `logit_bias`, `response_format: {"type":"text"}`
 and `modalities: ["text"]` are accepted. Token biases and audio output return
-400. A null field keeps the server default.
+400. A null `temperature`, `top_p`, `seed`, `frequency_penalty`,
+`presence_penalty`, `stop` or token limit keeps the server default; a null
+`top_k`, `min_p`, `repeat_penalty` or `repeat_last_n` returns 400.
 
 Streams send `chat.completion.chunk` events and end with `data: [DONE]`.
 Reasoning arrives as `reasoning_content`. The last chunk carries llama.cpp's

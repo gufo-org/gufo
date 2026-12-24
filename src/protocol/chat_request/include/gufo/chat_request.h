@@ -31,12 +31,6 @@ typedef enum GufoChatApi {
   GUFO_CHAT_API_RESPONSES = 1,
   /* Messages (ReadAnthropicChat). */
   GUFO_CHAT_API_MESSAGES = 2,
-  /* ParseOpenAiResponseControls on the request in GufoChatDefaults. */
-  GUFO_CHAT_FRAGMENT_RESPONSE_CONTROLS = 3,
-  /* ParseOpenAiResponseMessage: one Responses item into one message. */
-  GUFO_CHAT_FRAGMENT_RESPONSE_ITEM = 4,
-  /* ParseAnthropicToolControls on the request in GufoChatDefaults. */
-  GUFO_CHAT_FRAGMENT_ANTHROPIC_TOOLS = 5,
 } GufoChatApi;
 
 /* Values of an optional field: unset, false or true. */
@@ -89,13 +83,8 @@ typedef struct GufoChatDefaults {
   /* Chat: the name a request with a missing or empty "model" selects. */
   GufoChatBytes model_id;
   /* Chat merges these server defaults after parsing; Responses and Messages
-     start from them. The fragments start from the request's current values. */
+     start from them. */
   GufoChatReasoning reasoning;
-  /* The fragments: names of the request's current tools in order, and its
-     GufoChatToolChoice. The APIs pass none and GUFO_CHAT_TOOL_CHOICE_AUTO. */
-  const GufoChatBytes* tool_names;
-  size_t tool_name_count;
-  int32_t tool_choice;
   size_t lora_count;
 } GufoChatDefaults;
 

@@ -32,7 +32,7 @@ import datetime as dt
 import re
 from typing import Any
 
-from .core import SCHEMA, PlatformError, host_entry, prune, public_command, result_platform, validate
+from .core import SCHEMA, PlatformError, host_entry, prune, public_command, table_platform, validate
 
 RECORD_SCHEMA = "gufo-benchmark-record/1"
 RUN_FIELDS = ("date", "version", "build", "command", "notes", "evidence")
@@ -154,10 +154,10 @@ def apply_record(document: dict[str, Any] | None, record: dict[str, Any], regist
             raise RecordError(f"record.results[{index}].evidence: evidence is stored with its run; "
                               "a result without a run carries none")
         stored = suite["results"]
-        platform = result_platform(document, result)  # results on another platform stay
+        platform = table_platform(document, result)  # results on another platform stay
         position = next((i for i, r in enumerate(stored)
                          if r.get("engine") == engine and r.get("params") == result.get("params")
-                         and result_platform(document, r) == platform), None)
+                         and table_platform(document, r) == platform), None)
         if position is None:
             stored.append(result)
         else:

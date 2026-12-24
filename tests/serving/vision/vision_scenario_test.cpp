@@ -35,6 +35,7 @@
 #include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
 #include "tests/serving/api/http_server_test_support.hpp"
 #include "tests/serving/api/route_answer.hpp"
+#include "tests/serving/vision/video_routes.hpp"
 #include "tests/support/serve_scenario.hpp"
 
 namespace {
@@ -720,6 +721,9 @@ void Serve(std::string_view name, Config config, Launch launch, Started started,
   }
   // Job IDs are random.
   log = std::regex_replace(log, std::regex("video_[0-9a-f]{24}"), "video_ID");
+  // Nor are the lines of the requests that make and read the job.
+  log = std::regex_replace(
+      log, std::regex("[^\n]*\\] \\[(server|http)\\] [^\n]*\n"), "");
   RecordLog(std::move(log), base);
   transcript << "  " << result << '\n';
 }
@@ -817,26 +821,20 @@ void VideoLaunches(const fs::path& base) {
          {"minimax-h3", "first", "second", "third"})
       out += std::to_string(jobs.serves_model(asked));
     // The TTL and the root: a job finishes and its times are read back.
-    server::VideoJobRequest request;
-    request.prompt = "a cat";
-    request.parameters = {.preset = "exact-512",
-                          .internal_width = 512,
-                          .internal_height = 512,
-                          .output_width = 512,
-                          .output_height = 512,
-                          .frames = 1};
-    auto job = jobs.Create(request);
-    if (!job.job)
-      return out + " create: " + job.error;
-    const auto id = job.job->id;
-    auto got = jobs.Get(id);
-    while (got.job && got.job->status < server::VideoJobStatus::kCompleted) {
+    const server::testing::VideoRoutes routes(services.video_jobs);
+    auto job = routes.Create({.prompt = "a cat", .preset = "exact-512"});
+    if (!job.ok())
+      return out + " create: " + job.Error("message");
+    const auto id = job.Text("id");
+    while (job.Text("status") == "queued" ||
+           job.Text("status") == "in_progress") {
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
-      got = jobs.Get(id);
+      job = routes.Get(id);
     }
-    return out + " job=" + std::string(ToString(got.job->status)) + ' ' +
-           got.job->error_message + " ttl=" +
-           std::to_string(got.job->expires_at - got.job->completed_at);
+    return out + " job=" + job.Text("status") + ' ' + job.Error("message") +
+           " ttl=" +
+           std::to_string(job.Number("expires_at") -
+                          job.Number("completed_at"));
   };
   const auto run = [&](std::string_view name, server::VideoServeConfig config,
                        std::vector<std::string> tokens = {},
@@ -898,6 +896,16 @@ void VideoLaunches(const fs::path& base) {
          };
          return std::make_unique<Runner>();
        },
+       .resolve_preset =
+           [](std::string_view name, std::string*) {
+             return std::optional<ext::VideoParameters>(
+                 {.preset = std::string(name),
+                  .internal_width = 512,
+                  .internal_height = 512,
+                  .output_width = 512,
+                  .output_height = 512,
+                  .frames = 1});
+           },
        .resolve_duration_frames = [](std::string_view, std::string*)
            -> std::optional<int> { return 1; },
        .validate_parameters = [](const ext::VideoParameters&,

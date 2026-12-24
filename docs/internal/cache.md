@@ -1203,8 +1203,8 @@ enqueue time),
 `shared_prefix_wait_ms` (time spent waiting for a concurrent request, part of
 `queue_ms`), plus
 `prompt_n` (newly processed) and `cache_n` (reused) in the llama.cpp-compatible
-`timings` object. Miss reasons are `no_checkpoint`, `prefix_changed`,
-`input_changed`, `no_compatible_boundary` and `disabled`. Flash-Next reports
+`timings` object. Miss reasons are `no_checkpoint`,
+`no_compatible_boundary` and `disabled`. Flash-Next reports
 `no_checkpoint` when no
 stored prompt shares a token with the request and `no_compatible_boundary`
 when one does but no restorable boundary covers it;
@@ -1244,7 +1244,7 @@ Reading them:
 
 `src/runtime/cache/checkpoint_events.hpp` keeps the listing and event ring
 behind the experimental `GET /cache` and `GET /cache/events` routes
-(`src/serving/api/cache_events_api.cpp`). Off by default: without the option
+(`src/serving/api/router/src/cache_events.rs`). Off by default: without the option
 no source exists, and each cache pays one null pointer in `Events`.
 
 - **Producers.** RAM: `RetentionPolicy` admissions, removals and touches
@@ -1297,7 +1297,7 @@ no source exists, and each cache pays one null pointer in `Events`.
 - **Stalled subscribers.** The transport fails any response whose client
   accepts no bytes for 120 s once the socket buffers are full
   (`TrackedStream` in `src/protocol/http_server`,
-  `HttpServerOptions::write_stall_timeout`); the stream's next write then
+  `GufoHttpServerConfig::write_stall_timeout_ms`); the stream's next write then
   returns false and frees its slot. The deadline is the same for every
   response and restarts on any progress. It starts only when the buffers are
   full: megabytes on Linux loopback, thousands of events. While the cache is

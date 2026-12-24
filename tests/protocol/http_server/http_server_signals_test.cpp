@@ -23,7 +23,7 @@ void TestSignalShutdown() {
         {
           RunningServer server({}, true);
           // Accepting a request proves run() installed its handlers.
-          ExpectStatus(server.Post("/echo", "ready"), 200);
+          ExpectStatus(server.Send("GET /health HTTP/1.1\r\n\r\n"), 200);
           int fd = -1;
           if (active) {
             server.backend->wait_for_disconnect = true;

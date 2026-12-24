@@ -5,10 +5,10 @@ use crate::ffi::{
     GUFO_API_LOG_DEBUG, GUFO_API_LOG_ERROR, GUFO_API_LOG_INFO, GufoApiCancel, GufoApiRequestLog,
 };
 use crate::host::{Host, Raised, view};
-use crate::reply::{Answer, Answered, Broken, Ended, Stream};
+use crate::reply::{Answer, Answered, Broken, Ended, Socket, SocketFailed, Stream};
 use crate::{
-    chat, completions, decision, embeddings, health, images, llama, media, models, rerank, sdapi,
-    speech, text, transcription, wire,
+    cache_events, chat, completions, decision, embeddings, health, images, llama, media, models,
+    rerank, sdapi, socket, speech, text, transcription, unavailable, video, wire,
 };
 use axum::Router;
 use axum::body::Body;
@@ -18,8 +18,7 @@ use axum::routing::{MethodRouter, any};
 use bytes::Bytes;
 use gufo_http_server::{
     Application, Exchange, GufoHttpResponder, HandlerRequest, HeartbeatCallback, Reply,
-    ReplyFuture, ResponseBody, gufo_http_cancel_is_cancelled, gufo_http_cancel_release,
-    gufo_http_cancel_retain,
+    ReplyFuture, gufo_http_cancel_is_cancelled, gufo_http_cancel_release, gufo_http_cancel_retain,
 };
 use http::header::{AsHeaderName, CONTENT_TYPE};
 use http::request::Parts;
@@ -88,8 +87,8 @@ fn send_file(mut file: File, write: &mut dyn FnMut(&[u8]) -> bool) {
 pub type Route = for<'a> fn(&'a Host, &'a Call<'a>) -> Result<Answered<'a>, Raised>;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Methods {
-    /// GET alone; the C++ route table answers other methods.
+pub enum Methods {
+    /// GET alone; other methods get the 404 of a missing route.
     Get,
     /// POST alone, as `Get`.
     Post,
@@ -109,12 +108,22 @@ impl Methods {
     }
 }
 
-type Entry = (&'static [&'static str], Methods, Route);
+pub type Entry = (&'static [&'static str], Methods, Route);
 
 const RERANK: &[&str] = &["/v1/rerank", "/v1/reranking", "/rerank", "/reranking", "/v2/rerank"];
 
 /// The Rust routes of a server.
-fn routes(host: &Host) -> Vec<Entry> {
+const IMAGES: &[&str] = &["/v1/images/generations", "/v1/images/edits"];
+
+const SPEECH: &[&str] = &["/v1/audio/speech", "/v1/audio/voices"];
+
+const SPEECH_SOCKET: &[&str] = &["/v1/audio/speech/stream"];
+
+const REALTIME: &[&str] = &["/v1/realtime"];
+
+const TRANSCRIPTIONS: &[&str] = &["/v1/audio/transcriptions"];
+
+pub fn routes(host: &Host) -> Vec<Entry> {
     let mut routes: Vec<Entry> = vec![
         (&["/", "/health", "/v1/health", "/healthz"], Methods::Get, health::health),
         (&["/ready", "/v1/ready", "/readyz"], Methods::Get, health::ready),
@@ -155,7 +164,7 @@ fn routes(host: &Host) -> Vec<Entry> {
         }
         routes.push((&["/lora-adapters"], Methods::GetPost, text::lora_adapters));
     }
-    // Without the service the C++ route table answers these.
+    // Without the service these are missing routes.
     if host.embeddings().is_some() {
         let paths = &["/v1/embeddings", "/embeddings", "/embedding"];
         routes.push((paths, Methods::Any, embeddings::embeddings));
@@ -164,12 +173,10 @@ fn routes(host: &Host) -> Vec<Entry> {
         routes.push((RERANK, Methods::Any, rerank::rerank));
     }
     if host.images().is_some() {
-        routes.push((
-            &["/v1/images/generations", "/v1/images/edits"],
-            Methods::Any,
-            images::images,
-        ));
+        routes.push((IMAGES, Methods::Any, images::images));
         routes.push((&["/sdapi/v1/", "/sdapi/v1/{*route}"], Methods::Any, sdapi::sdapi));
+    } else {
+        routes.push((IMAGES, Methods::Any, unavailable::images));
     }
     if host.media().is_some() {
         let paths = &[
@@ -192,12 +199,27 @@ fn routes(host: &Host) -> Vec<Entry> {
         ];
         routes.push((paths, Methods::Any, media::media));
     }
+    routes.push((&["/v1/videos", "/v1/videos/", "/v1/videos/{*job}"], Methods::Any, video::video));
     if host.transcriber().is_some() {
-        let paths = &["/v1/audio/transcriptions"];
-        routes.push((paths, Methods::Any, transcription::transcriptions));
+        routes.push((TRANSCRIPTIONS, Methods::Any, transcription::transcriptions));
+        routes.push((REALTIME, Methods::Any, socket::realtime));
+    } else {
+        routes.push((TRANSCRIPTIONS, Methods::Any, unavailable::transcription));
+        routes.push((REALTIME, Methods::Any, unavailable::realtime));
     }
     if host.speech().is_some() {
-        routes.push((&["/v1/audio/speech", "/v1/audio/voices"], Methods::Any, speech::speech));
+        routes.push((SPEECH, Methods::Any, speech::speech));
+        routes.push((SPEECH_SOCKET, Methods::Any, socket::speech));
+    } else {
+        routes.push((SPEECH, Methods::Any, unavailable::speech));
+        routes.push((SPEECH_SOCKET, Methods::Any, unavailable::speech_socket));
+    }
+    if host.has_voice_page() {
+        routes.push((&["/voice"], Methods::Get, unavailable::voice_page));
+    }
+    if host.cache_log().is_some() {
+        routes.push((&["/cache"], Methods::Get, cache_events::listing));
+        routes.push((&["/cache/events"], Methods::Get, cache_events::events));
     }
     routes
 }
@@ -284,8 +306,7 @@ fn request_cancel(request: &HandlerRequest) -> GufoApiCancel {
     }
 }
 
-/// Runs a Rust route: logs, answers and logs again, as the C++ dispatch does
-/// for its handlers.
+/// Runs a route: logs, answers and logs again.
 fn answer(
     host: &Host,
     request: &HandlerRequest,
@@ -449,7 +470,34 @@ fn answer(
             }
         }
     };
+    let upgraded = |responder: &mut GufoHttpResponder, socket: Socket<'_>, headers| {
+        const STATUS: u16 = 101;
+        let mut served = Ok(());
+        // The session runs in here; its request is logged once it ends.
+        let connected = responder.respond_socket(headers, |session| served = (socket.0)(session));
+        match served {
+            Ok(()) => {
+                let outcome = if connected { "completed" } else { "disconnected" };
+                if !connected || host.log_enabled(level) {
+                    log_request(STATUS, b"", outcome, level);
+                }
+            }
+            Err(SocketFailed::Raised(Raised(message))) => {
+                log_raised(message, STATUS, "stream_error");
+            }
+            Err(SocketFailed::Unknown) => {
+                let details = b"error_code=server_exception";
+                log_request(STATUS, details, "stream_error", GUFO_API_LOG_INFO);
+            }
+        }
+    };
     match route(host, &call) {
+        Ok(mut answer) if answer.socket.is_some() => {
+            let headers = wire::header_list(&answer, &id);
+            if let Some(socket) = answer.socket.take() {
+                upgraded(responder, socket, headers);
+            }
+        }
         Ok(mut answer) => match answer.stream.take() {
             Some(stream) => {
                 let headers = wire::header_list(&answer, &id);
@@ -471,20 +519,6 @@ fn record(sent: &Mutex<Vec<u8>>, piece: &[u8]) {
     }
 }
 
-/// Runs the C++ handler of a request that no Rust route takes: the same single
-/// hop to a blocking thread as a Rust route, with the body as it was read.
-async fn handle_in_cpp(
-    host: Arc<Host>,
-    head: Parts,
-    exchange: Exchange,
-) -> http::Response<ResponseBody> {
-    exchange
-        .run(head, move |request, responder| {
-            request.with_view(next_request(), |view| host.handle(view, responder));
-        })
-        .await
-}
-
 fn take_exchange(request: Request) -> (Parts, Option<Exchange>) {
     let (mut head, _) = request.into_parts();
     let exchange = head
@@ -503,25 +537,29 @@ fn no_exchange() -> Response {
 
 async fn fallback(State(host): State<Arc<Host>>, request: Request) -> Response {
     match take_exchange(request) {
-        (head, Some(exchange)) => handle_in_cpp(host, head, exchange).await.map(Body::new),
+        (head, Some(exchange)) => run_route(host, head, exchange, unavailable::no_route).await,
         (_, None) => no_exchange(),
     }
 }
 
 /// A route, registered for every method: axum would answer HEAD with a GET
-/// route and other methods with 405. A method the route does not take goes to
-/// the C++ route table, which answers 404.
+/// route and other methods with 405. A method the route does not take gets
+/// the 404 of a path without a route.
 fn handler(methods: Methods, route: Route) -> MethodRouter<Arc<Host>> {
     any(move |State(host): State<Arc<Host>>, request: Request| async move {
         if !methods.take(request.method().as_str()) {
             return fallback(State(host), request).await;
         }
         let (head, Some(exchange)) = take_exchange(request) else { return no_exchange() };
-        exchange
-            .run(head, move |request, responder| answer(&host, request, responder, false, route))
-            .await
-            .map(Body::new)
+        run_route(host, head, exchange, route).await
     })
+}
+
+async fn run_route(host: Arc<Host>, head: Parts, exchange: Exchange, route: Route) -> Response {
+    exchange
+        .run(head, move |request, responder| answer(&host, request, responder, false, route))
+        .await
+        .map(Body::new)
 }
 
 pub struct Api {
@@ -531,9 +569,14 @@ pub struct Api {
 
 impl Api {
     pub fn new(host: Host) -> Self {
+        let routes = routes(&host);
+        Self::with_routes(host, routes)
+    }
+
+    pub fn with_routes(host: Host, routes: Vec<Entry>) -> Self {
         let host = Arc::new(host);
         let mut router = Router::new().fallback(fallback);
-        for (paths, methods, route) in routes(&host) {
+        for (paths, methods, route) in routes {
             for path in paths {
                 router = router.route(path, handler(methods, route));
             }

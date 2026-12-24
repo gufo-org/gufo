@@ -15,3 +15,6 @@ gufo-realtime-voice = { path = "../../protocol/realtime_voice" }
 gufo-serve-host = { path = "../launch/serve_host" }
 gufo-speech-request = { path = "../../protocol/speech_request" }
 gufo-speech-stream = { path = "../../protocol/speech_stream" }
+
+[dev-dependencies]
+gufo-ffi = { path = "../../platform/ffi", features = ["testing"] }

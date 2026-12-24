@@ -1,0 +1,720 @@
+//! The `gufo diagnose` report: the checks over what the host measured, their
+//! status and the text or JSON written for them.
+
+use std::collections::BTreeMap;
+use std::ffi::c_void;
+
+use crate::abi::GufoCliBytes;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct GufoCliGtt {
+    pub total_bytes: u64,
+    pub used_bytes: u64,
+    pub vram_bytes: u64,
+    pub recommended_bytes: u64,
+    pub below_recommended: bool,
+    pub bios_reserve: bool,
+}
+
+#[repr(C)]
+pub struct GufoCliNpu {
+    pub device_count: usize,
+    pub node: GufoCliBytes,
+    pub driver: GufoCliBytes,
+    pub pci_id: GufoCliBytes,
+    pub firmware: GufoCliBytes,
+    pub opens: bool,
+    pub xrt_device: GufoCliBytes,
+    pub error: GufoCliBytes,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct GufoCliRdmaPort {
+    pub number: u32,
+    pub active: bool,
+    pub mtu: u32,
+    pub link_layer: i32,
+    pub gid_count: usize,
+    pub roce_v2_gid_count: usize,
+}
+
+#[repr(C)]
+pub struct GufoCliRdmaDevice {
+    pub name: GufoCliBytes,
+    pub error: GufoCliBytes,
+    pub ports: *const GufoCliRdmaPort,
+    pub port_count: usize,
+}
+
+#[repr(C)]
+pub struct GufoCliRdma {
+    pub available: bool,
+    pub listed: bool,
+    pub error: GufoCliBytes,
+    pub devices: *const GufoCliRdmaDevice,
+    pub device_count: usize,
+}
+
+#[repr(C)]
+pub struct GufoCliMachine {
+    pub engine_revision: GufoCliBytes,
+    pub timestamp: GufoCliBytes,
+    pub fingerprint: GufoCliBytes,
+    pub inventory: GufoCliBytes,
+    pub compatibility: GufoCliBytes,
+    pub fingerprint_id: GufoCliBytes,
+    pub compatible: bool,
+    pub os_name: GufoCliBytes,
+    pub target_platform: GufoCliBytes,
+    pub kernel_release: GufoCliBytes,
+    pub amdgpu_status: GufoCliBytes,
+    pub rocm_version: GufoCliBytes,
+    pub cpu_model: GufoCliBytes,
+    pub logical_cores: u32,
+    pub physical_cores: u32,
+    pub memory_total_bytes: u64,
+    pub memory_available_bytes: u64,
+    pub cgroup_limit_bytes: u64,
+    pub memory_type: GufoCliBytes,
+    pub gpu_name: GufoCliBytes,
+    pub gpu_architecture: GufoCliBytes,
+    pub compute_units: u32,
+    pub gpu_driver: GufoCliBytes,
+    pub gpu_pci_id: GufoCliBytes,
+    pub gpu_power_mode: GufoCliBytes,
+    pub gpu_availability: GufoCliBytes,
+    pub hip_device_index: i32,
+    pub gpu_supported: bool,
+    pub gpu_product: GufoCliBytes,
+    pub gtt: *const GufoCliGtt,
+    pub npu: *const GufoCliNpu,
+    pub rdma: *const GufoCliRdma,
+}
+
+pub type GufoCliMachineResultFn = Option<unsafe extern "C" fn(*mut c_void, *const GufoCliMachine)>;
+pub type GufoCliMachineFn =
+    Option<unsafe extern "C" fn(GufoCliBytes, bool, *mut c_void, GufoCliMachineResultFn)>;
+
+/// `GufoCliMachine` with its ranges borrowed.
+#[derive(Debug, Clone, Default)]
+struct Machine<'a> {
+    engine_revision: &'a [u8],
+    timestamp: &'a [u8],
+    fingerprint: &'a [u8],
+    inventory: &'a [u8],
+    compatibility: &'a [u8],
+    fingerprint_id: &'a [u8],
+    compatible: bool,
+    os_name: &'a [u8],
+    target_platform: &'a [u8],
+    kernel_release: &'a [u8],
+    amdgpu_status: &'a [u8],
+    rocm_version: &'a [u8],
+    cpu_model: &'a [u8],
+    logical_cores: u32,
+    physical_cores: u32,
+    memory_total_bytes: u64,
+    memory_available_bytes: u64,
+    cgroup_limit_bytes: u64,
+    memory_type: &'a [u8],
+    gpu_name: &'a [u8],
+    gpu_architecture: &'a [u8],
+    compute_units: u32,
+    gpu_driver: &'a [u8],
+    gpu_pci_id: &'a [u8],
+    gpu_power_mode: &'a [u8],
+    gpu_availability: &'a [u8],
+    hip_device_index: i32,
+    gpu_supported: bool,
+    gpu_product: &'a [u8],
+    gtt: Option<GufoCliGtt>,
+    npu: Option<Npu<'a>>,
+    rdma: Option<Rdma<'a>>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Npu<'a> {
+    device_count: usize,
+    node: &'a [u8],
+    driver: &'a [u8],
+    pci_id: &'a [u8],
+    firmware: &'a [u8],
+    /// The XRT device name, or why the device does not open.
+    opened: Option<Result<&'a [u8], &'a [u8]>>,
+}
+
+#[derive(Debug, Clone)]
+enum Rdma<'a> {
+    /// libibverbs does not load.
+    Unavailable(&'a [u8]),
+    /// The device list cannot be read.
+    Unlisted(&'a [u8]),
+    Devices(Vec<RdmaDevice<'a>>),
+}
+
+#[derive(Debug, Clone, Default)]
+struct RdmaDevice<'a> {
+    name: &'a [u8],
+    error: &'a [u8],
+    ports: &'a [GufoCliRdmaPort],
+}
+
+impl<'a> Machine<'a> {
+    /// # Safety
+    /// The pointers and ranges in `machine` are valid for `'a`.
+    #[allow(unsafe_code)]
+    unsafe fn read(machine: &'a GufoCliMachine) -> Self {
+        // SAFETY: as the caller guarantees.
+        let bytes = |text: GufoCliBytes| unsafe { text.get() }.unwrap_or_default();
+        // SAFETY: as the caller guarantees.
+        let (gtt, npu, rdma) =
+            unsafe { (machine.gtt.as_ref(), machine.npu.as_ref(), machine.rdma.as_ref()) };
+        Self {
+            engine_revision: bytes(machine.engine_revision),
+            timestamp: bytes(machine.timestamp),
+            fingerprint: bytes(machine.fingerprint),
+            inventory: bytes(machine.inventory),
+            compatibility: bytes(machine.compatibility),
+            fingerprint_id: bytes(machine.fingerprint_id),
+            compatible: machine.compatible,
+            os_name: bytes(machine.os_name),
+            target_platform: bytes(machine.target_platform),
+            kernel_release: bytes(machine.kernel_release),
+            amdgpu_status: bytes(machine.amdgpu_status),
+            rocm_version: bytes(machine.rocm_version),
+            cpu_model: bytes(machine.cpu_model),
+            logical_cores: machine.logical_cores,
+            physical_cores: machine.physical_cores,
+            memory_total_bytes: machine.memory_total_bytes,
+            memory_available_bytes: machine.memory_available_bytes,
+            cgroup_limit_bytes: machine.cgroup_limit_bytes,
+            memory_type: bytes(machine.memory_type),
+            gpu_name: bytes(machine.gpu_name),
+            gpu_architecture: bytes(machine.gpu_architecture),
+            compute_units: machine.compute_units,
+            gpu_driver: bytes(machine.gpu_driver),
+            gpu_pci_id: bytes(machine.gpu_pci_id),
+            gpu_power_mode: bytes(machine.gpu_power_mode),
+            gpu_availability: bytes(machine.gpu_availability),
+            hip_device_index: machine.hip_device_index,
+            gpu_supported: machine.gpu_supported,
+            gpu_product: bytes(machine.gpu_product),
+            gtt: gtt.copied(),
+            npu: npu.map(|npu| Npu {
+                device_count: npu.device_count,
+                node: bytes(npu.node),
+                driver: bytes(npu.driver),
+                pci_id: bytes(npu.pci_id),
+                firmware: bytes(npu.firmware),
+                opened: (npu.device_count != 0).then(|| {
+                    if npu.opens { Ok(bytes(npu.xrt_device)) } else { Err(bytes(npu.error)) }
+                }),
+            }),
+            rdma: rdma.map(|rdma| {
+                if !rdma.available {
+                    return Rdma::Unavailable(bytes(rdma.error));
+                }
+                if !rdma.listed {
+                    return Rdma::Unlisted(bytes(rdma.error));
+                }
+                // SAFETY: as the caller guarantees.
+                let devices = unsafe { gufo_ffi::input(rdma.devices, rdma.device_count) };
+                Rdma::Devices(
+                    devices
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|device| RdmaDevice {
+                            name: bytes(device.name),
+                            error: bytes(device.error),
+                            // SAFETY: as the caller guarantees.
+                            ports: unsafe { gufo_ffi::input(device.ports, device.port_count) }
+                                .unwrap_or_default(),
+                        })
+                        .collect(),
+                )
+            }),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Status {
+    Pass,
+    Warn,
+    Fail,
+}
+
+impl Status {
+    fn name(self) -> &'static [u8] {
+        match self {
+            Self::Pass => b"PASS",
+            Self::Warn => b"WARN",
+            Self::Fail => b"FAIL",
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Check {
+    name: &'static str,
+    status: Status,
+    message: Vec<u8>,
+    /// Written in key order.
+    details: BTreeMap<Vec<u8>, Vec<u8>>,
+}
+
+impl Check {
+    fn new(name: &'static str, status: Status, message: impl Into<Vec<u8>>) -> Self {
+        Self { name, status, message: message.into(), details: BTreeMap::new() }
+    }
+
+    fn detail(&mut self, key: impl Into<Vec<u8>>, value: impl Into<Vec<u8>>) {
+        self.details.insert(key.into(), value.into());
+    }
+
+    fn number(&mut self, key: &str, value: impl std::fmt::Display) {
+        self.detail(key, value.to_string());
+    }
+}
+
+fn gib(bytes: u64) -> String {
+    #[allow(clippy::cast_precision_loss)]
+    let value = bytes as f64 / (1u64 << 30) as f64;
+    format!("{value:.1}")
+}
+
+fn platform_check(machine: &Machine<'_>, errors: &mut Vec<Vec<u8>>) -> Check {
+    let target = machine.target_platform;
+    let mut check = if target == b"x86_64-linux" || target == b"x86_64-windows" {
+        Check::new(
+            "platform",
+            Status::Pass,
+            [b"Supported architecture: ", machine.os_name, b" x86-64"].concat(),
+        )
+    } else {
+        errors.push(b"Unsupported platform architecture detected".to_vec());
+        Check::new(
+            "platform",
+            Status::Fail,
+            [
+                b"Unsupported target platform ",
+                target,
+                b": only Linux and Windows x86-64 are supported",
+            ]
+            .concat(),
+        )
+    };
+    check.detail("targetArchitecture", target);
+    check
+}
+
+fn host_checks(machine: &Machine<'_>, checks: &mut Vec<Check>) {
+    let mut system =
+        Check::new("system", Status::Pass, "Host operating system and kernel identified");
+    system.detail("osName", machine.os_name);
+    system.detail("kernelRelease", machine.kernel_release);
+    checks.push(system);
+
+    let mut cpu = Check::new("cpu", Status::Pass, "CPU processor topology queried");
+    cpu.detail("modelName", machine.cpu_model);
+    cpu.number("logicalCores", machine.logical_cores);
+    cpu.number("physicalCores", machine.physical_cores);
+    checks.push(cpu);
+
+    let mut memory = Check::new("memory", Status::Pass, "Host unified memory pool identified");
+    memory.number("totalBytes", machine.memory_total_bytes);
+    memory.number("availableBytes", machine.memory_available_bytes);
+    memory.detail("memoryType", machine.memory_type);
+    // Under a container limit the host's RAM and the limit differ; both
+    // matter: the GTT limit is the host's, the RAM cache's room the limit's.
+    if machine.cgroup_limit_bytes != 0 {
+        memory.number("cgroupLimitBytes", machine.cgroup_limit_bytes);
+    }
+    checks.push(memory);
+}
+
+fn gpu_check(machine: &Machine<'_>, errors: &mut Vec<Vec<u8>>) -> Check {
+    let product = machine.gpu_product;
+    let index = machine.hip_device_index;
+    let (status, message) = if !machine.gpu_supported {
+        errors.push([b"Unsupported GPU architecture: ", machine.gpu_architecture].concat());
+        (
+            Status::Fail,
+            [
+                &b"Unsupported GPU architecture: expected gfx1151 (Strix Halo or Gorgon Halo) or \
+                   gfx1150 (Strix Point or Gorgon Point), detected "[..],
+                machine.gpu_architecture,
+            ]
+            .concat(),
+        )
+    } else if machine.gpu_availability.starts_with(b"available (no HIP device") {
+        // HIP enumerates devices but none is this card, so inference would
+        // run on another GPU.
+        (Status::Warn, [product, b" is ", machine.gpu_availability].concat())
+    } else if index > 0 {
+        // Inference opens HIP device 0. A discrete AMD GPU in the same
+        // machine is first in ROCr order, so the run would land on it.
+        let advice = format!(
+            " is HIP device {index}; inference uses device 0, run with ROCR_VISIBLE_DEVICES={index}"
+        );
+        (Status::Warn, [product, advice.as_bytes()].concat())
+    } else {
+        (Status::Pass, product.to_vec())
+    };
+    let mut check = Check::new("gpu", status, message);
+    check.detail("name", machine.gpu_name);
+    check.detail("architecture", machine.gpu_architecture);
+    check.number("computeUnits", machine.compute_units);
+    check.detail("driverName", machine.gpu_driver);
+    check.detail("pciId", machine.gpu_pci_id);
+    check.detail("powerMode", machine.gpu_power_mode);
+    if index >= 0 {
+        check.number("hipDeviceIndex", index);
+    }
+    check
+}
+
+/// The GTT pool caps how much system memory the GPU can map. The amdgpu
+/// default is half of RAM; docs/install/host.md recommends RAM less 4 GiB.
+fn gtt_check(gtt: &GufoCliGtt, memory_bytes: u64) -> Check {
+    let (total, recommended) = (gib(gtt.total_bytes), gib(gtt.recommended_bytes));
+    let (status, message) = if gtt.bios_reserve {
+        (
+            Status::Warn,
+            format!(
+                "The BIOS reserves {} GiB as GPU memory, leaving {} GiB of RAM and a GTT limit of \
+                 {total} GiB; set the UMA frame buffer to its 512 MiB minimum, then rerun gufo \
+                 diagnose for the amdgpu.gttsize to boot with (see docs/install/host.md)",
+                gib(gtt.vram_bytes),
+                gib(memory_bytes),
+            ),
+        )
+    } else if gtt.below_recommended {
+        let mib = gtt.recommended_bytes >> 20;
+        (
+            Status::Warn,
+            format!(
+                "GTT limit {total} GiB is well below RAM less 4 GiB ({recommended} GiB); boot with \
+                 amdgpu.gttsize={mib} ttm.pages_limit={} (see docs/install/host.md)",
+                mib * 256
+            ),
+        )
+    } else {
+        (Status::Pass, format!("GTT limit {total} GiB reaches RAM less 4 GiB ({recommended} GiB)"))
+    };
+    let mut check = Check::new("gtt", status, message);
+    check.number("totalBytes", gtt.total_bytes);
+    check.number("usedBytes", gtt.used_bytes);
+    check.number("recommendedBytes", gtt.recommended_bytes);
+    if gtt.vram_bytes != 0 {
+        check.number("vramBytes", gtt.vram_bytes);
+    }
+    check
+}
+
+/// An absent NPU is a warning: GPU paths do not need it.
+fn npu_check(npu: &Npu<'_>) -> Check {
+    let (status, message) = match npu.opened {
+        None => (Status::Warn, b"No XDNA NPU found (no amdxdna accel node)".to_vec()),
+        Some(Ok(_)) => (Status::Pass, [b"XDNA NPU ", npu.node, b" opens through XRT"].concat()),
+        Some(Err(error)) => (
+            Status::Warn,
+            [b"XDNA NPU ", npu.node, b" found, but XRT cannot open it: ", error].concat(),
+        ),
+    };
+    let mut check = Check::new("npu", status, message);
+    check.number("devices", npu.device_count);
+    if npu.opened.is_some() {
+        check.detail("node", npu.node);
+        check.detail("driver", npu.driver);
+        check.detail("pciId", npu.pci_id);
+        check.detail("firmware", npu.firmware);
+    }
+    if let Some(Ok(device)) = npu.opened {
+        check.detail("xrtDevice", device);
+    }
+    check
+}
+
+/// One line per port: state, MTU, link layer and GIDs by type.
+fn port_line(port: &GufoCliRdmaPort) -> String {
+    let state = if port.active { "active" } else { "down" };
+    let mtu = match port.mtu {
+        1..=5 => (128u32 << port.mtu).to_string(),
+        _ => "unknown".to_string(),
+    };
+    let layer = match port.link_layer {
+        1 => "infiniband",
+        2 => "ethernet",
+        _ => "unspecified",
+    };
+    let mut line = format!("{state}, mtu {mtu}, {layer}, {} GIDs", port.gid_count);
+    if port.roce_v2_gid_count != 0 {
+        line += &format!(" ({} RoCE v2)", port.roce_v2_gid_count);
+    }
+    line
+}
+
+/// Only a TP=2 link over RDMA needs libibverbs; a library that cannot load is
+/// a warning, so its user learns why before the pair fails to connect.
+fn rdma_check(rdma: &Rdma<'_>) -> Check {
+    let devices = match rdma {
+        // The reason names what is missing (rdma-core on Linux).
+        Rdma::Unavailable(error) => {
+            return Check::new("rdma", Status::Warn, [b"TP=2 cannot use RDMA: ", *error].concat());
+        }
+        Rdma::Unlisted(error) => {
+            return Check::new(
+                "rdma",
+                Status::Warn,
+                [&b"libibverbs loads, but the RDMA device list cannot be read: "[..], error]
+                    .concat(),
+            );
+        }
+        Rdma::Devices(devices) => devices,
+    };
+    let active = devices.iter().flat_map(|device| device.ports).filter(|port| port.active).count();
+    let failed = devices.iter().filter(|device| !device.error.is_empty()).count();
+    let mut message = if devices.is_empty() {
+        "libibverbs loads; no RDMA device (only TP=2 over RDMA needs one)".to_string()
+    } else {
+        format!("libibverbs loads; {} RDMA device(s), {active} active port(s)", devices.len())
+    };
+    if failed != 0 {
+        message += &format!("; {failed} cannot be opened (check /dev/infiniband permissions)");
+    }
+    let status = if failed != 0 { Status::Warn } else { Status::Pass };
+    let mut check = Check::new("rdma", status, message);
+    check.number("devices", devices.len());
+    for device in devices {
+        if !device.error.is_empty() {
+            check.detail(device.name, device.error);
+        }
+        for port in device.ports {
+            check.detail(
+                [device.name, format!(":{}", port.number).as_bytes()].concat(),
+                port_line(port),
+            );
+        }
+    }
+    check
+}
+
+fn toolchain_check(machine: &Machine<'_>) -> Check {
+    let mut check = Check::new("toolchain", Status::Pass, "Toolchain and driver stack verified");
+    check.detail("kernelRelease", machine.kernel_release);
+    check.detail("amdgpuStatus", machine.amdgpu_status);
+    check.detail("rocmVersion", machine.rocm_version);
+    check
+}
+
+struct Report<'a> {
+    machine: &'a Machine<'a>,
+    status: Status,
+    checks: Vec<Check>,
+    errors: Vec<Vec<u8>>,
+}
+
+const SCHEMA_VERSION: &[u8] = b"1.0.0";
+
+impl<'a> Report<'a> {
+    fn new(machine: &'a Machine<'a>, section: &[u8]) -> Self {
+        let everything = section == b"all" || section == b"inventory";
+        let (mut checks, mut errors) = (Vec::new(), Vec::new());
+        if everything || section == b"platform" {
+            checks.push(platform_check(machine, &mut errors));
+        }
+        if everything {
+            host_checks(machine, &mut checks);
+        }
+        if everything || section == b"gpu" {
+            checks.push(gpu_check(machine, &mut errors));
+        }
+        // The host leaves out what the section does not ask for.
+        checks.extend(machine.gtt.as_ref().map(|gtt| gtt_check(gtt, machine.memory_total_bytes)));
+        checks.extend(machine.npu.as_ref().map(npu_check));
+        checks.extend(machine.rdma.as_ref().map(rdma_check));
+        if everything {
+            checks.push(toolchain_check(machine));
+        }
+        let worst = checks.iter().map(|check| check.status).max().unwrap_or(Status::Pass);
+        let status = if machine.compatible && errors.is_empty() { worst } else { Status::Fail };
+        Self { machine, status, checks, errors }
+    }
+
+    fn json(&self) -> Vec<u8> {
+        let machine = self.machine;
+        let mut out = b"{\n".to_vec();
+        for (key, value) in [
+            ("schemaVersion", SCHEMA_VERSION),
+            ("engineRevision", machine.engine_revision),
+            ("timestamp", machine.timestamp),
+            ("status", self.status.name()),
+            ("fingerprintId", machine.fingerprint_id),
+        ] {
+            out.extend_from_slice(format!("  \"{key}\": ").as_bytes());
+            quote(value, &mut out);
+            out.extend_from_slice(b",\n");
+        }
+        for (key, value) in [
+            ("fingerprint", machine.fingerprint),
+            ("inventory", machine.inventory),
+            ("compatibility", machine.compatibility),
+        ] {
+            out.extend_from_slice(format!("  \"{key}\": ").as_bytes());
+            out.extend_from_slice(value);
+            out.extend_from_slice(b",\n");
+        }
+        out.extend_from_slice(b"  \"checks\": [\n");
+        for (i, check) in self.checks.iter().enumerate() {
+            out.extend_from_slice(b"    {\n");
+            for (key, value) in [
+                ("name", check.name.as_bytes()),
+                ("status", check.status.name()),
+                ("message", &check.message),
+            ] {
+                out.extend_from_slice(format!("      \"{key}\": ").as_bytes());
+                quote(value, &mut out);
+                out.extend_from_slice(b",\n");
+            }
+            out.extend_from_slice(b"      \"details\": {");
+            for (j, (key, value)) in check.details.iter().enumerate() {
+                out.extend_from_slice(if j == 0 { b"\n        " } else { b",\n        " });
+                quote(key, &mut out);
+                out.extend_from_slice(b": ");
+                quote(value, &mut out);
+            }
+            out.extend_from_slice(if check.details.is_empty() { b"}\n" } else { b"\n      }\n" });
+            out.extend_from_slice(if i + 1 < self.checks.len() { b"    },\n" } else { b"    }\n" });
+        }
+        // No check adds a warning beyond its status.
+        out.extend_from_slice(b"  ],\n  \"warnings\": [],\n  \"errors\": [");
+        for (i, error) in self.errors.iter().enumerate() {
+            out.extend_from_slice(if i == 0 { b"\n    " } else { b",\n    " });
+            quote(error, &mut out);
+        }
+        out.extend_from_slice(if self.errors.is_empty() { b"]\n}\n" } else { b"\n  ]\n}\n" });
+        out
+    }
+
+    fn human(&self) -> Vec<u8> {
+        let machine = self.machine;
+        let mut out = Vec::new();
+        for part in [
+            &b"=== Gufo Diagnostics ===\nEngine Revision : "[..],
+            machine.engine_revision,
+            b"\nSchema Version  : ",
+            SCHEMA_VERSION,
+            b"\nTimestamp       : ",
+            machine.timestamp,
+            b"\nOverall Status  : [",
+            self.status.name(),
+            b"]\n\n",
+            machine.fingerprint,
+            b"\n",
+            machine.inventory,
+            b"\n",
+            machine.compatibility,
+            b"\n--- Checks ---\n",
+        ] {
+            out.extend_from_slice(part);
+        }
+        for check in &self.checks {
+            for part in [
+                b"  [",
+                check.status.name(),
+                b"] ",
+                check.name.as_bytes(),
+                b": ",
+                &check.message,
+                b"\n",
+            ] {
+                out.extend_from_slice(part);
+            }
+            for (key, value) in &check.details {
+                for part in [&b"      - "[..], key, b": ", value, b"\n"] {
+                    out.extend_from_slice(part);
+                }
+            }
+        }
+        if !self.errors.is_empty() {
+            out.extend_from_slice(b"\n--- Errors ---\n");
+            for error in &self.errors {
+                for part in [&b"  [ERROR] "[..], error, b"\n"] {
+                    out.extend_from_slice(part);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Appends `text` as a JSON string. Bytes that are not UTF-8 pass unchanged.
+pub(crate) fn quote(text: &[u8], out: &mut Vec<u8>) {
+    out.push(b'"');
+    for &byte in text {
+        match byte {
+            b'"' => out.extend_from_slice(b"\\\""),
+            b'\\' => out.extend_from_slice(b"\\\\"),
+            0x08 => out.extend_from_slice(b"\\b"),
+            0x0c => out.extend_from_slice(b"\\f"),
+            b'\n' => out.extend_from_slice(b"\\n"),
+            b'\r' => out.extend_from_slice(b"\\r"),
+            b'\t' => out.extend_from_slice(b"\\t"),
+            0..0x20 => out.extend_from_slice(format!("\\u{byte:04x}").as_bytes()),
+            _ => out.push(byte),
+        }
+    }
+    out.push(b'"');
+}
+
+struct Rendering<'a> {
+    section: &'a [u8],
+    json: bool,
+    /// The report and whether it is healthy.
+    result: Option<(Vec<u8>, bool)>,
+}
+
+/// # Safety
+/// `context` is the `Rendering` the call lends; `machine` and what it points
+/// to are valid for the call.
+#[allow(unsafe_code)]
+unsafe extern "C" fn receive_machine(context: *mut c_void, machine: *const GufoCliMachine) {
+    // SAFETY: as the caller guarantees.
+    let (rendering, machine) =
+        unsafe { (&mut *context.cast::<Rendering<'_>>(), Machine::read(&*machine)) };
+    let report = Report::new(&machine, rendering.section);
+    let text = if rendering.json { report.json() } else { report.human() };
+    rendering.result = Some((text, report.status != Status::Fail));
+}
+
+/// The report for `section` and whether it is healthy; `None` when the host
+/// gives no result.
+///
+/// # Safety
+/// `measure` may be called.
+#[allow(unsafe_code)]
+pub(crate) unsafe fn report(
+    measure: unsafe extern "C" fn(GufoCliBytes, bool, *mut c_void, GufoCliMachineResultFn),
+    section: &[u8],
+    json: bool,
+) -> Option<(Vec<u8>, bool)> {
+    let mut rendering = Rendering { section, json, result: None };
+    // SAFETY: as the caller guarantees; `section` and `rendering` outlive the
+    // call.
+    unsafe {
+        measure(
+            GufoCliBytes::new(section),
+            json,
+            (&raw mut rendering).cast(),
+            Some(receive_machine),
+        )
+    };
+    rendering.result
+}
+
+#[cfg(test)]
+#[path = "machine_tests.rs"]
+mod tests;

@@ -15,6 +15,7 @@
 #include <utility>
 
 #include "src/ext/video.hpp"
+#include "src/ext/video_parameters/cpp/video_parameters.hpp"
 #include "src/platform/crypto/sha256.hpp"
 #include "src/platform/ffi/cpp/rust_callback.hpp"
 #include "src/runtime/logging/logging.hpp"
@@ -29,14 +30,6 @@ std::optional<int> ResolveDurationFrames(std::string_view seconds) {
     return provider->resolve_duration_frames(seconds, nullptr);
   }
   return std::nullopt;
-}
-
-bool ValidateGenerationParameters(const ext::VideoParameters& parameters) {
-  const auto* provider = ext::FindVideoProvider("minimax-h3");
-  if (provider && provider->validate_parameters) {
-    return provider->validate_parameters(parameters, nullptr);
-  }
-  return false;
 }
 
 std::string GenerationParametersJson(const ext::VideoParameters& parameters,
@@ -92,15 +85,13 @@ std::int64_t UnixNow() {
 
 /// A job's prompt and parameters; the service releases it through Release().
 struct Payload {
-  VideoJobRequest request;
+  std::string prompt;
+  ext::VideoParameters parameters;
+  std::uint64_t seed{0};
 };
 
 GufoVideoJobsBytes Bytes(std::string_view text) {
   return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
-}
-
-GufoVideoJobsBytes Bytes(std::span<const std::uint8_t> bytes) {
-  return {bytes.data(), bytes.size()};
 }
 
 std::string_view Text(GufoVideoJobsBytes bytes) {
@@ -127,9 +118,9 @@ void Write(GufoVideoJobsBytesFn write, void* context, std::string_view text) {
         text.size());
 }
 
-// The exceptions of callbacks the service makes during a call into it; the
-// call rethrows the first one once the service returned. Callbacks on the
-// service's worker have none and swallow theirs.
+// The exceptions of callbacks while a service starts; the constructor
+// rethrows the first one. Callbacks from the routes and the service's worker
+// have no such place and swallow theirs.
 thread_local core::ffi::CallbackFailure* call_failure = nullptr;
 
 class CallScope {
@@ -173,97 +164,7 @@ void CopyText(void* context, const std::uint8_t* data,
   });
 }
 
-VideoJobStatus StatusOf(GufoVideoJobStatus status) {
-  switch (status) {
-    case GUFO_VIDEO_JOB_QUEUED:
-      return VideoJobStatus::kQueued;
-    case GUFO_VIDEO_JOB_IN_PROGRESS:
-      return VideoJobStatus::kInProgress;
-    case GUFO_VIDEO_JOB_COMPLETED:
-      return VideoJobStatus::kCompleted;
-    case GUFO_VIDEO_JOB_FAILED:
-      return VideoJobStatus::kFailed;
-    case GUFO_VIDEO_JOB_CANCELLED:
-      return VideoJobStatus::kCancelled;
-  }
-  return VideoJobStatus::kFailed;
-}
-
-void CopyJob(void* context, const GufoVideoJobSnapshot* job) noexcept {
-  Guarded([&] {
-    *static_cast<std::optional<VideoJobSnapshot>*>(context) = VideoJobSnapshot{
-        .id = std::string(Text(job->id)),
-        .status = StatusOf(job->status),
-        .progress = job->progress,
-        .created_at = job->created_at,
-        .completed_at = job->completed_at,
-        .expires_at = job->expires_at,
-        .model = std::string(Text(job->model)),
-        .size = std::string(Text(job->size)),
-        .seconds = std::string(Text(job->seconds)),
-        .output_format = std::string(Text(job->output_format)),
-        .error_code = std::string(Text(job->error_code)),
-        .error_message = std::string(Text(job->error_message)),
-        .first_frame_sha256 = std::string(Text(job->first_frame_sha256)),
-        .last_frame_sha256 = std::string(Text(job->last_frame_sha256)),
-    };
-  });
-}
-
-void CopyContent(void* context, GufoVideoJobsBytes path,
-                 GufoVideoJobsBytes media_type, std::uint64_t bytes) noexcept {
-  Guarded([&] {
-    *static_cast<std::optional<VideoJobContent>*>(context) = VideoJobContent{
-        .path = PathOf(path),
-        .media_type = std::string(Text(media_type)),
-        .bytes = bytes,
-    };
-  });
-}
-
-VideoJobResult ResultOf(GufoVideoJobResult result) {
-  switch (result) {
-    case GUFO_VIDEO_JOB_OK:
-      return VideoJobResult::kOk;
-    case GUFO_VIDEO_JOB_INVALID:
-      return VideoJobResult::kInvalid;
-    case GUFO_VIDEO_JOB_QUEUE_FULL:
-      return VideoJobResult::kQueueFull;
-    case GUFO_VIDEO_JOB_NOT_FOUND:
-      return VideoJobResult::kNotFound;
-    case GUFO_VIDEO_JOB_NOT_READY:
-      return VideoJobResult::kNotReady;
-    case GUFO_VIDEO_JOB_IO_ERROR:
-    case GUFO_VIDEO_JOB_INTERNAL:
-      break;
-  }
-  return VideoJobResult::kIoError;
-}
-
-std::string ErrorOf(GufoVideoJobResult result, std::string error) {
-  if (result == GUFO_VIDEO_JOB_INTERNAL && error.empty()) {
-    return "video job service failed";
-  }
-  return error;
-}
-
 }  // namespace
-
-std::string_view ToString(VideoJobStatus status) noexcept {
-  switch (status) {
-    case VideoJobStatus::kQueued:
-      return "queued";
-    case VideoJobStatus::kInProgress:
-      return "in_progress";
-    case VideoJobStatus::kCompleted:
-      return "completed";
-    case VideoJobStatus::kFailed:
-      return "failed";
-    case VideoJobStatus::kCancelled:
-      return "cancelled";
-  }
-  return "failed";
-}
 
 struct VideoJobService::Impl {
   explicit Impl(VideoJobServiceOptions supplied);
@@ -310,7 +211,7 @@ struct VideoJobService::Impl {
                              GufoVideoJobsBytesFn write,
                              void* write_ctx) noexcept {
     return Guarded(false, [&] {
-      const VideoJobRequest& request = static_cast<Payload*>(opaque)->request;
+      const auto& request = *static_cast<Payload*>(opaque);
       const std::string prompt_hash =
           crypto::Sha256Hex(std::span<const std::uint8_t>(
               reinterpret_cast<const std::uint8_t*>(request.prompt.data()),
@@ -337,7 +238,7 @@ struct VideoJobService::Impl {
                        void* error_ctx) noexcept {
     return Guarded(false, [&] {
       Impl& impl = Of(context);
-      VideoJobRequest& job = static_cast<Payload*>(opaque)->request;
+      auto& job = *static_cast<Payload*>(opaque);
       ext::VideoRequest request{
           .model_root = impl.options.model_root,
           .source_manifest = impl.options.source_manifest,
@@ -390,7 +291,7 @@ struct VideoJobService::Impl {
   static void Release(void* /*context*/, void* opaque) noexcept {
     auto* payload = static_cast<Payload*>(opaque);
     if (payload != nullptr) {
-      WipeString(&payload->request.prompt);
+      WipeString(&payload->prompt);
       delete payload;
     }
   }
@@ -528,154 +429,29 @@ std::string VideoJobService::initialization_error() const {
                           : impl_->initialization_error;
 }
 
-bool VideoJobService::serves_model(std::string_view name) const {
+bool VideoJobService::serves_model(std::string_view name) const noexcept {
   return gufo_video_jobs_known_model(
              reinterpret_cast<const std::uint8_t*>(name.data()), name.size()) ||
-         std::find(impl_->options.model_aliases.begin(),
-                   impl_->options.model_aliases.end(),
-                   std::string(name)) != impl_->options.model_aliases.end();
-}
-
-std::string VideoJobService::normalize_model(std::string_view name) const {
-  if (gufo_video_jobs_known_model(
-          reinterpret_cast<const std::uint8_t*>(name.data()), name.size()))
-    return std::string(name);
-  return serves_model(name) ? "minimax-h3" : std::string(name);
+         std::ranges::find(impl_->options.model_aliases, name) !=
+             impl_->options.model_aliases.end();
 }
 
 const std::vector<std::string>& VideoJobService::model_aliases() const {
   return impl_->options.model_aliases;
 }
 
-VideoJobCreateResult VideoJobService::Create(const VideoJobRequest& request) {
-  if (!ready()) {
-    return {.result = VideoJobResult::kIoError,
-            .job = std::nullopt,
-            .error = initialization_error()};
-  }
-  const CallScope scope;
-  const bool accepted = !request.prompt.empty() &&
-                        request.prompt.find('\0') == std::string::npos &&
-                        ValidateGenerationParameters(request.parameters);
-  // The service owns it from the call on, and releases it. The keyframe
-  // bytes are staged during the call and not kept.
-  auto* payload = new Payload{VideoJobRequest{
-      .model = request.model,
-      .prompt = request.prompt,
-      .size = request.size,
-      .seconds = request.seconds,
-      .output_format = request.output_format,
-      .parameters = request.parameters,
-      .seed = request.seed,
-      .first_frame_bytes = {},
-      .last_frame_bytes = {},
-  }};
-  const VideoJobRequest& owned = payload->request;
-  const ext::VideoParameters& parameters = owned.parameters;
-  const GufoVideoJobRequest c_request{
-      .model = Bytes(owned.model),
-      .size = Bytes(owned.size),
-      .seconds = Bytes(owned.seconds),
-      .output_format = Bytes(owned.output_format),
-      .parameters =
-          {
-              .preset = Bytes(parameters.preset),
-              .frames = parameters.frames,
-              .evaluations = parameters.evaluations,
-              .internal_width = parameters.internal_width,
-              .internal_height = parameters.internal_height,
-              .output_width = parameters.output_width,
-              .output_height = parameters.output_height,
-              .mux = parameters.mux,
-              .decode_audio = parameters.decode_audio,
-              .selected_frames = parameters.selected_frames.size(),
-              .first_selected_frame = parameters.selected_frames.empty()
-                                          ? 0
-                                          : parameters.selected_frames.front(),
-          },
-      .seed = owned.seed,
-      .first_frame = Bytes(request.first_frame_bytes),
-      .last_frame = Bytes(request.last_frame_bytes),
-      .accepted = accepted,
-      .payload = payload,
+const GufoVideoJobs* VideoJobService::rust_service() const noexcept {
+  return impl_ == nullptr ? nullptr : impl_->jobs;
+}
+
+void* VideoJobService::MakePayload(std::string_view prompt,
+                                   ext::VideoParameters parameters,
+                                   std::uint64_t seed) {
+  return new Payload{
+      .prompt = std::string(prompt),
+      .parameters = std::move(parameters),
+      .seed = seed,
   };
-  std::optional<VideoJobSnapshot> job;
-  std::string error;
-  const GufoVideoJobResult result = gufo_video_jobs_create(
-      impl_->jobs, &c_request, CopyJob, &job, CopyText, &error);
-  scope.Rethrow();
-  if (result != GUFO_VIDEO_JOB_OK) {
-    job.reset();
-  }
-  return {.result = ResultOf(result),
-          .job = std::move(job),
-          .error = ErrorOf(result, std::move(error))};
-}
-
-VideoJobLookupResult VideoJobService::Get(std::string_view id) {
-  if (!ready()) {
-    // A service that did not start has no jobs.
-    return {.result = VideoJobResult::kNotFound,
-            .job = std::nullopt,
-            .error = "video job not found"};
-  }
-  std::optional<VideoJobSnapshot> job;
-  std::string error;
-  const CallScope scope;
-  const GufoVideoJobResult result = gufo_video_jobs_get(
-      impl_->jobs, reinterpret_cast<const std::uint8_t*>(id.data()), id.size(),
-      CopyJob, &job, CopyText, &error);
-  scope.Rethrow();
-  if (result != GUFO_VIDEO_JOB_OK) {
-    job.reset();
-  }
-  return {.result = ResultOf(result),
-          .job = std::move(job),
-          .error = ErrorOf(result, std::move(error))};
-}
-
-VideoJobContentResult VideoJobService::Content(std::string_view id) {
-  if (!ready()) {
-    // A service that did not start has no jobs.
-    return {.result = VideoJobResult::kNotFound,
-            .content = std::nullopt,
-            .error = "video job not found"};
-  }
-  std::optional<VideoJobContent> content;
-  std::string error;
-  const CallScope scope;
-  const GufoVideoJobResult result = gufo_video_jobs_content(
-      impl_->jobs, reinterpret_cast<const std::uint8_t*>(id.data()), id.size(),
-      CopyContent, &content, CopyText, &error);
-  scope.Rethrow();
-  if (result != GUFO_VIDEO_JOB_OK) {
-    content.reset();
-  }
-  return {.result = ResultOf(result),
-          .content = std::move(content),
-          .error = ErrorOf(result, std::move(error))};
-}
-
-VideoJobLookupResult VideoJobService::Delete(std::string_view id) {
-  if (!ready()) {
-    // A service that did not start has no jobs.
-    return {.result = VideoJobResult::kNotFound,
-            .job = std::nullopt,
-            .error = "video job not found"};
-  }
-  std::optional<VideoJobSnapshot> job;
-  std::string error;
-  const CallScope scope;
-  const GufoVideoJobResult result = gufo_video_jobs_delete(
-      impl_->jobs, reinterpret_cast<const std::uint8_t*>(id.data()), id.size(),
-      CopyJob, &job, CopyText, &error);
-  scope.Rethrow();
-  if (result != GUFO_VIDEO_JOB_OK) {
-    job.reset();
-  }
-  return {.result = ResultOf(result),
-          .job = std::move(job),
-          .error = ErrorOf(result, std::move(error))};
 }
 
 }  // namespace gufo::server

@@ -1,10 +1,16 @@
-//! `gufo video`: the command line; src/cli/video resolves the preset and
-//! runs the generation.
+//! `gufo video`: the command line, its overrides on the preset, and the
+//! parameter and telemetry reports. The host (src/cli/video) asks the video
+//! provider for the preset, its rules and the generation.
 
+use gufo_video_parameters::Parameters;
+
+use crate::crt::error_text;
 use crate::dispatch::{Host, error, print};
 use crate::parser::{Kind, Parser};
+use crate::report_file;
+use crate::video_host::{Generation, Reply};
 
-/// The parsed command line (`GufoCliVideoRequest`). `None` keeps the
+/// The parsed command line. `None` keeps the
 /// preset's value or the default.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Request {
@@ -288,52 +294,171 @@ pub(crate) fn run(host: &impl Host, args: &[&[u8]]) -> i32 {
         profile: parsed.flag(profile),
         prompt: parsed.joined_positionals(),
     };
-    let (code, print_usage) = host.video(&request);
-    if print_usage {
-        print(&parser.help());
+    let resolved = resolve(
+        |name| host.video_preset(name),
+        |parameters, seed, sha256| host.video_describe(parameters, seed, sha256),
+        request,
+    );
+    let resolved = match resolved {
+        Ok(resolved) => resolved,
+        Err(message) => {
+            // A provider may refuse without a reason.
+            if !message.is_empty() {
+                fail(&message);
+            }
+            print(&parser.help());
+            return if message.is_empty() { 0 } else { 2 };
+        }
+    };
+    if let Err(message) = report_file::write(&resolved.parameters_path, &resolved.description) {
+        fail(message.as_bytes());
+        return 1;
     }
-    code
+    host.video_generate(&resolved.generation, &mut |reply| {
+        let (code, text) = resolved.finish(reply);
+        error_text(&[&text]);
+        code
+    })
+}
+
+fn fail(message: &[u8]) {
+    error_text(&[b"Error: ", message, b"\n"]);
+}
+
+#[derive(Debug)]
+struct Resolved {
+    generation: Generation,
+    /// The parameter report.
+    description: Vec<u8>,
+    parameters_path: Vec<u8>,
+    telemetry_path: Vec<u8>,
+}
+
+impl Resolved {
+    /// Writes the telemetry report of the generation: the exit code and what
+    /// to print, the report itself with `--profile`.
+    fn finish(&self, reply: Reply) -> (i32, Vec<u8>) {
+        let failure = |message: &[u8]| [b"Error: ", message, b"\n"].concat();
+        let telemetry = match reply {
+            Ok(telemetry) => telemetry,
+            Err((code, message)) => return (code, failure(&message)),
+        };
+        match report_file::write(&self.telemetry_path, &telemetry) {
+            Err(message) => (1, failure(message.as_bytes())),
+            Ok(()) if self.generation.profile => (0, telemetry),
+            Ok(()) => (0, Vec::new()),
+        }
+    }
+}
+
+/// Applies the preset and the overrides and checks the result.
+fn resolve(
+    preset: impl Fn(&[u8]) -> Result<Parameters, Vec<u8>>,
+    describe: impl Fn(&Parameters, u64, &str) -> Result<Vec<u8>, Vec<u8>>,
+    request: Request,
+) -> Result<Resolved, Vec<u8>> {
+    let mut p = preset(&request.preset)?;
+    for (value, target) in [
+        (request.width, &mut p.internal_width),
+        (request.height, &mut p.internal_height),
+        (request.output_width, &mut p.output_width),
+        (request.output_height, &mut p.output_height),
+        (request.frames, &mut p.frames),
+        (request.steps, &mut p.evaluations),
+        (request.blocks, &mut p.active_blocks),
+        (request.reuse, &mut p.reuse_interval),
+    ] {
+        *target = value.unwrap_or(*target);
+    }
+    p.row_parallel_attention = match request.kernel.as_slice() {
+        b"row-parallel" => true,
+        b"scalar" => false,
+        _ => return Err(b"--attention-kernel must be row-parallel or scalar".to_vec()),
+    };
+    p.decode_audio &= !request.no_audio;
+    p.mux &= !request.no_mux;
+    if let Some(list) = &request.selected_frames {
+        p.selected_frames = selected_frames(list, p.frames)?;
+    }
+    check_outputs(&request, &p)?;
+    let sha256 = sha256_hex(&request.prompt);
+    let description = describe(&p, request.seed, &sha256)?;
+
+    let base = if p.mux { &request.output } else { &request.frames_dir };
+    let beside = |path: Vec<u8>, suffix: &[u8]| {
+        if path.is_empty() { [base.as_slice(), suffix].concat() } else { path }
+    };
+    Ok(Resolved {
+        description,
+        parameters_path: beside(request.parameters, b".parameters.json"),
+        telemetry_path: beside(request.report, b".telemetry.json"),
+        generation: Generation {
+            model: request.model,
+            output: request.output,
+            first_frame: request.first_frame,
+            last_frame: request.last_frame,
+            frames_dir: request.frames_dir,
+            latents_dir: request.latents_dir,
+            manifest: request.manifest,
+            prompt: request.prompt,
+            seed: request.seed,
+            profile: request.profile,
+            parameters: p,
+        },
+    })
+}
+
+/// Whether the command line names what the parameters read and write.
+fn check_outputs(request: &Request, p: &Parameters) -> Result<(), &'static [u8]> {
+    if request.model.is_empty() || request.prompt.is_empty() {
+        return Err(b"MiniMax H3 video requires --model and a prompt");
+    }
+    if !p.mux && request.frames_dir.is_empty() {
+        return Err(b"--no-mux requires --frames-dir");
+    }
+    if !p.decode_audio && p.mux {
+        return Err(b"--no-audio requires --no-mux");
+    }
+    if p.mux && request.output.is_empty() {
+        return Err(b"the selected H3 preset requires --output");
+    }
+    Ok(())
+}
+
+/// The frames `list` names, in order and once each: `first`, `middle`,
+/// `last` or an index, separated by commas.
+fn selected_frames(list: &[u8], frames: i32) -> Result<Vec<i32>, Vec<u8>> {
+    let mut selected = Vec::new();
+    for item in list.split(|&byte| byte == b',') {
+        selected.push(match item {
+            b"first" => 0,
+            b"middle" => frames / 2,
+            // --frames takes any int; the provider refuses this one later.
+            b"last" => frames.wrapping_sub(1),
+            _ => index(item)
+                .ok_or_else(|| [b"invalid MiniMax H3 selected frame: ", item].concat())?,
+        });
+    }
+    selected.sort_unstable();
+    selected.dedup();
+    Ok(selected)
+}
+
+/// A decimal `int`, with `-` but without `+`.
+fn index(text: &[u8]) -> Option<i32> {
+    if text.starts_with(b"+") {
+        return None;
+    }
+    std::str::from_utf8(text).ok()?.parse().ok()
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hash = gufo_crypto::sha256::Sha256::new();
+    // A fresh hash is not finished, the only error.
+    let digest = hash.update(bytes).and_then(|()| hash.finish()).unwrap_or_default();
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn parse(args: &[&str]) -> Result<crate::parser::Parsed, Vec<u8>> {
-        let args: Vec<&[u8]> = args.iter().map(|arg| arg.as_bytes()).collect();
-        parser().0.parse(&args, &|_| None)
-    }
-
-    #[test]
-    fn option_values_are_not_read_as_options() {
-        let (_, indices) = parser();
-        let parsed = parse(&[
-            "--model",
-            "--preset",
-            "--steps=7",
-            "--preset=dev",
-            "--frames-dir=frames",
-            "--profile",
-            "A fox",
-        ])
-        .unwrap();
-        assert_eq!(parsed.bytes(indices[0]), Some(b"--preset".to_vec()));
-        assert_eq!(parsed.int(indices[11]), Some(7));
-        assert_eq!(parsed.bytes(indices[2]), Some(b"dev".to_vec()));
-        assert!(parsed.flag(indices[23]));
-        assert_eq!(parsed.joined_positionals(), b"A fox".to_vec());
-        let help_value = parse(&["--model", "--help", "A fox"]).unwrap();
-        assert!(!help_value.help);
-        assert_eq!(help_value.bytes(indices[0]), Some(b"--help".to_vec()));
-        assert!(parse(&["--help"]).unwrap().help);
-    }
-
-    #[test]
-    fn overrides_reject_partial_integers_without_the_value() {
-        let error = |args: &[&str]| String::from_utf8(parse(args).unwrap_err()).unwrap();
-        assert!(error(&["--steps=7junk"]).starts_with("error: invalid value '7junk' for '--steps"));
-        assert!(error(&["--width", ""]).contains("for '--width <N>': empty value"));
-        assert!(error(&["--seed", ""]).contains("empty value"));
-        assert!(error(&["--seed=x"]).starts_with("error: invalid value 'x' for '--seed"));
-    }
-}
+#[path = "video_tests.rs"]
+mod tests;

@@ -63,9 +63,6 @@ fn decode(api: i32, body: &[u8]) -> GufoChatDecode {
             has_budget: 0,
             budget_tokens: 0,
         },
-        tool_names: std::ptr::null(),
-        tool_name_count: 0,
-        tool_choice: 0,
         lora_count: 0,
     };
     // SAFETY: every pointer is valid for the call; the callbacks ignore the

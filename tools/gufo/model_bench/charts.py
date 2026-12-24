@@ -209,18 +209,21 @@ def render_charts(config: BenchConfig, document: str, only: set[str] | None = No
     def replace(match: re.Match[str]) -> str:
         table_id = match.group("id")
         block = match.group(0)
+        # A pair measured only on another platform (`<id>@<platform-slug>`) keeps its chart.
+        base = table_id.partition("@")[0]
+        rdma_id = base if base in RDMA_TABLES and base not in tables else table_id
         if table_id == "tp2-q8" and (not only or table_id in only):
             path = chart_dir / f"{table_id}.svg"
             if chart_q8(config, tables[table_id], path):
                 written.append(table_id)
                 return block + f"\n\n![{Q8_LABEL}]({CHART_DIR}/{table_id}.svg)"
             return block
-        if table_id in RDMA_TABLES and (not only or table_id in only):
-            path = chart_dir / f"{table_id}.svg"
-            title = chart_rdma(config, table_id, tables[table_id], path)
+        if rdma_id in RDMA_TABLES and (not only or rdma_id in only):
+            path = chart_dir / f"{rdma_id}.svg"
+            title = chart_rdma(config, rdma_id, tables[table_id], path)
             if title:
-                written.append(table_id)
-                return block + f"\n\n![{title}]({CHART_DIR}/{table_id}.svg)"
+                written.append(rdma_id)
+                return block + f"\n\n![{title}]({CHART_DIR}/{rdma_id}.svg)"
             return block
         if table_id not in known or (only and table_id not in only):
             return block

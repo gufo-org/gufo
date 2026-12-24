@@ -1,3 +1,4 @@
+#include "tests/support/chat_decode_support.hpp"
 #include "tests/support/doctest.hpp"
 #include "tests/support/openai_chat_test_support.hpp"
 
@@ -245,7 +246,7 @@ TEST_CASE("TestResponsesPromptProgress") {
     gufo::server::ChatRequest chat;
     const auto body = gufo::json::parse(std::string(R"({"return_progress":)") +
                                         setting + "}");
-    Expect(!gufo::server::DecodeResponseControls(body, &chat),
+    Expect(!gufo::test::DecodeResponseControls(body, &chat),
            "Responses accepts boolean and null progress settings");
     const auto response = gufo::test::CreateOpenAiResponse(
         Request(body.dump()), backend, chat, 8, {}, true);
@@ -275,7 +276,7 @@ TEST_CASE("TestResponsesPromptProgress") {
            "Responses progress is opt-in and preserves content");
   }
   gufo::server::ChatRequest chat;
-  Expect(gufo::server::DecodeResponseControls(
+  Expect(gufo::test::DecodeResponseControls(
              gufo::json::parse(R"({"return_progress":1})"), &chat)
              .has_value(),
          "Responses rejects non-boolean progress settings");
@@ -420,7 +421,7 @@ TEST_CASE("TestUnconstrainedQuoteFallbackChecksSchema") {
           gufo::server::ChatRequest chat;
           chat.reasoning.enabled = false;
           Expect(
-              !gufo::server::DecodeResponseControls(
+              !gufo::test::DecodeResponseControls(
                   gufo::json::parse(
                       R"({"tools":[{"type":"function","name":"f","parameters":{"type":"object","properties":{"text":{"type":"string","const":"42"}},"required":["text"],"additionalProperties":false}}]})"),
                   &chat),
@@ -511,7 +512,7 @@ TEST_CASE("TestUnfinishedInlineReasoningFallback") {
         gufo::server::ChatRequest chat;
         chat.reasoning.enabled = true;
         Expect(
-            !gufo::server::DecodeResponseControls(
+            !gufo::test::DecodeResponseControls(
                 gufo::json::parse(
                     R"({"tools":[{"type":"function","name":"f","parameters":{"type":"object","properties":{"text":{"type":"string","const":"42"}},"required":["text"],"additionalProperties":false}}]})"),
                 &chat),
@@ -683,4 +684,47 @@ TEST_CASE("TestProseAboutTheDialectIsNotACall") {
              "an answer about the dialect survives in full");
     }
   }
+}
+
+// Text after a call is a message of its own, with an id of its own in every
+// event about it.
+TEST_CASE("TestResponsesMessagesAroundACall") {
+  auto request = Request(R"({"model":"test-model","input":"look","stream":true,
+    "tools":[{"type":"function","name":"look","parameters":{"type":"object",
+      "properties":{"at":{"type":"string"}}}}]})");
+  request.path = "/v1/responses";
+  FakeBackend backend;
+  backend.Use(Dialect::kQwen);
+  for (const char c : std::string_view(
+           "before <tool_call>\n<function=look>\n<parameter=at>\nx\n"
+           "</parameter>\n</function>\n</tool_call> after"))
+    backend.pieces.emplace_back(1, c);
+  const auto response = std::make_shared<gufo::test::ChatRoute>(
+                            backend, std::move(request), std::nullopt)
+                            ->Answer();
+  std::string output = response.body;
+  response.streaming_body([&](std::string_view part) {
+    output += part;
+    return true;
+  });
+  std::vector<std::string> added, completed;
+  std::map<std::string, std::string> texts;
+  for (std::size_t at = 0;
+       (at = output.find("data: {", at)) != std::string::npos; ++at) {
+    const auto event = gufo::json::parse(
+        output.substr(at + 6, output.find('\n', at) - at - 6));
+    const auto type = event.member_str("type");
+    if (type == "response.output_text.delta")
+      texts[event.member_str("item_id")] += event.member_str("delta");
+    if (type == "response.output_item.added")
+      added.push_back(event.find("item")->member_str("id"));
+    if (type == "response.completed")
+      for (const auto& item : event.find("response")->find("output")->items())
+        completed.push_back(item.member_str("id"));
+  }
+  Expect(added.size() == 3 && added == completed,
+         "three items keep their ids: " + output);
+  Expect(added[0] != added[2] && texts[added[0]].starts_with("before") &&
+             texts[added[2]].ends_with("after"),
+         "each message has its own id: " + output);
 }

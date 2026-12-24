@@ -1,34 +1,31 @@
 # Inkling 2 Mini benchmarks
 
 AMD Strix Halo `gfx1151`, 128 GB unified memory, ROCm 10.1. Unsloth
-`UD-Q4_K_XL` (revision `8078d149`); the retired DSpark tables used its Q8_0
-DSpark drafter. HTTP, greedy,
-thinking off (Inkling may still think briefly). Gufo `1d61903a` (November 26,
-2026); llama.cpp `4c92c5bfb` ROCm (November 24, 2026). Positive gain favors
-Gufo. **TODO** means unmeasured.
+`UD-Q4_K_XL` (revision `8078d149`) with the Q4_K_M DFlash2 drafter; the retired
+DSpark tables used its Q8_0 DSpark drafter. HTTP, greedy, thinking off (Inkling
+may still think briefly). Gufo `b6f963cf` (December 24, 2026,
+`tools/bench/bench-model.py`, Nix release build), one warmed sample per point;
+llama.cpp `4c92c5bfb` ROCm (November 24, 2026). Positive gain favors Gufo.
+**TODO** means unmeasured.
 [Quality and measurement details](QUALITY.md#benchmark-method)
 
-The Gufo single-user AR, multi-user AR and memory rows were re-measured
-December 18, 2026 on `04e41f8a` (Nix build; the host exposes no ACPI
-platform profile, and the CPU governor and EPP were `performance`). Against
-the November 26 rows they replace, AR prefill is 5.6–24.8% faster (least at
-131,072 tokens), single-user AR decode is 3.8–5.0% faster, multi-user AR is
-within -0.6% to +4.7%, and peak memory is 12–13% higher (see the memory
-note). The December 18 rows ran with GCC 16.2, ROCm 10.1 and Linux 7.3.7; the
-November 26 Gufo rows and the llama.cpp rows ran with GCC 15.3, ROCm 10.1 and
-Linux 7.3.3. These changes and the AR gains over llama.cpp therefore include
-the compiler and Linux change as well as Gufo's code. The DSpark and loading
-rows keep their November 26 measurement on `1d61903a`: Gufo removed the DSpark
-drafter on December 2, 2026 (`f7bd605e`; DFlash2 is the only drafter), and the
-loading row launches it. All llama.cpp measurements are unchanged. On December 19, 2026, `f87cc9d2` (`tools/bench/bench-model.py`, same
-toolchain) re-measured single-user AR from 4,096 to 524,288 tokens and
-measured single-user DFlash2 for the first time. The AR rows up to 131,072
-tokens are within -0.6% to +0.5% of the December 18 rows; 262,144 and
-524,288 tokens are new. Depth 0 is no longer measured and keeps its December
-18 row. The 1,000,000-token rows stay `TODO`: the server keeps at most
-749,568 cached prefix tokens, so the prefix never reaches that depth. The
-multi-user DFlash2 table is not measured yet. A Gorgon Halo host's results are
-in [their own section](#gorgon-halo-gfx1151-radeon-8065s).
+Every Strix Halo Gufo row outside the retired DSpark tables was re-measured on
+December 24, 2026, with GCC 16.2, ROCm 10.1, Linux 7.3.7 and the `performance`
+power profile. Against the December 18 and 19 rows they replace:
+
+- Single-user AR decode is within -0.3% to +0.3% and AR prefill 1.5–5.2%
+  slower.
+- DFlash2 decode is within -2.2% to +6.0% and DFlash2 prefill 0.9–6.1% slower.
+- Multi-user AR is within 0.3%.
+
+The sweep measured 34.27 tok/s AR decode at 32,768 tokens. Two repeats on their
+own servers gave 39.69 and 39.77, so the row holds the first repeat. The
+llama.cpp and DSpark rows are unchanged; they ran with GCC 15.3 and Linux 7.3.3,
+so the gains over llama.cpp include the compiler and Linux change as well as
+Gufo's code. Depth 0 is no longer measured. The 1,000,000-token rows stay
+`TODO`: the server keeps at most 749,568 cached prefix tokens, so the prefix
+never reaches that depth. A Gorgon Halo host's results are in
+[their own section](#gorgon-halo-gfx1151-radeon-8065s).
 
 ## Single user, autoregressive
 
@@ -37,16 +34,16 @@ pp2048 / tg128; depth is the cached prefix in tokens.
 <!-- bench:single-ar -->
 | Inkling 2 Mini UD-Q4_K_XL AR<br>Depth (tokens) | Gufo pp (tok/s) | llama.cpp pp (tok/s) | Gain | Gufo tg (tok/s) | llama.cpp tg (tok/s) | Gain |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0 | 2864.53 | 346.56 | +726.6% | 49.62 | 21.95 | +126.1% |
-| 4,096 | 2704.49 | 275.54 | +881.5% | 48.09 | 21.11 | +127.8% |
-| 8,192 | 2610.96 | 236.43 | +1004.3% | 46.62 | 20.26 | +130.1% |
-| 12,288 | 2521.90 | 207.41 | +1115.9% | 45.35 | 19.61 | +131.3% |
-| 16,384 | 2448.02 | 185.51 | +1219.6% | 44.02 | 18.76 | +134.6% |
-| 32,768 | 2183.38 | 129.53 | +1585.6% | 39.78 | 15.88 | +150.5% |
-| 65,536 | 1770.78 | 78.20 | +2164.4% | 33.36 | 12.11 | +175.5% |
-| 131,072 | 1257.08 | 42.46 | +2860.6% | 25.24 | 7.74 | +226.1% |
-| 262,144 | 810.41 | TODO | TODO | 16.99 | TODO | TODO |
-| 524,288 | 488.79 | TODO | TODO | 10.31 | TODO | TODO |
+| 0 | TODO | 346.56 | TODO | TODO | 21.95 | TODO |
+| 4,096 | 2663.55 | 275.54 | +866.7% | 48.21 | 21.11 | +128.4% |
+| 8,192 | 2550.24 | 236.43 | +978.6% | 46.76 | 20.26 | +130.8% |
+| 12,288 | 2453.34 | 207.41 | +1082.8% | 45.45 | 19.61 | +131.8% |
+| 16,384 | 2378.14 | 185.51 | +1181.9% | 44.10 | 18.76 | +135.1% |
+| 32,768 | 2070.27 | 129.53 | +1498.3% | 39.69 | 15.88 | +149.9% |
+| 65,536 | 1719.86 | 78.20 | +2099.3% | 33.41 | 12.11 | +175.9% |
+| 131,072 | 1236.88 | 42.46 | +2813.0% | 25.22 | 7.74 | +225.8% |
+| 262,144 | 795.63 | TODO | TODO | 16.99 | TODO | TODO |
+| 524,288 | 474.77 | TODO | TODO | 10.28 | TODO | TODO |
 | 1,000,000 | TODO | TODO | TODO | TODO | TODO | TODO |
 <!-- /bench -->
 
@@ -55,24 +52,24 @@ pp2048 / tg128; depth is the cached prefix in tokens.
 ## Single user, DFlash2
 
 DFlash2 is the drafter `gufo model install` fetches
-(`Inkling-2-Mini-DFlash2-Q4_K_M.gguf`). Measured December 19, 2026 on
-`f87cc9d2`, from 4,096 to 524,288 tokens. Decode is 1.40–2.50x the AR rows at
-the same depth (more at depth), and prefill is 1.2–4.7% slower than AR.
+(`Inkling-2-Mini-DFlash2-Q4_K_M.gguf`). Measured from 4,096 to 524,288 tokens.
+Decode is 1.42–2.49x the AR rows at the same depth (more at depth), and prefill
+is 0.7–4.4% slower than AR.
 bench.json names no llama.cpp DFlash2 setup for Inkling, so its column is AR.
 
 <!-- bench:single-drafter -->
 | Inkling 2 Mini UD-Q4_K_XL DFlash2<br>Depth (tokens) | Gufo pp (tok/s) | Gufo tg mixed (tok/s) | llama.cpp AR tg mixed (tok/s) | Gain mixed | Gufo tg repetitive (tok/s) | llama.cpp AR tg repetitive (tok/s) | Gain repetitive |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 0 | TODO | TODO | 21.95 | TODO | TODO | 21.95 | TODO |
-| 4,096 | 2665.61 | 70.03 | 21.11 | +231.7% | 75.66 | 21.11 | +258.4% |
-| 8,192 | 2573.72 | 71.38 | 20.26 | +252.3% | 65.49 | 20.26 | +223.2% |
-| 12,288 | 2482.11 | 77.22 | 19.61 | +293.8% | 76.74 | 19.61 | +291.3% |
-| 16,384 | 2385.67 | 68.91 | 18.76 | +267.3% | 64.91 | 18.76 | +246.0% |
-| 32,768 | 2111.61 | 64.66 | 15.88 | +307.2% | 60.82 | 15.88 | +283.0% |
-| 65,536 | 1705.25 | 60.11 | 12.11 | +396.4% | 59.76 | 12.11 | +393.5% |
-| 131,072 | 1230.43 | 55.05 | 7.74 | +611.2% | 51.92 | 7.74 | +570.8% |
-| 262,144 | 800.75 | 36.78 | TODO | TODO | 38.13 | TODO | TODO |
-| 524,288 | 481.67 | 22.30 | TODO | TODO | 25.78 | TODO | TODO |
+| 4,096 | 2592.86 | 69.09 | 21.11 | +227.3% | 75.30 | 21.11 | +256.7% |
+| 8,192 | 2439.00 | 71.28 | 20.26 | +251.8% | 66.60 | 20.26 | +228.7% |
+| 12,288 | 2353.65 | 76.67 | 19.61 | +291.0% | 79.64 | 19.61 | +306.1% |
+| 16,384 | 2281.57 | 68.91 | 18.76 | +267.3% | 66.43 | 18.76 | +254.1% |
+| 32,768 | 2049.78 | 63.34 | 15.88 | +298.9% | 64.48 | 15.88 | +306.0% |
+| 65,536 | 1674.94 | 60.63 | 12.11 | +400.7% | 60.53 | 12.11 | +399.8% |
+| 131,072 | 1207.98 | 54.94 | 7.74 | +609.8% | 51.93 | 7.74 | +570.9% |
+| 262,144 | 789.72 | 35.96 | TODO | TODO | 38.15 | TODO | TODO |
+| 524,288 | 466.44 | 22.29 | TODO | TODO | 25.64 | TODO | TODO |
 | 1,000,000 | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
 <!-- /bench -->
 
@@ -80,18 +77,21 @@ bench.json names no llama.cpp DFlash2 setup for Inkling, so its column is AR.
 
 ## Multiple users, DFlash2
 
-Same pp2048 mixed/repetitive prompts as single-user d0, tg128; not measured
-yet.
+Same pp2048 mixed/repetitive prompts as single-user d0, tg128, context 4096 per
+user. Prefill every session before timed decoding; output equals the isolated
+AR reference at every concurrency. llama.cpp was not run with a drafter.
 
 <!-- bench:multi-drafter -->
 | Inkling 2 Mini UD-Q4_K_XL DFlash2<br>Users | Gufo mixed (tok/s) | llama.cpp mixed (tok/s) | Gain | Gufo repetitive (tok/s) | llama.cpp repetitive (tok/s) | Gain |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | TODO | TODO | TODO | TODO | TODO | TODO |
-| 2 | TODO | TODO | TODO | TODO | TODO | TODO |
-| 4 | TODO | TODO | TODO | TODO | TODO | TODO |
-| 6 | TODO | TODO | TODO | TODO | TODO | TODO |
-| 8 | TODO | TODO | TODO | TODO | TODO | TODO |
+| 1 | 73.84 | TODO | TODO | 78.28 | TODO | TODO |
+| 2 | 102.10 | TODO | TODO | 112.12 | TODO | TODO |
+| 4 | 146.45 | TODO | TODO | 158.55 | TODO | TODO |
+| 6 | 180.85 | TODO | TODO | 193.78 | TODO | TODO |
+| 8 | 198.43 | TODO | TODO | 201.00 | TODO | TODO |
 <!-- /bench -->
+
+![Multiple users, DFlash2](artifacts/charts/multi-drafter.svg)
 
 ## Single user, DSpark (retired)
 
@@ -136,11 +136,11 @@ Prefill every session before timed decoding; sum individual request decode rates
 <!-- bench:multi-ar -->
 | Inkling 2 Mini UD-Q4_K_XL AR<br>Users | Gufo AR (tok/s) | llama.cpp AR (tok/s) | Gain |
 | ---: | ---: | ---: | ---: |
-| 1 | 49.73 | 22.89 | +117.3% |
-| 2 | 85.78 | 34.78 | +146.6% |
-| 4 | 119.30 | 51.70 | +130.8% |
-| 6 | 133.49 | 62.26 | +114.4% |
-| 8 | 191.27 | 68.33 | +179.9% |
+| 1 | 49.67 | 22.89 | +117.0% |
+| 2 | 86.00 | 34.78 | +147.3% |
+| 4 | 119.63 | 51.70 | +131.4% |
+| 6 | 133.73 | 62.26 | +114.8% |
+| 8 | 190.78 | 68.33 | +179.2% |
 <!-- /bench -->
 
 ![Multiple users, autoregressive](artifacts/charts/multi-ar.svg)
@@ -338,13 +338,15 @@ against 727 of 748 on the code prompt with Pi.
 
 ## Loading time
 
-C1, capacity 262,144, DSpark. Cold model files (`POSIX_FADV_DONTNEED`) to HTTP
-readiness. llama.cpp: N/A (it cannot load the drafter).
+C1, capacity 262,144, DFlash2. Cold model files (`POSIX_FADV_DONTNEED`) to HTTP
+readiness. The November 26 row it replaces (3.88 s) loaded the DSpark drafter.
+llama.cpp: N/A (it could not load the DSpark drafter, and has no DFlash2 setup
+here).
 
 <!-- bench:loading -->
 | Inkling 2 Mini UD-Q4_K_XL<br>Target | Gufo ready (s) | llama.cpp ready (s) | Gain |
 | --- | ---: | ---: | ---: |
-| UD-Q4_K_XL | 3.88 | N/A | N/A |
+| UD-Q4_K_XL | 4.34 | N/A | N/A |
 <!-- /bench -->
 
 ![Loading time](artifacts/charts/loading.svg)
@@ -354,21 +356,15 @@ readiness. llama.cpp: N/A (it cannot load the drafter).
 C1, capacity 133,121, AR, no projector. llama-server preallocates its KV
 cache, so its footprint does not grow with the prefix. The peak is the
 device-global HIP counter, so it includes what was in use before the server
-started: 3.97 GiB for the December 18 Gufo rows against 2.38 GiB for the
-November 26 Gufo and llama.cpp rows. Without it, Gufo's peaks grow by 2.2 GiB
-(pp2048 + tg128) and 2.1 GiB (16K prefix) over the November 26 rows, and
-1.59 GiB of the narrower gain over llama.cpp is that idle difference. Most of
-the growth comes from the longer prefill passes of `223dd019` (December 3,
-2026): with up to 6,144 tokens a pass instead of 4,096, the window rings grow
-by about 0.34 GiB and the pass scratch, with its new F16 block copies, by
-about 1.24 GiB. These are estimates from the allocation sizes, not
-measurements; the remaining 0.6 GiB is not attributed.
+started: 2.38 GiB, as for the llama.cpp rows. The December 18 Gufo rows started
+from 3.97 GiB, which explains the drop from 32.36 and 34.01 GiB: without it,
+peaks are unchanged (pp2048 + tg128) or 0.25 GiB lower (16K prefix).
 
 <!-- bench:memory -->
 | Inkling 2 Mini UD-Q4_K_XL AR<br>Workload | Gufo GiB | llama.cpp GiB | Gain |
 | --- | ---: | ---: | ---: |
-| pp2048 + tg128 | 32.36 | 36.97 | +14.2% |
-| 16K prefix, pp4096 + tg128 | 34.01 | 37.49 | +10.2% |
+| pp2048 + tg128 | 30.78 | 36.97 | +20.1% |
+| 16K prefix, pp4096 + tg128 | 32.17 | 37.49 | +16.5% |
 <!-- /bench -->
 
 ![Memory occupation](artifacts/charts/memory.svg)
@@ -379,28 +375,23 @@ These tables come from a Gorgon Halo host: Ryzen AI Max+ PRO 495, Radeon
 8065S, about 187 GiB of unified memory. They repeat the single-user AR,
 multi-user AR and memory workloads above with the same Gufo build
 (`04e41f8a`, December 18, 2026), Performance power profile, HTTP, greedy,
-thinking off. DSpark and loading are not measured: `04e41f8a` no longer has
-the DSpark drafter, and the loading row launches it. llama.cpp was not run
+thinking off. DSpark and loading are not measured. llama.cpp was not run
 on this platform, and no run is planned until its pinned reference build is
 updated. Its cells and the gain cells read `TODO` because a reference result
 can only be recorded from a run on this platform. The Strix Halo llama.cpp
 numbers do not apply to this host.
 
-Against the December 18 Strix Halo rows, single-user AR decode is 3.0–3.6%
-faster at every depth and multi-user AR is 1.3–2.9% faster. AR prefill is
-within 2.2% up to 65,536 tokens and 6.9% faster at 131,072 tokens, so the
-prefill gain over the November 26 rows reproduces on a second host. Peak
-memory is 12% lower, but this host's counter read 0.00 GiB before the server
-started against 3.97 GiB on the Strix Halo host; without that, the peaks
-agree within 0.1 GiB.
+Against the December 24 Strix Halo rows, multi-user AR is 1.4–3.0% faster. Peak
+memory is 7–8% lower, but this host's counter read 0.00 GiB before the server
+started against 2.38 GiB on the Strix Halo host; without that, the peaks agree
+within 0.2 GiB.
 
 The single-user AR rows from 4,096 tokens and the single-user DFlash2 rows
 were measured on December 19, 2026 on `f87cc9d2`, as on the Strix Halo host.
 AR rows up to 131,072 tokens are within -0.6% to +2.7% of the December 18
-rows. Against the December 19 Strix Halo rows, AR decode is 3.0–3.8% faster
-and AR prefill 1.7–8.2% faster (most from 131,072 tokens up); DFlash2 decode
-is 0.1–7.4% faster and DFlash2 prefill
-within -0.2% to +9.4%.
+rows. Against the December 24 Strix Halo rows (`b6f963cf`), AR decode is
+2.8–4.1% faster and AR prefill 3.3–10.2% faster; DFlash2 decode is within -1.7%
+to +6.3% and DFlash2 prefill 5.1–12.9% faster.
 
 ### Single user, autoregressive
 

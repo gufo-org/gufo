@@ -1,5 +1,6 @@
 //! The callbacks of `GufoApiHost` as safe calls.
 
+use crate::cache_events::Log;
 use crate::decision::Decider;
 use crate::ffi::{
     GufoApiHost, GufoApiJobs, GufoApiModel, GufoApiProps, GufoApiRequestLog, GufoApiSlot,
@@ -10,14 +11,14 @@ use crate::memory::copy;
 use crate::painter::Painter;
 use crate::reply::Answer;
 use crate::service::Model;
+use crate::socket::Realtime;
 use crate::text_model::TextModel;
+use crate::video_runner::Video;
 use gufo_audio::clip::Transcriber;
 use gufo_audio::speech::Speaker;
 use gufo_embedding_request::GufoEmbeddingOptions;
 use gufo_ffi::guard;
-use gufo_http_server::{
-    GufoHttpBytesSink, GufoHttpRequestView, GufoHttpResponder, GufoHttpSliceView,
-};
+use gufo_http_server::{GufoHttpBytesSink, GufoHttpSliceView};
 use std::ffi::c_void;
 
 /// The message of an exception a callback caught.
@@ -131,7 +132,6 @@ impl Host {
     /// The callbacks and their context must stay valid for the host's
     /// lifetime, for concurrent calls from any thread.
     pub unsafe fn new(table: &GufoApiHost) -> Option<Self> {
-        table.handle?;
         table.device_lost?;
         table.jobs?;
         table.ready?;
@@ -156,13 +156,6 @@ impl Host {
 
     pub fn has_metrics(&self) -> bool {
         self.table.metrics.is_some()
-    }
-
-    /// Answers a request in C++.
-    pub fn handle(&self, request: &GufoHttpRequestView, responder: &mut GufoHttpResponder) {
-        if let Some(handle) = self.table.handle {
-            handle(self.table.context, request, responder);
-        }
     }
 
     pub fn device_lost(&self) -> bool {
@@ -260,6 +253,11 @@ impl Host {
         unsafe { Media::new(&self.table.media) }
     }
 
+    pub fn video(&self) -> Option<Video<'_>> {
+        // SAFETY: as above.
+        unsafe { Video::new(&self.table.video) }
+    }
+
     pub fn text(&self) -> Option<TextModel<'_>> {
         // SAFETY: as above.
         unsafe { TextModel::new(&self.table.text) }
@@ -274,6 +272,26 @@ impl Host {
     pub fn speech(&self) -> Option<Speaker<'_>> {
         // SAFETY: as above.
         unsafe { Speaker::new(self.table.speech.service.as_ref()?, &self.table.speech.runner) }
+    }
+
+    /// The event log of the prompt cache, with `--cache-events`.
+    pub fn cache_log(&self) -> Option<Log<'_>> {
+        // SAFETY: as above.
+        unsafe { Log::new(&self.table.cache_events) }
+    }
+
+    /// The service behind the realtime socket, with its models.
+    pub fn realtime(&self) -> Option<Realtime<'_>> {
+        let models = &self.table.sockets;
+        (!models.context.is_null()).then_some(())?;
+        // SAFETY: as above.
+        let service = unsafe { self.table.transcription.service.as_ref()? };
+        Some(Realtime { service, models })
+    }
+
+    /// Whether the speech model holds the conversations of the voice page.
+    pub fn has_voice_page(&self) -> bool {
+        self.table.voice_page
     }
 
     pub fn embedding_defaults(&self) -> GufoEmbeddingOptions {

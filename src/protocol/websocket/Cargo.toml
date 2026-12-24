@@ -8,5 +8,4 @@ license.workspace = true
 
 [dependencies]
 gufo-base64 = { path = "../../formats/base64" }
-gufo-ffi = { path = "../../platform/ffi" }
 gufo-sha1 = { path = "../../platform/sha1" }

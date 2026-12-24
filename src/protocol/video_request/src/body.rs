@@ -2,9 +2,7 @@
 //! provider's preset lookup.
 
 use crate::form::{Fields, Item};
-use crate::{
-    Failure, GufoVideoAccepted, GufoVideoText, Host, Outcome, bad_request, options, reject,
-};
+use crate::{Accepted, Failure, Host, Keyframe, Outcome, bad_request, options, reject};
 use gufo_json::{Numbers, Value, dump};
 
 impl<'a> Item<'a> {
@@ -27,13 +25,12 @@ pub fn copy(bytes: &[u8]) -> Outcome<Vec<u8>> {
     Ok(out)
 }
 
-/// A keyframe's `GufoVideoKeyframe` and bytes; C++ loads it.
-fn keyframe(item: Option<Item<'_>>) -> (u8, GufoVideoText) {
+fn keyframe(item: Option<Item<'_>>) -> Keyframe<'_> {
     match (item, item.and_then(Item::text)) {
-        (None, _) => (0, GufoVideoText::new(b"")),
-        (Some(Item::Upload(bytes)), _) => (1, GufoVideoText::new(bytes)),
-        (_, Some(text)) if text.starts_with(b"data:") => (2, GufoVideoText::new(text)),
-        _ => (3, GufoVideoText::new(b"")),
+        (None, _) => Keyframe::None,
+        (Some(Item::Upload(bytes)), _) => Keyframe::Upload(bytes),
+        (_, Some(text)) if text.starts_with(b"data:") => Keyframe::DataUrl(text),
+        _ => Keyframe::Invalid,
     }
 }
 
@@ -58,8 +55,8 @@ pub fn decode(fields: Fields<'_>, host: &mut impl Host) -> Outcome<()> {
         let message = "'model', 'prompt', and optional 'size' must be strings";
         return bad_request("invalid_parameter_type", message);
     };
-    let (root, normalized): (&[u8], _) = (b"minimax-h3", host.normalize_model(model)?);
-    let model = if normalized { root } else { model };
+    let root: &[u8] = b"minimax-h3";
+    let model = if host.is_alias(model)? { root } else { model };
     let size = size.flatten().unwrap_or(b"512x512");
     let dumped;
     let seconds = match fields.find("seconds") {
@@ -84,25 +81,20 @@ pub fn decode(fields: Fields<'_>, host: &mut impl Host) -> Outcome<()> {
         b"1344x768" => b"exact-1344x768",
         _ => b"exact",
     };
-    let first = keyframe(fields.find("first_frame"));
-    let last = keyframe(fields.find("last_frame"));
-    let mut accepted = GufoVideoAccepted {
-        model: GufoVideoText::new(model),
-        prompt: GufoVideoText::new(prompt),
-        size: GufoVideoText::new(size),
-        seconds: GufoVideoText::new(seconds),
-        preset: GufoVideoText::new(model_preset.unwrap_or(preset)),
-        output_format: GufoVideoText::new(b"mp4"),
-        first_frame: first.1,
-        last_frame: last.1,
+    let mut accepted = Accepted {
+        model,
+        prompt,
+        size,
+        seconds,
+        preset: model_preset.unwrap_or(preset),
+        output_format: b"mp4",
+        first_frame: keyframe(fields.find("first_frame")),
+        last_frame: keyframe(fields.find("last_frame")),
         seed: 42,
         duration_frames,
-        frames: -1,
-        selected_frame: -1,
-        first_frame_source: first.0,
-        last_frame_source: last.0,
+        frames: None,
+        selected_frame: None,
     };
     options::read(fields.find("gufo"), &mut accepted, model_preset)?;
-    // The bytes `accepted` points to live until the end of this function.
     host.accept(&accepted)
 }

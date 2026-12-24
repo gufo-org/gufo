@@ -2,6 +2,8 @@
 # re-mangle them.
 *.jinja text eol=lf
 tests/fixtures/** text eol=lf
+# Recordings are compared byte by byte; one holds CR bytes on purpose.
+tests/**/*.golden -text
 src/models/*/tests/**/fixtures/** text eol=lf
 # The server sends this page as it is in the source.
 src/serving/audio/src/voice.html text eol=lf

@@ -1,0 +1,356 @@
+=== 
+exit 2
+--- stderr
+Error: --model <DIR> is required
+=== a.wav
+exit 2
+--- stderr
+Error: --model <DIR> is required
+=== --fixture=maybe
+exit 2
+--- stderr
+Error: invalid value for --fixture: maybe
+=== --fixture --fixture --model fixture-text
+exit 2
+--- stderr
+Error: duplicate option: --fixture
+=== --fixture=maybe --no-such-option
+exit 2
+--- stderr
+error: unexpected argument '--no-such-option' found
+
+  tip: to pass '--no-such-option' as a value, use '-- --no-such-option'
+
+Usage: gufo transcribe [OPTIONS] [AUDIO] --fixture[=<BOOL>] [AUDIO]...
+
+For more information, try '--help'.
+=== --model fixture-text
+exit 2
+--- stderr
+Error: invalid audio, token capacity, or output format
+=== --model fixture-text a.wav b.wav
+exit 2
+--- stderr
+Error: supply exactly one audio path
+=== --model fixture-text --audio a.wav b.wav
+exit 2
+--- stderr
+Error: supply exactly one audio path
+=== --model fixture-text --audio '' a.wav
+exit 0
+--- stdout
+capacity=1024 mmproj= options=0 bytes=9 language=<none> context= tokens=300
+--- stderr
+fixture: loading
+fixture: freed
+=== --model fixture-text ''
+exit 2
+--- stderr
+Error: invalid audio, token capacity, or output format
+=== --model fixture-text missing.wav --context 31
+exit 2
+--- stderr
+Error: invalid audio, token capacity, or output format
+=== --model fixture-text missing.wav --context 32
+exit 1
+--- stderr
+Error: audio file must be between 1 byte and 256 MiB
+=== --model fixture-text missing.wav --context 18446744073709551615
+exit 1
+--- stderr
+Error: audio file must be between 1 byte and 256 MiB
+=== --model fixture-text missing.wav --max-tokens 0
+exit 2
+--- stderr
+Error: invalid audio, token capacity, or output format
+=== --model fixture-text missing.wav --max-tokens 1024
+exit 2
+--- stderr
+Error: invalid audio, token capacity, or output format
+=== --model fixture-text missing.wav --max-tokens 1023
+exit 1
+--- stderr
+Error: audio file must be between 1 byte and 256 MiB
+=== --model fixture-text missing.wav --repeat 0
+exit 2
+--- stderr
+Error: invalid audio, token capacity, or output format
+=== --model fixture-text missing.wav --repeat 101
+exit 2
+--- stderr
+Error: invalid audio, token capacity, or output format
+=== --model fixture-text missing.wav --repeat 100 --warmup 100
+exit 1
+--- stderr
+Error: audio file must be between 1 byte and 256 MiB
+=== --model fixture-text missing.wav --warmup 101
+exit 2
+--- stderr
+Error: invalid audio, token capacity, or output format
+=== --model fixture-text missing.wav --format srt
+exit 2
+--- stderr
+Error: invalid audio, token capacity, or output format
+=== --model fixture-text missing.wav --format ''
+exit 2
+--- stderr
+Error: invalid audio, token capacity, or output format
+=== --model fixture-text empty.wav
+exit 1
+--- stderr
+Error: audio file must be between 1 byte and 256 MiB
+=== --model fixture-text directory
+exit 1
+--- stderr
+Error: audio file must be between 1 byte and 256 MiB
+=== --model fixture-text locked.wav
+exit 1
+--- stderr
+Error: cannot open audio file: locked.wav
+=== --model fixture-text huge.wav
+exit 1
+--- stderr
+Error: audio file must be between 1 byte and 256 MiB
+=== --model fixture-text caffè a.wav
+exit 0
+--- stdout
+capacity=1024 mmproj= options=0 bytes=9 language=<none> context= tokens=300
+--- stderr
+fixture: loading
+fixture: freed
+=== --model plain-text --mmproj p.gguf missing.wav
+exit 1
+--- stderr
+Error: audio file must be between 1 byte and 256 MiB
+=== --model plain-text --mmproj p.gguf a.wav
+exit 2
+--- stderr
+Error: this model does not take --mmproj
+=== --model plain-text a.wav
+exit 0
+--- stdout
+capacity=1024 bytes=9 language=<none> context= tokens=300
+--- stderr
+fixture: loading
+fixture: freed
+=== --model fixture-broken a.wav
+exit 1
+--- stderr
+fixture: loading
+Error loading ASR model: fixture cannot load
+=== --model plain-broken a.wav
+exit 1
+--- stderr
+fixture: loading
+Error loading ASR model: fixture cannot load
+=== --model fixture-text a.wav
+exit 0
+--- stdout
+capacity=1024 mmproj= options=0 bytes=9 language=<none> context= tokens=300
+--- stderr
+fixture: loading
+fixture: freed
+=== --model fixture-text -f a.wav
+exit 0
+--- stdout
+capacity=1024 mmproj= options=0 bytes=9 language=<none> context= tokens=300
+--- stderr
+fixture: loading
+fixture: freed
+=== --model fixture-text voice.wav
+exit 0
+--- stdout
+capacity=1024 mmproj= options=0 bytes=320078 language=<none> context= tokens=300
+--- stderr
+fixture: loading
+fixture: freed
+=== --model fixture-text a.wav -l French --prompt Gufo "x" -n 7 -c 64 --mmproj p.gguf --fixture
+exit 0
+--- stdout
+capacity=64 mmproj=p.gguf options=1 bytes=9 language=French context=Gufo "x" tokens=7
+--- stderr
+fixture: loading
+fixture: freed
+=== --model fixture-text a.wav -l '' --prompt ''
+exit 0
+--- stdout
+capacity=1024 mmproj= options=0 bytes=9 language=<none> context= tokens=300
+--- stderr
+fixture: loading
+fixture: freed
+=== --model fixture-text a.wav --format json
+exit 0
+--- stdout
+{"schema":"gufo.transcription.v1","backend":"fixture-backend","language":"English","text":"capacity=1024 mmproj= options=0 bytes=9 language=<none> context= tokens=300","audio_samples":160000,"sample_rate":16000,"mel_frames":1000,"audio_tokens":125,"prompt_tokens":140,"generated_tokens":3,"chunks":2,"timings":{"load_ms":<ms>,"decode_audio_ms":0.1,"feature_extraction_ms":1e-07,"audio_encoder_ms":12345678.875,"text_decoder_ms":0.3333333333333333,"total_ms":100},"runs":[{"load_ms":0,"decode_audio_ms":0.1,"feature_extraction_ms":1e-07,"audio_encoder_ms":12345678.875,"text_decoder_ms":0.3333333333333333,"total_ms":100}],"benchmark":{"warmup":0,"repeat":1,"mean_total_ms":100},"duration":10,"segments":[]}
+--- stderr
+fixture: loading
+fixture: freed
+=== --model fixture-text a.wav --format json --repeat 3 --warmup 2
+exit 0
+--- stdout
+{"schema":"gufo.transcription.v1","backend":"fixture-backend","language":"English","text":"capacity=1024 mmproj= options=0 bytes=9 language=<none> context= tokens=300","audio_samples":160000,"sample_rate":16000,"mel_frames":1000,"audio_tokens":125,"prompt_tokens":140,"generated_tokens":3,"chunks":2,"timings":{"load_ms":<ms>,"decode_audio_ms":0.1,"feature_extraction_ms":1e-07,"audio_encoder_ms":12345678.875,"text_decoder_ms":0.3333333333333333,"total_ms":500},"runs":[{"load_ms":0,"decode_audio_ms":0.1,"feature_extraction_ms":1e-07,"audio_encoder_ms":12345678.875,"text_decoder_ms":0.3333333333333333,"total_ms":300},{"load_ms":0,"decode_audio_ms":0.1,"feature_extraction_ms":1e-07,"audio_encoder_ms":12345678.875,"text_decoder_ms":0.3333333333333333,"total_ms":400},{"load_ms":0,"decode_audio_ms":0.1,"feature_extraction_ms":1e-07,"audio_encoder_ms":12345678.875,"text_decoder_ms":0.3333333333333333,"total_ms":500}],"benchmark":{"warmup":2,"repeat":3,"mean_total_ms":400},"duration":10,"segments":[]}
+--- stderr
+fixture: loading
+fixture: freed
+=== --model fixture-raw a.wav
+exit 0
+--- stdout
+capacity=1024 mmproj= options=0 bytes=9 language=<none> context= tokens=300 "quoted"\
+	 caffè \xff\xfe end
+--- stderr
+fixture: loading
+fixture: freed
+=== --model fixture-raw a.wav --format json
+exit 0
+--- stdout
+{"schema":"gufo.transcription.v1","backend":"fixture-backend","language":"English","text":"capacity=1024 mmproj= options=0 bytes=9 language=<none> context= tokens=300 \"quoted\"\\\n\t\u0001 caffè \xff\xfe end","audio_samples":160000,"sample_rate":16000,"mel_frames":1000,"audio_tokens":125,"prompt_tokens":140,"generated_tokens":3,"chunks":2,"timings":{"load_ms":<ms>,"decode_audio_ms":0.1,"feature_extraction_ms":1e-07,"audio_encoder_ms":12345678.875,"text_decoder_ms":0.3333333333333333,"total_ms":100},"runs":[{"load_ms":0,"decode_audio_ms":0.1,"feature_extraction_ms":1e-07,"audio_encoder_ms":12345678.875,"text_decoder_ms":0.3333333333333333,"total_ms":100}],"benchmark":{"warmup":0,"repeat":1,"mean_total_ms":100},"duration":10,"segments":[]}
+--- stderr
+fixture: loading
+fixture: freed
+=== --model fixture-timed a.wav
+exit 0
+--- stdout
+capacity=1024 mmproj= options=0 bytes=9 language=<none> context= tokens=300
+--- stderr
+fixture: loading
+fixture: freed
+=== --model fixture-timed a.wav --format json
+exit 0
+--- stdout
+{"schema":"gufo.transcription.v1","backend":"fixture-backend","language":"English","text":"capacity=1024 mmproj= options=0 bytes=9 language=<none> context= tokens=300","audio_samples":160000,"sample_rate":16000,"mel_frames":1000,"audio_tokens":125,"prompt_tokens":140,"generated_tokens":37,"chunks":2,"timings":{"load_ms":<ms>,"decode_audio_ms":0.1,"feature_extraction_ms":1e-07,"audio_encoder_ms":12345678.875,"text_decoder_ms":0.3333333333333333,"total_ms":100},"runs":[{"load_ms":0,"decode_audio_ms":0.1,"feature_extraction_ms":1e-07,"audio_encoder_ms":12345678.875,"text_decoder_ms":0.3333333333333333,"total_ms":100}],"benchmark":{"warmup":0,"repeat":1,"mean_total_ms":100},"duration":10,"raw_model_text":"internal","segments":[{"id":0,"start":0,"end":1.5,"text":"one","speaker":"speaker-0"},{"id":1,"start":0.5,"end":10,"text":"two"}],"segment_timestamp_source":"native","words":[{"start":0.1,"end":0.6,"word":"one","speaker":"speaker-0"}],"word_timestamp_source":"forced_alignment","incomplete":true,"unaligned_words":2,"alignment_status":"partial","inference_provenance":{"source":"fixture","audio_encoder":{"backend":"none","device_type":"","device_name":"","execution_verified":false,"cpu_fallback":true},"text_decoder":{"backend":"","device_type":"","device_name":"","execution_verified":false,"cpu_fallback":true}}}
+--- stderr
+fixture: loading
+fixture: freed
+=== --model fixture-mistimed a.wav --format json
+exit 0
+--- stdout
+{"schema":"gufo.transcription.v1","backend":"fixture-backend","language":"English","text":"capacity=1024 mmproj= options=0 bytes=9 language=<none> context= tokens=300","audio_samples":160000,"sample_rate":16000,"mel_frames":1000,"audio_tokens":125,"prompt_tokens":140,"generated_tokens":37,"chunks":2,"timings":{"load_ms":<ms>,"decode_audio_ms":0.1,"feature_extraction_ms":1e-07,"audio_encoder_ms":12345678.875,"text_decoder_ms":0.3333333333333333,"total_ms":100},"runs":[{"load_ms":0,"decode_audio_ms":0.1,"feature_extraction_ms":1e-07,"audio_encoder_ms":12345678.875,"text_decoder_ms":0.3333333333333333,"total_ms":100}],"benchmark":{"warmup":0,"repeat":1,"mean_total_ms":100},"duration":10,"raw_model_text":"internal","segments":[],"incomplete":true,"unaligned_words":2,"alignment_status":"partial","timestamp_failure_reason":"timestamps dropped: segment 1 ends at 40 s, after the 10 s of audio","inference_provenance":{"source":"fixture","audio_encoder":{"backend":"none","device_type":"","device_name":"","execution_verified":false,"cpu_fallback":true},"text_decoder":{"backend":"","device_type":"","device_name":"","execution_verified":false,"cpu_fallback":true}}}
+--- stderr
+fixture: loading
+fixture: freed
+=== --model fixture-changing a.wav --warmup 2
+exit 0
+--- stdout
+capacity=1024 mmproj= options=0 bytes=9 language=<none> context= tokens=300 run=3
+--- stderr
+fixture: loading
+fixture: freed
+=== --model fixture-changing a.wav --repeat 2
+exit 1
+--- stderr
+fixture: loading
+Error transcribing audio: repeated ASR transcription changed its transcript
+fixture: freed
+=== --model fixture-failing a.wav
+exit 1
+--- stderr
+fixture: loading
+Error transcribing audio: fixture run 1 failed
+fixture: freed
+=== --model fixture-failing a.wav --warmup 1
+exit 1
+--- stderr
+fixture: loading
+Error transcribing audio: fixture run 1 failed
+fixture: freed
+=== --model fixture-failing-later a.wav
+exit 0
+--- stdout
+capacity=1024 mmproj= options=0 bytes=9 language=<none> context= tokens=300
+--- stderr
+fixture: loading
+fixture: freed
+=== --model fixture-failing-later a.wav --repeat 3 --format json
+exit 1
+--- stderr
+fixture: loading
+Error transcribing audio: fixture run 2 failed
+fixture: freed
+=== --model fixture-text a.wav --live
+exit 2
+--- stderr
+fixture: loading
+Error: --live is not supported by this model
+fixture: freed
+=== --model fixture-live a.wav --live
+exit 1
+--- stderr
+fixture: loading
+Error: audio must be WAV, FLAC, MP3, Ogg Vorbis, Ogg Opus, WebM or M4A
+fixture: freed
+=== --model fixture-live voice.wav
+exit 0
+--- stdout
+capacity=1024 mmproj= options=0 bytes=320078 language=<none> context= tokens=300
+--- stderr
+fixture: loading
+fixture: freed
+=== --model fixture-live voice.wav --live
+exit 0
+--- stdout
+[1600][1600][1600] rate=16000 samples=160000 pieces=100 language=<none> context= tokens=300
+--- stderr
+fixture: loading
+fixture: freed
+=== --model fixture-live voice.wav --live --format json
+exit 0
+--- stdout
+{"schema":"gufo.live-transcription.v1","text":"[1600][1600][1600] rate=16000 samples=160000 pieces=100 language=<none> context= tokens=300","audio_seconds":10,"timings":{"slowest_piece_ms":<ms>,"finish_ms":<ms>,"total_ms":<ms>}}
+--- stderr
+fixture: loading
+fixture: freed
+=== --model fixture-live voice.wav --live --format json -l French --prompt Gufo -n 7 --repeat 3 --warmup 2
+exit 0
+--- stdout
+{"schema":"gufo.live-transcription.v1","text":"[1600][1600][1600] rate=16000 samples=160000 pieces=100 language=French context=Gufo tokens=7","audio_seconds":10,"timings":{"slowest_piece_ms":<ms>,"finish_ms":<ms>,"total_ms":<ms>}}
+--- stderr
+fixture: loading
+fixture: freed
+=== --model fixture-live-short voice.wav --live
+exit 1
+--- stderr
+fixture: loading
+Error: audio must be at most 1 seconds
+fixture: freed
+=== --model fixture-live-refused voice.wav --live
+exit 1
+--- stderr
+fixture: loading
+Error: fixture has no stream
+fixture: freed
+=== --model fixture-live-failing voice.wav --live
+exit 1
+--- stdout
+[1600]<no newline>
+--- stderr
+fixture: loading
+Error transcribing audio: fixture push failed
+fixture: freed
+=== --model fixture-live-failing voice.wav --live --format json
+exit 1
+--- stderr
+fixture: loading
+Error transcribing audio: fixture push failed
+fixture: freed
+=== --model fixture-live-unfinished voice.wav --live
+exit 1
+--- stdout
+[1600][1600][1600]<no newline>
+--- stderr
+fixture: loading
+Error transcribing audio: fixture finish failed
+fixture: freed
+=== --model fixture-live-interrupted voice.wav --live
+exit 130
+--- stdout
+[1600]late<no newline>
+--- stderr
+fixture: loading
+Error transcribing audio: fixture stopped
+fixture: freed
+=== --model fixture-live-interrupted voice.wav --live --format json
+exit 130
+--- stderr
+fixture: loading
+Error transcribing audio: fixture stopped
+fixture: freed

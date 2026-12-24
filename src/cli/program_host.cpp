@@ -1,0 +1,176 @@
+#include "src/cli/program_host.hpp"
+
+#include <cstdint>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+
+#include "gufo/cli.h"
+#include "src/cli/cli_host.hpp"
+#include "src/cli/extension_diagnostics.hpp"
+#include "src/cli/serve/serve_request.hpp"
+#include "src/cli/text/text_model.hpp"
+#include "src/cli/transcribe/transcribe.hpp"
+#include "src/cli/video/video.hpp"
+#include "src/ext/extension_host/extension_host.hpp"
+#include "src/platform/os/os_info.hpp"
+#include "src/platform/os/program_path.hpp"
+#include "src/platform/os/shutdown_signal.hpp"
+#include "src/serving/launch/serve_launch.hpp"
+
+#ifndef GUFO_RELEASE_VERSION
+#define GUFO_RELEASE_VERSION "development"
+#endif
+#ifndef GUFO_REVISION
+#define GUFO_REVISION "unknown"
+#endif
+#ifndef GUFO_EVAL_SOURCE_DATA
+#define GUFO_EVAL_SOURCE_DATA ""
+#endif
+#ifndef GUFO_EVAL_INSTALLED_DATA
+#define GUFO_EVAL_INSTALLED_DATA ""
+#endif
+
+// `main` and the dispatcher are Rust (src/cli/dispatch); this file gives them
+// the extension host and the C translation shims for engine-backed commands.
+// See include/gufo/cli.h.
+
+// C translation shims for the Rust command implementations.
+void ProbeHip(void* context, GufoCliHipProbe* probe,
+              GufoCliHipDeviceFn device) noexcept;
+void DiagnoseCollect(void* context, const GufoCliDiagnoseRequest* request,
+                     GufoCliDiagnoseCollectResultFn result) noexcept;
+void DiagnoseMachine(GufoCliBytes section, bool json, void* context,
+                     GufoCliMachineResultFn result) noexcept;
+bool ProbeSpeak(GufoCliBytes model, void* context,
+                GufoCliSpeakProviderFn report) noexcept;
+std::int32_t SpeakDriver(GufoCliBytes provider,
+                         const GufoCliSpeakRequest* request) noexcept;
+GufoCliDecisionService* DecideCreate(GufoCliRegistry* registry,
+                                     const GufoCliDecideRequest* request,
+                                     void* context,
+                                     GufoCliDecisionResultFn result) noexcept;
+void Decide(GufoCliDecisionService* service, GufoCliBytes body, void* context,
+            GufoCliDecisionResultWithTimingFn result) noexcept;
+void DecideClose(GufoCliDecisionService* service) noexcept;
+
+namespace {
+
+constexpr std::string_view kGufoReleaseVersion = GUFO_RELEASE_VERSION;
+constexpr std::string_view kGufoRevision = GUFO_REVISION;
+constexpr std::string_view kEvalSourceData = GUFO_EVAL_SOURCE_DATA;
+constexpr std::string_view kEvalInstalledData = GUFO_EVAL_INSTALLED_DATA;
+
+// The installed suite beside the running executable, so a relocated install
+// (the portable Linux archive) finds it; else the configured install prefix.
+// The dispatcher reads the path as UTF-8, also on Windows.
+std::string EvalInstalledData() {
+  try {
+    if (auto installed = gufo::platform::InstalledData(
+            gufo::platform::ExecutablePath(), "eval/antirez-ds4.json"))
+      return gufo::ext::extension_host::PathBytes(*installed);
+  } catch (const std::runtime_error&) {
+  }
+  return std::string(kEvalInstalledData);
+}
+
+GufoCliBytes Bytes(std::string_view text) {
+  return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
+}
+
+using gufo::cli::Native;
+using gufo::cli::PathOf;
+using gufo::cli::Strings;
+
+// Rust writes to the same streams after the callback returns.
+void Flush() {
+  gufo::cli::FlushOutput();
+}
+
+// A command exception escapes a callback as it escaped `main` before:
+// noexcept turns it into std::terminate instead of unwinding through Rust.
+
+bool StderrIsTerminal() noexcept {
+  return gufo::platform::StderrIsTerminal();
+}
+
+void DisableExtensionModules() noexcept {
+  gufo::ext::extension_host::DisableModules();
+}
+
+void PrepareServe() noexcept {
+  gufo::server::PrepareServeProcess();
+  Flush();
+}
+
+// A serving exception escapes as it escaped `gufo serve` before: noexcept
+// turns it into std::terminate, which the serve process handlers report.
+std::int32_t Serve(GufoCliRegistry* registry,
+                   const GufoCliServeRequest* request,
+                   bool* print_usage) noexcept {
+  const auto result = gufo::server::RunServer(
+      registry->registry, gufo::cli::ServeConfigOf(*request));
+  *print_usage = result.print_usage;
+  Flush();
+  return result.exit_code;
+}
+
+void ExitOnSignal(bool enabled) noexcept {
+  static std::optional<gufo::platform::ShutdownSignalGuard> guard;
+  guard.reset();
+  if (enabled)
+    guard.emplace(gufo::platform::ExitOnShutdownSignal(
+        "\nStopped. The next start resumes the download.\n"));
+}
+
+}  // namespace
+
+// Windows passes argv in the ANSI code page, while the dispatcher and the
+// extension crate read UTF-8: arguments cross as UTF-8 and C++ commands get
+// them back in the native encoding. On POSIX both conversions keep the bytes.
+void GufoCliArgument(const char* argument, void* context,
+                     GufoCliArgumentFn add) noexcept {
+  const auto text = gufo::ext::extension_host::PathBytes(argument);
+  add(context, reinterpret_cast<const std::uint8_t*>(text.data()), text.size());
+}
+
+std::int32_t GufoCliWithHost(void* context, GufoCliRunFn run) noexcept {
+  const gufo::ext::extension_host::Config extension_config;
+  const gufo::ext::extension_host::Host extension_host(extension_config);
+  const std::string eval_installed_data = EvalInstalledData();
+  const GufoCliHost host{
+      .release_version = Bytes(kGufoReleaseVersion),
+      .revision = Bytes(kGufoRevision),
+      .eval_source_data = Bytes(kEvalSourceData),
+      .eval_installed_data = Bytes(eval_installed_data),
+      .list_extensions = gufo::cli::ListExtensions,
+      .text = &gufo::cli::kTextHost,
+      .extension_config = extension_config.get(),
+      .extension_host = extension_host.get(),
+      .disable_extension_modules = DisableExtensionModules,
+      .open_registry = gufo::cli::OpenRegistry,
+      .close_registry = gufo::cli::CloseRegistry,
+      .provider_options = gufo::cli::ListProviderOptions,
+      .parse_float = gufo::cli::ParseFloat,
+      .transcribe = &gufo::cli::kTranscribeHost,
+      .video_preset = gufo::cli::VideoPreset,
+      .video_describe = gufo::cli::VideoDescribe,
+      .video_generate = gufo::cli::VideoGenerate,
+      .parse_float_chars = gufo::cli::ParseFloatChars,
+      .prepare_serve_process = PrepareServe,
+      .serve = Serve,
+      .exit_on_signal = ExitOnSignal,
+      .stderr_is_terminal = StderrIsTerminal,
+      .probe_hip = ProbeHip,
+      .decide_create = DecideCreate,
+      .decide_stream = Decide,
+      .decide_close = DecideClose,
+      .probe_speak = ProbeSpeak,
+      .speak_driver = SpeakDriver,
+      .diagnose_collect = DiagnoseCollect,
+      .diagnose_machine = DiagnoseMachine,
+  };
+  Flush();
+  return run(context, &host);
+}

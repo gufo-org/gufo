@@ -1,10 +1,10 @@
-//! `gufo transcribe`: the command line; src/cli/transcribe runs it.
+//! `gufo transcribe`: the command line; `transcription` runs it.
 
 use crate::dispatch::{Host, Registry, error, print, usage_error};
 use crate::parser::{Kind, Parser};
 use crate::provider::ProviderOptions;
 
-/// The parsed command line (`GufoCliTranscribeRequest`).
+/// The parsed command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Request {
     pub model: Vec<u8>,
@@ -153,7 +153,7 @@ pub(crate) fn run(host: &impl Host, args: &[&[u8]]) -> i32 {
         }
         Ok(parsed) => host.transcribe(
             &registry,
-            &Request {
+            Request {
                 model: parsed.bytes(model).unwrap_or_default(),
                 mmproj: parsed.bytes(mmproj).unwrap_or_default(),
                 audio: parsed.bytes(audio).unwrap_or_default(),

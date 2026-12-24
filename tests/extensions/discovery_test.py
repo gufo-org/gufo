@@ -66,11 +66,44 @@ class DiscoveryTests(unittest.TestCase):
         (self.source / "extensions.lock").write_text('{"schema":1,"extensions":[]}')
         (self.source / "main.cpp").write_text('''#include <iostream>
 #include "gufo/ext/registry.hpp"
-#include "src/cli/extension_diagnostics.hpp"
+#include "src/formats/json/cpp/json.hpp"
+using gufo::json::Value;
+Value Entry(const gufo::ext::ExtensionInfo& extension) {
+  auto entry = Value::object();
+  entry["name"] = extension.name;
+  entry["source"] = extension.source;
+  if (!extension.revision.empty()) {
+    entry["revision"] = extension.revision;
+    entry["dirty"] = extension.dirty;
+  }
+  return entry;
+}
 int main(int argc, char**) {
   gufo::ext::Registry registry; gufo::ext::RegisterBuiltExtensions(registry);
-  if (argc > 1) std::cout << registry.ExcludedKeyDiagnostic("gguf:beta");
-  else std::cout << gufo::cli::ExtensionDiagnostics(true);
+  if (argc > 1) {
+    std::cout << registry.ExcludedKeyDiagnostic("gguf:beta");
+    return 0;
+  }
+  auto built = Value::array(), excluded = Value::array(), providers = Value::array();
+  for (const auto& extension : registry.Extensions()) built.push_back(Entry(extension));
+  for (const auto& extension : registry.Excluded()) {
+    auto entry = Entry(extension.extension);
+    entry["reason"] = extension.reason;
+    excluded.push_back(std::move(entry));
+  }
+  for (const auto& provider : registry.Providers()) {
+    auto entry = Value::object();
+    entry["id"] = provider.id;
+    entry["available"] = provider.available;
+    entry["reason"] = provider.unavailable_reason;
+    providers.push_back(std::move(entry));
+  }
+  auto report = Value::object();
+  report["selectionMode"] = std::string(gufo::ext::ExtensionSelectionMode());
+  report["builtExtensions"] = std::move(built);
+  report["excludedExtensions"] = std::move(excluded);
+  report["providers"] = std::move(providers);
+  std::cout << report.dump() << "\\n";
 }
 ''')
         (self.source / "CMakeLists.txt").write_text(f'''cmake_minimum_required(VERSION 3.21)
@@ -86,7 +119,7 @@ find_package(Threads REQUIRED)
 add_subdirectory("{ROOT.as_posix()}/src/platform/os" platform)
 add_subdirectory("{ROOT.as_posix()}/src/ext" runtime)
 set(PROJECT_SOURCE_DIR "${{discovery_root}}")
-add_executable(fixture main.cpp "{ROOT.as_posix()}/src/cli/extension_diagnostics.cpp")
+add_executable(fixture main.cpp)
 target_include_directories(fixture PRIVATE "{ROOT.as_posix()}")
 gufo_build_discovered_extensions()
 get_property(selected GLOBAL PROPERTY GUFO_SELECTED_EXTENSIONS)

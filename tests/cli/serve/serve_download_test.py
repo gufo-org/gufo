@@ -222,6 +222,18 @@ with tempfile.TemporaryDirectory() as temporary:
         code, _, err = finish(process)
         assert code == 0 and "The next start resumes the download.\n" in err, (code, err)
         assert not (store / "large").exists() and progress.exists()
+    if not WINDOWS:
+        # A crash names its signal in the log, from the start of the command.
+        import resource
+
+        gate.clear()
+        process = launch("llm", "--model", "large")
+        resource.prlimit(process.pid, resource.RLIMIT_CORE, (0, 0))
+        read_until(process, "Resuming ")
+        process.send_signal(signal.SIGSEGV)
+        code, _, err = finish(process)
+        assert code == -signal.SIGSEGV, (code, err)
+        assert "event=fatal_signal signal=11\n" in err, err
     gate.set()
     result = serve("llm", "--model", "large")
     started(result, store / "large" / "weights" / "big.bin")

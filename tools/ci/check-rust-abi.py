@@ -9,6 +9,8 @@ For every Rust component header src/**/<component>/include/gufo/*.h, this compar
   - function pointer typedefs with the Rust `type` of the same name;
   - #define and anonymous enum constants with any Rust const of the same name;
   - exported functions in both directions, with parameter and return types.
+For IMPORTS, the functions Rust takes from C++, it compares the C++ header with
+the `unsafe extern "C"` block that declares them again.
 
 A Rust item mirrors a C typedef when it has the same name, when a `type` or
 `pub use ... as` gives it that name, when its doc comment starts with the C name
@@ -29,6 +31,11 @@ ROOT = Path(__file__).resolve().parents[2]
 EXEMPT = {
     ('metrics.h', 'GufoMetricsWriteFn'):
         'gufo-metrics keeps it private as `WriteFn`; gufo_metrics_render compares it by signature',
+}
+
+# C++ header of functions that Rust calls -> the Rust file that declares them.
+IMPORTS = {
+    'src/cli/program_host.hpp': 'src/platform/ffi/rust_bundle/src/program.rs',
 }
 
 C_TYPES = {
@@ -490,6 +497,61 @@ class Header:
         return False
 
 
+def import_header(path, crate, workspace, inferred):
+    """The functions and function pointers of a C++ header in an `extern "C"` block."""
+    text = strip_comments(path.read_text()).replace('std::', '')
+    header = Header.__new__(Header)
+    header.path, header.crate, header.workspace, header.inferred = path, crate, workspace, inferred
+    header.declarations = {'structs': {}, 'opaque': {}, 'enums': {}, 'fns': {}, 'constants': {}, 'exports': {}}
+    for match in re.finditer(r'\busing\s+(\w+)\s*=\s*([^;(]+?)\(\s*\*\s*\)\s*\(([^;]*?)\)\s*;', text):
+        header.declarations['fns'][match.group(1)] = (
+            (c_parameters(match.group(3)), c_type(match.group(2))), f'{path}:{line_of(text, match.start(1))}')
+    for match in re.finditer(r'(?<=[;{}])\s*([\w\s*]+?[\s*])(\w+)\s*\(([^;()]*)\)\s*(?:noexcept\s*)?;', text):
+        header.declarations['exports'][match.group(2)] = (
+            (c_parameters(match.group(3)), c_type(match.group(1))), f'{path}:{line_of(text, match.start(2))}')
+    return header
+
+
+def compare_imports(root, workspace, inferred):
+    """Compare the functions of IMPORTS with their Rust declarations."""
+    errors = []
+    for cpp, rust in IMPORTS.items():
+        path, rust_path = root / cpp, root / rust
+        crate = next(c for c in workspace.crates.values() if rust_path.is_relative_to(c.directory / 'src'))
+        header = import_header(path, crate, workspace, inferred)
+        text, declared = strip_comments(rust_path.read_text()), {}
+        for block in re.finditer(r'\bunsafe\s+extern\s+"C"\s*\{', text):
+            end = matching(text, block.end() - 1, '{', '}')
+            for match in re.finditer(r'\bfn\s+(\w+)\s*\(', text[block.end():end]):
+                start = block.end() + match.end() - 1
+                close = matching(text, start, '(', ')')
+                returns = re.match(r'\s*(?:->\s*([^;]+?)\s*)?;', text[close:])
+                declared[match.group(1)] = (
+                    (rust_parameters(text[start + 1:close - 1]), returns.group(1) or '()'),
+                    f'{rust_path}:{line_of(text, start)}')
+        exports = header.declarations['exports']
+        for name in sorted(set(exports) - set(declared)):
+            errors.append(f'{exports[name][1]}: {name} is not declared in {rust_path}')
+        for name in sorted(set(declared) - set(exports)):
+            errors.append(f'{declared[name][1]}: {name} is not declared in {path}')
+        for name in sorted(set(exports) & set(declared)):
+            (c_kinds, c_returns), location = exports[name]
+            (rust_kinds, rust_returns), rust_location = declared[name]
+            expected = [header.rust(kind) for kind in c_kinds + [c_returns]]
+            actual = [workspace.canonical(kind, crate) for kind in rust_kinds + [rust_returns]]
+            if expected != actual:
+                errors.append(f'{location}: {name} has types {expected} in C++ but {actual} at {rust_location}')
+        for name, (_, location) in header.declarations['fns'].items():
+            owner, item = workspace.mirror(name, crate)
+            if owner is None or owner.items[item][0] != 'alias':
+                errors.append(f'{location}: no Rust `type {name}` mirrors the function pointer')
+                continue
+            expected, actual = header.rust(name), workspace.canonical(owner.items[item][1], owner)
+            if expected != actual:
+                errors.append(f'{location}: {name} is {expected} in C++ but {actual} at {owner.items[item][2]}')
+    return errors
+
+
 def check(root):
     workspace = Workspace(root)
     inferred = {}
@@ -497,8 +559,8 @@ def check(root):
         before = dict(inferred)
         errors = compare(root, workspace, inferred)
         if inferred == before:
-            return errors
-    return errors
+            break
+    return errors + compare_imports(root, workspace, inferred)
 
 
 def compare(root, workspace, inferred):

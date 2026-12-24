@@ -34,13 +34,13 @@
 #include "src/platform/os/os_info.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/logging/trace.hpp"
-#include "src/serving/api/api_routes.hpp"
 #include "src/serving/decision/cpp/decision_service.hpp"
 #include "src/serving/embed/cpp/embedding_service.hpp"
 #include "src/serving/embed/cpp/rerank_service.hpp"
 #include "src/serving/media/media_service/cpp/media_service.hpp"
 #include "tests/serving/api/http_server_test_support.hpp"
 #include "tests/serving/metrics/metrics_values.hpp"
+#include "tests/support/http_server.hpp"
 namespace {
 
 using gufo::server::Logger;
@@ -77,10 +77,8 @@ inline CapturedLogs CaptureTraffic(LogLevel level) {
     captured.request_id =
         response.substr(begin, response.find("\r\n", begin) - begin);
 
-    const auto failed = server.Post("/stream-error", "");
-    ExpectStatus(failed, 200);
-    assert(failed.find("first chunk") != std::string::npos);
-    assert(failed.find("HTTP/1.1", 1) == std::string::npos);
+    server.backend->failure = 4;
+    ExpectStatus(server.Post("/completion", R"({"prompt":"fails"})"), 500);
 
     ExpectStatus(server.Send("GET /not-a-route HTTP/1.1\r\n\r\n"), 404);
   }

@@ -13,8 +13,8 @@
 
 #include "src/formats/base64/cpp/base64.hpp"
 #include "src/formats/json/cpp/json.hpp"
-#include "src/serving/api/api_routes.hpp"
 #include "tests/serving/api/route_answer.hpp"
+#include "tests/support/http_server.hpp"
 
 namespace {
 using namespace gufo;

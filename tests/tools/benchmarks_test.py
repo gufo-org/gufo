@@ -84,7 +84,7 @@ class RegistryTest(unittest.TestCase):
         low, high = bench.peak_memory_range(document)
         suite = next(s for s in document["suites"] if s["id"] == "memory")
         expected = [r["metrics"]["peak_device_memory_bytes"]["value"] for r in suite["results"]
-                    if r["engine"] == "gufo" and bench.result_platform(document, r) == "Strix Halo"]
+                    if r["engine"] == "gufo" and bench.result_platform(document, r) == bench.default_platform(document)]
         self.assertEqual((low, high), (min(expected), max(expected)))
         unmeasured = json.loads((ROOT / "docs/internal/models/yue2/benchmarks.json").read_text(encoding="utf-8"))
         self.assertIsNone(bench.peak_memory_range(unmeasured))
@@ -910,6 +910,14 @@ class PlatformTest(unittest.TestCase):
         reference.update(status="measured", run="r2", metrics={"decode_tok_s": {"value": 9.0}})
         problems = bench.validate(document, REGISTRY)
         self.assertTrue(any("compare within one platform" in p for p in problems), problems)
+        # A card opts in by naming the references' platform; the host keeps its own.
+        document["model"]["reference_platform"] = "Gorgon Halo"
+        self.assertEqual(bench.validate(document, REGISTRY), [])
+        self.assertEqual(bench.result_platform(document, reference), "Gorgon Halo")
+        self.assertEqual(bench.table_platform(document, reference), "Strix Halo")
+        self.assertEqual(bench.missing_platform_markers(document, "<!-- bench:single-ar -->\n<!-- /bench -->\n"), [])
+        document["model"]["reference_platform"] = "Gorgon"
+        self.assertTrue(any("model.reference_platform" in p for p in bench.validate(document, REGISTRY)))
 
     def test_highlights_show_the_default_platform(self):
         document = self.gorgon(minimal())
@@ -1208,6 +1216,20 @@ class ComparisonTest(unittest.TestCase):
             errors, _ = module.drafter_problems(root, model, document)
             self.assertIn("match no src/models/*/extension.json", errors[0])
 
+    def test_a_package_names_the_drafter_it_brings(self):
+        module = self.check_benchmarks()
+        document = minimal()
+        document["model"]["drafter"] = "mtp"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = root / "src" / "models" / "demo" / "extension.json"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text(json.dumps({"providers": [{"serving": {"hip": False}}]}), encoding="utf-8")
+            errors, _ = module.drafter_problems(root, root / "docs" / "demo", document)
+            self.assertIn("the model's extension installs no drafter", errors[0])
+            document["model"]["package"] = {"repo": "owner/name", "revision": "0" * 40}
+            self.assertEqual(module.drafter_problems(root, root / "docs" / "demo", document), ([], []))
+
     def test_bench_json_tables_of_another_drafter_are_named_for_it(self):
         module = self.check_benchmarks()
         document = minimal()
@@ -1314,11 +1336,25 @@ class ComparisonTest(unittest.TestCase):
             "prefill_tok_s": {"value": 1.0}, "decode_tok_s": {"value": 2.0}})
         document["suites"] = [s for s in document["suites"] if s["id"] != "single-drafter"] + [other]
         # A file of the earlier rule (before migrate): its canonical suite still holds MTP.
-        drafter = next(h for h in bench.highlights(document, REGISTRY) if h["label"] == "Drafter decode")
-        self.assertEqual(drafter["suite"], "single-drafter")
-        self.assertEqual({p["result"] for p in drafter["points"]}, {None})
-        # A model serving no drafter shows no drafter highlight at all.
-        self.assertNotIn("Drafter decode", [h["label"] for h in bench.highlights(minimal(), REGISTRY)])
+        shown = {h["label"]: h for h in bench.highlights(document, REGISTRY)}
+        self.assertEqual({k: h["suite"] for k, h in shown.items()}, {
+            "Prefill": "single-drafter", "Decode": "single-drafter", "Decode, 8 users": "multi-drafter"})
+        self.assertEqual({p["result"] for p in shown["Decode"]["points"]}, {None})
+        # The served drafter's own numbers are shown, not the AR ones.
+        other["fixed"]["drafter"] = "dflash2"
+        shown = {h["label"]: h for h in bench.highlights(document, REGISTRY)}
+        self.assertIn(2.0, [p["result"]["metrics"]["decode_tok_s"]["value"]
+                            for p in shown["Decode"]["points"] if p["result"]])
+        # A model serving no drafter shows its AR suites.
+        self.assertEqual([h["suite"] for h in bench.highlights(minimal(), REGISTRY)],
+                         ["single-ar", "single-ar", "multi-ar"])
+
+    def test_a_drafted_highlight_names_a_drafter_suite(self):
+        registry = copy.deepcopy(REGISTRY)
+        self.assertEqual(bench.validate_registry(registry), [])
+        registry["profiles"]["llm"]["highlights"][0]["drafted"]["suite"] = "multi-ar"
+        self.assertTrue(any("highlights[0].drafted: needs a drafter suite" in p
+                            for p in bench.validate_registry(registry)))
 
     def test_curves_without_max_context_follow_the_measured_canonical_depths(self):
         legacy = self.legacy()  # /1: no max_context
@@ -1360,6 +1396,7 @@ class ComparisonTest(unittest.TestCase):
 
         config = load_config(ROOT, "qwen3.8-flash-next")
         self.assertIn("single-drafter-mtp-tp2", tables(config))  # bench.json measures MTP
+        config.__dict__["platform"] = "Strix Halo"  # the pair's platform; the card's default is another
         self.assertIn("| 258,048 | — | 1659.22 | — | — | 36.48 | — |", render_table(config, "single-ar-tp2"))
         self.assertIn("| 258,048 | — | 1642.23 | — |", render_table(config, "single-drafter-mtp-tp2"))
         document = bench.load(ROOT / "docs" / "internal" / "models" / "qwen3.8-flash-next" / "benchmarks.json")

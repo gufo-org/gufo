@@ -2,8 +2,8 @@
 
 Qwen3.8 Flash-Next is a mixture-of-experts model that reads text and images and
 writes text. Gufo runs its Q4 GGUF, sped up with incoai's DFlash2 draft model.
-The model's own multi-token prediction (MTP) head also works, but DFlash2 is
-faster, most of all for sampling and several users; see
+The model's own multi-token prediction (MTP) head also works. DFlash2 is the
+default, and which of the two is faster depends on the work; see
 [Performance](#performance).
 
 ## Files
@@ -27,7 +27,7 @@ DFlash2 drafter and the image projector. Commands given the model's ID load all
 three. To use files of your own, pass the path of the first shard; Gufo finds
 the others.
 
-To run the MTP head instead, add `--speculative mtp`. It is an optional 2.6 GB
+To run the MTP head instead, add `--speculative mtp`. It is an optional 2.8 GB
 file: a first start with that option downloads it, and `gufo model install
 flash-next-q4 --component mtp` adds it later. [Two machines](../two-machines/README.md)
 can share the model, with the head's path given as `--mtp-model`.
@@ -37,7 +37,7 @@ can share the model, with the head's path given as `--mtp-model`.
 | Mode | Options | What happens |
 | --- | --- | --- |
 | AR | `--speculative off` | The model produces one token per step. |
-| DFlash2 (recommended) | none with the model ID, else `--dflash-model PATH` | A small draft model proposes seven tokens in one pass from the model's own hidden states; the model checks as many of them as pay off. |
+| DFlash2 (default) | none with the model ID, else `--dflash-model PATH` | A small draft model proposes seven tokens in one pass from the model's own hidden states; the model checks as many of them as pay off. |
 | MTP | `--speculative mtp`, with `--mtp-model PATH` for a file of your own | The MTP head proposes up to seven tokens; the model checks them in one pass and keeps the ones it agrees with. |
 
 DFlash2 always proposes a whole block of seven tokens, which costs about a
@@ -89,13 +89,19 @@ another location. Images work the same way as for
 
 ## Performance
 
-As of October 18, 2026, on Strix Halo:
+As of December 24, 2026, measured on Gorgon Halo:
 
 | Workload | Speed |
 | --- | --- |
-| Prefill, AR | 1,801.01 tokens/s |
-| Decode, one user, MTP | up to 116.93 tokens/s |
-| Decode, 8 concurrent users, MTP | 245.81 tokens/s in total |
+| Prefill, AR | 1,610 to 1,742 tokens/s |
+| Decode, one user, DFlash2, new text | 48 to 59 tokens/s |
+| Decode, one user, DFlash2, copied text | up to 176 tokens/s |
+| Decode, 8 concurrent users, DFlash2, new text | 182 tokens/s in total |
+
+In the same runs, with 2,048-token prompts and greedy decoding, MTP was 8%
+faster than DFlash2 on new text for one user and 3–7% faster for four to eight;
+DFlash2 was 2% faster for two. On copied text MTP was 5% faster for one user,
+and DFlash2 1–3% faster for two to eight.
 
 As of December 1, 2026, on eight chat prompts with thinking on, DFlash2
 decodes 5% faster than MTP for one greedy user, 11% faster with default

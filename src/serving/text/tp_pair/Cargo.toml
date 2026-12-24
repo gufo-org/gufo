@@ -9,3 +9,6 @@ license.workspace = true
 [dependencies]
 gufo-ffi = { path = "../../../platform/ffi" }
 gufo-tp-wire = { path = "../../../protocol/tp_wire" }
+
+[dev-dependencies]
+gufo-ffi = { path = "../../../platform/ffi", features = ["testing"] }

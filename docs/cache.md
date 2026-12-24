@@ -156,11 +156,10 @@ Each response reports how much was reused: `timings.cache_n` tokens came from
 the cache and `timings.prompt_n` were processed. In Prometheus,
 `llamacpp:prompt_tokens_cached_total` adds them up.
 
-Chat Completions responses also carry `usage.gufo`, and the request log the
-same fields:
+Chat Completions responses also carry `usage.gufo`:
 
 - `cache_hit`, and on a miss `cache_miss_reason`: `no_checkpoint`,
-  `prefix_changed`, `input_changed`, `no_compatible_boundary` or `disabled`;
+  `no_compatible_boundary` or `disabled`;
 - `cache_common_prefix_tokens`, the longest prefix any stored prompt shares,
   and `cache_checkpoint_tokens`, the deepest checkpoint that could be restored;
 - `cache_disk_hit` when the prefix came from disk, with `cache_restore_bytes`
@@ -177,8 +176,9 @@ Read them across turns:
   couldn't be resumed, after an edit in the middle of the history or an
   evicted checkpoint.
 
-With `--log-level debug`, each skipped checkpoint is logged with the reason it
-didn't match.
+The request log has `cache=memory`, `disk` or `miss` with `cached_tokens`, and on
+a miss `cache_miss_reason`, `common_prefix_tokens` and
+`nearest_checkpoint_tokens`.
 
 ## Watching the cache
 

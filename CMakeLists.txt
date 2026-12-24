@@ -517,11 +517,11 @@ add_library(gufo_diagnostics STATIC
   src/runtime/diagnostics/allocation_benchmark.cpp
   src/runtime/diagnostics/bandwidth.cpp
   src/runtime/hip/bandwidth.cpp
-  src/runtime/diagnostics/report.cpp
   src/cli/diagnose/diagnose.cpp
 )
 target_include_directories(gufo_diagnostics PUBLIC ${CMAKE_SOURCE_DIR})
-target_link_libraries(gufo_diagnostics PUBLIC gufo_platform gufo_json)
+target_link_libraries(gufo_diagnostics PUBLIC gufo_platform gufo_json
+  gufo_rust)
 # For the fingerprint's SHA-256 (src/platform/crypto/sha256.hpp).
 target_link_libraries(gufo_diagnostics PRIVATE gufo_core)
 # The compiler that built this binary, as diagnostics report it ("GCC 16.2.0").
@@ -691,17 +691,17 @@ endif()
 add_subdirectory(src/tooling/logit_compare)
 
 add_library(gufo_llm_cli STATIC
-  src/cli/bench/bench.cpp
-  src/cli/prompt/prompt.cpp
-  src/cli/runner_cli.cpp
+  src/cli/text/measure_run.cpp
+  src/cli/text/text_engine.cpp
   src/cli/provider_options.cpp)
-# runner_cli.cpp drives the server backend for runner-only providers.
+# text_engine.cpp loads the server backend for `prompt`, `chat` and `bench`.
 target_link_libraries(gufo_llm_cli PUBLIC gufo_core gufo_compare gufo_ext_runtime
   gufo_serving)
 # The C++ side of the Rust dispatcher's typed requests (include/gufo/cli.h):
 # the registry and provider option callbacks and the request conversions
 # that the gufo binary and the text command tests share.
-add_library(gufo_cli_host STATIC src/cli/cli_host.cpp)
+add_library(gufo_cli_host STATIC src/cli/cli_host.cpp
+  src/cli/text/text_model.cpp)
 target_link_libraries(gufo_cli_host PUBLIC gufo_llm_cli gufo_ext_runtime
   gufo_rust)
 
@@ -777,6 +777,7 @@ add_library(gufo_http STATIC
   src/serving/api/generation_host.cpp
   src/serving/api/text_runner_host.cpp
   src/serving/api/media_runner_host.cpp
+  src/serving/api/video_runner_host.cpp
   src/serving/api/model_service_host.cpp
   src/serving/embed/cpp/embed_service.cpp
   src/serving/embed/cpp/embedding_service.cpp
@@ -789,16 +790,17 @@ add_library(gufo_http STATIC
   src/serving/audio/cpp/speech_runner.cpp
   src/serving/audio/cpp/transcription_runner.cpp
   src/serving/audio/cpp/tts_service.cpp
-  src/serving/api/video_api.cpp
   src/serving/vision/video_jobs/cpp/video_jobs.cpp
-  src/serving/api/api_routes.cpp
-  src/serving/api/cache_events_api.cpp
-  src/serving/api/websocket_upgrade.cpp
-  src/protocol/websocket/cpp/websocket.cpp
+  src/serving/api/api_host.cpp
+  src/serving/api/api_server.cpp
+  src/serving/api/chat_decode_host.cpp
+  src/serving/api/model_facts_host.cpp
+  src/serving/launch/loading_responder.cpp
+  src/serving/api/cache_events_host.cpp
   src/serving/audio/cpp/asr_websocket.cpp
   src/serving/audio/cpp/voice_websocket.cpp
   src/serving/decision/cpp/decision_service.cpp
-  src/serving/audio/cpp/tts_websocket.cpp
+  src/serving/api/socket_models_host.cpp
   src/serving/text/chat_request.cpp
   src/serving/text/sampling_request.cpp
   src/serving/text/generation_parse/cpp/generation_parse.cpp
@@ -827,8 +829,9 @@ endif()
 target_link_libraries(gufo_serve_launch PUBLIC gufo_http gufo_serving
   gufo_diagnostics gufo_logging gufo_core)
 
+# `main` is in gufo_rust (src/platform/ffi/rust_bundle/src/program.rs).
 add_executable(gufo
-  src/cli/main.cpp
+  src/cli/program_host.cpp
   src/cli/dispatch/cpp/decision_shim.cpp
   src/cli/dispatch/cpp/diagnose_shim.cpp
   src/cli/dispatch/cpp/speak_shim.cpp
@@ -1267,6 +1270,7 @@ endfunction()
   endif()
 
   add_subdirectory(tests/cli/transcribe)
+  add_subdirectory(tests/cli/text)
 
   add_subdirectory(tests/runtime/constraint)
 
@@ -1336,7 +1340,6 @@ endfunction()
 
   add_subdirectory(tests/serving/audio)
 
-  add_subdirectory(tests/protocol/http)
 
   add_subdirectory(tests/serving/media)
 
@@ -1437,6 +1440,7 @@ endfunction()
   add_executable(audio_websocket_test tests/serving/audio/audio_websocket_test.cpp)
   target_link_libraries(audio_websocket_test PRIVATE gufo_http)
   target_compile_definitions(audio_websocket_test PRIVATE
+    GUFO_VOICE_PAGE="${PROJECT_SOURCE_DIR}/src/serving/audio/src/voice.html"
     GUFO_AUDIO_WEBSOCKET_GOLDEN="${PROJECT_SOURCE_DIR}/tests/serving/audio/audio_websocket_golden.jsonl")
   add_test(NAME audio_websocket_test COMMAND audio_websocket_test)
   set_tests_properties(audio_websocket_test PROPERTIES LABELS "cpu;server;audio" TIMEOUT 30)
@@ -1505,12 +1509,17 @@ endfunction()
       SKIP_RETURN_CODE 77)
   endif()
 
-  add_subdirectory(tests/cli/prompt)
+  gufo_add_test(prompt_cli_test
+    SOURCES ${PROJECT_SOURCE_DIR}/tests/cli/text/prompt_test.cpp
+      ${PROJECT_SOURCE_DIR}/tests/support/cli_command_line.cpp
+    LIBS gufo_llm_cli gufo_cli_host
+    LABELS cpu server cli)
+  gufo_target_extensions(prompt_cli_test EXTENSIONS ${gufo_selected_extensions})
 
   # The bench options test also checks Flash-Next's YaRN rule.
   if (TARGET gufo_qwen38_flash_next)
     add_executable(bench_cli_test
-      tests/cli/bench/bench_test.cpp
+      tests/cli/text/bench_test.cpp
       tests/support/cli_command_line.cpp
     )
     target_link_libraries(bench_cli_test PRIVATE gufo_llm_cli gufo_cli_host
@@ -1533,32 +1542,25 @@ endfunction()
       tests/cli/video/video_test.cpp
       src/cli/video/video.cpp
     )
-    target_link_libraries(video_cli_test PRIVATE gufo_core ${gufo_minimax_h3_test_libraries} gufo_ext_runtime)
+    target_link_libraries(video_cli_test PRIVATE gufo_cli_host gufo_core
+      ${gufo_minimax_h3_test_libraries} gufo_ext_runtime)
     gufo_target_extensions(video_cli_test EXTENSIONS ${gufo_selected_extensions})
     add_test(NAME video_cli_test COMMAND video_cli_test)
     set_tests_properties(video_cli_test PROPERTIES
       LABELS "cpu;server;cli;minimax-h3;quality")
 
-    add_executable(video_jobs_test
-      tests/serving/vision/video_jobs_test.cpp
-      src/serving/vision/video_jobs/cpp/video_jobs.cpp
-    )
-    target_link_libraries(video_jobs_test PRIVATE gufo_logging gufo_core
-      ${gufo_minimax_h3_test_libraries} gufo_cache gufo_ext_runtime)
-    add_test(NAME video_jobs_test COMMAND video_jobs_test)
-    set_tests_properties(video_jobs_test PROPERTIES
-      LABELS "cpu;server;video;minimax-h3;queue;cancellation;quality")
+    gufo_add_test(video_jobs_test
+      SOURCES tests/serving/vision/video_jobs_test.cpp
+      LIBS gufo_http ${gufo_minimax_h3_test_libraries}
+      LABELS cpu server video minimax-h3 queue cancellation quality
+      TIMEOUT 60)
 
     # Video job scenarios with expected transcripts.
-    add_executable(video_jobs_scenario_test
-      tests/serving/vision/video_jobs_scenario_test.cpp
-      src/serving/vision/video_jobs/cpp/video_jobs.cpp
-    )
-    target_link_libraries(video_jobs_scenario_test PRIVATE gufo_logging gufo_core
-      ${gufo_minimax_h3_test_libraries} gufo_cache gufo_ext_runtime)
-    add_test(NAME video_jobs_scenario_test COMMAND video_jobs_scenario_test)
-    set_tests_properties(video_jobs_scenario_test PROPERTIES
-      LABELS "cpu;server;video;minimax-h3;queue;cancellation;correctness")
+    gufo_add_test(video_jobs_scenario_test
+      SOURCES tests/serving/vision/video_jobs_scenario_test.cpp
+      LIBS gufo_http ${gufo_minimax_h3_test_libraries}
+      LABELS cpu server video minimax-h3 queue cancellation correctness
+      TIMEOUT 60)
 
     # Its video server needs the MiniMax H3 provider.
     gufo_add_test(http_replies_test
@@ -1569,29 +1571,13 @@ endfunction()
     target_compile_definitions(http_replies_test PRIVATE
       GUFO_HTTP_REPLIES="${PROJECT_SOURCE_DIR}/tests/serving/api/http_replies.golden")
 
-    add_executable(video_api_test
-      tests/serving/api/video_api_test.cpp
-      src/serving/api/video_api.cpp
-      src/serving/vision/video_jobs/cpp/video_jobs.cpp
-    )
-    target_link_libraries(video_api_test PRIVATE gufo_logging gufo_core
-      ${gufo_minimax_h3_test_libraries} gufo_cache gufo_ext_runtime)
-    add_test(NAME video_api_test COMMAND video_api_test)
-    set_tests_properties(video_api_test PROPERTIES
-      LABELS "cpu;server;api;video;minimax-h3;quality")
-
-    # The Rust video request decoder with expected outcomes; no sockets,
-    # device, model or job storage.
-    add_executable(video_request_test
-      tests/serving/api/video_request_test.cpp
-      src/serving/api/video_api.cpp
-      src/serving/vision/video_jobs/cpp/video_jobs.cpp
-    )
-    target_link_libraries(video_request_test PRIVATE gufo_logging gufo_core
-      ${gufo_minimax_h3_test_libraries} gufo_cache gufo_ext_runtime)
-    add_test(NAME video_request_test COMMAND video_request_test)
-    set_tests_properties(video_request_test PROPERTIES
-      LABELS "cpu;server;api;video;minimax-h3;correctness")
+    gufo_add_test(http_video_replies_test
+      SOURCES tests/serving/api/http_video_replies_test.cpp
+      LIBS gufo_http ${gufo_minimax_h3_test_libraries}
+      LABELS cpu server http video minimax-h3 correctness
+      TIMEOUT 60)
+    target_compile_definitions(http_video_replies_test PRIVATE
+      GUFO_HTTP_VIDEO_REPLIES="${PROJECT_SOURCE_DIR}/tests/serving/api/http_video_replies.golden")
   endif()
 
   add_subdirectory(tests/functional)
@@ -1645,6 +1631,7 @@ endfunction()
   add_subdirectory(tests/tooling/eval)
 
   add_subdirectory(tests/ext/extension_manager)
+  add_subdirectory(tests/ext/video_parameters)
 
   add_subdirectory(tests/families/qwen/bench)
 

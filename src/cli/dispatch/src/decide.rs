@@ -5,6 +5,7 @@ use std::ffi::c_void;
 use std::io::{BufRead, BufReader, Read};
 
 use crate::args::os_string;
+use crate::crt::{crt_text_input, general, normalize_line};
 use crate::dispatch::{Host, Registry, error, print, usage_error};
 use crate::parser::{Kind, Parser};
 use crate::provider::ProviderOptions;
@@ -44,91 +45,6 @@ fn validate_request(request: &Request) -> Result<(), ()> {
     Ok(())
 }
 
-fn crlf_to_lf(input: Vec<u8>) -> Vec<u8> {
-    let mut output = Vec::with_capacity(input.len());
-    let mut index = 0;
-    while index < input.len() {
-        if input[index] == b'\r' && input.get(index + 1) == Some(&b'\n') {
-            index += 1;
-        }
-        output.push(input[index]);
-        index += 1;
-    }
-    output
-}
-
-fn crt_text_input(input: Vec<u8>) -> Vec<u8> {
-    let end = input.iter().position(|&byte| byte == 0x1A).unwrap_or(input.len());
-    crlf_to_lf(input[..end].to_vec())
-}
-
-/// Strips `getline`'s newline and, in CRT text mode, handles CRLF and Ctrl-Z.
-/// The return value is false when Ctrl-Z ends the input after this line.
-fn normalize_line(line: &mut Vec<u8>, crt: bool) -> bool {
-    if crt && let Some(end) = line.iter().position(|&byte| byte == 0x1A) {
-        line.truncate(end);
-        return false;
-    }
-    if line.last() == Some(&b'\n') {
-        line.pop();
-        if crt && line.last() == Some(&b'\r') {
-            line.pop();
-        }
-    }
-    true
-}
-
-fn format_milliseconds(value: f64) -> String {
-    if value == 0.0 {
-        return "0".to_owned();
-    }
-    let scientific = format!("{:.5e}", value);
-    let (mantissa, exponent) = scientific.split_once('e').expect("scientific float");
-    let exponent: i32 = exponent.parse().expect("float exponent");
-    let negative = mantissa.starts_with('-');
-    let mantissa = mantissa.trim_start_matches('-');
-    let digits: String = mantissa.chars().filter(|c| c.is_ascii_digit()).collect();
-    let mut output = String::new();
-    if negative {
-        output.push('-');
-    }
-    if !(-4..6).contains(&exponent) {
-        output.push(digits.as_bytes()[0] as char);
-        let fraction = digits[1..].trim_end_matches('0');
-        if !fraction.is_empty() {
-            output.push('.');
-            output.push_str(fraction);
-        }
-        output.push('e');
-        output.push(if exponent < 0 { '-' } else { '+' });
-        output.push_str(&format!("{:02}", exponent.abs()));
-        return output;
-    }
-    let decimal = exponent + 1;
-    if decimal <= 0 {
-        output.push_str("0.");
-        output.push_str(&"0".repeat((-decimal) as usize));
-        output.push_str(&digits);
-    } else if decimal as usize >= digits.len() {
-        output.push_str(&digits);
-        output.push_str(&"0".repeat(decimal as usize - digits.len()));
-    } else {
-        let split = decimal as usize;
-        output.push_str(&digits[..split]);
-        output.push('.');
-        output.push_str(&digits[split..]);
-    }
-    if output.contains('.') {
-        while output.ends_with('0') {
-            output.pop();
-        }
-        if output.ends_with('.') {
-            output.pop();
-        }
-    }
-    output
-}
-
 fn report_error(error_value: &DecisionError) {
     error(&[&b"Error: "[..], &error_value.message, b"\n"]);
 }
@@ -139,7 +55,7 @@ fn run_body(
 ) -> Result<(), DecisionError> {
     let response = decide(body);
     if response.report_timing {
-        let timing = format_milliseconds(response.milliseconds);
+        let timing = general(response.milliseconds);
         error(&[&b"Decision: "[..], timing.as_bytes(), b" ms\n"]);
     }
     match response.result {
@@ -346,13 +262,13 @@ mod tests {
             (0.000001234567, "1.23457e-06"),
         ];
         for (value, expected) in cases {
-            assert_eq!(format_milliseconds(value), expected, "{value}");
+            assert_eq!(general(value), expected, "{value}");
         }
     }
 
     #[test]
     fn text_mode_normalizes_crlf_like_cpp_streams() {
-        assert_eq!(crlf_to_lf(b"one\r\ntwo\r\n".to_vec()), b"one\ntwo\n");
+        assert_eq!(crt_text_input(b"one\r\ntwo\r\n".to_vec()), b"one\ntwo\n");
         assert_eq!(crt_text_input(b"one\r\ntwo\x1aignored".to_vec()), b"one\ntwo");
     }
 

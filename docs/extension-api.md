@@ -8,14 +8,14 @@ type.
 ## Versions
 
 The API has its own version, `0.MINOR.REVISION`, separate from Gufo's. As of
-November 2026 it is in the 0.2 series; `gufo diagnose --section extensions`
+December 2026 it is in the 0.3 series; `gufo diagnose --section extensions`
 prints the exact version.
 
-- A **revision** only adds things. An extension built for 0.2.10 builds against
-  any later 0.2 revision.
+- A **revision** only adds things. An extension built for 0.3.10 builds against
+  any later 0.3 revision.
 - A **minor** bump may break extensions. The minor in your `api_version` must
-  equal the host's, so `">= 0.1.12"` doesn't build against 0.2. An optional
-  exclusive bound in that series, `">= 0.1.12, < 0.1.20"`, refuses later hosts.
+  equal the host's, so `">= 0.2.12"` doesn't build against 0.3. An optional
+  exclusive bound in that series, `">= 0.3.12, < 0.3.20"`, refuses later hosts.
 - Headers under `include/gufo/ext/experimental/` and `families/`, and what only
   they include, carry no promise and change without a record; check them when
   you update. Family headers reach no model and models no other model; a model
@@ -111,7 +111,7 @@ Choose the groups from the time of a full pass:
 
 To split, before such a pass Gufo calls `SetPrefillYield(groups, yield)` on the
 prompt's state. `groups` comes from the measured time of the pass, capped at
-`max_layer_groups` and at one group per 512 tokens.
+`max_layer_groups` and, above 512 tokens, at one group per 512 tokens.
 
 - Split the pass into about that many groups of similar **duration**, not layer
   count, with a boundary right after any wait such as an input read. Between
@@ -246,5 +246,5 @@ To compile your own designs, the dev shell has the IRON toolchain
 checks the device.
 
 The header has no XRT types, so your extension builds without XRT headers;
-Gufo links XRT itself. On a machine without an NPU, `Device::Open` throws
+Gufo loads XRT itself. On a machine without an NPU, `Device::Open` throws
 `npu::Error`. Call `ProbeDevices()` before you register an NPU path.

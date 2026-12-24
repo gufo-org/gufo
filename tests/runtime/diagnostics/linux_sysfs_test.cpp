@@ -8,8 +8,8 @@
 #include <string>
 #include <string_view>
 
+#include "gufo/cli.h"
 #include "src/cli/diagnose/diagnose.h"
-#include "src/cli/extension_diagnostics.hpp"
 #include "src/platform/os/os_info.hpp"
 #include "src/runtime/diagnostics/system_inventory.hpp"
 
@@ -28,12 +28,6 @@ void Write(const std::filesystem::path& path, std::string_view content) {
 }
 
 }  // namespace
-
-// diagnose.cpp's `gufo diagnose` output lists the extensions; this test only
-// runs its checks (CollectDiagnostics), so it does not link the extensions.
-std::string gufo::cli::ExtensionDiagnostics(bool) {
-  return {};
-}
 
 int main() {
   const auto root =
@@ -94,43 +88,42 @@ int main() {
 
   // gufo diagnose on #2105's machine: 30 GiB of RAM left beside the reserve,
   // and the amdgpu default GTT of half of it.
-  const auto gtt_check = [&] {
-    const auto report = gufo::cli::CollectDiagnostics(sysfs, "gpu");
-    for (const auto& check : report.Checks())
-      if (check.name == "gtt")
-        return check;
-    return gufo::diagnostics::DiagnosticCheck{};
+  const auto gtt_facts = [&] {
+    GufoCliGtt facts{};
+    gufo::cli::CollectMachine(
+        sysfs, "gpu", false, &facts,
+        [](void* context, const GufoCliMachine* machine) {
+          Expect(machine->gtt != nullptr, "the GPU section reports GTT");
+          Expect(machine->npu == nullptr && machine->rdma == nullptr,
+                 "it leaves the NPU and RDMA out");
+          *static_cast<GufoCliGtt*>(context) = *machine->gtt;
+        });
+    return facts;
   };
   Write(root / "proc" / "meminfo",
         "MemTotal:       31457280 kB\nMemAvailable:   30408704 kB\n");
   Write(card / "mem_info_gtt_total", "16106127360\n");
-  auto check = gtt_check();
-  Expect(check.name == "gtt" &&
-             check.status == gufo::diagnostics::DiagnosticStatus::kWarn,
-         "a 96 GiB reserve warns");
-  Expect(check.message.find("BIOS reserves 96.0 GiB") != std::string::npos &&
-             check.message.find("30.0 GiB of RAM") != std::string::npos &&
-             check.message.find("gttsize=") == std::string::npos,
-         "it names the reserve, not a gttsize from the reduced RAM: " +
-             check.message);
-  Expect(check.details["vramBytes"] == "103079215104", "vramBytes detail");
-  // At the 512 MiB minimum the GTT advice comes back.
+  auto facts = gtt_facts();
+  Expect(facts.bios_reserve && facts.vram_bytes == 103079215104ull,
+         "a 96 GiB BIOS reserve is found");
+  Expect(facts.total_bytes == 16106127360ull && facts.used_bytes == 19386368ull,
+         "the GTT counters are reported");
+  // At the 512 MiB minimum only the GTT advice is left.
   Write(card / "mem_info_vram_total", "536870912\n");
-  check = gtt_check();
-  Expect(check.status == gufo::diagnostics::DiagnosticStatus::kWarn &&
-             check.message.find("amdgpu.gttsize=26624 ") != std::string::npos,
-         "the minimum reserve gets the GTT advice: " + check.message);
+  facts = gtt_facts();
+  Expect(!facts.bios_reserve && facts.below_recommended &&
+             facts.recommended_bytes == 26624ull << 20,
+         "the minimum reserve gets the GTT advice");
   // A discrete card's VRAM is not a reserve: its GTT advice is unchanged.
   const auto simpledrm = sys / "class" / "drm" / "card0";
   std::filesystem::remove_all(simpledrm);
   Write(card / "uevent",
         "DRIVER=amdgpu\nPCI_ID=1002:744c\nPCI_SLOT_NAME=0000:c5:00.0\n");
   Write(card / "mem_info_vram_total", "25753026560\n");
-  check = gtt_check();
-  Expect(check.name == "gtt" &&
-             check.message.find("BIOS") == std::string::npos &&
-             check.message.find("amdgpu.gttsize=26624 ") != std::string::npos,
-         "a discrete GPU keeps the GTT advice: " + check.message);
+  facts = gtt_facts();
+  Expect(!facts.bios_reserve && facts.below_recommended &&
+             facts.recommended_bytes == 26624ull << 20,
+         "a discrete GPU keeps the GTT advice");
   Write(simpledrm / "device" / "uevent", "DRIVER=simpledrm\n");
   Write(card / "uevent",
         "DRIVER=amdgpu\nPCI_ID=1002:1586\nPCI_SLOT_NAME=0000:c5:00.0\n");
@@ -229,6 +222,22 @@ int main() {
     Expect(inventory.ToHuman().find("Memory Limit        : 92 GiB (cgroup)") !=
                std::string::npos,
            "the human report names the limit");
+    std::uint64_t limit = 0;
+    gufo::cli::CollectMachine(container, "platform", false, &limit,
+                              [](void* context, const GufoCliMachine* machine) {
+                                *static_cast<std::uint64_t*>(context) =
+                                    machine->cgroup_limit_bytes;
+                              });
+    Expect(limit == 92 * kGiB, "gufo diagnose gets the limit");
+    // This machine's NPU, if any: it opens, or there is a reason why not.
+    gufo::cli::CollectMachine(
+        container, "npu", false, nullptr,
+        [](void*, const GufoCliMachine* machine) {
+          Expect(machine->npu != nullptr, "the NPU section reports the NPU");
+          const auto& npu = *machine->npu;
+          Expect(npu.opens == (npu.device_count != 0 && npu.error.len == 0),
+                 "an NPU that does not open is reported so");
+        });
     Write(cgroup / "memory.max", "max\n");
     Expect(!container.QueryCgroupMemoryLimit(),
            "unlimited cgroups report no limit");

@@ -8,10 +8,12 @@
 #include <string>
 #include <string_view>
 
+#include "gufo/cli.h"
+#include "src/cli/diagnose/diagnose.h"
 #include "src/formats/json/cpp/json.hpp"
 #include "src/runtime/diagnostics/artifact_validator.hpp"
 #include "src/runtime/diagnostics/fingerprint.hpp"
-#include "src/runtime/diagnostics/report.hpp"
+#include "src/runtime/diagnostics/linux_sysfs.hpp"
 #include "src/runtime/diagnostics/system_inventory.hpp"
 
 namespace {
@@ -208,11 +210,15 @@ void TestBuildProvenance() {
   Expect(gufo::diagnostics::BuildRevision() == revision, "build revision");
   Expect(gufo::diagnostics::BuildCompiler() == compiler, "build compiler");
 
-  const gufo::diagnostics::DiagnosticReport report;
-  Expect(report.EngineRevision() == revision, "diagnose engine revision");
-  Expect(report.ToJson().find("\"engineRevision\": \"" + revision + "\"") !=
-             std::string::npos,
-         "diagnose JSON engine revision");
+  std::string reported;
+  gufo::cli::CollectMachine(
+      gufo::diagnostics::LinuxSysfs(), "platform", true, &reported,
+      [](void* context, const GufoCliMachine* machine) {
+        const auto& text = machine->engine_revision;
+        static_cast<std::string*>(context)->assign(
+            reinterpret_cast<const char*>(text.data), text.len);
+      });
+  Expect(reported == revision, "diagnose engine revision");
   Expect(gufo::diagnostics::BandwidthReport{}.engine_revision == revision,
          "bandwidth engine revision");
 

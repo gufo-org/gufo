@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "name": "transcribe_fixture",
+  "version": "0.1.0",
+  "api_version": ">= 0.3.0",
+  "entry": "transcribe_fixture_register",
+  "registration_target": "transcribe_fixture_registration",
+  "depends": [],
+  "platforms": [
+    "linux",
+    "windows"
+  ],
+  "providers": [
+    {
+      "id": "transcribe-fixture",
+      "capability": "speech_recognition",
+      "keys": [
+        "safetensors:transcribe_fixture"
+      ],
+      "model_ids": [
+        "transcribe-fixture"
+      ],
+      "target": "transcribe_fixture_provider",
+      "entry": "transcribe_fixture_provider_register"
+    }
+  ],
+  "options": [
+    {
+      "name": "--fixture",
+      "type": "boolean",
+      "commands": [
+        "transcribe"
+      ],
+      "providers": [
+        "transcribe-fixture"
+      ],
+      "help": "An option of the test model"
+    }
+  ],
+  "targets": {
+    "transcribe_fixture_registration": {
+      "requires": []
+    },
+    "transcribe_fixture_provider": {
+      "requires": []
+    }
+  }
+}

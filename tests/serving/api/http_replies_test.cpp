@@ -1251,8 +1251,8 @@ void ServiceReplies(const fs::path& base) {
         R"({"model":"minimax-h3-dev","prompt":"x","size":"256x256","seconds":"1",)"
         R"("gufo":{"seed":7,"frames":22,"output_format":"ppm","selected_frame":4}})");
     for (int tries = 0; tries < 500; ++tries) {
-      const auto found = service->Get(id);
-      if (found.job && found.job->status == server::VideoJobStatus::kCompleted)
+      const auto counts = service->counts();
+      if (counts.queued + counts.running == 0)
         break;
       if (tries == 499)
         throw std::runtime_error(
@@ -2223,27 +2223,42 @@ void Transport() {
   ask("101 headers", get + many + "h: v\r\n\r\n");
   ask("102 headers", get + many + "h: v\r\ni: v\r\n\r\n");
 
-  const std::string echo = "POST /echo HTTP/1.1\r\n";
-  const std::string chunked = echo + "Transfer-Encoding: chunked\r\n";
-  ask("a body", echo + "Content-Length: 5\r\n\r\nhello");
-  ask("no length", echo + "\r\n");
-  ask("a body at the limit",
-      echo + "Content-Length: 64\r\n\r\n" + std::string(64, 'x'));
-  ask("a length past the limit", echo + "Content-Length: 65\r\n\r\n");
+  // The model gets the body's text, which the transcript shows below a reply.
+  running.backend->token_ids = {1, 2};
+  const auto body = [&](std::string_view name, const std::string& request,
+                        bool half_close = false) {
+    running.backend->tokenized_text = "none";
+    ask(name, request, half_close);
+    transcript << "\ntext: " << running.backend->tokenized_text << '\n';
+  };
+  const auto content = [](std::size_t size) {
+    return R"({"content":")" + std::string(size - 14, 'x') + "\"}";
+  };
+  const std::string post = "POST /tokenize HTTP/1.1\r\n";
+  const std::string chunked = post + "Transfer-Encoding: chunked\r\n";
+  body("a body", post + "Content-Length: 19\r\n\r\n" + content(19));
+  body("no length", post + "\r\n");
+  body("a body at the limit",
+       post + "Content-Length: 64\r\n\r\n" + content(64));
+  body("a length past the limit", post + "Content-Length: 65\r\n\r\n");
   ask("a length past the limit on a missing route",
       "POST /missing HTTP/1.1\r\nContent-Length: 65\r\n\r\n");
-  ask("a length that is no number", echo + "Content-Length: x\r\n\r\n");
-  ask("two lengths", echo + "Content-Length: 1\r\nContent-Length: 2\r\n\r\nab");
+  body("a length that is no number", post + "Content-Length: x\r\n\r\n");
+  body("two lengths",
+       post + "Content-Length: 1\r\nContent-Length: 2\r\n\r\nab");
   // Only a client that stops sending ends this request.
-  ask("a cut body", echo + "Content-Length: 5\r\n\r\nhe", true);
-  ask("chunks", chunked + "\r\n2\r\nhe\r\n3;x=y\r\nllo\r\n0\r\n\r\n");
-  ask("chunks past the limit",
-      chunked + "\r\n41\r\n" + std::string(65, 'x') + "\r\n0\r\n\r\n");
-  ask("a malformed chunk", chunked + "\r\nzz\r\n");
-  ask("chunks beside a length", chunked + "Content-Length: 2\r\n\r\n0\r\n\r\n");
-  ask("another coding", echo + "Transfer-Encoding: gzip, chunked\r\n\r\n");
-  ask("a compressed body",
-      echo + "Content-Encoding: gzip\r\nContent-Length: 2\r\n\r\nxy");
+  body("a cut body", post + "Content-Length: 19\r\n\r\n{\"con", true);
+  body("chunks", chunked +
+                     "\r\n9\r\n{\"content\r\na;x=y\r\n\":\"hello\"}"
+                     "\r\n0\r\n\r\n");
+  body("chunks past the limit",
+       chunked + "\r\n41\r\n" + content(65) + "\r\n0\r\n\r\n");
+  body("a malformed chunk", chunked + "\r\nzz\r\n");
+  body("chunks beside a length",
+       chunked + "Content-Length: 2\r\n\r\n0\r\n\r\n");
+  body("another coding", post + "Transfer-Encoding: gzip, chunked\r\n\r\n");
+  body("a compressed body",
+       post + "Content-Encoding: gzip\r\nContent-Length: 2\r\n\r\nxy");
   ask("GET with a body", get + "Content-Length: 2\r\n\r\nxy");
   ask("preflight",
       "OPTIONS /v1/chat/completions HTTP/1.1\r\nOrigin: http://a\r\n"
@@ -2252,15 +2267,6 @@ void Transport() {
   ask("preflight with a bad header name",
       "OPTIONS /missing HTTP/1.1\r\n"
       "Access-Control-Request-Headers: x a\r\n\r\n");
-  ask("a stream", "POST /stream HTTP/1.1\r\nContent-Length: 0\r\n\r\n");
-  ask("a stream to HTTP/1.0",
-      "POST /stream HTTP/1.0\r\nContent-Length: 0\r\n\r\n");
-  ask("a stream that fails",
-      "POST /stream HTTP/1.1\r\nContent-Length: 1\r\n\r\nx");
-  ask("a stream that throws",
-      "POST /stream-error HTTP/1.1\r\nContent-Length: 0\r\n\r\n");
-  ask("an event stream that throws",
-      "POST /sse-finish HTTP/1.1\r\nContent-Length: 1\r\n\r\nx");
 }
 
 void Connections() {
@@ -2285,11 +2291,12 @@ void Connections() {
     server::HttpServerOptions options;
     options.max_connections = 1;
     RunningServer running(options);
+    running.backend->hold_stream = true;
     const net::Socket held = running.Connect();
-    SendAll(held, "POST /sse-held HTTP/1.1\r\nContent-Length: 0\r\n\r\n");
+    SendAll(held, StreamRequest());
     std::string head;
     std::array<char, 4096> buffer{};
-    while (head.find("data: first") == std::string::npos) {
+    while (head.find(kFirstPiece) == std::string::npos) {
       const auto count = net::Receive(held, buffer.data(), buffer.size());
       if (count <= 0)
         throw std::runtime_error("the held stream did not start");
@@ -2300,7 +2307,7 @@ void Connections() {
                  << Visible(
                         Stable(Exchange(running.server.port(),
                                         "GET " + path + " HTTP/1.1\r\n\r\n")));
-    running.held_stream.release();
+    running.backend->held_stream.release();
     while (net::Receive(held, buffer.data(), buffer.size()) > 0) {
     }
     net::CloseSocket(held);
@@ -2323,7 +2330,8 @@ void LogsAndTrace(const fs::path& base) {
     (void)served.Raw("OPTIONS /v1/models HTTP/1.1\r\n\r\n");
     (void)served.Raw("GET /missing HTTP/1.1\r\n\r\n");
     (void)served.Raw("DELETE /missing HTTP/1.1\r\n\r\n");
-    (void)served.Raw("POST /echo HTTP/1.1\r\nContent-Length: 99999\r\n\r\n");
+    (void)served.Raw(
+        "POST /tokenize HTTP/1.1\r\nContent-Length: 99999\r\n\r\n");
     post("/tokenize", R"({"content":"hi"})");
     post("/completion", R"({"prompt":"hi"})");
     post("/completion", R"({"prompt":1})");
