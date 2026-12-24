@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::ffi::c_void;
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use gufo_extension_manager::DRAFT_OPTIONS;
 
@@ -187,8 +188,42 @@ fn stream_text(text: &[u8], windows_console: bool) -> Cow<'_, [u8]> {
     }
 }
 
+/// The start of a character whose rest standard output still waits for; empty
+/// except on a Windows console.
+static HELD: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+fn held() -> MutexGuard<'static, Vec<u8>> {
+    HELD.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `held` and `text`, without a character at the end that is not complete:
+/// `held` keeps it for the next piece. A model streams a character of several
+/// tokens in pieces.
+fn whole_characters(held: &mut Vec<u8>, text: &[u8]) -> Vec<u8> {
+    let mut whole = std::mem::take(held);
+    whole.extend_from_slice(text);
+    let end = whole.utf8_chunks().last().map_or(&b""[..], |chunk| chunk.invalid());
+    // No error length: more bytes could complete the character.
+    if std::str::from_utf8(end).is_err_and(|error| error.error_len().is_none()) {
+        let start = whole.len() - end.len();
+        *held = whole.split_off(start);
+    }
+    whole
+}
+
+/// Prints what `print` still holds: no other piece follows.
+pub(crate) fn finish_output() {
+    let rest = std::mem::take(&mut *held());
+    if !rest.is_empty() {
+        let mut out = io::stdout().lock();
+        let _ = out.write_all(&stream_text(&rest, true));
+        let _ = out.flush();
+    }
+}
+
 /// Writes `parts` to standard error, as `std::cerr` did.
 pub(crate) fn error(parts: &[&[u8]]) {
+    finish_output();
     let mut err = io::stderr().lock();
     let console = cfg!(windows) && err.is_terminal();
     for part in parts {
@@ -205,8 +240,12 @@ pub(crate) fn usage_error(message: &[u8]) -> bool {
 /// Writes `text` to standard output and flushes it.
 pub(crate) fn print(text: &[u8]) {
     let mut out = io::stdout().lock();
-    let text = stream_text(text, cfg!(windows) && out.is_terminal());
-    let _ = out.write_all(&text);
+    if cfg!(windows) && out.is_terminal() {
+        let whole = whole_characters(&mut held(), text);
+        let _ = out.write_all(&stream_text(&whole, true));
+    } else {
+        let _ = out.write_all(text);
+    }
     let _ = out.flush();
 }
 
@@ -643,6 +682,28 @@ mod tests {
         assert_eq!(*stream_text(text, false), *text);
         assert_eq!(*stream_text(text, true), *"Error: C:\\M\u{fffd}ller: missing\n".as_bytes());
         assert_eq!(*stream_text("caffè".as_bytes(), true), *"caffè".as_bytes());
+    }
+
+    #[test]
+    fn a_character_in_pieces_is_printed_whole() {
+        let owl = "\u{1f989}".as_bytes();
+        for (pieces, printed, rest) in [
+            (&[&owl[..1], &owl[1..3], &owl[3..]][..], &["", "", "\u{1f989}"][..], &b""[..]),
+            (&[b"caf\xc3", b"\xa9 au"], &["caf", "\u{e9} au"], b""),
+            // Other bytes follow the start of a character, or none.
+            (&[b"a\xf0\x9f", b"\n"], &["a", "\u{fffd}\n"], b""),
+            (&[b"a", b"b\xf0\x9f"], &["a", "b"], b"\xf0\x9f"),
+            // Not UTF-8: no piece completes it.
+            (&[b"M\xfc", b"ller\xff"], &["M\u{fffd}", "ller\u{fffd}"], b""),
+            (&[b"\xff\xc3", b"", b"\xa9"], &["\u{fffd}", "", "\u{e9}"], b""),
+        ] {
+            let mut held = Vec::new();
+            for (piece, expected) in pieces.iter().zip(printed) {
+                let whole = whole_characters(&mut held, piece);
+                assert_eq!(*stream_text(&whole, true), *expected.as_bytes());
+            }
+            assert_eq!(held, rest);
+        }
     }
 
     #[test]

@@ -874,6 +874,7 @@ unsafe fn run(args: &[&[u8]], host: *const GufoCliHost) -> Option<i32> {
         eval_installed_data: bytes(host.eval_installed_data)?,
     };
     let code = dispatch(args, &checked);
+    crate::dispatch::finish_output();
     flush();
     Some(code)
 }
