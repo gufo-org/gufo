@@ -628,7 +628,7 @@
             # benchmarks_test reads every model's results under docs/, which
             # this source leaves out so that doc edits do not rebuild the tests;
             # checks.benchmarks runs it on those files.
-            ctest --output-on-failure --parallel "$test_jobs" --timeout ${if sanitizer then "900" else "120"} \
+            ctest --output-on-failure --parallel "$test_jobs" --timeout ${if sanitizer then "1800" else "120"} \
               --label-exclude h3-qualification --exclude-regex '^(serving_bench_test|benchmarks_test)$'
 
             # Build the real CPU lock-mode executable, using the same source

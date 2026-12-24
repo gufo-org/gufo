@@ -130,7 +130,11 @@ void operator delete[](void* pointer, std::size_t) noexcept {
 // peak; the generous time limit only guards against a hang.
 TEST_CASE("TestRecursiveCombinatorsCompileQuickly") {
   using Format = Dialect;
+#ifdef __SANITIZE_ADDRESS__
+  constexpr auto kHang = std::chrono::seconds(120);  // Several times slower.
+#else
   constexpr auto kHang = std::chrono::seconds(30);
+#endif
   const auto bounded = [&](const gufo::json::Value& schema) {
     const auto start = std::chrono::steady_clock::now();
     const auto base = heap_bytes.load();
