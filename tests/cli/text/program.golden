@@ -2326,6 +2326,17 @@ exit 0
 	Because
 --- stderr
 Model loaded in <time> s
+=== prompt -m run.gguf think split
+exit 0
+--- stdout
+# load run.gguf with run context=0 vision=""
+# draft backend=0 off=0 model="" tokens=1..7 policy=""
+# chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
+#   role 2 "think split" reasoning ""
+<think>why </think>
+Because <
+--- stderr
+Model loaded in <time> s
 === prompt -m run.gguf think twice
 exit 0
 --- stdout
@@ -2465,6 +2476,20 @@ Model loaded in <time> s
 
 [3 prompt tokens, 5 generated; prefill 240 tok/s, decode 13333.3 tok/s]
 [Speculative]: cycles=3 drafted=21 accepted=8 lookup_proposed=5 lookup_accepted=4
+=== prompt -m run.gguf -v think split
+exit 0
+--- stdout
+# load run.gguf with run context=0 vision=""
+# draft backend=0 off=0 model="" tokens=1..7 policy=""
+# chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
+#   role 2 "think split" reasoning ""
+<think>why </think>
+Because <
+--- stderr
+Model loaded in <time> s
+
+[4 prompt tokens, 9 generated; prefill 320 tok/s, decode 26666.7 tok/s]
+[Speculative]: cycles=3 drafted=21 accepted=8 lookup_proposed=5 lookup_accepted=4
 === prompt -m run.gguf -v think twice
 exit 0
 --- stdout
@@ -2599,6 +2624,25 @@ You said large.
 Model loaded in <time> s
 
 [123456789 prompt tokens, 3 generated; prefill 1.76367e+10 tok/s, decode 2.85714e-07 tok/s]
+=== prompt -m run.gguf interrupt
+exit -2
+--- stdout
+# load run.gguf with run context=0 vision=""
+# draft backend=0 off=0 model="" tokens=1..7 policy=""
+# chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
+#   role 2 "interrupt" reasoning ""
+half an answer<no newline>
+--- stderr
+Model loaded in <time> s
+=== prompt -m run.gguf --raw interrupt
+exit -2
+--- stdout
+# load run.gguf with run context=0 vision=""
+# draft backend=0 off=0 model="" tokens=1..7 policy=""
+# complete "interrupt" max_tokens=128 client=anonymous cache=11
+half an answer<no newline>
+--- stderr
+Model loaded in <time> s
 === prompt -m run-folder hello -v
 exit 0
 --- stdout
@@ -2779,7 +2823,7 @@ You said café \xff.
 > <no newline>
 --- stderr
 Model loaded in <time> s
-=== chat -m run.gguf -v < b'think\nthink twice\nonly think\nunfinished\nunopened\nlate\nother\nplain\nnothing\nbytes\nlarge\nbye'
+=== chat -m run.gguf -v < b'think\nthink split\nthink twice\nonly think\nunfinished\nunopened\nlate\nother\nplain\nnothing\nbytes\nlarge\nbye'
 exit 0
 --- stdout
 # load run.gguf with run context=0 vision=""
@@ -2793,12 +2837,23 @@ exit 0
 > # streamed chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
 #   role 2 "think" reasoning ""
 #   role 3 "Because" reasoning "why so"
+#   role 2 "think split" reasoning ""
+<think>why </think>
+Because <
+
+> # streamed chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
+#   role 2 "think" reasoning ""
+#   role 3 "Because" reasoning "why so"
+#   role 2 "think split" reasoning ""
+#   role 3 "Because <" reasoning "why "
 #   role 2 "think twice" reasoning ""
 <think>a</think>b<think>c</think>d<think>
 
 > # streamed chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
 #   role 2 "think" reasoning ""
 #   role 3 "Because" reasoning "why so"
+#   role 2 "think split" reasoning ""
+#   role 3 "Because <" reasoning "why "
 #   role 2 "think twice" reasoning ""
 #   role 3 "d<think>" reasoning "a</think>b<think>c"
 #   role 2 "only think" reasoning ""
@@ -2808,6 +2863,8 @@ exit 0
 > # streamed chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
 #   role 2 "think" reasoning ""
 #   role 3 "Because" reasoning "why so"
+#   role 2 "think split" reasoning ""
+#   role 3 "Because <" reasoning "why "
 #   role 2 "think twice" reasoning ""
 #   role 3 "d<think>" reasoning "a</think>b<think>c"
 #   role 2 "only think" reasoning ""
@@ -2818,6 +2875,8 @@ exit 0
 > # streamed chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
 #   role 2 "think" reasoning ""
 #   role 3 "Because" reasoning "why so"
+#   role 2 "think split" reasoning ""
+#   role 3 "Because <" reasoning "why "
 #   role 2 "think twice" reasoning ""
 #   role 3 "d<think>" reasoning "a</think>b<think>c"
 #   role 2 "only think" reasoning ""
@@ -2830,6 +2889,8 @@ why</think>So.
 > # streamed chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
 #   role 2 "think" reasoning ""
 #   role 3 "Because" reasoning "why so"
+#   role 2 "think split" reasoning ""
+#   role 3 "Because <" reasoning "why "
 #   role 2 "think twice" reasoning ""
 #   role 3 "d<think>" reasoning "a</think>b<think>c"
 #   role 2 "only think" reasoning ""
@@ -2844,6 +2905,8 @@ x</think>y<think>z
 > # streamed chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
 #   role 2 "think" reasoning ""
 #   role 3 "Because" reasoning "why so"
+#   role 2 "think split" reasoning ""
+#   role 3 "Because <" reasoning "why "
 #   role 2 "think twice" reasoning ""
 #   role 3 "d<think>" reasoning "a</think>b<think>c"
 #   role 2 "only think" reasoning ""
@@ -2860,6 +2923,8 @@ x</think>y<think>z
 > # streamed chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
 #   role 2 "think" reasoning ""
 #   role 3 "Because" reasoning "why so"
+#   role 2 "think split" reasoning ""
+#   role 3 "Because <" reasoning "why "
 #   role 2 "think twice" reasoning ""
 #   role 3 "d<think>" reasoning "a</think>b<think>c"
 #   role 2 "only think" reasoning ""
@@ -2878,6 +2943,8 @@ x</think>y<think>z
 > # streamed chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
 #   role 2 "think" reasoning ""
 #   role 3 "Because" reasoning "why so"
+#   role 2 "think split" reasoning ""
+#   role 3 "Because <" reasoning "why "
 #   role 2 "think twice" reasoning ""
 #   role 3 "d<think>" reasoning "a</think>b<think>c"
 #   role 2 "only think" reasoning ""
@@ -2898,6 +2965,8 @@ x</think>y<think>z
 > # streamed chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
 #   role 2 "think" reasoning ""
 #   role 3 "Because" reasoning "why so"
+#   role 2 "think split" reasoning ""
+#   role 3 "Because <" reasoning "why "
 #   role 2 "think twice" reasoning ""
 #   role 3 "d<think>" reasoning "a</think>b<think>c"
 #   role 2 "only think" reasoning ""
@@ -2920,6 +2989,8 @@ café \xff\x00.
 > # streamed chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
 #   role 2 "think" reasoning ""
 #   role 3 "Because" reasoning "why so"
+#   role 2 "think split" reasoning ""
+#   role 3 "Because <" reasoning "why "
 #   role 2 "think twice" reasoning ""
 #   role 3 "d<think>" reasoning "a</think>b<think>c"
 #   role 2 "only think" reasoning ""
@@ -2944,6 +3015,8 @@ You said large.
 > # streamed chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
 #   role 2 "think" reasoning ""
 #   role 3 "Because" reasoning "why so"
+#   role 2 "think split" reasoning ""
+#   role 3 "Because <" reasoning "why "
 #   role 2 "think twice" reasoning ""
 #   role 3 "d<think>" reasoning "a</think>b<think>c"
 #   role 2 "only think" reasoning ""
@@ -2974,6 +3047,9 @@ Model loaded in <time> s
 [3 prompt tokens, 5 generated; prefill 240 tok/s, decode 13333.3 tok/s]
 [Speculative]: cycles=3 drafted=21 accepted=8 lookup_proposed=5 lookup_accepted=4
 
+[4 prompt tokens, 9 generated; prefill 320 tok/s, decode 26666.7 tok/s]
+[Speculative]: cycles=3 drafted=21 accepted=8 lookup_proposed=5 lookup_accepted=4
+
 [4 prompt tokens, 3 generated; prefill 320 tok/s, decode 6666.67 tok/s]
 [Speculative]: cycles=3 drafted=21 accepted=8 lookup_proposed=5 lookup_accepted=4
 
@@ -2996,6 +3072,62 @@ Model loaded in <time> s
 [123456789 prompt tokens, 3 generated; prefill 1.76367e+10 tok/s, decode 2.85714e-07 tok/s]
 
 [2 prompt tokens, 3 generated; prefill 160 tok/s, decode 6666.67 tok/s]
+=== chat -m run.gguf < b'think split\nhello\n'
+exit 0
+--- stdout
+# load run.gguf with run context=0 vision=""
+# draft backend=0 off=0 model="" tokens=1..7 policy=""
+
+> # streamed chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
+#   role 2 "think split" reasoning ""
+<think>why </think>
+Because <
+
+> # streamed chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
+#   role 2 "think split" reasoning ""
+#   role 3 "Because <" reasoning "why "
+#   role 2 "hello" reasoning ""
+You said hello.
+
+> <no newline>
+--- stderr
+Model loaded in <time> s
+=== chat -m run.gguf < b'bytes\nhello\n'
+exit 0
+--- stdout
+# load run.gguf with run context=0 vision=""
+# draft backend=0 off=0 model="" tokens=1..7 policy=""
+
+> # streamed chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
+#   role 2 "bytes" reasoning ""
+café \xff\x00.
+
+> # streamed chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
+#   role 2 "bytes" reasoning ""
+#   role 3 "café \xff\x00." reasoning ""
+#   role 2 "hello" reasoning ""
+You said hello.
+
+> <no newline>
+--- stderr
+Model loaded in <time> s
+=== chat -m run.gguf < b'hello\ninterrupt\nhello\n'
+exit -2
+--- stdout
+# load run.gguf with run context=0 vision=""
+# draft backend=0 off=0 model="" tokens=1..7 policy=""
+
+> # streamed chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
+#   role 2 "hello" reasoning ""
+You said hello.
+
+> # streamed chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
+#   role 2 "hello" reasoning ""
+#   role 3 "You said hello." reasoning ""
+#   role 2 "interrupt" reasoning ""
+half an answer<no newline>
+--- stderr
+Model loaded in <time> s
 === chat -m run.gguf < b'think\nfail\nhello\n'
 exit 1
 --- stdout
@@ -4083,6 +4215,21 @@ exit 0
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 | toy | pp5 | 10000 |
 | toy | tg4 | 300 |
+--- stderr
+Model loaded in <time> s
+=== bench -m run.gguf -p 2 -n 1,99
+exit -2
+--- stdout
+# load run.gguf with run context=0 vision=""
+# draft backend=0 off=0 model="" tokens=1..7 policy=""
+| model | test | t/s |
+|---|---|---|
+# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy | pp2 | 3333.33 |
+| toy | tg1 | 0 |
+# run " the" max_tokens=99 stream=0 ignore_eos=1 client=bench progress=0 cache=00
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 --- stderr
 Model loaded in <time> s
 === bench -m run.gguf -p 5 --validate-prefill 8 -n 0

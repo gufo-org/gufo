@@ -3,6 +3,7 @@
 // and this file in place of src/cli/program_host.cpp, the built extensions and
 // the engine (src/cli/text_engine.cpp). program_test.py runs it.
 #include <chrono>
+#include <csignal>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -261,6 +262,8 @@ public:
                 << " client=" << client << " progress=" << progress
                 << " cache=" << cache << persist << "\n";
     Print(sampling);
+    if (max_tokens == 99)
+      (void)std::raise(SIGINT);
     // Runs of one workload take 30, 10 and 20 ms per token in turn.
     static constexpr double kTimes[] = {30, 10, 20};
     const double time = kTimes[runs_++ % 3];
@@ -342,6 +345,9 @@ private:
     static const std::map<std::string, std::vector<std::string>, std::less<>>
         kAnswers = {
             {"think", {"<think>why", " so", "</think>", " \r\n\t", "Because"}},
+            {"think split",
+             {"<", "thi", "nk>w", "hy <", "/thi", "nk", ">\n", "Because",
+              " <"}},
             {"think twice",
              {"<think>a</think>b", "<think>c</think>", "d<think>"}},
             {"only think", {"<think>why</think>", " \n"}},
@@ -351,6 +357,7 @@ private:
             {"other", {"[why]a[so] b"}},
             {"plain", {"<think>a</think>b"}},
             {"nothing", {}},
+            {"interrupt", {"half an", " answer", "never"}},
             {"bytes", {"caf\xc3", "\xa9 ", "\xff", std::string("\0.", 2)}},
         };
     if (prompt == "fail") {
@@ -367,6 +374,9 @@ private:
       result.text += piece;
       if (!print(piece))
         std::abort();
+      // Ctrl-C after the second piece.
+      if (piece == " answer")
+        (void)std::raise(SIGINT);
     }
     result.prompt_tokens = 1 + (prompt.size() + 3) / 4;
     result.completion_tokens = pieces.size();

@@ -103,13 +103,14 @@ SHARED = [
     (*RUN, "--image", "a.png", "--image", "missing.png"),
 ]
 
-ANSWERS = ("think", "think twice", "only think", "unfinished", "unopened",
+ANSWERS = ("think", "think split", "think twice", "only think", "unfinished", "unopened",
            "late", "other", "plain", "nothing", "bytes", "fail", "large")
 
 PROMPT = [
     ("hello",), ("-p", "a", "b"), ("-f", "missing.txt"), ("-f", "text.txt"),
     ("-f", "text.txt", "hello", "you"), ("-f", "empty.txt"),
-    ("-f", "empty.txt", "hello"), ("-f", "missing.txt", *DRIVEN), ("-f", "missing.txt", "-t", "-1"),
+    ("-f", "empty.txt", "hello"), ("-f", "missing.txt", *DRIVEN),
+    ("-f", "missing.txt", "-t", "-1"),
     (*DRIVEN, "hello", "you"), (*DRIVEN, "-f", "text.txt", "hello"),
     (*DRIVEN, "-f", "bytes.txt"), (*RUN, "-f", "bytes.txt"),
     (*DRIVEN, "--raw", "hello"), (*DRIVEN, "--no-display-prompt", "hello"),
@@ -119,6 +120,8 @@ PROMPT = [
     (*RUN, "--raw", "--system", "Be brief", "hello"),
     *((*RUN, answer) for answer in ("hello", *ANSWERS)),
     *((*RUN, "-v", answer) for answer in ("hello", *ANSWERS)),
+    # Ctrl-C in the middle of an answer.
+    (*RUN, "interrupt"), (*RUN, "--raw", "interrupt"),
     ("-m", "run-folder", "hello", "-v"), (*DRIVEN, *LORA, "hello", "-v"),
     (*RUN, *LORA, "--raw", "hello"),
     (*RUN, *LORA, "--raw", "--system", "x", "hello"),
@@ -130,7 +133,9 @@ CHATS = [
     ((), b"hello"), ((), b"hello\n\nagain\n/quit\n"), ((), b" /exit\n"),
     ((), b"/exit \n"), ((), b"hello\r\n"), ((), b"a\0b\n"),
     ((), b"caf\xc3\xa9 \xff\n"),
-    (("-v",), "\n".join([*ANSWERS[:10], "large", "bye"]).encode()),
+    (("-v",), "\n".join([*ANSWERS[:11], "large", "bye"]).encode()),
+    ((), b"think split\nhello\n"), ((), b"bytes\nhello\n"),
+    ((), b"hello\ninterrupt\nhello\n"),
     ((), b"think\nfail\nhello\n"), ((), b"hello\nrefuse\nhello\n"),
     (("--system", "Be brief", "--image", "a.png", "--add-vision-id"),
      b"\nlook\nand then\n"),
@@ -187,6 +192,7 @@ BENCH = [
     (*RUN, "-p", "2,32768", "-n", "1,4", "-r", "4"),
     (*RUN, "-p", "11,12,13", "-n", "0"), (*RUN, "-p", "0", "-n", "4"),
     (*RUN, *LORA, "-n", "1"), (*RUN, *LORA, "-p", "5", "-n", "4", "-r", "2"),
+    (*RUN, "-p", "2", "-n", "1,99"),
     (*RUN, "-p", "5", "--validate-prefill", "8", "-n", "0"),
     (*model("capped"), "-n", "16"), (*model("capped"), "-n", "8,16", *LORA),
 ]
