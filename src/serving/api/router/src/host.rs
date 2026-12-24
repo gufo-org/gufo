@@ -11,6 +11,7 @@ use crate::memory::copy;
 use crate::painter::Painter;
 use crate::reply::Answer;
 use crate::service::Model;
+use crate::socket::Realtime;
 use crate::text_model::TextModel;
 use gufo_audio::clip::Transcriber;
 use gufo_audio::speech::Speaker;
@@ -281,6 +282,15 @@ impl Host {
     pub fn cache_log(&self) -> Option<Log<'_>> {
         // SAFETY: as above.
         unsafe { Log::new(&self.table.cache_events) }
+    }
+
+    /// The service behind the realtime socket, with its models.
+    pub fn realtime(&self) -> Option<Realtime<'_>> {
+        let models = &self.table.sockets;
+        (!models.context.is_null()).then_some(())?;
+        // SAFETY: as above.
+        let service = unsafe { self.table.transcription.service.as_ref()? };
+        Some(Realtime { service, models })
     }
 
     /// Whether the speech model holds the conversations of the voice page.

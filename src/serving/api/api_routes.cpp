@@ -31,7 +31,6 @@
 #include "src/serving/api/video_api.hpp"
 #include "src/serving/api/websocket_upgrade.hpp"
 #include "src/serving/audio/cpp/asr_service.hpp"
-#include "src/serving/audio/cpp/audio_websocket.hpp"
 #include "src/serving/audio/cpp/speech_runner.hpp"
 #include "src/serving/audio/cpp/transcription_runner.hpp"
 #include "src/serving/audio/cpp/tts_service.hpp"
@@ -662,8 +661,8 @@ HttpServer::HttpServer(
         RequestImageBudgetBytes(options_.max_request_body_bytes));
   // Experimental (--cache-events).
   if (auto log = cache::CheckpointEventLog::Active(); backend_ && log)
-    cache_events_ = std::make_unique<CacheEvents>(std::move(log),
-                                                  options_.max_connections);
+    cache_events_ =
+        std::make_unique<CacheEvents>(std::move(log), options_.max_connections);
 }
 
 HttpServer::~HttpServer() {
@@ -789,11 +788,6 @@ void HttpServer::stop() {
 }
 
 HttpResponse HttpServer::handle_request(const HttpRequest& req) {
-  // Without a service the Rust routes answer these.
-  if (req.path == "/v1/audio/speech/stream")
-    return HandleTtsWebSocket(req, *tts_);
-  if (req.path == "/v1/realtime")
-    return HandleAsrWebSocket(req, *asr_);
   if (IsVideoApiPath(req.path)) {
     if (video_jobs_ == nullptr || !video_jobs_->ready()) {
       return Err(503, "Service Unavailable",
@@ -902,9 +896,11 @@ GufoApiHost HttpServer::ApiHost(GufoHttpHandlerFn handle) const {
     host.images = ImageHost(*images_);
   if (media_ != nullptr)
     host.media = MediaHost(*media_);
-  if (asr_ != nullptr && asr_->ready())
+  if (asr_ != nullptr && asr_->ready()) {
     host.transcription = {.service = asr_->rust_service(),
                           .runner = TranscriptionRunner(*asr_)};
+    host.sockets = SocketModelsHost(*asr_);
+  }
   if (tts_ != nullptr && tts_->ready())
     host.speech = {.service = tts_->rust_service(),
                    .runner = SpeechRunner(*tts_)};

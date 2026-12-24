@@ -31,6 +31,7 @@ mod rerank;
 mod rerank_request;
 mod sdapi;
 mod service;
+mod socket;
 mod speech;
 mod stod;
 mod text;

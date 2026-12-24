@@ -223,8 +223,11 @@ class PlanTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(self.models('tests/serving/api/openai_chat_test.cpp', path),
                                  {'flash-next-q4', 'qwen27-q4', 'inkling-2-mini', 'nemochonk-nano', 'qwen4-35b-a3b-q4'})
-        self.assertEqual(self.models('tests/serving/audio/audio_websocket_test.cpp'),
-                         {'qwen3-asr', 'qwen3-asr-npu'} | {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'})
+        for path in ('tests/serving/audio/audio_websocket_test.cpp', 'src/serving/api/router/src/socket.rs',
+                     'src/serving/api/socket_models_host.cpp', 'src/serving/audio/cpp/socket_models.hpp'):
+            with self.subTest(path=path):
+                self.assertEqual(self.models(path),
+                                 {'qwen3-asr', 'qwen3-asr-npu'} | {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'})
         self.assertEqual(self.models('tests/cli/unlisted_test.cpp'), set())
         for path in ('tools/bench/model-bench.py', 'schemas/benchmarks.schema.json', 'vcpkg.json',
                      'examples/extension_template/extension.json', 'include/gufo/ext/tts.hpp',

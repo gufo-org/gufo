@@ -433,7 +433,7 @@ fn reason(failure: Failure) -> String {
 /// The model's conversation behind the caller's callbacks.
 ///
 /// They and their context are valid during the session, which
-/// `gufo_audio_serve_conversation`'s caller guarantees; every range and
+/// `serve_conversation`'s caller guarantees; every range and
 /// pointer passed to one outlives the call.
 #[derive(Clone, Copy)]
 struct Model<'a>(&'a GufoAudioConversation);
@@ -872,26 +872,19 @@ unsafe extern "C" fn session_ended(call: *mut c_void) -> bool {
     })
 }
 
-/// Serves one spoken conversation until its socket closes; false after an
-/// internal failure.
+/// Serves one spoken conversation until its socket closes, and ends the thread
+/// it started; false after an internal failure.
 ///
 /// # Safety
-/// `service` and `socket` are null or live. `conversation` is null or valid,
-/// with its callbacks and context, until the call returns, and `id` holds its
-/// range.
+/// The callbacks of `conversation` and its context are valid during the call.
 #[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_audio_serve_conversation(
-    service: *const GufoAudioService,
-    socket: *const GufoWsSession,
-    id: GufoServeBytes,
-    conversation: *const GufoAudioConversation,
+pub unsafe fn serve_conversation(
+    service: &GufoAudioService,
+    socket: &GufoWsSession,
+    id: &str,
+    conversation: &GufoAudioConversation,
 ) -> bool {
     guard_or(false, || {
-        // SAFETY: as the caller guarantees.
-        let (service, socket, id, conversation) = unsafe {
-            (service.as_ref()?, socket.as_ref()?, id.str_lossy()?, conversation.as_ref()?)
-        };
         let service = service.transcription()?;
         let model = Model(conversation);
         match model.open() {
@@ -904,7 +897,7 @@ pub unsafe extern "C" fn gufo_audio_serve_conversation(
             Err(Failure::Raised) => return None,
         }
         let name = String::from_utf8_lossy(&service.core.names.primary).into_owned();
-        let shared = Shared::new(socket, Session::new(id.into_owned(), name));
+        let shared = Shared::new(socket, Session::new(id.to_owned(), name));
         let shared = &shared;
         std::thread::scope(|threads| {
             let _stop = Stop(shared);

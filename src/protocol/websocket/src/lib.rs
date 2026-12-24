@@ -9,7 +9,7 @@ use std::ffi::{c_int, c_void};
 use std::mem::MaybeUninit;
 
 pub use frames::{Event, Reader};
-pub use handshake::{ACCEPT_LEN, accept_key};
+pub use handshake::{ACCEPT_LEN, accept_key, is_key};
 
 /// The frame reader of one connection.
 pub struct GufoWsReader(Reader);

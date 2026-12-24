@@ -30,7 +30,6 @@ pub use loading::GufoLoadingResponder;
 pub use websocket::GufoWsSession;
 
 use connection::ConnectionOptions;
-use websocket::WsHandlerCallback;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -444,7 +443,7 @@ pub unsafe extern "C" fn gufo_http_respond_websocket(
         // SAFETY: caller guarantees `headers` is valid for `headers_len`.
         let hdrs = unsafe { collect_headers(headers, headers_len) }?;
         let status_u16 = u16::try_from(status).unwrap_or(101);
-        let cb = WsHandlerCallback::new(handler_fn, ws_context);
+        let cb = Box::new(move |session: &mut GufoWsSession| handler_fn(ws_context, session));
         // SAFETY: caller guarantees `responder` is valid.
         Some(c_int::from(unsafe { &mut *responder }.respond_websocket(status_u16, hdrs, cb)))
     })

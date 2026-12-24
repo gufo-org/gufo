@@ -5,10 +5,10 @@ use crate::ffi::{
     GUFO_API_LOG_DEBUG, GUFO_API_LOG_ERROR, GUFO_API_LOG_INFO, GufoApiCancel, GufoApiRequestLog,
 };
 use crate::host::{Host, Raised, view};
-use crate::reply::{Answer, Answered, Broken, Ended, Stream};
+use crate::reply::{Answer, Answered, Broken, Ended, Socket, SocketFailed, Stream};
 use crate::{
     cache_events, chat, completions, decision, embeddings, health, images, llama, media, models,
-    rerank, sdapi, speech, text, transcription, unavailable, wire,
+    rerank, sdapi, socket, speech, text, transcription, unavailable, wire,
 };
 use axum::Router;
 use axum::body::Body;
@@ -118,6 +118,10 @@ const IMAGES: &[&str] = &["/v1/images/generations", "/v1/images/edits"];
 
 const SPEECH: &[&str] = &["/v1/audio/speech", "/v1/audio/voices"];
 
+const SPEECH_SOCKET: &[&str] = &["/v1/audio/speech/stream"];
+
+const REALTIME: &[&str] = &["/v1/realtime"];
+
 const TRANSCRIPTIONS: &[&str] = &["/v1/audio/transcriptions"];
 
 fn routes(host: &Host) -> Vec<Entry> {
@@ -198,15 +202,17 @@ fn routes(host: &Host) -> Vec<Entry> {
     }
     if host.transcriber().is_some() {
         routes.push((TRANSCRIPTIONS, Methods::Any, transcription::transcriptions));
+        routes.push((REALTIME, Methods::Any, socket::realtime));
     } else {
         routes.push((TRANSCRIPTIONS, Methods::Any, unavailable::transcription));
-        routes.push((&["/v1/realtime"], Methods::Any, unavailable::realtime));
+        routes.push((REALTIME, Methods::Any, unavailable::realtime));
     }
     if host.speech().is_some() {
         routes.push((SPEECH, Methods::Any, speech::speech));
+        routes.push((SPEECH_SOCKET, Methods::Any, socket::speech));
     } else {
         routes.push((SPEECH, Methods::Any, unavailable::speech));
-        routes.push((&["/v1/audio/speech/stream"], Methods::Any, unavailable::speech_socket));
+        routes.push((SPEECH_SOCKET, Methods::Any, unavailable::speech_socket));
     }
     if host.has_voice_page() {
         routes.push((&["/voice"], Methods::Get, unavailable::voice_page));
@@ -465,7 +471,34 @@ fn answer(
             }
         }
     };
+    let upgraded = |responder: &mut GufoHttpResponder, socket: Socket<'_>, headers| {
+        const STATUS: u16 = 101;
+        let mut served = Ok(());
+        // The session runs in here; its request is logged once it ends.
+        let connected = responder.respond_socket(headers, |session| served = (socket.0)(session));
+        match served {
+            Ok(()) => {
+                let outcome = if connected { "completed" } else { "disconnected" };
+                if !connected || host.log_enabled(level) {
+                    log_request(STATUS, b"", outcome, level);
+                }
+            }
+            Err(SocketFailed::Raised(Raised(message))) => {
+                log_raised(message, STATUS, "stream_error");
+            }
+            Err(SocketFailed::Unknown) => {
+                let details = b"error_code=server_exception";
+                log_request(STATUS, details, "stream_error", GUFO_API_LOG_INFO);
+            }
+        }
+    };
     match route(host, &call) {
+        Ok(mut answer) if answer.socket.is_some() => {
+            let headers = wire::header_list(&answer, &id);
+            if let Some(socket) = answer.socket.take() {
+                upgraded(responder, socket, headers);
+            }
+        }
         Ok(mut answer) => match answer.stream.take() {
             Some(stream) => {
                 let headers = wire::header_list(&answer, &id);

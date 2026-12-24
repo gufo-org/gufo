@@ -16,6 +16,7 @@ namespace gufo::server {
 class DecisionService;
 class EmbeddingService;
 class ImageService;
+class AsrService;
 class MediaService;
 class RerankService;
 
@@ -60,6 +61,8 @@ GufoApiModelRunner RerankHost(const RerankService& service);
 GufoApiDecisionRunner DecisionHost(const DecisionService& service);
 GufoApiImageRunner ImageHost(const ImageService& service);
 GufoApiMediaRunner MediaHost(MediaService& service);
+/// The models behind /v1/realtime; the service must outlive them.
+GufoApiSocketModels SocketModelsHost(AsrService& service);
 /// What a request without options gets.
 GufoEmbeddingOptions EmbeddingDefaults();
 

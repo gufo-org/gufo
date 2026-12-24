@@ -325,6 +325,7 @@ dependencies = [
  "gufo-media-service",
  "gufo-serve-host",
  "gufo-speech-request",
+ "gufo-websocket",
  "http",
  "http-body-util",
  "tower-service",

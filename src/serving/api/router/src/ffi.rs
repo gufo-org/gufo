@@ -3,9 +3,9 @@
 use crate::app::{Api, Call, answer_call};
 use crate::host::{Host, Raised, bytes, view};
 use crate::reply::{Broken, Ended};
-use gufo_audio::GufoAudioService;
 use gufo_audio::clip::GufoTranscriptionRunner;
 use gufo_audio::speech::GufoSpeechRunner;
+use gufo_audio::{GufoAudioConversation, GufoAudioService, GufoAudioTranscriber};
 use gufo_chat_request::GufoChatSampling;
 use gufo_chat_response::{GufoChatFinishReason, GufoChatMetrics};
 use gufo_decision::GufoDecisionService;
@@ -15,6 +15,7 @@ use gufo_ffi::guard;
 use gufo_generation_parse::GufoGenerationConfig;
 use gufo_http_server::{
     GufoHttpBytesSink, GufoHttpHandlerFn, GufoHttpServer, GufoHttpServerConfig, GufoHttpSliceView,
+    GufoWsSession,
 };
 use gufo_image_service::GufoImageService;
 use gufo_media_service::GufoMediaJobs;
@@ -1081,6 +1082,36 @@ pub struct GufoApiCacheEvents {
     pub wait: Option<unsafe extern "C" fn(log: *mut c_void, after: u64, milliseconds: u32)>,
 }
 
+/// The models behind the realtime socket.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GufoApiSocketModels {
+    pub context: *mut c_void,
+    pub converses: bool,
+    pub open_transcriber: Option<
+        unsafe extern "C" fn(
+            context: *mut c_void,
+            session: *const GufoWsSession,
+            id: GufoHttpSliceView,
+            transcriber: *mut GufoAudioTranscriber,
+        ) -> *mut c_void,
+    >,
+    pub open_conversation: Option<
+        unsafe extern "C" fn(
+            context: *mut c_void,
+            id: GufoHttpSliceView,
+            conversation: *mut GufoAudioConversation,
+        ) -> *mut c_void,
+    >,
+    pub close: Option<
+        unsafe extern "C" fn(
+            model: *mut c_void,
+            error: GufoHttpBytesSink,
+            out: *mut c_void,
+        ) -> c_int,
+    >,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct GufoApiHost {
@@ -1171,6 +1202,7 @@ pub struct GufoApiHost {
         Option<unsafe extern "C" fn(context: *mut c_void, request: *const GufoApiRequestLog)>,
     pub cache_events: GufoApiCacheEvents,
     pub voice_page: bool,
+    pub sockets: GufoApiSocketModels,
 }
 
 /// # Safety

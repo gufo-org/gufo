@@ -16,7 +16,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, Sleep};
 
-use crate::websocket::{IDLE_TIMEOUT, WsHandlerCallback, run_websocket_session};
+use crate::websocket::{GufoWsSession, IDLE_TIMEOUT, WsHandler, run_websocket_session};
 
 /// Bounded channel capacity for streaming responses. Keeps memory bounded while
 /// letting the producer run ahead of socket flushes by a few chunks.
@@ -431,11 +431,22 @@ impl GufoHttpResponder {
     /// thread once hyper hands over the connection. Returns after the session
     /// ends, so the request is logged, traced and counted for its whole
     /// duration.
+    /// Upgrades the connection with status 101 and runs `serve` on this thread
+    /// until the session ends. False when the connection was not upgraded;
+    /// `serve` then did not run.
+    pub fn respond_socket<'a>(
+        &mut self,
+        headers: Vec<(HeaderName, HeaderValue)>,
+        serve: impl FnOnce(&GufoWsSession) + 'a,
+    ) -> bool {
+        self.respond_websocket(101, headers, Box::new(move |session| serve(session)))
+    }
+
     pub(crate) fn respond_websocket(
         &mut self,
         status: u16,
         headers: Vec<(HeaderName, HeaderValue)>,
-        ws_handler: WsHandlerCallback,
+        ws_handler: WsHandler<'_>,
     ) -> bool {
         let Some(tx) = self.tx.take() else {
             return false;

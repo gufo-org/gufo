@@ -14,26 +14,36 @@
 
 #include "src/platform/ffi/cpp/rust_callback.hpp"
 #include "src/runtime/logging/logging.hpp"
-#include "src/serving/api/websocket_upgrade.hpp"
 #include "src/serving/audio/cpp/asr_service.hpp"
-#include "src/serving/audio/cpp/audio_websocket.hpp"
 #include "src/serving/audio/cpp/clip_transcription.hpp"
 #include "src/serving/audio/cpp/socket_callback.hpp"
+#include "src/serving/audio/cpp/socket_models.hpp"
 
 namespace gufo::server {
 namespace {
 
 // The model behind one Rust voice session (include/gufo/audio.h), which owns
 // the socket's protocol, its threads, its audio and its turn detection.
-struct Host {
-  AsrService& service;
-  const std::string& request_id;
-  std::unique_ptr<VoiceConversation> conversation;
-  core::ffi::CallbackFailure failure;
+struct Host final : SocketModel {
+  Host(AsrService& asr, std::string id)
+      : service(asr), request_id(std::move(id)) {}
 
   void Log(std::string_view line) const {
     Logger::Info("asr", "request=" + request_id + " " + std::string(line));
   }
+
+  void Finish() override {
+    if (conversation != nullptr) {
+      conversation.reset();
+      Log("event=conversation_closed");
+    }
+    failure.Rethrow();
+  }
+
+  AsrService& service;
+  std::string request_id;
+  std::unique_ptr<VoiceConversation> conversation;
+  core::ffi::CallbackFailure failure;
 };
 
 Host& Of(void* context) {
@@ -243,26 +253,12 @@ GufoAudioConversation Conversation(Host* host) {
 
 }  // namespace
 
-HttpResponse HandleVoiceWebSocket(const HttpRequest& request,
-                                  AsrService& service) {
-  return UpgradeWebSocket(
-      request, [&service, id = request.request_id](WebSocket& socket) {
-        Host host{.service = service,
-                  .request_id = id,
-                  .conversation = nullptr,
-                  .failure = {}};
-        const auto conversation = Conversation(&host);
-        const bool served = gufo_audio_serve_conversation(
-            service.rust_service(), socket.session(), SocketBytes(id),
-            &conversation);
-        if (host.conversation != nullptr) {
-          host.conversation.reset();
-          host.Log("event=conversation_closed");
-        }
-        host.failure.Rethrow();
-        if (!served)
-          socket.Close(1011);
-      });
+std::unique_ptr<SocketModel> OpenConversation(
+    AsrService& service, std::string request_id,
+    GufoAudioConversation* callbacks) {
+  auto host = std::make_unique<Host>(service, std::move(request_id));
+  *callbacks = Conversation(host.get());
+  return host;
 }
 
 }  // namespace gufo::server

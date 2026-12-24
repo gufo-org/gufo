@@ -26,6 +26,7 @@ gufo-image-request = { path = "../../../protocol/image_request" }
 gufo-image-service = { path = "../../vision/image_service" }
 gufo-json = { path = "../../../formats/json" }
 gufo-media-service = { path = "../../media/media_service" }
+gufo-websocket = { path = "../../../protocol/websocket" }
 http = { version = "=1.3.1", default-features = false, features = ["std"] }
 http-body-util = { version = "=0.1.3", default-features = false }
 tower-service = { version = "=0.3.3", default-features = false }

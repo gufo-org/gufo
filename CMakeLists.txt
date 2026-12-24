@@ -797,7 +797,7 @@ add_library(gufo_http STATIC
   src/serving/audio/cpp/asr_websocket.cpp
   src/serving/audio/cpp/voice_websocket.cpp
   src/serving/decision/cpp/decision_service.cpp
-  src/serving/audio/cpp/tts_websocket.cpp
+  src/serving/api/socket_models_host.cpp
   src/serving/text/chat_request.cpp
   src/serving/text/sampling_request.cpp
   src/serving/text/generation_parse/cpp/generation_parse.cpp

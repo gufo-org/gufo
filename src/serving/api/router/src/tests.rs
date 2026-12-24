@@ -7,7 +7,7 @@ use crate::ffi::{
     GufoApiDecisionRunner, GufoApiFloats, GufoApiHost, GufoApiImage, GufoApiImageMetrics,
     GufoApiImageOptions, GufoApiImageRunner, GufoApiInputs, GufoApiJobs, GufoApiMediaRunner,
     GufoApiModelFn, GufoApiModelRunner, GufoApiPixels, GufoApiReport, GufoApiRequestLog,
-    GufoApiSpeechRunner, GufoApiTextRunner, GufoApiTranscriptionRunner,
+    GufoApiSocketModels, GufoApiSpeechRunner, GufoApiTextRunner, GufoApiTranscriptionRunner,
 };
 use crate::host::{Host, Raised, view};
 use crate::reply::{Answer, Answered};
@@ -232,6 +232,13 @@ pub fn table(context: *mut c_void) -> GufoApiHost {
         log_request: Some(log_request),
         cache_events: NO_CACHE_EVENTS,
         voice_page: false,
+        sockets: GufoApiSocketModels {
+            context: std::ptr::null_mut(),
+            converses: false,
+            open_transcriber: None,
+            open_conversation: None,
+            close: None,
+        },
     }
 }
 
