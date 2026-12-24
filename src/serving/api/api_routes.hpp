@@ -21,8 +21,6 @@
 
 struct GufoApiHost;
 struct GufoHttpServer;
-struct GufoHttpRequestView;
-struct GufoHttpResponder;
 struct GufoLoadingResponder;
 
 namespace gufo::server {
@@ -35,10 +33,6 @@ class EmbeddingService;
 class DecisionService;
 class RerankService;
 class MediaService;
-class WebSocket;
-
-/// Whether a comma-separated header value lists the lowercase token.
-bool HasToken(std::string_view value, std::string_view token);
 
 struct HttpRequest {
   std::string method;  // "GET" / "POST" / ...
@@ -55,8 +49,6 @@ struct HttpRequest {
   /// RequestImageBudgetBytes of its body limit.
   std::size_t image_budget_bytes{core::kMaxEncodedImageBytes};
 
-  /// URL-decoded value of a query param, or "" if absent.
-  std::string query_param(const std::string& key) const;
   /// Case-insensitive request-header lookup, or "" if absent.
   std::string header(std::string_view name) const {
     const auto equal_case_insensitive = [](std::string_view lhs,
@@ -98,15 +90,11 @@ struct HttpResponse {
     bool error_event_sent{false};
   };
   std::shared_ptr<StreamLog> stream_log{};
-  std::function<void(WebSocket&)> websocket{};
   /// Text streams commit headers when generation starts or has queued for a
   /// bounded time, so failures before that return a real 5xx while
   /// keepalives still cover prefill and queue waits.
   bool defer_stream_headers{false};
 };
-
-using Handler =
-    std::function<HttpResponse(const HttpRequest&, TextGenerationBackend&)>;
 
 /// Encoded bytes all images of one request may read under a request body
 /// limit of `max_body_bytes`: what the body can carry as base64, and at least
@@ -173,8 +161,6 @@ public:
   HttpServer(HttpServer&&) = delete;
   HttpServer& operator=(HttpServer&&) = delete;
 
-  void add(const std::string& method, const std::string& path, Handler handler);
-
   /// Bind + listen. Returns false and sets *error on failure.
   bool start(std::string* error);
 
@@ -187,17 +173,11 @@ public:
   [[nodiscard]] int port() const noexcept { return port_; }
 
 private:
-  HttpResponse handle_request(const HttpRequest& req);
-  /// The callbacks of the Rust routes (router/include/gufo/api.h); `handle`
-  /// answers every other request.
-  GufoApiHost ApiHost(void (*handle)(void* context,
-                                     const GufoHttpRequestView* request,
-                                     GufoHttpResponder* responder)) const;
+  /// The callbacks of the routes (router/include/gufo/api.h).
+  GufoApiHost ApiHost() const;
   /// The ID of a model that can serve now, if any.
   std::optional<std::string> ready_model() const;
   bool device_lost();
-  void dispatch_request(const GufoHttpRequestView& view,
-                        GufoHttpResponder* responder);
 
   std::string host_;
   int port_;
@@ -219,7 +199,6 @@ private:
   GufoHttpServer* server_ = nullptr;
   std::atomic<bool> stopped_{false};
   std::atomic<bool> device_lost_reported_{false};
-  std::vector<std::pair<std::pair<std::string, std::string>, Handler>> routes_;
 };
 
 /// Scheduled requests are recorded by the scheduler when they finish. Other

@@ -335,6 +335,10 @@ mod tests {
         assert_eq!(query_param(b"a&model", b"model"), found(b""));
         assert_eq!(query_param(b"m%6fdel=1", b"model"), found(b"1"));
         assert_eq!(query_param(b"x=1", b"model"), Lookup::Missing);
+        // Neither the end of another name nor a value is the parameter.
+        let query = b"notafter=wrong&note=after=wrong";
+        assert_eq!(query_param(query, b"after"), Lookup::Missing);
+        assert_eq!(query_param(b"notafter=wrong&after=right%26x", b"after"), found(b"right&x"));
         // As in 0.33.0: no parameter in an empty query or after a final `&`,
         // an empty one between two `&`, and an empty name before `=`.
         assert_eq!(query_param(b"", b""), Lookup::Missing);

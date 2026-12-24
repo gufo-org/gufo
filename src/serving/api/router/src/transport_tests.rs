@@ -123,7 +123,7 @@ const ROUTES: &[Entry] = &[
 
 /// A server that sends a ping after `heartbeat_ms` of silence, if not 0.
 fn server(heartbeat_ms: u32) -> Server {
-    Server::open(None, ROUTES, |config| {
+    Server::open(ROUTES, |config| {
         config.max_connections = 16;
         config.sse_heartbeat_interval_ms = heartbeat_ms.into();
     })
@@ -255,7 +255,7 @@ fn a_client_that_only_listens_is_not_idle() {
 /// Open sockets count toward the connection limit like any request.
 #[test]
 fn a_socket_holds_its_connection_until_it_ends() {
-    let server = Server::open(None, ROUTES, |config| config.max_connections = 1);
+    let server = Server::open(ROUTES, |config| config.max_connections = 1);
     let mut client = open_socket(&server, "/ws-echo");
     send_text(&mut client, "ping");
     assert_eq!(frame(&mut client), (1, b"ping".to_vec()));
@@ -284,7 +284,7 @@ fn a_lost_device_is_noticed_while_a_client_reads_nothing() {
 /// Kept alive, the client would wait for the rest of the cut body.
 #[test]
 fn a_cut_stream_closes_a_connection_that_is_kept_alive() {
-    let server = Server::open(None, ROUTES, |config| config.keep_alive_idle_timeout_ms = 30_000);
+    let server = Server::open(ROUTES, |config| config.keep_alive_idle_timeout_ms = 30_000);
     let started = Instant::now();
     let reply = read(server.send("POST /stream HTTP/1.1\r\nHost: t\r\nContent-Length: 1\r\n\r\nx"));
     assert!(started.elapsed() < Duration::from_secs(5));

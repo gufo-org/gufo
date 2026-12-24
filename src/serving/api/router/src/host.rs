@@ -18,9 +18,7 @@ use gufo_audio::clip::Transcriber;
 use gufo_audio::speech::Speaker;
 use gufo_embedding_request::GufoEmbeddingOptions;
 use gufo_ffi::guard;
-use gufo_http_server::{
-    GufoHttpBytesSink, GufoHttpRequestView, GufoHttpResponder, GufoHttpSliceView,
-};
+use gufo_http_server::{GufoHttpBytesSink, GufoHttpSliceView};
 use std::ffi::c_void;
 
 /// The message of an exception a callback caught.
@@ -158,18 +156,6 @@ impl Host {
 
     pub fn has_metrics(&self) -> bool {
         self.table.metrics.is_some()
-    }
-
-    /// Whether C++ answers the requests that no Rust route takes.
-    pub fn has_handler(&self) -> bool {
-        self.table.handle.is_some()
-    }
-
-    /// Answers a request in C++.
-    pub fn handle(&self, request: &GufoHttpRequestView, responder: &mut GufoHttpResponder) {
-        if let Some(handle) = self.table.handle {
-            handle(self.table.context, request, responder);
-        }
     }
 
     pub fn device_lost(&self) -> bool {

@@ -1,7 +1,7 @@
 //! Limits, timeouts and shutdown hold alike for a route answered in Rust and
 //! one that falls through to C++. `http_replies_test` covers the replies.
 
-use crate::app::{Api, Call, Entry, answer_call, route_of, routes};
+use crate::app::{Api, Call, Entry, Methods, answer_call, route_of, routes};
 use crate::ffi::{
     GUFO_API_IMAGE_OK, GUFO_API_RUN_INVALID, GUFO_API_RUN_OK, GufoApiCacheEvents, GufoApiCancel,
     GufoApiDecisionRunner, GufoApiFloats, GufoApiHost, GufoApiImage, GufoApiImageMetrics,
@@ -12,16 +12,14 @@ use crate::ffi::{
 };
 use crate::host::{Host, Raised, view};
 use crate::reply::{Answer, Answered};
-use bytes::Bytes;
 use gufo_audio::clip::GufoTranscriptionRunner;
 use gufo_audio::speech::GufoSpeechRunner;
 use gufo_embed::{Capability, GufoEmbedService, Prompts, Service};
 use gufo_embedding_request::GufoEmbeddingOptions;
 use gufo_ffi::testing::{OneRefusal, pause_refusal, refuse_nth};
 use gufo_http_server::{
-    GufoHttpBytesSink, GufoHttpHandlerFn, GufoHttpRequestView, GufoHttpResponder, GufoHttpServer,
-    GufoHttpServerConfig, GufoHttpSliceView, gufo_http_server_port, gufo_http_server_run,
-    gufo_http_server_stop,
+    GufoHttpBytesSink, GufoHttpServer, GufoHttpServerConfig, GufoHttpSliceView,
+    gufo_http_server_port, gufo_http_server_run, gufo_http_server_stop,
 };
 use gufo_image_service::GufoImageService;
 use gufo_serve_host::ServedNames;
@@ -36,8 +34,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// A route answered in Rust and one that is not; both wait at the gate.
-const ROUTES: [&str; 2] = ["/ready", "/unported"];
+/// Two routes that wait at the gate, one of them only in these tests.
+const ROUTES: [&str; 2] = ["/ready", "/gated"];
 const LONG: Duration = Duration::from_secs(20);
 
 #[derive(Default)]
@@ -99,16 +97,10 @@ fn enter(context: *mut c_void) {
     use_deep_stack((&raw const start).addr());
 }
 
-#[allow(unsafe_code)]
-extern "C" fn handle(
-    context: *mut c_void,
-    _request: *const GufoHttpRequestView,
-    responder: *mut GufoHttpResponder,
-) {
-    enter(context);
-    // SAFETY: the transport passes a responder valid for this call.
-    let responder = unsafe { &mut *responder };
-    responder.respond_buffered(200, Vec::new(), Bytes::from_static(b"unported"));
+/// A route that also waits at the gate, which is the table's context.
+fn gated<'a>(host: &'a Host, _: &'a Call<'a>) -> Result<Answered<'a>, Raised> {
+    host.ready()?;
+    Ok(Answer::ok(b"gated".to_vec()))
 }
 
 extern "C" fn device_lost(_: *mut c_void) -> c_int {
@@ -209,7 +201,6 @@ pub fn table(context: *mut c_void) -> GufoApiHost {
     GufoApiHost {
         context,
         device_lost_message: view(b"lost"),
-        handle: Some(handle),
         device_lost: Some(device_lost),
         jobs: Some(jobs),
         ready: Some(ready),
@@ -282,29 +273,16 @@ impl Server {
     }
 
     fn with_body_limit(max_connections: usize, max_request_body_bytes: usize) -> Self {
-        Self::with_handler(Some(handle), max_connections, max_request_body_bytes)
-    }
-
-    fn with_handler(
-        handle: GufoHttpHandlerFn,
-        max_connections: usize,
-        max_request_body_bytes: usize,
-    ) -> Self {
-        Self::open(handle, &[], |config| {
+        Self::open(&[(&["/gated"], Methods::Get, gated)], |config| {
             config.max_connections = max_connections;
             config.max_request_body_bytes = max_request_body_bytes;
         })
     }
 
     /// A server that also has the routes `extra`.
-    pub fn open(
-        handle: GufoHttpHandlerFn,
-        extra: &[Entry],
-        configure: impl FnOnce(&mut GufoHttpServerConfig),
-    ) -> Self {
+    pub fn open(extra: &[Entry], configure: impl FnOnce(&mut GufoHttpServerConfig)) -> Self {
         let gate = Arc::new(Gate::default());
         let table = GufoApiHost {
-            handle,
             device_lost: Some(gate_lost),
             ..table(Arc::as_ptr(&gate).cast_mut().cast())
         };
@@ -1113,7 +1091,7 @@ fn a_refused_allocation_raises_in_the_image_routes() {
 
 #[test]
 fn a_path_without_a_route_gets_404() {
-    let server = Server::with_handler(None, 4, 1024);
+    let server = Server::start(4);
     let missing = r#"{"error":{"message":"no route for this path","type":"invalid_request_error","code":"not_found"}}"#;
     for request in [
         "GET /nowhere HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n",

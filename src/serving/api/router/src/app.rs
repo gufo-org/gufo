@@ -18,8 +18,7 @@ use axum::routing::{MethodRouter, any};
 use bytes::Bytes;
 use gufo_http_server::{
     Application, Exchange, GufoHttpResponder, HandlerRequest, HeartbeatCallback, Reply,
-    ReplyFuture, ResponseBody, gufo_http_cancel_is_cancelled, gufo_http_cancel_release,
-    gufo_http_cancel_retain,
+    ReplyFuture, gufo_http_cancel_is_cancelled, gufo_http_cancel_release, gufo_http_cancel_retain,
 };
 use http::header::{AsHeaderName, CONTENT_TYPE};
 use http::request::Parts;
@@ -89,7 +88,7 @@ pub type Route = for<'a> fn(&'a Host, &'a Call<'a>) -> Result<Answered<'a>, Rais
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Methods {
-    /// GET alone; the C++ route table answers other methods.
+    /// GET alone; other methods get the 404 of a missing route.
     Get,
     /// POST alone, as `Get`.
     Post,
@@ -165,7 +164,7 @@ pub fn routes(host: &Host) -> Vec<Entry> {
         }
         routes.push((&["/lora-adapters"], Methods::GetPost, text::lora_adapters));
     }
-    // Without the service the C++ route table answers these.
+    // Without the service these are missing routes.
     if host.embeddings().is_some() {
         let paths = &["/v1/embeddings", "/embeddings", "/embedding"];
         routes.push((paths, Methods::Any, embeddings::embeddings));
@@ -307,8 +306,7 @@ fn request_cancel(request: &HandlerRequest) -> GufoApiCancel {
     }
 }
 
-/// Runs a Rust route: logs, answers and logs again, as the C++ dispatch does
-/// for its handlers.
+/// Runs a route: logs, answers and logs again.
 fn answer(
     host: &Host,
     request: &HandlerRequest,
@@ -521,20 +519,6 @@ fn record(sent: &Mutex<Vec<u8>>, piece: &[u8]) {
     }
 }
 
-/// Runs the C++ handler of a request that no Rust route takes: the same single
-/// hop to a blocking thread as a Rust route, with the body as it was read.
-async fn handle_in_cpp(
-    host: Arc<Host>,
-    head: Parts,
-    exchange: Exchange,
-) -> http::Response<ResponseBody> {
-    exchange
-        .run(head, move |request, responder| {
-            request.with_view(next_request(), |view| host.handle(view, responder));
-        })
-        .await
-}
-
 fn take_exchange(request: Request) -> (Parts, Option<Exchange>) {
     let (mut head, _) = request.into_parts();
     let exchange = head
@@ -553,9 +537,6 @@ fn no_exchange() -> Response {
 
 async fn fallback(State(host): State<Arc<Host>>, request: Request) -> Response {
     match take_exchange(request) {
-        (head, Some(exchange)) if host.has_handler() => {
-            handle_in_cpp(host, head, exchange).await.map(Body::new)
-        }
         (head, Some(exchange)) => run_route(host, head, exchange, unavailable::no_route).await,
         (_, None) => no_exchange(),
     }

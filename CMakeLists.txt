@@ -795,7 +795,6 @@ add_library(gufo_http STATIC
   src/serving/api/model_facts_host.cpp
   src/serving/launch/loading_responder.cpp
   src/serving/api/cache_events_host.cpp
-  src/serving/api/websocket_upgrade.cpp
   src/protocol/websocket/cpp/websocket.cpp
   src/serving/audio/cpp/asr_websocket.cpp
   src/serving/audio/cpp/voice_websocket.cpp

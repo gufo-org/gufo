@@ -14,8 +14,7 @@ use gufo_embedding_request::GufoEmbeddingOptions;
 use gufo_ffi::guard;
 use gufo_generation_parse::GufoGenerationConfig;
 use gufo_http_server::{
-    GufoHttpBytesSink, GufoHttpHandlerFn, GufoHttpServer, GufoHttpServerConfig, GufoHttpSliceView,
-    GufoWsSession,
+    GufoHttpBytesSink, GufoHttpServer, GufoHttpServerConfig, GufoHttpSliceView, GufoWsSession,
 };
 use gufo_image_service::GufoImageService;
 use gufo_media_service::GufoMediaJobs;
@@ -1172,7 +1171,6 @@ pub struct GufoApiSocketModels {
 pub struct GufoApiHost {
     pub context: *mut c_void,
     pub device_lost_message: GufoHttpSliceView,
-    pub handle: GufoHttpHandlerFn,
     pub device_lost: Option<unsafe extern "C" fn(context: *mut c_void) -> c_int>,
     pub jobs: Option<unsafe extern "C" fn(context: *mut c_void, jobs: *mut GufoApiJobs)>,
     pub ready: Option<

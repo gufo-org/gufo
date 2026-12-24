@@ -192,18 +192,6 @@ TEST_CASE("TestCompatibilityUtf8") {
   }
 }
 
-TEST_CASE("TestQueryParameters") {
-  gufo::server::HttpRequest request;
-  request.query = "notafter=wrong&note=after=wrong&after=right+value%26x";
-  assert(request.query_param("after") == "right value&x");
-  request.query = "notafter=wrong&note=after=wrong";
-  assert(request.query_param("after").empty());
-  request.query = "%61fter=encoded&broken=%xz&empty";
-  assert(request.query_param("after") == "encoded");
-  assert(request.query_param("broken") == "%xz");
-  assert(request.query_param("empty").empty());
-}
-
 // Stops the thread that writes a request's completion record, which the
 // server emits after the response is on the wire. This holds a worker in its
 // closing phase for as long as the test wants. The gate blocks while the
