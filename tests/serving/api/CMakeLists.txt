@@ -61,3 +61,11 @@ gufo_add_test(audio_asr_result_test
   LIBS gufo_http
   LABELS cpu server audio asr
   TIMEOUT 10)
+
+gufo_add_test(http_text_replies_test
+  SOURCES http_text_replies_test.cpp
+  LIBS gufo_http
+  LABELS cpu server http text correctness
+  TIMEOUT 60)
+target_compile_definitions(http_text_replies_test PRIVATE
+  GUFO_HTTP_TEXT_REPLIES="${PROJECT_SOURCE_DIR}/tests/serving/api/http_text_replies.golden")
