@@ -17,6 +17,7 @@
 #include "src/runtime/logging/logging.hpp"
 #include "src/serving/api/api_routes.hpp"
 #include "src/serving/launch/serve_host/cpp/serve_bytes.hpp"
+#include "src/serving/text/text_generation_backend.hpp"
 #include "src/serving/vision/image_service/cpp/image_service_abi.hpp"
 
 namespace gufo::server {
@@ -66,7 +67,17 @@ void RunImage(ImageJob& job, std::uint64_t seed, std::string_view prompt) {
     restore.prompt.emplace(prompt);
     job.request.prompt.swap(*restore.prompt);
   }
-  job.result = job.runner.Generate(job.request, job.is_cancelled);
+  try {
+    job.result = job.runner.Generate(job.request, job.is_cancelled);
+  } catch (const std::exception& error) {
+    if (!job.runner.DeviceLost())
+      throw;
+    // The client learns of the loss alone, so the log keeps its cause. No
+    // later request reaches the runner to log another.
+    Logger::Error("image", "event=device_lost remedy=restart reason=" +
+                               std::string(error.what()));
+    throw ImageDeviceLostError();
+  }
 }
 
 GufoImageServiceJob JobCallbacks(ImageJob& job) {
@@ -74,6 +85,10 @@ GufoImageServiceJob JobCallbacks(ImageJob& job) {
       .context = &job,
       .cancelled = [](void* context) noexcept -> int {
         return core::ffi::Call<ImageJob>(context, -1, [](ImageJob& self) {
+          // Before the client's check: the loss stops the server, and a
+          // request that saw the stop is no longer answered.
+          if (self.runner.DeviceLost())
+            throw ImageDeviceLostError();
           return self.is_cancelled && self.is_cancelled() ? 1 : 0;
         });
       },
@@ -117,6 +132,9 @@ GufoImageServiceJob JobCallbacks(ImageJob& job) {
 }
 
 }  // namespace
+
+ImageDeviceLostError::ImageDeviceLostError()
+    : std::runtime_error(kDeviceLostMessage) {}
 
 ext::ImageBuffer DecodeImage(std::span<const std::uint8_t> bytes) {
   if (bytes.size() > core::kMaxEncodedImageBytes || bytes.size() < 8)

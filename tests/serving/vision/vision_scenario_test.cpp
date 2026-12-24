@@ -599,6 +599,24 @@ void Generation() {
   runner->lost = false;
   transcript << " lost=" << service.device_lost() << '\n';
 
+  // The device is lost while a request runs. The runner sees none after it.
+  const auto loses = [&](std::string_view name, std::size_t count,
+                         bool finishes) {
+    runner->answer = [&, finishes](const auto& asked, const auto&) {
+      runner->lost = asked.seed == 8;
+      if (runner->lost && !finishes)
+        throw std::invalid_argument("the driver failed");
+      return ext::ImageResult{.image = Picture(1, 1), .metrics = {}};
+    };
+    run(name, service, request, count);
+    runner->answer = {};
+    run("after the loss", service, request);
+    run("cancelled after the loss", service, request, 1, after(0));
+    runner->lost = false;
+  };
+  loses("the second one loses the device", 3, false);
+  loses("the last one finishes as the device is lost", 2, true);
+
   // A runner without declared capabilities gets the historical framing.
   auto old = std::make_shared<FakeRunner>();
   old->capabilities.reset();
@@ -917,8 +935,8 @@ void Server() {
   send("health", "/health", "");
   send("models", "/v1/models", "");
   send("generation", "/v1/images/generations", body);
-  // Requests get the runner's own error, also after the loss; the server
-  // reports it and calls its hook once.
+  // Requests that fail for the loss say so, and the server calls its hook
+  // once. The runner sees none after it.
   runner->answer = [&](const auto&, const auto&) -> ext::ImageResult {
     runner->lost = true;
     throw std::runtime_error("device lost while generating");
@@ -928,6 +946,8 @@ void Server() {
              << '\n';
   send("after the loss", "/v1/images/generations", body);
   send("sdapi after the loss", "/sdapi/v1/txt2img", body);
+  send("a bad request after the loss", "/v1/images/generations", "{}");
+  send("a bad sdapi request after the loss", "/sdapi/v1/txt2img", "{}");
   send("health after the loss", "/health", "");
   transcript << "hook calls=" << lost << " runs=" << runner->seen.size()
              << '\n';

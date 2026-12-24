@@ -171,6 +171,13 @@ HttpResponse Generate(const HttpRequest& request, ImageService& service,
     return Error(400, error.what());
   } catch (const ext::ImageResourceError& error) {
     return Error(503, error.what());
+  } catch (const ImageDeviceLostError& error) {
+    // This error shape has no code, so `status` tells the loss from a request
+    // that does not fit, as it does in the answer of /health.
+    auto body = json::Value::object();
+    body["status"] = "device_lost";
+    body["error"] = error.what();
+    return Reply(503, body);
   } catch (const std::exception& error) {
     return Error(500, error.what());
   }
