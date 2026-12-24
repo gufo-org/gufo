@@ -257,11 +257,13 @@ mod tests {
             b"GET\t/ HTTP/1.1\r\n\r\n",
             b"G@T / HTTP/1.1\r\n\r\n",
             b"GET /a\x01b HTTP/1.1\r\n\r\n",
+            b"GET /\xff HTTP/1.1\r\n\r\n",
             b"GET / HTTP/2\r\n\r\n",
             b"GET http://h/ HTTP/1.1\r\n\r\n",
             b"GET / HTTP/1.1\r\nX : v\r\n\r\n",
             b"GET / HTTP/1.1\r\nX: a\r\n b\r\n\r\n",
             b"GET / HTTP/1.1\r\nX: a\x00b\r\n\r\n",
+            b"GET / HTTP/1.1\r\nX: a\x01b\r\n\r\n",
             b"\r\n\r\nGET / HTTP/1.1\r\n\r\n",
             b"\n\n",
         ] {

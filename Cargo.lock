@@ -485,7 +485,6 @@ dependencies = [
 name = "gufo-http"
 version = "0.0.0"
 dependencies = [
- "gufo-ffi",
  "httparse",
 ]
 
@@ -628,7 +627,6 @@ dependencies = [
  "gufo-generation-parse",
  "gufo-gguf",
  "gufo-gzip",
- "gufo-http",
  "gufo-http-client",
  "gufo-http-server",
  "gufo-image-service",
@@ -648,7 +646,6 @@ dependencies = [
  "gufo-video-jobs",
  "gufo-video-parameters",
  "gufo-video-request",
- "gufo-websocket",
 ]
 
 [[package]]
@@ -754,7 +751,6 @@ name = "gufo-websocket"
 version = "0.0.0"
 dependencies = [
  "gufo-base64",
- "gufo-ffi",
  "gufo-sha1",
 ]
 

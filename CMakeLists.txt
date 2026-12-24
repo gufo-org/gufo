@@ -1337,7 +1337,6 @@ endfunction()
 
   add_subdirectory(tests/serving/audio)
 
-  add_subdirectory(tests/protocol/http)
 
   add_subdirectory(tests/serving/media)
 

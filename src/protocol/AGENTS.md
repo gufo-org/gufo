@@ -27,5 +27,5 @@ have no C ABI: the Rust sessions in `serving/audio/src/` use them directly.
 ```sh
 cargo test -p gufo-chat-request -p gufo-http-server
 python3 tools/ci/check-rust-abi.py
-ctest --preset cpu-test -R '^(chat_request_test|sampling_request_golden_test|http_server_test|http_request_test)([.].+)?$' --output-on-failure
+ctest --preset cpu-test -R '^(chat_request_test|sampling_request_golden_test|http_server_test)([.].+)?$' --output-on-failure
 ```

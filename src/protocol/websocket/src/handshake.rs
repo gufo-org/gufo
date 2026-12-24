@@ -38,6 +38,19 @@ mod tests {
         assert_eq!(&accept_key(b"AAAAAAAAAAAAAAAAAAAAAA=="), b"ICX+Yqv66kxgM0FcWaLWlFLwTAI=");
     }
 
+    /// The keys of every length up to 200, whose joined values hash to what
+    /// Python's hashlib gives.
+    #[test]
+    fn keys_of_every_length() {
+        let joined: Vec<u8> = (0..=200_usize)
+            .flat_map(|len| {
+                let key: Vec<u8> = (0..len).map(|index| (index * 7 + len) as u8).collect();
+                accept_key(&key)
+            })
+            .collect();
+        assert_eq!(&accept_key(&joined), b"aTYE8IzGVDn8Kps9G8ssjDbhFcA=");
+    }
+
     #[test]
     fn a_key_is_16_bytes_in_canonical_base64() {
         assert!(is_key(b"dGhlIHNhbXBsZSBub25jZQ=="));

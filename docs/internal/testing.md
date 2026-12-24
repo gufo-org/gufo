@@ -162,8 +162,8 @@ after it.
 round trips, canonical padding, decoded-size limits, data URLs and invalid
 reference audio. Rust unit tests cover error ordering and the codec itself.
 
-`http_request_test` checks expected head fields and framing through the C ABI,
-both at once and one byte at a time. It fixes each intentional difference of
+The Rust tests of `src/protocol/http` check head fields and framing, both at
+once and one byte at a time. They fix each intentional difference of
 the port: strict request-line whitespace, token methods, valid UTF-8 targets,
 no control bytes in targets or values, a 100-field limit, bare LF line ends
 and one leading empty line. Rust tests also check query parameters, header
@@ -178,11 +178,10 @@ fields.
 `/v1/audio/transcriptions` with generated results of the model, and compares
 the replies, stream events and log details with pinned ones.
 
-`websocket_frame_test` checks expected queued messages and reply frames through
-the C ABI: fragments, pings, close codes, UTF-8, length encodings, truncation
-and queue limits. Rust tests cover protocol rejections and buffer reuse;
-`audio_websocket_test` covers sockets. All three parser caller tests run in
-the CPU suite. The frozen C++ decoders and multipart parsers were retired after
+The Rust tests of `src/protocol/websocket` check the frame reader: fragments,
+pings, close codes, UTF-8, length encodings, truncation, protocol rejections
+and buffer reuse. `audio_websocket_test` covers sockets and
+`websocket_queue_test` their queue limits. The frozen C++ decoders and multipart parsers were retired after
 their ports shipped in v0.34.0 or earlier. The audio decoder has no frozen C++ oracle; its independent
 symphonia PCM and numerical resampler checks remain.
 
