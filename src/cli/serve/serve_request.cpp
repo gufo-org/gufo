@@ -1,15 +1,10 @@
 #include "src/cli/serve/serve_request.hpp"
 
-#include <charconv>
 #include <chrono>
-#include <cstdlib>
 #include <filesystem>
-#include <limits>
-#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -27,37 +22,12 @@ std::span<const GufoCliServePair> Pairs(const GufoCliServePair* items,
   return {items, count};
 }
 
-// Keep whole integers on the existing port validation path, even if they
-// exceed the representation of ServeServerConfig::port.
-std::optional<int> EnvPortValue(std::string_view text) {
-  int port = 0;
-  const auto [end, error] =
-      std::from_chars(text.data(), text.data() + text.size(), port);
-  if (end != text.data() + text.size())
-    return std::nullopt;
-  if (error == std::errc::result_out_of_range)
-    return text.front() == '-' ? std::numeric_limits<int>::min()
-                               : std::numeric_limits<int>::max();
-  if (error != std::errc{})
-    return std::nullopt;
-  return port;
-}
-
 server::ServeServerConfig ServerOf(const GufoCliServeServer& options) {
   server::ServeServerConfig config;
-  if (options.host.set) {
+  if (options.host.set)
     config.host = Native(options.host.value);
-  } else if (const char* env_host = std::getenv("HOST");
-             env_host != nullptr && *env_host != '\0') {
-    config.host = env_host;
-  }
-  if (options.port.set) {
+  if (options.port.set)
     config.port = static_cast<int>(options.port.value);
-  } else if (const char* env_port = std::getenv("PORT");
-             env_port != nullptr && *env_port != '\0') {
-    if (const auto applied_port = EnvPortValue(env_port))
-      config.port = *applied_port;
-  }
   Set(options.session_count, &config.session_count);
   Set(options.max_connections, &config.max_connections);
   Set(options.max_request_bytes, &config.max_request_body_bytes);

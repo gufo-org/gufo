@@ -1,3 +1,4 @@
+#include "tests/support/chat_decode_support.hpp"
 #include "tests/support/doctest.hpp"
 #include "tests/support/openai_chat_test_support.hpp"
 
@@ -170,7 +171,7 @@ TEST_CASE("TestToolMarkersInsideConstrainedReasoning") {
               body["tools"].push_back(std::move(flat));
               gufo::server::ChatRequest chat;
               chat.reasoning.enabled = true;
-              Expect(!gufo::server::DecodeResponseControls(body, &chat),
+              Expect(!gufo::test::DecodeResponseControls(body, &chat),
                      "reasoning marker fixture has valid Responses controls");
               response = gufo::test::CreateOpenAiResponse(
                   Request(body.dump()), backend, chat, 4096, {}, stream);
@@ -303,7 +304,7 @@ TEST_CASE("TestToolMarkersWhenToolsDisabled") {
             }
             gufo::server::ChatRequest chat;
             chat.reasoning.enabled = phase != 0;
-            Expect(!gufo::server::DecodeResponseControls(body, &chat),
+            Expect(!gufo::test::DecodeResponseControls(body, &chat),
                    "disabled tools have valid Responses controls");
             response = gufo::test::CreateOpenAiResponse(
                 Request(body.dump()), backend, chat, 4096, {}, stream);
@@ -581,7 +582,7 @@ TEST_CASE("TestNativeReferencedArgumentTypes") {
       gufo::server::HttpResponse response;
       if (responses) {
         gufo::server::ChatRequest chat;
-        Expect(!gufo::server::DecodeResponseControls(body, &chat),
+        Expect(!gufo::test::DecodeResponseControls(body, &chat),
                "referenced Responses tool schema is accepted");
         response = gufo::test::CreateOpenAiResponse(
             Request(body.dump()), backend, chat, 256, {}, false);
@@ -890,7 +891,7 @@ TEST_CASE("TestToolMetadataAndFraming") {
     "parallel_tool_calls":null})");
   for (const bool stream : {false, true}) {
     gufo::server::ChatRequest chat;
-    Expect(!gufo::server::DecodeResponseControls(body, &chat),
+    Expect(!gufo::test::DecodeResponseControls(body, &chat),
            "Responses accepts nullable parallel_tool_calls");
     Expect(chat.forced_tool_name == "f" && !chat.parallel_tool_calls,
            "named tools retain their identity and single-call semantics");
@@ -926,11 +927,11 @@ TEST_CASE("TestToolMetadataAndFraming") {
   }
   body["tool_choice"] = "auto";
   gufo::server::ChatRequest chat;
-  Expect(!gufo::server::DecodeResponseControls(body, &chat) &&
+  Expect(!gufo::test::DecodeResponseControls(body, &chat) &&
              chat.parallel_tool_calls && chat.forced_tool_name.empty(),
          "null Responses parallel control retains default");
   chat.forced_tool_name = "f";
-  Expect(!gufo::server::DecodeResponseControls(
+  Expect(!gufo::test::DecodeResponseControls(
              gufo::json::parse(R"({"tool_choice":"none"})"), &chat) &&
              chat.forced_tool_name.empty() &&
              chat.tool_choice == gufo::server::ChatRequest::ToolChoice::kNone,

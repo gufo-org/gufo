@@ -2,7 +2,8 @@
 
 use crate::launch::{LaunchHost, OpenFailure};
 use crate::names::ServedNames;
-use gufo_ffi::input;
+use crate::server::{LogLevel, ServerOptions};
+use gufo_ffi::{guard_or, input};
 use std::ffi::c_void;
 
 pub use gufo_ffi::Text as GufoServeBytes;
@@ -45,6 +46,60 @@ pub struct GufoServeHost {
     pub load_completed: Option<
         unsafe extern "C" fn(context: *mut c_void, details: GufoServeBytes, gpu_loaded: bool),
     >,
+}
+
+/// The shared server options of a command line. `log_level` is -1 without
+/// `--log-level`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct GufoServeServerOptions {
+    pub host: GufoServeBytes,
+    pub port: i32,
+    pub log_level: i32,
+    pub session_count: u64,
+    pub max_connections: u64,
+    pub max_request_bytes: u64,
+    pub verbose: bool,
+}
+
+const OPTIONS_INVALID: i32 = -1;
+const OPTIONS_INTERNAL: i32 = -2;
+
+/// # Safety
+/// `options` is null or valid, with a readable host; `write` takes
+/// `write_ctx` and bytes that are valid during the call only.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_serve_check_options(
+    options: *const GufoServeServerOptions,
+    write: Option<GufoServeWriteFn>,
+    write_ctx: *mut c_void,
+) -> i32 {
+    guard_or(OPTIONS_INTERNAL, || {
+        // SAFETY: the caller passes null or valid options.
+        let raw = unsafe { options.as_ref() }?;
+        let write = write?;
+        let options = ServerOptions {
+            // SAFETY: the caller's host is readable for its length.
+            host: unsafe { input(raw.host.data, raw.host.len) }?,
+            port: raw.port,
+            session_count: raw.session_count,
+            max_connections: raw.max_connections,
+            max_request_bytes: raw.max_request_bytes,
+            verbose: raw.verbose,
+            log_level: match raw.log_level {
+                -1 => None,
+                level => Some(LogLevel::from_raw(level)?),
+            },
+        };
+        let (text, result) = match options.check() {
+            Ok(level) => (options.line(level), level as i32),
+            Err(error) => (error.to_owned(), OPTIONS_INVALID),
+        };
+        // SAFETY: `write` takes the caller's context and these bytes.
+        unsafe { write(write_ctx, text.as_ptr(), text.len()) };
+        Some(result)
+    })
 }
 
 type AskFn = unsafe extern "C" fn(*mut c_void) -> bool;

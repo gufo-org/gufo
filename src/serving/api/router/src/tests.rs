@@ -1,26 +1,25 @@
 //! Limits, timeouts and shutdown hold alike for a route answered in Rust and
 //! one that falls through to C++. `http_replies_test` covers the replies.
 
-use crate::app::{Api, Call, answer_call, route_of};
+use crate::app::{Api, Call, Entry, Methods, answer_call, route_of, routes};
 use crate::ffi::{
-    GUFO_API_IMAGE_OK, GUFO_API_RUN_INVALID, GUFO_API_RUN_OK, GufoApiCancel, GufoApiDecisionRunner,
-    GufoApiFloats, GufoApiHost, GufoApiImage, GufoApiImageMetrics, GufoApiImageOptions,
-    GufoApiImageRunner, GufoApiInputs, GufoApiJobs, GufoApiMediaRunner, GufoApiModelFn,
-    GufoApiModelRunner, GufoApiPixels, GufoApiReport, GufoApiRequestLog, GufoApiSpeechRunner,
-    GufoApiTextRunner, GufoApiTranscriptionRunner,
+    GUFO_API_IMAGE_OK, GUFO_API_RUN_INVALID, GUFO_API_RUN_OK, GufoApiCacheEvents, GufoApiCancel,
+    GufoApiDecisionRunner, GufoApiFloats, GufoApiHost, GufoApiImage, GufoApiImageMetrics,
+    GufoApiImageOptions, GufoApiImageRunner, GufoApiInputs, GufoApiJobs, GufoApiMediaRunner,
+    GufoApiModelFn, GufoApiModelRunner, GufoApiPixels, GufoApiReport, GufoApiRequestLog,
+    GufoApiSocketModels, GufoApiSpeechRunner, GufoApiTextRunner, GufoApiTranscriptionRunner,
+    GufoApiVideoRunner,
 };
 use crate::host::{Host, Raised, view};
 use crate::reply::{Answer, Answered};
-use bytes::Bytes;
 use gufo_audio::clip::GufoTranscriptionRunner;
 use gufo_audio::speech::GufoSpeechRunner;
 use gufo_embed::{Capability, GufoEmbedService, Prompts, Service};
 use gufo_embedding_request::GufoEmbeddingOptions;
 use gufo_ffi::testing::{OneRefusal, pause_refusal, refuse_nth};
 use gufo_http_server::{
-    GufoHttpBytesSink, GufoHttpRequestView, GufoHttpResponder, GufoHttpServer,
-    GufoHttpServerConfig, GufoHttpSliceView, gufo_http_server_port, gufo_http_server_run,
-    gufo_http_server_stop,
+    GufoHttpBytesSink, GufoHttpServer, GufoHttpServerConfig, GufoHttpSliceView,
+    gufo_http_server_port, gufo_http_server_run, gufo_http_server_stop,
 };
 use gufo_image_service::GufoImageService;
 use gufo_serve_host::ServedNames;
@@ -30,13 +29,13 @@ use std::ffi::{c_int, c_void};
 use std::hint::black_box;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// A route answered in Rust and one that is not; both wait at the gate.
-const ROUTES: [&str; 2] = ["/ready", "/unported"];
+/// Two routes that wait at the gate, one of them only in these tests.
+const ROUTES: [&str; 2] = ["/ready", "/gated"];
 const LONG: Duration = Duration::from_secs(20);
 
 #[derive(Default)]
@@ -48,9 +47,12 @@ struct State {
 
 /// Holds handlers while closed.
 #[derive(Default)]
-struct Gate {
+pub struct Gate {
     state: Mutex<State>,
     changed: Condvar,
+    /// Whether the device is lost, and how often the server was told so.
+    pub lost: AtomicBool,
+    pub told: AtomicUsize,
 }
 
 impl Gate {
@@ -95,20 +97,24 @@ fn enter(context: *mut c_void) {
     use_deep_stack((&raw const start).addr());
 }
 
-#[allow(unsafe_code)]
-extern "C" fn handle(
-    context: *mut c_void,
-    _request: *const GufoHttpRequestView,
-    responder: *mut GufoHttpResponder,
-) {
-    enter(context);
-    // SAFETY: the transport passes a responder valid for this call.
-    let responder = unsafe { &mut *responder };
-    responder.respond_buffered(200, Vec::new(), Bytes::from_static(b"unported"));
+/// A route that also waits at the gate, which is the table's context.
+fn gated<'a>(host: &'a Host, _: &'a Call<'a>) -> Result<Answered<'a>, Raised> {
+    host.ready()?;
+    Ok(Answer::ok(b"gated".to_vec()))
 }
 
 extern "C" fn device_lost(_: *mut c_void) -> c_int {
     0
+}
+
+/// The state of the gate, which is the context of a `Server`'s table.
+#[allow(unsafe_code)]
+extern "C" fn gate_lost(context: *mut c_void) -> c_int {
+    // SAFETY: as in `enter`.
+    let gate = unsafe { &*context.cast::<Gate>() };
+    let lost = gate.lost.load(Ordering::SeqCst);
+    gate.told.fetch_add(usize::from(lost), Ordering::SeqCst);
+    c_int::from(lost)
 }
 extern "C" fn jobs(_: *mut c_void, _: *mut GufoApiJobs) {}
 extern "C" fn ready(
@@ -154,6 +160,17 @@ pub const NO_MEDIA: GufoApiMediaRunner = GufoApiMediaRunner {
     create_object: None,
     upscale: None,
 };
+pub const NO_VIDEO: GufoApiVideoRunner = GufoApiVideoRunner {
+    context: std::ptr::null_mut(),
+    jobs: std::ptr::null(),
+    serves: None,
+    preset: None,
+    duration_frames: None,
+    validate: None,
+    read_image_url: None,
+    is_image: None,
+    payload: None,
+};
 const NO_MODEL: GufoApiModelRunner = GufoApiModelRunner {
     service: std::ptr::null(),
     context: std::ptr::null_mut(),
@@ -167,11 +184,23 @@ const NO_MODEL: GufoApiModelRunner = GufoApiModelRunner {
 };
 
 /// A host without services.
+const NO_CACHE_EVENTS: GufoApiCacheEvents = GufoApiCacheEvents {
+    log: std::ptr::null_mut(),
+    instance: GufoHttpSliceView { data: std::ptr::null(), len: 0 },
+    only_connection: false,
+    list: None,
+    subscribe: None,
+    unsubscribe: None,
+    sequence: None,
+    since: None,
+    open: None,
+    wait: None,
+};
+
 pub fn table(context: *mut c_void) -> GufoApiHost {
     GufoApiHost {
         context,
         device_lost_message: view(b"lost"),
-        handle: Some(handle),
         device_lost: Some(device_lost),
         jobs: Some(jobs),
         ready: Some(ready),
@@ -191,6 +220,7 @@ pub fn table(context: *mut c_void) -> GufoApiHost {
             decide: None,
         },
         media: NO_MEDIA,
+        video: NO_VIDEO,
         speech: NO_SPEECH,
         transcription: GufoApiTranscriptionRunner {
             service: std::ptr::null(),
@@ -217,12 +247,21 @@ pub fn table(context: *mut c_void) -> GufoApiHost {
         log_enabled: Some(log_enabled),
         log: Some(log),
         log_request: Some(log_request),
+        cache_events: NO_CACHE_EVENTS,
+        voice_page: false,
+        sockets: GufoApiSocketModels {
+            context: std::ptr::null_mut(),
+            converses: false,
+            open_transcriber: None,
+            open_conversation: None,
+            close: None,
+        },
     }
 }
 
-struct Server {
+pub struct Server {
     server: Arc<GufoHttpServer>,
-    gate: Arc<Gate>,
+    pub gate: Arc<Gate>,
     port: u16,
     run: Option<JoinHandle<()>>,
 }
@@ -234,25 +273,41 @@ impl Server {
     }
 
     fn with_body_limit(max_connections: usize, max_request_body_bytes: usize) -> Self {
+        Self::open(&[(&["/gated"], Methods::Get, gated)], |config| {
+            config.max_connections = max_connections;
+            config.max_request_body_bytes = max_request_body_bytes;
+        })
+    }
+
+    /// A server that also has the routes `extra`.
+    pub fn open(extra: &[Entry], configure: impl FnOnce(&mut GufoHttpServerConfig)) -> Self {
         let gate = Arc::new(Gate::default());
-        let table = table(Arc::as_ptr(&gate).cast_mut().cast());
+        let table = GufoApiHost {
+            device_lost: Some(gate_lost),
+            ..table(Arc::as_ptr(&gate).cast_mut().cast())
+        };
         let address = "127.0.0.1";
-        let config = GufoHttpServerConfig {
+        let mut config = GufoHttpServerConfig {
             host: address.as_ptr(),
             host_len: address.len(),
             port: 0,
-            max_request_body_bytes,
-            max_connections,
+            max_request_body_bytes: 1024,
+            max_connections: 4,
             sse_heartbeat_interval_ms: 1000,
             keep_alive: 1,
             keep_alive_idle_timeout_ms: 200,
             max_requests_per_connection: 3,
             write_stall_timeout_ms: 0,
         };
+        configure(&mut config);
         // SAFETY: the callbacks are static, and `Server` keeps the gate.
         let host = unsafe { Host::new(&table) }.unwrap();
+        let mut routes = routes(&host);
+        routes.extend_from_slice(extra);
         // SAFETY: the address is a static string.
-        let server = unsafe { GufoHttpServer::with_application(&config, Arc::new(Api::new(host))) };
+        let server = unsafe {
+            GufoHttpServer::with_application(&config, Arc::new(Api::with_routes(host, routes)))
+        };
         let server = Arc::new(server.unwrap());
         // SAFETY: the server is alive; so for the calls below.
         let port = unsafe { gufo_http_server_port(Arc::as_ptr(&server)) };
@@ -269,19 +324,19 @@ impl Server {
         unsafe { gufo_http_server_stop(Arc::as_ptr(&self.server).cast_mut()) };
     }
 
-    fn send(&self, request: &str) -> TcpStream {
+    pub fn send(&self, request: &str) -> TcpStream {
         let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
         stream.set_read_timeout(Some(LONG)).unwrap();
         stream.write_all(request.as_bytes()).unwrap();
         stream
     }
 
-    fn get(&self, path: &str) -> TcpStream {
+    pub fn get(&self, path: &str) -> TcpStream {
         self.send(&format!("GET {path} HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n"))
     }
 
     /// The status of `path` once a connection is free for it.
-    fn status_when_free(&self, path: &str) -> u16 {
+    pub fn status_when_free(&self, path: &str) -> u16 {
         let start = Instant::now();
         loop {
             let status = status(self.get(path));
@@ -304,7 +359,7 @@ impl Drop for Server {
 }
 
 /// Everything until the connection closes.
-fn read(mut stream: TcpStream) -> String {
+pub fn read(mut stream: TcpStream) -> String {
     let mut reply = Vec::new();
     if let Err(error) = stream.read_to_end(&mut reply) {
         assert_eq!(error.kind(), ErrorKind::ConnectionReset);
@@ -720,8 +775,9 @@ pub fn refuse_each(host: &Host, path: &str, body: &str, status: u16) -> usize {
         let ((status, text), refused) = refuse_nth(nth, run);
         if !refused {
             assert_eq!((status, text.len()), (whole.0, whole.1.len()), "{start}");
-            // `created` is the time.
-            assert!(text == whole.1 || path.starts_with("/v1/images"), "{start}");
+            // `created` is the time, and each video job has its own ID.
+            let varies = path.starts_with("/v1/images") || path == "/v1/videos";
+            assert!(text == whole.1 || varies, "{start}");
             return nth - 1;
         }
         let raised = status == 0 && text == b"std::bad_alloc";
@@ -1031,4 +1087,20 @@ fn a_refused_allocation_raises_in_the_image_routes() {
         refusals += refuse_each(&host, path, &body, status);
     }
     assert!(refusals > 40, "{refusals}");
+}
+
+#[test]
+fn a_path_without_a_route_gets_404() {
+    let server = Server::start(4);
+    let missing = r#"{"error":{"message":"no route for this path","type":"invalid_request_error","code":"not_found"}}"#;
+    for request in [
+        "GET /nowhere HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n",
+        "POST /nowhere HTTP/1.1\r\nHost: t\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}",
+        // A route of another method.
+        "DELETE /ready HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n",
+    ] {
+        let reply = read(server.send(request));
+        assert!(reply.starts_with("HTTP/1.1 404 "), "{reply}");
+        assert!(reply.ends_with(missing), "{reply}");
+    }
 }

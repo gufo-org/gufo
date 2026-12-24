@@ -325,6 +325,10 @@ dependencies = [
  "gufo-media-service",
  "gufo-serve-host",
  "gufo-speech-request",
+ "gufo-video-jobs",
+ "gufo-video-parameters",
+ "gufo-video-request",
+ "gufo-websocket",
  "http",
  "http-body-util",
  "tower-service",
@@ -484,7 +488,6 @@ dependencies = [
 name = "gufo-http"
 version = "0.0.0"
 dependencies = [
- "gufo-ffi",
  "httparse",
 ]
 
@@ -627,7 +630,6 @@ dependencies = [
  "gufo-generation-parse",
  "gufo-gguf",
  "gufo-gzip",
- "gufo-http",
  "gufo-http-client",
  "gufo-http-server",
  "gufo-image-service",
@@ -639,6 +641,7 @@ dependencies = [
  "gufo-metrics",
  "gufo-png",
  "gufo-safetensors",
+ "gufo-serve-host",
  "gufo-text-launch",
  "gufo-tokenizer-json",
  "gufo-tp-pair",
@@ -646,7 +649,6 @@ dependencies = [
  "gufo-video-jobs",
  "gufo-video-parameters",
  "gufo-video-request",
- "gufo-websocket",
 ]
 
 [[package]]
@@ -662,6 +664,7 @@ name = "gufo-serve-host"
 version = "0.0.0"
 dependencies = [
  "gufo-ffi",
+ "gufo-http-server",
 ]
 
 [[package]]
@@ -723,6 +726,14 @@ dependencies = [
  "gufo-ffi",
  "gufo-json",
  "gufo-serve-host",
+ "gufo-video-parameters",
+]
+
+[[package]]
+name = "gufo-video-parameters"
+version = "0.0.0"
+dependencies = [
+ "gufo-ffi",
 ]
 
 [[package]]
@@ -750,7 +761,6 @@ name = "gufo-websocket"
 version = "0.0.0"
 dependencies = [
  "gufo-base64",
- "gufo-ffi",
  "gufo-sha1",
 ]
 

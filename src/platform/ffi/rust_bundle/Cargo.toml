@@ -28,7 +28,6 @@ gufo-extension-manager = { path = "../../../ext/extension_manager" }
 gufo-generation-parse = { path = "../../../serving/text/generation_parse" }
 gufo-gguf = { path = "../../../formats/gguf" }
 gufo-gzip = { path = "../../../formats/gzip" }
-gufo-http = { path = "../../../protocol/http" }
 gufo-http-client = { path = "../../../protocol/http_client" }
 gufo-http-server = { path = "../../../protocol/http_server" }
 gufo-image-service = { path = "../../../serving/vision/image_service" }
@@ -40,6 +39,7 @@ gufo-media-service = { path = "../../../serving/media/media_service" }
 gufo-metrics = { path = "../../../serving/metrics" }
 gufo-png = { path = "../../../formats/png" }
 gufo-safetensors = { path = "../../../formats/safetensors" }
+gufo-serve-host = { path = "../../../serving/launch/serve_host" }
 gufo-text-launch = { path = "../../../serving/text/launch" }
 gufo-tp-pair = { path = "../../../serving/text/tp_pair" }
 gufo-tp-wire = { path = "../../../protocol/tp_wire" }
@@ -47,4 +47,3 @@ gufo-tokenizer-json = { path = "../../../formats/tokenizer_json" }
 gufo-video-jobs = { path = "../../../serving/vision/video_jobs" }
 gufo-video-parameters = { path = "../../../ext/video_parameters" }
 gufo-video-request = { path = "../../../protocol/video_request" }
-gufo-websocket = { path = "../../../protocol/websocket" }

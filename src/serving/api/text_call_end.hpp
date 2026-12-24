@@ -10,8 +10,8 @@
 #include <string_view>
 
 #include "src/formats/json/cpp/json.hpp"
-#include "src/serving/api/api_routes.hpp"
 #include "src/serving/api/model_service_host.hpp"
+#include "src/serving/text/chat_request.hpp"
 #include "src/serving/text/sampling_request.hpp"
 
 namespace gufo::server {
@@ -30,7 +30,7 @@ struct End {
     value.tokens = tokens;
     Send(value);
   }
-  void Reject(const HttpResponse& reply) const {
+  void Reject(const RefusedRequest& reply) const {
     const auto body = json::parse(reply.body);
     const auto* error = body.find("error");
     const std::string code =

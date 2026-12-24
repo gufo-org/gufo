@@ -775,6 +775,7 @@ add_library(gufo_http STATIC
   src/serving/api/generation_host.cpp
   src/serving/api/text_runner_host.cpp
   src/serving/api/media_runner_host.cpp
+  src/serving/api/video_runner_host.cpp
   src/serving/api/model_service_host.cpp
   src/serving/embed/cpp/embed_service.cpp
   src/serving/embed/cpp/embedding_service.cpp
@@ -787,16 +788,17 @@ add_library(gufo_http STATIC
   src/serving/audio/cpp/speech_runner.cpp
   src/serving/audio/cpp/transcription_runner.cpp
   src/serving/audio/cpp/tts_service.cpp
-  src/serving/api/video_api.cpp
   src/serving/vision/video_jobs/cpp/video_jobs.cpp
-  src/serving/api/api_routes.cpp
-  src/serving/api/cache_events_api.cpp
-  src/serving/api/websocket_upgrade.cpp
-  src/protocol/websocket/cpp/websocket.cpp
+  src/serving/api/api_host.cpp
+  src/serving/api/api_server.cpp
+  src/serving/api/chat_decode_host.cpp
+  src/serving/api/model_facts_host.cpp
+  src/serving/launch/loading_responder.cpp
+  src/serving/api/cache_events_host.cpp
   src/serving/audio/cpp/asr_websocket.cpp
   src/serving/audio/cpp/voice_websocket.cpp
   src/serving/decision/cpp/decision_service.cpp
-  src/serving/audio/cpp/tts_websocket.cpp
+  src/serving/api/socket_models_host.cpp
   src/serving/text/chat_request.cpp
   src/serving/text/sampling_request.cpp
   src/serving/text/generation_parse/cpp/generation_parse.cpp
@@ -1336,7 +1338,6 @@ endfunction()
 
   add_subdirectory(tests/serving/audio)
 
-  add_subdirectory(tests/protocol/http)
 
   add_subdirectory(tests/serving/media)
 
@@ -1437,6 +1438,7 @@ endfunction()
   add_executable(audio_websocket_test tests/serving/audio/audio_websocket_test.cpp)
   target_link_libraries(audio_websocket_test PRIVATE gufo_http)
   target_compile_definitions(audio_websocket_test PRIVATE
+    GUFO_VOICE_PAGE="${PROJECT_SOURCE_DIR}/src/serving/audio/src/voice.html"
     GUFO_AUDIO_WEBSOCKET_GOLDEN="${PROJECT_SOURCE_DIR}/tests/serving/audio/audio_websocket_golden.jsonl")
   add_test(NAME audio_websocket_test COMMAND audio_websocket_test)
   set_tests_properties(audio_websocket_test PROPERTIES LABELS "cpu;server;audio" TIMEOUT 30)
@@ -1545,26 +1547,18 @@ endfunction()
     set_tests_properties(video_cli_test PROPERTIES
       LABELS "cpu;server;cli;minimax-h3;quality")
 
-    add_executable(video_jobs_test
-      tests/serving/vision/video_jobs_test.cpp
-      src/serving/vision/video_jobs/cpp/video_jobs.cpp
-    )
-    target_link_libraries(video_jobs_test PRIVATE gufo_logging gufo_core
-      ${gufo_minimax_h3_test_libraries} gufo_cache gufo_ext_runtime)
-    add_test(NAME video_jobs_test COMMAND video_jobs_test)
-    set_tests_properties(video_jobs_test PROPERTIES
-      LABELS "cpu;server;video;minimax-h3;queue;cancellation;quality")
+    gufo_add_test(video_jobs_test
+      SOURCES tests/serving/vision/video_jobs_test.cpp
+      LIBS gufo_http ${gufo_minimax_h3_test_libraries}
+      LABELS cpu server video minimax-h3 queue cancellation quality
+      TIMEOUT 60)
 
     # Video job scenarios with expected transcripts.
-    add_executable(video_jobs_scenario_test
-      tests/serving/vision/video_jobs_scenario_test.cpp
-      src/serving/vision/video_jobs/cpp/video_jobs.cpp
-    )
-    target_link_libraries(video_jobs_scenario_test PRIVATE gufo_logging gufo_core
-      ${gufo_minimax_h3_test_libraries} gufo_cache gufo_ext_runtime)
-    add_test(NAME video_jobs_scenario_test COMMAND video_jobs_scenario_test)
-    set_tests_properties(video_jobs_scenario_test PROPERTIES
-      LABELS "cpu;server;video;minimax-h3;queue;cancellation;correctness")
+    gufo_add_test(video_jobs_scenario_test
+      SOURCES tests/serving/vision/video_jobs_scenario_test.cpp
+      LIBS gufo_http ${gufo_minimax_h3_test_libraries}
+      LABELS cpu server video minimax-h3 queue cancellation correctness
+      TIMEOUT 60)
 
     # Its video server needs the MiniMax H3 provider.
     gufo_add_test(http_replies_test
@@ -1575,29 +1569,13 @@ endfunction()
     target_compile_definitions(http_replies_test PRIVATE
       GUFO_HTTP_REPLIES="${PROJECT_SOURCE_DIR}/tests/serving/api/http_replies.golden")
 
-    add_executable(video_api_test
-      tests/serving/api/video_api_test.cpp
-      src/serving/api/video_api.cpp
-      src/serving/vision/video_jobs/cpp/video_jobs.cpp
-    )
-    target_link_libraries(video_api_test PRIVATE gufo_logging gufo_core
-      ${gufo_minimax_h3_test_libraries} gufo_cache gufo_ext_runtime)
-    add_test(NAME video_api_test COMMAND video_api_test)
-    set_tests_properties(video_api_test PROPERTIES
-      LABELS "cpu;server;api;video;minimax-h3;quality")
-
-    # The Rust video request decoder with expected outcomes; no sockets,
-    # device, model or job storage.
-    add_executable(video_request_test
-      tests/serving/api/video_request_test.cpp
-      src/serving/api/video_api.cpp
-      src/serving/vision/video_jobs/cpp/video_jobs.cpp
-    )
-    target_link_libraries(video_request_test PRIVATE gufo_logging gufo_core
-      ${gufo_minimax_h3_test_libraries} gufo_cache gufo_ext_runtime)
-    add_test(NAME video_request_test COMMAND video_request_test)
-    set_tests_properties(video_request_test PROPERTIES
-      LABELS "cpu;server;api;video;minimax-h3;correctness")
+    gufo_add_test(http_video_replies_test
+      SOURCES tests/serving/api/http_video_replies_test.cpp
+      LIBS gufo_http ${gufo_minimax_h3_test_libraries}
+      LABELS cpu server http video minimax-h3 correctness
+      TIMEOUT 60)
+    target_compile_definitions(http_video_replies_test PRIVATE
+      GUFO_HTTP_VIDEO_REPLIES="${PROJECT_SOURCE_DIR}/tests/serving/api/http_video_replies.golden")
   endif()
 
   add_subdirectory(tests/functional)

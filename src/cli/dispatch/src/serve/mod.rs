@@ -77,8 +77,11 @@ impl Request {
         run: impl FnOnce(&GufoCliServeRequest) -> R,
     ) -> R {
         let options = texts(&self.provider_options);
+        let server = self
+            .server
+            .resolved(|name| std::env::var_os(name).map(|value| value.as_encoded_bytes().to_vec()));
         let mut request = GufoCliServeRequest {
-            server: self.server.ffi(),
+            server: server.ffi(),
             provider_command: GufoCliBytes::new(&self.provider_command),
             provider_options: options.as_ptr(),
             provider_option_count: options.len(),
@@ -179,7 +182,29 @@ pub(crate) struct Server {
     pub no_download: bool,
 }
 
+/// The whole decimal integer `text`, at the end of the range it exceeds, so
+/// that the check of the port reports it.
+fn environment_port(text: &[u8]) -> Option<i32> {
+    let digits = text.strip_prefix(b"-").unwrap_or(text);
+    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let beyond = if digits.len() == text.len() { i32::MAX } else { i32::MIN };
+    Some(std::str::from_utf8(text).ok()?.parse().unwrap_or(beyond))
+}
+
 impl Server {
+    /// Without `--host` and `--port`, a nonempty `HOST` and a whole `PORT` of
+    /// the environment apply.
+    fn resolved(&self, environment: impl Fn(&str) -> Option<Vec<u8>>) -> Self {
+        let environment = |name| environment(name).filter(|value| !value.is_empty());
+        let mut server = self.clone();
+        server.host = server.host.or_else(|| environment("HOST"));
+        server.port =
+            server.port.or_else(|| environment("PORT").and_then(|port| environment_port(&port)));
+        server
+    }
+
     pub(crate) fn ffi(&self) -> GufoCliServeServer {
         GufoCliServeServer {
             host: string(&self.host),

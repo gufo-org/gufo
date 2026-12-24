@@ -62,23 +62,8 @@ impl FrameWriter {
     }
 }
 
-pub(crate) struct WsHandlerCallback {
-    func: extern "C" fn(*mut std::ffi::c_void, *mut GufoWsSession),
-    ctx: usize,
-}
-
-impl WsHandlerCallback {
-    pub(crate) fn new(
-        func: extern "C" fn(*mut std::ffi::c_void, *mut GufoWsSession),
-        ctx: *mut std::ffi::c_void,
-    ) -> Self {
-        Self { func, ctx: ctx as usize }
-    }
-
-    fn call(self, session: *mut GufoWsSession) {
-        (self.func)(self.ctx as *mut std::ffi::c_void, session);
-    }
-}
+/// Serves one session on the thread that upgraded the connection.
+pub(crate) type WsHandler<'a> = Box<dyn FnOnce(&mut GufoWsSession) + 'a>;
 
 struct MessageQueue {
     messages: VecDeque<Vec<u8>>,
@@ -237,7 +222,7 @@ pub(crate) fn run_websocket_session(
     upgraded: Upgraded,
     runtime: &Handle,
     shutdown: watch::Receiver<bool>,
-    handler: WsHandlerCallback,
+    handler: WsHandler<'_>,
     idle_timeout: Duration,
 ) {
     let (mut read_half, write_half) = tokio::io::split(TokioIo::new(upgraded));
@@ -368,7 +353,7 @@ pub(crate) fn run_websocket_session(
 
     let mut session =
         GufoWsSession { runtime: runtime.clone(), writer: Arc::clone(&writer), shared };
-    handler.call(&mut session);
+    handler(&mut session);
     session.close(1000);
     watcher.abort();
     let read_half = runtime.block_on(reader_task).ok();
@@ -435,7 +420,9 @@ mod tests {
                 let done = session_done.lock().expect("lock").take();
                 tokio::task::spawn_blocking(move || {
                     let upgraded = runtime.block_on(on_upgrade).expect("upgrade");
-                    let handler = WsHandlerCallback::new(handler, std::ptr::null_mut());
+                    let handler = Box::new(move |session: &mut GufoWsSession| {
+                        handler(std::ptr::null_mut(), session);
+                    });
                     run_websocket_session(upgraded, &runtime, shutdown, handler, idle);
                     drop(done);
                 });

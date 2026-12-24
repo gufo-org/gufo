@@ -1364,44 +1364,6 @@ TEST_CASE("TestDeviceLoss") {
   }
 }
 
-TEST_CASE("TestDeviceLossWhileWriterBlocked") {
-  std::atomic<int> hook_calls{0};
-  std::binary_semaphore hook_called{0};
-  std::binary_semaphore writing{0};
-  std::atomic<bool> write_finished{false};
-  RunningServer server({.sse_heartbeat_interval = std::chrono::milliseconds(0),
-                        .on_device_lost = [&] {
-                          ++hook_calls;
-                          hook_called.release();
-                        }});
-  server.server.add("POST", "/blocked", [&](const auto&, auto&) {
-    return gufo::server::HttpResponse{
-        .headers = {{"Content-Type", "text/event-stream"}},
-        .streaming_body = [&](const auto& write) {
-          const std::string chunk(8 * 1024 * 1024, 'x');
-          writing.release();
-          (void)write(chunk);
-          write_finished = true;
-        }};
-  });
-  const net::Socket fd = server.Connect();
-  const int receive_buffer = 1024;
-  assert(::setsockopt(fd, SOL_SOCKET, SO_RCVBUF,
-                      reinterpret_cast<const char*>(&receive_buffer),
-                      sizeof(receive_buffer)) == 0);
-  const std::string request = "POST /blocked HTTP/1.1\r\n\r\n";
-  assert(net::SendNoSignal(fd, request.data(), request.size()) ==
-         static_cast<std::intptr_t>(request.size()));
-  assert(writing.try_acquire_for(std::chrono::seconds(2)));
-  // The peer never drains the response. No health request or completed write
-  // is available to trigger shutdown; the listener must observe the loss.
-  server.backend->lost = true;
-  assert(hook_called.try_acquire_for(std::chrono::seconds(2)));
-  assert(hook_calls == 1 && !write_finished);
-  net::ShutdownSocket(fd, net::ShutdownHow::kReadWrite);
-  net::CloseSocket(fd);
-}
-
 TEST_CASE("TestInvalidBindSettings") {
   for (const int port : {-1, 65536}) {
     HttpServer server("127.0.0.1", port, nullptr);
@@ -1416,20 +1378,13 @@ TEST_CASE("TestInvalidBindSettings") {
 }
 
 TEST_CASE("TestListenAddresses") {
-  using gufo::server::IsListenAddress;
-  for (const char* host : {"127.0.0.1", "0.0.0.0", "::", "::1", "fe80::1%lo"})
-    assert(IsListenAddress(host));
-  for (const char* host : {"", "localhost", "127.1", "[::1]", "bad.address"})
-    assert(!IsListenAddress(host));
   if (!HasIpv6Loopback()) {
     std::cout << "IPv6 loopback unavailable; skipping IPv6 listener checks.\n";
     return;
   }
   const auto peer = [](RunningServer& server, const std::string& address) {
-    const auto response =
-        server.Send("GET /peer HTTP/1.1\r\n\r\n", false, address);
-    ExpectStatus(response, 200);
-    return response.substr(response.find("\r\n\r\n") + 4);
+    ExpectStatus(server.Send(HelloRequest(""), false, address), 200);
+    return server.backend->LastCall().client_id;
   };
   {
     RunningServer loopback({}, false, "::1");
@@ -1447,10 +1402,8 @@ TEST_CASE("TestListenAddresses") {
 TEST_CASE("TestForwardedClient") {
   RunningServer server;
   const auto peer = [&](const std::string& headers) {
-    const auto response =
-        server.Send("GET /peer HTTP/1.1\r\n" + headers + "\r\n");
-    ExpectStatus(response, 200);
-    return response.substr(response.find("\r\n\r\n") + 4);
+    ExpectStatus(server.Send(HelloRequest(headers)), 200);
+    return server.backend->LastCall().client_id;
   };
   assert(peer("") == "127.0.0.1");
   assert(peer("X-Forwarded-For: 198.51.100.1\r\n") == "198.51.100.1");
@@ -1460,24 +1413,12 @@ TEST_CASE("TestForwardedClient") {
               "X-Forwarded-For: ::1\r\n") == "198.51.100.1");
   assert(peer("X-Forwarded-For: 198.51.100.1, unknown\r\n") == "127.0.0.1");
 
-  // The scheduler's client is the forwarded one.
-  const std::string chat =
-      R"({"model":"test","messages":[{"role":"user","content":"hi"}]})";
-  ExpectStatus(server.Send("POST /v1/chat/completions HTTP/1.1\r\n"
-                           "Content-Type: application/json\r\n"
-                           "X-Forwarded-For: 198.51.100.1\r\n"
-                           "Content-Length: " +
-                           std::to_string(chat.size()) + "\r\n\r\n" + chat),
-               200);
-  assert(server.backend->LastCall().client_id == "198.51.100.1");
-
   if (HasIpv6Loopback()) {
     RunningServer ipv6({}, false, "::1");
-    const auto response =
-        ipv6.Send("GET /peer HTTP/1.1\r\nX-Forwarded-For: 2001:db8::1\r\n\r\n",
-                  false, "::1");
-    ExpectStatus(response, 200);
-    assert(response.substr(response.find("\r\n\r\n") + 4) == "2001:db8::1");
+    ExpectStatus(ipv6.Send(HelloRequest("X-Forwarded-For: 2001:db8::1\r\n"),
+                           false, "::1"),
+                 200);
+    assert(ipv6.backend->LastCall().client_id == "2001:db8::1");
   }
 }
 

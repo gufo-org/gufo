@@ -31,10 +31,9 @@ and `src/families/`). Read them before adding or changing a crate.
   than adding a second route to `ServeLaunchContext`. Record the behavior of
   the replaced service and launch on `main` before porting, and compare
   against it.
-- HTTP handlers move from `src/serving/api` to Rust, one route group at a
-  time, behind one Rust router (`src/serving/api/router`); a route not moved
-  yet runs its C++ handler. Record its replies on `main` first
-  (`http_replies_test`) and keep status codes, headers and their order, bodies,
+- Every HTTP route is in Rust, behind one router (`src/serving/api/router`).
+  Before moving more of what a route calls to Rust, record its replies on
+  `main` first (`http_replies_test`) and keep status codes, headers and their order, bodies,
   event framing, logs, traces and metrics. A handler never blocks an async
   worker: C++ that waits, computes or uses the GPU runs on a blocking thread or
   reports through a callback.

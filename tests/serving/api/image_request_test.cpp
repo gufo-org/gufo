@@ -25,10 +25,10 @@
 
 #include "src/formats/base64/cpp/base64.hpp"
 #include "src/runtime/logging/logging.hpp"
-#include "src/serving/api/api_routes.hpp"
 #include "src/serving/vision/image_service/cpp/image_service.hpp"
 #include "tests/serving/api/pinned_outcomes.hpp"
 #include "tests/serving/api/route_answer.hpp"
+#include "tests/support/http_server.hpp"
 
 namespace {
 

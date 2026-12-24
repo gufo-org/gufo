@@ -146,7 +146,7 @@ impl<'a> SocketHost<'a> {
 }
 
 // The callbacks and their context are valid during the session, which
-// `gufo_audio_serve_transcription`'s caller guarantees; every range and pointer
+// `serve_transcription`'s caller guarantees; every range and pointer
 // passed below outlives the call it is passed to.
 #[allow(unsafe_code)]
 impl Host for SocketHost<'_> {
@@ -237,30 +237,23 @@ impl Host for SocketHost<'_> {
     }
 }
 
-/// Serves one transcription session until its socket closes; false after an
-/// internal failure.
+/// Serves one transcription session on the calling thread until its socket
+/// closes; false after an internal failure.
 ///
 /// # Safety
-/// `service` and `socket` are null or live. `transcriber` is null or valid,
-/// with its callbacks and context, until the call returns, and `id` holds its
-/// range.
+/// The callbacks of `transcriber` and its context are valid during the call.
 #[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_audio_serve_transcription(
-    service: *const GufoAudioService,
-    socket: *const GufoWsSession,
-    id: GufoServeBytes,
-    transcriber: *const GufoAudioTranscriber,
+pub unsafe fn serve_transcription(
+    service: &GufoAudioService,
+    socket: &GufoWsSession,
+    id: &str,
+    transcriber: &GufoAudioTranscriber,
 ) -> bool {
     guard_or(false, || {
-        // SAFETY: as the caller guarantees.
-        let (service, socket, id, transcriber) = unsafe {
-            (service.as_ref()?, socket.as_ref()?, id.str_lossy()?, transcriber.as_ref()?)
-        };
         let service = service.transcription()?;
         let host = SocketHost::new(socket, service, transcriber)?;
         let model = String::from_utf8_lossy(&service.core.names.primary).into_owned();
-        let mut session = Session::new(id.into_owned(), model, transcriber.supports_live, host);
+        let mut session = Session::new(id.to_owned(), model, transcriber.supports_live, host);
         let mut open = session.start();
         while open && let Some(message) = socket.receive() {
             open = session.handle(&message);

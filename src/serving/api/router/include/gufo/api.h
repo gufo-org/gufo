@@ -15,6 +15,8 @@
 #include "gufo/http_server.h"
 #include "gufo/image_service.h"
 #include "gufo/media_service.h"
+#include "gufo/video_jobs.h"
+#include "gufo/video_parameters.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -495,6 +497,37 @@ typedef struct GufoApiMediaRunner {
                   GufoApiMediaRefuseFn refuse, void* out);
 } GufoApiMediaRunner;
 
+/* The parameters of a preset, valid for the call. */
+typedef void (*GufoApiVideoParametersFn)(void* out,
+                                         const GufoVideoParameters* parameters);
+
+/* The video model. The calls that take `message` return 1 with their result,
+   0 after passing the provider's reason to refuse the request to `message`,
+   and -1 after passing the message of an exception to it. */
+typedef struct GufoApiVideoRunner {
+  /* NULL without a video service that started: the routes then answer 503. */
+  void* context;
+  const GufoVideoJobs* jobs;
+  /* Whether `model` is a name of this server or one of its aliases. */
+  bool (*serves)(void* context, GufoHttpSliceView model);
+  int (*preset)(GufoHttpSliceView name, GufoApiVideoParametersFn parameters,
+                GufoHttpBytesSink message, void* out);
+  int (*duration_frames)(GufoHttpSliceView seconds, int32_t* frames,
+                         GufoHttpBytesSink message, void* out);
+  int (*validate)(const GufoVideoParameters* parameters,
+                  GufoHttpBytesSink message, void* out);
+  /* Passes the bytes of an image data URL to `bytes`. Returns 1, 0 when it
+     cannot be read, or -1 after passing a message to `error`. */
+  int (*read_image_url)(GufoHttpSliceView url, GufoHttpBytesSink bytes,
+                        GufoHttpBytesSink error, void* out);
+  bool (*is_image)(GufoHttpSliceView bytes);
+  /* What the model needs to run a job, for the job store,
+     which owns it. NULL after passing a message to `error`. */
+  void* (*payload)(GufoHttpSliceView prompt,
+                   const GufoVideoParameters* parameters, uint64_t seed,
+                   GufoHttpBytesSink error, void* out);
+} GufoApiVideoRunner;
+
 /* Transcription, without a service unless the server hears. */
 typedef struct GufoApiTranscriptionRunner {
   const GufoAudioService* service;
@@ -741,12 +774,79 @@ typedef struct GufoApiTextRunner {
   void (*release)(GufoApiGeneration* generation);
 } GufoApiTextRunner;
 
+/* The kinds of a change in the prompt cache. */
+#define GUFO_API_CACHE_STORED 0u
+#define GUFO_API_CACHE_REMOVED 1u
+#define GUFO_API_CACHE_CLEARED 2u
+
+/* A checkpoint of the cache listing or of an event, valid for the call. An ID
+   has 16 bytes and a partition 32. A cleared cache has only the sequence and
+   the reason. */
+typedef struct GufoApiCacheEntry {
+  uint64_t sequence;
+  uint32_t kind;
+  const uint8_t* id;
+  const uint8_t* parent;   /* NULL without one. */
+  const uint8_t* children; /* The IDs one after the other. */
+  size_t child_count;
+  uint64_t depth_tokens;
+  uint64_t bytes;
+  GufoHttpSliceView tier;
+  GufoHttpSliceView purpose;
+  GufoHttpSliceView reason;
+  const uint8_t* partition;
+  int64_t last_used_at;
+} GufoApiCacheEntry;
+
+typedef void (*GufoApiCacheEntryFn)(void* out, const GufoApiCacheEntry* entry);
+
+/* The event log of the prompt cache (--cache-events). `list` and `since`
+   return 1, or -1 after passing the message of an exception to `error`. */
+typedef struct GufoApiCacheEvents {
+  /* NULL without the option: the routes then do not exist. */
+  void* log;
+  GufoHttpSliceView instance;
+  /* A stream would leave no connection for anything else. */
+  bool only_connection;
+  int (*list)(void* log, uint64_t* sequence, GufoApiCacheEntryFn entry,
+              GufoHttpBytesSink error, void* out);
+  /* NULL when every place is taken. */
+  void* (*subscribe)(void* log);
+  void (*unsubscribe)(void* slot);
+  uint64_t (*sequence)(void* log);
+  /* The events after `after`, at most `limit`; `sequence` receives where the
+     next batch starts, and `lagged` whether events were lost before it. */
+  int (*since)(void* log, uint64_t after, size_t limit, uint64_t* sequence,
+               bool* lagged, GufoApiCacheEntryFn entry, GufoHttpBytesSink error,
+               void* out);
+  /* False once the log or the server ends. */
+  bool (*open)(void* log);
+  /* Returns after an event later than `after`, or after the time. */
+  void (*wait)(void* log, uint64_t after, uint32_t milliseconds);
+} GufoApiCacheEvents;
+
+/* The models behind the sockets of /v1/realtime. */
+typedef struct GufoApiSocketModels {
+  /* NULL without a transcription service. */
+  void* context;
+  /* A client that names no intent gets a spoken conversation. */
+  bool converses;
+  /* Open the model of one socket and write its callbacks, which are valid
+     until `close`. NULL when memory is refused. */
+  void* (*open_transcriber)(void* context, const struct GufoWsSession* session,
+                            GufoHttpSliceView id,
+                            GufoAudioTranscriber* transcriber);
+  void* (*open_conversation)(void* context, GufoHttpSliceView id,
+                             GufoAudioConversation* conversation);
+  /* Frees the model. 1, or what one of its callbacks raised: -1 after passing
+     the message to `error`, and -2 for an exception without one. */
+  int (*close)(void* model, GufoHttpBytesSink error, void* out);
+} GufoApiSocketModels;
+
 typedef struct GufoApiHost {
   void* context;
   /* What a lost device answers. */
   GufoHttpSliceView device_lost_message;
-  /* Answers a request that no Rust route takes, on a blocking thread. */
-  GufoHttpHandlerFn handle;
   /* Whether the device is lost; the first call that finds it so runs the
      shutdown hook. Called from the listener too, so it must not wait. */
   int (*device_lost)(void* context);
@@ -771,6 +871,7 @@ typedef struct GufoApiHost {
   GufoApiDecisionRunner decisions;
   GufoApiImageRunner images;
   GufoApiMediaRunner media;
+  GufoApiVideoRunner video;
   GufoApiSpeechRunner speech;
   GufoApiTranscriptionRunner transcription;
   GufoApiTextRunner text;
@@ -786,6 +887,10 @@ typedef struct GufoApiHost {
   void (*log)(void* context, uint32_t level, GufoHttpSliceView component,
               GufoHttpSliceView message);
   void (*log_request)(void* context, const GufoApiRequestLog* request);
+  GufoApiCacheEvents cache_events;
+  /* Whether the speech model holds conversations, for which /voice is. */
+  bool voice_page;
+  GufoApiSocketModels sockets;
 } GufoApiHost;
 
 /* Binds and listens; gufo_http_server_* run, stop and free the server, and

@@ -27,6 +27,11 @@ pub(crate) fn ignore_sigpipe() {
     }
 }
 
+/// Whether `host` is an address the server can listen on.
+pub fn is_listen_address(host: &str) -> bool {
+    parse_listen_address(host, 0).is_some()
+}
+
 /// Parses a numeric IPv4 or IPv6 literal (with optional `%<scope>` on IPv6)
 /// into a `SocketAddr`. Host names are never resolved.
 pub(crate) fn parse_listen_address(host: &str, port: u16) -> Option<SocketAddr> {
@@ -135,4 +140,21 @@ pub(crate) fn bind_tcp_listener(addr: SocketAddr, backlog: i32) -> io::Result<Tc
 /// Returns true if an `io::Error` indicates the address is already in use.
 pub(crate) fn is_addr_in_use(err: &io::Error) -> bool {
     err.kind() == io::ErrorKind::AddrInUse
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_listen_address;
+
+    #[test]
+    fn numeric_addresses_only() {
+        for host in ["127.0.0.1", "0.0.0.0", "::", "::1"] {
+            assert!(is_listen_address(host), "{host}");
+        }
+        #[cfg(target_os = "linux")]
+        assert!(is_listen_address("fe80::1%lo"));
+        for host in ["", "localhost", "127.1", "[::1]", "bad.address"] {
+            assert!(!is_listen_address(host), "{host}");
+        }
+    }
 }

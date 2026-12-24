@@ -626,6 +626,80 @@ void Logs() {
       }
 }
 
+/// The prompt tokens that /metrics has counted.
+std::string PromptTokens(const Served& served) {
+  std::string counted;
+  std::istringstream lines(
+      served.Raw("GET /metrics HTTP/1.1\r\nHost: test\r\n\r\n"));
+  for (std::string line; std::getline(lines, line);)
+    if (line.starts_with("llamacpp:prompt_tokens_total"))
+      counted += line + '\n';
+  return counted;
+}
+
+/// Cases that no other section asks.
+void Corners() {
+  Section("corners");
+  const auto backend = std::make_shared<ScriptedBackend>();
+  const Served served(Make({.text = backend}));
+  using Finish = Backend::FinishReason;
+  // Offsets count characters, not bytes.
+  backend->script = {.pieces = {"\u00e9", "x"}, .logprobs = true};
+  Both(served, "offsets", kCompletions, R"(,"logprobs":1)");
+  // A call between two texts, and a reply that ends within a call.
+  backend->script = {.pieces = Cut("before " + Call("x") + " after"),
+                     .tools = Format::kQwen};
+  Both(served, "text, call, text", kResponses, kResponsesTools);
+  for (const Finish reason : {Finish::kLength, Finish::kStop}) {
+    Script open{.pieces = Cut("a<tool_call>\n<function=look>\n<parameter=at>\n"
+                              "never"),
+                .tools = Format::kQwen};
+    open.result.finish_reason = reason;
+    backend->script = open;
+    for (const auto& [route, extra] :
+         {std::pair{kChat, kChatTools}, std::pair{kResponses, kResponsesTools},
+          std::pair{kMessages, kMessagesTools}})
+      Both(served,
+           reason == Finish::kLength ? "open call, length" : "open call", route,
+           extra);
+  }
+  // Responses repeats the request's tool controls.
+  backend->script = {.pieces = Cut(Call("x")), .tools = Format::kQwen};
+  for (const std::string_view extra :
+       {R"(,"tool_choice":"required")", R"(,"tool_choice":"none")",
+        R"(,"parallel_tool_calls":false)",
+        R"(,"tool_choice":{"type":"function","name":"look"})"})
+    Both(served, "tool controls", kResponses,
+         std::string(kResponsesTools) + std::string(extra));
+  // The first of several faults is the one the client hears of.
+  backend->script = {};
+  for (const std::string_view body :
+       {R"({"prompt":""})", R"({"prompt":7,"stop":7})", R"({"prompt":7})",
+        R"({"prompt":"","stop":7})", R"({"stop":7})"}) {
+    transcript << "body: " << body << '\n';
+    Post(served, "completions", kCompletions.path, std::string(body));
+  }
+  backend->script = {.refuse = [] {
+    throw gufo::core::PromptTooLong(5000, 4096, "5000 tokens \xff");
+  }};
+  for (const Route& route : kRoutes)
+    Both(served, "too long, not UTF-8", route);
+  // The tokens of a prompt count although its reply was cancelled.
+  Script cancelled{.pieces = {}};
+  cancelled.result.finish_reason = Finish::kCancelled;
+  cancelled.result.cancelled = true;
+  for (const Route& route : kRoutes) {
+    backend->script = cancelled;
+    transcript << "before: " << PromptTokens(served);
+    Both(served, "cancelled after the prompt", route);
+    transcript << "after: " << PromptTokens(served);
+  }
+  backend->script = {};
+  backend->lost = true;
+  for (const Route& route : kRoutes)
+    Post(served, "lost, broken body", route.path, "{");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -638,6 +712,7 @@ int main(int argc, char** argv) {
   Failures();
   Leaving();
   Logs();
+  Corners();
   std::clog.rdbuf(sink);
   if (argc > 1 && std::string_view(argv[1]) == "--record") {
     std::cout << transcript.str();

@@ -99,7 +99,8 @@ TEST_CASE("TestContentTrace") {
     const auto invalid = post("/v1/completions", "{");
     ExpectStatus(invalid, 400);
     invalid_id = ResponseRequestId(invalid);
-    ExpectStatus(post("/echo", "echo-body"), 200);
+    server.backend->token_ids = {1};
+    ExpectStatus(post("/tokenize", R"({"content":"untraced-body"})"), 200);
     ExpectStatus(server.Send("GET /health HTTP/1.1\r\n\r\n"), 200);
   }
   Trace::Close();
@@ -120,7 +121,7 @@ TEST_CASE("TestContentTrace") {
   {
     std::ifstream input(path);
     for (std::string line; std::getline(input, line);) {
-      assert(line.find("echo-body") == std::string::npos);
+      assert(line.find("untraced-body") == std::string::npos);
       records.push_back(gufo::json::parse(line));
     }
   }
@@ -365,11 +366,11 @@ TEST_CASE("TestFramingAndMetrics") {
         "Content-Length: 5\r\nTransfer-Encoding: chunked", "broken-header",
         "Transfer-Encoding : chunked", "Content-Length\t: 5",
         "X-Test: one\r\n folded", "Bad Name: x"}) {
-    ExpectStatus(server.Send("POST /echo HTTP/1.1\r\n" + header + "\r\n\r\n"),
-                 400);
+    ExpectStatus(
+        server.Send("POST /tokenize HTTP/1.1\r\n" + header + "\r\n\r\n"), 400);
   }
-  ExpectStatus(server.Send("POST /echo\r\n\r\n"), 400);
-  ExpectStatus(server.Send("POST /echo HTTP/1.1 extra\r\n\r\n"), 400);
+  ExpectStatus(server.Send("POST /tokenize\r\n\r\n"), 400);
+  ExpectStatus(server.Send("POST /tokenize HTTP/1.1 extra\r\n\r\n"), 400);
   // RFC 9112 2.2: a bare LF ends a line and one empty line before the request
   // line is ignored; the request line needs single spaces and a token
   // method, and field values no control bytes.
@@ -397,34 +398,36 @@ TEST_CASE("TestFramingAndMetrics") {
   ExpectStatus(too_many, 431);
   assert(too_many.find("request_header_fields_too_large") != std::string::npos);
   ExpectStatus(
-      server.Send("POST /echo HTTP/1.1\r\nContent-Length: 4\r\n\r\nx", true),
+      server.Send("POST /tokenize HTTP/1.1\r\nContent-Length: 4\r\n\r\nx",
+                  true),
       400);
   // A refused request is answered like any other: a browser client can read
   // the error, and the log names it by request ID.
   const auto too_large =
-      server.Send("POST /echo HTTP/1.1\r\nContent-Length: 8193\r\n\r\n");
+      server.Send("POST /tokenize HTTP/1.1\r\nContent-Length: 8193\r\n\r\n");
   ExpectStatus(too_large, 413);
   assert(too_large.find("payload_too_large") != std::string::npos);
   assert(too_large.find("Access-Control-Allow-Origin: *") != std::string::npos);
   assert(!ResponseRequestId(too_large).empty());
   const std::string payload(5000, 'x');
-  const auto echo = server.Send(
-      "POST /echo HTTP/1.1\r\nContent-Length: 5000\r\nContent-Length: "
-      "5000\r\n\r\n" +
-      payload);
-  ExpectStatus(echo, 200);
-  assert(lowercase_head(echo).find("\r\ncontent-length: 5000\r\n") !=
+  server.backend->token_ids = {1};
+  const auto tokens =
+      server.Send(TokenizeRequest(payload, "Content-Length: 5014\r\n"));
+  ExpectStatus(tokens, 200);
+  const auto reply = tokens.substr(tokens.find("\r\n\r\n") + 4);
+  assert(lowercase_head(tokens).find(
+             "\r\ncontent-length: " + std::to_string(reply.size()) + "\r\n") !=
          std::string::npos);
-  assert(echo.substr(echo.find("\r\n\r\n") + 4) == payload);
+  assert(server.backend->tokenized_text == payload);
   // Chunked bodies, as aiohttp streams an upload from a generator (#1418),
   // are decoded and held to the same limit as Content-Length bodies.
   const auto chunked = server.Send(
-      "POST /echo HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"
-      "3\r\nabc\r\n4;ext=1\r\ndefg\r\n0\r\n\r\n");
+      "POST /tokenize HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"
+      "9\r\n{\"content\r\nc;ext=1\r\n\":\"abcdefg\"}\r\n0\r\n\r\n");
   ExpectStatus(chunked, 200);
-  assert(chunked.substr(chunked.find("\r\n\r\n") + 4) == "abcdefg");
+  assert(server.backend->tokenized_text == "abcdefg");
   const auto chunked_too_large = server.Send(
-      "POST /echo HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"
+      "POST /tokenize HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"
       "2001\r\n" +
       std::string(8193, 'x') + "\r\n0\r\n\r\n");
   ExpectStatus(chunked_too_large, 413);
@@ -449,11 +452,12 @@ TEST_CASE("TestFramingAndMetrics") {
 // the interim response; without it, every large upload stalls for a second.
 TEST_CASE("TestExpectContinue") {
   RunningServer server({.max_request_body_bytes = 8192});
+  server.backend->token_ids = {1};
   for (const std::string expect :
        {"Expect: 100-continue", "expect: 100-Continue"}) {
     const net::Socket fd = server.Connect();
-    const std::string head =
-        "POST /echo HTTP/1.1\r\n" + expect + "\r\nContent-Length: 5\r\n\r\n";
+    const std::string head = "POST /tokenize HTTP/1.1\r\n" + expect +
+                             "\r\nContent-Length: 19\r\n\r\n";
     assert(net::SendNoSignal(fd, head.data(), head.size()) ==
            static_cast<std::intptr_t>(head.size()));
     // The interim response arrives before any body byte is sent.
@@ -467,7 +471,8 @@ TEST_CASE("TestExpectContinue") {
       response.append(buffer, static_cast<std::size_t>(count));
     }
     assert(response == interim);
-    SendAll(fd, "hello");
+    server.backend->tokenized_text.clear();
+    SendAll(fd, R"({"content":"hello"})");
     response.clear();
     for (;;) {
       const auto count = net::Receive(fd, buffer, sizeof(buffer));
@@ -478,10 +483,10 @@ TEST_CASE("TestExpectContinue") {
     }
     net::CloseSocket(fd);
     ExpectStatus(response, 200);
-    assert(response.substr(response.find("\r\n\r\n") + 4) == "hello");
+    assert(server.backend->tokenized_text == "hello");
   }
   // An oversized body gets its final status instead of the interim one.
-  ExpectStatus(server.Send("POST /echo HTTP/1.1\r\nExpect: 100-continue\r\n"
+  ExpectStatus(server.Send("POST /tokenize HTTP/1.1\r\nExpect: 100-continue\r\n"
                            "Content-Length: 8193\r\n\r\n"),
                413);
 }

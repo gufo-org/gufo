@@ -29,12 +29,12 @@
 #include "src/formats/base64/cpp/base64.hpp"
 #include "src/formats/image/image.hpp"
 #include "src/formats/json/cpp/json.hpp"
-#include "src/serving/api/api_routes.hpp"
 #include "src/serving/api/media_model.hpp"
 #include "src/serving/api/model_service_host.hpp"
 #include "src/serving/media/media_service/cpp/media_jobs.hpp"
 #include "src/serving/media/media_service/cpp/media_service.hpp"
 #include "tests/serving/api/route_answer.hpp"
+#include "tests/support/http_server.hpp"
 
 namespace {
 
@@ -612,8 +612,15 @@ void TestPaths() {
   Check(routed("/v1/videos/interpolate/video_1"), "interpolate job");
   Check(routed("/v1/3d/generations"), "3d path");
   Check(!routed("/v1/audio/musical"), "prefix is not a route");
-  Check(!routed("/v1/videos"), "H3 videos stay H3");
-  Check(!routed("/v1/videos/video_1"), "H3 jobs stay H3");
+  // The video route answers these; there is no service behind it here.
+  const auto video = [&](const std::string& path) {
+    const auto answer =
+        gufo::test::FindRouteAnswer(host, Request("GET", path, "", {}));
+    return answer && answer->status == 503 &&
+           answer->body.find("video_service_unavailable") != std::string::npos;
+  };
+  Check(video("/v1/videos"), "H3 videos stay H3");
+  Check(video("/v1/videos/video_1"), "H3 jobs stay H3");
 }
 
 void TestRootLock() {

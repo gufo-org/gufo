@@ -13,7 +13,6 @@
 
 #include "src/formats/image/image.hpp"
 #include "src/runtime/logging/logging.hpp"
-#include "src/serving/api/api_routes.hpp"
 #include "src/serving/api/model_service_host.hpp"
 #include "src/serving/audio/cpp/asr_service.hpp"
 #include "src/serving/audio/cpp/speech_runner.hpp"
@@ -23,6 +22,7 @@
 #include "src/serving/embed/cpp/rerank_service.hpp"
 #include "src/serving/media/media_service/cpp/media_jobs.hpp"
 #include "src/serving/vision/image_service/cpp/image_service.hpp"
+#include "tests/support/http_server.hpp"
 
 namespace gufo::test {
 
@@ -115,7 +115,6 @@ inline std::optional<server::HttpResponse> AskRoute(
 
 /// Gives `host` what a server adds to its services.
 inline void CompleteHost(GufoApiHost& host) {
-  host.handle = [](void*, const GufoHttpRequestView*, GufoHttpResponder*) {};
   host.device_lost = [](void*) { return 0; };
   host.jobs = [](void*, GufoApiJobs*) {};
   host.ready = [](void*, GufoHttpBytesSink, GufoHttpBytesSink, void*) {
