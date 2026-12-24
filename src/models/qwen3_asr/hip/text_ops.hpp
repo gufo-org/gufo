@@ -31,16 +31,6 @@ struct TextSlotAttentionArgs {
     float* key_cache, float* value_cache, std::uint32_t layer_index,
     std::uint32_t max_context, hipStream_t stream);
 
-/// Graph-capturable batch-one variant of LaunchTextQkNormRoPE reading its
-/// sequence position from device memory.
-[[nodiscard]] bool LaunchTextQkNormRoPEIndirectPos(
-    float* query, float* key, float* value, const float* query_weight,
-    const float* key_weight, std::uint32_t num_heads,
-    std::uint32_t num_key_value_heads, std::uint32_t head_dim,
-    const std::uint32_t* device_position, float rope_theta, float epsilon,
-    float* key_cache, float* value_cache, std::uint32_t layer_index,
-    std::uint32_t max_context, hipStream_t stream);
-
 /// Batched per-slot variant of LaunchTextQkNormRoPE across independent KV
 /// caches and sequence positions (`1..kTextMaxBatchSlots`).
 [[nodiscard]] bool LaunchTextQkNormRoPEBatched(
@@ -121,26 +111,6 @@ void LaunchTextBatchedAttention(
     std::uint32_t num_key_value_heads, std::uint32_t head_dim,
     hipStream_t stream);
 
-/// Graph-capturable batch-one decode attention reading its sequence position
-/// from device memory with a fixed shared-memory score buffer capacity.
-/// Reproduces LaunchTextBatchedAttention / LaunchTextDecodeAttention bit for
-/// bit across both short (< 64) and long (>= 64) contexts.
-[[nodiscard]] bool LaunchTextDecodeAttentionIndirectPos(
-    const float* query, const float* key_cache, const float* value_cache,
-    float* out_context, void* out_context_bfloat16, std::uint32_t layer_index,
-    const std::uint32_t* device_position, std::uint32_t max_context,
-    std::uint32_t shared_capacity, std::uint32_t num_heads,
-    std::uint32_t num_key_value_heads, std::uint32_t head_dim,
-    hipStream_t stream);
-
-/// Batched per-slot decode attention over independent KV caches and positions.
-/// Reproduces batch-one attention bit for bit for every slot.
-[[nodiscard]] bool LaunchTextAttentionBatched(
-    const float* query, float* out_context, void* out_context_bfloat16,
-    const TextSlotAttentionArgs& slot_args, std::uint32_t layer_index,
-    std::uint32_t num_heads, std::uint32_t num_key_value_heads,
-    std::uint32_t head_dim, std::uint32_t max_sequence, hipStream_t stream);
-
 /// One weight tensor in a batch-one decode GEMV dispatch.
 struct TextDecodeGemvTensor {
   const void* weights_bfloat16{nullptr};
@@ -195,6 +165,22 @@ constexpr std::uint32_t kTextDecodeGemvMaxTensors = 3;
 /// independent. Passing nullptr uses the single-block route.
 void LaunchTextArgmax(const float* logits, std::uint32_t* output_token,
                       std::size_t count, float* scratch, hipStream_t stream);
+
+/// The greedy token after a row and by how much its logit leads the next one.
+struct TextChoice {
+  std::uint32_t token;
+  float lead;
+};
+
+/// LaunchTextArgmax for `rows` rows of `count` logits at once, after rounding
+/// them to BF16. `scratch` must hold at least TextChoiceScratchElements(rows)
+/// floats.
+void LaunchTextChoose(const float* logits, std::uint32_t rows,
+                      std::size_t count, TextChoice* choices, float* scratch,
+                      hipStream_t stream);
+
+/// Float count LaunchTextChoose() needs for its scratch.
+[[nodiscard]] std::size_t TextChoiceScratchElements(std::uint32_t rows);
 
 /// Float count LaunchTextArgmax() needs for its grid-wide scratch.
 [[nodiscard]] std::size_t TextArgmaxScratchElements();

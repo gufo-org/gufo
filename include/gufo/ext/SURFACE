@@ -15,6 +15,7 @@ include/gufo/ext/embeddings.hpp
 include/gufo/ext/experimental/admission_query.hpp
 include/gufo/ext/experimental/arch.hpp
 include/gufo/ext/experimental/audio_generation.hpp
+include/gufo/ext/experimental/audio_resample.hpp
 include/gufo/ext/experimental/cpu_topology.hpp
 include/gufo/ext/experimental/device_error.hpp
 include/gufo/ext/experimental/device_lora.hpp
@@ -168,6 +169,7 @@ src/families/qwen/vision/encoder.hpp
 src/families/qwen/vision/image_cache.hpp
 src/families/qwen/vision/prompt.hpp
 src/formats/audio_decode/cpp/audio.hpp
+src/formats/audio_decode/cpp/resample.hpp
 src/formats/gguf/cpp/gguf_identity.hpp
 src/formats/gguf/cpp/gguf_reader.hpp
 src/formats/image/image.hpp

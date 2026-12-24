@@ -5,15 +5,16 @@
 #include <hip/hip_bfloat16.h>
 #include <hip/hip_runtime.h>
 
-#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <stdexcept>
 
 namespace gufo::models::qwen3_asr::hip {
 namespace {
 
 constexpr std::size_t kThreads = 256;
-constexpr std::size_t kAttentionThreads = 64;
 constexpr std::size_t kMelBins = 128;
 constexpr std::size_t kChunkFrames = 100;
 constexpr std::size_t kConvChannels = 480;
@@ -21,6 +22,8 @@ constexpr std::size_t kConvFrequency = 16;
 constexpr std::size_t kConvTime = 13;
 constexpr std::size_t kConvFlattened = kConvChannels * kConvFrequency;
 constexpr std::size_t kHidden = 1024;
+constexpr int kHeads = 16;
+constexpr int kHeadDim = 64;
 
 std::size_t Blocks(std::size_t elements) {
   return (elements + kThreads - 1U) / kThreads;
@@ -42,41 +45,18 @@ __global__ void ChunkLogMelKernel(const float* input, hip_bfloat16* output,
       source_time < frames ? input[mel * frames + source_time] : 0.0F);
 }
 
-__global__ void BiasGeluKernel(hip_bfloat16* values, const hip_bfloat16* bias,
-                               std::size_t elements, std::size_t channels,
-                               std::size_t spatial_size) {
-  const std::size_t index =
-      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (index >= elements) {
-    return;
-  }
-  const std::size_t channel = (index / spatial_size) % channels;
-  const float value = static_cast<float>(hip_bfloat16(
-      static_cast<float>(values[index]) + static_cast<float>(bias[channel])));
-  constexpr float kInverseSqrtTwo = 0.70710678118654752440F;
-  const float activated = 0.5F * value * (1.0F + erff(value * kInverseSqrtTwo));
-  values[index] = hip_bfloat16(activated);
-}
-
 __global__ void ConvOutputLayoutKernel(const hip_bfloat16* input,
                                        hip_bfloat16* output,
-                                       std::size_t elements) {
-  const std::size_t index =
-      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+                                       unsigned elements) {
+  const unsigned index = blockIdx.x * blockDim.x + threadIdx.x;
   if (index >= elements) {
     return;
   }
-  const std::size_t flattened = index % kConvFlattened;
-  const std::size_t row = index / kConvFlattened;
-  const std::size_t time = row % kConvTime;
-  const std::size_t chunk = row / kConvTime;
-  const std::size_t frequency = flattened % kConvFrequency;
-  const std::size_t channel = flattened / kConvFrequency;
-  const std::size_t source =
-      (((chunk * kConvChannels + channel) * kConvFrequency + frequency) *
-           kConvTime +
-       time);
-  output[index] = input[source];
+  constexpr unsigned kRow = kConvFlattened;
+  constexpr unsigned kTime = kConvTime;
+  const unsigned row = index / kRow;
+  output[index] =
+      input[(row / kTime * kRow + index % kRow) * kTime + row % kTime];
 }
 
 __device__ float Position(std::size_t time, std::size_t column) {
@@ -88,40 +68,20 @@ __device__ float Position(std::size_t time, std::size_t column) {
   return column < kHidden / 2U ? sinf(phase) : cosf(phase);
 }
 
-__global__ void AddPositionAndCompactKernel(const float* projected,
-                                            float* compact_output,
-                                            std::size_t feature_frames,
-                                            std::size_t chunks,
-                                            std::size_t output_tokens) {
-  const std::size_t index =
-      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (index >= output_tokens * kHidden) {
+// Only the last chunk can be shorter than `kConvTime` tokens, so its padding is
+// all that `elements` leaves out.
+__global__ void AddPositionKernel(const float* projected, float* output,
+                                  unsigned elements) {
+  const unsigned index = blockIdx.x * blockDim.x + threadIdx.x;
+  if (index >= elements) {
     return;
   }
-  const std::size_t column = index % kHidden;
-  const std::size_t output_token = index / kHidden;
-
-  std::size_t remaining = output_token;
-  std::size_t selected_chunk = 0;
-  std::size_t selected_time = 0;
-  for (std::size_t chunk = 0; chunk < chunks; ++chunk) {
-    const std::size_t chunk_frames =
-        min(kChunkFrames, feature_frames - chunk * kChunkFrames);
-    const std::size_t valid = (chunk_frames + 7U) / 8U;
-    if (remaining < valid) {
-      selected_chunk = chunk;
-      selected_time = remaining;
-      break;
-    }
-    remaining -= valid;
-  }
-
-  const std::size_t source =
-      (selected_chunk * kConvTime + selected_time) * kHidden + column;
-  const float linear = static_cast<float>(hip_bfloat16(projected[source]));
-  const float position =
-      static_cast<float>(hip_bfloat16(Position(selected_time, column)));
-  compact_output[index] = static_cast<float>(hip_bfloat16(linear + position));
+  constexpr unsigned kColumns = kHidden;
+  constexpr unsigned kTime = kConvTime;
+  const float linear = static_cast<float>(hip_bfloat16(projected[index]));
+  const float position = static_cast<float>(
+      hip_bfloat16(Position(index / kColumns % kTime, index % kColumns)));
+  output[index] = static_cast<float>(hip_bfloat16(linear + position));
 }
 
 __global__ void LayerNormToBfloat16Kernel(const float* input,
@@ -164,33 +124,32 @@ __global__ void LayerNormToBfloat16Kernel(const float* input,
 }
 
 __global__ void BiasRoundBfloat16Kernel(float* values, const hip_bfloat16* bias,
-                                        std::size_t elements,
-                                        std::size_t columns) {
-  const std::size_t index =
-      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+                                        unsigned elements, unsigned columns) {
+  const unsigned index = blockIdx.x * blockDim.x + threadIdx.x;
   if (index < elements) {
     values[index] = static_cast<float>(hip_bfloat16(
         values[index] + static_cast<float>(bias[index % columns])));
   }
 }
 
-__global__ void ResidualAddBfloat16Kernel(float* residual, const float* update,
-                                          std::size_t elements) {
-  const std::size_t index =
-      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+__global__ void BiasedResidualAddBfloat16Kernel(float* residual,
+                                                const float* update,
+                                                const hip_bfloat16* bias,
+                                                unsigned elements) {
+  const unsigned index = blockIdx.x * blockDim.x + threadIdx.x;
   if (index < elements) {
+    const float biased = static_cast<float>(hip_bfloat16(
+        update[index] + static_cast<float>(bias[index % kHidden])));
     residual[index] =
-        static_cast<float>(hip_bfloat16(residual[index] + update[index]));
+        static_cast<float>(hip_bfloat16(residual[index] + biased));
   }
 }
 
 __global__ void BiasGeluToBfloat16Kernel(const float* input,
                                          const hip_bfloat16* bias,
                                          hip_bfloat16* output,
-                                         std::size_t elements,
-                                         std::size_t columns) {
-  const std::size_t index =
-      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+                                         unsigned elements, unsigned columns) {
+  const unsigned index = blockIdx.x * blockDim.x + threadIdx.x;
   if (index >= elements) {
     return;
   }
@@ -201,137 +160,247 @@ __global__ void BiasGeluToBfloat16Kernel(const float* input,
       hip_bfloat16(0.5F * biased * (1.0F + erff(biased * kInverseSqrtTwo)));
 }
 
-// Largest head dimension the register-resident query path covers. The audio
-// tower is 1024 hidden over 16 heads, so 64.
-constexpr std::size_t kAttentionMaxHeadDim = 64;
+/// Tokens of a value one thread reads at once.
+constexpr int kValueTokens = 8;
 
-/// Number of value rows prefetched before the first is accumulated.
-constexpr std::size_t kAttentionValueUnroll = 8;
+using Words = __attribute__((ext_vector_type(4))) unsigned;
+/// Uniform loads from this address space always take the scalar cache.
+using ScalarWord = __attribute__((address_space(4))) unsigned;
 
-// `Vectorized` holds the query row in registers and reads both score operands
-// sixteen bytes at a time instead of one float at a time, and prefetches value
-// rows. Every fmaf chain keeps its ascending order and single accumulator, so
-// both instantiations produce bit-identical results; the generic one remains
-// for head dimensions the fast path does not cover.
-template<bool Vectorized>
-__global__ void SegmentedSelfAttentionKernel(
+/// The BF16 value at `index` of consecutive ones, as FP32.
+__device__ __forceinline__ float Widen(unsigned pair, int index) {
+  return __uint_as_float(index % 2 == 0 ? pair << 16U : pair & 0xFFFF0000U);
+}
+
+__device__ __forceinline__ std::uint16_t Round(float value) {
+  return hip_bfloat16(value).data;
+}
+
+/// Keeps the instructions before this ahead of the ones after it.
+__device__ __forceinline__ void Fence() {
+  __builtin_amdgcn_sched_barrier(0);
+}
+
+/// Hides where a uniform value comes from, so it is computed once, in a scalar
+/// register, where this stands.
+template<typename T>
+__device__ __forceinline__ void Pin([[maybe_unused]] T& value) {
+#if defined(__HIP_DEVICE_COMPILE__)
+  asm volatile("" : "+s"(value));
+#endif
+}
+
+/// Has `value` computed here. Without it the compiler sinks a chain of
+/// products to its use and keeps all the inputs in registers until then.
+__device__ __forceinline__ void Finish([[maybe_unused]] float& value) {
+#if defined(__HIP_DEVICE_COMPILE__)
+  asm volatile("" : "+v"(value));
+#endif
+}
+
+__global__ __launch_bounds__(kHeadDim) void SplitAttentionHeadsKernel(
     const float* __restrict__ query, const float* __restrict__ key,
-    const float* __restrict__ value, float* __restrict__ output,
-    hip_bfloat16* __restrict__ output_bfloat16, std::size_t tokens,
-    std::size_t segment_tokens, std::size_t heads, std::size_t head_dim) {
-  const std::size_t query_token = blockIdx.x;
-  const std::size_t head = blockIdx.y;
-  const std::size_t segment_begin =
-      (query_token / segment_tokens) * segment_tokens;
-  const std::size_t segment_end = min(segment_begin + segment_tokens, tokens);
-  const std::size_t segment_length = segment_end - segment_begin;
-  extern __shared__ float shared[];
-  float* scores = shared;
-  float* reduction = shared + segment_length;
-  const std::size_t query_base = (query_token * heads + head) * head_dim;
-  // The query row is the same for every key this block scores, so it is read
-  // once rather than once per key.
-  float4 query_row[kAttentionMaxHeadDim / 4];
-  if (Vectorized) {
-    const auto* query_vec = reinterpret_cast<const float4*>(query + query_base);
-    for (std::size_t vector = 0; vector < head_dim / 4U; ++vector) {
-      query_row[vector] = query_vec[vector];
-    }
-  }
-
-  float local_max = -INFINITY;
-  for (std::size_t offset = threadIdx.x; offset < segment_length;
-       offset += blockDim.x) {
-    const std::size_t key_token = segment_begin + offset;
-    float dot = 0.0F;
-    const std::size_t key_base = (key_token * heads + head) * head_dim;
-    if (Vectorized) {
-      const auto* key_vec = reinterpret_cast<const float4*>(key + key_base);
-      for (std::size_t vector = 0; vector < head_dim / 4U; ++vector) {
-        const float4 k = key_vec[vector];
-        const float4 q = query_row[vector];
-        dot = fmaf(q.x, k.x, dot);
-        dot = fmaf(q.y, k.y, dot);
-        dot = fmaf(q.z, k.z, dot);
-        dot = fmaf(q.w, k.w, dot);
-      }
-    } else {
-      for (std::size_t dimension = 0; dimension < head_dim; ++dimension) {
-        dot =
-            fmaf(query[query_base + dimension], key[key_base + dimension], dot);
-      }
-    }
-    const float product = static_cast<float>(hip_bfloat16(dot));
-    const float score = static_cast<float>(
-        hip_bfloat16(product / sqrtf(static_cast<float>(head_dim))));
-    scores[offset] = score;
-    local_max = fmaxf(local_max, score);
-  }
-
-  reduction[threadIdx.x] = local_max;
-  __syncthreads();
-  for (std::size_t stride = blockDim.x / 2U; stride != 0U; stride >>= 1U) {
-    if (threadIdx.x < stride) {
-      reduction[threadIdx.x] =
-          fmaxf(reduction[threadIdx.x], reduction[threadIdx.x + stride]);
-    }
-    __syncthreads();
-  }
-  const float maximum = reduction[0];
-  // Every wave must read the maximum before wave zero can overwrite its
-  // shared slot with the exponential sum (especially for short tail windows).
-  __syncthreads();
-  float local_sum = 0.0F;
-  for (std::size_t offset = threadIdx.x; offset < segment_length;
-       offset += blockDim.x) {
-    const float probability = expf(scores[offset] - maximum);
-    scores[offset] = probability;
-    local_sum += probability;
-  }
-  reduction[threadIdx.x] = local_sum;
-  __syncthreads();
-  for (std::size_t stride = blockDim.x / 2U; stride != 0U; stride >>= 1U) {
-    if (threadIdx.x < stride) {
-      reduction[threadIdx.x] += reduction[threadIdx.x + stride];
-    }
-    __syncthreads();
-  }
-  for (std::size_t offset = threadIdx.x; offset < segment_length;
-       offset += blockDim.x) {
-    scores[offset] =
-        static_cast<float>(hip_bfloat16(scores[offset] / reduction[0]));
-  }
-  __syncthreads();
-
-  if (threadIdx.x < head_dim) {
-    const float* value_column =
-        value + ((segment_begin * heads + head) * head_dim) + threadIdx.x;
-    const std::size_t row_stride = heads * head_dim;
-    float context = 0.0F;
-    std::size_t offset = 0;
-    if (Vectorized) {
-      for (; offset + kAttentionValueUnroll <= segment_length;
-           offset += kAttentionValueUnroll) {
-        float rows[kAttentionValueUnroll];
+    const float* __restrict__ value,
+    const hip_bfloat16* __restrict__ query_bias,
+    const hip_bfloat16* __restrict__ key_bias,
+    const hip_bfloat16* __restrict__ value_bias,
+    std::uint16_t* __restrict__ output, int tokens) {
+  const int thread = threadIdx.x;
+  const int head = blockIdx.x;
+  const int column = head * kHeadDim + thread;
+  const std::size_t matrix =
+      static_cast<std::size_t>(gridDim.y) * kValueTokens * kHidden;
+  const float biases[]{static_cast<float>(query_bias[column]),
+                       static_cast<float>(key_bias[column]),
+                       static_cast<float>(value_bias[column])};
+  Words values{};
 #pragma unroll
-        for (std::size_t slot = 0; slot < kAttentionValueUnroll; ++slot) {
-          rows[slot] = value_column[(offset + slot) * row_stride];
-        }
+  for (int index = 0; index < kValueTokens; ++index) {
+    const int token = blockIdx.y * kValueTokens + index;
+    if (token < tokens) {
+      const std::size_t source =
+          static_cast<std::size_t>(token) * kHidden + column;
+      const std::size_t target =
+          (static_cast<std::size_t>(head) * tokens + token) * kHeadDim + thread;
+      output[target] = Round(query[source] + biases[0]);
+      output[matrix + target] = Round(key[source] + biases[1]);
+      values[index / 2] |=
+          static_cast<unsigned>(Round(value[source] + biases[2]))
+          << (index % 2 * 16);
+    }
+  }
+  reinterpret_cast<Words*>(
+      output +
+      2U * matrix)[(static_cast<std::size_t>(head) * gridDim.y + blockIdx.y) *
+                       kHeadDim +
+                   thread] = values;
+}
+
+// Scores `Queries` consecutive queries of one head against every key. Scalar
+// registers hand the queries to all threads and each thread keeps its key for
+// all of them, so one read of the keys serves a group of queries. Every sum has
+// a single accumulator and runs in ascending order, over the dimensions of a
+// score and over the tokens of a context. The exponentials are summed per
+// thread, 64 tokens apart, and then pairwise.
+template<int Queries>
+__global__ __launch_bounds__(kHeadDim) void SelfAttentionKernel(
+    const std::uint16_t* __restrict__ heads, std::uint16_t* __restrict__ output,
+    int tokens) {
+  const int thread = threadIdx.x;
+  const int head = blockIdx.y;
+  const int first = blockIdx.x * Queries;
+  const int length = (tokens + kHeadDim - 1) / kHeadDim * kHeadDim;
+  const int value_groups = (tokens + kValueTokens - 1) / kValueTokens;
+  const std::size_t matrix =
+      static_cast<std::size_t>(value_groups) * kValueTokens * kHidden;
+  const std::size_t head_begin = static_cast<std::size_t>(head) * tokens;
+  extern __shared__ __align__(16) unsigned char shared[];
+  auto* reduction = reinterpret_cast<float*>(shared);
+  auto* scores =
+      reinterpret_cast<std::uint16_t*>(reduction + Queries * kHeadDim);
+
+  const auto queries =
+      reinterpret_cast<std::uintptr_t>(heads + (head_begin + first) * kHeadDim);
+  float maximum[Queries];
 #pragma unroll
-        for (std::size_t slot = 0; slot < kAttentionValueUnroll; ++slot) {
-          context = fmaf(scores[offset + slot], rows[slot], context);
+  for (int query = 0; query < Queries; ++query) {
+    maximum[query] = -INFINITY;
+  }
+  for (int base = 0; base < tokens; base += kHeadDim) {
+    // There are not enough scalar registers to read the queries once.
+    auto near = reinterpret_cast<const ScalarWord*>(queries);
+    Pin(near);
+    const auto* row = reinterpret_cast<const Words*>(
+        heads + matrix +
+        (head_begin + min(base + thread, tokens - 1)) * kHeadDim);
+    Words key[kHeadDim / 8];
+#pragma unroll
+    for (int group = 0; group < kHeadDim / 8; ++group) {
+      key[group] = row[group];
+    }
+    float dot[Queries]{};
+#pragma unroll
+    for (int group = 0; group < kHeadDim / 8; ++group) {
+      unsigned words[Queries][4];
+      Fence();
+#pragma unroll
+      for (int query = 0; query < Queries; ++query) {
+#pragma unroll
+        for (int word = 0; word < 4; ++word) {
+          words[query][word] = near[query * (kHeadDim / 2) + group * 4 + word];
         }
       }
+      // Odd queries run one dimension behind the even ones: two multiply-adds
+      // issue together only when they read different registers.
+#pragma unroll
+      for (int step = 0; step < 9; ++step) {
+        float left[Queries];
+        Fence();
+#pragma unroll
+        for (int query = 0; query < Queries; ++query) {
+          const int index = step - query % 2;
+          if (index >= 0 && index < 8) {
+            left[query] = Widen(words[query][index / 2], index);
+            Pin(left[query]);
+          }
+        }
+        Fence();
+#pragma unroll
+        for (int query = 0; query < Queries; ++query) {
+          const int index = step - query % 2;
+          if (index >= 0 && index < 8) {
+            dot[query] = __builtin_fmaf(
+                left[query], Widen(key[group][index / 2], index), dot[query]);
+          }
+        }
+      }
     }
-    for (; offset < segment_length; ++offset) {
-      context =
-          fmaf(scores[offset], value_column[offset * row_stride], context);
+#pragma unroll
+    for (int query = 0; query < Queries; ++query) {
+      Finish(dot[query]);
     }
-    const std::size_t output_index =
-        (query_token * heads + head) * head_dim + threadIdx.x;
-    const hip_bfloat16 rounded(context);
-    output[output_index] = static_cast<float>(rounded);
-    output_bfloat16[output_index] = rounded;
+#pragma unroll
+    for (int query = 0; query < Queries; ++query) {
+      const hip_bfloat16 score(static_cast<float>(hip_bfloat16(dot[query])) /
+                               8.0F);
+      scores[query * length + base + thread] = score.data;
+      maximum[query] = fmaxf(maximum[query], static_cast<float>(score));
+    }
+  }
+
+  const auto reduce = [=](float (&values)[Queries],
+                          auto combine) __attribute__((always_inline)) {
+#pragma unroll
+    for (int query = 0; query < Queries; ++query) {
+      reduction[query * kHeadDim + thread] = values[query];
+    }
+    __syncthreads();
+    for (int stride = kHeadDim / 2; stride != 0; stride >>= 1) {
+      if (thread < stride) {
+#pragma unroll
+        for (int query = 0; query < Queries; ++query) {
+          float* slot = reduction + query * kHeadDim + thread;
+          *slot = combine(slot[0], slot[stride]);
+        }
+      }
+      __syncthreads();
+    }
+#pragma unroll
+    for (int query = 0; query < Queries; ++query) {
+      values[query] = reduction[query * kHeadDim];
+    }
+    // Every wave reads the results before the next reduction stores its values.
+    __syncthreads();
+  };
+  reduce(maximum, [](float left, float right) __attribute__((always_inline)) {
+    return fmaxf(left, right);
+  });
+  const auto exponential = [=](int query,
+                               int token) __attribute__((always_inline)) {
+    return expf(Widen(scores[query * length + token], 0) - maximum[query]);
+  };
+  float sum[Queries]{};
+  for (int token = thread; token < tokens; token += kHeadDim) {
+#pragma unroll
+    for (int query = 0; query < Queries; ++query) {
+      sum[query] += exponential(query, token);
+    }
+  }
+  reduce(sum, [](float left, float right)
+                  __attribute__((always_inline)) { return left + right; });
+  for (int token = thread; token < length; token += kHeadDim) {
+#pragma unroll
+    for (int query = 0; query < Queries; ++query) {
+      scores[query * length + token] =
+          token < tokens ? Round(exponential(query, token) / sum[query]) : 0U;
+    }
+  }
+  __syncthreads();
+
+  const auto* value = reinterpret_cast<const Words*>(heads + 2U * matrix) +
+                      static_cast<std::size_t>(head) * value_groups * kHeadDim +
+                      thread;
+  float context[Queries]{};
+  for (int group = 0; group < value_groups; ++group) {
+    const Words right = value[group * kHeadDim];
+#pragma unroll
+    for (int query = 0; query < Queries; ++query) {
+      const Words left = *reinterpret_cast<const Words*>(
+          scores + query * length + group * kValueTokens);
+#pragma unroll
+      for (int index = 0; index < kValueTokens; ++index) {
+        context[query] =
+            __builtin_fmaf(Widen(left[index / 2], index),
+                           Widen(right[index / 2], index), context[query]);
+      }
+    }
+  }
+#pragma unroll
+  for (int query = 0; query < Queries; ++query) {
+    if (first + query < tokens) {
+      output[static_cast<std::size_t>(first + query) * kHidden +
+             head * kHeadDim + thread] = Round(context[query]);
+    }
   }
 }
 
@@ -355,34 +424,22 @@ void LaunchChunkLogMel(const float* input, void* output_bfloat16,
       input, static_cast<hip_bfloat16*>(output_bfloat16), frames, elements);
 }
 
-void LaunchBiasGelu(void* values_bfloat16, const void* bias_bfloat16,
-                    std::size_t elements, std::size_t channels,
-                    std::size_t spatial_size, hipStream_t stream) {
-  hipLaunchKernelGGL(BiasGeluKernel, dim3(Blocks(elements)), dim3(kThreads), 0,
-                     stream, static_cast<hip_bfloat16*>(values_bfloat16),
-                     static_cast<const hip_bfloat16*>(bias_bfloat16), elements,
-                     channels, spatial_size);
-}
-
 void LaunchConvOutputLayout(const void* input_bfloat16, void* output_bfloat16,
                             std::size_t chunks, hipStream_t stream) {
   const std::size_t elements = chunks * kConvTime * kConvFlattened;
   hipLaunchKernelGGL(ConvOutputLayoutKernel, dim3(Blocks(elements)),
                      dim3(kThreads), 0, stream,
                      static_cast<const hip_bfloat16*>(input_bfloat16),
-                     static_cast<hip_bfloat16*>(output_bfloat16), elements);
+                     static_cast<hip_bfloat16*>(output_bfloat16),
+                     static_cast<unsigned>(elements));
 }
 
-void LaunchAddPositionAndCompact(const float* projected, float* compact_output,
-                                 std::size_t feature_frames, std::size_t chunks,
-                                 hipStream_t stream) {
-  const std::size_t tail_frames = feature_frames - (chunks - 1U) * kChunkFrames;
-  const std::size_t output_tokens =
-      (chunks - 1U) * kConvTime + (tail_frames + 7U) / 8U;
-  const std::size_t elements = output_tokens * kHidden;
-  hipLaunchKernelGGL(AddPositionAndCompactKernel, dim3(Blocks(elements)),
-                     dim3(kThreads), 0, stream, projected, compact_output,
-                     feature_frames, chunks, output_tokens);
+void LaunchAddPosition(const float* projected, float* output,
+                       std::size_t tokens, hipStream_t stream) {
+  const std::size_t elements = tokens * kHidden;
+  hipLaunchKernelGGL(AddPositionKernel, dim3(Blocks(elements)), dim3(kThreads),
+                     0, stream, projected, output,
+                     static_cast<unsigned>(elements));
 }
 
 void LaunchLayerNormToBfloat16(const float* input, const void* weight_bfloat16,
@@ -401,16 +458,20 @@ void LaunchBiasRoundBfloat16(float* values, const void* bias_bfloat16,
                              std::size_t rows, std::size_t columns,
                              hipStream_t stream) {
   const std::size_t elements = rows * columns;
-  hipLaunchKernelGGL(BiasRoundBfloat16Kernel, dim3(Blocks(elements)),
-                     dim3(kThreads), 0, stream, values,
-                     static_cast<const hip_bfloat16*>(bias_bfloat16), elements,
-                     columns);
+  hipLaunchKernelGGL(
+      BiasRoundBfloat16Kernel, dim3(Blocks(elements)), dim3(kThreads), 0,
+      stream, values, static_cast<const hip_bfloat16*>(bias_bfloat16),
+      static_cast<unsigned>(elements), static_cast<unsigned>(columns));
 }
 
-void LaunchResidualAddBfloat16(float* residual, const float* update,
-                               std::size_t elements, hipStream_t stream) {
-  hipLaunchKernelGGL(ResidualAddBfloat16Kernel, dim3(Blocks(elements)),
-                     dim3(kThreads), 0, stream, residual, update, elements);
+void LaunchBiasedResidualAddBfloat16(float* residual, const float* update,
+                                     const void* bias_bfloat16,
+                                     std::size_t tokens, hipStream_t stream) {
+  const std::size_t elements = tokens * kHidden;
+  hipLaunchKernelGGL(BiasedResidualAddBfloat16Kernel, dim3(Blocks(elements)),
+                     dim3(kThreads), 0, stream, residual, update,
+                     static_cast<const hip_bfloat16*>(bias_bfloat16),
+                     static_cast<unsigned>(elements));
 }
 
 void LaunchBiasGeluToBfloat16(const float* input, const void* bias_bfloat16,
@@ -420,31 +481,45 @@ void LaunchBiasGeluToBfloat16(const float* input, const void* bias_bfloat16,
   hipLaunchKernelGGL(
       BiasGeluToBfloat16Kernel, dim3(Blocks(elements)), dim3(kThreads), 0,
       stream, input, static_cast<const hip_bfloat16*>(bias_bfloat16),
-      static_cast<hip_bfloat16*>(output_bfloat16), elements, columns);
+      static_cast<hip_bfloat16*>(output_bfloat16),
+      static_cast<unsigned>(elements), static_cast<unsigned>(columns));
 }
 
-void LaunchSegmentedSelfAttention(const float* query, const float* key,
-                                  const float* value, float* output,
-                                  void* output_bfloat16, std::size_t tokens,
-                                  std::size_t segment_tokens, std::size_t heads,
-                                  std::size_t head_dim, hipStream_t stream) {
-  const dim3 grid(tokens, heads);
-  const std::size_t shared =
-      (segment_tokens + kAttentionThreads) * sizeof(float);
-  const bool vectorized =
-      head_dim % 4U == 0U && head_dim <= kAttentionMaxHeadDim;
-  if (vectorized) {
-    hipLaunchKernelGGL(SegmentedSelfAttentionKernel<true>, grid,
-                       dim3(kAttentionThreads), shared, stream, query, key,
-                       value, output,
-                       static_cast<hip_bfloat16*>(output_bfloat16), tokens,
-                       segment_tokens, heads, head_dim);
-    return;
+void LaunchSplitAttentionHeads(
+    const std::array<const float*, 3>& projections,
+    const std::array<const void*, 3>& biases_bfloat16, void* heads_bfloat16,
+    std::size_t tokens, hipStream_t stream) {
+  hipLaunchKernelGGL(
+      SplitAttentionHeadsKernel,
+      dim3(kHeads, (tokens + kValueTokens - 1U) / kValueTokens), dim3(kHeadDim),
+      0, stream, projections[0], projections[1], projections[2],
+      static_cast<const hip_bfloat16*>(biases_bfloat16[0]),
+      static_cast<const hip_bfloat16*>(biases_bfloat16[1]),
+      static_cast<const hip_bfloat16*>(biases_bfloat16[2]),
+      static_cast<std::uint16_t*>(heads_bfloat16), static_cast<int>(tokens));
+}
+
+void LaunchSelfAttention(const void* heads_bfloat16, void* output_bfloat16,
+                         std::size_t tokens, hipStream_t stream) {
+  constexpr std::size_t kMaxShared = 64U * 1024U;
+  const std::size_t length = (tokens + kHeadDim - 1U) / kHeadDim * kHeadDim;
+  const auto launch = [&]<int Queries>() {
+    const std::size_t shared =
+        Queries * (kHeadDim * sizeof(float) + length * sizeof(std::uint16_t));
+    if (shared > kMaxShared) {
+      return false;
+    }
+    hipLaunchKernelGGL(
+        SelfAttentionKernel<Queries>,
+        dim3((tokens + Queries - 1U) / Queries, kHeads), dim3(kHeadDim), shared,
+        stream, static_cast<const std::uint16_t*>(heads_bfloat16),
+        static_cast<std::uint16_t*>(output_bfloat16), static_cast<int>(tokens));
+    return true;
+  };
+  // Four queries fit for ten minutes of audio.
+  if (!launch.template operator()<4>() && !launch.template operator()<1>()) {
+    throw std::invalid_argument("Qwen3-ASR audio window is too long");
   }
-  hipLaunchKernelGGL(SegmentedSelfAttentionKernel<false>, grid,
-                     dim3(kAttentionThreads), shared, stream, query, key, value,
-                     output, static_cast<hip_bfloat16*>(output_bfloat16),
-                     tokens, segment_tokens, heads, head_dim);
 }
 
 void LaunchAllFinite(const float* values, std::size_t count,

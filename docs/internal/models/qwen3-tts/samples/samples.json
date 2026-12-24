@@ -7,100 +7,308 @@
       "variant": "base",
       "title": "Base ICL reading a text",
       "audio": "speech-base.opus",
-      "audio_s": 8.56,
+      "audio_s": 8.32,
       "input": "Gufo runs speech models on your own machine. This voice was generated on the computer that measured the numbers on this page.",
       "voice": "cloned from the 10 s English recording the ASR sample transcribes",
-      "first_audio_s": 0.089,
-      "wall_s": 3.327,
+      "first_audio_s": 0.018,
+      "wall_s": 2.143,
       "text": "Guppo runs speech models on your own machine. This voice was generated on the computer that measured the numbers on this page.",
       "words": [
         {
           "text": "Guppo",
-          "t": 2.437
+          "t": 2.937
         },
         {
           "text": "runs",
-          "t": 2.437
+          "t": 2.937
         },
         {
           "text": "speech",
-          "t": 2.437
+          "t": 2.937
         },
         {
           "text": "models",
-          "t": 3.043
+          "t": 2.937
         },
         {
           "text": "on",
-          "t": 3.043
+          "t": 2.937
         },
         {
           "text": "your",
-          "t": 3.601
+          "t": 2.937
         },
         {
           "text": "own",
-          "t": 3.601
+          "t": 2.937
         },
         {
           "text": "machine.",
-          "t": 4.828
+          "t": 4.74
         },
         {
           "text": "This",
-          "t": 4.828
+          "t": 4.74
         },
         {
           "text": "voice",
-          "t": 5.434
+          "t": 4.74
         },
         {
           "text": "was",
-          "t": 6.07
+          "t": 4.74
         },
         {
           "text": "generated",
-          "t": 6.639
+          "t": 8.36
         },
         {
           "text": "on",
-          "t": 6.639
+          "t": 8.36
         },
         {
           "text": "the",
-          "t": 6.639
+          "t": 8.36
         },
         {
           "text": "computer",
-          "t": 8.975
+          "t": 8.36
         },
         {
           "text": "that",
-          "t": 8.975
+          "t": 8.36
         },
         {
           "text": "measured",
-          "t": 8.975
+          "t": 8.36
         },
         {
           "text": "the",
-          "t": 8.975
+          "t": 8.36
         },
         {
           "text": "numbers",
-          "t": 8.975
+          "t": 8.36
         },
         {
           "text": "on",
-          "t": 8.975
+          "t": 8.36
         },
         {
           "text": "this",
-          "t": 8.975
+          "t": 8.36
         },
         {
           "text": "page.",
-          "t": 8.975
+          "t": 8.36
+        }
+      ],
+      "captions": "Words as Qwen3-ASR's live transcription heard the generated speech, streamed at its own pace over /v1/realtime; they also check that the speech says the input."
+    },
+    {
+      "id": "speech-customvoice",
+      "kind": "speech",
+      "variant": "customvoice",
+      "title": "CustomVoice reading a text",
+      "audio": "speech-customvoice.opus",
+      "audio_s": 7.2,
+      "input": "Gufo runs speech models on your own machine. This voice was generated on the computer that measured the numbers on this page.",
+      "voice": "the checkpoint's Ryan speaker",
+      "first_audio_s": 0.016,
+      "wall_s": 1.876,
+      "text": "You run speech models on your own machine. This voice was generated on the computer that measured the numbers on this page.",
+      "words": [
+        {
+          "text": "You",
+          "t": 2.937
+        },
+        {
+          "text": "run",
+          "t": 2.937
+        },
+        {
+          "text": "speech",
+          "t": 2.937
+        },
+        {
+          "text": "models",
+          "t": 2.937
+        },
+        {
+          "text": "on",
+          "t": 2.937
+        },
+        {
+          "text": "your",
+          "t": 2.937
+        },
+        {
+          "text": "own",
+          "t": 2.937
+        },
+        {
+          "text": "machine.",
+          "t": 5.976
+        },
+        {
+          "text": "This",
+          "t": 5.976
+        },
+        {
+          "text": "voice",
+          "t": 5.976
+        },
+        {
+          "text": "was",
+          "t": 5.976
+        },
+        {
+          "text": "generated",
+          "t": 5.976
+        },
+        {
+          "text": "on",
+          "t": 5.976
+        },
+        {
+          "text": "the",
+          "t": 5.976
+        },
+        {
+          "text": "computer",
+          "t": 5.976
+        },
+        {
+          "text": "that",
+          "t": 6.58
+        },
+        {
+          "text": "measured",
+          "t": 6.58
+        },
+        {
+          "text": "the",
+          "t": 7.169
+        },
+        {
+          "text": "numbers",
+          "t": 7.169
+        },
+        {
+          "text": "on",
+          "t": 7.169
+        },
+        {
+          "text": "this",
+          "t": 7.219
+        },
+        {
+          "text": "page.",
+          "t": 7.219
+        }
+      ],
+      "captions": "Words as Qwen3-ASR's live transcription heard the generated speech, streamed at its own pace over /v1/realtime; they also check that the speech says the input."
+    },
+    {
+      "id": "speech-voicedesign",
+      "kind": "speech",
+      "variant": "voicedesign",
+      "title": "VoiceDesign reading a text",
+      "audio": "speech-voicedesign.opus",
+      "audio_s": 8.16,
+      "input": "Gufo runs speech models on your own machine. This voice was generated on the computer that measured the numbers on this page.",
+      "voice": "described as a calm, clear male voice",
+      "first_audio_s": 0.016,
+      "wall_s": 2.089,
+      "text": "Goofo runs speech models on your own machine. This voice was generated on the computer that measured the numbers on this page.",
+      "words": [
+        {
+          "text": "Goofo",
+          "t": 2.955
+        },
+        {
+          "text": "runs",
+          "t": 2.955
+        },
+        {
+          "text": "speech",
+          "t": 2.955
+        },
+        {
+          "text": "models",
+          "t": 2.955
+        },
+        {
+          "text": "on",
+          "t": 2.955
+        },
+        {
+          "text": "your",
+          "t": 2.955
+        },
+        {
+          "text": "own",
+          "t": 3.538
+        },
+        {
+          "text": "machine.",
+          "t": 4.77
+        },
+        {
+          "text": "This",
+          "t": 4.77
+        },
+        {
+          "text": "voice",
+          "t": 8.159
+        },
+        {
+          "text": "was",
+          "t": 8.159
+        },
+        {
+          "text": "generated",
+          "t": 8.159
+        },
+        {
+          "text": "on",
+          "t": 8.159
+        },
+        {
+          "text": "the",
+          "t": 8.159
+        },
+        {
+          "text": "computer",
+          "t": 8.159
+        },
+        {
+          "text": "that",
+          "t": 8.159
+        },
+        {
+          "text": "measured",
+          "t": 8.159
+        },
+        {
+          "text": "the",
+          "t": 8.159
+        },
+        {
+          "text": "numbers",
+          "t": 8.159
+        },
+        {
+          "text": "on",
+          "t": 8.159
+        },
+        {
+          "text": "this",
+          "t": 8.159
+        },
+        {
+          "text": "page.",
+          "t": 8.159
         }
       ],
       "captions": "Words as Qwen3-ASR's live transcription heard the generated speech, streamed at its own pace over /v1/realtime; they also check that the speech says the input."

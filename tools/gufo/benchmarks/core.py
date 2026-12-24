@@ -10,7 +10,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 SCHEMA = "gufo-benchmarks/2"
@@ -351,6 +351,11 @@ def code_patch_id(root: Path, head: str | None = None, base: str = "origin/main"
 PRIVATE_OPTIONS = frozenset({"--tp-bind", "--tp-peer", "--tp-token-file"})
 
 
+def _basename(value: str) -> str:
+    """The name of a file path of either system; any other value unchanged."""
+    return PureWindowsPath(value).name if "/" in value or "\\" in value else value
+
+
 def public_command(command: list[str]) -> list[str]:
     """A run's command as published: file paths reduced to their basenames, private values hidden."""
     public: list[str] = []
@@ -362,9 +367,9 @@ def public_command(command: list[str]) -> list[str]:
             public.append(f"{option}=<private>")
         elif "=" in part and part.startswith("-"):
             value = part.split("=", 1)[1]
-            public.append(f"{option}={Path(value).name}" if "/" in value else part)
+            public.append(f"{option}={_basename(value)}")
         else:
-            public.append(Path(part).name if "/" in part else part)
+            public.append(_basename(part))
     return public
 
 

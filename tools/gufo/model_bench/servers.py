@@ -183,6 +183,10 @@ class Server:
                     self.failure_exit_code = peer_exit
                     raise RuntimeError(f"rank 1 exited with {peer_exit} before readiness; see {self.log_path}")
                 try:
+                    # Windows retries a refused connection for two seconds,
+                    # which would round the time to readiness up.
+                    with socket.create_connection(("127.0.0.1", self.port), timeout=0.05):
+                        pass
                     with urllib.request.urlopen(url, timeout=5) as response:
                         if response.status == 200:
                             self.ready_seconds = time.perf_counter() - started

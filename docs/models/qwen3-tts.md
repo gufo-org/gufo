@@ -110,10 +110,10 @@ asr`; [llama-swap](../server/README.md#llama-swap) can put both behind one URL.
 
 ## Performance
 
-As of September 20, 2026, on Strix Halo, CustomVoice speaks at up to **2.54×
-real time** and starts playing after **201 ms**; `gufo serve tts --npu` runs
-every variant on the XDNA NPU and four CPU threads with the GPU off, at about
-1.5× real time (1.7B Base, December 8, 2026; [benchmarks](https://gufo.blog/benchmarks/qwen3-tts)).
+As of December 24, 2026, on Strix Halo with Windows, every variant speaks at about
+**3.9× real time**. A new text starts playing after about **40 ms**, a repeated one
+after **17 ms**. `gufo serve tts --npu` uses the XDNA NPU and four CPU threads: 1.5×
+real time (1.7B Base, December 8, 2026; [benchmarks](https://gufo.blog/benchmarks/qwen3-tts)).
 
 As of September 21, 2026, the decoder matches the official one within its
 limits, and Qwen3-ASR heard 0 to 2.70% word errors in one seeded English

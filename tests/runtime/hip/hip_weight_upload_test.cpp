@@ -172,6 +172,24 @@ int main() {
   Require(upload->Finish(&error), error);
   Require(upload->Wait(upload->Position(), &error), error);
 
+  // The small staging splits the same ranges into more chunks.
+  Require(hipMemset(device.data, 0xa5, expected.size()) == hipSuccess &&
+              hipDeviceSynchronize() == hipSuccess,
+          "restore guards");
+  upload = WeightUpload::Create(regions, &error, WeightUpload::Staging::kSmall);
+  Require(upload != nullptr, error);
+  for (const auto& s : slices) {
+    Require(upload->CopyMapped(source[s.shard].data() + s.offset, s.size,
+                               static_cast<char*>(device.data) + s.destination,
+                               &error),
+            error);
+  }
+  Require(upload->Finish(&error), error);
+  Require(hipMemcpy(actual.data(), device.data, actual.size(),
+                    hipMemcpyDeviceToHost) == hipSuccess,
+          "download bytes of the small staging");
+  Require(actual == expected, "the small staging uploads the same bytes");
+
   // A rejected range cancels queued reads and still drains active transfers.
   for (int i = 0; i < 32; ++i) {
     Require(upload->Copy(0, 0, 4096, static_cast<char*>(device.data) + i * 4096,
