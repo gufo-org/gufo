@@ -65,6 +65,8 @@ typedef struct GufoServeHost {
    * weights load later. */
   void (*load_completed)(void* context, GufoServeBytes details,
                          bool gpu_loaded);
+  /* What only this modality's launch needs, as its header says, or null. */
+  const void* modality;
 } GufoServeHost;
 
 /* A launch whose Rust caller owns the service it starts. */
