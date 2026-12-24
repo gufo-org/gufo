@@ -1,7 +1,7 @@
 # Infra: CI, Devlab, test harness, build, bench tools, docs
 
 This covers `.github/`, `tools/ci/`, the `tests/functional/` harness,
-`cmake/`, `flake.*`, `src/cli/bench`, `tools/gufo/` and docs-only PRs. Read
+`cmake/`, `flake.*`, `src/cli/dispatch/src/bench*.rs`, `tools/gufo/` and docs-only PRs. Read
 `docs/internal/ci.md` for the workflow map and `docs/AGENTS.md` for docs PRs.
 Devlab runners are ephemeral, and their weights and ccache start cold by
 design.

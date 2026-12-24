@@ -1,7 +1,7 @@
 # Platform: Windows, NPU, ROCm and toolchain
 
 This covers `src/platform/os/` leaves, `*_windows.*`, the Windows workflows,
-`src/platform/npu/`, `src/core/xdna2/`, and ROCm, TheRock or compiler bumps.
+`src/platform/npu/`, and ROCm, TheRock or compiler bumps.
 Read the Windows rules in `AGENTS.md` and `docs/internal/npu.md` for NPU
 designs.
 
@@ -62,7 +62,7 @@ designs.
     #1271, #1285).
   - Without a Windows host: a `zig` cross-compile (`x86_64-windows-gnu`) plus
     a Linux `gpu-test` build with the leaf tests (`platform_fs_test`,
-    `platform_mapped_file_test`, `continuation_disk_store_test`), and the
+    `platform_mapped_file_test`, `cache_disk_test`), and the
     `cache` suite on the Linux-only commit (#734, #752). Say plainly that
     Windows is untested.
 - **Linux gate.** Run `ctest --preset cpu-ci`, `cpu-sanitizer` for leaf
