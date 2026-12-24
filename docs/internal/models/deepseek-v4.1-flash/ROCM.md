@@ -106,8 +106,10 @@ with or without a drafter:
 
 1. **Prepare.** Look for a prompt-lookup copy (up to 15 tokens of the
    context), otherwise choose the draft width. Greedy with DSpark drafts at
-   full width while the learned saving of a draft exceeds the drafter pass;
-   sampled requests draft at full width.
+   full width while the learned saving of a draft exceeds the drafter pass,
+   then verifies as many drafts as their confidence and margin support.
+   Requests sampled by temperature alone do the same; other sampled requests
+   draft at full width.
 2. **Draft** (`runtime/v41_dspark.cpp`). Three drafter stages, a draft-only
    `Q2_S64` LM head, five sequential `Q4_M256` Markov selections reranked
    against the target head's top 128, and a confidence head. The tokens are
@@ -117,16 +119,18 @@ with or without a drafter:
    layer: HC mix and collapse, attention (split into 10 partials and
    combined), compressor and indexer, BF16 router, shared
    expert, then the expert store's prepare and the routed projections.
-4. **Finish.** Verify each row (device argmax when greedy, the request's
-   sampler otherwise) and commit the accepted prefix on the device.
+4. **Finish.** Select each row's token and commit the accepted prefix on the
+   device. Greedy requests, and those sampled by temperature alone, take the
+   largest score from a two-bit sketch of the head and the few rows it cannot
+   rule out (`kernels/rocm/ds41_head_screen.hip.cpp`); the rest compute the
+   whole head and use the request's sampler.
 
 Drafts never change the output: the target draws every row with the
 request's sampler, and the first rejected draw becomes the next token.
 
 A decoded token reads about 10 GB (6.3 GB dense projections, 2.5 GB routed
 experts, 1.2 GB head and the rest), about 42 ms at the 240 GB/s read ceiling.
-Steady AR runs 53-58 ms per token; expert read stalls, kernel bandwidth and
-launch gaps make up the difference, in that order.
+Resident `UD-IQ2_XXS` runs at 44.7 ms per token (December 2026).
 
 ## Prefill
 

@@ -59,6 +59,10 @@ decisions that shape the current engine. `E<n>` numbers refer to that log.
 | Decode | The split attention rotates q's rope dimensions in its registers (rope_tail's fused multiply-adds, behind an empty asm so the score sums keep their order), and its combine stores the token's KV row in the window ring once the split has read it: two launches fewer per layer | Bit-identical (`attention_test` fused rotation and ring store; greedy hash `126bbc77`). `UD-Q2_K_XL` attention stretch after q_b 24 → 17 us; profiled token 49.20 → 48.93 ms; tg256 20.33/20.34 → 20.39/20.42 tok/s |
 | Decode | A greedy session's next single-token evaluation finds its argmax on the device (64 blocks, then the last block merges them) before the evaluation's one sync, and the selection reads that token instead of downloading the 0.5 MB logits row and scanning it on the host | Token identical to the host scan (`attention_test` ties, NaN/inf, none finite; greedy hash `126bbc77`). `UD-Q2_K_XL` head end to next token's first kernel 200 → 80 us; tg256 19.90/19.91 → 20.34/20.32 tok/s |
 | Decode | Up to 16 tokens' HC expand + collapse-norm (after the attention and after the routed sum) run in five 1024-thread workgroups per token instead of one: each expands a fifth of the columns, and the token's last workgroup rebuilds every thread's sum of squares in its column order before the block sum | Bit-identical (`hc_state_pass` at 1-17 tokens, greedy hash `126bbc77`). `UD-Q2_K_XL` per call 6.35 → 5.70 us (attention) and 6.54 → 5.25 us (routed sum); profiled token 49.42 → 49.29 ms; tg256 19.82/20.22 → 20.24/20.26 tok/s, within noise |
+| Decode | The token is selected without computing the whole output head. A two-bit sketch of the head (186 MB) bounds every row's score; only the rows that can still be the largest compute their logit, with the head's own row code. Up to eight verification rows share one pass over the sketch. The probability of losing the true maximum is at most 2^-50 per row and input | Same greedy text. `Q6_K` head with a clear winner, us at 1 / 2 / 4 / 6 / 8 rows: 841 / 847 / 853 / 892 / 966, against 2,250-2,560 for the whole head at any of them |
+| Sampling | A plain sampled request (temperature only) draws by key: the token is the argmax of `logit + T * g(key, token)`, with `g` seeded Gumbel noise, which has the softmax's distribution. The screen and the greedy path serve it unchanged, and the drafter proposes with the same noise. Grammar masks, top-k, top-p, min-p, penalties and TP=2 keep the earlier draw | A seed gives the same text with and without DSpark, but not the text earlier versions gave for it |
+| Decode | Kernels that depend on one earlier kernel start without the queue's barrier and wait on a counter in device memory that the earlier kernel posts (`ds41_launch.hpp`): `o_a`/`o_b` to the HC expand, and the expand to the router, HC mix and shared expert. A kernel may only wait for launches ahead of it in its own queue. The HC mix no longer needs a side stream. Counting only `o_a`/`o_b` to the expand moved the 6.6 us gap behind the expand instead of removing it | Bit-identical (`mmq_typed` overlapped chains, 300 rounds; `hc_state_pass`; greedy text). `UD-IQ2_XXS` token 44.9 → 44.7 ms for the last step |
+| Streaming | While a resident model generates, a thread reads one page past the OS cache every 10 ms, until 250 ms after the last token (`drive_keeper.h`), as the expert store does for a streamed one. The drive falls asleep otherwise, and a cold Engram row takes 4.7 ms instead of 0.5 | At a 50 ms period, stalled tokens per 200 sampled ones 6-8 → 0-3, mean token 45.20-45.24 → 45.04-45.17 ms |
 
 With all four on `UD-Q2_K_XL` (192 GiB host, December 2026): six chat requests
 of 256 tokens over HTTP 19.07 → 19.65 tok/s on an alternated pair with a
@@ -73,6 +77,7 @@ Replies are identical throughout.
 | --- | --- | --- |
 | DSpark | Drafts verified with decode numerics: output never changes | Greedy +21% on a document, +61-67% on code (M5) |
 | DSpark | Greedy width from the learned plain-step and draft cost, reset per request | Streamed chat +4-7% (E87, E99) |
+| DSpark | Greedy and keyed cycles estimate each draft's acceptance from the confidence head and the draft's lead over the runner-up | Logistic fit over 1,792 full-width cycles of eight kinds of text; separate greedy and sampled fits agree |
 | DSpark | Draft-only `Q2_S64` head, MALL-resident `Q4_M256` Markov selection reranked against the target head's top 128 | E139 |
 | Prompt lookup | Up to 15 copied tokens verified in one 16-row batch | Repeated-source rename 58.5 → 67.6 tok/s (E15) |
 | Concurrency | One joint verification and one drafter pass for concurrent sessions | Mixed text C8 44.7 → 57.8 tok/s (E27, E42) |
@@ -414,7 +419,9 @@ Exact options not taken:
   Belady's optimum misses 1.05%. Of the 80.5K missed experts only 5.3K had
   never been seeded or routed, so a calibrated seed ranking (altas's
   largest gain) has little to recover here.
-- A screened greedy head after altas's exact 6-bit head: a Q4_K copy of
+- A 4-bit screen for the greedy head, after altas's exact 6-bit head (the
+  two-bit sketch above replaced it: a dithered code gives a far tighter bound
+  than Cauchy-Schwarz): a Q4_K copy of
   the Q6_K output head (372 MB) bounds each row's logit by Cauchy-Schwarz
   (`|q6 . x - q4 . x| <= |q6 - q4| |x|` plus summation error), and only the
   4-row workgroups that may reach the largest lower bound run the head's row
@@ -523,6 +530,17 @@ Exact options not taken:
   last two workgroups to store their rows norm kv and q as the norm kernel's
   blocks do): the pair took 49.7 us and the profiled token 48.97 against
   48.93 ms, because the norming workgroups wait for every row.
+- Cheaper `IQ2_S` gate/up decoding. Dropping parts of the work outright, which
+  gives wrong values, bounds what any rewrite could gain: no small-field loads
+  229 → 224 us per pair and 0-2% grouped, no sign application 229 → 224 us and
+  0-8% grouped, word-aligned loads 0-4% slower grouped. Sharing the small
+  fields across a row's lanes with DPP8 (three loads instead of five) was
+  227-232 us per pair and 2-5% slower grouped.
+- Resident expert workgroups that claim tiles from a counter: only `IQ1_S`
+  gained (3%). The resident router on a side stream: inside the noise.
+- Gaps a profiler shows but the engine does not have: about 3 ms every ten
+  tokens, and 50-90 us every few launches of a DSpark cycle. Without the
+  profiler the host has queued a whole cycle after 3 ms of its 45-90 ms.
 - The HC mix inline instead of on its side stream: 49.30 against 48.93 ms per
   profiled token.
 - Host time at a decode token's start: 3.6 us from the argmax's return to the

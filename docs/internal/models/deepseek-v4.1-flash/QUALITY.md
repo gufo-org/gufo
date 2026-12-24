@@ -83,6 +83,11 @@ Measured on ISTA-DASLab's `IQ1_M` build during development.
   verification rows bit-identical to serial decode at widths 8, 12 and 16,
   also on 3K and 18.5K histories, and two joint sessions keep 168 of 168 rows
   bit-identical to their isolated evaluations.
+- **Token selection.** `deepseek41flash.head_screen` checks the sketch's bound
+  on every row and the selected token against the whole head, greedy and
+  drawn by key. A request sampled by temperature alone gives the same text
+  for a seed with and without DSpark; that text differs from the one versions
+  before December 24, 2026 gave.
 - **Drafter.** `dspark_reference.py` recomputes a draft on the CPU from the
   inputs `ds41_load_probe --dspark-dump` writes; the drafts match the GPU
   exactly, and the head logits agree to cosine 0.9995-0.9998.
