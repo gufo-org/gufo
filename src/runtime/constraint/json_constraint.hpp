@@ -12,6 +12,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "src/formats/json/cpp/json.hpp"
@@ -145,15 +146,42 @@ public:
   // (std::invalid_argument). A provider variant can copy one and change its
   // tag text.
   static const ToolSyntax& Syntax(ToolFormat format);
-  struct Stack {
-    std::vector<std::uint32_t> symbols;
-    std::string lexeme;
-    // Wide native argument sets retain only the subset chosen by this request.
-    // Sampler copies and speculative rollback copy this state with the stack.
-    std::vector<std::uint64_t> used_parameters;
-    auto operator<=>(const Stack&) const = default;
+  // Where a request is in the grammar: opaque, immutable and shared, so a
+  // sampler copy or a speculative rollback copies one pointer. A default state
+  // is empty, as is one whose input the grammar refused.
+  class State {
+  public:
+    State() = default;
+    [[nodiscard]] bool empty() const noexcept { return !stacks_; }
+    void clear() noexcept { stacks_.reset(); }
+    friend bool operator==(const State& a, const State& b) {
+      return a.stacks_ == b.stacks_ ||
+             (a.stacks_ && b.stacks_ && *a.stacks_ == *b.stacks_);
+    }
+
+  private:
+    friend class JsonConstraint;
+    friend class ConstraintVocabulary;
+    friend struct TokenConstraint;
+    struct Stack {
+      std::vector<std::uint32_t> symbols;
+      std::string lexeme;
+      // Wide native argument sets retain only the subset chosen by this
+      // request.
+      std::vector<std::uint64_t> used_parameters;
+      auto operator<=>(const Stack&) const = default;
+    };
+    using Stacks = std::vector<Stack>;
+    explicit State(Stacks stacks)
+        : stacks_(stacks.empty()
+                      ? nullptr
+                      : std::make_shared<const Stacks>(std::move(stacks))) {}
+    [[nodiscard]] const Stacks& Get() const {
+      static const Stacks kNone;
+      return stacks_ ? *stacks_ : kNone;
+    }
+    std::shared_ptr<const Stacks> stacks_;
   };
-  using State = std::vector<Stack>;
   using Sequence = std::vector<std::uint32_t>;
   using Rule = std::vector<Sequence>;
 
@@ -272,11 +300,16 @@ private:
       std::shared_ptr<const JsonConstraint> answer, std::vector<Tool> tools,
       bool required, bool parallel, const ToolSyntax* syntax,
       bool forbid_calls = false, std::string_view forbid_end = {});
-  State CanonicalMaskState(const State& state, std::size_t token_bytes) const;
   static std::shared_ptr<const JsonConstraint> NativeToolParameters(
       const json::Value& schema, bool strict, const ToolSyntax& syntax,
       JsonSchemaRegexCache& regex_cache);
-  State Expand(State state, std::size_t* steps = nullptr) const;
+  using Stack = State::Stack;
+  using Stacks = State::Stacks;
+  Stacks CanonicalMaskState(const Stacks& state, std::size_t token_bytes) const;
+  Stacks Expand(Stacks state, std::size_t* steps = nullptr) const;
+  Stacks Advance(const Stacks& state, unsigned char byte) const;
+  static bool Complete(const Stacks& state);
+  bool InReasoning(const Stacks& state) const;
   // Whether `state` is still in the WithReasoning phase, or its opener.
   bool InReasoning(const State& state) const;
   std::vector<Rule> rules_;
@@ -333,6 +366,9 @@ public:
 
 private:
   friend struct TokenConstraint;
+  using Stacks = JsonConstraint::State::Stacks;
+  [[nodiscard]] std::vector<std::uint8_t> Allowed(const JsonConstraint& grammar,
+                                                  const Stacks& state) const;
   struct Node {
     std::uint32_t child{UINT32_MAX};
     std::uint32_t sibling{UINT32_MAX};
@@ -364,6 +400,7 @@ struct TokenConstraint {
       const JsonConstraint::State& state) const;
 
 private:
+  using Stacks = JsonConstraint::State::Stacks;
   static constexpr std::size_t kMaskCacheEntries = 128;
   struct MaskEntry {
     std::shared_ptr<const std::vector<std::uint8_t>> bytes;
@@ -371,14 +408,14 @@ private:
   };
   struct CacheSlot {
     MaskEntry entry;
-    std::list<JsonConstraint::State>::iterator lru;
+    std::list<Stacks>::iterator lru;
   };
   [[nodiscard]] MaskEntry LookupOrBuild(
       const JsonConstraint::State& state) const;
   mutable std::mutex mutex_;
-  mutable JsonConstraint::State initial_state_;
-  mutable std::list<JsonConstraint::State> lru_;
-  mutable std::map<JsonConstraint::State, CacheSlot> masks_;
+  mutable Stacks initial_state_;
+  mutable std::list<Stacks> lru_;
+  mutable std::map<Stacks, CacheSlot> masks_;
 };
 
 }  // namespace gufo::sampling

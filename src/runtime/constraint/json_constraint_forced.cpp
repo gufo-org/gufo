@@ -22,7 +22,7 @@ std::string JsonConstraint::ForcedPrefix(const State& state,
   if (state.empty() || max_bytes == 0 || Complete(state) || InReasoning(state))
     return {};
   const auto* ws_lexeme = JsonSchemaLexeme::Whitespace().get();
-  State cur = state;
+  Stacks cur = state.Get();
   std::string out;
   out.reserve(std::min<std::size_t>(max_bytes, 64));
   char prev = previous_byte;

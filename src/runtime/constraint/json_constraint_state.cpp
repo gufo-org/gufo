@@ -22,9 +22,9 @@
 namespace gufo::sampling {
 using namespace detail;
 
-JsonConstraint::State JsonConstraint::Expand(State pending,
-                                             std::size_t* steps) const {
-  State output;
+JsonConstraint::Stacks JsonConstraint::Expand(Stacks pending,
+                                              std::size_t* steps) const {
+  Stacks output;
   std::size_t work = 0;
   while (!pending.empty()) {
     if (++work > kMaxWork || pending.size() + output.size() > kMaxStates)
@@ -84,14 +84,19 @@ JsonConstraint::State JsonConstraint::Expand(State pending,
 }
 
 JsonConstraint::State JsonConstraint::Start(std::size_t* steps) const {
-  State pending(1);
+  Stacks pending(1);
   pending.front().symbols.push_back(root_);
-  return Expand(std::move(pending), steps);
+  return State(Expand(std::move(pending), steps));
 }
 
 JsonConstraint::State JsonConstraint::Advance(const State& state,
                                               unsigned char byte) const {
-  State next;
+  return State(Advance(state.Get(), byte));
+}
+
+JsonConstraint::Stacks JsonConstraint::Advance(const Stacks& state,
+                                               unsigned char byte) const {
+  Stacks next;
   for (const auto& stack : state) {
     if (stack.symbols.empty())
       continue;
@@ -122,11 +127,19 @@ JsonConstraint::State JsonConstraint::Advance(const State& state,
 }
 
 bool JsonConstraint::Complete(const State& state) const {
+  return Complete(state.Get());
+}
+
+bool JsonConstraint::Complete(const Stacks& state) {
   return std::ranges::any_of(
       state, [](const auto& stack) { return stack.symbols.empty(); });
 }
 
 bool JsonConstraint::InReasoning(const State& state) const {
+  return InReasoning(state.Get());
+}
+
+bool JsonConstraint::InReasoning(const Stacks& state) const {
   // Until the close or a call header completes, some stack still holds a
   // reasoning rule or lexeme, even where another reads the close's last byte.
   return std::ranges::any_of(state, [&](const auto& stack) {
@@ -138,8 +151,8 @@ bool JsonConstraint::InReasoning(const State& state) const {
   });
 }
 
-JsonConstraint::State JsonConstraint::CanonicalMaskState(
-    const State& state, std::size_t token_bytes) const {
+JsonConstraint::Stacks JsonConstraint::CanonicalMaskState(
+    const Stacks& state, std::size_t token_bytes) const {
   auto canonical = state;
   for (auto& stack : canonical)
     if (!stack.symbols.empty() && (stack.symbols.back() & kLexeme))
@@ -222,6 +235,11 @@ ConstraintVocabulary::ConstraintVocabulary(std::uint32_t size,
 
 std::vector<std::uint8_t> ConstraintVocabulary::Allowed(
     const JsonConstraint& grammar, const JsonConstraint::State& state) const {
+  return Allowed(grammar, state.Get());
+}
+
+std::vector<std::uint8_t> ConstraintVocabulary::Allowed(
+    const JsonConstraint& grammar, const Stacks& state) const {
   if (std::ranges::any_of(state, [&](const auto& stack) {
         return !stack.symbols.empty() && (stack.symbols.back() & kLexeme) &&
                grammar.lexemes_.at(stack.symbols.back() & ~kLexeme)
@@ -232,8 +250,9 @@ std::vector<std::uint8_t> ConstraintVocabulary::Allowed(
     // empty and stop tokens still use the complete grammar, including tokens
     // that contain both a boundary and constrained output.
     std::vector<std::uint8_t> mask(pieces_.size(), 1);
+    const JsonConstraint::State start(state);
     for (const auto token : reasoning_boundary_tokens_)
-      mask[token] = Allows(grammar, state, token);
+      mask[token] = Allows(grammar, start, token);
     return mask;
   }
   std::vector<std::uint8_t> mask(pieces_.size());
@@ -250,10 +269,10 @@ std::vector<std::uint8_t> ConstraintVocabulary::Allowed(
   constexpr auto kRejected = UINT32_MAX - 1;
   constexpr std::size_t kMaxLiveStates = 8191;  // 8192 including rejection.
   struct CachedState {
-    const JsonConstraint::State& state;
+    const Stacks& state;
     bool direct;
     std::array<std::uint32_t, 256> next;
-    CachedState(const JsonConstraint::State& s, const JsonConstraint& grammar)
+    CachedState(const Stacks& s, const JsonConstraint& grammar)
         : state(s), direct(std::ranges::any_of(s, [&](const auto& stack) {
             return !stack.symbols.empty() && (stack.symbols.back() & kLexeme) &&
                    !grammar.lexemes_.at(stack.symbols.back() & ~kLexeme)
@@ -263,7 +282,7 @@ std::vector<std::uint8_t> ConstraintVocabulary::Allowed(
     }
   };
   // Map keys own the states. Their references survive later insertions.
-  std::map<JsonConstraint::State, std::uint32_t> intern;
+  std::map<Stacks, std::uint32_t> intern;
   std::deque<CachedState> states;
   const auto initial = intern.emplace(state, 0).first;
   states.emplace_back(initial->first, grammar);
@@ -272,7 +291,7 @@ std::vector<std::uint8_t> ConstraintVocabulary::Allowed(
   // states. Walk numeric branches with depth-bounded scratch rather than
   // allocating a 256-way transition table for every vocabulary prefix.
   auto direct = [&](auto&& self, std::uint32_t node,
-                    const JsonConstraint::State& current) -> void {
+                    const Stacks& current) -> void {
     if (++work > kMaxWork)
       throw ConstraintRuntimeError("JSON token mask work limit exceeded");
     for (auto token = trie_[node].token; token != UINT32_MAX;
@@ -337,12 +356,12 @@ JsonConstraint::State ConstraintVocabulary::Accept(
     return state;
   if (piece.stop || piece.text.empty())
     throw ConstraintRuntimeError("invalid token accepted by JSON constraint");
-  auto next = state;
+  auto next = state.Get();
   for (unsigned char byte : piece.text)
     next = grammar.Advance(next, byte);
   if (next.empty())
     throw ConstraintRuntimeError("invalid token accepted by JSON constraint");
-  return next;
+  return JsonConstraint::State(std::move(next));
 }
 
 bool ConstraintVocabulary::Allows(const JsonConstraint& grammar,
@@ -355,7 +374,7 @@ bool ConstraintVocabulary::Allows(const JsonConstraint& grammar,
     return grammar.Complete(state);
   if (piece.text.empty())
     return grammar.automatic_tools_ && grammar.Complete(state);
-  auto next = state;
+  auto next = state.Get();
   for (const unsigned char byte : piece.text) {
     next = grammar.Advance(next, byte);
     if (next.empty())
@@ -367,12 +386,12 @@ bool ConstraintVocabulary::Allows(const JsonConstraint& grammar,
 TokenConstraint::MaskEntry TokenConstraint::LookupOrBuild(
     const JsonConstraint::State& state) const {
   auto canonical =
-      grammar->CanonicalMaskState(state, vocabulary->max_token_bytes_);
+      grammar->CanonicalMaskState(state.Get(), vocabulary->max_token_bytes_);
   {
     const std::lock_guard lock(mutex_);
     if (initial_state_.empty())
       initial_state_ = grammar->CanonicalMaskState(
-          grammar->Start(), vocabulary->max_token_bytes_);
+          grammar->Start().Get(), vocabulary->max_token_bytes_);
     if (const auto found = masks_.find(canonical); found != masks_.end()) {
       lru_.splice(lru_.begin(), lru_, found->second.lru);
       return found->second.entry;
@@ -423,7 +442,7 @@ std::shared_ptr<const std::vector<std::uint8_t>> TokenConstraint::Allowed(
 std::shared_ptr<const TokenBitmask> TokenConstraint::LookupCachedBitmask(
     const JsonConstraint::State& state) const {
   auto canonical =
-      grammar->CanonicalMaskState(state, vocabulary->max_token_bytes_);
+      grammar->CanonicalMaskState(state.Get(), vocabulary->max_token_bytes_);
   const std::lock_guard lock(mutex_);
   const auto found = masks_.find(canonical);
   if (found == masks_.end())
