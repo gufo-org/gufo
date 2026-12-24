@@ -47,6 +47,8 @@ void ProbeHip(void* context, GufoCliHipProbe* probe,
               GufoCliHipDeviceFn device) noexcept;
 void DiagnoseCollect(void* context, const GufoCliDiagnoseRequest* request,
                      GufoCliDiagnoseCollectResultFn result) noexcept;
+void DiagnoseMachine(GufoCliBytes section, bool json, void* context,
+                     GufoCliMachineResultFn result) noexcept;
 bool ProbeSpeak(GufoCliBytes model, void* context,
                 GufoCliSpeakProviderFn report) noexcept;
 std::int32_t SpeakDriver(GufoCliBytes provider,
@@ -97,11 +99,6 @@ void Flush() {
 
 bool StderrIsTerminal() noexcept {
   return gufo::platform::StderrIsTerminal();
-}
-
-void PrintExtensionDiagnostics() noexcept {
-  std::cout << gufo::cli::ExtensionDiagnostics(false);
-  Flush();
 }
 
 void DisableExtensionModules() noexcept {
@@ -245,7 +242,7 @@ std::int32_t GufoCliWithHost(void* context, GufoCliRunFn run) noexcept {
       .revision = Bytes(kGufoRevision),
       .eval_source_data = Bytes(kEvalSourceData),
       .eval_installed_data = Bytes(eval_installed_data),
-      .print_extension_diagnostics = PrintExtensionDiagnostics,
+      .list_extensions = gufo::cli::ListExtensions,
       .prompt = Prompt,
       .chat = Chat,
       .bench = Bench,
@@ -270,6 +267,7 @@ std::int32_t GufoCliWithHost(void* context, GufoCliRunFn run) noexcept {
       .probe_speak = ProbeSpeak,
       .speak_driver = SpeakDriver,
       .diagnose_collect = DiagnoseCollect,
+      .diagnose_machine = DiagnoseMachine,
   };
   Flush();
   return run(context, &host);

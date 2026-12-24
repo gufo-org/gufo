@@ -517,11 +517,11 @@ add_library(gufo_diagnostics STATIC
   src/runtime/diagnostics/allocation_benchmark.cpp
   src/runtime/diagnostics/bandwidth.cpp
   src/runtime/hip/bandwidth.cpp
-  src/runtime/diagnostics/report.cpp
   src/cli/diagnose/diagnose.cpp
 )
 target_include_directories(gufo_diagnostics PUBLIC ${CMAKE_SOURCE_DIR})
-target_link_libraries(gufo_diagnostics PUBLIC gufo_platform gufo_json)
+target_link_libraries(gufo_diagnostics PUBLIC gufo_platform gufo_json
+  gufo_rust)
 # For the fingerprint's SHA-256 (src/platform/crypto/sha256.hpp).
 target_link_libraries(gufo_diagnostics PRIVATE gufo_core)
 # The compiler that built this binary, as diagnostics report it ("GCC 16.2.0").

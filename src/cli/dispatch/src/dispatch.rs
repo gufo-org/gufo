@@ -1,7 +1,8 @@
 //! Routes a command line to its command, as the C++ `main` did.
 
+use std::borrow::Cow;
 use std::ffi::c_void;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 
 use gufo_extension_manager::DRAFT_OPTIONS;
@@ -156,11 +157,25 @@ fn find<T: Copy>(table: &[(&[u8], T)], name: &[u8]) -> Option<T> {
     table.iter().find(|(key, _)| *key == name).map(|&(_, command)| command)
 }
 
+/// `text` for a stream. Rust writes only UTF-8 to a Windows console and drops
+/// the rest of a text that is not, such as a path in the ANSI code page: those
+/// bytes are replaced there. Files and pipes get every byte, as from C++.
+fn stream_text(text: &[u8], windows_console: bool) -> Cow<'_, [u8]> {
+    if !windows_console {
+        return Cow::Borrowed(text);
+    }
+    match String::from_utf8_lossy(text) {
+        Cow::Borrowed(_) => Cow::Borrowed(text),
+        Cow::Owned(replaced) => Cow::Owned(replaced.into_bytes()),
+    }
+}
+
 /// Writes `parts` to standard error, as `std::cerr` did.
 pub(crate) fn error(parts: &[&[u8]]) {
     let mut err = io::stderr().lock();
+    let console = cfg!(windows) && err.is_terminal();
     for part in parts {
-        let _ = err.write_all(part);
+        let _ = err.write_all(&stream_text(part, console));
     }
     let _ = err.flush();
 }
@@ -173,7 +188,8 @@ pub(crate) fn usage_error(message: &[u8]) -> bool {
 /// Writes `text` to standard output and flushes it.
 pub(crate) fn print(text: &[u8]) {
     let mut out = io::stdout().lock();
-    let _ = out.write_all(text);
+    let text = stream_text(text, cfg!(windows) && out.is_terminal());
+    let _ = out.write_all(&text);
     let _ = out.flush();
 }
 
@@ -585,6 +601,14 @@ mod tests {
         let args: Vec<&[u8]> = args.iter().map(|arg| arg.as_bytes()).collect();
         let code = dispatch(&args, &host);
         (code, host.calls.into_inner())
+    }
+
+    #[test]
+    fn a_windows_console_gets_a_whole_text() {
+        let text = b"Error: C:\\M\xfcller: missing\n";
+        assert_eq!(*stream_text(text, false), *text);
+        assert_eq!(*stream_text(text, true), *"Error: C:\\M\u{fffd}ller: missing\n".as_bytes());
+        assert_eq!(*stream_text("caffè".as_bytes(), true), *"caffè".as_bytes());
     }
 
     #[test]

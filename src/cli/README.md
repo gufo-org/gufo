@@ -21,10 +21,12 @@ src/cli/
 │   ├── src/banner.rs     # startup banner rendering and locale handling
 │   ├── src/decide.rs     # decide input, validation and request execution
 │   ├── src/diagnose.rs   # diagnose validation, output and exit codes
+│   ├── src/extensions.rs # the extensions `gufo --version` and `gufo diagnose` list
+│   ├── src/machine.rs    # diagnose checks and report
 │   ├── src/probe.rs      # probe report and GUFO_REQUIRE_* policy
 │   └── src/speak.rs      # speak validation and provider selection
 ├── bench/                # remaining C++ `gufo bench` implementation
-├── diagnose/             # C++ diagnostic collection behind `gufo diagnose`
+├── diagnose/             # C++ measurements and benchmarks behind `gufo diagnose`
 ├── prompt/               # remaining C++ `gufo prompt` & `gufo chat` implementation
 ├── serve/                # serve request to `ServeConfig` translation shim; src/serving/launch runs the server
 ├── transcribe/           # remaining C++ `gufo transcribe` implementation

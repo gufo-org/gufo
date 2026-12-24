@@ -1,8 +1,9 @@
 #pragma once
 
-#include <string>
+#include "gufo/cli.h"
 
 namespace gufo::cli {
-// These inspect the generated registry without loading models or probing HIP.
-std::string ExtensionDiagnostics(bool json);
+// Lists the generated registry without loading models or probing HIP; the
+// Rust dispatcher writes the report (dispatch/src/extensions.rs).
+void ListExtensions(void* context, GufoCliExtensionListingFn result) noexcept;
 }  // namespace gufo::cli

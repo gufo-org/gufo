@@ -12,6 +12,8 @@ use gufo_extension_manager::{
 use crate::bench::GufoCliBenchRequest;
 use crate::diagnose::GufoCliDiagnoseRequest;
 use crate::dispatch::{Host, Missing, Registry, Resolved, dispatch};
+use crate::extensions::GufoCliListExtensionsFn;
+use crate::machine::GufoCliMachineFn;
 use crate::parser::Implied;
 use crate::prompt::{GufoCliTextRequest, TextCommand};
 use crate::provider::Declared;
@@ -265,7 +267,7 @@ pub struct GufoCliHost {
     pub revision: GufoCliBytes,
     pub eval_source_data: GufoCliBytes,
     pub eval_installed_data: GufoCliBytes,
-    pub print_extension_diagnostics: GufoCliPrintFn,
+    pub list_extensions: GufoCliListExtensionsFn,
     pub prompt: GufoCliTextFn,
     pub chat: GufoCliTextFn,
     pub bench: GufoCliBenchFn,
@@ -290,6 +292,7 @@ pub struct GufoCliHost {
     pub probe_speak: GufoCliSpeakProbeFn,
     pub speak_driver: GufoCliSpeakDriverFn,
     pub diagnose_collect: GufoCliDiagnoseCollectFn,
+    pub diagnose_machine: GufoCliMachineFn,
 }
 
 /// The host after its byte ranges and callbacks were checked.
@@ -327,6 +330,14 @@ impl CheckedHost<'_> {
             _ => self.error(b"Error: internal error in gufo model\n"),
         }
         Err(1)
+    }
+
+    /// The extensions built in or loaded, as text or JSON.
+    fn extension_report(&self, json: bool) -> Vec<u8> {
+        flush();
+        let list = self.host.list_extensions.expect("checked by run_command_line");
+        // SAFETY: the host's callback.
+        unsafe { crate::extensions::report(list, json) }
     }
 
     /// Runs the server, or only checks the request for a `missing` model.
@@ -541,26 +552,51 @@ impl Host for CheckedHost<'_> {
         crate::banner::print(self, options);
     }
     fn print_extension_diagnostics(&self) {
-        flush();
-        if let Some(print) = self.host.print_extension_diagnostics {
-            // SAFETY: the host provides a valid callback.
-            unsafe { print() }
-        }
+        let report = self.extension_report(false);
+        crate::dispatch::print(&crate::diagnose::text_output_bytes(&report));
     }
     fn diagnose(&self, request: &crate::diagnose::Request) -> i32 {
-        if let Err(message) = crate::diagnose::validate(request) {
-            crate::dispatch::error(&[&message]);
-            return 2;
-        }
-        flush();
-        match crate::diagnose::run_collection(self.host.diagnose_collect, request) {
-            Ok(collection) => {
-                crate::diagnose::write_collection_output(&collection, &request.output);
-                crate::diagnose::exit_code(&collection)
-            }
+        use crate::diagnose::{self, Mode};
+        let mode = match diagnose::validate(request) {
+            Ok(mode) => mode,
             Err(message) => {
                 crate::dispatch::error(&[&message]);
-                1
+                return 2;
+            }
+        };
+        match mode {
+            Mode::Extensions => {
+                diagnose::write_output(&self.extension_report(request.json), &request.output);
+                0
+            }
+            Mode::Report => {
+                flush();
+                let measure = self.host.diagnose_machine.expect("checked by run_command_line");
+                // SAFETY: the host's callback.
+                let report =
+                    unsafe { crate::machine::report(measure, &request.section, request.json) };
+                let Some((mut text, healthy)) = report else {
+                    crate::dispatch::error(&[b"diagnose: missing collection result\n"]);
+                    return 1;
+                };
+                if request.section == b"all" && !request.json {
+                    text.extend_from_slice(&self.extension_report(false));
+                }
+                diagnose::write_output(&text, &request.output);
+                i32::from(!healthy)
+            }
+            Mode::ValidateArtifact | Mode::Benchmark | Mode::Fingerprint => {
+                flush();
+                match diagnose::run_collection(self.host.diagnose_collect, request) {
+                    Ok(collection) => {
+                        diagnose::write_collection_output(&collection, &request.output);
+                        diagnose::exit_code(&collection)
+                    }
+                    Err(message) => {
+                        crate::dispatch::error(&[&message]);
+                        1
+                    }
+                }
             }
         }
     }
@@ -916,7 +952,7 @@ impl Host for CheckedHost<'_> {
 
 fn complete(host: &GufoCliHost) -> bool {
     host.stderr_is_terminal.is_some()
-        && host.print_extension_diagnostics.is_some()
+        && host.list_extensions.is_some()
         && host.disable_extension_modules.is_some()
         && !host.extension_config.is_null()
         && !host.extension_host.is_null()
@@ -939,6 +975,7 @@ fn complete(host: &GufoCliHost) -> bool {
         && host.chat.is_some()
         && host.bench.is_some()
         && host.diagnose_collect.is_some()
+        && host.diagnose_machine.is_some()
         && host.probe_hip.is_some()
 }
 
@@ -1000,6 +1037,30 @@ mod tests {
         CALLS.fetch_add(1, Ordering::SeqCst);
         // SAFETY: the result callback and context are valid for this test call.
         unsafe { result.unwrap()(context, GufoCliBytes::EMPTY, 0) };
+    }
+    unsafe extern "C" fn diagnose_machine(
+        section: GufoCliBytes,
+        json: bool,
+        context: *mut c_void,
+        result: crate::machine::GufoCliMachineResultFn,
+    ) {
+        CALLS.fetch_add(10, Ordering::SeqCst);
+        // SAFETY: the section is lent for the call.
+        if unsafe { section.get() } == Some(b"all") {
+            // SAFETY: zeros are null pointers, empty ranges and false.
+            let machine: crate::machine::GufoCliMachine = unsafe { std::mem::zeroed() };
+            // SAFETY: the callback and context of this call.
+            unsafe { result.unwrap()(context, &machine) };
+            return;
+        }
+        // SAFETY: as above.
+        assert_eq!((unsafe { section.get() }, json), (Some(&b"gpu"[..]), true));
+    }
+    unsafe extern "C" fn list_extensions(
+        _: *mut c_void,
+        _: crate::extensions::GufoCliExtensionListingFn,
+    ) {
+        CALLS.fetch_add(100, Ordering::SeqCst);
     }
     unsafe extern "C" fn text(
         _: *mut c_void,
@@ -1199,11 +1260,12 @@ mod tests {
             eval_source_data: GufoCliBytes::EMPTY,
             eval_installed_data: GufoCliBytes::EMPTY,
             stderr_is_terminal: Some(terminal),
-            print_extension_diagnostics: Some(print),
+            list_extensions: Some(list_extensions),
             prompt: Some(text),
             chat: Some(text),
             bench: Some(bench),
             diagnose_collect: Some(diagnose_collect),
+            diagnose_machine: Some(diagnose_machine),
             probe_hip: Some(probe),
             extension_config: config(),
             extension_host: extension_host(),
@@ -1232,10 +1294,23 @@ mod tests {
     }
 
     #[test]
-    fn diagnose_gets_its_typed_request() {
-        let before = CALLS.load(Ordering::SeqCst);
-        assert_eq!(call(&[b"gufo", b"diagnose", b"--section", b"gpu", b"--warmup=2"], &host()), 0);
-        assert_eq!(CALLS.load(Ordering::SeqCst), before + 1);
+    fn diagnose_calls_the_host_of_its_mode() {
+        // One test holds every call, as the counter is shared.
+        let run = |args: &[&[u8]]| {
+            let before = CALLS.load(Ordering::SeqCst);
+            let code = call(&[&[&b"gufo"[..]], args].concat(), &host());
+            (code, CALLS.load(Ordering::SeqCst) - before)
+        };
+        assert_eq!(run(&[b"diagnose", b"--fingerprint"]), (0, 1));
+        assert_eq!(run(&[b"diagnose", b"--benchmark", b"bandwidth", b"--warmup=2"]), (0, 1));
+        // This host gives no result.
+        assert_eq!(run(&[b"diagnose", b"--section", b"gpu", b"--json"]), (1, 10));
+        // An unsupported machine; the text report names the extensions too.
+        assert_eq!(run(&[b"diagnose", b"--json"]), (1, 10));
+        assert_eq!(run(&[b"diagnose"]), (1, 110));
+        assert_eq!(run(&[b"diagnose", b"--section", b"extensions"]), (0, 100));
+        assert_eq!(run(&[b"--version"]), (0, 100));
+        assert_eq!(run(&[b"diagnose", b"--section", b"nope"]), (2, 0));
     }
 
     #[test]

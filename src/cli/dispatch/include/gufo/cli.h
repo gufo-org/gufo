@@ -517,11 +517,11 @@ typedef struct GufoCliHipProbe {
 typedef void (*GufoCliHipProbeFn)(void* context, GufoCliHipProbe* probe,
                                   GufoCliHipDeviceFn device);
 
-/* `gufo diagnose` (`DiagnoseOptions`): every value is set, the defaults
-   filled in. */
+/* `gufo diagnose --benchmark`, `--fingerprint` and `--validate-artifact`:
+   every value is set, the defaults filled in. The first text set of the
+   artifact and the benchmark runs, else the fingerprint. */
 typedef struct GufoCliDiagnoseRequest {
   bool json;
-  bool fingerprint;
   GufoCliBytes validate_artifact;
   GufoCliBytes benchmark;
   GufoCliBytes backends;
@@ -529,7 +529,6 @@ typedef struct GufoCliDiagnoseRequest {
   uint32_t repetitions;
   uint32_t duration_ms;
   GufoCliBytes working_set_mib;
-  GufoCliBytes section;
 } GufoCliDiagnoseRequest;
 typedef void (*GufoCliDiagnoseCollectResultFn)(void* context,
                                                GufoCliBytes content,
@@ -538,6 +537,131 @@ typedef void (*GufoCliDiagnoseCollectFn)(void* context,
                                          const GufoCliDiagnoseRequest* request,
                                          GufoCliDiagnoseCollectResultFn result);
 
+/* What `gufo diagnose` reports about the machine; the checks and their texts
+   are in dispatch/src/machine.rs. */
+typedef struct GufoCliGtt {
+  uint64_t total_bytes;
+  uint64_t used_bytes;
+  uint64_t vram_bytes; /* 0 when unknown */
+  uint64_t recommended_bytes;
+  bool below_recommended;
+  /* The BIOS reserves more than the minimum of an RDNA 3.5 APU's memory. */
+  bool bios_reserve;
+} GufoCliGtt;
+typedef struct GufoCliNpu {
+  size_t device_count;
+  /* The first device. */
+  GufoCliBytes node;
+  GufoCliBytes driver;
+  GufoCliBytes pci_id;
+  GufoCliBytes firmware;
+  bool opens;
+  GufoCliBytes xrt_device;
+  GufoCliBytes error; /* why it does not open */
+} GufoCliNpu;
+typedef struct GufoCliRdmaPort {
+  uint32_t number;
+  bool active;
+  uint32_t mtu;       /* as `ibv_mtu`: 1 = 256 bytes ... 5 = 4096 */
+  int32_t link_layer; /* 1 InfiniBand, 2 Ethernet, else unspecified */
+  size_t gid_count;
+  size_t roce_v2_gid_count;
+} GufoCliRdmaPort;
+typedef struct GufoCliRdmaDevice {
+  GufoCliBytes name;
+  GufoCliBytes error; /* empty when its ports are listed */
+  const GufoCliRdmaPort* ports;
+  size_t port_count;
+} GufoCliRdmaDevice;
+typedef struct GufoCliRdma {
+  bool available; /* libibverbs loads */
+  bool listed;    /* and lists the devices */
+  GufoCliBytes error;
+  const GufoCliRdmaDevice* devices;
+  size_t device_count;
+} GufoCliRdma;
+typedef struct GufoCliMachine {
+  GufoCliBytes engine_revision;
+  GufoCliBytes timestamp;
+  /* Rendered as JSON or as text, as asked. */
+  GufoCliBytes fingerprint;
+  GufoCliBytes inventory;
+  GufoCliBytes compatibility;
+  GufoCliBytes fingerprint_id;
+  bool compatible;
+  GufoCliBytes os_name;
+  GufoCliBytes target_platform;
+  GufoCliBytes kernel_release;
+  GufoCliBytes amdgpu_status;
+  GufoCliBytes rocm_version;
+  GufoCliBytes cpu_model;
+  uint32_t logical_cores;
+  uint32_t physical_cores;
+  uint64_t memory_total_bytes;
+  uint64_t memory_available_bytes;
+  uint64_t cgroup_limit_bytes; /* 0 without a limit */
+  GufoCliBytes memory_type;
+  GufoCliBytes gpu_name;
+  GufoCliBytes gpu_architecture;
+  uint32_t compute_units;
+  GufoCliBytes gpu_driver;
+  GufoCliBytes gpu_pci_id;
+  GufoCliBytes gpu_power_mode;
+  GufoCliBytes gpu_availability;
+  int32_t hip_device_index; /* -1 when no HIP device matches */
+  bool gpu_supported;
+  GufoCliBytes gpu_product;
+  /* Null when the driver does not report GTT or the section leaves the check
+     out. */
+  const GufoCliGtt* gtt;
+  const GufoCliNpu* npu;
+  const GufoCliRdma* rdma;
+} GufoCliMachine;
+typedef void (*GufoCliMachineResultFn)(void* context,
+                                       const GufoCliMachine* machine);
+/* Calls `result` once, with values lent for the call. */
+typedef void (*GufoCliMachineFn)(GufoCliBytes section, bool json, void* context,
+                                 GufoCliMachineResultFn result);
+
+/* What `gufo --version` and `gufo diagnose` report about the extensions; the
+   texts are in dispatch/src/extensions.rs. */
+typedef struct GufoCliExtension {
+  GufoCliBytes name;
+  GufoCliBytes version;
+  GufoCliBytes source;
+  GufoCliBytes revision; /* empty when none is recorded */
+  bool dirty;
+  /* Of an excluded extension. */
+  GufoCliBytes reason;
+  const GufoCliBytes* keys;
+  size_t key_count;
+} GufoCliExtension;
+typedef struct GufoCliProvider {
+  GufoCliBytes id;
+  GufoCliBytes extension;
+  GufoCliBytes capability; /* such as "text_generation" */
+  bool available;
+  GufoCliBytes unavailable_reason;
+  bool accepts_unsized_tensors;
+  const GufoCliBytes* keys;
+  size_t key_count;
+} GufoCliProvider;
+typedef struct GufoCliExtensionListing {
+  GufoCliBytes api_version;
+  GufoCliBytes selection_mode;
+  const GufoCliExtension* built;
+  size_t built_count;
+  const GufoCliExtension* excluded;
+  size_t excluded_count;
+  const GufoCliProvider* providers; /* in registration order */
+  size_t provider_count;
+} GufoCliExtensionListing;
+typedef void (*GufoCliExtensionListingFn)(
+    void* context, const GufoCliExtensionListing* listing);
+/* Calls `result` once, with values lent for the call. */
+typedef void (*GufoCliListExtensionsFn)(void* context,
+                                        GufoCliExtensionListingFn result);
+
 typedef struct GufoCliHost {
   GufoCliBytes release_version;
   GufoCliBytes revision;
@@ -545,7 +669,7 @@ typedef struct GufoCliHost {
      otherwise the installed one. */
   GufoCliBytes eval_source_data;
   GufoCliBytes eval_installed_data;
-  GufoCliPrintFn print_extension_diagnostics;
+  GufoCliListExtensionsFn list_extensions;
   GufoCliTextFn prompt;
   GufoCliTextFn chat;
   GufoCliBenchFn bench;
@@ -576,6 +700,7 @@ typedef struct GufoCliHost {
   GufoCliSpeakProbeFn probe_speak;
   GufoCliSpeakDriverFn speak_driver;
   GufoCliDiagnoseCollectFn diagnose_collect;
+  GufoCliMachineFn diagnose_machine;
 } GufoCliHost;
 
 /* Receives what gufo_cli_parse_command read: `status` 0 with the request
