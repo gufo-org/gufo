@@ -548,8 +548,8 @@ speculative::DraftProposal NemoChonkMtpDraftBackend::Run(
     std::uint32_t max_tokens, float temperature, std::uint64_t* rng_state) {
   speculative::DraftProposal proposal;
   const bool sampled = temperature > 0.0F;
-  const int depth =
-      Begin(prompt_tokens, current_pos, max_tokens, sampled, proposal);
+  const int depth = Begin(prompt_tokens, current_pos, max_tokens,
+                          Engine::kDraftDepth, sampled, proposal);
   auto& e = shared_->engine();
   Session& s = slot_->session();
   auto last = static_cast<std::int32_t>(prompt_tokens.back());
@@ -588,7 +588,7 @@ speculative::DraftProposal NemoChonkMtpDraftBackend::Run(
 
 int NemoChonkMtpDraftBackend::Begin(
     std::span<const sampling::TokenId> prompt_tokens, std::uint32_t current_pos,
-    std::uint32_t max_tokens, bool sampled,
+    std::uint32_t max_tokens, int most, bool sampled,
     speculative::DraftProposal& proposal) {
   proposal.start_pos = current_pos;
   auto& e = shared_->engine();
@@ -599,8 +599,10 @@ int NemoChonkMtpDraftBackend::Begin(
     return 0;
   // Rows [current_pos, current_pos + 1 + drafts) must fit the context.
   const std::size_t room = e.max_context() - current_pos - 1;
-  const int depth = static_cast<int>(std::min<std::size_t>(
-      {static_cast<std::size_t>(Engine::kDraftDepth), max_tokens, room}));
+  const auto at_most = [&](int depth) {
+    return std::min<std::size_t>(
+        {static_cast<std::size_t>(depth), max_tokens, room});
+  };
   const std::size_t vocab = shared_->tokenizer().VocabSize();
   if (sampled)
     proposal.candidates_per_token = kSampledCandidates;
@@ -610,23 +612,19 @@ int NemoChonkMtpDraftBackend::Begin(
   const auto hist = s.history();
   std::vector<sampling::TokenId> hit;
   if (!sampled && guide_) {
-    const auto forced = GuidedForced(
-        guide_->state, shared_->tokenizer(),
-        std::min<std::size_t>({static_cast<std::size_t>(Engine::kLookupDepth),
-                               max_tokens, room}));
+    const auto forced = GuidedForced(guide_->state, shared_->tokenizer(),
+                                     at_most(Engine::kLookupDepth));
     if (forced.size() >= kGuidedForcedMin)
       hit.assign(forced.begin(), forced.end());
   }
   if (hit.empty() && hist.size() == current_pos) {
     std::vector<sampling::TokenId> ctx(hist.begin(), hist.end());
     ctx.push_back(prompt_tokens.back());
-    hit = LookupDrafts(
-        ctx, static_cast<std::size_t>(depth),
-        std::min<std::size_t>({static_cast<std::size_t>(Engine::kLookupDepth),
-                               max_tokens, room}));
+    hit = LookupDrafts(ctx, at_most(Engine::kDraftDepth),
+                       at_most(Engine::kLookupDepth));
   }
   if (hit.empty())
-    return depth;
+    return static_cast<int>(at_most(most));
   proposal.tokens = hit;
   if (sampled)
     for (const sampling::TokenId t : hit)
@@ -709,6 +707,21 @@ bool NemoChonkMtpDraftBackend::TakeSampled(speculative::DraftProposal& proposal,
   return prob >= Engine::kDraftGate;
 }
 
+namespace {
+
+/// The chance that a draft drawn from these candidates' softmax is accepted
+/// by rejection sampling.
+float SampledAcceptance(const float* logits, int k, float temperature) {
+  double total = 0.0;
+  for (int i = 0; i < k; ++i)
+    if (std::isfinite(logits[i]))
+      total +=
+          std::exp(static_cast<double>(logits[i] - logits[0]) / temperature);
+  return total > 0.0 ? static_cast<float>(0.5 + 0.5 / total) : 0.0F;
+}
+
+}  // namespace
+
 std::vector<speculative::DraftProposal> NemoChonkMtpDraftBackend::ProposeBatch(
     std::span<const speculative::DraftProposalRequest> requests) {
   std::vector<NemoChonkMtpDraftBackend*> backends;
@@ -725,77 +738,110 @@ std::vector<speculative::DraftProposal> NemoChonkMtpDraftBackend::ProposeBatch(
     for (std::size_t j = 0; j < i; ++j)
       if (backends[i] == backends[j])
         throw std::invalid_argument("draft batch repeats a session");
-  // Each request's Run, its MTP steps in lockstep: step d of every request
-  // still drafting runs in one pass.
+  // The requests' MTP steps in lockstep: step d of every request the planner
+  // still drafts for runs in one pass.
   struct Job {
-    int depth{0};
     bool sampled{false};
     std::int32_t last{0};
   };
   const std::size_t n = requests.size();
   std::vector<speculative::DraftProposal> proposals(n);
   std::vector<Job> jobs(n);
+  std::vector<int> most(n);
   for (std::size_t i = 0; i < n; ++i) {
     const auto& r = requests[i];
     jobs[i].sampled = r.temperature > 0.0F;
     if (jobs[i].sampled &&
         (!std::isfinite(r.temperature) || r.rng_state == nullptr))
       throw std::invalid_argument("invalid NemoChonk sampled draft request");
-    jobs[i].depth = backends[i]->Begin(r.tokens, r.position, r.max_tokens,
-                                       jobs[i].sampled, proposals[i]);
-    if (jobs[i].depth > 0)
+    const int depth =
+        backends[i]->Begin(r.tokens, r.position, r.max_tokens,
+                           Engine::kLookupDepth, jobs[i].sampled, proposals[i]);
+    most[i] = depth > 0 ? depth : static_cast<int>(proposals[i].tokens.size());
+    if (depth > 0)
       jobs[i].last = static_cast<std::int32_t>(r.tokens.back());
   }
+  BatchVerifyPlanner planner(
+      static_cast<int>(std::max(n, shared_->batch_sessions())), most);
+  for (std::size_t i = 0; i < n; ++i)
+    if (!proposals[i].tokens.empty())
+      planner.Found(i, most[i]);
   auto& e = shared_->engine();
   constexpr int kK = static_cast<int>(kSampledCandidates);
   static_assert(kK <= Engine::kMaxDraftTop);
   for (int d = 0;; ++d) {
-    std::vector<std::size_t> live;
+    const auto live = planner.Next();
+    if (live.empty())
+      break;
     std::vector<Session*> sessions;
     std::vector<std::int32_t> tokens;
     std::vector<int> top_k;
-    for (std::size_t i = 0; i < n; ++i) {
-      if (d >= jobs[i].depth)
-        continue;
-      live.push_back(i);
+    for (const std::size_t i : live) {
       sessions.push_back(&backends[i]->slot_->session());
       tokens.push_back(jobs[i].last);
-      const bool top = backends[i]->coupled_ || backends[i]->guide_;
-      top_k.push_back(jobs[i].sampled ? kK : top ? kCoupledDraftTop : 0);
+      top_k.push_back(jobs[i].sampled ? kK : kCoupledDraftTop);
     }
-    if (live.empty())
-      break;
     std::vector<Engine::DraftPick> picks(live.size());
     std::vector<std::int32_t> ids(live.size() * Engine::kMaxDraftTop);
     std::vector<float> vals(live.size() * Engine::kMaxDraftTop);
     e.MtpDraftLanes(sessions, tokens, d, top_k, picks.data(), ids.data(),
                     vals.data());
+    // A lane left out of a step drafts no further.
+    for (std::size_t i = 0, j = 0; i < n; ++i) {
+      if (j < live.size() && live[j] == i)
+        ++j;
+      else
+        planner.Stop(i);
+    }
     for (std::size_t j = 0; j < live.size(); ++j) {
       const std::size_t i = live[j];
       const auto* lane_ids = ids.data() + j * Engine::kMaxDraftTop;
       const auto* lane_vals = vals.data() + j * Engine::kMaxDraftTop;
-      bool more = false;
+      const auto pos = requests[i].position + 1 + static_cast<std::uint32_t>(d);
       if (jobs[i].sampled) {
-        more = TakeSampled(proposals[i], lane_ids, lane_vals,
-                           requests[i].temperature, requests[i].rng_state,
-                           jobs[i].last);
-      } else if (backends[i]->guide_) {
-        more = backends[i]->TakeGuided(
-            proposals[i], lane_ids, lane_vals,
-            requests[i].position + 1 + static_cast<std::uint32_t>(d),
-            jobs[i].last);
-      } else if (const auto& c = backends[i]->coupled_) {
-        const auto pick = CoupledDraftPick(
-            lane_ids, lane_vals, kCoupledDraftTop,
-            requests[i].position + 1 + static_cast<std::uint32_t>(d), *c);
-        more = TakeGreedy(proposals[i], pick.best, pick.p_best, jobs[i].last);
-      } else {
-        more = TakeGreedy(proposals[i], picks[j].token, picks[j].prob,
-                          jobs[i].last);
+        // Decided before the draw: a draft dropped for the token it is would
+        // bias the reply.
+        const float p =
+            SampledAcceptance(lane_vals, kK, requests[i].temperature);
+        const std::size_t before = proposals[i].tokens.size();
+        if (planner.Worth(i, p))
+          (void)TakeSampled(proposals[i], lane_ids, lane_vals,
+                            requests[i].temperature, requests[i].rng_state,
+                            jobs[i].last);
+        if (proposals[i].tokens.size() > before)
+          planner.Add(i, p, true);
+        else
+          planner.Stop(i);
+        continue;
       }
-      if (!more)
-        jobs[i].depth = d + 1;  // no further step
+      const auto& guide = backends[i]->guide_;
+      const auto& c = backends[i]->coupled_;
+      const auto pick =
+          guide ? GuidedDraftPick(guide->rule, lane_ids, lane_vals,
+                                  kCoupledDraftTop, pos, guide->state)
+          : c ? CoupledDraftPick(lane_ids, lane_vals, kCoupledDraftTop, pos, *c)
+              : GreedyDraftPick(lane_ids, lane_vals, kCoupledDraftTop);
+      const auto token = static_cast<sampling::TokenId>(pick.best);
+      if (pick.best < 0 || token >= shared_->tokenizer().VocabSize() ||
+          shared_->tokenizer().IsStop(token)) {
+        planner.Stop(i);
+        continue;
+      }
+      proposals[i].tokens.push_back(token);
+      jobs[i].last = pick.best;
+      planner.Add(i, DraftAcceptance(pick.p_best, pick.p_alt, d > 0), false);
+      if (guide)
+        backends[i]->guide_->state.Accept(token);
     }
+  }
+  const auto drafts = planner.Choose();
+  for (std::size_t i = 0; i < n; ++i) {
+    const auto keep = static_cast<std::size_t>(drafts[i]);
+    auto& proposal = proposals[i];
+    proposal.tokens.resize(keep);
+    proposal.candidate_ids.resize(keep * proposal.candidates_per_token);
+    proposal.candidate_probabilities.resize(keep *
+                                            proposal.candidates_per_token);
   }
   return proposals;
 }

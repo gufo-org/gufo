@@ -242,6 +242,57 @@ private:
   float alt_[kMaxRows]{};       // the chance each second-best token is taken
 };
 
+/// The drafts of several sessions verified in one pass (Engine::VerifyBatch):
+/// each draft where it adds the most expected tokens for its time, whichever
+/// session it belongs to. Costs are the milliseconds of
+/// nemochonk_nano_batch_check --costs 1 (gfx1151, Q4).
+class BatchVerifyPlanner {
+public:
+  /// `sessions` of the pass (one row each, at most Engine::kMaxVerifyBatch),
+  /// of which lane l < max_drafts.size() may verify max_drafts[l] drafts.
+  BatchVerifyPlanner(int sessions, std::span<const int> max_drafts);
+  /// Lane `l`'s drafts are `drafts` tokens found in its context, not the MTP
+  /// head's.
+  void Found(std::size_t l, int drafts);
+  /// The lanes to draft one more token for in one MTP pass; none: done.
+  [[nodiscard]] std::vector<std::size_t> Next() const;
+  /// Whether a draft of lane `l` accepted with probability `p` (after its
+  /// drafts so far) is worth a row.
+  [[nodiscard]] bool Worth(std::size_t l, float p) const;
+  /// The next draft of lane `l`, accepted with probability `p` after the
+  /// ones before it. `keep`: it must be verified (a random draw dropped for
+  /// what it is would bias the reply).
+  void Add(std::size_t l, float p, bool keep);
+  /// Lane `l` drafts no further.
+  void Stop(std::size_t l) { lanes_[l].open = false; }
+  /// The drafts to verify of each lane.
+  [[nodiscard]] std::vector<int> Choose() const;
+
+private:
+  struct Lane {
+    int max{0};
+    int keep{0};
+    bool open{true};
+    std::vector<float> reach;  // the chance that drafts 0..i are all accepted
+    [[nodiscard]] float last() const {
+      return reach.empty() ? 1.0F : reach.back();
+    }
+  };
+  int sessions_;
+  int drafted_{0};
+  std::vector<Lane> lanes_;
+};
+
+/// The chance that the MTP head's draft is accepted, from its probabilities
+/// of the draft and of the second-best token (0: none); `later`: not the
+/// step's first draft.
+[[nodiscard]] float DraftAcceptance(float p_best, float p_alt, bool later);
+
+/// The best two of a greedy draft row's candidates (MtpDraftTop's logits,
+/// best first).
+[[nodiscard]] CoupledDraft GreedyDraftPick(const std::int32_t* ids,
+                                           const float* logits, int k);
+
 /// A guided request's drafting: its rule, the state its first draft follows
 /// (the step's current token accepted), the tokenizer of its forced drafts
 /// (null: none).

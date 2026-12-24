@@ -531,13 +531,11 @@ bool VerifyPlanner::More() const {
 void VerifyPlanner::Add(float p_best, float p_alt) {
   if (drafts_ + 1 >= max_rows_)
     throw std::logic_error("nemochonk: more drafts than rows");
-  const float best = Logit(p_best);
-  const float alt = p_alt > 0.0F ? Logit(p_alt) : -7.0F;
-  const float later = drafts_ > 0 ? 1.0F : 0.0F;
   if (p_alt > 0.0F)
-    alt_[drafts_] = reach_ * Logistic(-0.281F + 0.56F * best + 0.084F * later +
-                                      1.17F * alt);
-  reach_ *= Logistic(-0.128F + 1.067F * best - 0.385F * later + 0.526F * alt);
+    alt_[drafts_] = reach_ * Logistic(-0.281F + 0.56F * Logit(p_best) +
+                                      0.084F * (drafts_ > 0 ? 1.0F : 0.0F) +
+                                      1.17F * Logit(p_alt));
+  reach_ *= DraftAcceptance(p_best, p_alt, drafts_ > 0);
   expected_[drafts_ + 1] = expected_[drafts_] + reach_;
   ++drafts_;
 }
@@ -559,6 +557,157 @@ VerifyPlanner::Plan VerifyPlanner::Choose() const {
       if (alt_[mode - 1] > 0.0F)
         take(expected_[2] + alt_[mode - 1], kTreeCost, {2, mode});
   return out;
+}
+
+namespace {
+
+/// Milliseconds of a pass by its sessions (1 to 8) and rows (1 to 16).
+constexpr float kBatchPassMs[Engine::kMaxVerifyBatch][Engine::kMaxBatchRows] = {
+    {18.8F, 22.2F, 24.4F, 26.2F, 27.7F, 30.6F, 32.6F, 34.2F, 0, 0, 0, 0, 0, 0,
+     0, 0},
+    {0, 22.9F, 25.2F, 27.3F, 30.1F, 31.9F, 34.5F, 36.8F, 40.1F, 40.1F, 43.0F,
+     44.5F, 46.7F, 48.5F, 49.6F, 50.8F},
+    {0, 0, 26.2F, 28.6F, 31.1F, 33.7F, 35.6F, 38.1F, 42.3F, 43.9F, 45.9F, 48.5F,
+     49.4F, 51.2F, 53.6F, 54.0F},
+    {0, 0, 0, 29.6F, 32.6F, 34.4F, 37.1F, 38.9F, 43.5F, 45.2F, 49.4F, 50.6F,
+     53.1F, 53.4F, 56.1F, 57.7F},
+    {0, 0, 0, 0, 33.3F, 35.7F, 37.7F, 40.4F, 44.4F, 47.1F, 49.9F, 52.3F, 54.4F,
+     56.6F, 58.1F, 60.1F},
+    {0, 0, 0, 0, 0, 36.4F, 38.5F, 40.5F, 45.6F, 47.5F, 51.3F, 52.8F, 55.8F,
+     56.8F, 59.4F, 60.3F},
+    {0, 0, 0, 0, 0, 0, 39.5F, 41.6F, 46.1F, 48.3F, 51.8F, 53.7F, 56.1F, 58.6F,
+     59.8F, 61.8F},
+    {0, 0, 0, 0, 0, 0, 0, 42.5F, 46.9F, 48.6F, 52.6F, 54.3F, 56.8F, 58.3F,
+     61.1F, 62.1F},
+};
+/// Of an MTP step by its sessions.
+constexpr float kBatchDraftMs[Engine::kMaxVerifyBatch] = {
+    0.85F, 0.95F, 1.14F, 1.24F, 1.44F, 1.56F, 1.73F, 1.81F};
+/// Of a further row, about.
+constexpr float kBatchRowMs = 2.4F;
+/// What a token is worth by sessions: about the time it takes them
+/// (simulated on draft traces of 16 prompts; 1 ms more or less loses 1%).
+constexpr float kBatchTokenMs[Engine::kMaxVerifyBatch] = {
+    8.0F, 7.5F, 6.5F, 6.0F, 5.5F, 5.5F, 5.5F, 5.0F};
+/// The acceptance of a token found in the context, at any match length.
+constexpr float kFoundDraft = 0.88F;
+
+}  // namespace
+
+float DraftAcceptance(float p_best, float p_alt, bool later) {
+  const float alt = p_alt > 0.0F ? Logit(p_alt) : -7.0F;
+  return Logistic(-0.128F + 1.067F * Logit(p_best) -
+                  0.385F * (later ? 1.0F : 0.0F) + 0.526F * alt);
+}
+
+CoupledDraft GreedyDraftPick(const std::int32_t* ids, const float* logits,
+                             int k) {
+  double sum = 0.0;
+  for (int i = 0; i < k; ++i)
+    sum += std::exp(static_cast<double>(logits[i] - logits[0]));
+  return {.best = ids[0],
+          .alt = ids[1],
+          .p_best = static_cast<float>(1.0 / sum),
+          .p_alt = static_cast<float>(
+              std::exp(static_cast<double>(logits[1] - logits[0])) / sum)};
+}
+
+BatchVerifyPlanner::BatchVerifyPlanner(int sessions,
+                                       std::span<const int> max_drafts)
+    : sessions_(sessions), lanes_(max_drafts.size()) {
+  if (sessions < 1 || sessions > Engine::kMaxVerifyBatch ||
+      max_drafts.size() > static_cast<std::size_t>(sessions))
+    throw std::logic_error("nemochonk: batch planner sessions");
+  for (std::size_t l = 0; l < lanes_.size(); ++l)
+    lanes_[l].max = std::clamp(max_drafts[l], 0, Engine::kMaxVerifyRows - 1);
+}
+
+void BatchVerifyPlanner::Found(std::size_t l, int drafts) {
+  auto& lane = lanes_[l];
+  lane.open = false;
+  float reach = 1.0F;
+  for (int i = 0; i < std::min(drafts, lane.max); ++i)
+    lane.reach.push_back(reach *= kFoundDraft);
+}
+
+bool BatchVerifyPlanner::Worth(std::size_t l, float p) const {
+  return lanes_[l].last() * p * kBatchTokenMs[sessions_ - 1] > kBatchRowMs;
+}
+
+std::vector<std::size_t> BatchVerifyPlanner::Next() const {
+  std::vector<std::size_t> next;
+  for (std::size_t l = 0; l < lanes_.size(); ++l) {
+    const auto& lane = lanes_[l];
+    if (lane.open && static_cast<int>(lane.reach.size()) < lane.max &&
+        Worth(l, kNextDraft))
+      next.push_back(l);
+  }
+  // The likeliest first; every draft made fits the pass.
+  std::stable_sort(next.begin(), next.end(), [&](std::size_t a, std::size_t b) {
+    return lanes_[a].last() > lanes_[b].last();
+  });
+  const int room = Engine::kMaxBatchRows - sessions_ - drafted_;
+  next.resize(
+      std::min(next.size(), static_cast<std::size_t>(std::max(room, 0))));
+  float gain = 0.0F;
+  for (const std::size_t l : next)
+    gain += lanes_[l].last() * kNextDraft * kBatchTokenMs[sessions_ - 1] -
+            kBatchRowMs;
+  if (next.empty() || gain <= kBatchDraftMs[next.size() - 1])
+    return {};
+  std::sort(next.begin(), next.end());
+  return next;
+}
+
+void BatchVerifyPlanner::Add(std::size_t l, float p, bool keep) {
+  auto& lane = lanes_[l];
+  if (static_cast<int>(lane.reach.size()) >= lane.max ||
+      sessions_ + drafted_ >= Engine::kMaxBatchRows)
+    throw std::logic_error("nemochonk: more drafts than rows");
+  lane.reach.push_back(lane.last() * p);
+  if (keep)
+    lane.keep = static_cast<int>(lane.reach.size());
+  ++drafted_;
+}
+
+std::vector<int> BatchVerifyPlanner::Choose() const {
+  std::vector<int> drafts(lanes_.size());
+  int rows = sessions_;
+  struct Draft {
+    float reach;
+    int index;
+    std::size_t lane;
+  };
+  std::vector<Draft> rest;
+  for (std::size_t l = 0; l < lanes_.size(); ++l) {
+    drafts[l] = lanes_[l].keep;
+    rows += drafts[l];
+    for (int i = drafts[l]; i < static_cast<int>(lanes_[l].reach.size()); ++i)
+      rest.push_back({lanes_[l].reach[static_cast<std::size_t>(i)], i, l});
+  }
+  // A lane's drafts reach less and less far: in order of reach, every prefix
+  // of the list is a prefix of each lane's drafts.
+  std::stable_sort(
+      rest.begin(), rest.end(), [](const Draft& a, const Draft& b) {
+        return a.reach != b.reach ? a.reach > b.reach : a.index < b.index;
+      });
+  const auto* ms = kBatchPassMs[sessions_ - 1];
+  float tokens = 0.0F, best = -ms[rows - 1];
+  std::size_t take = 0;
+  for (std::size_t i = 0;
+       i < rest.size() && rows + static_cast<int>(i) < Engine::kMaxBatchRows;
+       ++i) {
+    tokens += rest[i].reach;
+    const float value = tokens * kBatchTokenMs[sessions_ - 1] -
+                        ms[static_cast<std::size_t>(rows) + i];
+    if (value > best) {
+      best = value;
+      take = i + 1;
+    }
+  }
+  for (std::size_t i = 0; i < take; ++i)
+    ++drafts[rest[i].lane];
+  return drafts;
 }
 
 NemoChonkTreeStep RunNemoChonkTreeStep(
@@ -584,15 +733,7 @@ NemoChonkTreeStep RunNemoChonkTreeStep(
                              *guided_state);
     if (coupled != nullptr)
       return CoupledDraftPick(ids, lg, kCoupledDraftTop, pos, *coupled);
-    double sum = 0.0;
-    for (const float v : lg)
-      sum += std::exp(static_cast<double>(v - lg[0]));
-    return CoupledDraft{
-        .best = ids[0],
-        .alt = ids[1],
-        .p_best = static_cast<float>(1.0 / sum),
-        .p_alt = static_cast<float>(
-            std::exp(static_cast<double>(lg[1] - lg[0])) / sum)};
+    return GreedyDraftPick(ids, lg, kCoupledDraftTop);
   };
   NemoChonkTreeStep out;
   out.rows = {current};

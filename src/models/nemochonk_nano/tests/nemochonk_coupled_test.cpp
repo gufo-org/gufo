@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "src/models/nemochonk_nano/nemochonk_config.hpp"
+#include "src/models/nemochonk_nano/nemochonk_engine.hpp"
 
 namespace {
 
@@ -538,6 +539,64 @@ void Planner() {
   }
 }
 
+/// BatchVerifyPlanner: a pass never holds more rows than fit, drawn drafts
+/// are always verified, and rows go to the likelier drafts of any session.
+void BatchPlanner() {
+  bool fits = true, kept = true;
+  const auto run = [&](int sessions, std::vector<int> most,
+                       const std::vector<float>& p, bool keep) {
+    BatchVerifyPlanner planner(sessions, most);
+    std::vector<int> made(most.size());
+    for (auto next = planner.Next(); !next.empty(); next = planner.Next())
+      for (const auto l : next) {
+        planner.Add(l, p[l], keep);
+        ++made[l];
+      }
+    const auto drafts = planner.Choose();
+    int rows = sessions;
+    for (std::size_t l = 0; l < drafts.size(); ++l) {
+      rows += drafts[l];
+      fits = fits && drafts[l] <= made[l] && made[l] <= most[l];
+      kept = kept && (!keep || drafts[l] == made[l]);
+    }
+    fits = fits && rows <= Engine::kMaxBatchRows;
+    return drafts;
+  };
+  const auto sum = [](const std::vector<int>& v) {
+    int n = 0;
+    for (const int x : v)
+      n += x;
+    return n;
+  };
+  bool full = true, hopeless = true;
+  for (int n = 1; n <= Engine::kMaxVerifyBatch; ++n) {
+    const auto lanes = static_cast<std::size_t>(n);
+    const std::vector<int> most(lanes, Engine::kMaxVerifyRows - 1);
+    for (const float p : {0.0f, 0.3f, 0.6f, 0.9f, 1.0f})
+      for (const bool keep : {false, true})
+        (void)run(n, most, std::vector<float>(lanes, p), keep);
+    full = full && sum(run(n, most, std::vector<float>(lanes, 1.0f), false)) ==
+                       std::min(n * (Engine::kMaxVerifyRows - 1),
+                                Engine::kMaxBatchRows - n);
+    hopeless = hopeless &&
+               sum(run(n, most, std::vector<float>(lanes, 0.01f), false)) == 0;
+  }
+  // Sessions that do not draft still hold a row each.
+  (void)run(8, {7, 7}, {1.0f, 1.0f}, false);
+  Expect(fits, "batch planner: within the pass and each session's limit");
+  Expect(kept, "batch planner: drawn drafts are verified");
+  Expect(full, "batch planner: sure drafts fill the pass");
+  Expect(hopeless, "batch planner: hopeless drafts");
+  const auto uneven = run(4, {7, 7, 7, 7}, {0.99f, 0.2f, 0.99f, 0.2f}, false);
+  Expect(uneven[0] > 1 && uneven[2] > 1 && uneven[1] == 0 && uneven[3] == 0,
+         "batch planner: rows go to the likelier drafts");
+  BatchVerifyPlanner found(2, std::vector<int>{7, 2});
+  found.Found(0, 7);
+  const auto next = found.Next();
+  Expect(next.size() == 1 && next[0] == 1 && found.Choose()[0] > 2,
+         "batch planner: drafts found in the context");
+}
+
 int main() {
   // A peaked and a flat row, the default sampler (T 1, min-p 0.005) and
   // T 0.7 with min-p 0.05 (which drops the tail), and plain temperature.
@@ -555,6 +614,7 @@ int main() {
   Uniforms();
   DraftPick();
   Planner();
+  BatchPlanner();
   DevicePicks();
   {
     // The grammar refuses the two best tokens (and one in the middle): the

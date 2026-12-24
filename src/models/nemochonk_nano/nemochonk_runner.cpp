@@ -865,14 +865,9 @@ public:
     for (std::size_t g0 = 0; g0 < spec.size(); g0 += group_width) {
       const auto group =
           std::span(spec).subspan(g0, std::min(group_width, spec.size() - g0));
-      // One verification pass for the group: every session drafts, its
-      // rows an equal share of kMaxBatchRows, and the sessions' MTP steps
-      // run together (NemoChonkMtpDraftBackend::ProposeBatch). Per-request
-      // decode over HTTP against drafting at most two sessions: C3 35.1 ->
-      // 47.6-50.9 tok/s, C4 32.0-32.9 -> 37.8-38.7, C8 24.0-24.3 ->
-      // 24.8-26.1.
-      const auto lane_rows = static_cast<std::uint32_t>(
-          static_cast<std::size_t>(Engine::kMaxBatchRows) / group.size());
+      // One verification pass for the group: the sessions' MTP steps run
+      // together, and the pass's rows go to the likeliest drafts of any
+      // session (NemoChonkMtpDraftBackend::ProposeBatch).
       std::vector<speculative::SpeculativeVerifier::StepRequest> requests;
       for (const std::size_t i : group) {
         auto& st = Require(decodes[i].state.get());
@@ -886,13 +881,14 @@ public:
         requests.push_back(
             {*st.verifier, current[i],
              static_cast<std::uint32_t>(st.session().position()), current[i][0],
-             tok_->eos_id(), std::min(budgets[i], lane_rows),
+             tok_->eos_id(), budgets[i],
              coupled || guided ? verifier_samplers[i] : working[i],
              &failures[i]});
       }
       std::vector<speculative::SpeculativeVerifier::StepResult> results;
       try {
         const std::lock_guard lock(access_->mutex);
+        spec_->SetBatchSessions(group.size());
         results = speculative::SpeculativeVerifier::VerifyBatch(requests);
         spec_->SettleAll();
       } catch (...) {

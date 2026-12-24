@@ -59,6 +59,9 @@ public:
                                             std::size_t rows);
   /// Coupled picks of this engine's rows (Engine::stream()).
   [[nodiscard]] CoupledPicker& picker() { return picker_; }
+  /// The sessions of the next batched verification, drafting or not.
+  void SetBatchSessions(std::size_t n) noexcept { batch_sessions_ = n; }
+  [[nodiscard]] std::size_t batch_sessions() const { return batch_sessions_; }
 
 private:
   friend class NemoChonkTargetExecutor;
@@ -70,6 +73,7 @@ private:
   float* host_rows_{nullptr};  // pinned [Engine::kMaxVerifyRows][kVocabRow]
   std::vector<NemoChonkTargetExecutor*> pending_;
   CoupledPicker picker_;
+  std::size_t batch_sessions_{0};
 };
 
 /// One session's target. Verification is accepted lazily: the core verifier
@@ -226,8 +230,8 @@ public:
     return guide_ ? &*guide_ : nullptr;
   }
   /// The sessions of one engine draft their MTP steps together
-  /// (Engine::MtpDraftLanes): every proposal is the one its own request
-  /// gives.
+  /// (Engine::MtpDraftLanes), and the pass's rows go to the drafts that add
+  /// the most tokens for their time (BatchVerifyPlanner).
   [[nodiscard]] std::vector<speculative::DraftProposal> ProposeBatch(
       std::span<const speculative::DraftProposalRequest> requests) override;
 
@@ -237,10 +241,11 @@ private:
       std::uint32_t current_pos, std::uint32_t max_tokens, float temperature,
       std::uint64_t* rng_state);
   /// Run up to its MTP steps: the proposal when a lookup (or nothing)
-  /// drafts it, else the MTP steps to run (0: none).
+  /// drafts it, else the MTP steps to run, at most `most` (0: none).
   [[nodiscard]] int Begin(std::span<const sampling::TokenId> prompt_tokens,
                           std::uint32_t current_pos, std::uint32_t max_tokens,
-                          bool sampled, speculative::DraftProposal& proposal);
+                          int most, bool sampled,
+                          speculative::DraftProposal& proposal);
   /// Adds an MTP step's draft to `proposal` (greedy: `pick`; sampled: the
   /// kSampledCandidates candidates `top`, `topv`). False: no further step.
   [[nodiscard]] bool TakeGreedy(speculative::DraftProposal& proposal,
