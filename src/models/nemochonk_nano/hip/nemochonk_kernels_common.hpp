@@ -107,8 +107,10 @@ __device__ __forceinline__ float Q8TailScale(uint2 words, std::uint32_t base,
 /// float4s of LDS. Every wave of the block runs it (barriers at kTokens >= 3).
 /// kK > 0: k is kK (its stripe loop unrolls, so the loads of later stripes
 /// issue before earlier stripes' FMAs; the same products and sums).
+/// kAhead: that many stripes at a time only, which takes fewer registers.
 /// kTail: the scales from the rows' tails (Q8Matrix::tail), the same values.
-template<int kTokens, int kRows, int kWaves, bool kExact, int kK = 0, bool kTail = false>
+template<int kTokens, int kRows, int kWaves, bool kExact, int kK = 0,
+         bool kTail = false, int kAhead = kK / 512>
 __device__ __forceinline__ void GemvQ8Rows(
     int row_base, int t0, int lane, int wave, float4 (*sx)[4][kWave],
     const std::int8_t* __restrict__ qs, const __half* __restrict__ d, int n,
@@ -126,7 +128,7 @@ __device__ __forceinline__ void GemvQ8Rows(
       tail[r] = Q8TailWords(
           qs + static_cast<std::size_t>(min(row0 + r, n - 1)) * ldq, lane);
   }
-  constexpr int kUnroll = kK > 0 ? kK / 512 : 1;
+  constexpr int kUnroll = kAhead > 0 ? kAhead : 1;
 #pragma unroll kUnroll
   for (int off0 = 0; off0 < k; off0 += 512) {
     const int off = off0 + lane * 16;

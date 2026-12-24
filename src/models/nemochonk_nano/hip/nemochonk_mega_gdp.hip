@@ -164,11 +164,10 @@ __device__ __forceinline__ void OutGemvStriped(
   }
 }
 
-/// The projection's k (kEmbd) as a compile-time constant at one row: its
-/// stripe loop unrolls, every stripe's weight loads in flight before the
-/// first FMA (the same products and sums). Four rows: slower (173 VGPRs).
+/// Stripes of the projection whose weight loads issue together
+/// (GemvQ8Rows): all at one row, which has the registers.
 template<int R>
-constexpr int kProjK = R == 1 ? kEmbd : 0;
+constexpr int kProjAhead = R == 1 ? 6 : 1;
 
 /// Waves per SIMD the kernel is compiled for (at least): 12 (120 VGPRs)
 /// where that spills nothing.
@@ -279,10 +278,11 @@ __global__ __launch_bounds__(kMegaThreads) __attribute__((
     word = sync + kSyncGate + (b0 - kPairsEnd) / kStripeGateBlocks;
   }
   if (row_base >= 0) {
-    GemvQ8Rows<kPT, kGemvRowsPerWave, kMegaWaves, R != 3, kProjK<R>, true>(
-        row_base, 0, lane, wave, sx, A.proj_w.qs, A.proj_w.d, A.proj_w.n,
-        A.proj_w.k, A.proj_w.ldq, A.x, A.ldx, A.proj, A.ld_proj, R,
-        static_cast<int>(Epilogue::kStore));
+    GemvQ8Rows<kPT, kGemvRowsPerWave, kMegaWaves, R != 3, kEmbd, true,
+               kProjAhead<R>>(row_base, 0, lane, wave, sx, A.proj_w.qs,
+                              A.proj_w.d, A.proj_w.n, A.proj_w.k, A.proj_w.ldq,
+                              A.x, A.ldx, A.proj, A.ld_proj, R,
+                              static_cast<int>(Epilogue::kStore));
     block_done(word);
     return;
   }
@@ -395,8 +395,7 @@ void GdpWaitPairs(hipStream_t s, const unsigned* pairs_done, unsigned target) {
 GdpMegaRan GdpLayerMega(hipStream_t s, const GdpMegaArgs& a) {
   const int rows = a.rows;
   if (rows < 1 || rows > kMaxRows || a.sync == nullptr ||
-      a.proj_w.n != kGdpProjRows || a.proj_w.k != kEmbd ||
-      !a.proj_w.tail)
+      a.proj_w.n != kGdpProjRows || a.proj_w.k != kEmbd || !a.proj_w.tail)
     return GdpMegaRan::kNo;
   // gdp_out and the HC write in the launch: one row (with more, holding
   // the gdp_out rows' weights costs the projection occupancy, and the tail

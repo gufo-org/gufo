@@ -95,9 +95,11 @@ __device__ inline int BatchPairConvGroup(int p, int u) {
 /// kOne: every lane has one row (decode), a constant that keeps the
 /// recurrence in few registers.
 /// kLog: a verification (delta, replays), as GdpMegaKernel's.
-template<int kPT, bool kExact, bool kLog, bool kOne>
+template<int kPT, bool kExact, bool kLog, bool kOne, bool kTail>
 __global__ __launch_bounds__(kBThreads) __attribute__((
-    amdgpu_waves_per_eu(!kExact ? 1 : kLog ? 12 : 16))) void GdpBatchKernel(GdpBatchArgs A) {
+    amdgpu_waves_per_eu(!kExact ? 1
+                        : kLog  ? 12
+                                : 16))) void GdpBatchKernel(GdpBatchArgs A) {
   constexpr int kLds = kPT >= 3 ? kPT * 4 * kWave : 2 * kWave;  // float4s
   __shared__ __attribute__((aligned(16))) float4 lds[kLds];
   auto* sx = reinterpret_cast<float4(*)[4][kWave]>(lds);
@@ -161,7 +163,7 @@ __global__ __launch_bounds__(kBThreads) __attribute__((
   }
   if (pb >= 0) {
     // Block-uniform: keep the GEMV's addressing in scalar registers.
-    GemvQ8Rows<kPT, kGemvRowsPerWave, kBWaves, kExact>(
+    GemvQ8Rows<kPT, kGemvRowsPerWave, kBWaves, kExact, 0, kTail>(
         __builtin_amdgcn_readfirstlane(row_base),
         __builtin_amdgcn_readfirstlane((pb % nch) * kPT), lane, wave, sx,
         A.proj_w.qs, A.proj_w.d, A.proj_w.n, A.proj_w.k, A.proj_w.ldq, A.x,
@@ -195,9 +197,9 @@ __global__ __launch_bounds__(kBThreads) __attribute__((
       const std::size_t t = static_cast<std::size_t>(L.row0);
       BatchWait(sync + kBSyncPair + p, static_cast<unsigned>(pair_proj), err);
       GdpConvWave<kLog>(BatchPairConvGroup(p, u % kBPairConv), 0, lane, !kLog,
-                  A.proj + t * A.ld_proj, A.ld_proj, L.hist, A.conv_w,
-                  A.conv + t * kGdpChannels, kGdpChannels, kOne ? 1 : L.rows,
-                  0, L.replay);
+                        A.proj + t * A.ld_proj, A.ld_proj, L.hist, A.conv_w,
+                        A.conv + t * kGdpChannels, kGdpChannels,
+                        kOne ? 1 : L.rows, 0, L.replay);
       wave_signal(sync + kBSyncConv + p);
     } else if (u < pair_units) {
       const int r = u - kBPairConv * nl;
@@ -219,8 +221,8 @@ __global__ __launch_bounds__(kBThreads) __attribute__((
                          kOne ? 1 : L.rows, 0, log);
       };
       if constexpr (kLog) {
-        recur(GdpRecurLog<decltype(ready)>{
-            L.replay, A.delta + t * kGdpLogDelta, nullptr, ready});
+        recur(GdpRecurLog<decltype(ready)>{L.replay, A.delta + t * kGdpLogDelta,
+                                           nullptr, ready});
       } else {
         ready();
         recur(nullptr);
@@ -275,18 +277,25 @@ bool GdpBatchMega(hipStream_t s, const GdpBatchArgs& a) {
                             kBPairs * pair_blocks + kBGateBlocks * nch +
                             (rows * kGdpHeads + kBWaves - 1) / kBWaves);
   const bool exact = rows % kPT == 0;
-  const auto run = [&]<bool kExact>() {
-    if (log)
-      GdpBatchKernel<kPT, kExact, true, false><<<blocks, kBThreads, 0, s>>>(a);
-    else if (one)
-      GdpBatchKernel<kPT, kExact, false, true><<<blocks, kBThreads, 0, s>>>(a);
-    else
-      GdpBatchKernel<kPT, kExact, false, false><<<blocks, kBThreads, 0, s>>>(a);
+  const auto launch = [&](auto kernel) {
+    kernel<<<blocks, kBThreads, 0, s>>>(a);
   };
-  if (exact)
-    run.template operator()<true>();
+  const auto run = [&]<bool kExact, bool kTail>() {
+    if (log)
+      launch(GdpBatchKernel<kPT, kExact, true, false, kTail>);
+    else if (one)
+      launch(GdpBatchKernel<kPT, kExact, false, true, kTail>);
+    else
+      launch(GdpBatchKernel<kPT, kExact, false, false, kTail>);
+  };
+  if (exact && a.proj_w.tail)
+    run.template operator()<true, true>();
+  else if (exact)
+    run.template operator()<true, false>();
+  else if (a.proj_w.tail)
+    run.template operator()<false, true>();
   else
-    run.template operator()<false>();
+    run.template operator()<false, false>();
   return true;
 }
 
@@ -301,7 +310,7 @@ constexpr int kSLutFloats = 96 * 128;
 
 /// Entry e of each row r of the sign table into acc[r]: the rows in pairs,
 /// a pair's two entries side by side (plane r / 2 of `plane` pairs).
-template <int kR>
+template<int kR>
 __device__ __forceinline__ void SignLookup(const float* lut, int plane,
                                            unsigned e, float (&acc)[kR]) {
   if constexpr (kR == 1) {
@@ -320,14 +329,13 @@ __device__ __forceinline__ void SignLookup(const float* lut, int plane,
 /// once. The sign table holds each entry of two rows side by side (one
 /// conflict-free 8-byte LDS read for both) in slices of
 /// kSLutFloats / 128 / kR words, so all rows' slices fit one 48 KiB table; each
-/// row still adds its group entries in group order, and its selection is the single-row
-/// kernel's.
-template <int kR>
+/// row still adds its group entries in group order, and its selection is the
+/// single-row kernel's.
+template<int kR>
 __global__ __launch_bounds__(kSThreads, 1) void SignChunkTopLanesKernel(
     const std::uint32_t* __restrict__ bits, const float* __restrict__ scale,
     const std::int32_t* __restrict__ dims, int n, const float* __restrict__ x,
-    int ldx, int rows, int k,
-    std::int32_t* __restrict__ ids, int ld_ids) {
+    int ldx, int rows, int k, std::int32_t* __restrict__ ids, int ld_ids) {
   constexpr int kTable = kSLutFloats / 128 / kR;
   constexpr int kSlice = kTable < kSWords ? kTable : kSWords;
   static_assert(kR * kSlice * 128 <= kSLutFloats);
@@ -353,7 +361,7 @@ __global__ __launch_bounds__(kSThreads, 1) void SignChunkTopLanesKernel(
     }
     for (int w0 = 0; w0 < kSWords; w0 += kSlice) {
       const int nw = min(kSlice, kSWords - w0);
-      __syncthreads();  // the previous slice's (or chunk's) readers
+      __syncthreads();             // the previous slice's (or chunk's) readers
       const int plane = nw * 128;  // entries of a slice
       for (int e = tid; e < kR * plane; e += kSThreads) {
         // Padding rows (r >= rows) repeat row 0; nothing reads them.
@@ -460,16 +468,15 @@ __global__ __launch_bounds__(kSThreads, 1) void SignChunkTopLanesKernel(
 
 }  // namespace
 
-void SignScoresChunkTopLanes(hipStream_t s, const SignMatrix& w,
-                             const float* x, int ldx, int lanes, int k,
-                             std::int32_t* ids, int ld_ids) {
-  if (w.n <= 0 || w.n % 2 != 0 || k <= 0 || lanes < 1 ||
-      lanes > kBatchMaxLanes)
+void SignScoresChunkTopLanes(hipStream_t s, const SignMatrix& w, const float* x,
+                             int ldx, int lanes, int k, std::int32_t* ids,
+                             int ld_ids) {
+  if (w.n <= 0 || w.n % 2 != 0 || k <= 0 || lanes < 1 || lanes > kBatchMaxLanes)
     return;
   // SignScoresChunkTop's grid: at most one block a WGP, the same number of
   // chunks each.
-  const unsigned chunks = (static_cast<unsigned>(w.n) + 2 * kSThreads - 1) /
-                          (2 * kSThreads);
+  const unsigned chunks =
+      (static_cast<unsigned>(w.n) + 2 * kSThreads - 1) / (2 * kSThreads);
   constexpr unsigned kWgps = 40;
   const unsigned per = (chunks + kWgps - 1) / kWgps;
   const unsigned grid = (chunks + per - 1) / per;
