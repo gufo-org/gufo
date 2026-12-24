@@ -113,7 +113,7 @@ impl Store {
             let write = Some(ignore as GufoServeWriteFn);
             let request = &raw const request;
             let made = gufo_media_jobs_create(self.jobs, request, None, null, write, null);
-            (made, (*self.jobs).wait(id.as_bytes(), Duration::from_mins(1), || false))
+            (made, (*self.jobs).wait(id.as_bytes(), Duration::from_secs(60), || false))
         };
         assert_eq!(made, GufoMediaJobResult::Ok);
         assert_eq!(job.unwrap().record().status.name(), b"completed");
