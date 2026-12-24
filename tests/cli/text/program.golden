@@ -404,6 +404,35 @@ You said hello.
 --- stderr
 Model loaded in <time> s
 # freed
+=== prompt -m run.gguf -v hello
+exit 0
+--- stdout
+# load run.gguf with run context=0 vision="" with the server's log
+# draft backend=0 off=0 model="" tokens=1..7 policy=""
+# chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
+#   role 2 "hello" reasoning ""
+You said hello.
+--- stderr
+Model loaded in <time> s
+
+[3 prompt tokens, 3 generated; prefill 240 tok/s, decode 6666.67 tok/s]
+# freed
+=== chat -m run.gguf -v
+exit 0
+--- stdout
+# load run.gguf with run context=0 vision="" with the server's log
+# draft backend=0 off=0 model="" tokens=1..7 policy=""
+
+> # streamed chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
+#   role 2 "hello" reasoning ""
+You said hello.
+
+> <no newline>
+--- stderr
+Model loaded in <time> s
+
+[3 prompt tokens, 3 generated; prefill 240 tok/s, decode 6666.67 tok/s]
+# freed
 === prompt -m invalid.gguf --lora a.gguf --lora-scaled b.gguf:0.5 hello
 exit 1
 --- stderr
@@ -2222,7 +2251,7 @@ exit 42
 === prompt -m run.gguf -v --mmproj v.gguf --image a.png --image b.png --add-vision-id --system Be brief hello
 exit 0
 --- stdout
-# load run.gguf with run context=0 vision="v.gguf"
+# load run.gguf with run context=0 vision="v.gguf" with the server's log
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 # chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=1
 #   role 0 "Be brief" reasoning ""
@@ -2236,7 +2265,7 @@ Model loaded in <time> s
 === chat -m run.gguf -v --mmproj v.gguf --image a.png --image b.png --add-vision-id --system Be brief
 exit 0
 --- stdout
-# load run.gguf with run context=0 vision="v.gguf"
+# load run.gguf with run context=0 vision="v.gguf" with the server's log
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 
 > # streamed chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=1
@@ -2473,7 +2502,7 @@ Error: --raw cannot be used with --image
 === prompt -m run.gguf --raw hello -n 7 -v
 exit 0
 --- stdout
-# load run.gguf with run context=0 vision=""
+# load run.gguf with run context=0 vision="" with the server's log
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 # complete "hello" max_tokens=7 client=anonymous cache=11
 You said hello.
@@ -2654,7 +2683,7 @@ Model loaded in <time> s
 === prompt -m run.gguf -v hello
 exit 0
 --- stdout
-# load run.gguf with run context=0 vision=""
+# load run.gguf with run context=0 vision="" with the server's log
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 # chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
 #   role 2 "hello" reasoning ""
@@ -2667,7 +2696,7 @@ Model loaded in <time> s
 === prompt -m run.gguf -v think
 exit 0
 --- stdout
-# load run.gguf with run context=0 vision=""
+# load run.gguf with run context=0 vision="" with the server's log
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 # chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
 #   role 2 "think" reasoning ""
@@ -2682,7 +2711,7 @@ Model loaded in <time> s
 === prompt -m run.gguf -v think split
 exit 0
 --- stdout
-# load run.gguf with run context=0 vision=""
+# load run.gguf with run context=0 vision="" with the server's log
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 # chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
 #   role 2 "think split" reasoning ""
@@ -2697,7 +2726,7 @@ Model loaded in <time> s
 === prompt -m run.gguf -v think twice
 exit 0
 --- stdout
-# load run.gguf with run context=0 vision=""
+# load run.gguf with run context=0 vision="" with the server's log
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 # chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
 #   role 2 "think twice" reasoning ""
@@ -2711,7 +2740,7 @@ Model loaded in <time> s
 === prompt -m run.gguf -v only think
 exit 0
 --- stdout
-# load run.gguf with run context=0 vision=""
+# load run.gguf with run context=0 vision="" with the server's log
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 # chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
 #   role 2 "only think" reasoning ""
@@ -2725,7 +2754,7 @@ Model loaded in <time> s
 === prompt -m run.gguf -v unfinished
 exit 0
 --- stdout
-# load run.gguf with run context=0 vision=""
+# load run.gguf with run context=0 vision="" with the server's log
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 # chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
 #   role 2 "unfinished" reasoning ""
@@ -2738,7 +2767,7 @@ Model loaded in <time> s
 === prompt -m run.gguf -v unopened
 exit 0
 --- stdout
-# load run.gguf with run context=0 vision=""
+# load run.gguf with run context=0 vision="" with the server's log
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 # chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
 #   role 2 "unopened" reasoning ""
@@ -2751,7 +2780,7 @@ Model loaded in <time> s
 === prompt -m run.gguf -v late
 exit 0
 --- stdout
-# load run.gguf with run context=0 vision=""
+# load run.gguf with run context=0 vision="" with the server's log
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 # chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
 #   role 2 "late" reasoning ""
@@ -2764,7 +2793,7 @@ Model loaded in <time> s
 === prompt -m run.gguf -v other
 exit 0
 --- stdout
-# load run.gguf with run context=0 vision=""
+# load run.gguf with run context=0 vision="" with the server's log
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 # chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
 #   role 2 "other" reasoning ""
@@ -2777,7 +2806,7 @@ Model loaded in <time> s
 === prompt -m run.gguf -v plain
 exit 0
 --- stdout
-# load run.gguf with run context=0 vision=""
+# load run.gguf with run context=0 vision="" with the server's log
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 # chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
 #   role 2 "plain" reasoning ""
@@ -2790,7 +2819,7 @@ Model loaded in <time> s
 === prompt -m run.gguf -v nothing
 exit 0
 --- stdout
-# load run.gguf with run context=0 vision=""
+# load run.gguf with run context=0 vision="" with the server's log
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 # chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
 #   role 2 "nothing" reasoning ""
@@ -2803,7 +2832,7 @@ Model loaded in <time> s
 === prompt -m run.gguf -v bytes
 exit 0
 --- stdout
-# load run.gguf with run context=0 vision=""
+# load run.gguf with run context=0 vision="" with the server's log
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 # chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
 #   role 2 "bytes" reasoning ""
@@ -2816,7 +2845,7 @@ Model loaded in <time> s
 === prompt -m run.gguf -v fail
 exit 1
 --- stdout
-# load run.gguf with run context=0 vision=""
+# load run.gguf with run context=0 vision="" with the server's log
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 # chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
 #   role 2 "fail" reasoning ""
@@ -2829,7 +2858,7 @@ Error: the toy model failed
 === prompt -m run.gguf -v large
 exit 0
 --- stdout
-# load run.gguf with run context=0 vision=""
+# load run.gguf with run context=0 vision="" with the server's log
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 # chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
 #   role 2 "large" reasoning ""
@@ -2861,7 +2890,7 @@ Model loaded in <time> s
 === prompt -m run-folder hello -v
 exit 0
 --- stdout
-# load run-folder with run context=0 vision=""
+# load run-folder with run context=0 vision="" with the server's log
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 # chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
 #   role 2 "hello" reasoning ""
@@ -2874,7 +2903,7 @@ Model loaded in <time> s
 === prompt -m driven.gguf --lora a.gguf --lora-scaled b.gguf:0.5 hello -v
 exit 0
 --- stdout
-# load driven.gguf with driven context=0 vision=""
+# load driven.gguf with driven context=0 vision="" with the server's log
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 # lora a.gguf scale=1 kind=0
 # lora b.gguf scale=0.5 kind=0
@@ -3057,7 +3086,7 @@ Model loaded in <time> s
 === chat -m run.gguf -v < b'think\nthink split\nthink twice\nonly think\nunfinished\nunopened\nlate\nother\nplain\nnothing\nbytes\nlarge\nbye'
 exit 0
 --- stdout
-# load run.gguf with run context=0 vision=""
+# load run.gguf with run context=0 vision="" with the server's log
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 
 > # streamed chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
@@ -3512,7 +3541,7 @@ Model loaded in <time> s
 === chat -m run.gguf -v --mtp-model m < b'think\n'
 exit 0
 --- stdout
-# load run.gguf with run context=0 vision=""
+# load run.gguf with run context=0 vision="" with the server's log
 # draft backend=3 off=0 model="m" tokens=3..5 policy="calibrated"
 
 > # streamed chat max_tokens=128 think=unset effort=-1 preserve=unset vision_id=0
@@ -3578,12 +3607,18 @@ exit 0
 --- stdout
 # load run.gguf with run context=0 vision=""
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
-| model | test | t/s |
-|---|---|---|
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 58 counts
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 59 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | pp2048 | 3333.33 |
-| toy | tg128 | 100 |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 60 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |             pp2048 |       10000.00 ± 0.00 |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 93 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 94 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |              tg128 |         100.00 ± 0.00 |
 --- stderr
 Model loaded in <time> s
 # freed
@@ -3732,12 +3767,18 @@ exit 0
 --- stdout
 # load run-folder with run context=0 vision=""
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
-| model | test | t/s |
-|---|---|---|
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 58 counts
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 59 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | pp2048 | 3333.33 |
-| toy | tg128 | 100 |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 60 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |             pp2048 |       10000.00 ± 0.00 |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 93 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 94 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |              tg128 |         100.00 ± 0.00 |
 --- stderr
 Model loaded in <time> s
 # freed
@@ -3748,12 +3789,18 @@ exit 0
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 # lora a.gguf scale=1 kind=0
 # lora b.gguf scale=0.5 kind=0
-| model | test | t/s |
-|---|---|---|
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 58 counts
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 59 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | pp2048 | 3333.33 |
-| toy | tg128 | 100 |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 60 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |             pp2048 |       10000.00 ± 0.00 |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 93 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 94 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |              tg128 |         100.00 ± 0.00 |
 --- stderr
 Model loaded in <time> s
 # freed
@@ -3820,12 +3867,18 @@ exit 0
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 # lora a.gguf scale=1 kind=0
 # lora b.gguf scale=0.5 kind=0
-| model | test | t/s |
-|---|---|---|
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 58 counts
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 59 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | pp2048 | 3333.33 |
-| toy | tg128 | 100 |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 60 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |             pp2048 |       10000.00 ± 0.00 |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 93 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 94 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |              tg128 |         100.00 ± 0.00 |
 --- stderr
 Model loaded in <time> s
 # freed
@@ -3883,12 +3936,18 @@ exit 0
 # load run.gguf with run context=0 vision=""
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 # option --run-only=x
-| model | test | t/s |
-|---|---|---|
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 58 counts
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 59 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | pp2048 | 3333.33 |
-| toy | tg128 | 100 |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 60 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |             pp2048 |       10000.00 ± 0.00 |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 93 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 94 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |              tg128 |         100.00 ± 0.00 |
 --- stderr
 Model loaded in <time> s
 # freed
@@ -3949,12 +4008,18 @@ exit 0
 --- stdout
 # load run.gguf with run context=0 vision=""
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
-| model | test | t/s |
-|---|---|---|
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 58 counts
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 59 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | pp2048 | 3333.33 |
-| toy | tg128 | 100 |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 60 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |             pp2048 |       10000.00 ± 0.00 |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 93 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 94 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |              tg128 |         100.00 ± 0.00 |
 --- stderr
 Model loaded in <time> s
 # freed
@@ -4071,12 +4136,18 @@ exit 0
 --- stdout
 # load run.gguf with run context=0 vision=""
 # draft backend=0 off=1 model="" tokens=1..7 policy=""
-| model | test | t/s |
-|---|---|---|
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 58 counts
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 59 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | pp2048 | 3333.33 |
-| toy | tg128 | 100 |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 60 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |             pp2048 |       10000.00 ± 0.00 |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 93 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 94 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |              tg128 |         100.00 ± 0.00 |
 --- stderr
 Model loaded in <time> s
 # freed
@@ -4085,12 +4156,18 @@ exit 0
 --- stdout
 # load run.gguf with run context=0 vision=""
 # draft backend=0 off=1 model="" tokens=1..7 policy=""
-| model | test | t/s |
-|---|---|---|
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 58 counts
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 59 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | pp2048 | 3333.33 |
-| toy | tg128 | 100 |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 60 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |             pp2048 |       10000.00 ± 0.00 |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 93 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 94 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |              tg128 |         100.00 ± 0.00 |
 --- stderr
 Model loaded in <time> s
 # freed
@@ -4099,12 +4176,18 @@ exit 0
 --- stdout
 # load run.gguf with run context=0 vision=""
 # draft backend=3 off=0 model="" tokens=3..5 policy="calibrated"
-| model | test | t/s |
-|---|---|---|
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 58 counts
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 59 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | pp2048 | 3333.33 |
-| toy | tg128 | 100 |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 60 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |             pp2048 |       10000.00 ± 0.00 |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 93 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 94 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |              tg128 |         100.00 ± 0.00 |
 --- stderr
 Model loaded in <time> s
 # freed
@@ -4113,12 +4196,18 @@ exit 0
 --- stdout
 # load run.gguf with run context=0 vision=""
 # draft backend=3 off=0 model="m" tokens=3..5 policy="calibrated"
-| model | test | t/s |
-|---|---|---|
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 58 counts
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 59 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | pp2048 | 3333.33 |
-| toy | tg128 | 100 |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 60 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |             pp2048 |       10000.00 ± 0.00 |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 93 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 94 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |              tg128 |         100.00 ± 0.00 |
 --- stderr
 Model loaded in <time> s
 # freed
@@ -4127,12 +4216,18 @@ exit 0
 --- stdout
 # load run.gguf with run context=0 vision=""
 # draft backend=1 off=0 model="f" tokens=1..7 policy=""
-| model | test | t/s |
-|---|---|---|
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 58 counts
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 59 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | pp2048 | 3333.33 |
-| toy | tg128 | 100 |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 60 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |             pp2048 |       10000.00 ± 0.00 |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 93 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 94 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |              tg128 |         100.00 ± 0.00 |
 --- stderr
 Model loaded in <time> s
 # freed
@@ -4149,12 +4244,18 @@ exit 0
 --- stdout
 # load run.gguf with run context=0 vision=""
 # draft backend=1 off=0 model="" tokens=1..7 policy=""
-| model | test | t/s |
-|---|---|---|
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 58 counts
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 59 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | pp2048 | 3333.33 |
-| toy | tg128 | 100 |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 60 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |             pp2048 |       10000.00 ± 0.00 |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 93 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 94 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |              tg128 |         100.00 ± 0.00 |
 --- stderr
 Model loaded in <time> s
 # freed
@@ -4167,12 +4268,18 @@ exit 0
 --- stdout
 # load run.gguf with run context=0 vision=""
 # draft backend=0 off=1 model="" tokens=1..7 policy=""
-| model | test | t/s |
-|---|---|---|
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 58 counts
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 59 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | pp2048 | 3333.33 |
-| toy | tg128 | 100 |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 60 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |             pp2048 |       10000.00 ± 0.00 |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 93 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 94 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |              tg128 |         100.00 ± 0.00 |
 --- stderr
 Model loaded in <time> s
 # freed
@@ -4297,12 +4404,18 @@ exit 0
 # draft backend=3 off=0 model="mtp.gguf" tokens=2..15 policy="calibrated"
 # lora a.gguf scale=1 kind=0
 # lora b.gguf scale=0.5 kind=0
-| model | test | t/s |
-|---|---|---|
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 58 counts
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 59 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | pp2048 | 3333.33 |
-| toy | tg128 | 100 |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 60 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |             pp2048 |       10000.00 ± 0.00 |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 93 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 94 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |              tg128 |         100.00 ± 0.00 |
 --- stderr
 Model loaded in <time> s
 # freed
@@ -4311,12 +4424,18 @@ exit 0
 --- stdout
 # load mtp-run.gguf with run context=0 vision=""
 # draft backend=3 off=0 model="" tokens=3..5 policy="calibrated"
-| model | test | t/s |
-|---|---|---|
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 58 counts
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 59 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | pp2048 | 3333.33 |
-| toy | tg128 | 100 |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 60 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |             pp2048 |       10000.00 ± 0.00 |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 93 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 94 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |              tg128 |         100.00 ± 0.00 |
 --- stderr
 Model loaded in <time> s
 # freed
@@ -4353,11 +4472,13 @@ exit 0
 --- stdout
 # load run.gguf with run context=0 vision=""
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
-| model | test | t/s |
-|---|---|---|
-# run "" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 1 counts
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run "" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 2 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | pp1 | 3333.33 |
+# run "" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 3 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |                pp1 |       10000.00 ± 0.00 |
 --- stderr
 Model loaded in <time> s
 # freed
@@ -4366,29 +4487,35 @@ exit 0
 --- stdout
 # load run.gguf with run context=0 vision=""
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
-| model | test | t/s |
-|---|---|---|
-# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 43 counts
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 44 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 44 counts
+# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 45 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 45 counts
+# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 46 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | pp2 | 5000 |
-# run " the qui" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 85 counts
+# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 47 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the qui" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 86 counts
+| toy   |                pp2 |     6111.11 ± 3469.44 |
+# run " the qui" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 87 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the qui" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 87 counts
+# run " the qui" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 88 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | pp3 | 5000 |
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 396 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 98 counts
+# run " the qui" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 89 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 396 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 99 counts
+# run " the qui" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 90 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 396 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 100 counts
+| toy   |                pp3 |     6111.11 ± 3469.44 |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 396 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 101 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | pp100 | 5000 |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 396 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 102 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 396 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 103 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 396 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 104 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |              pp100 |     6111.11 ± 3469.44 |
 --- stderr
 Model loaded in <time> s
 # freed
@@ -4397,11 +4524,13 @@ exit 0
 --- stdout
 # load run.gguf with run context=0 vision=""
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
-| model | test | t/s |
-|---|---|---|
-# run "" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 1 counts
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 33 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | tg1 | 0 |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 34 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |                tg1 |                     0 |
 --- stderr
 Model loaded in <time> s
 # freed
@@ -4410,23 +4539,29 @@ exit 0
 --- stdout
 # load run.gguf with run context=0 vision=""
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
-| model | test | t/s |
-|---|---|---|
-# run "" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 1 counts
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 33 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run "" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 2 counts
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 34 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | tg1 | 0 |
-# run "" max_tokens=2 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 3 counts
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 35 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run "" max_tokens=2 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 4 counts
+| toy   |                tg1 |                     0 |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=2 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 68 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | tg2 | 150 |
-# run "" max_tokens=16 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 5 counts
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=2 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 69 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run "" max_tokens=16 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 6 counts
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=2 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 70 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | tg16 | 300 |
+| toy   |                tg2 |       225.00 ± 106.07 |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=16 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 103 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=16 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 104 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=16 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 105 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |               tg16 |       225.00 ± 106.07 |
 --- stderr
 Model loaded in <time> s
 # freed
@@ -4435,48 +4570,52 @@ exit 0
 --- stdout
 # load run.gguf with run context=0 vision=""
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
-| model | test | t/s |
-|---|---|---|
-# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 43 counts
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 44 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 44 counts
+# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 45 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 45 counts
+# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 46 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 46 counts
+# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 47 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | pp2 | 5000 |
-| toy | tg1 | 0 |
-# run " the" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 47 counts
+# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 48 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 48 counts
+| toy   |                pp2 |     7083.33 ± 3435.92 |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 131068 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 83 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 49 counts
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 131068 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 84 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 50 counts
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 131068 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 85 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | pp2 | 10000 |
-| toy | tg4 | 300 |
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 131068 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 85 counts
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 131068 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 86 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 131068 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 86 counts
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 131068 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 87 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 131068 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 87 counts
+| toy   |            pp32768 |     5416.67 ± 3154.95 |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 120 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 131068 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 88 counts
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 121 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | pp32768 | 5000 |
-| toy | tg1 | 0 |
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 131068 bytes max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 89 counts
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 122 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 131068 bytes max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 90 counts
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 123 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 131068 bytes max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 91 counts
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 124 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the quick brown fox jumps over the lazy dog the quick brown"... 131068 bytes max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 92 counts
+| toy   |                tg1 |                     0 |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 157 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | pp32768 | 5000 |
-| toy | tg4 | 150 |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 158 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 159 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 160 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 161 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |                tg4 |       212.50 ± 103.08 |
 --- stderr
 Model loaded in <time> s
 # freed
@@ -4485,17 +4624,23 @@ exit 0
 --- stdout
 # load run.gguf with run context=0 vision=""
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
-| model | test | t/s |
-|---|---|---|
-# run " the quick brown fox jumps over the lazy" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 7 counts
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 8 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | pp11 | 3333.33 |
-# run " the quick brown fox jumps over the lazy dog" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 11 counts
+# run " the quick brown fox jumps over the lazy" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 9 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | pp12 | 10000 |
-# run " the quick brown fox jumps over the lazy dog the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 56 counts
+| toy   |               pp11 |       10000.00 ± 0.00 |
+# run " the quick brown fox jumps over the lazy dog" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 13 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | pp13 | 5000 |
+# run " the quick brown fox jumps over the lazy dog" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 14 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |               pp12 |        3333.33 ± 0.00 |
+# run " the quick brown fox jumps over the lazy dog the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 59 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 60 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |               pp13 |        5000.00 ± 0.00 |
 --- stderr
 Model loaded in <time> s
 # freed
@@ -4504,11 +4649,13 @@ exit 0
 --- stdout
 # load run.gguf with run context=0 vision=""
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
-| model | test | t/s |
-|---|---|---|
-# run "" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 1 counts
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 33 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | tg4 | 100 |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 34 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |                tg4 |         300.00 ± 0.00 |
 --- stderr
 Model loaded in <time> s
 # freed
@@ -4519,11 +4666,13 @@ exit 0
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 # lora a.gguf scale=1 kind=0
 # lora b.gguf scale=0.5 kind=0
-| model | test | t/s |
-|---|---|---|
-# run "" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 1 counts
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 33 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | tg1 | n/a |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 34 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |                tg1 |                   n/a |
 --- stderr
 Model loaded in <time> s
 # freed
@@ -4534,14 +4683,22 @@ exit 0
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 # lora a.gguf scale=1 kind=0
 # lora b.gguf scale=0.5 kind=0
-| model | test | t/s |
-|---|---|---|
-# run " the quick brown" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 31 counts
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 32 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-# run " the quick brown" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 32 counts
+# run " the quick brown" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 33 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | pp5 | 10000 |
-| toy | tg4 | 300 |
+# run " the quick brown" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 34 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |                pp5 |     7500.00 ± 3535.53 |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 67 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 68 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 69 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |                tg4 |       225.00 ± 106.07 |
 --- stderr
 Model loaded in <time> s
 # freed
@@ -4550,13 +4707,19 @@ exit -2
 --- stdout
 # load run.gguf with run context=0 vision=""
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
-| model | test | t/s |
-|---|---|---|
-# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 43 counts
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 44 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | pp2 | 3333.33 |
-| toy | tg1 | 0 |
-# run " the" max_tokens=99 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 44 counts
+# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 45 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |                pp2 |       10000.00 ± 0.00 |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 78 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 79 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |                tg1 |                     0 |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=99 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 112 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 --- stderr
 Model loaded in <time> s
@@ -4565,24 +4728,424 @@ exit 0
 --- stdout
 # load run.gguf with run context=0 vision=""
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
-| model | test | t/s |
-|---|---|---|
-# run " the quick brown" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 31 counts
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 32 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | pp5 | 3333.33 |
+# run " the quick brown" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 33 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |                pp5 |       10000.00 ± 0.00 |
 --- stderr
 Model loaded in <time> s
 # freed
+=== bench -m run.gguf -d 0
+exit 0
+--- stdout
+# load run.gguf with run context=0 vision=""
+# draft backend=0 off=0 model="" tokens=1..7 policy=""
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 59 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 60 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |             pp2048 |       10000.00 ± 0.00 |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 93 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 94 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |              tg128 |         100.00 ± 0.00 |
+--- stderr
+Model loaded in <time> s
+# freed
+=== bench -m run.gguf -d 7 -p 3 -n 4 -r 1
+exit 0
+--- stdout
+# load run.gguf with run context=0 vision=""
+# draft backend=0 off=0 model="" tokens=1..7 policy=""
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jum" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 59 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jum the quick b" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 60 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jum" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 61 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jum the quick b" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 62 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |           pp3 @ d7 |        3333.33 ± 0.00 |
+# run " the quick brown fox jum" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 63 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jum" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 64 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jum" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 65 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jum" max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 66 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |           tg4 @ d7 |         300.00 ± 0.00 |
+--- stderr
+Model loaded in <time> s
+# freed
+=== bench -m run.gguf -d 0,1000,2 -p 4,5 -n 5 -r 2
+exit 0
+--- stdout
+# load run.gguf with run context=0 vision=""
+# draft backend=0 off=0 model="" tokens=1..7 policy=""
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick b" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 36 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick b" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 37 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick b" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 38 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |                pp4 |     7500.00 ± 3535.53 |
+# run " the quick brown" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 70 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 71 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 72 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |                pp5 |     7500.00 ± 3535.53 |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=5 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 105 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=5 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 106 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=5 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 107 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |                tg5 |       225.00 ± 106.07 |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 3996 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 163 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 4012 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 164 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 3996 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 165 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 4012 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 166 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 3996 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 167 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 4012 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 168 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |        pp4 @ d1000 |     4166.67 ± 1178.51 |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 3996 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 196 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 4016 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 197 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 3996 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 198 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 4016 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 199 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 3996 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 200 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 4016 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 201 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |        pp5 @ d1000 |     4166.67 ± 1178.51 |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 3996 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 202 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 3996 bytes max_tokens=5 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 203 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 3996 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 204 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 3996 bytes max_tokens=5 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 205 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 3996 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 206 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 3996 bytes max_tokens=5 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 207 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |        tg5 @ d1000 |        125.00 ± 35.36 |
+# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 282 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the the quick brown" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 283 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 284 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the the quick brown" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 285 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 286 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the the quick brown" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 287 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |           pp4 @ d2 |     4166.67 ± 1178.51 |
+# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 315 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the the quick brown fox" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 316 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 317 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the the quick brown fox" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 318 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 319 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the the quick brown fox" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 320 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |           pp5 @ d2 |     4166.67 ± 1178.51 |
+# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 321 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the" max_tokens=5 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 322 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 323 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the" max_tokens=5 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 324 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the" max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 325 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the" max_tokens=5 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 326 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |           tg5 @ d2 |        125.00 ± 35.36 |
+--- stderr
+Model loaded in <time> s
+# freed
+=== bench -m run.gguf --lora a.gguf --lora-scaled b.gguf:0.5 -d 0,600 -p 4 -n 1,5 -r 3
+exit 2
+--- stdout
+Benchmark prompt processing (pp) and token generation (tg) throughput.
+
+<help>
+--- stderr
+Error: --n-depth is unsupported with text LoRA in the shared runner
+=== bench -m run.gguf -d 600 -p 4 -n 0
+exit 0
+--- stdout
+# load run.gguf with run context=0 vision=""
+# draft backend=0 off=0 model="" tokens=1..7 policy=""
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 2396 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 70 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 2412 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 71 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 2396 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 72 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 2412 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 73 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |         pp4 @ d600 |        3333.33 ± 0.00 |
+--- stderr
+Model loaded in <time> s
+# freed
+=== bench -m run.gguf -d 600 -p 0 -n 4
+exit 0
+--- stdout
+# load run.gguf with run context=0 vision=""
+# draft backend=0 off=0 model="" tokens=1..7 policy=""
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 2396 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 39 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 2396 bytes max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 40 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 2396 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 41 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 2396 bytes max_tokens=4 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 42 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |         tg4 @ d600 |         100.00 ± 0.00 |
+--- stderr
+Model loaded in <time> s
+# freed
+=== bench -m run.gguf -r 7 -n 9
+exit 0
+--- stdout
+# load run.gguf with run context=0 vision=""
+# draft backend=0 off=0 model="" tokens=1..7 policy=""
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=9 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 33 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=9 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 34 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=9 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 35 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=9 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 36 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=9 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 37 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=9 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 38 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=9 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 39 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=9 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 40 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |                tg9 |        200.00 ± 95.74 |
+--- stderr
+Model loaded in <time> s
+# freed
+=== bench -m early.gguf -d 600 -p 4 -n 5 -r 1
+exit 0
+--- stdout
+# load early.gguf with run context=0 vision=""
+# draft backend=0 off=0 model="" tokens=1..7 policy=""
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 2396 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 70 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 2412 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 71 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 2396 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 72 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 2412 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 73 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |         pp4 @ d600 |        3333.33 ± 0.00 |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 2396 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 74 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 2396 bytes max_tokens=5 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 75 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 2396 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 76 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 2396 bytes max_tokens=5 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 77 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |         tg5 @ d600 |         300.00 ± 0.00 |
+--- stderr
+Model loaded in <time> s
+# freed
+=== bench -m early.gguf -d 512 -p 4 -n 5 -r 1
+exit 1
+--- stdout
+# load early.gguf with run context=0 vision=""
+# draft backend=0 off=0 model="" tokens=1..7 policy=""
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 2044 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 70 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 2060 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 71 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+--- stderr
+Model loaded in <time> s
+# freed
+
+Error: benchmark needs 512 tokens of context, but the prompt cache held 0
+=== bench -m earlier.gguf -d 600 -p 4 -n 5 -r 1
+exit 1
+--- stdout
+# load earlier.gguf with run context=0 vision=""
+# draft backend=0 off=0 model="" tokens=1..7 policy=""
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 2396 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 70 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 2412 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 71 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+--- stderr
+Model loaded in <time> s
+# freed
+
+Error: benchmark needs 600 tokens of context, but the prompt cache held 87
+=== bench -m earlier.gguf -d 512 -p 4 -n 5 -r 1
+exit 1
+--- stdout
+# load earlier.gguf with run context=0 vision=""
+# draft backend=0 off=0 model="" tokens=1..7 policy=""
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 2044 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 70 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 2060 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 71 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+--- stderr
+Model loaded in <time> s
+# freed
+
+Error: benchmark needs 512 tokens of context, but the prompt cache held 0
+=== bench -m forgetful.gguf -d 600 -p 4 -n 5 -r 1
+exit 1
+--- stdout
+# load forgetful.gguf with run context=0 vision=""
+# draft backend=0 off=0 model="" tokens=1..7 policy=""
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 2396 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 70 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 2412 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 71 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+--- stderr
+Model loaded in <time> s
+# freed
+
+Error: benchmark needs 600 tokens of context, but the prompt cache held 0
+=== bench -m forgetful.gguf -d 512 -p 4 -n 5 -r 1
+exit 1
+--- stdout
+# load forgetful.gguf with run context=0 vision=""
+# draft backend=0 off=0 model="" tokens=1..7 policy=""
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 2044 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 70 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 2060 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 71 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+--- stderr
+Model loaded in <time> s
+# freed
+
+Error: benchmark needs 512 tokens of context, but the prompt cache held 0
+=== bench -m forgetful.gguf -d 600 -p 0 -n 5
+exit 0
+--- stdout
+# load forgetful.gguf with run context=0 vision=""
+# draft backend=0 off=0 model="" tokens=1..7 policy=""
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 2396 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 39 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 2396 bytes max_tokens=5 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 40 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 2396 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=101 after 41 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 2396 bytes max_tokens=5 stream=0 ignore_eos=1 client=bench progress=0 cache=100 after 42 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |         tg5 @ d600 |         100.00 ± 0.00 |
+--- stderr
+Model loaded in <time> s
+# freed
+=== bench -m capped.gguf -d 0,600 -n 16 --lora a.gguf --lora-scaled b.gguf:0.5
+exit 2
+--- stdout
+Benchmark prompt processing (pp) and token generation (tg) throughput.
+
+<help>
+--- stderr
+Error: --n-depth is unsupported with text LoRA in the shared runner
+=== bench -m run.gguf -v
+exit 0
+--- stdout
+# load run.gguf with run context=0 vision="" with the server's log
+# draft backend=0 off=0 model="" tokens=1..7 policy=""
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 59 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown"... 8188 bytes max_tokens=1 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 60 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |             pp2048 |       10000.00 ± 0.00 |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 93 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=128 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 94 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |              tg128 |         100.00 ± 0.00 |
+--- stderr
+Model loaded in <time> s
+# freed
+=== bench -m driven.gguf -v
+exit 42
+--- stdout
+# bench driver, model driven.gguf of driven
+# prompts 2048
+# generations 128
+# depths 0
+# concurrency 1
+# context=0 repetitions=1 validate=0 yarn=0 verbose=1
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+# draft backend="" mtp="" dflash="" dspark="" tokens=1..7 policy=""
 === bench -m capped.gguf -n 16
 exit 0
 --- stdout
 # load capped.gguf with run context=0 vision=""
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
-| model | test | t/s |
-|---|---|---|
-# run "" max_tokens=16 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 1 counts
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=16 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 33 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | tg16 | 100 |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=16 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 34 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |               tg16 |         300.00 ± 0.00 |
 --- stderr
 Model loaded in <time> s
 # freed
@@ -4593,18 +5156,20 @@ exit 1
 # draft backend=0 off=0 model="" tokens=1..7 policy=""
 # lora a.gguf scale=1 kind=0
 # lora b.gguf scale=0.5 kind=0
-| model | test | t/s |
-|---|---|---|
-# run "" max_tokens=8 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 1 counts
+| model |               test |                   t/s |
+| ----- | ------------------ | --------------------- |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=8 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 33 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
-| toy | tg8 | 100 |
-# run "" max_tokens=16 stream=0 ignore_eos=1 client=bench progress=0 cache=00 after 2 counts
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=8 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 34 counts
+# sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
+| toy   |                tg8 |         300.00 ± 0.00 |
+# run " the quick brown fox jumps over the lazy dog the quick brown" max_tokens=16 stream=0 ignore_eos=1 client=bench progress=0 cache=000 after 67 counts
 # sampling temperature=0 top_k=0 top_p=1 min_p=0 min_keep=0 seed=0 repeat=1/64 frequency=0 presence=0
 --- stderr
 Model loaded in <time> s
 # freed
 
-Error: benchmark requested 1 prompt and 16 generated tokens, ran 1 and 9
+Error: benchmark requested 16 prompt and 16 generated tokens, ran 16 and 9
 === prompt -m run.gguf hello (no engine)
 exit 1
 --- stderr

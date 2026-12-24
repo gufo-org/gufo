@@ -29,6 +29,7 @@
 #include "src/cli/prompt/prompt.hpp"
 #include "src/cli/text_engine.hpp"
 #include "src/formats/gguf/cpp/gguf_reader.hpp"
+#include "src/runtime/logging/logging.hpp"
 
 namespace {
 
@@ -210,7 +211,9 @@ std::optional<sampling::TextSamplingDefaults> Defaults(
 /// the request selects; its times are fixed.
 class Toy final : public TextGenerationBackend {
 public:
-  explicit Toy(bool capped) : capped_(capped) {}
+  // `capped` stops a run at 9 tokens. The prompt cache gives back `lost`
+  // tokens fewer than it was given.
+  Toy(bool capped, std::size_t lost) : capped_(capped), lost_(lost) {}
   Toy(const Toy&) = delete;
   Toy& operator=(const Toy&) = delete;
   ~Toy() override { std::cerr << "# freed\n"; }
@@ -219,7 +222,7 @@ public:
   bool ready() const override { return true; }
   // A start token, then one for each started four bytes.
   std::size_t count_tokens(std::string_view text) const override {
-    if (++counted_ > 200)
+    if (++counted_ > 400)
       throw std::runtime_error("too many token counts");
     return 1 + (text.size() + 3) / 4;
   }
@@ -259,12 +262,12 @@ public:
       const sampling::SamplingConfig& sampling, const CancellationCheck&,
       bool stream, bool ignore_eos, std::string_view client,
       const std::vector<std::string>&, bool progress, bool cache, bool persist,
-      bool, std::span<const ext::TextLoraScale>) override {
+      bool capture, std::span<const ext::TextLoraScale>) override {
     Log("run ") << Quoted{prompt} << " max_tokens=" << max_tokens
                 << " stream=" << stream << " ignore_eos=" << ignore_eos
                 << " client=" << client << " progress=" << progress
-                << " cache=" << cache << persist << " after " << counted_
-                << " counts\n";
+                << " cache=" << cache << persist << capture << " after "
+                << counted_ << " counts\n";
     Print(sampling);
     if (max_tokens == 99)
       (void)std::raise(SIGINT);
@@ -274,7 +277,16 @@ public:
     Result result;
     result.prompt_tokens = count_tokens(prompt);
     result.completion_tokens = capped_ && max_tokens > 9 ? 9 : max_tokens;
-    result.prefill_ms = time * static_cast<double>(result.prompt_tokens) / 100;
+    if (cache && prompt.starts_with(context_)) {
+      const auto held = 1 + (context_.size() + 3) / 4;
+      result.cached_prompt_tokens = held > lost_ ? held - lost_ : 0;
+    }
+    if (capture)
+      context_ = prompt;
+    result.prefill_ms = time *
+                        static_cast<double>(result.prompt_tokens -
+                                            result.cached_prompt_tokens) /
+                        100;
     result.decode_ms =
         time * static_cast<double>(result.completion_tokens - 1) / 3;
     return std::make_shared<Run>(result);
@@ -406,6 +418,8 @@ private:
   }
 
   bool capped_;
+  std::size_t lost_;
+  std::string context_;
   mutable std::size_t counted_ = 0;
   std::size_t runs_ = 0;
 };
@@ -486,7 +500,11 @@ std::unique_ptr<TextGenerationBackend> gufo::cli::LoadTextEngine(
   const auto& draft = options.speculative;
   Log("load ") << model_path << " with " << provider->id
                << " context=" << max_context
-               << " vision=" << Quoted{vision_model} << "\n";
+               << " vision=" << Quoted{vision_model}
+               << (server::Logger::Level() == server::LogLevel::kInfo
+                       ? " with the server's log"
+                       : "")
+               << "\n";
   Log("draft backend=") << static_cast<int>(draft.backend)
                         << " off=" << draft.off
                         << " model=" << Quoted{draft.draft_model_path}
@@ -502,7 +520,8 @@ std::unique_ptr<TextGenerationBackend> gufo::cli::LoadTextEngine(
   if (reader && reader->GetMetadataUint32("fixture.broken"))
     throw std::runtime_error("the toy model broke");
   return std::make_unique<Toy>(
-      reader && reader->GetMetadataUint32("fixture.capped").has_value());
+      reader && reader->GetMetadataUint32("fixture.capped").has_value(),
+      reader ? reader->GetMetadataUint32("fixture.lost").value_or(0) : 0);
 }
 
 void gufo::ext::RegisterBuiltExtensions(gufo::ext::Registry& registry) {

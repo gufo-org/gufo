@@ -40,7 +40,7 @@ SHARED = [
     model("unsized"), model("unsized-unknown"), ("-m", "caff\u00e8.gguf"),
     model("invalid"), (*model("invalid"), "--think", "off"), model("silent"),
     model("refused"), model("broken"), (*DRIVEN, *LORA), (*ONLY, *LORA),
-    (*RUN, *LORA),
+    (*RUN, *LORA), (*RUN, "-v"),
     (*model("invalid"), *LORA), (*model("silent"), *LORA),
     (*DRIVEN, "--lora-init-without-apply"),
     # Provider options.
@@ -197,6 +197,17 @@ BENCH = [
     (*RUN, *LORA, "-n", "1"), (*RUN, *LORA, "-p", "5", "-n", "4", "-r", "2"),
     (*RUN, "-p", "2", "-n", "1,99"),
     (*RUN, "-p", "5", "--validate-prefill", "8", "-n", "0"),
+    # Depths: contexts in the prompt cache, and caches that lose some of it.
+    (*RUN, "-d", "0"), (*RUN, "-d", "7", "-p", "3", "-n", "4", "-r", "1"),
+    (*RUN, "-d", "0,1000,2", "-p", "4,5", "-n", "5", "-r", "2"),
+    (*RUN, *LORA, "-d", "0,600", "-p", "4", "-n", "1,5", "-r", "3"),
+    (*RUN, "-d", "600", "-p", "4", "-n", "0"),
+    (*RUN, "-d", "600", "-p", "0", "-n", "4"), (*RUN, "-r", "7", "-n", "9"),
+    *((*model(name), "-d", depth, "-p", "4", "-n", "5", "-r", "1")
+      for name in ("early", "earlier", "forgetful") for depth in ("600", "512")),
+    (*model("forgetful"), "-d", "600", "-p", "0", "-n", "5"),
+    (*model("capped"), "-d", "0,600", "-n", "16", *LORA),
+    (*RUN, "-v"), (*DRIVEN, "-v"),
     (*model("capped"), "-n", "16"), (*model("capped"), "-n", "8,16", *LORA),
 ]
 
@@ -228,6 +239,8 @@ def files(directory):
         write(f"{name}.gguf", gguf("driven", [(f"fixture.{name}", 1)]))
     for name in ("refused", "broken", "capped"):
         write(f"{name}.gguf", gguf("run", [(f"fixture.{name}", 1)]))
+    for name, lost in (("early", 512), ("earlier", 513), ("forgetful", 1 << 20)):
+        write(f"{name}.gguf", gguf("run", [("fixture.lost", lost)]))
     for name, architecture, head in (("mtp", "driven", 3),
                                      ("mtp-late", "driven", 2),
                                      ("mtp-run", "run", 3)):
