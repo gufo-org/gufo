@@ -16,7 +16,7 @@ pub type Run<'a> = dyn FnOnce(&mut Write<'_>) -> Result<Ended, Broken> + 'a;
 pub enum Broken {
     Raised(Raised),
     /// Nothing was sent yet: this goes out in the stream's place.
-    Instead(Answer),
+    Instead(Box<Answer>),
 }
 
 impl From<Raised> for Broken {

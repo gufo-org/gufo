@@ -199,14 +199,16 @@ pub fn read_completion(
     model: TextModel<'_>,
     api: Api,
     body: &[u8],
-) -> Result<Completion, Result<Answer, Raised>> {
+) -> Result<Completion, Box<Result<Answer, Raised>>> {
     let mut checks = Checks { model, stop: None };
-    Completion::decode(body, api, &mut checks).map_err(|failure| match checks.stop {
-        Some(Stop::Rejected { status, code, text }) => {
-            Answer::error_from(status, &text, CLIENT, code)
-        }
-        Some(stop) => stopped(stop),
-        None => rejected(failure),
+    Completion::decode(body, api, &mut checks).map_err(|failure| {
+        Box::new(match checks.stop {
+            Some(Stop::Rejected { status, code, text }) => {
+                Answer::error_from(status, &text, CLIENT, code)
+            }
+            Some(stop) => stopped(stop),
+            None => rejected(failure),
+        })
     })
 }
 
@@ -215,7 +217,7 @@ pub fn completion(host: &Host, call: &Call<'_>) -> Result<Answer, Raised> {
     posted(host, |model| {
         let request = match read_completion(model, Api::LlamaServer, call.body) {
             Ok(request) => request,
-            Err(refusal) => return refusal,
+            Err(refusal) => return *refusal,
         };
         model
             .complete(caller(call), &request, call.cancel, |result| completed(&request, result))

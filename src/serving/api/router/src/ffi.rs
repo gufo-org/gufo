@@ -1203,7 +1203,7 @@ pub unsafe extern "C" fn gufo_api_answer(
                     }) {
                         Ok(end) => ended = end,
                         Err(Broken::Instead(answer)) => {
-                            reply = answer;
+                            reply = *answer;
                             streams = false;
                         }
                         Err(Broken::Raised(Raised(message))) => {

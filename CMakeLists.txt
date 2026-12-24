@@ -801,7 +801,6 @@ add_library(gufo_http STATIC
   src/serving/text/chat_request.cpp
   src/serving/text/sampling_request.cpp
   src/serving/text/generation_parse/cpp/generation_parse.cpp
-  src/serving/api/openai_chat.cpp
 )
 target_link_libraries(gufo_http PUBLIC gufo_logging gufo_ext_runtime gufo_core gufo_qwen_text)
 
@@ -1289,8 +1288,7 @@ endfunction()
   add_subdirectory(tests/serving/text)
 
   # The chat API against fake backends, with the Qwen and test ledger tool
-  # dialects. openai_chat.cpp comes from gufo_http: this test compiles no
-  # second copy.
+  # dialects, through the Rust routes.
   gufo_add_test(openai_chat_test
     SOURCES tests/serving/api/openai_chat_test.cpp
       tests/serving/api/openai_chat_tool_choice_test.cpp

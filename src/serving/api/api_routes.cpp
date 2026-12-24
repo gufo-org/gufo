@@ -42,7 +42,6 @@
 #include "src/serving/api/cache_events_api.hpp"
 #include "src/serving/api/media_model.hpp"
 #include "src/serving/api/model_service_host.hpp"
-#include "src/serving/api/openai_chat.hpp"
 #include "src/serving/api/responses_logprobs.hpp"
 #include "src/serving/api/text_runner_host.hpp"
 #include "src/serving/api/video_api.hpp"
@@ -112,15 +111,6 @@ bool HasHeader(const HttpResponse& response, std::string_view name) {
   return std::ranges::any_of(response.headers, [&](const auto& header) {
     return ToLower(header.first) == lowered;
   });
-}
-
-// Text generation routes answered here, whose bodies and replies `--trace`
-// records. Media routes carry audio, image and video payloads the trace does
-// not explain.
-bool IsTracedRoute(const HttpRequest& req) {
-  return req.method == "POST" &&
-         (req.path == "/v1/completions" || req.path == "/v1/chat/completions" ||
-          req.path == "/v1/responses" || req.path == "/v1/messages");
 }
 
 void TraceRequest(std::string_view request_id, std::string_view method,
@@ -193,41 +183,6 @@ std::vector<GufoHttpHeaderView> ToHeaderViews(
 // Response constructors
 // ---------------------------------------------------------------------------
 
-long long Now() {
-  return static_cast<long long>(std::time(nullptr));
-}
-
-std::string RandomId() {
-  static constexpr char kChars[] = "abcdefghijklmnopqrstuvwxyz0123456789";
-  std::random_device rd;
-  std::mt19937 gen(rd());
-  std::uniform_int_distribution<std::size_t> dist(0, 35);
-  std::string out;
-  out.reserve(12);
-  for (int i = 0; i < 12; ++i) {
-    out += kChars[dist(gen)];
-  }
-  return out;
-}
-
-HttpResponse Ok(const json::Value& v) {
-  return {.status = 200, .reason = "OK", .body = v.dump()};
-}
-
-HttpResponse WithTiming(HttpResponse response,
-                        const TextGenerationBackend::Result& result) {
-  RecordServerMetrics(result);
-
-  std::ostringstream value;
-  value << std::fixed << std::setprecision(3) << "ttft;dur=" << result.ttft_ms
-        << ", inter_token;dur=" << result.mean_inter_token_ms
-        << ", max_inter_token;dur=" << result.max_inter_token_ms;
-  response.headers.emplace_back("Server-Timing", value.str());
-
-  response.log_details = GenerationLogDetails(result);
-  return response;
-}
-
 HttpResponse Err(int status, const char* reason, const char* message,
                  const char* type, const char* code) {
   json::Value e = json::Value::object();
@@ -263,25 +218,12 @@ struct CompatibilityAllowances {
   /// Request field carrying stop sequences, empty when the endpoint has none.
   std::string_view stop_field;
   bool stream{false};
-  bool stream_options{false};
-  bool ignore_eos{false};
-  bool logprobs{false};
   bool response_controls{false};
   bool thinking{false};
   bool output_config{false};
   /// Messages tools and tool_choice; Responses uses response_controls.
   bool tools{false};
 };
-
-// The served name a validated request selected; responses echo it. A request
-// without one, or with an empty one, is answered under the primary name.
-std::string RequestedModel(const json::Value& body,
-                           const TextGenerationBackend& backend) {
-  const auto* model = body.find("model");
-  return model != nullptr && model->is_string() && !model->str().empty()
-             ? model->str()
-             : backend.model_id();
-}
 
 // Validate the text subset before dispatch so a client never gets an answer
 // to a different request. Responses also supports streamed output.
@@ -347,9 +289,6 @@ std::optional<HttpResponse> ReadCompatibilityOptions(
                                   "modalities",
                                   "audio"}) {
     if (field != allowances.stop_field &&
-        !(field == "stream_options" && allowances.stream_options) &&
-        !(field == "ignore_eos" && allowances.ignore_eos) &&
-        !(field == "logprobs" && allowances.logprobs) &&
         !(field == "thinking" && allowances.thinking) &&
         !(field == "output_config" && allowances.output_config) &&
         !((field == "tools" || field == "tool_choice") && allowances.tools) &&
@@ -472,331 +411,6 @@ void VisitModels(TextGenerationBackend* backend,
         {},
         GUFO_API_TEXT |
             (decisions->multimodal() ? GUFO_API_IMAGE | GUFO_API_AUDIO : 0U));
-}
-
-HttpResponse OpenAiCompletions(const HttpRequest& req,
-                               TextGenerationBackend& b) try {
-  json::Value body;
-  try {
-    body = json::parse(req.body);
-  } catch (const std::exception& e) {
-    return Err(400, "Bad Request", e.what(), "invalid_request_error",
-               "parse_error");
-  }
-
-  std::size_t max_tokens = 0;
-  sampling::SamplingConfig sampling_config;
-  if (auto error = ReadCompatibilityOptions(body, b, "max_tokens", &max_tokens,
-                                            &sampling_config,
-                                            b.reasoning_defaults().enabled,
-                                            {
-                                                .stop_field = "stop",
-                                                .stream = true,
-                                                .stream_options = true,
-                                                .ignore_eos = true,
-                                                .logprobs = true,
-                                            })) {
-    return std::move(*error);
-  }
-  if (const auto error = ParseLogprobs(body, false, &sampling_config))
-    return InvalidCompatibilityRequest(error->message);
-  const auto* stream_field = body.find("stream");
-  const bool stream = stream_field != nullptr && stream_field->as_bool();
-  bool include_usage = false;
-  if (const auto* options = body.find("stream_options")) {
-    if (!stream || !options->is_object())
-      return InvalidCompatibilityRequest(
-          "'stream_options' requires streaming and must be an object");
-    for (const auto& [key, value] : options->members()) {
-      if (key != "include_usage" || !value.is_bool())
-        return InvalidCompatibilityRequest(
-            "only boolean 'stream_options.include_usage' is supported");
-      include_usage = value.as_bool();
-    }
-  }
-  bool ignore_eos = false;
-  if (const auto* value = body.find("ignore_eos")) {
-    if (!value->is_bool())
-      return InvalidCompatibilityRequest("'ignore_eos' must be a boolean");
-    ignore_eos = value->as_bool();
-  }
-  bool return_progress = false;
-  if (const auto* value = body.find("return_progress");
-      value != nullptr && !value->is_null()) {
-    if (!value->is_bool())
-      return InvalidCompatibilityRequest("'return_progress' must be a boolean");
-    return_progress = value->as_bool();
-  }
-  bool cache_prompt = true;
-  if (const auto* value = body.find("cache_prompt");
-      value != nullptr && !value->is_null()) {
-    if (!value->is_bool())
-      return InvalidCompatibilityRequest("'cache_prompt' must be a boolean");
-    cache_prompt = value->as_bool();
-  }
-  bool cache_persist = true;
-  if (const auto* value = body.find("cache_persist");
-      value != nullptr && !value->is_null()) {
-    if (!value->is_bool())
-      return InvalidCompatibilityRequest("'cache_persist' must be a boolean");
-    cache_persist = value->as_bool();
-  }
-  bool cache_capture = true;
-  if (const auto* value = body.find("cache_capture");
-      value != nullptr && !value->is_null()) {
-    if (!value->is_bool())
-      return InvalidCompatibilityRequest("'cache_capture' must be a boolean");
-    cache_capture = value->as_bool();
-  }
-  std::vector<std::string> stop_sequences;
-  if (const auto error = ParseStopSequences(
-          body.find("stop"), StopSequenceFormat::kOpenAi, &stop_sequences))
-    return InvalidCompatibilityRequest(*error);
-
-  const auto* input = body.find("prompt");
-  if (input == nullptr || !input->is_string()) {
-    return InvalidCompatibilityRequest("'prompt' must be a single string");
-  }
-  const std::string prompt = input->str();
-  if (prompt.empty()) {
-    return Err(400, "Bad Request", "'prompt' is required",
-               "invalid_request_error", "missing_prompt");
-  }
-
-  std::vector<ext::TextLoraScale> lora;
-  if (auto* value = body.find("lora"); value && !value->is_null()) {
-    if (auto error = DecodeLora(value->dump(json::Value::Numbers::kAsParsed),
-                                b.request_capabilities().lora_count, &lora))
-      return std::move(*error);
-  }
-  auto generation = b.start_complete(
-      prompt, max_tokens, sampling_config, req.is_cancelled, stream, ignore_eos,
-      req.client_id, stop_sequences, return_progress, cache_prompt,
-      cache_persist, cache_capture, lora);
-  const std::string id = "cmpl-" + RandomId();
-  const long long created = Now();
-  const std::string model = RequestedModel(body, b);
-  if (stream) {
-    auto stream_log = std::make_shared<HttpResponse::StreamLog>();
-    return {
-        .status = 200,
-        .reason = "OK",
-        .body = {},
-        .headers = {{"Content-Type", "text/event-stream"},
-                    {"Cache-Control", "no-cache"},
-                    {"X-Accel-Buffering", "no"}},
-        .streaming_body =
-            [generation = std::move(generation), id, created, model,
-             include_usage, return_progress, cache_persist,
-             logprobs = sampling_config.logprobs,
-             stream_log](const HttpResponse::BodyWriter& writer) {
-              bool started = return_progress;
-              std::optional<json::Value> pending_logprobs;
-              std::size_t text_offset = 0;
-              const auto write_chunk =
-                  [&](std::string_view piece, std::string_view finish_reason,
-                      const json::Value* usage = nullptr,
-                      const json::Value* timings = nullptr,
-                      const json::Value* progress = nullptr) {
-                    json::Value chunk = json::Value::object();
-                    chunk["id"] = id;
-                    chunk["object"] = "text_completion";
-                    chunk["created"] = created;
-                    chunk["model"] = model;
-                    json::Value choices = json::Value::array();
-                    if (usage == nullptr) {
-                      json::Value choice = json::Value::object();
-                      choice["text"] = std::string(piece);
-                      choice["index"] = 0;
-                      choice["logprobs"] = pending_logprobs
-                                               ? std::move(*pending_logprobs)
-                                               : json::Value();
-                      pending_logprobs.reset();
-                      choice["finish_reason"] =
-                          finish_reason.empty()
-                              ? json::Value()
-                              : json::Value(std::string(finish_reason));
-                      choices.push_back(std::move(choice));
-                    }
-                    chunk["choices"] = std::move(choices);
-                    if (usage != nullptr)
-                      chunk["usage"] = *usage;
-                    if (timings != nullptr)
-                      chunk["timings"] = *timings;
-                    // The finishing and usage chunks echo the applied value.
-                    if (usage != nullptr || timings != nullptr)
-                      chunk["cache_persist"] = cache_persist;
-                    if (progress != nullptr)
-                      chunk["prompt_progress"] = *progress;
-                    started = true;
-                    return writer("data: " + chunk.dump() + "\n\n");
-                  };
-              core::Utf8Decoder decoder;
-              bool connected = true;
-              TextGenerationBackend::ProgressCallback on_progress;
-              if (return_progress) {
-                on_progress =
-                    [&](const TextGenerationBackend::PromptProgress& value) {
-                      const auto progress = PromptProgressJson(value);
-                      connected =
-                          write_chunk({}, {}, nullptr, nullptr, &progress);
-                      return connected;
-                    };
-              }
-              try {
-                const auto result = generation->Wait(
-                    [&](const TokenPiece& piece) {
-                      if (logprobs && piece.logprobs)
-                        pending_logprobs = CompletionLogprobs(
-                            std::span(piece.logprobs, 1), text_offset);
-                      const auto text = decoder.Push(piece.text, false);
-                      text_offset += UnicodeLength(text);
-                      connected = write_chunk(text, {});
-                      return connected;
-                    },
-                    on_progress,
-                    [&] {
-                      // Admitted or long-queued: later failures are SSE.
-                      started = true;
-                      connected = writer({});
-                      return connected;
-                    });
-                stream_log->details = GenerationLogDetails(result);
-                RecordServerMetrics(result);
-                if (!connected || result.cancelled)
-                  return;
-                const auto trailing = decoder.Push({}, true);
-                const auto timings = GenerationTimings(result);
-                if (!write_chunk(
-                        trailing,
-                        result.finish_reason ==
-                                TextGenerationBackend::FinishReason::kLength
-                            ? "length"
-                            : "stop",
-                        nullptr, &timings))
-                  return;
-                if (include_usage) {
-                  const auto usage = UsageJson(result);
-                  if (!write_chunk({}, {}, &usage))
-                    return;
-                }
-                (void)writer("data: [DONE]\n\n");
-              } catch (const TextGenerationError& error) {
-                if (!started)
-                  throw;
-                stream_log->error_code = error.stable_code();
-                json::Value detail = json::Value::object();
-                detail["message"] = error.what();
-                detail["type"] = "server_error";
-                detail["code"] = error.stable_code();
-                json::Value event = json::Value::object();
-                event["error"] = std::move(detail);
-                stream_log->error_event_sent =
-                    writer("data: " + event.dump() + "\n\n");
-                (void)writer("data: [DONE]\n\n");
-              } catch (const std::exception& error) {
-                if (!started)
-                  throw;
-                // Retain the cause in logs alongside the client's stable code.
-                Logger::Error("chat", error.what());
-                stream_log->error_code = "generation_failed";
-                json::Value detail = json::Value::object();
-                const char* message = error.what();
-                detail["message"] =
-                    message && *message ? message : "generation failed";
-                detail["type"] = "server_error";
-                detail["code"] = "generation_failed";
-                json::Value event = json::Value::object();
-                event["error"] = std::move(detail);
-                stream_log->error_event_sent =
-                    writer("data: " + event.dump() + "\n\n");
-                (void)writer("data: [DONE]\n\n");
-              }
-            },
-        .stream_log = std::move(stream_log),
-        .defer_stream_headers = !return_progress,
-    };
-  }
-
-  const auto res = generation->Wait();
-
-  json::Value resp = json::Value::object();
-  resp["id"] = id;
-  resp["object"] = "text_completion";
-  resp["created"] = created;
-  resp["model"] = model;
-  json::Value choices = json::Value::array();
-  json::Value c = json::Value::object();
-  c["text"] = core::Utf8Decoder{}.Push(res.text, true);
-  c["index"] = 0;
-  c["logprobs"] = sampling_config.logprobs ? CompletionLogprobs(res.logprobs)
-                                           : json::Value();
-  c["finish_reason"] =
-      res.finish_reason == TextGenerationBackend::FinishReason::kLength
-          ? "length"
-          : "stop";
-  choices.push_back(std::move(c));
-  resp["choices"] = std::move(choices);
-  resp["usage"] = UsageJson(res);
-  resp["timings"] = GenerationTimings(res);
-  resp["cache_persist"] = cache_persist;
-  return WithTiming(Ok(resp), res);
-} catch (const std::length_error& error) {
-  return Err(400, "Bad Request", error.what(), "invalid_request_error",
-             "context_length_exceeded");
-} catch (const std::invalid_argument& error) {
-  return Err(400, "Bad Request", error.what(), "invalid_request_error",
-             "invalid_prompt");
-}
-
-std::optional<HttpResponse> DecodeCompatibilityChat(
-    ChatApi api, const HttpRequest& req, TextGenerationBackend& b,
-    DecodedChatRequest* decoded) {
-  return DecodeServerChat(api, req.body, req.image_budget_bytes, b, decoded);
-}
-
-HttpResponse OpenAiResponses(const HttpRequest& req,
-                             TextGenerationBackend& b) try {
-  DecodedChatRequest decoded;
-  if (auto error =
-          DecodeCompatibilityChat(ChatApi::kResponses, req, b, &decoded))
-    return std::move(*error);
-  decoded.chat.client_id = req.client_id;
-  return CreateOpenAiResponse(
-      req, b, decoded.chat, decoded.max_tokens.value_or(0), decoded.sampling,
-      decoded.stream, decoded.model ? *decoded.model : b.model_id());
-} catch (const std::length_error& error) {
-  return Err(400, "Bad Request", error.what(), "invalid_request_error",
-             "context_length_exceeded");
-} catch (const std::invalid_argument& error) {
-  return Err(400, "Bad Request", error.what(), "invalid_request_error",
-             "invalid_prompt");
-}
-
-HttpResponse AnthropicMessages(const HttpRequest& req,
-                               TextGenerationBackend& b) try {
-  DecodedChatRequest decoded;
-  if (auto error =
-          DecodeCompatibilityChat(ChatApi::kMessages, req, b, &decoded))
-    return std::move(*error);
-  decoded.chat.client_id = req.client_id;
-  return CreateAnthropicMessage(
-      req, b, decoded.chat, decoded.max_tokens.value_or(0), decoded.sampling,
-      decoded.stream, decoded.model ? *decoded.model : b.model_id());
-} catch (const core::PromptTooLong& error) {
-  // Anthropic's wording, which Claude Code answers by compacting the
-  // conversation instead of failing the turn.
-  const auto message = "prompt is too long: " + std::to_string(error.tokens()) +
-                       " tokens > " + std::to_string(error.maximum()) +
-                       " maximum";
-  return Err(400, "Bad Request", message.c_str(), "invalid_request_error",
-             "context_length_exceeded");
-} catch (const std::length_error& error) {
-  return Err(400, "Bad Request", error.what(), "invalid_request_error",
-             "context_length_exceeded");
-} catch (const std::invalid_argument& error) {
-  return Err(400, "Bad Request", error.what(), "invalid_request_error",
-             "invalid_prompt");
 }
 
 void VisitProps(const TextGenerationBackend& b,
@@ -1081,13 +695,6 @@ void HttpServer::register_routes() {
   if (backend_ == nullptr) {
     return;
   }
-  // ---- OpenAI ----
-  add("POST", "/v1/completions", OpenAiCompletions);
-  add("POST", "/v1/chat/completions", HandleOpenAiChat);
-  add("POST", "/v1/responses", OpenAiResponses);
-
-  // ---- Anthropic ----
-  add("POST", "/v1/messages", AnthropicMessages);
   // ---- gufo, experimental (--cache-events) ----
   if (auto log = cache::CheckpointEventLog::Active())
     AddCacheEventRoutes(*this, std::move(log), options_.max_connections);
@@ -1463,9 +1070,6 @@ void HttpServer::dispatch_request(const GufoHttpRequestView& view,
   req.request_id = "r" + std::to_string(view.id);
   req.image_budget_bytes =
       RequestImageBudgetBytes(options_.max_request_body_bytes);
-  bool traced = false;
-  std::string traced_stream;
-  std::mutex traced_mutex;
   bool response_started = false;
   int response_status = 0;
 
@@ -1484,20 +1088,6 @@ void HttpServer::dispatch_request(const GufoHttpRequestView& view,
                header_views.size(),
                reinterpret_cast<const std::uint8_t*>(resp.body.data()),
                resp.body.size()) != 0;
-  };
-
-  const auto trace_failure = [&](const HttpResponse& error) {
-    if (traced) {
-      std::string captured;
-      if (response_started) {
-        const std::lock_guard lock(traced_mutex);
-        captured = traced_stream;
-      }
-      TraceResponse(req.request_id,
-                    response_started ? response_status : error.status,
-                    response_started ? "stream_error" : "failed",
-                    response_started, response_started ? captured : error.body);
-    }
   };
 
   const Trace::RequestScope trace_scope(req.request_id);
@@ -1526,10 +1116,6 @@ void HttpServer::dispatch_request(const GufoHttpRequestView& view,
                       " body_bytes=" + std::to_string(req.body.size()));
     }
 
-    traced = Trace::Enabled() && IsTracedRoute(req);
-    if (traced) {
-      TraceRequest(req.request_id, req.method, req.path, req.body);
-    }
     HttpResponse resp = handle_request(req);
 
     resp.headers.emplace_back("X-Request-ID", req.request_id);
@@ -1566,28 +1152,11 @@ void HttpServer::dispatch_request(const GufoHttpRequestView& view,
       const auto headers = BuildResponseHeaders(resp);
       const auto header_views = ToHeaderViews(headers);
       const bool is_sse = IsEventStream(resp);
-      struct HeartbeatTraceCtx {
-        std::mutex* mutex;
-        std::string* stream;
-      } hb_ctx{&traced_mutex, &traced_stream};
-      const GufoHttpBytesSink hb_sink =
-          traced ? static_cast<GufoHttpBytesSink>([](void* ctx,
-                                                     const std::uint8_t* data,
-                                                     std::size_t len) noexcept {
-            auto* h = static_cast<HeartbeatTraceCtx*>(ctx);
-            try {
-              const std::lock_guard lock(*h->mutex);
-              h->stream->append(reinterpret_cast<const char*>(data), len);
-            } catch (...) {
-            }
-          })
-                 : nullptr;
-
       GufoHttpStream* stream = gufo_http_respond_stream_begin(
           responder, resp.status,
           header_views.empty() ? nullptr : header_views.data(),
           header_views.size(), is_sse ? 1 : 0,
-          resp.defer_stream_headers ? 1 : 0, hb_sink, &hb_ctx);
+          resp.defer_stream_headers ? 1 : 0, nullptr, nullptr);
       if (stream == nullptr) {
         connected = false;
       } else {
@@ -1603,10 +1172,6 @@ void HttpServer::dispatch_request(const GufoHttpRequestView& view,
                 gufo_http_stream_write(
                     stream, reinterpret_cast<const std::uint8_t*>(chunk.data()),
                     chunk.size()) != 0;
-            if (connected && !chunk.empty() && traced) {
-              const std::lock_guard lock(traced_mutex);
-              traced_stream.append(chunk);
-            }
             return connected;
           };
           resp.streaming_body(send_body);
@@ -1652,28 +1217,6 @@ void HttpServer::dispatch_request(const GufoHttpRequestView& view,
                          elapsed_ms(), resp.log_details, outcome,
                          request_level);
     }
-    if (traced) {
-      const bool stream = static_cast<bool>(resp.streaming_body);
-      std::string captured;
-      if (stream) {
-        const std::lock_guard lock(traced_mutex);
-        captured = traced_stream;
-      }
-      TraceResponse(req.request_id, resp.status, outcome, stream,
-                    stream ? captured : resp.body);
-    }
-  } catch (const TextGenerationError& exception) {
-    const auto duration_ms = elapsed_ms();
-    HttpResponse resp = TextGenerationErrorResponse(exception);
-    resp.headers.emplace_back("X-Request-ID", req.request_id);
-    Logger::LogRequest(req.request_id, req.method, req.path,
-                       response_started ? response_status : resp.status,
-                       duration_ms,
-                       std::string("error_code=") + exception.stable_code(),
-                       response_started ? "stream_error" : "failed");
-    trace_failure(resp);
-    if (!response_started)
-      (void)send_buffered(resp);
   } catch (const std::exception& e) {
     const auto duration_ms = elapsed_ms();
     const char* message = *e.what() ? e.what() : "generation failed";
@@ -1686,7 +1229,6 @@ void HttpServer::dispatch_request(const GufoHttpRequestView& view,
                        response_started ? response_status : resp.status,
                        duration_ms, "error_code=server_exception",
                        response_started ? "stream_error" : "failed");
-    trace_failure(resp);
     if (!response_started)
       (void)send_buffered(resp);
   } catch (...) {
@@ -1699,7 +1241,6 @@ void HttpServer::dispatch_request(const GufoHttpRequestView& view,
                        response_started ? response_status : resp.status,
                        duration_ms, "error_code=server_exception",
                        response_started ? "stream_error" : "failed");
-    trace_failure(resp);
     if (!response_started)
       (void)send_buffered(resp);
   }

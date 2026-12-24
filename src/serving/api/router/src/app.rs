@@ -431,7 +431,7 @@ fn answer(
                 }
                 trace(outcome);
             }
-            Err((Broken::Instead(answer), false)) => whole(responder, answer),
+            Err((Broken::Instead(answer), false)) => whole(responder, *answer),
             Err((Broken::Raised(raised), false)) => failed(responder, raised),
             Err((broken, true)) => {
                 match broken {

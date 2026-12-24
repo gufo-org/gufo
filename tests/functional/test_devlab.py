@@ -217,8 +217,12 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(self.models('cmake/toolchains/windows-therock.cmake'), self.models('CMakeLists.txt'))
         # Other hosted test sources select none either; the code they test still does.
         self.assertEqual(self.models('tests/serving/api/openai_chat_test.cpp', 'tests/serving/api/http_server_test.cpp'), set())
-        self.assertEqual(self.models('tests/serving/api/openai_chat_test.cpp', 'src/serving/api/openai_chat.cpp'),
-                         {'flash-next-q4', 'qwen27-q4', 'inkling-2-mini', 'nemochonk-nano', 'qwen4-35b-a3b-q4'})
+        for path in ('src/serving/api/router/src/chat.rs', 'src/serving/api/router/src/completions.rs',
+                     'src/serving/api/router/src/generation.rs', 'src/serving/api/router/src/logprobs.rs',
+                     'src/serving/api/generation_host.cpp'):
+            with self.subTest(path=path):
+                self.assertEqual(self.models('tests/serving/api/openai_chat_test.cpp', path),
+                                 {'flash-next-q4', 'qwen27-q4', 'inkling-2-mini', 'nemochonk-nano', 'qwen4-35b-a3b-q4'})
         self.assertEqual(self.models('tests/serving/audio/audio_websocket_test.cpp'),
                          {'qwen3-asr', 'qwen3-asr-npu'} | {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'})
         self.assertEqual(self.models('tests/cli/unlisted_test.cpp'), set())

@@ -130,6 +130,9 @@ pub struct Places {
     decoder: Decoder,
 }
 
+/// Tokens as the response keeps them and as its events carry them.
+pub type Taken = (Vec<u8>, Vec<u8>);
+
 impl Places {
     pub fn new(count: u32) -> Self {
         Self {
@@ -196,7 +199,7 @@ impl Places {
     /// The probabilities of the tokens in `spans` that were not taken yet, as
     /// the response keeps them and as its events carry them. `None` without
     /// any.
-    pub fn take(&mut self, spans: &[Span]) -> Result<Option<(Vec<u8>, Vec<u8>)>, Raised> {
+    pub fn take(&mut self, spans: &[Span]) -> Result<Option<Taken>, Raised> {
         let (mut kept, mut sent) = (Json::default(), Json::default());
         let mut any = false;
         let count = self.count as usize;
@@ -243,5 +246,90 @@ impl Places {
             Ok(out)
         };
         Ok(if any { Some((list(kept)?, list(sent)?)) } else { None })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::view;
+
+    fn value(token: &[u8], logprob: f64) -> GufoApiLogprob {
+        GufoApiLogprob { token: view(token), logprob }
+    }
+
+    fn json(bytes: Vec<u8>) -> gufo_json::Value {
+        gufo_json::parse_value(&bytes, gufo_json::Limits::NONE).unwrap()
+    }
+
+    /// The tokens that `take` keeps for the text at `begin`.
+    fn taken(places: &mut Places, begin: usize, size: usize) -> Vec<String> {
+        let Some((kept, sent)) = places.take(&[Span { begin, size }]).unwrap() else {
+            return Vec::new();
+        };
+        let names = |list| -> Vec<String> {
+            let list: gufo_json::Value = json(list);
+            let name =
+                |entry: &gufo_json::Value| entry.get("token").unwrap().as_str().unwrap().to_owned();
+            list.as_array().unwrap().iter().map(name).collect()
+        };
+        let kept = names(kept);
+        assert_eq!(names(sent), kept);
+        kept
+    }
+
+    #[test]
+    fn a_character_of_two_tokens_loses_and_repeats_neither() {
+        let (first, second) = ([value(b"", -1.0)], [value("é".as_bytes(), -0.1)]);
+        let mut places = Places::new(0);
+        places.push(b"\xc3", Some(&first), false).unwrap();
+        places.push(b"\xa9", Some(&second), false).unwrap();
+        assert_eq!(taken(&mut places, 0, 2), ["", "é"]);
+        assert!(taken(&mut places, 0, 2).is_empty());
+    }
+
+    #[test]
+    fn a_malformed_token_stays_apart_from_the_next_one() {
+        let (first, second) = ([value(b"", -1.0)], [value(b"x", -1.0)]);
+        let mut places = Places::new(0);
+        places.push(b"\xe2", Some(&first), false).unwrap();
+        places.push(b"A", Some(&second), false).unwrap();
+        // The replacement has three bytes.
+        assert_eq!(taken(&mut places, 3, 1), ["x"]);
+        assert_eq!(taken(&mut places, 0, 3), [""]);
+        // A token without text belongs to none.
+        places.push(b"", Some(&second), false).unwrap();
+        places.push(b"", None, true).unwrap();
+        assert!(taken(&mut places, 3, 1).is_empty());
+
+        let mut cut = Places::new(0);
+        cut.push(b"\xe2", Some(&first), false).unwrap();
+        cut.push(b"", None, true).unwrap();
+        assert_eq!(taken(&mut cut, 0, 3), [""]);
+    }
+
+    #[test]
+    fn completions_keep_the_chosen_token_and_count_characters() {
+        let tokens = [
+            vec![value(b"", -1.0), value(b"A", -2.0)],
+            vec![value("é".as_bytes(), -0.1)],
+            vec![value(b"x", f64::NEG_INFINITY)],
+        ];
+        let made = completion(tokens.iter().map(Vec::as_slice), 7).unwrap();
+        let text = String::from_utf8(made).unwrap();
+        assert!(text.contains(r#""text_offset":[7,7,8]"#), "{text}");
+        assert!(text.contains(r#"{"x":-9999}"#), "{text}");
+        assert_eq!(characters("aé🙂".as_bytes()), 3);
+    }
+
+    #[test]
+    fn chat_lists_as_many_alternatives_as_asked() {
+        let values = [value("é".as_bytes(), -0.1), value(b"A", -2.0)];
+        for (count, listed) in [(0, 0), (1, 1), (2, 2)] {
+            let made = json(chat(&values, count).unwrap());
+            let entry = &made.get("content").unwrap().as_array().unwrap()[0];
+            assert_eq!(entry.get("top_logprobs").unwrap().as_array().unwrap().len(), listed);
+            assert_eq!(entry.get("bytes").unwrap().as_array().unwrap().len(), 2);
+        }
     }
 }

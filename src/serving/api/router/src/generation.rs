@@ -1,8 +1,8 @@
 //! One started request of the text model as safe calls.
 
 use crate::ffi::{
-    GufoApiCancel, GufoApiGenerated, GufoApiGeneration, GufoApiGenerationEvents, GufoApiLogprob,
-    GufoApiStarted, GufoApiTextRunner, GufoApiTokenLogprobs, GufoApiToolNamespace,
+    GufoApiCancel, GufoApiGenerated, GufoApiGenerationEvents, GufoApiLogprob, GufoApiStarted,
+    GufoApiTextRunner, GufoApiTokenLogprobs, GufoApiToolNamespace,
 };
 use crate::host::{Raised, bytes, view};
 use crate::json::Json;

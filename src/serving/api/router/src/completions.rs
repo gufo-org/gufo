@@ -254,7 +254,7 @@ pub fn completions<'a>(host: &'a Host, call: &'a Call<'a>) -> Result<Answered<'a
     let Some(model) = host.text() else { return Ok(missing()) };
     let request = match read_completion(model, Api::OpenAi, call.body) {
         Ok(request) => request,
-        Err(refusal) => return refusal,
+        Err(refusal) => return *refusal,
     };
     let generation = match Generation::start_completion(model, caller(call), &request, call.cancel)
     {

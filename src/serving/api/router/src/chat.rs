@@ -446,7 +446,9 @@ fn words(stop: &Stop) -> Option<&[u8]> {
 pub fn unsent(stop: Stop) -> Broken {
     match stop {
         Stop::TooLong(message) | Stop::Invalid(message) => Broken::Raised(Raised(message)),
-        stop => stopped(stop).map_or_else(Broken::Raised, Broken::Instead),
+        stop => {
+            stopped(stop).map_or_else(Broken::Raised, |answer| Broken::Instead(Box::new(answer)))
+        }
     }
 }
 
