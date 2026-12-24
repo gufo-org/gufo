@@ -2287,6 +2287,26 @@ void TestParsedCallsWhole() {
   fake::reset();
 }
 
+// Calls the package's reader returns at the end (Mistral, GLM, Qwen) keep the
+// digits of their numbers in Gufo's markup.
+void TestParsedCallDigits() {
+  std::cerr << "parsed calls: numbers keep their digits\n";
+  const std::string calls =
+      R"([{"function":{"name":"f","arguments":"{\"a\":1.50,)"
+      R"(\"b\":[1234567890123456789012345,{\"c\":-0}],\"d\":1E5}"}}])";
+  const auto json = ToolMarkup(calls);
+  CHECK(json.find(R"("arguments":{"a":1.50,)"
+                  R"("b":[1234567890123456789012345,{"c":-0}],"d":1E5})") !=
+            std::string::npos,
+        json);
+  const auto qwen = ToolMarkup(calls, true);
+  CHECK(qwen.find("<parameter=a>\n1.50\n</parameter>") != std::string::npos &&
+            qwen.find("<parameter=b>\n[1234567890123456789012345,{\"c\":-0}]\n"
+                      "</parameter>") != std::string::npos &&
+            qwen.find("<parameter=d>\n1E5\n</parameter>") != std::string::npos,
+        qwen);
+}
+
 void TestSamplingDefaults() {
   std::cerr << "sampling: the package's defaults\n";
   // What a request resolves to, as the server does it: the published
@@ -2782,6 +2802,7 @@ int main() {
   TestLazyGrammarStaysOnDevice();
   TestRawCalls();
   TestParsedCallsWhole();
+  TestParsedCallDigits();
   TestDialectGating();
   TestBatchMix();
   TestExecutionPlan();
