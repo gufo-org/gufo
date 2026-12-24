@@ -5,6 +5,10 @@ Report wall time per complete image plus prompt, denoising and VAE time.
 Warm runs exclude model loading. HTTP timings use no profiler or correctness
 observer; GPU times come from a separate request-only profile.
 
+Gorgon Halo (`gfx1151`, Radeon 8065S) results are in
+[their own section](#gorgon-halo-gfx1151-radeon-8065s). The Strix Halo Linux
+tables predate the speedup of #2393.
+
 Cold-file-cache control, 2026-09-21: metadata readiness **0.27 s**;
 first 256×256/two-step generation **8.83 s**, subsequent identical request
 **0.42 s**. First-request time includes loading active components.
@@ -159,6 +163,98 @@ keeps the text encoder: its peak rises from 38.6 to 42.4 GiB, and 42.4 instead o
 28.5 GiB stay allocated for the next request. With ten references the encoder
 still leaves, and Windows keeps 17.3 GiB of free commit at the lowest point
 instead of 16.0 GiB.
+
+## Gorgon Halo (`gfx1151`, Radeon 8065S)
+
+Ryzen AI Max+ PRO 495, about 187 GiB of unified memory, Linux, `performance`
+power profile, 2026-12-24, the Nix build of main `722812fb`, HTTP, C1, seed 42.
+The GPU edge stayed at or below 85 °C. Do not read a ratio against the Strix
+Halo tables as the effect of a code change: both hardware and build differ.
+
+The generation rows at 512×512, 1024×1024, 1344×1344, 1664×928 and 928×1664,
+memory and loading come from
+`nix develop -c tools/bench/bench-model.py qwen-image-2.1`: one warm-up, then
+one timed request per size for the base model and the median of three for
+Turbo. These requests repeat one prompt, so they reuse the previous request's
+conditioning; that is why their prompt time is near zero. With another prompt
+in between, a 1024×1024 Turbo image takes 13.91 s instead of 13.69 s.
+
+The edit, 1920×1088 and two-step rows are medians of three requests after one
+warm-up, each preceded by a request with another prompt, so they reuse no
+conditioning. The edits use the [original](artifacts/turbo-editing-input.png)
+and, for the second one, the [mask](artifacts/turbo-editing-mask.png) as
+another reference image.
+
+### Qwen-Image-2.1
+
+<!-- bench:single-request-base@gorgon-halo -->
+| Task | Width (px) | Height (px) | Steps | Prompt (s) | Denoising (s) | VAE (s) | Total (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Generation | 512 | 512 | 40 | 0.007 | 14.809 | 0.152 | 15.00 |
+| Generation | 1,024 | 1,024 | 40 | 0.011 | 65.559 | 0.530 | 66.18 |
+| Generation | 1,344 | 1,344 | 40 | 0.016 | 125.825 | 1.028 | 126.97 |
+| Generation | 1,664 | 928 | 40 | 0.016 | 104.217 | 0.841 | 105.17 |
+| Generation | 928 | 1,664 | 40 | 0.015 | 104.337 | 0.850 | 105.30 |
+| Edit, one reference | 1,024 | 1,024 | 40 | 0.782 | 77.118 | 0.532 | 78.50 |
+<!-- /bench -->
+
+### Qwen-Image-2.1-Turbo
+
+<!-- bench:single-request-turbo@gorgon-halo -->
+| Task | Width (px) | Height (px) | Steps | Prompt (s) | Denoising (s) | VAE (s) | Total (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Generation | 512 | 512 | 8 | 0.008 | 2.918 | 0.151 | 3.11 |
+| Generation | 1,024 | 1,024 | 8 | 0.011 | 13.077 | 0.529 | 13.69 |
+| Generation | 1,344 | 1,344 | 8 | 0.017 | 25.094 | 1.026 | 26.24 |
+| Generation | 1,664 | 928 | 8 | 0.016 | 20.778 | 0.840 | 21.73 |
+| Generation | 928 | 1,664 | 8 | 0.015 | 20.796 | 0.851 | 21.75 |
+| Edit, one reference | 1,024 | 1,024 | 8 | 0.824 | 16.701 | 0.531 | 18.13 |
+| Edit, original plus mask | 1,024 | 1,024 | 8 | 1.577 | 20.779 | 0.531 | 22.99 |
+| Generation | 1,920 | 1,088 | 8 | 0.083 | 30.322 | 1.108 | 31.63 |
+<!-- /bench -->
+
+### Two-step control
+
+<!-- bench:two-step-control@gorgon-halo -->
+| Task | Width (px) | Height (px) | Steps | Prompt (s) | Denoising (s) | VAE (s) | Total (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Generation | 1,024 | 1,024 | 2 | 0.080 | 3.265 | 0.532 | 3.94 |
+<!-- /bench -->
+
+### Loading time
+
+<!-- bench:loading@gorgon-halo -->
+| Variant | Ready (s) |
+| --- | ---: |
+| Qwen-Image-2.1 | 0.26 |
+| Qwen-Image-2.1-Turbo | 0.25 |
+<!-- /bench -->
+
+### Memory by output size
+
+Measured as in the Strix Halo table above. Base model:
+
+<!-- bench:memory-base@gorgon-halo -->
+| Width (px) | Height (px) | Peak memory (GiB) |
+| ---: | ---: | ---: |
+| 512 | 512 | 30.75 |
+| 928 | 1,664 | 34.91 |
+| 1,024 | 1,024 | 33.29 |
+| 1,344 | 1,344 | 35.75 |
+| 1,664 | 928 | 34.91 |
+<!-- /bench -->
+
+Turbo:
+
+<!-- bench:memory-turbo@gorgon-halo -->
+| Width (px) | Height (px) | Peak memory (GiB) |
+| ---: | ---: | ---: |
+| 512 | 512 | 30.46 |
+| 928 | 1,664 | 34.62 |
+| 1,024 | 1,024 | 33.01 |
+| 1,344 | 1,344 | 35.46 |
+| 1,664 | 928 | 34.62 |
+<!-- /bench -->
 
 ## LoRA adapters
 
