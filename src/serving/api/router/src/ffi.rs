@@ -4,6 +4,7 @@ use crate::app::{Api, Call, answer_call};
 use crate::host::{Host, Raised, bytes, view};
 use crate::reply::Ended;
 use gufo_audio::GufoAudioService;
+use gufo_audio::clip::GufoTranscriptionRunner;
 use gufo_audio::speech::GufoSpeechRunner;
 use gufo_decision::GufoDecisionService;
 use gufo_embed::GufoEmbedService;
@@ -602,6 +603,14 @@ pub struct GufoApiMediaRunner {
     >,
 }
 
+/// Transcription, without a service unless the server hears.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GufoApiTranscriptionRunner {
+    pub service: *const GufoAudioService,
+    pub runner: GufoTranscriptionRunner,
+}
+
 /// Speech, without a service unless the server speaks.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -665,6 +674,7 @@ pub struct GufoApiHost {
     pub images: GufoApiImageRunner,
     pub media: GufoApiMediaRunner,
     pub speech: GufoApiSpeechRunner,
+    pub transcription: GufoApiTranscriptionRunner,
     pub log_enabled: Option<unsafe extern "C" fn(context: *mut c_void, level: u32) -> c_int>,
     pub log: Option<
         unsafe extern "C" fn(

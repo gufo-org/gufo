@@ -770,7 +770,6 @@ add_library(gufo_http STATIC
   src/serving/audio/cpp/audio_buffer.cpp
   src/serving/vision/image_service/cpp/image_service.cpp
   src/serving/vision/image_service/cpp/image_service_abi.cpp
-  src/serving/api/audio_asr_api.cpp
   src/serving/audio/cpp/audio_service.cpp
   src/serving/audio/cpp/asr_service.cpp
   src/serving/api/image_runner_host.cpp
@@ -785,6 +784,7 @@ add_library(gufo_http STATIC
   src/serving/media/media_service/cpp/media_video.cpp
   src/serving/media/media_service/cpp/media_work.cpp
   src/serving/audio/cpp/speech_runner.cpp
+  src/serving/audio/cpp/transcription_runner.cpp
   src/serving/audio/cpp/tts_service.cpp
   src/serving/api/video_api.cpp
   src/serving/vision/video_jobs/cpp/video_jobs.cpp

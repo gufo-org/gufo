@@ -204,6 +204,7 @@ struct AsrService::Impl {
     model_id = service.Text(GUFO_AUDIO_TEXT_MODEL_ID);
     if (!native)
       return;
+    backend_name = native->BackendName();
     if (!live && native->SupportsLiveTranscription())
       live = [this](const ext::LiveTranscriptionOptions& options,
                     std::string* error) {
@@ -221,6 +222,7 @@ struct AsrService::Impl {
   std::unique_ptr<ext::AsrRunner> native;
   AudioServiceHandle service;
   std::string model_id;
+  std::string backend_name{"native-hip"};
   std::vector<std::string> aliases;
 };
 
@@ -255,8 +257,8 @@ const std::vector<std::string>& AsrService::model_aliases() const {
   return impl_->aliases;
 }
 
-std::string AsrService::backend_name() const {
-  return impl_->native ? impl_->native->BackendName() : "native-hip";
+std::string_view AsrService::backend_name() const noexcept {
+  return impl_->backend_name;
 }
 
 std::size_t AsrService::default_new_tokens() const {
@@ -283,24 +285,34 @@ const GufoAudioService* AsrService::rust_service() const noexcept {
   return impl_->service.get();
 }
 
+void FillReport(const ext::TranscriptionResult& result,
+                GufoAudioReport* report) {
+  report->has_result = true;
+  report->invalid = result.invalid_audio || result.invalid_request;
+  report->queue_ms = result.timings.queue_ms;
+  report->total_ms = result.timings.total_ms;
+  report->audio_samples = result.audio_samples;
+  report->sample_rate = result.sample_rate;
+}
+
+bool AsrService::Hear(const ext::TranscriptionRequest& request,
+                      const ext::CancellationCheck& cancelled,
+                      ext::TranscriptionResult* result,
+                      std::string* error) const {
+  return impl_->native
+             ? impl_->native->Transcribe(request, cancelled, result, error)
+             : impl_->runner(request, cancelled, result, error);
+}
+
 bool AsrService::Transcribe(const ext::TranscriptionRequest& request,
                             const ext::CancellationCheck& is_cancelled,
                             ext::TranscriptionResult* result,
                             std::string* error) {
   const LentCheck lent(is_cancelled);
   const auto run = [&](GufoAudioReport* report) {
-    report->ok =
-        impl_->native
-            ? impl_->native->Transcribe(request, lent.get(), result, error)
-            : impl_->runner(request, lent.get(), result, error);
-    if (result == nullptr)
-      return;
-    report->has_result = true;
-    report->invalid = result->invalid_audio || result->invalid_request;
-    report->queue_ms = result->timings.queue_ms;
-    report->total_ms = result->timings.total_ms;
-    report->audio_samples = result->audio_samples;
-    report->sample_rate = result->sample_rate;
+    report->ok = Hear(request, lent.get(), result, error);
+    if (result != nullptr)
+      FillReport(*result, report);
   };
   const auto outcome = impl_->service.Run(is_cancelled, run, error);
   if (outcome == GUFO_AUDIO_REFUSED && result != nullptr)

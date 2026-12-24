@@ -28,6 +28,7 @@ mod sdapi;
 mod service;
 mod speech;
 mod stod;
+mod transcription;
 mod wire;
 
 pub use ffi::*;
@@ -38,3 +39,5 @@ mod media_tests;
 mod speech_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod transcription_tests;

@@ -39,7 +39,6 @@
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/logging/trace.hpp"
 #include "src/runtime/model/prompt_too_long.hpp"
-#include "src/serving/api/audio_asr_api.hpp"
 #include "src/serving/api/cache_events_api.hpp"
 #include "src/serving/api/media_model.hpp"
 #include "src/serving/api/model_service_host.hpp"
@@ -50,6 +49,7 @@
 #include "src/serving/audio/cpp/asr_service.hpp"
 #include "src/serving/audio/cpp/audio_websocket.hpp"
 #include "src/serving/audio/cpp/speech_runner.hpp"
+#include "src/serving/audio/cpp/transcription_runner.hpp"
 #include "src/serving/audio/cpp/tts_service.hpp"
 #include "src/serving/decision/cpp/decision_service.hpp"
 #include "src/serving/embed/cpp/embedding_service.hpp"
@@ -1462,14 +1462,11 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
     return Err(503, "Service Unavailable",
                "Qwen3-TTS audio service is not configured", "server_error",
                "tts_service_unavailable");
-  if (IsAudioAsrApiPath(req.path)) {
-    if (asr_ == nullptr || !asr_->ready()) {
-      return Err(503, "Service Unavailable",
-                 "Qwen3-ASR service is not configured", "server_error",
-                 "asr_service_unavailable");
-    }
-    return HandleAudioAsrApiRequest(req, *asr_);
-  }
+  // And this one with a transcription service.
+  if (req.path == "/v1/audio/transcriptions")
+    return Err(503, "Service Unavailable",
+               "Qwen3-ASR service is not configured", "server_error",
+               "asr_service_unavailable");
   for (const auto& entry : routes_) {
     if (entry.first.first == req.method && entry.first.second == req.path) {
       if (req.method == "POST" && device_lost())
@@ -1568,6 +1565,9 @@ GufoApiHost HttpServer::ApiHost(GufoHttpHandlerFn handle) const {
     host.images = ImageHost(*images_);
   if (media_ != nullptr)
     host.media = MediaHost(*media_);
+  if (asr_ != nullptr && asr_->ready())
+    host.transcription = {.service = asr_->rust_service(),
+                          .runner = TranscriptionRunner(*asr_)};
   if (tts_ != nullptr && tts_->ready())
     host.speech = {.service = tts_->rust_service(),
                    .runner = SpeechRunner(*tts_)};

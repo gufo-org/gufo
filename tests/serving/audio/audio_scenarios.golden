@@ -1005,6 +1005,42 @@ too high a rate:
   | runner unloaded
   queues=declared
   exit=1 usage=0
+a provider's own values:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=asr artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=1024 projector=
+  | [INFO] [loader] event=load_completed kind=asr elapsed_ms=N monotonic_us=N model=own-id sessions=1 context_tokens=1024 rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  serves
+  ready=1 error='' id='own-id' backend=fake-backend tokens=77/99 seconds=1 rate=8000 live=0 voice=0 aliases= serves=011000000
+json: 200 OK {X-Gufo-Schema: gufo.audio-asr-api.v1} {X-Gufo-ASR-Backend: fake-backend} {Server-Timing: decode_audio;dur=N, features;dur=N, audio_encoder;dur=N, text_decoder;dur=N}
+  body: {"text":"pcm=0 wav=3244 context= language=none tokens=77"}
+  log: model=own-id chunks=2 audio_tokens=7 generated_tokens=3 audio_ms=2000 feature_ms=0.000000 encoder_ms=0.000000 decoder_ms=0.000000
+verbose: 200 OK {X-Gufo-Schema: gufo.audio-asr-api.v1} {X-Gufo-ASR-Backend: fake-backend} {Server-Timing: decode_audio;dur=N, features;dur=N, audio_encoder;dur=N, text_decoder;dur=N}
+  body: {"text":"pcm=0 wav=3244 context= language=none tokens=77","task":"transcribe","language":"english","duration":2,"segments":[]}
+  log: model=own-id chunks=2 audio_tokens=7 generated_tokens=3 audio_ms=2000 feature_ms=0.000000 encoder_ms=0.000000 decoder_ms=0.000000
+stream: 200 OK {Content-Type: text/event-stream} {Cache-Control: no-cache} {X-Accel-Buffering: no} {X-Gufo-Schema: gufo.audio-asr-api.v1} {X-Gufo-ASR-Backend: fake-backend}
+  body: event: transcript.text.delta\ndata: {"type":"transcript.text.delta","delta":"pcm=0 wav=3244 context="}\n\nevent: transcript.text.delta\ndata: {"type":"transcript.text.delta","delta":" language=none tokens=77"}\n\nevent: transcript.text.done\ndata: {"type":"transcript.text.done","text":"pcm=0 wav=3244 context= language=none tokens=77","duration":2,"segments":[]}\n\n
+  log:  stream: model=own-id chunks=2 generated_tokens=3 code='' sent=0
+as many tokens: 200 OK {X-Gufo-Schema: gufo.audio-asr-api.v1} {X-Gufo-ASR-Backend: fake-backend} {Server-Timing: decode_audio;dur=N, features;dur=N, audio_encoder;dur=N, text_decoder;dur=N}
+  body: {"text":"pcm=0 wav=3244 context= language=none tokens=99"}
+  log: model=own-id chunks=2 audio_tokens=7 generated_tokens=3 audio_ms=2000 feature_ms=0.000000 encoder_ms=0.000000 decoder_ms=0.000000
+too many tokens: 400 Bad Request
+  body: {"error":{"message":"max_tokens must be between 1 and 99","type":"invalid_request_error","code":"invalid_max_tokens"}}
+  log: 
+its model: 200 OK {X-Gufo-Schema: gufo.audio-asr-api.v1} {X-Gufo-ASR-Backend: fake-backend} {Server-Timing: decode_audio;dur=N, features;dur=N, audio_encoder;dur=N, text_decoder;dur=N}
+  body: {"text":"pcm=0 wav=3244 context= language=none tokens=77"}
+  log: model=own-id chunks=2 audio_tokens=7 generated_tokens=3 audio_ms=2000 feature_ms=0.000000 encoder_ms=0.000000 decoder_ms=0.000000
+another model: 400 Bad Request
+  body: {"error":{"message":"unsupported transcription model","type":"invalid_request_error","code":"invalid_model"}}
+  log: 
+too long: 400 Bad Request
+  body: {"error":{"message":"audio must be at most 1 seconds","type":"invalid_request_error","code":"invalid_audio_input"}}
+  log: 
 sessions:
   | probe fake
   | [INFO] [gpu] event=queue_budget ...

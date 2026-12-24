@@ -3,12 +3,14 @@
 use crate::decision::Decider;
 use crate::ffi::{
     GufoApiHost, GufoApiJobs, GufoApiModel, GufoApiProps, GufoApiRequestLog, GufoApiSlot,
+    GufoApiTranscriptionRunner,
 };
 use crate::media_runner::Media;
 use crate::memory::copy;
 use crate::painter::Painter;
 use crate::reply::Answer;
 use crate::service::Model;
+use gufo_audio::clip::Transcriber;
 use gufo_audio::speech::Speaker;
 use gufo_embedding_request::GufoEmbeddingOptions;
 use gufo_ffi::guard;
@@ -255,6 +257,12 @@ impl Host {
     pub fn media(&self) -> Option<Media<'_>> {
         // SAFETY: as above.
         unsafe { Media::new(&self.table.media) }
+    }
+
+    pub fn transcriber(&self) -> Option<Transcriber<'_>> {
+        let GufoApiTranscriptionRunner { service, runner } = &self.table.transcription;
+        // SAFETY: as above.
+        unsafe { Transcriber::new(service.as_ref()?, runner) }
     }
 
     pub fn speech(&self) -> Option<Speaker<'_>> {

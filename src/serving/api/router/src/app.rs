@@ -7,7 +7,8 @@ use crate::ffi::{
 use crate::host::{Host, Raised, view};
 use crate::reply::{Answer, Answered, Ended};
 use crate::{
-    decision, embeddings, health, images, llama, media, models, rerank, sdapi, speech, wire,
+    decision, embeddings, health, images, llama, media, models, rerank, sdapi, speech,
+    transcription, wire,
 };
 use axum::Router;
 use axum::body::Body;
@@ -145,6 +146,10 @@ fn routes(host: &Host) -> Vec<Entry> {
             "/v1/3d/generations/{*job}",
         ];
         routes.push((paths, Methods::Any, media::media));
+    }
+    if host.transcriber().is_some() {
+        let paths = &["/v1/audio/transcriptions"];
+        routes.push((paths, Methods::Any, transcription::transcriptions));
     }
     if host.speech().is_some() {
         routes.push((&["/v1/audio/speech", "/v1/audio/voices"], Methods::Any, speech::speech));

@@ -15,7 +15,9 @@
 #include "src/runtime/logging/logging.hpp"
 #include "src/serving/api/api_routes.hpp"
 #include "src/serving/api/model_service_host.hpp"
+#include "src/serving/audio/cpp/asr_service.hpp"
 #include "src/serving/audio/cpp/speech_runner.hpp"
+#include "src/serving/audio/cpp/transcription_runner.hpp"
 #include "src/serving/audio/cpp/tts_service.hpp"
 #include "src/serving/embed/cpp/embedding_service.hpp"
 #include "src/serving/embed/cpp/rerank_service.hpp"
@@ -188,6 +190,14 @@ inline server::HttpResponse HandleRerankApiRequest(
 }
 
 /// Speech and its voices.
+inline server::HttpResponse HandleAudioAsrApiRequest(
+    const server::HttpRequest& request, server::AsrService& service) {
+  GufoApiHost host{};
+  host.transcription = {.service = service.rust_service(),
+                        .runner = server::TranscriptionRunner(service)};
+  return RouteAnswer(host, request);
+}
+
 inline server::HttpResponse HandleAudioTtsApiRequest(
     const server::HttpRequest& request, server::TtsService& service) {
   GufoApiHost host{};

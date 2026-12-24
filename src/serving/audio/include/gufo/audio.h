@@ -346,6 +346,68 @@ typedef enum GufoAudioInput {
   GUFO_AUDIO_INPUT_CANCELLED = 3,
 } GufoAudioInput;
 
+/* What to transcribe, beside the audio. An empty language: the model detects
+ * it. */
+typedef struct GufoTranscriptionOptions {
+  GufoServeBytes prompt;
+  GufoServeBytes language;
+  size_t maximum_new_tokens;
+} GufoTranscriptionOptions;
+
+/* What a running call asks and reports. Any thread may call these. */
+typedef struct GufoTranscriptionEvents {
+  void* call;
+  bool (*cancelled)(void* call);
+  /* Takes all text so far. 0 stops the runner; a negative value says that the
+   * text does not extend the last one, which the runner throws. NULL when only
+   * the whole text is wanted. */
+  int32_t (*on_text)(void* call, GufoServeBytes text);
+} GufoTranscriptionEvents;
+
+/* The result of a request, valid until it runs again or is freed. */
+typedef struct GufoTranscript {
+  GufoServeBytes text;
+  GufoServeBytes language;
+  /* Why a run failed, when the client's audio or its options are at fault. */
+  bool invalid_audio;
+  bool invalid_request;
+  size_t chunks;
+  size_t audio_tokens;
+  size_t generated_tokens;
+  size_t audio_samples;
+  uint32_t sample_rate;
+  double decode_audio_ms;
+  double feature_extraction_ms;
+  double audio_encoder_ms;
+  double text_decoder_ms;
+} GufoTranscript;
+
+/* The speech recognition model behind the audio API. The callbacks may come
+ * from any thread and are noexcept; one thread at a time has a request. */
+typedef struct GufoTranscriptionRunner {
+  void* context;
+  GufoServeBytes backend;
+  size_t default_new_tokens;
+  size_t maximum_new_tokens;
+  /* NULL without memory. */
+  void* (*request_new)(void);
+  void (*request_free)(void* request);
+  /* Decodes an audio file; fails with the reason it is invalid. */
+  GufoAudioCall (*audio)(void* context, void* request, GufoServeBytes file,
+                         const GufoTranscriptionEvents* events,
+                         const GufoAudioSink* sink);
+  /* Transcribes the audio. */
+  GufoAudioCall (*run)(void* context, void* request,
+                       const GufoTranscriptionOptions* options,
+                       const GufoTranscriptionEvents* events,
+                       GufoAudioReport* report, const GufoAudioSink* sink);
+  void (*transcript)(void* request, GufoTranscript* transcript);
+  /* The times and further facts of the transcript as a JSON object; fails with
+   * the reason they are invalid. */
+  GufoAudioCall (*timestamps)(void* request, bool segments, bool words,
+                              const GufoAudioSink* sink);
+} GufoTranscriptionRunner;
+
 /* Audio of one run, valid during on_result. */
 typedef struct GufoSpeechAudio {
   const float* samples;

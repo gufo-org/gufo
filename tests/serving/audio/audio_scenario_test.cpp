@@ -31,7 +31,6 @@
 #include "src/platform/os/env.hpp"
 #include "src/platform/os/os_info.hpp"
 #include "src/runtime/diagnostics/gpu_queues.hpp"
-#include "src/serving/api/audio_asr_api.hpp"
 #include "src/serving/audio/cpp/asr_service.hpp"
 #include "src/serving/audio/cpp/audio_buffer.hpp"
 #include "src/serving/audio/cpp/speech_runner.hpp"
@@ -771,7 +770,7 @@ void AsrRoutes() {
     fields.emplace_back("file", Wav(1600));
     try {
       Answer(name,
-             server::HandleAudioAsrApiRequest(
+             gufo::test::HandleAudioAsrApiRequest(
                  Upload(fields, std::move(cancelled)), service),
              writes);
     } catch (const std::exception& thrown) {
@@ -1488,6 +1487,32 @@ void AsrLaunches(const fs::path& base) {
   with("the lowest rate", [](auto& p) { p.input_rate = 8000; });
   with("the highest rate", [](auto& p) { p.input_rate = 192000; });
   with("too high a rate", [](auto& p) { p.input_rate = 192001; });
+  // The routes tell the client what the provider says of itself.
+  provider.id = "own-id";
+  provider.input_rate = 8000;
+  provider.default_tokens = 77;
+  provider.maximum_tokens = 99;
+  provider.seconds = 1;
+  Serve("a provider's own values", config, base, {},
+        [](server::ServeServices& services) {
+          const auto post = [&](std::string_view name, Fields fields,
+                                std::size_t samples = 1600) {
+            fields.emplace_back("file", Wav(samples));
+            Answer(name,
+                   gufo::test::HandleAudioAsrApiRequest(Upload(fields, {}),
+                                                        *services.asr),
+                   1000);
+          };
+          post("json", {});
+          post("verbose", {{"response_format", "verbose_json"}});
+          post("stream", {{"stream", "true"}});
+          post("as many tokens", {{"max_tokens", "99"}});
+          post("too many tokens", {{"max_tokens", "100"}});
+          post("its model", {{"model", "own-id"}});
+          post("another model", {{"model", "other"}});
+          post("too long", {}, 16000 * 2);
+        });
+  provider = {};
   provider.sessions = true;
   Serve("sessions", config, base, {}, [](server::ServeServices& services) {
     auto& service = *services.asr;

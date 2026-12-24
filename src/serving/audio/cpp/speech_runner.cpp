@@ -4,7 +4,6 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <exception>
 #include <new>
 #include <span>
 #include <string>
@@ -13,6 +12,7 @@
 
 #include "src/ext/tts.hpp"
 #include "src/serving/audio/cpp/audio_buffer.hpp"
+#include "src/serving/audio/cpp/runner_call.hpp"
 #include "src/serving/audio/cpp/tts_service.hpp"
 #include "src/serving/launch/serve_host/cpp/lent_check.hpp"
 #include "src/serving/launch/serve_host/cpp/serve_bytes.hpp"
@@ -36,24 +36,6 @@ struct SpeechRequest {
 
 SpeechRequest& Of(void* request) {
   return *static_cast<SpeechRequest*>(request);
-}
-
-/// Runs `call(&error)`, which returns false after it set `error`.
-template<class F>
-GufoAudioCall Sorted(const GufoAudioSink* sink, const F& call) noexcept {
-  const auto end = [sink](std::string_view text, GufoAudioCall result) {
-    sink->on_result(sink->call, ServeBytes(text));
-    return result;
-  };
-  try {
-    std::string error;
-    return call(&error) ? GUFO_AUDIO_CALL_OK
-                        : end(error, GUFO_AUDIO_CALL_FAILED);
-  } catch (const std::exception& e) {
-    return end(e.what(), GUFO_AUDIO_CALL_THREW);
-  } catch (...) {
-    return GUFO_AUDIO_CALL_RAISED;
-  }
 }
 
 ext::TtsAudioBuffer TtsAudio(AudioBuffer audio) {
@@ -196,7 +178,7 @@ GufoSpeechRunner SpeechRunner(const TtsService& service) {
   };
   runner.preset = [](void* context, void* request, GufoServeBytes name,
                      const GufoAudioSink* sink) noexcept {
-    return Sorted(sink, [&](std::string*) {
+    return RunnerCall(sink, [&](std::string*) {
       Of(request).preset =
           static_cast<const TtsService*>(context)->voice_preset(
               std::string(ServeText(name)));
@@ -205,7 +187,7 @@ GufoSpeechRunner SpeechRunner(const TtsService& service) {
   };
   runner.reference = [](void*, void* request, GufoServeBytes base64,
                         const GufoAudioSink* sink) noexcept {
-    return Sorted(sink, [&](std::string* error) {
+    return RunnerCall(sink, [&](std::string* error) {
       AudioBuffer audio;
       if (!DecodeBase64Wav(ServeText(base64), &audio, error))
         return false;
@@ -216,14 +198,14 @@ GufoSpeechRunner SpeechRunner(const TtsService& service) {
   runner.accept = [](void* request, const GufoSpeechStrings* strings,
                      const GufoSpeechOptions* options,
                      const GufoAudioSink* sink) noexcept {
-    return Sorted(sink, [&](std::string*) {
+    return RunnerCall(sink, [&](std::string*) {
       Accept(Of(request), *strings, *options);
       return true;
     });
   };
   runner.run = [](void* context, void* request, const GufoSpeechEvents* events,
                   GufoAudioReport* report, const GufoAudioSink* sink) noexcept {
-    return Sorted(sink, [&](std::string* error) {
+    return RunnerCall(sink, [&](std::string* error) {
       return Speak(*static_cast<const TtsService*>(context),
                    Of(request).synthesis, *events, report, error);
     });

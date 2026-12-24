@@ -492,6 +492,12 @@ typedef struct GufoApiMediaRunner {
                   GufoApiMediaRefuseFn refuse, void* out);
 } GufoApiMediaRunner;
 
+/* Transcription, without a service unless the server hears. */
+typedef struct GufoApiTranscriptionRunner {
+  const GufoAudioService* service;
+  GufoTranscriptionRunner runner;
+} GufoApiTranscriptionRunner;
+
 /* Speech, without a service unless the server speaks. */
 typedef struct GufoApiSpeechRunner {
   const GufoAudioService* service;
@@ -529,6 +535,7 @@ typedef struct GufoApiHost {
   GufoApiImageRunner images;
   GufoApiMediaRunner media;
   GufoApiSpeechRunner speech;
+  GufoApiTranscriptionRunner transcription;
   int (*log_enabled)(void* context, uint32_t level);
   void (*log)(void* context, uint32_t level, GufoHttpSliceView component,
               GufoHttpSliceView message);

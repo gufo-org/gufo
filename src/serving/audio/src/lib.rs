@@ -12,6 +12,7 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 mod callback;
+pub mod clip;
 mod core;
 mod ffi;
 mod gate;
@@ -30,7 +31,7 @@ pub mod voice_activity;
 mod voice_socket;
 mod voices;
 
-pub use callback::{GufoAudioCall, GufoAudioSink};
+pub use callback::{Failure, GufoAudioCall, GufoAudioSink};
 pub use ffi::{GufoAudioReport, GufoAudioService};
 pub use gate::{Gate, Refusal, Turn};
 pub use launch::{Launch, LaunchConfig, Started, launch};

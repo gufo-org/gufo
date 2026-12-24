@@ -7,10 +7,12 @@ use crate::ffi::{
     GufoApiFloats, GufoApiHost, GufoApiImage, GufoApiImageMetrics, GufoApiImageOptions,
     GufoApiImageRunner, GufoApiInputs, GufoApiJobs, GufoApiMediaRunner, GufoApiModelFn,
     GufoApiModelRunner, GufoApiPixels, GufoApiReport, GufoApiRequestLog, GufoApiSpeechRunner,
+    GufoApiTranscriptionRunner,
 };
 use crate::host::{Host, Raised, view};
 use crate::reply::{Answer, Answered};
 use bytes::Bytes;
+use gufo_audio::clip::GufoTranscriptionRunner;
 use gufo_audio::speech::GufoSpeechRunner;
 use gufo_embed::{Capability, GufoEmbedService, Prompts, Service};
 use gufo_embedding_request::GufoEmbeddingOptions;
@@ -190,6 +192,10 @@ pub fn table(context: *mut c_void) -> GufoApiHost {
         },
         media: NO_MEDIA,
         speech: NO_SPEECH,
+        transcription: GufoApiTranscriptionRunner {
+            service: std::ptr::null(),
+            runner: GufoTranscriptionRunner::NONE,
+        },
         images: GufoApiImageRunner {
             service: std::ptr::null(),
             context: std::ptr::null_mut(),
