@@ -3,7 +3,7 @@
   "checks": [
     {"paths": ["src/protocol/**"],
      "check": "Wire format: malformed, truncated and oversized input is rejected; parity tests against the reference shapes still pass."},
-    {"paths": ["src/protocol/*/include/**", "src/formats/*/include/**", "src/platform/*/include/**", "src/runtime/constraint/json_schema/include/**", "src/runtime/sampling/logit_sampler/include/**", "src/serving/text/generation_parse/include/**", "src/ext/extension_manager/include/**", "src/cli/dispatch/include/**"],
+    {"paths": ["src/protocol/*/include/**", "src/formats/*/include/**", "src/platform/*/include/**", "src/runtime/constraint/json_schema/include/**", "src/runtime/sampling/logit_sampler/include/**", "src/serving/text/generation_parse/include/**", "src/ext/extension_manager/include/**", "src/ext/video_parameters/include/**", "src/cli/dispatch/include/**"],
      "check": "C ABI header: `python3 tools/ci/check-rust-abi.py` passes and every C++ caller handles new status codes."},
     {"paths": ["src/formats/**"],
      "check": "Byte format: malformed and adversarial files fail cleanly; golden files and round trips still match."},

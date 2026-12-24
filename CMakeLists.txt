@@ -1645,6 +1645,7 @@ endfunction()
   add_subdirectory(tests/tooling/eval)
 
   add_subdirectory(tests/ext/extension_manager)
+  add_subdirectory(tests/ext/video_parameters)
 
   add_subdirectory(tests/families/qwen/bench)
 

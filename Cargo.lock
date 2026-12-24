@@ -641,6 +641,7 @@ dependencies = [
  "gufo-tp-pair",
  "gufo-tp-wire",
  "gufo-video-jobs",
+ "gufo-video-parameters",
  "gufo-video-request",
  "gufo-websocket",
 ]
@@ -719,6 +720,13 @@ dependencies = [
  "gufo-ffi",
  "gufo-json",
  "gufo-serve-host",
+]
+
+[[package]]
+name = "gufo-video-parameters"
+version = "0.0.0"
+dependencies = [
+ "gufo-ffi",
 ]
 
 [[package]]
