@@ -210,6 +210,7 @@ Windows) when the first package opens, so Gufo runs without it otherwise.
   - `tests/package_test.cpp`: install, presets, files.
   - `tests/runner_logits_test.cpp`: the logits path, against a fake embed
     library.
+  - `tests/tool_scan_tests.hpp`: the tool-call scanners, in the same binary.
 - **Measured on hardware.**
   - [BENCHMARKS.md](BENCHMARKS.md): throughput.
   - [QUALITY.md](QUALITY.md): per-package conformance.
