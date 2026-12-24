@@ -642,3 +642,10 @@ Exact options not taken:
   49.8 KB of LDS leaves four waves per SIMD). With exactly 128 slots per
   expert the same work takes 54.6 ms: random routing loses ~9% to second
   tiles that decode every weight again for one or two 16-slot products.
+- Starting a decode prediction's router after the resident experts are
+  launched instead of beside them (December 24, 2026): the router pass ran
+  alone, 0.29-0.32 → 0.07-0.08 ms, but the next layer's attention mix waits
+  behind it, and more predicted bytes landed unused. Twelve 256-token chat
+  prompts, identical text, alternated: `UD-Q4_K_XL` one drive 11.81 → 11.70
+  tok/s, 1214 `UD-IQ2_XXS` default cache 32.73 → 32.22. Beside the resident
+  experts the router's time is hidden by them, not on the critical path.
