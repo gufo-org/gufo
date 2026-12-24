@@ -672,7 +672,8 @@ typedef struct GufoApiHost {
                         GufoHttpSliceView method, GufoHttpSliceView path,
                         GufoHttpSliceView body);
   void (*trace_response)(void* context, GufoHttpSliceView id, int status,
-                         GufoHttpSliceView outcome, GufoHttpSliceView body);
+                         GufoHttpSliceView outcome, bool stream,
+                         GufoHttpSliceView body);
   int (*log_enabled)(void* context, uint32_t level);
   void (*log)(void* context, uint32_t level, GufoHttpSliceView component,
               GufoHttpSliceView message);

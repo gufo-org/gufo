@@ -2,7 +2,7 @@
 
 use crate::app::{Api, Call, answer_call};
 use crate::host::{Host, Raised, bytes, view};
-use crate::reply::Ended;
+use crate::reply::{Broken, Ended};
 use gufo_audio::GufoAudioService;
 use gufo_audio::clip::GufoTranscriptionRunner;
 use gufo_audio::speech::GufoSpeechRunner;
@@ -868,6 +868,7 @@ pub struct GufoApiHost {
             id: GufoHttpSliceView,
             status: c_int,
             outcome: GufoHttpSliceView,
+            stream: bool,
             body: GufoHttpSliceView,
         ),
     >,
@@ -1009,7 +1010,7 @@ pub unsafe extern "C" fn gufo_api_answer(
                     return -1;
                 }
                 let stream = reply.stream.take();
-                let streams = stream.is_some();
+                let mut streams = stream.is_some();
                 let mut ended = Ended::default();
                 if let (Some(stream), Some(write)) = (stream, write) {
                     let writer = Writer(out);
@@ -1019,12 +1020,18 @@ pub unsafe extern "C" fn gufo_api_answer(
                         write(writer.out(), view(piece))
                     }) {
                         Ok(end) => ended = end,
-                        Err(Raised(message)) => {
+                        Err(Broken::Instead(answer)) => {
+                            reply = answer;
+                            streams = false;
+                        }
+                        Err(Broken::Raised(Raised(message))) => {
                             error(out, message.as_ptr(), message.len());
                             return -1;
                         }
                     }
-                    reply.details = std::mem::take(&mut ended.details);
+                    if streams {
+                        reply.details = std::mem::take(&mut ended.details);
+                    }
                 }
                 let headers: Vec<_> = reply
                     .headers

@@ -97,7 +97,7 @@ fn streamed<'a>(speaker: Speaker<'a>, speech: Speech<'a>, call: &'a Call<'a>) ->
             ("Cache-Control", b"no-cache".to_vec()),
             ("X-Gufo-TTS-Backend", speaker.backend().to_vec()),
         ],
-        stream: Some(Stream { events, run: Box::new(run) }),
+        stream: Some(Stream { events, defer: false, run: Box::new(run) }),
         ..Answer::ok(Vec::new())
     }
 }

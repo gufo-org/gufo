@@ -1369,10 +1369,10 @@ GufoApiHost HttpServer::ApiHost(GufoHttpHandlerFn handle) const {
     }
   };
   host.trace_response = [](void*, GufoHttpSliceView id, int status,
-                           GufoHttpSliceView outcome,
+                           GufoHttpSliceView outcome, bool stream,
                            GufoHttpSliceView body) noexcept {
     try {
-      TraceResponse(Text(id), status, Text(outcome), false, Text(body));
+      TraceResponse(Text(id), status, Text(outcome), stream, Text(body));
     } catch (...) {
     }
   };

@@ -5,7 +5,7 @@ use crate::ffi::{
     GUFO_API_LOG_DEBUG, GUFO_API_LOG_ERROR, GUFO_API_LOG_INFO, GufoApiCancel, GufoApiRequestLog,
 };
 use crate::host::{Host, Raised, view};
-use crate::reply::{Answer, Answered, Ended};
+use crate::reply::{Answer, Answered, Broken, Ended, Stream};
 use crate::{
     decision, embeddings, health, images, llama, media, models, rerank, sdapi, speech, text,
     transcription, wire,
@@ -17,8 +17,9 @@ use axum::response::Response;
 use axum::routing::{MethodRouter, any};
 use bytes::Bytes;
 use gufo_http_server::{
-    Application, Exchange, GufoHttpResponder, HandlerRequest, Reply, ReplyFuture, ResponseBody,
-    gufo_http_cancel_is_cancelled, gufo_http_cancel_release, gufo_http_cancel_retain,
+    Application, Exchange, GufoHttpResponder, HandlerRequest, HeartbeatCallback, Reply,
+    ReplyFuture, ResponseBody, gufo_http_cancel_is_cancelled, gufo_http_cancel_release,
+    gufo_http_cancel_retain,
 };
 use http::header::{AsHeaderName, CONTENT_TYPE};
 use http::request::Parts;
@@ -223,7 +224,15 @@ struct Pending(Arc<Mutex<Option<Exchange>>>);
 /// Text generation, whose bodies and replies `--trace` records. Media routes
 /// carry payloads the trace does not explain.
 fn is_traced(method: &str, path: &str) -> bool {
-    method == "POST" && path == "/completion"
+    method == "POST"
+        && matches!(
+            path,
+            "/completion"
+                | "/v1/completions"
+                | "/v1/chat/completions"
+                | "/v1/responses"
+                | "/v1/messages"
+        )
 }
 
 /// The level of a request's log lines when nothing went wrong.
@@ -332,78 +341,118 @@ fn answer(
         body: request.body(),
         cancel: request_cancel(request),
     };
-    match route(host, &call) {
-        Ok(mut answer) => {
-            let status = answer.status;
-            if let Some(stream) = answer.stream.take() {
-                let headers = wire::header_list(&answer, &id);
-                let mut ended = Ok(Ended::default());
-                let connected = responder.respond_stream(status, headers, stream.events, |write| {
-                    ended = (stream.run)(write);
-                    let _ = host.device_lost();
-                    ended.as_ref().is_ok_and(|end| end.error_code.is_none() || end.error_sent)
-                });
-                match ended {
-                    Err(Raised(message)) => {
-                        log_raised(message, status, "stream_error");
-                    }
-                    Ok(Ended { mut details, error_code, .. }) => {
-                        let mut outcome = if connected { "completed" } else { "disconnected" };
-                        if let Some(code) = error_code {
-                            outcome = "stream_error";
-                            details.extend_from_slice(format!(" error_code={code}").as_bytes());
-                        }
-                        if !connected || host.log_enabled(level) {
-                            log_request(status, &details, outcome, level);
-                        }
-                    }
-                }
-            } else {
-                let _ = host.device_lost();
-                let mut details = std::mem::take(&mut answer.details);
-                if let Some(code) = answer.error_code.take() {
-                    details.extend_from_slice(format!(" error_code={code}").as_bytes());
-                }
-                // The model gave up: logged as an exception, before the reply.
-                if answer.failed {
-                    log_request(status, details.trim_ascii_start(), "failed", GUFO_API_LOG_INFO);
-                    if traced {
-                        host.trace_response(&id, status, "failed", &answer.body);
-                    }
-                    send(responder, answer);
-                    let _ = host.device_lost();
-                    return;
-                }
-                let body =
-                    if traced { Some(Bytes::from(std::mem::take(&mut answer.body))) } else { None };
-                let connected = match &body {
-                    Some(body) => {
-                        let headers = wire::header_list(&answer, &id);
-                        responder.respond_buffered(status, headers, body.clone())
-                    }
-                    None => send(responder, answer),
-                };
-                let outcome = if connected { "completed" } else { "disconnected" };
-                if status >= 400 || !connected || host.log_enabled(level) {
-                    log_request(status, &details, outcome, level);
-                }
-                if let Some(body) = body {
-                    host.trace_response(&id, status, outcome, &body);
-                }
-            }
+    let whole = |responder: &mut GufoHttpResponder, mut answer: Answered<'_>| {
+        let status = answer.status;
+        let _ = host.device_lost();
+        let mut details = std::mem::take(&mut answer.details);
+        if let Some(code) = answer.error_code.take() {
+            details.extend_from_slice(format!(" error_code={code}").as_bytes());
         }
-        Err(Raised(message)) => {
-            let message = log_raised(message, 500, "failed");
-            let (kind, code) = ("internal_error", "server_exception");
-            let answer = Answer::error_from(500, &message, kind, code)
-                .unwrap_or_else(|Raised(text)| Answer::error(500, &text, kind, code));
+        // The model gave up: logged as an exception, before the reply.
+        if answer.failed {
+            log_request(status, details.trim_ascii_start(), "failed", GUFO_API_LOG_INFO);
             if traced {
-                host.trace_response(&id, 500, "failed", &answer.body);
+                host.trace_response(&id, status, "failed", false, &answer.body);
             }
             send(responder, answer);
+            return;
         }
+        let body = traced.then(|| Bytes::from(std::mem::take(&mut answer.body)));
+        let connected = match &body {
+            Some(body) => {
+                let headers = wire::header_list(&answer, &id);
+                responder.respond_buffered(status, headers, body.clone())
+            }
+            None => send(responder, answer),
+        };
+        let outcome = if connected { "completed" } else { "disconnected" };
+        if status >= 400 || !connected || host.log_enabled(level) {
+            log_request(status, &details, outcome, level);
+        }
+        if let Some(body) = body {
+            host.trace_response(&id, status, outcome, false, &body);
+        }
+    };
+    let failed = |responder: &mut GufoHttpResponder, Raised(message): Raised| {
+        let message = log_raised(message, 500, "failed");
+        let (kind, code) = ("internal_error", "server_exception");
+        let answer = Answer::error_from(500, &message, kind, code)
+            .unwrap_or_else(|Raised(text)| Answer::error(500, &text, kind, code));
+        if traced {
+            host.trace_response(&id, 500, "failed", false, &answer.body);
+        }
+        send(responder, answer);
+    };
+    let streamed = |responder: &mut GufoHttpResponder, stream: Stream<'_>, status: u16, headers| {
+        let Stream { events, defer, run } = stream;
+        let sent = traced.then(|| Arc::new(Mutex::new(Vec::new())));
+        let pings =
+            sent.clone().map(|sent| HeartbeatCallback::from_fn(move |ping| record(&sent, ping)));
+        let trace = |outcome: &str| {
+            if let Some(sent) = &sent {
+                let sent = sent.lock().map(|mut sent| std::mem::take(&mut *sent));
+                host.trace_response(&id, status, outcome, true, &sent.unwrap_or_default());
+            }
+        };
+        let mut ended = Ended::default();
+        let written =
+            responder.try_respond_stream(status, headers, events, defer, pings, |write| {
+                ended = match &sent {
+                    None => run(write),
+                    Some(sent) => run(&mut |piece| {
+                        let connected = write(piece);
+                        if connected {
+                            record(sent, piece);
+                        }
+                        connected
+                    }),
+                }?;
+                let _ = host.device_lost();
+                Ok(ended.error_code.is_none() || ended.error_sent)
+            });
+        match written {
+            Ok(connected) => {
+                let Ended { mut details, error_code, .. } = ended;
+                let mut outcome = if connected { "completed" } else { "disconnected" };
+                if let Some(code) = error_code {
+                    outcome = "stream_error";
+                    details.extend_from_slice(format!(" error_code={code}").as_bytes());
+                }
+                if !connected || host.log_enabled(level) {
+                    log_request(status, &details, outcome, level);
+                }
+                trace(outcome);
+            }
+            Err((Broken::Instead(answer), false)) => whole(responder, answer),
+            Err((Broken::Raised(raised), false)) => failed(responder, raised),
+            Err((broken, true)) => {
+                if let Broken::Raised(Raised(message)) = broken {
+                    log_raised(message, status, "stream_error");
+                }
+                trace("stream_error");
+            }
+        }
+    };
+    match route(host, &call) {
+        Ok(mut answer) => match answer.stream.take() {
+            Some(stream) => {
+                let headers = wire::header_list(&answer, &id);
+                streamed(responder, stream, answer.status, headers);
+            }
+            None => whole(responder, answer),
+        },
+        Err(raised) => failed(responder, raised),
     }
     let _ = host.device_lost();
+}
+
+/// Adds what the client was sent to the trace, or drops it without memory.
+fn record(sent: &Mutex<Vec<u8>>, piece: &[u8]) {
+    if let Ok(mut sent) = sent.lock()
+        && sent.try_reserve(piece.len()).is_ok()
+    {
+        sent.extend_from_slice(piece);
+    }
 }
 
 /// Runs the C++ handler of a request that no Rust route takes: the same single

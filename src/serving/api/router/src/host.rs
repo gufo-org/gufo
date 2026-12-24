@@ -326,11 +326,11 @@ impl Host {
         }
     }
 
-    pub fn trace_response(&self, id: &str, status: u16, outcome: &str, body: &[u8]) {
+    pub fn trace_response(&self, id: &str, status: u16, outcome: &str, stream: bool, body: &[u8]) {
         if let Some(call) = self.table.trace_response {
             let (id, outcome) = (view(id.as_bytes()), view(outcome.as_bytes()));
             // SAFETY: as for `trace_request`.
-            unsafe { call(self.table.context, id, i32::from(status), outcome, view(body)) };
+            unsafe { call(self.table.context, id, i32::from(status), outcome, stream, view(body)) };
         }
     }
 

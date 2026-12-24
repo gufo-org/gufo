@@ -63,23 +63,28 @@ impl GufoHttpCancel {
     }
 }
 
-/// Optional callback invoked when the Rust stream emits an SSE heartbeat ping
-/// (used by `--trace` to record the ping bytes).
-pub struct HeartbeatCallback {
-    func: extern "C" fn(*mut std::ffi::c_void, *const u8, usize),
-    ctx: usize,
-}
+/// Called when a stream sends a ping (used by `--trace` to record its bytes).
+pub struct HeartbeatCallback(Box<dyn Fn(&[u8]) + Send>);
 
 impl HeartbeatCallback {
+    pub fn from_fn(call: impl Fn(&[u8]) + Send + 'static) -> Self {
+        Self(Box::new(call))
+    }
+
     pub(crate) fn new(
         func: Option<extern "C" fn(*mut std::ffi::c_void, *const u8, usize)>,
         ctx: *mut std::ffi::c_void,
     ) -> Option<Self> {
-        func.map(|f| Self { func: f, ctx: ctx as usize })
+        let ctx = ctx as usize;
+        func.map(|f| {
+            Self::from_fn(move |bytes| {
+                f(ctx as *mut std::ffi::c_void, bytes.as_ptr(), bytes.len());
+            })
+        })
     }
 
     fn notify(&self, bytes: &[u8]) {
-        (self.func)(self.ctx as *mut std::ffi::c_void, bytes.as_ptr(), bytes.len());
+        (self.0)(bytes);
     }
 }
 
@@ -342,6 +347,37 @@ impl GufoHttpResponder {
         };
         let whole = write(&mut |data| stream.write(data));
         stream.finish(whole)
+    }
+
+    /// As `respond_stream`, for a body that can fail before its first piece:
+    /// with `defer_headers` nothing is sent until then, and after such a
+    /// failure the request can still get another response. The error comes
+    /// back with whether the response had begun.
+    pub fn try_respond_stream<E>(
+        &mut self,
+        status: u16,
+        headers: Vec<(HeaderName, HeaderValue)>,
+        events: bool,
+        defer_headers: bool,
+        on_heartbeat: Option<HeartbeatCallback>,
+        write: impl FnOnce(&mut (dyn FnMut(&[u8]) -> bool + Send)) -> Result<bool, E>,
+    ) -> Result<bool, (E, bool)> {
+        let Some(mut stream) =
+            self.respond_stream_begin(status, headers, events, defer_headers, on_heartbeat)
+        else {
+            return Ok(false);
+        };
+        match write(&mut |data| stream.write(data)) {
+            Ok(whole) => Ok(stream.finish(whole)),
+            Err(error) if stream.started => {
+                stream.finish(false);
+                Err((error, true))
+            }
+            Err(error) => {
+                stream.abort_deferred(self);
+                Err((error, false))
+            }
+        }
     }
 
     pub(crate) fn respond_stream_begin(
