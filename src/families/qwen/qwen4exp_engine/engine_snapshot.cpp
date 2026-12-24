@@ -282,6 +282,7 @@ bool Session::RestoreSnapshotImpl(std::span<const std::uint8_t> payload,
   ResetThinkCloseCache();
   std::memcpy(MutableLogits(), saved_logits, logits_.size_bytes());
   hidden_base_ = info.position - info.hidden_rows;
+  RestoreCatchUp();
   // (session snapshots carry no drafter context: it restarts at the end)
   d2_.first = d2_.valid = info.position;
   d2_.pending = 0;

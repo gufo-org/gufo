@@ -127,6 +127,7 @@ struct LoraSites {
   bool shared_down{false};     ///< ffn_down_shexp.weight
   bool routed_down{false};     ///< ffn_down_exps.weight, every routed expert
   bool output{false};          ///< separate output.weight, once per model
+  bool mixed_decode{false};  ///< May qualify one adapter for mixed MTP passes.
   [[nodiscard]] bool Any() const noexcept {
     return mixer_in || mixer_out || shared_gate_up || shared_down ||
            routed_down || output;

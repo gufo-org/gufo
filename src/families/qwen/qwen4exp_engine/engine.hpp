@@ -269,6 +269,10 @@ private:
   std::unique_ptr<rocm::Executor> executor_;
   std::shared_ptr<qwen::vision::Encoder> vision_;
   MtpBatchController batch_policy_;
+  // A mixed pass must never train its first lane's timing history.
+  MtpBatchController mixed_policy_;
+  /// Set by the first mixed pass; a restored chain can then be a mixed one.
+  bool mixed_decoded_{false};
   MaskBuilder mask_builder_;
   /// MTP drafts may use the small head (draft_vocab.hpp).
   bool draft_subset_{false};
@@ -609,6 +613,7 @@ private:
   /// Shared by the model's sessions, so decode calls on one model are
   /// serialized, as for the stock policy.
   [[nodiscard]] MtpBatchController& BatchPolicy() const;
+  static MtpBatchController& CohortPolicy(std::span<const DecodeRequest>);
   /// The greedy DFlash2 calibration and long-run rate of this session's
   /// target.
   [[nodiscard]] Dflash2Calibration& D2Calibration();
@@ -671,6 +676,13 @@ private:
   float draft_confidence_{1.0F};  ///< the head's probability of draft_token_
   std::vector<float> verify_logits_;
   std::uint32_t hidden_base_{0};  ///< first position whose hidden row is kept
+  // A deferred chain can outlive the controller's last observation.
+  struct CatchUp {
+    enum Origin { kHomogeneous, kMixed, kUnknown } origin{kHomogeneous};
+    std::uint32_t drafts{0};  // Shared plan for kMixed, including zero.
+  };
+  CatchUp catch_up_;
+  void RestoreCatchUp() noexcept;
   MtpLengthController draft_length_;
   /// Index of tokens_ for prompt lookup (single-session MTP drafts).
   speculative::PromptLookup<> lookup_;

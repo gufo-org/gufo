@@ -321,7 +321,7 @@ bool Executor::MtpForwardBatch(std::span<const MtpBatchItem> items,
   if (items.size() == 1) {
     const auto& item = items.front();
     return MtpForward(*item.session, item.tokens, item.hidden_row,
-                      {.kv_only = item.kv_only}, error);
+                      {.kv_only = item.kv_only, .batch_member = true}, error);
   }
   for (const auto& item : items) {
     auto& session = *item.session;
@@ -941,6 +941,104 @@ bool Executor::GatedDenseBatch(const DeviceLayer& l, const float* x, float* out,
   return true;
 }
 
+bool Executor::SupportsMixedLora(const ext::TextLoraHandle& handle) const {
+  using T = core::GgmlType;
+  const auto* adapter = dynamic_cast<const hip::DeviceLoraAdapter*>(&handle);
+  const auto& c = config();
+  if (!options_.mixed_lora || !halo_wave32_ || !has_mtp() || dflash2() ||
+      dynamic_yarn_ || c.MatchGeometry() != kQwen4_35B_A3BGeometry ||
+      !adapter || adapter->pairs.empty() || !adapter->steers.empty())
+    return false;
+
+  // UD-Q4_K_XL with the Q8_0 MTP head. In particular every routed
+  // projection must keep the original token/slot order at full batch width.
+  const auto& draft = model_->mtp();
+  if (draft.ffn_gate_exps.type != T::kQ8_0 ||
+      draft.ffn_up_exps.type != T::kQ8_0 ||
+      draft.ffn_down_exps.type != T::kQ8_0)
+    return false;
+  bool q4 = false;
+  for (const auto& l : model_->layers()) {
+    const auto gate = l.ffn_gate_exps.type;
+    const auto down = l.ffn_down_exps.type;
+    if ((l.linear ? l.ssm_out : l.attn_out).type != T::kQ8_0 ||
+        l.shexp_gate.type != T::kQ8_0 || l.shexp_up.type != T::kQ8_0 ||
+        l.shexp_down.type != T::kQ8_0 ||
+        (gate != T::kQ4_K && gate != T::kQ5_K) || l.ffn_up_exps.type != gate ||
+        (down != T::kQ5_K && down != T::kQ6_K))
+      return false;
+    q4 |= gate == T::kQ4_K;
+  }
+  std::array<unsigned, kQwen4_35B_A3BGeometry.layers> seen{};
+  for (const auto& p : adapter->pairs) {
+    if (p.site >= OutputLoraSite(c.num_layers) || p.rank != 2 || !p.a.half ||
+        !p.b.half)
+      return false;
+    const auto i = p.site / kLoraSlots, slot = p.site % kLoraSlots;
+    if (slot > kLoraRoutedDown || (seen[i] & (1U << slot)))
+      return false;
+    seen[i] |= 1U << slot;
+    const auto& l = model_->layers()[i];
+    const auto& w = slot == kLoraMixerOut ? (l.linear ? l.ssm_out : l.attn_out)
+                    : slot == kLoraSharedDown ? l.shexp_down
+                                              : l.ffn_down_exps;
+    if (p.inputs != w.cols || p.outputs != w.rows ||
+        w.experts != (slot == kLoraRoutedDown ? c.num_experts : 1))
+      return false;
+  }
+  return q4;
+}
+
+bool Executor::LoraBatch::Include(const Session& session) {
+  const auto* next = session.lora_.get();
+  const bool mix =
+      mixed || (!empty_ && !hip::DeviceLoraPlan::Compatible(plan, next));
+  const bool eligible =
+      can_mix_ && session.mtp_enabled() &&
+      (!next || (next->selection->size() == 1 &&
+                 (!plan || plan->selection->front().handle ==
+                               next->selection->front().handle)));
+  // Check the upload once, when an exact cohort first becomes mixed.
+  const auto* adapted = plan ? plan : next;
+  if (mix &&
+      (!eligible || (!mixed && !session.owner_->SupportsMixedLora(
+                                   *adapted->selection->front().handle))))
+    return false;
+  plan = adapted;
+  mixed = mix;
+  can_mix_ = eligible;
+  empty_ = false;
+  return true;
+}
+
+void Executor::AddLoraRows(std::uint32_t site, const float* x, float* y,
+                           std::uint32_t rows,
+                           hip::LowRankRegime regime) const {
+  if (lora_runs_.empty())
+    return pass_lora_->Add(site, x, y, rows, regime, stream_);
+  for (const auto& run : lora_runs_) {
+    const auto& f = run.plan->sites[site].front().factor;
+    run.plan->Add(site, x + run.first * f.inputs, y + run.first * f.outputs,
+                  run.rows, hip::LowRankRegime::SmallRows, stream_);
+  }
+}
+
+// Mixed passes use Q4/Q5 gates. Each add sees the full packed batch,
+// with one expert ID per slot and weighting left to the epilogue.
+void Executor::AddLoraSlots(std::uint32_t site, const float* x, float* y,
+                            std::uint32_t slots, const int* ids) const {
+  if (lora_runs_.empty())
+    return pass_lora_->AddIndexed(site, x, y, slots, {ids, nullptr, nullptr},
+                                  stream_);
+  for (const auto& run : lora_runs_) {
+    const auto& f = run.plan->sites[site].front().factor;
+    const auto offset = run.first * config().num_experts_used;
+    run.plan->AddIndexed(site, x + offset * f.inputs, y + offset * f.outputs,
+                         run.rows * config().num_experts_used,
+                         {ids + offset, nullptr, nullptr}, stream_);
+  }
+}
+
 bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
                         std::uint32_t rows, std::string* error) const {
   if (rows <= kDecodeRows)
@@ -1025,8 +1123,8 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
     // The request LoRA's shared-down term runs on the shared expert's stream:
     // it reads and writes only the shared expert's rows.
     if (const auto site = LoraAt(l, kLoraSharedDown))
-      pass_lora_->Add(*site, base.shexp_up, base.shexp_out, rows,
-                      hip::LowRankRegime::SmallRows, stream_);
+      AddLoraRows(*site, base.shexp_up, base.shexp_out, rows,
+                  hip::LowRankRegime::SmallRows);
     // Under TP the peer's shared expert output is cleared on the same
     // stream, so the all-reduce adds rank 0's alone.
     if (!ClearPeerSharedExpert(l, base.shexp_out, rows, error)) {
@@ -1086,9 +1184,8 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
     if (down_rc != 0)
       return Fail(error, "batched routed vector projection failed");
     if (const auto site = LoraAt(l, kLoraRoutedDown))
-      pass_lora_->AddIndexed(*site, base.gate_e, base.down_e,
-                             rows * c.num_experts_used,
-                             {base.ids, nullptr, nullptr}, stream_);
+      AddLoraSlots(*site, base.gate_e, base.down_e, rows * c.num_experts_used,
+                   base.ids);
     if (!JoinSide(error))
       return false;
     MoeEpilogue(base.down_e, base.weights, base.shexp_out,
@@ -1206,17 +1303,15 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
   const bool batch_gdn =
       items.size() > 1 && c.ssm_head_dim == 128 && c.ssm_conv_kernel == 4;
   const bool chain_gdn = batch_gdn && !wide && lazy_rollback_;
-  // One pass applies one adapter plan. Refuse a mix before any pending
-  // recurrent rows are materialized.
-  const hip::DeviceLoraPlan* const plan =
-      items[0].session != nullptr ? items[0].session->lora_.get() : nullptr;
-  for (const auto& item : items)
-    if (item.session != nullptr &&
-        !hip::DeviceLoraPlan::Compatible(plan, item.session->lora_.get()))
-      return Fail(error, "decode batch mixes adapter selections");
+  LoraBatch lora;
   for (const auto& item : items) {
-    if (item.session == nullptr)
-      continue;
+    if (!item.session || item.session->owner_ != this)
+      return Fail(error, "invalid session in decode batch");
+    if (!lora.Include(*item.session))
+      return Fail(error, "decode batch mixes adapter selections");
+  }
+  const auto* plan = lora.plan;
+  for (const auto& item : items) {
     item.session->screen_pass_ = 0;
     if (!MaterializeGdn(*item.session, error,
                         !chain_gdn || item.session->gdn_pending_ != 0))
@@ -1232,8 +1327,7 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
   std::uint32_t max_tokens = 0;
   for (std::size_t i = 0; i < items.size(); ++i) {
     const auto& item = items[i];
-    if (item.session == nullptr || item.session->owner_ != this ||
-        item.tokens.empty() ||
+    if (item.tokens.empty() ||
         (wide ? item.tokens.size() > max_copy_rows() || !item.speculative
               : item.tokens.size() > kDecodeRows ||
                     item.tokens.size() > options_.max_speculative) ||
@@ -1814,9 +1908,8 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
       }
       // Every lane's F32 mixer rows, including a cancelled lane's zeros.
       if (const auto site = LoraAt(l, kLoraMixerOut))
-        pass_lora_->Add(*site, l.linear ? base.gdn_out : base.ctx,
-                        base.block_out, rows, hip::LowRankRegime::SmallRows,
-                        stream_);
+        AddLoraRows(*site, l.linear ? base.gdn_out : base.ctx, base.block_out,
+                    rows, hip::LowRankRegime::SmallRows);
       SteerOutput(l, base.block_out, rows, false);
       if (reduce_output_hook_ && &l != &model_->mtp() &&
           !stages_->ReduceOutput(
@@ -1895,13 +1988,37 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
            (plan == nullptr || ReadLoraStatus(batch_logits_, rows, error));
   };
   const PassLora pass_lora{*this, plan};
-  std::optional<hip::DeviceLoraPlan::Submission> submission;
-  if (plan != nullptr)
-    submission.emplace(*plan, stream_);
+  std::array<LoraRun, kBatchSessions> runs{};
+  std::array<std::optional<hip::DeviceLoraPlan::Submission>, kBatchSessions>
+      submissions;
+  if (lora.mixed) {
+    // Bind only after packing. A rejected or cancelled chain still occupies
+    // all its proposed rows. Stock gaps separate even equal adapted runs.
+    unsigned n = 0;
+    for (unsigned i = 0; i < items.size(); ++i) {
+      const auto* p = items[i].session->lora_.get();
+      if (!p)
+        continue;
+      const auto count = static_cast<std::uint32_t>(items[i].tokens.size());
+      if (n && runs[n - 1].first + runs[n - 1].rows == offsets[i] &&
+          hip::DeviceLoraPlan::Compatible(runs[n - 1].plan, p)) {
+        runs[n - 1].rows += count;
+      } else {
+        submissions[n].emplace(*p, stream_);
+        runs[n++] = {p, offsets[i], count};
+      }
+    }
+    lora_runs_ = std::span(runs).first(n);
+  } else if (plan) {
+    submissions[0].emplace(*plan, stream_);
+  }
   bool ok = false;
   try {
     ok = body();
   } catch (...) {
+    // A shared-down launch can throw before MoeBatch records its join.
+    if (lora.mixed && side_stream_)
+      (void)hipStreamSynchronize(side_stream_);
     (void)hipStreamSynchronize(stream_);
     UseScratch(base);
     throw;
@@ -1914,8 +2031,11 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
   }
   if (plan != nullptr) {
     lora_failed_rows_.resize(rows);
-    for (std::uint32_t r = 0; r < rows; ++r)
-      lora_failed_rows_[r] = tokens_host_[r] != 0;
+    for (std::size_t i = 0; i < items.size(); ++i)
+      if (items[i].session->lora_)
+        for (std::size_t r = offsets[i];
+             r < offsets[i] + items[i].tokens.size(); ++r)
+          lora_failed_rows_[r] = tokens_host_[r] != 0;
     // A wide verification belongs to one session.
     if (wide &&
         std::ranges::find(lora_failed_rows_, true) != lora_failed_rows_.end())

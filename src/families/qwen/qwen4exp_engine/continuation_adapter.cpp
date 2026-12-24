@@ -1111,6 +1111,7 @@ bool ContinuationAdapter::Validate(
   // this session to the factor its positions need.
   model_->executor_->AdoptYarnFactor(native, 1.0F);
   session.hidden_base_ = metadata.hidden_base;
+  session.RestoreCatchUp();
   // The drafter restarts at the frontier, from its cached window when the
   // restore brought one (rebuilt before its next use).
   session.d2_.first = session.d2_.valid = metadata.target;
