@@ -139,6 +139,19 @@ ShutdownSignalGuard ExitOnShutdownSignal(const char* message) {
   return ShutdownSignalGuard(&ExitWithMessage);
 }
 
+void RaiseShutdownSignal() noexcept {
+#if defined(_WIN32)
+  // The guard listens to console events only. raise() asks the C runtime's own
+  // handlers, whose default action exits at once with status 3.
+  if (const auto handler = g_active_handler.load(std::memory_order_acquire);
+      handler != nullptr) {
+    handler(SIGTERM);
+    return;
+  }
+#endif
+  (void)std::raise(SIGTERM);
+}
+
 void NotifyShutdownHandled() noexcept {
 #if defined(_WIN32)
   g_cleanup_complete.store(true, std::memory_order_release);

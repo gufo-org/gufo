@@ -1,12 +1,12 @@
 #include "src/serving/launch/serve_process.hpp"
 
-#include <csignal>
 #include <cstdlib>
 #include <exception>
 #include <sstream>
 #include <thread>
 #include <utility>
 
+#include "src/platform/os/shutdown_signal.hpp"
 #include "src/runtime/diagnostics/linux_sysfs.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/mem/ledger.hpp"
@@ -133,7 +133,7 @@ void ShutdownAfterDeviceLoss() {
                 "event=device_lost_shutdown exit_status=" +
                     std::to_string(kDeviceLostExitStatus) +
                     " timeout_s=" + std::to_string(kShutdownTimeout.count()));
-  (void)std::raise(SIGTERM);
+  platform::RaiseShutdownSignal();
 }
 
 }  // namespace gufo::server
