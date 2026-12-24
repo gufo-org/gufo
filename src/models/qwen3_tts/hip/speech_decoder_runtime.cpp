@@ -329,7 +329,7 @@ public:
 
   void Tile(WindowedLoad& load, DeviceBuffer<float>& tiled,
             hipStream_t stream) const {
-    tiled.Reset(size_);
+    tiled.Reset(size_ + kTiledWeightsMargin);
     for (const Product& product : products_) {
       float* const target = tiled.get() + product.begin;
       load.Add({product.weights}, [=](std::span<const float* const> weights) {

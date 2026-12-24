@@ -154,6 +154,7 @@ __launch_bounds__(64) __global__ void ProductKernel(const ProductStage stage) {
   constexpr int kChannels = ChannelsPerGroup(kTaps);
   constexpr int kSteps = kChannels * kTaps;
   constexpr int kWindow = kRows + kTaps - 1;
+  static_assert(2 * kSteps * kColumns <= kTiledWeightsMargin);
   __shared__ float shared[2][kColumns * kRows];
   const int lane = threadIdx.x % kColumns;
   const int wave = __builtin_amdgcn_readfirstlane(threadIdx.x / kColumns);

@@ -83,6 +83,10 @@ struct ProductStage {
 /// Floats of the tiled weights of `columns` outputs.
 [[nodiscard]] std::size_t TiledWeightsSize(int taps, int channels, int columns);
 
+/// Floats behind the last tiled weights that `LaunchProduct` reads without
+/// using them, as it loads up to two groups ahead.
+inline constexpr std::size_t kTiledWeightsMargin = 2048;
+
 /// Rearranges `weights[column][channel][tap]`, or `[channel][column]` with
 /// `channels_first` and a single tap.
 void LaunchTileWeights(const float* weights, float* tiled, int taps,
