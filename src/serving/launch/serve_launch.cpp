@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "gufo/ext/options.hpp"
+#include "src/platform/ffi/cpp/rust_callback.hpp"
 #include "src/platform/os/shutdown_signal.hpp"
 #include "src/runtime/diagnostics/gpu_queues.hpp"
 #include "src/runtime/logging/logging.hpp"
@@ -20,6 +21,7 @@
 #include "src/serving/decision/cpp/decision_service.hpp"
 #include "src/serving/embed/cpp/embedding_service.hpp"
 #include "src/serving/embed/cpp/rerank_service.hpp"
+#include "src/serving/launch/serve_host/cpp/serve_bytes.hpp"
 #include "src/serving/launch/serve_launch_context.hpp"
 #include "src/serving/launch/serve_process.hpp"
 #include "src/serving/media/media_service/cpp/media_service.hpp"
@@ -171,33 +173,41 @@ std::optional<ext::ParsedOptions> ServeLaunchContext::ParseProviderOptions()
 // its metadata; zero keeps the modality default.
 bool ServeLaunchContext::PrepareServerOptions(
     std::string_view subcommand, std::uint32_t provider_hardware_queues) {
-  if (!IsListenAddress(server_.host)) {
-    std::cerr << "Error: --host must be an IPv4 or IPv6 address\n";
-    return false;
-  }
-  if (server_.port < 0 || server_.port > 65535) {
-    std::cerr << "Error: --port must be between 0 and 65535\n";
-    return false;
-  }
-  if (server_.session_count == 0 || server_.max_connections == 0 ||
-      server_.max_request_body_bytes == 0) {
-    std::cerr << "Error: server limits must be positive\n";
+  const GufoServeServerOptions options{
+      .host = ServeBytes(server_.host),
+      .port = server_.port,
+      .log_level = server_.log_level
+                       ? static_cast<std::int32_t>(*server_.log_level)
+                       : -1,
+      .session_count = server_.session_count,
+      .max_connections = server_.max_connections,
+      .max_request_bytes = server_.max_request_body_bytes,
+      .verbose = server_.verbose,
+  };
+  // The log line of the options, or what is wrong with them.
+  struct Text {
+    std::string value;
+    core::ffi::CallbackFailure failure;
+  } text;
+  const std::int32_t level = gufo_serve_check_options(
+      &options,
+      [](void* context, const std::uint8_t* data, std::size_t size) noexcept {
+        core::ffi::Call<Text>(context, [&](Text& out) {
+          out.value.assign(reinterpret_cast<const char*>(data), size);
+        });
+      },
+      &text);
+  text.failure.Rethrow();
+  if (level < -1)
+    throw std::runtime_error("the check of the server options failed");
+  if (level < 0) {
+    std::cerr << "Error: " << text.value << '\n';
     return false;
   }
   // Arm verbosity here: this runs after every server option is parsed and
   // before the first loader, cache or HTTP line is written, so one call sets
-  // the level for all modalities. `-v/--verbose` is shorthand for
-  // `--log-level=debug`, so the two spellings together are a conflict to
-  // report, not a precedence to resolve silently.
-  if (server_.verbose && server_.log_level.has_value()) {
-    std::cerr << "Error: --verbose is shorthand for --log-level=debug, so "
-                 "it cannot combine with --log-level\n";
-    return false;
-  }
-  const LogLevel resolved = server_.verbose
-                                ? LogLevel::kDebug
-                                : server_.log_level.value_or(LogLevel::kInfo);
-  Logger::SetLevel(resolved);
+  // the level for all modalities.
+  Logger::SetLevel(static_cast<LogLevel>(level));
   if (check_only_)
     return true;
   // The queue plan is applied only after a valid invocation is established,
@@ -222,13 +232,7 @@ bool ServeLaunchContext::PrepareServerOptions(
   // The overlap on the listener limits is intentional: the two lines mark
   // different points in the lifecycle at different tiers, so neither can
   // replace the other.
-  const std::string options_line =
-      "event=options host=" + server_.host +
-      " port=" + std::to_string(server_.port) +
-      " max_connections=" + std::to_string(server_.max_connections) +
-      " max_request_bytes=" + std::to_string(server_.max_request_body_bytes) +
-      " log_level=" + std::string(LogLevelName(resolved));
-  Logger::Debug("server", options_line);
+  Logger::Debug("server", text.value);
   return true;
 }
 

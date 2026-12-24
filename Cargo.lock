@@ -640,6 +640,7 @@ dependencies = [
  "gufo-metrics",
  "gufo-png",
  "gufo-safetensors",
+ "gufo-serve-host",
  "gufo-text-launch",
  "gufo-tokenizer-json",
  "gufo-tp-pair",
@@ -663,6 +664,7 @@ name = "gufo-serve-host"
 version = "0.0.0"
 dependencies = [
  "gufo-ffi",
+ "gufo-http-server",
 ]
 
 [[package]]

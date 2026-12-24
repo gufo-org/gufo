@@ -23,6 +23,7 @@ pub use application::{Application, BoxError, Exchange, HandlerRequest, Reply, Re
 pub use bridge::{GufoHttpCancel, GufoHttpResponder, HeartbeatCallback, ResponseBody};
 pub use listener::GufoHttpServer;
 pub use loading::GufoLoadingResponder;
+pub use platform::is_listen_address;
 pub use websocket::GufoWsSession;
 
 use connection::ConnectionOptions;

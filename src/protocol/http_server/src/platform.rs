@@ -27,6 +27,11 @@ pub(crate) fn ignore_sigpipe() {
     }
 }
 
+/// Whether `host` is an address the server can listen on.
+pub fn is_listen_address(host: &str) -> bool {
+    parse_listen_address(host, 0).is_some()
+}
+
 /// Parses a numeric IPv4 or IPv6 literal (with optional `%<scope>` on IPv6)
 /// into a `SocketAddr`. Host names are never resolved.
 pub(crate) fn parse_listen_address(host: &str, port: u16) -> Option<SocketAddr> {

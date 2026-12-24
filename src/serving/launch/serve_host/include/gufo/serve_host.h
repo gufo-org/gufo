@@ -68,6 +68,24 @@ typedef struct GufoServeHost {
                          bool gpu_loaded);
 } GufoServeHost;
 
+/* The server options every modality shares. */
+typedef struct GufoServeServerOptions {
+  GufoServeBytes host;
+  int32_t port;
+  /* gufo::server::LogLevel, or -1 without --log-level. */
+  int32_t log_level;
+  uint64_t session_count;
+  uint64_t max_connections;
+  uint64_t max_request_bytes;
+  bool verbose;
+} GufoServeServerOptions;
+
+/* Checks the options. Returns the gufo::server::LogLevel to log at and writes
+ * the log line of the options, or returns -1 and writes what is wrong with
+ * them. -2 on a bug, without a call of `write`. */
+int32_t gufo_serve_check_options(const GufoServeServerOptions* options,
+                                 GufoServeWriteFn write, void* write_ctx);
+
 #ifdef __cplusplus
 }
 #endif
