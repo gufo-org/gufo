@@ -86,8 +86,9 @@ class RegistryTest(unittest.TestCase):
         expected = [r["metrics"]["peak_device_memory_bytes"]["value"] for r in suite["results"]
                     if r["engine"] == "gufo" and bench.result_platform(document, r) == bench.default_platform(document)]
         self.assertEqual((low, high), (min(expected), max(expected)))
-        unmeasured = json.loads((ROOT / "docs/internal/models/yue2/benchmarks.json").read_text(encoding="utf-8"))
-        self.assertIsNone(bench.peak_memory_range(unmeasured))
+        suite["results"] = [{"engine": "gufo", "params": r["params"], "status": "todo", "reason": "Not measured yet."}
+                            for r in suite["results"] if r["engine"] == "gufo"]
+        self.assertIsNone(bench.peak_memory_range(document))
 
     def test_every_in_tree_model_names_a_known_class(self):
         for path in sorted((ROOT / "docs/internal/models").glob("*/benchmarks.json")):
