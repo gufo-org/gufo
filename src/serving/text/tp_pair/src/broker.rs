@@ -17,15 +17,30 @@ pub struct Reply {
 }
 
 impl Reply {
-    fn new(response: &Response) -> Self {
-        Self {
-            response: Response {
-                tokens: Cow::Owned(response.tokens.to_vec()),
-                error: &[],
-                ..response.clone()
-            },
-            error: response.error.to_vec(),
+    /// The peer chooses the size of the response, so its memory may be refused.
+    fn new(response: &Response) -> Result<Self> {
+        fn copy<T: Copy>(items: &[T]) -> Result<Vec<T>> {
+            let mut copied = Vec::new();
+            copied
+                .try_reserve_exact(items.len())
+                .map_err(|_| "TP response does not fit in memory".to_owned())?;
+            copied.extend_from_slice(items);
+            Ok(copied)
         }
+        Ok(Self {
+            response: Response {
+                sequence: response.sequence,
+                kind: response.kind,
+                instruction_index: response.instruction_index,
+                tokens: Cow::Owned(copy(&response.tokens)?),
+                draft_tokens: response.draft_tokens,
+                draft_accepted_tokens: response.draft_accepted_tokens,
+                cached_prompt_tokens: response.cached_prompt_tokens,
+                cache_snapshot_bytes: response.cache_snapshot_bytes,
+                error: &[],
+            },
+            error: copy(response.error)?,
+        })
     }
 
     pub fn response(&self) -> Response<'_> {
@@ -103,9 +118,9 @@ impl Shared {
                 })
             });
             let routed = match (received, reply) {
-                (Ok(()), Some(reply)) => self.route(reply),
-                (received, _) => {
-                    let error = received.err().unwrap_or_default();
+                (Ok(()), Some(Ok(reply))) => self.route(reply),
+                (received, reply) => {
+                    let error = received.err().or(reply.and_then(Result::err)).unwrap_or_default();
                     self.fail(&mut self.state(), || {
                         format!("TP worker response receive failed: {error}")
                     });
@@ -317,5 +332,30 @@ impl ResponseBroker {
 impl Drop for ResponseBroker {
     fn drop(&mut self) {
         self.fail_all("TP response broker destroyed".to_owned());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gufo_ffi::testing::refuse_nth;
+
+    #[test]
+    fn a_response_that_does_not_fit_in_memory_is_refused() {
+        let (tokens, error) = ([7; 1024], [b'e'; 4096]);
+        let response = Response {
+            sequence: 3,
+            tokens: Cow::Borrowed(&tokens),
+            error: &error,
+            ..Response::default()
+        };
+        let copied = Reply::new(&response).expect("memory");
+        assert!(copied.response() == response);
+        for nth in 1..=2 {
+            let (refused, met) = refuse_nth(nth, || Reply::new(&response));
+            assert!(met);
+            assert_eq!(refused.err().as_deref(), Some("TP response does not fit in memory"));
+        }
+        assert!(!refuse_nth(3, || Reply::new(&response).map(drop)).1);
     }
 }

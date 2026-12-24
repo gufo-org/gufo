@@ -10,9 +10,8 @@
 namespace gufo::cli {
 
 /// The `ServeConfig` of `request`. Values the command line left unset keep
-/// the configuration's defaults; without `--host` and `--port`, nonempty
-/// `HOST` and a whole-integer `PORT` apply; strings reach C++ in the native
-/// encoding, as the arguments do.
+/// the configuration's defaults; strings reach C++ in the native encoding, as
+/// the arguments do.
 server::ServeConfig ServeConfigOf(const GufoCliServeRequest& request);
 
 }  // namespace gufo::cli

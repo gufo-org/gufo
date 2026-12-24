@@ -228,9 +228,9 @@ typedef struct GufoCliServePair {
   GufoCliBytes value;
 } GufoCliServePair;
 
-/* The options every modality shares (`ServeServerConfig`). Without `host`
-   or `port`, the host applies `HOST` and `PORT` as before. `log_level` is
-   already checked. */
+/* The options every modality shares (`ServeServerConfig`). `HOST` and `PORT`
+   of the environment are applied and `log_level` is checked; the host checks
+   the rest. */
 typedef struct GufoCliServeServer {
   GufoCliString host;
   GufoCliSigned port;

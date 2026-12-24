@@ -2,6 +2,7 @@
 
 use crate::host::Raised;
 use crate::json;
+use gufo_http_server::GufoWsSession;
 use std::borrow::Cow;
 use std::fmt::{Debug, Formatter};
 use std::fs::File;
@@ -22,6 +23,24 @@ pub enum Broken {
 impl From<Raised> for Broken {
     fn from(raised: Raised) -> Self {
         Self::Raised(raised)
+    }
+}
+
+/// What the model behind a socket raised.
+pub enum SocketFailed {
+    Raised(Raised),
+    /// An exception without a message.
+    Unknown,
+}
+
+/// Serves the socket of an upgraded connection.
+pub struct Socket<'a>(pub Box<Serve<'a>>);
+
+type Serve<'a> = dyn FnOnce(&GufoWsSession) -> Result<(), SocketFailed> + 'a;
+
+impl Debug for Socket<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Socket")
     }
 }
 
@@ -80,6 +99,8 @@ pub struct Answered<'a> {
     pub file: Option<File>,
     /// Sent instead of `body`, under a status that is already decided.
     pub stream: Option<Stream<'a>>,
+    /// Runs once the connection is upgraded, under status 101.
+    pub socket: Option<Socket<'a>>,
     /// What the log line of a success adds.
     pub details: Vec<u8>,
     /// The `code` of an error body, for the log.
@@ -94,7 +115,17 @@ impl Answered<'_> {
     pub fn whole(self) -> Answer {
         assert!(self.stream.is_none());
         let Self { status, headers, body, file, details, error_code, failed, .. } = self;
-        Answered { status, headers, body, file, stream: None, details, error_code, failed }
+        Answered {
+            status,
+            headers,
+            body,
+            file,
+            stream: None,
+            socket: None,
+            details,
+            error_code,
+            failed,
+        }
     }
 }
 
@@ -106,6 +137,7 @@ impl Answer {
             body,
             file: None,
             stream: None,
+            socket: None,
             details: Vec::new(),
             error_code: None,
             failed: false,
@@ -119,7 +151,7 @@ impl Answer {
     }
 
     /// The reply left when not even a short text finds memory.
-    fn without_body(status: u16) -> Self {
+    pub fn without_body(status: u16) -> Self {
         Self { status, ..Self::ok(Vec::new()) }
     }
 

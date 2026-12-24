@@ -1,4 +1,5 @@
 #include <gufo/audio.h>
+#include <gufo/http_server.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -11,26 +12,31 @@
 
 #include "src/platform/ffi/cpp/rust_callback.hpp"
 #include "src/runtime/logging/logging.hpp"
-#include "src/serving/api/websocket_upgrade.hpp"
 #include "src/serving/audio/cpp/asr_service.hpp"
-#include "src/serving/audio/cpp/audio_websocket.hpp"
 #include "src/serving/audio/cpp/clip_transcription.hpp"
 #include "src/serving/audio/cpp/socket_callback.hpp"
+#include "src/serving/audio/cpp/socket_models.hpp"
 
 namespace gufo::server {
 namespace {
 
 // The model behind one Rust transcription session (include/gufo/audio.h),
 // which owns the socket's protocol, its audio and its turn detection.
-struct Host {
-  WebSocket& socket;
-  AsrService& service;
-  const std::string& request_id;
-  core::ffi::CallbackFailure failure;
+struct Host final : SocketModel {
+  Host(const GufoWsSession* socket, AsrService& asr, std::string id)
+      : session(socket), service(asr), request_id(std::move(id)) {}
 
   [[nodiscard]] ext::CancellationCheck Cancelled() const {
-    return [&socket = socket] { return socket.cancelled(); };
+    return
+        [session = session] { return gufo_ws_session_is_closed(session) != 0; };
   }
+
+  void Finish() override { failure.Rethrow(); }
+
+  const GufoWsSession* session;
+  AsrService& service;
+  std::string request_id;
+  core::ffi::CallbackFailure failure;
 };
 
 Host& Of(void* context) {
@@ -130,32 +136,13 @@ GufoAudioTranscriber Transcriber(Host* host) {
 
 }  // namespace
 
-HttpResponse HandleAsrWebSocket(const HttpRequest& request,
-                                AsrService& service) {
-  const auto model = request.query_param("model");
-  const auto intent = request.query_param("intent");
-  if ((!model.empty() && !service.serves_model(model)) ||
-      (!intent.empty() && intent != "transcription"))
-    return {
-        .status = 400,
-        .reason = "Bad Request",
-        .body =
-            R"({"error":{"message":"unsupported realtime model or intent","code":"invalid_model"}})"};
-  // Without an intent, models that hear and speak hold a conversation.
-  if (intent.empty() && service.supports_voice())
-    return HandleVoiceWebSocket(request, service);
-  return UpgradeWebSocket(request, [&service, id = request.request_id](
-                                       WebSocket& socket) {
-    Host host{
-        .socket = socket, .service = service, .request_id = id, .failure = {}};
-    const auto transcriber = Transcriber(&host);
-    const bool served =
-        gufo_audio_serve_transcription(service.rust_service(), socket.session(),
-                                       SocketBytes(id), &transcriber);
-    host.failure.Rethrow();
-    if (!served)
-      socket.Close(1011);
-  });
+std::unique_ptr<SocketModel> OpenTranscriber(AsrService& service,
+                                             const GufoWsSession* session,
+                                             std::string request_id,
+                                             GufoAudioTranscriber* callbacks) {
+  auto host = std::make_unique<Host>(session, service, std::move(request_id));
+  *callbacks = Transcriber(host.get());
+  return host;
 }
 
 }  // namespace gufo::server

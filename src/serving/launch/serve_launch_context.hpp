@@ -28,7 +28,7 @@ class RerankService;
 class TtsService;
 class VideoJobService;
 
-/// The services one modality loads; HttpServer serves whichever are set.
+/// The services one modality loads; the server answers for whichever are set.
 struct ServeServices {
   std::shared_ptr<InferenceBackend> backend;
   std::shared_ptr<VideoJobService> video_jobs;

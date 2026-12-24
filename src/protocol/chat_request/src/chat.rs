@@ -1,7 +1,7 @@
 //! A Chat Completions body (`ParseRequest`), in its check order.
 
 use crate::Defaults;
-use crate::draft::{Draft, Reasoning, ToolChoice, Tools};
+use crate::draft::{Draft, Reasoning, Tools};
 use crate::error::{Failure, Outcome, Rejection, bad_request};
 use crate::fields::{concat, copy, dump_as_parsed, push};
 use crate::host::{Host, HostField};
@@ -57,7 +57,7 @@ pub fn decode(text: &[u8], defaults: &Defaults, host: &mut impl Host) -> Outcome
     if !matches!(body, Value::Object(_)) {
         return Err(bad_request("invalid_body", "request body must be a JSON object"));
     }
-    let mut draft = Draft::new(Reasoning::default(), Tools::new(Vec::new(), ToolChoice::Auto));
+    let mut draft = Draft::new(Reasoning::default(), Tools::default());
     if non_null(&body, "model").is_some_and(|model| !matches!(model, Value::String(_))) {
         return Err(bad_request("invalid_model", "'model' must be a string"));
     }

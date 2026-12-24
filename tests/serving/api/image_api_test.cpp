@@ -18,8 +18,8 @@
 #include "src/cli/provider_options.hpp"
 #include "src/formats/json/cpp/json.hpp"
 #include "src/platform/os/os_info.hpp"
-#include "src/serving/api/api_routes.hpp"
 #include "tests/serving/api/route_answer.hpp"
+#include "tests/support/http_server.hpp"
 
 namespace {
 using namespace gufo;

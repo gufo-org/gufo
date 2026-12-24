@@ -231,13 +231,6 @@ typedef struct GufoAudioTranscriber {
   void (*live_free)(void* live);
 } GufoAudioTranscriber;
 
-/* Serves one transcription session on the calling thread until its socket
- * closes. False after an internal failure. */
-bool gufo_audio_serve_transcription(const GufoAudioService* service,
-                                    const struct GufoWsSession* socket,
-                                    GufoServeBytes id,
-                                    const GufoAudioTranscriber* transcriber);
-
 /* Settings of a conversation, or of one reply. */
 typedef struct GufoAudioConversationSettings {
   GufoServeBytes instructions;
@@ -326,16 +319,6 @@ typedef struct GufoAudioConversation {
                            const GufoAudioReplyEvents* events,
                            GufoAudioReply* reply, const GufoAudioSink* sink);
 } GufoAudioConversation;
-
-/* Serves one spoken conversation until its socket closes, and ends the thread
- * it started. False after an internal failure. */
-bool gufo_audio_serve_conversation(const GufoAudioService* service,
-                                   const struct GufoWsSession* socket,
-                                   GufoServeBytes id,
-                                   const GufoAudioConversation* conversation);
-
-/* The browser page of /voice, valid as long as the program runs. */
-GufoServeBytes gufo_audio_voice_page(void);
 
 typedef enum GufoAudioInput {
   GUFO_AUDIO_INPUT_TEXT = 0,
@@ -458,16 +441,6 @@ typedef struct GufoSpeechRunner {
                        const GufoSpeechEvents* events, GufoAudioReport* report,
                        const GufoAudioSink* sink);
 } GufoSpeechRunner;
-
-/* Serves one speech session on the calling thread until its client ends it or
- * its socket closes, and ends every thread it started. `log_info` takes one
- * line, without the request's name. GUFO_AUDIO_CALL_RAISED when the runner
- * raised, and GUFO_AUDIO_CALL_FAILED when the session failed otherwise: the
- * caller then closes the socket with 1011. */
-GufoAudioCall gufo_audio_serve_speech(
-    const GufoAudioService* service, const struct GufoWsSession* socket,
-    const GufoSpeechRunner* runner, void* context,
-    void (*log_info)(void* context, GufoServeBytes line));
 
 /* A NAME=VALUE option. */
 typedef struct GufoAudioNamed {

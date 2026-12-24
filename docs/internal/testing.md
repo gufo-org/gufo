@@ -162,8 +162,8 @@ after it.
 round trips, canonical padding, decoded-size limits, data URLs and invalid
 reference audio. Rust unit tests cover error ordering and the codec itself.
 
-`http_request_test` checks expected head fields and framing through the C ABI,
-both at once and one byte at a time. It fixes each intentional difference of
+The Rust tests of `src/protocol/http` check head fields and framing, both at
+once and one byte at a time. They fix each intentional difference of
 the port: strict request-line whitespace, token methods, valid UTF-8 targets,
 no control bytes in targets or values, a 100-field limit, bare LF line ends
 and one leading empty line. Rust tests also check query parameters, header
@@ -178,11 +178,10 @@ fields.
 `/v1/audio/transcriptions` with generated results of the model, and compares
 the replies, stream events and log details with pinned ones.
 
-`websocket_frame_test` checks expected queued messages and reply frames through
-the C ABI: fragments, pings, close codes, UTF-8, length encodings, truncation
-and queue limits. Rust tests cover protocol rejections and buffer reuse;
-`audio_websocket_test` covers sockets. All three parser caller tests run in
-the CPU suite. The frozen C++ decoders and multipart parsers were retired after
+The Rust tests of `src/protocol/websocket` check the frame reader: fragments,
+pings, close codes, UTF-8, length encodings, truncation, protocol rejections
+and buffer reuse. `audio_websocket_test` covers sockets and
+`websocket_queue_test` their queue limits. The frozen C++ decoders and multipart parsers were retired after
 their ports shipped in v0.34.0 or earlier. The audio decoder has no frozen C++ oracle; its independent
 symphonia PCM and numerical resampler checks remain.
 
@@ -456,31 +455,26 @@ cover size and number edges, adapter sums, the combined 32-megapixel upload
 limit, the C ABI and, under a failing allocator, rejections instead of an
 abort.
 
-`video_request_test` checks the Rust video request decoder
-(`src/protocol/video_request`) through `DecodeVideoRequest` in
-`src/serving/api/video_api.cpp`, against one real `VideoJobService` with the
-MiniMax H3 provider and two aliases. The service is never ready, so no job or
-storage is touched. An accepted edge case pins the job request it built,
-every field and both keyframes' bytes. Bodies come from seeded valid members,
-as JSON and as multipart forms, and seeded mutations (dropped, null and
-retyped members, number edges, unknown `gufo` members, preset mismatches,
-output formats and truncation), plus fixed edge cases: non-object bodies,
-conditioning, keyframe sources, media types, non-UTF-8 form fields, the
-form's field limits, malformed forms and an upload one byte over 20 MiB.
-`--timing N` also times two large bodies rejected at their last keyframe. It
-exists only when `minimax_h3` is selected, as in the default discovery build;
-it runs in the CPU suite. The crate's Rust tests cover media-type trimming,
-number edges, check order, callbacks, the C ABI and, under a failing
-allocator, rejections instead of an abort.
+`http_video_replies_test` sends fixed requests over sockets to a server of the
+MiniMax H3 video routes and compares every reply, log line and trace record,
+apart from clocks, with `tests/serving/api/http_video_replies.golden`, which was
+recorded from the C++ handlers. A stand-in for the model runs the jobs and
+records what reached it. The requests cover the members of a request as JSON
+and as a form, keyframe sources, a job's states, a restart, byte ranges, and a
+server without the service or the provider. `--record` prints a new recording.
+It exists only when `minimax_h3` is selected, as in the default discovery build;
+it runs in the CPU suite. Rust tests cover the decoder
+(`src/protocol/video_request`), and what the model's callbacks may answer
+(`src/serving/api/router/src/video_tests.rs`), both also with refused memory.
 
 `video_jobs_scenario_test` runs scenarios on the Rust video job service
 (`src/serving/vision/video_jobs`) with a fixed clock, IDs and runner
 outcomes: admission, lifecycle, runner outcomes, cancellation, expiry,
-recovery, storage faults and the clock. Every result, error, job snapshot
-and stored file goes into a transcript, which must equal the one in
-`tests/serving/vision/video_jobs_expected.inc`. The transcripts were
-recorded when they matched those of the frozen C++ service the Rust one
-replaced, before it was retired. A completed job the C++ service stored,
+recovery, storage faults and the clock. It asks over the HTTP routes, with the
+C++ model host behind them. Every status, error, job and stored file goes
+into a transcript, which must equal the one in
+`tests/serving/vision/video_jobs_expected.inc`. The transcripts match those of
+the frozen C++ service the Rust one replaced, before it was retired. A completed job the C++ service stored,
 kept in `video_jobs_cpp_store.inc`, must still be recovered as that service
 recovered it. Run the test with `--record` and
 `tests/serving/vision/record_transcripts.py` to record the transcripts again

@@ -19,6 +19,11 @@ mod snapshot;
 mod storage;
 mod worker;
 
+pub use ffi::{
+    GufoVideoJobDuration, GufoVideoJobGeneration, GufoVideoJobLogLevel, GufoVideoJobs,
+    GufoVideoJobsBytesFn, GufoVideoJobsHost, GufoVideoJobsOptions, Job, gufo_video_jobs_free,
+    gufo_video_jobs_new,
+};
 pub use host::{Generation, Host, HostFailed, LogLevel, Signals, Telemetry};
 pub use launch::{LaunchConfig, launch};
 pub use model::{Output, Parameters, is_h3_model};

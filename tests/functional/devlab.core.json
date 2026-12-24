@@ -31,11 +31,14 @@
         "tools/h3/**",
         "tools/gufo/h3*",
         "tests/cli/video/**",
-        "tests/serving/api/video_*",
         "tests/serving/vision/video_*",
         "src/protocol/video_request/**",
         "src/serving/*/video*",
+        "src/serving/api/router/src/video*",
+        "tests/serving/api/http_video_replies*",
         "src/ext/video.hpp",
+        "src/ext/video_parameters/**",
+        "tests/ext/video_parameters/**",
         "src/serving/decision/**",
         "src/ext/decision.hpp",
         "src/cli/dispatch/cpp/decision_shim.cpp",
@@ -48,10 +51,11 @@
       "id": "shared-audio",
       "priority": 20,
       "paths": [
-        "src/serving/*/audio_websocket*",
+        "src/serving/api/router/src/socket.rs",
+        "src/serving/api/socket_models_host.cpp",
+        "src/serving/audio/cpp/socket_models.hpp",
         "tests/serving/audio/audio_websocket*",
         "tests/functional/fixtures/audio/**",
-        "src/serving/api/websocket_upgrade.*",
         "src/cli/dispatch/src/serve/speech.rs"
       ],
       "owners": [
@@ -380,7 +384,8 @@
       "paths": [
         "src/serving/text/tp_*",
         "src/ext/text_tp.*",
-        "src/serving/api/cache_events*"
+        "src/serving/api/cache_events*",
+        "src/serving/api/router/src/cache_events.rs"
       ],
       "owners": [
         "flash-next-q4"

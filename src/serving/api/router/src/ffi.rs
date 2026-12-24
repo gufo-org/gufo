@@ -3,9 +3,9 @@
 use crate::app::{Api, Call, answer_call};
 use crate::host::{Host, Raised, bytes, view};
 use crate::reply::{Broken, Ended};
-use gufo_audio::GufoAudioService;
 use gufo_audio::clip::GufoTranscriptionRunner;
 use gufo_audio::speech::GufoSpeechRunner;
+use gufo_audio::{GufoAudioConversation, GufoAudioService, GufoAudioTranscriber};
 use gufo_chat_request::GufoChatSampling;
 use gufo_chat_response::{GufoChatFinishReason, GufoChatMetrics};
 use gufo_decision::GufoDecisionService;
@@ -14,10 +14,12 @@ use gufo_embedding_request::GufoEmbeddingOptions;
 use gufo_ffi::guard;
 use gufo_generation_parse::GufoGenerationConfig;
 use gufo_http_server::{
-    GufoHttpBytesSink, GufoHttpHandlerFn, GufoHttpServer, GufoHttpServerConfig, GufoHttpSliceView,
+    GufoHttpBytesSink, GufoHttpServer, GufoHttpServerConfig, GufoHttpSliceView, GufoWsSession,
 };
 use gufo_image_service::GufoImageService;
 use gufo_media_service::GufoMediaJobs;
+use gufo_video_jobs::GufoVideoJobs;
+use gufo_video_parameters::GufoVideoParameters;
 use http::{HeaderMap, HeaderName, HeaderValue};
 use std::ffi::{c_int, c_void};
 use std::io::Read;
@@ -606,6 +608,59 @@ pub struct GufoApiMediaRunner {
     >,
 }
 
+pub type GufoApiVideoParametersFn =
+    unsafe extern "C" fn(out: *mut c_void, parameters: *const GufoVideoParameters);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GufoApiVideoRunner {
+    pub context: *mut c_void,
+    pub jobs: *const GufoVideoJobs,
+    pub serves:
+        Option<unsafe extern "C" fn(context: *mut c_void, model: GufoHttpSliceView) -> bool>,
+    pub preset: Option<
+        unsafe extern "C" fn(
+            name: GufoHttpSliceView,
+            parameters: GufoApiVideoParametersFn,
+            message: GufoHttpBytesSink,
+            out: *mut c_void,
+        ) -> c_int,
+    >,
+    pub duration_frames: Option<
+        unsafe extern "C" fn(
+            seconds: GufoHttpSliceView,
+            frames: *mut i32,
+            message: GufoHttpBytesSink,
+            out: *mut c_void,
+        ) -> c_int,
+    >,
+    pub validate: Option<
+        unsafe extern "C" fn(
+            parameters: *const GufoVideoParameters,
+            message: GufoHttpBytesSink,
+            out: *mut c_void,
+        ) -> c_int,
+    >,
+    pub read_image_url: Option<
+        unsafe extern "C" fn(
+            url: GufoHttpSliceView,
+            bytes: GufoHttpBytesSink,
+            error: GufoHttpBytesSink,
+            out: *mut c_void,
+        ) -> c_int,
+    >,
+    pub is_image: Option<unsafe extern "C" fn(bytes: GufoHttpSliceView) -> bool>,
+    pub payload: Option<
+        unsafe extern "C" fn(
+            prompt: GufoHttpSliceView,
+            parameters: *const GufoVideoParameters,
+            seed: u64,
+            error: GufoHttpBytesSink,
+            out: *mut c_void,
+        ) -> *mut c_void,
+    >,
+}
+
 /// Transcription, without a service unless the server hears.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -976,12 +1031,146 @@ impl GufoApiTextRunner {
     };
 }
 
+pub const GUFO_API_CACHE_STORED: u32 = 0;
+pub const GUFO_API_CACHE_REMOVED: u32 = 1;
+pub const GUFO_API_CACHE_CLEARED: u32 = 2;
+
+const CACHE_ID_BYTES: usize = 16;
+const CACHE_PARTITION_BYTES: usize = 32;
+
+/// A checkpoint of the cache listing or of an event.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GufoApiCacheEntry {
+    pub sequence: u64,
+    pub kind: u32,
+    pub id: *const u8,
+    pub parent: *const u8,
+    pub children: *const u8,
+    pub child_count: usize,
+    pub depth_tokens: u64,
+    pub bytes: u64,
+    pub tier: GufoHttpSliceView,
+    pub purpose: GufoHttpSliceView,
+    pub reason: GufoHttpSliceView,
+    pub partition: *const u8,
+    pub last_used_at: i64,
+}
+
+// SAFETY of the methods: an entry reaches this crate only inside a callback,
+// whose contract in api.h keeps its bytes valid for the call.
+#[allow(unsafe_code)]
+impl GufoApiCacheEntry {
+    pub fn id(&self) -> Option<&[u8]> {
+        // SAFETY: as above.
+        unsafe { optional(self.id, CACHE_ID_BYTES) }
+    }
+
+    pub fn parent(&self) -> Option<&[u8]> {
+        // SAFETY: as above.
+        unsafe { optional(self.parent, CACHE_ID_BYTES) }
+    }
+
+    pub fn partition(&self) -> Option<&[u8]> {
+        // SAFETY: as above.
+        unsafe { optional(self.partition, CACHE_PARTITION_BYTES) }
+    }
+
+    pub fn children(&self) -> impl Iterator<Item = &[u8]> {
+        let bytes = self.child_count.saturating_mul(CACHE_ID_BYTES);
+        // SAFETY: as above.
+        unsafe { optional(self.children, bytes) }
+            .unwrap_or_default()
+            .as_chunks::<CACHE_ID_BYTES>()
+            .0
+            .iter()
+            .map(|id| &id[..])
+    }
+}
+
+/// `length` bytes, or `None` for a null pointer.
+///
+/// # Safety
+/// As `gufo_ffi::input`.
+#[allow(unsafe_code)]
+unsafe fn optional<'a>(data: *const u8, length: usize) -> Option<&'a [u8]> {
+    // SAFETY: the caller's promise.
+    if data.is_null() { None } else { unsafe { gufo_ffi::input(data, length) } }
+}
+
+pub type GufoApiCacheEntryFn =
+    Option<unsafe extern "C" fn(out: *mut c_void, entry: *const GufoApiCacheEntry)>;
+
+/// The event log of the prompt cache.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GufoApiCacheEvents {
+    pub log: *mut c_void,
+    pub instance: GufoHttpSliceView,
+    pub only_connection: bool,
+    pub list: Option<
+        unsafe extern "C" fn(
+            log: *mut c_void,
+            sequence: *mut u64,
+            entry: GufoApiCacheEntryFn,
+            error: GufoHttpBytesSink,
+            out: *mut c_void,
+        ) -> c_int,
+    >,
+    pub subscribe: Option<unsafe extern "C" fn(log: *mut c_void) -> *mut c_void>,
+    pub unsubscribe: Option<unsafe extern "C" fn(slot: *mut c_void)>,
+    pub sequence: Option<unsafe extern "C" fn(log: *mut c_void) -> u64>,
+    pub since: Option<
+        unsafe extern "C" fn(
+            log: *mut c_void,
+            after: u64,
+            limit: usize,
+            sequence: *mut u64,
+            lagged: *mut bool,
+            entry: GufoApiCacheEntryFn,
+            error: GufoHttpBytesSink,
+            out: *mut c_void,
+        ) -> c_int,
+    >,
+    pub open: Option<unsafe extern "C" fn(log: *mut c_void) -> bool>,
+    pub wait: Option<unsafe extern "C" fn(log: *mut c_void, after: u64, milliseconds: u32)>,
+}
+
+/// The models behind the realtime socket.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GufoApiSocketModels {
+    pub context: *mut c_void,
+    pub converses: bool,
+    pub open_transcriber: Option<
+        unsafe extern "C" fn(
+            context: *mut c_void,
+            session: *const GufoWsSession,
+            id: GufoHttpSliceView,
+            transcriber: *mut GufoAudioTranscriber,
+        ) -> *mut c_void,
+    >,
+    pub open_conversation: Option<
+        unsafe extern "C" fn(
+            context: *mut c_void,
+            id: GufoHttpSliceView,
+            conversation: *mut GufoAudioConversation,
+        ) -> *mut c_void,
+    >,
+    pub close: Option<
+        unsafe extern "C" fn(
+            model: *mut c_void,
+            error: GufoHttpBytesSink,
+            out: *mut c_void,
+        ) -> c_int,
+    >,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct GufoApiHost {
     pub context: *mut c_void,
     pub device_lost_message: GufoHttpSliceView,
-    pub handle: GufoHttpHandlerFn,
     pub device_lost: Option<unsafe extern "C" fn(context: *mut c_void) -> c_int>,
     pub jobs: Option<unsafe extern "C" fn(context: *mut c_void, jobs: *mut GufoApiJobs)>,
     pub ready: Option<
@@ -1030,6 +1219,7 @@ pub struct GufoApiHost {
     pub decisions: GufoApiDecisionRunner,
     pub images: GufoApiImageRunner,
     pub media: GufoApiMediaRunner,
+    pub video: GufoApiVideoRunner,
     pub speech: GufoApiSpeechRunner,
     pub transcription: GufoApiTranscriptionRunner,
     pub text: GufoApiTextRunner,
@@ -1064,6 +1254,9 @@ pub struct GufoApiHost {
     >,
     pub log_request:
         Option<unsafe extern "C" fn(context: *mut c_void, request: *const GufoApiRequestLog)>,
+    pub cache_events: GufoApiCacheEvents,
+    pub voice_page: bool,
+    pub sockets: GufoApiSocketModels,
 }
 
 /// # Safety

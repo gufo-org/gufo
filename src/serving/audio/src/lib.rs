@@ -37,9 +37,16 @@ pub use gate::{Gate, Refusal, Turn};
 pub use launch::{Launch, LaunchConfig, Started, launch};
 pub use metrics::{Session, SessionKind};
 pub use request::{Outcome, Raised, Report, Request};
+pub use speech_socket::{SocketEnd, serve_speech};
 pub use synthesis::{Conditioning, Mode, Synthesis, SynthesisRunner, Variant};
 pub use transcription::{Limits, Transcription, TranscriptionRunner};
+pub use transcription_socket::{GufoAudioTranscriber, serve_transcription};
+pub use voice_socket::{GufoAudioConversation, VOICE_PAGE, serve_conversation};
 pub use voices::{Named, Voice, VoiceSpecs};
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[global_allocator]
+static ALLOCATOR: gufo_ffi::testing::OneRefusal = gufo_ffi::testing::OneRefusal;

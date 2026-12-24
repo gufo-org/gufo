@@ -6,6 +6,7 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 mod app;
+mod cache_events;
 mod chat;
 mod completions;
 mod decision;
@@ -30,12 +31,16 @@ mod rerank;
 mod rerank_request;
 mod sdapi;
 mod service;
+mod socket;
 mod speech;
 mod stod;
 mod text;
 mod text_model;
 mod transcription;
+mod unavailable;
 mod utf8;
+mod video;
+mod video_runner;
 mod wire;
 
 pub use ffi::*;
@@ -52,3 +57,7 @@ mod tests;
 mod text_tests;
 #[cfg(test)]
 mod transcription_tests;
+#[cfg(test)]
+mod transport_tests;
+#[cfg(test)]
+mod video_tests;

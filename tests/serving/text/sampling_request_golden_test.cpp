@@ -8,20 +8,24 @@
 // An accepted request shows the values the backend got that differ from the
 // server's defaults.
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstddef>
 #include <cstdio>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "src/formats/json/cpp/json.hpp"
+#include "src/runtime/logging/logging.hpp"
 #include "src/serving/text/chat_request.hpp"
 #include "src/serving/text/logprobs.hpp"
 #include "src/serving/text/sampling_request.hpp"
@@ -451,7 +455,10 @@ void Stops(Server& server) {
 }
 
 /// Which of two wrong members a client hears about.
-void Order(Server& server) {
+/// What `endpoint` reports of two wrong members.
+std::string OrderOn(const Endpoint& endpoint) {
+  Server server;
+  std::ostringstream lines;
   constexpr std::string_view kWrong[] = {R"("temperature":"x")",
                                          R"("temperature":2.5)",
                                          R"("top_k":-1)",
@@ -497,37 +504,49 @@ void Order(Server& server) {
                                          R"("cache_prompt":1)",
                                          R"("tool_choice":1)",
                                          R"("model":1)"};
-  for (const Endpoint& endpoint : kEndpoints) {
-    // A line per first member: 1 when it is reported, 2 for the second, `=`
-    // when both alone give the same answer, `?` for another answer. Members
-    // the endpoint accepts or already has are left out.
-    Section("error order on " + std::string(endpoint.name));
-    std::vector<std::pair<std::string_view, std::string>> wrong;
-    for (const auto members : kWrong) {
-      const auto result = server.Result(endpoint, members);
-      if (!result.starts_with("200") &&
-          result.find("parse_error") == std::string::npos)
-        wrong.emplace_back(members, result);
-    }
-    for (const auto& [first, first_result] : wrong) {
-      std::string line;
-      for (const auto& [second, second_result] : wrong) {
-        const auto name = [](std::string_view member) {
-          return member.substr(0, member.find(':'));
-        };
-        if (name(first) == name(second)) {
-          line += '.';
-          continue;
-        }
-        const auto both = server.Result(
-            endpoint, std::string(first) + "," + std::string(second));
-        line += first_result == second_result ? '='
-                : both == first_result        ? '1'
-                : both == second_result       ? '2'
-                                              : '?';
+  // A line per first member: 1 when it is reported, 2 for the second, `=`
+  // when both alone give the same answer, `?` for another answer. Members
+  // the endpoint accepts or already has are left out.
+  std::vector<std::pair<std::string_view, std::string>> wrong;
+  for (const auto members : kWrong) {
+    const auto result = server.Result(endpoint, members);
+    if (!result.starts_with("200") &&
+        result.find("parse_error") == std::string::npos)
+      wrong.emplace_back(members, result);
+  }
+  for (const auto& [first, first_result] : wrong) {
+    std::string line;
+    for (const auto& [second, second_result] : wrong) {
+      const auto name = [](std::string_view member) {
+        return member.substr(0, member.find(':'));
+      };
+      if (name(first) == name(second)) {
+        line += '.';
+        continue;
       }
-      transcript << line << "  " << first << " => " << first_result << '\n';
+      const auto both = server.Result(
+          endpoint, std::string(first) + "," + std::string(second));
+      line += first_result == second_result ? '='
+              : both == first_result        ? '1'
+              : both == second_result       ? '2'
+                                            : '?';
     }
+    lines << line << "  " << first << " => " << first_result << '\n';
+  }
+  return lines.str();
+}
+
+/// Thousands of requests, so every endpoint has a server and a thread.
+void Order() {
+  std::array<std::string, std::size(kEndpoints)> lines;
+  {
+    std::vector<std::jthread> threads;
+    for (std::size_t i = 0; i < lines.size(); ++i)
+      threads.emplace_back([&lines, i] { lines[i] = OrderOn(kEndpoints[i]); });
+  }
+  for (std::size_t i = 0; i < lines.size(); ++i) {
+    Section("error order on " + std::string(kEndpoints[i].name));
+    transcript << lines[i];
   }
 }
 
@@ -633,12 +652,15 @@ void Values() {
 }  // namespace
 
 int main(int argc, char** argv) {
+  // A log line for each of thousands of rejections takes longer than the
+  // requests where the terminal or pipe is slow.
+  gufo::server::Logger::SetLevel(gufo::server::LogLevel::kError);
   {
     Server server;
     Values(server);
     Logprobs(server);
     Stops(server);
-    Order(server);
+    Order();
     Defaults(server);
   }
   Values();

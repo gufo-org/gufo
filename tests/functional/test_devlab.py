@@ -223,8 +223,11 @@ class PlanTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(self.models('tests/serving/api/openai_chat_test.cpp', path),
                                  {'flash-next-q4', 'qwen27-q4', 'inkling-2-mini', 'nemochonk-nano', 'qwen4-35b-a3b-q4'})
-        self.assertEqual(self.models('tests/serving/audio/audio_websocket_test.cpp'),
-                         {'qwen3-asr', 'qwen3-asr-npu'} | {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'})
+        for path in ('tests/serving/audio/audio_websocket_test.cpp', 'src/serving/api/router/src/socket.rs',
+                     'src/serving/api/socket_models_host.cpp', 'src/serving/audio/cpp/socket_models.hpp'):
+            with self.subTest(path=path):
+                self.assertEqual(self.models(path),
+                                 {'qwen3-asr', 'qwen3-asr-npu'} | {'qwen3-tts-base', 'qwen3-tts-custom', 'qwen3-tts-design', 'qwen3-tts-custom-npu'})
         self.assertEqual(self.models('tests/cli/unlisted_test.cpp'), set())
         for path in ('tools/bench/model-bench.py', 'schemas/benchmarks.schema.json', 'vcpkg.json',
                      'examples/extension_template/extension.json', 'include/gufo/ext/tts.hpp',
@@ -235,7 +238,7 @@ class PlanTest(unittest.TestCase):
 
     def test_shared_api_and_build_paths_select_every_model_by_rule(self):
         # An explicit rule, not the fallback; Cargo and extension changes gate speed like a build change.
-        for path in ('src/serving/api/api_routes.cpp', 'src/serving/launch/serve_launch.cpp',
+        for path in ('src/serving/api/api_host.cpp', 'src/serving/launch/serve_launch.cpp',
                      'src/serving/metrics/src/lib.rs', 'src/ext/runtime.cpp', 'include/gufo/ext/registry.hpp',
                      'Cargo.lock', 'rust-toolchain.toml', 'extensions.lock'):
             with self.subTest(path=path):
@@ -281,7 +284,7 @@ class PlanTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertFalse(llms & self.models(path))
         # Other code an LLM routes, builds or is tested through.
-        for path in ('src/serving/api/api_routes.cpp', 'src/formats/png/src/lib.rs', 'Cargo.toml', 'Cargo.lock',
+        for path in ('src/serving/api/api_host.cpp', 'src/formats/png/src/lib.rs', 'Cargo.toml', 'Cargo.lock',
                      'src/platform/ffi/rust_bundle/src/lib.rs', 'tests/functional/runner.py'):
             with self.subTest(path=path):
                 self.assertLessEqual(llms, self.models(path))
@@ -360,7 +363,8 @@ class PlanTest(unittest.TestCase):
             # Two-machine serving and the cache event routes never run on one
             # Devlab device; one LLM covers the single-machine path beside them.
             ('src/serving/text/tp_executor.cpp', {'flash-next-q4'}),
-            ('src/serving/api/cache_events_api.cpp', {'flash-next-q4'}),
+            ('src/serving/api/cache_events_host.cpp', {'flash-next-q4'}),
+            ('src/serving/api/router/src/cache_events.rs', {'flash-next-q4'}),
             ('src/ext/tts.hpp', tts | {'yue2-3b'}),  # Music returns TtsAudioBuffer.
             ('src/ext/asr.hpp', asr),
             ('src/ext/image.hpp', {'qwen-image-turbo'}),

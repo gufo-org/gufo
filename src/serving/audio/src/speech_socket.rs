@@ -3,19 +3,16 @@
 //! socket. An utterance whose text arrives while it is
 //! spoken has a thread of its own, which sends the audio.
 
-use crate::callback::{CALL_FAILED, CALL_OK, CALL_RAISED, GufoAudioCall, model_thread};
-use crate::ffi::GufoAudioService;
+use crate::callback::model_thread;
 use crate::pcm;
-use crate::speech::{Fault, Format, GufoSpeechRunner, Listener, Reply, Speaker, Speech, Streamed};
+use crate::speech::{Fault, Format, Listener, Reply, Speaker, Speech, Streamed};
 use crate::text_queue::{Input, TextQueue, has_words};
-use gufo_ffi::{guard, guard_or};
+use gufo_ffi::guard;
 use gufo_http_server::GufoWsSession;
-use gufo_serve_host::GufoServeBytes;
 use gufo_speech_stream::{
     Audio, Call, FAILED, Host, KEEP_READING, Session, error_event, json_string,
 };
 use std::cell::{Cell, RefCell};
-use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::{Scope, ScopedJoinHandle};
@@ -33,8 +30,6 @@ pub enum GufoAudioInput {
     End = 2,
     Cancelled = 3,
 }
-
-type LogFn = unsafe extern "C" fn(context: *mut c_void, line: GufoServeBytes);
 
 /// What the session and the thread that speaks an utterance share.
 #[derive(Default)]
@@ -138,7 +133,7 @@ struct SocketHost<'scope, 'env> {
     threads: &'scope Scope<'scope, 'env>,
     active: RefCell<Option<Active<'scope>>>,
     speaker: Speaker<'env>,
-    log: (*mut c_void, LogFn),
+    log: &'env dyn Fn(&str),
     /// The runner raised an exception without a message.
     raised: Cell<bool>,
 }
@@ -194,12 +189,8 @@ impl Host for SocketHost<'_, '_> {
         self.socket.is_closed()
     }
 
-    #[allow(unsafe_code)]
     fn log_info(&self, line: &str) {
-        let (context, log) = self.log;
-        // SAFETY: valid during the session, as `gufo_audio_serve_speech`'s
-        // caller guarantees; the line outlives the call.
-        unsafe { log(context, GufoServeBytes::new(line.as_bytes())) }
+        (self.log)(line);
     }
 
     fn validate(&self, body: &str) -> Call {
@@ -278,29 +269,22 @@ impl Host for SocketHost<'_, '_> {
     }
 }
 
-/// Serves one speech session until its client ends it or its socket closes.
-/// `GUFO_AUDIO_CALL_RAISED` when the runner raised an exception without a
-/// message, and `GUFO_AUDIO_CALL_FAILED` after any other failure.
-///
-/// # Safety
-/// `service` and `socket` are null or live. `runner` is null or valid, and so
-/// are its callbacks and context and those of the log, until the call returns.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_audio_serve_speech(
-    service: *const GufoAudioService,
-    socket: *const GufoWsSession,
-    runner: *const GufoSpeechRunner,
-    context: *mut c_void,
-    log_info: Option<LogFn>,
-) -> GufoAudioCall {
-    guard_or(CALL_FAILED, || {
-        // SAFETY: as the caller guarantees.
-        let (service, socket, runner) =
-            unsafe { (service.as_ref()?, socket.as_ref()?, runner.as_ref()?) };
-        // SAFETY: as above.
-        let speaker = unsafe { Speaker::new(service, runner) }?;
-        let log = (context, log_info?);
+/// How the session of a socket ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SocketEnd {
+    /// Its client ended it, or the socket closed.
+    Closed,
+    /// It failed: the caller closes the socket.
+    Failed,
+    /// The runner raised an exception without a message.
+    Raised,
+}
+
+/// Serves one speech session on the calling thread until its client ends it or
+/// its socket closes, and ends every thread it started. `log` takes one line,
+/// without the request's name.
+pub fn serve_speech(speaker: Speaker<'_>, socket: &GufoWsSession, log: &dyn Fn(&str)) -> SocketEnd {
+    guard(SocketEnd::Failed, || {
         std::thread::scope(|threads| {
             let host = SocketHost {
                 socket,
@@ -317,11 +301,11 @@ pub unsafe extern "C" fn gufo_audio_serve_speech(
             {
                 close = session.handle(&host, &message);
             }
-            Some(match close {
-                _ if host.raised.get() => CALL_RAISED,
-                FAILED => CALL_FAILED,
-                _ => CALL_OK,
-            })
+            match close {
+                _ if host.raised.get() => SocketEnd::Raised,
+                FAILED => SocketEnd::Failed,
+                _ => SocketEnd::Closed,
+            }
         })
     })
 }

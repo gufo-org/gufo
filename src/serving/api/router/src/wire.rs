@@ -59,7 +59,8 @@ pub fn preflight(headers: &HeaderMap) -> Answer {
 fn all_headers<'a>(answer: &'a Answered<'_>) -> Vec<(&'static str, &'a [u8])> {
     let has = |name: &str| answer.headers.iter().any(|(own, _)| own.eq_ignore_ascii_case(name));
     let mut out: Vec<(&'static str, &[u8])> = Vec::with_capacity(answer.headers.len() + 5);
-    if !has("Content-Type") {
+    // An upgraded connection has no body.
+    if answer.socket.is_none() && !has("Content-Type") {
         out.push(("Content-Type", b"application/json"));
     }
     out.push(("Access-Control-Allow-Origin", b"*"));

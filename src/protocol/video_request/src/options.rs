@@ -1,7 +1,7 @@
 //! The `gufo` member's video options, checked as `CreateVideo` checked them.
 
 use crate::form::Item;
-use crate::{GufoVideoAccepted as Accepted, GufoVideoText, Outcome, bad_request};
+use crate::{Accepted, Outcome, bad_request};
 use gufo_json::Value;
 use gufo_json::access::number;
 
@@ -26,8 +26,8 @@ fn or<T>(value: Option<T>, code: &'static str, message: &'static str) -> Outcome
 }
 
 /// A string member's bytes.
-fn text(value: &Value) -> Option<GufoVideoText> {
-    value.as_str().map(|t| GufoVideoText::new(t.as_bytes()))
+fn text(value: &Value) -> Option<&[u8]> {
+    value.as_str().map(str::as_bytes)
 }
 
 fn known((key, _): &(String, Value)) -> bool {
@@ -36,7 +36,11 @@ fn known((key, _): &(String, Value)) -> bool {
 
 /// Reads `gufo` into `out`, which holds the defaults, then checks that an
 /// explicit preset matches the model's.
-pub fn read(gufo: Option<Item<'_>>, out: &mut Accepted, model: Option<&[u8]>) -> Outcome<()> {
+pub fn read<'a>(
+    gufo: Option<Item<'a>>,
+    out: &mut Accepted<'a>,
+    model: Option<&[u8]>,
+) -> Outcome<()> {
     let message = "'gufo' must contain only supported video options";
     let gufo = match gufo {
         None => return Ok(()),
@@ -58,11 +62,11 @@ pub fn read(gufo: Option<Item<'_>>, out: &mut Accepted, model: Option<&[u8]>) ->
     }
     if let Some(frames) = gufo.get("frames") {
         let message = "'gufo.frames' must be a positive legal frame count";
-        out.frames = or(json_frame(frames), "invalid_frames", message)?;
+        out.frames = Some(or(json_frame(frames), "invalid_frames", message)?);
     }
     if let Some(selected) = gufo.get("selected_frame") {
         let message = "'gufo.selected_frame' must be a non-negative integer";
-        out.selected_frame = or(json_frame(selected), "invalid_selected_frame", message)?;
+        out.selected_frame = Some(or(json_frame(selected), "invalid_selected_frame", message)?);
     }
     let chosen = preset.and_then(Value::as_str).map(str::as_bytes);
     if model.is_some_and(|model| chosen.is_some_and(|chosen| chosen != model)) {

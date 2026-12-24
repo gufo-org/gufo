@@ -19,7 +19,7 @@
 #include <utility>
 
 #include "src/formats/json/cpp/json.hpp"
-#include "src/serving/api/api_routes.hpp"
+#include "tests/support/http_server.hpp"
 
 namespace gufo::test {
 

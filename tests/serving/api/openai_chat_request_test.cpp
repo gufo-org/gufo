@@ -1,3 +1,4 @@
+#include "tests/support/chat_decode_support.hpp"
 #include "tests/support/doctest.hpp"
 #include "tests/support/openai_chat_test_support.hpp"
 
@@ -222,14 +223,14 @@ TEST_CASE("TestImageCountAndByteBudget") {
   std::string error;
   for (unsigned i = 0; i < 17; ++i) {
     gufo::tokenization::ChatMessage parsed;
-    Expect(gufo::server::DecodeResponseItem(response_message, &parsed, budget,
-                                            &error) &&
+    Expect(gufo::test::DecodeResponseItem(response_message, &parsed, budget,
+                                          &error) &&
                parsed.images.size() == 1,
            "Responses accepts more than sixteen images across messages");
   }
   gufo::tokenization::ChatMessage parsed;
-  Expect(!gufo::server::DecodeResponseItem(response_message, &parsed, budget,
-                                           &error) &&
+  Expect(!gufo::test::DecodeResponseItem(response_message, &parsed, budget,
+                                         &error) &&
              error.find("byte") != std::string::npos,
          "aggregate byte protection still covers every message");
 }
@@ -299,7 +300,7 @@ TEST_CASE("TestToolImagesRetainOrderAndIdentity") {
     gufo::core::ImageReadBudget budget;
     gufo::tokenization::ChatMessage message;
     std::string error;
-    Expect(gufo::server::DecodeResponseItem(item, &message, budget, &error) &&
+    Expect(gufo::test::DecodeResponseItem(item, &message, budget, &error) &&
                message.images.size() == 1 &&
                message.images[0].detail == Detail::kLow,
            "Responses input_image.detail reaches the image part: " + error);
@@ -321,7 +322,7 @@ TEST_CASE("TestToolImagesRetainOrderAndIdentity") {
       budget.remaining_bytes = 3;
       gufo::tokenization::ChatMessage message;
       std::string error;
-      Expect(gufo::server::DecodeResponseItem(item, &message, budget, &error),
+      Expect(gufo::test::DecodeResponseItem(item, &message, budget, &error),
              "Responses accepts image-bearing tool outputs: " + error);
       Expect(
           message.role == ChatRole::kTool &&
@@ -332,7 +333,7 @@ TEST_CASE("TestToolImagesRetainOrderAndIdentity") {
               *message.images[0].bytes == std::vector<std::uint8_t>({1, 2, 3}),
           "Responses retains call association, image bytes and order");
       gufo::tokenization::ChatMessage overflow;
-      Expect(!gufo::server::DecodeResponseItem(item, &overflow, budget, &error),
+      Expect(!gufo::test::DecodeResponseItem(item, &overflow, budget, &error),
              "tool output images consume the shared request byte budget");
     }
     auto literal = parse(R"({"call_id":"literal",
@@ -342,12 +343,11 @@ TEST_CASE("TestToolImagesRetainOrderAndIdentity") {
     budget.remaining_bytes = 0;
     gufo::tokenization::ChatMessage message;
     std::string error;
-    Expect(
-        gufo::server::DecodeResponseItem(literal, &message, budget, &error) &&
-            message.images.empty() &&
-            message.content == "data:image/png;base64,AQID",
-        "string tool output stays literal text even when it spells an image "
-        "URL");
+    Expect(gufo::test::DecodeResponseItem(literal, &message, budget, &error) &&
+               message.images.empty() &&
+               message.content == "data:image/png;base64,AQID",
+           "string tool output stays literal text even when it spells an image "
+           "URL");
   }
   for (const auto* role : {"assistant", "system", "developer"}) {
     auto message = parse(R"({"content":[
@@ -642,7 +642,7 @@ TEST_CASE("TestStructuredResponseFormat") {
                rejected.body.find("invalid_tools") != std::string::npos,
            "strict tools still require closed parameter objects");
     gufo::server::ChatRequest responses;
-    Expect(!gufo::server::DecodeResponseControls(
+    Expect(!gufo::test::DecodeResponseControls(
                gufo::json::parse(R"({"text":{"format":{"type":"json_schema",
                  "name":"person","strict":true,"schema":{"type":"object",
                  "properties":{"name":{"type":"string"}},"required":["name"],
