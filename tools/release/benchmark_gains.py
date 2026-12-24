@@ -110,7 +110,7 @@ class Pairs:
                 or new["date"] < self.since or old["date"] < self.oldest):
             return None
         spec = self.registry["metrics"][metric]
-        return {"params": params, "old": old["value"], "new": new["value"], "unit": spec["unit"],
+        return {"params": params, "old": old["value"], "new": new["value"], "unit": spec["unit"], "better": spec["better"],
                 "gain": improvement(old["value"], new["value"], spec["better"])}
 
     def why_none(self) -> str:
@@ -196,10 +196,10 @@ def size(point: dict) -> str:
 
 
 def change(point: dict) -> str:
-    """`+8%` for a rate, `8% less time` for a duration."""
+    """`+8%` where higher is better, `8% less time` for a duration. `x` is a unit of both."""
     amount = round(abs(point["gain"]))
     better = point["gain"] > 0
-    if "/s" in point["unit"]:
+    if point["better"] == "higher":
         return f"{'+' if better else '−'}{amount}%"
     kind = "time" if point["unit"] in ("s", "x") else "memory" if point["unit"] in ("bytes", "GiB") else ""
     return f"{amount}% {'less' if better else 'more'} {kind}".rstrip()

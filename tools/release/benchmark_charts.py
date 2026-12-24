@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import math
+import re
 from pathlib import Path
 
 import matplotlib
@@ -145,12 +146,18 @@ def ticks(largest: float) -> list[float]:
     return [step * i for i in range(math.ceil(largest / step - 1e-9) + 1)]
 
 
+def unit_label(point: dict) -> str:
+    return point["unit"] if point["better"] == "higher" else f"{point['unit']}, lower is better"
+
+
 def draw_curve(page: Page, x: float, y: float, benchmark: dict, color: str) -> None:
     points, axis = benchmark["curve"], benchmark["axis"]
     left, width, height, top = x + 46, WIDTH / 2 - 110, 165, y + 36
     users = axis == "concurrency"
-    page.text(x, y + 18, "Decode, several users together" if users else benchmark["name"], 13, SEMIBOLD)
-    page.text(left + width, y + 18, points[0]["unit"], 11, color=INK_3, align="right")
+    # "Decode, 8 users together" names the largest point; the curve shows all of them.
+    name = re.sub(r"\d+ (users|requests)( together)?", r"several \1 together", benchmark["name"]) if users else benchmark["name"]
+    page.text(x, y + 18, name[0].upper() + name[1:], 13, SEMIBOLD)
+    page.text(left + width, y + 18, unit_label(points[0]), 11, color=INK_3, align="right")
     marks = ticks(max(max(p["old"], p["new"]) for p in points))
     xs = [left + 18 + i * (width - 36) / (len(points) - 1) for i in range(len(points))]
 
@@ -171,9 +178,8 @@ def draw_curve(page: Page, x: float, y: float, benchmark: dict, color: str) -> N
 
 def draw_bars(page: Page, x: float, y: float, benchmark: dict, color: str) -> None:
     points, width = benchmark["points"], WIDTH / 2 - 64
-    unit = points[0]["unit"]
     page.text(x, y + 18, benchmark["name"], 13, SEMIBOLD)
-    page.text(x + width, y + 18, unit if "/s" in unit else f"{unit}, lower is better", 11, color=INK_3, align="right")
+    page.text(x + width, y + 18, unit_label(points[0]), 11, color=INK_3, align="right")
     indent = 52 if size(points[0]) else 0
     scale = (width - indent - 70) / max(max(p["old"], p["new"]) for p in points)
     for index, p in enumerate(points):

@@ -139,8 +139,10 @@ class CompareTest(unittest.TestCase):
     def test_lower_is_better_for_durations(self):
         self.assertEqual(gains.improvement(2.0, 1.0, "lower"), 50)
         self.assertEqual(gains.improvement(2.0, 3.0, "higher"), 50)
-        self.assertEqual(gains.change({"gain": 50.0, "unit": "s"}), "50% less time")
-        self.assertEqual(gains.change({"gain": -8.0, "unit": "tok/s"}), "−8%")
+        self.assertEqual(gains.change({"gain": 50.0, "unit": "s", "better": "lower"}), "50% less time")
+        self.assertEqual(gains.change({"gain": -8.0, "unit": "tok/s", "better": "higher"}), "−8%")
+        self.assertEqual(gains.change({"gain": 34.0, "unit": "x", "better": "lower"}), "34% less time")
+        self.assertEqual(gains.change({"gain": 162.0, "unit": "x", "better": "higher"}), "+162%")
 
     def test_section(self):
         scale(self.new, self.metric, lambda depth: 1.2)
