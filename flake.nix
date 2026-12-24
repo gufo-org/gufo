@@ -245,6 +245,7 @@
 
           benchmarksSource = mkFilteredSource {
             directories = [
+              "docs/internal/loom"
               "docs/internal/models"
               "schemas"
               "tools/gufo"
