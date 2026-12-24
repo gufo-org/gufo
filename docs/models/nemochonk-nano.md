@@ -70,17 +70,3 @@ The model decides on its own whether to think before it answers. Requests
 choose how much with `reasoning_effort`: `low`, `high` (the default) or `max`.
 Gufo maps `minimal` to `low`, `medium` to `high` and `xhigh` to `max`;
 turning thinking off asks for `low`.
-
-## Speed
-
-As of December 19, 2026, on Strix Halo, one user:
-
-| Work | Tokens per second |
-| --- | ---: |
-| Reading a 9,000-token prompt | 2,260 |
-| Reading a 28,000-token prompt | 2,270 |
-| Writing code, with MTP | 62 |
-| Writing code, without MTP | 36 |
-
-For how these numbers were measured, and comparisons with llama.cpp, see the
-[benchmarks](../internal/models/nemochonk-nano/BENCHMARKS.md).
