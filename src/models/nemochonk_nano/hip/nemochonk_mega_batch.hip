@@ -262,7 +262,7 @@ __global__ __launch_bounds__(kBThreads) __attribute__((
 bool GdpBatchMega(hipStream_t s, const GdpBatchArgs& a) {
   const int rows = a.rows;
   const bool log = a.delta != nullptr;
-  if (rows < (log ? 1 : 8) || rows > kBMaxRows || a.nlanes < 1 ||
+  if (rows < (log ? 1 : 2) || rows > kBMaxRows || a.nlanes < 1 ||
       a.nlanes > kBatchMaxLanes || a.sync == nullptr ||
       a.proj_w.n != kBProjRows || a.proj_w.k % 512 != 0)
     return false;
@@ -279,8 +279,11 @@ bool GdpBatchMega(hipStream_t s, const GdpBatchArgs& a) {
   }
   if (next != rows)
     return false;
+  // Decode of 5 to 7 lanes is about 1% faster in separate kernels.
+  if (!log && (!one || (rows > 4 && rows < 8)))
+    return false;
   const auto launch =
-      [&]<int kPT, int kPR, bool kExact, bool kLog, bool kOne>() {
+      [&]<int kPT, int kPR, bool kExact, bool kLog, bool kTail>() {
         using P = BatchProj<kPR>;
         const int nch = (rows + kPT - 1) / kPT;
         const int pair_units = (kBPairConv + kBPairRecur) * a.nlanes;
@@ -290,32 +293,52 @@ bool GdpBatchMega(hipStream_t s, const GdpBatchArgs& a) {
             P::kAb * nch + (rows + kBWaves - 1) / kBWaves +
             kBPairs * pair_blocks + P::kGate * nch +
             (rows * kGdpHeads + kBWaves - 1) / kBWaves);
-        if (a.proj_w.tail)
-          GdpBatchKernel<kPT, kPR, kExact, kLog, kOne, true>
-              <<<blocks, kBThreads, 0, s>>>(a);
-        else
-          GdpBatchKernel<kPT, kPR, kExact, kLog, kOne, false>
-              <<<blocks, kBThreads, 0, s>>>(a);
+        GdpBatchKernel<kPT, kPR, kExact, kLog, !kLog, kTail>
+            <<<blocks, kBThreads, 0, s>>>(a);
       };
-  const auto width = [&]<bool kExact>() {
-    if (log)
-      launch.template operator()<8, 2, kExact, true, false>();
-    else if (one)
-      launch.template operator()<8, 2, kExact, false, true>();
-    else
-      launch.template operator()<8, 2, kExact, false, false>();
+  const auto run = [&]<bool kLog>() {
+    if (!a.proj_w.tail)
+      return launch.template operator()<8, 2, false, kLog, false>();
+    // Up to 10 tokens in one block, which reads and decodes each weight once;
+    // past it (verifications), two blocks of 8 tokens with four rows a wave
+    // are faster.
+    switch (rows) {
+      case 1:
+      case 2:
+        return launch.template operator()<2, 2, false, kLog, true>();
+      case 3:
+        return launch.template operator()<3, 2, true, kLog, true>();
+      case 4:
+        return launch.template operator()<4, 2, true, kLog, true>();
+      case 5:
+        if constexpr (kLog)
+          return launch.template operator()<5, 2, true, true, true>();
+        break;
+      case 6:
+        if constexpr (kLog)
+          return launch.template operator()<6, 2, true, true, true>();
+        break;
+      case 7:
+        if constexpr (kLog)
+          return launch.template operator()<7, 2, true, true, true>();
+        break;
+      case 8:
+        return launch.template operator()<8, 2, true, kLog, true>();
+      case 9:
+      case 10:
+        if constexpr (kLog)
+          return launch.template operator()<10, 2, false, true, true>();
+        break;
+      default:
+        if constexpr (kLog)
+          return launch.template operator()<8, 4, false, true, true>();
+        break;
+    }
   };
-  // Wider passes (verifications): up to 10 tokens in one block, which reads
-  // and decodes each weight once; past it, two blocks of 8 tokens with four
-  // rows a wave are faster.
-  if (rows == 8)
-    width.template operator()<true>();
-  else if (rows < 8 || !log)
-    width.template operator()<false>();
-  else if (rows <= 10)
-    launch.template operator()<10, 2, false, true, false>();
+  if (log)
+    run.template operator()<true>();
   else
-    launch.template operator()<8, 4, false, true, false>();
+    run.template operator()<false>();
   return true;
 }
 
