@@ -25,6 +25,7 @@
 #include "src/models/nemochonk_nano/hip/nemochonk_mega_gdp.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_mega_misc.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_mega_spec.hpp"
+#include "src/models/nemochonk_nano/hip/nemochonk_prefetch.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_prefill.hpp"
 #include "src/models/nemochonk_nano/nemochonk_weights.hpp"
 
@@ -69,6 +70,19 @@ constexpr int kLdHid = hipk::ActStride(Config::kDenseFf);
 constexpr int kLdLat = hipk::ActStride(Config::kLatent);
 constexpr int kLdQ = hipk::ActStride(Config::kQ);           // attention o
 constexpr int kLdGdp = hipk::ActStride(Config::kGdpInner);  // GDP o
+
+// Weight prefetches of a narrow pass (hipk::Prefetch): the head of the next
+// block's input projection (or of an attention's output) and of what follows
+// a GDP mixer. 3.5 to 6 MiB and 4 to 16 MiB measured the same.
+constexpr std::size_t kPrefetchInputBytes = std::size_t{4} << 20;
+constexpr std::size_t kPrefetchTailBytes = std::size_t{8} << 20;
+
+void AddHead(hipk::PrefetchRanges& p, const hipk::Q8Matrix& w,
+             std::size_t bytes) {
+  p.data[p.n] = w.qs;
+  p.bytes[p.n++] = std::min(
+      bytes, static_cast<std::size_t>(w.n) * static_cast<std::size_t>(w.ldq));
+}
 
 /// Activations of the prompt passes' matrix-core kernels.
 constexpr hipk::ActPrecision kPrefillPrecision = hipk::ActPrecision::kF16;
@@ -789,6 +803,8 @@ Engine::~Engine() {
   // The store's reads use the reader's files; its tables, the stream.
   if (stream_ != nullptr)
     (void)hipStreamSynchronize(stream_);
+  if (side_ != nullptr)  // a prefetch nothing waited for
+    (void)hipStreamSynchronize(side_);
   expert_store_.reset();
   if (route_ev_ != nullptr)
     (void)hipEventDestroy(route_ev_);
@@ -1133,6 +1149,9 @@ std::unique_ptr<Engine> Engine::Load(
     e->gdp_pairs_ = Alloc<unsigned>(1, "GDP pair count");
     e->owned_.push_back(e->gdp_pairs_);
     Check(hipMemset(e->gdp_pairs_, 0, sizeof(unsigned)), "GDP pair count");
+    e->down_done_ = Alloc<unsigned>(1, "down block count");
+    e->owned_.push_back(e->down_done_);
+    Check(hipMemset(e->down_done_, 0, sizeof(unsigned)), "down block count");
     return e;
   } catch (const std::exception& ex) {
     if (error != nullptr)
@@ -1304,8 +1323,8 @@ void Engine::Down(Scratch& sc, const DeviceBlock& b, const hipk::Q8Matrix& w,
     st = stream_;
   if (!sc.prefill && b.down_col.qs != nullptr && rows <= hipk::kColGemvTokens &&
       b.down_col.n == w.n) {
-    hipk::ColGemvQ8(st, b.down_col, sc.hid, kLdHid, sc.upd, kLdU, rows,
-                    col_scratch_);
+    down_queued_ += hipk::ColGemvQ8(st, b.down_col, sc.hid, kLdHid, sc.upd,
+                                    kLdU, rows, col_scratch_, down_done_);
     return;
   }
   if (sc.prefill)
@@ -1669,6 +1688,35 @@ void Engine::BatchMixer(const DeviceBlock& b, int il, Scratch& sc, int rows) {
   Mm(sc, b.mqa_out, sc.o, kLdQ, sc.upd, kLdU, rows, hipk::Epilogue::kStore);
 }
 
+const hipk::Q8Matrix* Engine::NextInput(const DeviceBlock& b) const {
+  if (&b < blocks_.data() || &b + 1 >= blocks_.data() + blocks_.size())
+    return nullptr;  // the last block, or the MTP block
+  const DeviceBlock& next = *(&b + 1);
+  return next.kind.mixer == Mixer::kGdp ? &next.gdp_proj : &next.mqa_proj;
+}
+
+void Engine::PrefetchInput(const DeviceBlock& b, int rows) {
+  // Wider passes have no idle DRAM there: their experts end last.
+  const hipk::Q8Matrix* const w = NextInput(b);
+  if (side_ == nullptr || w == nullptr || rows > hipk::kColGemvTokens)
+    return;
+  hipk::PrefetchRanges p;
+  AddHead(p, *w, kPrefetchInputBytes);
+  hipk::Prefetch(side_, p, down_done_, down_queued_);
+}
+
+void Engine::PrefetchAfterGdp(const DeviceBlock& b) {
+  hipk::PrefetchRanges p;
+  if (b.kind.ffn == Ffn::kDense) {
+    AddHead(p, b.dense_up, kPrefetchTailBytes);
+  } else {
+    AddHead(p, b.gdp_out, kPrefetchTailBytes);
+    if (const hipk::Q8Matrix* const w = NextInput(b))
+      AddHead(p, *w, kPrefetchInputBytes);
+  }
+  hipk::Prefetch(side_, p, gdp_pairs_, ++gdp_launches_ * hipk::kGdpMegaPairs);
+}
+
 bool Engine::QueueExperts(const DeviceBlock& b, Scratch& sc, int rows,
                           const float* xs, bool add_later, const float* mx,
                           bool routes_only) {
@@ -1685,8 +1733,15 @@ bool Engine::QueueExperts(const DeviceBlock& b, Scratch& sc, int rows,
   Route(b, sc, rows, xs, side_);
   hipk::GemvQ8(side_, b.latent_down, xs, kLdE, sc.lat, Config::kLatent, rows,
                hipk::Epilogue::kStore);
-  if (!routes_only)
+  if (!routes_only) {
     RunExperts(b, sc, rows, add_later);
+  } else if (b.kind.mixer == Mixer::kMqa) {
+    // The experts wait for the indexer's small launches, which leave the
+    // DRAM idle.
+    hipk::PrefetchRanges p;
+    AddHead(p, b.mqa_out, kPrefetchInputBytes);
+    hipk::Prefetch(side_, p);
+  }
   return true;
 }
 
@@ -1756,6 +1811,7 @@ void Engine::MoeFfn(const DeviceBlock& b, Scratch& sc, int rows,
     hipk::GemvQ8(st, b.up_shexp, xf, kLdE, sc.hid, kLdHid, rows,
                  hipk::Epilogue::kRelu2);
     Down(sc, b, b.down_shexp, rows);
+    PrefetchInput(b, rows);
     Check(hipStreamWaitEvent(st, lat_ev_, 0), "routed experts");
     if (sc.upd_add == nullptr)
       hipk::GemvQ8(st, b.latent_up, sc.latn, kLdLat, sc.upd, kLdU, rows,
@@ -1948,8 +2004,14 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
       a.ldxf = kLdE;
       a.hc_eps = eps;
     }
-    a.pairs_done = sc.experts_held ? gdp_pairs_ : nullptr;
+    // Blocks without routed experts leave side_ and, once the projection is
+    // read, the DRAM idle.
+    const bool ahead = b.kind.ffn != Ffn::kMoe && side_ != nullptr &&
+                       rows <= hipk::kColGemvTokens;
+    a.pairs_done = sc.experts_held || ahead ? gdp_pairs_ : nullptr;
     mega = hipk::GdpLayerMega(st, a);
+    if (ahead && mega != hipk::GdpMegaRan::kNo)
+      PrefetchAfterGdp(b);
     return mega != hipk::GdpMegaRan::kNo;
   };
   // Batched lanes: the projection and every lane's conv, prep, recurrence
@@ -2129,6 +2191,8 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
       MmRead(sc, b.dense_up, sc.xf, f16_reads, kLdE, sc.hid, kLdHid, rows,
              hipk::Epilogue::kRelu2);
       Down(sc, b, b.dense_down, rows);
+      if (!sc.prefill)
+        PrefetchInput(b, rows);
     }
   } else {
     MoeFfn(b, sc, rows, sc.xf, f16_reads, sc.xs);

@@ -668,8 +668,8 @@ int main(int argc, char** argv) {
     for (const std::uint64_t x : ar.hashes)
       h = (h ^ x) * 1099511628211ULL;
     std::printf(
-        "quick: AR logits %016llx, screened again %.1f tok/s, margin -5.3 "
-        "%.1f tok/s, MTP%d screened %.1f tok/s, verify %d rows %.2f ms, "
+        "quick: AR logits %016llx, screened again %.2f tok/s, margin -5.3 "
+        "%.2f tok/s, MTP%d screened %.2f tok/s, verify %d rows %.2f ms, "
         "%.1f candidates a row, spec == AR: %s\n",
         static_cast<unsigned long long>(h), gen / again.seconds,
         gen / minp.seconds, depth, gen / v.seconds, depth + 1,
