@@ -24,25 +24,46 @@ __device__ __forceinline__ bool CheckpointHistoryRow(const PassCheckpoints& c,
 }
 
 using v16bf = __attribute__((ext_vector_type(16))) short;
+using v8bf = __attribute__((ext_vector_type(8))) short;
 
+#if defined(__GFX12__)
+__device__ __forceinline__ v8f WmmaBf16(v8h a, v8h b, v8f c) {
+  return __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32_gfx12(
+      __builtin_bit_cast(v8bf, a), __builtin_bit_cast(v8bf, b), c);
+}
+#else
 __device__ __forceinline__ v8f WmmaBf16(v16h a, v16h b, v8f c) {
   return __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(
       __builtin_bit_cast(v16bf, a), __builtin_bit_cast(v16bf, b), c);
 }
+#endif
 
 /// W8A8TailKernel limits: tokens past the last full tile and K width.
 constexpr std::size_t kW8A8TailMaxTokens = 16;
 
 constexpr std::size_t kW8A8TailMaxK = 10240;
 
+using int32x2_t = __attribute__((__vector_size__(2 * sizeof(int)))) int;
 using int32x4_t = __attribute__((__vector_size__(4 * sizeof(int)))) int;
 
 using int32x8_t = __attribute__((__vector_size__(8 * sizeof(int)))) int;
 
+#if defined(__GFX12__)
 __device__ __forceinline__ int32x8_t WmmaI8(int32x4_t a, int32x4_t b,
-                                            int32x8_t c) {
+                                            int32x8_t c, int half_id) {
+  const int32x2_t a2 =
+      half_id == 0 ? int32x2_t{a[0], a[1]} : int32x2_t{a[2], a[3]};
+  const int32x2_t b2 =
+      half_id == 0 ? int32x2_t{b[0], b[1]} : int32x2_t{b[2], b[3]};
+  return __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(true, a2, true, b2, c,
+                                                          true);
+}
+#else
+__device__ __forceinline__ int32x8_t WmmaI8(int32x4_t a, int32x4_t b,
+                                            int32x8_t c, int) {
   return __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true, a, true, b, c, true);
 }
+#endif
 
 /// Bits of 1.5 * 2^23: an integer sum below 2^22 accumulated onto them leaves
 /// the bits of 1.5 * 2^23 + sum, whose bias one subtraction takes off exactly.
@@ -234,12 +255,21 @@ __launch_bounds__(256) __global__ void W8A8BlockedWmmaGEMMKernel(
         }
         s_a[kk][rs][rl ^ code_swizzle(kk)] = q0;
         s_a[kk][rs][16 + (rl ^ code_swizzle(kk))] = q1;
+#if defined(__GFX12__)
+        s_dw[kk][rs][rl] =
+            __half2float(qwen4exp_q8p::Scale(r_scale[p])) * r_dw[p];
+#else
         s_dw[kk][rs][(rl % 2 == 0) ? (rl / 2) : (8 + (rl / 2))] =
             __half2float(qwen4exp_q8p::Scale(r_scale[p])) * r_dw[p];
+#endif
       } else {
         s_a[kk][rs][rl ^ code_swizzle(kk)] = r_q0[p];
         s_a[kk][rs][16 + (rl ^ code_swizzle(kk))] = r_q1[p];
+#if defined(__GFX12__)
+        s_dw[kk][rs][rl] = r_dw[p];
+#else
         s_dw[kk][rs][(rl % 2 == 0) ? (rl / 2) : (8 + (rl / 2))] = r_dw[p];
+#endif
       }
     }
     if (b_live) {
@@ -296,8 +326,8 @@ __launch_bounds__(256) __global__ void W8A8BlockedWmmaGEMMKernel(
         for (int i = 0; i < kWaveRowTiles; ++i) {
           int32x8_t c = {kFloatBias, kFloatBias, kFloatBias, kFloatBias,
                          kFloatBias, kFloatBias, kFloatBias, kFloatBias};
-          c = WmmaI8(a0[i], b0, c);
-          c = WmmaI8(a1[i], b1, c);
+          c = WmmaI8(a0[i], b0, c, half_id);
+          c = WmmaI8(a1[i], b1, c, half_id);
 #pragma unroll
           for (int l = 0; l < 8; ++l) {
             // The order fast-math compiled (dw * dx) * c to, written out
@@ -332,10 +362,17 @@ __launch_bounds__(256) __global__ void W8A8BlockedWmmaGEMMKernel(
       // scratch[token][row] over 16 tokens x 32 rows.
 #pragma unroll
       for (int l = 0; l < 8; ++l) {
+#if defined(__GFX12__)
+        tile_scratch[(sub_lane * kOutputStride) + (half_id * 8) + l] =
+            acc[i][j][l];
+        tile_scratch[(sub_lane * kOutputStride) + 16 + (half_id * 8) + l] =
+            acc[i + 1][j][l];
+#else
         tile_scratch[(sub_lane * kOutputStride) + (2 * l) + half_id] =
             acc[i][j][l];
         tile_scratch[(sub_lane * kOutputStride) + 16 + (2 * l) + half_id] =
             acc[i + 1][j][l];
+#endif
       }
       __builtin_amdgcn_wave_barrier();
       const std::size_t r0 =
@@ -943,9 +980,31 @@ __launch_bounds__(256) __global__ void DenseF16GEMMKernel(
       __builtin_amdgcn_sched_barrier(0);
 #pragma unroll
       for (int kb = 0; kb < BK; ++kb) {
-        v16h a_lo[kWaveRowTiles];
-        v16h a_hi[kWaveRowTiles];
+        WmmaHalfFrag a_lo[kWaveRowTiles];
+        WmmaHalfFrag a_hi[kWaveRowTiles];
         if constexpr (kRegisterWeights) {
+#if defined(__GFX12__)
+          using v4u = __attribute__((__vector_size__(16))) std::uint32_t;
+          v4u lo0, lo1, hi0, hi1;
+          __builtin_memcpy(&lo0, &own_a_lo[kb], 16);
+          __builtin_memcpy(
+              &lo1, reinterpret_cast<const char*>(&own_a_lo[kb]) + 16, 16);
+          __builtin_memcpy(&hi0, &own_a_hi[kb], 16);
+          __builtin_memcpy(
+              &hi1, reinterpret_cast<const char*>(&own_a_hi[kb]) + 16, 16);
+          const v4u send_lo = half_id == 0 ? lo1 : lo0;
+          const v4u send_hi = half_id == 0 ? hi1 : hi0;
+          v4u recv_lo, recv_hi;
+#pragma unroll
+          for (int q = 0; q < 4; ++q) {
+            recv_lo[q] = XorLane(send_lo[q], 16);
+            recv_hi[q] = XorLane(send_hi[q], 16);
+          }
+          a_lo[0] = __builtin_bit_cast(v8h, half_id == 0 ? lo0 : recv_lo);
+          a_lo[1] = __builtin_bit_cast(v8h, half_id == 0 ? recv_lo : lo1);
+          a_hi[0] = __builtin_bit_cast(v8h, half_id == 0 ? hi0 : recv_hi);
+          a_hi[1] = __builtin_bit_cast(v8h, half_id == 0 ? recv_hi : hi1);
+#else
           using v8u = __attribute__((__vector_size__(32))) std::uint32_t;
           const v8u own_lo = __builtin_bit_cast(v8u, own_a_lo[kb]);
           const v8u own_hi = __builtin_bit_cast(v8u, own_a_hi[kb]);
@@ -961,10 +1020,17 @@ __launch_bounds__(256) __global__ void DenseF16GEMMKernel(
             a_lo[i] = __builtin_bit_cast(v16h, half_id == i ? own_lo : peer_lo);
             a_hi[i] = __builtin_bit_cast(v16h, half_id == i ? own_hi : peer_hi);
           }
+#endif
         } else {
 #pragma unroll
           for (int i = 0; i < kWaveRowTiles; ++i) {
             const int row = (((wave_row * kWaveRowTiles) + i) * 16) + sub_lane;
+#if defined(__GFX12__)
+            const uint4 c_lo = s_a[kb][row][swizzle(row, half_id)];
+            const uint4 c_hi = s_a[kb][row][swizzle(row, 2 + half_id)];
+            __builtin_memcpy(&a_lo[i], &c_lo, 16);
+            __builtin_memcpy(&a_hi[i], &c_hi, 16);
+#else
             uint4 c[4];
 #pragma unroll
             for (int q = 0; q < 4; ++q) {
@@ -972,6 +1038,7 @@ __launch_bounds__(256) __global__ void DenseF16GEMMKernel(
             }
             __builtin_memcpy(&a_lo[i], &c[0], 32);
             __builtin_memcpy(&a_hi[i], &c[2], 32);
+#endif
           }
         }
 #pragma unroll
@@ -981,6 +1048,14 @@ __launch_bounds__(256) __global__ void DenseF16GEMMKernel(
               continue;
           }
           const int t = (((wave_tok * kWaveTokTiles) + j) * 16) + sub_lane;
+#if defined(__GFX12__)
+          const uint4 c_lo = s_b[kb][t][swizzle(t, half_id)];
+          const uint4 c_hi = s_b[kb][t][swizzle(t, 2 + half_id)];
+          v8h b_lo;
+          v8h b_hi;
+          __builtin_memcpy(&b_lo, &c_lo, 16);
+          __builtin_memcpy(&b_hi, &c_hi, 16);
+#else
           uint4 c[4];
 #pragma unroll
           for (int q = 0; q < 4; ++q) {
@@ -990,6 +1065,7 @@ __launch_bounds__(256) __global__ void DenseF16GEMMKernel(
           v16h b_hi;
           __builtin_memcpy(&b_lo, &c[0], 32);
           __builtin_memcpy(&b_hi, &c[2], 32);
+#endif
 #pragma unroll
           for (int i = 0; i < kWaveRowTiles; ++i) {
             if constexpr (kBf16) {
@@ -1052,8 +1128,13 @@ __launch_bounds__(256) __global__ void DenseF16GEMMKernel(
     for (int j = 0; j < kWaveTokTiles; ++j) {
 #pragma unroll
       for (int l = 0; l < 8; ++l) {
+#if defined(__GFX12__)
+        tile[sub_lane * stride + half_id * 8 + l] = acc[0][j][l];
+        tile[sub_lane * stride + 16 + half_id * 8 + l] = acc[1][j][l];
+#else
         tile[sub_lane * stride + 2 * l + half_id] = acc[0][j][l];
         tile[sub_lane * stride + 16 + 2 * l + half_id] = acc[1][j][l];
+#endif
       }
       __syncthreads();
 #pragma unroll
@@ -1168,8 +1249,13 @@ __launch_bounds__(256) __global__ void DenseF16GEMMKernel(
           for (int i = 0; i < kWaveRowTiles; ++i) {
 #pragma unroll
             for (int l = 0; l < 8; ++l) {
+#if defined(__GFX12__)
+              const unsigned row =
+                  (wave_row * kWaveRowTiles + i) * 16 + half_id * 8 + l;
+#else
               const unsigned row =
                   (wave_row * kWaveRowTiles + i) * 16 + 2 * l + half_id;
+#endif
               gates[(row % 4) * kPlane + sub_lane * kStreamStride + row / 4] =
                   acc[i][j][l];
             }
@@ -1264,10 +1350,17 @@ __launch_bounds__(256) __global__ void DenseF16GEMMKernel(
         // scratch[token][row], with 32 output rows per token.
 #pragma unroll
         for (int l = 0; l < 8; ++l) {
+#if defined(__GFX12__)
+          tile_scratch[((sub_lane + group * 16) * kOutputStride) +
+                       (half_id * 8) + l] = acc[i][j + group][l];
+          tile_scratch[((sub_lane + group * 16) * kOutputStride) + 16 +
+                       (half_id * 8) + l] = acc[i + 1][j + group][l];
+#else
           tile_scratch[((sub_lane + group * 16) * kOutputStride) + (2 * l) +
                        half_id] = acc[i][j + group][l];
           tile_scratch[((sub_lane + group * 16) * kOutputStride) + 16 +
                        (2 * l) + half_id] = acc[i + 1][j + group][l];
+#endif
         }
       }
       __builtin_amdgcn_wave_barrier();

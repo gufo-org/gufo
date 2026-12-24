@@ -622,7 +622,7 @@ void CheckRouterBatch(gufo::models::qwen4exp::rocm::WeightType type,
     const std::int32_t* multi = groups.data() + 2;
     const std::int32_t* single = multi + std::size_t{slots} * 18;
     for (int i = 0; i < groups[0]; ++i) {
-      const std::int32_t* g = multi + std::size_t{i} * 18;
+      const std::int32_t* g = multi + static_cast<std::size_t>(i) * 18;
       if (g[0] == -2)
         got_multi.push_back({-2, g[1]});
       else
@@ -630,7 +630,7 @@ void CheckRouterBatch(gufo::models::qwen4exp::rocm::WeightType type,
       std::swap(got_multi.back()[0], got_multi.back()[1]);
     }
     for (int i = 0; i < groups[1]; ++i) {
-      const std::int32_t* g = single + std::size_t{i} * 18;
+      const std::int32_t* g = single + static_cast<std::size_t>(i) * 18;
       got_single.push_back({g[1], g[0], g[2], g[10]});
     }
     std::sort(got_multi.begin(), got_multi.end());

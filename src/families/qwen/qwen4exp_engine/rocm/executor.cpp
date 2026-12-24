@@ -690,16 +690,18 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
       options.max_verify == 0 ? e->options_.max_speculative
                               : options.max_verify,
       e->options_.max_speculative, e->options_.max_logit_rows);
-  if (qwen4exp_mmq_init(0) != 0) {
+  int device = 0;
+  hipDeviceProp_t properties;
+  const bool have_device =
+      hipGetDevice(&device) == hipSuccess &&
+      hipGetDeviceProperties(&properties, device) == hipSuccess;
+  if (qwen4exp_mmq_init(device) != 0) {
     AssignError(error_msg, "quantized GEMM tier initialization failed");
     return nullptr;
   }
-  int device;
-  hipDeviceProp_t properties;
-  e->halo_wave32_ = hipGetDevice(&device) == hipSuccess &&
-                    hipGetDeviceProperties(&properties, device) == hipSuccess &&
-                    properties.warpSize == 32 &&
-                    gufo::hip::IsStrixHalo(properties.gcnArchName);
+  e->halo_wave32_ = have_device && properties.warpSize == 32 &&
+                    (gufo::hip::IsStrixHalo(properties.gcnArchName) ||
+                     gufo::hip::IsRdna4(properties.gcnArchName));
   e->halo_mtp_ = e->halo_wave32_ && e->speculative();
   if (!Check(PrepareW8A8GemmWave64(), "wide Q8 GEMM preparation", error_msg))
     return nullptr;
