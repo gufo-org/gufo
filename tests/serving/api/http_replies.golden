@@ -9350,6 +9350,2104 @@ Connection: close\r\n
 Date: <date>\r\n
 \r\n
 {"progress":0,"eta_relative":0,"state":{"skipped":false,"interrupted":false,"job":"","job_count":0,"job_no":0,"job_timestamp":"0","sampling_step":0,"sampling_steps":0},"current_image":null,"textinfo":null}
+=== every transcription option ===
+--- all options: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6654\r\n
+Content-Length: 64\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"text":"context=names language=it tokens=9 samples=1600 wav=0"}
+--- empty options: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6655\r\n
+Content-Length: 63\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"text":"context= language=none tokens=256 samples=1600 wav=0"}
+--- an empty file: POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6656\r\n
+Content-Length: 113\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"a non-empty audio 'file' is required","type":"invalid_request_error","code":"missing_file"}}
+--- model 'other': POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6657\r\n
+Content-Length: 109\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"unsupported transcription model","type":"invalid_request_error","code":"invalid_model"}}
+--- model '': POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6658\r\n
+Content-Length: 109\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"unsupported transcription model","type":"invalid_request_error","code":"invalid_model"}}
+--- response_format '': POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6659\r\n
+Content-Length: 154\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"response_format must be json, text, verbose_json, or diarized_json","type":"invalid_request_error","code":"invalid_response_format"}}
+--- temperature '0.5': POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6660\r\n
+Content-Length: 125\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"transcription supports temperature 0 only","type":"invalid_request_error","code":"invalid_temperature"}}
+--- temperature '-0': POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6661\r\n
+Content-Length: 63\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"text":"context= language=none tokens=256 samples=1600 wav=0"}
+--- temperature 'nan': POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6662\r\n
+Content-Length: 125\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"transcription supports temperature 0 only","type":"invalid_request_error","code":"invalid_temperature"}}
+--- temperature '0x': POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6663\r\n
+Content-Length: 125\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"transcription supports temperature 0 only","type":"invalid_request_error","code":"invalid_temperature"}}
+--- temperature '': POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6664\r\n
+Content-Length: 125\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"transcription supports temperature 0 only","type":"invalid_request_error","code":"invalid_temperature"}}
+--- max_tokens '0': POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6665\r\n
+Content-Length: 119\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"max_tokens must be between 1 and 512","type":"invalid_request_error","code":"invalid_max_tokens"}}
+--- max_tokens '-1': POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6666\r\n
+Content-Length: 119\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"max_tokens must be between 1 and 512","type":"invalid_request_error","code":"invalid_max_tokens"}}
+--- max_tokens '1.0': POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6667\r\n
+Content-Length: 119\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"max_tokens must be between 1 and 512","type":"invalid_request_error","code":"invalid_max_tokens"}}
+--- max_tokens '99999999999999999999999': POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6668\r\n
+Content-Length: 119\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"max_tokens must be between 1 and 512","type":"invalid_request_error","code":"invalid_max_tokens"}}
+--- stream 'yes': POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6669\r\n
+Content-Length: 117\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"'stream' must be true or false","type":"invalid_request_error","code":"invalid_parameter_type"}}
+--- stream '': POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6670\r\n
+Content-Length: 117\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"'stream' must be true or false","type":"invalid_request_error","code":"invalid_parameter_type"}}
+--- include[] 'logprobs': POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6671\r\n
+Content-Length: 123\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"transcription logprobs are not supported","type":"invalid_request_error","code":"unsupported_option"}}
+--- timestamp_granularities[] 'word': POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6672\r\n
+Content-Length: 130\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"timestamp_granularities[] requires verbose_json","type":"invalid_request_error","code":"unsupported_option"}}
+--- timestamp_granularities[] 'letter': POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6673\r\n
+Content-Length: 143\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"timestamp_granularities[] must be segment or word","type":"invalid_request_error","code":"invalid_timestamp_granularity"}}
+--- the longest language: POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6674\r\n
+Content-Length: 154\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"response_format must be json, text, verbose_json, or diarized_json","type":"invalid_request_error","code":"invalid_response_format"}}
+--- a longer language: POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6675\r\n
+Content-Length: 124\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"transcription text fields exceed 16384 bytes","type":"invalid_request_error","code":"field_too_large"}}
+--- the longest prompt: POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6676\r\n
+Content-Length: 154\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"response_format must be json, text, verbose_json, or diarized_json","type":"invalid_request_error","code":"invalid_response_format"}}
+--- a longer prompt: POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6677\r\n
+Content-Length: 124\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"transcription text fields exceed 16384 bytes","type":"invalid_request_error","code":"field_too_large"}}
+--- a stream of text: POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6678\r\n
+Content-Length: 142\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"streaming transcription requires json or diarized_json","type":"invalid_request_error","code":"invalid_response_format"}}
+--- a stream of verbose_json: POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6679\r\n
+Content-Length: 142\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"streaming transcription requires json or diarized_json","type":"invalid_request_error","code":"invalid_response_format"}}
+--- a stream of srt: POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6680\r\n
+Content-Length: 154\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"response_format must be json, text, verbose_json, or diarized_json","type":"invalid_request_error","code":"invalid_response_format"}}
+--- twelve fields: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6681\r\n
+Content-Length: 63\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"text":"context= language=none tokens=256 samples=1600 wav=0"}
+--- thirteen fields: POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6682\r\n
+Content-Length: 124\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"multipart request contains too many fields","type":"invalid_request_error","code":"invalid_multipart"}}
+--- a repeated prompt: POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6683\r\n
+Content-Length: 119\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"multipart field is duplicated: prompt","type":"invalid_request_error","code":"invalid_multipart"}}
+--- speakers, json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6684\r\n
+Content-Length: 24\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"text":"one two three"}
+--- speakers, text: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/plain; charset=utf-8\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6685\r\n
+Content-Length: 13\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+one two three
+--- speakers, verbose_json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6686\r\n
+Content-Length: 342\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"text":"one two three","task":"transcribe","language":"english","duration":1,"segments":[{"id":0,"start":0,"end":0.25,"text":"one","speaker":"A"},{"id":1,"start":0.25,"end":0.5,"text":"two","speaker":"B"},{"id":2,"start":0.5,"end":0.6,"text":"","speaker":"B"},{"id":3,"start":0.6,"end":1,"text":"three"}],"segment_timestamp_source":"native"}
+--- speakers, diarized_json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6687\r\n
+Content-Length: 353\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"task":"transcribe","text":"one two three","duration":1,"speaker_count":2,"diarization_status":"partial","segments":[{"type":"transcript.text.segment","id":"seg_0","speaker":"A","text":"one","start":0,"end":0.25},{"type":"transcript.text.segment","id":"seg_1","speaker":"B","text":"two","start":0.25,"end":0.5}],"usage":{"type":"duration","seconds":1}}
+--- speakers, a stream of json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+X-Request-Id: r6688\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+5D\r\n
+event: transcript.text.delta\n
+data: {"type":"transcript.text.delta","delta":"one two three"}\n
+\n
+\r\n
+16F\r\n
+event: transcript.text.done\n
+data: {"type":"transcript.text.done","text":"one two three","duration":1,"segments":[{"id":0,"start":0,"end":0.25,"text":"one","speaker":"A"},{"id":1,"start":0.25,"end":0.5,"text":"two","speaker":"B"},{"id":2,"start":0.5,"end":0.6,"text":"","speaker":"B"},{"id":3,"start":0.6,"end":1,"text":"three"}],"segment_timestamp_source":"native"}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- speakers, a stream of diarized_json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+X-Request-Id: r6689\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+5D\r\n
+event: transcript.text.delta\n
+data: {"type":"transcript.text.delta","delta":"one two three"}\n
+\n
+\r\n
+86\r\n
+event: transcript.text.segment\n
+data: {"type":"transcript.text.segment","id":"seg_0","speaker":"A","text":"one","start":0,"end":0.25}\n
+\n
+\r\n
+88\r\n
+event: transcript.text.segment\n
+data: {"type":"transcript.text.segment","id":"seg_1","speaker":"B","text":"two","start":0.25,"end":0.5}\n
+\n
+\r\n
+18F\r\n
+event: transcript.text.done\n
+data: {"type":"transcript.text.done","text":"one two three","duration":1,"speaker_count":2,"diarization_status":"partial","segments":[{"type":"transcript.text.segment","id":"seg_0","speaker":"A","text":"one","start":0,"end":0.25},{"type":"transcript.text.segment","id":"seg_1","speaker":"B","text":"two","start":0.25,"end":0.5}],"usage":{"type":"duration","seconds":1}}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- one speaker, json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6690\r\n
+Content-Length: 24\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"text":"one two three"}
+--- one speaker, text: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/plain; charset=utf-8\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6691\r\n
+Content-Length: 13\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+one two three
+--- one speaker, verbose_json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6692\r\n
+Content-Length: 243\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"text":"one two three","task":"transcribe","language":"english","duration":1,"segments":[{"id":0,"start":0,"end":0.25,"text":"one","speaker":"A"},{"id":1,"start":0.25,"end":0.5,"text":"two","speaker":"B"}],"segment_timestamp_source":"native"}
+--- one speaker, diarized_json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6693\r\n
+Content-Length: 354\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"task":"transcribe","text":"one two three","duration":1,"speaker_count":2,"diarization_status":"complete","segments":[{"type":"transcript.text.segment","id":"seg_0","speaker":"A","text":"one","start":0,"end":0.25},{"type":"transcript.text.segment","id":"seg_1","speaker":"B","text":"two","start":0.25,"end":0.5}],"usage":{"type":"duration","seconds":1}}
+--- one speaker, a stream of json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+X-Request-Id: r6694\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+5D\r\n
+event: transcript.text.delta\n
+data: {"type":"transcript.text.delta","delta":"one two three"}\n
+\n
+\r\n
+10C\r\n
+event: transcript.text.done\n
+data: {"type":"transcript.text.done","text":"one two three","duration":1,"segments":[{"id":0,"start":0,"end":0.25,"text":"one","speaker":"A"},{"id":1,"start":0.25,"end":0.5,"text":"two","speaker":"B"}],"segment_timestamp_source":"native"}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- one speaker, a stream of diarized_json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+X-Request-Id: r6695\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+5D\r\n
+event: transcript.text.delta\n
+data: {"type":"transcript.text.delta","delta":"one two three"}\n
+\n
+\r\n
+86\r\n
+event: transcript.text.segment\n
+data: {"type":"transcript.text.segment","id":"seg_0","speaker":"A","text":"one","start":0,"end":0.25}\n
+\n
+\r\n
+88\r\n
+event: transcript.text.segment\n
+data: {"type":"transcript.text.segment","id":"seg_1","speaker":"B","text":"two","start":0.25,"end":0.5}\n
+\n
+\r\n
+190\r\n
+event: transcript.text.done\n
+data: {"type":"transcript.text.done","text":"one two three","duration":1,"speaker_count":2,"diarization_status":"complete","segments":[{"type":"transcript.text.segment","id":"seg_0","speaker":"A","text":"one","start":0,"end":0.25},{"type":"transcript.text.segment","id":"seg_1","speaker":"B","text":"two","start":0.25,"end":0.5}],"usage":{"type":"duration","seconds":1}}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- words, json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6696\r\n
+Content-Length: 18\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"text":"one two"}
+--- words, text: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/plain; charset=utf-8\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6697\r\n
+Content-Length: 7\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+one two
+--- words, verbose_json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6698\r\n
+Content-Length: 323\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"text":"one two","task":"transcribe","language":"english","duration":1,"segments":[{"id":0,"start":0,"end":1,"text":"","speaker":"A"}],"segment_timestamp_source":"native","words":[{"start":0,"end":0.5,"word":"one","speaker":"A"},{"start":0.5,"end":1,"word":"two","speaker":"A"}],"word_timestamp_source":"forced_alignment"}
+--- words, diarized_json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6699\r\n
+Content-Length: 344\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"task":"transcribe","text":"one two","duration":1,"speaker_count":1,"diarization_status":"complete","segments":[{"type":"transcript.text.segment","id":"seg_0","speaker":"A","text":"one","start":0,"end":0.5},{"type":"transcript.text.segment","id":"seg_1","speaker":"A","text":"two","start":0.5,"end":1}],"usage":{"type":"duration","seconds":1}}
+--- words, a stream of json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+X-Request-Id: r6700\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+57\r\n
+event: transcript.text.delta\n
+data: {"type":"transcript.text.delta","delta":"one two"}\n
+\n
+\r\n
+15C\r\n
+event: transcript.text.done\n
+data: {"type":"transcript.text.done","text":"one two","duration":1,"segments":[{"id":0,"start":0,"end":1,"text":"","speaker":"A"}],"segment_timestamp_source":"native","words":[{"start":0,"end":0.5,"word":"one","speaker":"A"},{"start":0.5,"end":1,"word":"two","speaker":"A"}],"word_timestamp_source":"forced_alignment"}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- words, a stream of diarized_json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+X-Request-Id: r6701\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+57\r\n
+event: transcript.text.delta\n
+data: {"type":"transcript.text.delta","delta":"one two"}\n
+\n
+\r\n
+85\r\n
+event: transcript.text.segment\n
+data: {"type":"transcript.text.segment","id":"seg_0","speaker":"A","text":"one","start":0,"end":0.5}\n
+\n
+\r\n
+85\r\n
+event: transcript.text.segment\n
+data: {"type":"transcript.text.segment","id":"seg_1","speaker":"A","text":"two","start":0.5,"end":1}\n
+\n
+\r\n
+186\r\n
+event: transcript.text.done\n
+data: {"type":"transcript.text.done","text":"one two","duration":1,"speaker_count":1,"diarization_status":"complete","segments":[{"type":"transcript.text.segment","id":"seg_0","speaker":"A","text":"one","start":0,"end":0.5},{"type":"transcript.text.segment","id":"seg_1","speaker":"A","text":"two","start":0.5,"end":1}],"usage":{"type":"duration","seconds":1}}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- unaligned words, json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6702\r\n
+Content-Length: 18\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"text":"one two"}
+--- unaligned words, text: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/plain; charset=utf-8\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6703\r\n
+Content-Length: 7\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+one two
+--- unaligned words, verbose_json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6704\r\n
+Content-Length: 390\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"text":"one two","task":"transcribe","language":"english","duration":1,"segments":[{"id":0,"start":0,"end":1,"text":"","speaker":"A"}],"segment_timestamp_source":"native","words":[{"start":0,"end":0.5,"word":"one","speaker":"A"},{"start":0.5,"end":1,"word":"two","speaker":"A"}],"word_timestamp_source":"forced_alignment","incomplete":true,"unaligned_words":1,"alignment_status":"partial"}
+--- unaligned words, diarized_json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6705\r\n
+Content-Length: 410\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"task":"transcribe","text":"one two","duration":1,"incomplete":true,"alignment_status":"partial","unaligned_words":1,"speaker_count":1,"diarization_status":"partial","segments":[{"type":"transcript.text.segment","id":"seg_0","speaker":"A","text":"one","start":0,"end":0.5},{"type":"transcript.text.segment","id":"seg_1","speaker":"A","text":"two","start":0.5,"end":1}],"usage":{"type":"duration","seconds":1}}
+--- unaligned words, a stream of json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+X-Request-Id: r6706\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+57\r\n
+event: transcript.text.delta\n
+data: {"type":"transcript.text.delta","delta":"one two"}\n
+\n
+\r\n
+19F\r\n
+event: transcript.text.done\n
+data: {"type":"transcript.text.done","text":"one two","duration":1,"segments":[{"id":0,"start":0,"end":1,"text":"","speaker":"A"}],"segment_timestamp_source":"native","words":[{"start":0,"end":0.5,"word":"one","speaker":"A"},{"start":0.5,"end":1,"word":"two","speaker":"A"}],"word_timestamp_source":"forced_alignment","incomplete":true,"unaligned_words":1,"alignment_status":"partial"}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- unaligned words, a stream of diarized_json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+X-Request-Id: r6707\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+57\r\n
+event: transcript.text.delta\n
+data: {"type":"transcript.text.delta","delta":"one two"}\n
+\n
+\r\n
+85\r\n
+event: transcript.text.segment\n
+data: {"type":"transcript.text.segment","id":"seg_0","speaker":"A","text":"one","start":0,"end":0.5}\n
+\n
+\r\n
+85\r\n
+event: transcript.text.segment\n
+data: {"type":"transcript.text.segment","id":"seg_1","speaker":"A","text":"two","start":0.5,"end":1}\n
+\n
+\r\n
+1C8\r\n
+event: transcript.text.done\n
+data: {"type":"transcript.text.done","text":"one two","duration":1,"incomplete":true,"alignment_status":"partial","unaligned_words":1,"speaker_count":1,"diarization_status":"partial","segments":[{"type":"transcript.text.segment","id":"seg_0","speaker":"A","text":"one","start":0,"end":0.5},{"type":"transcript.text.segment","id":"seg_1","speaker":"A","text":"two","start":0.5,"end":1}],"usage":{"type":"duration","seconds":1}}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- a late word, json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6708\r\n
+Content-Length: 14\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"text":"one"}
+--- a late word, text: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/plain; charset=utf-8\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6709\r\n
+Content-Length: 3\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+one
+--- a late word, verbose_json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6710\r\n
+Content-Length: 192\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"text":"one","task":"transcribe","language":"english","duration":1,"segments":[],"incomplete":true,"timestamp_failure_reason":"timestamps dropped: word 0 ends at 9 s, after the 1 s of audio"}
+--- a late word, diarized_json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6711\r\n
+Content-Length: 264\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"task":"transcribe","text":"one","duration":1,"incomplete":true,"timestamp_failure_reason":"timestamps dropped: word 0 ends at 9 s, after the 1 s of audio","speaker_count":0,"diarization_status":"unavailable","segments":[],"usage":{"type":"duration","seconds":1}}
+--- a late word, a stream of json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+X-Request-Id: r6712\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+53\r\n
+event: transcript.text.delta\n
+data: {"type":"transcript.text.delta","delta":"one"}\n
+\n
+\r\n
+D9\r\n
+event: transcript.text.done\n
+data: {"type":"transcript.text.done","text":"one","duration":1,"segments":[],"incomplete":true,"timestamp_failure_reason":"timestamps dropped: word 0 ends at 9 s, after the 1 s of audio"}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- a late word, a stream of diarized_json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+X-Request-Id: r6713\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+53\r\n
+event: transcript.text.delta\n
+data: {"type":"transcript.text.delta","delta":"one"}\n
+\n
+\r\n
+136\r\n
+event: transcript.text.done\n
+data: {"type":"transcript.text.done","text":"one","duration":1,"incomplete":true,"timestamp_failure_reason":"timestamps dropped: word 0 ends at 9 s, after the 1 s of audio","speaker_count":0,"diarization_status":"unavailable","segments":[],"usage":{"type":"duration","seconds":1}}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- no sample rate, json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6714\r\n
+Content-Length: 14\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"text":"one"}
+--- no sample rate, text: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/plain; charset=utf-8\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6715\r\n
+Content-Length: 3\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+one
+--- no sample rate, verbose_json: POST /v1/audio/transcriptions
+HTTP/1.1 500 Internal Server Error\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6716\r\n
+Content-Length: 135\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"transcription sample rate must be positive","type":"invalid_request_error","code":"invalid_transcription_result"}}
+--- no sample rate, diarized_json: POST /v1/audio/transcriptions
+HTTP/1.1 500 Internal Server Error\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6717\r\n
+Content-Length: 135\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"transcription sample rate must be positive","type":"invalid_request_error","code":"invalid_transcription_result"}}
+--- no sample rate, a stream of json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+X-Request-Id: r6718\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+82\r\n
+event: error\n
+data: {"type":"error","code":"invalid_transcription_result","message":"transcription sample rate must be positive"}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- no sample rate, a stream of diarized_json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+X-Request-Id: r6719\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+82\r\n
+event: error\n
+data: {"type":"error","code":"invalid_transcription_result","message":"transcription sample rate must be positive"}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- broken text, json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6720\r\n
+Content-Length: 20\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"text":"a\xef\xbf\xbd\"b\n"}
+--- broken text, text: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/plain; charset=utf-8\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6721\r\n
+Content-Length: 7\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+a\xef\xbf\xbd"b\n
+--- broken text, verbose_json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6722\r\n
+Content-Length: 88\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"text":"a\xef\xbf\xbd\"b\n","task":"transcribe","language":"english","duration":1,"segments":[]}
+--- broken text, diarized_json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6723\r\n
+Content-Length: 160\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"task":"transcribe","text":"a\xef\xbf\xbd\"b\n","duration":1,"speaker_count":0,"diarization_status":"unavailable","segments":[],"usage":{"type":"duration","seconds":1}}
+--- broken text, a stream of json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+X-Request-Id: r6724\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+57\r\n
+event: transcript.text.delta\n
+data: {"type":"transcript.text.delta","delta":"a\xff\"b\n"}\n
+\n
+\r\n
+6F\r\n
+event: transcript.text.done\n
+data: {"type":"transcript.text.done","text":"a\xff\"b\n","duration":1,"segments":[]}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- broken text, a stream of diarized_json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+X-Request-Id: r6725\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+57\r\n
+event: transcript.text.delta\n
+data: {"type":"transcript.text.delta","delta":"a\xff\"b\n"}\n
+\n
+\r\n
+CC\r\n
+event: transcript.text.done\n
+data: {"type":"transcript.text.done","text":"a\xff\"b\n","duration":1,"speaker_count":0,"diarization_status":"unavailable","segments":[],"usage":{"type":"duration","seconds":1}}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- nothing, json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6726\r\n
+Content-Length: 11\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"text":""}
+--- nothing, text: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/plain; charset=utf-8\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6727\r\n
+Connection: close\r\n
+Content-Length: 0\r\n
+Date: <date>\r\n
+\r\n
+--- nothing, verbose_json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6728\r\n
+Content-Length: 79\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"text":"","task":"transcribe","language":"english","duration":1,"segments":[]}
+--- nothing, diarized_json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6729\r\n
+Content-Length: 116\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"task":"transcribe","text":"","duration":1,"speaker_count":0,"segments":[],"usage":{"type":"duration","seconds":1}}
+--- nothing, a stream of json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+X-Request-Id: r6730\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+68\r\n
+event: transcript.text.done\n
+data: {"type":"transcript.text.done","text":"","duration":1,"segments":[]}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- nothing, a stream of diarized_json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+X-Request-Id: r6731\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+A2\r\n
+event: transcript.text.done\n
+data: {"type":"transcript.text.done","text":"","duration":1,"speaker_count":0,"segments":[],"usage":{"type":"duration","seconds":1}}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- a changed start, json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6732\r\n
+Content-Length: 14\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"text":"two"}
+--- a changed start, text: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/plain; charset=utf-8\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6733\r\n
+Content-Length: 3\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+two
+--- a changed start, verbose_json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6734\r\n
+Content-Length: 82\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"text":"two","task":"transcribe","language":"english","duration":1,"segments":[]}
+--- a changed start, diarized_json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6735\r\n
+Content-Length: 154\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"task":"transcribe","text":"two","duration":1,"speaker_count":0,"diarization_status":"unavailable","segments":[],"usage":{"type":"duration","seconds":1}}
+--- a changed start, a stream of json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+X-Request-Id: r6736\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+53\r\n
+event: transcript.text.delta\n
+data: {"type":"transcript.text.delta","delta":"one"}\n
+\n
+\r\n
+7B\r\n
+event: error\n
+data: {"type":"error","code":"transcription_failed","message":"ASR transcript changed its committed prefix"}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- a changed start, a stream of diarized_json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+X-Request-Id: r6737\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+53\r\n
+event: transcript.text.delta\n
+data: {"type":"transcript.text.delta","delta":"one"}\n
+\n
+\r\n
+7B\r\n
+event: error\n
+data: {"type":"error","code":"transcription_failed","message":"ASR transcript changed its committed prefix"}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- bad audio, json: POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6738\r\n
+Content-Length: 93\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"bad audio","type":"invalid_request_error","code":"invalid_audio_input"}}
+--- bad audio, text: POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6739\r\n
+Content-Length: 93\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"bad audio","type":"invalid_request_error","code":"invalid_audio_input"}}
+--- bad audio, verbose_json: POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6740\r\n
+Content-Length: 93\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"bad audio","type":"invalid_request_error","code":"invalid_audio_input"}}
+--- bad audio, diarized_json: POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6741\r\n
+Content-Length: 93\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"bad audio","type":"invalid_request_error","code":"invalid_audio_input"}}
+--- bad audio, a stream of json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+X-Request-Id: r6742\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+58\r\n
+event: error\n
+data: {"type":"error","code":"invalid_audio_input","message":"bad audio"}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- bad audio, a stream of diarized_json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+X-Request-Id: r6743\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+58\r\n
+event: error\n
+data: {"type":"error","code":"invalid_audio_input","message":"bad audio"}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- a bad request, json: POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6744\r\n
+Content-Length: 107\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"a bad request","type":"invalid_request_error","code":"invalid_transcription_request"}}
+--- a bad request, text: POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6745\r\n
+Content-Length: 107\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"a bad request","type":"invalid_request_error","code":"invalid_transcription_request"}}
+--- a bad request, verbose_json: POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6746\r\n
+Content-Length: 107\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"a bad request","type":"invalid_request_error","code":"invalid_transcription_request"}}
+--- a bad request, diarized_json: POST /v1/audio/transcriptions
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6747\r\n
+Content-Length: 107\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"a bad request","type":"invalid_request_error","code":"invalid_transcription_request"}}
+--- a bad request, a stream of json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+X-Request-Id: r6748\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+66\r\n
+event: error\n
+data: {"type":"error","code":"invalid_transcription_request","message":"a bad request"}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- a bad request, a stream of diarized_json: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Accel-Buffering: no\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+X-Request-Id: r6749\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+66\r\n
+event: error\n
+data: {"type":"error","code":"invalid_transcription_request","message":"a bad request"}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- throws, json: POST /v1/audio/transcriptions
+HTTP/1.1 500 Internal Server Error\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6750\r\n
+Content-Length: 89\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"the model threw","type":"internal_error","code":"server_exception"}}
+--- throws, text: POST /v1/audio/transcriptions
+HTTP/1.1 500 Internal Server Error\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6751\r\n
+Content-Length: 89\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"the model threw","type":"internal_error","code":"server_exception"}}
+--- throws, verbose_json: POST /v1/audio/transcriptions
+HTTP/1.1 500 Internal Server Error\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6752\r\n
+Content-Length: 89\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"the model threw","type":"internal_error","code":"server_exception"}}
+--- throws, diarized_json: POST /v1/audio/transcriptions
+HTTP/1.1 500 Internal Server Error\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6753\r\n
+Content-Length: 89\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"the model threw","type":"internal_error","code":"server_exception"}}
+--- throws, a stream of json
+cut
+--- throws, a stream of diarized_json
+cut
+--- timestamps of 1 word: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6756\r\n
+Content-Length: 223\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"text":"one two","task":"transcribe","language":"english","duration":1,"words":[{"start":0,"end":0.5,"word":"one","speaker":"A"},{"start":0.5,"end":1,"word":"two","speaker":"A"}],"word_timestamp_source":"forced_alignment"}
+--- timestamps of 1 segment: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6757\r\n
+Content-Length: 172\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"text":"one two","task":"transcribe","language":"english","duration":1,"segments":[{"id":0,"start":0,"end":1,"text":"","speaker":"A"}],"segment_timestamp_source":"native"}
+--- timestamps of 2 segment: POST /v1/audio/transcriptions
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Gufo-Schema: gufo.audio-asr-api.v1\r\n
+X-Gufo-Asr-Backend: native-hip\r\n
+Server-Timing: decode_audio;dur=<time>, features;dur=<time>, audio_encoder;dur=<time>, text_decoder;dur=<time>\r\n
+X-Request-Id: r6758\r\n
+Content-Length: 323\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"text":"one two","task":"transcribe","language":"english","duration":1,"segments":[{"id":0,"start":0,"end":1,"text":"","speaker":"A"}],"segment_timestamp_source":"native","words":[{"start":0,"end":0.5,"word":"one","speaker":"A"},{"start":0.5,"end":1,"word":"two","speaker":"A"}],"word_timestamp_source":"forced_alignment"}
+--- another method
+HTTP/1.1 405 Method Not Allowed\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6759\r\n
+Content-Length: 143\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"HTTP method is not supported for this transcription endpoint","type":"invalid_request_error","code":"method_not_allowed"}}
+=== every speech option ===
+--- GET /v1/audio/voices
+HTTP/1.1 200 OK\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6760\r\n
+Content-Length: 251\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"object":"list","schema":"gufo.audio-tts-api.v1","data":[{"id":"narrator","object":"voice","model":"tts-test"},{"id":"plain","object":"voice","model":"tts-test"},{"id":"ryan","object":"voice","model":"tts-test"}],"voices":["narrator","plain","ryan"]}
+--- "input":"a","voice":"narrator": POST /v1/audio/speech
+HTTP/1.1 500 Internal Server Error\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6761\r\n
+Content-Length: 262\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"speaker=narrator language=italian instruct= reference=2@24000x1 Ciao. embedding=0 tokens=3000 sample=1 seed=42 top_k=50 temperature=0.9 top_p=1 predictor=1,50,0.9,1 repetition=1.05","type":"invalid_request_error","code":"generation_failed"}}
+--- "input":"a","voice":"narrator","language":"german": POST /v1/audio/speech
+HTTP/1.1 500 Internal Server Error\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6762\r\n
+Content-Length: 261\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"speaker=narrator language=german instruct= reference=2@24000x1 Ciao. embedding=0 tokens=3000 sample=1 seed=42 top_k=50 temperature=0.9 top_p=1 predictor=1,50,0.9,1 repetition=1.05","type":"invalid_request_error","code":"generation_failed"}}
+--- "input":"a","voice":"plain": POST /v1/audio/speech
+HTTP/1.1 500 Internal Server Error\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6763\r\n
+Content-Length: 254\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"speaker=plain language=english instruct= reference=1@16000x1  embedding=1 tokens=3000 sample=1 seed=42 top_k=50 temperature=0.9 top_p=1 predictor=1,50,0.9,1 repetition=1.05","type":"invalid_request_error","code":"generation_failed"}}
+--- "input":"a","voice":"other": POST /v1/audio/speech
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6764\r\n
+Content-Length: 105\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"unsupported Qwen3-TTS voice","type":"invalid_request_error","code":"invalid_voice"}}
+--- "input":"a": POST /v1/audio/speech
+HTTP/1.1 500 Internal Server Error\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6765\r\n
+Content-Length: 262\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"speaker=narrator language=italian instruct= reference=2@24000x1 Ciao. embedding=0 tokens=3000 sample=1 seed=42 top_k=50 temperature=0.9 top_p=1 predictor=1,50,0.9,1 repetition=1.05","type":"invalid_request_error","code":"generation_failed"}}
+--- "input":"": POST /v1/audio/speech
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6766\r\n
+Content-Length: 103\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"'input' must not be empty","type":"invalid_request_error","code":"missing_input"}}
+--- "voice":"narrator": POST /v1/audio/speech
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6767\r\n
+Content-Length: 162\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"'model' and 'input' must be strings; 'voice' must be a string when supplied","type":"invalid_request_error","code":"invalid_parameter_type"}}
+--- "input":"a","voice":"narrator","max_new_tokens":9,"seed":3: POST /v1/audio/speech
+HTTP/1.1 500 Internal Server Error\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6768\r\n
+Content-Length: 258\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"speaker=narrator language=italian instruct= reference=2@24000x1 Ciao. embedding=0 tokens=9 sample=1 seed=3 top_k=50 temperature=0.9 top_p=1 predictor=1,50,0.9,1 repetition=1.05","type":"invalid_request_error","code":"generation_failed"}}
+--- "input":"a","voice":"narrator","temperature":0.5,"top_p":0.25,"top_k":4: POST /v1/audio/speech
+HTTP/1.1 500 Internal Server Error\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6769\r\n
+Content-Length: 264\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"speaker=narrator language=italian instruct= reference=2@24000x1 Ciao. embedding=0 tokens=3000 sample=1 seed=42 top_k=4 temperature=0.5 top_p=0.25 predictor=1,50,0.9,1 repetition=1.05","type":"invalid_request_error","code":"generation_failed"}}
+--- "input":"a","voice":"narrator","repetition_penalty":1.5: POST /v1/audio/speech
+HTTP/1.1 500 Internal Server Error\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6770\r\n
+Content-Length: 261\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"speaker=narrator language=italian instruct= reference=2@24000x1 Ciao. embedding=0 tokens=3000 sample=1 seed=42 top_k=50 temperature=0.9 top_p=1 predictor=1,50,0.9,1 repetition=1.5","type":"invalid_request_error","code":"generation_failed"}}
+--- "input":"a","voice":"narrator","response_format":"mp3": POST /v1/audio/speech
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6771\r\n
+Content-Length: 128\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"'response_format' must be 'wav' or 'pcm'","type":"invalid_request_error","code":"invalid_response_format"}}
+--- "input":"a","voice":"narrator","stream_format":"sse": POST /v1/audio/speech
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Gufo-Tts-Backend: native-hip\r\n
+X-Request-Id: r6772\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+E6\r\n
+event: error\n
+data: {"type":"error","message":"speaker=narrator language=italian instruct= reference=2@24000x1 Ciao. embedding=0 tokens=3000 sample=1 seed=42 top_k=50 temperature=0.9 top_p=1 predictor=1,50,0.9,1 repetition=1.05"}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- another model: POST /v1/audio/speech
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6773\r\n
+Content-Length: 108\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"unsupported audio speech model","type":"invalid_request_error","code":"invalid_model"}}
+--- an alias: POST /v1/audio/speech
+HTTP/1.1 500 Internal Server Error\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6774\r\n
+Content-Length: 262\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"speaker=narrator language=italian instruct= reference=2@24000x1 Ciao. embedding=0 tokens=3000 sample=1 seed=42 top_k=50 temperature=0.9 top_p=1 predictor=1,50,0.9,1 repetition=1.05","type":"invalid_request_error","code":"generation_failed"}}
+--- throws: POST /v1/audio/speech
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6775\r\n
+Content-Length: 162\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"'model' and 'input' must be strings; 'voice' must be a string when supplied","type":"invalid_request_error","code":"invalid_parameter_type"}}
+--- throws, a stream
+cut
+--- "voice":"narrator","input":"loud","response_format":"wav": POST /v1/audio/speech
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: audio/wav\r\n
+X-Gufo-Schema: gufo.audio-tts-api.v1\r\n
+X-Gufo-Tts-Backend: native-hip\r\n
+X-Gufo-Codec-Steps: 2\r\n
+X-Request-Id: r6777\r\n
+Content-Length: 50\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+RIFF*\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\xc0]\x00\x00\x80\xbb\x00\x00\x02\x00\x10\x00data\x06\x00\x00\x00\x01\x80\xff\x7f\xff\x1f
+--- "voice":"narrator","input":"loud","response_format":"pcm","stream_format":"sse": POST /v1/audio/speech
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Gufo-Tts-Backend: native-hip\r\n
+X-Request-Id: r6778\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+6A\r\n
+event: speech.audio.delta\n
+data: {"type":"speech.audio.delta","audio":"AYD/f/8f","response_format":"pcm"}\n
+\n
+\r\n
+3D\r\n
+event: speech.audio.done\n
+data: {"type":"speech.audio.done"}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- "voice":"narrator","input":"not a number","response_format":"wav": POST /v1/audio/speech
+HTTP/1.1 500 Internal Server Error\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6779\r\n
+Content-Length: 110\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"Qwen3-TTS produced invalid audio","type":"invalid_request_error","code":"invalid_audio"}}
+--- "voice":"narrator","input":"not a number","response_format":"pcm","stream_format":"sse": POST /v1/audio/speech
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Gufo-Tts-Backend: native-hip\r\n
+X-Request-Id: r6780\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+52\r\n
+event: error\n
+data: {"type":"error","message":"Qwen3-TTS produced invalid audio"}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- "voice":"narrator","input":"no sample rate","response_format":"wav": POST /v1/audio/speech
+HTTP/1.1 500 Internal Server Error\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6781\r\n
+Content-Length: 127\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"TTS provider returned an invalid synthesis result","type":"invalid_request_error","code":"invalid_audio"}}
+--- "voice":"narrator","input":"no sample rate","response_format":"pcm","stream_format":"sse": POST /v1/audio/speech
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Gufo-Tts-Backend: native-hip\r\n
+X-Request-Id: r6782\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+66\r\n
+event: speech.audio.delta\n
+data: {"type":"speech.audio.delta","audio":"AAA=","response_format":"pcm"}\n
+\n
+\r\n
+63\r\n
+event: error\n
+data: {"type":"error","message":"TTS provider returned an invalid synthesis result"}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- "voice":"narrator","input":"nothing","response_format":"wav": POST /v1/audio/speech
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: audio/wav\r\n
+X-Gufo-Schema: gufo.audio-tts-api.v1\r\n
+X-Gufo-Tts-Backend: native-hip\r\n
+X-Gufo-Codec-Steps: 2\r\n
+X-Request-Id: r6783\r\n
+Content-Length: 44\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+RIFF$\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\xc0]\x00\x00\x80\xbb\x00\x00\x02\x00\x10\x00data\x00\x00\x00\x00
+--- "voice":"narrator","input":"nothing","response_format":"pcm","stream_format":"sse": POST /v1/audio/speech
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: text/event-stream\r\n
+Cache-Control: no-cache\r\n
+X-Gufo-Tts-Backend: native-hip\r\n
+X-Request-Id: r6784\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+62\r\n
+event: speech.audio.delta\n
+data: {"type":"speech.audio.delta","audio":"","response_format":"pcm"}\n
+\n
+\r\n
+3D\r\n
+event: speech.audio.done\n
+data: {"type":"speech.audio.done"}\n
+\n
+\r\n
+0\r\n
+\r\n
+--- "voice":"narrator","input":"loud","response_format":"pcm": POST /v1/audio/speech
+HTTP/1.1 200 OK\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+Content-Type: audio/pcm\r\n
+Cache-Control: no-cache\r\n
+X-Gufo-Tts-Backend: native-hip\r\n
+X-Request-Id: r6785\r\n
+Connection: close\r\n
+Transfer-Encoding: chunked\r\n
+Date: <date>\r\n
+\r\n
+6\r\n
+\x01\x80\xff\x7f\xff\x1f\r\n
+0\r\n
+\r\n
+--- another method
+HTTP/1.1 405 Method Not Allowed\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6786\r\n
+Content-Length: 135\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"HTTP method is not supported for this audio endpoint","type":"invalid_request_error","code":"method_not_allowed"}}
+--- another method for voices
+HTTP/1.1 405 Method Not Allowed\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r6787\r\n
+Content-Length: 135\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"HTTP method is not supported for this audio endpoint","type":"invalid_request_error","code":"method_not_allowed"}}
 === transport ===
 --- no host
 HTTP/1.1 200 OK\r\n
@@ -9357,7 +11455,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6654\r\n
+X-Request-Id: r6788\r\n
 Content-Length: 15\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9369,7 +11467,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6655\r\n
+X-Request-Id: r6789\r\n
 Content-Length: 15\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9381,7 +11479,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6656\r\n
+X-Request-Id: r6790\r\n
 Content-Length: 15\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9393,7 +11491,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6657\r\n
+X-Request-Id: r6791\r\n
 Content-Length: 15\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9405,7 +11503,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6658\r\n
+X-Request-Id: r6792\r\n
 Content-Length: 15\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9429,7 +11527,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6659\r\n
+X-Request-Id: r6793\r\n
 Content-Length: 15\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9441,7 +11539,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6660\r\n
+X-Request-Id: r6794\r\n
 Content-Length: 96\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9454,7 +11552,7 @@ Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
 Vary: Access-Control-Request-Headers\r\n
-X-Request-Id: r6661\r\n
+X-Request-Id: r6795\r\n
 Connection: close\r\n
 Date: <date>\r\n
 \r\n
@@ -9464,7 +11562,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6662\r\n
+X-Request-Id: r6796\r\n
 Content-Length: 96\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9476,7 +11574,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6663\r\n
+X-Request-Id: r6797\r\n
 Content-Length: 96\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9494,7 +11592,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6664\r\n
+X-Request-Id: r6798\r\n
 Content-Length: 15\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9506,7 +11604,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6665\r\n
+X-Request-Id: r6799\r\n
 Content-Length: 96\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9536,7 +11634,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6666\r\n
+X-Request-Id: r6800\r\n
 Content-Length: 15\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9548,7 +11646,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6667\r\n
+X-Request-Id: r6801\r\n
 Content-Length: 15\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9560,7 +11658,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6668\r\n
+X-Request-Id: r6802\r\n
 Content-Length: 135\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9578,7 +11676,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6669\r\n
+X-Request-Id: r6803\r\n
 Content-Length: 5\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9590,7 +11688,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6670\r\n
+X-Request-Id: r6804\r\n
 Connection: close\r\n
 Content-Length: 0\r\n
 Date: <date>\r\n
@@ -9601,7 +11699,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6671\r\n
+X-Request-Id: r6805\r\n
 Content-Length: 64\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9613,7 +11711,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6672\r\n
+X-Request-Id: r6806\r\n
 Content-Length: 107\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9625,7 +11723,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6673\r\n
+X-Request-Id: r6807\r\n
 Content-Length: 107\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9649,7 +11747,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6674\r\n
+X-Request-Id: r6808\r\n
 Content-Length: 93\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9661,7 +11759,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6675\r\n
+X-Request-Id: r6809\r\n
 Content-Length: 5\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9673,7 +11771,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6676\r\n
+X-Request-Id: r6810\r\n
 Content-Length: 107\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9685,7 +11783,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6677\r\n
+X-Request-Id: r6811\r\n
 Content-Length: 93\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9697,7 +11795,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6678\r\n
+X-Request-Id: r6812\r\n
 Connection: close\r\n
 Content-Length: 0\r\n
 Date: <date>\r\n
@@ -9708,7 +11806,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6679\r\n
+X-Request-Id: r6813\r\n
 Content-Length: 93\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9720,7 +11818,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6680\r\n
+X-Request-Id: r6814\r\n
 Content-Length: 2\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9732,7 +11830,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6681\r\n
+X-Request-Id: r6815\r\n
 Content-Length: 15\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9745,7 +11843,7 @@ Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: x-a, Authorization\r\n
 Vary: Access-Control-Request-Headers\r\n
-X-Request-Id: r6682\r\n
+X-Request-Id: r6816\r\n
 Connection: close\r\n
 Date: <date>\r\n
 \r\n
@@ -9756,7 +11854,7 @@ Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
 Vary: Access-Control-Request-Headers\r\n
-X-Request-Id: r6683\r\n
+X-Request-Id: r6817\r\n
 Connection: close\r\n
 Date: <date>\r\n
 \r\n
@@ -9766,7 +11864,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6684\r\n
+X-Request-Id: r6818\r\n
 Connection: close\r\n
 Transfer-Encoding: chunked\r\n
 Date: <date>\r\n
@@ -9783,7 +11881,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6685\r\n
+X-Request-Id: r6819\r\n
 Connection: close\r\n
 Date: <date>\r\n
 \r\n
@@ -9794,7 +11892,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6686\r\n
+X-Request-Id: r6820\r\n
 Connection: close\r\n
 Transfer-Encoding: chunked\r\n
 Date: <date>\r\n
@@ -9809,7 +11907,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6687\r\n
+X-Request-Id: r6821\r\n
 Connection: close\r\n
 Transfer-Encoding: chunked\r\n
 Date: <date>\r\n
@@ -9822,7 +11920,7 @@ Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
 Content-Type: text/event-stream\r\n
-X-Request-Id: r6688\r\n
+X-Request-Id: r6822\r\n
 Connection: close\r\n
 Transfer-Encoding: chunked\r\n
 Date: <date>\r\n
@@ -9838,7 +11936,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6689\r\n
+X-Request-Id: r6823\r\n
 Content-Length: 15\r\n
 Connection: keep-alive\r\n
 Date: <date>\r\n
@@ -9848,7 +11946,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6690\r\n
+X-Request-Id: r6824\r\n
 Content-Length: 15\r\n
 Connection: keep-alive\r\n
 Date: <date>\r\n
@@ -9858,7 +11956,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6691\r\n
+X-Request-Id: r6825\r\n
 Content-Length: 15\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9870,7 +11968,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6692\r\n
+X-Request-Id: r6826\r\n
 Content-Length: 15\r\n
 Connection: keep-alive\r\n
 Date: <date>\r\n
@@ -9880,7 +11978,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r6693\r\n
+X-Request-Id: r6827\r\n
 Content-Length: 15\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -9917,233 +12015,241 @@ Connection: close\r\n
 INFO] [server] event=listening monotonic_us=<time> address=http://127.0.0.1:<port> max_connections=16 max_body_bytes=4096\n
 ERROR] [chat] context exceeded\n
 ERROR] [chat] context exceeded\n
-DEBUG] [http] request=r6695 event=received method=GET path=/health body_bytes=0\n
-DEBUG] [http] request=r6695 event=completed method=GET path=/health status=200 duration_ms=<time> outcome=completed <memory>\n
-INFO] [http] request=r6696 event=received method=GET path=/v1/models body_bytes=0\n
-INFO] [http] request=r6696 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
-INFO] [http] request=r6697 event=received method=OPTIONS path=/v1/models body_bytes=0\n
-INFO] [http] request=r6697 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
-DEBUG] [http] request=r6698 event=received method=GET path=/missing body_bytes=0\n
-WARN] [http] request=r6698 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-INFO] [http] request=r6699 event=received method=DELETE path=/missing body_bytes=0\n
-WARN] [http] request=r6699 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-WARN] [http] request=r6700 event=completed method=POST path=/echo status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
-INFO] [http] request=r6701 event=received method=POST path=/tokenize body_bytes=16\n
-ERROR] [http] request=r6701 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
-INFO] [http] request=r6702 event=received method=POST path=/v1/chat/completions body_bytes=45\n
-INFO] [http] request=r6702 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
-INFO] [http] request=r6703 event=received method=POST path=/v1/chat/completions body_bytes=59\n
-INFO] [http] request=r6703 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
-INFO] [http] request=r6704 event=received method=POST path=/v1/chat/completions body_bytes=1\n
-WARN] [http] request=r6704 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
-INFO] [http] request=r6705 event=received method=POST path=/v1/messages body_bytes=74\n
-INFO] [http] request=r6705 event=completed method=POST path=/v1/messages status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
-INFO] [http] request=r6706 event=received method=POST path=/v1/responses body_bytes=14\n
-INFO] [http] request=r6706 event=completed method=POST path=/v1/responses status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
-DEBUG] [http] request=r6707 event=received method=GET path=/health body_bytes=0\n
-DEBUG] [http] request=r6707 event=completed method=GET path=/health status=200 duration_ms=<time> outcome=completed <memory>\n
-INFO] [http] request=r6708 event=received method=GET path=/v1/models body_bytes=0\n
-INFO] [http] request=r6708 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
-INFO] [http] request=r6709 event=received method=OPTIONS path=/v1/models body_bytes=0\n
-INFO] [http] request=r6709 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
-DEBUG] [http] request=r6710 event=received method=GET path=/missing body_bytes=0\n
-WARN] [http] request=r6710 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-INFO] [http] request=r6711 event=received method=DELETE path=/missing body_bytes=0\n
-WARN] [http] request=r6711 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-WARN] [http] request=r6712 event=completed method=POST path=/echo status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
-INFO] [http] request=r6713 event=received method=POST path=/tokenize body_bytes=16\n
-ERROR] [http] request=r6713 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
-INFO] [http] request=r6714 event=received method=POST path=/v1/chat/completions body_bytes=45\n
-ERROR] [http] request=r6714 event=server_exception reason=unspecified launch failure\n
-ERROR] [http] request=r6714 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
-INFO] [http] request=r6715 event=received method=POST path=/v1/chat/completions body_bytes=59\n
-ERROR] [http] request=r6715 event=server_exception reason=unspecified launch failure\n
-ERROR] [http] request=r6715 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
-INFO] [http] request=r6716 event=received method=POST path=/v1/chat/completions body_bytes=1\n
-WARN] [http] request=r6716 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
-INFO] [http] request=r6717 event=received method=POST path=/v1/messages body_bytes=74\n
-ERROR] [http] request=r6717 event=server_exception reason=unspecified launch failure\n
-ERROR] [http] request=r6717 event=completed method=POST path=/v1/messages status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
-INFO] [http] request=r6718 event=received method=POST path=/v1/responses body_bytes=14\n
-ERROR] [http] request=r6718 event=server_exception reason=unspecified launch failure\n
-ERROR] [http] request=r6718 event=completed method=POST path=/v1/responses status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
-DEBUG] [http] request=r6719 event=received method=GET path=/health body_bytes=0\n
-DEBUG] [http] request=r6719 event=completed method=GET path=/health status=200 duration_ms=<time> outcome=completed <memory>\n
-INFO] [http] request=r6720 event=received method=GET path=/v1/models body_bytes=0\n
-INFO] [http] request=r6720 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
-INFO] [http] request=r6721 event=received method=OPTIONS path=/v1/models body_bytes=0\n
-INFO] [http] request=r6721 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
-DEBUG] [http] request=r6722 event=received method=GET path=/missing body_bytes=0\n
-WARN] [http] request=r6722 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-INFO] [http] request=r6723 event=received method=DELETE path=/missing body_bytes=0\n
-WARN] [http] request=r6723 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-WARN] [http] request=r6724 event=completed method=POST path=/echo status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
-INFO] [http] request=r6725 event=received method=POST path=/tokenize body_bytes=16\n
-ERROR] [http] request=r6725 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
-INFO] [http] request=r6726 event=received method=POST path=/v1/chat/completions body_bytes=45\n
-ERROR] [http] request=r6726 event=server_exception reason=context exceeded\n
-ERROR] [http] request=r6726 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
-INFO] [http] request=r6727 event=received method=POST path=/v1/chat/completions body_bytes=59\n
-ERROR] [http] request=r6727 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=stream_error  error_code=generation_failed <memory>\n
-INFO] [http] request=r6728 event=received method=POST path=/v1/chat/completions body_bytes=1\n
-WARN] [http] request=r6728 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
-INFO] [http] request=r6729 event=received method=POST path=/v1/messages body_bytes=74\n
-ERROR] [http] request=r6729 event=completed method=POST path=/v1/messages status=200 duration_ms=<time> outcome=stream_error  error_code=generation_failed <memory>\n
-INFO] [http] request=r6730 event=received method=POST path=/v1/responses body_bytes=14\n
-ERROR] [http] request=r6730 event=server_exception reason=context exceeded\n
-ERROR] [http] request=r6730 event=completed method=POST path=/v1/responses status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
-DEBUG] [http] request=r6731 event=received method=GET path=/health body_bytes=0\n
-DEBUG] [http] request=r6731 event=completed method=GET path=/health status=200 duration_ms=<time> outcome=completed <memory>\n
-INFO] [http] request=r6732 event=received method=GET path=/v1/models body_bytes=0\n
-INFO] [http] request=r6732 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
-INFO] [http] request=r6733 event=received method=OPTIONS path=/v1/models body_bytes=0\n
-INFO] [http] request=r6733 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
-DEBUG] [http] request=r6734 event=received method=GET path=/missing body_bytes=0\n
-WARN] [http] request=r6734 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-INFO] [http] request=r6735 event=received method=DELETE path=/missing body_bytes=0\n
-WARN] [http] request=r6735 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-WARN] [http] request=r6736 event=completed method=POST path=/echo status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
-INFO] [http] request=r6737 event=received method=POST path=/tokenize body_bytes=16\n
-ERROR] [http] request=r6737 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
-INFO] [http] request=r6738 event=received method=POST path=/v1/chat/completions body_bytes=45\n
-WARN] [http] request=r6738 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=context_length_exceeded <memory>\n
-INFO] [http] request=r6739 event=received method=POST path=/v1/chat/completions body_bytes=59\n
-ERROR] [http] request=r6739 event=server_exception reason=context exceeded\n
-ERROR] [http] request=r6739 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
-INFO] [http] request=r6740 event=received method=POST path=/v1/chat/completions body_bytes=1\n
-WARN] [http] request=r6740 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
-INFO] [http] request=r6741 event=received method=POST path=/v1/messages body_bytes=74\n
-ERROR] [http] request=r6741 event=server_exception reason=context exceeded\n
-ERROR] [http] request=r6741 event=completed method=POST path=/v1/messages status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
-INFO] [http] request=r6742 event=received method=POST path=/v1/responses body_bytes=14\n
-WARN] [http] request=r6742 event=completed method=POST path=/v1/responses status=400 duration_ms=<time> outcome=completed  error_code=context_length_exceeded <memory>\n
+DEBUG] [http] request=r6829 event=received method=GET path=/health body_bytes=0\n
+DEBUG] [http] request=r6829 event=completed method=GET path=/health status=200 duration_ms=<time> outcome=completed <memory>\n
+INFO] [http] request=r6830 event=received method=GET path=/v1/models body_bytes=0\n
+INFO] [http] request=r6830 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
+INFO] [http] request=r6831 event=received method=OPTIONS path=/v1/models body_bytes=0\n
+INFO] [http] request=r6831 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
+DEBUG] [http] request=r6832 event=received method=GET path=/missing body_bytes=0\n
+WARN] [http] request=r6832 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+INFO] [http] request=r6833 event=received method=DELETE path=/missing body_bytes=0\n
+WARN] [http] request=r6833 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+WARN] [http] request=r6834 event=completed method=POST path=/echo status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
+INFO] [http] request=r6835 event=received method=POST path=/tokenize body_bytes=16\n
+ERROR] [http] request=r6835 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
+INFO] [http] request=r6836 event=received method=POST path=/v1/chat/completions body_bytes=45\n
+INFO] [http] request=r6836 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
+INFO] [http] request=r6837 event=received method=POST path=/v1/chat/completions body_bytes=59\n
+INFO] [http] request=r6837 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
+INFO] [http] request=r6838 event=received method=POST path=/v1/chat/completions body_bytes=1\n
+WARN] [http] request=r6838 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
+INFO] [http] request=r6839 event=received method=POST path=/v1/messages body_bytes=74\n
+INFO] [http] request=r6839 event=completed method=POST path=/v1/messages status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
+INFO] [http] request=r6840 event=received method=POST path=/v1/responses body_bytes=14\n
+INFO] [http] request=r6840 event=completed method=POST path=/v1/responses status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
+DEBUG] [http] request=r6841 event=received method=GET path=/health body_bytes=0\n
+DEBUG] [http] request=r6841 event=completed method=GET path=/health status=200 duration_ms=<time> outcome=completed <memory>\n
+INFO] [http] request=r6842 event=received method=GET path=/v1/models body_bytes=0\n
+INFO] [http] request=r6842 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
+INFO] [http] request=r6843 event=received method=OPTIONS path=/v1/models body_bytes=0\n
+INFO] [http] request=r6843 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
+DEBUG] [http] request=r6844 event=received method=GET path=/missing body_bytes=0\n
+WARN] [http] request=r6844 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+INFO] [http] request=r6845 event=received method=DELETE path=/missing body_bytes=0\n
+WARN] [http] request=r6845 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+WARN] [http] request=r6846 event=completed method=POST path=/echo status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
+INFO] [http] request=r6847 event=received method=POST path=/tokenize body_bytes=16\n
+ERROR] [http] request=r6847 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
+INFO] [http] request=r6848 event=received method=POST path=/v1/chat/completions body_bytes=45\n
+ERROR] [http] request=r6848 event=server_exception reason=unspecified launch failure\n
+ERROR] [http] request=r6848 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+INFO] [http] request=r6849 event=received method=POST path=/v1/chat/completions body_bytes=59\n
+ERROR] [http] request=r6849 event=server_exception reason=unspecified launch failure\n
+ERROR] [http] request=r6849 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+INFO] [http] request=r6850 event=received method=POST path=/v1/chat/completions body_bytes=1\n
+WARN] [http] request=r6850 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
+INFO] [http] request=r6851 event=received method=POST path=/v1/messages body_bytes=74\n
+ERROR] [http] request=r6851 event=server_exception reason=unspecified launch failure\n
+ERROR] [http] request=r6851 event=completed method=POST path=/v1/messages status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+INFO] [http] request=r6852 event=received method=POST path=/v1/responses body_bytes=14\n
+ERROR] [http] request=r6852 event=server_exception reason=unspecified launch failure\n
+ERROR] [http] request=r6852 event=completed method=POST path=/v1/responses status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+DEBUG] [http] request=r6853 event=received method=GET path=/health body_bytes=0\n
+DEBUG] [http] request=r6853 event=completed method=GET path=/health status=200 duration_ms=<time> outcome=completed <memory>\n
+INFO] [http] request=r6854 event=received method=GET path=/v1/models body_bytes=0\n
+INFO] [http] request=r6854 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
+INFO] [http] request=r6855 event=received method=OPTIONS path=/v1/models body_bytes=0\n
+INFO] [http] request=r6855 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
+DEBUG] [http] request=r6856 event=received method=GET path=/missing body_bytes=0\n
+WARN] [http] request=r6856 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+INFO] [http] request=r6857 event=received method=DELETE path=/missing body_bytes=0\n
+WARN] [http] request=r6857 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+WARN] [http] request=r6858 event=completed method=POST path=/echo status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
+INFO] [http] request=r6859 event=received method=POST path=/tokenize body_bytes=16\n
+ERROR] [http] request=r6859 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
+INFO] [http] request=r6860 event=received method=POST path=/v1/chat/completions body_bytes=45\n
+ERROR] [http] request=r6860 event=server_exception reason=context exceeded\n
+ERROR] [http] request=r6860 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+INFO] [http] request=r6861 event=received method=POST path=/v1/chat/completions body_bytes=59\n
+ERROR] [http] request=r6861 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=stream_error  error_code=generation_failed <memory>\n
+INFO] [http] request=r6862 event=received method=POST path=/v1/chat/completions body_bytes=1\n
+WARN] [http] request=r6862 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
+INFO] [http] request=r6863 event=received method=POST path=/v1/messages body_bytes=74\n
+ERROR] [http] request=r6863 event=completed method=POST path=/v1/messages status=200 duration_ms=<time> outcome=stream_error  error_code=generation_failed <memory>\n
+INFO] [http] request=r6864 event=received method=POST path=/v1/responses body_bytes=14\n
+ERROR] [http] request=r6864 event=server_exception reason=context exceeded\n
+ERROR] [http] request=r6864 event=completed method=POST path=/v1/responses status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+DEBUG] [http] request=r6865 event=received method=GET path=/health body_bytes=0\n
+DEBUG] [http] request=r6865 event=completed method=GET path=/health status=200 duration_ms=<time> outcome=completed <memory>\n
+INFO] [http] request=r6866 event=received method=GET path=/v1/models body_bytes=0\n
+INFO] [http] request=r6866 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
+INFO] [http] request=r6867 event=received method=OPTIONS path=/v1/models body_bytes=0\n
+INFO] [http] request=r6867 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
+DEBUG] [http] request=r6868 event=received method=GET path=/missing body_bytes=0\n
+WARN] [http] request=r6868 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+INFO] [http] request=r6869 event=received method=DELETE path=/missing body_bytes=0\n
+WARN] [http] request=r6869 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+WARN] [http] request=r6870 event=completed method=POST path=/echo status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
+INFO] [http] request=r6871 event=received method=POST path=/tokenize body_bytes=16\n
+ERROR] [http] request=r6871 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
+INFO] [http] request=r6872 event=received method=POST path=/v1/chat/completions body_bytes=45\n
+WARN] [http] request=r6872 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=context_length_exceeded <memory>\n
+INFO] [http] request=r6873 event=received method=POST path=/v1/chat/completions body_bytes=59\n
+ERROR] [http] request=r6873 event=server_exception reason=context exceeded\n
+ERROR] [http] request=r6873 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+INFO] [http] request=r6874 event=received method=POST path=/v1/chat/completions body_bytes=1\n
+WARN] [http] request=r6874 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
+INFO] [http] request=r6875 event=received method=POST path=/v1/messages body_bytes=74\n
+ERROR] [http] request=r6875 event=server_exception reason=context exceeded\n
+ERROR] [http] request=r6875 event=completed method=POST path=/v1/messages status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+INFO] [http] request=r6876 event=received method=POST path=/v1/responses body_bytes=14\n
+WARN] [http] request=r6876 event=completed method=POST path=/v1/responses status=400 duration_ms=<time> outcome=completed  error_code=context_length_exceeded <memory>\n
 --- level info
 INFO] [server] event=listening monotonic_us=<time> address=http://127.0.0.1:<port> max_connections=16 max_body_bytes=4096\n
 ERROR] [chat] context exceeded\n
 ERROR] [chat] context exceeded\n
-INFO] [http] request=r6744 event=received method=GET path=/v1/models body_bytes=0\n
-INFO] [http] request=r6744 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
-INFO] [http] request=r6745 event=received method=OPTIONS path=/v1/models body_bytes=0\n
-INFO] [http] request=r6745 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
-WARN] [http] request=r6746 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-INFO] [http] request=r6747 event=received method=DELETE path=/missing body_bytes=0\n
-WARN] [http] request=r6747 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-WARN] [http] request=r6748 event=completed method=POST path=/echo status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
-INFO] [http] request=r6749 event=received method=POST path=/tokenize body_bytes=16\n
-ERROR] [http] request=r6749 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
-INFO] [http] request=r6750 event=received method=POST path=/v1/chat/completions body_bytes=45\n
-INFO] [http] request=r6750 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
-INFO] [http] request=r6751 event=received method=POST path=/v1/chat/completions body_bytes=59\n
-INFO] [http] request=r6751 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
-INFO] [http] request=r6752 event=received method=POST path=/v1/chat/completions body_bytes=1\n
-WARN] [http] request=r6752 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
-INFO] [http] request=r6753 event=received method=POST path=/v1/messages body_bytes=74\n
-INFO] [http] request=r6753 event=completed method=POST path=/v1/messages status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
-INFO] [http] request=r6754 event=received method=POST path=/v1/responses body_bytes=14\n
-INFO] [http] request=r6754 event=completed method=POST path=/v1/responses status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
-INFO] [http] request=r6756 event=received method=GET path=/v1/models body_bytes=0\n
-INFO] [http] request=r6756 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
-INFO] [http] request=r6757 event=received method=OPTIONS path=/v1/models body_bytes=0\n
-INFO] [http] request=r6757 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
-WARN] [http] request=r6758 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-INFO] [http] request=r6759 event=received method=DELETE path=/missing body_bytes=0\n
-WARN] [http] request=r6759 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-WARN] [http] request=r6760 event=completed method=POST path=/echo status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
-INFO] [http] request=r6761 event=received method=POST path=/tokenize body_bytes=16\n
-ERROR] [http] request=r6761 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
-INFO] [http] request=r6762 event=received method=POST path=/v1/chat/completions body_bytes=45\n
-ERROR] [http] request=r6762 event=server_exception reason=unspecified launch failure\n
-ERROR] [http] request=r6762 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
-INFO] [http] request=r6763 event=received method=POST path=/v1/chat/completions body_bytes=59\n
-ERROR] [http] request=r6763 event=server_exception reason=unspecified launch failure\n
-ERROR] [http] request=r6763 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
-INFO] [http] request=r6764 event=received method=POST path=/v1/chat/completions body_bytes=1\n
-WARN] [http] request=r6764 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
-INFO] [http] request=r6765 event=received method=POST path=/v1/messages body_bytes=74\n
-ERROR] [http] request=r6765 event=server_exception reason=unspecified launch failure\n
-ERROR] [http] request=r6765 event=completed method=POST path=/v1/messages status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
-INFO] [http] request=r6766 event=received method=POST path=/v1/responses body_bytes=14\n
-ERROR] [http] request=r6766 event=server_exception reason=unspecified launch failure\n
-ERROR] [http] request=r6766 event=completed method=POST path=/v1/responses status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
-INFO] [http] request=r6768 event=received method=GET path=/v1/models body_bytes=0\n
-INFO] [http] request=r6768 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
-INFO] [http] request=r6769 event=received method=OPTIONS path=/v1/models body_bytes=0\n
-INFO] [http] request=r6769 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
-WARN] [http] request=r6770 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-INFO] [http] request=r6771 event=received method=DELETE path=/missing body_bytes=0\n
-WARN] [http] request=r6771 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-WARN] [http] request=r6772 event=completed method=POST path=/echo status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
-INFO] [http] request=r6773 event=received method=POST path=/tokenize body_bytes=16\n
-ERROR] [http] request=r6773 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
-INFO] [http] request=r6774 event=received method=POST path=/v1/chat/completions body_bytes=45\n
-ERROR] [http] request=r6774 event=server_exception reason=context exceeded\n
-ERROR] [http] request=r6774 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
-INFO] [http] request=r6775 event=received method=POST path=/v1/chat/completions body_bytes=59\n
-ERROR] [http] request=r6775 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=stream_error  error_code=generation_failed <memory>\n
-INFO] [http] request=r6776 event=received method=POST path=/v1/chat/completions body_bytes=1\n
-WARN] [http] request=r6776 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
-INFO] [http] request=r6777 event=received method=POST path=/v1/messages body_bytes=74\n
-ERROR] [http] request=r6777 event=completed method=POST path=/v1/messages status=200 duration_ms=<time> outcome=stream_error  error_code=generation_failed <memory>\n
-INFO] [http] request=r6778 event=received method=POST path=/v1/responses body_bytes=14\n
-ERROR] [http] request=r6778 event=server_exception reason=context exceeded\n
-ERROR] [http] request=r6778 event=completed method=POST path=/v1/responses status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
-INFO] [http] request=r6780 event=received method=GET path=/v1/models body_bytes=0\n
-INFO] [http] request=r6780 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
-INFO] [http] request=r6781 event=received method=OPTIONS path=/v1/models body_bytes=0\n
-INFO] [http] request=r6781 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
-WARN] [http] request=r6782 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-INFO] [http] request=r6783 event=received method=DELETE path=/missing body_bytes=0\n
-WARN] [http] request=r6783 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
-WARN] [http] request=r6784 event=completed method=POST path=/echo status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
-INFO] [http] request=r6785 event=received method=POST path=/tokenize body_bytes=16\n
-ERROR] [http] request=r6785 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
-INFO] [http] request=r6786 event=received method=POST path=/v1/chat/completions body_bytes=45\n
-WARN] [http] request=r6786 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=context_length_exceeded <memory>\n
-INFO] [http] request=r6787 event=received method=POST path=/v1/chat/completions body_bytes=59\n
-ERROR] [http] request=r6787 event=server_exception reason=context exceeded\n
-ERROR] [http] request=r6787 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
-INFO] [http] request=r6788 event=received method=POST path=/v1/chat/completions body_bytes=1\n
-WARN] [http] request=r6788 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
-INFO] [http] request=r6789 event=received method=POST path=/v1/messages body_bytes=74\n
-ERROR] [http] request=r6789 event=server_exception reason=context exceeded\n
-ERROR] [http] request=r6789 event=completed method=POST path=/v1/messages status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
-INFO] [http] request=r6790 event=received method=POST path=/v1/responses body_bytes=14\n
-WARN] [http] request=r6790 event=completed method=POST path=/v1/responses status=400 duration_ms=<time> outcome=completed  error_code=context_length_exceeded <memory>\n
+INFO] [http] request=r6878 event=received method=GET path=/v1/models body_bytes=0\n
+INFO] [http] request=r6878 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
+INFO] [http] request=r6879 event=received method=OPTIONS path=/v1/models body_bytes=0\n
+INFO] [http] request=r6879 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
+WARN] [http] request=r6880 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+INFO] [http] request=r6881 event=received method=DELETE path=/missing body_bytes=0\n
+WARN] [http] request=r6881 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+WARN] [http] request=r6882 event=completed method=POST path=/echo status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
+INFO] [http] request=r6883 event=received method=POST path=/tokenize body_bytes=16\n
+ERROR] [http] request=r6883 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
+INFO] [http] request=r6884 event=received method=POST path=/v1/chat/completions body_bytes=45\n
+INFO] [http] request=r6884 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
+INFO] [http] request=r6885 event=received method=POST path=/v1/chat/completions body_bytes=59\n
+INFO] [http] request=r6885 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
+INFO] [http] request=r6886 event=received method=POST path=/v1/chat/completions body_bytes=1\n
+WARN] [http] request=r6886 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
+INFO] [http] request=r6887 event=received method=POST path=/v1/messages body_bytes=74\n
+INFO] [http] request=r6887 event=completed method=POST path=/v1/messages status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
+INFO] [http] request=r6888 event=received method=POST path=/v1/responses body_bytes=14\n
+INFO] [http] request=r6888 event=completed method=POST path=/v1/responses status=200 duration_ms=<time> outcome=completed prompt_tokens=10 prefill_tokens=2 generated_tokens=1 finish=stop cache=memory cached_tokens=8 cache_restore_ms=0.0 queue_depth=0 resident_at_admission=0 queue_ms=0.0 shared_prefix_wait_ms=0.0 ttft_ms=0.0 prefill_tps=500.0 decode_tps=500.0 batch_width=1 plan=serial-c1 draft_accepted=4 draft_proposed=8 draft_rounds=2 acceptance_pct=50.0 <memory>\n
+INFO] [http] request=r6890 event=received method=GET path=/v1/models body_bytes=0\n
+INFO] [http] request=r6890 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
+INFO] [http] request=r6891 event=received method=OPTIONS path=/v1/models body_bytes=0\n
+INFO] [http] request=r6891 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
+WARN] [http] request=r6892 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+INFO] [http] request=r6893 event=received method=DELETE path=/missing body_bytes=0\n
+WARN] [http] request=r6893 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+WARN] [http] request=r6894 event=completed method=POST path=/echo status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
+INFO] [http] request=r6895 event=received method=POST path=/tokenize body_bytes=16\n
+ERROR] [http] request=r6895 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
+INFO] [http] request=r6896 event=received method=POST path=/v1/chat/completions body_bytes=45\n
+ERROR] [http] request=r6896 event=server_exception reason=unspecified launch failure\n
+ERROR] [http] request=r6896 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+INFO] [http] request=r6897 event=received method=POST path=/v1/chat/completions body_bytes=59\n
+ERROR] [http] request=r6897 event=server_exception reason=unspecified launch failure\n
+ERROR] [http] request=r6897 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+INFO] [http] request=r6898 event=received method=POST path=/v1/chat/completions body_bytes=1\n
+WARN] [http] request=r6898 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
+INFO] [http] request=r6899 event=received method=POST path=/v1/messages body_bytes=74\n
+ERROR] [http] request=r6899 event=server_exception reason=unspecified launch failure\n
+ERROR] [http] request=r6899 event=completed method=POST path=/v1/messages status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+INFO] [http] request=r6900 event=received method=POST path=/v1/responses body_bytes=14\n
+ERROR] [http] request=r6900 event=server_exception reason=unspecified launch failure\n
+ERROR] [http] request=r6900 event=completed method=POST path=/v1/responses status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+INFO] [http] request=r6902 event=received method=GET path=/v1/models body_bytes=0\n
+INFO] [http] request=r6902 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
+INFO] [http] request=r6903 event=received method=OPTIONS path=/v1/models body_bytes=0\n
+INFO] [http] request=r6903 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
+WARN] [http] request=r6904 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+INFO] [http] request=r6905 event=received method=DELETE path=/missing body_bytes=0\n
+WARN] [http] request=r6905 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+WARN] [http] request=r6906 event=completed method=POST path=/echo status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
+INFO] [http] request=r6907 event=received method=POST path=/tokenize body_bytes=16\n
+ERROR] [http] request=r6907 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
+INFO] [http] request=r6908 event=received method=POST path=/v1/chat/completions body_bytes=45\n
+ERROR] [http] request=r6908 event=server_exception reason=context exceeded\n
+ERROR] [http] request=r6908 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+INFO] [http] request=r6909 event=received method=POST path=/v1/chat/completions body_bytes=59\n
+ERROR] [http] request=r6909 event=completed method=POST path=/v1/chat/completions status=200 duration_ms=<time> outcome=stream_error  error_code=generation_failed <memory>\n
+INFO] [http] request=r6910 event=received method=POST path=/v1/chat/completions body_bytes=1\n
+WARN] [http] request=r6910 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
+INFO] [http] request=r6911 event=received method=POST path=/v1/messages body_bytes=74\n
+ERROR] [http] request=r6911 event=completed method=POST path=/v1/messages status=200 duration_ms=<time> outcome=stream_error  error_code=generation_failed <memory>\n
+INFO] [http] request=r6912 event=received method=POST path=/v1/responses body_bytes=14\n
+ERROR] [http] request=r6912 event=server_exception reason=context exceeded\n
+ERROR] [http] request=r6912 event=completed method=POST path=/v1/responses status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+INFO] [http] request=r6914 event=received method=GET path=/v1/models body_bytes=0\n
+INFO] [http] request=r6914 event=completed method=GET path=/v1/models status=200 duration_ms=<time> outcome=completed <memory>\n
+INFO] [http] request=r6915 event=received method=OPTIONS path=/v1/models body_bytes=0\n
+INFO] [http] request=r6915 event=completed method=OPTIONS path=/v1/models status=204 duration_ms=<time> outcome=completed <memory>\n
+WARN] [http] request=r6916 event=completed method=GET path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+INFO] [http] request=r6917 event=received method=DELETE path=/missing body_bytes=0\n
+WARN] [http] request=r6917 event=completed method=DELETE path=/missing status=404 duration_ms=<time> outcome=completed  error_code=not_found <memory>\n
+WARN] [http] request=r6918 event=completed method=POST path=/echo status=413 duration_ms=<time> outcome=completed  error_code=payload_too_large <memory>\n
+INFO] [http] request=r6919 event=received method=POST path=/tokenize body_bytes=16\n
+ERROR] [http] request=r6919 event=completed method=POST path=/tokenize status=501 duration_ms=<time> outcome=completed  error_code=not_implemented <memory>\n
+INFO] [http] request=r6920 event=received method=POST path=/v1/chat/completions body_bytes=45\n
+WARN] [http] request=r6920 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=context_length_exceeded <memory>\n
+INFO] [http] request=r6921 event=received method=POST path=/v1/chat/completions body_bytes=59\n
+ERROR] [http] request=r6921 event=server_exception reason=context exceeded\n
+ERROR] [http] request=r6921 event=completed method=POST path=/v1/chat/completions status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+INFO] [http] request=r6922 event=received method=POST path=/v1/chat/completions body_bytes=1\n
+WARN] [http] request=r6922 event=completed method=POST path=/v1/chat/completions status=400 duration_ms=<time> outcome=completed  error_code=parse_error <memory>\n
+INFO] [http] request=r6923 event=received method=POST path=/v1/messages body_bytes=74\n
+ERROR] [http] request=r6923 event=server_exception reason=context exceeded\n
+ERROR] [http] request=r6923 event=completed method=POST path=/v1/messages status=500 duration_ms=<time> outcome=failed error_code=server_exception <memory>\n
+INFO] [http] request=r6924 event=received method=POST path=/v1/responses body_bytes=14\n
+WARN] [http] request=r6924 event=completed method=POST path=/v1/responses status=400 duration_ms=<time> outcome=completed  error_code=context_length_exceeded <memory>\n
 --- rerank: wrong methods, then a client that leaves
 INFO] [server] event=listening monotonic_us=<time> address=http://127.0.0.1:<port> max_connections=16 max_body_bytes=134217728\n
-INFO] [http] request=r6791 event=received method=DELETE path=/v1/rerank body_bytes=0\n
-WARN] [http] request=r6791 event=completed method=DELETE path=/v1/rerank status=405 duration_ms=<time> outcome=completed  error_code=method_not_allowed <memory>\n
-WARN] [http] request=r6792 event=completed method=GET path=/v1/rerank status=405 duration_ms=<time> outcome=completed  error_code=method_not_allowed <memory>\n
-INFO] [http] request=r6793 event=received method=POST path=/v1/rerank body_bytes=31\n
-WARN] [http] request=r6793 event=completed method=POST path=/v1/rerank status=499 duration_ms=<time> outcome=disconnected  error_code=cancelled <memory>\n
+INFO] [http] request=r6925 event=received method=DELETE path=/v1/rerank body_bytes=0\n
+WARN] [http] request=r6925 event=completed method=DELETE path=/v1/rerank status=405 duration_ms=<time> outcome=completed  error_code=method_not_allowed <memory>\n
+WARN] [http] request=r6926 event=completed method=GET path=/v1/rerank status=405 duration_ms=<time> outcome=completed  error_code=method_not_allowed <memory>\n
+INFO] [http] request=r6927 event=received method=POST path=/v1/rerank body_bytes=31\n
+WARN] [http] request=r6927 event=completed method=POST path=/v1/rerank status=499 duration_ms=<time> outcome=disconnected  error_code=cancelled <memory>\n
+--- transcription: a client that leaves, stream=false
+INFO] [server] event=listening monotonic_us=<time> address=http://127.0.0.1:<port> max_connections=16 max_body_bytes=134217728\n
+INFO] [http] request=r6928 event=received method=POST path=/v1/audio/transcriptions body_bytes=217\n
+WARN] [http] request=r6928 event=completed method=POST path=/v1/audio/transcriptions status=499 duration_ms=<time> outcome=disconnected  error_code=cancelled <memory>\n
+--- transcription: a client that leaves, stream=true
+INFO] [server] event=listening monotonic_us=<time> address=http://127.0.0.1:<port> max_connections=16 max_body_bytes=134217728\n
+INFO] [http] request=r6929 event=received method=POST path=/v1/audio/transcriptions body_bytes=216\n
+ERROR] [http] request=r6929 event=completed method=POST path=/v1/audio/transcriptions status=200 duration_ms=<time> outcome=stream_error  error_code=cancelled <memory>\n
 --- trace
-{"time":<time>,"event":"request","request":"r6801","method":"POST","path":"/v1/chat/completions","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"}\n
-{"time":<time>,"event":"response","request":"r6801","status":200,"outcome":"completed","stream":false,"body":"{\"id\":\"chatcmpl-<id>\",\"object\":\"chat.completion\",\"created\":<time>,\"model\":\"test\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":1,\"total_tokens\":11,\"prompt_tokens_details\":{\"cached_tokens\":8},\"completion_tokens_details\":{\"reasoning_tokens\":0},\"cached_tokens\":8,\"prompt_tokens_per_second\":500,\"completion_tokens_per_second\":500,\"draft_tokens\":8,\"draft_tokens_accepted\":4,\"gufo\":{\"cache_hit\":true,\"cache_restore_bytes\":0,\"cache_snapshot_bytes\":0,\"cache_disk_queued_bytes\":0,\"cache_shared_bytes\":0,\"cache_restore_ms\":0,\"cache_snapshot_ms\":0,\"cache_disk_enqueue_ms\":0,\"cache_disk_hit\":false,\"draft_rounds\":2,\"prefill_tokens\":2,\"prefill_chunks\":0,\"active_decode_prefill_chunks\":0,\"max_prefill_chunk_tokens\":0,\"max_prefill_layer_groups\":1,\"prefill_yield_rounds\":0,\"queue_depth_at_submit\":0,\"client_queue_depth_at_submit\":0,\"resident_requests_at_admission\":0,\"requested_logical_concurrency\":1,\"physical_execution_width\":1,\"queue_ms\":0,\"shared_prefix_wait_ms\":0,\"prefill_ms\":4,\"decode_ms\":2,\"ttft_ms\":0,\"mean_inter_token_ms\":0,\"max_inter_token_ms\":0,\"execution_plan\":\"serial-c1\"}},\"timings\":{\"prompt_n\":2,\"prompt_ms\":4,\"prompt_per_token_ms\":2,\"prompt_per_second\":500,\"predicted_n\":1,\"predicted_ms\":2,\"predicted_per_token_ms\":2,\"predicted_per_second\":500,\"cache_n\":8,\"cache_restore_ms\":0,\"cache_snapshot_ms\":0,\"cache_disk_enqueue_ms\":0,\"draft_rounds\":2,\"draft_n\":8,\"draft_n_accepted\":4},\"cache_persist\":true}"}\n
-{"time":<time>,"event":"request","request":"r6802","method":"POST","path":"/v1/chat/completions","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true}"}\n
-{"time":<time>,"event":"response","request":"r6802","status":200,"outcome":"completed","stream":true,"body":"data: {\"id\":\"chatcmpl-<id>\",\"object\":\"chat.completion.chunk\",\"created\":<time>,\"model\":\"test\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-<id>\",\"object\":\"chat.completion.chunk\",\"created\":<time>,\"model\":\"test\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-<id>\",\"object\":\"chat.completion.chunk\",\"created\":<time>,\"model\":\"test\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"timings\":{\"prompt_n\":2,\"prompt_ms\":4,\"prompt_per_token_ms\":2,\"prompt_per_second\":500,\"predicted_n\":1,\"predicted_ms\":2,\"predicted_per_token_ms\":2,\"predicted_per_second\":500,\"cache_n\":8,\"cache_restore_ms\":0,\"cache_snapshot_ms\":0,\"cache_disk_enqueue_ms\":0,\"draft_rounds\":2,\"draft_n\":8,\"draft_n_accepted\":4},\"cache_persist\":true}\n\ndata: [DONE]\n\n"}\n
-{"time":<time>,"event":"request","request":"r6803","method":"POST","path":"/v1/chat/completions","body":"{"}\n
-{"time":<time>,"event":"response","request":"r6803","status":400,"outcome":"completed","stream":false,"body":"{\"error\":{\"message\":\"JSON parse error: expected object key string\",\"type\":\"invalid_request_error\",\"code\":\"parse_error\"}}"}\n
-{"time":<time>,"event":"request","request":"r6804","method":"POST","path":"/v1/messages","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":4,\"stream\":true}"}\n
-{"time":<time>,"event":"response","request":"r6804","status":200,"outcome":"completed","stream":true,"body":"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_<id>\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"test\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"input_tokens\":2,\"output_tokens\":1,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":8}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"}\n
-{"time":<time>,"event":"request","request":"r6805","method":"POST","path":"/v1/responses","body":"{\"input\":\"hi\"}"}\n
-{"time":<time>,"event":"response","request":"r6805","status":200,"outcome":"completed","stream":false,"body":"{\"id\":\"resp_<id>\",\"object\":\"response\",\"created_at\":<time>,\"model\":\"test\",\"status\":\"completed\",\"error\":null,\"incomplete_details\":null,\"usage\":{\"input_tokens\":10,\"input_tokens_details\":{\"cached_tokens\":8,\"cache_write_tokens\":2},\"output_tokens\":1,\"output_tokens_details\":{\"reasoning_tokens\":0},\"total_tokens\":11},\"output\":[{\"id\":\"msg_<id>\",\"type\":\"message\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\",\"annotations\":[],\"logprobs\":[]}],\"role\":\"assistant\"}],\"store\":false,\"parallel_tool_calls\":false,\"tool_choice\":\"none\",\"tools\":[],\"timings\":{\"prompt_n\":2,\"prompt_ms\":4,\"prompt_per_token_ms\":2,\"prompt_per_second\":500,\"predicted_n\":1,\"predicted_ms\":2,\"predicted_per_token_ms\":2,\"predicted_per_second\":500,\"cache_n\":8,\"cache_restore_ms\":0,\"cache_snapshot_ms\":0,\"cache_disk_enqueue_ms\":0,\"draft_rounds\":2,\"draft_n\":8,\"draft_n_accepted\":4},\"cache_persist\":true}"}\n
-{"time":<time>,"event":"request","request":"r6813","method":"POST","path":"/v1/chat/completions","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"}\n
-{"time":<time>,"event":"response","request":"r6813","status":500,"outcome":"failed","stream":false,"body":"{\"error\":{\"message\":\"unspecified launch failure\",\"type\":\"internal_error\",\"code\":\"server_exception\"}}"}\n
-{"time":<time>,"event":"request","request":"r6814","method":"POST","path":"/v1/chat/completions","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true}"}\n
-{"time":<time>,"event":"response","request":"r6814","status":500,"outcome":"failed","stream":false,"body":"{\"error\":{\"message\":\"unspecified launch failure\",\"type\":\"internal_error\",\"code\":\"server_exception\"}}"}\n
-{"time":<time>,"event":"request","request":"r6815","method":"POST","path":"/v1/chat/completions","body":"{"}\n
-{"time":<time>,"event":"response","request":"r6815","status":400,"outcome":"completed","stream":false,"body":"{\"error\":{\"message\":\"JSON parse error: expected object key string\",\"type\":\"invalid_request_error\",\"code\":\"parse_error\"}}"}\n
-{"time":<time>,"event":"request","request":"r6816","method":"POST","path":"/v1/messages","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":4,\"stream\":true}"}\n
-{"time":<time>,"event":"response","request":"r6816","status":500,"outcome":"failed","stream":false,"body":"{\"error\":{\"message\":\"unspecified launch failure\",\"type\":\"internal_error\",\"code\":\"server_exception\"}}"}\n
-{"time":<time>,"event":"request","request":"r6817","method":"POST","path":"/v1/responses","body":"{\"input\":\"hi\"}"}\n
-{"time":<time>,"event":"response","request":"r6817","status":500,"outcome":"failed","stream":false,"body":"{\"error\":{\"message\":\"unspecified launch failure\",\"type\":\"internal_error\",\"code\":\"server_exception\"}}"}\n
-{"time":<time>,"event":"request","request":"r6825","method":"POST","path":"/v1/chat/completions","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"}\n
-{"time":<time>,"event":"response","request":"r6825","status":500,"outcome":"failed","stream":false,"body":"{\"error\":{\"message\":\"context exceeded\",\"type\":\"internal_error\",\"code\":\"server_exception\"}}"}\n
-{"time":<time>,"event":"request","request":"r6826","method":"POST","path":"/v1/chat/completions","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true}"}\n
-{"time":<time>,"event":"response","request":"r6826","status":200,"outcome":"stream_error","stream":true,"body":"data: {\"id\":\"chatcmpl-<id>\",\"object\":\"chat.completion.chunk\",\"created\":<time>,\"model\":\"test\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-<id>\",\"object\":\"chat.completion.chunk\",\"created\":<time>,\"model\":\"test\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\ndata: {\"error\":{\"message\":\"context exceeded\",\"type\":\"server_error\",\"code\":\"generation_failed\"}}\n\ndata: [DONE]\n\n"}\n
-{"time":<time>,"event":"request","request":"r6827","method":"POST","path":"/v1/chat/completions","body":"{"}\n
-{"time":<time>,"event":"response","request":"r6827","status":400,"outcome":"completed","stream":false,"body":"{\"error\":{\"message\":\"JSON parse error: expected object key string\",\"type\":\"invalid_request_error\",\"code\":\"parse_error\"}}"}\n
-{"time":<time>,"event":"request","request":"r6828","method":"POST","path":"/v1/messages","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":4,\"stream\":true}"}\n
-{"time":<time>,"event":"response","request":"r6828","status":200,"outcome":"stream_error","stream":true,"body":"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_<id>\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"test\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\nevent: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"context exceeded\"}}\n\n"}\n
-{"time":<time>,"event":"request","request":"r6829","method":"POST","path":"/v1/responses","body":"{\"input\":\"hi\"}"}\n
-{"time":<time>,"event":"response","request":"r6829","status":500,"outcome":"failed","stream":false,"body":"{\"error\":{\"message\":\"context exceeded\",\"type\":\"internal_error\",\"code\":\"server_exception\"}}"}\n
+{"time":<time>,"event":"request","request":"r6937","method":"POST","path":"/v1/chat/completions","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"}\n
+{"time":<time>,"event":"response","request":"r6937","status":200,"outcome":"completed","stream":false,"body":"{\"id\":\"chatcmpl-<id>\",\"object\":\"chat.completion\",\"created\":<time>,\"model\":\"test\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":1,\"total_tokens\":11,\"prompt_tokens_details\":{\"cached_tokens\":8},\"completion_tokens_details\":{\"reasoning_tokens\":0},\"cached_tokens\":8,\"prompt_tokens_per_second\":500,\"completion_tokens_per_second\":500,\"draft_tokens\":8,\"draft_tokens_accepted\":4,\"gufo\":{\"cache_hit\":true,\"cache_restore_bytes\":0,\"cache_snapshot_bytes\":0,\"cache_disk_queued_bytes\":0,\"cache_shared_bytes\":0,\"cache_restore_ms\":0,\"cache_snapshot_ms\":0,\"cache_disk_enqueue_ms\":0,\"cache_disk_hit\":false,\"draft_rounds\":2,\"prefill_tokens\":2,\"prefill_chunks\":0,\"active_decode_prefill_chunks\":0,\"max_prefill_chunk_tokens\":0,\"max_prefill_layer_groups\":1,\"prefill_yield_rounds\":0,\"queue_depth_at_submit\":0,\"client_queue_depth_at_submit\":0,\"resident_requests_at_admission\":0,\"requested_logical_concurrency\":1,\"physical_execution_width\":1,\"queue_ms\":0,\"shared_prefix_wait_ms\":0,\"prefill_ms\":4,\"decode_ms\":2,\"ttft_ms\":0,\"mean_inter_token_ms\":0,\"max_inter_token_ms\":0,\"execution_plan\":\"serial-c1\"}},\"timings\":{\"prompt_n\":2,\"prompt_ms\":4,\"prompt_per_token_ms\":2,\"prompt_per_second\":500,\"predicted_n\":1,\"predicted_ms\":2,\"predicted_per_token_ms\":2,\"predicted_per_second\":500,\"cache_n\":8,\"cache_restore_ms\":0,\"cache_snapshot_ms\":0,\"cache_disk_enqueue_ms\":0,\"draft_rounds\":2,\"draft_n\":8,\"draft_n_accepted\":4},\"cache_persist\":true}"}\n
+{"time":<time>,"event":"request","request":"r6938","method":"POST","path":"/v1/chat/completions","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true}"}\n
+{"time":<time>,"event":"response","request":"r6938","status":200,"outcome":"completed","stream":true,"body":"data: {\"id\":\"chatcmpl-<id>\",\"object\":\"chat.completion.chunk\",\"created\":<time>,\"model\":\"test\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-<id>\",\"object\":\"chat.completion.chunk\",\"created\":<time>,\"model\":\"test\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-<id>\",\"object\":\"chat.completion.chunk\",\"created\":<time>,\"model\":\"test\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"timings\":{\"prompt_n\":2,\"prompt_ms\":4,\"prompt_per_token_ms\":2,\"prompt_per_second\":500,\"predicted_n\":1,\"predicted_ms\":2,\"predicted_per_token_ms\":2,\"predicted_per_second\":500,\"cache_n\":8,\"cache_restore_ms\":0,\"cache_snapshot_ms\":0,\"cache_disk_enqueue_ms\":0,\"draft_rounds\":2,\"draft_n\":8,\"draft_n_accepted\":4},\"cache_persist\":true}\n\ndata: [DONE]\n\n"}\n
+{"time":<time>,"event":"request","request":"r6939","method":"POST","path":"/v1/chat/completions","body":"{"}\n
+{"time":<time>,"event":"response","request":"r6939","status":400,"outcome":"completed","stream":false,"body":"{\"error\":{\"message\":\"JSON parse error: expected object key string\",\"type\":\"invalid_request_error\",\"code\":\"parse_error\"}}"}\n
+{"time":<time>,"event":"request","request":"r6940","method":"POST","path":"/v1/messages","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":4,\"stream\":true}"}\n
+{"time":<time>,"event":"response","request":"r6940","status":200,"outcome":"completed","stream":true,"body":"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_<id>\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"test\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"input_tokens\":2,\"output_tokens\":1,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":8}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"}\n
+{"time":<time>,"event":"request","request":"r6941","method":"POST","path":"/v1/responses","body":"{\"input\":\"hi\"}"}\n
+{"time":<time>,"event":"response","request":"r6941","status":200,"outcome":"completed","stream":false,"body":"{\"id\":\"resp_<id>\",\"object\":\"response\",\"created_at\":<time>,\"model\":\"test\",\"status\":\"completed\",\"error\":null,\"incomplete_details\":null,\"usage\":{\"input_tokens\":10,\"input_tokens_details\":{\"cached_tokens\":8,\"cache_write_tokens\":2},\"output_tokens\":1,\"output_tokens_details\":{\"reasoning_tokens\":0},\"total_tokens\":11},\"output\":[{\"id\":\"msg_<id>\",\"type\":\"message\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\",\"annotations\":[],\"logprobs\":[]}],\"role\":\"assistant\"}],\"store\":false,\"parallel_tool_calls\":false,\"tool_choice\":\"none\",\"tools\":[],\"timings\":{\"prompt_n\":2,\"prompt_ms\":4,\"prompt_per_token_ms\":2,\"prompt_per_second\":500,\"predicted_n\":1,\"predicted_ms\":2,\"predicted_per_token_ms\":2,\"predicted_per_second\":500,\"cache_n\":8,\"cache_restore_ms\":0,\"cache_snapshot_ms\":0,\"cache_disk_enqueue_ms\":0,\"draft_rounds\":2,\"draft_n\":8,\"draft_n_accepted\":4},\"cache_persist\":true}"}\n
+{"time":<time>,"event":"request","request":"r6949","method":"POST","path":"/v1/chat/completions","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"}\n
+{"time":<time>,"event":"response","request":"r6949","status":500,"outcome":"failed","stream":false,"body":"{\"error\":{\"message\":\"unspecified launch failure\",\"type\":\"internal_error\",\"code\":\"server_exception\"}}"}\n
+{"time":<time>,"event":"request","request":"r6950","method":"POST","path":"/v1/chat/completions","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true}"}\n
+{"time":<time>,"event":"response","request":"r6950","status":500,"outcome":"failed","stream":false,"body":"{\"error\":{\"message\":\"unspecified launch failure\",\"type\":\"internal_error\",\"code\":\"server_exception\"}}"}\n
+{"time":<time>,"event":"request","request":"r6951","method":"POST","path":"/v1/chat/completions","body":"{"}\n
+{"time":<time>,"event":"response","request":"r6951","status":400,"outcome":"completed","stream":false,"body":"{\"error\":{\"message\":\"JSON parse error: expected object key string\",\"type\":\"invalid_request_error\",\"code\":\"parse_error\"}}"}\n
+{"time":<time>,"event":"request","request":"r6952","method":"POST","path":"/v1/messages","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":4,\"stream\":true}"}\n
+{"time":<time>,"event":"response","request":"r6952","status":500,"outcome":"failed","stream":false,"body":"{\"error\":{\"message\":\"unspecified launch failure\",\"type\":\"internal_error\",\"code\":\"server_exception\"}}"}\n
+{"time":<time>,"event":"request","request":"r6953","method":"POST","path":"/v1/responses","body":"{\"input\":\"hi\"}"}\n
+{"time":<time>,"event":"response","request":"r6953","status":500,"outcome":"failed","stream":false,"body":"{\"error\":{\"message\":\"unspecified launch failure\",\"type\":\"internal_error\",\"code\":\"server_exception\"}}"}\n
+{"time":<time>,"event":"request","request":"r6961","method":"POST","path":"/v1/chat/completions","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"}\n
+{"time":<time>,"event":"response","request":"r6961","status":500,"outcome":"failed","stream":false,"body":"{\"error\":{\"message\":\"context exceeded\",\"type\":\"internal_error\",\"code\":\"server_exception\"}}"}\n
+{"time":<time>,"event":"request","request":"r6962","method":"POST","path":"/v1/chat/completions","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true}"}\n
+{"time":<time>,"event":"response","request":"r6962","status":200,"outcome":"stream_error","stream":true,"body":"data: {\"id\":\"chatcmpl-<id>\",\"object\":\"chat.completion.chunk\",\"created\":<time>,\"model\":\"test\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-<id>\",\"object\":\"chat.completion.chunk\",\"created\":<time>,\"model\":\"test\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\ndata: {\"error\":{\"message\":\"context exceeded\",\"type\":\"server_error\",\"code\":\"generation_failed\"}}\n\ndata: [DONE]\n\n"}\n
+{"time":<time>,"event":"request","request":"r6963","method":"POST","path":"/v1/chat/completions","body":"{"}\n
+{"time":<time>,"event":"response","request":"r6963","status":400,"outcome":"completed","stream":false,"body":"{\"error\":{\"message\":\"JSON parse error: expected object key string\",\"type\":\"invalid_request_error\",\"code\":\"parse_error\"}}"}\n
+{"time":<time>,"event":"request","request":"r6964","method":"POST","path":"/v1/messages","body":"{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":4,\"stream\":true}"}\n
+{"time":<time>,"event":"response","request":"r6964","status":200,"outcome":"stream_error","stream":true,"body":"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_<id>\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"test\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\nevent: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"context exceeded\"}}\n\n"}\n
+{"time":<time>,"event":"request","request":"r6965","method":"POST","path":"/v1/responses","body":"{\"input\":\"hi\"}"}\n
+{"time":<time>,"event":"response","request":"r6965","status":500,"outcome":"failed","stream":false,"body":"{\"error\":{\"message\":\"context exceeded\",\"type\":\"internal_error\",\"code\":\"server_exception\"}}"}\n

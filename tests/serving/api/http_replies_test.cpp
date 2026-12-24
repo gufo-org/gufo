@@ -17,6 +17,7 @@
 #include <gufo/ext/registry.hpp>
 #include <initializer_list>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -142,6 +143,18 @@ struct Served {
     transcript << "--- " << name << '\n'
                << Visible(Stable(Raw(request, half_close)));
   }
+  /// Records only whether the reply to a request that fails while it streams
+  /// is cut. Whether its header leaves before that varies from run to run.
+  void Cut(std::string_view name, std::string_view target,
+           std::string_view body, std::string_view headers = {}) const {
+    const std::string reply =
+        Raw("POST " + std::string(target) + " HTTP/1.1\r\nHost: test\r\n" +
+            std::string(headers) + "Content-Length: " +
+            std::to_string(body.size()) + "\r\n\r\n" + std::string(body));
+    transcript << "--- " << name << '\n'
+               << (reply.ends_with("\r\n0\r\n\r\n") ? "complete" : "cut")
+               << '\n';
+  }
   void Get(std::string_view target, std::string_view headers = {}) const {
     Ask("GET " + std::string(target), "GET " + std::string(target) +
                                           " HTTP/1.1\r\nHost: test\r\n" +
@@ -251,6 +264,31 @@ std::shared_ptr<server::RerankService> PatientRerank(std::atomic<bool>& started,
             return server::RerankStatus::kOk;
           },
   });
+}
+
+/// As `PatientRerank`, for a transcription.
+std::shared_ptr<server::AsrService> PatientAsr(std::atomic<bool>& started,
+                                               std::atomic<bool>& left) {
+  return std::make_shared<server::AsrService>(server::AsrServiceOptions{
+      .model_root = {},
+      .projector_path = {},
+      .provider_options = {},
+      .validate_model = false,
+      .model_id = "asr-test",
+      .model_aliases = {},
+      .runner =
+          [&started, &left](const ext::TranscriptionRequest&,
+                            const ext::CancellationCheck& cancelled,
+                            ext::TranscriptionResult*, std::string* error) {
+            started = true;
+            while (!cancelled())
+              std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            left = true;
+            *error = "stopped";
+            return false;
+          },
+      .live = {},
+      .voice = {}});
 }
 
 std::shared_ptr<server::DecisionService> Decision() {
@@ -1456,14 +1494,7 @@ void ServiceReplies(const fs::path& base) {
         continue;
       }
       // Raw audio has no place for an error, so the server cuts the reply.
-      // Whether its header leaves before that varies from run to run.
-      const std::string cut = served.Raw(
-          "POST /v1/audio/speech HTTP/1.1\r\nHost: test\r\n"
-          "Content-Length: " +
-          std::to_string(broken.size()) + "\r\n\r\n" + broken);
-      transcript << "--- broken raw audio\n"
-                 << (cut.ends_with("\r\n0\r\n\r\n") ? "complete" : "cut")
-                 << '\n';
+      served.Cut("broken raw audio", "/v1/audio/speech", broken);
     }
     served.Post("cut body", "/v1/audio/speech", "{");
     served.Get("/v1/audio/speech/stream");
@@ -2189,6 +2220,280 @@ void StateReplies(const fs::path& base) {
   }
 }
 
+/// Repeats what it was asked, and gives the result that `prompt` names.
+bool Hear(const ext::TranscriptionRequest& request,
+          const ext::CancellationCheck&, ext::TranscriptionResult* result,
+          std::string* error) {
+  const std::string_view prompt = request.context;
+  result->language = "English";
+  result->audio_samples = 16000;
+  result->chunks = 1;
+  const auto native = ext::TranscriptionTimestampSource::kNative;
+  if (prompt == "speakers" || prompt == "one speaker") {
+    result->text = "one two three";
+    result->segment_timestamp_source = native;
+    result->segments = {{0.0, 0.25, "one", "A"}, {0.25, 0.5, "two", "B"}};
+    if (prompt == "speakers") {
+      result->segments.push_back({0.5, 0.6, "", "B"});
+      result->segments.push_back({0.6, 1.0, "three", std::nullopt});
+    }
+  } else if (prompt == "words" || prompt == "unaligned words") {
+    result->text = "one two";
+    result->segment_timestamp_source = native;
+    result->word_timestamp_source =
+        ext::TranscriptionTimestampSource::kForcedAlignment;
+    result->segments = {{0.0, 1.0, "", "A"}};
+    result->words = {{0.0, 0.5, "one", "A"}, {0.5, 1.0, "two", "A"}};
+    if (prompt == "unaligned words") {
+      result->alignment_status = "partial";
+      result->unaligned_words = 1;
+    }
+  } else if (prompt == "a late word") {
+    result->text = "one";
+    result->word_timestamp_source = native;
+    result->words = {{0.0, 9.0, "one", std::nullopt}};
+  } else if (prompt == "no sample rate") {
+    result->text = "one";
+    result->sample_rate = 0;
+  } else if (prompt == "broken text") {
+    result->text = "a\xff\"b\n";
+  } else if (prompt == "nothing") {
+    result->text = "";
+  } else if (prompt == "a changed start") {
+    if (request.on_text)
+      (void)request.on_text("one");
+    result->text = "two";
+  } else if (prompt == "bad audio" || prompt == "a bad request") {
+    (prompt == "bad audio" ? result->invalid_audio : result->invalid_request) =
+        true;
+    *error = prompt;
+    return false;
+  } else if (prompt == "throws") {
+    throw std::runtime_error("the model threw");
+  } else {
+    result->generated_token_count = 7;
+    result->text = "context=" + request.context +
+                   " language=" + request.language.value_or("none") +
+                   " tokens=" + std::to_string(request.max_new_tokens) +
+                   " samples=" + std::to_string(request.pcm16k.size()) +
+                   " wav=" + std::to_string(request.wav.size());
+  }
+  return true;
+}
+
+/// Refuses with what it was asked, or gives the audio that the text names.
+bool Say(const ext::SynthesisRequest& request, const ext::CancellationCheck&,
+         ext::SynthesisResult* result, std::string* error) {
+  result->sample_rate = 24000;
+  result->code_groups = 2;
+  result->codes = {1, 2, 3, 4};
+  if (request.text == "throws")
+    throw std::runtime_error("the model threw");
+  if (request.text == "loud") {
+    result->samples = {-2.0F, 2.0F, 0.25F};
+  } else if (request.text == "not a number") {
+    result->samples = {0.0F, std::numeric_limits<float>::quiet_NaN()};
+  } else if (request.text == "no sample rate") {
+    result->samples = {0.0F};
+    result->sample_rate = 0;
+  } else if (request.text != "nothing") {
+    const auto& sampling = request.sampling;
+    std::ostringstream asked;
+    asked << "speaker=" << request.speaker << " language=" << request.language
+          << " instruct=" << request.instruct
+          << " reference=" << request.reference_audio.samples.size() << '@'
+          << request.reference_audio.sample_rate << 'x'
+          << request.reference_audio.channels << ' ' << request.reference_text
+          << " embedding=" << request.speaker_embedding_only
+          << " tokens=" << request.max_new_tokens
+          << " sample=" << sampling.sample << " seed=" << sampling.seed
+          << " top_k=" << sampling.top_k
+          << " temperature=" << sampling.temperature
+          << " top_p=" << sampling.top_p
+          << " predictor=" << sampling.predictor_sample << ','
+          << sampling.predictor_top_k << ',' << sampling.predictor_temperature
+          << ',' << sampling.predictor_top_p
+          << " repetition=" << sampling.repetition_penalty;
+    *error = asked.str();
+    return false;
+  }
+  result->sample_count = result->samples.size();
+  if (request.on_audio && !request.on_audio(result->samples))
+    return false;
+  return true;
+}
+
+void AudioOptionReplies() {
+  {
+    Section("every transcription option");
+    const Served served(
+        Make({.asr = std::make_shared<server::AsrService>(
+                  server::AsrServiceOptions{.model_root = {},
+                                            .projector_path = {},
+                                            .provider_options = {},
+                                            .validate_model = false,
+                                            .model_id = "asr-test",
+                                            .model_aliases = {"asr-alias"},
+                                            .runner = Hear,
+                                            .live = {},
+                                            .voice = {}})}));
+    std::string wav("RIFF\xa4\x0c\0\0WAVEfmt \x10\0\0\0\1\0\1\0", 24);
+    wav += std::string("\x80\x3e\0\0\0\x7d\0\0\2\0\x10\0data\x80\x0c\0\0", 20);
+    wav += std::string(3200, '\0');
+    using Fields = std::vector<std::pair<std::string, std::string>>;
+    const auto post = [&](std::string_view name, const Fields& fields,
+                          bool file = true) {
+      std::string body;
+      const auto add = [&](const std::string& head, const std::string& value) {
+        body += "--B\r\nContent-Disposition: form-data; name=\"" + head +
+                "\"\r\n\r\n" + value + "\r\n";
+      };
+      if (file)
+        add("file\"; filename=\"a.wav", wav);
+      for (const auto& [key, value] : fields)
+        add(key, value);
+      body += "--B--\r\n";
+      const std::string_view type =
+          "Content-Type: multipart/form-data; boundary=B\r\n";
+      if (name.starts_with("throws, a stream"))
+        served.Cut(name, "/v1/audio/transcriptions", body, type);
+      else
+        served.Post(name, "/v1/audio/transcriptions", body, type);
+    };
+    post("all options", {{"model", "asr-alias"},
+                         {"language", "it"},
+                         {"prompt", "names"},
+                         {"temperature", "0.0"},
+                         {"max_tokens", "9"},
+                         {"stream", "false"},
+                         {"unknown", "x"}});
+    post("empty options", {{"language", ""}, {"prompt", ""}});
+    post("an empty file", {{"file", ""}}, false);
+    for (const auto& [key, value] :
+         Fields{{"model", "other"},
+                {"model", ""},
+                {"response_format", ""},
+                {"temperature", "0.5"},
+                {"temperature", "-0"},
+                {"temperature", "nan"},
+                {"temperature", "0x"},
+                {"temperature", ""},
+                {"max_tokens", "0"},
+                {"max_tokens", "-1"},
+                {"max_tokens", "1.0"},
+                {"max_tokens", "99999999999999999999999"},
+                {"stream", "yes"},
+                {"stream", ""},
+                {"include[]", "logprobs"},
+                {"timestamp_granularities[]", "word"},
+                {"timestamp_granularities[]", "letter"}})
+      post(key + " '" + value + "'", {{key, value}});
+    for (const std::string field : {"language", "prompt"}) {
+      post("the longest " + field,
+           {{field, std::string(16384, 'a')}, {"response_format", "srt"}});
+      post("a longer " + field, {{field, std::string(16385, 'a')}});
+    }
+    for (const std::string format : {"text", "verbose_json", "srt"})
+      post("a stream of " + format,
+           {{"stream", "true"}, {"response_format", format}});
+    Fields many;
+    for (int i = 0; i < 11; ++i)
+      many.emplace_back("field" + std::to_string(i), "x");
+    post("twelve fields", many);
+    many.emplace_back("field11", "x");
+    post("thirteen fields", many);
+    post("a repeated prompt", {{"prompt", "a"}, {"prompt", "b"}});
+    for (const std::string prompt :
+         {"speakers", "one speaker", "words", "unaligned words", "a late word",
+          "no sample rate", "broken text", "nothing", "a changed start",
+          "bad audio", "a bad request", "throws"}) {
+      for (const std::string format :
+           {"json", "text", "verbose_json", "diarized_json"})
+        post(prompt + ", " + format,
+             {{"prompt", prompt}, {"response_format", format}});
+      for (const std::string format : {"json", "diarized_json"})
+        post(prompt + ", a stream of " + format, {{"prompt", prompt},
+                                                  {"response_format", format},
+                                                  {"stream", "true"}});
+    }
+    for (const Fields& rows : {Fields{{"timestamp_granularities[]", "word"}},
+                               Fields{{"timestamp_granularities[]", "segment"}},
+                               Fields{{"timestamp_granularities[]", "segment"},
+                                      {"timestamp_granularities[]", "word"}}}) {
+      Fields fields = rows;
+      fields.emplace_back("prompt", "words");
+      fields.emplace_back("response_format", "verbose_json");
+      post("timestamps of " + std::to_string(rows.size()) + ' ' +
+               rows.front().second,
+           fields);
+    }
+    served.Ask("another method",
+               "PUT /v1/audio/transcriptions HTTP/1.1\r\nHost: test\r\n\r\n");
+  }
+  {
+    Section("every speech option");
+    server::TtsServiceOptions options{
+        .model_root = {},
+        .projector_path = {},
+        .provider_options = {},
+        .validate_model = false,
+        .conditioning = std::nullopt,
+        .model_id = "tts-test",
+        .model_aliases = {"tts-alias"},
+        .voices = {"ryan"},
+        .voice_presets = {{"narrator",
+                           {.reference_audio = {24000, 1, {0.1F, 0.2F}},
+                            .reference_text = "Ciao.",
+                            .language = "italian"}},
+                          {"plain",
+                           {.reference_audio = {16000, 1, {0.3F}},
+                            .speaker_embedding_only = true}}},
+        .runner = Say};
+    options.variant = ext::TtsVariant::kBase;
+    const Served served(
+        Make({.tts = std::make_shared<server::TtsService>(options)}));
+    served.Get("/v1/audio/voices");
+    const auto post = [&](std::string_view members) {
+      served.Post(members, "/v1/audio/speech",
+                  R"({"model":"tts-test",)" + std::string(members) + "}");
+    };
+    for (
+        const std::string_view members :
+        {R"("input":"a","voice":"narrator")",
+         R"("input":"a","voice":"narrator","language":"german")",
+         R"("input":"a","voice":"plain")", R"("input":"a","voice":"other")",
+         R"("input":"a")", R"("input":"")", R"("voice":"narrator")",
+         R"("input":"a","voice":"narrator","max_new_tokens":9,"seed":3)",
+         R"("input":"a","voice":"narrator","temperature":0.5,"top_p":0.25,"top_k":4)",
+         R"("input":"a","voice":"narrator","repetition_penalty":1.5)",
+         R"("input":"a","voice":"narrator","response_format":"mp3")",
+         R"("input":"a","voice":"narrator","stream_format":"sse")"})
+      post(members);
+    served.Post("another model", "/v1/audio/speech",
+                R"({"model":"other","input":"a","voice":"narrator"})");
+    served.Post("an alias", "/v1/audio/speech",
+                R"({"model":"tts-alias","input":"a","voice":"narrator"})");
+    served.Post("throws", "/v1/audio/speech",
+                R"({"voice":"narrator","input":"throws"})");
+    served.Cut("throws, a stream", "/v1/audio/speech",
+               R"({"voice":"narrator","input":"throws","stream_format":"sse",)"
+               R"("response_format":"pcm"})");
+    for (const std::string text :
+         {"loud", "not a number", "no sample rate", "nothing"})
+      for (const std::string_view format :
+           {R"("response_format":"wav")",
+            R"("response_format":"pcm","stream_format":"sse")"})
+        post(R"("voice":"narrator","input":")" + text + "\"," +
+             std::string(format));
+    post(R"("voice":"narrator","input":"loud","response_format":"pcm")");
+    served.Ask("another method",
+               "PUT /v1/audio/speech HTTP/1.1\r\nHost: test\r\n\r\n");
+    served.Ask("another method for voices",
+               "POST /v1/audio/voices HTTP/1.1\r\nHost: test\r\n"
+               "Content-Length: 0\r\n\r\n");
+  }
+}
+
 void Transport() {
   Section("transport");
   server::HttpServerOptions options;
@@ -2414,6 +2719,28 @@ void LogsAndTrace(const fs::path& base) {
     while (!left)
       std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }))));
+  for (const std::string stream : {"false", "true"}) {
+    transcript << "--- transcription: a client that leaves, stream=" << stream
+               << '\n';
+    transcript << Visible(ByRequest(stable(capture(LogLevel::kInfo, [&] {
+      std::atomic<bool> started{false};
+      std::atomic<bool> left{false};
+      const Served served(Make({.asr = PatientAsr(started, left)}));
+      const std::string body =
+          FormBody({{"file", FakeWav(), "a.wav"}, {"stream", stream, ""}});
+      const std::string request =
+          "POST /v1/audio/transcriptions HTTP/1.1\r\nContent-Type: "
+          "multipart/form-data; boundary=B\r\nContent-Length: " +
+          std::to_string(body.size()) + "\r\n\r\n" + body;
+      const net::Socket fd = ConnectTo("127.0.0.1", served.server->port());
+      (void)net::SendNoSignal(fd, request.data(), request.size());
+      while (!started)
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      net::CloseSocket(fd);
+      while (!left)
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }))));
+  }
   transcript << "--- trace\n";
   if (const auto error = server::Trace::Open(trace.string()))
     throw std::runtime_error(*error);
@@ -2517,6 +2844,7 @@ int main(int argc, char** argv) {
   FrameReplies(base);
   ObjectReplies(base);
   StateReplies(base);
+  AudioOptionReplies();
   Transport();
   Connections();
   std::clog.rdbuf(sink);
