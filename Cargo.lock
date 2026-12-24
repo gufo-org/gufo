@@ -737,13 +737,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gufo-video-parameters"
-version = "0.0.0"
-dependencies = [
- "gufo-ffi",
-]
-
-[[package]]
 name = "gufo-video-request"
 version = "0.0.0"
 dependencies = [
