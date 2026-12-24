@@ -440,7 +440,9 @@ fn converse(
         if !more || !input.read_until(b'\n', &mut line).is_ok_and(|read| read > 0) {
             return Ok(());
         }
-        more = normalize_line(&mut line, cfg!(windows));
+        // Ctrl-D ends the input of a terminal also after an unfinished line.
+        let finished = line.last() == Some(&b'\n');
+        more = normalize_line(&mut line, cfg!(windows)) && finished;
         if matches!(&line[..], b"/exit" | b"/quit") {
             return Ok(());
         }

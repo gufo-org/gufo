@@ -116,6 +116,42 @@ fn reasoning_is_split_at_its_markers() {
     assert_eq!(split_reasoning(&unopened), (&b"<think>a"[..], &b"b"[..]));
 }
 
+/// A terminal: an empty read ends the input once, and typing may go on.
+struct Terminal(std::collections::VecDeque<&'static [u8]>);
+
+impl Read for Terminal {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        unreachable!("the conversation reads lines")
+    }
+}
+
+impl BufRead for Terminal {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        let typed = self.0.front().copied().unwrap_or_default();
+        if typed.is_empty() {
+            self.0.pop_front();
+        }
+        Ok(typed)
+    }
+    fn consume(&mut self, count: usize) {
+        if count > 0 {
+            self.0[0] = &self.0[0][count..];
+            if self.0[0].is_empty() {
+                self.0.pop_front();
+            }
+        }
+    }
+}
+
+#[test]
+fn ctrl_d_after_an_unfinished_line_ends_the_conversation() {
+    let mut fake = Fake::default();
+    let mut typed = Terminal([&b"last"[..], b"", b"never\n"].into());
+    converse(&mut fake, &Request::default(), &mut typed).unwrap();
+    let expected = ["User last () true", "chat true", "Assistant  () false"];
+    assert_eq!(*fake.calls.borrow(), expected);
+}
+
 #[test]
 fn a_conversation_keeps_its_history() {
     let mut fake = Fake {
