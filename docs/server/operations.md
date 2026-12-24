@@ -42,7 +42,8 @@ When the GPU driver resets, the process can't recover:
 
 - the failing request returns 503 `device_lost`, or the same code in its
   stream's error event (`response.failed` in Responses);
-- `/health`, `/ready` and every text route return 503 `device_lost`;
+- `/health`, `/ready`, every text route and image generation return 503
+  `device_lost`;
 - Gufo logs `event=device_lost`, shuts down and exits with status 75.
 
 Run it under a supervisor that restarts on failure, such as systemd's

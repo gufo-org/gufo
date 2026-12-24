@@ -233,6 +233,8 @@ public:
   [[nodiscard]] sampling::JsonConstraint::ToolFormat ToolFormat()
       const override;
   [[nodiscard]] std::string ToolDialectId() const override;
+  [[nodiscard]] bool EnforcesToolArguments(
+      const ChatRequest& request) const override;
   /// Rank 1 builds a request's reasoning budget with its own runner, so rank
   /// 0 must build it from the same tags, control tokens and vocabulary.
   [[nodiscard]] ReasoningTags ReasoningBudgetTags() const override;

@@ -70,21 +70,18 @@ public:
   [[nodiscard]] bool device_lost() const noexcept;
   [[nodiscard]] std::string initialization_error() const;
   [[nodiscard]] std::string model_id() const;
-  /// True for the primary ID or a configured alias.
-  [[nodiscard]] bool serves_model(std::string_view name) const;
   [[nodiscard]] std::vector<std::string> model_aliases() const;
-  [[nodiscard]] std::string backend_name() const;
-  [[nodiscard]] std::string RenderMetrics() const;
+  [[nodiscard]] std::string_view backend_name() const;
 
-  /// Scores `documents` against `query` as one request. The runner receives
-  /// the whole request. On success `scores` holds one score and one token
-  /// count per document, all finite.
-  [[nodiscard]] RerankStatus Rerank(const RerankInput& query,
-                                    std::span<const RerankInput> documents,
-                                    const std::function<bool()>& is_cancelled,
-                                    RerankScores* scores,
-                                    std::string* error = nullptr,
-                                    const RerankRequestOptions& request = {});
+  /// The Rust service, and the model it admits requests to; the HTTP routes
+  /// use both. The runner is null when `ready` is false.
+  [[nodiscard]] const GufoEmbedService* service() const noexcept {
+    return service_.get();
+  }
+  [[nodiscard]] ext::RerankRunner* runner() const noexcept {
+    return runner_.get();
+  }
+  [[nodiscard]] std::string RenderMetrics() const;
 
 private:
   // Null when the service is not ready.

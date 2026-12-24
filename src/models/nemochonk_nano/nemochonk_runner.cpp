@@ -74,11 +74,6 @@ constexpr std::size_t kMaxLayerGroups = 8;
 /// the memory the cache grows into.
 constexpr std::size_t kExpertHeadroomBytes = std::size_t{2} << 30;
 constexpr std::size_t kStreamedPromptCacheShareBytes = std::size_t{1} << 30;
-/// Prompt tokens of a pass while another request could join or decodes: an
-/// arrival waits for at most one such pass (about 0.9 s). Prefill runs as fast
-/// in these passes as in Engine::kPassRows ones (2,346 against 2,341 tok/s on
-/// a 30,000-token prompt).
-constexpr std::size_t kSharedPassTokens = Engine::kSharedPassRows;
 
 void HipCheck(hipError_t e, const char* what) {
   if (e != hipSuccess) {
@@ -153,6 +148,14 @@ std::optional<float> NemoChonkSampledScreen(
   if (!std::isfinite(d))
     return std::nullopt;
   return d - 1e-3F * (1.0F + std::fabs(d));
+}
+
+/// Whether a verification under `sampler` (neither coupled nor guided) reads
+/// more of its rows than their argmax.
+bool NemoChonkReadsRows(const sampling::SamplerState& sampler) {
+  const auto& c = sampler.config();
+  return c.uses_random_sampling() || c.penalties_enabled() || c.logprobs ||
+         c.constraint != nullptr || c.reasoning_budget != nullptr;
 }
 
 /// Coupled (Gumbel-max) sampling for `sampler` (nemochonk_coupled.hpp):
@@ -414,11 +417,13 @@ public:
     v.top_p = 1.0F;
     v.min_p = 0.005F;
     d.sampling_defaults = sampling::TextSamplingDefaults{v, v, v};
-    // Shared passes of kSharedPassTokens, split by blocks so another
-    // session's decode step can run between groups (serial: one session a
-    // step).
+    // Prompt tokens of a pass while another request could join or decodes: an
+    // arrival waits for at most one such pass (with resident experts about
+    // 1.4 s; 2,048-token passes prefill 6 to 11% slower). Split by blocks so
+    // another session's decode step can run between groups (serial: one
+    // session a step).
     d.scheduling = g::TextSchedulingProfile{
-        .pass_tokens = kSharedPassTokens,
+        .pass_tokens = engine().SharedPassRows(),
         .max_layer_groups = kMaxLayerGroups,
         .max_yield_decode_width =
             static_cast<std::size_t>(Engine::kMaxDecodeBatch)};
@@ -868,19 +873,16 @@ public:
     for (std::size_t g0 = 0; g0 < spec.size(); g0 += group_width) {
       const auto group =
           std::span(spec).subspan(g0, std::min(group_width, spec.size() - g0));
-      // One verification pass for the group: every session drafts, its
-      // rows an equal share of kMaxBatchRows, and the sessions' MTP steps
-      // run together (NemoChonkMtpDraftBackend::ProposeBatch). Per-request
-      // decode over HTTP against drafting at most two sessions: C3 35.1 ->
-      // 47.6-50.9 tok/s, C4 32.0-32.9 -> 37.8-38.7, C8 24.0-24.3 ->
-      // 24.8-26.1.
-      const auto lane_rows = static_cast<std::uint32_t>(
-          static_cast<std::size_t>(Engine::kMaxBatchRows) / group.size());
+      // One verification pass for the group: the sessions' MTP steps run
+      // together, and the pass's rows go to the likeliest drafts of any
+      // session (NemoChonkMtpDraftBackend::ProposeBatch).
       std::vector<speculative::SpeculativeVerifier::StepRequest> requests;
       for (const std::size_t i : group) {
         auto& st = Require(decodes[i].state.get());
         const auto coupled = NemoChonkCoupled(working[i], tok_->VocabSize());
-        st.executor->SetSampledScreen(NemoChonkSampledScreen(working[i]));
+        st.executor->SetSampled(NemoChonkReadsRows(working[i]),
+                                NemoChonkSampledScreen(working[i]),
+                                MakeFilteredRows(working[i].config()));
         const auto guided = NemoChonkGuided(working[i], tok_->VocabSize());
         st.executor->SetCoupled(coupled);
         st.executor->SetGuided(guided, working[i]);
@@ -889,13 +891,14 @@ public:
         requests.push_back(
             {*st.verifier, current[i],
              static_cast<std::uint32_t>(st.session().position()), current[i][0],
-             tok_->eos_id(), std::min(budgets[i], lane_rows),
+             tok_->eos_id(), budgets[i],
              coupled || guided ? verifier_samplers[i] : working[i],
              &failures[i]});
       }
       std::vector<speculative::SpeculativeVerifier::StepResult> results;
       try {
         const std::lock_guard lock(access_->mutex);
+        spec_->SetBatchSessions(group.size());
         results = speculative::SpeculativeVerifier::VerifyBatch(requests);
         spec_->SettleAll();
       } catch (...) {
@@ -955,6 +958,7 @@ public:
         speculative::SpeculativeVerifier::StepResult result;
         try {
           const std::lock_guard lock(access_->mutex);
+          spec_->SetBatchSessions(1);
           std::optional<speculative::SpeculativeVerifier::StepResult> tree;
           // Coupled sampling verifies like greedy decoding, with each row's
           // coupled pick as its prediction (the tree included).
@@ -974,7 +978,9 @@ public:
           if (tree.has_value()) {
             result = std::move(*tree);
           } else {
-            st.executor->SetSampledScreen(NemoChonkSampledScreen(working));
+            st.executor->SetSampled(NemoChonkReadsRows(working),
+                                    NemoChonkSampledScreen(working),
+                                    MakeFilteredRows(working.config()));
             auto greedy = CoupledVerifierSampler(working.config().logprobs);
             result = st.verifier->VerifyStep(
                 current, static_cast<std::uint32_t>(st.session().position()),
@@ -1065,10 +1071,14 @@ private:
   /// Engine::PassLimit() and `max_input_tokens`).
   [[nodiscard]] static std::size_t PassTokens(
       const Engine& e, std::span<const g::TextRunnerToken> prompt,
-      std::size_t offset, std::size_t max_input_tokens) {
-    return std::min<std::size_t>({prompt.size() - offset,
-                                  std::max<std::size_t>(max_input_tokens, 1),
-                                  e.PassLimit()});
+      std::size_t offset, std::size_t max_input_tokens,
+      std::span<const std::size_t> boundaries = {}) {
+    // A capture lies before the pass's end.
+    const std::size_t cover = boundaries.empty() || boundaries.back() < offset
+                                  ? 0
+                                  : boundaries.back() - offset + 1;
+    return e.PromptPassRows(prompt.size() - offset,
+                            std::max<std::size_t>(max_input_tokens, 1), cover);
   }
 
   /// One engine pass from the session's position. Logits only for the
@@ -1088,7 +1098,7 @@ private:
     if (offset >= prompt.size())
       throw std::logic_error("NemoChonk prefill has no input");
     const std::size_t n =
-        PassTokens(engine(), prompt, offset, max_input_tokens);
+        PassTokens(engine(), prompt, offset, max_input_tokens, boundaries);
     if (offset + n > max_context_)
       throw std::runtime_error("NemoChonk prompt exceeds the context");
     const auto& e0 = engine();
@@ -1227,6 +1237,19 @@ private:
       const auto need = NemoChonkSampledScreen(sampler);
       if (!need || st.session().logits_margin() > *need)
         e.FullLogits(st.session());
+    }
+    if (const auto f = MakeFilteredRows(sampler.config());
+        f && !sampler.config().logprobs) {
+      const hipk::NearRule rule{.window = f->window, .inv_t = f->inv_t};
+      const auto listed = MakeListedRow(*picker_->Near(
+          e.stream(), logits, static_cast<std::uint32_t>(tok_->VocabSize()),
+          {&rule, 1}));
+      if (const auto target =
+              FilteredDistribution(sampler.config(), *f, listed))
+        return Selection(st,
+                         static_cast<g::TextRunnerToken>(
+                             target->Sample(sampler.mutable_rng_state())),
+                         {});
     }
     const auto host = HostLogits(st, logits);
     const auto token = static_cast<g::TextRunnerToken>(sampler.Sample(host));

@@ -7,4 +7,5 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+ryu = "=1.0.23"
 gufo-ffi = { path = "../../platform/ffi" }

@@ -5,6 +5,7 @@
 #include <gufo/ext/registry.hpp>
 #include <gufo/ext/video.hpp>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -71,10 +72,13 @@ public:
           });
     }
     gufo::minimax_h3::GenerationTelemetry internal_telem;
+    // A concurrent call runs without the cache.
+    const std::unique_lock cache_lock(cache_mutex_, std::try_to_lock);
     const bool ok = gufo::minimax_h3::GenerateTextVideo(
         req, &token,
         reinterpret_cast<gufo::minimax_h3::GenerationProgress>(progress),
-        progress_opaque, &internal_telem, error);
+        progress_opaque, &internal_telem, error,
+        cache_lock.owns_lock() ? &cache_ : nullptr);
     if (is_cancelled) {
       watcher.request_stop();
       if (watcher.joinable()) {
@@ -111,6 +115,10 @@ public:
 
 private:
   std::filesystem::path model_root_;
+#if defined(ENGINE_ENABLE_HIP)
+  std::mutex cache_mutex_;
+  gufo::minimax_h3::GenerationCache cache_;
+#endif
 };
 
 #if defined(ENGINE_ENABLE_HIP)

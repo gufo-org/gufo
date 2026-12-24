@@ -1,5 +1,5 @@
 // Two-host measurement of a TP=2 pair's control and bulk channels over TCP
-// or RDMA: pairing time, control round-trip latency and bulk throughput.
+// or RDMA: pairing time, control round trips, bulk transfers and throughput.
 // Asserts no threshold; run rank 0 on one host and rank 1 on the other:
 //
 //   tp_link_bench --rank 0 --bind 0.0.0.0 --port 29500 --token-file t \
@@ -7,6 +7,7 @@
 //   tp_link_bench --rank 1 --host <rank 0> --port 29500 --token-file t \
 //       [--rdma usb4_rdma0 --gid-index 1]
 //
+// Both ranks also run on one host over 127.0.0.1, with builds to compare.
 // The control channel uses `port`, the bulk channel `port + 1`.
 
 #include <algorithm>
@@ -18,6 +19,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "src/serving/text/tp_bulk.hpp"
@@ -46,6 +48,22 @@ using Clock = std::chrono::steady_clock;
 
 double Micros(Clock::duration duration) {
   return std::chrono::duration<double, std::micro>(duration).count();
+}
+
+/// `name_us_p50=... p99=... p99.9=... max=...` of the samples.
+std::string Percentiles(const std::string& name, std::vector<double> micros) {
+  std::ranges::sort(micros);
+  const auto at = [&](double fraction) {
+    return micros[std::min(micros.size() - 1,
+                           static_cast<std::size_t>(
+                               fraction * static_cast<double>(micros.size())))];
+  };
+  char text[160];
+  std::snprintf(text, sizeof(text),
+                "%s_us_p50=%.1f p90=%.1f p99=%.1f p99.9=%.1f max=%.1f n=%zu",
+                name.c_str(), at(0.5), at(0.9), at(0.99), at(0.999),
+                micros.back(), micros.size());
+  return text;
 }
 
 }  // namespace
@@ -157,6 +175,40 @@ int main(int argc, char** argv) {
     }
   }
 
+  // Bulk transfers of one frame each, until rank 1 reports that it has the
+  // payload: what a stash, a load or a release costs.
+  std::vector<std::string> transfers;
+  for (const auto& [bytes, count] : {std::pair<std::size_t, int>{0, 4000},
+                                     {4U << 10, 4000},
+                                     {64U << 10, 2000},
+                                     {1U << 20, 400},
+                                     {16U << 20, 40},
+                                     {64U << 20, 12}}) {
+    const std::vector<std::byte> sent(bytes, std::byte{0x5a});
+    std::vector<std::byte> received(bytes);
+    std::vector<double> samples;
+    for (int trip = 0; trip < count; ++trip) {
+      TpBulkHeader header;
+      if (rank == 0) {
+        const auto started = Clock::now();
+        if (!bulk->Send({.kind = TpBulkKind::kLive, .bytes = bytes}, sent,
+                        &error) ||
+            !bulk->ReceiveHeader(&header, &error)) {
+          Fail("bulk transfer: " + error);
+        }
+        samples.push_back(Micros(Clock::now() - started));
+      } else if (!bulk->ReceiveHeader(&header, &error) ||
+                 !bulk->ReceivePayload(received, &error) ||
+                 !bulk->Send({.kind = TpBulkKind::kRelease}, {}, &error)) {
+        Fail("bulk transfer: " + error);
+      }
+    }
+    if (rank == 0) {
+      transfers.push_back(
+          Percentiles("bulk_" + std::to_string(bytes >> 10) + "_kib", samples));
+    }
+  }
+
   // Bulk throughput: rank 0 sends, rank 1 receives every byte.
   std::vector<std::byte> payload(frame_bytes);
   for (std::size_t at = 0; at < payload.size(); ++at) {
@@ -192,28 +244,31 @@ int main(int argc, char** argv) {
     if (!bulk->ReceiveHeader(&header, &error)) {
       Fail("bulk acknowledgement: " + error);
     }
-  } else if (!bulk->Send({.kind = TpBulkKind::kRelease}, {}, &error)) {
-    Fail("bulk acknowledgement: " + error);
+  } else {
+    if (!bulk->Send({.kind = TpBulkKind::kRelease}, {}, &error)) {
+      Fail("bulk acknowledgement: " + error);
+    }
+    // An RDMA send returns before its frame has left, and exiting would drop
+    // it. Rank 0 closes the connection once it has the acknowledgement.
+    TpBulkHeader header;
+    (void)bulk->ReceiveHeader(&header, &error);
   }
   const double seconds =
       std::chrono::duration<double>(Clock::now() - bulk_started).count();
 
   if (rank == 0) {
-    std::ranges::sort(micros);
-    const auto at = [&](double fraction) {
-      return micros[std::min(micros.size() - 1, static_cast<std::size_t>(
-                                                    fraction * micros.size()))];
-    };
     std::printf(
         "transport=%s control_pair_ms=%.1f bulk_pair_ms=%.1f "
-        "round_trip_us_p50=%.1f p90=%.1f p99=%.1f bulk_frame_mib=%zu "
-        "bulk_gib=%.2f bulk_gbit_s=%.2f\n",
+        "bulk_frame_mib=%zu bulk_gib=%.2f bulk_gbit_s=%.2f\n%s\n",
         options.transport == TpTransport::kRdma ? "rdma" : "tcp",
         Micros(control_paired - pair_started) / 1000.0,
-        Micros(bulk_paired - control_paired) / 1000.0, at(0.5), at(0.9),
-        at(0.99), frame_bytes >> 20,
+        Micros(bulk_paired - control_paired) / 1000.0, frame_bytes >> 20,
         static_cast<double>(frames * frame_bytes) / (1U << 30),
-        static_cast<double>(frames * frame_bytes) * 8 / seconds / 1e9);
+        static_cast<double>(frames * frame_bytes) * 8 / seconds / 1e9,
+        Percentiles("round_trip", std::move(micros)).c_str());
+    for (const auto& transfer : transfers) {
+      std::printf("%s\n", transfer.c_str());
+    }
   }
   return 0;
 }

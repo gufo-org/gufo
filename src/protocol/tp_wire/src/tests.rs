@@ -1118,3 +1118,36 @@ fn link_descriptions_round_trip_and_refuse_malformed_payloads() {
         invalid(link::validate(&broken), "invalid");
     }
 }
+
+#[test]
+fn the_smallest_payloads_are_what_receivers_ask_for() {
+    let mut out = crate::wire::Writer(Vec::new());
+    let goodbye = Command { kind: command::KIND_GOODBYE, ..Command::default() };
+    command::encode(&goodbye, &mut out).expect("goodbye");
+    assert_eq!(out.0.len(), command::SMALLEST_BYTES);
+    out.0.clear();
+    let acknowledgement = Response { kind: response::KIND_ACKNOWLEDGEMENT, ..Response::default() };
+    response::encode(&acknowledgement, &mut out).expect("acknowledgement");
+    assert_eq!(out.0.len(), response::SMALLEST_BYTES);
+}
+
+#[test]
+fn a_panic_while_decoding_ends_the_channel() {
+    let ((mut sealer, _), (_, mut opener)) = paired(Channel::Control);
+    let mut frame = || {
+        let sealed = sealer.seal(Kind::Command, 0, |out| {
+            out.bytes(b"payload");
+            Ok(())
+        });
+        sealed.expect("frame")
+    };
+    let (first, second) = (frame(), frame());
+    opener.header(&first[..HEADER_BYTES], Kind::Command).expect("header");
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        opener.open(&first[HEADER_BYTES..], |_, _| -> crate::error::Result<()> {
+            panic!("decoder bug")
+        })
+    }));
+    assert!(caught.is_err());
+    assert!(matches!(opener.header(&second[..HEADER_BYTES], Kind::Command), Err(Error::State(_))));
+}

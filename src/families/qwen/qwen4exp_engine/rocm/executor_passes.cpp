@@ -541,7 +541,7 @@ bool Executor::RunLayerHook(Session& session, std::string* error_msg) const {
       {s_.inject,
        kParked * c.hc_count * HcInjectParts(c.hidden_size) * sizeof(float)}};
   if (xn_half) {
-    parked.push_back({s_.xn_half, kParked * c.HcDim() * sizeof(__half)});
+    parked.push_back({s_.xn_half, kParked * XnHalfStride() * sizeof(__half)});
     parked.push_back({s_.xn_q8t, Q8TiledBytes(kParked, c.HcDim())});
   } else {
     parked.push_back({s_.xn, kParked * c.HcDim() * sizeof(float)});
@@ -552,7 +552,7 @@ bool Executor::RunLayerHook(Session& session, std::string* error_msg) const {
   }
   if (hook_park_ == nullptr) {
     const std::size_t most =
-        kParked * (c.HcDim() * (sizeof(float) + sizeof(__half)) +
+        kParked * (c.HcDim() * sizeof(float) + XnHalfStride() * sizeof(__half) +
                    c.hc_count * HcInjectParts(c.hidden_size) * sizeof(float) +
                    c.hidden_size * sizeof(float) + c.hc_count * sizeof(float)) +
         Q8TiledBytes(kParked, c.HcDim());

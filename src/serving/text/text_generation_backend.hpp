@@ -270,6 +270,8 @@ public:
     std::size_t cache_checkpoint_tokens{0};
     FinishReason finish_reason{FinishReason::kStop};
     std::string stop_sequence;
+    /// The token that ended a kStop response, when the runner names it.
+    std::optional<tokenization::TokenId> stop_token;
     bool incremental_prefill_supported{false};
     bool cache_hit{false};
     bool cache_disk_hit{false};
@@ -319,6 +321,10 @@ public:
     /// The model's grammar ends reasoning at the compact Qwen call header
     /// (QwenCompactCallHeader in text_model_runner.hpp).
     [[nodiscard]] virtual bool QwenCompactCallHeader() const { return false; }
+    /// The grammar holds this request's tool arguments to their schemas
+    /// (TextModelRunner::EnforcesToolArguments). Without one the response
+    /// parsers keep a value that fits none of its declared types.
+    [[nodiscard]] virtual bool EnforcesToolArguments() const { return true; }
     /// Reasoning delimiters the response parsers use for this admitted
     /// request. Backends without this metadata retain `<think>`/`</think>`.
     [[nodiscard]] virtual ReasoningMarkup ReasoningDelimiters() const {

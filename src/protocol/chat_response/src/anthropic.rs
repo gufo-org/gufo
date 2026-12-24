@@ -2,12 +2,10 @@
 
 use std::fmt::Write;
 
-use gufo_json::{Limits, Object, Value, ValueError, parse_value};
+use gufo_json::{Limits, Numbers, Object, Value, ValueError, dump, parse_value};
 
 use crate::chat::{FinishReason, ToolDelta};
-use crate::format::{
-    dump_json, named_sse_frame, num_usize, push_json_escaped, push_member, set_member,
-};
+use crate::format::{named_sse_frame, num_usize, push_json_escaped, push_member, set_member};
 use crate::metrics::Metrics;
 
 pub struct AnthropicOutput {
@@ -232,7 +230,10 @@ impl AnthropicOutput {
         } else {
             false
         };
-        let body = dump_json(&Value::Object(std::mem::take(&mut self.message)));
+        // A tool's input keeps the digits the model wrote, as the streamed
+        // reply does; every other number here is already canonical.
+        let body = dump(&Value::Object(std::mem::take(&mut self.message)), Numbers::AsParsed)
+            .expect("JSON serialization out of memory");
         (body, ok)
     }
 
@@ -384,14 +385,52 @@ mod tests {
     }
 
     #[test]
-    fn anthropic_tool_input_spells_numbers_canonically() {
+    fn anthropic_tool_input_keeps_number_digits() {
         let mut out = AnthropicOutput::new("msg_1".into(), "qwen".into(), false);
         let mut ignore = |_: &str| true;
-        assert!(out.tool(&call("toolu_1", r#"{"x":1.0,"#, false), &mut ignore));
-        assert!(out.tool(&call("", r#""y":1e3}"#, true), &mut ignore));
+        assert!(out.tool(&call("toolu_1", r#"{"x":1.50,"#, false), &mut ignore));
+        assert!(out.tool(
+            &call("", r#""y":[1234567890123456789012345,{"z":-0}],"w":1E5}"#, true),
+            &mut ignore
+        ));
         let (body, _) = out.complete(FinishReason::Stop, "", &Metrics::default(), &mut ignore);
-        assert!(body.contains(r#""input":{"x":1,"y":1000}"#), "{body}");
+        assert!(
+            body.contains(r#""input":{"x":1.50,"y":[1234567890123456789012345,{"z":-0}],"w":1E5}"#),
+            "{body}"
+        );
         assert!(body.contains(r#""stop_reason":"tool_use""#));
+    }
+
+    /// Only the digits of a tool's input follow the model: the rest of the
+    /// reply keeps its key order, escapes, spacing and number format.
+    #[test]
+    fn anthropic_reply_is_otherwise_canonical() {
+        let mut out = AnthropicOutput::new("msg_1".into(), "qwen".into(), false);
+        let mut ignore = |_: &str| true;
+        assert!(out.append("a\"b\\\n\u{1}\u{e9}/", false, &mut ignore));
+        let arguments = r#"{ "z" : "\u00e9\/\n" , "a" : [ 1 , true , null ] }"#;
+        assert!(out.tool(&call("toolu_1", arguments, true), &mut ignore));
+        let metrics = Metrics {
+            prompt_tokens: 7,
+            cached_prompt_tokens: 2,
+            completion_tokens: 3,
+            timings_json: r#"{"prompt_ms":1.5,"predicted_n":3}"#.into(),
+            ..Metrics::default()
+        };
+        let (body, _) = out.complete(FinishReason::Stop, "", &metrics, &mut ignore);
+        assert_eq!(
+            body,
+            concat!(
+                r#"{"id":"msg_1","type":"message","role":"assistant","model":"qwen","content":["#,
+                r#"{"type":"text","text":"a\"b\\\n\u0001"#,
+                "\u{e9}",
+                r#"/"},{"type":"tool_use","id":"toolu_1","name":"f","input":{"z":""#,
+                "\u{e9}",
+                r#"/\n","a":[1,true,null]}}],"stop_reason":"tool_use","stop_sequence":null,"#,
+                r#""usage":{"input_tokens":5,"output_tokens":3,"cache_creation_input_tokens":0,"#,
+                r#""cache_read_input_tokens":2},"timings":{"prompt_ms":1.5,"predicted_n":3}}"#
+            )
+        );
     }
 
     #[test]

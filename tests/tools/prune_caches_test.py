@@ -163,6 +163,17 @@ class SelectionTest(unittest.TestCase):
                 entry(3, "refs/heads/main", "gufo-rust-v1-x-45000000000-1", 10)]
         self.assertEqual([e["id"] for e in pruner(api(StubGh([]))[0]).superseded(rows)], [1])
 
+    def test_main_loses_large_caches_without_a_cap(self):
+        main = "refs/heads/main"
+        rows = [entry(1, main, "gufo-therock-v2-sdk.tar.gz", 1550), entry(2, main, "gufo-rust-v1-a-12345678-1", 400),
+                entry(3, main, "gufo-npu-output-windows-v1-a", 1), entry(4, main, "determinatesystem-nix", 80),
+                entry(5, main, "gufo-new-v1-a", 100, hours_ago=0.1),
+                entry(6, "refs/heads/topic", "gufo-new-v1-a", 100)]
+        for env in ({"MODE": "caller", "CALLER_REF": main}, {"MODE": "schedule"}):
+            stub = StubGh(rows)
+            code, _ = run_main(api(stub)[0], BUDGET_BYTES=str(10**10), **env)
+            self.assertEqual((code, stub.deleted), (0, [1]))
+
     def test_delete_cap_stops_with_a_warning(self):
         entries = [entry(i, "refs/pull/9/merge", f"k{i}", 1) for i in range(1, 30)]
         stub = StubGh(entries)

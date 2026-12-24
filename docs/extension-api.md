@@ -88,18 +88,18 @@ a pass ending at that position leaves.
 ## Scheduling beside decoders
 
 Every text runner declares a `TextSchedulingProfile` in
-`TextRunnerDescriptor::scheduling` (header `gufo/ext/scheduling.hpp`); Gufo
-refuses to load one that leaves a field at zero. While other sessions decode,
-Gufo bounds each prompt pass with it so they don't wait for all of it:
+`TextRunnerDescriptor::scheduling` (`gufo/ext/scheduling.hpp`). It bounds each
+prompt pass while other sessions decode. The first three fields are required:
 
-- `pass_tokens` is the width Gufo uses for a prompt beside decoders, normally
-  the model's own prefill pass. A prompt running alone gets it too while
-  another session is free, so an arrival waits for at most one such pass; with
-  every session taken it isn't bounded.
+- `pass_tokens` is the width beside decoders, normally the model's own prefill
+  pass. A prompt alone gets it too while another session is free, so an arrival
+  waits for one such pass; with every session taken it isn't bounded.
 - `max_layer_groups` is how many layer groups one such pass may be split into.
   One runs every pass unsplit, so decoders wait for the whole pass.
 - `max_yield_decode_width` is how many sessions one decode step between groups
   may batch. Declare only what the loaded mode can run inside a yield.
+- `shared_pass_tokens` shortens a pass beside decoders, for a runner that
+  cannot split it by layers. Zero, the default, keeps `pass_tokens`.
 
 Choose the groups from the time of a full pass:
 

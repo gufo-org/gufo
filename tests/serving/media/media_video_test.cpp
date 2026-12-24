@@ -2,7 +2,7 @@
 // `ffprobe`: probe, decode with resampling and scaling, the frame limit,
 // encode with copied audio and audio replacement. Skips (77) when the
 // executables are not on PATH.
-#include "src/serving/media/media_video.hpp"
+#include "src/serving/media/media_service/cpp/media_video.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -16,7 +16,7 @@
 #include <vector>
 
 #include "src/platform/os/process.hpp"
-#include "src/serving/media/media_service.hpp"
+#include "src/serving/media/media_service/cpp/media_service.hpp"
 
 namespace {
 
@@ -82,7 +82,7 @@ int main() {
 
   MediaVideoInfo info;
   const auto raw = root / "frames.rgba";
-  Check(io->Decode(source, {}, raw, &info, &error), "decode: " + error);
+  Check(io->Decode(source, {}, raw, &info, &error, {}), "decode: " + error);
   Check(info.width == 64 && info.height == 32, "source size");
   Check(std::abs(info.fps - 10.0) < 1e-6, "source rate");
   Check(info.frames == 20, "20 frames, got " + std::to_string(info.frames));
@@ -95,7 +95,7 @@ int main() {
             source,
             MediaVideoDecodeOptions{
                 .fps = 5.0, .max_width = 32, .max_height = 32, .limits = {}},
-            resampled, &small, &error),
+            resampled, &small, &error, {}),
         "decode resampled: " + error);
   Check(small.width == 32 && small.height == 16, "scaled to fit, even");
   Check(std::abs(small.fps - 5.0) < 1e-6 && small.frames == 10,
@@ -104,10 +104,11 @@ int main() {
   MediaVideoDecodeOptions limited;
   limited.limits.max_frames = 5;
   MediaVideoInfo ignored;
-  Check(!io->Decode(source, limited, root / "limited.rgba", &ignored, &error),
-        "frame limit refuses a longer clip");
+  Check(
+      !io->Decode(source, limited, root / "limited.rgba", &ignored, &error, {}),
+      "frame limit refuses a longer clip");
   Check(!io->Decode(root / "frames.rgba", {}, root / "bad.rgba", &ignored,
-                    &error),
+                    &error, {}),
         "not a video");
 
   // Variable rate: 5 frames in the first second, 50 in the next, nominally
@@ -121,7 +122,7 @@ int main() {
              "-c:v", "libx264", "-pix_fmt", "yuv420p", variable.string()}),
         "make the variable-rate clip");
   MediaVideoInfo vfr;
-  Check(io->Decode(variable, {}, root / "variable.rgba", &vfr, &error),
+  Check(io->Decode(variable, {}, root / "variable.rgba", &vfr, &error, {}),
         "decode variable rate: " + error);
   Check(std::abs(static_cast<double>(vfr.frames) / vfr.fps - 2.0) < 0.25,
         "variable rate keeps its length: " + std::to_string(vfr.frames) +
@@ -137,7 +138,7 @@ int main() {
   short_limit.limits.max_frames = 20;
   MediaVideoInfo clip;
   Check(io->Decode(long_audio, short_limit, root / "long-audio.rgba", &clip,
-                   &error) &&
+                   &error, {}) &&
             clip.frames == 10,
         "audio length does not count as video length: " + error);
   // Matroska has no stream duration; its file duration is the longest track.
@@ -147,15 +148,15 @@ int main() {
         "remux the long-audio clip");
   MediaVideoInfo mkv_clip;
   Check(io->Decode(long_audio_mkv, short_limit, root / "long-audio-mkv.rgba",
-                   &mkv_clip, &error) &&
+                   &mkv_clip, &error, {}) &&
             mkv_clip.frames == 10,
         "audio length does not count as video length in MKV: " + error);
 
   const auto encoded = root / "encoded.mp4";
-  Check(io->Encode(raw, 64, 32, 20.0, source, encoded, &error),
+  Check(io->Encode(raw, 64, 32, 20.0, source, encoded, &error, {}),
         "encode: " + error);
   MediaVideoInfo round;
-  Check(io->Decode(encoded, {}, root / "round.rgba", &round, &error),
+  Check(io->Decode(encoded, {}, root / "round.rgba", &round, &error, {}),
         "decode encoded: " + error);
   Check(round.width == 64 && round.height == 32 && round.frames == 20 &&
             std::abs(round.fps - 20.0) < 1e-6 && round.has_audio,
@@ -173,10 +174,10 @@ int main() {
     std::fclose(file);
   }
   const auto dubbed = root / "dubbed.mp4";
-  Check(io->ReplaceAudio(source, wav, dubbed, &error),
+  Check(io->ReplaceAudio(source, wav, dubbed, &error, {}),
         "replace audio: " + error);
   MediaVideoInfo dubbed_info;
-  Check(io->Decode(dubbed, {}, root / "dubbed.rgba", &dubbed_info, &error),
+  Check(io->Decode(dubbed, {}, root / "dubbed.rgba", &dubbed_info, &error, {}),
         "decode dubbed: " + error);
   Check(dubbed_info.has_audio && dubbed_info.frames == 10,
         "audio replaced, trimmed to the 1 s tone: " +

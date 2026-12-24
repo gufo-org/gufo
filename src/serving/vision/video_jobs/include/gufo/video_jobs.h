@@ -8,6 +8,7 @@
  * GufoVideoJobsHost, and owns each job's prompt and parameters as an
  * opaque payload. */
 
+#include <gufo/serve_host.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -221,6 +222,11 @@ GufoVideoJobResult gufo_video_jobs_delete(GufoVideoJobs* jobs,
                                           void* job_ctx,
                                           GufoVideoJobsBytesFn set_error,
                                           void* error_ctx);
+
+/* Launches `gufo serve video`: the host's open_runner starts and keeps the
+ * service. True when it serves, else `exit_code` holds the status. */
+bool gufo_video_jobs_launch(const GufoServeHost* host, GufoServeBytes model,
+                            uint64_t ttl_seconds, int32_t* exit_code);
 
 #ifdef __cplusplus
 }

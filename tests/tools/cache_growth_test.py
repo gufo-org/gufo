@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """CPU-only regressions for main's compiler cache save decision."""
 
+import contextlib
 import importlib.util
+import io
 import os
 from pathlib import Path
 import sys
@@ -83,6 +85,30 @@ class CacheGrowthTest(unittest.TestCase):
         with mock.patch.dict(GROWTH.prune_caches.CAPS, {"gufo-ccache-v1-": 100}):
             GROWTH.main(["check", str(self.root), str(self.state), "--min-mib", "0", "--cap-for", "gufo-ccache-v1-"])
         self.assertEqual(len(GROWTH.listing(self.root)), 1)
+
+    def test_a_cache_above_a_lowered_cap_is_saved_without_growth(self):
+        for name in ("a.o", "b.o"):
+            self.write(name, 60)
+        self.snapshot()
+        for expected in ("save=true", "save=false"):
+            out = io.StringIO()
+            with mock.patch.dict(GROWTH.prune_caches.CAPS, {"gufo-ccache-v1-": 100}), contextlib.redirect_stdout(out):
+                GROWTH.main(["check", str(self.root), str(self.state), "--cap-for", "gufo-ccache-v1-"])
+            self.assertEqual(out.getvalue().strip(), expected)
+        self.assertEqual(len(GROWTH.listing(self.root)), 1)
+
+    def test_a_build_that_outgrows_its_cap_warns(self):
+        for used, warnings in ((("new.o",), 0), (("new.o", "old.o"), 1)):
+            for name in ("old.o", "new.o"):
+                os.utime(self.write(name, 60), (1, 1))
+            self.snapshot()
+            os.utime(self.state, (1000, 1000))
+            for name in used:
+                os.utime(self.root / name, (2000, 2000))
+            err = io.StringIO()
+            with mock.patch.dict(GROWTH.prune_caches.CAPS, {"gufo-ccache-v1-": 100}), contextlib.redirect_stderr(err):
+                GROWTH.main(["check", str(self.root), str(self.state), "--cap-for", "gufo-ccache-v1-"])
+            self.assertEqual(err.getvalue().count("::warning::"), warnings)
 
     def test_missing_cache_directory_is_empty(self):
         self.assertEqual(GROWTH.listing(self.root / "absent"), {})

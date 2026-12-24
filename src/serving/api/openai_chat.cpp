@@ -363,6 +363,7 @@ GenerationMarkup RequestMarkup(
     const TextGenerationBackend::GenerationRequest& generation) {
   auto markup = SelectGenerationMarkup(generation.ToolDialectId());
   markup.qwen_verbatim_values = generation.QwenVerbatimValues();
+  markup.unenforced_values = !generation.EnforcesToolArguments();
   // The runner's grammar ends reasoning only at its compact header, so the
   // parser must end it there, or the call stays in the reasoning.
   static constexpr std::array<std::string_view, 1> compact_header{
@@ -1073,77 +1074,6 @@ HttpResponse HandleOpenAiChat(const HttpRequest& request,
                                 initial_output_state);
   } catch (const TextGenerationError& exception) {
     return TextGenerationErrorResponse(exception);
-  } catch (const std::invalid_argument& exception) {
-    return Error(400, "Bad Request", exception.what(), "invalid_prompt");
-  } catch (const std::length_error& exception) {
-    return Error(400, "Bad Request", exception.what(),
-                 "context_length_exceeded");
-  }
-}
-
-HttpResponse CountOpenAiInputTokens(const ChatRequest& chat,
-                                    TextGenerationBackend& backend) {
-  try {
-    const auto tokens = backend.count_chat_tokens(chat);
-    if (!tokens) {
-      std::string body;
-      (void)gufo_chat_error_response(
-          CBytes("endpoint not implemented on this text model"),
-          CBytes("server_error"), CBytes("not_implemented"), &WriteToString,
-          &body);
-      return {
-          .status = 501, .reason = "Not Implemented", .body = std::move(body)};
-    }
-    std::string body;
-    (void)gufo_chat_input_tokens_response(*tokens, &WriteToString, &body);
-    HttpResponse counted;
-    counted.body = std::move(body);
-    return counted;
-  } catch (const TextGenerationError& exception) {
-    return TextGenerationErrorResponse(exception);
-  } catch (const std::invalid_argument& exception) {
-    return Error(400, "Bad Request", exception.what(), "invalid_prompt");
-  } catch (const std::length_error& exception) {
-    return Error(400, "Bad Request", exception.what(),
-                 "context_length_exceeded");
-  }
-}
-
-HttpResponse HandleOpenAiChatInputTokens(const HttpRequest& request,
-                                         TextGenerationBackend& backend) {
-  ParsedChatRequest parsed;
-  if (auto error = ParseRequest(request, backend, &parsed))
-    return std::move(*error);
-  return CountOpenAiInputTokens(parsed.chat, backend);
-}
-
-HttpResponse HandleApplyTemplate(const HttpRequest& request,
-                                 TextGenerationBackend& backend) {
-  ParsedChatRequest parsed;
-  if (auto error = ParseRequest(request, backend, &parsed); error.has_value()) {
-    return std::move(*error);
-  }
-  // As in llama-server, `stream` is ignored: the prompt is one JSON response.
-  try {
-    auto prompt = backend.render_chat_prompt(parsed.chat);
-    if (!prompt) {
-      std::string body;
-      (void)gufo_chat_error_response(
-          CBytes("endpoint not implemented on this text model"),
-          CBytes("server_error"), CBytes("not_implemented"), &WriteToString,
-          &body);
-      HttpResponse unavailable;
-      unavailable.status = 501;
-      unavailable.reason = "Not Implemented";
-      unavailable.body = std::move(body);
-      return unavailable;
-    }
-    std::string body;
-    (void)gufo_chat_rendered_prompt_response(CBytes(*prompt), &WriteToString,
-                                             &body);
-    HttpResponse rendered;
-    rendered.body = std::move(body);
-    return rendered;
   } catch (const std::invalid_argument& exception) {
     return Error(400, "Bad Request", exception.what(), "invalid_prompt");
   } catch (const std::length_error& exception) {

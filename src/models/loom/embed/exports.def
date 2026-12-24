@@ -28,7 +28,7 @@ EXPORTS
   loom_text_embed_request_free
   loom_text_embed_request_logits
   loom_text_embed_request_media
-  loom_text_embed_request_project
+  loom_text_embed_project_from
   loom_text_embed_row_begin
   loom_text_embed_row_bind
   loom_text_embed_row_decode
@@ -42,6 +42,7 @@ EXPORTS
   loom_text_embed_row_position
   loom_text_embed_row_prefill
   loom_text_embed_row_prefill_request
+  loom_text_embed_row_proposals
   loom_text_embed_row_reset
   loom_text_embed_row_restore
   loom_text_embed_row_token

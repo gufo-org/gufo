@@ -1,6 +1,6 @@
 gufo_add_test(logprobs_test
   SOURCES logprobs_test.cpp
-  LIBS gufo_core
+  LIBS gufo_http
   LABELS cpu server api openai)
 
 # Expected results of the generation parser over the corpus in
@@ -22,12 +22,26 @@ foreach(corpus IN LISTS generation_parse_corpus)
   set_tests_properties(generation_parse_${corpus_name}_test PROPERTIES
     LABELS "cpu;server;api;openai;streaming;tools")
 endforeach()
+add_test(NAME generation_parse_unenforced_test
+  COMMAND generation_parse_test --unenforced)
+set_tests_properties(generation_parse_unenforced_test PROPERTIES
+  LABELS "cpu;server;api;openai;streaming;tools")
 
 # The Rust chat request decoder through its C++ caller; no sockets.
 gufo_add_test(chat_request_test
   SOURCES chat_request_test.cpp
   LIBS gufo_http
   LABELS cpu server api openai correctness)
+
+# What the text endpoints read from sampling options, logprobs and stop
+# sequences, over loopback HTTP with a fake backend.
+gufo_add_test(sampling_request_golden_test
+  SOURCES sampling_request_golden_test.cpp
+  LIBS gufo_http
+  LABELS cpu server api openai correctness
+  TIMEOUT 60)
+target_compile_definitions(sampling_request_golden_test PRIVATE
+  GUFO_SAMPLING_REQUESTS="${CMAKE_CURRENT_SOURCE_DIR}/sampling_requests.golden")
 
 # Windows flushes each payload file on its own (no syncfs) and its file opens
 # cost milliseconds: with a 14 ms flush and a 3 ms open the suite takes about
@@ -73,3 +87,15 @@ gufo_add_test(text_generation_scheduler_test
   LIBS gufo_cache_fake gufo_http gufo_llm_cli gufo_serving
   LABELS cpu server scheduler queue state lifecycle cancellation
   DISCOVER)
+
+# Defines steady_clock::now() and pthread_cond_clockwait() of its own, so it
+# is an executable of its own and runs with libstdc++ only.
+if(NOT WIN32)
+  gufo_add_test(text_generation_scheduler_scenario_test
+    SOURCES text_generation_scheduler_scenario_test.cpp
+    LIBS gufo_cache_fake gufo_http gufo_llm_cli gufo_serving
+    LABELS cpu server scheduler queue state lifecycle cancellation
+    TIMEOUT 30)
+  target_compile_definitions(text_generation_scheduler_scenario_test PRIVATE
+    GUFO_TEXT_SCHEDULER_SCENARIOS="${CMAKE_CURRENT_SOURCE_DIR}/text_generation_scheduler_scenarios.golden")
+endif()

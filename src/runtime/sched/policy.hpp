@@ -34,7 +34,8 @@ inline constexpr std::chrono::milliseconds kTargetDecoderWait{250};
 inline constexpr std::size_t kPrefillAging = 2;
 
 struct PolicyOptions {
-  /// The runner's profile; every field must be at least one.
+  /// The runner's profile; every field but `shared_pass_tokens` must be at
+  /// least one.
   TextSchedulingProfile profile{};
   /// The runner can stop a prompt between passes and resume it. Without it,
   /// every prompt runs whole, in one unsplit pass.
@@ -134,6 +135,8 @@ public:
       std::span<const PrefillingRequest> prefilling) const;
 
 private:
+  /// What one pass covers beside decoders.
+  [[nodiscard]] std::size_t SharedPassTokens() const;
   [[nodiscard]] std::size_t LayerGroups(const PrefillRate& rate,
                                         const PrefillingRequest& request) const;
   [[nodiscard]] bool Short(const PrefillingRequest& request) const noexcept {

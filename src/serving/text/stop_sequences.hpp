@@ -37,34 +37,11 @@ inline void ValidateStopSequences(const std::vector<std::string>& sequences,
 
 enum class StopSequenceFormat { kOpenAi, kAnthropic };
 
-inline std::optional<std::string> ParseStopSequences(
+/// Reads a stop value; the checks are in src/protocol/chat_request. `output`
+/// counts only without an error.
+[[nodiscard]] std::optional<std::string> ParseStopSequences(
     const json::Value* value, StopSequenceFormat format,
-    std::vector<std::string>* output) {
-  output->clear();
-  if (value == nullptr ||
-      (format == StopSequenceFormat::kOpenAi && value->is_null()))
-    return std::nullopt;
-  if (format == StopSequenceFormat::kOpenAi && value->is_string()) {
-    output->push_back(value->str());
-  } else if (value->is_array()) {
-    for (const auto& item : value->items()) {
-      if (!item.is_string())
-        return "stop sequences must be strings";
-      output->push_back(item.str());
-    }
-  } else {
-    return format == StopSequenceFormat::kOpenAi
-               ? "'stop' must be null, a string, or an array of strings"
-               : "'stop_sequences' must be an array of strings";
-  }
-  try {
-    ValidateStopSequences(
-        *output, format == StopSequenceFormat::kOpenAi ? 4 : kMaxStopSequences);
-  } catch (const std::invalid_argument& error) {
-    return error.what();
-  }
-  return std::nullopt;
-}
+    std::vector<std::string>* output);
 
 /// Matches raw accepted output, retaining only a possible stop prefix.
 /// The first completed match wins; ties at the same end prefer the longer

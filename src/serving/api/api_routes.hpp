@@ -8,6 +8,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -18,6 +19,7 @@
 #include "src/serving/text/generation_metrics.hpp"
 #include "src/serving/text/text_generation_backend.hpp"
 
+struct GufoApiHost;
 struct GufoHttpServer;
 struct GufoHttpRequestView;
 struct GufoHttpResponder;
@@ -30,7 +32,7 @@ class TtsService;
 class AsrService;
 class ImageService;
 class EmbeddingService;
-struct DecisionService;
+class DecisionService;
 class RerankService;
 class MediaService;
 class WebSocket;
@@ -147,6 +149,8 @@ bool IsListenAddress(const std::string& host);
 /// `handle_signals`) to stop: its graceful shutdown has started.
 [[nodiscard]] bool ShutdownRequested() noexcept;
 
+struct TextHostContext;
+
 /// Minimal bounded HTTP/1.1 server for trusted-LAN model serving.
 class HttpServer {
 public:
@@ -183,12 +187,13 @@ public:
 
 private:
   HttpResponse handle_request(const HttpRequest& req);
-  /// The whole health answer - status, headers and body - computed in the one
-  /// place. The dispatch path calls it through `handle_request`; the transport
-  /// calls it through the `liveness` config callback when the connection budget
-  /// is spent and no request slot exists, so an idle and a saturated server
-  /// cannot give a poller different answers.
-  HttpResponse health_answer();
+  /// The callbacks of the Rust routes (router/include/gufo/api.h); `handle`
+  /// answers every other request.
+  GufoApiHost ApiHost(void (*handle)(void* context,
+                                     const GufoHttpRequestView* request,
+                                     GufoHttpResponder* responder)) const;
+  /// The ID of a model that can serve now, if any.
+  std::optional<std::string> ready_model() const;
   bool device_lost();
   void dispatch_request(const GufoHttpRequestView& view,
                         GufoHttpResponder* responder);
@@ -206,7 +211,9 @@ private:
   std::shared_ptr<RerankService> rerank_;
   std::shared_ptr<MediaService> media_;
   HttpServerOptions options_;
-  std::function<HttpResponse()> metrics_;
+  /// What the Rust text routes call; set with a text model.
+  std::unique_ptr<TextHostContext> text_host_;
+  std::function<std::string()> metrics_;
   GufoHttpServer* server_ = nullptr;
   std::atomic<bool> stopped_{false};
   std::atomic<bool> device_lost_reported_{false};

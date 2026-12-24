@@ -130,14 +130,16 @@ public:
           {},
       gufo::ext::ReasoningMarkup reasoning = {"<think>", "</think>"},
       std::optional<std::string> tool_dialect = {},
-      bool qwen_verbatim_values = false, bool qwen_compact_call_header = false)
+      bool qwen_verbatim_values = false, bool qwen_compact_call_header = false,
+      bool enforces_tool_arguments = true)
       : inner_(std::move(inner)),
         progress_(std::move(progress)),
         tool_format_(tool_format),
         reasoning_(std::move(reasoning)),
         tool_dialect_(std::move(tool_dialect)),
         qwen_verbatim_values_(qwen_verbatim_values),
-        qwen_compact_call_header_(qwen_compact_call_header) {}
+        qwen_compact_call_header_(qwen_compact_call_header),
+        enforces_tool_arguments_(enforces_tool_arguments) {}
 
   Backend::Result Wait(const Backend::TokenCallback& on_token,
                        const Backend::ProgressCallback& on_progress,
@@ -165,6 +167,9 @@ public:
   bool QwenCompactCallHeader() const override {
     return qwen_compact_call_header_;
   }
+  bool EnforcesToolArguments() const override {
+    return enforces_tool_arguments_;
+  }
 
 private:
   std::shared_ptr<GenerationRequest> inner_;
@@ -174,6 +179,7 @@ private:
   const std::optional<std::string> tool_dialect_;
   const bool qwen_verbatim_values_;
   const bool qwen_compact_call_header_;
+  const bool enforces_tool_arguments_;
 };
 
 class FakeBackend final : public gufo::server::TextGenerationBackend {
@@ -291,7 +297,7 @@ public:
         TextGenerationBackend::start_chat(request, max_tokens, sampling,
                                           is_cancelled, stream_output),
         progress, tool_format, reasoning, tool_dialect, qwen_verbatim_values,
-        qwen_compact_call_header);
+        qwen_compact_call_header, enforces_tool_arguments);
   }
 
   [[nodiscard]] std::size_t count_tokens(std::string_view text) const override {
@@ -323,6 +329,7 @@ public:
   std::optional<std::string> tool_dialect;
   bool qwen_verbatim_values{false};
   bool qwen_compact_call_header{false};
+  bool enforces_tool_arguments{true};
   void Use(Dialect dialect) {
     using Format = gufo::sampling::JsonConstraint::ToolFormat;
     tool_format.reset();

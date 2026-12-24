@@ -217,6 +217,9 @@ if (ENGINE_ENABLE_HIP)
   # inline/__forceinline__ noinline: the kernels then call them. Linux builds
   # inline them; /Ob2 restores the normal inliner for HIP sources.
   if (WIN32)
+    # CMake enables C++ exceptions for CXX sources only. Without /EHsc an
+    # exception leaves a HIP source without running destructors or handlers.
+    string(APPEND CMAKE_HIP_FLAGS " /EHsc")
     string(REPLACE "/Ob1" "/Ob2" CMAKE_HIP_FLAGS_RELWITHDEBINFO
       "${CMAKE_HIP_FLAGS_RELWITHDEBINFO}")
     string(REPLACE "/Ob1" "/Ob2" CMAKE_HIP_FLAGS_MINSIZEREL
@@ -744,7 +747,7 @@ if(NOT WIN32)
   target_link_libraries(gufo_serving PUBLIC gufo_tp_control gufo_tp_peer_store
     gufo_distributed_host)
   # `gufo serve llm --tp-world-size 2` (inference_backend.cpp,
-  # text_serve_launch.cpp).
+  # text/launch).
   target_compile_definitions(gufo_serving PUBLIC GUFO_HAS_TP2=1)
 endif()
 # The executable's own objects carried production NDEBUG, the test binaries that
@@ -764,36 +767,38 @@ if (ENGINE_ENABLE_HIP)
 endif()
 
 add_library(gufo_http STATIC
-  src/serving/audio/audio_buffer.cpp
-  src/serving/api/image_api.cpp
-  src/serving/vision/image_service.cpp
-  src/serving/api/sdapi.cpp
-  src/serving/api/audio_asr_api.cpp
-  src/serving/audio/asr_service.cpp
-  src/serving/api/embeddings_api.cpp
+  src/serving/audio/cpp/audio_buffer.cpp
+  src/serving/vision/image_service/cpp/image_service.cpp
+  src/serving/vision/image_service/cpp/image_service_abi.cpp
+  src/serving/audio/cpp/audio_service.cpp
+  src/serving/audio/cpp/asr_service.cpp
+  src/serving/api/image_runner_host.cpp
+  src/serving/api/text_runner_host.cpp
+  src/serving/api/media_runner_host.cpp
+  src/serving/api/model_service_host.cpp
   src/serving/embed/cpp/embed_service.cpp
   src/serving/embed/cpp/embedding_service.cpp
-  src/serving/api/rerank_api.cpp
   src/serving/embed/cpp/rerank_service.cpp
-  src/serving/api/media_api.cpp
-  src/serving/media/media_jobs.cpp
-  src/serving/media/media_service.cpp
-  src/serving/media/media_video.cpp
-  src/serving/api/audio_tts_api.cpp
-  src/serving/audio/tts_service.cpp
+  src/serving/api/media_model.cpp
+  src/serving/media/media_service/cpp/media_jobs.cpp
+  src/serving/media/media_service/cpp/media_service.cpp
+  src/serving/media/media_service/cpp/media_video.cpp
+  src/serving/media/media_service/cpp/media_work.cpp
+  src/serving/audio/cpp/speech_runner.cpp
+  src/serving/audio/cpp/transcription_runner.cpp
+  src/serving/audio/cpp/tts_service.cpp
   src/serving/api/video_api.cpp
   src/serving/vision/video_jobs/cpp/video_jobs.cpp
   src/serving/api/api_routes.cpp
   src/serving/api/cache_events_api.cpp
-  src/serving/api/multipart.cpp
   src/serving/api/websocket_upgrade.cpp
   src/protocol/websocket/cpp/websocket.cpp
-  src/serving/audio/asr_websocket.cpp
-  src/serving/audio/voice_websocket.cpp
-  src/serving/audio/voice_page.cpp
-  src/serving/decision/decision_service.cpp
-  src/serving/audio/tts_websocket.cpp
+  src/serving/audio/cpp/asr_websocket.cpp
+  src/serving/audio/cpp/voice_websocket.cpp
+  src/serving/decision/cpp/decision_service.cpp
+  src/serving/audio/cpp/tts_websocket.cpp
   src/serving/text/chat_request.cpp
+  src/serving/text/sampling_request.cpp
   src/serving/text/generation_parse/cpp/generation_parse.cpp
   src/serving/api/openai_chat.cpp
 )
@@ -807,13 +812,17 @@ add_library(gufo_serve_launch STATIC
   src/serving/launch/serve_launch.cpp
   src/serving/launch/serve_process.cpp
   src/serving/launch/serve_host/cpp/serve_host.cpp
-  src/serving/text/text_serve_launch.cpp
-  src/serving/audio/speech_serve_launch.cpp
-  src/serving/vision/image_serve_launch.cpp
+  src/serving/text/launch/cpp/text_serve_launch.cpp
+  src/serving/audio/cpp/speech_serve_launch.cpp
+  src/serving/vision/image_service/cpp/image_serve_launch.cpp
   src/serving/vision/video_serve_launch.cpp
-  src/serving/media/media_serve_launch.cpp
+  src/serving/media/media_service/cpp/media_serve_launch.cpp
   src/serving/embed/cpp/embed_serve_launch.cpp
-  src/serving/decision/decision_serve_launch.cpp)
+  src/serving/decision/cpp/decision_serve_launch.cpp)
+if(NOT WIN32)
+  target_sources(gufo_serve_launch PRIVATE
+    src/serving/text/launch/cpp/tp_launch.cpp)
+endif()
 target_link_libraries(gufo_serve_launch PUBLIC gufo_http gufo_serving
   gufo_diagnostics gufo_logging gufo_core)
 
@@ -1038,6 +1047,13 @@ function(gufo_loom_register_tests)
   set_tests_properties(loom_package_test PROPERTIES LABELS "cpu;models;loom"
     ENVIRONMENT "TMPDIR=${tmp};TMP=${tmp};TEMP=${tmp}")
 
+  # A header of the shim against stand-ins for Loom.
+  add_executable(loom_image_wait_test ${root}/tests/image_wait_test.cpp)
+  target_link_libraries(loom_image_wait_test PRIVATE gufo_loom)
+  add_test(NAME loom_image_wait_test COMMAND loom_image_wait_test)
+  set_tests_properties(loom_image_wait_test PROPERTIES
+    LABELS "cpu;models;loom")
+
   # The test compiles the runner itself (its types are file-local) and takes
   # the rest from gufo_loom.
   add_executable(loom_runner_logits_test ${root}/tests/runner_logits_test.cpp
@@ -1216,6 +1232,16 @@ endfunction()
   set_tests_properties(tp_serve_options_test PROPERTIES
     LABELS "cpu;tp2;cli" TIMEOUT 30)
 
+  # Pairing, control channel, broker, bulk connection and transport decision
+  # against a transcript recorded from the C++ they replaced.
+  gufo_add_test(tp_pair_scenario_test
+    SOURCES tests/serving/text/tp_pair_scenario_test.cpp
+    LIBS gufo_serving
+    LABELS cpu tp2 correctness
+    TIMEOUT 60)
+  target_compile_definitions(tp_pair_scenario_test PRIVATE
+    GUFO_TP_PAIR_SCENARIOS="${PROJECT_SOURCE_DIR}/tests/serving/text/tp_pair_scenarios.golden")
+
   # Two hosts, so never run by CTest: pairing, control latency and bulk
   # throughput of a TP=2 pair over TCP or RDMA.
   if (GUFO_BUILD_TOOLS)
@@ -1351,6 +1377,46 @@ endfunction()
   target_compile_definitions(embed_scenario_test PRIVATE
     GUFO_EMBED_SCENARIOS="${PROJECT_SOURCE_DIR}/tests/serving/embed/embed_scenarios.golden")
 
+  gufo_add_test(decision_scenario_test
+    SOURCES tests/serving/decision/decision_scenario_test.cpp
+    LIBS gufo_serve_launch
+    LABELS cpu server http correctness
+    TIMEOUT 30)
+  target_compile_definitions(decision_scenario_test PRIVATE
+    GUFO_DECISION_SCENARIOS="${PROJECT_SOURCE_DIR}/tests/serving/decision/decision_scenarios.golden")
+
+  gufo_add_test(vision_scenario_test
+    SOURCES tests/serving/vision/vision_scenario_test.cpp
+    LIBS gufo_serve_launch
+    LABELS cpu server http image video correctness
+    TIMEOUT 60)
+  target_compile_definitions(vision_scenario_test PRIVATE
+    GUFO_VISION_SCENARIOS="${PROJECT_SOURCE_DIR}/tests/serving/vision/vision_scenarios.golden")
+
+  gufo_add_test(media_scenario_test
+    SOURCES tests/serving/media/media_scenario_test.cpp
+    LIBS gufo_serve_launch
+    LABELS cpu server http correctness
+    TIMEOUT 60)
+  target_compile_definitions(media_scenario_test PRIVATE
+    GUFO_MEDIA_SCENARIOS="${PROJECT_SOURCE_DIR}/tests/serving/media/media_scenarios.golden")
+
+  gufo_add_test(audio_scenario_test
+    SOURCES tests/serving/audio/audio_scenario_test.cpp
+    LIBS gufo_serve_launch
+    LABELS cpu server http audio correctness
+    TIMEOUT 60)
+  target_compile_definitions(audio_scenario_test PRIVATE
+    GUFO_AUDIO_SCENARIOS="${PROJECT_SOURCE_DIR}/tests/serving/audio/audio_scenarios.golden")
+
+  gufo_add_test(text_scenario_test
+    SOURCES tests/serving/text/text_scenario_test.cpp
+    LIBS gufo_serve_launch gufo_cache_fake
+    LABELS cpu server http correctness
+    TIMEOUT 90)
+  target_compile_definitions(text_scenario_test PRIVATE
+    GUFO_TEXT_SCENARIOS="${PROJECT_SOURCE_DIR}/tests/serving/text/text_scenarios.golden")
+
   add_executable(metrics_golden_test tests/serving/metrics/metrics_golden_test.cpp)
   target_link_libraries(metrics_golden_test PRIVATE gufo_http)
   target_compile_definitions(metrics_golden_test PRIVATE
@@ -1374,6 +1440,26 @@ endfunction()
     GUFO_AUDIO_WEBSOCKET_GOLDEN="${PROJECT_SOURCE_DIR}/tests/serving/audio/audio_websocket_golden.jsonl")
   add_test(NAME audio_websocket_test COMMAND audio_websocket_test)
   set_tests_properties(audio_websocket_test PROPERTIES LABELS "cpu;server;audio" TIMEOUT 30)
+
+  add_executable(speech_segmenter_test
+    tests/serving/audio/speech_segmenter_test.cpp)
+  target_link_libraries(speech_segmenter_test PRIVATE gufo_http)
+  add_test(NAME speech_segmenter_test COMMAND speech_segmenter_test)
+  set_tests_properties(speech_segmenter_test PROPERTIES
+    LABELS "cpu;server;audio" TIMEOUT 30)
+  add_executable(websocket_queue_test
+    tests/serving/audio/websocket_queue_test.cpp)
+  target_link_libraries(websocket_queue_test PRIVATE gufo_http)
+  add_test(NAME websocket_queue_test COMMAND websocket_queue_test)
+  set_tests_properties(websocket_queue_test PROPERTIES
+    LABELS "cpu;server;audio" TIMEOUT 30)
+
+  add_executable(late_cancellation_test
+    tests/serving/audio/late_cancellation_test.cpp)
+  target_link_libraries(late_cancellation_test PRIVATE gufo_http)
+  add_test(NAME late_cancellation_test COMMAND late_cancellation_test)
+  set_tests_properties(late_cancellation_test PROPERTIES
+    LABELS "cpu;server;audio" TIMEOUT 30)
 
   add_executable(voice_clear_desync_test
     tests/serving/audio/voice_clear_desync_test.cpp)
@@ -1474,6 +1560,15 @@ endfunction()
     set_tests_properties(video_jobs_scenario_test PROPERTIES
       LABELS "cpu;server;video;minimax-h3;queue;cancellation;correctness")
 
+    # Its video server needs the MiniMax H3 provider.
+    gufo_add_test(http_replies_test
+      SOURCES tests/serving/api/http_replies_test.cpp
+      LIBS gufo_http ${gufo_minimax_h3_test_libraries}
+      LABELS cpu server http correctness
+      TIMEOUT 60)
+    target_compile_definitions(http_replies_test PRIVATE
+      GUFO_HTTP_REPLIES="${PROJECT_SOURCE_DIR}/tests/serving/api/http_replies.golden")
+
     add_executable(video_api_test
       tests/serving/api/video_api_test.cpp
       src/serving/api/video_api.cpp
@@ -1489,7 +1584,6 @@ endfunction()
     # device, model or job storage.
     add_executable(video_request_test
       tests/serving/api/video_request_test.cpp
-      src/serving/api/multipart.cpp
       src/serving/api/video_api.cpp
       src/serving/vision/video_jobs/cpp/video_jobs.cpp
     )
@@ -1629,6 +1723,25 @@ endfunction()
     set_tests_properties(platform_rdma_events_old_test PROPERTIES
       LABELS "cpu;platform" TIMEOUT 30 ENVIRONMENT
       "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:platform_rdma_fake_verbs_old>;LD_PRELOAD=$<TARGET_FILE:platform_rdma_fake_verbs_old>;ASAN_OPTIONS=verify_asan_link_order=0")
+    # The last frame of a TP=2 connection that closes, over the same fake.
+    add_executable(tp_link_close_test
+      tests/serving/text/tp_link_close_test.cpp)
+    target_link_libraries(tp_link_close_test PRIVATE gufo_tp_control
+      ${CMAKE_DL_LIBS})
+    add_dependencies(tp_link_close_test platform_rdma_fake_verbs_current)
+    add_test(NAME tp_link_close_test COMMAND tp_link_close_test)
+    set_tests_properties(tp_link_close_test PROPERTIES
+      LABELS "cpu;tp2" TIMEOUT 30 ENVIRONMENT
+      "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:platform_rdma_fake_verbs_current>;LD_PRELOAD=$<TARGET_FILE:platform_rdma_fake_verbs_current>;ASAN_OPTIONS=verify_asan_link_order=0")
+    add_executable(tp_bulk_close_test
+      tests/serving/text/tp_bulk_close_test.cpp)
+    target_link_libraries(tp_bulk_close_test PRIVATE gufo_test_main
+      gufo_cache_fake gufo_serving ${CMAKE_DL_LIBS})
+    add_dependencies(tp_bulk_close_test platform_rdma_fake_verbs_current)
+    add_test(NAME tp_bulk_close_test COMMAND tp_bulk_close_test)
+    set_tests_properties(tp_bulk_close_test PROPERTIES
+      LABELS "cpu;tp2" TIMEOUT 30 ENVIRONMENT
+      "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:platform_rdma_fake_verbs_current>;LD_PRELOAD=$<TARGET_FILE:platform_rdma_fake_verbs_current>;ASAN_OPTIONS=verify_asan_link_order=0")
     # The TP communicator's fatal path when the driver stops the link,
     # against the same fake (injected flushed completion and ENOTCONN).
     if(TARGET gufo_distributed_hip)

@@ -118,6 +118,8 @@ struct ToyOptions {
   bool fail_restore_once{false};
   /// Row bytes the cache can retain; small values force eviction.
   std::size_t cache_row_bytes{std::size_t{1} << 24};
+  /// The architecture the runner's adapter names; missing: the cache asks HIP.
+  std::optional<std::string> device_arch;
   std::function<void()> capture_hook;
   /// Runs before every prefill chunk.
   std::function<void()> prefill_hook;
@@ -187,6 +189,9 @@ public:
       : FakeAdapter(64),
         options_(options),
         on_invalidate_(std::move(on_invalidate)) {}
+  [[nodiscard]] std::optional<std::string> DeviceArch() const override {
+    return options_.device_arch;
+  }
   /// Resets come from the cache or a state; both are the same model call.
   bool Invalidate(gufo::cache::Slot& slot) noexcept override {
     try {
@@ -276,6 +281,11 @@ public:
                                         logits.begin());
   }
   std::size_t cancellation_checks() const { return cancellation_checks_; }
+  /// Unlike the base runner, so that a wrapper that forgets it shows.
+  bool EnforcesToolArguments(
+      const gufo::ext::ChatRequest& request) const override {
+    return request.tools.empty();
+  }
   void CountCancellationCheck() const { ++cancellation_checks_; }
 
   [[nodiscard]] TextRunnerDescriptor Descriptor() const override {
@@ -486,7 +496,7 @@ public:
     const auto logits = Logits(toy.tokens, toy.shade);
     const auto token = static_cast<TextRunnerToken>(sampler.Sample(logits));
     if (token == kEos) {
-      return {.stop = true};
+      return {.stop = true, .token = token};
     }
     return {.stop = false, .token = token, .piece = Piece(token)};
   }

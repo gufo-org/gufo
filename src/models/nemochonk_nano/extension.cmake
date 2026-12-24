@@ -102,10 +102,12 @@ if(TARGET gufo_nemochonk_nano_hip)
       hip/nemochonk_head_screen.hip
       hip/nemochonk_kernels.hip
       hip/nemochonk_mega_batch.hip
+      hip/nemochonk_gdp_prefill.hip
       hip/nemochonk_gdp_settle.hip
       hip/nemochonk_mega_gdp.hip
       hip/nemochonk_mega_misc.hip
       hip/nemochonk_mega_spec.hip
+      hip/nemochonk_prefetch.hip
       hip/nemochonk_prefill.hip
       hip/nemochonk_sparse_gemv.hip
       vision/nemochonk_vision_encoder.hip
@@ -189,6 +191,20 @@ if(TARGET nemochonk_nano_stream_kernels_test)
     LABELS "gpu;hip;rdna35;nemochonk-nano;nemochonk-nano-gpu")
 endif()
 
+# GPU test: the prompt passes' GDP recurrence against the plain one, bit for
+# bit. Random inputs, no model.
+gufo_extension_target(
+  NAME nemochonk_nano_recurrence_test
+  SOURCES tests/nemochonk_recurrence_test.cpp
+  LINK_LIBRARIES gufo_nemochonk_nano_hip hip::host
+)
+if(TARGET nemochonk_nano_recurrence_test)
+  add_test(NAME nemochonk_nano.recurrence
+           COMMAND nemochonk_nano_recurrence_test)
+  set_tests_properties(nemochonk_nano.recurrence PROPERTIES
+    LABELS "gpu;hip;rdna35;nemochonk-nano;nemochonk-nano-gpu")
+endif()
+
 # Host test of coupled (Gumbel-max) sampling: token frequencies against
 # softmax over the min-p set, independence across positions and seeds, the
 # uniforms, and the draft pick. No GPU or model.
@@ -201,6 +217,22 @@ if(TARGET nemochonk_nano_coupled_test)
   add_test(NAME nemochonk_nano.coupled COMMAND nemochonk_nano_coupled_test)
   set_tests_properties(nemochonk_nano.coupled PROPERTIES
     LABELS "hip;nemochonk-nano")
+endif()
+
+# GPU test: the prompt-pass GEMMs' batched activations against the plain ones,
+# bit for bit over every F32 input. No model.
+gufo_extension_target(
+  NAME nemochonk_nano_activations_test
+  SOURCES tests/nemochonk_activations_test.hip
+  LINK_LIBRARIES gufo_nemochonk_nano_hip hip::host
+)
+if(TARGET nemochonk_nano_activations_test)
+  gufo_extension_hip_sources(nemochonk_nano_activations_test
+    SOURCES tests/nemochonk_activations_test.hip)
+  add_test(NAME nemochonk_nano.activations
+           COMMAND nemochonk_nano_activations_test)
+  set_tests_properties(nemochonk_nano.activations PROPERTIES
+    LABELS "gpu;hip;rdna35;nemochonk-nano;nemochonk-nano-gpu")
 endif()
 
 # GPU test: the indexer's filtered top-k selections against the dense one,

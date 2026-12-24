@@ -388,6 +388,8 @@ void WriteGenerationTrace(GenerationTrace trace,
   }
   record["generated_tokens"] = result.tokens.size();
   record["finish"] = FinishName(result);
+  if (result.stop_token)
+    record["stop_token"] = static_cast<std::uint64_t>(*result.stop_token);
   if (!result.stop_sequence.empty()) {
     record["stop_sequence"] = Trace::Text(result.stop_sequence);
   }
@@ -697,7 +699,8 @@ struct TextGenerationScheduler::Impl {
       if (request == nullptr) {
         continue;
       }
-      // Identity, prompt size and limit are fixed before admission.
+      // Identity is fixed before admission. Prompt size and limit change once
+      // more, under this mutex (AlignToLiveFrontier).
       const std::size_t generated =
           request->live_generated_tokens.load(std::memory_order_relaxed);
       state.processing = true;
@@ -739,6 +742,9 @@ struct TextGenerationScheduler::Impl {
                       TextGenerationBackend::FinishReason finish_reason) {
     request->result.completion_tokens = request->result.tokens.size();
     request->result.finish_reason = finish_reason;
+    // Held text may match a stop string, or a cancel arrive, after the stop.
+    if (finish_reason != TextGenerationBackend::FinishReason::kStop)
+      request->result.stop_token.reset();
     if (request->inter_token_samples > 0) {
       request->result.mean_inter_token_ms =
           request->inter_token_total.count() /
@@ -812,6 +818,7 @@ struct TextGenerationScheduler::Impl {
       }
     }
     request->result.completion_tokens = request->result.tokens.size();
+    request->result.stop_token.reset();
     LogDecodeProgress(request, true);
     RecordSessionTime(*request);
     PublishTerminal(request, std::move(failure), true);
@@ -1134,11 +1141,15 @@ struct TextGenerationScheduler::Impl {
             request.prompt, request.prompt_context, request.lora.Selection(),
             request.cache_prefix_tokens, *chat_template))
       return;
-    // The aligned prompt stays below the context; keep its output room.
-    const auto context = runner_pool->runner().Descriptor().max_context;
+    // The aligned prompt may be longer. Its output still ends with the context
+    // or the shared state; ReserveState refuses a prompt past the latter.
+    const std::size_t max_prompt = runner_pool->MaxPromptTokens();
+    // The request already holds a session: SessionSnapshot may read both.
+    const std::lock_guard<std::mutex> lock(sessions->mutex);
     request.result.prompt_tokens = request.prompt.size();
     request.token_limit =
-        std::min(request.token_limit, context - request.prompt.size());
+        std::min(request.token_limit,
+                 max_prompt + 1 - std::min(request.prompt.size(), max_prompt));
   }
 
   /// A parked request resumes once its leader's checkpoint is retained, or
@@ -1719,6 +1730,7 @@ struct TextGenerationScheduler::Impl {
     if (request->preview_token && request->preview_token != selection.token)
       throw std::runtime_error("first-token preview disagrees with decoding");
     if (selection.stop) {
+      request->result.stop_token = selection.token;
       PublishTerminalLogprobs(request, selection.logprobs);
       request->result.decode_ms +=
           std::chrono::duration<double, std::milli>(Clock::now() - decode_start)
@@ -1927,6 +1939,7 @@ struct TextGenerationScheduler::Impl {
         return;
       }
       if (step.stop) {
+        request->result.stop_token = step.stop_token;
         PublishTerminalLogprobs(request, step.terminal_logprobs);
         CompleteSuccess(request, TextGenerationBackend::FinishReason::kStop);
         return;
@@ -1951,8 +1964,10 @@ struct TextGenerationScheduler::Impl {
           return false;
         request->preview_token = preview->token;
       }
-      if (preview && preview->stop)
+      if (preview && preview->stop) {
+        request->result.stop_token = preview->token;
         PublishTerminalLogprobs(request, preview->logprobs);
+      }
       request->preview_stops = preview && preview->stop;
       request->result.decode_ms += std::chrono::duration<double, std::milli>(
                                        Clock::now() - preview_start)
@@ -2223,17 +2238,17 @@ struct TextGenerationScheduler::Impl {
       bool published = true;
       try {
         CheckPreviewResult(item.request, step);
+        for (const auto& selection : step.selections) {
+          if (!PublishDecodedSelection(item.request, selection)) {
+            published = false;
+            break;
+          }
+          if (item.request->stop_filter.stopped())
+            break;
+        }
       } catch (...) {
         CompleteFailure(item.request, std::current_exception());
         continue;
-      }
-      for (const auto& selection : step.selections) {
-        if (!PublishDecodedSelection(item.request, selection)) {
-          published = false;
-          break;
-        }
-        if (item.request->stop_filter.stopped())
-          break;
       }
       item.request->result.decode_ms +=
           std::chrono::duration<double, std::milli>(Clock::now() -
@@ -2249,6 +2264,7 @@ struct TextGenerationScheduler::Impl {
           CompleteSuccess(item.request,
                           TextGenerationBackend::FinishReason::kStopSequence);
         } else if (step.stop) {
+          item.request->result.stop_token = step.stop_token;
           PublishTerminalLogprobs(item.request, step.terminal_logprobs);
           CompleteSuccess(item.request,
                           TextGenerationBackend::FinishReason::kStop);
@@ -3199,7 +3215,9 @@ TextGenerationScheduler::Request TextGenerationScheduler::Submit(
   // Snapshot for the admission log: once the block below unlocks, the
   // scheduler thread owns the request and moves `prompt` out of it, so any
   // later read of the vector would race even though the shared_ptr survives.
+  // Admission may also lower the token limit.
   std::size_t admitted_prompt_tokens = 0;
+  const std::size_t admitted_token_limit = request->token_limit;
   const auto reserve_prompt = [&] {
     // Sample outstanding promises before host headroom: a request can commit
     // its rows and release its charge during the sample without freeing them.
@@ -3353,7 +3371,7 @@ TextGenerationScheduler::Request TextGenerationScheduler::Submit(
             " queued=" + std::to_string(decision_queued) +
             " client_queued=" + std::to_string(decision_client_queued) +
             " prompt_tokens=" + std::to_string(admitted_prompt_tokens) +
-            " max_tokens=" + std::to_string(request->token_limit));
+            " max_tokens=" + std::to_string(admitted_token_limit));
   }
   auto handle = std::make_unique<Request::Impl>(std::move(request));
   handle->trace = std::move(trace);

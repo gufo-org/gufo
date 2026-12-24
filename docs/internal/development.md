@@ -128,7 +128,7 @@ nix shell --inputs-from . nixpkgs#clang-tools -c python3 tools/ci/check-format.p
 
 nix develop -c cmake --preset gpu-test
 nix develop -c cmake --build --preset gpu-test --target <test-target>
-nix develop -c ctest --preset gpu-full -R '^<test-name>$' --output-on-failure
+nix develop -c ctest --preset gpu-full -R '^<test-name>(\.|$)' --output-on-failure
 ```
 
 [Testing](testing.md) maps change categories to the checks that cover them.

@@ -1,5 +1,4 @@
-// `gufo serve llm --tp-*` checks: what CheckTpOptions refuses before
-// anything pairs or loads, how SplitTpAddress reads an address, and which
+// `gufo serve llm --tp-*`: how SplitTpAddress reads an address and which
 // token files ReadTpTokenFile accepts; also which transport rank 0 chooses
 // (DecideTpTransport) and announces while the ranks pair over loopback.
 
@@ -17,17 +16,15 @@
 #include <string_view>
 #include <thread>
 
-#include "src/serving/text/text_serve_launch.hpp"
+#include "src/serving/text/launch/cpp/tp_launch.hpp"
 #include "src/serving/text/tp_serve.hpp"
 
 namespace {
 
-using gufo::server::CheckTpOptions;
 using gufo::server::DecideTpTransport;
 using gufo::server::PairTpRanks;
 using gufo::server::ReadTpTokenFile;
 using gufo::server::SplitTpAddress;
-using gufo::server::TextServeConfig;
 using gufo::server::TpBind;
 using gufo::server::TpLinkOptions;
 using gufo::server::TpServeOptions;
@@ -41,25 +38,6 @@ void Require(bool condition, std::string_view message) {
     std::cerr << "FAIL: " << message << '\n';
     std::exit(1);
   }
-}
-
-/// A valid rank of a pair.
-TextServeConfig Pair(std::uint32_t rank) {
-  TextServeConfig config;
-  config.tp_world_size = 2;
-  config.tp_rank = rank;
-  (rank == 0 ? config.tp_bind : config.tp_peer) = "192.0.2.1:29600";
-  config.tp_token_file = "tp.token";
-  config.tp_rdma_device = "rdma0";
-  config.tp_options_given = true;
-  return config;
-}
-
-void RequireRefused(const TextServeConfig& config, std::string_view expected,
-                    std::string_view what) {
-  const auto error = CheckTpOptions(config);
-  Require(error.find(expected) != std::string::npos,
-          std::string(what) + ": got '" + error + "'");
 }
 
 void SplitsAddresses() {
@@ -84,125 +62,25 @@ void SplitsAddresses() {
   }
 }
 
-void ChecksOptions() {
-  Require(CheckTpOptions(TextServeConfig{}).empty(), "one host takes none");
-  {
-    TextServeConfig config;
-    config.tp_world_size = 1;
-    Require(CheckTpOptions(config).empty(), "--tp-world-size 1 alone is fine");
-  }
-  // World size 1 refuses any other --tp-* option, even at its default.
-  {
-    TextServeConfig config;
-    config.tp_options_given = true;
-    RequireRefused(config, "need --tp-world-size 2",
-                   "an explicit default without a pair");
-  }
-  {
-    TextServeConfig config;
-    config.tp_rank = 1;
-    RequireRefused(config, "need --tp-world-size 2", "a rank without a pair");
-  }
-  Require(CheckTpOptions(Pair(0)).empty() && CheckTpOptions(Pair(1)).empty(),
-          "both ranks of a pair pass");
-  // Rank 0's HTTP port may not be one of the pair's three on its address.
-  for (const int port : {29600, 29601, 29602}) {
-    for (const std::string_view host : {"192.0.2.1", "0.0.0.0"}) {
-      Require(CheckTpOptions(Pair(0), host, port).find("pair's ports") !=
-                  std::string::npos,
-              "an HTTP port the pair uses is refused");
-    }
-  }
-  Require(CheckTpOptions(Pair(0), "192.0.2.1", 29603).empty() &&
-              CheckTpOptions(Pair(0), "192.0.2.1", 29599).empty() &&
-              CheckTpOptions(Pair(0), "127.0.0.1", 29600).empty() &&
-              CheckTpOptions(Pair(1), "192.0.2.1", 29600).empty(),
-          "an HTTP port beside the pair's, or on another address, passes");
-  {
-    auto config = Pair(0);
-    config.tp_world_size = 3;
-    RequireRefused(config, "must be 1 or 2", "a world of three");
-  }
-  {
-    auto config = Pair(0);
-    config.tp_rank = 2;
-    RequireRefused(config, "--tp-rank must be 0 or 1", "rank 2");
-  }
-  {
-    auto config = Pair(0);
-    config.tp_peer = "192.0.2.2:29600";
-    RequireRefused(config, "no --tp-peer", "rank 0 with a peer");
-  }
-  for (const char* bad : {"192.0.2.1", "192.0.2.1:0", "192.0.2.1:65534",
-                          "192.0.2.1:70000", "[2001:db8::1]"}) {
-    auto rank0 = Pair(0);
-    rank0.tp_bind = bad;
-    RequireRefused(rank0, "--tp-bind needs ADDR:PORT",
-                   std::string("rank 0 binds '") + bad + "'");
-    auto rank1 = Pair(1);
-    rank1.tp_peer = bad;
-    RequireRefused(rank1, "--tp-peer needs HOST:PORT",
-                   std::string("rank 1 connects to '") + bad + "'");
-  }
-  {
-    auto config = Pair(0);
-    config.tp_bind = "[2001:db8::1]:65533";
-    Require(CheckTpOptions(config).empty(),
-            "the highest port with room for PORT+2 passes");
-  }
-  {
-    auto config = Pair(1);
-    config.tp_transport = "tcp";
-    Require(CheckTpOptions(config).empty(), "a pair may choose TCP frames");
-    TextServeConfig single;
-    single.tp_transport = "tcp";
-    RequireRefused(single, "need --tp-world-size 2",
-                   "TCP frames without a pair");
-  }
-  {
-    auto config = Pair(1);
-    config.tp_transport = "udp";
-    RequireRefused(config, "tcp or rdma", "an unknown transport");
-  }
-  {
-    auto config = Pair(1);
-    config.tp_rdma_device.clear();
-    Require(CheckTpOptions(config).empty(),
-            "a pair without --tp-rdma-device chooses its devices by cable");
-    config.tp_transport = "rdma";
-    Require(CheckTpOptions(config).empty(),
-            "--tp-transport rdma chooses its devices by cable too");
-  }
-  {
-    auto config = Pair(1);
-    config.lora.init_without_apply = true;
-    RequireRefused(config, "LoRA", "LoRA options with TP");
-  }
-  {
-    auto config = Pair(1);
-    config.lora.files.push_back({});
-    RequireRefused(config, "LoRA", "a LoRA adapter with TP");
-  }
-}
-
 // Two hosts on one USB4 cable: each host's device names the other's host
 // router. Rank 0 also has a device on a cable to a third host.
 TpTransportOffer Host0() {
   return {.devices = {
-              {"usb4_rdma0", "tbv l=aaaa r=cccc lane=0", true},
-              {"usb4_rdma1", "tbv l=aaaa r=bbbb lane=0", true},
+              {"usb4_rdma_device_0", "tbv l=aaaa r=cccc lane=0", true},
+              {"usb4_rdma_device_1", "tbv l=aaaa r=bbbb lane=0", true},
           }};
 }
 TpTransportOffer Host1() {
-  return {.devices = {{"usb4_rdma3", "tbv l=bbbb r=aaaa lane=0", true}}};
+  return {
+      .devices = {{"usb4_rdma_device_3", "tbv l=bbbb r=aaaa lane=0", true}}};
 }
 
 void RequireRdma(const TpTransportDecision& decision, bool by_cable,
                  std::string_view what) {
   Require(decision.error.empty(), std::string(what) + ": " + decision.error);
   Require(decision.transport == TpTransport::kRdma &&
-              decision.rdma_device[0] == "usb4_rdma1" &&
-              decision.rdma_device[1] == "usb4_rdma3" &&
+              decision.rdma_device[0] == "usb4_rdma_device_1" &&
+              decision.rdma_device[1] == "usb4_rdma_device_3" &&
               decision.by_cable == by_cable,
           std::string(what) + ": RDMA on the shared cable");
 }
@@ -226,13 +104,13 @@ void DecidesTransport() {
   auto rank0 = Host0();
   auto rank1 = Host1();
   RequireRdma(DecideTpTransport(rank0, rank1), true, "no device named");
-  rank0.rdma_device = "usb4_rdma1";
+  rank0.rdma_device = "usb4_rdma_device_1";
   RequireRdma(DecideTpTransport(rank0, rank1), true, "rank 0 names one");
-  rank1.rdma_device = "usb4_rdma3";
+  rank1.rdma_device = "usb4_rdma_device_3";
   RequireRdma(DecideTpTransport(rank0, rank1), false, "both name one");
   rank0.rdma_device.clear();
   RequireRdma(DecideTpTransport(rank0, rank1), true, "rank 1 names one");
-  rank0.rdma_device = "usb4_rdma0";
+  rank0.rdma_device = "usb4_rdma_device_0";
   RequireRdma(DecideTpTransport(rank0, rank1), true,
               "named devices on different cables");
 
@@ -241,8 +119,8 @@ void DecidesTransport() {
       rank0 = Host0();
       rank1 = Host1();
       if (named) {
-        rank0.rdma_device = "usb4_rdma1";
-        rank1.rdma_device = "usb4_rdma3";
+        rank0.rdma_device = "usb4_rdma_device_1";
+        rank1.rdma_device = "usb4_rdma_device_3";
       }
       (rank == 0 ? rank0 : rank1).transport = TpTransport::kTcp;
       RequireTcp(DecideTpTransport(rank0, rank1), "--tp-transport tcp",
@@ -404,10 +282,9 @@ void ReadsTokenFiles() {
 
 int main() {
   SplitsAddresses();
-  ChecksOptions();
   DecidesTransport();
   AnnouncesTransport();
   ReadsTokenFiles();
-  std::cout << "PASS: TP serve options are checked before pairing\n";
+  std::cout << "PASS: TP addresses, tokens and transports are checked\n";
   return 0;
 }

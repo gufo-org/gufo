@@ -136,6 +136,8 @@ struct GenerationStream::Host {
         dialect->syntax->tagged->raw_value_open ==
             dialect->syntax->tagged->typed_value_open)
       flags |= GUFO_GENERATION_UNTYPED_VALUES;
+    if (setup.markup.unenforced_values)
+      flags |= GUFO_GENERATION_UNENFORCED_VALUES;
     if (setup.track_spans)
       flags |= GUFO_GENERATION_TRACK_SPANS;
     if (setup.buffered)

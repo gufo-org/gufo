@@ -28,7 +28,7 @@ __launch_bounds__(256) __global__
                                const std::int32_t* __restrict__ rows_in,
                                const std::int32_t* __restrict__ rows_out,
                                __half* __restrict__ out, std::size_t m,
-                               std::size_t k) {
+                               std::size_t k, std::size_t x_stride) {
   constexpr int BN = 128;
   constexpr int BK = 2;  // K32 blocks per stage
   constexpr int kTokTiles = BN / 16;
@@ -87,8 +87,9 @@ __launch_bounds__(256) __global__
     const int c_row = t_local + t;
     const std::int32_t src =
         c_row < bucket_rows ? rows_in[bucket_begin + c_row] : -1;
-    a_src[i] = src >= 0 ? x + (static_cast<std::size_t>(src) * k) + (sub * 8)
-                        : nullptr;
+    a_src[i] = src >= 0
+                   ? x + (static_cast<std::size_t>(src) * x_stride) + (sub * 8)
+                   : nullptr;
     a_slot[i] = (sub * kActStride) + t;
   }
 
@@ -227,9 +228,13 @@ __launch_bounds__(256) __global__
     const int t = t_local + flat / kRows;
     const int r = r_block + flat % kRows;
     if (t < bucket_rows && r < m_i) {
-      const std::int32_t dst = rows_out[bucket_begin + t];
+      const std::int32_t dst =
+          rows_out != nullptr ? rows_out[bucket_begin + t] : 0;
       if (dst >= 0) {
-        const auto offset = static_cast<std::size_t>(dst) * m + r;
+        const auto offset = rows_out != nullptr
+                                ? static_cast<std::size_t>(dst) * m + r
+                                : RoutedPanelAt(bucket_begin, bucket_rows,
+                                                t_local, t - t_local, r, m);
         const int src = (flat / kRows) * kPairStride + flat % kRows;
         if (m % 2 == 0 && r + 1 < m_i) {
           *reinterpret_cast<__half2*>(out + offset) =

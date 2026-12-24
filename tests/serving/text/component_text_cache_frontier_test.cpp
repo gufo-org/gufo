@@ -303,6 +303,67 @@ TEST_CASE("IdleFrontierCaptureReturnsBeforeCopyAndAdmissionWaits") {
   assert(replay->cached_tokens() == frontier.size());
   replay->Invalidate();
 }
+// The tick right after a request finds its frontier capture still running. It
+// waits for the capture and then returns the session's tail: requests that
+// follow each other closely may leave no later tick to do it (#2351).
+TEST_CASE("IdleTrimWaitsForTheFrontierCapture") {
+  constexpr std::size_t kPage = mem::kPageBytes;
+  struct TailRunner final : Runner {
+    std::shared_ptr<mem::StateAccount> account =
+        std::make_shared<mem::StateAccount>();
+    std::unique_ptr<ComponentCacheResources> CreateComponentCacheResources(
+        cache::ResourceLedger& ledger, std::size_t ram) const override {
+      auto resources = Runner::CreateComponentCacheResources(ledger, ram);
+      resources->lent_backing_bytes = [] { return std::size_t{1}; };
+      return resources;
+    }
+    std::unique_ptr<TextRunnerState> BindComponentState(
+        cache::Adapter& adapter, cache::Slot& slot) const override {
+      auto state = Runner::BindComponentState(adapter, slot);
+      dynamic_cast<State&>(*state).account = account;
+      return state;
+    }
+  };
+  auto runner = std::make_shared<TailRunner>();
+  auto& account = *runner->account;
+  // One page per row.
+  account.AddRegion({.row_bytes = kPage, .rows = 1 << 14}, 1,
+                    [&account](std::size_t rows) {
+                      if (account.mapped_bytes() > rows * kPage)
+                        account.OnUnmap(account.mapped_bytes() - rows * kPage);
+                    });
+  {
+    ComponentTextCache cache(runner, 1, 1 << 22, {});
+    const std::vector<TextRunnerToken> prompt{1, 2, 3};
+    const std::vector<TextRunnerToken> frontier{1, 2, 3, 4};
+    auto lease = cache.Acquire(prompt, {}, {}, true, 0, true);
+    (void)runner->Prefill(dynamic_cast<TextRunnerState&>(lease->state()),
+                          prompt, 0, prompt.size());
+    runner->Advance(dynamic_cast<TextRunnerState&>(lease->state()), 4);
+    assert(account.OnMap(10000 * kPage));
+    std::binary_semaphore entered(0), finish(0);
+    std::atomic<unsigned> binds{};
+    runner->on_bind = [&] {
+      if (binds.fetch_add(1) == 0) {
+        entered.release();
+        finish.acquire();
+      }
+    };
+    (void)lease->Commit({}, {}, frontier);
+    entered.acquire();
+    auto idle = std::async(std::launch::async, [&] {
+      return cache.RelieveHostPressure({.available = std::uint64_t{64} << 30});
+    });
+    const auto waiting = idle.wait_for(std::chrono::milliseconds(20));
+    const auto mapped = account.mapped_bytes();
+    finish.release();
+    assert(waiting == std::future_status::timeout);
+    assert(mapped == 10000 * kPage);
+    assert(idle.get() == 0);
+    assert(account.mapped_bytes() == (frontier.size() + 8192) * kPage);
+    account.OnUnmap(account.mapped_bytes());
+  }
+}
 TEST_CASE("IdleFrontierSetupRefusalKeepsTheCompletedLiveExecution") {
   auto runner = std::make_shared<Runner>();
   ComponentTextCache cache(runner, 1, 1 << 22, {});
@@ -597,6 +658,47 @@ TEST_CASE("InterruptedPrefillRetainsOnlyItsEntryFrontier") {
     Expect(resumed.cached_prompt_tokens() == (scenario == 0 ? 4 : 0),
            "invalid interrupted state must never become a cache hit");
     resumed.Invalidate();
+  }
+}
+// A decode pass cancelled part way leaves a state no one can continue. The
+// prompt's checkpoint was captured before that pass and must outlive it. When
+// the prompt ends on the alignment, the complete prompt is its only
+// checkpoint, still unpublished when the pass starts (#2395).
+TEST_CASE("CancelledDecodePassKeepsThePromptCheckpoint") {
+  class CancelledDecode final : public Runner {
+  public:
+    void Advance(TextRunnerState& state, TextRunnerToken token) const override {
+      Runner::Advance(state, token);
+      if (std::exchange(armed, false))
+        throw std::runtime_error("generation cancelled");
+    }
+    mutable bool armed{};
+  };
+  for (const std::size_t length : {8U, 9U, 10U, 11U}) {
+    CAPTURE(length);
+    auto runner = std::make_shared<CancelledDecode>();
+    runner->alignment = 4;
+    TextRunnerPool pool(runner, 1);
+    std::vector<TextRunnerToken> prompt(length);
+    std::iota(prompt.begin(), prompt.end(), 10);
+    auto request = pool.Acquire(prompt);
+    Finish(request);
+    (void)request.SelectNext();
+    runner->armed = true;
+    CHECK_THROWS_WITH_AS(request.Advance(), "generation cancelled",
+                         std::runtime_error);
+    CHECK(request.Cancel().snapshot_bytes > 0);
+
+    prompt.insert(prompt.end(), {500, 501, 502});
+    auto resumed = pool.Acquire(prompt);
+    CHECK(resumed.cached_prompt_tokens() == 8);
+    Finish(resumed);
+    const auto token = Generate(resumed);
+    resumed.Invalidate();
+    auto cold = pool.Acquire(prompt, sampling::SamplingConfig{}, {}, {}, false);
+    Finish(cold);
+    CHECK(Generate(cold) == token);
+    cold.Invalidate();
   }
 }
 // A runner whose later pass is cancelled returns the passes before it, as

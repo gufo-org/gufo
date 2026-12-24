@@ -7,8 +7,10 @@ and `src/families/`). Read them before adding or changing a crate.
 
 - Use Rust for components with bytes in and values out (parsers, decoders,
   encoders, compilers of user input), for state behind an opaque handle, and
-  for the network edge: transport and protocol decoding and encoding. `tokio`
-  and `hyper` are accepted for the HTTP server.
+  for the network edge: transport and protocol decoding and encoding. `tokio`,
+  `hyper` and `axum` are accepted for the HTTP server. `axum` only routes:
+  connections, body reading, limits and timeouts stay in `gufo-http-server`,
+  and no `axum` rejection text reaches a client.
 - Exception to "the engine stays C++" below: a CPU-only hot path that
   shares no GPU or cache state may move to Rust, with its per-request state
   (including grammar callbacks into C++) staying C++, when
@@ -20,16 +22,24 @@ and `src/families/`). Read them before adding or changing a crate.
   regression is acceptable when the end-to-end runs stay within that
   threshold; name its cause and open a follow-up issue.
 - Serving services and the launch of their `gufo serve` subcommand may move to
-  Rust, one modality at a time, as `src/serving/embed` did: request flow, result
-  checks, metrics, startup order and messages. The model runner and a request's
-  inputs and results stay C++ and are reached through callbacks. A launch uses
-  `gufo-serve-host` (`src/serving/launch/serve_host`) for provider options,
-  server preparation, errors and the load log; extend that crate rather than
-  adding a second route to `ServeLaunchContext`. Record the behavior of the
-  replaced service and launch on `main` before porting, and compare against it.
+  Rust, one modality at a time, as `src/serving/embed` and
+  `src/serving/decision` did: request flow, result checks, metrics, startup
+  order and messages. The model runner and a request's inputs and results stay
+  C++ and are reached through callbacks. A launch uses `gufo-serve-host`
+  (`src/serving/launch/serve_host`) for provider options, server preparation,
+  opening the model runner, errors and the load log; extend that crate rather
+  than adding a second route to `ServeLaunchContext`. Record the behavior of
+  the replaced service and launch on `main` before porting, and compare
+  against it.
+- HTTP handlers move from `src/serving/api` to Rust, one route group at a
+  time, behind one Rust router (`src/serving/api/router`); a route not moved
+  yet runs its C++ handler. Record its replies on `main` first
+  (`http_replies_test`) and keep status codes, headers and their order, bodies,
+  event framing, logs, traces and metrics. A handler never blocks an async
+  worker: C++ that waits, computes or uses the GPU runs on a blocking thread or
+  reports through a callback.
 - The engine stays C++: HIP and kernels, model runtimes, the cache (including
-  durability), the scheduler and the extension API types. HTTP handlers keep
-  running in C++ behind the Rust transport. When an extension API type such as
+  durability), the scheduler and the extension API types. When an extension API type such as
   `ChatRequest` is the output, Rust builds the C++ value through callbacks and
   the C++ interface stays as it is.
 - Refactor tangled engine code that shares GPU or cache state in C++, such as
@@ -108,7 +118,7 @@ and `src/families/`). Read them before adding or changing a crate.
   input. Avoid unsafe-heavy dependencies on untrusted input.
 - Use released crate versions. Pin a Git revision or an unreleased upstream
   pull request only when there is no alternative.
-- For a large dependency tree, such as `tokio` or `hyper`, also measure the
+- For a large dependency tree, such as `tokio`, `hyper` or `axum`, also measure the
   cold Nix build time it adds.
 
 ## Ports and verification

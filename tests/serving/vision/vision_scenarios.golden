@@ -1,0 +1,682 @@
+=== image service ===
+plain: id='one' aliases= serves=001000 steps=0 lost=0
+aliases: id='one' aliases=[two][] serves=101100 steps=20 lost=0
+adapters: id='one' aliases= serves=001000 steps=0 lost=0 info=peft,12,4,16
+  | [INFO] [image] event=lora_registered name=style file=x.safetensors format=peft targets=12 rank=4-16
+  | [INFO] [image] event=lora_registered name=other file=x.safetensors format=peft targets=12 rank=4-16
+  | [INFO] [image] event=lora_registered name=solo file=y z.safetensors format=peft targets=12 rank=4-16
+no id: invalid_argument: image model ID must not be empty
+no runner: invalid_argument: image service requires a runner
+no id and no runner: invalid_argument: image model ID must not be empty
+an adapter the runner refuses: invalid_argument: cannot read bad.bin
+  | [INFO] [image] event=lora_registered name=style file=x.safetensors format=peft targets=12 rank=4-16
+a repeated adapter: invalid_argument: duplicate --lora name 'style'
+capabilities: 11000
+capabilities: 11111
+capabilities: 00000
+adapter options: ok
+no adapters: ok
+empty name: invalid_argument: LoRA name '' must be 1-64 of [A-Za-z0-9._-]
+64 bytes: ok
+65 bytes: invalid_argument: LoRA name 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' must be 1-64 of [A-Za-z0-9._-]
+allowed characters: ok
+a space: invalid_argument: LoRA name 'a b' must be 1-64 of [A-Za-z0-9._-]
+a non-ASCII name: invalid_argument: LoRA name 'é' must be 1-64 of [A-Za-z0-9._-]
+a NUL: invalid_argument: LoRA name 'a
+a duplicate: invalid_argument: duplicate --lora name 'a'
+unknown default: invalid_argument: --lora-default names unknown adapter 'b'
+a duplicate default: invalid_argument: duplicate LoRA a
+a default scale: ok
+a default scale: ok
+a default scale: invalid_argument: LoRA scale must be finite and at most 10 in magnitude
+a default scale: invalid_argument: LoRA scale must be finite and at most 10 in magnitude
+a default scale: invalid_argument: LoRA scale must be finite and at most 10 in magnitude
+17 defaults: invalid_argument: image requests apply at most 16 LoRAs
+16 defaults: ok
+=== image files ===
+png: 6x5 e207dc7fa98501df
+empty: invalid_argument: invalid or oversized input image
+7 bytes: invalid_argument: invalid or oversized input image
+8 bytes: invalid_argument: image must be PNG, JPEG or WebP
+truncated: invalid_argument: invalid PNG image
+past the limit: invalid_argument: invalid or oversized input image
+=== image routes ===
+generation: 200 OK {Content-Type: application/json} {"created":,"data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAYAAABbNsX4AAAAAXNSR0IArs4c6QAAADdJREFUeF5tyEEJACAMAEBQ1C6WsYxdFBuIRtAKYoWNNRj7r8DueT7kUts8Dzj2dT9KGtuRwUwFP4kvMntswycAAAAASUVORK5CYII="}]}
+  runner prompt='a cat' negative='' size=64x64 steps=12 seed=5 background=0 strength=1 guidance=none lora=style:0.8 lora=solo:0
+  | [INFO] [image] request=r1 event=generated mode=generate seed=5 size=64x64 references=0 steps=8 loras=style:0.8 lora_ms=0.1 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+two: 200 OK {Content-Type: application/json} {"created":,"data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAYAAABbNsX4AAAAAXNSR0IArs4c6QAAAEpJREFUeF4BPwDA/wKNnq///P3+/3+VrP/z+tH/fJm1/wJqDgoAi6zNAAkFAQAFAS0AAfz4AAL8UA8A9/PvAHMLBwCUtdYABgL/ADs3HLffFKToAAAAAElFTkSuQmCC"},{"b64_json":"iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAYAAABbNsX4AAAAAXNSR0IArs4c6QAAAEpJREFUeF4BPwDA/wKNnq//+/3+/36VrP/z+tD/fJm2/wJrDQkAjKzOAAkFAQAFAS4AAPz3AAL7URAA9/TvAHQLBgCVttcABwL/ADsLHLushi3YAAAAAElFTkSuQmCC"}]}
+  runner prompt='a cat' negative='' size=1024x1024 steps=12 seed=5 background=1 strength=1 guidance=none lora=style:0.8 lora=solo:0
+  runner prompt='a cat' negative='' size=1024x1024 steps=12 seed=6 background=1 strength=1 guidance=none lora=style:0.8 lora=solo:0
+  | [INFO] [image] request=r1 event=generated mode=generate seed=5 size=1024x1024 references=0 steps=8 loras=style:0.8 lora_ms=0.1 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+  | [INFO] [image] request=r1 event=generated mode=generate seed=6 size=1024x1024 references=0 steps=8 loras=style:0.8 lora_ms=0.1 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+unknown model: 404 Not Found {Content-Type: application/json} {"error":{"message":"requested image model is not loaded","type":"invalid_request_error","code":"model_not_found","param":null}}
+refused: 400 Bad Request {Content-Type: application/json} {"error":{"message":"the runner refuses this","type":"invalid_request_error","code":"invalid_request","param":null}}
+too large: 400 Bad Request {Content-Type: application/json} {"error":{"message":"image size must be multiples of 32, at most 4096 per side and 4.5 megapixels","type":"invalid_request_error","code":"invalid_request","param":null}}
+not JSON: 400 Bad Request {Content-Type: application/json} {"error":{"message":"JSON parse error: expected object key string","type":"invalid_request_error","code":"invalid_request","param":null}}
+GET: 400 Bad Request {Content-Type: application/json} {"error":{"message":"image endpoints require POST","type":"invalid_request_error","code":"invalid_method","param":null}}
+text: 400 Bad Request {Content-Type: application/json} {"error":{"message":"image generations require application/json","type":"invalid_request_error","code":"invalid_request","param":null}}
+cancelled: 500 Internal Server Error {Content-Type: application/json} {"error":{"message":"image request cancelled","type":"server_error","code":"image_generation_failed","param":null}}
+edit: 200 OK {Content-Type: application/json} {"created":,"data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAYAAABbNsX4AAAAAXNSR0IArs4c6QAAADdJREFUeF5tyEEJACAMAEBwaBbLWMYwig1EI2gFscIGSzAWYAV2zwPIpbZ5Hkrs637SNHZgh5sGOn0vGhXPFpYAAAAASUVORK5CYII="}]}
+  runner prompt='a dog' negative='' size=1440x736 steps=12 seed=3 background=0 strength=1 guidance=none image=64x32:32b772fb46ad2375 lora=style:0.8 lora=solo:0
+  | [INFO] [image] request=r1 event=generated mode=edit seed=3 size=1440x736 references=1 steps=8 loras=style:0.8 lora_ms=0.1 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+edit two images: 200 OK {Content-Type: application/json} {"created":,"data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAYAAABbNsX4AAAAAXNSR0IArs4c6QAAADdJREFUeF5tyEEJACAMAEBwaBbLWMYwig1EI2gFscIGSzAWYAV2zwPIpbZ5Hkrs637SNHZgh5sGOn0vGhXPFpYAAAAASUVORK5CYII="}]}
+  runner prompt='a dog' negative='' size=1440x736 steps=12 seed=3 background=0 strength=1 guidance=none image=64x32:32b772fb46ad2375 image=64x32:32b772fb46ad2375 lora=style:0.8 lora=solo:0
+  | [INFO] [image] request=r1 event=generated mode=edit seed=3 size=1440x736 references=2 steps=8 loras=style:0.8 lora_ms=0.1 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+edit with a mask: 200 OK {Content-Type: application/json} {"created":,"data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAYAAABbNsX4AAAAAXNSR0IArs4c6QAAADdJREFUeF5tyEEJACAMAEBwaBbLWMYwig1EI2gFscIGSzAWYAV2zwPIpbZ5Hkrs637SNHZgh5sGOn0vGhXPFpYAAAAASUVORK5CYII="}]}
+  runner prompt='a dog' negative='' size=64x32 steps=12 seed=3 background=0 strength=1 guidance=none init=64x32:32b772fb46ad2375 mask=64x32:4a7d2976b0b33d68 lora=style:0.8 lora=solo:0
+  | [INFO] [image] request=r1 event=generated mode=edit seed=3 size=64x32 references=0 steps=8 init_image=64x32 strength=1 mask=1 loras=style:0.8 lora_ms=0.1 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+edit without an image: 400 Bad Request {Content-Type: application/json} {"error":{"message":"image edit requires an image","type":"invalid_request_error","code":"invalid_request","param":null}}
+edit with a broken image: 400 Bad Request {Content-Type: application/json} {"error":{"message":"image must be PNG, JPEG or WebP","type":"invalid_request_error","code":"invalid_request","param":null}}
+txt2img: 200 OK {Content-Type: application/json} {"images":["iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAYAAABbNsX4AAAAAXNSR0IArs4c6QAAADdJREFUeF5tyEEJACAMAEBQ1C6WsYxdFBuIRtAKYoWNNRj7r8DueT7kUts8Dzj2dT9KGtuRwUwFP4kvMntswycAAAAASUVORK5CYII="],"parameters":{"prompt":"a cat","seed":5,"width":64,"height":64},"info":"{\"prompt\":\"a cat\",\"negative_prompt\":\"\",\"seed\":5,\"cfg_scale\":null,\"width\":64,\"height\":64,\"steps\":12,\"sampler_name\":\"Euler\",\"version\":\"gufo\",\"infotexts\":[\"a cat\\nSteps: 12, Sampler: Euler, Seed: 5, Size: 64x64, Model: one, Version: gufo\"],\"all_prompts\":[\"a cat\"],\"all_negative_prompts\":[\"\"],\"all_seeds\":[5],\"generation_info\":[{\"seed\":5,\"steps_run\":8,\"loras\":[{\"name\":\"style\",\"multiplier\":0.8},{\"name\":\"solo\",\"multiplier\":0}],\"total_ms\":100000}]}"}
+  runner prompt='a cat' negative='' size=64x64 steps=12 seed=5 background=0 strength=1 guidance=none lora=style:0.8 lora=solo:0
+  | [INFO] [image] request=r1 event=generated mode=txt2img seed=5 size=64x64 references=0 steps=8 loras=style:0.8 lora_ms=0.1 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+txt2img with everything: 200 OK {Content-Type: application/json} {"images":["iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAYAAABbNsX4AAAAAXNSR0IArs4c6QAAADdJREFUeF5tyEEJACAMAEBQ1C6WsYxdFBuIRtAKYoWNNRj7r8DueT7kUts8Dzj2dT9KGtuRwUwFP4kvMntswycAAAAASUVORK5CYII=","iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAYAAABbNsX4AAAAAXNSR0IArs4c6QAAADdJREFUeF5tyEEJACAMAEBQGHaxjGXMIhpBsYFYQSuMLcL2X4Hd8yLkUts8DwX6up80jR3Y4aYBQgsvPtc2LU0AAAAASUVORK5CYII="],"parameters":{"prompt":"a cat","negative_prompt":"dog","seed":5,"width":64,"height":64,"batch_size":2,"steps":4,"cfg_scale":4.5,"lora":[{"path":"style/x.safetensors","multiplier":0.5}]},"info":"{\"prompt\":\"a cat\",\"negative_prompt\":\"dog\",\"seed\":5,\"cfg_scale\":4.5,\"width\":64,\"height\":64,\"steps\":4,\"sampler_name\":\"Euler\",\"version\":\"gufo\",\"infotexts\":[\"a cat\\nNegative prompt: dog\\nSteps: 4, Sampler: Euler, CFG scale: 4.5, Seed: 5, Size: 64x64, Model: one, Version: gufo\",\"a cat\\nNegative prompt: dog\\nSteps: 4, Sampler: Euler, CFG scale: 4.5, Seed: 6, Size: 64x64, Model: one, Version: gufo\"],\"all_prompts\":[\"a cat\",\"a cat\"],\"all_negative_prompts\":[\"dog\",\"dog\"],\"all_seeds\":[5,6],\"generation_info\":[{\"seed\":5,\"steps_run\":8,\"loras\":[{\"name\":\"style\",\"multiplier\":0.5}],\"total_ms\":100000},{\"seed\":6,\"steps_run\":8,\"loras\":[{\"name\":\"style\",\"multiplier\":0.5}],\"total_ms\":100000}]}"}
+  runner prompt='a cat' negative='dog' size=64x64 steps=4 seed=5 background=0 strength=1 guidance=4.5 lora=style:0.5
+  runner prompt='a cat' negative='dog' size=64x64 steps=4 seed=6 background=0 strength=1 guidance=4.5 lora=style:0.5
+  | [INFO] [image] request=r1 event=generated mode=txt2img seed=5 size=64x64 references=0 steps=8 guidance_scale=4.5 loras=style:0.5 lora_ms=0.1 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+  | [INFO] [image] request=r1 event=generated mode=txt2img seed=6 size=64x64 references=0 steps=8 guidance_scale=4.5 loras=style:0.5 lora_ms=0.1 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+img2img: 200 OK {Content-Type: application/json} {"images":["iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAYAAABbNsX4AAAAAXNSR0IArs4c6QAAADdJREFUeF5tyEEJACAMAEBQ1C6WsYxdFBuIRtAKYoWNNRj7r8DueT7kUts8Dzj2dT9KGtuRwUwFP4kvMntswycAAAAASUVORK5CYII="],"parameters":{"prompt":"a cat","seed":5,"width":64,"height":32,"denoising_strength":0.6,"init_images":["iVBORw0KGgoAAAANSUhEUgAAAEAAAAAgCAYAAACinX6EAAAAAXNSR0IArs4c6QAAAVVJREFUeF7t0NN5A1AAQOG0qa0VukyX6TJ1Y9u20dhsbDU2+t057v0fzgAHi3l8en5hqr25AfaNpfUVhofvHF2gOD765BqC5cnJF98YrsxOcQJzpDY/x4sssfrygii2xZurK5LUnmxtrikyZ6qzvaUqXJku5o6u/Mn+7T0w1J5cH/vK0vjyw4N3ts5fHB19cPXB0uT4i2cMVaan3wJTpDo/wwst0frigiC2xhurS5LEnmitr8kyR6q9vaHKXenu7o6mdGd7e/cMlee3v//K1Hjzg4M3ttZfGB1+cPSB0vj4k2cIlacn33xTuDo7wwnN0drinCCyxhrLS6LElmiur8hSR7K9uaHInenO7pamcGd6mHu6ah8DOTQABGZoAAjM0AAQmKEBIDBDA0BghgaAwAwNAIEZGgACMzQABGZoAAjM0AAQmKEBIDBDA0BghgaAwAwNAIHZP7K4qYi3BKiGAAAAAElFTkSuQmCC"]},"info":"{\"prompt\":\"a cat\",\"negative_prompt\":\"\",\"seed\":5,\"cfg_scale\":null,\"width\":64,\"height\":32,\"steps\":12,\"sampler_name\":\"Euler\",\"version\":\"gufo\",\"denoising_strength\":0.6,\"infotexts\":[\"a cat\\nSteps: 12, Sampler: Euler, Seed: 5, Size: 64x32, Model: one, Denoising strength: 0.6, Version: gufo\"],\"all_prompts\":[\"a cat\"],\"all_negative_prompts\":[\"\"],\"all_seeds\":[5],\"generation_info\":[{\"seed\":5,\"steps_run\":8,\"loras\":[{\"name\":\"style\",\"multiplier\":0.8},{\"name\":\"solo\",\"multiplier\":0}],\"total_ms\":100000}]}"}
+  runner prompt='a cat' negative='' size=64x32 steps=12 seed=5 background=0 strength=0.6 guidance=none init=64x32:32b772fb46ad2375 lora=style:0.8 lora=solo:0
+  | [INFO] [image] request=r1 event=generated mode=img2img seed=5 size=64x32 references=0 steps=8 init_image=64x32 strength=0.6 loras=style:0.8 lora_ms=0.1 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+img2img with a mask: 200 OK {Content-Type: application/json} {"images":["iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAYAAABbNsX4AAAAAXNSR0IArs4c6QAAADdJREFUeF5tyEEJACAMAEBQ1C6WsYxdFBuIRtAKYoWNNRj7r8DueT7kUts8Dzj2dT9KGtuRwUwFP4kvMntswycAAAAASUVORK5CYII="],"parameters":{"prompt":"a cat","seed":5,"width":64,"height":32,"denoising_strength":0.6,"init_images":["iVBORw0KGgoAAAANSUhEUgAAAEAAAAAgCAYAAACinX6EAAAAAXNSR0IArs4c6QAAAVVJREFUeF7t0NN5A1AAQOG0qa0VukyX6TJ1Y9u20dhsbDU2+t057v0fzgAHi3l8en5hqr25AfaNpfUVhofvHF2gOD765BqC5cnJF98YrsxOcQJzpDY/x4sssfrygii2xZurK5LUnmxtrikyZ6qzvaUqXJku5o6u/Mn+7T0w1J5cH/vK0vjyw4N3ts5fHB19cPXB0uT4i2cMVaan3wJTpDo/wwst0frigiC2xhurS5LEnmitr8kyR6q9vaHKXenu7o6mdGd7e/cMlee3v//K1Hjzg4M3ttZfGB1+cPSB0vj4k2cIlacn33xTuDo7wwnN0drinCCyxhrLS6LElmiur8hSR7K9uaHInenO7pamcGd6mHu6ah8DOTQABGZoAAjM0AAQmKEBIDBDA0BghgaAwAwNAIEZGgACMzQABGZoAAjM0AAQmKEBIDBDA0BghgaAwAwNAIHZP7K4qYi3BKiGAAAAAElFTkSuQmCC"],"mask":"iVBORw0KGgoAAAANSUhEUgAAAEAAAAAgCAYAAACinX6EAAAAAXNSR0IArs4c6QAAAVVJREFUeF7t0NN5A1AAQOE0qVJrji7TZTpIjdi2bTe2GpuN1e/Oce//cAY4OPz9w+M71xAsT44/+MZwZYb/Epgjtfnpt8gSqy/PiGJbvLm6IEntydbmkiJzpjrba6rClelibuhKT7a/d8dQe/MD3DNL4y+M9l/ZusDv+PCNqw+WJkcfPGOoMsV/CkyR6vzkW2iJ1hdnBLE13lidkyT2RGt9SZY5Uu3tFVXuSnd3NzSlO9vbu2WovLkB9pmp8RWG+y9sbaA4Pnjj6H9Kf0fvPEOoPD3+5JvC1dnJl9AcrS1OCSJrrLE8J0psieb6gix1JNubK4rcme7srmkKd6aHuaWrPLk+9omp9uWHuBeW1l8cHbxydFgM5NAAEJihASAwQwNAYIYGgMAMDQCBGRoAAjM0AARmaAAIzNAAEJihASAwQwNAYIYGgMAMDQCBGRoAAjM0AARm/zf3qZoV51aKAAAAAElFTkSuQmCC","inpainting_mask_invert":0},"info":"{\"prompt\":\"a cat\",\"negative_prompt\":\"\",\"seed\":5,\"cfg_scale\":null,\"width\":64,\"height\":32,\"steps\":12,\"sampler_name\":\"Euler\",\"version\":\"gufo\",\"denoising_strength\":0.6,\"infotexts\":[\"a cat\\nSteps: 12, Sampler: Euler, Seed: 5, Size: 64x32, Model: one, Denoising strength: 0.6, Version: gufo\"],\"all_prompts\":[\"a cat\"],\"all_negative_prompts\":[\"\"],\"all_seeds\":[5],\"generation_info\":[{\"seed\":5,\"steps_run\":8,\"loras\":[{\"name\":\"style\",\"multiplier\":0.8},{\"name\":\"solo\",\"multiplier\":0}],\"total_ms\":100000}]}"}
+  runner prompt='a cat' negative='' size=64x32 steps=12 seed=5 background=0 strength=0.6 guidance=none init=64x32:32b772fb46ad2375 mask=64x32:fa42b83c698c0acd lora=style:0.8 lora=solo:0
+  | [INFO] [image] request=r1 event=generated mode=img2img seed=5 size=64x32 references=0 steps=8 init_image=64x32 strength=0.6 mask=1 loras=style:0.8 lora_ms=0.1 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+img2img with a mask: 200 OK {Content-Type: application/json} {"images":["iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAYAAABbNsX4AAAAAXNSR0IArs4c6QAAADdJREFUeF5tyEEJACAMAEBQ1C6WsYxdFBuIRtAKYoWNNRj7r8DueT7kUts8Dzj2dT9KGtuRwUwFP4kvMntswycAAAAASUVORK5CYII="],"parameters":{"prompt":"a cat","seed":5,"width":64,"height":32,"denoising_strength":0.6,"init_images":["iVBORw0KGgoAAAANSUhEUgAAAEAAAAAgCAYAAACinX6EAAAAAXNSR0IArs4c6QAAAVVJREFUeF7t0NN5A1AAQOG0qa0VukyX6TJ1Y9u20dhsbDU2+t057v0fzgAHi3l8en5hqr25AfaNpfUVhofvHF2gOD765BqC5cnJF98YrsxOcQJzpDY/x4sssfrygii2xZurK5LUnmxtrikyZ6qzvaUqXJku5o6u/Mn+7T0w1J5cH/vK0vjyw4N3ts5fHB19cPXB0uT4i2cMVaan3wJTpDo/wwst0frigiC2xhurS5LEnmitr8kyR6q9vaHKXenu7o6mdGd7e/cMlee3v//K1Hjzg4M3ttZfGB1+cPSB0vj4k2cIlacn33xTuDo7wwnN0drinCCyxhrLS6LElmiur8hSR7K9uaHInenO7pamcGd6mHu6ah8DOTQABGZoAAjM0AAQmKEBIDBDA0BghgaAwAwNAIEZGgACMzQABGZoAAjM0AAQmKEBIDBDA0BghgaAwAwNAIHZP7K4qYi3BKiGAAAAAElFTkSuQmCC"],"mask":"iVBORw0KGgoAAAANSUhEUgAAAEAAAAAgCAYAAACinX6EAAAAAXNSR0IArs4c6QAAAVVJREFUeF7t0NN5A1AAQOE0qVJrji7TZTpIjdi2bTe2GpuN1e/Oce//cAY4OPz9w+M71xAsT44/+MZwZYb/Epgjtfnpt8gSqy/PiGJbvLm6IEntydbmkiJzpjrba6rClelibuhKT7a/d8dQe/MD3DNL4y+M9l/ZusDv+PCNqw+WJkcfPGOoMsV/CkyR6vzkW2iJ1hdnBLE13lidkyT2RGt9SZY5Uu3tFVXuSnd3NzSlO9vbu2WovLkB9pmp8RWG+y9sbaA4Pnjj6H9Kf0fvPEOoPD3+5JvC1dnJl9AcrS1OCSJrrLE8J0psieb6gix1JNubK4rcme7srmkKd6aHuaWrPLk+9omp9uWHuBeW1l8cHbxydFgM5NAAEJihASAwQwNAYIYGgMAMDQCBGRoAAjM0AARmaAAIzNAAEJihASAwQwNAYIYGgMAMDQCBGRoAAjM0AARm/zf3qZoV51aKAAAAAElFTkSuQmCC","inpainting_mask_invert":1},"info":"{\"prompt\":\"a cat\",\"negative_prompt\":\"\",\"seed\":5,\"cfg_scale\":null,\"width\":64,\"height\":32,\"steps\":12,\"sampler_name\":\"Euler\",\"version\":\"gufo\",\"denoising_strength\":0.6,\"infotexts\":[\"a cat\\nSteps: 12, Sampler: Euler, Seed: 5, Size: 64x32, Model: one, Denoising strength: 0.6, Version: gufo\"],\"all_prompts\":[\"a cat\"],\"all_negative_prompts\":[\"\"],\"all_seeds\":[5],\"generation_info\":[{\"seed\":5,\"steps_run\":8,\"loras\":[{\"name\":\"style\",\"multiplier\":0.8},{\"name\":\"solo\",\"multiplier\":0}],\"total_ms\":100000}]}"}
+  runner prompt='a cat' negative='' size=64x32 steps=12 seed=5 background=0 strength=0.6 guidance=none init=64x32:32b772fb46ad2375 mask=64x32:19e186da5c232f9f lora=style:0.8 lora=solo:0
+  | [INFO] [image] request=r1 event=generated mode=img2img seed=5 size=64x32 references=0 steps=8 init_image=64x32 strength=0.6 mask=1 loras=style:0.8 lora_ms=0.1 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+img2img with a data URL: 200 OK {Content-Type: application/json} {"images":["iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAYAAABbNsX4AAAAAXNSR0IArs4c6QAAADdJREFUeF5tyEEJACAMAEBQ1C6WsYxdFBuIRtAKYoWNNRj7r8DueT7kUts8Dzj2dT9KGtuRwUwFP4kvMntswycAAAAASUVORK5CYII="],"parameters":{"prompt":"a cat","seed":5,"init_images":["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAAAgCAYAAACinX6EAAAAAXNSR0IArs4c6QAAAVVJREFUeF7t0NN5A1AAQOG0qa0VukyX6TJ1Y9u20dhsbDU2+t057v0fzgAHi3l8en5hqr25AfaNpfUVhofvHF2gOD765BqC5cnJF98YrsxOcQJzpDY/x4sssfrygii2xZurK5LUnmxtrikyZ6qzvaUqXJku5o6u/Mn+7T0w1J5cH/vK0vjyw4N3ts5fHB19cPXB0uT4i2cMVaan3wJTpDo/wwst0frigiC2xhurS5LEnmitr8kyR6q9vaHKXenu7o6mdGd7e/cMlee3v//K1Hjzg4M3ttZfGB1+cPSB0vj4k2cIlacn33xTuDo7wwnN0drinCCyxhrLS6LElmiur8hSR7K9uaHInenO7pamcGd6mHu6ah8DOTQABGZoAAjM0AAQmKEBIDBDA0BghgaAwAwNAIEZGgACMzQABGZoAAjM0AAQmKEBIDBDA0BghgaAwAwNAIHZP7K4qYi3BKiGAAAAAElFTkSuQmCC"]},"info":"{\"prompt\":\"a cat\",\"negative_prompt\":\"\",\"seed\":5,\"cfg_scale\":null,\"width\":64,\"height\":32,\"steps\":12,\"sampler_name\":\"Euler\",\"version\":\"gufo\",\"denoising_strength\":0.75,\"infotexts\":[\"a cat\\nSteps: 12, Sampler: Euler, Seed: 5, Size: 64x32, Model: one, Denoising strength: 0.75, Version: gufo\"],\"all_prompts\":[\"a cat\"],\"all_negative_prompts\":[\"\"],\"all_seeds\":[5],\"generation_info\":[{\"seed\":5,\"steps_run\":8,\"loras\":[{\"name\":\"style\",\"multiplier\":0.8},{\"name\":\"solo\",\"multiplier\":0}],\"total_ms\":100000}]}"}
+  runner prompt='a cat' negative='' size=64x32 steps=12 seed=5 background=0 strength=0.75 guidance=none init=64x32:32b772fb46ad2375 lora=style:0.8 lora=solo:0
+  | [INFO] [image] request=r1 event=generated mode=img2img seed=5 size=64x32 references=0 steps=8 init_image=64x32 strength=0.75 loras=style:0.8 lora_ms=0.1 prompt_ms=1.5 denoise_ms=1.23457e+06 vae_ms=1.2345e-05 total_ms=100000 resident_weight_mib=3
+img2img with text: 400 Bad Request {Content-Type: application/json} {"error":"init_images entries must be base64 images or data URLs"}
+loras: 200 OK {Content-Type: application/json} [{"name":"style","alias":"style","path":"style/x.safetensors","display_path":"a/x.safetensors","metadata":{"format":"peft","targets":12,"rank":"4-16"},"default_scale":0.8,"active_scale":0.8},{"name":"other","alias":"other","path":"other/x.safetensors","display_path":"b/x.safetensors","metadata":{"format":"peft","targets":12,"rank":"4-16"},"default_scale":null,"active_scale":null},{"name":"solo","alias":"solo","path":"y z.safetensors","display_path":"y z.safetensors","metadata":{"format":"peft","targets":12,"rank":"4-16"},"default_scale":0,"active_scale":null}]
+options: 200 OK {Content-Type: application/json} {"samples_format":"png","sd_model_checkpoint":"one"}
+progress: 200 OK {Content-Type: application/json} {"progress":0,"eta_relative":0,"state":{"skipped":false,"interrupted":false,"job":"","job_count":0,"job_no":0,"job_timestamp":"0","sampling_step":0,"sampling_steps":0},"current_image":null,"textinfo":null}
+sd-models: 200 OK {Content-Type: application/json} [{"title":"one","model_name":"one","filename":"one","hash":null,"sha256":null,"config":null}]
+nope: 404 Not Found {Content-Type: application/json} {"error":"no sdapi route for /sdapi/v1/nope"}
+options: 200 OK {Content-Type: application/json} null
+other options: 400 Bad Request {Content-Type: application/json} {"error":"sd_model_checkpoint must name the loaded model one"}
+does not fit: 503 Service Unavailable {Content-Type: application/json} {"error":{"message":"does not fit now","type":"server_error","code":"insufficient_gpu_memory","param":null}}
+  runner prompt='a' negative='' size=1024x1024 steps=12 seed=5 background=0 strength=1 guidance=none lora=style:0.8 lora=solo:0
+does not fit: 503 Service Unavailable {Content-Type: application/json} {"error":"does not fit now"}
+  runner prompt='a' negative='' size=1024x1024 steps=12 seed=5 background=0 strength=1 guidance=none lora=style:0.8 lora=solo:0
+a failure: 500 Internal Server Error {Content-Type: application/json} {"error":{"message":"runner threw","type":"server_error","code":"image_generation_failed","param":null}}
+  runner prompt='a' negative='' size=1024x1024 steps=12 seed=5 background=0 strength=1 guidance=none lora=style:0.8 lora=solo:0
+a failure: 500 Internal Server Error {Content-Type: application/json} {"error":"runner threw"}
+  runner prompt='a' negative='' size=1024x1024 steps=12 seed=5 background=0 strength=1 guidance=none lora=style:0.8 lora=solo:0
+a late refusal: 400 Bad Request {Content-Type: application/json} {"error":{"message":"runner refused","type":"invalid_request_error","code":"invalid_request","param":null}}
+  runner prompt='a' negative='' size=1024x1024 steps=12 seed=5 background=0 strength=1 guidance=none lora=style:0.8 lora=solo:0
+a late refusal: 400 Bad Request {Content-Type: application/json} {"error":"runner refused"}
+  runner prompt='a' negative='' size=1024x1024 steps=12 seed=5 background=0 strength=1 guidance=none lora=style:0.8 lora=solo:0
+=== a device lost while images are made ===
+invalid_argument: HTTP/1.1 400 Bad Request {"error":{"message":"the driver failed: argument","type":"invalid_request_error","code":"invalid_request","param":null}}
+  runs=1
+  after it: HTTP/1.1 400 Bad Request {"error":{"message":"the driver failed: argument","type":"invalid_request_error","code":"invalid_request","param":null}}
+  runs=2
+invalid_argument: HTTP/1.1 400 Bad Request {"error":"the driver failed: argument"}
+  runs=1
+  after it: HTTP/1.1 400 Bad Request {"error":"the driver failed: argument"}
+  runs=2
+ImageResourceError: HTTP/1.1 503 Service Unavailable {"error":{"message":"the driver failed: resource","type":"server_error","code":"insufficient_gpu_memory","param":null}}
+  runs=1
+  after it: HTTP/1.1 503 Service Unavailable {"error":{"message":"the driver failed: resource","type":"server_error","code":"insufficient_gpu_memory","param":null}}
+  runs=2
+ImageResourceError: HTTP/1.1 503 Service Unavailable {"error":"the driver failed: resource"}
+  runs=1
+  after it: HTTP/1.1 503 Service Unavailable {"error":"the driver failed: resource"}
+  runs=2
+runtime_error: HTTP/1.1 500 Internal Server Error {"error":{"message":"the driver failed: runtime","type":"server_error","code":"image_generation_failed","param":null}}
+  runs=1
+  after it: HTTP/1.1 500 Internal Server Error {"error":{"message":"the driver failed: runtime","type":"server_error","code":"image_generation_failed","param":null}}
+  runs=2
+runtime_error: HTTP/1.1 500 Internal Server Error {"error":"the driver failed: runtime"}
+  runs=1
+  after it: HTTP/1.1 500 Internal Server Error {"error":"the driver failed: runtime"}
+  runs=2
+no exception type: HTTP/1.1 500 Internal Server Error {"error":{"message":"unknown server error","type":"internal_error","code":"server_exception"}}
+  runs=1
+  after it: HTTP/1.1 500 Internal Server Error {"error":{"message":"unknown server error","type":"internal_error","code":"server_exception"}}
+  runs=2
+no exception type: HTTP/1.1 500 Internal Server Error {"error":{"message":"unknown server error","type":"internal_error","code":"server_exception"}}
+  runs=1
+  after it: HTTP/1.1 500 Internal Server Error {"error":{"message":"unknown server error","type":"internal_error","code":"server_exception"}}
+  runs=2
+invalid_argument and the device is lost: HTTP/1.1 503 Service Unavailable {"error":{"message":"GPU context lost; restart required","type":"server_error","code":"device_lost","param":null}}
+  runs=1
+  after it: HTTP/1.1 503 Service Unavailable {"error":{"message":"GPU context lost; restart required","type":"server_error","code":"device_lost","param":null}}
+  runs=1
+invalid_argument and the device is lost: HTTP/1.1 503 Service Unavailable {"status":"device_lost","error":"GPU context lost; restart required"}
+  runs=1
+  after it: HTTP/1.1 503 Service Unavailable {"status":"device_lost","error":"GPU context lost; restart required"}
+  runs=1
+ImageResourceError and the device is lost: HTTP/1.1 503 Service Unavailable {"error":{"message":"GPU context lost; restart required","type":"server_error","code":"device_lost","param":null}}
+  runs=1
+  after it: HTTP/1.1 503 Service Unavailable {"error":{"message":"GPU context lost; restart required","type":"server_error","code":"device_lost","param":null}}
+  runs=1
+ImageResourceError and the device is lost: HTTP/1.1 503 Service Unavailable {"status":"device_lost","error":"GPU context lost; restart required"}
+  runs=1
+  after it: HTTP/1.1 503 Service Unavailable {"status":"device_lost","error":"GPU context lost; restart required"}
+  runs=1
+runtime_error and the device is lost: HTTP/1.1 503 Service Unavailable {"error":{"message":"GPU context lost; restart required","type":"server_error","code":"device_lost","param":null}}
+  runs=1
+  after it: HTTP/1.1 503 Service Unavailable {"error":{"message":"GPU context lost; restart required","type":"server_error","code":"device_lost","param":null}}
+  runs=1
+runtime_error and the device is lost: HTTP/1.1 503 Service Unavailable {"status":"device_lost","error":"GPU context lost; restart required"}
+  runs=1
+  after it: HTTP/1.1 503 Service Unavailable {"status":"device_lost","error":"GPU context lost; restart required"}
+  runs=1
+no exception type and the device is lost: HTTP/1.1 500 Internal Server Error {"error":{"message":"unknown server error","type":"internal_error","code":"server_exception"}}
+  runs=1
+  after it: HTTP/1.1 503 Service Unavailable {"error":{"message":"GPU context lost; restart required","type":"server_error","code":"device_lost","param":null}}
+  runs=1
+no exception type and the device is lost: HTTP/1.1 500 Internal Server Error {"error":{"message":"unknown server error","type":"internal_error","code":"server_exception"}}
+  runs=1
+  after it: HTTP/1.1 503 Service Unavailable {"status":"device_lost","error":"GPU context lost; restart required"}
+  runs=1
+the second of three loses the device: HTTP/1.1 503 Service Unavailable {"error":{"message":"GPU context lost; restart required","type":"server_error","code":"device_lost","param":null}}
+  runs=2
+  after it: HTTP/1.1 503 Service Unavailable {"error":{"message":"GPU context lost; restart required","type":"server_error","code":"device_lost","param":null}}
+  runs=2
+the second of three loses the device: HTTP/1.1 503 Service Unavailable {"status":"device_lost","error":"GPU context lost; restart required"}
+  runs=2
+  after it: HTTP/1.1 503 Service Unavailable {"status":"device_lost","error":"GPU context lost; restart required"}
+  runs=2
+lost between two images: HTTP/1.1 503 Service Unavailable {"error":{"message":"GPU context lost; restart required","type":"server_error","code":"device_lost","param":null}}
+  runs=2
+  after it: HTTP/1.1 503 Service Unavailable {"error":{"message":"GPU context lost; restart required","type":"server_error","code":"device_lost","param":null}}
+  runs=2
+lost between two images: HTTP/1.1 503 Service Unavailable {"status":"device_lost","error":"GPU context lost; restart required"}
+  runs=2
+  after it: HTTP/1.1 503 Service Unavailable {"status":"device_lost","error":"GPU context lost; restart required"}
+  runs=2
+the last of two finishes as the device is lost: HTTP/1.1 200 OK {"created":,"data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAXNSR0IArs4c6QAAAA1JREFUeF5jYVD1ygcAAYsA41w3fJUAAAAASUVORK5CYII="},{"b64_json":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAXNSR0IArs4c6QAAAA1JREFUeF5jYVD1ygcAAYsA41w3fJUAAAAASUVORK5CYII="}]}
+  runs=2
+  after it: HTTP/1.1 503 Service Unavailable {"error":{"message":"GPU context lost; restart required","type":"server_error","code":"device_lost","param":null}}
+  runs=2
+the last of two finishes as the device is lost: HTTP/1.1 200 OK {"images":["iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAXNSR0IArs4c6QAAAA1JREFUeF5jYVD1ygcAAYsA41w3fJUAAAAASUVORK5CYII=","iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAXNSR0IArs4c6QAAAA1JREFUeF5jYVD1ygcAAYsA41w3fJUAAAAASUVORK5CYII="],"parameters":{"prompt":"a","seed":5,"batch_size":2},"info":"{\"prompt\":\"a\",\"negative_prompt\":\"\",\"seed\":5,\"cfg_scale\":null,\"width\":1024,\"height\":1024,\"steps\":0,\"sampler_name\":\"Euler\",\"version\":\"gufo\",\"infotexts\":[\"a\\nSteps: 0, Sampler: Euler, Seed: 5, Size: 1024x1024, Model: one, Version: gufo\",\"a\\nSteps: 0, Sampler: Euler, Seed: 6, Size: 1024x1024, Model: one, Version: gufo\"],\"all_prompts\":[\"a\",\"a\"],\"all_negative_prompts\":[\"\",\"\"],\"all_seeds\":[5,6],\"generation_info\":[{\"seed\":5,\"steps_run\":0,\"loras\":[],\"total_ms\":0},{\"seed\":6,\"steps_run\":0,\"loras\":[],\"total_ms\":0}]}"}
+  runs=2
+  after it: HTTP/1.1 503 Service Unavailable {"status":"device_lost","error":"GPU context lost; restart required"}
+  runs=2
+  | [ERROR] [image] event=device_lost remedy=restart reason=the driver failed: argument
+  | [ERROR] [image] event=device_lost remedy=restart reason=the driver failed: argument
+  | [ERROR] [image] event=device_lost remedy=restart reason=the driver failed: resource
+  | [ERROR] [image] event=device_lost remedy=restart reason=the driver failed: resource
+  | [ERROR] [image] event=device_lost remedy=restart reason=the driver failed: runtime
+  | [ERROR] [image] event=device_lost remedy=restart reason=the driver failed: runtime
+  | [INFO] [image] request=<id> event=generated mode=generate seed=5 size=1024x1024 references=0 steps=0 prompt_ms=0 denoise_ms=0 vae_ms=0 total_ms=0 resident_weight_mib=0
+  | [ERROR] [image] event=device_lost remedy=restart reason=the driver failed: second
+  | [INFO] [image] request=<id> event=generated mode=txt2img seed=5 size=1024x1024 references=0 steps=0 prompt_ms=0 denoise_ms=0 vae_ms=0 total_ms=0 resident_weight_mib=0
+  | [ERROR] [image] event=device_lost remedy=restart reason=the driver failed: second
+  | [INFO] [image] request=<id> event=generated mode=generate seed=5 size=1024x1024 references=0 steps=0 prompt_ms=0 denoise_ms=0 vae_ms=0 total_ms=0 resident_weight_mib=0
+  | [INFO] [image] request=<id> event=generated mode=generate seed=6 size=1024x1024 references=0 steps=0 prompt_ms=0 denoise_ms=0 vae_ms=0 total_ms=0 resident_weight_mib=0
+  | [INFO] [image] request=<id> event=generated mode=txt2img seed=5 size=1024x1024 references=0 steps=0 prompt_ms=0 denoise_ms=0 vae_ms=0 total_ms=0 resident_weight_mib=0
+  | [INFO] [image] request=<id> event=generated mode=txt2img seed=6 size=1024x1024 references=0 steps=0 prompt_ms=0 denoise_ms=0 vae_ms=0 total_ms=0 resident_weight_mib=0
+  | [INFO] [image] request=<id> event=generated mode=generate seed=5 size=1024x1024 references=0 steps=0 prompt_ms=0 denoise_ms=0 vae_ms=0 total_ms=0 resident_weight_mib=0
+  | [INFO] [image] request=<id> event=generated mode=generate seed=6 size=1024x1024 references=0 steps=0 prompt_ms=0 denoise_ms=0 vae_ms=0 total_ms=0 resident_weight_mib=0
+  | [INFO] [image] request=<id> event=generated mode=txt2img seed=5 size=1024x1024 references=0 steps=0 prompt_ms=0 denoise_ms=0 vae_ms=0 total_ms=0 resident_weight_mib=0
+  | [INFO] [image] request=<id> event=generated mode=txt2img seed=6 size=1024x1024 references=0 steps=0 prompt_ms=0 denoise_ms=0 vae_ms=0 total_ms=0 resident_weight_mib=0
+=== image server ===
+health: HTTP/1.1 200 OK {"status":"ok"}
+models: HTTP/1.1 200 OK {"object":"list","data":[{"id":"one","object":"model","created":,"owned_by":"operator-supplied-qwen","capability":"image"}]}
+generation: HTTP/1.1 200 OK {"created":,"data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAYAAABbNsX4AAAAAXNSR0IArs4c6QAAADdJREFUeF5tyEEJACAMAEBQ1C6WsYxdFBuIRtAKYoWNNRj7r8DueT7kUts8Dzj2dT9KGtuRwUwFP4kvMntswycAAAAASUVORK5CYII="}]}
+the loss: HTTP/1.1 503 Service Unavailable {"error":{"message":"GPU context lost; restart required","type":"server_error","code":"device_lost","param":null}}
+hook calls=1 runs=2
+after the loss: HTTP/1.1 503 Service Unavailable {"error":{"message":"GPU context lost; restart required","type":"server_error","code":"device_lost","param":null}}
+sdapi after the loss: HTTP/1.1 503 Service Unavailable {"status":"device_lost","error":"GPU context lost; restart required"}
+a bad request after the loss: HTTP/1.1 400 Bad Request {"error":{"message":"prompt is required","type":"invalid_request_error","code":"invalid_request","param":null}}
+a bad sdapi request after the loss: HTTP/1.1 400 Bad Request {"error":"prompt required"}
+health after the loss: HTTP/1.1 503 Service Unavailable {"status":"device_lost","error":{"message":"GPU context lost; restart required","type":"server_error","code":"device_lost"}}
+hook calls=1 runs=2
+=== image launch ===
+no provider:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error loading image model: extension 'qwen_image_21' is not registered
+  | launch returned
+  exit=1 usage=0
+no model:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for image server
+  | launch returned
+  exit=2 usage=0
+check without a model:
+  | Error: --model <DIR> is required for image server
+  | launch returned
+  exit=2 usage=0
+check:
+  | launch returned
+  exit=0 usage=0
+a bad adapter default:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --lora-default names unknown adapter 'nope'
+  | launch returned
+  exit=2 usage=0
+check a bad adapter default:
+  | Error: --lora-default names unknown adapter 'nope'
+  | launch returned
+  exit=2 usage=0
+a bad adapter default without a model:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for image server
+  | launch returned
+  exit=2 usage=0
+an unknown option:
+  | Error: unknown option: --nope
+  | launch returned
+  exit=2 usage=0
+an unknown option without a model:
+  | Error: unknown option: --nope
+  | launch returned
+  exit=2 usage=0
+a bad port:
+  | Error: --port must be between 0 and 65535
+  | launch returned
+  exit=2 usage=0
+quiet:
+  | create fake
+  | launch returned
+  | runner unloaded
+  serves id='first' aliases=[second][third] steps=9 adapters=3
+quiet and no model:
+  | Error: --model <DIR> is required for image server
+  | launch returned
+  exit=2 usage=0
+plain:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=fake_image artifact=<base>/fake rss_mib=N host_available_mib=N
+  | create fake
+  | [INFO] [loader] event=load_completed kind=fake_image elapsed_ms=N monotonic_us=N model=fake-image provider=fake-image weights=mapped upload=on_demand rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  serves id='fake-image' aliases= steps=0 adapters=0
+adapters and names:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=fake_image artifact=<base>/fake rss_mib=N host_available_mib=N
+  | create fake
+  | [INFO] [image] event=lora_registered name=style file=x.safetensors format=peft targets=12 rank=4-16
+  | [INFO] [image] event=lora_registered name=other file=x.safetensors format=peft targets=12 rank=4-16
+  | [INFO] [image] event=lora_registered name=solo file=y z.safetensors format=peft targets=12 rank=4-16
+  | [INFO] [loader] event=load_completed kind=fake_image elapsed_ms=N monotonic_us=N model=first provider=fake-image weights=mapped upload=on_demand loras=3 rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  serves id='first' aliases=[second][third] steps=9 adapters=3
+options:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=fake_image artifact=<base>/fake rss_mib=N host_available_mib=N
+  | create fake --text-encoder=encoder.gguf --threads=4
+  | [INFO] [loader] event=load_completed kind=fake_image elapsed_ms=N monotonic_us=N model=fake-image provider=fake-image weights=mapped upload=on_demand rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  serves id='fake-image' aliases= steps=0 adapters=0
+the provider option:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=fake_image artifact=<base>/fake rss_mib=N host_available_mib=N
+  | create fake --provider=fake-image
+  | [INFO] [loader] event=load_completed kind=fake_image elapsed_ms=N monotonic_us=N model=fake-image provider=fake-image weights=mapped upload=on_demand rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  serves id='fake-image' aliases= steps=0 adapters=0
+another provider's option:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: provider fake-image does not support --other for serve image
+  | launch returned
+  exit=2 usage=0
+check another provider's option:
+  | launch returned
+  exit=0 usage=0
+a missing path:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --text-encoder does not exist: <base>/missing.gguf
+  | launch returned
+  exit=2 usage=0
+an empty path:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --text-encoder does not exist: 
+  | launch returned
+  exit=2 usage=0
+an option without an options factory:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=other_image artifact=<base>/other rss_mib=N host_available_mib=N
+  | Error loading image model other-image: image provider other-image declares startup options but has no options-aware factory
+  | [ERROR] [loader] event=load_failed kind=other_image rss_mib=N host_available_mib=N
+  | launch returned
+  exit=1 usage=0
+a plain factory:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=other_image artifact=<base>/other rss_mib=N host_available_mib=N
+  | create other
+  | [INFO] [loader] event=load_completed kind=other_image elapsed_ms=N monotonic_us=N model=other-image provider=other-image weights=mapped upload=on_demand rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  serves id='other-image' aliases= steps=0 adapters=0
+no factory:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=probe_only_image artifact=<base>/probe rss_mib=N host_available_mib=N
+  | Error loading image model probe-only-image: image provider probe-only-image cannot run in this build
+  | [ERROR] [loader] event=load_failed kind=probe_only_image rss_mib=N host_available_mib=N
+  | launch returned
+  exit=1 usage=0
+an empty served name:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=fake_image artifact=<base>/fake rss_mib=N host_available_mib=N
+  | create fake
+  | runner unloaded
+  | Error loading image model fake-image: image model ID must not be empty
+  | [ERROR] [loader] event=load_failed kind=fake_image rss_mib=N host_available_mib=N
+  | launch returned
+  exit=1 usage=0
+an adapter the runner refuses:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=fake_image artifact=<base>/fake rss_mib=N host_available_mib=N
+  | create fake
+  | [INFO] [image] event=lora_registered name=style file=x.safetensors format=peft targets=12 rank=4-16
+  | [INFO] [image] event=lora_registered name=other file=x.safetensors format=peft targets=12 rank=4-16
+  | [INFO] [image] event=lora_registered name=solo file=y z.safetensors format=peft targets=12 rank=4-16
+  | runner unloaded
+  | Error loading image model fake-image: cannot read bad.safetensors
+  | [ERROR] [loader] event=load_failed kind=fake_image rss_mib=N host_available_mib=N
+  | launch returned
+  exit=1 usage=0
+a failed load:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=fake_image artifact=<base>/fake rss_mib=N host_available_mib=N
+  | create fake
+  | Error loading image model fake-image: failed to create runner for <base>/fake: weights are missing
+  | [ERROR] [loader] event=load_failed kind=fake_image rss_mib=N host_available_mib=N
+  | launch returned
+  exit=1 usage=0
+a load that throws:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=fake_image artifact=<base>/fake rss_mib=N host_available_mib=N
+  | create fake
+  | Error loading image model fake-image: provider threw
+  | [ERROR] [loader] event=load_failed kind=fake_image rss_mib=N host_available_mib=N
+  | launch returned
+  exit=1 usage=0
+capabilities that throw:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=fake_image artifact=<base>/fake rss_mib=N host_available_mib=N
+  | create fake
+  | runner unloaded
+  | Error loading image model fake-image: no capabilities
+  | [ERROR] [loader] event=load_failed kind=fake_image rss_mib=N host_available_mib=N
+  | launch returned
+  exit=1 usage=0
+the built-in provider:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=qwen_image_21 artifact=<base>/fake rss_mib=N host_available_mib=N
+  | create fake
+  | [INFO] [loader] event=load_completed kind=qwen_image_21 elapsed_ms=N monotonic_us=N model=Qwen-Image-2.1 provider=qwen-image-21 weights=mapped upload=on_demand rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  serves id='Qwen-Image-2.1' aliases= steps=0 adapters=0
+=== video launch (CPU) ===
+no model:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for video server
+  | launch returned
+  exit=2 usage=1
+check without a model:
+  | Error: --model <DIR> is required for video server
+  | launch returned
+  exit=2 usage=1
+check:
+  | launch returned
+  exit=0 usage=0
+ttl 0:
+  | Error: --ttl must be a positive duration
+  | launch returned
+  exit=2 usage=0
+ttl and no model 0:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --ttl must be a positive duration
+  | launch returned
+  exit=2 usage=0
+ttl 9223372036854775808:
+  | Error: --ttl must be a positive duration
+  | launch returned
+  exit=2 usage=0
+ttl and no model 9223372036854775808:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --ttl must be a positive duration
+  | launch returned
+  exit=2 usage=0
+ttl 18446744073709551615:
+  | Error: --ttl must be a positive duration
+  | launch returned
+  exit=2 usage=0
+ttl and no model 18446744073709551615:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --ttl must be a positive duration
+  | launch returned
+  exit=2 usage=0
+ttl 9223372036854775807:
+  | launch returned
+  exit=0 usage=0
+ttl and no model 9223372036854775807:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for video server
+  | launch returned
+  exit=2 usage=1
+a bad port:
+  | Error: --port must be between 0 and 65535
+  | launch returned
+  exit=2 usage=0
+an unknown option:
+  | launch returned
+  exit=0 usage=0
+quiet:
+  | Error: --model <DIR> is required for video server
+  | launch returned
+  exit=2 usage=1
+no provider:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
+  | Error enabling MiniMax H3 video service: MiniMax H3 video serving requires a ROCm HIP-enabled build; no CPU inference fallback is provided
+  | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
+  | launch returned
+  exit=1 usage=0
+plain:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
+  | Error enabling MiniMax H3 video service: MiniMax H3 video serving requires a ROCm HIP-enabled build; no CPU inference fallback is provided
+  | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  exit=1 usage=0
+names:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
+  | Error enabling MiniMax H3 video service: MiniMax H3 video serving requires a ROCm HIP-enabled build; no CPU inference fallback is provided
+  | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  exit=1 usage=0
+an unresolved model:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
+  | Error enabling MiniMax H3 video service: MiniMax H3 video serving requires a ROCm HIP-enabled build; no CPU inference fallback is provided
+  | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  exit=1 usage=0
+a missing shard:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
+  | Error enabling MiniMax H3 video service: MiniMax H3 video serving requires a ROCm HIP-enabled build; no CPU inference fallback is provided
+  | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  exit=1 usage=0
+a provider that throws:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
+  | Error enabling MiniMax H3 video service: MiniMax H3 video serving requires a ROCm HIP-enabled build; no CPU inference fallback is provided
+  | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  exit=1 usage=0
+no manifest:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
+  | Error enabling MiniMax H3 video service: invalid MiniMax H3 video job configuration
+  | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  exit=1 usage=0
+no root:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
+  | Error enabling MiniMax H3 video service: invalid MiniMax H3 video job configuration
+  | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  exit=1 usage=0
+a root that is a file:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
+  | Error enabling MiniMax H3 video service: MiniMax H3 video serving requires a ROCm HIP-enabled build; no CPU inference fallback is provided
+  | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  exit=1 usage=0
+=== video launch (HIP) ===
+no model:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for video server
+  | launch returned
+  exit=2 usage=1
+check without a model:
+  | Error: --model <DIR> is required for video server
+  | launch returned
+  exit=2 usage=1
+check:
+  | launch returned
+  exit=0 usage=0
+ttl 0:
+  | Error: --ttl must be a positive duration
+  | launch returned
+  exit=2 usage=0
+ttl and no model 0:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --ttl must be a positive duration
+  | launch returned
+  exit=2 usage=0
+ttl 9223372036854775808:
+  | Error: --ttl must be a positive duration
+  | launch returned
+  exit=2 usage=0
+ttl and no model 9223372036854775808:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --ttl must be a positive duration
+  | launch returned
+  exit=2 usage=0
+ttl 18446744073709551615:
+  | Error: --ttl must be a positive duration
+  | launch returned
+  exit=2 usage=0
+ttl and no model 18446744073709551615:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --ttl must be a positive duration
+  | launch returned
+  exit=2 usage=0
+ttl 9223372036854775807:
+  | launch returned
+  exit=0 usage=0
+ttl and no model 9223372036854775807:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for video server
+  | launch returned
+  exit=2 usage=1
+a bad port:
+  | Error: --port must be between 0 and 65535
+  | launch returned
+  exit=2 usage=0
+an unknown option:
+  | launch returned
+  exit=0 usage=0
+quiet:
+  | Error: --model <DIR> is required for video server
+  | launch returned
+  exit=2 usage=1
+no provider:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
+  | Error enabling MiniMax H3 video service: MiniMax H3 model not resolved
+  | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
+  | launch returned
+  exit=1 usage=0
+plain:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
+  | resolve h3 manifest.json
+  | [INFO] [loader] event=load_completed kind=video_inventory elapsed_ms=N monotonic_us=N model=minimax-h3 sessions=1 queue_capacity=1 weights=lazy rss_mib=N host_available_mib=N
+  | [INFO] [video] job=video_ID event=queued preset=exact-512
+  | [INFO] [video] job=video_ID event=started preset=exact-512 size=512x512 frames=1 steps=0 seed=42 rss_mib=N host_available_mib=N
+  | [ERROR] [video] job=video_ID event=backend_failed detail=not today
+  | [ERROR] [video] job=video_ID event=finished state=failed elapsed_ms=N error_code=generation_failed rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  serves ready=1 aliases= serves=1000 job=failed video generation failed ttl=60
+names:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
+  | resolve h3 manifest.json
+  | [INFO] [loader] event=load_completed kind=video_inventory elapsed_ms=N monotonic_us=N model=minimax-h3 sessions=1 queue_capacity=1 weights=lazy rss_mib=N host_available_mib=N
+  | [INFO] [video] job=video_ID event=queued preset=exact-512
+  | [INFO] [video] job=video_ID event=started preset=exact-512 size=512x512 frames=1 steps=0 seed=42 rss_mib=N host_available_mib=N
+  | [ERROR] [video] job=video_ID event=backend_failed detail=not today
+  | [ERROR] [video] job=video_ID event=finished state=failed elapsed_ms=N error_code=generation_failed rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  serves ready=1 aliases=[first][second] serves=1110 job=failed video generation failed ttl=60
+an unresolved model:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
+  | resolve h3 manifest.json
+  | Error enabling MiniMax H3 video service: MiniMax H3 model not resolved
+  | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  exit=1 usage=0
+a missing shard:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
+  | resolve h3 manifest.json
+  | Error enabling MiniMax H3 video service: shard 3 is missing
+  | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  exit=1 usage=0
+a provider that throws:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
+  | resolve h3 manifest.json
+  | runner unloaded
+  | Error enabling MiniMax H3 video service: provider threw
+  | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
+  | launch returned
+  exit=1 usage=0
+no manifest:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
+  | Error enabling MiniMax H3 video service: invalid MiniMax H3 video job configuration
+  | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  exit=1 usage=0
+no root:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
+  | Error enabling MiniMax H3 video service: invalid MiniMax H3 video job configuration
+  | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  exit=1 usage=0
+a root that is a file:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=video_inventory artifact=<base>/h3 rss_mib=N host_available_mib=N
+  | resolve h3 manifest.json
+  | Error enabling MiniMax H3 video service: cannot create video job storage: Not a directory
+  | [ERROR] [loader] event=load_failed kind=video_inventory rss_mib=N host_available_mib=N
+  | launch returned
+  | runner unloaded
+  exit=1 usage=0

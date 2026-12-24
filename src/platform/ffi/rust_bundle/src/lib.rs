@@ -6,6 +6,8 @@
 
 // Linking a component keeps its `#[unsafe(no_mangle)]` C functions in the
 // static library; an unused dependency would not be linked at all.
+extern crate gufo_api;
+extern crate gufo_audio;
 extern crate gufo_audio_decode;
 extern crate gufo_base64;
 extern crate gufo_cache_manifest;
@@ -13,8 +15,8 @@ extern crate gufo_chat_request;
 extern crate gufo_chat_response;
 extern crate gufo_cli;
 extern crate gufo_crypto;
+extern crate gufo_decision;
 extern crate gufo_embed;
-extern crate gufo_embedding_request;
 extern crate gufo_extension_manager;
 extern crate gufo_generation_parse;
 extern crate gufo_gguf;
@@ -22,18 +24,18 @@ extern crate gufo_gzip;
 extern crate gufo_http;
 extern crate gufo_http_client;
 extern crate gufo_http_server;
-extern crate gufo_image_request;
+extern crate gufo_image_service;
 extern crate gufo_jpeg_decode;
 extern crate gufo_json;
 extern crate gufo_json_schema;
 extern crate gufo_logit_sampler;
+extern crate gufo_media_service;
 extern crate gufo_metrics;
 extern crate gufo_png;
-extern crate gufo_realtime_voice;
 extern crate gufo_safetensors;
-extern crate gufo_speech_request;
-extern crate gufo_speech_stream;
+extern crate gufo_text_launch;
 extern crate gufo_tokenizer_json;
+extern crate gufo_tp_pair;
 extern crate gufo_tp_wire;
 extern crate gufo_video_jobs;
 extern crate gufo_video_request;

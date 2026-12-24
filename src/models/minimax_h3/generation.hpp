@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -10,10 +11,12 @@
 #include <vector>
 
 #include "src/models/minimax_h3/audio_vae.hpp"
+#include "src/models/minimax_h3/conditioning.hpp"
 #include "src/models/minimax_h3/denoiser.hpp"
 #include "src/models/minimax_h3/media.hpp"
 #include "src/models/minimax_h3/prompt_encoder.hpp"
 #include "src/models/minimax_h3/runtime.hpp"
+#include "src/models/minimax_h3/tokenizer.hpp"
 #include "src/models/minimax_h3/video_vae.hpp"
 
 namespace gufo::minimax_h3 {
@@ -113,6 +116,22 @@ struct GenerationTelemetry {
   MediaMuxTelemetry media;
 };
 
+/// What one generation leaves for the next one of the same model: the weights
+/// that fit in memory together and the last prompt's conditioning. Results do
+/// not depend on it.
+struct GenerationCache {
+  std::filesystem::path model_root;
+  std::filesystem::path source_manifest;
+  std::optional<Tokenizer> tokenizer;
+  // The conditioning belongs to this prompt and these keyframe pixels. It is
+  // empty (no tokens) until a prompt has been encoded.
+  std::string prompt;
+  std::vector<PreparedKeyframe> keyframes;
+  PromptEmbedding embedding;
+  DenoiserReuse denoiser;
+  std::shared_ptr<const VideoVaeWeights> video_vae;
+};
+
 using GenerationProgress = void (*)(std::string_view phase, int completed,
                                     int total, void* opaque);
 
@@ -121,7 +140,8 @@ using GenerationProgress = void (*)(std::string_view phase, int completed,
                                      GenerationProgress progress,
                                      void* progress_opaque,
                                      GenerationTelemetry* telemetry,
-                                     std::string* error = nullptr);
+                                     std::string* error = nullptr,
+                                     GenerationCache* cache = nullptr);
 
 [[nodiscard]] std::string GenerationTelemetryJson(
     const GenerationTelemetry& telemetry);

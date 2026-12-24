@@ -29,6 +29,8 @@ public:
   bool SendBinary(std::string_view bytes);
   void Close(std::uint16_t code = 1000);
   bool cancelled() const;
+  // The Rust session, for a Rust handler; null when there is none.
+  GufoWsSession* session() const { return session_; }
 
 private:
   GufoWsSession* session_;

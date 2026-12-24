@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 
 use crate::config::Service;
-use crate::session::{Call, END, FAILED, Host, KEEP_READING, Session};
+use crate::session::{Audio, Call, END, FAILED, Host, KEEP_READING, Session};
 
 /// What the fake speech service does with the next body.
 enum Outcome {
@@ -67,24 +67,19 @@ impl Host for Fake {
         self.bodies.borrow_mut().push(body.to_string());
         self.validation.borrow_mut().pop_front().unwrap_or(Call::Ok)
     }
-    fn synthesize(
-        &self,
-        _: &str,
-        chunked: &Cell<bool>,
-        on_audio: &mut dyn FnMut(&[u8]) -> bool,
-    ) -> Call {
+    fn synthesize(&self, _: &str, audio: &mut Audio) -> Call {
         match self.outcomes.borrow_mut().pop_front().unwrap_or(Outcome::Chunks(vec![b"a", b"b"])) {
             Outcome::Chunks(chunks) => {
-                chunked.set(true);
+                audio.chunked = true;
                 for chunk in chunks {
-                    if !on_audio(chunk) {
+                    if !audio.take(chunk, |bytes| self.send_binary(bytes), || self.cancelled()) {
                         break;
                     }
                 }
                 Call::Ok
             }
             Outcome::Whole(body) => {
-                on_audio(body);
+                audio.take(body, |bytes| self.send_binary(bytes), || self.cancelled());
                 Call::Ok
             }
             Outcome::Fail(message) => Call::Failed(message.into()),
@@ -388,4 +383,16 @@ fn failed_live_utterance_reports_only_the_error() {
         [r#"{"type":"session.done","utterance_index":0,"total_sentences":0}"#.to_string()]
     );
     assert_eq!(host.dual_finished.get(), 0);
+}
+
+#[test]
+fn a_raised_call_ends_the_session_without_an_event() {
+    let host = Fake::new();
+    host.validation.borrow_mut().push_back(Call::Raised);
+    assert_eq!(session().handle(&host, STREAM.as_bytes()), END);
+    let mut s = session();
+    assert_eq!(s.handle(&host, STREAM.as_bytes()), KEEP_READING);
+    host.validation.borrow_mut().push_back(Call::Raised);
+    assert_eq!(s.handle(&host, br#"{"type":"input.text","text":"One. Two."}"#), END);
+    assert!(host.take().is_empty());
 }

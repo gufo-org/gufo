@@ -1,8 +1,6 @@
 //! The `/v1/audio/speech/stream` protocol: configure once, stream text, and
 //! receive each speech segment's audio as soon as it is synthesized.
 
-use std::cell::Cell;
-
 use gufo_json::{Limits, Numbers, Object, Value, ValueError, dump, parse_value};
 
 use crate::config::{self, Config, Service, member_str, set_member};
@@ -16,24 +14,53 @@ pub enum Call {
     Failed(String),
     /// The service threw this message.
     Threw(String),
+    /// The host ends the session and says why itself.
+    Raised,
+}
+
+/// The audio of one request on its way to the client.
+pub struct Audio {
+    pub chunked: bool,
+    streaming: bool,
+    /// Chunks for a client that wants them as one message.
+    buffered: Vec<u8>,
+    sent: bool,
+}
+
+impl Audio {
+    /// Takes the next piece; false stops the speech.
+    pub fn take(
+        &mut self,
+        piece: &[u8],
+        send: impl FnOnce(&[u8]) -> bool,
+        cancelled: impl FnOnce() -> bool,
+    ) -> bool {
+        if !self.chunked {
+            self.sent = send(piece);
+            self.sent
+        } else if self.streaming {
+            send(piece)
+        } else if cancelled() {
+            false
+        } else {
+            self.buffered.extend_from_slice(piece);
+            true
+        }
+    }
 }
 
 /// The socket and the speech service. Methods take `&self` because audio
-/// reaches `synthesize`'s sink while that call runs.
+/// is sent while `synthesize` runs.
 pub trait Host {
     fn send_text(&self, text: &str) -> bool;
     fn send_binary(&self, data: &[u8]) -> bool;
     fn cancelled(&self) -> bool;
     fn log_info(&self, line: &str);
     fn validate(&self, body: &str) -> Call;
-    /// The host sets `chunked` before the first `on_audio` call: chunks of a
-    /// streamed response follow, or else the whole body once.
-    fn synthesize(
-        &self,
-        body: &str,
-        chunked: &Cell<bool>,
-        on_audio: &mut dyn FnMut(&[u8]) -> bool,
-    ) -> Call;
+    /// Speaks one request into `audio`, whose `chunked` the host sets before
+    /// the first piece: chunks of a streamed response follow, or else the
+    /// whole body once.
+    fn synthesize(&self, body: &str, audio: &mut Audio) -> Call;
     fn dual_track_start(&self, body: &str) -> Call;
     fn dual_track_push(&self, text: &str) -> Call;
     fn dual_track_finish(&self) -> Call;
@@ -168,6 +195,7 @@ impl Session {
         match host.validate(&dump_json(&Value::Object(next.body.clone()))) {
             Call::Ok => self.config = Some(next),
             Call::Failed(message) | Call::Threw(message) => return Err(Stop::Error(message)),
+            Call::Raised => return Err(Stop::Close(END)),
         }
         Ok(())
     }
@@ -178,12 +206,8 @@ impl Session {
         if text.bytes().all(|b| matches!(b, b' ' | b'\r' | b'\n' | b'\t')) {
             return Ok(());
         }
-        let fail = |message: &str| {
-            let _ = send_error(host, message);
-            Err(Stop::Close(FAILED))
-        };
         if self.sentence >= 64 {
-            return fail("utterance exceeds 64 speech segments");
+            return Err(fail(host, "utterance exceeds 64 speech segments"));
         }
         let config = self.config.as_ref().expect("configured before speaking");
         let mut body = config.body.clone();
@@ -191,12 +215,7 @@ impl Session {
         let sentence_text = json_string(&text);
         set_member(&mut body, "input", Value::String(text));
         let body = dump_json(&Value::Object(body));
-        let checked = |call| match call {
-            Call::Ok => Ok(()),
-            Call::Failed(message) => fail(&message),
-            Call::Threw(message) => Err(Stop::Error(message)),
-        };
-        checked(host.validate(&body))?;
+        checked(host, host.validate(&body))?;
         let (utterance, sentence) = (self.utterance, self.sentence);
         let start = format!(
             r#"{{"type":"audio.start","utterance_index":{utterance},"sentence_index":{sentence},"sentence_text":{sentence_text},"format":{format},"sample_rate":{}}}"#,
@@ -205,27 +224,15 @@ impl Session {
         if !host.send_text(&start) {
             return Err(Stop::Close(FAILED));
         }
-        let (chunked, streaming) = (Cell::new(false), config.streaming);
-        let (mut buffered, mut sent) = (Vec::new(), true);
-        checked(host.synthesize(&body, &chunked, &mut |audio| {
-            if !chunked.get() {
-                sent = host.send_binary(audio);
-                sent
-            } else if streaming {
-                host.send_binary(audio)
-            } else if host.cancelled() {
-                false
-            } else {
-                buffered.extend_from_slice(audio);
-                true
-            }
-        }))?;
+        let mut audio =
+            Audio { chunked: false, streaming: config.streaming, buffered: Vec::new(), sent: true };
+        checked(host, host.synthesize(&body, &mut audio))?;
         self.sentence += 1;
         let done = format!(
             r#"{{"type":"audio.done","utterance_index":{utterance},"sentence_index":{sentence}}}"#
         );
-        if !sent
-            || (chunked.get() && !streaming && !host.send_binary(&buffered))
+        if !audio.sent
+            || (audio.chunked && !audio.streaming && !host.send_binary(&audio.buffered))
             || !host.send_text(&done)
         {
             return Err(Stop::Close(FAILED));
@@ -234,14 +241,6 @@ impl Session {
     }
 
     fn push_dual_track(&mut self, host: &dyn Host, text: &str) -> Result<(), Stop> {
-        let checked = |call| match call {
-            Call::Ok => Ok(()),
-            Call::Failed(message) => {
-                let _ = send_error(host, &message);
-                Err(Stop::Close(FAILED))
-            }
-            Call::Threw(message) => Err(Stop::Error(message)),
-        };
         if !self.dual_track_active {
             self.dual_track_pending.push_str(text);
             if self.dual_track_pending.bytes().all(|b| matches!(b, b' ' | b'\r' | b'\n' | b'\t')) {
@@ -257,19 +256,19 @@ impl Session {
             );
             // Started first, so a refused start sends only the error; no
             // audio comes before the first text is pushed.
-            checked(host.dual_track_start(&body))?;
+            checked(host, host.dual_track_start(&body))?;
             self.dual_track_active = true;
             if !host.send_text(&start) {
                 return Err(Stop::Close(FAILED));
             }
             self.sentence = 1;
             let initial = std::mem::take(&mut self.dual_track_pending);
-            return checked(host.dual_track_push(&initial));
+            return checked(host, host.dual_track_push(&initial));
         }
         if text.is_empty() {
             return Ok(());
         }
-        checked(host.dual_track_push(text))
+        checked(host, host.dual_track_push(text))
     }
 
     fn finish_dual_track(&mut self, host: &dyn Host) -> Result<(), Stop> {
@@ -278,15 +277,7 @@ impl Session {
             return Ok(());
         }
         self.dual_track_active = false;
-        let checked = |call| match call {
-            Call::Ok => Ok(()),
-            Call::Failed(message) => {
-                let _ = send_error(host, &message);
-                Err(Stop::Close(FAILED))
-            }
-            Call::Threw(message) => Err(Stop::Error(message)),
-        };
-        checked(host.dual_track_finish())?;
+        checked(host, host.dual_track_finish())?;
         let utterance = self.utterance;
         let done =
             format!(r#"{{"type":"audio.done","utterance_index":{utterance},"sentence_index":0}}"#);
@@ -297,11 +288,34 @@ impl Session {
     }
 }
 
-fn send_error(host: &dyn Host, message: &str) -> bool {
-    host.send_text(&format!(r#"{{"type":"error","message":{}}}"#, json_string(message)))
+/// Reports `message` and closes the session as failed.
+fn fail(host: &dyn Host, message: &str) -> Stop {
+    let _ = send_error(host, message);
+    Stop::Close(FAILED)
 }
 
-fn json_string(text: &str) -> String {
+/// A thrown call reports its error and keeps the session; any other failure
+/// ends it.
+fn checked(host: &dyn Host, call: Call) -> Result<(), Stop> {
+    match call {
+        Call::Ok => Ok(()),
+        Call::Failed(message) => Err(fail(host, &message)),
+        Call::Threw(message) => Err(Stop::Error(message)),
+        Call::Raised => Err(Stop::Close(END)),
+    }
+}
+
+/// The event that reports `message` to the client.
+pub fn error_event(message: &str) -> String {
+    format!(r#"{{"type":"error","message":{}}}"#, json_string(message))
+}
+
+fn send_error(host: &dyn Host, message: &str) -> bool {
+    host.send_text(&error_event(message))
+}
+
+/// `text` as a JSON string.
+pub fn json_string(text: &str) -> String {
     dump_json(&Value::String(text.into()))
 }
 

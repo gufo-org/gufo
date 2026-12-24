@@ -15,7 +15,7 @@ fn side(text: &[u8]) -> Option<i32> {
 }
 
 /// `WIDTHxHEIGHT`, split at the first `x`; sides below 1 are left to
-/// `ValidateImageRequest`.
+/// `gufo-image-service`'s `check`.
 pub fn parse(size: &[u8]) -> Outcome<(i32, i32)> {
     let Some(separator) = size.iter().position(|&byte| byte == b'x') else {
         return bad_request("size must be WIDTHxHEIGHT or auto");

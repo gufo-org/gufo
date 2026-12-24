@@ -393,25 +393,24 @@ TEST_CASE("TestSaturatedHealthAnswerMatchesIdle") {
   }
 }
 
-// The transport's `LIVENESS_PATHS` (connection.rs) restates the dispatcher's
-// health alias list, and its `LIVENESS_REPLY_MAX` restates
-// `GUFO_HTTP_LIVENESS_REPLY_MAX`. There is no shared header between a Rust
-// const and a C++ route table, so both duplications are pinned by behavior
-// instead: with every lane held, each alias the dispatcher answers must answer
-// 200 off the liveness lane and each path it does not must keep the refusal, so
-// a list that drifts fails here; and every answer the lane can produce must fit
-// the cap the transport sizes its buffer with, which is the byte account no
-// hand-counted arithmetic can keep honest.
+// The transport's `LIVENESS_PATHS` (connection.rs) restates the router's health
+// aliases (router/src/app.rs), and behavior pins the two together: with every
+// lane held, each alias the router answers must answer 200 off the liveness
+// lane and each path it does not must keep the refusal, so a list that drifts
+// fails here. The lane writes without a stall timeout, so every answer must be
+// small enough for the socket buffer to take whole.
+constexpr std::size_t kSocketBufferSafe = 1024;
+
 TEST_CASE("TestSaturatedLivenessMatchesTheAliasListAndReplyCap") {
   RunningServer server;
   std::vector<net::Socket> held;
   HoldEveryLane(server, held);
-  // The four aliases of the dispatcher's health branch (api_routes.cpp).
+  // The four aliases of the health route (router/src/app.rs).
   for (const std::string path : {"/", "/health", "/v1/health", "/healthz"}) {
     const auto response = server.Send("GET " + path + " HTTP/1.1\r\n\r\n");
     ExpectStatus(response, 200);
     assert(response.ends_with(R"({"status":"ok"})"));
-    assert(response.size() < GUFO_HTTP_LIVENESS_REPLY_MAX);
+    assert(response.size() < kSocketBufferSafe);
   }
   // Readiness is not liveness: it reads service state only the handler can
   // see, so it stays on the refusal even though it is a health-shaped GET.
@@ -437,7 +436,7 @@ TEST_CASE("TestSaturatedLivenessMatchesTheAliasListAndReplyCap") {
   const auto lost = lost_server.Send("GET /health HTTP/1.1\r\n\r\n");
   ExpectStatus(lost, 503);
   assert(lost.find("\"status\":\"device_lost\"") != std::string::npos);
-  assert(lost.size() < GUFO_HTTP_LIVENESS_REPLY_MAX);
+  assert(lost.size() < kSocketBufferSafe);
   for (const net::Socket socket : held) {
     net::CloseSocket(socket);
   }

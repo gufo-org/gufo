@@ -1,5 +1,4 @@
-#include <gufo/speech_stream.h>
-
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cassert>
@@ -11,12 +10,12 @@
 #include <cstdlib>
 #include <deque>
 #include <initializer_list>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <numbers>
 #include <optional>
-#include <random>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -27,125 +26,30 @@
 #include "src/platform/os/net.hpp"
 #include "src/serving/api/api_routes.hpp"
 #include "src/serving/api/websocket_upgrade.hpp"
-#include "src/serving/audio/asr_service.hpp"
-#include "src/serving/audio/audio_buffer.hpp"
-#include "src/serving/audio/audio_stream.hpp"
-#include "src/serving/audio/realtime_audio.hpp"
-#include "src/serving/audio/tts_service.hpp"
-#include "src/serving/audio/voice_activity.hpp"
+#include "src/serving/audio/cpp/asr_service.hpp"
+#include "src/serving/audio/cpp/audio_buffer.hpp"
+#include "src/serving/audio/cpp/realtime_audio.hpp"
+#include "src/serving/audio/cpp/tts_service.hpp"
+#include "tests/support/audio_stream.hpp"
+#include "tests/support/websocket_client.hpp"
 
 namespace {
 namespace net = gufo::net;
 using namespace gufo::server;
 namespace json = gufo::json;
+using Client = gufo::test::WebSocketClient;
 
-class Client {
-public:
-  Client(int port, std::string_view path, std::string first = {},
-         std::string_view key = "dGhlIHNhbXBsZSBub25jZQ==",
-         std::string_view authorization = "", std::string_view extra = {}) {
-    fd = net::CreateStreamSocket(AF_INET);
-    assert(fd != net::kInvalidSocket);
-    assert(net::SetSocketTimeouts(fd, 3'000));
-    sockaddr_in address{.sin_family = AF_INET, .sin_port = htons(port)};
-    assert(::inet_pton(AF_INET, "127.0.0.1", &address.sin_addr) == 1);
-    assert(::connect(fd, reinterpret_cast<sockaddr*>(&address),
-                     sizeof(address)) == 0);
-    Send("GET " + std::string(path) +
-         " HTTP/1.1\r\nHost: localhost\r\nUpgrade: other,\twebsocket\r\n"
-         "Connection: keep-alive,\tUpgrade\r\nSec-WebSocket-Version: "
-         "13\r\nSec-WebSocket-Key: " +
-         std::string(key) + "\r\n" +
-         (authorization.empty()
-              ? std::string()
-              : "Authorization: " + std::string(authorization) + "\r\n") +
-         std::string(extra) + "\r\n" + first);
-    while (!headers.ends_with("\r\n\r\n")) {
-      char c;
-      Read(&c, 1);
-      headers += c;
-    }
+// Mono floats of little-endian PCM16 bytes.
+std::vector<float> DecodePcm16(std::string_view bytes) {
+  std::vector<float> samples(bytes.size() / 2);
+  for (std::size_t i = 0; i < samples.size(); ++i) {
+    const auto bits = static_cast<std::uint16_t>(
+        static_cast<unsigned char>(bytes[2 * i]) |
+        (static_cast<unsigned char>(bytes[2 * i + 1]) << 8));
+    samples[i] = static_cast<std::int16_t>(bits) / 32768.0F;
   }
-  ~Client() {
-    net::ShutdownSocket(fd, net::ShutdownHow::kReadWrite);
-    net::CloseSocket(fd);
-  }
-  void Send(std::string_view bytes) {
-    while (!bytes.empty()) {
-      const auto count = net::SendNoSignal(fd, bytes.data(), bytes.size());
-      assert(count > 0);
-      bytes.remove_prefix(static_cast<std::size_t>(count));
-    }
-  }
-  static std::string Frame(std::string_view payload, unsigned opcode = 1,
-                           bool final = true, bool masked = true) {
-    std::string frame(1, static_cast<char>((final ? 128 : 0) | opcode));
-    const unsigned mask = masked ? 128 : 0;
-    if (payload.size() < 126)
-      frame += static_cast<char>(mask | payload.size());
-    else if (payload.size() <= 65535) {
-      frame += static_cast<char>(mask | 126);
-      frame += static_cast<char>(payload.size() >> 8);
-      frame += static_cast<char>(payload.size() & 255);
-    } else {
-      frame += static_cast<char>(mask | 127);
-      for (int shift = 56; shift >= 0; shift -= 8)
-        frame += static_cast<char>((payload.size() >> shift) & 255);
-    }
-    if (masked)
-      frame += "abcd";
-    for (std::size_t i = 0; i < payload.size(); ++i)
-      frame += static_cast<char>(payload[i] ^ (masked ? "abcd"[i % 4] : 0));
-    return frame;
-  }
-  void Text(std::string_view text) { Send(Frame(text)); }
-  std::pair<unsigned, std::string> Receive() {
-    std::array<unsigned char, 2> head{};
-    Read(reinterpret_cast<char*>(head.data()), 2);
-    assert((head[0] & 128) && !(head[1] & 128));
-    std::size_t size = head[1] & 127;
-    if (size >= 126) {
-      const int count = size == 126 ? 2 : 8;
-      size = 0;
-      for (int i = 0; i < count; ++i) {
-        unsigned char byte;
-        Read(reinterpret_cast<char*>(&byte), 1);
-        size = size * 256 + byte;
-      }
-    }
-    assert(size < (4U << 20));
-    std::string payload(size, '\0');
-    Read(payload.data(), payload.size());
-    return {head[0] & 15, std::move(payload)};
-  }
-  std::string Next() {
-    auto [opcode, payload] = Receive();
-    assert(opcode == 1);
-    return json::parse(payload).member_str("type");
-  }
-  json::Value Event(std::string_view type) {
-    auto [opcode, payload] = Receive();
-    assert(opcode == 1);
-    auto event = json::parse(payload);
-    if (event.member_str("type") != type)
-      std::fprintf(stderr, "expected %s, got %s\n", std::string(type).c_str(),
-                   payload.c_str());
-    assert(event.member_str("type") == type);
-    return event;
-  }
-  net::Socket fd;
-  std::string headers;
-
-private:
-  void Read(char* bytes, std::size_t size) {
-    while (size) {
-      const auto count = net::Receive(fd, bytes, size);
-      assert(count > 0);
-      bytes += count;
-      size -= static_cast<std::size_t>(count);
-    }
-  }
-};
+  return samples;
+}
 
 // The raw response to a JSON POST.
 std::string HttpPost(int port, std::string_view path, std::string_view body) {
@@ -195,6 +99,8 @@ std::string HttpGet(int port, std::string_view path) {
 // its pieces' text.
 class FakeLive final : public LiveTranscription {
 public:
+  FakeLive() { ++open; }
+  ~FakeLive() override { --open; }
   bool Push(std::span<const float> samples, const Text& on_text,
             std::string*) override {
     assert(!samples.empty());
@@ -206,6 +112,9 @@ public:
     return on_text(".");
   }
   const std::string& text() const override { return text_; }
+
+  // Streams a session still holds.
+  static inline std::atomic<int> open{0};
 
 private:
   std::string text_;
@@ -297,10 +206,33 @@ private:
   std::string last_;
 };
 
+// Routes a test adds get a reference to the server's text backend, so those
+// servers need one, though the routes never use it.
+class UnusedBackend final : public TextGenerationBackend {
+public:
+  using TextGenerationBackend::chat;
+  using TextGenerationBackend::complete;
+  std::string model_id() const override { return "unused"; }
+  bool ready() const override { return false; }
+  Result complete(std::string_view, std::size_t,
+                  const gufo::sampling::SamplingConfig&,
+                  const CancellationCheck&, const TokenCallback&,
+                  std::string_view, const std::vector<std::string>&, bool, bool,
+                  bool) override {
+    std::abort();
+  }
+  Result chat(const ChatRequest&, std::size_t,
+              const gufo::sampling::SamplingConfig&, const CancellationCheck&,
+              const TokenCallback&) override {
+    std::abort();
+  }
+  std::size_t count_tokens(std::string_view) const override { std::abort(); }
+};
+
 // A client that only listens to streamed output stays connected while the
 // server sends binary frames.
 void ListeningClientIsNotIdle() {
-  HttpServer server("127.0.0.1", 0, nullptr);
+  HttpServer server("127.0.0.1", 0, std::make_shared<UnusedBackend>());
   server.add("GET", "/ws-stream", [](const HttpRequest& req, auto&) {
     return UpgradeWebSocket(req, [](WebSocket& socket) {
       for (int i = 0; i < 10; ++i) {
@@ -329,8 +261,8 @@ void ListeningClientIsNotIdle() {
 // An upgraded session keeps its connection slot until it ends, so open
 // WebSockets count toward the connection limit like any request in progress.
 void WebSocketHoldsConnectionSlot() {
-  HttpServer server("127.0.0.1", 0, nullptr, nullptr, nullptr, nullptr,
-                    {.max_connections = 1});
+  HttpServer server("127.0.0.1", 0, std::make_shared<UnusedBackend>(), nullptr,
+                    nullptr, nullptr, {.max_connections = 1});
   server.add("GET", "/ws-echo", [](const HttpRequest& req, auto&) {
     return UpgradeWebSocket(req, [](WebSocket& socket) {
       std::string text;
@@ -372,47 +304,6 @@ std::string Pcm(double seconds, bool loud) {
     samples[i] = noise + (loud ? 0.3F * std::sin(0.11F * float(i)) : 0.0F);
   }
   return EncodePcm16(samples);
-}
-void VoiceActivityDetects() {
-  VoiceActivity vad({.threshold = 0.5, .silence_duration_ms = 300}, 24000);
-  auto samples = [](const std::string& pcm) {
-    std::vector<float> out(pcm.size() / 2);
-    for (std::size_t i = 0; i < out.size(); ++i)
-      out[i] = float(std::int16_t(std::uint16_t(
-                   static_cast<unsigned char>(pcm[2 * i]) |
-                   (static_cast<unsigned char>(pcm[2 * i + 1]) << 8)))) /
-               32768.0F;
-    return out;
-  };
-  assert(vad.Push(samples(Pcm(1.0, false))).empty());
-  const auto start = vad.Push(samples(Pcm(0.5, true)));
-  assert(start.size() == 1 && start[0].start);
-  // The first voiced frame, within one frame of the tone's onset.
-  assert(start[0].sample >= 24000 && start[0].sample <= 24000 + 480);
-  assert(vad.speaking());
-  const auto stop = vad.Push(samples(Pcm(0.5, false)));
-  assert(stop.size() == 1 && !stop[0].start);
-  assert(stop[0].sample >= 36000 + 7200 && stop[0].sample <= 36000 + 7680);
-  assert(!vad.speaking());
-  // A 60 ms click starts nothing; 140 ms of speech is too little for a turn.
-  assert(vad.Push(samples(Pcm(0.06, true) + Pcm(0.5, false))).empty());
-  const auto burst = vad.Push(samples(Pcm(0.14, true) + Pcm(0.5, false)));
-  assert(burst.size() == 2 && burst[1].voiced_ms < VoiceActivity::kMinSpeechMs);
-  // While the reply plays, quiet speech (its echo) starts no turn; loud
-  // speech does.
-  vad.Guard(true);
-  std::vector<float> quiet(12000);
-  for (std::size_t i = 0; i < quiet.size(); ++i)
-    quiet[i] = 0.01F * std::sin(0.11F * float(i));
-  assert(vad.Push(quiet).empty());
-  assert(vad.Push(samples(Pcm(0.3, true))).size() == 1);
-  // Steady loud noise is the floor, not speech.
-  VoiceActivity steady({}, 24000);
-  bool started = false;
-  for (int i = 0; i < 20; ++i)
-    for (const auto& event : steady.Push(samples(Pcm(0.25, true))))
-      started = started || (event.start && event.sample > 24000 * 4);
-  assert(!started);
 }
 // Live transcription and spoken conversations of a model that hears and
 // speaks, against fake streams.
@@ -662,6 +553,7 @@ void RealtimeStreams() {
   }
   server.stop();
   worker.join();
+  assert(FakeLive::open == 0);
 }
 // Open WebUI 0.13 voice calls: the session.update it sends, a transcript
 // for each turn before the client asks for the reply, and deletion of turns
@@ -887,7 +779,30 @@ namespace golden {
 struct Script {
   std::mutex mutex;
   std::map<std::string, std::deque<std::string>, std::less<>> outcomes;
+  std::vector<std::string> asked;
 
+  void Ask(std::string line) {
+    const std::lock_guard lock(mutex);
+    asked.push_back(std::move(line));
+  }
+  // Waits until the fakes were asked `line`.
+  void Await(std::string_view line) {
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (true) {
+      {
+        const std::lock_guard lock(mutex);
+        if (std::ranges::find(asked, line) != asked.end())
+          return;
+      }
+      if (std::chrono::steady_clock::now() > deadline) {
+        std::fprintf(stderr, "the fakes were never asked: %s\n",
+                     std::string(line).c_str());
+        std::abort();
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
   std::string Next(std::string_view fake) {
     const std::lock_guard lock(mutex);
     auto queue = outcomes.find(fake);
@@ -1011,8 +926,204 @@ TtsServiceOptions::Runner ScriptedSynthesizer() {
   };
 }
 
-// One recorded session: the frames it sent and received, in order, and the
-// server's close.
+// Speaks each piece of live text as it comes: one sample per byte. "early"
+// ends the speech, "fail" and "throw" break it, "flood" speaks until the
+// client is gone.
+TtsServiceOptions::Runner ScriptedLiveSynthesizer() {
+  return [](const gufo::ext::SynthesisRequest& request, const auto& cancelled,
+            gufo::ext::SynthesisResult* result, std::string* error) {
+    using gufo::ext::TtsTextInput;
+    result->sample_rate = 24000;
+    Fakes().Ask("speak voice=" + request.speaker + " text='" + request.text +
+                "' live=" + std::to_string(bool(request.next_text)));
+    if (!request.next_text) {
+      result->samples = {0.5F};
+      return !request.on_audio || request.on_audio(result->samples);
+    }
+    const auto ended = [](std::string_view how) {
+      Fakes().Ask("speech " + std::string(how));
+      return how == "ended" || how == "ended early";
+    };
+    while (true) {
+      std::string text;
+      const auto input = request.next_text(&text, std::chrono::milliseconds(5));
+      if (input == TtsTextInput::kWaiting)
+        continue;
+      if (input == TtsTextInput::kCancelled) {
+        *error = "scripted cancel";
+        return ended("cancelled");
+      }
+      if (input == TtsTextInput::kEnd)
+        return ended("ended");
+      Fakes().Ask("text '" + Short(text) + "'");
+      if (text == "fail") {
+        *error = "scripted failure";
+        return ended("failed");
+      }
+      if (text == "silent fail")
+        return ended("failed");
+      if (text == "throw")
+        throw std::runtime_error("scripted throw");
+      if (text == "early")
+        return ended("ended early");
+      if (text == "rate") {
+        result->sample_rate = 8000;
+        return ended("ended early");
+      }
+      if (text == "flood") {
+        const std::vector<float> second(24000);
+        while (request.on_audio(second)) {
+        }
+        Fakes().Ask("flood refused, cancelled=" + std::to_string(cancelled()));
+        return ended("refused");
+      }
+      if (!request.on_audio(std::vector<float>(text.size(), 0.25F)))
+        return ended("refused");
+    }
+  };
+}
+
+// A conversation that records what it is asked. The last user text picks its
+// reply; every call can also be scripted to fail or throw.
+class ScriptedVoice final : public VoiceConversation {
+public:
+  explicit ScriptedVoice(bool options) : options_(options) {}
+  ~ScriptedVoice() override { Fakes().Ask("conversation closed"); }
+  bool Configure(const Settings& settings, std::string* error) override {
+    return Does("configure", Describe(settings), error);
+  }
+  bool AppendAudio(std::span<const float> samples,
+                   std::string* error) override {
+    if (!Does("append", std::to_string(samples.size()), error))
+      return false;
+    audio_ += samples.size();
+    return true;
+  }
+  bool CommitAudio(std::size_t* samples, std::string* error) override {
+    if (!Does("commit", std::to_string(audio_), error))
+      return false;
+    *samples = std::exchange(audio_, 0);
+    last_ = "audio";
+    return *samples > 0;
+  }
+  bool ClearAudio(std::string* error) override {
+    if (!Does("clear", std::to_string(audio_), error))
+      return false;
+    audio_ = 0;
+    return true;
+  }
+  bool audio_open() const override { return audio_ > 0; }
+  bool TruncateReply(std::size_t samples, std::string* error) override {
+    return Does("truncate", std::to_string(samples), error);
+  }
+  std::vector<std::string> voices() const override {
+    return options_ ? std::vector<std::string>{"female", "male"}
+                    : std::vector<std::string>{};
+  }
+  bool supports_response_options() const override { return options_; }
+  bool DeleteUserTurn(std::string* error) override {
+    return options_ ? Does("delete", "", error)
+                    : VoiceConversation::DeleteUserTurn(error);
+  }
+  bool AddUserText(std::string_view text, std::string* error) override {
+    last_ = text;
+    return Does("text", Short(text), error);
+  }
+  bool AddToolOutputs(std::span<const std::string> outputs,
+                      std::string* error) override {
+    std::string all;
+    for (const auto& output : outputs)
+      all += '[' + output + ']';
+    last_ = "tools";
+    return Does("tools", all, error);
+  }
+  bool Respond(const Settings& settings, const Callbacks& callbacks,
+               Reply* reply, std::string* error) override {
+    *reply = {};
+    if (!Does("respond", last_ + ' ' + Describe(settings), error))
+      return false;
+    const std::vector<float> speech{-.5F, 0, .5F};
+    if (last_ == "wait") {
+      if (!callbacks.on_text("Well"))
+        return false;
+      while (!callbacks.cancelled())
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      Fakes().Ask("cancelled");
+      reply->cancelled = true;
+      return true;
+    }
+    if (last_ == "flood") {
+      Fakes().Ask("flooding");
+      const std::vector<float> second(24000);
+      while (callbacks.on_audio(second)) {
+      }
+      Fakes().Ask("flood refused, cancelled=" +
+                  std::to_string(callbacks.cancelled()));
+      return true;
+    }
+    if (last_ == "reason" && !(callbacks.on_reasoning("Let me ") &&
+                               callbacks.on_reasoning("think.")))
+      return false;
+    if (last_ == "calls")
+      reply->calls = {{"set_volume", R"({"volume":30})"}, {"stop", "{}"}};
+    if (last_ == "silent")
+      return true;
+    reply->incomplete = last_ == "incomplete";
+    reply->input_tokens = 5;
+    reply->output_tokens = 7;
+    if (last_ != "calls" &&
+        !(callbacks.on_text("Hi") && callbacks.on_text(" you")))
+      return false;
+    if (last_ != "calls" && settings.audio_output) {
+      // "long" is ten seconds of speech.
+      const std::size_t count = last_ == "long" ? 80'000 : 1;
+      std::vector<float> audio;
+      for (std::size_t i = 0; i < count; ++i)
+        audio.insert(audio.end(), speech.begin(), speech.end());
+      reply->audio_samples = 2 * audio.size();
+      if (!callbacks.on_audio(audio) || !callbacks.on_audio(audio))
+        return false;
+    }
+    if (last_ == "late fail") {
+      *error = "scripted late failure";
+      return false;
+    }
+    return true;
+  }
+
+private:
+  static std::string Describe(const Settings& settings) {
+    std::string out = "instructions='" + settings.instructions +
+                      "' audio=" + std::to_string(settings.audio_output) +
+                      " max=" + std::to_string(settings.max_output_tokens) +
+                      " reasoning=" + std::to_string(settings.reasoning) +
+                      " voice='" + settings.voice + "' response='" +
+                      settings.response_instructions +
+                      "' call=" + std::to_string(settings.call_tools) +
+                      " apart=" + std::to_string(settings.out_of_band);
+    for (const auto& tool : settings.tools)
+      out += " tool=" + tool;
+    return out;
+  }
+  static bool Does(const std::string& what, const std::string& with,
+                   std::string* error) {
+    Fakes().Ask(what + ' ' + with);
+    const auto outcome = Fakes().Next("voice." + what);
+    if (outcome == "throw")
+      throw std::runtime_error("scripted " + what + " throw");
+    if (outcome == "throw other")
+      throw 42;
+    if (outcome == "fail")
+      *error = "scripted " + what + " failure";
+    return outcome == "ok";
+  }
+  bool options_;
+  std::size_t audio_{0};
+  std::string last_;
+};
+
+// One recorded session: the frames it sent and received, in order, the
+// server's close, and what the fakes were asked.
 class Recorder {
 public:
   Recorder(std::vector<std::string>* lines, std::string name, int port,
@@ -1053,6 +1164,10 @@ public:
         return;
     }
   }
+  // The item of the last frame.
+  std::string LastItem() const {
+    return json::parse(last_payload_)["item"].member_str("id");
+  }
   // 100 ms appends of 24 kHz PCM16.
   void Speak(const std::string& pcm) {
     for (std::size_t at = 0; at < pcm.size(); at += 4800)
@@ -1066,6 +1181,33 @@ public:
     records_.push_back(std::move(record));
     client_->Send(Client::Frame(std::string("\x03\xE8", 2), 8));
     ServerClose();
+  }
+  // The client leaves without a close; what the fakes did is recorded once
+  // `last` was asked.
+  void Drop(std::string_view last) {
+    client_.reset();
+    Fakes().Await(last);
+    Finish();
+  }
+  // The server ends the connection; records the bytes it still sent. Waits
+  // like Drop.
+  void ServerGone(std::string_view last) {
+    std::string rest;
+    char bytes[256];
+    while (true) {
+      if (net::WaitReadable(client_->fd, 5'000) != net::WaitResult::kReady)
+        Fail("the server kept the connection open");
+      const auto count = net::Receive(client_->fd, bytes, sizeof(bytes));
+      if (count <= 0)
+        break;
+      rest.append(bytes, static_cast<std::size_t>(count));
+    }
+    auto record = Record("gone");
+    record["binary"] = Hex(rest);
+    records_.push_back(std::move(record));
+    client_.reset();
+    Fakes().Await(last);
+    Finish();
   }
   // Records frames up to the server's close.
   void ServerClose() {
@@ -1081,11 +1223,21 @@ public:
         break;
     }
     client_.reset();
+    Finish();
+  }
+
+private:
+  void Finish() {
     {
       const std::lock_guard lock(Fakes().mutex);
       for (const auto& [fake, queue] : Fakes().outcomes)
         if (!queue.empty())
           Fail("unused scripted outcome for " + fake);
+      for (auto& line : std::exchange(Fakes().asked, {})) {
+        auto record = Record("asked");
+        record["text"] = std::move(line);
+        records_.push_back(std::move(record));
+      }
     }
     // The session's request ID, from its first sess_r<n>.
     std::string id;
@@ -1105,8 +1257,6 @@ public:
       lines_->push_back(Normalize(record.dump(), id));
     records_.clear();
   }
-
-private:
   json::Value Record(std::string_view direction) const {
     auto record = json::Value::object();
     record["case"] = name_;
@@ -1167,6 +1317,565 @@ private:
 };
 
 }  // namespace golden
+
+// A server with one speech or transcription service for recorded sessions.
+class GoldenServer {
+public:
+  GoldenServer(std::shared_ptr<TtsService> tts, std::shared_ptr<AsrService> asr)
+      : http("127.0.0.1", 0, nullptr, nullptr, std::move(tts), std::move(asr),
+             {}) {
+    std::string error;
+    if (!http.start(&error))
+      std::abort();
+    worker_ = std::jthread([this] { http.run(); });
+  }
+  ~GoldenServer() { http.stop(); }
+  GoldenServer(const GoldenServer&) = delete;
+  GoldenServer& operator=(const GoldenServer&) = delete;
+  HttpServer http;
+
+private:
+  std::jthread worker_;
+};
+
+// Live text-to-speech: audio before the text ends, and every way a live
+// utterance ends.
+void LiveSpeechSequences(std::vector<std::string>* lines) {
+  using golden::Fakes;
+  using golden::Recorder;
+  GoldenServer server(std::make_shared<TtsService>(TtsServiceOptions{
+                          .validate_model = false,
+                          .voices = {"ryan"},
+                          .runner = golden::ScriptedLiveSynthesizer(),
+                          .concurrent = true,
+                          .supports_text_streaming = true}),
+                      nullptr);
+  const std::string config =
+      R"({"type":"session.config","voice":"ryan","response_format":"pcm","stream_audio":true})";
+  const std::string done = R"({"type":"input.done"})";
+  const auto text = [](std::string_view value) {
+    auto message = json::Value::object();
+    message["type"] = "input.text";
+    message["text"] = std::string(value);
+    return message.dump();
+  };
+  const auto session = [&](std::string name) {
+    auto s = std::make_unique<Recorder>(
+        lines, std::move(name), server.http.port(), "/v1/audio/speech/stream");
+    s->Exchange(config, 0);
+    return s;
+  };
+  {
+    auto s = session("tts.dual");
+    s->Exchange(text("Hello "), 2);  // audio.start and its audio
+    s->Exchange(text("world. "), 1);
+    s->Exchange(text(""), 0);
+    s->Exchange(text("  "), 1);
+    s->Exchange(config, 1);  // an utterance is open
+    s->Exchange(text("One. Two! "), 1);
+    s->Exchange(done, 2);  // audio.done, session.done
+    s->Exchange(text("Again"), 2);
+    s->Exchange(done, 2);
+    s->Exchange(done, 1);  // nothing was said
+    s->Exchange(text(" \n"), 0);
+    s->Exchange(done, 1);
+    s->Exchange(text(std::string(16000, 'a')), 2);
+    s->Exchange(text(std::string(385, 'b')), 1);  // over 16 KiB
+    s->Exchange(text(std::string(384, 'c')), 1);
+    s->Exchange(done, 2);
+    // Only unsplit PCM streams its text.
+    s->Exchange(
+        R"({"type":"session.config","voice":"ryan","response_format":"pcm","stream_audio":true,"split_granularity":"sentence"})",
+        0);
+    s->Exchange(text("Split. "), 3);
+    s->Exchange(done, 1);
+    s->Exchange(
+        R"({"type":"session.config","voice":"ryan","response_format":"wav"})",
+        0);
+    s->Exchange(text("Whole"), 0);
+    s->Exchange(done, 4);
+    s->Close();
+  }
+  for (const char* fails : {"fail", "silent fail", "throw", "rate"}) {
+    // Reported while the client sends nothing more.
+    auto s = session("tts.dual_" + std::string(fails));
+    s->Exchange(text("Hello "), 2);
+    s->Send(text(fails));
+    s->ServerClose();
+  }
+  for (const bool more : {false, true}) {
+    // The speech ends before the text does.
+    auto s = session(more ? "tts.dual_early" : "tts.dual_early_done");
+    s->Exchange(text("Hello "), 2);
+    s->Send(text("early"));
+    Fakes().Await("speech ended early");
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    s->Exchange(text(" "), 0);
+    if (!more) {
+      s->Exchange(done, 2);
+      s->Close();
+      continue;
+    }
+    s->Send(text("more"));
+    s->ServerClose();
+  }
+  {
+    auto s = session("tts.dual_session_close");
+    s->Exchange(text("Hello "), 2);
+    s->Send(R"({"type":"session.close"})");
+    s->ServerClose();
+  }
+  {
+    auto s = session("tts.dual_close");
+    s->Exchange(text("Hello "), 2);
+    s->Close();
+  }
+  {
+    auto s = session("tts.dual_drop");
+    s->Exchange(text("Hello "), 2);
+    s->Drop("speech cancelled");
+  }
+  {
+    // A client that does not read holds back no other session.
+    auto stuck =
+        std::make_unique<Client>(server.http.port(), "/v1/audio/speech/stream");
+    stuck->Text(config);
+    stuck->Text(text("flood"));
+    Fakes().Await("text 'flood'");
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    auto s = session("tts.dual_beside_a_slow_client");
+    s->Exchange(text("Hello "), 2);
+    s->Exchange(done, 2);
+    s->Exchange(R"({"type":"bogus"})", 1);
+    stuck.reset();
+    Fakes().Await("speech refused");
+    s->Close();
+  }
+  {
+    auto s = session("tts.dual_server_stop");
+    s->Exchange(text("Hello "), 2);
+    server.http.stop();
+    s->ServerGone("speech cancelled");
+  }
+}
+
+// A turn 40 dB under the speech of Pcm.
+std::string QuietPcm() {
+  auto echo = DecodePcm16(Pcm(0.6, true));
+  double peak = 0;
+  for (const float sample : echo)
+    peak = std::max(peak, std::abs(double(sample)));
+  for (float& sample : echo)
+    sample = float(sample * 0.012 / peak);
+  return Pcm(0.3, false) + EncodePcm16(echo) + Pcm(0.4, false);
+}
+
+// Spoken conversations: what the client hears and what the model is asked.
+void VoiceSequences(std::vector<std::string>* lines) {
+  using golden::Fakes;
+  using golden::Queue;
+  using golden::Recorder;
+  std::atomic<bool> options{true};
+  GoldenServer server(
+      nullptr,
+      std::make_shared<AsrService>(AsrServiceOptions{
+          .validate_model = false,
+          .model_id = "voice",
+          .runner =
+              [](const gufo::ext::TranscriptionRequest& request, const auto&,
+                 auto* result, std::string* error) {
+                // Loudness tells silence, speech and the wrong rate apart; the
+                // resampler's own bits have their own test.
+                double sum = 0;
+                for (const float sample : request.pcm16k)
+                  sum += double(sample) * sample;
+                Fakes().Ask(
+                    "transcribe " + std::to_string(request.pcm16k.size()) +
+                    " db=" +
+                    std::to_string(std::lround(
+                        10 * std::log10(sum / request.pcm16k.size() + 1e-9))) +
+                    " language=" + request.language.value_or("none") +
+                    " prompt=" + request.context +
+                    " tokens=" + std::to_string(request.max_new_tokens));
+                const auto outcome = Fakes().Next("asr");
+                if (outcome == "throw")
+                  throw std::runtime_error("scripted throw");
+                if (outcome == "fail")
+                  *error = "scripted failure";
+                result->text = "What I said.";
+                return outcome == "ok";
+              },
+          .voice = [&](std::uint32_t rate, std::string* error)
+              -> std::unique_ptr<VoiceConversation> {
+            Fakes().Ask("open " + std::to_string(rate));
+            const auto outcome = Fakes().Next("voice.open");
+            if (outcome == "ok")
+              return std::make_unique<golden::ScriptedVoice>(options.load());
+            *error = "scripted open failure";
+            return nullptr;
+          }}));
+  const auto session = [&](std::string name) {
+    auto s = std::make_unique<Recorder>(lines, std::move(name),
+                                        server.http.port(), "/v1/realtime");
+    s->Read(1);  // session.created
+    return s;
+  };
+  const auto append = [](std::size_t bytes) {
+    return R"({"type":"input_audio_buffer.append","audio":")" +
+           EncodeAudioBase64(std::string(bytes, '\1')) + "\"}";
+  };
+  const auto update = [](std::string_view inner) {
+    return R"({"type":"session.update","session":)" + std::string(inner) + "}";
+  };
+  const auto say = [](std::string_view value) {
+    return R"({"type":"conversation.item.create","item":{"type":"message","role":"user","content":[{"type":"input_text","text":")" +
+           std::string(value) + R"("}]}})";
+  };
+  const std::string commit = R"({"type":"input_audio_buffer.commit"})";
+  const std::string clear = R"({"type":"input_audio_buffer.clear"})";
+  const std::string respond = R"({"type":"response.create"})";
+  const std::string cancel = R"({"type":"response.cancel"})";
+  const auto vad = [&](std::string_view more) {
+    return update(
+        R"({"audio":{"input":{"turn_detection":{"type":"server_vad","silence_duration_ms":200)" +
+        std::string(more) + "}}}}");
+  };
+  // Replies are guarded against their own echo until 300 ms after they end.
+  const auto echo_ends = [] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+  };
+  {
+    auto s = session("voice.turns");
+    s->Send(append(4800));
+    s->Exchange(commit, 2);  // committed, created
+    s->Send(respond);
+    s->Until("response.done");
+    s->Exchange(commit, 1);  // nothing buffered
+    s->Send(append(4800));
+    s->Exchange(clear, 1);
+    s->Exchange(append(4801), 1);  // odd byte count
+    for (const char* text :
+         {"hello", "reason", "silent", "incomplete", "late fail", "calls"}) {
+      s->Exchange(say(text), 1);
+      s->Send(respond);
+      s->Until("response.done");
+    }
+    s->Exchange(cancel, 1);  // nothing to cancel
+    s->Exchange(
+        update(
+            R"({"output_modalities":["text"],"instructions":"Be kind.","max_output_tokens":99,"tools":[{"type":"function","name":"stop","parameters":{"type":"object"}}],"audio":{"output":{"voice":"male"}}})"),
+        1);
+    s->Exchange(say("hello"), 1);
+    s->Send(respond);
+    s->Until("response.done");
+    s->Exchange(update(R"({"audio":{"output":{"voice":"nobody"}}})"), 1);
+    s->Exchange(update(R"({"model":"other"})"), 1);
+    s->Exchange("{", 1);
+    s->Exchange(R"({"type":"bogus","event_id":"evt_1"})", 1);
+    s->Close();
+  }
+  options = false;
+  {
+    auto s = session("voice.plain");
+    s->Exchange(update(R"({"audio":{"output":{"voice":"female"}}})"), 1);
+    s->Exchange(say("hello"), 1);
+    s->Exchange(
+        R"({"type":"response.create","response":{"instructions":"Be brief."}})",
+        1);
+    s->Close();
+  }
+  options = true;
+  {
+    // Each call of the conversation fails, then throws; the session goes on.
+    auto s = session("voice.failures");
+    for (const char* outcome : {"fail", "throw"}) {
+      Queue("voice.configure", {outcome});
+      s->Exchange(update(R"({"instructions":"x"})"), 1);
+      Queue("voice.append", {outcome});
+      s->Exchange(append(4800), 1);
+      s->Send(append(4800));
+      Queue("voice.commit", {outcome});
+      s->Exchange(commit, 1);
+      Queue("voice.clear", {outcome});
+      s->Exchange(clear, 1);
+      s->Exchange(clear, 1);
+      Queue("voice.text", {outcome});
+      s->Exchange(say("hello"), 1);
+    }
+    s->Exchange(say("hello"), 1);
+    Queue("voice.respond", {"fail"});
+    s->Send(respond);
+    s->Until("response.done");
+    s->Send(respond);
+    s->Until("response.done");
+    s->Close();
+  }
+  {
+    auto s = session("voice.cancel");
+    s->Exchange(say("wait"), 1);
+    s->Exchange(respond, 1);  // response.created
+    s->Until("response.output_audio_transcript.delta");
+    // Handled in order once the reply ends.
+    s->Exchange(say("hello"), 0);
+    s->Exchange(respond, 0);
+    s->Send(cancel);
+    s->Until("response.done");
+    s->Until("response.done");
+    s->Close();
+  }
+  {
+    // 8 MiB of events wait behind a reply; the next one is refused.
+    auto s = session("voice.queue");
+    s->Exchange(say("wait"), 1);
+    s->Send(respond);
+    s->Until("response.output_audio_transcript.delta");
+    s->Send(append(2'880'000));
+    s->Send(append(2'880'000));
+    // Refused at once by the session's reader, which then has taken both: the
+    // transport ends a session with as much still unread.
+    s->Exchange(R"({"type":"_taken"})", 1);
+    s->Exchange(append(2'880'000), 1);
+    s->Send(clear);
+    s->Send(cancel);
+    s->Until("input_audio_buffer.cleared");
+    s->Close();
+  }
+  const auto utterance = Pcm(0.3, false) + Pcm(0.6, true) + Pcm(0.4, false);
+  {
+    auto s = session("voice.vad");
+    s->Exchange(vad(""), 1);
+    s->Speak(utterance);
+    s->Until("response.done");
+    echo_ends();
+    s->Speak(Pcm(0.14, true) + Pcm(0.5, false));  // noise
+    s->Until("input_audio_buffer.cleared");
+    // Speech while a reply runs interrupts it.
+    s->Exchange(say("wait"), 1);
+    s->Send(respond);
+    s->Until("response.output_audio_transcript.delta");
+    s->Speak(Pcm(0.3, false) + Pcm(0.6, true));
+    s->Until("response.done");
+    s->Speak(Pcm(0.4, false));
+    s->Until("response.done");
+    s->Exchange(vad(R"(,"create_response":false)"), 1);
+    echo_ends();
+    s->Speak(utterance);
+    s->Until("conversation.item.created");
+    s->Close();
+  }
+  {
+    // A reply that is not to be interrupted goes on while the user speaks.
+    auto s = session("voice.vad_no_interrupt");
+    s->Exchange(vad(R"(,"interrupt_response":false,"create_response":false)"),
+                1);
+    s->Exchange(say("wait"), 1);
+    s->Send(respond);
+    s->Until("response.output_audio_transcript.delta");
+    s->Speak(utterance);
+    s->Until("input_audio_buffer.speech_stopped");
+    s->Send(cancel);
+    s->Until("conversation.item.created");
+    s->Close();
+  }
+  {
+    // While the client still plays a reply, its quiet echo starts no turn,
+    // and truncating the reply ends that. The echo is 40 dB under the speech.
+    auto s = session("voice.playback");
+    s->Exchange(vad(R"(,"create_response":false)"), 1);
+    s->Exchange(say("long"), 1);
+    s->Send(respond);
+    s->Until("response.output_item.done");
+    const auto item = s->LastItem();
+    s->Until("response.done");
+    const auto quiet = QuietPcm();
+    s->Speak(quiet);
+    s->Exchange(R"({"type":"conversation.item.truncate","item_id":")" + item +
+                    R"(","content_index":0,"audio_end_ms":40})",
+                1);
+    echo_ends();
+    s->Speak(quiet);
+    s->Until("conversation.item.created");
+    s->Close();
+  }
+  {
+    auto s = session("voice.transcripts");
+    s->Exchange(
+        update(
+            R"({"audio":{"input":{"transcription":{"model":"voice","language":"en","prompt":"Names."}}}})"),
+        1);
+    const auto turn = [&](const std::string& pcm) {
+      s->Speak(pcm);
+      s->Send(commit);
+    };
+    turn(Pcm(0.6, true));
+    s->Until("conversation.item.input_audio_transcription.completed");
+    turn(Pcm(0.3, false));
+    s->Until("conversation.item.input_audio_transcription.completed");
+    for (const char* outcome : {"fail", "throw"}) {
+      Queue("asr", {outcome});
+      turn(Pcm(0.2, true));
+      s->Until("conversation.item.input_audio_transcription.failed");
+    }
+    // Cleared audio is in no transcript.
+    s->Speak(Pcm(0.2, true));
+    s->Exchange(clear, 1);
+    turn(Pcm(0.2, true));
+    s->Until("conversation.item.input_audio_transcription.completed");
+    s->Close();
+  }
+  {
+    Queue("voice.open", {"fail"});
+    auto s = session("voice.unavailable");
+    s->ServerClose();
+  }
+  {
+    auto s = session("voice.drop");
+    s->Exchange(say("wait"), 1);
+    s->Send(respond);
+    s->Until("response.output_audio_transcript.delta");
+    s->Drop("conversation closed");
+  }
+  {
+    auto stuck = std::make_unique<Client>(server.http.port(), "/v1/realtime");
+    stuck->Text(say("flood"));
+    stuck->Text(respond);
+    Fakes().Await("flooding");
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    auto s = session("voice.beside_a_slow_client");
+    s->Exchange(say("hello"), 1);
+    s->Send(respond);
+    s->Until("response.done");
+    stuck.reset();
+    Fakes().Await("conversation closed");
+    s->Close();
+  }
+  {
+    auto s = session("voice.server_stop");
+    s->Exchange(say("wait"), 1);
+    s->Send(respond);
+    s->Until("response.output_audio_transcript.delta");
+    server.http.stop();
+    s->ServerGone("conversation closed");
+  }
+}
+
+// Spoken conversations again, with checks in place of a recording.
+void VoiceChecks() {
+  using golden::Queue;
+  using golden::Recorder;
+  GoldenServer server(
+      nullptr,
+      std::make_shared<AsrService>(AsrServiceOptions{
+          .validate_model = false,
+          .model_id = "voice",
+          .runner = [](const auto&, const auto&, auto*, auto*) -> bool {
+            throw 42;
+          },
+          .voice = [](std::uint32_t,
+                      std::string*) -> std::unique_ptr<VoiceConversation> {
+            return std::make_unique<golden::ScriptedVoice>(true);
+          }}));
+  std::vector<std::string> seen;
+  const auto session = [&] {
+    seen.clear();
+    auto s = std::make_unique<Recorder>(&seen, "voice", server.http.port(),
+                                        "/v1/realtime");
+    s->Read(1);  // session.created
+    return s;
+  };
+  // How many recorded lines hold all `texts`.
+  const auto lines = [&](std::initializer_list<std::string_view> texts) {
+    return std::ranges::count_if(seen, [&](const std::string& line) {
+      return std::ranges::all_of(texts, [&](std::string_view text) {
+        return line.find(text) != std::string::npos;
+      });
+    });
+  };
+  constexpr std::string_view kError = R"("{\"type\":\"error\")";
+  const std::string respond = R"({"type":"response.create"})";
+  const std::string detect =
+      R"({"type":"session.update","session":{"audio":{"input":{"turn_detection":{"type":"server_vad","silence_duration_ms":200,"create_response":false,"interrupt_response":false}}}}})";
+  const auto say = [](std::string_view text) {
+    return R"({"type":"conversation.item.create","item":{"type":"message","role":"user","content":[{"type":"input_text","text":")" +
+           std::string(text) + R"("}]}})";
+  };
+  {
+    // No reply plays when a session starts: quiet speech is a turn.
+    auto s = session();
+    s->Exchange(detect, 1);
+    s->Speak(QuietPcm());
+    s->Until("conversation.item.created");
+    s->Close();
+  }
+  {
+    // A reply that is not to be interrupted runs while the user speaks: the
+    // cancel still finds it.
+    auto s = session();
+    s->Exchange(detect, 1);
+    s->Exchange(say("wait"), 1);
+    s->Send(respond);
+    s->Until("response.output_audio_transcript.delta");
+    s->Speak(Pcm(0.3, false) + Pcm(0.6, true));
+    s->Until("input_audio_buffer.speech_started");
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    s->Send(R"({"type":"response.cancel"})");
+    s->Until("response.done");
+    s->Speak(Pcm(0.4, false));
+    s->Until("conversation.item.created");
+    s->Close();
+    assert(lines({kError}) == 0);
+  }
+  {
+    // Events that were worked on no longer count for the queue.
+    auto s = session();
+    for (int i = 0; i < 4; ++i) {
+      s->Send(R"({"type":"input_audio_buffer.append","audio":")" +
+              EncodeAudioBase64(std::string(2'880'000, '\1')) + "\"}");
+      s->Exchange(R"({"type":"input_audio_buffer.clear"})", 1);
+    }
+    s->Close();
+    assert(lines({kError}) == 0);
+    assert(lines({"input_audio_buffer.cleared"}) == 4);
+  }
+  {
+    auto s = session();
+    s->Exchange(
+        R"({"type":"session.update","session":{"output_modalities":["text"],"reasoning":{"effort":"high"}}})",
+        1);
+    s->Send(
+        R"({"type":"response.create","response":{"instructions":"Be brief."}})");
+    s->Until("response.done");
+    s->Close();
+    assert(lines({"respond ", " reasoning=1 ", "response='Be brief.'"}) == 1);
+  }
+  {
+    // A transcriber that throws no std::exception fails the transcript alone.
+    auto s = session();
+    s->Exchange(
+        R"({"type":"session.update","session":{"audio":{"input":{"transcription":{"model":"voice"}}}}})",
+        1);
+    s->Speak(Pcm(0.2, true));
+    s->Send(R"({"type":"input_audio_buffer.commit"})");
+    s->Until("conversation.item.input_audio_transcription.failed");
+    s->Send(respond);
+    s->Until("response.done");
+    s->Close();
+    assert(lines({"transcription.failed", "internal error"}) == 1);
+  }
+  {
+    // A reply that throws fails alone. The C++ session ended the server here.
+    auto s = session();
+    Queue("voice.respond", {"throw", "throw other"});
+    for (int i = 0; i < 3; ++i) {
+      s->Send(respond);
+      s->Until("response.done");
+    }
+    s->Close();
+    assert(lines({"response.done", "scripted respond throw"}) == 1);
+    assert(lines({"response.done", "internal error"}) == 1);
+    assert(lines({"response.done", R"(\"status\":\"completed\")"}) == 1);
+  }
+}
 
 void GoldenSequences() {
   using golden::Queue;
@@ -1609,6 +2318,8 @@ void GoldenSequences() {
     s->Send(R"({"type":"session.close"})");
     s->ServerClose();
   }
+  LiveSpeechSequences(&lines);
+  VoiceSequences(&lines);
   server.stop();
   live_server.stop();
   worker.join();
@@ -1663,164 +2374,93 @@ void GoldenSequences() {
                        .count()));
 }
 
-// A frozen copy of the C++ TakeSpeechSegments that the Rust speech stream
-// replaced. Delete it once Rust tests pin the expected segments.
-std::vector<std::string> FrozenTakeSpeechSegments(std::string* pending,
-                                                  std::string_view granularity,
-                                                  bool flush) {
-  std::vector<std::string> result;
-  if (granularity != "none") {
-    std::size_t start = 0;
-    for (std::size_t i = 0; i < pending->size(); ++i) {
-      const char c = (*pending)[i];
-      const bool latin =
-          c == '.' || c == '!' || c == '?' ||
-          (granularity == "clause" && (c == ',' || c == ';' || c == ':'));
-      std::size_t end = 0;
-      if (c == '\n')
-        end = i + 1;
-      if (latin && i + 1 < pending->size() &&
-          ((*pending)[i + 1] == ' ' || (*pending)[i + 1] == '\n' ||
-           (*pending)[i + 1] == '\t'))
-        end = i + 1;
-      const auto tail = std::string_view(*pending).substr(i);
-      for (const auto mark : {std::string_view("。"), std::string_view("！"),
-                              std::string_view("？"), std::string_view("।")})
-        if (tail.starts_with(mark))
-          end = i + mark.size();
-      if (granularity == "clause")
-        for (const auto mark : {std::string_view("，"), std::string_view("；"),
-                                std::string_view("："), std::string_view("،")})
-          if (tail.starts_with(mark))
-            end = i + mark.size();
-      if (end != 0) {
-        result.push_back(pending->substr(start, end - start));
-        start = end;
-        i = end - 1;
-      }
-    }
-    pending->erase(0, start);
-  }
-  if (flush && !pending->empty()) {
-    result.push_back(std::move(*pending));
-    pending->clear();
-  }
-  return result;
-}
+}  // namespace
 
-// Streams seeded random texts through the Rust speech stream's C ABI, with a
-// service that accepts every body, and compares each audio.start with the
-// frozen segmenter. Splits fall on character boundaries, as WebSocket text
-// frames must be UTF-8.
-void SegmenterMatchesFrozenCopy() {
-  using Starts = std::vector<std::pair<std::int64_t, std::string>>;
-  const auto started = std::chrono::steady_clock::now();
-  Starts actual;
-  const GufoSpeechStreamHost host{
-      .context = &actual,
-      .send_text =
-          [](void* c, const std::uint8_t* data, std::size_t len) noexcept {
-            const auto event = json::parse(
-                std::string(reinterpret_cast<const char*>(data), len));
-            if (event.member_str("type") == "audio.start")
-              static_cast<Starts*>(c)->emplace_back(
-                  static_cast<std::int64_t>(
-                      event.member_size("sentence_index")),
-                  event.member_str("sentence_text"));
+// What a transcription socket asks of its runner, and how it ends when the
+// runner throws something other than a std::exception.
+void TranscriptionSocketRequests() {
+  std::mutex mutex;
+  std::vector<std::string> seen;
+  const auto see = [&](std::string line) {
+    std::lock_guard<std::mutex> lock(mutex);
+    seen.push_back(std::move(line));
+  };
+  auto asr = std::make_shared<AsrService>(AsrServiceOptions{
+      .validate_model = false,
+      .runner =
+          [&](const gufo::ext::TranscriptionRequest& request, const auto&,
+              auto* result, auto*) {
+            if (request.context == "raise")
+              throw 7;
+            see("buffered language=" + request.language.value_or("none") +
+                " prompt=" + request.context +
+                " samples=" + std::to_string(request.pcm16k.size()) +
+                " wav=" + std::to_string(request.wav.size()));
+            // The second text is refused: it does not extend the first.
+            if (request.on_text("One"))
+              see(request.on_text("Two") ? "went on" : "stopped");
+            result->text = "One";
+            result->chunks = 2;
             return true;
           },
-      .send_binary = [](void*, const std::uint8_t*,
-                        std::size_t) noexcept { return true; },
-      .cancelled = [](void*) noexcept { return false; },
-      .log_info = [](void*, const std::uint8_t*, std::size_t) noexcept {},
-      .validate = [](void*, const std::uint8_t*, std::size_t, GufoSpeechBytesFn,
-                     void*) noexcept { return GUFO_SPEECH_CALL_OK; },
-      .synthesize = [](void*, const std::uint8_t*, std::size_t,
-                       GufoSpeechSinkFn, void*, bool*, GufoSpeechBytesFn,
-                       void*) noexcept { return GUFO_SPEECH_CALL_OK; },
+      .live =
+          [&](const gufo::ext::LiveTranscriptionOptions& options,
+              std::string*) {
+            see("live rate=" + std::to_string(options.rate) +
+                " language=" + options.language.value_or("none"));
+            return std::unique_ptr<LiveTranscription>(new FakeLive);
+          }});
+  HttpServer server("127.0.0.1", 0, nullptr, nullptr, nullptr, asr, {});
+  std::string error;
+  assert(server.start(&error));
+  std::jthread worker([&] { server.run(); });
+  const std::string append =
+      R"({"type":"input_audio_buffer.append","audio":")" +
+      EncodeAudioBase64(std::string(4800, '\0')) + "\"}";
+  const std::string commit = R"({"type":"input_audio_buffer.commit"})";
+  const auto update = [](std::string_view transcription) {
+    return R"({"type":"session.update","session":{"audio":{"input":{"transcription":)" +
+           std::string(transcription) + "}}}}";
   };
-  const GufoSpeechStreamService service{.model_id = nullptr,
-                                        .model_id_len = 0,
-                                        .sample_rate = 24000,
-                                        .task_base = false,
-                                        .task_voice_design = false,
-                                        .task_custom_voice = false};
-  const std::vector<std::string> alphabet = {
-      "a",  "B",  "z",  ".", "!",  "?",  ",",  ";", ":", " ", "\t", "\n",
-      "。", "！", "？", "।", "，", "；", "：", "،", "3", ".", "1",  "4"};
-  std::mt19937 random(1507);
-  std::size_t texts = 0, segments = 0;
-  for (const std::string granularity : {"none", "sentence", "clause"}) {
-    const std::unique_ptr<GufoSpeechStream, decltype(&gufo_speech_stream_free)>
-        stream(gufo_speech_stream_new(&service, &host),
-               &gufo_speech_stream_free);
-    const auto handle = [&](const std::string& message) {
-      if (gufo_speech_stream_handle(
-              stream.get(),
-              reinterpret_cast<const std::uint8_t*>(message.data()),
-              message.size()) != 0) {
-        std::fprintf(stderr, "speech stream closed on %s\n", message.c_str());
-        std::exit(1);
-      }
-    };
-    auto config = json::Value::object();
-    config["type"] = "session.config";
-    config["response_format"] = "pcm";
-    config["split_granularity"] = granularity;
-    handle(config.dump());
-    for (int n = 0; n < 100; ++n) {
-      std::vector<std::string> parts(1);
-      std::string pending, text;
-      Starts expected;
-      const auto take = [&](bool flush) {
-        for (auto& part :
-             FrozenTakeSpeechSegments(&pending, granularity, flush))
-          if (part.find_first_not_of(" \r\n\t") != std::string::npos)
-            expected.emplace_back(expected.size(), std::move(part));
-      };
-      const bool each_character = n < 20;
-      while (text.size() < 200 - 4) {
-        auto unit = alphabet[random() % alphabet.size()];
-        if (random() % 16 == 0)
-          unit = "3.14";
-        text += unit;
-        if (!parts.back().empty() && (each_character || random() % 24 == 0))
-          parts.emplace_back();
-        parts.back() += unit;
-      }
-      for (const auto& part : parts) {
-        pending += part;
-        take(false);
-      }
-      take(true);
-      if (expected.size() > 64)
-        continue;
-      actual.clear();
-      for (const auto& part : parts) {
-        auto message = json::Value::object();
-        message["type"] = "input.text";
-        message["text"] = part;
-        handle(message.dump());
-      }
-      handle(R"({"type":"input.done"})");
-      if (actual != expected) {
-        std::fprintf(stderr, "segments differ (%s): %s\n", granularity.c_str(),
-                     json::Value(text).dump().c_str());
-        std::exit(1);
-      }
-      ++texts;
-      segments += expected.size();
+  const auto finish = [](Client& client) {
+    std::string type;
+    while (type != "conversation.item.input_audio_transcription.completed") {
+      type = client.Next();
+      assert(type != "error");
     }
+  };
+  {
+    Client client(server.port(), "/v1/realtime?intent=transcription");
+    client.Event("session.created");
+    for (const std::string_view transcription :
+         {R"({})", R"({"language":"en"})",
+          R"({"language":"it","prompt":"Names: Gufo."})"}) {
+      client.Text(update(transcription));
+      client.Event("session.updated");
+      client.Text(append);
+      client.Text(commit);
+      finish(client);
+    }
+    client.Text(update(R"({"prompt":"raise"})"));
+    client.Event("session.updated");
+    client.Text(append);
+    client.Text(commit);
+    client.Event("input_audio_buffer.committed");
+    client.Event("conversation.item.created");
+    // No event reports it.
+    assert(client.Receive().first == 8);
   }
-  std::fprintf(stderr,
-               "segmenter differential: %zu texts, %zu segments in %lld ms\n",
-               texts, segments,
-               static_cast<long long>(
-                   std::chrono::duration_cast<std::chrono::milliseconds>(
-                       std::chrono::steady_clock::now() - started)
-                       .count()));
+  server.stop();
+  worker.join();
+  assert(FakeLive::open == 0);
+  const std::vector<std::string> expected = {
+      "live rate=24000 language=none", "live rate=24000 language=en",
+      "buffered language=it prompt=Names: Gufo. samples=1600 wav=0", "stopped"};
+  if (seen != expected)
+    for (const auto& line : seen)
+      std::fprintf(stderr, "runner saw: %s\n", line.c_str());
+  assert(seen == expected);
 }
-}  // namespace
 
 // Live text through a text-streaming runner: audio starts before
 // input.done, a runner failure is reported without waiting for the client's
@@ -1855,9 +2495,17 @@ void LiveTextStreams() {
                 *error = "runner failed";
                 return false;
               }
-              const std::vector<float> audio = {0.25F};
+              const std::vector<float> audio = {
+                  text.starts_with("noise")
+                      ? std::numeric_limits<float>::quiet_NaN()
+                      : 0.25F};
               if (!request.on_audio(audio))
                 return false;
+              if (text.starts_with("short")) {
+                // The rest of the text arrives, and nobody reads it.
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                return true;
+              }
             }
             std::lock_guard<std::mutex> lock(mutex);
             spoken = text;
@@ -1908,6 +2556,21 @@ void LiveTextStreams() {
     const auto [opcode, close] = client.Receive();
     assert(opcode == 8 && close.starts_with(std::string("\x03\xF3", 2)));
   }
+  for (const auto& [text, message] :
+       {std::pair("noise ", "invalid_audio"),
+        std::pair("short ", "speech ended before its text input")}) {
+    Client client(server.port(), "/v1/audio/speech/stream");
+    client.Send(Client::Frame(config) +
+                Client::Frame(R"({"type":"input.text","text":")" +
+                              std::string(text) + R"("})") +
+                Client::Frame(R"({"type":"input.text","text":"unread"})") +
+                Client::Frame(R"({"type":"input.done"})"));
+    std::pair<unsigned, std::string> last, received = client.Receive();
+    for (; received.first != 8; received = client.Receive())
+      last = std::move(received);
+    assert(json::parse(last.second).member_str("message") == message);
+    assert(received.second.starts_with(std::string("\x03\xF3", 2)));
+  }
   {
     Client client(server.port(), "/v1/audio/speech/stream");
     client.Text(config);
@@ -1925,7 +2588,6 @@ void LiveTextStreams() {
 int main() {
   ListeningClientIsNotIdle();
   WebSocketHoldsConnectionSlot();
-  VoiceActivityDetects();
   std::atomic<int> tts_calls{0}, asr_calls{0};
   std::atomic<bool> entered{false}, cancelled{false};
   auto tts = std::make_shared<TtsService>(TtsServiceOptions{
@@ -2224,7 +2886,8 @@ int main() {
   RealtimeStreams();
   OpenWebUiVoiceCall();
   GoldenSequences();
-  SegmenterMatchesFrozenCopy();
+  VoiceChecks();
+  TranscriptionSocketRequests();
   RealtimeTurnsUseProviderRate();
   LiveTextStreams();
 }

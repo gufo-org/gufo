@@ -561,7 +561,7 @@ bool CoupledChecks(Engine& e, std::span<const std::int32_t> p, std::size_t gen,
 
 int main(int argc, char** argv) {
   std::string model, mtp, ids_path, trace, trace_out;
-  bool guided_only = false;
+  bool guided_only = false, quick = false;
   std::size_t prompt = 512, gen = 128, chunk = 77;
   int depth = 2;
   float gate = 0.0f;
@@ -591,6 +591,8 @@ int main(int argc, char** argv) {
       trace = v;
     else if (a == "--trace-out")
       trace_out = v;
+    else if (a == "--quick")
+      quick = v == "1";
     else if (a == "--fast")
       g_hash = g_values = v == "0";
     else {
@@ -656,6 +658,25 @@ int main(int argc, char** argv) {
         gen / ar_scr.seconds, gen / ar_fast.seconds, same ? "yes" : "NO",
         static_cast<double>(ar_minp.rows) / gen, ar_minp.candidates,
         ar_minp.tokens == ar.tokens ? "yes" : "NO");
+  }
+  if (quick) {
+    g_hash = false;
+    const Run again = Ar(*e, p, gen, 0.0F);
+    const Run minp = Ar(*e, p, gen, -5.3F);
+    const Run v = Spec(*e, p, gen, depth, Engine::kPassRows, vl, gate, true);
+    std::uint64_t h = 1469598103934665603ULL;
+    for (const std::uint64_t x : ar.hashes)
+      h = (h ^ x) * 1099511628211ULL;
+    std::printf(
+        "quick: AR logits %016llx, screened again %.2f tok/s, margin -5.3 "
+        "%.2f tok/s, MTP%d screened %.2f tok/s, verify %d rows %.2f ms, "
+        "%.1f candidates a row, spec == AR: %s\n",
+        static_cast<unsigned long long>(h), gen / again.seconds,
+        gen / minp.seconds, depth, gen / v.seconds, depth + 1,
+        g_verify_ms[depth + 1][1] / std::max(1, g_verify_n[depth + 1][1]),
+        v.rows ? static_cast<double>(v.candidates) / v.rows : 0.0,
+        v.tokens == ar.tokens && minp.tokens == ar.tokens ? "yes" : "NO");
+    return 0;
   }
   const Run sp = Spec(*e, p, gen, depth, Engine::kPassRows, vl, gate);
   const Run sc = Spec(*e, p, gen, depth, chunk, vl, gate);

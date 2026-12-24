@@ -15,7 +15,7 @@ jobs:
   build-and-test:
     name: Run CPU and repository checks
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 55
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -109,11 +109,12 @@ jobs:
           use-flakehub: false
           use-gha-cache: true
 
-      # Stop below the job limit so a slow run still ends with its log. Cold runs take about
-      # 25 minutes and warm ones about 16.
+      # Stop below the job limit so a slow run still ends with its log. Warm runs
+      # take about 15 minutes. A run that also builds Loom, because Cachix does
+      # not have it yet, takes 26 to 32 on machines of different speed.
       - name: Run CPU and repository checks
         id: check
-        timeout-minutes: 32
+        timeout-minutes: 45
         run: |
           nix flake check --print-build-logs --cores "$(nproc)" --max-jobs 2
 

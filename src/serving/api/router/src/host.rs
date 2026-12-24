@@ -1,0 +1,343 @@
+//! The callbacks of `GufoApiHost` as safe calls.
+
+use crate::decision::Decider;
+use crate::ffi::{
+    GufoApiHost, GufoApiJobs, GufoApiModel, GufoApiProps, GufoApiRequestLog, GufoApiSlot,
+    GufoApiTranscriptionRunner,
+};
+use crate::media_runner::Media;
+use crate::memory::copy;
+use crate::painter::Painter;
+use crate::reply::Answer;
+use crate::service::Model;
+use crate::text_model::TextModel;
+use gufo_audio::clip::Transcriber;
+use gufo_audio::speech::Speaker;
+use gufo_embedding_request::GufoEmbeddingOptions;
+use gufo_ffi::guard;
+use gufo_http_server::{
+    GufoHttpBytesSink, GufoHttpRequestView, GufoHttpResponder, GufoHttpSliceView,
+};
+use std::ffi::c_void;
+
+/// The message of an exception a callback caught.
+#[derive(Debug)]
+pub struct Raised(pub Vec<u8>);
+
+pub fn view(bytes: &[u8]) -> GufoHttpSliceView {
+    GufoHttpSliceView { data: bytes.as_ptr(), len: bytes.len() }
+}
+
+/// The bytes of a view that a callback passed.
+#[allow(unsafe_code)]
+pub fn bytes(view: &GufoHttpSliceView) -> &[u8] {
+    // SAFETY: views reach this crate only inside callbacks, whose contract in
+    // api.h keeps the bytes valid for the call that this borrow is within.
+    unsafe { gufo_ffi::input(view.data, view.len) }.unwrap_or_default()
+}
+
+/// What a data callback writes to: the visitor of its values, and its error.
+struct Out<'a, T: ?Sized> {
+    visit: &'a mut T,
+    error: Vec<u8>,
+}
+
+/// # Safety
+/// `out` must be the `Out<F>` of the callback being run.
+#[allow(unsafe_code)]
+unsafe fn visit<T, F: FnMut(&T)>(out: *mut c_void, value: *const T) {
+    guard((), || {
+        // SAFETY: the caller passes back the pointer `ask` gave it, and
+        // a value valid for this call.
+        let (out, value) = unsafe { (&mut *out.cast::<Out<'_, F>>(), value.as_ref()) };
+        if let Some(value) = value {
+            (out.visit)(value);
+        }
+    });
+}
+
+#[allow(unsafe_code)]
+extern "C" fn value_visitor<T, F: FnMut(&T)>(out: *mut c_void, value: *const T) {
+    // SAFETY: `ask` pairs this function with an `Out<F>`.
+    unsafe { visit::<T, F>(out, value) }
+}
+
+#[allow(unsafe_code)]
+extern "C" fn bytes_visitor<F: FnMut(&GufoHttpSliceView)>(
+    out: *mut c_void,
+    data: *const u8,
+    len: usize,
+) {
+    // SAFETY: as for `value_visitor`; the view is a local.
+    unsafe { visit::<GufoHttpSliceView, F>(out, &GufoHttpSliceView { data, len }) }
+}
+
+#[allow(unsafe_code)]
+extern "C" fn keep_error<F>(out: *mut c_void, data: *const u8, len: usize) {
+    guard((), || {
+        // SAFETY: `ask` pairs this function with an `Out<F>`, and the
+        // message is valid for this call.
+        let (out, message) =
+            unsafe { (&mut *out.cast::<Out<'_, F>>(), gufo_ffi::input(data, len)) };
+        out.error = copy(message.unwrap_or_default()).unwrap_or_else(|Raised(text)| text);
+    });
+}
+
+/// The callback that passes bytes to a visitor of `_visitor`'s type.
+pub fn visit_bytes<F: FnMut(&GufoHttpSliceView)>(_visitor: &F) -> GufoHttpBytesSink {
+    Some(bytes_visitor::<F>)
+}
+
+/// The callback that passes values to a visitor of `_visitor`'s type.
+#[allow(unsafe_code)]
+pub fn visit_value<T, F: FnMut(&T)>(
+    _visitor: &F,
+) -> Option<unsafe extern "C" fn(*mut c_void, *const T)> {
+    Some(value_visitor::<T, F>)
+}
+
+/// Runs a data callback with `visitor` behind its `out`; false when there was
+/// no data. The callback `call` passes on must be the sink
+/// for this visitor.
+pub fn ask<F>(
+    visitor: &mut F,
+    call: impl FnOnce(GufoHttpBytesSink, *mut c_void) -> i32,
+) -> Result<bool, Raised> {
+    let mut out = Out { visit: visitor, error: Vec::new() };
+    match call(Some(keep_error::<F>), (&raw mut out).cast()) {
+        1 => Ok(true),
+        0 => Ok(false),
+        _ => Err(Raised(out.error)),
+    }
+}
+
+pub struct Host {
+    table: GufoApiHost,
+    device_lost_message: Vec<u8>,
+}
+
+// SAFETY: `Host::new` requires callbacks and a context usable from any thread.
+#[allow(unsafe_code)]
+unsafe impl Send for Host {}
+// SAFETY: as above; the callbacks may run concurrently.
+#[allow(unsafe_code)]
+unsafe impl Sync for Host {}
+
+#[allow(unsafe_code)]
+impl Host {
+    /// `None` when a callback every server needs is missing.
+    ///
+    /// # Safety
+    /// The callbacks and their context must stay valid for the host's
+    /// lifetime, for concurrent calls from any thread.
+    pub unsafe fn new(table: &GufoApiHost) -> Option<Self> {
+        table.handle?;
+        table.device_lost?;
+        table.jobs?;
+        table.ready?;
+        table.models?;
+        table.log_enabled?;
+        table.log?;
+        table.log_request?;
+        // SAFETY: the caller guarantees the table's bytes.
+        let message = unsafe {
+            gufo_ffi::input(table.device_lost_message.data, table.device_lost_message.len)
+        }?;
+        Some(Self { table: *table, device_lost_message: message.to_vec() })
+    }
+
+    pub fn device_lost_message(&self) -> &[u8] {
+        &self.device_lost_message
+    }
+
+    pub fn has_text(&self) -> bool {
+        self.table.props.is_some() && self.table.slots.is_some()
+    }
+
+    pub fn has_metrics(&self) -> bool {
+        self.table.metrics.is_some()
+    }
+
+    /// Answers a request in C++.
+    pub fn handle(&self, request: &GufoHttpRequestView, responder: &mut GufoHttpResponder) {
+        if let Some(handle) = self.table.handle {
+            handle(self.table.context, request, responder);
+        }
+    }
+
+    pub fn device_lost(&self) -> bool {
+        // SAFETY: `new` requires valid callbacks; so for every call below.
+        self.table.device_lost.is_some_and(|call| unsafe { call(self.table.context) } != 0)
+    }
+
+    pub fn jobs(&self) -> GufoApiJobs {
+        let mut jobs = GufoApiJobs::default();
+        if let Some(call) = self.table.jobs {
+            // SAFETY: `jobs` is valid for the call.
+            unsafe { call(self.table.context, &mut jobs) };
+        }
+        jobs
+    }
+
+    fn ask_bytes<F: FnMut(&GufoHttpSliceView)>(
+        &self,
+        callback: Option<
+            unsafe extern "C" fn(
+                *mut c_void,
+                GufoHttpBytesSink,
+                GufoHttpBytesSink,
+                *mut c_void,
+            ) -> i32,
+        >,
+        mut visitor: F,
+    ) -> Result<bool, Raised> {
+        let Some(callback) = callback else { return Ok(false) };
+        ask(&mut visitor, |error, out| {
+            // SAFETY: the sinks match `out`.
+            unsafe { callback(self.table.context, Some(bytes_visitor::<F>), error, out) }
+        })
+    }
+
+    /// The ID of the model that serves, when one is ready.
+    pub fn ready(&self) -> Result<Option<Vec<u8>>, Raised> {
+        let mut model = Vec::new();
+        let ready = self.ask_bytes(self.table.ready, |id| model = bytes(id).to_vec())?;
+        Ok(ready.then_some(model))
+    }
+
+    pub fn metrics(&self) -> Result<Vec<u8>, Raised> {
+        let mut text = Vec::new();
+        self.ask_bytes(self.table.metrics, |part| text.extend_from_slice(bytes(part)))?;
+        Ok(text)
+    }
+
+    pub fn models<F: FnMut(&GufoApiModel)>(&self, mut visitor: F) -> Result<bool, Raised> {
+        let Some(call) = self.table.models else { return Ok(false) };
+        ask(&mut visitor, |error, out| {
+            // SAFETY: the sinks match `out`.
+            unsafe { call(self.table.context, Some(value_visitor::<GufoApiModel, F>), error, out) }
+        })
+    }
+
+    pub fn props<F: FnMut(&GufoApiProps)>(&self, mut visitor: F) -> Result<bool, Raised> {
+        let Some(call) = self.table.props else { return Ok(false) };
+        ask(&mut visitor, |error, out| {
+            // SAFETY: the sinks match `out`.
+            unsafe { call(self.table.context, Some(value_visitor::<GufoApiProps, F>), error, out) }
+        })
+    }
+
+    pub fn slots<F: FnMut(&GufoApiSlot)>(&self, mut visitor: F) -> Result<bool, Raised> {
+        let Some(call) = self.table.slots else { return Ok(false) };
+        ask(&mut visitor, |error, out| {
+            // SAFETY: the sinks match `out`.
+            unsafe { call(self.table.context, Some(value_visitor::<GufoApiSlot, F>), error, out) }
+        })
+    }
+
+    pub fn embeddings(&self) -> Option<Model<'_>> {
+        // SAFETY: `new` requires a valid table.
+        unsafe { Model::new(&self.table.embeddings) }
+    }
+
+    pub fn rerank(&self) -> Option<Model<'_>> {
+        // SAFETY: as above.
+        unsafe { Model::new(&self.table.rerank) }
+    }
+
+    pub fn decisions(&self) -> Option<Decider<'_>> {
+        // SAFETY: as above.
+        unsafe { Decider::new(&self.table.decisions) }
+    }
+
+    pub fn images(&self) -> Option<Painter<'_>> {
+        // SAFETY: as above.
+        unsafe { Painter::new(&self.table.images) }
+    }
+
+    pub fn media(&self) -> Option<Media<'_>> {
+        // SAFETY: as above.
+        unsafe { Media::new(&self.table.media) }
+    }
+
+    pub fn text(&self) -> Option<TextModel<'_>> {
+        // SAFETY: as above.
+        unsafe { TextModel::new(&self.table.text) }
+    }
+
+    pub fn transcriber(&self) -> Option<Transcriber<'_>> {
+        let GufoApiTranscriptionRunner { service, runner } = &self.table.transcription;
+        // SAFETY: as above.
+        unsafe { Transcriber::new(service.as_ref()?, runner) }
+    }
+
+    pub fn speech(&self) -> Option<Speaker<'_>> {
+        // SAFETY: as above.
+        unsafe { Speaker::new(self.table.speech.service.as_ref()?, &self.table.speech.runner) }
+    }
+
+    pub fn embedding_defaults(&self) -> GufoEmbeddingOptions {
+        self.table.embedding_defaults
+    }
+
+    /// Runs `route` on a model that is ready, or answers why it does not.
+    /// The request that finds the device lost runs the shutdown hook.
+    pub fn with_model(
+        &self,
+        model: Option<Model<'_>>,
+        (not_ready, code): (&str, &'static str),
+        route: impl FnOnce(Model<'_>) -> Result<Answer, Raised>,
+    ) -> Result<Answer, Raised> {
+        if self.device_lost() {
+            return Ok(Answer::device_lost(self.device_lost_message()));
+        }
+        let Some(model) = model.filter(|model| model.service.ready().is_ok()) else {
+            return Ok(Answer::error(503, not_ready.as_bytes(), "server_error", code));
+        };
+        let answer = route(model)?;
+        if self.device_lost() {
+            return Ok(Answer::device_lost(self.device_lost_message()));
+        }
+        Ok(answer)
+    }
+
+    pub fn log_enabled(&self, level: u32) -> bool {
+        // SAFETY: see `device_lost`.
+        self.table.log_enabled.is_some_and(|call| unsafe { call(self.table.context, level) } != 0)
+    }
+
+    pub fn log(&self, level: u32, component: &str, message: &[u8]) {
+        if let Some(call) = self.table.log {
+            // SAFETY: both views are valid for the call.
+            unsafe { call(self.table.context, level, view(component.as_bytes()), view(message)) };
+        }
+    }
+
+    pub fn trace_enabled(&self) -> bool {
+        // SAFETY: `new` requires the context valid.
+        self.table.trace_enabled.is_some_and(|call| unsafe { call(self.table.context) } != 0)
+    }
+
+    pub fn trace_request(&self, id: &str, method: &str, path: &str, body: &[u8]) {
+        if let Some(call) = self.table.trace_request {
+            let [id, method, path] = [id, method, path].map(|text| view(text.as_bytes()));
+            // SAFETY: every view is valid for the call.
+            unsafe { call(self.table.context, id, method, path, view(body)) };
+        }
+    }
+
+    pub fn trace_response(&self, id: &str, status: u16, outcome: &str, body: &[u8]) {
+        if let Some(call) = self.table.trace_response {
+            let (id, outcome) = (view(id.as_bytes()), view(outcome.as_bytes()));
+            // SAFETY: as for `trace_request`.
+            unsafe { call(self.table.context, id, i32::from(status), outcome, view(body)) };
+        }
+    }
+
+    pub fn log_request(&self, request: &GufoApiRequestLog) {
+        if let Some(call) = self.table.log_request {
+            // SAFETY: `request` and its views are valid for the call.
+            unsafe { call(self.table.context, request) };
+        }
+    }
+}

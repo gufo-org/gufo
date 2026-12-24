@@ -25,6 +25,8 @@ struct Q8Matrix {
   int k{0};    // columns (inputs), a multiple of 32
   int ldq{0};  // bytes between rows of qs (>= k; padded off DRAM channel
                // strides, see Q8RowStride)
+  /// The rows' padding holds their scales too (PackQ8Tails).
+  bool tail{false};
 };
 
 /// Row stride of a repacked Q8 matrix with `k` columns: k, plus 256 bytes
@@ -40,7 +42,7 @@ struct Q8Matrix {
 /// streams it instead of touching every 2 KiB row at once). Planes are
 /// kMxfp4PlanePad blocks longer than their rows, so that one row's chunks
 /// do not all start on the same DRAM channel. qs holds 16 bytes per block,
-/// e one exponent.
+/// e one exponent. No nibble is -0 (8): the repack writes +0, its value.
 inline constexpr std::size_t kMxfp4PlanePad = 16;
 [[nodiscard]] __host__ __device__ constexpr std::size_t Mxfp4Index(
     std::size_t e, std::size_t row, std::size_t b, std::size_t n,
@@ -258,6 +260,12 @@ void GdpRecur(hipStream_t s, float* state, const float* conv_out,
               const float* beta, const float* g, float* out, int rows,
               int ldo = 1536, const RowCaptures* cap = nullptr);
 
+/// GdpRecur for prompt passes, the same values bit for bit
+/// (nemochonk_gdp_prefill.hip).
+void GdpRecurPrefill(hipStream_t s, float* state, const float* conv_out,
+                     const float* beta, const float* g, float* out, int rows,
+                     int ldo = 1536, const RowCaptures* cap = nullptr);
+
 /// out = a + b over n floats.
 void Add(hipStream_t s, const float* a, const float* b, float* out,
          std::size_t n);
@@ -398,6 +406,15 @@ void TopRow(hipStream_t s, const float* x, int n, int k, std::int32_t* ids,
 /// stride ldq) and d.
 void RepackQ8(hipStream_t s, const void* raw, std::int8_t* qs, __half* d,
               std::size_t blocks, int k, int ldq);
+/// Columns of the matrices that PackQ8Tails takes, and the bytes behind a
+/// row's codes that its packed scales fill.
+inline constexpr int kQ8TailCols = 3072, kQ8TailBytes = 128;
+/// Writes every row's scales into its padding too, in ten bits each: a GEMV
+/// reads them with the row, 128 bytes for 192. False, and the matrix must
+/// keep to `d`, when it has other columns or a scale without a code (scales
+/// of BF16 weights have one). Synchronizes `s`.
+[[nodiscard]] bool PackQ8Tails(hipStream_t s, const Q8Matrix& w);
+
 /// Repacks raw MXFP4 blocks (17 bytes: E8M0, 16 nibble bytes) into SoA.
 void RepackMxfp4(hipStream_t s, const void* raw, std::uint8_t* qs,
                  std::uint8_t* e, std::size_t blocks, int n, int k);

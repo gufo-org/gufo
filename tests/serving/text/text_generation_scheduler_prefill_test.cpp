@@ -331,6 +331,37 @@ TEST_CASE("TestLayeredPrefillDecodesBetweenGroups") {
          "a lone prompt runs unsplit");
 }
 
+TEST_CASE("TestSharedPassesAreShorterBesideDecoders") {
+  auto control = std::make_shared<FakeControl>();
+  control->scheduling = gufo::ext::TextSchedulingProfile{
+      .pass_tokens = 4, .shared_pass_tokens = 2};
+  control->block_advance_label = 1;
+  auto scheduler = MakeScheduler(control, 2, 1);
+  const auto passes = [&](TextRunnerToken label) {
+    std::vector<std::size_t> widths;
+    for (const auto& event : control->Events())
+      if (event.kind == EventKind::kPrefill && event.label == label)
+        widths.push_back(event.count);
+    return widths;
+  };
+
+  auto decoder = scheduler->Submit({1}, 30, 0.0F);
+  control->WaitForAdvance(1);
+  auto beside = scheduler->Submit({2, 20, 21, 22, 23, 24, 25}, 2, 0.0F);
+  control->ReleaseAdvance();
+  Expect(decoder.Wait().tokens == ExpectedTokens(1, 30) &&
+             beside.Wait().tokens == ExpectedTokens(2, 2),
+         "shorter shared passes preserve both trajectories");
+  Expect(passes(2) == std::vector<std::size_t>{2, 2, 2, 1},
+         "a prompt beside a decoder takes shared passes");
+
+  auto alone = scheduler->Submit({3, 30, 31, 32, 33, 34, 35}, 2, 0.0F);
+  Expect(alone.Wait().tokens == ExpectedTokens(3, 2),
+         "a lone prompt keeps its trajectory");
+  Expect(passes(3) == std::vector<std::size_t>{4, 3},
+         "a prompt alone keeps the full width");
+}
+
 TEST_CASE("TestOnePassPromptPrefillsBeforeLongerPeer") {
   auto control = std::make_shared<FakeControl>();
   control->scheduling =

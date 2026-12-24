@@ -126,25 +126,12 @@ pub fn text_generation_error_json(
     dump_json(&Value::Object(root))
 }
 
-pub fn input_tokens_json(input_tokens: usize) -> String {
-    let mut root = Object::new();
-    push_member(&mut root, "object", Value::String("response.input_tokens".to_string()));
-    push_member(&mut root, "input_tokens", num_usize(input_tokens));
-    dump_json(&Value::Object(root))
-}
-
-pub fn rendered_prompt_json(prompt: &str) -> String {
-    let mut root = Object::new();
-    push_member(&mut root, "prompt", Value::String(prompt.to_string()));
-    dump_json(&Value::Object(root))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn error_and_utility_encoders() {
+    fn error_encoders() {
         let err = error_response_json("bad input", "invalid_request_error", "invalid_prompt");
         assert!(err.contains(r#""code":"invalid_prompt""#));
         assert!(err.contains(r#""type":"invalid_request_error""#));
@@ -153,11 +140,5 @@ mod tests {
         assert!(tg.contains(r#""required_bytes":1024"#));
         assert!(tg.contains(r#""remaining_bytes":512"#));
         assert!(tg.contains(r#""gufo":{"code":"out_of_memory""#));
-
-        assert_eq!(
-            input_tokens_json(42),
-            r#"{"object":"response.input_tokens","input_tokens":42}"#
-        );
-        assert_eq!(rendered_prompt_json("hi\n"), r#"{"prompt":"hi\n"}"#);
     }
 }

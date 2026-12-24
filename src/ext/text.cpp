@@ -52,6 +52,7 @@ TextDecodeStep TextModelRunner::DecodeStep(
   auto selection = SelectNext(state, sampler);
   step.stop = selection.stop;
   if (selection.stop) {
+    step.stop_token = selection.token;
     step.terminal_logprobs = std::move(selection.logprobs);
     return step;
   }

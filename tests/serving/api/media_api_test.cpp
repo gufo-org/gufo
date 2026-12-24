@@ -2,8 +2,6 @@
 // container: no model, no FFmpeg, no device and no socket. Covers request
 // mapping, every 400 before inference, the job lifecycle, cancellation,
 // `Prefer: wait` and content types.
-#include "src/serving/api/media_api.hpp"
-
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -32,8 +30,11 @@
 #include "src/formats/image/image.hpp"
 #include "src/formats/json/cpp/json.hpp"
 #include "src/serving/api/api_routes.hpp"
-#include "src/serving/media/media_jobs.hpp"
-#include "src/serving/media/media_service.hpp"
+#include "src/serving/api/media_model.hpp"
+#include "src/serving/api/model_service_host.hpp"
+#include "src/serving/media/media_service/cpp/media_jobs.hpp"
+#include "src/serving/media/media_service/cpp/media_service.hpp"
+#include "tests/serving/api/route_answer.hpp"
 
 namespace {
 
@@ -118,7 +119,8 @@ public:
   bool Decode(const std::filesystem::path& input,
               const MediaVideoDecodeOptions& options,
               const std::filesystem::path& raw, MediaVideoInfo* info,
-              std::string* error) override {
+              std::string* error,
+              const std::function<bool()>& /*is_cancelled*/) override {
     FakeHeader header;
     if (!ReadFake(input, &header)) {
       *error = "not a video";
@@ -141,8 +143,8 @@ public:
   }
   bool Encode(const std::filesystem::path& raw, int width, int height,
               double fps, const std::filesystem::path& audio_source,
-              const std::filesystem::path& output,
-              std::string* error) override {
+              const std::filesystem::path& output, std::string* error,
+              const std::function<bool()>& /*is_cancelled*/) override {
     (void)error;
     ++encodes;
     std::ifstream input(raw, std::ios::binary);
@@ -155,8 +157,8 @@ public:
   }
   bool ReplaceAudio(const std::filesystem::path& video,
                     const std::filesystem::path& audio_wav,
-                    const std::filesystem::path& output,
-                    std::string* error) override {
+                    const std::filesystem::path& output, std::string* error,
+                    const std::function<bool()>& /*is_cancelled*/) override {
     (void)error;
     std::ifstream input(video, std::ios::binary);
     std::string bytes((std::istreambuf_iterator<char>(input)), {});
@@ -375,17 +377,11 @@ HttpRequest Request(
   return request;
 }
 
-// Runs the handler and collects a streamed body, as the server would send it.
+// The answer of the Rust route, with a file as its body.
 HttpResponse Handle(const HttpRequest& request, MediaService& service) {
-  auto response = gufo::server::HandleMediaApiRequest(request, service);
-  if (response.streaming_body) {
-    response.streaming_body([&response](std::string_view chunk) {
-      response.body.append(chunk);
-      return true;
-    });
-    response.streaming_body = {};
-  }
-  return response;
+  GufoApiHost host{};
+  host.media = gufo::server::MediaHost(service);
+  return gufo::test::RouteAnswer(host, request);
 }
 
 HttpResponse Post(MediaService& service, const std::string& path,
@@ -435,10 +431,16 @@ void ExpectError(const HttpResponse& response, int status,
 
 json::Value WaitJob(MediaService& service, const std::string& path,
                     const std::string& id) {
-  const auto job = service.store().Wait(
-      id, std::chrono::steady_clock::now() + std::chrono::seconds(20), {});
-  Check(job.has_value(), "job exists: " + id);
-  return Json(Get(service, path + "/" + id));
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(20);
+  for (;;) {
+    auto job = Json(Get(service, path + "/" + id));
+    const auto status = job.member_str("status");
+    if ((status != "queued" && status != "in_progress") ||
+        std::chrono::steady_clock::now() > deadline)
+      return job;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
 }
 
 void CheckCounts(const MediaService& service, std::uint64_t queued,
@@ -597,15 +599,21 @@ void TestSchedule() {
 }
 
 void TestPaths() {
-  using gufo::server::IsMediaApiPath;
-  Check(IsMediaApiPath("/v1/audio/music"), "music path");
-  Check(IsMediaApiPath("/v1/audio/music/audio_1/content"), "music job path");
-  Check(IsMediaApiPath("/v1/images/upscale"), "image upscale path");
-  Check(IsMediaApiPath("/v1/videos/interpolate/video_1"), "interpolate job");
-  Check(IsMediaApiPath("/v1/3d/generations"), "3d path");
-  Check(!IsMediaApiPath("/v1/audio/musical"), "prefix is not a route");
-  Check(!IsMediaApiPath("/v1/videos"), "H3 videos stay H3");
-  Check(!IsMediaApiPath("/v1/videos/video_1"), "H3 jobs stay H3");
+  auto fixture = MakeAudio(MusicCapabilities(), "paths");
+  GufoApiHost host{};
+  host.media = gufo::server::MediaHost(*fixture.service);
+  const auto routed = [&](const std::string& path) {
+    return gufo::test::FindRouteAnswer(host, Request("GET", path, "", {}))
+        .has_value();
+  };
+  Check(routed("/v1/audio/music"), "music path");
+  Check(routed("/v1/audio/music/audio_1/content"), "music job path");
+  Check(routed("/v1/images/upscale"), "image upscale path");
+  Check(routed("/v1/videos/interpolate/video_1"), "interpolate job");
+  Check(routed("/v1/3d/generations"), "3d path");
+  Check(!routed("/v1/audio/musical"), "prefix is not a route");
+  Check(!routed("/v1/videos"), "H3 videos stay H3");
+  Check(!routed("/v1/videos/video_1"), "H3 jobs stay H3");
 }
 
 void TestRootLock() {
@@ -952,23 +960,11 @@ void TestJobLifecycle() {
               "unknown job file");
   ExpectError(Handle(Request("POST", "/v1/audio/music/" + id, "", {}), service),
               405, "", "POST on a job");
-  // A download open across the DELETE still reads the whole file, and the
-  // DELETE still removes the job's directory (an open ifstream blocked it on
-  // Windows).
-  auto download = gufo::server::HandleMediaApiRequest(
-      Request("GET", "/v1/audio/music/" + id + "/content", "", {}), service);
   const auto deleted =
       Handle(Request("DELETE", "/v1/audio/music/" + id, "", {}), service);
   Check(deleted.status == 200, "deleted");
   Check(!std::filesystem::exists(fixture.root / id),
-        "delete during a download removes the job's files");
-  std::string streamed;
-  if (download.streaming_body)
-    download.streaming_body([&streamed](std::string_view chunk) {
-      streamed.append(chunk);
-      return true;
-    });
-  Check(streamed == content.body, "a download survives the delete");
+        "delete removes the job's files");
   Check(Json(deleted).find("deleted")->as_bool(), "deleted flag");
   ExpectError(Get(service, "/v1/audio/music/" + id), 404, "",
               "gone after delete");
@@ -1007,6 +1003,30 @@ void TestCancellation() {
   const auto next =
       Post(service, "/v1/audio/music", R"({"prompt":"b","duration":1})", true);
   Check(next.status == 200, "next job after a cancellation");
+}
+
+// `Prefer: wait` ends when the client leaves; its job goes on.
+void TestWaitEndsWithTheClient() {
+  auto fixture = MakeAudio(MusicCapabilities(), "wait-left");
+  fixture.runner->gate->block = true;
+  auto request =
+      Request("POST", "/v1/audio/music", R"({"prompt":"a","duration":1})",
+              "application/json", {{"Prefer", "wait=20"}});
+  std::atomic<bool> left{false};
+  request.is_cancelled = [&] { return left.load(); };
+  std::jthread leaving([&] {
+    fixture.runner->gate->WaitEntered();
+    left = true;
+  });
+  const auto start = std::chrono::steady_clock::now();
+  const auto response = Handle(request, *fixture.service);
+  Check(std::chrono::steady_clock::now() - start < std::chrono::seconds(10),
+        "the wait ended with the client");
+  Check(response.status == 202, "a wait whose client left");
+  Check(Json(response).member_str("status") == "in_progress",
+        "the reply shows the running job");
+  CheckCounts(*fixture.service, 0, 1, "its job goes on");
+  fixture.runner->gate->Release();
 }
 
 // `X-Gufo-Job-ID` names the job before its POST returns.
@@ -1405,6 +1425,7 @@ int main() {
   TestMultipart();
   TestJobLifecycle();
   TestCancellation();
+  TestWaitEndsWithTheClient();
   TestChosenJobId();
   TestFailure();
   TestFoley();

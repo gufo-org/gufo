@@ -300,50 +300,6 @@ pub unsafe extern "C" fn gufo_chat_text_generation_error_response(
 }
 
 /// # Safety
-/// `write_fn` must be valid with `write_ctx`.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_chat_input_tokens_response(
-    input_tokens: usize,
-    write_fn: Option<GufoChatWriteFn>,
-    write_ctx: *mut c_void,
-) -> GufoChatResponseStatus {
-    guard_or(GufoChatResponseStatus::Internal, || {
-        let write_fn = write_fn?;
-        let body = format::input_tokens_json(input_tokens);
-        // SAFETY: caller guarantees `write_fn` and `write_ctx` are valid.
-        Some(if unsafe { call_write(write_fn, write_ctx, &body) } {
-            GufoChatResponseStatus::Ok
-        } else {
-            GufoChatResponseStatus::Closed
-        })
-    })
-}
-
-/// # Safety
-/// `prompt` must have a readable byte slice; `write_fn` must be valid.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_chat_rendered_prompt_response(
-    prompt: GufoChatBytes,
-    write_fn: Option<GufoChatWriteFn>,
-    write_ctx: *mut c_void,
-) -> GufoChatResponseStatus {
-    guard_or(GufoChatResponseStatus::Internal, || {
-        let write_fn = write_fn?;
-        // SAFETY: caller guarantees readable byte slice.
-        let prompt_str = unsafe { prompt.str_lossy() }?;
-        let body = format::rendered_prompt_json(&prompt_str);
-        // SAFETY: caller guarantees `write_fn` and `write_ctx` are valid.
-        Some(if unsafe { call_write(write_fn, write_ctx, &body) } {
-            GufoChatResponseStatus::Ok
-        } else {
-            GufoChatResponseStatus::Closed
-        })
-    })
-}
-
-/// # Safety
 /// `raw` and all pointers inside it must be readable; `write_fn` must be valid.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]

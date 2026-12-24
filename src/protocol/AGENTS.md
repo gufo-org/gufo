@@ -14,7 +14,9 @@ plain values behind a small C ABI; serving code sees C++ values, never JSON.
 Most crates have no C++ facade: serving calls their C ABI and builds its own
 types (`serving/text/chat_request.*` over `chat_request`, `serving/api/openai_chat.cpp`
 over `chat_response`). `websocket/cpp/` wraps a session and the handshake key;
-the HTTP upgrade itself is `serving/api/websocket_upgrade.*`.
+the HTTP upgrade itself is `serving/api/websocket_upgrade.*`. `speech_stream/` and
+`realtime_voice/` have no C ABI: the Rust sessions in `serving/audio/src/` use them
+directly.
 
 ## Boundaries
 
@@ -26,5 +28,5 @@ the HTTP upgrade itself is `serving/api/websocket_upgrade.*`.
 ```sh
 cargo test -p gufo-chat-request -p gufo-http-server
 python3 tools/ci/check-rust-abi.py
-ctest --preset cpu-test -R '^(chat_request_test|http_server_test|http_request_test)([.].+)?$' --output-on-failure
+ctest --preset cpu-test -R '^(chat_request_test|sampling_request_golden_test|http_server_test|http_request_test)([.].+)?$' --output-on-failure
 ```

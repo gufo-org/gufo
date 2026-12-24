@@ -15,8 +15,7 @@ void nemochonk_nano_provider_register(gufo::ext::Registry& registry) {
       .probe_gguf = &gufo::models::nemochonk::ProbeNemoChonkGguf,
       .create = &gufo::models::nemochonk::CreateNemoChonkTextRunner,
       // The MTP layer was trained for three steps: up to three drafts a
-      // round, each after one the head gives >= Engine::kDraftGate (the
-      // measured policy, Engine::kDraftDepth).
+      // round (Engine::kDraftDepth), as many as VerifyPlanner expects to pay.
       // A long context match drafts up to Engine::kLookupDepth.
       .speculative_defaults = {{.backend = "mtp",
                                 .max_draft_tokens = 7,

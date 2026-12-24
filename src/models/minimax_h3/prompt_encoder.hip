@@ -2,7 +2,7 @@
 
 // Qwen3-VL layer sequencing and tensor boundaries adapted from antirez/h3.c
 // h3_text_encoder.c at 8974cc055ea9c02fcd14cc27dfda3e1027c05153 (MIT).
-// Dense projections and residency/prefetch are independent ROCm/HIP code.
+// Dense projections and layer streaming are independent ROCm/HIP code.
 
 #include <hip/hip_runtime.h>
 #include <hipblaslt/hipblaslt.h>
@@ -10,27 +10,19 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <cerrno>
 #include <chrono>
 #include <cmath>
-#include <cstring>
-#include <future>
+#include <gufo/ext/experimental/arch.hpp>
+#include <gufo/ext/platform/mapped_file.hpp>
 #include <limits>
-#include <map>
 #include <memory>
 #include <optional>
-#include <ranges>
-#include <sstream>
-#include <stdexcept>
-#include <tuple>
 #include <utility>
 #include <vector>
 
-#include <gufo/ext/mapped_prefetch.hpp>
-#include <gufo/ext/platform/mapped_file.hpp>
-#include <gufo/ext/experimental/arch.hpp>
 #include "src/models/minimax_h3/prompt_encoder.hpp"
 #include "src/models/minimax_h3/prompt_encoder_ops.hip.hpp"
+#include "src/models/minimax_h3/weight_loader.hpp"
 
 namespace gufo::minimax_h3 {
 namespace {
@@ -42,8 +34,10 @@ constexpr float kRopeTheta = 5'000'000.0F;
 constexpr std::size_t kMaximumPromptTokens = 4096;
 constexpr std::size_t kGemmWorkspaceBytes = 64ULL << 20U;
 constexpr std::size_t kMaximumGemmAlgorithms = 16;
+// Layers that load together while the previous ones run.
+constexpr std::size_t kLayerTensors = 11;
+constexpr std::size_t kTensorAlignment = 256;
 
-std::atomic<std::uint64_t> g_registered_host_bytes{0};
 std::atomic<bool> g_prompt_encoder_active{false};
 
 void SetError(std::string* error, std::string message) {
@@ -173,125 +167,6 @@ private:
   std::size_t bytes_{0};
 };
 
-struct LoadedTensor {
-  const TensorDescriptor* descriptor{nullptr};
-  const std::uint16_t* data{nullptr};
-};
-
-struct HostMapping;
-
-struct LoadedBatch {
-  std::vector<LoadedTensor> tensors;
-  std::vector<HostMapping> mappings;
-  std::uint64_t bytes{0};
-  std::uint64_t peak_registered_bytes{0};
-  double load_ms{0.0};
-
-  [[nodiscard]] const std::uint16_t* Find(std::string_view name) const {
-    for (const auto& tensor : tensors) {
-      if (tensor.descriptor != nullptr && tensor.descriptor->name == name) {
-        return tensor.data;
-      }
-    }
-    return nullptr;
-  }
-};
-
-struct FileInterval {
-  std::filesystem::path shard;
-  std::uint64_t begin{0};
-  std::uint64_t end{0};
-};
-
-struct HostMapping {
-  std::filesystem::path shard;
-  platform::RawMappedFile mapping_file;
-  void* host{nullptr};
-  std::size_t bytes{0};
-  std::uint64_t file_offset{0};
-  void* device{nullptr};
-  bool registered{false};
-  // `host` is pinned memory filled from the file, not a mapping view.
-  bool pinned{false};
-
-  HostMapping() = default;
-  HostMapping(const HostMapping&) = delete;
-  HostMapping& operator=(const HostMapping&) = delete;
-  HostMapping(HostMapping&& other) noexcept
-      : shard(std::move(other.shard)),
-        mapping_file(std::exchange(other.mapping_file, {})),
-        host(std::exchange(other.host, nullptr)),
-        bytes(std::exchange(other.bytes, 0)),
-        file_offset(other.file_offset),
-        device(std::exchange(other.device, nullptr)),
-        registered(std::exchange(other.registered, false)),
-        pinned(std::exchange(other.pinned, false)) {}
-  HostMapping& operator=(HostMapping&& other) noexcept {
-    if (this != &other) {
-      Release();
-      shard = std::move(other.shard);
-      mapping_file = std::exchange(other.mapping_file, {});
-      host = std::exchange(other.host, nullptr);
-      bytes = std::exchange(other.bytes, 0);
-      file_offset = other.file_offset;
-      device = std::exchange(other.device, nullptr);
-      registered = std::exchange(other.registered, false);
-      pinned = std::exchange(other.pinned, false);
-    }
-    return *this;
-  }
-  ~HostMapping() { Release(); }
-
-  void Release() noexcept {
-    if (pinned && host != nullptr) {
-      (void)hipHostFree(host);
-      g_registered_host_bytes.fetch_sub(bytes, std::memory_order_acq_rel);
-      pinned = false;
-    }
-    if (registered && host != nullptr) {
-      (void)hipHostUnregister(host);
-      g_registered_host_bytes.fetch_sub(bytes, std::memory_order_acq_rel);
-      registered = false;
-    }
-    mapping_file.Close();
-    host = nullptr;
-    device = nullptr;
-    bytes = 0;
-  }
-};
-
-std::vector<FileInterval> BuildIntervals(
-    std::span<const TensorDescriptor* const> descriptors) {
-  const auto page_size = static_cast<std::uint64_t>(platform::SystemPageSize());
-  std::vector<FileInterval> intervals;
-  intervals.reserve(descriptors.size());
-  for (const TensorDescriptor* descriptor : descriptors) {
-    if (descriptor->payload_bytes >
-        std::numeric_limits<std::uint64_t>::max() - descriptor->file_offset) {
-      throw std::overflow_error("H3 tensor mapping interval overflows");
-    }
-    intervals.push_back({
-        .shard = descriptor->shard,
-        .begin = (descriptor->file_offset / page_size) * page_size,
-        .end = descriptor->file_offset + descriptor->payload_bytes,
-    });
-  }
-  std::ranges::sort(intervals, [](const auto& left, const auto& right) {
-    return std::tie(left.shard, left.begin, left.end) <
-           std::tie(right.shard, right.begin, right.end);
-  });
-  std::vector<FileInterval> merged;
-  for (const auto& interval : intervals) {
-    if (!merged.empty() && merged.back().shard == interval.shard &&
-        interval.begin <= merged.back().end) {
-      merged.back().end = std::max(merged.back().end, interval.end);
-    } else {
-      merged.push_back(interval);
-    }
-  }
-  return merged;
-}
-
 bool HasShape(const TensorDescriptor& descriptor,
               std::initializer_list<std::uint64_t> expected) {
   return descriptor.dtype == DType::kBFloat16 &&
@@ -315,177 +190,68 @@ const TensorDescriptor* RequireTensor(
   return descriptor;
 }
 
-struct BatchLoadResult {
-  std::optional<LoadedBatch> batch;
-  std::string error;
-};
-
-// Windows HIP rejects hipHostRegister on file mapping views, so there the
-// interval is read into mapped pinned memory that the GPU reads the same way.
-bool ReadIntervalPinned(const std::filesystem::path& path, std::uint64_t offset,
-                        std::size_t length, HostMapping* mapping,
-                        std::string* error) {
-  hipError_t status =
-      hipHostMalloc(&mapping->host, length, hipHostMallocMapped);
-  if (status != hipSuccess) {
-    mapping->host = nullptr;
-    *error = HipError("hipHostMalloc(H3 text weight)", status);
-    return false;
-  }
-  mapping->pinned = true;
-  mapping->bytes = length;
+bool ReadEmbeddingRows(const ModelInventory& inventory,
+                       const TensorDescriptor& descriptor,
+                       std::span<const std::uint32_t> token_ids,
+                       std::vector<std::uint16_t>* rows, std::string* error) {
+  constexpr std::size_t kRowBytes =
+      kPromptEncoderHiddenSize * sizeof(std::uint16_t);
+  const auto path = inventory.model_root() / descriptor.shard;
   std::string open_error;
   const platform::PlatformFile file = platform::OpenReadFile(path, &open_error);
   if (!platform::FileValid(file)) {
-    *error = "cannot open H3 text shard " + path.string() + ": " + open_error;
+    SetError(error,
+             "cannot open H3 text shard " + path.string() + ": " + open_error);
     return false;
   }
-  std::size_t read_bytes = 0;
-  while (read_bytes < length) {
-    const std::size_t result = platform::ReadFileAt(
-        file, static_cast<std::byte*>(mapping->host) + read_bytes,
-        length - read_bytes, offset + read_bytes);
-    if (result == 0) {
-      break;
-    }
-    read_bytes += result;
+  rows->resize(token_ids.size() * kPromptEncoderHiddenSize);
+  bool read = true;
+  for (std::size_t row = 0; read && row < token_ids.size(); ++row) {
+    read =
+        platform::ReadFileAt(
+            file, rows->data() + row * kPromptEncoderHiddenSize, kRowBytes,
+            descriptor.file_offset + token_ids[row] * kRowBytes) == kRowBytes;
   }
   platform::CloseFile(file);
-  if (read_bytes != length) {
-    *error = "short read loading H3 text shard " + path.string();
-    return false;
+  if (!read) {
+    SetError(error, "short read loading H3 text shard " + path.string());
   }
-  return true;
+  return read;
 }
 
-BatchLoadResult LoadBatch(const ModelInventory& inventory,
-                          std::vector<const TensorDescriptor*> descriptors,
-                          int device, const CancellationToken* cancellation) {
-  const auto begin = Clock::now();
-  BatchLoadResult result;
-  if (IsCancelled(cancellation)) {
-    result.error = "MiniMax H3 prompt encoder cancelled during weight load";
-    return result;
-  }
-  hipError_t status = hipSetDevice(device);
-  if (status != hipSuccess) {
-    result.error = HipError("hipSetDevice", status);
-    return result;
-  }
-
-  try {
-    LoadedBatch batch;
-    std::vector<HostMapping> mappings;
-    for (const auto& interval : BuildIntervals(descriptors)) {
-      if (IsCancelled(cancellation)) {
-        result.error =
-            "MiniMax H3 prompt encoder cancelled during file mapping";
-        return result;
-      }
-      const auto path = inventory.model_root() / interval.shard;
-      const std::uint64_t length64 = interval.end - interval.begin;
-      if (length64 > std::numeric_limits<std::size_t>::max()) {
-        result.error = "H3 text mapping is too large";
-        return result;
-      }
-      const auto length = static_cast<std::size_t>(length64);
-      HostMapping mapping;
-      mapping.shard = interval.shard;
-      mapping.file_offset = interval.begin;
-#if defined(_WIN32)
-      if (!ReadIntervalPinned(path, interval.begin, length, &mapping,
-                              &result.error)) {
-        return result;
-      }
-#else
-      std::string map_error;
-      if (!mapping.mapping_file.OpenRange(path, interval.begin, length,
-                                          platform::MapHint::kNone,
-                                          &map_error)) {
-        result.error =
-            "cannot map H3 text shard " + path.string() + ": " + map_error;
-        return result;
-      }
-      mapping.host = mapping.mapping_file.data;
-      mapping.bytes = length;
-      core::PrefaultMappedRange(mapping.host, length);
-      status = hipHostRegister(mapping.host, length,
-                               hipHostRegisterMapped | hipHostRegisterReadOnly);
-      if (status != hipSuccess) {
-        result.error = HipError("hipHostRegister(mapped|readonly)", status);
-        return result;
-      }
-      mapping.registered = true;
-#endif
-      status = hipHostGetDevicePointer(&mapping.device, mapping.host, 0);
-      if (status != hipSuccess) {
-        result.error =
-            HipError("hipHostGetDevicePointer(H3 text weight)", status);
-        return result;
-      }
-      const std::uint64_t registered =
-          g_registered_host_bytes.fetch_add(length, std::memory_order_acq_rel) +
-          length;
-      batch.peak_registered_bytes =
-          std::max(batch.peak_registered_bytes, registered);
-      mappings.push_back(std::move(mapping));
+// One layer's weights on the device, reused by later layers.
+struct LayerSlot {
+  LayerSlot() = default;
+  LayerSlot(const LayerSlot&) = delete;
+  LayerSlot& operator=(const LayerSlot&) = delete;
+  ~LayerSlot() {
+    if (start_event != nullptr) {
+      (void)hipEventDestroy(start_event);
     }
-
-    batch.tensors.reserve(descriptors.size());
-    for (const TensorDescriptor* descriptor : descriptors) {
-      if (IsCancelled(cancellation)) {
-        result.error = "MiniMax H3 prompt encoder cancelled during weight map";
-        return result;
-      }
-      if (descriptor->payload_bytes > std::numeric_limits<std::size_t>::max()) {
-        result.error = "H3 text tensor is too large";
-        return result;
-      }
-      const auto bytes = static_cast<std::size_t>(descriptor->payload_bytes);
-      const HostMapping* mapping = nullptr;
-      for (const auto& candidate : mappings) {
-        if (candidate.shard == descriptor->shard &&
-            descriptor->file_offset >= candidate.file_offset &&
-            descriptor->file_offset + descriptor->payload_bytes <=
-                candidate.file_offset + candidate.bytes) {
-          mapping = &candidate;
-          break;
-        }
-      }
-      if (mapping == nullptr) {
-        result.error = "H3 text tensor mapping was not found";
-        return result;
-      }
-      const auto delta = static_cast<std::size_t>(descriptor->file_offset -
-                                                  mapping->file_offset);
-      LoadedTensor tensor{
-          .descriptor = descriptor,
-          .data = reinterpret_cast<const std::uint16_t*>(
-              static_cast<const std::byte*>(mapping->device) + delta),
-      };
-      batch.bytes += bytes;
-      batch.tensors.push_back(std::move(tensor));
+    if (stop_event != nullptr) {
+      (void)hipEventDestroy(stop_event);
     }
-    batch.mappings = std::move(mappings);
-    batch.load_ms = Milliseconds(begin, Clock::now());
-    result.batch = std::move(batch);
-    return result;
-  } catch (const std::exception& exception) {
-    result.error = "MiniMax H3 prompt weight load failed: " +
-                   std::string(exception.what());
-    return result;
   }
-}
 
-std::vector<const TensorDescriptor*> LayerDescriptors(
-    const ModelInventory& inventory, std::size_t layer, std::string* error) {
+  DeviceBuffer storage;
+  std::array<const std::uint16_t*, kLayerTensors> tensors{};
+  std::uint64_t loaded{0};
+  hipEvent_t start_event{nullptr};
+  hipEvent_t stop_event{nullptr};
+  PromptEncoderLayerTelemetry telemetry;
+};
+
+// Queues one layer. The slot is ready once the loader reaches `loaded`.
+bool LoadLayer(const ModelInventory& inventory, std::size_t layer,
+               WeightLoader& loader, LayerSlot* slot,
+               const CancellationToken* cancellation, std::string* error) {
   const std::string prefix =
       "model.language_model.layers." + std::to_string(layer) + ".";
   struct Expected {
     std::string_view suffix;
     std::initializer_list<std::uint64_t> shape;
   };
-  static const std::array<Expected, 11> kExpected = {{
+  static const std::array<Expected, kLayerTensors> kExpected = {{
       {"input_layernorm.weight", {kPromptEncoderHiddenSize}},
       {"self_attn.q_proj.weight",
        {kPromptEncoderQueryHeads * kPromptEncoderHeadDimension,
@@ -509,18 +275,35 @@ std::vector<const TensorDescriptor*> LayerDescriptors(
       {"mlp.down_proj.weight",
        {kPromptEncoderHiddenSize, kPromptEncoderIntermediateSize}},
   }};
-  std::vector<const TensorDescriptor*> result;
-  result.reserve(kExpected.size());
-  for (const auto& expected : kExpected) {
-    const TensorDescriptor* descriptor =
-        RequireTensor(inventory, prefix + std::string(expected.suffix),
-                      expected.shape, error);
-    if (descriptor == nullptr) {
-      return {};
+  std::array<const TensorDescriptor*, kLayerTensors> descriptors{};
+  std::array<std::size_t, kLayerTensors> offsets{};
+  std::size_t bytes = 0;
+  slot->telemetry = {};
+  slot->telemetry.layer = layer;
+  for (std::size_t index = 0; index < kLayerTensors; ++index) {
+    descriptors[index] =
+        RequireTensor(inventory, prefix + std::string(kExpected[index].suffix),
+                      kExpected[index].shape, error);
+    if (descriptors[index] == nullptr) {
+      return false;
     }
-    result.push_back(descriptor);
+    offsets[index] = bytes;
+    bytes += (descriptors[index]->payload_bytes + kTensorAlignment - 1U) /
+             kTensorAlignment * kTensorAlignment;
+    slot->telemetry.weight_bytes += descriptors[index]->payload_bytes;
   }
-  return result;
+  if (slot->storage.bytes() < bytes && !slot->storage.Allocate(bytes, error)) {
+    return false;
+  }
+  for (std::size_t index = 0; index < kLayerTensors; ++index) {
+    auto* target = slot->storage.As<std::byte>() + offsets[index];
+    slot->tensors[index] = reinterpret_cast<const std::uint16_t*>(target);
+    if (!loader.Load(*descriptors[index], target, cancellation, error)) {
+      return false;
+    }
+  }
+  slot->loaded = loader.Position();
+  return true;
 }
 
 class Bf16Gemm {
@@ -688,7 +471,6 @@ private:
 };
 
 struct Activations {
-  DeviceBuffer ids;
   DeviceBuffer hidden;
   DeviceBuffer norm;
   DeviceBuffer query;
@@ -703,10 +485,10 @@ struct Activations {
   DeviceBuffer mlp;
 
   [[nodiscard]] std::uint64_t Bytes() const noexcept {
-    return ids.bytes() + hidden.bytes() + norm.bytes() + query.bytes() +
-           key.bytes() + rope_cosine.bytes() + rope_sine.bytes() +
-           value.bytes() + attention.bytes() + projection.bytes() +
-           gate.bytes() + up.bytes() + mlp.bytes();
+    return hidden.bytes() + norm.bytes() + query.bytes() + key.bytes() +
+           rope_cosine.bytes() + rope_sine.bytes() + value.bytes() +
+           attention.bytes() + projection.bytes() + gate.bytes() + up.bytes() +
+           mlp.bytes();
   }
 };
 
@@ -727,8 +509,7 @@ bool AllocateActivations(std::size_t tokens, Activations* activations,
     }
     return buffer->Allocate(elements * sizeof(float), error);
   };
-  return activations->ids.Allocate(tokens * sizeof(std::uint32_t), error) &&
-         allocate_bf16(&activations->hidden,
+  return allocate_bf16(&activations->hidden,
                        tokens * kPromptEncoderHiddenSize) &&
          allocate_bf16(&activations->norm, tokens * kPromptEncoderHiddenSize) &&
          allocate_bf16(&activations->query, tokens * kPromptEncoderQueryHeads *
@@ -754,46 +535,21 @@ bool AllocateActivations(std::size_t tokens, Activations* activations,
          allocate_bf16(&activations->mlp, tokens * kPromptEncoderHiddenSize);
 }
 
-bool RunLayer(const LoadedBatch& weights, std::size_t layer, std::size_t tokens,
-              Bf16Gemm* gemm, Activations* activations, hipStream_t stream,
-              PromptEncoderLayerTelemetry* telemetry, std::string* error) {
-  const std::string prefix =
-      "model.language_model.layers." + std::to_string(layer) + ".";
-  const auto tensor = [&](std::string_view suffix) {
-    return weights.Find(prefix + std::string(suffix));
-  };
-  const std::uint16_t* input_norm = tensor("input_layernorm.weight");
-  const std::uint16_t* query_weight = tensor("self_attn.q_proj.weight");
-  const std::uint16_t* key_weight = tensor("self_attn.k_proj.weight");
-  const std::uint16_t* value_weight = tensor("self_attn.v_proj.weight");
-  const std::uint16_t* query_norm = tensor("self_attn.q_norm.weight");
-  const std::uint16_t* key_norm = tensor("self_attn.k_norm.weight");
-  const std::uint16_t* output_weight = tensor("self_attn.o_proj.weight");
-  const std::uint16_t* post_norm = tensor("post_attention_layernorm.weight");
-  const std::uint16_t* gate_weight = tensor("mlp.gate_proj.weight");
-  const std::uint16_t* up_weight = tensor("mlp.up_proj.weight");
-  const std::uint16_t* down_weight = tensor("mlp.down_proj.weight");
-  if (input_norm == nullptr || query_weight == nullptr ||
-      key_weight == nullptr || value_weight == nullptr ||
-      query_norm == nullptr || key_norm == nullptr ||
-      output_weight == nullptr || post_norm == nullptr ||
-      gate_weight == nullptr || up_weight == nullptr ||
-      down_weight == nullptr) {
-    SetError(error, "loaded H3 text layer is incomplete");
-    return false;
-  }
-  hipEvent_t start_event = nullptr;
-  hipEvent_t stop_event = nullptr;
-  if (hipEventCreate(&start_event) != hipSuccess ||
-      hipEventCreate(&stop_event) != hipSuccess) {
-    if (start_event != nullptr) {
-      (void)hipEventDestroy(start_event);
-    }
+bool SubmitLayer(LayerSlot* slot, std::size_t tokens, Bf16Gemm* gemm,
+                 Activations* activations, hipStream_t stream,
+                 std::string* error) {
+  const auto& [input_norm, query_weight, key_weight, value_weight, query_norm,
+               key_norm, output_weight, post_norm, gate_weight, up_weight,
+               down_weight] = slot->tensors;
+  if ((slot->start_event == nullptr &&
+       hipEventCreate(&slot->start_event) != hipSuccess) ||
+      (slot->stop_event == nullptr &&
+       hipEventCreate(&slot->stop_event) != hipSuccess)) {
     SetError(error, "cannot create H3 prompt encoder timing events");
     return false;
   }
   const auto submit_begin = Clock::now();
-  (void)hipEventRecord(start_event, stream);
+  (void)hipEventRecord(slot->start_event, stream);
   const auto token_count = static_cast<std::uint32_t>(tokens);
   ops::LaunchRmsNorm(activations->hidden.As<std::uint16_t>(), input_norm,
                      activations->norm.As<std::uint16_t>(), token_count,
@@ -810,8 +566,6 @@ bool RunLayer(const LoadedBatch& weights, std::size_t layer, std::size_t tokens,
                  activations->value.As<std::uint16_t>(), tokens,
                  kPromptEncoderKeyValueHeads * kPromptEncoderHeadDimension,
                  kPromptEncoderHiddenSize, stream, error)) {
-    (void)hipEventDestroy(stop_event);
-    (void)hipEventDestroy(start_event);
     return false;
   }
   ops::LaunchHeadRmsNorm(activations->query.As<std::uint16_t>(), query_norm,
@@ -840,8 +594,6 @@ bool RunLayer(const LoadedBatch& weights, std::size_t layer, std::size_t tokens,
                  kPromptEncoderHiddenSize,
                  kPromptEncoderQueryHeads * kPromptEncoderHeadDimension, stream,
                  error)) {
-    (void)hipEventDestroy(stop_event);
-    (void)hipEventDestroy(start_event);
     return false;
   }
   ops::LaunchAdd(activations->hidden.As<std::uint16_t>(),
@@ -859,8 +611,6 @@ bool RunLayer(const LoadedBatch& weights, std::size_t layer, std::size_t tokens,
                  activations->up.As<std::uint16_t>(), tokens,
                  kPromptEncoderIntermediateSize, kPromptEncoderHiddenSize,
                  stream, error)) {
-    (void)hipEventDestroy(stop_event);
-    (void)hipEventDestroy(start_event);
     return false;
   }
   ops::LaunchSwiGlu(activations->gate.As<std::uint16_t>(),
@@ -871,8 +621,6 @@ bool RunLayer(const LoadedBatch& weights, std::size_t layer, std::size_t tokens,
                  activations->mlp.As<std::uint16_t>(), tokens,
                  kPromptEncoderHiddenSize, kPromptEncoderIntermediateSize,
                  stream, error)) {
-    (void)hipEventDestroy(stop_event);
-    (void)hipEventDestroy(start_event);
     return false;
   }
   ops::LaunchAdd(activations->hidden.As<std::uint16_t>(),
@@ -882,38 +630,35 @@ bool RunLayer(const LoadedBatch& weights, std::size_t layer, std::size_t tokens,
   const hipError_t launch_status = hipGetLastError();
   if (launch_status != hipSuccess) {
     SetError(error, HipError("H3 prompt encoder kernel launch", launch_status));
-    (void)hipEventDestroy(stop_event);
-    (void)hipEventDestroy(start_event);
     return false;
   }
-  (void)hipEventRecord(stop_event, stream);
-  telemetry->submit_ms = Milliseconds(submit_begin, Clock::now());
-  const hipError_t wait_status = hipEventSynchronize(stop_event);
+  (void)hipEventRecord(slot->stop_event, stream);
+  slot->telemetry.submit_ms = Milliseconds(submit_begin, Clock::now());
+  slot->telemetry.dispatches = 17;
+  return true;
+}
+
+// Waits for a submitted layer and records it.
+bool CompleteLayer(LayerSlot* slot, PromptEncoderTelemetry* telemetry,
+                   std::string* error) {
+  const hipError_t wait_status = hipEventSynchronize(slot->stop_event);
   if (wait_status != hipSuccess) {
     SetError(error, HipError("H3 prompt encoder layer wait", wait_status));
-    (void)hipEventDestroy(stop_event);
-    (void)hipEventDestroy(start_event);
     return false;
   }
   float elapsed_ms = 0.0F;
-  if (hipEventElapsedTime(&elapsed_ms, start_event, stop_event) != hipSuccess) {
+  if (hipEventElapsedTime(&elapsed_ms, slot->start_event, slot->stop_event) !=
+      hipSuccess) {
     SetError(error, "cannot read H3 prompt encoder GPU timing");
-    (void)hipEventDestroy(stop_event);
-    (void)hipEventDestroy(start_event);
     return false;
   }
-  telemetry->gpu_ms = elapsed_ms;
-  telemetry->dispatches = 17;
-  (void)hipEventDestroy(stop_event);
-  (void)hipEventDestroy(start_event);
+  slot->telemetry.gpu_ms = elapsed_ms;
+  telemetry->total_dispatches += slot->telemetry.dispatches;
+  telemetry->layers.push_back(slot->telemetry);
   return true;
 }
 
 }  // namespace
-
-std::uint64_t PromptEncoderLiveRegisteredHostBytes() noexcept {
-  return g_registered_host_bytes.load(std::memory_order_acquire);
-}
 
 namespace {
 
@@ -998,32 +743,57 @@ bool EncodePromptCore(const ModelInventory& inventory,
   if (!ValidateTarget(&device, error)) {
     return false;
   }
-  hipStream_t compute_stream = nullptr;
+  std::vector<std::uint16_t> embeddings;
+  const TensorDescriptor* embedding_descriptor = RequireTensor(
+      inventory, "model.language_model.embed_tokens.weight",
+      {kPromptEncoderVocabularySize, kPromptEncoderHiddenSize}, error);
+  if (embedding_descriptor == nullptr ||
+      !ReadEmbeddingRows(inventory, *embedding_descriptor, token_ids,
+                         &embeddings, error)) {
+    return false;
+  }
+  Activations activations;
+  // One layer runs while the next one loads.
+  std::array<LayerSlot, 2> slots;
+  const auto loader = WeightLoader::Create(inventory, error);
+  if (loader == nullptr) {
+    return false;
+  }
+  const WeightLoader::Drain drain(*loader);
+  auto load_begin = Clock::now();
+  for (std::size_t layer = 0;
+       layer < std::min(slots.size(), options.layer_count); ++layer) {
+    if (!LoadLayer(inventory, layer, *loader, &slots[layer], cancellation,
+                   error)) {
+      return false;
+    }
+  }
+
+  struct Stream {
+    ~Stream() {
+      if (value != nullptr) {
+        (void)hipStreamDestroy(value);
+      }
+    }
+    hipStream_t value{nullptr};
+  } stream;
   hipError_t status =
-      hipStreamCreateWithFlags(&compute_stream, hipStreamNonBlocking);
+      hipStreamCreateWithFlags(&stream.value, hipStreamNonBlocking);
   if (status != hipSuccess) {
     SetError(error, HipError("hipStreamCreateWithFlags", status));
     return false;
   }
-  const auto destroy_stream = [&]() {
-    if (compute_stream != nullptr) {
-      (void)hipStreamDestroy(compute_stream);
-      compute_stream = nullptr;
-    }
-  };
-
-  Activations activations;
+  hipStream_t compute_stream = stream.value;
   if (!AllocateActivations(token_ids.size(), &activations, error)) {
-    destroy_stream();
     return false;
   }
   telemetry->activation_bytes = activations.Bytes();
-  status = hipMemcpyAsync(activations.ids.data(), token_ids.data(),
-                          token_ids.size_bytes(), hipMemcpyHostToDevice,
-                          compute_stream);
+  telemetry->embedding_weight_bytes = embeddings.size() * sizeof(std::uint16_t);
+  status = hipMemcpy(activations.hidden.data(), embeddings.data(),
+                     embeddings.size() * sizeof(std::uint16_t),
+                     hipMemcpyHostToDevice);
   if (status != hipSuccess) {
-    SetError(error, HipError("hipMemcpyAsync(prompt token IDs)", status));
-    destroy_stream();
+    SetError(error, HipError("hipMemcpy(H3 prompt embeddings)", status));
     return false;
   }
   if (vision == nullptr) {
@@ -1038,44 +808,6 @@ bool EncodePromptCore(const ModelInventory& inventory,
         kPromptEncoderHeadDimension, kRopeTheta, compute_stream);
   }
 
-  const TensorDescriptor* embedding_descriptor = RequireTensor(
-      inventory, "model.language_model.embed_tokens.weight",
-      {kPromptEncoderVocabularySize, kPromptEncoderHiddenSize}, error);
-  if (embedding_descriptor == nullptr) {
-    destroy_stream();
-    return false;
-  }
-  BatchLoadResult embedding_result =
-      LoadBatch(inventory, {embedding_descriptor}, device, cancellation);
-  if (!embedding_result.batch.has_value()) {
-    SetError(error, std::move(embedding_result.error));
-    destroy_stream();
-    return false;
-  }
-  LoadedBatch embedding = std::move(*embedding_result.batch);
-  telemetry->embedding_weight_bytes = embedding.bytes;
-  telemetry->peak_registered_host_bytes = std::max(
-      telemetry->peak_registered_host_bytes, embedding.peak_registered_bytes);
-  telemetry->peak_device_bytes = telemetry->activation_bytes + embedding.bytes;
-  const std::uint16_t* embedding_weight =
-      embedding.Find("model.language_model.embed_tokens.weight");
-  if (embedding_weight == nullptr) {
-    SetError(error, "loaded H3 embedding tensor is absent");
-    destroy_stream();
-    return false;
-  }
-  ops::LaunchEmbedding(embedding_weight, activations.ids.As<std::uint32_t>(),
-                       activations.hidden.As<std::uint16_t>(),
-                       static_cast<std::uint32_t>(token_ids.size()),
-                       kPromptEncoderVocabularySize, kPromptEncoderHiddenSize,
-                       compute_stream);
-  status = hipStreamSynchronize(compute_stream);
-  if (status != hipSuccess) {
-    SetError(error, HipError("H3 embedding lookup", status));
-    destroy_stream();
-    return false;
-  }
-  embedding = {};
   if (vision != nullptr && vision->row_count != 0U) {
     ops::LaunchReplaceRows(vision->rows_device, vision->embeddings_device,
                            activations.hidden.As<std::uint16_t>(),
@@ -1083,82 +815,32 @@ bool EncodePromptCore(const ModelInventory& inventory,
                            compute_stream);
     if (hipGetLastError() != hipSuccess) {
       SetError(error, "MiniMax H3 prompt encoder vision row splice failed");
-      destroy_stream();
       return false;
     }
     status = hipStreamSynchronize(compute_stream);
     if (status != hipSuccess) {
       SetError(error, HipError("H3 vision row splice", status));
-      destroy_stream();
       return false;
     }
   }
 
   Bf16Gemm gemm;
-  telemetry->peak_device_bytes = std::max<std::uint64_t>(
-      telemetry->peak_device_bytes,
-      telemetry->activation_bytes + gemm.workspace_bytes());
-
-  std::string descriptor_error;
-  auto current_descriptors = LayerDescriptors(inventory, 0, &descriptor_error);
-  if (current_descriptors.empty()) {
-    SetError(error, std::move(descriptor_error));
-    destroy_stream();
-    return false;
-  }
-  auto load_start = Clock::now();
-  BatchLoadResult current_result = LoadBatch(
-      inventory, std::move(current_descriptors), device, cancellation);
-  double current_wait_ms = Milliseconds(load_start, Clock::now());
-  if (!current_result.batch.has_value()) {
-    SetError(error, std::move(current_result.error));
-    destroy_stream();
-    return false;
-  }
-  std::optional<LoadedBatch> current = std::move(*current_result.batch);
-
+  auto wait_begin = Clock::now();
   for (std::size_t layer = 0; layer < options.layer_count; ++layer) {
-    if (IsCancelled(cancellation)) {
-      SetError(error, "MiniMax H3 prompt encoder cancelled between layers");
-      destroy_stream();
+    LayerSlot& slot = slots[layer % slots.size()];
+    if (!loader->Wait(slot.loaded, error)) {
       return false;
     }
-    std::future<BatchLoadResult> next_future;
-    bool future_valid = false;
-    if (layer + 1 < options.layer_count && options.prefetch_layers) {
-      auto next_descriptors =
-          LayerDescriptors(inventory, layer + 1, &descriptor_error);
-      if (next_descriptors.empty()) {
-        SetError(error, std::move(descriptor_error));
-        destroy_stream();
-        return false;
-      }
-      next_future =
-          std::async(std::launch::async,
-                     [&inventory, descriptors = std::move(next_descriptors),
-                      device, cancellation]() mutable {
-                       return LoadBatch(inventory, std::move(descriptors),
-                                        device, cancellation);
-                     });
-      future_valid = true;
+    if (IsCancelled(cancellation)) {
+      SetError(error, "MiniMax H3 prompt encoder cancelled between layers");
+      return false;
     }
-
-    PromptEncoderLayerTelemetry layer_telemetry;
-    layer_telemetry.layer = layer;
-    layer_telemetry.weight_bytes = current->bytes;
-    layer_telemetry.load_ms = current->load_ms;
-    layer_telemetry.prefetch_wait_ms = current_wait_ms;
-    telemetry->peak_registered_host_bytes = std::max(
-        telemetry->peak_registered_host_bytes, current->peak_registered_bytes);
-    telemetry->peak_device_bytes = std::max<std::uint64_t>(
-        telemetry->peak_device_bytes,
-        telemetry->activation_bytes + gemm.workspace_bytes() + current->bytes);
-    if (!RunLayer(*current, layer, token_ids.size(), &gemm, &activations,
-                  compute_stream, &layer_telemetry, error)) {
-      if (future_valid) {
-        (void)next_future.get();
-      }
-      destroy_stream();
+    const auto loaded = Clock::now();
+    slot.telemetry.load_ms = Milliseconds(load_begin, loaded);
+    slot.telemetry.prefetch_wait_ms = Milliseconds(wait_begin, loaded);
+    load_begin = loaded;
+    if (!SubmitLayer(&slot, token_ids.size(), &gemm, &activations,
+                     compute_stream, error)) {
       return false;
     }
     if (vision != nullptr && layer < 3U && vision->row_count != 0U) {
@@ -1172,49 +854,25 @@ bool EncodePromptCore(const ModelInventory& inventory,
           activations.hidden.As<std::uint16_t>(), vision->row_count,
           kPromptEncoderHiddenSize, compute_stream);
       if (hipGetLastError() != hipSuccess) {
-        if (future_valid) {
-          (void)next_future.get();
-        }
         SetError(error, "MiniMax H3 prompt encoder deepstack add failed");
-        destroy_stream();
         return false;
       }
     }
-    telemetry->total_dispatches += layer_telemetry.dispatches;
-    telemetry->layers.push_back(layer_telemetry);
-
-    if (layer + 1 >= options.layer_count) {
-      break;
-    }
-    const auto wait_begin = Clock::now();
-    BatchLoadResult next_result;
-    if (future_valid) {
-      next_result = next_future.get();
-    } else {
-      current.reset();
-      auto next_descriptors =
-          LayerDescriptors(inventory, layer + 1, &descriptor_error);
-      if (next_descriptors.empty()) {
-        SetError(error, std::move(descriptor_error));
-        destroy_stream();
-        return false;
-      }
-      next_result = LoadBatch(inventory, std::move(next_descriptors), device,
-                              cancellation);
-    }
-    current_wait_ms = Milliseconds(wait_begin, Clock::now());
-    if (!next_result.batch.has_value()) {
-      SetError(error, std::move(next_result.error));
-      destroy_stream();
+    if (!CompleteLayer(&slot, telemetry, error)) {
       return false;
     }
-    const std::uint64_t old_bytes = current.has_value() ? current->bytes : 0;
-    const std::uint64_t next_bytes = next_result.batch->bytes;
-    telemetry->peak_device_bytes = std::max<std::uint64_t>(
-        telemetry->peak_device_bytes, telemetry->activation_bytes +
-                                          gemm.workspace_bytes() + old_bytes +
-                                          next_bytes);
-    current = std::move(*next_result.batch);
+    wait_begin = Clock::now();
+    // The queue still holds the next layer, so the disk never waits.
+    const std::size_t next = layer + slots.size();
+    if (next < options.layer_count &&
+        !LoadLayer(inventory, next, *loader, &slot, cancellation, error)) {
+      return false;
+    }
+  }
+  telemetry->peak_device_bytes =
+      telemetry->activation_bytes + gemm.workspace_bytes();
+  for (const LayerSlot& slot : slots) {
+    telemetry->peak_device_bytes += slot.storage.bytes();
   }
 
   output->tokens = token_ids.size();
@@ -1226,16 +884,6 @@ bool EncodePromptCore(const ModelInventory& inventory,
   if (status != hipSuccess) {
     *output = {};
     SetError(error, HipError("hipMemcpy(H3 prompt output)", status));
-    destroy_stream();
-    return false;
-  }
-  current.reset();
-  destroy_stream();
-  telemetry->live_registered_host_bytes_after =
-      PromptEncoderLiveRegisteredHostBytes();
-  if (telemetry->live_registered_host_bytes_after != 0) {
-    *output = {};
-    SetError(error, "MiniMax H3 prompt encoder leaked registered host pages");
     return false;
   }
   return true;
@@ -1282,6 +930,11 @@ bool EncodePromptMultimodal(const ModelInventory& inventory,
   std::vector<std::uint16_t> all_deep;
   all_deep.reserve(3U * total_rows * kPromptEncoderHiddenSize);
   std::vector<std::vector<std::uint16_t>> tap_buffers(3);
+  std::shared_ptr<const VisionTowerWeights> tower =
+      LoadVisionTower(inventory, cancellation, error);
+  if (tower == nullptr) {
+    return false;
+  }
   for (const KeyframeVision& vision : keyframes) {
     if (IsCancelled(cancellation)) {
       SetError(error, "MiniMax H3 multimodal prompt cancelled");
@@ -1289,8 +942,7 @@ bool EncodePromptMultimodal(const ModelInventory& inventory,
     }
     std::vector<std::uint16_t> embedded;
     std::vector<std::uint16_t> deep;
-    if (!EncodeVision(inventory, vision, cancellation, &embedded, &deep,
-                      error)) {
+    if (!EncodeVision(*tower, vision, cancellation, &embedded, &deep, error)) {
       return false;
     }
     const std::size_t rows =
@@ -1312,6 +964,7 @@ bool EncodePromptMultimodal(const ModelInventory& inventory,
                                                  (tap + 1U) * tap_stride));
     }
   }
+  tower.reset();
   for (const std::vector<std::uint16_t>& tap_buffer : tap_buffers) {
     all_deep.insert(all_deep.end(), tap_buffer.begin(), tap_buffer.end());
   }
@@ -1386,7 +1039,6 @@ bool EncodePromptMultimodal(const ModelInventory& inventory,
                                   positions_device)};
   const PromptEncoderOptions options{
       .layer_count = kPromptEncoderLayers,
-      .prefetch_layers = true,
       .vision_inputs = true,
       .deepstack_inputs = true,
   };

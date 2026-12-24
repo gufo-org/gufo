@@ -12,8 +12,8 @@
 #include <utility>
 #include <vector>
 
-#include "src/serving/api/audio_asr_api.hpp"
-#include "src/serving/audio/audio_buffer.hpp"
+#include "src/serving/audio/cpp/audio_buffer.hpp"
+#include "tests/serving/api/route_answer.hpp"
 
 namespace {
 
@@ -325,7 +325,7 @@ gufo::server::HttpResponse PostTranscription(
       .body = std::move(body),
       .headers = {
           {"Content-Type", "multipart/form-data; boundary=asr-result-test"}}};
-  return gufo::server::HandleAudioAsrApiRequest(request, service);
+  return gufo::test::HandleAudioAsrApiRequest(request, service);
 }
 
 // A registered provider, so the service reads its declared limits.
@@ -772,7 +772,7 @@ void TestNativeInputRate() {
         .body = body,
         .headers = {{"Content-Type",
                      "multipart/form-data; boundary=native-rate-test"}}};
-    auto response = gufo::server::HandleAudioAsrApiRequest(request, service);
+    auto response = gufo::test::HandleAudioAsrApiRequest(request, service);
     assert(response.status == 200);
     if (stream)
       response.streaming_body([](std::string_view) { return true; });

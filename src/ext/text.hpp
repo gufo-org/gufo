@@ -271,8 +271,14 @@ struct TextRunnerDescriptor {
   sampling::TextModelPreset sampling_preset{
       sampling::TextModelPreset::kUnspecified};
   /// Prompt scheduling beside other sessions' decoding. Required: the host
-  /// rejects a runner that leaves `pass_tokens` (or any field) zero.
+  /// rejects a runner that leaves `pass_tokens`, `max_layer_groups` or
+  /// `max_yield_decode_width` zero.
   TextSchedulingProfile scheduling{};
+  /// Tokens a step drafts at most, from a runner that chooses its drafter
+  /// itself (a model package that brings one drafts without --speculative);
+  /// zero when that runner does not draft. Missing: the speculative options
+  /// the runner was created with say it.
+  std::optional<std::uint32_t> draft_limit;
 };
 
 /// Experimental: a runner that streams mixture-of-experts weights through
@@ -364,6 +370,7 @@ struct TextRunnerNgramRows {
 
 struct TextDecodeSelection {
   bool stop{false};
+  /// The selected token; with `stop`, the one that ended the response.
   TextRunnerToken token{0};
   std::string piece;
   std::optional<sampling::TokenLogprobs> logprobs;
@@ -380,6 +387,9 @@ struct TextDecodeStep {
   std::optional<sampling::TokenLogprobs> terminal_logprobs;
   TextExecutionPlan execution_plan{};
   std::exception_ptr failure{};
+  /// With `stop`: the token that ended the response, for the request log. Unset
+  /// when the runner does not say.
+  std::optional<TextRunnerToken> stop_token;
 };
 
 class TextRunnerState : public ContinuationState {
@@ -722,6 +732,18 @@ public:
   /// overrides this need not override ToolFormat(). The host rejects a runner
   /// whose identity is neither built in nor registered at load.
   [[nodiscard]] virtual std::string ToolDialectId() const;
+  /// Whether the grammar the host binds to `request` holds the model to the
+  /// declared types of its tools' arguments. The response parsers then reject
+  /// a call with a value that fits none of them. A runner that releases the
+  /// grammar (BuildConstraintVocabulary), such as one whose model returns no
+  /// logits, returns false: the parsers keep such a value as the model wrote
+  /// it, buffered and streamed alike, a JSON value as JSON and other text as a
+  /// string.
+  [[nodiscard]] virtual bool EnforcesToolArguments(
+      const ChatRequest& request) const {
+    static_cast<void>(request);
+    return true;
+  }
   /// Why this model cannot honor what `request` asks for, or empty. The server
   /// asks before generating, counting a chat's tokens or rendering its prompt,
   /// and answers 400 with it, so a client never mistakes ignored options for

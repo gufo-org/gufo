@@ -6,7 +6,7 @@
     "short": "MiniMax H3",
     "category": "video",
     "class": "studio",
-    "summary": "MiniMax H3 text-to-video with audio (FL2VA); the qualified end-to-end timing matrix is TODO, only loading is measured.",
+    "summary": "MiniMax H3 text-to-video with audio (FL2VA); one Windows run of two presets; the Linux timing matrix is TODO.",
     "format": "BF16 safetensors",
     "sources": [
       "src/models/minimax_h3/**"
@@ -21,6 +21,25 @@
     "gfx1151-linux": {
       "gpuArchitecture": "gfx1151",
       "osName": "Linux",
+      "platform": "Strix Halo"
+    },
+    "3315980f3527d74f75dda7a865840150602b385a964343b13a97d73a067d657e": {
+      "cppStandard": "C++20",
+      "cpuArchitecture": "x86_64",
+      "cpuLogicalCores": 32,
+      "cpuModel": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+      "cpuPhysicalCores": 16,
+      "cxxCompiler": "Clang 24.0.0",
+      "gpuArchitecture": "gfx1151",
+      "gpuComputeUnits": 20,
+      "gpuDriver": "AMD display driver",
+      "gpuName": "AMD Radeon(TM) 8060S Graphics",
+      "gpuPciId": "unavailable",
+      "kernelRelease": "10.0.26300",
+      "memoryTotalBytes": 33981009920,
+      "memoryType": "LPDDR5X (Unified)",
+      "rocmVersion": "10.1.0",
+      "schemaVersion": "1.0.0",
       "platform": "Strix Halo"
     }
   },
@@ -45,6 +64,24 @@
         "The doc records no Gufo commit for this run; `version` is what the doc says.",
         "Loading control: metadata-only HTTP readiness."
       ]
+    },
+    "gufo-2026-12-23-29151781-single-request": {
+      "engine": "gufo",
+      "version": "2915178144c45d6b24fb79afae8a040d07320eb9",
+      "dirty": false,
+      "patch_id": "227f1990ea92f752b9474f476027d6100fe53bd2",
+      "date": "2026-12-23",
+      "build": "windows-release",
+      "command": [
+        "gufo",
+        "serve",
+        "video"
+      ],
+      "notes": [
+        "Ryzen AI Max+ 395, 96 GB Variable Graphics Memory; one run per cell, each the first job of a new server, so loading is included.",
+        "One second of video through POST /v1/videos; exact is 512x512, dev is 256x256 with four forwards."
+      ],
+      "host": "3315980f3527d74f75dda7a865840150602b385a964343b13a97d73a067d657e"
     }
   },
   "suites": [
@@ -64,8 +101,14 @@
           "params": {
             "preset": "exact, 512x512"
           },
-          "status": "todo",
-          "reason": "Complete-generation timing is not qualified yet."
+          "status": "measured",
+          "metrics": {
+            "wall_s": {
+              "value": 123.8,
+              "n": 1
+            }
+          },
+          "run": "gufo-2026-12-23-29151781-single-request"
         },
         {
           "engine": "gufo",
@@ -96,8 +139,14 @@
           "params": {
             "preset": "dev, selected frames"
           },
-          "status": "todo",
-          "reason": "Complete-generation timing is not qualified yet."
+          "status": "measured",
+          "metrics": {
+            "wall_s": {
+              "value": 29.6,
+              "n": 1
+            }
+          },
+          "run": "gufo-2026-12-23-29151781-single-request"
         }
       ]
     },

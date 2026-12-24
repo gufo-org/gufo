@@ -1,0 +1,140 @@
+//! `/v1/systemone`. A decision runner takes the parsed request, so C++ parses
+//! the body.
+
+use crate::app::Call;
+use crate::ffi::{
+    GUFO_API_DECIDE_ANSWERED, GUFO_API_DECIDE_INVALID_REQUEST, GufoApiCancel, GufoApiDecision,
+    GufoApiDecisionRunner,
+};
+use crate::host::{Host, Raised, ask, bytes, view, visit_bytes};
+use crate::memory::copy;
+use crate::reply::Answer;
+use gufo_decision::Service;
+use gufo_http_server::GufoHttpSliceView;
+
+/// The decision model of the server.
+#[derive(Clone, Copy)]
+pub struct Decider<'a> {
+    runner: &'a GufoApiDecisionRunner,
+    service: &'a Service,
+}
+
+/// A parsed request, freed on drop.
+struct Parsed<'a> {
+    runner: &'a GufoApiDecisionRunner,
+    handle: *mut GufoApiDecision,
+}
+
+#[allow(unsafe_code)]
+impl Drop for Parsed<'_> {
+    fn drop(&mut self) {
+        if let Some(free) = self.runner.free {
+            // SAFETY: `handle` came from `parse` and is freed once.
+            unsafe { free(self.handle) };
+        }
+    }
+}
+
+#[allow(unsafe_code)]
+impl Parsed<'_> {
+    /// Whether `service` serves the model the request asks for.
+    fn is_served_by(&self, service: &Service) -> bool {
+        let mut name = view(b"");
+        // SAFETY: `handle` is live, and so is the name behind the view.
+        match self.runner.model.map(|model| unsafe { model(self.handle, &raw mut name) }) {
+            Some(1) => service.names().serves(bytes(&name)),
+            Some(0) => true,
+            _ => false,
+        }
+    }
+}
+
+// SAFETY (every call below): `new` requires a valid table.
+#[allow(unsafe_code)]
+impl<'a> Decider<'a> {
+    /// `None` without a service.
+    ///
+    /// # Safety
+    /// The table's pointers and callbacks must be valid for `'a`.
+    pub unsafe fn new(runner: &'a GufoApiDecisionRunner) -> Option<Self> {
+        // SAFETY: the caller guarantees the service.
+        let service = unsafe { runner.service.as_ref() }?.service();
+        Some(Self { runner, service })
+    }
+
+    fn parse(self, body: &[u8]) -> Result<Parsed<'a>, Raised> {
+        let mut handle = std::ptr::null_mut();
+        let parsed = ask(&mut (), |error, out| {
+            // SAFETY: see the impl; the body outlives the call.
+            self.runner
+                .parse
+                .map_or(0, |parse| unsafe { parse(view(body), &raw mut handle, error, out) })
+        })?;
+        if parsed && !handle.is_null() {
+            return Ok(Parsed { runner: self.runner, handle });
+        }
+        Err(Raised(b"no decision parser".to_vec()))
+    }
+
+    /// Answers `request` once no other runs: the outcome and its text, or
+    /// `None` when its client has left by then.
+    fn decide(
+        self,
+        request: &Parsed<'_>,
+        cancel: &GufoApiCancel,
+    ) -> Result<Option<(i32, Vec<u8>)>, Raised> {
+        let model = view(&self.service.names().primary);
+        let mut text = Ok(Vec::new());
+        let mut outcome = 0;
+        let mut visitor = |part: &GufoHttpSliceView| text = copy(bytes(part));
+        let sink = visit_bytes(&visitor);
+        let Some(called) = self.service.run_unless(
+            || cancel.is_cancelled(),
+            || {
+                ask(&mut visitor, |error, out| {
+                    // SAFETY: see the impl; `request` is live.
+                    outcome = self.runner.decide.map_or(0, |decide| unsafe {
+                        decide(self.runner.context, request.handle, model, sink, error, out)
+                    });
+                    outcome.min(1)
+                })
+            },
+        ) else {
+            return Ok(None);
+        };
+        called?;
+        Ok(Some((outcome, text?)))
+    }
+}
+
+pub fn decide(host: &Host, call: &Call<'_>) -> Result<Answer, Raised> {
+    let client = "invalid_request_error";
+    if call.method != "POST" {
+        return Ok(Answer::error(405, b"use POST", client, "method_not_allowed"));
+    }
+    let Some(decider) = host.decisions() else {
+        return Ok(Answer::error(
+            503,
+            b"decision service is not configured",
+            "server_error",
+            "decision_service_unavailable",
+        ));
+    };
+    let request = match decider.parse(call.body) {
+        Ok(request) => request,
+        Err(Raised(text)) => return Answer::error_from(400, &text, client, "invalid_json"),
+    };
+    if !request.is_served_by(decider.service) {
+        return Ok(Answer::error(404, b"unknown decision model", client, "model_not_found"));
+    }
+    let Some((outcome, text)) = decider.decide(&request, &call.cancel)? else {
+        return Ok(Answer::error(499, b"decision request cancelled", client, "cancelled"));
+    };
+    match outcome {
+        GUFO_API_DECIDE_ANSWERED => Ok(Answer::ok(text)),
+        GUFO_API_DECIDE_INVALID_REQUEST => {
+            Answer::error_from(400, &text, client, "invalid_request")
+        }
+        _ => Answer::error_from(500, &text, "server_error", "decision_failed"),
+    }
+}

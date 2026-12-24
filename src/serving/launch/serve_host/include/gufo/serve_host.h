@@ -3,7 +3,8 @@
 
 /* What a `gufo serve` launcher written in Rust needs from the C++ server
  * around it (ServeLaunchContext): the provider options, the checks and
- * process setup every modality shares, stderr and the model load log. The
+ * process setup every modality shares, the model runner, stderr and the model
+ * load log. The
  * launchers' own functions, such as gufo_embed_launch, take it. */
 
 #include <stdbool.h>
@@ -21,6 +22,22 @@ typedef struct GufoServeBytes {
 
 typedef void (*GufoServeWriteFn)(void* context, const uint8_t* data,
                                  size_t len);
+
+typedef enum GufoServeOpen {
+  GUFO_SERVE_OPENED = 0,
+  /* The model cannot run. */
+  GUFO_SERVE_REFUSED = 1,
+  /* The load threw a std::exception. */
+  GUFO_SERVE_THREW = 2,
+} GufoServeOpen;
+
+/* A launcher's exit statuses below zero are instructions to the host, never
+ * the exit code of a process.
+ * RETHROW: it ends with the exception of a callback, which the host rethrows,
+ * or with a bug of its own. */
+#define GUFO_SERVE_EXIT_RETHROW (-1)
+/* A usage error, status 2, after which the front end prints the usage. */
+#define GUFO_SERVE_EXIT_USAGE_HELP (-2)
 
 /* The callbacks run on the launching thread, during the launch only, and are
  * noexcept. The host keeps an exception, returns the failure value, and
@@ -41,8 +58,14 @@ typedef struct GufoServeHost {
    * event=load_failed once the launcher returned. */
   void (*load_started)(void* context, GufoServeBytes kind,
                        GufoServeBytes artifact);
-  /* Logs event=load_completed with `details`. */
-  void (*load_completed)(void* context, GufoServeBytes details);
+  /* Loads the runner of `model` and keeps it. Writes the runner's own model
+   * name when it opened, else the reason. */
+  GufoServeOpen (*open_runner)(void* context, GufoServeBytes model,
+                               GufoServeWriteFn write, void* write_ctx);
+  /* Logs event=load_completed with `details`; `gpu_loaded` is false when the
+   * weights load later. */
+  void (*load_completed)(void* context, GufoServeBytes details,
+                         bool gpu_loaded);
 } GufoServeHost;
 
 #ifdef __cplusplus

@@ -787,6 +787,13 @@ std::size_t CommittedBackingPool::LentPages() const noexcept {
 std::size_t CommittedBackingPool::LentPagesTotal() const noexcept {
   return state_->lent_total.load(std::memory_order_relaxed);
 }
+bool CommittedBackingPool::OnStatePage(const void* payload) const noexcept {
+  if (!state_->lendable)
+    return false;
+  const auto begin = reinterpret_cast<std::uintptr_t>(state_->lendable->data());
+  const auto address = reinterpret_cast<std::uintptr_t>(payload);
+  return address >= begin && address - begin < state_->lendable->bytes();
+}
 std::size_t CommittedBackingPool::Surrender(std::size_t bytes) {
   return bytes ? state_->Surrender(bytes) : 0;
 }

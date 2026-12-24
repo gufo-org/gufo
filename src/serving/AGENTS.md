@@ -11,13 +11,13 @@ what it parsed into the `ServeConfig` that `launch/` runs.
 | Directory | Holds |
 | --- | --- |
 | `api/` | `HttpServer` and the thin HTTP handlers: OpenAI-compatible chat and Responses, embeddings, rerank, image, video, audio, sdapi, multipart, the WebSocket upgrade |
-| `text/` | Text generation scheduler, model runner, component text cache, `InferenceBackend`, sampling, logprob, stop-sequence and response-format plumbing, speculative draft settings, the chat request decoder over the `chat_request` C ABI, and the `generation_parse` crate with its facade in `text/generation_parse/cpp/` |
+| `text/` | Text generation scheduler, model runner, component text cache, `InferenceBackend`, sampling, logprob, stop-sequence and response-format plumbing, speculative draft settings, the chat request decoder over the `chat_request` C ABI, and the `generation_parse` crate with its facade in `text/generation_parse/cpp/`. The `gufo-text-launch` crate (`text/launch/`) checks the options of `gufo serve llm` and orders its launch; its C++ side in `cpp/` loads the model, answers on the port meanwhile and runs a TP=2 rank. The `gufo-tp-pair` crate (`text/tp_pair/`) is the pairing, transport choice, TCP link, control channel, response broker and bulk connection of a TP=2 pair, behind `tp_link`, `tp_control`, `tp_bulk` and `tp_serve` |
 | `audio/` | ASR and TTS services, voice activity, voice and audio WebSockets, audio buffers |
-| `vision/` | Image generation service, and the `video_jobs` crate (the MiniMax H3 job queue and storage) with its C++ side in `vision/video_jobs/cpp/` |
+| `vision/` | The `gufo-image-service` crate (`vision/image_service/`): the image service both image APIs share and its launch. Its C++ side in `cpp/` selects and owns the model runner and keeps every image. The `gufo-video-jobs` crate (`vision/video_jobs/`): the MiniMax H3 job queue and storage and the video launch, with its C++ side in `cpp/` |
 | `embed/` | The `gufo-embed` crate: the embedding and rerank services, their metrics and their launch. Its C++ side in `embed/cpp/` opens and owns the model runners and keeps the `EmbeddingService` and `RerankService` classes the handlers call |
-| `media/` | The experimental media service (`audio_generation`, `frame_postprocess`, `object_generation`): a capability-neutral job store, FFmpeg video input and output, and the steps around a runner; its HTTP handlers are `api/media_api.cpp` |
-| `decision/` | Decision service |
-| `launch/` | `gufo serve` after parsing: `RunServer` dispatches a `ServeConfig` to its modality's launcher and runs `HttpServer` until shutdown (`ServeLaunchContext`); `PrepareServeProcess` and `serve_process` hold the process handlers and the model load log. Each modality's launcher and configuration live with its context (`text/text_serve_launch`, `audio/speech_serve_launch`, `vision/{image,video}_serve_launch`, `embed/cpp/embed_serve_launch`, `decision/decision_serve_launch`, `media/media_serve_launch`) and are compiled into `gufo_serve_launch`. A launcher written in Rust reaches the launch context through the `gufo-serve-host` crate (`launch/serve_host/`) |
+| `media/` | The `gufo-media-service` crate (`media/media_service/`): the experimental media service (`audio_generation`, `frame_postprocess`, `object_generation`) with its capability-neutral job store, FFmpeg calls, the steps around a runner, and its launch. Its C++ side in `cpp/` selects and owns the model runner and runs the processes; its routes are `api/router/src/media.rs` |
+| `decision/` | The `gufo-decision` crate: the decision service, which gives requests their turns over the one loaded model, and its launch. Its C++ side in `decision/cpp/` opens and owns the model runner and keeps the `DecisionService` class the handlers and `gufo decide` call |
+| `launch/` | `gufo serve` after parsing: `RunServer` dispatches a `ServeConfig` to its modality's launcher and runs `HttpServer` until shutdown (`ServeLaunchContext`); `PrepareServeProcess` and `serve_process` hold the process handlers and the model load log. Each modality's launcher and configuration live with its context (`text/launch/cpp/text_serve_launch`, `audio/speech_serve_launch`, `vision/image_service/cpp/image_serve_launch`, `vision/video_serve_launch`, `embed/cpp/embed_serve_launch`, `decision/cpp/decision_serve_launch`, `media/media_service/cpp/media_serve_launch`) and are compiled into `gufo_serve_launch`. A launcher written in Rust reaches the launch context through the `gufo-serve-host` crate (`launch/serve_host/`) |
 | `metrics/` | The `gufo-metrics` crate and its C++ facade (`metrics/cpp/`) |
 
 Name a new file after its context and concept (`embedding_service.cpp`, not
@@ -37,6 +37,16 @@ already used elsewhere under `src/`.
 - Wire formats stop at the Rust request and response crates (`src/protocol/*_request`,
   `src/protocol/chat_response`, `src/protocol/http_server`); handlers here receive
   parsed C++ values.
+- `api/router` is the HTTP router (Rust). A route it does not have runs its C++
+  handler in `api/api_routes.cpp`; the rules for moving one are in
+  `src/platform/ffi/rust_bundle/AGENTS.md`.
+- The embedding, rerank, decision, image and media routes use their Rust
+  services directly. `api/model_service_host`, with `image_runner_host.cpp` and
+  `media_runner_host.cpp`, gives the router those services and the calls of the
+  C++ model runners behind them; it holds no request rules.
+  `api/text_runner_host.cpp` does the same for the text model and the routes
+  that answer with one JSON document. Tests call such a route without a server
+  through `tests/serving/api/route_answer.hpp`.
 
 ## Build and test
 

@@ -44,6 +44,15 @@ add_test(NAME review_risk_test
   WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
 set_tests_properties(review_risk_test PROPERTIES
   LABELS "cpu;repository" TIMEOUT 60)
+# Its launchers are shell scripts; the bundle is built and run on Linux only.
+if(NOT WIN32)
+  add_test(NAME ctest_bundle_test
+    COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/ctest_bundle_test.py
+    WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
+  set_tests_properties(ctest_bundle_test PROPERTIES
+    LABELS "cpu;repository" TIMEOUT 60)
+endif()
 # Unit tests only: checks.yml and nix flake check run the script on the whole tree.
 add_test(NAME check_devlab_rules_test
   COMMAND ${Python3_EXECUTABLE}
@@ -146,6 +155,30 @@ add_test(NAME main_caches_test
     ${CMAKE_CURRENT_SOURCE_DIR}/main_caches_test.py
   WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
 set_tests_properties(main_caches_test PROPERTIES LABELS "cpu;repository" TIMEOUT 30)
+
+add_test(NAME loom_libdrm_test
+  COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/loom_libdrm_test.py
+  WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
+set_tests_properties(loom_libdrm_test PROPERTIES LABELS "cpu;repository" TIMEOUT 30)
+
+add_test(NAME check_release_build_test
+  COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/check_release_build_test.py
+  WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
+set_tests_properties(check_release_build_test PROPERTIES LABELS "cpu;repository" TIMEOUT 30)
+
+add_test(NAME loom_upstream_export_test
+  COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/loom_upstream_export_test.py
+  WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
+set_tests_properties(loom_upstream_export_test PROPERTIES LABELS "cpu;repository" TIMEOUT 60)
+
+add_test(NAME sanitizer_summary_test
+  COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/sanitizer_summary_test.py
+  WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
+set_tests_properties(sanitizer_summary_test PROPERTIES LABELS "cpu;repository" TIMEOUT 30)
 
 add_test(NAME extension_distribution_test
   COMMAND ${Python3_EXECUTABLE}

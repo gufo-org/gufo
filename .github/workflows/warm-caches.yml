@@ -73,10 +73,13 @@ jobs:
           mkdir -p /tmp/gufo-rust-cache
           # The checks publish Rust objects with rsync --ignore-existing and
           # never delete, the restore survives Cargo.lock changes, and rsync
-          # hides which objects are in use. So start over below the cap in
-          # tools/ci/prune_caches.py: this run saves only what main compiles.
-          if (( $(du -sb /tmp/gufo-rust-cache | cut -f1) > 400000000 )); then
-            echo "::notice::Rust compiler cache over 400 MB; clearing it"
+          # hides which objects are in use. So start over at 90% of the cap:
+          # this run saves only what main compiles. One revision must fit well
+          # below that, or every run would start over.
+          limit=$(python3 -c 'import sys; sys.path.insert(0, "tools/ci"); import prune_caches
+          print(prune_caches.CAPS["gufo-rust-v1-"] * 9 // 10)')
+          if (( $(du -sb /tmp/gufo-rust-cache | cut -f1) > limit )); then
+            echo "::notice::Rust compiler cache over $((limit / 1000000)) MB; clearing it"
             rm -rf /tmp/gufo-rust-cache/objects-v1
           fi
           chmod -R a+rwX /tmp/gufo-rust-cache

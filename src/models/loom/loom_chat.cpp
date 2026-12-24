@@ -1,9 +1,11 @@
 #include "loom_chat.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <exception>
 #include <limits>
+#include <optional>
 
 namespace gufo::loom {
 
@@ -87,13 +89,71 @@ json::Value ContentParts(const ext::ChatMessage& message) {
   return parts;
 }
 
+namespace {
+constexpr std::array<const char*, 6> kEfforts = {"minimal", "low",   "medium",
+                                                 "high",    "xhigh", "max"};
+}  // namespace
+
+ReasoningOptions PackageReasoning(const json::Value& chat,
+                                  ReasoningOptions reasoning) {
+  const auto* levels = chat.find("reasoning_instructions");
+  if (levels == nullptr || !levels->is_object())
+    return reasoning;
+  const auto declared = [&](std::size_t level) {
+    if (levels->find(kEfforts[level]) != nullptr)
+      return true;
+    // Levels that turn thinking off are the package's own too.
+    const auto* off = chat.find("thinking_off_efforts");
+    if (off != nullptr && off->is_array())
+      for (const auto& name : off->items())
+        if (name.str() == kEfforts[level])
+          return true;
+    return false;
+  };
+  std::size_t wanted = 0;
+  if (reasoning.enabled == false) {
+    if (chat.member_str("thinking", "") != "always")
+      return reasoning;
+  } else if (reasoning.effort) {
+    wanted = static_cast<std::size_t>(*reasoning.effort);
+  } else {
+    return reasoning;
+  }
+  std::optional<std::size_t> level;
+  for (std::size_t i = wanted; i < kEfforts.size() && !level; ++i)
+    if (declared(i))
+      level = i;
+  for (std::size_t i = wanted; i-- > 0 && !level;)
+    if (declared(i))
+      level = i;
+  if (level) {
+    reasoning.effort = static_cast<ReasoningEffort>(*level);
+    // "Off" became an effort. A request that turns thinking on keeps saying
+    // so: a package may not think by default.
+    if (reasoning.enabled == false)
+      reasoning.enabled.reset();
+  }
+  return reasoning;
+}
+
 // The OpenAI chat body the package's chat program renders.
 std::string ChatBody(const std::string& model, const ext::ChatRequest& request,
-                     bool with_effort) {
+                     bool with_effort, const json::Value* chat) {
+  const ReasoningOptions reasoning =
+      chat != nullptr ? PackageReasoning(*chat, request.reasoning)
+                      : request.reasoning;
   json::Value body = json::Value::object();
   body["model"] = model;
   json::Value messages = json::Value::array();
   for (const auto& message : request.messages) {
+    // A system message the host added only for its own instructions, which the
+    // package's template replaces: sent empty, it would still be rendered. To
+    // a client's own message the host appends them after a blank line; an empty
+    // one stays, as it turns off a package's default system prompt.
+    if (message.role == ext::ChatRole::kSystem && message.content.empty() &&
+        message.images.empty() && !message.framing_suffix.empty() &&
+        !message.framing_suffix.starts_with("\n\n"))
+      continue;
     json::Value out = json::Value::object();
     out["role"] = RoleName(message.role);
     out["content"] = message.images.empty() ? json::Value(message.content)
@@ -163,18 +223,18 @@ std::string ChatBody(const std::string& model, const ext::ChatRequest& request,
     // only "auto" and "none" for tool_choice, and v0.3.0 ones render every
     // value as "auto", so it is left at the default.
   }
-  if (request.reasoning.enabled.has_value()) {
-    json::Value kwargs = json::Value::object();
-    kwargs["enable_thinking"] = *request.reasoning.enabled;
+  json::Value kwargs = json::Value::object();
+  if (reasoning.enabled.has_value())
+    kwargs["enable_thinking"] = *reasoning.enabled;
+  // Whether earlier turns keep their reasoning is the template's to honor.
+  if (reasoning.preserve_thinking.has_value())
+    kwargs["preserve_thinking"] = *reasoning.preserve_thinking;
+  if (reasoning.enabled.has_value() || reasoning.preserve_thinking.has_value())
     body["chat_template_kwargs"] = std::move(kwargs);
-  }
-  if (with_effort && request.reasoning.effort.has_value() &&
-      request.reasoning.enabled.value_or(true)) {
-    static constexpr const char* kEfforts[] = {"minimal", "low",   "medium",
-                                               "high",    "xhigh", "max"};
+  if (with_effort && reasoning.effort.has_value() &&
+      reasoning.enabled.value_or(true))
     body["reasoning_effort"] =
-        kEfforts[static_cast<std::size_t>(*request.reasoning.effort)];
-  }
+        kEfforts[static_cast<std::size_t>(*reasoning.effort)];
   return body.dump();
 }
 
@@ -208,7 +268,7 @@ std::string SamplingBody(const std::string& model,
 }
 
 // Tool calls as Gufo's JSON dialect reads them, or with `qwen` its Qwen
-// dialect: string values raw, others as JSON.
+// dialect: string values raw, others as JSON with the digits of their numbers.
 std::string ToolMarkup(std::string_view calls_json, bool qwen) {
   if (calls_json.empty())
     return {};
@@ -237,14 +297,18 @@ std::string ToolMarkup(std::string_view calls_json, bool qwen) {
         json::Value block = json::Value::object();
         block["name"] = name;
         block["arguments"] = arguments;
-        markup += "<tool_call>\n" + block.dump() + "\n</tool_call>";
+        markup += "<tool_call>\n" +
+                  block.dump(json::Value::Numbers::kAsParsed) +
+                  "\n</tool_call>";
         continue;
       }
       markup += "<tool_call>\n<function=" + name + ">\n";
       for (const auto& [key, value] : arguments.members())
-        markup += "<parameter=" + key + ">\n" +
-                  (value.is_string() ? value.str() : value.dump()) +
-                  "\n</parameter>\n";
+        markup +=
+            "<parameter=" + key + ">\n" +
+            (value.is_string() ? value.str()
+                               : value.dump(json::Value::Numbers::kAsParsed)) +
+            "\n</parameter>\n";
       markup += "</function>\n</tool_call>";
     }
   } catch (const std::exception& error) {

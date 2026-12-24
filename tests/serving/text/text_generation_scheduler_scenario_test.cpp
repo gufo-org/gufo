@@ -1,0 +1,1610 @@
+// Records what the text scheduler does, in one transcript, and compares it
+// with text_generation_scheduler_scenarios.golden: the order of runner calls,
+// the queue decisions, every result and the metrics.
+//
+// Everything runs on a clock the test owns. The scheduler reads
+// std::chrono::steady_clock, so this executable defines its now(), and
+// pthread_cond_clockwait(), which timed waits use. Time moves only when a
+// fake runner call or the test advances it, so times are exact too.
+//
+// Requests are scripted from inside runner calls, which run on the
+// scheduler's thread: `At("advance 1 #2", ...)` runs its action when that
+// call starts. What a scenario submits, cancels or breaks is therefore
+// ordered with the scheduler's own work, without sleeps.
+//
+// The transcript shows what the scheduler does today, not what it must do.
+// When a change alters it on purpose, record it again with --record and
+// explain the changed lines in the pull request.
+//
+// Not on Windows: its standard library reads the clock inline, so a test
+// cannot replace it.
+
+#include <pthread.h>
+
+#include <cerrno>
+#include <ctime>
+
+#include "tests/serving/text/text_generation_scheduler_test_support.hpp"
+#include "tests/support/serve_scenario.hpp"
+
+namespace {
+
+constexpr std::int64_t kMillisecond = 1'000'000;
+std::atomic<std::int64_t> fake_now{1'000'000 * kMillisecond};
+// The next reading of this thread, once: a timed-out poll sees its deadline.
+thread_local std::int64_t next_reading = 0;
+// Deadlines threads currently wait for, beyond one poll interval.
+std::mutex parked_mutex;
+std::multiset<std::int64_t> parked;
+// Advances when the scheduler polls or a runner call starts; a capture ends
+// at the next advance, so it is always pending when it is first looked at.
+std::atomic<std::uint64_t> capture_epoch{0};
+// Ends the captures under way inside the scheduler's poll, so its next pass
+// always finds them finished, never finishing between two of its steps.
+std::function<void()> settle_poll;
+
+void Pass(double milliseconds) {
+  fake_now += static_cast<std::int64_t>(milliseconds * kMillisecond);
+}
+
+}  // namespace
+
+namespace std::chrono {
+inline namespace _V2 {
+steady_clock::time_point steady_clock::now() noexcept {
+  const auto reading = std::exchange(next_reading, 0);
+  return time_point(duration(reading != 0 ? reading : fake_now.load()));
+}
+}  // namespace _V2
+}  // namespace std::chrono
+
+extern "C" int pthread_cond_clockwait(pthread_cond_t* condition,
+                                      pthread_mutex_t* mutex, clockid_t clock,
+                                      const timespec* until) {
+  if (clock != CLOCK_MONOTONIC)
+    return pthread_cond_timedwait(condition, mutex, until);
+  const std::int64_t deadline = until->tv_sec * 1'000'000'000 + until->tv_nsec;
+  const std::int64_t remaining = deadline - fake_now.load();
+  if (remaining <= 0)
+    return ETIMEDOUT;
+  // The scheduler polls captures every millisecond. Such a wait ends without
+  // moving the clock, so a scenario's times do not count polls.
+  const bool poll = remaining <= kMillisecond;
+  if (!poll) {
+    const std::lock_guard lock(parked_mutex);
+    parked.insert(deadline);
+  }
+  timespec slice{};
+  clock_gettime(CLOCK_REALTIME, &slice);
+  slice.tv_nsec += kMillisecond / 5;
+  if (slice.tv_nsec >= 1'000'000'000) {
+    slice.tv_nsec -= 1'000'000'000;
+    ++slice.tv_sec;
+  }
+  const int result = pthread_cond_timedwait(condition, mutex, &slice);
+  if (!poll) {
+    const std::lock_guard lock(parked_mutex);
+    parked.erase(parked.find(deadline));
+  }
+  if (result != ETIMEDOUT)
+    return result;
+  if (poll) {
+    ++capture_epoch;
+    if (settle_poll) {
+      // A submission holds the scenario's gate before the queue's mutex.
+      pthread_mutex_unlock(mutex);
+      settle_poll();
+      pthread_mutex_lock(mutex);
+    }
+    next_reading = deadline;
+    return ETIMEDOUT;
+  }
+  return fake_now.load() >= deadline ? ETIMEDOUT : 0;
+}
+
+namespace {
+
+using Clock = TextGenerationScheduler::Clock;
+using std::chrono::milliseconds;
+
+using gufo::test::transcript;
+std::mutex transcript_mutex;
+
+void Line(const std::string& text) {
+  const std::lock_guard lock(transcript_mutex);
+  transcript << text << '\n';
+}
+
+template<class Ready>
+void Until(const Ready& ready, std::string_view what) {
+  for (int spin = 0; !ready(); ++spin) {
+    if (spin == 100'000) {
+      std::cerr << transcript.str() << "timed out: " << what << '\n';
+      std::exit(1);
+    }
+    std::this_thread::sleep_for(std::chrono::microseconds(100));
+  }
+}
+
+/// Waits until a thread sleeps until `ahead` from now.
+void UntilParked(milliseconds ahead) {
+  const std::int64_t deadline = fake_now + ahead.count() * kMillisecond;
+  Until(
+      [&] {
+        const std::lock_guard lock(parked_mutex);
+        return parked.contains(deadline);
+      },
+      "a parked thread");
+}
+
+std::string Number(double value) {
+  std::ostringstream out;
+  out << std::setprecision(6) << value;
+  return out.str();
+}
+
+template<class Values>
+std::string List(const Values& values) {
+  std::ostringstream out;
+  out << '[';
+  const char* separator = "";
+  for (const auto& value : values) {
+    out << separator << value;
+    separator = " ";
+  }
+  out << ']';
+  return out.str();
+}
+
+/// What each runner call costs on the test's clock.
+struct Costs {
+  double prefill_token_ms{1};
+  /// Added to a pass for each token before it, as attention reads them.
+  double prefill_depth_ms{0};
+  double advance_ms{10};
+};
+
+class ScriptedRunner final : public FakeRunner {
+public:
+  ScriptedRunner(std::shared_ptr<FakeControl> control, Costs costs)
+      : FakeRunner(control), control_(std::move(control)), costs_(costs) {
+    control_->before_yield = [this] {
+      Step("  yield");
+      Pass(group_ms_);
+    };
+  }
+
+  std::multimap<std::string, std::function<void()>> script;
+  bool log_idle{false};
+  /// The sessions prepared for a batch, however often.
+  mutable std::set<const gufo::cache::Slot*> prepared;
+  bool decode_throws{false};
+  mutable std::atomic<TextRunnerState*> running{nullptr};
+  /// Held while the test's thread submits, so an action never sees a
+  /// half-made submission.
+  mutable std::recursive_mutex gate;
+  mutable std::atomic<std::thread::id> scheduler_thread;
+  /// Ends the captures under way before the next call.
+  std::function<void()> settle;
+  /// Leaves the calls that only advance a decoder out of the transcript.
+  bool quiet{false};
+
+  TextPrefillStep Prefill(TextRunnerState& state,
+                          std::span<const TextRunnerToken> prompt,
+                          std::size_t offset,
+                          std::size_t max_input_tokens) const override {
+    const auto count = std::min(
+        {max_input_tokens, prompt.size() - offset, control_->prefill_capacity});
+    const auto groups = state.prefill_yield_groups();
+    running = &state;
+    Step("prefill " + std::to_string(prompt.front()) +
+         " at=" + std::to_string(offset) + " n=" + std::to_string(count) +
+         (groups > 1 ? " groups=" + std::to_string(groups) : ""));
+    group_ms_ = (costs_.prefill_token_ms * static_cast<double>(count) +
+                 costs_.prefill_depth_ms * static_cast<double>(offset)) /
+                static_cast<double>(groups);
+    const double group_ms = group_ms_;
+    auto step = FakeRunner::Prefill(state, prompt, offset, max_input_tokens);
+    Pass(group_ms);
+    return step;
+  }
+
+  void Advance(TextRunnerState& state, TextRunnerToken token) const override {
+    const auto& fake = RequireFakeState(state);
+    running = &state;
+    Step("advance " + std::to_string(fake.label) + " #" +
+             std::to_string(fake.decode_count),
+         nested_ == 0 && !quiet);
+    if (nested_ == 0)
+      Pass(costs_.advance_ms);
+    FakeRunner::Advance(state, token);
+  }
+
+  void AdvanceBatch(std::span<const TextRunnerAdvance> rows) const override {
+    std::vector<TextRunnerToken> labels;
+    for (const auto& row : rows)
+      labels.push_back(RequireFakeState(row.state.get()).label);
+    Step("batch " + List(labels));
+    Pass(costs_.advance_ms);
+    const Nested nested(nested_);
+    FakeRunner::AdvanceBatch(rows);
+  }
+
+  TextDecodeStep DecodeStep(
+      TextRunnerState& state, std::size_t max_tokens,
+      gufo::sampling::SamplerState& sampler) const override {
+    const auto label = RequireFakeState(state).label;
+    running = &state;
+    Step("step " + std::to_string(label) + " max=" + std::to_string(max_tokens),
+         nested_ == 0);
+    if (nested_ == 0)
+      Pass(costs_.advance_ms);
+    const Nested nested(nested_);
+    return FakeRunner::DecodeStep(state, max_tokens, sampler);
+  }
+
+  std::vector<TextDecodeStep> DecodeBatch(
+      std::span<const gufo::server::TextRunnerDecode> rows) const override {
+    std::vector<std::string> labels;
+    for (const auto& row : rows)
+      labels.push_back(std::to_string(RequireFakeState(row.state.get()).label) +
+                       ":" + std::to_string(row.max_tokens));
+    Step("steps " + List(labels));
+    Pass(costs_.advance_ms);
+    const Nested nested(nested_);
+    return FakeRunner::DecodeBatch(rows);
+  }
+
+  void PrepareBatchExecution(TextRunnerState& state) const override {
+    prepared.insert(&RequireFakeState(state).slot);
+    FakeRunner::PrepareBatchExecution(state);
+  }
+
+  std::string Decode(std::span<const TextRunnerToken> tokens) const override {
+    if (decode_throws)
+      Step("decode " + List(tokens), false);
+    return FakeRunner::Decode(tokens);
+  }
+
+  void Idle() const override {
+    if (log_idle)
+      Step("idle");
+    FakeRunner::Idle();
+  }
+
+  DeviceProbeStatus PollDevice() const override {
+    if (log_idle)
+      Step("probe");
+    return FakeRunner::PollDevice();
+  }
+
+  bool DeviceUsable() const override {
+    const bool usable = FakeRunner::DeviceUsable();
+    Line(usable ? "  device usable" : "  device unusable");
+    return usable;
+  }
+
+private:
+  struct Nested {
+    explicit Nested(int& depth) : depth_(depth) { ++depth_; }
+    ~Nested() { --depth_; }
+    int& depth_;
+  };
+
+  /// Logs a call and runs the action scripted for it, which may throw.
+  void Step(const std::string& line, bool log = true) const {
+    const std::lock_guard lock(gate);
+    scheduler_thread = std::this_thread::get_id();
+    if (settle)
+      settle();
+    if (log)
+      Line(line);
+    auto& actions = const_cast<ScriptedRunner*>(this)->script;
+    if (const auto found = actions.find(line); found != actions.end()) {
+      const auto action = std::move(found->second);
+      actions.erase(found);
+      action();
+    }
+  }
+
+  std::shared_ptr<FakeControl> control_;
+  Costs costs_;
+  mutable double group_ms_{0};
+  mutable int nested_{0};
+};
+
+/// The changed samples of the process-wide registry, without buckets.
+class MetricsDelta {
+public:
+  void Print() const {
+    std::string changed;
+    for (const auto& [name, value] : Samples()) {
+      const auto before = before_.find(name);
+      const double delta =
+          value - (before == before_.end() ? 0.0 : before->second);
+      if (std::abs(delta) > 1e-9)
+        Line("  " + name + (delta > 0 ? " +" : " ") + Number(delta));
+    }
+  }
+
+private:
+  static std::map<std::string, double> Samples() {
+    std::map<std::string, double> samples;
+    std::istringstream text(gufo::server::Metrics().registry.Render());
+    for (std::string line; std::getline(text, line);) {
+      const auto space = line.rfind(' ');
+      // The two speed gauges and the maximum keep earlier scenarios' values.
+      if (line.starts_with('#') || space == std::string::npos ||
+          line.find("_bucket") != std::string::npos ||
+          line.starts_with("llamacpp:prompt_tokens_seconds") ||
+          line.starts_with("llamacpp:predicted_tokens_seconds") ||
+          line.starts_with("llamacpp:n_tokens_max"))
+        continue;
+      samples[line.substr(0, space)] = std::stod(line.substr(space + 1));
+    }
+    return samples;
+  }
+  std::map<std::string, double> before_{Samples()};
+};
+
+struct Ask {
+  std::size_t prompt{2};
+  std::size_t max{3};
+  bool stream{false};
+  std::string client{};
+  std::vector<std::string> stops{};
+  std::optional<milliseconds> deadline{};
+  bool eos{true};
+  bool cache{true};
+  bool progress{false};
+  bool logprobs{false};
+  std::vector<TextRunnerToken> tokens{};
+};
+
+class Scenario {
+public:
+  explicit Scenario(const std::string& name) {
+    gufo::test::Section(name);
+    control->incremental_text_is_exact = true;
+    control->max_context = 8192;
+  }
+  ~Scenario() {
+    released = true;
+    scheduler.reset();
+    settle_poll = {};
+    control->accounts.clear();
+  }
+  Scenario(const Scenario&) = delete;
+  Scenario& operator=(const Scenario&) = delete;
+
+  void Start(std::size_t capacity, std::size_t unit = 4, std::size_t pass = 0) {
+    policy.prefill_unit_tokens = unit;
+    if (!control->scheduling)
+      control->scheduling = gufo::ext::TextSchedulingProfile{
+          .pass_tokens = pass != 0 ? pass : unit};
+    runner = std::make_shared<ScriptedRunner>(control, costs);
+    runner->log_idle = log_idle;
+    auto pool = std::make_shared<TextRunnerPool>(runner, capacity);
+    pool->SetHostSampler([this] {
+      return gufo::ext::HostMemorySample{.available = host_available.load()};
+    });
+    scheduler = std::make_unique<TextGenerationScheduler>(pool, policy);
+  }
+
+  /// Every request ended: a capture still under way changes nothing.
+  std::atomic<bool> released{false};
+
+  /// Requests keep checkpoints. A capture made beside the scheduler ends at
+  /// the next runner call, or at the next poll when no request can run; one
+  /// the scheduler makes itself does not wait.
+  void KeepCheckpoints() {
+    control->labeled_snapshot_callback = [this](TextRunnerToken label) {
+      if (std::this_thread::get_id() == runner->scheduler_thread.load()) {
+        Line("  capture of " + std::to_string(label) + " by the scheduler");
+        return;
+      }
+      // Not in the transcript: after a request's last token it races with
+      // the client.
+      const auto epoch = capture_epoch.load();
+      Until([&] { return released || capture_epoch != epoch; },
+            "the end of a capture");
+    };
+  }
+  void SettleCaptures() {
+    runner->settle = [this] {
+      Until(
+          [&] {
+            const bool pending =
+                std::ranges::any_of(requests, [](const auto& entry) {
+                  return SnapshotPendingForTesting(entry.second);
+                });
+            if (pending)
+              ++capture_epoch;
+            return !pending;
+          },
+          "the captures under way");
+    };
+    settle_poll = [this] {
+      if (std::this_thread::get_id() != runner->scheduler_thread.load())
+        return;
+      const std::lock_guard lock(runner->gate);
+      runner->settle();
+    };
+  }
+
+  void At(const std::string& call, std::function<void()> action) {
+    runner->script.emplace(call, std::move(action));
+  }
+  void ThrowAt(const std::string& call) {
+    At(call, [call] { throw std::runtime_error("broken " + call); });
+  }
+
+  void Submit(TextRunnerToken label, Ask ask = {}) {
+    auto tokens = ask.tokens;
+    if (tokens.empty() && ask.prompt != 0) {
+      tokens.push_back(label);
+      while (tokens.size() < ask.prompt)
+        tokens.push_back(label * 10'000 +
+                         static_cast<TextRunnerToken>(tokens.size()));
+    }
+    TextRequestMetadata metadata{
+        .client_id = ask.client,
+        .request_start = Clock::now(),
+        .cache_prompt = ask.cache,
+        .stop_at_eos = ask.eos,
+        .stop_sequences = ask.stops,
+        .return_progress = ask.progress,
+    };
+    if (ask.deadline)
+      metadata.deadline = Clock::now() + *ask.deadline;
+    gufo::sampling::SamplingConfig sampling;
+    sampling.temperature = 0.0F;
+    if (ask.logprobs)
+      sampling.logprobs = 1;
+    const std::lock_guard lock(runner->gate);
+    auto& gone = gone_[label];
+    Line("submit " + std::to_string(label));
+    try {
+      requests[label] = scheduler->Submit(
+          std::move(tokens), ask.max, sampling, [&gone] { return gone.load(); },
+          ask.stream, std::move(metadata));
+    } catch (const TextGenerationError& error) {
+      Line("  refused: " + std::string(error.stable_code()) + ' ' +
+           std::to_string(error.http_status()) + ": " + error.what());
+    } catch (const std::exception& error) {
+      Line("  refused: " + std::string(error.what()));
+    }
+  }
+
+  /// The client's connection is gone; the scheduler asks for it.
+  void Disconnect(TextRunnerToken label) {
+    Line("disconnect " + std::to_string(label));
+    gone_[label] = true;
+  }
+  void Cancel(TextRunnerToken label) {
+    Line("cancel " + std::to_string(label));
+    requests.at(label).Cancel();
+  }
+  void Drop(TextRunnerToken label) {
+    Line("drop " + std::to_string(label));
+    requests.erase(label);
+  }
+
+  void Slots() {
+    std::size_t index = 0;
+    for (const auto& slot : scheduler->SessionStates()) {
+      std::ostringstream out;
+      out << "  slot " << index++ << ':';
+      if (!slot.processing)
+        out << " free";
+      else
+        out << " request=" << slot.request_id
+            << " prompt=" << slot.processed_prompt_tokens << '/'
+            << slot.prompt_tokens << " cached=" << slot.cached_prompt_tokens
+            << " generated=" << slot.generated_tokens
+            << " remaining=" << slot.remaining_tokens
+            << " prefill_ms=" << Number(slot.prefill_ms)
+            << " decode_ms=" << Number(slot.decode_ms)
+            << " drafts=" << slot.draft_rounds << '/' << slot.draft_tokens
+            << '/' << slot.draft_accepted_tokens;
+      Line(out.str());
+    }
+    const auto gauge = [](std::string_view name) {
+      return gufo::server::testing::Sample(name);
+    };
+    Line("  processing=" + gauge("llamacpp:requests_processing") +
+         " deferred=" + gauge("llamacpp:requests_deferred"));
+  }
+
+  void Phases(std::initializer_list<TextRunnerToken> labels) {
+    static constexpr std::array kNames{"queued",       "admitted", "prefilling",
+                                       "decode_ready", "decoding", "terminal"};
+    std::string line = "  phases";
+    for (const auto label : labels)
+      line += " " + std::to_string(label) + "=" +
+              kNames.at(static_cast<std::size_t>(requests.at(label).phase()));
+    Line(line);
+  }
+
+  void UntilTerminal(TextRunnerToken label) {
+    Until(
+        [&] {
+          const std::lock_guard lock(runner->gate);
+          return requests.at(label).phase() == TextRequestPhase::kTerminal;
+        },
+        "request " + std::to_string(label));
+  }
+
+  /// Waits until every request ended, then reads each as its client would.
+  void Results() {
+    for (const auto& [label, request] : requests)
+      UntilTerminal(label);
+    released = true;
+    for (auto& [label, request] : requests)
+      Consume(label);
+    requests.clear();
+    released = false;
+  }
+
+  void Consume(TextRunnerToken label) {
+    std::ostringstream out;
+    out << "result " << label << ":";
+    std::vector<std::string> pieces;
+    std::string progress;
+    try {
+      const auto result = requests.at(label).Wait(
+          [&](const gufo::server::TokenPiece& piece) {
+            pieces.push_back("'" + std::string(piece.text) + "'" +
+                             (piece.logprobs ? "+p" : ""));
+            return true;
+          },
+          [&](const auto& update) {
+            progress += " progress=" + std::to_string(update.cache) + "+" +
+                        std::to_string(update.processed - update.cache) + "/" +
+                        std::to_string(update.total) + "@" +
+                        std::to_string(update.time_ms);
+            return true;
+          });
+      Describe(out, result);
+    } catch (const TextGenerationError& error) {
+      out << " error " << error.stable_code() << ": " << error.what();
+    } catch (const std::exception& error) {
+      out << " error: " << error.what();
+    } catch (...) {
+      out << " unknown error";
+    }
+    out << progress;
+    if (!pieces.empty())
+      out << " pieces=" << List(pieces);
+    Line(out.str());
+  }
+
+  static void Describe(std::ostream& out,
+                       const TextGenerationScheduler::Result& result) {
+    using Finish = gufo::server::TextGenerationBackend::FinishReason;
+    static constexpr std::array kFinish{"stop", "stop_sequence", "length",
+                                        "cancelled"};
+    out << ' '
+        << (result.cancelled && result.finish_reason != Finish::kCancelled
+                ? "cancelled+"
+                : "")
+        << kFinish.at(static_cast<std::size_t>(result.finish_reason));
+    if (!result.stop_sequence.empty())
+      out << "('" << result.stop_sequence << "')";
+    if (result.tokens.size() > 32)
+      out << " tokens=" << result.tokens.size() << " to "
+          << result.tokens.back();
+    else
+      out << " tokens=" << List(result.tokens) << " text='" << result.text
+          << '\'';
+    out << " queue=" << result.queue_depth_at_submit << '/'
+        << result.client_queue_depth_at_submit
+        << " residents=" << result.resident_requests_at_admission
+        << " prefill=" << result.prefill_tokens << '/' << result.prompt_tokens
+        << " in " << result.prefill_chunks
+        << " (max=" << result.max_prefill_chunk_tokens
+        << " beside=" << result.active_decode_prefill_chunks
+        << " run=" << result.max_consecutive_active_prefill_chunks
+        << " groups=" << result.max_prefill_layer_groups
+        << " yields=" << result.prefill_yield_rounds << ')'
+        << " plan=" << result.execution_plan << '/'
+        << result.physical_execution_width
+        << " ms: queue=" << Number(result.queue_ms)
+        << " ttft=" << Number(result.ttft_ms)
+        << " prefill=" << Number(result.prefill_ms)
+        << " decode=" << Number(result.decode_ms)
+        << " itl=" << Number(result.mean_inter_token_ms) << '/'
+        << Number(result.max_inter_token_ms);
+    if (result.cached_prompt_tokens != 0)
+      out << " cached=" << result.cached_prompt_tokens;
+    if (result.draft_rounds != 0)
+      out << " drafts=" << result.draft_rounds << '/' << result.draft_tokens
+          << '/' << result.draft_accepted_tokens;
+    if (!result.logprobs.empty())
+      out << " logprobs=" << result.logprobs.size();
+    if (!result.prefill_fallback_reason.empty())
+      out << " fallback=" << result.prefill_fallback_reason;
+    // With logprobs, the bytes depend on the layout of their structures.
+    if (result.max_buffered_output_bytes != 0 && result.logprobs.empty())
+      out << " buffered=" << result.max_buffered_output_bytes;
+  }
+
+  void Invalidated() {
+    Line("  invalidated=" + std::to_string(control->invalidations.load()));
+  }
+
+  std::shared_ptr<FakeControl> control = std::make_shared<FakeControl>();
+  TextSchedulerPolicy policy;
+  Costs costs;
+  bool log_idle{false};
+  std::atomic<std::uint64_t> host_available{std::uint64_t{64} << 30};
+  std::shared_ptr<ScriptedRunner> runner;
+  std::map<TextRunnerToken, TextGenerationScheduler::Request> requests;
+  std::unique_ptr<TextGenerationScheduler> scheduler;
+
+private:
+  std::map<TextRunnerToken, std::atomic<bool>> gone_;
+};
+
+// ---------------------------------------------------------------------------
+
+void Lengths() {
+  {
+    Scenario s("lengths and stops");
+    s.control->output_pieces = {"a", "b", "c", "d", "e", "f", "g", "h"};
+    s.Start(1);
+    s.Submit(1, {.prompt = 0});
+    s.Submit(1, {.prompt = 8192});
+    s.Submit(1, {.max = 1});
+    s.Results();
+    s.Submit(2, {.prompt = 8190, .max = 100});  // the context ends it
+    s.Results();
+    s.Submit(3, {.max = 0});  // no limit: the runner stops
+    s.Results();
+    s.Submit(4, {.max = 8, .stops = {"cd"}});
+    s.Results();
+    s.Submit(5, {.max = 8, .stream = true, .stops = {"cx", "f"}});
+    s.Results();
+    s.Submit(6, {.max = 4, .stream = true, .stops = {"dx"}});  // flushed tail
+    s.Results();
+    s.Submit(7, {.stops = {""}});
+    s.Results();
+  }
+  {
+    Scenario s("end of sequence");
+    s.control->eos_after = 2;
+    s.control->held_text = "!";
+    s.Start(2);
+    s.Submit(1, {.max = 5, .stream = true});
+    s.Results();
+    s.Submit(2, {.max = 5, .stream = true, .eos = false});
+    s.Results();
+    s.Submit(3, {.max = 5, .stream = true, .stops = {"!"}});
+    s.Results();
+  }
+  {
+    Scenario s("the last token is not advanced when nothing is kept");
+    s.control->final_token_advance_required = false;
+    s.Start(1);
+    s.Submit(1);
+    s.Results();
+  }
+  {
+    Scenario s("text decoded at the end");
+    s.control->incremental_text_is_exact = false;
+    s.Start(1);
+    s.Submit(1, {.stream = true});
+    s.Results();
+    s.Submit(2, {.stops = {"x"}});
+  }
+}
+
+void Admission() {
+  {
+    Scenario s("queue limits");
+    s.policy.max_pending_requests = 3;
+    s.policy.max_pending_requests_per_client = 2;
+    s.Start(1);
+    s.At("prefill 1 at=0 n=2", [&] {
+      s.Submit(2, {.client = "a"});
+      s.Submit(3, {.client = "a"});
+      s.Submit(4, {.client = "a"});  // the client's third
+      s.Submit(5, {.client = "b"});
+      s.Submit(6, {.client = "c"});  // the queue's fourth
+      s.Slots();
+      s.Phases({1, 2, 3, 5});
+    });
+    s.At("prefill 5 at=0 n=2", [&] {
+      s.Submit(7, {.client = "a"});
+      s.Submit(8, {.client = "a"});
+    });
+    s.Submit(1);
+    s.UntilTerminal(1);
+    Until(
+        [&] {
+          const std::lock_guard lock(s.runner->gate);
+          return s.requests.contains(7);
+        },
+        "the late submissions");
+    s.Results();
+  }
+  {
+    Scenario s("no queue");
+    s.policy.max_pending_requests = 0;
+    s.policy.max_pending_requests_per_client = 0;
+    s.Start(2);
+    s.At("prefill 1 at=0 n=2", [&] {
+      s.Submit(2);
+      s.Submit(3);
+    });
+    s.At("advance 1 #1", [&] {
+      s.Submit(4);
+      s.Slots();
+    });
+    s.Submit(1);
+    s.UntilTerminal(1);
+    s.Results();
+  }
+  {
+    Scenario s("clients take turns");
+    s.Start(1);
+    s.At("prefill 1 at=0 n=2", [&] {
+      for (TextRunnerToken label : {2, 3, 4})
+        s.Submit(label, {.max = 1, .client = "a"});
+      for (TextRunnerToken label : {5, 6})
+        s.Submit(label, {.max = 1, .client = "b"});
+      s.Submit(7, {.max = 1, .client = "c"});
+    });
+    s.Submit(1, {.max = 1});
+    s.UntilTerminal(1);
+    s.Results();
+  }
+  {
+    Scenario s("host memory");
+    s.control->prompt_state_bytes_per_token = 10;
+    s.control->prompt_admission_budget_bytes = 100;
+    s.Start(2);
+    s.At("prefill 1 at=0 n=4", [&] {
+      s.Submit(2, {.prompt = 7});
+      s.Submit(3, {.prompt = 6});
+      s.host_available = std::uint64_t{1} << 30;
+      s.Submit(4);
+      s.host_available = std::uint64_t{64} << 30;
+    });
+    s.Submit(1, {.prompt = 4});
+    s.UntilTerminal(1);
+    s.Results();
+    s.Submit(5, {.prompt = 10});  // every charge was returned
+    s.Results();
+  }
+  {
+    Scenario s("a stream's start");
+    s.Start(1);
+    std::vector<std::string> heard;
+    std::thread client;
+    s.At("advance 1 #0", [&] {
+      s.Submit(2, {.max = 1, .stream = true, .progress = true});
+      client = std::thread([&, &request = s.requests.at(2)] {
+        (void)request.Wait(
+            [&](const auto& piece) {
+              heard.push_back("piece " + std::string(piece.text));
+              return true;
+            },
+            [&](const auto& progress) {
+              heard.push_back("progress " + std::to_string(progress.processed));
+              return true;
+            },
+            [&] {
+              heard.push_back("start");
+              Line("start 2 after 5 s in the queue");
+              s.runner->running = nullptr;
+              return true;
+            });
+      });
+      UntilParked(milliseconds(5000));
+      Pass(5000);
+      Until([&] { return s.runner->running == nullptr; }, "the start");
+    });
+    s.Submit(1, {.max = 1});
+    s.UntilTerminal(1);
+    client.join();
+    Line("first and last of 2: " + heard.front() + ", " + heard.back());
+    s.requests.erase(2);
+    s.Results();
+  }
+}
+
+void Prefill() {
+  {
+    Scenario s("prefill in pieces beside decoders");
+    s.Start(2, 4);
+    s.At("advance 1 #0", [&] { s.Submit(2, {.prompt = 11, .max = 2}); });
+    s.Submit(1, {.max = 8});
+    s.UntilTerminal(1);
+    s.Results();
+  }
+  {
+    Scenario s("a pass alone and with a free session");
+    s.Start(2, 4, 8);
+    s.Submit(1, {.prompt = 30, .max = 1, .stream = true, .progress = true});
+    s.Results();
+    s.At("prefill 2 at=0 n=8", [&] { s.Submit(3, {.prompt = 30, .max = 1}); });
+    s.Submit(2, {.prompt = 30, .max = 1});
+    s.UntilTerminal(2);
+    s.Results();
+  }
+  {
+    Scenario s("layer groups follow the measured pass time");
+    s.control->scheduling =
+        gufo::ext::TextSchedulingProfile{.pass_tokens = 2048,
+                                         .max_layer_groups = 8,
+                                         .max_yield_decode_width = 2};
+    s.control->supports_batched_advance = true;
+    s.costs.prefill_token_ms = 0.5;
+    s.Start(4, 512);
+    s.At("advance 1 #0", [&] {
+      s.Submit(2, {.prompt = 5000, .max = 1});
+      s.Submit(3, {.max = 12});
+      s.Submit(4, {.max = 12});
+    });
+    s.Submit(1, {.prompt = 2048, .max = 16});
+    s.UntilTerminal(1);
+    s.Results();
+    // A short remainder deep in a context splits by the time it took.
+    s.At("advance 5 #0", [&] { s.Submit(6, {.prompt = 2050, .max = 1}); });
+    s.Submit(5, {.max = 6});
+    s.UntilTerminal(5);
+    s.Results();
+  }
+  {
+    // The first prompt's short remainder runs beside a decoder and takes long.
+    // The second one's is split by that time.
+    Scenario s("a short pass beside a decoder counts for the next one");
+    s.control->scheduling =
+        gufo::ext::TextSchedulingProfile{.pass_tokens = 2048,
+                                         .max_layer_groups = 8,
+                                         .max_yield_decode_width = 2};
+    s.control->supports_batched_advance = true;
+    s.costs.prefill_token_ms = 0.5;
+    s.costs.prefill_depth_ms = 0.5;
+    s.Start(2, 512);
+    s.At("advance 1 #0", [&] {
+      s.Submit(2, {.prompt = 2050, .max = 1});
+      s.Submit(3, {.prompt = 2050, .max = 1});
+    });
+    s.Submit(1, {.max = 40});
+    s.UntilTerminal(1);
+    s.Results();
+  }
+  {
+    Scenario s("a runner without incremental prefill");
+    s.control->incremental_prefill = false;
+    s.Start(2, 4);
+    s.At("advance 1 #0", [&] { s.Submit(2, {.prompt = 11, .max = 1}); });
+    s.Submit(1, {.max = 4});
+    s.UntilTerminal(1);
+    s.Results();
+  }
+}
+
+void Fairness() {
+  {
+    Scenario s("shortest prompt first");
+    s.Start(5, 4);
+    s.At("prefill 1 at=0 n=2", [&] {
+      s.Submit(2, {.prompt = 20, .max = 1});
+      s.Submit(3, {.prompt = 9, .max = 1});
+      s.Submit(4, {.prompt = 9, .max = 1});
+      s.Submit(5, {.prompt = 3, .max = 1});
+    });
+    s.Submit(1, {.max = 1});
+    s.UntilTerminal(1);
+    s.Results();
+  }
+  {
+    Scenario s("a long prompt ages past shorter ones");
+    s.policy.max_pending_requests_per_client = 8;
+    s.Start(2, 4);
+    s.At("prefill 1 at=0 n=4", [&] {
+      for (TextRunnerToken label : {2, 3, 4, 5, 6, 7})
+        s.Submit(label, {.prompt = 8, .max = 1});
+    });
+    s.Submit(1, {.prompt = 16, .max = 1});
+    s.UntilTerminal(1);
+    s.Results();
+  }
+}
+
+void Batches() {
+  const auto crowd = [](Scenario& s, const std::string& opener) {
+    s.At(opener, [&s] {
+      for (TextRunnerToken label : {2, 3, 4, 5})
+        s.Submit(label, {.max = 2 + label % 3});
+    });
+    s.Submit(1, {.max = 6});
+    s.UntilTerminal(1);
+    s.Results();
+  };
+  {
+    Scenario s("batches of plain decoders");
+    s.control->supports_batched_advance = true;
+    s.Start(5);
+    MetricsDelta metrics;
+    crowd(s, "prefill 1 at=0 n=2");
+    metrics.Print();
+  }
+  {
+    Scenario s("decoders one at a time");
+    s.Start(5);
+    crowd(s, "prefill 1 at=0 n=2");
+  }
+  {
+    Scenario s("batches of multi-token steps");
+    s.control->supports_batched_advance = true;
+    s.control->multi_token_decode = true;
+    s.control->batched_multi_token_decode = true;
+    s.Start(5);
+    MetricsDelta metrics;
+    crowd(s, "prefill 1 at=0 n=2");
+    Line("  sessions prepared for batches=" +
+         std::to_string(s.runner->prepared.size()));
+    metrics.Print();
+  }
+  {
+    Scenario s("the end of sequence in a batch of multi-token steps");
+    s.control->supports_batched_advance = true;
+    s.control->multi_token_decode = true;
+    s.control->batched_multi_token_decode = true;
+    s.control->eos_after = 2;
+    s.Start(2);
+    s.At("prefill 1 at=0 n=2", [&] { s.Submit(2, {.max = 9, .eos = false}); });
+    s.Submit(1, {.max = 9});
+    s.UntilTerminal(1);
+    s.Results();
+  }
+  {
+    Scenario s("multi-token steps one at a time");
+    s.control->multi_token_decode = true;
+    s.Start(2);
+    s.At("step 1 max=7", [&] {
+      s.Submit(2, {.max = 5});
+      s.Slots();
+    });
+    s.At("step 1 max=4", [&] { s.Slots(); });
+    s.Submit(1, {.max = 7});
+    s.UntilTerminal(1);
+    s.Results();
+  }
+  {
+    Scenario s("a stop inside a multi-token step");
+    s.control->multi_token_decode = true;
+    s.control->output_pieces = {"a", "b", "c", "d", "e"};
+    s.Start(1);
+    s.Submit(1, {.max = 9, .stream = true, .stops = {"b"}});
+    s.Results();
+    s.Submit(2, {.max = 9, .stream = true});
+    s.Results();
+  }
+  {
+    Scenario s("a previewed first token");
+    s.control->multi_token_decode = true;
+    s.control->preview_first_token = true;
+    s.Start(1);
+    s.Submit(1, {.max = 4, .stream = true, .logprobs = true});
+    s.Results();
+  }
+}
+
+void Cancellation() {
+  {
+    Scenario s("cancelled while queued");
+    s.policy.max_pending_requests_per_client = 8;
+    s.Start(1);
+    s.At("prefill 1 at=0 n=2", [&] {
+      s.Submit(2);
+      s.Submit(3);
+      s.Submit(4);
+      s.Submit(5, {.deadline = milliseconds(5)});
+      s.Submit(6, {.max = 1});
+      s.Cancel(2);
+      s.Disconnect(3);
+      s.Drop(4);
+    });
+    s.At("advance 1 #0", [&] { s.Slots(); });
+    s.Submit(1);
+    s.UntilTerminal(1);
+    s.Results();
+    s.Invalidated();
+  }
+  {
+    Scenario s("cancelled in prefill");
+    s.Start(3, 4);
+    s.At("prefill 1 at=4 n=4", [&] { s.Cancel(1); });
+    s.At("prefill 2 at=4 n=4", [&] { s.Disconnect(2); });
+    s.At("prefill 3 at=0 n=4", [&] {
+      s.Submit(1, {.prompt = 12});
+      s.Submit(2, {.prompt = 12});
+    });
+    s.Submit(3, {.prompt = 12, .deadline = milliseconds(18)});
+    s.UntilTerminal(3);
+    s.Results();
+    s.Invalidated();
+  }
+  {
+    Scenario s("cancelled in decode");
+    s.Start(2);
+    s.At("advance 1 #1", [&] { s.Cancel(1); });
+    s.At("advance 2 #1", [&] { s.Disconnect(2); });
+    s.At("prefill 1 at=0 n=2", [&] {
+      s.Submit(2, {.max = 6, .stream = true});
+      s.Submit(3, {.max = 6, .deadline = milliseconds(75)});
+    });
+    s.Submit(1, {.max = 6, .stream = true});
+    s.UntilTerminal(1);
+    s.Results();
+    s.Invalidated();
+  }
+  {
+    Scenario s("cancelled past its deadline");
+    s.Start(1);
+    s.At("advance 1 #1", [&] {
+      s.Cancel(1);
+      Pass(100);
+    });
+    s.Submit(1, {.max = 6, .deadline = milliseconds(75)});
+    s.Results();
+  }
+  {
+    Scenario s("cancelled in a batch");
+    s.control->supports_batched_advance = true;
+    s.Start(4);
+    s.At("batch [1 2 3]", [&] {
+      s.Cancel(2);
+      s.Submit(4, {.max = 2});
+    });
+    s.At("prefill 1 at=0 n=2", [&] {
+      s.Submit(2, {.max = 5});
+      s.Submit(3, {.max = 5});
+    });
+    s.Submit(1, {.max = 5});
+    s.UntilTerminal(1);
+    s.Results();
+  }
+  {
+    Scenario s("cancelled in a batch of steps");
+    s.control->supports_batched_advance = true;
+    s.control->multi_token_decode = true;
+    s.control->batched_multi_token_decode = true;
+    s.Start(2);
+    s.At("steps [1:9 2:9]", [&] { s.Cancel(1); });
+    s.At("prefill 1 at=0 n=2", [&] { s.Submit(2, {.max = 9}); });
+    s.Submit(1, {.max = 9});
+    s.UntilTerminal(1);
+    s.Results();
+  }
+  {
+    Scenario s("cancelled inside a layered pass");
+    s.control->scheduling = gufo::ext::TextSchedulingProfile{
+        .pass_tokens = 16, .max_layer_groups = 4, .max_yield_decode_width = 2};
+    s.Start(3, 4);
+    int yields = 0;
+    std::function<void()> yielded = [&] {
+      if (++yields == 1)
+        s.Cancel(1);
+      else if (yields == 2)
+        s.Cancel(2);
+      else
+        return;
+      s.At("  yield", yielded);
+    };
+    s.At("  yield", yielded);
+    s.At("advance 1 #0", [&] {
+      s.Submit(3, {.max = 9});
+      s.Submit(2, {.prompt = 40});
+    });
+    s.Submit(1, {.max = 9});
+    s.UntilTerminal(1);
+    s.Results();
+  }
+  {
+    Scenario s("the client stops reading");
+    s.Start(1);
+    std::thread client;
+    std::vector<std::string> heard;
+    std::atomic<bool> advancing{false};
+    s.At("prefill 1 at=0 n=2", [&] {
+      client = std::thread([&, &request = s.requests.at(1)] {
+        const auto result = request.Wait([&](const auto& piece) {
+          heard.emplace_back(piece.text);
+          if (heard.size() < 2)
+            return true;
+          Until([&] { return advancing.load(); }, "the second advance");
+          return false;
+        });
+        std::ostringstream out;
+        Scenario::Describe(out, result);
+        Line("result 1:" + out.str() + " heard=" + List(heard));
+      });
+    });
+    s.At("advance 1 #0", [&] {
+      Until([&] { return s.scheduler->buffered_output_bytes() == 0; },
+            "the first piece");
+    });
+    s.At("advance 1 #1", [&] {
+      advancing = true;
+      Until(
+          [&] {
+            return RequireFakeState(*s.runner->running.load()).cancelled();
+          },
+          "the callback's cancellation");
+    });
+    s.Submit(1, {.max = 6, .stream = true});
+    s.UntilTerminal(1);
+    client.join();
+  }
+}
+
+void Errors() {
+  {
+    Scenario s("a runner that throws");
+    s.Start(2);
+    s.ThrowAt("prefill 1 at=0 n=2");
+    s.Submit(1);
+    s.Results();
+    s.ThrowAt("advance 2 #1");
+    s.At("prefill 2 at=0 n=2", [&] { s.Submit(3); });
+    s.Submit(2);
+    s.UntilTerminal(2);
+    s.Results();
+    s.At("advance 4 #0", [] { throw 7; });
+    s.Submit(4);
+    s.Results();
+    s.At("advance 5 #0", [&] {
+      s.Cancel(5);
+      throw std::runtime_error("after a cancellation");
+    });
+    s.Submit(5);
+    s.Results();
+    s.control->throw_held_text_label = 6;
+    s.Submit(6);  // fails while it completes
+    s.Results();
+    s.Submit(7);
+    s.Results();
+    s.Invalidated();
+  }
+  {
+    Scenario s("one row of a batch throws");
+    s.control->supports_batched_advance = true;
+    s.Start(3);
+    s.ThrowAt("advance 2 #1");
+    s.At("prefill 1 at=0 n=2", [&] {
+      s.Submit(2);
+      s.Submit(3);
+    });
+    s.Submit(1);
+    s.UntilTerminal(1);
+    s.Results();
+  }
+  {
+    Scenario s("a whole batch throws");
+    s.control->supports_batched_advance = true;
+    s.Start(3);
+    s.At("batch [1 2 3]", [&] {
+      s.Cancel(1);
+      throw std::runtime_error("broken batch");
+    });
+    s.At("prefill 1 at=0 n=2", [&] {
+      s.Submit(2);
+      s.Submit(3);
+    });
+    s.Submit(1);
+    s.UntilTerminal(1);
+    s.Results();
+  }
+  {
+    Scenario s("one row of a batch of steps throws");
+    s.control->supports_batched_advance = true;
+    s.control->multi_token_decode = true;
+    s.control->batched_multi_token_decode = true;
+    s.Start(3);
+    s.ThrowAt("advance 2 #1");
+    s.At("prefill 1 at=0 n=2", [&] {
+      s.Submit(2, {.max = 5});
+      s.Submit(3, {.max = 5});
+    });
+    s.Submit(1, {.max = 5});
+    s.UntilTerminal(1);
+    s.Results();
+  }
+  {
+    // Decoding one row's token text for its logprobs fails. Only that request
+    // ends with the error; the other rows' steps are published.
+    Scenario s("one row of a batch of steps cannot be published");
+    s.control->supports_batched_advance = true;
+    s.control->multi_token_decode = true;
+    s.control->batched_multi_token_decode = true;
+    s.Start(3);
+    s.runner->decode_throws = true;
+    s.ThrowAt("decode [200]");
+    s.At("prefill 1 at=0 n=2", [&] {
+      s.Submit(2, {.max = 5, .logprobs = true});
+      s.Submit(3, {.max = 5});
+    });
+    s.Submit(1, {.max = 5});
+    s.UntilTerminal(1);
+    s.Results();
+  }
+}
+
+void DeviceLoss() {
+  {
+    Scenario s("the device is lost in a batch");
+    s.control->supports_batched_advance = true;
+    s.Start(3);
+    MetricsDelta metrics;
+    s.At("advance 2 #1", [&] {
+      s.control->device_usable = false;
+      throw std::runtime_error("hardware exception");
+    });
+    s.At("prefill 1 at=0 n=2", [&] {
+      s.Submit(2);
+      s.Submit(3);
+      s.Submit(4);
+      s.Submit(5);
+    });
+    s.Submit(1);
+    s.UntilTerminal(1);
+    s.Results();
+    Line("  lost=" + std::to_string(s.scheduler->device_lost()));
+    s.Submit(6);
+    s.Slots();
+    s.Invalidated();
+    metrics.Print();
+  }
+  {
+    Scenario s("the device is lost in prefill");
+    s.Start(2);
+    s.At("prefill 2 at=0 n=2", [&] {
+      s.control->device_usable = false;
+      throw std::runtime_error("hardware exception");
+    });
+    s.At("advance 1 #0", [&] { s.Submit(2); });
+    s.Submit(1);
+    s.UntilTerminal(1);
+    s.Results();
+  }
+  {
+    Scenario s("the idle scheduler probes the device");
+    s.log_idle = true;
+    s.policy.device_probe_interval = milliseconds(3000);
+    s.policy.idle_interval = milliseconds(1000);
+    s.Start(1);
+    for (int tick = 0; tick < 4; ++tick) {
+      UntilParked(milliseconds(1000));
+      Line("a second passes");
+      Pass(1000);
+    }
+    UntilParked(milliseconds(1000));
+    s.Submit(1, {.max = 1});
+    s.UntilTerminal(1);
+    UntilParked(milliseconds(1000));
+    s.Results();
+    s.control->idle_probe_status = TextModelRunner::DeviceProbeStatus::kLost;
+    for (int tick = 0; tick < 3; ++tick) {
+      UntilParked(milliseconds(1000));
+      Line("a second passes");
+      Pass(1000);
+    }
+    Until([&] { return s.scheduler->device_lost(); }, "the lost device");
+    s.Submit(2);
+  }
+  {
+    Scenario s("a call that never returns");
+    s.policy.stall_timeout = milliseconds(8000);
+    s.costs = {.prefill_token_ms = 0, .advance_ms = 0};
+    s.Start(1);
+    UntilParked(milliseconds(2000));  // the monitor, before any progress
+    s.At("advance 1 #0", [&] {
+      s.Submit(2);
+      // The first quarter still sees the calls before this one as progress.
+      for (int quarter = 0; quarter < 5; ++quarter) {
+        UntilParked(milliseconds(2000));
+        Line("lost=" + std::to_string(s.scheduler->device_lost()));
+        Pass(2000);
+      }
+      Until([&] { return s.scheduler->device_lost(); }, "the stall");
+      Line("stalled");
+      s.Submit(3);
+      s.Phases({1, 2});
+    });
+    s.Submit(1);
+    s.UntilTerminal(1);
+    s.Results();
+  }
+}
+
+void Output() {
+  {
+    Scenario s("a client that does not read");
+    s.control->output_pieces = {"aa", "bb", "cc", "dd", "ee", "ff"};
+    s.policy.max_buffered_output_bytes_per_request = 5;
+    s.policy.max_buffered_output_bytes_total = 8;
+    s.Start(2);
+    s.At("prefill 1 at=0 n=2", [&] { s.Submit(2, {.stream = true}); });
+    s.Submit(1, {.max = 6, .stream = true});
+    s.UntilTerminal(1);
+    s.UntilTerminal(2);
+    Line("  buffered=" + std::to_string(s.scheduler->buffered_output_bytes()) +
+         " most=" + std::to_string(s.scheduler->max_buffered_output_bytes()));
+    s.Results();
+  }
+  {
+    Scenario s("clients share the output buffer");
+    s.control->output_pieces = {"aa", "bb", "cc", "dd", "ee", "ff"};
+    s.policy.max_buffered_output_bytes_per_request = 6;
+    s.policy.max_buffered_output_bytes_total = 8;
+    s.Start(2);
+    s.At("prefill 1 at=0 n=2", [&] { s.Submit(2, {.stream = true}); });
+    s.Submit(1, {.stream = true});
+    s.UntilTerminal(1);
+    s.UntilTerminal(2);
+    Line("  buffered=" + std::to_string(s.scheduler->buffered_output_bytes()));
+    s.Results();
+    Line("  buffered=" + std::to_string(s.scheduler->buffered_output_bytes()));
+  }
+  {
+    Scenario s("too much output");
+    s.control->output_pieces = {"aaa", "bbb", "", "ccc"};
+    s.policy.max_output_bytes_per_request = 8;
+    s.Start(1);
+    s.Submit(1, {.max = 3, .stream = true});  // an empty piece is delivered
+    s.Results();
+    s.Submit(2, {.max = 4});
+    s.Results();
+  }
+  {
+    Scenario s("exactly as much output as allowed");
+    s.control->output_pieces = {"aaa", "bbb", "cc"};
+    s.policy.max_output_bytes_per_request = 8;
+    s.Start(1);
+    s.Submit(1, {.max = 3, .stream = true});
+    s.Results();
+    // Text held back until the end counts too.
+    s.control->output_pieces = {"aaa", "bbb", "c"};
+    s.control->held_text = "!";
+    s.Submit(2, {.max = 3, .stream = true});
+    s.Results();
+  }
+}
+
+void Counters() {
+  Scenario s("metrics and sessions of a plain and a failed request");
+  s.Start(2, 4);
+  MetricsDelta metrics;
+  s.At("prefill 1 at=4 n=2", [&] { s.Slots(); });
+  s.At("advance 1 #1", [&] {
+    s.Slots();
+    s.Submit(2, {.prompt = 5, .max = 4});
+  });
+  s.ThrowAt("advance 2 #1");
+  s.Submit(1, {.prompt = 6, .max = 4});
+  s.UntilTerminal(1);
+  s.Results();
+  s.Slots();
+  metrics.Print();
+}
+
+void Shutdown() {
+  Scenario s("shutdown with work in every phase");
+  s.Start(3, 4);
+  MetricsDelta metrics;
+  std::thread stopper;
+  s.At("prefill 1 at=0 n=2", [&] {
+    s.Submit(2, {.max = 9, .stream = true});
+    s.Submit(3, {.prompt = 40});
+    s.Submit(4);
+    s.Submit(5);
+  });
+  s.At("advance 2 #1", [&] {
+    s.Phases({1, 2, 3, 4, 5});
+    stopper = std::thread([&] { s.scheduler.reset(); });
+    Until(
+        [&] { return RequireFakeState(*s.runner->running.load()).cancelled(); },
+        "the stop");
+    Line("stopping");
+  });
+  s.Submit(1, {.max = 9});
+  s.UntilTerminal(1);
+  stopper.join();
+  s.Results();
+  metrics.Print();
+}
+
+void ShutdownWaiting() {
+  Scenario s("shutdown with a request waiting for a shared prefix");
+  s.KeepCheckpoints();
+  s.released = true;
+  s.Start(2, 512);
+  std::thread stopper;
+  s.At("prefill 1 at=0 n=512", [&] {
+    s.Submit(2, {.max = 1, .tokens = SharedPrompt(1200, 20'000, 40)});
+  });
+  s.At("prefill 1 at=512 n=688", [&] {
+    s.Phases({1, 2});
+    stopper = std::thread([&] { s.scheduler.reset(); });
+    Until(
+        [&] { return RequireFakeState(*s.runner->running.load()).cancelled(); },
+        "the stop");
+  });
+  s.Submit(1, {.max = 1, .tokens = SharedPrompt(1200, 10'000, 40)});
+  s.UntilTerminal(1);
+  stopper.join();
+  s.Results();
+}
+
+/// Captures run on their own threads. A capture's `release` ends it and
+/// waits until the scheduler's request can see it.
+void Prefixes() {
+  {
+    Scenario s("the next turn continues the last one");
+    s.control->snapshots = true;
+    s.Start(1, 512);
+    s.Submit(1, {.prompt = 6});
+    s.Results();
+    s.Submit(1, {.tokens = {1, 10'001, 10'002, 10'003, 10'004, 10'005, 100, 101,
+                            102, 7}});
+    s.Results();
+    s.Submit(1, {.cache = false,
+                 .tokens = {1, 10'001, 10'002, 10'003, 10'004, 10'005}});
+    s.Results();
+  }
+  {
+    Scenario s("a replayed answer continues the tokens that made it");
+    s.control->snapshots = true;
+    s.control->incremental_text_is_exact = true;
+    s.Start(1, 512);
+    s.Submit(1, {.max = 1, .tokens = {1, 10}});
+    s.Results();
+    // The pieces "10" and "0" spell the sampled token 100.
+    s.Submit(1, {.max = 1, .tokens = {1, 10, 10, 0, 7}});
+    s.Results();
+  }
+  const auto prompt = [](TextRunnerToken label) {
+    auto tokens = SharedPrompt(1200, label * 10'000, 40);
+    return tokens;
+  };
+  {
+    Scenario s("followers wait for a shared prefix");
+    s.KeepCheckpoints();
+    s.Start(3, 512);
+    s.SettleCaptures();
+    s.At("prefill 1 at=0 n=512", [&] {
+      s.Submit(2, {.max = 1, .tokens = prompt(2)});
+      s.Submit(3, {.max = 1, .tokens = prompt(3)});
+    });
+    s.At("prefill 1 at=512 n=688", [&] {
+      s.Slots();
+      s.Phases({1, 2, 3});
+      s.Cancel(3);
+    });
+    s.Submit(1, {.max = 1, .tokens = prompt(1)});
+    s.UntilTerminal(1);
+    s.Results();
+  }
+  {
+    Scenario s("the request others wait for is cancelled");
+    s.KeepCheckpoints();
+    s.Start(3, 512);
+    s.SettleCaptures();
+    s.At("prefill 1 at=0 n=512", [&] {
+      s.Submit(2, {.max = 1, .tokens = prompt(2)});
+      s.Submit(3,
+               {.max = 1, .deadline = milliseconds(600), .tokens = prompt(3)});
+    });
+    s.At("prefill 1 at=512 n=688", [&] {
+      // Cancelling waits for the capture under way, on the scheduler thread.
+      s.released = true;
+      s.Cancel(1);
+    });
+    s.Submit(1, {.max = 1, .tokens = prompt(1)});
+    s.UntilTerminal(1);
+    s.Results();
+  }
+  {
+    Scenario s("others run while a prompt is captured");
+    s.KeepCheckpoints();
+    s.Start(2, 4);
+    s.SettleCaptures();
+    s.At("prefill 1 at=0 n=2", [&] { s.Submit(2, {.max = 4}); });
+    s.At("advance 2 #1", [&] { s.Submit(3, {.prompt = 6}); });
+    s.Submit(1, {.max = 5});
+    s.UntilTerminal(1);
+    s.Results();
+  }
+}
+
+void SharedState() {
+  const auto counts = [](Scenario& s) {
+    const auto state = s.scheduler->SharedStateSnapshot();
+    Line("  waits=" + std::to_string(state->waits) +
+         " pauses=" + std::to_string(state->pauses) +
+         " preemptions=" + std::to_string(state->preemptions));
+  };
+  {
+    Scenario s("requests wait for shared state");
+    s.control->max_context = 16384;
+    s.control->shared_full_sessions = 2;
+    s.Start(4, 512, 16384);
+    s.At("prefill 1 at=0 n=2", [&] {
+      s.Submit(2, {.prompt = 13000, .max = 1});
+      s.Submit(3, {.prompt = 13000, .max = 1});
+      s.Submit(4, {.prompt = 13000, .max = 1});
+      s.Submit(5, {.prompt = 100, .max = 1});
+    });
+    s.Submit(1, {.max = 1});
+    s.UntilTerminal(1);
+    s.Results();
+    counts(s);
+  }
+  {
+    Scenario s("decoders pause for shared state, then the youngest stops");
+    s.control->max_context = 20480;
+    s.control->shared_full_sessions = 1;
+    s.costs.advance_ms = 1;
+    s.Start(2, 512);
+    s.runner->quiet = true;
+    s.At("prefill 1 at=0 n=2", [&] { s.Submit(2, {.max = 0}); });
+    s.At("advance 1 #12000", [&] { s.Slots(); });
+    s.Submit(1, {.max = 0});
+    s.UntilTerminal(1);
+    s.Results();
+    counts(s);
+  }
+  {
+    Scenario s("shutdown with a decoder paused for shared state");
+    s.control->max_context = 20480;
+    s.control->shared_full_sessions = 1;
+    s.costs.advance_ms = 1;
+    s.Start(2, 512);
+    s.runner->quiet = true;
+    std::thread stopper;
+    // Request 2 is 500 tokens behind, so it still runs when 1 pauses.
+    s.At("advance 1 #500", [&] { s.Submit(2, {.max = 0}); });
+    s.At("advance 2 #6900", [&] {
+      s.Slots();
+      counts(s);
+      stopper = std::thread([&] { s.scheduler.reset(); });
+      Until(
+          [&] {
+            return RequireFakeState(*s.runner->running.load()).cancelled();
+          },
+          "the stop");
+    });
+    s.Submit(1, {.max = 0});
+    s.UntilTerminal(1);
+    stopper.join();
+    s.Results();
+  }
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  Lengths();
+  Admission();
+  Prefill();
+  Fairness();
+  Batches();
+  Cancellation();
+  Errors();
+  DeviceLoss();
+  Output();
+  Counters();
+  Shutdown();
+  ShutdownWaiting();
+  Prefixes();
+  SharedState();
+  return gufo::test::Finish(argc, argv,
+                            "text_generation_scheduler_scenario_test",
+                            GUFO_TEXT_SCHEDULER_SCENARIOS);
+}

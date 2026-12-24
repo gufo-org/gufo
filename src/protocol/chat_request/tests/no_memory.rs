@@ -5,7 +5,7 @@
 
 use gufo_chat_request::{
     GufoChatBytes, GufoChatDecode, GufoChatDefaults, GufoChatEvent, GufoChatHost, GufoChatMessage,
-    GufoChatReasoning, GufoChatRejection, HostField, gufo_chat_decode,
+    GufoChatReasoning, GufoChatRejection, GufoChatSampling, HostField, gufo_chat_decode,
 };
 use gufo_ffi::testing::{OneBigBlock, armed};
 use std::ffi::{c_int, c_void};
@@ -36,6 +36,9 @@ unsafe extern "C" fn schema(
 unsafe extern "C" fn field(_: *mut c_void, _: HostField, _: i32, _: *const u8, _: usize) -> c_int {
     0
 }
+unsafe extern "C" fn sampling(_: *mut c_void, _: i32, _: *const GufoChatSampling) -> c_int {
+    0
+}
 unsafe extern "C" fn emit(_: *mut c_void, _: *const GufoChatEvent) -> c_int {
     0
 }
@@ -47,6 +50,7 @@ fn decode(api: i32, body: &[u8]) -> GufoChatDecode {
         read_image: Some(image),
         compile_schema: Some(schema),
         host_field: Some(field),
+        sampling: Some(sampling),
         emit: Some(emit),
         reject: Some(reject),
     };

@@ -780,7 +780,8 @@ std::vector<SpeculativeVerifier::StepResult> SpeculativeVerifier::VerifyBatch(
     }
     indices.push_back(prepared_index);
     const auto& stats = requests[index].verifier.stats_;
-    if (stats.total_draft_tokens > 0 && stats.AcceptanceRate() < 0.5F)
+    if (!step.proposal.single_pass && stats.total_draft_tokens > 0 &&
+        stats.AcceptanceRate() < 0.5F)
       step.chunk_limit = 2;
   }
   // Proposals and all their RNG draws are already fixed. Verification can stop

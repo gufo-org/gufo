@@ -70,12 +70,25 @@ public:
   void Pick(hipStream_t s, const float* logits, int rows,
             const std::uint32_t* positions, const CoupledSampling& c,
             std::int32_t* ids, float* values = nullptr);
+  /// One row of a pass and the rule that picks its token.
+  struct Row {
+    int row;            // among the pass's logits rows
+    std::uint32_t pos;  // the picked token's position
+    const CoupledSampling* rule;
+  };
+  /// The picks of rows of several requests in one launch.
+  void Pick(hipStream_t s, const float* logits, std::span<const Row> rows,
+            std::int32_t* ids, float* values);
 
   /// Each row's values within `window` of its maximum (synchronizes `s`);
   /// valid until the next call.
   [[nodiscard]] const hipk::NearRow* Near(hipStream_t s, const float* logits,
                                           int rows, std::uint32_t vocab,
                                           float window);
+  /// The same for up to hipk::kCoupledMaxRows rows, each by its own rule.
+  [[nodiscard]] const hipk::NearRow* Near(
+      hipStream_t s, const float* logits, std::uint32_t vocab,
+      std::span<const hipk::NearRule> rules);
   /// The first `n` (at most Config::kVocab) floats of a logits row, in pinned
   /// memory (synchronizes `s`); valid until the next call. HIP would leave the
   /// pages of a pageable copy this large registered with the GPU.
@@ -96,6 +109,35 @@ private:
   hipk::NearRow* dev_near_{nullptr};
   GuidedStats guided_;
 };
+
+// ---- filtered sampling: top-k, top-p ----
+//
+// Rejection sampling and plain draws under top-k or top-p need the few
+// tokens the filters keep. The device lists each row's values near its
+// maximum and its softmax mass, and the host filters that list: the same
+// distribution, bit for bit, as SamplerState::Distribution of the whole row,
+// or none when the list does not prove it.
+
+/// How a request's rows are listed (none: the sampler needs whole rows:
+/// penalties, a grammar, a budget, or no filter of this kind).
+struct FilteredRows {
+  float window{0.0f}, inv_t{0.0f};
+};
+[[nodiscard]] std::optional<FilteredRows> MakeFilteredRows(
+    const sampling::SamplingConfig& c);
+
+/// A listed row on the host, best first.
+struct ListedRow {
+  float mass{0.0f};
+  bool whole{false};  // the list holds everything in its window
+  std::vector<sampling::LogitCandidate> top;
+};
+[[nodiscard]] ListedRow MakeListedRow(const hipk::NearRow& row);
+
+/// The sampler's distribution over a listed row.
+[[nodiscard]] std::optional<sampling::SamplingDistribution>
+FilteredDistribution(const sampling::SamplingConfig& c,
+                     const FilteredRows& rule, const ListedRow& row);
 
 // ---- guided selection: a grammar or a reasoning budget ----
 //
@@ -241,6 +283,63 @@ private:
   float expected_[kMaxRows]{};  // accepted drafts of each chain
   float alt_[kMaxRows]{};       // the chance each second-best token is taken
 };
+
+/// The drafts of several sessions verified in one pass (Engine::VerifyBatch):
+/// each draft where it adds the most expected tokens for its time, whichever
+/// session it belongs to. Costs are the milliseconds of
+/// nemochonk_nano_batch_check --costs 1 (gfx1151, Q4).
+class BatchVerifyPlanner {
+public:
+  /// `sessions` of the pass (one row each, at most Engine::kMaxVerifyBatch),
+  /// of which lane l < max_drafts.size() may verify max_drafts[l] drafts.
+  BatchVerifyPlanner(int sessions, std::span<const int> max_drafts);
+  /// Lane `l`'s drafts are `drafts` tokens found in its context, not the MTP
+  /// head's.
+  void Found(std::size_t l, int drafts);
+  /// The lanes to draft one more token for in one MTP pass; none: done.
+  [[nodiscard]] std::vector<std::size_t> Next() const;
+  /// Whether a draft of lane `l` accepted with probability `p` (after its
+  /// drafts so far) is worth a row, and one is left for a kept draft.
+  [[nodiscard]] bool Worth(std::size_t l, float p) const;
+  /// The next draft of lane `l`, accepted with probability `p` after the
+  /// ones before it. `keep`: it must be verified (a random draw dropped for
+  /// what it is would bias the reply).
+  void Add(std::size_t l, float p, bool keep);
+  /// Lane `l` drafts no further.
+  void Stop(std::size_t l) { lanes_[l].open = false; }
+  /// The drafts to verify of each lane.
+  [[nodiscard]] std::vector<int> Choose() const;
+
+private:
+  struct Lane {
+    int max{0};
+    int keep{0};
+    bool open{true};
+    std::vector<float> reach;  // the chance that drafts 0..i are all accepted
+    [[nodiscard]] float last() const {
+      return reach.empty() ? 1.0F : reach.back();
+    }
+  };
+  int sessions_;
+  int drafted_{0};
+  int kept_{0};
+  std::vector<Lane> lanes_;
+};
+
+/// The chance that the MTP head's draft is accepted, from its probabilities
+/// of the draft and of the second-best token (0: none); `later`: not the
+/// step's first draft.
+[[nodiscard]] float DraftAcceptance(float p_best, float p_alt, bool later);
+/// The same for a draft drawn from the head's filtered distribution and
+/// accepted by rejection sampling, from its two largest probabilities before
+/// the filters (fitted to 18,000 drafts under top-p and top-k).
+[[nodiscard]] float SampledDraftAcceptance(float p_best, float p_alt,
+                                           bool later);
+
+/// The best two of a greedy draft row's candidates (MtpDraftTop's logits,
+/// best first).
+[[nodiscard]] CoupledDraft GreedyDraftPick(const std::int32_t* ids,
+                                           const float* logits, int k);
 
 /// A guided request's drafting: its rule, the state its first draft follows
 /// (the step's current token accepted), the tokenizer of its forced drafts

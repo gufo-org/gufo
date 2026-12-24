@@ -3,10 +3,10 @@
 use crate::launch::rerank_name;
 use crate::prompts;
 use crate::{
-    Capability, LaunchConfig, OpenFailure, Outcome, Parts, Prompts, Raised, Report, Request,
-    RunnerHost, RunnerOutcome, Service, launch,
+    Capability, LaunchConfig, Outcome, Parts, Prompts, Raised, Report, Request, RunnerOutcome,
+    Service, launch,
 };
-use gufo_serve_host::{Exit, LaunchHost, ServedNames};
+use gufo_serve_host::{Exit, LaunchHost, OpenFailure, ServedNames};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::Barrier;
@@ -187,6 +187,18 @@ fn a_request_that_raises_counts_as_an_error() {
 }
 
 #[test]
+fn a_request_without_inputs_never_reaches_the_runner() {
+    let service = service(Capability::Embedding);
+    let empty = || Fake { inputs: 0, polls: Cell::new(0), device_lost: true, ..Fake::default() };
+    let fake = empty();
+    assert_eq!(run(&service, &fake), (Outcome::Ok, String::new()));
+    assert_eq!(fake.runs.get(), 0);
+    assert_eq!(requests(&service, "ok"), "1");
+    run(&service, &Fake { device_lost: true, ..Fake::default() });
+    assert_eq!(run(&service, &empty()).0, Outcome::DeviceLost);
+}
+
+#[test]
 fn a_panic_in_a_request_still_counts_it() {
     let service = service(Capability::Embedding);
     let fake = Fake { during: Some(Box::new(|| panic!("runner bug"))), ..Fake::default() };
@@ -304,19 +316,15 @@ impl LaunchHost for Server {
     fn load_started(&self, kind: &str, artifact: &[u8]) {
         self.say(format!("started {kind} {}", text(artifact)));
     }
-    fn load_completed(&self, details: &[u8]) {
+    fn load_completed(&self, details: &[u8], gpu_loaded: bool) {
+        assert!(gpu_loaded);
         self.say(format!("completed {}", text(details)));
     }
-}
-
-impl RunnerHost for Server {
-    fn open(&self, _: &[u8]) -> Result<Vec<u8>, OpenFailure> {
+    fn open_runner(&self, _: &[u8]) -> Result<Vec<u8>, OpenFailure> {
         self.say("open".to_owned());
         match &self.runner {
             None => Ok(Vec::new()),
-            Some(Ok(name)) => Ok(name.as_bytes().to_vec()),
-            Some(Err(OpenFailure::Refused(why))) => Err(OpenFailure::Refused(why.clone())),
-            Some(Err(OpenFailure::Threw(what))) => Err(OpenFailure::Threw(what.clone())),
+            Some(opened) => opened.clone().map(|name| name.as_bytes().to_vec()),
         }
     }
 }
@@ -334,7 +342,7 @@ fn start(
         served_model_names: names(&[]),
         default_prompt_name: default_prompt_name.as_bytes(),
     };
-    let exit = launch(capability, &server, &server, config).err();
+    let exit = launch(capability, &server, config).err();
     (exit, server.log.into_inner())
 }
 

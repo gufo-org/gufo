@@ -39,23 +39,29 @@ PR_REF = re.compile(r"refs/pull/([0-9]+)/")
 PER_RUN = re.compile(r"-([0-9]{8,})-([0-9]+)$")
 MB = 10**6
 # Every cache main holds, by key prefix, and the most one copy may take. It is
-# the budget of main_caches.py: main keeps two copies of each at worst, so
-# twice their sum, the other refs' cap and about 0.2 GB for the Nix actions
-# must stay below 10 GB. cache_growth.py trims the compiler caches to it.
+# the budget of main_caches.py: main keeps two copies of each at worst
+# (main_caches.SINGLE: one), so twice their sum, the other refs' cap and about
+# 0.2 GB for the Nix actions must stay below 10 GB. cache_growth.py trims the
+# compiler caches to it.
 CAPS = {
-    "gufo-package-ccache-v1-": 300 * MB,
-    "gufo-checked-ccache-v1-": 1000 * MB,
+    "gufo-package-ccache-v1-": 360 * MB,
+    "gufo-checked-ccache-v1-": 770 * MB,
     "gufo-npu-designs-v2-": 25 * MB,
-    "gufo-ccache-v1-": 500 * MB,
-    "gufo-rust-v1-": 500 * MB,
+    "gufo-ccache-v1-": 550 * MB,
+    "gufo-rust-v1-": 650 * MB,
     "gufo-iron-windows-v1-": 650 * MB,
-    "gufo-windows-ccache-v2-bundle-": 300 * MB,
-    "gufo-windows-ccache-v2-checks-": 450 * MB,
-    "gufo-vcpkg-v4-": 170 * MB,
+    "gufo-windows-ccache-v2-bundle-": 180 * MB,
+    "gufo-windows-ccache-v2-checks-": 220 * MB,
+    "gufo-windows-rust-v1-": 300 * MB,
+    "gufo-vcpkg-v4-": 200 * MB,
     "gufo-npu-windows-v1-": 30 * MB,
-    "gufo-loom-runtime-windows-v1-": 15 * MB,
-    "gufo-aur-ccache-v1-": 400 * MB,
+    "gufo-loom-upstream-windows-v1-": 40 * MB,
+    "gufo-aur-ccache-v1-": 500 * MB,
 }
+# main may hold a cache without a cap only while it is this small, such as the
+# NPU outputs. A larger one is a cache no job uses any more, or a new one that
+# CAPS lacks: the budget has no place for it, and main could save nothing else.
+UNCAPPED = 25 * MB
 
 
 def family_of(key: str) -> str | None:
@@ -227,6 +233,11 @@ class Pruner:
         chosen = [e for family, rank, e in rows if rank < best[family] and self.idle(e) > self.recent]
         return sorted(chosen, key=lambda e: -e["size_in_bytes"])
 
+    def uncapped(self, entries: list[dict]) -> list[dict]:
+        """main's large entries of a Gufo cache the budget does not know."""
+        return [e for e in entries if e["ref"] == self.protected and e["key"].startswith("gufo-")
+                and not family_of(e["key"]) and e["size_in_bytes"] > UNCAPPED and self.idle(e) > self.recent]
+
     def over_budget(self, entries: list[dict]) -> list[dict]:
         """Other refs' entries, large and idle first, until they and the total fit."""
         live = [e for e in entries if e["id"] not in self.deleted]
@@ -253,7 +264,9 @@ class Pruner:
         self.remove(self.over_budget(self.api.caches()), "over budget")
 
     def caller(self, ref: str) -> None:
-        if self.remove(self.superseded(self.api.caches(ref)), "superseded"):
+        entries = self.api.caches(ref)
+        if (self.remove(self.superseded(entries), "superseded")
+                and self.remove(self.uncapped(entries), "no cap")):
             self.remove(self.over_budget(self.api.caches()), "over budget")
 
     def sweep(self) -> None:
@@ -265,6 +278,7 @@ class Pruner:
             (by_size(e for e in entries
                      if (m := PR_REF.match(e["ref"])) and m.group(1) in closed), "closed PR"),
             (self.superseded(entries), "superseded"),
+            (self.uncapped(entries), "no cap"),
             (by_size(e for e in entries if e["ref"] != self.protected and self.idle(e) > self.stale), "unused"),
         ]
         for chosen, reason in steps:

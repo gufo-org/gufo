@@ -13,6 +13,7 @@
 
 #include "src/models/qwen3_asr/audio.hpp"
 #include "src/models/qwen3_asr/transcription.hpp"
+#include "tests/serving/api/route_answer.hpp"
 #include "tests/support/model_api_test_support.hpp"
 
 namespace {
@@ -20,9 +21,9 @@ namespace {
 namespace qwen3_asr = gufo::models::qwen3_asr;
 using gufo::server::AsrService;
 using gufo::server::AsrServiceOptions;
-using gufo::server::HandleAudioAsrApiRequest;
 using gufo::server::HttpRequest;
 using gufo::server::HttpResponse;
+using gufo::test::HandleAudioAsrApiRequest;
 
 [[noreturn]] void Fail(const std::string& message) {
   std::cerr << "FAIL qwen3_asr_audio_api_test: " << message << '\n';

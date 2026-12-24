@@ -4,11 +4,8 @@
 
 #include <gufo/embed.h>
 
-#include <exception>
 #include <memory>
-#include <stdexcept>
 #include <string>
-#include <string_view>
 #include <utility>
 
 #include "src/serving/embed/cpp/embedding_service.hpp"
@@ -19,8 +16,8 @@
 namespace gufo::server {
 namespace {
 
-/// Runs the launch of `Service`. `open(model, provider options, error)`
-/// loads the runner, and `name(runner)` is the runner's own model name.
+/// Runs the launch of `Service`. `open` loads the runner, and `name(runner)`
+/// is the runner's own model name.
 template<typename Service, typename Runner, typename Open, typename Name>
 std::optional<ServeResult> Launch(ServeLaunchContext& context,
                                   GufoEmbedLaunch launch,
@@ -28,57 +25,31 @@ std::optional<ServeResult> Launch(ServeLaunchContext& context,
                                   const std::vector<std::string>& names,
                                   std::shared_ptr<Service>* started, Open open,
                                   Name name) {
-  struct State {
-    Open open;
-    Name name;
-    // Declared first: a failed launch logs event=load_failed, then unloads.
-    std::unique_ptr<Runner> runner;
-    ServeHost host;
-  } state{std::move(open), std::move(name), nullptr, ServeHost(context)};
+  // Before the host: a failed launch logs event=load_failed, then unloads.
+  std::unique_ptr<Runner> runner;
+  ServeHost serve_host(context,
+                       [&](const std::filesystem::path& root,
+                           ext::ParsedOptions options, std::string* text) {
+                         runner = open(root, std::move(options), text);
+                         if (runner)
+                           *text = name(*runner);
+                         return runner != nullptr;
+                       });
   const std::string model_bytes = ServePathBytes(model);
-  std::vector<GufoServeBytes> name_bytes;
-  for (const auto& served : names)
-    name_bytes.push_back(ServeBytes(served));
+  const std::string model_id = PrimaryModelName(names);
+  const auto aliases = ModelAliases(names);
+  const auto name_bytes = ServedNameBytes(model_id, aliases);
   launch.model = ServeBytes(model_bytes);
   launch.served_model_names = name_bytes.data();
   launch.served_model_name_count = name_bytes.size();
-  launch.open_context = &state;
-  launch.open = [](void* open_context, GufoServeBytes model,
-                   GufoServeWriteFn write,
-                   void* write_context) noexcept -> GufoEmbedOpen {
-    auto& state = *static_cast<State*>(open_context);
-    return state.host.failure.Guard(GUFO_EMBED_REFUSED, [&] {
-      std::string text;
-      auto opened = GUFO_EMBED_REFUSED;
-      try {
-        state.runner = state.open(ServePathOf(model),
-                                  state.host.TakeProviderOptions(), &text);
-        if (state.runner) {
-          text = state.name(*state.runner);
-          opened = GUFO_EMBED_OPENED;
-        }
-      } catch (const std::exception& error) {
-        text = error.what();
-        opened = GUFO_EMBED_THREW;
-      }
-      const auto bytes = ServeBytes(text);
-      write(write_context, bytes.data, bytes.len);
-      return opened;
-    });
-  };
-  const GufoServeHost host = state.host.host();
+  const GufoServeHost host = serve_host.host();
   GufoEmbedService* service = nullptr;
   const auto exit_code = gufo_embed_launch(&host, &launch, &service);
-  if (service == nullptr) {
-    state.host.Rethrow();
-    if (exit_code < 0)
-      throw std::logic_error("Rust serve launch failed internally");
-    return ServeResult{.exit_code = exit_code};
-  }
+  if (service == nullptr)
+    return serve_host.Stopped(exit_code);
   EmbedServiceHandle handle(service);
-  state.host.Rethrow();
-  *started =
-      std::make_shared<Service>(std::move(handle), std::move(state.runner));
+  serve_host.Rethrow();
+  *started = std::make_shared<Service>(std::move(handle), std::move(runner));
   return std::nullopt;
 }
 

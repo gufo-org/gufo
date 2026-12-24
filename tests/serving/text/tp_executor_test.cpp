@@ -90,6 +90,11 @@ TEST_CASE("WrapperReportsRunnerCapabilities") {
                   ": mirror it on rank 1 or list it in kTp2CapabilityGaps");
     }
   }
+  gufo::ext::ChatRequest request;
+  Require(runner.EnforcesToolArguments(request), "TP2 asks the runner");
+  request.tools.emplace_back();
+  Require(!runner.EnforcesToolArguments(request),
+          "TP2 drops EnforcesToolArguments");
 }
 
 TEST_CASE("CheckpointReuseRestoresBothRanks") {
@@ -1315,6 +1320,42 @@ TEST_CASE("BatchedMultiTokenDecodeIsOneInstruction") {
 // A runner that plans no draft count would let each rank choose its own
 // cycle width, so its steps run one token at a time: rank 0 selects and
 // advances, and rank 1 never sees a multi-token decode.
+TEST_CASE("OneTokenBatchNamesTheStop") {
+  auto toy = std::make_shared<ToyRunner>(
+      ToyOptions{.mtp = true, .width = 2, .step_plan = std::nullopt});
+  Direct direct(toy, std::make_shared<CaptureSink>());
+  auto runner = direct.runner;
+  auto first = direct.NewState();
+  auto second = direct.NewState();
+  runner->BeginRequest(7);
+  runner->BeginRequest(8);
+  runner->SetPromptContext(*first, std::make_shared<TpRequestContext>(7));
+  runner->SetPromptContext(*second, std::make_shared<TpRequestContext>(8));
+  // The toy ends every sequence of 40 tokens.
+  const std::vector<TextRunnerToken> prompt(40, 4);
+  for (auto* state : {first.get(), second.get()})
+    for (std::size_t at = 0; at < prompt.size();)
+      at += runner->Prefill(*state, prompt, at, prompt.size() - at)
+                .consumed_tokens;
+  gufo::sampling::SamplingConfig greedy;
+  greedy.temperature = 0.0F;
+  gufo::sampling::SamplerState samplers[] = {
+      gufo::sampling::SamplerState{greedy},
+      gufo::sampling::SamplerState{greedy}};
+  const gufo::server::TextRunnerDecode decodes[] = {
+      {.state = *first, .max_tokens = 5, .sampler = samplers[0]},
+      {.state = *second, .max_tokens = 5, .sampler = samplers[1]}};
+  const auto single = runner->DecodeStep(*first, 5, samplers[0]);
+  Require(single.stop && single.stop_token == kEos,
+          "the default step names the token that ended the response");
+  for (const auto& step : runner->DecodeBatch(decodes))
+    Require(!step.failure && step.stop && step.stop_token == kEos,
+            "a mirrored batch names the token, as a single step does");
+  std::string error;
+  Require(runner->EndRequest(7, &error) && runner->EndRequest(8, &error),
+          error);
+}
+
 TEST_CASE("RunnerWithoutDraftPlanDecodesSingly") {
   auto toy = std::make_shared<ToyRunner>(
       ToyOptions{.mtp = true, .width = 2, .step_plan = std::nullopt});
@@ -1358,6 +1399,22 @@ TEST_CASE("RunnerWithoutDraftPlanDecodesSingly") {
   std::string error;
   Require(runner->EndRequest(7, &error) && runner->EndRequest(8, &error),
           error);
+}
+
+// The pair's cache keys checkpoints by the GPU the model's own adapter names.
+TEST_CASE("PairAdapterNamesItsRunnersDevice") {
+  for (const std::optional<std::string> arch :
+       {std::optional<std::string>{}, std::optional<std::string>{"gfx1150"}}) {
+    Direct direct(std::make_shared<ToyRunner>(
+        ToyOptions{.cache = true, .device_arch = arch}));
+    gufo::cache::ResourceLedger ledger{gufo::cache::ResourceLimits{
+        std::size_t{1} << 40, std::size_t{1} << 40, std::size_t{1} << 40,
+        std::size_t{1} << 40}};
+    const auto resources =
+        direct.runner->CreateComponentCacheResources(ledger, 0);
+    Require(resources->adapter->DeviceArch() == arch,
+            "the pair adapter hides the runner's architecture");
+  }
 }
 
 }  // namespace

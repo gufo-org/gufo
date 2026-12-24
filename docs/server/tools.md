@@ -42,6 +42,8 @@ whatever the schema or tool choice. Gufo adds no instructions to the prompt.
 - `strict: true` constrains the arguments to the schema. To require every
   field, list them in `required` and close the object.
 - A string argument whose `pattern` can't be enforced is raw text.
+- Without grammar support, as with most [Loom packages](../models/loom.md),
+  arguments may not match the declared type, so your client must check them.
 
 After a tool loop ends (a request with no tools, as Open WebUI sends, or
 `tool_choice: "none"`), Gufo stops the model from writing call markup into its

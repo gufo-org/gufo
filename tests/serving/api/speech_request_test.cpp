@@ -1,6 +1,6 @@
 // Checks the speech handler, whose body the Rust decoder
 // (src/protocol/speech_request) reads, with expected results, through POST
-// /v1/audio/speech and ValidateAudioTtsRequest under six service settings.
+// /v1/audio/speech under seven service settings.
 // Each fixed edge body has its expected outcome under each setting: the
 // status with the error's code and message, or the log line, the bytes
 // written and streamed, and the synthesis request the runner received.
@@ -27,9 +27,9 @@
 
 #include "gufo/ext/tts.hpp"
 #include "src/formats/json/cpp/json.hpp"
-#include "src/serving/api/audio_tts_api.hpp"
-#include "src/serving/audio/audio_stream.hpp"
 #include "tests/serving/api/pinned_outcomes.hpp"
+#include "tests/serving/api/route_answer.hpp"
+#include "tests/support/audio_stream.hpp"
 
 namespace {
 
@@ -77,11 +77,12 @@ struct Side {
   std::unique_ptr<TtsService> service;
 
   explicit Side(TtsServiceOptions options) {
-    options.runner = [this](const ext::SynthesisRequest& request,
-                            const ext::CancellationCheck&,
-                            ext::SynthesisResult* result, std::string*) {
+    options.runner = [this, rate = options.sample_rate](
+                         const ext::SynthesisRequest& request,
+                         const ext::CancellationCheck&,
+                         ext::SynthesisResult* result, std::string*) {
       Record(request);
-      result->sample_rate = 24000;
+      result->sample_rate = rate;
       result->code_groups = 16;
       result->codes.assign(32, 7);
       result->samples = {0.0F, 0.1F, -0.1F, 0.2F, -0.2F, 0.3F, -0.3F, 0.4F};
@@ -140,8 +141,15 @@ std::string Describe(HttpResponse response) {
   for (const auto& [name, value] : response.headers)
     if (name == "Content-Type")
       out << ' ' << value;
-  out << " body=" << response.body.size() << " log=\""
-      << Normalize(response.log_details) << '"';
+  out << " body=" << response.body.size();
+  // The rate in the WAV header, least significant byte first.
+  if (response.body.starts_with("RIFF")) {
+    std::uint32_t rate = 0;
+    for (const std::size_t at : {27, 26, 25, 24})
+      rate = rate << 8 | static_cast<unsigned char>(response.body[at]);
+    out << " rate=" << rate;
+  }
+  out << " log=\"" << Normalize(response.log_details) << '"';
   if (response.streaming_body) {
     std::size_t written = 0;
     response.streaming_body([&](std::string_view bytes) {
@@ -157,17 +165,13 @@ std::string Describe(HttpResponse response) {
   return out.str();
 }
 
-// The handler's outcome, then the validator's, then what the runner
-// received.
+// The route's outcome, then what the runner received.
 std::string Run(Side& side, const HttpRequest& request) {
   side.received.clear();
   std::string result;
   try {
-    result = Describe(
-        gufo::server::HandleAudioTtsApiRequest(request, *side.service));
-    const std::string validated =
-        Describe(gufo::server::ValidateAudioTtsRequest(request, *side.service));
-    result += " | validate " + (validated == result ? "same" : validated);
+    result =
+        Describe(gufo::test::HandleAudioTtsApiRequest(request, *side.service));
   } catch (const std::exception& error) {
     result += std::string("exception: ") + error.what();
   }
@@ -211,14 +215,15 @@ struct Setting {
 
 TtsServiceOptions Options(ext::TtsConditioningCapabilities conditioning,
                           std::vector<std::string> voices,
-                          std::map<std::string, TtsVoicePreset> presets) {
+                          std::map<std::string, TtsVoicePreset> presets,
+                          std::uint32_t sample_rate = 24000) {
   return {
       .model_root = {},
       .projector_path = {},
       .provider_options = {},
       .native_context_tokens = 4096,
       .validate_model = false,
-      .sample_rate = 24000,
+      .sample_rate = sample_rate,
       .variant = ext::TtsVariant::kCustomVoice,
       .conditioning = std::move(conditioning),
       .model_id = "qwen3-tts-test",
@@ -252,6 +257,15 @@ std::vector<Setting> MakeSettings() {
       .reference_presets = false,
       .instructions = Mode::kUnsupported,
   };
+  // Speaks only with a reference, from the request or from a preset.
+  const ext::TtsConditioningCapabilities referenced{
+      .unconditioned = false,
+      .require_voice = false,
+      .default_voice = "alpha",
+      .reference_audio = Mode::kOptional,
+      .reference_presets = true,
+      .instructions = Mode::kOptional,
+  };
   const auto defaults = [](ext::TtsVariant variant) {
     return ext::DefaultTtsConditioningCapabilities(variant);
   };
@@ -264,6 +278,7 @@ std::vector<Setting> MakeSettings() {
       {"no-voices", Options(defaults(ext::TtsVariant::kCustomVoice), {}, {})},
       {"unsupported-preset",
        Options(hybrid, {"alpha", "it"}, {{"it", presets.at("it")}})},
+      {"referenced", Options(referenced, {"alpha"}, presets, 22050)},
   };
   std::vector<Setting> out;
   for (const auto& [name, setting] : options)

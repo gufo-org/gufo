@@ -6,45 +6,38 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "src/models/minimax_h3/video_vae_dense.hip.hpp"
+
 namespace gufo::minimax_h3::video_vae_ops {
 
-static __global__ void AddBiasKernel(float* values, const float* bias,
-                                     std::uint32_t rows, std::uint32_t width) {
+// output[row][column] = input * weight + bias for narrow inputs.
+static __global__ void NarrowLinearKernel(
+    const float* input, const float* weight, const float* bias, float* output,
+    std::uint32_t rows, std::uint32_t input_width, std::uint32_t output_width) {
   const std::uint32_t column = blockIdx.x * blockDim.x + threadIdx.x;
   const std::uint32_t row = blockIdx.y;
-  if (row < rows && column < width) {
-    values[static_cast<std::size_t>(row) * width + column] += bias[column];
-  }
-}
-
-static __global__ void AddBiasFloat4Kernel(float4* values, const float4* bias,
-                                           std::uint32_t rows,
-                                           std::uint32_t vectors) {
-  const std::uint32_t column = blockIdx.x * blockDim.x + threadIdx.x;
-  const std::uint32_t row = blockIdx.y;
-  if (row < rows && column < vectors) {
-    const std::size_t index = static_cast<std::size_t>(row) * vectors + column;
-    const float4 value = values[index];
-    const float4 offset = bias[column];
-    values[index] = {value.x + offset.x, value.y + offset.y, value.z + offset.z,
-                     value.w + offset.w};
-  }
-}
-
-inline void LaunchAddBias(float* values, const float* bias, std::uint32_t rows,
-                          std::uint32_t width, hipStream_t stream) {
-  constexpr std::uint32_t kThreads = 256;
-  if (width % 4U == 0U) {
-    const std::uint32_t vectors = width / 4U;
-    hipLaunchKernelGGL(
-        AddBiasFloat4Kernel, dim3((vectors + kThreads - 1U) / kThreads, rows),
-        dim3(kThreads), 0, stream, reinterpret_cast<float4*>(values),
-        reinterpret_cast<const float4*>(bias), rows, vectors);
+  if (row >= rows || column >= output_width) {
     return;
   }
-  hipLaunchKernelGGL(AddBiasKernel,
-                     dim3((width + kThreads - 1U) / kThreads, rows),
-                     dim3(kThreads), 0, stream, values, bias, rows, width);
+  const float* source = input + static_cast<std::size_t>(row) * input_width;
+  const float* factor = weight + static_cast<std::size_t>(column) * input_width;
+  float sum = 0.0F;
+  for (std::uint32_t index = 0; index < input_width; ++index) {
+    sum = fmaf(source[index], factor[index], sum);
+  }
+  output[static_cast<std::size_t>(row) * output_width + column] =
+      sum + bias[column];
+}
+
+inline void LaunchNarrowLinear(const float* input, const float* weight,
+                               const float* bias, float* output,
+                               std::uint32_t rows, std::uint32_t input_width,
+                               std::uint32_t output_width, hipStream_t stream) {
+  constexpr std::uint32_t kThreads = 256;
+  hipLaunchKernelGGL(NarrowLinearKernel,
+                     dim3((output_width + kThreads - 1U) / kThreads, rows),
+                     dim3(kThreads), 0, stream, input, weight, bias, output,
+                     rows, input_width, output_width);
 }
 
 static __global__ void PrepareTileKernel(
@@ -146,6 +139,16 @@ inline void LaunchRope(float* cosine, float* sine, std::uint32_t patches,
                      tile_width);
 }
 
+// Both norms read rows of `width` values and write the packed row groups of
+// the native projections; padding rows are zero.
+__device__ __forceinline__ std::size_t PackedIndex(std::uint32_t row,
+                                                   std::uint32_t column,
+                                                   std::uint32_t width) {
+  return (static_cast<std::size_t>(row / kRowGroup) * width + column) *
+             kRowGroup +
+         row % kRowGroup;
+}
+
 static __global__ void RmsNormKernel(const float* input, const float* weight,
                                      float* output, std::uint32_t rows,
                                      std::uint32_t width, float epsilon) {
@@ -154,6 +157,9 @@ static __global__ void RmsNormKernel(const float* input, const float* weight,
   const std::uint32_t wave = threadIdx.x >> 5U;
   const std::uint32_t row = blockIdx.x * kRowsPerBlock + wave;
   if (row >= rows) {
+    for (std::uint32_t column = lane; column < width; column += 32U) {
+      output[PackedIndex(row, column, width)] = 0.0F;
+    }
     return;
   }
   const std::size_t base = static_cast<std::size_t>(row) * width;
@@ -168,7 +174,8 @@ static __global__ void RmsNormKernel(const float* input, const float* weight,
   const float inverse =
       rsqrtf(__shfl(local, 0, 32) / static_cast<float>(width) + epsilon);
   for (std::uint32_t column = lane; column < width; column += 32U) {
-    output[base + column] = input[base + column] * inverse * weight[column];
+    output[PackedIndex(row, column, width)] =
+        input[base + column] * inverse * weight[column];
   }
 }
 
@@ -177,8 +184,7 @@ inline void LaunchRmsNorm(const float* input, const float* weight,
                           std::uint32_t width, float epsilon,
                           hipStream_t stream) {
   constexpr std::uint32_t kRowsPerBlock = 8;
-  hipLaunchKernelGGL(RmsNormKernel,
-                     dim3((rows + kRowsPerBlock - 1U) / kRowsPerBlock),
+  hipLaunchKernelGGL(RmsNormKernel, dim3(PackedRows(rows) / kRowsPerBlock),
                      dim3(kRowsPerBlock * 32U), 0, stream, input, weight,
                      output, rows, width, epsilon);
 }
@@ -224,9 +230,13 @@ static __global__ void LayerNormKernel(const float* input, const float* weight,
   const float inverse = rsqrtf(variance + epsilon);
   if (active) {
     for (std::uint32_t column = lane; column < width; column += 32U) {
-      output[base + column] =
+      output[PackedIndex(row, column, width)] =
           (input[base + column] - mean) * inverse * weight[column] +
           bias[column];
+    }
+  } else {
+    for (std::uint32_t column = lane; column < width; column += 32U) {
+      output[PackedIndex(row, column, width)] = 0.0F;
     }
   }
 }
@@ -236,263 +246,9 @@ inline void LaunchLayerNorm(const float* input, const float* weight,
                             std::uint32_t rows, std::uint32_t width,
                             float epsilon, hipStream_t stream) {
   constexpr std::uint32_t kRowsPerBlock = 8;
-  hipLaunchKernelGGL(LayerNormKernel,
-                     dim3((rows + kRowsPerBlock - 1U) / kRowsPerBlock),
+  hipLaunchKernelGGL(LayerNormKernel, dim3(PackedRows(rows) / kRowsPerBlock),
                      dim3(kRowsPerBlock * 32U), 0, stream, input, weight, bias,
                      output, rows, width, epsilon);
-}
-
-static __global__ void VideoQkvRopeKernel(
-    const float* qkv, const float* bias, const float* cosine, const float* sine,
-    float* query, float* key, float* value, std::uint32_t rows,
-    std::uint32_t heads, std::uint32_t head_dimension, std::uint32_t rope_half,
-    float epsilon) {
-  const std::uint32_t lane = threadIdx.x;
-  const std::uint32_t head = blockIdx.x;
-  const std::uint32_t row = blockIdx.y;
-  if (row >= rows || head >= heads || lane >= head_dimension) {
-    return;
-  }
-  const std::size_t base =
-      (static_cast<std::size_t>(row) * heads + head) * head_dimension * 3U;
-  const std::size_t bias_base =
-      static_cast<std::size_t>(head) * head_dimension * 3U;
-  const float query_value = qkv[base + lane] + bias[bias_base + lane];
-  const float key_value = qkv[base + head_dimension + lane] +
-                          bias[bias_base + head_dimension + lane];
-  __shared__ float query_squares[64];
-  __shared__ float key_squares[64];
-  query_squares[lane] = query_value * query_value;
-  key_squares[lane] = key_value * key_value;
-  __syncthreads();
-  for (std::uint32_t stride = head_dimension / 2U; stride != 0; stride >>= 1U) {
-    if (lane < stride) {
-      query_squares[lane] += query_squares[lane + stride];
-      key_squares[lane] += key_squares[lane + stride];
-    }
-    __syncthreads();
-  }
-  const float query_inverse =
-      rsqrtf(query_squares[0] / static_cast<float>(head_dimension) + epsilon);
-  const float key_inverse =
-      rsqrtf(key_squares[0] / static_cast<float>(head_dimension) + epsilon);
-  float transformed_query = query_value * query_inverse;
-  float transformed_key = key_value * key_inverse;
-  if (lane < rope_half) {
-    const std::uint32_t pair = lane + rope_half;
-    const float pair_query =
-        (qkv[base + pair] + bias[bias_base + pair]) * query_inverse;
-    const float pair_key = (qkv[base + head_dimension + pair] +
-                            bias[bias_base + head_dimension + pair]) *
-                           key_inverse;
-    const float c = cosine[static_cast<std::size_t>(row) * rope_half + lane];
-    const float s = sine[static_cast<std::size_t>(row) * rope_half + lane];
-    transformed_query = transformed_query * c - pair_query * s;
-    transformed_key = transformed_key * c - pair_key * s;
-  } else if (lane < rope_half * 2U) {
-    const std::uint32_t pair = lane - rope_half;
-    const float pair_query =
-        (qkv[base + pair] + bias[bias_base + pair]) * query_inverse;
-    const float pair_key = (qkv[base + head_dimension + pair] +
-                            bias[bias_base + head_dimension + pair]) *
-                           key_inverse;
-    const float c = cosine[static_cast<std::size_t>(row) * rope_half + pair];
-    const float s = sine[static_cast<std::size_t>(row) * rope_half + pair];
-    transformed_query = transformed_query * c + pair_query * s;
-    transformed_key = transformed_key * c + pair_key * s;
-  }
-  const std::size_t output =
-      (static_cast<std::size_t>(row) * heads + head) * head_dimension + lane;
-  query[output] = transformed_query;
-  key[output] = transformed_key;
-  value[output] = qkv[base + head_dimension * 2U + lane] +
-                  bias[bias_base + head_dimension * 2U + lane];
-}
-
-inline void LaunchVideoQkvRope(const float* qkv, const float* bias,
-                               const float* cosine, const float* sine,
-                               float* query, float* key, float* value,
-                               std::uint32_t rows, std::uint32_t heads,
-                               std::uint32_t head_dimension,
-                               std::uint32_t rope_half, float epsilon,
-                               hipStream_t stream) {
-  hipLaunchKernelGGL(VideoQkvRopeKernel, dim3(heads, rows),
-                     dim3(head_dimension), 0, stream, qkv, bias, cosine, sine,
-                     query, key, value, rows, heads, head_dimension, rope_half,
-                     epsilon);
-}
-
-__device__ __forceinline__ float SoftmaxWaveMaximum(float value) {
-#pragma unroll
-  for (std::uint32_t offset = 16; offset != 0; offset >>= 1U) {
-    value = fmaxf(value, __shfl_down(value, offset));
-  }
-  return __shfl(value, 0);
-}
-
-__device__ __forceinline__ float SoftmaxWaveSum(float value) {
-#pragma unroll
-  for (std::uint32_t offset = 16; offset != 0; offset >>= 1U) {
-    value += __shfl_down(value, offset);
-  }
-  return __shfl(value, 0);
-}
-
-// rocBLAS materializes one score matrix per head as
-// [head][query_row][key_row]. Eight independent gfx1151 wavefronts normalize
-// eight rows per workgroup and retain the probabilities in FP32 for the PV
-// GEMM. Each row keeps the same wave-local reduction order.
-static __global__ void SoftmaxScoresInPlaceKernel(float* scores,
-                                                  std::uint32_t rows,
-                                                  std::uint32_t heads) {
-  constexpr std::uint32_t kRowsPerBlock = 8;
-  const std::uint32_t lane = threadIdx.x & 31U;
-  const std::uint32_t wave = threadIdx.x >> 5U;
-  const std::uint32_t query_row = blockIdx.x * kRowsPerBlock + wave;
-  const std::uint32_t head = blockIdx.y;
-  if (query_row >= rows || head >= heads) {
-    return;
-  }
-  const std::size_t base =
-      (static_cast<std::size_t>(head) * rows + query_row) * rows;
-  float local_maximum = -INFINITY;
-  for (std::uint32_t key_row = lane; key_row < rows; key_row += 32U) {
-    local_maximum = fmaxf(local_maximum, scores[base + key_row]);
-  }
-  const float maximum = SoftmaxWaveMaximum(local_maximum);
-  float local_sum = 0.0F;
-  for (std::uint32_t key_row = lane; key_row < rows; key_row += 32U) {
-    const float probability = expf(scores[base + key_row] - maximum);
-    scores[base + key_row] = probability;
-    local_sum += probability;
-  }
-  const float inverse_sum = 1.0F / SoftmaxWaveSum(local_sum);
-  for (std::uint32_t key_row = lane; key_row < rows; key_row += 32U) {
-    scores[base + key_row] *= inverse_sum;
-  }
-}
-
-inline void LaunchSoftmaxScoresInPlace(float* scores, std::uint32_t rows,
-                                       std::uint32_t heads,
-                                       hipStream_t stream) {
-  constexpr std::uint32_t kRowsPerBlock = 8;
-  hipLaunchKernelGGL(SoftmaxScoresInPlaceKernel,
-                     dim3((rows + kRowsPerBlock - 1U) / kRowsPerBlock, heads),
-                     dim3(256), 0, stream, scores, rows, heads);
-}
-
-static __global__ void SwiGluKernel(const float* fused, const float* bias,
-                                    float* output, std::uint32_t rows,
-                                    std::uint32_t width) {
-  const std::uint32_t column = blockIdx.x * blockDim.x + threadIdx.x;
-  const std::uint32_t row = blockIdx.y;
-  if (row < rows && column < width) {
-    const std::size_t base = static_cast<std::size_t>(row) * width * 2U;
-    const float gate = fused[base + column] + bias[column];
-    const float up = fused[base + width + column] + bias[width + column];
-    output[static_cast<std::size_t>(row) * width + column] =
-        (gate / (1.0F + expf(-gate))) * up;
-  }
-}
-
-static __global__ void SwiGluFloat4Kernel(const float4* fused,
-                                          const float4* bias, float4* output,
-                                          std::uint32_t rows,
-                                          std::uint32_t vectors) {
-  const std::uint32_t column = blockIdx.x * blockDim.x + threadIdx.x;
-  const std::uint32_t row = blockIdx.y;
-  if (row >= rows || column >= vectors) {
-    return;
-  }
-  const std::size_t input_base = static_cast<std::size_t>(row) * vectors * 2U;
-  const float4 gate_value = fused[input_base + column];
-  const float4 up_value = fused[input_base + vectors + column];
-  const float4 gate_bias = bias[column];
-  const float4 up_bias = bias[vectors + column];
-  const float gate_x = gate_value.x + gate_bias.x;
-  const float gate_y = gate_value.y + gate_bias.y;
-  const float gate_z = gate_value.z + gate_bias.z;
-  const float gate_w = gate_value.w + gate_bias.w;
-  const float up_x = up_value.x + up_bias.x;
-  const float up_y = up_value.y + up_bias.y;
-  const float up_z = up_value.z + up_bias.z;
-  const float up_w = up_value.w + up_bias.w;
-  output[static_cast<std::size_t>(row) * vectors + column] = {
-      (gate_x / (1.0F + expf(-gate_x))) * up_x,
-      (gate_y / (1.0F + expf(-gate_y))) * up_y,
-      (gate_z / (1.0F + expf(-gate_z))) * up_z,
-      (gate_w / (1.0F + expf(-gate_w))) * up_w};
-}
-
-inline void LaunchSwiGlu(const float* fused, const float* bias, float* output,
-                         std::uint32_t rows, std::uint32_t width,
-                         hipStream_t stream) {
-  constexpr std::uint32_t kThreads = 256;
-  if (width % 4U == 0U) {
-    const std::uint32_t vectors = width / 4U;
-    hipLaunchKernelGGL(
-        SwiGluFloat4Kernel, dim3((vectors + kThreads - 1U) / kThreads, rows),
-        dim3(kThreads), 0, stream, reinterpret_cast<const float4*>(fused),
-        reinterpret_cast<const float4*>(bias),
-        reinterpret_cast<float4*>(output), rows, vectors);
-    return;
-  }
-  hipLaunchKernelGGL(
-      SwiGluKernel, dim3((width + kThreads - 1U) / kThreads, rows),
-      dim3(kThreads), 0, stream, fused, bias, output, rows, width);
-}
-
-static __global__ void ScaleAddKernel(float* residual, const float* branch,
-                                      const float* bias, const float* scale,
-                                      std::uint32_t rows, std::uint32_t width) {
-  const std::uint32_t column = blockIdx.x * blockDim.x + threadIdx.x;
-  const std::uint32_t row = blockIdx.y;
-  if (row < rows && column < width) {
-    const std::size_t index = static_cast<std::size_t>(row) * width + column;
-    const float biased = branch[index] + bias[column];
-    residual[index] = fmaf(biased, scale[column], residual[index]);
-  }
-}
-
-static __global__ void ScaleAddFloat4Kernel(
-    float4* residual, const float4* branch, const float4* bias,
-    const float4* scale, std::uint32_t rows, std::uint32_t vectors) {
-  const std::uint32_t column = blockIdx.x * blockDim.x + threadIdx.x;
-  const std::uint32_t row = blockIdx.y;
-  if (row >= rows || column >= vectors) {
-    return;
-  }
-  const std::size_t index = static_cast<std::size_t>(row) * vectors + column;
-  const float4 current = residual[index];
-  const float4 value = branch[index];
-  const float4 offset = bias[column];
-  const float4 multiplier = scale[column];
-  residual[index] = {
-      fmaf(value.x + offset.x, multiplier.x, current.x),
-      fmaf(value.y + offset.y, multiplier.y, current.y),
-      fmaf(value.z + offset.z, multiplier.z, current.z),
-      fmaf(value.w + offset.w, multiplier.w, current.w),
-  };
-}
-
-inline void LaunchScaleAdd(float* residual, const float* branch,
-                           const float* bias, const float* scale,
-                           std::uint32_t rows, std::uint32_t width,
-                           hipStream_t stream) {
-  constexpr std::uint32_t kThreads = 256;
-  if (width % 4U == 0U) {
-    const std::uint32_t vectors = width / 4U;
-    hipLaunchKernelGGL(
-        ScaleAddFloat4Kernel, dim3((vectors + kThreads - 1U) / kThreads, rows),
-        dim3(kThreads), 0, stream, reinterpret_cast<float4*>(residual),
-        reinterpret_cast<const float4*>(branch),
-        reinterpret_cast<const float4*>(bias),
-        reinterpret_cast<const float4*>(scale), rows, vectors);
-    return;
-  }
-  hipLaunchKernelGGL(
-      ScaleAddKernel, dim3((width + kThreads - 1U) / kThreads, rows),
-      dim3(kThreads), 0, stream, residual, branch, bias, scale, rows, width);
 }
 
 static __global__ void UnpackRgbKernel(const float* projected,

@@ -5,24 +5,44 @@
 | ROCm 10.1 BLAS plan fallback and explicit RoPE FMA operands | Retained; the fallback must pass the existing byte-repeat check. Preserves 7.2.3 block outputs and restores exact cross-compiler full-resolution block output. [Bounded migration checks and limits](ROCM.md). |
 | Device-resident block chaining | Retained; independent complete-forward oracle. |
 | Fused QKV RMSNorm/RoPE | Retained; original FP32 reduction/FMA order, byte-exact full-resolution block, unchanged teacher gates. AdaLN keeps its split normalization. |
-| Streamed prompt/AdaLN weights | Retained; phase releases, bounded prefetch and zero-swap checks. |
+| Streamed prompt/AdaLN weights | Retained; bounded staging and zero-swap checks. Every weight, including those of the vision tower and the VAEs, now goes through the shared parallel uploader, which keeps reading while earlier tensors are packed or used. |
+| Keep weights and conditioning between jobs | Retained; the server keeps the transformer, the AdaLN projections of one schedule, the video decoder and the last prompt's conditioning. Each part is used only with the inputs it was computed from, so a job is byte-identical to the first one of a fresh server. Weights leave, the decoder first, when a phase would not fit with 4 GiB to spare, and everything leaves after a failure. |
+| Load the video decoder while denoising | Retained; only if it fits next to the transformer, otherwise it loads afterwards. |
+| Load keyframe encoder weights once | Retained; the vision tower and the VisualVAE encoder read their weights again for every keyframe before. |
 | F32 convolution GEMMs | Retained; VisualVAE/AudioVAE teacher metrics. |
-| Native long BF16 attention | Retained; 128-query/32-key WMMA tiles, register-held probabilities, bounded vector loads and branchless BF16 rounding. Independent FP64 and real-weight teacher checks; removes Triton/AOTriton production dependencies. |
-| Native short BF16 attention | Retained; preserves CK's 128-key softmax arithmetic and explicit FMA order with no CK dependency. Byte-exact component controls and unchanged complete-forward teacher errors; 1.6–5.1× faster short-attention controls. |
-| Pack long-attention values once; share K/V LDS | Retained; eight waves share K/V, vector loads replace repeated scalar gathers, same 32-key softmax, byte-exact output. Uses dead QKV scratch. |
-| Native full-resolution attention-output and FFN-down projections | Retained; 256×128 WMMA tiles with operand prefetch, separate interior/tail tiles and paired-lane vector stores. Same FP32 accumulation/BF16 outputs; packed weights replace originals. |
+| Native BF16 attention | Retained; 32-key WMMA tiles at every row count, register-held probabilities and branchless BF16 rounding. Independent FP64 and real-weight teacher checks; removes Triton/AOTriton and CK dependencies. |
+| Separate 128-key kernel below 4,097 rows | Replaced by the 32-key kernel; it reproduced the CK softmax. |
+| Stream attention operands through registers | Retained; replaces the K/V tiles shared in LDS. The projections write queries, keys and values as WMMA fragments, and each of eight waves loads them eight products ahead without barriers. |
+| Pack long-attention values once; share K/V LDS | Replaced by the row above. |
+| Softmax base that moves only near overflow | Retained; a tile no longer searches its maximum. The base changes when the weights would add up to 2^64, and the same BF16 weights that multiply the values are summed by dot products. −20% at 1,872 rows, −7% at 9,892 and 37,716. Attention error against FP64 grows by at most 1.7% of itself: [comparison](QUALITY.md#native-projections-and-attention). |
+| Attention scores that need no arithmetic | Retained; the projection multiplies keys by log2(e)/√128 before their only rounding, the scores accumulate on top of the softmax base, and values are stored so that a wave exchanges its weights without selects. The waves of a group start each tile together. −3% at 528 and 1,872 rows, −4% at 9,892, −5% at 37,716. Error against FP64 over 17 dumped layers: 0.00172 before and after. |
+| FP16 softmax weights and values | Rejected; more accurate, but FP16 products draw more power than BF16 ones and lower the clock: 1%. |
+| Attention that skips tiles without weight | Rejected; at most 14% of the tiles at 1,872 rows and 7% at 9,892. |
+| Attention groups of 4 or 10 waves, or loading only the rows a product reads | Rejected; more waves per SIMD thrash the caches, and masked loads gain nothing even without branches: the products already run at the power limit, and loads that always hit the first cache gain 1%. |
+| Softmax weights truncated to BF16, or summed before rounding | Rejected; truncation doubles the attention error and unrounded sums raise it too. |
+| Skip the correction of an unchanged softmax base, exact output | Rejected; 2% instead of 7%. |
+| Native full-resolution attention-output and FFN-down projections | Retained; WMMA tiles with operand prefetch and paired-lane vector stores. Same FP32 accumulation/BF16 outputs; packed weights replace originals. |
 | Fuse FFN gate/up, SwiGLU and packed output | Retained; both projections still round to BF16 before the activation. Exact full-size controls and complete 50-block outputs; eliminates the gate/up tensor and saves 516 MiB. Paired lanes combine output into vector stores. |
 | Fuse QKV projection/norm/RoPE and attention output packing | Retained; avoids full QKV/V intermediates and attention repacking. Same BF16 projection boundary, norm reduction and paired RoPE expressions; block/complete-forward replay is byte-exact. |
 | Fuse attention/MLP AdaLN with input packing | Retained; same normalization/modulation arithmetic, byte-exact controls. Diagnostic readback preserves row-major layout. |
 | Reuse dead activations and remove denoiser copies | Retained; one in-place trunk buffer, final normalization writes widened BF16 directly to F32 projection scratch. Deletes six staging tensors and redundant row maps. |
-| Remove unused BLAS handles | Retained; no attention GEMM handles; sequential short blocks share one projection handle, native blocks need none. Setup-only handle is released, retained workspaces are counted. |
-| Unfused native QKV/up projections and 16-wave attention | Rejected; projection tile-order and smaller-tile trials still lost to rocBLAS; 16 waves lost to eight. |
+| Remove unused BLAS handles | Retained; transformer blocks need none. The text refiner and the scalar reference attention keep theirs. |
+| Native projections at every row count | Retained; replaces rocBLAS below 4,097 rows. Unfused projections, other tile orders and smaller tiles had lost to rocBLAS; fused ones whose waves refill each operand register right after its last use win. The FP32 accumulation order differs from the short rocBLAS kernels, so 1,872-row outputs change in the last bit: [teacher comparison](QUALITY.md#native-projections-and-attention). The projections of longer blocks stay byte-exact. |
+| 16-wave attention | Rejected; lost to eight. |
+| Projection passes of a few thousand rows | Retained; the activations of a pass stay in the 32 MiB system cache while its workgroups walk the weights. Exact output. Passes of 8 to 32 MiB are equally fast. |
+| One dispatch per projection, rows padded to 64 | Retained; replaces separate whole and tail tiles, whose tails left most of the GPU idle. Sequences below 2,560 rows run groups of one wave of rows, longer ones two. Same outputs: −17% per block at 528 rows, −2% at 1,872. |
+| Projection waves in step | Retained; a barrier every eight blocks keeps the waves that share operands together, so each fragment is read from memory once. Exact output: down −10/−14%, output −4/−5%, up −6/−4%, QKV −2% at 9,892/37,716 rows. Intervals of 1 to 16 blocks are within 3%. The VisualVAE projections keep their waves free: a barrier costs them 10 to 30% per block. |
+| Projection operands stored contiguously per group, or another order of the waves in a group | Rejected; no change, so neither the TLB nor the wave placement is the limit. |
+| Tail waves with fewer row tiles, or tiles shared evenly between waves | Rejected; exact, but not faster than multiplying up to 63 rows of padding. |
+| Projection weights loaded two blocks ahead | Rejected; −5% for the down projection at 37,716 rows only, 0.4% of a block, and QKV spills. |
 | Per-tile V transpose / normalized-pair shuffles / extra softmax shortcuts | Rejected: transpose and shortcuts did not improve speed; pair shuffles changed BF16 rounding. |
 | Wider attention tiles / 6 or 12 waves / query LDS / K/V prefetch | Rejected; register and scheduling controls did not beat eight waves. Twelve waves spilled; wider softmax tiles also change rounding. Direct buffer-to-LDS did not lower on the pinned gfx1151 compiler. |
 | Fused down projection plus gated residual / alternate up wave layout | Rejected; exact outputs but slower than separate residual and retained up projection. |
 | Alternate fused FFN tile groups and paired weight layout | Rejected; no additional useful gain over the retained tile/vector stores. |
-| Extra BF16 probability refinement on short attention | Rejected; improved one-block teacher error but worsened complete-forward error. The retained native path preserves the qualified short-attention arithmetic. |
+| Extra BF16 probability refinement on short attention | Rejected; improved one-block teacher error but worsened complete-forward error. |
 | VisualVAE wave-local LayerNorm / selected-frame pruning | Retained; same decoder context and selected-frame teacher. |
+| Native FP32 VisualVAE projections and attention | Retained; rows packed by 16 and weights by 128 columns, so that one operand of every multiply-add sits in scalar registers. Normalized queries and keys bound the scores, so the softmax needs no running maximum. Replaces rocBLAS and its transposes; decoded frames differ by at most one level of 255, PSNR at least 90.6 dB. |
+| Sleep instead of spin while the GPU works | Rejected; block time changed by less than 0.5%, also with all CPU cores loaded. |
 | Direct mapped reused DiT weights | Rejected: slower resident execution. |
 | Alternate softmax reductions | Rejected: quality failures. |
 | Fast/aggressive thinning and velocity reuse | Explicit approximate presets; complete delivery-quality comparison remains TODO. |

@@ -2,30 +2,38 @@
 //! request C++ builds (`ChatRequest`), with the checks, check order, error
 //! messages and image reads of the C++ decoders it replaces
 //! (src/serving/api/openai_chat.cpp and api_routes.cpp at Gufo 0.35). The
-//! helpers the completions endpoints share stay C++ and run through the host
-//! (`GufoChatHost`); see include/gufo/chat_request.h.
+//! grammar compiler, the runtime's check of the sampling options and the
+//! compatibility check of Responses and Messages stay C++ and run through the
+//! host (`GufoChatHost`); see include/gufo/chat_request.h.
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 mod anthropic;
 mod chat;
+pub mod completion;
 mod content;
 mod draft;
 mod error;
 mod fields;
 mod host;
+pub mod lora;
 mod message;
+mod options;
 mod reasoning;
 mod responses;
+mod sampling;
+mod stops;
 mod tool_choice;
 mod tools;
 
 use draft::{Draft, Reasoning, ToolChoice, Tools};
-use error::Failure;
+pub use error::{Failure, Outcome, Rejection};
 pub use gufo_ffi::Text as GufoChatBytes;
 use gufo_ffi::guard_or;
 use host::{Callbacks, Host};
 pub use host::{GufoChatEvent, GufoChatHost, GufoChatMessage, GufoChatRejection, HostField};
+pub use options::*;
+pub use sampling::GufoChatSampling;
 use std::ffi::c_void;
 
 #[repr(C)]

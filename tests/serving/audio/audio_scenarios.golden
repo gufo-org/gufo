@@ -1,0 +1,1596 @@
+=== transcription service ===
+defaults:
+  ready=1 error='' id='qwen3-asr-1.7b' backend=native-hip tokens=256/512 seconds=1800 rate=16000 live=0 voice=0 aliases= serves=011000000
+# HELP gufo_asr_requests_total Transcription requests by outcome
+# TYPE gufo_asr_requests_total counter
+gufo_asr_requests_total{status="ok"} 0
+gufo_asr_requests_total{status="error"} 0
+gufo_asr_requests_total{status="cancelled"} 0
+gufo_asr_requests_total{status="invalid"} 0
+# HELP gufo_asr_audio_seconds_total Seconds of audio transcribed, by request kind
+# TYPE gufo_asr_audio_seconds_total counter
+gufo_asr_audio_seconds_total{kind="batch"} 0
+gufo_asr_audio_seconds_total{kind="live"} 0
+# HELP gufo_asr_request_seconds Wall seconds from admission to the end of a transcription request, including time queued behind other requests
+# TYPE gufo_asr_request_seconds histogram
+gufo_asr_request_seconds_bucket{le="0.05"} <time>
+gufo_asr_request_seconds_bucket{le="0.1"} <time>
+gufo_asr_request_seconds_bucket{le="0.25"} <time>
+gufo_asr_request_seconds_bucket{le="0.5"} <time>
+gufo_asr_request_seconds_bucket{le="1"} <time>
+gufo_asr_request_seconds_bucket{le="2.5"} <time>
+gufo_asr_request_seconds_bucket{le="5"} <time>
+gufo_asr_request_seconds_bucket{le="10"} <time>
+gufo_asr_request_seconds_bucket{le="20"} <time>
+gufo_asr_request_seconds_bucket{le="30"} <time>
+gufo_asr_request_seconds_bucket{le="60"} <time>
+gufo_asr_request_seconds_bucket{le="120"} <time>
+gufo_asr_request_seconds_bucket{le="+Inf"} <time>
+gufo_asr_request_seconds_sum <time>
+gufo_asr_request_seconds_count 0
+# HELP gufo_asr_queue_seconds Seconds a transcription request spent blocked behind other requests inside the runner, summed over every wait including those between its chunks; observed only when the runner reports it
+# TYPE gufo_asr_queue_seconds histogram
+gufo_asr_queue_seconds_bucket{le="0.001"} 0
+gufo_asr_queue_seconds_bucket{le="0.01"} 0
+gufo_asr_queue_seconds_bucket{le="0.05"} 0
+gufo_asr_queue_seconds_bucket{le="0.1"} 0
+gufo_asr_queue_seconds_bucket{le="0.25"} 0
+gufo_asr_queue_seconds_bucket{le="0.5"} 0
+gufo_asr_queue_seconds_bucket{le="1"} 0
+gufo_asr_queue_seconds_bucket{le="2.5"} 0
+gufo_asr_queue_seconds_bucket{le="5"} 0
+gufo_asr_queue_seconds_bucket{le="10"} 0
+gufo_asr_queue_seconds_bucket{le="30"} 0
+gufo_asr_queue_seconds_bucket{le="60"} 0
+gufo_asr_queue_seconds_bucket{le="120"} 0
+gufo_asr_queue_seconds_bucket{le="300"} 0
+gufo_asr_queue_seconds_bucket{le="600"} 0
+gufo_asr_queue_seconds_bucket{le="1200"} 0
+gufo_asr_queue_seconds_bucket{le="+Inf"} 0
+gufo_asr_queue_seconds_sum 0
+gufo_asr_queue_seconds_count 0
+# HELP gufo_asr_real_time_factor Processing seconds per second of audio in successful requests, from the runner's own timing less its queue wait, or wall time when it reports none
+# TYPE gufo_asr_real_time_factor histogram
+gufo_asr_real_time_factor_bucket{le="0.01"} 0
+gufo_asr_real_time_factor_bucket{le="0.02"} 0
+gufo_asr_real_time_factor_bucket{le="0.05"} 0
+gufo_asr_real_time_factor_bucket{le="0.1"} 0
+gufo_asr_real_time_factor_bucket{le="0.2"} 0
+gufo_asr_real_time_factor_bucket{le="0.5"} 0
+gufo_asr_real_time_factor_bucket{le="1"} 0
+gufo_asr_real_time_factor_bucket{le="2"} 0
+gufo_asr_real_time_factor_bucket{le="+Inf"} 0
+gufo_asr_real_time_factor_sum 0
+gufo_asr_real_time_factor_count 0
+# HELP gufo_asr_requests_in_flight Transcription requests admitted and not finished
+# TYPE gufo_asr_requests_in_flight gauge
+gufo_asr_requests_in_flight 0
+# HELP gufo_asr_live_sessions Open live transcription sessions
+# TYPE gufo_asr_live_sessions gauge
+gufo_asr_live_sessions 0
+# HELP gufo_asr_voice_sessions Open voice conversation sessions
+# TYPE gufo_asr_voice_sessions gauge
+gufo_asr_voice_sessions 0
+# HELP gufo_asr_sessions_total Realtime sessions opened, by kind
+# TYPE gufo_asr_sessions_total counter
+gufo_asr_sessions_total{kind="live"} 0
+gufo_asr_sessions_total{kind="voice"} 0
+  a call: ok error='stale' text='pcm=0 wav=0 context= language=none tokens=256' invalid=00 polls=2
+  audio: ok error='stale' text='pcm=160 wav=0 context=names language=en tokens=9' invalid=00 polls=2
+  no result: ok error='stale' text='stale' invalid=00 polls=2
+  no error text: ok error='stale' text='pcm=0 wav=0 context= language=none tokens=256' invalid=00 polls=2
+  # gufo_asr_requests_total{status="ok"} 4
+  # gufo_asr_audio_seconds_total{kind="batch"} 6
+  # gufo_asr_request_seconds_count 4
+  # gufo_asr_queue_seconds_bucket{le="0.1"} 3
+  # gufo_asr_queue_seconds_bucket{le="0.25"} 3
+  # gufo_asr_queue_seconds_bucket{le="0.5"} 3
+  # gufo_asr_queue_seconds_bucket{le="1"} 3
+  # gufo_asr_queue_seconds_bucket{le="2.5"} 3
+  # gufo_asr_queue_seconds_bucket{le="5"} 3
+  # gufo_asr_queue_seconds_bucket{le="10"} 3
+  # gufo_asr_queue_seconds_bucket{le="30"} 3
+  # gufo_asr_queue_seconds_bucket{le="60"} 3
+  # gufo_asr_queue_seconds_bucket{le="120"} 3
+  # gufo_asr_queue_seconds_bucket{le="300"} 3
+  # gufo_asr_queue_seconds_bucket{le="600"} 3
+  # gufo_asr_queue_seconds_bucket{le="1200"} 3
+  # gufo_asr_queue_seconds_bucket{le="+Inf"} 3
+  # gufo_asr_queue_seconds_sum 0.30000000000000004
+  # gufo_asr_queue_seconds_count 3
+  # gufo_asr_real_time_factor_bucket{le="0.2"} 3
+  # gufo_asr_real_time_factor_bucket{le="0.5"} 3
+  # gufo_asr_real_time_factor_bucket{le="1"} 3
+  # gufo_asr_real_time_factor_bucket{le="2"} 3
+  # gufo_asr_real_time_factor_bucket{le="+Inf"} 3
+  # gufo_asr_real_time_factor_sum 0.6000000000000001
+  # gufo_asr_real_time_factor_count 3
+  cancelled before it runs: failed error='audio request cancelled while queued' text='' invalid=00 polls=2
+  cancelled before it runs, no outputs: failed error='stale' text='stale' invalid=00 polls=2
+  cancelled while it runs: failed error='runner cancelled' text='stale' invalid=00 polls=3
+  a failure: failed error='runner failed' text='stale' invalid=00 polls=2
+  a failure, no result: failed error='runner failed' text='stale' invalid=00 polls=2
+  a failure that ends cancelled: failed error='runner failed' text='stale' invalid=00 polls=2
+  bad audio: failed error='bad audio' text='stale' invalid=10 polls=2
+  bad audio that ends cancelled: failed error='bad audio' text='stale' invalid=10 polls=2
+  a bad request: failed error='bad request' text='stale' invalid=01 polls=2
+  a failure without a text: failed error='' text='stale' invalid=00 polls=2
+  a runner that throws: threw runner threw error='stale' text='stale' invalid=00 polls=1
+  after the failures: ok error='stale' text='pcm=0 wav=0 context= language=none tokens=256' invalid=00 polls=2
+  a check that throws: check threw
+  after the check threw: ok error='stale' text='pcm=0 wav=0 context= language=none tokens=256' invalid=00 polls=2
+  # gufo_asr_requests_total{status="ok"} 6
+  # gufo_asr_requests_total{status="error"} 5
+  # gufo_asr_requests_total{status="cancelled"} 5
+  # gufo_asr_requests_total{status="invalid"} 2
+  # gufo_asr_audio_seconds_total{kind="batch"} 10
+  # gufo_asr_request_seconds_count 18
+  # gufo_asr_queue_seconds_bucket{le="0.05"} 6
+  # gufo_asr_queue_seconds_bucket{le="0.1"} 11
+  # gufo_asr_queue_seconds_bucket{le="0.25"} 11
+  # gufo_asr_queue_seconds_bucket{le="0.5"} 11
+  # gufo_asr_queue_seconds_bucket{le="1"} 11
+  # gufo_asr_queue_seconds_bucket{le="2.5"} 11
+  # gufo_asr_queue_seconds_bucket{le="5"} 11
+  # gufo_asr_queue_seconds_bucket{le="10"} 11
+  # gufo_asr_queue_seconds_bucket{le="30"} 11
+  # gufo_asr_queue_seconds_bucket{le="60"} 11
+  # gufo_asr_queue_seconds_bucket{le="120"} 11
+  # gufo_asr_queue_seconds_bucket{le="300"} 11
+  # gufo_asr_queue_seconds_bucket{le="600"} 11
+  # gufo_asr_queue_seconds_bucket{le="1200"} 11
+  # gufo_asr_queue_seconds_bucket{le="+Inf"} 11
+  # gufo_asr_queue_seconds_sum 0.6200000000000001
+  # gufo_asr_queue_seconds_count 11
+  # gufo_asr_real_time_factor_bucket{le="0.2"} 5
+  # gufo_asr_real_time_factor_bucket{le="0.5"} 5
+  # gufo_asr_real_time_factor_bucket{le="1"} 5
+  # gufo_asr_real_time_factor_bucket{le="2"} 5
+  # gufo_asr_real_time_factor_bucket{le="+Inf"} 5
+  # gufo_asr_real_time_factor_sum 1
+  # gufo_asr_real_time_factor_count 5
+timings 500 -1 16000 16000:
+  a call: ok error='stale' text='stale' invalid=00 polls=1
+  # gufo_asr_requests_total{status="ok"} 1
+  # gufo_asr_audio_seconds_total{kind="batch"} 1
+  # gufo_asr_request_seconds_count 1
+  # gufo_asr_real_time_factor_bucket{le="0.5"} 1
+  # gufo_asr_real_time_factor_bucket{le="1"} 1
+  # gufo_asr_real_time_factor_bucket{le="2"} 1
+  # gufo_asr_real_time_factor_bucket{le="+Inf"} 1
+  # gufo_asr_real_time_factor_sum 0.5
+  # gufo_asr_real_time_factor_count 1
+timings 100 400 16000 16000:
+  a call: ok error='stale' text='stale' invalid=00 polls=1
+  # gufo_asr_requests_total{status="ok"} 1
+  # gufo_asr_audio_seconds_total{kind="batch"} 1
+  # gufo_asr_request_seconds_count 1
+  # gufo_asr_queue_seconds_bucket{le="0.5"} 1
+  # gufo_asr_queue_seconds_bucket{le="1"} 1
+  # gufo_asr_queue_seconds_bucket{le="2.5"} 1
+  # gufo_asr_queue_seconds_bucket{le="5"} 1
+  # gufo_asr_queue_seconds_bucket{le="10"} 1
+  # gufo_asr_queue_seconds_bucket{le="30"} 1
+  # gufo_asr_queue_seconds_bucket{le="60"} 1
+  # gufo_asr_queue_seconds_bucket{le="120"} 1
+  # gufo_asr_queue_seconds_bucket{le="300"} 1
+  # gufo_asr_queue_seconds_bucket{le="600"} 1
+  # gufo_asr_queue_seconds_bucket{le="1200"} 1
+  # gufo_asr_queue_seconds_bucket{le="+Inf"} 1
+  # gufo_asr_queue_seconds_sum 0.4
+  # gufo_asr_queue_seconds_count 1
+  # gufo_asr_real_time_factor_bucket{le="0.01"} 1
+  # gufo_asr_real_time_factor_bucket{le="0.02"} 1
+  # gufo_asr_real_time_factor_bucket{le="0.05"} 1
+  # gufo_asr_real_time_factor_bucket{le="0.1"} 1
+  # gufo_asr_real_time_factor_bucket{le="0.2"} 1
+  # gufo_asr_real_time_factor_bucket{le="0.5"} 1
+  # gufo_asr_real_time_factor_bucket{le="1"} 1
+  # gufo_asr_real_time_factor_bucket{le="2"} 1
+  # gufo_asr_real_time_factor_bucket{le="+Inf"} 1
+  # gufo_asr_real_time_factor_count 1
+timings 500 0 0 16000:
+  a call: ok error='stale' text='stale' invalid=00 polls=1
+  # gufo_asr_requests_total{status="ok"} 1
+  # gufo_asr_request_seconds_count 1
+  # gufo_asr_queue_seconds_bucket{le="0.001"} 1
+  # gufo_asr_queue_seconds_bucket{le="0.01"} 1
+  # gufo_asr_queue_seconds_bucket{le="0.05"} 1
+  # gufo_asr_queue_seconds_bucket{le="0.1"} 1
+  # gufo_asr_queue_seconds_bucket{le="0.25"} 1
+  # gufo_asr_queue_seconds_bucket{le="0.5"} 1
+  # gufo_asr_queue_seconds_bucket{le="1"} 1
+  # gufo_asr_queue_seconds_bucket{le="2.5"} 1
+  # gufo_asr_queue_seconds_bucket{le="5"} 1
+  # gufo_asr_queue_seconds_bucket{le="10"} 1
+  # gufo_asr_queue_seconds_bucket{le="30"} 1
+  # gufo_asr_queue_seconds_bucket{le="60"} 1
+  # gufo_asr_queue_seconds_bucket{le="120"} 1
+  # gufo_asr_queue_seconds_bucket{le="300"} 1
+  # gufo_asr_queue_seconds_bucket{le="600"} 1
+  # gufo_asr_queue_seconds_bucket{le="1200"} 1
+  # gufo_asr_queue_seconds_bucket{le="+Inf"} 1
+  # gufo_asr_queue_seconds_count 1
+timings 500 700000 8000 0:
+  a call: ok error='stale' text='stale' invalid=00 polls=1
+  # gufo_asr_requests_total{status="ok"} 1
+  # gufo_asr_request_seconds_count 1
+  # gufo_asr_queue_seconds_bucket{le="1200"} 1
+  # gufo_asr_queue_seconds_bucket{le="+Inf"} 1
+  # gufo_asr_queue_seconds_sum 700
+  # gufo_asr_queue_seconds_count 1
+timings 500 0 48000 12000:
+  a call: ok error='stale' text='stale' invalid=00 polls=1
+  # gufo_asr_requests_total{status="ok"} 1
+  # gufo_asr_audio_seconds_total{kind="batch"} 0.25
+  # gufo_asr_request_seconds_count 1
+  # gufo_asr_queue_seconds_bucket{le="0.001"} 1
+  # gufo_asr_queue_seconds_bucket{le="0.01"} 1
+  # gufo_asr_queue_seconds_bucket{le="0.05"} 1
+  # gufo_asr_queue_seconds_bucket{le="0.1"} 1
+  # gufo_asr_queue_seconds_bucket{le="0.25"} 1
+  # gufo_asr_queue_seconds_bucket{le="0.5"} 1
+  # gufo_asr_queue_seconds_bucket{le="1"} 1
+  # gufo_asr_queue_seconds_bucket{le="2.5"} 1
+  # gufo_asr_queue_seconds_bucket{le="5"} 1
+  # gufo_asr_queue_seconds_bucket{le="10"} 1
+  # gufo_asr_queue_seconds_bucket{le="30"} 1
+  # gufo_asr_queue_seconds_bucket{le="60"} 1
+  # gufo_asr_queue_seconds_bucket{le="120"} 1
+  # gufo_asr_queue_seconds_bucket{le="300"} 1
+  # gufo_asr_queue_seconds_bucket{le="600"} 1
+  # gufo_asr_queue_seconds_bucket{le="1200"} 1
+  # gufo_asr_queue_seconds_bucket{le="+Inf"} 1
+  # gufo_asr_queue_seconds_count 1
+  # gufo_asr_real_time_factor_bucket{le="2"} 1
+  # gufo_asr_real_time_factor_bucket{le="+Inf"} 1
+  # gufo_asr_real_time_factor_sum 2
+  # gufo_asr_real_time_factor_count 1
+names:
+  ready=1 error='' id='first' backend=native-hip tokens=256/512 seconds=1800 rate=16000 live=0 voice=0 aliases=[second][third] serves=011011000
+no provider:
+  ready=0 error='no ASR provider recognized the model for first' id='first' backend=native-hip tokens=256/512 seconds=1800 rate=16000 live=0 voice=0 aliases=[second][third] serves=011011000
+  a call: failed error='no ASR provider recognized the model for first' text='stale' invalid=00 polls=1
+  a cancelled call: failed error='no ASR provider recognized the model for first' text='stale' invalid=00 polls=1
+  a call without outputs: failed error='stale' text='stale' invalid=00 polls=1
+  # gufo_asr_requests_total{status="error"} 2
+  # gufo_asr_requests_total{status="cancelled"} 1
+  # gufo_asr_request_seconds_count 3
+no provider and no runner:
+  ready=0 error='ASR provider not available for model: models/none' id='first' backend=native-hip tokens=256/512 seconds=1800 rate=16000 live=0 voice=0 aliases=[second][third] serves=011011000
+=== transcription queue ===
+  one too many: failed 'audio request queue is full' text=''
+  r3 leaves: failed 'audio request cancelled while queued' text=''
+  again one too many: failed 'audio request queue is full' text=''
+  0: ok '' text='r0'
+  1: ok '' text='r1'
+  2: ok '' text='r2'
+  4: ok '' text='r4'
+  5: threw r5 threw
+  6: ok '' text='r6'
+  7: ok '' text='r7'
+  8: ok '' text='r8'
+  9: ok '' text='r9'
+  10: ok '' text='r10'
+  11: ok '' text='r11'
+  12: ok '' text='r12'
+  13: ok '' text='r13'
+  14: ok '' text='r14'
+  15: ok '' text='r15'
+  16: ok '' text='r16'
+  17: ok '' text='r18'
+  order: r0 r1 r2 r4 r5 r6 r7 r8 r9 r10 r11 r12 r13 r14 r15 r16 r18 most=1
+  # gufo_asr_requests_total{status="ok"} 16
+  # gufo_asr_requests_total{status="error"} 3
+  # gufo_asr_requests_total{status="cancelled"} 1
+  # gufo_asr_request_seconds_count 20
+=== speech service ===
+variant 0:
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-base' backend=native-hip rate=24000 variant=0 text_streaming=0
+    conditioning=00211 default='voice-clone' voices=[voice-clone] aliases= serves=01100000
+  ready=1 error='' id='first' backend=native-hip rate=24000 variant=0 text_streaming=0
+    conditioning=00211 default='voice-clone' voices=[adam][zoe] aliases=[second] serves=01011000
+  ready=1 error='' id='first' backend=native-hip rate=24000 variant=0 text_streaming=0
+    conditioning=00211 default='voice-clone' voices=[adam][narrator][zoe] aliases=[second] serves=01011000
+    preset adam: rate=0 channels=0 samples=0 text='' embedding_only=0 language='italian'
+    preset narrator: rate=0 channels=0 samples=0 text='Hello.' embedding_only=0 language=''
+variant 1:
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-voice-design' backend=native-hip rate=24000 variant=1 text_streaming=0
+    conditioning=10002 default='voice-design' voices=[voice-design] aliases= serves=01000000
+  ready=1 error='' id='first' backend=native-hip rate=24000 variant=1 text_streaming=0
+    conditioning=10002 default='voice-design' voices=[adam][zoe] aliases=[second] serves=01011000
+  ready=0 error='voice presets require a TTS model that supports reference presets' id='first' backend=native-hip rate=24000 variant=1 text_streaming=0
+    voices=[zoe][adam] aliases=[second] serves=01011000
+    preset adam: rate=0 channels=0 samples=0 text='' embedding_only=0 language='italian'
+variant 2:
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-customvoice' backend=native-hip rate=24000 variant=2 text_streaming=0
+    conditioning=11001 default='' voices= aliases= serves=01000000
+  ready=1 error='' id='first' backend=native-hip rate=24000 variant=2 text_streaming=0
+    conditioning=11001 default='' voices=[adam][zoe] aliases=[second] serves=01011000
+  ready=0 error='voice presets require a TTS model that supports reference presets' id='first' backend=native-hip rate=24000 variant=2 text_streaming=0
+    voices=[zoe][adam] aliases=[second] serves=01011000
+    preset adam: rate=0 channels=0 samples=0 text='' embedding_only=0 language='italian'
+variant 3:
+  ready=0 error='TTS provider does not support any synthesis conditioning mode' id='' backend=native-hip rate=24000 variant=3 text_streaming=0
+    voices= aliases= serves=11000000
+  ready=0 error='TTS provider does not support any synthesis conditioning mode' id='first' backend=native-hip rate=24000 variant=3 text_streaming=0
+    voices=[zoe][adam] aliases=[second] serves=01011000
+  ready=0 error='TTS provider does not support any synthesis conditioning mode' id='first' backend=native-hip rate=24000 variant=3 text_streaming=0
+    voices=[zoe][adam] aliases=[second] serves=01011000
+    preset adam: rate=0 channels=0 samples=0 text='' embedding_only=0 language='italian'
+  ready=0 error='TTS provider does not support any synthesis conditioning mode' id='' backend=native-hip rate=24000 variant=2 text_streaming=0
+    voices= aliases= serves=11000000
+  ready=0 error='TTS provider does not support any synthesis conditioning mode' id='' backend=native-hip rate=24000 variant=2 text_streaming=0
+    voices= aliases= serves=11000000
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-customvoice' backend=native-hip rate=24000 variant=2 text_streaming=0
+    conditioning=00010 default='' voices= aliases= serves=01000000
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-customvoice' backend=native-hip rate=24000 variant=2 text_streaming=0
+    conditioning=00012 default='' voices=[voice-design] aliases= serves=01000000
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-customvoice' backend=native-hip rate=24000 variant=2 text_streaming=0
+    conditioning=00100 default='' voices=[voice-clone] aliases= serves=01000000
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-customvoice' backend=native-hip rate=24000 variant=2 text_streaming=0
+    conditioning=00102 default='' voices=[voice-design] aliases= serves=01000000
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-customvoice' backend=native-hip rate=24000 variant=2 text_streaming=0
+    conditioning=00110 default='' voices=[voice-clone] aliases= serves=01000000
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-customvoice' backend=native-hip rate=24000 variant=2 text_streaming=0
+    conditioning=00112 default='' voices=[voice-design] aliases= serves=01000000
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-customvoice' backend=native-hip rate=24000 variant=2 text_streaming=0
+    conditioning=00200 default='' voices=[voice-clone] aliases= serves=01000000
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-customvoice' backend=native-hip rate=24000 variant=2 text_streaming=0
+    conditioning=00202 default='' voices=[voice-design] aliases= serves=01000000
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-customvoice' backend=native-hip rate=24000 variant=2 text_streaming=0
+    conditioning=00210 default='' voices=[voice-clone] aliases= serves=01000000
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-customvoice' backend=native-hip rate=24000 variant=2 text_streaming=0
+    conditioning=00212 default='' voices=[voice-design] aliases= serves=01000000
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-customvoice' backend=native-hip rate=24000 variant=2 text_streaming=0
+    conditioning=10000 default='' voices= aliases= serves=01000000
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-customvoice' backend=native-hip rate=24000 variant=2 text_streaming=0
+    conditioning=10002 default='' voices=[voice-design] aliases= serves=01000000
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-customvoice' backend=native-hip rate=24000 variant=2 text_streaming=0
+    conditioning=10010 default='' voices= aliases= serves=01000000
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-customvoice' backend=native-hip rate=24000 variant=2 text_streaming=0
+    conditioning=10012 default='' voices=[voice-design] aliases= serves=01000000
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-customvoice' backend=native-hip rate=24000 variant=2 text_streaming=0
+    conditioning=10100 default='' voices=[voice-clone] aliases= serves=01000000
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-customvoice' backend=native-hip rate=24000 variant=2 text_streaming=0
+    conditioning=10102 default='' voices=[voice-design] aliases= serves=01000000
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-customvoice' backend=native-hip rate=24000 variant=2 text_streaming=0
+    conditioning=10110 default='' voices=[voice-clone] aliases= serves=01000000
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-customvoice' backend=native-hip rate=24000 variant=2 text_streaming=0
+    conditioning=10112 default='' voices=[voice-design] aliases= serves=01000000
+  ready=0 error='TTS provider cannot require reference audio when unconditioned synthesis is enabled' id='' backend=native-hip rate=24000 variant=2 text_streaming=0
+    voices= aliases= serves=11000000
+  ready=0 error='TTS provider cannot require reference audio when unconditioned synthesis is enabled' id='' backend=native-hip rate=24000 variant=2 text_streaming=0
+    voices= aliases= serves=11000000
+  ready=0 error='TTS provider cannot require reference audio when unconditioned synthesis is enabled' id='' backend=native-hip rate=24000 variant=2 text_streaming=0
+    voices= aliases= serves=11000000
+  ready=0 error='TTS provider cannot require reference audio when unconditioned synthesis is enabled' id='' backend=native-hip rate=24000 variant=2 text_streaming=0
+    voices= aliases= serves=11000000
+rate 0:
+  ready=0 error='invalid TTS output sample rate' id='' backend=native-hip rate=0 variant=2 text_streaming=0
+    voices= aliases= serves=11000000
+  a call: failed error='invalid TTS output sample rate' samples=2 rate=1 polls=0
+rate 1:
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-customvoice' backend=native-hip rate=1 variant=2 text_streaming=0
+    conditioning=11001 default='' voices= aliases= serves=01000000
+  a call: failed error='TTS provider returned an invalid synthesis result' samples=0 rate=0 polls=2
+rate 192000:
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-customvoice' backend=native-hip rate=192000 variant=2 text_streaming=0
+    conditioning=11001 default='' voices= aliases= serves=01000000
+  a call: failed error='TTS provider returned an invalid synthesis result' samples=0 rate=0 polls=2
+rate 192001:
+  ready=0 error='invalid TTS output sample rate' id='' backend=native-hip rate=192001 variant=2 text_streaming=0
+    voices= aliases= serves=11000000
+  a call: failed error='invalid TTS output sample rate' samples=2 rate=1 polls=0
+concurrent=0 streaming=0 supports=0
+concurrent=0 streaming=1 supports=0
+concurrent=1 streaming=0 supports=0
+concurrent=1 streaming=1 supports=1
+calls, concurrent=0:
+  a call: ok error='stale' samples=3 rate=24000 polls=2
+  a stream: ok error='stale' samples=2 rate=24000 polls=2
+  a stream the client leaves: failed error='stale' samples=2 rate=24000 polls=2
+  heard 9 samples
+  no result: failed error='TTS provider returned an invalid synthesis result' samples=2 rate=1 polls=2
+  no result and no error: failed error='stale' samples=2 rate=1 polls=2
+  cancelled before it runs: failed error='audio request cancelled while queued' samples=0 rate=0 polls=1
+  cancelled before it runs, no outputs: failed error='stale' samples=2 rate=1 polls=1
+  cancelled while it runs: failed error='runner cancelled' samples=2 rate=1 polls=2
+  a failure: failed error='runner failed' samples=1 rate=1 polls=1
+  a failure without outputs: failed error='stale' samples=2 rate=1 polls=1
+  another rate: failed error='TTS provider returned an invalid synthesis result' samples=0 rate=0 polls=1
+  another rate, no error text: failed error='stale' samples=0 rate=0 polls=1
+  a runner that throws: threw runner threw error='stale' samples=2 rate=1 polls=1
+  after the failures: ok error='stale' samples=3 rate=24000 polls=2
+calls, concurrent=1:
+  a call: ok error='stale' samples=3 rate=24000 polls=1
+  a stream: ok error='stale' samples=2 rate=24000 polls=1
+  a stream the client leaves: failed error='stale' samples=2 rate=24000 polls=1
+  heard 9 samples
+  no result: failed error='TTS provider returned an invalid synthesis result' samples=2 rate=1 polls=1
+  no result and no error: failed error='stale' samples=2 rate=1 polls=1
+  cancelled before it runs: failed error='runner cancelled' samples=2 rate=1 polls=1
+  cancelled before it runs, no outputs: failed error='stale' samples=2 rate=1 polls=1
+  cancelled while it runs: ok error='stale' samples=3 rate=24000 polls=1
+  a failure: failed error='runner failed' samples=1 rate=1 polls=0
+  a failure without outputs: failed error='stale' samples=2 rate=1 polls=0
+  another rate: failed error='TTS provider returned an invalid synthesis result' samples=0 rate=0 polls=0
+  another rate, no error text: failed error='stale' samples=0 rate=0 polls=0
+  a runner that throws: threw runner threw error='stale' samples=2 rate=1 polls=0
+  after the failures: ok error='stale' samples=3 rate=24000 polls=1
+no provider:
+  ready=0 error='Qwen3-TTS service requires a supported 1.7B model' id='first' backend=native-hip rate=24000 variant=2 text_streaming=0
+    voices= aliases= serves=01010000
+  a call: failed error='Qwen3-TTS service requires a supported 1.7B model' samples=2 rate=1 polls=0
+  a call without outputs: failed error='stale' samples=2 rate=1 polls=0
+no provider and no runner:
+  ready=0 error='TTS provider not available for model: models/none' id='first' backend=native-hip rate=24000 variant=2 text_streaming=0
+    voices= aliases= serves=01010000
+=== speech queue ===
+  one too many: failed 'audio request queue is full' samples=0
+  r3 leaves: failed 'audio request cancelled while queued' samples=0
+  again one too many: failed 'audio request queue is full' samples=0
+  0: ok '' samples=1
+  1: ok '' samples=1
+  2: ok '' samples=1
+  4: ok '' samples=1
+  5: threw r5 threw
+  6: ok '' samples=1
+  7: ok '' samples=1
+  8: ok '' samples=1
+  9: ok '' samples=1
+  10: ok '' samples=1
+  11: ok '' samples=1
+  12: ok '' samples=1
+  13: ok '' samples=1
+  14: ok '' samples=1
+  15: ok '' samples=1
+  16: ok '' samples=1
+  17: ok '' samples=1
+  order: r0 r1 r2 r4 r5 r6 r7 r8 r9 r10 r11 r12 r13 r14 r15 r16 r18 most=1
+concurrent: ok=20 most=1
+=== transcription routes ===
+json: 200 OK {X-Gufo-Schema: gufo.audio-asr-api.v1} {X-Gufo-ASR-Backend: native-hip} {Server-Timing: decode_audio;dur=N, features;dur=N, audio_encoder;dur=N, text_decoder;dur=N}
+  body: {"text":"pcm=1600 wav=0 context= language=none tokens=256"}
+  log: model=first chunks=2 audio_tokens=7 generated_tokens=3 audio_ms=2000 feature_ms=0.000000 encoder_ms=0.000000 decoder_ms=0.000000
+alias: 200 OK {X-Gufo-Schema: gufo.audio-asr-api.v1} {X-Gufo-ASR-Backend: native-hip} {Server-Timing: decode_audio;dur=N, features;dur=N, audio_encoder;dur=N, text_decoder;dur=N}
+  body: {"text":"pcm=1600 wav=0 context=names language=en tokens=256"}
+  log: model=first chunks=2 audio_tokens=7 generated_tokens=3 audio_ms=2000 feature_ms=0.000000 encoder_ms=0.000000 decoder_ms=0.000000
+another model: 400 Bad Request
+  body: {"error":{"message":"unsupported transcription model","type":"invalid_request_error","code":"invalid_model"}}
+  log: 
+text: 200 OK {Content-Type: text/plain; charset=utf-8} {X-Gufo-Schema: gufo.audio-asr-api.v1} {X-Gufo-ASR-Backend: native-hip} {Server-Timing: decode_audio;dur=N, features;dur=N, audio_encoder;dur=N, text_decoder;dur=N}
+  body: pcm=1600 wav=0 context= language=none tokens=256
+  log: model=first chunks=2 audio_tokens=7 generated_tokens=3 audio_ms=2000 feature_ms=0.000000 encoder_ms=0.000000 decoder_ms=0.000000
+verbose: 200 OK {X-Gufo-Schema: gufo.audio-asr-api.v1} {X-Gufo-ASR-Backend: native-hip} {Server-Timing: decode_audio;dur=N, features;dur=N, audio_encoder;dur=N, text_decoder;dur=N}
+  body: {"text":"pcm=1600 wav=0 context= language=none tokens=256","task":"transcribe","language":"english","duration":2,"segments":[]}
+  log: model=first chunks=2 audio_tokens=7 generated_tokens=3 audio_ms=2000 feature_ms=0.000000 encoder_ms=0.000000 decoder_ms=0.000000
+the most tokens: 200 OK {X-Gufo-Schema: gufo.audio-asr-api.v1} {X-Gufo-ASR-Backend: native-hip} {Server-Timing: decode_audio;dur=N, features;dur=N, audio_encoder;dur=N, text_decoder;dur=N}
+  body: {"text":"pcm=1600 wav=0 context= language=none tokens=512"}
+  log: model=first chunks=2 audio_tokens=7 generated_tokens=3 audio_ms=2000 feature_ms=0.000000 encoder_ms=0.000000 decoder_ms=0.000000
+too many tokens: 400 Bad Request
+  body: {"error":{"message":"max_tokens must be between 1 and 512","type":"invalid_request_error","code":"invalid_max_tokens"}}
+  log: 
+a stream: 200 OK {Content-Type: text/event-stream} {Cache-Control: no-cache} {X-Accel-Buffering: no} {X-Gufo-Schema: gufo.audio-asr-api.v1} {X-Gufo-ASR-Backend: native-hip}
+  body: event: transcript.text.delta\ndata: {"type":"transcript.text.delta","delta":"pcm=1600 wav=0 context= "}\n\nevent: transcript.text.delta\ndata: {"type":"transcript.text.delta","delta":"language=none tokens=256"}\n\nevent: transcript.text.done\ndata: {"type":"transcript.text.done","text":"pcm=1600 wav=0 context= language=none tokens=256","duration":2,"segments":[]}\n\n
+  log:  stream: model=first chunks=2 generated_tokens=3 code='' sent=0
+a stream the client leaves: 200 OK {Content-Type: text/event-stream} {Cache-Control: no-cache} {X-Accel-Buffering: no} {X-Gufo-Schema: gufo.audio-asr-api.v1} {X-Gufo-ASR-Backend: native-hip}
+  body: event: transcript.text.delta\ndata: {"type":"transcript.text.delta","delta":"pcm=1600 wav=0 context= "}\n\n
+  log:  stream:  code='cancelled' sent=0
+cancelled: 499 Client Closed Request
+  body: {"error":{"message":"transcription cancelled","type":"invalid_request_error","code":"cancelled"}}
+  log: 
+bad audio: 400 Bad Request
+  body: {"error":{"message":"bad audio","type":"invalid_request_error","code":"invalid_audio_input"}}
+  log: 
+a bad request: 400 Bad Request
+  body: {"error":{"message":"bad language","type":"invalid_request_error","code":"invalid_transcription_request"}}
+  log: 
+a failure: 500 Internal Server Error
+  body: {"error":{"message":"runner failed","type":"invalid_request_error","code":"transcription_failed"}}
+  log: 
+a runner that throws: threw runner threw
+bad audio: 200 OK {Content-Type: text/event-stream} {Cache-Control: no-cache} {X-Accel-Buffering: no} {X-Gufo-Schema: gufo.audio-asr-api.v1} {X-Gufo-ASR-Backend: native-hip}
+  body: event: error\ndata: {"type":"error","code":"invalid_audio_input","message":"bad audio"}\n\n
+  log:  stream:  code='invalid_audio_input' sent=1
+a bad request: 200 OK {Content-Type: text/event-stream} {Cache-Control: no-cache} {X-Accel-Buffering: no} {X-Gufo-Schema: gufo.audio-asr-api.v1} {X-Gufo-ASR-Backend: native-hip}
+  body: event: error\ndata: {"type":"error","code":"invalid_transcription_request","message":"bad language"}\n\n
+  log:  stream:  code='invalid_transcription_request' sent=1
+a failure: 200 OK {Content-Type: text/event-stream} {Cache-Control: no-cache} {X-Accel-Buffering: no} {X-Gufo-Schema: gufo.audio-asr-api.v1} {X-Gufo-ASR-Backend: native-hip}
+  body: event: error\ndata: {"type":"error","code":"transcription_failed","message":"runner failed"}\n\n
+  log:  stream:  code='transcription_failed' sent=1
+a runner that throws: 200 OK {Content-Type: text/event-stream} {Cache-Control: no-cache} {X-Accel-Buffering: no} {X-Gufo-Schema: gufo.audio-asr-api.v1} {X-Gufo-ASR-Backend: native-hip}
+  body: <threw runner threw>
+  log:  stream:  code='' sent=0
+  # gufo_asr_requests_total{status="ok"} 6
+  # gufo_asr_requests_total{status="error"} 4
+  # gufo_asr_requests_total{status="cancelled"} 1
+  # gufo_asr_requests_total{status="invalid"} 4
+  # gufo_asr_audio_seconds_total{kind="batch"} 12
+  # gufo_asr_request_seconds_count 15
+  # gufo_asr_queue_seconds_bucket{le="0.05"} 6
+  # gufo_asr_queue_seconds_bucket{le="0.1"} 12
+  # gufo_asr_queue_seconds_bucket{le="0.25"} 12
+  # gufo_asr_queue_seconds_bucket{le="0.5"} 12
+  # gufo_asr_queue_seconds_bucket{le="1"} 12
+  # gufo_asr_queue_seconds_bucket{le="2.5"} 12
+  # gufo_asr_queue_seconds_bucket{le="5"} 12
+  # gufo_asr_queue_seconds_bucket{le="10"} 12
+  # gufo_asr_queue_seconds_bucket{le="30"} 12
+  # gufo_asr_queue_seconds_bucket{le="60"} 12
+  # gufo_asr_queue_seconds_bucket{le="120"} 12
+  # gufo_asr_queue_seconds_bucket{le="300"} 12
+  # gufo_asr_queue_seconds_bucket{le="600"} 12
+  # gufo_asr_queue_seconds_bucket{le="1200"} 12
+  # gufo_asr_queue_seconds_bucket{le="+Inf"} 12
+  # gufo_asr_queue_seconds_sum 0.7200000000000001
+  # gufo_asr_queue_seconds_count 12
+  # gufo_asr_real_time_factor_bucket{le="0.2"} 6
+  # gufo_asr_real_time_factor_bucket{le="0.5"} 6
+  # gufo_asr_real_time_factor_bucket{le="1"} 6
+  # gufo_asr_real_time_factor_bucket{le="2"} 6
+  # gufo_asr_real_time_factor_bucket{le="+Inf"} 6
+  # gufo_asr_real_time_factor_sum 1.2
+  # gufo_asr_real_time_factor_count 6
+=== speech routes ===
+voices: 200 OK
+  body: {"object":"list","schema":"gufo.audio-tts-api.v1","data":[{"id":"narrator","object":"voice","model":"first"},{"id":"plain","object":"voice","model":"first"},{"id":"voice-clone","object":"voice","model":"first"}],"voices":["narrator","plain","voice-clone"]}
+  log: 
+no model: 400 Bad Request
+  body: {"error":{"message":"'model' and 'input' must be strings; 'voice' must be a string when supplied","type":"invalid_request_error","code":"invalid_parameter_type"}}
+  log: 
+  asked: nothing
+a preset: 200 OK {Content-Type: audio/wav} {X-Gufo-Schema: gufo.audio-tts-api.v1} {X-Gufo-TTS-Backend: native-hip} {X-Gufo-Codec-Steps: 3}
+  body: RIFF*\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\xc0]\x00\x00\x80\xbb\x00\x00\x02\x00\x10\x00data\x06\x00\x00\x00\x01\xc0\x00\x00\xff\x7f
+  log: model=first codec_steps=3 audio_ms=0 synthesis_ms=N
+  asked: speaker=narrator language=italian reference=2@24000 text='Ciao.' embedding_only=0
+a preset in another language: 200 OK {Content-Type: audio/wav} {X-Gufo-Schema: gufo.audio-tts-api.v1} {X-Gufo-TTS-Backend: native-hip} {X-Gufo-Codec-Steps: 3}
+  body: RIFF*\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\xc0]\x00\x00\x80\xbb\x00\x00\x02\x00\x10\x00data\x06\x00\x00\x00\x01\xc0\x00\x00\xff\x7f
+  log: model=first codec_steps=3 audio_ms=0 synthesis_ms=N
+  asked: speaker=plain language=french reference=1@16000 text='' embedding_only=1
+another model: 400 Bad Request
+  body: {"error":{"message":"unsupported audio speech model","type":"invalid_request_error","code":"invalid_model"}}
+  log: 
+  asked: nothing
+another voice: 400 Bad Request
+  body: {"error":{"message":"unsupported Qwen3-TTS voice","type":"invalid_request_error","code":"invalid_voice"}}
+  log: 
+  asked: nothing
+no reference: 400 Bad Request
+  body: {"error":{"message":"voice cloning requires base64 WAV 'reference_audio'","type":"invalid_request_error","code":"missing_reference_audio"}}
+  log: 
+  asked: nothing
+pcm: 200 OK {Content-Type: audio/pcm} {Cache-Control: no-cache} {X-Gufo-TTS-Backend: native-hip}
+  body: \x01\xc0\x00\x00\xff\x7f\x01\xc0\x00\x00\xff\x7f
+  log:  stream: model=first stream=pcm audio_ms=0 synthesis_ms=N code='' sent=0
+  asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1
+sse: 200 OK {Content-Type: text/event-stream} {Cache-Control: no-cache} {X-Gufo-TTS-Backend: native-hip}
+  body: event: speech.audio.delta\ndata: {"type":"speech.audio.delta","audio":"AcAAAP9/","response_format":"pcm"}\n\nevent: speech.audio.delta\ndata: {"type":"speech.audio.delta","audio":"AcAAAP9/","response_format":"pcm"}\n\nevent: speech.audio.done\ndata: {"type":"speech.audio.done"}\n\n
+  log:  stream: model=first stream=sse audio_ms=0 synthesis_ms=N code='' sent=0
+  asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1
+pcm the client leaves: 200 OK {Content-Type: audio/pcm} {Cache-Control: no-cache} {X-Gufo-TTS-Backend: native-hip}
+  body: \x01\xc0\x00\x00\xff\x7f
+  log:  stream: model=first stream=pcm audio_ms=0 synthesis_ms=N code='cancelled' sent=0
+  asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1
+sse the client leaves: 200 OK {Content-Type: text/event-stream} {Cache-Control: no-cache} {X-Gufo-TTS-Backend: native-hip}
+  body: event: speech.audio.delta\ndata: {"type":"speech.audio.delta","audio":"AcAAAP9/","response_format":"pcm"}\n\n
+  log:  stream: model=first stream=sse audio_ms=0 synthesis_ms=N code='cancelled' sent=0
+  asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1
+cancelled: 499 Client Closed Request
+  body: {"error":{"message":"audio generation cancelled","type":"invalid_request_error","code":"cancelled"}}
+  log: 
+  asked: nothing
+pcm cancelled: 200 OK {Content-Type: audio/pcm} {Cache-Control: no-cache} {X-Gufo-TTS-Backend: native-hip}
+  body: 
+  log:  stream: model=first stream=pcm audio_ms=0 synthesis_ms=N code='cancelled' sent=0
+  asked: nothing
+a failure: 500 Internal Server Error
+  body: {"error":{"message":"runner failed","type":"invalid_request_error","code":"generation_failed"}}
+  log: 
+  asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1
+a failure, pcm: 200 OK {Content-Type: audio/pcm} {Cache-Control: no-cache} {X-Gufo-TTS-Backend: native-hip}
+  body: 
+  log:  stream: model=first stream=pcm audio_ms=0 synthesis_ms=N code='generation_failed' sent=0
+  asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1
+a failure, sse: 200 OK {Content-Type: text/event-stream} {Cache-Control: no-cache} {X-Gufo-TTS-Backend: native-hip}
+  body: event: error\ndata: {"type":"error","message":"runner failed"}\n\n
+  log:  stream: model=first stream=sse audio_ms=0 synthesis_ms=N code='generation_failed' sent=1
+  asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1
+a failure without a text: 500 Internal Server Error
+  body: {"error":{"message":"","type":"invalid_request_error","code":"generation_failed"}}
+  log: 
+  asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1
+a failure without a text, pcm: 200 OK {Content-Type: audio/pcm} {Cache-Control: no-cache} {X-Gufo-TTS-Backend: native-hip}
+  body: 
+  log:  stream: model=first stream=pcm audio_ms=0 synthesis_ms=N code='generation_failed' sent=0
+  asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1
+a failure without a text, sse: 200 OK {Content-Type: text/event-stream} {Cache-Control: no-cache} {X-Gufo-TTS-Backend: native-hip}
+  body: event: error\ndata: {"type":"error","message":""}\n\n
+  log:  stream: model=first stream=sse audio_ms=0 synthesis_ms=N code='generation_failed' sent=1
+  asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1
+another rate: 500 Internal Server Error
+  body: {"error":{"message":"TTS provider returned an invalid synthesis result","type":"invalid_request_error","code":"invalid_audio"}}
+  log: 
+  asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1
+another rate, pcm: 200 OK {Content-Type: audio/pcm} {Cache-Control: no-cache} {X-Gufo-TTS-Backend: native-hip}
+  body: 
+  log:  stream: model=first stream=pcm audio_ms=0 synthesis_ms=N code='invalid_audio' sent=0
+  asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1
+another rate, sse: 200 OK {Content-Type: text/event-stream} {Cache-Control: no-cache} {X-Gufo-TTS-Backend: native-hip}
+  body: event: error\ndata: {"type":"error","message":"TTS provider returned an invalid synthesis result"}\n\n
+  log:  stream: model=first stream=sse audio_ms=0 synthesis_ms=N code='invalid_audio' sent=1
+  asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1
+a runner that throws: threw runner threw
+  asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1
+a runner that throws, pcm: 200 OK {Content-Type: audio/pcm} {Cache-Control: no-cache} {X-Gufo-TTS-Backend: native-hip}
+  body: <threw runner threw>
+  log:  stream:  code='' sent=0
+  asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1
+a runner that throws, sse: 200 OK {Content-Type: text/event-stream} {Cache-Control: no-cache} {X-Gufo-TTS-Backend: native-hip}
+  body: <threw runner threw>
+  log:  stream:  code='' sent=0
+  asked: speaker=plain language=english reference=1@16000 text='' embedding_only=1
+=== speech server ===
+/health: HTTP/1.1 200 OK {"status":"ok"}
+/v1/models: HTTP/1.1 200 OK {"object":"list","data":[{"id":"qwen3-tts-12hz-1.7b-customvoice","object":"model","created":N,"owned_by":"operator-supplied-qwen","capability":"audio_tts"},{"id":"qwen3-asr-1.7b","object":"model","created":N,"owned_by":"operator-supplied-qwen","capability":"audio_asr"}]}
+/v1/audio/voices: HTTP/1.1 200 OK {"object":"list","schema":"gufo.audio-tts-api.v1","data":[{"id":"vivian","object":"voice","model":"qwen3-tts-12hz-1.7b-customvoice"}],"voices":["vivian"]}
+waiting clients left: entered=1 cancelled=0
+the running client left: next HTTP/1.1 200 OK entered=1
+a transcription client left
+beside a client that does not read: HTTP/1.1 200 OK ended=0
+the client that does not read was dropped
+stop, concurrent=0: entered=2
+  client: HTTP/1.1 200 OK
+  client: HTTP/1.1 200 OK
+  client: nothing
+stop, concurrent=1: entered=3
+  client: HTTP/1.1 200 OK
+  client: HTTP/1.1 200 OK
+  client: nothing
+=== transcription launch ===
+no model:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for asr server
+  exit=2 usage=0
+check without a model:
+  | Error: --model <DIR> is required for asr server
+  queues=unset
+  exit=2 usage=0
+a bad port without a model:
+  | Error: --port must be between 0 and 65535
+  queues=unset
+  exit=2 usage=0
+check:
+  | probe fake
+  queues=unset
+  exit=0 usage=0
+a bad port:
+  | probe fake
+  | Error: --port must be between 0 and 65535
+  queues=unset
+  exit=2 usage=0
+an unknown option:
+  | Error: unknown option: --nope
+  queues=unset
+  exit=2 usage=0
+an unknown option and a bad port:
+  | Error: unknown option: --nope
+  queues=unset
+  exit=2 usage=0
+too small a context:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --context must be at least 32
+  queues=declared
+  exit=2 usage=0
+check too small a context:
+  | probe fake
+  | Error: --context must be at least 32
+  queues=unset
+  exit=2 usage=0
+too small a context without a model:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for asr server
+  exit=2 usage=0
+the smallest context:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=asr artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=32 projector=
+  | [INFO] [loader] event=load_completed kind=asr elapsed_ms=N monotonic_us=N model=qwen3-asr-1.7b sessions=1 context_tokens=32 rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  serves
+  ready=1 error='' id='qwen3-asr-1.7b' backend=fake-backend tokens=256/512 seconds=1800 rate=16000 live=0 voice=0 aliases= serves=011000000
+quiet:
+  | probe fake
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=
+  | runner unloaded
+  queues=declared
+  serves
+  ready=1 error='' id='qwen3-asr-1.7b' backend=fake-backend tokens=256/512 seconds=1800 rate=16000 live=0 voice=0 aliases= serves=011000000
+everything:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=asr artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=mmproj.gguf --threads=4
+  | [INFO] [loader] event=load_completed kind=asr elapsed_ms=N monotonic_us=N model=first sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  serves
+  ready=1 error='' id='first' backend=fake-backend tokens=256/512 seconds=1800 rate=16000 live=0 voice=0 aliases=[second][third] serves=011011000
+long names:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=asr artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=
+  | [INFO] [loader] event=load_completed kind=asr elapsed_ms=N monotonic_us=N model=a-long-primary-model-name sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  serves
+  ready=1 error='' id='a-long-primary-model-name' backend=fake-backend tokens=256/512 seconds=1800 rate=16000 live=0 voice=0 aliases=[a-long-second-model-name] serves=011000011
+an empty name:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=asr artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=
+  | [INFO] [loader] event=load_completed kind=asr elapsed_ms=N monotonic_us=N model=qwen3-asr-1.7b sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  serves
+  ready=1 error='' id='qwen3-asr-1.7b' backend=fake-backend tokens=256/512 seconds=1800 rate=16000 live=0 voice=0 aliases= serves=011000000
+the runner's name:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=asr artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=
+  | [INFO] [loader] event=load_completed kind=asr elapsed_ms=N monotonic_us=N model=runner-asr sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  serves
+  ready=1 error='' id='runner-asr' backend=fake-backend tokens=256/512 seconds=1800 rate=16000 live=0 voice=0 aliases= serves=011000100
+an empty name and the runner's:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=asr artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=
+  | [INFO] [loader] event=load_completed kind=asr elapsed_ms=N monotonic_us=N model=runner-asr sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  serves
+  ready=1 error='' id='runner-asr' backend=fake-backend tokens=256/512 seconds=1800 rate=16000 live=0 voice=0 aliases= serves=011000100
+a name before the runner's:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=asr artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=mmproj.gguf
+  | [INFO] [loader] event=load_completed kind=asr elapsed_ms=N monotonic_us=N model=first sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  serves
+  ready=1 error='' id='first' backend=fake-backend tokens=256/512 seconds=1800 rate=16000 live=0 voice=0 aliases=[second][third] serves=011011000
+another provider:
+  | probe fake
+  | probe other
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=asr artifact=<base>/other rss_mib=N host_available_mib=N
+  | probe fake
+  | probe other
+  | probe other
+  | create other context=4096 projector=none
+  | [INFO] [loader] event=load_completed kind=asr elapsed_ms=N monotonic_us=N model=qwen3-asr-1.7b sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
+  | runner unloaded
+  serves
+  ready=1 error='' id='qwen3-asr-1.7b' backend=fake-backend tokens=256/512 seconds=1800 rate=16000 live=0 voice=0 aliases= serves=011000000
+a projector it does not take:
+  | probe fake
+  | probe other
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=asr artifact=<base>/other rss_mib=N host_available_mib=N
+  | probe fake
+  | probe other
+  | probe other
+  | Error enabling Qwen3-ASR service: this ASR model does not take a projector sidecar
+  | [ERROR] [loader] event=load_failed kind=asr rss_mib=N host_available_mib=N
+  exit=1 usage=0
+a provider that cannot create:
+  | probe fake
+  | probe other
+  | probe bare
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=asr artifact=<base>/bare rss_mib=N host_available_mib=N
+  | probe fake
+  | probe other
+  | probe bare
+  | probe bare
+  | Error enabling Qwen3-ASR service: ASR provider not available for model: <base>/bare
+  | [ERROR] [loader] event=load_failed kind=asr rss_mib=N host_available_mib=N
+  exit=1 usage=0
+an unknown model:
+  | probe fake
+  | probe other
+  | probe bare
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=asr artifact=<base>/unknown rss_mib=N host_available_mib=N
+  | probe fake
+  | probe other
+  | probe bare
+  | Error enabling Qwen3-ASR service: no ASR provider recognized the model for qwen3-asr-1.7b
+  | [ERROR] [loader] event=load_failed kind=asr rss_mib=N host_available_mib=N
+  exit=1 usage=0
+an unknown model with a provider's name:
+  | probe fake
+  | probe other
+  | probe bare
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=asr artifact=<base>/unknown rss_mib=N host_available_mib=N
+  | probe fake
+  | probe other
+  | probe bare
+  | probe fake
+  | Error enabling Qwen3-ASR service: no ASR provider recognized the model for fake-asr
+  | [ERROR] [loader] event=load_failed kind=asr rss_mib=N host_available_mib=N
+  exit=1 usage=0
+a probe that throws:
+  queues=unset
+  threw probe threw
+a probe that throws, check:
+  queues=unset
+  threw probe threw
+a probe that throws, no model:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for asr server
+  exit=2 usage=0
+a probe that throws, a bad port:
+  queues=unset
+  threw probe threw
+a probe that throws, an unknown option:
+  | Error: unknown option: --nope
+  queues=unset
+  exit=2 usage=0
+a failed load:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=asr artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=
+  | Error enabling Qwen3-ASR service: weights are missing
+  | [ERROR] [loader] event=load_failed kind=asr rss_mib=N host_available_mib=N
+  queues=declared
+  exit=1 usage=0
+a failed load without a text:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=asr artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=
+  | Error enabling Qwen3-ASR service: 
+  | [ERROR] [loader] event=load_failed kind=asr rss_mib=N host_available_mib=N
+  queues=declared
+  exit=1 usage=0
+a load that throws:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=asr artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=
+  | Error loading Qwen3-ASR: provider threw
+  | [ERROR] [loader] event=load_failed kind=asr rss_mib=N host_available_mib=N
+  queues=declared
+  exit=1 usage=0
+voices:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=asr artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=1024 projector=
+  | [INFO] [loader] event=load_completed kind=asr elapsed_ms=N monotonic_us=N model=qwen3-asr-1.7b sessions=1 context_tokens=1024 rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  serves
+  ready=1 error='' id='qwen3-asr-1.7b' backend=fake-backend tokens=256/512 seconds=1800 rate=16000 live=0 voice=0 aliases= serves=011000000
+no seconds:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=asr artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=1024 projector=
+  | Error enabling Qwen3-ASR service: ASR provider maximum audio duration must be positive
+  | [ERROR] [loader] event=load_failed kind=asr rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  exit=1 usage=0
+no default tokens:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=asr artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=1024 projector=
+  | Error enabling Qwen3-ASR service: ASR provider default new tokens must be between 1 and its maximum of 512
+  | [ERROR] [loader] event=load_failed kind=asr rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  exit=1 usage=0
+too many default tokens:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=asr artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=1024 projector=
+  | Error enabling Qwen3-ASR service: ASR provider default new tokens must be between 1 and its maximum of 512
+  | [ERROR] [loader] event=load_failed kind=asr rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  exit=1 usage=0
+as many default tokens:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=asr artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=1024 projector=
+  | [INFO] [loader] event=load_completed kind=asr elapsed_ms=N monotonic_us=N model=qwen3-asr-1.7b sessions=1 context_tokens=1024 rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  serves
+  ready=1 error='' id='qwen3-asr-1.7b' backend=fake-backend tokens=512/512 seconds=1800 rate=16000 live=0 voice=0 aliases= serves=011000000
+too low a rate:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=asr artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=1024 projector=
+  | Error enabling Qwen3-ASR service: ASR provider input sample rate must be between 8000 and 192000 Hz
+  | [ERROR] [loader] event=load_failed kind=asr rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  exit=1 usage=0
+the lowest rate:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=asr artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=1024 projector=
+  | [INFO] [loader] event=load_completed kind=asr elapsed_ms=N monotonic_us=N model=qwen3-asr-1.7b sessions=1 context_tokens=1024 rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  serves
+  ready=1 error='' id='qwen3-asr-1.7b' backend=fake-backend tokens=256/512 seconds=1800 rate=8000 live=0 voice=0 aliases= serves=011000000
+the highest rate:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=asr artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=1024 projector=
+  | [INFO] [loader] event=load_completed kind=asr elapsed_ms=N monotonic_us=N model=qwen3-asr-1.7b sessions=1 context_tokens=1024 rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  serves
+  ready=1 error='' id='qwen3-asr-1.7b' backend=fake-backend tokens=256/512 seconds=1800 rate=192000 live=0 voice=0 aliases= serves=011000000
+too high a rate:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=asr artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=1024 projector=
+  | Error enabling Qwen3-ASR service: ASR provider input sample rate must be between 8000 and 192000 Hz
+  | [ERROR] [loader] event=load_failed kind=asr rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  exit=1 usage=0
+a provider's own values:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=asr artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=1024 projector=
+  | [INFO] [loader] event=load_completed kind=asr elapsed_ms=N monotonic_us=N model=own-id sessions=1 context_tokens=1024 rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  serves
+  ready=1 error='' id='own-id' backend=fake-backend tokens=77/99 seconds=1 rate=8000 live=0 voice=0 aliases= serves=011000000
+json: 200 OK {X-Gufo-Schema: gufo.audio-asr-api.v1} {X-Gufo-ASR-Backend: fake-backend} {Server-Timing: decode_audio;dur=N, features;dur=N, audio_encoder;dur=N, text_decoder;dur=N}
+  body: {"text":"pcm=0 wav=3244 context= language=none tokens=77"}
+  log: model=own-id chunks=2 audio_tokens=7 generated_tokens=3 audio_ms=2000 feature_ms=0.000000 encoder_ms=0.000000 decoder_ms=0.000000
+verbose: 200 OK {X-Gufo-Schema: gufo.audio-asr-api.v1} {X-Gufo-ASR-Backend: fake-backend} {Server-Timing: decode_audio;dur=N, features;dur=N, audio_encoder;dur=N, text_decoder;dur=N}
+  body: {"text":"pcm=0 wav=3244 context= language=none tokens=77","task":"transcribe","language":"english","duration":2,"segments":[]}
+  log: model=own-id chunks=2 audio_tokens=7 generated_tokens=3 audio_ms=2000 feature_ms=0.000000 encoder_ms=0.000000 decoder_ms=0.000000
+stream: 200 OK {Content-Type: text/event-stream} {Cache-Control: no-cache} {X-Accel-Buffering: no} {X-Gufo-Schema: gufo.audio-asr-api.v1} {X-Gufo-ASR-Backend: fake-backend}
+  body: event: transcript.text.delta\ndata: {"type":"transcript.text.delta","delta":"pcm=0 wav=3244 context="}\n\nevent: transcript.text.delta\ndata: {"type":"transcript.text.delta","delta":" language=none tokens=77"}\n\nevent: transcript.text.done\ndata: {"type":"transcript.text.done","text":"pcm=0 wav=3244 context= language=none tokens=77","duration":2,"segments":[]}\n\n
+  log:  stream: model=own-id chunks=2 generated_tokens=3 code='' sent=0
+as many tokens: 200 OK {X-Gufo-Schema: gufo.audio-asr-api.v1} {X-Gufo-ASR-Backend: fake-backend} {Server-Timing: decode_audio;dur=N, features;dur=N, audio_encoder;dur=N, text_decoder;dur=N}
+  body: {"text":"pcm=0 wav=3244 context= language=none tokens=99"}
+  log: model=own-id chunks=2 audio_tokens=7 generated_tokens=3 audio_ms=2000 feature_ms=0.000000 encoder_ms=0.000000 decoder_ms=0.000000
+too many tokens: 400 Bad Request
+  body: {"error":{"message":"max_tokens must be between 1 and 99","type":"invalid_request_error","code":"invalid_max_tokens"}}
+  log: 
+its model: 200 OK {X-Gufo-Schema: gufo.audio-asr-api.v1} {X-Gufo-ASR-Backend: fake-backend} {Server-Timing: decode_audio;dur=N, features;dur=N, audio_encoder;dur=N, text_decoder;dur=N}
+  body: {"text":"pcm=0 wav=3244 context= language=none tokens=77"}
+  log: model=own-id chunks=2 audio_tokens=7 generated_tokens=3 audio_ms=2000 feature_ms=0.000000 encoder_ms=0.000000 decoder_ms=0.000000
+another model: 400 Bad Request
+  body: {"error":{"message":"unsupported transcription model","type":"invalid_request_error","code":"invalid_model"}}
+  log: 
+too long: 400 Bad Request
+  body: {"error":{"message":"audio must be at most 1 seconds","type":"invalid_request_error","code":"invalid_audio_input"}}
+  log: 
+sessions:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=asr artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=1024 projector=
+  | [INFO] [loader] event=load_completed kind=asr elapsed_ms=N monotonic_us=N model=qwen3-asr-1.7b sessions=1 context_tokens=1024 rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  serves
+  ready=1 error='' id='qwen3-asr-1.7b' backend=fake-backend tokens=256/512 seconds=1800 rate=16000 live=1 voice=1 aliases= serves=011000000
+  a call: ok error='stale' text='pcm=0 wav=0 context= language=none tokens=256' invalid=00 polls=1
+  together: 1
+  together: 1
+  refused: 1no such rate1no such rate
+  push 10stopped11a own100this conversation cannot delete items
+  # gufo_asr_requests_total{status="ok"} 3
+  # gufo_asr_audio_seconds_total{kind="batch"} 2
+  # gufo_asr_audio_seconds_total{kind="live"} 0.25
+  # gufo_asr_request_seconds_count 3
+  # gufo_asr_queue_seconds_bucket{le="0.1"} 1
+  # gufo_asr_queue_seconds_bucket{le="0.25"} 1
+  # gufo_asr_queue_seconds_bucket{le="0.5"} 1
+  # gufo_asr_queue_seconds_bucket{le="1"} 1
+  # gufo_asr_queue_seconds_bucket{le="2.5"} 1
+  # gufo_asr_queue_seconds_bucket{le="5"} 1
+  # gufo_asr_queue_seconds_bucket{le="10"} 1
+  # gufo_asr_queue_seconds_bucket{le="30"} 1
+  # gufo_asr_queue_seconds_bucket{le="60"} 1
+  # gufo_asr_queue_seconds_bucket{le="120"} 1
+  # gufo_asr_queue_seconds_bucket{le="300"} 1
+  # gufo_asr_queue_seconds_bucket{le="600"} 1
+  # gufo_asr_queue_seconds_bucket{le="1200"} 1
+  # gufo_asr_queue_seconds_bucket{le="+Inf"} 1
+  # gufo_asr_queue_seconds_sum 0.1
+  # gufo_asr_queue_seconds_count 1
+  # gufo_asr_real_time_factor_bucket{le="0.2"} 1
+  # gufo_asr_real_time_factor_bucket{le="0.5"} 1
+  # gufo_asr_real_time_factor_bucket{le="1"} 1
+  # gufo_asr_real_time_factor_bucket{le="2"} 1
+  # gufo_asr_real_time_factor_bucket{le="+Inf"} 1
+  # gufo_asr_real_time_factor_sum 0.2
+  # gufo_asr_real_time_factor_count 1
+  # gufo_asr_live_sessions 2
+  # gufo_asr_voice_sessions 1
+  # gufo_asr_sessions_total{kind="live"} 2
+  # gufo_asr_sessions_total{kind="voice"} 1
+  # gufo_asr_requests_total{status="ok"} 3
+  # gufo_asr_audio_seconds_total{kind="batch"} 2
+  # gufo_asr_audio_seconds_total{kind="live"} 0.25
+  # gufo_asr_request_seconds_count 3
+  # gufo_asr_queue_seconds_bucket{le="0.1"} 1
+  # gufo_asr_queue_seconds_bucket{le="0.25"} 1
+  # gufo_asr_queue_seconds_bucket{le="0.5"} 1
+  # gufo_asr_queue_seconds_bucket{le="1"} 1
+  # gufo_asr_queue_seconds_bucket{le="2.5"} 1
+  # gufo_asr_queue_seconds_bucket{le="5"} 1
+  # gufo_asr_queue_seconds_bucket{le="10"} 1
+  # gufo_asr_queue_seconds_bucket{le="30"} 1
+  # gufo_asr_queue_seconds_bucket{le="60"} 1
+  # gufo_asr_queue_seconds_bucket{le="120"} 1
+  # gufo_asr_queue_seconds_bucket{le="300"} 1
+  # gufo_asr_queue_seconds_bucket{le="600"} 1
+  # gufo_asr_queue_seconds_bucket{le="1200"} 1
+  # gufo_asr_queue_seconds_bucket{le="+Inf"} 1
+  # gufo_asr_queue_seconds_sum 0.1
+  # gufo_asr_queue_seconds_count 1
+  # gufo_asr_real_time_factor_bucket{le="0.2"} 1
+  # gufo_asr_real_time_factor_bucket{le="0.5"} 1
+  # gufo_asr_real_time_factor_bucket{le="1"} 1
+  # gufo_asr_real_time_factor_bucket{le="2"} 1
+  # gufo_asr_real_time_factor_bucket{le="+Inf"} 1
+  # gufo_asr_real_time_factor_sum 0.2
+  # gufo_asr_real_time_factor_count 1
+  # gufo_asr_live_sessions 1
+  # gufo_asr_sessions_total{kind="live"} 2
+  # gufo_asr_sessions_total{kind="voice"} 1
+sessions this model has none of:
+  1live transcription is not supported by this model 1spoken conversations are not supported by this model
+the built-in names:
+  ready=0 error='ASR provider not available for model: ' id='qwen3-asr-1.7b' backend=native-hip tokens=256/512 seconds=1800 rate=16000 live=0 voice=0 aliases= serves=011000000
+  ready=1 error='' id='qwen3-asr-1.7b' backend=fake-backend tokens=256/512 seconds=1800 rate=16000 live=0 voice=0 aliases= serves=011000000
+  ready=1 error='' id='qwen3-asr-1.7b' backend=fake-backend tokens=256/512 seconds=1800 rate=16000 live=0 voice=0 aliases= serves=011000000
+  ready=1 error='' id='qwen3-asr' backend=fake-backend tokens=256/512 seconds=1800 rate=16000 live=0 voice=0 aliases= serves=011000000
+  ready=0 error='no ASR provider recognized the model for qwen3-asr' id='qwen3-asr' backend=native-hip tokens=256/512 seconds=1800 rate=16000 live=0 voice=0 aliases= serves=011000000
+=== speech launch ===
+no model:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for tts server
+  exit=2 usage=0
+check without a model:
+  | Error: --model <DIR> is required for tts server
+  queues=unset
+  exit=2 usage=0
+a bad port without a model:
+  | Error: --port must be between 0 and 65535
+  queues=unset
+  exit=2 usage=0
+check:
+  | probe fake
+  queues=unset
+  exit=0 usage=0
+a bad port:
+  | probe fake
+  | Error: --port must be between 0 and 65535
+  queues=unset
+  exit=2 usage=0
+an unknown option:
+  | Error: unknown option: --nope
+  queues=unset
+  exit=2 usage=0
+an unknown option and a bad port:
+  | Error: unknown option: --nope
+  queues=unset
+  exit=2 usage=0
+too small a context:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --context must be at least 1
+  queues=declared
+  exit=2 usage=0
+check too small a context:
+  | probe fake
+  | Error: --context must be at least 1
+  queues=unset
+  exit=2 usage=0
+too small a context without a model:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for tts server
+  exit=2 usage=0
+the smallest context:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=tts artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=1 projector=
+  | [INFO] [loader] event=load_completed kind=tts elapsed_ms=N monotonic_us=N model=qwen3-tts-12hz-1.7b-base sessions=1 context_tokens=1 rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  serves
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-base' backend=native-hip rate=24000 variant=0 text_streaming=0
+    conditioning=00211 default='voice-clone' voices=[voice-clone] aliases= serves=01100000
+quiet:
+  | probe fake
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=
+  | runner unloaded
+  queues=declared
+  serves
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-base' backend=native-hip rate=24000 variant=0 text_streaming=0
+    conditioning=00211 default='voice-clone' voices=[voice-clone] aliases= serves=01100000
+everything:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=tts artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=mmproj.gguf --threads=4
+  | [INFO] [loader] event=load_completed kind=tts elapsed_ms=N monotonic_us=N model=first sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  serves
+  ready=1 error='' id='first' backend=native-hip rate=24000 variant=0 text_streaming=0
+    conditioning=00211 default='voice-clone' voices=[voice-clone] aliases=[second][third] serves=01011000
+long names:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=tts artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=
+  | [INFO] [loader] event=load_completed kind=tts elapsed_ms=N monotonic_us=N model=a-long-primary-model-name sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  serves
+  ready=1 error='' id='a-long-primary-model-name' backend=native-hip rate=24000 variant=0 text_streaming=0
+    conditioning=00211 default='voice-clone' voices=[voice-clone] aliases=[a-long-second-model-name] serves=01000011
+an empty name:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=tts artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=
+  | [INFO] [loader] event=load_completed kind=tts elapsed_ms=N monotonic_us=N model=qwen3-tts-12hz-1.7b-base sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  serves
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-base' backend=native-hip rate=24000 variant=0 text_streaming=0
+    conditioning=00211 default='voice-clone' voices=[voice-clone] aliases= serves=01100000
+the runner's name:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=tts artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=
+  | [INFO] [loader] event=load_completed kind=tts elapsed_ms=N monotonic_us=N model=runner-tts sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  serves
+  ready=1 error='' id='runner-tts' backend=native-hip rate=24000 variant=0 text_streaming=0
+    conditioning=00211 default='voice-clone' voices=[voice-clone] aliases= serves=01000100
+an empty name and the runner's:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=tts artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=
+  | [INFO] [loader] event=load_completed kind=tts elapsed_ms=N monotonic_us=N model=runner-tts sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  serves
+  ready=1 error='' id='runner-tts' backend=native-hip rate=24000 variant=0 text_streaming=0
+    conditioning=00211 default='voice-clone' voices=[voice-clone] aliases= serves=01000100
+a name before the runner's:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=tts artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=mmproj.gguf
+  | [INFO] [loader] event=load_completed kind=tts elapsed_ms=N monotonic_us=N model=first sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  serves
+  ready=1 error='' id='first' backend=native-hip rate=24000 variant=0 text_streaming=0
+    conditioning=00211 default='voice-clone' voices=[voice-clone] aliases=[second][third] serves=01011000
+another provider:
+  | probe fake
+  | probe other
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=tts artifact=<base>/other rss_mib=N host_available_mib=N
+  | probe fake
+  | probe other
+  | probe other
+  | create other context=4096 projector=none
+  | [INFO] [loader] event=load_completed kind=tts elapsed_ms=N monotonic_us=N model=qwen3-tts-12hz-1.7b-base sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
+  | runner unloaded
+  serves
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-base' backend=native-hip rate=24000 variant=0 text_streaming=0
+    conditioning=00211 default='voice-clone' voices=[voice-clone] aliases= serves=01100000
+a projector it does not take:
+  | probe fake
+  | probe other
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=tts artifact=<base>/other rss_mib=N host_available_mib=N
+  | probe fake
+  | probe other
+  | probe other
+  | Error enabling Qwen3-TTS service: this TTS model does not take a projector sidecar
+  | [ERROR] [loader] event=load_failed kind=tts rss_mib=N host_available_mib=N
+  exit=1 usage=0
+a provider that cannot create:
+  | probe fake
+  | probe other
+  | probe bare
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=tts artifact=<base>/bare rss_mib=N host_available_mib=N
+  | probe fake
+  | probe other
+  | probe bare
+  | probe bare
+  | Error enabling Qwen3-TTS service: TTS provider not available for model: <base>/bare
+  | [ERROR] [loader] event=load_failed kind=tts rss_mib=N host_available_mib=N
+  exit=1 usage=0
+an unknown model:
+  | probe fake
+  | probe other
+  | probe bare
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=tts artifact=<base>/unknown rss_mib=N host_available_mib=N
+  | probe fake
+  | probe other
+  | probe bare
+  | Error enabling Qwen3-TTS service: Qwen3-TTS service requires a supported 1.7B model
+  | [ERROR] [loader] event=load_failed kind=tts rss_mib=N host_available_mib=N
+  exit=1 usage=0
+an unknown model with a provider's name:
+  | probe fake
+  | probe other
+  | probe bare
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=tts artifact=<base>/unknown rss_mib=N host_available_mib=N
+  | probe fake
+  | probe other
+  | probe bare
+  | probe fake
+  | Error enabling Qwen3-TTS service: Qwen3-TTS service requires a supported 1.7B model
+  | [ERROR] [loader] event=load_failed kind=tts rss_mib=N host_available_mib=N
+  exit=1 usage=0
+a probe that throws:
+  queues=unset
+  threw probe threw
+a probe that throws, check:
+  queues=unset
+  threw probe threw
+a probe that throws, no model:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model <DIR> is required for tts server
+  exit=2 usage=0
+a probe that throws, a bad port:
+  queues=unset
+  threw probe threw
+a probe that throws, an unknown option:
+  | Error: unknown option: --nope
+  queues=unset
+  exit=2 usage=0
+a failed load:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=tts artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=
+  | Error enabling Qwen3-TTS service: weights are missing
+  | [ERROR] [loader] event=load_failed kind=tts rss_mib=N host_available_mib=N
+  queues=declared
+  exit=1 usage=0
+a failed load without a text:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=tts artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=
+  | Error enabling Qwen3-TTS service: 
+  | [ERROR] [loader] event=load_failed kind=tts rss_mib=N host_available_mib=N
+  queues=declared
+  exit=1 usage=0
+a load that throws:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=tts artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=
+  | Error loading Qwen3-TTS: provider threw
+  | [ERROR] [loader] event=load_failed kind=tts rss_mib=N host_available_mib=N
+  queues=declared
+  exit=1 usage=0
+voices:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=tts artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=
+  | [INFO] [loader] event=load_completed kind=tts elapsed_ms=N monotonic_us=N model=qwen3-tts-12hz-1.7b-base sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  serves
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-base' backend=native-hip rate=24000 variant=0 text_streaming=0
+    conditioning=00211 default='voice-clone' voices=[blank][longest][side][stereo][voice-clone][z] aliases= serves=01100000
+    preset blank: rate=24000 channels=1 samples=240 text='' embedding_only=1 language=''
+    preset longest: rate=8000 channels=1 samples=240000 text='' embedding_only=1 language=''
+    preset side: rate=24000 channels=1 samples=240 text='From the sidecar.' embedding_only=0 language='italian'
+    preset stereo: rate=48000 channels=2 samples=200 text='' embedding_only=1 language=''
+    preset z: rate=24000 channels=1 samples=240 text='' embedding_only=1 language=''
+voice texts:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=tts artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=
+  | [INFO] [loader] event=load_completed kind=tts elapsed_ms=N monotonic_us=N model=qwen3-tts-12hz-1.7b-base sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  serves
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-base' backend=native-hip rate=24000 variant=0 text_streaming=0
+    conditioning=00211 default='voice-clone' voices=[directory][empty][emptyfile][file][literal][voice-clone] aliases= serves=01100000
+    preset directory: rate=24000 channels=1 samples=240 text='.' embedding_only=0 language=''
+    preset empty: rate=24000 channels=1 samples=240 text='' embedding_only=1 language=''
+    preset emptyfile: rate=24000 channels=1 samples=240 text='' embedding_only=1 language=''
+    preset file: rate=24000 channels=1 samples=240 text='From
+a file.' embedding_only=0 language=''
+    preset literal: rate=24000 channels=1 samples=240 text='Spoken words.
+' embedding_only=0 language=''
+an accented path:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=tts artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=
+  | [INFO] [loader] event=load_completed kind=tts elapsed_ms=N monotonic_us=N model=qwen3-tts-12hz-1.7b-base sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  serves
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-base' backend=native-hip rate=24000 variant=0 text_streaming=0
+    conditioning=00211 default='voice-clone' voices=[file][side][voice-clone] aliases= serves=01100000
+    preset file: rate=24000 channels=1 samples=240 text='From a café.' embedding_only=0 language=''
+    preset side: rate=24000 channels=1 samples=240 text='From a café.' embedding_only=0 language=''
+a voice twice:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: duplicate --voice name 'a'
+  queues=declared
+  exit=2 usage=0
+a missing voice:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: cannot open voice reference <base>/voices/missing.wav
+  queues=declared
+  exit=2 usage=0
+a missing voice, check:
+  | probe fake
+  | Error: cannot open voice reference <base>/voices/missing.wav
+  queues=unset
+  exit=2 usage=0
+a missing voice and no context:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --context must be at least 1
+  queues=declared
+  exit=2 usage=0
+voices, check:
+  | probe fake
+  queues=unset
+  exit=0 usage=0
+empty.wav:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: <base>/voices/empty.wav: reference audio must be a RIFF WAV
+  queues=declared
+  exit=2 usage=0
+broken.wav:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: <base>/voices/broken.wav: reference audio must be a RIFF WAV
+  queues=declared
+  exit=2 usage=0
+cut.wav:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: <base>/voices/cut.wav: reference WAV is truncated
+  queues=declared
+  exit=2 usage=0
+silent.wav:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: <base>/voices/silent.wav: reference WAV format is unsupported
+  queues=declared
+  exit=2 usage=0
+long.wav:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: <base>/voices/long.wav: reference WAV must be at most 30 seconds
+  queues=declared
+  exit=2 usage=0
+texts for nobody:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --voice-text names unknown voice 'b'
+  queues=declared
+  exit=2 usage=0
+a language for nobody:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --voice-lang names unknown voice 'd'
+  queues=declared
+  exit=2 usage=0
+custom voices:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=tts artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=
+  | [INFO] [loader] event=load_completed kind=tts elapsed_ms=N monotonic_us=N model=qwen3-tts-12hz-1.7b-customvoice sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  serves
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-customvoice' backend=native-hip rate=48000 variant=2 text_streaming=1
+    conditioning=11001 default='' voices=[ryan][vivian] aliases= serves=01000000
+a preset for custom voices:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=tts artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=
+  | Error enabling Qwen3-TTS service: voice presets require a TTS model that supports reference presets
+  | [ERROR] [loader] event=load_failed kind=tts rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  exit=1 usage=0
+voice design:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=tts artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=
+  | [INFO] [loader] event=load_completed kind=tts elapsed_ms=N monotonic_us=N model=qwen3-tts-12hz-1.7b-voice-design sessions=1 context_tokens=4096 rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  serves
+  ready=1 error='' id='qwen3-tts-12hz-1.7b-voice-design' backend=native-hip rate=24000 variant=1 text_streaming=0
+    conditioning=10002 default='voice-design' voices=[voice-design] aliases= serves=01000000
+an unsupported variant:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=tts artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=
+  | Error enabling Qwen3-TTS service: TTS provider does not support any synthesis conditioning mode
+  | [ERROR] [loader] event=load_failed kind=tts rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  exit=1 usage=0
+contradicting modes:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=tts artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=
+  | Error enabling Qwen3-TTS service: TTS provider cannot require reference audio when unconditioned synthesis is enabled
+  | [ERROR] [loader] event=load_failed kind=tts rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  exit=1 usage=0
+no rate:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=tts artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=
+  | Error enabling Qwen3-TTS service: invalid TTS output sample rate
+  | [ERROR] [loader] event=load_failed kind=tts rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  exit=1 usage=0
+too high a rate:
+  | probe fake
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=tts artifact=<base>/fake rss_mib=N host_available_mib=N
+  | probe fake
+  | probe fake
+  | create fake context=4096 projector=
+  | Error enabling Qwen3-TTS service: invalid TTS output sample rate
+  | [ERROR] [loader] event=load_failed kind=tts rss_mib=N host_available_mib=N
+  | runner unloaded
+  queues=declared
+  exit=1 usage=0

@@ -8,8 +8,8 @@
 #include <vector>
 
 #include "src/formats/image/image.hpp"
-#include "src/serving/audio/audio_buffer.hpp"
-#include "src/serving/audio/audio_stream.hpp"
+#include "src/serving/audio/cpp/audio_buffer.hpp"
+#include "tests/support/audio_stream.hpp"
 
 namespace core = gufo::core;
 namespace server = gufo::server;

@@ -912,7 +912,10 @@
         "src/serving/*/video*",
         "src/ext/video.hpp",
         "src/serving/decision/**",
-        "src/ext/decision.hpp"
+        "src/ext/decision.hpp",
+        "src/cli/dispatch/cpp/decision_shim.cpp",
+        "src/cli/dispatch/src/serve/decision.rs",
+        "src/cli/dispatch/src/serve/video.rs"
       ],
       "owners": []
     },
@@ -962,12 +965,14 @@
         "src/models/qwen3_asr/**",
         "src/serving/*/asr*",
         "src/serving/*/audio_asr*",
+        "src/serving/*/transcription*",
+        "src/serving/audio/src/clip.rs",
         "src/serving/*/voice_*",
         "src/cli/transcribe*",
         "src/protocol/realtime_voice/**",
         "tests/functional/asr_service.py",
         "src/ext/asr.hpp",
-        "src/serving/api/multipart.*"
+        "src/protocol/http/src/multipart.rs"
       ],
       "owners": [
         "asr",
@@ -979,12 +984,13 @@
       "priority": 20,
       "paths": [
         "src/models/qwen3_tts/**",
+        "src/serving/*/speech*",
         "src/serving/*/tts*",
-        "src/serving/*/audio_tts*",
         "src/protocol/speech_request/**",
         "src/protocol/speech_stream/**",
         "tests/functional/tts_service.py",
-        "src/ext/tts.hpp"
+        "src/ext/tts.hpp",
+        "src/cli/dispatch/cpp/speak_shim.cpp"
       ],
       "owners": [
         "tts",
@@ -999,9 +1005,11 @@
         "tools/models/qwen_image_21/**",
         "src/serving/*/image*",
         "src/serving/*/sdapi*",
+        "src/serving/api/router/src/painter.rs",
         "src/protocol/image_request/**",
         "tests/functional/image_service.py",
-        "src/ext/image.hpp"
+        "src/ext/image.hpp",
+        "src/cli/dispatch/src/serve/image.rs"
       ],
       "owners": [
         "image"
@@ -1011,11 +1019,11 @@
       "id": "shared-audio",
       "priority": 20,
       "paths": [
-        "src/serving/*/audio_stream*",
         "src/serving/*/audio_websocket*",
         "tests/serving/audio/audio_websocket*",
         "tests/functional/fixtures/audio/**",
-        "src/serving/api/websocket_upgrade.*"
+        "src/serving/api/websocket_upgrade.*",
+        "src/cli/dispatch/src/serve/speech.rs"
       ],
       "owners": [
         "asr",
@@ -1104,7 +1112,7 @@
         "src/serving/*/generation_parse*",
         "src/serving/text/generation_parse/**",
         "src/cli/dispatch/src/sampling.rs",
-        "src/serving/text/sampling_request.hpp",
+        "src/serving/text/sampling_request.*",
         "src/serving/*/chat*",
         "src/serving/*/tool*",
         "src/serving/*/json*"
@@ -1132,6 +1140,7 @@
         "tests/cli/bench/bench_test.cpp",
         "tests/serving/text/component_text_cache_*",
         "tests/protocol/http_server/http_server_signals_test.cpp",
+        "tests/serving/api/http_replies*",
         "tests/serving/api/http_server_*",
         "tests/runtime/sampling/logit_sampler_test.cpp",
         "tests/serving/text/generation_parse_*",
@@ -1142,7 +1151,8 @@
         "tests/serving/text/text_model_runner_test.cpp",
         "tests/runtime/logging/trace_test.cpp",
         "tests/support/*.py",
-        "tests/support/cli_command_line.*"
+        "tests/support/cli_command_line.*",
+        "tests/support/serve_scenario.hpp"
       ],
       "owners": []
     },
@@ -1161,7 +1171,8 @@
         "flake.nix",
         "flake.lock",
         ".devops/**",
-        ".github/**",
+        ".github/workflows/devlab-linux.yml",
+        ".github/workflows/linux-build.yml",
         "version.txt",
         "tests/functional/devlab*",
         "tests/functional/service_phases.py",
@@ -1306,7 +1317,27 @@
         ".release-please-manifest.json",
         "release-please-config.json",
         "rustfmt.toml",
-        "vcpkg.json"
+        "vcpkg.json",
+        ".github/ISSUE_TEMPLATE/**",
+        ".github/actionlint.yaml",
+        ".github/dependabot.yml",
+        ".github/pull_request_template.md",
+        ".github/workflows/arch-package.yml",
+        ".github/workflows/benchmarks-website.yml",
+        ".github/workflows/caches.yml",
+        ".github/workflows/checks.yml",
+        ".github/workflows/devlab-comment.yml",
+        ".github/workflows/devlab-windows.yml",
+        ".github/workflows/docs-website.yml",
+        ".github/workflows/pr-title.yml",
+        ".github/workflows/release-please.yml",
+        ".github/workflows/release-summary.yml",
+        ".github/workflows/review-guide.yml",
+        ".github/workflows/review-guide-comment.yml",
+        ".github/workflows/sanitizer.yml",
+        ".github/workflows/warm-caches.yml",
+        ".github/workflows/windows-build.yml",
+        ".github/workflows/windows-release.yml"
       ],
       "owners": []
     },
@@ -1328,7 +1359,8 @@
         "src/models/yue2/**",
         "src/ext/audio_generation*",
         "include/gufo/ext/experimental/audio_generation.hpp",
-        "src/serving/api/media_api*",
+        "src/serving/api/media_*",
+        "src/serving/api/router/src/media*",
         "src/cli/dispatch/src/serve/media.rs",
         "tests/functional/music_service.py",
         "src/serving/media/**",
@@ -1336,11 +1368,21 @@
         "src/ext/frame_postprocess.hpp",
         "src/ext/object_generation.hpp",
         "src/ext/tts.hpp",
-        "src/serving/api/multipart.*"
+        "src/protocol/http/src/multipart.rs"
       ],
       "owners": [
         "yue2-3b"
       ]
+    },
+    {
+      "id": "planner-tests",
+      "priority": 20,
+      "paths": [
+        "tests/functional/test_devlab.py",
+        "tests/functional/test_impact.py",
+        "tests/functional/test_report.py"
+      ],
+      "owners": []
     },
     {
       "id": "private-deepseek41",
@@ -1409,6 +1451,17 @@
       ],
       "owners": [
         "qwen3-reranker-0.6b"
+      ]
+    },
+    {
+      "id": "service-host",
+      "priority": 10,
+      "paths": [
+        "src/serving/launch/serve_host/**"
+      ],
+      "owners": [
+        "qwen3-reranker-0.6b",
+        "yue2-3b"
       ]
     },
     {

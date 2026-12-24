@@ -147,6 +147,9 @@ typedef enum GufoGenerationToolChoice {
 /* The dialect's tagged values carry no type: the declared schema settles
    each is_string. */
 #define GUFO_GENERATION_UNTYPED_VALUES 64u
+/* No grammar held the arguments to their schemas: a value that fits none of
+   its declared types is kept as written instead of rejecting the call. */
+#define GUFO_GENERATION_UNENFORCED_VALUES 128u
 
 /* Every pointer is read during gufo_generation_new or gufo_generation_parse
    only; the callbacks and context stay in use until the handle is freed. */

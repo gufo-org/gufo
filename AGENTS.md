@@ -66,7 +66,7 @@ assertions enabled. Build only the affected target during iteration:
 ```sh
 nix develop -c cmake --preset gpu-test
 nix develop -c cmake --build --preset gpu-test --target <test-target>
-nix develop -c ctest --preset gpu-full -R '^<test-name>$' --output-on-failure
+nix develop -c ctest --preset gpu-full -R '^<test-name>(\.|$)' --output-on-failure
 ```
 
 The same CMake/CTest commands work outside Nix. `ctest --preset cpu-ci` runs

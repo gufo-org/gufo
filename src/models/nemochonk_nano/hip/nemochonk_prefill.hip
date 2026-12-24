@@ -6,12 +6,15 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <utility>
 
-#include "src/models/nemochonk_nano/hip/nemochonk_prefill.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_mxfp4_raw.hpp"
+#include "src/models/nemochonk_nano/hip/nemochonk_prefill.hpp"
 
 #pragma clang fp contract(off)
+
+#include "src/models/nemochonk_nano/hip/nemochonk_activations.hpp"
 
 namespace gufo::models::nemochonk::hipk {
 
@@ -42,13 +45,76 @@ __device__ __forceinline__ void LdsBarrier() {
   asm volatile("s_waitcnt lgkmcnt(0)\n\ts_barrier" ::: "memory");
 }
 
-__device__ __forceinline__ v8f Wmma(v16h a, v16h b, v8f c) {
-  return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b, c);
+using u2 = unsigned __attribute__((ext_vector_type(2)));
+using u4 = unsigned __attribute__((ext_vector_type(4)));
+using f4 = float __attribute__((ext_vector_type(4)));
+
+/// A wave-uniform base in scalar registers, for loads and stores at a lane's
+/// 32-bit byte offset: the address the instruction adds itself. clang otherwise
+/// folds the base into 64-bit vector arithmetic, and every vector instruction
+/// takes the matrix cores' time. The offset is a variable of the caller, made
+/// opaque in place: else clang widens it to 64 bits outside the loop, and an
+/// opaque copy per access would cost a register each.
+class UniformBase {
+public:
+  __device__ __forceinline__ explicit UniformBase(const void* p)
+      : p_((Global*)p) {
+    u2 v = __builtin_bit_cast(u2, p_);
+    v.x = __builtin_amdgcn_readfirstlane(v.x);
+    v.y = __builtin_amdgcn_readfirstlane(v.y);
+    p_ = __builtin_bit_cast(Global*, v);
+  }
+  /// The base `bytes` (wave-uniform) further on, in scalar arithmetic.
+  __device__ __forceinline__ UniformBase At(std::size_t bytes) const {
+    UniformBase b = *this;
+    b.p_ += bytes;
+    return b;
+  }
+  template<typename T>
+  __device__ __forceinline__ void Store(unsigned& offset, T v) const {
+    asm("" : "+v"(offset));
+    *(__attribute__((address_space(1))) T*)(p_ + offset) = v;
+  }
+  template<typename T>
+  __device__ __forceinline__ T Load(unsigned& offset, int imm = 0) const {
+    asm("" : "+v"(offset));
+    return *(const __attribute__((address_space(1))) T*)(p_ + offset + imm);
+  }
+
+private:
+  using Global = const __attribute__((address_space(1))) std::uint8_t;
+  Global* p_;
+};
+
+/// f(e) for the rows 16 m + 2 e + hi (e < 8) of fragment m that lie within
+/// [first, count): one uniform test when all sixteen do, so their stores issue
+/// back to back (a branch a store costs more than the store).
+template<typename F>
+__device__ __forceinline__ void FragmentRows(int m, int first, int count,
+                                             int hi, F f) {
+  if (16 * m >= first && 16 * m + 16 <= count) {
+#pragma unroll
+    for (int e = 0; e < 8; ++e)
+      f(e);
+    return;
+  }
+#pragma unroll
+  for (int e = 0; e < 8; ++e) {
+    const int row = 16 * m + 2 * e + hi;
+    if (row >= first && row < count)
+      f(e);
+  }
 }
 
-/// As nemochonk_kernels.hip's (the same expression, the same flags).
-__device__ inline float Silu(float x) {
-  return x / (1.0f + expf(-x));
+/// Wmma with a zero third operand, which clang would put in eight registers.
+__device__ __forceinline__ v8f WmmaFromZero(v16h a, v16h b) {
+  v8f d;
+  asm("v_wmma_f32_16x16x16_f16 %0, %1, %2, 0" : "=&v"(d) : "v"(a), "v"(b));
+  return d;
+}
+
+__device__ __forceinline__ v8f Wmma(v16h a, v16h b, v8f c) {
+  return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b, c);
 }
 
 /// GdpConvKernel's taps as its build contracts them, spelled out: the
@@ -59,12 +125,6 @@ __device__ inline float ConvTaps(float h0, float h1, float h2, float x,
   float a = __builtin_fmaf(h0, w.x, h1 * w.y);
   a = __builtin_fmaf(h2, w.z, a);
   return __builtin_fmaf(x, w.w, a);
-}
-
-__device__ inline float Relu2(float v) {
-  v = 16.0f * tanhf(v * (1.0f / 16.0f));
-  v = fmaxf(v, 0.0f);
-  return v * v;
 }
 
 /// 2^(e - 128) as ggml's GGML_E8M0_TO_FP32_HALF.
@@ -87,23 +147,33 @@ __device__ __forceinline__ v16h Q8ToHalf(uint4 q) {
   return __builtin_bit_cast(v16h, r) - static_cast<_Float16>(1152.0f);
 }
 
-/// 16 MXFP4 nibbles (the low or high nibbles of a block's 16 bytes) -> the
-/// exact F16 kvalues {0, 1, 2, 3, 4, 6, 8, 12} with sign; every value's low
-/// byte is zero, so a byte table gives the high byte. Zero stays +0.
-__device__ __forceinline__ v16h Fp4ToHalf(uint4 q, int shift) {
+/// 16 MXFP4 nibbles (the low or high nibbles of a block's 16 bytes) -> F16
+/// kvalues {0, 1, 2, 3, 4, 6, 8, 12} with sign; every value's low byte is
+/// zero, so a byte table `t` (eight high bytes) gives the high byte. Zero must
+/// come out as +0: the repack stores no -0 (Mxfp4NoNegativeZero); kRawZeros
+/// also takes a GGUF's own bytes, which may.
+template<bool kRawZeros = false>
+__device__ __forceinline__ v16h Fp4Lookup(uint4 q, int shift, uint2 t) {
   const unsigned w[4] = {q.x, q.y, q.z, q.w};
   v8u r;
 #pragma unroll
   for (int i = 0; i < 4; ++i) {
-    const unsigned n = (w[i] >> shift) & 0x0F0F0F0Fu;
     const unsigned mag =
-        __builtin_amdgcn_perm(0x4A484644u, 0x42403C00u, n & 0x07070707u);
-    const unsigned sgn = (n << 4) & (mag + 0x7F7F7F7Fu) & 0x80808080u;
-    const unsigned m = mag | sgn;
+        __builtin_amdgcn_perm(t.y, t.x, (w[i] >> shift) & 0x07070707u);
+    unsigned sgn = shift == 0 ? w[i] << 4 : w[i];
+    if constexpr (kRawZeros)
+      sgn &= mag + 0x7F7F7F7Fu;
+    const unsigned m = mag | (sgn & 0x80808080u);
     r[2 * i] = __builtin_amdgcn_perm(0u, m, 0x010C000Cu);
     r[2 * i + 1] = __builtin_amdgcn_perm(0u, m, 0x030C020Cu);
   }
   return __builtin_bit_cast(v16h, r);
+}
+
+/// The exact kvalues.
+template<bool kRawZeros = false>
+__device__ __forceinline__ v16h Fp4ToHalf(uint4 q, int shift) {
+  return Fp4Lookup<kRawZeros>(q, shift, uint2{0x42403C00u, 0x4A484644u});
 }
 
 /// The fold mode's weight for E8M0 exponent e: its F16 kvalue times
@@ -148,19 +218,18 @@ __device__ __forceinline__ float FoldUnscale(int fb) {
 
 /// Fp4ToHalf with the tables of FoldTables.
 __device__ __forceinline__ v16h Fp4ToHalfFold(uint4 q, int shift, uint2 t) {
-  const unsigned w[4] = {q.x, q.y, q.z, q.w};
-  v8u r;
-#pragma unroll
-  for (int i = 0; i < 4; ++i) {
-    const unsigned n = (w[i] >> shift) & 0x0F0F0F0Fu;
-    const unsigned mag = __builtin_amdgcn_perm(t.y, t.x, n & 0x07070707u);
-    const unsigned sgn = (n << 4) & (mag + 0x7F7F7F7Fu) & 0x80808080u;
-    const unsigned m = mag | sgn;
-    r[2 * i] = __builtin_amdgcn_perm(0u, m, 0x010C000Cu);
-    r[2 * i + 1] = __builtin_amdgcn_perm(0u, m, 0x030C020Cu);
-  }
-  return __builtin_bit_cast(v16h, r);
+  return Fp4Lookup(q, shift, t);
 }
+
+/// A fragment's eight sums as an array.
+struct Values {
+  float v[8];
+  __device__ __forceinline__ explicit Values(const v8f& a) {
+#pragma unroll
+    for (int e = 0; e < 8; ++e)
+      v[e] = a[e];
+  }
+};
 
 struct GemmArgs {
   const std::uint8_t* wq;  // Q8 int8 rows, or MXFP4 nibbles [e][n][k/32][16]
@@ -169,7 +238,7 @@ struct GemmArgs {
   // Streamed MoE experts: device [e] addresses in their GGUF layout
   // (nemochonk_mxfp4_raw.hpp); wq, ws and we2 are then unused.
   const void* const* wtable;
-  int n, k, ldq;           // ldq: Q8 bytes between rows
+  int n, k, ldq;  // ldq: Q8 bytes between rows
   const float* x;
   int ldx;
   float* y;
@@ -181,6 +250,7 @@ struct GemmArgs {
   const std::int32_t* bucket;
   const int4* tiles;
   const int* ntiles;
+  int* claims;  // {next unit, blocks done}: down, up's classes 1..kMoeRegWNa
   int in_div;
   // Dense: token tiles per panel (see GemmQ8Kernel).
   int panel;
@@ -479,150 +549,191 @@ __global__ __launch_bounds__(NW* kWave) void GemmQ8Kernel(GemmArgs g) {
   Dispatch<Split, WM, TM, TN, KC, NW>(g, r0, t0, count, lds);
 }
 
+/// Least waves a SIMD of the Reg-W kernels: three 8-wave blocks a WGP on
+/// gfx1151's 1,536 registers (at most 240 a wave), two on gfx1150's 1,024.
+/// Without the limit clang takes all 256, and one block fewer fits.
+#ifdef __gfx1151__
+constexpr unsigned kRegWWaves = 6;
+#else
+constexpr unsigned kRegWWaves = 4;
+#endif
+
+/// v of lane l ^ 16.
+__device__ __forceinline__ unsigned SwapHalves(unsigned v) {
+  // Every lane is written, so the instruction's old value is left undefined: a
+  // constant would cost a move.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wuninitialized"
+  int old;
+  return static_cast<unsigned>(__builtin_amdgcn_permlanex16(
+      old, static_cast<int>(v), 0x76543210, static_cast<int>(0xfedcba98u),
+      false, false));
+#pragma clang diagnostic pop
+}
+__device__ __forceinline__ float SwapHalves(float v) {
+  return __builtin_bit_cast(float, SwapHalves(__builtin_bit_cast(unsigned, v)));
+}
+__device__ __forceinline__ v16h SwapHalves(v16h v) {
+  v8u u = __builtin_bit_cast(v8u, v);
+#pragma unroll
+  for (int i = 0; i < 8; ++i)
+    u[i] = SwapHalves(u[i]);
+  return __builtin_bit_cast(v16h, u);
+}
+
 /// GemmQ8GdpConv's epilogue for a tile of conv channels (whole 256-channel
-/// tiles: wave w holds channels r0 + 16 w + ln, rows 16 m + 2 e + hi). The
-/// GDP causal conv of rows 3.. of the tile from the tile's own raw rows
-/// (row t - 1 is the partner half-wave's, so permlanex16), as GdpConvKernel
-/// computes it: a = h0 w.x + h1 w.y + h2 w.z + x w.w, SiLU, then for q / k
-/// channels the L2 norm over each 128-channel head row, its sum of squares
-/// in a fixed order: a 16-lane butterfly per wave (xor 1, 2, 4, 8), then the
-/// 8 waves' sums in ascending order (GdpConvFixKernel spells out the same
-/// order). Rows 0..2 need the previous tile's rows: their raw values and the
-/// tile's last 3 are stored to proj for GdpConvFixKernel and the history.
-template<int NA, int NW, int kBm>
+/// tiles: lane l of wave w holds channel r0 + 32 w + l). acc is
+/// GemmQ8RegWKernel's: after one exchange between the half-waves a lane has
+/// its channel's 16 NA rows. The GDP causal conv of rows 3.. of the tile from
+/// the tile's own raw rows, as GdpConvKernel computes it: a = h0 w.x + h1 w.y
+/// + h2 w.z + x w.w, SiLU, then for q / k channels the L2 norm over each
+/// 128-channel head row, its sum of squares in a fixed order: a 16-lane
+/// butterfly per half-wave (xor 1, 2, 4, 8), then the 8 half-waves' sums in
+/// ascending order (GdpConvFixKernel spells out the same order). Rows 0..2
+/// need the previous tile's rows: their raw values and the tile's last 3 are
+/// stored to proj for GdpConvFixKernel and the history.
+template<int NA, int NW, int kBm, bool Full>
 __device__ __forceinline__ void ConvEpilogue(const GemmArgs& g,
-                                             v8f (&acc)[NA][1], int t0, int r0,
+                                             v8f (&acc)[NA][2], int t0, int r0,
                                              int count, float* red) {
-  static_assert(NW == 16 && kBm == 16 * 8, "conv: 256-channel tiles");
+  static_assert(NW == 8 && kBm == 16 * 8, "conv: 256-channel tiles");
+  constexpr int kT = 16 * NA, kChunks = 2 * NW;  // 16-channel chunks
   const int lane = threadIdx.x % kWave, wave = threadIdx.x / kWave;
   const int ln = lane & 15, hi = lane >> 4;
-  const int col = r0 + wave * 16 + ln;
+  const int col = r0 + static_cast<int>(threadIdx.x);
   const float4 cw = *reinterpret_cast<const float4*>(g.cw + 4 * col);
   const bool norm = r0 < g.cnorm;
-  // Stores from the tile's uniform row-0 bases with 32-bit lane offsets
-  // (scalar-base stores, no 64-bit address math per element).
-  float* const ybase = g.y + static_cast<std::size_t>(t0) * g.ldy;
-  float* const obase = g.cout + static_cast<std::size_t>(t0) * g.cch;
-  const auto yat = [&](int tl) -> float& {
-    return ybase[static_cast<unsigned>(tl * g.ldy + col)];
+  // Row t of the lane's channel (after the exchange below).
+  const auto at = [&](int t) -> float {
+    return acc[t / 16][t % 16 / 8][t % 8];
   };
-  const auto oat = [&](int tl) -> float& {
-    return obase[static_cast<unsigned>(tl * g.cch + col)];
+  // f(t, row t) for the rows within [first, count): one uniform test when all
+  // sixteen of a fragment are. (The values are read before the tests: clang
+  // else merges the reads into an indexed one, from memory.)
+  const auto rows_from = [&](int first, auto f) {
+#pragma unroll
+    for (int m = 0; m < NA; ++m) {
+      asm volatile("" : "+v"(acc[m][0]), "+v"(acc[m][1]));
+      float r[16];
+#pragma unroll
+      for (int i = 0; i < 16; ++i)
+        r[i] = at(16 * m + i);
+      const bool whole = Full || 16 * m + 16 <= count;
+#pragma unroll
+      for (int i = 0; i < 16; ++i)
+        if (16 * m + i >= first && (whole || 16 * m + i < count))
+          f(16 * m + i, r[i]);
+    }
   };
-  const auto swap = [](float v) {
-    return __builtin_bit_cast(float, __builtin_amdgcn_permlanex16(
-                                         0, __builtin_bit_cast(int, v),
-                                         0x76543210, 0xfedcba98, false, false));
+  const auto row_of = [&](float* base, int t, int ld) {
+    return UniformBase(base + static_cast<std::size_t>(t0 + t) * ld);
   };
-  constexpr int kQ = 8 * NA;  // rows 2 q + hi
-  const auto each = [&](auto f) {
-    [&]<int... Q>(std::integer_sequence<int, Q...>) {
-      (f(std::integral_constant<int, Q>{}), ...);
-    }(std::make_integer_sequence<int, kQ>{});
-  };
-  // A tile holding a captured row (rare) stores all its raw rows; the
-  // test is per tile, uniform.
+  unsigned c_off = col * sizeof(float);
+#pragma unroll
+  for (int m = 0; m < NA; ++m) {
+    float r[16];
+#pragma unroll
+    for (int e = 0; e < 8; ++e) {  // rows 2 e + hi here, 2 e + 1 - hi there
+      const float own = acc[m][0][e], other = SwapHalves(acc[m][1][e]);
+      r[2 * e] = hi ? other : own;
+      r[2 * e + 1] = hi ? own : other;
+    }
+#pragma unroll
+    for (int i = 0; i < 16; ++i) {
+      asm("" : "+v"(r[i]));  // one fragment's temporaries at a time
+      acc[m][i / 8][i % 8] = r[i];
+    }
+  }
+  // The raw rows the neighbouring tile and the history need: the first and
+  // last three; a tile holding a captured row (rare) stores all of them.
   bool all = false;
   for (int i = 0; i < g.ncap; ++i) {
     const int r = g.cap_rows[i] - g.row0 - t0;  // rows r - 2..r
     all = all || (r >= 0 && r - 2 < count);
   }
-  each([&](auto qc) {
-    constexpr int q = decltype(qc)::value;
-    const int tl = 2 * q + hi;
-    if (tl < count && (all || tl < 3 || tl >= count - 3))
-      yat(tl) = acc[q / 8][0][q % 8];
-  });
-  // Row 2 q + hi from rows 2 q + hi - 1..3 (all lanes run every swap; rows
-  // 0..2 come out unused).
-  // Rows in kChains interleaved chains: each row's inputs pass an opaque
-  // step that depends on the result kChains rows back, so the swaps of all
-  // rows are not hoisted together (registers), while kChains rows' latency
-  // overlaps (one chain of 8 NA rows serialized the epilogue).
-  constexpr int kChains = 4;
-  float chain[kChains] = {};
-  const auto conv = [&](auto qc) -> float {
-    constexpr int q = decltype(qc)::value;
-    constexpr int q1 = q > 0 ? q - 1 : 0, q2 = q > 1 ? q - 2 : 0;
-    float x0 = acc[q / 8][0][q % 8];
-    float own1 = acc[q1 / 8][0][q1 % 8];
-    float own2 = acc[q2 / 8][0][q2 % 8];
-    asm volatile(""
-                 : "+v"(x0), "+v"(own1), "+v"(own2)
-                 : "v"(chain[q % kChains]));
-    const float p0 = swap(x0), p1 = swap(own1), p2 = swap(own2);
-    const float x1 = hi ? p0 : p1;  // row t - 1
-    const float x2 = own1;          // row t - 2
-    const float x3 = hi ? p1 : p2;  // row t - 3
-    const float v = Silu(ConvTaps(x3, x2, x1, x0, cw));
-    chain[q % kChains] = v;
-    return v;
-  };
-  if (norm) {
-    // Each row's v replaces its raw value once no later row needs that
-    // (two rows on), so pass 2 rescales without recomputing.
-    float pend0 = 0.0f, pend1 = 0.0f;
-    each([&](auto qc) {
-      constexpr int q = decltype(qc)::value;
-      const float v = conv(qc);
-      float sq = v * v;
-      // xor 1, 2, 4, 8 within each 16-lane row (DPP row_xmask).
-      const auto xm = [](float v, auto oc) {
-        return __builtin_bit_cast(
-            float, __builtin_amdgcn_update_dpp(0, __builtin_bit_cast(int, v),
-                                               0x160 | decltype(oc)::value, 0xf,
-                                               0xf, false));
-      };
-      sq = sq + xm(sq, std::integral_constant<int, 1>{});
-      sq = sq + xm(sq, std::integral_constant<int, 2>{});
-      sq = sq + xm(sq, std::integral_constant<int, 4>{});
-      sq = sq + xm(sq, std::integral_constant<int, 8>{});
-      if (ln == 0)
-        red[(2 * q + hi) * NW + wave] = sq;
-      if constexpr (q >= 2)
-        acc[(q - 2) / 8][0][(q - 2) % 8] = pend0;
-      pend0 = pend1;
-      pend1 = v;
-    });
-    acc[(kQ - 2) / 8][0][(kQ - 2) % 8] = pend0;
-    acc[(kQ - 1) / 8][0][(kQ - 1) % 8] = pend1;
-    LdsBarrier();
-    // Each (row, 128-channel group) scale once a block (thread i: row i / 2,
-    // group i % 2), not once per wave: the same sum order and expression.
-    float* scl = red + kBm * NW;
-    static_assert(2 * kBm <= NW * kWave, "one scale a thread");
-    {
-      const int i = threadIdx.x;
-      if (i < 2 * kBm) {
-        const float* rp = red + (i / 2) * NW + (i % 2) * 8;
-        float ss = rp[0];
 #pragma unroll
-        for (int w = 1; w < 8; ++w)
-          ss = ss + rp[w];
-        scl[i] = 1.0f / sqrtf(ss / 128 + 1e-6f / 128);
-      }
-    }
-    LdsBarrier();
-    const float inv = 1.0f / sqrtf(static_cast<float>(128));
-    const int grp = wave / 8;
-    each([&](auto qc) {
-      constexpr int q = decltype(qc)::value;
-      const int tl = 2 * q + hi;
-      const float v = acc[q / 8][0][q % 8];
-      if (tl >= 3 && tl < count) {
-        const float scale = scl[tl * 2 + grp];
-        oat(tl) = (v * scale) * inv;
-      }
-    });
-  } else {
-    each([&](auto qc) {
-      constexpr int q = decltype(qc)::value;
-      const int tl = 2 * q + hi;
-      const float v = conv(qc);
-      if (tl >= 3 && tl < count)
-        oat(tl) = v;
-    });
+  for (int t = 0; t < kT; ++t) {
+    const float v = at(t);
+    if (t < count && (all || t < 3 || t >= count - 3))
+      row_of(g.y, t, g.ldy).Store(c_off, v);
   }
+  // acc becomes Silu(taps), eight rows at a time (rows 0..2 unused).
+  float h[3] = {};  // the three rows before
+#pragma unroll
+  for (int t8 = 0; t8 < kT; t8 += 8) {
+    v8f& a = acc[t8 / 16][t8 % 16 / 8];
+    float x[11], v[8];
+#pragma unroll
+    for (int i = 0; i < 11; ++i)
+      x[i] = i < 3 ? h[i % 3] : a[(i - 3) & 7];
+#pragma unroll
+    for (int i = 0; i < 8; ++i)
+      v[i] = ConvTaps(x[i], x[i + 1], x[i + 2], x[i + 3], cw);
+#pragma unroll
+    for (int i = 0; i < 3; ++i)
+      h[i] = x[8 + i];
+    Silu8(v);
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+      asm("" : "+v"(v[i]));
+      a[i] = v[i];
+    }
+  }
+  if (!norm) {
+    rows_from(
+        3, [&](int t, float v) { row_of(g.cout, t, g.cch).Store(c_off, v); });
+    return;
+  }
+  // Each row's sum of squares over a half-wave's 16 channels, lanes xor 1, 2,
+  // 4 and 8 in turn. Every step pairs two rows: the lanes with a zero bit
+  // take the first, the others the second, so each sum is made once and lane
+  // ln ends with rows t = 16 i + ln.
+  const auto pair_up = [&](auto step, auto& sq, int n) {
+    constexpr int kXor = decltype(step)::value;
+    const bool second = (ln & kXor) != 0;
+#pragma unroll
+    for (int i = 0; i < n; i += 2) {
+      const float keep = second ? sq[i + 1] : sq[i];
+      const float send = second ? sq[i] : sq[i + 1];
+      float sum;
+      asm("v_add_f32_dpp %0, %1, %2 row_xmask:%3"
+          : "=v"(sum)
+          : "v"(send), "v"(keep), "i"(kXor));
+      sq[i / 2] = sum;
+    }
+  };
+#pragma unroll
+  for (int m = 0; m < NA; ++m) {
+    float sq[16];
+#pragma unroll
+    for (int i = 0; i < 16; ++i)
+      sq[i] = at(16 * m + i) * at(16 * m + i);
+    pair_up(std::integral_constant<int, 1>{}, sq, 16);
+    pair_up(std::integral_constant<int, 2>{}, sq, 8);
+    pair_up(std::integral_constant<int, 4>{}, sq, 4);
+    pair_up(std::integral_constant<int, 8>{}, sq, 2);
+    red[(16 * m + ln) * kChunks + 2 * wave + hi] = sq[0];
+  }
+  LdsBarrier();
+  // Each (128-channel group, row) scale once a block, four neighbouring rows
+  // to an aligned load: the same sum order and expression.
+  float* scl = red + kBm * kChunks;
+  static_assert(2 * kBm == NW * kWave, "one scale a thread");
+  {
+    const int t = threadIdx.x % kBm, group = threadIdx.x / kBm;
+    const float* rp = red + t * kChunks + group * 8;
+    float ss = rp[0];
+#pragma unroll
+    for (int w = 1; w < 8; ++w)
+      ss = ss + rp[w];
+    scl[threadIdx.x] = 1.0f / sqrtf(ss / 128 + 1e-6f / 128);
+  }
+  LdsBarrier();
+  const float inv = 1.0f / sqrtf(static_cast<float>(128));
+  const float* own_scl = scl + wave / (NW / 2) * kBm;
+  rows_from(3, [&](int t, float v) {
+    row_of(g.cout, t, g.cch).Store(c_off, (v * own_scl[t]) * inv);
+  });
 }
 
 /// Rows t0..t0 + 2 of every 128-row tile (t0 = 128 blockIdx.y), one
@@ -704,129 +815,132 @@ __global__ __launch_bounds__(256) void GdpConvHistFromKernel(
 }
 
 /// kF16 Q8 GEMM with the weights in registers ("Reg-W"): a block of NW waves
-/// covers 16 TMW tokens x 16 NW TN rows; each wave loads its 16 TN weight
-/// rows straight from memory one 32-value block ahead (a register ring),
-/// decodes them to F16 B fragments once and multiplies NA token fragments
-/// from LDS with them (activations staged per K64, double buffered). NA is
+/// covers 16 TMW tokens x 32 NW rows. A WMMA computes the even token rows in
+/// lanes 0..15 and the odd ones in lanes 16..31, each half from its own copy
+/// of the weight fragment. So the half-waves decode different rows, a lane
+/// its own one, and each fragment serves two WMMAs: as decoded (acc[m][0]:
+/// lane l's column is its own row's) and with the half-waves exchanged
+/// (acc[m][1]: lane l ^ 16's). Weights load straight from memory one 32-value
+/// block ahead, activations are staged in LDS per K64, double buffered. NA is
 /// a template parameter (whole tiles TMW, the tail tile fewer) so every loop
 /// is unrolled without per-fragment branches. The per-output arithmetic is
 /// GemmQ8Kernel's (verified byte-identical), so values do not change.
-template<int TMW, int TN, int NW, int NA, bool Occ1 = false, bool XH = false,
-         bool Conv = false, bool YH = false>
-__global__ __launch_bounds__(NW* kWave) void GemmQ8RegWKernel(GemmArgs g) {
+template<int TMW, int NW, int NA, bool Full, bool XH = false, bool Conv = false,
+         bool YH = false>
+__global__ __launch_bounds__(NW* kWave) __attribute__((amdgpu_waves_per_eu(
+    Full ? kRegWWaves : 4))) void GemmQ8RegWKernel(GemmArgs g) {
   // YH: y holds F16 (ldy halves), each value stored once rounded (kStore).
   static_assert(!(YH && Conv), "F16 output: plain epilogue");
-  // Occ1: claim all 256 VGPRs, so one block per WGP (the code is the same).
-  if constexpr (Occ1)
-    asm volatile("" ::: "v255");
   constexpr int kKc = 64, kStride = kKc + 8;  // halves
   constexpr int kThreads = NW * kWave;
-  constexpr int kBm = 16 * TMW, kBn = NW * 16 * TN;
-  constexpr int kPf = kBm * kKc / 4 / kThreads;  // float4 per thread / stage
-  static_assert(kBm * kKc / 4 % kThreads == 0, "activation stage split");
+  constexpr int kBm = 16 * TMW, kBn = NW * kWave;
+  constexpr int kPf = kBm * kKc / 8 / kThreads;  // 8 values a load and thread
+  static_assert(kBm * kKc / 8 % kThreads == 0, "activation stage split");
   __shared__ __attribute__((aligned(16))) _Float16 lds[2][kBm * kStride];
   const int2 tile = PanelTile(g, kBm, kBn);
   const int t0 = tile.x, r0 = tile.y;
-  const int count = min(kBm, g.rows - t0);
-  const int tid = threadIdx.x, lane = tid % kWave, wave = tid / kWave;
+  const int count = Full ? kBm : min(kBm, g.rows - t0);
+  const int tid = threadIdx.x, lane = tid % kWave;
   const int ln = lane & 15, hi = lane >> 4;
   const int kb = g.k / 32, nc = g.k / kKc;
 
   // 32-bit offsets from the uniform bases (fewer address registers).
+  using Elem = std::conditional_t<XH, u4, f4>;
+  constexpr int kEl = XH ? 1 : 2;  // loads per 8 values
   unsigned xs[kPf];
   int aofs[kPf];
 #pragma unroll
   for (int p = 0; p < kPf; ++p) {
     const int f = tid + p * kThreads;
-    const int lr = f / (kKc / 4), c4 = f % (kKc / 4);
-    xs[p] = static_cast<unsigned>(t0 + min(lr, count - 1)) * g.ldx + c4 * 4;
-    aofs[p] = lr * kStride + c4 * 4;
+    const int lr = f / (kKc / 8), c8 = f % (kKc / 8);
+    xs[p] = (static_cast<unsigned>(t0 + min(lr, count - 1)) * g.ldx + c8 * 8) *
+            (XH ? sizeof(_Float16) : sizeof(float));
+    aofs[p] = lr * kStride + c8 * 8;
   }
-  unsigned wr[TN], sr[TN];
-#pragma unroll
-  for (int j = 0; j < TN; ++j) {
-    const unsigned row = min(r0 + (wave * TN + j) * 16 + ln, g.n - 1);
-    wr[j] = row * g.ldq;
-    sr[j] = row * kb;
-  }
+  const unsigned row = min(r0 + tid, g.n - 1);
+  unsigned wr = row * g.ldq, sr = row * kb * sizeof(unsigned short);
   struct WB {
-    uint4 q[TN][2];
-    unsigned short s[TN];
+    uint4 q[2];
+    unsigned short s;
   };
+  // Each load is a uniform base (scalar arithmetic) plus the lane's 32-bit
+  // byte offset: the address the hardware adds itself.
   const auto load_w = [&](int b, WB& w) {
     b = min(b, kb - 1);  // unconditional loads (see Tile)
-#pragma unroll
-    for (int j = 0; j < TN; ++j) {
-      const uint4* q = reinterpret_cast<const uint4*>(g.wq + wr[j] + b * 32);
-      w.q[j][0] = q[0];
-      w.q[j][1] = q[1];
-      w.s[j] = reinterpret_cast<const unsigned short*>(g.ws)[sr[j] + b];
-    }
+    const UniformBase qb(g.wq + b * 32), sb(g.ws + b * 2);
+    w.q[0] = __builtin_bit_cast(uint4, qb.Load<u4>(wr));
+    w.q[1] = __builtin_bit_cast(uint4, qb.Load<u4>(wr, 16));
+    w.s = sb.Load<unsigned short>(sr);
   };
-  std::conditional_t<XH, v4h, float4> av[kPf];
+  Elem av[kPf][kEl];
   const auto load_a = [&](int c) {
     c = min(c, nc - 1);
+    const UniformBase xb(reinterpret_cast<const std::uint8_t*>(g.x) +
+                         c * kKc * (XH ? sizeof(_Float16) : sizeof(float)));
 #pragma unroll
-    for (int p = 0; p < kPf; ++p) {
-      if constexpr (XH)
-        av[p] = *reinterpret_cast<const v4h*>(
-            reinterpret_cast<const _Float16*>(g.x) + xs[p] + c * kKc);
-      else
-        av[p] = *reinterpret_cast<const float4*>(g.x + xs[p] + c * kKc);
-    }
+    for (int p = 0; p < kPf; ++p)
+#pragma unroll
+      for (int i = 0; i < kEl; ++i)
+        av[p][i] = xb.Load<Elem>(xs[p], 16 * i);
   };
   const auto store_a = [&](int buf) {
 #pragma unroll
     for (int p = 0; p < kPf; ++p) {
-      v4h h;
-      if constexpr (XH)
-        h = av[p];
-      else
-        h = v4h{static_cast<_Float16>(av[p].x), static_cast<_Float16>(av[p].y),
-                static_cast<_Float16>(av[p].z), static_cast<_Float16>(av[p].w)};
-      *reinterpret_cast<v4h*>(&lds[buf][aofs[p]]) = h;
+      u4 h;
+      if constexpr (XH) {
+        h = av[p][0];
+      } else {
+        using v8h = _Float16 __attribute__((ext_vector_type(8)));
+        v8h r;
+#pragma unroll
+        for (int i = 0; i < 8; ++i)
+          r[i] = static_cast<_Float16>(av[p][i / 4][i % 4]);
+        h = __builtin_bit_cast(u4, r);
+      }
+      *reinterpret_cast<u4*>(&lds[buf][aofs[p]]) = h;
     }
   };
 
-  v8f acc[NA][TN];
+  v8f acc[NA][2];
 #pragma unroll
   for (int m = 0; m < NA; ++m)
 #pragma unroll
-    for (int j = 0; j < TN; ++j)
+    for (int j = 0; j < 2; ++j)
       acc[m][j] = v8f{0, 0, 0, 0, 0, 0, 0, 0};
 
-
-  // One 32-value block: t = WMMA(a0, b0); t = WMMA(a1, b1, t);
-  // acc = fma(scale, t, acc), for every token fragment.
+  // One 32-value block, 16 at a time, for every token fragment.
   const auto block = [&](int buf, int kk, const WB& w) {
-    Frag b0[TN], b1[TN];
+    const _Float16 d = static_cast<_Float16>(__ushort_as_half(w.s));
+    const v16h dv = {d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d};
 #pragma unroll
-    for (int j = 0; j < TN; ++j) {
-      const _Float16 d = static_cast<_Float16>(__ushort_as_half(w.s[j]));
-      const v16h dv = {d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d};
-      b0[j].v = Q8ToHalf(w.q[j][0]) * dv;
-      b1[j].v = Q8ToHalf(w.q[j][1]) * dv;
-    }
-    // Fragments in pairs: their A loads issue together and their WMMA
-    // chains interleave (the latency of one hides behind the other).
-    constexpr int kG = NA % 2 == 0 ? 2 : 1;
+    for (int k16 = 0; k16 < 2; ++k16) {
+      uint4 q = w.q[k16];
+      int kofs = ln * kStride + kk + 16 * k16;
+      // Opaque: this step's decode and loads stay behind the previous step's
+      // multiplies (their registers die there).
 #pragma unroll
-    for (int m0 = 0; m0 < NA; m0 += kG) {
-      Frag a0[kG], a1[kG];
+      for (int m = 0; m < NA; ++m)
+        asm volatile("" : "+v"(acc[m][0]), "+v"(acc[m][1]));
+      asm volatile("" : "+v"(q.x), "+v"(q.y), "+v"(q.z), "+v"(q.w));
+      Frag own, other;
+      own.v = Q8ToHalf(q) * dv;
+      other.v = SwapHalves(own.v);
+      // Fragments in pairs: their A loads issue together and their WMMA
+      // chains interleave (the latency of one hides behind the other).
+      constexpr int kG = 1;
 #pragma unroll
-      for (int u = 0; u < kG; ++u) {
-        const _Float16* ap = &lds[buf][((m0 + u) * 16 + ln) * kStride + kk];
-        a0[u].v = *reinterpret_cast<const v16h_a16*>(ap);
-        a1[u].v = *reinterpret_cast<const v16h_a16*>(ap + 16);
-      }
-#pragma unroll
-      for (int j = 0; j < TN; ++j) {
-#pragma unroll
-        for (int u = 0; u < kG; ++u)
-          acc[m0 + u][j] = Wmma(a0[u].v, b0[j].v, acc[m0 + u][j]);
+      for (int m0 = 0; m0 < NA; m0 += kG) {
+        Frag a[kG];
 #pragma unroll
         for (int u = 0; u < kG; ++u)
-          acc[m0 + u][j] = Wmma(a1[u].v, b1[j].v, acc[m0 + u][j]);
+          a[u].v = *reinterpret_cast<const v16h_a16*>(
+              &lds[buf][(m0 + u) * 16 * kStride + kofs]);
+#pragma unroll
+        for (int u = 0; u < kG; ++u)
+          acc[m0 + u][0] = Wmma(a[u].v, own.v, acc[m0 + u][0]);
+#pragma unroll
+        for (int u = 0; u < kG; ++u)
+          acc[m0 + u][1] = Wmma(a[u].v, other.v, acc[m0 + u][1]);
       }
     }
   };
@@ -837,7 +951,7 @@ __global__ __launch_bounds__(NW* kWave) void GemmQ8RegWKernel(GemmArgs g) {
   constexpr int kLines = kBm * (kBn / 32);  // 32 floats per line
   constexpr int kPref = (kLines + kThreads - 1) / kThreads;
   float pref[kPref] = {};
-  if (g.ep == static_cast<int>(Epilogue::kAdd)) {
+  if (!Conv && !YH && g.ep == static_cast<int>(Epilogue::kAdd)) {
 #pragma unroll
     for (int i = 0; i < kPref; ++i) {
       const int l = tid + i * kThreads;
@@ -869,41 +983,184 @@ __global__ __launch_bounds__(NW* kWave) void GemmQ8RegWKernel(GemmArgs g) {
 
   if constexpr (Conv) {
     if (r0 < g.cch) {
-      ConvEpilogue<NA, NW, kBm>(g, acc, t0, r0, count,
-                                reinterpret_cast<float*>(&lds[0][0]));
+      ConvEpilogue<NA, NW, kBm, Full>(g, acc, t0, r0, count,
+                                      reinterpret_cast<float*>(&lds[0][0]));
       return;
     }
   }
 
+  // Store rows t0 + 16 m + 2 e + hi: a scalar base per pair of rows, one
+  // byte offset a lane and accumulator set.
+  using Out = std::conditional_t<YH, _Float16, float>;
+  const auto ep = Conv ? Epilogue::kStore : static_cast<Epilogue>(g.ep);
 #pragma unroll
-  for (int m = 0; m < NA; ++m) {
+  for (int j = 0; j < 2; ++j) {
+    const int col = r0 + (tid ^ (16 * j));
+    if (col >= g.n)
+      continue;
+    unsigned off = (hi * g.ldy + col) * sizeof(Out);
 #pragma unroll
-    for (int j = 0; j < TN; ++j) {
-      const int col = r0 + (wave * TN + j) * 16 + ln;
-      if (col >= g.n)
-        continue;
-#pragma unroll
-      for (int e = 0; e < 8; ++e) {
-        const int tl = m * 16 + 2 * e + hi;
-        if (tl >= count)
-          continue;
-        const float v = acc[m][j][e];
-        if constexpr (YH) {
-          reinterpret_cast<_Float16*>(
-              g.y)[static_cast<std::size_t>(t0 + tl) * g.ldy + col] =
-              static_cast<_Float16>(
-                  g.ep == static_cast<int>(Epilogue::kRelu2) ? Relu2(v) : v);
-          continue;
-        }
-        float* out = g.y + static_cast<std::size_t>(t0 + tl) * g.ldy + col;
-        if (g.ep == static_cast<int>(Epilogue::kAdd))
-          *out = *out + v;
-        else if (g.ep == static_cast<int>(Epilogue::kRelu2))
-          *out = Relu2(v);
+    for (int m = 0; m < NA; ++m) {
+      // (one fragment at a time: preparing all of them takes more registers
+      // than there are)
+      asm volatile("" : "+v"(acc[m][j]));
+      Out v[8];
+      if constexpr (YH) {
+        if (ep == Epilogue::kRelu2)
+          Relu2x8(Values(acc[m][j]).v, v);
         else
-          *out = v;
+#pragma unroll
+          for (int e = 0; e < 8; ++e)
+            v[e] = static_cast<_Float16>(acc[m][j][e]);
+      } else {
+#pragma unroll
+        for (int e = 0; e < 8; ++e)
+          v[e] = ep == Epilogue::kRelu2 ? Relu2(acc[m][j][e]) : acc[m][j][e];
       }
+      const auto out = [&](int e) {
+        return UniformBase(reinterpret_cast<Out*>(g.y) +
+                           static_cast<std::size_t>(t0 + 16 * m + 2 * e) *
+                               g.ldy);
+      };
+      if constexpr (!YH)
+        if (ep == Epilogue::kAdd) {
+          float old[8] = {};
+          FragmentRows(m, 0, count, hi, [&](int e) {
+            old[e] = out(e).template Load<float>(off);
+          });
+#pragma unroll
+          for (int e = 0; e < 8; ++e)
+            v[e] = old[e] + v[e];
+        }
+      FragmentRows(m, 0, count, hi, [&](int e) { out(e).Store(off, v[e]); });
     }
+  }
+}
+
+// ---- router ----------------------------------------------------------------
+
+constexpr int kSplitTokens = 64;  // tokens a block (four fragments a wave)
+constexpr int kSplitCols = 2;     // 16-column fragments a wave
+constexpr int kSplitChunk = 64;   // K per LDS stage
+constexpr int kSplitWaves = 16;   // a block covers 512 columns
+
+/// The BF16 matrix times activations split in two BF16 parts (GemmBf16Split):
+/// per 16-value K step WMMA(part 0), then WMMA(part 1), into the same F32 sum.
+/// A block takes 64 tokens because each block reads the whole matrix (the
+/// router's 3 MB outgrow L2), and loads each weight fragment a K step ahead.
+/// grid (n / 512, rows / 64).
+__global__ __launch_bounds__(kSplitWaves* kWave) void GemmBf16SplitKernel(
+    const std::uint16_t* __restrict__ w, int n, int k,
+    const float* __restrict__ x, int ldx, float* __restrict__ y, int ldy,
+    int rows) {
+  using v16s = short __attribute__((ext_vector_type(16)));
+  using v16s_a16 = short __attribute__((ext_vector_type(16), aligned(16)));
+  constexpr int kM = kSplitTokens / 16, kStride = kSplitChunk + 8;  // shorts
+  constexpr int kThreads = kSplitWaves * kWave;
+  constexpr int kPx = kSplitTokens * kSplitChunk / 8 / kThreads;
+  __shared__ __attribute__((
+      aligned(16))) std::uint16_t sa[2][2][kSplitTokens][kStride];
+  const int tid = threadIdx.x, lane = tid % kWave, wave = tid / kWave;
+  const int ln = lane & 15, hi = lane >> 4;
+  const int t0 = blockIdx.y * kSplitTokens,
+            count = min(kSplitTokens, rows - t0);
+  const int c0 = (blockIdx.x * kSplitWaves + wave) * kSplitCols * 16;
+  // Thread i stages values 8 (i % 8) .. + 7 of rows i / 8 + 32 p.
+  unsigned xo[kPx];
+#pragma unroll
+  for (int p = 0; p < kPx; ++p)
+    xo[p] = (static_cast<unsigned>(
+                 t0 + min(tid / 8 + p * (kThreads / 8), count - 1)) *
+                 ldx +
+             (tid % 8) * 8) *
+            sizeof(float);
+  unsigned wo[kSplitCols];
+#pragma unroll
+  for (int f = 0; f < kSplitCols; ++f)
+    wo[f] = static_cast<unsigned>(min(c0 + f * 16 + ln, n - 1)) * k *
+            sizeof(std::uint16_t);
+  f4 xv[kPx][2];
+  const auto load_x = [&](int kc) {
+    const UniformBase xb(x + min(kc, k - kSplitChunk));
+#pragma unroll
+    for (int p = 0; p < kPx; ++p) {
+      xv[p][0] = xb.Load<f4>(xo[p]);
+      xv[p][1] = xb.Load<f4>(xo[p], 16);
+    }
+  };
+  const auto stage_x = [&](int buf) {
+#pragma unroll
+    for (int p = 0; p < kPx; ++p) {
+      std::uint16_t part[2][8];
+#pragma unroll
+      for (int i = 0; i < 8; ++i) {
+        // x ~= p0 + p1 (16 bits of mantissa, wider than F16).
+        const float v = xv[p][i / 4][i % 4];
+        const std::uint32_t b0 = __float_as_uint(v) & 0xFFFF0000u;
+        const float r1 = v - __uint_as_float(b0);
+        part[0][i] = static_cast<std::uint16_t>(b0 >> 16);
+        part[1][i] = static_cast<std::uint16_t>(__float_as_uint(r1) >> 16);
+      }
+#pragma unroll
+      for (int q = 0; q < 2; ++q)
+        *reinterpret_cast<uint4*>(
+            &sa[buf][q][tid / 8 + p * (kThreads / 8)][(tid % 8) * 8]) =
+            *reinterpret_cast<const uint4*>(part[q]);
+    }
+  };
+  v16s b[kSplitCols];
+  const auto load_b = [&](int f, int kk) {
+    const UniformBase wb(w + min(kk, k - 16));
+    using v8s = short __attribute__((ext_vector_type(8)));
+    const v8s lo = wb.Load<v8s>(wo[f]), hi8 = wb.Load<v8s>(wo[f], 16);
+    b[f] = __builtin_shufflevector(lo, hi8, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+                                   11, 12, 13, 14, 15);
+  };
+  v8f acc[kSplitCols][kM] = {};
+#pragma unroll
+  for (int f = 0; f < kSplitCols; ++f)
+    load_b(f, 0);
+  load_x(0);
+  stage_x(0);
+  LdsBarrier();
+#pragma unroll 1
+  for (int kc = 0; kc < k; kc += kSplitChunk) {
+    const int buf = (kc / kSplitChunk) & 1;
+    load_x(kc + kSplitChunk);
+#pragma unroll
+    for (int k1 = 0; k1 < kSplitChunk; k1 += 16)
+#pragma unroll
+      for (int f = 0; f < kSplitCols; ++f) {
+#pragma unroll
+        for (int m = 0; m < kM; ++m)
+#pragma unroll
+          for (int q = 0; q < 2; ++q) {
+            const v16s a = *reinterpret_cast<const v16s_a16*>(
+                &sa[buf][q][m * 16 + ln][k1]);
+            acc[f][m] =
+                __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(a, b[f], acc[f][m]);
+          }
+      // (one fragment's LDS loads at a time: hoisted, they spill)
+#pragma unroll
+        for (int m = 0; m < kM; ++m)
+          asm volatile("" : "+v"(acc[f][m])::"memory");
+        load_b(f, kc + k1 + 16);
+      }
+    stage_x(buf ^ 1);
+    LdsBarrier();
+  }
+#pragma unroll
+  for (int f = 0; f < kSplitCols; ++f) {
+    const int col = c0 + f * 16 + ln;
+    if (col >= n)
+      continue;
+    unsigned off = (hi * ldy + col) * sizeof(float);
+#pragma unroll
+    for (int m = 0; m < kM; ++m)
+      FragmentRows(m, 0, count, hi, [&](int e) {
+        UniformBase(y + static_cast<std::size_t>(t0 + 16 * m + 2 * e) * ldy)
+            .Store(off, static_cast<float>(acc[f][m][e]));
+      });
   }
 }
 
@@ -957,8 +1214,8 @@ template<int kCount>
 __device__ inline unsigned UnpackE2(uint2 pk, int blk) {
   static_assert(kCount == 2 || kCount == 4, "kCount must be 2 or 4");
   const unsigned base = pk.x & 0xFFu;
-  const unsigned d = (blk < 12) ? (pk.x >> (8 + 2 * blk))
-                                : (pk.y >> (2 * (blk - 12)));
+  const unsigned d =
+      (blk < 12) ? (pk.x >> (8 + 2 * blk)) : (pk.y >> (2 * (blk - 12)));
   if constexpr (kCount == 2) {
     return (base + (d & 3u)) | ((base + ((d >> 2) & 3u)) << 8);
   } else {
@@ -1065,17 +1322,17 @@ __device__ __forceinline__ void MoeUnit(const GemmArgs& g,
       for (int i = 0; i < QB; ++i)
         ring[u][q].q[i] = wp[i];
       if constexpr (kSlot == 2)
-        ring[u][q].e[0] =
-            we2 ? UnpackE2<2>(we2[r], blk)
-                : static_cast<unsigned>(*reinterpret_cast<const unsigned short*>(
-                      ws + Mxfp4Index(0, r, blk, g.n, kb)));
+        ring[u][q].e[0] = we2 ? UnpackE2<2>(we2[r], blk)
+                              : static_cast<unsigned>(
+                                    *reinterpret_cast<const unsigned short*>(
+                                        ws + Mxfp4Index(0, r, blk, g.n, kb)));
       else
 #pragma unroll
         for (int i = 0; i < kSlot / 4; ++i)
-          ring[u][q].e[i] = we2 ? UnpackE2<4>(we2[r], blk + 4 * i)
-                                : *reinterpret_cast<const unsigned*>(
-                                      ws + Mxfp4Index(0, r, blk + 4 * i, g.n,
-                                                      kb));
+          ring[u][q].e[i] =
+              we2 ? UnpackE2<4>(we2[r], blk + 4 * i)
+                  : *reinterpret_cast<const unsigned*>(
+                        ws + Mxfp4Index(0, r, blk + 4 * i, g.n, kb));
     }
   };
   const auto swap_halves = [](unsigned v) {
@@ -1215,11 +1472,25 @@ __device__ __forceinline__ void MoeUnit(const GemmArgs& g,
     LdsBarrier();  // the next unit restages the same buffer
 }
 
-/// Lane l (of each 16) reads lane l ^ N.
+/// Lane l (of each 16) reads lane l ^ N. A permlane, not DPP: DPP issues at
+/// half rate and stalls its SIMD when it reads a result just computed.
 template<int N>
-__device__ inline unsigned Xmask(unsigned v) {
-  return static_cast<unsigned>(__builtin_amdgcn_update_dpp(
-      0, static_cast<int>(v), 0x160 + N, 0xF, 0xF, false));
+__device__ __forceinline__ unsigned Xmask(unsigned v) {
+  constexpr std::uint64_t kLanes = [] {
+    std::uint64_t sel = 0;  // nibble l: the lane l reads
+    for (int l = 0; l < 16; ++l)
+      sel |= static_cast<std::uint64_t>(l ^ N) << (4 * l);
+    return sel;
+  }();
+  // Every lane is written, so the instruction's old value is left undefined: a
+  // constant would cost a move.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wuninitialized"
+  int old;
+  return static_cast<unsigned>(__builtin_amdgcn_permlane16(
+      old, static_cast<int>(v), static_cast<int>(kLanes & 0xFFFFFFFFu),
+      static_cast<int>(kLanes >> 32), false, false));
+#pragma clang diagnostic pop
 }
 /// The lane-dependent v_perm selectors of Transpose4 (perm(a, b, sel):
 /// bytes 0-3 of b, 4-7 of a), computed once per lane.
@@ -1266,416 +1537,449 @@ __device__ inline uint4 Transpose4(uint4 v, const Transpose4Sel& t) {
 /// units, decode each block once and multiply all NA token fragments from
 /// LDS (activations staged per K128, double buffered, one barrier). Tiles
 /// are grouped by NA (one launch per NA, no per-fragment branches), so an
-/// expert's weights are read once per pass for up to 96 tokens. The
+/// expert's weights are read once per pass for up to 112 tokens. The
 /// per-output arithmetic is MoeUnit's kF16 block sequence.
-constexpr int kMoeRegWNa = 6;  // fragments of the largest tile (96 tokens)
+constexpr int kMoeRegWNa = 7;  // fragments of the largest tile (112 tokens)
 
 template<int NA, bool Up, int NW, int KC, bool Pair, bool Fold = false,
          bool Mixed = false, bool XH = false, bool E2 = false, bool Raw = false>
-__global__ __launch_bounds__(NW* kWave) void MoeRegWKernel(GemmArgs g) {
+__global__ __launch_bounds__(NW* kWave) __attribute__((amdgpu_waves_per_eu(
+    Fold ? kRegWWaves : 4))) void MoeRegWKernel(GemmArgs g) {
   // Raw: streamed experts (g.wtable), read in their GGUF layout.
-  static_assert(!Raw || (!Pair && !E2 && !Fold && KC == 128),
-                "streamed experts: unpaired 4-block chunks, own exponents");
+  static_assert(!Raw || (!Pair && !E2 && !Fold),
+                "streamed experts: unpaired, own exponents");
   // XH: up's latent already F16 (the values staging rounds F32 to).
-  constexpr int kThreads = NW * kWave, kUnitRows = 16 * NW;
+  constexpr int kThreads = NW * kWave, kUnitRows = kThreads;
   constexpr int kKc = KC, kStride = kKc + 8;  // halves
   constexpr int kCb = KC / 32;                // blocks per chunk
   static_assert(kCb == 2 || kCb == 4, "chunk exponents: one u16 / u32");
   constexpr int kRows = 16 * NA;
-  constexpr int kPf = kRows * kKc / 4 / kThreads;  // 4-value loads / thread
-  static_assert(kRows * kKc / 4 % kThreads == 0, "staging split");
+  constexpr int kEl = kKc / kWave;  // values a lane loads of a row
+  constexpr int kPf = kRows / NW;   // rows a wave stages
+  static_assert(kRows % NW == 0 && (kEl == 4 || kEl == 2), "staging split");
   __shared__ __attribute__((aligned(16))) _Float16 lds[2][kRows * kStride];
   const int tid = threadIdx.x, lane = tid % kWave, wave = tid / kWave;
   const int ln = lane & 15, hi = lane >> 4;
   const int kb = g.k / 32, nc = g.k / kKc;
   const int parts = g.n / kUnitRows;
   const Transpose4Sel tsel = MakeTranspose4Sel(ln);
-  // Mixed: every tile (up to NA fragments each, any class) in one launch;
-  // fragment pairs past a tile's count are skipped (wave-uniform branches),
-  // so each output's arithmetic is its class kernel's.
+  // Mixed: the tiles of up to NA fragments in one launch; the fragments past a
+  // tile's count are skipped (wave-uniform branches), so each output's
+  // arithmetic is its class kernel's.
   const int t_begin = Mixed ? 0 : g.ntiles[NA];
-  const int t_end = Mixed ? g.ntiles[0] : g.ntiles[NA + 1];
+  const int t_end = g.ntiles[NA + 1];
   const int units = (t_end - t_begin) * parts;
-  if (static_cast<int>(blockIdx.x) >= units)
-    return;
 
+  // Everything about a unit is the same for the whole block, so it lives in
+  // scalar registers; a lane adds one fixed byte offset per stream.
   struct Unit {
-    int start, count, col;  // col: this lane's row within the expert
-    unsigned row;           // its row of all experts' weights
+    int start, count;  // the tile's bucket rows
+    unsigned expert;
+    int row0;  // the unit's first row within the expert
   };
-  const auto unit_of = [&](int u) {
+  const auto first = [](int v) {
+    return static_cast<int>(__builtin_amdgcn_readfirstlane(v));
+  };
+  // Such values load one to a lane (one register for all of them) and are
+  // read into scalars when the load is back.
+  const auto lane_of = [](int v, int l) {
+    return static_cast<int>(__builtin_amdgcn_readlane(v, l));
+  };
+  const auto tile_at = [&](int u) {  // word min(lane, 3) of the unit's tile
     u = min(u, units - 1);  // past the end: a valid unit (loads unused)
-    const int4 td = g.tiles[t_begin + u / parts];
-    const int col = (u % parts) * kUnitRows + wave * 16 + ln;
-    return Unit{td.y, td.z, col, static_cast<unsigned>(td.x * g.n + col)};
+    unsigned word = min(lane, 3) * sizeof(int);
+    return UniformBase(&g.tiles[t_begin + u / parts]).template Load<int>(word);
   };
-  // Chunk c of a row: its kCb blocks and their exponents.
-  // `row` counts the rows of all experts (Mxfp4Index order).
-  const auto at = [&](unsigned row, int c) {
-    const unsigned e = row / g.n;
-    return static_cast<unsigned>(
-        Mxfp4Index(e, row - e * g.n, c * kCb, g.n, kb));
+  const auto unit_of = [&](int u, int td) {
+    u = min(u, units - 1);
+    return Unit{lane_of(td, 1), lane_of(td, 2),
+                static_cast<unsigned>(lane_of(td, 0)), (u % parts) * kUnitRows};
   };
-  // Down (Pair) experts are paired (Mxfp4PairIndex): a block's 16 bytes
-  // and a chunk's exponents are gathered byte by byte from their planes
-  // (the 16 lanes of a half-wave read 16 contiguous bytes of each).
-  const auto wq_at = [&](unsigned row, int c) {
-    return reinterpret_cast<const uint4*>(g.wq) + at(row, c);
+  const unsigned lrow = tid;  // the row a lane decodes, within a unit
+  // Raw: dword d of block b's 4-block group in the lane's row (the expert from
+  // the table).
+  unsigned r_off = lrow * kb * kMxfp4RawBlock;
+  const auto raw_at = [&](const Unit& un, int b, int d) {
+    return UniformBase(static_cast<const std::uint8_t*>(g.wtable[un.expert]) +
+                       (static_cast<std::size_t>(un.row0) * kb + b / 4 * 4) *
+                           kMxfp4RawBlock +
+                       d * 4);
   };
-  // Raw: chunk c of `row` (its expert from the table).
-  const auto raw_at = [&](unsigned row, int c) {
-    const unsigned e = row / g.n;
-    return RawMxfp4Chunk(static_cast<const std::uint8_t*>(g.wtable[e]),
-                         static_cast<int>(row - e * g.n), c, kb);
-  };
-  const auto q_at = [&](unsigned row, int c, int bb) {
+  // A chunk's block bb. Unpaired: Mxfp4Index. Down (Pair) experts are paired
+  // (Mxfp4PairIndex): a block's 16 bytes and a chunk's exponents are gathered
+  // byte by byte from their planes, 16 contiguous bytes of each a wave.
+  unsigned q_off =
+      Pair ? (lane & 3) * g.n + wave * 32 + 4 * (lane >> 2) : lrow * 4 * 16;
+  const auto q_at = [&](const Unit& un, int c, int bb) {
     if constexpr (Raw) {
-      return RawMxfp4Q(raw_at(row, c), bb);
+      // Block b's nibbles start at byte 17 (b % 4) + 1 of its group (the word
+      // past the last block's is not read).
+      const int b = c * kCb + bb, at = b % 4 * kMxfp4RawBlock + 1, d = at / 4;
+      const u4 w = raw_at(un, b, d).template Load<u4>(r_off);
+      const unsigned w4 =
+          raw_at(un, b, min(d + 4, 16)).template Load<unsigned>(r_off);
+      const unsigned sh = at % 4;
+      return uint4{__builtin_amdgcn_alignbyte(w.y, w.x, sh),
+                   __builtin_amdgcn_alignbyte(w.z, w.y, sh),
+                   __builtin_amdgcn_alignbyte(w.w, w.z, sh),
+                   __builtin_amdgcn_alignbyte(w4, w.w, sh)};
     } else if constexpr (Pair) {
-      // Lane ln = 4 q + a loads word i of pair plane 4 i + a for rows
-      // 4 q .. 4 q + 3 of its 16; each quad transposes its 4 x 4 bytes
+      // Lane 4 q + a loads word i of pair plane 4 i + a for rows
+      // 4 q .. 4 q + 3 of its wave; each quad transposes its 4 x 4 bytes
       // when the block is used (Transpose4), so the load stays a chunk
       // ahead.
-      const unsigned e = row / g.n, r = row - e * g.n - ln + 4 * (ln >> 2);
-      const std::uint8_t* p =
-          g.wq + Mxfp4PairIndex(e, r, c * kCb + bb, ln & 3, g.n, kb);
       unsigned w[4];
+      const UniformBase b(
+          g.wq + Mxfp4PairIndex(un.expert, un.row0, c * kCb + bb, 0, g.n, kb));
 #pragma unroll
-      for (int i = 0; i < 4; ++i)
-        w[i] = *reinterpret_cast<const unsigned*>(p + 4 * i * g.n);
+      for (int i = 0; i < 4; ++i)  // Mxfp4PairIndex of pair 4 i
+        w[i] = b.At(static_cast<std::size_t>(4 * i) * g.n)
+                   .template Load<unsigned>(q_off);
       return uint4{w[0], w[1], w[2], w[3]};
-    } else
-      return wq_at(row, c)[bb];
-  };
-  const auto ex_at = [&](unsigned row, int c) {
-    if constexpr (Raw) {
-      return RawMxfp4E(raw_at(row, c));
-    } else if constexpr (Pair) {
-      static_assert(!Pair || kCb == 4, "paired chunks of 4 blocks");
-      const unsigned e = row / g.n, r = row - e * g.n;
-      return *reinterpret_cast<const unsigned*>(
-          g.ws + Mxfp4PairScale(e, r, c * kCb, g.n, kb));
-    } else if constexpr (E2) {
-      return UnpackE2<kCb>(g.we2[row], c * kCb);
     } else {
-      const std::uint8_t* p = g.ws + at(row, c);
+      return __builtin_bit_cast(
+          uint4, UniformBase(g.wq + 16 * Mxfp4Index(un.expert, un.row0,
+                                                    c * kCb + bb, g.n, kb))
+                     .template Load<u4>(q_off));
+    }
+  };
+  unsigned e_off = lrow * (E2 ? 8 : 4);
+  const auto ex_at = [&](const Unit& un, int c) {
+    if constexpr (Raw) {
+      // Block j of a group has its exponent in byte j of dword 4 j.
+      unsigned e = 0;
+#pragma unroll
+      for (int i = 0; i < kCb; ++i) {
+        const int b = c * kCb + i, j = b % 4;
+        e |= ((raw_at(un, b, 4 * j).template Load<unsigned>(r_off) >> (8 * j)) &
+              0xFFu)
+             << (8 * i);
+      }
+      return e;
+    } else if constexpr (Pair) {
+      const UniformBase p(
+          g.ws + Mxfp4PairScale(un.expert, un.row0, c * kCb / 4 * 4, g.n, kb) +
+          c * kCb % 4);
       if constexpr (kCb == 4)
-        return *reinterpret_cast<const unsigned*>(p);
+        return p.template Load<unsigned>(e_off);
       else
-        return static_cast<unsigned>(
-            *reinterpret_cast<const unsigned short*>(p));
+        return static_cast<unsigned>(p.template Load<unsigned short>(e_off));
+    } else if constexpr (E2) {
+      // One word pair holds all of a row's exponents (c is 0): Unpack.
+      return UniformBase(g.we2 + static_cast<std::size_t>(un.expert) * g.n +
+                         un.row0)
+          .template Load<u2>(e_off);
+    } else {
+      const UniformBase p(g.ws +
+                          Mxfp4Index(un.expert, un.row0, c * kCb, g.n, kb));
+      if constexpr (kCb == 4)
+        return p.template Load<unsigned>(e_off);
+      else
+        return static_cast<unsigned>(p.template Load<unsigned short>(e_off));
     }
   };
   // One slot (a chunk's 4 blocks and their exponents) prefetched a whole
   // chunk ahead: each block's registers are reloaded with the same block of
   // the next chunk as soon as they are copied out (next unit's chunk 0 after
   // the last chunk).
+  using Exps = std::conditional_t<E2, u2, unsigned>;
   struct Slot {
     uint4 q[kCb];
-    unsigned e;
+    Exps e;
+  };
+  const auto chunk_exps = [](const Exps& e, int c) {
+    if constexpr (E2)
+      return UnpackE2<kCb>(uint2{e.x, e.y}, c * kCb);
+    else
+      return e;
   };
 
   constexpr bool kXf32 = Up && !XH;  // x in F32, rounded at staging
-  using Elem = std::conditional_t<kXf32, float4, v4h>;
-  int src[Up ? kPf : 1];
-  int cur_start = 0, cur_count = 0;
-  Elem av[kPf];
-  const auto set_src = [&](const Unit& un) {
-    if constexpr (Up) {
-#pragma unroll
-      for (int p = 0; p < kPf; ++p) {
-        const int i =
-            un.start + min((tid + p * kThreads) / (kKc / 4), un.count - 1);
-        // (32-bit offsets below: rows * ldx < 2^31)
-        src[p] = g.bucket[i] / g.in_div;
-      }
-    } else {
-      cur_start = un.start;
-      cur_count = un.count;
-    }
+  using El = std::conditional_t<kXf32, float, _Float16>;
+  using Elem = El __attribute__((ext_vector_type(kEl)));
+  using Half = _Float16 __attribute__((ext_vector_type(kEl)));
+  // Wave w stages tile rows w + NW p, a lane kEl values of each: x's row for
+  // each p is one scalar.
+  struct Rows {
+    int v[Up ? kPf : 1];  // down: contiguous, from the unit (bucket_row)
   };
-  const auto load_a = [&](int c) {
-    c = min(c, nc - 1);
+  const int wave0 = first(wave);
+  const auto bucket_row = [&](const Unit& un, int p) {
+    return un.start + min(wave0 + p * NW, un.count - 1);
+  };
+  Elem av[kPf];
+  unsigned a_off = lane * sizeof(Elem);
+  const auto load_a = [&](const Unit& un, const Rows& rows, int c) {
+    const auto* x =
+        reinterpret_cast<const std::uint8_t*>(g.x) + c * kKc * sizeof(El);
+    if constexpr (!Up)
+      x += static_cast<std::size_t>(un.start) * g.ldx * sizeof(El);
+    const UniformBase b(x);
 #pragma unroll
     for (int p = 0; p < kPf; ++p) {
-      const int row_idx =
-          Up ? src[p]
-             : cur_start + min((tid + p * kThreads) / (kKc / 4), cur_count - 1);
-      const unsigned at = static_cast<unsigned>(row_idx * g.ldx) +
-                          ((tid + p * kThreads) % (kKc / 4)) * 4 + c * kKc;
-      if constexpr (kXf32)
-        av[p] = *reinterpret_cast<const float4*>(g.x + at);
-      else
-        av[p] = *reinterpret_cast<const v4h*>(
-            reinterpret_cast<const _Float16*>(g.x) + at);
+      const unsigned row = Up ? rows.v[p] : min(wave0 + p * NW, un.count - 1);
+      av[p] = b.At(static_cast<std::size_t>(row) * g.ldx * sizeof(El))
+                  .template Load<Elem>(a_off);
     }
   };
   const auto store_a = [&](int buf) {
 #pragma unroll
     for (int p = 0; p < kPf; ++p) {
-      const int f = tid + p * kThreads;
-      v4h h;
-      if constexpr (kXf32)
-        h = v4h{static_cast<_Float16>(av[p].x), static_cast<_Float16>(av[p].y),
-                static_cast<_Float16>(av[p].z), static_cast<_Float16>(av[p].w)};
-      else
-        h = av[p];
-      *reinterpret_cast<v4h*>(
-          &lds[buf][(f / (kKc / 4)) * kStride + (f % (kKc / 4)) * 4]) = h;
+      *reinterpret_cast<Half*>(
+          &lds[buf][(wave + p * NW) * kStride + lane * kEl]) =
+          __builtin_convertvector(av[p], Half);
     }
   };
 
-  v8f zero = v8f{0, 0, 0, 0, 0, 0, 0, 0};
-  if constexpr (!Fold)
-    asm volatile("" : "+v"(zero));
+  // acc[m][0]: the lane's own row's sums, acc[m][1] those of lane l ^ 16's
+  // (GemmQ8RegWKernel).
   struct Acc {
     v8f v;
-  } acc[NA];    // a struct per fragment (see Frag)
-  int nf = NA;  // Mixed: the unit's fragments, rounded up to the pair size
-  // One 32-value block of the slot: t = WMMA(a0, b0); t = WMMA(a1, b1, t);
-  // acc = fma(scale, t, acc), for every token fragment (in pairs).
-  const auto block = [&](int buf, int bb, uint4 q, unsigned ex) {
-    // Opaque per block, so neither this block's decode nor its LDS loads
-    // are hoisted above the previous block (which would hold the fragments
-    // of all 4 blocks of a slot at once).
-    int aofs = (ln * kStride + bb * 32) * 2;
-    // (after all of the previous block's FMAs: its WMMA results die there)
+  } acc[NA][2];  // a struct per fragment (see Frag)
+  int nf = NA;   // Mixed: the unit's fragments
+  const auto fence = [&] {
+  // Opaque per step, so neither its decode nor its LDS loads are hoisted
+  // above the previous step's multiplies (their registers die there).
 #pragma unroll
     for (int m = 0; m < NA; ++m)
-      asm volatile("" : "+v"(acc[m].v));
+      asm volatile("" : "+v"(acc[m][0].v), "+v"(acc[m][1].v));
+  };
+  const auto act = [&](int buf, int m, int aofs) {
+    return Frag{*reinterpret_cast<const v16h_a16*>(
+        reinterpret_cast<const char*>(&lds[buf][m * 16 * kStride]) + aofs)};
+  };
+  // One 32-value block of the slot: t = WMMA(a0, b0); t = WMMA(a1, b1, t);
+  // acc = fma(scale, t, acc), for every token fragment.
+  const auto block = [&](int buf, int bb, uint4 q, unsigned ex) {
+    int aofs = (ln * kStride + bb * 32) * 2;
+    fence();
     asm volatile("" : "+v"(q.x), "+v"(q.y), "+v"(q.z), "+v"(q.w), "+v"(aofs));
     Frag b0, b1;
-    b0.v = Fp4ToHalf(q, 0);
-    b1.v = Fp4ToHalf(q, 4);
+    b0.v = Fp4ToHalf<Raw>(q, 0);
+    b1.v = Fp4ToHalf<Raw>(q, 4);
     float sc = E8m0Half((ex >> (8 * bb)) & 0xFFu);
     asm volatile("" : "+v"(sc));
-    constexpr int kG = NA % 2 == 0 ? 2 : 1;
 #pragma unroll
-    for (int m0 = 0; m0 < NA; m0 += kG) {
-      if (Mixed && m0 >= nf)
-        break;
-      Frag a0[kG], a1[kG];
-#pragma unroll
-      for (int u = 0; u < kG; ++u) {
-        const _Float16* ap = reinterpret_cast<const _Float16*>(
-            reinterpret_cast<const char*>(&lds[buf][(m0 + u) * 16 * kStride]) +
-            aofs);
-        a0[u].v = *reinterpret_cast<const v16h_a16*>(ap);
-        a1[u].v = *reinterpret_cast<const v16h_a16*>(ap + 16);
+    for (int j = 0; j < 2; ++j) {
+      if (j == 1) {  // in place: the sums need registers too
+        b0.v = SwapHalves(b0.v);
+        b1.v = SwapHalves(b1.v);
+        sc = SwapHalves(sc);
+        fence();
       }
-      Acc t[kG];
 #pragma unroll
-      for (int u = 0; u < kG; ++u)
-        t[u].v = Wmma(a0[u].v, b0.v, zero);
-#pragma unroll
-      for (int u = 0; u < kG; ++u)
-        t[u].v = Wmma(a1[u].v, b1.v, t[u].v);
-#pragma unroll
-      for (int u = 0; u < kG; ++u)
+      for (int m = 0; m < NA; ++m) {
+        if (Mixed && m >= nf)
+          break;
+        asm volatile("" : "+v"(aofs));  // one fragment's loads at a time
+        Acc t;
+        t.v = WmmaFromZero(act(buf, m, aofs).v, b0.v);
+        asm volatile("" : "+v"(t.v), "+v"(aofs));
+        t.v = Wmma(act(buf, m, aofs + 32).v, b1.v, t.v);
 #pragma unroll
         for (int e = 0; e < 8; ++e)
-          acc[m0 + u].v[e] = __builtin_fmaf(sc, t[u].v[e], acc[m0 + u].v[e]);
+          acc[m][j].v[e] = __builtin_fmaf(sc, t.v[e], acc[m][j].v[e]);
+      }
     }
   };
 
   // Fold: weights pre-scaled by 2^(e - fb) (FoldTablesBias, fb the row's bias),
-  // accumulated straight into acc in F32 (exact bit-for-bit match to block2,
-  // but keeping only one 32-value block of A/B fragments live at a time to
-  // cut VGPR pressure and double WGP occupancy on MoE Down).
+  // accumulated straight into acc in F32, 16 values at a time.
   int fb = kFoldBias;
   const auto block_fold = [&](int buf, int bb, uint4 q, unsigned ex) {
-    int aofs = (ln * kStride + bb * 32) * 2;
-#pragma unroll
-    for (int m = 0; m < NA; ++m)
-      asm volatile("" : "+v"(acc[m].v));
-    asm volatile("" : "+v"(q.x), "+v"(q.y), "+v"(q.z), "+v"(q.w), "+v"(aofs));
     const uint2 t = FoldTablesBias((ex >> (8 * bb)) & 0xFFu, fb);
-    if constexpr ((Pair && NA == 6) || (Up && NA == 4)) {
-      Frag b0;
-      b0.v = Fp4ToHalfFold(q, 0, t);
+#pragma unroll
+    for (int k16 = 0; k16 < 2; ++k16) {
+      int aofs = (ln * kStride + bb * 32 + k16 * 16) * 2;
+      fence();
+      asm volatile("" : "+v"(q.x), "+v"(q.y), "+v"(q.z), "+v"(q.w), "+v"(aofs));
+      Frag own, other;
+      own.v = Fp4ToHalfFold(q, 4 * k16, t);
+      other.v = SwapHalves(own.v);
 #pragma unroll
       for (int m = 0; m < NA; ++m) {
         if (Mixed && m >= nf)
           break;
-        const _Float16* ap = reinterpret_cast<const _Float16*>(
-            reinterpret_cast<const char*>(&lds[buf][m * 16 * kStride]) + aofs);
-        const Frag a0 = {*reinterpret_cast<const v16h_a16*>(ap)};
-        acc[m].v = Wmma(a0.v, b0.v, acc[m].v);
+        const Frag a = act(buf, m, aofs);
+        acc[m][0].v = Wmma(a.v, own.v, acc[m][0].v);
+        acc[m][1].v = Wmma(a.v, other.v, acc[m][1].v);
       }
-#pragma unroll
-      for (int m = 0; m < NA; ++m)
-        asm volatile("" : "+v"(acc[m].v));
-      Frag b1;
-      b1.v = Fp4ToHalfFold(q, 4, t);
-#pragma unroll
-      for (int m = 0; m < NA; ++m) {
-        if (Mixed && m >= nf)
-          break;
-        const _Float16* ap = reinterpret_cast<const _Float16*>(
-            reinterpret_cast<const char*>(&lds[buf][m * 16 * kStride]) + aofs);
-        const Frag a1 = {*reinterpret_cast<const v16h_a16*>(ap + 16)};
-        acc[m].v = Wmma(a1.v, b1.v, acc[m].v);
-      }
-      return;
-    }
-    Frag b0, b1;
-    b0.v = Fp4ToHalfFold(q, 0, t);
-    b1.v = Fp4ToHalfFold(q, 4, t);
-    constexpr int kG = NA % 2 == 0 ? 2 : 1;
-#pragma unroll
-    for (int m0 = 0; m0 < NA; m0 += kG) {
-      if (Mixed && m0 >= nf)
-        break;
-      Frag a0[kG], a1[kG];
-#pragma unroll
-      for (int u = 0; u < kG; ++u) {
-        const _Float16* ap = reinterpret_cast<const _Float16*>(
-            reinterpret_cast<const char*>(&lds[buf][(m0 + u) * 16 * kStride]) +
-            aofs);
-        a0[u].v = *reinterpret_cast<const v16h_a16*>(ap);
-        a1[u].v = *reinterpret_cast<const v16h_a16*>(ap + 16);
-      }
-#pragma unroll
-      for (int u = 0; u < kG; ++u)
-        acc[m0 + u].v = Wmma(a0[u].v, b0.v, acc[m0 + u].v);
-#pragma unroll
-      for (int u = 0; u < kG; ++u)
-        acc[m0 + u].v = Wmma(a1[u].v, b1.v, acc[m0 + u].v);
     }
   };
 
-  // Pair: the slot holds a chunk pair, the low half-wave chunk 2p, the high
-  // half 2p + 1, so every load instruction reads whole 128-byte lines of 16
-  // rows (partial lines of long rows thrash L2); permlanex16 hands each half
-  // the other's blocks, and the pair is reloaded with the next one block by
-  // block during its second chunk. Otherwise each lane loads its row's
-  // chunk, a full chunk ahead. Both run across units.
-  const auto swap = [](unsigned v) {
-    return static_cast<unsigned>(__builtin_amdgcn_permlanex16(
-        0, static_cast<int>(v), 0x76543210, 0xfedcba98, false, false));
+  // Units are claimed in order from a counter (zeroed with the grouping), one
+  // ahead: a block that starts late takes no share of the work with it.
+  // The last block to leave zeroes the counters for the next launch.
+  __shared__ int s_claim[2];
+  int* const counter = g.claims + 2 * (Up ? NA : 0);
+  const auto claim = [&] {
+    return __hip_atomic_fetch_add(counter, 1, __ATOMIC_RELAXED,
+                                  __HIP_MEMORY_SCOPE_AGENT);
   };
-  const auto swap4 = [&](uint4 v) {
-    return uint4{swap(v.x), swap(v.y), swap(v.z), swap(v.w)};
+  const auto leave = [&] {
+    if (tid == 0 && __hip_atomic_fetch_add(counter + 1, 1, __ATOMIC_ACQ_REL,
+                                           __HIP_MEMORY_SCOPE_AGENT) ==
+                        static_cast<int>(gridDim.x) - 1) {
+      counter[0] = 0;
+      counter[1] = 0;
+    }
   };
-  Unit cur = unit_of(blockIdx.x);
-  Unit nxt = unit_of(blockIdx.x + gridDim.x);
-  Slot sl;
-  {
-    const int c0 = Pair ? hi : 0;
-#pragma unroll
-    for (int i = 0; i < kCb; ++i)
-      sl.q[i] = q_at(cur.row, c0, i);
-    sl.e = ex_at(cur.row, c0);
+  if (tid < 2)
+    s_claim[tid] = claim();
+  LdsBarrier();
+  // (either order: the two claims are the block's first two units)
+  int u = first(min(s_claim[0], s_claim[1]));
+  int un = first(max(s_claim[0], s_claim[1]));
+  if (u >= units) {
+    leave();
+    return;
   }
-  for (int u = blockIdx.x; u < units; u += gridDim.x) {
+  Unit cur = unit_of(u, tile_at(u)), nxt = cur;
+  Rows rows, nrows;
+  // Up reads the rows of its bucket's tokens: entry p in lane p.
+  const auto bucket_at = [&](const Unit& un) {
+    return g.bucket[bucket_row(un, min(lane, kPf - 1))];
+  };
+  const auto set_rows = [&](Rows& r, int entries) {
+    if constexpr (Up)
+#pragma unroll
+      for (int p = 0; p < kPf; ++p)
+        r.v[p] = lane_of(entries, p) / kUsed;
+  };
+  set_rows(rows, Up ? bucket_at(cur) : 0);
+  Slot sl;
+#pragma unroll
+  for (int i = 0; i < kCb; ++i)
+    sl.q[i] = q_at(cur, 0, i);
+  sl.e = ex_at(cur, 0);
+  load_a(cur, rows, 0);
+  store_a(0);
+  LdsBarrier();
+  // Units follow each other without a gap: a unit's last chunk already loads
+  // the next unit's first weights and activations. What that needs is fetched
+  // over the unit's first chunks (`stage` 0: the unit after the next and the
+  // next one's tile; 1: its bucket rows; 2: into scalars), each value a chunk
+  // before its use.
+  static_assert(kLatent / kKc >= 4, "chunks of the shortest row");
+  int claimed = 0, nn = 0, ntile = 0, entries = 0;
+  const auto advance = [&](int c) {
+    if (c == 0) {
+      if (tid == 0)
+        claimed = claim();
+      ntile = tile_at(un);
+    } else if (c == 1) {
+      if (tid == 0)
+        s_claim[0] = claimed;
+      nxt = unit_of(un, ntile);
+      if constexpr (Up)
+        entries = bucket_at(nxt);
+    } else if (c == 2) {
+      set_rows(nrows, entries);
+    } else if (c == nc - 1) {
+      nn = first(s_claim[0]);  // (rewritten after this chunk's barrier)
+    }
+  };
+  while (u < units) {
 #pragma unroll
     for (int m = 0; m < NA; ++m)
-      acc[m].v = v8f{0, 0, 0, 0, 0, 0, 0, 0};
-    if constexpr (Mixed) {
-      constexpr int kG = NA % 2 == 0 ? 32 : 16;
-      nf = __builtin_amdgcn_readfirstlane((cur.count + kG - 1) / kG * kG / 16);
-    }
-    if constexpr (Fold) {
-      // The row's bias from its first chunk (the slot holds it; with Pair
-      // the low half-wave's; swap on the whole wave, outside the select).
-      const unsigned eo = Pair ? swap(sl.e) : sl.e;
-      const unsigned e01 = hi == 0 ? sl.e : eo;
+#pragma unroll
+      for (int j = 0; j < 2; ++j)
+        acc[m][j].v = v8f{0, 0, 0, 0, 0, 0, 0, 0};
+    if constexpr (Mixed)
+      nf = (cur.count + 15) / 16;
+    if constexpr (Fold) {  // the row's bias from its first chunk (in the slot)
+      const unsigned e01 = chunk_exps(sl.e, 0);
       fb = FoldRowBias(e01 & 0xFFu, (e01 >> 8) & 0xFFu);
     }
-    set_src(cur);
-    load_a(0);
-    store_a(0);
-    LdsBarrier();
-    if constexpr (Pair) {
 #pragma unroll 1
-      for (int c = 0; c < nc; c += 2) {
-        // Chunk c (buffer 0): the low half's blocks.
-        load_a(c + 1);
-        {
-          const unsigned eo = swap(sl.e);
-          const unsigned ex = hi == 0 ? sl.e : eo;
+    for (int c = 0; c < nc; ++c) {
+      advance(c);
+      const bool last = c + 1 == nc;
+      const Unit& nu = last ? nxt : cur;
+      const int nch = last ? 0 : c + 1;
+      load_a(nu, last ? nrows : rows, nch);
+      const unsigned ex = chunk_exps(sl.e, c);
+      if (!E2 || last)
+        sl.e = ex_at(nu, nch);
 #pragma unroll
-          for (int bb = 0; bb < kCb; ++bb) {
-            const uint4 own = Transpose4(sl.q[bb], tsel), oth = swap4(own);
-            if constexpr (Fold)
-              block_fold(0, bb, hi == 0 ? own : oth, ex);
-            else
-              block(0, bb, hi == 0 ? own : oth, ex);
-          }
-        }
-        store_a(1);
-        LdsBarrier();
-        // Chunk c + 1 (buffer 1): the high half's; reload the next pair.
-        load_a(c + 2);
-        {
-          const bool last = c + 2 == nc;
-          const unsigned nrow = last ? nxt.row : cur.row;
-          const int nch = (last ? 0 : c + 2) + hi;
-          const unsigned eo = swap(sl.e);
-          const unsigned ex = hi == 1 ? sl.e : eo;
-          sl.e = ex_at(nrow, nch);
-#pragma unroll
-          for (int bb = 0; bb < kCb; ++bb) {
-            const uint4 own = Transpose4(sl.q[bb], tsel), oth = swap4(own);
-            sl.q[bb] = q_at(nrow, nch, bb);
-            if constexpr (Fold)
-              block_fold(1, bb, hi == 1 ? own : oth, ex);
-            else
-              block(1, bb, hi == 1 ? own : oth, ex);
-          }
-          if (!last)
-            store_a(0);
-        }
-        LdsBarrier();
+      for (int bb = 0; bb < kCb; ++bb) {
+        const uint4 q = Pair ? Transpose4(sl.q[bb], tsel) : sl.q[bb];
+        sl.q[bb] = q_at(nu, nch, bb);
+        if constexpr (Fold)
+          block_fold(c & 1, bb, q, ex);
+        else
+          block(c & 1, bb, q, ex);
       }
-    } else {
-#pragma unroll 1
-      for (int c = 0; c < nc; ++c) {
-        load_a(c + 1);
-        const bool last = c + 1 == nc;
-        const unsigned nrow = last ? nxt.row : cur.row;
-        const int nch = last ? 0 : c + 1;
-        const unsigned ex = sl.e;
-        sl.e = ex_at(nrow, nch);
+      store_a((c + 1) & 1);  // (nc is even: a unit starts in buffer 0)
+      LdsBarrier();
+    }
+    // Store the tile: rows 16 m + 2 e + hi of its bucket. Fold: undo the
+    // 2^(fb - 128) of the weights (exact).
+    float unscale[2] = {1.0f, 1.0f};
+    if constexpr (Fold) {
+      unscale[0] = FoldUnscale(fb);
+      unscale[1] = SwapHalves(unscale[0]);
+    }
 #pragma unroll
-        for (int bb = 0; bb < kCb; ++bb) {
-          const uint4 q = sl.q[bb];
-          sl.q[bb] = q_at(nrow, nch, bb);
-          if constexpr (Fold)
-            block_fold(c & 1, bb, q, ex);
+    for (int m = 0; m < NA; ++m) {
+      if (m * 16 >= cur.count)
+        break;
+      unsigned row[8];  // down: the values' rows
+      if constexpr (!Up)
+#pragma unroll
+        for (int e = 0; e < 8; ++e)
+          row[e] =
+              g.bucket[cur.start + min(m * 16 + 2 * e + hi, cur.count - 1)];
+#pragma unroll
+      for (int j = 0; j < 2; ++j) {
+        const unsigned col = lrow ^ (16 * j);
+        v8f& a = acc[m][j].v;
+        if constexpr (Fold)
+#pragma unroll
+          for (int e = 0; e < 8; ++e)
+            a[e] = a[e] * unscale[j];
+        _Float16 h[8];
+        if constexpr (Up) {
+          if (g.ep == static_cast<int>(Epilogue::kRelu2))
+            Relu2x8(Values(a).v, h);
           else
-            block(c & 1, bb, q, ex);
+#pragma unroll
+            for (int e = 0; e < 8; ++e)
+              h[e] = static_cast<_Float16>(a[e]);
         }
-        if (!last)
-          store_a((c + 1) & 1);
-        LdsBarrier();
+        unsigned y_off = (hi * g.ldy + col) * sizeof(_Float16);  // up
+        // (a test per row: with FragmentRows these kernels take 9 to 40 more
+        // registers)
+#pragma unroll
+        for (int e = 0; e < 8; ++e) {
+          const int r0 = m * 16 + 2 * e;  // rows r0 (low half-wave), r0 + 1
+          if (r0 >= cur.count)
+            break;
+          const auto put = [&] {
+            if constexpr (Up) {
+              UniformBase(reinterpret_cast<const std::uint8_t*>(g.y) +
+                          (static_cast<std::size_t>(cur.start + r0) * g.ldy +
+                           cur.row0) *
+                              sizeof(_Float16))
+                  .Store(y_off, h[e]);
+            } else {
+              unsigned to = (row[e] * g.ldy + col) * sizeof(float);
+              UniformBase(g.y + cur.row0).Store(to, a[e]);
+            }
+          };
+          if (r0 + 1 < cur.count)
+            put();
+          else if (hi == 0)
+            put();
+        }
       }
     }
-    const int col = cur.col;
-#pragma unroll
-    for (int m = 0; m < NA; ++m)
-#pragma unroll
-      for (int e = 0; e < 8; ++e) {
-        const int tl = m * 16 + 2 * e + hi;
-        if (tl >= cur.count)
-          continue;
-        if constexpr (Up) {
-          // MoeUnit's epilogue expression: another shape of the same source
-          // compiles to different roundings of relu2 (measured: 1-ulp h).
-          // Fold: undo the 2^(fb - 128) of the weights (exact).
-          const float a = Fold ? acc[m].v[e] * FoldUnscale(fb) : acc[m].v[e];
-          const float v =
-              g.ep == static_cast<int>(Epilogue::kRelu2) ? Relu2(a) : a;
-          reinterpret_cast<_Float16*>(
-              g.y)[static_cast<std::size_t>(cur.start + tl) * g.ldy + col] =
-              static_cast<_Float16>(v);
-        } else
-          g.y[static_cast<std::size_t>(g.bucket[cur.start + tl]) * g.ldy +
-              col] = Fold ? acc[m].v[e] * FoldUnscale(fb) : acc[m].v[e];
-      }
     cur = nxt;
-    nxt = unit_of(u + 2 * gridDim.x);
+    rows = nrows;
+    u = un;
+    un = nn;
   }
+  leave();
 }
 
 /// Persistent: units (tile, row range), tile-major, so the row units of a
@@ -1781,6 +2085,8 @@ __global__ __launch_bounds__(kExperts) void MoeGroupKernel(
     // ntiles[f] .. ntiles[f + 1] (ntiles[0] the total), expert-major.
     constexpr int kf = kMoeRegWNa;  // bm == 16 kf
     const int full = c / bm, rem = c % bm, rf = (rem + 15) / 16;
+    if (tid < 2 * (kf + 1))
+      ntiles[16 + tid] = 0;  // GemmArgs::claims
 #pragma unroll
     for (int f = 1; f <= kf; ++f) {
       const int mine = (f == kf ? full : 0) + (rf == f ? 1 : 0);
@@ -1899,62 +2205,38 @@ void LaunchQ8(hipStream_t s, const GemmArgs& g) {
   GemmQ8Kernel<Split, WM, TM, TN, KC, NW><<<blocks, C::kThreads, 0, s>>>(a);
 }
 
-/// One block per WGP instead of two for long K (6144 and up measured
-/// faster: dense_down -11%, eh_proj -5%, mqa_out K 4096 +3% slower), or
-/// when one block per WGP quantizes the grid into rounds much better
-/// (latent_down: 96 blocks, 4.8 of 5 rounds against 2.4 of 3).
-bool OneBlockPerWgp(int k, int blocks) {
-  static const int wgps = [] {
-    int dev = 0, n = 20;
-    (void)hipGetDevice(&dev);
-    (void)hipDeviceGetAttribute(&n, hipDeviceAttributeMultiprocessorCount, dev);
-    return n;
-  }();
-  (void)k;
-  const auto eff = [&](int per) {
-    const int slots = wgps * per;
-    return static_cast<double>(blocks) /
-           (static_cast<double>((blocks + slots - 1) / slots) * slots);
-  };
-  return eff(1) > 1.1 * eff(2);
-}
-
-template<int TMW, int TN, int NW, bool XH, bool Conv = false, bool YH = false,
-         int NA = TMW>
+/// A partial token tile of na fragments (Conv: up to TMW, else fewer).
+template<int TMW, int NW, bool XH, bool Conv = false, bool YH = false,
+         int NA = Conv ? TMW : TMW - 1>
 void LaunchQ8RegWTail(hipStream_t s, const GemmArgs& g, int na) {
   if constexpr (NA > 0) {
     if (na != NA)
-      return LaunchQ8RegWTail<TMW, TN, NW, XH, Conv, YH, NA - 1>(s, g, na);
+      return LaunchQ8RegWTail<TMW, NW, XH, Conv, YH, NA - 1>(s, g, na);
     GemmArgs a = g;
     a.panel = 1;
-    GemmQ8RegWKernel<TMW, TN, NW, NA, false, XH, Conv, YH>
-        <<<Blocks(g.n, NW * 16 * TN), NW * kWave, 0, s>>>(a);
+    GemmQ8RegWKernel<TMW, NW, NA, false, XH, Conv, YH>
+        <<<Blocks(g.n, NW * kWave), NW * kWave, 0, s>>>(a);
   }
 }
 
 /// Whole token tiles in one launch (all fragments live), a partial last tile
-/// in a second launch with only its live fragments: the same per-output
-/// arithmetic, so the split changes no value.
-template<int TMW, int TN, int NW, bool XH = false, bool Conv = false,
-         bool YH = false>
+/// in a second launch with only its live fragments (two halves when all of
+/// them hold rows: its kernel would not fit the registers): the same
+/// per-output arithmetic, so the split changes no value.
+template<int TMW, int NW, bool XH = false, bool Conv = false, bool YH = false>
 void LaunchQ8RegWX(hipStream_t s, const GemmArgs& g) {
-  constexpr int kBm = 16 * TMW, kBn = NW * 16 * TN;
+  constexpr int kBm = 16 * TMW, kBn = NW * kWave;
   const int full = g.rows / kBm, rem = g.rows % kBm;
   if (full > 0) {
     GemmArgs a = g;
     a.rows = full * kBm;
     a.panel = PanelTiles(a, kBm);
-    // Long K: one block per WGP.
-    if (OneBlockPerWgp(g.k, full * Blocks(g.n, kBn)))
-      GemmQ8RegWKernel<TMW, TN, NW, TMW, true, XH, Conv, YH>
-          <<<full * Blocks(g.n, kBn), NW * kWave, 0, s>>>(a);
-    else
-      GemmQ8RegWKernel<TMW, TN, NW, TMW, false, XH, Conv, YH>
-          <<<full * Blocks(g.n, kBn), NW * kWave, 0, s>>>(a);
+    GemmQ8RegWKernel<TMW, NW, TMW, true, XH, Conv, YH>
+        <<<full * Blocks(g.n, kBn), NW * kWave, 0, s>>>(a);
   }
-  if (rem > 0) {
+  const auto tail = [&](int first, int rows) {
     GemmArgs a = g;
-    const std::size_t off = static_cast<std::size_t>(full) * kBm;
+    const auto off = static_cast<std::size_t>(first);
     if constexpr (XH)
       a.x = reinterpret_cast<const float*>(
           reinterpret_cast<const _Float16*>(g.x) + off * g.ldx);
@@ -1967,37 +2249,33 @@ void LaunchQ8RegWX(hipStream_t s, const GemmArgs& g) {
       a.y += off * g.ldy;
     if (a.cout != nullptr)
       a.cout += off * g.cch;
-    a.row0 += static_cast<int>(off);
-    a.rows = rem;
-    LaunchQ8RegWTail<TMW, TN, NW, XH, Conv, YH>(s, a, Blocks(rem, 16));
+    a.row0 += first;
+    a.rows = rows;
+    LaunchQ8RegWTail<TMW, NW, XH, Conv, YH>(s, a, Blocks(rows, 16));
+  };
+  const int first = full * kBm;
+  if (!Conv && Blocks(rem, 16) == TMW) {
+    tail(first, kBm / 2);
+    tail(first + kBm / 2, rem - kBm / 2);
+  } else if (rem > 0) {
+    tail(first, rem);
   }
 }
 
-template<int TMW, int TN, int NW>
+template<int TMW, int NW>
 void LaunchQ8RegW(hipStream_t s, const GemmArgs& g) {
   if (g.xh)
-    LaunchQ8RegWX<TMW, TN, NW, true>(s, g);
+    LaunchQ8RegWX<TMW, NW, true>(s, g);
   else
-    LaunchQ8RegWX<TMW, TN, NW, false>(s, g);
+    LaunchQ8RegWX<TMW, NW, false>(s, g);
 }
-
-/// kF16: 192 tokens a tile read each weight block for 1.5x the tokens; that
-/// wins for long K (k >= 4096: -3..-10% on n 3072) and for n 4736 at >= 8192
-/// rows (-17%), else 128 tokens (n 12288 / 18528 or k 1536 lose 2..12%).
-/// F16 x: long K only (k >= 4096 on n 3072: -1..-9% against 128 tokens).
-/// Every tile gives the same values (the block sequence per output is fixed).
-inline bool RegW192(const GemmArgs&) { return false; }
 
 template<bool Split>
 void DispatchQ8(hipStream_t s, const GemmArgs& g) {
   if constexpr (Split)
     LaunchQ8<true, 2, 2, 2, 32, 8>(s, g);
-  else if (RegW192(g) && g.xh)
-    LaunchQ8RegWX<12, 1, 16, true>(s, g);
-  else if (RegW192(g))
-    LaunchQ8RegWX<12, 1, 16>(s, g);  // 192 tokens x 256 rows, 16 waves
   else
-    LaunchQ8RegW<8, 1, 16>(s, g);  // 128 tokens x 256 rows, 16 waves
+    LaunchQ8RegW<8, 8>(s, g);  // 128 tokens x 256 rows, 8 waves
 }
 
 // MoE up (n 4096, k 768): tiles of up to 32 tokens (16 with the hi / lo
@@ -2028,7 +2306,8 @@ struct AttnLds;
 template<>
 struct AttnLds<true> {
   _Float16 qh[kHeads][kQStride], ql[kHeads][kQStride];
-  _Float16 vt[kHeadDim][kKeyBlock];  // V^T [dim][key], 8-half chunk XOR-swizzled
+  _Float16 vt[kHeadDim]
+             [kKeyBlock];  // V^T [dim][key], 8-half chunk XOR-swizzled
   union {
     float s[2][kHeads][kKeyBlock];  // score halves (dims 0..127, 128..255)
     struct {
@@ -2054,6 +2333,40 @@ struct AttnLds<false> {
 static_assert(sizeof(AttnLds<true>) <= 65536, "LDS");
 static_assert(sizeof(AttnLds<false>) * 3 <= 131072, "3 blocks/WGP LDS");
 
+/// max(x, x of lane l ^ N) and x + x of lane l ^ N (N < 16), x computed by the
+/// last vector instruction (the hint: without it the instruction issues
+/// early and holds the ALU for every wave of its SIMD).
+template<int N>
+__device__ __forceinline__ float MaxXorLane(float x) {
+  float y;
+  asm("s_delay_alu instid0(VALU_DEP_1)\n\t"
+      "v_max_f32_dpp %0, %1, %1 row_xmask:%2"
+      : "=v"(y)
+      : "v"(x), "i"(N));
+  return y;
+}
+template<int N>
+__device__ __forceinline__ float SumXorLane(float x) {
+  float y;
+  asm("s_delay_alu instid0(VALU_DEP_1)\n\t"
+      "v_add_f32_dpp %0, %1, %1 row_xmask:%2"
+      : "=v"(y)
+      : "v"(x), "i"(N));
+  return y;
+}
+
+/// expf(x) for x <= 0, bit for bit: the device library's steps without its
+/// overflow check.
+__device__ __forceinline__ float ExpNonPositive(float x) {
+  constexpr float kLog2e = 0x1.715476p+0f, kLog2eLow = 0x1.4ae0bep-26f;
+  const float p = x * kLog2e;
+  const float r = __builtin_fmaf(x, kLog2eLow, __builtin_fmaf(x, kLog2e, -p));
+  const float e = __builtin_rintf(p);
+  const float y = __builtin_ldexpf(__builtin_amdgcn_exp2f((p - e) + r),
+                                   static_cast<int>(e));
+  return x < -0x1.9d1dap+6f ? 0.0f : y;
+}
+
 /// One query token per block of 8 waves; its 16 heads are the M rows of
 /// every WMMA (one shared K/V head). Keys are taken in blocks of 64 by their
 /// index j in the token's key list (key j itself when dense), so the blocks,
@@ -2078,15 +2391,10 @@ __global__ __launch_bounds__(256) void AttentionPrefillKernel(
   const int t = blockIdx.x;
   const int tid = threadIdx.x, lane = tid % kWave, wave = tid / kWave;
   const int ln = lane & 15, hi = lane >> 4;
-  const int n = sel != nullptr ? count[t] : pos0 + t + 1;
-  const std::int32_t* ids =
-      sel != nullptr ? sel + static_cast<std::size_t>(t) * sel_ld : nullptr;
-  const auto key_of = [&](int j) {
-    j = min(j, n - 1);  // padding keys: valid rows, weight 0
-    return ids != nullptr ? ids[j] : j;
-  };
-  const auto kh = reinterpret_cast<const _Float16*>(kc);
-  const auto vh = reinterpret_cast<const _Float16*>(vc);
+  const int n = __builtin_amdgcn_readfirstlane(
+      sel != nullptr ? count[t] : pos0 + t + 1);
+  const UniformBase ids(sel + static_cast<std::size_t>(t) * sel_ld);
+  using i4 = int __attribute__((ext_vector_type(4)));
 
   {  // Q hi / lo
     const float* qr = q + static_cast<std::size_t>(t) * ldq;
@@ -2112,13 +2420,9 @@ __global__ __launch_bounds__(256) void AttentionPrefillKernel(
   float m_run = -INFINITY, l_run = 0.0f;
   // S role.
   const int kt = wave & 3, dh = wave >> 2;
-  // V load role: 8 consecutive lanes (vdc = lane & 7) read 128 B (64 halves)
-  // contiguously from the same key pair vkp = tid >> 3 (0..31); 4 passes cover
-  // all 256 dims.
-  const int vdc = lane & 7;
-  const int vkp = tid >> 3;  // 0..31 (wave * 4 + (lane >> 3))
-  const int vc_base = vkp >> 2;  // 8-half key chunk (0..7)
-  const int vsub = (vkp & 3) * 2;
+  // V role: 8 consecutive lanes read 64 dims (128 B) of the eight keys
+  // 8 vo .. 8 vo + 7, 8 dims from vd a lane.
+  const int vo = tid / 8 % 8, vd = tid / 64 * 64 + lane % 8 * 8;
   // PV role: dim tiles 2 wave, 2 wave + 1.
   // O = o + ol / 2048: P's low halves are scaled by 2^11 into their own
   // accumulator (unscaled they would be F16 subnormals for small p).
@@ -2128,36 +2432,79 @@ __global__ __launch_bounds__(256) void AttentionPrefillKernel(
   const int nb = (n + kKeyBlock - 1) / kKeyBlock;
   LdsBarrier();
 
+  // A block's keys and values are loaded a block ahead, the keys once the
+  // last block's scores are made and the values once its V^T is stored, so
+  // the softmax and P V hide the loads; the key list another block ahead
+  // (Split has no registers for that: each block at its start).
+  // Padding keys have weight 0 but are the last key's row: the matrix cores'
+  // rounding depends on a product's value even when its weight is zero.
+  const UniformBase kr(kc + dh * 128), vr(vc);
+  constexpr unsigned kRowBytes = kHeadDim * sizeof(_Float16);
+  const int last = sel != nullptr ? sel[static_cast<std::size_t>(t) * sel_ld +
+                                        n - 1]
+                                  : n - 1;
+  int kn = 0;
+  i4 vn[2];
+  const auto list_k = [&](int b) __attribute__((always_inline)) {
+    const int j = min(b, nb - 1) * kKeyBlock + kt * 16 + ln;
+    unsigned o = min(j, n - 1) * sizeof(int);
+    kn = sel != nullptr ? ids.Load<int>(o) : min(j, n - 1);
+  };
+  const auto list_v = [&](int b) __attribute__((always_inline)) {
+    const int jb = min(b, nb - 1) * kKeyBlock, j = jb + vo * 8;
+    if (sel != nullptr) {
+      unsigned o = j * sizeof(int);
+      vn[0] = ids.Load<i4>(o);
+      vn[1] = ids.Load<i4>(o, sizeof(i4));
+    } else {
+      vn[0] = i4{j, j + 1, j + 2, j + 3};
+      vn[1] = i4{j + 4, j + 5, j + 6, j + 7};
+    }
+    if (jb + kKeyBlock > n) {
+#pragma unroll
+      for (int i = 0; i < 8; ++i)
+        vn[i / 4][i % 4] = j + i < n ? vn[i / 4][i % 4] : last;
+    }
+  };
+  v16h kb[8];
+  u4 va[8];
+  const auto load_k = [&]() __attribute__((always_inline)) {
+    unsigned o = kn * kRowBytes;
+#pragma unroll
+    for (int st = 0; st < 8; ++st)
+      kb[st] = kr.Load<v16h_a16>(o, st * sizeof(v16h));
+  };
+  const auto load_v = [&]() __attribute__((always_inline)) {
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+      unsigned o = vn[i / 4][i % 4] * kRowBytes + vd * sizeof(_Float16);
+      va[i] = vr.Load<u4>(o);
+    }
+  };
+  const auto load_block = [&](int b) __attribute__((always_inline)) {
+    list_k(b);
+    list_v(b);
+    load_k();
+    load_v();
+  };
+  if constexpr (!Split) {
+    load_block(0);
+    list_k(1);
+    list_v(1);
+  }
+
   for (int b = 0; b < nb; ++b) {
     const int j0 = b * kKeyBlock;
-    // Coalesced V block loads: 8 lanes read 64 contiguous halves (128 B) of
-    // key 2*vkp + r across 4 chunks of 64 dims.
-    const std::size_t vk0 =
-        static_cast<std::size_t>(key_of(j0 + 2 * vkp + 0)) * kHeadDim;
-    const std::size_t vk1 =
-        static_cast<std::size_t>(key_of(j0 + 2 * vkp + 1)) * kHeadDim;
-    uint4 va[4][2];
-#pragma unroll
-    for (int ch = 0; ch < 4; ++ch) {
-      const int d0 = ch * 64 + vdc * 8;
-      va[ch][0] = *reinterpret_cast<const uint4*>(vh + vk0 + d0);
-      va[ch][1] = *reinterpret_cast<const uint4*>(vh + vk1 + d0);
-    }
+    if constexpr (Split)
+      load_block(b);
     // S partial of key tile kt over dims dh*128..+128.
     {
-      const _Float16* kr =
-          kh + static_cast<std::size_t>(key_of(j0 + kt * 16 + ln)) * kHeadDim +
-          dh * 128;
-      v16h kb[8];
-#pragma unroll
-      for (int st = 0; st < 8; ++st)
-        kb[st] = *reinterpret_cast<const v16h_a16*>(kr + st * 16);
-      v8f acc = zero, accl = zero;
+      v8f acc, accl = zero;
 #pragma unroll
       for (int st = 0; st < 8; ++st) {
         const int d = dh * 128 + st * 16;
         const v16h a = *reinterpret_cast<const v16h_a16*>(&L.qh[ln][d]);
-        acc = Wmma(a, kb[st], acc);
+        acc = st == 0 ? WmmaFromZero(a, kb[st]) : Wmma(a, kb[st], acc);
         if constexpr (Split) {
           const v16h al = *reinterpret_cast<const v16h_a16*>(&L.ql[ln][d]);
           accl = Wmma(al, kb[st], accl);
@@ -2168,29 +2515,33 @@ __global__ __launch_bounds__(256) void AttentionPrefillKernel(
         L.u.s[dh][2 * e + hi][kt * 16 + ln] =
             Split ? acc[e] + accl[e] * (1.0f / 2048.0f) : acc[e];
     }
+    if constexpr (!Split) {
+      load_k();
+      list_k(b + 2);
+    }
     LdsBarrier();
     // Online softmax.
     float sv[4];
 #pragma unroll
     for (int c = 0; c < 4; ++c) {
       const int kk = sk * 4 + c;
-      const float v = (L.u.s[0][sh][kk] + L.u.s[1][sh][kk]) * (1.0f / 16.0f);
-      sv[c] = j0 + kk < n ? v : -INFINITY;
+      sv[c] = (L.u.s[0][sh][kk] + L.u.s[1][sh][kk]) * (1.0f / 16.0f);
+    }
+    if (j0 + kKeyBlock > n) {
+#pragma unroll
+      for (int c = 0; c < 4; ++c)
+        sv[c] = j0 + sk * 4 + c < n ? sv[c] : -INFINITY;
     }
     float bm = fmaxf(fmaxf(sv[0], sv[1]), fmaxf(sv[2], sv[3]));
-#pragma unroll
-    for (int x = 8; x > 0; x >>= 1)
-      bm = fmaxf(bm, __shfl_xor(bm, x, kWave));
+    bm = MaxXorLane<1>(MaxXorLane<2>(MaxXorLane<4>(MaxXorLane<8>(bm))));
     const float m_new = fmaxf(m_run, bm);
-    const float corr = expf(m_run - m_new);
+    const float corr = ExpNonPositive(m_run - m_new);
     float pv[4];
 #pragma unroll
     for (int c = 0; c < 4; ++c)
-      pv[c] = expf(sv[c] - m_new);
+      pv[c] = ExpNonPositive(sv[c] - m_new);
     float bs = ((pv[0] + pv[1]) + pv[2]) + pv[3];
-#pragma unroll
-    for (int x = 8; x > 0; x >>= 1)
-      bs = bs + __shfl_xor(bs, x, kWave);
+    bs = SumXorLane<1>(SumXorLane<2>(SumXorLane<4>(SumXorLane<8>(bs))));
     l_run = l_run * corr + bs;
     m_run = m_new;
     LdsBarrier();  // scores read: P and (for !Split) V^T overwrite u.s
@@ -2219,19 +2570,18 @@ __global__ __launch_bounds__(256) void AttentionPrefillKernel(
     // V^T store with bank-conflict-free 8-half chunk XOR swizzle:
     // chunk c = k >> 3 stored at c ^ (d & 7) ^ ((d >> 3) & 7).
 #pragma unroll
-    for (int ch = 0; ch < 4; ++ch) {
-      using v8h = _Float16 __attribute__((ext_vector_type(8)));
-      using h2 = _Float16 __attribute__((ext_vector_type(2)));
-      const v8h v0 = __builtin_bit_cast(v8h, va[ch][0]);
-      const v8h v1 = __builtin_bit_cast(v8h, va[ch][1]);
-      const int d0 = ch * 64 + vdc * 8;
-      const int sw_base = vc_base ^ vdc;
+    for (int i = 0; i < 8; ++i) {
+      u4 r;  // dim vd + i of the eight keys
 #pragma unroll
-      for (int i = 0; i < 8; ++i) {
-        const int sw = sw_base ^ i;
-        *reinterpret_cast<h2*>(&vt_arr[d0 + i][sw * 8 + vsub]) =
-            h2{v0[i], v1[i]};
-      }
+      for (int p = 0; p < 4; ++p)
+        r[p] = __builtin_amdgcn_perm(va[2 * p + 1][i / 2], va[2 * p][i / 2],
+                                     i % 2 == 0 ? 0x05040100u : 0x07060302u);
+      *reinterpret_cast<u4*>(
+          &vt_arr[vd + i][(vo ^ (lane % 8) ^ i) * 8]) = r;
+    }
+    if constexpr (!Split) {
+      load_v();
+      list_v(b + 2);
     }
     LdsBarrier();
     // O = O c + P V.
@@ -2311,6 +2661,38 @@ int PersistentGrid(K kernel, int threads = 256) {
   return std::max(1, cus * std::max(1, per));
 }
 
+/// Resident blocks of a kernel that claims its units as it goes, from its
+/// registers and LDS: hipOccupancyMaxActiveBlocksPerMultiprocessor counts one
+/// block a WGP for some kernels of which two run (183 registers, 52 KiB).
+/// A block too many costs nothing: it finds no unit left when it starts.
+template<typename K>
+int ClaimingGrid(K kernel, int waves) {
+  constexpr int kGranule = 24, kSimds = 4, kWaveSlots = 16;
+  constexpr int kLdsBytes = 128 << 10;  // a WGP's
+  int dev = 0, wgps = 20, vgprs = 0, lds = 0;
+  hipFunction_t f = nullptr;
+  (void)hipGetDevice(&dev);
+  (void)hipDeviceGetAttribute(&wgps, hipDeviceAttributeMultiprocessorCount,
+                              dev);
+  if (hipGetFuncBySymbol(&f, reinterpret_cast<const void*>(kernel)) !=
+          hipSuccess ||
+      hipFuncGetAttribute(&vgprs, HIP_FUNC_ATTRIBUTE_NUM_REGS, f) !=
+          hipSuccess ||
+      hipFuncGetAttribute(&lds, HIP_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES, f) !=
+          hipSuccess ||
+      vgprs <= 0 || lds <= 0)
+    return PersistentGrid(kernel, waves * kWave);
+  // A SIMD's registers: 1,536 on gfx1151, 1,024 on gfx1150.
+  hipDeviceProp_t prop;
+  const bool halo = hipGetDeviceProperties(&prop, dev) == hipSuccess &&
+                    std::strncmp(prop.gcnArchName, "gfx1151", 7) == 0;
+  const int simd_waves =
+      std::min(kWaveSlots, (halo ? 1536 : 1024) /
+                               ((vgprs + kGranule - 1) / kGranule * kGranule));
+  return wgps *
+         std::max(1, std::min(simd_waves * kSimds / waves, kLdsBytes / lds));
+}
+
 template<bool Split, bool Up, bool Fold = false>
 void LaunchMoe(hipStream_t s, const GemmArgs& g) {
   constexpr int kTm = Up ? kMoeUpTm<Split> : kMoeDownTm<Split>;
@@ -2329,29 +2711,35 @@ void LaunchMoe(hipStream_t s, const GemmArgs& g) {
   kernel<<<grid, 256, 0, s>>>(g, Up ? 2048 : 128);
 }
 
-/// kF16: one Reg-W launch per tile class, the largest tiles first.
-template<bool Up, bool Fold = false, bool XH = false, bool E2 = false,
-         bool Raw = false, int NA = kMoeRegWNa>
+/// One launch of the kF16 tiles of NA fragments, or (Mixed) of up to NA.
+template<int NA, bool Up, bool Mixed, bool Fold, bool XH, bool E2, bool Raw>
 void LaunchMoeRegW(hipStream_t s, const GemmArgs& g) {
-  if constexpr (NA > 0) {
-    constexpr int kNw = 16, kKc = 128;
-    // Down rows are 2 KiB long: whole lines per load (Pair).
-    constexpr auto kernel =
-        MoeRegWKernel<NA, Up, kNw, kKc, !Up && !Raw, Fold, false, XH, E2, Raw>;
-    static const int grid = PersistentGrid(kernel, kNw * kWave);
-    kernel<<<grid, kNw * kWave, 0, s>>>(g);
-    LaunchMoeRegW<Up, Fold, XH, E2, Raw, NA - 1>(s, g);
-  }
+  constexpr int kNw = 8, kKc = 64;
+  constexpr auto kernel = MoeRegWKernel < NA, Up, kNw, kKc, !Up && !Raw, Fold,
+                 Mixed, XH, E2, Raw > ;
+  static const int grid = ClaimingGrid(kernel, kNw);
+  kernel<<<grid, kNw * kWave, 0, s>>>(g);
 }
 
-/// kF16 Mixed: all tiles in one Reg-W launch.
-template<bool Up, bool Fold = false, bool Raw = false>
-void LaunchMoeRegWMixed(hipStream_t s, const GemmArgs& g) {
-  constexpr int kNw = 16, kKc = 128;
-  constexpr auto kernel = MoeRegWKernel<kMoeRegWNa, Up, kNw, kKc, !Up && !Raw,
-                                        Fold, true, false, false, Raw>;
-  static const int grid = PersistentGrid(kernel, kNw * kWave);
-  kernel<<<grid, kNw * kWave, 0, s>>>(g);
+/// Tokens from which up's whole tiles get their own launch. Below, all tiles
+/// share one: every launch ends with idle blocks (real text, against a launch
+/// per class: 512 tokens +4.7%, 1,024 +3.1%, 2,048 +0.8%, 4,096 -3%; whole
+/// tiles apart: +3.8%, +2.5%, +2.0%, 0%).
+constexpr int kMoeUpSplitTokens = 1536;
+
+template<bool Fold, bool XH, bool E2, bool Raw = false>
+void LaunchMoeUp(hipStream_t s, const GemmArgs& g) {
+  constexpr int kNa = kMoeRegWNa;
+  if (g.rows < kMoeUpSplitTokens * kUsed)
+    return LaunchMoeRegW<kNa, true, true, Fold, XH, E2, Raw>(s, g);
+  LaunchMoeRegW<kNa, true, false, Fold, XH, E2, Raw>(s, g);
+  LaunchMoeRegW<kNa - 1, true, true, Fold, XH, E2, Raw>(s, g);
+}
+
+/// Down: all tiles in one launch.
+template<bool Fold, bool Raw = false>
+void LaunchMoeDown(hipStream_t s, const GemmArgs& g) {
+  LaunchMoeRegW<kMoeRegWNa, false, true, Fold, false, false, Raw>(s, g);
 }
 
 void MoeGemm(hipStream_t s, const Mxfp4Experts& w, const float* x, int ldx,
@@ -2373,6 +2761,7 @@ void MoeGemm(hipStream_t s, const Mxfp4Experts& w, const float* x, int ldx,
   g.bucket = m.bucket;
   g.tiles = m.tiles;
   g.ntiles = m.ntiles;
+  g.claims = m.ntiles + 16;
   g.in_div = in_div;
   const bool up = w.k == kLatent;  // up: n 4096, k 768; down: n 768, k 4096
   if (w.table != nullptr) {
@@ -2381,9 +2770,9 @@ void MoeGemm(hipStream_t s, const Mxfp4Experts& w, const float* x, int ldx,
       throw std::logic_error(
           "nemochonk: streamed MoE experts run at kF16 on F16 latents");
     if (up)
-      LaunchMoeRegW<true, false, true, false, true>(s, g);
+      LaunchMoeUp<false, true, false, true>(s, g);
     else
-      LaunchMoeRegWMixed<false, false, true>(s, g);
+      LaunchMoeDown<false, true>(s, g);
     return;
   }
   if (w.pairs != !up)
@@ -2397,26 +2786,24 @@ void MoeGemm(hipStream_t s, const Mxfp4Experts& w, const float* x, int ldx,
     const bool e2 = w.e2 != nullptr;
     if (p == ActPrecision::kF16Fold) {
       if (e2)
-        xh ? LaunchMoeRegW<true, true, true, true>(s, g)
-           : LaunchMoeRegW<true, true, false, true>(s, g);
+        xh ? LaunchMoeUp<true, true, true>(s, g)
+           : LaunchMoeUp<true, false, true>(s, g);
       else
-        xh ? LaunchMoeRegW<true, true, true, false>(s, g)
-           : LaunchMoeRegW<true, true, false, false>(s, g);
+        xh ? LaunchMoeUp<true, true, false>(s, g)
+           : LaunchMoeUp<true, false, false>(s, g);
     } else {
       if (e2)
-        xh ? LaunchMoeRegW<true, false, true, true>(s, g)
-           : LaunchMoeRegW<true, false, false, true>(s, g);
+        xh ? LaunchMoeUp<false, true, true>(s, g)
+           : LaunchMoeUp<false, false, true>(s, g);
       else
-        xh ? LaunchMoeRegW<true, false, true, false>(s, g)
-           : LaunchMoeRegW<true, false, false, false>(s, g);
+        xh ? LaunchMoeUp<false, true, false>(s, g)
+           : LaunchMoeUp<false, false, false>(s, g);
     }
   } else {
-    // Down: all classes in one launch (the tail classes' short launches
-    // under-fill the device; measured -1 ms per layer on real routing).
     if (p == ActPrecision::kF16Fold)
-      LaunchMoeRegWMixed<false, true>(s, g);
+      LaunchMoeDown<true>(s, g);
     else
-      LaunchMoeRegWMixed<false>(s, g);
+      LaunchMoeDown<false>(s, g);
   }
 }
 
@@ -2532,6 +2919,21 @@ E8m0Range Mxfp4ScaleRange(hipStream_t s, const Mxfp4Experts& w, int experts) {
   return r;
 }
 
+void GemmBf16Split(hipStream_t s, const DenseMatrix& w, const float* x, int ldx,
+                   float* y, int ldy, int rows) {
+  if (rows <= 0)
+    return;
+  if (!w.bf16 || w.k % kSplitChunk != 0) {
+    GemvDense(s, w, x, ldx, y, ldy, rows);
+    return;
+  }
+  const dim3 grid(Blocks(w.n, kSplitWaves * kSplitCols * 16),
+                  Blocks(rows, kSplitTokens));
+  GemmBf16SplitKernel<<<grid, kSplitWaves * kWave, 0, s>>>(
+      static_cast<const std::uint16_t*>(w.data), w.n, w.k, x, ldx, y, ldy,
+      rows);
+}
+
 void GemmQ8(hipStream_t s, const Q8Matrix& w, const float* x, int ldx, float* y,
             int ldy, int rows, Epilogue ep, ActPrecision p) {
   if (rows <= 0)
@@ -2586,9 +2988,9 @@ void GdpConvGemm(hipStream_t s, const Q8Matrix& w, const void* x, bool xh,
       g.cap_rows[i] = cap->rows[i];
   }
   if (xh)
-    LaunchQ8RegWX<8, 1, 16, true, true>(s, g);
+    LaunchQ8RegWX<8, 8, true, true>(s, g);
   else
-    LaunchQ8RegWX<8, 1, 16, false, true>(s, g);
+    LaunchQ8RegWX<8, 8, false, true>(s, g);
   GdpConvFixKernel<<<dim3(channels / 128, Blocks(rows, 128)), 128, 0, s>>>(
       proj, ldp, hist, conv_w, conv_out, channels, norm_channels, rows);
   if (caps)
@@ -2632,7 +3034,7 @@ void GemmQ8(hipStream_t s, const Q8Matrix& w, const float* x, int ldx,
   g.ldy = ldy;
   g.rows = rows;
   g.ep = static_cast<int>(Epilogue::kStore);
-  LaunchQ8RegWX<8, 1, 16, false, false, true>(s, g);
+  LaunchQ8RegWX<8, 8, false, false, true>(s, g);
 }
 
 void GemmQ8(hipStream_t s, const Q8Matrix& w, const _Float16* x, int ldx,
@@ -2672,7 +3074,7 @@ void GemmQ8(hipStream_t s, const Q8Matrix& w, const _Float16* x, int ldx,
   g.ldy = ldy;
   g.rows = rows;
   g.ep = static_cast<int>(ep);
-  LaunchQ8RegWX<8, 1, 16, true, false, true>(s, g);
+  LaunchQ8RegWX<8, 8, true, false, true>(s, g);
 }
 
 std::size_t MoeGemmScratchBytes() {

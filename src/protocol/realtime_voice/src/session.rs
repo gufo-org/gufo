@@ -118,6 +118,11 @@ pub enum ClientDecision {
     Error(String),
 }
 
+/// The connection closed, no reply was started or memory ran out: the session is
+/// over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Closed;
+
 pub trait Host {
     fn send_event(&mut self, json: &str) -> bool;
     fn configure(&mut self, settings: &Settings) -> Result<(), String>;
@@ -388,29 +393,29 @@ impl Session {
     }
 
     /// Worker-side handler for a queued client event. Returns `Ok(start_response)`
-    /// or `Err(())` when `host.send_event` reports the connection closed.
+    /// or `Err(Closed)` when `host.send_event` reports the connection closed.
     pub fn handle_client_event(
         &self,
         raw: &[u8],
         audio_open: bool,
         host: &mut dyn Host,
-    ) -> Result<bool, ()> {
+    ) -> Result<bool, Closed> {
         let mut state = self.state.lock().expect("session lock");
         let message = match parse_value(raw, CLIENT_EVENT_LIMITS) {
             Ok(v) => v,
             Err(e) => {
                 let err = self.shared.error_event(&format_json_error(e), "", "invalid_request");
-                return if host.send_event(&err) { Ok(false) } else { Err(()) };
+                return if host.send_event(&err) { Ok(false) } else { Err(Closed) };
             }
         };
         let client_event =
             message.as_object().map(|o| member_str(o, "event_id").to_string()).unwrap_or_default();
         match self.dispatch_client_event(&mut state, &message, audio_open, host) {
             Ok(start_response) => Ok(start_response),
-            Err(DispatchError::Closed) => Err(()),
+            Err(DispatchError::Closed) => Err(Closed),
             Err(DispatchError::Protocol(msg)) => {
                 let err = self.shared.error_event(&msg, &client_event, "invalid_request");
-                if host.send_event(&err) { Ok(false) } else { Err(()) }
+                if host.send_event(&err) { Ok(false) } else { Err(Closed) }
             }
         }
     }
@@ -420,35 +425,35 @@ impl Session {
         pcm: &[u8],
         audio_open: bool,
         host: &mut dyn Host,
-    ) -> Result<(), ()> {
+    ) -> Result<(), Closed> {
         let mut state = self.state.lock().expect("session lock");
         match self.append_pcm(&mut state, pcm, audio_open, host) {
             Ok(()) => Ok(()),
-            Err(DispatchError::Closed) => Err(()),
+            Err(DispatchError::Closed) => Err(Closed),
             Err(DispatchError::Protocol(msg)) => {
                 let err = self.shared.error_event(&msg, "", "invalid_request");
-                if host.send_event(&err) { Ok(()) } else { Err(()) }
+                if host.send_event(&err) { Ok(()) } else { Err(Closed) }
             }
         }
     }
 
-    pub fn handle_vad_clear(&self, host: &mut dyn Host) -> Result<(), ()> {
+    pub fn handle_vad_clear(&self, host: &mut dyn Host) -> Result<(), Closed> {
         let mut state = self.state.lock().expect("session lock");
         if let Err(msg) = host.clear_audio() {
             let err = self.shared.error_event(&msg, "", "invalid_request");
-            return if host.send_event(&err) { Ok(()) } else { Err(()) };
+            return if host.send_event(&err) { Ok(()) } else { Err(Closed) };
         }
         state.turn_samples = 0;
         let ev = self.shared.simple_event("input_audio_buffer.cleared", None);
         if !host.send_event(&ev) {
-            return Err(());
+            return Err(Closed);
         }
         match self.sync_instructions(&mut state, false, host) {
             Ok(()) => Ok(()),
-            Err(DispatchError::Closed) => Err(()),
+            Err(DispatchError::Closed) => Err(Closed),
             Err(DispatchError::Protocol(msg)) => {
                 let err = self.shared.error_event(&msg, "", "invalid_request");
-                if host.send_event(&err) { Ok(()) } else { Err(()) }
+                if host.send_event(&err) { Ok(()) } else { Err(Closed) }
             }
         }
     }
@@ -459,7 +464,7 @@ impl Session {
         respond: bool,
         interrupt_active: bool,
         host: &mut dyn Host,
-    ) -> Result<bool, ()> {
+    ) -> Result<bool, Closed> {
         let mut state = self.state.lock().expect("session lock");
         match self.commit_turn(&mut state, item_id, host) {
             Ok(false) => Ok(false),
@@ -472,10 +477,10 @@ impl Session {
                     Ok(false)
                 }
             }
-            Err(DispatchError::Closed) => Err(()),
+            Err(DispatchError::Closed) => Err(Closed),
             Err(DispatchError::Protocol(msg)) => {
                 let err = self.shared.error_event(&msg, "", "invalid_request");
-                if host.send_event(&err) { Ok(false) } else { Err(()) }
+                if host.send_event(&err) { Ok(false) } else { Err(Closed) }
             }
         }
     }
@@ -483,17 +488,17 @@ impl Session {
     pub fn response_start(
         &self,
         send: &mut dyn FnMut(&str) -> bool,
-    ) -> Result<(Settings, String), ()> {
+    ) -> Result<(Settings, String), Closed> {
         let state = self.state.lock().expect("session lock");
         let Some(active) = state.active_response.as_ref() else {
-            return Err(());
+            return Err(Closed);
         };
         let ev = self.shared.simple_event(
             "response.created",
             Some(("response", Value::Object(active.response.clone()))),
         );
         if !send(&ev) {
-            return Err(());
+            return Err(Closed);
         }
         Ok((active.settings.clone(), active.response_id.clone()))
     }
@@ -502,20 +507,24 @@ impl Session {
         &self,
         text: &str,
         send: &mut dyn FnMut(&str) -> bool,
-    ) -> Result<(), ()> {
+    ) -> Result<(), Closed> {
         let mut state = self.state.lock().expect("session lock");
         let Some(active) = state.active_response.as_mut() else {
-            return Err(());
+            return Err(Closed);
         };
         active.reasoning.push_str(text);
         open_response_item(&self.shared, active, send)?;
         send_delta(&self.shared, active, "response.reasoning_text.delta", text, send)
     }
 
-    pub fn response_text(&self, text: &str, send: &mut dyn FnMut(&str) -> bool) -> Result<(), ()> {
+    pub fn response_text(
+        &self,
+        text: &str,
+        send: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<(), Closed> {
         let mut state = self.state.lock().expect("session lock");
         let Some(active) = state.active_response.as_mut() else {
-            return Err(());
+            return Err(Closed);
         };
         active.transcript.push_str(text);
         open_response_item(&self.shared, active, send)?;
@@ -527,10 +536,14 @@ impl Session {
         send_delta(&self.shared, active, kind, text, send)
     }
 
-    pub fn response_audio(&self, pcm: &[u8], send: &mut dyn FnMut(&str) -> bool) -> Result<(), ()> {
+    pub fn response_audio(
+        &self,
+        pcm: &[u8],
+        send: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<(), Closed> {
         let mut state = self.state.lock().expect("session lock");
         let Some(active) = state.active_response.as_mut() else {
-            return Err(());
+            return Err(Closed);
         };
         open_response_item(&self.shared, active, send)?;
         send_audio_delta(&self.shared, active, pcm, send)
@@ -540,10 +553,10 @@ impl Session {
         &self,
         outcome: &ResponseOutcome,
         send: &mut dyn FnMut(&str) -> bool,
-    ) -> Result<(), ()> {
+    ) -> Result<(), Closed> {
         let mut state = self.state.lock().expect("session lock");
         let Some(mut active) = state.active_response.take() else {
-            return Err(());
+            return Err(Closed);
         };
         let status = if !outcome.ok {
             "failed"
@@ -569,7 +582,7 @@ impl Session {
                 push_member(&mut done, "output_index", num_i64(0));
                 push_member(&mut done, "content_index", num_i64(0));
                 if !send(&self.shared.format_event(done)) {
-                    return Err(());
+                    return Err(Closed);
                 }
             }
             let mut text_done = Object::new();
@@ -595,7 +608,7 @@ impl Session {
                 Value::String(active.transcript.clone()),
             );
             if !send(&self.shared.format_event(text_done)) {
-                return Err(());
+                return Err(Closed);
             }
 
             let mut part = Object::new();
@@ -619,7 +632,7 @@ impl Session {
             push_member(&mut part_done, "content_index", num_i64(0));
             push_member(&mut part_done, "part", part_val.clone());
             if !send(&self.shared.format_event(part_done)) {
-                return Err(());
+                return Err(Closed);
             }
 
             let mut message = Object::new();
@@ -647,7 +660,7 @@ impl Session {
             push_member(&mut item_done, "output_index", num_i64(0));
             push_member(&mut item_done, "item", message_val.clone());
             if !send(&self.shared.format_event(item_done)) {
-                return Err(());
+                return Err(Closed);
             }
             if !active.settings.out_of_band {
                 state.previous_item = active.item.clone();
@@ -679,7 +692,7 @@ impl Session {
             push_member(&mut added, "output_index", num_i64(index));
             push_member(&mut added, "item", Value::Object(entry.clone()));
             if !send(&self.shared.format_event(added)) {
-                return Err(());
+                return Err(Closed);
             }
 
             let mut arguments = Object::new();
@@ -695,7 +708,7 @@ impl Session {
             push_member(&mut arguments, "name", Value::String(call.name.clone()));
             push_member(&mut arguments, "arguments", Value::String(call.arguments.clone()));
             if !send(&self.shared.format_event(arguments)) {
-                return Err(());
+                return Err(Closed);
             }
 
             set_member(&mut entry, "status", Value::String("completed".to_string()));
@@ -707,7 +720,7 @@ impl Session {
             push_member(&mut done, "output_index", num_i64(index));
             push_member(&mut done, "item", entry_val.clone());
             if !send(&self.shared.format_event(done)) {
-                return Err(());
+                return Err(Closed);
             }
             if !active.settings.out_of_band {
                 state.previous_item = call_item;
@@ -745,7 +758,7 @@ impl Session {
         let ev = self
             .shared
             .simple_event("response.done", Some(("response", Value::Object(active.response))));
-        if send(&ev) { Ok(()) } else { Err(()) }
+        if send(&ev) { Ok(()) } else { Err(Closed) }
     }
 
     fn dispatch_client_event(
@@ -1493,7 +1506,7 @@ fn open_response_item(
     shared: &Shared,
     active: &mut ActiveResponse,
     send: &mut dyn FnMut(&str) -> bool,
-) -> Result<(), ()> {
+) -> Result<(), Closed> {
     if !active.item.is_empty() {
         return Ok(());
     }
@@ -1514,7 +1527,7 @@ fn open_response_item(
     push_member(&mut added, "output_index", num_i64(0));
     push_member(&mut added, "item", Value::Object(item));
     if !send(&shared.format_event(added)) {
-        return Err(());
+        return Err(Closed);
     }
 
     let mut part_obj = Object::new();
@@ -1536,7 +1549,7 @@ fn open_response_item(
     push_member(&mut part, "content_index", num_i64(0));
     push_member(&mut part, "part", Value::Object(part_obj));
     if !send(&shared.format_event(part)) {
-        return Err(());
+        return Err(Closed);
     }
     Ok(())
 }
@@ -1554,7 +1567,7 @@ fn send_delta(
     kind: &str,
     delta: &str,
     send: &mut dyn FnMut(&str) -> bool,
-) -> Result<(), ()> {
+) -> Result<(), Closed> {
     let seq = shared.sequence.fetch_add(1, Ordering::Relaxed) + 1;
     let buf = &mut active.scratch;
     buf.clear();
@@ -1569,7 +1582,7 @@ fn send_delta(
     buf.push_str(r#","event_id":"#);
     push_event_id(buf, &shared.id, seq);
     buf.push('}');
-    if send(buf) { Ok(()) } else { Err(()) }
+    if send(buf) { Ok(()) } else { Err(Closed) }
 }
 
 fn send_audio_delta(
@@ -1577,15 +1590,15 @@ fn send_audio_delta(
     active: &mut ActiveResponse,
     pcm: &[u8],
     send: &mut dyn FnMut(&str) -> bool,
-) -> Result<(), ()> {
+) -> Result<(), Closed> {
     let seq = shared.sequence.fetch_add(1, Ordering::Relaxed) + 1;
-    let encoded_len = gufo_base64::encoded_len(pcm.len()).ok_or(())?;
+    let encoded_len = gufo_base64::encoded_len(pcm.len()).ok_or(Closed)?;
     let buf = &mut active.scratch;
     buf.clear();
     buf.try_reserve(
         encoded_len + active.response_id.len() + active.item.len() + shared.id.len() + 128,
     )
-    .map_err(|_| ())?;
+    .map_err(|_| Closed)?;
     buf.push_str(r#"{"type":"response.output_audio.delta","response_id":"#);
     push_json_str(buf, &active.response_id);
     buf.push_str(r#","item_id":"#);
@@ -1601,7 +1614,7 @@ fn send_audio_delta(
     buf.push_str(r#"","event_id":"#);
     push_event_id(buf, &shared.id, seq);
     buf.push('}');
-    if send(buf) { Ok(()) } else { Err(()) }
+    if send(buf) { Ok(()) } else { Err(Closed) }
 }
 
 fn push_json_str(out: &mut String, text: &str) {

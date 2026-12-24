@@ -11,7 +11,6 @@
 #include "src/models/minimax_h3/image_processor.hpp"
 #include "src/models/minimax_h3/json.hpp"
 #include "src/models/minimax_h3/sampling.hpp"
-#include "src/models/minimax_h3/video_vae_encoder.hpp"
 
 namespace gufo::minimax_h3 {
 namespace {
@@ -126,9 +125,9 @@ bool ReadKeyframeNormalization(const ModelInventory& inventory,
 }
 
 bool EncodeKeyframeLatent(const ModelInventory& inventory,
-                          PreparedKeyframe& keyframe,
+                          VideoVaeEncoder& encoder, PreparedKeyframe& keyframe,
                           const CancellationToken* cancellation,
-                          VideoVaeTelemetry* telemetry, std::string* error) {
+                          std::string* error) {
   const int latent_height = keyframe.height / kH3VideoVaeSpatialRatio;
   const int latent_width = keyframe.width / kH3VideoVaeSpatialRatio;
   if (keyframe.width % kH3VideoVaeSpatialRatio != 0 ||
@@ -144,11 +143,6 @@ bool EncodeKeyframeLatent(const ModelInventory& inventory,
   if (!ReadKeyframeNormalization(inventory, &mean, &deviation, error)) {
     return false;
   }
-  std::unique_ptr<VideoVaeEncoder> encoder =
-      VideoVaeEncoder::Create(inventory, cancellation, telemetry, error);
-  if (encoder == nullptr) {
-    return false;
-  }
   const std::size_t plane =
       static_cast<std::size_t>(keyframe.width) * keyframe.height;
   std::vector<float> pixels(3U * plane);
@@ -161,9 +155,9 @@ bool EncodeKeyframeLatent(const ModelInventory& inventory,
     }
   }
   std::vector<float> moments;
-  if (!encoder->EncodeKeyframeMoments(pixels.data(), keyframe.height,
-                                      keyframe.width, cancellation, &moments,
-                                      error)) {
+  if (!encoder.EncodeKeyframeMoments(pixels.data(), keyframe.height,
+                                     keyframe.width, cancellation, &moments,
+                                     error)) {
     return false;
   }
   const std::size_t latent_elements =

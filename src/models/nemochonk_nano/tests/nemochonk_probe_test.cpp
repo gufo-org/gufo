@@ -3,12 +3,15 @@
 
 #include "src/models/nemochonk_nano/nemochonk_probe.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <gufo/ext/gguf_reader.hpp>
+#include <limits>
 #include <string>
 #include <vector>
 
 #include "src/models/nemochonk_nano/nemochonk_config.hpp"
+#include "src/models/nemochonk_nano/nemochonk_pass_plan.hpp"
 #include "src/models/nemochonk_nano/nemochonk_weights.hpp"
 #include "src/models/nemochonk_nano/tests/nemochonk_gguf_builder.hpp"
 
@@ -175,7 +178,48 @@ void TestMtpConfig() {
 
 }  // namespace
 
+// Serving sizes a step in two calls: a capture is accepted when it lies inside
+// the pass planned for the whole prompt, then the step may end at a later
+// boundary. The pass of that shorter step must still contain the capture.
+void TestPassPlan() {
+  constexpr std::size_t kNoLimit = std::numeric_limits<std::size_t>::max();
+  struct Scratch {
+    std::size_t resident, widest;
+  };
+  std::size_t uncovered = 0;  // steps that need `cover`
+  for (const Scratch s : {Scratch{kLastPassRows, 32768},
+                          Scratch{kNarrowPassRows, kNarrowPassRows}})
+    for (const std::size_t limit :
+         {std::size_t{1}, std::size_t{512}, std::size_t{2048},
+          std::size_t{kNarrowPassRows}, std::size_t{kLastPassRows}, kNoLimit})
+      for (std::size_t prompt = 1; prompt < 40000; prompt += 397) {
+        const std::size_t planned =
+            PlanPassRows(prompt, limit, 0, s.resident, s.widest);
+        CHECK(planned >= 1 && planned <= std::min({prompt, limit, s.widest}));
+        for (std::size_t capture = 1; capture < planned; capture += 701)
+          for (std::size_t end = capture + 1; end <= prompt; end += 911) {
+            const std::size_t most = std::min(limit, end);
+            const std::size_t rows =
+                PlanPassRows(end, most, capture + 1, s.resident, s.widest);
+            CHECK(rows > capture && rows <= std::min(most, s.widest));
+            uncovered +=
+                PlanPassRows(end, most, 0, s.resident, s.widest) <= capture;
+          }
+      }
+  CHECK(uncovered > 0);
+  // A shared pass stays narrow even when a few more rows would end its prompt:
+  // an arrival waits for all of it. Alone, one pass ends that prompt.
+  constexpr std::size_t kShared = kNarrowPassRows;
+  constexpr std::size_t kLast = kLastPassRows;
+  CHECK(PlanPassRows(4600, kShared, 0, kLast, 32768) == kShared);
+  CHECK(PlanPassRows(kLast + 1, kShared, 0, kLast, 32768) == kShared);
+  CHECK(PlanPassRows(4600, kNoLimit, 0, kLast, 32768) == 4600);
+  CHECK(PlanPassRows(11000, kNoLimit, 0, kLast, 32768) == 5504);
+  CHECK(PlanPassRows(30000, kNoLimit, 0, kLast, 32768) == 30000);
+}
+
 int main() {
+  TestPassPlan();
   TestValidConfig();
   TestRefusals();
   TestMtpConfig();

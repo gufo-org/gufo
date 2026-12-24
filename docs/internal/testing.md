@@ -29,6 +29,18 @@ nix develop -c cmake --build --preset cpu-sanitizer
 nix develop -c ctest --preset cpu-sanitizer --output-on-failure
 ```
 
+`sanitizer.yml` runs the CPU suite in the `cpu-sanitizer` configuration on `main`
+every night, or by hand: `nix build .#check-tests-sanitizer`. It leaves out the
+same tests as the hosted CPU suite [below](#hosted-versus-local-checks). There an undefined-behavior
+finding fails its test; with the preset it only prints. To repeat one test as
+the job runs it:
+
+```sh
+nix develop -c env ASAN_OPTIONS=detect_stack_use_after_return=1 \
+  UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+  ctest --preset cpu-sanitizer -R '^<test>(\.|$)' --output-on-failure
+```
+
 Preset definitions, build options and repository mechanics are in
 [development](development.md). Formatting and the Python
 documentation/dependency checks run on the editing host without building Gufo;
@@ -81,7 +93,9 @@ the release profile. CMake invokes Cargo on every build, leaving incremental
 rebuild decisions to Cargo, and links the native system libraries that the
 configured `rustc` reports for its standard library. The C++
 sanitizer preset does not instrument the Rust library; it uses the development
-profile when configured as Debug.
+profile when configured as Debug. Rust code that reads freed C++ memory directly
+is therefore not reported; an access through `memcpy` and similar functions is,
+and so is a heap error found when memory is freed.
 
 A port is first proved against a **frozen oracle**, a copy of the C++ it
 replaced, as `src/platform/ffi/rust_bundle/AGENTS.md` describes. Once the port
@@ -155,14 +169,14 @@ no control bytes in targets or values, a 100-field limit, bare LF line ends
 and one leading empty line. Rust tests also check query parameters, header
 lists and caller errors. `http_server_test` checks parsing over a socket.
 
-`multipart_test` checks `ParseMultipart` with each API's limits: the forms
-captured from curl, Python requests, Node.js and Go in
-`tests/fixtures/multipart` give their exact fields, also when the API stops
-after one of the first three, and unique names reject the repeated `image[]`.
-Every status and message the parser returns, each API's field limit and a
-field consumer's exception are checked too, and a comment lists where 0.33.0
-read forms differently. It runs in the CPU suite; the parser's Rust unit tests
-check the RFC rules and the C ABI.
+The Rust unit tests of `src/protocol/http/src/multipart.rs` check the RFC rules
+of forms, their limits and messages, and that the forms captured from curl,
+Python requests, Node.js and Go in `tests/fixtures/multipart` give their exact
+fields.
+
+`transcription_request_test` sends generated forms to
+`/v1/audio/transcriptions` with generated results of the model, and compares
+the replies, stream events and log details with pinned ones.
 
 `websocket_frame_test` checks expected queued messages and reply frames through
 the C ABI: fragments, pings, close codes, UTF-8, length encodings, truncation
@@ -174,10 +188,15 @@ symphonia PCM and numerical resampler checks remain.
 
 `audio_websocket_test` also compares ASR and TTS WebSocket sessions with
 `tests/serving/audio/audio_websocket_golden.jsonl`, generated on `main` before the Rust
-ports: every frame in and out, the close code, the `asr` and `tts` log lines
-and what the scripted fakes were asked. Regenerate it with
+ports: every frame in and out, the close code and what the scripted fakes were
+asked. It does not hold log lines. Regenerate it with
 `GUFO_AUDIO_WEBSOCKET_GOLDEN_WRITE=1` only from code whose behavior is meant to
-change, and list each difference in the PR.
+change, and list each difference in the PR. `speech_segmenter_test` splits
+seeded random texts over a speech socket and compares each segment with a frozen
+copy of the C++ segmenter. `websocket_queue_test` pins how many messages a
+client may be ahead of a session, and that a refused client still reads all it
+was sent. `late_cancellation_test` keeps the cancellation check of a call and
+polls it after the call is over.
 
 `gguf_header_test` checks the Rust GGUF header parser through its C++ caller,
 `GgufReader::OpenMemory`, with expected results: every metadata value type as
@@ -266,6 +285,16 @@ crate's Rust tests cover the check order, the body view the C++ helpers get,
 the C ABI and, under a failing allocator, `NO_MEMORY` instead of an abort for
 copies of large values.
 
+`sampling_request_golden_test` pins how the text endpoints read sampling
+options, logprobs and stop sequences. It posts bodies to a server with a fake
+backend on Chat Completions, Completions, Responses, Messages and
+`/completion`: numbers at the edges, null, wrong types, unsupported, unknown and
+duplicate members, every pair of wrong members for the error order, and the
+server's defaults by thinking mode. The status, error and resulting options must
+match `sampling_requests.golden`, recorded from the C++ readers before
+`src/protocol/chat_request` took over the checks; a changed line is a changed
+behavior. `--record` prints a new golden. It runs in the CPU suite.
+
 The Rust `gufo extension` and `gufo model` commands
 (`src/ext/extension_manager`) were proven against frozen copies of the C++
 they replaced when they shipped; the crate's Rust tests now cover the check
@@ -273,6 +302,13 @@ order, the store and index variants, the flows that build, cleanup on
 failure, the call order and the entry points, and `http_client_golden_test`
 covers their downloads. The module flows stay with
 `extension_module_cli_test`.
+
+`http_replies_test` sends every HTTP path with every method to each kind of
+server, with recording runners, and compares the whole replies, the log lines
+and the trace with `tests/serving/api/http_replies.golden`. It also covers
+requests the transport refuses and connection reuse. Run it with `--record` to
+print a new recording after an intended change, and list the changed replies in
+the pull request.
 
 The four request tests below replaced comparisons with frozen copies of the
 C++ handlers the Rust decoders replaced. Each pins, in
@@ -288,8 +324,8 @@ the pull request. When only the digest differs, run the test with `--dump` on
 both trees and compare the output to find the body.
 
 `embedding_request_test` checks the Rust embeddings request decoder
-(`src/protocol/embedding_request`) through its C++ caller in
-`src/serving/api/embeddings_api.cpp`, with a recording runner, with and
+(`src/protocol/embedding_request`) through the `/v1/embeddings` route
+(`src/serving/api/router`), with a recording runner, with and
 without checkpoint prompts. An accepted edge body pins its log line (model,
 inputs, tokens, dimensions, encoding and shape), the first embedding value,
 and the inputs and options the runner received. Bodies come from a seeded
@@ -311,10 +347,87 @@ list the changed lines in the pull request. The crate's Rust tests cover the
 result checks, prompt files, launch order, overlapping requests, a panicking
 request and the C ABI.
 
+`decision_scenario_test` does the same for the decision service
+(`src/serving/decision`): `gufo decide`'s calls, each launch, `/v1/systemone`
+over a real connection, requests that overlap and clients that leave. Its golden
+is `tests/serving/decision/decision_scenarios.golden`, with one transcript for
+every backend. Both tests record and compare through
+`tests/support/serve_scenario.hpp`.
+
+`vision_scenario_test` pins what the image service
+(`src/serving/vision/image_service`) and the image and video launches do
+through the C++ API their callers use: request bounds, capabilities, adapters,
+seeds, pixels, log lines, the order of overlapping and cancelled requests, the
+answers of both image APIs from a running server, and the log, error lines and
+exit status of each launch, with fake runners and providers.
+`tests/serving/vision/vision_scenarios.golden` was recorded from the C++ code
+the crates replaced. The video launch has one section per backend, and a build
+checks the one it has; record it as for `embed_scenario_test`. The crates' Rust
+tests cover edge values, compositing, launch order, overlapping and cancelled
+requests, and the log's number formats.
+
+`media_scenario_test` pins what the media job service
+(`src/serving/media/media_service`) and its launches do through the C++ API
+their callers use: job states, chosen IDs, cancellation, expiry and shutdown
+with a job running; the files, metadata and errors of music, frame and 3D jobs;
+the FFmpeg arguments and failures; an FFmpeg that hangs, for a job that waits, is
+deleted or is running at shutdown, and for a cancelled encode or audio change;
+the counts and job answers of a running server; and the log, error lines and
+exit status of each launch. Runners are fakes, and the test runs itself in place
+of `ffmpeg` and `ffprobe`.
+`tests/serving/media/media_scenarios.golden` was recorded from the C++ code the
+crate replaced; after an intended change, record it with `--record` and list the
+changed lines in the pull request. `media_video_test` runs the real programs.
+
+`text_generation_scheduler_scenario_test` records what the text scheduler
+(`src/serving/text/text_generation_scheduler`) does in scripted situations: the
+order of prefill passes and decode steps, refusals, results, times and metrics,
+with a fake runner and a clock the test moves.
+`tests/serving/text/text_generation_scheduler_scenarios.golden` holds today's
+behavior, not a contract. After an intended change, run the test with
+`--record` and list the changed lines in the pull request. It does not run on
+Windows, where the clock cannot be replaced.
+
+`audio_scenario_test` pins what the transcription and speech services
+(`src/serving/audio`) and their launches do through the C++ API their callers
+use: names, voices, limits, error texts and metrics, the order of overlapping,
+waiting and cancelled requests, the answers of `/v1/audio/*` from a running
+server with slow and leaving clients, a stop with streams open, and the log,
+error lines and exit status of each launch, with fake runners and providers.
+`tests/serving/audio/audio_scenarios.golden` was recorded from the C++ services
+the crate replaced. After an intended change, run the test with `--record` and
+list the changed lines in the pull request. The crate's Rust tests cover the
+queue's order and bound, a panicking request, voice options, launch order and
+the C ABI. The WebSocket sessions have their own golden, described above.
+
+`text_scenario_test` pins the launch of `gufo serve llm`
+(`src/serving/text/launch`): which options it refuses, in what order and words,
+and the log, error lines and exit status of each launch. A HIP build also loads
+fake models and runs TP=2 ranks as processes of their own, which covers
+drafters, request defaults, the port while a model loads and how each rank ends;
+a CPU build checks only the refusals.
+`tests/serving/text/text_scenarios.golden` was recorded from the C++ code the
+crate replaced; after an intended change, record it with `--record` in a HIP
+build and list the changed lines in the pull request.
+
+`tp_pair_scenario_test` pins how the two ranks of a TP=2 pair behave towards
+each other over loopback: pairing with strangers, wrong tokens and versions,
+the control handshake and messages, a peer lost at each step, the peer watch,
+the response broker, the bulk connection, killed and stopped processes, the
+transport decision and `PairTpRanks`. It records the error each rank reports.
+`tests/serving/text/tp_pair_scenarios.golden` was recorded from the C++ that
+`src/serving/text/tp_pair` replaces. After an intended change, run the test
+with `--record` and list the changed lines in the pull request. To check that
+two builds work together, run one with `--peer 0 PORT` and the other with
+`--peer 1 PORT`; they exchange every message type. The crate's Rust tests cover
+the order of waiting senders, their release when the connection ends, that no
+receive reads past its frame, and concurrent requests over one response
+broker. `tp_link_bench` (built with
+`-DGUFO_BUILD_TOOLS=ON`) times control round trips and bulk transfers.
+
 `speech_request_test` checks the Rust speech request decoder
-(`src/protocol/speech_request`) through its C++ caller in
-`src/serving/api/audio_tts_api.cpp`, through `POST /v1/audio/speech` and
-`ValidateAudioTtsRequest`, with a recording runner. The settings cover
+(`src/protocol/speech_request`) through `POST /v1/audio/speech`, with a
+recording runner. The settings cover
 CustomVoice, VoiceDesign, Base with presets, a hybrid conditioning, no voices
 and a preset the model cannot take. An accepted edge body pins its log line,
 the bytes written and streamed, and the whole synthesis request the runner
@@ -326,8 +439,8 @@ edges, the voice fallback, callback order, the C ABI and, under a failing
 allocator, the parse rejection instead of an abort.
 
 `image_request_test` checks the Rust image request decoder
-(`src/protocol/image_request`) through its C++ callers in
-`src/serving/api/image_api.cpp` and `sdapi.cpp`, for `/v1/images/generations`,
+(`src/protocol/image_request`) through the routes in
+`src/serving/api/router/src/{images,sdapi}.rs`, for `/v1/images/generations`,
 `/v1/images/edits`, `/sdapi/v1/txt2img` and `/sdapi/v1/img2img`, with a
 recording runner. The settings cover every capability with shared adapter
 file names and a default adapter, no capabilities and no adapters, and edits
@@ -571,7 +684,7 @@ On a Windows development host, the same focused check is:
 ```powershell
 cmake -S tests/extensions/fixture -B build/windows-extensions -A x64 -T ClangCL
 cmake --build build/windows-extensions --config RelWithDebInfo --parallel 4 --target extension_runtime_test extension_role_test ext_runtime_neutral_contracts_test
-ctest --test-dir build/windows-extensions -C RelWithDebInfo --output-on-failure --no-tests=error --timeout 60 -R '^(extension_runtime_test|extension_role_test|ext_runtime_neutral_contracts_test)$'
+ctest --test-dir build/windows-extensions -C RelWithDebInfo --output-on-failure --no-tests=error --timeout 60 -R '^(extension_runtime_test|extension_role_test|ext_runtime_neutral_contracts_test)(\.|$)'
 ```
 
 Qualify performance with a `BUILD_TESTING=OFF` artifact: test-preset binaries

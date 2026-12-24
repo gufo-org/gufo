@@ -49,7 +49,7 @@ __launch_bounds__(256) __global__
                              const float* __restrict__ swiglu_gate,
                              float* __restrict__ out,
                              __half* __restrict__ out_half, std::size_t m,
-                             std::size_t k) {
+                             std::size_t k, std::size_t x_stride) {
   static_assert(BM == 128 || BM == 256, "eight waves, 16-row tiles");
   static_assert(BN % 16 == 0 && BN / 16 <= 8);
   static_assert(BK == 2, "one stage is one 32-byte Q4_K nibble group");
@@ -173,8 +173,9 @@ __launch_bounds__(256) __global__
     const std::int32_t src = (chunk < kActChunks && c_row < bucket_rows)
                                  ? rows_in[bucket_begin + c_row]
                                  : -1;
-    a_src[i] = src >= 0 ? x + (static_cast<std::size_t>(src) * k) + (sub * 8)
-                        : nullptr;
+    a_src[i] = src >= 0
+                   ? x + (static_cast<std::size_t>(src) * x_stride) + (sub * 8)
+                   : nullptr;
     // s_act[(kb * 4 + quarter) * kActStride + t]
     a_slot[i] = chunk < kActChunks ? (sub * kActStride) + t : -1;
   }
@@ -534,6 +535,19 @@ __launch_bounds__(256) __global__
   }
 }
 
+/// Row `t` of a tile's activations: token row rows_in[...] of x, or without
+/// rows_in the tile's own rows (RoutedPanelAt). Null past the bucket.
+__device__ __forceinline__ const __half* RoutedInput(
+    const __half* x, std::size_t x_stride, const std::int32_t* rows_in,
+    int bucket_begin, int bucket_rows, int first, int t, std::size_t k) {
+  if (first + t >= bucket_rows)
+    return nullptr;
+  if (rows_in == nullptr)
+    return x + RoutedPanelAt(bucket_begin, bucket_rows, first, t, 0, k);
+  const std::int32_t src = rows_in[bucket_begin + first + t];
+  return src >= 0 ? x + static_cast<std::size_t>(src) * x_stride : nullptr;
+}
+
 // Wide routed down projection (Q5_1 / Q8_0 weights, F16 rows in
 // and out) over 128-token tiles: RoutedF16GEMMKernel's arithmetic, laid out
 // like the paired gate/up waves. Each wave owns sixteen rows and keeps their
@@ -562,7 +576,8 @@ __launch_bounds__(256) __global__
                              const std::int32_t* __restrict__ rows_in,
                              const std::int32_t* __restrict__ rows_out,
                              __half* __restrict__ out, std::size_t m,
-                             std::size_t k) {
+                             std::size_t k, std::size_t x_stride,
+                             std::size_t out_stride) {
   constexpr int BN = 128;
   constexpr int BK = 2;  // K32 blocks per stage
   constexpr int kTokTiles = BN / 16;
@@ -627,19 +642,23 @@ __launch_bounds__(256) __global__
     const int t = chunk / (BK * 4);
     const int sub = chunk % (BK * 4);
     const int c_row = t_local + t;
-    const std::int32_t src =
-        c_row < bucket_rows ? rows_in[bucket_begin + c_row] : -1;
-    a_src[i] = src >= 0 ? x + (static_cast<std::size_t>(src) * k) + (sub * 8)
-                        : nullptr;
+    a_src[i] = RoutedInput(x, x_stride, rows_in, bucket_begin, bucket_rows,
+                           t_local, t, k);
+    if (a_src[i] != nullptr)
+      a_src[i] += sub * 8;
     a_slot[i] = (sub * kActStride) + t;
   }
+
+  const std::size_t x_step =
+      rows_in != nullptr ? 64 : 64 * RoutedTileRows(bucket_rows, t_local);
 
   // Raw weights (scale word and 16 code bytes per K32 block) in two sets:
   // a stage computes from one while the next stage loads into the other.
   // Activations pass through registers into LDS before each stage.
   uint4 w_codes[2][BK];
-  std::uint32_t w_head[2][BK];  ///< Q8_0: d; Q5_1: d | m
-  std::uint32_t w_high[2][BK];  ///< Q5_1: the block's high-bit word
+  std::uint32_t w_head[2][BK];   ///< Q8_0: d; Q5_1: d | m
+  std::uint32_t w_high[2][BK];   ///< Q5_1: the block's high-bit word
+  uint4 q6k_high[kQ6K ? 2 : 1];  ///< Q6_K: the blocks' shared high bits
   uint4 q5k_h[kQ5K ? 2 : 1];
   uint4 q5k_qh[kQ5K ? 2 : 1];
   uint4 q5k_c[kQ5K ? 2 : 1];
@@ -660,18 +679,20 @@ __launch_bounds__(256) __global__
       q5k_qh[S] = sb[1 + f_c];
       q5k_c[S] = sb[3 + (sb32 / 2) * 2 + f_c];
     } else if constexpr (kQ6K) {
+      // The stage's two blocks take one nibble of their own low bytes and
+      // share the high-bit bytes; decoded when computed, so the loads stay in
+      // flight.
+      const std::uint8_t* sb = w_row + (kb0 / 8) * kQ6KBlockBytes;
+      const int n = kb0 % 8 / 4;
+      __builtin_memcpy(&q6k_high[S], sb + 128 + 32 * n + 16 * f_c, 16);
+      std::uint16_t d;
+      __builtin_memcpy(&d, sb + 208, 2);
 #pragma unroll
       for (int b = 0; b < BK; ++b) {
-        const int blk = kb0 + b;
-        const std::uint8_t* sb = w_row + (blk / 8) * kQ6KBlockBytes;
-        std::uint32_t codes[4];
-        Q6KCodes(sb, blk % 8, f_c, codes);
-        w_codes[S][b] = make_uint4(codes[0], codes[1], codes[2], codes[3]);
-        const float scale =
-            Q6KScale(sb, 8 * ((blk % 8) / 4) + 2 * (blk % 4) + f_c);
-        w_head[S][b] =
-            __builtin_bit_cast(std::uint32_t, __floats2half2_rn(scale, 0.0F));
+        __builtin_memcpy(&w_codes[S][b], sb + 64 * n + 32 * b + 16 * f_c, 16);
+        w_head[S][b] = sb[192 + 2 * (kb0 % 8 + b) + f_c];
       }
+      w_high[S][0] = d;
     } else {
 #pragma unroll
       for (int b = 0; b < BK; ++b) {
@@ -690,7 +711,8 @@ __launch_bounds__(256) __global__
 #pragma unroll
     for (int i = 0; i < kActFetch; ++i) {
       if (a_src[i] != nullptr)
-        a_data[i] = *reinterpret_cast<const uint4*>(a_src[i] + (kb0 * 32));
+        a_data[i] = *reinterpret_cast<const uint4*>(
+            a_src[i] + static_cast<std::size_t>(kb0 / BK) * x_step);
     }
   };
 
@@ -743,6 +765,26 @@ __launch_bounds__(256) __global__
                        (codes.y >> nib_shift) & 0x0F0F0F0FU,
                        (codes.z >> nib_shift) & 0x0F0F0F0FU,
                        (codes.w >> nib_shift) & 0x0F0F0F0FU);
+      } else if constexpr (kQ6K) {
+        const int q = kb0 % 4 + kb;  // the block's quarter
+        const auto half_d = static_cast<std::uint16_t>(w_high[S][0]);
+        const float scale =
+            __half2float(__ushort_as_half(half_d)) *
+            static_cast<float>(static_cast<std::int8_t>(w_head[S][kb]));
+        scale_bias = __builtin_bit_cast(
+            std::uint32_t, __floats2half2_rn(row_live ? scale : 0.0F, 0.0F));
+        // The zero bias stays an operand: it turns the -0 of a zero code under
+        // a negative scale into +0, and the matrix cores round sums with the
+        // two differently.
+        asm volatile("" : "+v"(scale_bias));
+        const uint4 low = w_codes[S][kb];
+        const uint4 high = q6k_high[S];
+        const auto code = [q](std::uint32_t lo, std::uint32_t hi) {
+          return ((lo >> (4 * (q / 2))) & 0x0F0F0F0FU) |
+                 (((hi >> (2 * q)) & 0x03030303U) << 4U);
+        };
+        c = make_uint4(code(low.x, high.x), code(low.y, high.y),
+                       code(low.z, high.z), code(low.w, high.w));
       } else {
         scale_bias = kQ5 ? w_head[S][kb] : (row_live ? w_head[S][kb] : 0U);
         c = w_codes[S][kb];
@@ -848,7 +890,7 @@ __launch_bounds__(256) __global__
       if (dst < 0)
         continue;
       const __half* src = scratch + (tr * kOutStride) + (chunk * 8);
-      __half* o = out + (static_cast<std::size_t>(dst) * m) + r;
+      __half* o = out + (static_cast<std::size_t>(dst) * out_stride) + r;
       if (m % 8 == 0) {
         *reinterpret_cast<uint4*>(o) = *reinterpret_cast<const uint4*>(src);
       } else {
@@ -889,7 +931,7 @@ __launch_bounds__(256) __global__
                              const std::int32_t* __restrict__ rows_in,
                              const std::int32_t* __restrict__ rows_out,
                              __half* __restrict__ out, std::size_t m,
-                             std::size_t k) {
+                             std::size_t k, std::size_t x_stride) {
   constexpr int BN = 128;
   constexpr int BK = 2;  // K32 blocks per stage: one nibble group
   constexpr int kTokTiles = BN / 16;
@@ -943,8 +985,9 @@ __launch_bounds__(256) __global__
     const int c_row = t_local + t;
     const std::int32_t src =
         c_row < bucket_rows ? rows_in[bucket_begin + c_row] : -1;
-    a_src[i] = src >= 0 ? x + (static_cast<std::size_t>(src) * k) + (sub * 8)
-                        : nullptr;
+    a_src[i] = src >= 0
+                   ? x + (static_cast<std::size_t>(src) * x_stride) + (sub * 8)
+                   : nullptr;
     a_slot[i] = (sub * kActStride) + t;
   }
 
@@ -1139,9 +1182,13 @@ __launch_bounds__(256) __global__
     const int t = t_local + flat / kRows;
     const int r = r_block + flat % kRows;
     if (t < bucket_rows && r < m_i) {
-      const std::int32_t dst = rows_out[bucket_begin + t];
+      const std::int32_t dst =
+          rows_out != nullptr ? rows_out[bucket_begin + t] : 0;
       if (dst >= 0) {
-        const auto offset = static_cast<std::size_t>(dst) * m + r;
+        const auto offset = rows_out != nullptr
+                                ? static_cast<std::size_t>(dst) * m + r
+                                : RoutedPanelAt(bucket_begin, bucket_rows,
+                                                t_local, t - t_local, r, m);
         const int src = (flat / kRows) * kPairStride + flat % kRows;
         if (m % 2 == 0 && r + 1 < m_i) {
           *reinterpret_cast<__half2*>(out + offset) =
@@ -1168,7 +1215,8 @@ bool LaunchRoutedF16(const void* w, WeightType type, const __half* x,
                      const std::int32_t* pad_bounds,
                      const std::int32_t* rows_in, const std::int32_t* rows_out,
                      const float* swiglu_gate, float* out, __half* out_half,
-                     std::size_t m, std::size_t k, hipStream_t stream) {
+                     std::size_t m, std::size_t k, hipStream_t stream,
+                     std::size_t x_stride) {
   constexpr int kBM = 128;
   constexpr int kBK = 2;
   const dim3 grid(static_cast<unsigned int>((m + kBM - 1) / kBM), n_tiles);
@@ -1177,25 +1225,25 @@ bool LaunchRoutedF16(const void* w, WeightType type, const __half* x,
       hipLaunchKernelGGL((RoutedF16GEMMKernel<WeightType::kQ4_K, kBM, BN, kBK>),
                          grid, dim3(kThreads), 0, stream, w, x, tiles,
                          pad_bounds, rows_in, rows_out, swiglu_gate, out,
-                         out_half, m, k);
+                         out_half, m, k, x_stride);
       return true;
     case WeightType::kQ5_1:
       hipLaunchKernelGGL((RoutedF16GEMMKernel<WeightType::kQ5_1, kBM, BN, kBK>),
                          grid, dim3(kThreads), 0, stream, w, x, tiles,
                          pad_bounds, rows_in, rows_out, swiglu_gate, out,
-                         out_half, m, k);
+                         out_half, m, k, x_stride);
       return true;
     case WeightType::kQ8_0:
       hipLaunchKernelGGL((RoutedF16GEMMKernel<WeightType::kQ8_0, kBM, BN, kBK>),
                          grid, dim3(kThreads), 0, stream, w, x, tiles,
                          pad_bounds, rows_in, rows_out, swiglu_gate, out,
-                         out_half, m, k);
+                         out_half, m, k, x_stride);
       return true;
     case WeightType::kQ5_K:
       hipLaunchKernelGGL((RoutedF16GEMMKernel<WeightType::kQ5_K, kBM, BN, kBK>),
                          grid, dim3(kThreads), 0, stream, w, x, tiles,
                          pad_bounds, rows_in, rows_out, swiglu_gate, out,
-                         out_half, m, k);
+                         out_half, m, k, x_stride);
       return true;
     default:
       // Q6_K rows take RoutedDownF16Kernel (128-row tiles) only.
@@ -1208,25 +1256,29 @@ bool RoutedF16Gemm(const void* w, WeightType type, const __half* x,
                    std::uint32_t tile_rows, const std::int32_t* pad_bounds,
                    const std::int32_t* rows_in, const std::int32_t* rows_out,
                    const float* swiglu_gate, float* out, __half* out_half,
-                   std::size_t m, std::size_t k, hipStream_t stream) {
+                   std::size_t m, std::size_t k, hipStream_t stream,
+                   std::size_t x_stride, std::size_t out_stride) {
+  x_stride = x_stride != 0 ? x_stride : k;
+  out_stride = out_stride != 0 ? out_stride : m;
   const std::size_t block_elems =
       (type == WeightType::kQ4_K || type == WeightType::kQ5_K ||
        type == WeightType::kQ6_K)
           ? 256
           : 64;
   if (m == 0 || k == 0 || k % block_elems != 0 || n_tiles == 0 ||
-      (out_half == nullptr) == (out == nullptr)) {
+      (out_half == nullptr) == (out == nullptr) ||
+      ((rows_in == nullptr || out_stride != m) && tile_rows != 128)) {
     return false;
   }
   switch (tile_rows) {
     case 16:
       return LaunchRoutedF16<16>(w, type, x, tiles, n_tiles, pad_bounds,
                                  rows_in, rows_out, swiglu_gate, out, out_half,
-                                 m, k, stream);
+                                 m, k, stream, x_stride);
     case 48:
       return LaunchRoutedF16<48>(w, type, x, tiles, n_tiles, pad_bounds,
                                  rows_in, rows_out, swiglu_gate, out, out_half,
-                                 m, k, stream);
+                                 m, k, stream, x_stride);
     case 128: {
       if (out_half == nullptr || swiglu_gate != nullptr)
         return false;
@@ -1240,7 +1292,8 @@ bool RoutedF16Gemm(const void* w, WeightType type, const __half* x,
       if (kernel == nullptr)
         return false;
       hipLaunchKernelGGL(kernel, grid, dim3(kThreads), 0, stream, w, x, tiles,
-                         pad_bounds, rows_in, rows_out, out_half, m, k);
+                         pad_bounds, rows_in, rows_out, out_half, m, k,
+                         x_stride, out_stride);
       return true;
     }
     default:
@@ -1255,12 +1308,15 @@ bool RoutedGatedF16Gemm(const void* gate, const void* up, WeightType type,
                         std::uint32_t n_tiles, const std::int32_t* pad_bounds,
                         const std::int32_t* rows_in,
                         const std::int32_t* rows_out, __half* out,
-                        std::size_t m, std::size_t k, hipStream_t stream) {
+                        std::size_t m, std::size_t k, hipStream_t stream,
+                        std::size_t x_stride) {
+  x_stride = x_stride != 0 ? x_stride : k;
   // 128-token tiles decode each expert's weights once per wide bucket; in
   // prefill they also beat narrower tiles on short buckets.
   // The K-quant pairs read 256-element superblocks; the Q8_0 pair reads 32.
   const std::size_t block = type == WeightType::kQ8_0 ? 64 : 256;
-  if (m == 0 || k == 0 || k % block != 0 || n_tiles == 0 || out == nullptr) {
+  if (m == 0 || k == 0 || k % block != 0 || n_tiles == 0 || out == nullptr ||
+      (rows_out == nullptr && m % 64 != 0)) {
     return false;
   }
   const std::size_t rows = type == WeightType::kQ8_0 ? kQ8PairRows : 64;
@@ -1273,7 +1329,7 @@ bool RoutedGatedF16Gemm(const void* gate, const void* up, WeightType type,
   if (kernel == nullptr)
     return false;
   hipLaunchKernelGGL(kernel, grid, dim3(kThreads), 0, stream, gate, up, x,
-                     tiles, pad_bounds, rows_in, rows_out, out, m, k);
+                     tiles, pad_bounds, rows_in, rows_out, out, m, k, x_stride);
   return true;
 }
 

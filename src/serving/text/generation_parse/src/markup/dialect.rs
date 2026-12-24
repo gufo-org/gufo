@@ -56,11 +56,18 @@ fn lists(root: &Value, property: &Value, value: &Value) -> Option<bool> {
 /// stays text; any other reads the JSON value it accepts, so `3` under
 /// `days: integer` is 3. A value llama.cpp would not parse keeps a string
 /// guess and rejects a JSON one.
+///
+/// With `unenforced`, no grammar held the values to the schema, so one that
+/// fits no declared type is kept as written instead of rejecting the call.
+/// Text that is no JSON value then becomes a string (`arguments_json`).
+/// An untyped `null` under a nullable string is then null, as Loom's own reader
+/// (tool_xml.c) and the Qwen parser read it.
 fn read_arguments(
     tools: &[Tool],
     name: &[u8],
     arguments: &[ScannedArgument],
     untyped: bool,
+    unenforced: bool,
 ) -> Result<Vec<Argument>, Error> {
     let schema = declared(tools, name);
     let mut converted = Vec::new();
@@ -72,7 +79,11 @@ fn read_arguments(
             && let Some(property) = property(properties, &argument.name)
         {
             if untyped {
-                if may_be_string(root, property) {
+                let null = unenforced
+                    && !is_string
+                    && trim(value) == b"null"
+                    && accepts(root, property, &Value::Null)?;
+                if may_be_string(root, property) && !null {
                     is_string = true;
                 } else {
                     match try_parse_json(trim(value))? {
@@ -80,13 +91,14 @@ fn read_arguments(
                             is_string = false;
                             value = trim(value);
                         }
-                        _ if is_string => {}
+                        _ if is_string || unenforced => {}
                         _ => return Ok(converted),
                     }
                 }
             } else if !is_string {
                 match try_parse_json(trim(value))? {
                     Some(parsed) if accepts(root, property, &parsed)? => {}
+                    _ if unenforced => {}
                     _ => return Ok(converted),
                 }
             } else if let Some(parsed) = try_parse_json(trim(value))?
@@ -161,8 +173,13 @@ pub fn parse_calls(
     spans.try_reserve(scanned.spans.len())?;
     spans.extend_from_slice(&scanned.spans);
     for invocation in scanned.calls {
-        let arguments =
-            read_arguments(tools, &invocation.name, &invocation.arguments, markup.untyped_values)?;
+        let arguments = read_arguments(
+            tools,
+            &invocation.name,
+            &invocation.arguments,
+            markup.untyped_values,
+            markup.unenforced_values,
+        )?;
         let schema_valid = arguments.len() == invocation.arguments.len();
         let valid = invocation.valid && schema_valid;
         if valid && invocation.complete {

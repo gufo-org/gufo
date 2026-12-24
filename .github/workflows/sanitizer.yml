@@ -1,0 +1,87 @@
+name: Sanitizer
+
+# The CPU suite with AddressSanitizer and UndefinedBehaviorSanitizer, once a
+# night on main. Never on pull requests, and not a required check. It saves no
+# cache: main's caches need the space, and nothing waits for this run. The Rust
+# library is not instrumented.
+
+on:
+  schedule:
+    # GitHub starts this repository's nightly runs 5 to 7 hours late, so this
+    # is the early morning in UTC.
+    - cron: '47 20 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: sanitizer-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  cpu-suite:
+    name: CPU suite with AddressSanitizer
+    if: github.repository == 'gufo-org/gufo'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+        with:
+          determinate: false
+          extra-conf: |
+            extra-substituters = https://gufo.cachix.org
+            extra-trusted-public-keys = gufo.cachix.org-1:rfZe3n4lHINgyoACKzs5EthIZmBNvEyCCtufUpth0PE=
+
+      # The build tree takes 11 GB.
+      - name: Show free disk space
+        run: df -h /
+
+      - name: Build and run the CPU suite
+        timeout-minutes: 80
+        run: |
+          set -o pipefail
+          nix build --no-link --print-build-logs --cores "$(nproc)" .#check-tests-sanitizer 2>&1 | tee "$RUNNER_TEMP/sanitizer.log"
+
+      - name: Show free disk space after the run
+        if: always()
+        run: df -h /
+
+      - name: Summarize failures
+        if: always()
+        run: python3 tools/ci/sanitizer_summary.py "$RUNNER_TEMP/sanitizer.log" >> "$GITHUB_STEP_SUMMARY"
+
+  # Nobody waits for this run, so a red night opens an issue, or comments on
+  # the open one. The build step's time limit is below the job's, so a run that
+  # takes too long fails too; a cancelled one does not report.
+  report:
+    name: Report a failed night
+    needs: cpu-suite
+    if: failure() && needs.cpu-suite.result == 'failure' && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title='Nightly sanitizer run failed'
+          body="The nightly CPU suite with AddressSanitizer failed on main: $RUN_URL. The run's summary names the failed tests and shows the first report."
+          number="$(gh api --method GET "repos/$REPOSITORY/issues" -f state=open -f 'creator=github-actions[bot]' -F per_page=100 \
+            --jq "[.[] | select(.title == \"$title\" and .pull_request == null) | .number][0] // empty")"
+          if [ -n "$number" ]; then
+            gh api "repos/$REPOSITORY/issues/$number/comments" -f body="$body" --silent
+          else
+            gh api "repos/$REPOSITORY/issues" -f title="$title" -f body="$body" --silent
+          fi

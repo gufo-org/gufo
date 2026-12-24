@@ -1,0 +1,194 @@
+=== decision service ===
+provider's name:
+  create root=plain projector=side.gguf context=77 options=0
+  service: id='fake-decider' multimodal=0 aliases=
+  error=''
+  decide {"text":"caf\u00e9","n":[1,2.5,-0.0,1e300],"nested":{"a":null}}: {"model":"the runner's own","request":{"text":"café","n":[1,2.5,-0,1e+300],"nested":{"a":null}},"score":0.1,"third":0.3333333333333333}
+  decide {"do":"refuse"}: refused 'questions: is required'
+  decide {"do":"fail"}: failed 'the graph failed'
+  decide {"do":"fail silently"}: failed ''
+  decide {"do":"list"}: [1,2]
+  decide {"do":"null"}: null
+runner's name:
+  create root=plain projector=side.gguf context=77 options=0
+  service: id='runner-name' multimodal=1 aliases=
+  error=''
+served name:
+  create root=plain projector=side.gguf context=77 options=0
+  service: id='first' multimodal=1 aliases=
+  error=''
+another model:
+  error='no decision provider claims models/plain'
+incomplete files:
+  error='tokenizer.json is missing'
+a failed load:
+  create root=plain projector=side.gguf context=77 options=0
+  error='weights are missing'
+a load that throws:
+  create root=plain projector=side.gguf context=77 options=0
+  threw provider threw
+a load that refuses:
+  create root=plain projector=side.gguf context=77 options=0
+  threw provider refused
+a provider that cannot load:
+  error='decision provider fake-decider is not available in this build'
+=== decision launch ===
+no model:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model and a positive --context are required for decision server
+  exit=2 usage=0
+check without a model:
+  | Error: --model and a positive --context are required for decision server
+  exit=2 usage=0
+no context:
+  | [INFO] [gpu] event=queue_budget ...
+  | Error: --model and a positive --context are required for decision server
+  exit=2 usage=0
+check without a context:
+  | Error: --model and a positive --context are required for decision server
+  exit=2 usage=0
+check:
+  exit=0 usage=0
+unknown provider option:
+  | Error: unknown option: --nope
+  exit=2 usage=0
+a provider option:
+  create root=plain projector= context=8192 options=1
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=decision artifact=<base>/plain rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_completed kind=decision elapsed_ms=N monotonic_us=N model=fake-decider context_tokens=8192 rss_mib=N host_available_mib=N
+  | runner unloaded
+  serves
+  service: id='fake-decider' multimodal=0 aliases=
+  decide {"q":1}: {"model":"the runner's own","request":{"q":1},"score":0.1,"third":0.3333333333333333}
+quiet:
+  create root=plain projector= context=8192 options=0
+  | runner unloaded
+  serves
+  service: id='fake-decider' multimodal=0 aliases=
+  decide {"q":1}: {"model":"the runner's own","request":{"q":1},"score":0.1,"third":0.3333333333333333}
+a bad port:
+  | Error: --port must be between 0 and 65535
+  exit=2 usage=0
+a bad port without a model:
+  | Error: --port must be between 0 and 65535
+  exit=2 usage=0
+plain:
+  create root=plain projector= context=8192 options=0
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=decision artifact=<base>/plain rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_completed kind=decision elapsed_ms=N monotonic_us=N model=fake-decider context_tokens=8192 rss_mib=N host_available_mib=N
+  | runner unloaded
+  serves
+  service: id='fake-decider' multimodal=0 aliases=
+  decide {"q":1}: {"model":"the runner's own","request":{"q":1},"score":0.1,"third":0.3333333333333333}
+every option:
+  create root=plain projector=side.gguf context=4096 options=0
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=decision artifact=<base>/plain rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_completed kind=decision elapsed_ms=N monotonic_us=N model=first context_tokens=4096 rss_mib=N host_available_mib=N
+  | runner unloaded
+  serves
+  service: id='first' multimodal=1 aliases=[second][third]
+  decide {"q":1}: {"model":"the runner's own","request":{"q":1},"score":0.1,"third":0.3333333333333333}
+long names:
+  create root=plain projector=side.gguf context=4096 options=0
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=decision artifact=<base>/plain rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_completed kind=decision elapsed_ms=N monotonic_us=N model=a-served-name-longer-than-an-inline-buffer context_tokens=4096 rss_mib=N host_available_mib=N
+  | runner unloaded
+  serves
+  service: id='a-served-name-longer-than-an-inline-buffer' multimodal=1 aliases=[an-alias-longer-than-an-inline-buffer]
+  decide {"q":1}: {"model":"the runner's own","request":{"q":1},"score":0.1,"third":0.3333333333333333}
+an empty served name:
+  create root=plain projector=side.gguf context=4096 options=0
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=decision artifact=<base>/plain rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_completed kind=decision elapsed_ms=N monotonic_us=N model=runner-name context_tokens=4096 rss_mib=N host_available_mib=N
+  | runner unloaded
+  serves
+  service: id='runner-name' multimodal=1 aliases=[second]
+  decide {"q":1}: {"model":"the runner's own","request":{"q":1},"score":0.1,"third":0.3333333333333333}
+runner's name:
+  create root=plain projector= context=8192 options=0
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=decision artifact=<base>/plain rss_mib=N host_available_mib=N
+  | [INFO] [loader] event=load_completed kind=decision elapsed_ms=N monotonic_us=N model=runner-name context_tokens=8192 rss_mib=N host_available_mib=N
+  | runner unloaded
+  serves
+  service: id='runner-name' multimodal=1 aliases=
+  decide {"q":1}: {"model":"the runner's own","request":{"q":1},"score":0.1,"third":0.3333333333333333}
+another model:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=decision artifact=<base>/plain rss_mib=N host_available_mib=N
+  | Error loading decision model: no decision provider claims <base>/plain
+  | [ERROR] [loader] event=load_failed kind=decision rss_mib=N host_available_mib=N
+  exit=1 usage=0
+incomplete files:
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=decision artifact=<base>/plain rss_mib=N host_available_mib=N
+  | Error loading decision model: tokenizer.json is missing
+  | [ERROR] [loader] event=load_failed kind=decision rss_mib=N host_available_mib=N
+  exit=1 usage=0
+a failed load:
+  create root=plain projector= context=8192 options=0
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=decision artifact=<base>/plain rss_mib=N host_available_mib=N
+  | Error loading decision model: weights are missing
+  | [ERROR] [loader] event=load_failed kind=decision rss_mib=N host_available_mib=N
+  exit=1 usage=0
+a load that throws:
+  create root=plain projector= context=8192 options=0
+  | [INFO] [gpu] event=queue_budget ...
+  | [INFO] [loader] event=load_started kind=decision artifact=<base>/plain rss_mib=N host_available_mib=N
+  | [ERROR] [loader] event=load_failed kind=decision rss_mib=N host_available_mib=N
+  threw provider threw
+=== decision routes ===
+  create root=plain projector= context=8192 options=0
+/health: HTTP/1.1 200 OK {"status":"ok"}
+/ready: HTTP/1.1 200 OK {"status":"ready","model":"first"}
+/v1/models: HTTP/1.1 200 OK {"object":"list","data":[{"id":"first","object":"model","created":N,"owned_by":"gufo","capability":"decision","architecture":{"input_modalities":["text","image","audio"]}},{"id":"second","object":"model","created":N,"owned_by":"gufo","capability":"decision","architecture":{"input_modalities":["text","image","audio"]}}]}
+/metrics: HTTP/1.1 404 Not Found {"error":{"message":"no route for this path","type":"invalid_request_error","code":"not_found"}}
+/v1/systemone: HTTP/1.1 405 Method Not Allowed {"error":{"message":"use POST","type":"invalid_request_error","code":"method_not_allowed"}}
+/v1/chat/completions: HTTP/1.1 404 Not Found {"error":{"message":"no route for this path","type":"invalid_request_error","code":"not_found"}}
+{"text":"caf\u00e9","n":[1,2.5,-0.0,1e300],"nested":{"a":null}}: HTTP/1.1 200 OK {"model":"first","request":{"text":"café","n":[1,2.5,-0,1e+300],"nested":{"a":null}},"score":0.1,"third":0.3333333333333333}
+{"do":"refuse"}: HTTP/1.1 400 Bad Request {"error":{"message":"questions: is required","type":"invalid_request_error","code":"invalid_request"}}
+{"do":"fail"}: HTTP/1.1 500 Internal Server Error {"error":{"message":"the graph failed","type":"server_error","code":"decision_failed"}}
+{"do":"fail silently"}: HTTP/1.1 500 Internal Server Error {"error":{"message":"","type":"server_error","code":"decision_failed"}}
+{"do":"list"}: HTTP/1.1 200 OK {"model":"first"}
+{"do":"null"}: HTTP/1.1 200 OK {"model":"first"}
+: HTTP/1.1 400 Bad Request {"error":{"message":"JSON parse error: unexpected end of input","type":"invalid_request_error","code":"invalid_json"}}
+{: HTTP/1.1 400 Bad Request {"error":{"message":"JSON parse error: expected object key string","type":"invalid_request_error","code":"invalid_json"}}
+{} x: HTTP/1.1 400 Bad Request {"error":{"message":"JSON parse error: trailing input","type":"invalid_request_error","code":"invalid_json"}}
+[]: HTTP/1.1 200 OK {"model":"first","request":[],"score":0.1,"third":0.3333333333333333}
+null: HTTP/1.1 200 OK {"model":"first","request":null,"score":0.1,"third":0.3333333333333333}
+3: HTTP/1.1 200 OK {"model":"first","request":3,"score":0.1,"third":0.3333333333333333}
+"text": HTTP/1.1 200 OK {"model":"first","request":"text","score":0.1,"third":0.3333333333333333}
+{}: HTTP/1.1 200 OK {"model":"first","request":{},"score":0.1,"third":0.3333333333333333}
+{"a":1,"a":2}: HTTP/1.1 400 Bad Request {"error":{"message":"JSON parse error: duplicate object key","type":"invalid_request_error","code":"invalid_json"}}
+{"model":"first"}: HTTP/1.1 200 OK {"model":"first","request":{"model":"first"},"score":0.1,"third":0.3333333333333333}
+{"model":"second"}: HTTP/1.1 200 OK {"model":"first","request":{"model":"second"},"score":0.1,"third":0.3333333333333333}
+{"model":"third"}: HTTP/1.1 404 Not Found {"error":{"message":"unknown decision model","type":"invalid_request_error","code":"model_not_found"}}
+{"model":""}: HTTP/1.1 404 Not Found {"error":{"message":"unknown decision model","type":"invalid_request_error","code":"model_not_found"}}
+{"model":null}: HTTP/1.1 404 Not Found {"error":{"message":"unknown decision model","type":"invalid_request_error","code":"model_not_found"}}
+{"model":3,"do":"fail"}: HTTP/1.1 404 Not Found {"error":{"message":"unknown decision model","type":"invalid_request_error","code":"model_not_found"}}
+/health: HTTP/1.1 200 OK {"status":"ok"}
+/metrics: HTTP/1.1 404 Not Found {"error":{"message":"no route for this path","type":"invalid_request_error","code":"not_found"}}
+=== a cancelled decision request ===
+  create root=plain projector= context=8192 options=0
+cancelled=1: 499 {"error":{"message":"decision request cancelled","type":"invalid_request_error","code":"cancelled"}} calls=0
+cancelled=0: 500 {"error":{"message":"the graph failed","type":"server_error","code":"decision_failed"}} calls=1
+=== decision requests at once ===
+  create root=plain projector= context=8192 options=0
+own answers=80 calls=80 most at once=1
+while one runs: calls=1
+HTTP/1.1 200 OK {"model":"first","request":{"do":"wait"},"score":0.1,"third":0.3333333333333333}
+HTTP/1.1 500 Internal Server Error {"error":{"message":"the graph failed","type":"server_error","code":"decision_failed"}}
+HTTP/1.1 500 Internal Server Error {"error":{"message":"the graph failed","type":"server_error","code":"decision_failed"}}
+after two clients left: calls=1, with the next request: calls=2
+HTTP/1.1 200 OK {"model":"first","request":{"after":true},"score":0.1,"third":0.3333333333333333}
+=== decision shutdown ===
+  create root=plain projector= context=8192 options=0
+stopped early=0 begun=1 calls=1 running=0 answered=0
+=== no decision service ===
+HTTP/1.1 503 Service Unavailable {"error":{"message":"decision service is not configured","type":"server_error","code":"decision_service_unavailable"}}

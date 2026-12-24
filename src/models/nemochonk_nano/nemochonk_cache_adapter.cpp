@@ -201,7 +201,7 @@ std::vector<Rows> NemoChonkCacheAdapter::PlanPrefill(const cache::Slot& slot,
   // The runner prefills in engine passes from the session's position.
   std::vector<Rows> plan;
   while (first < end) {
-    first += std::min<Rows>(end - first, access_->engine->PassLimit());
+    first += access_->engine->PromptPassRows(end - first);
     plan.push_back(first);
   }
   return plan;

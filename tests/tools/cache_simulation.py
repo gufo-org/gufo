@@ -17,21 +17,21 @@ import prune_caches
 # gains enough to save again, several times what most pushes really add.
 GROWTH = 40
 MAIN_SAVES = {
-    "Repository checks": {"gufo-package-ccache-v1-": 260, "gufo-checked-ccache-v1-": 950},
-    "Compiler cache warming": {"gufo-ccache-v1-": 410, "gufo-rust-v1-": 313},
-    "Windows validation": {"gufo-windows-ccache-v2-bundle-": 230, "gufo-windows-ccache-v2-checks-": 410,
-                           "gufo-vcpkg-v4-": 152, "gufo-npu-windows-v1-": 16},
-    "Arch Linux package": {"gufo-aur-ccache-v1-": 340},
+    "Repository checks": {"gufo-package-ccache-v1-": 268, "gufo-checked-ccache-v1-": 585},
+    "Compiler cache warming": {"gufo-ccache-v1-": 415, "gufo-rust-v1-": 439},
+    "Windows validation": {"gufo-windows-ccache-v2-bundle-": 120, "gufo-windows-ccache-v2-checks-": 160,
+                           "gufo-windows-rust-v1-": 225, "gufo-vcpkg-v4-": 152, "gufo-npu-windows-v1-": 16},
+    "Arch Linux package": {"gufo-aur-ccache-v1-": 349},
 }
 MAIN_ONCE = {
     "Repository checks": {"gufo-npu-designs-v2-": 20},
-    "Windows validation": {"gufo-iron-windows-v1-": 602, "gufo-loom-runtime-windows-v1-": 9},
+    "Windows validation": {"gufo-iron-windows-v1-": 602, "gufo-loom-upstream-windows-v1-": 30},
 }
 # The Nix installer and Magic Nix Cache actions' own entries.
 NIX_ACTIONS = 138
-RUST_RESET = 400  # warm-caches.yml starts the Rust cache over past this.
+RUST_RESET = 585  # warm-caches.yml starts the Rust cache over past this.
 PR_SAVES = {
-    "Windows validation": {"gufo-npu-output-windows-v1-": 3, "gufo-loom-runtime-windows-v1-": 9},
+    "Windows validation": {"gufo-npu-output-windows-v1-": 3},
     "Linux validation": {"gufo-npu-designs-v2-": 20},
 }
 # A run asks for room this long before its saves become visible at its end.

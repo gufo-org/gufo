@@ -47,7 +47,7 @@ On-demand reference for [SKILL.md](../SKILL.md). Synthesizes proven Gufo mechani
 ### 2.2 Rust `sccache`
 
 - **Per-build sandbox snapshots:** Nix derivations run under isolated build users; each derivation uses a private `sccache` snapshot and atomically publishes new objects via `rsync --ignore-existing` into `/tmp/gufo-rust-cache/objects-v1`.
-- **400 MB reset in `warm-caches.yml`:** `rsync --ignore-existing` only appends and hides which objects are in use, so past 400 MB `warm-caches.yml` wipes `objects-v1` before building and `main` saves a compact cache under its 500 MB cap.
+- **Rust reset in `warm-caches.yml`:** `rsync --ignore-existing` only appends and hides which objects are in use, so past 90% of the cap `warm-caches.yml` wipes `objects-v1` before building and `main` saves a compact cache. One revision must fit well below the reset, or every run starts cold.
 - **Windows Cargo target reuse:** Point `cargo test --workspace --locked --profile checked --no-fail-fast` at CMake's Cargo target directory so dependencies built during CMake are reused directly.
 
 ### 2.3 Windows caches & release builds

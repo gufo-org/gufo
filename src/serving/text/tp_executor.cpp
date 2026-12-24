@@ -488,6 +488,7 @@ public:
     if (stopping_.exchange(true)) {
       return;
     }
+    (void)socket_->Drain(kTpDrainTimeout);
     socket_->Shutdown();
     if (reader_.joinable()) {
       reader_.join();
@@ -901,6 +902,9 @@ public:
   }
   [[nodiscard]] cache::Identity CompatibilityIdentity() const override {
     return identity_;
+  }
+  [[nodiscard]] std::optional<std::string> DeviceArch() const override {
+    return inner_->DeviceArch();
   }
   [[nodiscard]] std::unique_ptr<cache::Slot> CreateSlot(
       cache::MutationGuard& guard) override {
@@ -1566,6 +1570,10 @@ sampling::JsonConstraint::ToolFormat TpMirroredRunner::ToolFormat() const {
 
 std::string TpMirroredRunner::ToolDialectId() const {
   return inner_->ToolDialectId();
+}
+
+bool TpMirroredRunner::EnforcesToolArguments(const ChatRequest& request) const {
+  return inner_->EnforcesToolArguments(request);
 }
 
 TextModelRunner::ReasoningTags TpMirroredRunner::ReasoningBudgetTags() const {
@@ -2250,6 +2258,7 @@ std::vector<TextDecodeStep> TpMirroredRunner::DecodeOneTokenBatch(
       auto& step = steps[index];
       step.stop = selection.stop;
       if (selection.stop) {
+        step.stop_token = selection.token;
         step.terminal_logprobs = std::move(selection.logprobs);
         continue;
       }

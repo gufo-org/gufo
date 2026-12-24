@@ -14,6 +14,7 @@
 // local://gufo-h3-internals.md §3 are the authoritative feature contract.
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -34,6 +35,12 @@ struct KeyframeVision {
   int grid_w{0};  // Patches per row axis (image width / 16).
 };
 
+// The tower's weights, which serve every keyframe of a prompt.
+struct VisionTowerWeights;
+[[nodiscard]] std::shared_ptr<const VisionTowerWeights> LoadVisionTower(
+    const ModelInventory& inventory, const CancellationToken* cancellation,
+    std::string* error = nullptr);
+
 // Encodes one keyframe. On success:
 //   *output     holds (grid_h / 2 * grid_w / 2) rows of 5120 bfloat16 bits
 //               (the final `model.visual.merger` output), and
@@ -41,7 +48,7 @@ struct KeyframeVision {
 //               (extracted after blocks 8, 16, and 24) in tap-major order:
 //               3 * (grid_h / 2 * grid_w / 2) * 5120 bfloat16 bits.
 // `deepstack` may be null when the caller only needs merged embeddings.
-[[nodiscard]] bool EncodeVision(const ModelInventory& inventory,
+[[nodiscard]] bool EncodeVision(const VisionTowerWeights& weights,
                                 const KeyframeVision& vision,
                                 const CancellationToken* cancellation,
                                 std::vector<std::uint16_t>* output,

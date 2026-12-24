@@ -519,6 +519,15 @@ std::size_t RetentionPolicy::Victim(const RetentionRequest& r,
       value = Priority(i, &r);
     return *value;
   };
+  std::array<std::optional<bool>, kRecordLimit> returning{};
+  const auto returns_memory = [&](std::size_t i) {
+    if (!r.returns_memory)
+      return true;
+    auto& value = returning[i];
+    if (!value)
+      value = r.returns_memory(*records_[i].checkpoint);
+    return *value;
+  };
   const auto record_order = [&](std::size_t i) {
     const auto level = priority(i);
     return std::array<std::uint64_t, 3>{
@@ -592,14 +601,15 @@ std::size_t RetentionPolicy::Victim(const RetentionRequest& r,
         Prefix(checkpoint.Tokens(), r.tokens))
       return false;
     if (level <= maximum)
-      return true;
+      return returns_memory(i);
     return !record_pressure && r.purpose == RetentionPurpose::kRetry &&
            r.reused && r.reused_tokens && r.reused_tokens <= r.tokens.size() &&
            level <= 2 && checkpoint.Boundary() <= r.reused_tokens &&
            checkpoint.Compatibility() == r.compatibility &&
            checkpoint.Input() == r.input &&
            (reused_source ? i == source || records_[i].below[source]
-                          : Prefix(checkpoint.Tokens(), r.tokens));
+                          : Prefix(checkpoint.Tokens(), r.tokens)) &&
+           returns_memory(i);
   };
   // Full-record publication first replaces an incompatible edited tail of the
   // leased source's family, as the current cache does.

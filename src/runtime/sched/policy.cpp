@@ -19,6 +19,13 @@ Policy::Policy(PolicyOptions options) : options_(options) {
     throw std::invalid_argument("invalid text scheduling profile");
 }
 
+std::size_t Policy::SharedPassTokens() const {
+  const auto& profile = options_.profile;
+  return profile.shared_pass_tokens == 0
+             ? profile.pass_tokens
+             : std::min(profile.shared_pass_tokens, profile.pass_tokens);
+}
+
 std::size_t Policy::LayerGroups(const PrefillRate& rate,
                                 const PrefillingRequest& request) const {
   const auto& profile = options_.profile;
@@ -38,7 +45,7 @@ std::size_t Policy::LayerGroups(const PrefillRate& rate,
             *context / PrefillRate::Milliseconds(kTargetDecoderWait))),
         1, profile.max_layer_groups);
   }
-  const std::size_t tokens = std::min(remaining_tokens, profile.pass_tokens);
+  const std::size_t tokens = std::min(remaining_tokens, SharedPassTokens());
   const auto pass = rate.Estimate(tokens);
   // Until a lone pass has been measured, assume a full pass needs the most
   // groups.
@@ -109,7 +116,7 @@ Work Policy::Next(const WorkQueues& queues, const PrefillRate& rate) const {
     return PrefillWork{
         .request = next,
         .beside_decoders = true,
-        .max_tokens = options_.profile.pass_tokens,
+        .max_tokens = SharedPassTokens(),
         .layer_groups = LayerGroups(rate, queues.prefilling[next])};
   }
 

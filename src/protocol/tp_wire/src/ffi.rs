@@ -7,7 +7,7 @@ use crate::error::Error;
 use crate::frame::{Kind, Opener, Sealer};
 use crate::handshake::{Channel, HELLO_BYTES, Handshake, NONCE_BYTES, PROOF_BYTES};
 use crate::response::Response;
-use crate::{bulk, command, config, link, response};
+use crate::{bulk, command, config, response};
 use gufo_ffi::{guard, input, output, try_box};
 use std::borrow::Cow;
 use std::ffi::{c_int, c_void};
@@ -56,12 +56,12 @@ pub struct GufoTpResponseSink {
 }
 
 pub struct GufoTpHandshake(Handshake);
-pub struct GufoTpSealer(Sealer);
-pub struct GufoTpOpener(Opener);
+pub struct GufoTpSealer(pub Sealer);
+pub struct GufoTpOpener(pub Opener);
 
 impl GufoTpSink {
     /// Calls the sink; `false` when it is missing or stops.
-    fn send(&self, bytes: &[u8]) -> bool {
+    pub fn send(&self, bytes: &[u8]) -> bool {
         let Some(write) = self.write else { return false };
         // SAFETY: the caller of the exported function supplied a sink whose
         // function accepts `context` and a byte range valid for the call.
@@ -269,9 +269,11 @@ gufo_ffi::export_free! {
 
 // ---- C views ----
 
+/// The command that `c` describes, or `None` when a flag or range is invalid.
+///
 /// # Safety
 /// Every pointer in `c` is valid for its length for `'a`.
-unsafe fn command_from_c(c: &GufoTpCommand) -> Option<Command<'_>> {
+pub unsafe fn command_from_c(c: &GufoTpCommand) -> Option<Command<'_>> {
     // SAFETY: the caller guarantees each range.
     let text = |text: GufoTpText| unsafe { text.get() };
     let source = if c.has_constraint_source != 0 {
@@ -367,7 +369,7 @@ fn slice_pointer<T>(values: &[T]) -> *const T {
 }
 
 /// The C view of `command`, borrowing it and `tools`.
-fn command_to_c(command: &Command, tools: &mut Vec<GufoTpTool>) -> GufoTpCommand {
+pub fn command_to_c(command: &Command, tools: &mut Vec<GufoTpTool>) -> GufoTpCommand {
     let source = command.constraint_source.as_ref();
     tools.extend(source.into_iter().flat_map(|source| &source.tools).map(|tool| GufoTpTool {
         name: GufoTpText::new(tool.name),
@@ -437,9 +439,11 @@ fn command_to_c(command: &Command, tools: &mut Vec<GufoTpTool>) -> GufoTpCommand
     }
 }
 
+/// The response that `c` describes, or `None` when a range is invalid.
+///
 /// # Safety
 /// Every pointer in `c` is valid for its length for `'a`.
-unsafe fn response_from_c(c: &GufoTpResponse) -> Option<Response<'_>> {
+pub unsafe fn response_from_c(c: &GufoTpResponse) -> Option<Response<'_>> {
     Some(Response {
         sequence: c.sequence,
         kind: c.kind,
@@ -455,7 +459,8 @@ unsafe fn response_from_c(c: &GufoTpResponse) -> Option<Response<'_>> {
     })
 }
 
-fn response_to_c(response: &Response) -> GufoTpResponse {
+/// The C view of `response`, borrowing it.
+pub fn response_to_c(response: &Response) -> GufoTpResponse {
     GufoTpResponse {
         sequence: response.sequence,
         instruction_index: response.instruction_index,
@@ -623,280 +628,4 @@ pub unsafe extern "C" fn gufo_tp_seal_bulk(
         // SAFETY: the caller guarantees the sealer.
         unsafe { seal(sealer, Kind::Bulk, 0, frame, |out| bulk::encode(header, payload, out)) }
     })
-}
-
-/// Seals a receive queue's description.
-///
-/// # Safety
-/// `sealer` is live and unshared; `value` is readable.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_tp_seal_link(
-    sealer: *mut GufoTpSealer,
-    value: *const GufoTpLinkInfo,
-    frame: GufoTpSink,
-    error: GufoTpSink,
-) -> GufoTpStatus {
-    run(error, || {
-        // SAFETY: the caller guarantees a readable value.
-        let Some(value) = (unsafe { value.as_ref() }) else { return internal() };
-        // SAFETY: the caller guarantees the sealer.
-        unsafe { seal(sealer, Kind::Link, 0, frame, |out| link::encode(value, out)) }
-    })
-}
-
-// ---- Opening ----
-
-/// Reads a frame's 24-byte header, which must be of `kind` (1 hello, 2
-/// command, 3 response, 4 bulk, 5 link); reports its sequence and how many
-/// bytes follow it.
-///
-/// # Safety
-/// `opener` is live and unshared; `header` points to `len` readable bytes;
-/// `sequence` and `body_bytes` are writable.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_tp_open_header(
-    opener: *mut GufoTpOpener,
-    header: *const u8,
-    len: usize,
-    kind: u16,
-    sequence: *mut u64,
-    body_bytes: *mut usize,
-    error: GufoTpSink,
-) -> GufoTpStatus {
-    run(error, || {
-        // SAFETY: the caller guarantees each pointer.
-        let (Some(opener), Some(header), Some(sequence), Some(body_bytes), Some(kind)) = (
-            unsafe { opener.as_mut() },
-            unsafe { input(header, len) },
-            unsafe { sequence.as_mut() },
-            unsafe { body_bytes.as_mut() },
-            Kind::from_u16(kind),
-        ) else {
-            return internal();
-        };
-        let (decoded, body) = opener.0.header(header, kind)?;
-        (*sequence, *body_bytes) = (decoded.sequence, body);
-        Ok(GufoTpStatus::Ok)
-    })
-}
-
-/// Checks the tag of the frame whose header came last and decodes its
-/// payload with `decode`; a refused payload ends the channel.
-///
-/// # Safety
-/// `opener` is live and unshared; `body` points to `len` readable bytes.
-unsafe fn open(
-    opener: *mut GufoTpOpener,
-    body: *const u8,
-    len: usize,
-    decode: impl FnOnce(&[u8], u64) -> Result<GufoTpStatus, Error>,
-) -> Result<GufoTpStatus, Error> {
-    // SAFETY: the caller guarantees the opener and the body.
-    let (Some(opener), Some(body)) = (unsafe { opener.as_mut() }, unsafe { input(body, len) })
-    else {
-        return internal();
-    };
-    let (header, payload) = opener.0.body(body)?;
-    // The counter has moved past this frame, so the channel ends unless its
-    // payload decodes, also when `decode` panics and `run` catches it.
-    let mut pending = RefuseUnlessDecoded(&mut opener.0, true);
-    let result = decode(payload, header.sequence);
-    pending.1 = !matches!(result, Ok(GufoTpStatus::Ok));
-    result
-}
-
-/// Refuses the opener when dropped while still armed.
-struct RefuseUnlessDecoded<'a>(&'a mut Opener, bool);
-
-impl Drop for RefuseUnlessDecoded<'_> {
-    fn drop(&mut self) {
-        if self.1 {
-            self.0.refuse();
-        }
-    }
-}
-
-/// Opens a configuration frame into `out`.
-///
-/// # Safety
-/// As `gufo_tp_open_header`; `body` points to `len` readable bytes and `out`
-/// is writable.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_tp_open_config(
-    opener: *mut GufoTpOpener,
-    body: *const u8,
-    len: usize,
-    out: *mut GufoTpConfig,
-    error: GufoTpSink,
-) -> GufoTpStatus {
-    run(error, || {
-        // SAFETY: the caller guarantees a writable output.
-        let Some(out) = (unsafe { out.as_mut() }) else { return internal() };
-        // SAFETY: the caller guarantees the opener and the body.
-        unsafe {
-            open(opener, body, len, |payload, sequence| {
-                if sequence != 0 {
-                    return Err(Error::invalid("TP control hello sequence is invalid"));
-                }
-                *out = config::decode(payload)?;
-                Ok(GufoTpStatus::Ok)
-            })
-        }
-    })
-}
-
-/// Opens and validates a command frame, handing the command to `accept`.
-///
-/// # Safety
-/// As `gufo_tp_open_config`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_tp_open_command(
-    opener: *mut GufoTpOpener,
-    body: *const u8,
-    len: usize,
-    accept: GufoTpCommandSink,
-    error: GufoTpSink,
-) -> GufoTpStatus {
-    run(error, || {
-        let Some(deliver) = accept.accept else { return internal() };
-        // SAFETY: the caller guarantees the opener and the body.
-        unsafe {
-            open(opener, body, len, |payload, sequence| {
-                let command = command::decode(payload, sequence)?;
-                let mut tools = Vec::new();
-                let view = command_to_c(&command, &mut tools);
-                // SAFETY: the view borrows `command` and `tools`, which live
-                // across the call.
-                Ok(if deliver(accept.context, &view) == 0 {
-                    GufoTpStatus::Ok
-                } else {
-                    GufoTpStatus::Stopped
-                })
-            })
-        }
-    })
-}
-
-/// Opens and validates a response frame, handing the response to `accept`.
-///
-/// # Safety
-/// As `gufo_tp_open_config`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_tp_open_response(
-    opener: *mut GufoTpOpener,
-    body: *const u8,
-    len: usize,
-    accept: GufoTpResponseSink,
-    error: GufoTpSink,
-) -> GufoTpStatus {
-    run(error, || {
-        let Some(deliver) = accept.accept else { return internal() };
-        // SAFETY: the caller guarantees the opener and the body.
-        unsafe {
-            open(opener, body, len, |payload, sequence| {
-                let response = response::decode(payload, sequence)?;
-                let view = response_to_c(&response);
-                // SAFETY: the view borrows `response`, which lives across the
-                // call.
-                Ok(if deliver(accept.context, &view) == 0 {
-                    GufoTpStatus::Ok
-                } else {
-                    GufoTpStatus::Stopped
-                })
-            })
-        }
-    })
-}
-
-/// Opens a bulk frame: its header into `header`, its payload to `payload`
-/// (called once, also for an empty payload).
-///
-/// # Safety
-/// As `gufo_tp_open_config`; `header` is writable.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_tp_open_bulk(
-    opener: *mut GufoTpOpener,
-    body: *const u8,
-    len: usize,
-    header: *mut GufoTpBulkHeader,
-    payload: GufoTpSink,
-    error: GufoTpSink,
-) -> GufoTpStatus {
-    run(error, || {
-        // SAFETY: the caller guarantees a writable header.
-        let Some(header) = (unsafe { header.as_mut() }) else { return internal() };
-        // SAFETY: the caller guarantees the opener and the body.
-        unsafe {
-            open(opener, body, len, |frame, _| {
-                let (decoded, bytes) = bulk::decode(frame)?;
-                *header = decoded;
-                Ok(if payload.send(bytes) { GufoTpStatus::Ok } else { GufoTpStatus::Stopped })
-            })
-        }
-    })
-}
-
-/// Opens a receive queue's description into `out`.
-///
-/// # Safety
-/// As `gufo_tp_open_config`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_tp_open_link(
-    opener: *mut GufoTpOpener,
-    body: *const u8,
-    len: usize,
-    out: *mut GufoTpLinkInfo,
-    error: GufoTpSink,
-) -> GufoTpStatus {
-    run(error, || {
-        // SAFETY: the caller guarantees a writable output.
-        let Some(out) = (unsafe { out.as_mut() }) else { return internal() };
-        // SAFETY: the caller guarantees the opener and the body.
-        unsafe {
-            open(opener, body, len, |payload, _| {
-                *out = link::decode(payload)?;
-                Ok(GufoTpStatus::Ok)
-            })
-        }
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::frame::HEADER_BYTES;
-
-    #[test]
-    fn a_panic_while_decoding_ends_the_channel() {
-        let token = [7u8; 32];
-        let mut zero = Handshake::new(Channel::Control, 0, &token, [1; 32]).unwrap();
-        let mut one = Handshake::new(Channel::Control, 1, &token, [2; 32]).unwrap();
-        one.peer_hello(&zero.hello()).unwrap();
-        zero.peer_hello(&one.hello()).unwrap();
-        zero.check_proof(&one.proof().unwrap()).unwrap();
-        one.check_proof(&zero.proof().unwrap()).unwrap();
-        let (mut sealer, _) = zero.finish().unwrap();
-        let (_, opener) = one.finish().unwrap();
-        let mut opener = GufoTpOpener(opener);
-        let mut frames = (0..2u64).map(|sequence| {
-            sealer
-                .seal(Kind::Command, sequence, |out| {
-                    out.bytes(b"payload");
-                    Ok(())
-                })
-                .unwrap()
-        });
-        let (first, second) = (frames.next().unwrap(), frames.next().unwrap());
-        opener.0.header(&first[..HEADER_BYTES], Kind::Command).unwrap();
-        let body = &first[HEADER_BYTES..];
-        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            // SAFETY: the opener is live and `body` is a live slice.
-            unsafe { open(&mut opener, body.as_ptr(), body.len(), |_, _| panic!("decoder bug")) }
-        }));
-        assert!(caught.is_err());
-        assert!(matches!(
-            opener.0.header(&second[..HEADER_BYTES], Kind::Command),
-            Err(Error::State(_))
-        ));
-    }
 }

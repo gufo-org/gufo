@@ -1,10 +1,8 @@
 //! What the C++ differential test (tests/serving/api/embedding_request_test.cpp)
-//! reaches poorly: audio sniffing, marker splitting, number edges and the C
-//! ABI's caller and callback failures.
-#![allow(unsafe_code)]
+//! reaches poorly: audio sniffing, marker splitting, number edges and failures
+//! of the server's side.
 
 use super::*;
-use std::ffi::{c_int, c_void};
 
 /// A host that serves "m" and the prompt "q", logging what it is told.
 #[derive(Default)]
@@ -176,175 +174,53 @@ fn prompts_prefix_inputs() {
     );
 }
 
-// The C ABI, with callbacks that count calls and fail on request.
-
-#[derive(Default)]
-struct Calls {
+/// Fails one of its calls and counts them all.
+struct Failing {
     fail: &'static str,
     calls: Vec<&'static str>,
-    rejected: Option<(i32, String, String)>,
 }
 
-fn calls(context: *mut c_void) -> &'static mut Calls {
-    // SAFETY: every test passes a live `Calls` as the context.
-    unsafe { &mut *context.cast::<Calls>() }
-}
-
-fn called(context: *mut c_void, name: &'static str) -> c_int {
-    let calls = calls(context);
-    calls.calls.push(name);
-    if calls.fail == name { -1 } else { 1 }
-}
-
-unsafe extern "C" fn serves(context: *mut c_void, _: *const u8, _: usize) -> c_int {
-    called(context, "serves_model")
-}
-
-unsafe extern "C" fn prompt(
-    context: *mut c_void,
-    _: *const u8,
-    _: usize,
-    prefix: *mut *const u8,
-    len: *mut usize,
-) -> c_int {
-    // SAFETY: the decoder passes writable outputs.
-    unsafe {
-        *prefix = b"P".as_ptr();
-        *len = 1;
+impl Failing {
+    fn call<T>(&mut self, name: &'static str, value: T) -> Outcome<T> {
+        self.calls.push(name);
+        if self.fail == name { Err(Failure::Stopped) } else { Ok(value) }
     }
-    called(context, "prompt")
 }
 
-unsafe extern "C" fn input(context: *mut c_void) -> c_int {
-    called(context, "input") - 1
-}
-
-unsafe extern "C" fn part(
-    context: *mut c_void,
-    _: GufoEmbeddingPart,
-    _: *const u8,
-    _: usize,
-) -> c_int {
-    called(context, "part") - 1
-}
-
-unsafe extern "C" fn reject(
-    context: *mut c_void,
-    status: i32,
-    code: *const u8,
-    code_len: usize,
-    message: *const u8,
-    message_len: usize,
-) {
-    // SAFETY: the decoder passes readable byte ranges.
-    let text = |data, len| unsafe {
-        String::from_utf8(gufo_ffi::input(data, len).unwrap().to_vec()).unwrap()
-    };
-    calls(context).rejected = Some((status, text(code, code_len), text(message, message_len)));
-}
-
-const HOST: GufoEmbeddingHost = GufoEmbeddingHost {
-    serves_model: Some(serves),
-    prompt: Some(prompt),
-    input: Some(input),
-    part: Some(part),
-    reject: Some(reject),
-};
-
-fn abi(
-    body: &str,
-    host: &GufoEmbeddingHost,
-    fail: &'static str,
-) -> (GufoEmbeddingDecode, Calls, GufoEmbeddingOptions) {
-    let mut calls = Calls { fail, ..Calls::default() };
-    let mut options =
-        GufoEmbeddingOptions { image_soft_tokens: 280, ..GufoEmbeddingOptions::default() };
-    // SAFETY: every pointer is valid for the call.
-    let status = unsafe {
-        gufo_embedding_decode(
-            body.as_ptr(),
-            body.len(),
-            b"d".as_ptr(),
-            1,
-            &mut options,
-            host,
-            (&raw mut calls).cast(),
-        )
-    };
-    (status, calls, options)
-}
-
-const BODY: &str = r#"{"model":"m","input":["a","b"],"dimensions":128}"#;
-
-#[test]
-fn abi_accepts_and_writes_options() {
-    let (status, calls, options) = abi(BODY, &HOST, "");
-    assert_eq!(status, GufoEmbeddingDecode::Accepted);
-    assert_eq!(
-        calls.calls,
-        ["serves_model", "prompt", "input", "part", "part", "input", "part", "part"]
-    );
-    assert_eq!((options.dimensions, options.image_soft_tokens), (128, 280));
-}
-
-#[test]
-fn abi_rejections_emit_nothing_and_keep_options() {
-    let body = r#"{"model":"m","input":["a"],"dimensions":127}"#;
-    let (status, calls, options) = abi(body, &HOST, "");
-    assert_eq!(status, GufoEmbeddingDecode::Rejected);
-    assert_eq!(calls.calls, ["serves_model"]);
-    assert_eq!(
-        calls.rejected,
-        Some((
-            400,
-            "invalid_dimensions".into(),
-            "'dimensions' must be one of 128, 256, 512, or 768".into()
-        ))
-    );
-    assert_eq!(options.dimensions, 0);
-}
-
-#[test]
-fn abi_callback_failures_stop_at_once() {
-    for (fail, made) in [("serves_model", 1), ("prompt", 2), ("input", 3), ("part", 4)] {
-        let (status, calls, options) = abi(BODY, &HOST, fail);
-        assert_eq!(status, GufoEmbeddingDecode::Stopped, "{fail}");
-        assert_eq!(calls.calls.len(), made, "{fail}");
-        assert!(calls.rejected.is_none());
-        assert_eq!(options.dimensions, 0);
+impl Host for Failing {
+    fn serves_model(&mut self, _: &str) -> Outcome<bool> {
+        self.call("serves", true)
+    }
+    fn prompt(&mut self, _: &[u8]) -> Outcome<Option<Vec<u8>>> {
+        self.call("prompt", Some(b"P: ".to_vec()))
+    }
+    fn input(&mut self) -> Outcome<()> {
+        self.call("input", ())
+    }
+    fn part(&mut self, _: GufoEmbeddingPart, _: &[u8]) -> Outcome<()> {
+        self.call("part", ())
     }
 }
 
 #[test]
-fn abi_caller_errors_are_internal() {
-    let mut options = GufoEmbeddingOptions::default();
-    let mut missing = HOST;
-    missing.part = None;
-    // SAFETY: each call passes null only where the decoder must refuse it.
-    unsafe {
-        let call = |body: *const u8, len, name: *const u8, name_len, options, host| {
-            gufo_embedding_decode(body, len, name, name_len, options, host, std::ptr::null_mut())
-        };
-        let body = BODY.as_bytes();
-        assert_eq!(
-            call(std::ptr::null(), 1, std::ptr::null(), 0, &mut options, &HOST),
-            GufoEmbeddingDecode::Internal
-        );
-        assert_eq!(
-            call(body.as_ptr(), body.len(), std::ptr::null(), 1, &mut options, &HOST),
-            GufoEmbeddingDecode::Internal
-        );
-        assert_eq!(
-            call(body.as_ptr(), body.len(), std::ptr::null(), 0, std::ptr::null_mut(), &HOST),
-            GufoEmbeddingDecode::Internal
-        );
-        assert_eq!(
-            call(body.as_ptr(), body.len(), std::ptr::null(), 0, &mut options, std::ptr::null()),
-            GufoEmbeddingDecode::Internal
-        );
-        assert_eq!(
-            call(body.as_ptr(), body.len(), std::ptr::null(), 0, &mut options, &missing),
-            GufoEmbeddingDecode::Internal
-        );
+fn a_failed_call_stops_at_once() {
+    let body = br#"{"model":"m","prompt_name":"p","input":["a","b"]}"#;
+    let order = ["serves", "prompt", "input", "part"];
+    for (index, fail) in order.into_iter().enumerate() {
+        let mut host = Failing { fail, calls: Vec::new() };
+        let result = decode(body, b"", GufoEmbeddingOptions::default(), &mut host);
+        assert!(matches!(result, Err(Failure::Stopped)), "{fail}: {result:?}");
+        assert_eq!(host.calls, order[..=index]);
     }
+}
+
+#[test]
+fn rejections_emit_nothing() {
+    let body = br#"{"model":"m","input":["a"],"dimensions":127}"#;
+    let mut host = Failing { fail: "", calls: Vec::new() };
+    let result = decode(body, b"", GufoEmbeddingOptions::default(), &mut host);
+    let Err(Failure::Rejected(rejection)) = result else { panic!("{result:?}") };
+    assert_eq!((rejection.status, rejection.code), (400, "invalid_dimensions"));
+    assert_eq!(rejection.message, "'dimensions' must be one of 128, 256, 512, or 768");
+    assert_eq!(host.calls, ["serves"]);
 }

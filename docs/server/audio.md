@@ -111,4 +111,5 @@ to `max_new_tokens` and return minutes of noise.
 
 `gufo serve decision` answers `POST /v1/systemone` with one JSON decision per
 request. The request and answer shapes belong to the model; malformed JSON and
-requests the model refuses return 400.
+requests the model refuses return 400. Requests run one at a time, and one whose
+client disconnects while it waits is skipped.
