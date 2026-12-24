@@ -101,16 +101,13 @@ the limits and the file layouts Gufo reads.
 
 ## Performance
 
-One 1024 × 1024 image takes:
+As of December 24, 2026, on Gorgon Halo, one 1024 × 1024 image takes:
 
-| Checkpoint | Steps | Strix Halo, November 1, 2026 | Gorgon Halo, December 24, 2026 |
-| --- | --- | --- | --- |
-| Qwen-Image-2.1 | 40 | 89.9 s | 66.2 s |
-| Qwen-Image-2.1, editing one reference | 40 | 130.2 s | 78.5 s |
-| Qwen-Image-2.1-Turbo | 8 | 18.6 s | 13.7 s |
-
-The two columns come from different Gufo builds, so they don't compare the
-machines alone.
+| Checkpoint | Steps | Time |
+| --- | --- | --- |
+| Qwen-Image-2.1 | 40 | 66.2 s |
+| Qwen-Image-2.1, editing one reference | 40 | 78.5 s |
+| Qwen-Image-2.1-Turbo | 8 | 13.7 s |
 
 See the [full benchmarks](https://gufo.blog/benchmarks/qwen-image-2-1). From
 the same prompt and starting noise, both checkpoints match the official
