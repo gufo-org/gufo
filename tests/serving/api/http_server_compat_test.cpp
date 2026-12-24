@@ -1364,44 +1364,6 @@ TEST_CASE("TestDeviceLoss") {
   }
 }
 
-TEST_CASE("TestDeviceLossWhileWriterBlocked") {
-  std::atomic<int> hook_calls{0};
-  std::binary_semaphore hook_called{0};
-  std::binary_semaphore writing{0};
-  std::atomic<bool> write_finished{false};
-  RunningServer server({.sse_heartbeat_interval = std::chrono::milliseconds(0),
-                        .on_device_lost = [&] {
-                          ++hook_calls;
-                          hook_called.release();
-                        }});
-  server.server.add("POST", "/blocked", [&](const auto&, auto&) {
-    return gufo::server::HttpResponse{
-        .headers = {{"Content-Type", "text/event-stream"}},
-        .streaming_body = [&](const auto& write) {
-          const std::string chunk(8 * 1024 * 1024, 'x');
-          writing.release();
-          (void)write(chunk);
-          write_finished = true;
-        }};
-  });
-  const net::Socket fd = server.Connect();
-  const int receive_buffer = 1024;
-  assert(::setsockopt(fd, SOL_SOCKET, SO_RCVBUF,
-                      reinterpret_cast<const char*>(&receive_buffer),
-                      sizeof(receive_buffer)) == 0);
-  const std::string request = "POST /blocked HTTP/1.1\r\n\r\n";
-  assert(net::SendNoSignal(fd, request.data(), request.size()) ==
-         static_cast<std::intptr_t>(request.size()));
-  assert(writing.try_acquire_for(std::chrono::seconds(2)));
-  // The peer never drains the response. No health request or completed write
-  // is available to trigger shutdown; the listener must observe the loss.
-  server.backend->lost = true;
-  assert(hook_called.try_acquire_for(std::chrono::seconds(2)));
-  assert(hook_calls == 1 && !write_finished);
-  net::ShutdownSocket(fd, net::ShutdownHow::kReadWrite);
-  net::CloseSocket(fd);
-}
-
 TEST_CASE("TestInvalidBindSettings") {
   for (const int port : {-1, 65536}) {
     HttpServer server("127.0.0.1", port, nullptr);

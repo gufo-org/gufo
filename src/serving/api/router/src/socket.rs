@@ -27,7 +27,7 @@ fn refused(body: &'static [u8], code: &'static str) -> Result<Answered<'static>,
 
 /// Answers the opening handshake of `call`, after which `serve` has the
 /// socket.
-fn upgrade<'a>(
+pub fn upgrade<'a>(
     call: &'a Call<'a>,
     serve: impl FnOnce(&GufoWsSession) -> Result<(), SocketFailed> + 'a,
 ) -> Result<Answered<'a>, Raised> {

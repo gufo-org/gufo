@@ -4,8 +4,12 @@
 use crate::app::{Call, Entry, Methods};
 use crate::host::{Host, Raised};
 use crate::reply::{Answered, Ended, Stream, Write};
+use crate::socket::upgrade;
 use crate::tests::{Server, read};
-use std::time::Duration;
+use std::io::{Read as _, Write as _};
+use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 type Reply<'a> = Result<Answered<'a>, Raised>;
 
@@ -73,7 +77,43 @@ fn early_failure<'a>(_: &'a Host, _: &'a Call<'a>) -> Reply<'a> {
     })
 }
 
+/// Sends ten frames to a client that only listens, for longer than an idle
+/// connection may stay.
+fn socket_stream<'a>(_: &'a Host, call: &'a Call<'a>) -> Reply<'a> {
+    upgrade(call, |socket| {
+        for _ in 0..10 {
+            assert!(socket.send_binary(b"audio") && !socket.is_closed());
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        socket.close(1000);
+        Ok(())
+    })
+}
+
+fn socket_echo<'a>(_: &'a Host, call: &'a Call<'a>) -> Reply<'a> {
+    upgrade(call, |socket| {
+        while let Some(text) = socket.receive().filter(|text| text != b"bye") {
+            assert!(socket.send_text(&text));
+        }
+        Ok(())
+    })
+}
+
+static WRITTEN: AtomicBool = AtomicBool::new(false);
+
+/// More than the sockets hold, so a client that reads nothing blocks it.
+fn blocked<'a>(_: &'a Host, _: &'a Call<'a>) -> Reply<'a> {
+    events(false, |write| {
+        write(&vec![b'x'; 32 << 20]);
+        WRITTEN.store(true, Ordering::SeqCst);
+        Ok(Ended::default())
+    })
+}
+
 const ROUTES: &[Entry] = &[
+    (&["/blocked"], Methods::Post, blocked),
+    (&["/ws-stream"], Methods::Get, socket_stream),
+    (&["/ws-echo"], Methods::Get, socket_echo),
     (&["/stream"], Methods::Post, stream),
     (&["/stream-error"], Methods::Post, stream_error),
     (&["/sse-idle"], Methods::Post, idle),
@@ -151,7 +191,7 @@ fn streams_end_without_waiting_for_a_ping() {
             scope.spawn(|| {
                 for request in 0..16 {
                     let fail = request % 2 != 0;
-                    let started = std::time::Instant::now();
+                    let started = Instant::now();
                     let (head, body) =
                         post(&server, "/sse-finish", "1.1", if fail { "fail" } else { "" });
                     assert!(started.elapsed() < Duration::from_secs(3));
@@ -163,4 +203,80 @@ fn streams_end_without_waiting_for_a_ping() {
             });
         }
     });
+}
+
+/// Upgrades a connection; the reply's head is read off it.
+fn open_socket(server: &Server, path: &str) -> TcpStream {
+    let mut stream = server.send(&format!(
+        "GET {path} HTTP/1.1\r\nHost: t\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+         Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+    ));
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        stream.read_exact(&mut byte).unwrap();
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8(head).unwrap();
+    assert!(head.starts_with("HTTP/1.1 101 "), "{head}");
+    assert!(head.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="), "{head}");
+    stream
+}
+
+/// The opcode and payload of a short frame.
+fn frame(stream: &mut TcpStream) -> (u8, Vec<u8>) {
+    let mut head = [0; 2];
+    stream.read_exact(&mut head).unwrap();
+    assert!(head[0] & 0x80 != 0 && head[1] < 126, "{head:?}");
+    let mut payload = vec![0; head[1].into()];
+    stream.read_exact(&mut payload).unwrap();
+    (head[0] & 0x0f, payload)
+}
+
+/// Sends a text frame, with a mask that changes nothing.
+fn send_text(stream: &mut TcpStream, text: &str) {
+    let mut frame = vec![0x81, 0x80 | u8::try_from(text.len()).unwrap(), 0, 0, 0, 0];
+    frame.extend_from_slice(text.as_bytes());
+    stream.write_all(&frame).unwrap();
+}
+
+const CLOSE: u8 = 8;
+
+#[test]
+fn a_client_that_only_listens_is_not_idle() {
+    let server = server(1000);
+    let mut client = open_socket(&server, "/ws-stream");
+    for _ in 0..10 {
+        assert_eq!(frame(&mut client), (2, b"audio".to_vec()));
+    }
+    assert_eq!(frame(&mut client).0, CLOSE);
+}
+
+/// Open sockets count toward the connection limit like any request.
+#[test]
+fn a_socket_holds_its_connection_until_it_ends() {
+    let server = Server::open(None, ROUTES, |config| config.max_connections = 1);
+    let mut client = open_socket(&server, "/ws-echo");
+    send_text(&mut client, "ping");
+    assert_eq!(frame(&mut client), (1, b"ping".to_vec()));
+    assert!(read(server.get("/nowhere")).starts_with("HTTP/1.1 503 "));
+    send_text(&mut client, "bye");
+    assert_eq!(frame(&mut client).0, CLOSE);
+    drop(client);
+    assert_eq!(server.status_when_free("/nowhere"), 404);
+}
+
+/// No request ends that could report the loss: the listener has to see it.
+#[test]
+fn a_lost_device_is_noticed_while_a_client_reads_nothing() {
+    let server = server(0);
+    let _client = server.send("POST /blocked HTTP/1.1\r\nHost: t\r\nContent-Length: 0\r\n\r\n");
+    std::thread::sleep(Duration::from_millis(100));
+    server.gate.lost.store(true, Ordering::SeqCst);
+    let started = Instant::now();
+    while server.gate.told.load(Ordering::SeqCst) == 0 {
+        assert!(started.elapsed() < Duration::from_secs(2));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!WRITTEN.load(Ordering::SeqCst));
 }

@@ -31,7 +31,7 @@ use std::ffi::{c_int, c_void};
 use std::hint::black_box;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -49,9 +49,12 @@ struct State {
 
 /// Holds handlers while closed.
 #[derive(Default)]
-struct Gate {
+pub struct Gate {
     state: Mutex<State>,
     changed: Condvar,
+    /// Whether the device is lost, and how often the server was told so.
+    pub lost: AtomicBool,
+    pub told: AtomicUsize,
 }
 
 impl Gate {
@@ -110,6 +113,16 @@ extern "C" fn handle(
 
 extern "C" fn device_lost(_: *mut c_void) -> c_int {
     0
+}
+
+/// The state of the gate, which is the context of a `Server`'s table.
+#[allow(unsafe_code)]
+extern "C" fn gate_lost(context: *mut c_void) -> c_int {
+    // SAFETY: as in `enter`.
+    let gate = unsafe { &*context.cast::<Gate>() };
+    let lost = gate.lost.load(Ordering::SeqCst);
+    gate.told.fetch_add(usize::from(lost), Ordering::SeqCst);
+    c_int::from(lost)
 }
 extern "C" fn jobs(_: *mut c_void, _: *mut GufoApiJobs) {}
 extern "C" fn ready(
@@ -257,7 +270,7 @@ pub fn table(context: *mut c_void) -> GufoApiHost {
 
 pub struct Server {
     server: Arc<GufoHttpServer>,
-    gate: Arc<Gate>,
+    pub gate: Arc<Gate>,
     port: u16,
     run: Option<JoinHandle<()>>,
 }
@@ -290,7 +303,11 @@ impl Server {
         configure: impl FnOnce(&mut GufoHttpServerConfig),
     ) -> Self {
         let gate = Arc::new(Gate::default());
-        let table = GufoApiHost { handle, ..table(Arc::as_ptr(&gate).cast_mut().cast()) };
+        let table = GufoApiHost {
+            handle,
+            device_lost: Some(gate_lost),
+            ..table(Arc::as_ptr(&gate).cast_mut().cast())
+        };
         let address = "127.0.0.1";
         let mut config = GufoHttpServerConfig {
             host: address.as_ptr(),
@@ -336,12 +353,12 @@ impl Server {
         stream
     }
 
-    fn get(&self, path: &str) -> TcpStream {
+    pub fn get(&self, path: &str) -> TcpStream {
         self.send(&format!("GET {path} HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n"))
     }
 
     /// The status of `path` once a connection is free for it.
-    fn status_when_free(&self, path: &str) -> u16 {
+    pub fn status_when_free(&self, path: &str) -> u16 {
         let start = Instant::now();
         loop {
             let status = status(self.get(path));

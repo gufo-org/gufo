@@ -27,7 +27,6 @@
 #include "src/formats/json/cpp/json.hpp"
 #include "src/platform/os/net.hpp"
 #include "src/serving/api/api_routes.hpp"
-#include "src/serving/api/websocket_upgrade.hpp"
 #include "src/serving/audio/cpp/asr_service.hpp"
 #include "src/serving/audio/cpp/audio_buffer.hpp"
 #include "src/serving/audio/cpp/realtime_audio.hpp"
@@ -208,94 +207,6 @@ private:
   std::size_t audio_{0};
   std::string last_;
 };
-
-// Routes a test adds get a reference to the server's text backend, so those
-// servers need one, though the routes never use it.
-class UnusedBackend final : public TextGenerationBackend {
-public:
-  using TextGenerationBackend::chat;
-  using TextGenerationBackend::complete;
-  std::string model_id() const override { return "unused"; }
-  bool ready() const override { return false; }
-  Result complete(std::string_view, std::size_t,
-                  const gufo::sampling::SamplingConfig&,
-                  const CancellationCheck&, const TokenCallback&,
-                  std::string_view, const std::vector<std::string>&, bool, bool,
-                  bool) override {
-    std::abort();
-  }
-  Result chat(const ChatRequest&, std::size_t,
-              const gufo::sampling::SamplingConfig&, const CancellationCheck&,
-              const TokenCallback&) override {
-    std::abort();
-  }
-  std::size_t count_tokens(std::string_view) const override { std::abort(); }
-};
-
-// A client that only listens to streamed output stays connected while the
-// server sends binary frames.
-void ListeningClientIsNotIdle() {
-  HttpServer server("127.0.0.1", 0, std::make_shared<UnusedBackend>());
-  server.add("GET", "/ws-stream", [](const HttpRequest& req, auto&) {
-    return UpgradeWebSocket(req, [](WebSocket& socket) {
-      for (int i = 0; i < 10; ++i) {
-        assert(socket.SendBinary("audio"));
-        assert(!socket.cancelled());
-        if (i + 1 < 10)
-          std::this_thread::sleep_for(std::chrono::milliseconds(20));
-      }
-      socket.Close(1000);
-    });
-  });
-  std::string error;
-  assert(server.start(&error));
-  std::jthread thread([&] { server.run(); });
-
-  Client client(server.port(), "/ws-stream");
-  assert(client.headers.find("101 ") != std::string::npos);
-  for (int i = 0; i < 10; ++i) {
-    const auto [opcode, payload] = client.Receive();
-    assert(opcode == 2 && payload == "audio");
-  }
-  assert(client.Receive().first == 8);
-  server.stop();
-}
-
-// An upgraded session keeps its connection slot until it ends, so open
-// WebSockets count toward the connection limit like any request in progress.
-void WebSocketHoldsConnectionSlot() {
-  HttpServer server("127.0.0.1", 0, std::make_shared<UnusedBackend>(), nullptr,
-                    nullptr, nullptr, {.max_connections = 1});
-  server.add("GET", "/ws-echo", [](const HttpRequest& req, auto&) {
-    return UpgradeWebSocket(req, [](WebSocket& socket) {
-      std::string text;
-      while (socket.Receive(&text) && text != "bye")
-        assert(socket.SendText(text));
-    });
-  });
-  std::string error;
-  assert(server.start(&error));
-  std::jthread thread([&] { server.run(); });
-  {
-    Client client(server.port(), "/ws-echo");
-    assert(client.headers.starts_with("HTTP/1.1 101"));
-    client.Text("ping");
-    const auto [opcode, payload] = client.Receive();
-    assert(opcode == 1 && payload == "ping");
-    assert(HttpGet(server.port(), "/missing").starts_with("HTTP/1.1 503"));
-    client.Text("bye");
-    assert(client.Receive().first == 8);
-  }
-  // The slot frees once the session has closed.
-  bool admitted = false;
-  for (int attempt = 0; attempt < 200 && !admitted; ++attempt) {
-    admitted = HttpGet(server.port(), "/missing").starts_with("HTTP/1.1 404");
-    if (!admitted)
-      std::this_thread::sleep_for(std::chrono::milliseconds(5));
-  }
-  assert(admitted);
-  server.stop();
-}
 
 // 24 kHz PCM16 of silence (quiet noise) or a speech-loud tone.
 std::string Pcm(double seconds, bool loud) {
@@ -2615,8 +2526,6 @@ void LiveTextStreams() {
 }
 
 int main() {
-  ListeningClientIsNotIdle();
-  WebSocketHoldsConnectionSlot();
   std::atomic<int> tts_calls{0}, asr_calls{0};
   std::atomic<bool> entered{false}, cancelled{false};
   auto tts = std::make_shared<TtsService>(TtsServiceOptions{
