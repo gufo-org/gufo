@@ -52,21 +52,6 @@ pub struct GufoHttpServerConfig {
     pub write_stall_timeout_ms: u64,
 }
 
-/// # Safety
-/// `host` must be valid for `host_len` bytes (or null when `host_len == 0`).
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_http_is_listen_address(host: *const u8, host_len: usize) -> c_int {
-    guard_or(0, || {
-        // SAFETY: caller guarantees `host` is valid for `host_len` bytes.
-        let bytes = unsafe { input(host, host_len) }?;
-        let Ok(s) = std::str::from_utf8(bytes) else {
-            return None;
-        };
-        Some(c_int::from(platform::parse_listen_address(s, 0).is_some()))
-    })
-}
-
 impl GufoHttpServer {
     /// Binds and listens as `config` asks; the error is the message to show.
     ///

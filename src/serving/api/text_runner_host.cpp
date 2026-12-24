@@ -12,7 +12,6 @@
 
 #include "src/formats/utf8/utf8.hpp"
 #include "src/runtime/logging/trace.hpp"
-#include "src/serving/api/api_routes.hpp"
 #include "src/serving/api/generation_host.hpp"
 #include "src/serving/api/model_service_host.hpp"
 #include "src/serving/api/text_call_end.hpp"

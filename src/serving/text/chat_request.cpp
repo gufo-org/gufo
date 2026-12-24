@@ -159,7 +159,7 @@ struct Decoder {
   core::ImageReadBudget& budget;
   DecodedChatRequest pending;
   std::vector<std::shared_ptr<const std::vector<std::uint8_t>>> images;
-  std::optional<HttpResponse> rejection;
+  std::optional<RefusedRequest> rejection;
   std::string rejection_message;
   std::string namespace_key;
   core::ffi::CallbackFailure failure;
@@ -194,7 +194,7 @@ struct Decoder {
     return 0;
   }
 
-  int Reject(HttpResponse response) {
+  int Reject(RefusedRequest response) {
     rejection = std::move(response);
     return GUFO_CHAT_HOST_REJECTED;
   }
@@ -530,17 +530,16 @@ bool Run(GufoChatApi api, std::string_view body,
 
 }  // namespace
 
-HttpResponse ChatRejection(int status, std::string message,
-                           std::string_view code) {
+RefusedRequest ChatRejection(int status, std::string message,
+                             std::string_view code) {
   json::Value response = json::Value::object();
   json::Value error = json::Value::object();
   error["message"] = std::move(message);
   error["type"] = "invalid_request_error";
   error["code"] = std::string(code);
   response["error"] = std::move(error);
-  HttpResponse rejection;
+  RefusedRequest rejection;
   rejection.status = status;
-  rejection.reason = status == 404 ? "Not Found" : "Bad Request";
   rejection.body = response.dump();
   return rejection;
 }
@@ -569,7 +568,7 @@ ChatDecodeEnvironment ChatEnvironment(const TextGenerationBackend& backend) {
   };
 }
 
-std::optional<HttpResponse> DecodeChatRequest(
+std::optional<RefusedRequest> DecodeChatRequest(
     ChatApi api, std::string_view body,
     const ChatDecodeEnvironment& environment, DecodedChatRequest* output) {
   core::ImageReadBudget budget;

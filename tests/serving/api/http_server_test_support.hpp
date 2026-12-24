@@ -24,7 +24,7 @@
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/logging/trace.hpp"
 #include "src/runtime/model/prompt_too_long.hpp"
-#include "src/serving/api/api_routes.hpp"
+#include "tests/support/http_server.hpp"
 
 namespace {
 namespace net = gufo::net;

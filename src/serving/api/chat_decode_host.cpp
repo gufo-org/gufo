@@ -5,12 +5,13 @@
 
 #include "src/formats/json/cpp/json.hpp"
 #include "src/serving/api/text_runner_host.hpp"
+#include "src/serving/text/generation_metrics.hpp"
 #include "src/serving/text/sampling_request.hpp"
 
 namespace gufo::server {
 namespace {
 
-HttpResponse InvalidCompatibilityRequest(std::string_view message) {
+RefusedRequest InvalidCompatibilityRequest(std::string_view message) {
   return ChatRejection(400, std::string(message).c_str(), "invalid_request");
 }
 
@@ -29,7 +30,7 @@ struct CompatibilityAllowances {
 
 // Validate the text subset before dispatch so a client never gets an answer
 // to a different request. Responses also supports streamed output.
-std::optional<HttpResponse> ReadCompatibilityOptions(
+std::optional<RefusedRequest> ReadCompatibilityOptions(
     const json::Value& body, TextGenerationBackend& backend,
     std::string_view token_field, std::size_t* max_tokens,
     sampling::SamplingConfig* sampling_config, std::optional<bool> thinking,
@@ -153,10 +154,11 @@ json::Value UsageJson(const TextGenerationBackend::Result& result) {
 // Responses and Messages bodies decode in Rust (src/protocol/chat_request) from
 // the server's reasoning defaults, with this file's compatibility validator
 // at the point each API checks it.
-std::optional<HttpResponse> DecodeServerChat(ChatApi api, std::string_view body,
-                                             std::size_t image_budget_bytes,
-                                             TextGenerationBackend& b,
-                                             DecodedChatRequest* decoded) {
+std::optional<RefusedRequest> DecodeServerChat(ChatApi api,
+                                               std::string_view body,
+                                               std::size_t image_budget_bytes,
+                                               TextGenerationBackend& b,
+                                               DecodedChatRequest* decoded) {
   auto environment = ChatEnvironment(b);
   environment.image_budget_bytes = image_budget_bytes;
   environment.compatibility =

@@ -141,3 +141,20 @@ pub(crate) fn bind_tcp_listener(addr: SocketAddr, backlog: i32) -> io::Result<Tc
 pub(crate) fn is_addr_in_use(err: &io::Error) -> bool {
     err.kind() == io::ErrorKind::AddrInUse
 }
+
+#[cfg(test)]
+mod tests {
+    use super::is_listen_address;
+
+    #[test]
+    fn numeric_addresses_only() {
+        for host in ["127.0.0.1", "0.0.0.0", "::", "::1"] {
+            assert!(is_listen_address(host), "{host}");
+        }
+        #[cfg(target_os = "linux")]
+        assert!(is_listen_address("fe80::1%lo"));
+        for host in ["", "localhost", "127.1", "[::1]", "bad.address"] {
+            assert!(!is_listen_address(host), "{host}");
+        }
+    }
+}

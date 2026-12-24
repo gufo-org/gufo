@@ -2256,7 +2256,7 @@ and service without a socket, and `TestRerankService` in
 
 `/metrics` renders a registry that lives in Rust (`src/serving/metrics`, wrapped
 for C++ by `src/serving/metrics/cpp/metrics.hpp`) in the Prometheus text format. A process
-serves one model class, and `HttpServer` answers `GET /metrics` and
+serves one model class, and the server answers `GET /metrics` and
 `GET /v1/metrics` from that class's registry. `MetricsEndpoint` in
 `src/serving/api/model_facts_host.cpp` picks the registry once, from the text backend, then the
 embedding service, then the ASR service, then the rerank service. A server
@@ -2325,7 +2325,7 @@ cancellation check is true afterwards, `invalid` when it fails with
 `result.invalid_audio` or `result.invalid_request` set without cancellation,
 or `error` otherwise,
 including a service that is not ready. The counters cover calls that reach the
-service. The readiness gate (503) in `HttpServer` and the handlers' 400
+service. The readiness gate (503) and the routes' 400
 rejections of a malformed request run before the service, so those answers
 count nowhere.
 

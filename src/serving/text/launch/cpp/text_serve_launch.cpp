@@ -22,7 +22,6 @@
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/logging/trace.hpp"
 #include "src/runtime/mem/ledger.hpp"
-#include "src/serving/api/api_routes.hpp"
 #include "src/serving/launch/provider_option_selection.hpp"
 #include "src/serving/launch/serve_host/cpp/serve_host.hpp"
 #include "src/serving/launch/serve_launch_context.hpp"

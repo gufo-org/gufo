@@ -31,14 +31,14 @@ inline server::ChatDecodeEnvironment PartEnvironment(
   environment.compatibility = [](server::ChatApi, const json::Value&,
                                  std::optional<bool>, std::size_t*,
                                  sampling::SamplingConfig*) {
-    return std::optional<server::HttpResponse>();
+    return std::optional<server::RefusedRequest>();
   };
   return environment;
 }
 
 /// Decodes `body` with the reasoning of `chat`. An accepted request replaces
 /// `chat` but for its messages.
-inline std::optional<server::HttpResponse> DecodePart(
+inline std::optional<server::RefusedRequest> DecodePart(
     server::ChatApi api, const json::Value& body, server::ChatRequest* chat) {
   auto environment = PartEnvironment({});
   environment.reasoning_defaults = chat->reasoning;
@@ -53,7 +53,7 @@ inline std::optional<server::HttpResponse> DecodePart(
 }
 
 /// The tools, reasoning and output format of a Responses request.
-inline std::optional<server::HttpResponse> DecodeResponseControls(
+inline std::optional<server::RefusedRequest> DecodeResponseControls(
     json::Value body, server::ChatRequest* chat) {
   if (!body.contains("input"))
     body["input"] = "hi";
@@ -61,7 +61,7 @@ inline std::optional<server::HttpResponse> DecodeResponseControls(
 }
 
 /// The tools of a Messages request.
-inline std::optional<server::HttpResponse> DecodeAnthropicToolControls(
+inline std::optional<server::RefusedRequest> DecodeAnthropicToolControls(
     json::Value body, server::ChatRequest* chat) {
   if (!body.contains("messages"))
     body["messages"] = json::parse(R"([{"role":"user","content":"hi"}])");

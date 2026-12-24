@@ -14,10 +14,10 @@
 
 #include "src/formats/json/cpp/json.hpp"
 #include "src/platform/os/net.hpp"
-#include "src/serving/api/api_routes.hpp"
 #include "src/serving/audio/cpp/asr_service.hpp"
 #include "src/serving/audio/cpp/tts_service.hpp"
 #include "tests/support/audio_stream.hpp"
+#include "tests/support/http_server.hpp"
 #include "tests/support/websocket_client.hpp"
 
 // How far a client may get ahead of a socket session, and how a session ends

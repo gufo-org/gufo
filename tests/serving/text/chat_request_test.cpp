@@ -31,7 +31,7 @@ using gufo::server::ChatApi;
 using gufo::server::ChatDecodeEnvironment;
 using gufo::server::ChatRequest;
 using gufo::server::DecodedChatRequest;
-using gufo::server::HttpResponse;
+using gufo::server::RefusedRequest;
 namespace tokenization = gufo::tokenization;
 
 int failures = 0;
@@ -123,7 +123,7 @@ struct Fixture {
                                        std::optional<bool> thinking,
                                        std::size_t* max_tokens,
                                        gufo::sampling::SamplingConfig* sampling)
-        -> std::optional<HttpResponse> {
+        -> std::optional<RefusedRequest> {
       log.push_back(std::string("compatibility:") +
                     (api == ChatApi::kResponses ? "responses" : "messages") +
                     ":" + (thinking ? (*thinking ? "1" : "0") : "-"));
@@ -262,9 +262,10 @@ std::string Describe(const gufo::sampling::SamplingConfig& s) {
   return out.str();
 }
 
-std::string Describe(const HttpResponse& response) {
-  return "rejected " + std::to_string(response.status) + " " + response.reason +
-         " " + response.body;
+std::string Describe(const RefusedRequest& refused) {
+  return "rejected " + std::to_string(refused.status) +
+         (refused.status == 404 ? " Not Found " : " Bad Request ") +
+         refused.body;
 }
 
 std::string Describe(const DecodedChatRequest& decoded) {

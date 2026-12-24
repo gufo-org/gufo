@@ -7,7 +7,6 @@
 #include <utility>
 #include <vector>
 
-#include "src/serving/api/api_routes.hpp"
 #include "src/serving/api/media_model.hpp"
 #include "src/serving/api/model_service_host.hpp"
 #include "src/serving/audio/cpp/asr_service.hpp"
@@ -16,6 +15,8 @@
 #include "src/serving/embed/cpp/embedding_service.hpp"
 #include "src/serving/embed/cpp/rerank_service.hpp"
 #include "src/serving/media/media_service/cpp/media_service.hpp"
+#include "src/serving/text/generation_metrics.hpp"
+#include "src/serving/text/text_generation_backend.hpp"
 #include "src/serving/vision/image_service/cpp/image_service.hpp"
 #include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
 

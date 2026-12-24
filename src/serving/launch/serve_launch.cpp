@@ -1,5 +1,7 @@
 #include "src/serving/launch/serve_launch.hpp"
 
+#include <gufo/api.h>
+
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
@@ -15,7 +17,8 @@
 #include "src/platform/os/shutdown_signal.hpp"
 #include "src/runtime/diagnostics/gpu_queues.hpp"
 #include "src/runtime/logging/logging.hpp"
-#include "src/serving/api/api_routes.hpp"
+#include "src/serving/api/api_host.hpp"
+#include "src/serving/api/api_server.hpp"
 #include "src/serving/audio/cpp/asr_service.hpp"
 #include "src/serving/audio/cpp/tts_service.hpp"
 #include "src/serving/decision/cpp/decision_service.hpp"
@@ -227,7 +230,7 @@ bool ServeLaunchContext::PrepareServerOptions(
     Logger::Warn("gpu", diagnostics::DescribeQueuePressure(plan));
   }
   // Deliberately emitted before the model opens: a load that fails or hangs
-  // never reaches the INFO `event=listening` banner in HttpServer::run, so
+  // never reaches the INFO `event=listening` banner in ApiServer::run, so
   // this is the only record of the resolved options and the armed threshold.
   // The overlap on the listener limits is intentional: the two lines mark
   // different points in the lifecycle at different tiers, so neither can
@@ -239,23 +242,35 @@ bool ServeLaunchContext::PrepareServerOptions(
 ServeResult ServeLaunchContext::Serve() {
   // run() joins every request thread, so no hook call outlives it.
   std::atomic<bool> device_lost{false};
-  HttpServer server(
-      server_.host, server_.port, services_.backend, services_.video_jobs,
-      services_.tts, services_.asr,
-      HttpServerOptions{
-          .max_request_body_bytes = server_.max_request_body_bytes,
-          .max_connections = server_.max_connections,
-          .keep_alive = true,
-          .on_device_lost =
-              [&device_lost] {
-                device_lost.store(true);
-                ShutdownAfterDeviceLoss();
-              },
-      },
-      services_.images, services_.embeddings, services_.decisions,
-      services_.rerank, services_.media);
+  const ApiHost routes(
+      {.backend = services_.backend,
+       .video_jobs = services_.video_jobs,
+       .tts = services_.tts,
+       .asr = services_.asr,
+       .images = services_.images,
+       .embeddings = services_.embeddings,
+       .decisions = services_.decisions,
+       .rerank = services_.rerank,
+       .media = services_.media},
+      {.max_request_body_bytes = server_.max_request_body_bytes,
+       .max_connections = server_.max_connections},
+      [&device_lost] {
+        device_lost.store(true);
+        ShutdownAfterDeviceLoss();
+      });
+  GufoHttpServerConfig config{};
+  config.port = server_.port;
+  config.max_request_body_bytes = server_.max_request_body_bytes;
+  config.max_connections = server_.max_connections;
+  config.sse_heartbeat_interval_ms = 15'000;
+  // Bounded, so a pooled client rotates its sockets and an idle one cannot
+  // hold a connection for long.
+  config.keep_alive = 1;
+  config.keep_alive_idle_timeout_ms = 5'000;
+  config.max_requests_per_connection = 100;
+  ApiServer server(server_.host, config);
   std::string err;
-  if (!server.start(&err)) {
+  if (!server.start(routes.Table(), &err)) {
     std::cerr << "Error starting HTTP server: " << err << "\n";
     return ServeResult{.exit_code = 1};
   }

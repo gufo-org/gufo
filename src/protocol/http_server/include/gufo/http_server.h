@@ -38,10 +38,6 @@ typedef struct GufoHttpServerConfig {
   uint64_t write_stall_timeout_ms;
 } GufoHttpServerConfig;
 
-/* Returns 1 if host is a valid numeric IPv4 or IPv6 literal (with optional
-   %<scope> on IPv6), 0 otherwise. */
-int gufo_http_is_listen_address(const uint8_t* host, size_t host_len);
-
 /* Returns the bound port (useful when config->port == 0). */
 int gufo_http_server_port(const GufoHttpServer* server);
 

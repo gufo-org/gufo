@@ -29,12 +29,12 @@
 #include "src/formats/base64/cpp/base64.hpp"
 #include "src/formats/image/image.hpp"
 #include "src/formats/json/cpp/json.hpp"
-#include "src/serving/api/api_routes.hpp"
 #include "src/serving/api/media_model.hpp"
 #include "src/serving/api/model_service_host.hpp"
 #include "src/serving/media/media_service/cpp/media_jobs.hpp"
 #include "src/serving/media/media_service/cpp/media_service.hpp"
 #include "tests/serving/api/route_answer.hpp"
+#include "tests/support/http_server.hpp"
 
 namespace {
 

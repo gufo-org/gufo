@@ -238,7 +238,7 @@ class PlanTest(unittest.TestCase):
 
     def test_shared_api_and_build_paths_select_every_model_by_rule(self):
         # An explicit rule, not the fallback; Cargo and extension changes gate speed like a build change.
-        for path in ('src/serving/api/api_routes.cpp', 'src/serving/launch/serve_launch.cpp',
+        for path in ('src/serving/api/api_host.cpp', 'src/serving/launch/serve_launch.cpp',
                      'src/serving/metrics/src/lib.rs', 'src/ext/runtime.cpp', 'include/gufo/ext/registry.hpp',
                      'Cargo.lock', 'rust-toolchain.toml', 'extensions.lock'):
             with self.subTest(path=path):
@@ -284,7 +284,7 @@ class PlanTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertFalse(llms & self.models(path))
         # Other code an LLM routes, builds or is tested through.
-        for path in ('src/serving/api/api_routes.cpp', 'src/formats/png/src/lib.rs', 'Cargo.toml', 'Cargo.lock',
+        for path in ('src/serving/api/api_host.cpp', 'src/formats/png/src/lib.rs', 'Cargo.toml', 'Cargo.lock',
                      'src/platform/ffi/rust_bundle/src/lib.rs', 'tests/functional/runner.py'):
             with self.subTest(path=path):
                 self.assertLessEqual(llms, self.models(path))

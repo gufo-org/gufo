@@ -1,38 +1,26 @@
-#ifndef GUFO_SERVER_HTTP_SERVER_HPP_
-#define GUFO_SERVER_HTTP_SERVER_HPP_
+#pragma once
 
-#include <algorithm>
-#include <atomic>
+// A server of every kind of model for the tests, and the values their
+// requests and replies are kept in.
+#include <gufo/api.h>
+
 #include <cctype>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
-#include <mutex>
-#include <optional>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <utility>
 #include <vector>
 
 #include "src/formats/image/image.hpp"
-#include "src/serving/text/generation_metrics.hpp"
+#include "src/serving/api/api_host.hpp"
+#include "src/serving/api/api_server.hpp"
 #include "src/serving/text/text_generation_backend.hpp"
 
-struct GufoApiHost;
-struct GufoHttpServer;
-struct GufoLoadingResponder;
-
 namespace gufo::server {
-
-class VideoJobService;
-class TtsService;
-class AsrService;
-class ImageService;
-class EmbeddingService;
-class DecisionService;
-class RerankService;
-class MediaService;
 
 struct HttpRequest {
   std::string method;  // "GET" / "POST" / ...
@@ -96,14 +84,6 @@ struct HttpResponse {
   bool defer_stream_headers{false};
 };
 
-/// Encoded bytes all images of one request may read under a request body
-/// limit of `max_body_bytes`: what the body can carry as base64, and at least
-/// core::kMaxEncodedImageBytes, which also bounds each image.
-[[nodiscard]] constexpr std::size_t RequestImageBudgetBytes(
-    std::size_t max_body_bytes) noexcept {
-  return std::max(core::kMaxEncodedImageBytes, max_body_bytes / 4 * 3);
-}
-
 struct HttpServerOptions {
   std::size_t max_request_body_bytes{static_cast<std::size_t>(128) * 1024 *
                                      1024};
@@ -129,18 +109,6 @@ struct HttpServerOptions {
   std::function<void()> on_device_lost{};
 };
 
-/// True for a numeric IPv4 or IPv6 literal `HttpServer` can bind. Host names
-/// are not resolved; IPv6 link-local literals may carry a `%<interface>` scope.
-bool IsListenAddress(const std::string& host);
-
-/// True once SIGINT or SIGTERM asked a running `HttpServer` (with
-/// `handle_signals`) to stop: its graceful shutdown has started.
-[[nodiscard]] bool ShutdownRequested() noexcept;
-
-class CacheEvents;
-struct TextHostContext;
-
-/// Minimal bounded HTTP/1.1 server for trusted-LAN model serving.
 class HttpServer {
 public:
   HttpServer(std::string host, int port,
@@ -153,74 +121,49 @@ public:
              std::shared_ptr<EmbeddingService> embeddings = nullptr,
              std::shared_ptr<DecisionService> decisions = nullptr,
              std::shared_ptr<RerankService> rerank = nullptr,
-             std::shared_ptr<MediaService> media = nullptr);
-  ~HttpServer();
+             std::shared_ptr<MediaService> media = nullptr)
+      : routes_({.backend = std::move(backend),
+                 .video_jobs = std::move(video_jobs),
+                 .tts = std::move(tts),
+                 .asr = std::move(asr),
+                 .images = std::move(images),
+                 .embeddings = std::move(embeddings),
+                 .decisions = std::move(decisions),
+                 .rerank = std::move(rerank),
+                 .media = std::move(media)},
+                {.max_request_body_bytes = options.max_request_body_bytes,
+                 .max_connections = options.max_connections},
+                options.on_device_lost),
+        server_(std::move(host), Config(port, options)) {}
 
-  HttpServer(const HttpServer&) = delete;
-  HttpServer& operator=(const HttpServer&) = delete;
-  HttpServer(HttpServer&&) = delete;
-  HttpServer& operator=(HttpServer&&) = delete;
-
-  /// Bind + listen. Returns false and sets *error on failure.
-  bool start(std::string* error);
-
-  /// Blocking accept loop. The CLI handles SIGINT/SIGTERM; embedded callers
-  /// retain their own process signal handlers and call stop() explicitly.
-  void run(bool handle_signals = false);
-
-  void stop();
-
-  [[nodiscard]] int port() const noexcept { return port_; }
+  bool start(std::string* error) {
+    return server_.start(routes_.Table(), error);
+  }
+  void run(bool handle_signals = false) { server_.run(handle_signals); }
+  void stop() { server_.stop(); }
+  [[nodiscard]] int port() const noexcept { return server_.port(); }
 
 private:
-  /// The callbacks of the routes (router/include/gufo/api.h).
-  GufoApiHost ApiHost() const;
-  /// The ID of a model that can serve now, if any.
-  std::optional<std::string> ready_model() const;
-  bool device_lost();
+  static GufoHttpServerConfig Config(int port,
+                                     const HttpServerOptions& options) {
+    const auto ms = [](std::chrono::milliseconds time) {
+      return static_cast<std::uint64_t>(time.count());
+    };
+    GufoHttpServerConfig config{};
+    config.port = port;
+    config.max_request_body_bytes = options.max_request_body_bytes;
+    config.max_connections = options.max_connections;
+    config.sse_heartbeat_interval_ms = ms(options.sse_heartbeat_interval);
+    config.keep_alive = options.keep_alive ? 1 : 0;
+    config.keep_alive_idle_timeout_ms = ms(options.keep_alive_idle_timeout);
+    config.max_requests_per_connection = options.max_requests_per_connection;
+    config.write_stall_timeout_ms = ms(options.write_stall_timeout);
+    return config;
+  }
 
-  std::string host_;
-  int port_;
-  std::shared_ptr<TextGenerationBackend> backend_;
-  std::shared_ptr<VideoJobService> video_jobs_;
-  std::shared_ptr<TtsService> tts_;
-  std::shared_ptr<AsrService> asr_;
-  std::shared_ptr<ImageService> images_;
-  std::shared_ptr<EmbeddingService> embeddings_;
-  std::shared_ptr<DecisionService> decisions_;
-  std::shared_ptr<RerankService> rerank_;
-  std::shared_ptr<MediaService> media_;
-  HttpServerOptions options_;
-  /// What the Rust text routes call; set with a text model.
-  std::unique_ptr<TextHostContext> text_host_;
-  /// Set with --cache-events.
-  std::unique_ptr<CacheEvents> cache_events_;
-  std::function<std::string()> metrics_;
-  GufoHttpServer* server_ = nullptr;
-  std::atomic<bool> stopped_{false};
-  std::atomic<bool> device_lost_reported_{false};
+  // The server stops before what its routes use goes.
+  ApiHost routes_;
+  ApiServer server_;
 };
 
-/// Scheduled requests are recorded by the scheduler when they finish. Other
-/// backends contribute here, at completion.
-inline void RecordServerMetrics(const TextGenerationBackend::Result& result) {
-  if (result.token_metrics_recorded)
-    return;
-  // Older backends may only report prompt/cache totals. Infer their completed
-  // uncached prompt, but never infer work for a partially cancelled request.
-  const auto prompt_tokens =
-      result.prefill_tokens > 0 || result.cancelled
-          ? result.prefill_tokens
-          : result.prompt_tokens -
-                std::min(result.prompt_tokens, result.cached_prompt_tokens);
-  Metrics().prompt_tokens.Add(prompt_tokens);
-  Metrics().gen_tokens.Add(result.completion_tokens);
-  RecordDraftMetrics(result.draft_rounds, result.draft_tokens,
-                     result.draft_accepted_tokens, result.lookup_tokens,
-                     result.lookup_accepted_tokens);
-  RecordRequestMetrics(result);
-}
-
 }  // namespace gufo::server
-
-#endif  // GUFO_SERVER_HTTP_SERVER_HPP_

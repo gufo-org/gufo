@@ -1378,11 +1378,6 @@ TEST_CASE("TestInvalidBindSettings") {
 }
 
 TEST_CASE("TestListenAddresses") {
-  using gufo::server::IsListenAddress;
-  for (const char* host : {"127.0.0.1", "0.0.0.0", "::", "::1", "fe80::1%lo"})
-    assert(IsListenAddress(host));
-  for (const char* host : {"", "localhost", "127.1", "[::1]", "bad.address"})
-    assert(!IsListenAddress(host));
   if (!HasIpv6Loopback()) {
     std::cout << "IPv6 loopback unavailable; skipping IPv6 listener checks.\n";
     return;

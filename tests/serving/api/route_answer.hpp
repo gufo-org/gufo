@@ -13,7 +13,6 @@
 
 #include "src/formats/image/image.hpp"
 #include "src/runtime/logging/logging.hpp"
-#include "src/serving/api/api_routes.hpp"
 #include "src/serving/api/model_service_host.hpp"
 #include "src/serving/audio/cpp/asr_service.hpp"
 #include "src/serving/audio/cpp/speech_runner.hpp"
@@ -23,6 +22,7 @@
 #include "src/serving/embed/cpp/rerank_service.hpp"
 #include "src/serving/media/media_service/cpp/media_jobs.hpp"
 #include "src/serving/vision/image_service/cpp/image_service.hpp"
+#include "tests/support/http_server.hpp"
 
 namespace gufo::test {
 

@@ -790,7 +790,8 @@ add_library(gufo_http STATIC
   src/serving/audio/cpp/transcription_runner.cpp
   src/serving/audio/cpp/tts_service.cpp
   src/serving/vision/video_jobs/cpp/video_jobs.cpp
-  src/serving/api/api_routes.cpp
+  src/serving/api/api_host.cpp
+  src/serving/api/api_server.cpp
   src/serving/api/chat_decode_host.cpp
   src/serving/api/model_facts_host.cpp
   src/serving/launch/loading_responder.cpp

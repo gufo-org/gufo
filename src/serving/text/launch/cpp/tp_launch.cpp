@@ -18,7 +18,7 @@
 #include "src/platform/os/mapped_file.hpp"
 #include "src/platform/os/shutdown_signal.hpp"
 #include "src/runtime/logging/logging.hpp"
-#include "src/serving/api/api_routes.hpp"
+#include "src/serving/api/api_server.hpp"
 #include "src/serving/text/inference_backend.hpp"
 #include "src/serving/text/launch/cpp/text_serve_launch.hpp"
 #include "src/serving/text/tp_serve.hpp"

@@ -11,9 +11,15 @@
 
 #include "src/formats/image/image.hpp"
 #include "src/formats/json/cpp/json.hpp"
-#include "src/serving/api/api_routes.hpp"
+#include "src/serving/text/text_generation_backend.hpp"
 
 namespace gufo::server {
+
+/// Why a request cannot run: the status and the JSON body of its error.
+struct RefusedRequest {
+  int status{400};
+  std::string body{};
+};
 
 /// The request bodies the Rust decoder (src/protocol/chat_request) reads.
 enum class ChatApi : std::uint8_t { kChat, kResponses, kMessages };
@@ -37,9 +43,9 @@ struct ChatDecodeEnvironment {
       read_image;
   /// Compiles a strict tool's parameters; throws std::exception.
   std::function<void(const json::Value&)> compile_schema;
-  /// Responses and Messages: ReadCompatibilityOptions (api_routes.cpp) on
+  /// Responses and Messages: ReadCompatibilityOptions (chat_decode_host.cpp) on
   /// the body, with the thinking mode that resolves sampling defaults.
-  std::function<std::optional<HttpResponse>(
+  std::function<std::optional<RefusedRequest>(
       ChatApi, const json::Value& body, std::optional<bool> thinking,
       std::size_t* max_tokens, sampling::SamplingConfig* sampling)>
       compatibility;
@@ -67,13 +73,13 @@ struct DecodedChatRequest {
 /// of memory is a 400 rejection whose message is std::bad_alloc's, as the C++
 /// decoders answered; a hook's exception that the API does not report is
 /// rethrown.
-std::optional<HttpResponse> DecodeChatRequest(
+std::optional<RefusedRequest> DecodeChatRequest(
     ChatApi api, std::string_view body,
     const ChatDecodeEnvironment& environment, DecodedChatRequest* output);
 
 /// The body of a rejected request.
-HttpResponse ChatRejection(int status, std::string message,
-                           std::string_view code);
+RefusedRequest ChatRejection(int status, std::string message,
+                             std::string_view code);
 
 }  // namespace gufo::server
 

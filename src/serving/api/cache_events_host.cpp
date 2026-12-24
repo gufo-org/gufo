@@ -7,7 +7,7 @@
 #include <string_view>
 #include <utility>
 
-#include "src/serving/api/api_routes.hpp"
+#include "src/serving/api/api_server.hpp"
 #include "src/serving/api/model_service_host.hpp"
 
 namespace gufo::server {
