@@ -819,8 +819,8 @@ typedef void (*GufoApiAnswerFn)(void* out, const GufoApiAnswer* answer);
 int gufo_api_answer(const GufoApiHost* host, GufoHttpSliceView id,
                     GufoHttpSliceView method, GufoHttpSliceView path,
                     const GufoHttpSliceView* headers, size_t headers_len,
-                    GufoHttpSliceView body, GufoApiCancel cancel,
-                    GufoApiAnswerFn answer,
+                    GufoHttpSliceView body, GufoHttpSliceView client,
+                    GufoApiCancel cancel, GufoApiAnswerFn answer,
                     bool (*write)(void* out, GufoHttpSliceView piece),
                     GufoHttpBytesSink error, void* out);
 

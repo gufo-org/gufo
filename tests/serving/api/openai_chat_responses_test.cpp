@@ -17,10 +17,10 @@ TEST_CASE("TestResponsesOutput") {
       backend.reasoning_tokens = reasoning ? 3 : 0;
       gufo::server::ChatRequest chat;
       chat.reasoning.enabled = reasoning;
-      const auto buffered = gufo::server::CreateOpenAiResponse(
+      const auto buffered = gufo::test::CreateOpenAiResponse(
           Request("{}"), backend, chat, 0, {}, false);
       const auto body = gufo::json::parse(buffered.body);
-      const auto stream = gufo::server::CreateOpenAiResponse(
+      const auto stream = gufo::test::CreateOpenAiResponse(
           Request("{}"), backend, chat, 0, {}, true);
       std::vector<gufo::json::Value> events;
       std::string text, thought;
@@ -152,8 +152,8 @@ TEST_CASE("TestResponsesLiveAndCancellation") {
                             {{{2, "second", -2}}}};
   backend.pieces = {"<tool_call>first", "second"};
   backend.block_after_first_piece = true;
-  auto response = gufo::server::CreateOpenAiResponse(Request("{}"), backend, {},
-                                                     0, sampling, true);
+  auto response = gufo::test::CreateOpenAiResponse(Request("{}"), backend, {},
+                                                   0, sampling, true);
   std::atomic<bool> first{false};
   std::jthread writer([&] {
     response.streaming_body([&](std::string_view chunk) {
@@ -174,8 +174,8 @@ TEST_CASE("TestResponsesLiveAndCancellation") {
 
   backend.block_after_first_piece = false;
   backend.completed = false;
-  auto cancelled = gufo::server::CreateOpenAiResponse(Request("{}"), backend,
-                                                      {}, 0, sampling, true);
+  auto cancelled = gufo::test::CreateOpenAiResponse(Request("{}"), backend, {},
+                                                    0, sampling, true);
   bool terminal = false;
   cancelled.streaming_body([&](std::string_view chunk) {
     terminal |= chunk.find("event: response.completed") != std::string::npos;
@@ -192,7 +192,7 @@ TEST_CASE("TestStreamingPromptProgress") {
   backend.progress = {{.total = 7, .cache = 5, .processed = 5, .time_ms = 0},
                       {.total = 7, .cache = 5, .processed = 7, .time_ms = 3}};
   const auto stream = [&](std::string_view options) {
-    auto response = gufo::server::HandleOpenAiChat(
+    auto response = gufo::test::HandleOpenAiChat(
         Request(
             R"({"model":"test-model","messages":[{"role":"user","content":"hello"}],)"
             R"("stream":true)" +
@@ -226,7 +226,7 @@ TEST_CASE("TestStreamingPromptProgress") {
            "prompt progress is opt-in");
   }
 
-  const auto invalid = gufo::server::HandleOpenAiChat(
+  const auto invalid = gufo::test::HandleOpenAiChat(
       Request(
           R"({"model":"test-model","messages":[{"role":"user","content":"hello"}],)"
           R"("stream":true,"return_progress":"yes"})"),
@@ -245,9 +245,9 @@ TEST_CASE("TestResponsesPromptProgress") {
     gufo::server::ChatRequest chat;
     const auto body = gufo::json::parse(std::string(R"({"return_progress":)") +
                                         setting + "}");
-    Expect(!gufo::server::ParseOpenAiResponseControls(body, &chat),
+    Expect(!gufo::server::DecodeResponseControls(body, &chat),
            "Responses accepts boolean and null progress settings");
-    const auto response = gufo::server::CreateOpenAiResponse(
+    const auto response = gufo::test::CreateOpenAiResponse(
         Request(body.dump()), backend, chat, 8, {}, true);
     std::size_t sequence = 0, progress_count = 0;
     bool content_seen = false;
@@ -275,7 +275,7 @@ TEST_CASE("TestResponsesPromptProgress") {
            "Responses progress is opt-in and preserves content");
   }
   gufo::server::ChatRequest chat;
-  Expect(gufo::server::ParseOpenAiResponseControls(
+  Expect(gufo::server::DecodeResponseControls(
              gufo::json::parse(R"({"return_progress":1})"), &chat)
              .has_value(),
          "Responses rejects non-boolean progress settings");
@@ -420,7 +420,7 @@ TEST_CASE("TestUnconstrainedQuoteFallbackChecksSchema") {
           gufo::server::ChatRequest chat;
           chat.reasoning.enabled = false;
           Expect(
-              !gufo::server::ParseOpenAiResponseControls(
+              !gufo::server::DecodeResponseControls(
                   gufo::json::parse(
                       R"({"tools":[{"type":"function","name":"f","parameters":{"type":"object","properties":{"text":{"type":"string","const":"42"}},"required":["text"],"additionalProperties":false}}]})"),
                   &chat),
@@ -434,7 +434,7 @@ TEST_CASE("TestUnconstrainedQuoteFallbackChecksSchema") {
               backend.pieces.emplace_back(1, byte);
           else
             backend.pieces.push_back(item.text);
-          const auto response = gufo::server::CreateOpenAiResponse(
+          const auto response = gufo::test::CreateOpenAiResponse(
               Request("{}"), backend, chat, 512, {}, stream);
           gufo::json::Value output;
           std::string streamed;
@@ -511,7 +511,7 @@ TEST_CASE("TestUnfinishedInlineReasoningFallback") {
         gufo::server::ChatRequest chat;
         chat.reasoning.enabled = true;
         Expect(
-            !gufo::server::ParseOpenAiResponseControls(
+            !gufo::server::DecodeResponseControls(
                 gufo::json::parse(
                     R"({"tools":[{"type":"function","name":"f","parameters":{"type":"object","properties":{"text":{"type":"string","const":"42"}},"required":["text"],"additionalProperties":false}}]})"),
                 &chat),
@@ -527,7 +527,7 @@ TEST_CASE("TestUnfinishedInlineReasoningFallback") {
             backend.pieces.emplace_back(1, byte);
         else
           backend.pieces = {raw};
-        const auto response = gufo::server::CreateOpenAiResponse(
+        const auto response = gufo::test::CreateOpenAiResponse(
             Request("{}"), backend, chat, 512, {}, stream);
         gufo::json::Value output;
         std::string streamed_content, streamed_reasoning;
@@ -635,7 +635,7 @@ TEST_CASE("TestProseAboutTheDialectIsNotACall") {
         backend.pieces.push_back(message);
       }
       const auto response =
-          gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+          gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
       Expect(response.status == 200, "an answer about the dialect is served");
       std::vector<Value> calls;
       std::string content;

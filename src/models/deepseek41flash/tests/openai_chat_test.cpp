@@ -50,7 +50,7 @@ TEST_CASE("TestDeepSeekToolCallsAreStructured") {
       "</｜DSML｜ calls>",
   };
 
-  const auto response = gufo::server::HandleOpenAiChat(Request(R"({
+  const auto response = gufo::test::HandleOpenAiChat(Request(R"({
         "model":"test-model",
         "messages":[{"role":"user","content":"read the hostname"}],
         "tools":[{
@@ -67,7 +67,7 @@ TEST_CASE("TestDeepSeekToolCallsAreStructured") {
         }],
         "stream":false
       })"),
-                                                       backend);
+                                                     backend);
 
   Expect(response.status == 200, "DeepSeek tool request is accepted");
   Expect(response.body.find(R"("finish_reason":"tool_calls")") !=
@@ -95,7 +95,7 @@ TEST_CASE("TestDeepSeekRepeatedToolParameters") {
     FakeBackend backend;
     backend.Use(kDeepSeek);
     backend.pieces = {call(repeat)};
-    const auto response = gufo::server::HandleOpenAiChat(
+    const auto response = gufo::test::HandleOpenAiChat(
         Request(
             R"({"model":"test-model","messages":[{"role":"user","content":"read"}],)"
             R"("tools":[{"type":"function","function":{"name":"read",)"
@@ -145,7 +145,7 @@ TEST_CASE("TestDeepSeekSchemaCheckedArguments") {
     FakeBackend backend;
     backend.Use(kDeepSeek);
     backend.pieces = {item.text};
-    const auto response = gufo::server::HandleOpenAiChat(
+    const auto response = gufo::test::HandleOpenAiChat(
         Request(
             R"({"model":"test-model","messages":[{"role":"user","content":"run"}],)"
             R"("tools":[{"type":"function","function":{"name":"run",)"
@@ -298,7 +298,7 @@ TEST_CASE("TestNativeToolDialectSelection") {
       backend.Use(Format::kJson);
       backend.pieces = {native_call(kDeepSeek, "fixture.xml")};
       const auto response =
-          gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+          gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
       Expect(response.status == 200, "JSON fallback request succeeds");
       std::string content;
       std::vector<std::string> arguments;
@@ -354,7 +354,7 @@ TEST_CASE("TestNativeToolDialectSelection") {
            prose + "\n\n" + native_call(kDeepSeek, "fixture.xml"))
         backend.pieces.emplace_back(1, byte);
       const auto response =
-          gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+          gufo::test::HandleOpenAiChat(Request(body.dump()), backend);
       std::string content;
       std::size_t calls = 0;
       const auto collect = [&](const Value& event) {
@@ -509,13 +509,13 @@ TEST_CASE("TestWildcardToolTypes") {
 TEST_CASE("TestPiNativeDeepSeekThinkingObject") {
   FakeBackend backend;
   backend.pieces = {"Check.", "</think>", "Done."};
-  const auto response = gufo::server::HandleOpenAiChat(Request(R"({
+  const auto response = gufo::test::HandleOpenAiChat(Request(R"({
         "model":"test-model",
         "messages":[{"role":"user","content":"Check this."}],
         "thinking":{"type":"enabled"},
         "reasoning_effort":"high"
       })"),
-                                                       backend);
+                                                     backend);
   Expect(response.status == 200,
          "Pi native DeepSeek thinking object is accepted");
   Expect(backend.last_request.reasoning.enabled == true,
@@ -523,12 +523,12 @@ TEST_CASE("TestPiNativeDeepSeekThinkingObject") {
   Expect(backend.last_request.reasoning.effort == gufo::ReasoningEffort::kHigh,
          "Pi DeepSeek reasoning effort reaches the backend");
 
-  const auto disabled = gufo::server::HandleOpenAiChat(Request(R"({
+  const auto disabled = gufo::test::HandleOpenAiChat(Request(R"({
         "model":"test-model",
         "messages":[{"role":"user","content":"Answer directly."}],
         "thinking":{"type":"disabled"}
       })"),
-                                                       backend);
+                                                     backend);
   Expect(disabled.status == 200,
          "Pi native DeepSeek disabled thinking object is accepted");
   Expect(backend.last_request.reasoning.enabled == false,

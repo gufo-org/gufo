@@ -221,81 +221,17 @@ void WithMessagesWording(bool messages, const F& call) {
 void StartChat(const TextHostContext& context, const GufoApiCaller& caller,
                std::uint32_t api, std::string_view body, GufoApiCancel cancel,
                GufoApiStarted* started, const End& end) {
-  auto& backend = *context.backend;
-  auto generation = std::make_unique<GufoApiGeneration>();
-  generation->request_id = Text(caller.request_id);
-  generation->api = api;
-  const Trace::RequestScope scope{std::string(generation->request_id)};
-  auto& decoded = generation->decoded;
+  const Trace::RequestScope scope{std::string(Text(caller.request_id))};
+  DecodedChatRequest decoded;
   const ChatApi reads = api == GUFO_API_BODY_RESPONSES  ? ChatApi::kResponses
                         : api == GUFO_API_BODY_MESSAGES ? ChatApi::kMessages
                                                         : ChatApi::kChat;
   if (const auto rejection = DecodeServerChat(
-          reads, body, context.image_budget_bytes, backend, &decoded))
+          reads, body, context.image_budget_bytes, *context.backend, &decoded))
     return end.Reject(*rejection);
-  auto& chat = decoded.chat;
-  chat.client_id = Text(caller.client);
-  std::size_t max_tokens = decoded.max_tokens.value_or(0);
-  if (api == GUFO_API_BODY_CHAT) {
-    generation->model = decoded.model.value_or(std::string());
-    if (!decoded.max_tokens)
-      max_tokens = backend.sampling_defaults().max_tokens;
-  } else {
-    if (decoded.model)
-      generation->model = *decoded.model;
-    if (generation->model.empty())
-      generation->model = backend.model_id();
-  }
-  auto initial = TextGenerationBackend::InitialOutputState::kAuto;
-  // Only Responses places probabilities by the pieces of a whole reply.
-  const bool observe =
-      api == GUFO_API_BODY_RESPONSES && decoded.sampling.logprobs.has_value();
-  WithMessagesWording(api == GUFO_API_BODY_MESSAGES, [&] {
-    initial = backend.initial_output_state(chat);
-    generation->request =
-        backend.start_chat(chat, max_tokens, decoded.sampling,
-                           Cancellation(cancel), decoded.stream || observe);
-  });
-  const auto& request = *generation->request;
-  generation->parse.emplace(GenerationSetup{
-      .initial = initial,
-      .reasoning = request.ReasoningDelimiters(),
-      .markup = RequestMarkup(request),
-      .response_format = chat.response_format != nullptr,
-      .constrained_tools = chat.constrained_tools,
-      .tool_choice = chat.tool_choice,
-      .tools = chat.tools,
-      .track_spans = observe,
-      .buffered = !decoded.stream && !observe,
-  });
-  generation->tools.reserve(chat.tools.size());
-  for (const auto& tool : chat.tools)
-    generation->tools.push_back(Slice(tool.definition_json));
-  generation->namespaces.reserve(chat.tool_namespaces.size());
-  for (const auto& [tool, name] : chat.tool_namespaces)
-    generation->namespaces.push_back(
-        {.tool = Slice(tool), .name = Slice(name)});
-  *started = {
-      .generation = generation.get(),
-      .model = Slice(generation->model),
-      .stream = decoded.stream,
-      .include_usage = decoded.include_usage,
-      .return_progress = chat.return_progress,
-      .cache_persist = chat.cache_persist,
-      .parallel_tool_calls = chat.parallel_tool_calls,
-      .has_logprobs = decoded.sampling.logprobs.has_value(),
-      .top_logprobs = decoded.sampling.logprobs.value_or(0),
-      .tool_choice = Choice(chat.tool_choice),
-      .forced_tool = Slice(chat.forced_tool_name),
-      .tools = generation->tools.data(),
-      .tools_len = generation->tools.size(),
-      .namespaces = generation->namespaces.data(),
-      .namespaces_len = generation->namespaces.size(),
-      .parse = &generation->parse->config(),
-  };
+  *started = StartGeneration(*context.backend, caller, api, std::move(decoded),
+                             cancel);
   end(GUFO_API_END_OK);
-  // `started` has it now.
-  (void)generation.release();
 }
 
 void StartCompletion(const TextHostContext& context,
@@ -424,6 +360,80 @@ void Run(GufoApiGeneration& generation, const GufoApiGenerationEvents* events,
 }
 
 }  // namespace
+
+GufoApiStarted StartGeneration(TextGenerationBackend& backend,
+                               const GufoApiCaller& caller, std::uint32_t api,
+                               DecodedChatRequest request,
+                               GufoApiCancel cancel) {
+  auto generation = std::make_unique<GufoApiGeneration>();
+  generation->request_id = Text(caller.request_id);
+  generation->api = api;
+  generation->decoded = std::move(request);
+  auto& decoded = generation->decoded;
+  auto& chat = decoded.chat;
+  chat.client_id = Text(caller.client);
+  std::size_t max_tokens = decoded.max_tokens.value_or(0);
+  if (api == GUFO_API_BODY_CHAT) {
+    generation->model = decoded.model.value_or(std::string());
+    if (!decoded.max_tokens)
+      max_tokens = backend.sampling_defaults().max_tokens;
+  } else {
+    if (decoded.model)
+      generation->model = *decoded.model;
+    if (generation->model.empty())
+      generation->model = backend.model_id();
+  }
+  auto initial = TextGenerationBackend::InitialOutputState::kAuto;
+  // Only Responses places probabilities by the pieces of a whole reply.
+  const bool observe =
+      api == GUFO_API_BODY_RESPONSES && decoded.sampling.logprobs.has_value();
+  WithMessagesWording(api == GUFO_API_BODY_MESSAGES, [&] {
+    initial = backend.initial_output_state(chat);
+    generation->request =
+        backend.start_chat(chat, max_tokens, decoded.sampling,
+                           Cancellation(cancel), decoded.stream || observe);
+  });
+  const auto& running = *generation->request;
+  generation->parse.emplace(GenerationSetup{
+      .initial = initial,
+      .reasoning = running.ReasoningDelimiters(),
+      .markup = RequestMarkup(running),
+      .response_format = chat.response_format != nullptr,
+      .constrained_tools = chat.constrained_tools,
+      .tool_choice = chat.tool_choice,
+      .tools = chat.tools,
+      .track_spans = observe,
+      .buffered = !decoded.stream && !observe,
+  });
+  generation->tools.reserve(chat.tools.size());
+  for (const auto& tool : chat.tools)
+    generation->tools.push_back(Slice(tool.definition_json));
+  generation->namespaces.reserve(chat.tool_namespaces.size());
+  for (const auto& [tool, name] : chat.tool_namespaces)
+    generation->namespaces.push_back(
+        {.tool = Slice(tool), .name = Slice(name)});
+  const GufoApiStarted started{
+      .generation = generation.get(),
+      .model = Slice(generation->model),
+      .stream = decoded.stream,
+      .include_usage = decoded.include_usage,
+      .return_progress = chat.return_progress,
+      .cache_persist = chat.cache_persist,
+      .parallel_tool_calls = chat.parallel_tool_calls,
+      .has_logprobs = decoded.sampling.logprobs.has_value(),
+      .top_logprobs = decoded.sampling.logprobs.value_or(0),
+      .tool_choice = Choice(chat.tool_choice),
+      .forced_tool = Slice(chat.forced_tool_name),
+      .tools = generation->tools.data(),
+      .tools_len = generation->tools.size(),
+      .namespaces = generation->namespaces.data(),
+      .namespaces_len = generation->namespaces.size(),
+      .parse = &generation->parse->config(),
+  };
+  // `started` has it now.
+  (void)generation.release();
+  return started;
+}
 
 void AddGenerationCalls(GufoApiTextRunner& runner) {
   runner.start_chat = [](void* context, const GufoApiCaller* caller,

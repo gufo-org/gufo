@@ -78,7 +78,7 @@ inline std::optional<server::HttpResponse> AskRoute(
   const int answered = gufo_api_answer(
       &host, server::Slice(request.request_id), server::Slice(request.method),
       server::Slice(request.path), headers.data(), headers.size(),
-      server::Slice(request.body), cancel,
+      server::Slice(request.body), server::Slice(request.client_id), cancel,
       [](void* context, const GufoApiAnswer* answer) {
         auto& response = static_cast<Out*>(context)->response;
         response.status = answer->status;
@@ -113,11 +113,8 @@ inline std::optional<server::HttpResponse> AskRoute(
   return std::move(out.response);
 }
 
-/// Answers `request` with a Rust route on `host`'s services, without a server;
-/// nothing when no Rust route takes the path. Throws what a service threw,
-/// with its message.
-inline std::optional<server::HttpResponse> FindRouteAnswer(
-    GufoApiHost host, const server::HttpRequest& request) {
+/// Gives `host` what a server adds to its services.
+inline void CompleteHost(GufoApiHost& host) {
   host.handle = [](void*, const GufoHttpRequestView*, GufoHttpResponder*) {};
   host.device_lost = [](void*) { return 0; };
   host.jobs = [](void*, GufoApiJobs*) {};
@@ -136,6 +133,14 @@ inline std::optional<server::HttpResponse> FindRouteAnswer(
   host.log_request = [](void*, const GufoApiRequestLog*) {};
   host.device_lost_message = server::Slice("");
   host.embedding_defaults = server::EmbeddingDefaults();
+}
+
+/// Answers `request` with a Rust route on `host`'s services, without a server;
+/// nothing when no Rust route takes the path. Throws what a service threw,
+/// with its message.
+inline std::optional<server::HttpResponse> FindRouteAnswer(
+    GufoApiHost host, const server::HttpRequest& request) {
+  CompleteHost(host);
   auto response = AskRoute(host, request, nullptr);
   if (response && response->stream_log)
     response->streaming_body =
