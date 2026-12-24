@@ -685,6 +685,10 @@ struct SharedActivations {
   Activations views;
   std::vector<void*> device;
   uint64_t logits_gen = 0;  // evaluations whose logits views.logits held
+  /* Rows of the last evaluation that only selected its tokens (head_select):
+   * views.logits holds bounds until whole_logits computes them from
+   * views.xn. */
+  uint32_t selected_rows = 0;
   /* A second set of Engram row buffers: a batch reads its rows from one set
    * while the next batch's rows land in the other. */
   float* engram_ahead[DS41_N_ENGRAM_LAYER] = {};
@@ -836,7 +840,10 @@ struct ds41_decoder : Activations {
   /* Rows' device argmax for the speculative evaluations (row_argmax), and
    * where eval_rows leaves them on the host (null: not wanted). */
   int32_t* row_argmax = nullptr;
+  float* draw_row = nullptr;  // a host row's upload (ds41_decoder_draw)
   int32_t* argmax_out = nullptr;
+  /* What argmax_out receives when set: each row's selection, and no logits. */
+  const ds41_v41_draws* draws = nullptr;
   /* Streamed-expert prefetch (expert_store.h): the next layer's router is
    * evaluated one layer early on this layer's FFN input, and the store's
    * thread submits a background read when each prediction's ids land. The
@@ -3915,6 +3922,34 @@ bool replay_boundary(ds41_decoder* d, uint32_t il, int prev, uint32_t skip,
   return true;
 }
 
+/* Queues the selections of the n rows of d->xn into row_argmax (the draws
+ * from row `at` on), without their logits where the head has a sketch. */
+bool head_select(ds41_decoder* d, const ds41_v41_draws& draws, uint32_t n) {
+  const ds41_engine* e = d->engine;
+  const ds41_tensor* w = e->weights->output;
+  if (e->head_sketch && !d->lora) {
+    d->shared->selected_rows = n;
+    return ds41_v41_head_select((int)w->type, dev(d, w), e->head_sketch, d->xn,
+                                DS41_N_VOCAB, n, &draws, d->logits,
+                                e->head_scratch, d->row_argmax) == 0;
+  }
+  return linear(d, w, d->xn, d->logits, n) &&
+         ds41_v41_draw_rows(d->logits, DS41_N_VOCAB, n, &draws,
+                            d->row_argmax) == 0;
+}
+
+/* The logits of an evaluation that only selected its tokens. */
+bool whole_logits(ds41_decoder* d) {
+  const uint32_t n = std::exchange(d->shared->selected_rows, 0u);
+  const Activations& v = d->shared->views;
+  for (uint32_t r = 0; r < n; r += kDecodeRows)
+    if (!linear(d, d->engine->weights->output, v.xn + (uint64_t)r * kDim,
+                v.logits + (uint64_t)r * DS41_N_VOCAB,
+                std::min(kDecodeRows, n - r)))
+      return false;
+  return true;
+}
+
 /* Evaluates n tokens; the decoder layers run the positions from keep_from
  * on (bounded replay; 0 runs every row), whose windows start there. */
 int eval_rows(ds41_decoder* d, const int* tokens, uint32_t n,
@@ -3929,6 +3964,7 @@ int eval_rows(ds41_decoder* d, const int* tokens, uint32_t n,
     return 1;
   sync_views(d);
   d->resident_logits = 0;
+  d->shared->selected_rows = 0;
   const uint32_t pos0 = d->pos;
   const uint32_t skip = std::clamp(keep_from, pos0, pos0 + n) - pos0;
   const uint32_t kept = n - skip;
@@ -4149,7 +4185,12 @@ int eval_rows(ds41_decoder* d, const int* tokens, uint32_t n,
                                    d->pre[prev] + (uint64_t)first * kHc,
                                    f32(d, w->output_norm), d->xn, kHc, kDim,
                                    DS41_RMS_EPS, logit_rows) == 0;
-    for (uint32_t r = 0; r < logit_rows && ok; r += kLogitRows) {
+    const bool select = d->draws && d->argmax_out && !logits && !d->engine->tp;
+    if (ok && select)
+      ok = head_select(d, *d->draws, logit_rows) &&
+           lora_queue_check(d, logit_rows,
+                            reinterpret_cast<uint32_t*>(d->row_argmax));
+    for (uint32_t r = 0; r < logit_rows && ok && !select; r += kLogitRows) {
       const uint32_t rows = std::min(kLogitRows, logit_rows - r);
       /* A TP2 rank projects its vocabulary rows and gathers the rest. */
       float* own = d->engine->tp ? static_cast<float*>(tp_own(d)) : d->logits;
@@ -4158,8 +4199,10 @@ int eval_rows(ds41_decoder* d, const int* tokens, uint32_t n,
             tp_gather(d, own, d->logits, rows, DS41_N_VOCAB,
                       ds41_tp_split::kVocabRows, sizeof(float)));
       if (ok && d->argmax_out) {
-        ok = ds41_v41_argmax_rows(d->logits, DS41_N_VOCAB, rows,
-                                  d->row_argmax + r) == 0 &&
+        ok = (d->draws ? ds41_v41_draw_rows(d->logits, DS41_N_VOCAB, rows,
+                                            d->draws, d->row_argmax)
+                       : ds41_v41_argmax_rows(d->logits, DS41_N_VOCAB, rows,
+                                              d->row_argmax + r)) == 0 &&
              lora_queue_check(d, rows,
                               reinterpret_cast<uint32_t*>(d->row_argmax + r));
       } else if (ok) {
@@ -4281,18 +4324,21 @@ static bool ensure_row_argmax(ds41_decoder* d) {
 
 int ds41_decoder_eval_argmax(ds41_decoder* d, const int* tokens, uint32_t n,
                              float* logits, uint32_t logit_rows,
-                             int32_t* argmax) {
+                             int32_t* argmax, const ds41_v41_draws* draws) {
   if (!d || (argmax && (logit_rows > kLogitRows || !ensure_row_argmax(d))))
     return 1;
   d->argmax_out = argmax;
+  d->draws = draws;
   const int rc =
       eval_rows(d, tokens, n, 0, logits, logit_rows, nullptr, nullptr);
   d->argmax_out = nullptr;
+  d->draws = nullptr;
   return rc;
 }
 
 int ds41_decoder_eval_speculative(ds41_decoder* d, const int* tokens,
-                                  uint32_t n, float* logits, int32_t* argmax) {
+                                  uint32_t n, float* logits, int32_t* argmax,
+                                  const ds41_v41_draws* draws) {
   static_assert(DS41_DECODER_MAX_SPECULATIVE <= DS41_V41_GEMV_MAX_TOKENS &&
                 DS41_DECODER_MAX_SPECULATIVE <=
                     DS41_V41_ATTN_SPLIT_MAX_TOKENS &&
@@ -4303,12 +4349,14 @@ int ds41_decoder_eval_speculative(ds41_decoder* d, const int* tokens,
   d->spec_pos0 = d->pos;
   d->spec_eval = true;
   d->argmax_out = argmax;
+  d->draws = draws;
   /* Every row keeps single-token arithmetic, as serial decode would. */
   d->decode_rows = DS41_DECODER_MAX_SPECULATIVE;
   const int rc = ds41_decoder_eval(d, tokens, n, logits, n, nullptr, nullptr);
   d->decode_rows = kDecodeRows;
   d->spec_eval = false;
   d->argmax_out = nullptr;
+  d->draws = nullptr;
   if (rc == 0)
     d->spec_n = n;
   return rc;
@@ -4316,7 +4364,8 @@ int ds41_decoder_eval_speculative(ds41_decoder* d, const int* tokens,
 
 int ds41_decoder_eval_joint(ds41_decoder* const* ds, const int* const* tokens,
                             const uint32_t* ns, uint32_t count,
-                            float* const* logits, int32_t* const* argmax) {
+                            float* const* logits, int32_t* const* argmax,
+                            const ds41_v41_draws* const* draws) {
   static_assert(DS41_DECODER_MAX_JOINT <= DS41_V41_GEMV_MAX_TOKENS &&
                 DS41_DECODER_MAX_JOINT <= kMinCapacity &&
                 DS41_DECODER_MAX_JOINT <= kLogitRows &&
@@ -4350,6 +4399,7 @@ int ds41_decoder_eval_joint(ds41_decoder* const* ds, const int* const* tokens,
   if (total > DS41_DECODER_MAX_JOINT)
     return 2;
   sync_views(lead);
+  lead->shared->selected_rows = 0;
   const auto lora_use = lora_submission(lead);
   const ds41_weights* w = lead->engine->weights;
   const uint64_t hd = (uint64_t)kHc * kDim;
@@ -4447,17 +4497,29 @@ int ds41_decoder_eval_joint(ds41_decoder* const* ds, const int* const* tokens,
                      next_layer(lead, il, false));
   }
 
-  /* Final mix and norm, the vocabulary projection, and each session's rows. */
+  /* Final mix and norm, the vocabulary projection, and each session's rows.
+   * A session without draws needs its logits, and takes argmaxes. */
   if (ok)
     ok = ds41_v41_hc_collapse_norm(lead->h, lead->pre[prev],
                                    f32(lead, w->output_norm), lead->xn, kHc,
-                                   kDim, DS41_RMS_EPS, total) == 0 &&
-         linear(lead, w->output, lead->xn, lead->logits, total);
+                                   kDim, DS41_RMS_EPS, total) == 0;
+  bool select = argmax && draws && !logits;
+  ds41_v41_draws all{};
+  for (uint32_t i = 0; i < count && argmax && draws; i++) {
+    select = select && draws[i];
+    for (uint32_t t = 0; t < ns[i] && draws[i]; t++) {
+      all.temperature[first[i] + t] = draws[i]->temperature[t];
+      all.key[first[i] + t] = draws[i]->key[t];
+    }
+  }
+  if (ok && !select)
+    ok = linear(lead, w->output, lead->xn, lead->logits, total);
   int32_t ids[DS41_DECODER_MAX_JOINT];
   if (ok && argmax) {
     ok = ensure_row_argmax(lead) &&
-         ds41_v41_argmax_rows(lead->logits, DS41_N_VOCAB, total,
-                              lead->row_argmax) == 0 &&
+         (select ? head_select(lead, all, total)
+                 : ds41_v41_draw_rows(lead->logits, DS41_N_VOCAB, total, &all,
+                                      lead->row_argmax) == 0) &&
          lora_queue_check(lead, total,
                           reinterpret_cast<uint32_t*>(lead->row_argmax));
   } else if (ok) {
@@ -4614,6 +4676,8 @@ bool ds41_decoder_sample(ds41_decoder* d, uint32_t row,
       d->sample_mask_words.assign(mask, mask + kWords);
     }
   }
+  if (!whole_logits(d))
+    return false;
   const float* logits =
       d->shared->views.logits + (uint64_t)(d->logits_row0 + row) * DS41_N_VOCAB;
   return d->sample_scratch &&
@@ -4630,6 +4694,8 @@ bool ds41_decoder_softmax_totals(ds41_decoder* d, uint32_t row,
   if (!d->sample_scratch)
     d->sample_scratch =
         alloc<uint8_t>(d->allocations, DS41_V41_SAMPLE_SCRATCH_BYTES);
+  if (!whole_logits(d))
+    return false;
   const float* logits =
       d->shared->views.logits + (uint64_t)(d->logits_row0 + row) * DS41_N_VOCAB;
   return d->sample_scratch &&
@@ -4641,6 +4707,8 @@ bool ds41_decoder_argmax(ds41_decoder* d, uint32_t row, int32_t* token) {
   if (!d || !token || row >= d->resident_logits ||
       d->logits_gen != d->shared->logits_gen || !ensure_row_argmax(d))
     return false;
+  if (!whole_logits(d))
+    return false;
   const float* logits =
       d->shared->views.logits + (uint64_t)(d->logits_row0 + row) * DS41_N_VOCAB;
   return ds41_v41_argmax_rows(logits, DS41_N_VOCAB, 1, d->row_argmax) == 0 &&
@@ -4648,9 +4716,38 @@ bool ds41_decoder_argmax(ds41_decoder* d, uint32_t row, int32_t* token) {
                    hipMemcpyDeviceToHost) == hipSuccess;
 }
 
+bool ds41_decoder_draw(ds41_decoder* d, uint32_t row, const float* host_row,
+                       const ds41_v41_draws& draws, int32_t* token) {
+  if (!d || !token || !ensure_row_argmax(d))
+    return false;
+  const float* logits = nullptr;
+  if (row < d->resident_logits && d->logits_gen == d->shared->logits_gen) {
+    if (!whole_logits(d))
+      return false;
+    logits = d->shared->views.logits +
+             (uint64_t)(d->logits_row0 + row) * DS41_N_VOCAB;
+  } else {
+    if (!host_row)
+      return false;
+    if (!d->draw_row)
+      d->draw_row = alloc<float>(d->allocations, DS41_N_VOCAB);
+    if (!d->draw_row ||
+        hipMemcpy(d->draw_row, host_row, DS41_N_VOCAB * sizeof(float),
+                  hipMemcpyHostToDevice) != hipSuccess)
+      return false;
+    logits = d->draw_row;
+  }
+  return ds41_v41_draw_rows(logits, DS41_N_VOCAB, 1, &draws, d->row_argmax) ==
+             0 &&
+         hipMemcpy(token, d->row_argmax, sizeof(int32_t),
+                   hipMemcpyDeviceToHost) == hipSuccess;
+}
+
 bool ds41_decoder_copy_logits(ds41_decoder* d, uint32_t row, float* out) {
   if (!d || !out || row >= d->resident_logits ||
       d->logits_gen != d->shared->logits_gen)
+    return false;
+  if (!whole_logits(d))
     return false;
   const float* logits =
       d->shared->views.logits + (uint64_t)(d->logits_row0 + row) * DS41_N_VOCAB;
@@ -4684,6 +4781,38 @@ bool ds41_v41_linear(uint32_t type, const void* w, uint32_t rows, uint32_t k,
 bool ds41_decoder_output_head(const ds41_decoder* d, const float* x,
                               float* logits, uint32_t n) {
   return linear(d, d->engine->weights->output, x, logits, n);
+}
+
+uint64_t ds41_engine_head_sketch_bytes(const ds41_engine* engine) {
+  const ds41_tensor* w =
+      engine && engine->weights ? engine->weights->output : nullptr;
+  if (!w || engine->tp || w->dim[0] == 0 ||
+      w->elements / w->dim[0] != DS41_N_VOCAB)
+    return 0;
+  return ds41_v41_head_sketch_bytes((int)w->type, DS41_N_VOCAB,
+                                    (uint32_t)w->dim[0]);
+}
+
+bool ds41_engine_prepare_head_sketch(ds41_engine* engine) {
+  const uint64_t bytes = ds41_engine_head_sketch_bytes(engine);
+  if (bytes == 0)
+    return false;
+  uint32_t type = 0, rows = 0, k = 0;
+  const void* w = nullptr;
+  void *sketch = nullptr, *scratch = nullptr;
+  if (!ds41_engine_output_weight(engine, &type, &w, &rows, &k) ||
+      hipMalloc(&sketch, bytes) != hipSuccess ||
+      hipMalloc(&scratch, DS41_V41_HEAD_SCREEN_SCRATCH_BYTES) != hipSuccess ||
+      hipMemset(scratch, 0, DS41_V41_HEAD_SCREEN_SCRATCH_BYTES) != hipSuccess ||
+      ds41_v41_head_sketch((int)type, w, rows, k, sketch) != 0) {
+    (void)hipGetLastError();
+    (void)hipFree(sketch);
+    (void)hipFree(scratch);
+    return false;
+  }
+  engine->head_sketch = sketch;
+  engine->head_scratch = scratch;
+  return true;
 }
 
 bool ds41_engine_output_weight(const ds41_engine* engine, uint32_t* type,

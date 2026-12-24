@@ -180,6 +180,10 @@ struct ds41_dspark_sampler {
   // selection (bit t % 32 of word t / 32 admits token t, *words words), valid
   // until the next call, or null when every token is allowed.
   const uint32_t* (*device_mask)(void* ctx, uint32_t* words) = nullptr;
+  // Keyed draws (ds41_v41_draws): the temperature while the next selection is
+  // softmax sampling over the whole vocabulary, else 0. The selection's key is
+  // `rng`'s state before it, and it takes one `uniform`.
+  float (*draw_temperature)(void* ctx) = nullptr;
   // Filtered draws on the host: `totals_temperature` returns the temperature
   // while the request's next selection sums the whole row's softmax (top-p
   // without top-k or penalties), else 0. `totals` hands the next `sample` or
@@ -287,13 +291,12 @@ int ds41_session_argmax(const ds41_session* session);
 int ds41_session_sample(const ds41_session* session, float temperature,
                         int top_k, float top_p, float min_p,
                         uint64_t* rng_state);
-/* Draws the frontier token on the device with plain softmax sampling at
- * `temperature` (ds41_v41_sample_row: the host sampler's linear draw, from
- * the same uniforms u, then u2). Nonzero when the logits are no longer on the
- * device or the row has no finite logit; the caller then samples the host
- * copy. *uniforms receives how many of u, u2 the draw consumed. */
-int ds41_session_device_sample(ds41_session* session, float temperature,
-                               double u, double u2, int* token, int* uniforms);
+/* Draws from the frontier's softmax at `temperature` under `key`
+ * (ds41_v41_draws). The next single-token evaluation then draws its own
+ * token under `next_key`, before its one device sync. Nonzero without a
+ * finite logit. */
+int ds41_session_draw(ds41_session* session, float temperature, uint64_t key,
+                      uint64_t next_key, int* token);
 int ds41_session_eval(ds41_session* session, int token, char* error,
                       size_t error_capacity);
 int ds41_sessions_eval_batch(const ds41_session_batch_item* items,
@@ -447,7 +450,10 @@ int ds41_decoder_set_lookahead(ds41_decoder* decoder, const int* tokens,
 void ds41_decoder_set_images(ds41_decoder* decoder,
                              const ds41_image_span* images, size_t n_images);
 /* Rows a speculative batch may hold. With `argmax`, the evaluations also
- * leave each row's ds41_sample_argmax there, computed on the device. */
+ * leave each row's ds41_sample_argmax there, computed on the device, or with
+ * `draws` too (and no host logits) each row's selection (ds41_v41_draws):
+ * the logits are then computed only if something reads them. */
+struct ds41_v41_draws;
 #define DS41_DECODER_MAX_SPECULATIVE 16
 /* ds41_decoder_eval of `n` tokens (n <= DS41_DECODER_MAX_SPECULATIVE) with
  * logits for every row, whose window rows and compressor inputs stay pending
@@ -455,7 +461,8 @@ void ds41_decoder_set_images(ds41_decoder* decoder,
  * advances by n meanwhile; no other evaluation may run before the commit. */
 int ds41_decoder_eval_speculative(ds41_decoder* decoder, const int* tokens,
                                   uint32_t n, float* logits,
-                                  int32_t* argmax = nullptr);
+                                  int32_t* argmax = nullptr,
+                                  const ds41_v41_draws* draws = nullptr);
 /* Rows a joint speculative evaluation may hold in total. */
 #define DS41_DECODER_MAX_JOINT 16
 /* ds41_decoder_eval_speculative of tokens[i] (ns[i] rows) on decoders[i],
@@ -468,7 +475,8 @@ int ds41_decoder_eval_speculative(ds41_decoder* decoder, const int* tokens,
 int ds41_decoder_eval_joint(ds41_decoder* const* decoders,
                             const int* const* tokens, const uint32_t* ns,
                             uint32_t count, float* const* logits,
-                            int32_t* const* argmax = nullptr);
+                            int32_t* const* argmax = nullptr,
+                            const ds41_v41_draws* const* draws = nullptr);
 /* Keeps the first `keep` (1 to n) tokens of the pending speculative batch,
  * leaving the state of an evaluation of exactly those tokens. */
 int ds41_decoder_commit(ds41_decoder* decoder, uint32_t keep);

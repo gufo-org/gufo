@@ -44,6 +44,10 @@ struct ds41_engine {
    * or displaced by another session's evaluation. */
   ds41_session* dirty_logits[DS41_DECODER_MAX_JOINT];
   uint32_t n_dirty_logits;
+  /* The output head's sketch and its screen's device words, or NULL
+   * (ds41_engine_prepare_head_sketch). */
+  void* head_sketch;
+  void* head_scratch;
 };
 
 /* Maps the GGUF at `path` (the first shard of a split build) and parses its

@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "dspark_sampler.hpp"
 #include "runtime/model_data_internal.h"
 #include "runtime/native_internal.h"
 
@@ -451,23 +452,16 @@ int Session::SelectNext(float temperature, std::uint64_t* rng_state, int top_k,
 }
 
 int Session::DeviceSample(sampling::SamplerState& sampler) const {
-  const auto& config = sampler.config();
-  if (!(config.temperature > 0.F) || config.top_k != 0 || config.top_p != 1.F ||
-      config.min_p > 0.F || config.logprobs || config.penalties_enabled() ||
-      sampler.SaveDrawState().pending || sampler.NeedsConstraintMask())
+  if (!DsparkSamplerBridge::DrawsFromSoftmax(sampler))
     return -1;
-  const std::uint64_t start = sampler.rng_state();
-  const double u = sampler.Uniform();
-  const std::uint64_t one = sampler.rng_state();
-  const double u2 = sampler.Uniform();
-  int token = -1, uniforms = 0;
-  if (ds41_session_device_sample(session_, config.temperature, u, u2, &token,
-                                 &uniforms) != 0) {
-    sampler.SetRngState(start);
+  const std::uint64_t key = sampler.rng_state();
+  (void)sampler.Uniform();
+  int token = -1;
+  if (ds41_session_draw(session_, sampler.config().temperature, key,
+                        sampler.rng_state(), &token) != 0) {
+    sampler.SetRngState(key);
     return -1;
   }
-  if (uniforms == 1)
-    sampler.SetRngState(one);
   return token;
 }
 

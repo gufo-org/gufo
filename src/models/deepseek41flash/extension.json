@@ -367,6 +367,13 @@
       ],
       "role": "test"
     },
+    "deepseek41flash_head_screen_test": {
+      "requires": [
+        "testing",
+        "hip"
+      ],
+      "role": "test"
+    },
     "deepseek41flash_mmq_typed_test": {
       "requires": [
         "testing",

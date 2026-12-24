@@ -1462,7 +1462,8 @@ bool Q2S64MarkovQ4Case(const TypeCase& t, int M, int K, std::mt19937& rng) {
   auto* dw2 = Device(w2_h);
   auto* dmx = Device(mx);
   uint8_t* dq2 = nullptr;
-  uint32_t *d_qs = nullptr, *d_draw = nullptr;
+  uint32_t* d_qs = nullptr;
+  uint64_t* d_draw = nullptr;
   uint16_t* d_sc = nullptr;
   float *y_exact = nullptr, *y_approx5 = nullptr, *y_approx1 = nullptr;
   int32_t* d_tok = nullptr;
@@ -1470,7 +1471,7 @@ bool Q2S64MarkovQ4Case(const TypeCase& t, int M, int K, std::mt19937& rng) {
   void* d_scratch = nullptr;
   const std::size_t q2_bytes =
       static_cast<std::size_t>(M) * (K / 256) * DS41_V41_Q2S64_BLOCK_BYTES;
-  const std::vector<uint32_t> draw_vec = {4194304u};
+  const std::vector<uint64_t> draw_vec = {4194304u, 41u};
   bool ok =
       dw && dx && dw2 && dmx && Alloc(&dq2, q2_bytes) == hipSuccess &&
       Alloc(&d_qs, static_cast<std::size_t>(M) * 32 * 4) == hipSuccess &&
@@ -1487,7 +1488,8 @@ bool Q2S64MarkovQ4Case(const TypeCase& t, int M, int K, std::mt19937& rng) {
        ds41_v41_gemv(t.type, dw, dx, y_exact, M, K, 0, 8, N, K, M) == 0 &&
        ds41_v41_gemv_q2s64(dq2, dx, y_approx5, M, K, N) == 0 &&
        ds41_v41_gemv_q2s64(dq2, dx + 2 * K, y_approx1, M, K, 1) == 0;
-  bool exact_bit_ok = false, greedy_ok = false, stoch_ok = false;
+  bool exact_bit_ok = false, greedy_ok = false, stoch_ok = false,
+       keyed_ok = false;
   if (ok) {
     const auto exact = Host(y_exact, static_cast<std::size_t>(M) * N);
     const auto approx5 = Host(y_approx5, static_cast<std::size_t>(M) * N);
@@ -1525,11 +1527,28 @@ bool Q2S64MarkovQ4Case(const TypeCase& t, int M, int K, std::mt19937& rng) {
       greedy_ok = (got_g == ref_arg);
       stoch_ok =
           (prop.token >= 0 && prop.token == got_s && prop.ids[0] == ref_arg);
+      // A keyed row at a temperature too small for its noise to reorder the
+      // candidates proposes the argmax, surely; its lead is a score.
+      int32_t keyed = -1;
+      float lead = -1.0f;
+      keyed_ok =
+          ds41_v41_markov_q4_rerank(d_qs, d_sc, dmx, y_approx5, t.type, dw, dx,
+                                    M, K, DS41_V41_SELECT_KEYED, d_draw + 1,
+                                    1e-6f, d_scratch, d_prop, d_tok, 3) == 0 &&
+          hipMemcpy(&keyed, d_tok + 3, 4, hipMemcpyDeviceToHost) ==
+              hipSuccess &&
+          hipMemcpy(&prop, d_prop, sizeof(prop), hipMemcpyDeviceToHost) ==
+              hipSuccess;
+      std::memcpy(&lead, &prop.masses[1], sizeof(lead));
+      keyed_ok = keyed_ok && keyed == ref_arg && prop.token == ref_arg &&
+                 prop.masses[0] == 1u << 24 && lead > 0.0f;
     }
   }
-  std::printf("q2s64+markovq4 %-6s M=%d K=%d bit=%s greedy=%s stoch=%s\n",
-              t.name, M, K, exact_bit_ok ? "exact" : "DIFF",
-              greedy_ok ? "ok" : "FAIL", stoch_ok ? "ok" : "FAIL");
+  std::printf(
+      "q2s64+markovq4 %-6s M=%d K=%d bit=%s greedy=%s stoch=%s "
+      "keyed=%s\n",
+      t.name, M, K, exact_bit_ok ? "exact" : "DIFF", greedy_ok ? "ok" : "FAIL",
+      stoch_ok ? "ok" : "FAIL", keyed_ok ? "ok" : "FAIL");
   for (void* p :
        {static_cast<void*>(dw), static_cast<void*>(dx), static_cast<void*>(dw2),
         static_cast<void*>(dmx), static_cast<void*>(dq2),
@@ -1539,7 +1558,7 @@ bool Q2S64MarkovQ4Case(const TypeCase& t, int M, int K, std::mt19937& rng) {
         static_cast<void*>(d_prop), static_cast<void*>(d_draw), d_scratch})
     if (p)
       (void)hipFree(p);
-  return ok && exact_bit_ok && greedy_ok && stoch_ok;
+  return ok && exact_bit_ok && greedy_ok && stoch_ok && keyed_ok;
 }
 
 }  // namespace

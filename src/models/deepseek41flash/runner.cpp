@@ -1017,7 +1017,8 @@ public:
       const bool stop = deepseek.stop_at_eos() && model_->IsStopToken(drawn);
       return {.stop = stop,
               .token = static_cast<TextRunnerToken>(drawn),
-              .piece = stop ? std::string{} : model_->DecodeToken(drawn)};
+              .piece = stop ? std::string{} : model_->DecodeToken(drawn),
+              .logprobs = DrawnLogprobs(deepseek, sampler, drawn)};
     }
     const auto logits = deepseek.session().CopyLogits(&error);
     if (logits.empty()) {
@@ -1050,10 +1051,12 @@ public:
     if (deepseek.position() >= max_context_)
       return TextDecodeSelection{.stop = true, .piece = {}};
     std::string error;
+    const int drawn = deepseek.session().DeviceSample(sampler);
     const auto logits = deepseek.session().CopyLogits(&error);
     if (logits.empty())
       throw std::runtime_error("DeepSeek token preview failed: " + error);
-    const auto token = sampler.Sample(logits);
+    const auto token = drawn >= 0 ? static_cast<sampling::TokenId>(drawn)
+                                  : sampler.Sample(logits);
     return TextDecodeSelection{
         .stop = deepseek.stop_at_eos() &&
                 model_->IsStopToken(static_cast<int>(token)),
@@ -1381,6 +1384,19 @@ public:
   }
 
 private:
+  // The log probabilities of a token drawn on the device, if requested.
+  [[nodiscard]] static std::optional<sampling::TokenLogprobs> DrawnLogprobs(
+      const DeepSeekTextRunnerState& state,
+      const sampling::SamplerState& sampler, int token) {
+    if (!sampler.config().logprobs)
+      return std::nullopt;
+    std::string error;
+    const auto logits = state.session().CopyLogits(&error);
+    if (logits.empty())
+      throw std::runtime_error("DeepSeek token selection failed: " + error);
+    return sampling::CollectLogprobs(logits, token, sampler.config().logprobs);
+  }
+
   [[nodiscard]] bool tp() const noexcept {
     return model_->TpCommunicator() != nullptr;
   }

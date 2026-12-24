@@ -24,6 +24,8 @@ namespace gufo::models::deepseek_v41_flash {
 /// Target filters and penalties always see the complete vocabulary and only
 /// accepted history. Greedy requests use point-mass proposals; sampled
 /// requests can draw from bounded q, including unfiltered target sampling.
+/// Plain softmax requests draw by key instead: a token then depends on the
+/// prefix and the seed alone, so drafts and their widths cannot change it.
 /// A rejected draw becomes the next cycle's anchor. The owner records emitted
 /// tokens and copies RNG state back after each cycle with `rng_state()`.
 class DsparkSamplerBridge {
@@ -47,6 +49,7 @@ public:
             .device_temperature =
                 sampler.config().logprobs ? nullptr : &DeviceTemperature,
             .device_mask = &DeviceMask,
+            .draw_temperature = &DrawTemperature,
             .uniform = &DrawUniform,
             .rng = &Rng,
             .set_rng = &SetRng,
@@ -62,12 +65,26 @@ public:
   [[nodiscard]] const ds41_dspark_sampler* hook() const { return &hook_; }
   [[nodiscard]] std::uint64_t rng_state() const { return working_.rng_state(); }
 
+  /// Whether the next selection is softmax sampling over the whole vocabulary:
+  /// a draw that its key decides (ds41_v41_draws).
+  [[nodiscard]] static bool DrawsFromSoftmax(
+      const sampling::SamplerState& sampler) {
+    return PlainSoftmax(sampler) && !sampler.NeedsConstraintMask();
+  }
+
   /// One entry per selected token, in order, when the request asks for them.
   [[nodiscard]] const std::vector<sampling::TokenLogprobs>& logprobs() const {
     return logprobs_;
   }
 
 private:
+  static bool PlainSoftmax(const sampling::SamplerState& sampler) {
+    const auto& config = sampler.config();
+    return config.temperature > 0.F && config.top_k == 0 &&
+           config.top_p == 1.F && config.min_p <= 0.F &&
+           !config.penalties_enabled() && !sampler.SaveDrawState().pending;
+  }
+
   void Observe(const float* logits, std::uint32_t size, int token) {
     if (auto value = sampling::CollectLogprobs({logits, size}, token,
                                                working_.config().logprobs))
@@ -236,11 +253,7 @@ private:
     const auto& working = self.working_;
     const auto& config = working.config();
     self.mask_.reset();
-    const bool plain = config.temperature > 0.F && config.top_k == 0 &&
-                       config.top_p == 1.F && config.min_p <= 0.F &&
-                       !config.penalties_enabled() &&
-                       !working.SaveDrawState().pending;
-    if (!plain)
+    if (!PlainSoftmax(working))
       return 0.F;
     if (working.NeedsConstraintMask()) {
       if (working.ForcedToken())
@@ -252,6 +265,11 @@ private:
       }
     }
     return config.temperature;
+  }
+
+  static float DrawTemperature(void* ctx) {
+    const auto& working = static_cast<DsparkSamplerBridge*>(ctx)->working_;
+    return DrawsFromSoftmax(working) ? working.config().temperature : 0.F;
   }
 
   static const std::uint32_t* DeviceMask(void* ctx, std::uint32_t* words) {

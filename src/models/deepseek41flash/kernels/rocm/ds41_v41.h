@@ -79,6 +79,17 @@ int ds41_v41_gemv_swiglu(int type, const void* gate, const void* up,
 #define DS41_V41_MARKOV_RERANK_SCRATCH_BYTES 8192u
 #define DS41_V41_MARKOV_MAX_BATCH 8u
 struct ds41_v41_proposal;
+/* What a draft row selects from its candidates' scores: the largest, a
+ * ds41_v41_proposal draw (*draw a uniform in units of 2^-24), or, with *draw
+ * the key of the target row it predicts (ds41_v41_draws), the largest score
+ * plus DS41_V41_DRAFT_NOISE times that row's noise. The proposal of a keyed
+ * row holds the largest candidate's softmax (masses[0], in 2^-24) and the
+ * float the selected score leads the next by (masses[1]). */
+enum {
+  DS41_V41_SELECT_ARGMAX,
+  DS41_V41_SELECT_PROPOSAL,
+  DS41_V41_SELECT_KEYED
+};
 struct ds41_v41_markov_screen_batch {
   uint32_t count;
   uint32_t logit_row[DS41_V41_MARKOV_MAX_BATCH];
@@ -95,7 +106,7 @@ int ds41_v41_markov_q4_rerank(const uint32_t* w2_qs, const uint16_t* w2_scales,
                               const float* markov_x, const float* approx_logits,
                               int exact_type, const void* exact_w,
                               const float* head_x, uint32_t vocab, uint32_t k,
-                              int stochastic, const uint32_t* draw,
+                              int selection, const uint64_t* draw,
                               float temperature, void* scratch,
                               struct ds41_v41_proposal* proposal,
                               int32_t* tokens, uint32_t token_index);
@@ -106,8 +117,8 @@ int ds41_v41_markov_q4_screen_batch(const uint32_t* w2_qs,
                                     struct ds41_v41_markov_screen_batch desc,
                                     void* scratch_array);
 int ds41_v41_markov_q4_finish(int exact_type, const void* exact_w,
-                              const float* head_x, uint32_t k, int stochastic,
-                              const uint32_t* draw, float temperature,
+                              const float* head_x, uint32_t k, int selection,
+                              const uint64_t* draw, float temperature,
                               void* scratch, struct ds41_v41_proposal* proposal,
                               int32_t* tokens, uint32_t token_index);
 /* Decode routed experts in IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS,
@@ -632,6 +643,32 @@ int ds41_v41_propose_top8(const float* x, const float* bias, uint32_t n,
  * (rows of n), -1 for a row without one: ds41_sample_argmax per row. */
 int ds41_v41_argmax_rows(const float* x, uint32_t n, uint32_t rows,
                          int32_t* tokens);
+/* The selection of each decode row: temperature 0 takes its largest logit, a
+ * positive one a draw from softmax(logits / temperature) that depends on the
+ * logits and `key` alone: the largest logit + temperature * g, g the seeded
+ * Gumbel value of the token (ds41_draw.hpp). Lowest token on ties, -1 for a
+ * row without a finite logit. */
+#define DS41_V41_MAX_DRAWS 64u
+struct ds41_v41_draws {
+  uint64_t key[DS41_V41_MAX_DRAWS];
+  float temperature[DS41_V41_MAX_DRAWS];
+};
+/* The selections from rows of n logits. */
+int ds41_v41_draw_rows(const float* logits, uint32_t n, uint32_t rows,
+                       const struct ds41_v41_draws* draws, int32_t* tokens);
+/* The same selections from the head's inputs x (n rows of 5120), computing
+ * only the logits that can be selected: a two-bit sketch of the head, built
+ * once, bounds the others. bounds holds n rows of floats; scratch is zeroed
+ * before its first use. Every selected logit equals ds41_v41_gemv's (eight
+ * slices). sketch_bytes is 0 for a head without a sketch. */
+#define DS41_V41_HEAD_SCREEN_SCRATCH_BYTES (128u * 1024u)
+uint64_t ds41_v41_head_sketch_bytes(int type, uint32_t rows, uint32_t k);
+int ds41_v41_head_sketch(int type, const void* w, uint32_t rows, uint32_t k,
+                         void* sketch);
+int ds41_v41_head_select(int type, const void* w, const void* sketch,
+                         const float* x, uint32_t rows, uint32_t n,
+                         const struct ds41_v41_draws* draws, float* bounds,
+                         void* scratch, int32_t* tokens);
 /* tokens[index] = the first index of the largest finite x[v] + bias[v]
  * (bias may be NULL), or -1 when none is finite. */
 int ds41_v41_argmax_bias(const float* x, const float* bias, uint32_t n,
