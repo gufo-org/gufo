@@ -77,10 +77,8 @@ inline CapturedLogs CaptureTraffic(LogLevel level) {
     captured.request_id =
         response.substr(begin, response.find("\r\n", begin) - begin);
 
-    const auto failed = server.Post("/stream-error", "");
-    ExpectStatus(failed, 200);
-    assert(failed.find("first chunk") != std::string::npos);
-    assert(failed.find("HTTP/1.1", 1) == std::string::npos);
+    server.backend->failure = 4;
+    ExpectStatus(server.Post("/completion", R"({"prompt":"fails"})"), 500);
 
     ExpectStatus(server.Send("GET /not-a-route HTTP/1.1\r\n\r\n"), 404);
   }

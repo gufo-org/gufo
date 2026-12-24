@@ -374,42 +374,6 @@ public:
       : backend(std::make_shared<FakeBackend>()),
         server(std::move(host), 0, selected ? selected : backend, nullptr,
                nullptr, nullptr, std::move(options)) {
-    server.add("POST", "/echo", [](const auto& request, auto&) {
-      return gufo::server::HttpResponse{.body = request.body};
-    });
-    server.add("POST", "/stream-error", [](const auto&, auto&) {
-      return gufo::server::HttpResponse{
-          .streaming_body = [](const auto& write) {
-            (void)write("first chunk");
-            throw std::runtime_error("injected stream failure");
-          }};
-    });
-    server.add("POST", "/stream", [](const auto& request, auto&) {
-      auto log = std::make_shared<gufo::server::HttpResponse::StreamLog>();
-      return gufo::server::HttpResponse{
-          .streaming_body =
-              [log, fail = !request.body.empty(),
-               reported = request.body == "reported"](const auto& write) {
-                (void)write(std::string_view("a\0b", 3));
-                (void)write("");
-                (void)write("end");
-                if (fail)
-                  log->error_code = "injected";
-                log->error_event_sent = reported;
-              },
-          .stream_log = log,
-      };
-    });
-    server.add("POST", "/sse-finish", [](const auto& request, auto&) {
-      return gufo::server::HttpResponse{
-          .headers = {{"Content-Type", "text/event-stream"}},
-          .streaming_body = [fail = !request.body.empty()](const auto& write) {
-            (void)write("data: first\n\n");
-            if (fail)
-              throw std::runtime_error("injected SSE failure");
-            (void)write("data: [DONE]\n\n");
-          }};
-    });
     std::string error;
     assert(server.start(&error));
     worker = std::jthread([this, handle_signals] {
@@ -463,6 +427,15 @@ public:
   std::binary_semaphore run_finished{0};
   std::jthread worker;
 };
+
+/// A request to /tokenize with the header lines `headers`; the backend keeps
+/// the text it got in `tokenized_text`.
+inline std::string TokenizeRequest(const std::string& text,
+                                   const std::string& headers = "") {
+  const std::string body = R"({"content":")" + text + "\"}";
+  return "POST /tokenize HTTP/1.1\r\n" + headers +
+         "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+}
 
 /// A completion stream; `kFirstPiece` is in its first event.
 inline std::string StreamRequest() {

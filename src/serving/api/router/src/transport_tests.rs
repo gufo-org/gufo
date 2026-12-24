@@ -280,3 +280,13 @@ fn a_lost_device_is_noticed_while_a_client_reads_nothing() {
     }
     assert!(!WRITTEN.load(Ordering::SeqCst));
 }
+
+/// Kept alive, the client would wait for the rest of the cut body.
+#[test]
+fn a_cut_stream_closes_a_connection_that_is_kept_alive() {
+    let server = Server::open(None, ROUTES, |config| config.keep_alive_idle_timeout_ms = 30_000);
+    let started = Instant::now();
+    let reply = read(server.send("POST /stream HTTP/1.1\r\nHost: t\r\nContent-Length: 1\r\n\r\nx"));
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(reply.starts_with("HTTP/1.1 200 ") && reply.ends_with("3\r\nend\r\n"), "{reply}");
+}
