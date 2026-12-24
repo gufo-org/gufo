@@ -39,17 +39,18 @@
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/logging/trace.hpp"
 #include "src/runtime/model/prompt_too_long.hpp"
-#include "src/serving/api/audio_asr_api.hpp"
-#include "src/serving/api/audio_tts_api.hpp"
 #include "src/serving/api/cache_events_api.hpp"
 #include "src/serving/api/media_model.hpp"
 #include "src/serving/api/model_service_host.hpp"
 #include "src/serving/api/openai_chat.hpp"
 #include "src/serving/api/responses_logprobs.hpp"
+#include "src/serving/api/text_runner_host.hpp"
 #include "src/serving/api/video_api.hpp"
 #include "src/serving/api/websocket_upgrade.hpp"
 #include "src/serving/audio/cpp/asr_service.hpp"
 #include "src/serving/audio/cpp/audio_websocket.hpp"
+#include "src/serving/audio/cpp/speech_runner.hpp"
+#include "src/serving/audio/cpp/transcription_runner.hpp"
 #include "src/serving/audio/cpp/tts_service.hpp"
 #include "src/serving/decision/cpp/decision_service.hpp"
 #include "src/serving/embed/cpp/embedding_service.hpp"
@@ -113,20 +114,21 @@ bool HasHeader(const HttpResponse& response, std::string_view name) {
   });
 }
 
-// Text generation routes, whose bodies and replies `--trace` records. Media
-// routes carry audio, image and video payloads the trace does not explain.
+// Text generation routes answered here, whose bodies and replies `--trace`
+// records. Media routes carry audio, image and video payloads the trace does
+// not explain.
 bool IsTracedRoute(const HttpRequest& req) {
   return req.method == "POST" &&
          (req.path == "/v1/completions" || req.path == "/v1/chat/completions" ||
-          req.path == "/v1/responses" || req.path == "/v1/messages" ||
-          req.path == "/completion");
+          req.path == "/v1/responses" || req.path == "/v1/messages");
 }
 
-void TraceRequest(const HttpRequest& req) {
-  auto record = Trace::Record("request", req.request_id);
-  record["method"] = req.method;
-  record["path"] = req.path;
-  record["body"] = Trace::Text(req.body);
+void TraceRequest(std::string_view request_id, std::string_view method,
+                  std::string_view path, std::string_view body) {
+  auto record = Trace::Record("request", request_id);
+  record["method"] = std::string(method);
+  record["path"] = std::string(path);
+  record["body"] = Trace::Text(body);
   Trace::Write(record);
 }
 
@@ -212,30 +214,6 @@ HttpResponse Ok(const json::Value& v) {
   return {.status = 200, .reason = "OK", .body = v.dump()};
 }
 
-json::Value UsageJson(const TextGenerationBackend::Result& result) {
-  json::Value usage = json::Value::object();
-  usage["prompt_tokens"] = result.prompt_tokens;
-  usage["completion_tokens"] = result.completion_tokens;
-  usage["total_tokens"] = result.prompt_tokens + result.completion_tokens;
-  json::Value prompt_details = json::Value::object();
-  prompt_details["cached_tokens"] = result.cached_prompt_tokens;
-  usage["prompt_tokens_details"] = std::move(prompt_details);
-
-  const double prompt_per_second = PrefillTokensPerSecond(result);
-  const double predicted_per_second =
-      (result.decode_ms > 0.0 && result.completion_tokens > 0)
-          ? (static_cast<double>(result.completion_tokens) /
-             (result.decode_ms / 1000.0))
-          : 0.0;
-
-  usage["cached_tokens"] = result.cached_prompt_tokens;
-  usage["prompt_tokens_per_second"] = prompt_per_second;
-  usage["completion_tokens_per_second"] = predicted_per_second;
-  usage["draft_tokens"] = result.draft_tokens;
-  usage["draft_tokens_accepted"] = result.draft_accepted_tokens;
-  return usage;
-}
-
 HttpResponse WithTiming(HttpResponse response,
                         const TextGenerationBackend::Result& result) {
   RecordServerMetrics(result);
@@ -272,12 +250,6 @@ HttpResponse DeviceLost() {
   body["status"] = "device_lost";
   body["error"] = std::move(error);
   return {.status = 503, .reason = "Service Unavailable", .body = body.dump()};
-}
-
-HttpResponse NotImplemented(const HttpRequest&, TextGenerationBackend&) {
-  return Err(501, "Not Implemented",
-             "endpoint not implemented on this text model", "server_error",
-             "not_implemented");
 }
 
 HttpResponse InvalidCompatibilityRequest(std::string_view message) {
@@ -777,32 +749,10 @@ HttpResponse OpenAiCompletions(const HttpRequest& req,
              "invalid_prompt");
 }
 
-// Responses and Messages bodies decode in Rust (src/protocol/chat_request) from
-// the server's reasoning defaults, with this file's compatibility validator
-// at the point each API checks it.
 std::optional<HttpResponse> DecodeCompatibilityChat(
     ChatApi api, const HttpRequest& req, TextGenerationBackend& b,
     DecodedChatRequest* decoded) {
-  auto environment = ChatEnvironment(b);
-  environment.image_budget_bytes = req.image_budget_bytes;
-  environment.compatibility =
-      [&b](ChatApi api, const json::Value& body, std::optional<bool> thinking,
-           std::size_t* max_tokens, sampling::SamplingConfig* sampling) {
-        if (api == ChatApi::kResponses)
-          return ReadCompatibilityOptions(
-              body, b, "max_output_tokens", max_tokens, sampling, thinking,
-              {.stream = true, .response_controls = true});
-        return ReadCompatibilityOptions(body, b, "max_tokens", max_tokens,
-                                        sampling, thinking,
-                                        {.stop_field = "stop_sequences",
-                                         .stream = true,
-                                         .thinking = true,
-                                         .output_config = true,
-                                         .tools = true});
-      };
-  if (auto error = DecodeChatRequest(api, req.body, environment, decoded))
-    return error;
-  return std::nullopt;
+  return DecodeServerChat(api, req.body, req.image_budget_bytes, b, decoded);
 }
 
 HttpResponse OpenAiResponses(const HttpRequest& req,
@@ -815,22 +765,6 @@ HttpResponse OpenAiResponses(const HttpRequest& req,
   return CreateOpenAiResponse(
       req, b, decoded.chat, decoded.max_tokens.value_or(0), decoded.sampling,
       decoded.stream, decoded.model ? *decoded.model : b.model_id());
-} catch (const std::length_error& error) {
-  return Err(400, "Bad Request", error.what(), "invalid_request_error",
-             "context_length_exceeded");
-} catch (const std::invalid_argument& error) {
-  return Err(400, "Bad Request", error.what(), "invalid_request_error",
-             "invalid_prompt");
-}
-
-HttpResponse OpenAiResponsesInputTokens(const HttpRequest& req,
-                                        TextGenerationBackend& b) try {
-  DecodedChatRequest decoded;
-  if (auto error =
-          DecodeCompatibilityChat(ChatApi::kResponses, req, b, &decoded))
-    return std::move(*error);
-  decoded.chat.client_id = req.client_id;
-  return CountOpenAiInputTokens(decoded.chat, b);
 } catch (const std::length_error& error) {
   return Err(400, "Bad Request", error.what(), "invalid_request_error",
              "context_length_exceeded");
@@ -857,161 +791,6 @@ HttpResponse AnthropicMessages(const HttpRequest& req,
                        " maximum";
   return Err(400, "Bad Request", message.c_str(), "invalid_request_error",
              "context_length_exceeded");
-} catch (const std::length_error& error) {
-  return Err(400, "Bad Request", error.what(), "invalid_request_error",
-             "context_length_exceeded");
-} catch (const std::invalid_argument& error) {
-  return Err(400, "Bad Request", error.what(), "invalid_request_error",
-             "invalid_prompt");
-}
-
-// The prompt size a Messages request would have, without generating.
-HttpResponse AnthropicCountTokens(const HttpRequest& req,
-                                  TextGenerationBackend& b) try {
-  DecodedChatRequest decoded;
-  if (auto error =
-          DecodeCompatibilityChat(ChatApi::kMessages, req, b, &decoded))
-    return std::move(*error);
-  if (decoded.stream)
-    return InvalidCompatibilityRequest("'stream' must be false");
-  const auto tokens = b.count_chat_tokens(decoded.chat);
-  if (!tokens)
-    return NotImplemented(req, b);
-  json::Value resp = json::Value::object();
-  resp["input_tokens"] = *tokens;
-  return Ok(resp);
-} catch (const std::length_error& error) {
-  return Err(400, "Bad Request", error.what(), "invalid_request_error",
-             "context_length_exceeded");
-} catch (const std::invalid_argument& error) {
-  return Err(400, "Bad Request", error.what(), "invalid_request_error",
-             "invalid_prompt");
-}
-
-// llama-server's /tokenize at its defaults: raw text, control-token spellings
-// parsed and nothing prepended, as /completion tokenizes a prompt. The options
-// that would change that are refused rather than ignored.
-HttpResponse LlamaTokenize(const HttpRequest& req, TextGenerationBackend& b) {
-  json::Value body;
-  try {
-    body = json::parse(req.body);
-  } catch (const std::exception& e) {
-    return Err(400, "Bad Request", e.what(), "invalid_request_error",
-               "parse_error");
-  }
-  const auto* content = body.find("content");
-  if (content == nullptr || !content->is_string()) {
-    return InvalidCompatibilityRequest("'content' must be a string");
-  }
-  for (const auto& [field, supported] :
-       {std::pair{"add_special", false}, std::pair{"parse_special", true},
-        std::pair{"with_pieces", false}}) {
-    const auto* value = body.find(field);
-    if (value == nullptr || value->is_null())
-      continue;
-    if (!value->is_bool())
-      return InvalidCompatibilityRequest("'" + std::string(field) +
-                                         "' must be a boolean");
-    if (value->as_bool() != supported)
-      return InvalidCompatibilityRequest("'" + std::string(field) +
-                                         "' is supported only as " +
-                                         (supported ? "true" : "false"));
-  }
-  const auto tokens = b.tokenize(content->str());
-  if (!tokens)
-    return NotImplemented(req, b);
-  json::Value ids = json::Value::array();
-  for (const auto token : *tokens)
-    ids.push_back(static_cast<std::size_t>(token));
-  json::Value resp = json::Value::object();
-  resp["tokens"] = std::move(ids);
-  return Ok(resp);
-}
-
-HttpResponse LlamaCompletion(const HttpRequest& req,
-                             TextGenerationBackend& b) try {
-  json::Value body;
-  try {
-    body = json::parse(req.body);
-  } catch (const std::exception& e) {
-    return Err(400, "Bad Request", e.what(), "invalid_request_error",
-               "parse_error");
-  }
-
-  std::size_t max_tokens = 0;
-  sampling::SamplingConfig sampling_config;
-  if (auto error = ReadCompatibilityOptions(
-          body, b, "n_predict", &max_tokens, &sampling_config,
-          b.reasoning_defaults().enabled, {.stop_field = "stop"})) {
-    return std::move(*error);
-  }
-
-  const auto* input = body.find("prompt");
-  if (input == nullptr || !input->is_string() || input->str().empty()) {
-    return InvalidCompatibilityRequest("'prompt' must be a nonempty string");
-  }
-  const std::string prompt = input->str();
-  std::vector<std::string> stop_sequences;
-  if (const auto error = ParseStopSequences(
-          body.find("stop"), StopSequenceFormat::kOpenAi, &stop_sequences))
-    return InvalidCompatibilityRequest(*error);
-  bool cache_prompt = true;
-  if (const auto* value = body.find("cache_prompt");
-      value != nullptr && !value->is_null()) {
-    if (!value->is_bool())
-      return InvalidCompatibilityRequest("'cache_prompt' must be a boolean");
-    cache_prompt = value->as_bool();
-  }
-  bool cache_persist = true;
-  if (const auto* value = body.find("cache_persist");
-      value != nullptr && !value->is_null()) {
-    if (!value->is_bool())
-      return InvalidCompatibilityRequest("'cache_persist' must be a boolean");
-    cache_persist = value->as_bool();
-  }
-  bool cache_capture = true;
-  if (const auto* value = body.find("cache_capture");
-      value != nullptr && !value->is_null()) {
-    if (!value->is_bool())
-      return InvalidCompatibilityRequest("'cache_capture' must be a boolean");
-    cache_capture = value->as_bool();
-  }
-
-  std::vector<ext::TextLoraScale> lora;
-  if (auto* value = body.find("lora"); value && !value->is_null())
-    if (auto error = DecodeLora(value->dump(json::Value::Numbers::kAsParsed),
-                                b.request_capabilities().lora_count, &lora))
-      return std::move(*error);
-  const auto res =
-      lora.empty()
-          ? b.complete(prompt, max_tokens, sampling_config, req.is_cancelled,
-                       {}, req.client_id, stop_sequences, cache_prompt,
-                       cache_persist, cache_capture)
-          : b.start_complete(prompt, max_tokens, sampling_config,
-                             req.is_cancelled, false, false, req.client_id,
-                             stop_sequences, false, cache_prompt, cache_persist,
-                             cache_capture, lora)
-                ->Wait();
-
-  json::Value resp = json::Value::object();
-  resp["content"] = core::Utf8Decoder{}.Push(res.text, true);
-  resp["stop"] = true;
-  const bool limited =
-      res.finish_reason == TextGenerationBackend::FinishReason::kLength;
-  const bool matched =
-      res.finish_reason == TextGenerationBackend::FinishReason::kStopSequence;
-  resp["stopped_eos"] = !limited && !res.cancelled && !matched;
-  resp["stopped_length"] = limited;
-  resp["stopped_word"] = matched;
-  resp["stopped_limit"] = limited;
-  resp["stopping_word"] = res.stop_sequence;
-  resp["tokens_predicted"] = res.completion_tokens;
-  resp["tokens_evaluated"] = res.prompt_tokens;
-  resp["tokens_cached"] = res.cached_prompt_tokens;
-  resp["timings"] = GenerationTimings(res);
-  resp["usage"] = UsageJson(res);
-  resp["cache_persist"] = cache_persist;
-  return WithTiming(Ok(resp), res);
 } catch (const std::length_error& error) {
   return Err(400, "Bad Request", error.what(), "invalid_request_error",
              "context_length_exceeded");
@@ -1132,6 +911,59 @@ std::function<std::string()> MetricsEndpoint(
 
 }  // namespace
 
+json::Value UsageJson(const TextGenerationBackend::Result& result) {
+  json::Value usage = json::Value::object();
+  usage["prompt_tokens"] = result.prompt_tokens;
+  usage["completion_tokens"] = result.completion_tokens;
+  usage["total_tokens"] = result.prompt_tokens + result.completion_tokens;
+  json::Value prompt_details = json::Value::object();
+  prompt_details["cached_tokens"] = result.cached_prompt_tokens;
+  usage["prompt_tokens_details"] = std::move(prompt_details);
+
+  const double prompt_per_second = PrefillTokensPerSecond(result);
+  const double predicted_per_second =
+      (result.decode_ms > 0.0 && result.completion_tokens > 0)
+          ? (static_cast<double>(result.completion_tokens) /
+             (result.decode_ms / 1000.0))
+          : 0.0;
+
+  usage["cached_tokens"] = result.cached_prompt_tokens;
+  usage["prompt_tokens_per_second"] = prompt_per_second;
+  usage["completion_tokens_per_second"] = predicted_per_second;
+  usage["draft_tokens"] = result.draft_tokens;
+  usage["draft_tokens_accepted"] = result.draft_accepted_tokens;
+  return usage;
+}
+
+// Responses and Messages bodies decode in Rust (src/protocol/chat_request) from
+// the server's reasoning defaults, with this file's compatibility validator
+// at the point each API checks it.
+std::optional<HttpResponse> DecodeServerChat(ChatApi api, std::string_view body,
+                                             std::size_t image_budget_bytes,
+                                             TextGenerationBackend& b,
+                                             DecodedChatRequest* decoded) {
+  auto environment = ChatEnvironment(b);
+  environment.image_budget_bytes = image_budget_bytes;
+  environment.compatibility =
+      [&b](ChatApi api, const json::Value& body, std::optional<bool> thinking,
+           std::size_t* max_tokens, sampling::SamplingConfig* sampling) {
+        if (api == ChatApi::kResponses)
+          return ReadCompatibilityOptions(
+              body, b, "max_output_tokens", max_tokens, sampling, thinking,
+              {.stream = true, .response_controls = true});
+        return ReadCompatibilityOptions(body, b, "max_tokens", max_tokens,
+                                        sampling, thinking,
+                                        {.stop_field = "stop_sequences",
+                                         .stream = true,
+                                         .thinking = true,
+                                         .output_config = true,
+                                         .tools = true});
+      };
+  if (auto error = DecodeChatRequest(api, body, environment, decoded))
+    return error;
+  return std::nullopt;
+}
+
 bool HasToken(std::string_view value, std::string_view token) {
   const int found = gufo_http_has_token(
       reinterpret_cast<const std::uint8_t*>(value.data()), value.size(),
@@ -1227,6 +1059,10 @@ HttpServer::HttpServer(
   if (options_.max_request_body_bytes == 0 || options_.max_connections == 0) {
     throw std::invalid_argument("HTTP server limits must be positive");
   }
+  if (backend_ != nullptr)
+    text_host_ = std::make_unique<TextHostContext>(
+        backend_.get(),
+        RequestImageBudgetBytes(options_.max_request_body_bytes));
   register_routes();
 }
 
@@ -1248,67 +1084,13 @@ void HttpServer::register_routes() {
   // ---- OpenAI ----
   add("POST", "/v1/completions", OpenAiCompletions);
   add("POST", "/v1/chat/completions", HandleOpenAiChat);
-  add("POST", "/v1/chat/completions/input_tokens", HandleOpenAiChatInputTokens);
   add("POST", "/v1/responses", OpenAiResponses);
-  add("POST", "/v1/responses/input_tokens", OpenAiResponsesInputTokens);
-  add("POST", "/v1/embeddings", NotImplemented);
 
   // ---- Anthropic ----
   add("POST", "/v1/messages", AnthropicMessages);
-  add("POST", "/v1/messages/count_tokens", AnthropicCountTokens);
-
-  add("GET", "/lora-adapters",
-      [](const HttpRequest&, TextGenerationBackend& backend) {
-        auto list = json::Value::array();
-        for (const auto& entry : backend.lora_adapters()) {
-          auto item = json::Value::object();
-          item["id"] = entry.id;
-          item["path"] = entry.path;
-          item["scale"] = static_cast<double>(entry.scale);
-          item["task_name"] = entry.task_name;
-          item["prompt_prefix"] = entry.prompt_prefix;
-          if (entry.kind != ext::TextAdapterKind::kLora)
-            item["steering"] =
-                entry.kind == ext::TextAdapterKind::kSteeringAblation
-                    ? "ablation"
-                    : "addition";
-          list.push_back(std::move(item));
-        }
-        return Ok(list);
-      });
-  add("POST", "/lora-adapters",
-      [](const HttpRequest& req, TextGenerationBackend& backend) {
-        std::vector<ext::TextLoraScale> lora;
-        if (auto error = DecodeLora(
-                req.body, backend.request_capabilities().lora_count, &lora))
-          return std::move(*error);
-        try {
-          backend.replace_lora(lora);
-        } catch (const std::invalid_argument& ex) {
-          return InvalidCompatibilityRequest(ex.what());
-        }
-        auto result = json::Value::object();
-        result["success"] = true;
-        return Ok(result);
-      });
-  // ---- llama-server ----
-  add("POST", "/v1/rerank", NotImplemented);
-  add("POST", "/v1/reranking", NotImplemented);
-  add("POST", "/rerank", NotImplemented);
-  add("POST", "/reranking", NotImplemented);
-  add("POST", "/v2/rerank", NotImplemented);
-  add("POST", "/infill", NotImplemented);
-  add("POST", "/completion", LlamaCompletion);
-  add("POST", "/apply-template", HandleApplyTemplate);
-  add("POST", "/tokenize", LlamaTokenize);
   // ---- gufo, experimental (--cache-events) ----
   if (auto log = cache::CheckpointEventLog::Active())
     AddCacheEventRoutes(*this, std::move(log), options_.max_connections);
-
-  // ---- sdapi ----
-  add("POST", "/sdapi/v1/txt2img", NotImplemented);
-  add("POST", "/sdapi/v1/img2img", NotImplemented);
-  add("GET", "/sdapi/v1/loras", NotImplemented);
 }
 
 bool HttpServer::start(std::string* error) {
@@ -1457,22 +1239,16 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
     }
     return HandleVideoApiRequest(req, *video_jobs_);
   }
-  if (IsAudioTtsApiPath(req.path)) {
-    if (tts_ == nullptr || !tts_->ready()) {
-      return Err(503, "Service Unavailable",
-                 "Qwen3-TTS audio service is not configured", "server_error",
-                 "tts_service_unavailable");
-    }
-    return HandleAudioTtsApiRequest(req, *tts_);
-  }
-  if (IsAudioAsrApiPath(req.path)) {
-    if (asr_ == nullptr || !asr_->ready()) {
-      return Err(503, "Service Unavailable",
-                 "Qwen3-ASR service is not configured", "server_error",
-                 "asr_service_unavailable");
-    }
-    return HandleAudioAsrApiRequest(req, *asr_);
-  }
+  // The Rust router answers these when a speech service is ready.
+  if (req.path == "/v1/audio/speech" || req.path == "/v1/audio/voices")
+    return Err(503, "Service Unavailable",
+               "Qwen3-TTS audio service is not configured", "server_error",
+               "tts_service_unavailable");
+  // And this one with a transcription service.
+  if (req.path == "/v1/audio/transcriptions")
+    return Err(503, "Service Unavailable",
+               "Qwen3-ASR service is not configured", "server_error",
+               "asr_service_unavailable");
   for (const auto& entry : routes_) {
     if (entry.first.first == req.method && entry.first.second == req.path) {
       if (req.method == "POST" && device_lost())
@@ -1567,14 +1343,39 @@ GufoApiHost HttpServer::ApiHost(GufoHttpHandlerFn handle) const {
     host.rerank = RerankHost(*rerank_);
   if (decisions_ != nullptr)
     host.decisions = DecisionHost(*decisions_);
+  if (text_host_)
+    host.text = TextHost(*text_host_);
   if (images_)
     host.images = ImageHost(*images_);
   if (media_ != nullptr)
     host.media = MediaHost(*media_);
+  if (asr_ != nullptr && asr_->ready())
+    host.transcription = {.service = asr_->rust_service(),
+                          .runner = TranscriptionRunner(*asr_)};
+  if (tts_ != nullptr && tts_->ready())
+    host.speech = {.service = tts_->rust_service(),
+                   .runner = SpeechRunner(*tts_)};
   host.log_enabled = [](void*, std::uint32_t level) noexcept -> int {
     return Logger::Enabled(static_cast<LogLevel>(level)) ? 1 : 0;
   };
-  // A line that cannot be written is dropped; the request goes on.
+  host.trace_enabled = [](void*) noexcept { return Trace::Enabled() ? 1 : 0; };
+  // A record or a line that cannot be written is dropped; the request goes on.
+  host.trace_request = [](void*, GufoHttpSliceView id, GufoHttpSliceView method,
+                          GufoHttpSliceView path,
+                          GufoHttpSliceView body) noexcept {
+    try {
+      TraceRequest(Text(id), Text(method), Text(path), Text(body));
+    } catch (...) {
+    }
+  };
+  host.trace_response = [](void*, GufoHttpSliceView id, int status,
+                           GufoHttpSliceView outcome,
+                           GufoHttpSliceView body) noexcept {
+    try {
+      TraceResponse(Text(id), status, Text(outcome), false, Text(body));
+    } catch (...) {
+    }
+  };
   host.log = [](void*, std::uint32_t level, GufoHttpSliceView component,
                 GufoHttpSliceView message) noexcept {
     try {
@@ -1727,7 +1528,7 @@ void HttpServer::dispatch_request(const GufoHttpRequestView& view,
 
     traced = Trace::Enabled() && IsTracedRoute(req);
     if (traced) {
-      TraceRequest(req);
+      TraceRequest(req.request_id, req.method, req.path, req.body);
     }
     HttpResponse resp = handle_request(req);
 

@@ -1,0 +1,36 @@
+#ifndef GUFO_SERVING_API_TEXT_RUNNER_HOST_HPP_
+#define GUFO_SERVING_API_TEXT_RUNNER_HOST_HPP_
+
+#include <gufo/api.h>
+
+#include <cstddef>
+#include <optional>
+#include <string_view>
+
+#include "src/formats/json/cpp/json.hpp"
+#include "src/serving/api/api_routes.hpp"
+#include "src/serving/text/chat_request.hpp"
+#include "src/serving/text/text_generation_backend.hpp"
+
+namespace gufo::server {
+
+/// The text model for the Rust routes. The backend must outlive it.
+/// `image_budget_bytes`: what all images of one chat body may read.
+struct TextHostContext {
+  TextGenerationBackend* backend{nullptr};
+  std::size_t image_budget_bytes{0};
+};
+GufoApiTextRunner TextHost(const TextHostContext& context);
+
+/// Decodes a chat body with the backend's names, defaults and image reader.
+std::optional<HttpResponse> DecodeServerChat(ChatApi api, std::string_view body,
+                                             std::size_t image_budget_bytes,
+                                             TextGenerationBackend& backend,
+                                             DecodedChatRequest* decoded);
+
+/// Token counts and speeds of a completion, as `usage` reports them.
+json::Value UsageJson(const TextGenerationBackend::Result& result);
+
+}  // namespace gufo::server
+
+#endif  // GUFO_SERVING_API_TEXT_RUNNER_HOST_HPP_

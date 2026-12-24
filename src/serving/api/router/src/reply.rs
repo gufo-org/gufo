@@ -3,20 +3,68 @@
 use crate::host::Raised;
 use crate::json;
 use std::borrow::Cow;
+use std::fmt::{Debug, Formatter};
 use std::fs::File;
 
+/// Sends a piece of a streamed body; false once the client has left.
+pub type Write<'w> = dyn FnMut(&[u8]) -> bool + Send + 'w;
+
+/// Makes a body and sends it piece by piece.
+pub type Run<'a> = dyn FnOnce(&mut Write<'_>) -> Result<Ended, Raised> + 'a;
+
+/// A body made while it is sent.
+pub struct Stream<'a> {
+    /// Server-sent events, kept alive with pings.
+    pub events: bool,
+    pub run: Box<Run<'a>>,
+}
+
+impl Debug for Stream<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Stream").field("events", &self.events).finish_non_exhaustive()
+    }
+}
+
+/// How a streamed body ended.
+#[derive(Debug, Default)]
+pub struct Ended {
+    /// What the log line adds.
+    pub details: Vec<u8>,
+    /// Why the body is not what was asked for.
+    pub error_code: Option<Cow<'static, str>>,
+    /// The body itself told the client of the error, so it is not cut.
+    pub error_sent: bool,
+}
+
+/// An answer that borrows nothing.
+pub type Answer = Answered<'static>;
+
 #[derive(Debug)]
-pub struct Answer {
+pub struct Answered<'a> {
     pub status: u16,
     pub headers: Vec<(&'static str, Vec<u8>)>,
     pub body: Vec<u8>,
     /// Sent instead of `body`, from its start. The open file stays readable
     /// when it is deleted meanwhile, and never sits in memory as a whole.
     pub file: Option<File>,
+    /// Sent instead of `body`, under a status that is already decided.
+    pub stream: Option<Stream<'a>>,
     /// What the log line of a success adds.
     pub details: Vec<u8>,
     /// The `code` of an error body, for the log.
     pub error_code: Option<Cow<'static, str>>,
+    /// The model gave the request up, which the log tells from a refusal.
+    pub failed: bool,
+}
+
+#[cfg(test)]
+impl Answered<'_> {
+    /// The answer of a route that does not stream.
+    pub fn whole(self) -> Answer {
+        assert!(self.stream.is_none());
+        let Self { status, headers, body, file, details, error_code, failed, .. } = self;
+        Answered { status, headers, body, file, stream: None, details, error_code, failed }
+    }
 }
 
 impl Answer {
@@ -26,8 +74,10 @@ impl Answer {
             headers: Vec::new(),
             body,
             file: None,
+            stream: None,
             details: Vec::new(),
             error_code: None,
+            failed: false,
         }
     }
 
@@ -47,8 +97,9 @@ impl Answer {
         status: u16,
         message: &[u8],
         kind: &str,
-        code: &'static str,
+        code: impl Into<Cow<'static, str>>,
     ) -> Result<Self, Raised> {
+        let code = code.into();
         let body = json::object(|o| {
             o.key("error").object(|e| {
                 e.key("message").string(message);
@@ -56,7 +107,7 @@ impl Answer {
                 e.key("code").string(code.as_bytes());
             });
         })?;
-        Ok(Self { status, error_code: Some(code.into()), ..Self::ok(body) })
+        Ok(Self { status, error_code: Some(code), ..Self::ok(body) })
     }
 
     /// An error of the embedding and rerank routes with a fixed text.

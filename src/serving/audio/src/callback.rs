@@ -1,7 +1,7 @@
 //! Calls into the model runner from a socket session, whose text, audio and
 //! failures come back through a sink.
 
-use gufo_ffi::guard_or;
+use gufo_ffi::{guard_or, try_lossy};
 use gufo_serve_host::GufoServeBytes;
 use std::ffi::c_void;
 use std::thread::Builder;
@@ -16,9 +16,10 @@ pub(crate) fn model_thread() -> Builder {
 /// the C enum.
 pub type GufoAudioCall = u32;
 
-const CALL_OK: u32 = 0;
-const CALL_FAILED: u32 = 1;
-const CALL_THREW: u32 = 2;
+pub(crate) const CALL_OK: u32 = 0;
+pub(crate) const CALL_FAILED: u32 = 1;
+pub(crate) const CALL_THREW: u32 = 2;
+pub(crate) const CALL_RAISED: u32 = 3;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -29,11 +30,11 @@ pub struct GufoAudioSink {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Failure {
+pub enum Failure {
     Failed(String),
     /// The runner threw an exception with this message.
     Threw(String),
-    /// The caller keeps the reason and ends the session.
+    /// It raised something without a message.
     Raised,
 }
 
@@ -42,7 +43,8 @@ type OnPiece<'a> = &'a mut dyn FnMut(&[u8]) -> bool;
 /// What a running callback's sink writes to.
 struct Pending<'a> {
     on_piece: OnPiece<'a>,
-    result: String,
+    /// `None` when it found no memory.
+    result: Option<String>,
 }
 
 #[allow(unsafe_code)]
@@ -59,8 +61,8 @@ unsafe extern "C" fn on_piece(call: *mut c_void, piece: GufoServeBytes) -> bool 
 unsafe extern "C" fn on_result(call: *mut c_void, text: GufoServeBytes) {
     guard_or((), || {
         // SAFETY: as in `on_piece`.
-        let (pending, text) = unsafe { (call.cast::<Pending>().as_mut()?, text.str_lossy()?) };
-        pending.result = text.into_owned();
+        let (pending, text) = unsafe { (call.cast::<Pending>().as_mut()?, text.get()?) };
+        pending.result = try_lossy(text).ok();
         Some(())
     });
 }
@@ -71,12 +73,16 @@ pub(crate) fn run(
     pieces: OnPiece,
     call: impl FnOnce(*const GufoAudioSink) -> GufoAudioCall,
 ) -> Result<String, Failure> {
-    let mut pending = Pending { on_piece: pieces, result: String::new() };
+    let mut pending = Pending { on_piece: pieces, result: Some(String::new()) };
     let sink = GufoAudioSink { call: (&raw mut pending).cast(), on_piece, on_result };
-    match call(&raw const sink) {
-        CALL_OK => Ok(pending.result),
-        CALL_FAILED => Err(Failure::Failed(pending.result)),
-        CALL_THREW => Err(Failure::Threw(pending.result)),
+    let ended = call(&raw const sink);
+    let Some(result) = pending.result else {
+        return Err(Failure::Threw("std::bad_alloc".into()));
+    };
+    match ended {
+        CALL_OK => Ok(result),
+        CALL_FAILED => Err(Failure::Failed(result)),
+        CALL_THREW => Err(Failure::Threw(result)),
         _ => Err(Failure::Raised),
     }
 }

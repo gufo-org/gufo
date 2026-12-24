@@ -26,7 +26,11 @@ mod rerank;
 mod rerank_request;
 mod sdapi;
 mod service;
+mod speech;
 mod stod;
+mod text;
+mod text_model;
+mod transcription;
 mod wire;
 
 pub use ffi::*;
@@ -34,4 +38,10 @@ pub use ffi::*;
 #[cfg(test)]
 mod media_tests;
 #[cfg(test)]
+mod speech_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod text_tests;
+#[cfg(test)]
+mod transcription_tests;

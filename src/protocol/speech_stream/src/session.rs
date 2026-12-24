@@ -1,8 +1,6 @@
 //! The `/v1/audio/speech/stream` protocol: configure once, stream text, and
 //! receive each speech segment's audio as soon as it is synthesized.
 
-use std::cell::Cell;
-
 use gufo_json::{Limits, Numbers, Object, Value, ValueError, dump, parse_value};
 
 use crate::config::{self, Config, Service, member_str, set_member};
@@ -20,22 +18,49 @@ pub enum Call {
     Raised,
 }
 
+/// The audio of one request on its way to the client.
+pub struct Audio {
+    pub chunked: bool,
+    streaming: bool,
+    /// Chunks for a client that wants them as one message.
+    buffered: Vec<u8>,
+    sent: bool,
+}
+
+impl Audio {
+    /// Takes the next piece; false stops the speech.
+    pub fn take(
+        &mut self,
+        piece: &[u8],
+        send: impl FnOnce(&[u8]) -> bool,
+        cancelled: impl FnOnce() -> bool,
+    ) -> bool {
+        if !self.chunked {
+            self.sent = send(piece);
+            self.sent
+        } else if self.streaming {
+            send(piece)
+        } else if cancelled() {
+            false
+        } else {
+            self.buffered.extend_from_slice(piece);
+            true
+        }
+    }
+}
+
 /// The socket and the speech service. Methods take `&self` because audio
-/// reaches `synthesize`'s sink while that call runs.
+/// is sent while `synthesize` runs.
 pub trait Host {
     fn send_text(&self, text: &str) -> bool;
     fn send_binary(&self, data: &[u8]) -> bool;
     fn cancelled(&self) -> bool;
     fn log_info(&self, line: &str);
     fn validate(&self, body: &str) -> Call;
-    /// The host sets `chunked` before the first `on_audio` call: chunks of a
-    /// streamed response follow, or else the whole body once.
-    fn synthesize(
-        &self,
-        body: &str,
-        chunked: &Cell<bool>,
-        on_audio: &mut dyn FnMut(&[u8]) -> bool,
-    ) -> Call;
+    /// Speaks one request into `audio`, whose `chunked` the host sets before
+    /// the first piece: chunks of a streamed response follow, or else the
+    /// whole body once.
+    fn synthesize(&self, body: &str, audio: &mut Audio) -> Call;
     fn dual_track_start(&self, body: &str) -> Call;
     fn dual_track_push(&self, text: &str) -> Call;
     fn dual_track_finish(&self) -> Call;
@@ -199,30 +224,15 @@ impl Session {
         if !host.send_text(&start) {
             return Err(Stop::Close(FAILED));
         }
-        let (chunked, streaming) = (Cell::new(false), config.streaming);
-        let (mut buffered, mut sent) = (Vec::new(), true);
-        checked(
-            host,
-            host.synthesize(&body, &chunked, &mut |audio| {
-                if !chunked.get() {
-                    sent = host.send_binary(audio);
-                    sent
-                } else if streaming {
-                    host.send_binary(audio)
-                } else if host.cancelled() {
-                    false
-                } else {
-                    buffered.extend_from_slice(audio);
-                    true
-                }
-            }),
-        )?;
+        let mut audio =
+            Audio { chunked: false, streaming: config.streaming, buffered: Vec::new(), sent: true };
+        checked(host, host.synthesize(&body, &mut audio))?;
         self.sentence += 1;
         let done = format!(
             r#"{{"type":"audio.done","utterance_index":{utterance},"sentence_index":{sentence}}}"#
         );
-        if !sent
-            || (chunked.get() && !streaming && !host.send_binary(&buffered))
+        if !audio.sent
+            || (audio.chunked && !audio.streaming && !host.send_binary(&audio.buffered))
             || !host.send_text(&done)
         {
             return Err(Stop::Close(FAILED));
@@ -304,7 +314,8 @@ fn send_error(host: &dyn Host, message: &str) -> bool {
     host.send_text(&error_event(message))
 }
 
-fn json_string(text: &str) -> String {
+/// `text` as a JSON string.
+pub fn json_string(text: &str) -> String {
     dump_json(&Value::String(text.into()))
 }
 

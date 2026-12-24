@@ -31,14 +31,16 @@
 #include "src/platform/os/env.hpp"
 #include "src/platform/os/os_info.hpp"
 #include "src/runtime/diagnostics/gpu_queues.hpp"
-#include "src/serving/api/audio_asr_api.hpp"
-#include "src/serving/api/audio_tts_api.hpp"
 #include "src/serving/audio/cpp/asr_service.hpp"
 #include "src/serving/audio/cpp/audio_buffer.hpp"
+#include "src/serving/audio/cpp/speech_runner.hpp"
 #include "src/serving/audio/cpp/speech_serve_launch.hpp"
 #include "src/serving/audio/cpp/tts_service.hpp"
+#include "src/serving/launch/serve_host/cpp/serve_bytes.hpp"
 #include "src/serving/launch/serve_launch_context.hpp"
 #include "tests/serving/api/http_server_test_helpers.hpp"
+#include "tests/serving/api/route_answer.hpp"
+#include "tests/serving/audio/synthesize.hpp"
 #include "tests/support/serve_scenario.hpp"
 
 namespace {
@@ -459,7 +461,8 @@ void Describe(const server::TtsService& service) {
   const auto& cond = service.conditioning();
   transcript << "  ready=" << service.ready() << " error='"
              << service.initialization_error() << "' id='" << service.model_id()
-             << "' backend=" << service.backend_name()
+             << "' backend="
+             << server::ServeText(server::SpeechRunner(service).backend)
              << " rate=" << service.sample_rate()
              << " variant=" << static_cast<int>(service.variant())
              << " text_streaming=" << service.supports_text_streaming()
@@ -503,9 +506,9 @@ void Says(std::string_view name, server::TtsService& service,
   std::string error = "stale";
   Polls cancel{polls};
   try {
-    const bool ok = service.Synthesize(request, cancel.check(),
-                                       with_result ? &result : nullptr,
-                                       with_error ? &error : nullptr);
+    const bool ok = gufo::test::Synthesize(service, request, cancel.check(),
+                                           with_result ? &result : nullptr,
+                                           with_error ? &error : nullptr);
     transcript << (ok ? "ok" : "failed");
   } catch (const std::exception& thrown) {
     transcript << "threw " << thrown.what();
@@ -643,8 +646,8 @@ void TtsGate() {
       result.samples = {9, 9};
       std::string error;
       try {
-        const bool ok =
-            service.Synthesize({.text = name}, cancelled, &result, &error);
+        const bool ok = gufo::test::Synthesize(service, {.text = name},
+                                               cancelled, &result, &error);
         return (ok ? "ok '" : "failed '") + error +
                "' samples=" + std::to_string(result.samples.size());
       } catch (const std::exception& thrown) {
@@ -768,7 +771,7 @@ void AsrRoutes() {
     fields.emplace_back("file", Wav(1600));
     try {
       Answer(name,
-             server::HandleAudioAsrApiRequest(
+             gufo::test::HandleAudioAsrApiRequest(
                  Upload(fields, std::move(cancelled)), service),
              writes);
     } catch (const std::exception& thrown) {
@@ -835,7 +838,8 @@ void TtsRoutes() {
     request.is_cancelled = std::move(cancelled);
     asked = "nothing";
     try {
-      Answer(name, server::HandleAudioTtsApiRequest(request, service), writes);
+      Answer(name, gufo::test::HandleAudioTtsApiRequest(request, service),
+             writes);
     } catch (const std::exception& thrown) {
       transcript << name << ": threw " << thrown.what() << '\n';
     }
@@ -844,7 +848,7 @@ void TtsRoutes() {
   server::HttpRequest voices;
   voices.method = "GET";
   voices.path = "/v1/audio/voices";
-  Answer("voices", server::HandleAudioTtsApiRequest(voices, service));
+  Answer("voices", gufo::test::HandleAudioTtsApiRequest(voices, service));
   post("no model", R"({"input":"Hey","voice":"narrator"})");
   post("a preset", R"({"model":"first","input":"Hi","voice":"narrator"})");
   post(
@@ -1484,6 +1488,32 @@ void AsrLaunches(const fs::path& base) {
   with("the lowest rate", [](auto& p) { p.input_rate = 8000; });
   with("the highest rate", [](auto& p) { p.input_rate = 192000; });
   with("too high a rate", [](auto& p) { p.input_rate = 192001; });
+  // The routes tell the client what the provider says of itself.
+  provider.id = "own-id";
+  provider.input_rate = 8000;
+  provider.default_tokens = 77;
+  provider.maximum_tokens = 99;
+  provider.seconds = 1;
+  Serve("a provider's own values", config, base, {},
+        [](server::ServeServices& services) {
+          const auto post = [&](std::string_view name, Fields fields,
+                                std::size_t samples = 1600) {
+            fields.emplace_back("file", Wav(samples));
+            Answer(name,
+                   gufo::test::HandleAudioAsrApiRequest(Upload(fields, {}),
+                                                        *services.asr),
+                   1000);
+          };
+          post("json", {});
+          post("verbose", {{"response_format", "verbose_json"}});
+          post("stream", {{"stream", "true"}});
+          post("as many tokens", {{"max_tokens", "99"}});
+          post("too many tokens", {{"max_tokens", "100"}});
+          post("its model", {{"model", "own-id"}});
+          post("another model", {{"model", "other"}});
+          post("too long", {}, 16000 * 2);
+        });
+  provider = {};
   provider.sessions = true;
   Serve("sessions", config, base, {}, [](server::ServeServices& services) {
     auto& service = *services.asr;

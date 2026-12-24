@@ -6,11 +6,14 @@ use crate::ffi::{
     GUFO_API_IMAGE_OK, GUFO_API_RUN_INVALID, GUFO_API_RUN_OK, GufoApiCancel, GufoApiDecisionRunner,
     GufoApiFloats, GufoApiHost, GufoApiImage, GufoApiImageMetrics, GufoApiImageOptions,
     GufoApiImageRunner, GufoApiInputs, GufoApiJobs, GufoApiMediaRunner, GufoApiModelFn,
-    GufoApiModelRunner, GufoApiPixels, GufoApiReport, GufoApiRequestLog,
+    GufoApiModelRunner, GufoApiPixels, GufoApiReport, GufoApiRequestLog, GufoApiSpeechRunner,
+    GufoApiTextRunner, GufoApiTranscriptionRunner,
 };
 use crate::host::{Host, Raised, view};
-use crate::reply::Answer;
+use crate::reply::{Answer, Answered};
 use bytes::Bytes;
+use gufo_audio::clip::GufoTranscriptionRunner;
+use gufo_audio::speech::GufoSpeechRunner;
 use gufo_embed::{Capability, GufoEmbedService, Prompts, Service};
 use gufo_embedding_request::GufoEmbeddingOptions;
 use gufo_ffi::testing::{OneRefusal, pause_refusal, refuse_nth};
@@ -132,6 +135,9 @@ extern "C" fn log_enabled(_: *mut c_void, _: u32) -> c_int {
 extern "C" fn log(_: *mut c_void, _: u32, _: GufoHttpSliceView, _: GufoHttpSliceView) {}
 extern "C" fn log_request(_: *mut c_void, _: *const GufoApiRequestLog) {}
 
+pub const NO_SPEECH: GufoApiSpeechRunner =
+    GufoApiSpeechRunner { service: std::ptr::null(), runner: GufoSpeechRunner::NONE };
+
 pub const NO_MEDIA: GufoApiMediaRunner = GufoApiMediaRunner {
     context: std::ptr::null_mut(),
     jobs: std::ptr::null(),
@@ -185,6 +191,15 @@ pub fn table(context: *mut c_void) -> GufoApiHost {
             decide: None,
         },
         media: NO_MEDIA,
+        speech: NO_SPEECH,
+        transcription: GufoApiTranscriptionRunner {
+            service: std::ptr::null(),
+            runner: GufoTranscriptionRunner::NONE,
+        },
+        text: GufoApiTextRunner::NONE,
+        trace_enabled: None,
+        trace_request: None,
+        trace_response: None,
         images: GufoApiImageRunner {
             service: std::ptr::null(),
             context: std::ptr::null_mut(),
@@ -544,8 +559,8 @@ fn embed(service: &GufoEmbedService, run: EmbedFn, inputs_new: NewFn) -> Result<
     let body = br#"{"input":"a"}"#;
     let (id, headers) = ("", &HeaderMap::new());
     let (method, path) = ("POST", "/v1/embeddings");
-    let call = Call { id, method, path, query: "", headers, body, cancel };
-    answer_call(&host, &call).unwrap()
+    let call = Call { id, method, path, query: "", client: "", headers, body, cancel };
+    answer_call(&host, &call).unwrap().map(Answered::whole)
 }
 
 type NewFn = extern "C" fn(usize) -> *mut GufoApiInputs;
@@ -687,6 +702,7 @@ pub fn refuse_each(host: &Host, path: &str, body: &str, status: u16) -> usize {
         method: "POST",
         path,
         query: "",
+        client: "",
         headers: &headers,
         body: body.as_bytes(),
         cancel,
@@ -707,8 +723,11 @@ pub fn refuse_each(host: &Host, path: &str, body: &str, status: u16) -> usize {
             return nth - 1;
         }
         let raised = status == 0 && text == b"std::bad_alloc";
-        // A parser that finds no memory says so in its own error.
-        let refused = status >= 400 && text.windows(14).any(|part| part == b"std::bad_alloc");
+        // A parser that finds no memory says so in its own error; that of the
+        // speech route calls the body invalid.
+        let text = String::from_utf8_lossy(&text);
+        let refused =
+            status >= 400 && ["std::bad_alloc", "parse_error"].iter().any(|why| text.contains(why));
         assert!(raised || refused, "{path} {start}, block {nth}: {status}");
     }
     unreachable!()
@@ -937,6 +956,7 @@ fn a_lost_device_comes_before_the_cancellation_of_an_image_request() {
         for path in ["/v1/images/generations", "/sdapi/v1/txt2img"] {
             let call = Call {
                 id: "",
+                client: "",
                 method: "POST",
                 path,
                 query: "",

@@ -9,4 +9,6 @@ mod session;
 mod tests;
 
 pub use config::Service;
-pub use session::{Call, END, FAILED, Host, KEEP_READING, Session, error_event};
+pub use session::{
+    Audio, Call, END, FAILED, Host, KEEP_READING, Session, error_event, json_string,
+};

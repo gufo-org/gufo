@@ -1,6 +1,6 @@
 //! The headers every reply carries, CORS included.
 
-use crate::reply::Answer;
+use crate::reply::{Answer, Answered};
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 
 /// Headers a browser may send cross-origin when its preflight names none.
@@ -56,7 +56,7 @@ pub fn preflight(headers: &HeaderMap) -> Answer {
 }
 
 /// `answer`'s headers after the ones every reply starts with.
-fn all_headers(answer: &Answer) -> Vec<(&'static str, &[u8])> {
+fn all_headers<'a>(answer: &'a Answered<'_>) -> Vec<(&'static str, &'a [u8])> {
     let has = |name: &str| answer.headers.iter().any(|(own, _)| own.eq_ignore_ascii_case(name));
     let mut out: Vec<(&'static str, &[u8])> = Vec::with_capacity(answer.headers.len() + 5);
     if !has("Content-Type") {
@@ -72,7 +72,7 @@ fn all_headers(answer: &Answer) -> Vec<(&'static str, &[u8])> {
 }
 
 /// The headers in the transport's form, with the request's ID last.
-pub fn header_list(answer: &Answer, request_id: &str) -> Vec<(HeaderName, HeaderValue)> {
+pub fn header_list(answer: &Answered<'_>, request_id: &str) -> Vec<(HeaderName, HeaderValue)> {
     let id = ("X-Request-ID", request_id.as_bytes());
     all_headers(answer)
         .into_iter()

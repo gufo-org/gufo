@@ -318,8 +318,8 @@ fn answer(host: &Host, method: &str, path: &str, headers: &HeaderMap, body: &str
     let cancel =
         GufoApiCancel { cancelled: None, context: std::ptr::null(), retain: None, release: None };
     let body = body.as_bytes();
-    let call = Call { id: "", method, path, query: "", headers, body, cancel };
-    answer_call(host, &call).unwrap().unwrap()
+    let call = Call { id: "", method, path, query: "", client: "", headers, body, cancel };
+    answer_call(host, &call).unwrap().unwrap().whole()
 }
 
 fn text(answer: &Answer) -> &str {

@@ -355,6 +355,11 @@
                 # Read by the gufo-eval tests.
                 "tests/fixtures/eval/antirez-ds4.json"
                 "tests/tooling/eval/extractor-fixtures.json"
+                # Read by the gufo-http tests.
+                "tests/fixtures/multipart/curl.form"
+                "tests/fixtures/multipart/go.form"
+                "tests/fixtures/multipart/node.form"
+                "tests/fixtures/multipart/requests.form"
               ] ++ builtins.concatMap (parent: map (name: "${parent}/${name}/Cargo.toml") (builtins.filter
                 (name: builtins.pathExists (./. + "/${parent}/${name}/Cargo.toml"))
                 (builtins.attrNames (builtins.readDir (./. + "/${parent}")))))

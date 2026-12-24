@@ -770,10 +770,10 @@ add_library(gufo_http STATIC
   src/serving/audio/cpp/audio_buffer.cpp
   src/serving/vision/image_service/cpp/image_service.cpp
   src/serving/vision/image_service/cpp/image_service_abi.cpp
-  src/serving/api/audio_asr_api.cpp
   src/serving/audio/cpp/audio_service.cpp
   src/serving/audio/cpp/asr_service.cpp
   src/serving/api/image_runner_host.cpp
+  src/serving/api/text_runner_host.cpp
   src/serving/api/media_runner_host.cpp
   src/serving/api/model_service_host.cpp
   src/serving/embed/cpp/embed_service.cpp
@@ -784,13 +784,13 @@ add_library(gufo_http STATIC
   src/serving/media/media_service/cpp/media_service.cpp
   src/serving/media/media_service/cpp/media_video.cpp
   src/serving/media/media_service/cpp/media_work.cpp
-  src/serving/api/audio_tts_api.cpp
+  src/serving/audio/cpp/speech_runner.cpp
+  src/serving/audio/cpp/transcription_runner.cpp
   src/serving/audio/cpp/tts_service.cpp
   src/serving/api/video_api.cpp
   src/serving/vision/video_jobs/cpp/video_jobs.cpp
   src/serving/api/api_routes.cpp
   src/serving/api/cache_events_api.cpp
-  src/serving/api/multipart.cpp
   src/serving/api/websocket_upgrade.cpp
   src/protocol/websocket/cpp/websocket.cpp
   src/serving/audio/cpp/asr_websocket.cpp
@@ -1584,7 +1584,6 @@ endfunction()
     # device, model or job storage.
     add_executable(video_request_test
       tests/serving/api/video_request_test.cpp
-      src/serving/api/multipart.cpp
       src/serving/api/video_api.cpp
       src/serving/vision/video_jobs/cpp/video_jobs.cpp
     )

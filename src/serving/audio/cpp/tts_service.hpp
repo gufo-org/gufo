@@ -17,12 +17,6 @@
 
 namespace gufo::server {
 
-/// Exact `error` text set by `TtsService::Synthesize()` when it rejects the
-/// runner's output (null result, or `sample_rate` disagreeing with the rate
-/// the service announced). HTTP handlers map this to `invalid_audio`.
-inline constexpr std::string_view kInvalidSynthesisResultError =
-    "TTS provider returned an invalid synthesis result";
-
 /// An operator-registered named voice: reference audio the server holds on
 /// behalf of clients, so a Base checkpoint can be driven by voice name alone
 /// instead of a base64 WAV on every request.
@@ -111,7 +105,6 @@ public:
   /// True for the primary ID, a built-in alias, or a configured alias.
   [[nodiscard]] bool serves_model(std::string_view name) const;
   [[nodiscard]] const std::vector<std::string>& model_aliases() const;
-  [[nodiscard]] std::string backend_name() const;
   [[nodiscard]] std::vector<std::string> voices() const;
   /// Registered preset for `name`, or nullptr when `name` is not a preset.
   [[nodiscard]] const TtsVoicePreset* voice_preset(
@@ -124,10 +117,11 @@ public:
   /// The Rust service, for a Rust session.
   [[nodiscard]] const GufoAudioService* rust_service() const noexcept;
 
-  [[nodiscard]] bool Synthesize(const ext::SynthesisRequest& request,
-                                const ext::CancellationCheck& is_cancelled,
-                                ext::SynthesisResult* result,
-                                std::string* error = nullptr);
+  /// Calls the runner, which the caller gave its turn.
+  [[nodiscard]] bool Speak(const ext::SynthesisRequest& request,
+                           const ext::CancellationCheck& cancelled,
+                           ext::SynthesisResult* result,
+                           std::string* error) const;
 
 private:
   struct Impl;

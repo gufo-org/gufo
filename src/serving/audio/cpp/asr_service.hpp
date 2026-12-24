@@ -51,6 +51,10 @@ bool OpenAsrRunner(const AsrServiceOptions& options,
 GufoAsrRunner DescribeAsrRunner(const ext::AsrRunner& runner,
                                 std::string* name);
 
+/// What the service checks and counts of a result.
+void FillReport(const ext::TranscriptionResult& result,
+                GufoAudioReport* report);
+
 /// Bounded transcription, on its callers' threads. The gufo-audio crate
 /// decides when a request runs and counts it; the runner and each request's
 /// audio and text stay here.
@@ -73,7 +77,8 @@ public:
   /// True for the primary ID, a built-in alias, or a configured alias.
   [[nodiscard]] bool serves_model(std::string_view name) const;
   [[nodiscard]] const std::vector<std::string>& model_aliases() const;
-  [[nodiscard]] std::string backend_name() const;
+  /// What the provider calls its backend; valid as long as the service.
+  [[nodiscard]] std::string_view backend_name() const noexcept;
   [[nodiscard]] std::size_t default_new_tokens() const;
   [[nodiscard]] std::size_t maximum_new_tokens() const;
   [[nodiscard]] std::uint64_t maximum_audio_seconds() const;
@@ -82,6 +87,12 @@ public:
   [[nodiscard]] std::string RenderMetrics() const;
   /// The Rust service, for a Rust session.
   [[nodiscard]] const GufoAudioService* rust_service() const noexcept;
+
+  /// Calls the runner, which the caller gave its turn.
+  [[nodiscard]] bool Hear(const ext::TranscriptionRequest& request,
+                          const ext::CancellationCheck& cancelled,
+                          ext::TranscriptionResult* result,
+                          std::string* error) const;
 
   [[nodiscard]] bool Transcribe(const ext::TranscriptionRequest& request,
                                 const ext::CancellationCheck& is_cancelled,

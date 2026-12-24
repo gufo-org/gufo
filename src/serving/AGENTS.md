@@ -43,9 +43,10 @@ already used elsewhere under `src/`.
 - The embedding, rerank, decision, image and media routes use their Rust
   services directly. `api/model_service_host`, with `image_runner_host.cpp` and
   `media_runner_host.cpp`, gives the router those services and the calls of the
-  C++ model runners behind them; it holds no request rules. Tests call such a
-  route without a server through
-  `tests/serving/api/route_answer.hpp`.
+  C++ model runners behind them; it holds no request rules.
+  `api/text_runner_host.cpp` does the same for the text model and the routes
+  that answer with one JSON document. Tests call such a route without a server
+  through `tests/serving/api/route_answer.hpp`.
 
 ## Build and test
 

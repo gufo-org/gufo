@@ -7,12 +7,10 @@
 // builds.
 
 #include "src/serving/api/api_routes.hpp"
-#include "src/serving/api/audio_asr_api.hpp"
-#include "src/serving/api/audio_tts_api.hpp"
 #include "src/serving/audio/cpp/asr_service.hpp"
-#include "src/serving/audio/cpp/audio_stream.hpp"
 #include "src/serving/audio/cpp/tts_service.hpp"
 #include "src/serving/embed/cpp/embedding_service.hpp"
+#include "tests/support/audio_stream.hpp"
 
 namespace gufo::test {
 

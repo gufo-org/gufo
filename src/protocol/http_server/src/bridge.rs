@@ -326,20 +326,22 @@ impl GufoHttpResponder {
 
     /// Sends a response whose body `write` hands over in pieces, each when the
     /// client has room for it; its writer returns false once the client has
-    /// left. The response counts as whole when `write` returns. False when the
-    /// client has left.
+    /// left. `write` returns whether the body is whole; the client sees any
+    /// other as cut. An event stream gets pings while it is silent. False when
+    /// the client has left.
     pub fn respond_stream(
         &mut self,
         status: u16,
         headers: Vec<(HeaderName, HeaderValue)>,
-        write: impl FnOnce(&mut dyn FnMut(&[u8]) -> bool),
+        events: bool,
+        write: impl FnOnce(&mut (dyn FnMut(&[u8]) -> bool + Send)) -> bool,
     ) -> bool {
-        let Some(mut stream) = self.respond_stream_begin(status, headers, false, false, None)
+        let Some(mut stream) = self.respond_stream_begin(status, headers, events, false, None)
         else {
             return false;
         };
-        write(&mut |data| stream.write(data));
-        stream.finish(true)
+        let whole = write(&mut |data| stream.write(data));
+        stream.finish(whole)
     }
 
     pub(crate) fn respond_stream_begin(

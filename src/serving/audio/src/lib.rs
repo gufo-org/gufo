@@ -12,6 +12,7 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 mod callback;
+pub mod clip;
 mod core;
 mod ffi;
 mod gate;
@@ -20,6 +21,7 @@ mod metrics;
 pub mod pcm;
 mod request;
 pub mod resample;
+pub mod speech;
 mod speech_socket;
 mod synthesis;
 mod text_queue;
@@ -29,6 +31,8 @@ pub mod voice_activity;
 mod voice_socket;
 mod voices;
 
+pub use callback::{Failure, GufoAudioCall, GufoAudioSink};
+pub use ffi::{GufoAudioReport, GufoAudioService};
 pub use gate::{Gate, Refusal, Turn};
 pub use launch::{Launch, LaunchConfig, Started, launch};
 pub use metrics::{Session, SessionKind};

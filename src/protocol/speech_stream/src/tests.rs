@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 
 use crate::config::Service;
-use crate::session::{Call, END, FAILED, Host, KEEP_READING, Session};
+use crate::session::{Audio, Call, END, FAILED, Host, KEEP_READING, Session};
 
 /// What the fake speech service does with the next body.
 enum Outcome {
@@ -67,24 +67,19 @@ impl Host for Fake {
         self.bodies.borrow_mut().push(body.to_string());
         self.validation.borrow_mut().pop_front().unwrap_or(Call::Ok)
     }
-    fn synthesize(
-        &self,
-        _: &str,
-        chunked: &Cell<bool>,
-        on_audio: &mut dyn FnMut(&[u8]) -> bool,
-    ) -> Call {
+    fn synthesize(&self, _: &str, audio: &mut Audio) -> Call {
         match self.outcomes.borrow_mut().pop_front().unwrap_or(Outcome::Chunks(vec![b"a", b"b"])) {
             Outcome::Chunks(chunks) => {
-                chunked.set(true);
+                audio.chunked = true;
                 for chunk in chunks {
-                    if !on_audio(chunk) {
+                    if !audio.take(chunk, |bytes| self.send_binary(bytes), || self.cancelled()) {
                         break;
                     }
                 }
                 Call::Ok
             }
             Outcome::Whole(body) => {
-                on_audio(body);
+                audio.take(body, |bytes| self.send_binary(bytes), || self.cancelled());
                 Call::Ok
             }
             Outcome::Fail(message) => Call::Failed(message.into()),
