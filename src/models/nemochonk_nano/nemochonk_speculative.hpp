@@ -275,9 +275,10 @@ private:
   std::optional<GuidedDrafting> guide_;
 };
 
-/// The verifier options of the MTP policy: a fixed depth of `max_drafts`
+/// The verifier options of the MTP policy: at most `max_drafts` drafts
 /// (clamped to 1..Engine::kLookupDepth; MTP chains stop at
-/// Engine::kDraftDepth), gated in Propose.
+/// Engine::kDraftDepth). The planners choose how many in Propose and
+/// ProposeBatch.
 [[nodiscard]] speculative::SpeculativeOptions NemoChonkSpeculativeOptions(
     std::uint32_t max_drafts, std::uint32_t min_drafts);
 
