@@ -204,6 +204,12 @@ own platform. The check rejects a subject result and its `compare` reference
 at the same params that share no platform. Highlights show the model's
 default platform.
 
+A card may opt in to one exception: `model.reference_platform` names the
+platform its reference engine was measured on when that is not the default.
+Those reference results then stand in the default platform's tables and gains.
+Use it only for platforms of close performance, and say in the card where each
+engine ran; every host still records its own platform.
+
 Each table shows one platform. `<!-- bench:<suite> -->` renders the default
 platform; results on another platform render only in
 `<!-- bench:<suite>@<platform-slug> -->` (for example

@@ -903,6 +903,14 @@ class PlatformTest(unittest.TestCase):
         reference.update(status="measured", run="r2", metrics={"decode_tok_s": {"value": 9.0}})
         problems = bench.validate(document, REGISTRY)
         self.assertTrue(any("compare within one platform" in p for p in problems), problems)
+        # A card opts in by naming the references' platform; the host keeps its own.
+        document["model"]["reference_platform"] = "Gorgon Halo"
+        self.assertEqual(bench.validate(document, REGISTRY), [])
+        self.assertEqual(bench.result_platform(document, reference), "Gorgon Halo")
+        self.assertEqual(bench.table_platform(document, reference), "Strix Halo")
+        self.assertEqual(bench.missing_platform_markers(document, "<!-- bench:single-ar -->\n<!-- /bench -->\n"), [])
+        document["model"]["reference_platform"] = "Gorgon"
+        self.assertTrue(any("model.reference_platform" in p for p in bench.validate(document, REGISTRY)))
 
     def test_highlights_show_the_default_platform(self):
         document = self.gorgon(minimal())

@@ -7,7 +7,7 @@
     "category": "llm",
     "class": "large-moe",
     "max_nodes": 2,
-    "summary": "Qwen3.8 Flash-Next, a hybrid DeltaNet/attention mixture of experts, served by Gufo with its DFlash2 drafter by default (MTP optional).",
+    "summary": "Qwen3.8 Flash-Next, a hybrid DeltaNet/attention mixture of experts, served by Gufo with its DFlash2 drafter by default (MTP optional), against llama.cpp on the same quantization.",
     "format": "Unsloth UD-Q4_K_XL GGUF, shared-Q8_0 MTP sidecar",
     "max_context": 262144,
     "drafter": "dflash2",
@@ -23,7 +23,8 @@
         "label": "Q4"
       }
     },
-    "platform": "Gorgon Halo"
+    "platform": "Gorgon Halo",
+    "reference_platform": "Strix Halo"
   },
   "hosts": {
     "c8f98b2d4fe0c5fb9497010275294cf2daf3e1089ab6f28de2e735b1ca6698e3": {
@@ -63,6 +64,44 @@
       "rocmVersion": "10.1.0",
       "schemaVersion": "1.0.0",
       "platform": "Gorgon Halo"
+    },
+    "34bee0c70b5847b76a43f2c6da016bafed74530bff113cc4ffc5f43f21fe2f96": {
+      "cppStandard": "C++20",
+      "cpuArchitecture": "x86_64",
+      "cpuLogicalCores": 32,
+      "cpuModel": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+      "cpuPhysicalCores": 16,
+      "cxxCompiler": "GCC 15.3.0",
+      "gpuArchitecture": "gfx1151",
+      "gpuComputeUnits": 20,
+      "gpuDriver": "amdgpu",
+      "gpuName": "AMD Radeon 8060S Graphics",
+      "gpuPciId": "1002:1586",
+      "kernelRelease": "7.1.8",
+      "memoryTotalBytes": 134309879808,
+      "memoryType": "LPDDR5X (Unified)",
+      "rocmVersion": "7.2.3",
+      "schemaVersion": "1.0.0",
+      "platform": "Strix Halo"
+    },
+    "46337fb568b92fb76472ec90a0af584eb7d7ae401f9878d8d18b09762e7c4caa": {
+      "cppStandard": "C++20",
+      "cpuArchitecture": "x86_64",
+      "cpuLogicalCores": 32,
+      "cpuModel": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+      "cpuPhysicalCores": 16,
+      "cxxCompiler": "GCC 15.3.0",
+      "gpuArchitecture": "gfx1151",
+      "gpuComputeUnits": 20,
+      "gpuDriver": "amdgpu",
+      "gpuName": "AMD Radeon 8060S Graphics",
+      "gpuPciId": "1002:1586",
+      "kernelRelease": "7.1.8",
+      "memoryTotalBytes": 134309883904,
+      "memoryType": "LPDDR5X (Unified)",
+      "rocmVersion": "7.2.3",
+      "schemaVersion": "1.0.0",
+      "platform": "Strix Halo"
     }
   },
   "engines": {
@@ -1048,6 +1087,247 @@
         "file cache reset before each launch with the supplied --drop-caches command",
         "readiness = HTTP 200 on /ready"
       ]
+    },
+    "llama.cpp-2026-09-22-68d9053a-single-ar": {
+      "engine": "llama.cpp",
+      "version": "b11069-68d9053a",
+      "date": "2026-09-22",
+      "host": "34bee0c70b5847b76a43f2c6da016bafed74530bff113cc4ffc5f43f21fe2f96",
+      "command": [
+        "llama-server",
+        "-m",
+        "Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf",
+        "-c",
+        "133760",
+        "-np",
+        "1",
+        "--port",
+        "35407",
+        "--host",
+        "127.0.0.1",
+        "--alias",
+        "bench",
+        "-ngl",
+        "999",
+        "-fa",
+        "on",
+        "--cache-reuse",
+        "0",
+        "--jinja",
+        "--reasoning",
+        "off",
+        "--cache-ram",
+        "0"
+      ],
+      "notes": [
+        "llama.cpp: llama-server version: 0.4.1-dev (build 11069, commit 68d9053a)",
+        "pp2048/tg128; depth is a cached conversation prefix of synthetic text (8-token reply); measured turn task: prose; tolerance max(32, 0.500%) on cache_n and prompt_n; actual counts per sample in rows",
+        "synthetic text: 1.160 tokens/word, template overhead 12 tokens"
+      ]
+    },
+    "llama.cpp-2026-09-23-6fcaa16f-single-mtp": {
+      "engine": "llama.cpp",
+      "version": "b11069-6fcaa16f",
+      "date": "2026-09-23",
+      "host": "46337fb568b92fb76472ec90a0af584eb7d7ae401f9878d8d18b09762e7c4caa",
+      "command": [
+        "llama-server",
+        "-m",
+        "Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf",
+        "-c",
+        "133760",
+        "-np",
+        "1",
+        "--port",
+        "49849",
+        "--host",
+        "127.0.0.1",
+        "--alias",
+        "bench",
+        "-ngl",
+        "999",
+        "-fa",
+        "on",
+        "--cache-reuse",
+        "0",
+        "--jinja",
+        "--reasoning",
+        "off",
+        "--cache-ram",
+        "0",
+        "--spec-type",
+        "draft-mtp",
+        "--spec-draft-model",
+        "mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf",
+        "--spec-draft-ngl",
+        "999"
+      ],
+      "notes": [
+        "llama.cpp: llama-server version: 0.4.1-dev (build 11069, commit 6fcaa16f)",
+        "pp2048/tg128, greedy, thinking off. Depth is a cached conversation prefix with an eight-token reply; actual cache/prefill/output counts are retained per row.",
+        "Only 65536/131072 refreshed on 2026-09-23 UTC; other rows retain their September 22 measurements. Per-row commands and dates identify both sets.",
+        "One accepted pp2048/tg128 sample per workload/depth. Token-count calibration attempts are excluded from the published rates.",
+        "The two 131072 workloads share one warmed server; each resets to the prefix before measurement and independently validates cache_n and prompt_n.",
+        "Isolated 120 GiB reference cgroup, no swap, 3 GiB host memory floor. Prefix setup and accepted timed requests had no disk reads or major page faults."
+      ]
+    },
+    "llama.cpp-2026-09-23-6fcaa16f-single-mtp-repetition": {
+      "engine": "llama.cpp",
+      "version": "b11069-6fcaa16f",
+      "date": "2026-09-23",
+      "host": "46337fb568b92fb76472ec90a0af584eb7d7ae401f9878d8d18b09762e7c4caa",
+      "command": [
+        "llama-server",
+        "-m",
+        "Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf",
+        "-c",
+        "133760",
+        "-np",
+        "1",
+        "--port",
+        "49849",
+        "--host",
+        "127.0.0.1",
+        "--alias",
+        "bench",
+        "-ngl",
+        "999",
+        "-fa",
+        "on",
+        "--cache-reuse",
+        "0",
+        "--jinja",
+        "--reasoning",
+        "off",
+        "--cache-ram",
+        "0",
+        "--spec-type",
+        "draft-mtp",
+        "--spec-draft-model",
+        "mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf",
+        "--spec-draft-ngl",
+        "999"
+      ],
+      "notes": [
+        "llama.cpp: llama-server version: 0.4.1-dev (build 11069, commit 6fcaa16f)",
+        "pp2048/tg128, greedy, thinking off. Depth is a cached conversation prefix with an eight-token reply; actual cache/prefill/output counts are retained per row.",
+        "Only 65536/131072 refreshed on 2026-09-23 UTC; other rows retain their September 22 measurements. Per-row commands and dates identify both sets.",
+        "One accepted pp2048/tg128 sample per workload/depth. Token-count calibration attempts are excluded from the published rates.",
+        "The two 131072 workloads share one warmed server; each resets to the prefix before measurement and independently validates cache_n and prompt_n.",
+        "Isolated 120 GiB reference cgroup, no swap, 3 GiB host memory floor. Prefix setup and accepted timed requests had no disk reads or major page faults."
+      ]
+    },
+    "llama.cpp-2026-09-23-68d9053a-multi-ar-ar": {
+      "engine": "llama.cpp",
+      "version": "b11069-68d9053a",
+      "date": "2026-09-23",
+      "host": "46337fb568b92fb76472ec90a0af584eb7d7ae401f9878d8d18b09762e7c4caa",
+      "notes": [
+        "llama-server version: 0.4.1-dev (build 11069, commit 68d9053a)",
+        "systemd-run --user --scope --quiet --unit=benchmark -p MemoryMax=120G -p MemorySwapMax=0 llama-server -m Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf -c 32768 -np 8 --port 52039 --host 127.0.0.1 --alias bench -ngl 999 -fa on --cache-reuse 0 --jinja --reasoning off --cache-ram 0",
+        "fresh server per concurrency level"
+      ]
+    },
+    "llama.cpp-2026-09-23-6fcaa16f-multi-mixed-mtp": {
+      "engine": "llama.cpp",
+      "version": "b11069-6fcaa16f",
+      "date": "2026-09-23",
+      "host": "46337fb568b92fb76472ec90a0af584eb7d7ae401f9878d8d18b09762e7c4caa",
+      "notes": [
+        "llama-server version: 0.4.1-dev (build 11069, commit 6fcaa16f)",
+        "systemd-run --user --scope --quiet --unit=benchmark -p MemoryMax=120G -p MemorySwapMax=0 llama-server -m Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf -c 32768 -np 8 --port 38779 --host 127.0.0.1 --alias bench -ngl 999 -fa on --cache-reuse 0 --jinja --reasoning off --cache-ram 0 --spec-type draft-mtp --spec-draft-model mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf --spec-draft-ngl 999",
+        "fresh server per concurrency level"
+      ]
+    },
+    "llama.cpp-2026-09-23-6fcaa16f-multi-repetition-mtp": {
+      "engine": "llama.cpp",
+      "version": "b11069-6fcaa16f",
+      "date": "2026-09-23",
+      "host": "46337fb568b92fb76472ec90a0af584eb7d7ae401f9878d8d18b09762e7c4caa",
+      "notes": [
+        "llama-server version: 0.4.1-dev (build 11069, commit 6fcaa16f)",
+        "systemd-run --user --scope --quiet --unit=benchmark -p MemoryMax=120G -p MemorySwapMax=0 llama-server -m Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf -c 32768 -np 8 --port 60509 --host 127.0.0.1 --alias bench -ngl 999 -fa on --cache-reuse 0 --jinja --reasoning off --cache-ram 0 --spec-type draft-mtp --spec-draft-model mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf --spec-draft-ngl 999",
+        "fresh server per concurrency level"
+      ]
+    },
+    "llama.cpp-2026-09-23-6fcaa16f-loading": {
+      "engine": "llama.cpp",
+      "version": "b11069-6fcaa16f",
+      "date": "2026-09-23",
+      "host": "46337fb568b92fb76472ec90a0af584eb7d7ae401f9878d8d18b09762e7c4caa",
+      "command": [
+        "llama-server",
+        "-m",
+        "Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf",
+        "-c",
+        "262144",
+        "-np",
+        "1",
+        "--port",
+        "56079",
+        "--host",
+        "127.0.0.1",
+        "--alias",
+        "bench",
+        "-ngl",
+        "999",
+        "-fa",
+        "on",
+        "--cache-reuse",
+        "0",
+        "--jinja",
+        "--reasoning",
+        "off",
+        "--cache-ram",
+        "0",
+        "--spec-type",
+        "draft-mtp",
+        "--spec-draft-model",
+        "mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf",
+        "--spec-draft-ngl",
+        "999"
+      ],
+      "notes": [
+        "llama.cpp: llama-server-mtp version: 0.4.1-dev (build 11069, commit 6fcaa16f)",
+        "C1 MTP, context 262144; cold target and sidecar files verified with POSIX_FADV_DONTNEED + mincore",
+        "Startup isolated in a 120 GiB memory cgroup, no swap; abort if host available memory falls below 3 GiB",
+        "Result=success\nOOMPolicy=stop\nMemoryPeak=46540365824"
+      ]
+    },
+    "llama.cpp-2026-09-22-68d9053a-memory": {
+      "engine": "llama.cpp",
+      "version": "b11069-68d9053a",
+      "date": "2026-09-22",
+      "host": "34bee0c70b5847b76a43f2c6da016bafed74530bff113cc4ffc5f43f21fe2f96",
+      "command": [
+        "llama-server",
+        "-m",
+        "Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf",
+        "-c",
+        "133121",
+        "-np",
+        "1",
+        "--port",
+        "56449",
+        "--host",
+        "127.0.0.1",
+        "--alias",
+        "bench",
+        "-ngl",
+        "999",
+        "-fa",
+        "on",
+        "--cache-reuse",
+        "0",
+        "--jinja",
+        "--reasoning",
+        "off"
+      ],
+      "notes": [
+        "llama.cpp: version: 0.4.1-dev (build 11069, commit 68d9053a)",
+        "peak device-global hipMemGetInfo used bytes (total - free), sampled every 250 ms during the request; idle_gib is the same counter before the server started",
+        "server mode: ar"
+      ]
     }
   },
   "suites": [
@@ -1226,6 +1506,166 @@
               "value": 33.36,
               "sd": 0.0849,
               "n": 2
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 0
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-22-68d9053a-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 489.59,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 22.2,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 4096
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-22-68d9053a-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 455.24,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 21.21,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 8192
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-22-68d9053a-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 428.85,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 20.4,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 12288
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-22-68d9053a-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 400.21,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 19.64,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 16384
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-22-68d9053a-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 375.89,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 18.95,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 32768
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-22-68d9053a-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 301.31,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 16.54,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 65536
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-22-68d9053a-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 221.94,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 11.62,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 131072
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-22-68d9053a-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 144.78,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 7.98,
+              "sd": null,
+              "n": 1
             }
           }
         }
@@ -1944,6 +2384,342 @@
               "n": 1
             }
           }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 0,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-23-6fcaa16f-single-mtp",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 460.85,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 31.73,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 0,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-23-6fcaa16f-single-mtp-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 468.76,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 48.12,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 4096,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-23-6fcaa16f-single-mtp",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 423.79,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 34.48,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 4096,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-23-6fcaa16f-single-mtp-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 423.77,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 45.71,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 8192,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-23-6fcaa16f-single-mtp",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 393.56,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 32.2,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 8192,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-23-6fcaa16f-single-mtp-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 394.98,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 44.31,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 12288,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-23-6fcaa16f-single-mtp",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 363.44,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 32.32,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 12288,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-23-6fcaa16f-single-mtp-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 365.91,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 43.53,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 16384,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-23-6fcaa16f-single-mtp",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 341.98,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 32.07,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 16384,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-23-6fcaa16f-single-mtp-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 341.87,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 43.66,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 32768,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-23-6fcaa16f-single-mtp",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 271.28,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 25.41,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 32768,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-23-6fcaa16f-single-mtp-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 277.61,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 39.28,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 65536,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-23-6fcaa16f-single-mtp",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 208.04,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 19.65,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 65536,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-23-6fcaa16f-single-mtp-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 206.71,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 27.75,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 131072,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-23-6fcaa16f-single-mtp",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 134.66,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 14.63,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 131072,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-23-6fcaa16f-single-mtp-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 135.42,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 20.96,
+              "sd": null,
+              "n": 1
+            }
+          }
         }
       ]
     },
@@ -2030,6 +2806,76 @@
           "metrics": {
             "aggregate_decode_tok_s": {
               "value": 158.2410038588529,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 1
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-23-68d9053a-multi-ar-ar",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 22.336214472331363,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 2
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-23-68d9053a-multi-ar-ar",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 37.07917222654776,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 4
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-23-68d9053a-multi-ar-ar",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 54.82090703212684,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 6
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-23-68d9053a-multi-ar-ar",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 65.34486704287409,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 8
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-23-68d9053a-multi-ar-ar",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 68.78575159546618,
               "n": 1
             }
           }
@@ -2459,6 +3305,166 @@
               "n": 1
             }
           }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 1,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-23-6fcaa16f-multi-mixed-mtp",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 31.770332268034377,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 1,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-23-6fcaa16f-multi-repetition-mtp",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 46.92617083545815,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 2,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-23-6fcaa16f-multi-mixed-mtp",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 42.79434659861393,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 2,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-23-6fcaa16f-multi-repetition-mtp",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 52.56717515237065,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 4,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-23-6fcaa16f-multi-mixed-mtp",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 48.776668509516654,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 4,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-23-6fcaa16f-multi-repetition-mtp",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 48.227051582342334,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 6,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-23-6fcaa16f-multi-mixed-mtp",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 52.591121104355075,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 6,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-23-6fcaa16f-multi-repetition-mtp",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 48.508577717274335,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 8,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-23-6fcaa16f-multi-mixed-mtp",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 61.92007888143267,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "concurrency": 8,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-23-6fcaa16f-multi-repetition-mtp",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 58.130576588059846,
+              "n": 1
+            }
+          }
         }
       ]
     },
@@ -2487,6 +3493,21 @@
           "metrics": {
             "load_ready_s": {
               "value": 23.801,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "model_variant": "default"
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-23-6fcaa16f-loading",
+          "metrics": {
+            "load_ready_s": {
+              "value": 117.826,
               "sd": null,
               "n": 1
             }
@@ -2533,6 +3554,32 @@
           "metrics": {
             "peak_device_memory_bytes": {
               "value": 92202210426.88
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "workload": "16K prefix, pp4096 + tg128"
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-22-68d9053a-memory",
+          "metrics": {
+            "peak_device_memory_bytes": {
+              "value": 91600915005.44
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "workload": "pp2048 + tg128"
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-09-22-68d9053a-memory",
+          "metrics": {
+            "peak_device_memory_bytes": {
+              "value": 91096256348.16
             }
           }
         }

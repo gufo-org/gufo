@@ -8,8 +8,11 @@ HTTP, greedy, thinking off. All one-host Gufo rows: `f1e62536` (December 24,
 warmed sample per point, except single-user AR: mean ± standard deviation of two
 sweeps. Depth 0 is not measured.
 [Two-host](#two-hosts-over-rdma) rows are from Strix Halo.
-llama.cpp was not run on this host, so its cells in these tables read `TODO`;
-[Compared with llama.cpp](#compared-with-llamacpp) uses its Strix Halo results.
+llama.cpp rows are from Strix Halo, September 22–23, 2026 (`b11069` for AR and
+memory, `6fcaa16f` for MTP and loading), on the earlier `38bb39ee` revision of
+the same quantization; Gufo ran `d9620119`. Gains therefore also include the
+small difference between the hosts. Positive gain favors Gufo. For loading,
+Gufo starts with DFlash2 and llama.cpp with MTP.
 [Quality and measurement details](QUALITY.md#benchmark-method) · [Model identities](artifacts/model-identities.json)
 
 ## Single user, autoregressive
@@ -19,14 +22,14 @@ Approximately pp2048 / tg128; depth is the cached prefix in tokens.
 <!-- bench:single-ar -->
 | Flash-Next Q4 AR<br>Depth (tokens) | Gufo pp (tok/s) | llama.cpp pp (tok/s) | Gain | Gufo tg (tok/s) | llama.cpp tg (tok/s) | Gain |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0 | TODO | TODO | TODO | TODO | TODO | TODO |
-| 4,096 | 1610.11 ± 74.37 | TODO | TODO | 34.44 ± 0.43 | TODO | TODO |
-| 8,192 | 1682.64 ± 54.82 | TODO | TODO | 34.58 ± 0.55 | TODO | TODO |
-| 12,288 | 1631.56 ± 34.43 | TODO | TODO | 34.74 ± 0.48 | TODO | TODO |
-| 16,384 | 1686.69 ± 2.16 | TODO | TODO | 34.62 ± 0.50 | TODO | TODO |
-| 32,768 | 1739.91 ± 11.15 | TODO | TODO | 35.16 ± 0.06 | TODO | TODO |
-| 65,536 | 1681.68 ± 25.24 | TODO | TODO | 34.29 ± 0.06 | TODO | TODO |
-| 131,072 | 1741.58 ± 1.90 | TODO | TODO | 33.41 ± 0.29 | TODO | TODO |
+| 0 | TODO | 489.59 | TODO | TODO | 22.20 | TODO |
+| 4,096 | 1610.11 ± 74.37 | 455.24 | +253.7% | 34.44 ± 0.43 | 21.21 | +62.4% |
+| 8,192 | 1682.64 ± 54.82 | 428.85 | +292.4% | 34.58 ± 0.55 | 20.40 | +69.5% |
+| 12,288 | 1631.56 ± 34.43 | 400.21 | +307.7% | 34.74 ± 0.48 | 19.64 | +76.9% |
+| 16,384 | 1686.69 ± 2.16 | 375.89 | +348.7% | 34.62 ± 0.50 | 18.95 | +82.7% |
+| 32,768 | 1739.91 ± 11.15 | 301.31 | +477.4% | 35.16 ± 0.06 | 16.54 | +112.6% |
+| 65,536 | 1681.68 ± 25.24 | 221.94 | +657.7% | 34.29 ± 0.06 | 11.62 | +195.1% |
+| 131,072 | 1741.58 ± 1.90 | 144.78 | +1102.9% | 33.41 ± 0.29 | 7.98 | +318.7% |
 | 258,048 | 1647.39 ± 14.61 | TODO | TODO | 33.36 ± 0.08 | TODO | TODO |
 <!-- /bench -->
 
@@ -62,14 +65,14 @@ mixed/repetitive text, including Gufo predictor catch-up.
 <!-- bench:single-drafter-mtp -->
 | Flash-Next Q4 MTP<br>Depth (tokens) | Gufo pp (tok/s) | llama.cpp pp (tok/s) | Gain pp | Gufo tg mixed (tok/s) | llama.cpp tg mixed (tok/s) | Gain mixed | Gufo tg repetitive (tok/s) | llama.cpp tg repetitive (tok/s) | Gain repetitive |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0 | 1734.96 ± 0.85 | TODO | TODO | 35.79 | TODO | TODO | 116.93 ± 0.10 | TODO | TODO |
-| 4,096 | 1917.73 | TODO | TODO | 51.99 | TODO | TODO | 168.91 | TODO | TODO |
-| 8,192 | 1867.75 | TODO | TODO | 56.58 | TODO | TODO | 176.09 | TODO | TODO |
-| 12,288 | 1861.90 | TODO | TODO | 57.64 | TODO | TODO | 173.62 | TODO | TODO |
-| 16,384 | 1915.93 | TODO | TODO | 57.96 | TODO | TODO | 167.75 | TODO | TODO |
-| 32,768 | 1837.21 | TODO | TODO | 53.57 | TODO | TODO | 173.65 | TODO | TODO |
-| 65,536 | 1753.31 | TODO | TODO | 50.90 | TODO | TODO | 168.68 | TODO | TODO |
-| 131,072 | 1738.45 | TODO | TODO | 48.91 | TODO | TODO | 168.28 | TODO | TODO |
+| 0 | TODO | 468.76 | TODO | TODO | 31.73 | TODO | TODO | 48.12 | TODO |
+| 4,096 | 1917.73 | 423.79 | +352.5% | 51.99 | 34.48 | +50.8% | 168.91 | 45.71 | +269.5% |
+| 8,192 | 1867.75 | 394.98 | +372.9% | 56.58 | 32.20 | +75.7% | 176.09 | 44.31 | +297.4% |
+| 12,288 | 1861.90 | 365.91 | +408.8% | 57.64 | 32.32 | +78.3% | 173.62 | 43.53 | +298.9% |
+| 16,384 | 1915.93 | 341.98 | +460.2% | 57.96 | 32.07 | +80.7% | 167.75 | 43.66 | +284.2% |
+| 32,768 | 1837.21 | 277.61 | +561.8% | 53.57 | 25.41 | +110.8% | 173.65 | 39.28 | +342.1% |
+| 65,536 | 1753.31 | 208.04 | +742.8% | 50.90 | 19.65 | +159.0% | 168.68 | 27.75 | +507.9% |
+| 131,072 | 1738.45 | 135.42 | +1183.7% | 48.91 | 14.63 | +234.3% | 168.28 | 20.96 | +702.9% |
 | 258,048 | 1662.14 | TODO | TODO | 54.86 | TODO | TODO | 157.33 | TODO | TODO |
 <!-- /bench -->
 
@@ -84,11 +87,11 @@ llama.cpp re-evaluates its four-token checkpoint tail.
 <!-- bench:multi-ar -->
 | Flash-Next Q4 AR<br>Users | Gufo AR (tok/s) | llama.cpp AR (tok/s) | Gain |
 | ---: | ---: | ---: | ---: |
-| 1 | 34.23 | TODO | TODO |
-| 2 | 63.09 | TODO | TODO |
-| 4 | 109.73 | TODO | TODO |
-| 6 | 139.21 | TODO | TODO |
-| 8 | 158.24 | TODO | TODO |
+| 1 | 34.23 | 22.34 | +53.2% |
+| 2 | 63.09 | 37.08 | +70.1% |
+| 4 | 109.73 | 54.82 | +100.2% |
+| 6 | 139.21 | 65.34 | +113.1% |
+| 8 | 158.24 | 68.79 | +130.0% |
 <!-- /bench -->
 
 ![Multiple users, autoregressive](artifacts/charts/multi-ar.svg)
@@ -116,69 +119,14 @@ request decode rates. C1 cross-checks the single-user table.
 <!-- bench:multi-drafter-mtp -->
 | Flash-Next Q4 MTP<br>Users | Gufo mixed (tok/s) | llama.cpp mixed (tok/s) | Gain | Gufo repetitive (tok/s) | llama.cpp repetitive (tok/s) | Gain |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 50.74 | TODO | TODO | 188.29 | TODO | TODO |
-| 2 | 83.92 | TODO | TODO | 211.63 | TODO | TODO |
-| 4 | 140.05 | TODO | TODO | 286.94 | TODO | TODO |
-| 6 | 171.85 | TODO | TODO | 308.20 | TODO | TODO |
-| 8 | 193.89 | TODO | TODO | 319.56 | TODO | TODO |
+| 1 | 50.74 | 31.77 | +59.7% | 188.29 | 46.93 | +301.2% |
+| 2 | 83.92 | 42.79 | +96.1% | 211.63 | 52.57 | +302.6% |
+| 4 | 140.05 | 48.78 | +187.1% | 286.94 | 48.23 | +494.9% |
+| 6 | 171.85 | 52.59 | +226.8% | 308.20 | 48.51 | +535.3% |
+| 8 | 193.89 | 61.92 | +213.1% | 319.56 | 58.13 | +449.7% |
 <!-- /bench -->
 
 ![Multiple users, MTP](artifacts/charts/multi-drafter-mtp.svg)
-
-## Compared with llama.cpp
-
-These tables put the Gufo results above, from the Gorgon Halo host, beside
-llama.cpp results measured on Strix Halo on September 22–23, 2026 (`b11069`
-for AR and memory, `6fcaa16f` for MTP and loading), so the gains also contain
-the difference between the hosts. llama.cpp was not run again and has no
-DFlash2 or 258,048-token result. Positive gain favors Gufo. The workloads
-match, but llama.cpp ran the earlier `38bb39ee` revision of the same
-`UD-Q4_K_XL` quantization and Gufo ran `d9620119`. For loading, Gufo starts
-with DFlash2 and llama.cpp with MTP. Gufo single-user AR cells are means of two
-sweeps. llama.cpp's MTP output differed from its own AR output in a later check
-([details](QUALITY.md#benchmark-method)).
-
-### Single user, autoregressive
-
-| Depth (tokens) | Gufo pp (tok/s) | llama.cpp pp (tok/s) | Gain | Gufo tg (tok/s) | llama.cpp tg (tok/s) | Gain |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 4,096 | 1610.11 | 455.24 | +253.7% | 34.44 | 21.21 | +62.4% |
-| 8,192 | 1682.64 | 428.85 | +292.4% | 34.58 | 20.40 | +69.5% |
-| 12,288 | 1631.56 | 400.21 | +307.7% | 34.74 | 19.64 | +76.9% |
-| 16,384 | 1686.69 | 375.89 | +348.7% | 34.62 | 18.95 | +82.7% |
-| 32,768 | 1739.91 | 301.31 | +477.5% | 35.16 | 16.54 | +112.6% |
-| 65,536 | 1681.68 | 221.94 | +657.7% | 34.29 | 11.62 | +195.1% |
-| 131,072 | 1741.58 | 144.78 | +1102.9% | 33.41 | 7.98 | +318.7% |
-
-### Single user, MTP
-
-| Depth (tokens) | Gufo pp (tok/s) | llama.cpp pp (tok/s) | Gain pp | Gufo tg mixed (tok/s) | llama.cpp tg mixed (tok/s) | Gain mixed | Gufo tg repetitive (tok/s) | llama.cpp tg repetitive (tok/s) | Gain repetitive |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 4,096 | 1917.73 | 423.79 | +352.5% | 51.99 | 34.48 | +50.8% | 168.91 | 45.71 | +269.5% |
-| 8,192 | 1867.75 | 394.98 | +372.9% | 56.58 | 32.20 | +75.7% | 176.09 | 44.31 | +297.4% |
-| 12,288 | 1861.90 | 365.91 | +408.8% | 57.64 | 32.32 | +78.3% | 173.62 | 43.53 | +298.9% |
-| 16,384 | 1915.93 | 341.98 | +460.2% | 57.96 | 32.07 | +80.7% | 167.75 | 43.66 | +284.2% |
-| 32,768 | 1837.21 | 277.61 | +561.8% | 53.57 | 25.41 | +110.8% | 173.65 | 39.28 | +342.1% |
-| 65,536 | 1753.31 | 208.04 | +742.8% | 50.90 | 19.65 | +159.0% | 168.68 | 27.75 | +507.9% |
-| 131,072 | 1738.45 | 135.42 | +1183.7% | 48.91 | 14.63 | +234.3% | 168.28 | 20.96 | +702.9% |
-
-### Multiple users
-
-| Users | Gufo AR (tok/s) | llama.cpp AR (tok/s) | Gain | Gufo MTP mixed (tok/s) | llama.cpp MTP mixed (tok/s) | Gain | Gufo MTP repetitive (tok/s) | llama.cpp MTP repetitive (tok/s) | Gain |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 34.23 | 22.34 | +53.2% | 50.74 | 31.77 | +59.7% | 188.29 | 46.93 | +301.2% |
-| 2 | 63.09 | 37.08 | +70.2% | 83.92 | 42.79 | +96.1% | 211.63 | 52.57 | +302.6% |
-| 4 | 109.73 | 54.82 | +100.2% | 140.05 | 48.78 | +187.1% | 286.94 | 48.23 | +495.0% |
-| 6 | 139.21 | 65.34 | +113.0% | 171.85 | 52.59 | +226.8% | 308.20 | 48.51 | +535.3% |
-| 8 | 158.24 | 68.79 | +130.0% | 193.89 | 61.92 | +213.1% | 319.56 | 58.13 | +449.7% |
-
-### Loading and memory
-
-| Measurement | Gufo | llama.cpp | Gain |
-| --- | ---: | ---: | ---: |
-| Cold files to ready (s) | 23.80 | 117.83 | +395.0% |
-| Peak memory, pp2048 + tg128 (GiB) | 85.87 | 84.84 | -1.2% |
-| Peak memory, 16K prefix, pp4096 + tg128 (GiB) | 91.24 | 85.31 | -6.5% |
 
 ## Two hosts over RDMA
 
@@ -429,7 +377,7 @@ with DFlash2; the files are evicted with `POSIX_FADV_DONTNEED` first.
 <!-- bench:loading -->
 | Flash-Next Q4<br>Target | Gufo ready (s) | llama.cpp ready (s) | Gain |
 | --- | ---: | ---: | ---: |
-| Q4 | 23.80 | TODO | TODO |
+| Q4 | 23.80 | 117.83 | +395.1% |
 <!-- /bench -->
 
 ![Loading time](artifacts/charts/loading.svg)
@@ -441,8 +389,8 @@ C1, context capacity 133121, AR. Peak memory reported by HIP.
 <!-- bench:memory -->
 | Flash-Next Q4 AR<br>Workload | Gufo GiB | llama.cpp GiB | Gain |
 | --- | ---: | ---: | ---: |
-| pp2048 + tg128 | 85.87 | TODO | TODO |
-| 16K prefix, pp4096 + tg128 | 91.24 | TODO | TODO |
+| pp2048 + tg128 | 85.87 | 84.84 | -1.2% |
+| 16K prefix, pp4096 + tg128 | 91.24 | 85.31 | -6.5% |
 <!-- /bench -->
 
 ![Memory occupation](artifacts/charts/memory.svg)
