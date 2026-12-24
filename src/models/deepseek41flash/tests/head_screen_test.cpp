@@ -187,6 +187,33 @@ void Selections(int type, uint32_t rows, bool timings) {
     }
   }
   Check(distinct > 0, "some selections are not the planted ones");
+  // Every bound covers its logit, by a margin of the size it is meant to have:
+  // the errors' spread is an eighth of the allowance.
+  {
+    ds41_v41_draws greedy{};
+    std::vector<float> bound(8 * rows), logit(8 * rows);
+    Check(ds41_v41_head_select(type, w, sketch, x, rows, 8, &greedy, bounds,
+                               scratch, screened) == 0 &&
+              hipMemcpy(bound.data(), bounds, bound.size() * 4,
+                        hipMemcpyDeviceToHost) == hipSuccess &&
+              hipMemcpy(logit.data(), logits, logit.size() * 4,
+                        hipMemcpyDeviceToHost) == hipSuccess,
+          "bound launches");
+    for (uint32_t t = 0; t < 8; ++t) {
+      double sum = 0, square = 0;
+      float least = INFINITY;
+      for (uint32_t r = 0; r < rows; ++r) {
+        const float slack = bound[t * rows + r] - logit[t * rows + r];
+        least = std::min(least, slack);
+        sum += slack;
+        square += static_cast<double>(slack) * slack;
+      }
+      const double mean = sum / rows,
+                   spread = std::sqrt(square / rows - mean * mean);
+      Check(least > 0.25 * mean, "a bound covers its logit");
+      Check(mean > 5 * spread && mean < 20 * spread, "the bounds' width");
+    }
+  }
   // The greedy tokens of the first rows are the planted ones, ties lowest.
   {
     ds41_v41_draws greedy{};
@@ -221,6 +248,10 @@ void Selections(int type, uint32_t rows, bool timings) {
     Check(a == b && a[0] == -1 && a[2] >= 0, "nonfinite inputs");
   }
   if (timings) {
+    // Rows with a clear winner, as most decode rows are.
+    for (uint32_t t = 0; t < kTokens; ++t)
+      if (t != 6)
+        std::copy_n(host.begin() + 6 * kDim, kDim, host.begin() + t * kDim);
     Upload(x, host);
     hipEvent_t begin, end;
     (void)hipEventCreate(&begin);
@@ -239,13 +270,12 @@ void Selections(int type, uint32_t rows, bool timings) {
     ds41_v41_draws draws{};
     for (const uint32_t n : {1u, 2u, 3u, 4u, 5u, 6u, 8u, 16u}) {
       time("whole", n, [&] {
-        ds41_v41_gemv(type, w, x + 6 * kDim * (n < 9), logits, rows, kDim, 0, 8,
-                      n, kDim, rows);
+        ds41_v41_gemv(type, w, x, logits, rows, kDim, 0, 8, n, kDim, rows);
         ds41_v41_argmax_rows(logits, rows, n, whole);
       });
       time("screened", n, [&] {
-        ds41_v41_head_select(type, w, sketch, x + 6 * kDim * (n < 9), rows, n,
-                             &draws, bounds, scratch, screened);
+        ds41_v41_head_select(type, w, sketch, x, rows, n, &draws, bounds,
+                             scratch, screened);
       });
     }
   }
