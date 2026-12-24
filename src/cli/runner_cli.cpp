@@ -15,15 +15,12 @@
 #include <vector>
 
 #include "src/cli/prompt/prompt.hpp"
+#include "src/cli/text_engine.hpp"
 #include "src/platform/os/mapped_file.hpp"
+#include "src/runtime/logging/logging.hpp"
 #include "src/runtime/sched/policy.hpp"
 #include "src/serving/text/speculative_settings.hpp"
 #include "src/serving/text/text_generation_backend.hpp"
-
-#if defined(ENGINE_ENABLE_HIP)
-#include "src/runtime/logging/logging.hpp"
-#include "src/serving/text/inference_backend.hpp"
-#endif
 
 namespace gufo::cli {
 namespace {
@@ -111,30 +108,33 @@ std::string FormatRate(const std::vector<double>& runs) {
   return std::format("{:.2f} ± {:.2f}", mean, deviation);
 }
 
-#if defined(ENGINE_ENABLE_HIP)
-// The server's backend with one session, for the provider's runner. Its
+// The provider's runner, or null after reporting the error. The engine's
 // informational log lines are for servers: a command shows them with --verbose.
 template<typename Options>
-bool LoadBackend(server::InferenceBackend* backend, const Options& opt,
-                 const std::string& vision_model,
-                 std::chrono::steady_clock::time_point start) {
+std::unique_ptr<server::TextGenerationBackend> LoadBackend(
+    const Options& opt, const std::string& vision_model,
+    std::chrono::steady_clock::time_point start) {
+  if (!HasTextEngine()) {
+    std::cerr << "Error: this build has no GPU engine\n";
+    return nullptr;
+  }
   if (!opt.verbose)
     server::Logger::SetLevel(server::LogLevel::kWarn);
   std::string error;
-  const bool loaded = backend->load(
-      opt.model_path, &error, opt.max_context, 1, {}, {}, {}, vision_model, {},
-      false,
-      [&](const ext::TextProvider& provider, const core::GgufReader*,
-          ext::TextRunnerOptions* options, std::string* message) {
+  auto backend = LoadTextEngine(
+      opt.model_path, opt.max_context, vision_model,
+      [&](const ext::TextProvider& provider, ext::TextRunnerOptions* options,
+          std::string* message) {
         return PrepareRunnerOptions(opt, provider, options, message);
-      });
-  if (!loaded) {
+      },
+      &error);
+  if (!backend) {
     std::cerr << "Error loading model '" << opt.model_path << "': " << error
               << "\n";
-    return false;
+    return nullptr;
   }
   std::cerr << "Model loaded in " << Seconds(start) << " s\n";
-  return true;
+  return backend;
 }
 
 void PrintStats(const server::TextGenerationBackend::Result& result) {
@@ -156,8 +156,6 @@ void PrintStats(const server::TextGenerationBackend::Result& result) {
               << " lookup_accepted=" << result.lookup_accepted_tokens << '\n';
   }
 }
-
-#endif
 
 }  // namespace
 
@@ -238,12 +236,11 @@ int RunChatSession(server::TextGenerationBackend& backend,
 
 int RunRunnerPrompt(const ext::TextPromptOptions& opt,
                     std::chrono::steady_clock::time_point start) {
-#if defined(ENGINE_ENABLE_HIP)
   try {
-    server::InferenceBackend backend;
-    if (!LoadBackend(&backend, opt, opt.vision_model_path, start))
+    const auto backend = LoadBackend(opt, opt.vision_model_path, start);
+    if (!backend)
       return 1;
-    const auto result = RunPromptSession(backend, opt, std::cout);
+    const auto result = RunPromptSession(*backend, opt, std::cout);
     std::cout << "\n";
     if (opt.verbose)
       PrintStats(result);
@@ -252,22 +249,15 @@ int RunRunnerPrompt(const ext::TextPromptOptions& opt,
     std::cerr << "\nError: " << exception.what() << "\n";
     return 1;
   }
-#else
-  (void)opt;
-  (void)start;
-  std::cerr << "Error: this build has no GPU engine\n";
-  return 1;
-#endif
 }
 
 int RunRunnerChat(const ext::TextPromptOptions& opt,
                   std::chrono::steady_clock::time_point start) {
-#if defined(ENGINE_ENABLE_HIP)
   try {
-    server::InferenceBackend backend;
-    if (!LoadBackend(&backend, opt, opt.vision_model_path, start))
+    const auto backend = LoadBackend(opt, opt.vision_model_path, start);
+    if (!backend)
       return 1;
-    return RunChatSession(backend, opt, std::cin, std::cout,
+    return RunChatSession(*backend, opt, std::cin, std::cout,
                           [&](const server::TextGenerationBackend::Result& r) {
                             if (opt.verbose)
                               PrintStats(r);
@@ -276,12 +266,6 @@ int RunRunnerChat(const ext::TextPromptOptions& opt,
     std::cerr << "\nError: " << exception.what() << "\n";
     return 1;
   }
-#else
-  (void)opt;
-  (void)start;
-  std::cerr << "Error: this build has no GPU engine\n";
-  return 1;
-#endif
 }
 
 void RunBenchSession(server::TextGenerationBackend& backend,
@@ -415,23 +399,16 @@ void RunBenchSession(server::TextGenerationBackend& backend,
 
 int RunRunnerBench(const ext::TextBenchOptions& opt,
                    std::chrono::steady_clock::time_point start) {
-#if defined(ENGINE_ENABLE_HIP)
   try {
-    server::InferenceBackend backend;
-    if (!LoadBackend(&backend, opt, {}, start))
+    const auto backend = LoadBackend(opt, {}, start);
+    if (!backend)
       return 1;
-    RunBenchSession(backend, opt, std::cout);
+    RunBenchSession(*backend, opt, std::cout);
     return 0;
   } catch (const std::exception& exception) {
     std::cerr << "\nError: " << exception.what() << "\n";
     return 1;
   }
-#else
-  (void)opt;
-  (void)start;
-  std::cerr << "Error: this build has no GPU engine\n";
-  return 1;
-#endif
 }
 
 }  // namespace gufo::cli

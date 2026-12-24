@@ -693,6 +693,7 @@ add_library(gufo_llm_cli STATIC
   src/cli/bench/bench.cpp
   src/cli/prompt/prompt.cpp
   src/cli/runner_cli.cpp
+  src/cli/text_engine.cpp
   src/cli/provider_options.cpp)
 # runner_cli.cpp drives the server backend for runner-only providers.
 target_link_libraries(gufo_llm_cli PUBLIC gufo_core gufo_compare gufo_ext_runtime
@@ -1267,6 +1268,7 @@ endfunction()
   endif()
 
   add_subdirectory(tests/cli/transcribe)
+  add_subdirectory(tests/cli/text)
 
   add_subdirectory(tests/runtime/constraint)
 
