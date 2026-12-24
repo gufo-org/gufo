@@ -12,7 +12,7 @@
       "prompt": "A watercolor owl perched on a mossy branch at dawn, soft light through a pine forest",
       "seed": 42,
       "steps": 8,
-      "wall_s": 18.669943
+      "wall_s": 13.694312
     },
     {
       "id": "image-turbo-1344x1344",
@@ -25,7 +25,7 @@
       "prompt": "A watercolor owl perched on a mossy branch at dawn, soft light through a pine forest",
       "seed": 42,
       "steps": 8,
-      "wall_s": 40.559505
+      "wall_s": 26.238795
     },
     {
       "id": "image-turbo-1664x928",
@@ -38,7 +38,7 @@
       "prompt": "A watercolor owl perched on a mossy branch at dawn, soft light through a pine forest",
       "seed": 42,
       "steps": 8,
-      "wall_s": 32.522905
+      "wall_s": 21.728373
     },
     {
       "id": "image-turbo-512x512",
@@ -51,7 +51,7 @@
       "prompt": "A watercolor owl perched on a mossy branch at dawn, soft light through a pine forest",
       "seed": 42,
       "steps": 8,
-      "wall_s": 3.682158
+      "wall_s": 3.108718
     },
     {
       "id": "image-turbo-928x1664",
@@ -64,7 +64,7 @@
       "prompt": "A watercolor owl perched on a mossy branch at dawn, soft light through a pine forest",
       "seed": 42,
       "steps": 8,
-      "wall_s": 33.114786
+      "wall_s": 21.754917
     }
   ]
 }
