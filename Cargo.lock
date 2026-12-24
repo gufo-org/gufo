@@ -310,6 +310,7 @@ dependencies = [
  "bytes",
  "gufo-audio",
  "gufo-base64",
+ "gufo-chat-request",
  "gufo-decision",
  "gufo-embed",
  "gufo-embedding-request",

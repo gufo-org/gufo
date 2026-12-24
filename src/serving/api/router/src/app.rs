@@ -7,7 +7,7 @@ use crate::ffi::{
 use crate::host::{Host, Raised, view};
 use crate::reply::{Answer, Answered, Ended};
 use crate::{
-    decision, embeddings, health, images, llama, media, models, rerank, sdapi, speech,
+    decision, embeddings, health, images, llama, media, models, rerank, sdapi, speech, text,
     transcription, wire,
 };
 use axum::Router;
@@ -46,6 +46,8 @@ pub struct Call<'a> {
     pub method: &'a str,
     pub path: &'a str,
     pub query: &'a str,
+    /// Whom the scheduler counts the request to.
+    pub client: &'a str,
     pub headers: &'a HeaderMap,
     pub body: &'a [u8],
     pub cancel: GufoApiCancel,
@@ -88,11 +90,27 @@ pub type Route = for<'a> fn(&'a Host, &'a Call<'a>) -> Result<Answered<'a>, Rais
 enum Methods {
     /// GET alone; the C++ route table answers other methods.
     Get,
+    /// POST alone, as `Get`.
+    Post,
+    GetPost,
     /// Every method; the route refuses those it does not take.
     Any,
 }
 
+impl Methods {
+    fn take(self, method: &str) -> bool {
+        match self {
+            Self::Get => method == "GET",
+            Self::Post => method == "POST",
+            Self::GetPost => matches!(method, "GET" | "POST"),
+            Self::Any => true,
+        }
+    }
+}
+
 type Entry = (&'static [&'static str], Methods, Route);
+
+const RERANK: &[&str] = &["/v1/rerank", "/v1/reranking", "/rerank", "/reranking", "/v2/rerank"];
 
 /// The Rust routes of a server.
 fn routes(host: &Host) -> Vec<Entry> {
@@ -109,14 +127,36 @@ fn routes(host: &Host) -> Vec<Entry> {
         routes.push((&["/props"], Methods::Get, llama::props));
         routes.push((&["/slots", "/v1/slots"], Methods::Get, llama::slots));
     }
+    if host.text().is_some() {
+        let mut post = |path: &'static [&'static str], route: Route| {
+            routes.push((path, Methods::Post, route));
+        };
+        post(&["/completion"], text::completion);
+        post(&["/tokenize"], text::tokenize);
+        post(&["/apply-template"], text::apply_template);
+        post(&["/v1/chat/completions/input_tokens"], text::count_chat);
+        post(&["/v1/responses/input_tokens"], text::count_responses);
+        post(&["/v1/messages/count_tokens"], text::count_messages);
+        post(&["/infill"], text::unavailable);
+        if host.embeddings().is_none() {
+            post(&["/v1/embeddings"], text::unavailable);
+        }
+        if host.rerank().is_none() {
+            post(RERANK, text::unavailable);
+        }
+        if host.images().is_none() {
+            post(&["/sdapi/v1/txt2img", "/sdapi/v1/img2img"], text::unavailable);
+            routes.push((&["/sdapi/v1/loras"], Methods::Get, text::unavailable_list));
+        }
+        routes.push((&["/lora-adapters"], Methods::GetPost, text::lora_adapters));
+    }
     // Without the service the C++ route table answers these.
     if host.embeddings().is_some() {
         let paths = &["/v1/embeddings", "/embeddings", "/embedding"];
         routes.push((paths, Methods::Any, embeddings::embeddings));
     }
     if host.rerank().is_some() {
-        let paths = &["/v1/rerank", "/v1/reranking", "/rerank", "/reranking", "/v2/rerank"];
-        routes.push((paths, Methods::Any, rerank::rerank));
+        routes.push((RERANK, Methods::Any, rerank::rerank));
     }
     if host.images().is_some() {
         routes.push((
@@ -170,8 +210,7 @@ pub fn answer_call<'a>(host: &'a Host, call: &'a Call<'a>) -> Option<Result<Answ
     routes(host)
         .into_iter()
         .find(|(paths, methods, _)| {
-            paths.iter().any(|path| takes(path, call.path))
-                && (*methods == Methods::Any || call.method == "GET")
+            paths.iter().any(|path| takes(path, call.path)) && methods.take(call.method)
         })
         .map(|(_, _, route)| route(host, call))
 }
@@ -180,6 +219,12 @@ pub fn answer_call<'a>(host: &'a Host, call: &'a Call<'a>) -> Option<Result<Answ
 /// neither wrapped nor copied.
 #[derive(Clone)]
 struct Pending(Arc<Mutex<Option<Exchange>>>);
+
+/// Text generation, whose bodies and replies `--trace` records. Media routes
+/// carry payloads the trace does not explain.
+fn is_traced(method: &str, path: &str) -> bool {
+    method == "POST" && path == "/completion"
+}
 
 /// The level of a request's log lines when nothing went wrong.
 fn log_level(method: &str, path: &str) -> u32 {
@@ -263,6 +308,10 @@ fn answer(
         }
         responder.respond_buffered(answer.status, headers, Bytes::from(answer.body))
     };
+    let traced = !refused && is_traced(method, path) && host.trace_enabled();
+    if traced {
+        host.trace_request(&id, method, path, request.body());
+    }
     let log_raised = |message: Vec<u8>, status: u16, outcome: &str| {
         let message = if message.is_empty() { b"generation failed".to_vec() } else { message };
         let mut line = format!("request={id} event=server_exception reason=").into_bytes();
@@ -278,6 +327,7 @@ fn answer(
         method,
         path,
         query: request.query(),
+        client: request.client(),
         headers: request.headers(),
         body: request.body(),
         cancel: request_cancel(request),
@@ -314,10 +364,31 @@ fn answer(
                 if let Some(code) = answer.error_code.take() {
                     details.extend_from_slice(format!(" error_code={code}").as_bytes());
                 }
-                let connected = send(responder, answer);
+                // The model gave up: logged as an exception, before the reply.
+                if answer.failed {
+                    log_request(status, details.trim_ascii_start(), "failed", GUFO_API_LOG_INFO);
+                    if traced {
+                        host.trace_response(&id, status, "failed", &answer.body);
+                    }
+                    send(responder, answer);
+                    let _ = host.device_lost();
+                    return;
+                }
+                let body =
+                    if traced { Some(Bytes::from(std::mem::take(&mut answer.body))) } else { None };
+                let connected = match &body {
+                    Some(body) => {
+                        let headers = wire::header_list(&answer, &id);
+                        responder.respond_buffered(status, headers, body.clone())
+                    }
+                    None => send(responder, answer),
+                };
+                let outcome = if connected { "completed" } else { "disconnected" };
                 if status >= 400 || !connected || host.log_enabled(level) {
-                    let outcome = if connected { "completed" } else { "disconnected" };
                     log_request(status, &details, outcome, level);
+                }
+                if let Some(body) = body {
+                    host.trace_response(&id, status, outcome, &body);
                 }
             }
         }
@@ -326,6 +397,9 @@ fn answer(
             let (kind, code) = ("internal_error", "server_exception");
             let answer = Answer::error_from(500, &message, kind, code)
                 .unwrap_or_else(|Raised(text)| Answer::error(500, &text, kind, code));
+            if traced {
+                host.trace_response(&id, 500, "failed", &answer.body);
+            }
             send(responder, answer);
         }
     }
@@ -374,7 +448,7 @@ async fn fallback(State(host): State<Arc<Host>>, request: Request) -> Response {
 /// the C++ route table, which answers 404.
 fn handler(methods: Methods, route: Route) -> MethodRouter<Arc<Host>> {
     any(move |State(host): State<Arc<Host>>, request: Request| async move {
-        if methods == Methods::Get && request.method() != Method::GET {
+        if !methods.take(request.method().as_str()) {
             return fallback(State(host), request).await;
         }
         let (head, Some(exchange)) = take_exchange(request) else { return no_exchange() };

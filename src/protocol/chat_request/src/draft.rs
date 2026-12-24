@@ -205,7 +205,7 @@ impl Tools {
 }
 
 /// Everything a decode may set; `None` leaves the C++ field as it was.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Draft {
     pub model: Option<String>,
     pub max_tokens: Option<u64>,
@@ -222,7 +222,7 @@ pub struct Draft {
     pub reasoning: Reasoning,
     pub tools: Tools,
     pub messages: Vec<Message>,
-    pub lora: Vec<(u32, u32)>,
+    pub lora: Vec<(u32, f32)>,
 }
 
 impl Draft {
@@ -247,42 +247,13 @@ impl Draft {
     }
 
     pub fn read_lora(&mut self, value: &gufo_json::Value, count: usize) -> Outcome<()> {
-        use crate::error::bad_request;
-        let items =
-            value.as_array().ok_or_else(|| bad_request("invalid_lora", "lora must be an array"))?;
-        if items.len() > count {
-            return Err(bad_request(
-                "invalid_lora",
-                format!("lora entry {count}: list exceeds registered adapter count"),
-            ));
-        }
-        self.lora.try_reserve_exact(items.len())?;
-        for (index, item) in items.iter().enumerate() {
-            let reject = |why| bad_request("invalid_lora", format!("lora entry {index}: {why}"));
-            let id = item
-                .get("id")
-                .and_then(|n| n.as_number()?.token()?.parse::<u32>().ok())
-                .ok_or_else(|| reject("id must be a nonnegative integer"))?;
-            let number = item
-                .get("scale")
-                .and_then(|n| n.as_number())
-                .and_then(|n| n.token())
-                .ok_or_else(|| reject("scale must be numeric"))?;
-            let scale = number.parse::<f32>().map_err(|_| reject("invalid scale"))?;
-            let significand = number.split(['e', 'E']).next().unwrap_or(number);
-            if !scale.is_finite()
-                || (scale == 0.0 && significand.bytes().any(|b| matches!(b, b'1'..=b'9')))
-            {
-                return Err(reject("scale outside float32 range"));
-            }
-            self.lora.push((id, scale.to_bits()));
-        }
+        self.lora = crate::lora::read(value, count)?;
         Ok(())
     }
 
     pub fn emit(&self, host: &mut impl Host) -> Outcome<()> {
         for &(id, scale) in &self.lora {
-            host.emit(Op::Lora, id, i64::from(scale), &[])?;
+            host.emit(Op::Lora, id, i64::from(scale.to_bits()), &[])?;
         }
         if let Some(model) = &self.model {
             host.emit(Op::Model, 0, 0, model.as_bytes())?;

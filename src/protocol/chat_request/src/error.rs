@@ -29,6 +29,13 @@ pub enum Failure {
 pub type Outcome<T> = Result<T, Failure>;
 
 impl Failure {
+    pub fn with_status(self, status: i32) -> Self {
+        match self {
+            Self::Rejected(rejection) => Self::Rejected(Rejection { status, ..rejection }),
+            other => other,
+        }
+    }
+
     /// Turns `Invalid` into a rejection with `status` and `code`.
     pub fn with(self, status: i32, code: &'static str) -> Self {
         match self {
@@ -50,11 +57,17 @@ pub fn bad_request(code: &'static str, message: impl Into<String>) -> Failure {
 /// `InvalidCompatibilityRequest(message)`, whose `const char*` message ends
 /// at the first NUL.
 pub fn compatibility(message: impl Into<String>) -> Failure {
-    let mut message = message.into();
-    if let Some(end) = message.find('\0') {
+    until_nul(bad_request("invalid_request", message))
+}
+
+/// The rejection as a route that keeps its message as a C string answers it.
+pub fn until_nul(mut failure: Failure) -> Failure {
+    if let Failure::Rejected(Rejection { message, .. }) = &mut failure
+        && let Some(end) = message.find('\0')
+    {
         message.truncate(end);
     }
-    bad_request("invalid_request", message)
+    failure
 }
 
 impl From<std::collections::TryReserveError> for Failure {

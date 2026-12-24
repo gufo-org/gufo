@@ -7,7 +7,7 @@ use crate::ffi::{
     GufoApiFloats, GufoApiHost, GufoApiImage, GufoApiImageMetrics, GufoApiImageOptions,
     GufoApiImageRunner, GufoApiInputs, GufoApiJobs, GufoApiMediaRunner, GufoApiModelFn,
     GufoApiModelRunner, GufoApiPixels, GufoApiReport, GufoApiRequestLog, GufoApiSpeechRunner,
-    GufoApiTranscriptionRunner,
+    GufoApiTextRunner, GufoApiTranscriptionRunner,
 };
 use crate::host::{Host, Raised, view};
 use crate::reply::{Answer, Answered};
@@ -196,6 +196,10 @@ pub fn table(context: *mut c_void) -> GufoApiHost {
             service: std::ptr::null(),
             runner: GufoTranscriptionRunner::NONE,
         },
+        text: GufoApiTextRunner::NONE,
+        trace_enabled: None,
+        trace_request: None,
+        trace_response: None,
         images: GufoApiImageRunner {
             service: std::ptr::null(),
             context: std::ptr::null_mut(),
@@ -555,7 +559,7 @@ fn embed(service: &GufoEmbedService, run: EmbedFn, inputs_new: NewFn) -> Result<
     let body = br#"{"input":"a"}"#;
     let (id, headers) = ("", &HeaderMap::new());
     let (method, path) = ("POST", "/v1/embeddings");
-    let call = Call { id, method, path, query: "", headers, body, cancel };
+    let call = Call { id, method, path, query: "", client: "", headers, body, cancel };
     answer_call(&host, &call).unwrap().map(Answered::whole)
 }
 
@@ -698,6 +702,7 @@ pub fn refuse_each(host: &Host, path: &str, body: &str, status: u16) -> usize {
         method: "POST",
         path,
         query: "",
+        client: "",
         headers: &headers,
         body: body.as_bytes(),
         cancel,
@@ -951,6 +956,7 @@ fn a_lost_device_comes_before_the_cancellation_of_an_image_request() {
         for path in ["/v1/images/generations", "/sdapi/v1/txt2img"] {
             let call = Call {
                 id: "",
+                client: "",
                 method: "POST",
                 path,
                 query: "",

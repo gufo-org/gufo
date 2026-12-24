@@ -10,11 +10,13 @@
 
 mod anthropic;
 mod chat;
+pub mod completion;
 mod content;
 mod draft;
 mod error;
 mod fields;
 mod host;
+pub mod lora;
 mod message;
 mod options;
 mod reasoning;
@@ -25,7 +27,7 @@ mod tool_choice;
 mod tools;
 
 use draft::{Draft, Reasoning, ToolChoice, Tools};
-use error::Failure;
+pub use error::{Failure, Outcome, Rejection};
 pub use gufo_ffi::Text as GufoChatBytes;
 use gufo_ffi::guard_or;
 use host::{Callbacks, Host};

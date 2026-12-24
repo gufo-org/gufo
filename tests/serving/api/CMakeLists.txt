@@ -51,6 +51,12 @@ gufo_add_test(rerank_api_test
   LABELS cpu server http api correctness
   TIMEOUT 30)
 
+gufo_add_test(text_request_test
+  SOURCES text_request_test.cpp
+  LIBS gufo_http
+  LABELS cpu server text
+  TIMEOUT 60)
+
 gufo_add_test(transcription_request_test
   SOURCES transcription_request_test.cpp
   LIBS gufo_http

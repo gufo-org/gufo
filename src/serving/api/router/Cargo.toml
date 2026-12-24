@@ -13,6 +13,7 @@ axum = { version = "=0.8.9", default-features = false }
 bytes = { version = "=1.10.1", default-features = false, features = ["std"] }
 gufo-audio = { path = "../../audio" }
 gufo-base64 = { path = "../../../formats/base64" }
+gufo-chat-request = { path = "../../../protocol/chat_request" }
 gufo-decision = { path = "../../decision" }
 gufo-embed = { path = "../../embed" }
 gufo-embedding-request = { path = "../../../protocol/embedding_request" }

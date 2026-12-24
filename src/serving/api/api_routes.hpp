@@ -149,6 +149,8 @@ bool IsListenAddress(const std::string& host);
 /// `handle_signals`) to stop: its graceful shutdown has started.
 [[nodiscard]] bool ShutdownRequested() noexcept;
 
+struct TextHostContext;
+
 /// Minimal bounded HTTP/1.1 server for trusted-LAN model serving.
 class HttpServer {
 public:
@@ -209,6 +211,8 @@ private:
   std::shared_ptr<RerankService> rerank_;
   std::shared_ptr<MediaService> media_;
   HttpServerOptions options_;
+  /// What the Rust text routes call; set with a text model.
+  std::unique_ptr<TextHostContext> text_host_;
   std::function<std::string()> metrics_;
   GufoHttpServer* server_ = nullptr;
   std::atomic<bool> stopped_{false};

@@ -53,6 +53,8 @@ pub struct Answered<'a> {
     pub details: Vec<u8>,
     /// The `code` of an error body, for the log.
     pub error_code: Option<Cow<'static, str>>,
+    /// The model gave the request up, which the log tells from a refusal.
+    pub failed: bool,
 }
 
 #[cfg(test)]
@@ -60,8 +62,8 @@ impl Answered<'_> {
     /// The answer of a route that does not stream.
     pub fn whole(self) -> Answer {
         assert!(self.stream.is_none());
-        let Self { status, headers, body, file, details, error_code, .. } = self;
-        Answered { status, headers, body, file, stream: None, details, error_code }
+        let Self { status, headers, body, file, details, error_code, failed, .. } = self;
+        Answered { status, headers, body, file, stream: None, details, error_code, failed }
     }
 }
 
@@ -75,6 +77,7 @@ impl Answer {
             stream: None,
             details: Vec::new(),
             error_code: None,
+            failed: false,
         }
     }
 
@@ -94,8 +97,9 @@ impl Answer {
         status: u16,
         message: &[u8],
         kind: &str,
-        code: &'static str,
+        code: impl Into<Cow<'static, str>>,
     ) -> Result<Self, Raised> {
+        let code = code.into();
         let body = json::object(|o| {
             o.key("error").object(|e| {
                 e.key("message").string(message);
@@ -103,7 +107,7 @@ impl Answer {
                 e.key("code").string(code.as_bytes());
             });
         })?;
-        Ok(Self { status, error_code: Some(code.into()), ..Self::ok(body) })
+        Ok(Self { status, error_code: Some(code), ..Self::ok(body) })
     }
 
     /// An error of the embedding and rerank routes with a fixed text.

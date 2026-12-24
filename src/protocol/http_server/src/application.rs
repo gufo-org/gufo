@@ -171,6 +171,12 @@ impl HandlerRequest {
         &self.head.headers
     }
 
+    /// The socket peer, or for a loopback peer the client a local proxy named
+    /// in `X-Forwarded-For`.
+    pub fn client(&self) -> &str {
+        &self.client
+    }
+
     pub fn body(&self) -> &[u8] {
         &self.body
     }

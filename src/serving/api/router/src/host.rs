@@ -10,6 +10,7 @@ use crate::memory::copy;
 use crate::painter::Painter;
 use crate::reply::Answer;
 use crate::service::Model;
+use crate::text_model::TextModel;
 use gufo_audio::clip::Transcriber;
 use gufo_audio::speech::Speaker;
 use gufo_embedding_request::GufoEmbeddingOptions;
@@ -259,6 +260,11 @@ impl Host {
         unsafe { Media::new(&self.table.media) }
     }
 
+    pub fn text(&self) -> Option<TextModel<'_>> {
+        // SAFETY: as above.
+        unsafe { TextModel::new(&self.table.text) }
+    }
+
     pub fn transcriber(&self) -> Option<Transcriber<'_>> {
         let GufoApiTranscriptionRunner { service, runner } = &self.table.transcription;
         // SAFETY: as above.
@@ -304,6 +310,27 @@ impl Host {
         if let Some(call) = self.table.log {
             // SAFETY: both views are valid for the call.
             unsafe { call(self.table.context, level, view(component.as_bytes()), view(message)) };
+        }
+    }
+
+    pub fn trace_enabled(&self) -> bool {
+        // SAFETY: `new` requires the context valid.
+        self.table.trace_enabled.is_some_and(|call| unsafe { call(self.table.context) } != 0)
+    }
+
+    pub fn trace_request(&self, id: &str, method: &str, path: &str, body: &[u8]) {
+        if let Some(call) = self.table.trace_request {
+            let [id, method, path] = [id, method, path].map(|text| view(text.as_bytes()));
+            // SAFETY: every view is valid for the call.
+            unsafe { call(self.table.context, id, method, path, view(body)) };
+        }
+    }
+
+    pub fn trace_response(&self, id: &str, status: u16, outcome: &str, body: &[u8]) {
+        if let Some(call) = self.table.trace_response {
+            let (id, outcome) = (view(id.as_bytes()), view(outcome.as_bytes()));
+            // SAFETY: as for `trace_request`.
+            unsafe { call(self.table.context, id, i32::from(status), outcome, view(body)) };
         }
     }
 

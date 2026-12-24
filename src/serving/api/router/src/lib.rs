@@ -28,6 +28,8 @@ mod sdapi;
 mod service;
 mod speech;
 mod stod;
+mod text;
+mod text_model;
 mod transcription;
 mod wire;
 
@@ -39,5 +41,7 @@ mod media_tests;
 mod speech_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod text_tests;
 #[cfg(test)]
 mod transcription_tests;

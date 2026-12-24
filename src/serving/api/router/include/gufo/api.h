@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "gufo/audio.h"
+#include "gufo/chat_request.h"
 #include "gufo/decision.h"
 #include "gufo/embed.h"
 #include "gufo/embedding_request.h"
@@ -504,6 +505,134 @@ typedef struct GufoApiSpeechRunner {
   GufoSpeechRunner runner;
 } GufoApiSpeechRunner;
 
+/* How a call of the text model ended. */
+#define GUFO_API_END_OK 0u
+/* The model cannot do this. */
+#define GUFO_API_END_MISSING 1u
+/* The body asks for a stream, which this call does not have. */
+#define GUFO_API_END_STREAMS 2u
+/* `chat`: `text` is the reply's body. `check_sampling`: the message. */
+#define GUFO_API_END_REJECTED 3u
+/* The model says that the prompt is too long, or invalid. */
+#define GUFO_API_END_TOO_LONG 4u
+#define GUFO_API_END_INVALID 5u
+/* The scheduler refused or stopped the request. */
+#define GUFO_API_END_GENERATION 6u
+/* Another exception, and one without a message. */
+#define GUFO_API_END_THREW 7u
+#define GUFO_API_END_UNKNOWN 8u
+
+/* Valid during the callback that gets it. */
+typedef struct GufoApiTextEnded {
+  uint32_t end;
+  /* The result, the reply or the message. */
+  GufoHttpSliceView text;
+  /* REJECTED and GENERATION: the HTTP status and the error's code. */
+  int status;
+  GufoHttpSliceView code;
+  /* GENERATION. */
+  bool retryable;
+  bool has_required_bytes;
+  bool has_remaining_bytes;
+  uint64_t required_bytes;
+  uint64_t remaining_bytes;
+  /* Counted tokens, or the text's. */
+  uint64_t count;
+  const uint32_t* tokens;
+} GufoApiTextEnded;
+
+typedef void (*GufoApiTextEndedFn)(void* out, const GufoApiTextEnded* ended);
+
+typedef struct GufoApiLora {
+  uint32_t id;
+  float scale;
+} GufoApiLora;
+
+typedef struct GufoApiLoraListing {
+  uint64_t id;
+  GufoHttpSliceView path;
+  float scale;
+  GufoHttpSliceView task_name;
+  GufoHttpSliceView prompt_prefix;
+  /* How a steering vector acts; empty for a LoRA adapter. */
+  GufoHttpSliceView steering;
+} GufoApiLoraListing;
+
+typedef void (*GufoApiLoraFn)(void* out, const GufoApiLoraListing* adapter);
+
+/* A raw prompt to complete. */
+typedef struct GufoApiCompletion {
+  GufoHttpSliceView prompt;
+  /* 0: the server's default. */
+  uint32_t max_tokens;
+  const GufoChatSampling* sampling;
+  const GufoHttpSliceView* stops;
+  size_t stops_len;
+  const GufoApiLora* lora;
+  size_t lora_len;
+  bool cache_prompt;
+  bool cache_persist;
+  bool cache_capture;
+} GufoApiCompletion;
+
+typedef struct GufoApiCompleted {
+  GufoHttpSliceView text;
+  /* The output limit ended the text, or `stop_sequence` did. */
+  bool limited;
+  bool matched;
+  bool cancelled;
+  GufoHttpSliceView stop_sequence;
+  uint64_t prompt_tokens;
+  uint64_t cached_prompt_tokens;
+  uint64_t completion_tokens;
+  double ttft_ms;
+  double mean_inter_token_ms;
+  double max_inter_token_ms;
+  /* JSON objects. */
+  GufoHttpSliceView timings;
+  GufoHttpSliceView usage;
+  GufoHttpSliceView log_details;
+} GufoApiCompleted;
+
+typedef void (*GufoApiCompletedFn)(void* out,
+                                   const GufoApiCompleted* completed);
+
+/* Whose request it is, in the scheduler and in its trace. */
+typedef struct GufoApiCaller {
+  GufoHttpSliceView request_id;
+  GufoHttpSliceView client;
+} GufoApiCaller;
+
+/* What to do with the prompt of a chat body. */
+#define GUFO_API_CHAT_COUNT 0u
+#define GUFO_API_CHAT_COUNT_RESPONSES 1u
+#define GUFO_API_CHAT_COUNT_MESSAGES 2u
+#define GUFO_API_CHAT_RENDER 3u
+
+/* The text model. Each call but `serves_model` calls `ended` once, except
+ * `complete`, which calls `completed` instead when it ends OK. */
+typedef struct GufoApiTextRunner {
+  /* NULL without a text model: the routes then do not exist. */
+  void* context;
+  size_t lora_count;
+  int (*serves_model)(void* context, GufoHttpSliceView name);
+  /* Checks the options together with the server's defaults. */
+  void (*check_sampling)(void* context, const GufoChatSampling* options,
+                         GufoApiTextEndedFn ended, void* out);
+  void (*complete)(void* context, const GufoApiCaller* caller,
+                   const GufoApiCompletion* request, GufoApiCancel cancel,
+                   GufoApiCompletedFn completed, GufoApiTextEndedFn ended,
+                   void* out);
+  void (*tokenize)(void* context, const GufoApiCaller* caller,
+                   GufoHttpSliceView text, GufoApiTextEndedFn ended, void* out);
+  void (*chat)(void* context, const GufoApiCaller* caller, uint32_t use,
+               GufoHttpSliceView body, GufoApiTextEndedFn ended, void* out);
+  void (*list_lora)(void* context, GufoApiLoraFn adapter,
+                    GufoApiTextEndedFn ended, void* out);
+  void (*replace_lora)(void* context, const GufoApiLora* lora, size_t len,
+                       GufoApiTextEndedFn ended, void* out);
+} GufoApiTextRunner;
+
 typedef struct GufoApiHost {
   void* context;
   /* What a lost device answers. */
@@ -536,6 +665,14 @@ typedef struct GufoApiHost {
   GufoApiMediaRunner media;
   GufoApiSpeechRunner speech;
   GufoApiTranscriptionRunner transcription;
+  GufoApiTextRunner text;
+  /* Whether requests are recorded, and their two records. */
+  int (*trace_enabled)(void* context);
+  void (*trace_request)(void* context, GufoHttpSliceView id,
+                        GufoHttpSliceView method, GufoHttpSliceView path,
+                        GufoHttpSliceView body);
+  void (*trace_response)(void* context, GufoHttpSliceView id, int status,
+                         GufoHttpSliceView outcome, GufoHttpSliceView body);
   int (*log_enabled)(void* context, uint32_t level);
   void (*log)(void* context, uint32_t level, GufoHttpSliceView component,
               GufoHttpSliceView message);
