@@ -78,6 +78,18 @@ These hold for every change and are rechecked before each commit:
   checkpoints and prefix reuse and compares each continuation with an
   uncached run bit for bit.
 
+## Benchmark runs
+
+The Strix Halo tables in [BENCHMARKS.md](BENCHMARKS.md) come from one
+`tools/bench/bench-model.py` run on December 24, 2026: Gufo `722812fb`
+(binary SHA-256 `2493722d`), Unsloth revision `25d0e957`, `performance`
+platform profile, GPU at 38 to 41 °C at the start of each table. On the mixed
+text, greedy MTP output equals AR output at all 11 depths; every multi-user
+completion, on both texts, equals its one-user AR reference. At depth 0 and with one user the MTP rates
+differ (85.1 and 92.4 tok/s, mixed text) because the two prompts are cut
+differently and get different answers: 69 and 74 of the 128 tokens were
+accepted drafts. AR measures 52.4 and 52.5 tok/s there.
+
 ## Reproduce
 
 ```sh
