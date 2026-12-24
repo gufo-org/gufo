@@ -124,8 +124,10 @@ core `loom` extension serves, keeps its file in
 `BENCHMARKS.md` beside it. Its `model.package` names the package's Hugging Face
 `repo` and the `revision` measured, so the website can show the results on the
 package's catalogue entry. `tools/ci/check-benchmarks.py` checks these files
-like the models' files. The release freshness gate does not cover them: a
-package's numbers follow its revision, not Gufo's `src/models/loom/` code.
+like the models' files, and the release freshness gate requires a new run of
+every package when `src/models/loom/` changes. It does not read
+`docs/internal/models/loom/benchmarks.json`, which holds older numbers of other
+packages.
 
 A results file holds:
 
