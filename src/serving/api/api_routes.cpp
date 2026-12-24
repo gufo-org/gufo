@@ -6,43 +6,27 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cerrno>
-#include <charconv>
 #include <chrono>
-#include <cmath>
-#include <condition_variable>
-#include <csignal>
 #include <cstdint>
-#include <cstdlib>
-#include <cstring>
-#include <ctime>
 #include <exception>
-#include <iomanip>
-#include <iostream>
 #include <limits>
 #include <mutex>
 #include <optional>
-#include <random>
 #include <ranges>
-#include <sstream>
 #include <stdexcept>
 #include <stop_token>
 #include <system_error>
 #include <thread>
 #include <utility>
 
-#include "src/families/qwen/text/chat_template.hpp"
 #include "src/formats/json/cpp/json.hpp"
-#include "src/formats/utf8/utf8.hpp"
 #include "src/platform/ffi/cpp/rust_callback.hpp"
 #include "src/platform/os/shutdown_signal.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/logging/trace.hpp"
-#include "src/runtime/model/prompt_too_long.hpp"
 #include "src/serving/api/cache_events_api.hpp"
 #include "src/serving/api/media_model.hpp"
 #include "src/serving/api/model_service_host.hpp"
-#include "src/serving/api/responses_logprobs.hpp"
 #include "src/serving/api/text_runner_host.hpp"
 #include "src/serving/api/video_api.hpp"
 #include "src/serving/api/websocket_upgrade.hpp"
@@ -57,7 +41,6 @@
 #include "src/serving/media/media_service/cpp/media_service.hpp"
 #include "src/serving/text/chat_request.hpp"
 #include "src/serving/text/sampling_request.hpp"
-#include "src/serving/text/stop_sequences.hpp"
 #include "src/serving/vision/image_service/cpp/image_service.hpp"
 #include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
 

@@ -4,15 +4,12 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <iterator>
 #include <new>
 #include <stdexcept>
 #include <utility>
 #include <vector>
 
 #include "src/platform/ffi/cpp/rust_callback.hpp"
-#include "src/serving/text/logprobs.hpp"
-#include "src/serving/text/stop_sequences.hpp"
 
 namespace gufo::server {
 namespace {
@@ -153,51 +150,6 @@ std::optional<SamplingRequestError> ParseSamplingConfig(
     return error;
   *output = defaults;
   return ApplySampling(options, output);
-}
-
-std::optional<SamplingRequestError> ParseLogprobs(
-    const json::Value& body, bool chat, sampling::SamplingConfig* config) {
-  const auto members = MembersOf(body);
-  std::int64_t count = GUFO_CHAT_UNSET;
-  Reason reason;
-  auto error =
-      Finish(gufo_chat_read_logprobs(members.data(), members.size(),
-                                     chat ? 1 : 0, &count, &reason, Keep),
-             reason);
-  config->logprobs.reset();
-  if (!error && count >= 0)
-    config->logprobs = static_cast<std::uint32_t>(count);
-  return error;
-}
-
-std::optional<std::string> ParseStopSequences(
-    const json::Value* value, StopSequenceFormat format,
-    std::vector<std::string>* output) {
-  output->clear();
-  if (value == nullptr)
-    return std::nullopt;
-  std::vector<std::int64_t> lengths;
-  const auto length = [](const json::Value& item) {
-    return item.is_string() ? static_cast<std::int64_t>(item.str().size()) : -1;
-  };
-  if (value->is_array()) {
-    lengths.reserve(value->size());
-    std::ranges::transform(value->items(), std::back_inserter(lengths), length);
-  } else {
-    lengths.push_back(length(*value));
-  }
-  Reason reason;
-  if (auto error =
-          Finish(gufo_chat_check_stops(format == StopSequenceFormat::kAnthropic,
-                                       KindOf(*value), lengths.data(),
-                                       lengths.size(), &reason, Keep),
-                 reason))
-    return std::move(error->message);
-  if (value->is_string())
-    output->push_back(value->str());
-  for (const auto& item : value->items())
-    output->push_back(item.str());
-  return std::nullopt;
 }
 
 }  // namespace gufo::server

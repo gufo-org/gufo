@@ -20,19 +20,7 @@ int main() {
       decoder.DecodeToken({{1, -0.1}, {{3, -2}, {1, -0.1}}}, decode);
   assert(second.entries.size() == 2);
   assert(second.entries[0].token == "é" && second.entries[1].token == "ê");
-  const auto disabled =
-      gufo::json::parse(R"({"logprobs":null,"top_logprobs":null})");
   gufo::sampling::SamplingConfig config;
-  assert(!ParseLogprobs(disabled, true, &config) && !config.logprobs);
-  for (const auto* body :
-       {"{}", R"({"logprobs":false})", R"({"top_logprobs":0})"}) {
-    config.logprobs = 20;
-    assert(!ParseLogprobs(gufo::json::parse(body), true, &config));
-    assert(!config.logprobs);
-  }
-  assert(
-      !ParseLogprobs(gufo::json::parse(R"({"logprobs":true})"), true, &config));
-  assert(config.logprobs == 0);
   for (const auto* body :
        {"{}", R"({"include":null})", R"({"include":[],"top_logprobs":20})",
         R"({"include":["reasoning.encrypted_content"]})"}) {

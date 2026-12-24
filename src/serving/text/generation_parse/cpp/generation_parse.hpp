@@ -45,8 +45,8 @@ struct GenerationMarkup {
   std::string_view reasoning_separator{"\r\n"};
 };
 
-/// The markup of the dialect the request admitted; the endpoints
-/// (openai_chat.cpp) define it.
+/// The markup of the dialect the request admitted, from
+/// `serving/api/generation_host.cpp`.
 GenerationMarkup SelectGenerationMarkup(const std::optional<std::string>& id);
 
 /// What one response is parsed with. `tools` must outlive the parser.

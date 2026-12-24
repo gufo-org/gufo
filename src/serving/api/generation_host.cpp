@@ -34,7 +34,6 @@ namespace {
 constexpr std::array<std::string_view, 1> kToolMarkers{
     tokenization::QwenToolSyntax::kCallOpen,
 };
-using ToolMarkerSet = std::span<const std::string_view>;
 using ToolCloserSet = std::span<const std::string_view>;
 
 // Closers eligible for removal immediately after an accepted call. Standalone
@@ -57,8 +56,6 @@ constexpr std::array<std::string_view, 6> kToolClosers{
     "</function_results>",
     "</tool_calls>",
 };
-
-// The call markup of one admitted request's tool dialect.
 
 }  // namespace
 
@@ -245,9 +242,8 @@ void StartCompletion(const TextHostContext& context,
   const Trace::RequestScope scope{std::string(generation->request_id)};
   auto read = ReadCompletion(backend, request);
   // The request alone decides, not the server's sampling defaults.
-  read.sampling.logprobs = request.has_logprobs
-                               ? std::optional(request.top_logprobs)
-                               : std::nullopt;
+  read.sampling.logprobs =
+      request.has_logprobs ? std::optional(request.top_logprobs) : std::nullopt;
   generation->model = backend.model_id();
   generation->request = backend.start_complete(
       Text(request.prompt), read.max_tokens, read.sampling,

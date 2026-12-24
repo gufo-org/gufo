@@ -608,23 +608,10 @@ void Values() {
     else
       transcript << "ok" << Describe(config, Usual()) << '\n';
   };
-  const auto logprobs = [](std::string_view name, const json::Value& body,
-                           bool chat) {
-    SamplingConfig config = Usual();
-    config.logprobs = 3;
-    const auto error = server::ParseLogprobs(body, chat, &config);
-    transcript << name << (chat ? " chat" : " raw") << " => ";
-    if (error)
-      transcript << error->code << ": " << error->message << '\n';
-    else
-      transcript << "ok" << Describe(config, Usual()) << '\n';
-  };
   for (const std::string_view text :
        {"null", "[]", "[1]", "\"x\"", "1", "{}"}) {
     const auto body = json::parse(text);
     sampling(text, body);
-    logprobs(text, body, true);
-    logprobs(text, body, false);
   }
   for (const auto& [name, value] :
        {std::pair{"nan", std::numeric_limits<double>::quiet_NaN()},
@@ -636,29 +623,11 @@ void Values() {
       body[std::string(field)] = value;
       sampling(std::string(field) + " " + name, body);
     }
-    auto body = json::Value::object();
-    body["logprobs"] = value;
-    logprobs(name, body, false);
   }
   const auto error =
       server::ParseSamplingConfig(json::Value::object(), Usual(), nullptr);
   transcript << "no output => " << error->code << ": " << error->message
              << '\n';
-  for (const auto format : {server::StopSequenceFormat::kOpenAi,
-                            server::StopSequenceFormat::kAnthropic}) {
-    for (const std::string_view text :
-         {"null", R"("a")", R"(["a","b"])", R"(["a",1])", R"(["a",""])"}) {
-      const auto value = json::parse(text);
-      std::vector<std::string> stops{"old"};
-      const auto reason = server::ParseStopSequences(&value, format, &stops);
-      transcript << "stop " << text << " => " << reason.value_or("ok")
-                 << (reason ? "" : Describe(stops)) << '\n';
-    }
-    std::vector<std::string> stops{"old"};
-    const auto reason = server::ParseStopSequences(nullptr, format, &stops);
-    transcript << "stop absent => " << reason.value_or("ok")
-               << (reason ? "" : Describe(stops)) << '\n';
-  }
 }
 
 }  // namespace

@@ -46,9 +46,6 @@ struct TokenPiece {
 
 /// Reads the logprobs options of Chat Completions (`chat`) or raw
 /// Completions; the checks are in src/protocol/chat_request.
-[[nodiscard]] std::optional<SamplingRequestError> ParseLogprobs(
-    const json::Value& body, bool chat, sampling::SamplingConfig* config);
-
 /// Correct byte-fallback tokens against the last four sampled token pieces,
 /// independently for every alternative (vLLM v0.32.0 LogprobsProcessor).
 class LogprobDecoder {

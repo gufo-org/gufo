@@ -119,6 +119,7 @@ mod tests {
         assert_eq!(read(Format::OpenAi, r#""a\u0000""#).unwrap(), ["a\0"]);
         assert_eq!(read(Format::OpenAi, r#"["b","a","b"]"#).unwrap(), ["b", "a", "b"]);
         assert_eq!(read(Format::Anthropic, r#"["a"]"#).unwrap(), ["a"]);
+        assert_eq!(take(Format::OpenAi, None).unwrap(), [""; 0]);
         for text in ["null", r#""a""#, "1", "{}"] {
             assert_eq!(
                 read(Format::Anthropic, text).unwrap_err(),
@@ -143,6 +144,9 @@ mod tests {
             error(Format::Anthropic, r#"["a",""]"#),
             "stop sequences must contain 1 to 4096 UTF-8 bytes"
         );
+        for format in [Format::OpenAi, Format::Anthropic] {
+            assert_eq!(error(format, r#"["a",1]"#), "stop sequences must be strings");
+        }
         let items = |count: usize, length: usize| {
             check(Format::Anthropic, Stops::Many(vec![Some(length); count].into_iter()))
         };

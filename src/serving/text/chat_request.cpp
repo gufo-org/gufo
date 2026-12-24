@@ -645,20 +645,6 @@ std::optional<HttpResponse> DecodeChatRequest(
   return std::nullopt;
 }
 
-std::optional<HttpResponse> DecodeLora(
-    std::string_view body, std::size_t count,
-    std::vector<ext::TextLoraScale>* output) {
-  core::ImageReadBudget budget;
-  Decoder decoder(FragmentEnvironment(), budget);
-  GufoChatDefaults defaults{};
-  defaults.reasoning = ToC(ReasoningOptions{});
-  defaults.lora_count = count;
-  if (!Run(GUFO_CHAT_FRAGMENT_LORA, body, defaults, decoder))
-    return std::move(decoder.rejection);
-  *output = std::move(decoder.pending.chat.lora);
-  return std::nullopt;
-}
-
 std::optional<HttpResponse> DecodeResponseControls(const json::Value& body,
                                                    ChatRequest* chat) {
   return DecodeFragment(GUFO_CHAT_FRAGMENT_RESPONSE_CONTROLS, body, chat);

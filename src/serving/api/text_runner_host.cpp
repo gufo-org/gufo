@@ -46,7 +46,7 @@ std::vector<ext::TextLoraScale> Adapters(const GufoApiLora* lora,
 
 void Complete(TextGenerationBackend& backend, const GufoApiCaller& caller,
               const GufoApiCompletion& request, GufoApiCancel cancel,
-              GufoApiCompletedFn completed, const End& end, void* out) {
+              GufoApiCompletedFn completed, void* out) {
   const Trace::RequestScope scope{std::string(Text(caller.request_id))};
   const auto [max_tokens, sampling, stops, lora] =
       ReadCompletion(backend, request);
@@ -169,8 +169,7 @@ GufoApiTextRunner TextHost(const TextHostContext& context) {
                        void* out) noexcept {
     const End end{ended, out};
     Guard(end, [&] {
-      Complete(*Of(context).backend, *caller, *request, cancel, completed, end,
-               out);
+      Complete(*Of(context).backend, *caller, *request, cancel, completed, out);
     });
   };
   runner.tokenize = [](void* context, const GufoApiCaller* caller,

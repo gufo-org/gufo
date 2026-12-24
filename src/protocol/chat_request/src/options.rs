@@ -7,7 +7,6 @@ use crate::GufoChatDecode;
 use crate::error::{Failure, Outcome};
 use crate::host::{GufoChatRejection, rejection};
 use crate::sampling::{GufoChatSampling, Kind, Members};
-use crate::stops::{self, Format, Stops};
 use gufo_ffi::{Text as GufoChatBytes, guard_or, input};
 use std::ffi::c_void;
 
@@ -102,63 +101,6 @@ pub unsafe extern "C" fn gufo_chat_read_sampling(
     })
 }
 
-/// Reads the logprobs options of a body's members. See
-/// include/gufo/chat_request.h.
-///
-/// # Safety
-/// As for `gufo_chat_read_sampling`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_chat_read_logprobs(
-    members: *const GufoChatMember,
-    count: usize,
-    chat: i32,
-    out: *mut i64,
-    context: *mut c_void,
-    reject: GufoChatReject,
-) -> GufoChatDecode {
-    guard_or(GufoChatDecode::Internal, || {
-        // SAFETY: the caller guarantees the members and `out`.
-        let (members, out) = unsafe { (read(members, count)?, out.as_mut()?) };
-        let result =
-            if chat != 0 { members.chat_logprobs() } else { members.completion_logprobs() };
-        // SAFETY: the caller allows the callback.
-        unsafe { finish(result, context, reject, |value| *out = value.map_or(-1, i64::from)) }
-    })
-}
-
-/// Checks a stop value given by its kind and string lengths. See
-/// include/gufo/chat_request.h.
-///
-/// # Safety
-/// `lengths` points to `count` values, or `count` is 0; `reject` may be
-/// called with `context` during the call.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_chat_check_stops(
-    anthropic: i32,
-    kind: i32,
-    lengths: *const i64,
-    count: usize,
-    context: *mut c_void,
-    reject: GufoChatReject,
-) -> GufoChatDecode {
-    guard_or(GufoChatDecode::Internal, || {
-        // SAFETY: the caller guarantees the lengths.
-        let lengths = unsafe { input(lengths, count) }?;
-        let items = lengths.iter().map(|length| usize::try_from(*length).ok());
-        let stops = match kind {
-            KIND_NULL => Stops::Null,
-            KIND_STRING => Stops::One(items.clone().next()??),
-            KIND_ARRAY => Stops::Many(items),
-            KIND_BOOL | KIND_NUMBER | KIND_OBJECT => Stops::Other,
-            _ => return None,
-        };
-        let format = if anthropic != 0 { Format::Anthropic } else { Format::OpenAi };
-        let result = stops::check(format, stops).map_err(|error| error.with(400, "invalid_stop"));
-        // SAFETY: the caller allows the callback.
-        unsafe { finish(result, context, reject, |()| ()) }
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,14 +159,6 @@ mod tests {
                     null,
                     Some(keep)
                 ),
-                GufoChatDecode::Internal
-            );
-            assert_eq!(
-                gufo_chat_read_logprobs(std::ptr::null(), 0, 1, &mut 0, null, None),
-                GufoChatDecode::Internal
-            );
-            assert_eq!(
-                gufo_chat_check_stops(0, KIND_STRING, std::ptr::null(), 0, null, Some(keep)),
                 GufoChatDecode::Internal
             );
         }

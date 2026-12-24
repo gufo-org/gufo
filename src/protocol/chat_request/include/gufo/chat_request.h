@@ -37,7 +37,6 @@ typedef enum GufoChatApi {
   GUFO_CHAT_FRAGMENT_RESPONSE_ITEM = 4,
   /* ParseAnthropicToolControls on the request in GufoChatDefaults. */
   GUFO_CHAT_FRAGMENT_ANTHROPIC_TOOLS = 5,
-  GUFO_CHAT_FRAGMENT_LORA = 6,
 } GufoChatApi;
 
 /* Values of an optional field: unset, false or true. */
@@ -298,21 +297,6 @@ typedef void (*GufoChatReject)(void* context,
 GufoChatDecode gufo_chat_read_sampling(const GufoChatMember* members,
                                        size_t count, GufoChatSampling* out,
                                        void* context, GufoChatReject reject);
-
-/* The same for logprobs: *out is the alternatives per token, or
-   GUFO_CHAT_UNSET for no logprobs. chat is 1 for the members Chat Completions
-   has ("logprobs" and "top_logprobs") and 0 for raw Completions ("logprobs"
-   is the count). */
-GufoChatDecode gufo_chat_read_logprobs(const GufoChatMember* members,
-                                       size_t count, int32_t chat, int64_t* out,
-                                       void* context, GufoChatReject reject);
-
-/* Checks a value of "stop", or with anthropic 1 of "stop_sequences": its
-   GufoChatKind and the byte length of the string or of each array item, -1
-   for an item that is not a string. */
-GufoChatDecode gufo_chat_check_stops(int32_t anthropic, int32_t kind,
-                                     const int64_t* lengths, size_t count,
-                                     void* context, GufoChatReject reject);
 
 #ifdef __cplusplus
 }
