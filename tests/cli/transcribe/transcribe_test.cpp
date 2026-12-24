@@ -1,13 +1,17 @@
 #include "src/cli/transcribe/transcribe.hpp"
 
 #include <cstdint>
+#include <cstdlib>
+#include <fstream>
 #include <gufo/ext/asr.hpp>
 #include <gufo/ext/registry.hpp>
 #include <iostream>
+#include <iterator>
 #include <memory>
-#include <sstream>
 #include <string>
+#include <string_view>
 
+#include "src/cli/cli_host.hpp"
 #include "src/formats/json/cpp/json.hpp"
 
 namespace {
@@ -102,102 +106,133 @@ void gufo::ext::RegisterBuiltExtensions(gufo::ext::Registry& registry) {
   });
 }
 
+namespace {
+
+using gufo::cli::kTranscribeHost;
+
+GufoCliBytes Bytes(std::string_view text) {
+  return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
+}
+
+std::string Text(GufoCliBytes bytes) {
+  return {reinterpret_cast<const char*>(bytes.data), bytes.len};
+}
+
+void Keep(void* context, GufoCliBytes text) {
+  *static_cast<std::string*>(context) = Text(text);
+}
+
+void Check(bool ok, const char* what) {
+  if (!ok) {
+    std::cerr << "FAIL: " << what << '\n';
+    std::exit(1);
+  }
+}
+
+/// The transcript and facts of one command with the model in `selected` mode.
+struct Heard {
+  std::string text;
+  std::string backend;
+  std::size_t generated_tokens = 0;
+  gufo::json::Value facts;
+};
+
+struct Transcriber {
+  GufoCliRegistry registry;
+  GufoCliTranscriber* handle = nullptr;
+  GufoCliTranscribeModel model{};
+  std::string error;
+
+  explicit Transcriber(Mode selected) {
+    mode = selected;
+    // src/cli/cli_host.cpp opens the registry this way before the command line
+    // is read; the run probes the providers it registered.
+    gufo::ext::RegisterBuiltExtensions(registry.registry);
+    handle = kTranscribeHost.create(&registry, nullptr, 0, &error, Keep);
+    Check(handle != nullptr, "no provider options are valid ones");
+    Check(kTranscribeHost.load(handle, Bytes("test-model"), {}, 1024, &model,
+                               &error, Keep) == 0,
+          "transcribe must discover and load its built ASR provider");
+  }
+  Transcriber(const Transcriber&) = delete;
+  Transcriber& operator=(const Transcriber&) = delete;
+  ~Transcriber() { kTranscribeHost.free(handle); }
+
+  Heard Run(std::string_view audio) {
+    const GufoCliTranscribeOptions options{
+        .language = {},
+        .context = {},
+        .maximum_new_tokens = model.default_new_tokens};
+    GufoCliTranscript transcript{};
+    Check(kTranscribeHost.run(handle, Bytes(audio), &options, &transcript,
+                              &error, Keep),
+          "the model must transcribe");
+    Heard heard{.text = Text(transcript.text),
+                .backend = Text(transcript.backend),
+                .generated_tokens = transcript.generated_tokens,
+                .facts = {}};
+    Check(kTranscribeHost.facts(handle, &error, Keep), "the facts must fit");
+    heard.facts = gufo::json::parse(error);
+    return heard;
+  }
+};
+
+}  // namespace
+
 int main(int argc, char** argv) {
   if (argc != 2) {
     return 2;
   }
-  // src/cli/main.cpp opens the registry this way before the command line is
-  // read; the run probes the providers it registered.
-  gufo::ext::Registry registry;
-  gufo::ext::RegisterBuiltExtensions(registry);
-  std::ostringstream output;
-  auto* previous = std::cout.rdbuf(output.rdbuf());
-  const int status = gufo::cli::RunTranscribe(
-      registry, {.model = "test-model", .audio = argv[1]});
-  std::cout.rdbuf(previous);
-  if (status != 0 || !created || !transcribed ||
-      output.str() != "registered ASR transcript\n") {
-    std::cerr
-        << "FAIL: transcribe must discover and run its built ASR provider\n";
-    return 1;
-  }
-  const auto json_run = [&](Mode selected) {
-    mode = selected;
-    output.str("");
-    output.clear();
-    auto* saved = std::cout.rdbuf(output.rdbuf());
-    const int code = gufo::cli::RunTranscribe(
-        registry, {.model = "test-model", .audio = argv[1], .format = "json"});
-    std::cout.rdbuf(saved);
-    return code;
-  };
-  if (json_run(Mode::kLegacy) != 0 || requested_tokens != 256)
-    return 1;
-  const auto legacy = gufo::json::parse(output.str());
-  if (legacy.member_str("schema") != "gufo.transcription.v1" ||
-      legacy.member_str("backend") != "native-hip" ||
-      legacy.member_size("generated_tokens") != 3 ||
-      !legacy.find("segments")->empty() || legacy.contains("words") ||
-      legacy.contains("incomplete") || legacy.contains("raw_model_text"))
-    return 1;
-  if (json_run(Mode::kTimed) != 0 || requested_tokens != 300) {
-    std::cerr << "FAIL: no --max-tokens must take the provider's default\n";
-    return 1;
-  }
-  const auto timed = gufo::json::parse(output.str());
-  if (timed.member_str("schema") != "gufo.transcription.v1" ||
-      timed.member_str("backend") != "test-native" ||
-      timed.member_size("generated_tokens") != 37 ||
-      timed.member_str("text") != "registered ASR transcript" ||
-      timed.member_str("raw_model_text") != raw_model_text ||
-      timed.find("segments")->items().size() != 2 ||
-      timed.find("segments")->items()[1].member_double("start") != 0.5 ||
-      timed.find("segments")->items()[1].member_size("id") != 1 ||
-      timed.find("words")->items()[0].member_str("word") != "registered" ||
-      timed.member_str("word_timestamp_source") != "forced_alignment" ||
-      !timed.find("incomplete")->as_bool() ||
-      timed.member_size("unaligned_words") != 2 ||
-      timed.member_str("alignment_status") != "partial" ||
-      timed.member_str("timestamp_failure_reason") != "mock unaligned words" ||
-      timed.find("inference_provenance")->member_str("source") !=
-          "mock-scheduled-ops-v1")
-    return 1;
-  output.str("");
-  output.clear();
-  auto* saved = std::cout.rdbuf(output.rdbuf());
-  const int text_status = gufo::cli::RunTranscribe(
-      registry, {.model = "test-model", .audio = argv[1], .maximum_tokens = 7});
-  std::cout.rdbuf(saved);
-  if (text_status != 0 || output.str() != "registered ASR transcript\n" ||
-      requested_tokens != 7) {
-    std::cerr << "FAIL: --max-tokens must override the provider's default\n";
-    return 1;
-  }
-  if (json_run(Mode::kInvalidTime) != 0) {
-    std::cerr << "FAIL: an invalid time must not lose the transcript\n";
-    return 1;
-  }
-  const auto dropped = gufo::json::parse(output.str());
-  if (dropped.member_str("text") != "registered ASR transcript" ||
-      !dropped.find("segments")->empty() || dropped.contains("words") ||
-      !dropped.find("incomplete")->as_bool() ||
-      dropped.member_str("timestamp_failure_reason") !=
-          "timestamps dropped: segment 0 ends at 4 s, after the 2 s of audio; "
-          "mock unaligned words")
-    return 1;
+  std::ifstream file(argv[1], std::ios::binary);
+  const std::string audio{std::istreambuf_iterator<char>(file), {}};
+
+  const auto legacy = Transcriber(Mode::kLegacy).Run(audio);
+  Check(created && transcribed && requested_tokens == 256,
+        "the provider's default token budget");
+  Check(legacy.text == "registered ASR transcript" &&
+            legacy.backend == "native-hip" && legacy.generated_tokens == 3 &&
+            legacy.facts.find("segments")->empty() &&
+            !legacy.facts.contains("words") &&
+            !legacy.facts.contains("incomplete") &&
+            !legacy.facts.contains("raw_model_text"),
+        "a text-only provider");
+
+  const auto timed = Transcriber(Mode::kTimed).Run(audio);
+  Check(requested_tokens == 300, "another default token budget");
+  Check(timed.backend == "test-native" && timed.generated_tokens == 37 &&
+            !timed.facts.contains("generated_tokens") &&
+            timed.facts.member_str("raw_model_text") == raw_model_text &&
+            timed.facts.find("segments")->items().size() == 2 &&
+            timed.facts.find("segments")->items()[1].member_double("start") ==
+                0.5 &&
+            timed.facts.member_str("word_timestamp_source") ==
+                "forced_alignment" &&
+            timed.facts.find("incomplete")->as_bool() &&
+            timed.facts.member_size("unaligned_words") == 2 &&
+            timed.facts.find("inference_provenance")->member_str("source") ==
+                "mock-scheduled-ops-v1",
+        "a provider with timestamps");
+
+  const auto dropped = Transcriber(Mode::kInvalidTime).Run(audio);
+  Check(dropped.text == "registered ASR transcript" &&
+            dropped.facts.find("segments")->empty() &&
+            !dropped.facts.contains("words") &&
+            dropped.facts.member_str("timestamp_failure_reason") ==
+                "timestamps dropped: segment 0 ends at 4 s, after the 2 s of "
+                "audio; mock unaligned words",
+        "an invalid time must not lose the transcript");
+
   // --live decodes the file itself: the provider's duration limit applies.
-  mode = Mode::kLiveOneSecond;
-  output.str("");
-  output.clear();
-  auto* saved_error = std::cerr.rdbuf(output.rdbuf());
-  const int live_status = gufo::cli::RunTranscribe(
-      registry, {.model = "test-model", .audio = argv[1], .live = true});
-  std::cerr.rdbuf(saved_error);
-  if (live_status != 1 || live_opened ||
-      output.str().find("audio must be at most 1 seconds") ==
-          std::string::npos) {
-    std::cerr << "FAIL: --live must apply the provider's duration limit\n";
-    return 1;
-  }
+  Transcriber live(Mode::kLiveOneSecond);
+  std::size_t samples = 0;
+  std::uint32_t rate = 0;
+  Check(live.model.supports_live, "a live provider");
+  Check(!kTranscribeHost.live_audio(live.handle, Bytes(audio), &samples, &rate,
+                                    &live.error, Keep) &&
+            live.error.find("audio must be at most 1 seconds") !=
+                std::string::npos &&
+            !live_opened,
+        "--live must apply the provider's duration limit");
+  std::cout << "PASS: the model side of gufo transcribe\n";
   return 0;
 }

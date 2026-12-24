@@ -1,16 +1,21 @@
 //! Routes a command line to its command, as the C++ `main` did.
 
+use std::borrow::Cow;
 use std::ffi::c_void;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use gufo_extension_manager::DRAFT_OPTIONS;
+
+use gufo_video_parameters::Parameters;
 
 use crate::args::os_string;
 use crate::help::{print_help, unknown_command, usage_error as top_level_error};
 use crate::parser::{self, Implied};
 use crate::prompt::TextCommand;
 use crate::provider::Declared;
+use crate::video_host::Generation;
 use crate::{bench, decide, diagnose, probe, prompt, serve, speak, transcribe, video};
 
 /// A command written in Rust over a typed host call.
@@ -74,13 +79,27 @@ pub(crate) trait Host {
     /// Answers one JSON request body with the loaded service.
     fn decide(&self, service: &decide::DecisionService, body: &[u8]) -> decide::DecisionResponse;
     fn decide_close(&self, service: decide::DecisionService);
-    fn transcribe(&self, registry: &Registry, request: &transcribe::Request) -> i32;
+    fn transcribe(&self, registry: &Registry, request: transcribe::Request) -> i32;
     /// Probes a speech provider after the Rust command validation.
     fn speak_provider(&self, model: &[u8]) -> Option<speak::Provider>;
     /// Runs the selected provider's speech driver.
     fn speak_driver(&self, provider: &speak::Provider, request: &speak::Request) -> i32;
-    /// The exit code, and whether the usage follows the error printed.
-    fn video(&self, request: &video::Request) -> (i32, bool);
+    /// The parameters of a video preset, or an error, which may be empty.
+    fn video_preset(&self, name: &[u8]) -> Result<Parameters, Vec<u8>>;
+    /// The report of valid parameters, or an error, which may be empty.
+    fn video_describe(
+        &self,
+        parameters: &Parameters,
+        seed: u64,
+        prompt_sha256: &str,
+    ) -> Result<Vec<u8>, Vec<u8>>;
+    /// Generates the video: the telemetry report, or the exit code and an
+    /// error.
+    fn video_generate(
+        &self,
+        generation: &Generation,
+        handle: &mut dyn FnMut(crate::video_host::Reply) -> i32,
+    ) -> i32;
     /// `PrepareServeProcess`, before `gufo serve` reads its command line.
     fn prepare_serve_process(&self);
     /// Runs the server; the exit code, and whether the usage follows the
@@ -156,11 +175,59 @@ fn find<T: Copy>(table: &[(&[u8], T)], name: &[u8]) -> Option<T> {
     table.iter().find(|(key, _)| *key == name).map(|&(_, command)| command)
 }
 
+/// `text` for a stream. Rust writes only UTF-8 to a Windows console and drops
+/// the rest of a text that is not, such as a path in the ANSI code page: those
+/// bytes are replaced there. Files and pipes get every byte, as from C++.
+fn stream_text(text: &[u8], windows_console: bool) -> Cow<'_, [u8]> {
+    if !windows_console {
+        return Cow::Borrowed(text);
+    }
+    match String::from_utf8_lossy(text) {
+        Cow::Borrowed(_) => Cow::Borrowed(text),
+        Cow::Owned(replaced) => Cow::Owned(replaced.into_bytes()),
+    }
+}
+
+/// The start of a character whose rest standard output still waits for; empty
+/// except on a Windows console.
+static HELD: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+fn held() -> MutexGuard<'static, Vec<u8>> {
+    HELD.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `held` and `text`, without a character at the end that is not complete:
+/// `held` keeps it for the next piece. A model streams a character of several
+/// tokens in pieces.
+fn whole_characters(held: &mut Vec<u8>, text: &[u8]) -> Vec<u8> {
+    let mut whole = std::mem::take(held);
+    whole.extend_from_slice(text);
+    let end = whole.utf8_chunks().last().map_or(&b""[..], |chunk| chunk.invalid());
+    // No error length: more bytes could complete the character.
+    if std::str::from_utf8(end).is_err_and(|error| error.error_len().is_none()) {
+        let start = whole.len() - end.len();
+        *held = whole.split_off(start);
+    }
+    whole
+}
+
+/// Prints what `print` still holds: no other piece follows.
+pub(crate) fn finish_output() {
+    let rest = std::mem::take(&mut *held());
+    if !rest.is_empty() {
+        let mut out = io::stdout().lock();
+        let _ = out.write_all(&stream_text(&rest, true));
+        let _ = out.flush();
+    }
+}
+
 /// Writes `parts` to standard error, as `std::cerr` did.
 pub(crate) fn error(parts: &[&[u8]]) {
+    finish_output();
     let mut err = io::stderr().lock();
+    let console = cfg!(windows) && err.is_terminal();
     for part in parts {
-        let _ = err.write_all(part);
+        let _ = err.write_all(&stream_text(part, console));
     }
     let _ = err.flush();
 }
@@ -173,7 +240,12 @@ pub(crate) fn usage_error(message: &[u8]) -> bool {
 /// Writes `text` to standard output and flushes it.
 pub(crate) fn print(text: &[u8]) {
     let mut out = io::stdout().lock();
-    let _ = out.write_all(text);
+    if cfg!(windows) && out.is_terminal() {
+        let whole = whole_characters(&mut held(), text);
+        let _ = out.write_all(&stream_text(&whole, true));
+    } else {
+        let _ = out.write_all(text);
+    }
     let _ = out.flush();
 }
 
@@ -384,6 +456,12 @@ mod tests {
         calls: RefCell<Vec<String>>,
     }
 
+    /// Where a `gufo video` run of this test writes its parameter report.
+    fn video_report(test: &str) -> String {
+        let name = format!("gufo-dispatch-{test}-{}.json", std::process::id());
+        std::env::temp_dir().join(name).to_string_lossy().into_owned()
+    }
+
     fn text(args: &[&[u8]]) -> String {
         args.iter().map(|arg| String::from_utf8_lossy(arg)).collect::<Vec<_>>().join(" ")
     }
@@ -516,7 +594,7 @@ mod tests {
             unreachable!("the recorder rejects service creation")
         }
         fn decide_close(&self, _: decide::DecisionService) {}
-        fn transcribe(&self, _: &Registry, request: &transcribe::Request) -> i32 {
+        fn transcribe(&self, _: &Registry, request: transcribe::Request) -> i32 {
             self.calls.borrow_mut().push(format!("{request:?}"));
             12
         }
@@ -527,9 +605,20 @@ mod tests {
             self.calls.borrow_mut().push(format!("{request:?}"));
             13
         }
-        fn video(&self, request: &video::Request) -> (i32, bool) {
-            self.calls.borrow_mut().push(format!("{request:?}"));
-            (14, false)
+        fn video_preset(&self, name: &[u8]) -> Result<Parameters, Vec<u8>> {
+            self.calls.borrow_mut().push(format!("preset {}", String::from_utf8_lossy(name)));
+            Ok(Parameters::default())
+        }
+        fn video_describe(&self, _: &Parameters, _: u64, _: &str) -> Result<Vec<u8>, Vec<u8>> {
+            Ok(b"{}".to_vec())
+        }
+        fn video_generate(
+            &self,
+            generation: &Generation,
+            handle: &mut dyn FnMut(crate::video_host::Reply) -> i32,
+        ) -> i32 {
+            self.calls.borrow_mut().push(format!("{generation:?}"));
+            handle(Err((14, b"stop".to_vec())))
         }
         fn parse_float_chars(&self, text: &[u8]) -> Option<f32> {
             self.parse_float(text)
@@ -585,6 +674,36 @@ mod tests {
         let args: Vec<&[u8]> = args.iter().map(|arg| arg.as_bytes()).collect();
         let code = dispatch(&args, &host);
         (code, host.calls.into_inner())
+    }
+
+    #[test]
+    fn a_windows_console_gets_a_whole_text() {
+        let text = b"Error: C:\\M\xfcller: missing\n";
+        assert_eq!(*stream_text(text, false), *text);
+        assert_eq!(*stream_text(text, true), *"Error: C:\\M\u{fffd}ller: missing\n".as_bytes());
+        assert_eq!(*stream_text("caffè".as_bytes(), true), *"caffè".as_bytes());
+    }
+
+    #[test]
+    fn a_character_in_pieces_is_printed_whole() {
+        let owl = "\u{1f989}".as_bytes();
+        for (pieces, printed, rest) in [
+            (&[&owl[..1], &owl[1..3], &owl[3..]][..], &["", "", "\u{1f989}"][..], &b""[..]),
+            (&[b"caf\xc3", b"\xa9 au"], &["caf", "\u{e9} au"], b""),
+            // Other bytes follow the start of a character, or none.
+            (&[b"a\xf0\x9f", b"\n"], &["a", "\u{fffd}\n"], b""),
+            (&[b"a", b"b\xf0\x9f"], &["a", "b"], b"\xf0\x9f"),
+            // Not UTF-8: no piece completes it.
+            (&[b"M\xfc", b"ller\xff"], &["M\u{fffd}", "ller\u{fffd}"], b""),
+            (&[b"\xff\xc3", b"", b"\xa9"], &["\u{fffd}", "", "\u{e9}"], b""),
+        ] {
+            let mut held = Vec::new();
+            for (piece, expected) in pieces.iter().zip(printed) {
+                let whole = whole_characters(&mut held, piece);
+                assert_eq!(*stream_text(&whole, true), *expected.as_bytes());
+            }
+            assert_eq!(held, rest);
+        }
     }
 
     #[test]
@@ -656,13 +775,17 @@ mod tests {
             run(&["gufo", "speak", "-m", "m", "-o", "out.wav", "--temperature", "0.5", "hi"]);
         assert_eq!(code, 13);
         assert!(calls[1].contains("temperature: 0.5") && calls[1].contains("top_k: 128"));
-        let (code, calls) = run(&["gufo", "video", "-m", "m", "a", "cat", "--frames", "39"]);
+        let report = video_report("routes");
+        let video = ["gufo", "video", "-o", "a.mp4", "--parameters", &report];
+        let (code, calls) = run(&[&video[..], &["-m", "m", "a", "cat", "--frames", "39"]].concat());
         assert_eq!(code, 14);
-        assert_eq!(&calls[1..3], ["open", "close"]);
+        assert_eq!(&calls[1..4], ["open", "close", "preset exact"]);
         assert!(
-            calls[3].contains("frames: Some(39)")
-                && calls[3].contains("prompt: [97, 32, 99, 97, 116]")
+            calls[4].contains(" frames: 39") && calls[4].contains("prompt: [97, 32, 99, 97, 116]"),
+            "{}",
+            calls[4]
         );
+        std::fs::remove_file(&report).unwrap();
         // Parse errors and help stop before the host call.
         assert_eq!(run(&["gufo", "decide", "--nope"]).0, 2);
         assert_eq!(run(&["gufo", "speak", "--top-k", "x"]).0, 2);
@@ -831,9 +954,12 @@ mod tests {
             assert!(calls.iter().any(|call| call.contains(&draft)), "{args:?}: {calls:?}");
         }
         // A command without the options is untouched rather than rejected.
-        let (code, calls) = run(&["gufo", "video", "--model=d", "a cat"]);
+        let report = video_report("draft");
+        let (code, calls) =
+            run(&["gufo", "video", "--model=d", "-o", "a.mp4", "--parameters", &report, "a cat"]);
         assert_eq!(code, 14);
-        assert!(!calls[3].contains("/store/d"), "{}", calls[3]);
+        assert!(!calls[4].contains("/store/d"), "{}", calls[4]);
+        std::fs::remove_file(&report).unwrap();
         let (code, calls) = run(&["gufo", "decide", "--model=d", "--jsonl"]);
         assert_eq!(code, 11);
         assert!(calls[1].contains(&format!("mmproj: {:?}", b"/store/d/mmproj.gguf")));

@@ -1,6 +1,5 @@
-//! `gufo prompt` and `gufo chat`: the command line of the C++ commands it
-//! replaces (src/cli/prompt/prompt.cpp at gufo-org/gufo#1587);
-//! src/cli/prompt checks and runs the parsed values.
+//! `gufo prompt` and `gufo chat`: the command line; `text_run` checks and runs
+//! the parsed values.
 
 use crate::abi::GufoCliBytes;
 use crate::dispatch::{Host, error, print, usage_error};
@@ -28,8 +27,7 @@ impl TextCommand {
     }
 }
 
-/// The parsed command line (`TextCommandLine`). Options left unset keep the
-/// C++ defaults.
+/// The parsed command line. Options left unset keep the C++ defaults.
 #[repr(C)]
 pub struct GufoCliTextRequest {
     pub model: GufoCliBytes,

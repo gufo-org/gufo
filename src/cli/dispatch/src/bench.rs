@@ -1,6 +1,5 @@
-//! `gufo bench`: the command line of the C++ command it replaces
-//! (src/cli/bench/bench.cpp at gufo-org/gufo#1587); src/cli/bench checks
-//! and runs the parsed values.
+//! `gufo bench`: the command line; `bench_run` checks and runs the parsed
+//! values.
 
 use crate::abi::GufoCliBytes;
 use crate::dispatch::{Host, Registry, error, print, usage_error};
@@ -21,8 +20,7 @@ pub struct GufoCliSizes {
     pub count: usize,
 }
 
-/// The parsed command line (`BenchCommandLine`). Options left unset keep the
-/// C++ defaults.
+/// The parsed command line. Options left unset keep the C++ defaults.
 #[repr(C)]
 pub struct GufoCliBenchRequest {
     pub model: GufoCliBytes,

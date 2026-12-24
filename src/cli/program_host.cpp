@@ -1,23 +1,16 @@
-#include <charconv>
+#include "src/cli/program_host.hpp"
+
 #include <cstdint>
-#include <cstdio>
-#include <filesystem>
-#include <iostream>
 #include <optional>
-#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <system_error>
-#include <utility>
-#include <vector>
 
 #include "gufo/cli.h"
-#include "src/cli/bench/bench.hpp"
 #include "src/cli/cli_host.hpp"
 #include "src/cli/extension_diagnostics.hpp"
-#include "src/cli/prompt/prompt.hpp"
 #include "src/cli/serve/serve_request.hpp"
+#include "src/cli/text/text_model.hpp"
 #include "src/cli/transcribe/transcribe.hpp"
 #include "src/cli/video/video.hpp"
 #include "src/ext/extension_host/extension_host.hpp"
@@ -39,15 +32,17 @@
 #define GUFO_EVAL_INSTALLED_DATA ""
 #endif
 
-// The dispatcher is Rust (src/cli/dispatch); this file hands it the extension
-// host and the C translation shims for engine-backed commands. See
-// include/gufo/cli.h.
+// `main` and the dispatcher are Rust (src/cli/dispatch); this file gives them
+// the extension host and the C translation shims for engine-backed commands.
+// See include/gufo/cli.h.
 
 // C translation shims for the Rust command implementations.
 void ProbeHip(void* context, GufoCliHipProbe* probe,
               GufoCliHipDeviceFn device) noexcept;
 void DiagnoseCollect(void* context, const GufoCliDiagnoseRequest* request,
                      GufoCliDiagnoseCollectResultFn result) noexcept;
+void DiagnoseMachine(GufoCliBytes section, bool json, void* context,
+                     GufoCliMachineResultFn result) noexcept;
 bool ProbeSpeak(GufoCliBytes model, void* context,
                 GufoCliSpeakProviderFn report) noexcept;
 std::int32_t SpeakDriver(GufoCliBytes provider,
@@ -84,13 +79,6 @@ GufoCliBytes Bytes(std::string_view text) {
   return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
 }
 
-// Windows passes argv in the ANSI code page, while the dispatcher and the
-// extension crate read UTF-8: arguments cross as UTF-8 and C++ commands get
-// them back in the native encoding. On POSIX both conversions keep the bytes.
-std::string Utf8(const char* arg) {
-  return gufo::ext::extension_host::PathBytes(std::filesystem::path(arg));
-}
-
 using gufo::cli::Native;
 using gufo::cli::PathOf;
 using gufo::cli::Strings;
@@ -105,11 +93,6 @@ void Flush() {
 
 bool StderrIsTerminal() noexcept {
   return gufo::platform::StderrIsTerminal();
-}
-
-void PrintExtensionDiagnostics() noexcept {
-  std::cout << gufo::cli::ExtensionDiagnostics(false);
-  Flush();
 }
 
 void DisableExtensionModules() noexcept {
@@ -141,109 +124,18 @@ void ExitOnSignal(bool enabled) noexcept {
         "\nStopped. The next start resumes the download.\n"));
 }
 
-std::int32_t Prompt(GufoCliRegistry* registry,
-                    const GufoCliTextRequest* request,
-                    bool* print_usage) noexcept {
-  const int code = gufo::cli::RunPrompt(
-      registry->registry, gufo::cli::TextCommandLineOf(*request), print_usage);
-  Flush();
-  return code;
-}
-
-std::int32_t Chat(GufoCliRegistry* registry, const GufoCliTextRequest* request,
-                  bool* print_usage) noexcept {
-  const int code = gufo::cli::RunChat(
-      registry->registry, gufo::cli::TextCommandLineOf(*request), print_usage);
-  Flush();
-  return code;
-}
-
-std::int32_t Bench(GufoCliRegistry* registry,
-                   const GufoCliBenchRequest* request,
-                   bool* print_usage) noexcept {
-  const int code = gufo::cli::RunBench(
-      registry->registry, gufo::cli::BenchCommandLineOf(*request), print_usage);
-  Flush();
-  return code;
-}
-
-std::int32_t Transcribe(GufoCliRegistry* registry,
-                        const GufoCliTranscribeRequest* request) noexcept {
-  const int code = gufo::cli::RunTranscribe(
-      registry->registry,
-      {.model = PathOf(request->model),
-       .mmproj = PathOf(request->mmproj),
-       .audio = PathOf(request->audio),
-       .language = Native(request->language),
-       .context = Native(request->prompt),
-       .format = Native(request->format),
-       .maximum_tokens =
-           request->max_tokens.set
-               ? std::optional<std::size_t>(request->max_tokens.value)
-               : std::nullopt,
-       .capacity = request->context,
-       .repeat = request->repeat,
-       .warmup = request->warmup,
-       .live = request->live,
-       .positionals = Strings(request->positionals, request->positional_count),
-       .provider_options =
-           Strings(request->provider_options, request->provider_option_count)});
-  Flush();
-  return code;
-}
-
-std::optional<int> Override(GufoCliVideoOverride value) {
-  return value.set ? std::optional<int>(value.value) : std::nullopt;
-}
-
-std::int32_t Video(const GufoCliVideoRequest* request,
-                   bool* print_usage) noexcept {
-  auto arguments = gufo::cli::DefaultVideoArguments();
-  auto& [options, overrides] = arguments;
-  auto& video = options.request;
-  video.model_root = PathOf(request->model);
-  video.output_path = PathOf(request->output);
-  video.first_frame_path = PathOf(request->first_frame);
-  video.last_frame_path = PathOf(request->last_frame);
-  video.seed = request->seed;
-  video.frames_directory = PathOf(request->frames_dir);
-  video.latents_directory = PathOf(request->latents_dir);
-  if (request->has_manifest)
-    video.source_manifest = PathOf(request->manifest);
-  video.prompt = Native(request->prompt);
-  options.parameters_path = PathOf(request->parameters);
-  options.telemetry_path = PathOf(request->report);
-  options.profile = request->profile;
-  overrides.preset = Native(request->preset);
-  if (request->has_selected_frames)
-    overrides.selected_frames = Native(request->selected_frames);
-  overrides.kernel = Native(request->kernel);
-  overrides.width = Override(request->width);
-  overrides.height = Override(request->height);
-  overrides.output_width = Override(request->output_width);
-  overrides.output_height = Override(request->output_height);
-  overrides.frames = Override(request->frames);
-  overrides.steps = Override(request->steps);
-  overrides.blocks = Override(request->blocks);
-  overrides.reuse = Override(request->reuse);
-  overrides.no_audio = request->no_audio;
-  overrides.no_mux = request->no_mux;
-  const int code = gufo::cli::RunVideo(std::move(arguments), print_usage);
-  Flush();
-  return code;
-}
-
 }  // namespace
 
-int main(int argc, char* argv[]) {
-  std::vector<std::string> utf8;
-  utf8.reserve(static_cast<std::size_t>(argc));
-  for (const char* arg : std::span(argv, static_cast<std::size_t>(argc)))
-    utf8.push_back(Utf8(arg));
-  std::vector<GufoCliBytes> args;
-  args.reserve(utf8.size());
-  for (const auto& arg : utf8)
-    args.push_back(Bytes(arg));
+// Windows passes argv in the ANSI code page, while the dispatcher and the
+// extension crate read UTF-8: arguments cross as UTF-8 and C++ commands get
+// them back in the native encoding. On POSIX both conversions keep the bytes.
+void GufoCliArgument(const char* argument, void* context,
+                     GufoCliArgumentFn add) noexcept {
+  const auto text = gufo::ext::extension_host::PathBytes(argument);
+  add(context, reinterpret_cast<const std::uint8_t*>(text.data()), text.size());
+}
+
+std::int32_t GufoCliWithHost(void* context, GufoCliRunFn run) noexcept {
   const gufo::ext::extension_host::Config extension_config;
   const gufo::ext::extension_host::Host extension_host(extension_config);
   const std::string eval_installed_data = EvalInstalledData();
@@ -252,10 +144,8 @@ int main(int argc, char* argv[]) {
       .revision = Bytes(kGufoRevision),
       .eval_source_data = Bytes(kEvalSourceData),
       .eval_installed_data = Bytes(eval_installed_data),
-      .print_extension_diagnostics = PrintExtensionDiagnostics,
-      .prompt = Prompt,
-      .chat = Chat,
-      .bench = Bench,
+      .list_extensions = gufo::cli::ListExtensions,
+      .text = &gufo::cli::kTextHost,
       .extension_config = extension_config.get(),
       .extension_host = extension_host.get(),
       .disable_extension_modules = DisableExtensionModules,
@@ -263,8 +153,10 @@ int main(int argc, char* argv[]) {
       .close_registry = gufo::cli::CloseRegistry,
       .provider_options = gufo::cli::ListProviderOptions,
       .parse_float = gufo::cli::ParseFloat,
-      .transcribe = Transcribe,
-      .video = Video,
+      .transcribe = &gufo::cli::kTranscribeHost,
+      .video_preset = gufo::cli::VideoPreset,
+      .video_describe = gufo::cli::VideoDescribe,
+      .video_generate = gufo::cli::VideoGenerate,
       .parse_float_chars = gufo::cli::ParseFloatChars,
       .prepare_serve_process = PrepareServe,
       .serve = Serve,
@@ -277,7 +169,8 @@ int main(int argc, char* argv[]) {
       .probe_speak = ProbeSpeak,
       .speak_driver = SpeakDriver,
       .diagnose_collect = DiagnoseCollect,
+      .diagnose_machine = DiagnoseMachine,
   };
   Flush();
-  return gufo_cli_main(args.data(), args.size(), &host);
+  return run(context, &host);
 }

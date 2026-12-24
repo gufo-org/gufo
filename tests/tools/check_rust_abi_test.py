@@ -13,6 +13,7 @@ checker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(checker)
 
 HEADER = 'src/formats/json/include/gufo/json.h'
+PROGRAM = 'src/cli/program_host.hpp'
 
 
 class AbiTest(unittest.TestCase):
@@ -27,6 +28,10 @@ class AbiTest(unittest.TestCase):
             for part in ('src', 'include'):
                 if (ROOT / member / part).is_dir():
                     shutil.copytree(ROOT / member / part, self.root / member / part)
+
+        for header in checker.IMPORTS:
+            (self.root / header).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / header, self.root / header)
 
     def edit(self, name, old, new):
         path = self.root / name
@@ -108,6 +113,25 @@ class AbiTest(unittest.TestCase):
         reason = checker.EXEMPT.pop(key)
         self.addCleanup(checker.EXEMPT.__setitem__, key, reason)
         self.assertFails('no Rust `type GufoMetricsWriteFn`')
+
+    def test_import_parameter(self):
+        self.edit(PROGRAM, 'void GufoCliArgument(const char* argument, void* context,',
+                  'void GufoCliArgument(void* context, const char* argument,')
+        self.assertFails("GufoCliArgument has types ['*mut c_void', '*const i8'")
+
+    def test_import_return(self):
+        self.edit(PROGRAM, 'std::int32_t GufoCliWithHost(', 'std::int64_t GufoCliWithHost(')
+        self.assertFails('GufoCliWithHost has types')
+
+    def test_import_function_pointer(self):
+        self.edit(PROGRAM, 'std::size_t len);', 'std::uint32_t len);')
+        self.assertFails('GufoCliArgumentFn is fn(*mut c_void, *const u8, u32) -> () in C++')
+
+    def test_import_missing_on_either_side(self):
+        self.edit(PROGRAM, 'std::int32_t GufoCliWithHost(', 'std::int32_t GufoCliOther(')
+        self.assertFails('GufoCliOther is not declared in')
+        self.assertFails('GufoCliWithHost is not declared in')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,11 +1,12 @@
-//! `gufo_cli_parse_command`: the command line of `prompt`, `chat` or
-//! `bench` read as the dispatcher reads it, for C++ tests that drive those
-//! commands from argument lists; see include/gufo/cli.h.
+//! `gufo_cli_parse_command` and `gufo_cli_run_text_command`: `prompt`, `chat`
+//! or `bench` read and run as the dispatcher does, for C++ tests that drive
+//! those commands from argument lists; see include/gufo/cli.h.
 
 use std::ffi::c_void;
 
 use crate::abi::{
-    GufoCliBytes, GufoCliParseFloatFn, GufoCliProviderOptionsFn, list_provider_options, read_float,
+    GufoCliBytes, GufoCliHost, GufoCliParseFloatFn, GufoCliProviderOptionsFn,
+    list_provider_options, read_float, run_text_command,
 };
 use crate::prompt::{CommandLine, TextCommand};
 use crate::{bench, prompt};
@@ -101,6 +102,30 @@ pub unsafe extern "C" fn gufo_cli_parse_command(
     .is_some()
 }
 
+/// Runs `command` with `args` and returns its exit code; -1 on invalid
+/// input, an unknown command or a panic.
+///
+/// # Safety
+/// `command` and the `count` values at `args` are readable byte ranges, or
+/// `count` is 0; `host` is null, or points to a valid value whose callbacks
+/// may be called until this returns.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gufo_cli_run_text_command(
+    command: GufoCliBytes,
+    args: *const GufoCliBytes,
+    count: usize,
+    host: *const GufoCliHost,
+) -> i32 {
+    // SAFETY: as the caller guarantees.
+    gufo_ffi::guard(None, || unsafe {
+        let args = gufo_ffi::input(args, count)?;
+        let args = args.iter().map(|arg| arg.get()).collect::<Option<Vec<_>>>()?;
+        run_text_command(command.get()?, &args, host)
+    })
+    .unwrap_or(-1)
+}
+
 #[cfg(test)]
 #[allow(unsafe_code)]
 mod tests {
@@ -175,6 +200,16 @@ mod tests {
             seen.push("invalid".into());
         }
         seen.split_off(1)
+    }
+
+    #[test]
+    fn running_needs_a_host() {
+        // SAFETY: valid ranges; a null host.
+        let code = unsafe {
+            let command = GufoCliBytes::new(b"prompt");
+            gufo_cli_run_text_command(command, std::ptr::null(), 0, std::ptr::null())
+        };
+        assert_eq!(code, -1);
     }
 
     #[test]

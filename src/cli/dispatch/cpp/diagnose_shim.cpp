@@ -21,7 +21,6 @@ void DiagnoseCollect(void* context, const GufoCliDiagnoseRequest* request,
 
   gufo::cli::DiagnoseOptions options{
       .json = request->json,
-      .fingerprint = request->fingerprint,
       .validate_artifact = gufo::cli::Native(request->validate_artifact),
       .benchmark = gufo::cli::Native(request->benchmark),
       .backends = gufo::cli::Native(request->backends),
@@ -29,11 +28,17 @@ void DiagnoseCollect(void* context, const GufoCliDiagnoseRequest* request,
       .repetitions = request->repetitions,
       .duration_ms = request->duration_ms,
       .working_set_mib = gufo::cli::Native(request->working_set_mib),
-      .section = gufo::cli::Native(request->section),
   };
   std::string content;
   const int status = gufo::cli::RunDiagnose(options, &content);
   gufo::cli::FlushOutput();
   // The result callback copies content before this string is destroyed.
   result(context, Bytes(content), status);
+}
+
+void DiagnoseMachine(GufoCliBytes section, bool json, void* context,
+                     GufoCliMachineResultFn result) noexcept {
+  gufo::cli::CollectMachine(gufo::diagnostics::LinuxSysfs(),
+                            gufo::cli::View(section), json, context, result);
+  gufo::cli::FlushOutput();
 }

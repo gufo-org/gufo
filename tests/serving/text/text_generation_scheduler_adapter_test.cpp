@@ -1,3 +1,4 @@
+#include "src/cli/text/measure_run.hpp"
 #include "tests/serving/text/text_generation_scheduler_test_support.hpp"
 #include "tests/support/doctest.hpp"
 
@@ -830,11 +831,13 @@ public:
   }
 };
 
+// The runs of `gufo bench` on the shared engine; Rust makes the table of them
+// (src/cli/dispatch/src/bench_run.rs).
 TEST_CASE("TestSharedBenchWithAndWithoutAdapters") {
   using namespace gufo;
   for (bool adapted : {false, true}) {
     auto control = std::make_shared<FakeControl>();
-    control->max_context = 24;
+    control->max_context = 8;
     auto runner = std::make_shared<BenchRunner>(control);
     server::InferenceBackend backend;
     ext::TextLoraOptions lora;
@@ -843,66 +846,32 @@ TEST_CASE("TestSharedBenchWithAndWithoutAdapters") {
     std::string error;
     Expect(backend.load(runner, &error, 1, {}, {}, {}, lora),
            "load benchmark backend");
-    ext::TextBenchOptions options;
-    options.repetitions = 1;
-    options.n_prompts.clear();
-    options.n_gens = {4};
-    options.lora = lora;
-    if (!adapted) {
-      std::ostringstream stock;
-      cli::RunBenchSession(backend, options, stock);
-      Expect(stock.str().find(" tg4 |") != std::string::npos,
-             "stock decode-only benchmark reports its measurement");
-      options.n_prompts = {1};
-      options.n_gens = {1};
-      cli::RunBenchSession(backend, options, stock);
-      Expect(stock.str().find(" tg1 |                     0 |") !=
-                 std::string::npos,
-             "stock empty timing sample reports zero");
-      continue;
-    }
-    std::ostringstream decode;
-    cli::RunBenchSession(backend, options, decode);
-    Expect(decode.str().find(" tg4 |") != std::string::npos,
-           "decode-only shared benchmark reports its measurement");
+    const auto run = [&](std::size_t tokens) {
+      return cli::MeasureRun(backend, " ", tokens, {}, {});
+    };
+    const auto decode = run(4);
+    Expect(decode.completion_tokens == 4 && decode.decode_ms > 0,
+           "a decode run is measured");
     const auto events = control->Events();
-    Expect(std::ranges::count(events, EventKind::kAdvance, &Event::kind) == 8,
-           "an untimed and a timed pass generated four tokens each");
-    options.n_gens = {1};
-    std::ostringstream single;
-    cli::RunBenchSession(backend, options, single);
-    Expect(single.str().find(" tg1 |                   n/a |") !=
-               std::string::npos,
-           "one token has no decode interval");
-    options.n_gens = {16};
-    std::ostringstream capped;
-    try {
-      cli::RunBenchSession(backend, options, capped);
-      Expect(false, "capped benchmark must fail");
-    } catch (const std::runtime_error& error) {
-      Expect(std::string_view(error.what()).find("ran 16 and 8") !=
-                     std::string_view::npos &&
-                 capped.str().find("tg16") == std::string::npos,
-             "capped run reports actual workload");
-    }
-    options.n_prompts = {1};
-    options.n_gens.clear();
+    Expect(std::ranges::count(events, EventKind::kAdvance, &Event::kind) == 4,
+           "the shared decode benchmark generated four tokens");
+    Expect(run(1).completion_tokens == 1, "one token is no more than that");
+    const auto capped = run(16);
+    Expect(capped.prompt_tokens == 1 && capped.completion_tokens == 7,
+           "a capped run reports its actual workload");
     const auto before_prefill = control->Events().size();
-    std::ostringstream prefill;
-    cli::RunBenchSession(backend, options, prefill);
+    Expect(run(1).prefill_ms > 0, "a prefill run is measured");
     const auto after_prefill = control->Events();
     const auto ran = std::span(after_prefill).subspan(before_prefill);
     Expect(
-        std::ranges::count(ran, EventKind::kPrefill, &Event::kind) == 2 &&
+        std::ranges::count(ran, EventKind::kPrefill, &Event::kind) == 1 &&
             std::ranges::find(ran, EventKind::kPrefill, &Event::kind)->count ==
-                1 &&
-            prefill.str().find(" pp1 |") != std::string::npos,
-        "prefill-only shared benchmark reports its measurement");
+                1,
+        "a repeated prompt is prefilled again");
   }
 }
 
-// `--n-depth` prefills the context once; each pass then continues it and
-// prefills only its own prompt, or generates right after the context.
+// With `--n-depth` each run continues a context from the prompt cache.
 TEST_CASE("TestSharedBenchDepth") {
   using namespace gufo;
   auto control = std::make_shared<FakeControl>();
@@ -911,31 +880,23 @@ TEST_CASE("TestSharedBenchDepth") {
   std::string error;
   Expect(backend.load(std::make_shared<BenchRunner>(control), &error),
          "load benchmark backend");
-  ext::TextBenchOptions options;
-  options.repetitions = 2;
-  options.n_prompts = {8};
-  options.n_gens = {4};
-  options.n_depths = {0, 40};
-  std::ostringstream out;
-  cli::RunBenchSession(backend, options, out);
+  const std::string context(40, 'c');
+  for (int pass = 0; pass < 3; ++pass) {
+    (void)cli::MeasureRun(backend, context, 1, {},
+                          {.reuse = true, .capture = true});
+    const auto run =
+        cli::MeasureRun(backend, context + "a prompt", 1, {}, {.reuse = true});
+    Expect(run.prompt_tokens == 48 && run.cached_prompt_tokens == 40,
+           "a run continues the context the cache holds");
+  }
   std::vector<std::pair<std::size_t, std::size_t>> prefills;
   for (const auto& event : control->Events())
     if (event.kind == EventKind::kPrefill)
       prefills.emplace_back(event.index, event.count);
-  Expect(prefills == std::vector<std::pair<std::size_t, std::size_t>>{{0, 8},
-                                                                      {0, 8},
-                                                                      {0, 8},
-                                                                      {0, 16},
-                                                                      {0, 16},
-                                                                      {0, 16},
-                                                                      {0, 40},
-                                                                      {40, 8},
-                                                                      {40, 8},
-                                                                      {40, 8}},
-         "each pass prefills its own prompt at its depth");
-  for (const auto* row : {" pp8 |", " tg4 |", " pp8 @ d40 |", " tg4 @ d40 |"})
-    Expect(out.str().find(row) != std::string::npos,
-           "every depth reports its rows");
+  Expect(prefills ==
+             std::vector<std::pair<std::size_t, std::size_t>>{
+                 {0, 40}, {40, 8}, {40, 8}, {40, 8}},
+         "the context is prefilled once, each prompt after it anew");
 }
 
 std::string GeneratedContent(const std::string& response, std::string_view path,

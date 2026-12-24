@@ -517,11 +517,11 @@ add_library(gufo_diagnostics STATIC
   src/runtime/diagnostics/allocation_benchmark.cpp
   src/runtime/diagnostics/bandwidth.cpp
   src/runtime/hip/bandwidth.cpp
-  src/runtime/diagnostics/report.cpp
   src/cli/diagnose/diagnose.cpp
 )
 target_include_directories(gufo_diagnostics PUBLIC ${CMAKE_SOURCE_DIR})
-target_link_libraries(gufo_diagnostics PUBLIC gufo_platform gufo_json)
+target_link_libraries(gufo_diagnostics PUBLIC gufo_platform gufo_json
+  gufo_rust)
 # For the fingerprint's SHA-256 (src/platform/crypto/sha256.hpp).
 target_link_libraries(gufo_diagnostics PRIVATE gufo_core)
 # The compiler that built this binary, as diagnostics report it ("GCC 16.2.0").
@@ -690,17 +690,17 @@ endif()
 add_subdirectory(src/tooling/logit_compare)
 
 add_library(gufo_llm_cli STATIC
-  src/cli/bench/bench.cpp
-  src/cli/prompt/prompt.cpp
-  src/cli/runner_cli.cpp
+  src/cli/text/measure_run.cpp
+  src/cli/text/text_engine.cpp
   src/cli/provider_options.cpp)
-# runner_cli.cpp drives the server backend for runner-only providers.
+# text_engine.cpp loads the server backend for `prompt`, `chat` and `bench`.
 target_link_libraries(gufo_llm_cli PUBLIC gufo_core gufo_compare gufo_ext_runtime
   gufo_serving)
 # The C++ side of the Rust dispatcher's typed requests (include/gufo/cli.h):
 # the registry and provider option callbacks and the request conversions
 # that the gufo binary and the text command tests share.
-add_library(gufo_cli_host STATIC src/cli/cli_host.cpp)
+add_library(gufo_cli_host STATIC src/cli/cli_host.cpp
+  src/cli/text/text_model.cpp)
 target_link_libraries(gufo_cli_host PUBLIC gufo_llm_cli gufo_ext_runtime
   gufo_rust)
 
@@ -828,8 +828,9 @@ endif()
 target_link_libraries(gufo_serve_launch PUBLIC gufo_http gufo_serving
   gufo_diagnostics gufo_logging gufo_core)
 
+# `main` is in gufo_rust (src/platform/ffi/rust_bundle/src/program.rs).
 add_executable(gufo
-  src/cli/main.cpp
+  src/cli/program_host.cpp
   src/cli/dispatch/cpp/decision_shim.cpp
   src/cli/dispatch/cpp/diagnose_shim.cpp
   src/cli/dispatch/cpp/speak_shim.cpp
@@ -1268,6 +1269,7 @@ endfunction()
   endif()
 
   add_subdirectory(tests/cli/transcribe)
+  add_subdirectory(tests/cli/text)
 
   add_subdirectory(tests/runtime/constraint)
 
@@ -1506,12 +1508,17 @@ endfunction()
       SKIP_RETURN_CODE 77)
   endif()
 
-  add_subdirectory(tests/cli/prompt)
+  gufo_add_test(prompt_cli_test
+    SOURCES ${PROJECT_SOURCE_DIR}/tests/cli/text/prompt_test.cpp
+      ${PROJECT_SOURCE_DIR}/tests/support/cli_command_line.cpp
+    LIBS gufo_llm_cli gufo_cli_host
+    LABELS cpu server cli)
+  gufo_target_extensions(prompt_cli_test EXTENSIONS ${gufo_selected_extensions})
 
   # The bench options test also checks Flash-Next's YaRN rule.
   if (TARGET gufo_qwen38_flash_next)
     add_executable(bench_cli_test
-      tests/cli/bench/bench_test.cpp
+      tests/cli/text/bench_test.cpp
       tests/support/cli_command_line.cpp
     )
     target_link_libraries(bench_cli_test PRIVATE gufo_llm_cli gufo_cli_host
@@ -1534,7 +1541,8 @@ endfunction()
       tests/cli/video/video_test.cpp
       src/cli/video/video.cpp
     )
-    target_link_libraries(video_cli_test PRIVATE gufo_core ${gufo_minimax_h3_test_libraries} gufo_ext_runtime)
+    target_link_libraries(video_cli_test PRIVATE gufo_cli_host gufo_core
+      ${gufo_minimax_h3_test_libraries} gufo_ext_runtime)
     gufo_target_extensions(video_cli_test EXTENSIONS ${gufo_selected_extensions})
     add_test(NAME video_cli_test COMMAND video_cli_test)
     set_tests_properties(video_cli_test PROPERTIES
