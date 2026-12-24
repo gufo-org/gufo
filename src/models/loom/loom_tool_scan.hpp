@@ -257,6 +257,36 @@ private:
     return Read::kDone;
   }
 
+  // Whether `word` is a JSON number. One json::parse refuses is out of its
+  // range (1e400, or an integer of 400 digits): it stays text, so that the
+  // call survives with its digits.
+  static bool IsNumber(std::string_view word) {
+    const auto digits = [&word] {
+      const auto count =
+          std::min(word.find_first_not_of("0123456789"), word.size());
+      word.remove_prefix(count);
+      return count;
+    };
+    if (word.starts_with('-'))
+      word.remove_prefix(1);
+    const bool zero = word.starts_with('0');
+    if (const auto count = digits(); count == 0 || (zero && count > 1))
+      return false;
+    if (word.starts_with('.')) {
+      word.remove_prefix(1);
+      if (digits() == 0)
+        return false;
+    }
+    if (word.starts_with('e') || word.starts_with('E')) {
+      word.remove_prefix(1);
+      if (word.starts_with('+') || word.starts_with('-'))
+        word.remove_prefix(1);
+      if (digits() == 0)
+        return false;
+    }
+    return word.empty();
+  }
+
   // A number, true, false or null (Python's True, False and None in keyword
   // arguments). It ends where the next value separator starts.
   Read Scalar(std::size_t* at, json::Value* out) {
@@ -282,7 +312,10 @@ private:
     try {
       *out = json::parse(word);
     } catch (...) {
-      return Read::kBad;
+      if (!IsNumber(word))
+        return Read::kBad;
+      *out = json::Value(std::move(word));
+      return Read::kDone;
     }
     return out->is_object() || out->is_array() || out->is_string()
                ? Read::kBad
@@ -293,11 +326,14 @@ private:
   const sampling::JsonConstraint::ValueSyntax& values_;
 };
 
-// One top-level argument: strings keep their text, other values are JSON.
+// One top-level argument: strings keep their text, other values are JSON with
+// each number spelled as the model wrote it.
 inline ext::ScannedToolArgument Argument(std::string key, json::Value value) {
   if (value.is_string())
     return {.name = std::move(key), .value = value.str(), .is_string = true};
-  return {.name = std::move(key), .value = value.dump(), .is_string = false};
+  return {.name = std::move(key),
+          .value = value.dump(json::Value::Numbers::kAsParsed),
+          .is_string = false};
 }
 
 }  // namespace scan
@@ -467,7 +503,7 @@ inline bool Write(const json::Value& value,
     *out += ']';
     return true;
   }
-  *out += value.dump();
+  *out += value.dump(json::Value::Numbers::kAsParsed);
   return true;
 }
 

@@ -1967,6 +1967,75 @@ void TestScannedGemma4() {
   CHECK(back.size() == 1 && back[0].arguments.size() == 3);
 }
 
+// Numbers arrive in the model's own digits, in a finished call, in one that is
+// still being written and in one spelled back from the package's reader.
+void TestScannedNumbers() {
+  std::cerr << "scanned calls: numbers keep their digits\n";
+  const std::string numbers =
+      R"("a":1.50,"b":1234567890123456789012345,"c":-0,"d":1E5,)"
+      R"("e":[2.0,{"f":1.10}])";
+  const std::string gemma =
+      "<|tool_call>call:f{a:1.50,b:1234567890123456789012345,c:-0,d:1E5,"
+      "e:[2.0,{f:1.10}],g:1e400}<tool_call|>";
+  const std::string inkling =
+      R"(<|message_model|>f<|content_invoke_tool_json|>{"name":"f","args":{)" +
+      numbers + R"(,"g":1e400}}<|end_message|>)";
+  for (const std::size_t index : {0, 1}) {
+    const auto& text = index == 0 ? gemma : inkling;
+    for (const bool partial : {false, true}) {
+      const auto calls = ScanScanned(
+          index,
+          std::string_view(text).substr(0, text.size() - (partial ? 5 : 0)),
+          partial);
+      CHECK(calls.size() == 1 && calls[0].arguments.size() == 6,
+            "every argument is read");
+      if (calls.size() != 1 || calls[0].arguments.size() != 6)
+        continue;
+      std::string read;
+      for (std::size_t i = 0; i < 5; ++i)
+        read += (i == 0 ? "\"" : ",\"") + calls[0].arguments[i].name +
+                "\":" + calls[0].arguments[i].value;
+      CHECK(read == numbers, read);
+      // Outside json::parse's range: text rather than a lost call.
+      CHECK(calls[0].arguments[5].value == "1e400" &&
+                calls[0].arguments[5].is_string,
+            calls[0].arguments[5].value);
+    }
+    json::Value function = json::Value::object();
+    function["name"] = "f";
+    function["arguments"] = "{" + numbers + "}";
+    json::Value call = json::Value::object();
+    call["function"] = std::move(function);
+    json::Value list = json::Value::array();
+    list.push_back(std::move(call));
+    const auto markup = WriteCalls(ScannedSyntax(index), list.dump());
+    CHECK(markup.find("1.50") != std::string::npos &&
+              markup.find("1234567890123456789012345") != std::string::npos &&
+              markup.find("-0") != std::string::npos &&
+              markup.find("1E5") != std::string::npos,
+          markup);
+  }
+  // Every number outside the range stays text.
+  for (const std::string& word :
+       {std::string("-1.5E+400"), std::string(400, '9'),
+        std::string(400, '9') + ".5e1"}) {
+    const auto calls =
+        ScanGemma4("<|tool_call>call:f{a:" + word + "}<tool_call|>", false);
+    CHECK(calls.size() == 1 && calls[0].arguments.size() == 1 &&
+              calls[0].arguments[0].is_string &&
+              calls[0].arguments[0].value == word,
+          word);
+  }
+  // Other text is still malformed.
+  for (const auto* word :
+       {"1.2.3", "1e", "e400", "1e4x", "01e400", "-", "1.e400", "+1e400"})
+    CHECK(ScanGemma4(
+              "<|tool_call>call:f{a:" + std::string(word) + "}<tool_call|>",
+              false)
+              .empty(),
+          word);
+}
+
 void TestScannedInkling2() {
   std::cerr << "inkling2: native calls stream through the registered dialect\n";
   CHECK(kScannedFormats[1].call_format == "inkling2");
@@ -2693,6 +2762,7 @@ int main() {
   TestCheckpointRelease();
   TestScannedGemma4();
   TestScannedInkling2();
+  TestScannedNumbers();
   TestSpanCapacityRetry();
   TestCopyGate();
   TestCopyDrafts();
