@@ -99,6 +99,13 @@ LoraSnapshot TextLoraRegistry::Resolve(
     ordered[id] = i;
   }
   auto snapshot = std::make_shared<ResolvedLora>();
+  // Include explicit stock in the same group. With several registrations
+  // stock must never bridge two otherwise incompatible adapters.
+  if (entries_.size() == 1) {
+    const auto& reg = entries_.front().registration;
+    if (reg.kind == ext::TextAdapterKind::kLora && reg.mixed_decode)
+      snapshot->decode_group = reg.handle;
+  }
   std::shared_ptr<ext::TextLoraSelection> terms;
   for (std::size_t id = 0; id < ordered.size(); ++id) {
     if (ordered[id] == input.size())

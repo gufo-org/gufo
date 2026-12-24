@@ -359,15 +359,38 @@ TEST_CASE("TestStockSchedulerWithIdleRegistration") {
          "speculative preparation");
 }
 
+// Only this runner opts in. AdapterRunner still rejects mixed batches.
+class MixedAdapterRunner final : public AdapterRunner {
+public:
+  using AdapterRunner::AdapterRunner;
+  gufo::ext::TextLoraRegistration Register(const std::string& path) override {
+    auto reg = AdapterRunner::Register(path);
+    reg.mixed_decode = true;
+    return reg;
+  }
+  // The host must ignore the opt-in on a steering vector.
+  gufo::ext::TextLoraRegistration RegisterSteering(
+      const std::string& path, gufo::ext::TextAdapterKind kind) override {
+    auto reg = AdapterRunner::RegisterSteering(path, kind);
+    reg.mixed_decode = true;
+    return reg;
+  }
+  void AdvanceBatch(std::span<const TextRunnerAdvance> rows) const override {
+    FakeRunner::AdvanceBatch(rows);
+  }
+};
+
 // An arrival parks behind a prefilling leader only when both run the same
 // adapter selection: a stock arrival whose provider inputs carry the adapted
-// leader's input bytes prefills without waiting.
+// leader's input bytes prefills without waiting. Sharing decode passes across
+// selections does not change that.
 TEST_CASE("TestSharedPrefixWaitKeepsSelectionsApart") {
-  auto run = [](bool same_selection) {
+  auto run = [](bool mixed, bool same_selection) {
     auto control = SharedPrefixControl(true);
     control->block_prefill_label = 1;
     control->accepts_prompt_context = true;
-    auto runner = std::make_shared<AdapterRunner>(control);
+    const auto runner = mixed ? std::make_shared<MixedAdapterRunner>(control)
+                              : std::make_shared<AdapterRunner>(control);
     gufo::ext::TextLoraOptions options;
     options.files.push_back({"a", 1});
     gufo::server::TextLoraRegistry registry(*runner, options);
@@ -385,9 +408,17 @@ TEST_CASE("TestSharedPrefixWaitKeepsSelectionsApart") {
     if (same_selection) {
       follower_metadata.lora = registry.Admit({});
     } else {
-      auto context = std::make_shared<gufo::ext::TextPromptContext>();
+      struct TextContext final : gufo::ext::TextPromptContext {
+        bool TokenizationIndependent() const override { return true; }
+      };
+      auto context = std::make_shared<TextContext>();
       context->cache_identity = leader_inputs.Inputs(nullptr)->cache_identity;
       follower_metadata.prompt_context = std::move(context);
+      // Explicit stock joins the leader's decode group.
+      if (mixed) {
+        const gufo::ext::TextLoraScale off{0, 0};
+        follower_metadata.lora = registry.Admit(std::span(&off, 1));
+      }
     }
     auto follower = scheduler.Submit(prompt, 2, 0.f, {}, false,
                                      std::move(follower_metadata));
@@ -395,14 +426,231 @@ TEST_CASE("TestSharedPrefixWaitKeepsSelectionsApart") {
     Expect(leader.Wait().prefill_tokens == 1300, "the leader prefills");
     return follower.Wait();
   };
-  const auto same = run(true);
-  Expect(same.cached_prompt_tokens == 1299 && same.prefill_tokens == 1 &&
-             same.shared_prefix_wait_ms > 0.0,
-         "a same-selection arrival restores the leader's checkpoint");
-  const auto stock = run(false);
-  Expect(stock.cached_prompt_tokens == 0 && stock.prefill_tokens == 1300 &&
-             stock.shared_prefix_wait_ms == 0.0,
-         "a stock arrival does not wait for an adapted leader");
+  for (const bool mixed : {false, true}) {
+    const auto same = run(mixed, true);
+    Expect(same.cached_prompt_tokens == 1299 && same.prefill_tokens == 1 &&
+               same.shared_prefix_wait_ms > 0.0,
+           "a same-selection arrival restores the leader's checkpoint");
+    const auto stock = run(mixed, false);
+    Expect(stock.cached_prompt_tokens == 0 && stock.prefill_tokens == 1300 &&
+               stock.shared_prefix_wait_ms == 0.0,
+           "a stock arrival does not wait for an adapted leader");
+  }
+}
+
+TEST_CASE("Mixed decode groups leave selection identity exact") {
+  using namespace gufo;
+  auto control = std::make_shared<FakeControl>();
+  MixedAdapterRunner runner(control);
+  const ext::TextLoraScale off{0, 0}, other{1, 1}, half{0, .5F};
+  for (bool multiple : {false, true}) {
+    ext::TextLoraOptions files{{{"a", 1}}, false};
+    if (multiple)
+      files.files.push_back({"b", 0});
+    server::TextLoraRegistry registry(runner, files);
+    const auto request = [&](const ext::TextLoraScale& scale) {
+      return server::RequestLora(registry.Admit(std::span(&scale, 1)), nullptr);
+    };
+    const server::RequestLora a(registry.Admit({}), nullptr);
+    const auto stock = request(off), reduced = request(half);
+    CHECK_FALSE(stock.active());
+    CHECK_FALSE(stock.Compatible(a));
+    CHECK_FALSE(a.Compatible(reduced));
+    CHECK(a.Selection() != reduced.Selection());
+    CHECK(a.Selection() != stock.Selection());
+    CHECK(a.DecodeCompatible(stock) == !multiple);
+    CHECK(stock.DecodeCompatible(reduced) == !multiple);
+    CHECK(reduced.DecodeCompatible(a) == !multiple);
+    CHECK_FALSE(a.DecodeCompatible({}));
+    CHECK_FALSE(server::RequestLora({}, nullptr).DecodeCompatible(a));
+    if (multiple) {
+      CHECK_FALSE(stock.DecodeCompatible(request(other)));
+      CHECK_FALSE(a.DecodeCompatible(request(other)));
+    }
+  }
+  server::TextLoraRegistry steering(
+      runner, {{{"s", 1, ext::TextAdapterKind::kSteeringAblation}}, false});
+  CHECK_FALSE(server::RequestLora(steering.Admit({}), nullptr)
+                  .DecodeCompatible(server::RequestLora(
+                      steering.Admit(std::span(&off, 1)), nullptr)));
+  AdapterRunner strict(control);
+  server::TextLoraRegistry registry(strict, {{{"a", 1}}, false});
+  CHECK_FALSE(server::RequestLora(registry.Admit({}), nullptr)
+                  .DecodeCompatible(server::RequestLora(
+                      registry.Admit(std::span(&off, 1)), nullptr)));
+}
+
+TEST_CASE("Mixed peers prepare without holding the first decode") {
+  using namespace gufo;
+  auto control = std::make_shared<FakeControl>();
+  control->multi_token_decode = true;
+  control->supports_batched_advance = true;
+  control->block_prefill_label = 1;
+  auto runner = std::make_shared<MixedAdapterRunner>(control);
+  server::TextLoraRegistry registry(*runner, {{{"a", 1}}, false});
+  TextGenerationScheduler scheduler(
+      std::make_shared<TextRunnerPool>(runner, 2));
+  auto submit = [&](TextRunnerToken label) {
+    TextRequestMetadata meta{};
+    meta.lora = registry.Admit({});
+    return scheduler.Submit({label}, 12, 0.f, {}, false, std::move(meta));
+  };
+  auto first = submit(1);
+  control->WaitForPrefill(1);
+  registry.Replace({});
+  auto second = submit(2);
+  const ext::TextLoraScale half{0, .5F};
+  registry.Replace(std::span(&half, 1));
+  control->ReleasePrefill();
+  const auto a = first.Wait(), b = second.Wait();
+  REQUIRE(a.tokens.size() == 12);
+  REQUIRE(b.tokens.size() == 12);
+  CHECK(a.tokens.front() == 120);
+  CHECK(b.tokens.front() == 200);
+  CHECK(control->batch_preparations.load() > 0);
+  const auto events = control->Events();
+  CHECK(EventIndex(events, EventKind::kAdvance, 1) <
+        EventIndex(events, EventKind::kPrefill, 2));
+  CHECK(std::ranges::any_of(control->AdvanceBatches(), [](const auto& batch) {
+    return batch.size() == 2;
+  }));
+}
+
+TEST_CASE("Image rows prepare and decode only with their exact selection") {
+  using namespace gufo;
+  auto control = std::make_shared<FakeControl>();
+  control->accepts_prompt_context = true;
+  control->multi_token_decode = true;
+  control->supports_batched_advance = true;
+  control->max_batch_width = 3;
+  control->block_prefill_label = 1;
+  auto runner = std::make_shared<MixedAdapterRunner>(control);
+  server::TextLoraRegistry registry(*runner, {{{"a", 1}}, false});
+  TextGenerationScheduler scheduler(
+      std::make_shared<TextRunnerPool>(runner, 3));
+  auto submit = [&](TextRunnerToken label, float value, bool image) {
+    TextRequestMetadata meta{};
+    const ext::TextLoraScale scale{0, value};
+    meta.lora = registry.Admit(std::span(&scale, 1));
+    if (image) {
+      auto input = std::make_shared<ext::TextPromptContext>();
+      input->cache_prefixes = {{1, {}}};
+      input->cache_identity = {42};
+      meta.prompt_context = std::move(input);
+    }
+    return scheduler.Submit({label, 10, 11}, 12, 0.f, {}, false,
+                            std::move(meta));
+  };
+  auto text = submit(1, 1, false);
+  control->WaitForPrefill(1);
+  auto image = submit(2, 0, true);
+  auto peer = submit(3, 1, true);
+  control->ReleasePrefill();
+  for (auto* row : {&text, &image, &peer})
+    REQUIRE(row->Wait().completion_tokens == 12);
+  CHECK(control->batch_preparations.load() == 0);
+  CHECK(control->AdvanceBatches().empty());
+}
+
+TEST_CASE("Image and text rows of one adapted selection share a pass") {
+  using namespace gufo;
+  // A context without token positions, such as a request's tools, counts as
+  // text.
+  struct TextContext final : ext::TextPromptContext {
+    bool TokenizationIndependent() const override { return true; }
+  };
+  struct Peer {
+    float scale;
+    bool image, shares;
+  };
+  for (const auto [scale, image, shares] :
+       {Peer{1, true, true}, Peer{.5F, true, false}, Peer{.5F, false, true}}) {
+    CAPTURE(scale);
+    CAPTURE(image);
+    auto control = std::make_shared<FakeControl>();
+    control->accepts_prompt_context = true;
+    control->multi_token_decode = true;
+    control->supports_batched_advance = true;
+    control->block_prefill_label = 1;
+    auto runner = std::make_shared<MixedAdapterRunner>(control);
+    server::TextLoraRegistry registry(*runner, {{{"a", 1}}, false});
+    TextGenerationScheduler scheduler(
+        std::make_shared<TextRunnerPool>(runner, 2));
+    auto submit = [&](TextRunnerToken label, float value,
+                      std::shared_ptr<ext::TextPromptContext> input) {
+      TextRequestMetadata meta{};
+      const ext::TextLoraScale scale{0, value};
+      meta.lora = registry.Admit(std::span(&scale, 1));
+      meta.prompt_context = std::move(input);
+      return scheduler.Submit({label, 10, 11}, 12, 0.f, {}, false,
+                              std::move(meta));
+    };
+    auto text = submit(1, 1, nullptr);
+    control->WaitForPrefill(1);
+    std::shared_ptr<ext::TextPromptContext> input;
+    if (image) {
+      input = std::make_shared<ext::TextPromptContext>();
+      input->cache_prefixes = {{1, {}}};
+      input->cache_identity = {42};
+    } else {
+      input = std::make_shared<TextContext>();
+    }
+    auto peer = submit(2, scale, std::move(input));
+    control->ReleasePrefill();
+    for (auto* row : {&text, &peer})
+      REQUIRE(row->Wait().completion_tokens == 12);
+    CHECK((control->batch_preparations.load() > 0) == shares);
+    CHECK(control->AdvanceBatches().empty() != shares);
+  }
+}
+
+TEST_CASE("Yielded mixed decode retains the parked selection") {
+  using namespace gufo;
+  auto control = std::make_shared<FakeControl>();
+  control->unit_tokens = 2;
+  control->scheduling = ext::TextSchedulingProfile{
+      .pass_tokens = 8, .max_layer_groups = 3, .max_yield_decode_width = 2};
+  control->supports_batched_advance = true;
+  control->max_batch_width = 2;
+  control->block_advance_label = 1;
+  auto runner = std::make_shared<MixedAdapterRunner>(control);
+  server::TextLoraRegistry registry(*runner, {{{"a", 1}}, false});
+  TextGenerationScheduler scheduler(std::make_shared<TextRunnerPool>(runner, 4),
+                                    {.prefill_unit_tokens = 2});
+  auto submit = [&](std::vector<TextRunnerToken> prompt, float value) {
+    TextRequestMetadata meta{};
+    const ext::TextLoraScale scale{0, value};
+    meta.lora = registry.Admit(std::span(&scale, 1));
+    return scheduler.Submit(std::move(prompt), 30, 0.f, {}, false,
+                            std::move(meta));
+  };
+  auto first = submit({1}, 0);
+  control->WaitForAdvance(1);
+  auto second = submit({2}, -.5F);
+  auto third = submit({3}, 1);
+  std::vector<std::size_t> before;
+  control->before_yield = [&] {
+    before.push_back(control->AdvanceBatches().size());
+    third.Cancel();
+  };
+  auto parked = submit({4, 10, 11, 12, 13, 14, 15}, .5F);
+  control->ReleaseAdvance();
+  const auto p = parked.Wait(), a = first.Wait(), b = second.Wait();
+  CHECK(third.Wait().cancelled);
+  REQUIRE(p.tokens.size() == 30);
+  REQUIRE(a.tokens.size() == 30);
+  REQUIRE(b.tokens.size() == 30);
+  CHECK(p.tokens.front() == 410);
+  CHECK(a.tokens.back() == 129);
+  CHECK(b.tokens.back() == 219);
+  const auto batches = control->AdvanceBatches();
+  REQUIRE(before.size() == 2);
+  for (const auto i : before) {
+    REQUIRE(i < batches.size());
+    CHECK(batches[i].size() == 2);
+    CHECK(std::ranges::is_permutation(batches[i],
+                                      std::array<TextRunnerToken, 2>{1, 2}));
+  }
 }
 
 TEST_CASE("TestIncompatibleFormationDoesNotDelayDecoder") {

@@ -102,6 +102,22 @@ struct ScheduledRequest {
   std::vector<TextRunnerToken> prompt;
   std::shared_ptr<const TextPromptContext> prompt_context;
   RequestLora lora;
+  // A row with input positions stays outside its mixed group. The scheduler
+  // compares every peer with the first row, so a text row must never bridge
+  // an image and a different scale.
+  bool separate_decode{false};
+  // Set `prompt_context` first.
+  void SetLora(LoraSnapshot selection) {
+    separate_decode = selection && selection->decode_group && prompt_context &&
+                      !prompt_context->TokenizationIndependent();
+    lora = RequestLora(std::move(selection), prompt_context.get());
+  }
+  bool DecodeCompatible(const ScheduledRequest& other) const {
+    if (separate_decode || other.separate_decode)
+      return separate_decode && other.separate_decode &&
+             lora.Compatible(other.lora);
+    return lora.DecodeCompatible(other.lora);
+  }
   const TextPromptContext* CacheInputs() const {
     return lora.Inputs(prompt_context.get());
   }
@@ -228,6 +244,30 @@ struct ScheduledRequest {
     if (prompt_budget != nullptr && !prompt_released)
       prompt_budget->Release(prompt_state_bytes);
   }
+};
+
+// Which rows may share a decode pass. While every row in `queues` runs
+// `first`'s selection no pass is mixed, so image and text rows share one, as
+// without `mixed_decode`.
+class DecodeGroups {
+public:
+  template<class... Queues>
+  explicit DecodeGroups(const ScheduledRequest& first, const Queues&... queues)
+      : one_selection_((std::ranges::all_of(queues,
+                                            [&](const auto& row) {
+                                              return first.lora.Compatible(
+                                                  row->lora);
+                                            }) &&
+                        ...)) {}
+  bool operator()(const auto& a, const auto& b) const {
+    return one_selection_ || a->DecodeCompatible(*b);
+  }
+  bool SameSelection(const auto& a, const auto& b) const {
+    return (*this)(a, b) && a->lora.Compatible(b->lora);
+  }
+
+private:
+  bool one_selection_;
 };
 
 /// Adds one decode step's speculative counts to the request's result, to the

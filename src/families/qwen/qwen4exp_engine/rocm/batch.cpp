@@ -995,6 +995,7 @@ bool Executor::LoraBatch::Include(const Session& session) {
       mixed || (!empty_ && !hip::DeviceLoraPlan::Compatible(plan, next));
   const bool eligible =
       can_mix_ && session.mtp_enabled() &&
+      session.VisionLayout().images.empty() &&
       (!next || (next->selection->size() == 1 &&
                  (!plan || plan->selection->front().handle ==
                                next->selection->front().handle)));
