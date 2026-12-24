@@ -360,7 +360,8 @@ class PlanTest(unittest.TestCase):
             # Two-machine serving and the cache event routes never run on one
             # Devlab device; one LLM covers the single-machine path beside them.
             ('src/serving/text/tp_executor.cpp', {'flash-next-q4'}),
-            ('src/serving/api/cache_events_api.cpp', {'flash-next-q4'}),
+            ('src/serving/api/cache_events_host.cpp', {'flash-next-q4'}),
+            ('src/serving/api/router/src/cache_events.rs', {'flash-next-q4'}),
             ('src/ext/tts.hpp', tts | {'yue2-3b'}),  # Music returns TtsAudioBuffer.
             ('src/ext/asr.hpp', asr),
             ('src/ext/image.hpp', {'qwen-image-turbo'}),

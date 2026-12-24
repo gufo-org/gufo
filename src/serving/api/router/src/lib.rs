@@ -6,6 +6,7 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 
 mod app;
+mod cache_events;
 mod chat;
 mod completions;
 mod decision;
@@ -52,3 +53,4 @@ mod tests;
 mod text_tests;
 #[cfg(test)]
 mod transcription_tests;
+mod unavailable;

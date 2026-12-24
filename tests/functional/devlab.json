@@ -1514,7 +1514,8 @@
       "paths": [
         "src/serving/text/tp_*",
         "src/ext/text_tp.*",
-        "src/serving/api/cache_events*"
+        "src/serving/api/cache_events*",
+        "src/serving/api/router/src/cache_events.rs"
       ],
       "owners": [
         "flash-next-q4"

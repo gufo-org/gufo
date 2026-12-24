@@ -39,6 +39,7 @@ pub use metrics::{Session, SessionKind};
 pub use request::{Outcome, Raised, Report, Request};
 pub use synthesis::{Conditioning, Mode, Synthesis, SynthesisRunner, Variant};
 pub use transcription::{Limits, Transcription, TranscriptionRunner};
+pub use voice_socket::VOICE_PAGE;
 pub use voices::{Named, Voice, VoiceSpecs};
 
 #[cfg(test)]

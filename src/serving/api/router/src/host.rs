@@ -1,5 +1,6 @@
 //! The callbacks of `GufoApiHost` as safe calls.
 
+use crate::cache_events::Log;
 use crate::decision::Decider;
 use crate::ffi::{
     GufoApiHost, GufoApiJobs, GufoApiModel, GufoApiProps, GufoApiRequestLog, GufoApiSlot,
@@ -274,6 +275,17 @@ impl Host {
     pub fn speech(&self) -> Option<Speaker<'_>> {
         // SAFETY: as above.
         unsafe { Speaker::new(self.table.speech.service.as_ref()?, &self.table.speech.runner) }
+    }
+
+    /// The event log of the prompt cache, with `--cache-events`.
+    pub fn cache_log(&self) -> Option<Log<'_>> {
+        // SAFETY: as above.
+        unsafe { Log::new(&self.table.cache_events) }
+    }
+
+    /// Whether the speech model holds the conversations of the voice page.
+    pub fn has_voice_page(&self) -> bool {
+        self.table.voice_page
     }
 
     pub fn embedding_defaults(&self) -> GufoEmbeddingOptions {

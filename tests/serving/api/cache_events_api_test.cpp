@@ -1,8 +1,6 @@
 // GET /cache and GET /cache/events over a real HTTP server with a fake text
 // backend and a log fed directly: listing shape, replay after a sequence,
 // live delivery, lag, the subscriber cap and the routes being off by default.
-#include "src/serving/api/cache_events_api.hpp"
-
 #include <cassert>
 #include <chrono>
 #include <iostream>
@@ -91,51 +89,6 @@ private:
 std::string Get(std::string_view target, std::string_view headers = {}) {
   return "GET " + std::string(target) + " HTTP/1.1\r\nHost: test\r\n" +
          std::string(headers) + "\r\n";
-}
-
-void ResumeParsing() {
-  using gufo::server::CacheEventResume;
-  assert(CacheEventResume("12", "") == 12);
-  assert(CacheEventResume("", "7") == 7);
-  assert(CacheEventResume("12", "7") == 12);
-  assert(CacheEventResume("x", "7") == 7);
-  assert(CacheEventResume("1x", "") == std::nullopt);
-  assert(CacheEventResume("", "") == std::nullopt);
-  assert(CacheEventResume("-1", "") == std::nullopt);
-}
-
-void EventText() {
-  cache::CheckpointEvent event;
-  event.sequence = 5;
-  event.kind = cache::CheckpointEventKind::kRemoved;
-  event.tier = cache::CheckpointTier::kDisk;
-  event.reason = "evicted";
-  const auto text = gufo::server::CacheEventText(event);
-  assert(text.starts_with("event: CheckpointRemoved\nid: 5\ndata: {"));
-  assert(text.ends_with("}\n\n"));
-  const auto start = text.find("data: ") + 6;
-  const auto data = json::parse(text.substr(start, text.size() - start - 2));
-  assert(data.member_str("tier") == "disk" &&
-         data.member_str("reason") == "evicted" &&
-         data.member_size("sequence") == 5);
-  event.kind = cache::CheckpointEventKind::kStored;
-  const auto children = [&] {
-    const auto stored = gufo::server::CacheEventText(event);
-    const auto at = stored.find("data: ") + 6;
-    return json::parse(stored.substr(at, stored.size() - at - 2))
-        .find("child_ids")
-        ->dump();
-  };
-  assert(children() == "[]");
-  cache::ContentId child{};
-  child.fill(0xab);
-  event.children =
-      std::make_shared<const std::vector<cache::ContentId>>(std::vector{child});
-  assert(children() == "[\"abababababababababababababababab\"]");
-  event.kind = cache::CheckpointEventKind::kCleared;
-  event.reason = "shutdown";
-  assert(gufo::server::CacheEventText(event).starts_with(
-      "event: CacheCleared\nid: 5\n"));
 }
 
 void RoutesServeListingAndEvents() {
@@ -279,8 +232,6 @@ void RoutesAreOffWithoutTheOption() {
 }  // namespace
 
 int main() {
-  ResumeParsing();
-  EventText();
   RoutesServeListingAndEvents();
   SubscribersFollowTheConnectionLimit();
   StalledSubscriberIsReleased();

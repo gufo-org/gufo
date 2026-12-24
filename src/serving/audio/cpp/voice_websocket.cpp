@@ -265,9 +265,4 @@ HttpResponse HandleVoiceWebSocket(const HttpRequest& request,
       });
 }
 
-std::string_view VoicePage() {
-  const auto page = gufo_audio_voice_page();
-  return {reinterpret_cast<const char*>(page.data), page.len};
-}
-
 }  // namespace gufo::server

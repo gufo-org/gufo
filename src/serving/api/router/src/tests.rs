@@ -3,11 +3,11 @@
 
 use crate::app::{Api, Call, answer_call, route_of};
 use crate::ffi::{
-    GUFO_API_IMAGE_OK, GUFO_API_RUN_INVALID, GUFO_API_RUN_OK, GufoApiCancel, GufoApiDecisionRunner,
-    GufoApiFloats, GufoApiHost, GufoApiImage, GufoApiImageMetrics, GufoApiImageOptions,
-    GufoApiImageRunner, GufoApiInputs, GufoApiJobs, GufoApiMediaRunner, GufoApiModelFn,
-    GufoApiModelRunner, GufoApiPixels, GufoApiReport, GufoApiRequestLog, GufoApiSpeechRunner,
-    GufoApiTextRunner, GufoApiTranscriptionRunner,
+    GUFO_API_IMAGE_OK, GUFO_API_RUN_INVALID, GUFO_API_RUN_OK, GufoApiCacheEvents, GufoApiCancel,
+    GufoApiDecisionRunner, GufoApiFloats, GufoApiHost, GufoApiImage, GufoApiImageMetrics,
+    GufoApiImageOptions, GufoApiImageRunner, GufoApiInputs, GufoApiJobs, GufoApiMediaRunner,
+    GufoApiModelFn, GufoApiModelRunner, GufoApiPixels, GufoApiReport, GufoApiRequestLog,
+    GufoApiSpeechRunner, GufoApiTextRunner, GufoApiTranscriptionRunner,
 };
 use crate::host::{Host, Raised, view};
 use crate::reply::{Answer, Answered};
@@ -167,6 +167,19 @@ const NO_MODEL: GufoApiModelRunner = GufoApiModelRunner {
 };
 
 /// A host without services.
+const NO_CACHE_EVENTS: GufoApiCacheEvents = GufoApiCacheEvents {
+    log: std::ptr::null_mut(),
+    instance: GufoHttpSliceView { data: std::ptr::null(), len: 0 },
+    only_connection: false,
+    list: None,
+    subscribe: None,
+    unsubscribe: None,
+    sequence: None,
+    since: None,
+    open: None,
+    wait: None,
+};
+
 pub fn table(context: *mut c_void) -> GufoApiHost {
     GufoApiHost {
         context,
@@ -217,6 +230,8 @@ pub fn table(context: *mut c_void) -> GufoApiHost {
         log_enabled: Some(log_enabled),
         log: Some(log),
         log_request: Some(log_request),
+        cache_events: NO_CACHE_EVENTS,
+        voice_page: false,
     }
 }
 

@@ -1244,7 +1244,7 @@ Reading them:
 
 `src/runtime/cache/checkpoint_events.hpp` keeps the listing and event ring
 behind the experimental `GET /cache` and `GET /cache/events` routes
-(`src/serving/api/cache_events_api.cpp`). Off by default: without the option
+(`src/serving/api/router/src/cache_events.rs`). Off by default: without the option
 no source exists, and each cache pays one null pointer in `Events`.
 
 - **Producers.** RAM: `RetentionPolicy` admissions, removals and touches

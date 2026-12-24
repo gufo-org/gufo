@@ -7,8 +7,8 @@ use crate::ffi::{
 use crate::host::{Host, Raised, view};
 use crate::reply::{Answer, Answered, Broken, Ended, Stream};
 use crate::{
-    chat, completions, decision, embeddings, health, images, llama, media, models, rerank, sdapi,
-    speech, text, transcription, wire,
+    cache_events, chat, completions, decision, embeddings, health, images, llama, media, models,
+    rerank, sdapi, speech, text, transcription, unavailable, wire,
 };
 use axum::Router;
 use axum::body::Body;
@@ -114,6 +114,12 @@ type Entry = (&'static [&'static str], Methods, Route);
 const RERANK: &[&str] = &["/v1/rerank", "/v1/reranking", "/rerank", "/reranking", "/v2/rerank"];
 
 /// The Rust routes of a server.
+const IMAGES: &[&str] = &["/v1/images/generations", "/v1/images/edits"];
+
+const SPEECH: &[&str] = &["/v1/audio/speech", "/v1/audio/voices"];
+
+const TRANSCRIPTIONS: &[&str] = &["/v1/audio/transcriptions"];
+
 fn routes(host: &Host) -> Vec<Entry> {
     let mut routes: Vec<Entry> = vec![
         (&["/", "/health", "/v1/health", "/healthz"], Methods::Get, health::health),
@@ -164,12 +170,10 @@ fn routes(host: &Host) -> Vec<Entry> {
         routes.push((RERANK, Methods::Any, rerank::rerank));
     }
     if host.images().is_some() {
-        routes.push((
-            &["/v1/images/generations", "/v1/images/edits"],
-            Methods::Any,
-            images::images,
-        ));
+        routes.push((IMAGES, Methods::Any, images::images));
         routes.push((&["/sdapi/v1/", "/sdapi/v1/{*route}"], Methods::Any, sdapi::sdapi));
+    } else {
+        routes.push((IMAGES, Methods::Any, unavailable::images));
     }
     if host.media().is_some() {
         let paths = &[
@@ -193,11 +197,23 @@ fn routes(host: &Host) -> Vec<Entry> {
         routes.push((paths, Methods::Any, media::media));
     }
     if host.transcriber().is_some() {
-        let paths = &["/v1/audio/transcriptions"];
-        routes.push((paths, Methods::Any, transcription::transcriptions));
+        routes.push((TRANSCRIPTIONS, Methods::Any, transcription::transcriptions));
+    } else {
+        routes.push((TRANSCRIPTIONS, Methods::Any, unavailable::transcription));
+        routes.push((&["/v1/realtime"], Methods::Any, unavailable::realtime));
     }
     if host.speech().is_some() {
-        routes.push((&["/v1/audio/speech", "/v1/audio/voices"], Methods::Any, speech::speech));
+        routes.push((SPEECH, Methods::Any, speech::speech));
+    } else {
+        routes.push((SPEECH, Methods::Any, unavailable::speech));
+        routes.push((&["/v1/audio/speech/stream"], Methods::Any, unavailable::speech_socket));
+    }
+    if host.has_voice_page() {
+        routes.push((&["/voice"], Methods::Get, unavailable::voice_page));
+    }
+    if host.cache_log().is_some() {
+        routes.push((&["/cache"], Methods::Get, cache_events::listing));
+        routes.push((&["/cache/events"], Methods::Get, cache_events::events));
     }
     routes
 }

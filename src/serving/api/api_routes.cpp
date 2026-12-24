@@ -24,7 +24,7 @@
 #include "src/platform/os/shutdown_signal.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/logging/trace.hpp"
-#include "src/serving/api/cache_events_api.hpp"
+#include "src/serving/api/cache_events_host.hpp"
 #include "src/serving/api/media_model.hpp"
 #include "src/serving/api/model_service_host.hpp"
 #include "src/serving/api/text_runner_host.hpp"
@@ -660,7 +660,10 @@ HttpServer::HttpServer(
     text_host_ = std::make_unique<TextHostContext>(
         backend_.get(),
         RequestImageBudgetBytes(options_.max_request_body_bytes));
-  register_routes();
+  // Experimental (--cache-events).
+  if (auto log = cache::CheckpointEventLog::Active(); backend_ && log)
+    cache_events_ = std::make_unique<CacheEvents>(std::move(log),
+                                                  options_.max_connections);
 }
 
 HttpServer::~HttpServer() {
@@ -672,15 +675,6 @@ HttpServer::~HttpServer() {
 void HttpServer::add(const std::string& method, const std::string& path,
                      Handler handler) {
   routes_.emplace_back(std::make_pair(method, path), std::move(handler));
-}
-
-void HttpServer::register_routes() {
-  if (backend_ == nullptr) {
-    return;
-  }
-  // ---- gufo, experimental (--cache-events) ----
-  if (auto log = cache::CheckpointEventLog::Active())
-    AddCacheEventRoutes(*this, std::move(log), options_.max_connections);
 }
 
 bool HttpServer::start(std::string* error) {
@@ -795,32 +789,11 @@ void HttpServer::stop() {
 }
 
 HttpResponse HttpServer::handle_request(const HttpRequest& req) {
-  // The voice page holds no data; it opens its WebSocket when the user
-  // connects.
-  if (req.method == "GET" && req.path == "/voice" && asr_ &&
-      asr_->supports_voice()) {
-    HttpResponse page{
-        .status = 200, .reason = "OK", .body = std::string(VoicePage())};
-    page.headers.emplace_back("Content-Type", "text/html; charset=utf-8");
-    page.headers.emplace_back("Cache-Control", "no-store");
-    return page;
-  }
-  // With an image model the Rust routes answer these.
-  if (req.path == "/v1/images/generations" || req.path == "/v1/images/edits")
-    return Err(503, "Service Unavailable", "image service is not configured",
-               "server_error", "image_service_unavailable");
-  if (req.path == "/v1/audio/speech/stream") {
-    if (!tts_ || !tts_->ready())
-      return Err(503, "Service Unavailable", "TTS is not configured",
-                 "server_error", "tts_service_unavailable");
+  // Without a service the Rust routes answer these.
+  if (req.path == "/v1/audio/speech/stream")
     return HandleTtsWebSocket(req, *tts_);
-  }
-  if (req.path == "/v1/realtime") {
-    if (!asr_ || !asr_->ready())
-      return Err(503, "Service Unavailable", "ASR is not configured",
-                 "server_error", "asr_service_unavailable");
+  if (req.path == "/v1/realtime")
     return HandleAsrWebSocket(req, *asr_);
-  }
   if (IsVideoApiPath(req.path)) {
     if (video_jobs_ == nullptr || !video_jobs_->ready()) {
       return Err(503, "Service Unavailable",
@@ -829,16 +802,6 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
     }
     return HandleVideoApiRequest(req, *video_jobs_);
   }
-  // The Rust router answers these when a speech service is ready.
-  if (req.path == "/v1/audio/speech" || req.path == "/v1/audio/voices")
-    return Err(503, "Service Unavailable",
-               "Qwen3-TTS audio service is not configured", "server_error",
-               "tts_service_unavailable");
-  // And this one with a transcription service.
-  if (req.path == "/v1/audio/transcriptions")
-    return Err(503, "Service Unavailable",
-               "Qwen3-ASR service is not configured", "server_error",
-               "asr_service_unavailable");
   for (const auto& entry : routes_) {
     if (entry.first.first == req.method && entry.first.second == req.path) {
       if (req.method == "POST" && device_lost())
@@ -981,6 +944,9 @@ GufoApiHost HttpServer::ApiHost(GufoHttpHandlerFn handle) const {
     } catch (...) {
     }
   };
+  if (cache_events_)
+    host.cache_events = cache_events_->Table();
+  host.voice_page = asr_ != nullptr && asr_->supports_voice();
   return host;
 }
 

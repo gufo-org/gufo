@@ -334,9 +334,6 @@ bool gufo_audio_serve_conversation(const GufoAudioService* service,
                                    GufoServeBytes id,
                                    const GufoAudioConversation* conversation);
 
-/* The browser page of /voice, valid as long as the program runs. */
-GufoServeBytes gufo_audio_voice_page(void);
-
 typedef enum GufoAudioInput {
   GUFO_AUDIO_INPUT_TEXT = 0,
   /* No text came in time. */

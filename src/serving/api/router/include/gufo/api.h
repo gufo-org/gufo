@@ -741,6 +741,57 @@ typedef struct GufoApiTextRunner {
   void (*release)(GufoApiGeneration* generation);
 } GufoApiTextRunner;
 
+/* The kinds of a change in the prompt cache. */
+#define GUFO_API_CACHE_STORED 0u
+#define GUFO_API_CACHE_REMOVED 1u
+#define GUFO_API_CACHE_CLEARED 2u
+
+/* A checkpoint of the cache listing or of an event, valid for the call. An ID
+   has 16 bytes and a partition 32. A cleared cache has only the sequence and
+   the reason. */
+typedef struct GufoApiCacheEntry {
+  uint64_t sequence;
+  uint32_t kind;
+  const uint8_t* id;
+  const uint8_t* parent;   /* NULL without one. */
+  const uint8_t* children; /* The IDs one after the other. */
+  size_t child_count;
+  uint64_t depth_tokens;
+  uint64_t bytes;
+  GufoHttpSliceView tier;
+  GufoHttpSliceView purpose;
+  GufoHttpSliceView reason;
+  const uint8_t* partition;
+  int64_t last_used_at;
+} GufoApiCacheEntry;
+
+typedef void (*GufoApiCacheEntryFn)(void* out, const GufoApiCacheEntry* entry);
+
+/* The event log of the prompt cache (--cache-events). `list` and `since`
+   return 1, or -1 after passing the message of an exception to `error`. */
+typedef struct GufoApiCacheEvents {
+  /* NULL without the option: the routes then do not exist. */
+  void* log;
+  GufoHttpSliceView instance;
+  /* A stream would leave no connection for anything else. */
+  bool only_connection;
+  int (*list)(void* log, uint64_t* sequence, GufoApiCacheEntryFn entry,
+              GufoHttpBytesSink error, void* out);
+  /* NULL when every place is taken. */
+  void* (*subscribe)(void* log);
+  void (*unsubscribe)(void* slot);
+  uint64_t (*sequence)(void* log);
+  /* The events after `after`, at most `limit`; `sequence` receives where the
+     next batch starts, and `lagged` whether events were lost before it. */
+  int (*since)(void* log, uint64_t after, size_t limit, uint64_t* sequence,
+               bool* lagged, GufoApiCacheEntryFn entry, GufoHttpBytesSink error,
+               void* out);
+  /* False once the log or the server ends. */
+  bool (*open)(void* log);
+  /* Returns after an event later than `after`, or after the time. */
+  void (*wait)(void* log, uint64_t after, uint32_t milliseconds);
+} GufoApiCacheEvents;
+
 typedef struct GufoApiHost {
   void* context;
   /* What a lost device answers. */
@@ -786,6 +837,9 @@ typedef struct GufoApiHost {
   void (*log)(void* context, uint32_t level, GufoHttpSliceView component,
               GufoHttpSliceView message);
   void (*log_request)(void* context, const GufoApiRequestLog* request);
+  GufoApiCacheEvents cache_events;
+  /* Whether the speech model holds conversations, for which /voice is. */
+  bool voice_page;
 } GufoApiHost;
 
 /* Binds and listens; gufo_http_server_* run, stop and free the server, and

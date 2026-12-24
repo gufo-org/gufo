@@ -934,9 +934,5 @@ pub unsafe extern "C" fn gufo_audio_serve_conversation(
     })
 }
 
-/// The page of `/voice`, which lives as long as the program.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub extern "C" fn gufo_audio_voice_page() -> GufoServeBytes {
-    GufoServeBytes::new(include_bytes!("voice.html"))
-}
+/// A browser client of the conversation socket, served at `/voice`.
+pub const VOICE_PAGE: &[u8] = include_bytes!("voice.html");

@@ -976,6 +976,111 @@ impl GufoApiTextRunner {
     };
 }
 
+pub const GUFO_API_CACHE_STORED: u32 = 0;
+pub const GUFO_API_CACHE_REMOVED: u32 = 1;
+pub const GUFO_API_CACHE_CLEARED: u32 = 2;
+
+const CACHE_ID_BYTES: usize = 16;
+const CACHE_PARTITION_BYTES: usize = 32;
+
+/// A checkpoint of the cache listing or of an event.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GufoApiCacheEntry {
+    pub sequence: u64,
+    pub kind: u32,
+    pub id: *const u8,
+    pub parent: *const u8,
+    pub children: *const u8,
+    pub child_count: usize,
+    pub depth_tokens: u64,
+    pub bytes: u64,
+    pub tier: GufoHttpSliceView,
+    pub purpose: GufoHttpSliceView,
+    pub reason: GufoHttpSliceView,
+    pub partition: *const u8,
+    pub last_used_at: i64,
+}
+
+// SAFETY of the methods: an entry reaches this crate only inside a callback,
+// whose contract in api.h keeps its bytes valid for the call.
+#[allow(unsafe_code)]
+impl GufoApiCacheEntry {
+    pub fn id(&self) -> Option<&[u8]> {
+        // SAFETY: as above.
+        unsafe { optional(self.id, CACHE_ID_BYTES) }
+    }
+
+    pub fn parent(&self) -> Option<&[u8]> {
+        // SAFETY: as above.
+        unsafe { optional(self.parent, CACHE_ID_BYTES) }
+    }
+
+    pub fn partition(&self) -> Option<&[u8]> {
+        // SAFETY: as above.
+        unsafe { optional(self.partition, CACHE_PARTITION_BYTES) }
+    }
+
+    pub fn children(&self) -> impl Iterator<Item = &[u8]> {
+        let bytes = self.child_count.saturating_mul(CACHE_ID_BYTES);
+        // SAFETY: as above.
+        unsafe { optional(self.children, bytes) }
+            .unwrap_or_default()
+            .as_chunks::<CACHE_ID_BYTES>()
+            .0
+            .iter()
+            .map(|id| &id[..])
+    }
+}
+
+/// `length` bytes, or `None` for a null pointer.
+///
+/// # Safety
+/// As `gufo_ffi::input`.
+#[allow(unsafe_code)]
+unsafe fn optional<'a>(data: *const u8, length: usize) -> Option<&'a [u8]> {
+    // SAFETY: the caller's promise.
+    if data.is_null() { None } else { unsafe { gufo_ffi::input(data, length) } }
+}
+
+pub type GufoApiCacheEntryFn =
+    Option<unsafe extern "C" fn(out: *mut c_void, entry: *const GufoApiCacheEntry)>;
+
+/// The event log of the prompt cache.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GufoApiCacheEvents {
+    pub log: *mut c_void,
+    pub instance: GufoHttpSliceView,
+    pub only_connection: bool,
+    pub list: Option<
+        unsafe extern "C" fn(
+            log: *mut c_void,
+            sequence: *mut u64,
+            entry: GufoApiCacheEntryFn,
+            error: GufoHttpBytesSink,
+            out: *mut c_void,
+        ) -> c_int,
+    >,
+    pub subscribe: Option<unsafe extern "C" fn(log: *mut c_void) -> *mut c_void>,
+    pub unsubscribe: Option<unsafe extern "C" fn(slot: *mut c_void)>,
+    pub sequence: Option<unsafe extern "C" fn(log: *mut c_void) -> u64>,
+    pub since: Option<
+        unsafe extern "C" fn(
+            log: *mut c_void,
+            after: u64,
+            limit: usize,
+            sequence: *mut u64,
+            lagged: *mut bool,
+            entry: GufoApiCacheEntryFn,
+            error: GufoHttpBytesSink,
+            out: *mut c_void,
+        ) -> c_int,
+    >,
+    pub open: Option<unsafe extern "C" fn(log: *mut c_void) -> bool>,
+    pub wait: Option<unsafe extern "C" fn(log: *mut c_void, after: u64, milliseconds: u32)>,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct GufoApiHost {
@@ -1064,6 +1169,8 @@ pub struct GufoApiHost {
     >,
     pub log_request:
         Option<unsafe extern "C" fn(context: *mut c_void, request: *const GufoApiRequestLog)>,
+    pub cache_events: GufoApiCacheEvents,
+    pub voice_page: bool,
 }
 
 /// # Safety

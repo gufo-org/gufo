@@ -119,7 +119,7 @@ impl Answer {
     }
 
     /// The reply left when not even a short text finds memory.
-    fn without_body(status: u16) -> Self {
+    pub fn without_body(status: u16) -> Self {
         Self { status, ..Self::ok(Vec::new()) }
     }
 
