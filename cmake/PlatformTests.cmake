@@ -37,6 +37,13 @@ add_executable(platform_storage_medium_test
 add_test(NAME platform_storage_medium_test COMMAND platform_storage_medium_test)
 set_tests_properties(platform_storage_medium_test PROPERTIES
   LABELS "cpu;platform")
+add_executable(platform_utf8_console_test
+  tests/platform/os/platform_utf8_console_test.cpp
+  "$<$<NOT:$<PLATFORM_ID:Windows>>:src/platform/os/utf8_console_posix.cpp>"
+  "$<$<PLATFORM_ID:Windows>:src/platform/os/utf8_console_windows.cpp>")
+add_test(NAME platform_utf8_console_test COMMAND platform_utf8_console_test)
+set_tests_properties(platform_utf8_console_test PROPERTIES
+  LABELS "cpu;platform")
 add_executable(platform_pages_test
   tests/platform/os/platform_pages_test.cpp
   "$<$<NOT:$<PLATFORM_ID:Windows>>:src/platform/os/pages_posix.cpp>"

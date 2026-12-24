@@ -881,6 +881,10 @@ if (ENGINE_ENABLE_HIP)
   target_link_libraries(gufo PRIVATE gufo_cache_hip)
 endif()
 
+if (WIN32)
+  target_sources(gufo PRIVATE src/platform/os/windows.manifest)
+endif()
+
 if (NOT WIN32)
   add_custom_target(gufo-server ALL
     COMMAND ${CMAKE_COMMAND} -E create_symlink $<TARGET_FILE_NAME:gufo> ${CMAKE_CURRENT_BINARY_DIR}/gufo-server
