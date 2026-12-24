@@ -1572,6 +1572,14 @@ endfunction()
     target_compile_definitions(http_replies_test PRIVATE
       GUFO_HTTP_REPLIES="${PROJECT_SOURCE_DIR}/tests/serving/api/http_replies.golden")
 
+    gufo_add_test(http_video_replies_test
+      SOURCES tests/serving/api/http_video_replies_test.cpp
+      LIBS gufo_http ${gufo_minimax_h3_test_libraries}
+      LABELS cpu server http video minimax-h3 correctness
+      TIMEOUT 60)
+    target_compile_definitions(http_video_replies_test PRIVATE
+      GUFO_HTTP_VIDEO_REPLIES="${PROJECT_SOURCE_DIR}/tests/serving/api/http_video_replies.golden")
+
     add_executable(video_api_test
       tests/serving/api/video_api_test.cpp
       src/serving/api/video_api.cpp
