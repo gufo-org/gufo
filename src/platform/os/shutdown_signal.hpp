@@ -43,6 +43,10 @@ private:
 /// runs, and as a container's PID 1 the process would otherwise ignore SIGTERM.
 ShutdownSignalGuard ExitOnShutdownSignal(const char* message);
 
+/// Shuts this process down as a SIGTERM from outside does: through the handler
+/// a ShutdownSignalGuard installed, or by the default action without one.
+void RaiseShutdownSignal() noexcept;
+
 /// Called by the server once its shutdown path finished draining workers.
 /// Releases the close/logoff/shutdown event handler's bounded wait so the
 /// process can exit before the OS deadline expires. No-op on POSIX.
