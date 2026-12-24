@@ -273,6 +273,10 @@ def masked(data, directory):
     text = data.decode("utf-8", "backslashreplace").replace(directory, "<dir>")
     text = re.sub(r"(?m)^(\[Model Load\]: )[\d.e+-]+ s", r"\1<time> s", text)
     text = re.sub(r"(?m)^(Model loaded in )[\d.e+-]+ s$", r"\1<time> s", text)
+    # The file system gives an empty directory a size or none, so either the
+    # size check or the mapping refuses it.
+    text = re.sub(r"(image 'folder': )(file is empty|cannot mmap: .*)",
+                  r"\1<not a file>", text)
     text = re.sub(r"(long ){20000}", "<20000 times long> ", text)
     # Control characters, so that the recording is a text file.
     return re.sub(r"[\0-\x08\x0b-\x1f\x7f]",

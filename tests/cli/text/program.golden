@@ -2310,7 +2310,7 @@ exit 1
 Model loaded in <time> s
 # freed
 
-Error: Failed to read image 'folder': file is empty
+Error: Failed to read image 'folder': <not a file>
 === chat -m run.gguf --image folder
 exit 1
 --- stdout
@@ -2322,7 +2322,7 @@ exit 1
 Model loaded in <time> s
 # freed
 
-Error: Failed to read image 'folder': file is empty
+Error: Failed to read image 'folder': <not a file>
 === prompt -m run.gguf --image empty.png hello
 exit 1
 --- stdout
