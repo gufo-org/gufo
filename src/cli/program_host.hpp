@@ -6,7 +6,8 @@
 #include "gufo/cli.h"
 
 // What the Rust `main` (src/platform/ffi/rust_bundle/src/program.rs) asks of
-// C++. It declares these functions itself: keep both in step.
+// C++. It declares these functions itself; tools/ci/check-rust-abi.py compares
+// both.
 
 extern "C" {
 // Receives the bytes of one argument, as the dispatcher reads them.
