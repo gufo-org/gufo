@@ -343,6 +343,8 @@ struct FrameRunner final : media::FramePostprocessRunner {
       return false;
     if (fault == "throw")
       throw std::runtime_error("the runner threw");
+    if (fault == "refuse by throwing")
+      throw std::invalid_argument("not this picture");
     output->width = input.width * factor + (fault == "size" ? 1 : 0);
     output->height = input.height * factor;
     output->rgba.assign(
@@ -712,6 +714,9 @@ void FrameCalls(const fs::path& base) {
     interpolate(fault);
     image(fault);
   }
+  // An image that the runner cannot take is the client's mistake.
+  runner.fault = "refuse by throwing";
+  image(runner.fault);
   runner.fault.clear();
   runner.lost = true;
   transcript << "lost: " << videos.Send("GET", videos.path + "/a").body << '\n';

@@ -155,6 +155,9 @@ interpolate: throw:
   prepare 2x1 denoise=3
   upscale 9 x4 cancelled=0 output=0:0
 image: throw: 500 {"error":{"message":"the runner threw","type":"server_error","code":"media_failed","param":null}}
+  prepare 2x1 denoise=3
+  upscale 9 x4 cancelled=0 output=0:0
+image: refuse by throwing: 400 {"error":{"message":"not this picture","type":"invalid_request_error","code":"invalid_request","param":null}}
 lost: {"status":"device_lost","error":{"message":"","type":"server_error","code":"device_lost"}}
 === object runner ===
 a check that is kept:
