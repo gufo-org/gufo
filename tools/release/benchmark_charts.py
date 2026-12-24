@@ -103,15 +103,15 @@ def overview(models: list[dict], path: Path) -> Path | None:
     page = Page(100 + sum(row * len(g) + gap for _, g in shown) + 24)
     page.text(MARGIN, 42, "What got faster in this release", 24, BOLD)
     platforms = " and ".join(sorted({m["platform"] for m, _ in shown}))
-    page.text(MARGIN, 66, f"Compared with the previous release, measured on {platforms}. "
-              "Before → now is where the gain is biggest.", color=INK_3)
+    page.text(MARGIN, 66, f"Compared with the previous release, measured on {platforms}.", color=INK_3)
     # The columns follow the longest model name, and the bars leave room for their labels.
     second = max(214, 68 + max(page.width(m["name"], 14.5, SEMIBOLD) for m, _ in shown))
     zero = second + 356
     scale = min(min(330, WIDTH - MARGIN - zero - 10 - label_width(page, g)) / g["best"]["gain"]
                 for _, found in shown for g in found)
     page.text(second, 88, "Benchmark", 10.5, color=INK_4)
-    page.text(zero - 8, 88, "Before → now", 10.5, color=INK_4, align="right")
+    page.text(zero - 8, 88, "Best case only, before → now", 10.5, color=INK_4, align="right")
+    page.text(zero + 8, 88, "Gains across context sizes", 10.5, color=INK_4)
     y = 100
     for model, found in shown:
         color = color_of(model)
