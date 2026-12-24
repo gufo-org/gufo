@@ -71,8 +71,10 @@ sets its policy:
   waits anyway, on that layer's state with the next layer's pre-mix and norm.
   They read at most two experts, after the layer's own reads are taken, with
   as many 512 KiB reads in flight as the drives finish in 1.5 ms at the rate
-  measured while filling the cache (14 on one drive, 23 on two). The next layer keeps what it routes, even reads in flight,
-  and drops the rest without waiting.
+  measured while filling the cache (14 on one drive, 23 on two). The next layer
+  keeps what it routes, even reads in flight, and drops the rest without
+  waiting. The prediction's pre-mix runs on the router's stream and may overlap
+  the null stream's mixes, so side-stream mixes have their own scratch.
 
 `MODEL.gguf.expert-tails`, written by
 `tools/models/deepseek41flash/pack_expert_tails.py` on a second NVMe, splits
