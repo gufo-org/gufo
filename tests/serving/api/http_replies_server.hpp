@@ -12,6 +12,7 @@
 #include <istream>
 #include <map>
 #include <memory>
+#include <new>
 #include <regex>
 #include <sstream>
 #include <stdexcept>
@@ -237,6 +238,17 @@ inline std::map<std::string, std::string> Sections(std::istream& golden) {
   return sections;
 }
 
+/// A recorded line as this platform's C++ library words it: the recordings
+/// come from libstdc++, and a reply carries the text of std::bad_alloc.
+inline std::string PlatformLine(std::string line) {
+  constexpr std::string_view kRecorded = "std::bad_alloc";
+  const std::string_view own = std::bad_alloc().what();
+  for (std::size_t at = 0; (at = line.find(kRecorded, at)) != std::string::npos;
+       at += own.size())
+    line.replace(at, kRecorded.size(), own);
+  return line;
+}
+
 inline int Compare(std::istream& golden) {
   auto expected = Sections(golden);
   std::istringstream recorded(transcript.str());
@@ -253,6 +265,7 @@ inline int Compare(std::istream& golden) {
       const bool more_got = static_cast<bool>(std::getline(got_lines, got));
       if (!more_want && !more_got)
         break;
+      want = PlatformLine(std::move(want));
       if (want.starts_with("--- "))
         request = want;
       if (more_want != more_got || want != got) {
