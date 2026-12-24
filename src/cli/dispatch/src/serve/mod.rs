@@ -463,13 +463,19 @@ fn modality_help<C: Command>(host: &impl Host, topic: &[u8], sessions: bool) -> 
 /// The modalities, for the overview: name and description.
 const MODALITY_HELP: &[(&str, &str)] = &[
     ("llm", "Serve text LLM endpoints (/v1/chat/completions, /v1/completions) [default]"),
-    ("video", "Serve MiniMax H3 video generation endpoint (/v1/video/generations)"),
+    ("video", "Serve MiniMax H3 video generation endpoint (/v1/videos)"),
     ("image", "Serve Qwen-Image-2.1 (/v1/images/generations, /v1/images/edits)"),
     ("tts", "Serve Qwen3-TTS speech synthesis (/v1/audio/speech)"),
     ("asr", "Serve Qwen3-ASR transcription (/v1/audio/transcriptions)"),
-    ("embedding", "Serve EmbeddingGemma 2 text, image and audio embeddings (/v1/embeddings)"),
+    (
+        "embedding",
+        "Serve EmbeddingGemma 2 text, image, audio and video embeddings (/v1/embeddings)",
+    ),
     ("decision", "Serve decision models (/v1/systemone)"),
-    ("rerank", "Serve reranking models (/v1/rerank, /v1/reranking, /rerank)"),
+    (
+        "rerank",
+        "Serve reranking models (/v1/rerank, /v1/reranking, /rerank, /reranking, /v2/rerank)",
+    ),
     ("audio-generation", "Serve music and sound effects (experimental: /v1/audio/music)"),
     ("frame-postprocess", "Serve upscaling and frame interpolation (experimental)"),
     ("object-generation", "Serve 3D object generation (experimental: /v1/3d/generations)"),
