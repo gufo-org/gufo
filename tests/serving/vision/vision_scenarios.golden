@@ -475,6 +475,20 @@ generate: 5x3 6604be996cb04c4f
 generate an unusable image: 0
   runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
 lost=0 lost=1 lost=0
+the second one loses the device: runtime_error: GPU context lost; restart required
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=8 background=0 strength=1 guidance=none
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=0 prompt_ms=0 denoise_ms=0 vae_ms=0 total_ms=0 resident_weight_mib=0
+  | [ERROR] [image] event=device_lost remedy=restart reason=the driver failed
+after the loss: runtime_error: GPU context lost; restart required
+cancelled after the loss: runtime_error: GPU context lost; restart required
+the last one finishes as the device is lost: 2 images [seed=7 png=83:defac82a7ce33b6f pixels=0b677874037e5ddb steps=0 total=0] [seed=8 png=83:defac82a7ce33b6f pixels=0b677874037e5ddb steps=0 total=0]
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=7 background=0 strength=1 guidance=none
+  runner prompt='a cat' negative='' size=64x96 steps=0 seed=8 background=0 strength=1 guidance=none
+  | [INFO] [image] request=r9 event=generated mode=generate seed=7 size=64x96 references=0 steps=0 prompt_ms=0 denoise_ms=0 vae_ms=0 total_ms=0 resident_weight_mib=0
+  | [INFO] [image] request=r9 event=generated mode=generate seed=8 size=64x96 references=0 steps=0 prompt_ms=0 denoise_ms=0 vae_ms=0 total_ms=0 resident_weight_mib=0
+after the loss: runtime_error: GPU context lost; restart required
+cancelled after the loss: runtime_error: GPU context lost; restart required
 transparent without capabilities: 2 images [seed=7 png=125:6f3ad2eb24346393 pixels=6604be996cb04c4f steps=8 total=100000] [seed=8 png=125:c9e5c3d222112f39 pixels=a7788bc9b94e3aa6 steps=8 total=100000]
   runner prompt='This is an RGBA image with transparency. a cat The image has alpha channel and the background is transparent.' negative='' size=64x96 steps=0 seed=7 background=2 strength=0.01 guidance=none image=2x2:49b016fc083d60ec image=3x1:15ad915a0c86bf5b init=4x3:2dc2dec8b5202946 mask=4x3:8688d249e9d047b4
   runner prompt='This is an RGBA image with transparency. a cat The image has alpha channel and the background is transparent.' negative='' size=64x96 steps=0 seed=8 background=2 strength=0.01 guidance=none image=2x2:49b016fc083d60ec image=3x1:15ad915a0c86bf5b init=4x3:2dc2dec8b5202946 mask=4x3:8688d249e9d047b4
@@ -587,12 +601,14 @@ a late refusal: 400 Bad Request {Content-Type: application/json} {"error":"runne
 health: HTTP/1.1 200 OK {"status":"ok"}
 models: HTTP/1.1 200 OK {"object":"list","data":[{"id":"one","object":"model","created":,"owned_by":"operator-supplied-qwen","capability":"image"}]}
 generation: HTTP/1.1 200 OK {"created":,"data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAYAAABbNsX4AAAAAXNSR0IArs4c6QAAADdJREFUeF5tyEEJACAMAEBQ1C6WsYxdFBuIRtAKYoWNNRj7r8DueT7kUts8Dzj2dT9KGtuRwUwFP4kvMntswycAAAAASUVORK5CYII="}]}
-the loss: HTTP/1.1 500 Internal Server Error {"error":{"message":"device lost while generating","type":"server_error","code":"image_generation_failed","param":null}}
+the loss: HTTP/1.1 503 Service Unavailable {"error":{"message":"GPU context lost; restart required","type":"server_error","code":"device_lost","param":null}}
 hook calls=1 runs=2
-after the loss: HTTP/1.1 500 Internal Server Error {"error":{"message":"device lost while generating","type":"server_error","code":"image_generation_failed","param":null}}
-sdapi after the loss: HTTP/1.1 500 Internal Server Error {"error":"device lost while generating"}
+after the loss: HTTP/1.1 503 Service Unavailable {"error":{"message":"GPU context lost; restart required","type":"server_error","code":"device_lost","param":null}}
+sdapi after the loss: HTTP/1.1 503 Service Unavailable {"status":"device_lost","error":"GPU context lost; restart required"}
+a bad request after the loss: HTTP/1.1 400 Bad Request {"error":{"message":"prompt is required","type":"invalid_request_error","code":"invalid_request","param":null}}
+a bad sdapi request after the loss: HTTP/1.1 400 Bad Request {"error":"prompt required"}
 health after the loss: HTTP/1.1 503 Service Unavailable {"status":"device_lost","error":{"message":"GPU context lost; restart required","type":"server_error","code":"device_lost"}}
-hook calls=1 runs=4
+hook calls=1 runs=2
 === image launch ===
 no provider:
   | [INFO] [gpu] event=queue_budget ...

@@ -44,7 +44,8 @@ size on the 32-pixel grid.
 The response is `{"images": [base64 PNG, ...], "parameters": ..., "info":
 "<JSON string>"}`, with the seeds, steps and adapters used in `info`. Errors
 are `{"error": message}`: 400 for invalid requests and 503 when the image
-doesn't fit in GPU memory.
+doesn't fit in GPU memory. A 503 with `"status": "device_lost"` means the GPU
+was lost and the [server has to restart](operations.md#gpu-failures).
 
 `GET /sdapi/v1/options`, `sd-models`, `samplers`, `schedulers`, `upscalers`,
 `latent-upscale-modes` and `progress` answer what clients read before they

@@ -18,6 +18,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -95,6 +96,14 @@ struct ImageLoraListing {
   std::string display_path;
 };
 
+/// Thrown when a request gets no image because the GPU context is lost, to the
+/// request that ran into it and to those that wait or come later. Only a new
+/// process recovers, so the APIs answer HTTP 503 `device_lost`.
+class ImageDeviceLostError final : public std::runtime_error {
+public:
+  ImageDeviceLostError();
+};
+
 struct GeneratedImage {
   std::vector<std::uint8_t> png;
   std::uint64_t seed{0};
@@ -131,7 +140,8 @@ public:
   /// Empty for a CallbackImageRunner (no files are read).
   const ext::ImageLoraInfo& lora_info(std::string_view name) const;
   std::vector<ext::ImageLora> ActiveLoras() const;
-  /// One image, straight from the runner.
+  /// One image, straight from the runner. Throws what the runner throws, or
+  /// `ImageDeviceLostError`.
   Result Generate(Request request, const CancellationCheck& cancelled);
   /// Generations waiting for or holding the model.
   int pending() const;
@@ -192,7 +202,7 @@ std::variant<DecodedImageRequest, ImageRequestRejection> DecodeImageRequest(
 /// Runs `count` generations of `request`, the seed advancing by one per
 /// image, and logs each one under `request_id` with `mode`. The request must
 /// already have passed `ValidateImageRequest` and `ImageService::Validate`; it
-/// is the same again when this returns.
+/// is the same again when this returns. Throws as `ImageService::Generate`.
 std::vector<GeneratedImage> GenerateImages(
     ImageService& service, ext::ImageRequest& request, std::size_t count,
     std::string_view request_id, std::string_view mode,

@@ -920,7 +920,8 @@ most 10 in magnitude.
 
 Errors are `{"error": message}`: 400 for invalid requests, 405 for the wrong
 method, 404 for other `/sdapi/v1/` paths, 503 when the request does not fit
-into free GPU memory and 500 for generation failures.
+into free GPU memory and 500 for generation failures. A 503 because the GPU was
+lost adds `"status": "device_lost"`.
 
 Discovery answers what A1111 clients read before generating:
 `GET /sdapi/v1/options` returns `{"samples_format": "png",
@@ -2018,6 +2019,14 @@ loss permanent for the process:
 - `gufo serve embedding` probes the same way after a failed device batch. It
   logs `event=device_lost` once, and its failing and later `/v1/embeddings`
   requests return 503 `device_lost`;
+- `gufo serve image` relies on the model's runner, which reports the loss after
+  a failed request (`ImageRunner::DeviceLost`). It logs
+  `event=device_lost remedy=restart reason=<driver error>` once. That request,
+  the ones waiting for the model and later ones return 503 `device_lost`, and
+  only the first reached the runner: `/v1/images/generations` and
+  `/v1/images/edits` carry it as the error's `code`, `/sdapi/v1/txt2img` and
+  `/sdapi/v1/img2img` as `status` beside their `error` string. A request refused
+  with 400 and one whose images were finished keep their answer;
 - `gufo serve` logs `event=device_lost_shutdown`, runs the `SIGTERM` shutdown
   and exits with status 75 (`EX_TEMPFAIL`), also when an external `SIGTERM`
   stops it after the loss. Teardown can block on the dead device, so the

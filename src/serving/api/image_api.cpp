@@ -79,6 +79,8 @@ HttpResponse HandleImageApiRequest(const HttpRequest& request,
     return Error(400, error.what(), "invalid_request");
   } catch (const ext::ImageResourceError& error) {
     return Error(503, error.what(), "insufficient_gpu_memory");
+  } catch (const ImageDeviceLostError& error) {
+    return Error(503, error.what(), "device_lost");
   } catch (const std::exception& error) {
     return Error(500, error.what(), "image_generation_failed");
   }

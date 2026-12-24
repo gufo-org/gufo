@@ -1,3 +1,4 @@
+#include "src/serving/vision/image_service/cpp/image_service.hpp"
 #include "tests/serving/api/http_server_test_helpers.hpp"
 #include "tests/support/doctest.hpp"
 
@@ -647,4 +648,81 @@ TEST_CASE("A rerank request that throws and one after the device is lost") {
   assert(calls == 2);
   server.stop();
   worker.join();
+}
+
+TEST_CASE("A lost device answers running and queued image requests") {
+  struct Runner final : gufo::ext::ImageRunner {
+    gufo::ext::ImageResult Generate(
+        const gufo::ext::ImageRequest&,
+        const gufo::ext::CancellationCheck&) override {
+      if (++runs == 1) {
+        running.release();
+        fail.acquire();
+      }
+      lost = true;
+      throw std::runtime_error("the driver failed");
+    }
+    bool DeviceLost() const override { return lost; }
+
+    std::binary_semaphore running{0};
+    std::binary_semaphore fail{0};
+    std::atomic<int> runs{0};
+    std::atomic<bool> lost{false};
+  };
+  const auto runner = std::make_shared<Runner>();
+  const auto images =
+      std::make_shared<gufo::server::ImageService>(runner, "image-test");
+  std::atomic<int> hook_calls{0};
+  HttpServer server("127.0.0.1", 0, nullptr, nullptr, nullptr, nullptr,
+                    {.on_device_lost = [&] { ++hook_calls; }}, images);
+  std::string error;
+  assert(server.start(&error));
+  std::jthread worker([&] { server.run(false); });
+  const std::string_view openai = "/v1/images/generations";
+  const std::string_view sdapi = "/sdapi/v1/txt2img";
+  const auto post = [&](std::string_view path,
+                        std::string_view body = R"({"prompt":"a cat"})") {
+    return EmbeddingPost(server.port(), body,
+                         "Content-Type: application/json\r\n", path);
+  };
+  const auto expect_lost = [](const std::string& reply, bool a1111) {
+    ExpectStatus(reply, 503);
+    const std::string message = gufo::server::kDeviceLostMessage;
+    const std::string body =
+        a1111 ? R"({"status":"device_lost","error":")" + message + R"("})"
+              : R"({"error":{"message":")" + message +
+                    R"(","type":"server_error","code":"device_lost",)"
+                    R"("param":null}})";
+    assert(reply.ends_with("\r\n\r\n" + body));
+  };
+
+  std::string first;
+  std::string second;
+  std::string third;
+  {
+    std::jthread running([&] { first = post(openai); });
+    runner->running.acquire();
+    const std::jthread queued([&] { second = post(openai); });
+    const std::jthread queued_sdapi([&] { third = post(sdapi); });
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (images->pending() < 3 && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const int pending = images->pending();
+    runner->fail.release();
+    assert(pending == 3);
+  }
+  expect_lost(first, false);
+  expect_lost(second, false);
+  expect_lost(third, true);
+  // So do later requests, except those that would fail on any device. None
+  // of them reached the runner.
+  expect_lost(post(openai), false);
+  expect_lost(post(sdapi), true);
+  ExpectStatus(post(openai, "{}"), 400);
+  ExpectStatus(post(sdapi, "{}"), 400);
+  assert(runner->runs == 1);
+  assert(hook_calls == 1);
+  assert(images->pending() == 0);
+  server.stop();
 }
