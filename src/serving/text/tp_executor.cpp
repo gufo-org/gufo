@@ -2111,6 +2111,11 @@ TextDecodeStep TpMirroredRunner::DecodeStep(
     return TextModelRunner::DecodeStep(state, max_tokens, sampler);
   }
   const auto draw = sampler.SaveDrawState();
+  // Asked before the send, as in DecodeBatch: it takes mutex_, which a cache
+  // capture holds while it waits for a channel slot. Once rank 1 has the
+  // decode it frees no slot until this rank joins the forward, so taking the
+  // lock in between can deadlock the pair.
+  const bool constraint_shared = ConstraintShared(state, sampler);
   const auto sent = Send(
       mirrored.id(), {.op = TpInstructionOp::kDecode,
                       .state = mirrored.id(),
@@ -2120,7 +2125,7 @@ TextDecodeStep TpMirroredRunner::DecodeStep(
                       .drafts = ToWire(std::size_t{*plan} + 1, "draft count")});
   TextDecodeStep step;
   try {
-    CallScope scope(*this, sent.index, ConstraintShared(state, sampler));
+    CallScope scope(*this, sent.index, constraint_shared);
     step = scope.Run([&] {
       return tp_->DecodeStepPlanned(mirrored.inner(), count, sampler, *plan);
     });
