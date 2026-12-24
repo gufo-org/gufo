@@ -1,9 +1,11 @@
 #include "src/models/nemochonk_nano/nemochonk_coupled.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <gufo/ext/experimental/device_error.hpp>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -79,8 +81,26 @@ CoupledPicker::~CoupledPicker() {
 const hipk::NearRow* CoupledPicker::Near(hipStream_t s, const float* logits,
                                          int rows, std::uint32_t vocab,
                                          float window) {
+  if (rows < 1 || rows > hipk::kCoupledMaxRows)
+    throw std::logic_error("nemochonk candidates outside their shape");
+  std::array<hipk::NearRule, hipk::kCoupledMaxRows> at;
+  for (int r = 0; r < rows; ++r)
+    at[static_cast<std::size_t>(r)] = {.row = static_cast<std::uint32_t>(r),
+                                       .window = window};
+  return Near(s, logits, vocab,
+              std::span(at).first(static_cast<std::size_t>(rows)));
+}
+
+const hipk::NearRow* CoupledPicker::Near(
+    hipStream_t s, const float* logits, std::uint32_t vocab,
+    std::span<const hipk::NearRule> rules) {
+  hipk::NearRules at;
+  if (rules.empty() || rules.size() > std::size(at.r))
+    throw std::logic_error("nemochonk candidates outside their shape");
+  std::copy(rules.begin(), rules.end(), at.r);
   if (!hipk::CollectNear(s, logits, Config::kVocab, static_cast<int>(vocab),
-                         rows, window, scratch_, dev_near_))
+                         static_cast<int>(rules.size()), at, scratch_,
+                         dev_near_))
     throw std::logic_error("nemochonk candidates outside their shape");
   Hip(hipStreamSynchronize(s), "candidates");
   return host_near_;
@@ -104,21 +124,39 @@ void CoupledPicker::Pick(hipStream_t s, const float* logits, int rows,
                          float* values) {
   if (rows < 1 || rows > hipk::kCoupledMaxRows)
     throw std::logic_error("nemochonk coupled pick rows out of range");
-  hipk::CoupledRows pos;
+  std::array<Row, hipk::kCoupledMaxRows> at;
   for (int r = 0; r < rows; ++r)
-    pos.pos[r] = positions[r];
-  if (!hipk::CoupledArgmax(s, logits, Config::kVocab, static_cast<int>(c.vocab),
-                           rows, pos, c.expanded(), 1.0f / c.temperature,
-                           c.delta, scratch_, dev_ids_, dev_values_))
-    throw std::logic_error("nemochonk coupled pick outside its shape");
-  Hip(hipStreamSynchronize(s), "pick");
-  std::memcpy(ids, host_ids_, static_cast<std::size_t>(rows) * sizeof(*ids));
-  if (values != nullptr)
-    std::memcpy(values, host_values_,
-                static_cast<std::size_t>(rows) * sizeof(*values));
+    at[static_cast<std::size_t>(r)] = {r, positions[r], &c};
+  Pick(s, logits, std::span(at).first(static_cast<std::size_t>(rows)), ids,
+       values);
 }
 
-// ---- guided selection ----
+void CoupledPicker::Pick(hipStream_t s, const float* logits,
+                         std::span<const Row> rows, std::int32_t* ids,
+                         float* values) {
+  if (rows.empty() || rows.size() > hipk::kCoupledMaxRows)
+    throw std::logic_error("nemochonk coupled pick rows out of range");
+  hipk::CoupledRows at;
+  const std::uint32_t vocab = rows.front().rule->vocab;
+  for (std::size_t r = 0; r < rows.size(); ++r) {
+    const auto& c = *rows[r].rule;
+    if (c.vocab != vocab)
+      throw std::logic_error("nemochonk coupled pick mixes vocabularies");
+    at.r[r] = {.key = c.expanded(),
+               .row = static_cast<std::uint32_t>(rows[r].row),
+               .pos = rows[r].pos,
+               .inv_t = 1.0f / c.temperature,
+               .delta = c.delta};
+  }
+  if (!hipk::CoupledArgmax(s, logits, Config::kVocab, static_cast<int>(vocab),
+                           static_cast<int>(rows.size()), at, scratch_,
+                           dev_ids_, dev_values_))
+    throw std::logic_error("nemochonk coupled pick outside its shape");
+  Hip(hipStreamSynchronize(s), "pick");
+  std::memcpy(ids, host_ids_, rows.size() * sizeof(*ids));
+  if (values != nullptr)
+    std::memcpy(values, host_values_, rows.size() * sizeof(*values));
+}
 
 namespace {
 
@@ -126,6 +164,118 @@ namespace {
 float Slack(float margin) {
   return 1e-3F * (1.0F + std::fabs(margin));
 }
+
+}  // namespace
+
+// ---- filtered sampling ----
+
+std::optional<FilteredRows> MakeFilteredRows(
+    const sampling::SamplingConfig& c) {
+  if (!(c.temperature > 0.0F) || !std::isfinite(c.temperature) ||
+      (c.top_k <= 0 && c.top_p >= 1.0F) || c.penalties_enabled() ||
+      c.constraint != nullptr || c.reasoning_budget != nullptr)
+    return std::nullopt;
+  // Down to the min-p threshold, or to weights of 1e-5 of the best one's.
+  const float depth =
+      c.temperature * (c.min_p > 0.0F ? std::log(c.min_p) : -11.5F);
+  const FilteredRows out{.window = depth - Slack(depth),
+                         .inv_t = c.top_p < 1.0F ? 1.0F / c.temperature : 0.0F};
+  if (!std::isfinite(out.window) || !std::isfinite(out.inv_t))
+    return std::nullopt;
+  return out;
+}
+
+ListedRow MakeListedRow(const hipk::NearRow& row) {
+  ListedRow out;
+  if (!std::isfinite(row.max) || row.count < 1 || row.count > hipk::kNearCap)
+    return out;
+  out.whole = true;
+  out.mass = row.mass;
+  out.top.resize(static_cast<std::size_t>(row.count));
+  for (std::size_t i = 0; i < out.top.size(); ++i)
+    out.top[i] = {static_cast<sampling::TokenId>(row.ids[i]), row.values[i]};
+  std::sort(out.top.begin(), out.top.end(), [](const auto& a, const auto& b) {
+    return a.value != b.value ? a.value > b.value : a.token < b.token;
+  });
+  return out;
+}
+
+std::optional<sampling::SamplingDistribution> FilteredDistribution(
+    const sampling::SamplingConfig& c, const FilteredRows& rule,
+    const ListedRow& row) {
+  const std::size_t n = row.top.size();
+  const auto least = static_cast<std::size_t>(
+      std::max<std::size_t>(static_cast<std::size_t>(c.min_keep), 1));
+  if (!row.whole || n < least)
+    return std::nullopt;
+  const double t = c.temperature, best = row.top.front().value;
+  const auto weight = [&](double value) {
+    return std::exp((value - best) / t);
+  };
+  // The sampler's order: top-k, top-p of what it leaves, min-p. `proven`:
+  // nothing outside the list can be kept.
+  const std::size_t k = c.top_k > 0
+                            ? std::max(static_cast<std::size_t>(c.top_k), least)
+                            : std::numeric_limits<std::size_t>::max();
+  std::size_t keep = std::min(n, k);
+  bool proven = k <= n;
+  if (c.top_p < 1.0F && k > 1) {
+    double low = 0.0, high = 0.0;
+    if (c.top_k > 0) {
+      for (std::size_t i = 0; i < keep; ++i)
+        low += weight(row.top[i].value);
+      high = low + static_cast<double>(k - keep) *
+                       std::exp(static_cast<double>(rule.window) / t) *
+                       (1.0 + hipk::kNearMassError);
+    } else {
+      low = row.mass * (1.0 - hipk::kNearMassError);
+      high = row.mass * (1.0 + hipk::kNearMassError);
+    }
+    const double p = c.top_p;
+    std::size_t at_low = 0, at_high = 0;
+    double sum = 0.0;
+    for (std::size_t i = 0; i < keep && at_high == 0; ++i) {
+      sum += weight(row.top[i].value);
+      if (i + 1 < least)
+        continue;
+      if (at_low == 0 && sum >= p * low)
+        at_low = i + 1;
+      if (sum >= p * high)
+        at_high = i + 1;
+    }
+    if (at_low != at_high)
+      return std::nullopt;
+    if (at_high != 0) {
+      keep = at_high;
+      proven = true;
+    }
+  }
+  if (c.min_p > 0.0F) {
+    const double threshold = best + t * std::log(static_cast<double>(c.min_p));
+    std::size_t above = 0;
+    while (above < keep && row.top[above].value >= threshold)
+      ++above;
+    proven = proven || above < keep ||
+             threshold - best >=
+                 static_cast<double>(rule.window) + 0.5 * Slack(rule.window);
+    keep = std::min(keep, std::max(above, least));
+  }
+  if (!proven)
+    return std::nullopt;
+  // Exactly these tokens, normalized as the sampler does.
+  sampling::SamplingConfig kept;
+  kept.temperature = c.temperature;
+  kept.top_k = static_cast<decltype(kept.top_k)>(keep);
+  kept.top_p = 1.0F;
+  kept.min_p = 0.0F;
+  kept.seed = 0;
+  return sampling::SamplerState(kept).DistributionFromCandidates(
+      std::span(row.top).first(keep));
+}
+
+// ---- guided selection ----
+
+namespace {
 
 /// The window a row screened with `margin` (0 or below) is listed with: a
 /// little inside the margin, so the screen holds everything in it.
@@ -598,6 +748,12 @@ float DraftAcceptance(float p_best, float p_alt, bool later) {
   const float alt = p_alt > 0.0F ? Logit(p_alt) : -7.0F;
   return Logistic(-0.128F + 1.067F * Logit(p_best) -
                   0.385F * (later ? 1.0F : 0.0F) + 0.526F * alt);
+}
+
+float SampledDraftAcceptance(float p_best, float p_alt, bool later) {
+  const float alt = p_alt > 0.0F ? Logit(p_alt) : -7.0F;
+  return Logistic(-0.102F + 1.17F * Logit(p_best) -
+                  0.346F * (later ? 1.0F : 0.0F) + 0.704F * alt);
 }
 
 CoupledDraft GreedyDraftPick(const std::int32_t* ids, const float* logits,

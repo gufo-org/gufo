@@ -502,6 +502,89 @@ void DeviceLists() {
 
 }  // namespace
 
+/// Filtered sampling: the distribution of a row's device list is the
+/// sampler's of the whole row, entry for entry, or not given.
+void FilteredRowsMatch() {
+  int devices = 0;
+  if (hipGetDeviceCount(&devices) != hipSuccess || devices == 0) {
+    std::printf("skip: no GPU for the filtered rows\n");
+    return;
+  }
+  constexpr int kRows = 8;
+  constexpr std::size_t kV = Config::kVocab, kUsed = 262000;
+  std::vector<float> host(kRows * kV);
+  std::uint64_t x = 99;
+  const auto next = [&] {
+    x = hipk::CoupledMix(x + 0x9E3779B97F4A7C15ULL);
+    return (static_cast<float>(x >> 40) + 0.5f) / 16777216.0f;
+  };
+  // Heavy-tailed rows from flat to peaked; the last two have equal logits.
+  for (int r = 0; r < kRows; ++r)
+    for (std::size_t i = 0; i < kV; ++i) {
+      float v = -(0.6f + 0.25f * static_cast<float>(r)) *
+                std::log(1.0f + next() * 200000.0f);
+      if (r >= 6)
+        v = std::round(v * 2.0f) / 2.0f;
+      host[r * kV + i] = v;
+    }
+  float* dev = nullptr;
+  if (hipMalloc(&dev, host.size() * sizeof(float)) != hipSuccess ||
+      hipMemcpy(dev, host.data(), host.size() * sizeof(float),
+                hipMemcpyHostToDevice) != hipSuccess) {
+    Expect(false, "device rows");
+    return;
+  }
+  CoupledPicker pk;
+  int given = 0, all = 0;
+  bool same = true;
+  for (const float t : {0.6f, 1.0f, 1.3f})
+    for (const int top_k : {0, 1, 5, 40})
+      for (const float top_p : {1.0f, 0.95f, 0.5f, 0.0f})
+        for (const float min_p : {0.0f, 0.005f, 0.05f})
+          for (const int min_keep : {1, 3}) {
+            gufo::sampling::SamplingConfig c;
+            c.temperature = t;
+            c.top_k = top_k;
+            c.top_p = top_p;
+            c.min_p = min_p;
+            c.min_keep = static_cast<decltype(c.min_keep)>(min_keep);
+            c.seed = 1;
+            const auto rule = MakeFilteredRows(c);
+            if (!rule)
+              continue;
+            std::vector<hipk::NearRule> rules;
+            for (int r = 0; r < kRows; ++r)
+              rules.push_back({.row = static_cast<std::uint32_t>(r),
+                               .window = rule->window,
+                               .inv_t = rule->inv_t});
+            const auto* near = pk.Near(nullptr, dev, kUsed, rules);
+            for (int r = 0; r < kRows; ++r) {
+              ++all;
+              const auto got =
+                  FilteredDistribution(c, *rule, MakeListedRow(near[r]));
+              if (!got)
+                continue;
+              ++given;
+              const auto want = gufo::sampling::SamplerState(c).Distribution(
+                  std::span<const float>(
+                      host.data() + static_cast<std::size_t>(r) * kV, kUsed));
+              const auto a = got->entries(), b = want.entries();
+              same =
+                  same && a.size() == b.size() &&
+                  std::equal(a.begin(), a.end(), b.begin(),
+                             [](const auto& p, const auto& q) {
+                               return p.token == q.token && p.value == q.value;
+                             });
+            }
+          }
+  (void)hipFree(dev);
+  char what[120];
+  std::snprintf(what, sizeof what,
+                "filtered lists == the sampler's whole rows (%d of %d given)",
+                given, all);
+  Expect(same && given > all / 2, what);
+}
+
 /// VerifyPlanner: rows follow the drafts' certainty and never pass
 /// max_rows; a tree needs a likely second-best token and four rows.
 void Planner() {
@@ -616,6 +699,7 @@ int main() {
   Planner();
   BatchPlanner();
   DevicePicks();
+  FilteredRowsMatch();
   {
     // The grammar refuses the two best tokens (and one in the middle): the
     // min-p set is relative to the best allowed one, so it reaches tokens

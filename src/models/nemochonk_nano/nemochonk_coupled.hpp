@@ -70,12 +70,25 @@ public:
   void Pick(hipStream_t s, const float* logits, int rows,
             const std::uint32_t* positions, const CoupledSampling& c,
             std::int32_t* ids, float* values = nullptr);
+  /// One row of a pass and the rule that picks its token.
+  struct Row {
+    int row;            // among the pass's logits rows
+    std::uint32_t pos;  // the picked token's position
+    const CoupledSampling* rule;
+  };
+  /// The picks of rows of several requests in one launch.
+  void Pick(hipStream_t s, const float* logits, std::span<const Row> rows,
+            std::int32_t* ids, float* values);
 
   /// Each row's values within `window` of its maximum (synchronizes `s`);
   /// valid until the next call.
   [[nodiscard]] const hipk::NearRow* Near(hipStream_t s, const float* logits,
                                           int rows, std::uint32_t vocab,
                                           float window);
+  /// The same for up to hipk::kCoupledMaxRows rows, each by its own rule.
+  [[nodiscard]] const hipk::NearRow* Near(
+      hipStream_t s, const float* logits, std::uint32_t vocab,
+      std::span<const hipk::NearRule> rules);
   /// The first `n` (at most Config::kVocab) floats of a logits row, in pinned
   /// memory (synchronizes `s`); valid until the next call. HIP would leave the
   /// pages of a pageable copy this large registered with the GPU.
@@ -96,6 +109,35 @@ private:
   hipk::NearRow* dev_near_{nullptr};
   GuidedStats guided_;
 };
+
+// ---- filtered sampling: top-k, top-p ----
+//
+// Rejection sampling and plain draws under top-k or top-p need the few
+// tokens the filters keep. The device lists each row's values near its
+// maximum and its softmax mass, and the host filters that list: the same
+// distribution, bit for bit, as SamplerState::Distribution of the whole row,
+// or none when the list does not prove it.
+
+/// How a request's rows are listed (none: the sampler needs whole rows:
+/// penalties, a grammar, a budget, or no filter of this kind).
+struct FilteredRows {
+  float window{0.0f}, inv_t{0.0f};
+};
+[[nodiscard]] std::optional<FilteredRows> MakeFilteredRows(
+    const sampling::SamplingConfig& c);
+
+/// A listed row on the host, best first.
+struct ListedRow {
+  float mass{0.0f};
+  bool whole{false};  // the list holds everything in its window
+  std::vector<sampling::LogitCandidate> top;
+};
+[[nodiscard]] ListedRow MakeListedRow(const hipk::NearRow& row);
+
+/// The sampler's distribution over a listed row.
+[[nodiscard]] std::optional<sampling::SamplingDistribution>
+FilteredDistribution(const sampling::SamplingConfig& c,
+                     const FilteredRows& rule, const ListedRow& row);
 
 // ---- guided selection: a grammar or a reasoning budget ----
 //
@@ -287,6 +329,11 @@ private:
 /// of the draft and of the second-best token (0: none); `later`: not the
 /// step's first draft.
 [[nodiscard]] float DraftAcceptance(float p_best, float p_alt, bool later);
+/// The same for a draft drawn from the head's filtered distribution and
+/// accepted by rejection sampling, from its two largest probabilities before
+/// the filters (fitted to 18,000 drafts under top-p and top-k).
+[[nodiscard]] float SampledDraftAcceptance(float p_best, float p_alt,
+                                           bool later);
 
 /// The best two of a greedy draft row's candidates (MtpDraftTop's logits,
 /// best first).

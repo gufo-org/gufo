@@ -51,10 +51,16 @@ __host__ __device__ inline float CoupledGumbel(CoupledKey k, std::uint32_t pos,
   return -logf(-logf(u));
 }
 
-/// Rows of one CoupledArgmax launch.
+/// Rows of one CoupledArgmax launch, each by its own request's rule: the
+/// token at `pos` of the logits row `row`.
 inline constexpr int kCoupledMaxRows = 16;
+struct CoupledRow {
+  CoupledKey key;
+  std::uint32_t row{0}, pos{0};
+  float inv_t{1.0f}, delta{-INFINITY};
+};
 struct CoupledRows {
-  std::uint32_t pos[kCoupledMaxRows]{};
+  CoupledRow r[kCoupledMaxRows]{};
 };
 
 /// Device scratch of CoupledArgmax (zeroed once at allocation; every launch
@@ -62,32 +68,44 @@ struct CoupledRows {
 struct CoupledScratch;
 [[nodiscard]] std::size_t CoupledScratchBytes();
 
-/// For each of `rows` rows of x (ld floats apart, 262,144 values a row, ids
-/// below n): m = the row's maximum over [0, n), S = {i < n : x_i - m >=
-/// delta} (delta = T ln(min_p), or -inf), and ids[row] = the argmax over S
-/// of (x_i - m) inv_t + CoupledGumbel(key, rows.pos[row], i) (lower id on
-/// ties; -1 when the row has no finite maximum), values[row] = x[ids[row]].
+/// For each r of `rows` rows, with x its row at.r[r].row (ld floats apart,
+/// 262,144 values a row, ids below n) and its rule at.r[r]: m = the row's
+/// maximum over [0, n), S = {i < n : x_i - m >= delta} (delta = T ln(min_p),
+/// or -inf), and ids[r] = the argmax over S of (x_i - m) inv_t +
+/// CoupledGumbel(key, pos, i) (lower id on ties; -1 when the row has no
+/// finite maximum), values[r] = x[ids[r]].
 /// `ids` and `values` may be mapped host memory. False (launching nothing)
 /// outside that shape.
 bool CoupledArgmax(hipStream_t s, const float* x, int ld, int n, int rows,
-                   const CoupledRows& pos, CoupledKey key, float inv_t,
-                   float delta, CoupledScratch* scratch, std::int32_t* ids,
-                   float* values);
+                   const CoupledRows& at, CoupledScratch* scratch,
+                   std::int32_t* ids, float* values);
 
 /// Rows CollectNear lists at most, per logits row.
 inline constexpr int kNearCap = 1024;
+inline constexpr double kNearMassError = 1e-4;
+/// What CollectNear lists of the logits row `row`; inv_t > 0: its mass too.
+struct NearRule {
+  std::uint32_t row{0};
+  float window{0.0f}, inv_t{0.0f};
+};
+struct NearRules {
+  NearRule r[kCoupledMaxRows]{};
+};
 /// A logits row's values near its maximum: every i with x_i - max >= window,
-/// in no particular order (`count` past kNearCap: only some of them).
+/// in no particular order (`count` past kNearCap: only some of them), and
+/// the row's softmax mass, sum exp((x_i - max) inv_t) (0 unless asked for),
+/// within a relative kNearMassError.
 struct NearRow {
   float max{0.0f};
+  float mass{0.0f};
   std::int32_t count{0};
   std::int32_t ids[kNearCap];
   float values[kNearCap];
 };
 
-/// out[row] (mapped host memory) for each of `rows` rows of x, within
+/// out[r] (mapped host memory) for each of `rows` rules, within
 /// CoupledArgmax's shape (false, launching nothing, outside it).
 bool CollectNear(hipStream_t s, const float* x, int ld, int n, int rows,
-                 float window, CoupledScratch* scratch, NearRow* out);
+                 const NearRules& at, CoupledScratch* scratch, NearRow* out);
 
 }  // namespace gufo::models::nemochonk::hipk

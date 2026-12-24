@@ -547,6 +547,8 @@ int main(int argc, char** argv) {
           for (std::size_t i = 0; i < vb; ++i)
             if (d < chain_steps(i))
               lanes.push_back(i);
+          if (lanes.empty())
+            break;
           if (d % 2 == 1)
             std::reverse(lanes.begin(), lanes.end());
           std::vector<Session*> act;

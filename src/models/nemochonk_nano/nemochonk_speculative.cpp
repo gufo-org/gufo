@@ -3,6 +3,7 @@
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <gufo/ext/experimental/device_error.hpp>
 #include <stdexcept>
@@ -34,27 +35,11 @@ NemoChonkVerifyShared::NemoChonkVerifyShared(
   Hip(hipMalloc(&verify_logits_,
                 std::size_t{Engine::kMaxBatchRows} * kVocabRow * sizeof(float)),
       "verification logits");
-  Hip(host_storage_.Allocate(
-          &host_rows_,
-          std::size_t{Engine::kMaxVerifyRows} * kVocabRow * sizeof(float),
-          hipHostMallocNonCoherent),
-      "verification logits");
 }
 
 NemoChonkVerifyShared::~NemoChonkVerifyShared() {
   if (verify_logits_ != nullptr)
     (void)hipFree(verify_logits_);
-}
-
-const float* NemoChonkVerifyShared::CopyRowsToHost(const float* device_rows,
-                                                   std::size_t rows) {
-  if (rows > static_cast<std::size_t>(Engine::kMaxVerifyRows))
-    throw std::logic_error("NemoChonk host rows out of range");
-  Hip(hipMemcpyAsync(host_rows_, device_rows, rows * kVocabRow * sizeof(float),
-                     hipMemcpyDeviceToHost, engine_->stream()),
-      "logits copy");
-  Hip(hipStreamSynchronize(engine_->stream()), "logits copy");
-  return host_rows_;
 }
 
 void NemoChonkVerifyShared::SettleAll() {
@@ -107,10 +92,8 @@ void NemoChonkTargetExecutor::BeginPass(std::uint32_t start_pos,
 
 std::span<const float> NemoChonkTargetExecutor::HostRow(
     const float* device_row) {
-  const auto row = shared_->picker().HostRow(shared_->engine().stream(),
-                                             device_row, VocabularySize());
-  host_.assign(row.begin(), row.end());
-  return host_;
+  return shared_->picker().HostRow(shared_->engine().stream(), device_row,
+                                   VocabularySize());
 }
 
 std::vector<sampling::TokenId> NemoChonkTargetExecutor::Predictions(
@@ -126,20 +109,20 @@ std::vector<sampling::TokenId> NemoChonkTargetExecutor::Predictions(
                                     : first_pos + static_cast<std::uint32_t>(r);
     shared_->picker().Pick(e.stream(), logits, rows, pos, *coupled_, ids,
                            values);
-    std::vector<sampling::TokenId> out(static_cast<std::size_t>(rows));
-    for (int r = 0; r < rows; ++r) {
-      if (ids[r] < 0 || !std::isfinite(values[r]))
-        throw sampling::NonfiniteLogits("NemoChonk logits are not finite");
-      out[static_cast<std::size_t>(r)] = static_cast<sampling::TokenId>(ids[r]);
-    }
-    return out;
+  } else {
+    // Each row's id and its logit (clamped to the row), in one round trip.
+    e.ArgmaxHost(logits, rows, ids, values);
   }
-  // Each row's id and its logit (clamped to the row), in one round trip.
-  e.ArgmaxHost(logits, rows, ids, values);
+  return CheckedPicks(logits, rows, ids, values);
+}
+
+std::vector<sampling::TokenId> NemoChonkTargetExecutor::CheckedPicks(
+    const float* logits, int rows, const std::int32_t* ids,
+    const float* values) {
   std::vector<sampling::TokenId> out(static_cast<std::size_t>(rows));
   const std::size_t vocab = VocabularySize();
   for (int r = 0; r < rows; ++r) {
-    if (!std::isfinite(values[r]))
+    if ((coupled_ && ids[r] < 0) || !std::isfinite(values[r]))
       throw sampling::NonfiniteLogits("NemoChonk logits are not finite");
     if (ids[r] >= 0 && static_cast<std::size_t>(ids[r]) < vocab) {
       out[static_cast<std::size_t>(r)] = static_cast<sampling::TokenId>(ids[r]);
@@ -193,8 +176,7 @@ std::vector<sampling::TokenId> NemoChonkTargetExecutor::RowPredictions(
   return {ids.begin(), ids.end()};
 }
 
-std::optional<float> NemoChonkTargetExecutor::VerifyScreen(
-    bool capture_logits) const {
+std::optional<float> NemoChonkTargetExecutor::VerifyScreen() const {
   // Greedy verification reads only each row's argmax, sampled rows only
   // the tokens their filters can keep, coupled rows only those within the
   // min-p threshold: a screened head.
@@ -202,7 +184,7 @@ std::optional<float> NemoChonkTargetExecutor::VerifyScreen(
     return guided_->screen;
   if (coupled_)
     return coupled_->screen;
-  return capture_logits ? sampled_screen_ : std::optional<float>(0.0F);
+  return sampled_ ? sampled_screen_ : std::optional<float>(0.0F);
 }
 
 sampling::TokenId NemoChonkTargetExecutor::ForwardToken(
@@ -241,6 +223,71 @@ std::span<const float> NemoChonkTargetExecutor::CopyVerificationLogits(
                  (static_cast<std::size_t>(last_row0_) + row) * kVocabRow);
 }
 
+void NemoChonkTargetExecutor::ListRows(
+    NemoChonkVerifyShared& shared,
+    std::span<NemoChonkTargetExecutor* const> executors) {
+  std::vector<hipk::NearRule> rules;
+  std::uint32_t vocab = 0;
+  const auto lists = [](const NemoChonkTargetExecutor& x) {
+    return x.sampled_ && x.filtered_ && !x.guided_ && !x.coupled_;
+  };
+  for (auto* x : executors) {
+    x->listed_.clear();
+    if (!lists(*x))
+      continue;
+    vocab = static_cast<std::uint32_t>(x->VocabularySize());
+    for (int r = 0; r < x->pending_->rows; ++r)
+      rules.push_back({.row = static_cast<std::uint32_t>(x->pending_->row0 + r),
+                       .window = x->filtered_->window,
+                       .inv_t = x->filtered_->inv_t});
+  }
+  if (rules.empty())
+    return;
+  const auto* near = shared.picker().Near(shared.engine().stream(),
+                                          shared.verify_logits(), vocab, rules);
+  for (auto* x : executors)
+    if (lists(*x))
+      for (int r = 0; r < x->pending_->rows; ++r)
+        x->listed_.push_back(MakeListedRow(*near++));
+}
+
+std::optional<sampling::SamplingDistribution>
+NemoChonkTargetExecutor::ListedDistribution(
+    std::size_t row, const sampling::SamplerState& sampler) const {
+  if (row >= listed_.size())
+    return std::nullopt;
+  return FilteredDistribution(sampler.config(), *filtered_, listed_[row]);
+}
+
+sampling::TokenId NemoChonkTargetExecutor::SampleVerificationLogits(
+    std::size_t row, sampling::SamplerState& sampler) {
+  if (const auto target = ListedDistribution(row, sampler))
+    return target->Sample(sampler.mutable_rng_state());
+  return ISpeculativeTargetExecutor::SampleVerificationLogits(row, sampler);
+}
+
+speculative::SampledVerificationResult
+NemoChonkTargetExecutor::VerifySampledToken(
+    std::size_t row, sampling::TokenId draft_token,
+    std::span<const sampling::TokenId> draft_candidate_ids,
+    std::span<const float> draft_candidate_probabilities,
+    double draft_token_probability, sampling::SamplerState& sampler) {
+  const auto target = ListedDistribution(row, sampler);
+  if (!target)
+    return ISpeculativeTargetExecutor::VerifySampledToken(
+        row, draft_token, draft_candidate_ids, draft_candidate_probabilities,
+        draft_token_probability, sampler);
+  if (sampler.Uniform() * draft_token_probability <
+      target->probability(draft_token)) {
+    sampler.Accept(draft_token);
+    return {.token = draft_token, .accepted = true};
+  }
+  return {.token = target->SampleResidual(draft_candidate_ids,
+                                          draft_candidate_probabilities,
+                                          sampler.mutable_rng_state()),
+          .accepted = false};
+}
+
 std::size_t NemoChonkTargetExecutor::VocabularySize() const noexcept {
   return std::min<std::size_t>(shared_->tokenizer().VocabSize(), kVocabRow);
 }
@@ -249,8 +296,8 @@ speculative::VerificationChunkResult
 NemoChonkTargetExecutor::ForwardVerificationChunk(
     std::span<const sampling::TokenId> candidate_tokens,
     std::uint32_t start_pos, bool capture_hidden, bool capture_logits) {
-  if (capture_hidden)
-    throw std::logic_error("NemoChonk MTP needs no verification hidden states");
+  if (capture_hidden || capture_logits)
+    throw std::logic_error("NemoChonk verification rows stay on the device");
   const auto rows = candidate_tokens.size();
   if (rows < 1 || rows > static_cast<std::size_t>(Engine::kMaxVerifyRows))
     throw std::logic_error("NemoChonk verification rows out of range");
@@ -258,7 +305,7 @@ NemoChonkTargetExecutor::ForwardVerificationChunk(
   std::vector<std::int32_t> ids(candidate_tokens.begin(),
                                 candidate_tokens.end());
   auto& e = shared_->engine();
-  const std::optional<float> screen = VerifyScreen(capture_logits);
+  const std::optional<float> screen = VerifyScreen();
   e.Verify(session(), ids, shared_->verify_logits(), screen);
   pending_ = Pending{.pos0 = start_pos,
                      .rows = static_cast<int>(rows),
@@ -267,22 +314,10 @@ NemoChonkTargetExecutor::ForwardVerificationChunk(
                      .screened = screen.has_value()};
   shared_->pending_.push_back(this);
   last_row0_ = 0;
+  NemoChonkTargetExecutor* const self = this;
+  ListRows(*shared_, {&self, 1});
   speculative::VerificationChunkResult result;
   result.predictions = RowPredictions(shared_->verify_logits(), ids, start_pos);
-  if (capture_logits) {
-    result.vocab_size = VocabularySize();
-    // One copy of every row into pinned memory (one wait), then the
-    // tokenizer's ids of each row: the values CopyVerificationLogits returns.
-    const float* host = shared_->CopyRowsToHost(
-        shared_->verify_logits() +
-            static_cast<std::size_t>(last_row0_) * kVocabRow,
-        rows);
-    result.logits.reserve(rows * result.vocab_size);
-    for (std::size_t r = 0; r < rows; ++r) {
-      const float* row = host + r * kVocabRow;
-      result.logits.insert(result.logits.end(), row, row + result.vocab_size);
-    }
-  }
   return result;
 }
 
@@ -297,9 +332,8 @@ NemoChonkTargetExecutor::ForwardVerificationBatch(
     auto* executor = dynamic_cast<NemoChonkTargetExecutor*>(item.executor);
     if (executor == nullptr || executor->shared_ != shared_)
       throw std::logic_error("NemoChonk verification batch mixes engines");
-    if (item.capture_hidden)
-      throw std::logic_error(
-          "NemoChonk MTP needs no verification hidden states");
+    if (item.capture_hidden || item.capture_logits)
+      throw std::logic_error("NemoChonk verification rows stay on the device");
     if (item.tokens.empty() ||
         item.tokens.size() > static_cast<std::size_t>(Engine::kMaxVerifyRows))
       throw std::logic_error("NemoChonk verification rows out of range");
@@ -329,13 +363,40 @@ NemoChonkTargetExecutor::ForwardVerificationBatch(
   // rows stay exact for its own).
   std::optional<float> screen = 0.0F;
   for (std::size_t i = 0; i < items.size() && screen; ++i) {
-    const auto m = executors[i]->VerifyScreen(items[i].capture_logits);
+    const auto m = executors[i]->VerifyScreen();
     screen = m ? std::optional<float>(std::min(*screen, *m)) : std::nullopt;
   }
   shared_->engine().VerifyBatch(sessions, spans, shared_->verify_logits(),
                                 screen);
-  speculative::TargetVerificationBatch result;
-  result.physical_width = items.size();
+  // Every session's picks in one launch of each kind (guided ones choose on
+  // the host, row by row).
+  std::vector<CoupledPicker::Row> coupled;
+  bool plain = false;
+  for (std::size_t i = 0, row = 0; i < items.size(); ++i) {
+    const auto* x = executors[i];
+    for (std::size_t r = 0; r < ids[i].size(); ++r, ++row)
+      if (!x->guided_ && x->coupled_)
+        coupled.push_back(
+            {static_cast<int>(row),
+             items[i].position + 1 + static_cast<std::uint32_t>(r),
+             &*x->coupled_});
+    plain = plain || (!x->guided_ && !x->coupled_);
+  }
+  std::int32_t picked[Engine::kMaxBatchRows];
+  float values[Engine::kMaxBatchRows];
+  if (plain)
+    shared_->engine().ArgmaxHost(shared_->verify_logits(),
+                                 static_cast<int>(rows), picked, values);
+  if (!coupled.empty()) {
+    std::int32_t at[Engine::kMaxBatchRows];
+    float v[Engine::kMaxBatchRows];
+    shared_->picker().Pick(shared_->engine().stream(), shared_->verify_logits(),
+                           coupled, at, v);
+    for (std::size_t j = 0; j < coupled.size(); ++j) {
+      picked[coupled[j].row] = at[j];
+      values[coupled[j].row] = v[j];
+    }
+  }
   int row0 = 0;
   for (std::size_t i = 0; i < items.size(); ++i) {
     auto* x = executors[i];
@@ -347,19 +408,22 @@ NemoChonkTargetExecutor::ForwardVerificationBatch(
                           .screened = screen.has_value()};
     x->last_row0_ = row0;
     shared_->pending_.push_back(x);
+    row0 += n;
+  }
+  ListRows(*shared_, executors);
+  speculative::TargetVerificationBatch result;
+  result.physical_width = items.size();
+  row0 = 0;
+  for (std::size_t i = 0; i < items.size(); ++i) {
+    auto* x = executors[i];
+    const int n = static_cast<int>(items[i].tokens.size());
     auto& chunk = result.chunks.emplace_back();
     try {
-      chunk.predictions = x->RowPredictions(
-          shared_->verify_logits() + static_cast<std::size_t>(row0) * kVocabRow,
-          ids[i], items[i].position);
-      if (items[i].capture_logits) {
-        chunk.vocab_size = x->VocabularySize();
-        for (int r = 0; r < n; ++r) {
-          const auto row =
-              x->CopyVerificationLogits(static_cast<std::size_t>(r));
-          chunk.logits.insert(chunk.logits.end(), row.begin(), row.end());
-        }
-      }
+      const float* logits =
+          shared_->verify_logits() + static_cast<std::size_t>(row0) * kVocabRow;
+      chunk.predictions =
+          x->guided_ ? x->RowPredictions(logits, ids[i], items[i].position)
+                     : x->CheckedPicks(logits, n, picked + row0, values + row0);
     } catch (const sampling::NonfiniteLogits&) {
       if (items[i].failure == nullptr)
         throw;
@@ -495,7 +559,7 @@ NemoChonkTargetExecutor::TryVerifyGreedyTree(sampling::TokenId current_token,
                              budget, e.max_context() - pos0}));
   const auto tree = RunNemoChonkTreeStep(
       e, s, static_cast<std::int32_t>(current_token), shared_->verify_logits(),
-      coupled_ ? &*coupled_ : nullptr, guide, max_rows, VerifyScreen(false),
+      coupled_ ? &*coupled_ : nullptr, guide, max_rows, VerifyScreen(),
       [&](std::size_t rows) {
         BeginPass(static_cast<std::uint32_t>(pos0), rows);
       },
@@ -516,7 +580,7 @@ NemoChonkTargetExecutor::TryVerifyGreedyTree(sampling::TokenId current_token,
   e.SetFrontierLogits(s,
                       shared_->verify_logits() +
                           static_cast<std::size_t>(tree.accept_row) * kVocabRow,
-                      VerifyScreen(false).has_value());
+                      VerifyScreen().has_value());
   slot_->has_logits = true;
   Hip(hipStreamSynchronize(e.stream()), "tree accept");
   return result;
@@ -531,59 +595,28 @@ NemoChonkMtpDraftBackend::NemoChonkMtpDraftBackend(
 speculative::DraftProposal NemoChonkMtpDraftBackend::Propose(
     std::span<const sampling::TokenId> prompt_tokens, std::uint32_t current_pos,
     std::uint32_t max_tokens) {
-  return Run(prompt_tokens, current_pos, max_tokens, 0.0F, nullptr);
+  return ProposeForRequest({.backend = this,
+                            .tokens = prompt_tokens,
+                            .position = current_pos,
+                            .max_tokens = max_tokens});
 }
 
 speculative::DraftProposal NemoChonkMtpDraftBackend::ProposeSampled(
     std::span<const sampling::TokenId> prompt_tokens, std::uint32_t current_pos,
     std::uint32_t max_tokens, float temperature, std::uint64_t* rng_state) {
-  if (!std::isfinite(temperature) || temperature <= 0.0F ||
-      rng_state == nullptr)
+  if (!(temperature > 0.0F))
     throw std::invalid_argument("invalid NemoChonk sampled draft request");
-  return Run(prompt_tokens, current_pos, max_tokens, temperature, rng_state);
+  return ProposeForRequest({.backend = this,
+                            .tokens = prompt_tokens,
+                            .position = current_pos,
+                            .max_tokens = max_tokens,
+                            .temperature = temperature,
+                            .rng_state = rng_state});
 }
 
-speculative::DraftProposal NemoChonkMtpDraftBackend::Run(
-    std::span<const sampling::TokenId> prompt_tokens, std::uint32_t current_pos,
-    std::uint32_t max_tokens, float temperature, std::uint64_t* rng_state) {
-  speculative::DraftProposal proposal;
-  const bool sampled = temperature > 0.0F;
-  const int depth = Begin(prompt_tokens, current_pos, max_tokens,
-                          Engine::kDraftDepth, sampled, proposal);
-  auto& e = shared_->engine();
-  Session& s = slot_->session();
-  auto last = static_cast<std::int32_t>(prompt_tokens.back());
-  for (int d = 0; d < depth; ++d) {
-    if (!sampled && guide_) {
-      std::int32_t ids[kCoupledDraftTop];
-      float lg[kCoupledDraftTop];
-      e.MtpDraftTop(s, last, d, kCoupledDraftTop, ids, lg);
-      if (!TakeGuided(proposal, ids, lg,
-                      current_pos + 1 + static_cast<std::uint32_t>(d), last))
-        break;
-    } else if (!sampled && coupled_) {
-      // The coupled pick of the draft's position, gated on its probability.
-      const auto pick = CoupledDraftStep(
-          e, s, last, d, current_pos + 1 + static_cast<std::uint32_t>(d),
-          *coupled_);
-      if (!TakeGreedy(proposal, pick.best, pick.p_best, last))
-        break;
-    } else if (!sampled) {
-      const auto pick = e.MtpDraftGreedy(s, last, d);
-      if (!TakeGreedy(proposal, pick.token, pick.prob, last))
-        break;
-    } else {
-      // The kSampledCandidates best logits of the draft's shortlist, best
-      // first, selected on the device.
-      std::int32_t top[kSampledCandidates];
-      float topv[kSampledCandidates];
-      e.MtpDraftTop(s, last, d, static_cast<int>(kSampledCandidates), top,
-                    topv);
-      if (!TakeSampled(proposal, top, topv, temperature, rng_state, last))
-        break;
-    }
-  }
-  return proposal;
+speculative::DraftProposal NemoChonkMtpDraftBackend::ProposeForRequest(
+    const speculative::DraftProposalRequest& request) {
+  return std::move(ProposeBatch({&request, 1}).front());
 }
 
 int NemoChonkMtpDraftBackend::Begin(
@@ -637,88 +670,68 @@ int NemoChonkMtpDraftBackend::Begin(
   return 0;
 }
 
-bool NemoChonkMtpDraftBackend::TakeGreedy(speculative::DraftProposal& proposal,
-                                          std::int32_t token, float prob,
-                                          std::int32_t& last) const {
-  const std::size_t vocab = shared_->tokenizer().VocabSize();
-  if (token < 0 || static_cast<std::size_t>(token) >= vocab)
-    return false;
-  proposal.tokens.push_back(static_cast<sampling::TokenId>(token));
-  last = token;
-  return prob >= Engine::kDraftGate;
-}
-
-bool NemoChonkMtpDraftBackend::TakeGuided(speculative::DraftProposal& proposal,
-                                          const std::int32_t* ids,
-                                          const float* logits,
-                                          std::uint32_t pos,
-                                          std::int32_t& last) {
-  const auto pick = GuidedDraftPick(guide_->rule, ids, logits, kCoupledDraftTop,
-                                    pos, guide_->state);
-  const bool more = TakeGreedy(proposal, pick.best, pick.p_best, last);
-  if (!more ||
-      shared_->tokenizer().IsStop(static_cast<sampling::TokenId>(pick.best)))
-    return false;
-  guide_->state.Accept(static_cast<sampling::TokenId>(pick.best));
-  return true;
-}
-
-bool NemoChonkMtpDraftBackend::TakeSampled(speculative::DraftProposal& proposal,
-                                           const std::int32_t* top,
-                                           const float* topv, float temperature,
-                                           std::uint64_t* rng_state,
-                                           std::int32_t& last) const {
-  const std::size_t vocab = shared_->tokenizer().VocabSize();
-  constexpr std::size_t k = kSampledCandidates;
-  const float best = topv[0];
-  if (!std::isfinite(best) || std::any_of(top, top + k, [&](std::int32_t id) {
-        return id < 0 || static_cast<std::size_t>(id) >= vocab;
-      }))
-    return false;
-  double weights[kSampledCandidates];
-  double total = 0.0;
-  for (std::size_t i = 0; i < k; ++i) {
-    const float v = topv[i];
-    weights[i] = std::isfinite(v)
-                     ? std::exp(static_cast<double>(v - best) / temperature)
-                     : 0.0;
-    total += weights[i];
-  }
-  const double u = sampling::Uniform(rng_state) * total;
-  double acc = 0.0;
-  std::size_t chosen = 0;
-  for (std::size_t i = 0; i < k; ++i) {
-    acc += weights[i];
-    if (u < acc) {
-      chosen = i;
-      break;
-    }
-    chosen = i;
-  }
-  const auto token = static_cast<std::int32_t>(top[chosen]);
-  const auto prob = static_cast<float>(weights[chosen] / total);
-  for (std::size_t i = 0; i < k; ++i) {
-    proposal.candidate_ids.push_back(static_cast<sampling::TokenId>(top[i]));
-    proposal.candidate_probabilities.push_back(
-        static_cast<float>(weights[i] / total));
-  }
-  proposal.tokens.push_back(static_cast<sampling::TokenId>(token));
-  last = token;
-  return prob >= Engine::kDraftGate;
-}
-
 namespace {
 
-/// The chance that a draft drawn from these candidates' softmax is accepted
-/// by rejection sampling.
-float SampledAcceptance(const float* logits, int k, float temperature) {
-  double total = 0.0;
-  for (int i = 0; i < k; ++i)
-    if (std::isfinite(logits[i]))
-      total +=
-          std::exp(static_cast<double>(logits[i] - logits[0]) / temperature);
-  return total > 0.0 ? static_cast<float>(0.5 + 0.5 / total) : 0.0F;
-}
+/// A sampled draft step: the head's distribution over its shortlist's
+/// kSampledCandidates best tokens (`logits`, best first), with the filters
+/// the target's rows go through (rejection sampling accepts most when the
+/// two are close, and is exact for any proposal).
+struct SampledDraftRow {
+  static constexpr std::size_t kK =
+      NemoChonkMtpDraftBackend::kSampledCandidates;
+  std::array<double, kK> p{};
+  float best{0.0F}, second{0.0F};  // before the filters
+
+  SampledDraftRow(const float* logits, float temperature,
+                  const sampling::SamplingConfig* filters) {
+    double total = 0.0;
+    for (std::size_t i = 0; i < kK; ++i) {
+      if (std::isfinite(logits[i]))
+        p[i] =
+            std::exp(static_cast<double>(logits[i] - logits[0]) / temperature);
+      total += p[i];
+    }
+    best = static_cast<float>(p[0] / total);
+    second = static_cast<float>(p[1] / total);
+    if (filters != nullptr) {
+      const auto least = std::max<std::size_t>(filters->min_keep, 1);
+      double before = 0.0, kept = 0.0;
+      for (std::size_t i = 0; i < kK; ++i) {
+        const bool out =
+            i >= least &&
+            ((filters->top_k > 0 &&
+              i >= static_cast<std::size_t>(filters->top_k)) ||
+             (filters->top_p < 1.0F &&
+              before >= static_cast<double>(filters->top_p) * total) ||
+             p[i] < static_cast<double>(filters->min_p));
+        before += p[i];
+        if (out)
+          p[i] = 0.0;
+        kept += p[i];
+      }
+      total = kept;
+    }
+    for (auto& v : p)
+      v /= total;
+  }
+
+  /// The chance that a draft drawn from it is accepted.
+  [[nodiscard]] float Acceptance(bool later) const {
+    return SampledDraftAcceptance(best, second, later);
+  }
+  [[nodiscard]] std::size_t Draw(std::uint64_t* rng_state) const {
+    const double u = sampling::Uniform(rng_state);
+    double sum = 0.0;
+    std::size_t chosen = 0;
+    for (std::size_t i = 0; i < kK && p[i] > 0.0; ++i) {
+      chosen = i;
+      sum += p[i];
+      if (u < sum)
+        break;
+    }
+    return chosen;
+  }
+};
 
 }  // namespace
 
@@ -731,9 +744,9 @@ std::vector<speculative::DraftProposal> NemoChonkMtpDraftBackend::ProposeBatch(
       return IDraftBackend::ProposeBatch(requests);
     backends.push_back(b);
   }
-  if (requests.size() < 2 ||
+  if (requests.empty() ||
       requests.size() > static_cast<std::size_t>(Engine::kMaxVerifyBatch))
-    return IDraftBackend::ProposeBatch(requests);
+    throw std::logic_error("NemoChonk draft batch size");
   for (std::size_t i = 0; i < backends.size(); ++i)
     for (std::size_t j = 0; j < i; ++j)
       if (backends[i] == backends[j])
@@ -769,6 +782,7 @@ std::vector<speculative::DraftProposal> NemoChonkMtpDraftBackend::ProposeBatch(
   auto& e = shared_->engine();
   constexpr int kK = static_cast<int>(kSampledCandidates);
   static_assert(kK <= Engine::kMaxDraftTop);
+  const std::size_t vocab = shared_->tokenizer().VocabSize();
   for (int d = 0;; ++d) {
     const auto live = planner.Next();
     if (live.empty())
@@ -801,17 +815,32 @@ std::vector<speculative::DraftProposal> NemoChonkMtpDraftBackend::ProposeBatch(
       if (jobs[i].sampled) {
         // Decided before the draw: a draft dropped for the token it is would
         // bias the reply.
-        const float p =
-            SampledAcceptance(lane_vals, kK, requests[i].temperature);
-        const std::size_t before = proposals[i].tokens.size();
-        if (planner.Worth(i, p))
-          (void)TakeSampled(proposals[i], lane_ids, lane_vals,
-                            requests[i].temperature, requests[i].rng_state,
-                            jobs[i].last);
-        if (proposals[i].tokens.size() > before)
-          planner.Add(i, p, true);
-        else
+        const auto* sampler = requests[i].sampler;
+        if (!std::isfinite(lane_vals[0]) ||
+            std::any_of(lane_ids, lane_ids + kK, [&](std::int32_t id) {
+              return id < 0 || static_cast<std::size_t>(id) >= vocab;
+            })) {
           planner.Stop(i);
+          continue;
+        }
+        const SampledDraftRow row(lane_vals, requests[i].temperature,
+                                  sampler ? &sampler->config() : nullptr);
+        const float p = row.Acceptance(d > 0);
+        if (!planner.Worth(i, p)) {
+          planner.Stop(i);
+          continue;
+        }
+        const std::size_t chosen = row.Draw(requests[i].rng_state);
+        for (std::size_t c = 0; c < SampledDraftRow::kK; ++c) {
+          proposals[i].candidate_ids.push_back(
+              static_cast<sampling::TokenId>(lane_ids[c]));
+          proposals[i].candidate_probabilities.push_back(
+              static_cast<float>(row.p[c]));
+        }
+        jobs[i].last = lane_ids[chosen];
+        proposals[i].tokens.push_back(
+            static_cast<sampling::TokenId>(jobs[i].last));
+        planner.Add(i, p, true);
         continue;
       }
       const auto& guide = backends[i]->guide_;
@@ -835,6 +864,8 @@ std::vector<speculative::DraftProposal> NemoChonkMtpDraftBackend::ProposeBatch(
     }
   }
   const auto drafts = planner.Choose();
+  for (auto& proposal : proposals)
+    proposal.single_pass = true;
   for (std::size_t i = 0; i < n; ++i) {
     const auto keep = static_cast<std::size_t>(drafts[i]);
     auto& proposal = proposals[i];
