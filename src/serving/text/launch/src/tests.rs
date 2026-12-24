@@ -261,3 +261,14 @@ fn a_pair_keeps_its_ports_from_the_http_server() {
     assert_eq!(check(&pair(0), b"b", 29600), Ok(()));
     assert_eq!(check(&pair(1), b"a", 29600), Ok(()));
 }
+
+#[test]
+fn ipc_transport_is_accepted() {
+    let check = |transport: &[u8]| {
+        TpOptions { transport, ..pair(0) }.check(false, b"127.0.0.1", 8080, split)
+    };
+    assert_eq!(check(b"ipc"), Ok(()));
+    assert_eq!(check(b"tcp"), Ok(()));
+    assert_eq!(check(b"rdma"), Ok(()));
+    assert!(check(b"bogus").is_err());
+}

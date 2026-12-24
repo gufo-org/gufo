@@ -47,4 +47,13 @@ if (ENGINE_ENABLE_HIP)
   add_test(NAME distributed_tp_queue_gather_test COMMAND distributed_tp_queue_gather_test)
   set_tests_properties(distributed_tp_queue_gather_test PROPERTIES
     LABELS "distributed;hip;gpu;rdna35;core-gpu" TIMEOUT 120)
+
+  if (NOT WIN32)
+    add_executable(distributed_tp_ipc_test tp_ipc_test.cpp)
+    target_include_directories(distributed_tp_ipc_test PRIVATE ${PROJECT_SOURCE_DIR})
+    target_link_libraries(distributed_tp_ipc_test PRIVATE gufo_distributed_hip hip::host)
+    add_test(NAME distributed_tp_ipc_test COMMAND distributed_tp_ipc_test)
+    set_tests_properties(distributed_tp_ipc_test PROPERTIES
+      LABELS "distributed;hip;gpu;rdna4;core-gpu" TIMEOUT 120)
+  endif()
 endif()

@@ -94,6 +94,9 @@ public:
     std::uint32_t* arrivals{nullptr};  ///< StagePartial's block counter
     std::uint32_t* timed_out{nullptr};
     std::uint64_t wait_ticks{0};
+    /// Optional event recorded on an async comm stream once reading `data`
+    /// completes; finish must wait on it before mutating `data` in place.
+    hipEvent_t send_done{nullptr};
   };
   /// Queues an exchange of `bytes` without blocking the caller: a background
   /// thread sends this rank's partial once the stream publishes it and
@@ -104,9 +107,125 @@ public:
   [[nodiscard]] virtual bool QueuePartial(std::size_t bytes,
                                           QueuedPartial* partial,
                                           std::string* error) = 0;
+  /// Optional transport-optimized start of a queued partial (for example,
+  /// dispatching a large P2P SDMA copy on a dedicated comm stream so compute
+  /// on `stream` overlaps the transfer). Returns false if not supported or on
+  /// error (`*error` non-empty distinguishes error from unsupported).
+  [[nodiscard]] virtual bool QueueStartPartial(const float* data,
+                                               std::size_t bytes,
+                                               hipStream_t stream,
+                                               QueuedPartial* partial,
+                                               std::string* error) {
+    (void)data;
+    (void)bytes;
+    (void)stream;
+    (void)partial;
+    (void)error;
+    return false;
+  }
   /// After the stream has drained: false with the first failure of a queued
   /// exchange.
   [[nodiscard]] virtual bool CheckQueued(std::string* error) = 0;
+
+  /// True when the transport can execute fused collectives purely on the GPU
+  /// with device-side sequence tracking, making it safe to capture and replay
+  /// inside HIP decode graphs without host calls.
+  [[nodiscard]] virtual bool SupportsDeviceGraph() const noexcept {
+    return false;
+  }
+  /// Device-resident fast IPC ring pointers for fusing single-block AllReduce
+  /// directly inside downstream GPU kernels (such as HcMixQ8Fused). Valid when
+  /// GetDeviceFastRing returns true.
+  struct DeviceFastRing {
+    float* peer_slots{nullptr};
+    const float* local_slots{nullptr};
+    std::size_t slot_floats{0};
+    std::uint32_t slot_mask{0};
+    std::uint64_t* peer_flag{nullptr};
+    const std::uint64_t* local_flag{nullptr};
+    std::uint64_t* d_seq{nullptr};
+    std::uint32_t* timed_out{nullptr};
+    std::uint64_t wait_ticks{0};
+  };
+  [[nodiscard]] virtual bool GetDeviceFastRing(
+      DeviceFastRing* out) const noexcept {
+    (void)out;
+    return false;
+  }
+  /// Graph-capturable 0-byte GPU-to-GPU barrier on `stream`.
+  [[nodiscard]] virtual bool QueueBarrier(hipStream_t stream,
+                                          std::string* error) {
+    (void)stream;
+    (void)error;
+    return true;
+  }
+  /// Graph-capturable fused in-place float32 AllReduce (sum). Valid when
+  /// SupportsDeviceGraph() is true.
+  [[nodiscard]] virtual bool QueueFusedAllReduce(float* data, std::size_t bytes,
+                                                 hipStream_t stream,
+                                                 std::string* error) {
+    (void)data;
+    (void)bytes;
+    (void)stream;
+    (void)error;
+    return false;
+  }
+  /// Graph-capturable float32 AllGather: sends `bytes` from `local_src` to
+  /// peer and writes peer's `bytes` into `peer_dst`.
+  [[nodiscard]] virtual bool QueueAllGather(const float* local_src,
+                                            float* peer_dst, std::size_t bytes,
+                                            hipStream_t stream,
+                                            std::string* error) {
+    (void)local_src;
+    (void)peer_dst;
+    (void)bytes;
+    (void)stream;
+    (void)error;
+    return false;
+  }
+  /// Graph-capturable float32 column AllGather for `rows` x `half_cols` blocks
+  /// packed in `local_packed`, scattering both ranks into `full_out`.
+  [[nodiscard]] virtual bool QueueAllGatherRows(
+      const float* local_packed, float* full_out, std::size_t rows,
+      std::size_t half_cols, hipStream_t stream, std::string* error) {
+    (void)local_packed;
+    (void)full_out;
+    (void)rows;
+    (void)half_cols;
+    (void)stream;
+    (void)error;
+    return false;
+  }
+
+  /// Exchanges an IPC handle for `local_ptr`'s allocation and returns the peer
+  /// GPU's corresponding device pointer (HIP P2P IPC only). Returns false on
+  /// transports without direct peer memory access.
+  [[nodiscard]] virtual bool MapPeerPointer(const void* local_ptr,
+                                            void** peer_out, hipStream_t stream,
+                                            std::string* error) {
+    (void)local_ptr;
+    (void)peer_out;
+    (void)stream;
+    (void)error;
+    return false;
+  }
+  /// Non-blocking 1-thread release signal on the SP-HC direct-write flag.
+  [[nodiscard]] virtual bool QueueSpSignal(std::uint64_t seq,
+                                           hipStream_t stream,
+                                           std::string* error) {
+    (void)seq;
+    (void)stream;
+    (void)error;
+    return false;
+  }
+  /// 1-thread acquire spin-wait on the SP-HC direct-write flag reaching `seq`.
+  [[nodiscard]] virtual bool QueueSpWait(std::uint64_t seq, hipStream_t stream,
+                                         std::string* error) {
+    (void)seq;
+    (void)stream;
+    (void)error;
+    return false;
+  }
 
   /// Transfers unequal-size buffers between the ranks: this rank's
   /// `send_bytes` must equal the peer's `recv_bytes` and the other way
