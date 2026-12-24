@@ -2300,8 +2300,7 @@ void predict_decode(ds41_decoder* d, uint32_t il, uint32_t n) {
           DS41_EXPERT_WEIGHT_SCALE, n, d->router_stream, nullptr, 0) == 0 &&
       hipMemcpyAsync(ids, d->pred_ids, (size_t)n * used * sizeof(int32_t),
                      hipMemcpyDeviceToHost, d->router_stream) == hipSuccess &&
-      hipEventRecord(d->pred_events[target], d->router_stream) ==
-          hipSuccess) {
+      hipEventRecord(d->pred_events[target], d->router_stream) == hipSuccess) {
     d->state_read = d->pred_events[target];
     (void)ds41_expert_store_predict(d->engine->expert_store, target,
                                     d->pred_events[target], ids, n * used,

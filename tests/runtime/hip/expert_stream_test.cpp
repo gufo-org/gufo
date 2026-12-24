@@ -976,6 +976,22 @@ void DecodePrefetch(int32_t* routes) {
     read = run.Run(layer, {a, b});
   }
   Check(read, "decode-prefetch reads back under any timing");
+  // A prompt-scale prefetch that replaces a running decode job for the same
+  // layer writes the same half: it must not start before the dropped reads
+  // land.
+  for (int i = 0; i < 300 && read; ++i) {
+    const uint32_t layer = i % 3;
+    const int32_t a = (i * 5) % 16, b = (a + 3) % 16;
+    const int32_t wrong[] = {(a + 7) % 16, (b + 7) % 16};
+    const int32_t right[] = {a, b};
+    (void)store->Predict(layer, done, wrong, 2, false, true);
+    store->PredictFlush();
+    (void)store->Prefetch(layer, right, 2, false);
+    if (i % 2)
+      (void)WaitForPrefetch(*store);
+    read = run.Run(layer, {a, b});
+  }
+  Check(read, "decode-prefetch replaced within its window reads back");
   store->PredictFlush();
   Check(WaitForPrefetch(*store), "decode-prefetch settles");
   store.reset();

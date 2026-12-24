@@ -244,8 +244,6 @@ public:
       pending_.reset();
       parked_.reset();
       if (resume) {
-        if (pf_run_ && pf_->coordinated)
-          Settle(nullptr);
         pf_ = std::move(resume);
         pf_next_ = pf_->taken;  // a parked job resumes where it stopped
         pf_run_ = true;
@@ -281,11 +279,14 @@ public:
     if (stopping_ || resolving_ || !job || job->tasks.empty() ||
         job->window != expected.load(std::memory_order_acquire))
       return false;
-    // Dropped reads may still write rows of the job's half.
-    if (abandoned_[window_half(job->window)])
+    // Queued prompt-scale work for this window owns the half.
+    if (job->coordinated && (pending_ || parked_))
       return false;
     if (pf_run_ && pf_->coordinated)
       Settle(nullptr);
+    // Dropped reads, the settled job's too, may still write the half's rows.
+    if (abandoned_[window_half(job->window)])
+      return false;
     if (job->coordinated && !pf_run_) {
       const size_t wake = std::min<size_t>(job->limit, job->tasks.size());
       pf_ = std::move(job);

@@ -1437,12 +1437,6 @@ void append_projection(const Store::Impl* store, uint32_t layer, uint32_t p,
 
 }  // namespace
 
-/* Fills the room the grant leaves with Policy::ranking first, then every
- * expert it leaves out, interleaved across layers, as far as the cache's
- * limit and free memory reach. Allocates all target slots up front in ranking
- * order and reads every layer in one RunPhase, so the readers stay busy
- * across layers. Startup work: it does not count as inference in the
- * statistics. */
 /* Policy::decode_prefetch_tasks, or the 512 KiB reads the drives finish in
  * Policy::decode_prefetch_queue_us at the seed's rate: on UD-Q4_K_XL, 24
  * reads in flight left one drive's demand reads 20% slower per byte and
@@ -1467,6 +1461,12 @@ static void set_decode_tasks(Store::Impl* store) {
   store->decode_tasks.store(tasks, std::memory_order_relaxed);
 }
 
+/* Fills the room the grant leaves with Policy::ranking first, then every
+ * expert it leaves out, interleaved across layers, as far as the cache's
+ * limit and free memory reach. Allocates all target slots up front in ranking
+ * order and reads every layer in one RunPhase, so the readers stay busy
+ * across layers. Startup work: it does not count as inference in the
+ * statistics. */
 static bool seed_cache(Store::Impl* store) {
   const uint32_t n_layer = store->n_layer;
   const char* source = store->policy.ranking_source.empty()
