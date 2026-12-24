@@ -3034,12 +3034,19 @@ const ds41_layer_weights* next_layer(const ds41_decoder* d, uint32_t il,
   return &d->engine->weights->layer[nl];
 }
 
+uint64_t device_free_bytes() {
+  size_t free_bytes = 0, total_bytes = 0;
+  return hipMemGetInfo(&free_bytes, &total_bytes) == hipSuccess ? free_bytes
+                                                                : 0;
+}
+
 /* Allocates the batch scratch, sizing the batch from the memory left after
  * the decoder state. */
 std::shared_ptr<SharedActivations> make_activations(ds41_engine* engine,
                                                     uint32_t context,
                                                     uint64_t score_stride,
-                                                    uint64_t block_stride) {
+                                                    uint64_t block_stride,
+                                                    uint64_t state_bytes) {
   auto sh = std::make_shared<SharedActivations>();
   sh->engine = engine;
   sh->context = context;
@@ -3156,6 +3163,19 @@ std::shared_ptr<SharedActivations> make_activations(ds41_engine* engine,
                          rows * DS41_CANDIDATE_TOPK_BLOCKS * sizeof(uint32_t);
   size_t free_bytes = 0, total_bytes = 0;
   bool ok = hipMemGetInfo(&free_bytes, &total_bytes) == hipSuccess;
+  /* A GPU heap smaller than host memory holds this scratch but not the expert
+   * cache, which cannot make room for it later. It keeps the narrow batch
+   * unless the wider one fits beside the sessions and the store's prefetch
+   * stage, which are still to come. */
+  if (auto* store = ds41_engine_expert_store(engine);
+      ok && store && !engine->tp &&
+      engine->prefill_batch > DS41_FIRST_PREFILL_BATCH &&
+      gufo::expert_stream::SmallHeapFreeBytes() &&
+      free_bytes < fixed + engine->prefill_batch * per_token +
+                       (engine->sessions - 1) * state_bytes +
+                       store->PendingStageBytes() +
+                       DS41_SMALL_HEAP_RESERVE_BYTES)
+    engine->prefill_batch = DS41_FIRST_PREFILL_BATCH;
   const uint64_t budget = free_bytes > kDeviceReserve + fixed
                               ? free_bytes - kDeviceReserve - fixed
                               : 0;
@@ -3315,7 +3335,8 @@ std::shared_ptr<SharedActivations> make_activations(ds41_engine* engine,
 std::shared_ptr<SharedActivations> shared_activations(ds41_engine* engine,
                                                       uint32_t context,
                                                       uint64_t score_stride,
-                                                      uint64_t block_stride) {
+                                                      uint64_t block_stride,
+                                                      uint64_t state_bytes) {
   const std::lock_guard<std::mutex> lock(g_shared_mutex);
   std::erase_if(g_shared, [](const std::weak_ptr<SharedActivations>& w) {
     return w.expired();
@@ -3325,7 +3346,8 @@ std::shared_ptr<SharedActivations> shared_activations(ds41_engine* engine,
     if (sh && sh->engine == engine && sh->context == context)
       return sh;
   }
-  auto sh = make_activations(engine, context, score_stride, block_stride);
+  auto sh = make_activations(engine, context, score_stride, block_stride,
+                             state_bytes);
   if (sh)
     g_shared.push_back(sh);
   return sh;
@@ -3343,6 +3365,7 @@ ds41_decoder* ds41_decoder_create(ds41_engine* engine, uint32_t context) {
   d->block_stride = (uint64_t)context / DS41_CANDIDATE_BLOCK_SIZE + 2;
   d->mask_words = (d->block_stride + 31) / 32;
   bool ok = true;
+  const uint64_t before = device_free_bytes();
   uint64_t pool_backup_floats = 0;
   for (uint32_t il = 0; il < DS41_N_LAYER && ok; il++) {
     LayerState& s = d->layer[il];
@@ -3390,7 +3413,8 @@ ds41_decoder* ds41_decoder_create(ds41_engine* engine, uint32_t context) {
 
   if (ok) {
     d->shared =
-        shared_activations(engine, context, d->score_stride, d->block_stride);
+        shared_activations(engine, context, d->score_stride, d->block_stride,
+                           before - std::min(before, device_free_bytes()));
     ok = d->shared != nullptr;
   }
   if (!ok) {

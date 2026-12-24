@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -216,6 +217,9 @@ public:
    * dedicated memory when InDeviceMemory, else the host memory available
    * (gufo::ext::HostAvailableBytes). */
   uint64_t AvailableBytes() const;
+  /* Device memory Fit still allocates beside the cache: the prefetch stage,
+   * 0 once it exists. */
+  uint64_t PendingStageBytes() const;
 
   /* Routes are device [n_tokens][route_width] (0 means top_k): the first
    * top_k of each row are its experts, -1 marking a dropped slot; any more
@@ -289,5 +293,11 @@ private:
   explicit Store(std::unique_ptr<Impl> impl);
   std::unique_ptr<Impl> impl_;
 };
+
+/* Free bytes of a GPU heap smaller than host memory (mem::HeapCoversHost: on
+ * Linux a low GTT limit), less what sessions were promised. The cache is
+ * managed memory outside such a heap, which holds everything else. nullopt
+ * where the heap covers the host's memory or is not made of it. */
+std::optional<uint64_t> SmallHeapFreeBytes();
 
 }  // namespace gufo::expert_stream

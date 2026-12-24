@@ -170,6 +170,13 @@ public:
     const std::uint64_t bytes = session.WideScratchBytes(remaining);
     if (owner_ || refused_ == &session || !bytes)
       return false;
+    // The expert cache cannot make room in a GPU heap it does not live in.
+    if (const auto heap = expert_stream::SmallHeapFreeBytes();
+        heap && *heap < bytes + kWidePrefillMarginBytes +
+                            DS41_SMALL_HEAP_RESERVE_BYTES) {
+      refused_ = &session;
+      return false;
+    }
     const auto start = std::chrono::steady_clock::now();
     const std::uint64_t need =
         bytes + (store ? store->FloorBytes() : 0) + kWidePrefillMarginBytes;
@@ -1641,6 +1648,7 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
       .dspark_model_path =
           use_dspark ? options.speculative.draft_model_path : std::string{},
       .tp = tp,
+      .sessions = static_cast<std::uint32_t>(options.session_count),
   };
   try {
     ApplyProviderOptions(options.provider_options, model_options);

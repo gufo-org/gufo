@@ -132,7 +132,8 @@ launch gaps make up the difference, in that order.
 
 Prompts run the encoder layers (0-19) over every token in batches of up to
 4,096 tokens when the experts are streamed and 8,192 when they are resident
-(less where the wider batch's scratch would not fit beside the weights), and the
+(less where the wider batch's scratch would not fit beside the weights, or in a
+GPU heap smaller than host memory), and the
 decoder layers (20-39) only over the last 140 positions, as DeepInfer
 does with its V4.1 defaults (the 128-row window plus 12 rows of backtracking).
 Layer 20 still compresses every position, so the global KV and index keys are

@@ -66,8 +66,17 @@ struct ds41_engine_options {
    * with the peer, which must run the same evaluations in the same order.
    * Null runs the whole model on this GPU. */
   std::shared_ptr<gufo::distributed::TpCommunicator> tp;
+  /* Sessions the caller will create (0: one). Their state counts against the
+   * batch scratch on a GPU heap smaller than host memory. */
+  uint32_t sessions = 0;
 };
 
+/* What the batch scratch leaves of a GPU heap smaller than host memory: the
+ * kernels' temporaries (0.1-0.2 GiB) and the heap use HIP does not report (up
+ * to 0.8 GiB on a 20 GiB heap). UD-Q4_K_XL served there with 1.2 GiB reported
+ * free after loading, and aborted on its first prompt with 0.36 GiB
+ * (gufo-org/gufo#2162). */
+inline constexpr uint64_t DS41_SMALL_HEAP_RESERVE_BYTES = 960ull << 20;
 inline constexpr uint32_t DS41_MIN_PREFILL_BATCH = 16;
 /* Wider passes cut the routed experts' cost per row (pp8192 +7% at 4,096
  * rows), but a prompt's first pass waits for its Engram rows from the drive,

@@ -2006,6 +2006,7 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
     e->model = static_cast<ds41_model*>(ds41_xcalloc(1, sizeof(ds41_model)));
     e->prefill_batch = opt->prefill_batch ? opt->prefill_batch
                                           : DS41_DEFAULT_PREFILL_BATCH;
+    e->sessions = std::max(opt->sessions, 1u);
     e->exact_prefill = opt->exact_prefill;
     e->weights =
         static_cast<ds41_weights*>(ds41_xcalloc(1, sizeof(ds41_weights)));

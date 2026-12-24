@@ -38,6 +38,8 @@ struct ModelOptions {
   std::string dspark_model_path;
   /// Runs the model as one rank of a TP2 pair (ds41_engine_options::tp).
   std::shared_ptr<gufo::distributed::TpCommunicator> tp;
+  /// Sessions the caller will create (ds41_engine_options::sessions).
+  std::uint32_t sessions = 1;
 };
 
 class ContinuationAdapter;

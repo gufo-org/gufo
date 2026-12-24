@@ -1691,13 +1691,19 @@ std::vector<ReadTask> build_read_tasks(const Store::Impl* store, uint32_t layer,
   return tasks;
 }
 
-/* The compact prefetch stage is bought when prefetch first starts, or by
- * Fit. `stage_bytes`, when given, receives its size, bought now or before. */
-bool ensure_stage_pairs(Store::Impl* store, uint64_t* stage_bytes = nullptr) {
+/* Bytes of each piece in one row of the prefetch stage. */
+std::array<uint64_t, kMaxPieces> stage_piece_bytes(const Store::Impl* store) {
   std::array<uint64_t, kMaxPieces> bytes{};
   for (uint32_t p = 0; p < store->n_pieces; ++p)
     for (uint32_t layer = 0; layer < store->n_layer; ++layer)
       bytes[p] = std::max(bytes[p], store->source[layer][p].bytes);
+  return bytes;
+}
+
+/* The compact prefetch stage is bought when prefetch first starts, or by
+ * Fit. `stage_bytes`, when given, receives its size, bought now or before. */
+bool ensure_stage_pairs(Store::Impl* store, uint64_t* stage_bytes = nullptr) {
+  const std::array<uint64_t, kMaxPieces> bytes = stage_piece_bytes(store);
   if (stage_bytes) {
     *stage_bytes = 0;
     for (uint32_t p = 0; p < store->n_pieces; ++p)
@@ -2561,6 +2567,28 @@ uint64_t Store::FloorBytes() const {
 
 bool Store::InDeviceMemory() const {
   return impl_->dedicated_heap;
+}
+
+uint64_t Store::PendingStageBytes() const {
+  uint64_t total = 0;
+  if (!impl_->stage_pairs)
+    for (const uint64_t bytes : stage_piece_bytes(impl_.get()))
+      total += bytes * impl_->policy.prefetch_stage_rows;
+  return total;
+}
+
+std::optional<uint64_t> SmallHeapFreeBytes() {
+  size_t heap_free = 0, heap_total = 0;
+  if (!platform::DevicePagesUseHostMemory())
+    return std::nullopt;
+  if (mem::MemGetInfo(&heap_free, &heap_total) != hipSuccess) {
+    (void)hipGetLastError();
+    return std::nullopt;
+  }
+  const auto host = platform::QueryHostMemory();
+  if (!host || mem::HeapCoversHost(heap_total, host->total_bytes))
+    return std::nullopt;
+  return heap_free;
 }
 
 uint64_t Store::AvailableBytes() const {
