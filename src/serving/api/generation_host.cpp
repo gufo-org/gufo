@@ -183,6 +183,8 @@ private:
 struct GufoApiGeneration {
   std::string request_id;
   std::uint32_t api{GUFO_API_BODY_CHAT};
+  bool completion{false};
+  std::string usage;
   gufo::server::DecodedChatRequest decoded;
   std::string model;
   std::vector<GufoHttpSliceView> tools;
@@ -296,6 +298,40 @@ void StartChat(const TextHostContext& context, const GufoApiCaller& caller,
   (void)generation.release();
 }
 
+void StartCompletion(const TextHostContext& context,
+                     const GufoApiCaller& caller,
+                     const GufoApiCompletion& request, GufoApiCancel cancel,
+                     GufoApiStarted* started, const End& end) {
+  auto& backend = *context.backend;
+  auto generation = std::make_unique<GufoApiGeneration>();
+  generation->request_id = Text(caller.request_id);
+  generation->completion = true;
+  const Trace::RequestScope scope{std::string(generation->request_id)};
+  auto read = ReadCompletion(backend, request);
+  // The request alone decides, not the server's sampling defaults.
+  read.sampling.logprobs = request.has_logprobs
+                               ? std::optional(request.top_logprobs)
+                               : std::nullopt;
+  generation->model = backend.model_id();
+  generation->request = backend.start_complete(
+      Text(request.prompt), read.max_tokens, read.sampling,
+      Cancellation(cancel), request.stream, request.ignore_eos,
+      Text(caller.client), read.stops, request.return_progress,
+      request.cache_prompt, request.cache_persist, request.cache_capture,
+      read.lora);
+  *started = {};
+  started->generation = generation.get();
+  started->model = Slice(generation->model);
+  started->stream = request.stream;
+  started->return_progress = request.return_progress;
+  started->cache_persist = request.cache_persist;
+  started->has_logprobs = request.has_logprobs;
+  started->top_logprobs = request.top_logprobs;
+  end(GUFO_API_END_OK);
+  // `started` has it now.
+  (void)generation.release();
+}
+
 void Run(GufoApiGeneration& generation, const GufoApiGenerationEvents* events,
          GufoApiGenerated* generated, const End& end) {
   const Trace::RequestScope scope{std::string(generation.request_id)};
@@ -371,6 +407,8 @@ void Run(GufoApiGeneration& generation, const GufoApiGenerationEvents* events,
       .component_cache_json = Bytes(generation.component_cache),
       .timings_json = Bytes(generation.timings),
   };
+  if (generation.completion)
+    generation.usage = UsageJson(result).dump();
   *generated = {
       .text = Slice(result.text),
       .stop_sequence = Slice(result.stop_sequence),
@@ -380,6 +418,7 @@ void Run(GufoApiGeneration& generation, const GufoApiGenerationEvents* events,
       .logprobs_len = generation.logprobs.tokens().size(),
       .metrics = &generation.metrics,
       .log_details = Slice(generation.log_details),
+      .usage = Slice(generation.usage),
   };
   end(GUFO_API_END_OK);
 }
@@ -395,6 +434,16 @@ void AddGenerationCalls(GufoApiTextRunner& runner) {
     Guard(end, [&] {
       StartChat(*static_cast<const TextHostContext*>(context), *caller, api,
                 Text(body), cancel, started, end);
+    });
+  };
+  runner.start_completion = [](void* context, const GufoApiCaller* caller,
+                               const GufoApiCompletion* request,
+                               GufoApiCancel cancel, GufoApiStarted* started,
+                               GufoApiTextEndedFn ended, void* out) noexcept {
+    const End end{ended, out};
+    Guard(end, [&] {
+      StartCompletion(*static_cast<const TextHostContext*>(context), *caller,
+                      *request, cancel, started, end);
     });
   };
   runner.run = [](GufoApiGeneration* generation,

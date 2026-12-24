@@ -12,7 +12,7 @@ use crate::json;
 use crate::memory::{copy, no_memory};
 use crate::reply::Answer;
 use crate::text_model::{Caller, Refusal, Stop, TextModel};
-use gufo_chat_request::completion::{self, Completion, Server};
+use gufo_chat_request::completion::{self, Api, Completion, Server};
 use gufo_chat_request::{Failure, GufoChatSampling, Outcome, Rejection, lora};
 
 const CLIENT: &str = "invalid_request_error";
@@ -194,21 +194,28 @@ fn completed(request: &Completion, result: &GufoApiCompleted) -> Result<Answer, 
     Ok(answer)
 }
 
+/// A completion's body, or the answer that refuses it.
+pub fn read_completion(
+    model: TextModel<'_>,
+    api: Api,
+    body: &[u8],
+) -> Result<Completion, Result<Answer, Raised>> {
+    let mut checks = Checks { model, stop: None };
+    Completion::decode(body, api, &mut checks).map_err(|failure| match checks.stop {
+        Some(Stop::Rejected { status, code, text }) => {
+            Answer::error_from(status, &text, CLIENT, code)
+        }
+        Some(stop) => stopped(stop),
+        None => rejected(failure),
+    })
+}
+
 /// llama-server's `/completion`: a raw prompt, continued.
 pub fn completion(host: &Host, call: &Call<'_>) -> Result<Answer, Raised> {
     posted(host, |model| {
-        let mut checks = Checks { model, stop: None };
-        let request = match Completion::decode(call.body, &mut checks) {
+        let request = match read_completion(model, Api::LlamaServer, call.body) {
             Ok(request) => request,
-            Err(failure) => {
-                return match checks.stop {
-                    Some(Stop::Rejected { status, code, text }) => {
-                        Answer::error_from(status, &text, CLIENT, code)
-                    }
-                    Some(stop) => stopped(stop),
-                    None => rejected(failure),
-                };
-            }
+            Err(refusal) => return refusal,
         };
         model
             .complete(caller(call), &request, call.cancel, |result| completed(&request, result))

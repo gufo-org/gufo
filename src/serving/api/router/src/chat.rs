@@ -23,24 +23,29 @@ use gufo_generation_parse::{Event, Sink, Span};
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-fn now() -> i64 {
+pub fn now() -> i64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     i64::try_from(now.as_secs()).unwrap_or(0)
 }
 
 /// `prefix` and 20 random letters and digits.
-fn random_id(prefix: &str) -> String {
+pub fn random_id(prefix: &str) -> String {
+    let mut id = short_id(prefix);
+    id.push_str(&short_id("")[..8]);
+    id
+}
+
+/// `prefix` and 12 random letters and digits.
+pub fn short_id(prefix: &str) -> String {
     const CHARACTERS: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
     let mut id = String::with_capacity(prefix.len() + 20);
     id.push_str(prefix);
-    for _ in 0..2 {
-        // Every `RandomState` has keys of its own.
-        let mut left = RandomState::new().build_hasher().finish();
-        for _ in 0..10 {
-            let index = usize::try_from(left % 36).unwrap_or(0);
-            id.push(char::from(CHARACTERS[index]));
-            left /= 36;
-        }
+    // Every `RandomState` has keys of its own.
+    let mut left = RandomState::new().build_hasher().finish();
+    for _ in 0..12 {
+        let index = usize::try_from(left % 36).unwrap_or(0);
+        id.push(char::from(CHARACTERS[index]));
+        left /= 36;
     }
     id
 }
@@ -237,12 +242,7 @@ impl Reply<'_, '_> {
     }
 
     fn progress(&mut self, progress: Progress) -> Result<bool, Raised> {
-        let json = crate::json::object(|json| {
-            json.key("total").count(progress.total);
-            json.key("cache").count(progress.cached);
-            json.key("processed").count(progress.processed);
-            json.key("time_ms").number(progress.time_ms as f64);
-        })?;
+        let json = crate::json::object(|json| progress.write(json))?;
         let json = lossy(&json)?;
         let write = sender!(self);
         Ok(match &mut self.form {
@@ -369,12 +369,22 @@ impl Listener for Follow<'_, '_, '_> {
 
 /// What a finished generation leaves for the log and the headers.
 #[derive(Default)]
-struct Facts {
-    details: Vec<u8>,
-    timing: Vec<u8>,
+pub struct Facts {
+    pub details: Vec<u8>,
+    pub timing: Vec<u8>,
 }
 
-fn timing(metrics: &Metrics) -> Vec<u8> {
+impl Facts {
+    pub fn answer(self, body: Vec<u8>) -> Answer {
+        Answer {
+            headers: vec![("Server-Timing", self.timing)],
+            details: self.details,
+            ..Answer::ok(body)
+        }
+    }
+}
+
+pub fn timing(metrics: &Metrics) -> Vec<u8> {
     format!(
         "ttft;dur={:.3}, inter_token;dur={:.3}, max_inter_token;dur={:.3}",
         metrics.ttft_ms, metrics.mean_inter_token_ms, metrics.max_inter_token_ms
@@ -433,11 +443,26 @@ fn words(stop: &Stop) -> Option<&[u8]> {
 }
 
 /// An error that nothing of the reply precedes.
-fn unsent(stop: Stop) -> Broken {
+pub fn unsent(stop: Stop) -> Broken {
     match stop {
         Stop::TooLong(message) | Stop::Invalid(message) => Broken::Raised(Raised(message)),
         stop => stopped(stop).map_or_else(Broken::Raised, Broken::Instead),
     }
+}
+
+/// The message and code of an error within a stream, whose cause the log
+/// keeps beside the client's stable code.
+pub fn broken_off(host: &Host, stop: Stop) -> Result<(Vec<u8>, String), Broken> {
+    let Some(message) = words(&stop) else { return Err(unsent(stop)) };
+    let code = match &stop {
+        Stop::Generation(refusal) => refusal.code.clone(),
+        _ => {
+            host.log(GUFO_API_LOG_ERROR, "chat", message);
+            "generation_failed".to_owned()
+        }
+    };
+    let message = copy(if message.is_empty() { b"generation failed" } else { message })?;
+    Ok((message, code))
 }
 
 fn streamed(
@@ -466,16 +491,8 @@ fn streamed(
         Err(stop) if !reply.started => return Err(unsent(stop)),
         Err(stop) => stop,
     };
-    let Some(message) = words(&stop) else { return Err(unsent(stop)) };
-    let code = match &stop {
-        Stop::Generation(refusal) => refusal.code.clone(),
-        _ => {
-            // Keeps the cause in the log, beside the client's stable code.
-            host.log(GUFO_API_LOG_ERROR, "chat", message);
-            "generation_failed".to_owned()
-        }
-    };
-    let message = lossy(if message.is_empty() { b"generation failed" } else { message })?;
+    let (message, code) = broken_off(host, stop)?;
+    let message = lossy(&message)?;
     let error_sent = reply.fail(&message, &code);
     generation.cancel();
     Ok(Ended { details, error_code: Some(code.into()), error_sent })
@@ -588,15 +605,7 @@ fn answer<'a>(host: &'a Host, call: &'a Call<'a>, api: u32) -> Result<Answered<'
     if generation.started.stream {
         let defer = !generation.started.return_progress;
         let run = move |write: &mut Write<'_>| streamed(host, &generation, api, write);
-        return Ok(Answered {
-            headers: vec![
-                ("Content-Type", b"text/event-stream".to_vec()),
-                ("Cache-Control", b"no-cache".to_vec()),
-                ("X-Accel-Buffering", b"no".to_vec()),
-            ],
-            stream: Some(Stream { events: true, defer, run: Box::new(run) }),
-            ..Answer::ok(Vec::new())
-        });
+        return Ok(Stream { events: true, defer, run: Box::new(run) }.answer());
     }
     let whole = if api == GUFO_API_BODY_CHAT {
         whole_chat(&generation)
@@ -604,11 +613,7 @@ fn answer<'a>(host: &'a Host, call: &'a Call<'a>, api: u32) -> Result<Answered<'
         whole_reply(&generation, api)
     };
     match whole {
-        Ok((body, Facts { details, timing })) => Ok(Answer {
-            headers: vec![("Server-Timing", timing)],
-            details,
-            ..Answer::ok(body.into_bytes())
-        }),
+        Ok((body, facts)) => Ok(facts.answer(body.into_bytes())),
         Err(stop) => unanswered(api, stop),
     }
 }

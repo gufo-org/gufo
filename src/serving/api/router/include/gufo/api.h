@@ -575,6 +575,12 @@ typedef struct GufoApiCompletion {
   bool cache_prompt;
   bool cache_persist;
   bool cache_capture;
+  /* Only `start_completion` reads the rest. */
+  bool stream;
+  bool return_progress;
+  bool ignore_eos;
+  bool has_logprobs;
+  uint32_t top_logprobs;
 } GufoApiCompletion;
 
 typedef struct GufoApiCompleted {
@@ -645,7 +651,7 @@ typedef struct GufoApiStarted {
   size_t tools_len;
   const GufoApiToolNamespace* namespaces;
   size_t namespaces_len;
-  /* How the model writes reasoning and tool calls. */
+  /* How the model writes reasoning and tool calls. NULL for a completion. */
   const GufoGenerationConfig* parse;
 } GufoApiStarted;
 
@@ -683,6 +689,8 @@ typedef struct GufoApiGenerated {
   size_t logprobs_len;
   const GufoChatMetrics* metrics;
   GufoHttpSliceView log_details;
+  /* A completion's token counts as JSON. */
+  GufoHttpSliceView usage;
 } GufoApiGenerated;
 
 /* The text model. Each call with an `ended` calls it once, except `complete`,
@@ -713,6 +721,12 @@ typedef struct GufoApiTextRunner {
                      GufoHttpSliceView body, GufoApiCancel cancel,
                      GufoApiStarted* started, GufoApiTextEndedFn ended,
                      void* out);
+  /* Admits a completion. `started` as for `start_chat`; `model` is the
+   * server's own. */
+  void (*start_completion)(void* context, const GufoApiCaller* caller,
+                           const GufoApiCompletion* request,
+                           GufoApiCancel cancel, GufoApiStarted* started,
+                           GufoApiTextEndedFn ended, void* out);
   /* Runs the request to its end, on one thread at a time. Without `events`
    * only the result counts. Fills `generated` when it ends OK. */
   void (*run)(GufoApiGeneration* generation,

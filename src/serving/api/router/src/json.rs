@@ -61,6 +61,13 @@ impl Json {
         self
     }
 
+    /// `key` for a name that needs escapes.
+    pub fn text_key(&mut self, key: &[u8]) -> &mut Self {
+        self.string(key);
+        self.put(b":");
+        self
+    }
+
     pub fn string(&mut self, text: &[u8]) -> &mut Self {
         self.strings(std::iter::once(text))
     }

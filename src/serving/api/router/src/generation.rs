@@ -1,11 +1,13 @@
 //! One started request of the text model as safe calls.
 
 use crate::ffi::{
-    GufoApiGenerated, GufoApiGeneration, GufoApiGenerationEvents, GufoApiLogprob, GufoApiStarted,
-    GufoApiTextRunner, GufoApiTokenLogprobs, GufoApiToolNamespace,
+    GufoApiCancel, GufoApiGenerated, GufoApiGeneration, GufoApiGenerationEvents, GufoApiLogprob,
+    GufoApiStarted, GufoApiTextRunner, GufoApiTokenLogprobs, GufoApiToolNamespace,
 };
 use crate::host::{Raised, bytes, view};
+use crate::json::Json;
 use crate::text_model::{Caller, Refusal, Stop, TextModel, silent};
+use gufo_chat_request::completion::Completion;
 use gufo_chat_response::{Metrics, read_metrics};
 use gufo_ffi::guard;
 use gufo_generation_parse::config::Unsatisfied;
@@ -20,6 +22,15 @@ pub struct Progress {
     pub cached: usize,
     pub processed: usize,
     pub time_ms: i64,
+}
+
+impl Progress {
+    pub fn write(&self, json: &mut Json) {
+        json.key("total").count(self.total);
+        json.key("cache").count(self.cached);
+        json.key("processed").count(self.processed);
+        json.key("time_ms").number(self.time_ms as f64);
+    }
 }
 
 /// Hears the model write. Each answers whether to go on.
@@ -99,6 +110,11 @@ impl<'g> Generated<'g> {
         unsafe { gufo_ffi::input(self.0.logprobs, self.0.logprobs_len) }.unwrap_or_default()
     }
 
+    /// A completion's token counts as JSON.
+    pub fn usage(&self) -> &'g [u8] {
+        bytes(&self.0.usage)
+    }
+
     pub fn metrics(&self) -> Option<Metrics> {
         // SAFETY: the interface's contract.
         unsafe { read_metrics(self.0.metrics) }
@@ -138,7 +154,7 @@ impl<'a> Generation<'a> {
         caller: Caller<'_>,
         api: u32,
         body: &[u8],
-        cancel: crate::ffi::GufoApiCancel,
+        cancel: GufoApiCancel,
     ) -> Result<Self, Stop> {
         let runner = model.runner();
         let start = runner.start_chat.ok_or_else(silent)?;
@@ -160,7 +176,40 @@ impl<'a> Generation<'a> {
                 );
             }
         })?;
-        if started.generation.is_null() || started.parse.is_null() {
+        Self::of(runner, started)
+    }
+
+    pub fn start_completion(
+        model: TextModel<'a>,
+        caller: Caller<'_>,
+        request: &Completion,
+        cancel: GufoApiCancel,
+    ) -> Result<Self, Stop> {
+        let runner = model.runner();
+        let start = runner.start_completion.ok_or_else(silent)?;
+        let mut started = GufoApiStarted::NONE;
+        TextModel::lend(request, |request| {
+            TextModel::ended(|ended, out| {
+                let caller = caller.views();
+                // SAFETY: as in `start_chat`.
+                unsafe {
+                    start(
+                        runner.context,
+                        &raw const caller,
+                        std::ptr::from_ref(request),
+                        cancel,
+                        &raw mut started,
+                        ended,
+                        out,
+                    );
+                }
+            })
+        })?;
+        Self::of(runner, started)
+    }
+
+    fn of(runner: &'a GufoApiTextRunner, started: GufoApiStarted) -> Result<Self, Stop> {
+        if started.generation.is_null() {
             return Err(silent());
         }
         Ok(Self { runner, started, generated: std::cell::OnceCell::new() })

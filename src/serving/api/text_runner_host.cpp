@@ -48,17 +48,8 @@ void Complete(TextGenerationBackend& backend, const GufoApiCaller& caller,
               const GufoApiCompletion& request, GufoApiCancel cancel,
               GufoApiCompletedFn completed, const End& end, void* out) {
   const Trace::RequestScope scope{std::string(Text(caller.request_id))};
-  sampling::SamplingConfig sampling;
-  if (const auto error = ReadSampling(backend, *request.sampling, &sampling))
-    return end(GUFO_API_END_THREW, error->message);
-  std::vector<std::string> stops;
-  stops.reserve(request.stops_len);
-  for (const auto stop : std::span(request.stops, request.stops_len))
-    stops.emplace_back(Text(stop));
-  const std::size_t max_tokens = request.max_tokens != 0
-                                     ? request.max_tokens
-                                     : backend.sampling_defaults().max_tokens;
-  const auto lora = Adapters(request.lora, request.lora_len);
+  const auto [max_tokens, sampling, stops, lora] =
+      ReadCompletion(backend, request);
   const auto client = Text(caller.client);
   const auto cancelled = Cancellation(cancel);
   const auto result =
@@ -132,6 +123,22 @@ std::string_view Steering(ext::TextAdapterKind kind) {
 }
 
 }  // namespace
+
+CompletionOptions ReadCompletion(TextGenerationBackend& backend,
+                                 const GufoApiCompletion& request) {
+  CompletionOptions options;
+  if (const auto error =
+          ReadSampling(backend, *request.sampling, &options.sampling))
+    throw std::runtime_error(error->message);
+  options.max_tokens = request.max_tokens != 0
+                           ? request.max_tokens
+                           : backend.sampling_defaults().max_tokens;
+  options.stops.reserve(request.stops_len);
+  for (const auto stop : std::span(request.stops, request.stops_len))
+    options.stops.emplace_back(Text(stop));
+  options.lora = Adapters(request.lora, request.lora_len);
+  return options;
+}
 
 GufoApiTextRunner TextHost(const TextHostContext& context) {
   GufoApiTextRunner runner{};

@@ -7,6 +7,7 @@
 
 mod app;
 mod chat;
+mod completions;
 mod decision;
 mod embeddings;
 mod ffi;
@@ -34,6 +35,7 @@ mod stod;
 mod text;
 mod text_model;
 mod transcription;
+mod utf8;
 mod wire;
 
 pub use ffi::*;

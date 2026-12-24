@@ -688,6 +688,11 @@ pub struct GufoApiCompletion {
     pub cache_prompt: bool,
     pub cache_persist: bool,
     pub cache_capture: bool,
+    pub stream: bool,
+    pub return_progress: bool,
+    pub ignore_eos: bool,
+    pub has_logprobs: bool,
+    pub top_logprobs: u32,
 }
 
 #[repr(C)]
@@ -787,6 +792,17 @@ pub struct GufoApiTextRunner {
             caller: *const GufoApiCaller,
             api: u32,
             body: GufoHttpSliceView,
+            cancel: GufoApiCancel,
+            started: *mut GufoApiStarted,
+            ended: GufoApiTextEndedFn,
+            out: *mut c_void,
+        ),
+    >,
+    pub start_completion: Option<
+        unsafe extern "C" fn(
+            context: *mut c_void,
+            caller: *const GufoApiCaller,
+            request: *const GufoApiCompletion,
             cancel: GufoApiCancel,
             started: *mut GufoApiStarted,
             ended: GufoApiTextEndedFn,
@@ -922,6 +938,7 @@ pub struct GufoApiGenerated {
     pub logprobs_len: usize,
     pub metrics: *const GufoChatMetrics,
     pub log_details: GufoHttpSliceView,
+    pub usage: GufoHttpSliceView,
 }
 
 impl GufoApiGenerated {
@@ -934,6 +951,7 @@ impl GufoApiGenerated {
         logprobs_len: 0,
         metrics: std::ptr::null(),
         log_details: EMPTY,
+        usage: EMPTY,
     };
 }
 
@@ -949,6 +967,7 @@ impl GufoApiTextRunner {
         list_lora: None,
         replace_lora: None,
         start_chat: None,
+        start_completion: None,
         run: None,
         record: None,
         parse_failure: None,

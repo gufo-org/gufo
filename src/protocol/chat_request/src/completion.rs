@@ -1,8 +1,8 @@
-//! llama-server's `/completion` and `/tokenize` bodies, and the options that
-//! the text endpoints beside Chat Completions refuse.
+//! The bodies of `/v1/completions` and of llama-server's `/completion` and
+//! `/tokenize`, and the options that these endpoints refuse.
 
 use crate::chat::parse_body;
-use crate::error::{Outcome, bad_request, compatibility, until_nul};
+use crate::error::{Failure, Outcome, bad_request, compatibility, until_nul};
 use crate::fields::{copy, take_text};
 use crate::sampling::{GufoChatSampling, Members};
 use crate::{lora, stops};
@@ -19,6 +19,8 @@ pub trait Server {
 /// A checked `/completion` body.
 #[derive(Debug, Clone)]
 pub struct Completion {
+    /// The name the client asked for, unless empty.
+    pub model: Option<String>,
     pub prompt: String,
     /// `None`: the server's default.
     pub max_tokens: Option<u32>,
@@ -28,6 +30,40 @@ pub struct Completion {
     pub cache_persist: bool,
     pub cache_capture: bool,
     pub lora: Vec<(u32, f32)>,
+    pub streaming: Streaming,
+}
+
+/// The members that only `/v1/completions` has.
+#[derive(Debug, Clone, Default)]
+pub struct Streaming {
+    pub stream: bool,
+    pub include_usage: bool,
+    pub return_progress: bool,
+    pub ignore_eos: bool,
+    pub logprobs: Option<u32>,
+}
+
+/// Whose completion a body asks for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Api {
+    /// llama-server's `/completion`.
+    LlamaServer,
+    /// `/v1/completions`.
+    OpenAi,
+}
+
+impl Api {
+    /// The members only `/v1/completions` reads.
+    fn reads(self, field: &str) -> bool {
+        self == Self::OpenAi && matches!(field, "stream_options" | "ignore_eos" | "logprobs")
+    }
+
+    fn token_field(self) -> &'static str {
+        match self {
+            Self::LlamaServer => "n_predict",
+            Self::OpenAi => "max_tokens",
+        }
+    }
 }
 
 /// Members whose effect `/completion` does not have.
@@ -58,7 +94,11 @@ const UNSUPPORTED: [&str; 22] = [
 
 /// Refuses a client's request rather than answer another one. Returns the
 /// token limit and the sampling options.
-fn check(body: &Value, server: &mut impl Server) -> Outcome<(Option<u32>, GufoChatSampling)> {
+fn check(
+    body: &Value,
+    api: Api,
+    server: &mut impl Server,
+) -> Outcome<(Option<u32>, GufoChatSampling)> {
     if body.as_object().is_none() {
         return Err(compatibility("request body must be an object"));
     }
@@ -73,6 +113,12 @@ fn check(body: &Value, server: &mut impl Server) -> Outcome<(Option<u32>, GufoCh
         }
     }
     for field in ["stream", "echo", "store", "background"] {
+        if field == "stream" && api == Api::OpenAi {
+            if !matches!(body.get(field), None | Some(Value::Null | Value::Bool(_))) {
+                return Err(compatibility("'stream' must be a boolean"));
+            }
+            continue;
+        }
         // An explicit null leaves the flag unset, as on Chat Completions.
         if !matches!(body.get(field), None | Some(Value::Null | Value::Bool(false))) {
             return Err(compatibility(format!("'{field}' must be false")));
@@ -83,16 +129,19 @@ fn check(body: &Value, server: &mut impl Server) -> Outcome<(Option<u32>, GufoCh
             return Err(compatibility(format!("only '{field}=1' is supported")));
         }
     }
-    if let Some(field) = UNSUPPORTED.iter().find(|field| body.get(field).is_some()) {
+    if let Some(field) =
+        UNSUPPORTED.iter().find(|field| !api.reads(field) && body.get(field).is_some())
+    {
         let message = format!("request field '{field}' is not supported on this endpoint");
         return Err(compatibility(message));
     }
-    for field in ["max_tokens", "max_completion_tokens", "max_output_tokens"] {
-        if body.get(field).is_some() {
-            return Err(compatibility("use 'n_predict' on this endpoint"));
+    let token_field = api.token_field();
+    for field in ["max_tokens", "max_completion_tokens", "max_output_tokens", "n_predict"] {
+        if field != token_field && body.get(field).is_some() {
+            return Err(compatibility(format!("use '{token_field}' on this endpoint")));
         }
     }
-    let max_tokens = match body.get("n_predict") {
+    let max_tokens = match body.get(token_field) {
         None => None,
         Some(value) => match gufo_json::access::number(value) {
             Some(number)
@@ -102,7 +151,7 @@ fn check(body: &Value, server: &mut impl Server) -> Outcome<(Option<u32>, GufoCh
             }
             _ => {
                 let maximum = u32::MAX;
-                let message = format!("'n_predict' must be an integer between 1 and {maximum}");
+                let message = format!("'{token_field}' must be an integer between 1 and {maximum}");
                 return Err(compatibility(message));
             }
         },
@@ -112,37 +161,107 @@ fn check(body: &Value, server: &mut impl Server) -> Outcome<(Option<u32>, GufoCh
     Ok((max_tokens, sampling))
 }
 
-/// A flag that is on unless the request turns it off.
-fn flag(body: &Value, field: &str) -> Outcome<bool> {
+fn flag(body: &Value, field: &str, default: bool) -> Outcome<bool> {
     match body.get(field) {
-        None | Some(Value::Null) => Ok(true),
+        None | Some(Value::Null) => Ok(default),
         Some(Value::Bool(value)) => Ok(*value),
         Some(_) => Err(compatibility(format!("'{field}' must be a boolean"))),
     }
 }
 
-impl Completion {
-    pub fn decode(body: &[u8], server: &mut impl Server) -> Outcome<Self> {
-        let mut body = parse_body(body)?;
-        let (max_tokens, sampling) = check(&body, server)?;
-        let prompt = match body.get_mut("prompt").map(take_text) {
-            Some(prompt) if !prompt.is_empty() => prompt,
-            _ => return Err(compatibility("'prompt' must be a nonempty string")),
+impl Streaming {
+    fn read(body: &Value) -> Outcome<Self> {
+        let logprobs = Members::of(body)
+            .completion_logprobs()
+            // This endpoint has one code for all of its own members.
+            .map_err(|failure| match failure {
+                Failure::Rejected(rejection) => compatibility(rejection.message),
+                other => other,
+            })?;
+        let stream = body.get("stream") == Some(&Value::Bool(true));
+        let mut include_usage = false;
+        if let Some(options) = body.get("stream_options") {
+            let Some(options) = options.as_object().filter(|_| stream) else {
+                let message = "'stream_options' requires streaming and must be an object";
+                return Err(compatibility(message));
+            };
+            for (key, value) in options {
+                match value {
+                    Value::Bool(value) if key == "include_usage" => include_usage = *value,
+                    _ => {
+                        let message = "only boolean 'stream_options.include_usage' is supported";
+                        return Err(compatibility(message));
+                    }
+                }
+            }
+        }
+        let ignore_eos = match body.get("ignore_eos") {
+            None => false,
+            Some(Value::Bool(value)) => *value,
+            Some(_) => return Err(compatibility("'ignore_eos' must be a boolean")),
         };
-        let stops = stops::take(stops::Format::OpenAi, body.get_mut("stop"))
-            .map_err(|failure| failure.with(400, "invalid_request"))?;
+        let return_progress = flag(body, "return_progress", false)?;
+        Ok(Self { stream, include_usage, return_progress, ignore_eos, logprobs })
+    }
+}
+
+fn take_stops(body: &mut Value) -> Outcome<Vec<String>> {
+    stops::take(stops::Format::OpenAi, body.get_mut("stop"))
+        .map_err(|failure| failure.with(400, "invalid_request"))
+}
+
+impl Completion {
+    /// The two APIs look at the members in an order of their own, which
+    /// decides the error of a body with several.
+    pub fn decode(body: &[u8], api: Api, server: &mut impl Server) -> Outcome<Self> {
+        let mut body = parse_body(body)?;
+        let (max_tokens, sampling) = check(&body, api, server)?;
+        let model = match body.get("model").and_then(Value::as_str) {
+            Some(name) if !name.is_empty() => Some(copy(name)?),
+            _ => None,
+        };
+        let streaming = match api {
+            Api::LlamaServer => Streaming::default(),
+            Api::OpenAi => {
+                let streaming = Streaming::read(&body)?;
+                for field in ["cache_prompt", "cache_persist", "cache_capture"] {
+                    flag(&body, field, true)?;
+                }
+                streaming
+            }
+        };
+        let mut stops = None;
+        if api == Api::OpenAi {
+            stops = Some(take_stops(&mut body)?);
+        }
+        let prompt = match (body.get_mut("prompt"), api) {
+            (Some(prompt @ Value::String(_)), Api::OpenAi) => match take_text(prompt) {
+                prompt if prompt.is_empty() => {
+                    return Err(bad_request("missing_prompt", "'prompt' is required"));
+                }
+                prompt => prompt,
+            },
+            (_, Api::OpenAi) => return Err(compatibility("'prompt' must be a single string")),
+            (prompt, Api::LlamaServer) => match prompt.map(take_text) {
+                Some(prompt) if !prompt.is_empty() => prompt,
+                _ => return Err(compatibility("'prompt' must be a nonempty string")),
+            },
+        };
+        let stops = stops.map_or_else(|| take_stops(&mut body), Ok)?;
         Ok(Self {
+            model,
             prompt,
             max_tokens,
             sampling,
             stops,
-            cache_prompt: flag(&body, "cache_prompt")?,
-            cache_persist: flag(&body, "cache_persist")?,
-            cache_capture: flag(&body, "cache_capture")?,
+            cache_prompt: flag(&body, "cache_prompt", true)?,
+            cache_persist: flag(&body, "cache_persist", true)?,
+            cache_capture: flag(&body, "cache_capture", true)?,
             lora: match body.get("lora") {
                 None | Some(Value::Null) => Vec::new(),
                 Some(entries) => lora::read(entries, server.lora_count())?,
             },
+            streaming,
         })
     }
 }
@@ -193,7 +312,8 @@ mod tests {
     fn n_predict_is_a_positive_integer() {
         let limit = |count: &str| {
             let body = format!(r#"{{"prompt":"hi","n_predict":{count}}}"#);
-            Completion::decode(body.as_bytes(), &mut Plain).map(|request| request.max_tokens)
+            Completion::decode(body.as_bytes(), Api::LlamaServer, &mut Plain)
+                .map(|request| request.max_tokens)
         };
         for (count, tokens) in [("1", 1), ("2.0", 2), ("4294967295", u32::MAX)] {
             assert_eq!(limit(count).ok(), Some(Some(tokens)), "{count}");

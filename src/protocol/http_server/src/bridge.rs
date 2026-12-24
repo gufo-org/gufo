@@ -64,7 +64,8 @@ impl GufoHttpCancel {
 }
 
 /// Called when a stream sends a ping (used by `--trace` to record its bytes).
-pub struct HeartbeatCallback(Box<dyn Fn(&[u8]) + Send>);
+pub struct HeartbeatCallback(Box<OnPing>);
+type OnPing = dyn Fn(&[u8]) + Send;
 
 impl HeartbeatCallback {
     pub fn from_fn(call: impl Fn(&[u8]) + Send + 'static) -> Self {

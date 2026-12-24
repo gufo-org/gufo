@@ -192,19 +192,16 @@ impl<'a> TextModel<'a> {
         })
     }
 
-    /// `read` makes the answer while the result's views are valid.
-    pub fn complete<T>(
-        self,
-        caller: Caller<'_>,
+    /// Lends `request` to `call` as the C interface names it.
+    pub fn lend<T>(
         request: &Completion,
-        cancel: GufoApiCancel,
-        read: impl FnOnce(&GufoApiCompleted) -> Result<T, Raised>,
+        call: impl FnOnce(&GufoApiCompletion) -> Result<T, Stop>,
     ) -> Result<T, Stop> {
-        let call = self.runner.complete.ok_or_else(silent)?;
         // At most four, so not sized by the request.
         let stops: Vec<_> = request.stops.iter().map(|stop| view(stop.as_bytes())).collect();
         let lora = adapters(&request.lora)?;
-        let completion = GufoApiCompletion {
+        let streaming = &request.streaming;
+        call(&GufoApiCompletion {
             prompt: view(request.prompt.as_bytes()),
             max_tokens: request.max_tokens.unwrap_or(0),
             sampling: &raw const request.sampling,
@@ -215,36 +212,54 @@ impl<'a> TextModel<'a> {
             cache_prompt: request.cache_prompt,
             cache_persist: request.cache_persist,
             cache_capture: request.cache_capture,
-        };
-        let caller = caller.views();
-        let (mut read, mut answer) = (Some(read), None);
-        let stopped = Self::run(
-            &mut |completed: &GufoApiCompleted| {
-                answer = read.take().map(|read| read(completed));
-            },
-            &mut |_| Ok(()),
-            |ended, out| {
-                let completed = on_value::<(), GufoApiCompleted>;
-                // SAFETY: as for `serves`; the request and what it names
-                // outlive the call.
-                unsafe {
-                    call(
-                        self.runner.context,
-                        &raw const caller,
-                        &raw const completion,
-                        cancel,
-                        completed,
-                        ended,
-                        out,
-                    );
-                }
-            },
-        );
-        match (answer, stopped) {
-            (Some(answer), _) => answer.map_err(Stop::Threw),
-            (None, Err(stop)) => Err(stop),
-            (None, Ok(())) => Err(silent()),
-        }
+            stream: streaming.stream,
+            return_progress: streaming.return_progress,
+            ignore_eos: streaming.ignore_eos,
+            has_logprobs: streaming.logprobs.is_some(),
+            top_logprobs: streaming.logprobs.unwrap_or(0),
+        })
+    }
+
+    /// `read` makes the answer while the result's views are valid.
+    pub fn complete<T>(
+        self,
+        caller: Caller<'_>,
+        request: &Completion,
+        cancel: GufoApiCancel,
+        read: impl FnOnce(&GufoApiCompleted) -> Result<T, Raised>,
+    ) -> Result<T, Stop> {
+        let call = self.runner.complete.ok_or_else(silent)?;
+        Self::lend(request, |completion| {
+            let caller = caller.views();
+            let (mut read, mut answer) = (Some(read), None);
+            let stopped = Self::run(
+                &mut |completed: &GufoApiCompleted| {
+                    answer = read.take().map(|read| read(completed));
+                },
+                &mut |_| Ok(()),
+                |ended, out| {
+                    let completed = on_value::<(), GufoApiCompleted>;
+                    // SAFETY: as for `serves`; the request and what it names
+                    // outlive the call.
+                    unsafe {
+                        call(
+                            self.runner.context,
+                            &raw const caller,
+                            std::ptr::from_ref(completion),
+                            cancel,
+                            completed,
+                            ended,
+                            out,
+                        );
+                    }
+                },
+            );
+            match (answer, stopped) {
+                (Some(answer), _) => answer.map_err(Stop::Threw),
+                (None, Err(stop)) => Err(stop),
+                (None, Ok(())) => Err(silent()),
+            }
+        })
     }
 
     /// `read` gets the text's tokens.

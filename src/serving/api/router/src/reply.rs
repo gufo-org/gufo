@@ -35,6 +35,21 @@ pub struct Stream<'a> {
     pub run: Box<Run<'a>>,
 }
 
+impl<'a> Stream<'a> {
+    /// Its answer as server-sent events.
+    pub fn answer(self) -> Answered<'a> {
+        Answered {
+            headers: vec![
+                ("Content-Type", b"text/event-stream".to_vec()),
+                ("Cache-Control", b"no-cache".to_vec()),
+                ("X-Accel-Buffering", b"no".to_vec()),
+            ],
+            stream: Some(self),
+            ..Answer::ok(Vec::new())
+        }
+    }
+}
+
 impl Debug for Stream<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Stream").field("events", &self.events).finish_non_exhaustive()

@@ -5,6 +5,7 @@ use crate::generation::entries;
 use crate::host::{Raised, bytes};
 use crate::json::Json;
 use crate::memory::{copy, no_memory};
+use crate::utf8::Decoder;
 use gufo_generation_parse::Span;
 
 /// The least that is written, for a token that cannot come.
@@ -58,6 +59,55 @@ pub fn chat_whole(tokens: &[GufoApiTokenLogprobs], count: u32) -> Result<Vec<u8>
     })
 }
 
+/// Completions' `logprobs` of `tokens`, whose text starts at character
+/// `offset`.
+pub fn completion<'t>(
+    tokens: impl Iterator<Item = &'t [GufoApiLogprob]> + Clone,
+    offset: usize,
+) -> Result<Vec<u8>, Raised> {
+    let chosen = tokens.clone().filter_map(|values| views(values).next());
+    crate::json::object(|json| {
+        json.key("tokens").array(|json| {
+            for (text, _) in chosen.clone() {
+                json.string(text);
+            }
+        });
+        json.key("token_logprobs").array(|json| {
+            for (_, logprob) in chosen.clone() {
+                json.number(written(logprob));
+            }
+        });
+        json.key("top_logprobs").array(|json| {
+            for values in tokens {
+                json.object(|json| {
+                    // The last of equal texts counts, in the first one's place.
+                    for (at, value) in values.iter().enumerate() {
+                        let same =
+                            |other: &&GufoApiLogprob| bytes(&other.token) == bytes(&value.token);
+                        if values[..at].iter().any(|other| same(&other)) {
+                            continue;
+                        }
+                        let last = values.iter().rfind(same).unwrap_or(value);
+                        json.text_key(bytes(&value.token)).number(written(last.logprob));
+                    }
+                });
+            }
+        });
+        json.key("text_offset").array(|json| {
+            let mut offset = offset;
+            for (text, _) in chosen {
+                json.count(offset);
+                offset += characters(text);
+            }
+        });
+    })
+}
+
+/// How many characters start in `text`.
+pub fn characters(text: &[u8]) -> usize {
+    text.iter().filter(|&byte| byte & 0xc0 != 0x80).count()
+}
+
 struct Token {
     /// Where its bytes are in the model's output.
     input: std::ops::Range<usize>,
@@ -77,24 +127,7 @@ pub struct Places {
     received: usize,
     consumed: usize,
     decoded: usize,
-    pending: Vec<u8>,
-}
-
-/// A character's bytes in the input and in the decoded text, `None` when the
-/// rest of the character may still come. Malformed bytes become U+FFFD.
-fn character(input: &[u8], last: bool) -> Option<(usize, usize)> {
-    let (head, _) = input.split_at(input.len().min(4));
-    match std::str::from_utf8(head) {
-        Ok(text) => text.chars().next().map(|c| (c.len_utf8(), c.len_utf8())),
-        Err(error) if error.valid_up_to() > 0 => {
-            let text = std::str::from_utf8(&head[..error.valid_up_to()]).unwrap_or_default();
-            text.chars().next().map(|c| (c.len_utf8(), c.len_utf8()))
-        }
-        Err(error) => match error.error_len() {
-            Some(bytes) => Some((bytes, 3)),
-            None => last.then_some((input.len(), 3)),
-        },
-    }
+    decoder: Decoder,
 }
 
 impl Places {
@@ -106,7 +139,7 @@ impl Places {
             received: 0,
             consumed: 0,
             decoded: 0,
-            pending: Vec::new(),
+            decoder: Decoder::default(),
         }
     }
 
@@ -134,15 +167,13 @@ impl Places {
             });
         }
         self.received += piece.len();
-        self.pending.try_reserve(piece.len()).map_err(|_| no_memory())?;
-        self.pending.extend_from_slice(piece);
-        let mut at = 0;
-        while at < self.pending.len() {
-            let Some((input, output)) = character(&self.pending[at..], last) else { break };
-            at += input;
+        let mut decoder = std::mem::take(&mut self.decoder);
+        let placed = decoder.push(piece, last, |_, input, output| {
             self.place(input, output);
-        }
-        self.pending.drain(..at);
+            Ok(())
+        });
+        self.decoder = decoder;
+        placed?;
         Ok(())
     }
 

@@ -7,8 +7,8 @@ use crate::ffi::{
 use crate::host::{Host, Raised, view};
 use crate::reply::{Answer, Answered, Broken, Ended, Stream};
 use crate::{
-    chat, decision, embeddings, health, images, llama, media, models, rerank, sdapi, speech, text,
-    transcription, wire,
+    chat, completions, decision, embeddings, health, images, llama, media, models, rerank, sdapi,
+    speech, text, transcription, wire,
 };
 use axum::Router;
 use axum::body::Body;
@@ -134,6 +134,7 @@ fn routes(host: &Host) -> Vec<Entry> {
         };
         post(&["/completion"], text::completion);
         post(&["/v1/chat/completions"], chat::completions);
+        post(&["/v1/completions"], completions::completions);
         post(&["/v1/responses"], chat::responses);
         post(&["/v1/messages"], chat::messages);
         post(&["/tokenize"], text::tokenize);
