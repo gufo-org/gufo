@@ -731,13 +731,23 @@ void CheckNativeQkv(std::size_t rows) {
   }
 }
 
-void CheckNativeHiddenProjection(bool attention, std::size_t rows) {
+enum class Branch { kFeedForward, kAttention, kAttentionAlone };
+
+void CheckNativeHiddenProjection(Branch branch, std::size_t rows) {
   // Two nonzero coefficients per output give an independent exact result
   // across every output tile and K group, including the partial row tile.
   constexpr std::size_t guard = 16;
   constexpr auto m = h3::kDitHiddenSize;
-  const auto k = attention ? h3::kDitAttentionWidth : h3::kDitFeedForwardSize;
+  const auto k = branch == Branch::kFeedForward ? h3::kDitFeedForwardSize
+                                                : h3::kDitAttentionWidth;
   std::vector<std::uint16_t> weights(std::size_t(m) * k, 0), input(rows * k);
+  // The residual sits in the output buffer: the projection updates it in place.
+  std::vector<std::uint16_t> modulation(3 * h3::kDitModulationSlots * m);
+  std::vector<std::uint32_t> row_map(rows);
+  for (std::size_t i = 0; i < modulation.size(); ++i)
+    modulation[i] = ToBf16(float(int(i % 23) - 11) / 32);
+  for (std::size_t i = 0; i < rows; ++i)
+    row_map[i] = (i * 13) % 3;
   for (std::size_t i = 0; i < input.size(); ++i)
     input[i] = ToBf16(float(int((i * 17) % 193) - 96) / 64);
   for (std::size_t r = 0; r < m; ++r) {
@@ -746,19 +756,28 @@ void CheckNativeHiddenProjection(bool attention, std::size_t rows) {
   }
   DeviceArray<std::uint16_t> dw(weights.size()), packed_weight(weights.size()),
       dx(input.size()), packed_input(ops::PaddedRows(rows) * std::size_t(k)),
-      dy(rows * m + guard);
+      dy(rows * m + guard), dm(modulation.size());
+  DeviceArray<std::uint32_t> dr(row_map.size());
   CHECK(dw.CopyFrom(weights));
   CHECK(dx.CopyFrom(input));
-  std::vector<std::uint16_t> result(rows * m + guard, 0x7fc1U);
-  CHECK(dy.CopyFrom(result));
+  CHECK(dm.CopyFrom(modulation));
+  CHECK(dr.CopyFrom(row_map));
+  std::vector<std::uint16_t> residual(rows * m + guard, 0x7fc1U);
+  if (branch != Branch::kAttentionAlone)
+    for (std::size_t i = 0; i < rows * m; ++i)
+      residual[i] = ToBf16(float(int((i * 7) % 211) - 105) / 128);
+  std::vector<std::uint16_t> result(residual.size());
+  CHECK(dy.CopyFrom(residual));
   ops::LaunchPackDense(dw.get(), packed_weight.get(), m, k, nullptr);
   ops::LaunchPackDense(dx.get(), packed_input.get(), rows, k, nullptr);
-  if (attention)
-    ops::LaunchAttentionOutput(packed_weight.get(), packed_input.get(),
+  if (branch == Branch::kAttentionAlone)
+    ops::LaunchAttentionBranch(packed_weight.get(), packed_input.get(),
                                dy.get(), rows, nullptr);
   else
-    ops::LaunchFfnDown(packed_weight.get(), packed_input.get(), dy.get(), rows,
-                       nullptr);
+    (branch == Branch::kAttention ? ops::LaunchAttentionOutput
+                                  : ops::LaunchFfnDown)(
+        packed_weight.get(), packed_input.get(), dy.get(), dm.get(), dr.get(),
+        dy.get(), rows, nullptr);
   CHECK(hipDeviceSynchronize() == hipSuccess);
   CHECK(dy.CopyTo(result));
   bool exact = true;
@@ -767,7 +786,16 @@ void CheckNativeHiddenProjection(bool attention, std::size_t rows) {
       const auto first = (r * 37) % k, second = (first + k / 2) % k;
       const float expected = ToFloat(input[t * k + first]) * 0.5F -
                              ToFloat(input[t * k + second]) * 0.25F;
-      exact &= result[t * m + r] == ToBf16(expected);
+      if (branch == Branch::kAttentionAlone) {
+        exact &= result[t * m + r] == ToBf16(expected);
+        continue;
+      }
+      const std::size_t slot = branch == Branch::kAttention ? 2 : 5;
+      const auto gate =
+          modulation[(row_map[t] * h3::kDitModulationSlots + slot) * m + r];
+      exact &= result[t * m + r] ==
+               ToBf16(std::fma(ToFloat(ToBf16(expected)), ToFloat(gate),
+                               ToFloat(residual[t * m + r])));
     }
   }
   CHECK(exact);
@@ -775,56 +803,66 @@ void CheckNativeHiddenProjection(bool attention, std::size_t rows) {
     CHECK(result[i] == 0x7fc1U);
 }
 
-void CheckPackedAdaLn(bool attention) {
-  constexpr std::size_t rows = 129, width = h3::kDitHiddenSize, guard = 16;
+void CheckPackedAdaLn(bool attention, std::size_t rows) {
+  constexpr std::size_t width = h3::kDitHiddenSize, guard = 16;
+  constexpr auto slots = h3::kDitModulationSlots;
   std::vector<std::uint16_t> input(rows * width), weight(width),
-      modulation(3 * h3::kDitModulationSlots * width);
+      modulation(3 * slots * width);
   std::vector<std::uint32_t> row_map(rows);
-  std::vector<float> inverse(rows);
+  // Rows of different sizes, whose squares round in every sum of the norm.
   for (std::size_t i = 0; i < input.size(); ++i)
-    input[i] = ToBf16(float(int(i % 193) - 96) / 32);
+    input[i] = ToBf16((float(int((i * 31) % 193) - 96) + 0.37F) *
+                      std::exp2(float(int(i / width % 9) - 4)) / 32);
   for (std::size_t i = 0; i < width; ++i)
     weight[i] = ToBf16(float(3 + i % 7) / 8);
   for (std::size_t i = 0; i < modulation.size(); ++i)
     modulation[i] = ToBf16(float(int(i % 23) - 11) / 32);
-  for (std::size_t i = 0; i < rows; ++i) {
+  for (std::size_t i = 0; i < rows; ++i)
     row_map[i] = (i * 13) % 3;
-    inverse[i] = float(1 + i % 3) / 4;
-  }
   const std::size_t packed_elements = ops::PaddedRows(rows) * width;
   DeviceArray<std::uint16_t> dx(input.size()), dw(weight.size()),
-      dm(modulation.size()), dy(packed_elements + guard);
+      dm(modulation.size()), dy(packed_elements + guard),
+      reference(input.size());
   DeviceArray<std::uint32_t> dr(row_map.size());
-  DeviceArray<float> di(inverse.size());
+  DeviceArray<float> di(rows);
   std::vector<std::uint16_t> result(packed_elements + guard, 0x7fc1U);
   CHECK(dx.CopyFrom(input));
   CHECK(dw.CopyFrom(weight));
   CHECK(dm.CopyFrom(modulation));
   CHECK(dr.CopyFrom(row_map));
-  CHECK(di.CopyFrom(inverse));
   CHECK(dy.CopyFrom(result));
-  if (attention)
-    ops::LaunchPackedAttentionAdaLn(dx.get(), dw.get(), dm.get(), dr.get(),
-                                    di.get(), dy.get(), rows, nullptr);
-  else
-    ops::LaunchPackedMlpAdaLn(dx.get(), dw.get(), dm.get(), dr.get(), di.get(),
-                              dy.get(), rows, nullptr);
+  (attention ? ops::LaunchPackedAttentionAdaLn : ops::LaunchPackedMlpAdaLn)(
+      dx.get(), dw.get(), dm.get(), dr.get(), dy.get(), rows, nullptr);
+  const std::uint32_t shift_slot = attention ? 0 : 3;
+  ops::LaunchAdaLnSplit(dx.get(), dw.get(), dm.get(), dr.get(), di.get(),
+                        reference.get(), rows, width, slots, shift_slot,
+                        shift_slot + 1, h3::kDitNormEpsilon, nullptr);
   CHECK(hipDeviceSynchronize() == hipSuccess);
   CHECK(dy.CopyTo(result));
-  bool exact = true;
-  for (std::size_t t = 0; t < rows; ++t)
+  std::vector<std::uint16_t> expected(input.size());
+  CHECK(reference.CopyTo(expected));
+  bool exact = true, accurate = true;
+  for (std::size_t t = 0; t < rows; ++t) {
+    double square = 0;
+    for (std::size_t c = 0; c < width; ++c)
+      square += std::pow(double(ToFloat(input[t * width + c])), 2);
+    const double inverse = 1 / std::sqrt(square / width + h3::kDitNormEpsilon);
+    const auto* factors = &modulation[row_map[t] * slots * width];
     for (std::size_t c = 0; c < width; ++c) {
-      const auto base = row_map[t] * h3::kDitModulationSlots * width;
-      const double norm = double(ToFloat(input[t * width + c])) * inverse[t] *
-                          ToFloat(weight[c]);
-      const double expected =
-          norm * (1.0 +
-                  ToFloat(modulation[base + (attention ? 1 : 4) * width + c])) +
-          ToFloat(modulation[base + (attention ? 0 : 3) * width + c]);
-      exact &= result[PackedIndex(rows, t, c)] ==
-               ToBf16(static_cast<float>(expected));
+      const auto got = result[PackedIndex(rows, t, c)];
+      exact &= got == expected[t * width + c];
+      const double shift = ToFloat(factors[shift_slot * width + c]);
+      const double scaled =
+          ToFloat(input[t * width + c]) * inverse * ToFloat(weight[c]) *
+          (1.0 + ToFloat(factors[(shift_slot + 1) * width + c]));
+      // Half a BF16 step, and the FP32 rounding of the two terms.
+      accurate &= std::abs(ToFloat(got) - (scaled + shift)) <=
+                  std::abs(scaled + shift) * 0x1p-8 +
+                      (std::abs(scaled) + std::abs(shift)) * 0x1p-20;
     }
+  }
   CHECK(exact);
+  CHECK(accurate);
   for (std::size_t i = packed_elements; i < result.size(); ++i)
     CHECK(result[i] == 0x7fc1U);
   // Diagnostic readback must restore the public row-major tensor layout.
@@ -1025,18 +1063,22 @@ int CheckAnalytic() {
   // One row tile and its tail, and several passes.
   for (std::size_t rows : {129U, 4097U}) {
     CheckNativeQkv(rows);
-    CheckNativeHiddenProjection(false, rows);
-    CheckNativeHiddenProjection(true, rows);
+    CheckNativeHiddenProjection(Branch::kFeedForward, rows);
+    CheckNativeHiddenProjection(Branch::kAttention, rows);
+    CheckNativeHiddenProjection(Branch::kAttentionAlone, rows);
     CheckNativeFfnUp(rows);
   }
-  CheckPackedAdaLn(false);
-  CheckPackedAdaLn(true);
+  for (const std::size_t rows : {1, 129, 1872}) {
+    CheckPackedAdaLn(false, rows);
+    CheckPackedAdaLn(true, rows);
+  }
   for (std::uint32_t rows : {1U, 8U, 9U, 31U, 32U, 33U, 63U, 64U, 65U, 127U,
                              128U, 129U, 528U, 4097U})
     CheckNativeAttention(rows);
   CheckNativeAttention(33, 0.0F);
   CheckNativeAttention(65, 6.0F);
   // Scores spread over thousands of bits, whose maximum keeps moving.
+  CheckNativeAttention(4097, 6.0F);
   CheckNativeAttention(4097, 60.0F);
   if (failures != 0) {
     std::cerr << failures << " MiniMax H3 DiT analytic checks failed\n";

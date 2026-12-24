@@ -169,7 +169,8 @@ public:
 
   // Device-resident production path. Pointers and stream must belong to the
   // current HIP device; execution is enqueued without synchronizing or
-  // copying activations through host memory.
+  // copying activations through host memory. The RMS flags chain the scalar
+  // reference blocks; native blocks normalize their own input.
   [[nodiscard]] bool RunPreparedDevice(
       const std::uint16_t* hidden_device, const std::uint32_t* row_map_device,
       std::uint16_t* output_device, void* stream, bool input_rms_prepared,

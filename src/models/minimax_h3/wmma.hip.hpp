@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 namespace gufo::minimax_h3::dit_ops {
 
@@ -33,6 +34,103 @@ __device__ __forceinline__ Accumulator Product(Fragment a, Fragment b,
                                                Accumulator c) {
   using Matrix = __attribute__((ext_vector_type(16))) short;
   return __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32((Matrix)a, (Matrix)b, c);
+}
+
+// Text for the register constraints of inline assembly.
+struct RegisterText {
+  char text[16]{};
+  unsigned length = 0;
+  constexpr const char* data() const { return text; }
+  constexpr unsigned size() const { return length; }
+};
+constexpr RegisterText FragmentRegisters(int first, const char* prefix) {
+  RegisterText r;
+  const auto put = [&](char c) { r.text[r.length++] = c; };
+  const auto number = [&](int n) {
+    if (n >= 100)
+      put(static_cast<char>('0' + n / 100));
+    if (n >= 10)
+      put(static_cast<char>('0' + n / 10 % 10));
+    put(static_cast<char>('0' + n % 10));
+  };
+  while (*prefix != 0)
+    put(*prefix++);
+  put('{');
+  put('v');
+  put('[');
+  number(first);
+  put(':');
+  number(first + 7);
+  put(']');
+  put('}');
+  return r;
+}
+
+// Product with its operands in the registers from A, B and C on. A matrix
+// instruction whose three operands start in different register banks (the
+// number modulo four) issues up to 19% faster than one whose operands share
+// a bank, which is what the register allocator tends to produce.
+//
+// The compiler cannot see this instruction, so it adds no wait state for one
+// that multiplies the sums of the product right before it: do not write that.
+template<int A, int B, int C>
+__device__ __forceinline__ void PinnedProduct([[maybe_unused]] Fragment a,
+                                              [[maybe_unused]] Fragment b,
+                                              [[maybe_unused]] Accumulator& c) {
+  static_assert(A % 4 != B % 4 && B % 4 != C % 4 && A % 4 != C % 4);
+#if defined(__HIP_DEVICE_COMPILE__)
+  asm("v_wmma_f32_16x16x16_bf16 %0, %1, %2, %0"
+      : (FragmentRegisters(C, "+"))(c)
+      : (FragmentRegisters(A, ""))(a), (FragmentRegisters(B, ""))(b));
+#endif
+}
+
+// The same on top of sums that stay in the registers from Start on.
+template<int A, int B, int Start, int C>
+__device__ __forceinline__ void PinnedProduct(
+    [[maybe_unused]] Fragment a, [[maybe_unused]] Fragment b,
+    [[maybe_unused]] Accumulator start, [[maybe_unused]] Accumulator& c) {
+  static_assert(A % 4 != B % 4 && B % 4 != Start % 4 && A % 4 != Start % 4);
+#if defined(__HIP_DEVICE_COMPILE__)
+  asm("v_wmma_f32_16x16x16_bf16 %0, %1, %2, %3"
+      : (FragmentRegisters(C, "=&"))(c)
+      : (FragmentRegisters(A, ""))(a), (FragmentRegisters(B, ""))(b),
+        (FragmentRegisters(Start, ""))(start));
+#endif
+}
+
+// Calls f with the constants 0 to N - 1.
+template<int N, class F>
+__device__ __forceinline__ void Repeat(const F& f) {
+  [&]<int... I>(std::integer_sequence<int, I...>) {
+    (f(std::integral_constant<int, I>{}), ...);
+  }(std::make_integer_sequence<int, N>{});
+}
+
+// A wave with a higher priority (0 to 3) issues first. Waves about to meet at a
+// barrier raise theirs, so that their group does not wait for one that queues
+// behind the long matrix instructions of other groups.
+template<int Level>
+__device__ __forceinline__ void SetPriority() {
+#if defined(__HIP_DEVICE_COMPILE__)
+  asm volatile("s_setprio %0" : : "n"(Level));
+#endif
+}
+
+// A barrier that orders only LDS: __syncthreads would also invalidate the
+// first-level cache that the waves of a group share.
+__device__ __forceinline__ void LocalBarrier() {
+  __builtin_amdgcn_fence(__ATOMIC_RELEASE, "workgroup", "local");
+  __builtin_amdgcn_s_barrier();
+  __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "workgroup", "local");
+}
+
+// Orders what the lanes of one wave exchange through LDS. The compiler sees one
+// lane, which never reads its own slot, and would move the load up.
+__device__ __forceinline__ void LaneBarrier() {
+#if defined(__HIP_DEVICE_COMPILE__)
+  asm volatile("" : : : "memory");
+#endif
 }
 
 // Hides a value from the optimizer, which would otherwise fold 64-bit

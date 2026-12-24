@@ -30,20 +30,20 @@ void LaunchPackQkvWeights(const std::uint16_t* input, std::uint16_t* output,
 // Pack the gate and up halves separately, without changing BF16 weights.
 void LaunchPackFfnUpWeights(const std::uint16_t* input, std::uint16_t* output,
                             hipStream_t stream);
-// H3 MLP AdaLN (modulation slots 3/4) directly in the packed layout.
+// RMSNorm and MLP AdaLN (modulation slots 3/4) of row-major activations, in the
+// packed layout.
 void LaunchPackedMlpAdaLn(const std::uint16_t* input,
                           const std::uint16_t* weight,
                           const std::uint16_t* modulation,
-                          const std::uint32_t* row_map, const float* inverse,
-                          std::uint16_t* output, std::uint32_t rows,
-                          hipStream_t stream);
-// Attention AdaLN (slots 0/1), using the same packed layout.
+                          const std::uint32_t* row_map, std::uint16_t* output,
+                          std::uint32_t rows, hipStream_t stream);
+// The same before attention (slots 0/1).
 void LaunchPackedAttentionAdaLn(const std::uint16_t* input,
                                 const std::uint16_t* weight,
                                 const std::uint16_t* modulation,
                                 const std::uint32_t* row_map,
-                                const float* inverse, std::uint16_t* output,
-                                std::uint32_t rows, hipStream_t stream);
+                                std::uint16_t* output, std::uint32_t rows,
+                                hipStream_t stream);
 // Weights and input are packed. Queries and keys follow RMSNorm and RoPE, and
 // keys include kKeyScale. They are [head][row/16][d/16] fragments of
 // [row%16][d%16] over PaddedRows(rows). Values are the same fragments
@@ -63,13 +63,24 @@ void LaunchFfnUp(const std::uint16_t* packed_weight,
                  const std::uint16_t* packed_input, std::uint16_t* output,
                  const float* silu_lookup, std::uint32_t rows,
                  hipStream_t stream);
-// H3's 14336 -> 5376 feed-forward projection. Both inputs are already packed;
-// SwiGLU writes packed_input directly into the existing activation buffer.
+// H3's 14336 -> 5376 feed-forward projection of packed operands, rounded to
+// BF16, times the gate in modulation slot 5, plus the residual. The residual
+// and the output are row-major and may be the same tensor.
 void LaunchFfnDown(const std::uint16_t* packed_weight,
-                   const std::uint16_t* packed_input, std::uint16_t* output,
+                   const std::uint16_t* packed_input,
+                   const std::uint16_t* residual,
+                   const std::uint16_t* modulation,
+                   const std::uint32_t* row_map, std::uint16_t* output,
                    std::uint32_t rows, hipStream_t stream);
-// H3's 7168 -> 5376 attention output projection, with packed operands.
+// The same for the 7168 -> 5376 attention output, with the gate in slot 2.
 void LaunchAttentionOutput(const std::uint16_t* packed_weight,
+                           const std::uint16_t* packed_input,
+                           const std::uint16_t* residual,
+                           const std::uint16_t* modulation,
+                           const std::uint32_t* row_map, std::uint16_t* output,
+                           std::uint32_t rows, hipStream_t stream);
+// The attention output alone, for diagnostics.
+void LaunchAttentionBranch(const std::uint16_t* packed_weight,
                            const std::uint16_t* packed_input,
                            std::uint16_t* output, std::uint32_t rows,
                            hipStream_t stream);
