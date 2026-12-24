@@ -286,6 +286,8 @@ public:
       (void)token(gufo::server::TokenPiece(
           result.text,
           result.logprobs.empty() ? nullptr : &result.logprobs.front()));
+      if (hold_stream)
+        held_stream.acquire();
     }
     if (failure == 6)
       throw std::runtime_error("context exceeded");
@@ -323,6 +325,9 @@ public:
   std::string forced_stop_sequence;
   gufo::ReasoningOptions reasoning;
   std::optional<InitialOutputState> initial_output_state_override;
+  // Holds a generation after its first token until `held_stream` is released.
+  std::atomic<bool> hold_stream{false};
+  std::binary_semaphore held_stream{0};
   bool wait_for_disconnect{false};
   std::atomic<bool> disconnected{false};
   std::binary_semaphore entered{0};
@@ -395,19 +400,6 @@ public:
           .stream_log = log,
       };
     });
-    // Streams one event, then holds the response open until the test
-    // releases `held_stream`.
-    server.add("POST", "/sse-held", [this](const auto&, auto&) {
-      return gufo::server::HttpResponse{
-          .headers = {{"Content-Type", "text/event-stream"}},
-          .streaming_body =
-              [this](const auto& write) {
-                (void)write("data: first\n\n");
-                held_stream.acquire();
-                (void)write("data: [DONE]\n\n");
-              },
-      };
-    });
     server.add("POST", "/sse-finish", [](const auto& request, auto&) {
       return gufo::server::HttpResponse{
           .headers = {{"Content-Type", "text/event-stream"}},
@@ -467,11 +459,18 @@ public:
   }
 
   std::shared_ptr<FakeBackend> backend;
-  std::binary_semaphore held_stream{0};
   HttpServer server;
   std::binary_semaphore run_finished{0};
   std::jthread worker;
 };
+
+/// A completion stream; `kFirstPiece` is in its first event.
+inline std::string StreamRequest() {
+  const std::string body = R"({"prompt":"hi","stream":true})";
+  return "POST /v1/completions HTTP/1.1\r\nHost: test\r\nContent-Length: " +
+         std::to_string(body.size()) + "\r\n\r\n" + body;
+}
+inline constexpr std::string_view kFirstPiece = R"("text":"ok")";
 
 /// A chat request with the header lines `headers`. The backend then names the
 /// client it was served for: `LastCall().client_id`.

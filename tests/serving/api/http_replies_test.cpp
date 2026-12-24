@@ -2285,11 +2285,12 @@ void Connections() {
     server::HttpServerOptions options;
     options.max_connections = 1;
     RunningServer running(options);
+    running.backend->hold_stream = true;
     const net::Socket held = running.Connect();
-    SendAll(held, "POST /sse-held HTTP/1.1\r\nContent-Length: 0\r\n\r\n");
+    SendAll(held, StreamRequest());
     std::string head;
     std::array<char, 4096> buffer{};
-    while (head.find("data: first") == std::string::npos) {
+    while (head.find(kFirstPiece) == std::string::npos) {
       const auto count = net::Receive(held, buffer.data(), buffer.size());
       if (count <= 0)
         throw std::runtime_error("the held stream did not start");
@@ -2300,7 +2301,7 @@ void Connections() {
                  << Visible(
                         Stable(Exchange(running.server.port(),
                                         "GET " + path + " HTTP/1.1\r\n\r\n")));
-    running.held_stream.release();
+    running.backend->held_stream.release();
     while (net::Receive(held, buffer.data(), buffer.size()) > 0) {
     }
     net::CloseSocket(held);

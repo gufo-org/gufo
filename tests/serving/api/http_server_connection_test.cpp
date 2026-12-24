@@ -652,10 +652,9 @@ TEST_CASE("TestKeepAliveStreamingConnectionCounts") {
   RunningServer server({.max_connections = 1,
                         .keep_alive = true,
                         .keep_alive_idle_timeout = std::chrono::seconds(30)});
+  server.backend->hold_stream = true;
   const net::Socket fd = server.Connect();
-  const std::string request =
-      "POST /sse-held HTTP/1.1\r\nContent-Length: 0\r\n\r\n";
-  SendAll(fd, request);
+  SendAll(fd, StreamRequest());
   std::string streamed;
   const auto read_until = [&](std::string_view marker) {
     while (streamed.find(marker) == std::string::npos) {
@@ -665,7 +664,7 @@ TEST_CASE("TestKeepAliveStreamingConnectionCounts") {
       streamed.append(buffer, static_cast<std::size_t>(count));
     }
   };
-  read_until("data: first\n\n");
+  read_until(kFirstPiece);
   ExpectStatus(streamed, 200);
 
   const net::Socket next = server.Connect();
@@ -675,7 +674,7 @@ TEST_CASE("TestKeepAliveStreamingConnectionCounts") {
   ExpectStatus(ReadFramedResponse(next), 503);
   net::CloseSocket(next);
 
-  server.held_stream.release();
+  server.backend->held_stream.release();
   read_until("0\r\n\r\n");
   assert(streamed.find("data: [DONE]\n\n") != std::string::npos);
   net::CloseSocket(fd);

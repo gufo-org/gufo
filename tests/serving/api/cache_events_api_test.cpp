@@ -204,10 +204,9 @@ void StalledSubscriberIsReleased() {
   cache::CheckpointEventLog::SetActive(log);
   RunningServer server({.write_stall_timeout = std::chrono::milliseconds(200)});
   cache::CheckpointEventLog::SetActive(nullptr);
-  Stream quiet(server,
-               "POST /sse-held HTTP/1.1\r\nHost: test\r\n"
-               "Content-Length: 0\r\n\r\n");
-  quiet.Expect("data: first");
+  server.backend->hold_stream = true;
+  Stream quiet(server, StreamRequest());
+  quiet.Expect(std::string(kFirstPiece));
   Stream stalled(server, Get("/cache/events?after=0"));
   stalled.Expect("event: hello");
   const auto limit =
@@ -218,7 +217,7 @@ void StalledSubscriberIsReleased() {
   }
   // The connection is gone too: what was buffered, then no more.
   stalled.ExpectClosed();
-  server.held_stream.release();
+  server.backend->held_stream.release();
   quiet.Expect("data: [DONE]");
 }
 
