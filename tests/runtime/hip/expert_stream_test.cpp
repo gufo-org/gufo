@@ -215,8 +215,11 @@ constexpr uint64_t kAmpleGrant = uint64_t{1} << 40;
 // Fit fills the cache; the checks of cold misses, admission and eviction
 // start from an empty one that misses refill.
 bool FitEmpty(Store& store) {
+  const uint64_t stage = store.PendingStageBytes();
   if (!store.Fit(kAmpleGrant))
     return false;
+  Check(stage > 0 && store.PendingStageBytes() == 0,
+        "Fit buys the prefetch stage it reported");
   (void)store.Release(UINT64_MAX);
   return store.Restore() > 0 && store.GetStats().cache_bytes == 0;
 }
@@ -1134,6 +1137,8 @@ int main() {
   int32_t* routes = nullptr;
   if (hipMalloc(&routes, 64 * 8 * sizeof(int32_t)) != hipSuccess)
     return 1;
+  Check(!DevicePages() || !gufo::expert_stream::SmallHeapFreeBytes(),
+        "a heap that holds the cache is not a small one");
   FusedLayout(routes);
   OnePieceLayout(routes);
   ReleaseKeepsHottest(routes);

@@ -24,6 +24,7 @@
 #include <cstdio>
 
 #include "ds41_gemv_tasks.hpp"
+#include "ds41_launch.hpp"
 #include "ds41_v41.h"
 #include "mmq/ggml-common.h"
 
@@ -1186,7 +1187,8 @@ __global__ void __launch_bounds__(kWave* kWaves)
                        const float* __restrict__ x, float* __restrict__ y,
                        uint32_t m, uint32_t k, const int32_t* __restrict__ ids,
                        uint64_t expert_bytes, uint32_t x_slot,
-                       uint32_t slots_per_x, int zero_dropped) {
+                       uint32_t slots_per_x, int zero_dropped,
+                       const uint32_t* done, uint32_t count) {
   using F = Format<kType>;
   /* kPair: a lane group takes rows r and r + 4 of one matrix through the
    * fused pass's second stream, so x loads once for both. */
@@ -1195,7 +1197,14 @@ __global__ void __launch_bounds__(kWave* kWaves)
   __shared__ uint32_t grid[F::kIq1Grid ? NGRID_IQ1S : 1];
   __shared__ uint32_t iq2_words[F::kIq2Words ? F::kIq2Words : 1];
   __shared__ uint8_t iq2_signs[F::kIq2Words ? 128 : 1];
-  const int32_t id = ids[blockIdx.y];
+  int32_t id;
+  if (kSwiGLU && !kTable && done) {
+    ds41_ticket_wait(done, count);
+    id = __builtin_amdgcn_readfirstlane(__hip_atomic_load(
+        ids + blockIdx.y, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT));
+  } else {
+    id = ids[blockIdx.y];
+  }
   y += (uint64_t)blockIdx.y * m;
   if (id < 0) {  // dropped slot, or one a grouped launch computes
     if (zero_dropped && id != kSkipSlot) {
@@ -1321,7 +1330,11 @@ __global__ void __launch_bounds__(kWave* kWaves)
           g = fminf(g, limit);
         }
         const float h = g / (1.0f + expf(-g)) * u;
-        y[row] = route_w ? route_w[blockIdx.y] * h : h;
+        y[row] = route_w
+                     ? __hip_atomic_load(route_w + blockIdx.y, __ATOMIC_RELAXED,
+                                         __HIP_MEMORY_SCOPE_AGENT) *
+                           h
+                     : h;
       } else {
         y[row] = acc;
       }
@@ -1339,14 +1352,18 @@ constexpr int kPlanGroup = 2 + kPlanCols;
 constexpr int kPlanSlots = DS41_V41_EXPERT_PLAN_SLOTS;
 
 __global__ void expert_plan_kernel(const int32_t* __restrict__ ids,
-                                   uint32_t slots, int32_t* __restrict__ plan) {
+                                   uint32_t slots, int32_t* __restrict__ plan,
+                                   uint32_t* done, uint32_t count_before) {
+  if (done)
+    ds41_ticket_wait(done, count_before);
   __shared__ int32_t sid[kPlanSlots];
   __shared__ int32_t
       first_of[kPlanSlots];  // the first slot holding each slot's expert
   __shared__ int32_t group_of[kPlanSlots];  // the group of each leading slot
   const uint32_t s = threadIdx.x;
   if (s < slots)
-    sid[s] = ids[s];
+    sid[s] =
+        __hip_atomic_load(ids + s, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
   __syncthreads();
   int32_t id = 0, col = 0, count = 0, first = (int32_t)s;
   if (s < slots) {
@@ -1372,21 +1389,26 @@ __global__ void expert_plan_kernel(const int32_t* __restrict__ ids,
     group_of[s] = group;
   }
   __syncthreads();
-  if (s >= slots)
+  if (s >= slots && !done)
     return;
-  int32_t* g = plan + 1 + group_of[first] * kPlanGroup;
-  if (first == (int32_t)s) {
-    g[0] = id;
-    g[1] = count;
+  if (s < slots) {
+    int32_t* g = plan + 1 + group_of[first] * kPlanGroup;
+    if (first == (int32_t)s) {
+      g[0] = id;
+      g[1] = count;
+    }
+    if (col < kPlanCols)
+      g[2 + col] = (int32_t)s;
+    plan[1 + slots * kPlanGroup + s] = count == 1 || id < 0 ? id : kSkipSlot;
+    if (s == slots - 1) {
+      int32_t groups = 0;
+      for (uint32_t o = 0; o < slots; ++o)
+        groups += first_of[o] == (int32_t)o;
+      plan[0] = groups;
+    }
   }
-  if (col < kPlanCols)
-    g[2 + col] = (int32_t)s;
-  plan[1 + slots * kPlanGroup + s] = count == 1 || id < 0 ? id : kSkipSlot;
-  if (s == slots - 1) {
-    int32_t groups = 0;
-    for (uint32_t o = 0; o < slots; ++o)
-      groups += first_of[o] == (int32_t)o;
-    plan[0] = groups;
+  if (done) {
+    ds41_ticket_post_group(done);
   }
 }
 
@@ -1749,12 +1771,14 @@ int launch_group_impl(const void* w, const void* w_up,
                       const int32_t* plan, uint32_t groups, const float* x,
                       uint32_t x_slot, uint32_t slots_per_x, float* y,
                       uint32_t m, uint32_t k, int zero_dropped,
-                      int32_t min_count) {
+                      int32_t min_count, bool unordered) {
   constexpr uint32_t kRows = kTask ? kWave : 4 * kWaves;
   const dim3 blocks((m + kRows - 1) / kRows, groups);
   const auto* table = reinterpret_cast<const uint8_t* const*>(w_table);
   const auto* table_up = reinterpret_cast<const uint8_t* const*>(w_up_table);
   if constexpr (kTask) {
+    if (unordered)
+      return 1;
     if constexpr (kSwiGLU)
       expert_group_task_kernel<kType, U, true, kCols, kTable>
           <<<blocks, kWave * kWaves>>>(
@@ -1768,7 +1792,14 @@ int launch_group_impl(const void* w, const void* w_up,
                                        k, plan, expert_bytes, x_slot,
                                        slots_per_x, zero_dropped, min_count);
   } else {
-    if constexpr (kSwiGLU)
+    if (unordered)
+      (void)ds41_launch_unordered(
+          expert_group_lane_kernel<kType, U, kSwiGLU, kCols, kTable, kHoist>,
+          blocks, dim3(kWave * kWaves), static_cast<const uint8_t*>(w),
+          static_cast<const uint8_t*>(w_up), table, table_up, route_w, limit, x,
+          y, m, k, plan, expert_bytes, x_slot, slots_per_x, zero_dropped,
+          min_count);
+    else if constexpr (kSwiGLU)
       expert_group_lane_kernel<kType, U, true, kCols, kTable, kHoist>
           <<<blocks, kWave * kWaves>>>(
               static_cast<const uint8_t*>(w), static_cast<const uint8_t*>(w_up),
@@ -1796,14 +1827,15 @@ int launch_group(const void* w, const void* w_up, const void* const* w_table,
                  float limit, uint64_t expert_bytes, const int32_t* plan,
                  uint32_t groups, const float* x, uint32_t x_slot,
                  uint32_t slots_per_x, float* y, uint32_t m, uint32_t k,
-                 int zero_dropped, int32_t min_count = 0) {
+                 int zero_dropped, int32_t min_count, bool unordered) {
   if (w_table)
     return launch_group_impl<kType, U, kSwiGLU, kCols, true, kTask, kHoist>(
         w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
-        groups, x, x_slot, slots_per_x, y, m, k, zero_dropped, min_count);
+        groups, x, x_slot, slots_per_x, y, m, k, zero_dropped, min_count,
+        unordered);
   return launch_group_impl<kType, U, kSwiGLU, kCols, false, kTask, kHoist>(
       w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan, groups,
-      x, x_slot, slots_per_x, y, m, k, zero_dropped, min_count);
+      x, x_slot, slots_per_x, y, m, k, zero_dropped, min_count, unordered);
 }
 
 /* Dispatch between lane-major (coalesced weights, one launch up to 8 rows;
@@ -1818,58 +1850,68 @@ int dispatch_group_widths(const void* w, const void* w_up,
                           const int32_t* plan, uint32_t groups, uint32_t cols,
                           const float* x, uint32_t x_slot, uint32_t slots_per_x,
                           float* y, uint32_t m, uint32_t k, int zero_dropped,
-                          int32_t min_cols) {
+                          int32_t min_cols, bool unordered) {
   const int32_t first = min_cols > 1 ? min_cols : 0;
   if constexpr (!kSwiGLU) {
     constexpr bool kIq1 = kType == 19 || kType == 29;
     if (cols <= 2)
       return launch_group<kType, U, false, 2, false, kIq1>(
           w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
-          groups, x, x_slot, slots_per_x, y, m, k, zero_dropped, first);
+          groups, x, x_slot, slots_per_x, y, m, k, zero_dropped, first,
+          unordered);
     if (cols <= 4) {
       constexpr bool kUseTask = kType == 29 || kType == 17 || kType == 22;
       constexpr bool kHoist = kType == 19;
       return launch_group<kType, kUseTask ? UTask : U, false, 4, kUseTask,
                           kHoist>(w, w_up, w_table, w_up_table, route_w, limit,
                                   expert_bytes, plan, groups, x, x_slot,
-                                  slots_per_x, y, m, k, zero_dropped, first);
+                                  slots_per_x, y, m, k, zero_dropped, first,
+                                  unordered);
     }
     if (cols <= 6) {
       constexpr bool kUseTask = kIq1 || kType == 17 || kType == 22;
       return launch_group<kType, kUseTask ? UTask : U, false, 6, kUseTask>(
           w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
-          groups, x, x_slot, slots_per_x, y, m, k, zero_dropped, first);
+          groups, x, x_slot, slots_per_x, y, m, k, zero_dropped, first,
+          unordered);
     }
     if (cols <= 8) {
       constexpr bool kUseTask = kIq1 || kType == 17 || kType == 22;
       return launch_group<kType, kUseTask ? UTask : U, false, 8, kUseTask>(
           w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
-          groups, x, x_slot, slots_per_x, y, m, k, zero_dropped, first);
+          groups, x, x_slot, slots_per_x, y, m, k, zero_dropped, first,
+          unordered);
     }
     return launch_group<kType, UTask, false, kPlanCols, true>(
         w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
-        groups, x, x_slot, slots_per_x, y, m, k, zero_dropped, first);
+        groups, x, x_slot, slots_per_x, y, m, k, zero_dropped, first,
+        unordered);
   } else {
     constexpr bool kHoistGu = kType == 22;
     if (cols <= 2)
       return launch_group<kType, U, true, 2, false, kHoistGu>(
           w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
-          groups, x, x_slot, slots_per_x, y, m, k, zero_dropped, first);
+          groups, x, x_slot, slots_per_x, y, m, k, zero_dropped, first,
+          unordered);
     if (cols <= 4)
       return launch_group<kType, U, true, 4, false, kHoistGu>(
           w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
-          groups, x, x_slot, slots_per_x, y, m, k, zero_dropped, first);
+          groups, x, x_slot, slots_per_x, y, m, k, zero_dropped, first,
+          unordered);
     if (cols <= 6)
       return launch_group<kType, U, true, 6, false, kHoistGu>(
           w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
-          groups, x, x_slot, slots_per_x, y, m, k, zero_dropped, first);
+          groups, x, x_slot, slots_per_x, y, m, k, zero_dropped, first,
+          unordered);
     if (cols <= 8)
       return launch_group<kType, U, true, 8, false, false>(
           w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
-          groups, x, x_slot, slots_per_x, y, m, k, zero_dropped, first);
+          groups, x, x_slot, slots_per_x, y, m, k, zero_dropped, first,
+          unordered);
     return launch_group<kType, UTask, true, kPlanCols, true>(
         w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
-        groups, x, x_slot, slots_per_x, y, m, k, zero_dropped, first);
+        groups, x, x_slot, slots_per_x, y, m, k, zero_dropped, first,
+        unordered);
   }
 }
 
@@ -1879,14 +1921,16 @@ int dispatch_group(const void* w, const void* w_up, const void* const* w_table,
                    float limit, uint64_t expert_bytes, const int32_t* plan,
                    uint32_t groups, uint32_t cols, const float* x,
                    uint32_t x_slot, uint32_t slots_per_x, float* y, uint32_t m,
-                   uint32_t k, int zero_dropped, int32_t min_cols = 1) {
+                   uint32_t k, int zero_dropped, int32_t min_cols,
+                   bool unordered) {
   if (w_up)
     return dispatch_group_widths<kType, U, true, UTask>(
         w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
-        groups, cols, x, x_slot, slots_per_x, y, m, k, zero_dropped, min_cols);
+        groups, cols, x, x_slot, slots_per_x, y, m, k, zero_dropped, min_cols,
+        unordered);
   return dispatch_group_widths<kType, UDown, false, UTask>(
       w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan, groups,
-      cols, x, x_slot, slots_per_x, y, m, k, zero_dropped, min_cols);
+      cols, x, x_slot, slots_per_x, y, m, k, zero_dropped, min_cols, unordered);
 }
 
 template<int kType, int U, bool kTable, bool kPair = false>
@@ -1894,7 +1938,8 @@ int launch(const void* w, const void* w_up, const void* const* w_table,
            const void* const* w_up_table, const float* route_w, float limit,
            uint64_t expert_bytes, const int32_t* ids, uint32_t slots,
            const float* x, uint32_t x_slot, uint32_t slots_per_x, float* y,
-           uint32_t m, uint32_t k, int zero_dropped) {
+           uint32_t m, uint32_t k, int zero_dropped, const uint32_t* done,
+           uint32_t count) {
   if (kPair && (w_up || m % (8 * kWaves) != 0))
     return 1;
   constexpr uint32_t kRows = (kPair ? 8 : 4) * kWaves;
@@ -1903,11 +1948,19 @@ int launch(const void* w, const void* w_up, const void* const* w_table,
   if (w_up) {
     constexpr int kTiles = kType == 19 ? 2 : 1;
     const dim3 blocks((m + kRows * kTiles - 1) / (kRows * kTiles), slots);
-    expert_gemv_kernel<kType, U, true, kTable, false, kTiles>
-        <<<blocks, kWave * kWaves>>>(
-            static_cast<const uint8_t*>(w), static_cast<const uint8_t*>(w_up),
-            table, table_up, route_w, limit, x, y, m, k, ids, expert_bytes,
-            x_slot, slots_per_x, zero_dropped);
+    if (done)
+      (void)ds41_launch_unordered(
+          expert_gemv_kernel<kType, U, true, kTable, false, kTiles>, blocks,
+          dim3(kWave * kWaves), static_cast<const uint8_t*>(w),
+          static_cast<const uint8_t*>(w_up), table, table_up, route_w, limit, x,
+          y, m, k, ids, expert_bytes, x_slot, slots_per_x, zero_dropped, done,
+          count);
+    else
+      expert_gemv_kernel<kType, U, true, kTable, false, kTiles>
+          <<<blocks, kWave * kWaves>>>(
+              static_cast<const uint8_t*>(w), static_cast<const uint8_t*>(w_up),
+              table, table_up, route_w, limit, x, y, m, k, ids, expert_bytes,
+              x_slot, slots_per_x, zero_dropped, nullptr, 0);
   } else {
     constexpr int kTiles = kPair ? 2 : 1;
     const dim3 blocks((m + kRows * kTiles - 1) / (kRows * kTiles), slots);
@@ -1915,7 +1968,7 @@ int launch(const void* w, const void* w_up, const void* const* w_table,
         <<<blocks, kWave * kWaves>>>(static_cast<const uint8_t*>(w), nullptr,
                                      table, table_up, nullptr, 0.0f, x, y, m, k,
                                      ids, expert_bytes, x_slot, slots_per_x,
-                                     zero_dropped);
+                                     zero_dropped, nullptr, 0);
   }
   const hipError_t err = hipGetLastError();
   if (err == hipSuccess)
@@ -1930,7 +1983,8 @@ int launch(const void* w, const void* w_up, const void* const* w_table,
            const void* const* w_up_table, const float* route_w, float limit,
            uint64_t expert_bytes, const int32_t* ids, uint32_t slots,
            const float* x, uint32_t x_slot, uint32_t slots_per_x, float* y,
-           uint32_t m, uint32_t k, int zero_dropped) {
+           uint32_t m, uint32_t k, int zero_dropped, const uint32_t* done,
+           uint32_t count) {
   /* IQ1 down projections pair rows, loading x once for two (IQ1_S 86 -> 78
    * us, IQ1_M 92 -> 87); the IQ2 formats lose with it. */
   if constexpr (kType == 19 || kType == 29) {
@@ -1938,19 +1992,19 @@ int launch(const void* w, const void* w_up, const void* const* w_table,
       if (w_table)
         return launch<kType, U, true, true>(
             w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, ids,
-            slots, x, x_slot, slots_per_x, y, m, k, zero_dropped);
+            slots, x, x_slot, slots_per_x, y, m, k, zero_dropped, done, count);
       return launch<kType, U, false, true>(
           w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, ids,
-          slots, x, x_slot, slots_per_x, y, m, k, zero_dropped);
+          slots, x, x_slot, slots_per_x, y, m, k, zero_dropped, done, count);
     }
   }
   if (w_table)
-    return launch<kType, U, true>(w, w_up, w_table, w_up_table, route_w, limit,
-                                  expert_bytes, ids, slots, x, x_slot,
-                                  slots_per_x, y, m, k, zero_dropped);
-  return launch<kType, U, false>(w, w_up, w_table, w_up_table, route_w, limit,
-                                 expert_bytes, ids, slots, x, x_slot,
-                                 slots_per_x, y, m, k, zero_dropped);
+    return launch<kType, U, true>(
+        w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, ids, slots,
+        x, x_slot, slots_per_x, y, m, k, zero_dropped, done, count);
+  return launch<kType, U, false>(
+      w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, ids, slots, x,
+      x_slot, slots_per_x, y, m, k, zero_dropped, done, count);
 }
 
 }  // namespace
@@ -1962,7 +2016,8 @@ int dispatch(int type, const void* w, const void* w_up,
              const float* route_w, float limit, uint64_t expert_bytes,
              const int32_t* ids, uint32_t slots, const float* x,
              uint32_t x_slot, uint32_t slots_per_x, float* y, uint32_t m,
-             uint32_t k, int zero_dropped) {
+             uint32_t k, int zero_dropped, const uint32_t* done,
+             uint32_t count) {
   if (!ids || slots == 0 || slots_per_x == 0 || m == 0 || k % 256 != 0)
     return 1;
   /* Blocks loaded ahead: 2 measured best for every format but IQ1_M. */
@@ -1970,43 +2025,43 @@ int dispatch(int type, const void* w, const void* w_up,
     case 10:
       return launch<10, 1>(w, w_up, w_table, w_up_table, route_w, limit,
                            expert_bytes, ids, slots, x, x_slot, slots_per_x, y,
-                           m, k, zero_dropped);
+                           m, k, zero_dropped, done, count);
     case 12:
       return launch<12, 1>(w, w_up, w_table, w_up_table, route_w, limit,
                            expert_bytes, ids, slots, x, x_slot, slots_per_x, y,
-                           m, k, zero_dropped);
+                           m, k, zero_dropped, done, count);
     case 19:
       return launch<19, 2>(w, w_up, w_table, w_up_table, route_w, limit,
                            expert_bytes, ids, slots, x, x_slot, slots_per_x, y,
-                           m, k, zero_dropped);
+                           m, k, zero_dropped, done, count);
     case 29:
       return launch<29, 1>(w, w_up, w_table, w_up_table, route_w, limit,
                            expert_bytes, ids, slots, x, x_slot, slots_per_x, y,
-                           m, k, zero_dropped);
+                           m, k, zero_dropped, done, count);
     case 16:
       return launch<16, 2>(w, w_up, w_table, w_up_table, route_w, limit,
                            expert_bytes, ids, slots, x, x_slot, slots_per_x, y,
-                           m, k, zero_dropped);
+                           m, k, zero_dropped, done, count);
     case 17:
       return launch<17, 2>(w, w_up, w_table, w_up_table, route_w, limit,
                            expert_bytes, ids, slots, x, x_slot, slots_per_x, y,
-                           m, k, zero_dropped);
+                           m, k, zero_dropped, done, count);
     case 22:
       return launch<22, 2>(w, w_up, w_table, w_up_table, route_w, limit,
                            expert_bytes, ids, slots, x, x_slot, slots_per_x, y,
-                           m, k, zero_dropped);
+                           m, k, zero_dropped, done, count);
     case 18:
       return launch<18, 2>(w, w_up, w_table, w_up_table, route_w, limit,
                            expert_bytes, ids, slots, x, x_slot, slots_per_x, y,
-                           m, k, zero_dropped);
+                           m, k, zero_dropped, done, count);
     case 21:
       return launch<21, 2>(w, w_up, w_table, w_up_table, route_w, limit,
                            expert_bytes, ids, slots, x, x_slot, slots_per_x, y,
-                           m, k, zero_dropped);
+                           m, k, zero_dropped, done, count);
     case 39:
       return launch<39, 2>(w, w_up, w_table, w_up_table, route_w, limit,
                            expert_bytes, ids, slots, x, x_slot, slots_per_x, y,
-                           m, k, zero_dropped);
+                           m, k, zero_dropped, done, count);
     default:
       return 1;
   }
@@ -2021,9 +2076,9 @@ extern "C" int ds41_v41_gemv_experts(int type, const void* w,
                                      float* y, uint32_t m, uint32_t k,
                                      const void* const* w_table,
                                      int zero_dropped) {
-  const int rc =
-      dispatch(type, w, nullptr, w_table, nullptr, nullptr, 0.0f, expert_bytes,
-               ids, slots, x, x_slot, slots_per_x, y, m, k, zero_dropped);
+  const int rc = dispatch(type, w, nullptr, w_table, nullptr, nullptr, 0.0f,
+                          expert_bytes, ids, slots, x, x_slot, slots_per_x, y,
+                          m, k, zero_dropped, nullptr, 0);
   if (rc == 0)
     ds41_v41_bridge(slots * expert_bytes);
   return rc;
@@ -2034,22 +2089,29 @@ extern "C" int ds41_v41_gemv_experts_swiglu(
     const int32_t* ids, uint32_t slots, const float* x, uint32_t x_slot,
     uint32_t slots_per_x, const float* route_w, float limit, float* y,
     uint32_t m, uint32_t k, const void* const* w_table,
-    const void* const* w_up_table, int zero_dropped) {
-  if (!gate || !up)
+    const void* const* w_up_table, int zero_dropped,
+    const ds41_v41_ticket* ticket) {
+  if (!gate || !up || (ticket && w_table))
     return 1;
   const int rc = dispatch(type, gate, up, w_table, w_up_table, route_w, limit,
                           expert_bytes, ids, slots, x, x_slot, slots_per_x, y,
-                          m, k, zero_dropped);
+                          m, k, zero_dropped, ticket ? ticket->done : nullptr,
+                          ticket ? ticket->count : 0);
   if (rc == 0)
     ds41_v41_bridge(2 * slots * expert_bytes);
   return rc;
 }
 
 extern "C" int ds41_v41_expert_plan(const int32_t* ids, uint32_t slots,
-                                    int32_t* plan) {
+                                    int32_t* plan, ds41_v41_ticket* ticket) {
   if (!ids || !plan || slots == 0 || slots > DS41_V41_EXPERT_PLAN_SLOTS)
     return 1;
-  expert_plan_kernel<<<1, kPlanSlots>>>(ids, slots, plan);
+  if (ticket)
+    (void)ds41_launch_ticket(ticket, 1, expert_plan_kernel, dim3(1),
+                             dim3(kPlanSlots), ids, slots, plan, ticket->done,
+                             ticket->count);
+  else
+    expert_plan_kernel<<<1, kPlanSlots>>>(ids, slots, plan, nullptr, 0);
   const hipError_t err = hipGetLastError();
   if (err == hipSuccess)
     return 0;
@@ -2064,9 +2126,11 @@ int grouped_impl(int type, const void* w, const void* w_up,
                  const int32_t* plan, uint32_t slots, uint32_t cols,
                  const float* x, uint32_t x_slot, uint32_t slots_per_x,
                  float* y, uint32_t m, uint32_t k, const void* const* w_table,
-                 const void* const* w_up_table, int zero_dropped) {
+                 const void* const* w_up_table, int zero_dropped,
+                 bool unordered) {
   if (!plan || slots == 0 || slots > DS41_V41_EXPERT_PLAN_SLOTS || cols == 0 ||
-      cols > kPlanCols || slots_per_x == 0 || m == 0 || k % 256 != 0)
+      cols > kPlanCols || slots_per_x == 0 || m == 0 || k % 256 != 0 ||
+      (unordered && (cols > 8 || !w_up)))
     return 1;
   /* Wide (> 8 rows) runs peel single-slot experts onto the coalesced ungrouped
    * kernel so only count >= 2 groups run grouped. Narrower widths (<= 8 rows)
@@ -2075,7 +2139,7 @@ int grouped_impl(int type, const void* w, const void* w_up,
   if (peel_single) {
     if (dispatch(type, w, w_up, w_table, w_up_table, route_w, limit,
                  expert_bytes, plan + 1 + slots * kPlanGroup, slots, x, x_slot,
-                 slots_per_x, y, m, k, zero_dropped))
+                 slots_per_x, y, m, k, zero_dropped, nullptr, 0))
       return 1;
     if (cols == 1)
       return 0;
@@ -2083,45 +2147,55 @@ int grouped_impl(int type, const void* w, const void* w_up,
   const int32_t min_cols = peel_single ? 2 : 1;
   switch (type) {
     case 10:
-      return dispatch_group<10, 1>(
-          w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
-          slots, cols, x, x_slot, slots_per_x, y, m, k, zero_dropped, min_cols);
+      return dispatch_group<10, 1>(w, w_up, w_table, w_up_table, route_w, limit,
+                                   expert_bytes, plan, slots, cols, x, x_slot,
+                                   slots_per_x, y, m, k, zero_dropped, min_cols,
+                                   unordered);
     case 12:
-      return dispatch_group<12, 1>(
-          w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
-          slots, cols, x, x_slot, slots_per_x, y, m, k, zero_dropped, min_cols);
+      return dispatch_group<12, 1>(w, w_up, w_table, w_up_table, route_w, limit,
+                                   expert_bytes, plan, slots, cols, x, x_slot,
+                                   slots_per_x, y, m, k, zero_dropped, min_cols,
+                                   unordered);
     case 19:
-      return dispatch_group<19, 2, 9>(
-          w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
-          slots, cols, x, x_slot, slots_per_x, y, m, k, zero_dropped, min_cols);
+      return dispatch_group<19, 2, 9>(w, w_up, w_table, w_up_table, route_w,
+                                      limit, expert_bytes, plan, slots, cols, x,
+                                      x_slot, slots_per_x, y, m, k,
+                                      zero_dropped, min_cols, unordered);
     case 29:
-      return dispatch_group<29, 1, 9>(
-          w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
-          slots, cols, x, x_slot, slots_per_x, y, m, k, zero_dropped, min_cols);
+      return dispatch_group<29, 1, 9>(w, w_up, w_table, w_up_table, route_w,
+                                      limit, expert_bytes, plan, slots, cols, x,
+                                      x_slot, slots_per_x, y, m, k,
+                                      zero_dropped, min_cols, unordered);
     case 16:
-      return dispatch_group<16, 2, 9, 1>(
-          w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
-          slots, cols, x, x_slot, slots_per_x, y, m, k, zero_dropped, min_cols);
+      return dispatch_group<16, 2, 9, 1>(w, w_up, w_table, w_up_table, route_w,
+                                         limit, expert_bytes, plan, slots, cols,
+                                         x, x_slot, slots_per_x, y, m, k,
+                                         zero_dropped, min_cols, unordered);
     case 17:
-      return dispatch_group<17, 2>(
-          w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
-          slots, cols, x, x_slot, slots_per_x, y, m, k, zero_dropped, min_cols);
+      return dispatch_group<17, 2>(w, w_up, w_table, w_up_table, route_w, limit,
+                                   expert_bytes, plan, slots, cols, x, x_slot,
+                                   slots_per_x, y, m, k, zero_dropped, min_cols,
+                                   unordered);
     case 22:
-      return dispatch_group<22, 2>(
-          w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
-          slots, cols, x, x_slot, slots_per_x, y, m, k, zero_dropped, min_cols);
+      return dispatch_group<22, 2>(w, w_up, w_table, w_up_table, route_w, limit,
+                                   expert_bytes, plan, slots, cols, x, x_slot,
+                                   slots_per_x, y, m, k, zero_dropped, min_cols,
+                                   unordered);
     case 18:
-      return dispatch_group<18, 2>(
-          w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
-          slots, cols, x, x_slot, slots_per_x, y, m, k, zero_dropped, min_cols);
+      return dispatch_group<18, 2>(w, w_up, w_table, w_up_table, route_w, limit,
+                                   expert_bytes, plan, slots, cols, x, x_slot,
+                                   slots_per_x, y, m, k, zero_dropped, min_cols,
+                                   unordered);
     case 21:
-      return dispatch_group<21, 2>(
-          w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
-          slots, cols, x, x_slot, slots_per_x, y, m, k, zero_dropped, min_cols);
+      return dispatch_group<21, 2>(w, w_up, w_table, w_up_table, route_w, limit,
+                                   expert_bytes, plan, slots, cols, x, x_slot,
+                                   slots_per_x, y, m, k, zero_dropped, min_cols,
+                                   unordered);
     case 39:
-      return dispatch_group<39, 2>(
-          w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
-          slots, cols, x, x_slot, slots_per_x, y, m, k, zero_dropped, min_cols);
+      return dispatch_group<39, 2>(w, w_up, w_table, w_up_table, route_w, limit,
+                                   expert_bytes, plan, slots, cols, x, x_slot,
+                                   slots_per_x, y, m, k, zero_dropped, min_cols,
+                                   unordered);
     default:
       return 1;
   }
@@ -2133,10 +2207,10 @@ extern "C" int ds41_v41_gemv_experts_grouped(
     float limit, uint64_t expert_bytes, const int32_t* plan, uint32_t slots,
     uint32_t cols, const float* x, uint32_t x_slot, uint32_t slots_per_x,
     float* y, uint32_t m, uint32_t k, const void* const* w_table,
-    const void* const* w_up_table, int zero_dropped) {
-  const int rc = grouped_impl(type, w, w_up, route_w, limit, expert_bytes, plan,
-                              slots, cols, x, x_slot, slots_per_x, y, m, k,
-                              w_table, w_up_table, zero_dropped);
+    const void* const* w_up_table, int zero_dropped, int unordered) {
+  const int rc = grouped_impl(
+      type, w, w_up, route_w, limit, expert_bytes, plan, slots, cols, x, x_slot,
+      slots_per_x, y, m, k, w_table, w_up_table, zero_dropped, unordered != 0);
   /* At most `slots` distinct experts: the bridge's estimate. */
   if (rc == 0)
     ds41_v41_bridge((w_up ? 2 : 1) * slots * expert_bytes);

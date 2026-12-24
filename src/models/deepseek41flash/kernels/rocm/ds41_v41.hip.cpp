@@ -12,6 +12,8 @@
 #include <type_traits>
 #include <utility>
 
+#include "ds41_launch.hpp"
+
 namespace {
 
 constexpr uint32_t kThreads = 256;
@@ -231,11 +233,11 @@ __global__ void matmul_kernel(const W* w, const float* x, float* out,
  * 16 x n blocks instead of 16 (the drafter's took 133-162 us for 6 rows). */
 __global__ void matmul_f32_row_token_kernel(const float* w, const float* x,
                                             float* out, uint32_t rows,
-                                            uint32_t k) {
+                                            uint32_t k, uint32_t* done) {
   const uint32_t row =
       blockIdx.x * (blockDim.x / warpSize) + threadIdx.x / warpSize;
   if (row >= rows)
-    return;
+    return;  // no ticket covers a short last block
   const uint32_t t = blockIdx.y;
   const float* r = w + (uint64_t)row * k;
   const float* xt = x + (uint64_t)t * k;
@@ -247,6 +249,9 @@ __global__ void matmul_f32_row_token_kernel(const float* w, const float* x,
     acc += __shfl_xor(acc, o);
   if (threadIdx.x % warpSize == 0)
     out[(uint64_t)t * rows + row] = acc;
+  if (done) {
+    ds41_ticket_post_group(done);
+  }
 }
 
 /* BF16 rows with k % 256 == 0: each lane loads eight weights (16 bytes) and
@@ -866,23 +871,62 @@ __global__ __launch_bounds__(256) void hc_mixes_rows_kernel(
   }
 }
 
+/* Stream c of a token's expanded state at four channels: post_c y + sum_a
+ * comb[a, c] h_a, in this order. Both state passes compute it, and the FFN
+ * close may repeat what the attention close left unstored, so the order may
+ * not follow either kernel's surroundings. */
+__device__ __forceinline__ float4 hc_expand4(const float* post,
+                                             const float* comb, uint32_t c,
+                                             const float4& y,
+                                             const float4 (&h)[4]) {
+  const float pc = post[c];
+  float4 v = make_float4(pc * y.x, pc * y.y, pc * y.z, pc * y.w);
+#pragma unroll
+  for (uint32_t a = 0; a < 4; a++) {
+    const float w = comb[a * 4 + c];
+    v.x = __builtin_fmaf(w, h[a].x, v.x);
+    v.y = __builtin_fmaf(w, h[a].y, v.y);
+    v.z = __builtin_fmaf(w, h[a].z, v.z);
+    v.w = __builtin_fmaf(w, h[a].w, v.w);
+  }
+  return v;
+}
+
+/* Four channels of a normed row: FP32 into xn and rounded to FP16 (as
+ * to_half_kernel) into half, whichever are set. */
+__device__ __forceinline__ void store_row4(float* xn, _Float16* half,
+                                           uint64_t at, const float4& v) {
+  typedef _Float16 half4_t __attribute__((ext_vector_type(4)));
+  if (xn)
+    *reinterpret_cast<float4*>(xn + at) = v;
+  if (half)
+    *reinterpret_cast<half4_t*>(half + at) =
+        half4_t{(_Float16)v.x, (_Float16)v.y, (_Float16)v.z, (_Float16)v.w};
+}
+
 /* Batched pass over the mHC state (hc = 4) of kMixTokens tokens per block,
  * each thread taking two 4-channel groups of every copy: with kExpand the
  * state is first expanded, s = post y + comb^T h with y = y + sum_r x[r]
- * (as hc_expand_sum_kernel), and stored to h_out;
+ * (as hc_expand_sum_kernel), and stored to h_out (when set);
  * then the mixes of s (as hc_mixes_rows_kernel) and the collapse
  * weight * RMSNorm(sum_c pre_c s_c) come from the same registers, so the
  * state is read once. */
 /* MoE close (rows > 0): T = 1 keeps state registers within budget (zero
  * spills) and uses non-temporal loads/stores on the streaming state buffers so
- * the 2 MiB `fn` matrix stays resident in MALL cache. */
+ * the 2 MiB `fn` matrix stays resident in MALL cache. With kDeferred the
+ * attention close before it stored no state: h still holds the state that
+ * pass read, which is first expanded with its y0, post0 and comb0, and h_out
+ * may be h (a thread writes only the channels it has read). */
+template<bool kDeferred>
 __global__ __launch_bounds__(640) void hc_state_pass_moe_kernel(
     const float* __restrict__ y, const float* __restrict__ x, uint32_t rows,
     const float* __restrict__ post, const float* __restrict__ comb,
-    const float* __restrict__ h, float* __restrict__ h_out,
+    const float* __restrict__ y0, const float* __restrict__ post0,
+    const float* __restrict__ comb0, const float* h, float* h_out,
     const float* __restrict__ pre, const float* __restrict__ norm_w,
-    float* __restrict__ xn, const float* __restrict__ fn,
-    float* __restrict__ mixes, uint32_t dim, uint32_t tokens, float eps) {
+    float* __restrict__ xn, _Float16* __restrict__ xn_half,
+    const float* __restrict__ fn, float* __restrict__ mixes, uint32_t dim,
+    uint32_t tokens, float eps) {
   constexpr uint32_t HC = 4, MIX = 24, G = 2;
   const uint32_t tok = blockIdx.x, groups = dim / 4, n = HC * dim;
   if (tok >= tokens)
@@ -916,16 +960,22 @@ __global__ __launch_bounds__(640) void hc_state_pass_moe_kernel(
 #pragma unroll
     for (uint32_t a = 0; a < HC; a++)
       hv[a] = ld4_nt(ht + a * groups + q);
+    if constexpr (kDeferred) {
+      const float4 y0v =
+          ld4_nt(reinterpret_cast<const float4*>(y0 + (uint64_t)tok * dim) + q);
+      float4 sv[HC];
+#pragma unroll
+      for (uint32_t c = 0; c < HC; c++)
+        sv[c] = hc_expand4(post0 + (uint64_t)tok * HC,
+                           comb0 + (uint64_t)tok * HC * HC, c, y0v, hv);
+#pragma unroll
+      for (uint32_t c = 0; c < HC; c++)
+        hv[c] = sv[c];
+    }
 #pragma unroll
     for (uint32_t c = 0; c < HC; c++) {
-      const float pc = post[(uint64_t)tok * HC + c];
-      float4 v = make_float4(pc * yv.x, pc * yv.y, pc * yv.z, pc * yv.w);
-#pragma unroll
-      for (uint32_t a = 0; a < HC; a++) {
-        const float w = comb[(uint64_t)tok * HC * HC + a * HC + c];
-        v.x += w * hv[a].x, v.y += w * hv[a].y, v.z += w * hv[a].z,
-            v.w += w * hv[a].w;
-      }
+      const float4 v = hc_expand4(post + (uint64_t)tok * HC,
+                                  comb + (uint64_t)tok * HC * HC, c, yv, hv);
       st[g][c] = v;
       st4_nt(
           reinterpret_cast<float4*>(h_out + (uint64_t)tok * n) + c * groups + q,
@@ -968,9 +1018,9 @@ __global__ __launch_bounds__(640) void hc_state_pass_moe_kernel(
   for (uint32_t g = 0; g < G; g++) {
     const uint32_t q = threadIdx.x + g * blockDim.x;
     const float4 w = reinterpret_cast<const float4*>(norm_w)[q], v = col[g];
-    reinterpret_cast<float4*>(xn + (uint64_t)tok * dim)[q] =
-        make_float4(w.x * (v.x * scale), w.y * (v.y * scale),
-                    w.z * (v.z * scale), w.w * (v.w * scale));
+    store_row4(xn, xn_half, (uint64_t)tok * dim + 4 * q,
+               make_float4(w.x * (v.x * scale), w.y * (v.y * scale),
+                           w.z * (v.z * scale), w.w * (v.w * scale)));
   }
   __syncthreads();
 #pragma unroll 1
@@ -1014,8 +1064,8 @@ template<bool kExpand>
 __global__ __launch_bounds__(1024) void hc_state_pass_kernel(
     const float* y, const float* x, uint32_t rows, const float* post,
     const float* comb, const float* h, float* h_out, const float* pre,
-    const float* norm_w, float* xn, const float* fn, float* mixes, uint32_t dim,
-    uint32_t tokens, float eps) {
+    const float* norm_w, float* xn, _Float16* xn_half, const float* fn,
+    float* mixes, uint32_t dim, uint32_t tokens, float eps) {
   constexpr uint32_t T = kMixTokens, HC = 4, MIX = 24, G = 2;
   constexpr uint32_t V = T * (MIX + 2);  // per token: the mix dots, the state
                                          // and the collapse sums of squares
@@ -1042,18 +1092,14 @@ __global__ __launch_bounds__(1024) void hc_state_pass_kernel(
         for (uint32_t a = 0; a < HC; a++)
           hv[a] = ht[a * groups + q];
 #pragma unroll
-        for (uint32_t c = 0; c < HC; c++) {
-          const float pc = post[tok * HC + c];
-          float4 v = make_float4(pc * yv.x, pc * yv.y, pc * yv.z, pc * yv.w);
+        for (uint32_t c = 0; c < HC; c++)
+          st[t][g][c] =
+              hc_expand4(post + tok * HC, comb + tok * HC * HC, c, yv, hv);
+        if (live && h_out) {
 #pragma unroll
-          for (uint32_t a = 0; a < HC; a++) {
-            const float w = comb[tok * HC * HC + a * HC + c];
-            v.x += w * hv[a].x, v.y += w * hv[a].y, v.z += w * hv[a].z,
-                v.w += w * hv[a].w;
-          }
-          st[t][g][c] = v;
-          if (live)
-            reinterpret_cast<float4*>(h_out + tok * n)[c * groups + q] = v;
+          for (uint32_t c = 0; c < HC; c++)
+            reinterpret_cast<float4*>(h_out + tok * n)[c * groups + q] =
+                st[t][g][c];
         }
       } else {
 #pragma unroll
@@ -1139,9 +1185,9 @@ __global__ __launch_bounds__(1024) void hc_state_pass_kernel(
       const uint32_t q = threadIdx.x + g * blockDim.x;
       const float4 w = reinterpret_cast<const float4*>(norm_w)[q],
                    v = col[t][g];
-      reinterpret_cast<float4*>(xn + (uint64_t)(t0 + t) * dim)[q] =
-          make_float4(w.x * (v.x * scale), w.y * (v.y * scale),
-                      w.z * (v.z * scale), w.w * (v.w * scale));
+      store_row4(xn, xn_half, (uint64_t)(t0 + t) * dim + 4 * q,
+                 make_float4(w.x * (v.x * scale), w.y * (v.y * scale),
+                             w.z * (v.z * scale), w.w * (v.w * scale)));
     }
   }
 }
@@ -1308,7 +1354,10 @@ __global__ void __launch_bounds__(kMixSmallThreads)
     hc_mix_small_kernel(const float* fn, const float* h, const float* scale,
                         const float* base, float* all_mixes, float* all_pre,
                         float* all_post, float* all_comb, uint32_t n, float eps,
-                        uint32_t iters, float hc_eps) {
+                        uint32_t iters, float hc_eps, const uint32_t* after,
+                        uint32_t count) {
+  if (after)
+    ds41_ticket_wait(after, count);
   constexpr uint32_t kMix = 2 * hc + hc * hc;
   static_assert(kMix <= kMixMax, "mix rows");
   const uint32_t t = blockIdx.y;
@@ -2527,11 +2576,18 @@ __device__ __forceinline__ float dpp_f32(float v) {
   return __int_as_float(__builtin_amdgcn_update_dpp(0, __float_as_int(v), kCtrl,
                                                     0xf, 0xf, false));
 }
+/* One instruction a step: through fmaxf each step also copied its permuted
+ * operand and quieted both. Every lane must be active. */
 __device__ __forceinline__ float max16(float v) {
-  v = fmaxf(v, dpp_f32<0xb1>(v));
-  v = fmaxf(v, dpp_f32<0x4e>(v));
-  v = fmaxf(v, dpp_f32<0x141>(v));
-  return fmaxf(v, dpp_f32<0x140>(v));
+  asm("v_max_f32_dpp %0, %0, %0 quad_perm:[1,0,3,2] row_mask:0xf bank_mask:0xf"
+      : "+v"(v));
+  asm("v_max_f32_dpp %0, %0, %0 quad_perm:[2,3,0,1] row_mask:0xf bank_mask:0xf"
+      : "+v"(v));
+  asm("v_max_f32_dpp %0, %0, %0 row_half_mirror row_mask:0xf bank_mask:0xf"
+      : "+v"(v));
+  asm("v_max_f32_dpp %0, %0, %0 row_mirror row_mask:0xf bank_mask:0xf"
+      : "+v"(v));
+  return v;
 }
 
 constexpr uint32_t kAttnRope = 64;  // the fused rotations' rope_dim
@@ -2539,28 +2595,52 @@ constexpr uint32_t kAttnRows = 16;
 constexpr uint32_t kAttnMaxTopk = 512;       // attention_f16_kernel's k
 constexpr uint32_t kAttnRowPitch = 512 + 8;  // halves per staged KV row
 constexpr uint32_t kAttnProbPitch = 16 + 8;  // halves per probability row
-typedef _Float16 attn_half16 __attribute__((ext_vector_type(16)));
 typedef _Float16 attn_half2 __attribute__((ext_vector_type(2)));
 typedef float attn_float8 __attribute__((ext_vector_type(8)));
+/* A lane's 16 FP16 values of a matrix-core operand, two a word: as words,
+ * packing two rows' values takes one permute (as halves, real-true16 moved
+ * each value through its own register half). */
+typedef uint32_t attn_frag __attribute__((ext_vector_type(8)));
 
-__device__ __forceinline__ attn_half16 lds_half16(const _Float16* p) {
+__device__ __forceinline__ attn_float8 attn_wmma(attn_frag a, attn_frag b,
+                                                 attn_float8 c) {
+  typedef _Float16 half16 __attribute__((ext_vector_type(16)));
+  return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(
+      __builtin_bit_cast(half16, a), __builtin_bit_cast(half16, b), c);
+}
+
+/* p (the same for every lane) held in scalar registers, so a load at p[lane
+ * offset] takes no vector arithmetic: the compiler otherwise adds the lane's
+ * offset to the array's base first and each row's offset to that sum. */
+template<typename T>
+using attn_global = const __attribute__((address_space(1))) T;
+template<typename T>
+__device__ __forceinline__ attn_global<T>* uniform_ptr(const T* p) {
+  auto* g = (attn_global<T>*)p;
+  asm("" : "+s"(g));
+  return g;
+}
+
+__device__ __forceinline__ uint32_t attn_pack(float lo, float hi) {
+  return __builtin_bit_cast(uint32_t, attn_half2{static_cast<_Float16>(lo),
+                                                 static_cast<_Float16>(hi)});
+}
+
+__device__ __forceinline__ attn_frag lds_frag(const _Float16* p) {
   const uint4 a = reinterpret_cast<const uint4*>(p)[0],
               b = reinterpret_cast<const uint4*>(p)[1];
-  const uint32_t w[8] = {a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w};
-  return __builtin_bit_cast(attn_half16, w);
+  return attn_frag{a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w};
 }
 
 /* The opposite half-wave's copy of a fragment. Fetch-inactive and
  * bound-control are set so the permute keeps no old destination value (every
  * lane is active here) and needs no register copied for it. */
-__device__ __forceinline__ attn_half16 swap_halves(attn_half16 v) {
-  uint32_t w[8];
-  __builtin_memcpy(w, &v, sizeof(w));
+__device__ __forceinline__ attn_frag swap_halves(attn_frag v) {
 #pragma unroll
   for (int i = 0; i < 8; i++)
-    w[i] = __builtin_amdgcn_permlanex16(w[i], w[i], 0x76543210u, 0xfedcba98u,
+    v[i] = __builtin_amdgcn_permlanex16(v[i], v[i], 0x76543210u, 0xfedcba98u,
                                         true, true);
-  return __builtin_bit_cast(attn_half16, w);
+  return v;
 }
 
 /* A workgroup barrier that waits for the LDS accesses only (__syncthreads
@@ -2611,9 +2691,11 @@ __global__ __launch_bounds__(256)
   const uint32_t n_window = p - lo + 1;
   const uint32_t n_comp = min(k, comp_len(p, ratio));
 
-  __shared__ uint32_t
-      fp4_pairs[256];  // code byte -> its two E2M1 values as FP16
-  __shared__ uint16_t e4m3_half[256];  // scale byte -> FP16
+  /* Code byte -> its two E2M1 values times 2^8 as FP16. An E4M3 scale byte b
+   * read as the FP16 bits b << 7 is the scale times 2^-8 (the exponent biases
+   * differ by 8; subnormals too), and every product is exact, so the scales
+   * need no table. */
+  __shared__ uint32_t fp4_pairs[256];
   /* The token's compressed row indices: a tile's rows then cost no chain
    * of dependent global loads (index, then the row's bytes). */
   __shared__ uint32_t comp_idx[kAttnMaxTopk];
@@ -2623,6 +2705,8 @@ __global__ __launch_bounds__(256)
   __shared__ float part[4][ROWS][HEADS + 1];
   __shared__ float softmax_rescale[HEADS];
   __shared__ float softmax_den[HEADS];
+  /* The last tile in which one of heads 16 hb .. + 15 raised its maximum. */
+  __shared__ int32_t softmax_moved[2];
 
   /* The window's positions lo .. p fill the first window tiles (chunk row
    * pos - pos0 when the position is in this batch, else ring slot
@@ -2633,18 +2717,19 @@ __global__ __launch_bounds__(256)
   const uint32_t window_tiles = (n_window + ROWS - 1) / ROWS;
   const uint32_t tiles = window_tiles + (n_comp + ROWS - 1) / ROWS;
   {
-    const _Float16 lo_value = (_Float16)e2m1_value(tid),
-                   hi_value = (_Float16)e2m1_value(tid >> 4);
+    const _Float16 lo_value = (_Float16)(e2m1_value(tid) * 256.0f),
+                   hi_value = (_Float16)(e2m1_value(tid >> 4) * 256.0f);
     fp4_pairs[tid] = (uint32_t)__builtin_bit_cast(uint16_t, lo_value) |
                      (uint32_t)__builtin_bit_cast(uint16_t, hi_value) << 16;
-    e4m3_half[tid] = __builtin_bit_cast(uint16_t, (_Float16)e4m3_value(tid));
     for (uint32_t i = tid; i < n_comp; i += 256)
       comp_idx[i] = idx[i];
+    if (tid < 2)
+      softmax_moved[tid] = -1;
   }
 
   /* Q fragments (B operand: lane = head, 16 dimensions per step). */
   const uint32_t qk_heads = 16 * (wave % 2), qk_dim = 128 * (wave / 2);
-  attn_half16 qf[8];
+  attn_frag qf[8];
   {
     const uint64_t q_head = (uint64_t)token * heads + head0 + qk_heads + l16;
     const uint8_t* qmix =
@@ -2665,10 +2750,7 @@ __global__ __launch_bounds__(256)
       const uint32_t d0 = qk_dim + 16 * i;
       if constexpr (kQRope) {
         if (d0 < TAIL) {
-          const auto* src =
-              reinterpret_cast<const uint4*>(qmix + (uint64_t)d0 * 2);
-          reinterpret_cast<uint4*>(&qf[i])[0] = src[0];
-          reinterpret_cast<uint4*>(&qf[i])[1] = src[1];
+          qf[i] = lds_frag(reinterpret_cast<const _Float16*>(qmix) + d0);
           continue;
         }
       }
@@ -2696,8 +2778,8 @@ __global__ __launch_bounds__(256)
         }
       }
 #pragma unroll
-      for (uint32_t j = 0; j < 16; j++)
-        qf[i][j] = (_Float16)v[j];
+      for (uint32_t j = 0; j < 8; j++)
+        qf[i][j] = attn_pack(v[2 * j], v[2 * j + 1]);
     }
   }
   /* Softmax state of the heads this half-wave owns (4 wave + 2 jj + h). */
@@ -2716,57 +2798,63 @@ __global__ __launch_bounds__(256)
   __syncthreads();
 
   /* Staging: two floats of window rows, (code byte, scale byte) of
-   * compressed rows. */
+   * compressed rows. A window row's address is the same for every lane, so
+   * it is scalar arithmetic. The compressed rows' stay 32-bit vector offsets
+   * from the uniform bases (a context's rows stay far below 4 GiB): reading
+   * their indices into scalar registers was 15% slower. */
   uint2 raw[ROWS];
   const auto fetch = [&](uint32_t tile) {
     if (tile < window_tiles) {
 #pragma unroll
       for (uint32_t r = 0; r < ROWS; r++) {
         const uint32_t pos = lo + min(tile * ROWS + r, n_window - 1);
-        const float* base = pos < pos0 ? ring : chunk;
-        const uint32_t at =
-            (pos < pos0 ? pos & (window - 1) : pos - pos0) * DIM + 2 * tid;
-        raw[r] = *reinterpret_cast<const uint2*>(base + at);
+        const auto at = (int32_t)(pos - pos0);
+        const float* row = at < 0 ? ring + (uint64_t)(pos & (window - 1)) * DIM
+                                  : chunk + (uint64_t)(uint32_t)at * DIM;
+        const uint64_t pair =
+            uniform_ptr(reinterpret_cast<const uint64_t*>(row))[tid];
+        raw[r] = make_uint2((uint32_t)pair, (uint32_t)(pair >> 32));
       }
     } else {
       const uint32_t c0 = (tile - window_tiles) * ROWS;
 #pragma unroll
       for (uint32_t r = 0; r < ROWS; r++) {
-        /* 32-bit offsets from the uniform bases (a context's rows stay far
-         * below 4 GiB). */
         const uint32_t row = comp_idx[min(c0 + r, n_comp - 1)];
         raw[r] = make_uint2(comp.codes[row * (DIM / 2) + tid],
                             comp.scales[row * (DIM / 16) + tid / 8]);
       }
     }
   };
-  /* The tile's columns 2 t (even) and 2 t + 1 (odd) as B operands. */
-  attn_half16 col_even, col_odd;
-  const auto put = [&](uint32_t r, uint32_t pair) {
-    const attn_half2 v = __builtin_bit_cast(attn_half2, pair);
-    col_even[r] = v.x;
-    col_odd[r] = v.y;
-    *reinterpret_cast<uint32_t*>(&kv_row[r * kAttnRowPitch + 2 * tid]) = pair;
+  /* The tile's columns 2 t (even) and 2 t + 1 (odd) as B operands, and its
+   * rows' values of both in LDS. */
+  attn_frag col_even, col_odd;
+  const auto put = [&](uint32_t r, uint32_t pair0, uint32_t pair1) {
+    col_even[r / 2] = __builtin_amdgcn_perm(pair1, pair0, 0x05040100u);
+    col_odd[r / 2] = __builtin_amdgcn_perm(pair1, pair0, 0x07060302u);
+    auto* at = reinterpret_cast<uint32_t*>(&kv_row[2 * tid]);
+    at[r * (kAttnRowPitch / 2)] = pair0;
+    at[(r + 1) * (kAttnRowPitch / 2)] = pair1;
   };
   /* One branch per tile, not per row. */
   const auto store = [&](uint32_t tile) {
     if (tile < window_tiles) {
+      const auto pair = [&](uint32_t r) {
+        return attn_pack(__uint_as_float(raw[r].x), __uint_as_float(raw[r].y));
+      };
 #pragma unroll
-      for (uint32_t r = 0; r < ROWS; r++) {
-        const _Float16 a = (_Float16)__uint_as_float(raw[r].x),
-                       b = (_Float16)__uint_as_float(raw[r].y);
-        put(r, (uint32_t)__builtin_bit_cast(uint16_t, a) |
-                   (uint32_t)__builtin_bit_cast(uint16_t, b) << 16);
-      }
+      for (uint32_t r = 0; r < ROWS; r += 2)
+        put(r, pair(r), pair(r + 1));
     } else {
+      const auto pair = [&](uint32_t r) {
+        const _Float16 sc =
+            __builtin_bit_cast(_Float16, (uint16_t)(raw[r].y << 7));
+        return __builtin_bit_cast(
+            uint32_t, __builtin_bit_cast(attn_half2, fp4_pairs[raw[r].x]) *
+                          attn_half2{sc, sc});
+      };
 #pragma unroll
-      for (uint32_t r = 0; r < ROWS; r++) {
-        const _Float16 sc = __builtin_bit_cast(_Float16, e4m3_half[raw[r].y]);
-        const attn_half2 v =
-            __builtin_bit_cast(attn_half2, fp4_pairs[raw[r].x]) *
-            attn_half2{sc, sc};
-        put(r, __builtin_bit_cast(uint32_t, v));
-      }
+      for (uint32_t r = 0; r < ROWS; r += 2)
+        put(r, pair(r), pair(r + 1));
     }
   };
 
@@ -2789,9 +2877,8 @@ __global__ __launch_bounds__(256)
       attn_float8 s = attn_float8{};
 #pragma unroll
       for (uint32_t i = 0; i < 8; i++)
-        s = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(
-            lds_half16(&kv_row[l16 * kAttnRowPitch + qk_dim + 16 * i]), qf[i],
-            s);
+        s = attn_wmma(lds_frag(&kv_row[l16 * kAttnRowPitch + qk_dim + 16 * i]),
+                      qf[i], s);
       /* Accumulator element e of a lane is (row 2 e + lane / 16, head lane %
        * 16). */
 #pragma unroll
@@ -2823,33 +2910,38 @@ __global__ __launch_bounds__(256)
 #pragma clang fp reassociate(off) contract(off)
         soft_den[jj] = __builtin_fmaf(soft_den[jj], factor, last) + part_sum;
       }
-      soft_max[jj] = m_new;
-      if (l16 == 0)
+      if (l16 == 0) {
         softmax_rescale[head] = factor;
+        if (m_new != soft_max[jj])
+          softmax_moved[head / 16] = tile;
+      }
+      soft_max[jj] = m_new;
       probs[head * kAttnProbPitch + l16] = (_Float16)e;
     }
     lds_barrier();
 
     /* Output: probabilities (A operand: lane = head) by the staged columns. */
     {
-      const attn_half16 cols[4] = {col_even, col_odd, swap_halves(col_even),
-                                   swap_halves(col_odd)};
+      const attn_frag cols[4] = {col_even, col_odd, swap_halves(col_even),
+                                 swap_halves(col_odd)};
 #pragma unroll
       for (uint32_t hb = 0; hb < 2; hb++) {
-        const attn_half16 pa =
-            lds_half16(&probs[(16 * hb + l16) * kAttnProbPitch]);
-        float factor[8];
-#pragma unroll
-        for (uint32_t e = 0; e < 8; e++)
-          factor[e] = softmax_rescale[16 * hb + 2 * e + h];
-#pragma unroll
-        for (uint32_t c = 0; c < 4; c++) {
+        const attn_frag pa = lds_frag(&probs[(16 * hb + l16) * kAttnProbPitch]);
+        /* With every maximum unchanged the factors are all 1. */
+        if (softmax_moved[hb] == tile) {
+          float factor[8];
 #pragma unroll
           for (uint32_t e = 0; e < 8; e++)
-            acc[4 * hb + c][e] *= factor[e];
-          acc[4 * hb + c] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(
-              pa, cols[c], acc[4 * hb + c]);
+            factor[e] = softmax_rescale[16 * hb + 2 * e + h];
+#pragma unroll
+          for (uint32_t c = 0; c < 4; c++)
+#pragma unroll
+            for (uint32_t e = 0; e < 8; e++)
+              acc[4 * hb + c][e] *= factor[e];
         }
+#pragma unroll
+        for (uint32_t c = 0; c < 4; c++)
+          acc[4 * hb + c] = attn_wmma(pa, cols[c], acc[4 * hb + c]);
       }
     }
     /* The next store overwrites kv_row and the next softmax probs. */
@@ -2944,8 +3036,8 @@ constexpr uint32_t kAttnPartial = 512 + 4;
 __global__ __launch_bounds__(512) void attention_split_kernel(
     const float* q, const float* ring, const float* chunk, uint32_t window,
     uint32_t floor, ds41_fp4_rows comp, const uint32_t* all_idx, uint32_t k,
-    uint32_t ratio, float* partial, uint32_t pos0, uint32_t heads,
-    float scale) {
+    uint32_t ratio, float* partial, uint32_t pos0, uint32_t heads, float scale,
+    const float* inv_freq) {
   typedef _Float16 half2_t __attribute__((ext_vector_type(2)));
   constexpr uint32_t DIM = 512, STAGE = 16;
   const uint32_t token = blockIdx.z;
@@ -2973,8 +3065,26 @@ __global__ __launch_bounds__(512) void attention_split_kernel(
 
   const float4* q4 = reinterpret_cast<const float4*>(
       q + ((uint64_t)token * heads + head) * DIM);
-  const float4 q0 = q4[lane], q1 = q4[lane + 32], q2 = q4[lane + 64],
-               q3 = q4[lane + 96];
+  const float4 q0 = q4[lane], q1 = q4[lane + 32], q2 = q4[lane + 64];
+  float4 q3 = q4[lane + 96];
+  /* With inv_freq, rope_tail's rotation of the last kAttnRope dimensions
+   * (lanes 16-31 of q3), its expressions and contraction; the empty asm
+   * keeps the score sums from reassociating with it. */
+  if (inv_freq && lane >= 16) {
+    const uint32_t pair0 = 2 * lane - 32;
+    float* v = &q3.x;
+#pragma unroll
+    for (uint32_t k = 0; k < 2; k++) {
+      const float angle = (float)p * inv_freq[pair0 + k];
+      const float c = cosf(angle);
+      const float sn = sinf(angle);
+      const float re = v[2 * k];
+      const float im = v[2 * k + 1];
+      v[2 * k] = __builtin_fmaf(re, c, -(im * sn));
+      v[2 * k + 1] = __builtin_fmaf(im, c, re * sn);
+    }
+  }
+  __asm__ volatile("" : "+v"(q3.x), "+v"(q3.y), "+v"(q3.z), "+v"(q3.w));
   float m = -INFINITY, l = 0.0f;
   float4 o0 = make_float4(0.0f, 0.0f, 0.0f, 0.0f), o1 = o0, o2 = o0, o3 = o0;
   auto dot4 = [](const float4& a, const float4& b) {
@@ -3093,12 +3203,33 @@ __global__ __launch_bounds__(512) void attention_split_kernel(
  * and applies rope_fp8_block's inverse rotation and FP8 rounding (block maximum
  * over 8 lanes) to the values ds41_v41_rope_fp8 would read back. 128 threads.
  */
+/* Row t of chunk into slot (pos0 + t) % window of ring: the window ring's
+ * newest rows, stored once the attention has read the ring. */
+__device__ __forceinline__ void store_ring_row(float* ring, const float* chunk,
+                                               uint32_t window, uint32_t pos0,
+                                               uint32_t t) {
+  const float4* src =
+      reinterpret_cast<const float4*>(chunk + (uint64_t)t * 512);
+  float4* dst =
+      reinterpret_cast<float4*>(ring + (uint64_t)((pos0 + t) % window) * 512);
+  for (uint32_t i = threadIdx.x; i < 128; i += blockDim.x)
+    dst[i] = src[i];
+}
+
+__global__ void store_ring_kernel(float* ring, const float* chunk,
+                                  uint32_t window, uint32_t pos0) {
+  store_ring_row(ring, chunk, window, pos0, blockIdx.x);
+}
+
 __global__ void attention_combine_kernel(const float* partial,
                                          const float* sinks, float* out,
                                          uint32_t heads, const float* inv_freq,
-                                         uint32_t pos0) {
+                                         uint32_t pos0, float* ring_store,
+                                         const float* chunk, uint32_t window) {
   const uint32_t head = blockIdx.x;
   const uint32_t token = blockIdx.y;
+  if (ring_store && head == 0)
+    store_ring_row(ring_store, chunk, window, pos0, token);
   const float* part =
       partial + ((uint64_t)token * heads + head) * kAttnSplits * kAttnPartial;
   float m = sinks[head];
@@ -3580,6 +3711,86 @@ __global__ void __launch_bounds__(1024)
     tokens[index] = id_map && best_i[0] >= 0 ? id_map[best_i[0]] : best_i[0];
 }
 
+/* argmax_bias_kernel's selection (bias-free) over a row in kArgmaxBlocks
+ * blocks: block b of row r leaves its best finite (value, lowest index) in
+ * g_argmax_v/i[r][b], and the row's last block merges them by the same
+ * order, so the token is the one block's. */
+constexpr uint32_t kArgmaxBlocks = 64, kArgmaxRows = 64;
+__device__ float g_argmax_v[kArgmaxRows][kArgmaxBlocks];
+__device__ int32_t g_argmax_i[kArgmaxRows][kArgmaxBlocks];
+__device__ uint32_t g_argmax_done[kArgmaxRows];
+
+__device__ __forceinline__ bool argmax_better(float ov, int32_t oi, float v,
+                                              int32_t i) {
+  return oi >= 0 && (i < 0 || ov > v || (ov == v && oi < i));
+}
+
+__global__ void __launch_bounds__(256)
+    argmax_wide_kernel(const float* x, uint32_t n, int32_t* tokens) {
+  const uint32_t row = blockIdx.y;
+  x += (uint64_t)row * n;
+  __shared__ float best_v[256];
+  __shared__ int32_t best_i[256];
+  __shared__ bool last;
+  const uint32_t stride = gridDim.x * blockDim.x;
+  float v = -INFINITY;
+  int32_t at = -1;
+  for (uint32_t i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += stride) {
+    const float s = x[i];
+    if (isfinite(s) && (at < 0 || s > v)) {
+      v = s;
+      at = (int32_t)i;
+    }
+  }
+  best_v[threadIdx.x] = v;
+  best_i[threadIdx.x] = at;
+  __syncthreads();
+  for (uint32_t step = blockDim.x / 2; step > 0; step >>= 1) {
+    if (threadIdx.x < step &&
+        argmax_better(best_v[threadIdx.x + step], best_i[threadIdx.x + step],
+                      best_v[threadIdx.x], best_i[threadIdx.x])) {
+      best_v[threadIdx.x] = best_v[threadIdx.x + step];
+      best_i[threadIdx.x] = best_i[threadIdx.x + step];
+    }
+    __syncthreads();
+  }
+  if (threadIdx.x == 0) {
+    g_argmax_v[row][blockIdx.x] = best_v[0];
+    g_argmax_i[row][blockIdx.x] = best_i[0];
+    __threadfence();
+    last = atomicAdd(&g_argmax_done[row], 1u) == gridDim.x - 1;
+  }
+  __syncthreads();
+  if (!last || threadIdx.x >= 32)
+    return;
+  __threadfence();
+  /* One warp merges the blocks: lane l takes blocks l and l + 32. */
+  float bv = -INFINITY;
+  int32_t bi = -1;
+  for (uint32_t b = threadIdx.x; b < gridDim.x; b += 32) {
+    const float ov = __hip_atomic_load(&g_argmax_v[row][b], __ATOMIC_RELAXED,
+                                       __HIP_MEMORY_SCOPE_AGENT);
+    const int32_t oi = __hip_atomic_load(&g_argmax_i[row][b], __ATOMIC_RELAXED,
+                                         __HIP_MEMORY_SCOPE_AGENT);
+    if (argmax_better(ov, oi, bv, bi)) {
+      bv = ov;
+      bi = oi;
+    }
+  }
+  for (uint32_t off = 16; off > 0; off >>= 1) {
+    const float ov = __shfl_xor(bv, off, 32);
+    const int32_t oi = __shfl_xor(bi, off, 32);
+    if (argmax_better(ov, oi, bv, bi)) {
+      bv = ov;
+      bi = oi;
+    }
+  }
+  if (threadIdx.x == 0) {
+    tokens[row] = bi;
+    g_argmax_done[row] = 0;
+  }
+}
+
 /* Markov rows fused with their selection: block b owns tokens
  * [b * span, (b + 1) * span) and emits its kSel best finite values of
  * logits[t] + W2[t] . x (W2 FP16 rows of 256), descending and then lowest
@@ -3806,8 +4017,10 @@ constexpr uint32_t kRouteMaxExperts = 512, kRouteMaxK = 16,
 __global__ void __launch_bounds__(kRouteMaxExperts)
     route_kernel(const float* all_logits, const float* bias, int32_t* all_ids,
                  float* all_weights, uint32_t n_experts, uint32_t k,
-                 float route_scale, int32_t* all_ranked = nullptr,
-                 uint32_t ranks = 0) {
+                 float route_scale, int32_t* all_ranked, uint32_t ranks,
+                 uint32_t* done, uint32_t count) {
+  if (done)
+    ds41_ticket_wait(done, count);
   __shared__ float cand_v[kRouteWaves][kRouteMaxK];
   __shared__ float cand_s[kRouteWaves][kRouteMaxK];
   __shared__ uint32_t cand_i[kRouteWaves][kRouteMaxK];
@@ -3824,7 +4037,8 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
   float score = 0.0f, choice = -INFINITY;
   uint32_t idx = 0xffffffffu;
   if (e < n_experts) {
-    const float x = logits[e];
+    const float x = __hip_atomic_load(&logits[e], __ATOMIC_RELAXED,
+                                      __HIP_MEMORY_SCOPE_AGENT);
     const float softplus = x > 20.0f ? x : log1pf(expf(x));
     score = sqrtf(softplus);
     choice = score + bias[e];
@@ -3912,6 +4126,8 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
       sum += picked[s];
     for (uint32_t s = 0; s < k; s++)
       weights[s] = picked[s] / (sum + 1.0e-20f) * route_scale;
+    if (done)
+      ds41_ticket_post(done);
   }
 }
 
@@ -4032,13 +4248,20 @@ extern "C" int ds41_v41_matmul_f16(const uint16_t* w, const float* x,
 }
 
 extern "C" int ds41_v41_matmul_f32(const float* w, const float* x, float* out,
-                                   uint32_t rows, uint32_t k, uint32_t n) {
+                                   uint32_t rows, uint32_t k, uint32_t n,
+                                   ds41_v41_ticket* ticket) {
   const uint32_t rows_per_block = kThreads / 32;
   const dim3 grid((rows + rows_per_block - 1) / rows_per_block,
                   (n + kTokenTile - 1) / kTokenTile);
-  if (n <= 16)
+  if (ticket) {
+    if (n > 16 || rows % rows_per_block != 0)
+      return 1;
+    (void)ds41_launch_ticket(ticket, grid.x * n, matmul_f32_row_token_kernel,
+                             dim3(grid.x, n), dim3(kThreads), w, x, out, rows,
+                             k, ticket->done);
+  } else if (n <= 16)
     matmul_f32_row_token_kernel<<<dim3(grid.x, n), kThreads>>>(w, x, out, rows,
-                                                               k);
+                                                               k, nullptr);
   else
     matmul_kernel<float><<<grid, kThreads>>>(w, x, out, rows, k, n);
   return launch_ok("f32 matmul");
@@ -4197,15 +4420,26 @@ extern "C" int ds41_v41_hc_mix(const float* fn, const float* h,
                                float* mixes, float* pre, float* post,
                                float* comb, uint32_t hc, uint32_t dim,
                                float eps, uint32_t iters, float hc_eps,
-                               uint32_t n, hipStream_t stream) {
+                               uint32_t n, hipStream_t stream, int unordered,
+                               const ds41_v41_ticket* after) {
+  if (after && (!unordered || stream || n > kMixSmallTokens))
+    return 1;
   if (n <= kMixSmallTokens && hc == 4 && (hc * dim) % 4 == 0) {
+    if (unordered && !stream) {
+      ds41_launch_unordered(
+          hc_mix_small_kernel<4>, dim3((2 * hc + hc * hc) * kMixSlices, n),
+          dim3(kMixSmallThreads), fn, h, scale, base, mixes, pre, post, comb,
+          hc * dim, eps, iters, hc_eps, after ? after->done : nullptr,
+          after ? after->count : 0);
+      return launch_ok("hc mix");
+    }
     hc_mix_small_kernel<4>
         <<<dim3((2 * hc + hc * hc) * kMixSlices, n), kMixSmallThreads, 0,
            stream>>>(fn, h, scale, base, mixes, pre, post, comb, hc * dim, eps,
-                     iters, hc_eps);
+                     iters, hc_eps, nullptr, 0);
     return launch_ok("hc mix");
   }
-  if (stream)
+  if (stream || unordered)
     return 1;
   return ds41_v41_hc_mixes(fn, h, mixes, hc, dim, eps, n) ||
          ds41_v41_hc_sinkhorn(mixes, scale, base, pre, post, comb, hc, iters,
@@ -4226,25 +4460,43 @@ extern "C" int ds41_v41_hc_sinkhorn(const float* mixes, const float* scale,
 extern "C" int ds41_v41_hc_state_pass(
     const float* y, const float* x, uint32_t rows, const float* post,
     const float* comb, const float* h, float* h_out, const float* pre,
-    const float* norm_w, float* xn, const float* fn, float* mixes, uint32_t hc,
-    uint32_t dim, float eps, uint32_t n) {
-  if (hc != 4 || dim % 256 != 0 || dim / 8 > 1024 || (rows && !y))
+    const float* norm_w, float* xn, uint16_t* xn_half, const float* fn,
+    float* mixes, uint32_t hc, uint32_t dim, float eps, uint32_t n) {
+  if (hc != 4 || dim % 256 != 0 || dim / 8 > 1024 || (rows && (!y || !h_out)))
     return 1;
   if (n == 0)
     return 0;
+  auto* half = reinterpret_cast<_Float16*>(xn_half);
   const dim3 grid((n + kMixTokens - 1) / kMixTokens);
   if (y && rows > 0 && dim / 8 <= 640)
-    hc_state_pass_moe_kernel<<<n, dim / 8>>>(y, x, rows, post, comb, h, h_out,
-                                             pre, norm_w, xn, fn, mixes, dim, n,
-                                             eps);
+    hc_state_pass_moe_kernel<false>
+        <<<n, dim / 8>>>(y, x, rows, post, comb, nullptr, nullptr, nullptr, h,
+                         h_out, pre, norm_w, xn, half, fn, mixes, dim, n, eps);
   else if (y)
     hc_state_pass_kernel<true><<<grid, dim / 8>>>(y, x, rows, post, comb, h,
-                                                  h_out, pre, norm_w, xn, fn,
-                                                  mixes, dim, n, eps);
+                                                  h_out, pre, norm_w, xn, half,
+                                                  fn, mixes, dim, n, eps);
   else
-    hc_state_pass_kernel<false><<<grid, dim / 8>>>(
-        y, x, 0, post, comb, h, h_out, pre, norm_w, xn, fn, mixes, dim, n, eps);
+    hc_state_pass_kernel<false><<<grid, dim / 8>>>(y, x, 0, post, comb, h,
+                                                   h_out, pre, norm_w, xn, half,
+                                                   fn, mixes, dim, n, eps);
   return launch_ok("hc state pass");
+}
+
+extern "C" int ds41_v41_hc_state_pass_deferred(
+    const float* y0, const float* post0, const float* comb0, const float* y,
+    const float* x, uint32_t rows, const float* post, const float* comb,
+    float* h, const float* pre, const float* norm_w, float* xn,
+    uint16_t* xn_half, const float* fn, float* mixes, uint32_t hc, uint32_t dim,
+    float eps, uint32_t n) {
+  if (hc != 4 || dim % 256 != 0 || dim / 8 > 640 || !y0 || !y)
+    return 1;
+  if (n == 0)
+    return 0;
+  hc_state_pass_moe_kernel<true><<<n, dim / 8>>>(
+      y, x, rows, post, comb, y0, post0, comb0, h, h, pre, norm_w, xn,
+      reinterpret_cast<_Float16*>(xn_half), fn, mixes, dim, n, eps);
+  return launch_ok("hc deferred state pass");
 }
 
 extern "C" int ds41_v41_hc_state_pass_summed(const float* y, const float* post,
@@ -4260,14 +4512,14 @@ extern "C" int ds41_v41_hc_state_pass_summed(const float* y, const float* post,
     return 0;
   /* The kernel ds41_v41_hc_state_pass takes for routed rows, with none. */
   if (dim / 8 <= 640)
-    hc_state_pass_moe_kernel<<<n, dim / 8>>>(y, nullptr, 0, post, comb, h,
-                                             h_out, pre, norm_w, xn, fn, mixes,
-                                             dim, n, eps);
+    hc_state_pass_moe_kernel<false><<<n, dim / 8>>>(
+        y, nullptr, 0, post, comb, nullptr, nullptr, nullptr, h, h_out, pre,
+        norm_w, xn, nullptr, fn, mixes, dim, n, eps);
   else
     hc_state_pass_kernel<true>
         <<<dim3((n + kMixTokens - 1) / kMixTokens), dim / 8>>>(
-            y, nullptr, 0, post, comb, h, h_out, pre, norm_w, xn, fn, mixes,
-            dim, n, eps);
+            y, nullptr, 0, post, comb, h, h_out, pre, norm_w, xn, nullptr, fn,
+            mixes, dim, n, eps);
   return launch_ok("hc state pass");
 }
 
@@ -4514,11 +4766,20 @@ extern "C" int ds41_v41_attention(
     uint32_t ratio, const float* sinks, float* out, uint16_t* out_half,
     float* partial, uint32_t pos0, uint32_t n, uint32_t heads,
     uint32_t head_dim, float scale, const float* inv_freq, uint32_t rope_dim,
-    float* rope_scratch) {
+    float* rope_scratch, float* ring_store) {
   static_assert(DS41_V41_ATTN_PARTIAL_PER_HEAD == kAttnSplits * kAttnPartial,
                 "partial layout");
   if (inv_freq && (rope_dim % 32 != 0 || rope_dim > head_dim))
     return 1;
+  if (ring_store && (head_dim != 512 || n > window))
+    return 1;
+  /* The other forms store the ring rows after their attention. */
+  const auto store = [&]() {
+    if (!ring_store)
+      return 0;
+    store_ring_kernel<<<n, 128>>>(ring_store, chunk, window, pos0);
+    return launch_ok("store ring");
+  };
   /* The split form gives each row its own blocks, so every row keeps the
    * arithmetic of a single-row launch. */
   const bool split = partial && n <= DS41_V41_ATTN_SPLIT_MAX_TOKENS &&
@@ -4540,26 +4801,26 @@ extern "C" int ds41_v41_attention(
     attention_f16_kernel<false><<<dim3(n, heads / 32), 256>>>(
         q, ring, chunk, window, floor, comp, idx, k, ratio, sinks, out,
         reinterpret_cast<_Float16*>(out_half), pos0, heads, scale, rope);
-    return launch_ok("attention");
+    return launch_ok("attention") || store();
   }
   if (out_half)
     return 1;
   if (split) {
-    /* The combine applies the output rotation and FP8 rounding itself. (A
-     * rotation of q in the split kernel's registers reassociated its score
-     * sums: q keeps its own pass.) */
+    /* The split kernel rotates q in its registers, and the combine applies
+     * the output rotation and FP8 rounding itself. */
     const float* freq = inv_freq && rope_dim == kAttnRope ? inv_freq : nullptr;
-    if (inv_freq && ds41_v41_rope_tail(q, n * heads, head_dim, rope_dim,
-                                       inv_freq, pos0, heads, 1, 0))
+    if (inv_freq && !freq &&
+        ds41_v41_rope_tail(q, n * heads, head_dim, rope_dim, inv_freq, pos0,
+                           heads, 1, 0))
       return 1;
     attention_split_kernel<<<dim3(heads / kAttnSplitHeads, kAttnSplits, n),
                              32 * kAttnSplitHeads>>>(
         q, ring, chunk, window, floor, comp, idx, k, ratio, partial, pos0,
-        heads, scale);
+        heads, scale, freq);
     if (launch_ok("attention split"))
       return 1;
-    attention_combine_kernel<<<dim3(heads, n), 128>>>(partial, sinks, out,
-                                                      heads, freq, pos0);
+    attention_combine_kernel<<<dim3(heads, n), 128>>>(
+        partial, sinks, out, heads, freq, pos0, ring_store, chunk, window);
     if (launch_ok("attention combine"))
       return 1;
     if (freq)
@@ -4574,7 +4835,7 @@ extern "C" int ds41_v41_attention(
     attention_kernel<<<dim3(heads, n), kThreads, shared>>>(
         q, ring, chunk, window, floor, comp, idx, k, ratio, sinks, out, pos0,
         heads, head_dim, scale);
-    if (launch_ok("attention"))
+    if (launch_ok("attention") || store())
       return 1;
   }
   return inv_freq ? ds41_v41_rope_fp8(out, n * heads, head_dim, rope_dim,
@@ -4609,12 +4870,20 @@ extern "C" int ds41_v41_attention_qrope(
 extern "C" int ds41_v41_route(const float* logits, const float* bias,
                               int32_t* ids, float* weights, uint32_t n_experts,
                               uint32_t k, float route_scale, uint32_t n,
-                              int32_t* ranked, uint32_t ranks) {
+                              int32_t* ranked, uint32_t ranks,
+                              ds41_v41_ticket* ticket) {
   if (n_experts == 0 || n_experts > kRouteMaxExperts || k == 0 ||
       k > kRouteMaxK || (ranked && (ranks <= k || ranks > kRouteMaxK)))
     return 1;
-  route_kernel<<<n, (n_experts + 31) / 32 * 32>>>(
-      logits, bias, ids, weights, n_experts, k, route_scale, ranked, ranks);
+  const uint32_t threads = (n_experts + 31) / 32 * 32;
+  if (ticket)
+    (void)ds41_launch_ticket(ticket, n, route_kernel, dim3(n), dim3(threads),
+                             logits, bias, ids, weights, n_experts, k,
+                             route_scale, ranked, ranks, ticket->done,
+                             ticket->count);
+  else
+    route_kernel<<<n, threads>>>(logits, bias, ids, weights, n_experts, k,
+                                 route_scale, ranked, ranks, nullptr, 0);
   return launch_ok("route");
 }
 
@@ -4757,7 +5026,10 @@ extern "C" int ds41_v41_argmax_rows(const float* x, uint32_t n, uint32_t rows,
                                     int32_t* tokens) {
   if (rows == 0)
     return 0;
-  argmax_bias_kernel<<<rows, 1024>>>(x, nullptr, n, tokens, 0);
+  if (rows <= kArgmaxRows)
+    argmax_wide_kernel<<<dim3(kArgmaxBlocks, rows), 256>>>(x, n, tokens);
+  else
+    argmax_bias_kernel<<<rows, 1024>>>(x, nullptr, n, tokens, 0);
   return launch_ok("argmax rows");
 }
 
@@ -4774,6 +5046,87 @@ namespace {
  * Computes the exact same per-stream expanded values as hc_expand_kernel /
  * hc_expand_sum_kernel, stores them to `out`, and immediately folds them into
  * the RMSNorm collapse without reading `out` back from memory. */
+/* One column i of token t: the expand of the attention or summed FFN rows
+ * into the four HC streams (stored to ot) and their collapse with pre, which
+ * it returns. */
+template<bool kSum, uint32_t kRows>
+__device__ __forceinline__ float hc_expand_column(
+    const float* x, const float* extra, uint32_t rows, const float* rt,
+    const float (&post_t)[4], const float (&comb_t)[16],
+    const float (&pre_t)[4], float* ot, uint64_t t, uint32_t dim, uint32_t i) {
+  float yt;
+  if constexpr (kSum) {
+    yt = extra ? extra[t * dim + i] : 0.0f;
+    if constexpr (kRows > 0) {
+      /* All rows load before the first add, which keep their order. */
+      float xr[kRows];
+#pragma unroll
+      for (uint32_t r = 0; r < kRows; r++)
+        xr[r] = x[(t * kRows + r) * dim + i];
+#pragma unroll
+      for (uint32_t r = 0; r < kRows; r++)
+        yt += xr[r];
+    } else {
+      for (uint32_t r = 0; r < rows; r++)
+        yt += x[(t * rows + r) * dim + i];
+    }
+  } else {
+    yt = x[t * dim + i];
+  }
+  float r0 = rt[i];
+  float r1 = rt[(uint64_t)dim + i];
+  float r2 = rt[(uint64_t)2 * dim + i];
+  float r3 = rt[(uint64_t)3 * dim + i];
+  float cacc = 0.0f;
+  {
+#pragma clang fp reassociate(off)
+#pragma unroll
+    for (uint32_t b = 0; b < 4; b++) {
+      float acc = post_t[b] * yt;
+      acc = __builtin_fmaf(comb_t[0 * 4 + b], r0, acc);
+      acc = __builtin_fmaf(comb_t[1 * 4 + b], r1, acc);
+      acc = __builtin_fmaf(comb_t[2 * 4 + b], r2, acc);
+      acc = __builtin_fmaf(comb_t[3 * 4 + b], r3, acc);
+      ot[(uint64_t)b * dim + i] = acc;
+      cacc = __builtin_fmaf(pre_t[b], acc, cacc);
+    }
+  }
+  return cacc;
+}
+
+/* Token t's post, pre and comb coefficients. */
+__device__ __forceinline__ void hc_coefficients(
+    const float* post, const float* pre, const float* comb, uint64_t t,
+    float (&post_t)[4], float (&pre_t)[4], float (&comb_t)[16]) {
+#pragma unroll
+  for (uint32_t b = 0; b < 4; b++) {
+    post_t[b] = post[t * 4 + b];
+    pre_t[b] = pre[t * 4 + b];
+  }
+#pragma unroll
+  for (uint32_t k = 0; k < 16; k++)
+    comb_t[k] = comb[t * 16 + k];
+}
+
+/* The collapsed row's norm: thread tid's sum of squares over its columns
+ * tid + j * kCollapseThreads in j order, the block sum, and the stores of
+ * xn. */
+__device__ __forceinline__ void hc_collapse_store(
+    const float (&v)[kCollapsePer], const float* norm_w, float* xn, uint64_t t,
+    uint32_t dim, float eps) {
+  float ss = 0.0f;
+#pragma unroll
+  for (uint32_t j = 0; j < kCollapsePer; j++)
+    ss += v[j] * v[j];
+  const float scale = rsqrtf(block_sum(ss) / (float)dim + eps);
+#pragma unroll
+  for (uint32_t j = 0; j < kCollapsePer; j++) {
+    const uint32_t i = threadIdx.x + j * kCollapseThreads;
+    if (i < dim)
+      xn[t * dim + i] = norm_w[i] * (v[j] * scale);
+  }
+}
+
 template<bool kSum, uint32_t kRows = 0>
 __global__ void __launch_bounds__(kCollapseThreads)
     hc_expand_collapse_norm_kernel(const float* x, const float* extra,
@@ -4783,72 +5136,72 @@ __global__ void __launch_bounds__(kCollapseThreads)
                                    const float* norm_w, float* xn, uint32_t dim,
                                    float eps) {
   const uint64_t t = blockIdx.x;
-  const float* rt = residual + t * 4 * dim;
-  const float* ct = comb + t * 16;
-  float* ot = out + t * 4 * dim;
   float post_t[4], pre_t[4], comb_t[16];
-#pragma unroll
-  for (uint32_t b = 0; b < 4; b++) {
-    post_t[b] = post[t * 4 + b];
-    pre_t[b] = pre[t * 4 + b];
-  }
-#pragma unroll
-  for (uint32_t k = 0; k < 16; k++)
-    comb_t[k] = ct[k];
+  hc_coefficients(post, pre, comb, t, post_t, pre_t, comb_t);
   float v[kCollapsePer];
-  float ss = 0.0f;
 #pragma unroll
   for (uint32_t j = 0; j < kCollapsePer; j++) {
     const uint32_t i = threadIdx.x + j * kCollapseThreads;
-    float cacc = 0.0f;
-    if (i < dim) {
-      float yt;
-      if constexpr (kSum) {
-        yt = extra ? extra[t * dim + i] : 0.0f;
-        if constexpr (kRows > 0) {
-          /* All rows load before the first add, which keep their order. */
-          float xr[kRows];
-#pragma unroll
-          for (uint32_t r = 0; r < kRows; r++)
-            xr[r] = x[(t * kRows + r) * dim + i];
-#pragma unroll
-          for (uint32_t r = 0; r < kRows; r++)
-            yt += xr[r];
-        } else {
-          for (uint32_t r = 0; r < rows; r++)
-            yt += x[(t * rows + r) * dim + i];
-        }
-      } else {
-        yt = x[t * dim + i];
-      }
-      float r0 = rt[i];
-      float r1 = rt[(uint64_t)dim + i];
-      float r2 = rt[(uint64_t)2 * dim + i];
-      float r3 = rt[(uint64_t)3 * dim + i];
-      {
-#pragma clang fp reassociate(off)
-#pragma unroll
-        for (uint32_t b = 0; b < 4; b++) {
-          float acc = post_t[b] * yt;
-          acc = __builtin_fmaf(comb_t[0 * 4 + b], r0, acc);
-          acc = __builtin_fmaf(comb_t[1 * 4 + b], r1, acc);
-          acc = __builtin_fmaf(comb_t[2 * 4 + b], r2, acc);
-          acc = __builtin_fmaf(comb_t[3 * 4 + b], r3, acc);
-          ot[(uint64_t)b * dim + i] = acc;
-          cacc = __builtin_fmaf(pre_t[b], acc, cacc);
-        }
-      }
-    }
-    v[j] = cacc;
-    ss += cacc * cacc;
+    v[j] = i < dim ? hc_expand_column<kSum, kRows>(
+                         x, extra, rows, residual + t * 4 * dim, post_t, comb_t,
+                         pre_t, out + t * 4 * dim, t, dim, i)
+                   : 0.0f;
   }
-  const float scale = rsqrtf(block_sum(ss) / (float)dim + eps);
-#pragma unroll
-  for (uint32_t j = 0; j < kCollapsePer; j++) {
-    const uint32_t i = threadIdx.x + j * kCollapseThreads;
-    if (i < dim)
-      xn[t * dim + i] = norm_w[i] * (v[j] * scale);
+  hc_collapse_store(v, norm_w, xn, t, dim, eps);
+}
+
+/* Small batches: workgroup (j, t) expands token t's columns
+ * j * kCollapseThreads + tid and leaves their collapse in g_collapse_v; the
+ * token's last workgroup (g_collapse_done, which it resets) runs
+ * hc_collapse_store over them, so every value matches the kernel above. */
+constexpr uint32_t kCollapseSplitTokens = 16;
+constexpr uint32_t kCollapseSplitDim = kCollapseThreads * kCollapsePer;
+__device__ uint32_t g_collapse_done[kCollapseSplitTokens];
+__device__ float g_collapse_v[kCollapseSplitTokens][kCollapseSplitDim];
+
+template<bool kSum, uint32_t kRows = 0>
+__global__ void __launch_bounds__(kCollapseThreads)
+    hc_expand_collapse_norm_split_kernel(const float* x, const float* extra,
+                                         uint32_t rows, const float* residual,
+                                         const float* post, const float* comb,
+                                         float* out, const float* pre,
+                                         const float* norm_w, float* xn,
+                                         uint32_t dim, float eps,
+                                         uint32_t* done, uint32_t count) {
+  if (done)
+    ds41_ticket_wait(done, count);
+  const uint64_t t = blockIdx.y;
+  const uint32_t j = blockIdx.x;
+  float post_t[4], pre_t[4], comb_t[16];
+  hc_coefficients(post, pre, comb, t, post_t, pre_t, comb_t);
+  const uint32_t i = threadIdx.x + j * kCollapseThreads;
+  if (i < dim)
+    g_collapse_v[t][i] = hc_expand_column<kSum, kRows>(
+        x, extra, rows, residual + t * 4 * dim, post_t, comb_t, pre_t,
+        out + t * 4 * dim, t, dim, i);
+  __shared__ bool last;
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    __threadfence();
+    last = atomicAdd(&g_collapse_done[t], 1u) == gridDim.x - 1;
   }
+  __syncthreads();
+  if (!last)
+    return;
+  __threadfence();
+  float v[kCollapsePer];
+#pragma unroll
+  for (uint32_t c = 0; c < kCollapsePer; c++) {
+    const uint32_t k = threadIdx.x + c * kCollapseThreads;
+    v[c] = k < dim ? __hip_atomic_load(&g_collapse_v[t][k], __ATOMIC_RELAXED,
+                                       __HIP_MEMORY_SCOPE_AGENT)
+                   : 0.0f;
+  }
+  if (threadIdx.x == 0)
+    g_collapse_done[t] = 0;
+  hc_collapse_store(v, norm_w, xn, t, dim, eps);
+  if (done)
+    ds41_ticket_post_group(done);
 }
 
 __device__ uint32_t g_router_done[1];
@@ -4860,7 +5213,10 @@ __device__ uint32_t g_router_done[1];
 __global__ void __launch_bounds__(128) router_bf16_route_single_kernel(
     const uint16_t* w, const float* x, float* logits, const float* bias,
     int32_t* ids, float* weights, uint32_t n_experts, uint32_t dim, uint32_t k,
-    float route_scale, int32_t* ranked, uint32_t ranks) {
+    float route_scale, int32_t* ranked, uint32_t ranks, uint32_t* done,
+    const uint32_t* after, uint32_t count) {
+  if (after)
+    ds41_ticket_wait(after, count);
   constexpr uint32_t kThreads = 128;
   constexpr uint32_t kWaves = kThreads / 32;
   constexpr uint32_t kPerT = (kRouteMaxExperts + kThreads - 1u) / kThreads;
@@ -5018,6 +5374,8 @@ __global__ void __launch_bounds__(128) router_bf16_route_single_kernel(
       sum += picked[s];
     for (uint32_t s = 0; s < k; s++)
       weights[s] = picked[s] / (sum + 1.0e-20f) * route_scale;
+    if (done)
+      ds41_ticket_post(done);
   }
 }
 
@@ -5033,7 +5391,7 @@ template<uint32_t kBatch>
 __global__ void __launch_bounds__(kRouteMaxExperts)
     router_bf16_logits_kernel(const uint16_t* w, const float* x,
                               float* all_logits, uint32_t n_experts,
-                              uint32_t dim, uint32_t n_tokens) {
+                              uint32_t dim, uint32_t n_tokens, uint32_t* done) {
   const uint32_t t0 = blockIdx.y * kBatch;
   const uint32_t nt = min(kBatch, n_tokens - t0);
   const uint32_t waves = blockDim.x / warpSize;
@@ -5088,6 +5446,9 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
       }
     }
   }
+  if (done) {
+    ds41_ticket_post_group(done);
+  }
 }
 
 }  // namespace
@@ -5095,13 +5456,26 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
 extern "C" int ds41_v41_hc_expand_collapse_norm(
     const float* y, const float* residual, const float* post, const float* comb,
     float* out, const float* pre, const float* norm_w, float* xn, uint32_t hc,
-    uint32_t dim, float eps, uint32_t n) {
-  if (hc != 4 || dim > kCollapseThreads * kCollapsePer)
+    uint32_t dim, float eps, uint32_t n, ds41_v41_ticket* ticket) {
+  if (hc != 4 || dim > kCollapseThreads * kCollapsePer ||
+      (ticket && n > kCollapseSplitTokens))
     return 1;
   if (n == 0)
     return 0;
-  hc_expand_collapse_norm_kernel<false><<<n, kCollapseThreads>>>(
-      y, nullptr, 0, residual, post, comb, out, pre, norm_w, xn, dim, eps);
+  if (ticket)
+    (void)ds41_launch_ticket(
+        ticket, n, hc_expand_collapse_norm_split_kernel<false>,
+        dim3((dim + kCollapseThreads - 1) / kCollapseThreads, n),
+        dim3(kCollapseThreads), y, nullptr, 0, residual, post, comb, out, pre,
+        norm_w, xn, dim, eps, ticket->done, ticket->count);
+  else if (n <= kCollapseSplitTokens)
+    hc_expand_collapse_norm_split_kernel<false>
+        <<<dim3((dim + kCollapseThreads - 1) / kCollapseThreads, n),
+           kCollapseThreads>>>(y, nullptr, 0, residual, post, comb, out, pre,
+                               norm_w, xn, dim, eps, nullptr, 0);
+  else
+    hc_expand_collapse_norm_kernel<false><<<n, kCollapseThreads>>>(
+        y, nullptr, 0, residual, post, comb, out, pre, norm_w, xn, dim, eps);
   return launch_ok("hc expand collapse norm");
 }
 
@@ -5114,7 +5488,12 @@ extern "C" int ds41_v41_hc_expand_sum_collapse_norm(
     return 1;
   if (n == 0)
     return 0;
-  if (rows == kCollapseRows)
+  if (rows == kCollapseRows && n <= kCollapseSplitTokens)
+    hc_expand_collapse_norm_split_kernel<true, kCollapseRows>
+        <<<dim3((dim + kCollapseThreads - 1) / kCollapseThreads, n),
+           kCollapseThreads>>>(x, extra, rows, residual, post, comb, out, pre,
+                               norm_w, xn, dim, eps, nullptr, 0);
+  else if (rows == kCollapseRows)
     hc_expand_collapse_norm_kernel<true, kCollapseRows>
         <<<n, kCollapseThreads>>>(x, extra, rows, residual, post, comb, out,
                                   pre, norm_w, xn, dim, eps);
@@ -5124,37 +5503,54 @@ extern "C" int ds41_v41_hc_expand_sum_collapse_norm(
   return launch_ok("hc expand sum collapse norm");
 }
 
-extern "C" int ds41_v41_router_bf16_route(const uint16_t* w, const float* x,
-                                          float* logits, const float* bias,
-                                          int32_t* ids, float* weights,
-                                          uint32_t n_experts, uint32_t dim,
-                                          uint32_t k, float route_scale,
-                                          uint32_t n, hipStream_t stream,
-                                          int32_t* ranked, uint32_t ranks) {
+extern "C" int ds41_v41_router_bf16_route(
+    const uint16_t* w, const float* x, float* logits, const float* bias,
+    int32_t* ids, float* weights, uint32_t n_experts, uint32_t dim, uint32_t k,
+    float route_scale, uint32_t n, hipStream_t stream, int32_t* ranked,
+    uint32_t ranks, ds41_v41_ticket* ticket, const ds41_v41_ticket* after) {
   if (n == 0)
     return 0;
   if (n > DS41_V41_ROUTER_FUSED_MAX_TOKENS || n_experts == 0 ||
       n_experts > kRouteMaxExperts || k == 0 || k > kRouteMaxK ||
-      (dim % 8) != 0 || (ranked && (ranks <= k || ranks > kRouteMaxK)))
+      (dim % 8) != 0 || (ranked && (ranks <= k || ranks > kRouteMaxK)) ||
+      (ticket && stream) || (after && (n != 1 || !ticket)))
     return 1;
   if (n == 1) {
     const uint32_t gx = (n_experts + 3u) / 4u;
-    router_bf16_route_single_kernel<<<gx, 128, 0, stream>>>(
-        w, x, logits, bias, ids, weights, n_experts, dim, k, route_scale,
-        ranked, ranks);
+    if (ticket)
+      (void)ds41_launch_ticket(
+          ticket, 1, router_bf16_route_single_kernel, dim3(gx), dim3(128), w, x,
+          logits, bias, ids, weights, n_experts, dim, k, route_scale, ranked,
+          ranks, ticket->done, after ? after->done : nullptr,
+          after ? after->count : 0);
+    else
+      router_bf16_route_single_kernel<<<gx, 128, 0, stream>>>(
+          w, x, logits, bias, ids, weights, n_experts, dim, k, route_scale,
+          ranked, ranks, nullptr, nullptr, 0);
     return launch_ok("router bf16 route");
   }
   const uint32_t threads = (n_experts + 31u) / 32u * 32u;
   const uint32_t waves = threads / 32u;
   const uint32_t gx = (n_experts + waves - 1u) / waves;
+  const uint32_t gy = n <= 4 ? 1 : (n + 7u) / 8u;
+  if (ticket) {
+    const auto kernel =
+        n <= 4 ? router_bf16_logits_kernel<4> : router_bf16_logits_kernel<8>;
+    if (!ds41_launch_ticket(ticket, gx * gy, kernel, dim3(gx, gy),
+                            dim3(threads), w, x, logits, n_experts, dim, n,
+                            ticket->done))
+      return launch_ok("router bf16 logits");
+    return ds41_v41_route(logits, bias, ids, weights, n_experts, k, route_scale,
+                          n, ranked, ranks, ticket);
+  }
   if (n <= 4)
-    router_bf16_logits_kernel<4>
-        <<<dim3(gx, 1), threads, 0, stream>>>(w, x, logits, n_experts, dim, n);
+    router_bf16_logits_kernel<4><<<dim3(gx, gy), threads, 0, stream>>>(
+        w, x, logits, n_experts, dim, n, nullptr);
   else
-    router_bf16_logits_kernel<8>
-        <<<dim3(gx, (n + 7u) / 8u), threads, 0, stream>>>(w, x, logits,
-                                                          n_experts, dim, n);
+    router_bf16_logits_kernel<8><<<dim3(gx, gy), threads, 0, stream>>>(
+        w, x, logits, n_experts, dim, n, nullptr);
   route_kernel<<<n, threads, 0, stream>>>(logits, bias, ids, weights, n_experts,
-                                          k, route_scale, ranked, ranks);
+                                          k, route_scale, ranked, ranks,
+                                          nullptr, 0);
   return launch_ok("router bf16 route");
 }
