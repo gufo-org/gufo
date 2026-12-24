@@ -57,10 +57,8 @@ pub(crate) fn write(path: &[u8], contents: &[u8]) -> Result<(), String> {
         let _ = fs::remove_file(&partial);
         return Err("cannot write H3 report".to_owned());
     }
-    fs::rename(&partial, &path).map_err(|_| {
-        // The message is that of the removal, "Success" when it worked.
-        let removed = fs::remove_file(&partial).err();
-        let error = removed.unwrap_or_else(|| std::io::Error::from_raw_os_error(0));
+    fs::rename(&partial, &path).map_err(|error| {
+        let _ = fs::remove_file(&partial);
         format!("cannot publish H3 report: {}", message(&error))
     })
 }
@@ -82,6 +80,9 @@ mod tests {
         let error = write(&name("a/b"), b"x").unwrap_err();
         assert!(error.starts_with("cannot publish H3 report: "), "{error}");
         assert!(!error.contains("os error"), "{error}");
+        if cfg!(unix) {
+            assert_eq!(error, "cannot publish H3 report: Is a directory");
+        }
         assert_eq!(fs::read_dir(root.join("a")).unwrap().count(), 1);
         let error = write(&name("a/b/r.json/x"), b"x").unwrap_err();
         if cfg!(unix) {
