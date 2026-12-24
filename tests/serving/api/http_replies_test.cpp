@@ -1251,8 +1251,8 @@ void ServiceReplies(const fs::path& base) {
         R"({"model":"minimax-h3-dev","prompt":"x","size":"256x256","seconds":"1",)"
         R"("gufo":{"seed":7,"frames":22,"output_format":"ppm","selected_frame":4}})");
     for (int tries = 0; tries < 500; ++tries) {
-      const auto found = service->Get(id);
-      if (found.job && found.job->status == server::VideoJobStatus::kCompleted)
+      const auto counts = service->counts();
+      if (counts.queued + counts.running == 0)
         break;
       if (tries == 499)
         throw std::runtime_error(

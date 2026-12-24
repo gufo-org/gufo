@@ -1542,26 +1542,18 @@ endfunction()
     set_tests_properties(video_cli_test PROPERTIES
       LABELS "cpu;server;cli;minimax-h3;quality")
 
-    add_executable(video_jobs_test
-      tests/serving/vision/video_jobs_test.cpp
-      src/serving/vision/video_jobs/cpp/video_jobs.cpp
-    )
-    target_link_libraries(video_jobs_test PRIVATE gufo_logging gufo_core
-      ${gufo_minimax_h3_test_libraries} gufo_cache gufo_ext_runtime)
-    add_test(NAME video_jobs_test COMMAND video_jobs_test)
-    set_tests_properties(video_jobs_test PROPERTIES
-      LABELS "cpu;server;video;minimax-h3;queue;cancellation;quality")
+    gufo_add_test(video_jobs_test
+      SOURCES tests/serving/vision/video_jobs_test.cpp
+      LIBS gufo_http ${gufo_minimax_h3_test_libraries}
+      LABELS cpu server video minimax-h3 queue cancellation quality
+      TIMEOUT 60)
 
     # Video job scenarios with expected transcripts.
-    add_executable(video_jobs_scenario_test
-      tests/serving/vision/video_jobs_scenario_test.cpp
-      src/serving/vision/video_jobs/cpp/video_jobs.cpp
-    )
-    target_link_libraries(video_jobs_scenario_test PRIVATE gufo_logging gufo_core
-      ${gufo_minimax_h3_test_libraries} gufo_cache gufo_ext_runtime)
-    add_test(NAME video_jobs_scenario_test COMMAND video_jobs_scenario_test)
-    set_tests_properties(video_jobs_scenario_test PROPERTIES
-      LABELS "cpu;server;video;minimax-h3;queue;cancellation;correctness")
+    gufo_add_test(video_jobs_scenario_test
+      SOURCES tests/serving/vision/video_jobs_scenario_test.cpp
+      LIBS gufo_http ${gufo_minimax_h3_test_libraries}
+      LABELS cpu server video minimax-h3 queue cancellation correctness
+      TIMEOUT 60)
 
     # Its video server needs the MiniMax H3 provider.
     gufo_add_test(http_replies_test

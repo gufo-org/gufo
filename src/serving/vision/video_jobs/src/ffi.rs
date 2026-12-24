@@ -6,10 +6,9 @@ use crate::launch::{self, LaunchConfig};
 use crate::model::{Output, Parameters};
 use crate::os;
 use crate::service::{Content, Options, Refusal, Refused, Request, Service};
-use crate::snapshot::{Snapshot, Status};
+use crate::snapshot::Snapshot;
 use gufo_ffi::{guard, guard_or, input, try_box};
 use gufo_serve_host::{Exit, GufoServeBytes, GufoServeHost, HostRef};
-use gufo_video_parameters::GufoVideoParameters;
 use std::ffi::c_void;
 use std::path::Path;
 
@@ -18,28 +17,6 @@ pub use gufo_ffi::Text as GufoVideoJobsBytes;
 /// The service handle.
 pub struct GufoVideoJobs {
     service: Service<CHost>,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GufoVideoJobStatus {
-    Queued = 0,
-    InProgress = 1,
-    Completed = 2,
-    Failed = 3,
-    Cancelled = 4,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GufoVideoJobResult {
-    Ok = 0,
-    Invalid = 1,
-    QueueFull = 2,
-    NotFound = 3,
-    NotReady = 4,
-    IoError = 5,
-    Internal = 6,
 }
 
 /// The host's answer about a duration, as a raw integer: a value outside
@@ -56,50 +33,8 @@ pub enum GufoVideoJobLogLevel {
     Error = 1,
 }
 
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoVideoJobSnapshot {
-    pub id: GufoVideoJobsBytes,
-    pub status: GufoVideoJobStatus,
-    pub progress: i32,
-    pub created_at: i64,
-    pub completed_at: i64,
-    pub expires_at: i64,
-    pub model: GufoVideoJobsBytes,
-    pub size: GufoVideoJobsBytes,
-    pub seconds: GufoVideoJobsBytes,
-    pub output_format: GufoVideoJobsBytes,
-    pub error_code: GufoVideoJobsBytes,
-    pub error_message: GufoVideoJobsBytes,
-    pub first_frame_sha256: GufoVideoJobsBytes,
-    pub last_frame_sha256: GufoVideoJobsBytes,
-}
-
 pub type GufoVideoJobsBytesFn =
     unsafe extern "C" fn(context: *mut c_void, data: *const u8, len: usize);
-pub type GufoVideoJobSnapshotFn =
-    unsafe extern "C" fn(context: *mut c_void, job: *const GufoVideoJobSnapshot);
-pub type GufoVideoJobContentFn = unsafe extern "C" fn(
-    context: *mut c_void,
-    path: GufoVideoJobsBytes,
-    media_type: GufoVideoJobsBytes,
-    bytes: u64,
-);
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GufoVideoJobRequest {
-    pub model: GufoVideoJobsBytes,
-    pub size: GufoVideoJobsBytes,
-    pub seconds: GufoVideoJobsBytes,
-    pub output_format: GufoVideoJobsBytes,
-    pub parameters: GufoVideoParameters,
-    pub seed: u64,
-    pub first_frame: GufoVideoJobsBytes,
-    pub last_frame: GufoVideoJobsBytes,
-    pub accepted: bool,
-    pub payload: *mut c_void,
-}
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -460,59 +395,6 @@ fn write(callback: Option<GufoVideoJobsBytesFn>, context: *mut c_void, text: &st
     }
 }
 
-fn status(status: Status) -> GufoVideoJobStatus {
-    match status {
-        Status::Queued => GufoVideoJobStatus::Queued,
-        Status::InProgress => GufoVideoJobStatus::InProgress,
-        Status::Completed => GufoVideoJobStatus::Completed,
-        Status::Failed => GufoVideoJobStatus::Failed,
-        Status::Cancelled => GufoVideoJobStatus::Cancelled,
-    }
-}
-
-/// Reports a job through `on_job`, borrowed for the call.
-#[allow(unsafe_code)]
-fn report_job(on_job: Option<GufoVideoJobSnapshotFn>, context: *mut c_void, job: &Snapshot) {
-    let Some(on_job) = on_job else { return };
-    let bytes = |value: &String| GufoVideoJobsBytes::new(value.as_bytes());
-    let snapshot = GufoVideoJobSnapshot {
-        id: bytes(&job.id),
-        status: status(job.status),
-        progress: job.progress,
-        created_at: job.created_at,
-        completed_at: job.completed_at,
-        expires_at: job.expires_at,
-        model: bytes(&job.model),
-        size: bytes(&job.size),
-        seconds: bytes(&job.seconds),
-        output_format: bytes(&job.output_format),
-        error_code: bytes(&job.error_code),
-        error_message: bytes(&job.error_message),
-        first_frame_sha256: bytes(&job.first_frame_sha256),
-        last_frame_sha256: bytes(&job.last_frame_sha256),
-    };
-    // SAFETY: the caller's callback and context; `snapshot` and the fields
-    // it borrows outlive the call.
-    unsafe { on_job(context, &raw const snapshot) };
-}
-
-/// The result code of a refused call, after writing its message.
-fn refusal(
-    refused: &Refused,
-    set_error: Option<GufoVideoJobsBytesFn>,
-    context: *mut c_void,
-) -> GufoVideoJobResult {
-    write(set_error, context, &refused.message);
-    match refused.kind {
-        Refusal::Invalid => GufoVideoJobResult::Invalid,
-        Refusal::QueueFull => GufoVideoJobResult::QueueFull,
-        Refusal::NotFound => GufoVideoJobResult::NotFound,
-        Refusal::NotReady => GufoVideoJobResult::NotReady,
-        Refusal::IoError => GufoVideoJobResult::IoError,
-        Refusal::Internal => GufoVideoJobResult::Internal,
-    }
-}
-
 /// `bytes` as text; `None` when memory runs out. Invalid UTF-8 reads as U+FFFD
 /// alone: no field that holds it names a model, size, duration, format or
 /// preset the service accepts.
@@ -693,172 +575,6 @@ gufo_ffi::export_free! {
     /// Cancels the running job, wipes the queued prompts and waits for the
     /// worker; `handle` comes from `gufo_video_jobs_new`.
     gufo_video_jobs_free(GufoVideoJobs)
-}
-
-/// Admits a job; the service owns `request->payload` from the call on.
-///
-/// # Safety
-/// `jobs` is a live service; `request` and its ranges are valid for the
-/// call; the callbacks are null or valid with their contexts.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_video_jobs_create(
-    jobs: *mut GufoVideoJobs,
-    request: *const GufoVideoJobRequest,
-    on_job: Option<GufoVideoJobSnapshotFn>,
-    job_ctx: *mut c_void,
-    set_error: Option<GufoVideoJobsBytesFn>,
-    error_ctx: *mut c_void,
-) -> GufoVideoJobResult {
-    guard_or(GufoVideoJobResult::Internal, || {
-        // SAFETY: as the caller guarantees.
-        let jobs = unsafe { jobs.as_ref() }?;
-        // SAFETY: as the caller guarantees.
-        let request = unsafe { request.as_ref() }?;
-        // SAFETY: as the caller guarantees for the request's ranges.
-        let parts = unsafe {
-            || {
-                let job = Job {
-                    model: request.model.get()?,
-                    size: request.size.get()?,
-                    seconds: request.seconds.get()?,
-                    output_format: request.output_format.get()?,
-                    seed: request.seed,
-                    first_frame: request.first_frame.get()?,
-                    last_frame: request.last_frame.get()?,
-                    accepted: request.accepted,
-                };
-                Some((job, gufo_video_parameters::Parameters::read(&request.parameters)?))
-            }
-        };
-        let Some((job, parameters)) = parts() else {
-            drop(jobs.own(request.payload));
-            return None;
-        };
-        // SAFETY: the caller hands over the payload.
-        Some(match unsafe { jobs.create(&job, &parameters, request.payload) } {
-            Ok(job) => {
-                report_job(on_job, job_ctx, &job);
-                GufoVideoJobResult::Ok
-            }
-            Err(refused) => refusal(&refused, set_error, error_ctx),
-        })
-    })
-}
-
-/// A lookup by ID: `call` with the service and the ID.
-///
-/// # Safety
-/// `jobs` is null or a live service; `id` points to `id_len` readable bytes.
-#[allow(unsafe_code)]
-unsafe fn lookup<T>(
-    jobs: *mut GufoVideoJobs,
-    id: *const u8,
-    id_len: usize,
-    call: impl FnOnce(&Service<CHost>, &[u8]) -> T,
-) -> Option<T> {
-    // SAFETY: as the caller guarantees.
-    let jobs = unsafe { jobs.as_ref() }?;
-    // SAFETY: as the caller guarantees.
-    let id = unsafe { input(id, id_len) }?;
-    Some(call(&jobs.service, id))
-}
-
-/// A job by ID.
-///
-/// # Safety
-/// `jobs` is a live service; `id` points to `id_len` readable bytes; the
-/// callbacks are null or valid with their contexts.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_video_jobs_get(
-    jobs: *mut GufoVideoJobs,
-    id: *const u8,
-    id_len: usize,
-    on_job: Option<GufoVideoJobSnapshotFn>,
-    job_ctx: *mut c_void,
-    set_error: Option<GufoVideoJobsBytesFn>,
-    error_ctx: *mut c_void,
-) -> GufoVideoJobResult {
-    guard_or(GufoVideoJobResult::Internal, || {
-        // SAFETY: as the caller guarantees.
-        unsafe {
-            lookup(jobs, id, id_len, |service, id| match service.get(id) {
-                Ok(job) => {
-                    report_job(on_job, job_ctx, &job);
-                    GufoVideoJobResult::Ok
-                }
-                Err(refused) => refusal(&refused, set_error, error_ctx),
-            })
-        }
-    })
-}
-
-/// A completed job's output.
-///
-/// # Safety
-/// As `gufo_video_jobs_get`.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_video_jobs_content(
-    jobs: *mut GufoVideoJobs,
-    id: *const u8,
-    id_len: usize,
-    on_content: Option<GufoVideoJobContentFn>,
-    content_ctx: *mut c_void,
-    set_error: Option<GufoVideoJobsBytesFn>,
-    error_ctx: *mut c_void,
-) -> GufoVideoJobResult {
-    guard_or(GufoVideoJobResult::Internal, || {
-        // SAFETY: as the caller guarantees.
-        unsafe {
-            lookup(jobs, id, id_len, |service, id| match service.content(id) {
-                Ok(content) => {
-                    if let Some(on_content) = on_content {
-                        // SAFETY: the caller's callback and context; the
-                        // ranges outlive the call.
-                        on_content(
-                            content_ctx,
-                            GufoVideoJobsBytes::new(os::bytes(&content.path)),
-                            GufoVideoJobsBytes::new(content.media_type.as_bytes()),
-                            content.bytes,
-                        );
-                    }
-                    GufoVideoJobResult::Ok
-                }
-                Err(refused) => refusal(&refused, set_error, error_ctx),
-            })
-        }
-    })
-}
-
-/// Deletes a job, cancelling it when it runs.
-///
-/// # Safety
-/// As `gufo_video_jobs_get`.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gufo_video_jobs_delete(
-    jobs: *mut GufoVideoJobs,
-    id: *const u8,
-    id_len: usize,
-    on_job: Option<GufoVideoJobSnapshotFn>,
-    job_ctx: *mut c_void,
-    set_error: Option<GufoVideoJobsBytesFn>,
-    error_ctx: *mut c_void,
-) -> GufoVideoJobResult {
-    guard_or(GufoVideoJobResult::Internal, || {
-        // SAFETY: as the caller guarantees.
-        unsafe {
-            lookup(jobs, id, id_len, |service, id| match service.delete(id) {
-                Ok(job) => {
-                    report_job(on_job, job_ctx, &job);
-                    GufoVideoJobResult::Ok
-                }
-                Err(refused) => refusal(&refused, set_error, error_ctx),
-            })
-        }
-    })
 }
 
 /// Runs the launch of `gufo serve video`; true when it serves, else

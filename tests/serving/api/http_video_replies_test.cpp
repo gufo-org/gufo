@@ -226,17 +226,7 @@ struct Bench {
             " HTTP/1.1\r\nHost: test\r\nContent-Length: 0\r\n\r\n");
   }
 
-  /// Until the job is neither queued nor running.
-  void Await(int number) const {
-    for (int tries = 0; tries < 4000; ++tries) {
-      const auto found = service->Get(Id(number));
-      if (found.job && found.job->status != server::VideoJobStatus::kQueued &&
-          found.job->status != server::VideoJobStatus::kInProgress)
-        return;
-      std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
-    throw std::runtime_error("job " + std::to_string(number) + " hangs");
-  }
+  /// Until no job is queued or running.
   void Idle() const {
     for (int tries = 0; tries < 4000; ++tries) {
       const auto counts = service->counts();
@@ -562,7 +552,8 @@ void States(const fs::path& base) {
   for (const std::string_view prompt : {"broken", "throws", "no output", "x"}) {
     bench.Post(prompt, R"({"model":"minimax-h3","prompt":")" +
                            std::string(prompt) + R"(","seconds":5})");
-    bench.Await(++job);
+    ++job;
+    bench.Idle();
     bench.served.Get(bench.Job(job));
     bench.served.Get(bench.Job(job, "/content"));
   }
@@ -577,7 +568,8 @@ void States(const fs::path& base) {
           bench.Job(job, "/content"), bench.Job(job)})
       bench.Method(method, path);
   bench.Post("again", R"({"model":"minimax-h3","prompt":"x","seconds":5})");
-  bench.Await(++job);
+  ++job;
+  bench.Idle();
   bench.now = 1000 + 3599;
   bench.served.Get(bench.Job(job));
   bench.now = 1000 + 3600;
@@ -592,7 +584,7 @@ void Restart(const fs::path& base) {
     Bench bench(base / "restart");
     bench.Post("made before",
                R"({"model":"minimax-h3","prompt":"x","seconds":5})");
-    bench.Await(1);
+    bench.Idle();
   }
   Bench bench(base / "restart", 1, 1);
   bench.served.Get(bench.Job(1));
@@ -609,7 +601,7 @@ void Content(const fs::path& base) {
   bench.Post("a frame",
              R"({"model":"minimax-h3-dev","prompt":"x","size":"256x256",)"
              R"("seconds":"1","gufo":{"output_format":"ppm"}})");
-  bench.Await(1);
+  bench.Idle();
   bench.served.Get(bench.Job(1));
   const std::string content = bench.Job(1, "/content");
   for (const std::string_view range : {"bytes=0-",
@@ -666,7 +658,7 @@ void Content(const fs::path& base) {
       bench.runner.movie += static_cast<char>(i * 7 + i / 251);
   }
   bench.Post("a movie", R"({"model":"minimax-h3","prompt":"x","seconds":5})");
-  bench.Await(2);
+  bench.Idle();
   for (const std::string_view range :
        {"", "Range: bytes=0-\r\n", "Range: bytes=65535-196608\r\n",
         "Range: bytes=-70000\r\n"}) {
@@ -709,13 +701,17 @@ void Limits(const fs::path& base) {
   bench.Post("a long prompt",
              R"({"model":"minimax-h3","seconds":5,"prompt":")" +
                  std::string(300000, 'p') + "\"}");
-  bench.Await(1);
+  bench.Idle();
   for (const std::size_t over : {0, 1})
     bench.Form(over == 0 ? "the largest upload" : "an upload too large",
                {{"model", "minimax-h3", ""},
                 {"prompt", "x", ""},
                 {"seconds", "5", ""},
                 {"last_frame", std::string((20U << 20U) + over, 'i'), "a"}});
+  bench.Ask(R"("seconds":1,"size":"256x256",)"
+            R"("gufo":{"preset":"fast","output_format":"ppm"})");
+  bench.Post("a NUL in the prompt",
+             R"({"model":"minimax-h3","prompt":"a\u0000b","seconds":5})");
   bench.Post("a deep body",
              R"({"model":"minimax-h3","prompt":"x","seconds":5,"a":)" +
                  std::string(2000, '[') + std::string(2000, ']') + "}");
@@ -766,7 +762,7 @@ void Talk(const Bench& bench) {
   const std::string path(kPath);
   send("POST", path,
        R"({"model":"minimax-h3","prompt":"a private prompt","seconds":5})");
-  bench.Await(1);
+  bench.Idle();
   send("POST", path, R"({"model":"minimax-h3","prompt":"x","seconds":3})");
   send(
       "POST", path,

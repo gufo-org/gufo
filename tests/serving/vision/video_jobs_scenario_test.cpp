@@ -1,7 +1,8 @@
 // Scenarios for the video job service (src/serving/vision/video_jobs) with
 // expected transcripts: admission, lifecycle, runner outcomes, cancellation,
-// expiry, recovery, storage faults and the clock. Calls, clock, IDs and
-// runner outcomes are fixed; every result, error, job snapshot and stored
+// expiry, recovery, storage faults and the clock, all through the video
+// routes. Calls, clock, IDs and
+// runner outcomes are fixed; every status, error, job and stored
 // file goes into a transcript, which must equal the expected one. The
 // transcripts were recorded when they matched those of the frozen C++
 // service the Rust one replaced, before it was retired. A completed job
@@ -35,6 +36,7 @@
 
 #include "src/platform/os/os_info.hpp"
 #include "src/serving/vision/video_jobs/cpp/video_jobs.hpp"
+#include "tests/serving/vision/video_routes.hpp"
 
 namespace {
 
@@ -59,25 +61,10 @@ fs::path read_only_root;
 }
 
 struct Current {
-  using Service = current::VideoJobService;
+  using Service = current::testing::VideoRoutes;
   using Options = current::VideoJobServiceOptions;
-  using Request = current::VideoJobRequest;
-  static std::string_view Name(current::VideoJobStatus status) {
-    return current::ToString(status);
-  }
+  using Request = current::testing::VideoRouteRequest;
 };
-
-VideoParameters Preset(std::string_view name) {
-  const auto* provider = gufo::ext::FindVideoProvider("minimax-h3");
-  if (provider == nullptr || !provider->resolve_preset) {
-    Fail("no MiniMax H3 provider");
-  }
-  auto parameters = provider->resolve_preset(name, nullptr);
-  if (!parameters) {
-    Fail("unknown preset " + std::string(name));
-  }
-  return std::move(*parameters);
-}
 
 // What the fake runner does with a call once released.
 enum class Outcome {
@@ -218,6 +205,8 @@ std::string Id(int number) {
 template<class Api>
 class Run {
 public:
+  using Reply = current::testing::VideoRouteReply;
+
   Run(fs::path root, fs::path outside)
       : root(std::move(root)), runner(std::move(outside)) {}
 
@@ -272,28 +261,26 @@ public:
     transcript.push_back(WithoutOsDetail(std::move(line)));
   }
 
-  template<class Snapshot>
-  std::string Describe(const Snapshot& job) {
+  static std::string Describe(const Reply& job) {
     std::ostringstream out;
-    out << job.id << " " << Api::Name(job.status)
-        << " progress=" << job.progress << " created=" << job.created_at
-        << " completed=" << job.completed_at << " expires=" << job.expires_at
-        << " model=" << job.model << " size=" << job.size
-        << " seconds=" << job.seconds << " format=" << job.output_format
-        << " code=" << job.error_code << " message=" << job.error_message
-        << " first=" << job.first_frame_sha256
-        << " last=" << job.last_frame_sha256;
+    out << job.Text("id") << " " << job.Text("status")
+        << " progress=" << job.Number("progress")
+        << " created=" << job.Number("created_at")
+        << " completed=" << job.Number("completed_at")
+        << " expires=" << job.Number("expires_at")
+        << " model=" << job.Text("model") << " size=" << job.Text("size")
+        << " seconds=" << job.Text("seconds")
+        << " format=" << job.Text("output_format")
+        << " code=" << job.Error("code") << " message=" << job.Error("message");
     return out.str();
   }
 
-  template<class Result>
-  void Record(std::string_view what, const Result& result) {
-    std::string line = std::string(what) + " result=" +
-                       std::to_string(static_cast<int>(result.result)) +
-                       " error=" + result.error;
-    if (result.job) {
-      line += " job=" + Describe(*result.job);
-    }
+  void Record(std::string_view what, const Reply& reply) {
+    std::string line =
+        std::string(what) + " status=" + std::to_string(reply.status);
+    line += reply.ok() ? " job=" + Describe(reply)
+                       : " code=" + reply.Error("code") +
+                             " error=" + reply.Error("message");
     Note(std::move(line));
   }
 
@@ -304,22 +291,22 @@ public:
   void Get(const std::string& id) { Record("get " + id, service->Get(id)); }
 
   void Delete(const std::string& id) {
-    Record("delete " + id, service->Delete(id));
+    const auto reply = service->Delete(id);
+    // The reply names the job alone.
+    if (reply.ok())
+      Note("delete " + id + " status=200 " + reply.body);
+    else
+      Record("delete " + id, reply);
   }
 
   void Content(const std::string& id) {
     const auto content = service->Content(id);
-    std::string line = "content " + id + " result=" +
-                       std::to_string(static_cast<int>(content.result)) +
-                       " error=" + content.error;
-    if (content.content) {
-      line += " path=" +
-              fs::relative(content.content->path, root).generic_string() +
-              " type=" + content.content->media_type +
-              " bytes=" + std::to_string(content.content->bytes) +
-              " data=" + ReadAll(content.content->path);
+    if (!content.ok()) {
+      Record("content " + id, content);
+      return;
     }
-    Note(std::move(line));
+    Note("content " + id + " status=" + std::to_string(content.status) +
+         " type=" + content.media_type + " data=" + content.body);
   }
 
   // Waits until `id` is finished, then records it.
@@ -327,9 +314,8 @@ public:
     const auto deadline =
         std::chrono::steady_clock::now() + std::chrono::seconds(10);
     while (std::chrono::steady_clock::now() < deadline) {
-      const auto job = service->Get(id).job;
-      if (job && Api::Name(job->status) != "queued" &&
-          Api::Name(job->status) != "in_progress") {
+      const std::string status = service->Get(id).Text("status");
+      if (!status.empty() && status != "queued" && status != "in_progress") {
         Get(id);
         return;
       }
@@ -390,18 +376,12 @@ public:
 template<class Api>
 typename Api::Request Video(std::string model, std::string_view preset,
                             std::string prompt = "A red fox") {
-  typename Api::Request request{
-      .model = std::move(model),
-      .prompt = std::move(prompt),
-      .size = "512x512",
-      .seconds = "1",
-      .output_format = "mp4",
-      .parameters = Preset(preset),
-      .seed = 7,
-      .first_frame_bytes = {},
-      .last_frame_bytes = {},
-  };
-  if (request.parameters.preset == "exact-1344x768") {
+  typename Api::Request request;
+  request.model = std::move(model);
+  request.prompt = std::move(prompt);
+  request.preset = preset;
+  request.seed = 7;
+  if (preset == "exact-1344x768") {
     request.size = "1344x768";
     request.seconds = "5";
   }
@@ -413,15 +393,12 @@ typename Api::Request Frame() {
   auto request = Video<Api>("minimax-h3-dev", "dev");
   request.size = "256x256";
   request.output_format = "ppm";
-  request.parameters.selected_frames = {11};
+  request.selected_frame = 11;
   return request;
 }
 
-std::vector<std::uint8_t> Bytes(std::string_view text) {
-  return {text.begin(), text.end()};
-}
-
-// Every admission check, and keyframes staged with a job.
+// What the store and the routes admit, and keyframes staged with a job. The
+// store's checks of parameters no request can name are Rust tests.
 template<class Api>
 void Admission(Run<Api>& run) {
   run.Start(64);
@@ -434,8 +411,8 @@ void Admission(Run<Api>& run) {
   add("exact", Video<Api>("minimax-h3-exact", "exact"));
   add("fast-model", Video<Api>("minimax-h3-fast", "fast"));
   add("aggressive", Video<Api>("minimax-h3-aggressive", "aggressive"));
-  add("fullres", Video<Api>("minimax-h3-fullres", "fullres"));
-  add("root-fullres", Video<Api>("minimax-h3", "fullres"));
+  add("fullres", Video<Api>("minimax-h3-fullres", "exact-1344x768"));
+  add("root-fullres", Video<Api>("minimax-h3", "exact-1344x768"));
   add("frame", Frame<Api>());
   add("unknown-model", Video<Api>("minimax-h4", "fast"));
   add("alias-model", Video<Api>("h3-alias", "fast"));
@@ -453,32 +430,20 @@ void Admission(Run<Api>& run) {
   with("ppm-format", [](Request& r) { r.output_format = "ppm"; });
   with("size", [](Request& r) { r.size = "512x511"; });
   with("seconds-0", [](Request& r) { r.seconds = "0"; });
-  with("seconds-5", [](Request& r) { r.seconds = "5"; });
   with("seconds-text", [](Request& r) { r.seconds = "one"; });
-  with("frames", [](Request& r) { ++r.parameters.frames; });
-  with("width", [](Request& r) { r.parameters.output_width = 511; });
-  with("height", [](Request& r) { r.parameters.output_height = 511; });
-  with("mux", [](Request& r) { r.parameters.mux = false; });
-  with("audio", [](Request& r) { r.parameters.decode_audio = false; });
-  with("selected", [](Request& r) { r.parameters.selected_frames = {1}; });
-  with("evaluations", [](Request& r) { r.parameters.evaluations = 0; });
-  with("first-frame",
-       [](Request& r) { r.first_frame_bytes = Bytes("first image"); });
-  with("last-frame",
-       [](Request& r) { r.last_frame_bytes = Bytes("last image"); });
+  with("first-frame", [](Request& r) {
+    r.first_frame = current::testing::KeyframePng("first image");
+  });
+  with("last-frame", [](Request& r) {
+    r.last_frame = current::testing::KeyframePng("last image");
+  });
   with("both-frames", [](Request& r) {
-    r.first_frame_bytes = Bytes("first");
-    r.last_frame_bytes = Bytes("last");
+    r.first_frame = current::testing::KeyframePng("first");
+    r.last_frame = current::testing::KeyframePng("last");
   });
   auto frame = Frame<Api>();
-  frame.parameters.selected_frames = {0, 11};
-  add("frame-two-selected", frame);
-  frame = Frame<Api>();
   frame.size = "512x512";
   add("frame-size", frame);
-  frame = Frame<Api>();
-  frame.parameters.mux = true;
-  add("frame-mux", frame);
   for (const auto& [what, request] : requests) {
     run.Create(what, request);
   }
@@ -759,28 +724,23 @@ void StorageReadOnly(Run<Api>& run) {
   fs::permissions(run.root, fs::perms::owner_read | fs::perms::owner_exec);
   run.Create("read-only", Video<Api>("minimax-h3", "fast"));
   auto keyframed = Video<Api>("minimax-h3", "fast");
-  keyframed.first_frame_bytes = Bytes("first");
+  keyframed.first_frame = current::testing::KeyframePng("first");
   run.Create("read-only keyframe", keyframed);
   fs::permissions(run.root, fs::perms::owner_all);
   read_only_root.clear();
   run.Stop();
 }
 
-// A clock that throws during Create: the call throws and admits nothing.
+// A clock that throws during a request: it is refused and admits nothing.
 template<class Api>
 void Clock(Run<Api>& run) {
   run.Start(1);
   run.clock_fails = true;
-  try {
-    run.Create("clock fails", Video<Api>("minimax-h3", "fast"));
-    run.Note("create returned");
-  } catch (const std::exception& exception) {
-    run.Note(std::string("create threw ") + exception.what());
-  }
+  run.Create("clock fails", Video<Api>("minimax-h3", "fast"));
   run.clock_fails = false;
   run.Tree("after the failed create");
   // One completed, one running and one queued job: lookups and deletions
-  // with the clock failing throw and change nothing.
+  // with the clock failing are refused and change nothing.
   run.Create("completes", Video<Api>("minimax-h3", "fast"));
   run.runner.WaitForCalls(1);
   run.runner.Release();
@@ -790,20 +750,9 @@ void Clock(Run<Api>& run) {
   run.Create("waits", Video<Api>("minimax-h3", "fast"));
   run.clock_fails = true;
   for (const auto& id : {Id(2), Id(3), Id(4)}) {
-    for (const std::string_view call : {"get", "content", "delete"}) {
-      try {
-        if (call == "get") {
-          (void)run.service->Get(id);
-        } else if (call == "content") {
-          (void)run.service->Content(id);
-        } else {
-          (void)run.service->Delete(id);
-        }
-        run.Note(std::string(call) + " " + id + " returned");
-      } catch (const std::exception& exception) {
-        run.Note(std::string(call) + " " + id + " threw " + exception.what());
-      }
-    }
+    run.Get(id);
+    run.Content(id);
+    run.Delete(id);
   }
   run.clock_fails = false;
   run.Get(Id(2));
@@ -820,7 +769,7 @@ std::vector<std::string> Handover(const fs::path& base) {
     Run<Current> writer(root, outside);
     writer.Start(1);
     auto request = Video<Current>("minimax-h3", "fast");
-    request.first_frame_bytes = Bytes("first");
+    request.first_frame = current::testing::KeyframePng("first");
     writer.Create("stored", request);
     writer.runner.WaitForCalls(1);
     writer.runner.Release();

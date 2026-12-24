@@ -8,11 +8,11 @@ use crate::ffi::{GufoApiCancel, GufoApiHost, GufoApiVideoParametersFn, GufoApiVi
 use crate::host::{Host, Raised, bytes};
 use crate::reply::Answer;
 use crate::tests::{NO_VIDEO, refuse_each, table};
-use crate::video::byte_range;
+use crate::video::{byte_range, read_part};
 use gufo_ffi::testing::{pause_refusal, refuse_nth};
 use gufo_http_server::{GufoHttpBytesSink, GufoHttpSliceView};
 use gufo_video_jobs::{
-    GufoVideoJobDuration, GufoVideoJobGeneration, GufoVideoJobLogLevel, GufoVideoJobs,
+    Content, GufoVideoJobDuration, GufoVideoJobGeneration, GufoVideoJobLogLevel, GufoVideoJobs,
     GufoVideoJobsBytesFn, GufoVideoJobsHost, GufoVideoJobsOptions, Status, gufo_video_jobs_free,
     gufo_video_jobs_new,
 };
@@ -20,6 +20,7 @@ use gufo_video_parameters::{GufoVideoParameters, Parameters};
 use http::{HeaderMap, HeaderValue};
 use std::cell::Cell;
 use std::ffi::{c_int, c_void};
+use std::fs;
 use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -337,6 +338,10 @@ fn host(video: GufoApiVideoRunner) -> Host {
 /// The status and body, or 0 and the message raised.
 fn ask(host: &Host, method: &str, path: &str, range: &'static str, body: &str) -> (u16, Vec<u8>) {
     let mut headers = HeaderMap::new();
+    if body.starts_with("--x") {
+        let form = HeaderValue::from_static("multipart/form-data; boundary=x");
+        headers.insert("content-type", form);
+    }
     if !range.is_empty() {
         headers.insert("range", HeaderValue::from_static(range));
     }
@@ -455,6 +460,11 @@ fn a_refused_allocation_raises_in_the_video_routes() {
         + &part("seconds", "5")
         + &part("size", &long)
         + "--x--\r\n";
+    let upload = part("model", "minimax-h3")
+        + &part("prompt", "kept")
+        + &part("seconds", "5")
+        + &part("last_frame\"; filename=\"a", &long)
+        + "--x--\r\n";
     let mut refusals = 0;
     for (body, status) in [
         (format!(r#"{{"model":"minimax-h3","prompt":"{long}","seconds":5}}"#), 202),
@@ -464,10 +474,23 @@ fn a_refused_allocation_raises_in_the_video_routes() {
         (request(r#""seconds":5,"gufo":{"preset":"largest"}"#), 400),
         (format!(r#"{{"model":"{long}","prompt":"p","seconds":5}}"#), 400),
         (form, 400),
+        (upload, 202),
     ] {
         refusals += refuse_each(&server, "/v1/videos", &body, status);
     }
     assert!(refusals > 10, "{refusals}");
+
+    // The form parser says so itself when its own memory is refused.
+    let named = part(&long, "x") + "--x--\r\n";
+    let raised: Vec<_> = (1..20)
+        .map(|nth| refuse_nth(nth, || ask(&server, "POST", "/v1/videos", "", &named)))
+        .take_while(|(_, refused)| *refused)
+        .map(|((status, text), _)| (status, String::from_utf8(text).unwrap()))
+        .collect();
+    let own = (0, "Rust multipart parser failed internally".to_owned());
+    let copied = (0, "std::bad_alloc".to_owned());
+    assert!(raised.contains(&copied), "{raised:?}");
+    assert!(raised.iter().all(|reply| [&own, &copied].contains(&reply)), "{raised:?}");
 
     // As in C++, an image without memory for it could not be read.
     let body = r#"{"model":"minimax-h3","prompt":"image","seconds":5,"first_frame":"data:big"}"#;
@@ -489,4 +512,15 @@ fn a_refused_allocation_raises_in_the_video_routes() {
         assert!(!refused && got == status && body == MOVIE[..len], "{range}");
         assert_eq!(refuse_nth(1, read), ((0, b"std::bad_alloc".to_vec()), true));
     }
+}
+
+#[test]
+fn a_file_shorter_than_its_job_says_is_not_sent() {
+    let store = Store::new("short");
+    let path = store.root.join("output.mp4");
+    fs::write(&path, b"short").unwrap();
+    let content = Content { path, media_type: "video/mp4", bytes: 9 };
+    assert_eq!(read_part(&content, 0, 5).unwrap(), Some(b"short".to_vec()));
+    assert_eq!(read_part(&content, 0, 9).unwrap(), None);
+    assert_eq!(read_part(&content, 3, 6).unwrap(), None);
 }

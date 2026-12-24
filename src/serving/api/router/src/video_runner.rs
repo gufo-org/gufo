@@ -100,9 +100,6 @@ impl<'a> Video<'a> {
     /// The callbacks and the store must be valid for the table's life and
     /// usable from any thread.
     pub unsafe fn new(table: &'a GufoApiVideoRunner) -> Option<Self> {
-        if table.context.is_null() {
-            return None;
-        }
         // SAFETY: as the caller guarantees.
         Some(Self { table, jobs: unsafe { table.jobs.as_ref() }? })
     }

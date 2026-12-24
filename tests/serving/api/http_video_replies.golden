@@ -5929,13 +5929,37 @@ Connection: close\r\n
 Date: <date>\r\n
 \r\n
 {"error":{"message":"'last_frame' is empty or exceeds the encoded image limit","type":"invalid_request_error","code":"invalid_frame_image"}}
---- a deep body: POST /v1/videos
+--- "seconds":1,"size":"256x256","gufo":{"preset":"fast","output_format":"ppm"}: POST /v1/videos
 HTTP/1.1 400 Bad Request\r\n
 Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
 X-Request-Id: r473\r\n
+Content-Length: 137\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"PPM output requires preset 'dev' and size '256x256'","type":"invalid_request_error","code":"invalid_output_format"}}
+--- a NUL in the prompt: POST /v1/videos
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r474\r\n
+Content-Length: 122\r\n
+Connection: close\r\n
+Date: <date>\r\n
+\r\n
+{"error":{"message":"invalid MiniMax H3 video job request","type":"invalid_request_error","code":"invalid_video_request"}}
+--- a deep body: POST /v1/videos
+HTTP/1.1 400 Bad Request\r\n
+Content-Type: application/json\r\n
+Access-Control-Allow-Origin: *\r\n
+Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
+Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
+X-Request-Id: r475\r\n
 Content-Length: 107\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -5947,7 +5971,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r474\r\n
+X-Request-Id: r476\r\n
 Content-Length: 162\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -5959,7 +5983,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r475\r\n
+X-Request-Id: r477\r\n
 Content-Length: 101\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -5971,7 +5995,7 @@ Content-Type: application/json\r\n
 Access-Control-Allow-Origin: *\r\n
 Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n
 Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n
-X-Request-Id: r476\r\n
+X-Request-Id: r478\r\n
 Content-Length: 99\r\n
 Connection: close\r\n
 Date: <date>\r\n
@@ -5981,49 +6005,49 @@ Date: <date>\r\n
 prompt=pppppppppppppppppppppppppppppppppppppppp bytes=300000 seed=42 preset=exact-512 internal=512x512 output=512x512 frames=124 evaluations=49 blocks=50 reuse=1 flags=111 selected=\n
 === logs ===
 --- info
-INFO] [http] request=r477 event=received method=POST path=/v1/videos body_bytes=62\n
-INFO] [http] request=r477 event=completed method=POST path=/v1/videos status=202 duration_ms=<time> outcome=completed job=video_000000000000000000000001 state=queued model=minimax-h3 size=512x512 <memory>\n
-INFO] [http] request=r478 event=received method=POST path=/v1/videos body_bytes=47\n
-WARN] [http] request=r478 event=completed method=POST path=/v1/videos status=400 duration_ms=<time> outcome=completed  error_code=invalid_seconds <memory>\n
-INFO] [http] request=r479 event=received method=POST path=/v1/videos body_bytes=69\n
-WARN] [http] request=r479 event=completed method=POST path=/v1/videos status=400 duration_ms=<time> outcome=completed  error_code=invalid_frame_image <memory>\n
-INFO] [http] request=r481 event=received method=GET path=/v1/videos/video_000000000000000000000001/content body_bytes=0\n
-INFO] [http] request=r481 event=completed method=GET path=/v1/videos/video_000000000000000000000001/content status=200 duration_ms=<time> outcome=completed <memory>\n
-INFO] [http] request=r482 event=received method=GET path=/v1/videos/video_000000000000000000000001/content body_bytes=0\n
-INFO] [http] request=r482 event=completed method=GET path=/v1/videos/video_000000000000000000000001/content status=206 duration_ms=<time> outcome=completed <memory>\n
+INFO] [http] request=r479 event=received method=POST path=/v1/videos body_bytes=62\n
+INFO] [http] request=r479 event=completed method=POST path=/v1/videos status=202 duration_ms=<time> outcome=completed job=video_000000000000000000000001 state=queued model=minimax-h3 size=512x512 <memory>\n
+INFO] [http] request=r480 event=received method=POST path=/v1/videos body_bytes=47\n
+WARN] [http] request=r480 event=completed method=POST path=/v1/videos status=400 duration_ms=<time> outcome=completed  error_code=invalid_seconds <memory>\n
+INFO] [http] request=r481 event=received method=POST path=/v1/videos body_bytes=69\n
+WARN] [http] request=r481 event=completed method=POST path=/v1/videos status=400 duration_ms=<time> outcome=completed  error_code=invalid_frame_image <memory>\n
 INFO] [http] request=r483 event=received method=GET path=/v1/videos/video_000000000000000000000001/content body_bytes=0\n
-WARN] [http] request=r483 event=completed method=GET path=/v1/videos/video_000000000000000000000001/content status=416 duration_ms=<time> outcome=completed  error_code=invalid_range <memory>\n
-WARN] [http] request=r484 event=completed method=PUT path=/v1/videos/video_000000000000000000000001 status=405 duration_ms=<time> outcome=completed  error_code=method_not_allowed <memory>\n
-INFO] [http] request=r485 event=received method=DELETE path=/v1/videos/video_000000000000000000000001 body_bytes=0\n
-INFO] [http] request=r485 event=completed method=DELETE path=/v1/videos/video_000000000000000000000001 status=200 duration_ms=<time> outcome=completed <memory>\n
-WARN] [http] request=r486 event=completed method=GET path=/v1/videos/video_000000000000000000000001 status=404 duration_ms=<time> outcome=completed  error_code=video_not_found <memory>\n
-INFO] [http] request=r487 event=received method=GET path=/v1/videos/video_000000000000000000000001/content body_bytes=0\n
-WARN] [http] request=r487 event=completed method=GET path=/v1/videos/video_000000000000000000000001/content status=404 duration_ms=<time> outcome=completed  error_code=video_not_found <memory>\n
-INFO] [http] request=r488 event=received method=POST path=/v1/videos body_bytes=144\n
-WARN] [http] request=r488 event=completed method=POST path=/v1/videos status=400 duration_ms=<time> outcome=completed  error_code=missing_required_parameter <memory>\n
+INFO] [http] request=r483 event=completed method=GET path=/v1/videos/video_000000000000000000000001/content status=200 duration_ms=<time> outcome=completed <memory>\n
+INFO] [http] request=r484 event=received method=GET path=/v1/videos/video_000000000000000000000001/content body_bytes=0\n
+INFO] [http] request=r484 event=completed method=GET path=/v1/videos/video_000000000000000000000001/content status=206 duration_ms=<time> outcome=completed <memory>\n
+INFO] [http] request=r485 event=received method=GET path=/v1/videos/video_000000000000000000000001/content body_bytes=0\n
+WARN] [http] request=r485 event=completed method=GET path=/v1/videos/video_000000000000000000000001/content status=416 duration_ms=<time> outcome=completed  error_code=invalid_range <memory>\n
+WARN] [http] request=r486 event=completed method=PUT path=/v1/videos/video_000000000000000000000001 status=405 duration_ms=<time> outcome=completed  error_code=method_not_allowed <memory>\n
+INFO] [http] request=r487 event=received method=DELETE path=/v1/videos/video_000000000000000000000001 body_bytes=0\n
+INFO] [http] request=r487 event=completed method=DELETE path=/v1/videos/video_000000000000000000000001 status=200 duration_ms=<time> outcome=completed <memory>\n
+WARN] [http] request=r488 event=completed method=GET path=/v1/videos/video_000000000000000000000001 status=404 duration_ms=<time> outcome=completed  error_code=video_not_found <memory>\n
+INFO] [http] request=r489 event=received method=GET path=/v1/videos/video_000000000000000000000001/content body_bytes=0\n
+WARN] [http] request=r489 event=completed method=GET path=/v1/videos/video_000000000000000000000001/content status=404 duration_ms=<time> outcome=completed  error_code=video_not_found <memory>\n
+INFO] [http] request=r490 event=received method=POST path=/v1/videos body_bytes=144\n
+WARN] [http] request=r490 event=completed method=POST path=/v1/videos status=400 duration_ms=<time> outcome=completed  error_code=missing_required_parameter <memory>\n
 --- debug
-INFO] [http] request=r489 event=received method=POST path=/v1/videos body_bytes=62\n
-INFO] [http] request=r489 event=completed method=POST path=/v1/videos status=202 duration_ms=<time> outcome=completed job=video_000000000000000000000001 state=queued model=minimax-h3 size=512x512 <memory>\n
-INFO] [http] request=r490 event=received method=POST path=/v1/videos body_bytes=47\n
-WARN] [http] request=r490 event=completed method=POST path=/v1/videos status=400 duration_ms=<time> outcome=completed  error_code=invalid_seconds <memory>\n
-INFO] [http] request=r491 event=received method=POST path=/v1/videos body_bytes=69\n
-WARN] [http] request=r491 event=completed method=POST path=/v1/videos status=400 duration_ms=<time> outcome=completed  error_code=invalid_frame_image <memory>\n
-DEBUG] [http] request=r492 event=received method=GET path=/v1/videos/video_000000000000000000000001 body_bytes=0\n
-DEBUG] [http] request=r492 event=completed method=GET path=/v1/videos/video_000000000000000000000001 status=200 duration_ms=<time> outcome=completed job=video_000000000000000000000001 state=completed model=minimax-h3 size=512x512 <memory>\n
-INFO] [http] request=r493 event=received method=GET path=/v1/videos/video_000000000000000000000001/content body_bytes=0\n
-INFO] [http] request=r493 event=completed method=GET path=/v1/videos/video_000000000000000000000001/content status=200 duration_ms=<time> outcome=completed <memory>\n
-INFO] [http] request=r494 event=received method=GET path=/v1/videos/video_000000000000000000000001/content body_bytes=0\n
-INFO] [http] request=r494 event=completed method=GET path=/v1/videos/video_000000000000000000000001/content status=206 duration_ms=<time> outcome=completed <memory>\n
+INFO] [http] request=r491 event=received method=POST path=/v1/videos body_bytes=62\n
+INFO] [http] request=r491 event=completed method=POST path=/v1/videos status=202 duration_ms=<time> outcome=completed job=video_000000000000000000000001 state=queued model=minimax-h3 size=512x512 <memory>\n
+INFO] [http] request=r492 event=received method=POST path=/v1/videos body_bytes=47\n
+WARN] [http] request=r492 event=completed method=POST path=/v1/videos status=400 duration_ms=<time> outcome=completed  error_code=invalid_seconds <memory>\n
+INFO] [http] request=r493 event=received method=POST path=/v1/videos body_bytes=69\n
+WARN] [http] request=r493 event=completed method=POST path=/v1/videos status=400 duration_ms=<time> outcome=completed  error_code=invalid_frame_image <memory>\n
+DEBUG] [http] request=r494 event=received method=GET path=/v1/videos/video_000000000000000000000001 body_bytes=0\n
+DEBUG] [http] request=r494 event=completed method=GET path=/v1/videos/video_000000000000000000000001 status=200 duration_ms=<time> outcome=completed job=video_000000000000000000000001 state=completed model=minimax-h3 size=512x512 <memory>\n
 INFO] [http] request=r495 event=received method=GET path=/v1/videos/video_000000000000000000000001/content body_bytes=0\n
-WARN] [http] request=r495 event=completed method=GET path=/v1/videos/video_000000000000000000000001/content status=416 duration_ms=<time> outcome=completed  error_code=invalid_range <memory>\n
-DEBUG] [http] request=r496 event=received method=PUT path=/v1/videos/video_000000000000000000000001 body_bytes=0\n
-WARN] [http] request=r496 event=completed method=PUT path=/v1/videos/video_000000000000000000000001 status=405 duration_ms=<time> outcome=completed  error_code=method_not_allowed <memory>\n
-INFO] [http] request=r497 event=received method=DELETE path=/v1/videos/video_000000000000000000000001 body_bytes=0\n
-INFO] [http] request=r497 event=completed method=DELETE path=/v1/videos/video_000000000000000000000001 status=200 duration_ms=<time> outcome=completed <memory>\n
-DEBUG] [http] request=r498 event=received method=GET path=/v1/videos/video_000000000000000000000001 body_bytes=0\n
-WARN] [http] request=r498 event=completed method=GET path=/v1/videos/video_000000000000000000000001 status=404 duration_ms=<time> outcome=completed  error_code=video_not_found <memory>\n
-INFO] [http] request=r499 event=received method=GET path=/v1/videos/video_000000000000000000000001/content body_bytes=0\n
-WARN] [http] request=r499 event=completed method=GET path=/v1/videos/video_000000000000000000000001/content status=404 duration_ms=<time> outcome=completed  error_code=video_not_found <memory>\n
-INFO] [http] request=r500 event=received method=POST path=/v1/videos body_bytes=144\n
-WARN] [http] request=r500 event=completed method=POST path=/v1/videos status=400 duration_ms=<time> outcome=completed  error_code=missing_required_parameter <memory>\n
+INFO] [http] request=r495 event=completed method=GET path=/v1/videos/video_000000000000000000000001/content status=200 duration_ms=<time> outcome=completed <memory>\n
+INFO] [http] request=r496 event=received method=GET path=/v1/videos/video_000000000000000000000001/content body_bytes=0\n
+INFO] [http] request=r496 event=completed method=GET path=/v1/videos/video_000000000000000000000001/content status=206 duration_ms=<time> outcome=completed <memory>\n
+INFO] [http] request=r497 event=received method=GET path=/v1/videos/video_000000000000000000000001/content body_bytes=0\n
+WARN] [http] request=r497 event=completed method=GET path=/v1/videos/video_000000000000000000000001/content status=416 duration_ms=<time> outcome=completed  error_code=invalid_range <memory>\n
+DEBUG] [http] request=r498 event=received method=PUT path=/v1/videos/video_000000000000000000000001 body_bytes=0\n
+WARN] [http] request=r498 event=completed method=PUT path=/v1/videos/video_000000000000000000000001 status=405 duration_ms=<time> outcome=completed  error_code=method_not_allowed <memory>\n
+INFO] [http] request=r499 event=received method=DELETE path=/v1/videos/video_000000000000000000000001 body_bytes=0\n
+INFO] [http] request=r499 event=completed method=DELETE path=/v1/videos/video_000000000000000000000001 status=200 duration_ms=<time> outcome=completed <memory>\n
+DEBUG] [http] request=r500 event=received method=GET path=/v1/videos/video_000000000000000000000001 body_bytes=0\n
+WARN] [http] request=r500 event=completed method=GET path=/v1/videos/video_000000000000000000000001 status=404 duration_ms=<time> outcome=completed  error_code=video_not_found <memory>\n
+INFO] [http] request=r501 event=received method=GET path=/v1/videos/video_000000000000000000000001/content body_bytes=0\n
+WARN] [http] request=r501 event=completed method=GET path=/v1/videos/video_000000000000000000000001/content status=404 duration_ms=<time> outcome=completed  error_code=video_not_found <memory>\n
+INFO] [http] request=r502 event=received method=POST path=/v1/videos body_bytes=144\n
+WARN] [http] request=r502 event=completed method=POST path=/v1/videos status=400 duration_ms=<time> outcome=completed  error_code=missing_required_parameter <memory>\n
 === trace ===

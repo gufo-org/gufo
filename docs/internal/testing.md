@@ -471,11 +471,11 @@ it runs in the CPU suite. Rust tests cover the decoder
 `video_jobs_scenario_test` runs scenarios on the Rust video job service
 (`src/serving/vision/video_jobs`) with a fixed clock, IDs and runner
 outcomes: admission, lifecycle, runner outcomes, cancellation, expiry,
-recovery, storage faults and the clock. Every result, error, job snapshot
-and stored file goes into a transcript, which must equal the one in
-`tests/serving/vision/video_jobs_expected.inc`. The transcripts were
-recorded when they matched those of the frozen C++ service the Rust one
-replaced, before it was retired. A completed job the C++ service stored,
+recovery, storage faults and the clock. It asks over the HTTP routes, with the
+C++ model host behind them. Every status, error, job and stored file goes
+into a transcript, which must equal the one in
+`tests/serving/vision/video_jobs_expected.inc`. The transcripts match those of
+the frozen C++ service the Rust one replaced, before it was retired. A completed job the C++ service stored,
 kept in `video_jobs_cpp_store.inc`, must still be recovered as that service
 recovered it. Run the test with `--record` and
 `tests/serving/vision/record_transcripts.py` to record the transcripts again

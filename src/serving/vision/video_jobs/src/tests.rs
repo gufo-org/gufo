@@ -330,9 +330,28 @@ fn ids_names_contracts_and_progress() {
     let mut exact = video();
     exact.model = "minimax-h3-exact".into();
     assert!(!model::matches_output_contract(&exact, Some(22)));
-    let mut silent = video();
-    silent.parameters.decode_audio = false;
-    assert!(!model::matches_output_contract(&silent, Some(22)));
+    // The combinations no request can name.
+    type Change = (fn() -> Output, fn(&mut Output));
+    let changes: [Change; 13] = [
+        (video, |o| o.output_format = "MP4".into()),
+        (video, |o| o.output_format = "ppm".into()),
+        (video, |o| o.size = "512x511".into()),
+        (video, |o| o.parameters.output_width = 511),
+        (video, |o| o.parameters.output_height = 511),
+        (video, |o| o.parameters.mux = false),
+        (video, |o| o.parameters.decode_audio = false),
+        (video, |o| o.parameters.selected_frames = 1),
+        (frame, |o| o.output_format = "mp4".into()),
+        (frame, |o| o.size = "512x512".into()),
+        (frame, |o| o.parameters.selected_frames = 2),
+        (frame, |o| o.parameters.mux = true),
+        (frame, |o| o.parameters.decode_audio = true),
+    ];
+    for (number, (output, change)) in changes.iter().enumerate() {
+        let mut changed = output();
+        change(&mut changed);
+        assert!(!model::matches_output_contract(&changed, Some(22)), "change {number}");
+    }
     for (phase, completed, total, percent) in [
         ("inventory", 1, 1, 3),
         ("denoiser", 2, 4, 45),

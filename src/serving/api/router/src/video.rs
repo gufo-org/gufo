@@ -7,7 +7,7 @@ use crate::json;
 use crate::memory;
 use crate::reply::Answer;
 use crate::video_runner::Video;
-use gufo_video_jobs::{Content, Job, Refusal, Snapshot, is_h3_model};
+use gufo_video_jobs::{Content, Job, Refusal, Refused, Snapshot, is_h3_model};
 use gufo_video_request::{Accepted, Failure, Keyframe, Outcome, decode};
 use std::borrow::Cow;
 use std::fs::File;
@@ -66,6 +66,15 @@ fn job_json(job: &Snapshot) -> Result<Vec<u8>, Raised> {
     })
 }
 
+/// What a lookup answers a job the store refused. A host that failed raises,
+/// as its exception did.
+fn no_such_job(refused: Refused) -> Result<Answer, Raised> {
+    match refused.kind {
+        Refusal::Internal => Err(Raised(refused.message.into_bytes())),
+        _ => no_job(),
+    }
+}
+
 fn job_answer(status: u16, job: &Snapshot) -> Result<Answer, Raised> {
     let (id, state) = (&job.id, job.status.name());
     let details =
@@ -74,7 +83,10 @@ fn job_answer(status: u16, job: &Snapshot) -> Result<Answer, Raised> {
 }
 
 fn delete(video: &Video<'_>, id: &str) -> Result<Answer, Raised> {
-    let Ok(job) = video.jobs.delete(id.as_bytes()) else { return no_job() };
+    let job = match video.jobs.delete(id.as_bytes()) {
+        Ok(job) => job,
+        Err(refused) => return no_such_job(refused),
+    };
     Ok(Answer::ok(json::object(|o| {
         o.key("id").string(job.id.as_bytes());
         o.key("object").string(b"video.deleted");
@@ -107,7 +119,7 @@ pub fn byte_range(header: &[u8], len: u64) -> Option<RangeInclusive<u64>> {
 }
 
 /// The bytes from `start` on, or `None` when the file has fewer than `len`.
-fn read_part(content: &Content, start: u64, len: u64) -> Result<Option<Vec<u8>>, Raised> {
+pub fn read_part(content: &Content, start: u64, len: u64) -> Result<Option<Vec<u8>>, Raised> {
     let mut part = Vec::new();
     let size = usize::try_from(len).map_err(|_| memory::no_memory())?;
     part.try_reserve_exact(size).map_err(|_| memory::no_memory())?;
@@ -123,7 +135,7 @@ fn content(video: &Video<'_>, call: &Call<'_>, id: &str) -> Result<Answer, Raise
         Ok(content) => content,
         Err(refused) => {
             return match refused.kind {
-                Refusal::NotFound => no_job(),
+                Refusal::NotFound | Refusal::Internal => no_such_job(refused),
                 Refusal::NotReady => error(409, b"video content is not ready", "video_not_ready"),
                 _ => unavailable(),
             };
@@ -276,9 +288,8 @@ impl Queue<'_> {
                 answer.headers.push(("Retry-After", b"1".to_vec()));
                 answer
             }
-            Refusal::IoError | Refusal::Internal => {
-                error(503, message, "video_service_unavailable")?
-            }
+            Refusal::IoError => error(503, message, "video_service_unavailable")?,
+            Refusal::Internal => return Err(Raised(refused.message.into_bytes()).into()),
             _ => error(400, message, "invalid_video_request")?,
         })
     }
@@ -338,7 +349,7 @@ pub fn video(host: &Host, call: &Call<'_>) -> Result<Answer, Raised> {
     match (call.method, wants_content) {
         ("GET", true) => content(&video, call, id),
         ("GET", false) => {
-            video.jobs.get(id.as_bytes()).map_or_else(|_| no_job(), |job| job_answer(200, &job))
+            video.jobs.get(id.as_bytes()).map_or_else(no_such_job, |job| job_answer(200, &job))
         }
         ("DELETE", false) => delete(&video, id),
         _ => wrong_method(),
