@@ -116,7 +116,7 @@ struct Fixture {
       if (text.find("reject") != std::string::npos)
         throw std::invalid_argument("schema rejected");
     };
-    // Stands in for ReadCompatibilityOptions (api_routes.cpp), which
+    // Stands in for ReadCompatibilityOptions (chat_decode_host.cpp), which
     // http_server_test checks: it gets the thinking mode, sets the limit and
     // resolves the sampling defaults.
     environment.compatibility = [this](ChatApi api, const Value& body,

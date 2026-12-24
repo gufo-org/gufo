@@ -521,8 +521,8 @@ typedef struct GufoApiVideoRunner {
   int (*read_image_url)(GufoHttpSliceView url, GufoHttpBytesSink bytes,
                         GufoHttpBytesSink error, void* out);
   bool (*is_image)(GufoHttpSliceView bytes);
-  /* What the model needs to run a job, for GufoVideoJobRequest.payload: the
-     job store owns it. NULL after passing a message to `error`. */
+  /* What the model needs to run a job, for the job store,
+     which owns it. NULL after passing a message to `error`. */
   void* (*payload)(GufoHttpSliceView prompt,
                    const GufoVideoParameters* parameters, uint64_t seed,
                    GufoHttpBytesSink error, void* out);

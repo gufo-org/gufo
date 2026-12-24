@@ -506,7 +506,7 @@ mod tests {
             ),
             // A malformed first line drops no parts silently.
             ("--b\nContent-Disposition: form-data; name=a\r\n\r\n1\r\n--b--", NO_OPENING),
-            ("", NO_OPENING),
+            ("", "multipart body has no opening boundary"),
             ("--b\r\nContent-Disposition: form-data; name=a\r\n\r\n1", NO_CLOSING),
             ("--b\r\nContent-Disposition: form-data; name=a\r\n\r\n1\r\n--bx", NO_CLOSING),
             ("--b\r\nContent-Disposition: form-data; name=a\r\n", HEADERS),
