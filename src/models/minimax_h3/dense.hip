@@ -63,47 +63,84 @@ __global__ __launch_bounds__(256) void PackDense(const std::uint16_t* input,
   }
 }
 
-// Preserve AdaLN arithmetic while writing its rounded result directly in
-// the projection layout. LDS coalesces the permutation across 64 token rows.
+// RMSNorm and AdaLN of sixteen rows, written in the projection layout. A wave
+// adds up the squares of two whole rows, and keeps the FP32 order of the
+// reference: 256 sums over every 256th channel, then their sum by halves.
 template<int Shift, int Scale>
-__global__ __launch_bounds__(256) void PackedAdaLn(
+__global__ __launch_bounds__(256) void PackedNormAdaLn(
     const std::uint16_t* input, const std::uint16_t* weight,
     const std::uint16_t* modulation, const std::uint32_t* row_map,
-    const float* inverse, std::uint16_t* output, int rows) {
-  constexpr int cols = kDitHiddenSize;
-  __shared__ __align__(16) std::uint16_t tile[64][72];
-  const int tid = threadIdx.x, first_row = blockIdx.y * 64;
-  const int first_col = blockIdx.x * 64, row = tid / 4, col = (tid % 4) * 16;
-  if (first_row + row < rows) {
-    const float row_inverse = inverse[first_row + row];
-    const std::size_t row_base = std::size_t(first_row + row) * cols;
-    const std::size_t modulation_base =
-        std::size_t(row_map[first_row + row]) * kDitModulationSlots * cols;
+    std::uint16_t* output, int rows) {
+  constexpr int cols = kDitHiddenSize, kFragments = cols / 16 / 8;
+  static_assert(cols % 256 == 0 && kFragments * 8 * 16 == cols);
+  // Only the first sixteen are used. The size limits a WGP to four groups, so
+  // that the system-level cache still holds their rows at the second read.
+  __shared__ float inverse[8000];
+  const int lane = threadIdx.x % 32, wave = threadIdx.x / 32;
+  const int first_row = blockIdx.x * 16;
+  const auto low = [](unsigned x) { return __uint_as_float(x << 16U); };
+  const auto high = [](unsigned x) { return __uint_as_float(x & 0xffff0000U); };
 #pragma unroll
-    for (int z = 0; z < 16; ++z) {
-      const int column = first_col + col + z;
-      const float normalized = Bf16ToFloat(input[row_base + column]) *
-                               row_inverse * Bf16ToFloat(weight[column]);
-      const float scale =
-          Bf16ToFloat(modulation[modulation_base + Scale * cols + column]);
-      const float shift =
-          Bf16ToFloat(modulation[modulation_base + Shift * cols + column]);
-      tile[row][col + z] = FloatToBf16(normalized * (1.0F + scale) + shift);
+  for (int n = 0; n < 2; ++n) {
+    const int row = first_row + wave * 2 + n;
+    if (row >= rows)
+      break;
+    const std::uint16_t* source = input + std::size_t(row) * cols + lane * 8;
+    float sum[8]{};
+    for (int c = 0; c < cols; c += 256) {
+      const uint4 run = *reinterpret_cast<const uint4*>(source + c);
+      const unsigned pairs[4] = {run.x, run.y, run.z, run.w};
+#pragma unroll
+      for (int z = 0; z < 4; ++z) {
+        const float a = low(pairs[z]), b = high(pairs[z]);
+        sum[2 * z] = fmaf(a, a, sum[2 * z]);
+        sum[2 * z + 1] = fmaf(b, b, sum[2 * z + 1]);
+      }
     }
+    // 128, 64, 32, 16 and 8 channels apart, then 4, 2 and 1.
+#pragma unroll
+    for (int distance = 16; distance; distance /= 2)
+#pragma unroll
+      for (int z = 0; z < 8; ++z)
+        sum[z] += __shfl_down(sum[z], distance, 32);
+#pragma unroll
+    for (int distance = 4; distance; distance /= 2)
+#pragma unroll
+      for (int z = 0; z < distance; ++z)
+        sum[z] += sum[z + distance];
+    if (lane == 0)
+      inverse[wave * 2 + n] =
+          rsqrtf(sum[0] / static_cast<float>(cols) + kDitNormEpsilon);
   }
   __syncthreads();
-  const int part = tid / 64, dest_row = tid % 64;
-  if (first_row + dest_row < rows) {
-    std::uint16_t* dest =
-        output +
-        (std::size_t(first_col / 16 + part) * PaddedRows(rows) + first_row +
-         dest_row / 16 * 16) *
-            16 +
-        dest_row % 16 * 8;
-    *reinterpret_cast<uint4*>(dest) =
-        *reinterpret_cast<const uint4*>(&tile[dest_row][part * 16]);
-    *reinterpret_cast<uint4*>(dest + 128) =
-        *reinterpret_cast<const uint4*>(&tile[dest_row][part * 16 + 8]);
+  const int slot = lane % 16, half = lane / 16, row = first_row + slot;
+  if (row >= rows)
+    return;
+  const float row_inverse = inverse[slot];
+  const std::uint16_t* source = input + std::size_t(row) * cols;
+  const std::uint16_t* factors =
+      modulation + std::size_t(row_map[row]) * kDitModulationSlots * cols;
+  const std::size_t padded = PaddedRows(rows);
+  for (int f = wave * kFragments; f < (wave + 1) * kFragments; ++f) {
+    const int column = f * 16 + half * 8;
+    const auto load = [&](const std::uint16_t* from) {
+      return *reinterpret_cast<const uint4*>(from + column);
+    };
+    const uint4 x = load(source), w = load(weight);
+    const uint4 scale = load(factors + Scale * cols);
+    const uint4 shift = load(factors + Shift * cols);
+    const auto modulated = [&](float x, float w, float scale, float shift) {
+      return x * row_inverse * w * (1.0F + scale) + shift;
+    };
+    const auto pair = [&](unsigned x, unsigned w, unsigned scale,
+                          unsigned shift) {
+      return PackBf16(modulated(low(x), low(w), low(scale), low(shift)),
+                      modulated(high(x), high(w), high(scale), high(shift)));
+    };
+    *reinterpret_cast<uint4*>(output + (f * padded + first_row) * 16 +
+                              half * 128 + slot * 8) = {
+        pair(x.x, w.x, scale.x, shift.x), pair(x.y, w.y, scale.y, shift.y),
+        pair(x.z, w.z, scale.z, shift.z), pair(x.w, w.w, scale.w, shift.w)};
   }
 }
 
@@ -149,6 +186,11 @@ __device__ __forceinline__ void Multiply(
   for (int left = inner / 16 - 1; left >= 0; --left) {
     if (left % 8 == 0)
       __builtin_amdgcn_s_barrier();
+    // Late waves catch up from one block before a barrier to one after it.
+    if (left % 8 == 1)
+      SetPriority<3>();
+    if (left % 8 == 7)
+      SetPriority<0>();
     // The last block reloads itself.
 #pragma unroll
     for (int g = 0; g < G; ++g) {
@@ -159,19 +201,25 @@ __device__ __forceinline__ void Multiply(
     if (left)
       x += rows * 32;
     OpaqueScalar(x);
-#pragma unroll
-    for (int j = 0; j < WT; ++j) {
-#pragma unroll
-      for (int i = 0; i < WR; ++i)
-#pragma unroll
-        for (int g = 0; g < G; ++g) {
-          sum[g][i][j] = Transposed ? Product(b[j], a[g][i], sum[g][i][j])
-                                    : Product(a[g][i], b[j], sum[g][i][j]);
-          if (j == WT - 1)
-            load_weight(g, i);
-        }
+    Repeat<WT>([&](auto j) {
+      Repeat<WR * G>([&](auto wave_weight) {
+        constexpr int kWeight = wave_weight, kInput = j;
+        constexpr int g = kWeight % G, i = kWeight / G;
+        // One bank each for the weights, the input and the sums.
+        constexpr int kWeights = 16 + kWeight * 8;
+        constexpr int kInputs = 17 + (G * WR + kInput) * 8;
+        constexpr int kSums = 18 + (G * WR * (kInput + 1) + WT + kWeight) * 8;
+        if constexpr (Transposed)
+          PinnedProduct<kInputs, kWeights, kSums>(b[kInput], a[g][i],
+                                                  sum[g][i][kInput]);
+        else
+          PinnedProduct<kWeights, kInputs, kSums>(a[g][i], b[kInput],
+                                                  sum[g][i][kInput]);
+        if (kInput == WT - 1)
+          load_weight(g, i);
+      });
       load_input(j);
-    }
+    });
   }
 }
 
@@ -191,10 +239,13 @@ __device__ __forceinline__ Origin WaveOrigin(int rows) {
           .inside = row < rows};
 }
 
-template<int WM, int WN, int WR, int WT>
+// With a gate, the BF16 projection times the gate is added to the residual:
+// output = residual + projection * gate. The residual may be the output.
+template<bool Gated, int WM, int WN, int WR, int WT>
 __global__ __launch_bounds__(WM * WN * 32) void HiddenProjection(
     const std::uint16_t* weight, const std::uint16_t* input,
-    std::uint16_t* output, int rows, int inner) {
+    const std::uint16_t* residual, const std::uint16_t* gates,
+    const std::uint32_t* row_map, std::uint16_t* output, int rows, int inner) {
   const auto [channel, row, inside] = WaveOrigin<WM, WN, WR, WT>(rows);
   const int slot = threadIdx.x % 16, half = threadIdx.x % 32 / 16;
   if (!inside)
@@ -202,20 +253,41 @@ __global__ __launch_bounds__(WM * WN * 32) void HiddenProjection(
   Accumulator sum[1][WR][WT]{};
   Multiply<false>({weight}, input, channel, row, kDitHiddenSize,
                   PaddedRows(rows), inner, sum);
+  const auto gated = [](unsigned residual, unsigned value, unsigned gate) {
+    const auto low = [](unsigned x) { return __uint_as_float(x << 16U); };
+    const auto high = [](unsigned x) {
+      return __uint_as_float(x & 0xffff0000U);
+    };
+    return PackBf16(low(residual) + low(value) * low(gate),
+                    high(residual) + high(value) * high(gate));
+  };
 #pragma unroll
-  for (int i = 0; i < WR; ++i)
+  for (int j = 0; j < WT; ++j) {
+    const int t = row + j * 16 + slot;
+    const std::uint16_t* gate = nullptr;
+    if (Gated && t < rows)
+      gate = gates +
+             std::size_t(row_map[t]) * kDitModulationSlots * kDitHiddenSize;
 #pragma unroll
-    for (int j = 0; j < WT; ++j) {
+    for (int i = 0; i < WR; ++i) {
       unsigned own[4];
 #pragma unroll
       for (int z = 0; z < 4; ++z)
         own[z] = PackBf16(sum[0][i][j][2 * z], sum[0][i][j][2 * z + 1]);
-      const uint4 run = HalfRow(own, half);
-      const int t = row + j * 16 + slot;
-      if (t < rows)
-        *reinterpret_cast<uint4*>(output + std::size_t(t) * kDitHiddenSize +
-                                  channel + i * 16 + half * 8) = run;
+      uint4 run = HalfRow(own, half);
+      if (t >= rows)
+        continue;
+      const std::size_t column = channel + i * 16 + half * 8;
+      const std::size_t index = std::size_t(t) * kDitHiddenSize + column;
+      if constexpr (Gated) {
+        const uint4 r = *reinterpret_cast<const uint4*>(residual + index);
+        const uint4 g = *reinterpret_cast<const uint4*>(gate + column);
+        run = {gated(r.x, run.x, g.x), gated(r.y, run.y, g.y),
+               gated(r.z, run.z, g.z), gated(r.w, run.w, g.w)};
+      }
+      *reinterpret_cast<uint4*>(output + index) = run;
     }
+  }
 }
 
 // Fuse both BF16 projections and SwiGLU into the down projection layout.
@@ -409,18 +481,22 @@ dim3 Grid(std::uint32_t rows, std::uint32_t inner, std::uint32_t tiles,
   return dim3((columns + passes - 1U) / passes, tiles, passes);
 }
 
+template<bool Gated>
 void LaunchHiddenProjection(const std::uint16_t* weight,
-                            const std::uint16_t* input, std::uint16_t* output,
+                            const std::uint16_t* input,
+                            const std::uint16_t* residual,
+                            const std::uint16_t* gates,
+                            const std::uint32_t* row_map, std::uint16_t* output,
                             std::uint32_t rows, int inner, hipStream_t stream) {
   constexpr std::uint32_t kTiles = kDitHiddenSize / 256;
   if (rows < kShortRows)
-    HiddenProjection<4, 1, 4, 4>
+    HiddenProjection<Gated, 4, 1, 4, 4>
         <<<Grid(rows, inner, kTiles, 64), 128, 0, stream>>>(
-            weight, input, output, rows, inner);
+            weight, input, residual, gates, row_map, output, rows, inner);
   else
-    HiddenProjection<4, 2, 4, 4>
+    HiddenProjection<Gated, 4, 2, 4, 4>
         <<<Grid(rows, inner, kTiles, 128), 256, 0, stream>>>(
-            weight, input, output, rows, inner);
+            weight, input, residual, gates, row_map, output, rows, inner);
 }
 }  // namespace
 
@@ -460,23 +536,20 @@ void LaunchPackFfnUpWeights(const std::uint16_t* input, std::uint16_t* output,
 void LaunchPackedMlpAdaLn(const std::uint16_t* input,
                           const std::uint16_t* weight,
                           const std::uint16_t* modulation,
-                          const std::uint32_t* row_map, const float* inverse,
-                          std::uint16_t* output, std::uint32_t rows,
-                          hipStream_t stream) {
-  PackedAdaLn<3, 4>
-      <<<dim3(kDitHiddenSize / 64, (rows + 63) / 64), 256, 0, stream>>>(
-          input, weight, modulation, row_map, inverse, output, rows);
+                          const std::uint32_t* row_map, std::uint16_t* output,
+                          std::uint32_t rows, hipStream_t stream) {
+  PackedNormAdaLn<3, 4><<<(rows + 15) / 16, 256, 0, stream>>>(
+      input, weight, modulation, row_map, output, rows);
 }
 
 void LaunchPackedAttentionAdaLn(const std::uint16_t* input,
                                 const std::uint16_t* weight,
                                 const std::uint16_t* modulation,
                                 const std::uint32_t* row_map,
-                                const float* inverse, std::uint16_t* output,
-                                std::uint32_t rows, hipStream_t stream) {
-  PackedAdaLn<0, 1>
-      <<<dim3(kDitHiddenSize / 64, (rows + 63) / 64), 256, 0, stream>>>(
-          input, weight, modulation, row_map, inverse, output, rows);
+                                std::uint16_t* output, std::uint32_t rows,
+                                hipStream_t stream) {
+  PackedNormAdaLn<0, 1><<<(rows + 15) / 16, 256, 0, stream>>>(
+      input, weight, modulation, row_map, output, rows);
 }
 
 void LaunchQkv(const std::uint16_t* packed_weight,
@@ -524,17 +597,35 @@ void LaunchFfnUp(const std::uint16_t* packed_weight,
 }
 
 void LaunchFfnDown(const std::uint16_t* packed_weight,
-                   const std::uint16_t* packed_input, std::uint16_t* output,
+                   const std::uint16_t* packed_input,
+                   const std::uint16_t* residual,
+                   const std::uint16_t* modulation,
+                   const std::uint32_t* row_map, std::uint16_t* output,
                    std::uint32_t rows, hipStream_t stream) {
-  LaunchHiddenProjection(packed_weight, packed_input, output, rows,
-                         kDitFeedForwardSize, stream);
+  LaunchHiddenProjection<true>(packed_weight, packed_input, residual,
+                               modulation + std::size_t(5) * kDitHiddenSize,
+                               row_map, output, rows, kDitFeedForwardSize,
+                               stream);
 }
 
 void LaunchAttentionOutput(const std::uint16_t* packed_weight,
                            const std::uint16_t* packed_input,
+                           const std::uint16_t* residual,
+                           const std::uint16_t* modulation,
+                           const std::uint32_t* row_map, std::uint16_t* output,
+                           std::uint32_t rows, hipStream_t stream) {
+  LaunchHiddenProjection<true>(packed_weight, packed_input, residual,
+                               modulation + std::size_t(2) * kDitHiddenSize,
+                               row_map, output, rows, kDitAttentionWidth,
+                               stream);
+}
+
+void LaunchAttentionBranch(const std::uint16_t* packed_weight,
+                           const std::uint16_t* packed_input,
                            std::uint16_t* output, std::uint32_t rows,
                            hipStream_t stream) {
-  LaunchHiddenProjection(packed_weight, packed_input, output, rows,
-                         kDitAttentionWidth, stream);
+  LaunchHiddenProjection<false>(packed_weight, packed_input, nullptr, nullptr,
+                                nullptr, output, rows, kDitAttentionWidth,
+                                stream);
 }
 }  // namespace gufo::minimax_h3::dit_ops
